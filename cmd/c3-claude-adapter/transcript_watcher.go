@@ -67,25 +67,14 @@ func (a *adapter) capturePermissionSnapshot() permissionSnapshot {
 	return snapshot
 }
 
+// permissionTranscriptPath returns the transcript of the newest handoff this
+// process published, or of the registered identity when that is newer.
 func (a *adapter) permissionTranscriptPath() string {
-	exactFound := false
-	if instanceID := instanceIDFromEnv(); instanceID != "" {
-		entry, ok := resolveTerminalHandoff(instanceID)
-		exactFound = ok
-		if ok && entry.TranscriptPath != "" {
-			return entry.TranscriptPath
-		}
+	entry, _, ok := a.processHandoff(instanceIDFromEnv())
+	if current, settled := a.currentStableIdentity(); settled && (!ok || entry.TranscriptPath == "" || current.UnixNano > entry.UnixNano) {
+		return current.TranscriptPath
 	}
-	if entry, ok := a.currentStableIdentity(); ok {
-		return entry.TranscriptPath
-	}
-	// Startup-only fallback until recovery registers the stable identity.
-	if !exactFound && a.ownerKeyOK {
-		if entry, ok := resolveTerminalHandoff(a.ownerKey); ok {
-			return entry.TranscriptPath
-		}
-	}
-	return ""
+	return entry.TranscriptPath
 }
 
 func snapshotSubagentOffsets(transcriptPath string) map[string]int64 {
