@@ -105,8 +105,8 @@ func TestOwnerHandoffResumeLiveGate(t *testing.T) {
 			if ok != (want != "" || tc.exact) || (ok && got.TranscriptPath != want) {
 				t.Fatalf("watch=(%+v,%v), want path %q", got, ok, want)
 			}
-			if a.ownerResolved.Load() != (ok && !tc.exact) {
-				t.Fatal("wrong resolution source")
+			if wantID := map[bool]string{true: "A", false: "B"}[tc.exact]; ok && got.StableSessionID != wantID {
+				t.Fatalf("resolved %q, want %q", got.StableSessionID, wantID)
 			}
 			ownerAfter, err := os.ReadFile(ownerPath)
 			if err != nil {
@@ -257,7 +257,7 @@ func TestOwnerHandoffToolsCallRefresh(t *testing.T) {
 			}
 
 			// Clear only changes the owner and new stable alias; the old stable alias
-			// remains self-referential. An id-resolved session must ignore this write.
+			// remains self-referential. Both resolution sources must follow the owner.
 			cleared := compact
 			cleared.StableSessionID = "C"
 			cleared.Source = "clear"
@@ -277,15 +277,12 @@ func TestOwnerHandoffToolsCallRefresh(t *testing.T) {
 				r, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "owner_snapshot", Arguments: map[string]any{}})
 				done <- callResult{r, err}
 			}()
-			want := compact
-			if !exact {
-				req := nextIdentitySwitchRecover(t, broker)
-				if req.StableSessionID != "C" {
-					t.Fatalf("clear recovered wrong session: %+v", req)
-				}
-				answerRecover(t, a)
-				want = cleared
+			req := nextIdentitySwitchRecover(t, broker)
+			if req.StableSessionID != "C" {
+				t.Fatalf("clear recovered wrong session: %+v", req)
 			}
+			answerRecover(t, a)
+			want := cleared
 			select {
 			case result := <-done:
 				if result.err != nil {
@@ -300,13 +297,6 @@ func TestOwnerHandoffToolsCallRefresh(t *testing.T) {
 			current, ok = a.currentStableIdentity()
 			if !ok || current.StableSessionID != want.StableSessionID {
 				t.Fatalf("clear identity=%+v, want %s", current, want.StableSessionID)
-			}
-			if exact {
-				select {
-				case frame := <-broker.frames:
-					t.Fatalf("id-resolved adapter switched via owner: %s", frame)
-				default:
-				}
 			}
 			assertOwnerLiveGate(t, a, want.TranscriptPath)
 		})
