@@ -359,7 +359,6 @@ type adapter struct {
 	// Frozen at startup: wrapper exit can change our parent before recovery.
 	ownerKey            string
 	ownerKeyOK          bool
-	ownerResolved       atomic.Bool
 	currentStableID     string
 	currentHandoffEntry sessionhandoff.Entry
 	// recoverRechecked makes the first-tools/call belt-and-suspenders recheck run
@@ -2641,6 +2640,22 @@ func handoffDirSummary() string {
 	return fmt.Sprintf("handoff dir has %d handoff entries", n)
 }
 
+// processHandoff resolves the exact key and the frozen owner alias and returns
+// the newer one; the exact key wins a tie. An in-process /resume or /clear on
+// Claude Code >=2.1.245 rewrites only the new stable alias and the owner alias,
+// so the exact key keeps naming the previous conversation's transcript.
+func (a *adapter) processHandoff(inst string) (entry sessionhandoff.Entry, fromOwner, ok bool) {
+	if inst != "" {
+		entry, ok = resolveTerminalHandoff(inst)
+	}
+	if a.ownerKeyOK {
+		if owner, found := resolveTerminalHandoff(a.ownerKey); found && (!ok || owner.UnixNano > entry.UnixNano) {
+			return owner, true, true
+		}
+	}
+	return entry, false, ok
+}
+
 func resolveTerminalHandoff(inst string) (sessionhandoff.Entry, bool) {
 	entry, ok := sessionhandoff.Read(inst)
 	if !ok {
@@ -2734,15 +2749,15 @@ func (a *adapter) advanceIdentityHandoff(stableID string, entry sessionhandoff.E
 	a.observePermissionTranscriptPath(transcriptPath)
 }
 
-// checkForIdentitySwitch probes the current stable alias, plus the frozen owner
-// alias only when recovery used it. Exact-id sessions never read the owner file.
+// checkForIdentitySwitch probes the current stable alias and the frozen owner
+// alias. Only the owner alias records an in-process /resume or /clear.
 func (a *adapter) checkForIdentitySwitch(ctx context.Context) {
 	current, settled := a.currentStableIdentity()
 	if !settled {
 		return
 	}
 	keys := []string{current.StableSessionID}
-	if a.ownerResolved.Load() && a.ownerKeyOK {
+	if a.ownerKeyOK {
 		keys = append(keys, a.ownerKey)
 	}
 	for _, key := range keys {
@@ -2893,7 +2908,7 @@ func (a *adapter) beginIdentitySwitchMode(ctx context.Context, expectedCurrent s
 
 // recoverSessionOnResume runs in a goroutine after hello. It WATCHES (in the
 // background, for recoverWatchBudget) for this adapter's SessionStart-hook
-// handoff (exact instance id first, frozen owner key last), and when it appears asks
+// handoff (exact instance id or frozen owner key, newer wins), and when it appears asks
 // the broker to re-attach the resumed session to its last topic (keyed on the
 // STABLE session id from the handoff).
 //
@@ -2919,7 +2934,7 @@ func (a *adapter) recoverSessionOnResume(ctx context.Context) {
 	}
 }
 
-// watchForHandoff polls the exact key first, then the frozen owner key, up to
+// watchForHandoff polls the exact key and the frozen owner key (newer wins), up to
 // budget, returning it the instant it appears. It returns (zero, false) when the
 // budget expires or ctx is cancelled — the non-resume case, which simply costs a
 // few cheap file stats. Reads the handoff once up front (it may already exist
@@ -2930,16 +2945,12 @@ func (a *adapter) watchForHandoff(ctx context.Context, inst string, interval, bu
 	deadline := start.Add(budget)
 	log.Printf("recover-session: watching for handoff key %q (from CLAUDE_CODE_SESSION_ID) for up to %s", inst, budget)
 	for {
-		key := inst
-		e, ok := resolveTerminalHandoff(inst)
-		resolvedOwner := false
-		if !ok && a.ownerKeyOK {
-			key = a.ownerKey
-			e, ok = resolveTerminalHandoff(key)
-			resolvedOwner = ok
-		}
+		e, fromOwner, ok := a.processHandoff(inst)
 		if ok {
-			a.ownerResolved.Store(resolvedOwner)
+			key := inst
+			if fromOwner {
+				key = a.ownerKey
+			}
 			log.Printf("recover-session: resolved handoff key %q", key)
 			if elapsed := time.Since(start); elapsed > recoverLateThreshold {
 				log.Printf("recover-session: handoff appeared late (+%s after hello, past the old %s window) — recovering now",
