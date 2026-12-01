@@ -7,9 +7,10 @@
 // Native chat: C3 draws the chat sheet itself (c3.chat; c3.threads() on the starter page), with a Telegram-style
 // composer, a moving wave while recording, unread replies on the circle, the general chat and the panel's light dismiss.
 // The docked mic (c3.focus) stays for pages that draw their own chat.
-// Composer: files from the paperclip (the browser's own picker), replies picked by a swipe or a hover Reply button,
-// quote headers that jump to the message, a reply dropped once its message leaves the log, and a play button drawn as a
-// filled disc. The owner's long lines (typed, or a voice note's transcript) fold their middle behind ✂ ⋯ ✂.
+// Composer: files from the paperclip (the browser's own picker) in a tray that shows whole above the box, replies picked
+// by a swipe or a hover Reply button, quote headers that jump to the message, a reply dropped once its message leaves the
+// log, and a play button drawn as a filled disc. The owner's long lines (typed, or a voice note's transcript) fold their
+// middle behind ✂ ⋯ ✂.
 // Usage: check-voice.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -446,6 +447,29 @@ try {
     const text = row?.querySelector(".meta").textContent; if (text && __fileMeta.at(-1) !== text) __fileMeta.push(text); }).observe(document.getElementById("chat-lines"), { childList: true, subtree: true }); true`);
   await pickFile(notes);
   await until(() => inShell(`document.querySelectorAll("#chat-tray li").length === 1`), "the file in the tray");
+  // The tray keeps its full height while the thread fills the sheet, with the keyboard shut and open (a phone's keyboard
+  // shrinks the layout viewport: interactive-widget=resizes-content): the preview, its name and × show whole above the
+  // composer, never squeezed under it.
+  const trayFit = () => inShell(`(() => { const tray = document.getElementById("chat-tray"), box = tray.getBoundingClientRect(), scroller = document.getElementById("chat-scroll");
+    const composer = document.getElementById("chat-compose").getBoundingClientRect(), li = tray.querySelector("li");
+    const shown = [".thumb", ".name", ".drop"].map((part) => li.querySelector(part).getBoundingClientRect());
+    return { height: Math.round(box.height), content: tray.scrollHeight, isFull: scroller.scrollHeight > scroller.clientHeight,
+      isWhole: tray.scrollHeight <= tray.clientHeight && shown.every((r) => r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5 && r.bottom <= composer.top + 0.5) }; })()`);
+  const trayShut = await trayFit();
+  await shot("chat-tray.png");
+  await inShell(`document.getElementById("chat-text").focus(), true`);
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 500, deviceScaleFactor: 2, mobile: true });
+  await sleep(400);
+  const trayOpen = await trayFit();
+  await shot("chat-tray-keyboard.png");
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  await shot("chat-tray-keyboard-dark.png");
+  await send("Emulation.setEmulatedMedia", { features: [] });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await sleep(400);
+  report(trayShut.isFull && trayShut.isWhole && trayOpen.isWhole, "tray",
+    `a long thread, a file picked -> tray ${trayShut.height} px for ${trayShut.content} px of preview, whole above the composer ${trayShut.isWhole}; `
+    + `keyboard open (500 px tall) -> ${trayOpen.height} px for ${trayOpen.content}, whole ${trayOpen.isWhole}`);
   await click(await center("#chat-send"));
   const boxAfterPick = (await ui()).box;
   await until(async () => (await log()).some((entry) => entry.op === "file"), "the file act in the log");

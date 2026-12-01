@@ -272,8 +272,9 @@ svg { fill: currentColor; }
 #camera[data-mode="video"] #camera-shutter::after { background: var(--danger); }
 #camera-shutter[aria-pressed="true"]::after { width: 26px; height: 26px; border-radius: 6px; }
 @media (prefers-reduced-motion: no-preference) { #camera { animation: fade 0.2s ease-out; } #camera-shutter::after { transition: all 0.2s; } }
-/* Files picked, shot or recorded wait here, each with a preview and a remove button, until Send. */
-#chat-tray { display: flex; gap: 8px; margin: 0; padding: 8px 12px 2px; overflow-x: auto; list-style: none; }
+/* Files picked, shot or recorded wait here, each with a preview and a remove button, until Send. The tray keeps its full
+   height: it scrolls sideways, which would let the sheet squeeze it under the composer when the thread fills the sheet. */
+#chat-tray { flex: none; display: flex; gap: 8px; margin: 0; padding: 8px 12px 2px; overflow-x: auto; list-style: none; }
 #chat-tray li { position: relative; flex: none; width: 76px; }
 #chat-tray .thumb { display: grid; place-items: center; width: 76px; height: 76px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px;
   background: var(--soft); color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; }
