@@ -486,10 +486,14 @@ func TestTheOwnersLongLinesFoldAsInTheWebChat(t *testing.T) {
 // The tray of files waiting to be sent keeps its full height: it scrolls
 // sideways, so as a flex item of the sheet it could otherwise shrink to
 // nothing when the thread fills the sheet, and its previews showed cut off
-// under the composer.
+// under the composer. Only on a very short screen does it give way, so the
+// composer and Send stay on screen.
 func TestTheFileTrayIsNeverSqueezedUnderTheComposer(t *testing.T) {
 	html := readPage(t, "board.html")
 	if !regexp.MustCompile(`\n#chat-tray \{ flex: none; [^}]*overflow-x: auto;`).MatchString(html) {
 		t.Error("the sheet can squeeze the file tray under the composer")
+	}
+	if !strings.Contains(html, "\n@media (max-height: 320px) { #chat-tray { flex: 0 1 auto; } }\n") {
+		t.Error("on a very short screen the file tray pushes Send off the screen")
 	}
 }

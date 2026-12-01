@@ -449,12 +449,14 @@ try {
   await until(() => inShell(`document.querySelectorAll("#chat-tray li").length === 1`), "the file in the tray");
   // The tray keeps its full height while the thread fills the sheet, with the keyboard shut and open (a phone's keyboard
   // shrinks the layout viewport: interactive-widget=resizes-content): the preview, its name and × show whole above the
-  // composer, never squeezed under it.
+  // composer, never squeezed under it. Only on a very short screen (a phone on its side, keyboard open) does the tray give
+  // way, so Send stays on screen.
   const trayFit = () => inShell(`(() => { const tray = document.getElementById("chat-tray"), box = tray.getBoundingClientRect(), scroller = document.getElementById("chat-scroll");
     const composer = document.getElementById("chat-compose").getBoundingClientRect(), li = tray.querySelector("li");
     const shown = [".thumb", ".name", ".drop"].map((part) => li.querySelector(part).getBoundingClientRect());
     return { height: Math.round(box.height), content: tray.scrollHeight, isFull: scroller.scrollHeight > scroller.clientHeight,
       isWhole: tray.scrollHeight <= tray.clientHeight && shown.every((r) => r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5 && r.bottom <= composer.top + 0.5) }; })()`);
+  await until(() => inShell(`document.querySelector("#chat-tray li").getAnimations().length === 0`), "the file to settle in the tray"); // it grows in
   const trayShut = await trayFit();
   await shot("chat-tray.png");
   await inShell(`document.getElementById("chat-text").focus(), true`);
@@ -465,11 +467,18 @@ try {
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
   await shot("chat-tray-keyboard-dark.png");
   await send("Emulation.setEmulatedMedia", { features: [] });
+  await send("Emulation.setDeviceMetricsOverride", { width: 844, height: 200, deviceScaleFactor: 2, mobile: true });
+  await sleep(400);
+  const sideways = await inShell(`(() => { const send = document.getElementById("chat-send").getBoundingClientRect(), box = document.getElementById("chat-text").getBoundingClientRect();
+    return { send: Math.round(send.bottom), box: Math.round(box.bottom), isOnScreen: send.top >= 0 && send.bottom <= innerHeight && box.top >= 0 && box.bottom <= innerHeight }; })()`);
+  await shot("chat-tray-sideways.png");
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await sleep(400);
-  report(trayShut.isFull && trayShut.isWhole && trayOpen.isWhole, "tray",
+  const trayBack = await trayFit();
+  report(trayShut.isFull && trayShut.isWhole && trayOpen.isWhole && sideways.isOnScreen && trayBack.isWhole, "tray",
     `a long thread, a file picked -> tray ${trayShut.height} px for ${trayShut.content} px of preview, whole above the composer ${trayShut.isWhole}; `
-    + `keyboard open (500 px tall) -> ${trayOpen.height} px for ${trayOpen.content}, whole ${trayOpen.isWhole}`);
+    + `keyboard open (500 px tall) -> ${trayOpen.height} px for ${trayOpen.content}, whole ${trayOpen.isWhole}; `
+    + `844 by 200 -> Send ends at ${sideways.send} px, the box at ${sideways.box} px, on screen ${sideways.isOnScreen}; 390 by 844 again -> whole ${trayBack.isWhole}`);
   await click(await center("#chat-send"));
   const boxAfterPick = (await ui()).box;
   await until(async () => (await log()).some((entry) => entry.op === "file"), "the file act in the log");
