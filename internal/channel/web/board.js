@@ -142,7 +142,8 @@
   const pendingActs = new Map(); // part -> {text, ref, file, progress, at, id} from the owner's Send, quick answer or file until its line is in the log
   const approving = new Set(); // proposals whose approve is on its way, until its line is in the log
   const voiceShown = new Map(); // a voice row's key -> the status last drawn, so only a change fades in
-  const unfolded = new Set(); // ids of the owner's long lines unfolded with ✂ ⋯ ✂: they stay open across redraws
+  const unfolded = new Set(); // ids of the owner's long lines unfolded with ✂ ⋯ ✂ (a sending line's key): they stay open across redraws
+  let sendingKeys = 0; // a sending line's key, its handle until C3 gives it an id
   const pageTitles = new Map(); // part -> the title the page's markup gives it
   const pageParts = new Set(); // every part address in the stored page: a selection's part must be one of them
   const chatTitles = new Map(); // part -> the title the page last opened its chat with
@@ -1437,7 +1438,7 @@
     if (pending && !(pending.id && folded.logged.has(pending.id))) {
       const sent = pending.progress === undefined ? "" : ` ${Math.round(pending.progress * 100)}%`;
       rows.push(element("li", "msg mine", pending.ref && quoteHeader(pending.ref), pending.file && fileLabel(pending.file),
-        pending.text && foldedBody(pending.text), element("div", "meta", `sending…${sent}`)));
+        pending.text && foldedBody(pending.text, pending.id ?? pending.key), element("div", "meta", `sending…${sent}`)));
     }
     return rows;
   }
@@ -1624,11 +1625,13 @@
   /** The owner's comment, quick answer or file on part, shown as sending (pending: its text, the message it answers, a file's
    *  name and size) until its line is in the log; post() sends it. Returns C3's rule refusing it, or "". */
   async function deliver(part, pending, post) {
-    pendingActs.set(part, { ...pending, at: new Date().toISOString() });
+    const key = `sending:${++sendingKeys}`;
+    pendingActs.set(part, { ...pending, key, at: new Date().toISOString() });
     showChatError("");
     drawChat();
     if (chat?.part === part) scrollChat();
     const { value, error } = await post();
+    if (unfolded.delete(key) && value?.id) unfolded.add(value.id); // unfolded while sending: it stays open once it has its id
     if (error || state.log.some((entry) => entry.id === value.id)) pendingActs.delete(part); // its line may already be in
     else pendingActs.set(part, { ...pendingActs.get(part), id: value.id });
     drawChat();

@@ -176,7 +176,8 @@ try {
     button?.scrollIntoView({ block: "center" });
     return { button: button?.textContent ?? null, expanded: button?.ariaExpanded ?? null, label: button?.ariaLabel ?? null,
       controlsMiddle: button?.ariaControlsElements?.length === 1 && button.ariaControlsElements[0] === parts[1], shown: parts.filter((e) => e.checkVisibility()).map((e) => e.textContent),
-      text: parts.map((e) => e.textContent).join(" "), height: Math.round(row.getBoundingClientRect().height) }; })()`);
+      text: parts.map((e) => e.textContent).join(" "), height: Math.round(row.getBoundingClientRect().height), isSending: row.querySelector(".meta").textContent.startsWith("sending…"),
+      isRedrawn: !row.__seen, at: button && (() => { const r = button.getBoundingClientRect(); row.__seen = true; return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })() }; })()`);
   const sameWords = (a, b) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
   const longLine = `Long note: ${"the intro should say what the board is for, who reads it and what they decide on it. ".repeat(8).trim()} The end.`;
   await typeInSheet(longLine);
@@ -211,6 +212,39 @@ try {
     + `a short line -> button ${shortFold?.button}; tap -> expanded ${unfoldedRow?.expanded}, ${unfoldedRow?.shown.length} parts, ${unfoldedRow?.height} px; `
     + `sheet shut and opened -> expanded ${redrawn?.expanded}; tap again -> expanded ${refolded?.expanded}, ${refolded?.height} px; `
     + `button labelled "${folded?.label}" -> "${unfoldedRow?.label}", controls the middle ${folded?.controlsMiddle}`);
+
+  // A long line still sending, unfolded, stays open when the sheet is drawn again and once it is in the log. C3's answer
+  // to the send is held back (the browser holds the request), so the line stays "sending…" while the page asks for the
+  // open chat again, which redraws the sheet.
+  const sendingLine = `Sending note: ${"keep this open while it goes out and after it lands in the thread. ".repeat(6).trim()} Sent.`;
+  let heldAct = null;
+  const stopHolding = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    if (!heldAct && (params.request.postData ?? "").includes("Sending note:")) heldAct = params.requestId;
+    else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }] });
+  await typeInSheet(sendingLine);
+  await click(await center("#chat-send"));
+  await until(async () => heldAct !== null && (await foldOf("Sending note:"))?.isSending, "the long line held while sending");
+  await click((await foldOf("Sending note:")).at);
+  await sleep(300);
+  const openedSending = await foldOf("Sending note:");
+  await inFrame(`c3.chat("1"), true`);
+  await sleep(300);
+  const redrawnSending = await foldOf("Sending note:");
+  await send("Fetch.continueRequest", { requestId: heldAct });
+  await until(async () => (await log()).some((entry) => entry.op === "comment" && entry.text === sendingLine), "the sent line in the log");
+  const sentLine = (await log()).find((entry) => entry.op === "comment" && entry.text === sendingLine);
+  await until(async () => (await answers("1")).some((entry) => entry.reply_to === sentLine.id), "the answer to the sent line");
+  await sleep(300);
+  const landed = await foldOf("Sending note:");
+  stopHolding();
+  await send("Fetch.disable");
+  report(openedSending?.isSending && openedSending.expanded === "true" && redrawnSending?.isRedrawn && redrawnSending.isSending && redrawnSending.expanded === "true"
+    && landed?.isRedrawn && !landed.isSending && landed.expanded === "true" && landed.shown.length === 3, "foldsend",
+    `a long line held while sending -> tap -> expanded ${openedSending?.expanded}; the sheet redrawn (a new row ${redrawnSending?.isRedrawn}, still sending ${redrawnSending?.isSending}) -> expanded ${redrawnSending?.expanded}; `
+    + `sent and answered -> expanded ${landed?.expanded}, ${landed?.shown.length} parts shown`);
 
   // A mic the page just made appear takes no tap for 500 ms (a page can't slide it under a finger).
   await press("Escape");

@@ -479,8 +479,11 @@ func TestTheOwnersLongLinesFoldAsInTheWebChat(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function voiceRow("), `status === "heard" ? foldedBody(text, entry.id)`) ||
 		!strings.Contains(rows, `return element("li", "msg mine", foldedBody(entry.text, entry.id), meta(entry));`) ||
 		!strings.Contains(rows, "fileLabel(entry), entry.text && foldedBody(entry.text, entry.id)") ||
-		!strings.Contains(functionBody(t, shell, "function threadRows("), "pending.text && foldedBody(pending.text)") {
+		!strings.Contains(functionBody(t, shell, "function threadRows("), "pending.text && foldedBody(pending.text, pending.id ?? pending.key)") {
 		t.Error("an owner's voice transcript, comment, caption or line on its way is not folded")
+	}
+	if !strings.Contains(functionBody(t, shell, "async function deliver("), "if (unfolded.delete(key) && value?.id) unfolded.add(value.id);") {
+		t.Error("a line unfolded while it sends folds again once it has its id")
 	}
 	if strings.Count(shell, "foldedBody(") != 5 || strings.Contains(functionBody(t, shell, "function replyRow("), "foldedBody") {
 		t.Error("something other than the owner's own lines folds")
