@@ -1479,15 +1479,19 @@
     if (!parts || !parts.middle) return element("div", "body", text);
     const middle = element("div", "", parts.middle);
     const toggle = element("button", "fold", "✂ ⋯ ✂");
-    middle.hidden = !unfolded.has(id);
-    toggle.ariaExpanded = String(!middle.hidden);
+    toggle.ariaControlsElements = [middle];
+    const show = (isOpen) => {
+      middle.hidden = !isOpen;
+      toggle.ariaExpanded = String(isOpen);
+      toggle.ariaLabel = isOpen ? "Fold the message" : "Show the whole message";
+    };
+    show(unfolded.has(id));
     toggle.addEventListener("click", () => {
       const isOpening = middle.hidden;
       if (isOpening && id) unfolded.add(id);
       else unfolded.delete(id);
-      middle.hidden = !isOpening;
+      show(isOpening);
       middle.classList.toggle("fresh", isOpening); // fades in on the tap, never on a redraw
-      toggle.ariaExpanded = String(isOpening);
     });
     return element("div", "body", element("div", "", parts.head), toggle, middle, element("div", "", parts.tail));
   }

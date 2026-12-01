@@ -27,7 +27,7 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	allowed := map[string]bool{"textContent": true, "title": true, "hidden": true, "mode": true, "src": true, "typing": true, "holder": true, "rev": true,
 		"disabled": true, "ariaPressed": true, "checked": true, "value": true, "placeholder": true, "scrollTop": true, "ariaLabel": true,
 		"ariaBusy": true, "width": true, "height": true, "fillStyle": true, "ariaExpanded": true, "lineWidth": true, "lineJoin": true, "strokeStyle": true,
-		"lineDashOffset": true, "srcObject": true, "muted": true, "playsInline": true, "preload": true}
+		"lineDashOffset": true, "srcObject": true, "muted": true, "playsInline": true, "preload": true, "ariaControlsElements": true}
 	for _, match := range regexp.MustCompile(`\.([A-Za-z_$][\w$]*)\s*=[^=]`).FindAllStringSubmatch(shell, -1) {
 		if !allowed[match[1]] {
 			t.Errorf("board.js assigns .%s, which is not an allowed sink", match[1])
@@ -468,8 +468,12 @@ func TestTheOwnersLongLinesFoldAsInTheWebChat(t *testing.T) {
 	if !strings.Contains(webChat, "toggle.textContent = '✂ ⋯ ✂';") || !strings.Contains(fold, `element("button", "fold", "✂ ⋯ ✂")`) {
 		t.Error("the board's fold button reads differently from the web chat's")
 	}
-	if !strings.Contains(fold, "middle.hidden = !unfolded.has(id);") || !strings.Contains(fold, "if (isOpening && id) unfolded.add(id);") {
+	if !strings.Contains(fold, "show(unfolded.has(id));") || !strings.Contains(fold, "if (isOpening && id) unfolded.add(id);") {
 		t.Error("an unfolded line folds again on the next redraw")
+	}
+	if !strings.Contains(fold, "toggle.ariaControlsElements = [middle];") ||
+		!strings.Contains(fold, `toggle.ariaLabel = isOpen ? "Fold the message" : "Show the whole message";`) {
+		t.Error("the fold button doesn't say what it does or which text it shows")
 	}
 	rows := functionBody(t, shell, "function rowOf(")
 	if !strings.Contains(functionBody(t, shell, "function voiceRow("), `status === "heard" ? foldedBody(text, entry.id)`) ||

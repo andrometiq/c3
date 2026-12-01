@@ -168,12 +168,14 @@ try {
 
   // An owner's long line folds as the web chat folds a voice note's transcript: its first lines, ✂ ⋯ ✂, its last line. A
   // tap unfolds the middle in place, it stays open when the sheet is drawn again, and another tap folds it. A short line
-  // stays whole.
-  /** The owner's last row whose text starts with text: its fold button, the parts shown, all its parts' text, its height. */
+  // stays whole. The button says what it does and controls the folded middle.
+  /** The owner's last row whose text starts with text: its fold button (label, state, the part it controls), the parts
+   *  shown, all its parts' text, its height. */
   const foldOf = (text) => inShell(`(() => { const row = [...document.querySelectorAll("#chat-lines .msg.mine")].findLast((r) => r.querySelector(".body")?.textContent.startsWith(${JSON.stringify(text)}));
     if (!row) return null; const body = row.querySelector(".body"), button = body.querySelector(".fold"), parts = [...body.children].filter((e) => e.tagName === "DIV");
     button?.scrollIntoView({ block: "center" });
-    return { button: button?.textContent ?? null, expanded: button?.ariaExpanded ?? null, shown: parts.filter((e) => e.checkVisibility()).map((e) => e.textContent),
+    return { button: button?.textContent ?? null, expanded: button?.ariaExpanded ?? null, label: button?.ariaLabel ?? null,
+      controlsMiddle: button?.ariaControlsElements?.length === 1 && button.ariaControlsElements[0] === parts[1], shown: parts.filter((e) => e.checkVisibility()).map((e) => e.textContent),
       text: parts.map((e) => e.textContent).join(" "), height: Math.round(row.getBoundingClientRect().height) }; })()`);
   const sameWords = (a, b) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
   const longLine = `Long note: ${"the intro should say what the board is for, who reads it and what they decide on it. ".repeat(8).trim()} The end.`;
@@ -202,10 +204,13 @@ try {
   const refolded = await foldOf("Long note:");
   report(folded?.button === "✂ ⋯ ✂" && folded.expanded === "false" && folded.shown.length === 2 && folded.shown[0].startsWith("Long note:") && folded.shown[1].endsWith("The end.")
     && sameWords(folded.text, longLine) && shortFold?.button === null && unfoldedRow?.expanded === "true" && unfoldedRow.shown.length === 3 && unfoldedRow.height > folded.height
-    && redrawn?.expanded === "true" && redrawn.shown.length === 3 && refolded?.expanded === "false" && refolded.shown.length === 2 && refolded.height === folded.height, "fold",
+    && redrawn?.expanded === "true" && redrawn.shown.length === 3 && refolded?.expanded === "false" && refolded.shown.length === 2 && refolded.height === folded.height
+    && folded.label === "Show the whole message" && folded.controlsMiddle && unfoldedRow.label === "Fold the message" && redrawn.label === "Fold the message"
+    && refolded.label === "Show the whole message", "fold",
     `a ${longLine.length}-character line -> "${folded?.shown[0].slice(0, 40)}…" ${folded?.button} "…${folded?.shown[1].slice(-30)}" (${folded?.height} px, every word kept ${folded && sameWords(folded.text, longLine)}); `
     + `a short line -> button ${shortFold?.button}; tap -> expanded ${unfoldedRow?.expanded}, ${unfoldedRow?.shown.length} parts, ${unfoldedRow?.height} px; `
-    + `sheet shut and opened -> expanded ${redrawn?.expanded}; tap again -> expanded ${refolded?.expanded}, ${refolded?.height} px`);
+    + `sheet shut and opened -> expanded ${redrawn?.expanded}; tap again -> expanded ${refolded?.expanded}, ${refolded?.height} px; `
+    + `button labelled "${folded?.label}" -> "${unfoldedRow?.label}", controls the middle ${folded?.controlsMiddle}`);
 
   // A mic the page just made appear takes no tap for 500 ms (a page can't slide it under a finger).
   await press("Escape");
