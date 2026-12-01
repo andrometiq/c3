@@ -9,7 +9,7 @@
 // The docked mic (c3.focus) stays for pages that draw their own chat.
 // Composer: files from the paperclip (the browser's own picker), replies picked by a swipe or a hover Reply button,
 // quote headers that jump to the message, a reply dropped once its message leaves the log, and a play button drawn as a
-// filled disc.
+// filled disc. The owner's long lines (typed, or a voice note's transcript) fold their middle behind ✂ ⋯ ✂.
 // Usage: check-voice.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -165,6 +165,47 @@ try {
     `text in the box -> mic ${typing.mic ? "shown" : "hidden"}, Send ${typing.send ? "shown" : "hidden"}; Send -> log comment ${JSON.stringify(comment && { part: comment.part, text: comment.text })}; `
     + `emptied -> mic ${answered.mic ? "back" : "gone"}; thread "${answered.lines.slice(0, 120)}"`);
 
+  // An owner's long line folds as the web chat folds a voice note's transcript: its first lines, ✂ ⋯ ✂, its last line. A
+  // tap unfolds the middle in place, it stays open when the sheet is drawn again, and another tap folds it. A short line
+  // stays whole.
+  /** The owner's last row whose text starts with text: its fold button, the parts shown, all its parts' text, its height. */
+  const foldOf = (text) => inShell(`(() => { const row = [...document.querySelectorAll("#chat-lines .msg.mine")].findLast((r) => r.querySelector(".body")?.textContent.startsWith(${JSON.stringify(text)}));
+    if (!row) return null; const body = row.querySelector(".body"), button = body.querySelector(".fold"), parts = [...body.children].filter((e) => e.tagName === "DIV");
+    button?.scrollIntoView({ block: "center" });
+    return { button: button?.textContent ?? null, expanded: button?.ariaExpanded ?? null, shown: parts.filter((e) => e.checkVisibility()).map((e) => e.textContent),
+      text: parts.map((e) => e.textContent).join(" "), height: Math.round(row.getBoundingClientRect().height) }; })()`);
+  const sameWords = (a, b) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+  const longLine = `Long note: ${"the intro should say what the board is for, who reads it and what they decide on it. ".repeat(8).trim()} The end.`;
+  await typeInSheet(longLine);
+  await click(await center("#chat-send"));
+  await until(async () => (await answers("1")).length === 2, "the answer to the long line");
+  await sleep(300);
+  const folded = await foldOf("Long note:");
+  const shortFold = await foldOf("Keep the intro short.");
+  await shot("chat-fold.png");
+  await click(await center("#chat-lines .fold"));
+  await sleep(300);
+  const unfoldedRow = await foldOf("Long note:");
+  await shot("chat-fold-open.png");
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  await shot("chat-fold-open-dark.png");
+  await send("Emulation.setEmulatedMedia", { features: [] });
+  await press("Escape");
+  await until(async () => (await ui()).chat === null, "Escape to shut the sheet");
+  await inFrame(`c3.chat("1"), true`);
+  await until(async () => (await ui()).chat !== null, "part 1's sheet again");
+  await sleep(300);
+  const redrawn = await foldOf("Long note:");
+  await click(await center("#chat-lines .fold"));
+  await sleep(300);
+  const refolded = await foldOf("Long note:");
+  report(folded?.button === "✂ ⋯ ✂" && folded.expanded === "false" && folded.shown.length === 2 && folded.shown[0].startsWith("Long note:") && folded.shown[1].endsWith("The end.")
+    && sameWords(folded.text, longLine) && shortFold?.button === null && unfoldedRow?.expanded === "true" && unfoldedRow.shown.length === 3 && unfoldedRow.height > folded.height
+    && redrawn?.expanded === "true" && redrawn.shown.length === 3 && refolded?.expanded === "false" && refolded.shown.length === 2 && refolded.height === folded.height, "fold",
+    `a ${longLine.length}-character line -> "${folded?.shown[0].slice(0, 40)}…" ${folded?.button} "…${folded?.shown[1].slice(-30)}" (${folded?.height} px, every word kept ${folded && sameWords(folded.text, longLine)}); `
+    + `a short line -> button ${shortFold?.button}; tap -> expanded ${unfoldedRow?.expanded}, ${unfoldedRow?.shown.length} parts, ${unfoldedRow?.height} px; `
+    + `sheet shut and opened -> expanded ${redrawn?.expanded}; tap again -> expanded ${refolded?.expanded}, ${refolded?.height} px`);
+
   // A mic the page just made appear takes no tap for 500 ms (a page can't slide it under a finger).
   await press("Escape");
   await until(async () => (await ui()).chat === null, "Escape to shut the sheet");
@@ -242,6 +283,22 @@ try {
   const parts = (await log()).filter((entry) => entry.op === "voice").slice(1).map(({ segment, has_more }) => `${segment}${has_more ? "+" : ""}`);
   report(stillRecording === "true" && parts.join(",") === "1+,2+,3" && globalThis.closeWhileRecording === "recording", "parts",
     `6.2 s at 2.5 s parts -> recording still on (${stillRecording}); voice acts ${parts.join(", ")}; the page shutting the sheet meanwhile -> ${globalThis.closeWhileRecording}`);
+
+  // A voice note's long transcript folds the same way: the owner's long voice notes are what made the thread a wall.
+  const longTranscript = `Spoken note: ${"keep the old flow for a week and then move everyone over to the new one. ".repeat(8).trim()} That is all.`;
+  fs.writeFileSync(control, `transcript plan ${longTranscript}\n`);
+  await until(async () => !fs.existsSync(control), "the harness to take the transcript");
+  await settled();
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording the long note");
+  await sleep(900);
+  await click(await center("#chat-mic"));
+  await until(async () => (await log()).some((entry) => entry.status === "heard" && entry.text === longTranscript), "the long transcript", 15000);
+  await sleep(300);
+  const voiceFold = await foldOf("Spoken note:");
+  await shot("chat-fold-voice.png");
+  report(voiceFold?.button === "✂ ⋯ ✂" && voiceFold.expanded === "false" && voiceFold.shown.length === 2 && voiceFold.shown[1].endsWith("That is all.") && sameWords(voiceFold.text, longTranscript), "foldvoice",
+    `a ${longTranscript.length}-character transcript -> "${voiceFold?.shown[0].slice(0, 40)}…" ${voiceFold?.button} "…${voiceFold?.shown[1]?.slice(-30)}", expanded ${voiceFold?.expanded}`);
 
   // After a part has gone out, the recording always ends with a last part the session sees.
   const voiceActs = async () => (await log()).filter((entry) => entry.op === "voice");

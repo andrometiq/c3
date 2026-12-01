@@ -565,6 +565,9 @@ type harnessHost struct {
 	mu     sync.Mutex
 	ended  map[int64][]*c3types.Inbound
 	isDown map[int64]bool
+	// transcripts holds, per board, the transcript the next voice note's
+	// readback gives instead of the default one.
+	transcripts map[int64]string
 	// inbounds, when set, is a file each inbound is appended to as a JSON
 	// line: what the session would read.
 	inbounds string
@@ -597,10 +600,17 @@ func (host *harnessHost) answer(inbound *c3types.Inbound) {
 	}
 	replyTo := inbound.MessageID
 	if len(inbound.Attachments) == 1 && inbound.Attachments[0].Kind == "voice" {
-		// The broker's STT, played: the transcript names the stored audio.
+		// The broker's STT, played: the transcript names the stored audio,
+		// unless a driver set the next one.
 		time.Sleep(300 * time.Millisecond)
-		_, _ = host.c.board.SendReadback(c3types.ReadbackArgs{ChatID: inbound.ChatID, ReplyTo: &replyTo,
-			Transcript: fmt.Sprintf("(harness transcript of %d bytes)", inbound.Attachments[0].Size)})
+		transcript := fmt.Sprintf("(harness transcript of %d bytes)", inbound.Attachments[0].Size)
+		host.mu.Lock()
+		if next, ok := host.transcripts[inbound.ChatID]; ok {
+			transcript = next
+			delete(host.transcripts, inbound.ChatID)
+		}
+		host.mu.Unlock()
+		_, _ = host.c.board.SendReadback(c3types.ReadbackArgs{ChatID: inbound.ChatID, ReplyTo: &replyTo, Transcript: transcript})
 	}
 	_ = host.c.board.SendTyping(inbound.ChatID, nil)
 	time.Sleep(400 * time.Millisecond)
@@ -693,7 +703,8 @@ func (host *harnessHost) answerPencil(name string, inbound *c3types.Inbound) {
 
 // control applies "end <board>", "resume <board>", "flood <board>" (as
 // many answers to no part as the log keeps, pushing every older line out of
-// it) and "page <board> <file>" (the file as the board's next page) lines a
+// it), "page <board> <file>" (the file as the board's next page) and
+// "transcript <board> <text>" (the next voice note's transcript) lines a
 // driver writes.
 func (host *harnessHost) control(line string) {
 	verb, name, _ := strings.Cut(strings.TrimSpace(line), " ")
@@ -707,6 +718,12 @@ func (host *harnessHost) control(line string) {
 			Media: []c3types.MediaItem{{Kind: c3types.MediaFile, Path: argument}}}); err != nil {
 			host.t.Logf("harness: page %s: %v", argument, err)
 		}
+		return
+	}
+	if verb == "transcript" {
+		host.mu.Lock()
+		host.transcripts[board.Number] = argument
+		host.mu.Unlock()
 		return
 	}
 	if verb == "flood" {
@@ -754,7 +771,7 @@ func TestBoardBrowserHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := &harnessHost{fakeBoardHost: newFakeBoardHost(), t: t, ended: map[int64][]*c3types.Inbound{}, isDown: map[int64]bool{},
-		inbounds: os.Getenv("C3_BOARD_HARNESS_INBOUNDS")}
+		transcripts: map[int64]string{}, inbounds: os.Getenv("C3_BOARD_HARNESS_INBOUNDS")}
 	if path := os.Getenv("C3_BOARD_HARNESS_SPEECH"); path != "" {
 		speech, err := os.ReadFile(path)
 		if err != nil {

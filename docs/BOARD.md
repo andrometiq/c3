@@ -154,7 +154,10 @@ decided) and up to three quick answers, then the thread: the owner's lines and t
 their times, edits and reactions, voice notes with their live status, files (📎 name · size, the
 caption under it), a play button on each answer,
 the page's own acts labelled "Sent by the page", and a button for a proposal (an answer whose last line is `[apply: <label>]`, while it is the agent's
-latest word there) that approves it. Under it is the composer, as in Telegram: a paperclip, then a box
+latest word there) that approves it. An owner's long line (a comment, a caption or a voice note's transcript, past about
+240 characters) shows its first two lines and its last with a **✂ ⋯ ✂** button between them, as the web chat folds a
+transcript ([WEB.md](WEB.md)); a tap unfolds the middle in place and another folds it. The agent's answers stay whole.
+Under it is the composer, as in Telegram: a paperclip, then a box
 that has the mic while empty and turns it into Send as the owner types; Enter sends on a keyboard and
 breaks the line on a touch screen. The mic records on a tap (a second tap sends) or while it is held
 (letting go sends), with Cancel, the time and a wave. The paperclip opens the browser's own file

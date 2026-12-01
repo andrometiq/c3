@@ -89,6 +89,11 @@ svg { fill: currentColor; }
 @keyframes bubble { from { opacity: 0; translate: 0 10px; scale: 0.96; } }
 .msg.page { align-self: flex-end; border: 1px dashed var(--line); background: none; color: var(--muted); }
 .msg .body { white-space: pre-wrap; }
+/* An owner's long line, folded as the web chat folds a transcript: its first lines, a ✂ ⋯ ✂ button that unfolds the middle
+   in place (and folds it again), its last line. */
+.msg .fold { display: block; width: 100%; min-height: 32px; margin: 4px 0; padding: 0; border: 1px dashed currentColor; border-radius: 999px;
+  background: rgb(127 127 127 / 12%); font-weight: 700; white-space: nowrap; }
+.msg.mine .fold { background: rgb(255 255 255 / 18%); }
 .msg .label { display: block; color: var(--muted); font-size: 12px; font-weight: 650; }
 .msg .state { color: var(--muted); font-style: italic; }
 @media (prefers-reduced-motion: no-preference) { .msg .fresh { animation: fade 0.6s ease-out; } }

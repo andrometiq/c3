@@ -48,6 +48,9 @@
   // The chat sheet. The page names a part and may give a title, one line for the top (its question, or what is decided)
   // and quick answers; C3 clips the strings to these and shows them as text.
   const CHAT = { titleRunes: 120, askRunes: 600, choices: 3, followPx: 80 };
+  // The owner's long lines fold as the web chat folds a voice note's transcript: past thresholdChars a line shows its first
+  // two lines and its last, with a ✂ ⋯ ✂ button between them for the rest; lineChars is one line when it has too few.
+  const FOLD = { thresholdChars: 240, lineChars: 72 };
   const CHAT_REASONS = { closed: "the board is read-only", rate: "too many this minute, wait a moment", too_big: "too long",
     offline: "C3 can't be reached, try again", invalid: "C3 refused it" };
   const GENERAL = "general"; // the board-level chat: the circle's "Talk to the agent"
@@ -139,6 +142,7 @@
   const pendingActs = new Map(); // part -> {text, ref, file, progress, at, id} from the owner's Send, quick answer or file until its line is in the log
   const approving = new Set(); // proposals whose approve is on its way, until its line is in the log
   const voiceShown = new Map(); // a voice row's key -> the status last drawn, so only a change fades in
+  const unfolded = new Set(); // ids of the owner's long lines unfolded with ✂ ⋯ ✂: they stay open across redraws
   const pageTitles = new Map(); // part -> the title the page's markup gives it
   const pageParts = new Set(); // every part address in the stored page: a selection's part must be one of them
   const chatTitles = new Map(); // part -> the title the page last opened its chat with
@@ -1433,7 +1437,7 @@
     if (pending && !(pending.id && folded.logged.has(pending.id))) {
       const sent = pending.progress === undefined ? "" : ` ${Math.round(pending.progress * 100)}%`;
       rows.push(element("li", "msg mine", pending.ref && quoteHeader(pending.ref), pending.file && fileLabel(pending.file),
-        pending.text && element("div", "body", pending.text), element("div", "meta", `sending…${sent}`)));
+        pending.text && foldedBody(pending.text), element("div", "meta", `sending…${sent}`)));
     }
     return rows;
   }
@@ -1450,9 +1454,42 @@
     if (entry.op === "page") return element("li", "note", "The agent updated the page.");
     if (entry.op === "voice_ended") return element("li", "note", entry.text);
     if (entry.op === "pencil") return element("li", "msg mine", element("span", "label", "Magic Pencil"), element("div", "body", entry.text.replace(/^Magic Pencil: /, "")), meta(entry));
-    if (entry.op === "file") return element("li", "msg mine", fileLabel(entry), entry.text && element("div", "body", entry.text), meta(entry));
+    if (entry.op === "file") return element("li", "msg mine", fileLabel(entry), entry.text && foldedBody(entry.text, entry.id), meta(entry));
     if (entry.from_page) return element("li", "msg page", element("span", "label", "Sent by the page"), element("div", "body", entry.text), meta(entry));
-    return element("li", "msg mine", element("div", "body", entry.text), meta(entry)); // the owner's comment or quick answer
+    return element("li", "msg mine", foldedBody(entry.text, entry.id), meta(entry)); // the owner's comment or quick answer
+  }
+
+  /** A long text's first two lines, the middle and its last line, cut as the web chat cuts a voice note's transcript (its
+   *  own lines when it has four or more, else about FOLD.lineChars each at a space); null when it is short. */
+  function foldParts(text) {
+    if (text.length <= FOLD.thresholdChars) return null;
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    if (lines.length >= 4) return { head: lines.slice(0, 2).join("\n"), middle: lines.slice(2, -1).join("\n"), tail: lines.at(-1) };
+    let headEnd = text.lastIndexOf(" ", FOLD.lineChars * 2);
+    if (headEnd < FOLD.lineChars) headEnd = FOLD.lineChars * 2;
+    let tailStart = text.indexOf(" ", text.length - FOLD.lineChars);
+    if (tailStart <= headEnd) tailStart = text.length - FOLD.lineChars;
+    return { head: text.slice(0, headEnd).trimEnd(), middle: text.slice(headEnd, tailStart).trim(), tail: text.slice(tailStart).trimStart() };
+  }
+
+  /** The body of an owner's line: its text, or for a long one its head, the ✂ ⋯ ✂ button and its tail, the middle hidden
+   *  until a tap unfolds it in place (another folds it again). The line with message id stays unfolded across redraws. */
+  function foldedBody(text, id) {
+    const parts = foldParts(text);
+    if (!parts || !parts.middle) return element("div", "body", text);
+    const middle = element("div", "", parts.middle);
+    const toggle = element("button", "fold", "✂ ⋯ ✂");
+    middle.hidden = !unfolded.has(id);
+    toggle.ariaExpanded = String(!middle.hidden);
+    toggle.addEventListener("click", () => {
+      const isOpening = middle.hidden;
+      if (isOpening && id) unfolded.add(id);
+      else unfolded.delete(id);
+      middle.hidden = !isOpening;
+      middle.classList.toggle("fresh", isOpening); // fades in on the tap, never on a redraw
+      toggle.ariaExpanded = String(isOpening);
+    });
+    return element("div", "body", element("div", "", parts.head), toggle, middle, element("div", "", parts.tail));
   }
 
   /** The agent's reply: its text as it now reads, its reactions, its time and a play button; a proposal, while it is the
@@ -1478,7 +1515,7 @@
     const status = entry.upload?.status ?? settled?.status ?? entry.status ?? "transcribing";
     const text = status === "heard" ? settled.text : status === "not_sent"
       ? `Not sent: ${VOICE_REASONS[entry.upload.error] ?? "C3 refused it"}.` : VOICE_STATES[status] ?? VOICE_STATES.transcribing;
-    const body = element("div", status === "heard" ? "body" : "body state", text);
+    const body = status === "heard" ? foldedBody(text, entry.id) : element("div", "body state", text);
     const key = entry.upload?.key ?? entry.id;
     if (voiceShown.has(key) && voiceShown.get(key) !== status) body.classList.add("fresh");
     voiceShown.set(key, status);

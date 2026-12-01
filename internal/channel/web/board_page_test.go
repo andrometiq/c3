@@ -452,3 +452,33 @@ func functionBody(t *testing.T, source, declaration string) string {
 	}
 	return source[start : start+end]
 }
+
+// The owner's long lines (a comment, a caption, a voice note's transcript, a
+// line on its way) fold as the web chat folds a voice note's transcript: at its
+// lengths and with its button. The agent's answers and the page's own lines
+// stay whole, as in the web chat.
+func TestTheOwnersLongLinesFoldAsInTheWebChat(t *testing.T) {
+	shell, webChat := readPage(t, "board.js"), readPage(t, "page.html")
+	threshold := regexp.MustCompile(`const TRANSCRIPT_FOLD_THRESHOLD = (\d+);`).FindStringSubmatch(webChat)
+	line := regexp.MustCompile(`const TRANSCRIPT_FOLD_LINE_CHARS = (\d+);`).FindStringSubmatch(webChat)
+	if threshold == nil || line == nil || !strings.Contains(shell, "const FOLD = { thresholdChars: "+threshold[1]+", lineChars: "+line[1]+" };") {
+		t.Error("the board folds at other lengths than the web chat")
+	}
+	fold := functionBody(t, shell, "function foldedBody(")
+	if !strings.Contains(webChat, "toggle.textContent = '✂ ⋯ ✂';") || !strings.Contains(fold, `element("button", "fold", "✂ ⋯ ✂")`) {
+		t.Error("the board's fold button reads differently from the web chat's")
+	}
+	if !strings.Contains(fold, "middle.hidden = !unfolded.has(id);") || !strings.Contains(fold, "if (isOpening && id) unfolded.add(id);") {
+		t.Error("an unfolded line folds again on the next redraw")
+	}
+	rows := functionBody(t, shell, "function rowOf(")
+	if !strings.Contains(functionBody(t, shell, "function voiceRow("), `status === "heard" ? foldedBody(text, entry.id)`) ||
+		!strings.Contains(rows, `return element("li", "msg mine", foldedBody(entry.text, entry.id), meta(entry));`) ||
+		!strings.Contains(rows, "fileLabel(entry), entry.text && foldedBody(entry.text, entry.id)") ||
+		!strings.Contains(functionBody(t, shell, "function threadRows("), "pending.text && foldedBody(pending.text)") {
+		t.Error("an owner's voice transcript, comment, caption or line on its way is not folded")
+	}
+	if strings.Count(shell, "foldedBody(") != 5 || strings.Contains(functionBody(t, shell, "function replyRow("), "foldedBody") {
+		t.Error("something other than the owner's own lines folds")
+	}
+}
