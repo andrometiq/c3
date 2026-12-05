@@ -76,6 +76,16 @@ def test_every_keyterms_part_is_within_the_api_limit():
         assert len(value) <= 50, value
 
 
+def test_terms_the_api_rejects_are_dropped():
+    mod = _load_provider()
+    ok = "x" * 50
+    rejected = ["<tag>", "a[b]", "c{d}", "back\\slash", "y" * 51,
+                "one two three four five six"]
+    mod._VOCAB = {"terms": [{"preferred": t} for t in [ok] + rejected]}
+    body = _send(mod)
+    assert _field_values(body, "keyterms") == [ok]
+
+
 def test_no_keyterms_field_without_vocabulary():
     mod = _load_provider()
     mod._VOCAB = {"terms": []}

@@ -28,14 +28,16 @@ MODEL_ID = "scribe_v2"
 # 2026-07-26 model survey — NOT re-verified against the pricing page here.
 COST_PER_MINUTE_USD = 0.27 / 60.0
 
-# API limits on the keyterms array (docs, 2026-07-26): at most 1000 terms, each
-# under 50 characters and at most 5 words. Terms that violate those are dropped
-# rather than risking a 422 that would take the whole request down. Note also
-# that sending 100+ keyterms triggers a 20-second minimum billing per request —
-# irrelevant for voice notes of any real length.
+# API limits on keyterms (docs): at most 1000 terms, each at most 50 characters
+# and 5 words, and none of the characters < > { } [ ] \. Terms that break those
+# are dropped: one bad term fails the whole request with HTTP 400, and the chain
+# then skips this provider without saying why. Billing: any keyterms add about
+# 20% to the price, and more than 100 terms bill every request as at least 20
+# seconds, which makes short voice notes cost more.
 _MAX_KEYTERMS = 1000
-_MAX_KEYTERM_CHARS = 49
+_MAX_KEYTERM_CHARS = 50
 _MAX_KEYTERM_WORDS = 5
+_BANNED_KEYTERM_CHARS = set("<>{}[]\\")
 
 _EL_KEY = None
 
@@ -87,6 +89,8 @@ def _build_keyterms():
         if not term or term.lower() in seen:
             continue
         if len(term) > _MAX_KEYTERM_CHARS or len(term.split()) > _MAX_KEYTERM_WORDS:
+            continue
+        if _BANNED_KEYTERM_CHARS.intersection(term):
             continue
         seen.add(term.lower())
         out.append(term)
