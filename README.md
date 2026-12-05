@@ -139,7 +139,7 @@ Two, compiled into the broker: `stt` and `tts`.
 | `tts` | Synthesizes speakable reply text as MP3 for voice-capable surfaces | on | `python3`, an API key for at least one provider, and `ffmpeg` for the OpenRouter fallback |
 
 The STT Go hook shells out to four bundled Python providers until one returns a transcript:
-OpenRouter Gemini 3 Flash, Soniox Async v5, ElevenLabs Scribe v2, then Sarvam Saaras v3;
+OpenRouter Gemini 4 Hydrogen, Soniox Async v5, ElevenLabs Scribe v2, then Sarvam Saaras v3;
 `C3_STT_CHAIN` overrides that order. The TTS Go hook shells out until one provider returns
 MP3 audio: Sarvam Bulbul v3, ElevenLabs Flash v2.5, then OpenRouter Gemini TTS;
 `C3_TTS_CHAIN` overrides that order. Both handlers resolve through an explicit config path,

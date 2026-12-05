@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Hermetic test for providers/gemini-3-flash-openrouter.py safety fallback.
+"""Hermetic test for providers/gemini-3-flash-openrouter.py: the safety
+fallback and the reasoning effort.
 
 Gemini can answer an ordinary voice note with no text and a SAFETY finish
 reason. The provider must then ask the fallback model once, return its
 transcript, and raise (not return "no speech") if that model blocks too.
 
+The primary request carries OpenRouter's reasoning.effort: "low" by default,
+C3_STT_GEMINI_REASONING_EFFORT when set, and no reasoning field when that is
+blank. The fallback request never carries it.
+
 Stdlib only, no network: urllib.request.urlopen is replaced with a fake that
-records each request's model and replays canned OpenRouter responses.
+records each request's payload and replays canned OpenRouter responses.
 
 Runnable as:  python3 test_gemini_safety_fallback.py   (or under pytest)
 """
@@ -22,16 +27,28 @@ PROVIDER_PATH = os.path.join(
 
 
 PRIMARY, FALLBACK = "test/primary", "test/fallback"
+EFFORT_ENV = "C3_STT_GEMINI_REASONING_EFFORT"
+UNSET = object()
 
 
-def _load_provider():
+def _load_provider(effort=UNSET):
+    """Load the provider with test models; effort=UNSET leaves the effort
+    variable out of the environment, anything else sets it to that string."""
+    saved = os.environ.pop(EFFORT_ENV, None)
     os.environ["C3_STT_GEMINI_MODEL"] = PRIMARY
     os.environ["C3_STT_GEMINI_FALLBACK_MODEL"] = FALLBACK
-    spec = importlib.util.spec_from_file_location("gemini_or", PROVIDER_PATH)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    os.environ.pop("C3_STT_GEMINI_MODEL")
-    os.environ.pop("C3_STT_GEMINI_FALLBACK_MODEL")
+    if effort is not UNSET:
+        os.environ[EFFORT_ENV] = effort
+    try:
+        spec = importlib.util.spec_from_file_location("gemini_or", PROVIDER_PATH)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        os.environ.pop("C3_STT_GEMINI_MODEL")
+        os.environ.pop("C3_STT_GEMINI_FALLBACK_MODEL")
+        os.environ.pop(EFFORT_ENV, None)
+        if saved is not None:
+            os.environ[EFFORT_ENV] = saved
     mod._OR_KEY = "test-key"
     return mod
 
@@ -44,21 +61,27 @@ def _choice(content, finish="stop", native="STOP"):
 BLOCKED = _choice(None, "content_filter", "SAFETY")
 
 
-def _run(responses):
-    """transcribe() against canned responses; returns (result, models asked)."""
-    prov = _load_provider()
-    asked = []
+def _run_payloads(responses, effort=UNSET):
+    """transcribe() against canned responses; returns (result, payloads sent, provider)."""
+    prov = _load_provider(effort)
+    sent = []
     queue = list(responses)
 
     def fake_urlopen(req, timeout=None):
-        asked.append(json.loads(req.data)["model"])
+        sent.append(json.loads(req.data))
         return io.BytesIO(json.dumps(queue.pop(0)).encode())
 
     prov.urllib.request.urlopen = fake_urlopen
     try:
-        return prov.transcribe("note.ogg", b"OggS"), asked, prov
+        return prov.transcribe("note.ogg", b"OggS"), sent, prov
     except RuntimeError as e:
-        return e, asked, prov
+        return e, sent, prov
+
+
+def _run(responses):
+    """transcribe() against canned responses; returns (result, models asked, provider)."""
+    result, sent, prov = _run_payloads(responses)
+    return result, [p["model"] for p in sent], prov
 
 
 def test_safety_block_asks_fallback_once():
@@ -97,6 +120,36 @@ def test_no_speech_is_not_a_block():
     assert asked == [PRIMARY], asked
     assert result is None, result
     print("PASS test_no_speech_is_not_a_block")
+
+
+def test_reasoning_effort_low_by_default():
+    result, sent, prov = _run_payloads([_choice("hello there")])
+    assert result == "hello there", result
+    assert sent[0]["reasoning"] == {"effort": "low"}, sent[0].get("reasoning")
+    print("PASS test_reasoning_effort_low_by_default")
+
+
+def test_reasoning_effort_follows_env():
+    result, sent, prov = _run_payloads([_choice("hello there")], effort=" medium ")
+    assert sent[0]["reasoning"] == {"effort": "medium"}, sent[0].get("reasoning")
+    print("PASS test_reasoning_effort_follows_env")
+
+
+def test_blank_reasoning_effort_sends_no_field():
+    for blank in ("", "   "):
+        result, sent, prov = _run_payloads([_choice("hello there")], effort=blank)
+        assert result == "hello there", result
+        assert "reasoning" not in sent[0], (blank, sent[0].get("reasoning"))
+    print("PASS test_blank_reasoning_effort_sends_no_field")
+
+
+def test_fallback_request_carries_no_reasoning():
+    result, sent, prov = _run_payloads([BLOCKED, _choice("hello there")])
+    assert [p["model"] for p in sent] == [PRIMARY, FALLBACK], sent
+    assert sent[0]["reasoning"] == {"effort": "low"}, sent[0].get("reasoning")
+    assert "reasoning" not in sent[1], sent[1].get("reasoning")
+    assert result == "hello there", result
+    print("PASS test_fallback_request_carries_no_reasoning")
 
 
 if __name__ == "__main__":

@@ -1756,7 +1756,7 @@ func sttHint(host HostCLI) {
 		fmt.Printf("Y/N prompts above auto-skipped. To enable voice transcription, create %s\n", envPath)
 		fmt.Println("(mode 0600) with at least one of:")
 		fmt.Println()
-		fmt.Println("  OPENROUTER_API_KEY=...   # Gemini 3 Flash (https://openrouter.ai/keys)")
+		fmt.Println("  OPENROUTER_API_KEY=...   # Gemini via OpenRouter (https://openrouter.ai/keys)")
 		fmt.Println("  SARVAM_API_KEY=...       # Saaras v3 (https://dashboard.sarvam.ai)")
 		fmt.Println("  ELEVENLABS_API_KEY=...   # optional, ElevenLabs Scribe v2")
 		fmt.Println()
@@ -1781,11 +1781,12 @@ const sttNotes = `Notes:
 // so collects API keys for the bundled provider chain and writes a 0600
 // env file at ~/.claude/stt.env that the broker's STT subprocess inherits.
 //
-// The default chain is Gemini Flash (via OpenRouter) → Sarvam Saaras v3.
-// Gemini Flash is called out because it handles multilingual audio and
-// mid-sentence language switches well. The exact model id is owned by the
-// provider (stt-pkg/providers/gemini-3-flash-openrouter.py) — don't repeat
-// it here, it drifts.
+// The default chain is Gemini (via OpenRouter) → Sarvam Saaras v3. Gemini
+// is called out because it handles multilingual audio and mid-sentence
+// language switches well. The exact model id, and even its family name
+// (Flash until 2026-12), is owned by the provider
+// (stt-pkg/providers/gemini-3-flash-openrouter.py) — don't repeat it here,
+// it drifts.
 //
 // Returns (written, err). written=true iff the env file was created with
 // at least one key. The caller uses this to decide whether to print a
@@ -1794,9 +1795,9 @@ func promptSTTSetup(r *bufio.Reader) (bool, error) {
 	fmt.Println()
 	fmt.Println("Voice transcription (optional)")
 	fmt.Println("Voice notes from Telegram are transcribed and handed to the CLI as text.")
-	fmt.Println("Default provider chain: Gemini Flash → Sarvam Saaras v3. Gemini Flash")
-	fmt.Println("(the current audio-capable Flash via OpenRouter) handles multilingual")
-	fmt.Println("audio and mid-sentence language switches well.")
+	fmt.Println("Default provider chain: Gemini → Sarvam Saaras v3. Gemini (an")
+	fmt.Println("audio-capable model via OpenRouter) handles multilingual audio and")
+	fmt.Println("mid-sentence language switches well.")
 	fmt.Println()
 	fmt.Print("Set up STT? [Y/n]: ")
 	yes := readBoolDefault(r, true)

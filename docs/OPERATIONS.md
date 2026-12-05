@@ -89,10 +89,15 @@ failed cells with `--cell`.
 - LLM speech-to-text invents fluent transcripts from silent audio whatever the prompt says. The guard
   is the ffmpeg energy gate before any provider (`C3_STT_SILENCE_MAX_DB`, default -50 dB; silence is
   about -91 dB, speech -30 to -3 dB). Quiet but real speech can still be embellished.
-- Default model `google/gemini-3.7-flash` since v0.2.1: no regression against 3.6-flash, better on
-  proper names, half the price. 3.5-flash-lite was rejected (drops long audio). Some errors (a version
-  number rewritten) are a coin flip on every model; never judge a model from one run. The bake-off
-  harness is `plugins/c3/stt/bakeoff/run_bakeoff.py` (`C3_STT_GEMINI_MODEL`).
+- Default model `google/gemini-4-hydrogen` at OpenRouter reasoning effort `low`
+  (`C3_STT_GEMINI_REASONING_EFFORT`; reasoning is mandatory on these models and `low` is the floor).
+  In a staged bake-off it was the only candidate with no regression on any failure axis, and at
+  `low` it scored the same as at `medium` for under a third of the cost. It costs about $0.008 per audio
+  minute, about 2.7x 3.7-flash on a short note. Before it, `google/gemini-3.7-flash` from v0.2.1:
+  no regression against 3.6-flash, better on proper names, half the price. 3.5-flash-lite was
+  rejected (drops long audio). Some errors (a version number rewritten) were a coin flip on every
+  Flash model; never judge a model from one run. The bake-off harness is
+  `plugins/c3/stt/bakeoff/run_bakeoff.py` (`C3_STT_GEMINI_MODEL`).
 
 ## Telegram rendering facts
 

@@ -201,11 +201,17 @@ stderr is the trace.
 
 - Python 3.8+ (standard library only — no PyPI packages)
 - **Gemini provider:** OPENROUTER_API_KEY (env or `~/.claude/stt.env`)
-  - `C3_STT_GEMINI_MODEL` picks the model (default `google/gemini-3.7-flash`).
+  - `C3_STT_GEMINI_MODEL` picks the model (default `google/gemini-4-hydrogen`).
+  - `C3_STT_GEMINI_REASONING_EFFORT` (default `low`) is sent as OpenRouter's
+    `reasoning.effort` on that model's request. Reasoning is mandatory on the
+    current Gemini models and `low` is the lowest effort they accept. Set it
+    blank to send no reasoning field (the model's own default applies), for
+    example with a model that rejects the field.
   - `C3_STT_GEMINI_FALLBACK_MODEL` (default `google/gemini-2.5-flash`) is asked
     once when the first model blocks the audio for safety (finish reason
-    `SAFETY` / `content_filter`, no text). If it blocks too, the provider
-    raises and the chain moves on to the next provider.
+    `SAFETY` / `content_filter`, no text), without a reasoning field. If it
+    blocks too, the provider raises and the chain moves on to the next
+    provider.
 - **Soniox provider:** SONIOX_API_KEY (env or `~/.claude/stt.env`)
 - **ElevenLabs provider:** ELEVENLABS_API_KEY (env or `~/.claude/stt.env`)
 - **Sarvam provider:** SARVAM_API_KEY (env or `~/.claude/stt.env`)

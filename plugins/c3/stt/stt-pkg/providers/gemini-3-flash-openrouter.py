@@ -1,40 +1,72 @@
-"""Gemini Flash STT provider via OpenRouter.
+"""Gemini STT provider via OpenRouter.
 
 Requires: OPENROUTER_API_KEY env var (or in ~/.claude/stt.env)
 
-MODEL FOLLOWS THE CURRENT AUDIO-CAPABLE FLASH. This provider shipped pinned to
-`google/gemini-3-flash-preview` (published 2025-12-17), moved to
-`google/gemini-3.6-flash` on 2026-07-26, and to `google/gemini-3.7-flash`
+MODEL FOLLOWS THE BEST-MEASURED AUDIO-CAPABLE GEMINI. This provider shipped
+pinned to `google/gemini-3-flash-preview` (published 2025-12-17), moved to
+`google/gemini-3.6-flash` on 2026-07-26, to `google/gemini-3.7-flash`
 (published 2026-08-13) on 2026-08-19 after a 20-sample bake-off showed no
-regression on any catalogued failure axis at half the list price. The FILE
-NAME is deliberately unchanged: the filename is the provider's identity in
-every chain string and in existing ~/.claude/stt.env files, and renaming it
-would silently drop the provider out of those chains.
+regression on any catalogued failure axis at half the list price, and to
+`google/gemini-4-hydrogen` at reasoning effort "low" on 2026-12-06 after a
+staged bake-off in which it was the only candidate with no regression on any
+axis, and the first to get a long-standing version-number rewrite right in
+every run (3 of 3). The FILE NAME is deliberately unchanged: the filename is
+the provider's identity in every chain string and in existing
+~/.claude/stt.env files, and renaming it would silently drop the provider out
+of those chains.
 
 Override the model without touching source:
     C3_STT_GEMINI_MODEL=google/gemini-3.1-pro-preview
 (Pro scores materially better than Flash on Tamil in the IIT-Madras "Voice of
 India" benchmark, at ~1.4x the input price — worth measuring on your own audio
 with the bake-off harness before paying for it.)
+
+REASONING EFFORT. OpenRouter's models API marks reasoning mandatory on
+gemini-3.7-flash, 3.8-flash and 4-hydrogen: the default effort is "medium",
+the lowest is "low", and a mandatory model rejects effort "none". Thinking
+cannot be switched off. On the bake-off, hydrogen at "low" scored the same as
+at "medium" on all five samples compared, cost under a third as much and
+answered faster, so the request asks for "low":
+    C3_STT_GEMINI_REASONING_EFFORT=low     (default when unset)
+    C3_STT_GEMINI_REASONING_EFFORT=medium  (any effort the model lists in the
+                                            models API's supported_efforts)
+    C3_STT_GEMINI_REASONING_EFFORT=        (blank: send no reasoning field, so
+                                            the model's own default applies; use
+                                            this for a model that rejects it)
+The field goes on the primary model's request only, never on the safety
+fallback's: the effort was measured for the primary, and the fallback is a
+different, usually older model. Gemini 2.5 models take a thinking budget
+rather than a level; OpenRouter turns an effort into a share of the output
+limit for them (about 20% for "low"), which is not the setting measured here.
 """
 import os, json, base64, urllib.request, urllib.error
 
-# Current audio-capable Gemini Flash on OpenRouter (verified against
-# https://openrouter.ai/api/v1/models on 2026-08-19: created 2026-08-13,
-# input_modalities includes "audio").
-DEFAULT_MODEL = "google/gemini-3.7-flash"
+# Audio-capable Gemini on OpenRouter (verified against
+# https://openrouter.ai/api/v1/models on 2026-12-06: input_modalities includes
+# "audio"; reasoning mandatory, supported efforts xhigh/high/medium/low).
+DEFAULT_MODEL = "google/gemini-4-hydrogen"
 MODEL_ID = os.environ.get("C3_STT_GEMINI_MODEL", "").strip() or DEFAULT_MODEL
 # Google's safety filter sometimes blocks ordinary speech (finish reason SAFETY,
 # no text) on one model and not on another: the request is asked once more here.
 FALLBACK_MODEL = os.environ.get("C3_STT_GEMINI_FALLBACK_MODEL", "").strip() or "google/gemini-2.5-flash"
 
-# All-in estimate, USD per minute of audio, for the bake-off cost column.
-# OpenRouter list price for google/gemini-3.7-flash on 2026-08-19:
-# $0.375/M input tokens, $1.875/M output tokens. Google bills audio at 32
-# tokens per second = 1,920 input tokens/min -> $0.00072/min in. Transcript
-# output at ~150 wpm is ~200 tokens/min -> $0.000375/min out. Total ~=
-# $0.0011/min ($0.065/hr). Re-check when the model or its price changes.
-COST_PER_MINUTE_USD = 0.0011
+# OpenRouter `reasoning.effort` for MODEL_ID's request (see the module
+# docstring). Unset means DEFAULT_REASONING_EFFORT; set but blank means send no
+# reasoning field at all.
+DEFAULT_REASONING_EFFORT = "low"
+_effort_env = os.environ.get("C3_STT_GEMINI_REASONING_EFFORT")
+REASONING_EFFORT = DEFAULT_REASONING_EFFORT if _effort_env is None else _effort_env.strip()
+
+# All-in USD per minute of audio, for the bake-off cost column. Measured, not
+# derived from list price: OpenRouter's per-request usage.cost, summed over a
+# 2026-12-06 bake-off of google/gemini-4-hydrogen at effort "low" (list price
+# $1.50/M input, $7.50/M output, reasoning billed as output): $0.0886 for
+# 10.9 min of audio = $0.0082/min. Every call also pays for the ~830-token
+# prompt and the reasoning, so a short note costs more per minute and a long
+# one less: $0.0033 for an 11.6 s note (~$0.017/min), $0.018 for a 4.5 min
+# note (~$0.004/min). The same 11.6 s note cost $0.0012 on gemini-3.7-flash at
+# its default effort. Re-check when the model, the effort or the price changes.
+COST_PER_MINUTE_USD = 0.0082
 
 # --- Load API key ---
 _OR_KEY = None
@@ -118,7 +150,7 @@ def _build_vocab_prompt():
     return "\n".join(lines)
 
 def transcribe(audio_path: str, audio_bytes: bytes) -> str:
-    """Transcribe audio using Gemini Flash via OpenRouter.
+    """Transcribe audio using Gemini via OpenRouter.
     Returns transcript string or None on failure.
     """
     key = _get_key()
@@ -130,10 +162,11 @@ def transcribe(audio_path: str, audio_bytes: bytes) -> str:
     full_prompt = SYSTEM_PROMPT + _build_vocab_prompt()
 
     model = MODEL_ID
-    content, finish = _ask(key, model, full_prompt, b64)
+    content, finish = _ask(key, model, full_prompt, b64, REASONING_EFFORT)
     if _is_safety_block(finish) and FALLBACK_MODEL != MODEL_ID:
         model = FALLBACK_MODEL
-        content, finish = _ask(key, model, full_prompt, b64)
+        # No effort here: it was measured for the primary model only.
+        content, finish = _ask(key, model, full_prompt, b64, "")
     if _is_safety_block(finish):
         # Not "no speech": say why, so the chain log shows a refusal.
         raise RuntimeError(f"{model} blocked the audio for safety ({finish})")
@@ -142,9 +175,11 @@ def transcribe(audio_path: str, audio_bytes: bytes) -> str:
     return content.strip()
 
 
-def _ask(key: str, model: str, prompt: str, b64: str) -> tuple:
-    """One chat request; returns (content, comma-joined finish reasons)."""
-    payload = json.dumps({
+def _ask(key: str, model: str, prompt: str, b64: str, effort: str) -> tuple:
+    """One chat request; returns (content, comma-joined finish reasons).
+
+    effort is OpenRouter's reasoning.effort; blank sends no reasoning field."""
+    body = {
         "model": model,
         "temperature": 0,
         "messages": [
@@ -154,7 +189,10 @@ def _ask(key: str, model: str, prompt: str, b64: str) -> tuple:
                 {"type": "input_audio", "input_audio": {"data": b64, "format": "ogg"}}
             ]}
         ]
-    }).encode()
+    }
+    if effort:
+        body["reasoning"] = {"effort": effort}
+    payload = json.dumps(body).encode()
 
     req = urllib.request.Request(
         "https://openrouter.ai/api/v1/chat/completions",

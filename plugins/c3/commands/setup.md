@@ -37,7 +37,7 @@ c3-broker setup pair group --code <GENERATED_CODE> --name main --timeout-sec 240
 
 `--name` is the config name for the group (omit it to default to the group's Telegram title, else "main"). On success it prints the captured chat id and records the group, `default_group` (if unset), and the allowlist entry. If it expires, the usual causes are bot privacy mode still enabled (@BotFather → `/setprivacy` → Disable) or the bot not actually in the group. Last resort: `c3-broker setup pair group --id <chat_id> --name main`.
 
-**Step 4 — voice transcription (optional, recommended).** Ask once. Voice notes are transcribed via a provider chain — default: Gemini 3 Flash (`google/gemini-3-flash-preview` via OpenRouter; handles multilingual audio and mid-sentence language switches well) → Sarvam Saaras v3 fallback. Keys: OpenRouter https://openrouter.ai/keys, Sarvam https://dashboard.sarvam.ai. If yes, offer two paths and let the user choose:
+**Step 4 — voice transcription (optional, recommended).** Ask once. Voice notes are transcribed via a provider chain — default: Gemini 4 Hydrogen (`google/gemini-4-hydrogen` via OpenRouter; handles multilingual audio and mid-sentence language switches well) → Sarvam Saaras v3 fallback. Keys: OpenRouter https://openrouter.ai/keys, Sarvam https://dashboard.sarvam.ai. If yes, offer two paths and let the user choose:
 
 - Privacy-first: the user runs `c3-broker setup stt` in any terminal themselves (keys stay out of this chat).
 - Quick: the user pastes the key(s) here and you run (empty string for a provider they skip):
