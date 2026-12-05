@@ -31,11 +31,14 @@ EFFORT_ENV = "C3_STT_GEMINI_REASONING_EFFORT"
 UNSET = object()
 
 
-def _load_provider(effort=UNSET):
+def _load_provider(effort=UNSET, model=PRIMARY):
     """Load the provider with test models; effort=UNSET leaves the effort
-    variable out of the environment, anything else sets it to that string."""
+    variable out of the environment, anything else sets it to that string.
+    model=None loads with no model override (the shipped default model)."""
     saved = os.environ.pop(EFFORT_ENV, None)
-    os.environ["C3_STT_GEMINI_MODEL"] = PRIMARY
+    os.environ.pop("C3_STT_GEMINI_MODEL", None)
+    if model is not None:
+        os.environ["C3_STT_GEMINI_MODEL"] = model
     os.environ["C3_STT_GEMINI_FALLBACK_MODEL"] = FALLBACK
     if effort is not UNSET:
         os.environ[EFFORT_ENV] = effort
@@ -44,7 +47,7 @@ def _load_provider(effort=UNSET):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
     finally:
-        os.environ.pop("C3_STT_GEMINI_MODEL")
+        os.environ.pop("C3_STT_GEMINI_MODEL", None)
         os.environ.pop("C3_STT_GEMINI_FALLBACK_MODEL")
         os.environ.pop(EFFORT_ENV, None)
         if saved is not None:
@@ -61,9 +64,9 @@ def _choice(content, finish="stop", native="STOP"):
 BLOCKED = _choice(None, "content_filter", "SAFETY")
 
 
-def _run_payloads(responses, effort=UNSET):
+def _run_payloads(responses, effort=UNSET, model=PRIMARY):
     """transcribe() against canned responses; returns (result, payloads sent, provider)."""
-    prov = _load_provider(effort)
+    prov = _load_provider(effort, model)
     sent = []
     queue = list(responses)
 
@@ -122,11 +125,21 @@ def test_no_speech_is_not_a_block():
     print("PASS test_no_speech_is_not_a_block")
 
 
-def test_reasoning_effort_low_by_default():
-    result, sent, prov = _run_payloads([_choice("hello there")])
+def test_default_model_is_hydrogen_at_low_effort():
+    result, sent, prov = _run_payloads([_choice("hello there")], model=None)
     assert result == "hello there", result
+    assert sent[0]["model"] == "google/gemini-4-hydrogen", sent[0]["model"]
     assert sent[0]["reasoning"] == {"effort": "low"}, sent[0].get("reasoning")
-    print("PASS test_reasoning_effort_low_by_default")
+    print("PASS test_default_model_is_hydrogen_at_low_effort")
+
+
+def test_model_override_keeps_its_own_effort():
+    # "low" was measured on the default model only; an override such as a
+    # rollback to an older model must not silently inherit it.
+    result, sent, prov = _run_payloads([_choice("hello there")])
+    assert sent[0]["model"] == PRIMARY, sent[0]["model"]
+    assert "reasoning" not in sent[0], sent[0].get("reasoning")
+    print("PASS test_model_override_keeps_its_own_effort")
 
 
 def test_reasoning_effort_follows_env():
@@ -144,15 +157,15 @@ def test_blank_reasoning_effort_sends_no_field():
 
 
 def test_fallback_request_carries_no_reasoning():
-    result, sent, prov = _run_payloads([BLOCKED, _choice("hello there")])
-    assert [p["model"] for p in sent] == [PRIMARY, FALLBACK], sent
+    result, sent, prov = _run_payloads([BLOCKED, _choice("hello there")], model=None)
+    assert [p["model"] for p in sent] == ["google/gemini-4-hydrogen", FALLBACK], sent
     assert sent[0]["reasoning"] == {"effort": "low"}, sent[0].get("reasoning")
     assert "reasoning" not in sent[1], sent[1].get("reasoning")
     assert result == "hello there", result
     print("PASS test_fallback_request_carries_no_reasoning")
 
 
-def test_default_fallback_is_a_live_model_other_than_the_primary():
+def test_default_fallback_is_3_7_flash_not_the_primary():
     # gemini-2.5-flash, the old default, is gone from OpenRouter (404), so a
     # safety block skipped straight to the next provider. Load with no env.
     for var in ("C3_STT_GEMINI_MODEL", "C3_STT_GEMINI_FALLBACK_MODEL"):
@@ -162,7 +175,26 @@ def test_default_fallback_is_a_live_model_other_than_the_primary():
     spec.loader.exec_module(mod)
     assert mod.FALLBACK_MODEL == "google/gemini-3.7-flash", mod.FALLBACK_MODEL
     assert mod.FALLBACK_MODEL != mod.MODEL_ID, (mod.FALLBACK_MODEL, mod.MODEL_ID)
-    print("PASS test_default_fallback_is_a_live_model_other_than_the_primary")
+    print("PASS test_default_fallback_is_3_7_flash_not_the_primary")
+
+
+def test_http_error_says_why():
+    import urllib.error
+    prov = _load_provider()
+
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(
+            "https://openrouter.ai/api/v1/chat/completions", 400, "Bad Request", {},
+            io.BytesIO(b'{"error":{"message":"effort none is not supported"}}'))
+
+    prov.urllib.request.urlopen = fake_urlopen
+    try:
+        prov.transcribe("note.ogg", b"OggS")
+    except RuntimeError as e:
+        assert "400" in str(e) and "effort none is not supported" in str(e), str(e)
+    else:
+        raise AssertionError("expected RuntimeError")
+    print("PASS test_http_error_says_why")
 
 
 if __name__ == "__main__":

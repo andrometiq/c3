@@ -51,7 +51,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROVIDERS_DIR = os.path.join(SCRIPT_DIR, "providers")
 
 # --- Energy / silence gate ---
-# An LLM-based STT provider (Gemini 3 Flash via OpenRouter) will confabulate a
+# An LLM-based STT provider (Gemini via OpenRouter) will confabulate a
 # fluent, ENTIRELY-INVENTED transcript when handed silent/near-silent audio —
 # even with explicit anti-fabrication + <<NO_SPEECH>> rules in its system prompt
 # (confirmed by live test: pure digital silence -> a full fabricated lecture).

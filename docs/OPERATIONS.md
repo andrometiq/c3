@@ -90,7 +90,8 @@ failed cells with `--cell`.
   is the ffmpeg energy gate before any provider (`C3_STT_SILENCE_MAX_DB`, default -50 dB; silence is
   about -91 dB, speech -30 to -3 dB). Quiet but real speech can still be embellished.
 - Default model `google/gemini-4-hydrogen` at OpenRouter reasoning effort `low`
-  (`C3_STT_GEMINI_REASONING_EFFORT`; reasoning is mandatory on these models and `low` is the floor).
+  (`C3_STT_GEMINI_REASONING_EFFORT`; reasoning is mandatory on these models and `low` is the floor). A
+  `C3_STT_GEMINI_MODEL` override keeps that model's own default effort unless the variable is set too.
   In a staged bake-off it was the only candidate with no regression on any failure axis, and at
   `low` it scored the same as at `medium` for under a third of the cost. It costs about $0.008 per audio
   minute, about 2.7x 3.7-flash on a short note. Before it, `google/gemini-3.7-flash` from v0.2.1:

@@ -27,7 +27,10 @@ the lowest is "low", and a mandatory model rejects effort "none". Thinking
 cannot be switched off. On the bake-off, hydrogen at "low" scored the same as
 at "medium" on all five samples compared, cost under a third as much and
 answered faster, so the request asks for "low":
-    C3_STT_GEMINI_REASONING_EFFORT=low     (default when unset)
+    C3_STT_GEMINI_REASONING_EFFORT=low     (default when unset, for the default
+                                            model only: a C3_STT_GEMINI_MODEL
+                                            override keeps that model's own
+                                            default unless this is set too)
     C3_STT_GEMINI_REASONING_EFFORT=medium  (any effort the model lists in the
                                             models API's supported_efforts)
     C3_STT_GEMINI_REASONING_EFFORT=        (blank: send no reasoning field, so
@@ -56,11 +59,18 @@ DEFAULT_FALLBACK_MODEL = "google/gemini-3.7-flash"
 FALLBACK_MODEL = os.environ.get("C3_STT_GEMINI_FALLBACK_MODEL", "").strip() or DEFAULT_FALLBACK_MODEL
 
 # OpenRouter `reasoning.effort` for MODEL_ID's request (see the module
-# docstring). Unset means DEFAULT_REASONING_EFFORT; set but blank means send no
-# reasoning field at all.
+# docstring). Set means that value (blank: send no reasoning field). Unset means
+# DEFAULT_REASONING_EFFORT for DEFAULT_MODEL only: "low" was measured on that
+# model, and on gemini-3.8-flash it made names worse, so a model override keeps
+# the model's own default effort.
 DEFAULT_REASONING_EFFORT = "low"
 _effort_env = os.environ.get("C3_STT_GEMINI_REASONING_EFFORT")
-REASONING_EFFORT = DEFAULT_REASONING_EFFORT if _effort_env is None else _effort_env.strip()
+if _effort_env is not None:
+    REASONING_EFFORT = _effort_env.strip()
+elif MODEL_ID == DEFAULT_MODEL:
+    REASONING_EFFORT = DEFAULT_REASONING_EFFORT
+else:
+    REASONING_EFFORT = ""
 
 # All-in USD per minute of audio, for the bake-off cost column. Measured, not
 # derived from list price: OpenRouter's per-request usage.cost, summed over a
@@ -208,8 +218,14 @@ def _ask(key: str, model: str, prompt: str, b64: str, effort: str) -> tuple:
         }
     )
 
-    with urllib.request.urlopen(req, timeout=90) as resp:
-        choice = json.loads(resp.read()).get("choices", [{}])[0]
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            choice = json.loads(resp.read()).get("choices", [{}])[0]
+    except urllib.error.HTTPError as e:
+        # Say why: a bare "HTTP Error 400: Bad Request" hides OpenRouter's
+        # reason (for example a reasoning effort the model rejects).
+        detail = e.read().decode(errors="replace")[:300]
+        raise RuntimeError(f"OpenRouter HTTP {e.code} for {model}: {detail}") from None
     content = choice.get("message", {}).get("content", "") or ""
     # OpenRouter normalises finish_reason ("content_filter") and passes
     # Gemini's own reason ("SAFETY", ...) in native_finish_reason; keep both.

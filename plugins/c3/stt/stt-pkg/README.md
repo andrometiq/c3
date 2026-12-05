@@ -29,7 +29,7 @@ stt-pkg/
 ├── stt.py                                  # Main entry point
 ├── vocabulary.txt                          # Optional domain-vocabulary biasing
 ├── providers/
-│   ├── gemini-3-flash-openrouter.py        # Gemini Flash via OpenRouter   (chain 1)
+│   ├── gemini-3-flash-openrouter.py        # Gemini via OpenRouter         (chain 1)
 │   ├── soniox-stt-async-v5.py              # Soniox async v5               (chain 2)
 │   ├── elevenlabs-scribe-v2.py             # ElevenLabs Scribe v2          (chain 3)
 │   ├── sarvam-saaras-v3.py                 # Sarvam AI Saaras v3           (chain 4)
@@ -202,7 +202,8 @@ stderr is the trace.
 - Python 3.8+ (standard library only — no PyPI packages)
 - **Gemini provider:** OPENROUTER_API_KEY (env or `~/.claude/stt.env`)
   - `C3_STT_GEMINI_MODEL` picks the model (default `google/gemini-4-hydrogen`).
-  - `C3_STT_GEMINI_REASONING_EFFORT` (default `low`) is sent as OpenRouter's
+  - `C3_STT_GEMINI_REASONING_EFFORT` (default `low` for the default model; a
+    `C3_STT_GEMINI_MODEL` override keeps that model's own default) is sent as OpenRouter's
     `reasoning.effort` on that model's request. Reasoning is mandatory on the
     current Gemini models and `low` is the lowest effort they accept. Set it
     blank to send no reasoning field (the model's own default applies), for
