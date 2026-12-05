@@ -48,7 +48,12 @@ DEFAULT_MODEL = "google/gemini-4-hydrogen"
 MODEL_ID = os.environ.get("C3_STT_GEMINI_MODEL", "").strip() or DEFAULT_MODEL
 # Google's safety filter sometimes blocks ordinary speech (finish reason SAFETY,
 # no text) on one model and not on another: the request is asked once more here.
-FALLBACK_MODEL = os.environ.get("C3_STT_GEMINI_FALLBACK_MODEL", "").strip() or "google/gemini-2.5-flash"
+# The previous default, google/gemini-2.5-flash, has no endpoint on OpenRouter
+# any more (404, checked 2026-12-06), so a safety block went straight to the next
+# provider. gemini-3.7-flash is the last default, measured on the same bake-off
+# corpus with no regression on any axis.
+DEFAULT_FALLBACK_MODEL = "google/gemini-3.7-flash"
+FALLBACK_MODEL = os.environ.get("C3_STT_GEMINI_FALLBACK_MODEL", "").strip() or DEFAULT_FALLBACK_MODEL
 
 # OpenRouter `reasoning.effort` for MODEL_ID's request (see the module
 # docstring). Unset means DEFAULT_REASONING_EFFORT; set but blank means send no

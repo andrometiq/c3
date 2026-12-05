@@ -152,6 +152,19 @@ def test_fallback_request_carries_no_reasoning():
     print("PASS test_fallback_request_carries_no_reasoning")
 
 
+def test_default_fallback_is_a_live_model_other_than_the_primary():
+    # gemini-2.5-flash, the old default, is gone from OpenRouter (404), so a
+    # safety block skipped straight to the next provider. Load with no env.
+    for var in ("C3_STT_GEMINI_MODEL", "C3_STT_GEMINI_FALLBACK_MODEL"):
+        os.environ.pop(var, None)
+    spec = importlib.util.spec_from_file_location("gemini_or_defaults", PROVIDER_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.FALLBACK_MODEL == "google/gemini-3.7-flash", mod.FALLBACK_MODEL
+    assert mod.FALLBACK_MODEL != mod.MODEL_ID, (mod.FALLBACK_MODEL, mod.MODEL_ID)
+    print("PASS test_default_fallback_is_a_live_model_other_than_the_primary")
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):

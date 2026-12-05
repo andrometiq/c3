@@ -207,7 +207,7 @@ stderr is the trace.
     current Gemini models and `low` is the lowest effort they accept. Set it
     blank to send no reasoning field (the model's own default applies), for
     example with a model that rejects the field.
-  - `C3_STT_GEMINI_FALLBACK_MODEL` (default `google/gemini-2.5-flash`) is asked
+  - `C3_STT_GEMINI_FALLBACK_MODEL` (default `google/gemini-3.7-flash`) is asked
     once when the first model blocks the audio for safety (finish reason
     `SAFETY` / `content_filter`, no text), without a reasoning field. If it
     blocks too, the provider raises and the chain moves on to the next
