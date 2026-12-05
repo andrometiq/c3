@@ -136,9 +136,10 @@ def transcribe(audio_path: str, audio_bytes: bytes) -> str | None:
 
     fields = [("model_id", MODEL_ID)]
     keyterms = _build_keyterms()
-    if keyterms:
-        # Sent as a JSON array string — the documented multipart encoding.
-        fields.append(("keyterms", json.dumps(keyterms)))
+    # One `keyterms` part per term: the API reads the field as a repeated
+    # multipart value. A single JSON-array string counts as one term, and once
+    # it passes 50 characters every request fails with HTTP 400.
+    fields.extend(("keyterms", term) for term in keyterms)
 
     body, boundary = _multipart(fields, filename, mime, audio_bytes)
 
