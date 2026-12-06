@@ -1783,8 +1783,8 @@ const sttNotes = `Notes:
 //
 // The default chain is Gemini (via OpenRouter) → Sarvam Saaras v3. Gemini
 // is called out because it handles multilingual audio and mid-sentence
-// language switches well. The exact model id, and even its family name
-// (Flash until 2026-12), is owned by the provider
+// language switches well. The exact model id, and even its family name,
+// is owned by the provider
 // (stt-pkg/providers/gemini-3-flash-openrouter.py) — don't repeat it here,
 // it drifts.
 //

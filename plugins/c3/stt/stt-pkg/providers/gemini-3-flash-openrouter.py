@@ -8,9 +8,11 @@ pinned to `google/gemini-3-flash-preview` (published 2025-12-17), moved to
 (published 2026-08-13) on 2026-08-19 after a 20-sample bake-off showed no
 regression on any catalogued failure axis at half the list price, and to
 `google/gemini-4-hydrogen` at reasoning effort "low" on 2026-12-06 after a
-staged bake-off in which it was the only candidate with no regression on any
-axis, and the first to get a long-standing version-number rewrite right in
-every run (3 of 3). The FILE NAME is deliberately unchanged: the filename is
+staged bake-off in which it was the only new candidate with no regression on
+any axis, and back to `google/gemini-3.7-flash`, now at effort "low", the same
+day: on the same staged corpus 3.7-flash at "low" also passed every axis, got
+the version-number rewrite right in every run (4 of 4), and cost about a third
+as much as hydrogen at "low". The FILE NAME is deliberately unchanged: the filename is
 the provider's identity in every chain string and in existing
 ~/.claude/stt.env files, and renaming it would silently drop the provider out
 of those chains.
@@ -24,9 +26,10 @@ with the bake-off harness before paying for it.)
 REASONING EFFORT. OpenRouter's models API marks reasoning mandatory on
 gemini-3.7-flash, 3.8-flash and 4-hydrogen: the default effort is "medium",
 the lowest is "low", and a mandatory model rejects effort "none". Thinking
-cannot be switched off. On the bake-off, hydrogen at "low" scored the same as
-at "medium" on all five samples compared, cost under a third as much and
-answered faster, so the request asks for "low":
+cannot be switched off. On the 2026-12-06 bake-off, 3.7-flash at "low" passed
+every axis it passed at "medium", spent almost no reasoning tokens and cost
+about a fifth less per short note (hydrogen at "low" likewise matched its
+"medium" at under a third of the cost), so the request asks for "low":
     C3_STT_GEMINI_REASONING_EFFORT=low     (default when unset, for the default
                                             model only: a C3_STT_GEMINI_MODEL
                                             override keeps that model's own
@@ -38,7 +41,10 @@ answered faster, so the request asks for "low":
                                             this for a model that rejects it)
 The field goes on the primary model's request only, never on the safety
 fallback's: the effort was measured for the primary, and the fallback is a
-different, usually older model. Gemini 2.5 models take a thinking budget
+different model that runs at its own default. Setting C3_STT_GEMINI_MODEL to
+the fallback model turns the safety retry off (the same model is not asked
+twice); set C3_STT_GEMINI_FALLBACK_MODEL as well to keep one. Gemini 2.5
+models take a thinking budget
 rather than a level; OpenRouter turns an effort into a share of the output
 limit for them (about 20% for "low"), which is not the setting measured here.
 """
@@ -46,16 +52,18 @@ import os, json, base64, urllib.request, urllib.error
 
 # Audio-capable Gemini on OpenRouter (verified against
 # https://openrouter.ai/api/v1/models on 2026-12-06: input_modalities includes
-# "audio"; reasoning mandatory, supported efforts xhigh/high/medium/low).
-DEFAULT_MODEL = "google/gemini-4-hydrogen"
+# "audio"; reasoning mandatory, supported efforts high/medium/low, default
+# medium).
+DEFAULT_MODEL = "google/gemini-3.7-flash"
 MODEL_ID = os.environ.get("C3_STT_GEMINI_MODEL", "").strip() or DEFAULT_MODEL
 # Google's safety filter sometimes blocks ordinary speech (finish reason SAFETY,
 # no text) on one model and not on another: the request is asked once more here.
 # The previous default, google/gemini-2.5-flash, has no endpoint on OpenRouter
 # any more (404, checked 2026-12-06), so a safety block went straight to the next
-# provider. gemini-3.7-flash is the last default, measured on the same bake-off
-# corpus with no regression on any axis.
-DEFAULT_FALLBACK_MODEL = "google/gemini-3.7-flash"
+# provider. gemini-4-hydrogen passed the same 2026-12-06 bake-off corpus with no
+# regression on any axis. It runs at its own default effort here and costs more
+# per call, which is fine for a request made only after a safety block.
+DEFAULT_FALLBACK_MODEL = "google/gemini-4-hydrogen"
 FALLBACK_MODEL = os.environ.get("C3_STT_GEMINI_FALLBACK_MODEL", "").strip() or DEFAULT_FALLBACK_MODEL
 
 # OpenRouter `reasoning.effort` for MODEL_ID's request (see the module
@@ -74,14 +82,16 @@ else:
 
 # All-in USD per minute of audio, for the bake-off cost column. Measured, not
 # derived from list price: OpenRouter's per-request usage.cost, summed over a
-# 2026-12-06 bake-off of google/gemini-4-hydrogen at effort "low" (list price
-# $1.50/M input, $7.50/M output, reasoning billed as output): $0.0886 for
-# 10.9 min of audio = $0.0082/min. Every call also pays for the ~830-token
-# prompt and the reasoning, so a short note costs more per minute and a long
-# one less: $0.0033 for an 11.6 s note (~$0.017/min), $0.018 for a 4.5 min
-# note (~$0.004/min). The same 11.6 s note cost $0.0012 on gemini-3.7-flash at
-# its default effort. Re-check when the model, the effort or the price changes.
-COST_PER_MINUTE_USD = 0.0082
+# 2026-12-06 bake-off of google/gemini-3.7-flash at effort "low" (list price
+# $0.75/M input, $3.75/M output, reasoning billed as output): $0.0318 for
+# 10.9 min of audio = $0.0029/min. Every call also pays for the ~830-token
+# prompt, so a short note costs more per minute and a long one less: $0.0009
+# for an 11.6 s note (~$0.005/min), $0.0087 for a 4.5 min note (~$0.002/min).
+# The 11.6 s note cost $0.0012 at 3.7-flash's default effort (the 4.5 min one
+# was not measured there). The two notes cost $0.0033 and $0.018 on
+# gemini-4-hydrogen at "low" ($0.0082/min overall). Re-check when the model,
+# the effort or the price changes.
+COST_PER_MINUTE_USD = 0.0029
 
 # --- Load API key ---
 _OR_KEY = None

@@ -125,12 +125,12 @@ def test_no_speech_is_not_a_block():
     print("PASS test_no_speech_is_not_a_block")
 
 
-def test_default_model_is_hydrogen_at_low_effort():
+def test_default_model_is_3_7_flash_at_low_effort():
     result, sent, prov = _run_payloads([_choice("hello there")], model=None)
     assert result == "hello there", result
-    assert sent[0]["model"] == "google/gemini-4-hydrogen", sent[0]["model"]
+    assert sent[0]["model"] == "google/gemini-3.7-flash", sent[0]["model"]
     assert sent[0]["reasoning"] == {"effort": "low"}, sent[0].get("reasoning")
-    print("PASS test_default_model_is_hydrogen_at_low_effort")
+    print("PASS test_default_model_is_3_7_flash_at_low_effort")
 
 
 def test_model_override_keeps_its_own_effort():
@@ -158,14 +158,14 @@ def test_blank_reasoning_effort_sends_no_field():
 
 def test_fallback_request_carries_no_reasoning():
     result, sent, prov = _run_payloads([BLOCKED, _choice("hello there")], model=None)
-    assert [p["model"] for p in sent] == ["google/gemini-4-hydrogen", FALLBACK], sent
+    assert [p["model"] for p in sent] == ["google/gemini-3.7-flash", FALLBACK], sent
     assert sent[0]["reasoning"] == {"effort": "low"}, sent[0].get("reasoning")
     assert "reasoning" not in sent[1], sent[1].get("reasoning")
     assert result == "hello there", result
     print("PASS test_fallback_request_carries_no_reasoning")
 
 
-def test_default_fallback_is_3_7_flash_not_the_primary():
+def test_default_fallback_is_hydrogen_not_the_primary():
     # gemini-2.5-flash, the old default, is gone from OpenRouter (404), so a
     # safety block skipped straight to the next provider. Load with no env.
     for var in ("C3_STT_GEMINI_MODEL", "C3_STT_GEMINI_FALLBACK_MODEL"):
@@ -173,9 +173,9 @@ def test_default_fallback_is_3_7_flash_not_the_primary():
     spec = importlib.util.spec_from_file_location("gemini_or_defaults", PROVIDER_PATH)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert mod.FALLBACK_MODEL == "google/gemini-3.7-flash", mod.FALLBACK_MODEL
+    assert mod.FALLBACK_MODEL == "google/gemini-4-hydrogen", mod.FALLBACK_MODEL
     assert mod.FALLBACK_MODEL != mod.MODEL_ID, (mod.FALLBACK_MODEL, mod.MODEL_ID)
-    print("PASS test_default_fallback_is_3_7_flash_not_the_primary")
+    print("PASS test_default_fallback_is_hydrogen_not_the_primary")
 
 
 def test_http_error_says_why():

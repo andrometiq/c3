@@ -89,15 +89,15 @@ failed cells with `--cell`.
 - LLM speech-to-text invents fluent transcripts from silent audio whatever the prompt says. The guard
   is the ffmpeg energy gate before any provider (`C3_STT_SILENCE_MAX_DB`, default -50 dB; silence is
   about -91 dB, speech -30 to -3 dB). Quiet but real speech can still be embellished.
-- Default model `google/gemini-4-hydrogen` at OpenRouter reasoning effort `low`
+- Default model `google/gemini-3.7-flash` at OpenRouter reasoning effort `low`
   (`C3_STT_GEMINI_REASONING_EFFORT`; reasoning is mandatory on these models and `low` is the floor). A
   `C3_STT_GEMINI_MODEL` override keeps that model's own default effort unless the variable is set too.
-  In a staged bake-off it was the only candidate with no regression on any failure axis, and at
-  `low` it scored the same as at `medium` for under a third of the cost. It costs about $0.008 per audio
-  minute, about 2.7x 3.7-flash on a short note. Before it, `google/gemini-3.7-flash` from v0.2.1:
-  no regression against 3.6-flash, better on proper names, half the price. 3.5-flash-lite was
-  rejected (drops long audio). Some errors (a version number rewritten) were a coin flip on every
-  Flash model; never judge a model from one run. The bake-off harness is
+  3.7-flash has been the default since v0.2.1 (no regression against 3.6-flash, better on proper names,
+  half the price). In a staged bake-off at `low` it passed every failure axis, used almost no reasoning
+  tokens and cost about a fifth less per short note than at its default `medium`: about $0.003 per
+  audio minute. `google/gemini-4-hydrogen` at `low` passed the same bake-off at about 2.8x the cost
+  and is the safety fallback. 3.5-flash-lite was rejected (drops long audio). Some errors (a version
+  number rewritten) were a coin flip on every Flash model; never judge a model from one run. The bake-off harness is
   `plugins/c3/stt/bakeoff/run_bakeoff.py` (`C3_STT_GEMINI_MODEL`).
 
 ## Telegram rendering facts
