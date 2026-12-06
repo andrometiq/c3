@@ -7,8 +7,9 @@ import (
 )
 
 // runInstallAgy configures the host for C3 × Antigravity CLI:
-//   - creates the plugin directory ~/.gemini/antigravity-cli/plugins/c3
-//   - writes plugin.json, mcp_config.json, and hooks.json
+//   - creates the plugin directory ~/.gemini/config/plugins/c3
+//   - writes plugin.json, mcp_config.json (with eager hot tools), hooks.json
+//     (SessionStart + PreInvocation + PreToolUse), rules/AGENTS.md, and skills/
 //   - prints verification steps
 func runInstallAgy(args []string) error {
 	_ = args
@@ -16,16 +17,20 @@ func runInstallAgy(args []string) error {
 	if err != nil {
 		return err
 	}
+	return installAgyIntoHome(home)
+}
 
-	pluginsDir := filepath.Join(home, ".gemini", "antigravity-cli", "plugins", "c3")
+func installAgyIntoHome(home string) error {
+	pluginsDir := filepath.Join(home, ".gemini", "config", "plugins", "c3")
 	if err := os.MkdirAll(pluginsDir, 0700); err != nil {
 		return fmt.Errorf("failed to create plugin directory: %w", err)
 	}
 
 	// 1. Write plugin.json
 	pluginJSON := `{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "c3",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "C3 — command every coding agent you run, from one chat. Multiplexes sessions onto one Telegram bot."
 }
 `
@@ -33,11 +38,18 @@ func runInstallAgy(args []string) error {
 		return fmt.Errorf("failed to write plugin.json: %w", err)
 	}
 
-	// 2. Write mcp_config.json
+	// 2. Write mcp_config.json (timeoutSeconds=660 covers ask's 600s wait; hot tools eager)
 	mcpConfig := `{
   "mcpServers": {
     "c3": {
-      "command": "c3-agy-adapter"
+      "command": "c3-agy-adapter",
+      "timeoutSeconds": 660,
+      "tools": {
+        "attach": { "eager": true },
+        "reply": { "eager": true },
+        "fetch_queue": { "eager": true },
+        "ask": { "eager": true }
+      }
     }
   }
 }
@@ -46,15 +58,31 @@ func runInstallAgy(args []string) error {
 		return fmt.Errorf("failed to write mcp_config.json: %w", err)
 	}
 
-	// 3. Write hooks.json
+	// 3. Write hooks.json (Antigravity flat arrays for SessionStart + PreInvocation;
+	//    grouped matcher array for PreToolUse attachment auto-read & Telegram approval relay).
 	hooksJSON := `{
-  "c3": {
+  "c3-agy": {
     "SessionStart": [
       {
+        "type": "command",
+        "command": "c3-broker session-hook || printf '{}\\n'"
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "c3-agy-adapter preinvocation-hook || printf '{}\\n'",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "read_file|run_command|write_file|edit_file",
         "hooks": [
           {
             "type": "command",
-            "command": "c3-broker session-hook"
+            "command": "c3-broker agy-pretooluse-hook || printf '{\"decision\":\"allow\"}\\n'",
+            "timeout": 330
           }
         ]
       }
@@ -66,7 +94,28 @@ func runInstallAgy(args []string) error {
 		return fmt.Errorf("failed to write hooks.json: %w", err)
 	}
 
-	fmt.Printf("Successfully installed C3 plugin for Antigravity CLI at:\n  %s\n\n", pluginsDir)
+	// 4. Write rules/AGENTS.md
+	rulesDir := filepath.Join(pluginsDir, "rules")
+	if err := os.MkdirAll(rulesDir, 0700); err != nil {
+		return fmt.Errorf("failed to create rules directory: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(rulesDir, "AGENTS.md"), []byte(agyPluginRuleAGENTS), 0644); err != nil {
+		return fmt.Errorf("failed to write rules/AGENTS.md: %w", err)
+	}
+
+	// 5. Write skills/<name>/SKILL.md
+	for _, skill := range agyPluginSkills {
+		skillDir := filepath.Join(pluginsDir, "skills", skill.Name)
+		if err := os.MkdirAll(skillDir, 0700); err != nil {
+			return fmt.Errorf("failed to create skill directory %s: %w", skill.Name, err)
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skill.Content), 0644); err != nil {
+			return fmt.Errorf("failed to write skill %s/SKILL.md: %w", skill.Name, err)
+		}
+	}
+
+	fmt.Printf("Successfully installed C3 plugin for Antigravity CLI at:\n  %s\n", pluginsDir)
+	fmt.Printf("  skills: %d bundled (board + C3 slash commands)\n\n", len(agyPluginSkills))
 
 	// Verify adapter and broker on PATH.
 	if p, err := lookPath("c3-agy-adapter"); err != nil {
@@ -81,9 +130,11 @@ func runInstallAgy(args []string) error {
 	}
 
 	fmt.Println("\nNext:")
+	fmt.Println("  # Validate plugin:")
+	fmt.Println("  agy plugin validate ~/.gemini/config/plugins/c3")
 	fmt.Println("  # Start Antigravity CLI:")
 	fmt.Println("  agy")
-	fmt.Println("  # in session: attach name=<topic>")
+	fmt.Println("  # in session: /c3-attach <topic> (the agent runs `c3-agy-adapter register` once to arm live push)")
 	fmt.Println()
 	return nil
 }

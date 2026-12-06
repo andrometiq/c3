@@ -150,7 +150,33 @@ func (b *Broker) awaitAutoOutcome(r *autoRequest, waiter *autoWaiter, frames <-c
 			b.finishAutoAnnouncement(r, waiter, err)
 			return
 		case !isLive:
-			writeAutoDecision(waiter.conn, r.deadline, autoNone)
+			decision := autoNone
+			writeDeadline := r.deadline
+			if r.key.CLI == "agy" {
+				switch state {
+				case autoDenied:
+					decision = ipc.AutoDecisionMsg{
+						Op:        ipc.OpAutoDecision,
+						RequestID: r.id,
+						State:     ipc.AutoDecisionNone,
+						Outcome:   ipc.AutoOutcomeDenied,
+					}
+				case autoTimedOut:
+					if b.Mappings().AutoModeApprovalSettings().DenyOnTimeout() {
+						decision = ipc.AutoDecisionMsg{
+							Op:        ipc.OpAutoDecision,
+							RequestID: r.id,
+							State:     ipc.AutoDecisionNone,
+							Outcome:   ipc.AutoOutcomeTimedOut,
+						}
+						// r.deadline has just elapsed on timeout; use the hook's
+						// reserved post-deadline margin so the terminal outcome
+						// reaches the waiting PreToolUse hook cleanly.
+						writeDeadline = r.deadline.Add(autoBudgetMargin)
+					}
+				}
+			}
+			writeAutoDecision(waiter.conn, writeDeadline, decision)
 			return
 		case state == autoApproved && !isApprovedSent:
 			if waiter.conn.WriteJSONContext(r.ctx, r.decision(ipc.AutoDecisionApproved)) != nil {

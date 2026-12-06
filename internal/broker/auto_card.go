@@ -32,6 +32,7 @@ const (
 	autoAnswerDecidedText       = "This approval was already answered."
 	autoAnswerWrongCardText     = "⚠️ This button does not belong to this approval's card — tap not processed."
 	autoAnswerAllowedText       = "✅ Allowed — arming one retry"
+	autoAnswerAgyAllowedText    = "✅ Allowed"
 	autoAnswerDeniedText        = "❌ Denied"
 )
 
@@ -56,6 +57,7 @@ var autoCardStatus = map[autoState]string{
 func (b *Broker) sendAutoCard(r *autoRequest, toolInput json.RawMessage, reason string) {
 	defer recoverGoroutine("autoCard")
 	card, err := renderAutoCard(autoCardFields{
+		cli:       r.key.CLI,
 		requestID: r.id,
 		inputHash: r.key.inputHash,
 		toolName:  r.key.ToolName,
@@ -175,7 +177,11 @@ func (b *Broker) resolveAutoTap(route RouteKey, cb *c3types.CallbackEvent) {
 		answer, cause = autoAnswerWrongCardText, "wrong chat, topic or message"
 	case verb == "allow":
 		b.setAutoStateLocked(r, autoApproved, "")
-		answer = autoAnswerAllowedText
+		if r.key.CLI == "agy" {
+			answer = autoAnswerAgyAllowedText
+		} else {
+			answer = autoAnswerAllowedText
+		}
 	default:
 		b.setAutoStateLocked(r, autoDenied, "")
 		answer = autoAnswerDeniedText
@@ -208,8 +214,9 @@ func (b *Broker) editAutoCard(r *autoRequest) {
 	r.editMu.Lock()
 	defer r.editMu.Unlock()
 	b.auto.mu.Lock()
-	status, messageID, text := autoCardStatus[r.state], r.messageID, r.cardText
+	state, cli, messageID, text := r.state, r.key.CLI, r.messageID, r.cardText
 	b.auto.mu.Unlock()
+	status := b.autoCardStatusText(cli, state)
 	if status == "" || messageID == 0 {
 		return
 	}
@@ -217,6 +224,22 @@ func (b *Broker) editAutoCard(r *autoRequest) {
 	if _, err := b.editKeyboardMessage(r.route, messageID, text, [][]c3types.Button{}, c3types.MarkupNative); err != nil {
 		log.Printf("auto-approval card-edit-failed id=%s route=%s msg=%d: %v", r.id, routeKeyStr(r.route), messageID, err)
 	}
+}
+
+func (b *Broker) autoCardStatusText(cli string, state autoState) string {
+	if cli == "agy" {
+		switch state {
+		case autoArmed:
+			return "✅ Allowed — approving call"
+		case autoConsumed:
+			return "✅ Allowed once"
+		case autoTimedOut:
+			if b.Mappings().AutoModeApprovalSettings().DenyOnTimeout() {
+				return "⌛ Timed out (denied so agent continues)"
+			}
+		}
+	}
+	return autoCardStatus[state]
 }
 
 // autoShortID is the request id prefix shown on a card and its attachment.

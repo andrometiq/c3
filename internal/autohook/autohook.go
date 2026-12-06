@@ -272,6 +272,10 @@ type hookConn struct {
 // in cmd/c3-broker, the handshake read is bounded. An unverified peer gets
 // nothing: the payload carries the tool input and the session identity.
 func dialHook(socketPath string, deadline time.Time, env hookEnv) (*hookConn, error) {
+	return dialHookCLI(socketPath, CLI, deadline, env)
+}
+
+func dialHookCLI(socketPath, cli string, deadline time.Time, env hookEnv) (*hookConn, error) {
 	dialer := net.Dialer{Deadline: deadline}
 	raw, err := dialer.Dial("unix", socketPath)
 	if err != nil {
@@ -283,7 +287,7 @@ func dialHook(socketPath string, deadline time.Time, env hookEnv) (*hookConn, er
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	conn := &hookConn{Conn: ipc.NewConn(raw), raw: raw, deadline: deadline, ctx: ctx, cancel: cancel}
-	hello := ipc.HookHelloMsg{Op: ipc.OpHookHello, CLI: CLI, PID: os.Getpid(), ProtocolVersion: ipc.ProtocolVersion}
+	hello := ipc.HookHelloMsg{Op: ipc.OpHookHello, CLI: cli, PID: os.Getpid(), ProtocolVersion: ipc.ProtocolVersion}
 	if err := raw.SetReadDeadline(deadline); err != nil {
 		conn.close()
 		return nil, err

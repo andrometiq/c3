@@ -63,6 +63,19 @@ type AutoModeApprovalConfig struct {
 	GrantTTLSeconds int `json:"grant_ttl_seconds,omitempty"`
 	// MaxPending caps undecided cards per route. Default 5, minimum 1.
 	MaxPending int `json:"max_pending,omitempty"`
+	// OnTimeout controls what pre-execution hooks (such as Antigravity's
+	// PreToolUse) do when an approval card times out with no operator tap:
+	// "" or "deny" (default — denies the call with an owner-unavailable reason
+	// so unattended/overnight sessions continue without stalling at a local
+	// TUI prompt) or "ask" (falls back to the local CLI prompt).
+	OnTimeout string `json:"on_timeout,omitempty"`
+}
+
+// DenyOnTimeout reports whether a timed-out pre-execution approval card should
+// deny the tool call so the agent continues without blocking on a local prompt.
+// Absent or any value other than "ask" defaults to true.
+func (c AutoModeApprovalConfig) DenyOnTimeout() bool {
+	return c.OnTimeout != "ask"
 }
 
 // AutoModeApprovalSettings returns the effective auto-mode approval settings:
@@ -82,6 +95,9 @@ func (mf *MappingsFile) AutoModeApprovalSettings() AutoModeApprovalConfig {
 	}
 	if configured.MaxPending != 0 {
 		settings.MaxPending = max(configured.MaxPending, 1)
+	}
+	if configured.OnTimeout == "ask" || configured.OnTimeout == "deny" {
+		settings.OnTimeout = configured.OnTimeout
 	}
 	return settings
 }

@@ -141,12 +141,11 @@ func TestMapResult(t *testing.T) {
 	})
 }
 
-// TestStopPollDescriptionHonesty locks finding 4: agy is a pull-only host
-// (CannotRenderChannels), so the automatic poll-close <channel> event is NOT
-// rendered here and — because synthesized channel events are never queued
-// (internal/broker/worker.go) — is not recoverable via fetch_queue either. The
-// stop_poll description must therefore NOT promise that results "arrive
-// automatically", and must point the agent at the deterministic read.
+// TestStopPollDescriptionHonesty locks finding 4 (updated for live-push agy):
+// poll-close events arrive automatically only once live push is armed via
+// `c3-agy-adapter register`; while pull-only, synthesized channel events are
+// never queued and cannot be recovered via fetch_queue, so stop_poll must
+// accurately qualify both modes and still point at stop_poll as deterministic.
 func TestStopPollDescriptionHonesty(t *testing.T) {
 	a := newAdapter()
 	srv := a.buildMCPServer()
@@ -182,13 +181,13 @@ func TestStopPollDescriptionHonesty(t *testing.T) {
 	if !found {
 		t.Fatal("stop_poll tool not registered")
 	}
-	if strings.Contains(desc, "arrive automatically") {
-		t.Errorf("stop_poll description still promises auto-arrival (pull-only host cannot render events): %q", desc)
+	if !strings.Contains(desc, "live push") {
+		t.Errorf("stop_poll description should explain when poll-close events arrive automatically (live push armed): %q", desc)
 	}
 	if !strings.Contains(desc, "fetch_queue") {
-		t.Errorf("stop_poll description should reference fetch_queue when setting honest expectations: %q", desc)
+		t.Errorf("stop_poll description should reference fetch_queue when explaining pull-only fallback: %q", desc)
 	}
 	if !strings.Contains(desc, "pull-only") {
-		t.Errorf("stop_poll description should state this host is pull-only: %q", desc)
+		t.Errorf("stop_poll description should state pull-only fallback behavior: %q", desc)
 	}
 }

@@ -1027,8 +1027,18 @@ const (
 	// retry:true. A waiter that joined a deduplicated request can receive
 	// armed without seeing approved first.
 	AutoDecisionArmed = "armed"
-	// AutoDecisionNone: no grant. The hook prints nothing.
+	// AutoDecisionNone: no grant. The hook prints nothing (or, when Outcome is
+	// set for a pre-execution CLI such as agy, acts on the terminal outcome).
 	AutoDecisionNone = "none"
+)
+
+// AutoDecisionOutcome values optionally carried on AutoDecisionMsg when
+// State == AutoDecisionNone for pre-execution CLIs (such as agy). Left empty
+// for Claude Code so its wire frames stay byte-identical.
+const (
+	AutoOutcomeDenied    = "denied"
+	AutoOutcomeTimedOut  = "timed_out"
+	AutoOutcomeCancelled = "cancelled"
 )
 
 // AutoDecisionMsg is the broker's answer on an auto_denied connection.
@@ -1036,6 +1046,7 @@ type AutoDecisionMsg struct {
 	Op        Op     `json:"op"` // = OpAutoDecision
 	RequestID string `json:"request_id,omitempty"`
 	State     string `json:"state"`
+	Outcome   string `json:"outcome,omitempty"`
 }
 
 // AutoAckMsg acknowledges an "approved" decision on the same connection.

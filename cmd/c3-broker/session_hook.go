@@ -54,18 +54,20 @@ func runSessionHook() error {
 		fmt.Fprintf(os.Stderr, "c3-broker session-hook: parse stdin: %v (ignoring)\n", err)
 		return nil
 	}
-	// Grok/Antigravity hooks may use sessionId camelCase or conversation_id in some payloads; accept them via
-	// a second pass if session_id empty.
+	// Grok/Antigravity hooks may use camelCase fields (sessionId, conversationId,
+	// transcriptPath, hookEventName); parse them via a second pass.
+	var alt struct {
+		SessionID      string `json:"sessionId"`
+		ConversationID string `json:"conversation_id"`
+		ConvID         string `json:"conversationId"`
+		CWD            string `json:"cwd"`
+		Source         string `json:"source"`
+		TranscriptPath string `json:"transcript_path"`
+		TranscriptCam  string `json:"transcriptPath"`
+		HookEventCam   string `json:"hookEventName"`
+	}
+	_ = json.Unmarshal(raw, &alt)
 	if in.SessionID == "" {
-		var alt struct {
-			SessionID      string `json:"sessionId"`
-			ConversationID string `json:"conversation_id"`
-			ConvID         string `json:"conversationId"`
-			CWD            string `json:"cwd"`
-			Source         string `json:"source"`
-			TranscriptPath string `json:"transcript_path"`
-		}
-		_ = json.Unmarshal(raw, &alt)
 		if alt.SessionID != "" {
 			in.SessionID = alt.SessionID
 		} else if alt.ConversationID != "" {
@@ -73,14 +75,18 @@ func runSessionHook() error {
 		} else if alt.ConvID != "" {
 			in.SessionID = alt.ConvID
 		}
-		if in.CWD == "" {
-			in.CWD = alt.CWD
-		}
-		if in.Source == "" {
-			in.Source = alt.Source
-		}
-		if in.TranscriptPath == "" {
+	}
+	if in.CWD == "" {
+		in.CWD = alt.CWD
+	}
+	if in.Source == "" {
+		in.Source = alt.Source
+	}
+	if in.TranscriptPath == "" {
+		if alt.TranscriptPath != "" {
 			in.TranscriptPath = alt.TranscriptPath
+		} else if alt.TranscriptCam != "" {
+			in.TranscriptPath = alt.TranscriptCam
 		}
 	}
 	if in.SessionID == "" {
@@ -100,22 +106,22 @@ func runSessionHook() error {
 
 	instanceID := ""
 	claudeEnvInstance := false
+	agyHook := false
 	if env := os.Getenv("CLAUDE_ENV_FILE"); env != "" {
 		instanceID = filepath.Base(filepath.Dir(env))
 		claudeEnvInstance = true
 	}
-	// Grok: no CLAUDE_ENV_FILE — key the handoff by the stable session id itself.
-	// Only take this path when Grok env is present so Claude hooks without
-	// CLAUDE_ENV_FILE still no-op (TestRunSessionHook_EmptyEnvFileNoOp).
-	if (instanceID == "" || instanceID == "." || instanceID == string(filepath.Separator)) &&
-		(os.Getenv("GROK_SESSION_ID") != "" || os.Getenv("GROK_HOOK_EVENT") != "") {
+	// Grok / Antigravity: no CLAUDE_ENV_FILE — key the handoff by the stable
+	// session id itself. Only take this path when Grok or Antigravity markers
+	// are present so Claude hooks without CLAUDE_ENV_FILE still no-op
+	// (TestRunSessionHook_EmptyEnvFileNoOp).
+	isGrokEnv := os.Getenv("GROK_SESSION_ID") != "" || os.Getenv("GROK_HOOK_EVENT") != ""
+	isAgyEnv := os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" || (alt.HookEventCam == "SessionStart" && alt.ConvID != "" && !claudeEnvInstance && !isGrokEnv)
+	if (instanceID == "" || instanceID == "." || instanceID == string(filepath.Separator)) && (isGrokEnv || isAgyEnv) {
 		claudeEnvInstance = false
-		// The Grok session id arrives straight from hook stdin, so any same-user
-		// process can set it. Only trust it as the handoff filename stem when it
-		// is a clean base name — no path separators, no "."/".." — mirroring the
-		// invariant sessionhandoff.Path enforces. A crafted id (e.g. "../x") is
-		// rejected here and falls through to the no-op below, so it can never key
-		// a write outside the 0700 handoff dir.
+		agyHook = isAgyEnv && !isGrokEnv
+		// Session id arrives from hook stdin, so only trust it as a handoff
+		// filename stem when it is a clean base name (no path separators or dots).
 		if in.SessionID != "" && in.SessionID == filepath.Base(in.SessionID) &&
 			in.SessionID != "." && in.SessionID != ".." {
 			instanceID = in.SessionID
@@ -124,6 +130,9 @@ func runSessionHook() error {
 	if instanceID == "" || instanceID == "." || instanceID == string(filepath.Separator) || in.SessionID == "" {
 		fmt.Fprintf(os.Stderr, "c3-broker session-hook: no usable instance/session id (instance=%q session_present=%v) — nothing to do\n",
 			instanceID, in.SessionID != "")
+		if agyHook {
+			fmt.Println("{}")
+		}
 		return nil
 	}
 
@@ -173,7 +182,39 @@ func runSessionHook() error {
 			}
 		}
 	}
+	// Antigravity: publish an agy-owner-<ppid> alias so the sibling MCP
+	// c3-agy-adapter under the same agy parent PID can discover the active
+	// conversation ID before any tool call.
+	if agyHook && os.Getppid() > 1 {
+		ownerKey := fmt.Sprintf("agy-owner-%d", os.Getppid())
+		if err := sessionhandoff.Write(ownerKey, entry); err != nil {
+			fmt.Fprintf(os.Stderr, "c3-broker session-hook: write handoff (agy owner key %q): %v (ignoring)\n", ownerKey, err)
+		} else {
+			wroteAny = true
+		}
+	}
 	if !wroteAny {
+		if agyHook {
+			fmt.Println("{}")
+		}
+		return nil
+	}
+
+	// Antigravity hooks require valid JSON on stdout. Surface any held backlog
+	// for a previously-attached conversation via injectSteps; otherwise print {}.
+	if agyHook {
+		if hint := resumeBacklogHintText("agy", in.SessionID); hint != "" {
+			out, err := json.Marshal(map[string]any{
+				"injectSteps": []map[string]any{
+					{"systemMessage": map[string]string{"systemMessage": hint}},
+				},
+			})
+			if err == nil {
+				fmt.Println(string(out))
+				return nil
+			}
+		}
+		fmt.Println("{}")
 		return nil
 	}
 
@@ -182,9 +223,7 @@ func runSessionHook() error {
 	// without waiting for the user to ask. Best-effort; failures print nothing.
 	if in.Source == "resume" {
 		cli := "claude"
-		if os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
-			cli = "agy"
-		} else if os.Getenv("GROK_SESSION_ID") != "" || os.Getenv("GROK_HOOK_EVENT") != "" {
+		if os.Getenv("GROK_SESSION_ID") != "" || os.Getenv("GROK_HOOK_EVENT") != "" {
 			cli = "grok"
 		}
 		printResumeBacklogHint(cli, in.SessionID)
@@ -192,40 +231,32 @@ func runSessionHook() error {
 	return nil
 }
 
-// printResumeBacklogHint prints ONE SessionStart-context line when the resumed
-// session's last-attached topic still has held messages in the durable queue,
-// telling the agent to call fetch_queue at the start of its first reply.
-//
-// It is a filesystem-only HINT — mappings.json plus the lock-free queue store —
-// and NEVER touches the broker socket (session_hook's load-bearing invariant,
-// see the runSessionHook doc): any error (unresolvable path, unreadable mappings,
-// no attachment, empty queue) prints nothing and returns. Slight staleness is
-// acceptable: the append-only store tolerates concurrent broker writes, and this
-// is only a hint. A SessionStart hook's stdout is added to the model's context
-// (Claude Code hooks contract, verified 2026-07-18), so one plain line suffices —
-// no structured JSON needed.
 func printResumeBacklogHint(cli, stableID string) {
+	if hint := resumeBacklogHintText(cli, stableID); hint != "" {
+		fmt.Println(hint)
+	}
+}
+
+func resumeBacklogHintText(cli, stableID string) string {
 	path, err := mappings.DefaultPath()
 	if err != nil {
-		return
+		return ""
 	}
 	mf, err := mappings.Read(path)
 	if err != nil {
-		return
+		return ""
 	}
 	sa, ok := mf.LookupSessionAttachment(cli, stableID)
 	if !ok {
-		return
+		return ""
 	}
 	store, err := queue.NewStore(queue.QueueDir())
 	if err != nil {
-		return
+		return ""
 	}
-	// Mirror routeKeyFromSessionAttachment (internal/broker/attach.go), but produce
-	// a queue.RouteKey directly. sa.TopicID nil ⇒ DM/no-topic (File() → "…__none").
 	n, _ := store.Pending(queue.RouteKey{Channel: sa.Channel, ChatID: sa.ChatID, TopicID: sa.TopicID})
 	if n <= 0 {
-		return
+		return ""
 	}
 	name := sa.Name
 	if name == "" {
@@ -235,5 +266,5 @@ func printResumeBacklogHint(cli, stableID string) {
 	if n > 1 {
 		noun = "messages"
 	}
-	fmt.Printf("C3: this resumed session re-attaches to Telegram topic %q — %d held %s waiting in the durable queue. At the start of your first reply, call fetch_queue to surface them to the user before proceeding.\n", name, n, noun)
+	return fmt.Sprintf("C3: this resumed session re-attaches to Telegram topic %q — %d held %s waiting in the durable queue. At the start of your first reply, call fetch_queue to surface them to the user before proceeding.", name, n, noun)
 }

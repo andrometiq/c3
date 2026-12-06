@@ -100,11 +100,11 @@ An adapter is a small MCP server that connects one host CLI to the broker. Seven
 
 | Adapter | Host | Inbound delivery | Tools | Notes |
 |---|---|---|---|---|
-| `c3-claude-adapter` | Claude Code | live push (channel or owning-session inbox) | 12 | The reference adapter. Only one with `ask` and the permission relay. |
+| `c3-claude-adapter` | Claude Code | live push (channel or owning-session inbox) | 13 | The reference adapter. Full channel/inbox push, `ask`, and the permission relay. |
 | `c3-codex-adapter` | Codex | queued input on supported Codex; pull-only if unsupported | 12 | Queue-acceptance ack, not transcript receipt. Adds `codex_forward`; no `ask` or permission relay. Launcher → app-server → adapter → TUI; opt-in [native queue](docs/CODEX-NATIVE-QUEUE.md) also supported. |
 | `c3-desktop-adapter` | Claude Desktop | pull only | 13 | Adds `observe` and `open_inbox`, plus an inbox panel. You ask Claude to check; it calls `fetch_queue`. |
 | `c3-grok-adapter` | Grok Build | live push, needs leader mode | 11 | Requires `[cli] use_leader = true` in Grok's config. Without it, pull only. |
-| `c3-agy-adapter` | Antigravity CLI | pull only | 11 | The host has no async push. Least travelled; no dedicated doc yet. |
+| `c3-agy-adapter` | Antigravity CLI | live push via `agentapi` + `PreInvocation` `userMessage` hook; pull-only before `register` | 13 | Supports `ask`, visible TUI user messages (including mid-turn `user_markdown` fallback), transcript receipt check, `PreToolUse` attachment auto-read and Telegram permission relay (with non-blocking timeout continuation), bundled `board` + C3 slash skills, eager hot tools, and session auto-reattach. Run `c3-agy-adapter register` once per session to arm live push. Install: `c3-broker install-agy`. |
 | `c3-cursor-adapter` | Cursor Agent CLI | pull only | 11 | Stock interactive TUI. No idle-wake / channel push on Cursor — use `fetch_queue`. Install: `c3-broker install-cursor`. |
 | `c3-dcode-adapter` | dcode (deepagents-code) | live push via the external-event socket; pull only without it | 11 | `{"kind":"prompt"}` events land as literal user turns. Needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch, else `fetch_queue`. Slash commands `/skill:c3-{attach,fetch,topics}`. Install: `c3-broker install-dcode`. |
 

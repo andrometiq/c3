@@ -47,14 +47,23 @@ func rememberAttachment(stub *Stub, route RouteKey, result map[string]any) {
 	}
 }
 
-// isSessionAttachment reports whether req is a Read of a file
+func isAttachmentReadTool(cli, toolName string) bool {
+	switch cli {
+	case "agy":
+		return toolName == "read_file"
+	default:
+		return toolName == "Read"
+	}
+}
+
+// isSessionAttachment reports whether req is a Read (or agy read_file) of a file
 // download_attachment returned to the same conversation on its session's one
 // live adapter, so a /clear or a /resume of another conversation on that
 // connection does not inherit it, and switching back restores it. The hook's
 // path counts only when that record holds it and it still resolves, to itself,
 // to a regular file in the recorded channel's attachment cache.
 func (b *Broker) isSessionAttachment(req ipc.GrantCheckReq) bool {
-	if req.AttachmentPath == "" || req.ToolName != "Read" || req.SessionID == "" {
+	if req.AttachmentPath == "" || !isAttachmentReadTool(req.CLI, req.ToolName) || req.SessionID == "" {
 		return false
 	}
 	stub := b.sessionAdapter(req.CLI, req.SessionID)

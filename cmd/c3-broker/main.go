@@ -129,6 +129,16 @@ var hookCommands = map[string]func(){
 			autohook.RunPreToolUse(stdin, stdout, socketPath, telegramDir, boardDir)
 		})
 	},
+	"agy-pretooluse-hook": func() {
+		telegramDir, _ := channel.AttachmentCacheDir(telegram.Name)
+		boardDir, _ := channel.AttachmentCacheDir(channel.BoardChannelName)
+		socketPath, err := broker.SocketPath()
+		if err != nil {
+			_, _ = io.WriteString(os.Stdout, autohook.AgyPassThroughOutput)
+			return
+		}
+		autohook.RunAgyPreToolUse(os.Stdin, os.Stdout, socketPath, telegramDir, boardDir)
+	},
 	"permission-denied-hook": func() { runAutoHook(autohook.RunPermissionDenied) },
 }
 
@@ -382,6 +392,12 @@ Usage:
                         approval for (consuming it), and a Read of a Telegram
                         attachment download_attachment returned to the same
                         session. Otherwise prints nothing; always exits 0.
+  c3-broker agy-pretooluse-hook
+                        Internal: the Antigravity CLI PreToolUse hook. Auto-approves
+                        read_file of session-downloaded attachments and relays
+                        scoped escalated calls (BypassSandbox commands and writes
+                        outside workspace) to Telegram when auto_mode_approval is
+                        enabled. Always prints a valid decision JSON and exits 0.
   c3-broker permission-denied-hook
                         Internal: the c3 plugin's PermissionDenied hook.
                         Reports an auto-mode denial so the broker can post an

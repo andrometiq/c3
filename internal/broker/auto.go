@@ -35,6 +35,14 @@ const autoCallbackPrefix = "c3:auto:"
 // Hard-deny rules are not overridable by user intent, so C3 must not offer an override.
 var autoClassifierHardDenyRules = []string{"Data Exfiltration"}
 
+// Closed allowlist of Antigravity PreToolUse escalation reasons accepted for
+// Telegram approval cards. Arbitrary untrusted reason strings are refused.
+var agyAutoApprovalReasons = []string{
+	"[Antigravity] BypassSandbox command",
+	"[Antigravity] Write outside workspace",
+	"[Antigravity] Edit outside workspace",
+}
+
 const (
 	// autoHookBudgetMax is the denial hook's own end-to-end bound. A hook never
 	// gets a longer deadline than this, whatever budget it claims.
@@ -166,9 +174,13 @@ func (r *autoRequest) decision(state string) ipc.AutoDecisionMsg {
 }
 
 // isClassifierBlock accepts "Blocked by classifier" or [Rule Name] with an optional
-// explanation, excluding hard-deny rules. No-verdict/unavailable texts cannot match
-// the bracketed shape because none start with '['.
+// explanation for Claude Code (excluding hard-deny rules), or one of the exact
+// closed pre-execution escalation reasons for Antigravity CLI. No-verdict /
+// unavailable texts cannot match because none start with '['.
 func isClassifierBlock(cli, reason string) bool {
+	if cli == "agy" {
+		return slices.Contains(agyAutoApprovalReasons, reason)
+	}
 	if cli != "claude" {
 		return false
 	}

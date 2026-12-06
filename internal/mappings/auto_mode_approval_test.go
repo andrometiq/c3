@@ -43,3 +43,23 @@ func TestAutoModeApprovalJSONAndClone(t *testing.T) {
 		t.Fatal("Clone aliases the auto_mode_approval block")
 	}
 }
+
+func TestAutoModeApprovalOnTimeout(t *testing.T) {
+	if !(AutoModeApprovalConfig{}).DenyOnTimeout() {
+		t.Fatal("empty on_timeout should default to deny")
+	}
+	if !(AutoModeApprovalConfig{OnTimeout: "deny"}).DenyOnTimeout() {
+		t.Fatal(`on_timeout="deny" should deny`)
+	}
+	if (AutoModeApprovalConfig{OnTimeout: "ask"}).DenyOnTimeout() {
+		t.Fatal(`on_timeout="ask" should not deny`)
+	}
+	mf := &MappingsFile{AutoModeApproval: &AutoModeApprovalConfig{Enabled: true, OnTimeout: "ask"}}
+	if got := mf.AutoModeApprovalSettings(); got.OnTimeout != "ask" || got.DenyOnTimeout() {
+		t.Fatalf("expected ask setting preserved, got %+v", got)
+	}
+	mfBogus := &MappingsFile{AutoModeApproval: &AutoModeApprovalConfig{Enabled: true, OnTimeout: "bogus"}}
+	if got := mfBogus.AutoModeApprovalSettings(); got.OnTimeout != "" || !got.DenyOnTimeout() {
+		t.Fatalf("expected unknown on_timeout ignored to default deny, got %+v", got)
+	}
+}

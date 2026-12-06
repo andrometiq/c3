@@ -30,6 +30,7 @@ const (
 const autoSpaceRunMin = 16
 
 type autoCardFields struct {
+	cli                   string
 	requestID, inputHash  string
 	toolName, cwd, reason string
 	toolInput             json.RawMessage
@@ -65,10 +66,18 @@ func renderAutoCard(fields autoCardFields) (autoCard, error) {
 		{"reason", quoted(fields.reason, false)},
 	}
 	shortID, hashPrefix := autoShortID(fields.requestID), fields.inputHash[:12]
-	header := fmt.Sprintf("<b>🛡 Auto mode blocked a tool call</b>\nRequest <code>%s</code> · input <code>%s</code>\n"+
-		"Allow once arms one identical retry for %d s. It does not make the model retry, and C3 cannot confirm what ran.\n"+
-		"Text values are in double quotes; ⟦U+XXXX⟧ marks an escaped character.",
-		shortID, hashPrefix, int(fields.grantTTL.Seconds()))
+	var header string
+	if fields.cli == "agy" {
+		header = fmt.Sprintf("<b>🛡 Antigravity needs permission</b>\nRequest <code>%s</code> · input <code>%s</code>\n"+
+			"Allow once approves this exact call immediately. Deny blocks it.\n"+
+			"Text values are in double quotes; ⟦U+XXXX⟧ marks an escaped character.",
+			shortID, hashPrefix)
+	} else {
+		header = fmt.Sprintf("<b>🛡 Auto mode blocked a tool call</b>\nRequest <code>%s</code> · input <code>%s</code>\n"+
+			"Allow once arms one identical retry for %d s. It does not make the model retry, and C3 cannot confirm what ran.\n"+
+			"Text values are in double quotes; ⟦U+XXXX⟧ marks an escaped character.",
+			shortID, hashPrefix, int(fields.grantTTL.Seconds()))
+	}
 	full := header + htmlFields(metadata) + htmlFields(inputFields)
 	if utf16Len(full) <= autoCardLimit {
 		return autoCard{text: full}, nil

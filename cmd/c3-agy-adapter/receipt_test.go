@@ -1,0 +1,106 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/sessionhandoff"
+)
+
+func TestCheckTranscriptReceipt_MatchesSystemAndUserStepsAfterOffset(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "transcript.jsonl")
+
+	initial := `{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"message_id=20103"}` + "\n"
+	if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
+		t.Fatal(err)
+	}
+	off, ok := transcriptFileSize(path)
+	if !ok || off != int64(len(initial)) {
+		t.Fatalf("transcriptFileSize = (%d, %v), want (%d, true)", off, ok, len(initial))
+	}
+
+	// Marker in earlier PLANNER_RESPONSE before offset must NOT match.
+	if checkTranscriptReceipt(path, off, "message_id=20103") {
+		t.Fatal("should not match content before offset")
+	}
+
+	// Append a real Antigravity SYSTEM_MESSAGE step matching live format.
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := `{"step_index":1,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] content=[C3 Telegram] Hi\nfrom=@alice message_id=20103\n</SYSTEM_MESSAGE>"}` + "\n"
+	if _, err := f.WriteString(line); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	if !waitTranscriptReceipt(context.Background(), path, off, "message_id=20103", 200*time.Millisecond) {
+		t.Fatal("expected SYSTEM_MESSAGE receipt after offset to match")
+	}
+
+	// Also confirm USER_INPUT step (from PreInvocation userMessage) matches.
+	off2, _ := transcriptFileSize(path)
+	f2, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userLine := `{"step_index":2,"source":"SYSTEM_SDK","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n[C3 Telegram] Voice note\nfrom=@alice message_id=20104\n</USER_REQUEST>"}` + "\n"
+	if _, err := f2.WriteString(userLine); err != nil {
+		t.Fatal(err)
+	}
+	_ = f2.Close()
+
+	if !checkTranscriptReceipt(path, off2, "message_id=20104") {
+		t.Fatal("expected USER_INPUT receipt after offset to match")
+	}
+}
+
+func TestReceiptMarker(t *testing.T) {
+	msg := &ipc.InboundMsg{Inbound: c3types.Inbound{MessageID: 9876}}
+	if got := receiptMarker(msg, "[C3 Telegram] hello"); got != "message_id=9876" {
+		t.Fatalf("got %q, want message_id=9876", got)
+	}
+	if got := receiptMarker(&ipc.InboundMsg{}, "[C3 Telegram] line1\nline2"); got != "[C3 Telegram] line1" {
+		t.Fatalf("got %q, want first line", got)
+	}
+}
+
+func TestReadOwnerHandoffConversationID(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const pid = 424242
+	if err := sessionhandoff.Write(agyOwnerHandoffKey(pid), sessionhandoff.Entry{
+		StableSessionID: "conv-resumed-123",
+		TranscriptPath:  "/tmp/brain/conv-resumed-123/transcript.jsonl",
+		UnixNano:        time.Now().UnixNano(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cid, tp := readOwnerHandoffConversationID(pid)
+	if cid != "conv-resumed-123" || tp != "/tmp/brain/conv-resumed-123/transcript.jsonl" {
+		t.Fatalf("got (%q, %q)", cid, tp)
+	}
+}
+
+func TestRenderRecoverNotice(t *testing.T) {
+	got := renderRecoverNotice(ipc.RecoverSessionResp{
+		Recovered:   true,
+		Name:        "agy-C3",
+		QueuedCount: 2,
+		QueuedSummary: []ipc.QueuedItem{
+			{MessageID: 1, Sender: "@alice", Kind: "text", Preview: "hello"},
+		},
+	})
+	for _, want := range []string{"agy-C3", "2 messages", "fetch_queue", "hello", "1 more"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("recover notice missing %q: %q", want, got)
+		}
+	}
+}
