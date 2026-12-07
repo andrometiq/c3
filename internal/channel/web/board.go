@@ -212,7 +212,7 @@ func (b *boardChannel) dropGoneMedia(files string) {
 			}
 		}
 		if err := saveBoardMediaIndex(filepath.Join(b.directory, board.name), board.media); err != nil {
-			b.logf("board: save %q %s after a prune: %v", board.name, boardMediaIndexName, err)
+			b.logLocked("board: save %q %s after a prune: %v", board.name, boardMediaIndexName, err)
 		}
 	}
 }
@@ -284,6 +284,14 @@ func (b *boardChannel) boardHost() (channel.Host, channel.BoardHost) {
 func (b *boardChannel) logf(format string, args ...any) {
 	if host, _ := b.boardHost(); host != nil {
 		host.Logf(format, args...)
+	}
+}
+
+// logLocked is logf for a caller holding b.mu: logf would take it again, and
+// Go's mutex is not reentrant.
+func (b *boardChannel) logLocked(format string, args ...any) {
+	if b.host != nil {
+		b.host.Logf(format, args...)
 	}
 }
 

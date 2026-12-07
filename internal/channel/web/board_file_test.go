@@ -455,6 +455,54 @@ func TestTheBoardOwnsOnlyIdsItMints(t *testing.T) {
 	}
 }
 
+// A media-index save that fails while the board lock is held (a full disk,
+// say) is logged without taking that lock again: the owner's photo is still
+// taken, the prune's sweep returns, and every board answers on.
+func TestAFailedMediaIndexSaveNeverHoldsTheBoards(t *testing.T) {
+	inTime := func(t *testing.T, what string, run func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { run(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("deadlock: %s still holds the board lock", what)
+		}
+	}
+	unsavable := func(t *testing.T, c *Channel) {
+		t.Helper()
+		index := filepath.Join(c.board.directory, "plan", boardMediaIndexName)
+		if err := os.MkdirAll(filepath.Join(index, "in-the-way"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("the owner's photo", func(t *testing.T) {
+		c, _, cookie := newBoardTest(t)
+		createBoard(t, c, "plan")
+		unsavable(t, c)
+		var answer *httptest.ResponseRecorder
+		inTime(t, "the photo's media-index save", func() {
+			answer = postFile(c, cookie, "plan", []byte("\x89PNG\r\n\x1a\nimage"), fileHeaders("photo-1", map[string]string{"X-File-Name": "shot.png"}))
+		})
+		acceptedID(t, answer)
+		inTime(t, "the board", func() { boardStateOf(t, c, cookie, "plan") })
+	})
+	t.Run("the prune's sweep", func(t *testing.T) {
+		c, _, cookie := newBoardTest(t)
+		createBoard(t, c, "plan")
+		id := acceptedID(t, postAct(c, cookie, "plan", pencilBody("pen-1", "2", freeformSelection)))
+		unsavable(t, c)
+		if err := c.board.withBoardNamed("plan", func(board *boardState) error {
+			board.media[id] = boardMediaRef{FileID: strings.Repeat("0", 32), MIME: "image/png", Name: "magic-pencil-crop.png"}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		inTime(t, "the sweep's media-index save", func() { c.board.dropGoneMedia(filepath.Join(c.stateDirectory, boardFilesDirectory)) })
+		inTime(t, "the board", func() { boardStateOf(t, c, cookie, "plan") })
+	})
+}
+
 // A media-index entry goes when the retention prunes its file or its line
 // leaves the kept log: the index never outgrows what /media/<id> serves, and
 // the thread stops saying has_media for it, after a reload too.

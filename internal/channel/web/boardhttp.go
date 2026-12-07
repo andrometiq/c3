@@ -1111,7 +1111,7 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 						} else {
 							delete(board.media, inbound.MessageID)
 						}
-						c.board.logf("board: save %q media index for %d: %v", name, inbound.MessageID, err)
+						c.board.logLocked("board: save %q media index for %d: %v", name, inbound.MessageID, err)
 						entry.HasMedia = false
 						entry.MediaMIME = ""
 					}
