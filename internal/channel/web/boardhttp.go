@@ -323,15 +323,28 @@ func (c *Channel) handleBoardPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isRaw := query.Get("raw") == "1"
+	var sdk []byte
+	if !isRaw {
+		if sdk, err = fs.ReadFile(c.board.assets, "board-sdk.js"); err != nil {
+			c.board.logf("board: serve %q page: %v", name, err)
+			http.Error(w, "page unavailable", http.StatusInternalServerError)
+			return
+		}
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if rawRev != "" && rev > 0 {
-		etag := fmt.Sprintf(`"board-rev-%d"`, rev)
-		if isRaw {
-			etag = fmt.Sprintf(`"board-rev-%d-raw"`, rev)
+		// A stored revision never changes, but the SDK inlined into it does
+		// with an upgrade: the ETag carries the SDK's hash, and the owner's
+		// browser asks again each time (private, no-cache) instead of keeping
+		// the page for an hour.
+		etag := fmt.Sprintf(`"board-rev-%d-raw"`, rev)
+		if !isRaw {
+			sum := sha256.Sum256(sdk)
+			etag = fmt.Sprintf(`"board-rev-%d-%x"`, rev, sum[:16])
 		}
 		w.Header().Set("ETag", etag)
-		w.Header().Set("Cache-Control", "private, max-age=3600, immutable")
+		w.Header().Set("Cache-Control", "private, no-cache")
 		if etagMatches(r.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
@@ -345,10 +358,7 @@ func (c *Channel) handleBoardPage(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(page)
 		return
 	}
-	sdk, err := fs.ReadFile(c.board.assets, "board-sdk.js")
-	if err == nil {
-		page, err = inlineBoardSDK(page, sdk)
-	}
+	page, err = inlineBoardSDK(page, sdk)
 	if err != nil {
 		c.board.logf("board: serve %q page: %v", name, err)
 		http.Error(w, "page unavailable", http.StatusInternalServerError)
@@ -786,6 +796,8 @@ func (c *Channel) handleBoardMedia(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", ref.MIME)
 	w.Header().Set("Content-Disposition", "inline")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Immutable because what an id serves never changes: a selection takes one
+	// crop (handleBoardPencilCrop refuses a second), a file act one file.
 	w.Header().Set("Cache-Control", "private, max-age=3600, immutable")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, file)

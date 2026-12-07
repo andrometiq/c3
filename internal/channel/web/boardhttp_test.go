@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -893,6 +894,19 @@ func TestBoardBrowserHarness(t *testing.T) {
 // /board/assets/board.js sends a strong SHA-256 ETag with Cache-Control: no-cache
 // and answers matching If-None-Match with 304 Not Modified; /page?rev=N sends an
 // immutable strong ETag (distinct for raw=1 vs SDK-inlined) while bare /page stays no-store.
+// sdkOverlay serves another board-sdk.js over the shell's assets.
+type sdkOverlay struct {
+	fs.FS
+	sdk []byte
+}
+
+func (o sdkOverlay) Open(name string) (fs.File, error) {
+	if name == "board-sdk.js" {
+		return fstest.MapFS{name: {Data: o.sdk}}.Open(name)
+	}
+	return o.FS.Open(name)
+}
+
 func TestBoardAssetAndRevisionETags(t *testing.T) {
 	c, _, cookie := newBoardTest(t)
 	plan := createBoard(t, c, "plan")
@@ -922,14 +936,23 @@ func TestBoardAssetAndRevisionETags(t *testing.T) {
 		t.Fatalf("GET board.js with weak If-None-Match=%d, want 304", weak304.Code)
 	}
 
-	// 2. /board/plan/page?cap=...&rev=2 (SDK-inlined) vs raw=1 vs bare /page
+	// 2. /board/plan/page?cap=...&rev=2 (SDK-inlined) vs raw=1 vs bare /page. The
+	// owner's pages are private and asked for again each time; the inlined
+	// page's ETag carries the SDK's hash, so an upgraded SDK is never served
+	// from a cached page.
+	sdk, err := fs.ReadFile(c.board.assets, "board-sdk.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdkSum := sha256.Sum256(sdk)
+	revTag := fmt.Sprintf(`"board-rev-2-%x"`, sdkSum[:16])
 	revPage := getPage(c, "cap="+capToken+"&rev=2")
-	if revPage.Code != http.StatusOK || revPage.Header().Get("ETag") != `"board-rev-2"` ||
-		revPage.Header().Get("Cache-Control") != "private, max-age=3600, immutable" {
+	if revPage.Code != http.StatusOK || revPage.Header().Get("ETag") != revTag ||
+		revPage.Header().Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("GET page?rev=2=%d etag=%q cache=%q", revPage.Code, revPage.Header().Get("ETag"), revPage.Header().Get("Cache-Control"))
 	}
 	revReq304 := request(http.MethodGet, "/board/plan/page?cap="+capToken+"&rev=2", "", nil, false)
-	revReq304.Header.Set("If-None-Match", `"board-rev-2"`)
+	revReq304.Header.Set("If-None-Match", revTag)
 	revNotMod := httptest.NewRecorder()
 	c.routes().ServeHTTP(revNotMod, revReq304)
 	if revNotMod.Code != http.StatusNotModified || revNotMod.Body.Len() != 0 {
@@ -938,11 +961,11 @@ func TestBoardAssetAndRevisionETags(t *testing.T) {
 
 	// raw=1 has a distinct ETag so it does not collide with SDK-inlined cache entries.
 	rawReqMismatch := request(http.MethodGet, "/board/plan/page?cap="+capToken+"&rev=2&raw=1", "", nil, false)
-	rawReqMismatch.Header.Set("If-None-Match", `"board-rev-2"`)
+	rawReqMismatch.Header.Set("If-None-Match", revTag)
 	raw200 := httptest.NewRecorder()
 	c.routes().ServeHTTP(raw200, rawReqMismatch)
 	if raw200.Code != http.StatusOK || raw200.Header().Get("ETag") != `"board-rev-2-raw"` ||
-		raw200.Header().Get("Cache-Control") != "private, max-age=3600, immutable" {
+		raw200.Header().Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("GET page?rev=2&raw=1=%d etag=%q cache=%q", raw200.Code, raw200.Header().Get("ETag"), raw200.Header().Get("Cache-Control"))
 	}
 	rawReq304 := request(http.MethodGet, "/board/plan/page?cap="+capToken+"&rev=2&raw=1", "", nil, false)
@@ -951,6 +974,16 @@ func TestBoardAssetAndRevisionETags(t *testing.T) {
 	c.routes().ServeHTTP(raw304, rawReq304)
 	if raw304.Code != http.StatusNotModified || raw304.Body.Len() != 0 {
 		t.Fatalf("GET page?rev=2&raw=1 with If-None-Match=%d len=%d, want 304 empty", raw304.Code, raw304.Body.Len())
+	}
+
+	// Another SDK (an upgrade) changes the inlined page's ETag: the old one gets the page again.
+	c.board.assets = sdkOverlay{FS: c.board.assets, sdk: append(append([]byte(nil), sdk...), []byte("\n// upgraded\n")...)}
+	upgradedReq := request(http.MethodGet, "/board/plan/page?cap="+capToken+"&rev=2", "", nil, false)
+	upgradedReq.Header.Set("If-None-Match", revTag)
+	upgraded := httptest.NewRecorder()
+	c.routes().ServeHTTP(upgraded, upgradedReq)
+	if upgraded.Code != http.StatusOK || upgraded.Header().Get("ETag") == revTag || !strings.Contains(upgraded.Body.String(), "// upgraded") {
+		t.Fatalf("GET page?rev=2 after an SDK upgrade with the old ETag=%d etag=%q, want 200 with the new SDK", upgraded.Code, upgraded.Header().Get("ETag"))
 	}
 
 	// Bare /page (no rev) stays Cache-Control: no-store with no ETag.
