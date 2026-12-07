@@ -1152,9 +1152,12 @@
           cropOutcomes.set(key, "stored");
           const entry = logById.get(id);
           if (entry) {
+            const isGained = !entry.has_media;
             entry.has_media = true;
             entry.media_mime = crop.mime;
-            patchChatRow(id); // its picture's box is fixed (.chat-media): the row's size doesn't change
+            // The row gains its picture's box now (once there, a load changes nothing): in a thread that shows, what is
+            // around it moves at the network's moment, so the sheet waits again. The command bar hides the thread.
+            if (patchChatRow(id) && isGained) settleSheet();
           }
         })
         .catch(() => {
@@ -1846,6 +1849,7 @@
     const sig = rowSignature(entry, folded, latestReply, lines[index - 1]);
     cached.node.replaceWith(fresh);
     renderedRows.set(`msg:${id}`, { sig, node: fresh });
+    return controls.chat.dataset.mode === "thread"; // the thread shows: the row's new size moves what is around it
   }
 
   /** Draws the open sheet from the log: the page's title, line and quick answers, the thread, the composer. */
@@ -2385,9 +2389,10 @@
       if (Number.isSafeInteger(data?.id) && data.id > 0) {
         const entry = logById.get(data.id);
         if (entry) {
+          const isGained = !entry.has_media;
           entry.has_media = true;
           if (typeof data.mime === "string") entry.media_mime = data.mime;
-          if (!isBatching) patchChatRow(data.id);
+          if (isGained && !isBatching && patchChatRow(data.id)) settleSheet(); // as sendCrop's: the row gained its picture
         }
       }
     } else if (kind === "status") {

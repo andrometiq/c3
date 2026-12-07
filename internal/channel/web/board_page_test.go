@@ -434,6 +434,13 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	if !strings.Contains(readPage(t, "board.html"), ".chat-media { display: block; width: 220px; height: 165px;") {
 		t.Error("a thread picture's box isn't fixed before it loads")
 	}
+	// A selection's row gains that box when C3 has stored its crop, on the network's timing or the page's: in a thread
+	// that shows, the sheet waits again.
+	if !strings.Contains(upload, "if (patchChatRow(id) && isGained) settleSheet();") ||
+		!strings.Contains(functionBody(t, shell, "function receive("), "if (isGained && !isBatching && patchChatRow(data.id)) settleSheet();") ||
+		!strings.Contains(functionBody(t, shell, "function patchChatRow("), `return controls.chat.dataset.mode === "thread";`) {
+		t.Error("a selection's row gains its picture in a thread that shows without a new wait")
+	}
 	// A selection C3 refused: its bar shuts (or, held open by a recording, waits again), and no command goes without it.
 	if !strings.Contains(functionBody(t, shell, "async function finishPencil("), "drawComposer();\n            settleSheet();") ||
 		!strings.Contains(functionBody(t, shell, "async function resolveSelectionRef("), "if (posted?.error) return { error: posted.error };") ||

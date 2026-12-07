@@ -58,14 +58,14 @@ const info = path.join(work, "harness.json");
 const inbounds = path.join(work, "inbounds.jsonl");
 const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
   cwd: checkout, stdio: "ignore",
-  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "240", C3_BOARD_HARNESS_PAGE: page, C3_BOARD_HARNESS_SPEECH: tone,
+  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "420", C3_BOARD_HARNESS_PAGE: page, C3_BOARD_HARNESS_SPEECH: tone,
     C3_BOARD_HARNESS_INBOUNDS: inbounds },
 });
 for (let waited = 0; !fs.existsSync(info); waited += 200) {
   if (waited > 120000) throw new Error("the harness did not start");
   await sleep(200);
 }
-const { url, cookies, boards } = JSON.parse(fs.readFileSync(info, "utf8"));
+const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
 
 const speech = path.join(work, "speech.wav");
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
@@ -424,6 +424,107 @@ try {
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await sleep(300);
   report(!(await shown("pencil-layer")) && (await log()).length === before, "escape", `layer ${await shown("pencil-layer") ? "still shown" : "gone"}, log ${before} -> ${(await log()).length}`);
+  // 4. A selection's row gains its picture when C3 has stored the crop. In a thread that shows, that moves the rows
+  // around it (a short thread grows the sheet upward), so the sheet's buttons wait again: a press on Approve at once is
+  // held, and one after the settle time approves. A page with two parts, so the page can switch the sheet away and back.
+  const twoParts = path.join(work, "two-parts.html");
+  fs.writeFileSync(twoParts, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop</title><style>body { margin: 0; font: 16px/1.5 system-ui, sans-serif; } section { margin: 24px 72px; padding: 16px; border: 1px solid #d1d9e0; }</style>
+</head><body><section data-c3-part="one"><h2>One</h2><p id="basic">Basic plan, ten a month.</p></section>
+<section data-c3-part="two"><h2>Two</h2><p id="second">Second part.</p></section></body></html>
+`);
+  fs.appendFileSync(control, `page plan ${twoParts}\n`); // a live update: the frame keeps its target
+  await until(() => inFrame(`Boolean(window.c3) && document.querySelector('[data-c3-part="two"]') !== null`), "the two-part page", 20000);
+  await sleep(500);
+  const approvesOf = async (proposal) => (await log()).filter((entry) => entry.op === "approve" && entry.ref === proposal).length;
+  /** The owner asks part for a proposal; resolves with the agent's reply, which carries Approve while it is the latest. */
+  async function proposalOn(part) {
+    const asked = await inShell(`fetch(location.pathname + "/act", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_id: "propose-" + Math.random().toString(36).slice(2), op: "comment", part: ${JSON.stringify(part)}, text: "please propose a change" }) }).then((r) => r.json())`);
+    let reply = 0;
+    await until(async () => (reply = (await log()).find((entry) => entry.dir === "out" && entry.op === "message" && entry.reply_to === asked.id)?.id ?? 0) > 0, "the proposal");
+    return reply;
+  }
+  async function selectAround(selector) {
+    if (!(await shown("pencil-rectangle"))) await click(await center("#pencil"));
+    await click(await center("#pencil-rectangle"));
+    const box = await frameBox(selector);
+    await stroke([[box.x - 10, box.y - 8], [box.x + box.width / 2, box.y + 4], [box.x + box.width + 10, box.y + box.height + 8]]);
+    await until(() => shown("chat"), `the bar on ${selector}`);
+  }
+  /** Waits for the selection's row to gain its picture, then presses Approve where it now is, at once; then again after
+   *  the settle time. */
+  async function approveAsTheRowGains(proposal) {
+    const approveSpot = () => inShell(`(() => { const b = [...document.querySelectorAll("#chat-lines .apply")].at(-1); if (!b) return null;
+      const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    const hasPicture = () => inShell(`Boolean([...document.querySelectorAll("#chat-lines .msg.mine")].findLast((row) => row.querySelector(".label")?.textContent === "Magic Pencil")?.querySelector("figure"))`);
+    const before = await approveSpot();
+    for (const end = Date.now() + 20000; Date.now() < end && !(await hasPicture()); ) await sleep(10);
+    const spot = await approveSpot();
+    if (spot) await click(spot);
+    await sleep(400);
+    const atOnce = await approvesOf(proposal);
+    await sleep(500);
+    const later = await approveSpot();
+    if (later) await click(later);
+    await until(async () => (await approvesOf(proposal)) > 0, "the approve after the settle time", 5000).catch(() => {});
+    return { gained: await hasPicture(), before: before && Math.round(before.y), after: spot && Math.round(spot.y), atOnce, total: await approvesOf(proposal) };
+  }
+  const closeBar = async () => {
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await until(async () => !(await shown("chat")), "the bar to shut", 3000).catch(() => {});
+  };
+
+  // 4a. The page alone: it switches the sheet to another part and back (part one's thread shows, the selection still
+  // pending), then hands over a heavy crop (its own toBlob) on a slow uplink, so the upload ends long after the crop came.
+  const proposalA = await proposalOn("one");
+  await inFrame(`(() => { let go; const ready = new Promise((resolve) => (go = resolve)); window.__fire = go; const real = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback) { ready.then(() => { const canvas = document.createElement("canvas"); canvas.width = 720; canvas.height = 520;
+      const ctx = canvas.getContext("2d"), noise = ctx.createImageData(720, 520); for (let i = 0; i < noise.data.length; i++) noise.data[i] = Math.random() * 256;
+      ctx.putImageData(noise, 0, 0); real.call(canvas, callback, "image/png"); }); };
+    return true; })()`);
+  await send("Network.emulateNetworkConditions", { offline: false, latency: 40, downloadThroughput: 2500000, uploadThroughput: 500000 });
+  await selectAround("#basic");
+  await sleep(700);
+  await inFrame(`c3.chat("two").then(() => true, () => true)`);
+  await sleep(700);
+  await inFrame(`c3.chat("one").then(() => true, () => true)`);
+  await sleep(900);
+  const pageMode = await inShell(`document.getElementById("chat").dataset.mode`);
+  const uploadsBefore = await inShell("window.__cropPosts");
+  await inFrame("(window.__fire(), true)");
+  await until(async () => (await inShell("window.__cropPosts")) > uploadsBefore, "the crop's upload", 10000).catch(() => {});
+  await sleep(750); // the crop's arrival settled the sheet; that wait is over
+  const pageTimed = await approveAsTheRowGains(proposalA);
+  await send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  report(pageMode === "thread" && pageTimed.gained && pageTimed.atOnce === 0 && pageTimed.total === 1, "pagegrown",
+    `the page switched the sheet away and back (${pageMode}), then handed over a heavy crop on a slow uplink; the row gained its picture `
+    + `(Approve at y ${pageTimed.before} -> ${pageTimed.after}) -> a press at once approved ${pageTimed.atOnce}, one after the settle time ${pageTimed.total - pageTimed.atOnce}`);
+  await closeBar();
+  await until(() => inFrame(`(document.querySelector('[data-c3-part="one"]')?.textContent ?? "").includes("approved")`), "the approved page", 15000).catch(() => {});
+  await sleep(500);
+
+  // 4b. The owner expands the bar while the crop's upload is held (the network's timing). Part two: a short thread.
+  const proposalB = await proposalOn("two");
+  const releaseCrops = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    setTimeout(() => browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {}), 2500);
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/crop", requestStage: "Request" }] });
+  await selectAround("#second");
+  await sleep(700);
+  await click(await center("#chat-expand"));
+  await sleep(700);
+  const ownerMode = await inShell(`document.getElementById("chat").dataset.mode`);
+  const netTimed = await approveAsTheRowGains(proposalB);
+  releaseCrops();
+  await send("Fetch.disable");
+  report(ownerMode === "thread" && netTimed.gained && netTimed.atOnce === 0 && netTimed.total === 1, "netgrown",
+    `the owner expanded the bar (${ownerMode}), the crop's upload held 2.5 s; the row gained its picture (Approve at y ${netTimed.before} -> ${netTimed.after}) `
+    + `-> a press at once approved ${netTimed.atOnce}, one after the settle time ${netTimed.total - netTimed.atOnce}`);
+  await closeBar();
+
   report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
 } catch (error) {
   report(false, "run", error.stack ?? String(error));
