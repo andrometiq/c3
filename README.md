@@ -101,12 +101,12 @@ An adapter is a small MCP server that connects one host CLI to the broker. Seven
 | Adapter | Host | Inbound delivery | Tools | Notes |
 |---|---|---|---|---|
 | `c3-claude-adapter` | Claude Code | live push (channel or owning-session inbox) | 13 | The reference adapter. Full channel/inbox push, `ask`, and the permission relay. |
-| `c3-codex-adapter` | Codex | queued input on supported Codex; pull-only if unsupported | 12 | Queue-acceptance ack, not transcript receipt. Adds `codex_forward`; no `ask` or permission relay. Launcher → app-server → adapter → TUI; opt-in [native queue](docs/CODEX-NATIVE-QUEUE.md) also supported. |
-| `c3-desktop-adapter` | Claude Desktop | pull only | 13 | Adds `observe` and `open_inbox`, plus an inbox panel. You ask Claude to check; it calls `fetch_queue`. |
-| `c3-grok-adapter` | Grok Build | live push, needs leader mode | 11 | Requires `[cli] use_leader = true` in Grok's config. Without it, pull only. |
-| `c3-agy-adapter` | Antigravity CLI | live push via `agentapi` + `PreInvocation` `userMessage` hook (broker-negotiated `live_channel` + `fetch_receipt`); pull-only before `register` | 13 | Full Claude Code parity: `ask`, visible TUI user messages (plus mid-turn `user_markdown` fallback), transcript-confirmed `fetch_receipt`, `PreToolUse` attachment auto-read and Telegram permission relay (with overnight non-blocking timeout continuation), zero-drop self-exec adapter upgrade, headless `-p` guard, `proctree` `sessions`/`ping` matching, 18 bundled skills (`board` + all C3 slash commands), eager hot tools, and session auto-reattach. Run `c3-agy-adapter register` once per session to arm live push. Install: `c3-broker install-agy`. |
-| `c3-cursor-adapter` | Cursor Agent CLI | pull only | 11 | Stock interactive TUI. No idle-wake / channel push on Cursor — use `fetch_queue`. Install: `c3-broker install-cursor`. |
-| `c3-dcode-adapter` | dcode (deepagents-code) | live push via the external-event socket; pull only without it | 11 | `{"kind":"prompt"}` events land as literal user turns. Needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch, else `fetch_queue`. Slash commands `/skill:c3-{attach,fetch,topics}`. Install: `c3-broker install-dcode`. |
+| `c3-codex-adapter` | Codex | queued input on supported Codex; pull-only if unsupported | 13 | Queue-acceptance ack, not transcript receipt. Adds `codex_forward`; no `ask` or permission relay. Launcher → app-server → adapter → TUI; opt-in [native queue](docs/CODEX-NATIVE-QUEUE.md) also supported. |
+| `c3-desktop-adapter` | Claude Desktop | pull only | 14 | Adds `observe` and `open_inbox`, plus an inbox panel. You ask Claude to check; it calls `fetch_queue`. |
+| `c3-grok-adapter` | Grok Build | live push, needs leader mode | 12 | Requires `[cli] use_leader = true` in Grok's config. Without it, pull only. |
+| `c3-agy-adapter` | Antigravity CLI | live push via `agentapi` + `PreInvocation` `userMessage` hook (broker-negotiated `live_channel` + `fetch_receipt`); pull-only before `register` | 13 | Full Claude Code parity: `ask`, visible TUI user messages (plus mid-turn `user_markdown` fallback), transcript-confirmed `fetch_receipt`, `PreToolUse` attachment auto-read and Telegram permission relay (with overnight non-blocking timeout continuation), zero-drop self-exec adapter upgrade, headless `-p` guard, `proctree` `sessions`/`ping` matching, 18 bundled skills (`board` + all C3 slash commands), eager hot tools, and session auto-reattach, including a conversation reopened with `/resume`, `-c` or `-r` (Linux). The agent runs `c3-agy-adapter register` once per `agy` process to arm live push; a reopened session is told to. Install: `c3-broker install-agy`. |
+| `c3-cursor-adapter` | Cursor Agent CLI | pull only | 12 | Stock interactive TUI. No idle-wake / channel push on Cursor — use `fetch_queue`. Install: `c3-broker install-cursor`. |
+| `c3-dcode-adapter` | dcode (deepagents-code) | live push via the external-event socket; pull only without it | 12 | `{"kind":"prompt"}` events land as literal user turns. Needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch, else `fetch_queue`. Slash commands `/skill:c3-{attach,fetch,topics}`. Install: `c3-broker install-dcode`. |
 
 Claude Code is the adapter the others are measured against — everything else trades something
 away, and the Inbound column is where you'll feel it. Claude Code uses the C3
@@ -122,7 +122,7 @@ Telegram is the channel. A private web chat also lives in the broker as an opt-i
 | Channel | Status | Carries |
 |---|---|---|
 | Telegram | shipping | Markdown, quote-replies, six media kinds, edits, reactions, polls, inline buttons |
-| Web | preview, opt-in | Private-CA HTTPS on the tailnet; rich text, typing, edits, held/system notices, and optional spoken replies in on-the-go mode; magic-link login through the Telegram operator DM |
+| Web | preview, opt-in | Private-CA HTTPS on the tailnet; rich text, typing, edits, held/system notices, and optional spoken replies in on-the-go mode; magic-link login through the Telegram operator DM; live boards and Magic Link pages ([`docs/BOARD.md`](docs/BOARD.md)) |
 
 Each CLI session drives one claimed route at a time: use `attach web` on the go and attach
 back to a Telegram topic at the desk. The web surface is private-first and intentionally
@@ -176,6 +176,10 @@ It works fine with a single session. The architecture starts to matter once you 
 - **Voice notes** — C3 persists an honest pending row first, then the bundled STT
   chain turns phone audio into `[Transcribed voice]: …` off the route worker; the
   original attachment stays available for re-transcription.
+- **Live boards and Magic Link** — an agent publishes a page at a link; you open it on a phone,
+  talk or type in each part's chat, and approve a proposed change in one tap. `/c3:magic-link`
+  sends a page you change by pointing with the Magic Pencil. They ride the opt-in web channel;
+  see [`docs/BOARD.md`](docs/BOARD.md).
 - **Remote permission decisions** — Claude Code can relay its permission prompt as an
   Allow/Deny keyboard. Only a DM-paired operator's tap becomes a verdict, and command
   previews render literally rather than as markdown.
@@ -295,6 +299,9 @@ from the broker's later intent, so it normally outlives that watchdog. SIGTERM/S
 preempt a controlled drain and use ordinary shutdown. OS termination and crashes retain
 the existing behavior. Older brokers reject the new restart request visibly.
 See [Updating C3](docs/USAGE.md#updating-c3) for the full boundary.
+
+`c3-broker update` also rewrites an installed Antigravity plugin from the new release. Updating
+from v0.4.2 or older, whose updater did not, run `c3-broker install-agy` once afterwards.
 
 ## Releases
 

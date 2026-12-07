@@ -578,7 +578,7 @@ func (a *adapter) handlePopUI(req pushRegisterReq) pushRegisterResp {
 	a.uiMu.Unlock()
 
 	var notes []string
-	if !a.pushArmed() && a.holdsRoute() && a.registerNudged.CompareAndSwap(false, true) {
+	if !a.pushArmed() && a.holdsRoute() && a.registerNudgePending.CompareAndSwap(true, false) {
 		notes = append(notes, registerNudgeText)
 	}
 
@@ -591,12 +591,13 @@ func (a *adapter) handlePopUI(req pushRegisterReq) pushRegisterResp {
 	}
 }
 
-// registerNudgeText is told to the agent once per adapter process, on its first
-// turn, when the session holds a route but live push is not armed. Antigravity
-// does not give its language-server credentials to MCP servers (the agent's
-// shell has them), so a reopened session (auto-attached again at /resume) stays pull-only until the
-// agent runs `register`; it never calls attach itself, so the plugin rule
-// "register after attach" would not fire.
+// registerNudgeText is told to the agent once after each re-attach the broker
+// made on its own (a recovery), on the next turn, when the session holds a
+// route but live push is not armed. Antigravity does not give its
+// language-server credentials to MCP servers (the agent's shell has them), so
+// a reopened session stays pull-only until the agent runs `register`; it never
+// calls attach itself, so the plugin rule "register after attach" would not
+// fire.
 const registerNudgeText = "C3: this session is attached to a Telegram topic, but live push is not armed in this Antigravity process (it was reopened). Run `c3-agy-adapter register` once via run_command with BypassSandbox: true so inbound messages arrive automatically, then call C3's fetch_queue tool (limit: \"all\") to read anything held while it was closed."
 
 // holdsRoute reports whether this adapter currently holds at least one route.

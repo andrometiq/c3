@@ -163,3 +163,37 @@ func TestOwnerKey(t *testing.T) {
 		})
 	}
 }
+
+func TestProcessKey(t *testing.T) {
+	read := func(start string) func(string) ([]byte, error) {
+		return func(path string) ([]byte, error) {
+			switch path {
+			case "/proc/1234/stat":
+				return []byte(syntheticStat(start)), nil
+			case "/proc/sys/kernel/random/boot_id":
+				return []byte("abcdef12-3456-7890-abcd-ef1234567890"), nil
+			}
+			return nil, os.ErrNotExist
+		}
+	}
+	got, ok := processKey(1234, read("424242"))
+	if runtime.GOOS != "linux" {
+		if ok {
+			t.Fatalf("non-Linux key = %q", got)
+		}
+		return
+	}
+	if !ok || got != "abcdef12_1234_424242" {
+		t.Fatalf("key=(%q,%v)", got, ok)
+	}
+	// A later process reusing pid 1234 has another start time, so another key.
+	if again, _ := processKey(1234, read("999999")); again == got {
+		t.Fatalf("pid reuse kept the key %q", again)
+	}
+	if k, ok := processKey(1, read("1")); ok {
+		t.Fatalf("init got a key %q", k)
+	}
+	if k, ok := processKey(77, read("1")); ok {
+		t.Fatalf("missing process got a key %q", k)
+	}
+}

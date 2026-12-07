@@ -130,7 +130,7 @@ func run() error {
 		a.replayLastAttach()
 	}
 	a.trySessionRecover(ctx)
-	a.learnRecoverArmed.Store(true)
+	a.armLateLearnRecovery()
 	go a.presenceWatchLoop(ctx)
 
 	err = a.runMCP(ctx, srv, resumeOpts)
@@ -271,9 +271,11 @@ type adapter struct {
 	uiQueue        []*uiPendingItem
 	uiDisplayQueue []uiDisplayItem
 	preInvHookSeen atomic.Bool
-	// registerNudged records that a PreInvocation hook has already told the
-	// agent to re-arm live push in this process (see registerNudgeText).
-	registerNudged atomic.Bool
+	// registerNudgePending is set when the broker re-attaches this session on
+	// its own (a recovery, not an attach the agent made) and cleared once a
+	// PreInvocation hook has told the agent to re-arm live push (see
+	// registerNudgeText).
+	registerNudgePending atomic.Bool
 }
 
 // identityEpoch pairs one broker connection with the answer to the identity
@@ -714,6 +716,22 @@ func (a *adapter) trySessionRecover(ctx context.Context) {
 // arrives later: from the presence lock, a hook, or `register`. Without this the
 // reopened conversation never re-claimed its topic. fireRecover's per-connection
 // guard keeps it to one registration per broker connection.
+// armLateLearnRecovery lets a conversation id learned from now on run the
+// recovery startup could not, and catches an id that arrived (over the push
+// socket) while startup was still deciding: nothing else would recover it,
+// since the presence watcher then sees it as already known. fireRecover's
+// per-connection claim keeps a concurrent learn from sending a second one.
+func (a *adapter) armLateLearnRecovery() {
+	a.learnRecoverArmed.Store(true)
+	if a.recoverStarted.Load() {
+		return
+	}
+	a.pushMu.Lock()
+	cid := a.convID
+	a.pushMu.Unlock()
+	a.recoverLearnedConversation(cid)
+}
+
 func (a *adapter) recoverLearnedConversation(cid string) {
 	if cid == "" || !a.learnRecoverArmed.Load() || a.runCtx == nil {
 		return

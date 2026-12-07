@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
 )
@@ -127,9 +128,16 @@ func receiptMarker(msg *ipc.InboundMsg, rendered string) string {
 }
 
 // agyOwnerHandoffKey returns the sessionhandoff key written by `c3-broker
-// session-hook` for the Antigravity process owning pid (its parent agy PID).
-func agyOwnerHandoffKey(ownerPID int) string {
-	return fmt.Sprintf("agy-owner-%d", ownerPID)
+// session-hook` for the Antigravity process ownerPID (this adapter's parent).
+// The key names that one process (boot id, pid, start time), so a later agy
+// reusing the pid never reads a dead process's conversation. Linux only;
+// elsewhere there is no key and the handoff is not used.
+func agyOwnerHandoffKey(ownerPID int) (string, bool) {
+	k, ok := hostid.ProcessKey(ownerPID)
+	if !ok {
+		return "", false
+	}
+	return "agy-owner-" + k, true
 }
 
 // readOwnerHandoffConversationID reads a recent conversation ID published by
@@ -138,7 +146,11 @@ func readOwnerHandoffConversationID(ownerPID int) (convID, transcriptPath string
 	if ownerPID <= 1 {
 		return "", ""
 	}
-	entry, ok := sessionhandoff.Read(agyOwnerHandoffKey(ownerPID))
+	key, ok := agyOwnerHandoffKey(ownerPID)
+	if !ok {
+		return "", ""
+	}
+	entry, ok := sessionhandoff.Read(key)
 	if !ok {
 		return "", ""
 	}
@@ -183,6 +195,9 @@ func renderRecoverNotice(resp ipc.RecoverSessionResp) string {
 }
 
 func (a *adapter) pushRecoverNotice(resp ipc.RecoverSessionResp) {
+	// The broker re-attached this session on its own; if live push is not
+	// armed, the next turn tells the agent to arm it (handlePopUI).
+	a.registerNudgePending.Store(true)
 	text := renderRecoverNotice(resp)
 	if text == "" {
 		return

@@ -350,10 +350,12 @@ c3-broker install-dcode   # dcode (deepagents-code)
 manual edit rather than writing a half-configured file. Without leader mode the adapter still
 works, but inbound is pull-only. See [`GROK-INJECT.md`](GROK-INJECT.md).
 
-`install-agy` writes a `c3` plugin into `~/.gemini/antigravity-cli/plugins/c3/` pointing at
-`c3-agy-adapter`. Antigravity has no async push, so inbound there is **poll-only** —
-`fetch_queue`. It's the least travelled adapter; expect rougher edges than the
-Claude Code path.
+`install-agy` writes a `c3` plugin into `~/.gemini/config/plugins/c3/` (MCP config, hooks,
+rules and 18 skills) pointing at `c3-agy-adapter`. Inbound arrives live once the agent has run
+`c3-agy-adapter register`, once per `agy` process; until then it is pull-only through
+`fetch_queue`. A conversation reopened with `/resume` re-attaches to its topic (Linux). See
+[`ADAPTERS.md`](ADAPTERS.md), "Antigravity resume". `c3-broker update` refreshes the plugin;
+after updating from v0.4.2 or older, run `c3-broker install-agy` once.
 
 `install-cursor` merges `mcpServers.c3` → `c3-cursor-adapter` into `~/.cursor/mcp.json`.
 Cursor's stock interactive TUI has no idle-wake / channel push, so inbound is **poll-only** —

@@ -4,11 +4,12 @@ What to do next, in order. `ROADMAP.md` holds the longer-term features and `DECI
 rulings; this file is the near-term plan for whoever picks the work up. Keep it current: strike an
 item when it lands and add the commit.
 
-## Where things stand (2026-11-21)
+## Where things stand (2026-12-07)
 
-- `master` is well past the last release, `v0.4.2` (`git rev-list --count v0.4.2..master`). Everything there is deployed on the
-  maintainer's own broker and used daily; none of it has been released.
-- The big unreleased feature is **live boards** (`docs/BOARD.md`): an agent-written HTML page served
+- The last release is `v0.5.0` (2026-12-07): live boards, Magic Link, Antigravity CLI support at
+  parity with Claude Code, and the Gemini 3.7 Flash speech-to-text default. Anything on `master`
+  after it is unreleased (`git rev-list --count v0.5.0..master`).
+- The big feature of v0.5.0 is **live boards** (`docs/BOARD.md`): an agent-written HTML page served
   by the web channel, with a chat per part that C3 draws itself (typing, voice notes, files, replies to
   a message, read-aloud), proposals the owner approves in one tap, and parts redrawn in place. Boards
   are reached from a phone through an authenticated HTTPS front (`docs/BOARD.md`, "The authenticated

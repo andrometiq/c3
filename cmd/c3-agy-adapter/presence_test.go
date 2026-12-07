@@ -80,6 +80,7 @@ func newLateLearnAdapter(t *testing.T) (*adapter, *recoveryBroker, context.Cance
 	t.Helper()
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
 	t.Setenv("C3_AGY_CWD", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // no real agy-owner handoff leaks in
 	prevRoot := procRoot
 	procRoot = t.TempDir() // no presence lock unless a test writes one
 	t.Cleanup(func() { procRoot = prevRoot })
@@ -222,10 +223,12 @@ func TestPresenceWatchLoopFollowsResume(t *testing.T) {
 	}
 }
 
-// On the first turn of a reopened session that holds a topic but has no live
-// push, the hook tells the agent once to run register.
+// On the first turn after the broker re-attached a session on its own, with no
+// live push, the hook tells the agent once to run register. An attach the
+// agent made itself gets no nudge: the attach result already says so.
 func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	prevRoot := procRoot
 	procRoot = t.TempDir()
 	t.Cleanup(func() { procRoot = prevRoot })
@@ -237,6 +240,10 @@ func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 
 	topic := int64(7)
 	a.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
+	if got := a.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes; len(got) != 0 {
+		t.Fatalf("explicit attach got notes %q", got)
+	}
+	a.pushRecoverNotice(ipc.RecoverSessionResp{Recovered: true, Name: "t"})
 	got := a.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes
 	if len(got) != 1 || !strings.Contains(got[0], "c3-agy-adapter register") {
 		t.Fatalf("attached session without push: notes = %q, want the register nudge", got)
@@ -249,6 +256,7 @@ func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 	armed.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
 	armed.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
 	armed.push = pushEndpoint{lsAddress: "127.0.0.1:1", csrfToken: "tok", conversationID: "c"}
+	armed.registerNudgePending.Store(true)
 	if got := armed.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes; len(got) != 0 {
 		t.Fatalf("session with live push got notes %q", got)
 	}
@@ -284,5 +292,21 @@ func TestPreInvocationHookRendersSystemNotes(t *testing.T) {
 	if len(parsed.InjectSteps) != 2 || parsed.InjectSteps[0].SystemMessage == nil ||
 		parsed.InjectSteps[0].SystemMessage.SystemMessage != "note-1" || parsed.InjectSteps[1].UserMessage != "hi" {
 		t.Fatalf("inject steps = %+v, want the note then the message", parsed.InjectSteps)
+	}
+}
+
+// An id that reached the adapter while startup was still deciding (startup saw
+// none) is recovered once startup arms late learning.
+func TestArmLateLearnRecoversAnIDLearnedDuringStartup(t *testing.T) {
+	a, b, _ := newLateLearnAdapter(t)
+	a.learnRecoverArmed.Store(false)
+	a.updateConversationMeta("conv-during-startup", "")
+	if _, ok := b.nextRecover(t, 100*time.Millisecond); ok {
+		t.Fatal("recovered before arming")
+	}
+	a.armLateLearnRecovery()
+	sid, ok := b.nextRecover(t, time.Second)
+	if !ok || sid != "conv-during-startup" {
+		t.Fatalf("recover_session after arming = (%q, %v), want conv-during-startup", sid, ok)
 	}
 }

@@ -19,12 +19,14 @@ var sessionHookOwnerKey = func() (string, bool) {
 	return hostid.OwnerKey(os.Getppid(), hostid.PlatformProcReaders())
 }
 
-// agyHookOwnerPID is the agy process this hook runs for. Antigravity runs hook
-// commands through `sh -c`, so the hook's parent is that shell, not agy, and an
-// alias keyed by os.Getppid() never matched the adapter's lookup (the adapter is
-// agy's direct child and reads agy-owner-<its parent>). Walk up to the agy
-// ancestor; on non-Linux the walk degrades to the parent pid.
-var agyHookOwnerPID = proctree.BestEffortCallerPID
+// agyHookOwnerKey names the agy process this hook runs for, as the adapter
+// (agy's direct child) names its parent: boot id, pid and start time, so a
+// later agy reusing the pid never adopts this conversation. Antigravity runs
+// hook commands through `sh -c`, so walk past that shell to the agy ancestor.
+// Linux only; elsewhere no alias is written.
+var agyHookOwnerKey = func() (string, bool) {
+	return hostid.ProcessKey(proctree.BestEffortCallerPID())
+}
 
 // sessionHookInput is the subset of the SessionStart hook's stdin JSON we use.
 // Claude Code sends {session_id, cwd, source, transcript_path, hook_event_name};
@@ -193,8 +195,8 @@ func runSessionHook() error {
 	// Antigravity: publish an agy-owner-<ppid> alias so the sibling MCP
 	// c3-agy-adapter under the same agy parent PID can discover the active
 	// conversation ID before any tool call.
-	if owner := agyHookOwnerPID(); agyHook && owner > 1 {
-		ownerKey := fmt.Sprintf("agy-owner-%d", owner)
+	if pk, ok := agyHookOwnerKey(); agyHook && ok {
+		ownerKey := "agy-owner-" + pk
 		if err := sessionhandoff.Write(ownerKey, entry); err != nil {
 			fmt.Fprintf(os.Stderr, "c3-broker session-hook: write handoff (agy owner key %q): %v (ignoring)\n", ownerKey, err)
 		} else {

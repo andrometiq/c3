@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -74,9 +76,17 @@ func TestReceiptMarker(t *testing.T) {
 }
 
 func TestReadOwnerHandoffConversationID(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the owner handoff is keyed by Linux process identity")
+	}
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	const pid = 424242
-	if err := sessionhandoff.Write(agyOwnerHandoffKey(pid), sessionhandoff.Entry{
+	// A live process (this test) stands in for the agy owner.
+	pid := os.Getpid()
+	key, ok := agyOwnerHandoffKey(pid)
+	if !ok {
+		t.Fatal("no process key for a live process")
+	}
+	if err := sessionhandoff.Write(key, sessionhandoff.Entry{
 		StableSessionID: "conv-resumed-123",
 		TranscriptPath:  "/tmp/brain/conv-resumed-123/transcript.jsonl",
 		UnixNano:        time.Now().UnixNano(),
@@ -86,6 +96,31 @@ func TestReadOwnerHandoffConversationID(t *testing.T) {
 	cid, tp := readOwnerHandoffConversationID(pid)
 	if cid != "conv-resumed-123" || tp != "/tmp/brain/conv-resumed-123/transcript.jsonl" {
 		t.Fatalf("got (%q, %q)", cid, tp)
+	}
+}
+
+// An alias left by an earlier agy whose pid this one reuses (after a reboot,
+// in a fixed-pid container, or on wraparound) must not be adopted: it names
+// that dead process's conversation.
+func TestStaleOwnerAliasForReusedPIDIsNotAdopted(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the owner handoff is keyed by Linux process identity")
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	pid := os.Getpid()
+	for _, stale := range []string{
+		fmt.Sprintf("agy-owner-%d", pid),            // the old pid-only key
+		fmt.Sprintf("agy-owner-00000000_%d_1", pid), // same pid, another boot and start
+	} {
+		if err := sessionhandoff.Write(stale, sessionhandoff.Entry{
+			StableSessionID: "stale-conv",
+			UnixNano:        time.Now().Add(-time.Hour).UnixNano(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cid, _ := readOwnerHandoffConversationID(pid); cid != "" {
+		t.Fatalf("adopted a dead process's conversation %q", cid)
 	}
 }
 

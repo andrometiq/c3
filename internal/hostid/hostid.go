@@ -224,6 +224,28 @@ func bootID8(readFile func(string) ([]byte, error)) (string, bool) {
 	return strings.ToLower(id[:8]), true
 }
 
+// ProcessKey returns <boot8>_<pid>_<starttime> for pid on Linux only: a name
+// for one process that a later process reusing the pid, before or after a
+// reboot, does not share.
+func ProcessKey(pid int) (string, bool) {
+	return processKey(pid, os.ReadFile)
+}
+
+func processKey(pid int, readFile func(string) ([]byte, error)) (string, bool) {
+	if runtime.GOOS != "linux" || pid <= 1 {
+		return "", false
+	}
+	start, ok := procStartTime(pid, readFile)
+	if !ok {
+		return "", false
+	}
+	boot, ok := bootID8(readFile)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("%s_%d_%d", boot, pid, start), true
+}
+
 // OwnerKey returns host_<boot8>_<pid>_<starttime> on Linux only.
 // Boot and process birth prevent stale aliases from surviving PID reuse.
 func OwnerKey(startParent int, r ProcReaders) (string, bool) {

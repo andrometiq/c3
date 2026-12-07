@@ -23,6 +23,9 @@ import (
 // conversation it is streaming, and moves it on every /resume. The adapter is
 // agy's direct child, so reading its parent's open files names the
 // conversation of exactly this agy process, with no hook and no guessing.
+// A subagent does not move it: on agy 1.5.25 the root conversation kept the
+// only lock for a whole invoke_subagent run, even with the subagent's own view
+// open in the TUI.
 
 // presencePollInterval is how often the adapter re-reads its parent's open
 // presence lock. One readdir plus a readlink per descriptor: cheap.
