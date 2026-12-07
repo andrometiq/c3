@@ -764,6 +764,7 @@ func TestBoardPencilCropAndMediaEndpoint(t *testing.T) {
 		mediaResp.Header().Get("Content-Type") != "image/png" ||
 		mediaResp.Header().Get("Content-Disposition") != "inline" ||
 		mediaResp.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		mediaResp.Header().Get("Content-Security-Policy") != "default-src 'none'; sandbox" ||
 		mediaResp.Header().Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("GET media=%d headers=%v len=%d", mediaResp.Code, mediaResp.Header(), mediaResp.Body.Len())
 	}

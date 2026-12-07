@@ -425,8 +425,10 @@ func (b *Broker) ShutdownWithin(grace time.Duration) {
 		log.Printf("broker: worker pool did not drain within %s — proceeding with shutdown (leaked workers exit with the process; durable queue keeps this loss-free)", grace)
 	}
 	b.chMu.Lock()
-	for _, reg := range b.channels {
-		_ = reg.Channel.Stop()
+	for name, reg := range b.channels {
+		if err := reg.Channel.Stop(); err != nil { // e.g. background work still running when its budget ran out
+			log.Printf("broker: channel %s stop: %v", name, err)
+		}
 	}
 	b.chMu.Unlock()
 	b.cancel()

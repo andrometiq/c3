@@ -416,10 +416,10 @@ func randomHexID() (string, error) {
 
 func (c *Channel) voiceDirectoryPath() (string, error) { return c.stateSubdirectory("voice") }
 
-// stateSubdirectory is name under the web state directory.
-// stateSubdirectory is called under a client record's lock (a voice note's
-// file), so it must not take persistMu: a session save holds that and then
-// waits for each record. Background work gets its directory from its caller.
+// stateSubdirectory is name under the web state directory. It is called under
+// a client record's lock (a voice note's file), so it must not take persistMu:
+// a session save holds that and then waits for each record. Background work
+// gets its directory from its caller.
 func (c *Channel) stateSubdirectory(name string) (string, error) {
 	directory := c.stateDirectory
 	if directory == "" {

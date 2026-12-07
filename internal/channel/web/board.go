@@ -752,7 +752,6 @@ func (board *boardState) nextID() int64 {
 	return board.lastID
 }
 
-// entry finds the message an id names; edits and reactions carry no new id.
 // markPencilAnswered notes that a command answers pencil entry id.
 func (board *boardState) markPencilAnswered(id int64) {
 	if board.answeredPencils == nil {
@@ -775,6 +774,7 @@ func (board *boardState) isPencilAnswered(id int64) bool {
 	return false
 }
 
+// entry finds the message an id names; edits and reactions carry no new id.
 func (board *boardState) entry(id int64) (boardLogEntry, bool) {
 	for _, entry := range board.log {
 		if id > 0 && entry.ID == id && entry.Op != "edit" {
