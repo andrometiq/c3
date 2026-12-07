@@ -41,7 +41,11 @@ func (c *Channel) isLocalAddress(address string) bool {
 	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
 		return true
 	}
-	hostAddresses, err := c.hostInterfaceAddresses()
+	listAddresses := c.interfaceAddresses
+	if listAddresses == nil {
+		listAddresses = net.InterfaceAddrs
+	}
+	hostAddresses, err := listAddresses() // asked each time: a stale list let a local process pass as the front
 	if err != nil {
 		return true
 	}
@@ -51,36 +55,6 @@ func (c *Channel) isLocalAddress(address string) bool {
 		}
 	}
 	return false
-}
-
-func (c *Channel) hostInterfaceAddresses() ([]net.Addr, error) {
-	if c.interfaceAddresses != nil {
-		return c.interfaceAddresses()
-	}
-	return c.cachedInterfaceAddresses(net.InterfaceAddrs)
-}
-
-func (c *Channel) cachedInterfaceAddresses(fetch func() ([]net.Addr, error)) ([]net.Addr, error) {
-	ttl := c.ifaceCacheTTL
-	if ttl <= 0 {
-		ttl = defaultIfaceCacheTTL
-	}
-	now := c.now()
-	c.ifaceCacheMu.Lock()
-	if !c.ifaceCacheAt.IsZero() && now.Sub(c.ifaceCacheAt) < ttl {
-		addrs, err := c.ifaceCacheAddrs, c.ifaceCacheErr
-		c.ifaceCacheMu.Unlock()
-		return addrs, err
-	}
-	c.ifaceCacheMu.Unlock()
-
-	addrs, err := fetch()
-	c.ifaceCacheMu.Lock()
-	c.ifaceCacheAddrs = addrs
-	c.ifaceCacheErr = err
-	c.ifaceCacheAt = now
-	c.ifaceCacheMu.Unlock()
-	return addrs, err
 }
 
 func interfaceIP(address net.Addr) net.IP {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -752,28 +751,6 @@ func TestMissingHeldCountIsLoggedOnceAndKeepsTheLastCount(t *testing.T) {
 	host.mu.Unlock()
 	if logged != 1 {
 		t.Fatalf("held-count failure logged %d times, want once", logged)
-	}
-}
-
-func TestInterfaceAddrsCacheTTL(t *testing.T) {
-	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
-	c := New()
-	c.now = func() time.Time { return now }
-	calls := 0
-	fetch := func() ([]net.Addr, error) {
-		calls++
-		return []net.Addr{&net.IPNet{IP: net.ParseIP("198.51.100.7"), Mask: net.CIDRMask(24, 32)}}, nil
-	}
-	if _, err := c.cachedInterfaceAddresses(fetch); err != nil || calls != 1 {
-		t.Fatalf("first call=%d err=%v, want 1", calls, err)
-	}
-	now = now.Add(4 * time.Second)
-	if _, err := c.cachedInterfaceAddresses(fetch); err != nil || calls != 1 {
-		t.Fatalf("within TTL calls=%d err=%v, want 1 (cached)", calls, err)
-	}
-	now = now.Add(2 * time.Second)
-	if _, err := c.cachedInterfaceAddresses(fetch); err != nil || calls != 2 {
-		t.Fatalf("after TTL calls=%d err=%v, want 2 (refreshed)", calls, err)
 	}
 }
 

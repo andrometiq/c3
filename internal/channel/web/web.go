@@ -33,7 +33,6 @@ const (
 	maxFailedAuthDelay    = 5 * time.Second
 	defaultVoiceRetention = 200
 	defaultPruneInterval  = 30 * time.Second
-	defaultIfaceCacheTTL  = 5 * time.Second
 	filesDirectoryName    = "files"
 	filesRetention        = 200
 	maxDocumentBytes      = 5 << 20
@@ -152,12 +151,6 @@ type Channel struct {
 	pruneLastAt   map[string]time.Time
 	pruneInterval time.Duration
 
-	ifaceCacheMu    sync.Mutex
-	ifaceCacheAddrs []net.Addr
-	ifaceCacheErr   error
-	ifaceCacheAt    time.Time
-	ifaceCacheTTL   time.Duration
-
 	bgWg sync.WaitGroup
 
 	board *boardChannel
@@ -189,7 +182,6 @@ func New() *Channel {
 		listenFunc:          net.Listen,
 		voiceRetention:      defaultVoiceRetention,
 		pruneInterval:       defaultPruneInterval,
-		ifaceCacheTTL:       defaultIfaceCacheTTL,
 		speechContext:       speechContext,
 		speechCancel:        speechCancel,
 		audioCache:          make(map[string]cachedAudio),
