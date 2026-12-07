@@ -2830,27 +2830,12 @@
 
   // Fetch /state on first load or when an EventSource hasn't received an event id yet (so no Last-Event-ID is sent).
   // Once Last-Event-ID is established, SSE auto-reconnect replays missed events incrementally without re-fetching /state.
+  /** Every open of the stream, the browser's own reconnects included, reads /state again: lines replayed after a drop
+   *  are caught up as after any time away (only the newest missed reply is read aloud), never as new ones. */
   function connect() {
     const stream = new EventSource(`${base}/events`);
-    let seenStreamId = false;
-    for (const kind of STREAM_KINDS) {
-      stream.addEventListener(kind, (event) => {
-        if (event.lastEventId) seenStreamId = true;
-        const data = JSON.parse(event.data);
-        if (isSynced && data?.seq && lastSeq > 0 && data.seq > lastSeq + 1) {
-          sync(stream);
-          return;
-        }
-        receive(kind, data);
-      });
-    }
-    stream.addEventListener("open", () => {
-      if (!state || !seenStreamId) sync(stream);
-      else {
-        retryMs = RETRY_MS;
-        drawStatus();
-      }
-    });
+    for (const kind of STREAM_KINDS) stream.addEventListener(kind, (event) => receive(kind, JSON.parse(event.data)));
+    stream.addEventListener("open", () => sync(stream));
     stream.addEventListener("error", () => {
       if (state) showOffline("Reconnecting…");
       if (stream.readyState === EventSource.CLOSED) reconnect(); // a refused reconnect: the browser stops trying

@@ -526,6 +526,16 @@ func TestThePageSwitchesChatsButNeverOpensTheBoardLevelOne(t *testing.T) {
 	}
 }
 
+// Every open of the board's stream reads /state again, the browser's own
+// reconnects included, so replies missed during a drop are caught up (only the
+// newest read aloud) and never taken as new ones.
+func TestEveryStreamOpenReadsTheStateAgain(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function connect("), `stream.addEventListener("open", () => sync(stream));`) {
+		t.Error("a reconnected stream's replayed lines are taken as new ones")
+	}
+}
+
 // A selection's part counts only if the stored page's markup has it, never the
 // board-level chat: C3 addresses parts in the stored page (an approve swaps a
 // part's markup there), so a part the page's script drew can't hold the

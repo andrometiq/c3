@@ -28,7 +28,7 @@ for (let waited = 0; !fs.existsSync(info); waited += 200) {
   if (waited > 120000) throw new Error("the harness did not start");
   await sleep(200);
 }
-const { url, cookies, boards } = JSON.parse(fs.readFileSync(info, "utf8"));
+const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
 
 const wrapper = path.join(work, "chromium");
 fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(findChromium())} --autoplay-policy=document-user-activation-required --use-fake-device-for-media-stream --use-fake-ui-for-media-stream "$@"\n`, { mode: 0o755 });
@@ -231,6 +231,23 @@ try {
   await until(async () => (await statesOf(reloaded.answer)).includes("playing"), "the circle's tap to play it");
   const circle = await shell();
   report(circle.aloud && circle.notice === "", "circle", `reload, reply ${reloaded.answer} -> blocked; tap the circle -> ${JSON.stringify(await statesOf(reloaded.answer))}, blocked notice cleared`);
+
+  // The stream drops while the agent sends three replies; the browser reconnects by itself (Last-Event-ID). The shell
+  // reads /state again and reads aloud only the newest reply it missed, as after any time away.
+  await until(async () => (await statesOf(reloaded.answer)).at(-1) === "ended", "the circle's reply to end", 8000).catch(() => {});
+  await inShell(`(() => { window.__speakAsked = []; window.__stateReads = 0; const get = window.fetch.bind(window);
+    window.fetch = (input, init) => { const url = String(input);
+      if (url.endsWith("/speak")) window.__speakAsked.push(JSON.parse(init.body).id);
+      if (url.endsWith("/state")) window.__stateReads += 1;
+      return get(input, init); };
+    return true; })()`);
+  fs.appendFileSync(control, "cut plan\nsay plan Missed one.\nsay plan Missed two.\nsay plan Missed three.\n");
+  await until(() => inShell(`window.__stateReads > 0 || window.__speakAsked.length > 0`), "the stream back", 15000).catch(() => {});
+  await sleep(2000);
+  const back = await inShell(`({ speak: window.__speakAsked, state: window.__stateReads })`);
+  const missed = (await log()).filter((entry) => entry.dir === "out" && entry.op === "message" && /^Missed (one|two|three)\.$/.test(entry.text)).map((entry) => entry.id);
+  report(missed.length === 3 && back.state >= 1 && JSON.stringify(back.speak) === JSON.stringify([missed[2]]), "reconnect",
+    `three replies (${missed.join(", ")}) sent while the stream was down -> /state read ${back.state} times, /speak asked for ${JSON.stringify(back.speak)}`);
   report(errors.length === 0, "errors", `${errors.length} errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 } catch (error) {
   report(false, "run", error.message);

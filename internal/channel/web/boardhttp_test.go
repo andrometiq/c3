@@ -769,6 +769,19 @@ func (host *harnessHost) control(line string) {
 		}
 		return
 	}
+	if verb == "cut" { // the board's streams end, as a dropped connection does: the browser reconnects by itself
+		_ = host.c.board.withBoardNamed(name, func(state *boardState) error {
+			state.closeStreams(func(*boardStream) bool { return true })
+			return nil
+		})
+		return
+	}
+	if verb == "say" { // the session says argument on the board
+		if _, err := host.c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: board.Number, Text: argument}); err != nil {
+			host.t.Logf("harness: say %q: %v", argument, err)
+		}
+		return
+	}
 	if verb == "transcript" {
 		host.mu.Lock()
 		host.transcripts[board.Number] = argument
