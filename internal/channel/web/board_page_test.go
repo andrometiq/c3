@@ -427,15 +427,15 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function receive("), "if (data.from_page && data.part === chat?.part) settleSheet();") {
 		t.Error("the page's own act redraws the open sheet without a new wait")
 	}
-	// The page chooses when its crop comes and the network when its upload ends: each redraw of the open sheet they
-	// cause (the reply bar's picture, the thread row's) waits again.
+	// The page chooses when its crop comes and the network when its upload fails: each redraw of the reply bar they
+	// cause waits again. A thread picture's box is fixed before it loads, so its row never grows when it lands.
 	crop, upload := functionBody(t, shell, "function onPencilCrop("), functionBody(t, shell, "function sendCrop(")
 	if !strings.Contains(crop, "drawComposer();\n        settleSheet();") ||
-		!strings.Contains(upload, "if (patchChatRow(id)) settleSheet();") ||
-		!strings.Contains(upload, "drawComposer();\n            settleSheet();") ||
-		!strings.Contains(functionBody(t, shell, "function receive("), "if (!isBatching && patchChatRow(data.id)) settleSheet();") ||
-		!strings.Contains(functionBody(t, shell, "function patchChatRow("), "return true;") {
-		t.Error("the page's crop, or its upload, reshapes the open sheet without a new wait")
+		!strings.Contains(upload, "drawComposer();\n            settleSheet();") {
+		t.Error("the page's crop, or its failed upload, reshapes the reply bar without a new wait")
+	}
+	if !strings.Contains(readPage(t, "board.html"), ".chat-media { display: block; width: 220px; height: 165px;") {
+		t.Error("a thread picture's box isn't fixed before it loads")
 	}
 	// A selection C3 refused: its bar shuts (or, held open by a recording, waits again), and no command goes without it.
 	if !strings.Contains(functionBody(t, shell, "async function finishPencil("), "drawComposer();\n            settleSheet();") ||

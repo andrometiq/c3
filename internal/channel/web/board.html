@@ -148,7 +148,8 @@ svg { fill: currentColor; }
 #chat-redraw { flex: none; min-height: 30px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 999px; background: none;
   color: var(--accent); font-size: 13px; font-weight: 600; }
 :is(#chat-drop-quote, #chat-drop-reply) svg { width: 18px; height: 18px; }
-.chat-media { display: block; max-width: 100%; max-height: 220px; width: auto; height: auto; margin: 6px 0 4px; border: 1px solid rgb(127 127 127 / 22%);
+/* A thread picture's box is fixed before it loads (it comes from C3 when the thread shows, maybe late): its arrival moves nothing. */
+.chat-media { display: block; width: 220px; height: 165px; max-width: 100%; margin: 6px 0 4px; border: 1px solid rgb(127 127 127 / 22%);
   border-radius: 10px; object-fit: contain; background: var(--paper); cursor: zoom-in; }
 #lightbox { position: fixed; z-index: 6; inset: 0; display: grid; place-items: center; padding: 24px; background: rgb(0 0 0 / 84%); cursor: zoom-out; }
 #lightbox-img { max-width: min(94vw, 1100px); max-height: 88dvh; border-radius: 10px; box-shadow: 0 12px 40px rgb(0 0 0 / 55%); object-fit: contain;

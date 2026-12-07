@@ -1149,7 +1149,7 @@
           if (entry) {
             entry.has_media = true;
             entry.media_mime = crop.mime;
-            if (patchChatRow(id)) settleSheet(); // the network chose when the picture grew the open thread
+            patchChatRow(id); // its picture's box is fixed (.chat-media): the row's size doesn't change
           }
         })
         .catch(() => {
@@ -1820,8 +1820,7 @@
     }
   }
 
-  /** Updates a single message row in place (e.g. when SSE event: media arrives) without rebuilding the chat; true if it
-   *  redrew a row of the open thread. */
+  /** Updates a single message row in place (e.g. when SSE event: media arrives) without rebuilding the chat. */
   function patchChatRow(id) {
     if (!chat || !state) return;
     const cached = renderedRows.get(`msg:${id}`);
@@ -1837,7 +1836,6 @@
     const sig = rowSignature(entry, folded, latestReply, lines[index - 1]);
     cached.node.replaceWith(fresh);
     renderedRows.set(`msg:${id}`, { sig, node: fresh });
-    return true;
   }
 
   /** Draws the open sheet from the log: the page's title, line and quick answers, the thread, the composer. */
@@ -2373,7 +2371,7 @@
         if (entry) {
           entry.has_media = true;
           if (typeof data.mime === "string") entry.media_mime = data.mime;
-          if (!isBatching && patchChatRow(data.id)) settleSheet(); // a stored crop grows its row on C3's timing, not the owner's
+          if (!isBatching) patchChatRow(data.id);
         }
       }
     } else if (kind === "status") {

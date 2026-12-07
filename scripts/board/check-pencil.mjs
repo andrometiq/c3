@@ -10,7 +10,8 @@
 // once C3 has it, so the agent got it with the command (a crop upload that fails shows nowhere and rides nothing). A
 // crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again. A part the page's
 // script draws isn't in the stored page, so a command on it is the whole page's. A selection C3 refuses shuts its bar
-// and keeps the owner's words, and a command already on its way doesn't go without it.
+// and keeps the owner's words, and a command already on its way doesn't go without it. A thread picture that loads
+// late (its GET held) moves nothing: its box is kept from the start.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -351,6 +352,37 @@ try {
     `the command left, then C3 refused its selection -> ${received().length - refusedBefore} lines at the session${received()[refusedBefore] ? ` (${JSON.stringify(received()[refusedBefore].Text.split("\n")[0])})` : ""}, notice "${lateRefusal}"`);
   stopRefusing();
   await send("Fetch.disable");
+
+  // 2e. The thread's pictures come from C3 when the thread shows; held 1.5 s, they land after the sheet settled. Their
+  // boxes are kept from the start, so the thread doesn't grow under the owner's finger.
+  await send("Network.setCacheDisabled", { cacheDisabled: true });
+  const stopHolding = browser.onEvent(({ method, params, sessionId }) => {
+    if (method === "Fetch.requestPaused" && sessionId === session) {
+      setTimeout(() => browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {}), 1500);
+    }
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/media/*", requestStage: "Request" }] });
+  await click(await center("#pencil-rectangle"));
+  const plan = await frameBox("#pro");
+  await stroke([[plan.x - 10, plan.y - 8], [plan.x + plan.width / 2, plan.y + 4], [plan.x + plan.width + 10, plan.y + plan.height + 8]]);
+  await until(() => shown("chat"), "the bar for the thread's pictures");
+  await sleep(700);
+  await click(await center("#chat-expand"));
+  await sleep(700); // the thread shows and settles; its pictures are on their way
+  const pictures = () => inShell(`(() => { const lines = document.getElementById("chat-lines"); const imgs = [...lines.querySelectorAll("img.chat-media")];
+    return { height: lines.scrollHeight, loaded: imgs.filter((img) => img.complete && img.naturalWidth > 0).length, count: imgs.length }; })()`);
+  const beforeLoad = await pictures();
+  await until(async () => (await pictures()).loaded > beforeLoad.loaded, "a thread picture to land", 6000).catch(() => {});
+  await sleep(300);
+  const afterLoad = await pictures();
+  stopHolding();
+  await send("Fetch.disable");
+  await send("Network.setCacheDisabled", { cacheDisabled: false });
+  report(afterLoad.loaded > beforeLoad.loaded && afterLoad.height === beforeLoad.height, "thumbbox",
+    `${afterLoad.count} thread pictures, ${beforeLoad.loaded} -> ${afterLoad.loaded} loaded after the settle; the thread ${beforeLoad.height} -> ${afterLoad.height} px tall`);
+  await sleep(600);
+  await click(await center("#chat-close"));
+  await until(async () => !(await shown("chat")), "the thread shut");
 
   // 3. Escape drops a drawing in progress; nothing is logged.
   const before = (await log()).length;
