@@ -513,7 +513,7 @@ func TestBoardMediaIndexDropsWhatRetentionPruned(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	c.board.dropGoneMedia()
+	c.board.dropGoneMedia(filepath.Join(c.stateDirectory, boardFilesDirectory))
 	if err := c.board.withBoardNamed("site", func(board *boardState) error {
 		if _, kept := board.media[newer+1000]; kept || len(board.media) != 1 {
 			t.Errorf("index %v, want only entry %d", board.media, newer)

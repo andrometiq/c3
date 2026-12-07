@@ -417,10 +417,11 @@ func randomHexID() (string, error) {
 func (c *Channel) voiceDirectoryPath() (string, error) { return c.stateSubdirectory("voice") }
 
 // stateSubdirectory is name under the web state directory.
+// stateSubdirectory is called under a client record's lock (a voice note's
+// file), so it must not take persistMu: a session save holds that and then
+// waits for each record. Background work gets its directory from its caller.
 func (c *Channel) stateSubdirectory(name string) (string, error) {
-	c.persistMu.Lock()
 	directory := c.stateDirectory
-	c.persistMu.Unlock()
 	if directory == "" {
 		var err error
 		directory, err = stateDir()
@@ -557,7 +558,7 @@ func (c *Channel) pruneStateFilesAsync(directoryName, extension string) {
 		defer done()
 		pruneDirectoryFiles(directory, directoryName, extension, keep, host)
 		if directoryName == boardFilesDirectory {
-			c.board.dropGoneMedia() // a pruned crop or photo leaves the media index
+			c.board.dropGoneMedia(directory) // a pruned crop or photo leaves the media index
 		}
 	}) {
 		done() // shutting down: a later upload prunes

@@ -178,19 +178,16 @@ func (b *boardChannel) Start(_ context.Context, host channel.Host) error {
 	b.mu.Lock()
 	b.host, b.directory, b.key, b.boards, b.lastNumber = host, directory, key, boards, lastNumber
 	b.mu.Unlock()
-	b.dropGoneMedia()
+	b.dropGoneMedia(filepath.Join(stateDirectory, boardFilesDirectory))
 	host.Logf("board: serving %d boards", len(boards))
 	return nil
 }
 
 // dropGoneMedia drops the media-index entries whose file the retention pruned
 // or whose line left a board's kept log, so the index never outgrows what
-// /media/<id> can serve; their log entries stop saying has_media.
-func (b *boardChannel) dropGoneMedia() {
-	files, err := b.web.stateSubdirectory(boardFilesDirectory)
-	if err != nil {
-		return
-	}
+// /media/<id> can serve; their log entries stop saying has_media. files is
+// the board-files directory, resolved by the caller (never under a lock).
+func (b *boardChannel) dropGoneMedia(files string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, board := range b.boards {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 )
 
 func voiceRequest(c *Channel, cookie *http.Cookie, body []byte, contentType, clientID string, withOrigin bool) *httptest.ResponseRecorder {
@@ -73,6 +74,42 @@ func TestVoiceNoteTrustBoundaryRejections(t *testing.T) {
 	}
 	if len(host.emittedSnapshot()) != 0 {
 		t.Fatal("rejected voice request emitted inbound")
+	}
+}
+
+// A web chat voice note holds its record's lock while it transcodes and, when
+// the gate drops it, while it removes its file; a session save holds the state
+// lock and then waits for that record. The note must not want the state lock:
+// the two would wait on each other, and every later request with them.
+func TestVoiceNoteDropAndASessionSaveNeverWaitOnEachOther(t *testing.T) {
+	gate := t.TempDir()
+	fakeFFmpeg(t, gate)
+	c, host, cookie, _ := voiceTestChannel(t)
+	host.gate = channel.GateInboundDrop
+	c.persistMu.Lock()
+	c.stateReady = true
+	c.persistMu.Unlock()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- voiceRequest(c, cookie, []byte("a voice note"), "audio/webm", "voice-drop", true) }()
+	waitFor(t, func() bool { _, err := os.Stat(filepath.Join(gate, "started")); return err == nil })
+	saved := make(chan struct{})
+	go func() { c.persistSessions("test"); close(saved) }()
+	time.Sleep(100 * time.Millisecond) // the save holds the state lock and waits for the note's record
+	if err := os.WriteFile(filepath.Join(gate, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case response := <-answered:
+		if response.Code != http.StatusForbidden {
+			t.Fatalf("voice note=%d %s, want 403", response.Code, response.Body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: the dropped voice note waits for the state lock the session save holds")
+	}
+	select {
+	case <-saved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: the session save never finished")
 	}
 }
 
