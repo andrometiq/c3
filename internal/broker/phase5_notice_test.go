@@ -284,7 +284,7 @@ func TestNoticeHeldWorkerEvents(t *testing.T) {
 			t.Run(fmt.Sprintf("%v/%s", negotiated, event), func(t *testing.T) {
 				clearFetchTestEnvironment(t)
 				fc := &fakeChannel{}
-				b := brokerWithChannel(t, mfWithTelegram(), fc)
+				b := brokerWithChannel(t, fastDebounceTelegram(), fc)
 				t.Cleanup(b.Shutdown)
 				key := MakeRouteKey("telegram", -100, nil)
 				s, _ := negotiatedHolder(t, b, key, 1)

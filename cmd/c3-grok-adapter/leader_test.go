@@ -25,6 +25,7 @@ func startFakeLeader(t *testing.T) (sockPath string, prompts *[]string, cleanup 
 		t.Fatalf("listen: %v", err)
 	}
 	var mu sync.Mutex
+	var activeConn net.Conn
 	got := []string{}
 	prompts = &got
 	done := make(chan struct{})
@@ -34,6 +35,9 @@ func startFakeLeader(t *testing.T) (sockPath string, prompts *[]string, cleanup 
 		if err != nil {
 			return
 		}
+		mu.Lock()
+		activeConn = conn
+		mu.Unlock()
 		defer conn.Close()
 		buf := []byte{}
 		readMsg := func() (map[string]any, error) {
@@ -143,6 +147,12 @@ func startFakeLeader(t *testing.T) (sockPath string, prompts *[]string, cleanup 
 	}()
 	cleanup = func() {
 		_ = ln.Close()
+		mu.Lock()
+		c := activeConn
+		mu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
 		<-done
 	}
 	return sockPath, prompts, cleanup

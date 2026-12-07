@@ -1,0 +1,176 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Andrometiq/c3/internal/buildidentity"
+	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestUpgradeToolContract(t *testing.T) {
+	a := newAdapter()
+	srv := a.buildMCPServer()
+	ct, st := mcp.NewInMemoryTransports()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() { _ = srv.Run(ctx, st) }()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.0"}, nil)
+	sess, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	list, err := sess.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(list.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	gotToolHash := hex.EncodeToString(sum[:])
+	if gotToolHash != upgradeToolContract {
+		contractSum := sha256.Sum256([]byte(upgradeContractEpoch + ":" + gotToolHash))
+		t.Fatalf("agy tool contract changed: toolHash=%s contractMarker=C3_MCP_CONTRACT_V1:%s:",
+			gotToolHash, hex.EncodeToString(contractSum[:]))
+	}
+	wantContractSum := sha256.Sum256([]byte(upgradeContractEpoch + ":" + upgradeToolContract))
+	if got := upgradeContract(); got != hex.EncodeToString(wantContractSum[:]) {
+		t.Fatalf("upgradeContract()=%s, want %s", got, hex.EncodeToString(wantContractSum[:]))
+	}
+}
+
+func TestUpgradeResumeRoundTrip_PreservesPushEndpointAndRoutes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-exec is Unix-only")
+	}
+	a := newAdapter()
+	a.upgrade.wire = &upgradeTransport{
+		state: mcp.ServerSessionState{
+			InitializeParams:  &mcp.InitializeParams{ProtocolVersion: "2025-03-26"},
+			InitializedParams: &mcp.InitializedParams{},
+		},
+	}
+	tid := int64(42)
+	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "dev", Group: "main"}
+	a.setRouteState([]ipc.RouteRef{route}, &route)
+	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &tid, Group: "main"})
+	a.push = pushEndpoint{
+		lsAddress:      "127.0.0.1:46323",
+		csrfToken:      "csrf-secret-xyz",
+		conversationID: "conv-upgrade-1",
+		appDataDir:     "/tmp/agy-app",
+		agentAPIExe:    "/tmp/agentapi",
+	}
+	a.convID = "conv-upgrade-1"
+	a.transcriptPath = "/tmp/transcript.jsonl"
+	a.preInvHookSeen.Store(true)
+
+	a.upgrade.read = func(path string) (buildidentity.Installed, error) {
+		return buildidentity.Installed{Path: path, Build: "next-build", Contract: upgradeContract()}, nil
+	}
+
+	var execPath string
+	var execArgs, execEnv []string
+	a.upgrade.exec = func(path string, args, env []string) error {
+		execPath, execArgs, execEnv = path, args, env
+		return nil
+	}
+
+	if reason := a.tryUpgrade(&ipc.UpgradeHint{Path: "/usr/local/bin/c3-agy-adapter", Build: "next-build"}); reason != "" {
+		t.Fatalf("tryUpgrade refused: %s", reason)
+	}
+	if execPath != "/usr/local/bin/c3-agy-adapter" || len(execArgs) == 0 || execArgs[len(execArgs)-1] != "--mcp-resume" {
+		t.Fatalf("unexpected exec invocation: path=%q args=%v", execPath, execArgs)
+	}
+
+	var encoded string
+	for _, kv := range execEnv {
+		if v, ok := strings.CutPrefix(kv, upgradeResumeEnv+"="); ok {
+			encoded = v
+		}
+	}
+	if encoded == "" {
+		t.Fatal("missing C3_MCP_RESUME_STATE in exec env")
+	}
+
+	// Restore into a fresh adapter and verify push endpoint + routes survived intact.
+	t.Setenv(upgradeResumeEnv, encoded)
+	resumed := newAdapter()
+	opts, err := resumed.restoreUpgrade([]string{"--mcp-resume"})
+	if err != nil {
+		t.Fatalf("restoreUpgrade err = %v", err)
+	}
+	if opts == nil || opts.State == nil || opts.State.InitializeParams == nil {
+		t.Fatalf("expected restored MCP state, got %+v", opts)
+	}
+	if !resumed.pushArmed() {
+		t.Fatal("expected live push to remain armed across self-exec upgrade")
+	}
+	ep, ok := resumed.pushSnapshot()
+	if !ok || ep.lsAddress != "127.0.0.1:46323" || ep.csrfToken != "csrf-secret-xyz" || ep.conversationID != "conv-upgrade-1" {
+		t.Fatalf("unexpected restored push endpoint: %+v", ep)
+	}
+	if !resumed.preInvHookSeen.Load() {
+		t.Fatal("expected preInvHookSeen preserved")
+	}
+	if resumed.currentTopicName() == "" {
+		t.Fatal("expected attached topic preserved")
+	}
+}
+
+func TestUpgradeDefersWhileInFlightWorkActive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-exec is Unix-only")
+	}
+	makeReady := func() *adapter {
+		a := newAdapter()
+		a.upgrade.wire = &upgradeTransport{
+			state: mcp.ServerSessionState{
+				InitializeParams:  &mcp.InitializeParams{ProtocolVersion: "2025-03-26"},
+				InitializedParams: &mcp.InitializedParams{},
+			},
+		}
+		a.upgrade.read = func(path string) (buildidentity.Installed, error) {
+			return buildidentity.Installed{Path: path, Build: "next", Contract: upgradeContract()}, nil
+		}
+		a.upgrade.exec = func(string, []string, []string) error { return nil }
+		return a
+	}
+	hint := &ipc.UpgradeHint{Path: "/bin/c3-agy-adapter", Build: "next"}
+
+	t.Run("defers on active negotiated delivery", func(t *testing.T) {
+		a := makeReady()
+		a.activeDeliveries = map[string]struct{}{"tok-1": {}}
+		if reason := a.tryUpgrade(hint); !strings.Contains(reason, "negotiated delivery") {
+			t.Fatalf("reason=%q, want negotiated delivery deferral", reason)
+		}
+	})
+
+	t.Run("defers on pending ask", func(t *testing.T) {
+		a := makeReady()
+		a.askPending["ask-1"] = make(chan ipc.AskResultMsg, 1)
+		if reason := a.tryUpgrade(hint); !strings.Contains(reason, "blocking ask") {
+			t.Fatalf("reason=%q, want blocking ask deferral", reason)
+		}
+	})
+
+	t.Run("defers on pending PreInvocation item", func(t *testing.T) {
+		a := makeReady()
+		a.enqueueUIItem("c1", "hi")
+		if reason := a.tryUpgrade(hint); !strings.Contains(reason, "PreInvocation") {
+			t.Fatalf("reason=%q, want PreInvocation deferral", reason)
+		}
+	})
+}

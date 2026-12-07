@@ -66,3 +66,12 @@ func Claude() (Installed, error) {
 	}
 	return Read(path)
 }
+
+// Agy follows ~/.gemini/config/plugins/c3/mcp_config.json: command lookup through PATH.
+func Agy() (Installed, error) {
+	path, err := exec.LookPath("c3-agy-adapter")
+	if err != nil {
+		return Installed{}, err
+	}
+	return Read(path)
+}

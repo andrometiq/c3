@@ -319,7 +319,7 @@ func TestNegotiationRequiresAdapterConfirmation(t *testing.T) {
 	clearFetchTestEnvironment(t)
 	for _, accepted := range []string{"channel", "never", "fetch_receipt"} {
 		t.Run(accepted, func(t *testing.T) {
-			b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
+			b := brokerWithChannel(t, fastDebounceTelegram(), &fakeChannel{})
 			t.Cleanup(b.Shutdown)
 			peer, closePeer := peerPair(t, b)
 			t.Cleanup(closePeer)

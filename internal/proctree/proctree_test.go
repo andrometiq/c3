@@ -167,11 +167,25 @@ func TestBestEffortCallerPID_NoCLIReturnsZero(t *testing.T) {
 	}
 }
 
+// TestCLISessionPID_AgyAlsoMatches: the strict predicate matches agy too and
+// skips c3-agy-adapter.
+func TestCLISessionPID_AgyAlsoMatches(t *testing.T) {
+	commOf, ppidOf := synthTree(map[int]synthProc{
+		8100: {comm: "c3-agy-adapter", ppid: 8000},
+		8000: {comm: "agy", ppid: 7900},
+		7900: {comm: "zsh", ppid: 1},
+	})
+	got := cliSessionPID(8100, commOf, ppidOf)
+	if got != 8000 {
+		t.Fatalf("CLISessionPID(8100)=%d, want 8000 (skip c3-agy-adapter, find agy)", got)
+	}
+}
+
 // TestIsCLIComm_StrictExcludesAdapters pins the strict predicate: it matches
 // ONLY the real CLIs, NOT the adapter comms. This is the property the whole
 // fix hinges on.
 func TestIsCLIComm_StrictExcludesAdapters(t *testing.T) {
-	cliMatches := []string{"claude", "codex"}
+	cliMatches := []string{"claude", "codex", "agy"}
 	for _, c := range cliMatches {
 		if !isCLIComm(c) {
 			t.Errorf("isCLIComm(%q)=false, want true (real CLI)", c)
@@ -180,6 +194,7 @@ func TestIsCLIComm_StrictExcludesAdapters(t *testing.T) {
 	adapterComms := []string{
 		"c3-claude-adapt", "c3-claude-adapter",
 		"c3-codex-adapte", "c3-codex-adapter",
+		"c3-agy-adapter",
 	}
 	for _, c := range adapterComms {
 		if isCLIComm(c) {

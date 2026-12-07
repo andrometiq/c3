@@ -1795,33 +1795,7 @@ func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.
 // [1,50]; "all" sets All; anything unparseable (or absent) yields the spec
 // default of 3. Pure + unit-tested.
 func parseFetchLimit(v any) (limit int, all bool) {
-	switch t := v.(type) {
-	case string:
-		if strings.EqualFold(t, "all") {
-			return 0, true
-		}
-		// A parseable numeric string ("5", "0", "999") is honored and clamped to
-		// [1,50]; an unparseable string leaves limit 0 so it falls back to the
-		// default below.
-		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
-			if n < 1 {
-				n = 1
-			}
-			if n > 50 {
-				n = 50
-			}
-			return n, false
-		}
-	case float64:
-		limit = int(t)
-	}
-	if limit <= 0 {
-		limit = 3 // spec default
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	return limit, false
+	return mcptools.ParseFetchLimit(v)
 }
 
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

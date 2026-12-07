@@ -13,7 +13,7 @@ import (
 // test because Go test binaries inherit the developer's shell env.
 func clearHostEnv(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"C3_HOST_CLI", "CLAUDECODE", "CLAUDE_PLUGIN_ROOT", "CODEX_HOME"} {
+	for _, k := range []string{"C3_HOST_CLI", "CLAUDECODE", "CLAUDE_PLUGIN_ROOT", "CODEX_HOME", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR"} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
@@ -30,6 +30,9 @@ func TestDetectHostCLI_ExplicitOverride(t *testing.T) {
 		{"codex", HostCodex},
 		{"Codex", HostCodex},
 		{"  codex  ", HostCodex},
+		{"agy", HostAgy},
+		{"antigravity", HostAgy},
+		{"antigravity-cli", HostAgy},
 		{"nonsense", HostUnknown},
 	} {
 		t.Run(tc.val, func(t *testing.T) {
@@ -61,6 +64,20 @@ func TestDetectHostCLI_CodexFromEnv(t *testing.T) {
 	t.Setenv("CODEX_HOME", "/tmp/codex")
 	if got := DetectHostCLI(); got != HostCodex {
 		t.Errorf("CODEX_HOME set → %v, want HostCodex", got)
+	}
+}
+
+func TestDetectHostCLI_AgyFromEnv(t *testing.T) {
+	clearHostEnv(t)
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-123")
+	if got := DetectHostCLI(); got != HostAgy {
+		t.Errorf("ANTIGRAVITY_CONVERSATION_ID set → %v, want HostAgy", got)
+	}
+
+	clearHostEnv(t)
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "/tmp/agy")
+	if got := DetectHostCLI(); got != HostAgy {
+		t.Errorf("ANTIGRAVITY_APP_DATA_DIR set → %v, want HostAgy", got)
 	}
 }
 

@@ -27,6 +27,7 @@ const (
 	HostUnknown HostCLI = iota
 	HostClaude
 	HostCodex
+	HostAgy
 )
 
 // String returns a short, lowercase identifier suitable for log lines.
@@ -36,6 +37,8 @@ func (h HostCLI) String() string {
 		return "claude"
 	case HostCodex:
 		return "codex"
+	case HostAgy:
+		return "agy"
 	default:
 		return "unknown"
 	}
@@ -44,15 +47,16 @@ func (h HostCLI) String() string {
 // DetectHostCLI inspects the environment to identify the CLI that spawned
 // the current setup invocation. Detection order, most specific first:
 //
-//  1. $C3_HOST_CLI explicit override ("claude" | "codex"). Lets the user
+//  1. $C3_HOST_CLI explicit override ("claude" | "codex" | "agy"). Lets the user
 //     force a path during testing or when a wrapper script invokes setup.
 //  2. $CLAUDECODE=1 or $CLAUDE_PLUGIN_ROOT set ⇒ Claude Code. Claude Code
 //     exports CLAUDECODE=1 to every subprocess and CLAUDE_PLUGIN_ROOT to
 //     plugin-invoked subprocesses.
-//  3. $CODEX_HOME set ⇒ Codex. (Codex doesn't always export a marker env
+//  3. $ANTIGRAVITY_CONVERSATION_ID or $ANTIGRAVITY_APP_DATA_DIR set ⇒ Antigravity CLI.
+//  4. $CODEX_HOME set ⇒ Codex. (Codex doesn't always export a marker env
 //     variable, but $CODEX_HOME is the documented config-dir override and
 //     is the closest analogue to CLAUDE_PLUGIN_ROOT.)
-//  4. Default: HostClaude. Historical default — the install flow originated
+//  5. Default: HostClaude. Historical default — the install flow originated
 //     with Claude Code and a plain-shell run of `c3-broker setup` is most
 //     plausibly part of a Claude Code session.
 //
@@ -66,12 +70,17 @@ func DetectHostCLI() HostCLI {
 			return HostClaude
 		case "codex":
 			return HostCodex
+		case "agy", "antigravity", "antigravity-cli":
+			return HostAgy
 		default:
 			return HostUnknown
 		}
 	}
 	if os.Getenv("CLAUDECODE") == "1" || os.Getenv("CLAUDE_PLUGIN_ROOT") != "" {
 		return HostClaude
+	}
+	if os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" || os.Getenv("ANTIGRAVITY_APP_DATA_DIR") != "" {
+		return HostAgy
 	}
 	if os.Getenv("CODEX_HOME") != "" {
 		return HostCodex

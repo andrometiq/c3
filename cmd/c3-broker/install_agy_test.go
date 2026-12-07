@@ -121,7 +121,10 @@ func TestInstallAgyIntoHome_WritesValidConfigPlugin(t *testing.T) {
 		t.Fatalf("rules/AGENTS.md should mention c3-agy-adapter register: %q", string(ruleRaw))
 	}
 
-	// skills/*/SKILL.md
+	// skills/*/SKILL.md (board + 17 C3 slash commands = 18 total, matching Claude Code)
+	if len(agyPluginSkills) != 18 {
+		t.Fatalf("expected 18 bundled Antigravity skills, got %d", len(agyPluginSkills))
+	}
 	for _, skill := range agyPluginSkills {
 		raw, err := os.ReadFile(filepath.Join(dir, "skills", skill.Name, "SKILL.md"))
 		if err != nil {
@@ -209,5 +212,34 @@ func TestRunSessionHook_AntigravityJSONAndOwnerHandoff(t *testing.T) {
 	}
 	if len(parsed.InjectSteps) != 1 || !strings.Contains(parsed.InjectSteps[0].SystemMessage.SystemMessage, "agy-C3") {
 		t.Fatalf("unexpected injectSteps: %+v", parsed)
+	}
+}
+
+func TestRefreshInstalledAgyPluginInvokesUpdatedBinary(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	orig := runInstalledBrokerInstallAgyFn
+	t.Cleanup(func() { runInstalledBrokerInstallAgyFn = orig })
+
+	var called []string
+	runInstalledBrokerInstallAgyFn = func(path string) error {
+		called = append(called, path)
+		return nil
+	}
+
+	// No plugin.json installed yet -> must be a no-op.
+	refreshInstalledAgyPlugin("/tmp/new-c3-broker")
+	if len(called) != 0 {
+		t.Fatalf("expected no refresh when plugin is absent, got %v", called)
+	}
+
+	// Once plugin.json exists -> must invoke the newly installed binary path.
+	if err := installAgyIntoHome(home); err != nil {
+		t.Fatalf("installAgyIntoHome: %v", err)
+	}
+	refreshInstalledAgyPlugin("/tmp/new-c3-broker")
+	if len(called) != 1 || called[0] != "/tmp/new-c3-broker" {
+		t.Fatalf("expected refresh to exec /tmp/new-c3-broker, got %v", called)
 	}
 }

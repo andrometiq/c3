@@ -167,6 +167,40 @@ Render each message clearly (sender, reply-to if any, text/transcript, and any a
 `,
 	},
 	{
+		Name: "c3-fetch-queue",
+		Content: `---
+name: c3-fetch-queue
+description: Drain this session's held C3 Telegram/web inbound queue (full-name alias for /c3-fetch).
+---
+
+# Fetch Held C3 Queue
+
+Call C3's ` + "`fetch_queue`" + ` MCP tool:
+- If no count was given, pass ` + "`limit: \"all\"`" + ` and ` + "`ack: true`" + `.
+- If a positive integer N was given, pass ` + "`limit: N`" + ` and ` + "`ack: true`" + `.
+
+Render each message clearly (sender, reply-to if any, text/transcript, and any attachment ` + "`file_id`" + `), plus how many remain. If empty, say so in one line. If unattached, display the error and suggest ` + "`/c3-attach`" + `.
+`,
+	},
+	{
+		Name: "c3-build",
+		Content: `---
+name: c3-build
+description: Rebuild C3 binaries from source, refresh the Antigravity plugin, and trigger open-session adapter upgrades.
+---
+
+# Build and Upgrade C3
+
+From the C3 repository root, run via ` + "`run_command`" + ` (with ` + "`BypassSandbox: true`" + `):
+
+` + "```sh" + `
+make install && c3-broker install-agy && c3-broker restart
+` + "```" + `
+
+Display the output verbatim. The broker bounce sends upgrade hints to connected Claude and Antigravity adapters — compatible adapters drain in-flight work and self-exec seamlessly (keeping live push armed), while incompatible builds show a notice to run ` + "`/mcp`" + ` → ` + "`c3`" + ` → Restart.
+`,
+	},
+	{
 		Name: "c3-topics",
 		Content: `---
 name: c3-topics
@@ -342,7 +376,7 @@ description: Update C3 binaries to the latest checksum-verified release and refr
 
 Run ` + "`c3-broker update`" + ` via ` + "`run_command`" + ` (with ` + "`BypassSandbox: true`" + `) and display the output verbatim.
 
-After a successful update, run ` + "`c3-broker install-agy`" + ` to refresh the Antigravity plugin files (` + "`~/.gemini/config/plugins/c3`" + `), then tell the user to run ` + "`/mcp`" + ` → ` + "`c3`" + ` → Restart to load the updated ` + "`c3-agy-adapter`" + ` binary.
+A successful update replaces the core binaries, refreshes ` + "`~/.gemini/config/plugins/c3`" + ` in place, and bounces the broker. Compatible open Antigravity and Claude adapters drain in-flight work and self-exec seamlessly; incompatible builds prompt you to run ` + "`/mcp`" + ` → ` + "`c3`" + ` → Restart.
 `,
 	},
 }

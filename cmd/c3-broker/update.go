@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +24,9 @@ Usage:
   c3-broker update --check   Report the current vs latest version without
                              downloading or installing anything.
 
-A successful install bounces the broker. Reconnecting Claude adapters receive
-an upgrade hint and replace themselves when their MCP session can resume safely.
+A successful install bounces the broker. Reconnecting Claude and Antigravity
+adapters receive an upgrade hint and replace themselves when their MCP session
+can resume safely.
 
 Windows: --check works, but installation is refused because live .exe files
 cannot be replaced safely. Fully quit C3, then re-extract the release tarball.
@@ -78,6 +81,7 @@ func runUpdate(args []string) error {
 		return nil
 	}
 
+	brokerPath := resolvedSelfExecutable()
 	fmt.Printf("c3-broker update: checking for a newer release (running %s)…\n", cur)
 	ctx, cancel := context.WithTimeout(context.Background(), cliRunTimeout)
 	defer cancel()
@@ -89,6 +93,7 @@ func runUpdate(args []string) error {
 		fmt.Printf("c3 is already up to date (running %s; latest %s).\n", cur, res.LatestVersion)
 		return nil
 	}
+	refreshInstalledAgyPlugin(brokerPath)
 	if err := bounceUpgradeBroker(); err != nil {
 		return err
 	}
@@ -96,11 +101,65 @@ func runUpdate(args []string) error {
 	return nil
 }
 
+// resolvedSelfExecutable captures the on-disk path of this binary BEFORE
+// updater.Update atomically replaces it (on Linux, /proc/self/exe acquires a
+// " (deleted)" suffix after os.Rename).
+func resolvedSelfExecutable() string {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil && resolved != "" {
+		return resolved
+	}
+	return exe
+}
+
+// runInstalledBrokerInstallAgyFn is a test seam for invoking the newly updated
+// on-disk c3-broker binary so plugin assets come from the new release, not the
+// pre-update process image.
+var runInstalledBrokerInstallAgyFn = func(brokerPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, brokerPath, "install-agy")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
+}
+
+// refreshInstalledAgyPlugin refreshes ~/.gemini/config/plugins/c3 in place
+// only when the Antigravity plugin is already installed, invoking the newly
+// installed c3-broker binary so the updated plugin assets are written.
+func refreshInstalledAgyPlugin(brokerPath string) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "plugins", "c3", "plugin.json")); err != nil {
+		return
+	}
+	if brokerPath == "" {
+		brokerPath, _ = exec.LookPath("c3-broker")
+	}
+	if brokerPath == "" {
+		fmt.Fprintf(os.Stderr, "warning: failed to refresh Antigravity C3 plugin: could not locate updated c3-broker binary\n")
+		return
+	}
+	if err := runInstalledBrokerInstallAgyFn(brokerPath); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to refresh Antigravity C3 plugin: %v\n", err)
+	}
+}
+
 // printPostInstall tells the user what happened and what to do next after a
 // successful binary swap and broker bounce.
 func printPostInstall(newVersion string) {
-	fmt.Printf("C3 binaries updated to %s. The broker bounce triggers adapter upgrade hints. Compatible open Claude sessions upgrade themselves; older or incompatible adapters show a notice to run /mcp and reconnect c3.\n", newVersion)
-	fmt.Println("Plugin slash commands and hooks update separately through /plugin.")
+	fmt.Printf("C3 binaries updated to %s. The broker bounce triggers adapter upgrade hints. Compatible open Claude and Antigravity sessions upgrade themselves; older or incompatible adapters show a notice to run /mcp and reconnect c3.\n", newVersion)
+	fmt.Println("Claude plugin slash commands and hooks update separately through /plugin; an existing Antigravity plugin is refreshed in place.")
 }
 
 // runningBrokerPID returns the pid of a live broker from the pid file, or 0 if

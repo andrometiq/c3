@@ -630,6 +630,12 @@ func runSetupFinish(args []string) error {
 // installHostIntegrations runs the host-CLI-specific install steps shared
 // by the interactive flow and `setup finish`.
 func installHostIntegrations(host HostCLI, claudeShim bool) {
+	if host == HostAgy {
+		if err := runInstallAgy(nil); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not install Antigravity plugin: %v\n", err)
+		}
+		return
+	}
 	// #9 (2026-05-18): when setup is driven from Codex CLI, register the
 	// c3 MCP server into Codex's persistent config so the user doesn't
 	// have to do it by hand. (The `codex` launcher shim already wires up
@@ -1453,6 +1459,18 @@ func restartBrokerForNewConfig() error {
 // appends it only when they want to resume), and the block walks attach →
 // first message → a 30-second tour (#10).
 func postSetupWhatNow(host HostCLI) string {
+	if host == HostAgy {
+		return `Setup complete — what now
+  1. Launch Antigravity CLI (or run /mcp -> c3 -> Restart if already open):
+       agy
+  2. In the session, run /c3-attach to bind this project to a Telegram topic
+     (the agent runs ` + "`c3-agy-adapter register`" + ` once to arm live push).
+  3. From your phone, send a text or voice note to that topic — it surfaces in the CLI.
+
+  30-second tour: /c3-status shows broker health; /c3-topics lists topics +
+  claims; /c3-pair allowlists another person or group later; voice notes are
+  transcribed automatically once STT keys are configured (` + "`c3-broker setup stt`" + `).`
+	}
 	if host == HostCodex {
 		return `Setup complete — what now
   1. Restart Codex so the C3 MCP server loads:

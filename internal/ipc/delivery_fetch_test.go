@@ -30,3 +30,33 @@ func TestFetchReceiptWireGolden(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchReceiptTrailerMatches(t *testing.T) {
+	rev1 := strings.Repeat("a", 64)
+	rev2 := strings.Repeat("b", 64)
+	members := []FetchReceiptMember{
+		{RecordID: "rec-1", Revision: rev1},
+		{RecordID: "rec-2", Revision: rev2},
+	}
+	trailer := FetchReceiptTrailer("tok_1", members)
+	body := "hello from telegram\n\n" + trailer
+
+	if !FetchReceiptTrailerMatches(body, "tok_1", members) {
+		t.Fatal("exact trailer should match")
+	}
+	if !FetchReceiptTrailerMatches(body, "tok_1", []FetchReceiptMember{members[1], members[0]}) {
+		t.Fatal("member order should not matter")
+	}
+	if FetchReceiptTrailerMatches(body+"\ntrailing prose", "tok_1", members) {
+		t.Fatal("trailing prose after closing delimiter must not match")
+	}
+	if FetchReceiptTrailerMatches(body, "tok_other", members) {
+		t.Fatal("wrong token must not match")
+	}
+	if FetchReceiptTrailerMatches(body, "tok_1", members[:1]) {
+		t.Fatal("missing member must not match")
+	}
+	if FetchReceiptTrailerMatches(body, "tok_1", []FetchReceiptMember{{RecordID: "rec-1", Revision: strings.Repeat("A", 64)}}) {
+		t.Fatal("uppercase revision must not match")
+	}
+}

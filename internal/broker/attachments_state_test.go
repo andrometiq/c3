@@ -22,7 +22,7 @@ func TestAttachmentStateWorkerTerminalOutcomesRestart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("C3_QUEUE_DIR", dir)
-			b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
+			b := brokerWithChannel(t, fastDebounceTelegram(), &fakeChannel{})
 			registerGateChannel(b, newGateChannel(100, nil))
 			defer b.Shutdown()
 			raw := "  raw words\nwith whitespace  "

@@ -1731,30 +1731,7 @@ func resolvedAttachReq(req ipc.AttachReq, attached ipc.AttachedMsg) ipc.AttachRe
 // so clamping here protects the durable queue from a stray limit:-1.
 // (Parity with the other adapters' parseFetchLimit.)
 func parseFetchLimit(v any) (limit int, all bool) {
-	switch t := v.(type) {
-	case string:
-		if strings.EqualFold(t, "all") {
-			return 0, true
-		}
-		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
-			if n < 1 {
-				n = 1
-			}
-			if n > 50 {
-				n = 50
-			}
-			return n, false
-		}
-	case float64:
-		limit = int(t)
-	}
-	if limit <= 0 {
-		limit = 3 // spec default
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	return limit, false
+	return mcptools.ParseFetchLimit(v)
 }
 
 func renderBacklogSummary(count int, items []ipc.QueuedItem, route string) string {

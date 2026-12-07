@@ -291,6 +291,9 @@ func TestFlushInbounds_NilQueueNeverMarksPersisted(t *testing.T) {
 func TestFlushInbounds_MixedBatchCoveredCountsActualAppends(t *testing.T) {
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	mf := mfWithTelegram()
+	cc := mf.Channels["telegram"]
+	cc.DebounceMS = 100
+	mf.Channels["telegram"] = cc
 	fc := &fakeChannel{}
 	b := brokerWithChannel(t, mf, fc)
 	defer b.Shutdown()

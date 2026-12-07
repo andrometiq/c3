@@ -29,7 +29,7 @@ func drainTestBroker(t *testing.T) (*Broker, *fakeChannel) {
 	t.Helper()
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	fc := &fakeChannel{}
-	b := brokerWithChannel(t, mfWithTelegram(), fc)
+	b := brokerWithChannel(t, fastDebounceTelegram(), fc)
 	t.Cleanup(b.Shutdown)
 	return b, fc
 }

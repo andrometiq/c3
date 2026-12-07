@@ -243,18 +243,26 @@ func (a *adapter) updateConversationMeta(cid, tpath string) {
 	}
 	a.pushMu.Lock()
 	prev := a.convID
+	switched := cid != "" && prev != "" && prev != cid
 	if cid != "" {
 		a.convID = cid
 		if a.push.lsAddress != "" {
 			a.push.conversationID = cid
 		}
 	}
-	if tpath != "" {
+	if switched {
+		// Always reset transcriptPath on a conversation switch so a switch with
+		// empty tpath never keeps scanning the previous conversation's transcript.
+		a.transcriptPath = tpath
+	} else if tpath != "" {
 		a.transcriptPath = tpath
 	}
 	a.pushMu.Unlock()
 	if cid != "" && prev != cid {
 		log.Printf("agy: active conversation_id updated to %s", cid)
+		if switched {
+			a.beginConversationSwitch(cid)
+		}
 	}
 }
 
@@ -318,6 +326,11 @@ func (a *adapter) startPushServer(ctx context.Context) {
 	}
 	_ = os.Chmod(sockPath, 0600)
 	ownedStat, _ := os.Stat(sockPath)
+	acceptDone := make(chan struct{})
+	a.pushMu.Lock()
+	a.pushLn = ln
+	a.pushAcceptDone = acceptDone
+	a.pushMu.Unlock()
 	log.Printf("agy: push control socket listening at %s", sockPath)
 
 	go func() {
@@ -327,6 +340,7 @@ func (a *adapter) startPushServer(ctx context.Context) {
 	}()
 
 	go func() {
+		defer close(acceptDone)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -335,9 +349,29 @@ func (a *adapter) startPushServer(ctx context.Context) {
 				}
 				continue
 			}
-			go a.handlePushControlConn(ctx, conn)
+			a.pushActive.Add(1)
+			go func(c net.Conn) {
+				defer a.pushActive.Add(-1)
+				a.handlePushControlConn(ctx, c)
+			}(conn)
 		}
 	}()
+}
+
+func (a *adapter) closePushServerForExec() bool {
+	a.pushMu.Lock()
+	ln := a.pushLn
+	done := a.pushAcceptDone
+	a.pushLn = nil
+	a.pushAcceptDone = nil
+	a.pushMu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+	if done != nil {
+		<-done
+	}
+	return ln != nil
 }
 
 func removeOwnedSocket(path string, owned os.FileInfo) {
@@ -414,7 +448,12 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 	}
 
 	a.pushMu.Lock()
+	prevConv := a.convID
+	switched := prevConv != "" && prevConv != convID
 	a.convID = convID
+	if switched {
+		a.transcriptPath = ""
+	}
 	a.push = pushEndpoint{
 		lsAddress:      lsAddr,
 		csrfToken:      token,
@@ -424,15 +463,25 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 	}
 	a.pushMu.Unlock()
 	a.pushBlocked.Store(false)
+	if switched {
+		a.beginConversationSwitch(convID)
+	}
 
 	log.Printf("agy: registered live push endpoint (conv=%s ls=%s)", convID, lsAddr)
 
 	upgraded := false
-	if a.helloCannotRender.Load() {
+	if a.deliveryAccepted.Load() {
+		if a.reportDeliveryFacts() {
+			upgraded = true
+			log.Printf("agy: push now armed — published live delivery_report without reconnect")
+		}
+	} else if a.helloCannotRender.Load() {
 		if conn := a.currentConn(); conn != nil {
 			log.Printf("agy: push now armed — reconnecting broker to upgrade from pull-only to live push")
 			_ = conn.Close()
 			deadline := time.Now().Add(pushUpgradeTimeout)
+			tick := time.NewTicker(25 * time.Millisecond)
+			defer tick.Stop()
 		waitUpgrade:
 			for time.Now().Before(deadline) {
 				if !a.helloCannotRender.Load() && a.currentConn() != nil {
@@ -442,7 +491,7 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 				select {
 				case <-ctx.Done():
 					break waitUpgrade
-				case <-time.After(25 * time.Millisecond):
+				case <-tick.C:
 				}
 			}
 		}
@@ -569,6 +618,9 @@ func (a *adapter) removeUIItemIfUnpopped(item *uiPendingItem) bool {
 }
 
 func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
+	a.pushInFlight.Add(1)
+	defer a.pushInFlight.Add(-1)
+
 	ep, ok := a.pushSnapshot()
 	if !ok {
 		log.Printf("agy: push endpoint unavailable — skipping kind=%s message_id=%d (stays queued)",
@@ -579,53 +631,13 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 	tpath := a.currentTranscriptPath(ep)
 	preOffset, hadTranscript := transcriptFileSize(tpath)
 	marker := receiptMarker(&req.msg, text)
-	via := "agentapi"
 
-	deliveredViaHook := false
-	if a.preInvHookSeen.Load() {
-		item := a.enqueueUIItem(ep.conversationID, text)
-		wakeText := "[C3] Incoming message (rendered in user message below)."
-		if err := a.deliverText(ctx, ep, wakeText); err != nil {
-			_ = a.removeUIItemIfUnpopped(item)
-			a.pushBlocked.Store(true)
-			log.Printf("agy: push wake FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — CONTENT: %s",
-				inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, err, inboundContentSummary(&req.msg.Inbound))
-			return
-		}
-		select {
-		case <-item.poppedCh:
-			deliveredViaHook = true
-			via = "preinvocation-userMessage"
-		case <-ctx.Done():
-			if a.removeUIItemIfUnpopped(item) {
-				deliveredViaHook = true
-				via = "preinvocation-userMessage"
-			} else {
-				return
-			}
-		case <-time.After(uiPopWaitTimeout):
-			if a.removeUIItemIfUnpopped(item) {
-				deliveredViaHook = true
-				via = "preinvocation-userMessage"
-			} else {
-				log.Printf("agy: PreInvocation hook did not pop message_id=%d within %v — falling back to direct agentapi send-message",
-					req.msg.Inbound.MessageID, uiPopWaitTimeout)
-				a.preInvHookSeen.Store(false)
-			}
-		}
-	}
-
-	if !deliveredViaHook {
-		if err := a.deliverText(ctx, ep, text); err != nil {
-			a.pushBlocked.Store(true)
-			log.Printf("agy: push FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — CONTENT: %s",
-				inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, err, inboundContentSummary(&req.msg.Inbound))
-			return
-		}
-		// Direct agentapi delivery injects a hidden <SYSTEM_MESSAGE>. Queue a
-		// display-only user_markdown step so the next PreInvocation renders it
-		// visibly in the TUI without duplicating model context.
-		a.enqueueUIDisplay(ep.conversationID, text)
+	via, err := a.deliverTextWithHook(ctx, ep, text, req.msg.Inbound.MessageID, uiPopWaitTimeout)
+	if err != nil {
+		a.pushBlocked.Store(true)
+		log.Printf("agy: push FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — CONTENT: %s",
+			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, err, inboundContentSummary(&req.msg.Inbound))
+		return
 	}
 
 	receiptStatus := "rpc"

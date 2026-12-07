@@ -142,6 +142,13 @@ func (a *adapter) dispatchAskResult(raw []byte) {
 	}
 }
 
+func (a *adapter) pendingAskCount() int {
+	a.askmu.Lock()
+	n := len(a.askPending) + len(a.askRegPending)
+	a.askmu.Unlock()
+	return n
+}
+
 func (a *adapter) wakePendingAskWithErr(msg string) {
 	a.askmu.Lock()
 	regPending := a.askRegPending

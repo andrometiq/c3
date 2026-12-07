@@ -185,3 +185,23 @@ func TestUpgradeUnreadableFallbackNotice(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeHintAndStaleForAgy(t *testing.T) {
+	b := newUpgradeTestBroker(t)
+	b.upgrades.installed = func() (buildidentity.Installed, error) {
+		return buildidentity.Installed{Path: "/usr/local/bin/c3-agy-adapter", Build: "next-agy", Contract: "agy-contract"}, nil
+	}
+	stub := &Stub{CLI: "agy", PID: 51, CWD: "/work", Build: "old-agy", ConnID: 1}
+	if !b.upgradeStale(stub) {
+		t.Fatal("expected agy stub with mismatched build to be reported stale")
+	}
+	var ack ipc.HelloAckMsg
+	fallback := b.prepareUpgrade(ipc.HelloMsg{
+		CLI:            "agy",
+		Build:          "old-agy",
+		ResumeContract: "agy-contract",
+	}, stub, &ack)
+	if fallback != "" || ack.Upgrade == nil || ack.Upgrade.Build != "next-agy" || ack.Upgrade.Path != "/usr/local/bin/c3-agy-adapter" {
+		t.Fatalf("unexpected agy prepareUpgrade: fallback=%q upgrade=%+v", fallback, ack.Upgrade)
+	}
+}

@@ -15,7 +15,7 @@ func TestNegotiatedWorkerDeadlineHeldOnceAndLiveness(t *testing.T) {
 	// P6/P8: "Active attempts hold the route worker alive"; Held after termination excludes attempting rows.
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	fc := &fakeChannel{}
-	b := brokerWithChannel(t, mfWithTelegram(), fc)
+	b := brokerWithChannel(t, fastDebounceTelegram(), fc)
 	t.Cleanup(b.Shutdown)
 	b.Workers.idle = 20 * time.Millisecond
 	b.HeldNotices = newFallbackTracker(time.Millisecond)
@@ -64,7 +64,7 @@ func TestNegotiatedAttemptResultDispatchedToWorker(t *testing.T) {
 	clearFetchTestEnvironment(t)
 	// P3: "the broker's token record names the route ... dispatched to that route worker".
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
-	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
+	b := brokerWithChannel(t, fastDebounceTelegram(), &fakeChannel{})
 	t.Cleanup(b.Shutdown)
 
 	key := MakeRouteKey("telegram", -100, nil)
@@ -87,7 +87,7 @@ func TestNegotiatedProcessDeathReleasesImmediately(t *testing.T) {
 	clearFetchTestEnvironment(t)
 	// P6: "Process death ... releases every attempt immediately".
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
-	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
+	b := brokerWithChannel(t, fastDebounceTelegram(), &fakeChannel{})
 	t.Cleanup(b.Shutdown)
 
 	key := MakeRouteKey("telegram", -100, nil)
@@ -140,7 +140,7 @@ func testNegotiatedSocketReconnect(t *testing.T, transport string) {
 	for _, changed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "adoption", true: "changed_offer_releases"}[changed], func(t *testing.T) {
 			t.Setenv("C3_QUEUE_DIR", t.TempDir())
-			b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
+			b := brokerWithChannel(t, fastDebounceTelegram(), &fakeChannel{})
 			t.Cleanup(b.Shutdown)
 
 			first, closeFirst := peerPair(t, b)

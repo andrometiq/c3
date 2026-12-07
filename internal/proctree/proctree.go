@@ -36,13 +36,13 @@ import (
 const maxWalkDepth = 10
 
 // isCLIComm is the STRICT predicate: it matches ONLY the real user CLIs the
-// session pid can belong to — "claude" and "codex". It deliberately does NOT
-// match the c3 adapter comms ("c3-claude-adapt"/"c3-codex-adapte" and their
-// untruncated forms). That exclusion is the whole point: an ancestor walk
+// session pid can belong to — "claude", "codex", and "agy". It deliberately does NOT
+// match the c3 adapter comms ("c3-claude-adapt"/"c3-codex-adapte"/"c3-agy-adapter"
+// and their untruncated forms). That exclusion is the whole point: an ancestor walk
 // from a stub's adapter pid must skip the adapter and reach the real CLI.
 func isCLIComm(comm string) bool {
 	switch comm {
-	case "claude", "codex":
+	case "claude", "codex", "agy":
 		return true
 	}
 	return false

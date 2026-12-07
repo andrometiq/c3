@@ -1,9 +1,12 @@
 // c3-agy-adapter is the Antigravity CLI MCP server that bridges Antigravity's MCP stdio
 // protocol to the C3 broker over $XDG_RUNTIME_DIR/c3.sock.
 //
-// Outbound tools (attach, reply, …) are broker-forwarded like the Codex/Grok
-// adapters. Since agy does not support async push notifications, inbound Telegram
-// messages are retrieved via the `fetch_queue` tool.
+// Outbound tools (attach, reply, ask, …) are broker-forwarded like the
+// Claude/Codex/Grok adapters. Live inbound delivery uses Antigravity's
+// `agentapi send-message` + PreInvocation hook (with broker-negotiated
+// `live_channel` + `fetch_receipt`, falling back to `fetch_queue` while
+// pull-only before `c3-agy-adapter register`), plus zero-drop self-exec
+// upgrades across compatible builds.
 //
 // MCP wire layer: github.com/modelcontextprotocol/go-sdk.
 package main
@@ -30,6 +33,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -81,9 +85,30 @@ func run() error {
 	a := newAdapter()
 	a.runCtx = ctx
 	installSignalHandlers(cancel)
-	a.loadPushEndpointFromEnv()
+
+	baseTx, err := upgradeStdio(a)
+	if err != nil {
+		log.Printf("adapter: upgrade stdio unavailable (%v) — using standard stdio", err)
+		baseTx = &mcp.StdioTransport{}
+	}
+	a.transport = newLogNotifyTransport(baseTx)
+
+	resumeOpts, err := a.restoreUpgrade(os.Args[1:])
+	if err != nil {
+		log.Printf("adapter: exit pid=%d reason=resume-failed err=%v", os.Getpid(), err)
+		return fmt.Errorf("restore upgrade state: %w", err)
+	}
+	if !a.upgrade.resumed {
+		if headless, cmdline := headlessAgyRun(); headless {
+			log.Printf("agy: headless run detected (%q) — skipping startup push auto-arm", cmdline)
+		} else {
+			a.loadPushEndpointFromEnv()
+		}
+	}
 	a.startPushServer(ctx)
 	go a.pushLoop(ctx)
+	go a.deliverLoop(ctx)
+	go a.upgradePollLoop(ctx)
 
 	if err := a.connectBroker(); err != nil {
 		log.Printf("adapter: exit pid=%d reason=connect-broker err=%v", os.Getpid(), err)
@@ -95,16 +120,18 @@ func run() error {
 	}
 
 	srv := a.buildMCPServer()
-	a.transport = newLogNotifyTransport(&mcp.StdioTransport{})
 
 	go a.brokerReader(ctx)
 	go a.idleStartupWatchdog(ctx, cancel)
 	// Resume auto-attach: register stable session id + re-claim last topic.
 	// Prepare synchronously so the MCP server cannot expose attach while
 	// recoverStarted still says there is no identity question.
+	if a.upgrade.resumed {
+		a.replayLastAttach()
+	}
 	a.trySessionRecover(ctx)
 
-	err := srv.Run(ctx, a.transport)
+	err = a.runMCP(ctx, srv, resumeOpts)
 	switch {
 	case err == nil:
 		log.Printf("adapter: exit pid=%d reason=stdin-eof (clean)", os.Getpid())
@@ -207,12 +234,32 @@ type adapter struct {
 
 	pushMu            sync.Mutex
 	push              pushEndpoint
+	pushLn            net.Listener
+	pushAcceptDone    chan struct{}
 	convID            string
 	transcriptPath    string
 	pushCh            chan pushRequest
+	pushInFlight      atomic.Int64
+	pushActive        atomic.Int64
 	pushFn            func(ctx context.Context, ep pushEndpoint, text string) error
 	pushBlocked       atomic.Bool
 	helloCannotRender atomic.Bool
+
+	deliveryAccepted       atomic.Bool
+	deliveryMu             sync.Mutex
+	deliveryLastFacts      ipc.DeliveryLive
+	deliveryLastFactsConn  *ipc.Conn
+	deliveryEventPushCap   bool
+	deliveryOfferedFetch   bool
+	deliveryFetchAccepted  bool
+	deliveryFetchObservers map[string]*agyFetchObserver
+	deliveryFetchPreparing int
+	deliveryRoutes         map[routeKey]ipc.RenderRoute
+	renderRoute            ipc.RenderRoute
+	activeDeliveries       map[string]struct{}
+	deliverCh              chan ipc.DeliverMsg
+
+	upgrade adapterUpgrade
 
 	uiMu           sync.Mutex
 	uiQueue        []*uiPendingItem
@@ -241,6 +288,7 @@ func newAdapter() *adapter {
 		askRegPending: map[string]chan ipc.AskRegisteredMsg{},
 		askPending:    map[string]chan ipc.AskResultMsg{},
 		pushCh:        make(chan pushRequest, pushQueueSize),
+		deliverCh:     make(chan ipc.DeliverMsg, deliverQueueSize),
 	}
 }
 
@@ -283,9 +331,17 @@ func (a *adapter) hello() error {
 		renderState = ipc.RenderCapable
 		renderReason = "agentapi send-message"
 	}
+	offer := a.deliveryOffer()
 	if err := conn.WriteJSON(ipc.HelloMsg{
-		Op: ipc.OpHello, CLI: "agy", PID: os.Getpid(), CWD: cwd,
-		Capabilities:         []string{"fetch_queue"},
+		Op:                   ipc.OpHello,
+		CLI:                  "agy",
+		PID:                  os.Getpid(),
+		CWD:                  cwd,
+		Build:                buildidentity.Current(),
+		ResumeContract:       upgradeContract(),
+		UpgradeDisabled:      a.upgrade.disabled.Load(),
+		Capabilities:         []string{"fetch_queue", "event_push_renders:1", "intake_metadata:1"},
+		Delivery:             offer,
 		CannotRenderChannels: !pushReady,
 		RenderState:          renderState,
 		RenderReason:         renderReason,
@@ -312,6 +368,8 @@ func (a *adapter) hello() error {
 		return errors.New("broker connection changed during hello")
 	}
 	a.helloCannotRender.Store(!pushReady)
+	a.acceptDelivery(conn, offer, ack)
+	a.acceptUpgrade(ack.Upgrade)
 	return nil
 }
 
@@ -463,6 +521,10 @@ func (a *adapter) brokerReader(ctx context.Context) {
 			a.dispatchAskRegistered(raw)
 		case ipc.OpAskResult:
 			a.dispatchAskResult(raw)
+		case ipc.OpDeliver:
+			a.handleDeliver(raw)
+		case ipc.OpRenderState:
+			a.handleDeliveryState(raw)
 		case ipc.OpInbound:
 			var msg ipc.InboundMsg
 			if err := json.Unmarshal(raw, &msg); err == nil {
@@ -533,10 +595,12 @@ func (a *adapter) recoverBroker(ctx context.Context) bool {
 		base       = 500 * time.Millisecond
 		maxBackoff = 30 * time.Second
 	)
+	a.upgrade.reconnecting.Store(true)
 	backoff := base
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			log.Printf("broker recovery canceled (ctx done): %v", err)
+			a.finishUpgradeRecovery()
 			return false
 		}
 		err := a.reconnectBroker()
@@ -546,6 +610,7 @@ func (a *adapter) recoverBroker(ctx context.Context) bool {
 			a.clearBrokerDownAdvisory()
 			a.replayLastAttach()
 			a.refireRecoverOnReconnect(ctx)
+			a.finishUpgradeRecovery()
 			return true
 		}
 		log.Printf("broker reconnect attempt %d failed: %v (retry in %v)", attempt, err, backoff)
@@ -555,6 +620,7 @@ func (a *adapter) recoverBroker(ctx context.Context) bool {
 		select {
 		case <-ctx.Done():
 			log.Printf("broker recovery canceled mid-backoff: %v", ctx.Err())
+			a.finishUpgradeRecovery()
 			return false
 		case <-time.After(backoff):
 		}
@@ -613,6 +679,11 @@ var recoverSettleBudget = recoverRespTimeout + 2*time.Second
 var errIdentityStillResolving = errors.New("identity still resolving; retry attach")
 
 func (a *adapter) trySessionRecover(ctx context.Context) {
+	if headless, cmdline := headlessAgyRun(); headless {
+		log.Printf("recover-session: %s; command_line=%q", headlessAttachDisabledMessage, cmdline)
+		a.markIdentitySettled()
+		return
+	}
 	sid := a.currentConversationID()
 	if sid == "" {
 		log.Printf("recover-session: no Antigravity session id yet — skip auto-attach (will register id on first attach)")
@@ -629,6 +700,11 @@ func (a *adapter) trySessionRecover(ctx context.Context) {
 }
 
 func (a *adapter) refireRecoverOnReconnect(ctx context.Context) {
+	if headless, cmdline := headlessAgyRun(); headless {
+		log.Printf("recover-session: %s; command_line=%q", headlessAttachDisabledMessage, cmdline)
+		a.markIdentitySettled()
+		return
+	}
 	sid := a.currentConversationID()
 	if sid == "" {
 		// This freshly connected broker has no identity to learn. Answer its
@@ -796,14 +872,114 @@ func (a *adapter) fireRecover(ctx context.Context, stableID, cwd string) {
 			a.rememberAttach(rememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
 		}
 		log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
-		if text := renderAgyRecoverNotice(resp); text != "" {
+		if text := renderAgyRecoverNotice(resp, a.pushArmed()); text != "" {
 			a.emitRecoverNotice(text)
 		}
 		a.pushRecoverNotice(resp)
 	}
 }
 
-func renderAgyRecoverNotice(resp ipc.RecoverSessionResp) string {
+// beginConversationSwitch opens a fresh identity epoch synchronously on the
+// current broker connection before spawning the broker OpRecoverSession RPC,
+// so any immediate toolAttach on the new conversation waits for the switch
+// recovery to finish instead of racing OpAttach ahead of OpRecoverSession.
+func (a *adapter) beginConversationSwitch(newConvID string) {
+	if newConvID == "" {
+		return
+	}
+	// Clear the previous conversation's remembered attach and route state
+	// immediately so a failed/timed-out/unattached switch can never leak the
+	// old conversation's topic onto reconnect or --mcp-resume.
+	a.amu.Lock()
+	a.lastAttach = nil
+	a.clearRouteStateLocked()
+	a.amu.Unlock()
+	conn := a.currentConn()
+	if a.runCtx == nil || conn == nil {
+		return
+	}
+	if headless, _ := headlessAgyRun(); headless {
+		return
+	}
+	epoch := &identityEpoch{conn: conn, gate: make(chan struct{})}
+	epoch.ready.Store(true)
+	epoch.recoverFired.Store(true)
+	a.bmu.Lock()
+	if a.conn == conn && a.connHelloPending != conn {
+		old := a.epoch
+		a.epoch = epoch
+		a.bmu.Unlock()
+		a.settleIdentity(old)
+	} else {
+		a.bmu.Unlock()
+		a.settleIdentity(epoch)
+		return
+	}
+	a.recoverStarted.Store(true)
+	go a.onConversationSwitch(newConvID, epoch)
+}
+
+// onConversationSwitch updates the broker's stable session identity when
+// Antigravity switches to a different conversation on the same adapter process
+// (matching Claude Code's /clear and /resume identity-switch behavior).
+func (a *adapter) onConversationSwitch(newConvID string, epoch *identityEpoch) {
+	defer a.settleIdentity(epoch)
+	cwd := os.Getenv("C3_AGY_CWD")
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	a.recoverMu.Lock()
+	defer a.recoverMu.Unlock()
+	conn := epoch.conn
+	if conn == nil || a.currentConn() != conn {
+		return
+	}
+	respCh := make(chan ipc.RecoverSessionResp, 1)
+	a.rsmu.Lock()
+	a.rsPending = respCh
+	a.rsmu.Unlock()
+	defer func() {
+		a.rsmu.Lock()
+		if a.rsPending == respCh {
+			a.rsPending = nil
+		}
+		a.rsmu.Unlock()
+	}()
+	req := ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: newConvID, CWD: cwd}
+	if err := conn.WriteJSON(req); err != nil {
+		log.Printf("agy: conversation switch recover write failed: %v", err)
+		return
+	}
+	select {
+	case <-a.runCtx.Done():
+	case <-time.After(recoverRespTimeout):
+		log.Printf("agy: conversation switch recover timed out (conv=%s)", newConvID)
+	case resp := <-respCh:
+		if resp.Err != "" {
+			log.Printf("agy: conversation switch recover failed: %s", resp.Err)
+			return
+		}
+		if resp.Recovered {
+			if resp.Channel != channel.BoardChannelName {
+				a.rememberAttach(rememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
+			} else {
+				a.amu.Lock()
+				a.lastAttach = nil
+				a.amu.Unlock()
+			}
+			log.Printf("agy: switched conversation=%s -> auto-attached to %q (queued=%d)", newConvID, resp.Name, resp.QueuedCount)
+			a.pushRecoverNotice(resp)
+		} else {
+			a.amu.Lock()
+			a.lastAttach = nil
+			a.clearRouteStateLocked()
+			a.amu.Unlock()
+			log.Printf("agy: switched conversation=%s registered (no prior attachment)", newConvID)
+		}
+	}
+}
+
+func renderAgyRecoverNotice(resp ipc.RecoverSessionResp, pushArmed bool) string {
 	name := resp.Name
 	if name == "" {
 		return ""
@@ -825,7 +1001,10 @@ func renderAgyRecoverNotice(resp ipc.RecoverSessionResp) string {
 		}
 		return sb.String()
 	}
-	return fmt.Sprintf("C3: auto-attached to %q (resumed session). Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them.", name)
+	if pushArmed {
+		return fmt.Sprintf("C3: auto-attached to %q (resumed session). Live push active.", name)
+	}
+	return fmt.Sprintf("C3: auto-attached to %q (resumed session). Run `c3-agy-adapter register` once to arm live push, or call `fetch_queue` to read held messages.", name)
 }
 
 func (a *adapter) emitRecoverNotice(text string) {
@@ -966,7 +1145,11 @@ func (a *adapter) replayLastAttach() {
 			log.Printf("replay attach failed: %v", err)
 			return
 		}
-		log.Printf("replayed attach (target=%q name=%q)", req.Target, req.Name)
+		var topicID int64
+		if req.TopicID != nil {
+			topicID = *req.TopicID
+		}
+		log.Printf("replayed attach (expr=%q target=%q name=%q topic_id=%d)", req.Expr, req.Target, req.Name, topicID)
 	}
 }
 
@@ -1049,6 +1232,8 @@ func (a *adapter) dispatchAttached(raw []byte) {
 	a.pmu.Unlock()
 	if ok {
 		ch <- ipc.ToolResultMsg{Result: map[string]any{"_attached": msg}}
+	} else if !msg.OK && msg.Err != "" {
+		log.Printf("replay attach rejected by broker: %s", msg.Err)
 	}
 }
 
@@ -1183,7 +1368,11 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 
 	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			defer a.upgradeNotificationDone(method)
 			a.dispatched.Store(true)
+			if a.resumedInitialized(method) {
+				return nil, nil
+			}
 			if req != nil {
 				if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && params != nil && params.Meta != nil {
 					if cid, ok := params.Meta["antigravity.google/root_conversation_id"].(string); ok && cid != "" {
@@ -1211,9 +1400,9 @@ func (a *adapter) buildInstructions() string {
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
-		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call the `attach` tool with no argument: the broker returns a picker of suggested topics — list them for the user and let them choose (never guess), then re-invoke `attach` with the chosen `topic_id` or `name`. Or attach a specific topic directly with `attach(name=\"<name>\")`. Live inbound Telegram/web messages arrive automatically as `[C3 Telegram]` / `[C3 web]` `<SYSTEM_MESSAGE>` notifications once push is armed (run `c3-agy-adapter register` with BypassSandbox=true right after attaching if `attach` says live push is not armed yet); `fetch_queue` remains available to drain any queued backlog.", cwd)
+		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call the `attach` tool with no argument: the broker returns a picker of suggested topics — list them for the user and let them choose (never guess), then re-invoke `attach` with the chosen `topic_id` or `name`. Or attach a specific topic directly with `attach(name=\"<name>\")`. Live inbound Telegram/web messages arrive automatically once push is armed (run `c3-agy-adapter register` with BypassSandbox=true right after attaching if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog.", cwd)
 	default:
-		head = "C3 connected. Use `attach` to claim a Telegram topic and `reply` to send. Live inbound messages arrive automatically as `[C3 Telegram]` / `[C3 web]` `<SYSTEM_MESSAGE>` notifications once push is armed (run `c3-agy-adapter register` with BypassSandbox=true once after attaching if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog."
+		head = "C3 connected. Use `attach` to claim a Telegram topic, `reply` to send, and `ask` for blocking Telegram button questions. Live inbound messages arrive automatically once push is armed (run `c3-agy-adapter register` with BypassSandbox=true once after attaching if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog."
 	}
 	return head + mode.Combined(a.capsOrDefault())
 }
@@ -1260,6 +1449,10 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 }
 
 func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if headless, cmdline := headlessAgyRun(); headless {
+		log.Printf("attach: %s; command_line=%q", headlessAttachDisabledMessage, cmdline)
+		return toolErrorResult(headlessAttachDisabledMessage), nil
+	}
 	args, err := decodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
@@ -1355,7 +1548,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 			termtitle.EmitAttach(&attached)
 		}
 		text := ipc.FormatAttached(&attached)
-		if summary := renderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name); summary != "" {
+		if summary := a.renderDeliveryBacklog(attached.QueuedCount, attached.QueuedSummary, attached.Name); summary != "" {
 			text += "\n\n" + summary
 		}
 		if attached.OK {
@@ -1509,6 +1702,9 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 		fq.Ack = v
 	}
 	fq.Limit, fq.All = parseFetchLimit(args["limit"])
+	if a.fetchReceiptAccepted() {
+		return a.toolAttemptFetch(ctx, fq)
+	}
 
 	ch := make(chan ipc.FetchQueueResp, 1)
 	a.fqmu.Lock()
@@ -1704,7 +1900,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "ask",
-				Description: "Ask the human a question with choices and BLOCK until they answer. Provide `question` plus a non-empty `options` array; C3 shows the options as Telegram buttons and waits — the chosen option string is returned as this tool's result. Supports `multi:true` and `allow_skip:true`; times out after ~10 minutes with a recoverable notice.",
+				Description: "Ask the human a question with choices and BLOCK until they answer. Provide `question` plus a non-empty `options` array; C3 shows the options as Telegram buttons and waits — the chosen option string is returned as this tool's result so your turn proceeds deterministically with the answer in hand. Use this (NOT ask_question, NOT a fire-and-forget `reply` with buttons) whenever you need the human on Telegram to pick before continuing. Supports `multi:true` and `allow_skip:true`; times out after ~10 minutes with a recoverable notice.",
 				InputSchema: mcptools.AskToolSchema(),
 			},
 			handler: a.toolAsk,
@@ -1765,33 +1961,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 // is what protects the durable queue from a stray limit:-1 draining it. Pure +
 // unit-tested. (Parity with the Grok/Claude adapters' parseFetchLimit.)
 func parseFetchLimit(v any) (limit int, all bool) {
-	switch t := v.(type) {
-	case string:
-		if strings.EqualFold(t, "all") {
-			return 0, true
-		}
-		// A parseable numeric string ("5", "0", "999") is honored and clamped to
-		// [1,50]; an unparseable string leaves limit 0 so it falls back to the
-		// default below.
-		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
-			if n < 1 {
-				n = 1
-			}
-			if n > 50 {
-				n = 50
-			}
-			return n, false
-		}
-	case float64:
-		limit = int(t)
-	}
-	if limit <= 0 {
-		limit = 3 // spec default
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	return limit, false
+	return mcptools.ParseFetchLimit(v)
 }
 
 func renderBacklogSummary(count int, items []ipc.QueuedItem, route string) string {

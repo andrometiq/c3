@@ -30,18 +30,25 @@ func WithInstalledAdapterLookup(lookup func() (buildidentity.Installed, error)) 
 	return func(b *Broker) { b.upgrades.installed = lookup }
 }
 
-func (b *Broker) installedAdapter() (buildidentity.Installed, error) {
+func (b *Broker) installedAdapter(cli string) (buildidentity.Installed, error) {
 	if b.upgrades.installed != nil {
 		return b.upgrades.installed()
 	}
-	return buildidentity.Claude()
+	switch cli {
+	case "claude":
+		return buildidentity.Claude()
+	case "agy":
+		return buildidentity.Agy()
+	default:
+		return buildidentity.Installed{}, nil
+	}
 }
 func (b *Broker) prepareUpgrade(hello ipc.HelloMsg, stub *Stub, ack *ipc.HelloAckMsg) string {
 	ack.Build = buildidentity.Current()
-	if hello.CLI != "claude" {
+	if hello.CLI != "claude" && hello.CLI != "agy" {
 		return ""
 	}
-	installed, err := b.installedAdapter()
+	installed, err := b.installedAdapter(hello.CLI)
 	if err != nil {
 		// Inspection failure must never authorize exec, but a disabled or old
 		// adapter still needs the reconnect notice. Only the broker id is known.
@@ -86,10 +93,10 @@ func (b *Broker) sendUpgradeNotice(stub *Stub, build string) {
 	}
 }
 func (b *Broker) upgradeStale(s *Stub) bool {
-	if s.CLI != "claude" {
+	if s.CLI != "claude" && s.CLI != "agy" {
 		return false
 	}
-	installed, err := b.installedAdapter()
+	installed, err := b.installedAdapter(s.CLI)
 	return err == nil && installed.Build != "" && installed.Build != s.Build
 }
 

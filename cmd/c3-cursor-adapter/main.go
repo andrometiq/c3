@@ -1845,33 +1845,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 // is what protects the durable queue from a stray limit:-1 draining it. Pure +
 // unit-tested. (Parity with the Grok/Claude adapters' parseFetchLimit.)
 func parseFetchLimit(v any) (limit int, all bool) {
-	switch t := v.(type) {
-	case string:
-		if strings.EqualFold(t, "all") {
-			return 0, true
-		}
-		// A parseable numeric string ("5", "0", "999") is honored and clamped to
-		// [1,50]; an unparseable string leaves limit 0 so it falls back to the
-		// default below.
-		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
-			if n < 1 {
-				n = 1
-			}
-			if n > 50 {
-				n = 50
-			}
-			return n, false
-		}
-	case float64:
-		limit = int(t)
-	}
-	if limit <= 0 {
-		limit = 3 // spec default
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	return limit, false
+	return mcptools.ParseFetchLimit(v)
 }
 
 // parseFetchLimitStr parses the `limit` argument of the fetch-queue PROMPT,

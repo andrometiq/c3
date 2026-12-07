@@ -254,6 +254,7 @@ func reconnectSwitchMappings() *mappings.MappingsFile {
 		Channels: map[string]mappings.ChannelConfig{
 			"telegram": {
 				DefaultGroup: "main",
+				DebounceMS:   20,
 				Groups: map[string]mappings.GroupConfig{
 					"main": {ChatID: -100},
 					"work": {ChatID: -200},

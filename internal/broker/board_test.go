@@ -114,6 +114,7 @@ func newBoardBroker(t *testing.T) (*Broker, *fakeChannel, *webFakeChannel, *fake
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	mf := multiMappings()
 	mf.Allowlist = &mappings.Allowlist{Users: []int64{42}}
+	mf.Channels[channel.BoardChannelName] = mappings.ChannelConfig{DebounceMS: 20}
 	b := newTestBroker(t, mf)
 	t.Cleanup(b.Shutdown)
 	telegramCaps := c3types.Capabilities{Channel: "telegram", InlineKeyboards: true}

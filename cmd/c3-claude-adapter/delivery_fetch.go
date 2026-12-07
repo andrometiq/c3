@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -154,45 +153,8 @@ func (a *adapter) pollFetchReceipts() {
 	}
 }
 
-// Parse only a final, complete trailer. Body formatting and member order may
-// vary, but duplicate, missing, unexpected or malformed members never confirm.
 func fetchReceiptTrailerMatches(text, token string, expected []ipc.FetchReceiptMember) bool {
-	start := strings.LastIndex(text, ipc.FetchReceiptStart+"\n")
-	if start < 0 || (start > 0 && text[start-1] != '\n') || token == "" || len(expected) == 0 {
-		return false
-	}
-	lines := strings.Split(text[start:], "\n")
-	if len(lines) != len(expected)+3 || lines[1] != "group "+token || lines[len(lines)-1] != ipc.FetchReceiptEnd {
-		return false
-	}
-	want := map[ipc.FetchReceiptMember]bool{}
-	ids := map[string]bool{}
-	for _, m := range expected {
-		if !receiptAtom(m.RecordID) || !receiptRevision(m.Revision) || ids[m.RecordID] {
-			return false
-		}
-		ids[m.RecordID], want[m] = true, true
-	}
-	for _, line := range lines[2 : len(lines)-1] {
-		parts := strings.Split(line, " ")
-		if len(parts) != 3 || parts[0] != "member" {
-			return false
-		}
-		m := ipc.FetchReceiptMember{RecordID: parts[1], Revision: parts[2]}
-		if !want[m] {
-			return false
-		}
-		delete(want, m)
-	}
-	return len(want) == 0 && receiptAtom(token)
-}
-
-func receiptRevision(s string) bool {
-	if len(s) != 64 || s != strings.ToLower(s) {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	return ipc.FetchReceiptTrailerMatches(text, token, expected)
 }
 
 func (a *adapter) renderDeliveryBacklog(count int, items []ipc.QueuedItem, route string) string {
@@ -204,18 +166,6 @@ func (a *adapter) renderDeliveryBacklog(count int, items []ipc.QueuedItem, route
 		text = strings.Replace(text, "were held while no session was attached", "are fetchable now", 1)
 	}
 	return text
-}
-
-func receiptAtom(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
-			return false
-		}
-	}
-	return true
 }
 
 func fetchToolReceipt(line []byte, toolUseID, token string, expected []ipc.FetchReceiptMember) bool {
