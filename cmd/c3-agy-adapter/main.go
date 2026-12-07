@@ -1386,6 +1386,10 @@ func (a *adapter) dispatchRecoverSessionResult(raw []byte) {
 		// nudge here, with the routes, so an answer that arrives after the
 		// recovery's own wait gave up still tells the next turn to arm push.
 		a.registerNudgePending.Store(true)
+	} else if len(resp.Routes) > 0 {
+		// Not a recovery, but the broker re-claimed recorded boards beside a
+		// replayed attach (after a broker restart) and reports the whole set.
+		a.setRouteState(resp.Routes, resp.Output)
 	}
 	a.rsmu.Lock()
 	ch := a.rsPending

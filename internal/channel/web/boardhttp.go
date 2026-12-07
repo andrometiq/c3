@@ -942,7 +942,7 @@ func quoteLine(quoted []string) string {
 func quoteLines(quote string) []string {
 	var lines []string
 	for _, line := range strings.FieldsFunc(quote, c3types.IsLineBreak) {
-		if strings.TrimSpace(line) != "" {
+		if strings.TrimSpace(strings.Map(c3types.DropInvisibleRune, line)) != "" { // a line of characters that draw nothing is blank
 			lines = append(lines, line)
 		}
 	}

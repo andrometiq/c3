@@ -523,6 +523,7 @@ try {
     `a long thread, a file picked -> tray ${trayShut.height} px for ${trayShut.content} px of preview, whole above the composer ${trayShut.isWhole}; `
     + `keyboard open (500 px tall) -> ${trayOpen.height} px for ${trayOpen.content}, whole ${trayOpen.isWhole}; `
     + `844 by 200 -> Send ends at ${sideways.send} px, the box at ${sideways.box} px, on screen ${sideways.isOnScreen}; 390 by 844 again -> whole ${trayBack.isWhole}`);
+  await sleep(300); // the turns moved the sheet: its buttons wait out the settle time again
   await click(await center("#chat-send"));
   const boxAfterPick = (await ui()).box;
   await until(async () => (await log()).some((entry) => entry.op === "file"), "the file act in the log");

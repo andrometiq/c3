@@ -407,6 +407,15 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 			// the stub, so the NEXT attach is recorded and a later resume has
 			// something to recover.
 			log.Printf("recover-session: thread=%s registered (no prior attachment to re-claim)", stableID)
+			if len(resp.Routes) > 0 {
+				// The broker re-claimed recorded boards beside a replayed
+				// attach (after a broker restart) and reports the whole set.
+				a.amu.Lock()
+				if a.releaseVersion == releaseVersion {
+					a.setRouteStateLocked(resp.Routes, resp.Output)
+				}
+				a.amu.Unlock()
+			}
 			return
 		}
 		// Remember the recovered route ADDRESSED BY IDENTITY ({topic_id, group}

@@ -340,7 +340,7 @@ func TestAMicPressCountsOnlyIfItBeganOnTheSettledMic(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function drawVoice("), "if (spot !== placedMic) settleMic(); // it appeared or the page moved it") {
 		t.Error("the docked mic takes a tap right after it appears or moves")
 	}
-	if !strings.Contains(functionBody(t, shell, "function openChat("), "if (isNew || isReshaped) settleSheet();") ||
+	if !strings.Contains(functionBody(t, shell, "function openChat("), "if (isNew || isReshaped) settleSheet(isNew);") ||
 		!strings.Contains(functionBody(t, shell, "function settleSheet("), "settleMic();") ||
 		!strings.Contains(functionBody(t, shell, "function drawComposer("), "if (wasMicHidden && !controls.chatMic.hidden) settleMic();") {
 		t.Error("the chat sheet's mic takes a tap right after the sheet opens or the mic comes back")
@@ -356,12 +356,29 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	shell := readPage(t, "board.js")
 	if !strings.Contains(functionBody(t, shell, "function settleSheet("), "sheetSettlesAt = performance.now() + MIC_SETTLE_MS;") ||
 		!strings.Contains(functionBody(t, shell, "function isSettledPress("), "return press.key === (pressKeys.get(button) ?? button) && press.at >= sheetSettlesAt;") ||
-		!strings.Contains(functionBody(t, shell, "function isSettledPress("), "if (!press) return event.detail === 0 && performance.now() >= sheetSettlesAt;") {
+		!strings.Contains(functionBody(t, shell, "function isSettledPress("), "if (event.detail === 0) return performance.now() >= sheetSettlesAt;") ||
+		!strings.Contains(functionBody(t, shell, "function isSettledPress("), "if (!press) return false;") {
 		t.Fatal("a sheet button's click isn't judged by where and when its press began")
+	}
+	// A press on the box or the thread is spent there, or a later keyboard click on a button would be judged by it.
+	if !strings.Contains(shell, `if (!button) { sheetPress = null; return; }`) {
+		t.Error("a press off the sheet's buttons outlives its click")
+	}
+	// A resize moves the bottom-anchored sheet: a move of the sheet on screen with no finger down settles it again.
+	if !strings.Contains(shell, `addEventListener("resize", onViewportMove);`) ||
+		!strings.Contains(shell, `globalThis.visualViewport?.addEventListener("resize", onViewportMove);`) ||
+		!strings.Contains(shell, `if (!isShellPointerDown) settleSheet();`) {
+		t.Error("the sheet doesn't settle when a resize moves it")
+	}
+	// Enter in the box waits out a change the page made to the open sheet (a swapped quote, say).
+	if !strings.Contains(functionBody(t, shell, "function settleSheet("), "if (!isOpening) sheetChangesSettleAt = sheetSettlesAt;") ||
+		!strings.Contains(shell, "if (performance.now() < sheetChangesSettleAt) return;") {
+		t.Error("Enter sends right after the page changes the open sheet")
 	}
 	if !strings.Contains(shell, `controls.chat.addEventListener("click", (event) => {
     const button = event.target.closest?.("button");
-    if (!button || isSettledPress(event, button)) return;
+    if (!button) { sheetPress = null; return; } // a press on the box or the thread is spent here
+    if (isSettledPress(event, button)) return;
     event.stopImmediatePropagation();`) {
 		t.Error("the sheet's buttons aren't all guarded before their own listeners run")
 	}

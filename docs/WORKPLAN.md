@@ -120,9 +120,17 @@ after it.
   - `attachmentRoute` (`internal/broker/handler.go`) falls back to the output route without asking
     whether its channel could own the file id: with a board as output and a topic held, a Telegram
     file id goes to the board and fails.
+  - Boards a restart keeps in the record without claiming them (auto-attach off, or not claimable
+    then) drop out at the next record write: a second `recover_session` with the same id turns
+    {topic, board} into {topic} (`internal/broker/handler.go`, the quiet path).
+  - The Claude adapter replays one attach, so a session holding a topic and the web chat, attached
+    separately, still takes the switch path and posts "Resumed" after every broker restart.
   - After a restart's quiet board re-claim, a recovered board output that was skipped still names
     that board in `resp.Name`; an explicit attach made before the session's id arrives records only
     what is held, so its boards drop out of the record.
+  - Board shell: a sheet the page opens still moves the focus to the shell (its title), so after the
+    settle time Tab, Tab, Enter meant for a page form can pick the first quick answer. Leaving the
+    focus in the frame instead stops Escape from reaching the shell; it needs another way to shut.
   - Board shell: the toolbar mic tapped while "Finding what you marked…" shows records for `general`
     without the selection; long recordings are matched by an `X-Voice-Recording` id the shell never
     sends (empty ids match); a 20 MB file gets the voice note's 95 s deadline; a pencil selection is

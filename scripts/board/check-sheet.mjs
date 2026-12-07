@@ -340,6 +340,66 @@ try {
   await key("Escape");
   await until(async () => !(await isOpen()), "Escape to shut part 1's chat");
 
+  // 7b. Enter in the box right after the page swaps the quote sends nothing: the swap settles the sheet as a reshape does.
+  await inFrame(`c3.chat("1", { title: "One", quote: "Plan A: keep the data." }), true`);
+  await until(isOpen, "part 1's chat with plan A");
+  await settled();
+  await click(await center("#chat-text"));
+  await send("Input.insertText", { text: "ok do it" });
+  await inFrame(`c3.chat("1", { title: "One", quote: "Plan B: wipe the disk." }), true`);
+  await until(async () => (await inShell(`document.getElementById("chat-quote").textContent`)).includes("Plan B"), "plan B shown", 3000, 2);
+  const swappedAt = Date.now();
+  await key("Enter", "\r");
+  const enterGap = Date.now() - swappedAt;
+  await sleep(300);
+  const earlyEnter = received().some((inbound) => inbound.Text.includes("] ok do it"));
+  await settled();
+  // A keyboard click on Send after a click in the box counts (the box's press is spent there).
+  await click(await center("#chat-text"));
+  await until(() => inShell(`document.activeElement?.id === "chat-text"`), "the box focused");
+  await key("Tab");
+  const tabbedTo = await inShell(`document.activeElement?.id`);
+  await key("Enter", "\r");
+  await until(() => received().some((inbound) => inbound.Text.includes("] ok do it")), "the keyboard Send's comment", 5000).catch(() => {});
+  const keyboardSent = received().find((inbound) => inbound.Text.includes("] ok do it"))?.Text ?? "";
+  report(!earlyEnter && tabbedTo === "chat-send" && keyboardSent.includes("Plan B"), "enter",
+    `the page swapped the quote, Enter ${enterGap} ms after it showed -> sent ${earlyEnter}; once settled, a click in the box, Tab to ${tabbedTo}, Enter -> sent ${Boolean(keyboardSent)} with plan B ${keyboardSent.includes("Plan B")}`);
+  await key("Escape");
+  await until(async () => !(await isOpen()), "Escape to shut part 1's chat");
+
+  // 7c. The page can move a settled sheet under the finger by resizing the viewport (a phone's keyboard): the owner's tap
+  // meant for the page, then a quick answer that slid under the same spot, counts for nothing.
+  const resizing = { part: "rz", title: "RZ", ask: "Delete it all?", choices: ["Yes, delete", "No"] };
+  await inFrame(`c3.chat("rz", ${JSON.stringify(resizing)}), true`);
+  await until(isOpen, "the rz chat");
+  await settled();
+  await send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 500, deviceScaleFactor: 1, mobile: false });
+  await sleep(500);
+  const slid = await center("#chat-choices button");
+  await send("Emulation.clearDeviceMetricsOverride");
+  await sleep(1500);
+  const resizeTaps = () => ownersActs("tap").then((taps) => taps.filter((entry) => entry.part === "rz"));
+  const tapsBefore = (await resizeTaps()).length;
+  await inFrame(`window.__arm = ${JSON.stringify(resizing)}, true`); // the tap in the page keeps the rz chat open
+  await tap(slid);
+  await sleep(50);
+  await send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 500, deviceScaleFactor: 1, mobile: false });
+  const resizedAt = Date.now();
+  await until(() => inShell(`Boolean(document.elementFromPoint(${slid.x}, ${slid.y})?.closest("#chat-choices button"))`), "the quick answer under the finger", 3000, 5);
+  await tap(slid);
+  const resizeGap = Date.now() - resizedAt;
+  await sleep(900);
+  const resizeCounted = (await resizeTaps()).length - tapsBefore;
+  await settled();
+  await tap(slid);
+  await until(async () => (await resizeTaps()).length > tapsBefore, "the settled quick answer");
+  report(resizeCounted === 0, "resize",
+    `viewport 800 -> 500 moved the settled sheet; a tap at the same spot ${resizeGap} ms later -> ${resizeCounted} taps; once settled -> "${(await resizeTaps()).at(-1)?.text}"`);
+  await send("Emulation.clearDeviceMetricsOverride");
+  await sleep(300);
+  if (await isOpen()) await key("Escape");
+  await until(async () => !(await isOpen()), "Escape to shut the rz chat");
+
   // 8. A comment that can't be sent comes back. C3 can't be reached (the connection drops on every try) while the owner
   // types the next one: both are in the box afterwards, the failed one first.
   let actFault = null; // null: acts go through; "down": the connection drops; "rate": C3 answers 429

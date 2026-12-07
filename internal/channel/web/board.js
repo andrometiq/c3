@@ -121,6 +121,7 @@
   let micSettlesAt = 0; // a press on a mic that began before this performance.now() is ignored
   let micPress = null; // {mic, at}: the last trusted pointerdown on a mic, which its click must follow
   let sheetSettlesAt = 0; // a press on a sheet button that began before this performance.now() is ignored
+  let sheetChangesSettleAt = 0; // the same after the page last changed the open sheet: Enter in its box is ignored until then
   let sheetPress = null; // {key, at}: the last trusted pointerdown in the sheet, which a button's click must follow
   const pressKeys = new WeakMap(); // a sheet button drawn afresh on each redraw -> what it does, so a redraw keeps the press
   let placedMic = ""; // where the docked mic was last put, to see it move
@@ -321,8 +322,9 @@
   }
 
   /** The sheet just opened or the page reshaped it: none of its buttons (its mic included) takes a tap for MIC_SETTLE_MS. */
-  function settleSheet() {
+  function settleSheet(isOpening = false) {
     sheetSettlesAt = performance.now() + MIC_SETTLE_MS;
+    if (!isOpening) sheetChangesSettleAt = sheetSettlesAt; // a change under the owner's eyes, which Enter waits out too
     settleMic();
   }
 
@@ -1324,7 +1326,7 @@
       if (isFrameReady) toFrame({ c3: "chat", chat: { part } });
     }
     // The sheet and its mic just appeared, or the page moved its buttons, at a moment the page may have chosen.
-    if (isNew || isReshaped) settleSheet();
+    if (isNew || isReshaped) settleSheet(isNew);
     if (isNew) watchReading();
     drawVoice();
     drawChat();
@@ -1338,7 +1340,9 @@
 
   /** A quote as the sheet shows it and C3 sends it: its lines without the blank ones, so none can push another out of the
    *  owner's sight; "" when nothing is left. */
-  const quoteText = (quote) => quote.split(/[\n\r\v\f\u0085\u2028\u2029]/).filter((line) => line.trim()).join("\n");
+  const quoteText = (quote) => quote.split(/[\n\r\v\f\u0085\u2028\u2029]/).filter((line) => !isBlankLine(line)).join("\n");
+  /** A line that shows nothing: spaces, and characters that draw nothing (as C3's Go side drops them), only. */
+  const isBlankLine = (line) => !line.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u2800\u{1D159}]/gu, "").trim();
 
   /** Shuts the sheet, except while it records (the recording's part stays on screen). Returns the rule refusing it, or "". */
   function closeChat() {
@@ -2041,7 +2045,8 @@
     const press = sheetPress;
     sheetPress = null;
     if (!event.isTrusted) return false;
-    if (!press) return event.detail === 0 && performance.now() >= sheetSettlesAt;
+    if (event.detail === 0) return performance.now() >= sheetSettlesAt; // a key or assistive click: no press to judge
+    if (!press) return false;
     return press.key === (pressKeys.get(button) ?? button) && press.at >= sheetSettlesAt;
   }
   controls.chat.addEventListener("pointerdown", (event) => {
@@ -2049,9 +2054,27 @@
     sheetPress = event.isTrusted ? { key: button ? pressKeys.get(button) ?? button : null, at: performance.now() } : null;
   }, true);
   controls.chat.addEventListener("pointercancel", () => { sheetPress = null; }, true); // a scroll took the finger
+  // The sheet sits at the bottom of the viewport, so a resize moves every button in it: the page can do that under a
+  // finger (focusing its own field opens a phone's keyboard). A move with no finger down in the shell settles the sheet
+  // again; a press already under way was aimed before the move, and a keyboard closing as Send is tapped must not drop it.
+  let isShellPointerDown = false;
+  addEventListener("pointerdown", (event) => { if (event.isTrusted) isShellPointerDown = true; }, true);
+  for (const kind of ["pointerup", "pointercancel"]) addEventListener(kind, () => { isShellPointerDown = false; }, true);
+  let sheetTopSeen = null; // where the open sheet's top last stood in the visible viewport
+  const onViewportMove = () => {
+    if (!chat) return;
+    const top = Math.round(controls.chat.getBoundingClientRect().top - (globalThis.visualViewport?.offsetTop ?? 0));
+    if (top === sheetTopSeen) return; // only a move of the sheet itself on screen counts
+    sheetTopSeen = top;
+    if (!isShellPointerDown) settleSheet();
+  };
+  addEventListener("resize", onViewportMove);
+  globalThis.visualViewport?.addEventListener("resize", onViewportMove);
+  globalThis.visualViewport?.addEventListener("scroll", onViewportMove);
   controls.chat.addEventListener("click", (event) => {
     const button = event.target.closest?.("button");
-    if (!button || isSettledPress(event, button)) return;
+    if (!button) { sheetPress = null; return; } // a press on the box or the thread is spent here
+    if (isSettledPress(event, button)) return;
     event.stopImmediatePropagation(); // before it reaches the button's own listener
     event.preventDefault();
   }, true);
@@ -2159,6 +2182,7 @@
     // As the web chat: Enter sends and Shift+Enter breaks the line on a keyboard; on touch Enter is a newline.
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || isTouch()) return;
     event.preventDefault();
+    if (performance.now() < sheetChangesSettleAt) return; // the page just changed the sheet (its quote, say): Enter again
     sendText();
   });
   addEventListener("keydown", (event) => {
