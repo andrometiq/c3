@@ -710,12 +710,6 @@ func (a *adapter) trySessionRecover(ctx context.Context) {
 	go a.fireRecover(ctx, sid, cwd)
 }
 
-// recoverLearnedConversation runs the resume recovery that startup skipped
-// because this adapter did not know its conversation yet. Antigravity starts
-// MCP servers before a conversation is chosen (`agy`, then `/resume`), so the id
-// arrives later: from the presence lock, a hook, or `register`. Without this the
-// reopened conversation never re-claimed its topic. fireRecover's per-connection
-// guard keeps it to one registration per broker connection.
 // armLateLearnRecovery lets a conversation id learned from now on run the
 // recovery startup could not, and catches an id that arrived (over the push
 // socket) while startup was still deciding: nothing else would recover it,
@@ -732,6 +726,12 @@ func (a *adapter) armLateLearnRecovery() {
 	a.recoverLearnedConversation(cid)
 }
 
+// recoverLearnedConversation runs the resume recovery that startup skipped
+// because this adapter did not know its conversation yet. Antigravity starts
+// MCP servers before a conversation is chosen (`agy`, then `/resume`), so the id
+// arrives later: from the presence lock, a hook, or `register`. Without this the
+// reopened conversation never re-claimed its topic. fireRecover's per-connection
+// guard keeps it to one registration per broker connection.
 func (a *adapter) recoverLearnedConversation(cid string) {
 	if cid == "" || !a.learnRecoverArmed.Load() || a.runCtx == nil {
 		return
@@ -943,11 +943,14 @@ func (a *adapter) beginConversationSwitch(newConvID string) {
 	}
 	// Clear the previous conversation's remembered attach and route state
 	// immediately so a failed/timed-out/unattached switch can never leak the
-	// old conversation's topic onto reconnect or --mcp-resume.
+	// old conversation's topic onto reconnect or --mcp-resume. Its pending
+	// register nudge goes too: it was about the old conversation's recovery,
+	// and only a recovery of the new one may set it again.
 	a.amu.Lock()
 	a.lastAttach = nil
 	a.clearRouteStateLocked()
 	a.amu.Unlock()
+	a.registerNudgePending.Store(false)
 	conn := a.currentConn()
 	if a.runCtx == nil || conn == nil {
 		return
@@ -1379,6 +1382,10 @@ func (a *adapter) dispatchRecoverSessionResult(raw []byte) {
 			routes, output = []ipc.RouteRef{legacy}, &legacy
 		}
 		a.setRouteState(routes, output)
+		// The broker re-attached this session on its own. Set the register
+		// nudge here, with the routes, so an answer that arrives after the
+		// recovery's own wait gave up still tells the next turn to arm push.
+		a.registerNudgePending.Store(true)
 	}
 	a.rsmu.Lock()
 	ch := a.rsPending
@@ -1474,6 +1481,22 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
+		conn := a.currentConn()
+		if name == "download_attachment" {
+			// The broker records a download for the conversation it is told
+			// about, so a pending recovery or conversation switch settles
+			// first (as attach does), and the call goes on the connection that
+			// settled it.
+			epoch, err := a.awaitCurrentIdentityEpoch(ctx, false)
+			switch {
+			case err == nil:
+				conn = epoch.conn
+			case errors.Is(err, errIdentityStillResolving):
+				conn = nil // the broker hello has not finished
+			default:
+				return toolErrorResult("canceled"), nil
+			}
+		}
 		id := strconv.FormatUint(a.nextID.Add(1), 10)
 		ch := make(chan ipc.ToolResultMsg, 1)
 		a.pmu.Lock()
@@ -1481,7 +1504,6 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 		a.pmu.Unlock()
 		defer func() { a.pmu.Lock(); delete(a.pending, id); a.pmu.Unlock() }()
 
-		conn := a.currentConn()
 		if conn == nil {
 			return toolErrorResult("broker reconnecting — retry " + name + " in a moment"), nil
 		}

@@ -45,6 +45,45 @@ func TestHeadlessAgyGuard(t *testing.T) {
 		}
 	})
 
+	// `agy --help` lists -p and --prompt as aliases of --print, and its flag
+	// parser takes one or two dashes with an optional =value. `agy -c --prompt`
+	// continues the operator's last conversation headless, so every spelling
+	// must be caught.
+	t.Run("detects every print-flag spelling", func(t *testing.T) {
+		for _, argv := range [][]string{
+			{"agy", "--prompt", "review the diff"},
+			{"agy", "--prompt=review the diff"},
+			{"agy", "-prompt", "review the diff"},
+			{"agy", "-p=review the diff"},
+			{"agy", "--p", "review the diff"},
+			{"agy", "-print", "review the diff"},
+			{"agy", "--print=true"},
+			{"agy", "-c", "--prompt", "continue"},
+			{"agy", "--print-timeout", "30s", "-p", "x"},
+		} {
+			agyAncestorCommandLines = func() [][]string { return [][]string{{"sh", "-c", "x"}, argv} }
+			if headless, _ := headlessAgyRun(); !headless {
+				t.Errorf("%q not detected as headless", argv)
+			}
+		}
+	})
+
+	t.Run("interactive flags that only look like print are not headless", func(t *testing.T) {
+		for _, argv := range [][]string{
+			{"agy", "--prompt-interactive", "start here"},
+			{"agy", "-i", "start here"},
+			{"agy", "--print-timeout", "30s"},
+			{"agy", "--prompt-interactive=--prompt"},
+			{"agy", "-c"},
+			{"agy", "--", "p"},
+		} {
+			agyAncestorCommandLines = func() [][]string { return [][]string{argv} }
+			if headless, _ := headlessAgyRun(); headless {
+				t.Errorf("%q falsely flagged as headless", argv)
+			}
+		}
+	})
+
 	t.Run("interactive agy is not headless", func(t *testing.T) {
 		agyAncestorCommandLines = func() [][]string {
 			return [][]string{{"/home/user/.local/bin/agy", "--mode=auto"}}

@@ -103,14 +103,18 @@ func presenceLockConversation(path string) (string, bool) {
 	return id, true
 }
 
-// startupParentPID is the agy process that started this adapter.
+// startupParentPID is the agy process that started this adapter. A var so
+// tests can stand in another owner.
 var startupParentPID = os.Getppid()
+
+// currentParentPID reads this process's parent now; replaceable in tests.
+var currentParentPID = os.Getppid
 
 // ownerPresenceConversationID is presenceConversationID for this adapter's
 // parent agy process, on Linux only. Once the adapter has been reparented (agy
 // is gone) it reads nothing: the new parent's files are not this session's.
 func ownerPresenceConversationID() string {
-	if runtime.GOOS != "linux" || os.Getppid() != startupParentPID {
+	if runtime.GOOS != "linux" || currentParentPID() != startupParentPID {
 		return ""
 	}
 	return presenceConversationID(procRoot, startupParentPID)
@@ -120,7 +124,10 @@ func ownerPresenceConversationID() string {
 // and reports each change through updateConversationMeta: the first one runs
 // the resume recovery startup had to skip, later ones are conversation
 // switches. A moment with no lock (between conversations, or a fresh session
-// before its first prompt) changes nothing.
+// before its first prompt) changes nothing. A new id counts only when two
+// consecutive polls see it: the descriptor and its lock are separate reads,
+// and agy briefly locking another conversation's file to probe it is itself a
+// held lock for that moment.
 func (a *adapter) presenceWatchLoop(ctx context.Context) {
 	if runtime.GOOS != "linux" {
 		return
@@ -130,14 +137,20 @@ func (a *adapter) presenceWatchLoop(ctx context.Context) {
 	}
 	t := time.NewTicker(presencePollInterval)
 	defer t.Stop()
+	seen := "" // a new id from the previous poll, not yet acted on
 	for {
-		if cid := ownerPresenceConversationID(); cid != "" {
-			a.pushMu.Lock()
-			known := a.convID
-			a.pushMu.Unlock()
-			if cid != known {
-				a.updateConversationMeta(cid, "")
-			}
+		cid := ownerPresenceConversationID()
+		a.pushMu.Lock()
+		known := a.convID
+		a.pushMu.Unlock()
+		switch {
+		case cid == "" || cid == known:
+			seen = ""
+		case cid == seen:
+			seen = ""
+			a.updateConversationMeta(cid, "")
+		default:
+			seen = cid
 		}
 		select {
 		case <-ctx.Done():

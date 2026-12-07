@@ -28,7 +28,16 @@ const (
 	pushExecTimeout    = 30 * time.Second
 	pushUpgradeTimeout = 3 * time.Second
 	pushControlTimeout = 5 * time.Second
-	preInvHookTimeout  = 250 * time.Millisecond
+	// preInvHookTimeout bounds the hook's dial + pop_ui round trip. The hook
+	// runs before every model invocation, but an answering adapter replies in
+	// well under a millisecond and an absent one refuses the dial at once, so
+	// the bound only matters for a busy adapter: give it room, inside the
+	// 5-second timeout `c3-broker install-agy` sets on the hook.
+	preInvHookTimeout = 2 * time.Second
+	// uiShownAckTimeout is how long the adapter holds messages it handed to a
+	// hook waiting for the hook's word that it wrote them to agy. Longer than
+	// the hook's own budget, so a hook that read the answer can always confirm.
+	uiShownAckTimeout = 3 * time.Second
 )
 
 // uiPopWaitTimeout bounds how long deliverPushRequest waits for Antigravity's
@@ -51,10 +60,27 @@ type pushEndpoint struct {
 }
 
 type uiPendingItem struct {
-	convID   string
-	text     string
+	convID string
+	text   string
+	// poppedCh closes (and popped turns true) once a PreInvocation hook has
+	// written the message to agy as a userMessage step, never earlier.
 	poppedCh chan struct{}
 	popped   bool
+	// claim is non-nil while a hook holds the message: handed out by pop_ui,
+	// not yet confirmed shown. It closes when the claim ends either way.
+	claim chan struct{}
+}
+
+// uiClaim is what one pop_ui handed to one hook connection, settled by the
+// hook's "ui_shown" confirmation or its absence.
+type uiClaim struct {
+	items   []*uiPendingItem
+	display []uiDisplayItem
+	nudge   bool
+}
+
+func (c *uiClaim) empty() bool {
+	return c == nil || (len(c.items) == 0 && len(c.display) == 0 && !c.nudge)
 }
 
 // uiDisplayItem holds a message that already reached the model via direct
@@ -94,12 +120,16 @@ type pushRegisterResp struct {
 	Error       string   `json:"error,omitempty"`
 }
 
+// agyPushSocketDir is <runtime dir>/c3, created or accepted only as this
+// user's private (0700, non-symlink) directory: a directory someone else can
+// write to would let them stand in for the socket the hook and `register`
+// dial.
 func agyPushSocketDir() (string, error) {
 	base, err := agyRuntimeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "c3"), nil
+	return privateSocketDir(filepath.Join(base, "c3"))
 }
 
 func agyPushSocketPathForPID(pid int) (string, error) {
@@ -228,7 +258,7 @@ func (a *adapter) currentConversationID() string {
 		a.updateConversationMeta(pID, "")
 		return pID
 	}
-	if hID, tp := readOwnerHandoffConversationID(os.Getppid()); hID != "" {
+	if hID, tp := readOwnerHandoffConversationID(startupParentPID); hID != "" {
 		a.updateConversationMeta(hID, tp)
 		return hID
 	}
@@ -318,7 +348,7 @@ func (a *adapter) loadPushEndpointFromEnv() {
 }
 
 func (a *adapter) startPushServer(ctx context.Context) {
-	sockPath, err := agyPushSocketPathForPID(os.Getppid())
+	sockPath, err := agyPushSocketPathForPID(startupParentPID)
 	if err != nil {
 		log.Printf("agy: push control socket disabled: %v", err)
 		return
@@ -417,11 +447,27 @@ func (a *adapter) handlePushControlConn(ctx context.Context, conn net.Conn) {
 		resp := a.applyPushRegistration(ctx, req)
 		writePushControlResp(conn, resp)
 	case "pop_ui":
-		resp := a.handlePopUI(req)
+		resp, claim := a.handlePopUI(req)
 		writePushControlResp(conn, resp)
+		if !claim.empty() {
+			a.settleUIClaim(claim, awaitUIShown(conn, br))
+		}
 	default:
 		writePushControlResp(conn, pushRegisterResp{OK: false, Error: fmt.Sprintf("unsupported op %q", req.Op)})
 	}
+}
+
+// awaitUIShown reads the hook's confirmation that it wrote the popped steps to
+// its stdout for agy. Anything else (EOF, a timeout, a dead hook) means the
+// messages were not shown.
+func awaitUIShown(conn net.Conn, br *bufio.Reader) bool {
+	_ = conn.SetReadDeadline(time.Now().Add(uiShownAckTimeout))
+	line, err := br.ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return false
+	}
+	var ack pushRegisterReq
+	return json.Unmarshal(bytes.TrimSpace(line), &ack) == nil && ack.Op == "ui_shown"
 }
 
 func writePushControlResp(conn net.Conn, resp pushRegisterResp) {
@@ -542,44 +588,47 @@ func (a *adapter) pushLoop(ctx context.Context) {
 	}
 }
 
-func (a *adapter) handlePopUI(req pushRegisterReq) pushRegisterResp {
-	if a.preInvHookSeen.CompareAndSwap(false, true) {
+// handlePopUI hands a PreInvocation hook the messages queued for its
+// conversation. They are claimed, not delivered: only the hook's "ui_shown"
+// confirmation (settleUIClaim) makes them delivered. A hook that names no
+// conversation gets nothing (an unknown identity never matches), and neither
+// does a message queued without one.
+func (a *adapter) handlePopUI(req pushRegisterReq) (pushRegisterResp, *uiClaim) {
+	cid := strings.TrimSpace(req.ConversationID)
+	if cid != "" && a.preInvHookSeen.CompareAndSwap(false, true) {
 		log.Printf("agy: PreInvocation hook active (visible TUI userMessage delivery enabled)")
 	}
 	a.updateConversationMeta(req.ConversationID, req.TranscriptPath)
 
-	cid := strings.TrimSpace(req.ConversationID)
-	a.uiMu.Lock()
-	var msgs []string
-	var keep []*uiPendingItem
-	for _, it := range a.uiQueue {
-		if cid == "" || it.convID == "" || it.convID == cid {
-			msgs = append(msgs, it.text)
-			if !it.popped {
-				it.popped = true
-				close(it.poppedCh)
+	claim := &uiClaim{}
+	var msgs, displayMsgs []string
+	if cid != "" {
+		a.uiMu.Lock()
+		for _, it := range a.uiQueue {
+			if it.popped || it.claim != nil || it.convID == "" || it.convID != cid {
+				continue
 			}
-		} else {
-			keep = append(keep, it)
+			it.claim = make(chan struct{})
+			claim.items = append(claim.items, it)
+			msgs = append(msgs, it.text)
 		}
-	}
-	a.uiQueue = keep
-
-	var displayMsgs []string
-	var keepDisplay []uiDisplayItem
-	for _, it := range a.uiDisplayQueue {
-		if cid == "" || it.convID == "" || it.convID == cid {
-			displayMsgs = append(displayMsgs, it.markdown)
-		} else {
-			keepDisplay = append(keepDisplay, it)
+		var keepDisplay []uiDisplayItem
+		for _, it := range a.uiDisplayQueue {
+			if it.convID != "" && it.convID == cid {
+				claim.display = append(claim.display, it)
+				displayMsgs = append(displayMsgs, it.markdown)
+			} else {
+				keepDisplay = append(keepDisplay, it)
+			}
 		}
+		a.uiDisplayQueue = keepDisplay
+		a.uiMu.Unlock()
 	}
-	a.uiDisplayQueue = keepDisplay
-	a.uiMu.Unlock()
 
 	var notes []string
 	if !a.pushArmed() && a.holdsRoute() && a.registerNudgePending.CompareAndSwap(true, false) {
 		notes = append(notes, registerNudgeText)
+		claim.nudge = true
 	}
 
 	return pushRegisterResp{
@@ -588,7 +637,50 @@ func (a *adapter) handlePopUI(req pushRegisterReq) pushRegisterResp {
 		Messages:        msgs,
 		DisplayMessages: displayMsgs,
 		SystemNotes:     notes,
+	}, claim
+}
+
+// settleUIClaim ends a pop_ui claim. Shown: the messages are delivered (their
+// waiters confirm them). Not shown: everything goes back as it was, so the
+// next hook, or the direct agentapi fallback, delivers it; nothing is lost.
+func (a *adapter) settleUIClaim(c *uiClaim, shown bool) {
+	if c.empty() {
+		return
 	}
+	a.uiMu.Lock()
+	for _, it := range c.items {
+		if shown {
+			it.popped = true
+			close(it.poppedCh)
+			a.uiQueue = withoutUIItem(a.uiQueue, it)
+		}
+		if it.claim != nil {
+			close(it.claim)
+			it.claim = nil
+		}
+	}
+	if !shown && len(c.display) > 0 {
+		a.uiDisplayQueue = append(append([]uiDisplayItem(nil), c.display...), a.uiDisplayQueue...)
+		if len(a.uiDisplayQueue) > uiDisplayQueueMax {
+			a.uiDisplayQueue = a.uiDisplayQueue[len(a.uiDisplayQueue)-uiDisplayQueueMax:]
+		}
+	}
+	a.uiMu.Unlock()
+	if !shown {
+		if c.nudge {
+			a.registerNudgePending.Store(true)
+		}
+		log.Printf("agy: PreInvocation hook did not confirm showing %d message(s) — kept for the next hook or the direct fallback", len(c.items))
+	}
+}
+
+func withoutUIItem(queue []*uiPendingItem, item *uiPendingItem) []*uiPendingItem {
+	for i, it := range queue {
+		if it == item {
+			return append(queue[:i], queue[i+1:]...)
+		}
+	}
+	return queue
 }
 
 // registerNudgeText is told to the agent once after each re-attach the broker
@@ -632,22 +724,26 @@ func (a *adapter) enqueueUIItem(convID, text string) *uiPendingItem {
 	return item
 }
 
-// removeUIItemIfUnpopped removes item from a.uiQueue if handlePopUI has not
-// already consumed it. Returns true if item was ALREADY popped (caller must NOT
-// fall back and double-deliver).
+// removeUIItemIfUnpopped removes item from a.uiQueue unless a hook has
+// already shown it. Returns true if item was ALREADY shown (caller must NOT
+// fall back and double-deliver). While a hook holds the item it waits for that
+// claim to end (bounded by uiShownAckTimeout) instead of racing it.
 func (a *adapter) removeUIItemIfUnpopped(item *uiPendingItem) bool {
-	a.uiMu.Lock()
-	defer a.uiMu.Unlock()
-	if item.popped {
-		return true
-	}
-	for i, it := range a.uiQueue {
-		if it == item {
-			a.uiQueue = append(a.uiQueue[:i], a.uiQueue[i+1:]...)
-			break
+	for {
+		a.uiMu.Lock()
+		if item.popped {
+			a.uiMu.Unlock()
+			return true
 		}
+		if claim := item.claim; claim != nil {
+			a.uiMu.Unlock()
+			<-claim
+			continue
+		}
+		a.uiQueue = withoutUIItem(a.uiQueue, item)
+		a.uiMu.Unlock()
+		return false
 	}
-	return false
 }
 
 func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
@@ -673,11 +769,12 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 		return
 	}
 
-	receiptStatus := "rpc"
-	if hadTranscript && marker != "" {
-		if waitTranscriptReceipt(ctx, tpath, preOffset, marker, receiptWaitBudget) {
-			receiptStatus = "transcript"
-		}
+	receiptStatus, shown := receiptOutcome(ctx, via, tpath, preOffset, hadTranscript, marker, hookReceiptWait)
+	if !shown {
+		a.pushBlocked.Store(true)
+		log.Printf("agy: push NOT SHOWN kind=%s message_id=%d: the hook wrote it but agy recorded no such step — NOT acked, stays queued — CONTENT: %s",
+			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, inboundContentSummary(&req.msg.Inbound))
+		return
 	}
 	log.Printf("agy: pushed kind=%s message_id=%d covered=%d pending=%d conv=%s via=%s receipt=%s",
 		inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, req.msg.Covered, req.msg.Pending, ep.conversationID, via, receiptStatus)
@@ -902,15 +999,14 @@ func runRegister() error {
 	if lsAddr == "" || token == "" || convID == "" {
 		return fmt.Errorf("missing Antigravity session environment (need ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN, ANTIGRAVITY_CONVERSATION_ID)")
 	}
-	sockPath, err := discoverPushSocketForRegister()
+	sockPath, owner, err := discoverPushSocketForRegister()
 	if err != nil {
 		return err
 	}
 
-	d := net.Dialer{Timeout: pushControlTimeout}
-	conn, err := d.Dial("unix", sockPath)
+	conn, err := dialPushControl(sockPath, owner, time.Now().Add(pushControlTimeout))
 	if err != nil {
-		return fmt.Errorf("dial push control socket %s: %w", sockPath, err)
+		return err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(pushControlTimeout))
@@ -950,57 +1046,50 @@ func runRegister() error {
 	return nil
 }
 
-func discoverPushSocketForRegister() (string, error) {
+// discoverPushSocketForRegister finds this process's own agy's push control
+// socket and returns it with that agy's pid (0 for an explicit
+// C3_AGY_PUSH_SOCK). The path must pass checkPushSocketPath.
+func discoverPushSocketForRegister() (string, int, error) {
 	if override := strings.TrimSpace(os.Getenv("C3_AGY_PUSH_SOCK")); override != "" {
-		if fi, err := os.Stat(override); err == nil && fi.Mode()&os.ModeSocket != 0 {
-			return override, nil
+		if err := checkPushSocketPath(override); err != nil {
+			return "", 0, fmt.Errorf("C3_AGY_PUSH_SOCK=%q: %w", override, err)
 		}
-		return "", fmt.Errorf("C3_AGY_PUSH_SOCK=%q is not a live unix socket", override)
+		return override, 0, nil
 	}
 	dir, err := agyPushSocketDir()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
+	// Only this process's own agy (an ancestor) names the socket to use. Never
+	// pick another live socket: it belongs to another agy session.
 	for _, pid := range ancestorPIDs(os.Getpid()) {
 		cand := filepath.Join(dir, fmt.Sprintf("agy-push-%d.sock", pid))
-		if fi, err := os.Stat(cand); err == nil && fi.Mode()&os.ModeSocket != 0 {
-			return cand, nil
+		if _, err := os.Lstat(cand); err != nil {
+			continue
 		}
+		if err := checkPushSocketPath(cand); err != nil {
+			return "", 0, err
+		}
+		return cand, pid, nil
 	}
-	// Fail-closed fallback: only bind when uniquely one live agy-push socket exists.
-	if cand, count := uniqueLiveAgyPushSocket(dir); cand != "" {
-		return cand, nil
-	} else if count > 1 {
-		return "", fmt.Errorf("multiple live agy push sockets in %s and no ancestor PID match (re-run with BypassSandbox=true so host ancestor PIDs are visible)", dir)
-	}
-	return "", fmt.Errorf("no live agy push control socket found in %s (re-run with BypassSandbox=true if running inside the terminal sandbox, or restart the c3 MCP server via /mcp)", dir)
+	return "", 0, fmt.Errorf("no c3 push control socket for this agy process in %s (inside the terminal sandbox agy's process is not visible: re-run with BypassSandbox=true; otherwise restart the c3 MCP server via /mcp)", dir)
 }
 
-func uniqueLiveAgyPushSocket(dir string) (string, int) {
-	entries, err := os.ReadDir(dir)
+// dialPushControl dials the push control socket and, before anything is
+// sent, checks the listener (verifyPushServer): `register` hands it agy's
+// CSRF token, so it must be the c3 adapter of this process's agy (owner),
+// never a listener someone else put there.
+func dialPushControl(sockPath string, owner int, deadline time.Time) (net.Conn, error) {
+	d := net.Dialer{Deadline: deadline}
+	conn, err := d.Dial("unix", sockPath)
 	if err != nil {
-		return "", 0
+		return nil, fmt.Errorf("dial push control socket %s: %w", sockPath, err)
 	}
-	var live []string
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, "agy-push-") || !strings.HasSuffix(name, ".sock") {
-			continue
-		}
-		pidStr := strings.TrimSuffix(strings.TrimPrefix(name, "agy-push-"), ".sock")
-		pid, err := strconv.Atoi(pidStr)
-		if err != nil || pid <= 0 || !processAlive(pid) {
-			continue
-		}
-		p := filepath.Join(dir, name)
-		if fi, err := os.Stat(p); err == nil && fi.Mode()&os.ModeSocket != 0 {
-			live = append(live, p)
-		}
+	if err := verifyPushServer(conn, owner); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("refusing push control socket %s: %w", sockPath, err)
 	}
-	if len(live) == 1 {
-		return live[0], 1
-	}
-	return "", len(live)
+	return conn, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1033,6 +1122,11 @@ type agyPreInvocationOut struct {
 // pending C3 Telegram/web messages as real `userMessage` steps so they appear
 // visibly in the Antigravity TUI.
 //
+// The adapter only hands the messages out (pop_ui); they count as delivered
+// once this hook has written them to stdout and said so ("ui_shown") on the
+// same connection. A hook that times out or dies first never confirms, and the
+// adapter keeps the messages for the next hook or its direct fallback.
+//
 // Always writes valid JSON to stdout and never fails the hook.
 func runPreInvocationHook(stdin io.Reader, stdout io.Writer) {
 	writeEmpty := func() { _, _ = io.WriteString(stdout, "{}\n") }
@@ -1052,19 +1146,19 @@ func runPreInvocationHook(stdin io.Reader, stdout io.Writer) {
 		convID = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
 	}
 
-	sockPath, err := discoverPushSocketForRegister()
+	sockPath, owner, err := discoverPushSocketForRegister()
 	if err != nil {
 		writeEmpty()
 		return
 	}
-	d := net.Dialer{Timeout: preInvHookTimeout}
-	conn, err := d.Dial("unix", sockPath)
+	deadline := time.Now().Add(preInvHookTimeout)
+	conn, err := dialPushControl(sockPath, owner, deadline)
 	if err != nil {
 		writeEmpty()
 		return
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(preInvHookTimeout))
+	_ = conn.SetDeadline(deadline)
 
 	reqBytes, err := json.Marshal(pushRegisterReq{
 		Op:             "pop_ui",
@@ -1119,5 +1213,13 @@ func runPreInvocationHook(stdin io.Reader, stdout io.Writer) {
 		writeEmpty()
 		return
 	}
-	_, _ = stdout.Write(append(outBytes, '\n'))
+	if _, err := stdout.Write(append(outBytes, '\n')); err != nil {
+		return
+	}
+	// The steps are with agy now: only this makes the adapter count them
+	// delivered. Its own wait outlasts this hook's budget, so a fresh short
+	// deadline is enough.
+	ack, _ := json.Marshal(pushRegisterReq{Op: "ui_shown"})
+	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+	_, _ = conn.Write(append(ack, '\n'))
 }

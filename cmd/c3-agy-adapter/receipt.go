@@ -82,11 +82,30 @@ func checkTranscriptReceipt(path string, offset int64, marker string) bool {
 		if rec.Type != "SYSTEM_MESSAGE" && rec.Type != "USER_INPUT" {
 			continue
 		}
-		if strings.Contains(rec.Content, marker) {
+		if containsMarker(rec.Content, marker) {
 			return true
 		}
 	}
 	return false
+}
+
+// containsMarker reports whether content contains marker; a message_id
+// marker must end there, so message_id=2 is not found in message_id=20.
+func containsMarker(content, marker string) bool {
+	if !strings.HasPrefix(marker, "message_id=") {
+		return strings.Contains(content, marker)
+	}
+	for from := 0; ; {
+		i := strings.Index(content[from:], marker)
+		if i < 0 {
+			return false
+		}
+		end := from + i + len(marker)
+		if end == len(content) || content[end] < '0' || content[end] > '9' {
+			return true
+		}
+		from += i + 1
+	}
 }
 
 // waitTranscriptReceipt polls path from offset for up to budget looking for

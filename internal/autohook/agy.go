@@ -174,7 +174,8 @@ func agyAttachmentReadPath(args json.RawMessage, attachmentDirs []string) string
 	if json.Unmarshal(args, &input) != nil || json.Unmarshal(input["Path"], &filePath) != nil {
 		return ""
 	}
-	filePath = strings.TrimSpace(filePath)
+	// Compare the exact string the host will open, as Claude's hook does: a
+	// padded path is not the attachment file, so it is not auto-approved.
 	if filePath == "" {
 		return ""
 	}

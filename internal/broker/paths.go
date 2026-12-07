@@ -59,6 +59,15 @@ func runtimeDir() (string, error) {
 	return validateOrCreatePrivateRuntimeDir(tmp, uint32(uid))
 }
 
+// ValidateOrCreatePrivateDir is validateOrCreatePrivateRuntimeDir for this
+// process's user: it creates path as a 0700 directory, or accepts an existing
+// one only when it is a real directory (not a symlink) owned by this user with
+// mode 0700. Adapters use it for their own sockets' directories. Not for
+// Windows, where ownership metadata is unsupported and it always fails.
+func ValidateOrCreatePrivateDir(path string) (string, error) {
+	return validateOrCreatePrivateRuntimeDir(path, uint32(os.Getuid()))
+}
+
 func validateOrCreatePrivateRuntimeDir(path string, uid uint32) (string, error) {
 	if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
 		return "", fmt.Errorf("create private runtime directory %s: %w", path, err)

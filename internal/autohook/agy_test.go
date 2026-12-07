@@ -260,3 +260,39 @@ func TestAgyPreToolUse_ApprovalOutcomes(t *testing.T) {
 		}
 	})
 }
+
+// The attachment check compares the exact Path agy will open, as Claude's hook
+// does with file_path: a padded spelling is not the cache file, so it is never
+// auto-approved (the host would open the untrimmed string).
+func TestAgyAttachmentReadPathComparesTheExactString(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "photo.png")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pathArgs := func(p string) json.RawMessage {
+		raw, _ := json.Marshal(map[string]string{"Path": p})
+		return raw
+	}
+	if got := agyAttachmentReadPath(pathArgs(file), []string{dir}); got == "" {
+		t.Fatalf("exact attachment path %q not recognised", file)
+	}
+	for _, padded := range []string{" " + file, file + "\n", "\t" + file + " ", file + " "} {
+		if got := agyAttachmentReadPath(pathArgs(padded), []string{dir}); got != "" {
+			t.Errorf("padded Path %q treated as the attachment %q", padded, got)
+		}
+		in := hookInput{ToolName: "Read", ToolInput: json.RawMessage(`{"file_path":` + string(mustJSON(t, padded)) + `}`)}
+		if got := attachmentReadPath(in, []string{dir}); got != "" {
+			t.Errorf("Claude hook accepted padded path %q", padded)
+		}
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}

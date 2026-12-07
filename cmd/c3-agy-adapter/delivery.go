@@ -338,19 +338,65 @@ func (a *adapter) executeDeliver(ctx context.Context, msg ipc.DeliverMsg) {
 		return
 	}
 
-	receiptStatus := "rpc"
-	if hadTranscript && marker != "" {
-		if rem := time.Until(deadlineFromContext(deliverCtx, time.Now().Add(receiptWaitBudget))); rem > 0 {
-			wait := min(receiptWaitBudget, rem)
-			if waitTranscriptReceipt(deliverCtx, tpath, preOffset, marker, wait) {
-				receiptStatus = "transcript"
-			}
-		}
+	maxWait := time.Until(deadlineFromContext(deliverCtx, time.Now().Add(hookReceiptWait)))
+	receiptStatus, shown := receiptOutcome(deliverCtx, via, tpath, preOffset, hadTranscript, marker, maxWait)
+	if !shown {
+		log.Printf("agy: negotiated deliver NOT SHOWN token=%s kind=%s message_id=%d conv=%s: the hook wrote it but agy recorded no such step — failed, the broker keeps it",
+			msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, ep.conversationID)
+		a.sendAttemptResult(msg.Token, "failed", "hook output not recorded in the transcript")
+		return
 	}
 
 	log.Printf("agy: negotiated delivered token=%s kind=%s message_id=%d conv=%s via=%s receipt=%s",
 		msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, ep.conversationID, via, receiptStatus)
 	a.sendAttemptResult(msg.Token, "confirmed", "")
+}
+
+// hookReceiptWait bounds the wait for the transcript record of a message a
+// PreInvocation hook showed. agy records the USER_INPUT step as it injects it
+// (well under a second when observed), so the bound only matters when the
+// step never comes.
+var hookReceiptWait = 5 * time.Second
+
+// receiptOutcome decides whether a delivery counts as shown, and names the
+// evidence.
+//
+// Via the hook: the hook's "ui_shown" word (deliverTextWithHook returns only
+// after it) proves it wrote the step to its stdout, which is what lets a hook
+// that dies first leave the message to the fallback. It does not prove agy
+// used the output (a dropped hook result, a cancelled turn), so where the
+// transcript is readable its record of the step is required too; without it
+// the delivery is not shown and the broker keeps the message.
+//
+// Via agentapi: the language server accepting the message into the
+// conversation. Its transcript record is not required: a message sent while
+// the agent is mid-tool is recorded only when that step ends, often minutes
+// later, past the broker's 15-second attempt, and failing it would make the
+// broker deliver again a message the conversation already has. A record that
+// lands in time is logged as the stronger evidence.
+func receiptOutcome(ctx context.Context, via, tpath string, preOffset int64, hadTranscript bool, marker string, maxWait time.Duration) (string, bool) {
+	status := receiptEvidence(via)
+	if !hadTranscript || marker == "" {
+		return status, true
+	}
+	wait := receiptWaitBudget
+	if via == viaPreInvocation {
+		wait = hookReceiptWait
+	}
+	if wait = min(wait, maxWait); wait > 0 && waitTranscriptReceipt(ctx, tpath, preOffset, marker, wait) {
+		return "transcript", true
+	}
+	return status, via != viaPreInvocation
+}
+
+// receiptEvidence names what a delivery via the given route proved before any
+// transcript record: "hook" (the PreInvocation hook confirmed it wrote the
+// step) or "rpc" (agentapi send-message succeeded).
+func receiptEvidence(via string) string {
+	if via == viaPreInvocation {
+		return "hook"
+	}
+	return "rpc"
 }
 
 func deadlineFromContext(ctx context.Context, fallback time.Time) time.Time {
@@ -373,9 +419,15 @@ func (a *adapter) sendAttemptResult(token, outcome, reason string) {
 	})
 }
 
+// viaPreInvocation is the delivery route where a PreInvocation hook wrote the
+// message to agy as a userMessage step and confirmed it.
+const viaPreInvocation = "preinvocation-userMessage"
+
 // deliverTextWithHook delivers text into Antigravity via PreInvocation
 // userMessage when active, falling back to direct agentapi send-message +
-// display-only user_markdown if PreInvocation does not pop within popWait.
+// display-only user_markdown if no hook confirms showing it within popWait.
+// It reports the hook route only after the hook's "ui_shown" confirmation: a
+// hook that took the message and died leaves it to the fallback.
 func (a *adapter) deliverTextWithHook(ctx context.Context, ep pushEndpoint, text string, messageID int64, popWait time.Duration) (string, error) {
 	if a.preInvHookSeen.Load() {
 		item := a.enqueueUIItem(ep.conversationID, text)
@@ -386,17 +438,17 @@ func (a *adapter) deliverTextWithHook(ctx context.Context, ep pushEndpoint, text
 		}
 		select {
 		case <-item.poppedCh:
-			return "preinvocation-userMessage", nil
+			return viaPreInvocation, nil
 		case <-ctx.Done():
 			if a.removeUIItemIfUnpopped(item) {
-				return "preinvocation-userMessage", nil
+				return viaPreInvocation, nil
 			}
 			return "", ctx.Err()
 		case <-time.After(popWait):
 			if a.removeUIItemIfUnpopped(item) {
-				return "preinvocation-userMessage", nil
+				return viaPreInvocation, nil
 			}
-			log.Printf("agy: PreInvocation hook did not pop message_id=%d within %v — falling back to direct agentapi send-message",
+			log.Printf("agy: no PreInvocation hook showed message_id=%d within %v — falling back to direct agentapi send-message",
 				messageID, popWait)
 			a.preInvHookSeen.Store(false)
 		}

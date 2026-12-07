@@ -192,9 +192,10 @@ func runSessionHook() error {
 			}
 		}
 	}
-	// Antigravity: publish an agy-owner-<ppid> alias so the sibling MCP
-	// c3-agy-adapter under the same agy parent PID can discover the active
-	// conversation ID before any tool call.
+	// Antigravity: publish an agy-owner-<boot8>_<pid>_<start> alias (the agy
+	// process's identity, hostid.ProcessKey) so the sibling MCP c3-agy-adapter
+	// under the same agy process can discover the active conversation ID
+	// before any tool call.
 	if agyHook {
 		if pk, ok := agyHookOwnerKey(); ok {
 			ownerKey := "agy-owner-" + pk

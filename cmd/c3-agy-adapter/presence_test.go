@@ -253,22 +253,28 @@ func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 	procRoot = t.TempDir()
 	t.Cleanup(func() { procRoot = prevRoot })
 
+	// popNotes runs pop_ui as a hook that showed what it got.
+	popNotes := func(a *adapter) []string {
+		resp, claim := a.handlePopUI(pushRegisterReq{Op: "pop_ui"})
+		a.settleUIClaim(claim, true)
+		return resp.SystemNotes
+	}
 	a := newAdapter()
-	if got := a.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes; len(got) != 0 {
+	if got := popNotes(a); len(got) != 0 {
 		t.Fatalf("unattached session got notes %q", got)
 	}
 
 	topic := int64(7)
 	a.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
-	if got := a.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes; len(got) != 0 {
+	if got := popNotes(a); len(got) != 0 {
 		t.Fatalf("explicit attach got notes %q", got)
 	}
 	a.pushRecoverNotice(ipc.RecoverSessionResp{Recovered: true, Name: "t"})
-	got := a.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes
+	got := popNotes(a)
 	if len(got) != 1 || !strings.Contains(got[0], "c3-agy-adapter register") {
 		t.Fatalf("attached session without push: notes = %q, want the register nudge", got)
 	}
-	if again := a.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes; len(again) != 0 {
+	if again := popNotes(a); len(again) != 0 {
 		t.Fatalf("nudge repeated: %q", again)
 	}
 
@@ -277,7 +283,7 @@ func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 	armed.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
 	armed.push = pushEndpoint{lsAddress: "127.0.0.1:1", csrfToken: "tok", conversationID: "c"}
 	armed.registerNudgePending.Store(true)
-	if got := armed.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes; len(got) != 0 {
+	if got := popNotes(armed); len(got) != 0 {
 		t.Fatalf("session with live push got notes %q", got)
 	}
 }
@@ -328,5 +334,76 @@ func TestArmLateLearnRecoversAnIDLearnedDuringStartup(t *testing.T) {
 	sid, ok := b.nextRecover(t, time.Second)
 	if !ok || sid != "conv-during-startup" {
 		t.Fatalf("recover_session after arming = (%q, %v), want conv-during-startup", sid, ok)
+	}
+}
+
+// A register nudge belongs to the recovery that set it. Switching to another
+// conversation drops it, so an explicit attach there is not told "it was
+// reopened"; a recovery of the new conversation sets it again.
+func TestConversationSwitchDropsTheRegisterNudge(t *testing.T) {
+	a, b, _ := newLateLearnAdapter(t)
+	a.updateConversationMeta("conv-a", "")
+	if _, ok := b.nextRecover(t, time.Second); !ok {
+		t.Fatal("no recovery for conv-a")
+	}
+	answerRecover(t, a)
+	a.registerNudgePending.Store(true) // recovered in conv-a, no turn yet
+
+	a.updateConversationMeta("conv-b", "") // /resume to conv-b
+	if a.registerNudgePending.Load() {
+		t.Fatal("register nudge survived the switch to another conversation")
+	}
+	if sid, ok := b.nextRecover(t, time.Second); !ok || sid != "conv-b" {
+		t.Fatalf("switch recovery = (%q, %v), want conv-b", sid, ok)
+	}
+	topic := int64(9)
+	raw, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Recovered: true, Name: "b",
+		Routes: []ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "b"}}})
+	a.dispatchRecoverSessionResult(raw)
+	if !a.registerNudgePending.Load() {
+		t.Fatal("recovery of the new conversation did not set the register nudge")
+	}
+}
+
+// A recovery answer that arrives after the recovery's own wait gave up still
+// installs the routes, and must then also set the register nudge.
+func TestLateRecoveryAnswerSetsTheRegisterNudge(t *testing.T) {
+	a := newAdapter()
+	topic := int64(7)
+	raw, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Recovered: true, Name: "t",
+		Routes: []ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}})
+	a.dispatchRecoverSessionResult(raw) // nobody waiting any more
+	if !a.holdsRoute() || !a.registerNudgePending.Load() {
+		t.Fatalf("late recovery: holdsRoute=%v nudge=%v, want both", a.holdsRoute(), a.registerNudgePending.Load())
+	}
+	b := newAdapter()
+	raw, _ = json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Recovered: false})
+	b.dispatchRecoverSessionResult(raw)
+	if b.registerNudgePending.Load() {
+		t.Fatal("an unrecovered answer set the register nudge")
+	}
+}
+
+// A presence id seen by a single poll is not acted on: the fd and its lock are
+// read separately, and a brief probe lock is a held lock for that moment. Two
+// consecutive polls must agree.
+func TestPresenceWatchLoopNeedsTwoPollsToAgree(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("presence locks are read from /proc")
+	}
+	a, b, cancel := newLateLearnAdapter(t)
+	defer cancel()
+	prevInterval := presencePollInterval
+	presencePollInterval = 200 * time.Millisecond
+	t.Cleanup(func() { presencePollInterval = prevInterval })
+
+	fakeProc(t, procRoot, os.Getppid(), presenceDir+"conv-blip.lock")
+	go a.presenceWatchLoop(a.runCtx)
+	time.Sleep(50 * time.Millisecond) // the first poll sees the blip
+	fakeProc(t, procRoot, os.Getppid(), presenceDir+"conv-real.lock")
+
+	sid, ok := b.nextRecover(t, 2*time.Second)
+	if !ok || sid != "conv-real" {
+		t.Fatalf("recover_session = (%q, %v), want conv-real (never the one-poll blip)", sid, ok)
 	}
 }

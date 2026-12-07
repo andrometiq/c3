@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const headlessAttachDisabledMessage = "attach is disabled for a non-interactive agy run (-p / --print); set C3_ALLOW_HEADLESS_ATTACH=1 to allow"
+const headlessAttachDisabledMessage = "attach is disabled for a non-interactive agy run (-p / --print / --prompt); set C3_ALLOW_HEADLESS_ATTACH=1 to allow"
 
 // agyAncestorCommandLines is replaceable in tests. Production reads at most
 // four parents from Linux procfs; an unreadable procfs yields no ancestors.
@@ -47,9 +47,28 @@ var agyAncestorCommandLines = func() [][]string {
 	return commandLines
 }
 
+// isAgyPrintFlag reports whether argument selects agy's print (headless) mode
+// in any spelling its flag parser takes: `agy --help` lists -p and --prompt as
+// aliases of --print, and the parser accepts one or two dashes with an
+// optional =value. --prompt-interactive (-i) stays interactive and
+// --print-timeout only bounds a print run, so neither counts on its own.
+func isAgyPrintFlag(argument string) bool {
+	if !strings.HasPrefix(argument, "-") {
+		return false
+	}
+	name, _, _ := strings.Cut(strings.TrimLeft(argument, "-"), "=")
+	switch name {
+	case "p", "print", "prompt":
+		return true
+	}
+	return false
+}
+
 // headlessAgyRun reports an Antigravity CLI parent carrying a non-interactive
-// print flag (-p / --print). The returned command line is bounded for safe
-// single-line logging. Set C3_ALLOW_HEADLESS_ATTACH=1 to explicitly opt in.
+// print flag (-p / --print / --prompt). The returned command line is bounded
+// for safe single-line logging. Set C3_ALLOW_HEADLESS_ATTACH=1 to explicitly
+// opt in. Linux only: elsewhere the ancestors' command lines are not read and
+// nothing is detected.
 func headlessAgyRun() (bool, string) {
 	if os.Getenv("C3_ALLOW_HEADLESS_ATTACH") == "1" {
 		return false, ""
@@ -63,7 +82,7 @@ func headlessAgyRun() (bool, string) {
 			continue
 		}
 		for _, argument := range arguments[1:] {
-			if argument != "-p" && argument != "--print" && !strings.HasPrefix(argument, "--print=") && !strings.HasPrefix(argument, "--print-timeout") {
+			if !isAgyPrintFlag(argument) {
 				continue
 			}
 			commandLine := strings.Join(arguments, " ")

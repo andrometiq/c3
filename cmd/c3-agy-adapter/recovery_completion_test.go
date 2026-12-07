@@ -663,3 +663,43 @@ func TestToolAttachWithoutSessionIDCannotWriteBeforeHelloAck(t *testing.T) {
 		t.Fatal("pre-Hello attach did not refuse promptly")
 	}
 }
+
+// download_attachment is recorded by the broker against the conversation it
+// knows, so, like attach, it waits for this session's identity to settle and
+// is not sent while a recovery is still in flight.
+func TestDownloadAttachment_WaitsForIdentityToSettle(t *testing.T) {
+	a, broker := newRecoveryAdapter(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	a.trySessionRecover(ctx)
+	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
+		t.Fatalf("recovery never reached the broker (op=%q ok=%v)", op, ok)
+	}
+
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "download_attachment", Arguments: []byte(`{"file_id":"f1"}`)}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = a.toolForward("download_attachment")(ctx, req)
+	}()
+	if op, ok := broker.nextOp(t, 500*time.Millisecond); ok {
+		t.Fatalf("a %q frame reached the broker while the recovery was still in flight", op)
+	}
+
+	answerRecover(t, a)
+	raw := <-broker.frames
+	var call ipc.ToolCallReq
+	if err := json.Unmarshal(raw, &call); err != nil || call.Op != ipc.OpToolCall || call.Name != "download_attachment" {
+		t.Fatalf("frame after settling = %s (%v), want the download_attachment tool_call", raw, err)
+	}
+	a.pmu.Lock()
+	if ch := a.pending[call.ID]; ch != nil {
+		ch <- ipc.ToolResultMsg{Result: map[string]any{"path": "/x"}}
+	}
+	a.pmu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download_attachment never returned")
+	}
+}

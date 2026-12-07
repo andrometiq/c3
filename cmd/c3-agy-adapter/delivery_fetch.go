@@ -57,7 +57,7 @@ func (a *adapter) fetchTranscriptPath() string {
 			cid = ep.conversationID
 		}
 		if cid == "" {
-			if hID, htp := readOwnerHandoffConversationID(os.Getppid()); hID != "" {
+			if hID, htp := readOwnerHandoffConversationID(startupParentPID); hID != "" {
 				cid = hID
 				tp = htp
 			}
