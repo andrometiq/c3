@@ -560,6 +560,9 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		if len(unheldBoards) > 0 {
 			if b.Mappings().AutoAttachOnResumeEnabled() {
 				b.reclaimRecordedBoards(stub, recorded, unheldBoards)
+				// Not a recovery (no welcome, no notice), but the adapter's
+				// held-set snapshot should list the boards claimed for it.
+				resp.Routes, resp.Output = b.routeSetRefs(stub)
 			}
 			b.recordCurrentRoutesKeepingBoards(stub, recorded)
 		} else {

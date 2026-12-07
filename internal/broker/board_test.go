@@ -760,6 +760,14 @@ func TestBrokerRestartKeepsTheReplayedTopicAndRestoresBoardsQuietly(t *testing.T
 			if output := stub.OutputRoute(); output == nil || *output != tc.wantOutput {
 				t.Fatalf("output=%v, want %s", output, routeKeyStr(tc.wantOutput))
 			}
+			// The adapter's held-set snapshot hears of the boards claimed for it.
+			reported := make([]RouteKey, 0, len(resp.Routes))
+			for _, ref := range resp.Routes {
+				reported = append(reported, routeKeyFromRef(ref))
+			}
+			if !sameRouteSet(reported, want) || resp.Output == nil || routeKeyFromRef(*resp.Output) != tc.wantOutput {
+				t.Fatalf("reported routes=%v output=%v, want the topic and both boards, output %s", resp.Routes, resp.Output, routeKeyStr(tc.wantOutput))
+			}
 			if got := storedRoutes(t, b, boardSession); !sameRouteSet(got, want) {
 				t.Fatalf("record=%v, want the topic and both boards", got)
 			}

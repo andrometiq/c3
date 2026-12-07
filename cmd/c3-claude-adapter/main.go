@@ -3327,6 +3327,10 @@ func (a *adapter) dispatchRecoverSessionResult(raw []byte) {
 			routes, output = []ipc.RouteRef{legacy}, &legacy
 		}
 		a.setRouteState(routes, output)
+	} else if len(resp.Routes) > 0 {
+		// Not a recovery, but the broker re-claimed recorded boards beside a
+		// replayed attach (after a broker restart) and reports the whole set.
+		a.setRouteState(resp.Routes, resp.Output)
 	}
 	a.rsmu.Lock()
 	ch := a.rsPending

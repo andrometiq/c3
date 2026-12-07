@@ -137,3 +137,31 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 		t.Fatalf("routes after recovery=%d, want the topic and the board", routes)
 	}
 }
+
+// After a broker restart the adapter replays only its topic; the broker
+// re-claims the session's boards beside it without a recovery and reports the
+// whole set, which the adapter's snapshot takes on.
+func TestQuietBoardReclaimUpdatesTheHeldSet(t *testing.T) {
+	isolateAdapterTest(t)
+	a := newAdapter()
+	a.setRouteState([]ipc.RouteRef{boardTestTopic}, &boardTestTopic)
+	resp, _ := json.Marshal(ipc.RecoverSessionResp{
+		Op: ipc.OpRecoverSessionResult, Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestTopic,
+	})
+	a.dispatchRecoverSessionResult(resp)
+	a.amu.Lock()
+	routes, output := len(a.routes), a.outputRoute
+	a.amu.Unlock()
+	if routes != 2 || output == nil || output.Channel != boardTestTopic.Channel {
+		t.Fatalf("held set after a quiet re-claim: %d routes, output %+v; want the topic and the board, output the topic", routes, output)
+	}
+	// A plain not-recovered answer (no routes) leaves the snapshot alone.
+	empty, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult})
+	a.dispatchRecoverSessionResult(empty)
+	a.amu.Lock()
+	routes = len(a.routes)
+	a.amu.Unlock()
+	if routes != 2 {
+		t.Fatalf("an empty answer changed the held set to %d routes", routes)
+	}
+}
