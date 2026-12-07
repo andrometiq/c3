@@ -358,6 +358,47 @@ try {
   const lateRefusal = await notice();
   report(received().length === refusedBefore && lateRefusal.startsWith("Selection not sent in “The page”: C3 refused it. Your text is back in the box."), "refusedlate",
     `the command left, then C3 refused its selection -> ${received().length - refusedBefore} lines at the session${received()[refusedBefore] ? ` (${JSON.stringify(received()[refusedBefore].Text.split("\n")[0])})` : ""}, notice "${lateRefusal}"`);
+  // C3 refuses a selection the owner is already speaking to: that note could never go, so the recording ends, cancelled,
+  // and the bar shuts as for typed words.
+  if (await shown("chat")) {
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await until(async () => !(await shown("chat")), "the bar shut before the recording case", 3000).catch(() => {});
+  }
+  const voicesBefore = (await log()).filter((entry) => entry.op === "voice").length;
+  const micPressed = () => inShell(`document.getElementById("chat-mic").ariaPressed`);
+  refuseAfterMs = 3000;
+  await click(await center("#pencil-rectangle"));
+  const proPlan = await frameBox("#pro");
+  await stroke([[proPlan.x - 10, proPlan.y - 8], [proPlan.x + proPlan.width / 2, proPlan.y + 4], [proPlan.x + proPlan.width + 10, proPlan.y + proPlan.height + 8]]);
+  await until(() => shown("chat"), "the bar for the selection the owner speaks to");
+  // The box holds the words refusedlate gave back: emptied, the bar shows its mic (which then waits its settle time).
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await sleep(700);
+  await click(await center("#chat-mic"));
+  await until(async () => (await micPressed()) === "true", "the recording", 3000).catch(() => {});
+  const wasRecording = await micPressed();
+  await until(async () => (await notice()).includes("The recording was cancelled") || !(await shown("chat")), "the refusal while recording", 6000).catch(() => {});
+  await sleep(800);
+  const spokenTo = { isShown: await shown("chat"), pressed: await micPressed(), notice: await notice() };
+  await sleep(1500);
+  const voicesAfter = (await log()).filter((entry) => entry.op === "voice").length;
+  report(wasRecording === "true" && !spokenTo.isShown && spokenTo.pressed !== "true" && spokenTo.notice.startsWith("Selection not sent: C3 refused it. The recording was cancelled.")
+    && voicesAfter === voicesBefore, "refusedmic",
+    `C3 refused the selection while the owner spoke to it (recording ${wasRecording}) -> bar ${spokenTo.isShown ? "still open" : "shut"}, recording ${spokenTo.pressed === "true" ? "still on" : "ended"}, `
+    + `notice "${spokenTo.notice}", ${voicesAfter - voicesBefore} voice lines`);
+  if (spokenTo.isShown) { // the recording went on: cancel it and shut the bar by hand, so the next case starts as an owner would
+    for (const selector of ["#chat-cancel", "#cancel"]) {
+      if ((await micPressed()) !== "true") break;
+      if (await inShell(`document.querySelector(${JSON.stringify(selector)}).checkVisibility()`)) await click(await center(selector));
+      await sleep(300);
+    }
+    await sleep(600);
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await until(async () => !(await shown("chat")), "the bar shut by hand after the recording", 3000).catch(() => {});
+    await sleep(5000); // the toolbar docks again as the bar shuts: without this pause the next case's press missed its tool
+  }
   stopRefusing();
   await send("Fetch.disable");
 

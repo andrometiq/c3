@@ -1277,13 +1277,17 @@
       if (isMine()) {
         stopPencil();
         selected = null;
-        const why = `Selection not sent: ${CHAT_REASONS[error] ?? error}.`;
+        // A recording on the part holds this selection, so its note could never go: it ends, cancelled, before more is
+        // said into it.
+        const isRecording = recording?.part === part;
+        if (isRecording) recording.stop(true);
+        const why = `Selection not sent: ${CHAT_REASONS[error] ?? error}.${isRecording ? " The recording was cancelled." : ""}`;
         if (chat?.part === part && chat.isCommand && !closeChat()) { // the bar was this selection's: it shuts, the words wait
           const isTyped = Boolean(drafts.get(part)?.trim());
           if (isTyped) failures.set(part, `${why} Your text is back in the box.`);
           notify(isTyped ? `${why} What you typed waits in “${titleOf(part)}”.` : why);
         } else {
-          if (chat?.part === part) { // a recording holds the bar open: it loses its reply row on the network's timing
+          if (chat?.part === part) { // the part's thread shows (the page reopened it): it loses its reply row on the network's timing
             drawComposer();
             settleSheet();
           }

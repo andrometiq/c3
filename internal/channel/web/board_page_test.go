@@ -441,8 +441,10 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 		!strings.Contains(functionBody(t, shell, "function patchChatRow("), `return controls.chat.dataset.mode === "thread";`) {
 		t.Error("a selection's row gains its picture in a thread that shows without a new wait")
 	}
-	// A selection C3 refused: its bar shuts (or, held open by a recording, waits again), and no command goes without it.
+	// A selection C3 refused: a recording into it ends, cancelled; its bar shuts (or, shown as the part's thread, waits
+	// again), and no command goes without it.
 	if !strings.Contains(functionBody(t, shell, "async function finishPencil("), "drawComposer();\n            settleSheet();") ||
+		!strings.Contains(functionBody(t, shell, "async function finishPencil("), "if (isRecording) recording.stop(true);") ||
 		!strings.Contains(functionBody(t, shell, "async function resolveSelectionRef("), "if (posted?.error) return { error: posted.error };") ||
 		!strings.Contains(functionBody(t, shell, "async function sendText("), "return tracked(part, isCommand, Promise.resolve({ error: resolved.error }));") {
 		t.Error("a refused selection leaves its bar as it was, or its command goes without it")
