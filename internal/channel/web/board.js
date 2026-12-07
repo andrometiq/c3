@@ -1858,7 +1858,8 @@
     const speech = speechState?.id === entry.id ? speechState.state : "";
     const media = localMedia.get(entry.id) ?? (entry.has_media ? entry.media_mime || "1" : "");
     const prevId = previous?.id ?? 0;
-    return `${entry.op}|${entry.text ?? ""}|${edit}|${status?.status ?? entry.status ?? ""}|${status?.text ?? ""}|${react}|${approved}|${isApp}|${isLatest}|${speech}|${media}|${state.closed ? 1 : 0}|${prevId}`;
+    const isUnfolded = unfolded.has(entry.id) ? 1 : 0; // a line unfolded while it was sending lands unfolded
+    return `${entry.op}|${entry.text ?? ""}|${edit}|${status?.status ?? entry.status ?? ""}|${status?.text ?? ""}|${react}|${approved}|${isApp}|${isLatest}|${speech}|${media}|${state.closed ? 1 : 0}|${prevId}|${isUnfolded}`;
   }
 
   /** The open part's rows: its lines from the log (edits, statuses and reactions folded in), the owner's recordings C3 hasn't
@@ -1914,7 +1915,7 @@
     if (pending && !(pending.id && folded.logged.has(pending.id))) {
       const key = `pending:${pending.key}`;
       activeKeys.add(key);
-      const sig = `${pending.key}|${pending.ref ?? 0}|${pending.text ?? ""}|${pending.file?.name ?? ""}|${pending.url ?? ""}`;
+      const sig = `${pending.key}|${pending.ref ?? 0}|${pending.text ?? ""}|${pending.file?.name ?? ""}|${pending.url ?? ""}|${unfolded.has(pending.id ?? pending.key) ? 1 : 0}`;
       const cached = renderedRows.get(key);
       if (cached && cached.sig === sig) {
         rows.push(cached.node);
