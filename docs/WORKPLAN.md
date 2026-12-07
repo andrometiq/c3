@@ -105,6 +105,16 @@ after it.
   session and one for a resumed one.
 - The Grok cross-CLI rig (September) and a narrower guest-DM branch (November) were dropped; the
   guest work is item 0 now.
+- Antigravity started from inside another Antigravity's shell inherits that session's
+  `ANTIGRAVITY_*` variables, so its adapter starts with the outer conversation's id and arms live
+  push with the outer process's credentials (seen during the adapter's own probes). The presence
+  watcher (`cmd/c3-agy-adapter/presence.go`) switches the identity to the inner conversation once
+  it opens, but the push endpoint still points at the outer language server. Antigravity
+  does not give these variables to MCP servers (checked on 1.5.25), so a value present at adapter
+  startup is inherited; decide whether to ignore it there.
+- The Antigravity adapter reports its plugin folder as its working directory (MCP servers start
+  there), so `c3-broker sessions` and the attach picker's "current project" suggestion show the
+  plugin folder. Hook input carries the agent's real `cwd`; pass it on.
 
 ## Claude Desktop adapter: open probes
 

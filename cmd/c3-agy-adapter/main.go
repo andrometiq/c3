@@ -130,6 +130,8 @@ func run() error {
 		a.replayLastAttach()
 	}
 	a.trySessionRecover(ctx)
+	a.learnRecoverArmed.Store(true)
+	go a.presenceWatchLoop(ctx)
 
 	err = a.runMCP(ctx, srv, resumeOpts)
 	switch {
@@ -217,7 +219,11 @@ type adapter struct {
 	// recoverStarted records that recovery has begun. The current per-connection
 	// identitySettled epoch says whether that registration has finished.
 	recoverStarted atomic.Bool
-	runCtx         context.Context
+	// learnRecoverArmed opens once startup's trySessionRecover has run. From
+	// then on, a conversation id learned late (presence lock, hook, register)
+	// runs the recovery startup skipped; before it, startup reads a.convID itself.
+	learnRecoverArmed atomic.Bool
+	runCtx            context.Context
 
 	helloAck      ipc.HelloAckMsg
 	brokerVersion atomic.Int64
@@ -265,6 +271,9 @@ type adapter struct {
 	uiQueue        []*uiPendingItem
 	uiDisplayQueue []uiDisplayItem
 	preInvHookSeen atomic.Bool
+	// registerNudged records that a PreInvocation hook has already told the
+	// agent to re-arm live push in this process (see registerNudgeText).
+	registerNudged atomic.Bool
 }
 
 // identityEpoch pairs one broker connection with the answer to the identity
@@ -697,6 +706,33 @@ func (a *adapter) trySessionRecover(ctx context.Context) {
 	// same instant waits for the answer instead of racing it.
 	a.recoverStarted.Store(true)
 	go a.fireRecover(ctx, sid, cwd)
+}
+
+// recoverLearnedConversation runs the resume recovery that startup skipped
+// because this adapter did not know its conversation yet. Antigravity starts
+// MCP servers before a conversation is chosen (`agy`, then `/resume`), so the id
+// arrives later: from the presence lock, a hook, or `register`. Without this the
+// reopened conversation never re-claimed its topic. fireRecover's per-connection
+// guard keeps it to one registration per broker connection.
+func (a *adapter) recoverLearnedConversation(cid string) {
+	if cid == "" || !a.learnRecoverArmed.Load() || a.runCtx == nil {
+		return
+	}
+	if headless, _ := headlessAgyRun(); headless {
+		return
+	}
+	epoch := a.currentIdentityEpoch()
+	if epoch.conn == nil || !epoch.ready.Load() {
+		// No usable broker connection: the reconnect path re-fires with a.convID.
+		return
+	}
+	cwd := os.Getenv("C3_AGY_CWD")
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	log.Printf("recover-session: conversation %s learned after startup — registering it and re-claiming its topic", cid)
+	a.recoverStarted.Store(true)
+	go a.fireRecover(a.runCtx, cid, cwd)
 }
 
 func (a *adapter) refireRecoverOnReconnect(ctx context.Context) {

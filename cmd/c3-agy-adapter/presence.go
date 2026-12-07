@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Antigravity starts its MCP servers before a conversation is chosen: `agy`
+// then `/resume`, or a fresh `agy` whose first prompt creates the
+// conversation. Its hooks (SessionStart, PreInvocation) run only on a model
+// turn, so a conversation reopened from the picker stays unknown to this
+// adapter until the user types in it locally, and the session cannot
+// re-claim its Telegram topic. A message sent from the phone in that window
+// found no attached session (the reopen bug this file fixes).
+//
+// Antigravity does mark the open conversation without a turn: the agy process
+// holds <app data>/presence/<conversation id>.lock (an exclusive flock) for the
+// conversation it is streaming, and moves it on every /resume. The adapter is
+// agy's direct child, so reading its parent's open files names the
+// conversation of exactly this agy process, with no hook and no guessing.
+
+// presencePollInterval is how often the adapter re-reads its parent's open
+// presence lock. One readdir plus a readlink per descriptor: cheap.
+var presencePollInterval = time.Second
+
+// procRoot is the procfs mount the presence lookup reads. A var so tests can
+// point it at a synthetic tree.
+var procRoot = "/proc"
+
+// presenceConversationID returns the conversation id whose presence lock the
+// process ownerPID holds open, read from <root>/<ownerPID>/fd. It returns ""
+// when there is no such lock, when the process holds locks for several
+// conversations (an unknown identity is never guessed), or when procfs is
+// unavailable (non-Linux).
+func presenceConversationID(root string, ownerPID int) string {
+	if ownerPID <= 1 {
+		return ""
+	}
+	fdDir := filepath.Join(root, strconv.Itoa(ownerPID), "fd")
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		return ""
+	}
+	found := ""
+	for _, e := range entries {
+		target, err := os.Readlink(filepath.Join(fdDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		id, ok := presenceLockConversation(target)
+		if !ok {
+			continue
+		}
+		if found != "" && found != id {
+			return ""
+		}
+		found = id
+	}
+	return found
+}
+
+// presenceLockConversation reports whether path is an Antigravity presence
+// lock (<…antigravity…>/presence/<id>.lock) and returns its conversation id.
+func presenceLockConversation(path string) (string, bool) {
+	name := filepath.Base(path)
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) != "presence" {
+		return "", false
+	}
+	if !strings.HasPrefix(filepath.Base(filepath.Dir(dir)), "antigravity") {
+		return "", false
+	}
+	id, ok := strings.CutSuffix(name, ".lock")
+	if !ok || !isSafeConversationID(id) {
+		return "", false
+	}
+	return id, true
+}
+
+// ownerPresenceConversationID is presenceConversationID for this adapter's
+// parent agy process, on Linux only.
+func ownerPresenceConversationID() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	return presenceConversationID(procRoot, os.Getppid())
+}
+
+// presenceWatchLoop follows the conversation open in the parent agy process
+// and reports each change through updateConversationMeta: the first one runs
+// the resume recovery startup had to skip, later ones are conversation
+// switches. A moment with no lock (between conversations, or a fresh session
+// before its first prompt) changes nothing.
+func (a *adapter) presenceWatchLoop(ctx context.Context) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if headless, _ := headlessAgyRun(); headless {
+		return
+	}
+	t := time.NewTicker(presencePollInterval)
+	defer t.Stop()
+	for {
+		if cid := ownerPresenceConversationID(); cid != "" {
+			a.pushMu.Lock()
+			known := a.convID
+			a.pushMu.Unlock()
+			if cid != known {
+				a.updateConversationMeta(cid, "")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}

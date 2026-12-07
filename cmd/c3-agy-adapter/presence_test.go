@@ -1,0 +1,288 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Andrometiq/c3/internal/ipc"
+)
+
+// fakeProc builds <root>/<pid>/fd with one symlink per target, the shape
+// presenceConversationID reads from /proc. Targets need not exist.
+func fakeProc(t *testing.T, root string, pid int, targets ...string) {
+	t.Helper()
+	fd := filepath.Join(root, strconv.Itoa(pid), "fd")
+	if err := os.RemoveAll(fd); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, target := range targets {
+		if err := os.Symlink(target, filepath.Join(fd, strconv.Itoa(i+3))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const presenceDir = "/home/u/.gemini/antigravity-cli/presence/"
+
+func TestPresenceConversationID(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		name    string
+		targets []string
+		want    string
+	}{
+		{"one presence lock among other files", []string{
+			"/dev/null",
+			"/home/u/.gemini/antigravity-cli/conversations/conv-a.db",
+			presenceDir + "conv-a.lock",
+			"socket:[12345]",
+		}, "conv-a"},
+		{"same lock on two descriptors", []string{presenceDir + "conv-a.lock", presenceDir + "conv-a.lock"}, "conv-a"},
+		{"locks for two conversations are ambiguous", []string{presenceDir + "conv-a.lock", presenceDir + "conv-b.lock"}, ""},
+		{"no presence lock", []string{"/home/u/.gemini/antigravity-cli/conversations/conv-a.db"}, ""},
+		{"a presence dir outside Antigravity's data", []string{"/tmp/other/presence/conv-a.lock"}, ""},
+		{"unsafe conversation id", []string{presenceDir + "-rf.lock"}, ""},
+		{"not a lock file", []string{presenceDir + "conv-a.db"}, ""},
+		{"IDE data dir", []string{"/home/u/.gemini/antigravity/presence/conv-i.lock"}, "conv-i"},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pid := 1000 + i
+			fakeProc(t, root, pid, tc.targets...)
+			if got := presenceConversationID(root, pid); got != tc.want {
+				t.Fatalf("presenceConversationID = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := presenceConversationID(root, 99999); got != "" {
+		t.Fatalf("missing process: got %q, want empty", got)
+	}
+	if got := presenceConversationID(root, 1); got != "" {
+		t.Fatalf("init as owner: got %q, want empty", got)
+	}
+}
+
+// newLateLearnAdapter is an adapter that started with no conversation id (agy
+// before /resume), past startup, on a ready broker connection whose frames the
+// returned recoveryBroker reads.
+func newLateLearnAdapter(t *testing.T) (*adapter, *recoveryBroker, context.CancelFunc) {
+	t.Helper()
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("C3_AGY_CWD", t.TempDir())
+	prevRoot := procRoot
+	procRoot = t.TempDir() // no presence lock unless a test writes one
+	t.Cleanup(func() { procRoot = prevRoot })
+
+	a := newAdapter()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a.runCtx = ctx
+
+	adapterSide, brokerSide := net.Pipe()
+	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
+	conn := ipc.NewConn(adapterSide)
+	a.publishBrokerConnection(conn)
+	a.commitBrokerHello(conn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+
+	b := &recoveryBroker{frames: make(chan []byte, 8)}
+	peer := ipc.NewConn(brokerSide)
+	go func() {
+		for {
+			raw, err := peer.ReadFrame()
+			if err != nil {
+				return
+			}
+			b.frames <- raw
+		}
+	}()
+
+	a.trySessionRecover(ctx) // no id yet: skipped, exactly as after `agy`
+	a.learnRecoverArmed.Store(true)
+	return a, b, cancel
+}
+
+// nextRecover returns the stable id of the next recover_session frame.
+func (b *recoveryBroker) nextRecover(t *testing.T, d time.Duration) (string, bool) {
+	t.Helper()
+	select {
+	case raw := <-b.frames:
+		var req ipc.RecoverSessionReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			t.Fatalf("unparseable frame %s: %v", raw, err)
+		}
+		if req.Op != ipc.OpRecoverSession {
+			t.Fatalf("frame op = %q, want %q", req.Op, ipc.OpRecoverSession)
+		}
+		return req.StableSessionID, true
+	case <-time.After(d):
+		return "", false
+	}
+}
+
+// The reopen bug: `agy`, then `/resume`. The adapter started with no
+// conversation, so startup skipped recovery; learning the id later must run it,
+// or the topic is never re-claimed and the phone's messages reach nobody.
+func TestLateLearnedConversationReclaimsItsTopic(t *testing.T) {
+	a, b, _ := newLateLearnAdapter(t)
+	if _, ok := b.nextRecover(t, 100*time.Millisecond); ok {
+		t.Fatal("startup with no conversation id must not send recover_session")
+	}
+
+	a.updateConversationMeta("conv-late", "")
+	sid, ok := b.nextRecover(t, time.Second)
+	if !ok || sid != "conv-late" {
+		t.Fatalf("recover_session after the id was learned = (%q, %v), want conv-late", sid, ok)
+	}
+
+	topic := int64(20070)
+	raw, _ := json.Marshal(ipc.RecoverSessionResp{
+		Op: ipc.OpRecoverSessionResult, Recovered: true, Name: "agy-topic",
+		Channel: "telegram", ChatID: -100, TopicID: &topic,
+		Routes: []ipc.RouteRef{{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "agy-topic"}},
+	})
+	a.dispatchRecoverSessionResult(raw)
+	deadline := time.Now().Add(time.Second)
+	for !a.holdsRoute() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !a.holdsRoute() {
+		t.Fatal("recovered topic was not adopted as this session's route")
+	}
+
+	// The same id again is not a new identity: no second registration.
+	a.updateConversationMeta("conv-late", "")
+	if _, ok := b.nextRecover(t, 100*time.Millisecond); ok {
+		t.Fatal("re-learning the same conversation sent a second recover_session")
+	}
+}
+
+// Before startup's own recovery has run, a learned id is left to it (no
+// duplicate registration racing trySessionRecover).
+func TestLateLearnWaitsForStartup(t *testing.T) {
+	a, b, _ := newLateLearnAdapter(t)
+	a.learnRecoverArmed.Store(false)
+	a.updateConversationMeta("conv-early", "")
+	if _, ok := b.nextRecover(t, 100*time.Millisecond); ok {
+		t.Fatal("an id learned before startup finished fired its own recovery")
+	}
+}
+
+// `register` from the agent's shell is also a way the id arrives late.
+func TestRegisterOfFirstConversationReclaimsItsTopic(t *testing.T) {
+	a, b, _ := newLateLearnAdapter(t)
+	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
+	resp := a.applyPushRegistration(context.Background(), pushRegisterReq{
+		Op: "register", LSAddress: "127.0.0.1:1", CSRFToken: "tok", ConversationID: "conv-reg",
+	})
+	if !resp.OK {
+		t.Fatalf("register refused: %s", resp.Error)
+	}
+	sid, ok := b.nextRecover(t, time.Second)
+	if !ok || sid != "conv-reg" {
+		t.Fatalf("recover_session after register = (%q, %v), want conv-reg", sid, ok)
+	}
+}
+
+// The watcher follows the parent's presence lock: the first conversation it
+// sees is recovered, and a later /resume to another is a switch.
+func TestPresenceWatchLoopFollowsResume(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("presence locks are read from /proc")
+	}
+	a, b, cancel := newLateLearnAdapter(t)
+	prevInterval := presencePollInterval
+	presencePollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { presencePollInterval = prevInterval })
+
+	fakeProc(t, procRoot, os.Getppid(), presenceDir+"conv-p.lock")
+	go a.presenceWatchLoop(a.runCtx)
+	defer cancel()
+
+	sid, ok := b.nextRecover(t, 2*time.Second)
+	if !ok || sid != "conv-p" {
+		t.Fatalf("recover_session for the open conversation = (%q, %v), want conv-p", sid, ok)
+	}
+	answerRecover(t, a)
+
+	fakeProc(t, procRoot, os.Getppid(), presenceDir+"conv-q.lock")
+	sid, ok = b.nextRecover(t, 2*time.Second)
+	if !ok || sid != "conv-q" {
+		t.Fatalf("recover_session after /resume to another conversation = (%q, %v), want conv-q", sid, ok)
+	}
+}
+
+// On the first turn of a reopened session that holds a topic but has no live
+// push, the hook tells the agent once to run register.
+func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	prevRoot := procRoot
+	procRoot = t.TempDir()
+	t.Cleanup(func() { procRoot = prevRoot })
+
+	a := newAdapter()
+	if got := a.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes; len(got) != 0 {
+		t.Fatalf("unattached session got notes %q", got)
+	}
+
+	topic := int64(7)
+	a.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
+	got := a.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes
+	if len(got) != 1 || !strings.Contains(got[0], "c3-agy-adapter register") {
+		t.Fatalf("attached session without push: notes = %q, want the register nudge", got)
+	}
+	if again := a.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes; len(again) != 0 {
+		t.Fatalf("nudge repeated: %q", again)
+	}
+
+	armed := newAdapter()
+	armed.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
+	armed.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
+	armed.push = pushEndpoint{lsAddress: "127.0.0.1:1", csrfToken: "tok", conversationID: "c"}
+	if got := armed.handlePopUI(pushRegisterReq{Op: "pop_ui"}).SystemNotes; len(got) != 0 {
+		t.Fatalf("session with live push got notes %q", got)
+	}
+}
+
+// The hook renders system notes as system steps, ahead of any message.
+func TestPreInvocationHookRendersSystemNotes(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "agy-push-notes.sock")
+	t.Setenv("C3_AGY_PUSH_SOCK", sockPath)
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 4096)
+		_, _ = c.Read(buf)
+		out, _ := json.Marshal(pushRegisterResp{OK: true, SystemNotes: []string{"note-1"}, Messages: []string{"hi"}})
+		_, _ = c.Write(append(out, '\n'))
+	}()
+
+	var stdout strings.Builder
+	runPreInvocationHook(strings.NewReader(`{"conversationId":"c","rootConversationId":"c"}`), &stdout)
+	var parsed agyPreInvocationOut
+	if err := json.Unmarshal([]byte(stdout.String()), &parsed); err != nil {
+		t.Fatalf("hook stdout %q: %v", stdout.String(), err)
+	}
+	if len(parsed.InjectSteps) != 2 || parsed.InjectSteps[0].SystemMessage == nil ||
+		parsed.InjectSteps[0].SystemMessage.SystemMessage != "note-1" || parsed.InjectSteps[1].UserMessage != "hi" {
+		t.Fatalf("inject steps = %+v, want the note then the message", parsed.InjectSteps)
+	}
+}

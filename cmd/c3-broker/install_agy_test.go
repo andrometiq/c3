@@ -149,6 +149,12 @@ func TestRunSessionHook_AntigravityJSONAndOwnerHandoff(t *testing.T) {
 
 	const convID = "agy-conv-999"
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", convID)
+	// The owner alias is keyed by the agy ancestor, not the hook's parent: hooks
+	// run through `sh -c`, so os.Getppid() is the shell.
+	const agyPID = 424242
+	prevOwner := agyHookOwnerPID
+	agyHookOwnerPID = func() int { return agyPID }
+	t.Cleanup(func() { agyHookOwnerPID = prevOwner })
 
 	// 1. Fresh session with no saved attachment prints {} and writes both stable + owner handoffs.
 	input := fmt.Sprintf(`{"hookEventName":"SessionStart","conversationId":%q,"cwd":"/work","transcriptPath":"/tmp/t.jsonl"}`, convID)
@@ -167,10 +173,13 @@ func TestRunSessionHook_AntigravityJSONAndOwnerHandoff(t *testing.T) {
 	if !ok || e1.StableSessionID != convID || e1.TranscriptPath != "/tmp/t.jsonl" {
 		t.Fatalf("stable handoff = (%+v, %v)", e1, ok)
 	}
-	if os.Getppid() > 1 {
-		e2, ok := sessionhandoff.Read(fmt.Sprintf("agy-owner-%d", os.Getppid()))
-		if !ok || e2.StableSessionID != convID {
-			t.Fatalf("owner handoff = (%+v, %v)", e2, ok)
+	e2, ok := sessionhandoff.Read(fmt.Sprintf("agy-owner-%d", agyPID))
+	if !ok || e2.StableSessionID != convID {
+		t.Fatalf("owner handoff = (%+v, %v)", e2, ok)
+	}
+	if os.Getppid() != agyPID {
+		if _, ok := sessionhandoff.Read(fmt.Sprintf("agy-owner-%d", os.Getppid())); ok {
+			t.Fatal("owner handoff was keyed by the hook's parent (the sh -c wrapper), not the agy process")
 		}
 	}
 

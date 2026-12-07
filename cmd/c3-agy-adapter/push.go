@@ -88,7 +88,10 @@ type pushRegisterResp struct {
 	AttachedTopic   string   `json:"attached_topic,omitempty"`
 	Messages        []string `json:"messages,omitempty"`
 	DisplayMessages []string `json:"display_messages,omitempty"`
-	Error           string   `json:"error,omitempty"`
+	// SystemNotes are instructions for the agent, injected as system steps
+	// before any message (today only registerNudgeText).
+	SystemNotes []string `json:"system_notes,omitempty"`
+	Error       string   `json:"error,omitempty"`
 }
 
 func agyPushSocketDir() (string, error) {
@@ -221,6 +224,10 @@ func (a *adapter) currentConversationID() string {
 	if envID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); envID != "" {
 		return envID
 	}
+	if pID := ownerPresenceConversationID(); pID != "" {
+		a.updateConversationMeta(pID, "")
+		return pID
+	}
 	if hID, tp := readOwnerHandoffConversationID(os.Getppid()); hID != "" {
 		a.updateConversationMeta(hID, tp)
 		return hID
@@ -262,6 +269,8 @@ func (a *adapter) updateConversationMeta(cid, tpath string) {
 		log.Printf("agy: active conversation_id updated to %s", cid)
 		if switched {
 			a.beginConversationSwitch(cid)
+		} else {
+			a.recoverLearnedConversation(cid)
 		}
 	}
 }
@@ -465,6 +474,8 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 	a.pushBlocked.Store(false)
 	if switched {
 		a.beginConversationSwitch(convID)
+	} else if prevConv == "" {
+		a.recoverLearnedConversation(convID)
 	}
 
 	log.Printf("agy: registered live push endpoint (conv=%s ls=%s)", convID, lsAddr)
@@ -566,12 +577,33 @@ func (a *adapter) handlePopUI(req pushRegisterReq) pushRegisterResp {
 	a.uiDisplayQueue = keepDisplay
 	a.uiMu.Unlock()
 
+	var notes []string
+	if !a.pushArmed() && a.holdsRoute() && a.registerNudged.CompareAndSwap(false, true) {
+		notes = append(notes, registerNudgeText)
+	}
+
 	return pushRegisterResp{
 		OK:              true,
 		ConversationID:  a.currentConversationID(),
 		Messages:        msgs,
 		DisplayMessages: displayMsgs,
+		SystemNotes:     notes,
 	}
+}
+
+// registerNudgeText is told to the agent once per adapter process, on its first
+// turn, when the session holds a route but live push is not armed. Antigravity
+// does not give its language-server credentials to MCP servers (the agent's
+// shell has them), so a reopened session (auto-attached again at /resume) stays pull-only until the
+// agent runs `register`; it never calls attach itself, so the plugin rule
+// "register after attach" would not fire.
+const registerNudgeText = "C3: this session is attached to a Telegram topic, but live push is not armed in this Antigravity process (it was reopened). Run `c3-agy-adapter register` once via run_command with BypassSandbox: true so inbound messages arrive automatically, then call C3's fetch_queue tool (limit: \"all\") to read anything held while it was closed."
+
+// holdsRoute reports whether this adapter currently holds at least one route.
+func (a *adapter) holdsRoute() bool {
+	a.amu.Lock()
+	defer a.amu.Unlock()
+	return len(a.routes) > 0 || a.attachedTopic != ""
 }
 
 func (a *adapter) enqueueUIDisplay(convID, text string) {
@@ -1052,11 +1084,16 @@ func runPreInvocationHook(stdin io.Reader, stdout io.Writer) {
 		return
 	}
 	var resp pushRegisterResp
-	if err := json.Unmarshal(bytes.TrimSpace(line), &resp); err != nil || !resp.OK || (len(resp.Messages) == 0 && len(resp.DisplayMessages) == 0) {
+	if err := json.Unmarshal(bytes.TrimSpace(line), &resp); err != nil || !resp.OK || (len(resp.Messages) == 0 && len(resp.DisplayMessages) == 0 && len(resp.SystemNotes) == 0) {
 		writeEmpty()
 		return
 	}
-	steps := make([]agyInjectStep, 0, len(resp.DisplayMessages)+len(resp.Messages))
+	steps := make([]agyInjectStep, 0, len(resp.SystemNotes)+len(resp.DisplayMessages)+len(resp.Messages))
+	for _, n := range resp.SystemNotes {
+		if strings.TrimSpace(n) != "" {
+			steps = append(steps, agyInjectStep{SystemMessage: &agySystemMessageStep{SystemMessage: n}})
+		}
+	}
 	for _, m := range resp.DisplayMessages {
 		if strings.TrimSpace(m) != "" {
 			steps = append(steps, agyInjectStep{
