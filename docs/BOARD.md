@@ -256,13 +256,19 @@ hash starting `#`; other attributes are dropped, a heading or attribute value cl
 makes text one line, rounds the numbers, adds the board link (with the hash), the revision and title
 on screen and the shape's bounds, and logs it as `op: "pencil"` with `selection`. A selection reaches
 the session only with the command that answers it, never alone, so the agent never gets a selection
-without a command. Only the owner's shell sends one: a pencil act marked `from_page` is refused.
+without a command. Only the owner's shell sends one: a pencil act marked `from_page` is refused. The shell
+passes on an attribute only under a name of an attribute's shape (`^[a-z][a-z0-9-]{0,31}$`), so a page can't make its
+own selections too long to send; which names count is C3's call.
 
 The part's chat opens as soon as the page has answered, with a reply bar on the selection ("Magic Pencil: freeform
 around “Pricing” and 1 more"), a thumbnail of the marked area once the page has drawn it (below), **Redraw**, and the
 line "Say or type what to change in the marked area." Dropping the reply drops the selection. The owner's
 comment, voice note or file answering it carries the selection on a line of its own after the act's
-line (a voice note's transcript follows it):
+line (a voice note's transcript follows it). When C3 refuses the selection (too long, too many this minute, the board
+read-only), the shape goes and the notice says why: a command bar opened for it shuts, and the words typed in it and
+the files in its tray wait in the part's chat; a command already sent with it doesn't go, and its words come back; a
+recording into it ends as cancelled, and a part of it that waited for the selection is marked not sent. No part of
+that recording went out, so the session gets no line for it, not even a `cancelled` one:
 
 ```text
 [board site · page · msg 14 · reply to msg 13 "Magic Pencil: freeform around “Pricing” and 1 more"] make this blue
@@ -279,13 +285,14 @@ markup (without scripts, frames, or images not inlined as `data:`) into a pictur
 WebP, else PNG, at most 2 MiB. It is no screenshot: the shell can't read the sandboxed frame's pixels, so the page's
 markup, and any script on it, decides what it shows. The shell takes one crop per selection, only for a selection
 key it issued and still holds (a second crop, or one for a key the page made up, is dropped), and frees it once the
-selection and the command answering it are through. It stores it with `POST /board/<name>/pencil/<id>/crop` once C3
+selection and the command answering it are through. When the page can't draw it (its canvas gives no picture), the SDK
+says so for that key, once, and nothing waits for it; that word can't take the place of a crop already taken. It stores it with `POST /board/<name>/pencil/<id>/crop` once C3
 has logged the selection; C3 takes one crop per selection and only before a command answers it. A command answering
 the selection waits up to 1.5 s for the crop to be stored; C3 then hands it to the session with the command as a
 `photo` attachment named `magic-pencil-crop.webp` (or `.png`, `.jpg`), after the command's own file or voice note,
 and the selection's line names it with its `file_id` as the page's drawing: page data, not proof of what the owner
 saw, never the owner's words. Any other attachment is the owner's. The thread shows the crop on the selection's line
-(titled as drawn by the page; a tap enlarges it) only once C3 has stored it, and the reply bar drops it when its
+(with the visible caption "Drawn by the page", which stays when a tap enlarges it) only once C3 has stored it, and the reply bar drops it when its
 upload fails, so the owner never sees a crop the agent didn't get with the command.
 
 **Live update and narration.** The agent changes the page and sends it again answering the command.

@@ -827,6 +827,42 @@ try {
     + `settled -> recording, bar ${JSON.stringify(round(docked.dockBar))} with ${dockWave} wave pixels`);
   await inFrame(`c3.focus(null), true`);
 
+  // A recording into a selection still on its way, which C3 then refuses: its first part waited for the selection and
+  // never went out, so the session gets no line for the recording at all, not even its last part's "cancelled".
+  const heldBefore = (await voiceActs()).length;
+  let heldSelection = null;
+  const stopHoldingSelection = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    if (!heldSelection && /"op":"pencil"/.test(params.request.postData ?? "")) heldSelection = params.requestId; // refused below
+    else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }] });
+  const toolShown = () => inShell(`document.getElementById("pencil-rectangle").checkVisibility()`);
+  if (!(await toolShown())) await click(await center("#pencil"));
+  await click(await center("#pencil-rectangle"));
+  const [pageTop, partBox] = [await frameTop(), await inFrame(`(() => { const r = document.querySelector('[data-c3-part="1"] p').getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`)];
+  const corners = [[pageTop.x + partBox.x - 8, pageTop.y + partBox.y - 8], [pageTop.x + partBox.x + partBox.width / 2, pageTop.y + partBox.y + 4],
+    [pageTop.x + partBox.x + Math.min(partBox.width, 300) + 8, pageTop.y + partBox.y + partBox.height + 8]];
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: corners[0][0], y: corners[0][1] });
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", x: corners[0][0], y: corners[0][1], button: "left", buttons: 1, clickCount: 1 });
+  for (const [x, y] of corners.slice(1)) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: corners[2][0], y: corners[2][1], button: "left", clickCount: 1 });
+  await until(async () => heldSelection !== null, "the selection on its way to C3");
+  await until(async () => (await ui()).mic !== null, "the bar for the selection on its way");
+  await settled();
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording into the selection on its way");
+  await sleep(3500); // part 1 ends at 2.5 s and waits for its selection
+  await send("Fetch.fulfillRequest", { requestId: heldSelection, responseCode: 400, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+    body: Buffer.from('{"error":"invalid"}').toString("base64") });
+  await sleep(3000);
+  const heldParts = (await voiceActs()).slice(heldBefore);
+  const heldEnd = await ui();
+  stopHoldingSelection();
+  await send("Fetch.disable");
+  report(heldParts.length === 0 && heldEnd.pressed !== "true", "refusedheld",
+    `a part held for a selection C3 then refused -> voice acts ${describe(heldParts) || "none"}, recording ${heldEnd.pressed === "true" ? "still on" : "ended"}, notice "${heldEnd.notice}"`);
+
   // Make read-only mid-recording: the last part's line reaches C3 before the board stops taking acts.
   await inFrame(`c3.chat("1"), true`);
   await until(async () => (await ui()).mic !== null, "the sheet again");

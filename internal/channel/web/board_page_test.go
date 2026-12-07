@@ -553,6 +553,32 @@ func TestEveryStreamOpenReadsTheStateAgain(t *testing.T) {
 	}
 }
 
+// A recording the session saw no part of ends without a line: a cancel sends
+// its "cancelled" line only once a part reached the session.
+func TestACancelledRecordingNoPartOfWhichWentOutSendsNoLine(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function record("), `(await Promise.all(sentParts)).some(Boolean) && sendUnsent(last, "cancelled")`) ||
+		!strings.Contains(functionBody(t, shell, "async function upload("), "return Boolean(unsent.id);") {
+		t.Error("a cancelled recording sends its last part's line though no part of it went out")
+	}
+}
+
+// A new command bar starts without the error the part's last send came back
+// with, and a sent photo's blob URL is freed once its line leaves the tab's log.
+func TestTheShellLetsGoOfWhatItHasTold(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function openCommand("), "failures.delete(part);") {
+		t.Error("a new command bar shows the part's old error")
+	}
+	if !strings.Contains(functionBody(t, shell, "function receive("), "forgetPicture(gone.id)") ||
+		!strings.Contains(functionBody(t, shell, "function forgetPicture("), "URL.revokeObjectURL(url);") {
+		t.Error("sent photos' blob URLs stay for the tab's life")
+	}
+	if strings.Contains(shell, "without re-fetching /state") {
+		t.Error("a comment still says a reconnect skips /state")
+	}
+}
+
 // A picture stored while the tab's stream was down reaches its row: the replay
 // brings no media event, so catchUp takes has_media and media_mime from /state
 // for the lines it already holds, both ways.

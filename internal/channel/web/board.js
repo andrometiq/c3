@@ -532,12 +532,13 @@
     const isCommand = Boolean(chat?.isCommand && chat.part === part); // a command: its answer is narrated
     let segment = 1;
     let finished = null; // finish()'s promise: settled once C3 has answered the recording's last act
+    const sentParts = []; // each part's upload so far: true once it reached the session
     let current = startSegment();
     const ticker = setInterval(drawClock, 250);
     const rotation = setInterval(() => {
       const ended = current;
       current = startSegment(); // the next part starts before this one stops, so no word falls between them
-      beforeClosing(ended.end({ segment, hasMore: true }));
+      sentParts.push(beforeClosing(ended.end({ segment, hasMore: true })));
       segment += 1;
     }, VOICE.segmentMs);
 
@@ -567,8 +568,10 @@
       const isDropped = isCancelled || isTooShort;
       const last = { part, ref, ...(segment > 1 && { segment }) };
       if (!isDropped && replies.get(part) === ref) replies.delete(part); // sent as that reply
+      // A cancel ends with a line only for a recording the session has seen a part of (a part held back for a selection
+      // C3 refused never went out).
       finished = beforeClosing(current.end(isDropped ? false : { segment: last.segment })
-        .then(() => isDropped && last.segment && sendUnsent(last, "cancelled")));
+        .then(async () => isDropped && last.segment && (await Promise.all(sentParts)).some(Boolean) && sendUnsent(last, "cancelled")));
       finished.then(() => letGoSelection(sel), () => letGoSelection(sel));
       stream.getTracks().forEach((track) => track.stop());
       recording = null;
@@ -698,24 +701,29 @@
   /** The act for a part whose audio never reached C3 (cancelled or refused), so the session still sees every part. */
   const sendUnsent = (fields, reason) => postVoice({ "Content-Type": "audio/webm", ...voiceHeaders(fields), "X-Voice-Unsent": reason }, "");
 
-  /** Sends one recording. A part C3 refuses still reaches the session, as a line saying it was not sent. */
+  /** Sends one recording. A part C3 refuses still reaches the session, as a line saying it was not sent. True once the
+   *  part reached the session (its audio or that line), false if it never went out. */
   async function upload({ part, blob, segment, hasMore, ref, sel, isCommand }) {
     const voice = { key: `voice-${++voiceKeys}`, part, segment, has_more: Boolean(hasMore) };
     const resolved = await resolveSelectionRef(sel, ref);
     if (resolved.error) { // the command's selection never reached C3: the note doesn't go without it
       if (isCommand) noteCommand(part, { error: resolved.error });
-      return tellVoice({ ...voice, status: "not_sent", error: "selection" });
+      tellVoice({ ...voice, status: "not_sent", error: "selection" });
+      return false;
     }
     const resolvedRef = resolved.ref;
     const sent = await postVoice({ "Content-Type": blob.type, ...voiceHeaders({ part, segment, hasMore, ref: resolvedRef }) }, blob,
       (attempt) => tellVoice({ ...voice, status: "sending", attempt }));
     if (isCommand) noteCommand(part, sent);
-    if (!sent.error) return tellVoice({ ...voice, status: "sent", id: sent.id });
+    if (!sent.error) {
+      tellVoice({ ...voice, status: "sent", id: sent.id });
+      return true;
+    }
     tellVoice({ ...voice, status: "not_sent", error: sent.error });
     const unsent = segment ? await sendUnsent({ part, segment, hasMore, ref: resolvedRef }, "refused") : {};
     // The refused part's line in the log takes its row's place.
     if (unsent.id) tellVoice({ ...voice, status: "not_sent", error: sent.error, id: unsent.id }, false);
-    return undefined;
+    return Boolean(unsent.id);
   }
 
   /** An upload's status: a row in C3's chat until its voice act is in the log, and an event for the page (c3.on("voice"));
@@ -1368,6 +1376,7 @@
    *  sends from it is narrated. The owner opened it (isFocused: on a keyboard, straight to typing). Returns the rule
    *  refusing it, or "". */
   function openCommand(part, ask, isFocused = true) {
+    failures.delete(part); // a new command starts clean: why the last one came back was told when it did
     const problem = openChat(part, { title: part === GENERAL ? "Talk to the agent" : "", ask, choices: [] }, { isOwners: true, isFocused });
     if (!problem && chat) {
       chat = { ...chat, isCommand: true };
@@ -1672,6 +1681,14 @@
       drop.addEventListener("click", () => dropFromTray(chat.part, item));
       return element("li", "", thumb, element("span", "name", item.file.name), drop);
     }));
+  }
+
+  /** A line left the tab's log: the picture the tab kept for it (a blob: URL of a photo it sent) is freed. */
+  function forgetPicture(id) {
+    const url = localMedia.get(id);
+    if (!url) return;
+    URL.revokeObjectURL(url);
+    localMedia.delete(id);
   }
 
   /** Media URL for a message id or local selection key: strictly a shell-created blob: URL or this board's numeric /media/{id}. */
@@ -2414,7 +2431,7 @@
       lastSeq = data.seq;
       state.log.push(data);
       if (state.log.length > LIMITS.logEntries) {
-        state.log.splice(0, state.log.length - LIMITS.logEntries);
+        for (const gone of state.log.splice(0, state.log.length - LIMITS.logEntries)) forgetPicture(gone.id);
         rebuildLogIndex();
       } else {
         indexEntry(data);
@@ -2857,7 +2874,6 @@
   addEventListener("beforeunload", (event) => { if (recording || sending.size) event.preventDefault(); });
 
   // Fetch /state on first load or when an EventSource hasn't received an event id yet (so no Last-Event-ID is sent).
-  // Once Last-Event-ID is established, SSE auto-reconnect replays missed events incrementally without re-fetching /state.
   /** Every open of the stream, the browser's own reconnects included, reads /state again: lines replayed after a drop
    *  are caught up as after any time away (only the newest missed reply is read aloud), never as new ones. */
   function connect() {

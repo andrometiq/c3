@@ -372,6 +372,9 @@ try {
   const proPlan = await frameBox("#pro");
   await stroke([[proPlan.x - 10, proPlan.y - 8], [proPlan.x + proPlan.width / 2, proPlan.y + 4], [proPlan.x + proPlan.width + 10, proPlan.y + proPlan.height + 8]]);
   await until(() => shown("chat"), "the bar for the selection the owner speaks to");
+  // refusedlate left its error on this part: a new selection's bar starts without it.
+  const freshError = await inShell(`document.getElementById("chat-error").hidden ? "" : document.getElementById("chat-error").textContent`);
+  report(freshError === "", "freshbar", `a new selection on the part whose last one C3 refused -> its bar shows ${freshError ? `"${freshError}"` : "no error"}`);
   // The box holds the words refusedlate gave back: emptied, the bar shows its mic (which then waits its settle time).
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   await sleep(700);
