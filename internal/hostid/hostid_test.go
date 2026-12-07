@@ -163,3 +163,101 @@ func TestOwnerKey(t *testing.T) {
 		})
 	}
 }
+
+func TestIsAgyHost(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"agy"}, true},
+		{[]string{"/usr/local/bin/agy", "--resume"}, true},
+		{[]string{"/opt/bin/agy"}, true},
+		{[]string{"c3-agy-adapter"}, false},
+		{[]string{"/usr/local/bin/c3-agy-adapter"}, false},
+		{[]string{"agy-wrapper"}, false},
+		{[]string{"claude"}, false},
+		{[]string{"sh", "-c", "agy"}, false},
+		{nil, false},
+		{[]string{}, false},
+	} {
+		if got := IsAgyHost(tc.args); got != tc.want {
+			t.Errorf("IsAgyHost(%q) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestIdentifiedAgyHost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tree map[int]syntheticProc
+		want int
+	}{
+		{"agy ancestor through shell", map[int]syntheticProc{10: {[]string{"sh"}, 20}, 20: {[]string{"/usr/local/bin/agy"}, 1}}, 20},
+		{"direct agy parent", map[int]syntheticProc{10: {[]string{"agy"}, 1}}, 10},
+		{"nearest agy host", map[int]syntheticProc{10: {[]string{"agy"}, 20}, 20: {[]string{"agy"}, 1}}, 10},
+		{"adapter and shells only", map[int]syntheticProc{10: {[]string{"c3-agy-adapter"}, 20}, 20: {[]string{"sh"}, 1}}, 0},
+		{"claude host does not match agy", map[int]syntheticProc{10: {[]string{"sh"}, 20}, 20: {[]string{"claude"}, 1}}, 0},
+		{"unreadable cmdline", map[int]syntheticProc{10: {[]string{"sh"}, 20}}, 0},
+		{"cycle", map[int]syntheticProc{10: {[]string{"sh"}, 20}, 20: {[]string{"sh"}, 10}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pid, ok := IdentifiedAgyHost(10, syntheticReaders(tc.tree))
+			if pid != tc.want || ok != (tc.want != 0) {
+				t.Fatalf("host=(%d,%v), want %d", pid, ok, tc.want)
+			}
+		})
+	}
+	if pid, ok := IdentifiedAgyHost(1, ProcReaders{}); pid != 0 || ok {
+		t.Fatal("identified init")
+	}
+	if pid, ok := IdentifiedAgyHost(10, ProcReaders{}); pid != 0 || ok {
+		t.Fatal("identified without readers")
+	}
+	r := ProcReaders{Cmdline: func(int) ([]string, bool) { return []string{"sh"}, true }, PPID: func(pid int) (int, bool) { return pid + 1, true }}
+	if pid, ok := IdentifiedAgyHost(10, r); pid != 0 || ok {
+		t.Fatal("unbounded walk identified host")
+	}
+}
+
+func TestAgyOwnerKey(t *testing.T) {
+	for _, failure := range []string{"", "host", "stat", "boot", "malformed stat", "malformed boot"} {
+		t.Run("failure="+failure, func(t *testing.T) {
+			args := []string{"/usr/local/bin/agy"}
+			if failure == "host" {
+				args = []string{"sh"}
+			}
+			r := syntheticReaders(map[int]syntheticProc{10: {[]string{"sh"}, 1234}, 1234: {args, 1}})
+			r.ReadFile = func(path string) ([]byte, error) {
+				switch path {
+				case "/proc/1234/stat":
+					if failure == "stat" {
+						return nil, os.ErrNotExist
+					}
+					if failure == "malformed stat" {
+						return []byte("bad"), nil
+					}
+					return []byte(syntheticStat("424242")), nil
+				case "/proc/sys/kernel/random/boot_id":
+					if failure == "boot" {
+						return nil, os.ErrPermission
+					}
+					if failure == "malformed boot" {
+						return []byte("bad"), nil
+					}
+					return []byte("abcdef12-3456-7890-abcd-ef1234567890"), nil
+				default:
+					t.Fatalf("unexpected read: %s", path)
+					return nil, os.ErrNotExist
+				}
+			}
+			got, ok := AgyOwnerKey(10, r)
+			if failure == "" && runtime.GOOS == "linux" {
+				if !ok || got != "agy_abcdef12_1234_424242" {
+					t.Fatalf("key=(%q,%v)", got, ok)
+				}
+			} else if ok || got != "" {
+				t.Fatalf("failure did not close: (%q,%v)", got, ok)
+			}
+		})
+	}
+}

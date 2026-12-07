@@ -141,54 +141,70 @@ func TestMapResult(t *testing.T) {
 	})
 }
 
-// TestStopPollDescriptionHonesty locks finding 4: agy is a pull-only host
-// (CannotRenderChannels), so the automatic poll-close <channel> event is NOT
-// rendered here and — because synthesized channel events are never queued
-// (internal/broker/worker.go) — is not recoverable via fetch_queue either. The
-// stop_poll description must therefore NOT promise that results "arrive
-// automatically", and must point the agent at the deterministic read.
+// TestStopPollDescriptionHonesty locks honest stop_poll expectations in both
+// modes: while pull-only (awaiting the Antigravity session hook), channel
+// events are not delivered and are never queued for fetch_queue; once live push
+// is active, poll-close events arrive best-effort and stop_poll remains the
+// deterministic read.
 func TestStopPollDescriptionHonesty(t *testing.T) {
-	a := newAdapter()
-	srv := a.buildMCPServer()
-	if srv == nil {
-		t.Fatal("buildMCPServer returned nil")
-	}
-
-	clientT, serverT := mcp.NewInMemoryTransports()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	go func() { _ = srv.Run(ctx, serverT) }()
-
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.0"}, nil)
-	sess, err := client.Connect(ctx, clientT, nil)
-	if err != nil {
-		t.Fatalf("client.Connect: %v", err)
-	}
-	defer sess.Close()
-
-	listResult, err := sess.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatalf("ListTools: %v", err)
-	}
-	var desc string
-	found := false
-	for _, tool := range listResult.Tools {
-		if tool.Name == "stop_poll" {
-			desc = tool.Description
-			found = true
-			break
+	getStopPollDesc := func(t *testing.T, a *adapter) string {
+		t.Helper()
+		srv := a.buildMCPServer()
+		if srv == nil {
+			t.Fatal("buildMCPServer returned nil")
 		}
-	}
-	if !found {
+		clientT, serverT := mcp.NewInMemoryTransports()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		go func() { _ = srv.Run(ctx, serverT) }()
+
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.0"}, nil)
+		sess, err := client.Connect(ctx, clientT, nil)
+		if err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		defer sess.Close()
+
+		listResult, err := sess.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListTools: %v", err)
+		}
+		for _, tool := range listResult.Tools {
+			if tool.Name == "stop_poll" {
+				return tool.Description
+			}
+		}
 		t.Fatal("stop_poll tool not registered")
+		return ""
 	}
-	if strings.Contains(desc, "arrive automatically") {
-		t.Errorf("stop_poll description still promises auto-arrival (pull-only host cannot render events): %q", desc)
-	}
-	if !strings.Contains(desc, "fetch_queue") {
-		t.Errorf("stop_poll description should reference fetch_queue when setting honest expectations: %q", desc)
-	}
-	if !strings.Contains(desc, "pull-only") {
-		t.Errorf("stop_poll description should state this host is pull-only: %q", desc)
-	}
+
+	t.Run("pull-only awaiting hook", func(t *testing.T) {
+		a := newAdapter()
+		desc := getStopPollDesc(t, a)
+		if !strings.Contains(desc, "fetch_queue") {
+			t.Errorf("pull-only stop_poll description should reference fetch_queue: %q", desc)
+		}
+		if !strings.Contains(desc, "pull-only") {
+			t.Errorf("pull-only stop_poll description should mention pull-only fallback: %q", desc)
+		}
+		if !strings.Contains(desc, "deterministic") {
+			t.Errorf("pull-only stop_poll description should mention deterministic read: %q", desc)
+		}
+	})
+
+	t.Run("live target ready", func(t *testing.T) {
+		a := newAdapter()
+		a.liveTarget = &agyLiveTarget{
+			ConversationID: "conv-live",
+			LSAddress:      "127.0.0.1:41234",
+			CSRFToken:      "tok-secret",
+		}
+		desc := getStopPollDesc(t, a)
+		if !strings.Contains(desc, "live push") {
+			t.Errorf("live stop_poll description should mention live push: %q", desc)
+		}
+		if !strings.Contains(desc, "deterministic") {
+			t.Errorf("live stop_poll description should mention deterministic read: %q", desc)
+		}
+	})
 }

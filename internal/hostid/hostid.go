@@ -1,4 +1,4 @@
-// Package hostid identifies the owning Claude process from argv, never environment.
+// Package hostid identifies the owning host CLI process from argv, never environment.
 package hostid
 
 import (
@@ -93,6 +93,44 @@ func IsClaudeHost(args []string) bool {
 		return true
 	}
 	return false
+}
+
+// IsAgyHost reports whether argv looks like the Antigravity CLI host process:
+// an arg0 basename of "agy". The adapter's own "c3-agy-adapter" arg0 does NOT
+// match, so self is never taken for a host.
+func IsAgyHost(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	return filepath.Base(args[0]) == "agy"
+}
+
+// IdentifiedAgyHost returns only a positively identified Antigravity CLI host,
+// never an arbitrary parent fallback.
+func IdentifiedAgyHost(startParent int, r ProcReaders) (int, bool) {
+	if startParent <= 1 || r.Cmdline == nil || r.PPID == nil {
+		return 0, false
+	}
+	pid := startParent
+	seen := map[int]bool{}
+	for depth := 0; depth < 40 && pid > 1; depth++ {
+		if seen[pid] {
+			return 0, false
+		}
+		seen[pid] = true
+		args, ok := r.Cmdline(pid)
+		if !ok {
+			return 0, false
+		}
+		if IsAgyHost(args) {
+			return pid, true
+		}
+		pid, ok = r.PPID(pid)
+		if !ok {
+			return 0, false
+		}
+	}
+	return 0, false
 }
 
 func IsNode(args []string) bool {
@@ -247,4 +285,29 @@ func OwnerKey(startParent int, r ProcReaders) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("host_%s_%d_%d", boot, pid, start), true
+}
+
+// AgyOwnerKey returns agy_<boot8>_<pid>_<starttime> on Linux only.
+// Boot and process birth prevent stale aliases from surviving PID reuse.
+func AgyOwnerKey(startParent int, r ProcReaders) (string, bool) {
+	if runtime.GOOS != "linux" {
+		return "", false
+	}
+	pid, ok := IdentifiedAgyHost(startParent, r)
+	if !ok {
+		return "", false
+	}
+	readFile := r.ReadFile
+	if readFile == nil {
+		readFile = os.ReadFile
+	}
+	start, ok := procStartTime(pid, readFile)
+	if !ok {
+		return "", false
+	}
+	boot, ok := bootID8(readFile)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("agy_%s_%d_%d", boot, pid, start), true
 }

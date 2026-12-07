@@ -1,6 +1,6 @@
 # Writing C3 CLI Adapters
 
-A C3 adapter is the bridge between the broker and a specific CLI's MCP-server expectations. The built-in adapters are `c3-claude-adapter` (Claude Code), `c3-codex-adapter` (Codex), `c3-grok-adapter` (Grok Build), `c3-desktop-adapter` (Claude Desktop, poll-only — see [`DESKTOP.md`](DESKTOP.md)), `c3-agy-adapter` (Antigravity, poll-only), `c3-cursor-adapter` (Cursor Agent CLI, poll-only), and `c3-dcode-adapter` (dcode, live-push via the external-event socket). If you want to integrate C3 with a CLI we don't yet support — Aider, plain shell, your own thing — write an adapter.
+A C3 adapter is the bridge between the broker and a specific CLI's MCP-server expectations. The built-in adapters are `c3-claude-adapter` (Claude Code), `c3-codex-adapter` (Codex), `c3-grok-adapter` (Grok Build), `c3-desktop-adapter` (Claude Desktop, poll-only — see [`DESKTOP.md`](DESKTOP.md)), `c3-agy-adapter` (Antigravity CLI, live push via `agentapi` with pull-only fallback), `c3-cursor-adapter` (Cursor Agent CLI, poll-only), and `c3-dcode-adapter` (dcode, live-push via the external-event socket). If you want to integrate C3 with a CLI we don't yet support — Aider, plain shell, your own thing — write an adapter.
 
 Adapters are not channels. Channels move bytes between users and the broker over the network (Telegram, web, voice). Adapters move messages between the broker and a single CLI process over MCP stdio. The two never see each other directly — both talk to the broker.
 
@@ -185,7 +185,7 @@ render-state extension may admit one probe; negotiated eligibility and receipt
 milestones instead come from the explicit delivery contract. Outbound claims
 remain usable in either case.
 
-If your CLI has no unsolicited-notification path at all — the exact case this document tells you to expect — and you leave this field absent, the broker reads your host as renderable, pushes to it, acks, and the user loses every message. The poll-only built-ins (`c3-desktop-adapter`, `c3-agy-adapter`, `c3-cursor-adapter`) set it `true` unconditionally.
+If your CLI has no unsolicited-notification path at all — the exact case this document tells you to expect — and you leave this field absent, the broker reads your host as renderable, pushes to it, acks, and the user loses every message. The poll-only built-ins (`c3-desktop-adapter`, `c3-cursor-adapter`) set it `true` unconditionally; `c3-agy-adapter` sets it `true` (`render_state: "queue_only"`) until the Antigravity session hook publishes a live `agentapi` endpoint, and downgrades back to `queue_only` if live delivery fails.
 
 **`hello_ack`** (broker → adapter):
 
@@ -1156,7 +1156,9 @@ restart reports `capable` again.
 
 **Grok Build** has no channel-notification dialect. Live inject **requires leader mode** (`[cli] use_leader = true`). The Grok adapter registers as a client on the leader socket and issues ACP `session/prompt` against the TUI session id (see [`GROK-INJECT.md`](GROK-INJECT.md)). Without a leader socket, inbound stays in the durable queue for `fetch_queue`.
 
-**Claude Desktop** has no way for an MCP server to push into a chat at all, so `c3-desktop-adapter` is **pull-only**: inbound never surfaces on its own — it stays in the durable queue and the user drains it by asking Claude to call `fetch_queue`. See [`DESKTOP.md`](DESKTOP.md). **Antigravity** (`c3-agy-adapter`) and **Cursor Agent CLI** (`c3-cursor-adapter`) are pull-only for the same class of reason: the host has no channel push that starts a turn (and Cursor additionally has no idle-wake API into the stock interactive TUI).
+**Claude Desktop** has no way for an MCP server to push into a chat at all, so `c3-desktop-adapter` is **pull-only**: inbound never surfaces on its own — it stays in the durable queue and the user drains it by asking Claude to call `fetch_queue`. See [`DESKTOP.md`](DESKTOP.md). **Cursor Agent CLI** (`c3-cursor-adapter`) is pull-only for the same class of reason: the host has no channel push that starts a turn and no idle-wake API into the stock interactive TUI.
+
+**Antigravity CLI** (`c3-agy-adapter`) delivers inbound **live via `agy agentapi send-message`** with a pull-only fallback. `c3-broker install-agy` installs the plugin into `~/.gemini/config/plugins/c3/` with `SessionStart` and `PreInvocation` hooks invoking `c3-broker session-hook`. The hook writes a secret-free `sessionhandoff` entry plus a volatile runtime endpoint (`<runtimeDir>/c3/agy-live/<ownerKey>.json`, mode `0600` inside `0700` tmpfs, loopback-only LS address) keyed by the owning `agy` process (`agy_<boot8>_<pid>_<starttime>`). The adapter starts in `queue_only` until the endpoint appears (or if live injection fails), upgrades via `render_state`, passes the LS address and CSRF token via environment only (never argv), and acks only on confirmed exit 0 with no JSON `"error"`. Without hooks or when live push is unavailable, messages remain safely in the durable queue for `fetch_queue`.
 
 **Headless runs.** Cursor loads user MCP servers during non-interactive review and tool runs too. The Cursor adapter therefore refuses explicit attach and session-recovery auto-attach when a `cursor-agent` or `cursor` ancestor has a headless output flag, preventing a background run from claiming an operator's topic. Set `C3_ALLOW_HEADLESS_ATTACH=1` in the adapter environment only when that claim was explicitly intended; read-only tools and `detach` remain available without it.
 

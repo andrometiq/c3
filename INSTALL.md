@@ -509,11 +509,11 @@ prints. Without leader mode the adapter still works, but inbound is pull-only
 c3-broker install-agy
 ```
 
-Writes a `c3` plugin into `~/.gemini/antigravity-cli/plugins/c3/` (`plugin.json`,
-`mcp_config.json`, `hooks.json`) pointing at `c3-agy-adapter`, then prints the verification
-steps. Antigravity has no async push, so inbound is **poll-only** — pull it with
-`fetch_queue`. This adapter is the least travelled; expect rougher edges than
-the Claude Code path.
+Writes a `c3` plugin into `~/.gemini/config/plugins/c3/` (`plugin.json`,
+`mcp_config.json`, `hooks.json`) pointing at `c3-agy-adapter` and wiring `SessionStart` +
+`PreInvocation` hooks to `c3-broker session-hook`, then prints the verification steps.
+Inbound is pushed live via `agy agentapi send-message` once the session hook runs, with
+a pull-only `fetch_queue` fallback before the hook fires or if live delivery fails.
 
 **Cursor Agent CLI:**
 

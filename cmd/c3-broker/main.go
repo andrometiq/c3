@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/agyhandoff"
 	"github.com/Andrometiq/c3/internal/autohook"
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/channel"
@@ -499,6 +500,9 @@ func runDaemon() (err error) {
 	// shouldn't accumulate. 24h is well past the seconds-scale read window.
 	if n := sessionhandoff.PruneStale(24*time.Hour, time.Now()); n > 0 {
 		log.Printf("c3-broker: pruned %d stale session-handoff entr(ies)", n)
+	}
+	if n := agyhandoff.PruneDead(); n > 0 {
+		log.Printf("c3-broker: pruned %d dead agy-live handoff entr(ies)", n)
 	}
 
 	br := broker.New(mf)

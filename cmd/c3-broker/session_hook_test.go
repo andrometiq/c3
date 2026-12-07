@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/agyhandoff"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/mappings"
@@ -200,7 +201,22 @@ func setupTestEnv(t *testing.T) string {
 	originalOwnerKey := sessionHookOwnerKey
 	sessionHookOwnerKey = func() (string, bool) { return "", false }
 	t.Cleanup(func() { sessionHookOwnerKey = originalOwnerKey })
+
+	originalAgyOwnerKey := sessionHookAgyOwnerKey
+	sessionHookAgyOwnerKey = func() (string, bool) { return "", false }
+	t.Cleanup(func() { sessionHookAgyOwnerKey = originalAgyOwnerKey })
+
+	originalHasAgyHost := sessionHookHasAgyHost
+	sessionHookHasAgyHost = func() bool { return false }
+	t.Cleanup(func() { sessionHookHasAgyHost = originalHasAgyHost })
+
+	restoreAgyDir := agyhandoff.SetDirForTesting(filepath.Join(t.TempDir(), "agy-live"))
+	t.Cleanup(restoreAgyDir)
+
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	t.Setenv("ANTIGRAVITY_AGENTAPI_EXE", "")
 	t.Setenv("GROK_SESSION_ID", "")
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
@@ -479,5 +495,218 @@ func TestRunSessionHook_OwnerAlias(t *testing.T) {
 				t.Fatalf("entry=%+v ok=%v", entry, ok)
 			}
 		})
+	}
+}
+
+func TestRunSessionHook_AgyWritesHandoffsAndJSONStdout(t *testing.T) {
+	setupTestEnv(t)
+	t.Setenv("CLAUDE_ENV_FILE", "")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-agy-1234")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:43210")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "csrf-secret-never-in-sessionhandoff")
+	t.Setenv("ANTIGRAVITY_AGENTAPI_EXE", "/usr/local/bin/agy")
+
+	const ownerKey = "agy_abcdef12_2000_55555"
+	sessionHookOwnerKey = func() (string, bool) {
+		t.Fatal("agy hook must never consult Claude owner resolver")
+		return "host_abcdef12_2000_55555", true
+	}
+	sessionHookAgyOwnerKey = func() (string, bool) { return ownerKey, true }
+	sessionHookHasAgyHost = func() bool { return true }
+
+	input := `{"conversationId":"conv-agy-1234","cwd":"/workspace/demo","transcriptPath":"/state/t.jsonl","hookEventName":"SessionStart"}`
+	var out string
+	withStdin(t, input, func() {
+		out = captureStdout(t, func() {
+			if err := runSessionHook(); err != nil {
+				t.Fatalf("runSessionHook returned error: %v", err)
+			}
+		})
+	})
+
+	if strings.TrimSpace(out) != "{}" {
+		t.Fatalf("agy stdout = %q, want {}", out)
+	}
+
+	// Secret-free sessionhandoff written under both agyOwnerKey and convID.
+	byOwner, ok := sessionhandoff.Read(ownerKey)
+	if !ok || byOwner.StableSessionID != "conv-agy-1234" || byOwner.CWD != "/workspace/demo" || byOwner.TranscriptPath != "/state/t.jsonl" {
+		t.Fatalf("owner sessionhandoff = %+v ok=%v", byOwner, ok)
+	}
+	byConv, ok := sessionhandoff.Read("conv-agy-1234")
+	if !ok || byConv != byOwner {
+		t.Fatalf("conv sessionhandoff = %+v ok=%v, want %+v", byConv, ok, byOwner)
+	}
+
+	// Verify no CSRF token landed in sessionhandoff files and no host_* alias exists.
+	shDir, err := sessionhandoff.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ents, err := os.ReadDir(shDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, de := range ents {
+		if strings.HasPrefix(de.Name(), "host_") {
+			t.Fatalf("unexpected Claude host_* alias written by agy hook: %s", de.Name())
+		}
+		raw, err := os.ReadFile(filepath.Join(shDir, de.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "csrf-secret-never-in-sessionhandoff") {
+			t.Fatalf("CSRF token leaked into sessionhandoff file %s", de.Name())
+		}
+	}
+
+	// Volatile live endpoint written under agyOwnerKey.
+	ep, ok := agyhandoff.Read(ownerKey)
+	if !ok {
+		t.Fatal("expected agyhandoff LiveEndpoint to be written")
+	}
+	if ep.ConversationID != "conv-agy-1234" || ep.LSAddress != "127.0.0.1:43210" ||
+		ep.CSRFToken != "csrf-secret-never-in-sessionhandoff" || ep.AgentAPIExe != "/usr/local/bin/agy" ||
+		ep.UnixNano != byOwner.UnixNano {
+		t.Fatalf("unexpected LiveEndpoint: %+v", ep)
+	}
+}
+
+func TestRunSessionHook_AgyRecognizedViaStdinAndHost(t *testing.T) {
+	setupTestEnv(t)
+	t.Setenv("CLAUDE_ENV_FILE", "")
+	// No ANTIGRAVITY_CONVERSATION_ID env; recognized by stdin conversationId + IdentifiedAgyHost.
+	const ownerKey = "agy_11223344_3000_77777"
+	sessionHookHasAgyHost = func() bool { return true }
+	sessionHookAgyOwnerKey = func() (string, bool) { return ownerKey, true }
+
+	var out string
+	withStdin(t, `{"conversationId":"conv-stdin-only","cwd":"/proj"}`, func() {
+		out = captureStdout(t, func() {
+			if err := runSessionHook(); err != nil {
+				t.Fatalf("runSessionHook returned error: %v", err)
+			}
+		})
+	})
+	if strings.TrimSpace(out) != "{}" {
+		t.Fatalf("agy stdout = %q, want {}", out)
+	}
+	e, ok := sessionhandoff.Read(ownerKey)
+	if !ok || e.StableSessionID != "conv-stdin-only" {
+		t.Fatalf("sessionhandoff = %+v ok=%v", e, ok)
+	}
+}
+
+func TestRunSessionHook_AgyRejectsNonLoopbackAndUnsafeID(t *testing.T) {
+	t.Run("non-loopback LS rejected without breaking sessionhandoff", func(t *testing.T) {
+		setupTestEnv(t)
+		t.Setenv("CLAUDE_ENV_FILE", "")
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-remote-ls")
+		t.Setenv("ANTIGRAVITY_LS_ADDRESS", "192.168.1.9:9000")
+		t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "tok-abc")
+		const ownerKey = "agy_11223344_3001_77778"
+		sessionHookHasAgyHost = func() bool { return true }
+		sessionHookAgyOwnerKey = func() (string, bool) { return ownerKey, true }
+
+		var out string
+		withStdin(t, `{"conversationId":"conv-remote-ls","cwd":"/proj"}`, func() {
+			out = captureStdout(t, func() {
+				if err := runSessionHook(); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+		if strings.TrimSpace(out) != "{}" {
+			t.Fatalf("stdout = %q, want {}", out)
+		}
+		if _, ok := sessionhandoff.Read(ownerKey); !ok {
+			t.Fatal("sessionhandoff should still be written")
+		}
+		if _, ok := agyhandoff.Read(ownerKey); ok {
+			t.Fatal("non-loopback LS address must not be written to agyhandoff")
+		}
+	})
+
+	t.Run("unsafe conversation id rejected", func(t *testing.T) {
+		state := setupTestEnv(t)
+		t.Setenv("CLAUDE_ENV_FILE", "")
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "--evil-flag")
+		sessionHookHasAgyHost = func() bool { return true }
+		sessionHookAgyOwnerKey = func() (string, bool) { return "agy_11223344_3002_77779", true }
+
+		var out string
+		withStdin(t, `{"conversationId":"--evil-flag","cwd":"/proj"}`, func() {
+			out = captureStdout(t, func() {
+				if err := runSessionHook(); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+		if strings.TrimSpace(out) != "{}" {
+			t.Fatalf("stdout = %q, want {}", out)
+		}
+		dir := filepath.Join(state, "c3", "session-instances")
+		if ents, err := os.ReadDir(dir); err == nil && len(ents) > 0 {
+			t.Fatalf("unsafe conversation id wrote %d sessionhandoff entries", len(ents))
+		}
+	})
+}
+
+func TestRunSessionHook_AgyResumeBacklogHintEmitsInjectStepsJSON(t *testing.T) {
+	setupTestEnv(t)
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	qdir := t.TempDir()
+	t.Setenv("C3_QUEUE_DIR", qdir)
+	t.Setenv("CLAUDE_ENV_FILE", "")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-agy-resume")
+	sessionHookHasAgyHost = func() bool { return true }
+	sessionHookAgyOwnerKey = func() (string, bool) { return "agy_deadbeef_4000_88888", true }
+
+	mf := &mappings.MappingsFile{SchemaVersion: 1}
+	mf.UpsertSessionAttachment("agy", "conv-agy-resume", mappings.SessionAttachment{
+		Channel: "telegram", ChatID: -100, TopicID: &resumeBacklogTopicID, Name: "agyproj",
+		LastAttachedAt: time.Now().UTC(),
+	})
+	data, _ := json.MarshalIndent(mf, "", "  ")
+	mpath := filepath.Join(cfg, "c3", "mappings.json")
+	if err := os.MkdirAll(filepath.Dir(mpath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mpath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := queue.NewStore(qdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rk := queue.RouteKey{Channel: "telegram", ChatID: -100, TopicID: &resumeBacklogTopicID}
+	if err := store.Append(rk, &c3types.Inbound{
+		Channel: "telegram", ChatID: -100, MessageID: 1, Text: "hello", Timestamp: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out string
+	withStdin(t, `{"conversationId":"conv-agy-resume","cwd":"/proj","source":"resume"}`, func() {
+		out = captureStdout(t, func() {
+			if err := runSessionHook(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	var parsed agyHookOutput
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &parsed); err != nil {
+		t.Fatalf("agy resume stdout is not valid JSON: %v (raw=%q)", err, out)
+	}
+	if len(parsed.InjectSteps) != 1 || parsed.InjectSteps[0].SystemMessage == nil {
+		t.Fatalf("unexpected injectSteps shape: %+v", parsed)
+	}
+	msg := parsed.InjectSteps[0].SystemMessage.SystemMessage
+	for _, want := range []string{"agyproj", "1 held message", "fetch_queue"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("injectSteps systemMessage missing %q: %q", want, msg)
+		}
 	}
 }

@@ -6,8 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/agyhandoff"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/queue"
@@ -16,6 +18,15 @@ import (
 
 var sessionHookOwnerKey = func() (string, bool) {
 	return hostid.OwnerKey(os.Getppid(), hostid.PlatformProcReaders())
+}
+
+var sessionHookAgyOwnerKey = func() (string, bool) {
+	return hostid.AgyOwnerKey(os.Getppid(), hostid.PlatformProcReaders())
+}
+
+var sessionHookHasAgyHost = func() bool {
+	_, ok := hostid.IdentifiedAgyHost(os.Getppid(), hostid.PlatformProcReaders())
+	return ok
 }
 
 // sessionHookInput is the subset of the SessionStart hook's stdin JSON we use.
@@ -28,8 +39,32 @@ type sessionHookInput struct {
 	TranscriptPath string `json:"transcript_path"`
 }
 
+type sessionHookAltInput struct {
+	SessionID           string   `json:"sessionId"`
+	ConversationID      string   `json:"conversation_id"`
+	ConvID              string   `json:"conversationId"`
+	CWD                 string   `json:"cwd"`
+	Source              string   `json:"source"`
+	TranscriptPath      string   `json:"transcript_path"`
+	TranscriptPathCamel string   `json:"transcriptPath"`
+	WorkspacePaths      []string `json:"workspacePaths"`
+}
+
+type agyHookSystemMessage struct {
+	SystemMessage string `json:"systemMessage"`
+}
+
+type agyHookInjectStep struct {
+	SystemMessage *agyHookSystemMessage `json:"systemMessage,omitempty"`
+}
+
+type agyHookOutput struct {
+	InjectSteps []agyHookInjectStep `json:"injectSteps,omitempty"`
+}
+
 // runSessionHook implements `c3-broker session-hook`, wired to C3 SessionStart
-// hooks for Claude Code and Grok Build.
+// (and Antigravity PreInvocation) hooks for Claude Code, Grok Build, and
+// Antigravity CLI.
 //
 // Claude: maps EPHEMERAL per-MCP-spawn instance id (UUID dir in $CLAUDE_ENV_FILE
 // usually matches CLAUDE_CODE_SESSION_ID) → STABLE session id (stdin session_id).
@@ -41,31 +76,43 @@ type sessionHookInput struct {
 // adapter primarily recovers via OpRecoverSession using active_sessions.json /
 // GROK_SESSION_ID, but the handoff is a durable belt-and-suspenders record.
 //
+// Antigravity: writes a secret-free sessionhandoff under the Linux agy owner
+// key and conversation id, and (when ANTIGRAVITY_LS_ADDRESS + CSRF token are
+// present and valid) writes a volatile runtime agyhandoff entry under the agy
+// owner key. Always emits valid JSON on stdout per the Antigravity hook contract.
+//
 // CRITICAL: NEVER touches the broker socket; ALWAYS exit 0 (hook must not break
 // the user's session).
 func runSessionHook() error {
+	envAgyConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	hasClaudeEnv := os.Getenv("CLAUDE_ENV_FILE") != ""
+	agyEnvHook := envAgyConv != "" && !hasClaudeEnv
+
 	raw, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "c3-broker session-hook: read stdin: %v (ignoring)\n", err)
+		if agyEnvHook {
+			fmt.Println("{}")
+		}
 		return nil
 	}
 	var in sessionHookInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		fmt.Fprintf(os.Stderr, "c3-broker session-hook: parse stdin: %v (ignoring)\n", err)
+		if agyEnvHook {
+			fmt.Println("{}")
+		}
 		return nil
 	}
-	// Grok/Antigravity hooks may use sessionId camelCase or conversation_id in some payloads; accept them via
-	// a second pass if session_id empty.
+	var alt sessionHookAltInput
+	_ = json.Unmarshal(raw, &alt)
+
+	hasConvIDInStdin := strings.TrimSpace(alt.ConversationID) != "" || strings.TrimSpace(alt.ConvID) != ""
+	isAgyHook := agyEnvHook || (hasConvIDInStdin && sessionHookHasAgyHost())
+
+	// Grok/Antigravity hooks may use sessionId camelCase or conversation_id /
+	// conversationId in some payloads; accept them if session_id is empty.
 	if in.SessionID == "" {
-		var alt struct {
-			SessionID      string `json:"sessionId"`
-			ConversationID string `json:"conversation_id"`
-			ConvID         string `json:"conversationId"`
-			CWD            string `json:"cwd"`
-			Source         string `json:"source"`
-			TranscriptPath string `json:"transcript_path"`
-		}
-		_ = json.Unmarshal(raw, &alt)
 		if alt.SessionID != "" {
 			in.SessionID = alt.SessionID
 		} else if alt.ConversationID != "" {
@@ -83,10 +130,19 @@ func runSessionHook() error {
 			in.TranscriptPath = alt.TranscriptPath
 		}
 	}
+	if in.TranscriptPath == "" && alt.TranscriptPathCamel != "" {
+		in.TranscriptPath = alt.TranscriptPathCamel
+	}
+	if in.CWD == "" && len(alt.WorkspacePaths) > 0 {
+		in.CWD = alt.WorkspacePaths[0]
+	}
+
+	if isAgyHook {
+		return runAgySessionHook(in, envAgyConv)
+	}
+
 	if in.SessionID == "" {
-		if s := os.Getenv("ANTIGRAVITY_CONVERSATION_ID"); s != "" {
-			in.SessionID = s
-		} else if s := os.Getenv("GROK_SESSION_ID"); s != "" {
+		if s := os.Getenv("GROK_SESSION_ID"); s != "" {
 			in.SessionID = s
 		}
 	}
@@ -182,14 +238,103 @@ func runSessionHook() error {
 	// without waiting for the user to ask. Best-effort; failures print nothing.
 	if in.Source == "resume" {
 		cli := "claude"
-		if os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
-			cli = "agy"
-		} else if os.Getenv("GROK_SESSION_ID") != "" || os.Getenv("GROK_HOOK_EVENT") != "" {
+		if os.Getenv("GROK_SESSION_ID") != "" || os.Getenv("GROK_HOOK_EVENT") != "" {
 			cli = "grok"
 		}
 		printResumeBacklogHint(cli, in.SessionID)
 	}
 	return nil
+}
+
+// runAgySessionHook handles Antigravity CLI SessionStart and PreInvocation hooks.
+// It writes a secret-free sessionhandoff under the agy owner key and conversation
+// id, writes the volatile runtime agyhandoff endpoint (LS address + CSRF token)
+// under the agy owner key when present and valid, and ALWAYS emits valid JSON on
+// stdout and returns nil.
+func runAgySessionHook(in sessionHookInput, envConvID string) error {
+	convID := strings.TrimSpace(in.SessionID)
+	if convID == "" {
+		convID = envConvID
+	}
+	if err := agyhandoff.ValidateConversationID(convID); err != nil {
+		fmt.Fprintf(os.Stderr, "c3-broker session-hook: agy: invalid conversation id: %v (ignoring)\n", err)
+		fmt.Println("{}")
+		return nil
+	}
+
+	now := time.Now().UnixNano()
+	entry := sessionhandoff.Entry{
+		StableSessionID: convID,
+		CWD:             in.CWD,
+		Source:          in.Source,
+		TranscriptPath:  in.TranscriptPath,
+		UnixNano:        now,
+	}
+
+	agyOwnerKey, hasAgyOwner := sessionHookAgyOwnerKey()
+	wroteAny := false
+	if hasAgyOwner {
+		if err := sessionhandoff.Write(agyOwnerKey, entry); err != nil {
+			fmt.Fprintf(os.Stderr, "c3-broker session-hook: agy: write handoff (owner key %q): %v (ignoring)\n", agyOwnerKey, err)
+		} else {
+			wroteAny = true
+		}
+	}
+	if convID != agyOwnerKey {
+		if err := sessionhandoff.Write(convID, entry); err != nil {
+			fmt.Fprintf(os.Stderr, "c3-broker session-hook: agy: write handoff (conversation key %q): %v (ignoring)\n", convID, err)
+		} else {
+			wroteAny = true
+		}
+	}
+
+	lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+	csrfToken := os.Getenv("ANTIGRAVITY_CSRF_TOKEN")
+	if hasAgyOwner && lsAddr != "" && csrfToken != "" {
+		agentAPIExe := strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE"))
+		if agentAPIExe != "" && agyhandoff.ValidateAgentAPIExe(agentAPIExe) != nil {
+			fmt.Fprintf(os.Stderr, "c3-broker session-hook: agy: ignoring invalid ANTIGRAVITY_AGENTAPI_EXE\n")
+			agentAPIExe = ""
+		}
+		ep := agyhandoff.LiveEndpoint{
+			ConversationID: convID,
+			LSAddress:      lsAddr,
+			CSRFToken:      csrfToken,
+			AgentAPIExe:    agentAPIExe,
+			UnixNano:       now,
+		}
+		_ = agyhandoff.PruneDead()
+		if err := agyhandoff.Write(agyOwnerKey, ep); err != nil {
+			fmt.Fprintf(os.Stderr, "c3-broker session-hook: agy: write live endpoint: %v (ignoring)\n", err)
+		}
+	}
+
+	if wroteAny && in.Source == "resume" {
+		if hint := resumeBacklogHintText("agy", convID); hint != "" {
+			writeAgyHookInjectSystemMessage(hint)
+			return nil
+		}
+	}
+	fmt.Println("{}")
+	return nil
+}
+
+func writeAgyHookInjectSystemMessage(hint string) {
+	payload := agyHookOutput{
+		InjectSteps: []agyHookInjectStep{
+			{
+				SystemMessage: &agyHookSystemMessage{
+					SystemMessage: hint,
+				},
+			},
+		},
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		fmt.Println("{}")
+		return
+	}
+	fmt.Println(string(data))
 }
 
 // printResumeBacklogHint prints ONE SessionStart-context line when the resumed
@@ -205,27 +350,33 @@ func runSessionHook() error {
 // (Claude Code hooks contract, verified 2026-07-18), so one plain line suffices —
 // no structured JSON needed.
 func printResumeBacklogHint(cli, stableID string) {
+	if hint := resumeBacklogHintText(cli, stableID); hint != "" {
+		fmt.Println(hint)
+	}
+}
+
+func resumeBacklogHintText(cli, stableID string) string {
 	path, err := mappings.DefaultPath()
 	if err != nil {
-		return
+		return ""
 	}
 	mf, err := mappings.Read(path)
 	if err != nil {
-		return
+		return ""
 	}
 	sa, ok := mf.LookupSessionAttachment(cli, stableID)
 	if !ok {
-		return
+		return ""
 	}
 	store, err := queue.NewStore(queue.QueueDir())
 	if err != nil {
-		return
+		return ""
 	}
 	// Mirror routeKeyFromSessionAttachment (internal/broker/attach.go), but produce
 	// a queue.RouteKey directly. sa.TopicID nil ⇒ DM/no-topic (File() → "…__none").
 	n, _ := store.Pending(queue.RouteKey{Channel: sa.Channel, ChatID: sa.ChatID, TopicID: sa.TopicID})
 	if n <= 0 {
-		return
+		return ""
 	}
 	name := sa.Name
 	if name == "" {
@@ -235,5 +386,5 @@ func printResumeBacklogHint(cli, stableID string) {
 	if n > 1 {
 		noun = "messages"
 	}
-	fmt.Printf("C3: this resumed session re-attaches to Telegram topic %q — %d held %s waiting in the durable queue. At the start of your first reply, call fetch_queue to surface them to the user before proceeding.\n", name, n, noun)
+	return fmt.Sprintf("C3: this resumed session re-attaches to Telegram topic %q — %d held %s waiting in the durable queue. At the start of your first reply, call fetch_queue to surface them to the user before proceeding.", name, n, noun)
 }
