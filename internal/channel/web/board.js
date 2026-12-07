@@ -1942,7 +1942,8 @@
     const media = localMedia.get(entry.id) ?? (entry.has_media ? entry.media_mime || "1" : "");
     const prevId = previous?.id ?? 0;
     const isUnfolded = unfolded.has(entry.id) ? 1 : 0; // a line unfolded while it was sending lands unfolded
-    return `${entry.op}|${entry.text ?? ""}|${edit}|${status?.status ?? entry.status ?? ""}|${status?.text ?? ""}|${react}|${approved}|${isApp}|${isLatest}|${speech}|${media}|${state.closed ? 1 : 0}|${prevId}|${isUnfolded}`;
+    const quoted = answeredBy(entry, previous); // the line it quotes may be edited, heard or leave the log
+    return `${entry.op}|${entry.text ?? ""}|${edit}|${status?.status ?? entry.status ?? ""}|${status?.text ?? ""}|${react}|${approved}|${isApp}|${isLatest}|${speech}|${media}|${state.closed ? 1 : 0}|${prevId}|${isUnfolded}|${quoted ? firstLineOf(quoted) : ""}`;
   }
 
   /** The open part's rows: its lines from the log (edits, statuses and reactions folded in), the owner's recordings C3 hasn't
@@ -2118,12 +2119,17 @@
    *  when it answers something other than the line right before it. */
   function answerable(row, entry, previous) {
     rowIds.set(row, entry.id);
-    const answered = entry.dir === "in" ? REPLY_OPS.has(entry.op) && entry.ref : entry.reply_to !== previous?.id && entry.reply_to;
+    const answered = answeredBy(entry, previous);
     const header = answered && quoteHeader(answered);
     if (header) row.prepend(header);
     const reply = element("button", "reply", "Reply");
     reply.addEventListener("click", () => replyTo(entry.id));
     row.append(reply);
+  }
+
+  /** The message whose first line opens entry's row, if any (see answerable). */
+  function answeredBy(entry, previous) {
+    return entry.dir === "in" ? REPLY_OPS.has(entry.op) && entry.ref : entry.reply_to !== previous?.id && entry.reply_to;
   }
 
   /** The one-line quote of message id over a row that answers it; a tap scrolls the thread to that message and flashes it. */

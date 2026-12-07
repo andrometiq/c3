@@ -336,13 +336,17 @@ func (c *Channel) handleBoardPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if rawRev != "" && rev > 0 {
 		// A stored revision never changes, but the SDK inlined into it does
-		// with an upgrade: the ETag carries the SDK's hash, and the owner's
-		// browser asks again each time (private, no-cache) instead of keeping
-		// the page for an hour.
-		etag := fmt.Sprintf(`"board-rev-%d-raw"`, rev)
+		// with an upgrade, and a wiped and recreated board numbers its
+		// revisions from 1 again: the ETag hashes the page's bytes (and the
+		// SDK's, inlined), and the owner's browser asks again each time
+		// (private, no-cache) instead of keeping the page for an hour.
+		pageSum := sha256.Sum256(page)
+		etag := fmt.Sprintf(`"board-rev-%d-raw-%x"`, rev, pageSum[:16])
 		if !isRaw {
-			sum := sha256.Sum256(sdk)
-			etag = fmt.Sprintf(`"board-rev-%d-%x"`, rev, sum[:16])
+			both := sha256.New()
+			both.Write(pageSum[:])
+			both.Write(sdk)
+			etag = fmt.Sprintf(`"board-rev-%d-%x"`, rev, both.Sum(nil)[:16])
 		}
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Cache-Control", "private, no-cache")

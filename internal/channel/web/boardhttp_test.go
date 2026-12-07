@@ -776,6 +776,14 @@ func (host *harnessHost) control(line string) {
 		})
 		return
 	}
+	if verb == "edit" { // the session edits one of its messages: argument is "<id> <new text>"
+		idText, text, _ := strings.Cut(argument, " ")
+		id, _ := strconv.ParseInt(idText, 10, 64)
+		if _, err := host.c.board.EditMessage(c3types.EditArgs{Channel: channel.BoardChannelName, ChatID: board.Number, MessageID: id, Text: text}); err != nil {
+			host.t.Logf("harness: edit %d: %v", id, err)
+		}
+		return
+	}
 	if verb == "say" { // the session says argument on the board
 		if _, err := host.c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: board.Number, Text: argument}); err != nil {
 			host.t.Logf("harness: say %q: %v", argument, err)
@@ -920,6 +928,64 @@ func (o sdkOverlay) Open(name string) (fs.File, error) {
 	return o.FS.Open(name)
 }
 
+// pageTags are the ETags of revision rev of a page whose stored bytes are page:
+// served with the SDK inlined, and raw.
+func pageTags(rev int64, page string, sdk []byte) (inlined, raw string) {
+	pageSum := sha256.Sum256([]byte(page))
+	both := sha256.New()
+	both.Write(pageSum[:])
+	both.Write(sdk)
+	return fmt.Sprintf(`"board-rev-%d-%x"`, rev, both.Sum(nil)[:16]), fmt.Sprintf(`"board-rev-%d-raw-%x"`, rev, pageSum[:16])
+}
+
+// A wiped state starts its boards' numbers and revisions again: a browser that
+// cached the old board's page or pictures under the same name and numbers gets
+// the new board's, never a 304 for the old.
+func TestARecreatedBoardsCachedCopiesNeverMatch(t *testing.T) {
+	type served struct{ page, raw, media string }
+	serve := func(text string, picture []byte) (served, func(path, tag string) int) {
+		c, _, cookie := newBoardTest(t)
+		plan := createBoard(t, c, "plan")
+		sendPage(t, c, plan.Number, "<!doctype html><p>"+text+"</p>", 0)
+		capToken := boardStateOf(t, c, cookie, "plan").Cap
+		mediaID := acceptedID(t, postFile(c, cookie, "plan", picture, fileHeaders("pic-1", map[string]string{"Content-Type": "image/png", "X-File-Name": "a.png"})))
+		ask := func(path, tag string) int {
+			r := request(http.MethodGet, path, "", cookie, false)
+			r.Header.Set("If-None-Match", tag)
+			w := httptest.NewRecorder()
+			c.routes().ServeHTTP(w, r)
+			return w.Code
+		}
+		tags := served{
+			page:  getPage(c, "cap="+capToken+"&rev=1").Header().Get("ETag"),
+			raw:   getPage(c, "cap="+capToken+"&rev=1&raw=1").Header().Get("ETag"),
+			media: getBoardMedia(c, cookie, "plan", mediaID).Header().Get("ETag"),
+		}
+		return tags, func(path, tag string) int {
+			path = strings.NewReplacer("{cap}", capToken, "{media}", itoa(mediaID)).Replace(path)
+			return ask(path, tag)
+		}
+	}
+	png := func(fill string) []byte { return []byte("\x89PNG\r\n\x1a\n" + strings.Repeat(fill, 32)) }
+	old, _ := serve("the old board", png("O"))
+	fresh, ask := serve("the new board", png("N"))
+	for _, check := range []struct{ name, path, oldTag, freshTag string }{
+		{"page", "/board/plan/page?cap={cap}&rev=1", old.page, fresh.page},
+		{"raw page", "/board/plan/page?cap={cap}&rev=1&raw=1", old.raw, fresh.raw},
+		{"picture", "/board/plan/media/{media}", old.media, fresh.media},
+	} {
+		if check.oldTag == "" || check.oldTag == check.freshTag {
+			t.Errorf("%s: the old board's tag %q, the new one's %q", check.name, check.oldTag, check.freshTag)
+		}
+		if code := ask(check.path, check.oldTag); code != http.StatusOK {
+			t.Errorf("%s: the old board's tag on the new board=%d, want 200", check.name, code)
+		}
+		if code := ask(check.path, check.freshTag); code != http.StatusNotModified {
+			t.Errorf("%s: its own tag=%d, want 304", check.name, code)
+		}
+	}
+}
+
 func TestBoardAssetAndRevisionETags(t *testing.T) {
 	c, _, cookie := newBoardTest(t)
 	plan := createBoard(t, c, "plan")
@@ -957,8 +1023,7 @@ func TestBoardAssetAndRevisionETags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sdkSum := sha256.Sum256(sdk)
-	revTag := fmt.Sprintf(`"board-rev-2-%x"`, sdkSum[:16])
+	revTag, rawTag := pageTags(2, "<!doctype html><p>rev 2</p>", sdk)
 	revPage := getPage(c, "cap="+capToken+"&rev=2")
 	if revPage.Code != http.StatusOK || revPage.Header().Get("ETag") != revTag ||
 		revPage.Header().Get("Cache-Control") != "private, no-cache" {
@@ -977,12 +1042,12 @@ func TestBoardAssetAndRevisionETags(t *testing.T) {
 	rawReqMismatch.Header.Set("If-None-Match", revTag)
 	raw200 := httptest.NewRecorder()
 	c.routes().ServeHTTP(raw200, rawReqMismatch)
-	if raw200.Code != http.StatusOK || raw200.Header().Get("ETag") != `"board-rev-2-raw"` ||
+	if raw200.Code != http.StatusOK || raw200.Header().Get("ETag") != rawTag ||
 		raw200.Header().Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("GET page?rev=2&raw=1=%d etag=%q cache=%q", raw200.Code, raw200.Header().Get("ETag"), raw200.Header().Get("Cache-Control"))
 	}
 	rawReq304 := request(http.MethodGet, "/board/plan/page?cap="+capToken+"&rev=2&raw=1", "", nil, false)
-	rawReq304.Header.Set("If-None-Match", `"board-rev-2-raw"`)
+	rawReq304.Header.Set("If-None-Match", rawTag)
 	raw304 := httptest.NewRecorder()
 	c.routes().ServeHTTP(raw304, rawReq304)
 	if raw304.Code != http.StatusNotModified || raw304.Body.Len() != 0 {

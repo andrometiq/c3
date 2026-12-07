@@ -248,6 +248,22 @@ try {
   const missed = (await log()).filter((entry) => entry.dir === "out" && entry.op === "message" && /^Missed (one|two|three)\.$/.test(entry.text)).map((entry) => entry.id);
   report(missed.length === 3 && back.state >= 1 && JSON.stringify(back.speak) === JSON.stringify([missed[2]]), "reconnect",
     `three replies (${missed.join(", ")}) sent while the stream was down -> /state read ${back.state} times, /speak asked for ${JSON.stringify(back.speak)}`);
+  // A thread row redraws when the line it quotes changes: the owner answers the agent's reply, the agent edits that
+  // reply, and the quote over the owner's line reads the new first line (the row cache keys on it).
+  await click(await inFrameAt(`document.querySelector('[data-c3-part="1"]')`));
+  await until(() => inShell(`!document.getElementById("chat").hidden && document.getElementById("chat").dataset.mode === "thread"`), "the part's thread", 5000).catch(() => {});
+  const quotedReply = await answerTo("seventh comment");
+  const ownerLine = await inShell(`fetch(location.pathname + "/act", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_id: "quote-1", op: "comment", part: "1", text: "about that reply", ref: ${quotedReply.answer} }) }).then((r) => r.json()).then((b) => b.id ?? 0)`);
+  const quoteOver = () => inShell(`[...document.querySelectorAll("#chat-lines .msg")].find((row) => row.textContent.includes("about that reply"))?.querySelector(".quoted")?.textContent ?? null`);
+  await until(async () => (await quoteOver()) !== null, "the owner's line with its quote", 5000).catch(() => {});
+  const quoteBefore = await quoteOver();
+  fs.appendFileSync(control, `edit plan ${quotedReply.answer} Edited first line.\n`);
+  await until(async () => (await log()).some((entry) => entry.op === "edit" && entry.id === quotedReply.answer), "the edit", 5000).catch(() => {});
+  await sleep(800);
+  const quoteAfter = await quoteOver();
+  report(ownerLine > 0 && Boolean(quoteBefore) && quoteBefore !== "Edited first line." && quoteAfter === "Edited first line.", "quote",
+    `the owner's line ${ownerLine} quotes reply ${quotedReply.answer}: "${quoteBefore}"; the agent edits it -> "${quoteAfter}"`);
   report(errors.length === 0, "errors", `${errors.length} errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 } catch (error) {
   report(false, "run", error.message);

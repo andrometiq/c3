@@ -526,6 +526,17 @@ func TestThePageSwitchesChatsButNeverOpensTheBoardLevelOne(t *testing.T) {
 	}
 }
 
+// A cached thread row is drawn again when the first line it quotes changes
+// (an edit, a transcript, the quoted line leaving the log).
+func TestACachedRowRedrawsWhenItsQuoteChanges(t *testing.T) {
+	shell := readPage(t, "board.js")
+	signature := functionBody(t, shell, "function rowSignature(")
+	if !strings.Contains(signature, "const quoted = answeredBy(entry, previous);") || !strings.Contains(signature, "${quoted ? firstLineOf(quoted) : \"\"}") ||
+		!strings.Contains(functionBody(t, shell, "function answerable("), "const answered = answeredBy(entry, previous);") {
+		t.Error("a cached row keeps the quote it was drawn with")
+	}
+}
+
 // Every open of the board's stream reads /state again, the browser's own
 // reconnects included, so replies missed during a drop are caught up (only the
 // newest read aloud) and never taken as new ones.
