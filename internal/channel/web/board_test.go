@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -434,6 +435,51 @@ func TestBoardSurvivesBrokerRestart(t *testing.T) {
 	}
 	if log := boardLog(t, startBoardChannel(t, host), "plan"); len(log) != 3 || log[2].Text != "after restart" {
 		t.Fatalf("the entry appended after the torn line did not survive the next restart: %+v", log)
+	}
+}
+
+// fullDisk is the log file on a disk with room bytes left: a write keeps what
+// fits and fails, as write(2) does on a full disk.
+type fullDisk struct {
+	*os.File
+	room int
+}
+
+func (disk fullDisk) Write(data []byte) (int, error) {
+	written, _ := disk.File.Write(data[:min(disk.room, len(data))])
+	return written, syscall.ENOSPC
+}
+
+// An append the disk cuts short leaves no fragment behind: the next entry is a
+// line of its own, and every delivered answer is still there after a restart.
+func TestAFailedLogAppendLeavesNoFragment(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	host := newFakeBoardHost()
+	first := startBoardChannel(t, host)
+	plan := createBoard(t, first, "plan")
+	if _, err := first.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(first.board.directory, "plan", boardLogName)
+	before := readFile(t, logPath)
+	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _ := json.Marshal(boardLogEntry{Seq: 2, Dir: "out", ID: 2, Op: "message", Text: "never logged"})
+	err = appendBoardLine(fullDisk{File: file, room: 12}, append(line, '\n'))
+	_ = file.Close()
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("append on a full disk=%v, want ENOSPC", err)
+	}
+	if after := readFile(t, logPath); after != before {
+		t.Fatalf("the failed append left %q behind", strings.TrimPrefix(after, before))
+	}
+	if _, err := first.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "delivered after"}); err != nil {
+		t.Fatal(err)
+	}
+	if log := boardLog(t, startBoardChannel(t, host), "plan"); len(log) != 2 || log[0].Text != "before" || log[1].Text != "delivered after" {
+		t.Fatalf("log after a restart %+v, want both answers", log)
 	}
 }
 

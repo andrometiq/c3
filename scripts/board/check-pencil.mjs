@@ -149,7 +149,7 @@ try {
 
   await inShell(`document.getElementById("chat-text").focus(), true`);
   await send("Input.insertText", { text: "make the title friendlier" });
-  await sleep(150);
+  await sleep(650); // the sheet's buttons take a press 500 ms after it opens (an owner types for longer than that)
   await click(await center("#chat-send"));
   await until(() => received().length >= 1, "the command at the session");
   const typed = received()[0];

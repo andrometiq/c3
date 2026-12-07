@@ -14,9 +14,7 @@ and `docs/` for the architecture.
 
 1. `README.md` — what C3 is and the architecture.
 2. `docs/WORKPLAN.md` — what to do next, in order, with known bugs and flaky tests.
-   Unfinished work lives on branches, not on `master`: `board/sheet-guard-wip` holds the
-   half-done fix for the sheet-button redress bug (WORKPLAN item 1.2; Go tests pass, one browser
-   check still fails). WORKPLAN section 4 lists the unfinished work.
+   Unfinished work lives on branches, not on `master`; WORKPLAN section 4 lists it.
 3. `ROADMAP.md` — future and not-yet-built work.
 4. `DECISIONS.md` — decisions taken and their rationale.
 5. If you keep a local, gitignored `WORKLOG.md`: `sed -n 1,12p WORKLOG.md; grep '^## ' WORKLOG.md | tail -5`,
@@ -38,7 +36,8 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
 - In a git worktree, build with `GOFLAGS=-buildvcs=false`.
 - Boards and the web chat have browser checks against the real routes, with a fake microphone and
   nobody in the loop: `node scripts/board/check-voice.mjs .` (also `check-speak.mjs`,
-  `check-webchat.mjs`, `check-pencil.mjs`, `check-live.mjs`, `check-magic-link.mjs`, `check-magic-tools.mjs`). Run them after any change under `internal/channel/web/`.
+  `check-webchat.mjs`, `check-pencil.mjs`, `check-live.mjs`, `check-magic-link.mjs`, `check-magic-tools.mjs`,
+  `check-sheet.mjs`). Run them after any change under `internal/channel/web/`.
 
 - Install with `make install` (or `/c3:build`): it stamps the build identity; a plain `go install`
   stamps `dev`.

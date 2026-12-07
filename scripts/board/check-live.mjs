@@ -4,7 +4,8 @@
 // It sends revisions of one page with a JSON part drawn by the page's own script and a c3.on("update") handler, and
 // checks which way each lands: a change outside parts is patched in place (scroll, a typed field and its focus kept);
 // a part-only change reaches the update handler; a mixed change touching the JSON part, a changed <template> and a
-// changed script reload the frame, so nothing is left stale.
+// changed script reload the frame, so nothing is left stale; so does a JSON part's change on a page with no update
+// handler, which only its script's next run can draw.
 // Usage: check-live.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -19,8 +20,9 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-live-check-"));
 const results = [];
 const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
 
-/** One revision of the page: its title, the JSON part's number, the template's text and a script marker. */
-const page = ({ title = "One", n = 1, template = "t1", script = "v1" } = {}) => `<!doctype html>
+/** One revision of the page: its title, the JSON part's number, the template's text, a script marker and whether the
+ *  script handles c3.on("update"). */
+const page = ({ title = "One", n = 1, template = "t1", script = "v1", isHandled = true } = {}) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -39,7 +41,7 @@ const page = ({ title = "One", n = 1, template = "t1", script = "v1" } = {}) => 
 window.__boot = Math.random();
 const show = (n) => { document.getElementById("view").textContent = "n=" + n; };
 show(JSON.parse(document.querySelector('[data-c3-part="data"]').textContent).n);
-c3.on("update", (event) => { if (event.part !== "data") return false; show(event.data.n); window.__updates = (window.__updates ?? 0) + 1; return true; });
+${isHandled ? `c3.on("update", (event) => { if (event.part !== "data") return false; show(event.data.n); window.__updates = (window.__updates ?? 0) + 1; return true; });` : ""}
 </script>
 </body>
 </html>
@@ -134,6 +136,17 @@ try {
   await until(async () => (await look()).boot !== template.boot, "the script reload", 20000);
   const script = await look();
   report(script.title === "Three" && script.view === "n=3", "script", `frame reloaded for the new script, view "${script.view}"`);
+
+  // A page with no update handler (its script is new, so it reloads first), then a change in its JSON part only: the
+  // script draws the data only when it runs, so the frame reloads rather than swap the part's text under a stale view.
+  publish({ title: "Three", n: 3, template: "t2", script: "v3", isHandled: false });
+  await until(async () => (await look()).boot !== script.boot, "the reload for the handler-less script", 20000);
+  const unhandled = await look();
+  publish({ title: "Three", n: 4, template: "t2", script: "v3", isHandled: false });
+  await until(async () => (await look()).view === "n=4", "the JSON part drawn afresh", 20000);
+  const data = await look();
+  report(data.boot !== unhandled.boot && data.view === "n=4" && data.updates === 0, "nohandler",
+    `the JSON part changed, no update handler -> view "${data.view}", frame ${data.boot !== unhandled.boot ? "reloaded" : "KEPT"}`);
   await shot("live.png");
   report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
 } catch (error) {

@@ -199,10 +199,7 @@ func appendBoardLog(directory string, entry boardLogEntry) error {
 	if err != nil {
 		return fmt.Errorf("board: open log: %w", err)
 	}
-	_, err = file.Write(append(line, '\n'))
-	if err == nil {
-		err = file.Sync()
-	}
+	err = appendBoardLine(file, append(line, '\n'))
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
@@ -210,6 +207,35 @@ func appendBoardLog(directory string, entry boardLogEntry) error {
 		return fmt.Errorf("board: append log: %w", err)
 	}
 	return nil
+}
+
+// boardLogFile is the open log.jsonl that appendBoardLine writes to; a test
+// stands in a disk that fills up mid-line.
+type boardLogFile interface {
+	io.Writer
+	Stat() (os.FileInfo, error)
+	Sync() error
+	Truncate(size int64) error
+}
+
+// appendBoardLine appends one whole line, or nothing: a failed write (a full
+// disk writes part of it) is cut back to the size before, or the fragment
+// would join the next line and both would be skipped as corrupt at the next
+// load, a delivered entry gone with them.
+func appendBoardLine(file boardLogFile, line []byte) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if _, err = file.Write(line); err == nil {
+		err = file.Sync()
+	}
+	if err != nil {
+		if cutErr := file.Truncate(info.Size()); cutErr != nil {
+			err = errors.Join(err, fmt.Errorf("cut back the partial line: %w", cutErr))
+		}
+	}
+	return err
 }
 
 func boardRevisionPath(directory string, rev int64) string {

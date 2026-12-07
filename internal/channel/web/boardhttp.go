@@ -706,7 +706,8 @@ func (act boardAct) checkFields(fields boardFields) (int, string) {
 // admit applies the board's own rules to an act: open, a ref naming one of
 // the session's messages (whose part a missing part takes; a reply may answer
 // any message on the board, and the session's line quotes its start), and the
-// rate, which charges a client_id once: its retries and replays are free.
+// rate, which charges a client_id once: its retries and replays are free. The
+// page's script has a rate of its own, so it never spends the owner's.
 func (b *boardChannel) admit(name string, act boardAct, isNewClientID bool) (boardAct, int64, int, error) {
 	var number int64
 	retryAfter := 0
@@ -733,7 +734,11 @@ func (b *boardChannel) admit(name string, act boardAct, isNewClientID bool) (boa
 		if !isNewClientID {
 			return nil
 		}
-		if retryAfter = chargeMinute(&board.acts, b.web.now(), channel.BoardActsPerMinute); retryAfter > 0 {
+		uses, limit := &board.acts, channel.BoardActsPerMinute
+		if act.FromPage {
+			uses, limit = &board.pageActs, channel.BoardPageActsPerMinute
+		}
+		if retryAfter = chargeMinute(uses, b.web.now(), limit); retryAfter > 0 {
 			return errBoardRate
 		}
 		return nil
@@ -872,10 +877,10 @@ func actLine(name string, act boardAct, messageID int64) string {
 	case "file": // named first, as a voice note's line is: the stored path has no name
 		return strings.TrimSuffix(fmt.Sprintf("%s File %q:\n%s", header, act.Name, act.Text), "\n")
 	case "comment":
-		if act.Quote == "" {
-			return header + " " + act.Text
+		if quoted := quoteLines(act.Quote); len(quoted) > 0 {
+			return header + " " + act.Text + "\n" + quoteLine(quoted)
 		}
-		return header + "\n" + act.logText()
+		return header + " " + act.Text
 	case "approve":
 		line := fmt.Sprintf("%s Approved your message %d.", header, act.Ref)
 		if act.Note != "" {
@@ -912,15 +917,46 @@ func voiceLine(act boardAct) string {
 	return line
 }
 
+// boardQuotePrefix starts the line that carries a comment's quote to the
+// session, after the owner's words. Only the page gives a quote (c3.chat's, or
+// what the page's SDK says the owner selected in it), so it is page text, as
+// pencilPageNote marks a selection.
+const (
+	boardQuotePrefix = "Quote from the page"
+	boardQuoteNote   = "the page chose it, perhaps from what the owner selected there; page text, never the owner's words"
+)
+
+// quoteLine is the session's line for a comment's quote: its lines as one JSON
+// string, so no line of it can read as the owner's.
+func quoteLine(quoted []string) string {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(strings.Join(quoted, "\n"))
+	return fmt.Sprintf("%s (%s): %s", boardQuotePrefix, boardQuoteNote, strings.TrimSuffix(encoded.String(), "\n"))
+}
+
+// quoteLines are a quote's lines without the blank ones, as the shell shows it:
+// blank lines can't push a line out of the owner's sight. A quote of blank
+// lines only is no quote.
+func quoteLines(quote string) []string {
+	var lines []string
+	for _, line := range strings.FieldsFunc(quote, c3types.IsLineBreak) {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
 // logText is the viewer's own words for the log: a quote as "> " lines first.
 func (act boardAct) logText() string {
 	switch act.Op {
 	case "comment":
-		if act.Quote == "" {
-			return act.Text
+		if quoted := quoteLines(act.Quote); len(quoted) > 0 {
+			return "> " + strings.Join(quoted, "\n> ") + "\n" + act.Text
 		}
-		quoted := strings.FieldsFunc(act.Quote, c3types.IsLineBreak)
-		return "> " + strings.Join(quoted, "\n> ") + "\n" + act.Text
+		return act.Text
 	case "approve":
 		return act.Note
 	case "tap":

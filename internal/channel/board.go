@@ -16,7 +16,8 @@ const (
 	BoardQuoteMaxRunes     = 2000
 	BoardTapValueMaxBytes  = 64
 	BoardKeepMaxBytes      = 64 << 10
-	BoardActsPerMinute     = 30 // per board
+	BoardActsPerMinute     = 30 // per board, the owner's own acts
+	BoardPageActsPerMinute = 30 // per board, the acts the page's script sends, counted apart from the owner's
 	BoardRevisionsKept     = 5
 	BoardLogHistoryEntries = 500
 )

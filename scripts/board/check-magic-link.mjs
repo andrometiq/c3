@@ -188,7 +188,7 @@ section{margin:24px 72px;padding:16px;border:1px solid #d1d9e0;border-radius:10p
   await until(() => evaluate(`!document.getElementById("chat").hidden`), "the chat");
   await evaluate(`document.getElementById("chat-text").focus(), true`);
   await send("Input.insertText", { text: "say hello to the visitor" });
-  await sleep(200);
+  await sleep(650); // the sheet's buttons take a press 500 ms after it opens (an owner types for longer than that)
   await click("#chat-send");
   await shot("e2e-1-command.png");
 

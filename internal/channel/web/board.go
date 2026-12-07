@@ -63,13 +63,17 @@ type boardState struct {
 	lastID  int64 // one message-id counter for both directions
 	holder  *channel.RouteHolder
 	waiting int
-	acts    []time.Time // when each act with a new client_id came, in the last minute
+	acts    []time.Time // when each owner's act with a new client_id came, in the last minute
 	spoken  []time.Time // when each reply C3 synthesized for this board was asked for, in the last minute
 	streams map[*boardStream]struct{}
 
 	recordings map[string]*boardRecording // waiting for a next part, by board part and the shell's recording id
 
 	isWaitingRechecked bool // a later read of the waiting count is scheduled
+
+	// pageActs counts, as acts does, the acts the page's script sent: a script
+	// that loops never spends the owner's own rate.
+	pageActs []time.Time
 }
 
 type boardStream struct {

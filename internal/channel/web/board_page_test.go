@@ -340,9 +340,43 @@ func TestAMicPressCountsOnlyIfItBeganOnTheSettledMic(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function drawVoice("), "if (spot !== placedMic) settleMic(); // it appeared or the page moved it") {
 		t.Error("the docked mic takes a tap right after it appears or moves")
 	}
-	if !strings.Contains(functionBody(t, shell, "function openChat("), "settleMic();") ||
+	if !strings.Contains(functionBody(t, shell, "function openChat("), "if (isNew || isReshaped) settleSheet();") ||
+		!strings.Contains(functionBody(t, shell, "function settleSheet("), "settleMic();") ||
 		!strings.Contains(functionBody(t, shell, "function drawComposer("), "if (wasMicHidden && !controls.chatMic.hidden) settleMic();") {
 		t.Error("the chat sheet's mic takes a tap right after the sheet opens or the mic comes back")
+	}
+}
+
+// The same holds for every button in the chat sheet (Send, a quick answer, a
+// proposal's Approve): the page chooses when the sheet opens and can reshape
+// it, so a click counts only from a press that began on that button once the
+// sheet had sat still, and the page reshaping it, or its own act redrawing the
+// thread, starts the wait again. Only a chat the owner opened takes the keyboard.
+func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function settleSheet("), "sheetSettlesAt = performance.now() + MIC_SETTLE_MS;") ||
+		!strings.Contains(functionBody(t, shell, "function isSettledPress("), "return press.key === (pressKeys.get(button) ?? button) && press.at >= sheetSettlesAt;") ||
+		!strings.Contains(functionBody(t, shell, "function isSettledPress("), "if (!press) return event.detail === 0 && performance.now() >= sheetSettlesAt;") {
+		t.Fatal("a sheet button's click isn't judged by where and when its press began")
+	}
+	if !strings.Contains(shell, `controls.chat.addEventListener("click", (event) => {
+    const button = event.target.closest?.("button");
+    if (!button || isSettledPress(event, button)) return;
+    event.stopImmediatePropagation();`) {
+		t.Error("the sheet's buttons aren't all guarded before their own listeners run")
+	}
+	open := functionBody(t, shell, "function openChat(")
+	for _, rule := range []string{
+		"const isReshaped = !isNew && sheetShape() !== shape;",
+		"if (!isNew && chat.isCommand && !isOwners) return \"\";",
+		"if (isNew && isFocused && !isTouch() && !state.closed) controls.chatText.focus();",
+	} {
+		if !strings.Contains(open, rule) {
+			t.Errorf("openChat lacks %q", rule)
+		}
+	}
+	if !strings.Contains(functionBody(t, shell, "function receive("), "if (data.from_page && data.part === chat?.part) settleSheet();") {
+		t.Error("the page's own act redraws the open sheet without a new wait")
 	}
 }
 

@@ -23,7 +23,9 @@
   // and from the status circle; the recording bar sits gapPx beside it. A page that names no spot gets the corner.
   const MIC = { minPx: 44, maxPx: 56, marginPx: 4, gapPx: 6, defaultPx: 48, cornerPx: 16 };
   // A press on a mic counts only if it began on that mic at least this long after the mic appeared or last moved: a
-  // page that opens the sheet or moves a docked mic as a finger lands never starts a recording.
+  // page that opens the sheet or moves a docked mic as a finger lands never starts a recording. Every button in the
+  // chat sheet waits as long after the sheet opens or the page reshapes it, so the page can't time a tap onto Send, a
+  // quick answer or an Approve either.
   const MIC_SETTLE_MS = 500;
   const READ_AFTER_MS = 1000; // a part's replies count as read once its chat has shown this long in a visible tab
   const VOICE_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
@@ -88,7 +90,7 @@
   const frame = document.getElementById("page");
   const controls = Object.fromEntries(["status", "badge", "panel", "title", "session", "typing", "unread", "talk", "notice", "close", "waiting",
     "toast", "shield", "mic", "recorder", "clock", "dock-wave", "cancel", "aloud", "player", "chat", "chat-title", "chat-close", "chat-scroll",
-    "chat-ask", "chat-choices", "chat-lines", "chat-new", "chat-typing", "chat-error", "chat-quote-row", "chat-quote", "chat-drop-quote",
+    "chat-ask", "chat-choices", "chat-lines", "chat-new", "chat-typing", "chat-error", "chat-quote-row", "chat-quote-label", "chat-quote", "chat-drop-quote",
     "chat-text", "chat-recorder", "chat-cancel", "chat-clock", "chat-wave", "chat-send", "chat-mic", "chat-attach", "chat-file", "chat-reply-row",
     "chat-reply-text", "chat-drop-reply", "chat-expand", "chat-camera", "chat-tray", "magic", "pencil", "magic-tools", "pencil-freeform",
     "pencil-rectangle", "magic-mic", "magic-camera", "magic-attach", "magic-narrate", "magic-chat", "pencil-layer", "pencil-ink", "pencil-picks",
@@ -118,6 +120,9 @@
   let isClosing = false; // Make read-only is waiting for the voice acts on their way
   let micSettlesAt = 0; // a press on a mic that began before this performance.now() is ignored
   let micPress = null; // {mic, at}: the last trusted pointerdown on a mic, which its click must follow
+  let sheetSettlesAt = 0; // a press on a sheet button that began before this performance.now() is ignored
+  let sheetPress = null; // {key, at}: the last trusted pointerdown in the sheet, which a button's click must follow
+  const pressKeys = new WeakMap(); // a sheet button drawn afresh on each redraw -> what it does, so a redraw keeps the press
   let placedMic = ""; // where the docked mic was last put, to see it move
   let meterLine = ""; // the wave meter's last numbers, sent with a voice note for C3's log
   let audioContext = null; // the wave's, made in the first tap on a mic: a phone runs one only after a tap
@@ -136,7 +141,8 @@
   // The chat sheet's state lives here; the page only asks for a part's chat.
   let chat = null; // {part, title, ask, choices} while the sheet is open
   const drafts = new Map(); // part -> the owner's unsent text
-  const quotes = new Map(); // part -> the page's words the owner quoted
+  const quotes = new Map(); // part -> the quote the page gave its chat (perhaps what the owner selected), its lines without blank ones
+  const failures = new Map(); // part -> why its last send came back, told when its chat opens next
   const replies = new Map(); // part -> the id of the message the owner picked to answer
   const rowIds = new WeakMap(); // a drawn message row -> its message id
   const pendingActs = new Map(); // part -> {text, ref, file, progress, at, id} from the owner's Send, quick answer or file until its line is in the log
@@ -312,6 +318,12 @@
   /** A mic that just appeared or moved waits MIC_SETTLE_MS before it takes a tap. */
   function settleMic() {
     micSettlesAt = performance.now() + MIC_SETTLE_MS;
+  }
+
+  /** The sheet just opened or the page reshaped it: none of its buttons (its mic included) takes a tap for MIC_SETTLE_MS. */
+  function settleSheet() {
+    sheetSettlesAt = performance.now() + MIC_SETTLE_MS;
+    settleMic();
   }
 
   /** The docked mic shows where the page's Send sits while its composer is empty (not while that spot has no size: the
@@ -986,9 +998,10 @@
   const commandPart = () => selected?.part ?? GENERAL;
 
   /** The chat as a command bar on part: compact (the page stays in view), the thread a tap away, and what the owner
-   *  sends from it is narrated. Returns the rule refusing it, or "". */
-  function openCommand(part, ask) {
-    const problem = openChat(part, { title: part === GENERAL ? "Talk to the agent" : "", ask, choices: [] });
+   *  sends from it is narrated. The owner opened it (isFocused: on a keyboard, straight to typing). Returns the rule
+   *  refusing it, or "". */
+  function openCommand(part, ask, isFocused = true) {
+    const problem = openChat(part, { title: part === GENERAL ? "Talk to the agent" : "", ask, choices: [] }, { isOwners: true, isFocused });
     if (!problem && chat) {
       chat = { ...chat, isCommand: true };
       drawChat();
@@ -1284,33 +1297,48 @@
 
   // ---------- the chat sheet ----------
 
-  /** Opens (or refreshes) the sheet on part. options are the page's, checked by readChat; null when the shell opens it
-   *  (the panel), which keeps what the page gave last. A chat that opens marks where its unread replies begin, and the
-   *  mark stays put while it is open. A recording keeps its own part on screen. Returns the rule refusing it, or "". */
-  function openChat(part, options) {
+  /** Opens (or refreshes) the sheet on part. options are the page's, checked by readChat, unless isOwners (C3's own: the
+   *  panel, the toolbar, the pencil); null keeps what the page gave last. A chat that opens marks where its unread replies
+   *  begin, and the mark stays put while it is open. A recording keeps its own part on screen. The command bar is C3's:
+   *  the page can switch or shut it, never retitle it or reword its line. Only a chat the owner opened takes the keyboard
+   *  (isFocused), so keys typed into the page never land in C3's box. Returns the rule refusing it, or "". */
+  function openChat(part, options, { isOwners = false, isFocused = isOwners } = {}) {
     if (!state) return "offline";
     if (recording && part !== recording.part) return "recording";
     const isNew = chat?.part !== part;
+    if (!isNew && chat.isCommand && !isOwners) return ""; // the page's title, line and quote never reach the command bar
+    const shape = isNew ? "" : sheetShape();
     const fields = options ?? (isNew ? { title: "", ask: "", choices: [] } : chat);
+    const quote = options?.quote ? quoteText(options.quote) : "";
     chat = { part, title: fields.title, ask: fields.ask, choices: fields.choices, unreadFrom: isNew ? firstUnread(part) : chat.unreadFrom,
       isCommand: isNew ? false : chat.isCommand, isExpanded: isNew ? false : chat.isExpanded };
     if (fields.title) chatTitles.set(part, fields.title);
-    if (options?.quote) quotes.set(part, options.quote);
+    if (quote) quotes.set(part, quote);
+    const isReshaped = !isNew && sheetShape() !== shape;
     if (isNew) {
       shownRows = 0;
       controls.chatText.value = drafts.get(part) ?? "";
-      showChatError("");
+      showChatError(failures.get(part) ?? ""); // a send that came back while the sheet was elsewhere
+      failures.delete(part);
       controls.chat.hidden = false;
-      settleMic(); // the sheet's mic just appeared, at a spot the page chose the moment of
       if (isFrameReady) toFrame({ c3: "chat", chat: { part } });
     }
+    // The sheet and its mic just appeared, or the page moved its buttons, at a moment the page may have chosen.
+    if (isNew || isReshaped) settleSheet();
     if (isNew) watchReading();
     drawVoice();
     drawChat();
-    if (isNew && !isTouch() && !state.closed) controls.chatText.focus(); // on a keyboard, straight to typing
-    else if (isNew) controls.chatTitle.focus(); // on touch no keyboard pops up; the shell holds the focus
+    if (isNew && isFocused && !isTouch() && !state.closed) controls.chatText.focus(); // on a keyboard, straight to typing
+    else if (isNew) controls.chatTitle.focus(); // on touch no keyboard pops up, and a page-opened sheet types nothing: the shell holds the focus
     return "";
   }
+
+  /** What the open sheet shows above its thread, which the page sets: a change moves the buttons under it. */
+  const sheetShape = () => JSON.stringify([titleOf(chat.part), chat.ask, chat.choices, quotes.get(chat.part) ?? ""]);
+
+  /** A quote as the sheet shows it and C3 sends it: its lines without the blank ones, so none can push another out of the
+   *  owner's sight; "" when nothing is left. */
+  const quoteText = (quote) => quote.split(/[\n\r\v\f\u0085\u2028\u2029]/).filter((line) => line.trim()).join("\n");
 
   /** Shuts the sheet, except while it records (the recording's part stays on screen). Returns the rule refusing it, or "". */
   function closeChat() {
@@ -1331,7 +1359,7 @@
   function openFromPanel(part) {
     controls.panel.hidePopover?.();
     if (isFrameReady) toFrame({ c3: "reveal", reveal: { part } });
-    if (openChat(part, null)) notify("Stop recording first.", false);
+    if (openChat(part, null, { isOwners: true })) notify("Stop recording first.", false);
   }
 
   /** A chat request from the page: the part (null closes; never the board-level chat) and its strings, each a string or absent, clipped to fit; up to
@@ -1362,6 +1390,7 @@
     controls.chatChoices.replaceChildren(...chat.choices.map((choice) => {
       const button = element("button", "", choice);
       button.disabled = state.closed || Boolean(pending);
+      pressKeys.set(button, `choice:${choice}`);
       button.addEventListener("click", () => choose(part, choice));
       return button;
     }));
@@ -1378,8 +1407,7 @@
     shownRows = rows.length;
     const lastLine = state.log.findLast((entry) => entry.part === part && THREAD_OPS.has(entry.op));
     controls.chatTyping.hidden = !(state.typing && (pending || lastLine?.dir === "in"));
-    controls.chatQuote.textContent = quotes.get(part) ?? "";
-    controls.chatQuoteRow.hidden = !quotes.has(part);
+    drawQuote();
     drawTray();
     drawComposer();
   }
@@ -1387,6 +1415,20 @@
   function scrollChat() {
     controls.chatScroll.scrollTop = controls.chatScroll.scrollHeight;
     controls.chatNew.hidden = true;
+  }
+
+  /** The quote that goes with the next comment, whole: the page gave it, so it says so, and when it is taller than its
+   *  box the label says it scrolls, so no line rides the owner's words out of sight. */
+  function drawQuote() {
+    const quote = quotes.get(chat.part) ?? "";
+    const wasText = controls.chatQuote.textContent;
+    controls.chatQuote.textContent = quote;
+    controls.chatQuoteRow.hidden = !quote;
+    if (quote !== wasText) controls.chatQuote.scrollTop = 0;
+    const isClipped = Boolean(quote) && controls.chatQuote.scrollHeight > controls.chatQuote.clientHeight + 1;
+    const lines = quote.split("\n").length;
+    controls.chatQuoteRow.dataset.mode = isClipped ? "clipped" : "whole";
+    controls.chatQuoteLabel.textContent = isClipped ? `Quote from the page · ${lines} lines, scroll to read it all` : "Quote from the page";
   }
 
   /** As in Telegram: the paperclip picks a file, an empty box has the mic, text turns it into Send, and the reply bar shows the
@@ -1422,7 +1464,7 @@
       if (entry.op === "edit" && entry.dir === "out") folded.edits.set(entry.id, entry.text);
       if (entry.op === "edit" && entry.dir === "in" && entry.status) folded.statuses.set(entry.id, entry);
       if (entry.op === "reaction" || entry.op === "react") folded.reactions.set(entry.ref, `${folded.reactions.get(entry.ref) ?? ""}${entry.text}`);
-      if (entry.op === "approve") folded.approved.add(entry.ref);
+      if (entry.op === "approve" && !entry.from_page) folded.approved.add(entry.ref); // the page's approve leaves C3's button
     }
     const lines = state.log.filter((entry) => entry.part === part && THREAD_OPS.has(entry.op));
     const latestReply = lines.findLast(isReply)?.id;
@@ -1507,6 +1549,7 @@
     if (proposal && isLatest && !folded.approved.has(entry.id) && !state.closed) {
       const apply = element("button", "apply", approving.has(entry.id) ? "Approving…" : proposal.label);
       apply.disabled = approving.has(entry.id);
+      pressKeys.set(apply, `apply:${entry.id}`);
       apply.addEventListener("click", () => approveReply(entry.id));
       row.append(apply);
     }
@@ -1627,7 +1670,8 @@
   async function deliver(part, pending, post) {
     const key = `sending:${++sendingKeys}`;
     pendingActs.set(part, { ...pending, key, at: new Date().toISOString() });
-    showChatError("");
+    failures.delete(part);
+    if (chat?.part === part) showChatError("");
     drawChat();
     if (chat?.part === part) scrollChat();
     const { value, error } = await post();
@@ -1702,22 +1746,37 @@
     return undefined;
   }
 
-  /** An act C3 refused: its text, quote and reply go back where they were (not a reply C3 found invalid), and the sheet
-   *  says why. */
+  /** An act C3 refused or never got: its text goes back into part's box ahead of whatever the owner typed since (and into
+   *  the part's draft, so shutting the sheet keeps it), its quote and reply where they were (not a reply C3 found
+   *  invalid), and the owner is told why. */
   function giveBack(part, { text, quote, ref }, error, isCommand = false) {
-    if (isCommand && !chat) openCommand(part, "");
+    if (isCommand && !chat) openCommand(part, "", false); // the bar stepped aside for the command: it comes back with it
     if (quote && !quotes.has(part)) quotes.set(part, quote);
     if (ref && error !== "invalid" && !replies.has(part)) replies.set(part, ref);
-    if (chat?.part === part && !controls.chatText.value) controls.chatText.value = text;
-    else if (text && !drafts.has(part)) drafts.set(part, text);
-    showChatError(`Not sent: ${CHAT_REASONS[error] ?? error}.${text ? " Your text is back in the box." : ""}`);
+    const isShown = chat?.part === part;
+    const typed = isShown ? controls.chatText.value : drafts.get(part) ?? "";
+    const restored = text && typed.trim() ? `${text}\n\n${typed}` : text || typed;
+    if (restored) drafts.set(part, restored);
+    if (isShown) controls.chatText.value = restored;
+    tellFailure(part, "Not sent", error, Boolean(text));
+  }
+
+  /** What failed on part (what: "Not sent", …) and C3's rule why: in the sheet when it shows part; else a notice naming
+   *  the chat, kept in the panel, and the sheet says it again when part's chat opens next. */
+  function tellFailure(part, what, error, isTextBack = false) {
+    const why = `${CHAT_REASONS[error] ?? error}.${isTextBack ? " Your text is back in the box." : ""}`;
+    if (chat?.part === part) showChatError(`${what}: ${why}`);
+    else {
+      failures.set(part, `${what}: ${why}`);
+      notify(`${what} in “${titleOf(part)}”: ${why}`);
+    }
     drawChat();
   }
 
   async function choose(part, choice) {
     if (state.closed || pendingActs.has(part)) return;
     const error = await deliver(part, { text: choice }, () => postChecked({ op: "tap", part, value: choice }));
-    if (error) showChatError(`Not sent: ${CHAT_REASONS[error] ?? error}.`);
+    if (error) tellFailure(part, "Not sent", error);
   }
 
   async function approveReply(id) {
@@ -1725,8 +1784,9 @@
     approving.add(id);
     drawChat();
     const { error } = await postChecked({ op: "approve", ref: id, part });
-    if (error || state.log.some((entry) => entry.op === "approve" && entry.ref === id)) approving.delete(id);
-    showChatError(error ? `Not approved: ${CHAT_REASONS[error] ?? error}.` : "");
+    if (error || state.log.some((entry) => entry.op === "approve" && entry.ref === id && !entry.from_page)) approving.delete(id);
+    if (error) tellFailure(part, "Not approved", error);
+    else if (chat?.part === part) showChatError("");
     drawChat();
   }
 
@@ -1761,7 +1821,8 @@
       if (isLive && data.dir === "out" && kind === "message") readAloud(data.id);
       if (pendingActs.get(data.part)?.id === data.id) pendingActs.delete(data.part); // the owner's line is in: its row is the log's now
       for (const [key, voice] of uploads) if (voice.id === data.id) uploads.delete(key); // so is a recording's
-      if (data.op === "approve") approving.delete(data.ref); // and an approve's: its button is gone for good
+      if (data.op === "approve" && !data.from_page) approving.delete(data.ref); // and an approve's: its button is gone for good
+      if (data.from_page && data.part === chat?.part) settleSheet(); // the page's own act redraws the open thread: its buttons may move
       if (chat && isReply(data) && data.part === chat.part) markRead(chat.part); // the owner is looking at it
       followNarration(data, isLive);
       if (kind === "page" && chat && isApproveOn(data.reply_to, chat.part) && !drafts.get(chat.part)) closeChat(); // show the change
@@ -1953,7 +2014,7 @@
   });
   controls.talk.addEventListener("click", () => {
     controls.panel.hidePopover?.();
-    if (openChat(GENERAL, null)) notify("Stop recording first.", false);
+    if (openChat(GENERAL, null, { isOwners: true })) notify("Stop recording first.", false);
   });
 
   /** A real press on one of the shell's own mics, judged when it went down: it must have begun on this mic once the mic
@@ -1970,6 +2031,30 @@
     if (recording) recording.stop(false);
     else beginTalk(event.currentTarget);
   }
+  /** Any button in the chat sheet takes a click only from a real press that began on that same button (by what it does,
+   *  so a redraw between press and release keeps it) once the sheet had sat still for MIC_SETTLE_MS: the page chooses
+   *  when the sheet opens and can reshape it, so a press it timed onto Send, a quick answer or an Approve as the owner's
+   *  finger landed is dropped. A keyboard or assistive click (no press, detail 0) needs the shell's focus, which the page
+   *  can't give, and waits as long, so a key the owner meant for the page can't land on a sheet that just opened. The
+   *  mic's own listener then judges its press as well. */
+  function isSettledPress(event, button) {
+    const press = sheetPress;
+    sheetPress = null;
+    if (!event.isTrusted) return false;
+    if (!press) return event.detail === 0 && performance.now() >= sheetSettlesAt;
+    return press.key === (pressKeys.get(button) ?? button) && press.at >= sheetSettlesAt;
+  }
+  controls.chat.addEventListener("pointerdown", (event) => {
+    const button = event.target.closest?.("button");
+    sheetPress = event.isTrusted ? { key: button ? pressKeys.get(button) ?? button : null, at: performance.now() } : null;
+  }, true);
+  controls.chat.addEventListener("pointercancel", () => { sheetPress = null; }, true); // a scroll took the finger
+  controls.chat.addEventListener("click", (event) => {
+    const button = event.target.closest?.("button");
+    if (!button || isSettledPress(event, button)) return;
+    event.stopImmediatePropagation(); // before it reaches the button's own listener
+    event.preventDefault();
+  }, true);
   function onMicPress(event) {
     clearTimeout(micPress?.timer);
     micPress = event.isTrusted ? { mic: event.currentTarget, at: performance.now() } : null;
@@ -2009,6 +2094,7 @@
   controls.cancel.addEventListener("click", () => recording?.stop(true));
   controls.chatCancel.addEventListener("click", () => recording?.stop(true));
   controls.chatClose.addEventListener("click", closeChat);
+  pressKeys.set(controls.chatSend, "send");
   controls.chatSend.addEventListener("click", sendText);
   controls.chatNew.addEventListener("click", scrollChat);
   controls.chatScroll.addEventListener("scroll", () => {
@@ -2048,7 +2134,7 @@
     if (event.isTrusted && !openCommand(commandPart(), COMMAND_ASK)) openCamera();
   });
   controls.magicChat.addEventListener("click", () => {
-    if (openChat(selected?.part ?? GENERAL, null)) notify("Stop recording first.", false);
+    if (openChat(selected?.part ?? GENERAL, null, { isOwners: true })) notify("Stop recording first.", false);
   });
   controls.magicNarrate.addEventListener("click", (event) => setNarration(!isReadingAloud, event));
   controls.cameraClose.addEventListener("click", closeCamera);
@@ -2102,7 +2188,7 @@
   controls.narrationOpen.addEventListener("click", () => {
     const part = narration?.part;
     hideNarration();
-    if (part && openChat(part, null)) notify("Stop recording first.", false);
+    if (part && openChat(part, null, { isOwners: true })) notify("Stop recording first.", false);
   });
   controls.narrationPlay.addEventListener("click", () => { if (narration?.reply) speakForPage(isNarrationPlaying() ? null : narration.reply); });
   document.addEventListener("visibilitychange", watchReading);

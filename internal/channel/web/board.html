@@ -133,8 +133,13 @@ svg { fill: currentColor; }
 #chat-typing { color: var(--muted); }
 #chat-error { color: var(--ended); }
 #chat-quote-row, #chat-reply-row { display: flex; align-items: center; gap: 4px; margin: 0 8px 0 16px; }
-#chat-quote { flex: 1; min-width: 0; max-height: 3em; overflow: auto; margin: 0; padding: 2px 10px; border-left: 3px solid var(--accent);
-  color: var(--muted); white-space: pre-wrap; }
+/* The quote the page gave, which goes with the next comment: labelled as the page's, shown whole up to a few lines, and
+   past that it scrolls and its label says so (board.js drawQuote), so no line of it is hidden from the owner. */
+#chat-quote-box { flex: 1; min-width: 0; padding: 2px 10px; border-left: 3px solid var(--accent); }
+#chat-quote-label { display: block; color: var(--accent); font-size: 12px; font-weight: 650; }
+#chat-quote { max-height: min(9.8em, 26dvh); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; margin: 0;
+  color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+#chat-quote-row[data-mode="clipped"] #chat-quote { border-bottom: 1px dashed var(--line); }
 #chat-reply { flex: 1; min-width: 0; margin: 0; padding: 2px 10px; overflow: hidden; border-left: 3px solid var(--accent); color: var(--muted);
   white-space: nowrap; text-overflow: ellipsis; }
 #chat-reply strong { color: var(--accent); }
@@ -302,7 +307,7 @@ svg { fill: currentColor; }
 <div id="chat-scroll"><p id="chat-ask" hidden></p><div id="chat-choices" role="group" aria-label="Quick answers" hidden></div><ol id="chat-lines" aria-live="polite"></ol><button id="chat-new" type="button" aria-label="Scroll to new messages" hidden>↓ new</button></div>
 <p id="chat-typing" hidden>The agent is typing…</p>
 <p id="chat-error" role="alert" hidden></p>
-<div id="chat-quote-row" hidden><blockquote id="chat-quote"></blockquote><button id="chat-drop-quote" class="round" type="button" aria-label="Drop the quote"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
+<div id="chat-quote-row" hidden><div id="chat-quote-box"><strong id="chat-quote-label">Quote from the page</strong><blockquote id="chat-quote" tabindex="0"></blockquote></div><button id="chat-drop-quote" class="round" type="button" aria-label="Drop the quote"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
 <div id="chat-reply-row" hidden><p id="chat-reply"><strong>Reply to</strong> <span id="chat-reply-text"></span></p><button id="chat-drop-reply" class="round" type="button" aria-label="Don't reply"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
 <ul id="chat-tray" aria-label="Files to send" hidden></ul>
 <div id="chat-compose"><button id="chat-attach" class="round" type="button" aria-label="Send a file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6H10v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6h-1.5Z"/></svg></button><button id="chat-camera" class="round" type="button" aria-label="Take a photo or video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3 7.17 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.17L15 3H9Zm3 15a5 5 0 1 1 0-10 5 5 0 0 1 0 10Zm0-2a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/></svg></button><input id="chat-file" type="file" multiple hidden><textarea id="chat-text" rows="1" aria-label="Your message"></textarea><div id="chat-recorder" hidden><button id="chat-cancel" type="button">Cancel</button><span id="chat-clock" class="clock"></span><canvas id="chat-wave" class="wave" aria-hidden="true"></canvas></div><button id="chat-send" class="round" type="button" aria-label="Send" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 20V7.83l-5.6 5.6L4 12l8-8 8 8-1.4 1.43-5.6-5.6V20h-2Z"/></svg></button><button id="chat-mic" class="round mic" type="button" aria-pressed="false" aria-label="Record a voice note"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2Z"/></svg><svg class="busy" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 20V7.83l-5.6 5.6L4 12l8-8 8 8-1.4 1.43-5.6-5.6V20h-2Z"/></svg></button></div>

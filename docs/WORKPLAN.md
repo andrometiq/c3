@@ -49,30 +49,21 @@ The gaps between what runs today and a release, roughly in order:
    `state=suspended;frames=3657;zero=3657;peak=-120;lit=0`. `scripts/board/check-voice.mjs` has a
    suspended-context case and passes, yet the phone fails, so the check doesn't reproduce Android:
    only a real Android recording proves a fix.
-2. **Sheet-button redress.** The page chooses when C3's chat sheet opens and can reshape it, so a page
-   could open the sheet, or move a quick answer, a proposal's button or Send, just as the owner's finger
-   lands, and that tap would count as the owner's (it would not carry the "sent by the page" mark). On a
-   desktop a page-opened sheet also takes keyboard focus. The mic already has this guard (a press counts
-   only if it began on the mic at least 500 ms after the mic appeared or moved, `MIC_SETTLE_MS`). Fix:
-   apply the same rule to every button in the sheet, settle again whenever the page reshapes the sheet,
-   and focus the composer only for chats the owner opened. Add a browser check for it. A
-   work-in-progress fix is on branch `board/sheet-guard-wip` (section 4): Go tests pass, but `check-voice.mjs`
-   then times out at "run" (waiting for the answer in the general chat), probably because the
-   check's own taps land inside the new settle window.
-3. **Flaky broker tests** (below). Each one costs a pre-commit rerun.
-4. **Docs and release notes:** README's board section, `docs/BOARD.md` read through once against the
+2. **Flaky broker tests** (below). Each one costs a pre-commit rerun.
+3. **Docs and release notes:** README's board section, `docs/BOARD.md` read through once against the
    code, release notes per `AGENTS.md`, and the `plugins/c3/.claude-plugin/plugin.json` version bump.
-5. **Sign-in for anyone else.** A board is reachable on the owner's tailnet or through their own
+4. **Sign-in for anyone else.** A board is reachable on the owner's tailnet or through their own
    authenticated front. Boards leave preview once any user can open them from a phone: their own
    front, or a C3-issued link over a tunnel. Never a public, unauthenticated listener. `ROADMAP.md`
    has the gate. (v0.5.0 shipped boards as an opt-in preview without it, on the maintainer's call.)
-6. **Small UX items** found in daily use:
+5. **Small UX items** found in daily use:
    - Read marks are per browser (shell-origin storage; a first visit counts everything as read).
      Server-side marks per viewer would follow the owner across devices.
    - A reply target that leaves the 500-entry log while a recording is running.
-   - A mic press inside the 500 ms settle window is dropped with no feedback.
+   - A press on the mic or any chat sheet button inside its 500 ms settle window is dropped with no
+     feedback.
    - Some file types get the extension their bytes show (a `.docx` arrives as `.zip`).
-7. **Validation:** use boards for real work on a few projects, and give the release one independent
+6. **Validation:** use boards for real work on a few projects, and give the release one independent
    end-to-end review before tagging.
 
 ## 2. Board features after the release
@@ -94,9 +85,8 @@ after it.
 
 ## 4. Unfinished work and leftovers
 
-- Branch `board/sheet-guard-wip`: the unfinished fix for item 1.2 above (one commit; `check-voice.mjs`
-  fails at "run" with it). It is the only branch besides `master`; the others were merged or
-  deleted on 2026-11-21.
+- Branch `board/sheet-guard-wip`: superseded by the finished sheet-button guard
+  (`scripts/board/check-sheet.mjs`); delete it.
 - Codex resume delivery: on a resumed Codex TUI, `resolveCodexThreadID`
   (`cmd/c3-codex-adapter/recover.go`) can't tell the short-lived empty startup thread from the
   resumed one, so it caches the wrong thread id or treats the two as ambiguous and falls back to

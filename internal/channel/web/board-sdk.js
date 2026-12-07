@@ -41,8 +41,10 @@
   // c3.chat(part, {title, ask, choices, quote}): C3's shell opens its chat sheet on part (or refreshes it, when that
   // part's chat is open): the thread, the composer and C3's mic are C3's. title names the part; ask is one line for the
   // top (your question, or what is decided); choices are up to 3 quick answers the owner taps (each a tap act); quote is
-  // page text the owner picked. All are shown as text. c3.chat(null) shuts it. c3.on("chat") follows it: {part}, or
-  // {part: null} once shut. C3 refuses "general" (invalid): the board-level chat is the owner's to open.
+  // page text the page chooses (c3.threads gives what the owner selected in the part), sent with the owner's next comment
+  // there and marked to the session as the page's. All are shown as text, and every button in the sheet takes a tap only
+  // once the sheet has sat still for half a second after it opened or changed. c3.chat(null) shuts it. c3.on("chat")
+  // follows it: {part}, or {part: null} once shut. C3 refuses "general" (invalid): the board-level chat is the owner's to open.
   // The owner's tap anywhere in the page that doesn't itself ask for a chat shuts it, as Escape does (a click the page
   // makes itself never does).
   let chatPart = null; // the part the sheet shows, from the shell's "chat" events
@@ -195,7 +197,9 @@
           return false;
         }
       }
-      if (!isHandled && !swap(tag, part, html)) return false;
+      // A JSON part (any script part) is data the page's script draws: swapped as text it would leave the page stale,
+      // so unless an update handler drew it, the frame reloads and the script draws it afresh.
+      if (!isHandled && (tag === "script" || !swap(tag, part, html))) return false;
     }
     return true;
   }

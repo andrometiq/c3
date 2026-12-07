@@ -126,7 +126,7 @@ try {
   const typeInSheet = async (text) => { await inShell(`document.getElementById("chat-text").focus(), true`); await send("Input.insertText", { text }); await sleep(100); };
   const press = async (key) => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: key === "Escape" ? 27 : 13 }); await sleep(150); };
   const window_ = { x: 0, y: 0, width: 390, height: 844 };
-  const settled = () => sleep(650); // past the mic's 500 ms settle time
+  const settled = () => sleep(650); // past the 500 ms the mic and every sheet button wait after the sheet opens or moves
   const answers = async (part) => (await log()).filter((entry) => entry.dir === "out" && entry.op === "message" && entry.part === part);
 
   await until(() => inFrame("Boolean(window.c3) && document.querySelector('[data-c3-part]') !== null"), "the page in its frame");
@@ -155,6 +155,9 @@ try {
     `tap part 1 -> sheet ${JSON.stringify(round(empty.chat))} titled "${empty.title}", mic ${JSON.stringify(round(empty.mic))}, Send ${empty.send ? "shown" : "hidden"}; page heard chat ${JSON.stringify(await inFrame("__seen.chat"))}`);
 
   // Typing turns the mic into Send; Send posts the comment, the agent's answer lands in the thread; an empty box has the mic.
+  // Every button in the sheet takes a tap only once the sheet has sat still for 500 ms after it opened (a page chooses
+  // when it opens): the owner reads and types first, so this check waits that long before its taps on the sheet.
+  await settled();
   await typeInSheet("Keep the intro short.");
   const typing = await ui();
   await shot("chat-typing.png");
@@ -200,6 +203,7 @@ try {
   await until(async () => (await ui()).chat !== null, "part 1's sheet again");
   await sleep(300);
   const redrawn = await foldOf("Long note:");
+  await settled();
   await click(await center("#chat-lines .fold"));
   await sleep(300);
   const refolded = await foldOf("Long note:");
@@ -471,6 +475,7 @@ try {
   // the box clears; the row shows 📎 name · size, the caption and the upload's progress, then its time; the agent answers.
   await inFrame(`c3.chat("1"), true`);
   await until(async () => (await ui()).title === "1 First part", "part 1's chat");
+  await settled();
   await send("Page.setInterceptFileChooserDialog", { enabled: true });
   async function pickFile(file) {
     const opened = browser.waitForEvent("Page.fileChooserOpened", session, 5000);
@@ -696,6 +701,7 @@ try {
   await until(async () => (await ui()).panel, "the panel");
   await click(await center("#talk"));
   await until(async () => (await ui()).chat !== null, "the general chat");
+  await settled();
   await typeInSheet("How is the board going overall?");
   await click(await center("#chat-send"));
   await until(async () => (await answers("general")).length === 1, "the answer in the general chat");

@@ -383,6 +383,7 @@ try {
   report(Boolean(chooser) && capture === "environment image/*,video/*" && await inShell(`document.getElementById("camera").hidden`), "camera app",
     `no getUserMedia: the tap opened the file chooser of <input capture="environment" accept="image/*,video/*"> (${chooser?.mode})`);
   await send("Page.setInterceptFileChooserDialog", { enabled: false });
+  await sleep(650); // past the command bar's settle time
   await tap("#chat-close");
 
   // 9. Narration when C3 has no voice: the browser's own voice reads the answer.
@@ -394,7 +395,7 @@ try {
   await until(() => shown("chat"), "the command bar");
   await inShell(`document.getElementById("chat-text").focus(), true`);
   await send("Input.insertText", { text: "friendlier title" });
-  await sleep(150);
+  await sleep(650); // the sheet's buttons take a press 500 ms after it opens (an owner types for longer than that)
   await tap("#chat-send");
   await until(async () => (await text("narration-text")).startsWith("Changed #title"), "the answer", 15000);
   await until(() => inShell(`window.__spoken.length > 0`), "the browser's voice", 10000);
@@ -415,7 +416,7 @@ try {
   await until(() => shown("chat"), "the command bar");
   await inShell(`document.getElementById("chat-text").focus(), true`);
   await send("Input.insertText", { text: "quieter" });
-  await sleep(150);
+  await sleep(650); // the sheet's buttons take a press 500 ms after it opens (an owner types for longer than that)
   await tap("#chat-send");
   await until(async () => (await text("narration-text")).startsWith("Changed #c1"), "the quiet answer", 15000);
   await sleep(1500);
@@ -440,6 +441,7 @@ try {
   await until(() => inShell(`document.getElementById("camera-view").videoWidth > 0`), "the desktop camera");
   await shot("1280-5-camera.png");
   await tap("#camera-close");
+  await sleep(650); // past the command bar's settle time
   await tap("#chat-close"); // the camera opened the command bar; the toolbar comes back once it shuts
   await sleep(600); // the toolbar came back into view: its mic waits out its settle time
   await tap("#magic-mic");

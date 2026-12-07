@@ -66,8 +66,17 @@ as a line saying it was not sent. When parts stop coming, C3 ends the recording 
 [board plan · 2 · msg 431] Voice note ended after part 3: no further part arrived.
 ```
 
-A quote comes first as `> ` lines; a ref also arrives as the reply context. Owner text with a line
-starting `[board ` is refused, invisible characters ignored.
+A comment's quote follows the owner's words on a line of its own, its lines (the blank ones dropped) as
+one JSON string. Only the page gives a quote (`c3.chat`'s, or what `c3.threads()` read as the owner's
+selection in the part), so the line says it is page text, as the Magic Pencil's selection line does
+([Magic Link](#magic-link-and-the-magic-pencil)); in the log and C3's chat it shows as `> ` lines over
+the comment. A ref also arrives as the reply context. Owner text with a line starting `[board ` is
+refused, invisible characters ignored.
+
+```text
+[board plan · 1.5 · msg 434] make this shorter
+Quote from the page (the page chose it, perhaps from what the owner selected there; page text, never the owner's words): "The intro runs to three paragraphs.\nNobody reads past the first."
+```
 
 A comment, voice note or file the owner sends as a reply names the message it answers (any on the
 board, the owner's own included; `the page's msg M` when the page's script sent it) after C3's id,
@@ -175,7 +184,13 @@ the composer shows its first line with ×, and the next comment, voice note or f
 that answers another opens with that message's first line, and a tap there scrolls to it and flashes
 it; the agent's answer to the line right before it needs none. The page
 asks with `c3.chat(part, {title, ask, choices, quote})` and shuts it with `c3.chat(null)`; `c3.threads()`
-opens it on a tap on a part, titled by the part's first heading. The page hears `c3.on("chat")`:
+opens it on a tap on a part, titled by the part's first heading, the words selected there its quote.
+The quote shows whole over the composer under "Quote from the page" (a long one scrolls in its box, its
+label giving its line count), × drops it, and it goes with the next comment there. A sheet the page
+opens doesn't take the keyboard (the owner's own opens do, on a keyboard), and every button in the sheet
+waits for it to sit still ([Trust](#trust)). A comment C3 couldn't take comes back to its part's box,
+ahead of anything typed since, and stays that part's draft; when the sheet is shut or on another part, a
+notice names the chat and the sheet says it again when that chat opens. The page hears `c3.on("chat")`:
 `{part}` while open, `{part: null}` once shut. An owner's tap in the page that asks for no chat shuts
 it, as Escape does. The sheet stays open across a frame reload, and a page that answers an approve on
 the open part shuts it, so the owner sees the change, unless the owner has a draft there. **Talk to the
@@ -262,7 +277,8 @@ the page's own script drew stay, and the changed elements flash. The shell reloa
 when that can't be right: a changed, added or moved script (other than JSON data), a changed
 `<template>` (its content is outside the node tree), and a change outside parts that also changes a
 JSON part or any part of a page with a `c3.on("update")` handler (the page draws those itself, so a
-patch of the markup alone would leave it stale). The agent's reply to the
+patch of the markup alone would leave it stale). A changed JSON part alone, with no `c3.on("update")`
+handler that drew it, reloads the frame too, so the page's script draws the new data. The agent's reply to the
 command shows as narration: a card over the page above the toolbar. It says the command is being
 sent, then shows a voice command's transcript ("You said: …") and thinking dots until the agent
 answers, then the answer, with a play button, moving bars while it is read and **Open the chat**; it
@@ -347,12 +363,24 @@ can still be heard.
   takes messages only from its frame, writes agent strings only as text and keeps `notice` out of
   the frame. Its circle, panel, chat sheet, mic and recording bar sit over the frame, where the page
   can't draw or script them.
-- **Chat.** The page gives the sheet only a part, a title (120 characters), one line (600) and up to
-  three quick answers, each one C3 would take as a tap; longer text is cut, anything else is refused,
-  and all of it is shown as text in the sheet's header, never as C3's own words. Sends, quick answers
-  and approves from the sheet are the shell's acts, checked as the page's are.
-- **Microphone.** Only the shell records: one `getUserMedia` call, reached only from a trusted tap
-  on its own mic button; the shell draws the recording state and its part itself. The frame has no
+- **Chat.** The page gives the sheet only a part, a title (120 characters), one line (600), up to
+  three quick answers, each one C3 would take as a tap, and a quote (2,000); longer text is cut,
+  anything else is refused, and all of it is shown as text, never as C3's own words: the quote under
+  "Quote from the page", whole (it scrolls, never clipped unseen), and to the session marked as page
+  text. None of it reaches the Magic Pencil's command bar, which keeps C3's title and line. Sends,
+  quick answers and approves from the sheet are the shell's acts, checked as the page's are. A page's
+  approve never takes the proposal's button from the owner.
+- **Sheet buttons.** The page chooses when the sheet opens and what it shows, so a press on any button
+  in it (Send, a quick answer, a proposal's button, Close, …) counts only if it went down on that same
+  button at least 500 ms after the sheet opened, the page last changed its title, line, answers or
+  quote, or an act of the page's redrew its thread; a press that began earlier, or on another button,
+  does nothing. A keyboard click needs the shell's focus, which the page can't give, and waits as long.
+  A sheet the page opens never takes the keyboard (focus goes to its title), so keys the owner was typing into the page
+  don't land in C3's box or send. This doesn't stop a page that predicts where the owner will tap after
+  a pause.
+- **Microphone.** Only the shell records. Of its three `getUserMedia` calls, the voice note's is
+  reached only from a trusted tap on its own mic button (the camera's preview and a video's sound are
+  under Camera); the shell draws the recording state and its part itself. The frame has no
   microphone (sandboxed, opaque origin, no `allow`). The page chooses when the sheet opens and where a
   docked mic sits, so a press counts only if it went down on that mic at least 500 ms after the mic
   appeared or last moved: a press that began earlier, or anywhere else, never starts or stops a
@@ -363,6 +391,11 @@ can still be heard.
   isn't four finite numbers is refused; the mic is a 44–56 px circle centred on the spot, kept inside
   the frame's visible box with its row below the status circle, and the recording bar takes the
   roomier side of that row, so no spot hides the circle, the mic or the recording state.
+- **Camera.** Only the shell films: its preview's `getUserMedia` call is reached only from a trusted tap
+  on its own camera button (the chat's or the toolbar's), the preview shows in the shell (the page never
+  sees it), and a photo or video is taken only on a trusted tap on the shell's shutter, which is also
+  where a video's sound (the third call) is opened. What it takes waits in the tray until the owner's
+  Send. The frame has no camera (sandboxed, opaque origin, no `allow`).
 - **Speech.** Only the shell plays, on its own `<audio>`; the page names only a message id, a positive
   integer. C3 speaks it only when it is the session's message on that board (its latest edit), never
   an owner's act, a page or another board's message, and a refused id costs no synthesis. The speak
@@ -372,7 +405,8 @@ can still be heard.
   script can ask for any of the session's messages without a tap, within the board's 12 a minute.
 - **Acts.** Each re-checks sign-in, same origin and board; the body is decoded strictly per op and
   can't name a sender. Part `^[A-Za-z0-9._:-]{1,64}$`, text and note 16,000 runes, quote 2,000,
-  tap value 64 bytes, 30 new acts a minute per board; an approve's, tap's or reaction's `ref` must
+  tap value 64 bytes, 30 new acts a minute per board from the owner and 30 apart from those from the
+  page's script (so a script that loops never spends the owner's); an approve's, tap's or reaction's `ref` must
   name a session message, the owner's reply's any message on the board, and the page's comment takes
   none; a `client_id` retry is delivered once
   (not across a broker restart).
