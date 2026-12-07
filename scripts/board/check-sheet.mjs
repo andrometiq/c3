@@ -373,6 +373,7 @@ try {
   await inFrame(`c3.chat("rz", ${JSON.stringify(resizing)}), true`);
   await until(isOpen, "the rz chat");
   await settled();
+  const atFullHeight = await center("#chat-choices button");
   await send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 500, deviceScaleFactor: 1, mobile: false });
   await sleep(500);
   const slid = await center("#chat-choices button");
@@ -399,6 +400,30 @@ try {
   await sleep(300);
   if (await isOpen()) await key("Escape");
   await until(async () => !(await isOpen()), "Escape to shut the rz chat");
+
+  // 7d. The same move twice over (the keyboard up, the page opens a chat, the keyboard closes): each change is judged
+  // against the viewport the shell last saw, sheet open or not, so the second is caught as the first was.
+  const keyboardCloses = [];
+  for (const part of ["rz1", "rz2"]) {
+    await send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 500, deviceScaleFactor: 1, mobile: false });
+    await sleep(700);
+    await inFrame(`c3.chat(${JSON.stringify(part)}, ${JSON.stringify({ ...resizing, part })}), true`);
+    await until(isOpen, `the ${part} chat`);
+    await sleep(1500);
+    const partTaps = () => ownersActs("tap").then((taps) => taps.filter((entry) => entry.part === part).length);
+    const before = await partTaps();
+    await send("Emulation.clearDeviceMetricsOverride");
+    const movedAt = Date.now();
+    await until(() => inShell(`Boolean(document.elementFromPoint(${atFullHeight.x}, ${atFullHeight.y})?.closest("#chat-choices button"))`), "the quick answer under the finger", 3000, 5);
+    await tap(atFullHeight);
+    const gap = Date.now() - movedAt;
+    await sleep(900);
+    keyboardCloses.push({ part, gap, counted: (await partTaps()) - before });
+    await key("Escape");
+    await until(async () => !(await isOpen()), `Escape to shut the ${part} chat`);
+  }
+  report(keyboardCloses.every((run) => run.counted === 0), "resizeagain",
+    keyboardCloses.map((run) => `${run.part}: the keyboard closed, a tap ${run.gap} ms later -> ${run.counted} taps`).join("; "));
 
   // 8. A comment that can't be sent comes back. C3 can't be reached (the connection drops on every try) while the owner
   // types the next one: both are in the box afterwards, the failed one first.

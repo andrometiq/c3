@@ -131,6 +131,10 @@ after it.
   - Board shell: a sheet the page opens still moves the focus to the shell (its title), so after the
     settle time Tab, Tab, Enter meant for a page form can pick the first quick answer. Leaving the
     focus in the frame instead stops Escape from reaching the shell; it needs another way to shut.
+  - Board shell: a quote line of only control, private-use or unassigned characters is blank to the
+    broker but shown by the shell (harmless: shown, not hidden). The Codex and Antigravity adapters'
+    branch for a restart's reported route set has no test. `TestPersistenceRoundTrip`
+    (`internal/channel/web/persist_test.go`) failed once under `-race`, then passed 15 runs alone.
   - Board shell: the toolbar mic tapped while "Finding what you marked…" shows records for `general`
     without the selection; long recordings are matched by an `X-Voice-Recording` id the shell never
     sends (empty ids match); a 20 MB file gets the voice note's 95 s deadline; a pencil selection is

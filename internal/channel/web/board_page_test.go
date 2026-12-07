@@ -364,11 +364,13 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	if !strings.Contains(shell, `if (!button) { sheetPress = null; return; }`) {
 		t.Error("a press off the sheet's buttons outlives its click")
 	}
-	// A resize moves the bottom-anchored sheet: a move of the sheet on screen with no finger down settles it again.
+	// A change to the viewport moves the bottom-anchored sheet and toolbar: any change settles them again, judged
+	// against the viewport the last event left whether or not the sheet was open.
 	if !strings.Contains(shell, `addEventListener("resize", onViewportMove);`) ||
 		!strings.Contains(shell, `globalThis.visualViewport?.addEventListener("resize", onViewportMove);`) ||
-		!strings.Contains(shell, `if (!isShellPointerDown) settleSheet();`) {
-		t.Error("the sheet doesn't settle when a resize moves it")
+		!strings.Contains(shell, `if (chat) settleSheet();
+    else settleMic();`) || strings.Contains(shell, "isShellPointerDown") {
+		t.Error("the sheet or the toolbar doesn't settle when the viewport changes")
 	}
 	// Enter in the box waits out a change the page made to the open sheet (a swapped quote, say).
 	if !strings.Contains(functionBody(t, shell, "function settleSheet("), "if (!isOpening) sheetChangesSettleAt = sheetSettlesAt;") ||

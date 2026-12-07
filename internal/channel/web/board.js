@@ -2054,19 +2054,17 @@
     sheetPress = event.isTrusted ? { key: button ? pressKeys.get(button) ?? button : null, at: performance.now() } : null;
   }, true);
   controls.chat.addEventListener("pointercancel", () => { sheetPress = null; }, true); // a scroll took the finger
-  // The sheet sits at the bottom of the viewport, so a resize moves every button in it: the page can do that under a
-  // finger (focusing its own field opens a phone's keyboard). A move with no finger down in the shell settles the sheet
-  // again; a press already under way was aimed before the move, and a keyboard closing as Send is tapped must not drop it.
-  let isShellPointerDown = false;
-  addEventListener("pointerdown", (event) => { if (event.isTrusted) isShellPointerDown = true; }, true);
-  for (const kind of ["pointerup", "pointercancel"]) addEventListener(kind, () => { isShellPointerDown = false; }, true);
-  let sheetTopSeen = null; // where the open sheet's top last stood in the visible viewport
+  // The sheet and the toolbar sit at the bottom of the viewport, so a change to it moves every button in them: the page
+  // can do that under a finger (focusing its own field opens a phone's keyboard). Any change settles them again. A tap on
+  // Send that closes the keyboard still counts: its click fires before the resize.
+  let viewportSeen = ""; // the viewport as the last event left it, kept whether or not the sheet is open
   const onViewportMove = () => {
-    if (!chat) return;
-    const top = Math.round(controls.chat.getBoundingClientRect().top - (globalThis.visualViewport?.offsetTop ?? 0));
-    if (top === sheetTopSeen) return; // only a move of the sheet itself on screen counts
-    sheetTopSeen = top;
-    if (!isShellPointerDown) settleSheet();
+    const view = globalThis.visualViewport;
+    const box = [innerWidth, innerHeight, view?.width, view?.height, view?.offsetLeft, view?.offsetTop, view?.scale].map((side) => Math.round((side ?? 0) * 100)).join();
+    if (box === viewportSeen) return; // the same change told twice (the window's event and the visual viewport's)
+    viewportSeen = box;
+    if (chat) settleSheet();
+    else settleMic(); // the toolbar and its mic ride the viewport's bottom too
   };
   addEventListener("resize", onViewportMove);
   globalThis.visualViewport?.addEventListener("resize", onViewportMove);
