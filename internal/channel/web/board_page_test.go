@@ -437,6 +437,12 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 		!strings.Contains(functionBody(t, shell, "function patchChatRow("), "return true;") {
 		t.Error("the page's crop, or its upload, reshapes the open sheet without a new wait")
 	}
+	// A selection C3 refused: its bar shuts (or, held open by a recording, waits again), and no command goes without it.
+	if !strings.Contains(functionBody(t, shell, "async function finishPencil("), "drawComposer();\n            settleSheet();") ||
+		!strings.Contains(functionBody(t, shell, "async function resolveSelectionRef("), "if (posted?.error) return { error: posted.error };") ||
+		!strings.Contains(functionBody(t, shell, "async function sendText("), "return tracked(part, isCommand, Promise.resolve({ error: resolved.error }));") {
+		t.Error("a refused selection leaves its bar as it was, or its command goes without it")
+	}
 }
 
 // The page names the chat's part and may give a title, one line and quick

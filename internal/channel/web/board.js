@@ -30,7 +30,8 @@
   const READ_AFTER_MS = 1000; // a part's replies count as read once its chat has shown this long in a visible tab
   const VOICE_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
   const VOICE_REASONS = { closed: "the board is read-only", rate: "too many this minute", too_big: "too long",
-    unreadable: "C3 couldn't read the recording", unauthorized: "signed out, reload to sign in", not_found: "this board can't be opened" };
+    unreadable: "C3 couldn't read the recording", unauthorized: "signed out, reload to sign in", not_found: "this board can't be opened",
+    selection: "its selection didn't reach C3" };
   // A voice note's line in the chat: the upload's status, then C3's (heard: the transcript). A part of a long recording
   // that never reached C3 is a voice act with its own status, cancelled or refused.
   const VOICE_STATES = { sending: "Sending…", sent: "Transcribing…", transcribing: "Transcribing…",
@@ -699,7 +700,12 @@
   /** Sends one recording. A part C3 refuses still reaches the session, as a line saying it was not sent. */
   async function upload({ part, blob, segment, hasMore, ref, sel, isCommand }) {
     const voice = { key: `voice-${++voiceKeys}`, part, segment, has_more: Boolean(hasMore) };
-    const resolvedRef = await resolveSelectionRef(sel, ref);
+    const resolved = await resolveSelectionRef(sel, ref);
+    if (resolved.error) { // the command's selection never reached C3: the note doesn't go without it
+      if (isCommand) noteCommand(part, { error: resolved.error });
+      return tellVoice({ ...voice, status: "not_sent", error: "selection" });
+    }
+    const resolvedRef = resolved.ref;
     const sent = await postVoice({ "Content-Type": blob.type, ...voiceHeaders({ part, segment, hasMore, ref: resolvedRef }) }, blob,
       (attempt) => tellVoice({ ...voice, status: "sending", attempt }));
     if (isCommand) noteCommand(part, sent);
@@ -1189,14 +1195,15 @@
   /** Resolves the ref for a command answering a selection: awaits its pencil POST, then up to PENCIL.cropWaitMs for its
    *  crop to be stored, so C3 attaches the crop to the command. */
   async function resolveSelectionRef(sel, fallbackRef) {
-    if (!sel) return fallbackRef;
+    if (!sel) return { ref: fallbackRef };
     let id = sel.id;
     if (!id && sel.postPromise) {
-      const posted = await sel.postPromise.catch(() => ({}));
+      const posted = await sel.postPromise.catch(() => ({ error: "offline" }));
+      if (posted?.error) return { error: posted.error }; // C3 refused the selection or never got it
       id = posted?.value?.id ?? sel.id;
     }
-    if (!id) return fallbackRef;
-    if (!heldKeys.has(sel.key)) return id;
+    if (!id) return { error: "offline" };
+    if (!heldKeys.has(sel.key)) return { ref: id };
     const started = performance.now();
     if (!crops.has(sel.key)) {
       await Promise.race([
@@ -1213,7 +1220,7 @@
       const remaining = Math.max(0, PENCIL.cropWaitMs - (performance.now() - started));
       if (remaining > 0) await Promise.race([upload, sleep(remaining)]);
     }
-    return id;
+    return { ref: id };
   }
 
   /** A drawn shape: the page names what lies under it, the found elements are boxed, the command bar opens IMMEDIATELY,
@@ -1261,8 +1268,18 @@
       if (isMine()) {
         stopPencil();
         selected = null;
-        if (chat?.part === part) drawComposer();
-        notify(`Selection not sent: ${CHAT_REASONS[error] ?? error}.`);
+        const why = `Selection not sent: ${CHAT_REASONS[error] ?? error}.`;
+        if (chat?.part === part && chat.isCommand && !closeChat()) { // the bar was this selection's: it shuts, the words wait
+          const isTyped = Boolean(drafts.get(part)?.trim());
+          if (isTyped) failures.set(part, `${why} Your text is back in the box.`);
+          notify(isTyped ? `${why} What you typed waits in “${titleOf(part)}”.` : why);
+        } else {
+          if (chat?.part === part) { // a recording holds the bar open: it loses its reply row on the network's timing
+            drawComposer();
+            settleSheet();
+          }
+          notify(why);
+        }
       }
       return releaseKeys();
     }
@@ -2215,12 +2232,21 @@
     replies.delete(part);
     controls.chatText.value = "";
     if (isCommand) sentCommand(part);
+    let finalRef = ref, isSelectionLost = false;
     const error = await deliver(part, { text, ref }, async () => {
-      const finalRef = await resolveSelectionRef(sel, ref);
+      const resolved = await resolveSelectionRef(sel, ref);
       letGoSelection(sel);
+      if (resolved.error) { // no command goes without its selection
+        isSelectionLost = true;
+        return tracked(part, isCommand, Promise.resolve({ error: resolved.error }));
+      }
+      finalRef = resolved.ref;
       return tracked(part, isCommand, postChecked({ op: "comment", part, text, ...(quote && { quote }), ...(finalRef && { ref: finalRef }) }));
     });
-    if (error) giveBack(part, { text, quote, ref: sel?.id ?? ref }, error, isCommand);
+    if (!error) return;
+    if (!isSelectionLost) return giveBack(part, { text, quote, ref: finalRef }, error, isCommand);
+    giveBack(part, { text, quote, ref: null }, error, false, "Selection not sent"); // its bar doesn't come back: the selection is gone
+    if (chat?.part === part) settleSheet(); // the words came back into the open sheet on the network's timing
   }
 
   /** An act's outcome, told to the narration first when it is a command. */
@@ -2249,8 +2275,16 @@
     replies.delete(part);
     controls.chatText.value = "";
     if (isCommand) sentCommand(part);
-    const finalRef = await resolveSelectionRef(sel, ref);
+    const resolved = await resolveSelectionRef(sel, ref);
     letGoSelection(sel);
+    if (resolved.error) { // no file goes as a command without its selection: the tray and the words wait
+      trays.set(part, [...items, ...(trays.get(part) ?? [])]);
+      if (isCommand) noteCommand(part, { error: resolved.error });
+      giveBack(part, { text, ref: null }, resolved.error, false, "Selection not sent");
+      if (chat?.part === part) settleSheet();
+      return undefined;
+    }
+    const finalRef = resolved.ref;
     let caption = text;
     const giveBackFrom = (index, error) => {
       trays.set(part, [...items.slice(index), ...(trays.get(part) ?? [])]); // what didn't go waits in the tray again
@@ -2277,7 +2311,7 @@
   /** An act C3 refused or never got: its text goes back into part's box ahead of whatever the owner typed since (and into
    *  the part's draft, so shutting the sheet keeps it), its quote and reply where they were (not a reply C3 found
    *  invalid), and the owner is told why. */
-  function giveBack(part, { text, quote, ref }, error, isCommand = false) {
+  function giveBack(part, { text, quote, ref }, error, isCommand = false, what = "Not sent") {
     if (isCommand && !chat) openCommand(part, "", false); // the bar stepped aside for the command: it comes back with it
     if (quote && !quotes.has(part)) quotes.set(part, quote);
     if (ref && error !== "invalid" && !replies.has(part)) replies.set(part, ref);
@@ -2286,7 +2320,7 @@
     const restored = text && typed.trim() ? `${text}\n\n${typed}` : text || typed;
     if (restored) drafts.set(part, restored);
     if (isShown) controls.chatText.value = restored;
-    tellFailure(part, "Not sent", error, Boolean(text));
+    tellFailure(part, what, error, Boolean(text));
   }
 
   /** What failed on part (what: "Not sent", …) and C3's rule why: in the sheet when it shows part; else a notice naming

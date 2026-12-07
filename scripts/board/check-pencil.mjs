@@ -9,7 +9,8 @@
 // posts a second crop and one for a key of its own), frees it once the selection ends, and shows it in the thread only
 // once C3 has it, so the agent got it with the command (a crop upload that fails shows nowhere and rides nothing). A
 // crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again. A part the page's
-// script draws isn't in the stored page, so a command on it is the whole page's.
+// script draws isn't in the stored page, so a command on it is the whole page's. A selection C3 refuses shuts its bar
+// and keeps the owner's words, and a command already on its way doesn't go without it.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -301,6 +302,55 @@ try {
     `the page's script marked #runtime as part "made-up" -> selection logged on part "${madeEntry?.part}"; command ${JSON.stringify(madeHeader)}`);
   await until(() => inFrame(`document.getElementById("runtime").textContent.startsWith("Changed by msg")`), "the fourth live change", 15000);
   await until(async () => (await text("narration-text")).startsWith("Changed #runtime"), "the fourth narration");
+
+  // 2d. C3 refuses a selection (held a while, then 400). Before the command: the bar shuts and the words wait. After the
+  // command left: nothing reaches the session, and the words come back.
+  let refuseAfterMs = 0;
+  const stopRefusing = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    if (!/"op":"pencil"/.test(params.request.postData ?? "")) {
+      browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+      return;
+    }
+    setTimeout(() => browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 400,
+      responseHeaders: [{ name: "Content-Type", value: "application/json" }], body: Buffer.from('{"error":"invalid"}').toString("base64") }, session)
+      .catch(() => {}), refuseAfterMs);
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+  const notice = () => text("notice");
+  const refusedBefore = received().length;
+  refuseAfterMs = 1500;
+  await click(await center("#pencil-rectangle"));
+  const pricing = await frameBox("#pricing-title");
+  await stroke([[pricing.x - 10, pricing.y - 8], [pricing.x + pricing.width / 2, pricing.y + 4], [pricing.x + pricing.width + 10, pricing.y + pricing.height + 8]]);
+  await until(() => shown("chat"), "the bar for the refused selection");
+  await inShell(`document.getElementById("chat-text").focus(), true`);
+  await send("Input.insertText", { text: "make the heading red" });
+  await until(async () => !(await shown("chat")), "the refused selection's bar to shut", 5000).catch(() => {});
+  await sleep(300);
+  const shutBar = { isShown: await shown("chat"), notice: await notice() };
+  report(!shutBar.isShown && shutBar.notice.startsWith("Selection not sent: C3 refused it. What you typed waits in") && received().length === refusedBefore, "refused",
+    `C3 refused the selection while the owner typed -> bar ${shutBar.isShown ? "still open" : "shut"}, notice "${shutBar.notice}", ${received().length - refusedBefore} lines at the session`);
+  if (shutBar.isShown) { // left open: shut it so the next case starts as an owner would
+    await sleep(600);
+    await click(await center("#chat-close"));
+    await until(async () => !(await shown("chat")), "the bar shut by hand");
+  }
+  refuseAfterMs = 3000;
+  await click(await center("#pencil-rectangle"));
+  await stroke([[pricing.x - 10, pricing.y - 8], [pricing.x + pricing.width / 2, pricing.y + 4], [pricing.x + pricing.width + 10, pricing.y + pricing.height + 8]]);
+  await until(() => shown("chat"), "the bar for the second refused selection");
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+  await send("Input.insertText", { text: "remove this heading" });
+  await sleep(700); // past the settle time
+  await click(await center("#chat-send"));
+  await until(async () => (await notice()).startsWith("Selection not sent in"), "the late refusal", 6000).catch(() => {});
+  await sleep(800);
+  const lateRefusal = await notice();
+  report(received().length === refusedBefore && lateRefusal.startsWith("Selection not sent in “The page”: C3 refused it. Your text is back in the box."), "refusedlate",
+    `the command left, then C3 refused its selection -> ${received().length - refusedBefore} lines at the session${received()[refusedBefore] ? ` (${JSON.stringify(received()[refusedBefore].Text.split("\n")[0])})` : ""}, notice "${lateRefusal}"`);
+  stopRefusing();
+  await send("Fetch.disable");
 
   // 3. Escape drops a drawing in progress; nothing is logged.
   const before = (await log()).length;
