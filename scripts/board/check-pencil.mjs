@@ -602,6 +602,42 @@ try {
     `the page answered with 6 attribute names of 50 000 characters (its hit test threw ${pageThrew} times) -> a ${longNames.bytes}-byte act, C3 answered ${longNames.status}, the bar ${longNames.isShown ? "open" : "shut"}`);
   await closeBar();
 
+  // 4d. A selection's picture stored while this tab's stream is down (another device sent it): no media event reaches the
+  // tab, so its row learns of the picture from /state as the stream comes back.
+  for (let i = 0; i < 2 && (await shown("chat")); i++) await closeBar(); // Escape puts a drawn shape down before the bar
+  await sleep(700); // the toolbar docks again as the bar shuts
+  await inFrame(`(() => { window.__toBlobHeld = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function (done) { done(null); }; return true; })()`);
+  await selectAround("#second");
+  await until(async () => (await log()).findLast((entry) => entry.op === "pencil")?.part === "two", "the selection on part two");
+  const awayEntry = (await log()).findLast((entry) => entry.op === "pencil");
+  await sleep(700);
+  await click(await center("#chat-expand"));
+  await until(async () => (await inShell(`document.getElementById("chat").dataset.mode`)) === "thread" && (await pencilRowImage()) !== null, "the selection's row in the thread");
+  const heldStreams = [];
+  const stopHoldingStreams = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    if (/\/events(\?|$)/.test(params.request.url)) heldStreams.push(params.requestId); // the stream stays down while the picture is stored
+    else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/events*", requestStage: "Request" }] });
+  fs.appendFileSync(control, "cut plan\n");
+  await until(async () => (await inShell("document.body.dataset.mode")) === "offline", "the tab offline");
+  const stored = await inShell(`(() => { const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+    return fetch(location.pathname + "/pencil/${awayEntry.id}/crop", { method: "POST", headers: { "Content-Type": "image/png" }, body: png }).then((r) => r.status); })()`);
+  await sleep(1000);
+  const whileAway = await pencilRowImage();
+  stopHoldingStreams();
+  await send("Fetch.disable"); // the held stream goes on
+  await until(async () => (await inShell("document.body.dataset.mode")) !== "offline", "the tab back online", 20000).catch(() => {});
+  await until(async () => (await pencilRowImage())?.src, "the picture in the row", 4000).catch(() => {});
+  const afterAway = await pencilRowImage();
+  const serverAway = (await log()).find((entry) => entry.id === awayEntry.id);
+  await inFrame(`(HTMLCanvasElement.prototype.toBlob = window.__toBlobHeld, true)`);
+  report(stored < 300 && !whileAway?.src && Boolean(serverAway?.has_media) && Boolean(afterAway?.src), "awaycrop",
+    `the picture was stored (${stored}) while the stream was down (row ${whileAway?.src ? "had" : "without"} it, C3's line has_media ${serverAway?.has_media}) -> `
+    + `back online, the row ${afterAway?.src ? "shows it" : "still without it"}`);
+  await closeBar();
+
   report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
 } catch (error) {
   report(false, "run", error.stack ?? String(error));

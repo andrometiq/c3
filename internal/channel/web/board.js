@@ -2924,6 +2924,17 @@
   function catchUp(fresh) {
     Object.assign(state, { cap: fresh.cap, title: fresh.title });
     const seen = lastSeq;
+    // A line already held may have gained or lost its picture while the stream was down (the replay brings lines, never a
+    // media event): C3's word in /state stands, and the rows redraw with the batch below.
+    let isGainedInThread = false;
+    for (const line of fresh.log) {
+      const held = logById.get(line.id);
+      if (!held || held === line) continue;
+      if (!held.has_media && line.has_media && held.part === chat?.part) isGainedInThread = true;
+      held.has_media = Boolean(line.has_media);
+      if (line.media_mime) held.media_mime = line.media_mime;
+      else delete held.media_mime;
+    }
     isBatching = true;
     try {
       for (const entry of fresh.log) receive(entry.dir === "in" && entry.op !== "edit" ? "action" : entry.op, entry, false);
@@ -2935,6 +2946,7 @@
     receive("status", fresh);
     drawBadge();
     drawChat();
+    if (isGainedInThread && controls.chat.dataset.mode === "thread") settleSheet(); // as sendCrop's: a row gained its picture
     if (narration) drawNarration();
     if (fresh.rev === state.rev) return;
     const { rev } = fresh; // its page line fell out of the history: show that revision from scratch

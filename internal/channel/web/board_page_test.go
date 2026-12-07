@@ -553,6 +553,22 @@ func TestEveryStreamOpenReadsTheStateAgain(t *testing.T) {
 	}
 }
 
+// A picture stored while the tab's stream was down reaches its row: the replay
+// brings no media event, so catchUp takes has_media and media_mime from /state
+// for the lines it already holds, both ways.
+func TestCatchUpRefreshesHeldPictures(t *testing.T) {
+	body := functionBody(t, readPage(t, "board.js"), "function catchUp(")
+	for _, want := range []string{
+		"held.has_media = Boolean(line.has_media);",
+		"if (line.media_mime) held.media_mime = line.media_mime;\n      else delete held.media_mime;",
+		`if (isGainedInThread && controls.chat.dataset.mode === "thread") settleSheet();`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("catchUp lacks %q", want)
+		}
+	}
+}
+
 // The shell passes on an attribute name from the page only in an attribute's
 // shape (C3 alone decides which names count), so a page can't make its own
 // selections too long to send.
