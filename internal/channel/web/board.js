@@ -57,6 +57,7 @@
   const CHAT_REASONS = { closed: "the board is read-only", rate: "too many this minute, wait a moment", too_big: "too long",
     offline: "C3 can't be reached, try again", invalid: "C3 refused it" };
   const GENERAL = "general"; // the board-level chat: the circle's "Talk to the agent"
+  const CROP_CAPTION = "Drawn by the page"; // a selection's crop is the page's picture of the area, never C3's screenshot
   const GENERAL_TITLE = "General";
   const THREAD_OPS = new Set(["comment", "tap", "approve", "voice", "voice_ended", "message", "page", "file", "pencil"]);
   // Replies: on touch a message is picked by a swipe right of swipePx; the owner's acts that may answer one.
@@ -98,7 +99,7 @@
     "pencil-rectangle", "magic-mic", "magic-camera", "magic-attach", "magic-narrate", "magic-chat", "pencil-layer", "pencil-stage", "pencil-ink", "pencil-picks",
     "pencil-hint", "narration", "narration-label", "narration-said", "narration-text", "narration-close", "narration-play", "narration-bars",
     "narration-open", "camera", "camera-view", "camera-clock", "camera-note", "camera-photo", "camera-video", "camera-close", "camera-shutter",
-    "camera-flip", "camera-file", "lightbox", "lightbox-img", "lightbox-close"]
+    "camera-flip", "camera-file", "lightbox", "lightbox-img", "lightbox-caption", "lightbox-close"]
     .map((id) => [id.replace(/-(\w)/g, (_, letter) => letter.toUpperCase()), document.getElementById(id)]));
   const early = [];
   let state = null; // /state, kept current from the stream: the one copy this shell holds
@@ -130,7 +131,7 @@
   const heldKeys = new Map(); // selection key -> how many commands on their way hold it
   const crops = new Map(); // selection key -> { blob, mime, url }
   const cropUploads = new Map(); // selection key -> its one upload to C3
-  const cropOutcomes = new Map(); // selection key -> "stored" or "failed", once its upload is through
+  const cropOutcomes = new Map(); // selection key -> "stored" or "failed" once its upload is through, "none" if the page drew none
   const cropWaiters = new Map(); // selection key -> [resolve]
   // Cached theme / canvas state (refreshed only on prefers-color-scheme or reduced-motion change, never in hot loops).
   const inkCtx = controls.pencilInk.getContext("2d");
@@ -1121,7 +1122,12 @@
    *  second crop for the key, or one for any other key, is dropped. */
   function onPencilCrop(message) {
     const { key, mime, bytes } = message ?? {};
-    if (!heldKeys.has(key) || crops.has(key) || (mime !== "image/webp" && mime !== "image/png")) return;
+    if (!heldKeys.has(key) || crops.has(key) || cropOutcomes.has(key)) return;
+    if (bytes === undefined || bytes === null) { // the page couldn't draw it: no command waits for it, and none comes later
+      cropOutcomes.set(key, "none");
+      return notifyCropWaiters(key);
+    }
+    if (mime !== "image/webp" && mime !== "image/png") return;
     if (!(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || bytes.byteLength > PENCIL.cropMaxBytes) return;
     const blob = new Blob([bytes], { type: mime });
     crops.set(key, { blob, mime, url: URL.createObjectURL(blob) });
@@ -1205,7 +1211,7 @@
     if (!id) return { error: "offline" };
     if (!heldKeys.has(sel.key)) return { ref: id };
     const started = performance.now();
-    if (!crops.has(sel.key)) {
+    if (!crops.has(sel.key) && !cropOutcomes.has(sel.key)) {
       await Promise.race([
         new Promise((resolve) => {
           const list = cropWaiters.get(sel.key) ?? [];
@@ -1686,14 +1692,16 @@
     return answered && (localMedia.has(answered) || logById.get(answered)?.has_media) ? mediaURL(answered) : "";
   }
 
-  /** A selection's crop as C3 stored it, marked as the page's drawing. */
+  /** A selection's crop as C3 stored it, with a caption under it saying the page drew it (a phone shows no hover
+   *  title). */
   function cropThumb(id) {
-    const img = mediaThumb(id, "The marked area, as the page drew it");
-    if (img) img.title = "Drawn by the page";
-    return img;
+    const img = mediaThumb(id, "The marked area, as the page drew it", CROP_CAPTION);
+    if (!img) return null;
+    img.title = CROP_CAPTION;
+    return element("figure", "chat-crop", img, element("figcaption", "", CROP_CAPTION));
   }
 
-  function mediaThumb(id, alt) {
+  function mediaThumb(id, alt, caption = "") {
     const url = mediaURL(id);
     if (!url) return null;
     const img = document.createElement("img");
@@ -1702,12 +1710,14 @@
     img.decoding = "async";
     img.alt = alt;
     if (!applyMediaSrc(img, url)) return null;
-    img.addEventListener("click", () => openLightbox(url));
+    img.addEventListener("click", () => openLightbox(url, caption));
     return img;
   }
 
-  function openLightbox(url) {
+  function openLightbox(url, caption = "") {
     if (!applyMediaSrc(controls.lightboxImg, url)) return;
+    controls.lightboxCaption.textContent = caption;
+    controls.lightboxCaption.hidden = !caption;
     controls.lightbox.hidden = false;
     controls.lightboxClose.focus();
   }
@@ -2726,7 +2736,8 @@
   });
   controls.chatReplyThumb.addEventListener("click", () => {
     const url = replyThumbURL();
-    if (url) openLightbox(url);
+    const isCrop = selected?.part === chat?.part || logById.get(answering(chat?.part))?.op === "pencil";
+    if (url) openLightbox(url, isCrop ? CROP_CAPTION : "");
   });
   controls.lightboxClose.addEventListener("click", closeLightbox);
   controls.lightbox.addEventListener("click", (event) => { if (event.target === controls.lightbox) closeLightbox(); });

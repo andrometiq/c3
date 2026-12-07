@@ -30,6 +30,7 @@ type fakeHost struct {
 	registered      bool
 	allowed         bool
 	gate            channel.GateInboundDecision
+	onGate          func(*c3types.Inbound) // runs as the gate is asked, after C3 admitted the act and before its line is logged
 	emitResults     []bool
 	emitted         []*c3types.Inbound
 	sources         []*intake.Source // each emitted inbound's source, nil for none
@@ -83,7 +84,10 @@ func (host *fakeHost) Done() <-chan struct{} {
 
 func (*fakeHost) NotifyHealth(c3types.HealthEvent) {}
 
-func (host *fakeHost) GateInbound(*c3types.Inbound) channel.GateInboundDecision {
+func (host *fakeHost) GateInbound(inbound *c3types.Inbound) channel.GateInboundDecision {
+	if host.onGate != nil {
+		host.onGate(inbound)
+	}
 	return host.gate
 }
 

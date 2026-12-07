@@ -1023,8 +1023,9 @@
   /** Captures a cropped screenshot of the marked region inside the sandboxed iframe (respecting CSP img-src data:)
    *  with the user's Magic Pencil contour drawn on top, and transfers it zero-copy to the shell. */
   async function captureCrop({ key, kind, points }) {
+    const noCrop = () => parent.postMessage({ op: "pencil_crop", c3: "pencil_crop", key }, "*"); // nothing waits for a crop that won't come
     try {
-      if (!Array.isArray(points) || points.length < 3 || !document.documentElement) return;
+      if (!Array.isArray(points) || points.length < 3 || !document.documentElement) return noCrop();
       const rawBounds = boxOf(points);
       const pad = PENCIL.cropPadPx;
       const x = Math.max(0, Math.floor(rawBounds.x - pad));
@@ -1118,7 +1119,7 @@
       canvas.width = outW;
       canvas.height = outH;
       const ctx = canvas.getContext("2d");
-      if (!ctx) return;
+      if (!ctx) return noCrop();
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, outW, outH);
       ctx.drawImage(img, 0, 0, outW, outH);
@@ -1146,13 +1147,13 @@
       const toBlob = (mime, quality) => new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
       let blob = await toBlob("image/webp", 0.85);
       if (!blob || (blob.type !== "image/webp" && blob.type !== "image/png")) blob = await toBlob("image/png");
-      if (!blob) return;
+      if (!blob) return noCrop();
       if (blob.size > PENCIL.cropMaxBytes) blob = await toBlob("image/webp", 0.6);
-      if (!blob || blob.size > PENCIL.cropMaxBytes) return;
+      if (!blob || blob.size > PENCIL.cropMaxBytes) return noCrop();
       const mime = blob.type === "image/webp" ? "image/webp" : "image/png";
       const bytes = await blob.arrayBuffer();
       parent.postMessage({ op: "pencil_crop", c3: "pencil_crop", key, mime, width: outW, height: outH, bytes }, "*", [bytes]);
-    } catch { /* exotic page feature: never break selection */ }
+    } catch { noCrop(); /* exotic page feature: never break selection */ }
   }
 
   /** A short outline on a part C3 just changed or brought into view. */

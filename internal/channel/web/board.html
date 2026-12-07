@@ -154,6 +154,9 @@ svg { fill: currentColor; }
 #lightbox { position: fixed; z-index: 6; inset: 0; display: grid; place-items: center; padding: 24px; background: rgb(0 0 0 / 84%); cursor: zoom-out; }
 #lightbox-img { max-width: min(94vw, 1100px); max-height: 88dvh; border-radius: 10px; box-shadow: 0 12px 40px rgb(0 0 0 / 55%); object-fit: contain;
   background: var(--paper); cursor: default; }
+#lightbox-caption { margin: 8px 0 0; color: #fff; font-size: 14px; text-align: center; }
+.chat-crop { margin: 0; }
+.chat-crop figcaption { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
 #lightbox-close { position: fixed; top: calc(12px + env(safe-area-inset-top)); right: calc(12px + env(safe-area-inset-right)); background: rgb(0 0 0 / 55%); color: #fff; }
 /* The composer, as in Telegram: while the box is empty its button is the mic, and typing turns it into Send. While the
    mic records, the box gives way to Cancel, the time and a wave that moves with the owner's voice. */
@@ -334,7 +337,7 @@ svg { fill: currentColor; }
 <button id="status" type="button" popovertarget="panel" aria-label="Board status"><span id="dot"></span><span id="badge" hidden></span></button>
 <div id="panel" popover><strong id="title">Board</strong><p class="session"><span id="session-dot"></span><span id="session">Connecting…</span></p><p id="typing" hidden>Typing…</p><ul id="unread" aria-label="Replies you haven't read" hidden></ul><button id="talk" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2Z"/></svg>Talk to the agent</button><p id="notice"></p><label id="aloud-row"><input id="aloud" type="checkbox"> Narration: read replies aloud</label><button id="close" type="button" hidden>Make read-only</button><p id="waiting"></p></div>
 <p id="toast" role="status" hidden></p>
-<div id="lightbox" role="dialog" aria-modal="true" aria-label="Image preview" hidden><img id="lightbox-img" alt="Expanded image"><button id="lightbox-close" class="round" type="button" aria-label="Close image preview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
+<div id="lightbox" role="dialog" aria-modal="true" aria-label="Image preview" hidden><img id="lightbox-img" alt="Expanded image"><p id="lightbox-caption" hidden></p><button id="lightbox-close" class="round" type="button" aria-label="Close image preview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
 <audio id="player" preload="auto" hidden></audio>
 <script src="/board/assets/board.js"></script>
 </body>

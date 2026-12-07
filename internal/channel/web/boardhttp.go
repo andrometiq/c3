@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"cmp"
+	"crypto/hmac"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
@@ -765,12 +766,18 @@ func (c *Channel) handleBoardMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ref boardMediaRef
+	var etag string
 	err := c.board.withBoardNamed(name, func(board *boardState) error {
 		found, exists := board.media[id]
 		if !exists || !isBoardRasterImageMIME(found.MIME) {
 			return errNoBoard
 		}
 		ref = found
+		// Keyed by this state's board key, so it never gives the file id away and a wiped and recreated board's
+		// entry never matches a picture cached before.
+		tag := hmac.New(sha256.New, c.board.key)
+		_, _ = fmt.Fprintf(tag, "media\x00%d\x00%d\x00%s", board.record.Number, id, found.FileID)
+		etag = fmt.Sprintf(`"m-%x"`, tag.Sum(nil)[:16])
 		return nil
 	})
 	if err != nil {
@@ -793,12 +800,19 @@ func (c *Channel) handleBoardMedia(w http.ResponseWriter, r *http.Request) {
 		writeBoardError(w, http.StatusNotFound, "not_found")
 		return
 	}
+	// The owner's pictures are private and asked for again each time: after
+	// sign-out or a revoked session a browser keeps none it can show unchecked.
+	// What an id serves never changes (one crop per selection, one file per
+	// act), so a revalidation is a 304.
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Header().Set("Content-Type", ref.MIME)
 	w.Header().Set("Content-Disposition", "inline")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// Immutable because what an id serves never changes: a selection takes one
-	// crop (handleBoardPencilCrop refuses a second), a file act one file.
-	w.Header().Set("Cache-Control", "private, max-age=3600, immutable")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, file)
 }

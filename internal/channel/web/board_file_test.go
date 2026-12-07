@@ -572,6 +572,37 @@ func TestBoardMediaIndexDropsWhatRetentionPruned(t *testing.T) {
 	}
 }
 
+// A command answering a selection marks it answered as C3 admits it, before
+// its line is logged: a crop that comes in between is refused, so the crop the
+// agent got with the command (here none) is the only one the selection has.
+func TestACropBetweenTheCommandAndItsLineIsRefused(t *testing.T) {
+	c, host, cookie := newBoardTest(t)
+	createBoard(t, c, "site")
+	pencilID := acceptedID(t, postAct(c, cookie, "site", pencilBody("pen-gap", "2", freeformSelection)))
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("G", 32))
+	var between *httptest.ResponseRecorder
+	host.onGate = func(inbound *c3types.Inbound) {
+		if between == nil && strings.Contains(inbound.Text, "fix spacing") {
+			between = postPencilCrop(c, cookie, "site", pencilID, png, "http://127.0.0.1:8371")
+		}
+	}
+	command := postAct(c, cookie, "site", `{"client_id":"cmd-gap","op":"comment","part":"2","text":"fix spacing","ref":`+itoa(pencilID)+`}`)
+	host.onGate = nil
+	if command.Code != http.StatusAccepted {
+		t.Fatalf("command=%d %s", command.Code, command.Body)
+	}
+	if between == nil || between.Code != http.StatusConflict {
+		code := 0
+		if between != nil {
+			code = between.Code
+		}
+		t.Fatalf("a crop posted after the command was admitted, before its line=%d, want 409", code)
+	}
+	if w := getBoardMedia(c, cookie, "site", pencilID); w.Code != http.StatusNotFound {
+		t.Fatalf("GET media of the refused crop=%d, want 404", w.Code)
+	}
+}
+
 func postPencilCrop(c *Channel, cookie *http.Cookie, name string, id int64, body []byte, origin string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/board/%s/pencil/%d/crop", name, id), bytes.NewReader(body))
 	r.RemoteAddr = "192.0.2.1:1234"
@@ -733,8 +764,22 @@ func TestBoardPencilCropAndMediaEndpoint(t *testing.T) {
 		mediaResp.Header().Get("Content-Type") != "image/png" ||
 		mediaResp.Header().Get("Content-Disposition") != "inline" ||
 		mediaResp.Header().Get("X-Content-Type-Options") != "nosniff" ||
-		mediaResp.Header().Get("Cache-Control") != "private, max-age=3600, immutable" {
+		mediaResp.Header().Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("GET media=%d headers=%v len=%d", mediaResp.Code, mediaResp.Header(), mediaResp.Body.Len())
+	}
+	// The owner's pictures are asked for again each time (a browser keeps none it can show unchecked after sign-out);
+	// the ETag answers a revalidation and never gives the file id away.
+	mediaTag := mediaResp.Header().Get("ETag")
+	if sum := sha256.Sum256(validPNG); !regexp.MustCompile(`^"m-[0-9a-f]{32}"$`).MatchString(mediaTag) || strings.Contains(mediaTag, hex.EncodeToString(sum[:16])) {
+		t.Fatalf("GET media ETag=%q", mediaTag)
+	}
+	revalidate := httptest.NewRequest(http.MethodGet, "/board/site/media/"+itoa(pencilID), nil)
+	revalidate.AddCookie(cookie)
+	revalidate.Header.Set("If-None-Match", mediaTag)
+	notModified := httptest.NewRecorder()
+	c.routes().ServeHTTP(notModified, revalidate)
+	if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 {
+		t.Fatalf("GET media with its ETag=%d (%d bytes), want 304", notModified.Code, notModified.Body.Len())
 	}
 
 	// Uploaded raster image file act is also indexed and served via GET /media/{id},

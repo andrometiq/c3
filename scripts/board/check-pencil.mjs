@@ -144,7 +144,7 @@ try {
     return true; })()`);
   await inFrame(`(() => { window.__keys = []; addEventListener("message", (event) => { if (event.data?.c3 === "pencil") window.__keys.push(event.data.pencil.key); }); return true; })()`);
   const pencilRowImage = () => inShell(`(() => { const row = [...document.querySelectorAll("#chat-lines .msg.mine")].findLast((r) => r.querySelector(".label")?.textContent === "Magic Pencil");
-    const img = row?.querySelector("img"); return row ? { src: img?.getAttribute("src") ?? null, title: img?.title ?? null } : null; })()`);
+    const img = row?.querySelector("img"); return row ? { src: img?.getAttribute("src") ?? null, title: img?.title ?? null, caption: row.querySelector("figcaption")?.textContent ?? null } : null; })()`);
 
   // 1. Freeform around the title, a typed command.
   const isMenu = await shown("pencil-freeform");
@@ -176,6 +176,14 @@ try {
   await sleep(400);
   const afterForged = await inShell(`({ blobs: window.__blobs.length, posts: window.__cropPosts, thumb: document.getElementById("chat-reply-thumb").getAttribute("src") })`);
   const storedRow = await pencilRowImage();
+  // The owner sees in words that the page drew it: under the thread picture, and on the enlarged one.
+  await click(await center("#chat-reply-thumb"));
+  const enlarged = await inShell(`({ isOpen: !document.getElementById("lightbox").hidden, caption: (() => { const c = document.getElementById("lightbox-caption"); return c && !c.hidden && c.checkVisibility() ? c.textContent : null; })() })`);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await sleep(200);
+  report(enlarged.isOpen && enlarged.caption === "Drawn by the page" && storedRow?.caption === "Drawn by the page" && await shown("chat"), "cropsays",
+    `thread picture caption "${storedRow?.caption}"; the reply bar's picture enlarged -> caption "${enlarged.caption}"; Escape -> the bar still open ${await shown("chat")}`);
   report(firstCrop.blobs === 1 && firstCrop.posts === 1 && Boolean(forgedKey) && afterForged.blobs === 1 && afterForged.posts === 1 && afterForged.thumb === firstCrop.url
     && storedRow?.src?.endsWith(`/media/${pencilEntry.id}`) && storedRow.title === "Drawn by the page", "onecrop",
     `the page's crop -> ${firstCrop.blobs} blob, ${firstCrop.posts} upload; the page's script posted a second crop for key ${forgedKey ? "(heard)" : "(none)"} and one for a made-up key -> `
@@ -383,6 +391,30 @@ try {
   await sleep(600);
   await click(await center("#chat-close"));
   await until(async () => !(await shown("chat")), "the thread shut");
+
+  // 2f. A page whose crop can't be drawn (its canvas gives no picture): the SDK says so, and the command doesn't wait the
+  // 600 ms the shell gives a crop on its way.
+  await inFrame(`(() => { window.__toBlobAgain = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function (done) { done(null); }; return true; })()`);
+  await inShell(`(() => { window.__commandPostedAt = 0; window.__sendPressedAt = 0; const get = window.fetch.bind(window);
+    window.fetch = (input, init) => { if (String(input).endsWith("/act") && /"op":"comment"/.test(init?.body ?? "")) window.__commandPostedAt = performance.now(); return get(input, init); };
+    document.getElementById("chat-send").addEventListener("pointerdown", (event) => { window.__sendPressedAt = event.timeStamp; }, true);
+    return true; })()`);
+  const nocaptureBefore = received().length;
+  await click(await center("#pencil-rectangle"));
+  const heading = await frameBox("#pricing-title");
+  await stroke([[heading.x - 10, heading.y - 8], [heading.x + heading.width / 2, heading.y + 4], [heading.x + heading.width + 10, heading.y + heading.height + 8]]);
+  await until(() => shown("chat"), "the bar on a page that can't draw its crop");
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+  await send("Input.insertText", { text: "make the heading larger" });
+  await sleep(900); // past the settle time, and the page's answer that it has no crop
+  await click(await center("#chat-send"));
+  await until(() => received().length > nocaptureBefore, "the command with no crop", 10000).catch(() => {});
+  const waited = await inShell(`Math.round(window.__commandPostedAt - window.__sendPressedAt)`);
+  await inFrame(`(HTMLCanvasElement.prototype.toBlob = window.__toBlobAgain, true)`);
+  const noCropLine = received()[nocaptureBefore];
+  report(Boolean(noCropLine) && !noCropLine.Attachments?.length && waited >= 0 && waited < 300, "nocapture",
+    `the page couldn't draw its crop -> the command posted ${waited} ms after Send, with ${noCropLine?.Attachments?.length ?? 0} attachments`);
+  await until(async () => (await text("narration-text")).startsWith("Changed #pricing-title"), "the narration after the command with no crop", 15000).catch(() => {});
 
   // 3. Escape drops a drawing in progress; nothing is logged.
   const before = (await log()).length;
