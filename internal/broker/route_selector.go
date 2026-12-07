@@ -2,6 +2,7 @@ package broker
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -41,34 +42,47 @@ func sameRouteOrder(a, b []RouteKey) bool {
 	return true
 }
 
-func sameRouteSet(a, b []RouteKey) bool {
-	if len(a) != len(b) {
-		return false
+// recordedBoardsNotHeld compares a session's record with the stub's held set.
+// isMatch is true when every held route is recorded, every recorded route the
+// stub does not hold is a board, and the held output is the recorded output
+// unless the recorded output is one of those boards. unheld lists those boards
+// in record order. A replay never carries a board (only recovery restores one),
+// so a board missing from the held set says nothing about whose routes these
+// are; any other difference does.
+func recordedBoardsNotHeld(attachment mappings.SessionAttachment, stub *Stub) (unheld []RouteKey, isMatch bool) {
+	routes, output := stub.RouteSnapshot()
+	if output == nil {
+		return nil, false
 	}
-	want := make(map[RouteKey]struct{}, len(a))
-	for _, route := range a {
-		want[route] = struct{}{}
+	held := make(map[RouteKey]bool, len(routes))
+	for _, route := range routes {
+		held[route] = true
 	}
-	for _, route := range b {
-		if _, ok := want[route]; !ok {
-			return false
+	recorded := make(map[RouteKey]bool)
+	for _, ref := range routeRefsFromSessionAttachment(attachment) {
+		key := routeKeyFromRef(ref)
+		if recorded[key] {
+			continue
+		}
+		recorded[key] = true
+		if held[key] {
+			continue
+		}
+		if !isBoardRoute(key) {
+			return nil, false
+		}
+		unheld = append(unheld, key)
+	}
+	for _, route := range routes {
+		if !recorded[route] {
+			return nil, false
 		}
 	}
-	return true
-}
-
-func sessionAttachmentMatchesStub(attachment mappings.SessionAttachment, stub *Stub) bool {
-	refs := routeRefsFromSessionAttachment(attachment)
-	stored := make([]RouteKey, 0, len(refs))
-	for _, ref := range refs {
-		stored = append(stored, routeKeyFromRef(ref))
-	}
-	routes, output := stub.RouteSnapshot()
-	if !sameRouteSet(stored, routes) {
-		return false
-	}
 	storedOutput := routeKeyFromSessionAttachment(attachment)
-	return output != nil && *output == storedOutput
+	if *output != storedOutput && !slices.Contains(unheld, storedOutput) {
+		return nil, false
+	}
+	return unheld, true
 }
 
 // resolveHeldRoute is the trust boundary for caller-supplied route selectors.

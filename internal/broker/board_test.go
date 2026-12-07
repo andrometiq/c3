@@ -212,6 +212,23 @@ var (
 	secondBoard = boardRouteKey(2)
 )
 
+// sameRouteSet reports whether a and b hold the same routes in any order.
+func sameRouteSet(a, b []RouteKey) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	want := make(map[RouteKey]struct{}, len(a))
+	for _, route := range a {
+		want[route] = struct{}{}
+	}
+	for _, route := range b {
+		if _, ok := want[route]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func storedRoutes(t *testing.T, b *Broker, sid string) []RouteKey {
 	t.Helper()
 	sa, ok := b.Mappings().LookupSessionAttachment("claude", sid)
@@ -620,6 +637,289 @@ func TestBrokerRestartRestoresTopicAndBoards(t *testing.T) {
 			}
 			if output := stub.OutputRoute(); output == nil || *output != c3TopicKey {
 				t.Fatalf("output after restart=%v, want the topic", output)
+			}
+		})
+	}
+}
+
+var (
+	restartTopicRef   = mappings.RouteRef{Channel: "telegram", ChatID: -100, TopicID: ptrI64Val(281), Name: "c3", Group: "main"}
+	restartFeatureRef = mappings.RouteRef{Channel: "telegram", ChatID: -200, TopicID: ptrI64Val(412), Name: "feature-x", Group: "work"}
+	restartWebRef     = mappings.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
+	restartPlanRef    = mappings.RouteRef{Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan"}
+	restartNotesRef   = mappings.RouteRef{Channel: channel.BoardChannelName, ChatID: 2, Name: "board:notes"}
+)
+
+// seedRestartRecord writes boardSession's record as the broker left it before
+// a restart.
+func seedRestartRecord(b *Broker, output mappings.RouteRef, routes ...mappings.RouteRef) {
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.UpsertSessionAttachment("claude", boardSession, mappings.SessionAttachment{
+			Channel: output.Channel, ChatID: output.ChatID, TopicID: output.TopicID, Name: output.Name, Group: output.Group,
+			CWD: boardCWD, LastAttachedAt: time.Now().UTC(), Output: &output, Routes: routes,
+		})
+	})
+}
+
+// claimGeneration is the stub's claim sequence for key, 0 when not held. A
+// route released and claimed again gets a new one.
+func claimGeneration(stub *Stub, key RouteKey) uint64 {
+	stub.stubMu.Lock()
+	defer stub.stubMu.Unlock()
+	if !stub.hasRouteLocked(key) {
+		return 0
+	}
+	return stub.claimGenerations[key]
+}
+
+// restartReplayThenRecover is a broker restart as a claude adapter drives it:
+// a fresh connection, its remembered topic attach replayed (a board is never
+// replayed), then recover_session. It returns the replayed topic's claim
+// generation from before the recover.
+func restartReplayThenRecover(t *testing.T, b *Broker, topic mappings.RouteRef) (*Stub, ipc.RecoverSessionResp, uint64) {
+	t.Helper()
+	peer, stub, _ := connectSession(t, b, 101, boardCWD, "")
+	if attached := attachVia(t, peer, ipc.AttachReq{TopicID: topic.TopicID, Group: topic.Group, ChatID: topic.ChatID, Replay: true}); !attached.OK {
+		t.Fatalf("replay refused: %+v", attached)
+	}
+	replayed := claimGeneration(stub, routeKeyFromRef(topic))
+	if replayed == 0 {
+		t.Fatal("the replay did not claim the topic")
+	}
+	if err := peer.WriteJSON(ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: boardSession, CWD: boardCWD}); err != nil {
+		t.Fatal(err)
+	}
+	var resp ipc.RecoverSessionResp
+	if err := json.Unmarshal(readOp(t, peer, ipc.OpRecoverSessionResult), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Err != "" {
+		t.Fatalf("recover: %s", resp.Err)
+	}
+	return stub, resp, replayed
+}
+
+// recoverWelcomes waits for the async welcome and returns every resume welcome
+// sent to telegram.
+func recoverWelcomes(telegram *fakeChannel, wait time.Duration) []c3types.ReplyArgs {
+	time.Sleep(wait)
+	var welcomes []c3types.ReplyArgs
+	for _, reply := range telegram.sendRepliesSnapshot() {
+		if strings.HasPrefix(reply.Text, "🔄") {
+			welcomes = append(welcomes, reply)
+		}
+	}
+	return welcomes
+}
+
+func recordedOutput(t *testing.T, b *Broker) RouteKey {
+	t.Helper()
+	sa, ok := b.Mappings().LookupSessionAttachment("claude", boardSession)
+	if !ok {
+		t.Fatal("no record")
+	}
+	return routeKeyFromSessionAttachment(sa)
+}
+
+// After a restart the adapter replays its topic and never a board. A record
+// that also names boards is the same session, not another: the replayed claim
+// stays, the boards come back beside it (and the output, if it was a board), and
+// nothing is posted in the topic.
+func TestBrokerRestartKeepsTheReplayedTopicAndRestoresBoardsQuietly(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		output     mappings.RouteRef
+		wantOutput RouteKey
+	}{
+		{name: "topic output", output: restartTopicRef, wantOutput: c3TopicKey},
+		{name: "board output", output: restartPlanRef, wantOutput: firstBoard},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, telegram, _, boards := newBoardBroker(t)
+			boards.mustCreate(t, "plan", sessionOwner)
+			boards.mustCreate(t, "notes", sessionOwner)
+			seedRestartRecord(b, tc.output, restartTopicRef, restartPlanRef, restartNotesRef)
+
+			stub, resp, replayed := restartReplayThenRecover(t, b, restartTopicRef)
+
+			if resp.Recovered {
+				t.Fatalf("recover=%+v, want the quiet attach-first answer", resp)
+			}
+			if got := claimGeneration(stub, c3TopicKey); got != replayed {
+				t.Fatalf("the replayed topic claim was released and claimed again (generation %d, then %d)", replayed, got)
+			}
+			want := []RouteKey{c3TopicKey, firstBoard, secondBoard}
+			if !sameRouteSet(stub.Routes(), want) {
+				t.Fatalf("held=%v, want the topic and both boards", stub.Routes())
+			}
+			for _, key := range want {
+				if holder, held := b.Routes.Holder(key); !held || holder != stub {
+					t.Fatalf("%s held=%v by %v, want this session", routeKeyStr(key), held, holder)
+				}
+			}
+			if output := stub.OutputRoute(); output == nil || *output != tc.wantOutput {
+				t.Fatalf("output=%v, want %s", output, routeKeyStr(tc.wantOutput))
+			}
+			if got := storedRoutes(t, b, boardSession); !sameRouteSet(got, want) {
+				t.Fatalf("record=%v, want the topic and both boards", got)
+			}
+			if got := recordedOutput(t, b); got != tc.wantOutput {
+				t.Fatalf("recorded output=%s, want %s", routeKeyStr(got), routeKeyStr(tc.wantOutput))
+			}
+			if welcomes := recoverWelcomes(telegram, 200*time.Millisecond); len(welcomes) != 0 {
+				t.Fatalf("a broker restart posted the resume welcome: %+v", welcomes)
+			}
+		})
+	}
+}
+
+// The restored boards are claimed the way recovery claims them: a closed board
+// and one another session made stay unclaimed, and the topic stays as it was.
+func TestBrokerRestartLeavesBoardsTheSessionMayNotHold(t *testing.T) {
+	b, telegram, _, boards := newBoardBroker(t)
+	boards.mustCreate(t, "plan", sessionOwner)
+	boards.mustCreate(t, "notes", channel.BoardOwner{CLI: "claude", SessionID: "another-session", CWD: boardCWD})
+	boards.markClosed("plan")
+	seedRestartRecord(b, restartPlanRef, restartTopicRef, restartPlanRef, restartNotesRef)
+
+	stub, resp, replayed := restartReplayThenRecover(t, b, restartTopicRef)
+
+	if resp.Recovered {
+		t.Fatalf("recover=%+v, want the quiet attach-first answer", resp)
+	}
+	if got := claimGeneration(stub, c3TopicKey); got != replayed {
+		t.Fatalf("the replayed topic claim was released and claimed again (generation %d, then %d)", replayed, got)
+	}
+	if routes := stub.Routes(); len(routes) != 1 || routes[0] != c3TopicKey {
+		t.Fatalf("held=%v, want the topic alone", routes)
+	}
+	for _, key := range []RouteKey{firstBoard, secondBoard} {
+		if holder, held := b.Routes.Holder(key); held {
+			t.Fatalf("%s was claimed for %v", routeKeyStr(key), holder)
+		}
+	}
+	if output := stub.OutputRoute(); output == nil || *output != c3TopicKey {
+		t.Fatalf("output=%v, want the topic", output)
+	}
+	if welcomes := recoverWelcomes(telegram, 200*time.Millisecond); len(welcomes) != 0 {
+		t.Fatalf("a broker restart posted the resume welcome: %+v", welcomes)
+	}
+}
+
+// With auto_attach_on_resume off a restart re-claims nothing, but the topic the
+// adapter replayed stays held and the record keeps its boards and output, so a
+// later resume still has them.
+func TestBrokerRestartWithAutoAttachOffKeepsTheReplayedTopicAndTheRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		output mappings.RouteRef
+		routes []mappings.RouteRef
+	}{
+		{name: "topic only", output: restartTopicRef, routes: []mappings.RouteRef{restartTopicRef}},
+		{name: "topic and a board", output: restartTopicRef, routes: []mappings.RouteRef{restartTopicRef, restartPlanRef}},
+		{name: "board output", output: restartPlanRef, routes: []mappings.RouteRef{restartTopicRef, restartPlanRef}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, telegram, _, boards := newBoardBroker(t)
+			b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AutoAttachOnResume = boolPtr(false) })
+			boards.mustCreate(t, "plan", sessionOwner)
+			seedRestartRecord(b, tc.output, tc.routes...)
+
+			stub, resp, replayed := restartReplayThenRecover(t, b, restartTopicRef)
+
+			if resp.Recovered {
+				t.Fatalf("recover=%+v with the gate off", resp)
+			}
+			if got := claimGeneration(stub, c3TopicKey); got == 0 || got != replayed {
+				t.Fatalf("the replayed topic claim did not survive recover (generation %d, then %d); held=%v", replayed, got, stub.Routes())
+			}
+			if routes := stub.Routes(); len(routes) != 1 || routes[0] != c3TopicKey {
+				t.Fatalf("held=%v, want the topic alone", routes)
+			}
+			if _, held := b.Routes.Holder(firstBoard); held {
+				t.Fatal("the gate is off, yet the board was claimed")
+			}
+			var want []RouteKey
+			for _, ref := range tc.routes {
+				want = append(want, routeKeyFromRef(ref))
+			}
+			if got := storedRoutes(t, b, boardSession); !sameRouteSet(got, want) {
+				t.Fatalf("record=%v, want %v", got, want)
+			}
+			if got := recordedOutput(t, b); got != routeKeyFromRef(tc.output) {
+				t.Fatalf("recorded output=%s, want %s", routeKeyStr(got), routeKeyStr(routeKeyFromRef(tc.output)))
+			}
+			if welcomes := recoverWelcomes(telegram, 100*time.Millisecond); len(welcomes) != 0 {
+				t.Fatalf("welcome with the gate off: %+v", welcomes)
+			}
+		})
+	}
+}
+
+// Only boards are excused. A replayed topic the record doesn't name, or a
+// recorded route other than a board that the replay lacks, is still an identity
+// switch: the replayed claim is released and, with the gate on, the record's own
+// routes are recovered with the welcome.
+func TestBrokerRestartNonBoardMismatchStillSwitches(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		isGateOff  bool
+		output     mappings.RouteRef
+		routes     []mappings.RouteRef
+		wantHeld   []RouteKey
+		wantOutput RouteKey
+	}{
+		{
+			name:   "another topic recorded",
+			output: restartFeatureRef, routes: []mappings.RouteRef{restartFeatureRef, restartPlanRef},
+			wantHeld: []RouteKey{routeKeyFromRef(restartFeatureRef), firstBoard}, wantOutput: routeKeyFromRef(restartFeatureRef),
+		},
+		{
+			name:   "a recorded web chat the replay lacks",
+			output: restartTopicRef, routes: []mappings.RouteRef{restartTopicRef, restartWebRef, restartPlanRef},
+			wantHeld: []RouteKey{c3TopicKey, webChatKey, firstBoard}, wantOutput: c3TopicKey,
+		},
+		{
+			name: "another topic recorded, gate off", isGateOff: true,
+			output: restartFeatureRef, routes: []mappings.RouteRef{restartFeatureRef, restartPlanRef},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, telegram, _, boards := newBoardBroker(t)
+			if tc.isGateOff {
+				b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AutoAttachOnResume = boolPtr(false) })
+			}
+			boards.mustCreate(t, "plan", sessionOwner)
+			seedRestartRecord(b, tc.output, tc.routes...)
+
+			stub, resp, replayed := restartReplayThenRecover(t, b, restartTopicRef)
+
+			if got := claimGeneration(stub, c3TopicKey); got == replayed {
+				t.Fatal("the replayed topic was kept through an identity switch")
+			}
+			if !sameRouteSet(stub.Routes(), tc.wantHeld) {
+				t.Fatalf("held=%v, want %v", stub.Routes(), tc.wantHeld)
+			}
+			if tc.isGateOff {
+				if resp.Recovered {
+					t.Fatalf("recover=%+v with the gate off", resp)
+				}
+				if _, held := b.Routes.Holder(c3TopicKey); held {
+					t.Fatal("the replayed topic is still claimed")
+				}
+				return
+			}
+			if !resp.Recovered {
+				t.Fatalf("recover=%+v, want the record recovered", resp)
+			}
+			if output := stub.OutputRoute(); output == nil || *output != tc.wantOutput {
+				t.Fatalf("output=%v, want %s", output, routeKeyStr(tc.wantOutput))
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for len(recoverWelcomes(telegram, 10*time.Millisecond)) == 0 {
+				if time.Now().After(deadline) {
+					t.Fatal("the switch recovered without its welcome")
+				}
 			}
 		})
 	}

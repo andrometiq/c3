@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1381,22 +1382,9 @@ func (b *Broker) recoverSession(stub *Stub) (RouteKey, int, []ipc.QueuedItem, bo
 	refs := routeRefsFromSessionAttachment(sa)
 	claimedKeys := make([]RouteKey, 0, len(refs))
 	for _, ref := range refs {
-		key := routeKeyFromRef(ref)
-		if isBoardRoute(key) && !b.isBoardClaimableBy(key.ChatID, stub) {
-			log.Printf("recover: SKIPPED session=%s route=%q (board closed, gone or not this session's)", sid, ref.Name)
-			continue
+		if key := routeKeyFromRef(ref); b.claimRecordedRoute(stub, sid, key, ref.Name) {
+			claimedKeys = append(claimedKeys, key)
 		}
-		if _, held := b.heldByDifferentLiveSession(key, stub); held {
-			log.Printf("recover: SKIPPED session=%s route=%q (held by another live session)", sid, ref.Name)
-			continue
-		}
-		if _, claimed := b.Routes.Claim(key, stub); !claimed {
-			log.Printf("recover: claim FAILED session=%s route=%q", sid, ref.Name)
-			continue
-		}
-		stub.AddRoute(key)
-		stub.MarkRouteConfirmed(key)
-		claimedKeys = append(claimedKeys, key)
 	}
 	if len(claimedKeys) == 0 {
 		return RouteKey{}, 0, nil, false
@@ -1432,10 +1420,93 @@ func (b *Broker) recoverSession(stub *Stub) (RouteKey, int, []ipc.QueuedItem, bo
 	return key, cnt, preview, true
 }
 
+// claimRecordedRoute claims one route from sid's record for stub, the way
+// recovery does: a board only when this session may hold it, and never a route
+// another live session holds. It reports whether the route is now held.
+func (b *Broker) claimRecordedRoute(stub *Stub, sid string, key RouteKey, name string) bool {
+	if isBoardRoute(key) && !b.isBoardClaimableBy(key.ChatID, stub) {
+		log.Printf("recover: SKIPPED session=%s route=%q (board closed, gone or not this session's)", sid, name)
+		return false
+	}
+	if _, held := b.heldByDifferentLiveSession(key, stub); held {
+		log.Printf("recover: SKIPPED session=%s route=%q (held by another live session)", sid, name)
+		return false
+	}
+	if _, claimed := b.Routes.Claim(key, stub); !claimed {
+		log.Printf("recover: claim FAILED session=%s route=%q", sid, name)
+		return false
+	}
+	stub.AddRoute(key)
+	stub.MarkRouteConfirmed(key)
+	return true
+}
+
+// reclaimRecordedBoards recovers the recorded boards a replay left out (see
+// recordedBoardsNotHeld) beside the routes the stub already holds, and makes
+// the recorded output the output again when it was one of them. Nothing held
+// is released and no welcome is sent: to the session, a broker restart should
+// change nothing. The caller has checked the auto_attach_on_resume gate.
+func (b *Broker) reclaimRecordedBoards(stub *Stub, sa mappings.SessionAttachment, boards []RouteKey) {
+	if stub.ExplicitlyDetached() {
+		return // as in recoverSession: no recovery undoes a detach
+	}
+	sid := stub.StableSessionIDValue()
+	if sid == "" {
+		return
+	}
+	names := make(map[RouteKey]string, len(boards))
+	for _, ref := range routeRefsFromSessionAttachment(sa) {
+		names[routeKeyFromRef(ref)] = ref.Name
+	}
+	claimed := 0
+	for _, key := range boards {
+		if b.claimRecordedRoute(stub, sid, key, names[key]) {
+			claimed++
+		}
+	}
+	storedOutput := routeKeyFromSessionAttachment(sa)
+	if old := stub.OutputRoute(); old != nil && *old != storedOutput && slices.Contains(boards, storedOutput) && stub.SetOutputRoute(storedOutput) {
+		b.enqueueOutputRoleChange(stub, old, &storedOutput)
+	}
+	log.Printf("recover: session=%s cli=%s pid=%d kept its replayed route(s) and re-claimed %d of %d recorded board(s)", sid, stub.CLI, stub.PID, claimed, len(boards))
+}
+
 // recordCurrentRoutesForStable saves the stub's complete held set and output
 // under its stable session id (the dual-path attach-before-recover arm).
 func (b *Broker) recordCurrentRoutesForStable(stub *Stub) {
 	b.recordSessionAttachment(stub)
+}
+
+// recordCurrentRoutesKeepingBoards is recordCurrentRoutesForStable for a stub
+// whose replayed set lacks some of the boards in sa, its own record: those
+// boards stay in the record, and so does the recorded output when it is one of
+// them, so a later resume still restores them.
+func (b *Broker) recordCurrentRoutesKeepingBoards(stub *Stub, sa mappings.SessionAttachment) {
+	sid := stub.StableSessionIDValue()
+	if sid == "" {
+		return
+	}
+	attachment, ok := b.sessionAttachmentForStub(stub, stub.CWD, time.Now().UTC())
+	if !ok {
+		return
+	}
+	kept := make(map[RouteKey]bool)
+	for _, ref := range routeRefsFromSessionAttachment(sa) {
+		if key := routeKeyFromRef(ref); isBoardRoute(key) && !stub.HasRoute(key) && !kept[key] {
+			kept[key] = true
+			attachment.Routes = append(attachment.Routes, ref)
+		}
+	}
+	if output := routeKeyFromSessionAttachment(sa); sa.Output != nil && isBoardRoute(output) && !stub.HasRoute(output) {
+		ref := *sa.Output
+		attachment.Output = &ref
+		attachment.Channel, attachment.ChatID, attachment.TopicID = ref.Channel, ref.ChatID, ref.TopicID
+		attachment.Name, attachment.Group = ref.Name, ref.Group
+	}
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.UpsertSessionAttachment(stub.CLI, sid, attachment)
+	})
+	_ = b.SaveMappings()
 }
 
 // nonTopicRouteName names a route without a topic: web, board:<name> or dm.

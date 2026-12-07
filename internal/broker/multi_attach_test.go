@@ -963,7 +963,7 @@ func TestRecoverSessionRespCarriesSet(t *testing.T) {
 	}
 }
 
-func TestSessionAttachmentMatchesStubIgnoresRouteOrder(t *testing.T) {
+func TestRecordedBoardsNotHeldIgnoresRouteOrder(t *testing.T) {
 	attachment := recoverableMultiAttachment()
 	stub := &Stub{}
 	webKey := MakeRouteKey("web", 42, nil)
@@ -971,12 +971,59 @@ func TestSessionAttachmentMatchesStubIgnoresRouteOrder(t *testing.T) {
 	stub.AddRoute(webKey)
 	stub.AddRoute(telegramKey)
 	stub.SetOutputRoute(webKey)
-	if !sessionAttachmentMatchesStub(attachment, stub) {
-		t.Fatalf("same route set with different order did not match: stored=%+v stub=%v", attachment.Routes, stub.Routes())
+	if unheld, isMatch := recordedBoardsNotHeld(attachment, stub); !isMatch || len(unheld) != 0 {
+		t.Fatalf("same route set with different order: unheld=%v match=%v; stored=%+v stub=%v", unheld, isMatch, attachment.Routes, stub.Routes())
 	}
 	stub.RemoveRoute(telegramKey)
-	if sessionAttachmentMatchesStub(attachment, stub) {
+	if _, isMatch := recordedBoardsNotHeld(attachment, stub); isMatch {
 		t.Fatal("different route sets matched")
+	}
+}
+
+// Only recorded boards the stub lacks are excused: a replay never carries a
+// board. Any other difference in the set or the output is a mismatch.
+func TestRecordedBoardsNotHeldExcusesOnlyUnheldBoards(t *testing.T) {
+	topicID := int64(281)
+	topic := mappings.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3", Group: "main"}
+	web := mappings.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
+	plan := mappings.RouteRef{Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan"}
+	notes := mappings.RouteRef{Channel: channel.BoardChannelName, ChatID: 2, Name: "board:notes"}
+	topicKey, webKey, planKey, notesKey := routeKeyFromRef(topic), routeKeyFromRef(web), routeKeyFromRef(plan), routeKeyFromRef(notes)
+	record := func(output mappings.RouteRef, routes ...mappings.RouteRef) mappings.SessionAttachment {
+		return mappings.SessionAttachment{Channel: output.Channel, ChatID: output.ChatID, TopicID: output.TopicID, Name: output.Name,
+			LastAttachedAt: time.Now().UTC(), Routes: routes, Output: &output}
+	}
+	for _, tc := range []struct {
+		name       string
+		record     mappings.SessionAttachment
+		held       []RouteKey
+		output     RouteKey
+		wantMatch  bool
+		wantUnheld []RouteKey
+	}{
+		{name: "boards missing", record: record(topic, topic, plan, notes), held: []RouteKey{topicKey}, output: topicKey, wantMatch: true, wantUnheld: []RouteKey{planKey, notesKey}},
+		{name: "recorded output a missing board", record: record(plan, topic, plan), held: []RouteKey{topicKey}, output: topicKey, wantMatch: true, wantUnheld: []RouteKey{planKey}},
+		{name: "one board held, one missing", record: record(topic, topic, plan, notes), held: []RouteKey{topicKey, planKey}, output: topicKey, wantMatch: true, wantUnheld: []RouteKey{notesKey}},
+		{name: "a recorded web chat missing", record: record(topic, topic, web, plan), held: []RouteKey{topicKey}, output: topicKey},
+		{name: "a held route not recorded", record: record(topic, topic, plan), held: []RouteKey{topicKey, webKey}, output: topicKey},
+		{name: "a held board not recorded", record: record(topic, topic), held: []RouteKey{topicKey, planKey}, output: topicKey},
+		{name: "another held output", record: record(topic, topic, web, plan), held: []RouteKey{topicKey, webKey}, output: webKey},
+		{name: "only boards recorded", record: record(plan, plan), held: []RouteKey{topicKey}, output: topicKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &Stub{}
+			for _, key := range tc.held {
+				stub.AddRoute(key)
+			}
+			stub.SetOutputRoute(tc.output)
+			unheld, isMatch := recordedBoardsNotHeld(tc.record, stub)
+			if isMatch != tc.wantMatch || !sameRouteOrder(unheld, tc.wantUnheld) {
+				t.Fatalf("unheld=%v match=%v, want %v %v", unheld, isMatch, tc.wantUnheld, tc.wantMatch)
+			}
+		})
+	}
+	if _, isMatch := recordedBoardsNotHeld(record(topic, topic), &Stub{}); isMatch {
+		t.Fatal("a stub holding nothing matched a record")
 	}
 }
 

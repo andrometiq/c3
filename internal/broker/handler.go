@@ -16,6 +16,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mappings"
 )
 
 // recoverRouteIdentity records the stable identity under which a route was
@@ -470,7 +471,9 @@ func (b *Broker) handleSetOutputRoute(conn *ipc.Conn, stub *Stub, raw []byte) {
 //     server-side record. A set stamped for a different id, or anonymous
 //     automatic carriage that conflicts with an existing record, is an identity
 //     switch: release it without a tombstone, then recover the new identity's
-//     own set.
+//     own set. Recorded boards the carriage lacks are not a conflict (a replay
+//     never carries a board): they are recovered beside it when the
+//     auto_attach_on_resume gate is on, and kept in the record either way.
 //   - Stub NOT attached: attempt recoverSession — re-claim the set the stable id
 //     last held, skipping individual collisions. On success, report its output
 //     plus that route's held backlog count so the adapter
@@ -494,11 +497,17 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		routeIdentity.requireMatch &&
 		routeIdentity.stableID != req.StableSessionID
 	recordedRouteIdentityMismatch := false
+	// unheldBoards are recorded boards an otherwise matching automatic carriage
+	// lacks: a replay never carries a board, so they are not a mismatch.
+	var recorded mappings.SessionAttachment
+	var unheldBoards []RouteKey
 	if routeIdentity != nil && routeIdentity.automatic && !routeIdentity.requireMatch {
 		if stub.OutputRoute() != nil {
-			if recorded, ok := b.lookupSessionAttachment(stub.CLI, req.StableSessionID); ok &&
-				recorded.Recoverable(time.Now(), SessionAttachmentTTL) {
-				recordedRouteIdentityMismatch = !sessionAttachmentMatchesStub(recorded, stub)
+			if sa, ok := b.lookupSessionAttachment(stub.CLI, req.StableSessionID); ok &&
+				sa.Recoverable(time.Now(), SessionAttachmentTTL) {
+				unheld, isMatch := recordedBoardsNotHeld(sa, stub)
+				recordedRouteIdentityMismatch = !isMatch
+				recorded, unheldBoards = sa, unheld
 			}
 		}
 	}
@@ -540,9 +549,22 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 	if len(stub.Routes()) > 0 {
 		// Attach-first: a fresh session already claimed routes before this recover
 		// op arrived. Record the set under the stable id so a
-		// future resume recovers it. No re-claim. This is bookkeeping, not an
-		// auto-re-attach, so it runs regardless of the auto_attach_on_resume gate.
-		b.recordCurrentRoutesForStable(stub)
+		// future resume recovers it. This is bookkeeping, not an auto-re-attach,
+		// so it runs regardless of the auto_attach_on_resume gate.
+		//
+		// The one re-claim here: after a broker restart the adapter replays its
+		// topic but never a board, so the record's boards are missing from an
+		// otherwise matching set. With the gate on they are recovered beside the
+		// replayed claims, quietly (the session held them before the restart);
+		// either way the record keeps the ones still not held.
+		if len(unheldBoards) > 0 {
+			if b.Mappings().AutoAttachOnResumeEnabled() {
+				b.reclaimRecordedBoards(stub, recorded, unheldBoards)
+			}
+			b.recordCurrentRoutesKeepingBoards(stub, recorded)
+		} else {
+			b.recordCurrentRoutesForStable(stub)
+		}
 	} else if stub.ExplicitlyDetached() {
 		// The user detached this connection BEFORE its stable id was known, so
 		// handleRelease had nothing to tombstone. Now that the identity has arrived,
