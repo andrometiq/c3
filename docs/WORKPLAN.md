@@ -123,6 +123,28 @@ after it.
   reconnect in that window replays the old topic. The broker answers in milliseconds and the
   presence watcher polls once a second, so it has not been seen; tag the pending request with
   its conversation id and drop a stale answer.
+- Left from the v0.5.0 release audit (none blocks the release):
+  - A failed board voice note can't be recovered as C3 says: `retranscribe` asks the output route's
+    STT inbox (Telegram), not the board's, and `download_attachment` looks in `board-files`, not
+    `voice` (`internal/broker/queue_dispatch.go`).
+  - `attachmentRoute` (`internal/broker/handler.go`) falls back to the output route without asking
+    whether its channel could own the file id: with a board as output and a topic held, a Telegram
+    file id goes to the board and fails.
+  - After a restart's quiet board re-claim, a recovered board output that was skipped still names
+    that board in `resp.Name`; an explicit attach made before the session's id arrives records only
+    what is held, so its boards drop out of the record.
+  - Board shell: the toolbar mic tapped while "Finding what you marked…" shows records for `general`
+    without the selection; long recordings are matched by an `X-Voice-Recording` id the shell never
+    sends (empty ids match); a 20 MB file gets the voice note's 95 s deadline; a pencil selection is
+    stamped with the revision current on arrival, not the one drawn on.
+  - Antigravity: live push passes the message text in `agentapi`'s argv, readable by other local
+    users in `/proc/<pid>/cmdline` while it runs; after a self-exec upgrade the CSRF token stays in
+    `/proc/<pid>/environ` (`C3_MCP_RESUME_STATE`) for the life of the adapter.
+  - Antigravity: the owner alias names a process, not a conversation, for up to 12 h, so an adapter
+    restarted under the same agy (MCP restart) while agy holds no presence lock adopts the previous
+    conversation until the next learn; skip the alias when agy's fds were readable and held no lock.
+  - `cmd/c3-dcode-adapter` (`uniqueLiveEventSocket`) still falls back to "the only live socket", the
+    flaw fixed for Antigravity's push socket.
 
 ## Claude Desktop adapter: open probes
 

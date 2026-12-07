@@ -114,7 +114,9 @@ the agent in.
 - **Sign-in for any C3 user, for boards and the web chat** (the gate for taking them out of preview; v0.5.0
   shipped boards as an opt-in preview without it, on the maintainer's call). Not every user has an authenticated
   HTTPS front. Use theirs when configured; otherwise fall back to C3's own one-time, quickly expiring login link
-  served over a quick tunnel (for example a TryCloudflare URL). C3 refuses to serve boards or the web chat on an
+  served over a quick tunnel (for example a TryCloudflare URL); the maintainer confirmed this as the agreed way
+  (2026-12-07). Today a TLS listener binds only loopback or a tailnet address, so it needs the tunnel wiring and a
+  security pass on everything reachable before sign-in. C3 refuses to serve boards or the web chat on an
   unauthenticated public link.
 - Board page history as diffs: keep every revision of a board's page as a diff chain (git-style),
   so any earlier version can be shown or compared, instead of keeping only the last five.
