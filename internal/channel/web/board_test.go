@@ -802,6 +802,47 @@ func TestAsyncPruneStateFilesDebounces(t *testing.T) {
 	}
 }
 
+// A prune asked for within the debounce window still runs once the window
+// has passed: a burst of uploads doesn't leave more than the retention until
+// the next upload.
+func TestDebouncedPruneRunsOnceTheWindowHasPassed(t *testing.T) {
+	c, _, _ := newBoardTest(t)
+	c.now = time.Now
+	c.voiceRetention = 1
+	c.pruneInterval = 100 * time.Millisecond
+	dir, err := c.ensurePrivateDirectory(boardFilesDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, age time.Duration) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		modified := time.Now().Add(-age)
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a", time.Hour)
+	c.pruneStateFilesAsync(boardFilesDirectory, "")
+	c.waitBackground()
+	write("b", 2*time.Hour)
+	write("c", 3*time.Hour)
+	c.pruneStateFilesAsync(boardFilesDirectory, "") // within the window
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		c.waitBackground()
+		entries, _ := os.ReadDir(dir)
+		if len(entries) == 1 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the prune asked for within the window never ran: %d files left, want 1", len(entries))
+		}
+	}
+}
+
 // Once Stop has begun no background work starts: its Add would race Stop's
 // Wait, or its work run after Stop returned.
 func TestNoBackgroundWorkStartsOnceStopHasBegun(t *testing.T) {

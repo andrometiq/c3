@@ -494,7 +494,9 @@ func (c *Channel) pruneVoiceFiles() { c.pruneStateFilesAsync("voice", ".oga") }
 
 // pruneStateFilesAsync triggers a debounced, non-blocking background prune for
 // directoryName so uploads never stall on directory scans or removals. At most
-// one prune runs per directory at a time, and at most once per pruneInterval.
+// one prune runs per directory at a time, and at most once per pruneInterval;
+// one asked for meanwhile runs once after it, so a burst never leaves more than
+// the retention until the next upload.
 func (c *Channel) pruneStateFilesAsync(directoryName, extension string) {
 	keep := c.voiceRetention
 	if keep < 0 {
@@ -515,11 +517,26 @@ func (c *Channel) pruneStateFilesAsync(directoryName, extension string) {
 	if c.pruneLastAt == nil {
 		c.pruneLastAt = make(map[string]time.Time)
 	}
+	if c.pruneAgain == nil {
+		c.pruneAgain = make(map[string]bool)
+	}
+	if c.pruneTimers == nil {
+		c.pruneTimers = make(map[string]*time.Timer)
+	}
 	if c.pruneRunning[directoryName] {
+		c.pruneAgain[directoryName] = true // asked again once the running one is through
 		c.pruneMu.Unlock()
 		return
 	}
 	if last := c.pruneLastAt[directoryName]; c.pruneInterval > 0 && !last.IsZero() && now.Sub(last) < c.pruneInterval {
+		if c.pruneTimers[directoryName] == nil && !c.isStopping() {
+			c.pruneTimers[directoryName] = time.AfterFunc(c.pruneInterval-now.Sub(last), func() {
+				c.pruneMu.Lock()
+				delete(c.pruneTimers, directoryName)
+				c.pruneMu.Unlock()
+				c.pruneStateFilesAsync(directoryName, extension)
+			})
+		}
 		c.pruneMu.Unlock()
 		return
 	}
@@ -529,7 +546,12 @@ func (c *Channel) pruneStateFilesAsync(directoryName, extension string) {
 	done := func() {
 		c.pruneMu.Lock()
 		delete(c.pruneRunning, directoryName)
+		isAskedAgain := c.pruneAgain[directoryName]
+		delete(c.pruneAgain, directoryName)
 		c.pruneMu.Unlock()
+		if isAskedAgain {
+			c.pruneStateFilesAsync(directoryName, extension)
+		}
 	}
 	if !c.goBackground(func() {
 		defer done()
@@ -540,23 +562,6 @@ func (c *Channel) pruneStateFilesAsync(directoryName, extension string) {
 	}) {
 		done() // shutting down: a later upload prunes
 	}
-}
-
-// pruneStateFiles keeps the newest voiceRetention files with extension in the
-// named state directory.
-func (c *Channel) pruneStateFiles(directoryName, extension string) {
-	keep := c.voiceRetention
-	if keep < 0 {
-		return
-	}
-	directory, err := c.stateSubdirectory(directoryName)
-	if err != nil {
-		return
-	}
-	c.lifecycleMu.Lock()
-	host := c.host
-	c.lifecycleMu.Unlock()
-	pruneDirectoryFiles(directory, directoryName, extension, keep, host)
 }
 
 func pruneDirectoryFiles(directory, directoryName, extension string, keep int, logger stateLogger) {

@@ -150,6 +150,8 @@ type Channel struct {
 	pruneMu       sync.Mutex
 	pruneRunning  map[string]bool
 	pruneLastAt   map[string]time.Time
+	pruneAgain    map[string]bool        // asked while one ran: runs once more after it
+	pruneTimers   map[string]*time.Timer // a prune asked for within the window, due when it ends
 	pruneInterval time.Duration
 
 	// bgWg counts background work (a debounced prune, a session save) that
@@ -403,6 +405,12 @@ func (c *Channel) Stop() error {
 	c.bgMu.Lock()
 	c.bgStopping = true // no background work starts from here on
 	c.bgMu.Unlock()
+	c.pruneMu.Lock()
+	for name, timer := range c.pruneTimers {
+		timer.Stop()
+		delete(c.pruneTimers, name)
+	}
+	c.pruneMu.Unlock()
 	timeout := c.stopTimeout
 	if timeout <= 0 {
 		timeout = defaultStopTimeout
@@ -438,6 +446,13 @@ func (c *Channel) Stop() error {
 		err = waited
 	}
 	return err
+}
+
+// isStopping: Stop has begun.
+func (c *Channel) isStopping() bool {
+	c.bgMu.Lock()
+	defer c.bgMu.Unlock()
+	return c.bgStopping
 }
 
 // goBackground runs work on a goroutine Stop waits for, unless Stop has

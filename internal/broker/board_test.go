@@ -1404,13 +1404,10 @@ func TestBoardDebounceWindowIsZeroByDefault(t *testing.T) {
 		t.Fatalf("default telegram debounceWindow=%v, want %v", got, defaultDebounceWindow)
 	}
 
-	// Explicit mappings override is still respected.
+	// No stanza lengthens it: mappings.Validate refuses a board stanza.
 	mf2 := multiMappings()
 	mf2.Channels[channel.BoardChannelName] = mappings.ChannelConfig{DebounceMS: 25}
-	b2 := newTestBroker(t, mf2)
-	defer b2.Shutdown()
-	overrideWorker := &RouteWorker{broker: b2, key: boardRouteKey(1)}
-	if got := overrideWorker.debounceWindow(); got != 25*time.Millisecond {
-		t.Fatalf("overridden board debounceWindow=%v, want 25ms", got)
+	if err := mf2.Validate(); err == nil {
+		t.Fatal("mappings.Validate took a board stanza with debounce_ms")
 	}
 }

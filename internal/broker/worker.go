@@ -3076,13 +3076,13 @@ func (w *RouteWorker) sttPrefix(chanName string) string {
 }
 
 func (w *RouteWorker) debounceWindow() time.Duration {
+	if w.key.Channel == channel.BoardChannelName {
+		return 0 // each board act goes alone; no stanza changes it (mappings.Validate refuses a board stanza)
+	}
 	if w.broker != nil && w.broker.Mappings() != nil {
 		if cc, ok := w.broker.Mappings().Channels[w.key.Channel]; ok && cc.DebounceMS > 0 {
 			return time.Duration(cc.DebounceMS) * time.Millisecond
 		}
-	}
-	if w.key.Channel == channel.BoardChannelName {
-		return 0
 	}
 	return defaultDebounceWindow
 }
