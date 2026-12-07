@@ -97,7 +97,8 @@ type boardAct struct {
 	IsRefFromPage bool   `json:"-"`
 	// Selection is a pencil act's (the Magic Pencil); RefSelection is the
 	// selection of the pencil act a reply answers, as C3 logged it; RefCrop is
-	// that pencil entry's cropped screenshot, if one was uploaded.
+	// that pencil entry's crop (the page's drawing of the area), if C3 stored
+	// one before this act came.
 	Selection    *pencilSelection `json:"selection,omitempty"`
 	RefSelection json.RawMessage  `json:"-"`
 	RefCrop      *boardMediaRef   `json:"-"`
@@ -633,9 +634,12 @@ func parseBoardMediaID(raw string) (int64, bool) {
 	return id, err == nil && id > 0 && strconv.FormatInt(id, 10) == raw
 }
 
-// handleBoardPencilCrop stores a cropped raster screenshot for a Magic Pencil
-// selection on this board, indexes it in media-index.json (never log.jsonl),
-// and broadcasts an SSE media event to viewers on the board.
+// handleBoardPencilCrop stores the crop of a Magic Pencil selection on this
+// board (the page's own drawing of the marked area), indexes it in
+// media-index.json (never log.jsonl), and broadcasts an SSE media event to
+// viewers on the board. A selection takes one crop, and only before a command
+// answers it: the crop at /media/<id> never changes, and a command's line names
+// the crop it carried or none. The same bytes again (a retry) get the same 200.
 func (c *Channel) handleBoardPencilCrop(w http.ResponseWriter, r *http.Request) {
 	c.postDeadline(w, r)
 	if !c.sameOrigin(r) {
@@ -658,6 +662,9 @@ func (c *Channel) handleBoardPencilCrop(w http.ResponseWriter, r *http.Request) 
 		entry, found := board.entry(id)
 		if !found || entry.Op != "pencil" {
 			return errNoBoard
+		}
+		if _, hasCrop := board.media[id]; !hasCrop && board.isPencilAnswered(id) {
+			return errCropTaken
 		}
 		return nil
 	}); err != nil {
@@ -704,14 +711,18 @@ func (c *Channel) handleBoardPencilCrop(w http.ResponseWriter, r *http.Request) 
 		if !found || entry.Op != "pencil" {
 			return errNoBoard
 		}
-		prev, hadPrev := board.media[id]
+		if stored, hasCrop := board.media[id]; hasCrop {
+			if stored.FileID != fileID {
+				return errCropTaken
+			}
+			return nil // the same crop again: its first answer was lost
+		}
+		if board.isPencilAnswered(id) {
+			return errCropTaken
+		}
 		board.media[id] = ref
 		if err := saveBoardMediaIndex(filepath.Join(c.board.directory, board.name), board.media); err != nil {
-			if hadPrev {
-				board.media[id] = prev
-			} else {
-				delete(board.media, id)
-			}
+			delete(board.media, id)
 			return err
 		}
 		for i := range board.log {
@@ -951,6 +962,7 @@ func (b *boardChannel) admit(name string, act boardAct, isNewClientID bool) (boa
 	var number int64
 	retryAfter := 0
 	err := b.withBoardNamed(name, func(board *boardState) error {
+		answersPencil := false
 		number = board.record.Number
 		if board.record.Closed {
 			return errBoardClosed
@@ -967,6 +979,7 @@ func (b *boardChannel) admit(name string, act boardAct, isNewClientID bool) (boa
 				act.RefText, act.IsRefFromPage = board.replySnippet(answered), answered.FromPage
 			}
 			if boardReplyOps[act.Op] && answered.Op == "pencil" {
+				answersPencil = true
 				act.RefSelection = answered.Selection
 				if ref, hasCrop := board.media[act.Ref]; hasCrop {
 					cropCopy := ref
@@ -974,15 +987,17 @@ func (b *boardChannel) admit(name string, act boardAct, isNewClientID bool) (boa
 				}
 			}
 		}
-		if !isNewClientID {
-			return nil
+		if isNewClientID {
+			uses, limit := &board.acts, channel.BoardActsPerMinute
+			if act.FromPage {
+				uses, limit = &board.pageActs, channel.BoardPageActsPerMinute
+			}
+			if retryAfter = chargeMinute(uses, b.web.now(), limit); retryAfter > 0 {
+				return errBoardRate
+			}
 		}
-		uses, limit := &board.acts, channel.BoardActsPerMinute
-		if act.FromPage {
-			uses, limit = &board.pageActs, channel.BoardPageActsPerMinute
-		}
-		if retryAfter = chargeMinute(uses, b.web.now(), limit); retryAfter > 0 {
-			return errBoardRate
+		if answersPencil {
+			board.markPencilAnswered(act.Ref) // its crop can't change now: this act carries it or none
 		}
 		return nil
 	})
@@ -1029,6 +1044,7 @@ func chargeMinute(uses *[]time.Time, now time.Time, limit int) int {
 var (
 	errBoardRef  = errors.New("board: ref names no message of the session on this board")
 	errBoardRate = errors.New("board: too many acts this minute")
+	errCropTaken = errors.New("board: the selection has its crop, or a command answered it first")
 )
 
 // boardInbound is acceptInbound's route for one board: its own records (never
@@ -1122,7 +1138,7 @@ func boardLine(name string, act boardAct, messageID int64) string {
 	if len(act.RefSelection) == 0 {
 		return line
 	}
-	return line + "\n" + pencilLine(act.Ref, act.RefSelection)
+	return line + "\n" + pencilLine(act.Ref, act.RefSelection, act.RefCrop)
 }
 
 func actLine(name string, act boardAct, messageID int64) string {
@@ -1400,6 +1416,8 @@ func writeBoardStoreError(w http.ResponseWriter, err error) {
 		writeBoardError(w, http.StatusBadRequest, "invalid")
 	case errors.Is(err, errBoardRate):
 		writeBoardError(w, http.StatusTooManyRequests, "rate")
+	case errors.Is(err, errCropTaken):
+		writeBoardError(w, http.StatusConflict, "conflict")
 	case errors.Is(err, errBoardsStopped):
 		w.Header().Set("Retry-After", boardRetryAfterBusy)
 		writeBoardError(w, http.StatusServiceUnavailable, "offline")

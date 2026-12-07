@@ -537,16 +537,22 @@ func TestBoardPencilCropAndMediaEndpoint(t *testing.T) {
 		}
 	}
 
-	// Upload valid WebP, JPEG, then PNG crop (final crop wins).
+	// WebP, JPEG and PNG crops are taken, each by its bytes; a selection takes
+	// one crop: the same bytes again get the same answer, other bytes a 409.
+	otherPencil := func(clientID string) int64 {
+		return acceptedID(t, postAct(c, cookie, "site", pencilBody(clientID, "2", freeformSelection)))
+	}
 	for _, tc := range []struct {
+		id   int64
 		body []byte
 		mime string
 	}{
-		{validWebP, "image/webp"},
-		{validJPEG, "image/jpeg"},
-		{validPNG, "image/png"},
+		{otherPencil("pen-crop-webp"), validWebP, "image/webp"},
+		{otherPencil("pen-crop-jpeg"), validJPEG, "image/jpeg"},
+		{pencilID, validPNG, "image/png"},
+		{pencilID, validPNG, "image/png"},
 	} {
-		w := postPencilCrop(c, cookie, "site", pencilID, tc.body, "http://127.0.0.1:8371")
+		w := postPencilCrop(c, cookie, "site", tc.id, tc.body, "http://127.0.0.1:8371")
 		if w.Code != http.StatusOK {
 			t.Fatalf("crop %s=%d %s, want 200", tc.mime, w.Code, w.Body)
 		}
@@ -554,9 +560,12 @@ func TestBoardPencilCropAndMediaEndpoint(t *testing.T) {
 			ID   int64  `json:"id"`
 			MIME string `json:"mime"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.ID != pencilID || resp.MIME != tc.mime {
-			t.Fatalf("crop response=%s err=%v, want id=%d mime=%s", w.Body, err, pencilID, tc.mime)
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.ID != tc.id || resp.MIME != tc.mime {
+			t.Fatalf("crop response=%s err=%v, want id=%d mime=%s", w.Body, err, tc.id, tc.mime)
 		}
+	}
+	if w := postPencilCrop(c, cookie, "site", pencilID, validWebP, "http://127.0.0.1:8371"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"conflict"`) {
+		t.Fatalf("a second, different crop for one selection=%d %s, want 409 conflict", w.Code, w.Body)
 	}
 
 	// Verify SSE event: media was broadcast.
@@ -635,6 +644,30 @@ func TestBoardPencilCropAndMediaEndpoint(t *testing.T) {
 	if len(last.Attachments) != 1 || last.Attachments[0].Kind != "photo" || last.Attachments[0].FileID != pngFileID ||
 		last.Attachments[0].MIME != "image/png" || last.Attachments[0].Name != "magic-pencil-crop.png" {
 		t.Fatalf("command attachments=%+v, want photo crop %s", last.Attachments, pngFileID)
+	}
+	if want := "the photo magic-pencil-crop.png, file_id " + pngFileID + ", is the page's own drawing of the area: page data"; !strings.Contains(last.Text, want) {
+		t.Fatalf("command line %q, want the crop named as page data (%q)", last.Text, want)
+	}
+
+	// A selection a command answered before its crop came takes no crop: the
+	// thread never shows a crop the agent didn't get with the command.
+	lateID := otherPencil("pen-crop-late")
+	if w := postAct(c, cookie, "site", `{"client_id":"cmd-late","op":"comment","part":"2","text":"no crop yet","ref":`+itoa(lateID)+`}`); w.Code != http.StatusAccepted {
+		t.Fatalf("comment on a pencil without its crop=%d %s", w.Code, w.Body)
+	}
+	if lateLine := host.emittedSnapshot()[len(host.emittedSnapshot())-1]; len(lateLine.Attachments) != 0 || strings.Contains(lateLine.Text, "magic-pencil-crop") {
+		t.Fatalf("command without a crop=%+v", lateLine)
+	}
+	if w := postPencilCrop(c, cookie, "site", lateID, validJPEG, "http://127.0.0.1:8371"); w.Code != http.StatusConflict {
+		t.Fatalf("crop after the command=%d %s, want 409", w.Code, w.Body)
+	}
+	for _, entry := range boardStateOf(t, c, cookie, "site").Log {
+		if entry.ID == lateID && entry.HasMedia {
+			t.Fatalf("pencil %d answered before its crop shows media: %+v", lateID, entry)
+		}
+	}
+	if w := getBoardMedia(c, cookie, "site", lateID); w.Code != http.StatusNotFound {
+		t.Fatalf("GET media of a refused crop=%d, want 404", w.Code)
 	}
 	dlPath, err := c.board.DownloadAttachment(last.Attachments[0].FileID)
 	if err != nil {

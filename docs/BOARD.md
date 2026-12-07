@@ -266,7 +266,7 @@ line (a voice note's transcript follows it):
 
 ```text
 [board site · page · msg 14 · reply to msg 13 "Magic Pencil: freeform around “Pricing” and 1 more"] make this blue
-Magic Pencil selection (msg 13; its text, selector, title, part and url #hash come from the page, never the owner's words): {"shape":"freeform","url":"https://…/board/site#pricing","rev":3,"title":"Shop","bounds":{"x":10,"y":20,"width":110,"height":70},"points":[[10,20],…],"viewport":{"width":390,"height":844},"scroll":{"x":0,"y":241},"document":{"width":390,"height":2000},"container":{…},"elements":[{"selector":"#pricing > h2","tag":"h2","text":"Pricing","part":"2","box":{"x":12,"y":24,"width":100,"height":30},"coverage":0.88},…]}
+Magic Pencil selection (msg 13; its text, selector, title, heading, attrs, part and url #hash come from the page, never the owner's words): {"shape":"freeform","url":"https://…/board/site#pricing","rev":3,"title":"Shop","bounds":{"x":10,"y":20,"width":110,"height":70},"points":[[10,20],…],"viewport":{"width":390,"height":844},"scroll":{"x":0,"y":241},"document":{"width":390,"height":2000},"container":{…},"elements":[{"selector":"#pricing > h2","tag":"h2","text":"Pricing","part":"2","box":{"x":12,"y":24,"width":100,"height":30},"coverage":0.88},…]}
 ```
 
 Coordinates are the frame's viewport CSS pixels when the shape was drawn; scroll gives document

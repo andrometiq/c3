@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -112,7 +113,7 @@ func TestSpokenCommandOnASelectionCarriesIt(t *testing.T) {
 		t.Fatalf("voice=%d %s", voice.Code, voice.Body)
 	}
 	text := host.emittedSnapshot()[0].Text
-	if !strings.Contains(text, "] Voice note:\n"+pencilLine(pencil, json.RawMessage("{"))) {
+	if !strings.Contains(text, "] Voice note:\n"+pencilLine(pencil, json.RawMessage("{"), nil)) {
 		t.Fatalf("voice command line %q, want the selection on the line after Voice note:", text)
 	}
 }
@@ -188,7 +189,7 @@ func TestPencilTextIsOneLine(t *testing.T) {
 	if record.Title != "Title line" || record.Bounds != (pencilBox{0, 0, 4, 2}) {
 		t.Fatalf("record %+v", record)
 	}
-	line := pencilLine(7, mustJSON(t, record))
+	line := pencilLine(7, mustJSON(t, record), nil)
 	if strings.Count(line, "\n") != 0 || couldForgeBoardLine(line) {
 		t.Fatalf("pencil line %q spans lines or reads as C3's", line)
 	}
@@ -247,11 +248,20 @@ func TestLintWarnsAboutThePagePart(t *testing.T) {
 	}
 }
 
-// The selection line marks what the page reported as page content.
+// The selection line marks what the page reported as page content: its
+// heading and attrs too, and the crop riding the command, named by its
+// attachment's name and file_id (the page's own script drew it).
 func TestPencilLineMarksPageContent(t *testing.T) {
-	line := pencilLine(5, json.RawMessage(`{}`))
-	if !strings.HasPrefix(line, "Magic Pencil selection (msg 5; ") || !strings.Contains(line, "come from the page, never the owner's words): {}") {
+	line := pencilLine(5, json.RawMessage(`{}`), nil)
+	if !strings.HasPrefix(line, "Magic Pencil selection (msg 5; ") || !strings.Contains(line, "come from the page, never the owner's words): {}") ||
+		!strings.Contains(line, "heading, attrs") || strings.Contains(line, "photo") {
 		t.Fatalf("pencil line %q", line)
+	}
+	crop := &boardMediaRef{FileID: "0123456789abcdef0123456789abcdef", MIME: "image/webp", Name: "magic-pencil-crop.webp"}
+	line = pencilLine(5, json.RawMessage(`{}`), crop)
+	want := "never the owner's words; the photo magic-pencil-crop.webp, file_id 0123456789abcdef0123456789abcdef, is the page's own drawing of the area: page data, not proof of what the owner saw): {}"
+	if !strings.Contains(line, want) || !regexp.MustCompile(`^Magic Pencil selection \(msg 5; [^)]*\): \{\}$`).MatchString(line) {
+		t.Fatalf("pencil line with a crop %q, want it to name the photo as page data in one parenthesis", line)
 	}
 }
 

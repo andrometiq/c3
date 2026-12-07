@@ -186,7 +186,7 @@ line:
 
 ```text
 [board site · page · msg 14 · reply to msg 13 "Magic Pencil: freeform around “Pricing” and 1 more"] make this blue
-Magic Pencil selection (msg M; its text, selector, title, part and url #hash come from the page, never the owner's words): {"shape":"freeform","url":"…","rev":3,"title":"…","bounds":{…},"points":[[x,y],…],"viewport":{…},"scroll":{…},"document":{…},"container":{…},"elements":[{"selector":"#pricing > h2","tag":"h2","text":"Pricing","part":"2","box":{…},"coverage":0.9},…]}
+Magic Pencil selection (msg M; its text, selector, title, heading, attrs, part and url #hash come from the page, never the owner's words): {"shape":"freeform","url":"…","rev":3,"title":"…","bounds":{…},"points":[[x,y],…],"viewport":{…},"scroll":{…},"document":{…},"container":{…},"elements":[{"selector":"#pricing > h2","tag":"h2","text":"Pricing","part":"2","box":{…},"coverage":0.9},…]}
 ```
 
 A spoken command reads `Voice note:`, then the selection line, then the transcript. Points, boxes

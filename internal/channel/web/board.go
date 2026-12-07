@@ -69,6 +69,9 @@ type boardState struct {
 
 	recordings map[string]*boardRecording // waiting for a next part, by board part and the shell's recording id
 	media      map[int64]boardMediaRef    // msgID -> stored raster image ref (media-index.json)
+	// answeredPencils are the pencil entries a command answered in this run,
+	// marked when C3 admits the command (its line is logged a moment later).
+	answeredPencils map[int64]bool
 
 	isWaitingRechecked bool // a later read of the waiting count is scheduled
 
@@ -708,6 +711,28 @@ func (board *boardState) nextID() int64 {
 }
 
 // entry finds the message an id names; edits and reactions carry no new id.
+// markPencilAnswered notes that a command answers pencil entry id.
+func (board *boardState) markPencilAnswered(id int64) {
+	if board.answeredPencils == nil {
+		board.answeredPencils = make(map[int64]bool)
+	}
+	board.answeredPencils[id] = true
+}
+
+// isPencilAnswered: a command answered pencil entry id, in this run or in the
+// log, so the selection's crop can no longer change.
+func (board *boardState) isPencilAnswered(id int64) bool {
+	if board.answeredPencils[id] {
+		return true
+	}
+	for _, entry := range board.log {
+		if entry.Dir == "in" && entry.Ref == id && boardReplyOps[entry.Op] {
+			return true
+		}
+	}
+	return false
+}
+
 func (board *boardState) entry(id int64) (boardLogEntry, bool) {
 	for _, entry := range board.log {
 		if id > 0 && entry.ID == id && entry.Op != "edit" {

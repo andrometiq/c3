@@ -5,6 +5,9 @@
 // It draws a freeform selection and a rectangle over a plain page (no parts) with the mouse, gives one command typed and
 // one spoken, and checks what the session receives (the harness records every inbound), that the page changes live
 // without a reload (its boot mark and the content its own script drew stay), and that the narration shows.
+// The page's crop of the marked area: the shell takes one per selection, only for a key it issued (the page's script
+// posts a second crop and one for a key of its own), frees it once the selection ends, and shows it in the thread only
+// once C3 has it, so the agent got it with the command (a crop upload that fails shows nowhere and rides nothing).
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -128,6 +131,17 @@ try {
   report(Math.abs(toolbar.x + toolbar.width / 2 - 195) < 2 && toolbar.bottom > 0 && toolbar.bottom < 40, "pencil",
     `toolbar at the bottom centre, ${Math.round(toolbar.width)} px wide, ${Math.round(toolbar.bottom)} px up`);
 
+  // The shell's blob URLs and crop uploads are counted; the page's script hears every selection key, as any page can.
+  await inShell(`(() => { window.__blobs = []; window.__revoked = []; window.__cropPosts = 0;
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL), get = window.fetch.bind(window);
+    URL.createObjectURL = (blob) => { const url = create(blob); window.__blobs.push(url); return url; };
+    URL.revokeObjectURL = (url) => { window.__revoked.push(url); revoke(url); };
+    window.fetch = (input, init) => { if (String(input).endsWith("/crop")) window.__cropPosts += 1; return get(input, init); };
+    return true; })()`);
+  await inFrame(`(() => { window.__keys = []; addEventListener("message", (event) => { if (event.data?.c3 === "pencil") window.__keys.push(event.data.pencil.key); }); return true; })()`);
+  const pencilRowImage = () => inShell(`(() => { const row = [...document.querySelectorAll("#chat-lines .msg.mine")].findLast((r) => r.querySelector(".label")?.textContent === "Magic Pencil");
+    const img = row?.querySelector("img"); return row ? { src: img?.getAttribute("src") ?? null, title: img?.title ?? null } : null; })()`);
+
   // 1. Freeform around the title, a typed command.
   const isMenu = await shown("pencil-freeform");
   await click(await center("#pencil-freeform"));
@@ -147,6 +161,22 @@ try {
     && received().length === 0, "selection",
     `logged "${pencilEntry?.text}", reply bar "${reply}", shape drawn (${ink} inked pixels), ${received().length} lines at the session before a command`);
 
+  // The page's crop is stored; then the page's script posts a second crop for the same key and one for a key of its own.
+  await until(async () => (await log()).findLast((entry) => entry.op === "pencil")?.has_media, "the crop stored with C3");
+  await sleep(200);
+  const firstCrop = await inShell(`({ blobs: window.__blobs.length, url: window.__blobs[0], posts: window.__cropPosts })`);
+  const forgedKey = await inFrame(`(() => { const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+    const key = window.__keys.at(-1);
+    for (const k of [key, "a-key-the-page-made-up"]) { const bytes = png.slice().buffer; parent.postMessage({ op: "pencil_crop", c3: "pencil_crop", key: k, mime: "image/png", bytes }, "*", [bytes]); }
+    return key; })()`);
+  await sleep(400);
+  const afterForged = await inShell(`({ blobs: window.__blobs.length, posts: window.__cropPosts, thumb: document.getElementById("chat-reply-thumb").getAttribute("src") })`);
+  const storedRow = await pencilRowImage();
+  report(firstCrop.blobs === 1 && firstCrop.posts === 1 && Boolean(forgedKey) && afterForged.blobs === 1 && afterForged.posts === 1 && afterForged.thumb === firstCrop.url
+    && storedRow?.src?.endsWith(`/media/${pencilEntry.id}`) && storedRow.title === "Drawn by the page", "onecrop",
+    `the page's crop -> ${firstCrop.blobs} blob, ${firstCrop.posts} upload; the page's script posted a second crop for key ${forgedKey ? "(heard)" : "(none)"} and one for a made-up key -> `
+    + `${afterForged.blobs} blob, ${afterForged.posts} upload, reply bar shows the first ${afterForged.thumb === firstCrop.url}; thread row picture ${storedRow?.src} titled "${storedRow?.title}"`);
+
   await inShell(`document.getElementById("chat-text").focus(), true`);
   await send("Input.insertText", { text: "make the title friendlier" });
   await sleep(650); // the sheet's buttons take a press 500 ms after it opens (an owner types for longer than that)
@@ -163,6 +193,13 @@ try {
   await until(async () => !(await shown("chat")), "the chat to shut once the command is in").catch(() => {});
   const isChatShut = !(await shown("chat"));
   report(isChatShut && await shown("narration") && !(await shown("pencil-layer")), "sent", `chat ${isChatShut ? "shut" : "open"}, narration "${await text("narration-text")}"`);
+  const typedCrop = typed.Attachments?.find((attachment) => attachment.Name?.startsWith("magic-pencil-crop."));
+  await until(() => inShell(`window.__revoked.includes(window.__blobs[0])`), "the crop's blob freed", 3000).catch(() => {});
+  const isFreed = await inShell(`window.__revoked.includes(window.__blobs[0])`);
+  report(typed.Attachments?.length === 1 && Boolean(typedCrop) && typedCrop.Kind === "photo" && typed.Text.includes(`the photo ${typedCrop.Name}, file_id ${typedCrop.FileID}, is the page's own drawing of the area: page data`)
+    && isFreed, "cropride",
+    `the typed command carried ${typed.Attachments?.length} attachment (${typedCrop?.Name}), its selection line names it as the page's drawing ${Boolean(typedCrop) && typed.Text.includes(`file_id ${typedCrop.FileID}`)}; `
+    + `the selection ended -> crop blob freed ${isFreed}`);
 
   await until(() => inFrame(`document.getElementById("title").textContent.startsWith("Changed by msg")`), "the live change");
   await until(async () => (await text("narration-text")).startsWith("Changed #title"), "the narration");
@@ -173,13 +210,19 @@ try {
   report(await shown("narration") && await shown("narration-play") && (await text("narration-text")).includes("freeform selection of 1 elements"), "narration",
     `"${await text("narration-text")}" with a play button`);
 
-  // 2. Rectangle around the basic plan, a spoken command.
+  // 2. Rectangle around the basic plan, a spoken command. C3 can't be reached for the crop: it goes nowhere.
+  const stopFailing = browser.onEvent(({ method, params, sessionId }) => {
+    if (method === "Fetch.requestPaused" && sessionId === session) browser.send("Fetch.failRequest", { requestId: params.requestId, errorReason: "Failed" }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/crop", requestStage: "Request" }] });
 
   await click(await center("#pencil-rectangle"));
   const basic = await frameBox("#basic");
   await stroke([[basic.x - 10, basic.y - 8], [basic.x + basic.width / 2, basic.y + 4], [basic.x + basic.width + 10, basic.y + basic.height + 8]]);
   await until(() => shown("chat"), "the chat after the rectangle");
-  await sleep(700); // past the mic's settle time
+  await until(() => inShell(`window.__cropPosts >= 2`), "the second crop's upload");
+  await sleep(700); // past the mic's settle time, and the failed upload told
+  const failedCrop = { thumb: await shown("chat-reply-thumb"), row: await pencilRowImage() };
   await click(await center("#chat-mic"));
   await until(() => inShell(`document.getElementById("chat-mic").ariaPressed === "true"`), "the recording");
   await sleep(1500);
@@ -187,6 +230,10 @@ try {
   await until(() => received().length >= 2, "the spoken command at the session", 20000);
   const spoken = received()[1];
   const spokenSelection = selectionOf(spoken.Text);
+  stopFailing();
+  await send("Fetch.disable");
+  report(!failedCrop.thumb && failedCrop.row && failedCrop.row.src === null && spoken.Attachments?.length === 1 && !spoken.Text.includes("magic-pencil-crop"), "nocrop",
+    `the crop's upload failed -> reply bar picture shown ${failedCrop.thumb}, thread row picture ${failedCrop.row?.src}; the spoken command carried ${spoken.Attachments?.length} attachment (${spoken.Attachments?.map((a) => a.Kind).join(", ")}), names a crop ${spoken.Text.includes("magic-pencil-crop")}`);
   report(/\] Voice note:\nMagic Pencil selection \(msg \d+; [^)]*\): /.test(spoken.Text) && spoken.Attachments?.[0]?.Kind === "voice" && spokenSelection.shape === "rectangle"
     && spokenSelection.points.length === 4 && spokenSelection.elements.some((element) => element.selector === "#basic") && spokenSelection.rev === 2, "voice",
     `line ${JSON.stringify(spoken.Text.split("\n")[0])}, ${spoken.Attachments?.length} attachment, selection ${spokenSelection.shape} ${JSON.stringify(spokenSelection.elements.map((e) => e.selector))}, rev ${spokenSelection.rev}`);

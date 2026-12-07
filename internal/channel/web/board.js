@@ -122,9 +122,14 @@
   const reactionsByRef = new Map();
   const approvedRefs = new Set();
   const approvesById = new Map();
-  // Local shell-owned blob: URLs (for instant pencil crops and sent photo previews) keyed by selection key or msg id.
+  // Local shell-owned blob: URLs of the owner's sent photos, keyed by the sending key or msg id.
   const localMedia = new Map();
-  const pendingCrops = new Map(); // selection key -> { blob, mime, url }
+  // A selection's crop is the page's own drawing of the marked area (the shell can't read the frame's pixels): one per
+  // selection key the shell issued and still holds, its blob freed once nothing holds the key.
+  const heldKeys = new Map(); // selection key -> how many commands on their way hold it
+  const crops = new Map(); // selection key -> { blob, mime, url }
+  const cropUploads = new Map(); // selection key -> its one upload to C3
+  const cropOutcomes = new Map(); // selection key -> "stored" or "failed", once its upload is through
   const cropWaiters = new Map(); // selection key -> [resolve]
   // Cached theme / canvas state (refreshed only on prefers-color-scheme or reduced-motion change, never in hot loops).
   const inkCtx = controls.pencilInk.getContext("2d");
@@ -195,7 +200,7 @@
   // The Magic Pencil's state: the shape being drawn, the selection waiting for its command, the page's answers to
   // "what is under this shape", and the narration panel's command and reply.
   let drawing = null; // {kind, points, isDrawn, scroll, key, hits} from a tool's pick until the selection is logged or dropped
-  let selected = null; // {key, id, part, kind, summary, postPromise, cropPromise}: the active selection the next command answers
+  let selected = null; // {key, id, part, kind, summary, postPromise}: the active selection the next command answers
   const pencilAnswers = new Map(); // key -> resolve, until the page answers or answerMs pass
   let pageScroll = { x: 0, y: 0 }; // the frame's scroll as the page last told it: a drawn shape follows it
   // Narration: the owner's command from the toolbar or the pencil, and the agent's answer to it, over the page.
@@ -521,7 +526,7 @@
     const type = VOICE_TYPES.find((candidate) => MediaRecorder.isTypeSupported?.(candidate)) ?? "";
     const stopListening = listen(stream);
     const ref = answering(part); // every part answers the message picked when it started
-    const sel = selected?.part === part ? selected : null;
+    const sel = holdSelection(part); // let go once the last part is through
     const isCommand = Boolean(chat?.isCommand && chat.part === part); // a command: its answer is narrated
     let segment = 1;
     let finished = null; // finish()'s promise: settled once C3 has answered the recording's last act
@@ -562,6 +567,7 @@
       if (!isDropped && replies.get(part) === ref) replies.delete(part); // sent as that reply
       finished = beforeClosing(current.end(isDropped ? false : { segment: last.segment })
         .then(() => isDropped && last.segment && sendUnsent(last, "cancelled")));
+      finished.then(() => letGoSelection(sel), () => letGoSelection(sel));
       stream.getTracks().forEach((track) => track.stop());
       recording = null;
       if (isCommand && !isDropped) sentCommand(part);
@@ -906,6 +912,7 @@
     inkRaf = 0;
     drawing = { kind, points: [], isDrawn: false, scroll: null };
     selected = null;
+    releaseKeys();
     shiftStage(0, 0);
     drawInk();
     controls.pencilPicks.replaceChildren();
@@ -931,6 +938,7 @@
     shiftStage(0, 0);
     drawInk();
     drawMagic();
+    releaseKeys();
   }
 
   function queueDrawInk() {
@@ -1103,52 +1111,77 @@
     for (const resolve of list) resolve();
   }
 
-  /** Receives a cropped region screenshot transferred zero-copy from the sandboxed frame. */
+  /** The page's drawing of a marked area, taken once and only for a selection key the shell issued and still holds: a
+   *  second crop for the key, or one for any other key, is dropped. */
   function onPencilCrop(message) {
     const { key, mime, bytes } = message ?? {};
-    if (typeof key !== "string" || (mime !== "image/webp" && mime !== "image/png")) return;
+    if (!heldKeys.has(key) || crops.has(key) || (mime !== "image/webp" && mime !== "image/png")) return;
     if (!(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || bytes.byteLength > PENCIL.cropMaxBytes) return;
     const blob = new Blob([bytes], { type: mime });
-    const url = URL.createObjectURL(blob);
-    localMedia.set(key, url);
-    pendingCrops.set(key, { blob, mime, url });
+    crops.set(key, { blob, mime, url: URL.createObjectURL(blob) });
     if (selected?.key === key) {
-      if (selected.id) {
-        localMedia.set(selected.id, url);
-        maybeSendCrop(selected);
-        patchChatRow(selected.id);
-      }
+      if (selected.id) sendCrop(key, selected.id);
       if (chat?.part === selected.part) drawComposer();
     }
     notifyCropWaiters(key);
   }
 
-  /** Posts the cropped screenshot to POST /board/{name}/pencil/{id}/crop once both msg id and crop bytes exist. */
-  function maybeSendCrop(sel) {
-    if (!sel || !sel.id || sel.cropPromise) return sel?.cropPromise ?? null;
-    const crop = pendingCrops.get(sel.key);
-    if (!crop) return null;
-    const promise = fetch(`${base}/pencil/${sel.id}/crop`, {
-      method: "POST",
-      headers: { "Content-Type": crop.mime },
-      body: crop.blob,
-    }).then((response) => {
-      if (response.ok) {
-        pendingCrops.delete(sel.key);
-        const entry = logById.get(sel.id);
-        if (entry) {
-          entry.has_media = true;
-          entry.media_mime = crop.mime;
-          patchChatRow(sel.id);
-        }
-      }
-    }).catch(() => {});
-    if (selected?.key === sel.key) selected = { ...selected, cropPromise: promise };
-    return promise;
+  /** Stores a selection's crop with C3, once: POST /board/{name}/pencil/{id}/crop. Its thread row shows it only once C3
+   *  has it; C3 refuses it once a command has answered the selection, so the row never shows a crop the agent lacks. */
+  function sendCrop(key, id) {
+    const crop = crops.get(key);
+    if (!crop || !id) return null;
+    if (!cropUploads.has(key)) {
+      cropUploads.set(key, fetch(`${base}/pencil/${id}/crop`, { method: "POST", headers: { "Content-Type": crop.mime }, body: crop.blob })
+        .then((response) => {
+          if (!response.ok) throw new Error(`crop ${response.status}`);
+          cropOutcomes.set(key, "stored");
+          const entry = logById.get(id);
+          if (entry) {
+            entry.has_media = true;
+            entry.media_mime = crop.mime;
+            patchChatRow(id);
+          }
+        })
+        .catch(() => {
+          cropOutcomes.set(key, "failed"); // the reply bar stops showing it: it won't go with the command
+          if (selected?.key === key && chat?.part === selected.part) drawComposer();
+        })
+        .finally(releaseKeys));
+    }
+    return cropUploads.get(key);
   }
 
-  /** Resolves the ref for a command answering an active selection, awaiting its in-flight pencil POST and a bounded
-   *  1.5s wait for its crop screenshot so the server attaches the crop photo before emitting the command. */
+  /** Holds the open part's selection for a command on its way, so its crop still rides after the sheet stepped aside. */
+  function holdSelection(part) {
+    const sel = selected?.part === part ? selected : null;
+    if (sel && heldKeys.has(sel.key)) heldKeys.set(sel.key, heldKeys.get(sel.key) + 1);
+    return sel;
+  }
+
+  /** The command is through with its selection. */
+  function letGoSelection(sel) {
+    if (sel && heldKeys.has(sel.key)) heldKeys.set(sel.key, Math.max(0, heldKeys.get(sel.key) - 1));
+    releaseKeys();
+  }
+
+  /** Lets go of each selection key nothing holds (not the drawing or the selection, no command on its way with it, no
+   *  crop upload under way): its crop's blob is freed, and a crop the page sends for it later is dropped. */
+  function releaseKeys() {
+    for (const [key, commands] of heldKeys) {
+      const crop = crops.get(key);
+      if (commands > 0 || drawing?.key === key || selected?.key === key || (cropUploads.has(key) && !cropOutcomes.has(key))) continue;
+      heldKeys.delete(key);
+      crops.delete(key);
+      cropUploads.delete(key);
+      cropOutcomes.delete(key);
+      if (crop) URL.revokeObjectURL(crop.url);
+      notifyCropWaiters(key);
+    }
+  }
+
+  /** Resolves the ref for a command answering a selection: awaits its pencil POST, then up to PENCIL.cropWaitMs for its
+   *  crop to be stored, so C3 attaches the crop to the command. */
   async function resolveSelectionRef(sel, fallbackRef) {
     if (!sel) return fallbackRef;
     let id = sel.id;
@@ -1157,9 +1190,9 @@
       id = posted?.value?.id ?? sel.id;
     }
     if (!id) return fallbackRef;
-    if (localMedia.has(sel.key) && !localMedia.has(id)) localMedia.set(id, localMedia.get(sel.key));
+    if (!heldKeys.has(sel.key)) return id;
     const started = performance.now();
-    if (!pendingCrops.has(sel.key) && !sel.cropPromise) {
+    if (!crops.has(sel.key)) {
       await Promise.race([
         new Promise((resolve) => {
           const list = cropWaiters.get(sel.key) ?? [];
@@ -1169,10 +1202,10 @@
         sleep(600),
       ]);
     }
-    const cropReq = sel.cropPromise ?? maybeSendCrop({ ...sel, id });
-    if (cropReq) {
+    const upload = sendCrop(sel.key, id);
+    if (upload) {
       const remaining = Math.max(0, PENCIL.cropWaitMs - (performance.now() - started));
-      if (remaining > 0) await Promise.race([cropReq, sleep(remaining)]);
+      if (remaining > 0) await Promise.race([upload, sleep(remaining)]);
     }
     return id;
   }
@@ -1191,6 +1224,7 @@
     }
     const key = randomID();
     drawing = { ...drawing, isDrawn: true, id: key, key };
+    heldKeys.set(key, 0);
     const mine = key; // a drawing dropped or replaced meanwhile sends nothing
     const isMine = () => drawing?.id === mine;
     controls.pencilLayer.classList.add("drawn");
@@ -1202,7 +1236,7 @@
     const points = shape.filter((_, index) => index % step === 0).map(([x, y]) => [x - frameBox.left, y - frameBox.top]);
     const kind = drawing.kind;
     const hits = readHits(await askPage(kind, points, key), frameBox);
-    if (!isMine()) return undefined; // dropped while the page answered (Escape, a tool again)
+    if (!isMine()) return releaseKeys(); // dropped while the page answered (Escape, a tool again)
     pageScroll = hits.scroll;
     drawing = { ...drawing, scroll: hits.scroll, hits };
     shiftStage(0, 0);
@@ -1211,7 +1245,7 @@
     const selection = { shape: kind, points, viewport: hits.viewport, scroll: hits.scroll, document: hits.document, elements: hits.elements,
       ...(hits.hash && { hash: hits.hash }), ...(hits.container && { container: hits.container }), ...(hits.text && { text: hits.text }) };
     const postPromise = postAct({ op: "pencil", part, selection });
-    selected = { key, id: null, part, kind, summary: summaryOfHits(kind, hits), postPromise, cropPromise: null };
+    selected = { key, id: null, part, kind, summary: summaryOfHits(kind, hits), postPromise };
     controls.pencilHint.textContent = hits.elements.length ? `Marked ${hits.elements.length === 1 ? "1 element" : `${hits.elements.length} elements`}. Say the change.`
       : "Marked the area. Say the change.";
     // Open command bar immediately (no busy-poll waiting for POST/SSE).
@@ -1224,18 +1258,14 @@
         if (chat?.part === part) drawComposer();
         notify(`Selection not sent: ${CHAT_REASONS[error] ?? error}.`);
       }
-      return undefined;
+      return releaseKeys();
     }
     if (selected?.key === key) {
       selected = { ...selected, id: value.id };
       replies.set(part, value.id);
-      if (localMedia.has(key)) localMedia.set(value.id, localMedia.get(key));
-      maybeSendCrop(selected);
       if (chat?.part === part) drawComposer();
-    } else if (pendingCrops.has(key)) {
-      if (localMedia.has(key)) localMedia.set(value.id, localMedia.get(key));
-      maybeSendCrop({ key, id: value.id, cropPromise: null });
     }
+    sendCrop(key, value.id); // also once the sheet stepped aside: a command on its way holds the key
     return undefined;
   }
 
@@ -1316,6 +1346,7 @@
     if (chat?.part === part && !recording) closeChat();
     if (drawing?.isDrawn) stopPencil();
     selected = null;
+    releaseKeys();
     drawNarration();
   }
 
@@ -1619,6 +1650,25 @@
     return true;
   }
 
+  /** The reply bar's picture: the open selection's crop (not once its upload failed), else what C3 stored for the line
+   *  it answers. */
+  function replyThumbURL() {
+    if (selected && selected.part === chat?.part) {
+      const crop = crops.get(selected.key);
+      if (crop) return cropOutcomes.get(selected.key) === "failed" ? "" : crop.url;
+      return selected.id && logById.get(selected.id)?.has_media ? mediaURL(selected.id) : "";
+    }
+    const answered = answering(chat?.part);
+    return answered && (localMedia.has(answered) || logById.get(answered)?.has_media) ? mediaURL(answered) : "";
+  }
+
+  /** A selection's crop as C3 stored it, marked as the page's drawing. */
+  function cropThumb(id) {
+    const img = mediaThumb(id, "The marked area, as the page drew it");
+    if (img) img.title = "Drawn by the page";
+    return img;
+  }
+
   function mediaThumb(id, alt) {
     const url = mediaURL(id);
     if (!url) return null;
@@ -1701,6 +1751,7 @@
     controls.chat.hidden = true;
     if (drawing?.isDrawn) stopPencil(); // the selection's shape goes with its chat; the selection stays in the thread
     selected = null;
+    releaseKeys();
     if (narration) controls.narration.hidden = false;
     watchReading();
     if (isFrameReady) toFrame({ c3: "chat", chat: { part: null } });
@@ -1835,9 +1886,7 @@
     const answered = answering(chat.part);
     const replyLine = answered ? (firstLineOf(answered) || (isPendingSelection ? selected.summary : "")) : (isPendingSelection ? selected.summary : "");
     controls.chatReplyText.textContent = replyLine;
-    const thumbUrl = isPendingSelection
-      ? (localMedia.get(selected.key) || (selected.id ? mediaURL(selected.id) : ""))
-      : (answered && (localMedia.has(answered) || logById.get(answered)?.has_media) ? mediaURL(answered) : "");
+    const thumbUrl = replyThumbURL();
     const hasThumb = Boolean(thumbUrl) && applyMediaSrc(controls.chatReplyThumb, thumbUrl);
     controls.chatReplyThumb.hidden = !hasThumb;
     controls.chatRedraw.hidden = !(isPendingSelection || drawing?.isDrawn) || state.closed || isRecording;
@@ -1950,7 +1999,7 @@
     if (entry.op === "page") return element("li", "note", "The agent updated the page.");
     if (entry.op === "voice_ended") return element("li", "note", entry.text);
     if (entry.op === "pencil") return element("li", "msg mine", element("span", "label", "Magic Pencil"),
-      (entry.has_media || localMedia.has(entry.id)) && mediaThumb(entry.id, "Marked area"),
+      entry.has_media && cropThumb(entry.id), // only once C3 has it: the agent got it with the command
       element("div", "body", entry.text.replace(/^Magic Pencil: /, "")), meta(entry));
     if (entry.op === "file") return element("li", "msg mine", fileLabel(entry), entry.text && foldedBody(entry.text, entry.id),
       (entry.has_media || localMedia.has(entry.id)) && mediaThumb(entry.id, "Photo"), meta(entry));
@@ -2151,7 +2200,7 @@
     const part = chat.part, text = controls.chatText.value.trim();
     if (trays.has(part)) return sendTray(part, text);
     if (!text || state.closed || pendingActs.has(part)) return;
-    const quote = quotes.get(part), ref = answering(part), sel = selected?.part === part ? selected : null, isCommand = chat.isCommand;
+    const quote = quotes.get(part), ref = answering(part), sel = holdSelection(part), isCommand = chat.isCommand;
     drafts.delete(part);
     quotes.delete(part);
     replies.delete(part);
@@ -2159,6 +2208,7 @@
     if (isCommand) sentCommand(part);
     const error = await deliver(part, { text, ref }, async () => {
       const finalRef = await resolveSelectionRef(sel, ref);
+      letGoSelection(sel);
       return tracked(part, isCommand, postChecked({ op: "comment", part, text, ...(quote && { quote }), ...(finalRef && { ref: finalRef }) }));
     });
     if (error) giveBack(part, { text, quote, ref: sel?.id ?? ref }, error, isCommand);
@@ -2184,13 +2234,14 @@
   }
 
   async function sendTrayItems(part, text) {
-    const items = trays.get(part) ?? [], ref = answering(part), sel = selected?.part === part ? selected : null, isCommand = chat.isCommand;
+    const items = trays.get(part) ?? [], ref = answering(part), sel = holdSelection(part), isCommand = chat.isCommand;
     trays.delete(part);
     drafts.delete(part);
     replies.delete(part);
     controls.chatText.value = "";
     if (isCommand) sentCommand(part);
     const finalRef = await resolveSelectionRef(sel, ref);
+    letGoSelection(sel);
     let caption = text;
     const giveBackFrom = (index, error) => {
       trays.set(part, [...items.slice(index), ...(trays.get(part) ?? [])]); // what didn't go waits in the tray again
@@ -2625,6 +2676,7 @@
       selected = null;
       if (drawing?.isDrawn) stopPencil();
     }
+    releaseKeys();
     drawComposer();
   });
   controls.chatRedraw.addEventListener("click", (event) => {
@@ -2632,8 +2684,7 @@
     startPencil(selected?.kind ?? drawing?.kind ?? "freeform");
   });
   controls.chatReplyThumb.addEventListener("click", () => {
-    const key = selected?.part === chat?.part ? (localMedia.has(selected.key) ? selected.key : selected.id) : answering(chat?.part);
-    const url = key ? mediaURL(key) : "";
+    const url = replyThumbURL();
     if (url) openLightbox(url);
   });
   controls.lightboxClose.addEventListener("click", closeLightbox);
