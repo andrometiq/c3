@@ -386,6 +386,11 @@ func receiptOutcome(ctx context.Context, via, tpath string, preOffset int64, had
 	if wait = min(wait, maxWait); wait > 0 && waitTranscriptReceipt(ctx, tpath, preOffset, marker, wait) {
 		return "transcript", true
 	}
+	// No time left to wait (a slow claim spent it): the record may already be
+	// there, so read once rather than fail a delivery agy has shown.
+	if wait <= 0 && checkTranscriptReceipt(tpath, preOffset, marker) {
+		return "transcript", true
+	}
 	return status, via != viaPreInvocation
 }
 

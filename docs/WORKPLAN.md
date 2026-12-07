@@ -135,6 +135,13 @@ after it.
     conversation until the next learn; skip the alias when agy's fds were readable and held no lock.
   - `cmd/c3-dcode-adapter` (`uniqueLiveEventSocket`) still falls back to "the only live socket", the
     flaw fixed for Antigravity's push socket.
+  - Antigravity as PID 1 (a container's entrypoint): the push listener admits nobody and discovery
+    skips pid 1, so live push is off there (documented in ADAPTERS.md); admit it if containers matter.
+  - Antigravity tests: `TestReparentedAdapterTrustsNoOwner` passes with the reparent guard removed
+    (its owner is no ancestor anyway), and nothing pins the `it.claim != nil` check in `push.go`.
+  - Antigravity delivery: a wake error drops "already shown", so the attempt fails and the message
+    comes again (`delivery.go` executeDeliver); time a message waits in `deliverCh` is not taken
+    from its work budget.
 
 ## Claude Desktop adapter: open probes
 

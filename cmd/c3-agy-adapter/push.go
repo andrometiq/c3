@@ -757,7 +757,9 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 		return
 	}
 	text := a.originTag(&req.msg.Inbound) + renderPushedInbound(&req.msg)
-	tpath := a.currentTranscriptPath(ep)
+	// The full transcript, as executeDeliver reads: the receipt is required
+	// on the hook route, and transcript.jsonl may truncate a step.
+	tpath := fullTranscriptPathFor(a.currentTranscriptPath(ep))
 	preOffset, hadTranscript := transcriptFileSize(tpath)
 	marker := receiptMarker(&req.msg, text)
 

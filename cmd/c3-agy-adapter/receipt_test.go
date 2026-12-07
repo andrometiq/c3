@@ -139,3 +139,22 @@ func TestRenderRecoverNotice(t *testing.T) {
 		}
 	}
 }
+
+// A hook delivery whose claim spent the whole budget still counts as shown when
+// agy's record of it is already in the transcript: one read, no wait.
+func TestReceiptOutcomeWithNoTimeLeftStillReadsTheRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status, shown := receiptOutcome(context.Background(), viaPreInvocation, path, 0, true, "message_id=777", 0); shown || status != "hook" {
+		t.Fatalf("no record, no time: (%q, %v), want (hook, false)", status, shown)
+	}
+	line := `{"step_index":0,"source":"SYSTEM_SDK","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n[C3 Telegram] Hi\nfrom=@alice message_id=777\n</USER_REQUEST>"}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status, shown := receiptOutcome(context.Background(), viaPreInvocation, path, 0, true, "message_id=777", 0); !shown || status != "transcript" {
+		t.Fatalf("record there, no time: (%q, %v), want (transcript, true)", status, shown)
+	}
+}
