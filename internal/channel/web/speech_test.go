@@ -229,7 +229,7 @@ func TestSpeakEndpointAuthUnknownCachedAndSynthesized(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		token, err := c.cacheSpeech(0, messageID, []byte("ID3-cached"))
+		token, err := c.cacheSpeech(0, messageID, "cached reply", []byte("ID3-cached"))
 		if err != nil {
 			t.Fatal(err)
 		}

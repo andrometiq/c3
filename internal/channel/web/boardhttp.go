@@ -933,18 +933,10 @@ func (act boardAct) logText() string {
 }
 
 // couldForgeBoardLine reports a line the session would read as C3's own
-// "[board " line, as bodyCouldForgeLine does for the metadata line. Invisible
-// runes are dropped first, so none can hide the prefix.
+// "[board " line (c3types.TextCouldForgeBoardHeader: invisible runes, blank
+// lookalikes and a space after "[" cannot hide it).
 func couldForgeBoardLine(text string) bool {
-	for _, line := range strings.FieldsFunc(text, c3types.IsLineBreak) {
-		line = strings.ToLower(strings.TrimLeftFunc(strings.Map(c3types.DropInvisibleRune, line), unicode.IsSpace))
-		if after, found := strings.CutPrefix(line, "[board"); found {
-			if next, _ := utf8.DecodeRuneInString(after); after == "" || unicode.IsSpace(next) {
-				return true
-			}
-		}
-	}
-	return false
+	return c3types.TextCouldForgeBoardHeader(text)
 }
 
 func isBoardEmoji(emoji string) bool {

@@ -179,7 +179,7 @@ func TestBoardAndWebChatAudioNeverMix(t *testing.T) {
 	if boardID != chatID {
 		t.Fatalf("board id %d, web chat id %d: want the same id", boardID, chatID)
 	}
-	chatToken, err := c.cacheSpeech(0, chatID, []byte("ID3-web chat reply"))
+	chatToken, err := c.cacheSpeech(0, chatID, "web chat reply", []byte("ID3-web chat reply"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestBoardAndWebChatAudioNeverMix(t *testing.T) {
 			t.Fatalf("GET %s=%d, want 404", path, response.Code)
 		}
 	}
-	if token, ok := c.audioTokenForMessage(0, chatID); !ok || token != chatToken {
+	if token, ok := c.audioTokenForMessage(0, chatID, "web chat reply"); !ok || token != chatToken {
 		t.Fatalf("the web chat's cached audio for %d is gone or replaced: %q %v", chatID, token, ok)
 	}
 }
@@ -226,5 +226,22 @@ func TestFrontHearsABoardUnderItsOwnPath(t *testing.T) {
 		if response := serve(c, refused); response.Code != http.StatusForbidden {
 			t.Fatalf("front %s %s for another identity=%d, want 403", refused.Method, refused.URL.Path, response.Code)
 		}
+	}
+}
+
+// An edited answer is spoken as it reads now, not from the audio of the text
+// before the edit (BOARD.md: "its latest edit").
+func TestSpeakAfterEditReadsTheEdit(t *testing.T) {
+	c, host, cookie := newBoardTest(t)
+	fakeSpeech(host)
+	plan := createBoard(t, c, "plan")
+	id := agentMessage(t, c, plan.Number, "old")
+	ask := func() string { return speechToken(t, postSpeech(c, cookie, "plan", `{"id":`+itoa(id)+`}`)) }
+	ask()
+	if _, err := c.board.EditMessage(c3types.EditArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, MessageID: id, Text: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := getBoardAudio(c, cookie, "/board/plan/audio/"+ask()).Body.String(); got != "ID3-new" {
+		t.Fatalf("spoke %q, want the edit", got)
 	}
 }

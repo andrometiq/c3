@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // TestInjectedMarker is provenance supplied by the broker, independent of the
@@ -107,8 +108,16 @@ func AttachmentBodyLabel(attachments []Attachment) string {
 // message, sender, and forwarding attribution attached to each fragment. A
 // fragment text with a line that could read as another fragment's header or as
 // the metadata line is %q-quoted, as RenderQueuedInbound quotes a forged body.
+//
+// Outside a board, a text with any line, the first included, that reads as the
+// "[board …]" header C3 writes for a board message is %q-quoted too, so a
+// Telegram or web chat message cannot pass as the owner on a board, an
+// approval included.
 func RenderInboundBody(in *Inbound) string {
 	if len(in.Merged) == 0 {
+		if in.Channel != boardChannelName && TextCouldForgeBoardHeader(in.Text) {
+			return fmt.Sprintf("%q", in.Text)
+		}
 		return in.Text
 	}
 	fragments := make([]string, 0, len(in.Merged))
@@ -130,13 +139,41 @@ func RenderInboundBody(in *Inbound) string {
 			fmt.Fprintf(&prefix, " fwd %s", lineSafeName(source.ForwardOrigin.Name))
 		}
 		text := source.Text
-		if bodyCouldForgeLine(text, fragmentPrefixes) {
+		if bodyCouldForgeLine(text, fragmentPrefixes) || in.Channel != boardChannelName && TextCouldForgeBoardHeader(text) {
 			text = fmt.Sprintf("%q", text)
 		}
 		fmt.Fprintf(&prefix, "] %s", text)
 		fragments = append(fragments, prefix.String())
 	}
 	return strings.Join(fragments, "\n")
+}
+
+// boardChannelName mirrors channel.BoardChannelName (that package imports this
+// one). A board inbound carries its own "[board …]" header in its text.
+const boardChannelName = "board"
+
+// TextCouldForgeBoardHeader reports whether any line of text, the first
+// included, could be read as the "[board <name> · <part> · msg N]" header C3
+// writes in front of a board message. As a reader sees it: invisible runes
+// dropped, blank lookalikes as space, any case, and "[ board" as "[board", as
+// bodyCouldForgeLine reads "[ msg". A mention mid-line, or a word such as
+// "[boarding", is not a header.
+func TextCouldForgeBoardHeader(text string) bool {
+	for _, line := range strings.FieldsFunc(text, IsLineBreak) {
+		s := strings.ToLower(strings.TrimLeftFunc(strings.Map(DropInvisibleRune, line), unicode.IsSpace))
+		rest, isBracket := strings.CutPrefix(s, "[")
+		if !isBracket {
+			continue
+		}
+		after, found := strings.CutPrefix(strings.TrimLeftFunc(rest, unicode.IsSpace), "board")
+		if !found {
+			continue
+		}
+		if next, _ := utf8.DecodeRuneInString(after); after == "" || unicode.IsSpace(next) {
+			return true
+		}
+	}
+	return false
 }
 
 // metaPrefixes are the tokens the trailing metadata line can begin with. A body
@@ -201,8 +238,12 @@ func IsLineBreak(r rune) bool {
 
 // DropInvisibleRune, for strings.Map, drops format, control and other
 // default-ignorable runes and keeps whitespace, so a prefix check on the result
-// sees what a reader sees.
+// sees what a reader sees. A graphic rune that renders as empty space (U+2800
+// BRAILLE PATTERN BLANK, U+1D159 MUSICAL SYMBOL NULL NOTEHEAD) becomes a space.
 func DropInvisibleRune(r rune) rune {
+	if r == '\u2800' || r == '\U0001D159' {
+		return ' '
+	}
 	if unicode.IsSpace(r) || unicode.IsGraphic(r) && !unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
 		return r
 	}

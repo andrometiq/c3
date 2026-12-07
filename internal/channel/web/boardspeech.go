@@ -47,7 +47,7 @@ func (c *Channel) handleBoardSpeak(w http.ResponseWriter, r *http.Request) {
 		writeBoardStoreError(w, err)
 		return
 	}
-	if token, ok := c.audioTokenForMessage(number, body.ID); ok {
+	if token, ok := c.audioTokenForMessage(number, body.ID, text); ok {
 		writeBoardSpeech(w, token)
 		return
 	}

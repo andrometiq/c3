@@ -50,6 +50,7 @@ type cachedAudio struct {
 	audio     []byte
 	board     int64 // the board's number, or 0 for the web chat
 	messageID int64
+	text      string // what was spoken: an edited message is spoken afresh
 	created   time.Time
 }
 
@@ -256,7 +257,7 @@ func (c *Channel) runSpeech(job speechJob) {
 		}
 		return
 	}
-	token, err := c.cacheSpeech(job.board, job.messageID, result.Audio)
+	token, err := c.cacheSpeech(job.board, job.messageID, job.text, result.Audio)
 	if err != nil {
 		outcome.err = err
 		if !job.explicit {
@@ -298,7 +299,7 @@ func (c *Channel) handleSpeak(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if token, ok := c.audioTokenForMessage(0, body.MessageID); ok {
+	if token, ok := c.audioTokenForMessage(0, body.MessageID, text); ok {
 		writeSpeakResult(w, body.MessageID, token)
 		return
 	}
@@ -420,7 +421,7 @@ func shortSpeechError(err error) string {
 	}
 }
 
-func (c *Channel) cacheSpeech(board, messageID int64, audio []byte) (string, error) {
+func (c *Channel) cacheSpeech(board, messageID int64, text string, audio []byte) (string, error) {
 	if len(audio) > audioCacheBytes {
 		return "", errors.New("synthesized audio exceeds cache limit")
 	}
@@ -438,7 +439,7 @@ func (c *Channel) cacheSpeech(board, messageID int64, audio []byte) (string, err
 		}
 	}
 	copy := append([]byte(nil), audio...)
-	c.audioCache[token] = cachedAudio{audio: copy, board: board, messageID: messageID, created: now}
+	c.audioCache[token] = cachedAudio{audio: copy, board: board, messageID: messageID, text: text, created: now}
 	c.audioBytes += int64(len(copy))
 	return token, nil
 }
@@ -483,14 +484,16 @@ func (c *Channel) audioForToken(board int64, token string) (cachedAudio, bool) {
 	return audio, ok && audio.board == board
 }
 
-func (c *Channel) audioTokenForMessage(board, messageID int64) (string, bool) {
+// audioTokenForMessage returns the newest cached audio of the message as text
+// reads now; audio of an earlier edit does not count.
+func (c *Channel) audioTokenForMessage(board, messageID int64, text string) (string, bool) {
 	c.audioMu.Lock()
 	defer c.audioMu.Unlock()
 	c.evictExpiredAudioLocked(c.now())
 	token := ""
 	var newest time.Time
 	for candidate, audio := range c.audioCache {
-		if audio.board != board || audio.messageID != messageID || (!newest.IsZero() && audio.created.Before(newest)) {
+		if audio.board != board || audio.messageID != messageID || audio.text != text || (!newest.IsZero() && audio.created.Before(newest)) {
 			continue
 		}
 		token = candidate
