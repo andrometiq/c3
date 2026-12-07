@@ -191,6 +191,7 @@
   const unfolded = new Set(); // ids of the owner's long lines unfolded with ✂ ⋯ ✂ (a sending line's key): they stay open across redraws
   let sendingKeys = 0; // a sending line's key, its handle until C3 gives it an id
   const pageTitles = new Map(); // part -> the title the page's markup gives it
+  const pageParts = new Set(); // every part address in the stored page: a selection's part must be one of them
   const chatTitles = new Map(); // part -> the title the page last opened its chat with
   let shownRows = 0; // rows the open chat had when last drawn: only new ones follow the bottom
   let readingPart = null; // the part the sheet has shown for READ_AFTER_MS in a visible tab: its replies are read
@@ -371,8 +372,10 @@
   function readTitles(text) {
     if (text === null) return null;
     pageTitles.clear();
+    pageParts.clear();
     const parsed = new DOMParser().parseFromString(text, "text/html");
     for (const part of parsed.querySelectorAll("[data-c3-part]")) {
+      pageParts.add(part.getAttribute("data-c3-part"));
       let title = part.querySelector("h1, h2, h3, h4, h5, h6")?.textContent;
       if (part.matches('script[type="application/json"]')) {
         try { title = JSON.parse(part.textContent)?.title; } catch { title = null; }
@@ -1319,8 +1322,9 @@
     const hash = typeof answer?.hash === "string" && answer.hash.startsWith("#") && new TextEncoder().encode(answer.hash).length <= PENCIL.hashBytes
       && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(answer.hash) ? answer.hash : "";
     const text = typeof answer?.text === "string" ? clip(answer.text.replace(/\s+/g, " ").trim(), PENCIL.wordsRunes) : "";
-    // Accept any valid part slug (including dynamically rendered data-c3-part sections), never GENERAL.
-    const part = typeof answer?.part === "string" && PART.test(answer.part) && answer.part !== GENERAL ? answer.part : PAGE;
+    // The page names the part, but only one its stored markup has counts (C3 addresses parts there: a part the page's
+    // script drew has no thread an approve or the agent can reach); anything else is the whole page's.
+    const part = typeof answer?.part === "string" && pageParts.has(answer.part) && answer.part !== GENERAL ? answer.part : PAGE;
     return { part, viewport, scroll, document: size(answer?.document, viewport), hash, text, container: element(answer?.container),
       elements: (Array.isArray(answer?.elements) ? answer.elements : []).map(element).filter(Boolean).slice(0, PENCIL.elements) };
   }

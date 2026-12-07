@@ -8,7 +8,8 @@
 // The page's crop of the marked area: the shell takes one per selection, only for a key it issued (the page's script
 // posts a second crop and one for a key of its own), frees it once the selection ends, and shows it in the thread only
 // once C3 has it, so the agent got it with the command (a crop upload that fails shows nowhere and rides nothing). A
-// crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again.
+// crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again. A part the page's
+// script draws isn't in the stored page, so a command on it is the whole page's.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -276,6 +277,30 @@ try {
     + `${lateLine ? `sent, with ${lateLine.Attachments?.length} attachment (${lateLine.Attachments?.map((a) => a.Name).join(", ")})` : "nothing"}`);
   await until(() => inFrame(`document.getElementById("pro").textContent.startsWith("Changed by msg")`), "the third live change", 15000);
   await until(async () => (await text("narration-text")).startsWith("Changed #pro"), "the third narration");
+
+  // 2c. A part the page's script made: the markup C3 stored has no such part, so the selection and the command answering
+  // it are the whole page's.
+  await inFrame(`document.getElementById("runtime").setAttribute("data-c3-part", "made-up"), true`);
+  const madeAfter = (await log()).findLast((entry) => entry.op === "pencil")?.id ?? 0;
+  const madeBlobs = await inShell(`window.__blobs.length`);
+  await click(await center("#pencil-rectangle"));
+  const runtime = await frameBox("#runtime");
+  await stroke([[runtime.x - 10, runtime.y - 8], [runtime.x + runtime.width / 2, runtime.y + 4], [runtime.x + runtime.width + 10, runtime.y + runtime.height + 8]]);
+  await until(() => shown("chat"), "the chat after the selection on the page's own part");
+  await until(async () => ((await log()).findLast((entry) => entry.op === "pencil")?.id ?? 0) > madeAfter, "the selection logged", 5000).catch(() => {});
+  const madeEntry = (await log()).findLast((entry) => entry.op === "pencil" && entry.id > madeAfter);
+  await inShell(`document.getElementById("chat-text").focus(), true`);
+  await send("Input.insertText", { text: "make it bold" });
+  await until(() => inShell(`window.__blobs.length > ${madeBlobs}`), "its crop", 5000).catch(() => {});
+  await sleep(700); // past the settle time the crop's arrival starts
+  const madeBefore = received().length;
+  await click(await center("#chat-send"));
+  await until(() => received().length > madeBefore, "the command on the page's own part", 10000).catch(() => {});
+  const madeHeader = received()[madeBefore]?.Text.split("\n")[0] ?? "";
+  report(madeEntry?.part === "page" && madeHeader.startsWith("[board plan · page · msg ") && madeHeader.endsWith("] make it bold"), "madepart",
+    `the page's script marked #runtime as part "made-up" -> selection logged on part "${madeEntry?.part}"; command ${JSON.stringify(madeHeader)}`);
+  await until(() => inFrame(`document.getElementById("runtime").textContent.startsWith("Changed by msg")`), "the fourth live change", 15000);
+  await until(async () => (await text("narration-text")).startsWith("Changed #runtime"), "the fourth narration");
 
   // 3. Escape drops a drawing in progress; nothing is logged.
   const before = (await log()).length;

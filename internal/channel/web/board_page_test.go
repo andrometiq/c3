@@ -520,6 +520,21 @@ func TestThePageSwitchesChatsButNeverOpensTheBoardLevelOne(t *testing.T) {
 	}
 }
 
+// A selection's part counts only if the stored page's markup has it, never the
+// board-level chat: C3 addresses parts in the stored page (an approve swaps a
+// part's markup there), so a part the page's script drew can't hold the
+// owner's command; such a command is the whole page's.
+func TestASelectionsPartIsOneTheStoredPageHas(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function readHits("), "pageParts.has(answer.part) && answer.part !== GENERAL ? answer.part : PAGE;") {
+		t.Error("a selection's part needn't be one the stored page has")
+	}
+	titles := functionBody(t, shell, "function readTitles(")
+	if !strings.Contains(titles, "pageParts.clear();") || !strings.Contains(titles, `pageParts.add(part.getAttribute("data-c3-part"));`) {
+		t.Error("the stored page's parts aren't read with its titles")
+	}
+}
+
 // A chat that opens on unread replies marks where they begin and opens there:
 // the mark is taken once, when the chat opens, and drawn above that reply.
 func TestAChatOpensAtItsFirstUnreadReply(t *testing.T) {

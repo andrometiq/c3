@@ -249,7 +249,7 @@ scroll. Nothing in the page changes, and nothing is wrapped or marked in it.
 
 The shell posts the selection as an act, `{op: "pencil", part, selection: {shape, points, viewport,
 scroll, document, hash, text, container, elements}}`, the part being the one the elements share, else the
-container's, else `page`. C3 checks every field (shape `freeform` with 3 to 200 points or
+container's, else `page`; only a part the stored page's markup has counts (one the page's script drew is `page`). C3 checks every field (shape `freeform` with 3 to 200 points or
 `rectangle` with 4, numbers within ±10⁶, a positive viewport, at most 12 elements, selector 300
 bytes, text 160 runes, tag `^[a-zA-Z][a-zA-Z0-9-]{0,47}$` (so SVG's `foreignObject` too), part, coverage 0 to 1,
 hash starting `#`; other attributes are dropped, a heading or attribute value clipped as above),
