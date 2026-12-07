@@ -33,6 +33,7 @@ const (
 	maxFailedAuthDelay    = 5 * time.Second
 	defaultVoiceRetention = 200
 	defaultPruneInterval  = 30 * time.Second
+	defaultStopTimeout    = 5 * time.Second
 	filesDirectoryName    = "files"
 	filesRetention        = 200
 	maxDocumentBytes      = 5 << 20
@@ -151,7 +152,13 @@ type Channel struct {
 	pruneLastAt   map[string]time.Time
 	pruneInterval time.Duration
 
-	bgWg sync.WaitGroup
+	// bgWg counts background work (a debounced prune, a session save) that
+	// Stop waits for. Once Stop has begun (bgStopping, under bgMu) none
+	// starts, so no Add can race Stop's Wait.
+	bgMu        sync.Mutex
+	bgStopping  bool
+	bgWg        sync.WaitGroup
+	stopTimeout time.Duration // Stop's whole budget: the server's shutdown, then the background work
 
 	board *boardChannel
 }
@@ -182,6 +189,7 @@ func New() *Channel {
 		listenFunc:          net.Listen,
 		voiceRetention:      defaultVoiceRetention,
 		pruneInterval:       defaultPruneInterval,
+		stopTimeout:         defaultStopTimeout,
 		speechContext:       speechContext,
 		speechCancel:        speechCancel,
 		audioCache:          make(map[string]cachedAudio),
@@ -207,6 +215,9 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 		return errors.New("web: nil host")
 	}
 	c.ensureState()
+	c.bgMu.Lock()
+	c.bgStopping = false
+	c.bgMu.Unlock()
 	registered, ok := host.(registrationHost)
 	if !ok || !registered.ChannelRegistered("telegram") {
 		return c.refuse(host, "telegram must be registered before web")
@@ -389,6 +400,15 @@ func (c *Channel) refuse(host channel.Host, format string, args ...any) error {
 }
 
 func (c *Channel) Stop() error {
+	c.bgMu.Lock()
+	c.bgStopping = true // no background work starts from here on
+	c.bgMu.Unlock()
+	timeout := c.stopTimeout
+	if timeout <= 0 {
+		timeout = defaultStopTimeout
+	}
+	ctx, cancelShutdown := context.WithTimeout(context.Background(), timeout)
+	defer cancelShutdown()
 	c.lifecycleMu.Lock()
 	server, cancel := c.server, c.cancel
 	listeners := append([]net.Listener(nil), c.listeners...)
@@ -407,18 +427,49 @@ func (c *Channel) Stop() error {
 		for _, listener := range listeners {
 			_ = listener.Close()
 		}
-		c.bgWg.Wait()
-		return nil
+		return c.waitBackgroundUntil(ctx)
 	}
-	ctx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelShutdown()
 	err := server.Shutdown(ctx)
 	for _, listener := range listeners {
 		_ = listener.Close()
 	}
 	c.closeAllStreams()
-	c.bgWg.Wait()
+	if waited := c.waitBackgroundUntil(ctx); err == nil {
+		err = waited
+	}
 	return err
+}
+
+// goBackground runs work on a goroutine Stop waits for, unless Stop has
+// begun: then it starts nothing and reports false.
+func (c *Channel) goBackground(work func()) bool {
+	c.bgMu.Lock()
+	defer c.bgMu.Unlock()
+	if c.bgStopping {
+		return false
+	}
+	c.bgWg.Add(1)
+	go func() {
+		defer c.bgWg.Done()
+		work()
+	}()
+	return true
+}
+
+// waitBackgroundUntil waits for background work, no longer than ctx allows: a
+// stuck disk write doesn't hold shutdown.
+func (c *Channel) waitBackgroundUntil(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		c.bgWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("web: background work still running at shutdown: %w", ctx.Err())
+	}
 }
 
 func (c *Channel) waitBackground() {

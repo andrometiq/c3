@@ -151,21 +151,22 @@ func (c *Channel) authenticate(r *http.Request, touch bool) (string, session, bo
 		if now.Sub(current.savedLastSeen) >= sessionTouchWriteInterval && !c.touchSaveInFlight {
 			c.touchSaveInFlight = true
 			persistTouch = true
-			c.bgWg.Add(1)
 		}
 	}
 	copy := *current
 	c.authMu.Unlock()
 	if persistTouch {
-		go func() {
-			defer c.bgWg.Done()
+		save := func() {
 			defer func() {
 				c.authMu.Lock()
 				c.touchSaveInFlight = false
 				c.authMu.Unlock()
 			}()
 			c.persistSessions("session last_seen")
-		}()
+		}
+		if !c.goBackground(save) {
+			save() // shutting down: saved in the request, as before the background save
+		}
 	}
 	return key, copy, true
 }

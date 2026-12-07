@@ -525,17 +525,18 @@ func (c *Channel) pruneStateFilesAsync(directoryName, extension string) {
 	}
 	c.pruneRunning[directoryName] = true
 	c.pruneLastAt[directoryName] = now
-	c.bgWg.Add(1)
 	c.pruneMu.Unlock()
-	go func() {
-		defer c.bgWg.Done()
-		defer func() {
-			c.pruneMu.Lock()
-			delete(c.pruneRunning, directoryName)
-			c.pruneMu.Unlock()
-		}()
+	done := func() {
+		c.pruneMu.Lock()
+		delete(c.pruneRunning, directoryName)
+		c.pruneMu.Unlock()
+	}
+	if !c.goBackground(func() {
+		defer done()
 		pruneDirectoryFiles(directory, directoryName, extension, keep, host)
-	}()
+	}) {
+		done() // shutting down: a later upload prunes
+	}
 }
 
 // pruneStateFiles keeps the newest voiceRetention files with extension in the

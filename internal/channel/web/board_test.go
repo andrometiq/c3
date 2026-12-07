@@ -802,6 +802,54 @@ func TestAsyncPruneStateFilesDebounces(t *testing.T) {
 	}
 }
 
+// Once Stop has begun no background work starts: its Add would race Stop's
+// Wait, or its work run after Stop returned.
+func TestNoBackgroundWorkStartsOnceStopHasBegun(t *testing.T) {
+	c, _, _ := newBoardTest(t)
+	c.voiceRetention = 1
+	c.pruneInterval = 0
+	dir, err := c.ensurePrivateDirectory(boardFilesDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.pruneStateFilesAsync(boardFilesDirectory, "")
+	c.waitBackground()
+	if entries, _ := os.ReadDir(dir); len(entries) != 3 {
+		t.Fatalf("a prune ran after Stop: %d files left, want 3", len(entries))
+	}
+}
+
+// Stop waits for background work still running only until its deadline: a
+// stuck disk write doesn't hold shutdown, and Stop says it left work behind.
+func TestStopWaitsForBackgroundWorkOnlyUntilItsDeadline(t *testing.T) {
+	c, _, _ := newBoardTest(t)
+	c.stopTimeout = 100 * time.Millisecond
+	stuck := make(chan struct{})
+	if !c.goBackground(func() { <-stuck }) {
+		t.Fatal("background work refused before Stop")
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- c.Stop() }()
+	select {
+	case err := <-stopped:
+		if err == nil {
+			t.Error("Stop left stuck background work behind without saying so")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop waited on stuck background work past its deadline")
+	}
+	close(stuck)
+	c.waitBackground()
+}
+
 func TestCloseReleasesTheBoardAndTellsTheSession(t *testing.T) {
 	c, host, cookie := newBoardTest(t)
 	plan := createBoard(t, c, "plan")
