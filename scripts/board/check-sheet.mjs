@@ -7,7 +7,7 @@
 // the sheet has sat still (and that a settled one counts), that a page-opened sheet doesn't take the keyboard, that the page's approve
 // leaves C3's Approve button, that a quote shows whole and reaches the session marked as the page's, that the command bar
 // keeps C3's own words, and that a comment that can't be sent comes back whole, ahead of what the owner typed since, and
-// is told even with the sheet shut.
+// is told even with the sheet shut. It also checks that the mic coming back where Send was takes no second tap at once.
 // Usage: check-sheet.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -216,6 +216,37 @@ try {
     `the page opened quick answers on a key; ${tabs} Tab(s) to "${focusedChoice}" and Enter ${keysGap} ms after it showed -> ${earlyKeyTaps} taps; Enter once settled -> "${(await keyTaps())[0].text}"`);
   await key("Escape");
   await until(async () => !(await isOpen()), "Escape to shut the quick answers");
+
+  // 1b. The owner's own Send empties the box and the mic comes back where Send was, so a second tap at once (Send tapped
+  // twice) asks for no microphone; once the mic has sat still a tap does. The owner opened this chat (the panel's Talk to
+  // the agent), so the wait holds for a sheet the owner opened too. A stand-in getUserMedia counts the asks.
+  await inShell(`window.__micAsks = 0, navigator.mediaDevices.getUserMedia = () => { window.__micAsks += 1;
+    return Promise.reject(new DOMException("no microphone in this check", "NotAllowedError")); }, true`);
+  await click(await center("#status"));
+  await until(() => inShell(`document.getElementById("panel").matches(":popover-open")`), "the panel");
+  await click(await center("#talk"));
+  await until(isOpen, "the general chat");
+  await settled();
+  await send("Input.insertText", { text: "Sent with a double tap." });
+  await until(() => center("#chat-send"), "Send in place of the mic", 3000, 20);
+  const sendSpotTwice = await center("#chat-send");
+  await tap(sendSpotTwice);
+  await until(() => inShell(`Boolean(document.elementFromPoint(${sendSpotTwice.x}, ${sendSpotTwice.y})?.closest("#chat-mic"))`), "the mic back where Send was", 2000, 5);
+  const micBackAt = Date.now();
+  await tap(sendSpotTwice);
+  const micGap = Date.now() - micBackAt;
+  await sleep(300);
+  const earlyMicAsks = await inShell(`window.__micAsks`);
+  await until(async () => (await ownersActs("comment")).some((entry) => entry.text === "Sent with a double tap."), "the double-tapped comment");
+  await settled();
+  await tap(sendSpotTwice);
+  await until(() => inShell(`window.__micAsks > 0`), "the settled tap to ask for the microphone", 3000).catch(() => {});
+  const settledMicAsks = await inShell(`window.__micAsks`);
+  report(earlyMicAsks === 0 && settledMicAsks === 1, "micback",
+    `the owner's Send emptied the box, a tap on the mic back in its place ${micGap} ms later -> ${earlyMicAsks} microphone asks; once settled -> ${settledMicAsks}`);
+  await inShell(`delete navigator.mediaDevices.getUserMedia, true`);
+  await key("Escape");
+  await until(async () => !(await isOpen()), "Escape to shut the general chat");
 
   // 2. Approve: the page opens the sheet as the owner's finger lands where its Approve button will be.
   const applySpot = await spotOf({ part: "1", title: "One" }, "#chat-lines .apply");
