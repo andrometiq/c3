@@ -1023,12 +1023,15 @@ func runRegister() error {
 	if err != nil {
 		return err
 	}
-	if _, err := conn.Write(append(raw, '\n')); err != nil {
-		return fmt.Errorf("write register request: %w", err)
-	}
-
+	// A listener that refuses this peer answers and closes at once, often
+	// before the request goes out; its answer is still there to read, so a
+	// failed write reads it before reporting the write.
+	_, writeErr := conn.Write(append(raw, '\n'))
 	line, err := bufio.NewReader(conn).ReadBytes('\n')
-	if err != nil && len(line) == 0 {
+	if len(line) == 0 {
+		if writeErr != nil {
+			return fmt.Errorf("write register request: %w", writeErr)
+		}
 		return fmt.Errorf("read register response: %w", err)
 	}
 	var resp pushRegisterResp
