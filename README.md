@@ -176,10 +176,11 @@ It works fine with a single session. The architecture starts to matter once you 
 - **Voice notes** — C3 persists an honest pending row first, then the bundled STT
   chain turns phone audio into `[Transcribed voice]: …` off the route worker; the
   original attachment stays available for re-transcription.
-- **Live boards and Magic Link** — an agent publishes a page at a link; you open it on a phone,
-  talk or type in each part's chat, and approve a proposed change in one tap. `/c3:magic-link`
-  sends a page you change by pointing with the Magic Pencil. They ride the opt-in web channel;
-  see [`docs/BOARD.md`](docs/BOARD.md).
+- **Live boards and Magic Link (preview)** — an agent publishes a page at a link; you open it on a
+  phone, talk or type in each part's chat, and approve a proposed change in one tap. `/c3:magic-link`
+  sends a page you change by pointing with the Magic Pencil. They ride the opt-in web channel, so a
+  phone reaches them on your tailnet or through your own authenticated HTTPS front; sign-in for
+  users with neither is not built yet. See [`docs/BOARD.md`](docs/BOARD.md).
 - **Remote permission decisions** — Claude Code can relay its permission prompt as an
   Allow/Deny keyboard. Only a DM-paired operator's tap becomes a verdict, and command
   previews render literally rather than as markdown.

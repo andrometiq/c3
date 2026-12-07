@@ -62,10 +62,10 @@ The gaps between what runs today and a release, roughly in order:
 3. **Flaky broker tests** (below). Each one costs a pre-commit rerun.
 4. **Docs and release notes:** README's board section, `docs/BOARD.md` read through once against the
    code, release notes per `AGENTS.md`, and the `plugins/c3/.claude-plugin/plugin.json` version bump.
-5. **Sign-in for anyone else.** Today a board is reachable only through the maintainer's own front. A
-   release needs a generic way for any user to open their boards from a phone: their own front, or a
-   C3-issued link over a tunnel. Never a public, unauthenticated listener. `ROADMAP.md` has the
-   release gate for this.
+5. **Sign-in for anyone else.** A board is reachable on the owner's tailnet or through their own
+   authenticated front. Boards leave preview once any user can open them from a phone: their own
+   front, or a C3-issued link over a tunnel. Never a public, unauthenticated listener. `ROADMAP.md`
+   has the gate. (v0.5.0 shipped boards as an opt-in preview without it, on the maintainer's call.)
 6. **Small UX items** found in daily use:
    - Read marks are per browser (shell-origin storage; a first visit counts everything as read).
      Server-side marks per viewer would follow the owner across devices.
