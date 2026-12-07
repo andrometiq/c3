@@ -56,13 +56,10 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	if streams := regexp.MustCompile(`\.srcObject\s*=[^=][^\n]*`).FindAllString(shell, -1); strings.Join(streams, " ") != ".srcObject = stream; .srcObject = null;" {
 		t.Errorf("board.js .srcObject assignments = %q, want only the camera's stream", streams)
 	}
-	for _, sink := range []string{"inner" + "HTML", "outer" + "HTML", "insertAdjacent", "document.write", "eval(", "Function(", "srcdoc", "setAttribute", "location.assign", "location.replace", "location.reload", "location.href", "window.open", "createContextualFragment", "setTimeout(\"", "setTimeout('", "setTimeout(`"} {
+	for _, sink := range []string{"inner" + "HTML", "outer" + "HTML", "insertAdjacent", "document.write", "eval(", "Function(", "srcdoc", "href", "setAttribute", "location.assign", "location.replace", "location.reload", "location.href", "window.open", "createContextualFragment", "setTimeout(\"", "setTimeout('", "setTimeout(`"} {
 		if strings.Contains(shell, sink) {
 			t.Errorf("board.js uses %q", sink)
 		}
-	}
-	if regexp.MustCompile(`\.href\b`).MatchString(shell) {
-		t.Error("board.js accesses or assigns .href")
 	}
 	if regexp.MustCompile(`\blocation\s*=[^=]`).MatchString(shell) {
 		t.Error("board.js navigates by assigning location")

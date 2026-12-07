@@ -70,7 +70,6 @@
   // PAGE. Elements and their strings are clipped to what C3 takes.
   const PENCIL = { stepPx: 4, maxPoints: 200, minPx: 8, answerMs: 1500, elements: 12, textRunes: 160, headingRunes: 120, attrRunes: 120, maxAttrs: 6,
     selectorBytes: 300, hashBytes: 200, wordsRunes: 500, narrationRunes: 1200, narrationMs: 45000, cropWaitMs: 1500, cropMaxBytes: 2 << 20 };
-  const PENCIL_ATTRS = new Set(["id", "role", "aria-label", "data-testid", "name", "type", "href", "src", "alt"]);
   const PAGE = "page";
   const PENCIL_HINTS = { freeform: "Draw around the area to change", rectangle: "Drag a box around the area to change" };
   // A press on a mic held this long records until it is let go (hold to talk); a shorter one is a tap (tap to start,
@@ -1329,7 +1328,8 @@
         let count = 0;
         for (const [k, v] of Object.entries(value.attrs)) {
           if (count >= PENCIL.maxAttrs) break;
-          if (!PENCIL_ATTRS.has(k) || typeof v !== "string") continue;
+          // C3 keeps only the attribute names it allows (boardpencil.go); the shell passes the page's strings on, clipped.
+          if (typeof v !== "string") continue;
           const clean = clip(v.replace(/\s+/g, " ").trim(), PENCIL.attrRunes);
           if (!clean) continue;
           cleanAttrs[k] = clean;
