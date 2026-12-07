@@ -195,12 +195,14 @@ func runSessionHook() error {
 	// Antigravity: publish an agy-owner-<ppid> alias so the sibling MCP
 	// c3-agy-adapter under the same agy parent PID can discover the active
 	// conversation ID before any tool call.
-	if pk, ok := agyHookOwnerKey(); agyHook && ok {
-		ownerKey := "agy-owner-" + pk
-		if err := sessionhandoff.Write(ownerKey, entry); err != nil {
-			fmt.Fprintf(os.Stderr, "c3-broker session-hook: write handoff (agy owner key %q): %v (ignoring)\n", ownerKey, err)
-		} else {
-			wroteAny = true
+	if agyHook {
+		if pk, ok := agyHookOwnerKey(); ok {
+			ownerKey := "agy-owner-" + pk
+			if err := sessionhandoff.Write(ownerKey, entry); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker session-hook: write handoff (agy owner key %q): %v (ignoring)\n", ownerKey, err)
+			} else {
+				wroteAny = true
+			}
 		}
 	}
 	if !wroteAny {

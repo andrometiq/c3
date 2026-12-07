@@ -36,10 +36,12 @@ var presencePollInterval = time.Second
 var procRoot = "/proc"
 
 // presenceConversationID returns the conversation id whose presence lock the
-// process ownerPID holds open, read from <root>/<ownerPID>/fd. It returns ""
-// when there is no such lock, when the process holds locks for several
-// conversations (an unknown identity is never guessed), or when procfs is
-// unavailable (non-Linux).
+// process ownerPID holds, read from <root>/<ownerPID>/fd. A presence file the
+// process only has open (agy may open another conversation's lock to see
+// whether it is in use) does not count: the descriptor must carry an exclusive
+// lock in its fdinfo. It returns "" when there is no such lock, when the
+// process holds locks for several conversations (an unknown identity is never
+// guessed), or when procfs is unavailable (non-Linux).
 func presenceConversationID(root string, ownerPID int) string {
 	if ownerPID <= 1 {
 		return ""
@@ -56,7 +58,7 @@ func presenceConversationID(root string, ownerPID int) string {
 			continue
 		}
 		id, ok := presenceLockConversation(target)
-		if !ok {
+		if !ok || !fdHoldsExclusiveLock(filepath.Join(root, strconv.Itoa(ownerPID), "fdinfo", e.Name())) {
 			continue
 		}
 		if found != "" && found != id {
@@ -65,6 +67,22 @@ func presenceConversationID(root string, ownerPID int) string {
 		found = id
 	}
 	return found
+}
+
+// fdHoldsExclusiveLock reports whether the /proc fdinfo file at path lists a
+// write (exclusive) lock on that descriptor, as Linux prints for a held flock
+// or POSIX lock ("lock:\t1: FLOCK  ADVISORY  WRITE …").
+func fdHoldsExclusiveLock(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "lock:") && strings.Contains(line, " WRITE ") {
+			return true
+		}
+	}
+	return false
 }
 
 // presenceLockConversation reports whether path is an Antigravity presence
@@ -85,13 +103,17 @@ func presenceLockConversation(path string) (string, bool) {
 	return id, true
 }
 
+// startupParentPID is the agy process that started this adapter.
+var startupParentPID = os.Getppid()
+
 // ownerPresenceConversationID is presenceConversationID for this adapter's
-// parent agy process, on Linux only.
+// parent agy process, on Linux only. Once the adapter has been reparented (agy
+// is gone) it reads nothing: the new parent's files are not this session's.
 func ownerPresenceConversationID() string {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" || os.Getppid() != startupParentPID {
 		return ""
 	}
-	return presenceConversationID(procRoot, os.Getppid())
+	return presenceConversationID(procRoot, startupParentPID)
 }
 
 // presenceWatchLoop follows the conversation open in the parent agy process

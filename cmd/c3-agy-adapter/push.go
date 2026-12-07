@@ -598,7 +598,7 @@ func (a *adapter) handlePopUI(req pushRegisterReq) pushRegisterResp {
 // a reopened session stays pull-only until the agent runs `register`; it never
 // calls attach itself, so the plugin rule "register after attach" would not
 // fire.
-const registerNudgeText = "C3: this session is attached to a Telegram topic, but live push is not armed in this Antigravity process (it was reopened). Run `c3-agy-adapter register` once via run_command with BypassSandbox: true so inbound messages arrive automatically, then call C3's fetch_queue tool (limit: \"all\") to read anything held while it was closed."
+const registerNudgeText = "C3: this session is attached to a C3 chat again, but live push is not armed in this Antigravity process (it was reopened). Run `c3-agy-adapter register` once via run_command with BypassSandbox: true so inbound messages arrive automatically, then call C3's fetch_queue tool (limit: \"all\") to read anything held while it was closed."
 
 // holdsRoute reports whether this adapter currently holds at least one route.
 func (a *adapter) holdsRoute() bool {

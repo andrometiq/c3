@@ -116,6 +116,13 @@ after it.
 - The Antigravity adapter reports its plugin folder as its working directory (MCP servers start
   there), so `c3-broker sessions` and the attach picker's "current project" suggestion show the
   plugin folder. Hook input carries the agent's real `cwd`; pass it on.
+- An Antigravity recovery answer is applied without checking that its conversation is still the
+  open one (`fireRecover` and `dispatchRecoverSessionResult` in `cmd/c3-agy-adapter/main.go`).
+  If the conversation switches before the broker answers, the old topic's routes and
+  remembered attach stay in place until the switch's own answer replaces or clears them, and a
+  reconnect in that window replays the old topic. The broker answers in milliseconds and the
+  presence watcher polls once a second, so it has not been seen; tag the pending request with
+  its conversation id and drop a stale answer.
 
 ## Claude Desktop adapter: open probes
 

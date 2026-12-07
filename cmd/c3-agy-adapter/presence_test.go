@@ -26,8 +26,26 @@ func fakeProc(t *testing.T, root string, pid int, targets ...string) {
 	if err := os.MkdirAll(fd, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	info := filepath.Join(root, strconv.Itoa(pid), "fdinfo")
+	if err := os.RemoveAll(info); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A target ending in "|open" is open without a lock; every other .lock
+	// target is held, as agy holds its own conversation's presence lock.
 	for i, target := range targets {
-		if err := os.Symlink(target, filepath.Join(fd, strconv.Itoa(i+3))); err != nil {
+		target, openOnly := strings.CutSuffix(target, "|open")
+		name := strconv.Itoa(i + 3)
+		if err := os.Symlink(target, filepath.Join(fd, name)); err != nil {
+			t.Fatal(err)
+		}
+		fdinfo := "pos:\t0\nflags:\t02100002\n"
+		if strings.HasSuffix(target, ".lock") && !openOnly {
+			fdinfo += "lock:\t1: FLOCK  ADVISORY  WRITE 4242 00:25:1 0 EOF\n"
+		}
+		if err := os.WriteFile(filepath.Join(info, name), []byte(fdinfo), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -55,6 +73,8 @@ func TestPresenceConversationID(t *testing.T) {
 		{"unsafe conversation id", []string{presenceDir + "-rf.lock"}, ""},
 		{"not a lock file", []string{presenceDir + "conv-a.db"}, ""},
 		{"IDE data dir", []string{"/home/u/.gemini/antigravity/presence/conv-i.lock"}, "conv-i"},
+		{"a presence file open but not locked", []string{presenceDir + "conv-a.lock|open"}, ""},
+		{"another conversation's lock only opened beside the held one", []string{presenceDir + "conv-o.lock|open", presenceDir + "conv-a.lock"}, "conv-a"},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
