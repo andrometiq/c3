@@ -316,15 +316,32 @@
     toastFade.finished.then(() => { controls.toast.hidden = true; }, () => {});
   }
 
+  // The settle time runs from the second animation frame after a change, once a frame showing it has been handed over:
+  // a page that shares the shell's thread (phones keep the frame in process) can't use the time up by holding the
+  // thread busy before the change is even drawn. Until then the wait has no end.
+  let micMark = 0, sheetMark = 0, isChangePending = false;
+  const afterPaint = (run) => requestAnimationFrame(() => requestAnimationFrame(run));
   /** A mic that just appeared or moved waits MIC_SETTLE_MS before it takes a tap. */
   function settleMic() {
-    micSettlesAt = performance.now() + MIC_SETTLE_MS;
+    const mark = ++micMark;
+    micSettlesAt = Infinity;
+    afterPaint(() => { if (mark === micMark) micSettlesAt = performance.now() + MIC_SETTLE_MS; });
   }
+
+  /** When a press really began: the input's own time, not when a busy thread got round to it. */
+  const pressTime = (event) => Math.min(performance.now(), event.timeStamp);
 
   /** The sheet just opened or the page reshaped it: none of its buttons (its mic included) takes a tap for MIC_SETTLE_MS. */
   function settleSheet(isOpening = false) {
-    sheetSettlesAt = performance.now() + MIC_SETTLE_MS;
-    if (!isOpening) sheetChangesSettleAt = sheetSettlesAt; // a change under the owner's eyes, which Enter waits out too
+    const mark = ++sheetMark;
+    sheetSettlesAt = Infinity;
+    if (!isOpening) { sheetChangesSettleAt = Infinity; isChangePending = true; }
+    afterPaint(() => {
+      if (mark !== sheetMark) return;
+      sheetSettlesAt = performance.now() + MIC_SETTLE_MS;
+      if (isChangePending) sheetChangesSettleAt = sheetSettlesAt;
+      isChangePending = false;
+    });
     settleMic();
   }
 
@@ -2051,16 +2068,19 @@
   }
   controls.chat.addEventListener("pointerdown", (event) => {
     const button = event.target.closest?.("button");
-    sheetPress = event.isTrusted ? { key: button ? pressKeys.get(button) ?? button : null, at: performance.now() } : null;
+    sheetPress = event.isTrusted ? { key: button ? pressKeys.get(button) ?? button : null, at: pressTime(event) } : null;
   }, true);
   controls.chat.addEventListener("pointercancel", () => { sheetPress = null; }, true); // a scroll took the finger
   // The sheet and the toolbar sit at the bottom of the viewport, so a change to it moves every button in them: the page
   // can do that under a finger (focusing its own field opens a phone's keyboard). Any change settles them again. A tap on
   // Send that closes the keyboard still counts: its click fires before the resize.
-  let viewportSeen = ""; // the viewport as the last event left it, kept whether or not the sheet is open
-  const onViewportMove = () => {
+  const viewportNow = () => {
     const view = globalThis.visualViewport;
-    const box = [innerWidth, innerHeight, view?.width, view?.height, view?.offsetLeft, view?.offsetTop, view?.scale].map((side) => Math.round((side ?? 0) * 100)).join();
+    return [innerWidth, innerHeight, view?.width, view?.height, view?.offsetLeft, view?.offsetTop, view?.scale].map((side) => Math.round((side ?? 0) * 100)).join();
+  };
+  let viewportSeen = viewportNow(); // the viewport at load, so the first press is not taken for a change
+  const onViewportMove = () => {
+    const box = viewportNow();
     if (box === viewportSeen) return; // the same change told twice (the window's event and the visual viewport's)
     viewportSeen = box;
     if (chat) settleSheet();
@@ -2069,6 +2089,7 @@
   addEventListener("resize", onViewportMove);
   globalThis.visualViewport?.addEventListener("resize", onViewportMove);
   globalThis.visualViewport?.addEventListener("scroll", onViewportMove);
+  addEventListener("pointerdown", onViewportMove, true); // a press that comes before the resize event is judged against the viewport as it now stands
   controls.chat.addEventListener("click", (event) => {
     const button = event.target.closest?.("button");
     if (!button) { sheetPress = null; return; } // a press on the box or the thread is spent here
@@ -2078,7 +2099,7 @@
   }, true);
   function onMicPress(event) {
     clearTimeout(micPress?.timer);
-    micPress = event.isTrusted ? { mic: event.currentTarget, at: performance.now() } : null;
+    micPress = event.isTrusted ? { mic: event.currentTarget, at: pressTime(event) } : null;
     if (!micPress || event.button > 0 || recording || micPress.at < micSettlesAt || !canRecord) return; // while recording, a press is a tap: it sends
     const { mic, at } = micPress;
     micPress = { ...micPress, pointerId: event.pointerId };

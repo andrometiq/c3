@@ -189,7 +189,7 @@ func TestOnlyTheShellsOwnButtonOpensTheMicrophone(t *testing.T) {
 	}
 	if talks := regexp.MustCompile(`beginTalk\([^)]*\)`).FindAllString(shell, -1); strings.Join(talks, " ") != "beginTalk(event.currentTarget) beginTalk(mic) beginTalk(mic)" ||
 		trusted < 0 || strings.Index(tap, "beginTalk(event.currentTarget)") < trusted ||
-		!strings.Contains(press, "micPress = event.isTrusted ? { mic: event.currentTarget, at: performance.now() } : null;") ||
+		!strings.Contains(press, "micPress = event.isTrusted ? { mic: event.currentTarget, at: pressTime(event) } : null;") ||
 		!strings.Contains(press, "if (!micPress || event.button > 0 || recording || micPress.at < micSettlesAt || !canRecord) return;") {
 		t.Fatalf("beginTalk calls %q: want only a trusted tap (onMicTap) or a trusted, settled hold (onMicPress)", talks)
 	}
@@ -323,10 +323,10 @@ func TestPageCannotPlaceTheMicOverTheShellsOwnControls(t *testing.T) {
 // press that began earlier, or elsewhere, never starts a recording.
 func TestAMicPressCountsOnlyIfItBeganOnTheSettledMic(t *testing.T) {
 	shell := readPage(t, "board.js")
-	if !strings.Contains(shell, "const MIC_SETTLE_MS = 500;") || !strings.Contains(functionBody(t, shell, "function settleMic("), "micSettlesAt = performance.now() + MIC_SETTLE_MS;") {
+	if !strings.Contains(shell, "const MIC_SETTLE_MS = 500;") || !strings.Contains(functionBody(t, shell, "function settleMic("), "micSettlesAt = performance.now() + MIC_SETTLE_MS; });") {
 		t.Fatal("board.js has no 500 ms settle time for its mic")
 	}
-	if !strings.Contains(functionBody(t, shell, "function onMicPress("), "micPress = event.isTrusted ? { mic: event.currentTarget, at: performance.now() } : null;") ||
+	if !strings.Contains(functionBody(t, shell, "function onMicPress("), "micPress = event.isTrusted ? { mic: event.currentTarget, at: pressTime(event) } : null;") ||
 		!strings.Contains(shell, `for (const mic of [controls.mic, controls.chatMic, controls.magicMic]) {
     mic.addEventListener("pointerdown", onMicPress);`) {
 		t.Error("a mic press isn't timed when it goes down")
@@ -373,9 +373,21 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 		t.Error("the sheet or the toolbar doesn't settle when the viewport changes")
 	}
 	// Enter in the box waits out a change the page made to the open sheet (a swapped quote, say).
-	if !strings.Contains(functionBody(t, shell, "function settleSheet("), "if (!isOpening) sheetChangesSettleAt = sheetSettlesAt;") ||
+	if !strings.Contains(functionBody(t, shell, "function settleSheet("), "if (!isOpening) { sheetChangesSettleAt = Infinity; isChangePending = true; }") ||
+		!strings.Contains(functionBody(t, shell, "function settleSheet("), "if (isChangePending) sheetChangesSettleAt = sheetSettlesAt;") ||
 		!strings.Contains(shell, "if (performance.now() < sheetChangesSettleAt) return;") {
 		t.Error("Enter sends right after the page changes the open sheet")
+	}
+	// A page that shares the shell's thread can't spend the wait by holding the thread busy: the wait starts once a
+	// frame showing the change has been drawn, a press is timed by its own input time, and a press that comes before
+	// the viewport's resize event is judged against the viewport as it stands.
+	if !strings.Contains(shell, "const afterPaint = (run) => requestAnimationFrame(() => requestAnimationFrame(run));") ||
+		!strings.Contains(functionBody(t, shell, "function settleSheet("), "sheetSettlesAt = Infinity;") ||
+		!strings.Contains(functionBody(t, shell, "function settleMic("), "micSettlesAt = Infinity;") ||
+		!strings.Contains(shell, "const pressTime = (event) => Math.min(performance.now(), event.timeStamp);") ||
+		!strings.Contains(shell, `addEventListener("pointerdown", onViewportMove, true);`) ||
+		!strings.Contains(shell, "let viewportSeen = viewportNow();") {
+		t.Error("a page holding the shell's thread busy can spend the settle time before the change is drawn")
 	}
 	if !strings.Contains(shell, `controls.chat.addEventListener("click", (event) => {
     const button = event.target.closest?.("button");

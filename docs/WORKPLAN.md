@@ -135,6 +135,10 @@ after it.
     broker but shown by the shell (harmless: shown, not hidden). The Codex and Antigravity adapters'
     branch for a restart's reported route set has no test. `TestPersistenceRoundTrip`
     (`internal/channel/web/persist_test.go`) failed once under `-race`, then passed 15 runs alone.
+  - Board shell: a keyboard click on a sheet button and Enter in its box are still judged when the
+    shell gets round to them, so a page sharing the shell's thread (phones) could hold it busy past
+    the settle time; taps are timed by their input time since v0.5.0. The "agent is typing" row
+    moves the quick answers and Close 22 px with no settle, and the page can predict its 10 s hide.
   - Board shell: the toolbar mic tapped while "Finding what you marked…" shows records for `general`
     without the selection; long recordings are matched by an `X-Voice-Recording` id the shell never
     sends (empty ids match); a 20 MB file gets the voice note's 95 s deadline; a pencil selection is
