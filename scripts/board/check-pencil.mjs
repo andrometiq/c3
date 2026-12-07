@@ -7,7 +7,8 @@
 // without a reload (its boot mark and the content its own script drew stay), and that the narration shows.
 // The page's crop of the marked area: the shell takes one per selection, only for a key it issued (the page's script
 // posts a second crop and one for a key of its own), frees it once the selection ends, and shows it in the thread only
-// once C3 has it, so the agent got it with the command (a crop upload that fails shows nowhere and rides nothing).
+// once C3 has it, so the agent got it with the command (a crop upload that fails shows nowhere and rides nothing). A
+// crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -242,6 +243,39 @@ try {
   await shot("3-voice.png");
   const after = await inFrame(`({ boot: window.__boot, title: document.getElementById("title").textContent })`);
   report(after.boot === boot && after.title === live.title, "live-2", `frame ${after.boot === boot ? "not reloaded" : "RELOADED"}, earlier change kept: "${after.title}"`);
+
+  // 2b. A slow page: its crop lands well after the sheet settled and puts the picture in the reply bar. A tap on Send
+  // just after does nothing; one after the settle time sends, the crop riding.
+  await inFrame(`(() => { const toBlob = window.__toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (done, ...rest) { return toBlob.call(this, (blob) => setTimeout(() => done(blob), 1500), ...rest); };
+    return true; })()`);
+  const lateBlobs = await inShell(`(() => { const create = URL.createObjectURL; URL.createObjectURL = (blob) => { window.__blobAt = performance.now(); return create(blob); };
+    window.__sendPresses = []; document.getElementById("chat-send").addEventListener("pointerdown", (event) => window.__sendPresses.push(event.timeStamp), true);
+    return window.__blobs.length; })()`);
+  await click(await center("#pencil-rectangle"));
+  const pro = await frameBox("#pro");
+  await stroke([[pro.x - 10, pro.y - 8], [pro.x + pro.width / 2, pro.y + 4], [pro.x + pro.width + 10, pro.y + pro.height + 8]]);
+  await until(() => shown("chat"), "the chat after the third selection");
+  await inShell(`document.getElementById("chat-text").focus(), true`);
+  await send("Input.insertText", { text: "make the pro plan stand out" });
+  const sentBefore = received().length;
+  const isLanded = await inShell(`new Promise((resolve) => { const timer = setInterval(() => { if (window.__blobs.length > ${lateBlobs}) { clearInterval(timer); resolve(true); } }, 5);
+    setTimeout(() => { clearInterval(timer); resolve(false); }, 5000); })`);
+  await click(await center("#chat-send"));
+  const pressAfter = await inShell(`Math.round((window.__sendPresses.at(-1) ?? NaN) - window.__blobAt)`);
+  await sleep(350);
+  const isEarlySent = received().length > sentBefore || (await log()).some((entry) => entry.text === "make the pro plan stand out");
+  await sleep(500); // past the settle time (the upload, and C3's media event, redraw the row once more)
+  await click(await center("#chat-send"));
+  await until(() => received().length > sentBefore, "the command once the bar settled", 10000).catch(() => {});
+  const lateLine = received()[sentBefore];
+  await inFrame(`(HTMLCanvasElement.prototype.toBlob = window.__toBlob, true)`);
+  report(isLanded && pressAfter >= 0 && pressAfter < 500 && !isEarlySent && Boolean(lateLine) && lateLine.Text.split("\n")[0].endsWith("] make the pro plan stand out")
+    && lateLine.Attachments?.some((attachment) => attachment.Name?.startsWith("magic-pencil-crop.")), "latecrop",
+    `the crop landed ${isLanded ? "late" : "never"}; a tap on Send ${pressAfter} ms after it -> sent ${isEarlySent}; a tap after the settle time -> `
+    + `${lateLine ? `sent, with ${lateLine.Attachments?.length} attachment (${lateLine.Attachments?.map((a) => a.Name).join(", ")})` : "nothing"}`);
+  await until(() => inFrame(`document.getElementById("pro").textContent.startsWith("Changed by msg")`), "the third live change", 15000);
+  await until(async () => (await text("narration-text")).startsWith("Changed #pro"), "the third narration");
 
   // 3. Escape drops a drawing in progress; nothing is logged.
   const before = (await log()).length;

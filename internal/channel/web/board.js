@@ -1118,7 +1118,10 @@
     crops.set(key, { blob, mime, url: URL.createObjectURL(blob) });
     if (selected?.key === key) {
       if (selected.id) sendCrop(key, selected.id);
-      if (chat?.part === selected.part) drawComposer();
+      if (chat?.part === selected.part) {
+        drawComposer();
+        settleSheet(); // the page chose when its crop came, not the owner: the reshaped bar waits again
+      }
     }
     notifyCropWaiters(key);
   }
@@ -1137,12 +1140,15 @@
           if (entry) {
             entry.has_media = true;
             entry.media_mime = crop.mime;
-            patchChatRow(id);
+            if (patchChatRow(id)) settleSheet(); // the network chose when the picture grew the open thread
           }
         })
         .catch(() => {
           cropOutcomes.set(key, "failed"); // the reply bar stops showing it: it won't go with the command
-          if (selected?.key === key && chat?.part === selected.part) drawComposer();
+          if (selected?.key === key && chat?.part === selected.part) {
+            drawComposer();
+            settleSheet(); // the network chose when the bar lost its picture
+          }
         })
         .finally(releaseKeys));
     }
@@ -1793,7 +1799,8 @@
     }
   }
 
-  /** Updates a single message row in place (e.g. when SSE event: media arrives) without rebuilding the chat. */
+  /** Updates a single message row in place (e.g. when SSE event: media arrives) without rebuilding the chat; true if it
+   *  redrew a row of the open thread. */
   function patchChatRow(id) {
     if (!chat || !state) return;
     const cached = renderedRows.get(`msg:${id}`);
@@ -1809,6 +1816,7 @@
     const sig = rowSignature(entry, folded, latestReply, lines[index - 1]);
     cached.node.replaceWith(fresh);
     renderedRows.set(`msg:${id}`, { sig, node: fresh });
+    return true;
   }
 
   /** Draws the open sheet from the log: the page's title, line and quick answers, the thread, the composer. */
@@ -2327,7 +2335,7 @@
         if (entry) {
           entry.has_media = true;
           if (typeof data.mime === "string") entry.media_mime = data.mime;
-          if (!isBatching) patchChatRow(data.id);
+          if (!isBatching && patchChatRow(data.id)) settleSheet(); // a stored crop grows its row on C3's timing, not the owner's
         }
       }
     } else if (kind === "status") {

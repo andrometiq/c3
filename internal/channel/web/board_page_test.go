@@ -427,6 +427,16 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function receive("), "if (data.from_page && data.part === chat?.part) settleSheet();") {
 		t.Error("the page's own act redraws the open sheet without a new wait")
 	}
+	// The page chooses when its crop comes and the network when its upload ends: each redraw of the open sheet they
+	// cause (the reply bar's picture, the thread row's) waits again.
+	crop, upload := functionBody(t, shell, "function onPencilCrop("), functionBody(t, shell, "function sendCrop(")
+	if !strings.Contains(crop, "drawComposer();\n        settleSheet();") ||
+		!strings.Contains(upload, "if (patchChatRow(id)) settleSheet();") ||
+		!strings.Contains(upload, "drawComposer();\n            settleSheet();") ||
+		!strings.Contains(functionBody(t, shell, "function receive("), "if (!isBatching && patchChatRow(data.id)) settleSheet();") ||
+		!strings.Contains(functionBody(t, shell, "function patchChatRow("), "return true;") {
+		t.Error("the page's crop, or its upload, reshapes the open sheet without a new wait")
+	}
 }
 
 // The page names the chat's part and may give a title, one line and quick
