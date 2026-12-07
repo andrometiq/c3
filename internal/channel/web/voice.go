@@ -534,6 +534,9 @@ func (c *Channel) pruneStateFilesAsync(directoryName, extension string) {
 	if !c.goBackground(func() {
 		defer done()
 		pruneDirectoryFiles(directory, directoryName, extension, keep, host)
+		if directoryName == boardFilesDirectory {
+			c.board.dropGoneMedia() // a pruned crop or photo leaves the media index
+		}
 	}) {
 		done() // shutting down: a later upload prunes
 	}

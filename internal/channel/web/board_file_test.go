@@ -455,6 +455,75 @@ func TestTheBoardOwnsOnlyIdsItMints(t *testing.T) {
 	}
 }
 
+// A media-index entry goes when the retention prunes its file or its line
+// leaves the kept log: the index never outgrows what /media/<id> serves, and
+// the thread stops saying has_media for it, after a reload too.
+func TestBoardMediaIndexDropsWhatRetentionPruned(t *testing.T) {
+	c, host, cookie := newBoardTest(t)
+	createBoard(t, c, "site")
+	c.voiceRetention = 1
+	c.pruneInterval = 0
+	older := acceptedID(t, postAct(c, cookie, "site", pencilBody("pen-older", "2", freeformSelection)))
+	newer := acceptedID(t, postAct(c, cookie, "site", pencilBody("pen-newer", "2", freeformSelection)))
+	olderPNG := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("O", 32))
+	newerPNG := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("N", 32))
+	if w := postPencilCrop(c, cookie, "site", older, olderPNG, "http://127.0.0.1:8371"); w.Code != http.StatusOK {
+		t.Fatalf("older crop=%d %s", w.Code, w.Body)
+	}
+	c.waitBackground()
+	sum := sha256.Sum256(olderPNG)
+	olderFile := filepath.Join(c.stateDirectory, boardFilesDirectory, hex.EncodeToString(sum[:16]))
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(olderFile, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	if w := postPencilCrop(c, cookie, "site", newer, newerPNG, "http://127.0.0.1:8371"); w.Code != http.StatusOK {
+		t.Fatalf("newer crop=%d %s", w.Code, w.Body)
+	}
+	c.waitBackground()
+	if _, err := os.Stat(olderFile); !os.IsNotExist(err) {
+		t.Fatalf("the retention of 1 kept the older crop's file: %v", err)
+	}
+	for _, entry := range boardStateOf(t, c, cookie, "site").Log {
+		if entry.ID == older && entry.HasMedia || entry.ID == newer && !entry.HasMedia {
+			t.Fatalf("after the prune entry %d has_media=%v (older %d, newer %d)", entry.ID, entry.HasMedia, older, newer)
+		}
+	}
+	if w := getBoardMedia(c, cookie, "site", older); w.Code != http.StatusNotFound {
+		t.Fatalf("GET media of a pruned crop=%d, want 404", w.Code)
+	}
+	index := readFile(t, filepath.Join(c.stateDirectory, "boards", "site", boardMediaIndexName))
+	if strings.Contains(index, `"`+itoa(older)+`"`) || !strings.Contains(index, `"`+itoa(newer)+`"`) {
+		t.Fatalf("%s after the prune: %s", boardMediaIndexName, index)
+	}
+	reloaded, err := loadBoards(c.board.directory, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range reloaded["site"].log {
+		if entry.ID == older && entry.HasMedia {
+			t.Fatalf("reloaded entry %d has_media after its crop was pruned", older)
+		}
+	}
+
+	// An index entry whose line left the kept log goes too.
+	if err := c.board.withBoardNamed("site", func(board *boardState) error {
+		board.media[newer+1000] = board.media[newer]
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.board.dropGoneMedia()
+	if err := c.board.withBoardNamed("site", func(board *boardState) error {
+		if _, kept := board.media[newer+1000]; kept || len(board.media) != 1 {
+			t.Errorf("index %v, want only entry %d", board.media, newer)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func postPencilCrop(c *Channel, cookie *http.Cookie, name string, id int64, body []byte, origin string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/board/%s/pencil/%d/crop", name, id), bytes.NewReader(body))
 	r.RemoteAddr = "192.0.2.1:1234"

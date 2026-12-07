@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -177,8 +178,46 @@ func (b *boardChannel) Start(_ context.Context, host channel.Host) error {
 	b.mu.Lock()
 	b.host, b.directory, b.key, b.boards, b.lastNumber = host, directory, key, boards, lastNumber
 	b.mu.Unlock()
+	b.dropGoneMedia()
 	host.Logf("board: serving %d boards", len(boards))
 	return nil
+}
+
+// dropGoneMedia drops the media-index entries whose file the retention pruned
+// or whose line left a board's kept log, so the index never outgrows what
+// /media/<id> can serve; their log entries stop saying has_media.
+func (b *boardChannel) dropGoneMedia() {
+	files, err := b.web.stateSubdirectory(boardFilesDirectory)
+	if err != nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, board := range b.boards {
+		kept := make(map[int64]bool, len(board.log))
+		for _, entry := range board.log {
+			kept[entry.ID] = true
+		}
+		isDropped := false
+		for id, ref := range board.media {
+			if _, err := os.Lstat(filepath.Join(files, ref.FileID)); kept[id] && err == nil {
+				continue
+			}
+			delete(board.media, id)
+			isDropped = true
+		}
+		if !isDropped {
+			continue
+		}
+		for i := range board.log {
+			if _, ok := board.media[board.log[i].ID]; !ok && board.log[i].HasMedia {
+				board.log[i].HasMedia, board.log[i].MediaMIME = false, ""
+			}
+		}
+		if err := saveBoardMediaIndex(filepath.Join(b.directory, board.name), board.media); err != nil {
+			b.logf("board: save %q %s after a prune: %v", board.name, boardMediaIndexName, err)
+		}
+	}
 }
 
 func (b *boardChannel) Stop() error {
@@ -692,10 +731,8 @@ func (b *boardChannel) endRecording(number int64, key string, recording *boardRe
 
 func (board *boardState) remember(entry boardLogEntry) {
 	if entry.ID > 0 && entry.Op != "edit" && entry.Op != "reaction" {
-		if ref, ok := board.media[entry.ID]; ok {
-			entry.HasMedia = true
-			entry.MediaMIME = ref.MIME
-		}
+		ref, ok := board.media[entry.ID] // the index decides, not a has_media an older log line kept
+		entry.HasMedia, entry.MediaMIME = ok, ref.MIME
 	}
 	board.lastSeq = entry.Seq
 	board.lastID = max(board.lastID, entry.ID)
