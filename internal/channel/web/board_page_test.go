@@ -24,17 +24,29 @@ func readPage(t *testing.T, name string) string {
 // its player's board audio, and it calls no HTML or code sink.
 func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	shell := readPage(t, "board.js")
+	// Allowed property sinks are shell-only non-HTML properties: text, ARIA/form state, canvas 2D drawing
+	// (lineCap/lineJoin/lineWidth/fillStyle/strokeStyle), lazy image hints (loading/decoding/alt — shell constants only),
+	// and SSE media flags (has_media/media_mime) on log entries.
 	allowed := map[string]bool{"textContent": true, "title": true, "hidden": true, "mode": true, "src": true, "typing": true, "holder": true, "rev": true,
 		"disabled": true, "ariaPressed": true, "checked": true, "value": true, "placeholder": true, "scrollTop": true, "ariaLabel": true,
-		"ariaBusy": true, "width": true, "height": true, "fillStyle": true, "ariaExpanded": true, "lineWidth": true, "lineJoin": true, "strokeStyle": true,
-		"lineDashOffset": true, "srcObject": true, "muted": true, "playsInline": true, "preload": true, "ariaControlsElements": true}
+		"ariaBusy": true, "width": true, "height": true, "fillStyle": true, "ariaExpanded": true, "lineWidth": true, "lineJoin": true, "lineCap": true,
+		"strokeStyle": true, "lineDashOffset": true, "srcObject": true, "muted": true, "playsInline": true, "preload": true, "ariaControlsElements": true,
+		"loading": true, "decoding": true, "alt": true, "has_media": true, "media_mime": true}
 	for _, match := range regexp.MustCompile(`\.([A-Za-z_$][\w$]*)\s*=[^=]`).FindAllStringSubmatch(shell, -1) {
 		if !allowed[match[1]] {
 			t.Errorf("board.js assigns .%s, which is not an allowed sink", match[1])
 		}
 	}
-	if sources := regexp.MustCompile(`\.src\s*=[^=][^\n]*`).FindAllString(shell, -1); strings.Join(sources, " ") != ".src = `${base}/audio/${name}`; .src = url; .src = pageURL();" {
-		t.Errorf("board.js .src assignments = %q, want only the player's board audio, a tray preview and the frame's own page URL", sources)
+	// .src assignments are strictly: (1) player's board audio, (2) tray blob preview, (3) applyMediaSrc (checked shell
+	// blob: or /board/{name}/media/<positive-int>), and (4) the frame's own page URL.
+	if sources := regexp.MustCompile(`\.src\s*=[^=][^\n]*`).FindAllString(shell, -1); strings.Join(sources, " ") != ".src = `${base}/audio/${name}`; .src = url; .src = url; .src = pageURL();" {
+		t.Errorf("board.js .src assignments = %q, want only the player's board audio, tray preview, applyMediaSrc and the frame's own page URL", sources)
+	}
+	applyMedia := functionBody(t, shell, "function applyMediaSrc(")
+	if !strings.Contains(applyMedia, "const isMedia = url.startsWith(`${base}/media/`) && /^[1-9]\\d*$/.test(url.slice(base.length + 7));") ||
+		!strings.Contains(applyMedia, `if (!url || (!url.startsWith("blob:") && !isMedia)) return false;`) ||
+		!strings.Contains(applyMedia, "img.src = url;") {
+		t.Error("applyMediaSrc does not restrict image .src strictly to shell blob: URLs or numeric /media/{id}")
 	}
 	// A tray preview's URL is a blob: URL of the owner's own file, made by the shell; a stream comes only from the camera.
 	if calls := regexp.MustCompile(`\bpreview\([^)]*\)`).FindAllString(shell, -1); strings.Join(calls, " ") != `preview(tag, url) preview(kind === "image" ? "img" : "video", item.url)` ||
@@ -44,20 +56,26 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	if streams := regexp.MustCompile(`\.srcObject\s*=[^=][^\n]*`).FindAllString(shell, -1); strings.Join(streams, " ") != ".srcObject = stream; .srcObject = null;" {
 		t.Errorf("board.js .srcObject assignments = %q, want only the camera's stream", streams)
 	}
-	for _, sink := range []string{"inner" + "HTML", "outer" + "HTML", "insertAdjacent", "document.write", "eval(", "Function(", "srcdoc", "href", "setAttribute", "location.assign", "location.replace", "location.reload", "location.href", "window.open", "createContextualFragment", "setTimeout(\"", "setTimeout('", "setTimeout(`"} {
+	for _, sink := range []string{"inner" + "HTML", "outer" + "HTML", "insertAdjacent", "document.write", "eval(", "Function(", "srcdoc", "setAttribute", "location.assign", "location.replace", "location.reload", "location.href", "window.open", "createContextualFragment", "setTimeout(\"", "setTimeout('", "setTimeout(`"} {
 		if strings.Contains(shell, sink) {
 			t.Errorf("board.js uses %q", sink)
 		}
 	}
+	if regexp.MustCompile(`\.href\b`).MatchString(shell) {
+		t.Error("board.js accesses or assigns .href")
+	}
 	if regexp.MustCompile(`\blocation\s*=[^=]`).MatchString(shell) {
 		t.Error("board.js navigates by assigning location")
 	}
-	// Its two style sinks take numbers only: place() puts its own mic and recording bar and the boxes over what the
-	// pencil found (which take no taps), ringTo() sizes the ring behind its mics from the recording's loudness.
+	// Its three style sinks take numbers only: place() puts its own mic and recording bar and the boxes over what the
+	// pencil found (which take no taps), ringTo() sizes the ring behind its mics from the recording's loudness, and
+	// shiftStage() translates #pencil-stage on scroll with rounded pixel numbers only.
 	place := functionBody(t, shell, "function place(")
-	if strings.Count(shell, ".style") != 2 || !strings.Contains(place, ".style.setProperty(side, `${Math.round(box[side])}px`)") ||
-		!strings.Contains(functionBody(t, shell, "function ringTo("), `mic.style.setProperty("--level", level.toFixed(2));`) {
-		t.Error("board.js writes a style outside place() and ringTo(), or one of them writes more than a number")
+	shift := functionBody(t, shell, "function shiftStage(")
+	if strings.Count(shell, ".style") != 3 || !strings.Contains(place, ".style.setProperty(side, `${Math.round(box[side])}px`)") ||
+		!strings.Contains(functionBody(t, shell, "function ringTo("), `mic.style.setProperty("--level", level.toFixed(2));`) ||
+		!strings.Contains(shift, "controls.pencilStage.style.setProperty(\"transform\", `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`);") {
+		t.Error("board.js writes a style outside place(), ringTo() and shiftStage(), or one of them writes more than a number")
 	}
 	if calls := regexp.MustCompile(`\bringTo\([^)]*\)`).FindAllString(shell, -1); strings.Join(calls, " ") != "ringTo(ring) ringTo(0) ringTo(level)" {
 		t.Errorf("board.js ringTo() calls = %q, want only the smoothed loudness and 0", calls)

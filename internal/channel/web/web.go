@@ -32,6 +32,8 @@ const (
 	replayLimit           = 200
 	maxFailedAuthDelay    = 5 * time.Second
 	defaultVoiceRetention = 200
+	defaultPruneInterval  = 30 * time.Second
+	defaultIfaceCacheTTL  = 5 * time.Second
 	filesDirectoryName    = "files"
 	filesRetention        = 200
 	maxDocumentBytes      = 5 << 20
@@ -100,6 +102,7 @@ type Channel struct {
 	failedAuth        map[string]time.Time
 	loginLinkTimes    []time.Time
 	loginLinkInFlight bool
+	touchSaveInFlight bool
 	frontVoice        bool // the front viewer's spoken-replies preference, never persisted
 
 	clientMu            sync.Mutex
@@ -144,6 +147,19 @@ type Channel struct {
 	tlsMu       sync.RWMutex
 	tlsMaterial certificateMaterial
 
+	pruneMu       sync.Mutex
+	pruneRunning  map[string]bool
+	pruneLastAt   map[string]time.Time
+	pruneInterval time.Duration
+
+	ifaceCacheMu    sync.Mutex
+	ifaceCacheAddrs []net.Addr
+	ifaceCacheErr   error
+	ifaceCacheAt    time.Time
+	ifaceCacheTTL   time.Duration
+
+	bgWg sync.WaitGroup
+
 	board *boardChannel
 }
 
@@ -172,6 +188,8 @@ func New() *Channel {
 		allowedOrigin:       make(map[string]bool),
 		listenFunc:          net.Listen,
 		voiceRetention:      defaultVoiceRetention,
+		pruneInterval:       defaultPruneInterval,
+		ifaceCacheTTL:       defaultIfaceCacheTTL,
 		speechContext:       speechContext,
 		speechCancel:        speechCancel,
 		audioCache:          make(map[string]cachedAudio),
@@ -397,6 +415,7 @@ func (c *Channel) Stop() error {
 		for _, listener := range listeners {
 			_ = listener.Close()
 		}
+		c.bgWg.Wait()
 		return nil
 	}
 	ctx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
@@ -406,7 +425,12 @@ func (c *Channel) Stop() error {
 		_ = listener.Close()
 	}
 	c.closeAllStreams()
+	c.bgWg.Wait()
 	return err
+}
+
+func (c *Channel) waitBackground() {
+	c.bgWg.Wait()
 }
 
 func (c *Channel) ensureState() {
@@ -448,9 +472,6 @@ func (c *Channel) ensureState() {
 	}
 	if c.listenFunc == nil {
 		c.listenFunc = net.Listen
-	}
-	if c.interfaceAddresses == nil {
-		c.interfaceAddresses = net.InterfaceAddrs
 	}
 	if c.voiceRetention == 0 {
 		c.voiceRetention = defaultVoiceRetention

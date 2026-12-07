@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -137,8 +138,10 @@ func TestOnlyTheNewestBoardFilesAreKept(t *testing.T) {
 	c, host, cookie := newBoardTest(t)
 	createBoard(t, c, "plan")
 	c.voiceRetention = 2
+	c.pruneInterval = 0
 	for index, body := range []string{"oldest", "middle", "newest"} {
 		acceptedID(t, postFile(c, cookie, "plan", []byte(body), fileHeaders(body, nil)))
+		c.waitBackground()
 		stored := filepath.Join(c.stateDirectory, "board-files", host.emittedSnapshot()[index].Attachments[0].FileID)
 		at := time.Now().Add(time.Duration(index-3) * time.Hour)
 		if err := os.Chtimes(stored, at, at); err != nil {
@@ -146,6 +149,7 @@ func TestOnlyTheNewestBoardFilesAreKept(t *testing.T) {
 		}
 	}
 	acceptedID(t, postFile(c, cookie, "plan", []byte("latest"), fileHeaders("latest", nil)))
+	c.waitBackground()
 	var kept []string
 	for _, inbound := range host.emittedSnapshot() {
 		if _, err := c.board.DownloadAttachment(inbound.Attachments[0].FileID); err == nil {
@@ -448,5 +452,231 @@ func TestTheBoardOwnsOnlyIdsItMints(t *testing.T) {
 		if got := board.OwnsAttachment(id); got != want {
 			t.Errorf("OwnsAttachment(%q) = %v, want %v", id, got, want)
 		}
+	}
+}
+
+func postPencilCrop(c *Channel, cookie *http.Cookie, name string, id int64, body []byte, origin string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/board/%s/pencil/%d/crop", name, id), bytes.NewReader(body))
+	r.RemoteAddr = "192.0.2.1:1234"
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	if origin != "" {
+		r.Header.Set("Origin", origin)
+	}
+	w := httptest.NewRecorder()
+	c.routes().ServeHTTP(w, r)
+	return w
+}
+
+func getBoardMedia(c *Channel, cookie *http.Cookie, name string, id int64) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/board/%s/media/%d", name, id), nil)
+	r.RemoteAddr = "192.0.2.1:1234"
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	c.routes().ServeHTTP(w, r)
+	return w
+}
+
+// POST /board/{name}/pencil/{id}/crop validates MIME via content sniffing,
+// enforces 2 MiB limit, broadcasts SSE event: media, survives board reload via
+// media-index.json, never writes raw FileIDs to log.jsonl, and GET /media/{id}
+// serves both crops and uploaded raster images with cross-board isolation.
+func TestBoardPencilCropAndMediaEndpoint(t *testing.T) {
+	c, host, cookie := newBoardTest(t)
+	createBoard(t, c, "site")
+	createBoard(t, c, "other")
+
+	pencilResp := postAct(c, cookie, "site", pencilBody("pen-crop-1", "2", freeformSelection))
+	pencilID := acceptedID(t, pencilResp)
+	commentResp := postAct(c, cookie, "site", `{"client_id":"c-non-pencil","op":"comment","part":"2","text":"hello"}`)
+	commentID := acceptedID(t, commentResp)
+
+	// Attach a live SSE stream subscriber on "site" to observe event: media.
+	stream := &boardStream{viewer: sessionKey(cookie.Value), events: make(chan boardEvent, 16), done: make(chan struct{})}
+	if err := c.board.withBoardNamed("site", func(b *boardState) error { b.streams[stream] = struct{}{}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = c.board.withBoardNamed("site", func(b *boardState) error { delete(b.streams, stream); return nil })
+	}()
+
+	validPNG := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("A", 32))
+	validWebP := []byte("RIFF\x20\x00\x00\x00WEBPVP8 " + strings.Repeat("B", 24))
+	validJPEG := []byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00" + strings.Repeat("C", 24))
+
+	// Refusal cases: auth, origin, bad id, non-pencil id, empty, >2MiB, non-image MIME (HTML/SVG/text).
+	if w := postPencilCrop(c, nil, "site", pencilID, validPNG, "http://127.0.0.1:8371"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("signed out crop=%d, want 401", w.Code)
+	}
+	if w := postPencilCrop(c, cookie, "site", pencilID, validPNG, "https://evil.example"); w.Code != http.StatusForbidden {
+		t.Fatalf("cross origin crop=%d, want 403", w.Code)
+	}
+	if w := postPencilCrop(c, cookie, "site", 9999, validPNG, "http://127.0.0.1:8371"); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown id crop=%d, want 404", w.Code)
+	}
+	if w := postPencilCrop(c, cookie, "site", commentID, validPNG, "http://127.0.0.1:8371"); w.Code != http.StatusNotFound {
+		t.Fatalf("non-pencil id crop=%d, want 404", w.Code)
+	}
+	if w := postPencilCrop(c, cookie, "site", pencilID, nil, "http://127.0.0.1:8371"); w.Code != http.StatusBadRequest {
+		t.Fatalf("empty crop=%d, want 400", w.Code)
+	}
+	if w := postPencilCrop(c, cookie, "site", pencilID, append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, boardCropMaxBytes)...), "http://127.0.0.1:8371"); w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf(">2MiB crop=%d, want 413", w.Code)
+	}
+	for label, payload := range map[string][]byte{
+		"html": []byte("<!doctype html><html><script>alert(1)</script></html>"),
+		"svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`),
+		"text": []byte("just plain text"),
+		"gif":  []byte("GIF89a\x01\x00\x01\x00\x80\x00\x00"),
+	} {
+		if w := postPencilCrop(c, cookie, "site", pencilID, payload, "http://127.0.0.1:8371"); w.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("crop %s=%d %s, want 415", label, w.Code, w.Body)
+		}
+	}
+
+	// Upload valid WebP, JPEG, then PNG crop (final crop wins).
+	for _, tc := range []struct {
+		body []byte
+		mime string
+	}{
+		{validWebP, "image/webp"},
+		{validJPEG, "image/jpeg"},
+		{validPNG, "image/png"},
+	} {
+		w := postPencilCrop(c, cookie, "site", pencilID, tc.body, "http://127.0.0.1:8371")
+		if w.Code != http.StatusOK {
+			t.Fatalf("crop %s=%d %s, want 200", tc.mime, w.Code, w.Body)
+		}
+		var resp struct {
+			ID   int64  `json:"id"`
+			MIME string `json:"mime"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.ID != pencilID || resp.MIME != tc.mime {
+			t.Fatalf("crop response=%s err=%v, want id=%d mime=%s", w.Body, err, pencilID, tc.mime)
+		}
+	}
+
+	// Verify SSE event: media was broadcast.
+	var sawMedia bool
+	for len(stream.events) > 0 {
+		ev := <-stream.events
+		if ev.kind == "media" && strings.Contains(string(ev.data), `"mime":"image/png"`) {
+			sawMedia = true
+		}
+	}
+	if !sawMedia {
+		t.Fatal("expected SSE event: media broadcast for crop upload")
+	}
+
+	// Verify log.jsonl NEVER contains any raw FileID hash!
+	pngSum := sha256.Sum256(validPNG)
+	pngFileID := hex.EncodeToString(pngSum[:16])
+	logDisk := readFile(t, filepath.Join(c.stateDirectory, "boards", "site", "log.jsonl"))
+	if strings.Contains(logDisk, pngFileID) {
+		t.Fatalf("log.jsonl leaked crop FileID %s: %s", pngFileID, logDisk)
+	}
+	// Verify /state exposes has_media and media_mime, never FileID.
+	state := boardStateOf(t, c, cookie, "site")
+	stateJSON, _ := json.Marshal(state)
+	if strings.Contains(string(stateJSON), pngFileID) {
+		t.Fatalf("/state leaked crop FileID %s", pngFileID)
+	}
+	var foundEntry *boardLogEntry
+	for i := range state.Log {
+		if state.Log[i].ID == pencilID {
+			foundEntry = &state.Log[i]
+			break
+		}
+	}
+	if foundEntry == nil || !foundEntry.HasMedia || foundEntry.MediaMIME != "image/png" {
+		t.Fatalf("/state pencil entry=%+v, want HasMedia=true MediaMIME=image/png", foundEntry)
+	}
+
+	// Verify GET /board/{name}/media/{id} headers, bytes, auth, and cross-board isolation.
+	if w := getBoardMedia(c, nil, "site", pencilID); w.Code != http.StatusUnauthorized {
+		t.Fatalf("GET media signed out=%d, want 401", w.Code)
+	}
+	if w := getBoardMedia(c, cookie, "other", pencilID); w.Code != http.StatusNotFound {
+		t.Fatalf("GET media cross-board=%d, want 404", w.Code)
+	}
+	mediaResp := getBoardMedia(c, cookie, "site", pencilID)
+	if mediaResp.Code != http.StatusOK || !bytes.Equal(mediaResp.Body.Bytes(), validPNG) ||
+		mediaResp.Header().Get("Content-Type") != "image/png" ||
+		mediaResp.Header().Get("Content-Disposition") != "inline" ||
+		mediaResp.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		mediaResp.Header().Get("Cache-Control") != "private, max-age=3600, immutable" {
+		t.Fatalf("GET media=%d headers=%v len=%d", mediaResp.Code, mediaResp.Header(), mediaResp.Body.Len())
+	}
+
+	// Uploaded raster image file act is also indexed and served via GET /media/{id},
+	// whereas a non-raster file act (even with spoofed image/png header) is NOT.
+	uploadedGIF := []byte("GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!")
+	gifID := acceptedID(t, postFile(c, cookie, "site", uploadedGIF, fileHeaders("gif-1", map[string]string{"Content-Type": "image/gif", "X-File-Name": "anim.gif"})))
+	gifMedia := getBoardMedia(c, cookie, "site", gifID)
+	if gifMedia.Code != http.StatusOK || !bytes.Equal(gifMedia.Body.Bytes(), uploadedGIF) || gifMedia.Header().Get("Content-Type") != "image/gif" {
+		t.Fatalf("GET uploaded gif media=%d type=%q", gifMedia.Code, gifMedia.Header().Get("Content-Type"))
+	}
+	spoofedID := acceptedID(t, postFile(c, cookie, "site", []byte("<html>not an image</html>"), fileHeaders("spoof-1", map[string]string{"Content-Type": "image/png", "X-File-Name": "evil.png"})))
+	if w := getBoardMedia(c, cookie, "site", spoofedID); w.Code != http.StatusNotFound {
+		t.Fatalf("spoofed HTML served by GET media=%d, want 404", w.Code)
+	}
+
+	// Command answering the pencil entry attaches the crop as a photo attachment
+	// and DownloadAttachment retrieves the exact crop bytes.
+	cmd := postAct(c, cookie, "site", `{"client_id":"cmd-crop","op":"comment","part":"2","text":"fix spacing","ref":`+itoa(pencilID)+`}`)
+	if cmd.Code != http.StatusAccepted {
+		t.Fatalf("comment on cropped pencil=%d %s", cmd.Code, cmd.Body)
+	}
+	emitted := host.emittedSnapshot()
+	last := emitted[len(emitted)-1]
+	if len(last.Attachments) != 1 || last.Attachments[0].Kind != "photo" || last.Attachments[0].FileID != pngFileID ||
+		last.Attachments[0].MIME != "image/png" || last.Attachments[0].Name != "magic-pencil-crop.png" {
+		t.Fatalf("command attachments=%+v, want photo crop %s", last.Attachments, pngFileID)
+	}
+	dlPath, err := c.board.DownloadAttachment(last.Attachments[0].FileID)
+	if err != nil {
+		t.Fatalf("DownloadAttachment(crop): %v", err)
+	}
+	dlBytes, err := os.ReadFile(dlPath)
+	if err != nil || !bytes.Equal(dlBytes, validPNG) {
+		t.Fatalf("downloaded crop mismatch err=%v", err)
+	}
+
+	// Voice command answering the cropped pencil carries BOTH voice and photo crop attachments.
+	if _, err := exec.LookPath("ffmpeg"); err == nil {
+		voiceResp := postVoice(c, cookie, "site", sineWAV(t, time.Second), map[string]string{
+			"X-Client-Id": "voice-crop", "X-Board-Part": "2", "X-Reply-To": itoa(pencilID),
+		})
+		if voiceResp.Code != http.StatusAccepted {
+			t.Fatalf("voice on cropped pencil=%d %s", voiceResp.Code, voiceResp.Body)
+		}
+		vEmitted := host.emittedSnapshot()
+		vLast := vEmitted[len(vEmitted)-1]
+		if len(vLast.Attachments) != 2 || vLast.Attachments[0].Kind != "voice" || vLast.Attachments[1].Kind != "photo" || vLast.Attachments[1].FileID != pngFileID {
+			t.Fatalf("voice command attachments=%+v, want [voice, photo crop]", vLast.Attachments)
+		}
+	}
+
+	// Reload boards from disk and confirm media-index.json hydrates HasMedia/MediaMIME
+	// and GET /media/{id} still serves the crop after restart.
+	reloaded, err := loadBoards(c.board.directory, host)
+	if err != nil {
+		t.Fatalf("reload boards: %v", err)
+	}
+	reloadedSite := reloaded["site"]
+	if reloadedSite == nil || reloadedSite.media[pencilID].FileID != pngFileID {
+		t.Fatalf("reloaded board lost media index: %+v", reloadedSite)
+	}
+	var hydrated bool
+	for _, entry := range reloadedSite.log {
+		if entry.ID == pencilID && entry.HasMedia && entry.MediaMIME == "image/png" {
+			hydrated = true
+		}
+	}
+	if !hydrated {
+		t.Fatalf("reloaded board log did not hydrate HasMedia/MediaMIME for pencil %d", pencilID)
 	}
 }

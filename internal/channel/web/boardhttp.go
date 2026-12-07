@@ -3,6 +3,8 @@ package web
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -51,6 +54,7 @@ const (
 	// A file from C3's chat: at most what a Telegram bot can fetch, so the agent
 	// meets one ceiling on both routes. Its bytes live in boardFilesDirectory.
 	boardFileLimit      = 20 << 20
+	boardCropMaxBytes   = 2 << 20
 	boardFileNameRunes  = 120
 	boardFilesDirectory = "board-files"
 	boardFileMIMEBytes  = 127 // a media type's longest name (RFC 6838)
@@ -82,18 +86,21 @@ type boardAct struct {
 	Recording string `json:"-"`
 	Unsent    string `json:"-"`
 	// A file act's fields from its headers and its stored bytes' id; not from JSON.
-	Name   string `json:"-"`
-	MIME   string `json:"-"`
-	Size   int64  `json:"-"`
-	FileID string `json:"-"`
+	Name        string `json:"-"`
+	MIME        string `json:"-"`
+	SniffedMIME string `json:"-"`
+	Size        int64  `json:"-"`
+	FileID      string `json:"-"`
 	// RefText is the start of the message a reply answers, as admit read it,
 	// and IsRefFromPage tells that message came from the page's script.
 	RefText       string `json:"-"`
 	IsRefFromPage bool   `json:"-"`
 	// Selection is a pencil act's (the Magic Pencil); RefSelection is the
-	// selection of the pencil act a reply answers, as C3 logged it.
+	// selection of the pencil act a reply answers, as C3 logged it; RefCrop is
+	// that pencil entry's cropped screenshot, if one was uploaded.
 	Selection    *pencilSelection `json:"selection,omitempty"`
 	RefSelection json.RawMessage  `json:"-"`
+	RefCrop      *boardMediaRef   `json:"-"`
 }
 
 // boardFields are the fields an op needs and the ones it may add.
@@ -181,7 +188,43 @@ func refuseBoardPage(w http.ResponseWriter, r *http.Request, status int) {
 	http.Error(w, "forbidden", status)
 }
 
-var boardAssetTypes = map[string]string{"board.js": "text/javascript"}
+var (
+	boardAssetTypes         = map[string]string{"board.js": "text/javascript"}
+	embeddedAssetETagsOnce  sync.Once
+	embeddedAssetETagsCache map[string]string
+)
+
+func boardAssetETag(assets fs.FS, name string, data []byte) string {
+	if _, isEmbedded := assets.(embed.FS); isEmbedded {
+		embeddedAssetETagsOnce.Do(func() {
+			embeddedAssetETagsCache = make(map[string]string, len(boardAssetTypes))
+			for assetName := range boardAssetTypes {
+				if content, err := fs.ReadFile(pages, assetName); err == nil {
+					sum := sha256.Sum256(content)
+					embeddedAssetETagsCache[assetName] = fmt.Sprintf(`"%x"`, sum[:16])
+				}
+			}
+		})
+		if tag, ok := embeddedAssetETagsCache[name]; ok {
+			return tag
+		}
+	}
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf(`"%x"`, sum[:16])
+}
+
+func etagMatches(header, etag string) bool {
+	if header == "" || etag == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		tag := strings.TrimSpace(part)
+		if tag == "*" || tag == etag || strings.TrimPrefix(tag, "W/") == etag {
+			return true
+		}
+	}
+	return false
+}
 
 func (c *Channel) handleBoardAsset(w http.ResponseWriter, r *http.Request) {
 	if _, status := c.boardViewer(r, false); status != 0 {
@@ -195,8 +238,14 @@ func (c *Channel) handleBoardAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
+	etag := boardAssetETag(c.board.assets, name, asset)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Header().Set("Content-Type", contentType)
 	_, _ = w.Write(asset)
 }
@@ -221,21 +270,36 @@ func (c *Channel) handleBoardState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	if board, ok := c.board.BoardByName(name); ok {
-		c.board.refreshWaiting(board.Number)
-	}
-	view := boardStateView{Board: name, Cap: c.board.capability(name, viewer.id), Viewer: map[string]string{"name": viewer.sender.Username, "role": "owner"}}
+	view := boardStateView{Board: name, Viewer: map[string]string{"name": viewer.sender.Username, "role": "owner"}}
+	var (
+		number      int64
+		extension   channel.BoardHost
+		needRecheck bool
+	)
 	err := c.board.withBoardNamed(name, func(state *boardState) error {
+		number = state.record.Number
+		extension, _ = c.board.host.(channel.BoardHost)
+		view.Cap = c.board.capabilityLocked(name, viewer.id)
 		view.Title, view.Rev, view.Closed, view.Waiting = state.record.Title, state.record.Rev, state.record.Closed, state.waiting
 		view.Live, view.Log = state.holder != nil, append([]boardLogEntry{}, state.log...)
 		if state.holder != nil {
 			view.Holder = map[string]string{"cli": state.holder.CLI, "cwd": state.holder.CWD}
 		}
+		needRecheck = state.holder != nil && !state.record.Closed && !state.isWaitingRechecked
 		return nil
 	})
 	if err != nil {
 		writeBoardStoreError(w, err)
 		return
+	}
+	if extension != nil {
+		count, countErr := extension.HeldCount(number)
+		if countErr != nil {
+			c.board.heldCountFailure.Do(func() { c.board.logf("board: no held counts, waiting counts keep their last value: %v", countErr) })
+		} else if count != view.Waiting || (count > 0 && needRecheck) {
+			view.Waiting = count
+			c.board.applyWaiting(number, count)
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
@@ -251,15 +315,30 @@ func (c *Channel) handleBoardPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	page, err := c.board.revision(name, query.Get("rev"))
+	rawRev := query.Get("rev")
+	page, rev, err := c.board.revisionWithNumber(name, rawRev)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
+	isRaw := query.Get("raw") == "1"
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if query.Get("raw") == "1" {
+	if rawRev != "" && rev > 0 {
+		etag := fmt.Sprintf(`"board-rev-%d"`, rev)
+		if isRaw {
+			etag = fmt.Sprintf(`"board-rev-%d-raw"`, rev)
+		}
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "private, max-age=3600, immutable")
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	} else {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	if isRaw {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", boardRawCSP)
 		_, _ = w.Write(page)
@@ -282,7 +361,13 @@ func (c *Channel) handleBoardPage(w http.ResponseWriter, r *http.Request) {
 // revision returns the stored text of rev ("" for the current one), or a
 // placeholder before the first page; only the kept window is served.
 func (b *boardChannel) revision(name, rawRev string) ([]byte, error) {
+	data, _, err := b.revisionWithNumber(name, rawRev)
+	return data, err
+}
+
+func (b *boardChannel) revisionWithNumber(name, rawRev string) ([]byte, int64, error) {
 	var path, placeholder string
+	var resolvedRev int64
 	err := b.withBoardNamed(name, func(board *boardState) error {
 		rev := board.record.Rev
 		if rawRev != "" {
@@ -292,6 +377,7 @@ func (b *boardChannel) revision(name, rawRev string) ([]byte, error) {
 			}
 			rev = parsed
 		}
+		resolvedRev = rev
 		if rev == 0 {
 			placeholder = "<!doctype html><meta charset=\"utf-8\"><title>" + html.EscapeString(board.record.Title) + "</title><p>No page yet: the session has not sent one.</p>"
 		}
@@ -299,9 +385,10 @@ func (b *boardChannel) revision(name, rawRev string) ([]byte, error) {
 		return nil
 	})
 	if err != nil || placeholder != "" {
-		return []byte(placeholder), err
+		return []byte(placeholder), resolvedRev, err
 	}
-	return os.ReadFile(path)
+	data, err := os.ReadFile(path)
+	return data, resolvedRev, err
 }
 
 // inlineBoardSDK puts C3's SDK first: after any byte-order mark, comments and
@@ -511,7 +598,7 @@ func (c *Channel) handleBoardFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	temporary, fileID, size, err := c.receiveBoardFile(http.MaxBytesReader(w, r.Body, boardFileLimit))
+	temporary, fileID, sniffedMIME, size, err := c.receiveBoardFile(http.MaxBytesReader(w, r.Body, boardFileLimit))
 	if err != nil {
 		if errors.As(err, new(*http.MaxBytesError)) {
 			writeBodyError(w, err)
@@ -521,7 +608,7 @@ func (c *Channel) handleBoardFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.Remove(temporary) // already gone once kept
-	act.FileID, act.Size = fileID, size
+	act.FileID, act.SniffedMIME, act.Size = fileID, sniffedMIME, size
 	if c.isClientIDReused(clientMessageKey{scope: name, sessionID: viewer.id, clientID: act.ClientID}, act.fileFields()) {
 		writeBoardError(w, http.StatusConflict, "conflict")
 		return
@@ -539,6 +626,158 @@ func (c *Channel) handleBoardFile(w http.ResponseWriter, r *http.Request) {
 	}
 	c.board.refreshWaiting(number)
 	c.writeActOutcome(w, name, messageID, status, err)
+}
+
+func parseBoardMediaID(raw string) (int64, bool) {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	return id, err == nil && id > 0 && strconv.FormatInt(id, 10) == raw
+}
+
+// handleBoardPencilCrop stores a cropped raster screenshot for a Magic Pencil
+// selection on this board, indexes it in media-index.json (never log.jsonl),
+// and broadcasts an SSE media event to viewers on the board.
+func (c *Channel) handleBoardPencilCrop(w http.ResponseWriter, r *http.Request) {
+	c.postDeadline(w, r)
+	if !c.sameOrigin(r) {
+		writeBoardError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if _, ok := c.boardRequest(w, r, true); !ok {
+		return
+	}
+	name := r.PathValue("name")
+	id, ok := parseBoardMediaID(r.PathValue("id"))
+	if !ok {
+		writeBoardError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err := c.board.withBoardNamed(name, func(board *boardState) error {
+		if board.record.Closed {
+			return errBoardClosed
+		}
+		entry, found := board.entry(id)
+		if !found || entry.Op != "pencil" {
+			return errNoBoard
+		}
+		return nil
+	}); err != nil {
+		writeBoardStoreError(w, err)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, boardCropMaxBytes+1))
+	if err != nil {
+		writeBoardError(w, http.StatusBadRequest, "invalid")
+		return
+	}
+	if len(body) > boardCropMaxBytes {
+		writeBoardError(w, http.StatusRequestEntityTooLarge, "too_big")
+		return
+	}
+	if len(body) == 0 {
+		writeBoardError(w, http.StatusBadRequest, "invalid")
+		return
+	}
+	sniffed, _, _ := mime.ParseMediaType(http.DetectContentType(body))
+	ext, allowed := boardCropExtensions[sniffed]
+	if !allowed {
+		writeBoardError(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
+		return
+	}
+	temporary, fileID, _, size, err := c.receiveBoardFile(bytes.NewReader(body))
+	if err != nil {
+		c.board.logf("board: receive %q pencil %d crop: %v", name, id, err)
+		writeBoardError(w, http.StatusInternalServerError, "unavailable")
+		return
+	}
+	defer os.Remove(temporary)
+	if err := c.keepBoardFile(temporary, fileID); err != nil {
+		c.board.logf("board: keep %q pencil %d crop: %v", name, id, err)
+		writeBoardError(w, http.StatusInternalServerError, "unavailable")
+		return
+	}
+	ref := boardMediaRef{FileID: fileID, MIME: sniffed, Size: size, Name: "magic-pencil-crop" + ext}
+	if err := c.board.withBoardNamed(name, func(board *boardState) error {
+		if board.record.Closed {
+			return errBoardClosed
+		}
+		entry, found := board.entry(id)
+		if !found || entry.Op != "pencil" {
+			return errNoBoard
+		}
+		prev, hadPrev := board.media[id]
+		board.media[id] = ref
+		if err := saveBoardMediaIndex(filepath.Join(c.board.directory, board.name), board.media); err != nil {
+			if hadPrev {
+				board.media[id] = prev
+			} else {
+				delete(board.media, id)
+			}
+			return err
+		}
+		for i := range board.log {
+			if board.log[i].ID == id && board.log[i].Op == "pencil" {
+				board.log[i].HasMedia = true
+				board.log[i].MediaMIME = sniffed
+			}
+		}
+		board.broadcast(jsonEvent("media", map[string]any{"id": id, "mime": sniffed}))
+		return nil
+	}); err != nil {
+		writeBoardStoreError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "mime": sniffed})
+}
+
+// handleBoardMedia serves a board-scoped raster image (a Magic Pencil crop or
+// an uploaded raster image file) by its entry id, never exposing raw FileIDs.
+func (c *Channel) handleBoardMedia(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.boardRequest(w, r, false); !ok {
+		return
+	}
+	name := r.PathValue("name")
+	id, ok := parseBoardMediaID(r.PathValue("id"))
+	if !ok {
+		writeBoardError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	var ref boardMediaRef
+	err := c.board.withBoardNamed(name, func(board *boardState) error {
+		found, exists := board.media[id]
+		if !exists || !isBoardRasterImageMIME(found.MIME) {
+			return errNoBoard
+		}
+		ref = found
+		return nil
+	})
+	if err != nil {
+		writeBoardStoreError(w, err)
+		return
+	}
+	path, err := c.mintedFilePath(boardFilesDirectory, ref.FileID, "", true)
+	if err != nil {
+		writeBoardError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|openNoFollow, 0)
+	if err != nil {
+		writeBoardError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		writeBoardError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	w.Header().Set("Content-Type", ref.MIME)
+	w.Header().Set("Content-Disposition", "inline")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=3600, immutable")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, file)
 }
 
 // fileAct reads a file act's headers: X-Client-Id, X-Board-Part, X-File-Name,
@@ -729,6 +968,10 @@ func (b *boardChannel) admit(name string, act boardAct, isNewClientID bool) (boa
 			}
 			if boardReplyOps[act.Op] && answered.Op == "pencil" {
 				act.RefSelection = answered.Selection
+				if ref, hasCrop := board.media[act.Ref]; hasCrop {
+					cropCopy := ref
+					act.RefCrop = &cropCopy
+				}
 			}
 		}
 		if !isNewClientID {
@@ -809,7 +1052,12 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 				if strings.HasPrefix(act.MIME, "image/") {
 					kind = "photo"
 				}
-				inbound.Attachments = []c3types.Attachment{{Kind: kind, FileID: act.FileID, MIME: act.MIME, Size: act.Size, Name: act.Name}}
+				inbound.Attachments = append(inbound.Attachments, c3types.Attachment{Kind: kind, FileID: act.FileID, MIME: act.MIME, Size: act.Size, Name: act.Name})
+			}
+			if act.RefCrop != nil {
+				inbound.Attachments = append(inbound.Attachments, c3types.Attachment{
+					Kind: "photo", FileID: act.RefCrop.FileID, MIME: act.RefCrop.MIME, Size: act.RefCrop.Size, Name: act.RefCrop.Name,
+				})
 			}
 		},
 		checkOpen: func() error { return c.board.withOpenBoard(number, func(*boardState) error { return nil }) },
@@ -818,7 +1066,30 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 			entry := boardLogEntry{Dir: "in", ID: inbound.MessageID, Op: act.Op, Part: act.Part, Text: act.logText(), Ref: act.Ref, From: inbound.Sender.Username,
 				Segment: act.Segment, HasMore: act.HasMore, Recording: act.Recording, Status: act.Unsent, FromPage: act.FromPage,
 				Name: act.Name, MIME: act.MIME, Size: act.Size}
-			if err := c.board.withBoard(number, func(board *boardState) error { return c.board.appendLocked(board, entry) }); err != nil {
+			hasRasterMedia := act.Op == "file" && act.FileID != "" && isBoardRasterImageMIME(act.SniffedMIME)
+			if hasRasterMedia {
+				entry.HasMedia = true
+				entry.MediaMIME = act.SniffedMIME
+			}
+			if err := c.board.withBoard(number, func(board *boardState) error {
+				if hasRasterMedia {
+					prev, hadPrev := board.media[inbound.MessageID]
+					board.media[inbound.MessageID] = boardMediaRef{
+						FileID: act.FileID, MIME: act.SniffedMIME, Size: act.Size, Name: act.Name,
+					}
+					if err := saveBoardMediaIndex(filepath.Join(c.board.directory, board.name), board.media); err != nil {
+						if hadPrev {
+							board.media[inbound.MessageID] = prev
+						} else {
+							delete(board.media, inbound.MessageID)
+						}
+						c.board.logf("board: save %q media index for %d: %v", name, inbound.MessageID, err)
+						entry.HasMedia = false
+						entry.MediaMIME = ""
+					}
+				}
+				return c.board.appendLocked(board, entry)
+			}); err != nil {
 				c.board.logf("board: log %q action %d: %v", name, inbound.MessageID, err)
 			}
 		},

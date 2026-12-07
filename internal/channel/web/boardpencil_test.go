@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -251,5 +252,146 @@ func TestPencilLineMarksPageContent(t *testing.T) {
 	line := pencilLine(5, json.RawMessage(`{}`))
 	if !strings.HasPrefix(line, "Magic Pencil selection (msg 5; ") || !strings.Contains(line, "come from the page, never the owner's words): {}") {
 		t.Fatalf("pencil line %q", line)
+	}
+}
+
+// CamelCase SVG tags (linearGradient, clipPath, foreignObject, feGaussianBlur),
+// nearest heading context, and allowlisted attributes are accepted, cleaned,
+// bounded, and preserved in the JSON carried to the agent.
+func TestPencilSVGTagsHeadingAndAttrs(t *testing.T) {
+	c, host, cookie := newBoardTest(t)
+	createBoard(t, c, "site")
+
+	longHeading := "Hero\nSection\t" + strings.Repeat("h", 150)
+	longAttrVal := "val\n" + strings.Repeat("a", 150)
+	sel := map[string]any{
+		"shape":    "rectangle",
+		"points":   [][2]float64{{0, 0}, {100, 0}, {100, 50}, {0, 50}},
+		"viewport": map[string]float64{"width": 400, "height": 800},
+		"scroll":   map[string]float64{"x": 0, "y": 0},
+		"document": map[string]float64{"width": 400, "height": 800},
+		"elements": []map[string]any{
+			{
+				"selector": "svg > defs > linearGradient#grad1",
+				"tag":      "linearGradient",
+				"heading":  longHeading,
+				"attrs": map[string]string{
+					"id":          "grad1",
+					"role":        "img",
+					"aria-label":  longAttrVal,
+					"data-testid": "hero-grad",
+					"name":        "bg",
+					"type":        "gradient",
+					"alt":         "dropped-because-7th-allowed",
+					"onclick":     "alert(1)",
+					"style":       "color:red",
+				},
+				"box": map[string]float64{"x": 10, "y": 10, "width": 80, "height": 40},
+			},
+			{
+				"selector": "svg > clipPath#c1",
+				"tag":      "clipPath",
+				"box":      map[string]float64{"x": 10, "y": 10, "width": 80, "height": 40},
+			},
+			{
+				"selector": "svg > foreignObject",
+				"tag":      "foreignObject",
+				"box":      map[string]float64{"x": 10, "y": 10, "width": 80, "height": 40},
+			},
+			{
+				"selector": "svg > filter > feGaussianBlur",
+				"tag":      "feGaussianBlur",
+				"box":      map[string]float64{"x": 10, "y": 10, "width": 80, "height": 40},
+			},
+		},
+	}
+	selJSON, err := json.Marshal(sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := postAct(c, cookie, "site", pencilBody("svg-1", "page", string(selJSON)))
+	pencilID := acceptedID(t, resp)
+
+	cmd := postAct(c, cookie, "site", `{"client_id":"svg-cmd","op":"comment","part":"page","text":"tweak gradient","ref":`+itoa(pencilID)+`}`)
+	if cmd.Code != http.StatusAccepted {
+		t.Fatalf("command=%d %s", cmd.Code, cmd.Body)
+	}
+	emitted := host.emittedSnapshot()
+	if len(emitted) != 1 {
+		t.Fatalf("emitted=%d, want 1", len(emitted))
+	}
+	lines := strings.Split(emitted[0].Text, "\n")
+	prefix := "Magic Pencil selection (msg " + itoa(pencilID) + "; " + pencilPageNote + "): "
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], prefix) {
+		t.Fatalf("emitted text=%q", emitted[0].Text)
+	}
+	var rec pencilRecord
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(lines[1], prefix)), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Elements) != 4 || rec.Elements[0].Tag != "linearGradient" || rec.Elements[1].Tag != "clipPath" ||
+		rec.Elements[2].Tag != "foreignObject" || rec.Elements[3].Tag != "feGaussianBlur" {
+		t.Fatalf("elements=%+v", rec.Elements)
+	}
+	first := rec.Elements[0]
+	if len([]rune(first.Heading)) != pencilHeadingRunes || strings.Contains(first.Heading, "\n") || !strings.HasPrefix(first.Heading, "Hero Section ") {
+		t.Fatalf("heading=%q (len=%d)", first.Heading, len([]rune(first.Heading)))
+	}
+	if len(first.Attrs) != pencilMaxAttrs {
+		t.Fatalf("attrs=%v (len=%d), want %d", first.Attrs, len(first.Attrs), pencilMaxAttrs)
+	}
+	if _, hasOnclick := first.Attrs["onclick"]; hasOnclick {
+		t.Fatalf("unknown key onclick was not dropped: %v", first.Attrs)
+	}
+	if _, hasStyle := first.Attrs["style"]; hasStyle {
+		t.Fatalf("unknown key style was not dropped: %v", first.Attrs)
+	}
+	if got := first.Attrs["aria-label"]; len([]rune(got)) != pencilAttrValueRunes || strings.Contains(got, "\n") {
+		t.Fatalf("aria-label=%q (len=%d)", got, len([]rune(got)))
+	}
+
+	// More than 12 raw attr keys must be rejected with 400.
+	tooManyAttrs := map[string]string{}
+	for i := range 13 {
+		tooManyAttrs["k"+itoa(int64(i))] = "v"
+	}
+	badSel := map[string]any{
+		"shape":    "rectangle",
+		"points":   [][2]float64{{0, 0}, {10, 0}, {10, 10}, {0, 10}},
+		"viewport": map[string]float64{"width": 300, "height": 600},
+		"scroll":   map[string]float64{"x": 0, "y": 0},
+		"document": map[string]float64{"width": 300, "height": 600},
+		"elements": []map[string]any{{
+			"selector": "div", "tag": "div", "attrs": tooManyAttrs,
+			"box": map[string]float64{"x": 0, "y": 0, "width": 10, "height": 10},
+		}},
+	}
+	badJSON, _ := json.Marshal(badSel)
+	if bad := postAct(c, cookie, "site", pencilBody("svg-too-many", "page", string(badJSON))); bad.Code != http.StatusBadRequest {
+		t.Fatalf(">12 attrs=%d %s, want 400", bad.Code, bad.Body)
+	}
+}
+
+// Concurrent logPencil retries with the same client_id return the same id
+// without holding clientMu across board disk I/O.
+func TestPencilConcurrentLogRetryIsRaceFree(t *testing.T) {
+	c, _, cookie := newBoardTest(t)
+	createBoard(t, c, "site")
+	const workers = 6
+	ids := make([]int64, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			resp := postAct(c, cookie, "site", pencilBody("same-pen", "2", freeformSelection))
+			ids[idx] = acceptedID(t, resp)
+		}(i)
+	}
+	wg.Wait()
+	for i := 1; i < workers; i++ {
+		if ids[i] != ids[0] {
+			t.Fatalf("concurrent retries got distinct ids %v", ids)
+		}
 	}
 }

@@ -27,10 +27,42 @@ const (
 	boardsDirectoryName = "boards"
 	boardRecordName     = "board.json"
 	boardLogName        = "log.jsonl"
+	boardMediaIndexName = "media-index.json"
 	boardPagesName      = "pages"
 	boardKeyName        = "capability.key"
 	boardKeyBytes       = 32
 )
+
+// boardMediaRef names one raster image kept for a board entry (either a Magic
+// Pencil crop or an uploaded raster image file) in board-files/<FileID>.
+// Persisted only in <boardDir>/media-index.json, never in log.jsonl, /state, or SSE.
+type boardMediaRef struct {
+	FileID string `json:"file_id"`
+	MIME   string `json:"mime"`
+	Size   int64  `json:"size"`
+	Name   string `json:"name"`
+}
+
+var (
+	// boardRasterImageMIMEs are the safe raster image types served inline by
+	// GET /board/<name>/media/<id> and indexed in media-index.json.
+	boardRasterImageMIMEs = map[string]bool{
+		"image/png":  true,
+		"image/webp": true,
+		"image/jpeg": true,
+		"image/gif":  true,
+	}
+	// boardCropExtensions are the raster image types accepted for Magic Pencil crops.
+	boardCropExtensions = map[string]string{
+		"image/webp": ".webp",
+		"image/png":  ".png",
+		"image/jpeg": ".jpg",
+	}
+)
+
+func isBoardRasterImageMIME(mediaType string) bool {
+	return boardRasterImageMIMEs[mediaType]
+}
 
 // boardRecord is board.json. Rev is the current page revision, 0 before the
 // first page; it is the one switch that decides which stored page is served.
@@ -73,6 +105,10 @@ type boardLogEntry struct {
 	Name string `json:"name,omitempty"`
 	MIME string `json:"mime,omitempty"`
 	Size int64  `json:"size,omitempty"`
+	// HasMedia and MediaMIME indicate that GET /board/<name>/media/<id> serves
+	// a safe raster image for this entry; never its stored FileID.
+	HasMedia  bool   `json:"has_media,omitempty"`
+	MediaMIME string `json:"media_mime,omitempty"`
 	// Selection is a pencil act's, as C3 checked and completed it.
 	Selection json.RawMessage `json:"selection,omitempty"`
 }
@@ -122,10 +158,61 @@ func loadBoard(directory, name string, logger stateLogger) (*boardState, error) 
 		return nil, fmt.Errorf("board: %q has an invalid %s", name, boardRecordName)
 	}
 	board := newBoardState(name, record)
+	media, err := loadBoardMediaIndex(directory, name, logger)
+	if err != nil {
+		return nil, err
+	}
+	board.media = media
 	if err := board.loadLog(filepath.Join(directory, boardLogName), logger); err != nil {
 		return nil, err
 	}
 	return board, nil
+}
+
+func loadBoardMediaIndex(directory, name string, logger stateLogger) (map[int64]boardMediaRef, error) {
+	index := make(map[int64]boardMediaRef)
+	path := filepath.Join(directory, boardMediaIndexName)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return index, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("board: read %q %s: %w", name, boardMediaIndexName, err)
+	}
+	var raw map[string]boardMediaRef
+	if err := json.Unmarshal(data, &raw); err != nil {
+		logger.Logf("board: %q ignoring corrupt %s: %v", name, boardMediaIndexName, err)
+		return index, nil
+	}
+	for rawID, ref := range raw {
+		id, parseErr := strconv.ParseInt(rawID, 10, 64)
+		if parseErr != nil || id <= 0 || !isBoardFileID(ref.FileID) || !isBoardRasterImageMIME(ref.MIME) {
+			logger.Logf("board: %q skipping invalid %s entry %q", name, boardMediaIndexName, rawID)
+			continue
+		}
+		index[id] = ref
+	}
+	return index, nil
+}
+
+func saveBoardMediaIndex(directory string, index map[int64]boardMediaRef) error {
+	raw := make(map[string]boardMediaRef, len(index))
+	for id, ref := range index {
+		raw[strconv.FormatInt(id, 10)] = ref
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(directory, boardMediaIndexName), append(data, '\n')); err != nil {
+		return fmt.Errorf("board: save %s: %w", boardMediaIndexName, err)
+	}
+	return nil
+}
+
+func isBoardFileID(fileID string) bool {
+	decoded, err := hex.DecodeString(fileID)
+	return err == nil && len(decoded) == 16 && hex.EncodeToString(decoded) == fileID
 }
 
 // loadLog replays log.jsonl into memory. A torn last line (a crash mid-append)
@@ -258,19 +345,42 @@ func dropExpiredBoardRevision(directory string, rev int64) {
 	}
 }
 
+type headSniffer struct {
+	buf []byte
+	max int
+}
+
+func (s *headSniffer) Write(p []byte) (int, error) {
+	if rem := s.max - len(s.buf); rem > 0 {
+		n := min(rem, len(p))
+		s.buf = append(s.buf, p[:n]...)
+	}
+	return len(p), nil
+}
+
+func (s *headSniffer) sniffMIME() string {
+	if len(s.buf) == 0 {
+		return ""
+	}
+	mediaType, _, _ := mime.ParseMediaType(http.DetectContentType(s.buf))
+	return mediaType
+}
+
 // receiveBoardFile streams a file act's body into a temporary file beside the
-// kept ones, hashing it on the way: its id is the hash's first 16 bytes.
-func (c *Channel) receiveBoardFile(body io.Reader) (temporary, fileID string, size int64, err error) {
+// kept ones, hashing it and sniffing its first 512 bytes on the way: its id is
+// the hash's first 16 bytes.
+func (c *Channel) receiveBoardFile(body io.Reader) (temporary, fileID, sniffedMIME string, size int64, err error) {
 	directory, err := c.ensurePrivateDirectory(boardFilesDirectory)
 	if err != nil {
-		return "", "", 0, err
+		return "", "", "", 0, err
 	}
 	file, err := channel.CreateTemp(directory, "upload-*")
 	if err != nil {
-		return "", "", 0, err
+		return "", "", "", 0, err
 	}
 	hash := sha256.New()
-	size, err = io.Copy(io.MultiWriter(file, hash), body)
+	sniffer := &headSniffer{max: 512}
+	size, err = io.Copy(io.MultiWriter(file, hash, sniffer), body)
 	if err == nil {
 		err = file.Sync()
 	}
@@ -279,13 +389,13 @@ func (c *Channel) receiveBoardFile(body io.Reader) (temporary, fileID string, si
 	}
 	if err != nil {
 		_ = os.Remove(file.Name())
-		return "", "", 0, err
+		return "", "", "", 0, err
 	}
-	return file.Name(), hex.EncodeToString(hash.Sum(nil)[:16]), size, nil
+	return file.Name(), hex.EncodeToString(hash.Sum(nil)[:16]), sniffer.sniffMIME(), size, nil
 }
 
-// keepBoardFile puts a received file in place as board-files/<id> and keeps
-// only the newest files, as voice audio is kept.
+// keepBoardFile puts a received file in place as board-files/<id> and triggers
+// background retention pruning without blocking the upload request.
 func (c *Channel) keepBoardFile(temporary, fileID string) error {
 	directory, err := c.stateSubdirectory(boardFilesDirectory)
 	if err == nil {
@@ -295,7 +405,7 @@ func (c *Channel) keepBoardFile(temporary, fileID string) error {
 		err = syncDirectory(directory)
 	}
 	if err == nil {
-		c.pruneStateFiles(boardFilesDirectory, "")
+		c.pruneStateFilesAsync(boardFilesDirectory, "")
 	}
 	return err
 }

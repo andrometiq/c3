@@ -68,6 +68,7 @@ type boardState struct {
 	streams map[*boardStream]struct{}
 
 	recordings map[string]*boardRecording // waiting for a next part, by board part and the shell's recording id
+	media      map[int64]boardMediaRef    // msgID -> stored raster image ref (media-index.json)
 
 	isWaitingRechecked bool // a later read of the waiting count is scheduled
 
@@ -113,7 +114,12 @@ func newBoardChannel(web *Channel) *boardChannel {
 }
 
 func newBoardState(name string, record boardRecord) *boardState {
-	return &boardState{name: name, record: record, streams: make(map[*boardStream]struct{}), recordings: make(map[string]*boardRecording)}
+	return &boardState{
+		name: name, record: record,
+		streams:    make(map[*boardStream]struct{}),
+		recordings: make(map[string]*boardRecording),
+		media:      make(map[int64]boardMediaRef),
+	}
 }
 
 // BoardChannel implements channel.BoardProvider.
@@ -202,7 +208,16 @@ func (b *boardChannel) withOpenBoard(number int64, fn func(*boardState) error) e
 }
 
 func (b *boardChannel) withBoardNamed(name string, fn func(*boardState) error) error {
-	return b.with(func(board *boardState) bool { return board.name == name }, fn)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.host == nil {
+		return errBoardsStopped
+	}
+	board := b.boards[name]
+	if board == nil {
+		return errNoBoard
+	}
+	return fn(board)
 }
 
 func (b *boardChannel) with(match func(*boardState) bool, fn func(*boardState) error) error {
@@ -485,6 +500,10 @@ func (b *boardChannel) refreshWaiting(number int64) {
 		b.heldCountFailure.Do(func() { b.logf("board: no held counts, waiting counts keep their last value: %v", err) })
 		return
 	}
+	b.applyWaiting(number, count)
+}
+
+func (b *boardChannel) applyWaiting(number int64, count int) {
 	_ = b.withBoard(number, func(board *boardState) error {
 		if board.waiting != count {
 			board.waiting = count
@@ -572,12 +591,16 @@ func (b *boardChannel) view(board *boardState) channel.Board {
 // board's page, for as long as the viewer it names stays valid.
 func (b *boardChannel) capability(name, viewer string) string {
 	b.mu.Lock()
-	key := b.key
+	cap := b.capabilityLocked(name, viewer)
 	b.mu.Unlock()
-	if len(key) == 0 {
+	return cap
+}
+
+func (b *boardChannel) capabilityLocked(name, viewer string) string {
+	if len(b.key) == 0 {
 		return ""
 	}
-	mac := hmac.New(sha256.New, key)
+	mac := hmac.New(sha256.New, b.key)
 	mac.Write([]byte(name + "\n" + viewer))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
@@ -665,6 +688,12 @@ func (b *boardChannel) endRecording(number int64, key string, recording *boardRe
 }
 
 func (board *boardState) remember(entry boardLogEntry) {
+	if entry.ID > 0 && entry.Op != "edit" && entry.Op != "reaction" {
+		if ref, ok := board.media[entry.ID]; ok {
+			entry.HasMedia = true
+			entry.MediaMIME = ref.MIME
+		}
+	}
 	board.lastSeq = entry.Seq
 	board.lastID = max(board.lastID, entry.ID)
 	board.log = append(board.log, entry)

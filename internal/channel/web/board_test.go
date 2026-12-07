@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -751,6 +752,76 @@ func TestMissingHeldCountIsLoggedOnceAndKeepsTheLastCount(t *testing.T) {
 	host.mu.Unlock()
 	if logged != 1 {
 		t.Fatalf("held-count failure logged %d times, want once", logged)
+	}
+}
+
+func TestInterfaceAddrsCacheTTL(t *testing.T) {
+	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+	c := New()
+	c.now = func() time.Time { return now }
+	calls := 0
+	fetch := func() ([]net.Addr, error) {
+		calls++
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("198.51.100.7"), Mask: net.CIDRMask(24, 32)}}, nil
+	}
+	if _, err := c.cachedInterfaceAddresses(fetch); err != nil || calls != 1 {
+		t.Fatalf("first call=%d err=%v, want 1", calls, err)
+	}
+	now = now.Add(4 * time.Second)
+	if _, err := c.cachedInterfaceAddresses(fetch); err != nil || calls != 1 {
+		t.Fatalf("within TTL calls=%d err=%v, want 1 (cached)", calls, err)
+	}
+	now = now.Add(2 * time.Second)
+	if _, err := c.cachedInterfaceAddresses(fetch); err != nil || calls != 2 {
+		t.Fatalf("after TTL calls=%d err=%v, want 2 (refreshed)", calls, err)
+	}
+}
+
+func TestAsyncPruneStateFilesDebounces(t *testing.T) {
+	c, _, _ := newBoardTest(t)
+	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return now }
+	c.voiceRetention = 1
+	c.pruneInterval = 30 * time.Second
+
+	dir, err := c.ensurePrivateDirectory(boardFilesDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile := func(name string, age time.Duration) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mt := now.Add(-age)
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("a", 3*time.Hour)
+	writeFile("b", 2*time.Hour)
+	c.pruneStateFilesAsync(boardFilesDirectory, "")
+	c.waitBackground()
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("first prune left %d files, want 1", len(entries))
+	}
+
+	// Second call within 30s debounce window is skipped.
+	writeFile("c", 1*time.Hour)
+	now = now.Add(10 * time.Second)
+	c.pruneStateFilesAsync(boardFilesDirectory, "")
+	c.waitBackground()
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("debounced call pruned early, left %d files, want 2", len(entries))
+	}
+
+	// Call after 30s window runs and prunes back to 1.
+	now = now.Add(25 * time.Second)
+	c.pruneStateFilesAsync(boardFilesDirectory, "")
+	c.waitBackground()
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("post-window prune left %d files, want 1", len(entries))
 	}
 }
 

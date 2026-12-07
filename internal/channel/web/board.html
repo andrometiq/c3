@@ -8,10 +8,10 @@
 <style>
 :root { --ink: #1f2328; --muted: #59636e; --paper: #fff; --soft: #f0f2f4; --mine: #ddf4ff; --line: #d1d9e0; --accent: #0969da;
   --live: #1a7f37; --ended: #9a6700; --closed: #818b98; --shadow: 0 1px 6px rgb(0 0 0 / 18%); --magic: #8250df; --danger: #cf222e; --bubble: #0969da;
-  --glass: rgb(255 255 255 / 82%); --glass-line: rgb(31 35 40 / 12%); --lift: 0 10px 30px rgb(0 0 0 / 16%), 0 2px 6px rgb(0 0 0 / 10%); }
+  --glass: rgb(255 255 255 / 96%); --glass-line: rgb(31 35 40 / 14%); --lift: 0 8px 24px rgb(0 0 0 / 14%), 0 2px 6px rgb(0 0 0 / 8%); }
 @media (prefers-color-scheme: dark) { :root { --ink: #e6edf3; --muted: #9198a1; --paper: #151b23; --soft: #212830; --mine: #0c2d6b;
   --line: #3d444d; --accent: #4493f8; --live: #3fb950; --ended: #d29922; --closed: #656c76; --shadow: 0 1px 8px rgb(0 0 0 / 60%); --magic: #ab7df8; --bubble: #1f6feb;
-  --danger: #f85149; --glass: rgb(21 27 35 / 84%); --glass-line: rgb(240 246 252 / 12%); --lift: 0 10px 30px rgb(0 0 0 / 55%), 0 2px 6px rgb(0 0 0 / 40%); } }
+  --danger: #f85149; --glass: rgb(21 27 35 / 96%); --glass-line: rgb(240 246 252 / 14%); --lift: 0 8px 24px rgb(0 0 0 / 50%), 0 2px 6px rgb(0 0 0 / 36%); } }
 html, body { margin: 0; height: 100%; background: var(--paper); color: var(--ink); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
 body { height: 100dvh; overflow: hidden; }
 [hidden] { display: none !important; }
@@ -132,7 +132,8 @@ svg { fill: currentColor; }
 #chat-typing, #chat-error { margin: 0; padding: 0 16px 4px; font-size: 13px; }
 #chat-typing { color: var(--muted); }
 #chat-error { color: var(--ended); }
-#chat-quote-row, #chat-reply-row { display: flex; align-items: center; gap: 4px; margin: 0 8px 0 16px; }
+#chat-reply-row { display: flex; align-items: center; gap: 6px; margin: 4px 8px 2px 16px; }
+#chat-quote-row { display: flex; align-items: center; gap: 4px; margin: 0 8px 0 16px; }
 /* The quote the page gave, which goes with the next comment: labelled as the page's, shown whole up to a few lines, and
    past that it scrolls and its label says so (board.js drawQuote), so no line of it is hidden from the owner. */
 #chat-quote-box { flex: 1; min-width: 0; padding: 2px 10px; border-left: 3px solid var(--accent); }
@@ -143,7 +144,16 @@ svg { fill: currentColor; }
 #chat-reply { flex: 1; min-width: 0; margin: 0; padding: 2px 10px; overflow: hidden; border-left: 3px solid var(--accent); color: var(--muted);
   white-space: nowrap; text-overflow: ellipsis; }
 #chat-reply strong { color: var(--accent); }
+.reply-thumb { flex: none; width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 8px; object-fit: cover; background: var(--soft); cursor: zoom-in; }
+#chat-redraw { flex: none; min-height: 30px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 999px; background: none;
+  color: var(--accent); font-size: 13px; font-weight: 600; }
 :is(#chat-drop-quote, #chat-drop-reply) svg { width: 18px; height: 18px; }
+.chat-media { display: block; max-width: 100%; max-height: 220px; width: auto; height: auto; margin: 6px 0 4px; border: 1px solid rgb(127 127 127 / 22%);
+  border-radius: 10px; object-fit: contain; background: var(--paper); cursor: zoom-in; }
+#lightbox { position: fixed; z-index: 6; inset: 0; display: grid; place-items: center; padding: 24px; background: rgb(0 0 0 / 84%); cursor: zoom-out; }
+#lightbox-img { max-width: min(94vw, 1100px); max-height: 88dvh; border-radius: 10px; box-shadow: 0 12px 40px rgb(0 0 0 / 55%); object-fit: contain;
+  background: var(--paper); cursor: default; }
+#lightbox-close { position: fixed; top: calc(12px + env(safe-area-inset-top)); right: calc(12px + env(safe-area-inset-right)); background: rgb(0 0 0 / 55%); color: #fff; }
 /* The composer, as in Telegram: while the box is empty its button is the mic, and typing turns it into Send. While the
    mic records, the box gives way to Cancel, the time and a wave that moves with the owner's voice. */
 #chat-compose { display: flex; align-items: flex-end; gap: 4px; padding: 6px; border-top: 1px solid var(--line); }
@@ -181,10 +191,10 @@ svg { fill: currentColor; }
    files, narration and the chat. The pencil at its left folds it to one button. It steps aside while the chat is open. */
 #magic { position: fixed; z-index: 3; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); translate: -50% 0; display: flex;
   align-items: center; gap: 2px; padding: 5px; border: 1px solid var(--glass-line); border-radius: 999px; background: var(--glass);
-  -webkit-backdrop-filter: blur(14px) saturate(1.6); backdrop-filter: blur(14px) saturate(1.6); box-shadow: var(--lift); }
+  box-shadow: var(--lift); contain: layout style; }
 #magic[hidden] { display: flex !important; visibility: hidden; translate: -50% calc(100% + 40px); opacity: 0; pointer-events: none; }
-#magic-tools { display: flex; align-items: center; gap: 2px; max-width: 360px; margin: -3px; padding: 3px; overflow: hidden; }
-#magic[data-mode="folded"] #magic-tools { max-width: 0; opacity: 0; }
+#magic-tools { display: flex; align-items: center; gap: 2px; margin: -3px; padding: 3px; transform-origin: left center; }
+#magic[data-mode="folded"] #magic-tools { display: none; }
 #magic .sep { flex: none; width: 1px; height: 24px; margin: 0 3px; background: var(--line); }
 .tool { position: relative; flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%;
   background: none; color: var(--ink); }
@@ -198,17 +208,18 @@ svg { fill: currentColor; }
 #magic-narrate[aria-pressed="false"] .on, #magic-narrate[aria-pressed="true"] .off { display: none; }
 #magic-narrate[aria-pressed="true"] { background: none; color: var(--accent); }
 #magic-mic[aria-pressed="true"] { background: var(--danger); }
+#pencil-freeform[aria-pressed="true"], #pencil-rectangle[aria-pressed="true"] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
-  #magic { transition: translate 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.2), opacity 0.2s, visibility 0.28s; animation: dock 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
-  #magic-tools { transition: max-width 0.32s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.2s; }
+  #magic { transition: translate 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.15), opacity 0.18s, visibility 0.24s; animation: dock 0.36s cubic-bezier(0.2, 0.9, 0.3, 1.15); }
+  #magic[data-mode="open"] #magic-tools { animation: tools-in 0.18s ease-out; }
   .tool { transition: background-color 0.15s, color 0.15s, transform 0.12s; }
   .tool:active { transform: scale(0.9); }
-  #pencil-freeform[aria-pressed="true"], #pencil-rectangle[aria-pressed="true"] { animation: glow 1.6s ease-in-out infinite; }
 }
 @keyframes dock { from { translate: -50% 120%; opacity: 0; } }
-@keyframes glow { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 25%, transparent); } }
+@keyframes tools-in { from { opacity: 0; transform: scale(0.94); } }
 #pencil-layer { position: fixed; z-index: 2; inset: 0; cursor: crosshair; touch-action: none; }
 #pencil-layer.drawn { pointer-events: none; cursor: default; }
+#pencil-stage { position: absolute; inset: 0; pointer-events: none; will-change: transform; }
 #pencil-ink, #pencil-picks { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--accent); pointer-events: none; }
 /* What the page named under the shape: a box per element, from numbers only. */
 .pick { position: absolute; box-sizing: border-box; border: 2px solid var(--magic); border-radius: 6px;
@@ -229,7 +240,7 @@ svg { fill: currentColor; }
 #narration { position: fixed; z-index: 3; left: 50%; translate: -50% 0; bottom: calc(72px + env(safe-area-inset-bottom)); box-sizing: border-box;
   width: min(440px, calc(100vw - 16px)); display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 2px 10px;
   padding: 10px 6px 8px 14px; border: 1px solid var(--glass-line); border-radius: 18px; background: var(--glass);
-  -webkit-backdrop-filter: blur(14px) saturate(1.6); backdrop-filter: blur(14px) saturate(1.6); box-shadow: var(--lift); }
+  box-shadow: var(--lift); contain: layout style; }
 #narration[data-mode="error"] { border-color: var(--ended); }
 @media (prefers-reduced-motion: no-preference) { #narration { animation: lift 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.2); } }
 @keyframes lift { from { translate: -50% 24px; opacity: 0; } }
@@ -252,11 +263,11 @@ svg { fill: currentColor; }
 @media (prefers-reduced-motion: no-preference) { .dots i { animation: bob 1.1s ease-in-out infinite; } .dots i:nth-child(2) { animation-delay: 0.15s; }
   .dots i:nth-child(3) { animation-delay: 0.3s; } }
 @keyframes bob { 30% { opacity: 1; translate: 0 -3px; } }
-#narration-bars { display: inline-flex; align-items: center; gap: 3px; height: 18px; color: var(--accent); }
-#narration-bars i { width: 3px; height: 30%; border-radius: 2px; background: currentColor; }
+#narration-bars { display: inline-flex; align-items: flex-end; gap: 3px; height: 18px; color: var(--accent); }
+#narration-bars i { width: 3px; height: 100%; border-radius: 2px; background: currentColor; transform-origin: bottom; transform: scaleY(0.3); }
 @media (prefers-reduced-motion: no-preference) { #narration-bars i { animation: talk 0.9s ease-in-out infinite; }
   #narration-bars i:nth-child(2) { animation-delay: 0.2s; } #narration-bars i:nth-child(3) { animation-delay: 0.4s; } #narration-bars i:nth-child(4) { animation-delay: 0.1s; } }
-@keyframes talk { 50% { height: 100%; } }
+@keyframes talk { 50% { transform: scaleY(1); } }
 /* The camera: a live preview over everything, a shutter for a photo, a record button for a video, and a flip. */
 #camera { position: fixed; z-index: 5; inset: 0; display: flex; flex-direction: column; background: #000; color: #fff; }
 #camera-view { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #000; }
@@ -308,12 +319,12 @@ svg { fill: currentColor; }
 <p id="chat-typing" hidden>The agent is typing…</p>
 <p id="chat-error" role="alert" hidden></p>
 <div id="chat-quote-row" hidden><div id="chat-quote-box"><strong id="chat-quote-label">Quote from the page</strong><blockquote id="chat-quote" tabindex="0"></blockquote></div><button id="chat-drop-quote" class="round" type="button" aria-label="Drop the quote"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
-<div id="chat-reply-row" hidden><p id="chat-reply"><strong>Reply to</strong> <span id="chat-reply-text"></span></p><button id="chat-drop-reply" class="round" type="button" aria-label="Don't reply"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
+<div id="chat-reply-row" hidden><img id="chat-reply-thumb" class="reply-thumb" alt="Marked area preview" hidden><p id="chat-reply"><strong>Reply to</strong> <span id="chat-reply-text"></span></p><button id="chat-redraw" type="button" hidden>Redraw</button><button id="chat-drop-reply" class="round" type="button" aria-label="Don't reply"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
 <ul id="chat-tray" aria-label="Files to send" hidden></ul>
 <div id="chat-compose"><button id="chat-attach" class="round" type="button" aria-label="Send a file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6H10v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6h-1.5Z"/></svg></button><button id="chat-camera" class="round" type="button" aria-label="Take a photo or video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3 7.17 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.17L15 3H9Zm3 15a5 5 0 1 1 0-10 5 5 0 0 1 0 10Zm0-2a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/></svg></button><input id="chat-file" type="file" multiple hidden><textarea id="chat-text" rows="1" aria-label="Your message"></textarea><div id="chat-recorder" hidden><button id="chat-cancel" type="button">Cancel</button><span id="chat-clock" class="clock"></span><canvas id="chat-wave" class="wave" aria-hidden="true"></canvas></div><button id="chat-send" class="round" type="button" aria-label="Send" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 20V7.83l-5.6 5.6L4 12l8-8 8 8-1.4 1.43-5.6-5.6V20h-2Z"/></svg></button><button id="chat-mic" class="round mic" type="button" aria-pressed="false" aria-label="Record a voice note"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2Z"/></svg><svg class="busy" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 20V7.83l-5.6 5.6L4 12l8-8 8 8-1.4 1.43-5.6-5.6V20h-2Z"/></svg></button></div>
 </section>
 <nav id="magic" aria-label="Magic Link" data-mode="open" hidden><button id="pencil" class="tool" type="button" aria-expanded="true" aria-controls="magic-tools" aria-label="Magic Pencil: show or hide the tools"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25ZM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z"/></svg></button><div id="magic-tools"><button id="pencil-freeform" class="tool line" type="button" aria-pressed="false" aria-label="Freeform: draw around an area" title="Freeform"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15.5C3.2 12.8 4.4 6.6 10.6 5.3c5.7-1.2 9.6 1.9 8.6 5.6-1 3.9-7.2 5.7-11.7 4.3"/><path d="M8 15.6c-.6 1.6-.3 3.2 1.1 4.4"/></svg></button><button id="pencil-rectangle" class="tool line" type="button" aria-pressed="false" aria-label="Rectangle: drag a box around an area" title="Rectangle"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="2" stroke-dasharray="3.2 2.4"/></svg></button><span class="sep"></span><button id="magic-mic" class="tool" type="button" aria-pressed="false" aria-label="Talk: tap to record, or hold to talk" title="Talk"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2Z"/></svg></button><button id="magic-camera" class="tool" type="button" aria-label="Take a photo or video" title="Camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3 7.17 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.17L15 3H9Zm3 15a5 5 0 1 1 0-10 5 5 0 0 1 0 10Zm0-2a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/></svg></button><button id="magic-attach" class="tool" type="button" aria-label="Send files" title="Files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6H10v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6h-1.5Z"/></svg></button><span class="sep"></span><button id="magic-narrate" class="tool" type="button" aria-pressed="true" aria-label="Narration: read the agent's replies aloud" title="Narration"><svg class="on" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3Zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05A4.47 4.47 0 0 0 16.5 12ZM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06A9 9 0 0 0 14 3.23Z"/></svg><svg class="off" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63ZM19 12c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12a9 9 0 0 0-7-8.77v2.06A7 7 0 0 1 19 12ZM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a9 9 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3ZM12 4 9.91 6.09 12 8.18V4Z"/></svg></button><button id="magic-chat" class="tool" type="button" aria-label="Open the chat" title="Chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2Z"/></svg></button></div></nav>
-<div id="pencil-layer" hidden><canvas id="pencil-ink" aria-hidden="true"></canvas><div id="pencil-picks" aria-hidden="true"></div></div>
+<div id="pencil-layer" hidden><div id="pencil-stage"><canvas id="pencil-ink" aria-hidden="true"></canvas><div id="pencil-picks" aria-hidden="true"></div></div></div>
 <p id="pencil-hint" role="status" hidden></p>
 <section id="narration" aria-live="polite" hidden><span id="narration-face" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9Zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5ZM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15Z"/></svg></span><span id="narration-label">The agent</span><button id="narration-close" class="round" type="button" aria-label="Close the note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button><p id="narration-said"></p><p id="narration-text"></p><div id="narration-foot"><button id="narration-play" class="round play idle" type="button" aria-label="Play spoken reply" hidden></button><span id="narration-bars" aria-hidden="true" hidden><i></i><i></i><i></i><i></i></span><button id="narration-open" type="button">Open the chat</button></div></section>
 <section id="camera" role="dialog" aria-modal="true" aria-label="Camera" data-mode="photo" hidden><video id="camera-view" playsinline muted autoplay></video><span id="camera-clock" hidden></span><p id="camera-note"></p><div id="camera-bar"><div id="camera-modes" role="group" aria-label="Camera mode"><button id="camera-photo" type="button" aria-pressed="true">Photo</button><button id="camera-video" type="button" aria-pressed="false">Video</button></div><button id="camera-close" class="round" type="button" aria-label="Close the camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button><button id="camera-shutter" type="button" aria-pressed="false" aria-label="Take a photo"></button><button id="camera-flip" class="round" type="button" aria-label="Switch camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5h-3.17L15 3H9L7.17 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm-5 11.5V14H9v2.5L5.5 13 9 9.5V12h6V9.5l3.5 3.5-3.5 3.5Z"/></svg></button></div></section>
@@ -322,6 +333,7 @@ svg { fill: currentColor; }
 <button id="status" type="button" popovertarget="panel" aria-label="Board status"><span id="dot"></span><span id="badge" hidden></span></button>
 <div id="panel" popover><strong id="title">Board</strong><p class="session"><span id="session-dot"></span><span id="session">Connecting…</span></p><p id="typing" hidden>Typing…</p><ul id="unread" aria-label="Replies you haven't read" hidden></ul><button id="talk" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2Z"/></svg>Talk to the agent</button><p id="notice"></p><label id="aloud-row"><input id="aloud" type="checkbox"> Narration: read replies aloud</label><button id="close" type="button" hidden>Make read-only</button><p id="waiting"></p></div>
 <p id="toast" role="status" hidden></p>
+<div id="lightbox" role="dialog" aria-modal="true" aria-label="Image preview" hidden><img id="lightbox-img" alt="Expanded image"><button id="lightbox-close" class="round" type="button" aria-label="Close image preview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
 <audio id="player" preload="auto" hidden></audio>
 <script src="/board/assets/board.js"></script>
 </body>
