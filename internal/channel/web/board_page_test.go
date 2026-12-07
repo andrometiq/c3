@@ -551,6 +551,17 @@ func TestEveryStreamOpenReadsTheStateAgain(t *testing.T) {
 	}
 }
 
+// The shell passes on an attribute name from the page only in an attribute's
+// shape (C3 alone decides which names count), so a page can't make its own
+// selections too long to send.
+func TestASelectionsAttributeNamesAreShortAndShaped(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(shell, "const ATTRIBUTE_NAME = /^[a-z][a-z0-9-]{0,31}$/;") ||
+		!strings.Contains(functionBody(t, shell, "function readHits("), `if (typeof v !== "string" || !ATTRIBUTE_NAME.test(k)) continue;`) {
+		t.Error("the shell passes on attribute names of any shape and length")
+	}
+}
+
 // A selection's part counts only if the stored page's markup has it, never the
 // board-level chat: C3 addresses parts in the stored page (an approve swaps a
 // part's markup there), so a part the page's script drew can't hold the

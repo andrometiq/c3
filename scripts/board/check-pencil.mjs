@@ -445,12 +445,12 @@ try {
     await until(async () => (reply = (await log()).find((entry) => entry.dir === "out" && entry.op === "message" && entry.reply_to === asked.id)?.id ?? 0) > 0, "the proposal");
     return reply;
   }
-  async function selectAround(selector) {
+  async function selectAround(selector, { isBarAwaited = true } = {}) {
     if (!(await shown("pencil-rectangle"))) await click(await center("#pencil"));
     await click(await center("#pencil-rectangle"));
     const box = await frameBox(selector);
     await stroke([[box.x - 10, box.y - 8], [box.x + box.width / 2, box.y + 4], [box.x + box.width + 10, box.y + box.height + 8]]);
-    await until(() => shown("chat"), `the bar on ${selector}`);
+    if (isBarAwaited) await until(() => shown("chat"), `the bar on ${selector}`);
   }
   /** Waits for the selection's row to gain its picture, then presses Approve where it now is, at once; then again after
    *  the settle time. */
@@ -523,6 +523,42 @@ try {
   report(ownerMode === "thread" && netTimed.gained && netTimed.atOnce === 0 && netTimed.total === 1, "netgrown",
     `the owner expanded the bar (${ownerMode}), the crop's upload held 2.5 s; the row gained its picture (Approve at y ${netTimed.before} -> ${netTimed.after}) `
     + `-> a press at once approved ${netTimed.atOnce}, one after the settle time ${netTimed.total - netTimed.atOnce}`);
+  await closeBar();
+  await until(() => inFrame(`(document.querySelector('[data-c3-part="two"]')?.textContent ?? "").includes("approved")`), "the second approved page", 15000).catch(() => {});
+  await sleep(500);
+
+  // 4c. The page answers the pencil itself, with attribute names 50 000 characters long (a page's script can; the SDK
+  // never sends such names). The shell takes a name only in an attribute's shape, so the selection stays small and C3
+  // takes it: a page can't make its own selections too long to send.
+  await inShell(`(() => { window.__pencilActBytes = []; window.__pencilActStatus = []; const get = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (!String(input).endsWith("/act") || !/"op":"pencil"/.test(init?.body ?? "")) return get(input, init);
+      window.__pencilActBytes.push(init.body.length);
+      return get(input, init).then((response) => (window.__pencilActStatus.push(response.status), response));
+    };
+    return true; })()`);
+  // The page breaks its own hit test, so the SDK's listener throws before it answers, and answers in its stead.
+  await inFrame(`(() => { window.__hitTest = Document.prototype.elementsFromPoint;
+    Document.prototype.elementsFromPoint = () => { throw new Error("check-pencil: the page broke its own hit test"); };
+    window.__answerPencil = (event) => {
+      if (event.data?.c3 !== "pencil") return;
+      const attrs = Object.fromEntries([0, 1, 2, 3, 4, 5].map((i) => ["data-" + "x".repeat(50000) + i, "v"]));
+      attrs["data-testid"] = "basic-plan";
+      const r = document.getElementById("basic").getBoundingClientRect();
+      parent.postMessage({ op: "pencil", key: event.data.pencil.key, value: { part: "one", viewport: { width: innerWidth, height: innerHeight }, scroll: { x: 0, y: 0 },
+        elements: [{ selector: "#basic", tag: "p", text: "Basic plan, ten a month.", part: "one", box: { x: r.x, y: r.y, width: r.width, height: r.height }, attrs }] } }, "*");
+    };
+    addEventListener("message", window.__answerPencil); return true; })()`);
+  await selectAround("#basic", { isBarAwaited: false }); // a refused act shuts the bar at once
+  await until(async () => (await inShell("window.__pencilActStatus.length")) > 0, "C3's answer to the selection", 8000).catch(() => {});
+  await sleep(800);
+  const longNames = { bytes: await inShell("window.__pencilActBytes.at(-1) ?? 0"), status: await inShell("window.__pencilActStatus.at(-1) ?? 0"), isShown: await shown("chat") };
+  const longEntry = (await log()).findLast((entry) => entry.op === "pencil");
+  await inFrame(`(removeEventListener("message", window.__answerPencil), Document.prototype.elementsFromPoint = window.__hitTest, true)`);
+  const pageThrew = errors.filter((error) => error.includes("the page broke its own hit test")).length; // the page's own doing
+  errors.splice(0, errors.length, ...errors.filter((error) => !error.includes("the page broke its own hit test")));
+  report(longNames.isShown && longNames.bytes > 0 && longNames.bytes < 8000 && longNames.status === 202 && longEntry?.part === "one", "longnames",
+    `the page answered with 6 attribute names of 50 000 characters (its hit test threw ${pageThrew} times) -> a ${longNames.bytes}-byte act, C3 answered ${longNames.status}, the bar ${longNames.isShown ? "open" : "shut"}`);
   await closeBar();
 
   report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
