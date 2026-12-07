@@ -134,7 +134,9 @@
     } else if (message.c3 === "reveal") {
       reveal(message.reveal.part);
     } else if (message.c3 === "pencil") {
-      toShell({ op: "pencil", key: message.pencil.key, value: pencilHits(message.pencil) });
+      const hits = pencilHits(message.pencil);
+      toShell({ op: "pencil", key: message.pencil.key, value: hits });
+      if (hits) setTimeout(() => { captureCrop(message.pencil); }, 0);
     } else if (message.c3 === "scroll") {
       const { x, y } = message.scroll;
       if (Number.isFinite(x) && Number.isFinite(y)) scrollBy({ left: x, top: y, behavior: "instant" });
@@ -173,14 +175,18 @@
     board.log.push(entry);
     board.rev = entry.rev;
     draw();
-    let changes;
+    if (previous === null) return toShell({ op: "reload" });
+    let before, after, changes;
     try {
-      changes = previous === null ? null : diff(previous, next);
+      const parser = new DOMParser();
+      before = parser.parseFromString(previous, "text/html");
+      after = parser.parseFromString(next, "text/html");
+      changes = diff(before, after);
     } catch (error) {
       reportError(error);
       return toShell({ op: "reload" });
     }
-    const isShown = changes ? updateParts(entry.rev, changes) : previous !== null && morphPage(previous, next);
+    const isShown = changes ? updateParts(entry.rev, changes) : morphPage(before, after);
     if (!isShown) toShell({ op: "reload" });
   }
 
@@ -207,9 +213,8 @@
     return isInnerOnly ? copy.innerHTML : copy.outerHTML;
   }
 
-  /** The outermost changed parts between two stored texts, or null when anything outside parts changed. */
-  function diff(previous, next) {
-    const [before, after] = [previous, next].map((text) => new DOMParser().parseFromString(text, "text/html"));
+  /** The outermost changed parts between two parsed texts, or null when anything outside parts changed. */
+  function diff(before, after) {
     if (skeleton(before.documentElement) !== skeleton(after.documentElement)) return null;
     return changedParts(before, after);
   }
@@ -252,8 +257,7 @@
   /** Patches the live document from the previous stored text to the next, three ways: only what the agent changed
    *  between the two texts moves, so what the page's own scripts drew elsewhere stays, and so do the scroll, the open
    *  chat and the page's state. The changed elements flash. False when it can't (the shell then reloads the frame). */
-  function morphPage(previous, next) {
-    const [before, after] = [previous, next].map((text) => new DOMParser().parseFromString(text, "text/html"));
+  function morphPage(before, after) {
     const changed = new Set();
     try {
       // A part's change is the page's to draw (c3.on("update")) or a JSON part's script draws it at load: patching the
@@ -370,26 +374,312 @@
   // element holding the whole shape, the words inside the shape, the viewport, scroll and document size, and the
   // location hash. All boxes are the frame's viewport CSS pixels, as the shape's points are. Nothing in the page
   // changes: the found elements only flash.
-  const PENCIL = { elements: 12, textRunes: 160, wordsRunes: 500, coverage: 0.6, gridMin: 4, gridMax: 10, gridStepPx: 24, selectorDepth: 12,
-    skip: new Set(["script", "style", "head", "meta", "link", "title", "template", "noscript", "br", "wbr"]) };
+  const PENCIL = {
+    elements: 12, textRunes: 160, wordsRunes: 500, headingRunes: 120, attrRunes: 120, maxAttrs: 6,
+    selectorBytes: 300, coverage: 0.55, shapeOverlap: 0.25,
+    gridMin: 4, gridMax: 10, gridStepPx: 24, selectorDepth: 12,
+    strokeBufferPx: 12, cropPadPx: 24, cropMaxDim: 960, cropMaxBytes: 2 << 20,
+    skip: new Set(["script", "style", "head", "meta", "link", "title", "template", "noscript", "br", "wbr"]),
+    leafTags: new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "a", "button", "img", "svg", "canvas",
+      "input", "textarea", "select", "li", "td", "th", "label", "span", "code", "pre", "figure"]),
+    allowAttrs: ["id", "role", "aria-label", "data-testid", "name", "type", "href", "src", "alt"],
+  };
+  const utf8Encoder = new TextEncoder();
+
+  function clipRunes(raw, maxRunes) {
+    const runes = [...String(raw ?? "").replace(/\s+/g, " ").trim()];
+    return runes.length > maxRunes ? `${runes.slice(0, maxRunes - 1).join("")}…` : runes.join("");
+  }
+
+  /** Parent element across Shadow DOM boundaries. */
+  function parentAcrossShadow(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    const root = node.getRootNode?.();
+    return root && root.host instanceof Element ? root.host : null;
+  }
+
+  /** True when ancestor contains descendant, crossing shadow boundaries. */
+  function containsAcrossShadow(ancestor, descendant) {
+    for (let node = descendant; node; node = parentAcrossShadow(node)) {
+      if (node === ancestor) return true;
+    }
+    return false;
+  }
+
+  /** All elements at (x, y) topmost-first, descending recursively into open Shadow DOMs. */
+  function deepElementsFromPoint(x, y, root = document) {
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || !root?.elementsFromPoint) return [];
+    const list = root.elementsFromPoint(x, y);
+    const out = [];
+    for (const el of list) {
+      if (el.shadowRoot?.elementsFromPoint) {
+        for (const inner of deepElementsFromPoint(x, y, el.shadowRoot)) {
+          if (inner !== el) out.push(inner);
+        }
+      }
+      out.push(el);
+    }
+    return out;
+  }
+
+  /** The topmost non-skipped element at (x, y) and its DOM ancestor chain (excluding occluded lower layers). */
+  function visibleStackAt(x, y) {
+    const stack = deepElementsFromPoint(x, y);
+    const top = stack.find((el) => !PENCIL.skip.has(el.localName) && el !== document.documentElement && el !== document.body);
+    if (!top) return [];
+    const chain = [];
+    for (let node = top; node && node !== document.body && node !== document.documentElement; node = parentAcrossShadow(node)) {
+      if (!PENCIL.skip.has(node.localName)) chain.push(node);
+    }
+    return chain;
+  }
+
+  /** Element's bounding rect clipped to viewport and any ancestor overflow-clipping containers; null if fully clipped. */
+  function visibleRectOf(element, caches) {
+    if (caches.rects.has(element)) return caches.rects.get(element);
+    const box = element.getBoundingClientRect();
+    let left = Math.max(box.left, 0);
+    let top = Math.max(box.top, 0);
+    let right = Math.min(box.right, innerWidth);
+    let bottom = Math.min(box.bottom, innerHeight);
+    if (right - left < 1 || bottom - top < 1) {
+      caches.rects.set(element, null);
+      return null;
+    }
+    for (let anc = parentAcrossShadow(element); anc && anc !== document.documentElement; anc = parentAcrossShadow(anc)) {
+      let clip = caches.clips.get(anc);
+      if (clip === undefined) {
+        const style = getComputedStyle(anc);
+        const clipsX = style.overflowX === "hidden" || style.overflowX === "clip" || style.overflowX === "scroll" || style.overflowX === "auto";
+        const clipsY = style.overflowY === "hidden" || style.overflowY === "clip" || style.overflowY === "scroll" || style.overflowY === "auto";
+        if (clipsX || clipsY) {
+          const ab = anc.getBoundingClientRect();
+          clip = {
+            left: clipsX ? ab.left : -Infinity, right: clipsX ? ab.right : Infinity,
+            top: clipsY ? ab.top : -Infinity, bottom: clipsY ? ab.bottom : Infinity,
+          };
+        } else {
+          clip = false;
+        }
+        caches.clips.set(anc, clip);
+      }
+      if (clip) {
+        left = Math.max(left, clip.left);
+        top = Math.max(top, clip.top);
+        right = Math.min(right, clip.right);
+        bottom = Math.min(bottom, clip.bottom);
+        if (right - left < 1 || bottom - top < 1) {
+          caches.rects.set(element, null);
+          return null;
+        }
+      }
+    }
+    const fullArea = box.width * box.height;
+    const visArea = (right - left) * (bottom - top);
+    const result = {
+      x: left, y: top, left, top, right, bottom, width: right - left, height: bottom - top,
+      visFrac: fullArea > 0 ? Math.min(1, visArea / fullArea) : 1,
+    };
+    caches.rects.set(element, result);
+    return result;
+  }
+
+  /** Ramer-Douglas-Peucker simplification for freeform polygons. */
+  function simplifyPolygon(points, tolerance = 2, maxPoints = 60) {
+    if (points.length <= 4) return points;
+    const rdp = (pts, eps) => {
+      if (pts.length <= 2) return pts;
+      const [ax, ay] = pts[0], [bx, by] = pts[pts.length - 1];
+      const dx = bx - ax, dy = by - ay, lenSq = dx * dx + dy * dy;
+      let maxD = 0, idx = 0;
+      for (let i = 1; i < pts.length - 1; i++) {
+        const [px, py] = pts[i];
+        const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+        const d = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+        if (d > maxD) { maxD = d; idx = i; }
+      }
+      if (maxD > eps) {
+        const left = rdp(pts.slice(0, idx + 1), eps);
+        const right = rdp(pts.slice(idx), eps);
+        return [...left.slice(0, -1), ...right];
+      }
+      return [pts[0], pts[pts.length - 1]];
+    };
+    let tol = tolerance;
+    let out = rdp(points, tol);
+    while (out.length > maxPoints && tol < 64) {
+      tol *= 1.5;
+      out = rdp(points, tol);
+    }
+    if (out.length > maxPoints) {
+      const step = Math.ceil(out.length / maxPoints);
+      out = out.filter((_, i) => i % step === 0);
+    }
+    return out.length >= 3 ? out : points.slice(0, 3);
+  }
+
+  /** True when a freeform stroke is thin (underline/slash) or open rather than a closed loop. */
+  function isOpenStroke(kind, points, bounds) {
+    if (kind !== "freeform") return false;
+    if (Math.min(bounds.width, bounds.height) < 22) return true;
+    let perimeter = 0;
+    for (let i = 1; i < points.length; i++) {
+      perimeter += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+    }
+    const gap = Math.hypot(points[points.length - 1][0] - points[0][0], points[points.length - 1][1] - points[0][1]);
+    return perimeter > 0 && gap / perimeter > 0.45;
+  }
+
+  /** Shortest distance from (x, y) to the open polyline. */
+  function distToPolyline(x, y, points) {
+    let minSq = Infinity;
+    for (let i = 1; i < points.length; i++) {
+      const [ax, ay] = points[i - 1], [bx, by] = points[i];
+      const dx = bx - ax, dy = by - ay, lenSq = dx * dx + dy * dy;
+      const t = lenSq > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / lenSq)) : 0;
+      const dSq = (x - (ax + t * dx)) ** 2 + (y - (ay + t * dy)) ** 2;
+      if (dSq < minSq) minSq = dSq;
+    }
+    return Math.sqrt(minSq);
+  }
+
+  /** Generates sample probe points inside the shape (grid for closed shapes, path points for open strokes). */
+  function probePointsFor(kind, points, bounds, isInside, isStroke) {
+    const probes = [];
+    if (isStroke) {
+      let acc = 0;
+      probes.push(points[0]);
+      for (let i = 1; i < points.length; i++) {
+        acc += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+        if (acc >= 12) {
+          probes.push(points[i]);
+          acc = 0;
+        }
+      }
+      if (probes.at(-1) !== points.at(-1)) probes.push(points.at(-1));
+      return probes.slice(0, 48);
+    }
+    const left = Math.max(bounds.x, 0), top = Math.max(bounds.y, 0);
+    const right = Math.min(bounds.right, innerWidth), bottom = Math.min(bounds.bottom, innerHeight);
+    if (right <= left || bottom <= top) return probes;
+    const cols = 5, rows = 5;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const px = left + (c + 0.5) * (right - left) / cols;
+        const py = top + (r + 0.5) * (bottom - top) / rows;
+        if (isInside(px, py)) probes.push([px, py]);
+      }
+    }
+    if (!probes.length) {
+      const cx = (left + right) / 2, cy = (top + bottom) / 2;
+      probes.push([cx, cy]);
+    }
+    return probes;
+  }
 
   function pencilHits({ kind, points }) {
     if (!Array.isArray(points) || points.length < 3) return null;
-    const bounds = boxOf(points);
-    const isInside = kind === "rectangle" ? (x, y) => x >= bounds.x && x <= bounds.right && y >= bounds.y && y <= bounds.bottom
-      : (x, y) => isInPolygon(x, y, points);
-    const covered = new Map();
-    for (const element of document.body?.querySelectorAll("*") ?? []) {
-      if (PENCIL.skip.has(element.localName)) continue;
-      const box = element.getBoundingClientRect();
-      if (box.width < 1 || box.height < 1 || box.right < bounds.x || box.x > bounds.right || box.bottom < bounds.y || box.y > bounds.bottom) continue;
-      if (element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue; // the owner can't see it
-      const coverage = coverageOf(box, isInside);
-      if (coverage >= PENCIL.coverage) covered.set(element, coverage);
+    const rawBounds = boxOf(points);
+    const isStroke = isOpenStroke(kind, points, rawBounds);
+    const pad = isStroke ? PENCIL.strokeBufferPx : 0;
+    const bounds = {
+      x: rawBounds.x - pad, y: rawBounds.y - pad,
+      right: rawBounds.right + pad, bottom: rawBounds.bottom + pad,
+      width: rawBounds.width + pad * 2, height: rawBounds.height + pad * 2,
+    };
+    const polygon = kind === "freeform" && !isStroke ? simplifyPolygon(points) : points;
+    const isInside = kind === "rectangle"
+      ? (x, y) => x >= bounds.x && x <= bounds.right && y >= bounds.y && y <= bounds.bottom
+      : isStroke
+        ? (x, y) => distToPolyline(x, y, points) <= PENCIL.strokeBufferPx
+        : (x, y) => isInPolygon(x, y, polygon);
+
+    const clipCache = { rects: new WeakMap(), clips: new WeakMap() };
+    const probes = probePointsFor(kind, points, bounds, isInside, isStroke);
+    const probeHits = new Map(); // element -> number of probe points whose topmost visible chain includes it
+    const directHits = new Map(); // element -> number of probe points where it is the topmost element
+    const probedCandidates = new Set();
+
+    for (const [px, py] of probes) {
+      const chain = visibleStackAt(px, py);
+      if (!chain.length) continue;
+      directHits.set(chain[0], (directHits.get(chain[0]) ?? 0) + 1);
+      for (const el of chain) {
+        probedCandidates.add(el);
+        probeHits.set(el, (probeHits.get(el) ?? 0) + 1);
+      }
     }
-    let elements = [...covered.keys()].filter((element) => !covered.has(element.parentElement)).map((element) => innermost(element, covered));
-    const container = containerOf(bounds);
-    if (!elements.length && container && container !== document.body) elements = [container];
+
+    const totalProbes = Math.max(probes.length, 1);
+    const covered = new Map(); // element -> score (coverage or shapeOverlap)
+    const byCoverage = new Set(); // elements accepted via elemCoverage >= PENCIL.coverage
+
+    const checkOcclusion = (el, vRect) => {
+      if (probeHits.has(el)) return false;
+      // Verify at up to 3 points inside vRect that el is not occluded behind a modal/overlay.
+      const cx = (vRect.left + vRect.right) / 2, cy = (vRect.top + vRect.bottom) / 2;
+      const pts = [[cx, cy], [vRect.left + vRect.width * 0.25, cy], [vRect.left + vRect.width * 0.75, cy]];
+      for (const [tx, ty] of pts) {
+        if (!isInside(tx, ty)) continue;
+        const chain = visibleStackAt(tx, ty);
+        if (chain.includes(el)) return false;
+      }
+      // Also check center unconditionally if small element.
+      return !visibleStackAt(cx, cy).includes(el);
+    };
+
+    const consider = (el) => {
+      if (PENCIL.skip.has(el.localName) || el === document.body || el === document.documentElement) return;
+      if (el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return;
+      const vRect = visibleRectOf(el, clipCache);
+      if (!vRect || vRect.right < bounds.x || vRect.x > bounds.right || vRect.bottom < bounds.y || vRect.y > bounds.bottom) return;
+      const cov = coverageOf(vRect, isInside) * vRect.visFrac;
+      if (cov >= PENCIL.coverage) {
+        if (!checkOcclusion(el, vRect)) {
+          covered.set(el, cov);
+          byCoverage.add(el);
+        }
+        return;
+      }
+      // Dual-metric: accept content/interactive/media leaf elements with >= 25% shape overlap (or stroke hits).
+      const overlap = (probeHits.get(el) ?? 0) / totalProbes;
+      if (overlap >= PENCIL.shapeOverlap && (PENCIL.leafTags.has(el.localName) || (isStroke && (directHits.get(el) ?? 0) > 0))) {
+        covered.set(el, Math.max(cov, overlap));
+      }
+    };
+
+    for (const el of probedCandidates) consider(el);
+    for (const el of document.body?.querySelectorAll("*") ?? []) {
+      if (!probedCandidates.has(el)) consider(el);
+    }
+
+    // Drop shapeOverlap-only wrappers that already have a stronger covered descendant (e.g. a large <p> around a tightly circled <button>).
+    for (const el of [...covered.keys()]) {
+      if (byCoverage.has(el)) continue;
+      for (const other of covered.keys()) {
+        if (other !== el && containsAcrossShadow(el, other)) {
+          covered.delete(el);
+          break;
+        }
+      }
+    }
+
+    let elements = [...covered.keys()]
+      .filter((element) => !covered.has(parentAcrossShadow(element)))
+      .map((element) => innermost(element, covered));
+    // Sort in visual/document order (top-to-bottom, left-to-right for shadow DOM consistency).
+    elements.sort((a, b) => {
+      if (a.getRootNode() === b.getRootNode()) {
+        const pos = a.compareDocumentPosition(b);
+        if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+        if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      }
+      const ba = a.getBoundingClientRect(), bb = b.getBoundingClientRect();
+      return (ba.top - bb.top) || (ba.left - bb.left);
+    });
+    const container = containerOf(bounds, elements, probes);
+    if (!elements.length && container && container !== document.body && container !== document.documentElement) elements = [container];
     for (const element of elements.slice(0, PENCIL.elements)) flash(element);
     const view = (element) => element && { ...describe(element), ...(covered.has(element) && { coverage: Math.round(covered.get(element) * 100) / 100 }) };
     const parts = new Set(elements.map((element) => partOf(element)?.getAttribute("data-c3-part") ?? null));
@@ -398,28 +688,70 @@
       viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY },
       document: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight },
       hash: location.hash.slice(0, 200),
-      text: wordsIn(bounds, isInside),
+      text: wordsIn(bounds, isInside, kind === "rectangle", clipCache),
       container: container && container !== document.body && container !== document.documentElement ? view(container) : null,
       elements: elements.slice(0, PENCIL.elements).map(view),
     };
   }
 
-  /** The words the owner sees inside the shape, in page order: each word counts when its middle is inside. */
-  function wordsIn(bounds, isInside) {
+  /** The words the owner sees inside the shape, in page order: skips invisible, clipped, or occluded text nodes. */
+  function wordsIn(bounds, isInside, isRect, clipCache) {
     const words = [];
     let runes = 0;
     const isOutside = (box) => box.right < bounds.x || box.x > bounds.right || box.bottom < bounds.y || box.y > bounds.bottom;
-    const walker = document.createTreeWalker(document.body ?? document.documentElement, NodeFilter.SHOW_TEXT, { acceptNode: (node) =>
-      (node.nodeValue.trim() && !PENCIL.skip.has(node.parentElement?.localName) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT) });
+    const parentCache = new Map();
+    const occCache = new Map();
+    const isVisibleAt = (parent, x, y) => {
+      const k = `${Math.round(x / 16)},${Math.round(y / 16)}`;
+      let chain = occCache.get(k);
+      if (!chain) {
+        chain = visibleStackAt(x, y);
+        occCache.set(k, chain);
+      }
+      return chain.includes(parent);
+    };
+    const walker = document.createTreeWalker(document.body ?? document.documentElement, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => (node.nodeValue.trim() && !PENCIL.skip.has(node.parentElement?.localName) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
+    });
     const range = document.createRange();
     for (let node = walker.nextNode(); node && runes < PENCIL.wordsRunes; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      let vRect = parentCache.get(parent);
+      if (vRect === undefined) {
+        if (parent.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
+          vRect = null;
+        } else {
+          const r = visibleRectOf(parent, clipCache);
+          vRect = r && !isOutside(r) ? r : null;
+        }
+        parentCache.set(parent, vRect);
+      }
+      if (!vRect) continue;
       range.selectNodeContents(node);
-      if (isOutside(range.getBoundingClientRect())) continue;
+      const nb = range.getBoundingClientRect();
+      if (!nb.width || !nb.height || isOutside(nb)) continue;
+      const clLeft = Math.max(nb.left, vRect.left), clTop = Math.max(nb.top, vRect.top);
+      const clRight = Math.min(nb.right, vRect.right), clBottom = Math.min(nb.bottom, vRect.bottom);
+      if (clRight <= clLeft || clBottom <= clTop) continue;
+      // Fast-path: whole text node fully inside a rectangle selection.
+      if (isRect && clLeft >= bounds.x && clRight <= bounds.right && clTop >= bounds.y && clBottom <= bounds.bottom) {
+        if (!isVisibleAt(parent, (clLeft + clRight) / 2, (clTop + clBottom) / 2)) continue;
+        for (const match of node.nodeValue.matchAll(/\S+/gu)) {
+          words.push(match[0]);
+          runes += [...match[0]].length + 1;
+          if (runes >= PENCIL.wordsRunes) break;
+        }
+        continue;
+      }
       for (const match of node.nodeValue.matchAll(/\S+/gu)) {
         range.setStart(node, match.index);
         range.setEnd(node, match.index + match[0].length);
         const box = range.getBoundingClientRect();
-        if (!box.width || !isInside(box.x + box.width / 2, box.y + box.height / 2)) continue;
+        if (!box.width || !box.height) continue;
+        const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+        if (cx < vRect.left || cx > vRect.right || cy < vRect.top || cy > vRect.bottom) continue;
+        if (!isInside(cx, cy) || !isVisibleAt(parent, cx, cy)) continue;
         words.push(match[0]);
         runes += [...match[0]].length + 1;
         if (runes >= PENCIL.wordsRunes) break;
@@ -446,14 +778,18 @@
     return { x, y, right, bottom, width: right - x, height: bottom - y };
   }
 
-  /** Ray casting: whether (x, y) lies inside the closed polygon. */
+  /** Non-zero winding number: whether (x, y) lies inside the polygon (resilient to small tail self-crossings). */
   function isInPolygon(x, y, polygon) {
-    let isIn = false;
-    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-      const [[xi, yi], [xj, yj]] = [polygon[i], polygon[j]];
-      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) isIn = !isIn;
+    let winding = 0;
+    for (let i = 0, n = polygon.length; i < n; i++) {
+      const [x1, y1] = polygon[i], [x2, y2] = polygon[(i + 1) % n];
+      if (y1 <= y) {
+        if (y2 > y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) > 0) winding++;
+      } else if (y2 <= y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) < 0) {
+        winding--;
+      }
     }
-    return isIn;
+    return winding !== 0;
   }
 
   /** The share of an element's visible box inside the shape, from a grid of sample points that is finer on a larger box. */
@@ -472,48 +808,347 @@
     return inside / grid ** 2;
   }
 
-  /** The innermost element whose box holds the whole shape. */
-  function containerOf(bounds) {
-    let element = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-    while (element && element !== document.documentElement) {
-      const box = element.getBoundingClientRect();
-      if (box.x <= bounds.x && box.y <= bounds.y && box.right >= bounds.right && box.bottom >= bounds.bottom) return element;
-      element = element.parentElement;
+  /** Tightest common visible ancestor of elements (or multi-point probes inside bounds). */
+  function commonAncestor(nodes) {
+    if (!nodes.length) return null;
+    const chains = nodes.map((node) => {
+      const chain = [];
+      for (let cur = node; cur && cur !== document.documentElement; cur = parentAcrossShadow(cur)) chain.push(cur);
+      return chain;
+    });
+    const first = chains[0];
+    for (const candidate of first) {
+      if (chains.every((c) => c.includes(candidate))) return candidate;
     }
-    return element;
+    return document.body;
+  }
+
+  function containerOf(bounds, elements, probes) {
+    if (elements.length > 0) {
+      let lca = elements.length === 1 ? parentAcrossShadow(elements[0]) : commonAncestor(elements);
+      let enclosing = lca;
+      while (enclosing && enclosing !== document.body && enclosing !== document.documentElement) {
+        const box = enclosing.getBoundingClientRect();
+        if (box.x <= bounds.x && box.y <= bounds.y && box.right >= bounds.right && box.bottom >= bounds.bottom) return enclosing;
+        enclosing = parentAcrossShadow(enclosing);
+      }
+      return lca && lca !== document.body && lca !== document.documentElement ? lca : null;
+    }
+    const sampled = [];
+    const pts = probes.length ? probes : [
+      [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2],
+      [bounds.x + bounds.width * 0.25, bounds.y + bounds.height * 0.25],
+      [bounds.x + bounds.width * 0.75, bounds.y + bounds.height * 0.75],
+    ];
+    for (const [px, py] of pts.slice(0, 9)) {
+      const chain = visibleStackAt(px, py);
+      if (chain.length) sampled.push(chain[0]);
+    }
+    if (!sampled.length) return null;
+    let anc = commonAncestor(sampled);
+    let enclosing = anc;
+    while (enclosing && enclosing !== document.body && enclosing !== document.documentElement) {
+      const box = enclosing.getBoundingClientRect();
+      if (box.x <= bounds.x && box.y <= bounds.y && box.right >= bounds.right && box.bottom >= bounds.bottom) return enclosing;
+      enclosing = parentAcrossShadow(enclosing);
+    }
+    return anc && anc !== document.body && anc !== document.documentElement ? anc : null;
+  }
+
+  /** Nearest preceding heading or landmark heading/aria-label for semantic context. */
+  function headingOf(element) {
+    const ownText = textOf(element);
+    const headingSel = "h1, h2, h3, h4, h5, h6, [role='heading']";
+    const landmarkSel = "section, article, main, aside, nav, dialog, form, fieldset, figure, [data-c3-part], [role]";
+    for (let anc = element; anc && anc !== document.body && anc !== document.documentElement; anc = parentAcrossShadow(anc)) {
+      // Check preceding sibling headings inside the same container.
+      for (let sib = anc.previousElementSibling; sib; sib = sib.previousElementSibling) {
+        const h = sib.matches(headingSel) ? sib : sib.querySelector?.(headingSel);
+        const t = h && clipRunes(h.innerText || h.textContent, PENCIL.headingRunes);
+        if (t && t !== ownText) return t;
+      }
+      if (anc !== element && anc.matches?.(landmarkSel)) {
+        const h = anc.querySelector?.("legend, figcaption, h1, h2, h3, h4, h5, h6, [role='heading']");
+        const t = h && !containsAcrossShadow(element, h) && clipRunes(h.innerText || h.textContent, PENCIL.headingRunes);
+        if (t && t !== ownText) return t;
+        const label = anc.getAttribute("aria-label");
+        if (label) {
+          const lt = clipRunes(label, PENCIL.headingRunes);
+          if (lt && lt !== ownText) return lt;
+        }
+      }
+    }
+    return "";
+  }
+
+  /** Clean allowlisted attributes (up to 6) for semantic disambiguation. */
+  function attrsOf(element) {
+    const out = {};
+    let count = 0;
+    for (const key of PENCIL.allowAttrs) {
+      if (count >= PENCIL.maxAttrs) break;
+      let val = element.getAttribute(key);
+      if (val === null) continue;
+      val = val.trim();
+      if (!val) continue;
+      if (key === "href" || key === "src") {
+        if (val.startsWith("data:")) {
+          const semi = val.indexOf(";");
+          const comma = val.indexOf(",");
+          const end = semi > 0 && (comma < 0 || semi < comma) ? semi : comma;
+          val = end > 0 ? val.slice(0, end) : "data:";
+        } else {
+          val = val.split("?")[0];
+          if (val.length > PENCIL.attrRunes) {
+            const parts = val.split("/").filter(Boolean);
+            val = parts.length ? `…/${parts.slice(-2).join("/")}` : val;
+          }
+        }
+      }
+      const clean = clipRunes(val, PENCIL.attrRunes);
+      if (!clean) continue;
+      out[key] = clean;
+      count++;
+    }
+    return count ? out : null;
   }
 
   function describe(element) {
     const box = element.getBoundingClientRect();
     const part = partOf(element)?.getAttribute("data-c3-part");
-    return { selector: selectorOf(element), tag: element.localName, text: textOf(element), ...(part && { part }),
-      box: { x: box.x, y: box.y, width: box.width, height: box.height } };
+    const heading = headingOf(element);
+    const attrs = attrsOf(element);
+    return {
+      selector: selectorOf(element), tag: element.localName, text: textOf(element),
+      ...(part && { part }), ...(heading && { heading }), ...(attrs && { attrs }),
+      box: { x: box.x, y: box.y, width: box.width, height: box.height },
+    };
   }
 
-  /** A selector that finds element: its id when unique, else a path of tags (with up to two classes) and positions
-   *  from the nearest ancestor with a unique id, or from body. */
+  /** A valid CSS selector <=300 UTF-8 bytes that always matches element: prefers unique semantic anchors early,
+   *  never prepends a broken "body >" when truncated at depth limit, and never slices mid-token. */
   function selectorOf(element) {
-    const unique = (node) => node.id && document.querySelectorAll(`#${CSS.escape(node.id)}`).length === 1;
-    const steps = [];
-    for (let node = element; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
-      if (unique(node)) {
-        steps.unshift(`#${CSS.escape(node.id)}`);
-        return steps.join(" > ");
+    const root = element.getRootNode?.() ?? document;
+    const fits = (sel) => utf8Encoder.encode(sel).length <= PENCIL.selectorBytes;
+    const query = (sel) => { try { return root.querySelectorAll(sel); } catch { return []; } };
+    const isUnique = (sel, target) => {
+      if (!sel || !fits(sel)) return false;
+      const found = query(sel);
+      return found.length === 1 && found[0] === target;
+    };
+    const matchesTarget = (sel, target) => {
+      if (!sel || !fits(sel)) return false;
+      for (const n of query(sel)) if (n === target) return true;
+      return false;
+    };
+    const anchorOf = (node) => {
+      if (node.id) {
+        const s = `#${CSS.escape(node.id)}`;
+        if (isUnique(s, node)) return s;
       }
-      const classes = [...node.classList].slice(0, 2).map((name) => `.${CSS.escape(name)}`).join("");
-      const twins = node.parentElement ? [...node.parentElement.children].filter((sibling) => sibling.localName === node.localName) : [node];
-      steps.unshift(`${node.localName}${classes}${twins.length > 1 ? `:nth-of-type(${twins.indexOf(node) + 1})` : ""}`);
-      if (steps.length >= PENCIL.selectorDepth) break;
+      const part = node.getAttribute?.("data-c3-part");
+      if (part) {
+        const s = `[data-c3-part="${CSS.escape(part)}"]`;
+        if (isUnique(s, node)) return s;
+      }
+      const testid = node.getAttribute?.("data-testid");
+      if (testid) {
+        const s = `[data-testid="${CSS.escape(testid)}"]`;
+        if (isUnique(s, node)) return s;
+      }
+      const nm = node.getAttribute?.("name");
+      if (nm) {
+        const s = `${CSS.escape(node.localName)}[name="${CSS.escape(nm)}"]`;
+        if (isUnique(s, node)) return s;
+      }
+      return "";
+    };
+    const stepOf = (node, withClasses) => {
+      const tag = CSS.escape(node.localName);
+      const classes = withClasses ? [...node.classList].filter((c) => c.length <= 40).slice(0, 2).map((c) => `.${CSS.escape(c)}`).join("") : "";
+      const parent = node.parentElement;
+      const twins = parent ? [...parent.children].filter((s) => s.localName === node.localName) : [node];
+      return `${tag}${classes}${twins.length > 1 ? `:nth-of-type(${twins.indexOf(node) + 1})` : ""}`;
+    };
+
+    const rich = [], slim = [];
+    let anchored = false;
+    let reachedBody = false;
+    for (let node = element; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+      const anchor = anchorOf(node);
+      if (anchor) {
+        rich.unshift(anchor);
+        slim.unshift(anchor);
+        anchored = true;
+        break;
+      }
+      rich.unshift(stepOf(node, true));
+      slim.unshift(stepOf(node, false));
+      const candidate = rich.join(" > ");
+      if (isUnique(candidate, element)) return candidate;
+      if (node.parentElement === document.body) { reachedBody = true; break; }
+      if (rich.length >= PENCIL.selectorDepth) break;
     }
-    steps.unshift("body");
-    return steps.join(" > ").slice(0, 300);
+    if (!anchored && reachedBody) {
+      const withBody = `body > ${rich.join(" > ")}`;
+      if (fits(withBody) && matchesTarget(withBody, element)) return withBody;
+    }
+    const richSel = rich.join(" > ");
+    if (fits(richSel) && matchesTarget(richSel, element)) return richSel;
+    const slimSel = slim.join(" > ");
+    if (fits(slimSel) && matchesTarget(slimSel, element)) return slimSel;
+    // Drop leading ancestor steps cleanly until within 300 UTF-8 bytes (never slicing mid-token).
+    for (let i = 1; i < slim.length; i++) {
+      const tail = slim.slice(i).join(" > ");
+      if (fits(tail) && matchesTarget(tail, element)) return tail;
+    }
+    return CSS.escape(element.localName);
   }
 
-  /** An element's first words as the owner sees them (an image's alt, a field's value or placeholder). */
+  /** An element's first words as the owner sees them (alt, svg title, aria-label, value/placeholder, title). */
   function textOf(element) {
-    const raw = element.innerText || element.getAttribute("alt") || element.getAttribute("aria-label") || element.value || element.getAttribute("placeholder") || "";
-    const runes = [...String(raw).replace(/\s+/g, " ").trim()];
-    return runes.length > PENCIL.textRunes ? `${runes.slice(0, PENCIL.textRunes - 1).join("")}…` : runes.join("");
+    let raw = element.innerText || element.getAttribute("alt") || "";
+    if (!raw && element.localName === "svg") raw = element.querySelector("title")?.textContent || "";
+    if (!raw) raw = element.getAttribute("aria-label") || "";
+    if (!raw && element.localName === "select") raw = element.selectedOptions?.[0]?.textContent || "";
+    if (!raw && element.type !== "password" && typeof element.value === "string") raw = element.value;
+    if (!raw) raw = element.getAttribute("placeholder") || element.getAttribute("title") || element.textContent || "";
+    return clipRunes(raw, PENCIL.textRunes);
+  }
+
+  /** Captures a cropped screenshot of the marked region inside the sandboxed iframe (respecting CSP img-src data:)
+   *  with the user's Magic Pencil contour drawn on top, and transfers it zero-copy to the shell. */
+  async function captureCrop({ key, kind, points }) {
+    try {
+      if (!Array.isArray(points) || points.length < 3 || !document.documentElement) return;
+      const rawBounds = boxOf(points);
+      const pad = PENCIL.cropPadPx;
+      const x = Math.max(0, Math.floor(rawBounds.x - pad));
+      const y = Math.max(0, Math.floor(rawBounds.y - pad));
+      const right = Math.min(innerWidth, Math.ceil(rawBounds.right + pad));
+      const bottom = Math.min(innerHeight, Math.ceil(rawBounds.bottom + pad));
+      const w = Math.max(1, right - x), h = Math.max(1, bottom - y);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const scale = Math.min(dpr, PENCIL.cropMaxDim / Math.max(w, h));
+      const outW = Math.max(1, Math.round(w * scale)), outH = Math.max(1, Math.round(h * scale));
+
+      const bodyBg = document.body ? getComputedStyle(document.body).backgroundColor : "";
+      const htmlBg = getComputedStyle(document.documentElement).backgroundColor;
+      const isTransparent = (c) => !c || c === "transparent" || c === "rgba(0, 0, 0, 0)";
+      const fallbackBg = matchMedia?.("(prefers-color-scheme: dark)").matches ? "#151b23" : "#ffffff";
+      const bg = !isTransparent(bodyBg) ? bodyBg : !isTransparent(htmlBg) ? htmlBg : fallbackBg;
+
+      const clone = document.documentElement.cloneNode(true);
+      // Remove scripts/embeds and sanitize non-data img src so SVG foreignObject never taints the offscreen canvas.
+      for (const s of clone.querySelectorAll("script, iframe, object, embed")) s.remove();
+      for (const im of clone.querySelectorAll("img[src]")) {
+        const s = im.getAttribute("src") || "";
+        if (s && !s.startsWith("data:")) im.removeAttribute("src");
+      }
+
+      // Sync live form controls into cloned DOM.
+      const liveInputs = document.querySelectorAll("input, textarea, select");
+      const cloneInputs = clone.querySelectorAll("input, textarea, select");
+      const inputCount = Math.min(liveInputs.length, cloneInputs.length);
+      for (let i = 0; i < inputCount; i++) {
+        const live = liveInputs[i], copy = cloneInputs[i];
+        if (live.localName === "textarea") {
+          copy.textContent = live.value;
+        } else if (live.localName === "select") {
+          const liveOpts = live.options, copyOpts = copy.options;
+          for (let j = 0; j < Math.min(liveOpts.length, copyOpts.length); j++) {
+            if (liveOpts[j].selected) copyOpts[j].setAttribute("selected", "");
+            else copyOpts[j].removeAttribute("selected");
+          }
+        } else if (live.type === "checkbox" || live.type === "radio") {
+          if (live.checked) copy.setAttribute("checked", "");
+          else copy.removeAttribute("checked");
+        } else if (live.type !== "password") {
+          copy.setAttribute("value", live.value);
+        }
+      }
+
+      // Snapshot visible <canvas> elements intersecting crop rect as data: PNG images.
+      const liveCanvases = document.querySelectorAll("canvas");
+      const cloneCanvases = clone.querySelectorAll("canvas");
+      const canvasCount = Math.min(liveCanvases.length, cloneCanvases.length);
+      for (let i = 0; i < canvasCount; i++) {
+        const live = liveCanvases[i], copy = cloneCanvases[i];
+        const r = live.getBoundingClientRect();
+        if (r.right < x || r.left > right || r.bottom < y || r.top > bottom || r.width < 1 || r.height < 1) continue;
+        try {
+          const img = document.createElement("img");
+          img.src = live.toDataURL("image/png");
+          img.width = Math.round(r.width);
+          img.height = Math.round(r.height);
+          img.style.cssText = copy.style.cssText;
+          img.className = copy.className;
+          copy.replaceWith(img);
+        } catch { /* tainted canvas: keep blank */ }
+      }
+
+      const docH = Math.max(innerHeight, document.documentElement.scrollHeight);
+      clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+      clone.style.width = `${innerWidth}px`;
+      clone.style.minHeight = `${docH}px`;
+      clone.style.overflow = "visible";
+      clone.style.transform = `translate(${-(x + scrollX)}px, ${-(y + scrollY)}px)`;
+      clone.style.transformOrigin = "0 0";
+      clone.style.background = bg;
+
+      const serialized = new XMLSerializer().serializeToString(clone).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+        `<rect width="100%" height="100%" fill="${bg}"/>` +
+        `<foreignObject x="0" y="0" width="${w}" height="${h}">${serialized}</foreignObject></svg>`;
+      const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        const timer = setTimeout(() => reject(new Error("crop timeout")), 2000);
+        image.onload = () => { clearTimeout(timer); resolve(image); };
+        image.onerror = () => { clearTimeout(timer); reject(new Error("crop decode failed")); };
+        image.src = dataUrl;
+      });
+
+      const canvas = document.createElement("canvas");
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.drawImage(img, 0, 0, outW, outH);
+
+      // Draw the user's Magic Pencil contour/rectangle overlay onto the crop so both user & agent see the exact mark.
+      const isStroke = isOpenStroke(kind, points, rawBounds);
+      ctx.save();
+      ctx.scale(scale, scale);
+      ctx.translate(-x, -y);
+      ctx.beginPath();
+      points.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+      if (!isStroke) {
+        ctx.closePath();
+        ctx.fillStyle = "rgba(130, 80, 223, 0.10)";
+        ctx.fill();
+      }
+      ctx.setLineDash([7, 5]);
+      ctx.lineWidth = 2.5;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "#8250df";
+      ctx.stroke();
+      ctx.restore();
+
+      const toBlob = (mime, quality) => new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+      let blob = await toBlob("image/webp", 0.85);
+      if (!blob || (blob.type !== "image/webp" && blob.type !== "image/png")) blob = await toBlob("image/png");
+      if (!blob) return;
+      if (blob.size > PENCIL.cropMaxBytes) blob = await toBlob("image/webp", 0.6);
+      if (!blob || blob.size > PENCIL.cropMaxBytes) return;
+      const mime = blob.type === "image/webp" ? "image/webp" : "image/png";
+      const bytes = await blob.arrayBuffer();
+      parent.postMessage({ op: "pencil_crop", c3: "pencil_crop", key, mime, width: outW, height: outH, bytes }, "*", [bytes]);
+    } catch { /* exotic page feature: never break selection */ }
   }
 
   /** A short outline on a part C3 just changed or brought into view. */
@@ -538,7 +1173,13 @@
   let foldStyle = null;
   let pressedQuote = "";
 
-  const partOf = (node) => (node instanceof Element ? node.closest("[data-c3-part]") : null);
+  const partOf = (node) => {
+    for (let cur = node instanceof Element ? node : null; cur; cur = parentAcrossShadow(cur)) {
+      const hit = cur.closest("[data-c3-part]");
+      if (hit) return hit;
+    }
+    return null;
+  };
   const livePart = (part) => document.querySelector(`[data-c3-part="${CSS.escape(part)}"]`);
 
   /** The text selected inside element, clipped to the quote limit C3 takes. */

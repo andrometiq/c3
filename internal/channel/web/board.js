@@ -10,7 +10,7 @@
   const ACT_FIELDS = { comment: ["part", "text", "quote", "ref"], approve: ["ref", "part", "note"], tap: ["part", "value", "ref"], react: ["ref", "emoji"] };
   const PAGE_ACT_FIELDS = { ...ACT_FIELDS, comment: ["part", "text", "quote"] }; // the page's comment answers no message
   const RULES = { 409: "closed", 413: "too_big", 429: "rate", 503: "offline" };
-  const STREAM_KINDS = ["message", "edit", "reaction", "action", "page", "status", "notice"];
+  const STREAM_KINDS = ["message", "edit", "reaction", "action", "page", "status", "notice", "media"];
   const REFUSALS = { 401: "Signed out. Reload to sign in.", 403: "This board can't be opened.", 404: "This board can't be opened." };
   const RETRIES = 3;
   const RETRY_MS = 1000;
@@ -64,8 +64,9 @@
   // The Magic Pencil. A freeform stroke keeps a point every stepPx, at most maxPoints; a shape smaller than minPx either
   // way is a slip. The page has answerMs to name what lies under it. A selection outside any part goes to the part
   // PAGE. Elements and their strings are clipped to what C3 takes.
-  const PENCIL = { stepPx: 4, maxPoints: 200, minPx: 8, answerMs: 1500, elements: 12, textRunes: 160, selectorBytes: 300, hashBytes: 200,
-    wordsRunes: 500, narrationRunes: 1200, narrationMs: 45000, antsMs: 40 };
+  const PENCIL = { stepPx: 4, maxPoints: 200, minPx: 8, answerMs: 1500, elements: 12, textRunes: 160, headingRunes: 120, attrRunes: 120, maxAttrs: 6,
+    selectorBytes: 300, hashBytes: 200, wordsRunes: 500, narrationRunes: 1200, narrationMs: 45000, cropWaitMs: 1500, cropMaxBytes: 2 << 20 };
+  const PENCIL_ATTRS = new Set(["id", "role", "aria-label", "data-testid", "name", "type", "href", "src", "alt"]);
   const PAGE = "page";
   const PENCIL_HINTS = { freeform: "Draw around the area to change", rectangle: "Drag a box around the area to change" };
   // A press on a mic held this long records until it is let go (hold to talk); a shorter one is a tap (tap to start,
@@ -80,7 +81,7 @@
   const LOCAL_SPEECH_START_MS = 5000; // a browser voice that hasn't started by then never will
   const MAGIC_OPEN_KEY = "c3.board.magicOpen";
   const COMMAND_ASK = "Say or type what to change on the page.";
-  const TAG = /^[a-z][a-z0-9-]{0,31}$/;
+  const TAG = /^[a-zA-Z][a-zA-Z0-9-]{0,47}$/;
 
   const name = location.pathname.split("/")[2] ?? "";
   const base = `/board/${name}`;
@@ -90,16 +91,17 @@
     "toast", "shield", "mic", "recorder", "clock", "dock-wave", "cancel", "aloud", "player", "chat", "chat-title", "chat-close", "chat-scroll",
     "chat-ask", "chat-choices", "chat-lines", "chat-new", "chat-typing", "chat-error", "chat-quote-row", "chat-quote", "chat-drop-quote",
     "chat-text", "chat-recorder", "chat-cancel", "chat-clock", "chat-wave", "chat-send", "chat-mic", "chat-attach", "chat-file", "chat-reply-row",
-    "chat-reply-text", "chat-drop-reply", "chat-expand", "chat-camera", "chat-tray", "magic", "pencil", "magic-tools", "pencil-freeform",
-    "pencil-rectangle", "magic-mic", "magic-camera", "magic-attach", "magic-narrate", "magic-chat", "pencil-layer", "pencil-ink", "pencil-picks",
+    "chat-reply-text", "chat-reply-thumb", "chat-redraw", "chat-drop-reply", "chat-expand", "chat-camera", "chat-tray", "magic", "pencil", "magic-tools", "pencil-freeform",
+    "pencil-rectangle", "magic-mic", "magic-camera", "magic-attach", "magic-narrate", "magic-chat", "pencil-layer", "pencil-stage", "pencil-ink", "pencil-picks",
     "pencil-hint", "narration", "narration-label", "narration-said", "narration-text", "narration-close", "narration-play", "narration-bars",
     "narration-open", "camera", "camera-view", "camera-clock", "camera-note", "camera-photo", "camera-video", "camera-close", "camera-shutter",
-    "camera-flip", "camera-file"]
+    "camera-flip", "camera-file", "lightbox", "lightbox-img", "lightbox-close"]
     .map((id) => [id.replace(/-(\w)/g, (_, letter) => letter.toUpperCase()), document.getElementById(id)]));
   const early = [];
   let state = null; // /state, kept current from the stream: the one copy this shell holds
   let lastSeq = 0;
   let pageText = null; // the stored text of state.rev, which the frame's next diff starts from
+  let loadedPageRev = 0;
   let pages = Promise.resolve();
   let kept;
   let isFrameReady = false;
@@ -109,6 +111,39 @@
   let typingTimer = 0;
   let toastFade = null;
   let isPanelOpen = false;
+  let isBatching = false;
+  let lastClosed = false;
+  let isShellClosingChat = false;
+  // O(1) indexes over state.log, kept in sync by indexEntry() / rebuildLogIndex().
+  const logById = new Map();
+  const outEditsById = new Map();
+  const inStatusById = new Map();
+  const reactionsByRef = new Map();
+  const approvedRefs = new Set();
+  const approvesById = new Map();
+  // Local shell-owned blob: URLs (for instant pencil crops and sent photo previews) keyed by selection key or msg id.
+  const localMedia = new Map();
+  const pendingCrops = new Map(); // selection key -> { blob, mime, url }
+  const cropWaiters = new Map(); // selection key -> [resolve]
+  // Cached theme / canvas state (refreshed only on prefers-color-scheme or reduced-motion change, never in hot loops).
+  const inkCtx = controls.pencilInk.getContext("2d");
+  let inkColor = "";
+  let waveColor = "";
+  let isReducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const waveDims = new WeakMap(); // canvas -> { width, height }
+  let inkRaf = 0;
+  // Keyed chat row cache & tray dirty tracking so updates never tear down unchanged DOM or flicker images.
+  let renderedChatPart = null;
+  const renderedRows = new Map(); // row key -> { sig, node }
+  let lastTrayPart = null;
+  let lastTraySig = "";
+  const pendingProgressNodes = new Map(); // part -> text node for rAF-throttled upload progress
+  const progressRafs = new Map(); // part -> rAF id
+  // Active touches on #pencil-layer for 2-finger pan/scroll passthrough on mobile.
+  const activeTouches = new Map(); // pointerId -> { x, y }
+  let panAbort = null;
+  let panScrollPending = null;
+  let panScrollRaf = 0;
   // Only this shell opens the microphone, after a real tap on its own button. The page only names the part (c3.chat,
   // or c3.focus for a page that draws its own chat, with where its Send sits); a recording keeps its part.
   const canRecord = Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
@@ -153,11 +188,10 @@
   let marks = { from: 0, parts: new Map() }; // read marks: the agent's replies on a part after its mark are unread
   // The Magic Pencil's state: the shape being drawn, the selection waiting for its command, the page's answers to
   // "what is under this shape", and the narration panel's command and reply.
-  let drawing = null; // {kind, points, isDrawn, scroll} from a tool's pick until the selection is logged or dropped
-  let selected = null; // {id, part}: the logged selection the owner's next command on part answers
+  let drawing = null; // {kind, points, isDrawn, scroll, key, hits} from a tool's pick until the selection is logged or dropped
+  let selected = null; // {key, id, part, kind, summary, postPromise, cropPromise}: the active selection the next command answers
   const pencilAnswers = new Map(); // key -> resolve, until the page answers or answerMs pass
   let pageScroll = { x: 0, y: 0 }; // the frame's scroll as the page last told it: a drawn shape follows it
-  let antsTimer = 0;
   // Narration: the owner's command from the toolbar or the pencil, and the agent's answer to it, over the page.
   let narration = null; // {part, commands: Set of act ids, reply, phase: "sending" | "waiting" | "error", error}
   let narrationTimer = 0;
@@ -187,23 +221,66 @@
     return node;
   }
 
+  function refreshThemeCache() {
+    inkColor = getComputedStyle(controls.pencilInk).color || "#0969da";
+    waveColor = getComputedStyle(controls.chatWave).color || inkColor;
+  }
+  refreshThemeCache();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { refreshThemeCache(); if (drawing) drawInk(); });
+  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", (event) => { isReducedMotion = event.matches; });
+
+  function indexEntry(entry) {
+    if (!entry) return;
+    if (entry.op === "edit" && entry.dir === "out") outEditsById.set(entry.id, entry.text);
+    else if (entry.op === "edit" && entry.dir === "in" && entry.status) inStatusById.set(entry.id, entry);
+    else logById.set(entry.id, entry);
+    if (entry.op === "reaction" || entry.op === "react") reactionsByRef.set(entry.ref, `${reactionsByRef.get(entry.ref) ?? ""}${entry.text}`);
+    if (entry.op === "approve") {
+      approvedRefs.add(entry.ref);
+      if (entry.dir === "in") approvesById.set(entry.id, entry.part);
+    }
+  }
+
+  function rebuildLogIndex() {
+    logById.clear();
+    outEditsById.clear();
+    inStatusById.clear();
+    reactionsByRef.clear();
+    approvedRefs.clear();
+    approvesById.clear();
+    for (const entry of state?.log ?? []) indexEntry(entry);
+  }
+
+  function drawTypingIndicator() {
+    const { live, closed, typing } = state;
+    document.body.dataset.mode = closed ? "closed" : !live ? "ended" : typing ? "typing" : "live";
+    controls.typing.hidden = !(live && typing);
+    if (chat) {
+      const { part } = chat;
+      const pending = pendingActs.get(part);
+      const lastLine = state.log.findLast((entry) => entry.part === part && THREAD_OPS.has(entry.op));
+      controls.chatTyping.hidden = !(typing && (pending || lastLine?.dir === "in"));
+    }
+  }
+
   function drawStatus() {
-    const { live, waiting, closed, typing, holder } = state;
+    const { live, waiting, closed, holder } = state;
     const title = state.title || name;
     controls.title.textContent = title;
     document.title = `${title} · board`;
-    document.body.dataset.mode = closed ? "closed" : !live ? "ended" : typing ? "typing" : "live";
+    drawTypingIndicator();
     const folder = holder?.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? holder?.cwd;
     controls.session.textContent = closed ? "Read-only." : !live ? `Session ended.${waiting ? ` ${messages(waiting)} ${waiting === 1 ? "waits" : "wait"} for it.` : ""}`
       : holder ? `${holder.cli} · ${folder}` : "Live";
     // Waiting is a line at the panel's foot, never a badge: only unread replies ask for the owner's eye.
     controls.waiting.textContent = live && !closed && waiting ? `${messages(waiting)} waiting for the session` : "";
-    controls.typing.hidden = !(live && typing);
     controls.close.hidden = closed;
     if (closed) stopPencil();
+    const closedChanged = closed !== lastClosed;
+    lastClosed = closed;
     drawBadge();
     drawVoice();
-    drawChat();
+    if (closedChanged && chat) drawChat();
   }
 
   /** The circle's badge counts the agent's replies the owner hasn't seen, and the panel lists them; nothing else badges it. */
@@ -237,7 +314,7 @@
 
   /** A reply's first line as it now reads (its latest edit, without a proposal's marker line). */
   function snippetOf(reply) {
-    const text = state.log.findLast((entry) => entry.op === "edit" && entry.dir === "out" && entry.id === reply.id)?.text ?? reply.text;
+    const text = outEditsById.get(reply.id) ?? reply.text;
     return (proposalOf(text)?.body ?? text).trim().split("\n")[0];
   }
 
@@ -314,6 +391,10 @@
     micSettlesAt = performance.now() + MIC_SETTLE_MS;
   }
 
+  function drawClock() {
+    controls.clock.textContent = controls.chatClock.textContent = recording && !recording.isOpening ? clock(performance.now() - recording.started) : "";
+  }
+
   /** The docked mic shows where the page's Send sits while its composer is empty (not while that spot has no size: the
    *  page hides it), and through a whole recording; never while C3's own chat sheet is open, which has its mic. */
   function drawVoice() {
@@ -323,7 +404,7 @@
     const isShown = !chat && (Boolean(recording) || composer.part !== null && !composer.hasText && hasSpot && Boolean(state) && !state.closed);
     controls.mic.hidden = !isShown;
     controls.recorder.hidden = !(isShown && recording);
-    controls.clock.textContent = controls.chatClock.textContent = recording && !recording.isOpening ? clock(performance.now() - recording.started) : "";
+    drawClock();
     if (!isShown) {
       placedMic = "";
       return;
@@ -410,11 +491,12 @@
     const type = VOICE_TYPES.find((candidate) => MediaRecorder.isTypeSupported?.(candidate)) ?? "";
     const stopListening = listen(stream);
     const ref = answering(part); // every part answers the message picked when it started
+    const sel = selected?.part === part ? selected : null;
     const isCommand = Boolean(chat?.isCommand && chat.part === part); // a command: its answer is narrated
     let segment = 1;
     let finished = null; // finish()'s promise: settled once C3 has answered the recording's last act
     let current = startSegment();
-    const ticker = setInterval(drawVoice, 250);
+    const ticker = setInterval(drawClock, 250);
     const rotation = setInterval(() => {
       const ended = current;
       current = startSegment(); // the next part starts before this one stops, so no word falls between them
@@ -430,7 +512,7 @@
       const uploaded = new Promise((resolve) => {
         recorder.addEventListener("stop", () => {
           if (ending === null) finish(false); // the microphone went away: what it heard goes out as the last part
-          resolve(ending && upload({ part, ref, isCommand, blob: new Blob(chunks, { type: recorder.mimeType || type || "audio/webm" }), ...ending }));
+          resolve(ending && upload({ part, ref, sel, isCommand, blob: new Blob(chunks, { type: recorder.mimeType || type || "audio/webm" }), ...ending }));
         }, { once: true });
       });
       recorder.addEventListener("dataavailable", (event) => { if (event.data.size) chunks.push(event.data); });
@@ -526,19 +608,27 @@
   /** Draws levels (0 to 1) as round centred bars, the newest at the right, on whichever wave canvas shows: silence is a
    *  dot as tall as it is wide. */
   function drawWave(levels) {
+    const scale = devicePixelRatio || 1;
     for (const canvas of [controls.chatWave, controls.dockWave]) {
       if (!canvas.clientWidth) continue;
-      const scale = devicePixelRatio || 1;
-      canvas.width = Math.round(canvas.clientWidth * scale);
-      canvas.height = Math.round(canvas.clientHeight * scale);
+      const targetW = Math.round(canvas.clientWidth * scale);
+      const targetH = Math.round(canvas.clientHeight * scale);
+      const cached = waveDims.get(canvas);
       const context = canvas.getContext("2d");
-      context.fillStyle = getComputedStyle(canvas).color;
+      if (!cached || cached.width !== targetW || cached.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+        waveDims.set(canvas, { width: targetW, height: targetH });
+      } else {
+        context.clearRect(0, 0, targetW, targetH);
+      }
+      context.fillStyle = waveColor;
       const [width, step] = [WAVE.barPx * scale, (WAVE.barPx + WAVE.gapPx) * scale];
-      const shown = levels.slice(-Math.floor(canvas.width / step));
+      const shown = levels.slice(-Math.floor(targetW / step));
       context.beginPath();
       shown.forEach((level, index) => {
-        const height = width + level * (canvas.height - width);
-        (context.roundRect ?? context.rect).call(context, canvas.width - (shown.length - index) * step, (canvas.height - height) / 2, width, height, width / 2);
+        const height = width + level * (targetH - width);
+        (context.roundRect ?? context.rect).call(context, targetW - (shown.length - index) * step, (targetH - height) / 2, width, height, width / 2);
       });
       context.fill();
     }
@@ -571,14 +661,15 @@
   const sendUnsent = (fields, reason) => postVoice({ "Content-Type": "audio/webm", ...voiceHeaders(fields), "X-Voice-Unsent": reason }, "");
 
   /** Sends one recording. A part C3 refuses still reaches the session, as a line saying it was not sent. */
-  async function upload({ part, blob, segment, hasMore, ref, isCommand }) {
+  async function upload({ part, blob, segment, hasMore, ref, sel, isCommand }) {
     const voice = { key: `voice-${++voiceKeys}`, part, segment, has_more: Boolean(hasMore) };
-    const sent = await postVoice({ "Content-Type": blob.type, ...voiceHeaders({ part, segment, hasMore, ref }) }, blob,
+    const resolvedRef = await resolveSelectionRef(sel, ref);
+    const sent = await postVoice({ "Content-Type": blob.type, ...voiceHeaders({ part, segment, hasMore, ref: resolvedRef }) }, blob,
       (attempt) => tellVoice({ ...voice, status: "sending", attempt }));
     if (isCommand) noteCommand(part, sent);
     if (!sent.error) return tellVoice({ ...voice, status: "sent", id: sent.id });
     tellVoice({ ...voice, status: "not_sent", error: sent.error });
-    const unsent = segment ? await sendUnsent({ part, segment, hasMore, ref }, "refused") : {};
+    const unsent = segment ? await sendUnsent({ part, segment, hasMore, ref: resolvedRef }, "refused") : {};
     // The refused part's line in the log takes its row's place.
     if (unsent.id) tellVoice({ ...voice, status: "not_sent", error: sent.error, id: unsent.id }, false);
     return undefined;
@@ -587,7 +678,7 @@
   /** An upload's status: a row in C3's chat until its voice act is in the log, and an event for the page (c3.on("voice"));
    *  one C3 refused is also a notice. */
   function tellVoice(voice, isNew = true) {
-    if (voice.id && state.log.some((entry) => entry.id === voice.id)) uploads.delete(voice.key); // its line is in already
+    if (voice.id && logById.has(voice.id)) uploads.delete(voice.key); // its line is in already
     else uploads.set(voice.key, { ...voice, at: uploads.get(voice.key)?.at ?? new Date().toISOString() });
     if (isNew && voice.status === "not_sent") notify(`${voice.segment ? `Part ${voice.segment}` : "Voice note"} not sent: ${VOICE_REASONS[voice.error] ?? "C3 refused it"}.`);
     if (isFrameReady) toFrame({ c3: "voice", voice });
@@ -638,8 +729,8 @@
   /** Reads entry's reply with the browser's own voice (speechSynthesis), when C3 couldn't voice it. False when the
    *  browser has no voice. */
   function speakLocally(entry) {
-    const reply = state.log.find((line) => line.id === entry.id && line.dir === "out" && line.op === "message");
-    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance || !reply) return false;
+    const reply = logById.get(entry.id);
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance || !reply || reply.dir !== "out" || reply.op !== "message") return false;
     const utterance = new SpeechSynthesisUtterance(clip(snippetText(reply), PENCIL.narrationRunes));
     isSpeakingLocally = true;
     localUtterance = utterance; // held, so the browser keeps it (and its end event) alive
@@ -752,7 +843,7 @@
   function drawMagic() {
     const wasHidden = controls.magic.hidden;
     controls.magic.hidden = !state || state.closed || Boolean(chat) || Boolean(camera);
-    if (wasHidden && !controls.magic.hidden) settleMic(); // its mic just came into view, perhaps under a finger
+    if (wasHidden && !controls.magic.hidden && !isShellClosingChat) settleMic(); // its mic just came into view outside a shell action
     controls.pencilFreeform.ariaPressed = String(drawing?.kind === "freeform" && !drawing.isDrawn);
     controls.pencilRectangle.ariaPressed = String(drawing?.kind === "rectangle" && !drawing.isDrawn);
     controls.magicMic.ariaPressed = String(Boolean(recording));
@@ -768,17 +859,24 @@
     try { localStorage.setItem(MAGIC_OPEN_KEY, isOpen ? "open" : "folded"); } catch { /* this tab keeps it */ }
   }
 
+  /** Shifts the pencil stage by numbers only (GPU-composited scroll follow, never a page string). */
+  function shiftStage(x, y) {
+    controls.pencilStage.style.setProperty("transform", `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`);
+  }
+
   /** A tool's pick: the drawing layer covers the page (the page never sees the drawing) until a shape is drawn, Escape
    *  or the same tool again. Not while the mic records. */
   function startPencil(kind) {
     if (recording) return notify("Stop recording first.", false);
     if (!state || state.closed) return undefined;
     if (drawing?.kind === kind && !drawing.isDrawn) return stopPencil(); // the same tool again puts it down
-    if (chat) closeChat();
+    if (chat) closeChat(true);
     hideNarration();
-    clearInterval(antsTimer);
+    cancelAnimationFrame(inkRaf);
+    inkRaf = 0;
     drawing = { kind, points: [], isDrawn: false, scroll: null };
     selected = null;
+    shiftStage(0, 0);
     drawInk();
     controls.pencilPicks.replaceChildren();
     controls.pencilLayer.classList.remove("drawn");
@@ -792,23 +890,76 @@
   /** Drops the drawing; a selection already logged stays in its thread. */
   function stopPencil() {
     drawing = null;
-    clearInterval(antsTimer);
+    cancelAnimationFrame(inkRaf);
+    inkRaf = 0;
+    panAbort?.abort();
+    panAbort = null;
+    activeTouches.clear();
     controls.pencilLayer.hidden = true;
     controls.pencilHint.hidden = true;
     controls.pencilPicks.replaceChildren();
+    shiftStage(0, 0);
     drawInk();
     drawMagic();
   }
 
+  function queueDrawInk() {
+    if (inkRaf) return;
+    inkRaf = requestAnimationFrame(() => {
+      inkRaf = 0;
+      drawInk();
+    });
+  }
+
+  function queuePanScroll(dx, dy) {
+    if (!panScrollPending) panScrollPending = { x: dx, y: dy };
+    else panScrollPending = { x: panScrollPending.x + dx, y: panScrollPending.y + dy };
+    if (panScrollRaf) return;
+    panScrollRaf = requestAnimationFrame(() => {
+      panScrollRaf = 0;
+      const delta = panScrollPending;
+      panScrollPending = null;
+      if (delta && isFrameReady) toFrame({ c3: "scroll", scroll: delta });
+    });
+  }
+
   /** The owner's stroke, by mouse, pen or finger: freeform keeps the path (every point the browser saw, coalesced ones
-   *  included), rectangle the box from the press to the release. Points are the window's CSS pixels. */
+   *  included), rectangle the box from the press to the release. Two-finger touch pans/scrolls the page smoothly. */
   function onPencilDown(event) {
-    if (!event.isTrusted || !drawing || drawing.isDrawn || !event.isPrimary) return;
+    if (!event.isTrusted || !drawing || drawing.isDrawn) return;
     event.preventDefault();
+    if (event.pointerType === "touch") {
+      activeTouches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (activeTouches.size >= 2) {
+        // Cancel any in-progress single-finger stroke and switch to 2-finger pan passthrough.
+        panAbort?.abort();
+        if (drawing) drawing = { ...drawing, points: [] };
+        drawInk();
+        const panDone = new AbortController();
+        panAbort = panDone;
+        const onPanMove = (moved) => {
+          if (!activeTouches.has(moved.pointerId)) return;
+          const prev = activeTouches.get(moved.pointerId);
+          const dx = moved.clientX - prev.x, dy = moved.clientY - prev.y;
+          activeTouches.set(moved.pointerId, { x: moved.clientX, y: moved.clientY });
+          if (activeTouches.size >= 2) queuePanScroll(-dx / activeTouches.size, -dy / activeTouches.size);
+        };
+        const onPanEnd = (ended) => {
+          activeTouches.delete(ended.pointerId);
+          if (activeTouches.size === 0) panDone.abort();
+        };
+        controls.pencilLayer.addEventListener("pointermove", onPanMove, { signal: panDone.signal });
+        controls.pencilLayer.addEventListener("pointerup", onPanEnd, { signal: panDone.signal });
+        controls.pencilLayer.addEventListener("pointercancel", onPanEnd, { signal: panDone.signal });
+        return;
+      }
+    }
+    if (!event.isPrimary) return;
     controls.pencilLayer.setPointerCapture?.(event.pointerId);
     const start = [event.clientX, event.clientY];
     drawing = { ...drawing, points: [start] };
     const done = new AbortController();
+    panAbort = done;
     const add = (point) => {
       const last = drawing.points.at(-1);
       if (drawing.kind === "rectangle") drawing = { ...drawing, points: [start, point] };
@@ -817,18 +968,31 @@
     const move = (moved) => {
       if (!drawing) return done.abort(); // dropped mid-stroke (Escape)
       if (moved.pointerId !== event.pointerId) return undefined;
+      if (moved.pointerType === "touch") activeTouches.set(moved.pointerId, { x: moved.clientX, y: moved.clientY });
       for (const point of moved.getCoalescedEvents?.() ?? []) add([point.clientX, point.clientY]);
       add([moved.clientX, moved.clientY]);
-      return drawInk();
+      return queueDrawInk();
     };
     controls.pencilLayer.addEventListener("pointermove", move, { signal: done.signal });
     controls.pencilLayer.addEventListener("pointerup", (ended) => {
+      if (ended.pointerType === "touch") activeTouches.delete(ended.pointerId);
       if (ended.pointerId !== event.pointerId) return;
-      move(ended);
+      for (const point of ended.getCoalescedEvents?.() ?? []) add([point.clientX, point.clientY]);
+      add([ended.clientX, ended.clientY]);
+      cancelAnimationFrame(inkRaf);
+      inkRaf = 0;
       done.abort();
+      drawInk();
       if (drawing) finishPencil();
     }, { signal: done.signal });
-    controls.pencilLayer.addEventListener("pointercancel", () => { done.abort(); if (drawing) drawing = { ...drawing, points: [] }; drawInk(); }, { signal: done.signal });
+    controls.pencilLayer.addEventListener("pointercancel", (cancelled) => {
+      if (cancelled.pointerType === "touch") activeTouches.delete(cancelled.pointerId);
+      cancelAnimationFrame(inkRaf);
+      inkRaf = 0;
+      done.abort();
+      if (drawing) drawing = { ...drawing, points: [] };
+      drawInk();
+    }, { signal: done.signal });
   }
 
   /** The drawing's points as the shape's outline: a rectangle's four corners (top left first, clockwise), else the stroke. */
@@ -839,41 +1003,38 @@
     return [[left, top], [right, top], [right, bottom], [left, bottom]];
   }
 
-  /** How far the page scrolled since the shape was drawn: the drawn shape and its boxes move with the page. */
-  const scrolledBy = () => (drawing?.scroll ? { x: drawing.scroll.x - pageScroll.x, y: drawing.scroll.y - pageScroll.y } : { x: 0, y: 0 });
-
-  /** The shape on the layer's canvas, from numbers only: a light fill and a dashed outline whose dashes march while the
-   *  selection waits for its command. The canvas is the window's size in device pixels, so the line is sharp. */
+  /** The shape on the layer's canvas, from numbers only: drawn once at original viewport coordinates, and shifted on
+   *  scroll via GPU-composited transform on #pencil-stage (zero continuous repaints). */
   function drawInk() {
     const canvas = controls.pencilInk;
     const scale = devicePixelRatio || 1;
     const [width, height] = [Math.round(innerWidth * scale), Math.round(innerHeight * scale)];
-    if (canvas.width !== width || canvas.height !== height) [canvas.width, canvas.height] = [width, height]; // a resize clears it too
-    const context = canvas.getContext("2d");
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.clearRect(0, 0, width, height);
+    if (canvas.width !== width || canvas.height !== height) [canvas.width, canvas.height] = [width, height];
+    inkCtx.setTransform(1, 0, 0, 1, 0, 0);
+    inkCtx.clearRect(0, 0, width, height);
     const shape = shapeOf(drawing ?? { points: [] });
     if (shape.length < 2) return;
-    const offset = scrolledBy();
-    context.scale(scale, scale);
-    context.translate(offset.x, offset.y);
-    context.beginPath();
-    shape.forEach(([x, y], index) => (index ? context.lineTo(x, y) : context.moveTo(x, y)));
-    context.closePath();
-    context.fillStyle = drawing.isDrawn ? "rgb(130 80 223 / 8%)" : "rgb(9 105 218 / 12%)";
-    context.fill();
-    context.setLineDash([7, 5]);
-    context.lineDashOffset = drawing.isDrawn && !matchMedia("(prefers-reduced-motion: reduce)").matches ? -(performance.now() / PENCIL.antsMs) % 12 : 0;
-    context.lineWidth = 2.5;
-    context.lineJoin = "round";
-    context.strokeStyle = getComputedStyle(canvas).color;
-    context.stroke();
+    inkCtx.scale(scale, scale);
+    inkCtx.beginPath();
+    shape.forEach(([x, y], index) => (index ? inkCtx.lineTo(x, y) : inkCtx.moveTo(x, y)));
+    const isRect = drawing?.kind === "rectangle";
+    if (isRect || drawing?.isDrawn) inkCtx.closePath();
+    if (isRect || drawing?.isDrawn) {
+      inkCtx.fillStyle = drawing.isDrawn ? "rgb(130 80 223 / 8%)" : "rgb(9 105 218 / 12%)";
+      inkCtx.fill();
+    }
+    inkCtx.setLineDash([7, 5]);
+    inkCtx.lineWidth = 2.5;
+    inkCtx.lineJoin = "round";
+    inkCtx.lineCap = "round";
+    inkCtx.strokeStyle = inkColor;
+    inkCtx.stroke();
   }
 
-  /** A box over each element the page named under the shape (the container, dashed, when it named none), placed from
-   *  the numbers it gave: the owner sees exactly what the agent will be told about. */
+  /** A box over each element the page named under the shape (the container, dashed, when it named none), placed once
+   *  from the numbers it gave inside #pencil-stage so scroll-follow is pure GPU transform. */
   function drawPicks(hits, frameBox) {
-    const offset = scrolledBy();
+    const offset = { x: 0, y: 0 };
     const boxes = hits.elements.length ? hits.elements.map((element) => ({ ...element.box, isContainer: false }))
       : hits.container ? [{ ...hits.container.box, isContainer: true }] : [];
     controls.pencilPicks.replaceChildren(...boxes.map((box) => {
@@ -884,70 +1045,173 @@
   }
 
   /** Where a found element's box goes over the frame: the page's numbers (checked by readHits) moved by the frame's
-   *  place and the scroll since; the box takes no taps. */
+   *  place and offset; the box takes no taps. */
   function pickBox(box, frameBox, offset) {
     return { left: frameBox.left + box.x + offset.x, top: frameBox.top + box.y + offset.y, width: box.width, height: box.height };
   }
 
-  /** The page scrolled (it tells the shell): a drawn shape and its boxes follow it. */
+  /** The page scrolled (it tells the shell): a single GPU-composited transform moves the drawn shape and picks. */
   function followScroll(scroll) {
     if (!scroll || !Number.isFinite(scroll.x) || !Number.isFinite(scroll.y)) return;
     pageScroll = { x: scroll.x, y: scroll.y };
-    if (!drawing?.isDrawn) return;
-    drawInk();
-    if (drawing.hits) drawPicks(drawing.hits, frame.getBoundingClientRect());
+    if (!drawing?.isDrawn || !drawing.scroll) return;
+    shiftStage(drawing.scroll.x - pageScroll.x, drawing.scroll.y - pageScroll.y);
   }
 
-  /** A drawn shape: the page names what lies under it, C3 logs the selection, the found elements are boxed, and the
-   *  chat opens as a command bar to take the owner's command (typed, spoken, shot or a file) as a reply to it. */
+  function summaryOfHits(kind, hits) {
+    const count = hits.elements.length;
+    if (!count) return `Magic Pencil: ${kind}, no element under it`;
+    const first = hits.elements[0];
+    const what = first.text ? `“${clip(first.text, 40)}”` : first.tag;
+    return count === 1 ? `Magic Pencil: ${kind} around ${what}` : `Magic Pencil: ${kind} around ${what} and ${count - 1} more`;
+  }
+
+  function notifyCropWaiters(key) {
+    const list = cropWaiters.get(key);
+    if (!list) return;
+    cropWaiters.delete(key);
+    for (const resolve of list) resolve();
+  }
+
+  /** Receives a cropped region screenshot transferred zero-copy from the sandboxed frame. */
+  function onPencilCrop(message) {
+    const { key, mime, bytes } = message ?? {};
+    if (typeof key !== "string" || (mime !== "image/webp" && mime !== "image/png")) return;
+    if (!(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || bytes.byteLength > PENCIL.cropMaxBytes) return;
+    const blob = new Blob([bytes], { type: mime });
+    const url = URL.createObjectURL(blob);
+    localMedia.set(key, url);
+    pendingCrops.set(key, { blob, mime, url });
+    if (selected?.key === key) {
+      if (selected.id) {
+        localMedia.set(selected.id, url);
+        maybeSendCrop(selected);
+        patchChatRow(selected.id);
+      }
+      if (chat?.part === selected.part) drawComposer();
+    }
+    notifyCropWaiters(key);
+  }
+
+  /** Posts the cropped screenshot to POST /board/{name}/pencil/{id}/crop once both msg id and crop bytes exist. */
+  function maybeSendCrop(sel) {
+    if (!sel || !sel.id || sel.cropPromise) return sel?.cropPromise ?? null;
+    const crop = pendingCrops.get(sel.key);
+    if (!crop) return null;
+    const promise = fetch(`${base}/pencil/${sel.id}/crop`, {
+      method: "POST",
+      headers: { "Content-Type": crop.mime },
+      body: crop.blob,
+    }).then((response) => {
+      if (response.ok) {
+        pendingCrops.delete(sel.key);
+        const entry = logById.get(sel.id);
+        if (entry) {
+          entry.has_media = true;
+          entry.media_mime = crop.mime;
+          patchChatRow(sel.id);
+        }
+      }
+    }).catch(() => {});
+    if (selected?.key === sel.key) selected = { ...selected, cropPromise: promise };
+    return promise;
+  }
+
+  /** Resolves the ref for a command answering an active selection, awaiting its in-flight pencil POST and a bounded
+   *  1.5s wait for its crop screenshot so the server attaches the crop photo before emitting the command. */
+  async function resolveSelectionRef(sel, fallbackRef) {
+    if (!sel) return fallbackRef;
+    let id = sel.id;
+    if (!id && sel.postPromise) {
+      const posted = await sel.postPromise.catch(() => ({}));
+      id = posted?.value?.id ?? sel.id;
+    }
+    if (!id) return fallbackRef;
+    if (localMedia.has(sel.key) && !localMedia.has(id)) localMedia.set(id, localMedia.get(sel.key));
+    const started = performance.now();
+    if (!pendingCrops.has(sel.key) && !sel.cropPromise) {
+      await Promise.race([
+        new Promise((resolve) => {
+          const list = cropWaiters.get(sel.key) ?? [];
+          list.push(resolve);
+          cropWaiters.set(sel.key, list);
+        }),
+        sleep(600),
+      ]);
+    }
+    const cropReq = sel.cropPromise ?? maybeSendCrop({ ...sel, id });
+    if (cropReq) {
+      const remaining = Math.max(0, PENCIL.cropWaitMs - (performance.now() - started));
+      if (remaining > 0) await Promise.race([cropReq, sleep(remaining)]);
+    }
+    return id;
+  }
+
+  /** A drawn shape: the page names what lies under it, the found elements are boxed, the command bar opens IMMEDIATELY,
+   *  and C3 logs the selection + uploads its cropped screenshot asynchronously (awaited before any command posts). */
   async function finishPencil() {
     const shape = shapeOf(drawing);
     const xs = shape.map(([x]) => x), ys = shape.map(([, y]) => y);
-    if (shape.length < 3 || Math.max(...xs) - Math.min(...xs) < PENCIL.minPx || Math.max(...ys) - Math.min(...ys) < PENCIL.minPx) {
+    const spanX = Math.max(...xs) - Math.min(...xs), spanY = Math.max(...ys) - Math.min(...ys);
+    const isTooSmall = drawing.kind === "rectangle" ? (spanX < PENCIL.minPx || spanY < PENCIL.minPx) : (shape.length < 3 || Math.max(spanX, spanY) < PENCIL.minPx);
+    if (isTooSmall) {
       drawing = { ...drawing, points: [] };
       drawInk();
       return notify("Too small: draw around the area again.", false);
     }
-    drawing = { ...drawing, isDrawn: true, id: randomID() };
-    const mine = drawing.id; // a drawing dropped or replaced meanwhile sends nothing
+    const key = randomID();
+    drawing = { ...drawing, isDrawn: true, id: key, key };
+    const mine = key; // a drawing dropped or replaced meanwhile sends nothing
     const isMine = () => drawing?.id === mine;
     controls.pencilLayer.classList.add("drawn");
     controls.pencilHint.textContent = "Finding what you marked…";
+    drawInk();
     drawMagic();
     const frameBox = frame.getBoundingClientRect();
     const step = Math.ceil(shape.length / PENCIL.maxPoints);
     const points = shape.filter((_, index) => index % step === 0).map(([x, y]) => [x - frameBox.left, y - frameBox.top]);
     const kind = drawing.kind;
-    const hits = readHits(await askPage(kind, points), frameBox);
+    const hits = readHits(await askPage(kind, points, key), frameBox);
     if (!isMine()) return undefined; // dropped while the page answered (Escape, a tool again)
     pageScroll = hits.scroll;
     drawing = { ...drawing, scroll: hits.scroll, hits };
+    shiftStage(0, 0);
     drawPicks(hits, frameBox);
-    clearInterval(antsTimer);
-    antsTimer = setInterval(() => { if (drawing?.isDrawn && !document.hidden) drawInk(); }, PENCIL.antsMs);
     const part = hits.part;
     const selection = { shape: kind, points, viewport: hits.viewport, scroll: hits.scroll, document: hits.document, elements: hits.elements,
       ...(hits.hash && { hash: hits.hash }), ...(hits.container && { container: hits.container }), ...(hits.text && { text: hits.text }) };
-    const { value, error } = await postAct({ op: "pencil", part, selection });
-    if (!isMine()) return undefined; // dropped meanwhile
-    if (error) {
-      stopPencil();
-      return notify(`Selection not sent: ${CHAT_REASONS[error] ?? error}.`);
-    }
-    for (const end = Date.now() + 5000; !state.log.some((entry) => entry.id === value.id) && Date.now() < end;) await sleep(50); // its line, for the reply bar
-    if (!isMine()) return undefined;
-    selected = { id: value.id, part };
+    const postPromise = postAct({ op: "pencil", part, selection });
+    selected = { key, id: null, part, kind, summary: summaryOfHits(kind, hits), postPromise, cropPromise: null };
     controls.pencilHint.textContent = hits.elements.length ? `Marked ${hits.elements.length === 1 ? "1 element" : `${hits.elements.length} elements`}. Say the change.`
       : "Marked the area. Say the change.";
-    replies.set(part, value.id);
+    // Open command bar immediately (no busy-poll waiting for POST/SSE).
     openCommand(part, "Say or type what to change in the marked area.");
+    const { value, error } = await postPromise;
+    if (error) {
+      if (isMine()) {
+        stopPencil();
+        selected = null;
+        if (chat?.part === part) drawComposer();
+        notify(`Selection not sent: ${CHAT_REASONS[error] ?? error}.`);
+      }
+      return undefined;
+    }
+    if (selected?.key === key) {
+      selected = { ...selected, id: value.id };
+      replies.set(part, value.id);
+      if (localMedia.has(key)) localMedia.set(value.id, localMedia.get(key));
+      maybeSendCrop(selected);
+      if (chat?.part === part) drawComposer();
+    } else if (pendingCrops.has(key)) {
+      if (localMedia.has(key)) localMedia.set(value.id, localMedia.get(key));
+      maybeSendCrop({ key, id: value.id, cropPromise: null });
+    }
     return undefined;
   }
 
   /** Asks the page what lies under the shape; null if it doesn't answer in time. */
-  function askPage(kind, points) {
+  function askPage(kind, points, key = randomID()) {
     if (!isFrameReady) return Promise.resolve(null);
-    const key = randomID();
     return new Promise((resolve) => {
       const timer = setTimeout(() => { pencilAnswers.delete(key); resolve(null); }, PENCIL.answerMs);
       pencilAnswers.set(key, (value) => { clearTimeout(timer); pencilAnswers.delete(key); resolve(value); });
@@ -969,15 +1233,31 @@
         || new TextEncoder().encode(value.selector).length > PENCIL.selectorBytes || typeof value.tag !== "string" || !TAG.test(value.tag)
         || !box || ![box.x, box.y, box.width, box.height].every(isNumber) || box.width < 0 || box.height < 0) return null;
       const coverage = isNumber(value.coverage) ? Math.min(Math.max(value.coverage, 0), 1) : undefined;
+      const heading = typeof value.heading === "string" ? clip(value.heading.replace(/\s+/g, " ").trim(), PENCIL.headingRunes) : "";
+      let attrs;
+      if (value.attrs && typeof value.attrs === "object" && !Array.isArray(value.attrs)) {
+        const cleanAttrs = {};
+        let count = 0;
+        for (const [k, v] of Object.entries(value.attrs)) {
+          if (count >= PENCIL.maxAttrs) break;
+          if (!PENCIL_ATTRS.has(k) || typeof v !== "string") continue;
+          const clean = clip(v.replace(/\s+/g, " ").trim(), PENCIL.attrRunes);
+          if (!clean) continue;
+          cleanAttrs[k] = clean;
+          count++;
+        }
+        if (count) attrs = cleanAttrs;
+      }
       return { selector: value.selector, tag: value.tag, text: clip(typeof value.text === "string" ? value.text : "", PENCIL.textRunes),
         ...(typeof value.part === "string" && PART.test(value.part) && { part: value.part }),
+        ...(heading && { heading }), ...(attrs && { attrs }),
         box: { x: box.x, y: box.y, width: box.width, height: box.height }, ...(coverage !== undefined && { coverage }) };
     };
     const hash = typeof answer?.hash === "string" && answer.hash.startsWith("#") && new TextEncoder().encode(answer.hash).length <= PENCIL.hashBytes
       && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(answer.hash) ? answer.hash : "";
     const text = typeof answer?.text === "string" ? clip(answer.text.replace(/\s+/g, " ").trim(), PENCIL.wordsRunes) : "";
-    // The page names the part, but only one its stored markup has counts; anything else is the whole page's.
-    const part = typeof answer?.part === "string" && pageParts.has(answer.part) && answer.part !== GENERAL ? answer.part : PAGE;
+    // Accept any valid part slug (including dynamically rendered data-c3-part sections), never GENERAL.
+    const part = typeof answer?.part === "string" && PART.test(answer.part) && answer.part !== GENERAL ? answer.part : PAGE;
     return { part, viewport, scroll, document: size(answer?.document, viewport), hash, text, container: element(answer?.container),
       elements: (Array.isArray(answer?.elements) ? answer.elements : []).map(element).filter(Boolean).slice(0, PENCIL.elements) };
   }
@@ -988,7 +1268,7 @@
   /** The chat as a command bar on part: compact (the page stays in view), the thread a tap away, and what the owner
    *  sends from it is narrated. Returns the rule refusing it, or "". */
   function openCommand(part, ask) {
-    const problem = openChat(part, { title: part === GENERAL ? "Talk to the agent" : "", ask, choices: [] });
+    const problem = openChat(part, { title: part === GENERAL ? "Talk to the agent" : "", ask, choices: [] }, true);
     if (!problem && chat) {
       chat = { ...chat, isCommand: true };
       drawChat();
@@ -1002,7 +1282,7 @@
    *  narration takes over, saying it is on its way. */
   function sentCommand(part) {
     if (narration?.part !== part || narration.phase === "error" || narration.reply) narration = { part, commands: new Set(), reply: null, phase: "sending" };
-    if (chat?.part === part && !recording) closeChat();
+    if (chat?.part === part && !recording) closeChat(true);
     if (drawing?.isDrawn) stopPencil();
     selected = null;
     drawNarration();
@@ -1027,8 +1307,12 @@
 
   /** The command's voice transcript once C3 heard it, else "". */
   function heardOf(commands) {
-    const heard = state.log.findLast((entry) => entry.op === "edit" && entry.dir === "in" && commands.has(entry.id) && entry.status === "heard");
-    return heard?.text ?? "";
+    let text = "";
+    for (const id of commands) {
+      const status = inStatusById.get(id);
+      if (status?.status === "heard") text = status.text ?? "";
+    }
+    return text;
   }
 
   /** The narration card: sending, transcribing or thinking (with the dots) until the agent answers, then the answer as
@@ -1038,9 +1322,11 @@
     clearTimeout(narrationTimer);
     if (!narration || !state) return hideNarration();
     const { commands, phase } = narration;
-    const reply = narration.reply && state.log.find((entry) => entry.id === narration.reply && entry.op === "message");
+    const replyEntry = narration.reply && logById.get(narration.reply);
+    const reply = replyEntry?.op === "message" ? replyEntry : null;
     const isPage = state.log.some((entry) => entry.dir === "out" && entry.op === "page" && commands.has(entry.reply_to));
-    const isVoice = state.log.some((entry) => entry.dir === "in" && entry.op === "voice" && commands.has(entry.id));
+    let isVoice = false;
+    for (const id of commands) if (logById.get(id)?.op === "voice") { isVoice = true; break; }
     const heard = heardOf(commands);
     const isThinking = !reply && phase === "waiting";
     controls.narration.dataset.mode = reply ? "answered" : phase;
@@ -1068,7 +1354,7 @@
 
   /** A reply's whole text as it now reads, without a proposal's marker line. */
   function snippetText(reply) {
-    const text = state.log.findLast((entry) => entry.op === "edit" && entry.dir === "out" && entry.id === reply.id)?.text ?? reply.text;
+    const text = outEditsById.get(reply.id) ?? reply.text;
     return (proposalOf(text)?.body ?? text).trim();
   }
 
@@ -1267,9 +1553,14 @@
     return media;
   }
 
-  /** The open part's tray: a thumbnail per file (the picture, a still of the video, else its kind) and its remove button. */
+  /** The open part's tray: a thumbnail per file (the picture, a still of the video, else its kind) and its remove button.
+   *  Dirty-checked so unrelated chat events never flicker or re-decode previews. */
   function drawTray() {
     const tray = trays.get(chat.part) ?? [];
+    const sig = tray.map((item) => item.url || `${item.file.name}:${item.file.size}`).join("|");
+    if (lastTrayPart === chat.part && lastTraySig === sig) return;
+    lastTrayPart = chat.part;
+    lastTraySig = sig;
     controls.chatTray.hidden = tray.length === 0;
     controls.chatTray.replaceChildren(...tray.map((item) => {
       const kind = ["image", "video", "audio"].find((known) => item.file.type.startsWith(`${known}/`)) ?? "file";
@@ -1282,26 +1573,67 @@
     }));
   }
 
+  /** Media URL for a message id or local selection key: strictly a shell-created blob: URL or this board's numeric /media/{id}. */
+  function mediaURL(id) {
+    if (localMedia.has(id)) return localMedia.get(id);
+    if (Number.isSafeInteger(id) && id > 0) return `${base}/media/${id}`;
+    return "";
+  }
+
+  /** Assigns a checked shell media URL (blob: or this board's /media/<positive-int>) to an image element. */
+  function applyMediaSrc(img, url) {
+    const isMedia = url.startsWith(`${base}/media/`) && /^[1-9]\d*$/.test(url.slice(base.length + 7));
+    if (!url || (!url.startsWith("blob:") && !isMedia)) return false;
+    img.src = url;
+    return true;
+  }
+
+  function mediaThumb(id, alt) {
+    const url = mediaURL(id);
+    if (!url) return null;
+    const img = document.createElement("img");
+    img.classList.add("chat-media");
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.alt = alt;
+    if (!applyMediaSrc(img, url)) return null;
+    img.addEventListener("click", () => openLightbox(url));
+    return img;
+  }
+
+  function openLightbox(url) {
+    if (!applyMediaSrc(controls.lightboxImg, url)) return;
+    controls.lightbox.hidden = false;
+    controls.lightboxClose.focus();
+  }
+
+  function closeLightbox() {
+    controls.lightbox.hidden = true;
+  }
+
   // ---------- the chat sheet ----------
 
   /** Opens (or refreshes) the sheet on part. options are the page's, checked by readChat; null when the shell opens it
    *  (the panel), which keeps what the page gave last. A chat that opens marks where its unread replies begin, and the
    *  mark stays put while it is open. A recording keeps its own part on screen. Returns the rule refusing it, or "". */
-  function openChat(part, options) {
+  function openChat(part, options, isFromShell = false) {
     if (!state) return "offline";
     if (recording && part !== recording.part) return "recording";
     const isNew = chat?.part !== part;
     const fields = options ?? (isNew ? { title: "", ask: "", choices: [] } : chat);
     chat = { part, title: fields.title, ask: fields.ask, choices: fields.choices, unreadFrom: isNew ? firstUnread(part) : chat.unreadFrom,
-      isCommand: isNew ? false : chat.isCommand, isExpanded: isNew ? false : chat.isExpanded };
+      isCommand: isNew ? false : chat.isCommand, isExpanded: isNew ? false : chat.isExpanded,
+      isShell: isNew ? Boolean(isFromShell) : (chat.isShell || Boolean(isFromShell)) };
     if (fields.title) chatTitles.set(part, fields.title);
     if (options?.quote) quotes.set(part, options.quote);
     if (isNew) {
       shownRows = 0;
+      renderedChatPart = null;
+      renderedRows.clear();
       controls.chatText.value = drafts.get(part) ?? "";
       showChatError("");
       controls.chat.hidden = false;
-      settleMic(); // the sheet's mic just appeared, at a spot the page chose the moment of
+      if (!isFromShell) settleMic(); // a page-opened sheet waits MIC_SETTLE_MS before its mic takes a tap
       if (isFrameReady) toFrame({ c3: "chat", chat: { part } });
     }
     if (isNew) watchReading();
@@ -1313,17 +1645,21 @@
   }
 
   /** Shuts the sheet, except while it records (the recording's part stays on screen). Returns the rule refusing it, or "". */
-  function closeChat() {
+  function closeChat(isFromShell = false) {
     if (!chat) return "";
     if (recording) return "recording";
     chat = null;
+    renderedChatPart = null;
+    renderedRows.clear();
     controls.chat.hidden = true;
     if (drawing?.isDrawn) stopPencil(); // the selection's shape goes with its chat; the selection stays in the thread
     selected = null;
     if (narration) controls.narration.hidden = false;
     watchReading();
     if (isFrameReady) toFrame({ c3: "chat", chat: { part: null } });
+    isShellClosingChat = Boolean(isFromShell);
     drawVoice();
+    isShellClosingChat = false;
     return "";
   }
 
@@ -1331,7 +1667,7 @@
   function openFromPanel(part) {
     controls.panel.hidePopover?.();
     if (isFrameReady) toFrame({ c3: "reveal", reveal: { part } });
-    if (openChat(part, null)) notify("Stop recording first.", false);
+    if (openChat(part, null, true)) notify("Stop recording first.", false);
   }
 
   /** A chat request from the page: the part (null closes; never the board-level chat) and its strings, each a string or absent, clipped to fit; up to
@@ -1348,6 +1684,38 @@
   function showChatError(text) {
     controls.chatError.textContent = text;
     controls.chatError.hidden = !text;
+  }
+
+  /** Reconciles #chat-lines children in place so unchanged message rows (and their decoded images) are never detached. */
+  function syncChatLines(nodes) {
+    const parent = controls.chatLines;
+    const keep = new Set(nodes);
+    for (const child of [...parent.children]) {
+      if (!keep.has(child)) child.remove();
+    }
+    for (let i = 0; i < nodes.length; i++) {
+      const want = nodes[i];
+      const cur = parent.children[i];
+      if (cur !== want) parent.insertBefore(want, cur ?? null);
+    }
+  }
+
+  /** Updates a single message row in place (e.g. when SSE event: media arrives) without rebuilding the chat. */
+  function patchChatRow(id) {
+    if (!chat || !state) return;
+    const cached = renderedRows.get(`msg:${id}`);
+    const entry = logById.get(id);
+    if (!cached || !entry || entry.part !== chat.part) return;
+    const folded = { edits: outEditsById, statuses: inStatusById, reactions: reactionsByRef, approved: approvedRefs, logged: logById };
+    const lines = state.log.filter((item) => item.part === chat.part && THREAD_OPS.has(item.op));
+    const index = lines.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    const latestReply = lines.findLast(isReply)?.id;
+    const fresh = rowOf(entry, folded, latestReply);
+    if (fresh.classList.contains("msg")) answerable(fresh, entry, lines[index - 1]);
+    const sig = rowSignature(entry, folded, latestReply, lines[index - 1]);
+    cached.node.replaceWith(fresh);
+    renderedRows.set(`msg:${id}`, { sig, node: fresh });
   }
 
   /** Draws the open sheet from the log: the page's title, line and quick answers, the thread, the composer. */
@@ -1369,15 +1737,14 @@
     const scroller = controls.chatScroll;
     const isNearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= CHAT.followPx;
     const rows = threadRows(part);
-    controls.chatLines.replaceChildren(...(rows.length ? rows : [element("li", "empty", part === GENERAL ? "Talk to the agent about anything here."
-      : "Type, or tap the mic to talk.")]));
+    const listNodes = rows.length ? rows : [element("li", "empty", part === GENERAL ? "Talk to the agent about anything here." : "Type, or tap the mic to talk.")];
+    syncChatLines(listNodes);
     const unreadLine = shownRows === 0 && controls.chatLines.querySelector(".unread-line");
     if (unreadLine) controls.chatScroll.scrollTop = unreadLine.offsetTop - 8; // opens where the owner stopped reading
     else if (rows.length > shownRows && (isNearBottom || shownRows === 0)) scrollChat();
     else if (rows.length > shownRows) controls.chatNew.hidden = false;
     shownRows = rows.length;
-    const lastLine = state.log.findLast((entry) => entry.part === part && THREAD_OPS.has(entry.op));
-    controls.chatTyping.hidden = !(state.typing && (pending || lastLine?.dir === "in"));
+    drawTypingIndicator();
     controls.chatQuote.textContent = quotes.get(part) ?? "";
     controls.chatQuoteRow.hidden = !quotes.has(part);
     drawTray();
@@ -1390,7 +1757,8 @@
   }
 
   /** As in Telegram: the paperclip picks a file, an empty box has the mic, text turns it into Send, and the reply bar shows the
-   *  message the owner answers; while recording, the box gives way to Cancel, the time and the wave, and the mic sends. */
+   *  message the owner answers (with crop thumbnail + Redraw for Magic Pencil); while recording, the box gives way to Cancel,
+   *  the time and the wave, and the mic sends. */
   function drawComposer() {
     const hasText = controls.chatText.value.trim() !== "" || trays.has(chat.part);
     const isRecording = Boolean(recording);
@@ -1399,13 +1767,21 @@
     controls.chatRecorder.hidden = !isRecording;
     controls.chatSend.hidden = isRecording || !hasText || state.closed;
     controls.chatMic.hidden = !isRecording && (hasText || state.closed);
-    if (wasMicHidden && !controls.chatMic.hidden) settleMic();
+    if (wasMicHidden && !controls.chatMic.hidden && !chat.isShell) settleMic();
     controls.chatMic.disabled = recording ? recording.isOpening : isClosing;
     controls.chatMic.ariaPressed = String(isRecording);
     controls.chatSend.disabled = controls.chatAttach.disabled = controls.chatCamera.disabled = pendingActs.has(chat.part);
     controls.chatAttach.hidden = controls.chatCamera.hidden = isRecording || state.closed;
+    const isPendingSelection = selected?.part === chat.part;
     const answered = answering(chat.part);
-    controls.chatReplyText.textContent = answered ? firstLineOf(answered) : "";
+    const replyLine = answered ? (firstLineOf(answered) || (isPendingSelection ? selected.summary : "")) : (isPendingSelection ? selected.summary : "");
+    controls.chatReplyText.textContent = replyLine;
+    const thumbUrl = isPendingSelection
+      ? (localMedia.get(selected.key) || (selected.id ? mediaURL(selected.id) : ""))
+      : (answered && (localMedia.has(answered) || logById.get(answered)?.has_media) ? mediaURL(answered) : "");
+    const hasThumb = Boolean(thumbUrl) && applyMediaSrc(controls.chatReplyThumb, thumbUrl);
+    controls.chatReplyThumb.hidden = !hasThumb;
+    controls.chatRedraw.hidden = !(isPendingSelection || drawing?.isDrawn) || state.closed || isRecording;
     controls.chatReplyRow.hidden = !controls.chatReplyText.textContent || state.closed;
     controls.chatText.disabled = state.closed;
     controls.chatText.placeholder = state.closed ? "This board is read-only." : chat.isCommand && chat.ask ? chat.ask
@@ -1413,32 +1789,91 @@
     controls.chatClose.disabled = isRecording;
   }
 
+  function rowSignature(entry, folded, latestReply, previous) {
+    const edit = folded.edits.get(entry.id) ?? "";
+    const status = folded.statuses.get(entry.id);
+    const react = folded.reactions.get(entry.id) ?? "";
+    const approved = folded.approved.has(entry.id) ? 1 : 0;
+    const isApp = approving.has(entry.id) ? 1 : 0;
+    const isLatest = entry.id === latestReply ? 1 : 0;
+    const speech = speechState?.id === entry.id ? speechState.state : "";
+    const media = localMedia.get(entry.id) ?? (entry.has_media ? entry.media_mime || "1" : "");
+    const prevId = previous?.id ?? 0;
+    return `${entry.op}|${entry.text ?? ""}|${edit}|${status?.status ?? entry.status ?? ""}|${status?.text ?? ""}|${react}|${approved}|${isApp}|${isLatest}|${speech}|${media}|${state.closed ? 1 : 0}|${prevId}`;
+  }
+
   /** The open part's rows: its lines from the log (edits, statuses and reactions folded in), the owner's recordings C3 hasn't
-   *  logged yet, and the owner's comment or quick answer on its way. */
+   *  logged yet, and the owner's comment or quick answer on its way. Reuses unchanged DOM nodes by key. */
   function threadRows(part) {
-    const folded = { edits: new Map(), statuses: new Map(), reactions: new Map(), approved: new Set(), logged: new Set() };
-    for (const entry of state.log) {
-      folded.logged.add(entry.id);
-      if (entry.op === "edit" && entry.dir === "out") folded.edits.set(entry.id, entry.text);
-      if (entry.op === "edit" && entry.dir === "in" && entry.status) folded.statuses.set(entry.id, entry);
-      if (entry.op === "reaction" || entry.op === "react") folded.reactions.set(entry.ref, `${folded.reactions.get(entry.ref) ?? ""}${entry.text}`);
-      if (entry.op === "approve") folded.approved.add(entry.ref);
+    if (renderedChatPart !== part) {
+      renderedChatPart = part;
+      renderedRows.clear();
     }
+    const folded = { edits: outEditsById, statuses: inStatusById, reactions: reactionsByRef, approved: approvedRefs, logged: logById };
     const lines = state.log.filter((entry) => entry.part === part && THREAD_OPS.has(entry.op));
     const latestReply = lines.findLast(isReply)?.id;
+    const activeKeys = new Set();
     const rows = lines.flatMap((entry, index) => {
-      const row = rowOf(entry, folded, latestReply);
-      if (row.classList.contains("msg")) answerable(row, entry, lines[index - 1]);
-      return entry.id === chat.unreadFrom ? [element("li", "unread-line", "Unread"), row] : [row];
+      const key = `msg:${entry.id}`;
+      activeKeys.add(key);
+      const sig = rowSignature(entry, folded, latestReply, lines[index - 1]);
+      let cached = renderedRows.get(key);
+      let row;
+      if (cached && cached.sig === sig) {
+        row = cached.node;
+      } else {
+        row = rowOf(entry, folded, latestReply);
+        if (row.classList.contains("msg")) answerable(row, entry, lines[index - 1]);
+        renderedRows.set(key, { sig, node: row });
+      }
+      if (entry.id === chat.unreadFrom) {
+        const uKey = `unread:${entry.id}`;
+        activeKeys.add(uKey);
+        const uCached = renderedRows.get(uKey);
+        if (uCached) return [uCached.node, row];
+        const pair = entry.id === chat.unreadFrom ? [element("li", "unread-line", "Unread"), row] : [row];
+        renderedRows.set(uKey, { sig: "unread", node: pair[0] });
+        return pair;
+      }
+      return [row];
     });
     for (const voice of uploads.values()) {
-      if (voice.part === part && !(voice.id && folded.logged.has(voice.id))) rows.push(voiceRow({ ...voice, upload: voice }, folded));
+      if (voice.part === part && !(voice.id && folded.logged.has(voice.id))) {
+        const key = `voice:${voice.key}`;
+        activeKeys.add(key);
+        const sig = `${voice.status}|${voice.error ?? ""}|${voice.attempt ?? 0}`;
+        const cached = renderedRows.get(key);
+        if (cached && cached.sig === sig) rows.push(cached.node);
+        else {
+          const node = voiceRow({ ...voice, upload: voice }, folded);
+          renderedRows.set(key, { sig, node });
+          rows.push(node);
+        }
+      }
     }
     const pending = pendingActs.get(part);
     if (pending && !(pending.id && folded.logged.has(pending.id))) {
-      const sent = pending.progress === undefined ? "" : ` ${Math.round(pending.progress * 100)}%`;
-      rows.push(element("li", "msg mine", pending.ref && quoteHeader(pending.ref), pending.file && fileLabel(pending.file),
-        pending.text && foldedBody(pending.text, pending.id ?? pending.key), element("div", "meta", `sending…${sent}`)));
+      const key = `pending:${pending.key}`;
+      activeKeys.add(key);
+      const sig = `${pending.key}|${pending.ref ?? 0}|${pending.text ?? ""}|${pending.file?.name ?? ""}|${pending.url ?? ""}`;
+      const cached = renderedRows.get(key);
+      if (cached && cached.sig === sig) {
+        rows.push(cached.node);
+      } else {
+        const sent = pending.progress === undefined ? "" : ` ${Math.round(pending.progress * 100)}%`;
+        const progressNode = document.createTextNode(`sending…${sent}`);
+        pendingProgressNodes.set(part, progressNode);
+        if (pending.url) localMedia.set(pending.key, pending.url);
+        const node = element("li", "msg mine", pending.ref && quoteHeader(pending.ref), pending.file && fileLabel(pending.file),
+          pending.text && foldedBody(pending.text, pending.id ?? pending.key), pending.url && mediaThumb(pending.key, "Photo"), element("div", "meta", progressNode));
+        renderedRows.set(key, { sig, node });
+        rows.push(node);
+      }
+    } else {
+      pendingProgressNodes.delete(part);
+    }
+    for (const key of renderedRows.keys()) {
+      if (!activeKeys.has(key)) renderedRows.delete(key);
     }
     return rows;
   }
@@ -1454,8 +1889,11 @@
     }
     if (entry.op === "page") return element("li", "note", "The agent updated the page.");
     if (entry.op === "voice_ended") return element("li", "note", entry.text);
-    if (entry.op === "pencil") return element("li", "msg mine", element("span", "label", "Magic Pencil"), element("div", "body", entry.text.replace(/^Magic Pencil: /, "")), meta(entry));
-    if (entry.op === "file") return element("li", "msg mine", fileLabel(entry), entry.text && foldedBody(entry.text, entry.id), meta(entry));
+    if (entry.op === "pencil") return element("li", "msg mine", element("span", "label", "Magic Pencil"),
+      (entry.has_media || localMedia.has(entry.id)) && mediaThumb(entry.id, "Marked area"),
+      element("div", "body", entry.text.replace(/^Magic Pencil: /, "")), meta(entry));
+    if (entry.op === "file") return element("li", "msg mine", fileLabel(entry), entry.text && foldedBody(entry.text, entry.id),
+      (entry.has_media || localMedia.has(entry.id)) && mediaThumb(entry.id, "Photo"), meta(entry));
     if (entry.from_page) return element("li", "msg page", element("span", "label", "Sent by the page"), element("div", "body", entry.text), meta(entry));
     return element("li", "msg mine", foldedBody(entry.text, entry.id), meta(entry)); // the owner's comment or quick answer
   }
@@ -1560,11 +1998,12 @@
 
   /** Message id's first line as its row reads, or "" once the log no longer holds it. */
   function firstLineOf(id) {
-    const entry = state.log.find((line) => line.id === id && line.op !== "edit");
+    const entry = logById.get(id);
     if (!entry) return "";
     if (entry.op === "message") return snippetOf(entry);
     if (entry.op === "file") return `📎 ${entry.name}`;
-    const heard = state.log.findLast((line) => line.id === id && line.status === "heard")?.text;
+    const status = inStatusById.get(id);
+    const heard = status?.status === "heard" ? status.text : undefined;
     return (entry.op === "voice" ? heard ?? "🎤 Voice note" : entry.text).trim().split("\n")[0];
   }
 
@@ -1576,10 +2015,12 @@
     if (!isTouch()) controls.chatText.focus();
   }
 
-  /** The message the owner answers on part, while the log still holds it: one that left the log is dropped, so nothing
-   *  sends a ref C3 would refuse. */
+  /** The message the owner answers on part, trusting an active selection's id even before SSE echoes it into the log,
+   *  and otherwise keeping only ids the log still holds. */
   function answering(part) {
-    if (!state.log.some((line) => line.id === replies.get(part) && line.op !== "edit")) replies.delete(part);
+    if (selected?.part === part && selected.id) return selected.id;
+    const ref = replies.get(part);
+    if (ref && !logById.has(ref)) replies.delete(part);
     return replies.get(part);
   }
 
@@ -1632,7 +2073,11 @@
     if (chat?.part === part) scrollChat();
     const { value, error } = await post();
     if (unfolded.delete(key) && value?.id) unfolded.add(value.id); // unfolded while sending: it stays open once it has its id
-    if (error || state.log.some((entry) => entry.id === value.id)) pendingActs.delete(part); // its line may already be in
+    if (pending.url) {
+      if (!error && value?.id) localMedia.set(value.id, pending.url);
+      localMedia.delete(key);
+    }
+    if (error || logById.has(value?.id)) pendingActs.delete(part); // its line may already be in
     else pendingActs.set(part, { ...pendingActs.get(part), id: value.id });
     drawChat();
     return error ?? "";
@@ -1644,15 +2089,17 @@
     const part = chat.part, text = controls.chatText.value.trim();
     if (trays.has(part)) return sendTray(part, text);
     if (!text || state.closed || pendingActs.has(part)) return;
-    const quote = quotes.get(part), ref = answering(part), isCommand = chat.isCommand;
+    const quote = quotes.get(part), ref = answering(part), sel = selected?.part === part ? selected : null, isCommand = chat.isCommand;
     drafts.delete(part);
     quotes.delete(part);
     replies.delete(part);
     controls.chatText.value = "";
     if (isCommand) sentCommand(part);
-    const error = await deliver(part, { text, ref }, () => tracked(part, isCommand,
-      postChecked({ op: "comment", part, text, ...(quote && { quote }), ...(ref && { ref }) })));
-    if (error) giveBack(part, { text, quote, ref }, error, isCommand);
+    const error = await deliver(part, { text, ref }, async () => {
+      const finalRef = await resolveSelectionRef(sel, ref);
+      return tracked(part, isCommand, postChecked({ op: "comment", part, text, ...(quote && { quote }), ...(finalRef && { ref: finalRef }) }));
+    });
+    if (error) giveBack(part, { text, quote, ref: sel?.id ?? ref }, error, isCommand);
   }
 
   /** An act's outcome, told to the narration first when it is a command. */
@@ -1675,28 +2122,31 @@
   }
 
   async function sendTrayItems(part, text) {
-    const items = trays.get(part) ?? [], ref = answering(part), isCommand = chat.isCommand;
+    const items = trays.get(part) ?? [], ref = answering(part), sel = selected?.part === part ? selected : null, isCommand = chat.isCommand;
     trays.delete(part);
     drafts.delete(part);
     replies.delete(part);
     controls.chatText.value = "";
     if (isCommand) sentCommand(part);
+    const finalRef = await resolveSelectionRef(sel, ref);
     let caption = text;
     const giveBackFrom = (index, error) => {
       trays.set(part, [...items.slice(index), ...(trays.get(part) ?? [])]); // what didn't go waits in the tray again
-      giveBack(part, { text: caption, ref }, error, isCommand);
+      giveBack(part, { text: caption, ref: finalRef }, error, isCommand);
     };
     if (encodeURIComponent(caption).length > LIMITS.captionBytes) {
-      const { error } = await tracked(part, isCommand, postChecked({ op: "comment", part, text: caption, ...(ref && { ref }) }));
+      const { error } = await tracked(part, isCommand, postChecked({ op: "comment", part, text: caption, ...(finalRef && { ref: finalRef }) }));
       if (error) return giveBackFrom(0, error);
       caption = "";
     }
     for (const [index, item] of items.entries()) {
       const { file } = item;
-      const error = await deliver(part, { text: caption, ref, file: { name: file.name, size: file.size } },
-        () => tracked(part, isCommand, postFile(part, file, caption, ref)));
+      const isImage = Boolean(item.url && file.type.startsWith("image/"));
+      const error = await deliver(part, { text: caption, ref: finalRef, file: { name: file.name, size: file.size }, ...(isImage && { url: item.url }) },
+        () => tracked(part, isCommand, postFile(part, file, caption, finalRef)));
       if (error) return giveBackFrom(index, error);
-      if (item.url) URL.revokeObjectURL(item.url);
+      // Keep image blob URLs cached in localMedia (set inside deliver) so the chat bubble renders instantaneously; revoke others.
+      if (item.url && !isImage) URL.revokeObjectURL(item.url);
       caption = "";
     }
     return undefined;
@@ -1725,7 +2175,7 @@
     approving.add(id);
     drawChat();
     const { error } = await postChecked({ op: "approve", ref: id, part });
-    if (error || state.log.some((entry) => entry.op === "approve" && entry.ref === id)) approving.delete(id);
+    if (error || approvedRefs.has(id)) approving.delete(id);
     showChatError(error ? `Not approved: ${CHAT_REASONS[error] ?? error}.` : "");
     drawChat();
   }
@@ -1735,7 +2185,8 @@
     if (isTyping) typingTimer = setTimeout(() => setTyping(false), TYPING_MS);
     if (state.typing === isTyping && !isStatusNew) return;
     state.typing = isTyping;
-    drawStatus();
+    if (isStatusNew) drawStatus();
+    else drawTypingIndicator();
     if (isFrameReady) toFrame({ c3: "status", status: frameStatus() });
   }
 
@@ -1744,6 +2195,15 @@
     if (!isSynced) return early.push([kind, data]);
     if (kind === "notice") {
       notify(data.text); // the shell only: never the frame
+    } else if (kind === "media") {
+      if (Number.isSafeInteger(data?.id) && data.id > 0) {
+        const entry = logById.get(data.id);
+        if (entry) {
+          entry.has_media = true;
+          if (typeof data.mime === "string") entry.media_mime = data.mime;
+          if (!isBatching) patchChatRow(data.id);
+        }
+      }
     } else if (kind === "status") {
       if (data.live !== state.live || data.closed !== state.closed) notify("");
       if (data.closed && recording) {
@@ -1756,31 +2216,39 @@
     } else if (data.seq > lastSeq) {
       lastSeq = data.seq;
       state.log.push(data);
-      state.log.splice(0, state.log.length - LIMITS.logEntries);
+      if (state.log.length > LIMITS.logEntries) {
+        state.log.splice(0, state.log.length - LIMITS.logEntries);
+        rebuildLogIndex();
+      } else {
+        indexEntry(data);
+      }
       if (data.dir === "out" && (kind === "message" || kind === "page")) setTyping(false);
       if (isLive && data.dir === "out" && kind === "message") readAloud(data.id);
       if (pendingActs.get(data.part)?.id === data.id) pendingActs.delete(data.part); // the owner's line is in: its row is the log's now
       for (const [key, voice] of uploads) if (voice.id === data.id) uploads.delete(key); // so is a recording's
       if (data.op === "approve") approving.delete(data.ref); // and an approve's: its button is gone for good
       if (chat && isReply(data) && data.part === chat.part) markRead(chat.part); // the owner is looking at it
-      followNarration(data, isLive);
-      if (kind === "page" && chat && isApproveOn(data.reply_to, chat.part) && !drafts.get(chat.part)) closeChat(); // show the change
+      if (!isBatching) followNarration(data, isLive);
+      if (kind === "page" && chat && isApproveOn(data.reply_to, chat.part) && !drafts.get(chat.part)) closeChat(true); // show the change
       if (kind === "page") {
         state.rev = data.rev;
         pages = pages.then(() => showPage(data));
       } else if (isFrameReady) {
         toFrame({ c3: "entry", kind, entry: data });
       }
-      drawBadge();
-      drawChat();
+      if (!isBatching) {
+        drawBadge();
+        drawChat();
+      }
     }
   }
 
-  const isApproveOn = (id, part) => state.log.some((entry) => entry.id === id && entry.dir === "in" && entry.op === "approve" && entry.part === part);
+  const isApproveOn = (id, part) => approvesById.get(id) === part;
 
   /** Hands the frame the previous and the new stored text; when that can't be done, reloads the frame. */
   async function showPage(entry) {
-    const next = await readPage(entry.rev);
+    const next = entry.rev === loadedPageRev && pageText !== null ? pageText : await readPage(entry.rev);
+    if (next !== null) loadedPageRev = entry.rev;
     const title = readTitles(next)?.title.trim();
     if (title) state.title = title;
     drawStatus();
@@ -1831,15 +2299,21 @@
     return problem ? { error: problem } : postAct(body);
   }
 
-  /** Uploads a file act (its fields as headers), its row showing how much has gone; a 503 or a lost connection is retried with
-   *  the same client id, so C3 takes it once. */
+  /** Uploads a file act (its fields as headers), throttling progress updates via rAF on only its progress textNode;
+   *  a 503 or a lost connection is retried with the same client id, so C3 takes it once. */
   async function postFile(part, file, caption, ref) {
     const headers = { "X-Client-Id": randomID(), "X-Board-Part": part, "X-File-Name": encodeURIComponent(file.name),
       ...(caption && { "X-Caption": encodeURIComponent(caption) }), ...(ref && { "X-Reply-To": String(ref) }) };
     for (let attempt = 0; ; attempt++) {
       const reply = await sendBody(`${base}/file`, headers, file, (progress) => {
         if (pendingActs.has(part)) pendingActs.set(part, { ...pendingActs.get(part), progress });
-        drawChat();
+        if (progressRafs.has(part)) return;
+        progressRafs.set(part, requestAnimationFrame(() => {
+          progressRafs.delete(part);
+          const node = pendingProgressNodes.get(part);
+          const cur = pendingActs.get(part);
+          if (node && cur && cur.progress !== undefined) node.textContent = `sending… ${Math.round(cur.progress * 100)}%`;
+        }));
       });
       if (reply.status === 202) return { value: { id: reply.id } };
       if (reply.status && reply.status !== 503 || attempt === RETRIES) return { error: reply.error || (reply.status ? RULES[reply.status] ?? "unavailable" : "offline") };
@@ -1894,6 +2368,7 @@
     const { op, call, body, value, dock, hasText } = message;
     if (op === "hello") return sendReady();
     if (op === "pencil") return pencilAnswers.get(message.key)?.(value);
+    if (op === "pencil_crop") return onPencilCrop(message);
     if (op === "scroll") return followScroll(value);
     if (op === "reload") return reloadFrame();
     if (op === "chat") {
@@ -1953,7 +2428,7 @@
   });
   controls.talk.addEventListener("click", () => {
     controls.panel.hidePopover?.();
-    if (openChat(GENERAL, null)) notify("Stop recording first.", false);
+    if (openChat(GENERAL, null, true)) notify("Stop recording first.", false);
   });
 
   /** A real press on one of the shell's own mics, judged when it went down: it must have begun on this mic once the mic
@@ -2008,7 +2483,7 @@
   addEventListener("pointercancel", onMicRelease);
   controls.cancel.addEventListener("click", () => recording?.stop(true));
   controls.chatCancel.addEventListener("click", () => recording?.stop(true));
-  controls.chatClose.addEventListener("click", closeChat);
+  controls.chatClose.addEventListener("click", () => closeChat(true));
   controls.chatSend.addEventListener("click", sendText);
   controls.chatNew.addEventListener("click", scrollChat);
   controls.chatScroll.addEventListener("scroll", () => {
@@ -2021,8 +2496,23 @@
   });
   controls.chatDropReply.addEventListener("click", () => {
     replies.delete(chat.part);
+    if (selected?.part === chat.part) {
+      selected = null;
+      if (drawing?.isDrawn) stopPencil();
+    }
     drawComposer();
   });
+  controls.chatRedraw.addEventListener("click", (event) => {
+    if (!event.isTrusted) return;
+    startPencil(selected?.kind ?? drawing?.kind ?? "freeform");
+  });
+  controls.chatReplyThumb.addEventListener("click", () => {
+    const key = selected?.part === chat?.part ? (localMedia.has(selected.key) ? selected.key : selected.id) : answering(chat?.part);
+    const url = key ? mediaURL(key) : "";
+    if (url) openLightbox(url);
+  });
+  controls.lightboxClose.addEventListener("click", closeLightbox);
+  controls.lightbox.addEventListener("click", (event) => { if (event.target === controls.lightbox) closeLightbox(); });
   controls.chatLines.addEventListener("pointerdown", onRowPress);
   // Only the owner's tap on the paperclip or the camera opens the browser's own picker or the camera, and only what
   // they pick or take joins the tray, to be sent with Send.
@@ -2042,13 +2532,13 @@
     scrollChat();
   });
   controls.magicAttach.addEventListener("click", (event) => {
-    if (event.isTrusted && !openCommand(commandPart(), COMMAND_ASK)) controls.chatFile.click();
+    if (event.isTrusted && !openCommand(commandPart(), selected ? "Say or type what to change in the marked area." : COMMAND_ASK)) controls.chatFile.click();
   });
   controls.magicCamera.addEventListener("click", (event) => {
-    if (event.isTrusted && !openCommand(commandPart(), COMMAND_ASK)) openCamera();
+    if (event.isTrusted && !openCommand(commandPart(), selected ? "Say or type what to change in the marked area." : COMMAND_ASK)) openCamera();
   });
   controls.magicChat.addEventListener("click", () => {
-    if (openChat(selected?.part ?? GENERAL, null)) notify("Stop recording first.", false);
+    if (openChat(selected?.part ?? GENERAL, null, true)) notify("Stop recording first.", false);
   });
   controls.magicNarrate.addEventListener("click", (event) => setNarration(!isReadingAloud, event));
   controls.cameraClose.addEventListener("click", closeCamera);
@@ -2077,9 +2567,10 @@
   });
   addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || isPanelOpen) return;
-    if (camera) closeCamera();
+    if (!controls.lightbox.hidden) closeLightbox();
+    else if (camera) closeCamera();
     else if (drawing) stopPencil();
-    else if (chat) closeChat();
+    else if (chat) closeChat(true);
   });
   controls.pencil.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
@@ -2102,7 +2593,7 @@
   controls.narrationOpen.addEventListener("click", () => {
     const part = narration?.part;
     hideNarration();
-    if (part && openChat(part, null)) notify("Stop recording first.", false);
+    if (part && openChat(part, null, true)) notify("Stop recording first.", false);
   });
   controls.narrationPlay.addEventListener("click", () => { if (narration?.reply) speakForPage(isNarrationPlaying() ? null : narration.reply); });
   document.addEventListener("visibilitychange", watchReading);
@@ -2119,12 +2610,29 @@
   addEventListener("resize", drawVoice);
   addEventListener("beforeunload", (event) => { if (recording || sending.size) event.preventDefault(); });
 
-  // The stream carries no log line it missed while down (a tab that saw no `id:` sends no Last-Event-ID), so each
-  // open re-reads /state; C3 registers the stream before answering, so that /state holds every line it won't carry.
+  // Fetch /state on first load or when an EventSource hasn't received an event id yet (so no Last-Event-ID is sent).
+  // Once Last-Event-ID is established, SSE auto-reconnect replays missed events incrementally without re-fetching /state.
   function connect() {
     const stream = new EventSource(`${base}/events`);
-    for (const kind of STREAM_KINDS) stream.addEventListener(kind, (event) => receive(kind, JSON.parse(event.data)));
-    stream.addEventListener("open", () => sync(stream));
+    let seenStreamId = false;
+    for (const kind of STREAM_KINDS) {
+      stream.addEventListener(kind, (event) => {
+        if (event.lastEventId) seenStreamId = true;
+        const data = JSON.parse(event.data);
+        if (isSynced && data?.seq && lastSeq > 0 && data.seq > lastSeq + 1) {
+          sync(stream);
+          return;
+        }
+        receive(kind, data);
+      });
+    }
+    stream.addEventListener("open", () => {
+      if (!state || !seenStreamId) sync(stream);
+      else {
+        retryMs = RETRY_MS;
+        drawStatus();
+      }
+    });
     stream.addEventListener("error", () => {
       if (state) showOffline("Reconnecting…");
       if (stream.readyState === EventSource.CLOSED) reconnect(); // a refused reconnect: the browser stops trying
@@ -2168,30 +2676,41 @@
   function begin(fresh) {
     state = { ...fresh, typing: false };
     lastSeq = state.log.at(-1)?.seq ?? 0;
+    rebuildLogIndex();
     marks = loadMarks(state.log);
     drawStatus();
     const { rev } = state;
     pages = pages.then(async () => {
       pageText = rev > 0 ? await readPage(rev) : null;
+      if (pageText !== null) loadedPageRev = rev;
       readTitles(pageText);
       drawBadge();
     });
     reloadFrame();
   }
 
-  /** After a reconnect: the lines and status the stream missed, through receive(), which drops lines already held. */
+  /** After a reconnect: the lines and status the stream missed, batched through receive() and rendered once. */
   function catchUp(fresh) {
     Object.assign(state, { cap: fresh.cap, title: fresh.title });
     const seen = lastSeq;
-    for (const entry of fresh.log) receive(entry.dir === "in" && entry.op !== "edit" ? "action" : entry.op, entry, false);
+    isBatching = true;
+    try {
+      for (const entry of fresh.log) receive(entry.dir === "in" && entry.op !== "edit" ? "action" : entry.op, entry, false);
+    } finally {
+      isBatching = false;
+    }
     const missed = fresh.log.findLast((entry) => entry.seq > seen && entry.dir === "out" && entry.op === "message");
     if (missed) readAloud(missed.id); // of the replies missed while away, only the newest is read
     receive("status", fresh);
+    drawBadge();
+    drawChat();
+    if (narration) drawNarration();
     if (fresh.rev === state.rev) return;
     const { rev } = fresh; // its page line fell out of the history: show that revision from scratch
     state.rev = rev;
     pages = pages.then(async () => {
       pageText = await readPage(rev);
+      if (pageText !== null) loadedPageRev = rev;
       readTitles(pageText);
       reloadFrame();
     });

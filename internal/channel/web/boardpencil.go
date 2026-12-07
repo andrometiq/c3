@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -34,6 +35,10 @@ const (
 	pencilMaxElements    = 12
 	pencilSelectorBytes  = 300
 	pencilTextRunes      = 160
+	pencilHeadingRunes   = 120
+	pencilAttrValueRunes = 120
+	pencilMaxAttrs       = 6
+	pencilMaxRawAttrs    = 12
 	pencilHashBytes      = 200
 	pencilWordsRunes     = 500
 	pencilMaxCoordinate  = 1e6
@@ -44,7 +49,20 @@ const (
 	pencilLinePrefix = "Magic Pencil selection"
 )
 
-var pencilTag = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+var (
+	pencilTag          = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9-]{0,47}$`)
+	pencilAllowedAttrs = map[string]bool{
+		"id":          true,
+		"role":        true,
+		"aria-label":  true,
+		"data-testid": true,
+		"name":        true,
+		"type":        true,
+		"href":        true,
+		"src":         true,
+		"alt":         true,
+	}
+)
 
 // pencilSelection is what the shell sends as a pencil act's selection,
 // decoded strictly: the shape in the frame's CSS pixels (its viewport), the
@@ -83,12 +101,14 @@ type pencilBox struct {
 // in the page, its tag, its first words, the board part it sits in, its box in
 // viewport pixels and how much of that box the shape covers (0 to 1).
 type pencilElement struct {
-	Selector string    `json:"selector"`
-	Tag      string    `json:"tag"`
-	Text     string    `json:"text,omitempty"`
-	Part     string    `json:"part,omitempty"`
-	Box      pencilBox `json:"box"`
-	Coverage float64   `json:"coverage,omitempty"`
+	Selector string            `json:"selector"`
+	Tag      string            `json:"tag"`
+	Text     string            `json:"text,omitempty"`
+	Part     string            `json:"part,omitempty"`
+	Heading  string            `json:"heading,omitempty"`
+	Attrs    map[string]string `json:"attrs,omitempty"`
+	Box      pencilBox         `json:"box"`
+	Coverage float64           `json:"coverage,omitempty"`
 }
 
 // pencilRecord is the selection as C3 keeps and sends it: the checked fields,
@@ -161,14 +181,54 @@ func (element pencilElement) check() (pencilElement, bool) {
 	if element.Selector == "" || len(element.Selector) > pencilSelectorBytes || !isOneLine(element.Selector) ||
 		!pencilTag.MatchString(element.Tag) || element.Part != "" && !channel.IsValidBoardPart(element.Part) ||
 		!utf8.ValidString(element.Text) || utf8.RuneCountInString(element.Text) > pencilTextRunes ||
+		!utf8.ValidString(element.Heading) || len(element.Attrs) > pencilMaxRawAttrs ||
 		!areInRange(box.X, box.Y, box.Width, box.Height) || box.Width < 0 || box.Height < 0 ||
 		math.IsNaN(element.Coverage) || element.Coverage < 0 || element.Coverage > 1 {
 		return pencilElement{}, false
 	}
 	element.Text = oneLine(element.Text)
+	element.Heading = trimRunes(oneLine(element.Heading), pencilHeadingRunes)
+	if len(element.Attrs) > 0 {
+		keys := make([]string, 0, len(element.Attrs))
+		for k := range element.Attrs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		cleaned := make(map[string]string, min(len(keys), pencilMaxAttrs))
+		for _, k := range keys {
+			v := element.Attrs[k]
+			if !utf8.ValidString(v) {
+				return pencilElement{}, false
+			}
+			if !pencilAllowedAttrs[k] {
+				continue
+			}
+			v = trimRunes(oneLine(v), pencilAttrValueRunes)
+			if v == "" {
+				continue
+			}
+			cleaned[k] = v
+			if len(cleaned) == pencilMaxAttrs {
+				break
+			}
+		}
+		if len(cleaned) == 0 {
+			element.Attrs = nil
+		} else {
+			element.Attrs = cleaned
+		}
+	}
 	element.Box = pencilBox{math.Round(box.X), math.Round(box.Y), math.Round(box.Width), math.Round(box.Height)}
 	element.Coverage = math.Round(element.Coverage*100) / 100
 	return element, true
+}
+
+func trimRunes(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	return string(runes[:limit])
 }
 
 func areInRange(numbers ...float64) bool {
@@ -272,34 +332,65 @@ func (c *Channel) handleBoardPencil(w http.ResponseWriter, viewer boardViewer, n
 }
 
 // logPencil logs a new pencil act under its client_id record, or returns the
-// id an earlier one with the same content got.
+// id an earlier one with the same content got. It releases clientMu before
+// taking the board lock / performing log disk I/O.
 func (c *Channel) logPencil(key clientMessageKey, content string, number int64, act boardAct, from string) (int64, error) {
+	now := c.now()
 	hash := textHash(content)
 	c.clientMu.Lock()
-	defer c.clientMu.Unlock()
-	if record := c.boardClientMessages[key]; record != nil && c.now().Sub(record.created) < clientMessageTTL {
-		if record.textHash != hash || record.kind != "" {
-			return record.messageID, errClientIDConflict
+	for existingKey, existing := range c.boardClientMessages {
+		if now.Sub(existing.created) >= clientMessageTTL {
+			delete(c.boardClientMessages, existingKey)
 		}
-		return record.messageID, nil
 	}
+	record := c.boardClientMessages[key]
+	if record == nil {
+		record = &clientMessage{textHash: hash, created: now}
+		c.boardClientMessages[key] = record
+	}
+	c.clientMu.Unlock()
+
+	record.mu.Lock()
+	if record.kind != "" || record.textHash != hash {
+		messageID := record.messageID
+		record.mu.Unlock()
+		return messageID, errClientIDConflict
+	}
+	if record.status != 0 {
+		messageID := record.messageID
+		record.mu.Unlock()
+		return messageID, nil
+	}
+
 	var messageID int64
 	err := c.board.withOpenBoard(number, func(board *boardState) error {
 		view := c.board.view(board)
-		record := act.Selection.record(view.Link, board.record.Rev, board.record.Title)
+		selRecord := act.Selection.record(view.Link, board.record.Rev, board.record.Title)
 		var selection bytes.Buffer
 		encoder := json.NewEncoder(&selection)
 		encoder.SetEscapeHTML(false) // selectors read as written: "#pricing > h2", not "\u003e"
-		if err := encoder.Encode(record); err != nil {
+		if err := encoder.Encode(selRecord); err != nil {
 			return err
 		}
 		messageID = board.nextID()
-		return c.board.appendLocked(board, boardLogEntry{Dir: "in", ID: messageID, Op: "pencil", Part: act.Part, Text: record.summary(),
+		return c.board.appendLocked(board, boardLogEntry{Dir: "in", ID: messageID, Op: "pencil", Part: act.Part, Text: selRecord.summary(),
 			From: from, Selection: bytes.TrimSpace(selection.Bytes())})
 	})
 	if err != nil {
+		record.mu.Unlock()
+		c.clientMu.Lock()
+		if current := c.boardClientMessages[key]; current == record {
+			current.mu.Lock()
+			if current.status == 0 {
+				delete(c.boardClientMessages, key)
+			}
+			current.mu.Unlock()
+		}
+		c.clientMu.Unlock()
 		return 0, err
 	}
-	c.boardClientMessages[key] = &clientMessage{messageID: messageID, textHash: hash, status: http.StatusAccepted, created: c.now()}
+	record.messageID = messageID
+	record.status = http.StatusAccepted
+	record.mu.Unlock()
 	return messageID, nil
 }

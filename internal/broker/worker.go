@@ -534,8 +534,13 @@ func (w *RouteWorker) run(ctx context.Context) {
 					continue
 				}
 				if debTimer == nil {
-					debTimer = time.NewTimer(w.debounceWindow())
-					debC = debTimer.C
+					if window := w.debounceWindow(); window <= 0 {
+						flushDeb()
+						continue
+					} else {
+						debTimer = time.NewTimer(window)
+						debC = debTimer.C
+					}
 				}
 			case JobOutbound:
 				w.dispatchOutbound(ctx, job.Outbound)
@@ -2518,11 +2523,35 @@ func replacePendingVoiceSegment(text, fileID, segment string) string {
 	return text[:idx] + segment + text[idx+len(placeholder):]
 }
 
+func voiceRevisionBoardMetadata(text string) []string {
+	if text == "" {
+		return nil
+	}
+	var kept []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "[board ") || strings.HasPrefix(line, "Magic Pencil selection ") {
+			kept = append(kept, line)
+		}
+	}
+	return kept
+}
+
 func voiceRevisionInbound(source c3types.Inbound, messageID int64, segment string) *c3types.Inbound {
+	var replyTo *c3types.ReplyContext
+	if source.ReplyTo != nil {
+		cp := *source.ReplyTo
+		replyTo = &cp
+	}
+	text := fmt.Sprintf("[transcript update for voice message %d]\n%s", messageID, segment)
+	if source.Channel == channel.BoardChannelName {
+		if meta := voiceRevisionBoardMetadata(source.Text); len(meta) > 0 {
+			text = strings.Join(meta, "\n") + "\n" + text
+		}
+	}
 	return &c3types.Inbound{
 		Channel: source.Channel, ChatID: source.ChatID, TopicID: source.TopicID,
-		MessageID: messageID, Sender: source.Sender,
-		Text:      fmt.Sprintf("[transcript update for voice message %d]\n%s", messageID, segment),
+		MessageID: messageID, Sender: source.Sender, ReplyTo: replyTo,
+		Text:      text,
 		Timestamp: time.Now(), ConvKind: source.ConvKind,
 		Attachments: append([]c3types.Attachment(nil), source.Attachments...),
 	}
@@ -3047,14 +3076,15 @@ func (w *RouteWorker) sttPrefix(chanName string) string {
 }
 
 func (w *RouteWorker) debounceWindow() time.Duration {
-	if w.broker == nil || w.broker.Mappings() == nil {
-		return defaultDebounceWindow
+	if w.broker != nil && w.broker.Mappings() != nil {
+		if cc, ok := w.broker.Mappings().Channels[w.key.Channel]; ok && cc.DebounceMS > 0 {
+			return time.Duration(cc.DebounceMS) * time.Millisecond
+		}
 	}
-	cc, ok := w.broker.Mappings().Channels[w.key.Channel]
-	if !ok || cc.DebounceMS <= 0 {
-		return defaultDebounceWindow
+	if w.key.Channel == channel.BoardChannelName {
+		return 0
 	}
-	return time.Duration(cc.DebounceMS) * time.Millisecond
+	return defaultDebounceWindow
 }
 
 func (w *RouteWorker) debounceMaxMessages() int {

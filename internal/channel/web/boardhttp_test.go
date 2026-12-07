@@ -844,3 +844,73 @@ func TestBoardBrowserHarness(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// /board/assets/board.js sends a strong SHA-256 ETag with Cache-Control: no-cache
+// and answers matching If-None-Match with 304 Not Modified; /page?rev=N sends an
+// immutable strong ETag (distinct for raw=1 vs SDK-inlined) while bare /page stays no-store.
+func TestBoardAssetAndRevisionETags(t *testing.T) {
+	c, _, cookie := newBoardTest(t)
+	plan := createBoard(t, c, "plan")
+	sendPage(t, c, plan.Number, "<!doctype html><p>rev 1</p>", 0)
+	sendPage(t, c, plan.Number, "<!doctype html><p>rev 2</p>", 0)
+	capToken := boardStateOf(t, c, cookie, "plan").Cap
+
+	// 1. /board/assets/board.js ETag + 304
+	firstAsset := httptest.NewRecorder()
+	c.routes().ServeHTTP(firstAsset, request(http.MethodGet, "/board/assets/board.js", "", cookie, false))
+	etag := firstAsset.Header().Get("ETag")
+	if firstAsset.Code != http.StatusOK || etag == "" || firstAsset.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("GET board.js=%d etag=%q cache=%q", firstAsset.Code, etag, firstAsset.Header().Get("Cache-Control"))
+	}
+	req304 := request(http.MethodGet, "/board/assets/board.js", "", cookie, false)
+	req304.Header.Set("If-None-Match", etag)
+	notMod := httptest.NewRecorder()
+	c.routes().ServeHTTP(notMod, req304)
+	if notMod.Code != http.StatusNotModified || notMod.Body.Len() != 0 {
+		t.Fatalf("GET board.js with If-None-Match=%d len=%d, want 304 empty", notMod.Code, notMod.Body.Len())
+	}
+	reqWeak := request(http.MethodGet, "/board/assets/board.js", "", cookie, false)
+	reqWeak.Header.Set("If-None-Match", "W/"+etag)
+	weak304 := httptest.NewRecorder()
+	c.routes().ServeHTTP(weak304, reqWeak)
+	if weak304.Code != http.StatusNotModified {
+		t.Fatalf("GET board.js with weak If-None-Match=%d, want 304", weak304.Code)
+	}
+
+	// 2. /board/plan/page?cap=...&rev=2 (SDK-inlined) vs raw=1 vs bare /page
+	revPage := getPage(c, "cap="+capToken+"&rev=2")
+	if revPage.Code != http.StatusOK || revPage.Header().Get("ETag") != `"board-rev-2"` ||
+		revPage.Header().Get("Cache-Control") != "private, max-age=3600, immutable" {
+		t.Fatalf("GET page?rev=2=%d etag=%q cache=%q", revPage.Code, revPage.Header().Get("ETag"), revPage.Header().Get("Cache-Control"))
+	}
+	revReq304 := request(http.MethodGet, "/board/plan/page?cap="+capToken+"&rev=2", "", nil, false)
+	revReq304.Header.Set("If-None-Match", `"board-rev-2"`)
+	revNotMod := httptest.NewRecorder()
+	c.routes().ServeHTTP(revNotMod, revReq304)
+	if revNotMod.Code != http.StatusNotModified || revNotMod.Body.Len() != 0 {
+		t.Fatalf("GET page?rev=2 with If-None-Match=%d len=%d, want 304 empty", revNotMod.Code, revNotMod.Body.Len())
+	}
+
+	// raw=1 has a distinct ETag so it does not collide with SDK-inlined cache entries.
+	rawReqMismatch := request(http.MethodGet, "/board/plan/page?cap="+capToken+"&rev=2&raw=1", "", nil, false)
+	rawReqMismatch.Header.Set("If-None-Match", `"board-rev-2"`)
+	raw200 := httptest.NewRecorder()
+	c.routes().ServeHTTP(raw200, rawReqMismatch)
+	if raw200.Code != http.StatusOK || raw200.Header().Get("ETag") != `"board-rev-2-raw"` ||
+		raw200.Header().Get("Cache-Control") != "private, max-age=3600, immutable" {
+		t.Fatalf("GET page?rev=2&raw=1=%d etag=%q cache=%q", raw200.Code, raw200.Header().Get("ETag"), raw200.Header().Get("Cache-Control"))
+	}
+	rawReq304 := request(http.MethodGet, "/board/plan/page?cap="+capToken+"&rev=2&raw=1", "", nil, false)
+	rawReq304.Header.Set("If-None-Match", `"board-rev-2-raw"`)
+	raw304 := httptest.NewRecorder()
+	c.routes().ServeHTTP(raw304, rawReq304)
+	if raw304.Code != http.StatusNotModified || raw304.Body.Len() != 0 {
+		t.Fatalf("GET page?rev=2&raw=1 with If-None-Match=%d len=%d, want 304 empty", raw304.Code, raw304.Body.Len())
+	}
+
+	// Bare /page (no rev) stays Cache-Control: no-store with no ETag.
+	bare := getPage(c, "cap="+capToken)
+	if bare.Code != http.StatusOK || bare.Header().Get("Cache-Control") != "no-store" || bare.Header().Get("ETag") != "" {
+		t.Fatalf("bare GET page=%d cache=%q etag=%q, want no-store and empty ETag", bare.Code, bare.Header().Get("Cache-Control"), bare.Header().Get("ETag"))
+	}
+}

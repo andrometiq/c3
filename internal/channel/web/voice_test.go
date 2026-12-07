@@ -150,6 +150,7 @@ func TestVoiceNoteAcceptsWAVIsIdempotentAndPrunes(t *testing.T) {
 	if mode := fileMode(t, voiceDirectory); mode.Perm() != 0o700 {
 		t.Fatalf("voice directory mode=%o", mode.Perm())
 	}
+	c.waitBackground()
 	entries, err := os.ReadDir(voiceDirectory)
 	if err != nil {
 		t.Fatal(err)

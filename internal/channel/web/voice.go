@@ -418,7 +418,9 @@ func (c *Channel) voiceDirectoryPath() (string, error) { return c.stateSubdirect
 
 // stateSubdirectory is name under the web state directory.
 func (c *Channel) stateSubdirectory(name string) (string, error) {
+	c.persistMu.Lock()
 	directory := c.stateDirectory
+	c.persistMu.Unlock()
 	if directory == "" {
 		var err error
 		directory, err = stateDir()
@@ -488,7 +490,53 @@ func (c *Channel) mintedFilePath(directoryName, fileID, extension string, requir
 	return path, nil
 }
 
-func (c *Channel) pruneVoiceFiles() { c.pruneStateFiles("voice", ".oga") }
+func (c *Channel) pruneVoiceFiles() { c.pruneStateFilesAsync("voice", ".oga") }
+
+// pruneStateFilesAsync triggers a debounced, non-blocking background prune for
+// directoryName so uploads never stall on directory scans or removals. At most
+// one prune runs per directory at a time, and at most once per pruneInterval.
+func (c *Channel) pruneStateFilesAsync(directoryName, extension string) {
+	keep := c.voiceRetention
+	if keep < 0 {
+		return
+	}
+	directory, err := c.stateSubdirectory(directoryName)
+	if err != nil {
+		return
+	}
+	c.lifecycleMu.Lock()
+	host := c.host
+	c.lifecycleMu.Unlock()
+	now := c.now()
+	c.pruneMu.Lock()
+	if c.pruneRunning == nil {
+		c.pruneRunning = make(map[string]bool)
+	}
+	if c.pruneLastAt == nil {
+		c.pruneLastAt = make(map[string]time.Time)
+	}
+	if c.pruneRunning[directoryName] {
+		c.pruneMu.Unlock()
+		return
+	}
+	if last := c.pruneLastAt[directoryName]; c.pruneInterval > 0 && !last.IsZero() && now.Sub(last) < c.pruneInterval {
+		c.pruneMu.Unlock()
+		return
+	}
+	c.pruneRunning[directoryName] = true
+	c.pruneLastAt[directoryName] = now
+	c.bgWg.Add(1)
+	c.pruneMu.Unlock()
+	go func() {
+		defer c.bgWg.Done()
+		defer func() {
+			c.pruneMu.Lock()
+			delete(c.pruneRunning, directoryName)
+			c.pruneMu.Unlock()
+		}()
+		pruneDirectoryFiles(directory, directoryName, extension, keep, host)
+	}()
+}
 
 // pruneStateFiles keeps the newest voiceRetention files with extension in the
 // named state directory.
@@ -501,6 +549,13 @@ func (c *Channel) pruneStateFiles(directoryName, extension string) {
 	if err != nil {
 		return
 	}
+	c.lifecycleMu.Lock()
+	host := c.host
+	c.lifecycleMu.Unlock()
+	pruneDirectoryFiles(directory, directoryName, extension, keep, host)
+}
+
+func pruneDirectoryFiles(directory, directoryName, extension string, keep int, logger stateLogger) {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return
@@ -533,8 +588,8 @@ func (c *Channel) pruneStateFiles(directoryName, extension string) {
 		return
 	}
 	for _, file := range files[keep:] {
-		if err := os.Remove(file.path); err != nil && c.host != nil {
-			c.host.Logf("web: prune retained %s %s: %v", directoryName, file.name, err)
+		if err := os.Remove(file.path); err != nil && logger != nil {
+			logger.Logf("web: prune retained %s %s: %v", directoryName, file.name, err)
 		}
 	}
 }

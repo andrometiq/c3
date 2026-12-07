@@ -407,6 +407,7 @@ func TestSessionLastSeenIsPersistedAtMostEveryFiveMinutes(t *testing.T) {
 	if _, _, ok := c.authenticate(request(http.MethodGet, "/", "", cookie, false), true); !ok {
 		t.Fatal("session did not authenticate")
 	}
+	c.waitBackground()
 	if got := readLastSeen(); !got.Equal(currentTime) {
 		t.Fatalf("last_seen=%s, want %s", got, currentTime)
 	}
