@@ -134,16 +134,18 @@ live page attaches a board under a new name.
 | `GET /board/<name>` | the shell: the page's frame filling the window, C3's status circle over its top-right corner, and C3's chat sheet when a part's chat is open |
 | `GET /board/<name>/state` | title, rev, frame capability, viewer, live, holder, waiting, closed, last 500 log entries |
 | `GET /board/<name>/page?cap=…` | the page with the SDK inlined; `&rev=N&raw=1` gives a stored revision as `text/plain` |
-| `GET /board/<name>/events` | SSE `message`, `edit`, `reaction`, `action`, `page`, `status`, `notice`; `id:` is the log seq, `Last-Event-ID` replays after it |
+| `GET /board/<name>/events` | SSE `message`, `edit`, `reaction`, `action`, `page`, `status`, `notice`, and `media` (`{id, mime}`: a Magic Pencil crop was stored for entry `id`); `id:` is the log seq, `Last-Event-ID` replays after it |
 | `POST /board/<name>/act` | `{client_id, op, …}`, op `comment`, `approve`, `tap`, `react` or `pencil` (a [selection](#magic-link-and-the-magic-pencil)); or a voice act (below); 202 `{id}` |
 | `POST /board/<name>/file` | the owner's file from C3's chat as the body (at most 20 MB), with headers `X-Client-Id`, `X-Board-Part`, `X-File-Name` and optionally `X-Caption` (both percent-encoded UTF-8; the caption at most 6 KB as sent, since a fronting proxy refuses large headers) and `X-Reply-To`; an act's checks and `client_id` retry (a reused id with other bytes is 409 before anything is kept); 202 `{id}` |
+| `POST /board/<name>/pencil/<id>/crop` | the owner's shell only (same origin): the [crop](#magic-link-and-the-magic-pencil) of pencil entry `<id>` as the body, PNG, WebP or JPEG by its bytes, at most 2 MiB, on an open board; 200 `{id, mime}`, 404 for an id that is no pencil entry, 413 `too_big`, 415 `unsupported_media_type` |
+| `GET /board/<name>/media/<id>` | the picture stored for entry `<id>`: a pencil entry's crop, or a PNG, JPEG, GIF or WebP file the owner sent (typed by its bytes); 404 for anything else |
 | `POST /board/<name>/close` | empty body; 204, or 500 `close_failed` (repeat to retry) |
 | `POST /board/<name>/speak` | `{id}`: the session's message `id` on this board, read aloud; 200 `{token}` (cached audio first), else 404, 429 `rate`, 503 `unavailable` |
 | `GET /board/<name>/audio/<token>` | that audio as MP3, under this board only; `…/audio/unlock` is C3's silent clip |
 
 Shell assets are under `/board/assets/`. Errors are `{"error": <rule>}`: `invalid` 400,
 `unauthorized` 401, `forbidden` 403, `not_found` 404, `closed` or `conflict` 409, `too_big` 413,
-`unreadable` 422, `rate` 429, `offline` 503 with `Retry-After`, `unavailable` 503 (no speech: none set
+`unsupported_media_type` 415, `unreadable` 422, `rate` 429, `offline` 503 with `Retry-After`, `unavailable` 503 (no speech: none set
 up, the provider failed or its queue is full).
 
 ## The chat and the circle
@@ -232,12 +234,13 @@ The mic, camera and files open the chat as a compact command bar (the page stays
 is one tap away) on the marked selection's part, else the board-level chat.
 
 **The pencil.** A tool's pick covers the page with the shell's drawing layer (Escape or the same tool
-again drops it; a mouse wheel still scrolls the page). The owner draws with a mouse, pen or finger; the
-shape stays drawn on the shell's canvas with marching dashes. The shell then asks the page's SDK, the
+again drops it; a mouse wheel or, on touch, two fingers still scroll the page). The owner draws with a mouse, pen
+or finger; the shape stays drawn on the shell's canvas with a dashed outline. The shell then asks the page's SDK, the
 only code that can read the frame's DOM, what lies under the shape: the visible outermost elements
 mostly (60 %, sampled on a grid finer for a larger box) inside it, a wrapper with one such child
-standing for the child, up to 12, each with a CSS selector, tag, first words, board part, box and
-coverage; the innermost element holding the whole shape; the words inside the shape (each word whose
+standing for the child, up to 12, each with a CSS selector, tag, first words, board part, box,
+coverage, nearest heading (120 runes) and up to 6 of its `id`, `role`, `aria-label`, `data-testid`, `name`, `type`,
+`href`, `src` and `alt` (120 runes each); the innermost element holding the whole shape; the words inside the shape (each word whose
 middle is in it, up to 500 runes); the viewport, scroll, document size and location hash. Points and
 boxes are the frame's viewport CSS pixels, so the window's scroll, zoom and pixel ratio don't move
 them. The shell draws a box over each found element (the container, dashed, when there is none), so
@@ -248,14 +251,16 @@ The shell posts the selection as an act, `{op: "pencil", part, selection: {shape
 scroll, document, hash, text, container, elements}}`, the part being the one the elements share, else the
 container's, else `page`. C3 checks every field (shape `freeform` with 3 to 200 points or
 `rectangle` with 4, numbers within ±10⁶, a positive viewport, at most 12 elements, selector 300
-bytes, text 160 runes, tag `^[a-z][a-z0-9-]{0,31}$`, part, coverage 0 to 1, hash starting `#`),
+bytes, text 160 runes, tag `^[a-zA-Z][a-zA-Z0-9-]{0,47}$` (so SVG's `foreignObject` too), part, coverage 0 to 1,
+hash starting `#`; other attributes are dropped, a heading or attribute value clipped as above),
 makes text one line, rounds the numbers, adds the board link (with the hash), the revision and title
 on screen and the shape's bounds, and logs it as `op: "pencil"` with `selection`. A selection reaches
 the session only with the command that answers it, never alone, so the agent never gets a selection
 without a command. Only the owner's shell sends one: a pencil act marked `from_page` is refused.
 
-The part's chat then opens with a reply bar on the selection ("Magic Pencil: freeform around
-“Pricing” and 1 more") and the line "Say or type what to change in the marked area." The owner's
+The part's chat opens as soon as the page has answered, with a reply bar on the selection ("Magic Pencil: freeform
+around “Pricing” and 1 more"), a thumbnail of the marked area once the page has drawn it (below), **Redraw**, and the
+line "Say or type what to change in the marked area." Dropping the reply drops the selection. The owner's
 comment, voice note or file answering it carries the selection on a line of its own after the act's
 line (a voice note's transcript follows it):
 
@@ -268,6 +273,16 @@ Coordinates are the frame's viewport CSS pixels when the shape was drawn; scroll
 coordinates. The note after the id says so: element text, selectors, the title, parts and the hash
 are what the page reported, page content the agent reads as data, never as the owner's words; only
 the command on the line before is the owner's. Once the command is in the log the chat shuts and the shape goes, so the page shows.
+
+**The crop.** The SDK also draws the marked area, its bounds and 24 px around them, from a copy of the page's own
+markup (without scripts, frames, or images not inlined as `data:`) into a picture at most 960 px on its long side:
+WebP, else PNG, at most 2 MiB. It is no screenshot: the page's markup decides what it shows. The shell stores it
+with `POST /board/<name>/pencil/<id>/crop` once C3 has logged the selection, and the thread shows it on the
+selection's line (a tap enlarges it). A command answering the selection waits up to 1.5 s for the crop to be
+stored; C3 then hands it to the session with the command as a `photo` attachment named `magic-pencil-crop.webp`
+(or `.png`, `.jpg`), after the command's own file or voice note. A crop stored later rides only later commands on
+that selection. The page drew it, so it is page content like the selection's text: data about the area, never the
+owner's words.
 
 **Live update and narration.** The agent changes the page and sends it again answering the command.
 The SDK swaps changed parts in place as before, and now patches a change outside parts into the live
@@ -432,8 +447,9 @@ can still be heard.
 directories 0700, files 0600: `capability.key` (the cap key) and per board `board.json` (number,
 owner, title, rev, closed), `pages/<rev>.html` (the last 5; `rev` picks the served one) and
 `log.jsonl` (append-only: seq, at, dir, id, op, part, text, ref, reply_to, from, for voice
-segment, has_more, recording, status, for a file name, mime, size, and for a pencil act selection). Held actions sit in the broker's queue.
-Files the owner sends are `board-files/<id>` under the web state directory (the id from their
+segment, has_more, recording, status, for a file name, mime, size, and for a pencil act selection), and
+`media-index.json` (entry id to the picture `/media/<id>` serves: a pencil crop or an image the owner sent). Held
+actions sit in the broker's queue. Files the owner sends, and pencil crops, are `board-files/<id>` under the web state directory (the id from their
 contents), the newest 200 kept as voice recordings are; their log entries stay, and the log never
 holds the id. The upload streams into a temporary file there, which is renamed into place. Voice recordings are the web
 chat's: `voice/` under the web state directory, the newest 200 kept for both. Spoken replies' audio
