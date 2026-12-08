@@ -184,7 +184,9 @@ first as a message). Its row shows the upload's progress, then its time; the she
 back. Any message in the thread can be
 answered: a swipe right on touch (a long press stays the browser's, for selecting text), its Reply
 button on hover with a mouse. A bar over
-the composer shows its first line with ×, and the next comment, voice note or file answers it. A row
+the composer shows its first line with ×, and the next comment, voice note or file answers it. While a Magic Pencil
+selection is open on the part the bar is the selection's, and a pick is refused with a hint to drop the marked area
+first (its ×). A row
 that answers another opens with that message's first line, and a tap there scrolls to it and flashes
 it; the agent's answer to the line right before it needs none. The page
 asks with `c3.chat(part, {title, ask, choices, quote})` and shuts it with `c3.chat(null)`; `c3.threads()`

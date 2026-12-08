@@ -2200,9 +2200,12 @@
     return (entry.op === "voice" ? heard ?? "🎤 Voice note" : entry.text).trim().split("\n")[0];
   }
 
-  /** The owner picked message id to answer: the reply bar shows it until a comment, voice note or file goes with it. */
+  /** The owner picked message id to answer: the reply bar shows it until a comment, voice note or file goes with it. While
+   *  a marked area is open on the part the next command answers that, so a pick is refused with a hint, not taken
+   *  silently: dropping the area for it could throw away what the owner just drew, and a recording may hold it. */
   function replyTo(id) {
     if (!chat || state.closed) return;
+    if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);
     replies.set(chat.part, id);
     drawComposer();
     if (!isTouch()) controls.chatText.focus();

@@ -12,7 +12,8 @@
 // script draws isn't in the stored page, so a command on it is the whole page's. A selection C3 refuses shuts its bar
 // and keeps the owner's words, a command already on its way doesn't go without it, and a recording into it ends,
 // cancelled, also once its shape was put down (Escape, the page's reload, × on the reply bar). A thread picture that loads
-// late (its GET held) moves nothing: its box is kept from the start. A selection's row that gains its picture in a thread
+// late (its GET held) moves nothing: its box is kept from the start. While a marked area is open, a Reply pick on a
+// message is refused with a hint (the command answers the area). A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
 // panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
@@ -482,6 +483,28 @@ try {
   report(afterLoad.loaded > beforeLoad.loaded && afterLoad.height === beforeLoad.height, "thumbbox",
     `${afterLoad.count} thread pictures, ${beforeLoad.loaded} -> ${afterLoad.loaded} loaded after the settle; the thread ${beforeLoad.height} -> ${afterLoad.height} px tall`);
   await sleep(600);
+  // A Reply pick on a message while the marked area is open: the next command answers the area, so the pick is
+  // refused with a hint, and the reply bar keeps the area.
+  const replyBar = await text("chat-reply-text");
+  const replySpot = await inShell(`(() => { for (const row of [...document.querySelectorAll("#chat-lines .msg.mine")].reverse()) {
+      row.scrollIntoView({ block: "center" }); const r = row.querySelector(".reply")?.getBoundingClientRect(); if (!r) continue;
+      const spot = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      if (document.elementFromPoint(spot.x, spot.y)?.closest(".reply") !== row.querySelector(".reply")) continue;
+      window.__replyClicks = 0; row.querySelector(".reply").addEventListener("click", () => { window.__replyClicks += 1; }); // past the sheet's guard
+      return spot;
+    } return null; })()`);
+  if (replySpot) {
+    await mouse("mouseMoved", replySpot.x, replySpot.y);
+    await sleep(200); // the pointer over its row shows the Reply button
+    await click(replySpot);
+  }
+  await sleep(200);
+  const picked = { toast: await inShell(`document.getElementById("toast").hidden ? "" : document.getElementById("toast").textContent`), bar: await text("chat-reply-text"),
+    clicks: await inShell("window.__replyClicks ?? 0") };
+  report(Boolean(replySpot) && picked.clicks === 1 && replyBar.startsWith("Magic Pencil: rectangle") && picked.bar === replyBar && picked.toast === "To answer a message, drop the marked area first.", "replypick",
+    `a marked area open, the owner picked Reply on a message (${replySpot ? `its button took ${picked.clicks} click` : "NO BUTTON IN VIEW"}) -> toast "${picked.toast}", reply bar "${picked.bar}" (was "${replyBar}")`);
+  // The toast sits over the top of the page and takes a press there: the next strokes wait for it to fade.
+  await until(() => inShell(`document.getElementById("toast").hidden`), "the hint to fade", 8000).catch(() => {});
   await click(await center("#chat-close"));
   await until(async () => !(await shown("chat")), "the thread shut");
 

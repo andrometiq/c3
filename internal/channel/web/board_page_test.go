@@ -587,6 +587,16 @@ func TestTheCircleStaysOfflineUntilCAnswers(t *testing.T) {
 	}
 }
 
+// While a marked area is open on the part the next command answers it, so a
+// Reply pick there is refused with a hint: taken silently it would show one
+// message and answer another, and dropping the area for it could lose a drawing.
+func TestAReplyPickWhileAnAreaIsMarkedIsRefused(t *testing.T) {
+	if !strings.Contains(functionBody(t, readPage(t, "board.js"), "function replyTo("),
+		`if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);`) {
+		t.Error("a Reply pick is taken while a marked area is open on the part")
+	}
+}
+
 // A recording the session saw no part of ends without a line: a cancel sends
 // its "cancelled" line only once a part reached the session.
 func TestACancelledRecordingNoPartOfWhichWentOutSendsNoLine(t *testing.T) {
