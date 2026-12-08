@@ -692,8 +692,9 @@ func TestDroppingTheMarkedAreaRewordsTheBar(t *testing.T) {
 // drawNarration does, so the page can't take C3's "Not sent" off the screen
 // by moving the sheet; and the part's sheet, opening with no line of its own
 // kept, says what the card says, also when the card's own "Open the chat"
-// opens it. The owner's next send on the part ends the card's "Not sent", as
-// it ends the line.
+// opens it. The owner's own words or files sent again on the part end the
+// card's "Not sent" once C3 took them all, and only the card that showed when
+// they were sent; a quick answer the page worded never ends it.
 func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 	shell := readPage(t, "board.js")
 	if !strings.Contains(functionBody(t, shell, "function drawNarration("), "controls.narration.hidden = chat?.part === narration.part;") {
@@ -711,16 +712,31 @@ func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 	if says := strings.Index(open, "showChatError(failures.get(part) ?? cardFailure(part));"); says < isNew || says > follows {
 		t.Error("a part's sheet the card steps aside for doesn't say what the card says")
 	}
-	// The owner's own words or file on the part, once C3 took them, end what its card said of the last command, as they
+	// The owner's own words or files on the part, once C3 took them, end what its card said of the last command, as they
 	// end the line, so a resend from the part's thread leaves no "Not sent" to come back. A send C3 refused again, or a
 	// tap on a quick answer the page worded, leaves the card: it still says so once the sheet shuts or moves.
 	deliver := functionBody(t, shell, "async function deliver(")
 	sent, ends := strings.Index(deliver, "const { value, error } = await post();"),
-		strings.Index(deliver, `if (!error && !pending.isChoice && narration?.part === part && narration.phase === "error") hideNarration();`)
+		strings.Index(deliver, "if (!error && pending.ends && narration === pending.ends) hideNarration();")
 	if sent < 0 || ends < sent {
 		t.Error("a part's \"Not sent\" card outlives the owner's resend that C3 took, or ends before C3 answers it")
 	}
-	if !strings.Contains(functionBody(t, shell, "async function choose("), "{ text: choice, isChoice: true }") {
+	// The send names the card it ends: the part's "Not sent" card as the owner sent, never a newer command's that C3
+	// refused while the send was on its way; with files, only the last one names it, so C3 must take them all.
+	if !strings.Contains(shell, `const notSentCard = (part) => (narration?.part === part && narration.phase === "error" ? narration : null);`) {
+		t.Error("no single rule for the part's \"Not sent\" card")
+	}
+	text := functionBody(t, shell, "async function sendText(")
+	if !strings.Contains(text, "const ends = notSentCard(part);") || !strings.Contains(text, "deliver(part, { text, ref, ends }, ") ||
+		strings.Index(text, "const ends = notSentCard(part);") > strings.Index(text, "if (isCommand) sentCommand(part);") {
+		t.Error("the owner's words sent again end a card other than the one that showed as they were sent")
+	}
+	tray := functionBody(t, shell, "async function sendTrayItems(")
+	if !strings.Contains(tray, "const ends = notSentCard(part);") || !strings.Contains(tray, "...(index === items.length - 1 && { ends })") ||
+		strings.Index(tray, "const ends = notSentCard(part);") > strings.Index(tray, "if (isCommand) sentCommand(part);") {
+		t.Error("a resend's first file ends the card's \"Not sent\" though C3 may refuse a later one")
+	}
+	if !strings.Contains(functionBody(t, shell, "async function choose("), "deliver(part, { text: choice }, ") {
 		t.Error("a tap on the page's quick answer ends the card's \"Not sent\"")
 	}
 	// The card's own "Open the chat" opens its part's sheet before the card goes, so that sheet says what it said.

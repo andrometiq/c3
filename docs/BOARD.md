@@ -434,13 +434,14 @@ can still be heard.
   docked mic sits, so a press counts only if it went down on that mic at least 500 ms after the mic
   appeared or last moved, or, with no sheet open, the narration card went while the docked mic showed
   (closed or faded: the card may lie over the spot the page chose, and the page can tell when it
-  fades); a press that began earlier, or anywhere else, never starts or stops a recording. (A keyboard or assistive click needs the shell's focus on the mic, which the page can't
-  give.) This doesn't stop a page that predicts where the owner will tap after a pause; the recording
-  state and its Cancel then show at once. The page can only name a part, its Send's spot and
-  whether its box has text, so its script can never hear the owner or send a voice act. A spot that
-  isn't four finite numbers is refused; the mic is a 44–56 px circle centred on the spot, kept inside
-  the frame's visible box with its row below the status circle, and the recording bar takes the
-  roomier side of that row, so no spot hides the circle, the mic or the recording state.
+  fades); a press that began earlier, or anywhere else, never starts or stops a recording. (A keyboard
+  or assistive click needs the shell's focus on the mic, which the page can't give.) This doesn't stop
+  a page that predicts where the owner will tap after a pause; the recording state and its Cancel then
+  show at once. The page can only name a part, its Send's spot and whether its box has text, so its
+  script can never hear the owner or send a voice act. A spot that isn't four finite numbers is
+  refused; the mic is a 44–56 px circle centred on the spot, kept inside the frame's visible box with
+  its row below the status circle, and the recording bar takes the roomier side of that row, so no
+  spot hides the circle, the mic or the recording state.
 - **Camera.** Only the shell films: its preview's `getUserMedia` call is reached only from a trusted tap
   on its own camera button (the chat's or the toolbar's), the preview shows in the shell (the page never
   sees it), and a photo or video is taken only on a trusted tap on the shell's shutter, which is also

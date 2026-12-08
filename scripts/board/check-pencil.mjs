@@ -26,8 +26,9 @@
 // comes back still answering it; else the page), never with a title the page gave the part's chat, and the title follows
 // a Reply pick at once, and the "Not sent" card steps aside for it, and only for it: over another part's sheet it shows
 // again, and the part's thread, reopened, says it, as does the sheet the card's own "Open the chat" opens; the words
-// sent again from that thread end it once C3 took them (a resend C3 refuses, or a tap on the page's quick answer, leaves
-// it), and an "Open the chat" refused while the owner records elsewhere keeps it. As the card goes from over another
+// sent again from that thread end it once C3 took them, and every file with them (a resend C3 refuses, even its second
+// file only, or a tap on the page's quick answer, leaves it; a resend never ends a newer command's card), and an "Open
+// the chat" refused while the owner records elsewhere keeps it. As the card goes from over another
 // part's sheet, that sheet's buttons wait again, and with no sheet open the page's docked mic under it does: a second
 // tap on its close, or a press as it fades, takes none of the page's quick answers and starts no recording. A file over 20 MB picked
 // in a command bar leaves no tray: the words typed next go as the command. A selection's row that gains its picture in
@@ -1446,6 +1447,123 @@ try {
   report(okLine === notSent && okTaps === 1 && cardAfterOk.isShown && cardAfterOk.text === notSent, "quickno",
     `the page opened part two's thread with its own "OK" (line "${okLine}"), the owner tapped it -> ${okTaps} taps at C3; the page shut the sheet -> card `
     + `${cardAfterOk.isShown ? `"${cardAfterOk.text}"` : "HIDDEN"}`);
+  await tidyBack();
+
+  // A resend with files is one act per file: only C3 taking the last (so all of them) ends the card. C3 takes the first
+  // file and refuses the second: the card still says "Not sent" once the page moves the sheet (resendpart); taken whole,
+  // the card ends (resendall).
+  const pngNamed = (name) => {
+    const file = path.join(work, name);
+    fs.writeFileSync(file, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+    return file;
+  };
+  const twoFiles = [pngNamed("first.png"), pngNamed("second.png")];
+  const trayNames = () => inShell(`[...document.querySelectorAll("#chat-tray li .name")].map((e) => e.textContent)`);
+  /** "Not sent" on part two and the page's thread there, the words back in its box: the owner picks two files and sends,
+   *  C3 takes the first (the words ride it as its caption) and the second, or answers the second 429; then the page
+   *  switches the sheet to part one. Resolves with what reached the session, the thread's line and tray, the card after
+   *  the switch, and the line of part two's thread opened again. */
+  async function resendTwoFiles(isSecondRefused) {
+    await shutThenPageOpensTwo({ title: "Two" });
+    let files = 0;
+    const stopFiles = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (/\/file$/.test(params.request.url) && ++files === 2 && isSecondRefused) {
+        browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" },
+          { name: "Retry-After", value: "30" }], body: Buffer.from('{"error":"rate"}').toString("base64") }, session).catch(() => {});
+      } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/file", requestStage: "Request" }] });
+    const { root } = await send("DOM.getDocument", {});
+    const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#chat-file" });
+    await send("DOM.setFileInputFiles", { nodeId, files: twoFiles });
+    await until(async () => (await trayNames()).length === 2, "the two files in the tray", 5000).catch(() => {});
+    await sleep(700); // the tray reshaped the sheet: its buttons wait
+    const before = received().length;
+    await click(await center("#chat-send"));
+    await until(async () => files >= 2 && (isSecondRefused ? (await lineNow()).startsWith("Not sent") : received().length >= before + 2), "C3's answer to both files", 8000)
+      .catch(() => {});
+    await sleep(500);
+    stopFiles();
+    await send("Fetch.disable");
+    const sent = received().slice(before).map((line) => line.Text.split("\n").slice(0, 2).join(" / "));
+    const line = await lineNow(), tray = await trayNames();
+    await inFrame(`c3.chat("one", { title: "Sent", ask: "Your change is on its way." }).then(() => true, () => true)`);
+    await until(async () => (await shown("chat")) && (await text("chat-title")) === "Sent", "the page's sheet on part one");
+    await sleep(300);
+    const card = await cardNow();
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(async () => (await shown("chat")) && (await text("chat-title")) === "Two", "part two's thread again");
+    await sleep(300);
+    const reopened = await lineNow();
+    for (let i = 0; i < 3 && (await trayNames()).length; i++) { await sleep(700); await click(await center("#chat-tray li .drop")); } // what waits goes with the case
+    await tidyBack();
+    return { sent, line, tray, card, reopened };
+  }
+  const isFileWithWords = (line, name) => line.includes(`File "${name}"`) && line.includes("make it green");
+  const partway = await resendTwoFiles(true);
+  report(partway.sent.length === 1 && isFileWithWords(partway.sent[0], "first.png") && partway.line.startsWith("Not sent: too many this minute")
+    && partway.tray.length === 1 && partway.tray[0] === "second.png" && partway.card.isShown && partway.card.text === notSent && partway.reopened.startsWith("Not sent"),
+  "resendpart",
+  `"Not sent" on part two, the owner sent "make it green" with two files from its thread, C3 took the first and refused the second -> at the session `
+    + `${JSON.stringify(partway.sent)}, the line "${partway.line}", tray ${JSON.stringify(partway.tray)}; the page switched the sheet to part one -> card `
+    + `${partway.card.isShown ? `"${partway.card.text}"` : "HIDDEN"}; part two's thread again -> line "${partway.reopened}"`);
+  const whole = await resendTwoFiles(false);
+  report(whole.sent.length === 2 && isFileWithWords(whole.sent[0], "first.png") && whole.sent[1].includes('File "second.png"') && whole.line === ""
+    && whole.tray.length === 0 && !whole.card.isShown && whole.reopened === "", "resendall",
+  `"Not sent" on part two, the owner sent "make it green" with two files from its thread, C3 took both -> at the session ${JSON.stringify(whole.sent)}, `
+    + `the line "${whole.line}", tray ${JSON.stringify(whole.tray)}; the page switched the sheet to part one -> card `
+    + `${whole.card.isShown ? `SHOWN "${whole.card.text}"` : "hidden"}; part two's thread again -> line "${whole.reopened}"`);
+
+  // A resend ends only the "Not sent" that showed when the owner sent it: while it is on its way (held), the owner marks
+  // the part again and speaks a command C3 refuses; C3 then takes the resend, and the newer card stays (wrongcard).
+  const voiceNotSent = "Not sent: C3 couldn't read the recording.";
+  await shutThenPageOpensTwo({ title: "Two" });
+  let heldResend = null, isRefusingVoice = false;
+  const stopHoldingResend = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    const type = Object.entries(params.request.headers ?? {}).find(([name]) => name.toLowerCase() === "content-type")?.[1] ?? "";
+    if (heldResend === null && /"op":"comment"/.test(params.request.postData ?? "")) heldResend = params.requestId; // let go below
+    else if (isRefusingVoice && type.startsWith("audio/")) {
+      isRefusingVoice = false;
+      browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 400, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        body: Buffer.from('{"error":"unreadable"}').toString("base64") }, session).catch(() => {});
+    } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+  await click(await center("#chat-send"));
+  await until(() => heldResend !== null, "the resend, held", 5000).catch(() => {});
+  await closeBar(); // the owner shuts the thread, the resend on its way
+  await sleep(1500); // the toolbar docks again as the sheet shuts
+  await selectAround("#second");
+  await sleep(1500); // C3 has the area
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await sleep(700); // past the settle time
+  await click(await center("#chat-mic"));
+  await until(async () => (await micPressed()) === "true", "the voice command's recording", 5000).catch(() => {});
+  await sleep(1500);
+  isRefusingVoice = true;
+  await click(await center("#chat-mic")); // the tap that sends it
+  await until(async () => { const card = await cardNow(); return card.isShown && card.text === voiceNotSent; }, "the voice command's refusal on the card", 10000).catch(() => {});
+  await sleep(300);
+  const cardRefused = await cardNow();
+  const heldBefore = received().length;
+  if (heldResend !== null) browser.send("Fetch.continueRequest", { requestId: heldResend }, session).catch(() => {});
+  await until(() => received().length > heldBefore, "the resend at the session", 8000).catch(() => {});
+  await sleep(800); // C3's answer reached the shell
+  stopHoldingResend();
+  await send("Fetch.disable");
+  const cardTaken = await cardNow();
+  const heldSent = received().slice(heldBefore).map((line) => line.Text.split("\n")[0]);
+  await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+  await until(async () => (await shown("chat")) && (await text("chat-title")) === "Two", "part two's thread after the resend");
+  await sleep(300);
+  const takenLine = await lineNow();
+  report(heldResend !== null && cardRefused.isShown && cardRefused.text === voiceNotSent && heldSent.length === 1 && heldSent[0].endsWith("] make it green")
+    && cardTaken.isShown && cardTaken.text === voiceNotSent && takenLine === voiceNotSent, "wrongcard",
+  `"Not sent" on part two, the owner resent "make it green" from its thread (held ${heldResend !== null}), shut it, marked part two again and spoke a command C3 refused `
+    + `-> card ${cardRefused.isShown ? `"${cardRefused.text}"` : "HIDDEN"}; C3 then took the resend (${JSON.stringify(heldSent)}) -> card `
+    + `${cardTaken.isShown ? `"${cardTaken.text}"` : "HIDDEN"}; the page opened part two's thread -> line "${takenLine}"`);
   await tidyBack();
 
   // The card's "Open the chat" refused while the owner records on another part ("Stop recording first."): the card stays,

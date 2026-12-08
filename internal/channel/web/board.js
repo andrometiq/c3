@@ -1459,6 +1459,9 @@
     return text;
   }
 
+  /** Part's live "Not sent" card (its narration of a command C3 refused), else null: what a send on part ends. */
+  const notSentCard = (part) => (narration?.part === part && narration.phase === "error" ? narration : null);
+
   /** What part's narration card says of a command C3 refused, for the card and for the part's sheet when the card steps
    *  aside for it; "" when the card says no such thing. */
   const cardFailure = (part) => (narration?.part === part && narration.phase === "error"
@@ -2303,7 +2306,8 @@
   }
 
   /** The owner's comment, quick answer or file on part, shown as sending (pending: its text, the message it answers, a file's
-   *  name and size) until its line is in the log; post() sends it. Returns C3's rule refusing it, or "". */
+   *  name and size, the "Not sent" card it ends) until its line is in the log; post() sends it. Returns C3's rule refusing
+   *  it, or "". */
   async function deliver(part, pending, post) {
     const key = `sending:${++sendingKeys}`;
     pendingActs.set(part, { ...pending, key, at: new Date().toISOString() });
@@ -2312,10 +2316,10 @@
     drawChat();
     if (chat?.part === part) scrollChat();
     const { value, error } = await post();
-    // The owner's own words or file on the part went: what its card said of the last command ("Not sent") is over, as the
-    // line is. Not at a send C3 refused (the card still says so once the sheet shuts or moves), nor at a quick answer,
-    // which the page worded.
-    if (!error && !pending.isChoice && narration?.part === part && narration.phase === "error") hideNarration();
+    // The owner's own words or files on the part went: what its card said of the last command ("Not sent") is over, as
+    // the line is. Only the card the send names (the one that showed as the owner sent; a newer command's stays), and not
+    // at a send C3 refused (the card still says so once the sheet shuts or moves); a quick answer names none.
+    if (!error && pending.ends && narration === pending.ends) hideNarration();
     if (unfolded.delete(key) && value?.id) unfolded.add(value.id); // unfolded while sending: it stays open once it has its id
     if (pending.url) {
       if (!error && value?.id) localMedia.set(value.id, pending.url);
@@ -2334,13 +2338,14 @@
     if (trays.has(part)) return sendTray(part, text);
     if (!text || state.closed || pendingActs.has(part)) return;
     const quote = quotes.get(part), ref = answering(part), sel = holdSelection(part), isCommand = chat.isCommand;
+    const ends = notSentCard(part); // taken, these words end it
     drafts.delete(part);
     quotes.delete(part);
     replies.delete(part);
     controls.chatText.value = "";
     if (isCommand) sentCommand(part);
     let finalRef = ref, isSelectionLost = false;
-    const error = await deliver(part, { text, ref }, async () => {
+    const error = await deliver(part, { text, ref, ends }, async () => {
       const resolved = await resolveSelectionRef(sel, ref);
       letGoSelection(sel);
       if (resolved.error) { // no command goes without its selection
@@ -2377,6 +2382,7 @@
 
   async function sendTrayItems(part, text) {
     const items = trays.get(part) ?? [], ref = answering(part), sel = holdSelection(part), isCommand = chat.isCommand;
+    const ends = notSentCard(part); // the last file names it: it stops at a refused file, so the last one taken means all went
     trays.delete(part);
     drafts.delete(part);
     replies.delete(part);
@@ -2405,8 +2411,8 @@
     for (const [index, item] of items.entries()) {
       const { file } = item;
       const isImage = Boolean(item.url && file.type.startsWith("image/"));
-      const error = await deliver(part, { text: caption, ref: finalRef, file: { name: file.name, size: file.size }, ...(isImage && { url: item.url }) },
-        () => tracked(part, isCommand, postFile(part, file, caption, finalRef)));
+      const error = await deliver(part, { text: caption, ref: finalRef, file: { name: file.name, size: file.size }, ...(isImage && { url: item.url }),
+        ...(index === items.length - 1 && { ends }) }, () => tracked(part, isCommand, postFile(part, file, caption, finalRef)));
       if (error) return giveBackFrom(index, error);
       // Keep image blob URLs cached in localMedia (set inside deliver) so the chat bubble renders instantaneously; revoke others.
       if (item.url && !isImage) URL.revokeObjectURL(item.url);
@@ -2445,7 +2451,7 @@
 
   async function choose(part, choice) {
     if (state.closed || pendingActs.has(part)) return;
-    const error = await deliver(part, { text: choice, isChoice: true }, () => postChecked({ op: "tap", part, value: choice }));
+    const error = await deliver(part, { text: choice }, () => postChecked({ op: "tap", part, value: choice }));
     if (error) tellFailure(part, "Not sent", error);
   }
 
