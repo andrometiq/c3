@@ -1962,7 +1962,9 @@
     controls.chatSend.disabled = controls.chatAttach.disabled = controls.chatCamera.disabled = pendingActs.has(chat.part);
     controls.chatAttach.hidden = controls.chatCamera.hidden = isRecording || state.closed;
     const isPendingSelection = selected?.part === chat.part;
-    const answered = answering(chat.part);
+    // From the stroke on the bar is the selection's: a Reply picked before it was marked doesn't show while C3 has yet to
+    // answer its POST (what a command then answers is the selection's, once C3 has it).
+    const answered = isPendingSelection && !selected.id ? undefined : answering(chat.part);
     const replyLine = answered ? (firstLineOf(answered) || (isPendingSelection ? selected.summary : "")) : (isPendingSelection ? selected.summary : "");
     controls.chatReplyText.textContent = replyLine;
     const thumbUrl = replyThumbURL();

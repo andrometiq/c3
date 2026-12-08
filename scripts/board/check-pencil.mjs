@@ -15,7 +15,8 @@
 // bar is hidden, and a tap where it was drops nothing. A thread picture that loads late (its GET held) moves nothing: its
 // box is kept from the start. While a marked area is open, a Reply pick on a
 // message is refused with a hint (the command answers the area), and × on the reply bar drops the area: the bar stops
-// saying one is marked, and its buttons wait again. A selection's row that gains its picture in a thread
+// saying one is marked, and its buttons wait again. A pick made before the area was marked gives the bar to the area at
+// once, and a command sent before C3 has the area answers it. A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
 // panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
@@ -741,6 +742,59 @@ try {
   report(longNames.isShown && longNames.bytes > 0 && longNames.bytes < 8000 && longNames.status === 202 && longEntry?.part === "one", "longnames",
     `the page answered with 6 attribute names of 50 000 characters (its hit test threw ${pageThrew} times) -> a ${longNames.bytes}-byte act, C3 answered ${longNames.status}, the bar ${longNames.isShown ? "open" : "shut"}`);
   await closeBar();
+
+  // 4c'. A Reply picked on an agent's line in a part's thread, then an area marked there: while the selection's POST is
+  // out, the reply bar shows the selection, not the earlier pick, and a command sent in that window answers the selection.
+  for (let i = 0; i < 2 && (await shown("chat")); i++) await closeBar();
+  await sleep(700);
+  await inFrame(`c3.chat("two").then(() => true, () => true)`);
+  await until(() => shown("chat"), "part two's thread, opened by the page");
+  await sleep(700);
+  const pickSpot = await inShell(`(() => { for (const row of [...document.querySelectorAll("#chat-lines .msg:not(.mine)")].reverse()) {
+      row.scrollIntoView({ block: "center" }); const r = row.querySelector(".reply")?.getBoundingClientRect(); if (!r) continue;
+      const spot = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      if (document.elementFromPoint(spot.x, spot.y)?.closest(".reply") !== row.querySelector(".reply")) continue;
+      return spot;
+    } return null; })()`);
+  if (pickSpot) {
+    await mouse("mouseMoved", pickSpot.x, pickSpot.y);
+    await sleep(200); // the pointer over its row shows the Reply button
+    await click(pickSpot);
+  }
+  await sleep(200);
+  const pickedLine = await text("chat-reply-text");
+  await closeBar(); // the pick stays the part's
+  await sleep(700); // the toolbar docks again as the sheet shuts
+  let heldSelection = null;
+  const stopHoldingSelection = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    if (heldSelection === null && /"op":"pencil"/.test(params.request.postData ?? "")) heldSelection = params.requestId; // let go below
+    else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+  await selectAround("#second");
+  await until(async () => heldSelection !== null, "the selection's POST, held", 8000).catch(() => {});
+  await sleep(300);
+  const barWhileOut = { reply: await text("chat-reply-text"), title: await text("chat-title") };
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+  await send("Input.insertText", { text: "make it green" });
+  await sleep(700); // past the settle time
+  const pickBefore = received().length;
+  await click(await center("#chat-send"));
+  await sleep(500);
+  if (heldSelection !== null) browser.send("Fetch.continueRequest", { requestId: heldSelection }, session).catch(() => {});
+  await until(() => received().length > pickBefore, "the command answering the selection", 10000).catch(() => {});
+  stopHoldingSelection();
+  await send("Fetch.disable");
+  const pickEntry = (await log()).findLast((entry) => entry.op === "pencil" && entry.part === "two");
+  const pickHeader = received()[pickBefore]?.Text.split("\n")[0] ?? "";
+  report(Boolean(pickSpot) && pickedLine !== "" && !pickedLine.startsWith("Magic Pencil") && barWhileOut.reply.startsWith("Magic Pencil: rectangle")
+    && Boolean(pickEntry) && pickHeader.startsWith(`[board plan · two · msg `) && pickHeader.includes(` · reply to msg ${pickEntry.id} "Magic Pencil: rectangle`)
+    && pickHeader.endsWith("] make it green"), "prepick",
+    `Reply picked on "${pickedLine}" in part two's thread, then an area marked there; its POST held -> reply bar "${barWhileOut.reply}" (title "${barWhileOut.title}"); `
+    + `a command sent then, the POST let go -> ${JSON.stringify(pickHeader)}`);
+  await until(() => inFrame(`document.getElementById("second")?.textContent.startsWith("Changed by msg")`), "the change on part two", 15000).catch(() => {});
+  await until(async () => (await text("narration-text")).startsWith("Changed #second"), "its narration", 15000).catch(() => {});
 
   // 4d and 4e each take a part of their own, so their threads are short: a row that gains its picture grows the sheet
   // upward and moves Approve, as in 4a and 4b.

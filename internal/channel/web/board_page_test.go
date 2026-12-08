@@ -593,10 +593,16 @@ func TestTheCircleStaysOfflineUntilC3Answers(t *testing.T) {
 // While a marked area is open on the part the next command answers it, so a
 // Reply pick there is refused with a hint: taken silently it would show one
 // message and answer another, and dropping the area for it could lose a drawing.
+// A pick made before the area was marked doesn't show in the bar while C3 has
+// yet to answer the area's POST: the bar is the area's from the stroke on.
 func TestAReplyPickWhileAnAreaIsMarkedIsRefused(t *testing.T) {
-	if !strings.Contains(functionBody(t, readPage(t, "board.js"), "function replyTo("),
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function replyTo("),
 		`if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);`) {
 		t.Error("a Reply pick is taken while a marked area is open on the part")
+	}
+	if !strings.Contains(functionBody(t, shell, "function drawComposer("), "const answered = isPendingSelection && !selected.id ? undefined : answering(chat.part);") {
+		t.Error("the reply bar shows an earlier pick while the marked area's POST is out")
 	}
 }
 
