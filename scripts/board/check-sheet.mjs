@@ -8,7 +8,8 @@
 // leaves C3's Approve button, that a quote shows whole and reaches the session marked as the page's, that the command bar
 // keeps C3's own words, and that a comment that can't be sent comes back whole, ahead of what the owner typed since, and
 // is told even with the sheet shut; signed out, the line says to copy the text it gave back before the reload (the box
-// lives only in this tab). It also checks that the mic coming back where Send was takes no second tap at once.
+// lives only in this tab), and, for files it put back in the tray, to sign in again in another tab and send them before
+// the reload (a reload empties the tray). It also checks that the mic coming back where Send was takes no second tap at once.
 // Usage: check-sheet.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -470,7 +471,7 @@ try {
         : send("Fetch.continueRequest", { requestId: params.requestId });
     reply.catch(() => {});
   });
-  await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }] });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }, { urlPattern: "*/board/plan/file", requestStage: "Request" }] });
   actFault = "down";
   await click(await center("#status"));
   await until(() => inShell(`document.getElementById("panel").matches(":popover-open")`), "the panel");
@@ -529,6 +530,42 @@ try {
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   await key("Escape");
   await until(async () => !(await isOpen()), "Escape to shut part 1's chat after the signed-out refusal");
+
+  // Signed out with files in the tray: they can't be copied out (a photo or video from C3's camera exists only in this
+  // tab) and a reload empties the tray, so the line says how to keep them, the text too when it came back with them.
+  const picture = path.join(work, "take.png");
+  fs.writeFileSync(picture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+  const trayCount = () => inShell(`document.querySelectorAll("#chat-tray li").length`);
+  await inFrame(`c3.chat("1", { title: "One" }), true`);
+  await until(isOpen, "part 1's chat for the files");
+  await settled();
+  const { root } = await send("DOM.getDocument", {});
+  const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#chat-file" });
+  await send("DOM.setFileInputFiles", { nodeId, files: [picture] });
+  await until(async () => (await trayCount()) === 1, "the picture in the tray");
+  await click(await center("#chat-text"));
+  await send("Input.insertText", { text: "a caption to keep" });
+  await settled();
+  await key("Enter", "\r");
+  await until(async () => (await sheet()).error !== "", "the signed-out refusal of the picture and its caption", 8000).catch(() => {});
+  const filesAndText = { ...(await sheet()), tray: await trayCount() };
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await click(await center("#chat-text"));
+  await settled();
+  await key("Enter", "\r");
+  await until(async () => { const { error } = await sheet(); return error !== "" && error !== filesAndText.error; }, "the signed-out refusal of the picture alone", 8000).catch(() => {});
+  const filesAlone = { ...(await sheet()), tray: await trayCount() };
+  report(filesAndText.error === "Not sent: signed out, reload to sign in. Your text and files are back: to keep them, sign in again in another tab and send them before you reload."
+    && filesAndText.box === "a caption to keep" && filesAndText.tray === 1
+    && filesAlone.error === "Not sent: signed out, reload to sign in. Your files are back in the tray: to keep them, sign in again in another tab and send them before you reload."
+    && filesAlone.box === "" && filesAlone.tray === 1, "givefiles",
+    `401 unauthorized: a picture with "a caption to keep" -> tray ${filesAndText.tray}, box "${filesAndText.box}", "${filesAndText.error}"; `
+    + `the picture alone -> tray ${filesAlone.tray}, box "${filesAlone.box}", "${filesAlone.error}"`);
+  await settled();
+  await click(await center("#chat-tray li .drop"));
+  await until(async () => (await trayCount()) === 0, "the picture dropped from the tray");
+  await key("Escape");
+  await until(async () => !(await isOpen()), "Escape to shut part 1's chat after the files");
 
   // A refused comment (too many this minute) stays the part's draft: shut and opened again, the box still holds it.
   actFault = "rate";

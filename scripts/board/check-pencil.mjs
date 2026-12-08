@@ -13,7 +13,7 @@
 // C3 doesn't take. A selection C3 refuses shuts its bar
 // and keeps the owner's words, a command already on its way doesn't go without it, and a recording into it ends,
 // cancelled, also once its shape was put down (Escape, the page's reload); the notice says why in words (signed out, the
-// board gone). While the owner speaks into it, × on the reply
+// board gone) and, signed out, how to keep the words and files that wait. While the owner speaks into it, × on the reply
 // bar is hidden, and a tap where it was drops nothing. A thread picture that loads late (its GET held) moves nothing: its
 // box is kept from the start. A notice over the page lets a stroke through while a tool is out, and takes a press while
 // none is. While a marked area is open, a Reply pick on a
@@ -590,6 +590,45 @@ try {
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   await inFrame(`c3.chat(null).then(() => true, () => true)`);
   await until(async () => !(await shown("chat")), "the whole page's chat shut");
+  await sleep(1500); // the toolbar docks again as the sheet shuts
+  // Signed out, a picture in the bar's tray and words typed, sent before C3 answered the selection: the command doesn't
+  // go without it, the picture goes back in the tray and the words in the box, and the notice says how to keep them (a
+  // reload empties the tray): sign in again in another tab and send them first.
+  const trayPicture = path.join(work, "tray.png");
+  fs.writeFileSync(trayPicture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+  const trayCount = () => inShell(`document.querySelectorAll("#chat-tray li").length`);
+  refusal = { code: 401, error: "unauthorized" };
+  refuseAfterMs = 3000;
+  await inShell(`document.getElementById("notice").textContent = "", true`);
+  await click(await center("#pencil-rectangle"));
+  const filesArea = await frameBox("#pro");
+  await stroke([[filesArea.x - 10, filesArea.y - 8], [filesArea.x + filesArea.width / 2, filesArea.y + 4], [filesArea.x + filesArea.width + 10, filesArea.y + filesArea.height + 8]]);
+  await until(() => shown("chat"), "the bar for the signed-out selection with a picture");
+  const { root: shellRoot } = await send("DOM.getDocument", {});
+  const { nodeId: fileInput } = await send("DOM.querySelector", { nodeId: shellRoot.nodeId, selector: "#chat-file" });
+  await send("DOM.setFileInputFiles", { nodeId: fileInput, files: [trayPicture] });
+  await until(async () => (await trayCount()) === 1, "the picture in the bar's tray");
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+  await send("Input.insertText", { text: "a caption to keep" });
+  await sleep(700); // past the settle time
+  await click(await center("#chat-send"));
+  await until(async () => (await notice()) !== "", "the signed-out refusal of the selection the picture waited for", 8000).catch(() => {});
+  const filesNotice = await notice();
+  refusal = { code: 400, error: "invalid" };
+  refuseAfterMs = 0;
+  await inFrame(`c3.chat("page").then(() => true, () => true)`);
+  await until(() => shown("chat"), "the whole page's chat after the refusal");
+  const filesBack = { box: await inShell(`document.getElementById("chat-text").value`), tray: await trayCount() };
+  report(filesNotice === "Selection not sent in “The page”: signed out, reload to sign in. Your text and files are back: to keep them, sign in again in another tab and send them before you reload."
+    && filesBack.box === "a caption to keep" && filesBack.tray === 1, "refusedfiles",
+    `a picture and "a caption to keep" sent from the bar before C3 refused its selection with 401 -> notice "${filesNotice}"; the part's chat -> box "${filesBack.box}", tray ${filesBack.tray}`);
+  await sleep(700); // the sheet's buttons wait after it opens
+  await click(await center("#chat-tray li .drop"));
+  await until(async () => (await trayCount()) === 0, "the picture dropped from the tray").catch(() => {});
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await inFrame(`c3.chat(null).then(() => true, () => true)`);
+  await until(async () => !(await shown("chat")), "the whole page's chat shut");
+  if (await shown("narration")) await click(await center("#narration-close")); // the command's "Not sent" card goes with the case
   await sleep(1500); // the toolbar docks again as the sheet shuts
   stopRefusing();
   await send("Fetch.disable");

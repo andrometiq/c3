@@ -745,7 +745,10 @@ func TestANoticeLetsAStrokeThroughWhileAToolIsOut(t *testing.T) {
 // for good), and the text a refused send gives back lives only in this tab's
 // memory: where it comes back (giveBack's line, a refused selection's typed
 // words) the line asks the owner to copy it before the reload, and so does the
-// notice of a refused selection that says the typed words wait.
+// notice of a refused selection that says the typed words wait. Files put back
+// in the tray can't be copied out (a camera's photo exists only in this tab):
+// the callers that refill the tray say so, and the line asks the owner to sign
+// in again in another tab and send them before the reload.
 func TestChatRefusalsSayWhyInWords(t *testing.T) {
 	shell := readPage(t, "board.js")
 	voice, chat := regexp.MustCompile(`(?s)const VOICE_REASONS = \{.*?\};`).FindString(shell), regexp.MustCompile(`(?s)const CHAT_REASONS = \{.*?\};`).FindString(shell)
@@ -757,7 +760,9 @@ func TestChatRefusalsSayWhyInWords(t *testing.T) {
 	if !strings.Contains(shell, `const textBack = (error) => (error === "unauthorized" ? "Your text is back in the box: copy it before you reload." : "Your text is back in the box.");`) {
 		t.Error("text given back after a signed-out refusal isn't told to be copied before the reload")
 	}
-	if !strings.Contains(functionBody(t, shell, "function tellFailure("), "${isTextBack ? ` ${textBack(error)}` : \"\"}") ||
+	tell := functionBody(t, shell, "function tellFailure(")
+	if !strings.Contains(tell, "const back = isFilesBack && error === \"unauthorized\" ? filesBack(isTextBack) : isTextBack ? textBack(error) : \"\";") ||
+		!strings.Contains(tell, "const why = `${CHAT_REASONS[error] ?? error}.${back ? ` ${back}` : \"\"}`;") ||
 		!strings.Contains(functionBody(t, shell, "async function finishPencil("), "if (isTyped) failures.set(part, `${why} ${textBack(error)}`);") {
 		t.Error("a line that gives text back doesn't say what to do with it before a reload")
 	}
@@ -765,6 +770,15 @@ func TestChatRefusalsSayWhyInWords(t *testing.T) {
 	if !strings.Contains(pencil, "const typedWaits = `${why} What you typed waits in “${titleOf(part)}”${error === \"unauthorized\" ? \": copy it before you reload\" : \"\"}.`;") ||
 		!strings.Contains(pencil, "notify(isTyped ? typedWaits : why);") || !strings.Contains(pencil, "notify(isTyped && error === \"unauthorized\" ? typedWaits : why);") {
 		t.Error("signed out, a refused selection's notice says the typed words wait and to reload, not to copy them first")
+	}
+	if !strings.Contains(shell, "const filesBack = (isText) => `${isText ? \"Your text and files are back\" : \"Your files are back in the tray\"}: to keep them, sign in again in another tab and send them before you reload.`;") ||
+		!strings.Contains(functionBody(t, shell, "function giveBack("), "tellFailure(part, what, error, Boolean(text), isFilesBack);") {
+		t.Error("signed out, files given back to the tray are told to reload, which empties the tray")
+	}
+	tray := functionBody(t, shell, "async function sendTrayItems(")
+	if !strings.Contains(tray, "giveBack(part, { text, ref: null, isFilesBack: true }, resolved.error, false, \"Selection not sent\");") ||
+		!strings.Contains(tray, "giveBack(part, { text: caption, ref: finalRef, isFilesBack: true }, error, isCommand);") {
+		t.Error("a caller that puts files back in the tray doesn't say so")
 	}
 }
 

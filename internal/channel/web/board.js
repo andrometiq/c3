@@ -61,6 +61,9 @@
     offline: "C3 can't be reached, try again", invalid: "C3 refused it", unauthorized: "signed out, reload to sign in",
     not_found: "this board can't be opened" };
   const textBack = (error) => (error === "unauthorized" ? "Your text is back in the box: copy it before you reload." : "Your text is back in the box.");
+  // Files a signed-out refusal puts back in the tray can't be copied out, and a photo or video from C3's camera exists only
+  // in this tab: a reload empties the tray, so they are kept by signing in elsewhere and sending them first.
+  const filesBack = (isText) => `${isText ? "Your text and files are back" : "Your files are back in the tray"}: to keep them, sign in again in another tab and send them before you reload.`;
   const GENERAL = "general"; // the board-level chat: the circle's "Talk to the agent"
   const CROP_CAPTION = "Drawn by the page"; // a selection's crop is the page's picture of the area, never C3's screenshot
   const GENERAL_TITLE = "General";
@@ -2375,7 +2378,7 @@
     if (resolved.error) { // no file goes as a command without its selection: the tray and the words wait
       trays.set(part, [...items, ...(trays.get(part) ?? [])]);
       if (isCommand) noteCommand(part, { error: resolved.error });
-      giveBack(part, { text, ref: null }, resolved.error, false, "Selection not sent");
+      giveBack(part, { text, ref: null, isFilesBack: true }, resolved.error, false, "Selection not sent");
       if (chat?.part === part) settleSheet();
       return undefined;
     }
@@ -2383,7 +2386,7 @@
     let caption = text;
     const giveBackFrom = (index, error) => {
       trays.set(part, [...items.slice(index), ...(trays.get(part) ?? [])]); // what didn't go waits in the tray again
-      giveBack(part, { text: caption, ref: finalRef }, error, isCommand);
+      giveBack(part, { text: caption, ref: finalRef, isFilesBack: true }, error, isCommand);
     };
     if (encodeURIComponent(caption).length > LIMITS.captionBytes) {
       const { error } = await tracked(part, isCommand, postChecked({ op: "comment", part, text: caption, ...(finalRef && { ref: finalRef }) }));
@@ -2405,8 +2408,8 @@
 
   /** An act C3 refused or never got: its text goes back into part's box ahead of whatever the owner typed since (and into
    *  the part's draft, so shutting the sheet keeps it), its quote and reply where they were (not a reply C3 found
-   *  invalid), and the owner is told why. */
-  function giveBack(part, { text, quote, ref }, error, isCommand = false, what = "Not sent") {
+   *  invalid), and the owner is told why. isFilesBack: the caller put the files that didn't go back in the tray. */
+  function giveBack(part, { text, quote, ref, isFilesBack = false }, error, isCommand = false, what = "Not sent") {
     if (isCommand && !chat) openCommand(part, "", false); // the bar stepped aside for the command: it comes back with it
     if (quote && !quotes.has(part)) quotes.set(part, quote);
     if (ref && error !== "invalid" && !replies.has(part)) replies.set(part, ref);
@@ -2415,13 +2418,14 @@
     const restored = text && typed.trim() ? `${text}\n\n${typed}` : text || typed;
     if (restored) drafts.set(part, restored);
     if (isShown) controls.chatText.value = restored;
-    tellFailure(part, what, error, Boolean(text));
+    tellFailure(part, what, error, Boolean(text), isFilesBack);
   }
 
   /** What failed on part (what: "Not sent", …) and C3's rule why: in the sheet when it shows part; else a notice naming
    *  the chat, kept in the panel, and the sheet says it again when part's chat opens next. */
-  function tellFailure(part, what, error, isTextBack = false) {
-    const why = `${CHAT_REASONS[error] ?? error}.${isTextBack ? ` ${textBack(error)}` : ""}`;
+  function tellFailure(part, what, error, isTextBack = false, isFilesBack = false) {
+    const back = isFilesBack && error === "unauthorized" ? filesBack(isTextBack) : isTextBack ? textBack(error) : "";
+    const why = `${CHAT_REASONS[error] ?? error}.${back ? ` ${back}` : ""}`;
     if (chat?.part === part) showChatError(`${what}: ${why}`);
     else {
       failures.set(part, `${what}: ${why}`);
