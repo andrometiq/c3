@@ -2923,7 +2923,9 @@
     isSynced = false;
     const response = await fetch(`${base}/state`).catch(() => null);
     const fresh = response?.ok ? await response.json().catch(() => null) : null;
-    if (turn !== syncs || stream.readyState === EventSource.CLOSED) return; // a later open, or the stream's own reconnect, reads it again
+    // A later open reads it again, and so does a stream that dropped meanwhile (its own reconnect opens it again): an
+    // answer is applied only while the stream it was read for is open.
+    if (turn !== syncs || stream.readyState !== EventSource.OPEN) return;
     if (!fresh) {
       stream.close();
       if (REFUSALS[response?.status]) showOffline(REFUSALS[response.status]);

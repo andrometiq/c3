@@ -564,6 +564,11 @@ func TestEveryStreamOpenReadsTheStateAgain(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function connect("), `stream.addEventListener("open", () => sync(stream));`) {
 		t.Error("a reconnected stream's replayed lines are taken as new ones")
 	}
+	// A /state read answers for its own stream only while that stream is open: one that dropped again meanwhile is
+	// read again when the browser reopens it, and the circle stays amber till then.
+	if !strings.Contains(functionBody(t, shell, "async function sync("), "if (turn !== syncs || stream.readyState !== EventSource.OPEN) return;") {
+		t.Error("a /state read turns the tab live though its stream dropped again")
+	}
 }
 
 // While the stream is down or C3 refuses the tab, the circle stays amber:

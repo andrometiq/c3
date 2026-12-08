@@ -15,7 +15,7 @@
 // late (its GET held) moves nothing: its box is kept from the start. A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber whatever
-// redraws the sheet.
+// redraws the sheet, and a /state read that answers once its stream has dropped again leaves it amber.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -769,6 +769,43 @@ try {
     `the stream cut, the page opened a part's chat (sheet ${pageOpened.isShown ? "shown" : "not shown"}) -> circle ${pageOpened.mode} ("${pageOpened.panel}"), `
     + `${stillDown.mode} with the reconnect held; once it goes on, ${backOnline.mode} ("${backOnline.panel}")`);
   await closeBar();
+
+  // 5b. The stream comes back, but drops again while its /state read is out: that read's answer, when it comes, leaves
+  // the circle amber, because no stream is open; the next open reads /state again and turns it live.
+  await sleep(700);
+  const isLive = (mode) => ["live", "typing"].includes(mode);
+  const syncReopens = [], syncReads = [];
+  let reopensLetThrough = 1, isHoldingReads = true;
+  const stopHoldingSync = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    const go = () => browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    if (/\/events(\?|$)/.test(params.request.url)) {
+      if (reopensLetThrough-- > 0) go();
+      else syncReopens.push(params.requestId);
+    } else if (/\/state$/.test(params.request.url) && isHoldingReads) syncReads.push(params.requestId);
+    else go();
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/events*", requestStage: "Request" }, { urlPattern: "*/state", requestStage: "Request" }] });
+  fs.appendFileSync(control, "cut plan\n");
+  await until(async () => (await circle()).mode === "offline", "the tab offline");
+  await until(async () => syncReads.length > 0, "the reopened stream's /state read, held", 20000);
+  fs.appendFileSync(control, "cut plan\n"); // the reopened stream drops too; the browser's next reopen is held
+  await until(async () => syncReopens.length > 0, "the browser's next reopen, held", 20000);
+  isHoldingReads = false;
+  for (const requestId of syncReads.splice(0)) browser.send("Fetch.continueRequest", { requestId }, session).catch(() => {});
+  await sleep(800);
+  const lateRead = await circle();
+  await sleep(1500);
+  const stillHeld = await circle();
+  reopensLetThrough = Infinity;
+  for (const requestId of syncReopens.splice(0)) browser.send("Fetch.continueRequest", { requestId }, session).catch(() => {});
+  stopHoldingSync();
+  await send("Fetch.disable");
+  await until(async () => isLive((await circle()).mode), "the tab back online", 20000).catch(() => {});
+  const syncBack = await circle();
+  report(lateRead.mode === "offline" && lateRead.panel === "Reconnecting…" && stillHeld.mode === "offline" && isLive(syncBack.mode), "syncdrop",
+    `the stream back, then down again while its /state read was out; that read answered -> circle ${lateRead.mode} ("${lateRead.panel}"), `
+    + `${stillHeld.mode} with the next reopen held; once it goes on, ${syncBack.mode} ("${syncBack.panel}")`);
 
   // 6. C3 refuses the tab (signed out): nothing reconnects, and the circle stays amber whatever redraws the sheet. Last:
   // this tab is done after it.
