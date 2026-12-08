@@ -536,8 +536,8 @@ try {
   refusal = { code: 400, error: "invalid" };
   report(refusedWhy[0] === "Selection not sent: signed out, reload to sign in." && refusedWhy[1] === "Selection not sent: this board can't be opened.", "refusedwhy",
     `C3 refused a selection with 401 unauthorized -> "${refusedWhy[0]}"; with 404 not_found -> "${refusedWhy[1]}"`);
-  // Signed out with words typed in the bar: they wait in the part, and its chat, opened next, says to copy them before
-  // the reload (they live only in this tab).
+  // Signed out with words typed in the bar: they wait in the part, and the notice, and its chat opened next, say to copy
+  // them before the reload (they live only in this tab).
   refusal = { code: 401, error: "unauthorized" };
   refuseAfterMs = 1500;
   await inShell(`document.getElementById("notice").textContent = "", true`);
@@ -557,9 +557,36 @@ try {
   const typedBack = await inShell(`({ error: document.getElementById("chat-error").hidden ? "" : document.getElementById("chat-error").textContent, box: document.getElementById("chat-text").value })`);
   refusal = { code: 400, error: "invalid" };
   refuseAfterMs = 0;
-  report(typedNotice === "Selection not sent: signed out, reload to sign in. What you typed waits in “The page”." && typedBack.box === "keep these words"
+  report(typedNotice === "Selection not sent: signed out, reload to sign in. What you typed waits in “The page”: copy it before you reload." && typedBack.box === "keep these words"
     && typedBack.error === "Selection not sent: signed out, reload to sign in. Your text is back in the box: copy it before you reload.", "refusedtyped",
     `C3 refused a selection with 401 while the owner typed -> notice "${typedNotice}"; the part's chat opened next -> box "${typedBack.box}", "${typedBack.error}"`);
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await inFrame(`c3.chat(null).then(() => true, () => true)`);
+  await until(async () => !(await shown("chat")), "the whole page's chat shut");
+  await sleep(1500); // the toolbar docks again as the sheet shuts
+  // The same, but the page moved the sheet off the bar and back to the part's thread before C3 answered: the bar is gone,
+  // the words wait in the thread's box, and the notice says to copy them before the reload.
+  refusal = { code: 401, error: "unauthorized" };
+  refuseAfterMs = 3000;
+  await inShell(`document.getElementById("notice").textContent = "", true`);
+  await click(await center("#pencil-rectangle"));
+  const threadArea = await frameBox("#pro");
+  await stroke([[threadArea.x - 10, threadArea.y - 8], [threadArea.x + threadArea.width / 2, threadArea.y + 4], [threadArea.x + threadArea.width + 10, threadArea.y + threadArea.height + 8]]);
+  await until(() => shown("chat"), "the bar for the signed-out selection");
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+  await send("Input.insertText", { text: "keep these words too" });
+  await inFrame(`c3.chat("elsewhere").then(() => c3.chat("page")).then(() => true, () => true)`);
+  await until(async () => (await shown("chat")) && (await inShell(`document.getElementById("chat").dataset.mode`)) === "thread", "the page's thread on the marked part");
+  await until(async () => (await notice()) !== "", "the signed-out refusal with the page's thread open", 8000).catch(() => {});
+  const threadNotice = await notice();
+  const threadBack = { mode: await inShell(`document.getElementById("chat").dataset.mode`), box: await inShell(`document.getElementById("chat-text").value`) };
+  refusal = { code: 400, error: "invalid" };
+  refuseAfterMs = 0;
+  report(threadNotice === "Selection not sent: signed out, reload to sign in. What you typed waits in “The page”: copy it before you reload."
+    && threadBack.mode === "thread" && threadBack.box === "keep these words too", "refusedthread",
+    `the page moved the sheet off the bar and back to the part's thread (${threadBack.mode}), then C3 refused the selection with 401 -> notice "${threadNotice}"; `
+    + `the box "${threadBack.box}"`);
+  for (let i = 0; i < 2 && (await shown("pencil-layer")); i++) await escape();
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   await inFrame(`c3.chat(null).then(() => true, () => true)`);
   await until(async () => !(await shown("chat")), "the whole page's chat shut");

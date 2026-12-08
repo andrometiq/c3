@@ -1308,16 +1308,18 @@
           recording.stop(true);
         }
         const why = `Selection not sent: ${CHAT_REASONS[error] ?? error}.${isRecording ? " The recording was cancelled." : ""}`;
+        // Signed out, the reload the notice asks for loses the words typed for the part (they live only in this tab).
+        const isTyped = Boolean(drafts.get(part)?.trim());
+        const typedWaits = `${why} What you typed waits in “${titleOf(part)}”${error === "unauthorized" ? ": copy it before you reload" : ""}.`;
         if (chat?.part === part && chat.isCommand && !closeChat()) { // the bar was this selection's: it shuts, the words wait
-          const isTyped = Boolean(drafts.get(part)?.trim());
           if (isTyped) failures.set(part, `${why} ${textBack(error)}`);
-          notify(isTyped ? `${why} What you typed waits in “${titleOf(part)}”.` : why);
+          notify(isTyped ? typedWaits : why);
         } else {
           if (chat?.part === part) { // the part's thread shows (the page reopened it): it loses its reply row on the network's timing
             drawComposer();
             settleSheet();
           }
-          notify(why);
+          notify(isTyped && error === "unauthorized" ? typedWaits : why);
         }
       } else if (recording?.sel === sel) { // a recording into it outlived the selection (× is hidden while it records)
         refusalsTold.add(sel);

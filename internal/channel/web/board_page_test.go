@@ -744,7 +744,8 @@ func TestANoticeLetsAStrokeThroughWhileAToolIsOut(t *testing.T) {
 // and a voice note. Signed out, the tab needs a reload (its stream has stopped
 // for good), and the text a refused send gives back lives only in this tab's
 // memory: where it comes back (giveBack's line, a refused selection's typed
-// words) the line asks the owner to copy it before the reload.
+// words) the line asks the owner to copy it before the reload, and so does the
+// notice of a refused selection that says the typed words wait.
 func TestChatRefusalsSayWhyInWords(t *testing.T) {
 	shell := readPage(t, "board.js")
 	voice, chat := regexp.MustCompile(`(?s)const VOICE_REASONS = \{.*?\};`).FindString(shell), regexp.MustCompile(`(?s)const CHAT_REASONS = \{.*?\};`).FindString(shell)
@@ -759,6 +760,11 @@ func TestChatRefusalsSayWhyInWords(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function tellFailure("), "${isTextBack ? ` ${textBack(error)}` : \"\"}") ||
 		!strings.Contains(functionBody(t, shell, "async function finishPencil("), "if (isTyped) failures.set(part, `${why} ${textBack(error)}`);") {
 		t.Error("a line that gives text back doesn't say what to do with it before a reload")
+	}
+	pencil := functionBody(t, shell, "async function finishPencil(")
+	if !strings.Contains(pencil, "const typedWaits = `${why} What you typed waits in “${titleOf(part)}”${error === \"unauthorized\" ? \": copy it before you reload\" : \"\"}.`;") ||
+		!strings.Contains(pencil, "notify(isTyped ? typedWaits : why);") || !strings.Contains(pencil, "notify(isTyped && error === \"unauthorized\" ? typedWaits : why);") {
+		t.Error("signed out, a refused selection's notice says the typed words wait and to reload, not to copy them first")
 	}
 }
 
