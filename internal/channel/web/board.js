@@ -65,9 +65,10 @@
   const REPLY_OPS = new Set(["comment", "voice", "file"]);
   // An agent message whose last line is "[apply: <label>]" is a proposal: that line is drawn as its Approve button.
   const PROPOSAL = /(?:^|\n)\[apply: ([^\]\n]{1,24})\]$/u;
-  // The Magic Pencil. A freeform stroke keeps a point every stepPx, at most maxPoints; a shape smaller than minPx either
-  // way is a slip. The page has answerMs to name what lies under it. A selection outside any part goes to the part
-  // PAGE. Elements and their strings are clipped to what C3 takes.
+  // The Magic Pencil. A freeform stroke keeps a point every stepPx, at most maxPoints; a rectangle smaller than minPx
+  // either way, or a stroke of fewer than 3 points or under minPx along its larger span, is a slip. The page has
+  // answerMs to name what lies under it. A selection outside any part goes to the part PAGE. Elements and their strings
+  // are clipped to what C3 takes.
   const PENCIL = { stepPx: 4, maxPoints: 200, minPx: 8, answerMs: 1500, elements: 12, textRunes: 160, headingRunes: 120, attrRunes: 120, maxAttrs: 6,
     selectorBytes: 300, hashBytes: 200, wordsRunes: 500, narrationRunes: 1200, narrationMs: 45000, cropWaitMs: 1500, cropMaxBytes: 2 << 20 };
   const PAGE = "page";
@@ -2486,6 +2487,7 @@
     const title = readTitles(next)?.title.trim();
     if (title) state.title = title;
     drawStatus();
+    drawChat(); // a part's new heading retitles the open sheet (its title is one clipped line: nothing under it moves)
     if (next === null || !isFrameReady) {
       pageText = next;
       return reloadFrame();

@@ -5,7 +5,7 @@
 // checks which way each lands: a change outside parts is patched in place (scroll, a typed field and its focus kept);
 // a part-only change reaches the update handler; a mixed change touching the JSON part, a changed <template> and a
 // changed script reload the frame, so nothing is left stale; so does a JSON part's change on a page with no update
-// handler, which only its script's next run can draw.
+// handler, which only its script's next run can draw. A sheet open on a part takes the part's new heading.
 // Usage: check-live.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -20,9 +20,9 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-live-check-"));
 const results = [];
 const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
 
-/** One revision of the page: its title, the JSON part's number, the template's text, a script marker and whether the
- *  script handles c3.on("update"). */
-const page = ({ title = "One", n = 1, template = "t1", script = "v1", isHandled = true } = {}) => `<!doctype html>
+/** One revision of the page: its title, the JSON part's number, the template's text, a script marker, whether the
+ *  script handles c3.on("update"), and the heading of a part with a chat. */
+const page = ({ title = "One", n = 1, template = "t1", script = "v1", isHandled = true, heading = "Notes" } = {}) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -36,6 +36,7 @@ const page = ({ title = "One", n = 1, template = "t1", script = "v1", isHandled 
 <template id="tpl"><p>${template}</p></template>
 <div id="view"></div>
 <script type="application/json" data-c3-part="data">{"n": ${n}}</script>
+<section data-c3-part="notes"><h2>${heading}</h2></section>
 <div class="tall"></div>
 <script>/* ${script} */
 window.__boot = Math.random();
@@ -147,6 +148,18 @@ try {
   const data = await look();
   report(data.boot !== unhandled.boot && data.view === "n=4" && data.updates === 0, "nohandler",
     `the JSON part changed, no update handler -> view "${data.view}", frame ${data.boot !== unhandled.boot ? "reloaded" : "KEPT"}`);
+
+  // The page opens a part's chat; the session renames that part: the open sheet's title follows.
+  const sheet = async () => (await inShell(`({ shown: !document.getElementById("chat").hidden, title: document.getElementById("chat-title").textContent })`)).result.value;
+  await inFrame(`c3.chat("notes"), true`);
+  await until(async () => (await sheet()).shown, "the part's sheet");
+  const titled = await sheet();
+  publish({ title: "Three", n: 4, template: "t2", script: "v3", isHandled: false, heading: "Notes, renamed" });
+  await until(async () => (await inFrame(`document.querySelector('[data-c3-part="notes"] h2').textContent`)) === "Notes, renamed", "the renamed part", 20000);
+  await sleep(1000);
+  const retitled = await sheet();
+  report(titled.title === "Notes" && retitled.shown && retitled.title === "Notes, renamed", "retitle",
+    `the sheet open on part "notes" titled "${titled.title}"; the session renamed the part -> the sheet ${retitled.shown ? "open" : "shut"}, titled "${retitled.title}"`);
   await shot("live.png");
   report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
 } catch (error) {

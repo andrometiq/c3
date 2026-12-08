@@ -574,7 +574,7 @@ func TestEveryStreamOpenReadsTheStateAgain(t *testing.T) {
 // While the stream is down or C3 refuses the tab, the circle stays amber:
 // a redraw of the sheet or the status shows the last live state only once
 // /state has been read again.
-func TestTheCircleStaysOfflineUntilCAnswers(t *testing.T) {
+func TestTheCircleStaysOfflineUntilC3Answers(t *testing.T) {
 	shell := readPage(t, "board.js")
 	if !strings.Contains(functionBody(t, shell, "function drawTypingIndicator("), `document.body.dataset.mode = isOffline ? "offline" :`) ||
 		!strings.Contains(functionBody(t, shell, "function showOffline("), "isOffline = true;") ||
@@ -594,6 +594,17 @@ func TestAReplyPickWhileAnAreaIsMarkedIsRefused(t *testing.T) {
 	if !strings.Contains(functionBody(t, readPage(t, "board.js"), "function replyTo("),
 		`if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);`) {
 		t.Error("a Reply pick is taken while a marked area is open on the part")
+	}
+}
+
+// A page update that renames a part retitles the sheet open on it. The title
+// is one clipped line, so the redraw moves no button under it.
+func TestAnOpenSheetTakesItsPartsNewHeading(t *testing.T) {
+	if !strings.Contains(functionBody(t, readPage(t, "board.js"), "async function showPage("), "drawStatus();\n    drawChat();") {
+		t.Error("an open sheet keeps a part's old heading after a page update")
+	}
+	if !strings.Contains(readPage(t, "board.html"), "#chat-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: 16px; font-weight: 650; white-space: nowrap; text-overflow: ellipsis;") {
+		t.Error("the sheet's title can wrap: a new heading would move the buttons under it")
 	}
 }
 
