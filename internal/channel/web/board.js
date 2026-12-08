@@ -67,8 +67,8 @@
   const PROPOSAL = /(?:^|\n)\[apply: ([^\]\n]{1,24})\]$/u;
   // The Magic Pencil. A freeform stroke keeps a point every stepPx, at most maxPoints; a rectangle smaller than minPx
   // either way, or a stroke of fewer than 3 points or under minPx along its larger span, is a slip. The page has
-  // answerMs to name what lies under it. A selection outside any part goes to the part PAGE. Elements and their strings
-  // are clipped to what C3 takes.
+  // answerMs to name what lies under it. A selection outside any part, or in one C3 can't address, goes to the part
+  // PAGE. Elements and their strings are clipped to what C3 takes.
   const PENCIL = { stepPx: 4, maxPoints: 200, minPx: 8, answerMs: 1500, elements: 12, textRunes: 160, headingRunes: 120, attrRunes: 120, maxAttrs: 6,
     selectorBytes: 300, hashBytes: 200, wordsRunes: 500, narrationRunes: 1200, narrationMs: 45000, cropWaitMs: 1500, cropMaxBytes: 2 << 20 };
   const PAGE = "page";
@@ -381,7 +381,8 @@
     pageParts.clear();
     const parsed = new DOMParser().parseFromString(text, "text/html");
     for (const part of parsed.querySelectorAll("[data-c3-part]")) {
-      pageParts.add(part.getAttribute("data-c3-part"));
+      const address = part.getAttribute("data-c3-part");
+      if (PART.test(address)) pageParts.add(address); // C3 refuses any other: a selection in such a part is the page's
       let title = part.querySelector("h1, h2, h3, h4, h5, h6")?.textContent;
       if (part.matches('script[type="application/json"]')) {
         try { title = JSON.parse(part.textContent)?.title; } catch { title = null; }

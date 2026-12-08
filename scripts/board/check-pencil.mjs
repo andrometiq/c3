@@ -9,7 +9,8 @@
 // posts a second crop and one for a key of its own), frees it once the selection ends, and shows it in the thread only
 // once C3 has it, so the agent got it with the command (a crop upload that fails shows nowhere and rides nothing). A
 // crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again. A part the page's
-// script draws isn't in the stored page, so a command on it is the whole page's. A selection C3 refuses shuts its bar
+// script draws isn't in the stored page, so a command on it is the whole page's, as is one in a stored part whose address
+// C3 doesn't take. A selection C3 refuses shuts its bar
 // and keeps the owner's words, a command already on its way doesn't go without it, and a recording into it ends,
 // cancelled, also once its shape was put down (Escape, the page's reload). While the owner speaks into it, × on the reply
 // bar is hidden, and a tap where it was drops nothing. A thread picture that loads late (its GET held) moves nothing: its
@@ -633,6 +634,34 @@ try {
     await sleep(300);
   }
   await until(() => inShell(`document.getElementById("toast").hidden`), "the notice to fade", 8000).catch(() => {});
+  await sleep(700); // the toolbar docks again as the bar shuts
+  // 3c. A stored part whose address C3 doesn't take (a space in it) isn't a part: a selection in it is the whole page's,
+  // and C3 takes it.
+  const badPart = path.join(work, "bad-part.html");
+  fs.writeFileSync(badPart, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop</title><style>body { margin: 0; font: 16px/1.5 system-ui, sans-serif; } section { margin: 120px 72px 24px; padding: 16px; border: 1px solid #d1d9e0; }</style>
+</head><body><section data-c3-part="bad part"><h2>Loose</h2><p id="loose">Text in a part C3 can't address.</p></section></body></html>
+`);
+  fs.appendFileSync(control, `page plan ${badPart}\n`);
+  await until(() => inFrame(`Boolean(window.c3) && document.getElementById("loose") !== null`), "the page with a badly named part", 20000);
+  await sleep(500);
+  await inShell(`document.getElementById("notice").textContent = "", true`);
+  const pencilsBeforeLoose = (await log()).filter((entry) => entry.op === "pencil").length;
+  if (!(await shown("pencil-rectangle"))) await click(await center("#pencil"));
+  await click(await center("#pencil-rectangle"));
+  const loose = await frameBox("#loose");
+  await stroke([[loose.x - 10, loose.y - 8], [loose.x + loose.width / 2, loose.y + 4], [loose.x + loose.width + 10, loose.y + loose.height + 8]]);
+  await until(async () => (await log()).filter((entry) => entry.op === "pencil").length > pencilsBeforeLoose || (await notice()) !== "", "C3's answer to the selection", 8000).catch(() => {});
+  await sleep(800);
+  const looseEntry = (await log()).filter((entry) => entry.op === "pencil")[pencilsBeforeLoose];
+  const looseBar = { isShown: await shown("chat"), notice: await notice() };
+  report(looseBar.isShown && looseBar.notice === "" && looseEntry?.part === "page", "badpart",
+    `a selection inside data-c3-part="bad part" -> ${looseEntry ? `logged on part "${looseEntry.part}"` : "not logged"}, the bar ${looseBar.isShown ? "open" : "shut"}, notice "${looseBar.notice}"`);
+  for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) {
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await sleep(300);
+  }
   await sleep(700); // the toolbar docks again as the bar shuts
   // 4. A selection's row gains its picture when C3 has stored the crop. In a thread that shows, that moves the rows
   // around it (a short thread grows the sheet upward), so the sheet's buttons wait again: a press on Approve at once is

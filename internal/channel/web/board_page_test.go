@@ -742,8 +742,12 @@ func TestASelectionsPartIsOneTheStoredPageHas(t *testing.T) {
 		t.Error("a selection's part needn't be one the stored page has")
 	}
 	titles := functionBody(t, shell, "function readTitles(")
-	if !strings.Contains(titles, "pageParts.clear();") || !strings.Contains(titles, `pageParts.add(part.getAttribute("data-c3-part"));`) {
+	if !strings.Contains(titles, "pageParts.clear();") || !strings.Contains(titles, `const address = part.getAttribute("data-c3-part");`) {
 		t.Error("the stored page's parts aren't read with its titles")
+	}
+	// Only an address C3 takes: a selection in a part C3 would refuse goes to the whole page instead of being refused.
+	if !strings.Contains(titles, "if (PART.test(address)) pageParts.add(address);") {
+		t.Error("a stored part whose address C3 refuses makes every selection in it refused")
 	}
 }
 
