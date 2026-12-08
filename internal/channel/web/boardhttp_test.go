@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -983,6 +984,29 @@ func TestARecreatedBoardsCachedCopiesNeverMatch(t *testing.T) {
 		if code := ask(check.path, check.freshTag); code != http.StatusNotModified {
 			t.Errorf("%s: its own tag=%d, want 304", check.name, code)
 		}
+	}
+}
+
+// Only the shell's own embed has its tags hashed once per process: any other
+// asset set, another embed included, is tagged by the bytes it serves.
+func TestOnlyTheShellsEmbedHasCachedAssetTags(t *testing.T) {
+	tagOf := func(data []byte) string {
+		sum := sha256.Sum256(data)
+		return fmt.Sprintf(`"%x"`, sum[:16])
+	}
+	shell, err := pages.ReadFile("board.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := []byte("another embed's board.js")
+	if got := boardAssetETag(pages, "board.js", served); got != tagOf(shell) {
+		t.Errorf("the shell's embed tag = %s, want its embedded board.js's %s", got, tagOf(shell))
+	}
+	if got := boardAssetETag(embed.FS{}, "board.js", served); got != tagOf(served) {
+		t.Errorf("another embed's tag = %s, want the served bytes' %s", got, tagOf(served))
+	}
+	if got := boardAssetETag(fstest.MapFS{}, "board.js", served); got != tagOf(served) {
+		t.Errorf("a folder's tag = %s, want the served bytes' %s", got, tagOf(served))
 	}
 }
 

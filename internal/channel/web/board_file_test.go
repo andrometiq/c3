@@ -603,6 +603,28 @@ func TestACropBetweenTheCommandAndItsLineIsRefused(t *testing.T) {
 	}
 }
 
+// A selection's answered mark goes with its entry when the log moves past it,
+// so the run's marks never outgrow the kept log (a crop for an entry gone
+// from the log is refused anyway).
+func TestAnsweredPencilsAreTrimmedWithTheLog(t *testing.T) {
+	board := &boardState{}
+	board.remember(boardLogEntry{Seq: 1, ID: 1, Dir: "in", Op: "pencil"})
+	board.markPencilAnswered(1)
+	if !board.isPencilAnswered(1) {
+		t.Fatal("a selection a command answered isn't marked")
+	}
+	for id := int64(2); id <= channel.BoardLogHistoryEntries; id++ {
+		board.remember(boardLogEntry{Seq: id, ID: id, Dir: "out", Op: "message"})
+	}
+	if !board.answeredPencils[1] {
+		t.Fatal("the mark went while its entry is still in the log")
+	}
+	board.remember(boardLogEntry{Seq: channel.BoardLogHistoryEntries + 1, ID: channel.BoardLogHistoryEntries + 1, Dir: "out", Op: "message"})
+	if len(board.answeredPencils) != 0 || board.isPencilAnswered(1) {
+		t.Fatalf("answered marks %v after the log moved past the selection, want none", board.answeredPencils)
+	}
+}
+
 func postPencilCrop(c *Channel, cookie *http.Cookie, name string, id int64, body []byte, origin string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/board/%s/pencil/%d/crop", name, id), bytes.NewReader(body))
 	r.RemoteAddr = "192.0.2.1:1234"

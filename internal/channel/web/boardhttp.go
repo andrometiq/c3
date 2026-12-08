@@ -196,8 +196,11 @@ var (
 	embeddedAssetETagsCache map[string]string
 )
 
+// boardAssetETag is the tag for asset name, whose bytes are data. The shell's
+// own embedded assets (pages) are hashed once per process; any other asset
+// set (a harness's folder, another embed) is hashed as served.
 func boardAssetETag(assets fs.FS, name string, data []byte) string {
-	if _, isEmbedded := assets.(embed.FS); isEmbedded {
+	if embedded, isEmbedded := assets.(embed.FS); isEmbedded && embedded == pages {
 		embeddedAssetETagsOnce.Do(func() {
 			embeddedAssetETagsCache = make(map[string]string, len(boardAssetTypes))
 			for assetName := range boardAssetTypes {

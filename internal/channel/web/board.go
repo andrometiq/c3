@@ -71,7 +71,8 @@ type boardState struct {
 	recordings map[string]*boardRecording // waiting for a next part, by board part and the shell's recording id
 	media      map[int64]boardMediaRef    // msgID -> stored raster image ref (media-index.json)
 	// answeredPencils are the pencil entries a command answered in this run,
-	// marked when C3 admits the command (its line is logged a moment later).
+	// marked when C3 admits the command (its line is logged a moment later);
+	// an entry's mark goes when the entry leaves the log.
 	answeredPencils map[int64]bool
 
 	isWaitingRechecked bool // a later read of the waiting count is scheduled
@@ -743,6 +744,11 @@ func (board *boardState) remember(entry boardLogEntry) {
 	board.lastID = max(board.lastID, entry.ID)
 	board.log = append(board.log, entry)
 	if extra := len(board.log) - channel.BoardLogHistoryEntries; extra > 0 {
+		for _, gone := range board.log[:extra] {
+			if gone.Op == "pencil" {
+				delete(board.answeredPencils, gone.ID) // a crop for an entry gone from the log is refused anyway
+			}
+		}
 		board.log = board.log[extra:]
 	}
 }
