@@ -1312,9 +1312,10 @@
           }
           notify(why);
         }
-      } else if (recording?.sel === sel) { // the owner dropped the selection (×) while a recording into it went on
+      } else if (recording?.sel === sel) { // a recording into it outlived the selection (× is hidden while it records)
         refusalsTold.add(sel);
         recording.stop(true);
+        if (chat?.part === part) settleSheet(); // the open bar's composer changed on the network's timing, as in the branch above
         notify(`Selection not sent: ${CHAT_REASONS[error] ?? error}. The recording was cancelled.`);
       }
       return releaseKeys();

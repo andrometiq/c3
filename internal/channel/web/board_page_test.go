@@ -454,13 +454,16 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "async function upload("), `tellVoice({ ...voice, status: "not_sent", error: "selection" }, !refusalsTold.has(sel));`) {
 		t.Error("a part held for a refused selection hides the refusal's notice")
 	}
-	// It is told whether or not its shape is still drawn: Escape, the pencil button and the page's reload put the shape
-	// down and keep the bar and its selection; a recording into it after × dropped it still ends.
+	// It is told whether or not its shape is still drawn: Escape and the page's reload put the shape down and keep the
+	// bar and its selection; a recording into it that outlived it still ends, and the open bar it changes waits again.
 	finish := functionBody(t, shell, "async function finishPencil(")
 	if !strings.Contains(finish, "if (selected?.key === key) {\n        if (isMine()) stopPencil();") ||
 		!strings.Contains(finish, "} else if (recording?.sel === sel) {") ||
 		!strings.Contains(functionBody(t, shell, "function record("), "return { part, started, isOpening: false, sel, stop: finish };") {
 		t.Error("a refused selection whose shape was put down is never told, and a recording into it goes on")
+	}
+	if !strings.Contains(finish, "recording.stop(true);\n        if (chat?.part === part) settleSheet();") {
+		t.Error("a recording into a refused selection ends in the open bar without a new wait")
 	}
 }
 
