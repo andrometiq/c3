@@ -671,8 +671,24 @@ func TestDroppingTheMarkedAreaRewordsTheBar(t *testing.T) {
 			t.Errorf("the reply bar's × lacks %q", want)
 		}
 	}
-	if !strings.Contains(functionBody(t, shell, "function drawChat("), `selected?.part === part ? "Change the marked area" : titleOf(part);`) {
+	if !strings.Contains(functionBody(t, shell, "function drawChat("), `chat.isCommand && part !== GENERAL ? (answersArea(part) ? "Change the marked area" : "Change the page") : titleOf(part);`) {
 		t.Error("the bar's title doesn't follow the marked area")
+	}
+}
+
+// A part's command bar is C3's, so its title is too, chosen by what the bar
+// answers and agreeing with its reply row: "Change the marked area" for its
+// selection (C3 has it or not yet) or a reply that is a Magic Pencil selection
+// (a refused command comes back still answering its area), else "Change the
+// page"; never titleOf(part), which is the page's text. General keeps its own.
+func TestACommandBarIsTitledByWhatItAnswers(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(shell, `const answersArea = (part) => selected?.part === part || logById.get(answering(part))?.op === "pencil";`) {
+		t.Error("the command bar's title doesn't count a reply that is a Magic Pencil selection as a marked area")
+	}
+	title := functionBody(t, shell, "function drawChat(")
+	if !strings.Contains(title, `controls.chatTitle.textContent = chat.isCommand && part !== GENERAL ? (answersArea(part) ? "Change the marked area" : "Change the page") : titleOf(part);`) {
+		t.Error("a part's command bar can show the page's title")
 	}
 }
 

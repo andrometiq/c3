@@ -1733,6 +1733,10 @@
     return true;
   }
 
+  /** Whether part's reply bar answers a marked area: its selection (C3 has it or not yet), or a reply that is a Magic
+   *  Pencil selection (a command C3 refused comes back still answering its area). */
+  const answersArea = (part) => selected?.part === part || logById.get(answering(part))?.op === "pencil";
+
   /** The reply bar's picture: the open selection's crop (not once its upload failed), else what C3 stored for the line
    *  it answers. */
   function replyThumbURL() {
@@ -1908,7 +1912,8 @@
     const { part } = chat;
     const pending = pendingActs.get(part);
     controls.chat.dataset.mode = chat.isCommand && !chat.isExpanded ? "command" : "thread";
-    controls.chatTitle.textContent = chat.isCommand && part !== GENERAL && selected?.part === part ? "Change the marked area" : titleOf(part);
+    // A part's command bar is C3's: its title says what the bar answers, never the page's text (General keeps its own).
+    controls.chatTitle.textContent = chat.isCommand && part !== GENERAL ? (answersArea(part) ? "Change the marked area" : "Change the page") : titleOf(part);
     controls.chatAsk.textContent = chat.ask;
     controls.chatAsk.hidden = !chat.ask;
     controls.chatChoices.replaceChildren(...chat.choices.map((choice) => {
@@ -2817,7 +2822,7 @@
   });
   controls.chatReplyThumb.addEventListener("click", () => {
     const url = replyThumbURL();
-    const isCrop = selected?.part === chat?.part || logById.get(answering(chat?.part))?.op === "pencil";
+    const isCrop = answersArea(chat?.part);
     if (url) openLightbox(url, isCrop ? CROP_CAPTION : "");
   });
   controls.lightboxClose.addEventListener("click", closeLightbox);

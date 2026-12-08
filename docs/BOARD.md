@@ -272,8 +272,10 @@ own selections too long to send; which names count is C3's call.
 
 The part's chat opens as soon as the page has answered, with a reply bar on the selection ("Magic Pencil: freeform
 around “Pricing” and 1 more"), a thumbnail of the marked area once the page has drawn it (below), **Redraw**, and the
-line "Say or type what to change in the marked area." Dropping the reply (its ×) drops the selection, and the bar then
-says so: its title is the part's again and its line the page-wide one. The owner's
+line "Say or type what to change in the marked area." The bar's title is C3's, after what it answers: "Change the
+marked area" while it answers an area (its selection, or a command C3 refused that comes back still answering it), else
+"Change the page"; never a title the page gave the part's chat. Dropping the reply (its ×) drops the selection, and the
+bar then says so: "Change the page", and the page-wide line. The owner's
 comment, voice note or file answering it carries the selection on a line of its own after the act's
 line (a voice note's transcript follows it):
 

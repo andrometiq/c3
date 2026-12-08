@@ -22,7 +22,8 @@
 // saying one is marked, and its buttons wait again. A pick made before the area was marked gives the bar to the area at
 // once, and a command sent before C3 has the area answers it; a note spoken into it then, C3 taking the area while the
 // owner speaks, spends the area as the part's reply when it is sent (a later comment, or a note on the docked mic,
-// answers nothing). A selection's row that gains its picture in a thread
+// answers nothing). A part's command bar is titled by C3, by what it answers (the area, also when a refused command
+// comes back still answering it; else the page), never with a title the page gave the part's chat. A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
 // panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
@@ -518,6 +519,15 @@ try {
     `C3 refused a selection with 401 unauthorized -> "${refusedWhy[0]}"; with 404 not_found -> "${refusedWhy[1]}"`);
   stopRefusing();
   await send("Fetch.disable");
+  // The page titles the whole page's chat once and shuts it: a command bar on that part must never show that title
+  // (droparea, below).
+  await inFrame(`c3.chat("page", { title: "Send to confirm" }).then(() => true, () => true)`);
+  await until(() => shown("chat"), "the page's chat on the whole page");
+  await sleep(700);
+  const pageChatTitle = await text("chat-title");
+  await inFrame(`c3.chat(null).then(() => true, () => true)`);
+  await until(async () => !(await shown("chat")), "the page's chat shut");
+  await sleep(1500); // the toolbar docks again as the sheet shuts
 
   // 2e. The thread's pictures come from C3 when the thread shows; held 1.5 s, they land after the sheet settled. Their
   // boxes are kept from the start, so the thread doesn't grow under the owner's finger.
@@ -598,8 +608,9 @@ try {
     + `-> toast "${recPicked.toast}", reply bar "${recPicked.bar}" (was "${replyBar}")`);
   await until(() => inShell(`document.getElementById("toast").hidden`), "the recording's hint to fade", 8000).catch(() => {});
   await sleep(700);
-  // × on the reply bar drops the marked area: the bar stops saying an area is marked (its title, line and box), and as
-  // the new words can take a line less (the box's size follows its placeholder), its buttons wait again.
+  // × on the reply bar drops the marked area: the bar stops saying an area is marked (its line and box, and its title,
+  // which stays C3's: "Change the page", never the title the page once gave the part's chat), and as the new words can
+  // take a line less (the box's size follows its placeholder), its buttons wait again.
   const areaBar = { title: await text("chat-title"), ask: await text("chat-ask") };
   await click(await center("#chat-drop-reply"));
   const droppedBar = { title: await text("chat-title"), ask: await inShell(`document.getElementById("chat-ask").checkVisibility() ? document.getElementById("chat-ask").textContent : ""`),
@@ -621,9 +632,9 @@ try {
       await until(async () => (await micPressed()) !== "true", "the recording cancelled", 3000).catch(() => {});
     }
   }
-  report(areaBar.title === "Change the marked area" && droppedBar.title === "The page" && droppedBar.ask === "Say or type what to change on the page."
+  report(pageChatTitle === "Send to confirm" && areaBar.title === "Change the marked area" && droppedBar.title === "Change the page" && droppedBar.ask === "Say or type what to change on the page."
     && droppedBar.placeholder === "Say or type what to change on the page." && !droppedBar.replyRow && !droppedBar.layer && micAtOnce !== "true" && micLater === "true", "droparea",
-    `the expanded bar on a marked area ("${areaBar.title}", "${areaBar.ask}"), × on its reply bar -> title "${droppedBar.title}", line "${droppedBar.ask}", box "${droppedBar.placeholder}", `
+    `the page once titled the part's chat "${pageChatTitle}"; the expanded bar on a marked area ("${areaBar.title}", "${areaBar.ask}"), × on its reply bar -> title "${droppedBar.title}", line "${droppedBar.ask}", box "${droppedBar.placeholder}", `
     + `reply row ${droppedBar.replyRow ? "shown" : "gone"}, shape ${droppedBar.layer ? "kept" : "gone"}; the mic pressed at once -> recording ${micAtOnce}, after the settle time -> ${micLater || "(not tried)"}`);
   await sleep(300);
   await click(await center("#chat-close"));
@@ -983,6 +994,53 @@ try {
     `the same note into a pending area (${JSON.stringify(spokenDock.header)}, the area is msg ${spokenDock.area}); then a note on the page's docked mic on part two `
     + `(recording ${isDockRecording}) -> ${JSON.stringify(docked.split("\n")[0])}${docked.includes("Magic Pencil selection") ? " WITH THE SELECTION" : ""}`);
   await sleep(1500);
+
+  // 4c+. A command C3 refuses (429) comes back in its bar still answering its area (the words in the box, the area as
+  // the reply), so the bar's title says so: C3's own, never the title the page once gave the part's chat.
+  for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
+  await inFrame(`c3.chat("two", { title: "Send to confirm" }).then(() => true, () => true)`);
+  await until(() => shown("chat"), "part two's chat, titled by the page");
+  await sleep(700);
+  const twoChatTitle = await text("chat-title");
+  await inFrame(`c3.chat(null).then(() => true, () => true)`);
+  await until(async () => !(await shown("chat")), "the page's chat on part two shut");
+  await sleep(1500); // the toolbar docks again as the sheet shuts
+  let isRefusingComments = false;
+  const stopRefusingComments = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    if (isRefusingComments && /"op":"comment"/.test(params.request.postData ?? "")) {
+      browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" },
+        { name: "Retry-After", value: "30" }], body: Buffer.from('{"error":"rate"}').toString("base64") }, session).catch(() => {});
+    } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+  await selectAround("#second");
+  await sleep(1500); // C3 has the area
+  const markedTitle = await text("chat-title");
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+  await send("Input.insertText", { text: "make it green" });
+  await sleep(700); // past the settle time
+  isRefusingComments = true;
+  const backBefore = received().length;
+  await click(await center("#chat-send"));
+  await until(async () => (await shown("chat")) && (await shown("chat-error")), "the refused command's bar, back", 8000).catch(() => {});
+  await sleep(500);
+  isRefusingComments = false;
+  const cameBack = await inShell(`(() => { const t = (id) => document.getElementById(id).textContent;
+    return { mode: document.getElementById("chat").dataset.mode, title: t("chat-title"), reply: document.getElementById("chat-reply-row").hidden ? "" : t("chat-reply-text"),
+      box: document.getElementById("chat-text").value, error: document.getElementById("chat-error").hidden ? "" : t("chat-error") }; })()`);
+  stopRefusingComments();
+  await send("Fetch.disable");
+  report(twoChatTitle === "Send to confirm" && markedTitle === "Change the marked area" && cameBack.mode === "command" && cameBack.title === "Change the marked area"
+    && cameBack.reply.startsWith("Magic Pencil: rectangle") && cameBack.box === "make it green" && cameBack.error.startsWith("Not sent: too many this minute")
+    && received().length === backBefore, "backtitle",
+    `the page once titled part two's chat "${twoChatTitle}"; an area marked there ("${markedTitle}"), "make it green" sent, C3 answered 429 -> the bar back `
+    + `${JSON.stringify(cameBack)}, ${received().length - backBefore} lines at the session`);
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await sleep(700);
+  if (await shown("chat-drop-reply")) await click(await center("#chat-drop-reply")); // the area's reply goes with the case
+  await sleep(700);
+  for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
 
   // 4d and 4e each take a part of their own, so their threads are short: a row that gains its picture grows the sheet
   // upward and moves Approve, as in 4a and 4b.
