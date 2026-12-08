@@ -597,6 +597,22 @@ func TestAReplyPickWhileAnAreaIsMarkedIsRefused(t *testing.T) {
 	}
 }
 
+// Every part of a recording answers what the reply bar showed when it started,
+// so while the mic is on the bar's × is hidden (as Redraw is) and drops
+// nothing; it keeps its box, so the row and the sheet above it don't move as it
+// goes and comes back.
+func TestTheReplyBarsCrossIsHiddenWhileRecording(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function drawComposer("), "controls.chatDropReply.hidden = isRecording;") ||
+		!strings.Contains(shell, `controls.chatDropReply.addEventListener("click", () => {
+    if (recording) return;`) {
+		t.Error("× on the reply bar can drop the reply or the selection a recording holds")
+	}
+	if !strings.Contains(readPage(t, "board.html"), "#chat-drop-reply[hidden] { display: grid !important; visibility: hidden; }") {
+		t.Error("× on the reply bar gives up its box while hidden: the bar moves as a recording starts and ends")
+	}
+}
+
 // A page update that renames a part retitles the sheet open on it. The title
 // is one clipped line, so the redraw moves no button under it.
 func TestAnOpenSheetTakesItsPartsNewHeading(t *testing.T) {

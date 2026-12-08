@@ -11,8 +11,9 @@
 // crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again. A part the page's
 // script draws isn't in the stored page, so a command on it is the whole page's. A selection C3 refuses shuts its bar
 // and keeps the owner's words, a command already on its way doesn't go without it, and a recording into it ends,
-// cancelled, also once its shape was put down (Escape, the page's reload, × on the reply bar). A thread picture that loads
-// late (its GET held) moves nothing: its box is kept from the start. While a marked area is open, a Reply pick on a
+// cancelled, also once its shape was put down (Escape, the page's reload). While the owner speaks into it, × on the reply
+// bar is hidden, and a tap where it was drops nothing. A thread picture that loads late (its GET held) moves nothing: its
+// box is kept from the start. While a marked area is open, a Reply pick on a
 // message is refused with a hint (the command answers the area). A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
@@ -412,10 +413,9 @@ try {
     await sleep(5000); // the toolbar docks again as the bar shuts: without this pause the next case's press missed its tool
   }
   if (spokenTo.isShown) await endLeftRecording(); // the recording went on
-  // The same refusal after the drawn shape was put down while the owner spoke to the bar: by Escape, by the page's own
-  // reload of its frame (both keep the bar and its selection), or by × on the reply bar (the selection goes, the
-  // recording into it goes on). The recording into the selection still ends, cancelled, and the notice says why; the bar
-  // shuts where it was the selection's.
+  // The same refusal after the drawn shape was put down while the owner spoke to the bar: by Escape, or by the page's own
+  // reload of its frame (both keep the bar and its selection). The recording into the selection still ends, cancelled,
+  // the notice says why, and the bar shuts.
   async function refusedOnceDropped(name, how, drop) {
     refuseAfterMs = 3000;
     await inShell(`document.getElementById("notice").textContent = "", true`); // the case before left its own notice
@@ -438,7 +438,7 @@ try {
     const after = { isShown: await shown("chat"), pressed: await micPressed(), notice: await notice() };
     await sleep(1500);
     const added = (await voices()) - before;
-    report(isRecordingThen === "true" && !dropped.layer && dropped.bar && after.pressed !== "true" && (name === "refuseddrop" || !after.isShown)
+    report(isRecordingThen === "true" && !dropped.layer && dropped.bar && after.pressed !== "true" && !after.isShown
       && after.notice === "Selection not sent: C3 refused it. The recording was cancelled." && added === 0, name,
       `the owner spoke to the bar, the shape was put down ${how} (shape ${dropped.layer ? "still shown" : "gone"}, bar ${dropped.bar ? "open" : "shut"}), then C3 refused the selection `
       + `-> bar ${after.isShown ? "open" : "shut"}, recording ${after.pressed === "true" ? "still on" : "ended"}, notice "${after.notice}", ${added} voice lines`);
@@ -449,7 +449,43 @@ try {
     await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   };
   await refusedOnceDropped("refusedesc", "by Escape", escape);
-  await refusedOnceDropped("refuseddrop", "by × on the reply bar", async () => click(await center("#chat-drop-reply")));
+  // Every part of a recording answers what the bar showed when it started, so while the owner speaks into the selection
+  // × on the reply bar is hidden (as Redraw is), keeping its box, and a tap where it was drops nothing; it is back once
+  // the recording ends. (× then can't drop a selection a recording holds: the refusal case it had is gone with it.)
+  {
+    refuseAfterMs = 5000;
+    await inShell(`document.getElementById("notice").textContent = "", true`);
+    await click(await center("#pencil-rectangle"));
+    const box = await frameBox("#pro");
+    await stroke([[box.x - 10, box.y - 8], [box.x + box.width / 2, box.y + 4], [box.x + box.width + 10, box.y + box.height + 8]]);
+    await until(() => shown("chat"), "the bar for the selection the owner speaks to");
+    await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+    await sleep(700);
+    const dropState = () => inShell(`(() => { const e = document.getElementById("chat-drop-reply"), r = e.getBoundingClientRect();
+      return { isShown: !e.hidden && e.checkVisibility({ visibilityProperty: true }), x: r.x + r.width / 2, y: r.y + r.height / 2,
+        rowHeight: Math.round(document.getElementById("chat-reply-row").getBoundingClientRect().height) }; })()`);
+    const beforeRec = await dropState();
+    await click(await center("#chat-mic"));
+    await until(async () => (await micPressed()) === "true", "the recording", 3000).catch(() => {});
+    const isRecordingThen = await micPressed();
+    const duringRec = { ...(await dropState()), under: await inShell(`document.elementFromPoint(${beforeRec.x}, ${beforeRec.y})?.closest("button")?.id ?? ""`) };
+    await click(beforeRec); // the owner taps where × was
+    await sleep(300);
+    const kept = { reply: await text("chat-reply-text"), pressed: await micPressed(), layer: await shown("pencil-layer") };
+    await click(await center("#chat-cancel"));
+    await until(async () => (await micPressed()) !== "true", "the recording cancelled", 3000).catch(() => {});
+    await sleep(300);
+    const afterRec = await dropState();
+    report(beforeRec.isShown && isRecordingThen === "true" && !duringRec.isShown && duringRec.under !== "chat-drop-reply" && duringRec.rowHeight === beforeRec.rowHeight
+      && kept.reply.startsWith("Magic Pencil: rectangle") && kept.pressed === "true" && kept.layer && afterRec.isShown && afterRec.rowHeight === beforeRec.rowHeight, "recnodrop",
+      `× on the reply bar shown ${beforeRec.isShown}; the owner spoke into the selection (recording ${isRecordingThen}) -> × shown ${duringRec.isShown}, under its spot `
+      + `"${duringRec.under}", reply row ${beforeRec.rowHeight} -> ${duringRec.rowHeight} px tall; a tap there -> reply bar "${kept.reply}", recording ${kept.pressed === "true" ? "on" : "ended"}, `
+      + `shape ${kept.layer ? "kept" : "gone"}; the recording cancelled -> × shown ${afterRec.isShown}, reply row ${afterRec.rowHeight} px tall`);
+    // C3 then refuses the selection: no recording is on, so the bar just shuts.
+    await until(async () => !(await shown("chat")), "the refusal after the recording", 8000).catch(() => {});
+    await sleep(1500); // the toolbar docks again as the bar shuts
+    if ((await micPressed()) === "true" || (await shown("chat"))) await endLeftRecording();
+  }
   await refusedOnceDropped("refusedreload", "by the page's reload", () => inFrame(`(parent.postMessage({ op: "reload" }, "*"), true)`));
   await until(() => inFrame("Boolean(window.c3) && Boolean(window.__boot)"), "the page again after its reload", 20000);
   stopRefusing();

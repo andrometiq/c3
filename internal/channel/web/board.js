@@ -1968,6 +1968,9 @@
     const hasThumb = Boolean(thumbUrl) && applyMediaSrc(controls.chatReplyThumb, thumbUrl);
     controls.chatReplyThumb.hidden = !hasThumb;
     controls.chatRedraw.hidden = !(isPendingSelection || drawing?.isDrawn) || state.closed || isRecording;
+    // Every part of a recording answers what the bar showed when it started (record() takes the reply and the selection
+    // then), so × can't drop either while the mic is on; its box stays, so nothing in the bar moves as it goes and comes.
+    controls.chatDropReply.hidden = isRecording;
     controls.chatReplyRow.hidden = !controls.chatReplyText.textContent || state.closed;
     controls.chatText.disabled = state.closed;
     controls.chatText.placeholder = state.closed ? "This board is read-only." : chat.isCommand && chat.ask ? chat.ask
@@ -2777,6 +2780,7 @@
     drawChat();
   });
   controls.chatDropReply.addEventListener("click", () => {
+    if (recording) return; // hidden then: the recording answers what the bar showed when it started
     replies.delete(chat.part);
     if (selected?.part === chat.part) {
       selected = null;
