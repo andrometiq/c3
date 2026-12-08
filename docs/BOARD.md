@@ -420,9 +420,10 @@ can still be heard.
 - **Sheet buttons.** The page chooses when the sheet opens and what it shows, so a press on any button
   in it (Send, a quick answer, a proposal's button, Close, …) counts only if it went down on that same
   button at least 500 ms after the sheet opened, the page last changed its title, line, answers or
-  quote, an act of the page's redrew its thread, or a selection's crop (its arrival, its upload's end)
-  redrew the reply bar or the thread; a press that began earlier, or on another button,
-  does nothing. A keyboard click needs the shell's focus, which the page can't give, and waits as long.
+  quote, an act of the page's redrew its thread, a selection's crop (its arrival, its upload's end)
+  redrew the reply bar or the thread, or the narration card that lay over the sheet went (closed or
+  faded: the page chose what lies under it and can tell when it fades); a press that began earlier,
+  or on another button, does nothing. A keyboard click needs the shell's focus, which the page can't give, and waits as long.
   A sheet the page opens never takes the keyboard (focus goes to its title), so keys the owner was typing into the page
   don't land in C3's box or send. This doesn't stop a page that predicts where the owner will tap after
   a pause.

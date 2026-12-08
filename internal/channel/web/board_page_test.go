@@ -424,6 +424,11 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function receive("), "if (data.from_page && data.part === chat?.part) settleSheet();") {
 		t.Error("the page's own act redraws the open sheet without a new wait")
 	}
+	// C3's narration card going from over the open sheet (a tap on its close, its fade at a time the page can tell)
+	// uncovers buttons the page chose: they wait again.
+	if !strings.Contains(functionBody(t, shell, "function hideNarration("), "if (chat && narration && !controls.narration.hidden) settleSheet();") {
+		t.Error("the sheet's buttons under the narration card take a press the moment the card goes")
+	}
 	// The page chooses when its crop comes and the network when its upload fails: each redraw of the reply bar they
 	// cause waits again. A thread picture's box is fixed before it loads, so its row never grows when it lands.
 	crop, upload := functionBody(t, shell, "function onPencilCrop("), functionBody(t, shell, "function sendCrop(")
@@ -779,6 +784,17 @@ func TestChatRefusalsSayWhyInWords(t *testing.T) {
 	if !strings.Contains(tray, "giveBack(part, { text, ref: null, isFilesBack: true }, resolved.error, false, \"Selection not sent\");") ||
 		!strings.Contains(tray, "giveBack(part, { text: caption, ref: finalRef, isFilesBack: true }, error, isCommand);") {
 		t.Error("a caller that puts files back in the tray doesn't say so")
+	}
+}
+
+// A part's tray holds files or isn't there: Send and the composer read a tray
+// as files waiting, so a pick whose every file is refused (over 20 MB) leaves
+// none, or Send would empty the box for no files and send nothing.
+func TestAnEmptyTrayIsNeverKept(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function addToTray("), "if (tray.length) trays.set(part, tray);") ||
+		!strings.Contains(functionBody(t, shell, "function dropFromTray("), "if (tray.length) trays.set(part, tray);\n    else trays.delete(part);") {
+		t.Error("a part keeps an empty tray, and Send drops the words for it")
 	}
 }
 

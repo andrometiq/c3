@@ -1519,6 +1519,8 @@
 
   function hideNarration() {
     clearTimeout(narrationTimer);
+    // The card lay over the open sheet and goes (its fade comes at a time the page can tell): the buttons it uncovers wait.
+    if (chat && narration && !controls.narration.hidden) settleSheet();
     narration = null;
     controls.narration.hidden = true;
   }
@@ -1677,7 +1679,7 @@
       if (file.size > LIMITS.fileBytes) refused.push(file.name);
       else tray.push({ file, url: /^(image|video|audio)\//.test(file.type) ? URL.createObjectURL(file) : "" });
     }
-    trays.set(part, tray);
+    if (tray.length) trays.set(part, tray); // a tray means files wait: none when every file was refused, or Send drops the words
     if (chat?.part === part) {
       showChatError(refused.length ? `Not added: ${refused.join(", ")} ${refused.length === 1 ? "is" : "are"} over 20 MB.` : "");
       drawChat();

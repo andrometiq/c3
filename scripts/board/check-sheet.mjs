@@ -9,7 +9,8 @@
 // keeps C3's own words, and that a comment that can't be sent comes back whole, ahead of what the owner typed since, and
 // is told even with the sheet shut; signed out, the line says to copy the text it gave back before the reload (the box
 // lives only in this tab), and, for files it put back in the tray, to sign in again in another tab and send them before
-// the reload (a reload empties the tray). It also checks that the mic coming back where Send was takes no second tap at once.
+// the reload (a reload empties the tray). A file over 20 MB leaves no tray behind, so the words typed next are sent. It
+// also checks that the mic coming back where Send was takes no second tap at once.
 // Usage: check-sheet.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -589,6 +590,36 @@ try {
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   await key("Escape");
   await until(async () => !(await isOpen()), "Escape to shut part 1's chat");
+
+  // A file over 20 MB is refused by the tray and never leaves the browser; it leaves no tray behind, so nothing waits to
+  // be sent (the mic, not Send) and the words typed next go as a comment, never dropped with the empty tray.
+  const big = path.join(work, "big.bin");
+  fs.closeSync(fs.openSync(big, "w"));
+  fs.truncateSync(big, 21 * 1024 * 1024); // sparse: its size is all the shell reads
+  await inFrame(`c3.chat("1", { title: "One" }), true`);
+  await until(isOpen, "part 1's chat for the big file");
+  await settled();
+  const { root: bigRoot } = await send("DOM.getDocument", {});
+  const { nodeId: bigInput } = await send("DOM.querySelector", { nodeId: bigRoot.nodeId, selector: "#chat-file" });
+  await send("DOM.setFileInputFiles", { nodeId: bigInput, files: [big] });
+  await until(async () => (await sheet()).error !== "", "the refusal of the big file", 5000).catch(() => {});
+  const bigRefused = { error: (await sheet()).error, tray: await trayCount(), mic: Boolean(await center("#chat-mic")), send: Boolean(await center("#chat-send")) };
+  await click(await center("#chat-text"));
+  await send("Input.insertText", { text: "words typed after the refusal" });
+  await settled();
+  const bigBefore = (await ownersActs("comment")).length;
+  await click(await center("#chat-send"));
+  await until(async () => (await ownersActs("comment")).some((entry) => entry.text === "words typed after the refusal"), "the words sent", 5000).catch(() => {});
+  const bigSent = { comments: (await ownersActs("comment")).length - bigBefore, box: (await sheet()).box, error: (await sheet()).error };
+  report(bigRefused.error === "Not added: big.bin is over 20 MB." && bigRefused.tray === 0 && bigRefused.mic && !bigRefused.send
+    && bigSent.comments === 1 && (await ownersActs("comment")).at(-1).text === "words typed after the refusal" && bigSent.box === "" && bigSent.error === "", "bigfile",
+  `a 21 MB file picked in part 1's chat -> ${JSON.stringify(bigRefused)}; "words typed after the refusal" typed and sent -> ${bigSent.comments} comments, box "${bigSent.box}", line "${bigSent.error}"`);
+  fs.rmSync(big, { force: true });
+  const bigComment = (await ownersActs("comment")).findLast((entry) => entry.text === "words typed after the refusal");
+  if (bigComment) await until(async () => (await answers("1")).some((entry) => entry.reply_to === bigComment.id), "the answer to the words", 10000).catch(() => {});
+  await key("Escape");
+  await until(async () => !(await isOpen()), "Escape to shut part 1's chat after the big file");
+  await sleep(700); // the toolbar docks again as the sheet shuts
 
   // 9. The Magic Pencil's command bar is C3's: the page refreshing the chat it opens on can't retitle it or put its own
   // words where the owner types.

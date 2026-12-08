@@ -25,9 +25,11 @@
 // answers nothing). A part's command bar is titled by C3, by what it answers (the area, also when a refused command
 // comes back still answering it; else the page), never with a title the page gave the part's chat, and the title follows
 // a Reply pick at once, and the "Not sent" card steps aside for it, and only for it: over another part's sheet it shows
-// again, and the part's thread, reopened, says it. A selection's row that gains its picture in a thread
-// that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
-// sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
+// again, and the part's thread, reopened, says it. As the card goes from over another part's sheet, that sheet's buttons
+// wait again: a second tap on its close, or a press as it fades, takes none of the page's quick answers. A file over
+// 20 MB picked in a command bar leaves no tray: the words typed next go as the command. A selection's row that gains
+// its picture in a thread that shows (from the stream, from the tab's own upload with the stream down, or from /state
+// after a drop) makes the sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
 // panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
 // dropped again leaves them so.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
@@ -1247,6 +1249,102 @@ try {
     `the refused command's bar back, the owner shut it (card ${cardShut.isShown ? "shown" : "HIDDEN"}), then the page opened part two's thread -> card `
     + `${reopenedTwo.card.isShown ? "SHOWN" : "hidden"}, the thread's line "${reopenedTwo.line}", box "${reopenedTwo.box}"`);
   await tidyBack();
+
+  // The card going from over another part's sheet uncovers buttons that have long sat still, and the page chose what lies
+  // under the card (its quick answers) and can tell when the card fades (45 s after C3's answer). So the sheet's buttons
+  // wait again as the card goes: a second tap on the card's close (a double tap), or a press just as it fades, lands on
+  // the page's quick answer and sends no tap; once the sheet has sat still, a tap there does. The page asks on a part of
+  // its own with no thread yet, so its quick answers lie under the card's close.
+  const pageChoices = ["Yes, approve the change and delete the old plan now", "No", "Later"];
+  const ownersTapsOn = async (part) => (await log()).filter((entry) => entry.dir === "in" && entry.op === "tap" && entry.part === part && !entry.from_page).length;
+  /** The bar refused and back on part two, the page switches the sheet to part with its quick answers: the card shows
+   *  over it. Resolves with a spot on the card's close with a quick answer under it, or {miss}: what lies there. */
+  async function cardOverChoices(part) {
+    await refusedCommandOnTwo();
+    await inFrame(`c3.chat(${JSON.stringify(part)}, { title: "Sent", ask: "Your change is on its way.", choices: ${JSON.stringify(pageChoices)} }).then(() => true, () => true)`);
+    await until(async () => (await shown("chat")) && (await text("chat-title")) === "Sent", `the page's sheet on ${part} with its quick answers`);
+    await sleep(1000); // that sheet has sat still
+    return inShell(`(() => { const r = document.getElementById("narration-close").getBoundingClientRect();
+      for (let x = r.left + 2; x < r.right; x += 2) for (let y = r.top + 2; y < r.bottom; y += 2) {
+        if (document.elementFromPoint(x, y)?.closest("button")?.id !== "narration-close") continue;
+        const below = document.elementsFromPoint(x, y).find((e) => e.closest?.("#chat-choices button"))?.closest("button");
+        if (below) return { x: Math.round(x), y: Math.round(y), on: "narration-close", under: below.textContent }; }
+      const box = (e) => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round); };
+      return { miss: { close: box(document.getElementById("narration-close")), choices: [...document.querySelectorAll("#chat-choices button")].map(box),
+        under: document.elementsFromPoint(r.x + r.width / 2, r.y + r.height / 2).slice(1, 4).map((e) => e.id || e.className || e.tagName) } }; })()`);
+  }
+  /** What each trusted press since the last call reached: a button's id, or a quick answer's words. */
+  const pressesReached = () => inShell(`(() => { const reached = window.__reached ?? []; window.__reached = [];
+    if (!window.__reachOn) { window.__reachOn = true; document.addEventListener("pointerdown", (event) => { const b = event.target.closest?.("button");
+      if (event.isTrusted) window.__reached.push(b ? b.id || "choice: " + b.textContent : event.target.closest?.("[id]")?.id ?? event.target.tagName); }, true); }
+    return reached; })()`);
+  const press = async ({ x, y }) => { await mouse("mousePressed", x, y, 1); await mouse("mouseReleased", x, y); };
+  const twiceSpot = await cardOverChoices("ask1");
+  const twiceCard = await cardNow();
+  let twice = null;
+  if (!twiceSpot.miss) {
+    const tapsBefore = await ownersTapsOn("ask1");
+    await pressesReached();
+    await press(twiceSpot);
+    await sleep(180);
+    await press(twiceSpot);
+    await sleep(1200);
+    twice = { reached: await pressesReached(), taps: (await ownersTapsOn("ask1")) - tapsBefore, card: await shown("narration") };
+    await sleep(700); // the sheet has sat still again
+    await press(twiceSpot);
+    await until(async () => (await ownersTapsOn("ask1")) > tapsBefore + twice.taps, "the settled tap's quick answer", 5000).catch(() => {});
+    twice.settled = (await ownersTapsOn("ask1")) - tapsBefore - twice.taps;
+  }
+  report(twiceCard.isShown && Boolean(twice) && twice.reached.length === 2 && twice.reached[0] === twiceSpot.on && twice.reached[1] === `choice: ${twiceSpot.under}`
+    && twice.taps === 0 && !twice.card && twice.settled === 1, "cardtwice",
+  `the "Not sent" card ${twiceCard.isShown ? "shown" : "HIDDEN"} over the page's sheet, its close over ${twiceSpot.miss ? `no quick answer ${JSON.stringify(twiceSpot.miss)}` : `"${twiceSpot.under}"`}; `
+    + `two presses there 180 ms apart reached ${JSON.stringify(twice?.reached)} -> ${twice?.taps} taps; once settled, a press there -> ${twice?.settled}`);
+  await tidyBack();
+  const fadeSpot = await cardOverChoices("ask2");
+  let fade = null;
+  if (!fadeSpot.miss) {
+    const tapsBefore = await ownersTapsOn("ask2");
+    await pressesReached();
+    const end = Date.now() + 60000;
+    while (Date.now() < end && await shown("narration")) await sleep(5);
+    await press(fadeSpot);
+    await sleep(1200);
+    fade = { reached: await pressesReached(), taps: (await ownersTapsOn("ask2")) - tapsBefore };
+  }
+  report(Boolean(fade) && fade.reached.length === 1 && fade.reached[0] === `choice: ${fadeSpot.under}` && fade.taps === 0, "cardfade",
+    `the "Not sent" card over the page's quick answers faded; a press at once where its close lay ${fadeSpot.miss ? `(over no quick answer ${JSON.stringify(fadeSpot.miss)}) ` : ""}`
+    + `reached ${JSON.stringify(fade?.reached)} -> ${fade?.taps} taps`);
+  await tidyBack();
+
+  // A file over 20 MB picked in a command bar is refused there and leaves no tray: nothing waits to be sent (the mic, not
+  // Send), the words typed next go as the command, and the card follows it to the agent's answer, never stuck sending.
+  const big = path.join(work, "big.bin");
+  fs.closeSync(fs.openSync(big, "w"));
+  fs.truncateSync(big, 21 * 1024 * 1024); // sparse: its size is all the shell reads
+  await sleep(1500); // the toolbar docks again as the sheet shuts
+  await selectAround("#second");
+  await sleep(1500); // C3 has the area
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  const { root: barRoot } = await send("DOM.getDocument", {});
+  const { nodeId: barFile } = await send("DOM.querySelector", { nodeId: barRoot.nodeId, selector: "#chat-file" });
+  await send("DOM.setFileInputFiles", { nodeId: barFile, files: [big] });
+  await until(async () => (await lineNow()) !== "", "the refusal of the big file", 5000).catch(() => {});
+  const bigRefused = { line: await lineNow(), mic: await shown("chat-mic"), send: await shown("chat-send") };
+  await inShell(`document.getElementById("chat-text").focus(), true`);
+  await send("Input.insertText", { text: "make it green" });
+  await sleep(700); // past the settle time
+  const bigBefore = received().length;
+  await click(await center("#chat-send"));
+  await until(() => received().length > bigBefore, "the command at the session", 8000).catch(() => {});
+  await until(async () => (await text("narration-text")).startsWith("Changed #second"), "the agent's answer on the card", 15000).catch(() => {});
+  const bigSent = received().slice(bigBefore).map((line) => line.Text.split("\n")[0]);
+  const bigCard = await cardNow();
+  report(bigRefused.line === "Not added: big.bin is over 20 MB." && bigRefused.mic && !bigRefused.send && bigSent.length === 1 && bigSent[0].endsWith("] make it green")
+    && bigCard.text.startsWith("Changed #second"), "bigbar",
+  `a 21 MB file picked in part two's command bar -> ${JSON.stringify(bigRefused)}; "make it green" typed and sent -> at the session ${JSON.stringify(bigSent)}; `
+    + `the card "${bigCard.text}"`);
+  fs.rmSync(big, { force: true });
+  if (await shown("narration")) await click(await center("#narration-close"));
 
   // 4d and 4e each take a part of their own, so their threads are short: a row that gains its picture grows the sheet
   // upward and moves Approve, as in 4a and 4b.
