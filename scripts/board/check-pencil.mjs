@@ -10,7 +10,8 @@
 // once C3 has it, so the agent got it with the command (a crop upload that fails shows nowhere and rides nothing). A
 // crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again. A part the page's
 // script draws isn't in the stored page, so a command on it is the whole page's. A selection C3 refuses shuts its bar
-// and keeps the owner's words, and a command already on its way doesn't go without it. A thread picture that loads
+// and keeps the owner's words, a command already on its way doesn't go without it, and a recording into it ends,
+// cancelled, also once its shape was put down (Escape, the page's reload, × on the reply bar). A thread picture that loads
 // late (its GET held) moves nothing: its box is kept from the start. A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber whatever
@@ -393,18 +394,62 @@ try {
     && voicesAfter === voicesBefore, "refusedmic",
     `C3 refused the selection while the owner spoke to it (recording ${wasRecording}) -> bar ${spokenTo.isShown ? "still open" : "shut"}, recording ${spokenTo.pressed === "true" ? "still on" : "ended"}, `
     + `notice "${spokenTo.notice}", ${voicesAfter - voicesBefore} voice lines`);
-  if (spokenTo.isShown) { // the recording went on: cancel it and shut the bar by hand, so the next case starts as an owner would
+  /** A recording a shell left on, cancelled, and its bar shut by hand, so the next case starts as an owner would. */
+  async function endLeftRecording() {
     for (const selector of ["#chat-cancel", "#cancel"]) {
       if ((await micPressed()) !== "true") break;
       if (await inShell(`document.querySelector(${JSON.stringify(selector)}).checkVisibility()`)) await click(await center(selector));
       await sleep(300);
     }
     await sleep(600);
-    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-    await until(async () => !(await shown("chat")), "the bar shut by hand after the recording", 3000).catch(() => {});
+    for (let i = 0; i < 2 && (await shown("chat")); i++) {
+      await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await until(async () => !(await shown("chat")), "the bar shut by hand after the recording", 3000).catch(() => {});
+    }
     await sleep(5000); // the toolbar docks again as the bar shuts: without this pause the next case's press missed its tool
   }
+  if (spokenTo.isShown) await endLeftRecording(); // the recording went on
+  // The same refusal after the drawn shape was put down while the owner spoke to the bar: by Escape, by the page's own
+  // reload of its frame (both keep the bar and its selection), or by × on the reply bar (the selection goes, the
+  // recording into it goes on). The recording into the selection still ends, cancelled, and the notice says why; the bar
+  // shuts where it was the selection's.
+  async function refusedOnceDropped(name, how, drop) {
+    refuseAfterMs = 3000;
+    await inShell(`document.getElementById("notice").textContent = "", true`); // the case before left its own notice
+    const voices = async () => (await log()).filter((entry) => entry.op === "voice").length;
+    const before = await voices();
+    await click(await center("#pencil-rectangle"));
+    const box = await frameBox("#pro");
+    await stroke([[box.x - 10, box.y - 8], [box.x + box.width / 2, box.y + 4], [box.x + box.width + 10, box.y + box.height + 8]]);
+    await until(() => shown("chat"), `the bar for the selection ${how}`);
+    await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+    await sleep(700);
+    await click(await center("#chat-mic"));
+    await until(async () => (await micPressed()) === "true", "the recording", 3000).catch(() => {});
+    const isRecordingThen = await micPressed();
+    await drop();
+    await sleep(300);
+    const dropped = { layer: await shown("pencil-layer"), bar: await shown("chat") };
+    await until(async () => (await notice()) !== "" || !(await shown("chat")), `the refusal ${how}`, 6000).catch(() => {});
+    await sleep(800);
+    const after = { isShown: await shown("chat"), pressed: await micPressed(), notice: await notice() };
+    await sleep(1500);
+    const added = (await voices()) - before;
+    report(isRecordingThen === "true" && !dropped.layer && dropped.bar && after.pressed !== "true" && (name === "refuseddrop" || !after.isShown)
+      && after.notice === "Selection not sent: C3 refused it. The recording was cancelled." && added === 0, name,
+      `the owner spoke to the bar, the shape was put down ${how} (shape ${dropped.layer ? "still shown" : "gone"}, bar ${dropped.bar ? "open" : "shut"}), then C3 refused the selection `
+      + `-> bar ${after.isShown ? "open" : "shut"}, recording ${after.pressed === "true" ? "still on" : "ended"}, notice "${after.notice}", ${added} voice lines`);
+    if (after.pressed === "true" || after.isShown) await endLeftRecording();
+  }
+  const escape = async () => {
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  };
+  await refusedOnceDropped("refusedesc", "by Escape", escape);
+  await refusedOnceDropped("refuseddrop", "by × on the reply bar", async () => click(await center("#chat-drop-reply")));
+  await refusedOnceDropped("refusedreload", "by the page's reload", () => inFrame(`(parent.postMessage({ op: "reload" }, "*"), true)`));
+  await until(() => inFrame("Boolean(window.c3) && Boolean(window.__boot)"), "the page again after its reload", 20000);
   stopRefusing();
   await send("Fetch.disable");
 

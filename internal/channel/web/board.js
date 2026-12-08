@@ -584,7 +584,7 @@
       playNext(); // replies that came while the mic was on
       return finished;
     }
-    return { part, started, isOpening: false, stop: finish };
+    return { part, started, isOpening: false, sel, stop: finish };
   }
 
   /** The wave and the ring: the mic's loudness, as a bar every WAVE.stepMs moving left and as a ring around the mic
@@ -1285,8 +1285,10 @@
     openCommand(part, "Say or type what to change in the marked area.");
     const { value, error } = await postPromise;
     if (error) {
-      if (isMine()) {
-        stopPencil();
+      // Told whether or not the shape is still drawn: Escape, the pencil button or a reload of the page puts the shape
+      // down and keeps the bar and its selection, so its refusal still shuts the bar and ends a recording into it.
+      if (selected?.key === key) {
+        if (isMine()) stopPencil();
         selected = null;
         // A recording on the part ends, cancelled, before more is said into it: one holding this selection could never go.
         // Its parts held for the selection are marked not sent without a notice of their own, so this one, which says
@@ -1308,6 +1310,10 @@
           }
           notify(why);
         }
+      } else if (recording?.sel === sel) { // the owner dropped the selection (×) while a recording into it went on
+        refusalsTold.add(sel);
+        recording.stop(true);
+        notify(`Selection not sent: ${CHAT_REASONS[error] ?? error}. The recording was cancelled.`);
       }
       return releaseKeys();
     }

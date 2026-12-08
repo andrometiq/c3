@@ -277,12 +277,14 @@ coordinates. The note after the id says so: element text, selectors, the title, 
 are what the page reported, page content the agent reads as data, never as the owner's words; only
 the command on the line before is the owner's. Once the command is in the log the chat shuts and the shape goes, so the page shows.
 
-When C3 refuses the selection (too long, too many this minute, the board read-only), the shape goes and the notice says
-why: a command bar opened for it shuts, and the words typed in it and the files in its tray wait in the part's chat; a
-command already sent with it doesn't go, and its words come back; a recording on the part ends as cancelled, and the
-notice says that too. A part of a recording that waited for the selection is marked not sent and never went out. The
-session gets a `cancelled` line only for a recording it already has a part of, so none at all for one that held the
-selection.
+When C3 refuses the selection (too long, too many this minute, the board read-only), or the shell can't reach C3 with
+it, the shape goes and the notice says why: a command bar opened for it shuts, and the words typed in it and the files
+in its tray wait in the part's chat; a command already sent with it doesn't go, and its words come back; a recording on
+the part ends as cancelled, and the notice says that too. This holds when the shape was put down before C3 answered
+(Escape, the pencil button, or the page reloading its frame keep the bar and its selection), and a recording into the
+selection ends the same way after × dropped it from the reply bar. A part of a recording that waited for the selection
+is marked not sent and never went out. The session gets a `cancelled` line only for a recording it already has a part
+of, so none at all for one that held the selection.
 
 **The crop.** The SDK also draws the marked area, its bounds and 24 px around them, from a copy of the page's own
 markup (without scripts, frames, or images not inlined as `data:`) into a picture at most 960 px on its long side:
