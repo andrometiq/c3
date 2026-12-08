@@ -432,8 +432,9 @@ can still be heard.
   under Camera); the shell draws the recording state and its part itself. The frame has no
   microphone (sandboxed, opaque origin, no `allow`). The page chooses when the sheet opens and where a
   docked mic sits, so a press counts only if it went down on that mic at least 500 ms after the mic
-  appeared or last moved: a press that began earlier, or anywhere else, never starts or stops a
-  recording. (A keyboard or assistive click needs the shell's focus on the mic, which the page can't
+  appeared or last moved, or, with no sheet open, the narration card went while the docked mic showed
+  (closed or faded: the card may lie over the spot the page chose, and the page can tell when it
+  fades); a press that began earlier, or anywhere else, never starts or stops a recording. (A keyboard or assistive click needs the shell's focus on the mic, which the page can't
   give.) This doesn't stop a page that predicts where the owner will tap after a pause; the recording
   state and its Cancel then show at once. The page can only name a part, its Send's spot and
   whether its box has text, so its script can never hear the owner or send a voice act. A spot that

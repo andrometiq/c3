@@ -26,8 +26,10 @@
 // comes back still answering it; else the page), never with a title the page gave the part's chat, and the title follows
 // a Reply pick at once, and the "Not sent" card steps aside for it, and only for it: over another part's sheet it shows
 // again, and the part's thread, reopened, says it, as does the sheet the card's own "Open the chat" opens; the words
-// sent again from that thread end it. As the card goes from over another part's sheet, that sheet's buttons wait again:
-// a second tap on its close, or a press as it fades, takes none of the page's quick answers. A file over 20 MB picked
+// sent again from that thread end it once C3 took them (a resend C3 refuses, or a tap on the page's quick answer, leaves
+// it), and an "Open the chat" refused while the owner records elsewhere keeps it. As the card goes from over another
+// part's sheet, that sheet's buttons wait again, and with no sheet open the page's docked mic under it does: a second
+// tap on its close, or a press as it fades, takes none of the page's quick answers and starts no recording. A file over 20 MB picked
 // in a command bar leaves no tray: the words typed next go as the command. A selection's row that gains its picture in
 // a thread that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop)
 // makes the sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber
@@ -1381,6 +1383,155 @@ try {
     + `the card "${bigCard.text}"`);
   fs.rmSync(big, { force: true });
   if (await shown("narration")) await click(await center("#narration-close"));
+
+  // The card's "Not sent" ends only once the owner's own words on the part went: a resend C3 refuses again, or one tap on
+  // a quick answer the page worded, leaves it, so the page shutting the sheet brings it back (resendno, quickno).
+  /** C3 answers the shell's next comment 429, once; resolves with what stops listening. */
+  async function refuseNextComment() {
+    let isRefusing = true;
+    const stopRefusing = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (isRefusing && /"op":"comment"/.test(params.request.postData ?? "")) {
+        isRefusing = false;
+        browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" },
+          { name: "Retry-After", value: "30" }], body: Buffer.from('{"error":"rate"}').toString("base64") }, session).catch(() => {});
+      } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+    return async () => { stopRefusing(); await send("Fetch.disable"); };
+  }
+  /** The refused command's bar back on part two, the owner shuts it, and the page opens part two's sheet with options. */
+  async function shutThenPageOpensTwo(options) {
+    await refusedCommandOnTwo();
+    await sleep(700); // the bar's buttons wait after it opens
+    await click(await center("#chat-close"));
+    await until(async () => !(await shown("chat")), "the owner's close");
+    await inFrame(`c3.chat("two", ${JSON.stringify(options)}).then(() => true, () => true)`);
+    await until(async () => (await shown("chat")) && (await text("chat-title")) === options.title, "the page's sheet on part two");
+    await sleep(1000); // that sheet has sat still
+  }
+  const notSent = "Not sent: too many this minute, wait a moment.";
+  await shutThenPageOpensTwo({ title: "Two" });
+  const againBefore = received().length;
+  const stopAgain = await refuseNextComment();
+  await click(await center("#chat-send"));
+  await until(async () => (await lineNow()).startsWith("Not sent"), "the resend's refusal", 8000).catch(() => {});
+  await stopAgain();
+  const againLine = await lineNow();
+  await inFrame(`c3.chat(null).then(() => true, () => true)`);
+  await until(async () => !(await shown("chat")), "the page's sheet shut");
+  await sleep(300);
+  const cardAgain = await cardNow();
+  await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+  await until(async () => (await shown("chat")) && (await text("chat-title")) === "Two", "part two's thread again");
+  await sleep(300);
+  const reopenedAgain = { line: await lineNow(), box: await inShell(`document.getElementById("chat-text").value`) };
+  report(received().length === againBefore && againLine.startsWith("Not sent: too many this minute") && cardAgain.isShown && cardAgain.text === notSent
+    && reopenedAgain.line === notSent && reopenedAgain.box === "make it green", "resendno",
+  `the owner sent "make it green" again from part two's thread, C3 refused it again -> ${received().length - againBefore} lines at the session, the line "${againLine}"; `
+    + `the page shut the sheet -> card ${cardAgain.isShown ? `"${cardAgain.text}"` : "HIDDEN"}; the page opened part two's thread again -> line "${reopenedAgain.line}", box "${reopenedAgain.box}"`);
+  await tidyBack();
+  await shutThenPageOpensTwo({ title: "Sent", ask: "Your change is on its way.", choices: ["OK"] });
+  const okBefore = await ownersTapsOn("two");
+  const okLine = await lineNow();
+  await inShell(`document.querySelector("#chat-choices button").scrollIntoView({ block: "center" }), true`); // above part two's long thread
+  await sleep(300);
+  await click(await center("#chat-choices button"));
+  await until(async () => (await ownersTapsOn("two")) > okBefore, "the owner's tap at C3", 5000).catch(() => {});
+  const okTaps = (await ownersTapsOn("two")) - okBefore;
+  await inFrame(`c3.chat(null).then(() => true, () => true)`);
+  await until(async () => !(await shown("chat")), "the page's sheet shut");
+  await sleep(300);
+  const cardAfterOk = await cardNow();
+  report(okLine === notSent && okTaps === 1 && cardAfterOk.isShown && cardAfterOk.text === notSent, "quickno",
+    `the page opened part two's thread with its own "OK" (line "${okLine}"), the owner tapped it -> ${okTaps} taps at C3; the page shut the sheet -> card `
+    + `${cardAfterOk.isShown ? `"${cardAfterOk.text}"` : "HIDDEN"}`);
+  await tidyBack();
+
+  // The card's "Open the chat" refused while the owner records on another part ("Stop recording first."): the card stays,
+  // since its part's sheet didn't open to say what it said.
+  await refusedCommandOnTwo();
+  await sleep(700); // the bar's buttons wait after it opens
+  await click(await center("#chat-close"));
+  await until(async () => !(await shown("chat")), "the owner's close");
+  await inFrame(`c3.chat("one", { title: "One" }).then(() => true, () => true)`);
+  await until(async () => (await shown("chat")) && (await text("chat-title")) === "One", "the page's sheet on part one");
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await sleep(1000); // that sheet and its mic have sat still
+  const cardOverOne = await cardNow();
+  await click(await center("#chat-mic"));
+  await until(async () => (await micPressed()) === "true", "the recording in part one's sheet", 5000).catch(() => {});
+  await sleep(500);
+  await click(await center("#narration-open"));
+  await sleep(300);
+  const recOpen = { notice: (await shown("toast")) ? await text("toast") : "", card: await cardNow(), title: await text("chat-title"), recording: await micPressed() };
+  for (let i = 0; i < 3 && (await micPressed()) === "true"; i++) { await click(await center("#chat-cancel")); await sleep(500); }
+  report(cardOverOne.isShown && recOpen.recording === "true" && recOpen.notice === "Stop recording first." && recOpen.card.isShown && recOpen.card.text === notSent
+    && recOpen.title === "One", "openrec",
+  `"Not sent" on part two (card ${cardOverOne.isShown ? "shown" : "HIDDEN"} over part one's sheet), the owner recording there (${recOpen.recording}), pressed the card's "Open the chat" -> `
+    + `notice "${recOpen.notice}", sheet "${recOpen.title}", card ${recOpen.card.isShown ? `"${recOpen.card.text}"` : "HIDDEN"}`);
+  await tidyBack();
+
+  // With no sheet open, the card lies over the page's docked mic, whose spot the page picks (c3.focus): as the card goes,
+  // the mic waits again, so a second tap on the card's close, or a press as it fades, starts no recording; once the mic
+  // has sat still, a tap there does (docktwice, dockfade).
+  const dockRecording = async () => (await inShell(`document.getElementById("mic").ariaPressed`)) === "true";
+  async function cancelDocked() {
+    for (let i = 0; i < 3 && (await dockRecording()); i++) { await sleep(700); await click(await center("#cancel")); await sleep(300); }
+  }
+  /** "make it green" sent from part two's bar and answered, so the card shows the answer with no sheet open; then the page
+   *  docks C3's mic for part one with its Send's spot under the card's close. Resolves with that spot and what lies there. */
+  async function dockUnderTheCard() {
+    await sleep(1500); // the toolbar docks again as the sheet shuts
+    await selectAround("#second");
+    await sleep(1500); // C3 has the area
+    await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+    await send("Input.insertText", { text: "make it green" });
+    await sleep(700); // past the settle time
+    const before = received().length;
+    await click(await center("#chat-send"));
+    await until(() => received().length > before, "the command at the session", 8000).catch(() => {});
+    await until(async () => (await shown("narration")) && !(await shown("chat")) && (await text("narration-text")).startsWith("Changed #second"), "the agent's answer on the card", 15000)
+      .catch(() => {});
+    const spot = await center("#narration-close");
+    const frame = await inShell(`(() => { const r = document.querySelector("iframe").getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
+    await inFrame(`c3.focus("one", { dock: { x: ${spot.x - frame.x - 26}, y: ${spot.y - frame.y - 26}, width: 52, height: 52 }, hasText: false }), true`);
+    await until(() => shown("mic"), "the docked mic on part one", 5000).catch(() => {});
+    await sleep(1500); // long past the docked mic's settle time
+    return { ...spot, stack: await inShell(`document.elementsFromPoint(${spot.x}, ${spot.y}).map((e) => e.id).filter(Boolean).slice(0, 3)`) };
+  }
+  const isCloseOverMic = (spot) => spot.stack[0] === "narration-close" && spot.stack.includes("mic");
+  const twiceDock = await dockUnderTheCard();
+  await pressesReached();
+  await press(twiceDock);
+  await sleep(180);
+  await press(twiceDock);
+  await sleep(1200);
+  const dockTwice = { reached: await pressesReached(), recording: await dockRecording(), card: await shown("narration") };
+  await cancelDocked(); // a recording the presses started goes nowhere
+  await sleep(700); // the docked mic has sat still again
+  await press(twiceDock);
+  await until(dockRecording, "the settled tap's recording", 5000).catch(() => {});
+  dockTwice.settled = await dockRecording();
+  await cancelDocked();
+  report(isCloseOverMic(twiceDock) && dockTwice.reached.length === 2 && dockTwice.reached[0] === "narration-close" && dockTwice.reached[1] === "mic"
+    && !dockTwice.recording && !dockTwice.card && dockTwice.settled, "docktwice",
+  `the answer's card with no sheet open, the page's docked mic under its close (${JSON.stringify(twiceDock.stack)}); two presses there 180 ms apart reached `
+    + `${JSON.stringify(dockTwice.reached)} -> card ${dockTwice.card ? "SHOWN" : "hidden"}, ${dockTwice.recording ? "RECORDING" : "not recording"}; once settled, a press there -> `
+    + `${dockTwice.settled ? "recording" : "NOT RECORDING"}`);
+  await inFrame(`(c3.focus(null), true)`);
+  const fadeDock = await dockUnderTheCard();
+  await pressesReached();
+  const dockFadeEnd = Date.now() + 60000;
+  while (Date.now() < dockFadeEnd && await shown("narration")) await sleep(5);
+  await press(fadeDock);
+  await sleep(1200);
+  const dockFade = { reached: await pressesReached(), recording: await dockRecording() };
+  await cancelDocked();
+  report(isCloseOverMic(fadeDock) && dockFade.reached.length === 1 && dockFade.reached[0] === "mic" && !dockFade.recording, "dockfade",
+    `the answer's card over the page's docked mic (${JSON.stringify(fadeDock.stack)}) faded; a press at once where its close lay reached ${JSON.stringify(dockFade.reached)} -> `
+    + `${dockFade.recording ? "RECORDING" : "not recording"}`);
+  await inFrame(`(c3.focus(null), true)`);
 
   // 4d and 4e each take a part of their own, so their threads are short: a row that gains its picture grows the sheet
   // upward and moves Approve, as in 4a and 4b.

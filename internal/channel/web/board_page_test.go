@@ -425,9 +425,12 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 		t.Error("the page's own act redraws the open sheet without a new wait")
 	}
 	// C3's narration card going from over the open sheet (a tap on its close, its fade at a time the page can tell)
-	// uncovers buttons the page chose: they wait again.
-	if !strings.Contains(functionBody(t, shell, "function hideNarration("), "if (chat && narration && !controls.narration.hidden) settleSheet();") {
-		t.Error("the sheet's buttons under the narration card take a press the moment the card goes")
+	// uncovers buttons the page chose: they wait again. With no sheet open it may lie over the page's docked mic, whose
+	// spot the page picked: that mic waits again.
+	if !strings.Contains(functionBody(t, shell, "function hideNarration("), `if (narration && !controls.narration.hidden) {
+      if (chat) settleSheet();
+      else if (!controls.mic.hidden) settleMic();`) {
+		t.Error("the sheet's buttons, or the docked mic, under the narration card take a press the moment the card goes")
 	}
 	// The page chooses when its crop comes and the network when its upload fails: each redraw of the reply bar they
 	// cause waits again. A thread picture's box is fixed before it loads, so its row never grows when it lands.
@@ -708,10 +711,17 @@ func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 	if says := strings.Index(open, "showChatError(failures.get(part) ?? cardFailure(part));"); says < isNew || says > follows {
 		t.Error("a part's sheet the card steps aside for doesn't say what the card says")
 	}
-	// The owner's next send on the part (a comment, a file, a quick answer) ends what its card said of the last
-	// command, as it ends the line, so a resend from the part's thread leaves no "Not sent" to come back.
-	if !strings.Contains(functionBody(t, shell, "async function deliver("), `if (narration?.part === part && narration.phase === "error") hideNarration();`) {
-		t.Error("a part's \"Not sent\" card outlives the owner's next send on the part")
+	// The owner's own words or file on the part, once C3 took them, end what its card said of the last command, as they
+	// end the line, so a resend from the part's thread leaves no "Not sent" to come back. A send C3 refused again, or a
+	// tap on a quick answer the page worded, leaves the card: it still says so once the sheet shuts or moves.
+	deliver := functionBody(t, shell, "async function deliver(")
+	sent, ends := strings.Index(deliver, "const { value, error } = await post();"),
+		strings.Index(deliver, `if (!error && !pending.isChoice && narration?.part === part && narration.phase === "error") hideNarration();`)
+	if sent < 0 || ends < sent {
+		t.Error("a part's \"Not sent\" card outlives the owner's resend that C3 took, or ends before C3 answers it")
+	}
+	if !strings.Contains(functionBody(t, shell, "async function choose("), "{ text: choice, isChoice: true }") {
+		t.Error("a tap on the page's quick answer ends the card's \"Not sent\"")
 	}
 	// The card's own "Open the chat" opens its part's sheet before the card goes, so that sheet says what it said.
 	start := strings.Index(shell, `controls.narrationOpen.addEventListener("click", () => {`)
@@ -722,6 +732,10 @@ func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 	card = card[:strings.Index(card, "\n  });")]
 	if opens, goes := strings.Index(card, "openChat(part, null, { isOwners: true })"), strings.Index(card, "hideNarration();"); opens < 0 || goes < opens {
 		t.Error("the card's \"Open the chat\" ends the card before its part's sheet can say what it said")
+	}
+	// Refused (the owner records on another part), no sheet says it: the card stays.
+	if !strings.Contains(card, `if (problem) notify("Stop recording first.", false);`) || !strings.Contains(card, "\n    else hideNarration();") {
+		t.Error("the card's \"Open the chat\", refused while recording, still ends the card")
 	}
 }
 

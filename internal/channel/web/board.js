@@ -1520,7 +1520,10 @@
   function hideNarration() {
     clearTimeout(narrationTimer);
     // The card lay over the open sheet and goes (its fade comes at a time the page can tell): the buttons it uncovers wait.
-    if (chat && narration && !controls.narration.hidden) settleSheet();
+    if (narration && !controls.narration.hidden) {
+      if (chat) settleSheet();
+      else if (!controls.mic.hidden) settleMic(); // no sheet: the page's docked mic, which it may have put under the card
+    }
     narration = null;
     controls.narration.hidden = true;
   }
@@ -2306,11 +2309,13 @@
     pendingActs.set(part, { ...pending, key, at: new Date().toISOString() });
     failures.delete(part);
     if (chat?.part === part) showChatError("");
-    // The owner sends on the part again: what its card said of the last command ("Not sent") is over, as the line is.
-    if (narration?.part === part && narration.phase === "error") hideNarration();
     drawChat();
     if (chat?.part === part) scrollChat();
     const { value, error } = await post();
+    // The owner's own words or file on the part went: what its card said of the last command ("Not sent") is over, as the
+    // line is. Not at a send C3 refused (the card still says so once the sheet shuts or moves), nor at a quick answer,
+    // which the page worded.
+    if (!error && !pending.isChoice && narration?.part === part && narration.phase === "error") hideNarration();
     if (unfolded.delete(key) && value?.id) unfolded.add(value.id); // unfolded while sending: it stays open once it has its id
     if (pending.url) {
       if (!error && value?.id) localMedia.set(value.id, pending.url);
@@ -2440,7 +2445,7 @@
 
   async function choose(part, choice) {
     if (state.closed || pendingActs.has(part)) return;
-    const error = await deliver(part, { text: choice }, () => postChecked({ op: "tap", part, value: choice }));
+    const error = await deliver(part, { text: choice, isChoice: true }, () => postChecked({ op: "tap", part, value: choice }));
     if (error) tellFailure(part, "Not sent", error);
   }
 
@@ -2928,8 +2933,8 @@
   controls.narrationOpen.addEventListener("click", () => {
     const part = narration?.part;
     const problem = part ? openChat(part, null, { isOwners: true }) : ""; // before the card goes: its part's sheet says what it said
-    hideNarration();
-    if (problem) notify("Stop recording first.", false);
+    if (problem) notify("Stop recording first.", false); // the card stays: its part's sheet didn't open to say what it said
+    else hideNarration();
   });
   controls.narrationPlay.addEventListener("click", () => { if (narration?.reply) speakForPage(isNarrationPlaying() ? null : narration.reply); });
   document.addEventListener("visibilitychange", watchReading);
