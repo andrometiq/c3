@@ -1412,6 +1412,10 @@
    *  narration takes over, saying it is on its way. */
   function sentCommand(part) {
     if (narration?.part !== part || narration.phase === "error" || narration.reply) narration = { part, commands: new Set(), reply: null, phase: "sending" };
+    // The command went with the held selection, so it spent the part's reply if that is the selection: also when C3 took
+    // the selection after a recording into it began (the recording bound the reply it found then). Before closeChat, which
+    // lets go of the selection.
+    if (selected?.part === part && selected.id && replies.get(part) === selected.id) replies.delete(part);
     if (chat?.part === part && !recording) closeChat();
     if (drawing?.isDrawn) stopPencil();
     selected = null;

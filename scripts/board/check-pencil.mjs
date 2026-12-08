@@ -19,7 +19,9 @@
 // none is. While a marked area is open, a Reply pick on a
 // message is refused with a hint (the command answers the area), and × on the reply bar drops the area: the bar stops
 // saying one is marked, and its buttons wait again. A pick made before the area was marked gives the bar to the area at
-// once, and a command sent before C3 has the area answers it. A selection's row that gains its picture in a thread
+// once, and a command sent before C3 has the area answers it; a note spoken into it then, C3 taking the area while the
+// owner speaks, spends the area as the part's reply when it is sent (a later comment, or a note on the docked mic,
+// answers nothing). A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
 // panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
@@ -873,6 +875,84 @@ try {
     + `a command sent then, the POST let go -> ${JSON.stringify(pickHeader)}`);
   await until(() => inFrame(`document.getElementById("second")?.textContent.startsWith("Changed by msg")`), "the change on part two", 15000).catch(() => {});
   await until(async () => (await text("narration-text")).startsWith("Changed #second"), "its narration", 15000).catch(() => {});
+
+  // 4c''. The owner speaks into the bar before C3 has the area (its POST held), and C3 takes it while they speak: the note
+  // answers the area, and sending it spends the area as the part's reply too. Afterwards the part's thread shows no reply,
+  // and a comment typed there goes with no reply and no selection; so does a note on the page's docked mic.
+  /** Marks #second with its POST held, speaks into the bar, lets the POST go mid-recording and sends the note. */
+  async function speakBeforeC3HasTheArea() {
+    for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
+    await sleep(700); // the toolbar docks again as the sheet shuts
+    let held = null;
+    const stopHolding = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (held === null && /"op":"pencil"/.test(params.request.postData ?? "")) held = params.requestId; // let go below
+      else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+    const pencils = async () => (await log()).filter((entry) => entry.op === "pencil").length;
+    const pencilsBefore = await pencils();
+    await selectAround("#second");
+    await until(async () => held !== null, "the selection's POST, held", 8000).catch(() => {});
+    await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+    await sleep(700); // past the settle time
+    await click(await center("#chat-mic"));
+    await until(async () => (await micPressed()) === "true", "the recording into the pending area", 3000).catch(() => {});
+    const isRecording = (await micPressed()) === "true";
+    const barThen = await text("chat-reply-text");
+    await sleep(300);
+    if (held !== null) browser.send("Fetch.continueRequest", { requestId: held }, session).catch(() => {});
+    await until(async () => (await pencils()) > pencilsBefore, "C3 to take the area", 8000).catch(() => {});
+    await sleep(1200); // C3's answer reached the shell, and a crop that reshaped the bar has settled
+    const before = received().length;
+    await click(await center("#chat-mic")); // the mic sends
+    await until(() => received().length > before, "the note into the area", 20000).catch(() => {});
+    stopHolding();
+    await send("Fetch.disable");
+    const area = (await log()).findLast((entry) => entry.op === "pencil" && entry.part === "two");
+    await sleep(2500); // the agent's answer changes the page
+    for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
+    await sleep(700);
+    return { isRecording, barThen, area: area?.id ?? 0, header: received()[before]?.Text.split("\n")[0] ?? "" };
+  }
+  const answersArea = (spoken) => spoken.isRecording && spoken.barThen.startsWith("Magic Pencil: rectangle") && spoken.area > 0
+    && spoken.header.startsWith("[board plan · two · msg ") && spoken.header.includes(` · reply to msg ${spoken.area} "Magic Pencil: rectangle`);
+  const spokenSheet = await speakBeforeC3HasTheArea();
+  await inFrame(`c3.chat("two").then(() => true, () => true)`);
+  await until(() => shown("chat"), "part two's thread after the note");
+  await sleep(700);
+  const threadAfter = { reply: (await shown("chat-reply-row")) ? await text("chat-reply-text") : "", title: await text("chat-title") };
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+  await send("Input.insertText", { text: "an unrelated note" });
+  await sleep(700); // past the settle time
+  const unrelatedBefore = received().length;
+  await click(await center("#chat-send"));
+  await until(() => received().length > unrelatedBefore, "the typed comment after the note", 10000).catch(() => {});
+  const unrelated = received()[unrelatedBefore]?.Text ?? "";
+  report(answersArea(spokenSheet) && threadAfter.reply === "" && /^\[board plan · two · msg \d+\] an unrelated note$/.test(unrelated.split("\n")[0])
+    && !unrelated.includes("Magic Pencil selection"), "prerec",
+    `an area marked on part two, its POST held; the owner spoke into the bar (recording ${spokenSheet.isRecording}, reply bar "${spokenSheet.barThen}"), the POST let go, the note sent `
+    + `-> ${JSON.stringify(spokenSheet.header)} (the area is msg ${spokenSheet.area}); part two's thread then -> reply bar ${threadAfter.reply ? `"${threadAfter.reply}"` : "none"}; `
+    + `"an unrelated note" typed there -> ${JSON.stringify(unrelated.split("\n")[0])}${unrelated.includes("Magic Pencil selection") ? " WITH THE SELECTION" : ""}`);
+  await closeBar();
+  const spokenDock = await speakBeforeC3HasTheArea();
+  await inFrame(`c3.focus("two", { dock: { x: 300, y: 600, width: 52, height: 52 }, hasText: false }), true`);
+  await until(() => shown("mic"), "the docked mic on part two", 5000).catch(() => {});
+  await sleep(900); // past the docked mic's settle time
+  const dockedBefore = received().length;
+  await click(await center("#mic"));
+  await until(async () => (await inShell(`document.getElementById("mic").ariaPressed`)) === "true", "the docked recording", 5000).catch(() => {});
+  const isDockRecording = (await inShell(`document.getElementById("mic").ariaPressed`)) === "true";
+  await sleep(1300);
+  await click(await center("#mic")); // the docked mic sends
+  await until(() => received().length > dockedBefore, "the docked note", 20000).catch(() => {});
+  const docked = received()[dockedBefore]?.Text ?? "";
+  await inFrame(`(c3.focus(null), true)`);
+  report(answersArea(spokenDock) && isDockRecording && /^\[board plan · two · msg \d+\] Voice note:/.test(docked.split("\n")[0])
+    && !docked.includes("Magic Pencil selection"), "prerecdock",
+    `the same note into a pending area (${JSON.stringify(spokenDock.header)}, the area is msg ${spokenDock.area}); then a note on the page's docked mic on part two `
+    + `(recording ${isDockRecording}) -> ${JSON.stringify(docked.split("\n")[0])}${docked.includes("Magic Pencil selection") ? " WITH THE SELECTION" : ""}`);
+  await sleep(1500);
 
   // 4d and 4e each take a part of their own, so their threads are short: a row that gains its picture grows the sheet
   // upward and moves Approve, as in 4a and 4b.

@@ -613,6 +613,20 @@ func TestAReplyPickWhileAnAreaIsMarkedIsRefused(t *testing.T) {
 	}
 }
 
+// A command that went with the held selection spends the part's reply when
+// that is the selection, also when C3 took the selection after a recording
+// into it began (the recording bound the reply it found then). Otherwise the
+// owner's next comment in the part, or a note on the docked mic, goes as a
+// second command on the old area, its crop included. It runs before closeChat,
+// which lets go of the selection.
+func TestACommandSpendsItsSelectionAsThePartsReply(t *testing.T) {
+	sent := functionBody(t, readPage(t, "board.js"), "function sentCommand(")
+	spend := "if (selected?.part === part && selected.id && replies.get(part) === selected.id) replies.delete(part);"
+	if !strings.Contains(sent, spend) || strings.Index(sent, spend) > strings.Index(sent, "closeChat();") {
+		t.Error("a command sent with the marked area leaves the area as the part's reply")
+	}
+}
+
 // Every part of a recording answers what the reply bar showed when it started,
 // so while the mic is on the bar's × is hidden (as Redraw is) and drops
 // nothing; it keeps its box, so the row and the sheet above it don't move as it
