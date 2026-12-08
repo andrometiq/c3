@@ -14,8 +14,9 @@
 // cancelled, also once its shape was put down (Escape, the page's reload, × on the reply bar). A thread picture that loads
 // late (its GET held) moves nothing: its box is kept from the start. A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
-// sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber whatever
-// redraws the sheet, and a /state read that answers once its stream has dropped again leaves it amber.
+// sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
+// panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
+// dropped again leaves them so.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -806,6 +807,37 @@ try {
   report(lateRead.mode === "offline" && lateRead.panel === "Reconnecting…" && stillHeld.mode === "offline" && isLive(syncBack.mode), "syncdrop",
     `the stream back, then down again while its /state read was out; that read answered -> circle ${lateRead.mode} ("${lateRead.panel}"), `
     + `${stillHeld.mode} with the next reopen held; once it goes on, ${syncBack.mode} ("${syncBack.panel}")`);
+
+  // 5c. A page update whose read is still out when the stream drops: the read's answer redraws the status, and the
+  // panel's line still says the tab is reconnecting, as the circle does, until the stream is back.
+  await sleep(700);
+  const lateReopens = [], pageReads = [];
+  const stopHoldingPage = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    if (/\/events(\?|$)/.test(params.request.url)) lateReopens.push(params.requestId);
+    else if (/[?&]raw=1/.test(params.request.url)) pageReads.push(params.requestId);
+    else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/events*", requestStage: "Request" }, { urlPattern: "*/page?*", requestStage: "Request" }] });
+  const fourPartsAgain = path.join(work, "four-parts-again.html");
+  fs.writeFileSync(fourPartsAgain, fs.readFileSync(fourParts, "utf8").replace("Fourth part.", "Fourth part, again."));
+  fs.appendFileSync(control, `page plan ${fourPartsAgain}\n`);
+  await until(async () => pageReads.length > 0, "the shell's read of the new page, held", 20000);
+  fs.appendFileSync(control, "cut plan\n");
+  await until(async () => (await circle()).mode === "offline", "the tab offline");
+  for (const requestId of pageReads.splice(0)) browser.send("Fetch.continueRequest", { requestId }, session).catch(() => {});
+  await until(() => inFrame(`document.getElementById("fourth")?.textContent === "Fourth part, again."`), "the new page in the frame", 5000).catch(() => {});
+  await sleep(500);
+  const pageLate = await circle();
+  for (const requestId of lateReopens.splice(0)) browser.send("Fetch.continueRequest", { requestId }, session).catch(() => {});
+  stopHoldingPage();
+  await send("Fetch.disable");
+  await until(async () => isLive((await circle()).mode), "the tab back online", 20000).catch(() => {});
+  const pageBack = await circle();
+  const isNewPage = await inFrame(`document.getElementById("fourth")?.textContent === "Fourth part, again."`);
+  report(isNewPage && pageLate.mode === "offline" && pageLate.panel === "Reconnecting…" && isLive(pageBack.mode) && pageBack.panel !== "Reconnecting…", "pagelate",
+    `a new page's read answered after the stream dropped (the page ${isNewPage ? "shows it" : "never showed it"}) -> circle ${pageLate.mode}, panel "${pageLate.panel}"; `
+    + `once the stream is back, ${pageBack.mode} ("${pageBack.panel}")`);
 
   // 6. C3 refuses the tab (signed out): nothing reconnects, and the circle stays amber whatever redraws the sheet. Last:
   // this tab is done after it.

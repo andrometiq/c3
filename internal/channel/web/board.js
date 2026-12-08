@@ -285,7 +285,8 @@
     document.title = `${title} · board`;
     drawTypingIndicator();
     const folder = holder?.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? holder?.cwd;
-    controls.session.textContent = closed ? "Read-only." : !live ? `Session ended.${waiting ? ` ${messages(waiting)} ${waiting === 1 ? "waits" : "wait"} for it.` : ""}`
+    // While the stream is down or C3 refuses the tab, the line says so (showOffline) until /state is read again.
+    if (!isOffline) controls.session.textContent = closed ? "Read-only." : !live ? `Session ended.${waiting ? ` ${messages(waiting)} ${waiting === 1 ? "waits" : "wait"} for it.` : ""}`
       : holder ? `${holder.cli} · ${folder}` : "Live";
     // Waiting is a line at the panel's foot, never a badge: only unread replies ask for the owner's eye.
     controls.waiting.textContent = live && !closed && waiting ? `${messages(waiting)} waiting for the session` : "";
@@ -2901,8 +2902,8 @@
     });
   }
 
-  /** The circle while the stream is down or refused: the amber dot, never the last live state, whatever redraws the
-   *  sheet or the status meanwhile. */
+  /** The circle while the stream is down or refused: the amber dot and the panel's line saying why, never the last live
+   *  state, whatever redraws the sheet or the status meanwhile. */
   function showOffline(text) {
     isOffline = true;
     document.body.dataset.mode = "offline";

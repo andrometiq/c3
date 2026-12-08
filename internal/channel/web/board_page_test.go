@@ -581,6 +581,10 @@ func TestTheCircleStaysOfflineUntilCAnswers(t *testing.T) {
 		!strings.Contains(functionBody(t, shell, "async function sync("), "isOffline = false;") {
 		t.Error("a redraw turns the circle live while the stream is down")
 	}
+	// The panel's line says why as long as the dot does: a late redraw of the status (a page read, say) keeps it.
+	if !strings.Contains(functionBody(t, shell, "function drawStatus("), "if (!isOffline) controls.session.textContent =") {
+		t.Error("a redraw puts the live session back in the panel while the stream is down")
+	}
 }
 
 // A recording the session saw no part of ends without a line: a cancel sends
