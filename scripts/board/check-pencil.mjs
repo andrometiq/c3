@@ -23,7 +23,8 @@
 // once, and a command sent before C3 has the area answers it; a note spoken into it then, C3 taking the area while the
 // owner speaks, spends the area as the part's reply when it is sent (a later comment, or a note on the docked mic,
 // answers nothing). A part's command bar is titled by C3, by what it answers (the area, also when a refused command
-// comes back still answering it; else the page), never with a title the page gave the part's chat. A selection's row that gains its picture in a thread
+// comes back still answering it; else the page), never with a title the page gave the part's chat, and the title follows
+// a Reply pick at once. A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
 // panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
@@ -134,6 +135,23 @@ try {
     await sleep(150);
   }
   const center = (selector) => inShell(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  /** Hovers the last Reply button a press reaches on a row matching rowSelector (and, if given, with that label), and
+   *  clicks it; the spot, or null. */
+  async function pickReplyOn(rowSelector, label = "") {
+    const spot = await inShell(`(() => { for (const row of [...document.querySelectorAll(${JSON.stringify(rowSelector)})].reverse()) {
+        if (${JSON.stringify(label)} && row.querySelector(".label")?.textContent !== ${JSON.stringify(label)}) continue;
+        row.scrollIntoView({ block: "center" }); const r = row.querySelector(".reply")?.getBoundingClientRect(); if (!r) continue;
+        const spot = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        if (document.elementFromPoint(spot.x, spot.y)?.closest(".reply") !== row.querySelector(".reply")) continue;
+        return spot;
+      } return null; })()`);
+    if (!spot) return null;
+    await mouse("mouseMoved", spot.x, spot.y);
+    await sleep(200); // the pointer over its row shows the Reply button
+    await click(spot);
+    await sleep(200);
+    return spot;
+  }
   /** An element's box in the frame, in the shell's coordinates (the frame fills the window). */
   const frameBox = (selector) => inFrame(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
   const shown = (id) => inShell(`(() => { const e = document.getElementById(${JSON.stringify(id)}); return Boolean(e && !e.hidden && e.checkVisibility()); })()`);
@@ -636,6 +654,14 @@ try {
     && droppedBar.placeholder === "Say or type what to change on the page." && !droppedBar.replyRow && !droppedBar.layer && micAtOnce !== "true" && micLater === "true", "droparea",
     `the page once titled the part's chat "${pageChatTitle}"; the expanded bar on a marked area ("${areaBar.title}", "${areaBar.ask}"), × on its reply bar -> title "${droppedBar.title}", line "${droppedBar.ask}", box "${droppedBar.placeholder}", `
     + `reply row ${droppedBar.replyRow ? "shown" : "gone"}, shape ${droppedBar.layer ? "kept" : "gone"}; the mic pressed at once -> recording ${micAtOnce}, after the settle time -> ${micLater || "(not tried)"}`);
+  // The area dropped, the owner picks Reply on the Magic Pencil row: the bar answers an area again, so its title says so
+  // at once (it follows the pick, not the next log line).
+  const pencilPick = await pickReplyOn("#chat-lines .msg.mine", "Magic Pencil");
+  const pickedPencil = { title: await text("chat-title"), reply: await text("chat-reply-text") };
+  report(Boolean(pencilPick) && pickedPencil.reply.startsWith("Magic Pencil: ") && pickedPencil.title === "Change the marked area", "pickpencil",
+    `after ×, the owner picked Reply on the Magic Pencil row (${pencilPick ? "picked" : "NO BUTTON IN VIEW"}) -> title "${pickedPencil.title}", reply bar "${pickedPencil.reply}"`);
+  await sleep(700);
+  if (await shown("chat-drop-reply")) await click(await center("#chat-drop-reply")); // the pick goes with the case
   await sleep(300);
   await click(await center("#chat-close"));
   await until(async () => !(await shown("chat")), "the thread shut");
@@ -1037,8 +1063,18 @@ try {
     `the page once titled part two's chat "${twoChatTitle}"; an area marked there ("${markedTitle}"), "make it green" sent, C3 answered 429 -> the bar back `
     + `${JSON.stringify(cameBack)}, ${received().length - backBefore} lines at the session`);
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  // That bar answers the area; the owner expands it and picks Reply on the agent's line: it answers no area now, so its
+  // title says so at once. (A "Not sent" card still over the bar is shut first, by its own close.)
+  if (await shown("narration")) await click(await center("#narration-close"));
   await sleep(700);
-  if (await shown("chat-drop-reply")) await click(await center("#chat-drop-reply")); // the area's reply goes with the case
+  await click(await center("#chat-expand"));
+  await sleep(1200);
+  const plainPick = await pickReplyOn(`#chat-lines .msg:not(.mine)`);
+  const pickedPlain = { mode: await inShell(`document.getElementById("chat").dataset.mode`), title: await text("chat-title"), reply: await text("chat-reply-text") };
+  report(Boolean(plainPick) && pickedPlain.mode === "thread" && pickedPlain.reply !== "" && !pickedPlain.reply.startsWith("Magic Pencil") && pickedPlain.title === "Change the page", "pickplain",
+    `that bar expanded (${pickedPlain.mode}), the owner picked Reply on the agent's line (${plainPick ? "picked" : "NO BUTTON IN VIEW"}) -> title "${pickedPlain.title}", reply bar "${pickedPlain.reply}"`);
+  await sleep(700);
+  if (await shown("chat-drop-reply")) await click(await center("#chat-drop-reply")); // the reply goes with the case
   await sleep(700);
   for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
 

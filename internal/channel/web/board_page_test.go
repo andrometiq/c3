@@ -690,6 +690,11 @@ func TestACommandBarIsTitledByWhatItAnswers(t *testing.T) {
 	if !strings.Contains(title, `controls.chatTitle.textContent = chat.isCommand && part !== GENERAL ? (answersArea(part) ? "Change the marked area" : "Change the page") : titleOf(part);`) {
 		t.Error("a part's command bar can show the page's title")
 	}
+	// A Reply pick changes what the bar answers, so it redraws the title too,
+	// not only the composer.
+	if reply := functionBody(t, shell, "function replyTo("); !strings.Contains(reply, "replies.set(chat.part, id);\n    drawChat();") {
+		t.Error("a Reply pick leaves the command bar's title on what it answered before")
+	}
 }
 
 // A notice sits over the top of the page for a few seconds: while a pencil

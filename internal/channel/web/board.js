@@ -2230,7 +2230,7 @@
     if (recording) return notify("To answer a message, send or cancel the recording first.", false);
     if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);
     replies.set(chat.part, id);
-    drawComposer();
+    drawChat(); // a command bar's title follows what it now answers
     if (!isTouch()) controls.chatText.focus();
   }
 
