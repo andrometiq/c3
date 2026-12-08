@@ -186,6 +186,7 @@
   const drafts = new Map(); // part -> the owner's unsent text
   const quotes = new Map(); // part -> the quote the page gave its chat (perhaps what the owner selected), its lines without blank ones
   const failures = new Map(); // part -> why its last send came back, told when its chat opens next
+  const refusalsTold = new WeakSet(); // selections C3 refused whose notice also said the recording on them was cancelled
   const replies = new Map(); // part -> the id of the message the owner picked to answer
   const rowIds = new WeakMap(); // a drawn message row -> its message id
   const pendingActs = new Map(); // part -> {text, ref, file, progress, at, id} from the owner's Send, quick answer or file until its line is in the log
@@ -709,7 +710,7 @@
     const resolved = await resolveSelectionRef(sel, ref);
     if (resolved.error) { // the command's selection never reached C3: the note doesn't go without it
       if (isCommand) noteCommand(part, { error: resolved.error });
-      tellVoice({ ...voice, status: "not_sent", error: "selection" });
+      tellVoice({ ...voice, status: "not_sent", error: "selection" }, !refusalsTold.has(sel)); // the refusal's notice said it all
       return false;
     }
     const resolvedRef = resolved.ref;
@@ -1276,7 +1277,8 @@
     const selection = { shape: kind, points, viewport: hits.viewport, scroll: hits.scroll, document: hits.document, elements: hits.elements,
       ...(hits.hash && { hash: hits.hash }), ...(hits.container && { container: hits.container }), ...(hits.text && { text: hits.text }) };
     const postPromise = postAct({ op: "pencil", part, selection });
-    selected = { key, id: null, part, kind, summary: summaryOfHits(kind, hits), postPromise };
+    const sel = { key, id: null, part, kind, summary: summaryOfHits(kind, hits), postPromise }; // what a recording into it holds
+    selected = sel;
     controls.pencilHint.textContent = hits.elements.length ? `Marked ${hits.elements.length === 1 ? "1 element" : `${hits.elements.length} elements`}. Say the change.`
       : "Marked the area. Say the change.";
     // Open command bar immediately (no busy-poll waiting for POST/SSE).
@@ -1286,10 +1288,14 @@
       if (isMine()) {
         stopPencil();
         selected = null;
-        // A recording on the part holds this selection, so its note could never go: it ends, cancelled, before more is
-        // said into it.
+        // A recording on the part ends, cancelled, before more is said into it: one holding this selection could never go.
+        // Its parts held for the selection are marked not sent without a notice of their own, so this one, which says
+        // why and that the recording was cancelled, is what the owner is left with.
         const isRecording = recording?.part === part;
-        if (isRecording) recording.stop(true);
+        if (isRecording) {
+          refusalsTold.add(sel);
+          recording.stop(true);
+        }
         const why = `Selection not sent: ${CHAT_REASONS[error] ?? error}.${isRecording ? " The recording was cancelled." : ""}`;
         if (chat?.part === part && chat.isCommand && !closeChat()) { // the bar was this selection's: it shuts, the words wait
           const isTyped = Boolean(drafts.get(part)?.trim());

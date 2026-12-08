@@ -444,10 +444,15 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	// A selection C3 refused: a recording into it ends, cancelled; its bar shuts (or, shown as the part's thread, waits
 	// again), and no command goes without it.
 	if !strings.Contains(functionBody(t, shell, "async function finishPencil("), "drawComposer();\n            settleSheet();") ||
-		!strings.Contains(functionBody(t, shell, "async function finishPencil("), "if (isRecording) recording.stop(true);") ||
+		!strings.Contains(functionBody(t, shell, "async function finishPencil("), "if (isRecording) {\n          refusalsTold.add(sel);\n          recording.stop(true);") ||
 		!strings.Contains(functionBody(t, shell, "async function resolveSelectionRef("), "if (posted?.error) return { error: posted.error };") ||
 		!strings.Contains(functionBody(t, shell, "async function sendText("), "return tracked(part, isCommand, Promise.resolve({ error: resolved.error }));") {
 		t.Error("a refused selection leaves its bar as it was, or its command goes without it")
+	}
+	// The refusal's notice says why and that the recording was cancelled; a part held for the selection doesn't
+	// replace it with one of its own.
+	if !strings.Contains(functionBody(t, shell, "async function upload("), `tellVoice({ ...voice, status: "not_sent", error: "selection" }, !refusalsTold.has(sel));`) {
+		t.Error("a part held for a refused selection hides the refusal's notice")
 	}
 }
 

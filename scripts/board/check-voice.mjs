@@ -828,7 +828,8 @@ try {
   await inFrame(`c3.focus(null), true`);
 
   // A recording into a selection still on its way, which C3 then refuses: its first part waited for the selection and
-  // never went out, so the session gets no line for the recording at all, not even its last part's "cancelled".
+  // never went out, so the session gets no line for the recording at all, not even its last part's "cancelled". The
+  // notice the owner is left with says why, and that the recording was cancelled (the part's own row says not sent).
   const heldBefore = (await voiceActs()).length;
   let heldSelection = null;
   const stopHoldingSelection = browser.onEvent(({ method, params, sessionId }) => {
@@ -860,7 +861,12 @@ try {
   const heldEnd = await ui();
   stopHoldingSelection();
   await send("Fetch.disable");
-  report(heldParts.length === 0 && heldEnd.pressed !== "true", "refusedheld",
+  if (heldEnd.pressed === "true") { // a shell that kept recording: cancelled here, so the next case starts without it
+    await click(await center("#chat-cancel"));
+    await until(async () => (await ui()).pressed !== "true", "the recording cancelled", 8000).catch(() => {});
+    await sleep(1200);
+  }
+  report(heldParts.length === 0 && heldEnd.pressed !== "true" && heldEnd.notice === "Selection not sent: C3 refused it. The recording was cancelled.", "refusedheld",
     `a part held for a selection C3 then refused -> voice acts ${describe(heldParts) || "none"}, recording ${heldEnd.pressed === "true" ? "still on" : "ended"}, notice "${heldEnd.notice}"`);
 
   // Make read-only mid-recording: the last part's line reaches C3 before the board stops taking acts.
