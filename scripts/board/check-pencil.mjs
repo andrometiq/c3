@@ -11,8 +11,10 @@
 // crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again. A part the page's
 // script draws isn't in the stored page, so a command on it is the whole page's. A selection C3 refuses shuts its bar
 // and keeps the owner's words, and a command already on its way doesn't go without it. A thread picture that loads
-// late (its GET held) moves nothing: its box is kept from the start. While the stream is down, or C3 refuses the tab,
-// the status circle stays amber whatever redraws the sheet.
+// late (its GET held) moves nothing: its box is kept from the start. A selection's row that gains its picture in a thread
+// that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
+// sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber whatever
+// redraws the sheet.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -606,13 +608,26 @@ try {
     `the page answered with 6 attribute names of 50 000 characters (its hit test threw ${pageThrew} times) -> a ${longNames.bytes}-byte act, C3 answered ${longNames.status}, the bar ${longNames.isShown ? "open" : "shut"}`);
   await closeBar();
 
-  // 4d. A selection's picture stored while this tab's stream is down (another device sent it): no media event reaches the
-  // tab, so its row learns of the picture from /state as the stream comes back.
+  // 4d and 4e each take a part of their own, so their threads are short: a row that gains its picture grows the sheet
+  // upward and moves Approve, as in 4a and 4b.
   for (let i = 0; i < 2 && (await shown("chat")); i++) await closeBar(); // Escape puts a drawn shape down before the bar
+  const fourParts = path.join(work, "four-parts.html");
+  fs.writeFileSync(fourParts, fs.readFileSync(twoParts, "utf8").replace("</body>", `<section data-c3-part="three"><h2>Three</h2><p id="third">Third part.</p></section>
+<section data-c3-part="four"><h2>Four</h2><p id="fourth">Fourth part.</p></section></body>`));
+  fs.appendFileSync(control, `page plan ${fourParts}\n`);
+  await until(() => inFrame(`Boolean(window.c3) && document.querySelector('[data-c3-part="four"]') !== null`), "the four-part page", 20000);
+  /** How often the page says a part was approved: the agent's answer to each approve adds one. */
+  const approvedOn = (part) => inFrame(`((document.querySelector('[data-c3-part="${part}"]')?.textContent ?? "").match(/approved/g) ?? []).length`);
+
+  // 4d. A selection's picture stored while this tab's stream is down (another device sent it): no media event reaches the
+  // tab, so its row learns of the picture from /state as the stream comes back. In the thread that shows, that moves the
+  // rows around it: a press on Approve at once is held, and one after the settle time approves.
   await sleep(700); // the toolbar docks again as the bar shuts
+  const approvedThree = await approvedOn("three");
+  const proposalD = await proposalOn("three");
   await inFrame(`(() => { window.__toBlobHeld = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function (done) { done(null); }; return true; })()`);
-  await selectAround("#second");
-  await until(async () => (await log()).findLast((entry) => entry.op === "pencil")?.part === "two", "the selection on part two");
+  await selectAround("#third");
+  await until(async () => (await log()).findLast((entry) => entry.op === "pencil")?.part === "three", "the selection on part three");
   const awayEntry = (await log()).findLast((entry) => entry.op === "pencil");
   await sleep(700);
   await click(await center("#chat-expand"));
@@ -632,7 +647,7 @@ try {
   const whileAway = await pencilRowImage();
   stopHoldingStreams();
   await send("Fetch.disable"); // the held stream goes on
-  await until(async () => (await inShell("document.body.dataset.mode")) !== "offline", "the tab back online", 20000).catch(() => {});
+  const awayTimed = await approveAsTheRowGains(proposalD);
   await until(async () => (await pencilRowImage())?.src, "the picture in the row", 4000).catch(() => {});
   const afterAway = await pencilRowImage();
   const serverAway = (await log()).find((entry) => entry.id === awayEntry.id);
@@ -640,7 +655,48 @@ try {
   report(stored < 300 && !whileAway?.src && Boolean(serverAway?.has_media) && Boolean(afterAway?.src), "awaycrop",
     `the picture was stored (${stored}) while the stream was down (row ${whileAway?.src ? "had" : "without"} it, C3's line has_media ${serverAway?.has_media}) -> `
     + `back online, the row ${afterAway?.src ? "shows it" : "still without it"}`);
+  report(awayTimed.gained && awayTimed.atOnce === 0 && awayTimed.total === 1, "awaygrown",
+    `the row gained that picture as the stream came back (Approve at y ${awayTimed.before} -> ${awayTimed.after}) -> a press at once approved ${awayTimed.atOnce}, `
+    + `one after the settle time ${awayTimed.total - awayTimed.atOnce}`);
   await closeBar();
+  await until(async () => (await approvedOn("three")) > approvedThree, "the page approved again", 15000).catch(() => {});
+  await sleep(500);
+
+  // 4e. The tab's own crop upload ends while its stream is down: no media event reaches the tab, so the upload's answer
+  // alone gives the row its picture, and the sheet waits again.
+  for (let i = 0; i < 2 && (await shown("chat")); i++) await closeBar();
+  await sleep(700);
+  const approvedFour = await approvedOn("four");
+  const proposalE = await proposalOn("four");
+  let heldCrop = null;
+  const heldReopens = [];
+  const stopHoldingCrop = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    if (/\/crop$/.test(params.request.url) && heldCrop === null) heldCrop = params.requestId; // let go below, the stream down
+    else if (/\/events(\?|$)/.test(params.request.url)) heldReopens.push(params.requestId);
+    else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/crop", requestStage: "Request" }, { urlPattern: "*/events*", requestStage: "Request" }] });
+  await selectAround("#fourth");
+  await until(async () => heldCrop !== null, "the crop's upload, held", 8000);
+  await sleep(700);
+  await click(await center("#chat-expand"));
+  await until(async () => (await inShell(`document.getElementById("chat").dataset.mode`)) === "thread", "the thread");
+  fs.appendFileSync(control, "cut plan\n");
+  await until(async () => (await inShell("document.body.dataset.mode")) === "offline", "the tab offline");
+  await sleep(800);
+  const hadPicture = Boolean((await pencilRowImage())?.src);
+  browser.send("Fetch.continueRequest", { requestId: heldCrop }, session).catch(() => {});
+  const uploadTimed = await approveAsTheRowGains(proposalE);
+  const [reopensHeld, circleThen] = [heldReopens.length, await inShell("document.body.dataset.mode")];
+  stopHoldingCrop();
+  await send("Fetch.disable"); // the held stream goes on
+  report(!hadPicture && uploadTimed.gained && uploadTimed.atOnce === 0 && uploadTimed.total === 1, "upgrown",
+    `the stream down (circle ${circleThen}, ${reopensHeld} reopens held), the tab's own crop upload let go (row ${hadPicture ? "had" : "without"} it); the row gained its picture `
+    + `(Approve at y ${uploadTimed.before} -> ${uploadTimed.after}) -> a press at once approved ${uploadTimed.atOnce}, one after the settle time ${uploadTimed.total - uploadTimed.atOnce}`);
+  await closeBar();
+  await until(async () => (await approvedOn("four")) > approvedFour, "the page approved again", 15000).catch(() => {});
+  await until(async () => ["live", "typing"].includes(await inShell("document.body.dataset.mode")), "the tab back online", 20000).catch(() => {});
 
   // 5. The circle while the stream is down: amber, whatever redraws the sheet meanwhile (here the page opens a part's
   // chat), until C3 answers again.
