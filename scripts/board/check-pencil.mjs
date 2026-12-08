@@ -17,7 +17,8 @@
 // bar is hidden, and a tap where it was drops nothing. A thread picture that loads late (its GET held) moves nothing: its
 // box is kept from the start. A notice over the page lets a stroke through while a tool is out, and takes a press while
 // none is. While a marked area is open, a Reply pick on a
-// message is refused with a hint (the command answers the area), and × on the reply bar drops the area: the bar stops
+// message is refused with a hint (the command answers the area; while the owner speaks into it, the recording's hint),
+// and × on the reply bar drops the area: the bar stops
 // saying one is marked, and its buttons wait again. A pick made before the area was marked gives the bar to the area at
 // once, and a command sent before C3 has the area answers it; a note spoken into it then, C3 taking the area while the
 // owner speaks, spends the area as the part's reply when it is sent (a later comment, or a note on the docked mic,
@@ -568,6 +569,35 @@ try {
     `a marked area open, the owner picked Reply on a message (${replySpot ? `its button took ${picked.clicks} click` : "NO BUTTON IN VIEW"}) -> toast "${picked.toast}", reply bar "${picked.bar}" (was "${replyBar}")`);
   // The toast sits over the top of the page and takes a press there while no tool is out: the case waits for it to fade.
   await until(() => inShell(`document.getElementById("toast").hidden`), "the hint to fade", 8000).catch(() => {});
+  // The same pick while the owner speaks into the marked area: the recording's hint, not the area's (× is hidden while
+  // the mic records, so "drop the marked area first" would name a control that isn't there).
+  await click(await center("#chat-mic"));
+  await until(async () => (await micPressed()) === "true", "the recording into the marked area", 3000).catch(() => {});
+  const isRecordingArea = (await micPressed()) === "true";
+  const recSpot = await inShell(`(() => { for (const row of [...document.querySelectorAll("#chat-lines .msg.mine")].reverse()) {
+      row.scrollIntoView({ block: "center" }); const r = row.querySelector(".reply")?.getBoundingClientRect(); if (!r) continue;
+      const spot = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      if (document.elementFromPoint(spot.x, spot.y)?.closest(".reply") !== row.querySelector(".reply")) continue;
+      window.__recReplyClicks = 0; row.querySelector(".reply").addEventListener("click", () => { window.__recReplyClicks += 1; }); // past the sheet's guard
+      return spot;
+    } return null; })()`);
+  if (recSpot) {
+    await mouse("mouseMoved", recSpot.x, recSpot.y);
+    await sleep(200); // the pointer over its row shows the Reply button
+    await click(recSpot);
+  }
+  await sleep(200);
+  const recPicked = { toast: await inShell(`document.getElementById("toast").hidden ? "" : document.getElementById("toast").textContent`), bar: await text("chat-reply-text"),
+    clicks: await inShell("window.__recReplyClicks ?? 0") };
+  if (isRecordingArea) {
+    await click(await center("#chat-cancel"));
+    await until(async () => (await micPressed()) !== "true", "the recording into the marked area cancelled", 3000).catch(() => {});
+  }
+  report(isRecordingArea && Boolean(recSpot) && recPicked.clicks === 1 && recPicked.bar === replyBar && recPicked.toast === "To answer a message, send or cancel the recording first.", "recarea",
+    `recording into the marked area (${isRecordingArea}), the owner picked Reply on a message (${recSpot ? `its button took ${recPicked.clicks} click` : "NO BUTTON IN VIEW"}) `
+    + `-> toast "${recPicked.toast}", reply bar "${recPicked.bar}" (was "${replyBar}")`);
+  await until(() => inShell(`document.getElementById("toast").hidden`), "the recording's hint to fade", 8000).catch(() => {});
+  await sleep(700);
   // × on the reply bar drops the marked area: the bar stops saying an area is marked (its title, line and box), and as
   // the new words can take a line less (the box's size follows its placeholder), its buttons wait again.
   const areaBar = { title: await text("chat-title"), ask: await text("chat-ask") };

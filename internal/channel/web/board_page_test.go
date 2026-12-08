@@ -601,12 +601,18 @@ func TestTheCircleStaysOfflineUntilC3Answers(t *testing.T) {
 func TestAReplyPickWhileAnAreaIsMarkedIsRefused(t *testing.T) {
 	shell := readPage(t, "board.js")
 	reply := functionBody(t, shell, "function replyTo(")
-	if !strings.Contains(reply, `if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);`) {
+	areaGuard := `if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);`
+	if !strings.Contains(reply, areaGuard) {
 		t.Error("a Reply pick is taken while a marked area is open on the part")
 	}
 	recordingGuard := `if (recording) return notify("To answer a message, send or cancel the recording first.", false);`
 	if !strings.Contains(reply, recordingGuard) || strings.Index(reply, recordingGuard) > strings.Index(reply, "replies.set(chat.part, id);") {
 		t.Error("a Reply pick is taken while the mic records")
+	}
+	// Recording into a marked area, × is hidden: the hint to drop the area with
+	// it would name a control that isn't there, so the recording's comes first.
+	if strings.Index(reply, recordingGuard) > strings.Index(reply, areaGuard) {
+		t.Error("a Reply pick while recording into a marked area is told to drop the area, whose × is hidden then")
 	}
 	if !strings.Contains(functionBody(t, shell, "function drawComposer("), "const answered = isPendingSelection && !selected.id ? undefined : answering(chat.part);") {
 		t.Error("the reply bar shows an earlier pick while the marked area's POST is out")
