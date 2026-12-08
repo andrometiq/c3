@@ -649,6 +649,21 @@ func TestDroppingTheMarkedAreaRewordsTheBar(t *testing.T) {
 	}
 }
 
+// A notice sits over the top of the page for a few seconds: while a pencil
+// tool is out it lets the stroke through (it has nothing to press, and "Too
+// small" sits where the owner draws again); with no tool out it still takes a
+// press. The rule needs the drawing layer before the notice in the markup.
+func TestANoticeLetsAStrokeThroughWhileAToolIsOut(t *testing.T) {
+	html := readPage(t, "board.html")
+	if !strings.Contains(html, "#pencil-layer:not([hidden], .drawn) ~ #toast { pointer-events: none; }") {
+		t.Error("a notice takes the stroke that starts under it while a tool is out")
+	}
+	layer, toast := strings.Index(html, `<div id="pencil-layer" hidden>`), strings.Index(html, `<p id="toast" role="status" hidden></p>`)
+	if layer < 0 || toast < 0 || layer > toast {
+		t.Error("the drawing layer doesn't come before the notice, so the rule can't reach it")
+	}
+}
+
 // A page update that renames a part retitles the sheet open on it. The title
 // is one clipped line, so the redraw moves no button under it.
 func TestAnOpenSheetTakesItsPartsNewHeading(t *testing.T) {

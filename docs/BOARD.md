@@ -159,7 +159,8 @@ reconnecting, signed out, or the board can't be opened), typing, the parts with 
 (title and first line, newest first), **Talk to the agent**, the last notice, **Read replies aloud**,
 **Make read-only**, and at its foot how many of the owner's actions wait for the session. While it is
 open, a clear shell layer covers the page: a tap anywhere else shuts it and doesn't reach the page. A notice (a reply of that kind, a voice problem) shows a
-few seconds under the circle, then fades; it never reaches the frame.
+few seconds under the circle, then fades; it never reaches the frame. While a Magic Pencil tool is out it lets a stroke
+that starts under it through to the drawing layer (it has nothing to press); otherwise it takes a tap on it.
 
 C3 draws each part's chat itself, as its web chat does: a sheet rising from the bottom (a panel at the
 bottom right on a wide screen) with the part's title, a line from the page (its question, or what is

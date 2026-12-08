@@ -13,7 +13,8 @@
 // and keeps the owner's words, a command already on its way doesn't go without it, and a recording into it ends,
 // cancelled, also once its shape was put down (Escape, the page's reload). While the owner speaks into it, × on the reply
 // bar is hidden, and a tap where it was drops nothing. A thread picture that loads late (its GET held) moves nothing: its
-// box is kept from the start. While a marked area is open, a Reply pick on a
+// box is kept from the start. A notice over the page lets a stroke through while a tool is out, and takes a press while
+// none is. While a marked area is open, a Reply pick on a
 // message is refused with a hint (the command answers the area), and × on the reply bar drops the area: the bar stops
 // saying one is marked, and its buttons wait again. A pick made before the area was marked gives the bar to the area at
 // once, and a command sent before C3 has the area answers it. A selection's row that gains its picture in a thread
@@ -541,7 +542,7 @@ try {
     clicks: await inShell("window.__replyClicks ?? 0") };
   report(Boolean(replySpot) && picked.clicks === 1 && replyBar.startsWith("Magic Pencil: rectangle") && picked.bar === replyBar && picked.toast === "To answer a message, drop the marked area first.", "replypick",
     `a marked area open, the owner picked Reply on a message (${replySpot ? `its button took ${picked.clicks} click` : "NO BUTTON IN VIEW"}) -> toast "${picked.toast}", reply bar "${picked.bar}" (was "${replyBar}")`);
-  // The toast sits over the top of the page and takes a press there: the next strokes wait for it to fade.
+  // The toast sits over the top of the page and takes a press there while no tool is out: the case waits for it to fade.
   await until(() => inShell(`document.getElementById("toast").hidden`), "the hint to fade", 8000).catch(() => {});
   // × on the reply bar drops the marked area: the bar stops saying an area is marked (its title, line and box), and as
   // the new words can take a line less (the box's size follows its placeholder), its buttons wait again.
@@ -606,6 +607,33 @@ try {
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await sleep(300);
   report(!(await shown("pencil-layer")) && (await log()).length === before, "escape", `layer ${await shown("pencil-layer") ? "still shown" : "gone"}, log ${before} -> ${(await log()).length}`);
+  // 3b. A notice over the top of the page while a pencil tool is out lets the stroke through (it has nothing to press):
+  // a slip's "Too small" sits where the owner draws again. With no tool out it still takes a press.
+  await until(() => inShell(`document.getElementById("toast").hidden`), "no notice up", 8000).catch(() => {});
+  const underToast = () => inShell(`(() => { const t = document.getElementById("toast"); if (t.hidden) return null; const r = t.getBoundingClientRect();
+    return { text: t.textContent, x: Math.round(r.x), y: Math.round(r.y), bottom: Math.round(r.bottom), under: document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.id ?? "" }; })()`);
+  await click(await center("#magic-narrate")); // narration off: a notice, no tool out
+  const toastNoTool = await underToast();
+  await click(await center("#magic-narrate")); // and on again
+  await click(await center("#pencil-rectangle"));
+  await stroke([[200, 420], [202, 421], [203, 423]]); // a slip: the tool stays out, and the notice says so
+  const toastWithTool = await underToast();
+  if (toastWithTool) {
+    const from = [toastWithTool.x + 20, Math.round((toastWithTool.y + toastWithTool.bottom) / 2)];
+    await stroke([from, [from[0] + 120, from[1] + 30], [from[0] + 240, from[1] + 70]]);
+  }
+  await until(() => shown("chat"), "the bar for the stroke begun under the notice", 4000).catch(() => {});
+  const toastStroke = await shown("chat");
+  report(toastNoTool?.under === "toast" && toastWithTool?.text === "Too small: draw around the area again." && toastWithTool.under === "pencil-layer" && toastStroke, "toaststroke",
+    `no tool out, a notice up ("${toastNoTool?.text}") -> under it ${toastNoTool?.under}; a tool out after a slip, its notice up ("${toastWithTool?.text}", y ${toastWithTool?.y}..${toastWithTool?.bottom}) `
+    + `-> under it ${toastWithTool?.under}; a stroke begun there -> the bar ${toastStroke ? "open" : "never opened"}`);
+  for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) {
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await sleep(300);
+  }
+  await until(() => inShell(`document.getElementById("toast").hidden`), "the notice to fade", 8000).catch(() => {});
+  await sleep(700); // the toolbar docks again as the bar shuts
   // 4. A selection's row gains its picture when C3 has stored the crop. In a thread that shows, that moves the rows
   // around it (a short thread grows the sheet upward), so the sheet's buttons wait again: a press on Approve at once is
   // held, and one after the settle time approves. A page with two parts, so the page can switch the sheet away and back.
