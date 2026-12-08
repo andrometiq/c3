@@ -188,7 +188,8 @@ picture opened on its own runs nothing; any other file is never served back. Any
 answered: a swipe right on touch (a long press stays the browser's, for selecting text), its Reply
 button on hover with a mouse. A bar over
 the composer shows its first line with ×, and the next comment, voice note or file answers it; while the mic records
-the × is hidden, since every part of a recording answers what the bar showed when it started. While a Magic Pencil
+the × is hidden and a pick is refused with a hint to send or cancel the recording first, since every part of a
+recording answers what the bar showed when it started. While a Magic Pencil
 selection is open on the part the bar is the selection's, and a pick is refused with a hint to drop the marked area
 first (its ×). A row
 that answers another opens with that message's first line, and a tap there scrolls to it and flashes

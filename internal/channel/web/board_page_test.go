@@ -595,11 +595,18 @@ func TestTheCircleStaysOfflineUntilC3Answers(t *testing.T) {
 // message and answer another, and dropping the area for it could lose a drawing.
 // A pick made before the area was marked doesn't show in the bar while C3 has
 // yet to answer the area's POST: the bar is the area's from the stroke on.
+// While the mic records, every part of the recording answers what the bar
+// showed when it started, so a pick (the button or the swipe) is refused with
+// a hint naming the recorder's own controls.
 func TestAReplyPickWhileAnAreaIsMarkedIsRefused(t *testing.T) {
 	shell := readPage(t, "board.js")
-	if !strings.Contains(functionBody(t, shell, "function replyTo("),
-		`if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);`) {
+	reply := functionBody(t, shell, "function replyTo(")
+	if !strings.Contains(reply, `if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);`) {
 		t.Error("a Reply pick is taken while a marked area is open on the part")
+	}
+	recordingGuard := `if (recording) return notify("To answer a message, send or cancel the recording first.", false);`
+	if !strings.Contains(reply, recordingGuard) || strings.Index(reply, recordingGuard) > strings.Index(reply, "replies.set(chat.part, id);") {
+		t.Error("a Reply pick is taken while the mic records")
 	}
 	if !strings.Contains(functionBody(t, shell, "function drawComposer("), "const answered = isPendingSelection && !selected.id ? undefined : answering(chat.part);") {
 		t.Error("the reply bar shows an earlier pick while the marked area's POST is out")

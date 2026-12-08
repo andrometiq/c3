@@ -2211,10 +2211,12 @@
   }
 
   /** The owner picked message id to answer: the reply bar shows it until a comment, voice note or file goes with it. While
-   *  a marked area is open on the part the next command answers that, so a pick is refused with a hint, not taken
-   *  silently: dropping the area for it could throw away what the owner just drew, and a recording may hold it. */
+   *  the mic records, every part of the recording answers what the bar showed when it started (as × is hidden then), and
+   *  while a marked area is open on the part the next command answers that: either way a pick is refused with a hint,
+   *  not taken silently (dropping the area for it could throw away what the owner just drew). */
   function replyTo(id) {
     if (!chat || state.closed) return;
+    if (recording) return notify("To answer a message, send or cancel the recording first.", false);
     if (selected?.part === chat.part) return notify("To answer a message, drop the marked area first.", false);
     replies.set(chat.part, id);
     drawComposer();

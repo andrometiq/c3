@@ -8,8 +8,8 @@
 // composer, a moving wave while recording, unread replies on the circle, the general chat and the panel's light dismiss.
 // The docked mic (c3.focus) stays for pages that draw their own chat.
 // Composer: files from the paperclip (the browser's own picker) in a tray that shows whole above the box, replies picked
-// by a swipe or a hover Reply button, quote headers that jump to the message, a reply dropped once its message leaves the
-// log, and a play button drawn as a filled disc. The owner's long lines (typed, or a voice note's transcript) fold their
+// by a swipe or a hover Reply button (refused with a hint while the mic records, taken once it ends), quote headers that
+// jump to the message, a reply dropped once its message leaves the log, and a play button drawn as a filled disc. The owner's long lines (typed, or a voice note's transcript) fold their
 // middle behind ✂ ⋯ ✂.
 // Usage: check-voice.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
@@ -627,6 +627,20 @@ try {
   await click(await center("#chat-drop-reply"));
   report(pressed === "" && swipedAgain === fileAnswer.text && (await ui()).reply === "", "drop",
     `hold 0.7 s on "${fileAnswer.text}" -> bar "${pressed}"; swipe -> "${swipedAgain}"; × -> bar "${(await ui()).reply}"`);
+  // While the mic records, every part of the recording answers what the bar showed when it started: a pick then (here a
+  // swipe; the Reply button below) is refused with a hint and the bar stays; once the recording ends, a pick is taken.
+  // The recording is cancelled well inside a part's length (2.5 s here), so nothing reaches the session.
+  const pickHint = "To answer a message, send or cancel the recording first.";
+  await settled();
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording before the swipe");
+  await touch(await rowAt(firstComment.text), [12, 24, 36, 48, 60]);
+  const swipeWhile = { reply: (await ui()).reply, toast: (await ui()).toast, isRecording: await isRecording() };
+  await click(await center("#chat-cancel"));
+  await until(async () => (await ui()).pressed !== "true", "the recording cancelled");
+  await touch(await rowAt(firstComment.text), [12, 24, 36, 48, 60]);
+  const swipeAfter = (await ui()).reply;
+  await click(await center("#chat-drop-reply"));
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
 
   // On a mouse a message shows a Reply button while hovered; a voice note sent with the bar answers that message. (The
@@ -655,6 +669,34 @@ try {
   const voiceQuote = await inShell(`[...document.querySelectorAll("#chat-lines .msg.mine")].findLast((r) => r.querySelector(".label")?.textContent.startsWith("🎤"))?.querySelector(".quoted")?.textContent ?? null`);
   report(fileBox.hidden === "0" && hovered.opacity === "1" && hoverBar === "📎 notes.txt" && voiceReply.ref === fileAct.id && voiceQuote === "📎 notes.txt" && (await ui()).reply === "", "hover",
     `mouse over the file's row -> Reply ${fileBox.hidden} -> ${hovered.opacity} opaque; click -> bar "${hoverBar}"; a voice note -> log ref ${voiceReply.ref} (want ${fileAct.id}), its row's quote "${voiceQuote}", bar cleared`);
+  // The Reply button while the mic records: refused with the same hint; once the recording ends, taken.
+  const replyButton = async () => {
+    const row = await inShell(`(() => { const row = [...document.querySelectorAll("#chat-lines .msg.mine")].find((r) => r.querySelector(".label")?.textContent.startsWith("📎"));
+      row.scrollIntoView({ block: "center" }); const r = row.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...row });
+    await sleep(200);
+    const spot = await inShell(`(() => { const r = [...document.querySelectorAll("#chat-lines .msg.mine")].find((row) => row.querySelector(".label")?.textContent.startsWith("📎"))
+      .querySelector(".reply").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...spot });
+    await sleep(200);
+    await click(spot);
+    await sleep(100);
+  };
+  await until(async () => (await ui()).toast === "", "the swipe's hint to fade", 8000).catch(() => {});
+  await settled();
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording before the Reply button");
+  await replyButton();
+  const buttonWhile = { reply: (await ui()).reply, toast: (await ui()).toast, isRecording: await isRecording() };
+  await click(await center("#chat-cancel"));
+  await until(async () => (await ui()).pressed !== "true", "the recording cancelled");
+  await replyButton();
+  const buttonAfter = (await ui()).reply;
+  await click(await center("#chat-drop-reply"));
+  report(swipeWhile.isRecording && swipeWhile.reply === "" && swipeWhile.toast === pickHint && swipeAfter === firstComment.text
+    && buttonWhile.isRecording && buttonWhile.reply === "" && buttonWhile.toast === pickHint && buttonAfter === "📎 notes.txt", "recpick",
+    `recording: a swipe on "${firstComment.text}" -> bar "${swipeWhile.reply}", hint "${swipeWhile.toast}"; cancelled, the swipe again -> bar "${swipeAfter}"; `
+    + `recording: the Reply button on the file -> bar "${buttonWhile.reply}", hint "${buttonWhile.toast}"; cancelled, the button again -> bar "${buttonAfter}"`);
 
   // A picked message that leaves the log (its newest 500 lines) is dropped from the bar, and the next message answers
   // nothing, so C3 never refuses it for a ref it no longer holds.
