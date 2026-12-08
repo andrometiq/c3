@@ -713,21 +713,25 @@ func TestANoticeLetsAStrokeThroughWhileAToolIsOut(t *testing.T) {
 }
 
 // A send or a selection C3 refused because the tab is signed out or the board
-// is gone says so in words, not by C3's rule. A refused chat send's text is
-// back in the box, which lives only in this tab, so signed out says to sign in
-// again in another tab, never to reload (that would lose the text); a voice
-// note has nothing left to lose and says to reload.
+// is gone says so in words, not by C3's rule, the same words for a chat send
+// and a voice note. Signed out, the tab needs a reload (its stream has stopped
+// for good), and the text a refused send gives back lives only in this tab's
+// memory: where it comes back (giveBack's line, a refused selection's typed
+// words) the line asks the owner to copy it before the reload.
 func TestChatRefusalsSayWhyInWords(t *testing.T) {
 	shell := readPage(t, "board.js")
 	voice, chat := regexp.MustCompile(`(?s)const VOICE_REASONS = \{.*?\};`).FindString(shell), regexp.MustCompile(`(?s)const CHAT_REASONS = \{.*?\};`).FindString(shell)
-	if reason := `not_found: "this board can't be opened"`; !strings.Contains(voice, reason) || !strings.Contains(chat, reason) {
-		t.Errorf("the chat's and the voice note's refusals don't both say %s", reason)
+	for _, reason := range []string{`unauthorized: "signed out, reload to sign in"`, `not_found: "this board can't be opened"`} {
+		if !strings.Contains(voice, reason) || !strings.Contains(chat, reason) {
+			t.Errorf("the chat's and the voice note's refusals don't both say %s", reason)
+		}
 	}
-	if !strings.Contains(chat, `unauthorized: "signed out, sign in again in another tab"`) || strings.Contains(chat, "reload") {
-		t.Error("a chat send refused as signed out doesn't say to sign in again in another tab, or says to reload, which loses the text it gave back")
+	if !strings.Contains(shell, `const textBack = (error) => (error === "unauthorized" ? "Your text is back in the box: copy it before you reload." : "Your text is back in the box.");`) {
+		t.Error("text given back after a signed-out refusal isn't told to be copied before the reload")
 	}
-	if !strings.Contains(voice, `unauthorized: "signed out, reload to sign in"`) {
-		t.Error("a voice note refused as signed out doesn't say so in words")
+	if !strings.Contains(functionBody(t, shell, "function tellFailure("), "${isTextBack ? ` ${textBack(error)}` : \"\"}") ||
+		!strings.Contains(functionBody(t, shell, "async function finishPencil("), "if (isTyped) failures.set(part, `${why} ${textBack(error)}`);") {
+		t.Error("a line that gives text back doesn't say what to do with it before a reload")
 	}
 }
 

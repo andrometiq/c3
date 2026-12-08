@@ -7,8 +7,8 @@
 // the sheet has sat still (and that a settled one counts), that a page-opened sheet doesn't take the keyboard, that the page's approve
 // leaves C3's Approve button, that a quote shows whole and reaches the session marked as the page's, that the command bar
 // keeps C3's own words, and that a comment that can't be sent comes back whole, ahead of what the owner typed since, and
-// is told even with the sheet shut; signed out, the line says to sign in again in another tab (a reload would lose the
-// text it gave back). It also checks that the mic coming back where Send was takes no second tap at once.
+// is told even with the sheet shut; signed out, the line says to copy the text it gave back before the reload (the box
+// lives only in this tab). It also checks that the mic coming back where Send was takes no second tap at once.
 // Usage: check-sheet.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -513,8 +513,8 @@ try {
   await key("Escape");
   await until(async () => !(await isOpen()), "Escape to shut part 2's chat");
 
-  // Signed out (C3 answers 401): the text is back in the box, which lives only in this tab, so the line says to sign in
-  // again in another tab, not to reload.
+  // Signed out (C3 answers 401): the tab needs a reload, and the text back in the box lives only in this tab, so the line
+  // says to copy it first.
   actFault = "signedout";
   await inFrame(`c3.chat("1", { title: "One" }), true`);
   await until(isOpen, "part 1's chat");
@@ -524,7 +524,7 @@ try {
   await key("Enter", "\r");
   await until(async () => (await sheet()).error !== "", "the signed-out refusal", 8000).catch(() => {});
   const signedOut = await sheet();
-  report(signedOut.box === "a signed-out message" && signedOut.error === "Not sent: signed out, sign in again in another tab. Your text is back in the box.", "givesigned",
+  report(signedOut.box === "a signed-out message" && signedOut.error === "Not sent: signed out, reload to sign in. Your text is back in the box: copy it before you reload.", "givesigned",
     `401 unauthorized -> box "${signedOut.box}", "${signedOut.error}"`);
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   await key("Escape");

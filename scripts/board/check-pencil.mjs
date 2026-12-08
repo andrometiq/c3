@@ -517,7 +517,7 @@ try {
   await refusedOnceDropped("refusedreload", "by the page's reload", () => inFrame(`(parent.postMessage({ op: "reload" }, "*"), true)`));
   await until(() => inFrame("Boolean(window.c3) && Boolean(window.__boot)"), "the page again after its reload", 20000);
   // C3 refuses the selection because the tab is signed out, or the board is gone: the notice says so in words, not by the
-  // rule's name. Signed out, it says to sign in again in another tab: a reload would lose the words in the box.
+  // rule's name (signed out: reload, as a voice note's line and the panel say).
   const refusedWhy = [];
   refuseAfterMs = 0;
   for (const [code, error] of [[401, "unauthorized"], [404, "not_found"]]) {
@@ -533,8 +533,36 @@ try {
     await sleep(300);
   }
   refusal = { code: 400, error: "invalid" };
-  report(refusedWhy[0] === "Selection not sent: signed out, sign in again in another tab." && refusedWhy[1] === "Selection not sent: this board can't be opened.", "refusedwhy",
+  report(refusedWhy[0] === "Selection not sent: signed out, reload to sign in." && refusedWhy[1] === "Selection not sent: this board can't be opened.", "refusedwhy",
     `C3 refused a selection with 401 unauthorized -> "${refusedWhy[0]}"; with 404 not_found -> "${refusedWhy[1]}"`);
+  // Signed out with words typed in the bar: they wait in the part, and its chat, opened next, says to copy them before
+  // the reload (they live only in this tab).
+  refusal = { code: 401, error: "unauthorized" };
+  refuseAfterMs = 1500;
+  await inShell(`document.getElementById("notice").textContent = "", true`);
+  await sleep(700);
+  await click(await center("#pencil-rectangle"));
+  const typedBox = await frameBox("#pro");
+  await stroke([[typedBox.x - 10, typedBox.y - 8], [typedBox.x + typedBox.width / 2, typedBox.y + 4], [typedBox.x + typedBox.width + 10, typedBox.y + typedBox.height + 8]]);
+  await until(() => shown("chat"), "the bar for the signed-out selection");
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+  await send("Input.insertText", { text: "keep these words" });
+  await until(async () => (await notice()) !== "", "the signed-out refusal with words typed", 6000).catch(() => {});
+  const typedNotice = await notice();
+  for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await escape();
+  await sleep(1000);
+  await inFrame(`c3.chat("page").then(() => true, () => true)`);
+  await until(() => shown("chat"), "the whole page's chat after the refusal");
+  const typedBack = await inShell(`({ error: document.getElementById("chat-error").hidden ? "" : document.getElementById("chat-error").textContent, box: document.getElementById("chat-text").value })`);
+  refusal = { code: 400, error: "invalid" };
+  refuseAfterMs = 0;
+  report(typedNotice === "Selection not sent: signed out, reload to sign in. What you typed waits in “The page”." && typedBack.box === "keep these words"
+    && typedBack.error === "Selection not sent: signed out, reload to sign in. Your text is back in the box: copy it before you reload.", "refusedtyped",
+    `C3 refused a selection with 401 while the owner typed -> notice "${typedNotice}"; the part's chat opened next -> box "${typedBack.box}", "${typedBack.error}"`);
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await inFrame(`c3.chat(null).then(() => true, () => true)`);
+  await until(async () => !(await shown("chat")), "the whole page's chat shut");
+  await sleep(1500); // the toolbar docks again as the sheet shuts
   stopRefusing();
   await send("Fetch.disable");
   // The page titles the whole page's chat once and shuts it: a command bar on that part must never show that title

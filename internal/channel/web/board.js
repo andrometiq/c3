@@ -54,11 +54,13 @@
   // The owner's long lines fold as the web chat folds a voice note's transcript: past thresholdChars a line shows its first
   // two lines and its last, with a ✂ ⋯ ✂ button between them for the rest; lineChars is one line when it has too few.
   const FOLD = { thresholdChars: 240, lineChars: 72 };
-  // Why C3 refused a chat send or a selection. Signed out, the words wait in this tab's box (memory only, so a reload would
-  // lose them): signing in again in another tab and sending again works.
+  // Why C3 refused a chat send or a selection. Signed out, the tab needs a reload (its stream stops for good once C3
+  // refuses it), as a voice note's line and the panel say; words given back live only in this tab's memory, so their line
+  // asks the owner to copy them first.
   const CHAT_REASONS = { closed: "the board is read-only", rate: "too many this minute, wait a moment", too_big: "too long",
-    offline: "C3 can't be reached, try again", invalid: "C3 refused it", unauthorized: "signed out, sign in again in another tab",
+    offline: "C3 can't be reached, try again", invalid: "C3 refused it", unauthorized: "signed out, reload to sign in",
     not_found: "this board can't be opened" };
+  const textBack = (error) => (error === "unauthorized" ? "Your text is back in the box: copy it before you reload." : "Your text is back in the box.");
   const GENERAL = "general"; // the board-level chat: the circle's "Talk to the agent"
   const CROP_CAPTION = "Drawn by the page"; // a selection's crop is the page's picture of the area, never C3's screenshot
   const GENERAL_TITLE = "General";
@@ -1308,7 +1310,7 @@
         const why = `Selection not sent: ${CHAT_REASONS[error] ?? error}.${isRecording ? " The recording was cancelled." : ""}`;
         if (chat?.part === part && chat.isCommand && !closeChat()) { // the bar was this selection's: it shuts, the words wait
           const isTyped = Boolean(drafts.get(part)?.trim());
-          if (isTyped) failures.set(part, `${why} Your text is back in the box.`);
+          if (isTyped) failures.set(part, `${why} ${textBack(error)}`);
           notify(isTyped ? `${why} What you typed waits in “${titleOf(part)}”.` : why);
         } else {
           if (chat?.part === part) { // the part's thread shows (the page reopened it): it loses its reply row on the network's timing
@@ -2409,7 +2411,7 @@
   /** What failed on part (what: "Not sent", …) and C3's rule why: in the sheet when it shows part; else a notice naming
    *  the chat, kept in the panel, and the sheet says it again when part's chat opens next. */
   function tellFailure(part, what, error, isTextBack = false) {
-    const why = `${CHAT_REASONS[error] ?? error}.${isTextBack ? " Your text is back in the box." : ""}`;
+    const why = `${CHAT_REASONS[error] ?? error}.${isTextBack ? ` ${textBack(error)}` : ""}`;
     if (chat?.part === part) showChatError(`${what}: ${why}`);
     else {
       failures.set(part, `${what}: ${why}`);
