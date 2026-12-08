@@ -441,7 +441,7 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 		!strings.Contains(functionBody(t, shell, "function patchChatRow("), `return controls.chat.dataset.mode === "thread";`) {
 		t.Error("a selection's row gains its picture in a thread that shows without a new wait")
 	}
-	// A selection C3 refused: a recording into it ends, cancelled; its bar shuts (or, shown as the part's thread, waits
+	// A selection C3 refused: a recording on its part ends, cancelled; its bar shuts (or, shown as the part's thread, waits
 	// again), and no command goes without it.
 	if !strings.Contains(functionBody(t, shell, "async function finishPencil("), "drawComposer();\n            settleSheet();") ||
 		!strings.Contains(functionBody(t, shell, "async function finishPencil("), "if (isRecording) {\n          refusalsTold.add(sel);\n          recording.stop(true);") ||
@@ -587,6 +587,9 @@ func TestTheShellLetsGoOfWhatItHasTold(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function openCommand("), "failures.delete(part);") {
 		t.Error("a new command bar shows the part's old error")
 	}
+	if !strings.Contains(functionBody(t, shell, "function openCommand("), "if (problem && failure) failures.set(part, failure);") {
+		t.Error("a command bar that didn't open loses the part's unseen error")
+	}
 	if !strings.Contains(functionBody(t, shell, "function receive("), "forgetPicture(gone.id)") ||
 		!strings.Contains(functionBody(t, shell, "function forgetPicture("), "URL.revokeObjectURL(url);") {
 		t.Error("sent photos' blob URLs stay for the tab's life")
@@ -602,6 +605,7 @@ func TestTheShellLetsGoOfWhatItHasTold(t *testing.T) {
 func TestCatchUpRefreshesHeldPictures(t *testing.T) {
 	body := functionBody(t, readPage(t, "board.js"), "function catchUp(")
 	for _, want := range []string{
+		`if (line.op === "edit" || line.op === "reaction") continue;`,
 		"held.has_media = Boolean(line.has_media);",
 		"if (line.media_mime) held.media_mime = line.media_mime;\n      else delete held.media_mime;",
 		`if (isGainedInThread && controls.chat.dataset.mode === "thread") settleSheet();`,

@@ -1383,8 +1383,10 @@
    *  sends from it is narrated. The owner opened it (isFocused: on a keyboard, straight to typing). Returns the rule
    *  refusing it, or "". */
   function openCommand(part, ask, isFocused = true) {
+    const failure = failures.get(part);
     failures.delete(part); // a new command starts clean: why the last one came back was told when it did
     const problem = openChat(part, { title: part === GENERAL ? "Talk to the agent" : "", ask, choices: [] }, { isOwners: true, isFocused });
+    if (problem && failure) failures.set(part, failure); // no bar opened: the part's chat still says it when it opens next
     if (!problem && chat) {
       chat = { ...chat, isCommand: true };
       drawChat();
@@ -2954,6 +2956,7 @@
     // media event): C3's word in /state stands, and the rows redraw with the batch below.
     let isGainedInThread = false;
     for (const line of fresh.log) {
+      if (line.op === "edit" || line.op === "reaction") continue; // it carries another line's id (C3's remember() skips it too)
       const held = logById.get(line.id);
       if (!held || held === line) continue;
       if (!held.has_media && line.has_media && held.part === chat?.part) isGainedInThread = true;

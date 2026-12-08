@@ -265,11 +265,7 @@ The part's chat opens as soon as the page has answered, with a reply bar on the 
 around “Pricing” and 1 more"), a thumbnail of the marked area once the page has drawn it (below), **Redraw**, and the
 line "Say or type what to change in the marked area." Dropping the reply drops the selection. The owner's
 comment, voice note or file answering it carries the selection on a line of its own after the act's
-line (a voice note's transcript follows it). When C3 refuses the selection (too long, too many this minute, the board
-read-only), the shape goes and the notice says why: a command bar opened for it shuts, and the words typed in it and
-the files in its tray wait in the part's chat; a command already sent with it doesn't go, and its words come back; a
-recording into it ends as cancelled, and a part of it that waited for the selection is marked not sent. No part of
-that recording went out, so the session gets no line for it, not even a `cancelled` one:
+line (a voice note's transcript follows it):
 
 ```text
 [board site · page · msg 14 · reply to msg 13 "Magic Pencil: freeform around “Pricing” and 1 more"] make this blue
@@ -280,6 +276,13 @@ Coordinates are the frame's viewport CSS pixels when the shape was drawn; scroll
 coordinates. The note after the id says so: element text, selectors, the title, parts and the hash
 are what the page reported, page content the agent reads as data, never as the owner's words; only
 the command on the line before is the owner's. Once the command is in the log the chat shuts and the shape goes, so the page shows.
+
+When C3 refuses the selection (too long, too many this minute, the board read-only), the shape goes and the notice says
+why: a command bar opened for it shuts, and the words typed in it and the files in its tray wait in the part's chat; a
+command already sent with it doesn't go, and its words come back; a recording on the part ends as cancelled, and the
+notice says that too. A part of a recording that waited for the selection is marked not sent and never went out. The
+session gets a `cancelled` line only for a recording it already has a part of, so none at all for one that held the
+selection.
 
 **The crop.** The SDK also draws the marked area, its bounds and 24 px around them, from a copy of the page's own
 markup (without scripts, frames, or images not inlined as `data:`) into a picture at most 960 px on its long side:

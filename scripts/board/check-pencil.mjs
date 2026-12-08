@@ -747,9 +747,10 @@ try {
 } catch (error) {
   report(false, "run", error.stack ?? String(error));
 } finally {
-  browser.close();
+  await browser.close();
   fs.rmSync(info, { force: true });
   harness.kill();
+  fs.rmSync(work, { recursive: true, force: true });
 }
 const failed = results.filter((isPass) => !isPass).length;
 console.log(failed ? `${failed} FAILED` : `all ${results.length} passed`);
