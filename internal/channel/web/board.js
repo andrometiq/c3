@@ -111,6 +111,7 @@
   let isFrameReady = false;
   let isSynced = false; // false from a stream open until /state is read: stream events wait in `early`
   let syncs = 0;
+  let isOffline = false; // the stream is down or C3 refused this tab: the circle stays amber until /state is read again
   let retryMs = RETRY_MS;
   let typingTimer = 0;
   let toastFade = null;
@@ -266,7 +267,7 @@
 
   function drawTypingIndicator() {
     const { live, closed, typing } = state;
-    document.body.dataset.mode = closed ? "closed" : !live ? "ended" : typing ? "typing" : "live";
+    document.body.dataset.mode = isOffline ? "offline" : closed ? "closed" : !live ? "ended" : typing ? "typing" : "live";
     controls.typing.hidden = !(live && typing);
     if (chat) {
       const { part } = chat;
@@ -2886,8 +2887,10 @@
     });
   }
 
-  /** The circle while the stream is down or refused: the amber dot, never the last live state. */
+  /** The circle while the stream is down or refused: the amber dot, never the last live state, whatever redraws the
+   *  sheet or the status meanwhile. */
   function showOffline(text) {
+    isOffline = true;
     document.body.dataset.mode = "offline";
     controls.session.textContent = text;
   }
@@ -2915,6 +2918,7 @@
     }
     retryMs = RETRY_MS;
     isSynced = true;
+    isOffline = false; // C3 answered: the redraws below show the board's own state
     if (state) catchUp(fresh);
     else begin(fresh);
     for (const [kind, data] of early.splice(0)) receive(kind, data);

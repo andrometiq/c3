@@ -11,7 +11,8 @@
 // crop the page sends late reshapes the reply bar on the page's timing: Send waits 500 ms again. A part the page's
 // script draws isn't in the stored page, so a command on it is the whole page's. A selection C3 refuses shuts its bar
 // and keeps the owner's words, and a command already on its way doesn't go without it. A thread picture that loads
-// late (its GET held) moves nothing: its box is kept from the start.
+// late (its GET held) moves nothing: its box is kept from the start. While the stream is down, or C3 refuses the tab,
+// the status circle stays amber whatever redraws the sheet.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -640,6 +641,51 @@ try {
     `the picture was stored (${stored}) while the stream was down (row ${whileAway?.src ? "had" : "without"} it, C3's line has_media ${serverAway?.has_media}) -> `
     + `back online, the row ${afterAway?.src ? "shows it" : "still without it"}`);
   await closeBar();
+
+  // 5. The circle while the stream is down: amber, whatever redraws the sheet meanwhile (here the page opens a part's
+  // chat), until C3 answers again.
+  for (let i = 0; i < 2 && (await shown("chat")); i++) await closeBar();
+  await sleep(700);
+  const circle = async () => ({ mode: await inShell("document.body.dataset.mode"), panel: await text("session") });
+  const heldOpens = [];
+  const stopHoldingOpens = browser.onEvent(({ method, params, sessionId }) => {
+    if (method === "Fetch.requestPaused" && sessionId === session) heldOpens.push(params.requestId); // the stream stays down
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/events*", requestStage: "Request" }] });
+  fs.appendFileSync(control, "cut plan\n");
+  await until(async () => (await circle()).mode === "offline", "the tab offline");
+  await inFrame(`c3.chat("one").then(() => true, () => true)`);
+  await sleep(500);
+  const pageOpened = { ...(await circle()), isShown: await shown("chat") };
+  await until(async () => heldOpens.length > 0, "the browser's own reconnect, held", 10000).catch(() => {});
+  await sleep(1000);
+  const stillDown = await circle();
+  stopHoldingOpens();
+  await send("Fetch.disable"); // the held reconnect goes on
+  await until(async () => ["live", "typing"].includes((await circle()).mode), "the tab back online", 20000).catch(() => {});
+  const backOnline = await circle();
+  report(pageOpened.isShown && pageOpened.mode === "offline" && stillDown.mode === "offline" && heldOpens.length > 0 && ["live", "typing"].includes(backOnline.mode), "offline",
+    `the stream cut, the page opened a part's chat (sheet ${pageOpened.isShown ? "shown" : "not shown"}) -> circle ${pageOpened.mode} ("${pageOpened.panel}"), `
+    + `${stillDown.mode} with the reconnect held; once it goes on, ${backOnline.mode} ("${backOnline.panel}")`);
+  await closeBar();
+
+  // 6. C3 refuses the tab (signed out): nothing reconnects, and the circle stays amber whatever redraws the sheet. Last:
+  // this tab is done after it.
+  await sleep(700);
+  const stopSigningOut = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 401, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+      body: Buffer.from('{"error":"unauthorized"}').toString("base64") }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/events*", requestStage: "Request" }, { urlPattern: "*/state", requestStage: "Request" }] });
+  fs.appendFileSync(control, "cut plan\n");
+  await until(async () => (await circle()).panel === "Signed out. Reload to sign in.", "C3's refusal", 20000);
+  await inFrame(`c3.chat("two").then(() => true, () => true)`);
+  await sleep(1500);
+  const signedOut = { ...(await circle()), isShown: await shown("chat") };
+  stopSigningOut();
+  report(signedOut.isShown && signedOut.mode === "offline", "signedout",
+    `C3 refused the tab ("${signedOut.panel}"), then the page opened a part's chat (sheet ${signedOut.isShown ? "shown" : "not shown"}) -> circle ${signedOut.mode}`);
 
   report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
 } catch (error) {

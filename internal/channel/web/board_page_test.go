@@ -553,6 +553,18 @@ func TestEveryStreamOpenReadsTheStateAgain(t *testing.T) {
 	}
 }
 
+// While the stream is down or C3 refuses the tab, the circle stays amber:
+// a redraw of the sheet or the status shows the last live state only once
+// /state has been read again.
+func TestTheCircleStaysOfflineUntilCAnswers(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function drawTypingIndicator("), `document.body.dataset.mode = isOffline ? "offline" :`) ||
+		!strings.Contains(functionBody(t, shell, "function showOffline("), "isOffline = true;") ||
+		!strings.Contains(functionBody(t, shell, "async function sync("), "isOffline = false;") {
+		t.Error("a redraw turns the circle live while the stream is down")
+	}
+}
+
 // A recording the session saw no part of ends without a line: a cancel sends
 // its "cancelled" line only once a part reached the session.
 func TestACancelledRecordingNoPartOfWhichWentOutSendsNoLine(t *testing.T) {

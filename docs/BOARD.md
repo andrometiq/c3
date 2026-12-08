@@ -151,7 +151,8 @@ up, the provider failed or its queue is full).
 ## The chat and the circle
 
 The page fills the window. C3's own state is a small circle over its top-right corner: its dot is the
-session (green live, amber away or reconnecting, grey read-only, pulsing while the session types), and
+session (green live, amber away or reconnecting, grey read-only, pulsing while the session types; amber stays while
+the stream is down or C3 refuses the tab, whatever else redraws, until C3 answers again), and
 its badge counts the agent's replies the owner hasn't seen; nothing else badges it. A tap opens its
 panel: the board's title, the live session (`cli · folder`), typing, the parts with unread replies
 (title and first line, newest first), **Talk to the agent**, the last notice, **Read replies aloud**,
