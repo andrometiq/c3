@@ -24,7 +24,7 @@
 // owner speaks, spends the area as the part's reply when it is sent (a later comment, or a note on the docked mic,
 // answers nothing). A part's command bar is titled by C3, by what it answers (the area, also when a refused command
 // comes back still answering it; else the page), never with a title the page gave the part's chat, and the title follows
-// a Reply pick at once. A selection's row that gains its picture in a thread
+// a Reply pick at once, and the "Not sent" card steps aside for it. A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
 // panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
@@ -1090,6 +1090,15 @@ try {
     && received().length === backBefore, "backtitle",
     `the page once titled part two's chat "${twoChatTitle}"; an area marked there ("${markedTitle}"), "make it green" sent, C3 answered 429 -> the bar back `
     + `${JSON.stringify(cameBack)}, ${received().length - backBefore} lines at the session`);
+  // The bar is back on the part its "Not sent" card narrates: the card steps aside, so a press on the bar's title, ×,
+  // expand or close reaches the bar, never the card that lay over its head.
+  const barSpots = ["chat-title", "chat-drop-reply", "chat-expand", "chat-close"];
+  const reached = await inShell(`${JSON.stringify(barSpots)}.map((id) => { const r = document.getElementById(id).getBoundingClientRect();
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return hit?.closest("#" + id) ? id : id + " under " + (hit?.closest("[id]")?.id ?? "nothing"); })`);
+  const isCardUp = await shown("narration");
+  report(reached.every((spot, i) => spot === barSpots[i]) && !isCardUp, "backclear",
+    `the refused command's bar back -> "Not sent" card ${isCardUp ? "SHOWN" : "hidden"}; presses at the bar's title, ×, expand and close reach ${JSON.stringify(reached)}`);
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   // That bar answers the area; the owner expands it and picks Reply on the agent's line: it answers no area now, so its
   // title says so at once. (A "Not sent" card still over the bar is shut first, by its own close.)
@@ -1105,6 +1114,7 @@ try {
   if (await shown("chat-drop-reply")) await click(await center("#chat-drop-reply")); // the reply goes with the case
   await sleep(700);
   for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
+  if (await shown("narration")) await click(await center("#narration-close")); // the "Not sent" card, back with the bar shut, goes with the case
 
   // 4d and 4e each take a part of their own, so their threads are short: a row that gains its picture grows the sheet
   // upward and moves Approve, as in 4a and 4b.

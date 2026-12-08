@@ -676,6 +676,22 @@ func TestDroppingTheMarkedAreaRewordsTheBar(t *testing.T) {
 	}
 }
 
+// The narration card lies over the sheet, so it steps aside whenever its
+// part's sheet shows: when it is drawn, and when that sheet opens with the card
+// already up (a refused command's bar coming back under its "Not sent" card,
+// whose card would cover the bar's title, ×, expand and close).
+func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function drawNarration("), "controls.narration.hidden = chat?.part === narration.part;") {
+		t.Error("the narration card is drawn over its own part's sheet")
+	}
+	open := functionBody(t, shell, "function openChat(")
+	isNew, hides := strings.Index(open, "if (isNew) {"), strings.Index(open, "if (narration?.part === part) controls.narration.hidden = true;")
+	if isNew < 0 || hides < isNew || hides > strings.Index(open, "settleSheet(isNew)") {
+		t.Error("a part's sheet opening under its narration card leaves the card over it")
+	}
+}
+
 // A part's command bar is C3's, so its title is too, chosen by what the bar
 // answers and agreeing with its reply row: "Change the marked area" for its
 // selection (C3 has it or not yet) or a reply that is a Magic Pencil selection

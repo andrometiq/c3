@@ -1813,6 +1813,7 @@
       showChatError(failures.get(part) ?? ""); // a send that came back while the sheet was elsewhere
       failures.delete(part);
       controls.chat.hidden = false;
+      if (narration?.part === part) controls.narration.hidden = true; // the sheet says it now: the card never lies over its part's sheet
       if (isFrameReady) toFrame({ c3: "chat", chat: { part } });
     }
     // The sheet and its mic just appeared, or the page moved its buttons, at a moment the page may have chosen.
