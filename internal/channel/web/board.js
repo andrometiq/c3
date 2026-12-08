@@ -31,7 +31,7 @@
   const VOICE_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
   const VOICE_REASONS = { closed: "the board is read-only", rate: "too many this minute", too_big: "too long",
     unreadable: "C3 couldn't read the recording", unauthorized: "signed out, reload to sign in", not_found: "this board can't be opened",
-    selection: "its selection didn't reach C3" };
+    selection: "its selection was not sent" };
   // A voice note's line in the chat: the upload's status, then C3's (heard: the transcript). A part of a long recording
   // that never reached C3 is a voice act with its own status, cancelled or refused.
   const VOICE_STATES = { sending: "Sending…", sent: "Transcribing…", transcribing: "Transcribing…",
