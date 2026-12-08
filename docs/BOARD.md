@@ -180,8 +180,10 @@ camera app through `<input capture>`). Picked and taken files wait in a tray ove
 with a preview and ×, until Send; each is at most 20 MB (what a Telegram bot can fetch, so the agent
 meets one ceiling on both routes; the shell refuses a bigger one before it joins the tray). Each file
 goes as its own act, the box's text as the first one's caption (a caption too long for a header goes
-first as a message). Its row shows the upload's progress, then its time; the shell never serves a file
-back. Any message in the thread can be
+first as a message). Its row shows the upload's progress, then its time. C3 serves back only pictures, at
+`/media/<id>`: a PNG, JPEG, GIF or WebP file the owner sent (typed by its bytes) and the Magic Pencil's crops, each with
+`Cache-Control: private, no-cache`, `X-Content-Type-Options: nosniff` and the CSP `default-src 'none'; sandbox`, so a
+picture opened on its own runs nothing; any other file is never served back. Any message in the thread can be
 answered: a swipe right on touch (a long press stays the browser's, for selecting text), its Reply
 button on hover with a mouse. A bar over
 the composer shows its first line with ×, and the next comment, voice note or file answers it. While a Magic Pencil
