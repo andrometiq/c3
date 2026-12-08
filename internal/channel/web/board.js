@@ -1454,6 +1454,11 @@
     return text;
   }
 
+  /** What part's narration card says of a command C3 refused, for the card and for the part's sheet when the card steps
+   *  aside for it; "" when the card says no such thing. */
+  const cardFailure = (part) => (narration?.part === part && narration.phase === "error"
+    ? `Not sent: ${CHAT_REASONS[narration.error] ?? VOICE_REASONS[narration.error] ?? "C3 refused it"}.` : "");
+
   /** The narration card: sending, transcribing or thinking (with the dots) until the agent answers, then the answer as
    *  it now reads, with bars while it is read aloud; it fades narrationMs after the answer unless the chat is open on
    *  its part (the thread shows it there). */
@@ -1472,7 +1477,7 @@
     controls.narrationLabel.textContent = reply ? "The agent" : phase === "sending" ? "Sending" : phase === "error" ? "Not sent" : "The agent";
     controls.narrationSaid.textContent = heard ? `You said: “${clip(heard, 160)}”` : "";
     const text = reply ? snippetText(reply) : phase === "sending" ? "Sending your command…" : phase === "error"
-      ? `Not sent: ${CHAT_REASONS[narration.error] ?? VOICE_REASONS[narration.error] ?? "C3 refused it"}.`
+      ? cardFailure(narration.part)
       : isPage ? "The agent updated the page." : isVoice && !heard ? "Transcribing your voice" : !state.live ? "The session is away; it answers when it is back."
         : "Thinking";
     controls.narrationText.replaceChildren(clip(text, PENCIL.narrationRunes), ...(isThinking && state.live && !isPage
@@ -1810,10 +1815,12 @@
       renderedChatPart = null;
       renderedRows.clear();
       controls.chatText.value = drafts.get(part) ?? "";
-      showChatError(failures.get(part) ?? ""); // a send that came back while the sheet was elsewhere
+      // A send that came back while the sheet was elsewhere; else what the part's card says, as the card steps aside.
+      showChatError(failures.get(part) ?? cardFailure(part));
       failures.delete(part);
       controls.chat.hidden = false;
-      if (narration?.part === part) controls.narration.hidden = true; // the sheet says it now: the card never lies over its part's sheet
+      // drawNarration's rule: never over its own part's sheet (which says it now), and back over any other part's.
+      if (narration) controls.narration.hidden = narration.part === part;
       if (isFrameReady) toFrame({ c3: "chat", chat: { part } });
     }
     // The sheet and its mic just appeared, or the page moved its buttons, at a moment the page may have chosen.

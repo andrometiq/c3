@@ -24,7 +24,8 @@
 // owner speaks, spends the area as the part's reply when it is sent (a later comment, or a note on the docked mic,
 // answers nothing). A part's command bar is titled by C3, by what it answers (the area, also when a refused command
 // comes back still answering it; else the page), never with a title the page gave the part's chat, and the title follows
-// a Reply pick at once, and the "Not sent" card steps aside for it. A selection's row that gains its picture in a thread
+// a Reply pick at once, and the "Not sent" card steps aside for it, and only for it: over another part's sheet it shows
+// again, and the part's thread, reopened, says it. A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
 // panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
@@ -1115,6 +1116,71 @@ try {
   await sleep(700);
   for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
   if (await shown("narration")) await click(await center("#narration-close")); // the "Not sent" card, back with the bar shut, goes with the case
+
+  // The card steps aside only for its own part's sheet, as drawNarration does, and that sheet says what it says: the page
+  // can't take C3's "Not sent" off the screen by moving the sheet. The bar is back and the page switches the sheet to
+  // part one: the card shows again over it (backswitch). The owner shuts the bar and the page opens part two's thread:
+  // the card steps aside, and the thread's line says "Not sent" (backreopen).
+  /** An area marked on part two, "make it green" sent from its bar, C3 answering 429: resolves once the bar is back. */
+  async function refusedCommandOnTwo() {
+    await sleep(1500); // the toolbar docks again as the sheet shuts
+    let isRefusing = false;
+    const stopRefusing = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (isRefusing && /"op":"comment"/.test(params.request.postData ?? "")) {
+        isRefusing = false;
+        browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" },
+          { name: "Retry-After", value: "30" }], body: Buffer.from('{"error":"rate"}').toString("base64") }, session).catch(() => {});
+      } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+    await selectAround("#second");
+    await sleep(1500); // C3 has the area
+    await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+    await send("Input.insertText", { text: "make it green" });
+    await sleep(700); // past the settle time
+    isRefusing = true;
+    await click(await center("#chat-send"));
+    await until(async () => (await shown("chat")) && (await shown("chat-error")), "the refused command's bar, back", 8000).catch(() => {});
+    stopRefusing();
+    await send("Fetch.disable");
+  }
+  const cardNow = async () => ({ isShown: await shown("narration"), text: await text("narration-text") });
+  const lineNow = async () => ((await shown("chat-error")) ? text("chat-error") : "");
+  /** The page shuts its sheet, the box emptied and the reply dropped first, and the card goes with the case. */
+  async function tidyBack() {
+    if (await shown("chat")) {
+      await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+      await sleep(700);
+      if (await shown("chat-drop-reply")) await click(await center("#chat-drop-reply"));
+      await inFrame(`c3.chat(null).then(() => true, () => true)`);
+      await until(async () => !(await shown("chat")), "the page's sheet shut");
+    }
+    if (await shown("narration")) await click(await center("#narration-close"));
+  }
+  await refusedCommandOnTwo();
+  const cardOnBar = await cardNow();
+  await inFrame(`c3.chat("one", { title: "Sent", ask: "Your change is on its way." }).then(() => true, () => true)`);
+  await until(async () => (await shown("chat")) && (await text("chat-title")) === "Sent", "the page's sheet on part one");
+  await sleep(300);
+  const cardOnOne = await cardNow();
+  report(!cardOnBar.isShown && cardOnOne.isShown && cardOnOne.text === "Not sent: too many this minute, wait a moment.", "backswitch",
+    `the refused command's bar back (card ${cardOnBar.isShown ? "SHOWN" : "hidden"}), then the page switched the sheet to part one -> "Not sent" card `
+    + `${cardOnOne.isShown ? `shown, "${cardOnOne.text}"` : "HIDDEN"}, the sheet's line "${await lineNow()}"`);
+  await tidyBack();
+  await refusedCommandOnTwo();
+  await sleep(700); // the bar's buttons wait after it opens
+  await click(await center("#chat-close"));
+  await until(async () => !(await shown("chat")), "the owner's close");
+  const cardShut = await cardNow();
+  await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+  await until(async () => (await shown("chat")) && (await text("chat-title")) === "Two", "the page's thread on part two");
+  await sleep(300);
+  const reopenedTwo = { card: await cardNow(), line: await lineNow(), box: await inShell(`document.getElementById("chat-text").value`) };
+  report(cardShut.isShown && !reopenedTwo.card.isShown && reopenedTwo.line === "Not sent: too many this minute, wait a moment." && reopenedTwo.box === "make it green", "backreopen",
+    `the refused command's bar back, the owner shut it (card ${cardShut.isShown ? "shown" : "HIDDEN"}), then the page opened part two's thread -> card `
+    + `${reopenedTwo.card.isShown ? "SHOWN" : "hidden"}, the thread's line "${reopenedTwo.line}", box "${reopenedTwo.box}"`);
+  await tidyBack();
 
   // 4d and 4e each take a part of their own, so their threads are short: a row that gains its picture grows the sheet
   // upward and moves Approve, as in 4a and 4b.
