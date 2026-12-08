@@ -7,7 +7,8 @@
 // the sheet has sat still (and that a settled one counts), that a page-opened sheet doesn't take the keyboard, that the page's approve
 // leaves C3's Approve button, that a quote shows whole and reaches the session marked as the page's, that the command bar
 // keeps C3's own words, and that a comment that can't be sent comes back whole, ahead of what the owner typed since, and
-// is told even with the sheet shut. It also checks that the mic coming back where Send was takes no second tap at once.
+// is told even with the sheet shut; signed out, the line says to sign in again in another tab (a reload would lose the
+// text it gave back). It also checks that the mic coming back where Send was takes no second tap at once.
 // Usage: check-sheet.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -458,12 +459,14 @@ try {
 
   // 8. A comment that can't be sent comes back. C3 can't be reached (the connection drops on every try) while the owner
   // types the next one: both are in the box afterwards, the failed one first.
-  let actFault = null; // null: acts go through; "down": the connection drops; "rate": C3 answers 429
+  let actFault = null; // null: acts go through; "down": the connection drops; "rate": C3 answers 429; "signedout": 401
   browser.onEvent(({ method, params, sessionId }) => {
     if (method !== "Fetch.requestPaused" || sessionId !== session) return;
     const reply = actFault === "down" ? send("Fetch.failRequest", { requestId: params.requestId, errorReason: "ConnectionClosed" })
       : actFault === "rate" ? send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 429,
         responseHeaders: [{ name: "Content-Type", value: "application/json" }, { name: "Retry-After", value: "30" }], body: Buffer.from('{"error":"rate"}').toString("base64") })
+      : actFault === "signedout" ? send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 401,
+        responseHeaders: [{ name: "Content-Type", value: "application/json" }], body: Buffer.from('{"error":"unauthorized"}').toString("base64") })
         : send("Fetch.continueRequest", { requestId: params.requestId });
     reply.catch(() => {});
   });
@@ -509,6 +512,23 @@ try {
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   await key("Escape");
   await until(async () => !(await isOpen()), "Escape to shut part 2's chat");
+
+  // Signed out (C3 answers 401): the text is back in the box, which lives only in this tab, so the line says to sign in
+  // again in another tab, not to reload.
+  actFault = "signedout";
+  await inFrame(`c3.chat("1", { title: "One" }), true`);
+  await until(isOpen, "part 1's chat");
+  await settled();
+  await click(await center("#chat-text"));
+  await send("Input.insertText", { text: "a signed-out message" });
+  await key("Enter", "\r");
+  await until(async () => (await sheet()).error !== "", "the signed-out refusal", 8000).catch(() => {});
+  const signedOut = await sheet();
+  report(signedOut.box === "a signed-out message" && signedOut.error === "Not sent: signed out, sign in again in another tab. Your text is back in the box.", "givesigned",
+    `401 unauthorized -> box "${signedOut.box}", "${signedOut.error}"`);
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await key("Escape");
+  await until(async () => !(await isOpen()), "Escape to shut part 1's chat after the signed-out refusal");
 
   // A refused comment (too many this minute) stays the part's draft: shut and opened again, the box still holds it.
   actFault = "rate";

@@ -496,8 +496,8 @@ try {
   }
   await refusedOnceDropped("refusedreload", "by the page's reload", () => inFrame(`(parent.postMessage({ op: "reload" }, "*"), true)`));
   await until(() => inFrame("Boolean(window.c3) && Boolean(window.__boot)"), "the page again after its reload", 20000);
-  // C3 refuses the selection because the tab is signed out, or the board is gone: the notice says so in words, as a voice
-  // note's does, not by the rule's name.
+  // C3 refuses the selection because the tab is signed out, or the board is gone: the notice says so in words, not by the
+  // rule's name. Signed out, it says to sign in again in another tab: a reload would lose the words in the box.
   const refusedWhy = [];
   refuseAfterMs = 0;
   for (const [code, error] of [[401, "unauthorized"], [404, "not_found"]]) {
@@ -513,7 +513,7 @@ try {
     await sleep(300);
   }
   refusal = { code: 400, error: "invalid" };
-  report(refusedWhy[0] === "Selection not sent: signed out, reload to sign in." && refusedWhy[1] === "Selection not sent: this board can't be opened.", "refusedwhy",
+  report(refusedWhy[0] === "Selection not sent: signed out, sign in again in another tab." && refusedWhy[1] === "Selection not sent: this board can't be opened.", "refusedwhy",
     `C3 refused a selection with 401 unauthorized -> "${refusedWhy[0]}"; with 404 not_found -> "${refusedWhy[1]}"`);
   stopRefusing();
   await send("Fetch.disable");

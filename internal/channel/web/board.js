@@ -54,8 +54,10 @@
   // The owner's long lines fold as the web chat folds a voice note's transcript: past thresholdChars a line shows its first
   // two lines and its last, with a ✂ ⋯ ✂ button between them for the rest; lineChars is one line when it has too few.
   const FOLD = { thresholdChars: 240, lineChars: 72 };
+  // Why C3 refused a chat send or a selection. Signed out, the words wait in this tab's box (memory only, so a reload would
+  // lose them): signing in again in another tab and sending again works.
   const CHAT_REASONS = { closed: "the board is read-only", rate: "too many this minute, wait a moment", too_big: "too long",
-    offline: "C3 can't be reached, try again", invalid: "C3 refused it", unauthorized: "signed out, reload to sign in",
+    offline: "C3 can't be reached, try again", invalid: "C3 refused it", unauthorized: "signed out, sign in again in another tab",
     not_found: "this board can't be opened" };
   const GENERAL = "general"; // the board-level chat: the circle's "Talk to the agent"
   const CROP_CAPTION = "Drawn by the page"; // a selection's crop is the page's picture of the area, never C3's screenshot

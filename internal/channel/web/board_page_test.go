@@ -686,14 +686,21 @@ func TestANoticeLetsAStrokeThroughWhileAToolIsOut(t *testing.T) {
 }
 
 // A send or a selection C3 refused because the tab is signed out or the board
-// is gone says so in the words a voice note's notice uses, not by C3's rule.
+// is gone says so in words, not by C3's rule. A refused chat send's text is
+// back in the box, which lives only in this tab, so signed out says to sign in
+// again in another tab, never to reload (that would lose the text); a voice
+// note has nothing left to lose and says to reload.
 func TestChatRefusalsSayWhyInWords(t *testing.T) {
 	shell := readPage(t, "board.js")
-	for _, reason := range []string{`unauthorized: "signed out, reload to sign in"`, `not_found: "this board can't be opened"`} {
-		voice, chat := regexp.MustCompile(`(?s)const VOICE_REASONS = \{.*?\};`).FindString(shell), regexp.MustCompile(`(?s)const CHAT_REASONS = \{.*?\};`).FindString(shell)
-		if !strings.Contains(voice, reason) || !strings.Contains(chat, reason) {
-			t.Errorf("the chat's and the voice note's refusals don't both say %s", reason)
-		}
+	voice, chat := regexp.MustCompile(`(?s)const VOICE_REASONS = \{.*?\};`).FindString(shell), regexp.MustCompile(`(?s)const CHAT_REASONS = \{.*?\};`).FindString(shell)
+	if reason := `not_found: "this board can't be opened"`; !strings.Contains(voice, reason) || !strings.Contains(chat, reason) {
+		t.Errorf("the chat's and the voice note's refusals don't both say %s", reason)
+	}
+	if !strings.Contains(chat, `unauthorized: "signed out, sign in again in another tab"`) || strings.Contains(chat, "reload") {
+		t.Error("a chat send refused as signed out doesn't say to sign in again in another tab, or says to reload, which loses the text it gave back")
+	}
+	if !strings.Contains(voice, `unauthorized: "signed out, reload to sign in"`) {
+		t.Error("a voice note refused as signed out doesn't say so in words")
 	}
 }
 
