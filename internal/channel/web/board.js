@@ -1289,8 +1289,9 @@
     openCommand(part, "Say or type what to change in the marked area.");
     const { value, error } = await postPromise;
     if (error) {
-      // Told whether or not the shape is still drawn: Escape, the pencil button or a reload of the page puts the shape
-      // down and keeps the bar and its selection, so its refusal still shuts the bar and ends a recording into it.
+      // Told whether or not the shape is still drawn: Escape or a reload of the page puts the shape down and keeps the bar
+      // and its selection, so its refusal still shuts the bar and ends a recording into it. A bar shut first (by the owner,
+      // or the page's c3.chat(null)) took its selection with it: nothing is told, and the words wait as the part's draft.
       if (selected?.key === key) {
         if (isMine()) stopPencil();
         selected = null;

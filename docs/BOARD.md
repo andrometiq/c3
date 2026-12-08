@@ -187,7 +187,8 @@ first as a message). Its row shows the upload's progress, then its time. C3 serv
 picture opened on its own runs nothing; any other file is never served back. Any message in the thread can be
 answered: a swipe right on touch (a long press stays the browser's, for selecting text), its Reply
 button on hover with a mouse. A bar over
-the composer shows its first line with ×, and the next comment, voice note or file answers it. While a Magic Pencil
+the composer shows its first line with ×, and the next comment, voice note or file answers it; while the mic records
+the × is hidden, since every part of a recording answers what the bar showed when it started. While a Magic Pencil
 selection is open on the part the bar is the selection's, and a pick is refused with a hint to drop the marked area
 first (its ×). A row
 that answers another opens with that message's first line, and a tap there scrolls to it and flashes
@@ -270,7 +271,8 @@ own selections too long to send; which names count is C3's call.
 
 The part's chat opens as soon as the page has answered, with a reply bar on the selection ("Magic Pencil: freeform
 around “Pricing” and 1 more"), a thumbnail of the marked area once the page has drawn it (below), **Redraw**, and the
-line "Say or type what to change in the marked area." Dropping the reply drops the selection. The owner's
+line "Say or type what to change in the marked area." Dropping the reply (its ×) drops the selection, and the bar then
+says so: its title is the part's again and its line the page-wide one. The owner's
 comment, voice note or file answering it carries the selection on a line of its own after the act's
 line (a voice note's transcript follows it):
 
@@ -288,10 +290,13 @@ When C3 refuses the selection (too long, too many this minute, the board read-on
 it, the shape goes and the notice says why: a command bar opened for it shuts, and the words typed in it and the files
 in its tray wait in the part's chat; a command already sent with it doesn't go, and its words come back; a recording on
 the part ends as cancelled, and the notice says that too. This holds when the shape was put down before C3 answered
-(Escape, the pencil button, or the page reloading its frame keep the bar and its selection), and a recording into the
-selection ends the same way after × dropped it from the reply bar. A part of a recording that waited for the selection
-is marked not sent and never went out. The session gets a `cancelled` line only for a recording it already has a part
-of, so none at all for one that held the selection.
+(Escape, or the page reloading its frame, keeps the bar and its selection). A bar shut before C3 answered, by the owner
+or by the page's `c3.chat(null)`, took its selection with it: then nothing is told (no recording can hold it), and the
+words typed in it wait as the part's draft, as before. × on the reply bar is hidden while the mic records (a recording
+answers what the bar showed when it started), so it never drops a selection a recording holds; a selection dropped with
+× is told nothing either. A part of a recording that waited for the selection is marked not sent and never went out.
+The session gets a `cancelled` line only for a recording it already has a part of, so none at all for one that held the
+selection.
 
 **The crop.** The SDK also draws the marked area, its bounds and 24 px around them, from a copy of the page's own
 markup (without scripts, frames, or images not inlined as `data:`) into a picture at most 960 px on its long side:
