@@ -12,7 +12,8 @@
 // script draws isn't in the stored page, so a command on it is the whole page's, as is one in a stored part whose address
 // C3 doesn't take. A selection C3 refuses shuts its bar
 // and keeps the owner's words, a command already on its way doesn't go without it, and a recording into it ends,
-// cancelled, also once its shape was put down (Escape, the page's reload). While the owner speaks into it, × on the reply
+// cancelled, also once its shape was put down (Escape, the page's reload); the notice says why in words (signed out, the
+// board gone). While the owner speaks into it, × on the reply
 // bar is hidden, and a tap where it was drops nothing. A thread picture that loads late (its GET held) moves nothing: its
 // box is kept from the start. A notice over the page lets a stroke through while a tool is out, and takes a press while
 // none is. While a marked area is open, a Reply pick on a
@@ -325,15 +326,16 @@ try {
 
   // 2d. C3 refuses a selection (held a while, then 400). Before the command: the bar shuts and the words wait. After the
   // command left: nothing reaches the session, and the words come back.
-  let refuseAfterMs = 0;
+  let refuseAfterMs = 0, refusal = { code: 400, error: "invalid" };
   const stopRefusing = browser.onEvent(({ method, params, sessionId }) => {
     if (method !== "Fetch.requestPaused" || sessionId !== session) return;
     if (!/"op":"pencil"/.test(params.request.postData ?? "")) {
       browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
       return;
     }
-    setTimeout(() => browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 400,
-      responseHeaders: [{ name: "Content-Type", value: "application/json" }], body: Buffer.from('{"error":"invalid"}').toString("base64") }, session)
+    const { code, error } = refusal;
+    setTimeout(() => browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: code,
+      responseHeaders: [{ name: "Content-Type", value: "application/json" }], body: Buffer.from(JSON.stringify({ error })).toString("base64") }, session)
       .catch(() => {}), refuseAfterMs);
   });
   await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
@@ -492,6 +494,25 @@ try {
   }
   await refusedOnceDropped("refusedreload", "by the page's reload", () => inFrame(`(parent.postMessage({ op: "reload" }, "*"), true)`));
   await until(() => inFrame("Boolean(window.c3) && Boolean(window.__boot)"), "the page again after its reload", 20000);
+  // C3 refuses the selection because the tab is signed out, or the board is gone: the notice says so in words, as a voice
+  // note's does, not by the rule's name.
+  const refusedWhy = [];
+  refuseAfterMs = 0;
+  for (const [code, error] of [[401, "unauthorized"], [404, "not_found"]]) {
+    refusal = { code, error };
+    await inShell(`document.getElementById("notice").textContent = "", true`);
+    await sleep(700);
+    await click(await center("#pencil-rectangle"));
+    const box = await frameBox("#pro");
+    await stroke([[box.x - 10, box.y - 8], [box.x + box.width / 2, box.y + 4], [box.x + box.width + 10, box.y + box.height + 8]]);
+    await until(async () => (await notice()) !== "", `the ${error} refusal`, 6000).catch(() => {});
+    refusedWhy.push(await notice());
+    for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await escape();
+    await sleep(300);
+  }
+  refusal = { code: 400, error: "invalid" };
+  report(refusedWhy[0] === "Selection not sent: signed out, reload to sign in." && refusedWhy[1] === "Selection not sent: this board can't be opened.", "refusedwhy",
+    `C3 refused a selection with 401 unauthorized -> "${refusedWhy[0]}"; with 404 not_found -> "${refusedWhy[1]}"`);
   stopRefusing();
   await send("Fetch.disable");
 

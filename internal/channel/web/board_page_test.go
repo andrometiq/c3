@@ -664,6 +664,18 @@ func TestANoticeLetsAStrokeThroughWhileAToolIsOut(t *testing.T) {
 	}
 }
 
+// A send or a selection C3 refused because the tab is signed out or the board
+// is gone says so in the words a voice note's notice uses, not by C3's rule.
+func TestChatRefusalsSayWhyInWords(t *testing.T) {
+	shell := readPage(t, "board.js")
+	for _, reason := range []string{`unauthorized: "signed out, reload to sign in"`, `not_found: "this board can't be opened"`} {
+		voice, chat := regexp.MustCompile(`(?s)const VOICE_REASONS = \{.*?\};`).FindString(shell), regexp.MustCompile(`(?s)const CHAT_REASONS = \{.*?\};`).FindString(shell)
+		if !strings.Contains(voice, reason) || !strings.Contains(chat, reason) {
+			t.Errorf("the chat's and the voice note's refusals don't both say %s", reason)
+		}
+	}
+}
+
 // A page update that renames a part retitles the sheet open on it. The title
 // is one clipped line, so the redraw moves no button under it.
 func TestAnOpenSheetTakesItsPartsNewHeading(t *testing.T) {

@@ -55,7 +55,8 @@
   // two lines and its last, with a ✂ ⋯ ✂ button between them for the rest; lineChars is one line when it has too few.
   const FOLD = { thresholdChars: 240, lineChars: 72 };
   const CHAT_REASONS = { closed: "the board is read-only", rate: "too many this minute, wait a moment", too_big: "too long",
-    offline: "C3 can't be reached, try again", invalid: "C3 refused it" };
+    offline: "C3 can't be reached, try again", invalid: "C3 refused it", unauthorized: "signed out, reload to sign in",
+    not_found: "this board can't be opened" };
   const GENERAL = "general"; // the board-level chat: the circle's "Talk to the agent"
   const CROP_CAPTION = "Drawn by the page"; // a selection's crop is the page's picture of the area, never C3's screenshot
   const GENERAL_TITLE = "General";
