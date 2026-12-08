@@ -2306,6 +2306,8 @@
     pendingActs.set(part, { ...pending, key, at: new Date().toISOString() });
     failures.delete(part);
     if (chat?.part === part) showChatError("");
+    // The owner sends on the part again: what its card said of the last command ("Not sent") is over, as the line is.
+    if (narration?.part === part && narration.phase === "error") hideNarration();
     drawChat();
     if (chat?.part === part) scrollChat();
     const { value, error } = await post();
@@ -2925,8 +2927,9 @@
   });
   controls.narrationOpen.addEventListener("click", () => {
     const part = narration?.part;
+    const problem = part ? openChat(part, null, { isOwners: true }) : ""; // before the card goes: its part's sheet says what it said
     hideNarration();
-    if (part && openChat(part, null, { isOwners: true })) notify("Stop recording first.", false);
+    if (problem) notify("Stop recording first.", false);
   });
   controls.narrationPlay.addEventListener("click", () => { if (narration?.reply) speakForPage(isNarrationPlaying() ? null : narration.reply); });
   document.addEventListener("visibilitychange", watchReading);

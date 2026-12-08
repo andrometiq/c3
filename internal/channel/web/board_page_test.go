@@ -688,7 +688,9 @@ func TestDroppingTheMarkedAreaRewordsTheBar(t *testing.T) {
 // for that sheet only: a sheet that opens on another part brings it back, as
 // drawNarration does, so the page can't take C3's "Not sent" off the screen
 // by moving the sheet; and the part's sheet, opening with no line of its own
-// kept, says what the card says.
+// kept, says what the card says, also when the card's own "Open the chat"
+// opens it. The owner's next send on the part ends the card's "Not sent", as
+// it ends the line.
 func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 	shell := readPage(t, "board.js")
 	if !strings.Contains(functionBody(t, shell, "function drawNarration("), "controls.narration.hidden = chat?.part === narration.part;") {
@@ -705,6 +707,21 @@ func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 	}
 	if says := strings.Index(open, "showChatError(failures.get(part) ?? cardFailure(part));"); says < isNew || says > follows {
 		t.Error("a part's sheet the card steps aside for doesn't say what the card says")
+	}
+	// The owner's next send on the part (a comment, a file, a quick answer) ends what its card said of the last
+	// command, as it ends the line, so a resend from the part's thread leaves no "Not sent" to come back.
+	if !strings.Contains(functionBody(t, shell, "async function deliver("), `if (narration?.part === part && narration.phase === "error") hideNarration();`) {
+		t.Error("a part's \"Not sent\" card outlives the owner's next send on the part")
+	}
+	// The card's own "Open the chat" opens its part's sheet before the card goes, so that sheet says what it said.
+	start := strings.Index(shell, `controls.narrationOpen.addEventListener("click", () => {`)
+	if start < 0 {
+		t.Fatal(`no "Open the chat" handler on the card`)
+	}
+	card := shell[start:]
+	card = card[:strings.Index(card, "\n  });")]
+	if opens, goes := strings.Index(card, "openChat(part, null, { isOwners: true })"), strings.Index(card, "hideNarration();"); opens < 0 || goes < opens {
+		t.Error("the card's \"Open the chat\" ends the card before its part's sheet can say what it said")
 	}
 }
 

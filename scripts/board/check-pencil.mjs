@@ -25,13 +25,14 @@
 // answers nothing). A part's command bar is titled by C3, by what it answers (the area, also when a refused command
 // comes back still answering it; else the page), never with a title the page gave the part's chat, and the title follows
 // a Reply pick at once, and the "Not sent" card steps aside for it, and only for it: over another part's sheet it shows
-// again, and the part's thread, reopened, says it. As the card goes from over another part's sheet, that sheet's buttons
-// wait again: a second tap on its close, or a press as it fades, takes none of the page's quick answers. A file over
-// 20 MB picked in a command bar leaves no tray: the words typed next go as the command. A selection's row that gains
-// its picture in a thread that shows (from the stream, from the tab's own upload with the stream down, or from /state
-// after a drop) makes the sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
-// panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
-// dropped again leaves them so.
+// again, and the part's thread, reopened, says it, as does the sheet the card's own "Open the chat" opens; the words
+// sent again from that thread end it. As the card goes from over another part's sheet, that sheet's buttons wait again:
+// a second tap on its close, or a press as it fades, takes none of the page's quick answers. A file over 20 MB picked
+// in a command bar leaves no tray: the words typed next go as the command. A selection's row that gains its picture in
+// a thread that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop)
+// makes the sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber
+// and the panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream
+// has dropped again leaves them so.
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -78,7 +79,7 @@ const info = path.join(work, "harness.json");
 const inbounds = path.join(work, "inbounds.jsonl");
 const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
   cwd: checkout, stdio: "ignore",
-  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "420", C3_BOARD_HARNESS_PAGE: page, C3_BOARD_HARNESS_SPEECH: tone,
+  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "600", C3_BOARD_HARNESS_PAGE: page, C3_BOARD_HARNESS_SPEECH: tone,
     C3_BOARD_HARNESS_INBOUNDS: inbounds },
 });
 for (let waited = 0; !fs.existsSync(info); waited += 200) {
@@ -1248,6 +1249,41 @@ try {
   report(cardShut.isShown && !reopenedTwo.card.isShown && reopenedTwo.line === "Not sent: too many this minute, wait a moment." && reopenedTwo.box === "make it green", "backreopen",
     `the refused command's bar back, the owner shut it (card ${cardShut.isShown ? "shown" : "HIDDEN"}), then the page opened part two's thread -> card `
     + `${reopenedTwo.card.isShown ? "SHOWN" : "hidden"}, the thread's line "${reopenedTwo.line}", box "${reopenedTwo.box}"`);
+  // The owner sends those words from that thread, a plain comment C3 takes: what the card said of the command is over, as
+  // the line is, so neither the card (the page shutting the sheet) nor the thread (the page opening it again) says it.
+  await sleep(700); // the thread's buttons wait after it opens
+  const resendBefore = received().length;
+  await click(await center("#chat-send"));
+  await until(() => received().length > resendBefore, "the words sent from the thread", 8000).catch(() => {});
+  const resentLine = await lineNow();
+  await inFrame(`c3.chat(null).then(() => true, () => true)`);
+  await until(async () => !(await shown("chat")), "the page's sheet shut");
+  const cardResent = await cardNow();
+  await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+  await until(async () => (await shown("chat")) && (await text("chat-title")) === "Two", "part two's thread again");
+  await sleep(300);
+  const reopenedResent = { card: await cardNow(), line: await lineNow() };
+  const resent = received().slice(resendBefore).map((line) => line.Text.split("\n")[0]);
+  report(resent.length === 1 && resent[0].endsWith("] make it green") && resentLine === "" && !cardResent.isShown && !reopenedResent.card.isShown
+    && reopenedResent.line === "", "backresend",
+  `the owner sent "make it green" from that thread -> at the session ${JSON.stringify(resent)}, the line "${resentLine}"; the page shut the sheet -> card `
+    + `${cardResent.isShown ? `SHOWN "${cardResent.text}"` : "hidden"}; the page opened part two's thread again -> line "${reopenedResent.line}"`);
+  await tidyBack();
+
+  // The card's own "Open the chat" puts its part's sheet in the card's place, and that sheet says what the card said.
+  await refusedCommandOnTwo();
+  await sleep(700); // the bar's buttons wait after it opens
+  await click(await center("#chat-close"));
+  await until(async () => !(await shown("chat")), "the owner's close");
+  const cardToOpen = await cardNow();
+  await click(await center("#narration-open"));
+  await until(() => shown("chat"), "part two's sheet from the card");
+  await sleep(300);
+  const fromCard = { title: await text("chat-title"), line: await lineNow(), box: await inShell(`document.getElementById("chat-text").value`), card: await cardNow() };
+  report(cardToOpen.isShown && cardToOpen.text === "Not sent: too many this minute, wait a moment." && fromCard.line === "Not sent: too many this minute, wait a moment."
+    && fromCard.box === "make it green" && !fromCard.card.isShown, "opencard",
+  `the refused command's bar back, the owner shut it (card ${cardToOpen.isShown ? `"${cardToOpen.text}"` : "HIDDEN"}) and pressed the card's "Open the chat" -> `
+    + `"${fromCard.title}", line "${fromCard.line}", box "${fromCard.box}", card ${fromCard.card.isShown ? "SHOWN" : "hidden"}`);
   await tidyBack();
 
   // The card going from over another part's sheet uncovers buttons that have long sat still, and the page chose what lies
