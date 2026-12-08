@@ -14,7 +14,8 @@
 // cancelled, also once its shape was put down (Escape, the page's reload). While the owner speaks into it, × on the reply
 // bar is hidden, and a tap where it was drops nothing. A thread picture that loads late (its GET held) moves nothing: its
 // box is kept from the start. While a marked area is open, a Reply pick on a
-// message is refused with a hint (the command answers the area). A selection's row that gains its picture in a thread
+// message is refused with a hint (the command answers the area), and × on the reply bar drops the area: the bar stops
+// saying one is marked, and its buttons wait again. A selection's row that gains its picture in a thread
 // that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop) makes the
 // sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber and the
 // panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream has
@@ -541,6 +542,34 @@ try {
     `a marked area open, the owner picked Reply on a message (${replySpot ? `its button took ${picked.clicks} click` : "NO BUTTON IN VIEW"}) -> toast "${picked.toast}", reply bar "${picked.bar}" (was "${replyBar}")`);
   // The toast sits over the top of the page and takes a press there: the next strokes wait for it to fade.
   await until(() => inShell(`document.getElementById("toast").hidden`), "the hint to fade", 8000).catch(() => {});
+  // × on the reply bar drops the marked area: the bar stops saying an area is marked (its title, line and box), and as
+  // the new words can take a line less (the box's size follows its placeholder), its buttons wait again.
+  const areaBar = { title: await text("chat-title"), ask: await text("chat-ask") };
+  await click(await center("#chat-drop-reply"));
+  const droppedBar = { title: await text("chat-title"), ask: await inShell(`document.getElementById("chat-ask").checkVisibility() ? document.getElementById("chat-ask").textContent : ""`),
+    placeholder: await inShell(`document.getElementById("chat-text").placeholder`), replyRow: await shown("chat-reply-row"), layer: await shown("pencil-layer") };
+  await click(await center("#chat-mic")); // at once
+  const micAtOnce = await micPressed();
+  if (micAtOnce === "true") {
+    await click(await center("#chat-cancel"));
+    await until(async () => (await micPressed()) !== "true", "the early recording cancelled", 3000).catch(() => {});
+  }
+  await sleep(650);
+  let micLater = "";
+  if (micAtOnce !== "true") {
+    await click(await center("#chat-mic"));
+    await until(async () => (await micPressed()) === "true", "the recording after the settle time", 3000).catch(() => {});
+    micLater = await micPressed();
+    if (micLater === "true") {
+      await click(await center("#chat-cancel"));
+      await until(async () => (await micPressed()) !== "true", "the recording cancelled", 3000).catch(() => {});
+    }
+  }
+  report(areaBar.title === "Change the marked area" && droppedBar.title === "The page" && droppedBar.ask === "Say or type what to change on the page."
+    && droppedBar.placeholder === "Say or type what to change on the page." && !droppedBar.replyRow && !droppedBar.layer && micAtOnce !== "true" && micLater === "true", "droparea",
+    `the expanded bar on a marked area ("${areaBar.title}", "${areaBar.ask}"), × on its reply bar -> title "${droppedBar.title}", line "${droppedBar.ask}", box "${droppedBar.placeholder}", `
+    + `reply row ${droppedBar.replyRow ? "shown" : "gone"}, shape ${droppedBar.layer ? "kept" : "gone"}; the mic pressed at once -> recording ${micAtOnce}, after the settle time -> ${micLater || "(not tried)"}`);
+  await sleep(300);
   await click(await center("#chat-close"));
   await until(async () => !(await shown("chat")), "the thread shut");
 

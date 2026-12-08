@@ -2783,12 +2783,20 @@
   controls.chatDropReply.addEventListener("click", () => {
     if (recording) return; // hidden then: the recording answers what the bar showed when it started
     replies.delete(chat.part);
+    let isReworded = false;
     if (selected?.part === chat.part) {
       selected = null;
       if (drawing?.isDrawn) stopPencil();
+      if (chat.isCommand && chat.ask !== COMMAND_ASK) { // no area is marked now: the bar's title, line and box stop saying so
+        chat = { ...chat, ask: COMMAND_ASK };
+        isReworded = true;
+      }
     }
     releaseKeys();
-    drawComposer();
+    drawChat();
+    // The box's size follows its placeholder and the expanded bar shows the line: on some widths the new words take a line
+    // less, which moves the sheet's buttons, so they wait again.
+    if (isReworded) settleSheet();
   });
   controls.chatRedraw.addEventListener("click", (event) => {
     if (!event.isTrusted) return;

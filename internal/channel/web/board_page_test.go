@@ -616,6 +616,33 @@ func TestTheReplyBarsCrossIsHiddenWhileRecording(t *testing.T) {
 	}
 }
 
+// × on a command bar's reply bar drops the marked area, and the bar stops
+// saying one is marked: its title, its line and its box's placeholder. The
+// box's height follows its placeholder, so the new words can move the sheet's
+// buttons: they wait again.
+func TestDroppingTheMarkedAreaRewordsTheBar(t *testing.T) {
+	shell := readPage(t, "board.js")
+	start := strings.Index(shell, "controls.chatDropReply.addEventListener(")
+	end := strings.Index(shell[max(start, 0):], "\n  });\n")
+	if start < 0 || end < 0 {
+		t.Fatal("no × handler on the reply bar")
+	}
+	drop := shell[start : start+end]
+	for _, want := range []string{
+		"if (chat.isCommand && chat.ask !== COMMAND_ASK) {",
+		"chat = { ...chat, ask: COMMAND_ASK };",
+		"drawChat();",
+		"if (isReworded) settleSheet();",
+	} {
+		if !strings.Contains(drop, want) {
+			t.Errorf("the reply bar's × lacks %q", want)
+		}
+	}
+	if !strings.Contains(functionBody(t, shell, "function drawChat("), `selected?.part === part ? "Change the marked area" : titleOf(part);`) {
+		t.Error("the bar's title doesn't follow the marked area")
+	}
+}
+
 // A page update that renames a part retitles the sheet open on it. The title
 // is one clipped line, so the redraw moves no button under it.
 func TestAnOpenSheetTakesItsPartsNewHeading(t *testing.T) {
