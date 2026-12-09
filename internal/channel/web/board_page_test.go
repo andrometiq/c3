@@ -787,7 +787,7 @@ func TestATrayOnItsWayHoldsItsPart(t *testing.T) {
 // No mirror of C3's rule in the shell, which could only be laxer.
 func TestTheCommandBarNeverCarriesThePagesQuote(t *testing.T) {
 	shell := readPage(t, "board.js")
-	if !strings.Contains(functionBody(t, shell, "function drawQuote("), `const quote = chat.isCommand ? "" : quotes.get(chat.part) ?? "";`) {
+	if !strings.Contains(functionBody(t, shell, "function drawQuote("), `const quote = chat.isCommand || recording ? "" : quotes.get(chat.part) ?? "";`) {
 		t.Error("the command bar shows the page's quote")
 	}
 	text := functionBody(t, shell, "async function sendText(")
@@ -805,6 +805,31 @@ func TestTheCommandBarNeverCarriesThePagesQuote(t *testing.T) {
 	}
 	if regexp.MustCompile(`board\(\\s\|\$\)|TextCouldForgeBoardHeader`).MatchString(shell) {
 		t.Error("the shell mirrors C3's header rule, which only C3 may judge")
+	}
+}
+
+// While the mic records, the page can't redraw the sheet (it already can't
+// switch or shut it): its buttons never wait on a change the page made then,
+// so Cancel and the mic take the owner's first press, and no quote the page
+// gives then rides a later comment. The quote row is decided in one place,
+// hidden in the command bar and while recording. A tool that is out lays its
+// layer over the page and the sheet: a bar the owner opens, or a recording,
+// puts it down first.
+func TestThePageCantRedrawTheSheetWhileItRecords(t *testing.T) {
+	shell := readPage(t, "board.js")
+	open := functionBody(t, shell, "function openChat(")
+	refusal := strings.Index(open, `if (recording && !isNew && !isOwners) return "recording";`)
+	if refusal < 0 || refusal > strings.Index(open, "if (quote) quotes.set(part, quote);") || refusal > strings.Index(open, "chat = { part,") {
+		t.Error("the page can redraw the sheet, or change its quote, while the mic records")
+	}
+	if !strings.Contains(functionBody(t, shell, "function drawQuote("), `const quote = chat.isCommand || recording ? "" : quotes.get(chat.part) ?? "";`) ||
+		!strings.HasPrefix(strings.TrimSpace(strings.SplitN(functionBody(t, shell, "function drawComposer(")+"\n", "\n", 3)[1]), "drawQuote();") ||
+		strings.Contains(functionBody(t, shell, "function drawChat("), "drawQuote();") {
+		t.Error("the quote row is decided in more than one place, or shows while the mic records")
+	}
+	if !strings.Contains(open, "if (isOwners && drawing && !drawing.isDrawn) stopPencil();") ||
+		!strings.Contains(functionBody(t, shell, "async function startRecording("), "if (drawing && !drawing.isDrawn) stopPencil();") {
+		t.Error("a tool's layer can lie over a bar the owner opened, or over the recorder and its Cancel")
 	}
 }
 

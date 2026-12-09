@@ -247,7 +247,9 @@ The mic, camera and files open the chat as a compact command bar (the page stays
 is one tap away) on the marked selection's part, else the board-level chat.
 
 **The pencil.** A tool's pick covers the page with the shell's drawing layer (Escape or the same tool
-again drops it; a mouse wheel or, on touch, two fingers still scroll the page). The owner draws with a mouse, pen
+again drops it; a mouse wheel or, on touch, two fingers still scroll the page). A chat the owner opens
+(the toolbar's mic, camera, paperclip or chat, the panel, the card) and a recording put a tool that is out down
+first (one that has drawn its shape stays), so its layer never lies over the sheet or the recorder's Cancel. The owner draws with a mouse, pen
 or finger; the shape stays drawn on the shell's canvas with a dashed outline. The shell then asks the page's SDK, the
 only code that can read the frame's DOM, what lies under the shape: the visible outermost elements
 mostly (55 %, or 25 % shape overlap for leaf elements, sampled on a grid finer for a larger box, with
@@ -343,7 +345,9 @@ in C3's voice, or in the browser's own voice (`speechSynthesis`) when C3 has non
 A tap on the mic records. While it records, the box gives way to **Cancel**, the time and a wave that
 moves with the owner's voice (the docked mic draws the same in a bar beside it), and the mic turns into
 a send button; under 400 ms nothing is sent. A recording keeps the part it started for: its chat can't
-be shut or switched until it ends. Recording never stops on its own:
+be shut, switched or redrawn by the page until it ends (`c3.chat` answers `recording`), so Cancel and the
+mic never wait on a change the page made then, and no quote the page gives meanwhile rides a later
+comment; the quote row hides while it records. Recording never stops on its own:
 every five minutes the shell sends what it has as a numbered part and records on. Once a part has
 gone out, the recording always ends with a last part the session sees: Cancel sends a `cancelled`
 line in place of the last part's audio, and a part C3 refuses (413, 422, …) goes out again as a

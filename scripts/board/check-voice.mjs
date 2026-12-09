@@ -317,6 +317,44 @@ try {
   report((await log()).length === afterShort && cancelled.pressed === "false" && !cancelled.recorder && cancelled.mic && cancelled.field, "cancel",
     `Cancel -> log ${afterShort} -> ${(await log()).length}, box back ${Boolean(cancelled.field)}, mic ${cancelled.mic ? "back" : "gone"}`);
 
+  // While the mic records, the page can't redraw the sheet either (it already can't shut or switch it): a page that calls
+  // c3.chat on the recording's part every 300 ms, a new quote each time, is refused ("recording"), so Cancel never waits
+  // on a change the page made and takes the owner's first tap; and no quote the page gave meanwhile rides the next comment.
+  await settled();
+  await inShell(`(() => { window.__acts = []; const real = window.fetch;
+    window.fetch = (input, init) => { try { if (String(input).endsWith("/act") && init?.body) window.__acts.push(JSON.parse(init.body)); } catch {} return real(input, init); };
+    window.__unspy = () => { window.fetch = real; }; return true; })()`);
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording under the page's storm");
+  await sleep(300);
+  await inFrame(`window.__stormAnswers = []; window.__n = 0; window.__storm = setInterval(() => c3.chat("1", { quote: "q" + (++window.__n) })
+    .then(() => __stormAnswers.push("ok"), (e) => __stormAnswers.push(e.message)), 300); true`);
+  await sleep(1000);
+  const stormQuote = await inShell(`document.getElementById("chat-quote-row").hidden ? "" : document.getElementById("chat-quote").textContent`);
+  await inFrame(`(clearInterval(window.__storm), true)`);
+  await click(await center("#chat-cancel"));
+  await sleep(250);
+  const stormCancel = (await ui()).pressed;
+  for (let i = 0; i < 4 && (await ui()).pressed === "true"; i++) { await click(await center("#chat-cancel")); await sleep(250); }
+  const stormAnswers = await inFrame("__stormAnswers");
+  await settled();
+  await typeInSheet("after the storm");
+  await sleep(700); // past the settle time
+  await click(await center("#chat-send"));
+  await until(async () => (await log()).some((entry) => entry.op === "comment" && entry.text === "after the storm"), "the comment after the storm", 8000).catch(() => {});
+  const afterStorm = (await log()).find((entry) => entry.op === "comment" && entry.text === "after the storm");
+  const stormAct = (await inShell("window.__acts")).find((act) => act.op === "comment" && act.text === "after the storm");
+  await inShell("window.__unspy(), true");
+  const stormEnd = await ui();
+  report(stormCancel === "false" && stormAnswers.length >= 3 && stormAnswers.every((answer) => answer === "recording") && stormQuote === "" && Boolean(stormAct) && !("quote" in stormAct), "recstorm",
+    `recording, the page's c3.chat("1", {quote}) every 300 ms -> ${JSON.stringify(stormAnswers)}, quote shown "${stormQuote}"; the first tap on Cancel -> recording ${stormCancel}; `
+    + `the next comment ${stormAct ? `went with quote ${JSON.stringify(stormAct.quote)}` : `DIDN'T GO (recording ${stormEnd.pressed}, box "${stormEnd.box}", line "${stormEnd.error}")`}`);
+  if (afterStorm) await until(async () => (await answers("1")).some((entry) => entry.reply_to === afterStorm.id), "the answer to the comment after the storm");
+  else {
+    for (let i = 0; i < 3 && (await ui()).pressed === "true"; i++) { await sleep(700); await click(await center("#chat-cancel")); await sleep(300); }
+    await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  }
+
   await settled();
   await click(await center("#chat-mic"));
   await until(isRecording, "a long recording");

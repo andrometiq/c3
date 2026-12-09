@@ -1701,6 +1701,70 @@ try {
   if (await shown("chat-drop-quote")) await click(await center("#chat-drop-quote"));
   await tidyBack();
 
+  // A tool out lays the drawing layer over the page, and the command bar's sheet lies under it. A bar the owner opens puts
+  // the tool down: the toolbar's mic records with nothing over the bar, so its Cancel ends the recording and its mic
+  // sends the voice note on the first tap (toolmic); the toolbar's paperclip opens the bar, and the picker, with nothing
+  // over it either (toolattach).
+  const toolOut = async () => {
+    await sleep(1500); // the toolbar docks again as the sheet shuts
+    if (!(await shown("pencil-rectangle"))) await click(await center("#pencil"));
+    await click(await center("#pencil-rectangle"));
+    await until(() => shown("pencil-layer"), "the drawing layer");
+    await sleep(700);
+  };
+  const hitAt = async (selector) => { const { x, y } = await center(selector); return inShell(`document.elementFromPoint(${x}, ${y})?.closest("[id]")?.id ?? null`); };
+  const barRecording = async () => (await inShell(`document.getElementById("chat-mic").ariaPressed`)) === "true";
+  const toastNow = () => inShell(`document.getElementById("toast").hidden ? "" : document.getElementById("toast").textContent`);
+  /** Puts down whatever the case left: a tool, a recording, the bar, the card. */
+  async function toolTidy() {
+    for (let i = 0; i < 3 && (await shown("pencil-layer")); i++) await closeBar(); // Escape puts the tool down first
+    for (let i = 0; i < 3 && (await barRecording()); i++) { await sleep(700); await click(await center("#chat-cancel")); await sleep(300); }
+    for (let i = 0; i < 2 && (await shown("chat")); i++) await closeBar();
+    if (await shown("narration")) await click(await center("#narration-close"));
+  }
+  await toolOut();
+  await click(await center("#magic-mic"));
+  await until(barRecording, "the toolbar's recording", 8000).catch(() => {});
+  await sleep(900);
+  const toolMic = { recording: await barRecording(), layer: await shown("pencil-layer"), cancelHit: await hitAt("#chat-cancel") };
+  await click(await center("#chat-cancel"));
+  await sleep(300);
+  Object.assign(toolMic, { afterCancel: await barRecording(), toast: await toastNow() });
+  await toolTidy();
+  await toolOut();
+  await click(await center("#magic-mic"));
+  await until(barRecording, "the toolbar's recording", 8000).catch(() => {});
+  await sleep(900);
+  const toolSendBefore = received().length;
+  toolMic.micHit = await hitAt("#chat-mic");
+  await click(await center("#chat-mic"));
+  await until(() => received().length > toolSendBefore, "the voice note at the session", 15000).catch(() => {});
+  const toolSent = received().slice(toolSendBefore).map((line) => line.Text.split("\n")[0]);
+  await until(async () => (await shown("narration")) && !(await text("narration-text")).startsWith("Sending"), "the card past sending", 15000).catch(() => {});
+  await toolTidy();
+  report(toolMic.recording && !toolMic.layer && toolMic.cancelHit === "chat-cancel" && !toolMic.afterCancel && toolMic.toast === "" && toolMic.micHit === "chat-mic"
+    && toolSent.length === 1 && /^\[board plan · general · msg \d+\] Voice note:/.test(toolSent[0]), "toolmic",
+  `the rectangle tool out, the toolbar's mic tapped -> recording ${toolMic.recording}, drawing layer ${toolMic.layer ? "SHOWN" : "hidden"}, a press on Cancel reaches #${toolMic.cancelHit}; `
+    + `Cancel -> recording ${toolMic.afterCancel}, notice "${toolMic.toast}"; again, the bar's mic (reached: #${toolMic.micHit}) tapped -> at the session ${JSON.stringify(toolSent)}`);
+  await toolOut();
+  await send("Page.setInterceptFileChooserDialog", { enabled: true });
+  let isToolPicker = false;
+  const stopToolPicker = browser.onEvent(({ method, sessionId }) => { if (method === "Page.fileChooserOpened" && sessionId === session) isToolPicker = true; });
+  await click(await center("#magic-attach"));
+  await until(() => shown("chat"), "the bar from the toolbar's paperclip", 5000).catch(() => {});
+  await sleep(700); // the bar's buttons wait after it opens
+  const toolAttach = { picker: isToolPicker, layer: await shown("pencil-layer"), boxHit: await hitAt("#chat-text"), closeHit: await hitAt("#chat-close") };
+  await click(await center("#chat-close"));
+  await sleep(400);
+  toolAttach.shut = !(await shown("chat"));
+  toolAttach.toast = await toastNow();
+  stopToolPicker();
+  await send("Page.setInterceptFileChooserDialog", { enabled: false });
+  await toolTidy();
+  report(toolAttach.picker && !toolAttach.layer && toolAttach.boxHit === "chat-text" && toolAttach.closeHit === "chat-close" && toolAttach.shut && toolAttach.toast === "", "toolattach",
+    `the rectangle tool out, the toolbar's paperclip tapped -> picker ${toolAttach.picker ? "opened" : "NOT OPENED"}, drawing layer ${toolAttach.layer ? "SHOWN" : "hidden"}, `
+    + `a press on the box reaches #${toolAttach.boxHit}, on the bar's close #${toolAttach.closeHit}; close tapped -> bar ${toolAttach.shut ? "shut" : "STILL OPEN"}, notice "${toolAttach.toast}"`);
+
   // 4d and 4e each take a part of their own, so their threads are short: a row that gains its picture grows the sheet
   // upward and moves Approve, as in 4a and 4b.
   for (let i = 0; i < 2 && (await shown("chat")); i++) await closeBar(); // Escape puts a drawn shape down before the bar

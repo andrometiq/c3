@@ -507,6 +507,7 @@
   async function startRecording() {
     const part = chat?.part ?? composer.part;
     if (recording || !part || state.closed || isClosing) return;
+    if (drawing && !drawing.isDrawn) stopPencil(); // a tool's layer would lie over the recorder and its Cancel
     stopSpeech(); // recording and speaking never overlap
     if (!audioContext && window.AudioContext) audioContext = new AudioContext(); // in the tap, so a phone lets it run
     audioContext?.resume().catch(() => {});
@@ -1809,11 +1810,16 @@
    *  panel, the toolbar, the pencil); null keeps what the page gave last. A chat that opens marks where its unread replies
    *  begin, and the mark stays put while it is open. A recording keeps its own part on screen. The command bar is C3's:
    *  the page can switch or shut it, never retitle it or reword its line. Only a chat the owner opened takes the keyboard
-   *  (isFocused), so keys typed into the page never land in C3's box. Returns the rule refusing it, or "". */
+   *  (isFocused), so keys typed into the page never land in C3's box. While the mic records, the page can't switch,
+   *  shut or redraw the sheet: its buttons never wait on a change the page made then, so Cancel and the mic take the
+   *  owner's first press. A sheet the owner opens puts down a tool that is out (its layer would lie over the sheet).
+   *  Returns the rule refusing it, or "". */
   function openChat(part, options, { isOwners = false, isFocused = isOwners } = {}) {
     if (!state) return "offline";
     if (recording && part !== recording.part) return "recording";
     const isNew = chat?.part !== part;
+    if (recording && !isNew && !isOwners) return "recording"; // nor redraw it, nor change its quote, while it records
+    if (isOwners && drawing && !drawing.isDrawn) stopPencil();
     if (!isNew && chat.isCommand && !isOwners) return ""; // the page's title, line and quote never reach the command bar
     const shape = isNew ? "" : sheetShape();
     const fields = options ?? (isNew ? { title: "", ask: "", choices: [] } : chat);
@@ -1958,7 +1964,6 @@
     else if (rows.length > shownRows) controls.chatNew.hidden = false;
     shownRows = rows.length;
     drawTypingIndicator();
-    drawQuote();
     drawTray();
     drawComposer();
   }
@@ -1970,9 +1975,10 @@
 
   /** The quote that goes with the next comment, whole: the page gave it, so it says so, and when it is taller than its
    *  box the label says it scrolls, so no line rides the owner's words out of sight. Never in the command bar, which
-   *  sends none: the quote waits for the part's next ordinary comment. */
+   *  sends none, nor while the mic records: a voice note takes no quote, which waits for the part's next ordinary
+   *  comment. The one place that decides the quote row (drawComposer calls it). */
   function drawQuote() {
-    const quote = chat.isCommand ? "" : quotes.get(chat.part) ?? "";
+    const quote = chat.isCommand || recording ? "" : quotes.get(chat.part) ?? "";
     const wasText = controls.chatQuote.textContent;
     controls.chatQuote.textContent = quote;
     controls.chatQuoteRow.hidden = !quote;
@@ -1987,6 +1993,7 @@
    *  message the owner answers (with crop thumbnail + Redraw for Magic Pencil); while recording, the box gives way to Cancel,
    *  the time and the wave, and the mic sends. */
   function drawComposer() {
+    drawQuote();
     const hasText = controls.chatText.value.trim() !== "" || trays.has(chat.part);
     const isRecording = Boolean(recording);
     const wasMicHidden = controls.chatMic.hidden;
