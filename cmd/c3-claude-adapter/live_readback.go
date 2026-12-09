@@ -293,7 +293,7 @@ func (a *adapter) pushWithReadbackGeneration(ctx context.Context, in ipc.Inbound
 		sent = make(chan bool, 1)
 		if entry, ok := a.currentStableIdentity(); ok {
 			sessionID = entry.StableSessionID
-		} else if entry, ok := resolveTerminalHandoff(instanceIDFromEnv()); ok {
+		} else if entry, _, ok := a.processHandoff(instanceIDFromEnv()); ok {
 			sessionID = entry.StableSessionID
 		}
 	}

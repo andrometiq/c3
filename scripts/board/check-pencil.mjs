@@ -1836,6 +1836,32 @@ try {
     `a new page's read answered after the stream dropped (the page ${isNewPage ? "shows it" : "never showed it"}) -> circle ${pageLate.mode}, panel "${pageLate.panel}"; `
     + `once the stream is back, ${pageBack.mode} ("${pageBack.panel}")`);
 
+  // 5d. Open Shadow DOM: drawing over a custom shadow root must not recurse infinitely in deepElementsFromPoint,
+  // and must pick up the element inside the shadow tree with zero script errors.
+  if (await shown("chat")) await click(await center("#chat-close"));
+  const beforeShadowCount = (await log()).filter((e) => e.op === "pencil").length;
+  const shadowBox = await inFrame(`(() => {
+    const host = document.createElement("div");
+    host.id = "shadow-card";
+    host.style.cssText = "position:fixed;left:24px;top:90px;width:280px;height:140px;z-index:9999;background:#fff;padding:16px;";
+    const sr = host.attachShadow({ mode: "open" });
+    sr.innerHTML = '<h3 style="margin:0 0 24px">Shadow Card</h3><button id="shadow-buy" style="width:140px;height:40px;font-size:16px">Shadow Buy</button>';
+    document.body.appendChild(host);
+    const r = sr.getElementById("shadow-buy").getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  })()`);
+  await sleep(600);
+  if (!(await shown("pencil-rectangle"))) await click(await center("#pencil"));
+  await click(await center("#pencil-rectangle"));
+  await stroke([[shadowBox.x - 4, shadowBox.y - 4], [shadowBox.x + shadowBox.width + 4, shadowBox.y + shadowBox.height + 4]]);
+  await until(async () => (await log()).filter((e) => e.op === "pencil").length > beforeShadowCount, "shadow DOM pencil entry", 8000);
+  const shadowEntry = (await log()).findLast((e) => e.op === "pencil");
+  const shadowHit = shadowEntry?.selection?.elements?.some((el) => el.tag === "button" && /Shadow Buy/.test(el.text || ""));
+  await inFrame(`document.getElementById("shadow-card")?.remove(); true`);
+  if (await shown("chat")) await click(await center("#chat-close"));
+  report(Boolean(shadowHit) && errors.length === 0, "shadow",
+    `open Shadow DOM selection -> elements=${JSON.stringify((shadowEntry?.selection?.elements ?? []).map((e) => `${e.tag}:${e.text}`))}, errors=${errors.length}`);
+
   // 6. C3 refuses the tab (signed out): nothing reconnects, and the circle stays amber whatever redraws the sheet. Last:
   // this tab is done after it.
   await sleep(700);

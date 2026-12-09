@@ -303,3 +303,76 @@ func TestResumedSessionUnconfirmedDeliveryStillRetries(t *testing.T) {
 		t.Fatal("retry was not confirmed by the session transcript")
 	}
 }
+
+// Reconnecting to a fresh broker after an in-process /resume or /clear must
+// keep the resumed conversation (via the owner alias) rather than snapping
+// backwards to the stale startup CLAUDE_CODE_SESSION_ID handoff.
+func TestResumedSessionReconnectKeepsResumedIdentity(t *testing.T) {
+	isolateAdapterTest(t)
+	a, _, _, current := resumedSession(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a.runCtx = ctx
+
+	broker := newRecoveryBroker(t, a)
+	resumedB := sessionhandoff.Entry{StableSessionID: "B", TranscriptPath: current, Source: "resume", UnixNano: 20}
+	establishSettledIdentity(a, resumedB)
+	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-b"})
+
+	a.restoreSessionAfterReconnect(ctx)
+
+	var gotAttach bool
+	var gotRecover bool
+	deadline := time.After(2 * time.Second)
+	for !(gotAttach && gotRecover) {
+		select {
+		case raw := <-broker.frames:
+			op, _ := ipc.PeekOp(raw)
+			switch op {
+			case ipc.OpAttach:
+				var req ipc.AttachReq
+				if err := json.Unmarshal(raw, &req); err != nil {
+					t.Fatalf("unmarshal attach: %v", err)
+				}
+				if !req.Replay || req.Name != "topic-b" {
+					t.Fatalf("unexpected attach replay: %+v", req)
+				}
+				gotAttach = true
+			case ipc.OpRecoverSession:
+				var req ipc.RecoverSessionReq
+				if err := json.Unmarshal(raw, &req); err != nil {
+					t.Fatalf("unmarshal recover: %v", err)
+				}
+				if req.StableSessionID != "B" {
+					t.Fatalf("reconnect recovered %q, want resumed conversation \"B\"", req.StableSessionID)
+				}
+				gotRecover = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for reconnect replay+recover (gotAttach=%v gotRecover=%v)", gotAttach, gotRecover)
+		}
+	}
+}
+
+// First-activity recovery before the background watch fires must also follow
+// the newer owner alias rather than the stale startup env key.
+func TestResumedSessionFirstActivityRecoversResumedIdentity(t *testing.T) {
+	isolateAdapterTest(t)
+	a, _, _, _ := resumedSession(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a.runCtx = ctx
+
+	broker := newRecoveryBroker(t, a)
+	a.recheckRecoverOnFirstActivity(ctx)
+
+	select {
+	case raw := <-broker.frames:
+		var req ipc.RecoverSessionReq
+		if err := json.Unmarshal(raw, &req); err != nil || req.Op != ipc.OpRecoverSession || req.StableSessionID != "B" {
+			t.Fatalf("first-activity recover = %+v (err=%v), want StableSessionID=\"B\"", req, err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first-activity recover")
+	}
+}

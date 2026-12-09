@@ -813,7 +813,7 @@ func (a *adapter) rememberAttach(req ipc.AttachReq) {
 	stableID := ""
 	if current, settled := a.currentStableIdentity(); settled {
 		stableID = current.StableSessionID
-	} else if terminal, found := reconnectTerminalHandoff(); found {
+	} else if terminal, found := a.reconnectTerminalHandoff(); found {
 		stableID = terminal.StableSessionID
 	}
 	a.rememberAttachForIdentity(req, stableID)
@@ -996,7 +996,7 @@ type reconnectReplayDecision struct {
 // remembered attach or returns the identity switch reconnect recovery must run.
 // Tests that exercise replay directly may discard the return values.
 func (a *adapter) replayLastAttach() (sessionhandoff.Entry, bool, reconnectReplayDecision) {
-	entry, found := reconnectTerminalHandoff()
+	entry, found := a.reconnectTerminalHandoff()
 	return entry, found, a.replayLastAttachResolved(entry, found)
 }
 
@@ -1043,14 +1043,18 @@ func (a *adapter) replayLastAttachResolved(entry sessionhandoff.Entry, found boo
 }
 
 // reconnectTerminalHandoff resolves the current terminal identity once, before
-// any reconnect replay is written. A missing handoff is the ordinary
-// non-resumed-session case.
-func reconnectTerminalHandoff() (sessionhandoff.Entry, bool) {
-	inst := instanceIDFromEnv()
-	if inst == "" {
-		return sessionhandoff.Entry{}, false
+// any reconnect replay is written. It checks both the exact env key and the
+// frozen owner alias (processHandoff) plus any newer chain link from the
+// already-settled stable id, so a reconnect after an in-process /resume or
+// /clear never snaps backwards to the startup conversation.
+func (a *adapter) reconnectTerminalHandoff() (sessionhandoff.Entry, bool) {
+	entry, _, ok := a.processHandoff(instanceIDFromEnv())
+	if current, settled := a.currentStableIdentity(); settled {
+		if latest, found := resolveTerminalHandoff(current.StableSessionID); found && (!ok || latest.UnixNano > entry.UnixNano) {
+			return latest, true
+		}
 	}
-	return resolveTerminalHandoff(inst)
+	return entry, ok
 }
 
 // restoreSessionAfterReconnect restores adapter state onto a fresh broker
@@ -1103,7 +1107,7 @@ func (a *adapter) refireResolvedHandoffOnReconnect(ctx context.Context, entry se
 		// ran. A SessionStart hook can advance the chain in between; re-resolve
 		// here so this async arm can never switch a newer current identity back
 		// to the stale snapshot.
-		if latest, found := reconnectTerminalHandoff(); found {
+		if latest, found := a.reconnectTerminalHandoff(); found {
 			entry = latest
 		}
 		if current, settled := a.currentStableIdentity(); settled && current.StableSessionID != entry.StableSessionID {
@@ -1112,7 +1116,7 @@ func (a *adapter) refireResolvedHandoffOnReconnect(ctx context.Context, entry se
 		}
 
 		a.recoverMu.Lock()
-		if latest, found := reconnectTerminalHandoff(); found {
+		if latest, found := a.reconnectTerminalHandoff(); found {
 			entry = latest
 		}
 		current, settled := a.currentStableIdentity()
@@ -2093,7 +2097,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	attachStableID := ""
 	if current, settled := a.currentStableIdentity(); settled {
 		attachStableID = current.StableSessionID
-	} else if terminal, found := reconnectTerminalHandoff(); found {
+	} else if terminal, found := a.reconnectTerminalHandoff(); found {
 		attachStableID = terminal.StableSessionID
 	}
 	args, err := decodeArgs(req.Params.Arguments)
@@ -3080,12 +3084,9 @@ func (a *adapter) recheckRecoverOnFirstActivity(ctx context.Context) {
 		return // only on the very first tools/call.
 	}
 	if !a.recoverStarted.Load() {
-		// No recovery under way — try to start one from the handoff.
-		inst := instanceIDFromEnv()
-		if inst == "" {
-			return
-		}
-		e, ok := resolveTerminalHandoff(inst)
+		// No recovery under way — try to start one from the process handoff
+		// (exact env key and frozen owner alias, picking whichever is newer).
+		e, _, ok := a.processHandoff(instanceIDFromEnv())
 		if !ok {
 			return
 		}

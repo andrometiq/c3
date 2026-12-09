@@ -412,15 +412,15 @@
   }
 
   /** All elements at (x, y) topmost-first, descending recursively into open Shadow DOMs. */
-  function deepElementsFromPoint(x, y, root = document) {
-    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || !root?.elementsFromPoint) return [];
+  function deepElementsFromPoint(x, y, root = document, visited = new Set()) {
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || !root?.elementsFromPoint || visited.has(root)) return [];
+    visited.add(root);
     const list = root.elementsFromPoint(x, y);
     const out = [];
     for (const el of list) {
-      if (el.shadowRoot?.elementsFromPoint) {
-        for (const inner of deepElementsFromPoint(x, y, el.shadowRoot)) {
-          if (inner !== el) out.push(inner);
-        }
+      if (root !== document && el.getRootNode?.() !== root) continue;
+      if (el.shadowRoot?.elementsFromPoint && !visited.has(el.shadowRoot)) {
+        out.push(...deepElementsFromPoint(x, y, el.shadowRoot, visited));
       }
       out.push(el);
     }
@@ -712,7 +712,8 @@
         chain = visibleStackAt(x, y);
         occCache.set(k, chain);
       }
-      return chain.includes(parent);
+      if (chain.includes(parent)) return true;
+      return visibleStackAt(x, y).includes(parent);
     };
     const walker = document.createTreeWalker(document.body ?? document.documentElement, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => (node.nodeValue.trim() && !PENCIL.skip.has(node.parentElement?.localName) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
@@ -769,7 +770,8 @@
    *  names the title. */
   function innermost(element, covered) {
     for (;;) {
-      const kids = [...element.children].filter((kid) => covered.has(kid));
+      const childEls = element.children.length || !element.shadowRoot ? element.children : element.shadowRoot.children;
+      const kids = [...childEls].filter((kid) => covered.has(kid));
       const hasOwnText = [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.nodeValue.trim());
       if (kids.length !== 1 || hasOwnText) return element;
       element = kids[0];

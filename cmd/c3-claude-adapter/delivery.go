@@ -168,7 +168,7 @@ func (a *adapter) handleDeliver(ctx context.Context, raw []byte) {
 	if observer.cross {
 		if entry, ok := a.currentStableIdentity(); ok {
 			sessionID = entry.StableSessionID
-		} else if entry, ok := resolveTerminalHandoff(instanceIDFromEnv()); ok {
+		} else if entry, _, ok := a.processHandoff(instanceIDFromEnv()); ok {
 			sessionID = entry.StableSessionID
 		}
 	}

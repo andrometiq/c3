@@ -257,7 +257,7 @@
     if (!entry) return;
     if (entry.op === "edit" && entry.dir === "out") outEditsById.set(entry.id, entry.text);
     else if (entry.op === "edit" && entry.dir === "in" && entry.status) inStatusById.set(entry.id, entry);
-    else logById.set(entry.id, entry);
+    else if (entry.id != null) logById.set(entry.id, entry);
     if (entry.op === "reaction" || entry.op === "react") reactionsByRef.set(entry.ref, `${reactionsByRef.get(entry.ref) ?? ""}${entry.text}`);
     if (entry.op === "approve") {
       if (!entry.from_page) approvedRefs.add(entry.ref); // the page's approve leaves C3's button

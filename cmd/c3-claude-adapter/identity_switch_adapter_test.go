@@ -720,14 +720,13 @@ func TestReconnectSameIdentity_ResetsRecoverFiredAndReregisters(t *testing.T) {
 			if tt.writeHandoff {
 				writeIdentityHandoff(t, "spawn", "conversation-a", 10)
 			}
-			if _, found := reconnectTerminalHandoff(); found != tt.writeHandoff {
-				t.Fatalf("N14 precondition: terminal handoff found=%v, want %v", found, tt.writeHandoff)
-			}
-
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			a := newAdapter()
 			a.runCtx = ctx
+			if _, found := a.reconnectTerminalHandoff(); found != tt.writeHandoff {
+				t.Fatalf("N14 precondition: terminal handoff found=%v, want %v", found, tt.writeHandoff)
+			}
 			broker := newRecoveryBroker(t, a)
 			establishSettledIdentity(a, sessionhandoff.Entry{
 				StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
