@@ -25,6 +25,16 @@ const freePort = () => new Promise((resolve) => { const server = net.createServe
 const dirs = Object.fromEntries(["home", "config", "state", "cache", "bin", "project"].map((name) => [name, path.join(work, name)]));
 for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 dirs.runtime = fs.mkdtempSync("/tmp/c3rt-"); // a unix socket path must stay under 108 bytes
+// This test's own processes: every one of this user's processes whose HOME is the test's own home (a mkdtemp folder), read
+// from /proc, so a broker the adapter spawned detached (setsid) is found as well as the script's own children.
+const ownProcesses = () => fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
+  try {
+    if (fs.statSync(`/proc/${name}`).uid !== os.userInfo().uid) return [];
+    const environ = fs.readFileSync(`/proc/${name}/environ`, "utf8").split("\0");
+    if (!environ.includes(`HOME=${dirs.home}`)) return [];
+    return [{ pid: Number(name), name: fs.readFileSync(`/proc/${name}/comm`, "utf8").trim() }];
+  } catch { return []; } // gone meanwhile
+});
 execFileSync("go", ["build", "-o", dirs.bin, "./cmd/c3-broker", "./cmd/c3-claude-adapter"], { cwd: checkout, stdio: "inherit", env: { ...process.env, GOFLAGS: "-buildvcs=false" } });
 
 // The fake Telegram: getMe, empty getUpdates, and every send recorded.
@@ -66,16 +76,60 @@ fs.writeFileSync(path.join(dirs.config, "c3", "mappings.json"), JSON.stringify({
 const env = { PATH: `${dirs.bin}:${process.env.PATH}`, HOME: dirs.home, XDG_CONFIG_HOME: dirs.config, XDG_STATE_HOME: dirs.state, XDG_CACHE_HOME: dirs.cache,
   XDG_RUNTIME_DIR: dirs.runtime, C3_TELEGRAM_API_URL: `http://127.0.0.1:${telegram.address().port}`, LANG: "C.UTF-8" };
 execFileSync(path.join(dirs.bin, "c3-broker"), ["validate"], { env, stdio: "inherit" });
-const brokerLog = fs.openSync(path.join(work, "broker.out"), "w");
-const broker = spawn(path.join(dirs.bin, "c3-broker"), [], { env, stdio: ["ignore", brokerLog, brokerLog] });
+let broker = null;
+let adapter = null;
+let browser = null;
+const hasExited = (child) => child.exitCode !== null || child.signalCode !== null;
+const waitExit = async (child, ms) => { for (let waited = 0; !hasExited(child) && waited < ms; waited += 100) await sleep(100); return hasExited(child); };
+const stop = async (child) => {
+  if (!child || hasExited(child)) return;
+  child.kill("SIGTERM");
+  if (!await waitExit(child, 8000)) { child.kill("SIGKILL"); await waitExit(child, 2000); }
+};
 
-// The session: the real Claude adapter over MCP stdio.
-const adapter = spawn(path.join(dirs.bin, "c3-claude-adapter"), [], { env, cwd: dirs.project, stdio: ["pipe", "pipe", fs.openSync(path.join(work, "adapter.err"), "w")] });
+// Teardown, at the end and on a signal. The adapter goes first, by the end of its stdin and a wait for its exit: asked
+// to stop by a signal, or left with its broker gone, it dials again and spawns a broker of its own. Then the broker.
+// Then whatever still runs with the test's HOME is found in /proc and stopped (never a pid read from a file, which may
+// be stale), and the check fails if anything is left, or if a c3-broker other than the script's own child ran: the
+// adapter spawned one (detached, setsid) and it won the broker's lock, so the race below is back.
+let tearingDown = null;
+const teardown = () => (tearingDown ??= (async () => {
+  await browser?.close().catch(() => {});
+  if (adapter && !hasExited(adapter)) {
+    adapter.stdin.end();
+    if (!await waitExit(adapter, 8000)) await stop(adapter);
+  }
+  await stop(broker);
+  telegram.close();
+  const strays = ownProcesses().filter((entry) => entry.name === "c3-broker" && entry.pid !== broker?.pid);
+  let left = ownProcesses();
+  const stopped = left.map(({ pid, name }) => `${pid} ${name}`);
+  for (const { pid } of left) try { process.kill(pid, "SIGTERM"); } catch { /* gone meanwhile */ }
+  for (let waited = 0; left.length && waited < 8000; waited += 200) { await sleep(200); left = ownProcesses(); }
+  for (const { pid } of left) try { process.kill(pid, "SIGKILL"); } catch { /* gone meanwhile */ }
+  if (left.length) await sleep(500);
+  const survivors = ownProcesses();
+  report(survivors.length === 0 && strays.length === 0, "cleanup", `stopped by the /proc scan: ${JSON.stringify(stopped)}; left after it: ${JSON.stringify(survivors)}; a c3-broker other than the script's own child: ${JSON.stringify(strays)}`);
+  fs.rmSync(dirs.runtime, { recursive: true, force: true });
+  if (results.some((isPass) => !isPass)) { // the broker's last words, before its directory goes
+    const log = path.join(dirs.state, "c3", "broker.log");
+    if (fs.existsSync(log)) console.log(fs.readFileSync(log, "utf8").trim().split("\n").slice(-20).join("\n"));
+  }
+  fs.rmSync(work, { recursive: true, force: true });
+})());
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.once(signal, async () => {
+    report(false, "signal", `${signal} before the end: torn down early`);
+    await teardown();
+    process.exit(1);
+  });
+}
+
 const pending = new Map();
 const notifications = [];
 let buffer = "";
 let nextID = 1;
-adapter.stdout.on("data", (chunk) => {
+const onAdapterOutput = (chunk) => {
   buffer += chunk;
   for (let index; (index = buffer.indexOf("\n")) >= 0;) {
     const line = buffer.slice(0, index);
@@ -85,7 +139,7 @@ adapter.stdout.on("data", (chunk) => {
     if (message.id !== undefined && pending.has(message.id)) { pending.get(message.id)(message); pending.delete(message.id); }
     else if (message.method) notifications.push(message);
   }
-});
+};
 const rpc = (method, params) => new Promise((resolve) => {
   const id = nextID++;
   pending.set(id, resolve);
@@ -98,8 +152,20 @@ const tool = async (name, args) => {
 };
 const inboundTexts = () => notifications.filter((note) => note.method === "notifications/claude/channel").map((note) => note.params.content);
 
-let browser = null;
 try {
+  const brokerLog = fs.openSync(path.join(work, "broker.out"), "w");
+  broker = spawn(path.join(dirs.bin, "c3-broker"), [], { env, stdio: ["ignore", brokerLog, brokerLog] });
+  // The broker's socket before the adapter: an adapter whose first dial fails spawns a broker of its own, detached
+  // (setsid); if that one wins the broker's lock, the script's broker exits at once and the adapter's outlives the check.
+  const socket = path.join(dirs.runtime, "c3.sock");
+  for (const end = Date.now() + 10000; !fs.existsSync(socket); await sleep(100)) {
+    if (hasExited(broker)) throw new Error(`the broker exited (${broker.exitCode ?? broker.signalCode}) before its socket was there`);
+    if (Date.now() > end) throw new Error(`no broker socket at ${socket} after 10 s`);
+  }
+
+  // The session: the real Claude adapter over MCP stdio.
+  adapter = spawn(path.join(dirs.bin, "c3-claude-adapter"), [], { env, cwd: dirs.project, stdio: ["pipe", "pipe", fs.openSync(path.join(work, "adapter.err"), "w")] });
+  adapter.stdout.on("data", onAdapterOutput);
   const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: { experimental: { "claude/channel": {} } }, clientInfo: { name: "e2e-session", version: "1" } });
   adapter.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
   report(Boolean(init.result), "mcp", `adapter ${init.result?.serverInfo?.name} ${init.result?.serverInfo?.version ?? ""}`);
@@ -221,19 +287,7 @@ section{margin:24px 72px;padding:16px;border:1px solid #d1d9e0;border-radius:10p
 } catch (error) {
   report(false, "run", error.stack ?? String(error));
 } finally {
-  await browser?.close();
-  adapter.kill();
-  broker.kill("SIGTERM");
-  for (let waited = 0; broker.exitCode === null && broker.signalCode === null && waited < 8000; waited += 200) await sleep(200);
-  if (broker.exitCode === null && broker.signalCode === null) broker.kill("SIGKILL");
-  telegram.close();
-  await sleep(500);
-  fs.rmSync(dirs.runtime, { recursive: true, force: true });
-  if (results.some((isPass) => !isPass)) { // the broker's last words, before its directory goes
-    const log = path.join(dirs.state, "c3", "broker.log");
-    if (fs.existsSync(log)) console.log(fs.readFileSync(log, "utf8").trim().split("\n").slice(-20).join("\n"));
-  }
-  fs.rmSync(work, { recursive: true, force: true });
+  await teardown();
 }
 const failed = results.filter((isPass) => !isPass).length;
 console.log(failed ? `${failed} FAILED` : `all ${results.length} passed`);
