@@ -226,6 +226,9 @@ func TestDeliverPushRequest_FailureLatchesBlockUntilCleared(t *testing.T) {
 
 func TestPushControlServer_RegisterRoundTrip(t *testing.T) {
 	sockDir := t.TempDir()
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	sockPath := filepath.Join(sockDir, "agy-push-test.sock")
 	t.Setenv("C3_AGY_PUSH_SOCK", sockPath)
 
@@ -320,7 +323,12 @@ func TestExecAgentAPISendMessage_TokenOnlyInEnvAndDetectsRPCError(t *testing.T) 
 }
 
 func TestPreInvocationHook_PopsUserMessageAndSkipsSubagent(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
 	sockDir := t.TempDir()
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	sockPath := filepath.Join(sockDir, "agy-push-preinv.sock")
 	t.Setenv("C3_AGY_PUSH_SOCK", sockPath)
 
@@ -482,31 +490,39 @@ func TestPreInvocationHook_TimeoutFallsBackToDirectAgentAPI(t *testing.T) {
 	if a.preInvHookSeen.Load() {
 		t.Fatal("expected preInvHookSeen to reset false after timeout fallback")
 	}
-	// Fallback must also queue a display-only user_markdown step so the next
-	// PreInvocation renders the mid-turn message visibly in the TUI without
-	// duplicating it in model context.
-	sock := filepath.Join(t.TempDir(), "push-fb.sock")
+	// Fallback must queue a visible TUI userMessage step for the next
+	// PreInvocation (never systemMessage.metadata.user_markdown, which panics
+	// agy 1.5.x ScrubInternalFields and drops the entire injectSteps array).
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	sockDir := t.TempDir()
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(sockDir, "push-fb.sock")
 	t.Setenv("C3_AGY_PUSH_SOCK", sock)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	a.startPushServer(ctx)
+	waitForSocket(t, sock)
 
 	var out bytes.Buffer
 	runPreInvocationHook(strings.NewReader(`{"conversationId":"main-conv","rootConversationId":"main-conv"}`), &out)
+	if strings.Contains(out.String(), "user_markdown") || strings.Contains(out.String(), "metadata") {
+		t.Fatalf("PreInvocation output must not emit systemMessage.metadata (agy ScrubInternalFields crash): %s", out.String())
+	}
 	var parsed agyPreInvocationOut
 	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid PreInvocation display fallback JSON %q: %v", out.String(), err)
 	}
-	if len(parsed.InjectSteps) != 1 || parsed.InjectSteps[0].UserMessage != "" || parsed.InjectSteps[0].SystemMessage == nil {
-		t.Fatalf("expected single display-only systemMessage step, got %+v", parsed.InjectSteps)
+	if len(parsed.InjectSteps) != 1 || parsed.InjectSteps[0].SystemMessage != nil || !strings.Contains(parsed.InjectSteps[0].UserMessage, "fallback body") {
+		t.Fatalf("expected single visible userMessage step with fallback body, got %+v", parsed.InjectSteps)
 	}
-	sm := parsed.InjectSteps[0].SystemMessage
-	if sm.SystemMessage != "" {
-		t.Fatalf("display-only systemMessage text must be empty (avoid duplicating model context), got %q", sm.SystemMessage)
+	if strings.Contains(parsed.InjectSteps[0].UserMessage, "delivered mid-turn via agentapi") {
+		t.Fatalf("TUI userMessage must not expose internal dedup hint: %q", parsed.InjectSteps[0].UserMessage)
 	}
-	md, _ := sm.Metadata["user_markdown"].(string)
-	if !strings.Contains(md, "fallback body") {
-		t.Fatalf("expected user_markdown to contain fallback body, got %q", md)
+	if !strings.Contains(sent[1], "delivered mid-turn via agentapi") {
+		t.Fatalf("direct agentapi fallback must carry dedup hint for model: %q", sent[1])
 	}
 	select {
 	case ack := <-ackCh:
@@ -515,5 +531,227 @@ func TestPreInvocationHook_TimeoutFallsBackToDirectAgentAPI(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected broker ack after fallback delivery")
+	}
+}
+
+func TestResolveAndExecAgentAPI_SurvivesStaleSelfUpdateShim(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell shim test")
+	}
+	appDir := t.TempDir()
+	binDir := filepath.Join(appDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleShim := filepath.Join(binDir, "agentapi")
+	staleTarget := filepath.Join(appDir, "agy.1700000000.old")
+	shimBody := "#!/bin/sh\nexec \"" + staleTarget + "\" agentapi \"$@\"\n"
+	if err := os.WriteFile(staleShim, []byte(shimBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !agentAPIShimTargetMissing(staleShim) {
+		t.Fatal("expected staleShim target to be detected as missing")
+	}
+
+	// Shell variable expansion in a double-quoted exec line is NOT treated as a
+	// missing literal path.
+	varShim := filepath.Join(appDir, "agentapi-var")
+	if err := os.WriteFile(varShim, []byte("#!/bin/sh\nexec \"/opt/$APP/agy\" agentapi \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if agentAPIShimTargetMissing(varShim) {
+		t.Fatal("shell-expanded exec target must not be flagged as missing")
+	}
+
+	// Put a working fake `agy` on PATH that records argv + env.
+	pathDir := t.TempDir()
+	argvFile := filepath.Join(t.TempDir(), "agy-argv.txt")
+	envFile := filepath.Join(t.TempDir(), "agy-env.txt")
+	fakeAgy := filepath.Join(pathDir, "agy")
+	agyScript := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$@\" > " + argvFile + "\n" +
+		"printf '%s|%s\\n' \"$ANTIGRAVITY_LS_ADDRESS\" \"$ANTIGRAVITY_CSRF_TOKEN\" > " + envFile + "\n" +
+		"echo '{\"response\":{\"sendMessage\":{\"recipientId\":\"c1\"}}}'\n"
+	if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", pathDir)
+	t.Setenv("HOME", t.TempDir())
+
+	// 1. resolveAgentAPIExe skips the stale shim and falls back to `agy` on PATH.
+	got, err := resolveAgentAPIExe(appDir, staleShim)
+	if err != nil {
+		t.Fatalf("resolveAgentAPIExe err = %v", err)
+	}
+	if got != fakeAgy {
+		t.Fatalf("resolveAgentAPIExe = %q, want agy fallback %q", got, fakeAgy)
+	}
+
+	// 2. Even if ep.agentAPIExe was registered BEFORE the self-update deleted the
+	// target, execAgentAPISendMessage falls back to `agy agentapi send-message`
+	// and keeps CSRF token strictly in env.
+	ep := pushEndpoint{
+		lsAddress:      "localhost:46323",
+		csrfToken:      "secret-csrf-123",
+		conversationID: "c1",
+		appDataDir:     appDir,
+		agentAPIExe:    staleShim,
+	}
+	if err := execAgentAPISendMessage(context.Background(), ep, "[C3 Telegram] after self-update"); err != nil {
+		t.Fatalf("execAgentAPISendMessage with stale shim err = %v", err)
+	}
+	argvBytes, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argvLines := strings.Split(strings.TrimSpace(string(argvBytes)), "\n")
+	if len(argvLines) < 5 || argvLines[0] != "agentapi" || argvLines[1] != "send-message" || argvLines[2] != "--title=C3" || argvLines[3] != "c1" {
+		t.Fatalf("unexpected agy fallback argv: %q", argvLines)
+	}
+	if strings.Contains(string(argvBytes), "secret-csrf-123") {
+		t.Fatal("CSRF token leaked into agy fallback argv")
+	}
+	envBytes, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(envBytes)) != "localhost:46323|secret-csrf-123" {
+		t.Fatalf("unexpected env passed to agy fallback: %q", string(envBytes))
+	}
+
+	// 3. Runtime exit-127 fallback (e.g. shim exits 127 without a statically
+	// detectable exec path) also retries cleanly via `agy agentapi send-message`.
+	exit127Shim := filepath.Join(t.TempDir(), "agentapi")
+	if err := os.WriteFile(exit127Shim, []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(argvFile)
+	ep.agentAPIExe = exit127Shim
+	if err := execAgentAPISendMessage(context.Background(), ep, "[C3 Telegram] runtime 127"); err != nil {
+		t.Fatalf("execAgentAPISendMessage runtime exit-127 err = %v", err)
+	}
+	if _, err := os.Stat(argvFile); err != nil {
+		t.Fatalf("expected agy fallback invocation after runtime exit 127: %v", err)
+	}
+}
+
+func TestPreInvocationHook_AutoArmsLivePushWhenEnvPresent(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	a := newAdapter()
+	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
+	topic := int64(281)
+	a.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "my-topic"}}, nil)
+	a.registerNudgePending.Store(true)
+
+	// Invalid (non-loopback) LS env must NOT arm and must preserve the register nudge.
+	respBad, claimBad := a.handlePopUI(context.Background(), pushRegisterReq{
+		Op:             "pop_ui",
+		ConversationID: "conv-1",
+		LSAddress:      "example.com:443",
+		CSRFToken:      "tok",
+	})
+	a.settleUIClaim(claimBad, true)
+	if a.pushArmed() {
+		t.Fatal("non-loopback LS env must not arm live push")
+	}
+	if len(respBad.SystemNotes) != 1 {
+		t.Fatalf("expected register nudge when auto-arm fails, got %+v", respBad.SystemNotes)
+	}
+
+	// Valid loopback LS env arms live push silently and suppresses registerNudgeText.
+	a.registerNudgePending.Store(true)
+	respOK, claimOK := a.handlePopUI(context.Background(), pushRegisterReq{
+		Op:             "pop_ui",
+		ConversationID: "conv-1",
+		LSAddress:      "127.0.0.1:46323",
+		CSRFToken:      "tok-secret",
+	})
+	a.settleUIClaim(claimOK, true)
+	if !a.pushArmed() {
+		t.Fatal("expected valid LS env on pop_ui to arm live push")
+	}
+	if len(respOK.SystemNotes) != 0 {
+		t.Fatalf("expected register nudge suppressed after hook auto-arm, got %+v", respOK.SystemNotes)
+	}
+
+	// End-to-end through runPreInvocationHook over unix socket: arms live push
+	// from env and suppresses registerNudgeText with empty {} output.
+	sockDir := t.TempDir()
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, "agy-push-autoarm.sock")
+	t.Setenv("C3_AGY_PUSH_SOCK", sockPath)
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:46324")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "hook-secret-tok")
+
+	b := newAdapter()
+	b.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
+	b.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "my-topic"}}, nil)
+	b.registerNudgePending.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b.startPushServer(ctx)
+	waitForSocket(t, sockPath)
+
+	var out bytes.Buffer
+	runPreInvocationHook(strings.NewReader(`{"conversationId":"conv-e2e-hook","rootConversationId":"conv-e2e-hook"}`), &out)
+	if strings.TrimSpace(out.String()) != "{}" {
+		t.Fatalf("auto-armed hook output = %q, want {}", out.String())
+	}
+	ep, armed := b.pushSnapshot()
+	if !armed || ep.lsAddress != "127.0.0.1:46324" || ep.csrfToken != "hook-secret-tok" || ep.conversationID != "conv-e2e-hook" {
+		t.Fatalf("hook did not arm push endpoint cleanly: armed=%v ep=%+v", armed, ep)
+	}
+
+	// Headless `agy -p` run must NOT auto-arm live push via PreInvocation hook.
+	prevAncestors := agyAncestorCommandLines
+	agyAncestorCommandLines = func() [][]string { return [][]string{{"/usr/local/bin/agy", "-p", "check"}} }
+	t.Cleanup(func() { agyAncestorCommandLines = prevAncestors })
+	h := newAdapter()
+	h.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
+	_, hClaim := h.handlePopUI(context.Background(), pushRegisterReq{
+		Op:             "pop_ui",
+		ConversationID: "conv-headless",
+		LSAddress:      "127.0.0.1:46325",
+		CSRFToken:      "tok-headless",
+	})
+	h.settleUIClaim(hClaim, true)
+	if h.pushArmed() {
+		t.Fatal("headless agy run must not auto-arm live push via handlePopUI")
+	}
+}
+
+func TestDeliverTextWithHook_FallbackFailureCleansUpUIDisplayQueue(t *testing.T) {
+	a := newAdapter()
+	a.pushFn = func(context.Context, pushEndpoint, string) error { return errors.New("rpc down") }
+	ep := pushEndpoint{lsAddress: "127.0.0.1:1", csrfToken: "tok", conversationID: "conv-err"}
+
+	if _, err := a.deliverTextWithHook(context.Background(), ep, "[C3 Telegram] failed msg", 99, 10*time.Millisecond); err == nil {
+		t.Fatal("expected deliverTextWithHook error")
+	}
+	a.uiMu.Lock()
+	n := len(a.uiDisplayQueue)
+	a.uiMu.Unlock()
+	if n != 0 {
+		t.Fatalf("uiDisplayQueue retained %d item(s) after failed fallback send, want 0", n)
+	}
+
+	// If a PreInvocation hook already popped and confirmed dispItem while the
+	// direct agentapi send was in flight and later errored, deliverTextWithHook
+	// must report viaPreInvocation instead of failing and triggering a duplicate.
+	b := newAdapter()
+	b.pushFn = func(context.Context, pushEndpoint, string) error {
+		resp, claim := b.handlePopUI(context.Background(), pushRegisterReq{Op: "pop_ui", ConversationID: "conv-race"})
+		if len(resp.DisplayMessages) != 1 {
+			t.Errorf("expected in-flight dispItem to be popped, got %+v", resp.DisplayMessages)
+		}
+		b.settleUIClaim(claim, true)
+		return errors.New("rpc timed out after LS accepted")
+	}
+	epRace := pushEndpoint{lsAddress: "127.0.0.1:1", csrfToken: "tok", conversationID: "conv-race"}
+	via, err := b.deliverTextWithHook(context.Background(), epRace, "[C3 Telegram] raced msg", 100, 10*time.Millisecond)
+	if err != nil || via != viaPreInvocation {
+		t.Fatalf("deliverTextWithHook = (%q, %v), want (%q, nil) when hook already showed dispItem", via, err, viaPreInvocation)
 	}
 }

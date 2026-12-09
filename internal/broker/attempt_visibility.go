@@ -93,3 +93,13 @@ func (s *Stub) RenderRouteFor(key RouteKey) ipc.RenderRoute {
 	}
 	return s.RenderRoute()
 }
+
+// canDeliverLiveOn reports whether stub currently advertises a live delivery
+// transport for key rather than pull_only / queue_only.
+func (s *Stub) canDeliverLiveOn(key RouteKey) bool {
+	if s == nil {
+		return true
+	}
+	state := s.RenderRouteFor(key).State
+	return state != "pull_only" && state != ipc.RenderQueueOnly
+}

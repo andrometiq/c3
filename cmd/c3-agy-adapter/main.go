@@ -269,7 +269,7 @@ type adapter struct {
 
 	uiMu           sync.Mutex
 	uiQueue        []*uiPendingItem
-	uiDisplayQueue []uiDisplayItem
+	uiDisplayQueue []*uiDisplayItem
 	preInvHookSeen atomic.Bool
 	// registerNudgePending is set when the broker re-attaches this session on
 	// its own (a recovery, not an attach the agent made) and cleared once a
@@ -326,15 +326,27 @@ func spawnBroker() error {
 	return spawn.Detached(exec.Command("c3-broker"))
 }
 
+// adapterCWD returns the workspace directory to report to the broker.
+// Antigravity spawns plugin MCP servers with cwd inside the plugin folder, so
+// prefer explicit C3_AGY_CWD, then the parent agy process's cwd (Linux), and
+// finally os.Getwd().
+func adapterCWD() string {
+	if cwd := strings.TrimSpace(os.Getenv("C3_AGY_CWD")); cwd != "" {
+		return cwd
+	}
+	if cwd := ownerProcessCWD(); cwd != "" {
+		return cwd
+	}
+	cwd, _ := os.Getwd()
+	return cwd
+}
+
 func (a *adapter) hello() error {
 	conn := a.rawCurrentConn()
 	if conn == nil {
 		return errors.New("broker connection unavailable during hello")
 	}
-	cwd := os.Getenv("C3_AGY_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
+	cwd := adapterCWD()
 	pushReady := a.pushArmed()
 	renderState := ipc.RenderQueueOnly
 	renderReason := "awaiting c3-agy-adapter register"
@@ -700,10 +712,7 @@ func (a *adapter) trySessionRecover(ctx context.Context) {
 		log.Printf("recover-session: no Antigravity session id yet — skip auto-attach (will register id on first attach)")
 		return
 	}
-	cwd := os.Getenv("C3_AGY_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
+	cwd := adapterCWD()
 	// Mark the identity question OPEN before firing, so an attach arriving in the
 	// same instant waits for the answer instead of racing it.
 	a.recoverStarted.Store(true)
@@ -744,11 +753,8 @@ func (a *adapter) recoverLearnedConversation(cid string) {
 		// No usable broker connection: the reconnect path re-fires with a.convID.
 		return
 	}
-	cwd := os.Getenv("C3_AGY_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	log.Printf("recover-session: conversation %s learned after startup — registering it and re-claiming its topic", cid)
+	cwd := adapterCWD()
+	log.Printf("recover-session: pid=%d conversation %s learned after startup — registering it and re-claiming its topic", os.Getpid(), cid)
 	a.recoverStarted.Store(true)
 	go a.fireRecover(a.runCtx, cid, cwd)
 }
@@ -766,10 +772,7 @@ func (a *adapter) refireRecoverOnReconnect(ctx context.Context) {
 		a.markIdentitySettled()
 		return
 	}
-	cwd := os.Getenv("C3_AGY_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
+	cwd := adapterCWD()
 	a.recoverStarted.Store(true)
 	go func() {
 		a.fireRecover(ctx, sid, cwd)
@@ -981,10 +984,7 @@ func (a *adapter) beginConversationSwitch(newConvID string) {
 // (matching Claude Code's /clear and /resume identity-switch behavior).
 func (a *adapter) onConversationSwitch(newConvID string, epoch *identityEpoch) {
 	defer a.settleIdentity(epoch)
-	cwd := os.Getenv("C3_AGY_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
+	cwd := adapterCWD()
 	a.recoverMu.Lock()
 	defer a.recoverMu.Unlock()
 	conn := epoch.conn
@@ -1461,10 +1461,7 @@ func (a *adapter) buildInstructions() string {
 	case a.helloAck.NoConfig:
 		head = "C3 not yet configured. Run `c3-broker setup` from a shell to provide your Telegram bot token, DM chat id, and at least one group chat id, then restart this Antigravity session."
 	case a.helloAck.NoMapping:
-		cwd := os.Getenv("C3_AGY_CWD")
-		if cwd == "" {
-			cwd, _ = os.Getwd()
-		}
+		cwd := adapterCWD()
 		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call the `attach` tool with no argument: the broker returns a picker of suggested topics — list them for the user and let them choose (never guess), then re-invoke `attach` with the chosen `topic_id` or `name`. Or attach a specific topic directly with `attach(name=\"<name>\")`. Live inbound Telegram/web messages arrive automatically once push is armed (run `c3-agy-adapter register` with BypassSandbox=true right after attaching if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog.", cwd)
 	default:
 		head = "C3 connected. Use `attach` to claim a Telegram topic, `reply` to send, and `ask` for blocking Telegram button questions. Live inbound messages arrive automatically once push is armed (run `c3-agy-adapter register` with BypassSandbox=true once after attaching if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog."
@@ -1537,10 +1534,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
-	cwd := os.Getenv("C3_AGY_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
+	cwd := adapterCWD()
 	attachReq := ipc.AttachReq{Op: ipc.OpAttach, CWD: cwd}
 	if v, ok := args["expr"].(string); ok {
 		attachReq.Expr = v

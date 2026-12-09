@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -424,5 +425,77 @@ func TestRecoverSession_SinglePeekCountPreviewConsistent(t *testing.T) {
 	}
 	if !key.HasTopic || key.TopicID != 281 {
 		t.Fatalf("recovered key = %+v, want own topic 281", key)
+	}
+}
+
+func TestRecoverWelcomeText_LiveVsQueueOnly(t *testing.T) {
+	if got := recoverWelcomeText("my-topic", 0, true); got != "🔄 Resumed — re-attached to **my-topic**. Listening here again." {
+		t.Fatalf("live queued=0: got %q", got)
+	}
+	if got := recoverWelcomeText("my-topic", 2, true); got != "🔄 Resumed — re-attached to **my-topic**. 2 held messages waiting." {
+		t.Fatalf("live queued=2: got %q", got)
+	}
+	if got := recoverWelcomeText("my-topic", 0, false); strings.Contains(got, "Listening here again") || !strings.Contains(got, "queue-only") {
+		t.Fatalf("queue-only queued=0 must not claim listening: got %q", got)
+	}
+	if got := recoverWelcomeText("my-topic", 1, false); !strings.Contains(got, "queue-only") || !strings.Contains(got, "1 held message waiting") {
+		t.Fatalf("queue-only queued=1: got %q", got)
+	}
+}
+
+func TestSendRecoverWelcome_HonestForPullOnlyStub(t *testing.T) {
+	mf := mfWithTelegram()
+	ch := &fakeChannel{}
+	b := brokerWithChannel(t, mf, ch)
+	defer b.Shutdown()
+
+	tid := int64(281)
+	key := MakeRouteKey("telegram", -100, &tid)
+
+	// Negotiated stub with Channel.Eligible=false (e.g. reopened agy before register).
+	pullStub := b.Stubs.Register("agy", 10, "/work", nil)
+	pullStub.delivery = &negotiatedSession{
+		offer: ipc.DeliveryOffer{Version: 1, Receipts: "transcript", Fetch: "consume"},
+		live: ipc.DeliveryLive{
+			Channel: ipc.DeliveryEligibility{Eligible: false, Reason: "awaiting c3-agy-adapter register"},
+		},
+		routes: map[RouteKey]*negotiatedRoute{},
+	}
+	pullStub.deliveryModes.Store(&ipc.DeliveryAcceptance{Version: 1, Modes: []string{"channel"}})
+	pullStub.deliveryReady.Store(true)
+	b.sendRecoverWelcome(pullStub, key, "my-topic", 0)
+
+	// Legacy queue-only stub.
+	legacyQueueStub := b.Stubs.Register("desktop", 11, "/work", nil)
+	legacyQueueStub.SetRenderRoute(ipc.RenderQueueOnly, "poll-only", true)
+	b.sendRecoverWelcome(legacyQueueStub, key, "my-topic", 0)
+
+	// Live-capable stub (e.g. Claude or armed agy).
+	liveStub := b.Stubs.Register("agy", 12, "/work", nil)
+	liveStub.delivery = &negotiatedSession{
+		offer: ipc.DeliveryOffer{Version: 1, Receipts: "transcript", Fetch: "consume"},
+		live: ipc.DeliveryLive{
+			Channel: ipc.DeliveryEligibility{Eligible: true},
+		},
+		routes: map[RouteKey]*negotiatedRoute{},
+	}
+	liveStub.deliveryModes.Store(&ipc.DeliveryAcceptance{Version: 1, Modes: []string{"channel"}})
+	liveStub.deliveryReady.Store(true)
+	b.sendRecoverWelcome(liveStub, key, "my-topic", 0)
+
+	ch.mu.Lock()
+	replies := append([]c3types.ReplyArgs(nil), ch.replyCalls...)
+	ch.mu.Unlock()
+	if len(replies) != 3 {
+		t.Fatalf("got %d recover-welcome replies, want 3", len(replies))
+	}
+	if strings.Contains(replies[0].Text, "Listening here again") || !strings.Contains(replies[0].Text, "queue-only") {
+		t.Fatalf("negotiated pull-only welcome = %q", replies[0].Text)
+	}
+	if strings.Contains(replies[1].Text, "Listening here again") || !strings.Contains(replies[1].Text, "queue-only") {
+		t.Fatalf("legacy queue-only welcome = %q", replies[1].Text)
+	}
+	if !strings.Contains(replies[2].Text, "Listening here again") {
+		t.Fatalf("live-capable welcome = %q", replies[2].Text)
 	}
 }

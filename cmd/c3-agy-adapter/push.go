@@ -75,7 +75,7 @@ type uiPendingItem struct {
 // hook's "ui_shown" confirmation or its absence.
 type uiClaim struct {
 	items   []*uiPendingItem
-	display []uiDisplayItem
+	display []*uiDisplayItem
 	nudge   bool
 }
 
@@ -85,11 +85,14 @@ func (c *uiClaim) empty() bool {
 
 // uiDisplayItem holds a message that already reached the model via direct
 // agentapi <SYSTEM_MESSAGE> (for example mid-turn while tools were running)
-// so the next PreInvocation hook can render it visibly in the TUI via
-// systemMessage.metadata.user_markdown without duplicating model input.
+// so the next PreInvocation hook can render it visibly in the TUI as a real
+// userMessage step (avoiding systemMessage.metadata.user_markdown, which
+// triggers a ScrubInternalFields panic in agy 1.5.x that drops injectSteps).
 type uiDisplayItem struct {
 	convID   string
 	markdown string
+	popped   bool
+	claim    chan struct{}
 }
 
 type pushRequest struct {
@@ -150,50 +153,145 @@ func agentAPIBaseName() string {
 	return "agentapi"
 }
 
-// resolveAgentAPIExe finds the standalone `agentapi` binary. Note that
-// Antigravity CLI sets ANTIGRAVITY_AGENTAPI_EXE to the `agy` binary in some
-// builds (which rejects `send-message`), so we only honor explicit exe paths
-// whose basename is actually `agentapi` (or `agentapi.exe`), preferring
-// <appDataDir>/bin/agentapi and ~/.gemini/antigravity-cli/bin/agentapi.
+func agyBaseName() string {
+	if runtime.GOOS == "windows" {
+		return "agy.exe"
+	}
+	return "agy"
+}
+
+func isAgyBinary(exe string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(exe)))
+	return base == "agy" || base == "agy.exe"
+}
+
+func isExecutableFile(p string) bool {
+	if p == "" {
+		return false
+	}
+	fi, err := os.Stat(p)
+	if err != nil || fi.IsDir() {
+		return false
+	}
+	if runtime.GOOS != "windows" && fi.Mode()&0111 == 0 {
+		return false
+	}
+	return true
+}
+
+const maxAgentAPIShimBytes = 4 * 1024
+
+// agentAPIShimTargetMissing detects a stale Antigravity `bin/agentapi` shell
+// shim whose `exec "<target>" agentapi "$@"` line points at a deleted binary
+// (for example `/home/u/.local/bin/agy.<ts>.old` removed after a background
+// agy self-update). Only small `#!` scripts on Unix are inspected.
+func agentAPIShimTargetMissing(path string) bool {
+	if runtime.GOOS == "windows" || path == "" {
+		return false
+	}
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > maxAgentAPIShimBytes {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !bytes.HasPrefix(raw, []byte("#!")) {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		rest, ok := strings.CutPrefix(trimmed, "exec ")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		var target string
+		singleQuoted := false
+		switch {
+		case strings.HasPrefix(rest, `"`):
+			if end := strings.IndexByte(rest[1:], '"'); end > 0 {
+				target = rest[1 : 1+end]
+			}
+		case strings.HasPrefix(rest, `'`):
+			if end := strings.IndexByte(rest[1:], '\''); end > 0 {
+				target = rest[1 : 1+end]
+				singleQuoted = true
+			}
+		default:
+			if fields := strings.Fields(rest); len(fields) > 0 {
+				target = fields[0]
+			}
+		}
+		if !singleQuoted && strings.ContainsAny(target, "$`\\") {
+			continue
+		}
+		if filepath.IsAbs(target) {
+			if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolveAgyFallbackExe locates the `agy` CLI binary so send-message can fall
+// back to `agy agentapi send-message` when the standalone `bin/agentapi` shim
+// is missing or broken after a background agy self-update.
+func resolveAgyFallbackExe() string {
+	if p, err := exec.LookPath(agyBaseName()); err == nil && isExecutableFile(p) {
+		return p
+	}
+	if runtime.GOOS != "windows" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			cand := filepath.Join(home, ".local", "bin", "agy")
+			if isExecutableFile(cand) {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+// resolveAgentAPIExe finds the standalone `agentapi` binary. Antigravity CLI
+// sets ANTIGRAVITY_AGENTAPI_EXE to the `agy` binary in some builds, so we
+// prefer a healthy `<appDataDir>/bin/agentapi` or `~/.gemini/antigravity-cli/bin/agentapi`
+// shim first (skipping shims whose exec target was deleted by a background
+// self-update), and fall back to `agy` (invoked as `agy agentapi send-message`)
+// only when no usable standalone `agentapi` binary is available.
 func resolveAgentAPIExe(appDataDir, explicitExe string) (string, error) {
 	wantBase := strings.ToLower(agentAPIBaseName())
-	isExecutableFile := func(p string) bool {
-		if p == "" {
-			return false
-		}
-		fi, err := os.Stat(p)
-		if err != nil || fi.IsDir() {
-			return false
-		}
-		if runtime.GOOS != "windows" && fi.Mode()&0111 == 0 {
-			return false
-		}
-		return true
+	isUsableAgentAPI := func(p string) bool {
+		return isExecutableFile(p) && !agentAPIShimTargetMissing(p)
 	}
 
 	if explicitExe = strings.TrimSpace(explicitExe); explicitExe != "" {
-		if strings.ToLower(filepath.Base(explicitExe)) == wantBase && isExecutableFile(explicitExe) {
+		if strings.ToLower(filepath.Base(explicitExe)) == wantBase && isUsableAgentAPI(explicitExe) {
 			return explicitExe, nil
 		}
 	}
 	if appDataDir = strings.TrimSpace(appDataDir); appDataDir != "" {
 		cand := filepath.Join(appDataDir, "bin", agentAPIBaseName())
-		if isExecutableFile(cand) {
+		if isUsableAgentAPI(cand) {
 			return cand, nil
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		for _, sub := range []string{"antigravity-cli", "antigravity"} {
 			cand := filepath.Join(home, ".gemini", sub, "bin", agentAPIBaseName())
-			if isExecutableFile(cand) {
+			if isUsableAgentAPI(cand) {
 				return cand, nil
 			}
 		}
 	}
-	if p, err := exec.LookPath(agentAPIBaseName()); err == nil {
+	if p, err := exec.LookPath(agentAPIBaseName()); err == nil && !agentAPIShimTargetMissing(p) {
 		return p, nil
 	}
-	return "", fmt.Errorf("agentapi binary not found (checked app data dir, ~/.gemini/antigravity-cli/bin, PATH)")
+	if agyExe := resolveAgyFallbackExe(); agyExe != "" {
+		return agyExe, nil
+	}
+	return "", fmt.Errorf("agentapi binary not found (checked app data dir, ~/.gemini/antigravity-cli/bin, PATH, agy fallback)")
 }
 
 func isLoopbackAddress(addr string) bool {
@@ -296,7 +394,7 @@ func (a *adapter) updateConversationMeta(cid, tpath string) {
 	}
 	a.pushMu.Unlock()
 	if cid != "" && prev != cid {
-		log.Printf("agy: active conversation_id updated to %s", cid)
+		log.Printf("agy: pid=%d active conversation_id updated to %s", os.Getpid(), cid)
 		if switched {
 			a.beginConversationSwitch(cid)
 		} else {
@@ -447,7 +545,7 @@ func (a *adapter) handlePushControlConn(ctx context.Context, conn net.Conn) {
 		resp := a.applyPushRegistration(ctx, req)
 		writePushControlResp(conn, resp)
 	case "pop_ui":
-		resp, claim := a.handlePopUI(req)
+		resp, claim := a.handlePopUI(ctx, req)
 		writePushControlResp(conn, resp)
 		if !claim.empty() {
 			a.settleUIClaim(claim, awaitUIShown(conn, br))
@@ -524,7 +622,7 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 		a.recoverLearnedConversation(convID)
 	}
 
-	log.Printf("agy: registered live push endpoint (conv=%s ls=%s)", convID, lsAddr)
+	log.Printf("agy: pid=%d registered live push endpoint (conv=%s ls=%s)", os.Getpid(), convID, lsAddr)
 
 	upgraded := false
 	if a.deliveryAccepted.Load() {
@@ -592,13 +690,35 @@ func (a *adapter) pushLoop(ctx context.Context) {
 // conversation. They are claimed, not delivered: only the hook's "ui_shown"
 // confirmation (settleUIClaim) makes them delivered. A hook that names no
 // conversation gets nothing (an unknown identity never matches), and neither
-// does a message queued without one.
-func (a *adapter) handlePopUI(req pushRegisterReq) (pushRegisterResp, *uiClaim) {
+// does a message queued without one. If the hook carried language-server
+// credentials from its environment and live push is not armed yet, handlePopUI
+// arms live push silently before checking the register nudge.
+func (a *adapter) handlePopUI(ctx context.Context, req pushRegisterReq) (pushRegisterResp, *uiClaim) {
 	cid := strings.TrimSpace(req.ConversationID)
+	hasLS := strings.TrimSpace(req.LSAddress) != "" && strings.TrimSpace(req.CSRFToken) != ""
 	if cid != "" && a.preInvHookSeen.CompareAndSwap(false, true) {
-		log.Printf("agy: PreInvocation hook active (visible TUI userMessage delivery enabled)")
+		log.Printf("agy: pid=%d conv=%s PreInvocation hook active (has_ls=%v; visible TUI userMessage delivery enabled)", os.Getpid(), cid, hasLS)
 	}
 	a.updateConversationMeta(req.ConversationID, req.TranscriptPath)
+
+	if headless, _ := headlessAgyRun(); !headless && !a.pushArmed() && hasLS && cid != "" {
+		armCtx, armCancel := context.WithTimeout(ctx, time.Second)
+		regResp := a.applyPushRegistration(armCtx, pushRegisterReq{
+			Op:             "register",
+			LSAddress:      req.LSAddress,
+			CSRFToken:      req.CSRFToken,
+			ConversationID: cid,
+			AppDataDir:     req.AppDataDir,
+			AgentAPIExe:    req.AgentAPIExe,
+		})
+		armCancel()
+		if regResp.OK {
+			a.registerNudgePending.Store(false)
+			log.Printf("agy: pid=%d conv=%s live push auto-armed via PreInvocation hook (upgraded=%v)", os.Getpid(), cid, regResp.Upgraded)
+		} else {
+			log.Printf("agy: pid=%d conv=%s PreInvocation hook auto-arm skipped: %s", os.Getpid(), cid, regResp.Error)
+		}
+	}
 
 	claim := &uiClaim{}
 	var msgs, displayMsgs []string
@@ -612,16 +732,14 @@ func (a *adapter) handlePopUI(req pushRegisterReq) (pushRegisterResp, *uiClaim) 
 			claim.items = append(claim.items, it)
 			msgs = append(msgs, it.text)
 		}
-		var keepDisplay []uiDisplayItem
 		for _, it := range a.uiDisplayQueue {
-			if it.convID != "" && it.convID == cid {
-				claim.display = append(claim.display, it)
-				displayMsgs = append(displayMsgs, it.markdown)
-			} else {
-				keepDisplay = append(keepDisplay, it)
+			if it.popped || it.claim != nil || it.convID == "" || it.convID != cid {
+				continue
 			}
+			it.claim = make(chan struct{})
+			claim.display = append(claim.display, it)
+			displayMsgs = append(displayMsgs, it.markdown)
 		}
-		a.uiDisplayQueue = keepDisplay
 		a.uiMu.Unlock()
 	}
 
@@ -629,6 +747,11 @@ func (a *adapter) handlePopUI(req pushRegisterReq) (pushRegisterResp, *uiClaim) 
 	if !a.pushArmed() && a.holdsRoute() && a.registerNudgePending.CompareAndSwap(true, false) {
 		notes = append(notes, registerNudgeText)
 		claim.nudge = true
+	}
+
+	if len(msgs) > 0 || len(displayMsgs) > 0 || len(notes) > 0 {
+		log.Printf("agy: pid=%d conv=%s pop_ui claimed msgs=%d display=%d notes=%d",
+			os.Getpid(), cid, len(msgs), len(displayMsgs), len(notes))
 	}
 
 	return pushRegisterResp{
@@ -659,22 +782,43 @@ func (a *adapter) settleUIClaim(c *uiClaim, shown bool) {
 			it.claim = nil
 		}
 	}
-	if !shown && len(c.display) > 0 {
-		a.uiDisplayQueue = append(append([]uiDisplayItem(nil), c.display...), a.uiDisplayQueue...)
-		if len(a.uiDisplayQueue) > uiDisplayQueueMax {
-			a.uiDisplayQueue = a.uiDisplayQueue[len(a.uiDisplayQueue)-uiDisplayQueueMax:]
+	for _, it := range c.display {
+		if shown {
+			it.popped = true
+			a.uiDisplayQueue = withoutUIDisplayItem(a.uiDisplayQueue, it)
+		}
+		if it.claim != nil {
+			close(it.claim)
+			it.claim = nil
 		}
 	}
 	a.uiMu.Unlock()
-	if !shown {
-		if c.nudge {
-			a.registerNudgePending.Store(true)
-		}
-		log.Printf("agy: PreInvocation hook did not confirm showing %d message(s) — kept for the next hook or the direct fallback", len(c.items))
+	nudgeCount := 0
+	if c.nudge {
+		nudgeCount = 1
 	}
+	if shown {
+		log.Printf("agy: pid=%d pop_ui confirmed ui_shown msgs=%d display=%d notes=%d",
+			os.Getpid(), len(c.items), len(c.display), nudgeCount)
+		return
+	}
+	if c.nudge {
+		a.registerNudgePending.Store(true)
+	}
+	log.Printf("agy: pid=%d PreInvocation hook did not confirm showing msgs=%d display=%d notes=%d — kept for the next hook or the direct fallback",
+		os.Getpid(), len(c.items), len(c.display), nudgeCount)
 }
 
 func withoutUIItem(queue []*uiPendingItem, item *uiPendingItem) []*uiPendingItem {
+	for i, it := range queue {
+		if it == item {
+			return append(queue[:i], queue[i+1:]...)
+		}
+	}
+	return queue
+}
+
+func withoutUIDisplayItem(queue []*uiDisplayItem, item *uiDisplayItem) []*uiDisplayItem {
 	for i, it := range queue {
 		if it == item {
 			return append(queue[:i], queue[i+1:]...)
@@ -699,17 +843,53 @@ func (a *adapter) holdsRoute() bool {
 	return len(a.routes) > 0 || a.attachedTopic != ""
 }
 
-func (a *adapter) enqueueUIDisplay(convID, text string) {
+func (a *adapter) enqueueUIDisplay(convID, text string) *uiDisplayItem {
 	md := strings.TrimSpace(text)
 	if md == "" {
-		return
+		return nil
 	}
+	item := &uiDisplayItem{convID: convID, markdown: md}
 	a.uiMu.Lock()
-	a.uiDisplayQueue = append(a.uiDisplayQueue, uiDisplayItem{convID: convID, markdown: md})
-	if len(a.uiDisplayQueue) > uiDisplayQueueMax {
-		a.uiDisplayQueue = a.uiDisplayQueue[len(a.uiDisplayQueue)-uiDisplayQueueMax:]
+	a.uiDisplayQueue = append(a.uiDisplayQueue, item)
+	for len(a.uiDisplayQueue) > uiDisplayQueueMax {
+		evicted := false
+		for i, it := range a.uiDisplayQueue {
+			if it.claim == nil {
+				a.uiDisplayQueue = append(a.uiDisplayQueue[:i], a.uiDisplayQueue[i+1:]...)
+				evicted = true
+				break
+			}
+		}
+		if !evicted {
+			break
+		}
 	}
 	a.uiMu.Unlock()
+	return item
+}
+
+// removeUIDisplayIfUnpopped removes item from a.uiDisplayQueue unless a hook
+// has already shown it. While a hook holds item it waits for that claim to
+// settle so an in-flight display is never raced.
+func (a *adapter) removeUIDisplayIfUnpopped(item *uiDisplayItem) bool {
+	if item == nil {
+		return false
+	}
+	for {
+		a.uiMu.Lock()
+		if item.popped {
+			a.uiMu.Unlock()
+			return true
+		}
+		if claim := item.claim; claim != nil {
+			a.uiMu.Unlock()
+			<-claim
+			continue
+		}
+		a.uiDisplayQueue = withoutUIDisplayItem(a.uiDisplayQueue, item)
+		a.uiMu.Unlock()
+		return false
+	}
 }
 
 func (a *adapter) enqueueUIItem(convID, text string) *uiPendingItem {
@@ -814,18 +994,29 @@ func (a *adapter) deliverText(ctx context.Context, ep pushEndpoint, text string)
 	return execAgentAPISendMessage(ctx, ep, text)
 }
 
-func execAgentAPISendMessage(ctx context.Context, ep pushEndpoint, text string) error {
+func isExitStatus127(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == 127
+}
+
+func runAgentAPICommand(ctx context.Context, exe, lsAddr, csrfToken, convID, text string) (error, bool) {
 	runCtx, cancel := context.WithTimeout(ctx, pushExecTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, ep.agentAPIExe, "send-message", "--title=C3", ep.conversationID, text)
-	cmd.Env = withAgentAPIEnv(os.Environ(), ep.lsAddress, ep.csrfToken)
+	var cmd *exec.Cmd
+	if isAgyBinary(exe) {
+		cmd = exec.CommandContext(runCtx, exe, "agentapi", "send-message", "--title=C3", convID, text)
+	} else {
+		cmd = exec.CommandContext(runCtx, exe, "send-message", "--title=C3", convID, text)
+	}
+	cmd.Env = withAgentAPIEnv(os.Environ(), lsAddr, csrfToken)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
 	if err != nil {
+		retryable := errors.Is(err, os.ErrNotExist) || isExitStatus127(err)
 		detail := strings.TrimSpace(stdout.String())
 		if s := strings.TrimSpace(stderr.String()); s != "" {
 			if detail != "" {
@@ -835,9 +1026,9 @@ func execAgentAPISendMessage(ctx context.Context, ep pushEndpoint, text string) 
 			}
 		}
 		if detail != "" {
-			return fmt.Errorf("agentapi send-message: %w (%s)", err, detail)
+			return fmt.Errorf("agentapi send-message: %w (%s)", err, detail), retryable
 		}
-		return fmt.Errorf("agentapi send-message: %w", err)
+		return fmt.Errorf("agentapi send-message: %w", err), retryable
 	}
 
 	if out := bytes.TrimSpace(stdout.Bytes()); len(out) > 0 {
@@ -845,10 +1036,44 @@ func execAgentAPISendMessage(ctx context.Context, ep pushEndpoint, text string) 
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(out, &resp) == nil && resp.Error != "" {
-			return fmt.Errorf("agentapi rpc error: %s", resp.Error)
+			return fmt.Errorf("agentapi rpc error: %s", resp.Error), false
 		}
 	}
-	return nil
+	return nil, false
+}
+
+func resolveAgentAPIFallback(appDataDir, currentExe string) string {
+	if cand, err := resolveAgentAPIExe(appDataDir, ""); err == nil && cand != "" && cand != currentExe {
+		return cand
+	}
+	if agyExe := resolveAgyFallbackExe(); agyExe != "" && agyExe != currentExe {
+		return agyExe
+	}
+	return ""
+}
+
+func execAgentAPISendMessage(ctx context.Context, ep pushEndpoint, text string) error {
+	exe := ep.agentAPIExe
+	if agentAPIShimTargetMissing(exe) {
+		if fb := resolveAgentAPIFallback(ep.appDataDir, exe); fb != "" {
+			log.Printf("agy: pid=%d agentapi shim %q target missing — using %q", os.Getpid(), exe, fb)
+			exe = fb
+		}
+	}
+	err, retryable := runAgentAPICommand(ctx, exe, ep.lsAddress, ep.csrfToken, ep.conversationID, text)
+	if err == nil || !retryable {
+		return err
+	}
+	// A background agy self-update can leave ~/.gemini/antigravity-cli/bin/agentapi
+	// pointing at a deleted agy.<ts>.old binary (exit 127 / ENOENT). Retry once
+	// via a newly resolved agentapi or `agy agentapi send-message`.
+	fallback := resolveAgentAPIFallback(ep.appDataDir, exe)
+	if fallback == "" {
+		return err
+	}
+	log.Printf("agy: pid=%d agentapi %q unavailable (%v) — retrying via %q", os.Getpid(), exe, err, fallback)
+	retryErr, _ := runAgentAPICommand(ctx, fallback, ep.lsAddress, ep.csrfToken, ep.conversationID, text)
+	return retryErr
 }
 
 func withAgentAPIEnv(base []string, lsAddr, csrfToken string) []string {
@@ -1108,8 +1333,7 @@ type agyHookStdin struct {
 }
 
 type agySystemMessageStep struct {
-	SystemMessage string         `json:"systemMessage"`
-	Metadata      map[string]any `json:"metadata,omitempty"`
+	SystemMessage string `json:"systemMessage"`
 }
 
 type agyInjectStep struct {
@@ -1169,6 +1393,10 @@ func runPreInvocationHook(stdin io.Reader, stdout io.Writer) {
 		Op:             "pop_ui",
 		ConversationID: convID,
 		TranscriptPath: strings.TrimSpace(in.TranscriptPath),
+		LSAddress:      strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS")),
+		CSRFToken:      strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")),
+		AppDataDir:     strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")),
+		AgentAPIExe:    strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE")),
 	})
 	if err != nil {
 		writeEmpty()
@@ -1194,14 +1422,13 @@ func runPreInvocationHook(stdin io.Reader, stdout io.Writer) {
 			steps = append(steps, agyInjectStep{SystemMessage: &agySystemMessageStep{SystemMessage: n}})
 		}
 	}
+	// Render mid-turn fallback DisplayMessages as real userMessage steps instead
+	// of systemMessage.metadata.user_markdown: in agy 1.5.x, string values in
+	// systemMessage.metadata trigger an upstream ScrubInternalFields panic that
+	// silently drops the entire injectSteps array.
 	for _, m := range resp.DisplayMessages {
 		if strings.TrimSpace(m) != "" {
-			steps = append(steps, agyInjectStep{
-				SystemMessage: &agySystemMessageStep{
-					SystemMessage: "",
-					Metadata:      map[string]any{"user_markdown": m},
-				},
-			})
+			steps = append(steps, agyInjectStep{UserMessage: m})
 		}
 	}
 	for _, m := range resp.Messages {

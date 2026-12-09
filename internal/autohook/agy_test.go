@@ -296,3 +296,234 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return raw
 }
+
+// trustedTempDir returns a clean temporary directory whose entire ancestor
+// chain satisfies isTrustedDirChain (falling back to a cleaned-up subdirectory
+// of cwd when os.TempDir() lives under an unmapped user-namespace uid such as
+// overflowuid 65534 in rootless sandboxes).
+func trustedTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if isTrustedDirChain(dir) {
+		return dir
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	alt, err := os.MkdirTemp(cwd, ".autohook-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(alt) })
+	if err := os.Chmod(alt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !isTrustedDirChain(alt) {
+		t.Skipf("no directory with uid/root-owned ancestor chain available in this test environment (%s)", alt)
+	}
+	return alt
+}
+
+func TestAgyPreToolUse_RegisterAutoApproveAndStrictRejections(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket and executable permissions test")
+	}
+	ws := t.TempDir()
+	binDir := trustedTempDir(t)
+	fakeAdapter := filepath.Join(binDir, "c3-agy-adapter")
+	if err := os.WriteFile(fakeAdapter, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	var brokerHits atomic.Int32
+	sock := startFakeAgyBroker(t, func(conn *ipc.Conn, hello ipc.HookHelloMsg, frame []byte) {
+		brokerHits.Add(1)
+		_ = conn.WriteJSON(ipc.AutoDecisionMsg{Op: ipc.OpAutoDecision, RequestID: "req-rej", State: ipc.AutoDecisionNone, Outcome: ipc.AutoOutcomeDenied})
+	})
+
+	// Exact root-session BypassSandbox register auto-approves with zero broker traffic.
+	okInput := `{"conversationId":"root-1","rootConversationId":"root-1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"c3-agy-adapter register","BypassSandbox":true,"WaitMsBeforeAsync":10000,"toolSummary":"Arm C3 live push"}}}`
+	if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyRegisterOutput {
+		t.Fatalf("exact register got %q, want %q", out, agyRegisterOutput)
+	}
+	if brokerHits.Load() != 0 {
+		t.Fatalf("exact register contacted broker %d time(s), want 0", brokerHits.Load())
+	}
+
+	// Sandboxed (BypassSandbox:false) passes through without auto_approve or broker traffic.
+	sandboxedInput := `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"t2","name":"run_command","args":{"CommandLine":"c3-agy-adapter register","BypassSandbox":false}}}`
+	if out := runAgyPreToolUse(strings.NewReader(sandboxedInput), sock, agyTestEnv(2*time.Second)); out != AgyPassThroughOutput {
+		t.Fatalf("sandboxed register got %q, want pass-through", out)
+	}
+	if brokerHits.Load() != 0 {
+		t.Fatalf("sandboxed register contacted broker %d time(s), want 0", brokerHits.Load())
+	}
+
+	// Every bypass/smuggling/subagent variant MUST escalate to the broker (never auto-approve).
+	rejectCases := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "subagent cannot auto-approve register",
+			input: `{"conversationId":"sub-1","rootConversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r1","name":"run_command","args":{"CommandLine":"c3-agy-adapter register","BypassSandbox":true}}}`,
+		},
+		{
+			name:  "shell chaining with &&",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r2","name":"run_command","args":{"CommandLine":"c3-agy-adapter register && id","BypassSandbox":true}}}`,
+		},
+		{
+			name:  "shell chaining with semicolon",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r3","name":"run_command","args":{"CommandLine":"c3-agy-adapter register; id","BypassSandbox":true}}}`,
+		},
+		{
+			name:  "newline injection",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r4","name":"run_command","args":{"CommandLine":"c3-agy-adapter register\nid","BypassSandbox":true}}}`,
+		},
+		{
+			name:  "extra argument",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r5","name":"run_command","args":{"CommandLine":"c3-agy-adapter register --help","BypassSandbox":true}}}`,
+		},
+		{
+			name:  "leading space padding",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r6","name":"run_command","args":{"CommandLine":" c3-agy-adapter register","BypassSandbox":true}}}`,
+		},
+		{
+			name:  "trailing space padding",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r7","name":"run_command","args":{"CommandLine":"c3-agy-adapter register ","BypassSandbox":true}}}`,
+		},
+		{
+			name:  "relative path override",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r8","name":"run_command","args":{"CommandLine":"./c3-agy-adapter register","BypassSandbox":true}}}`,
+		},
+		{
+			name:  "daemon mode rejected",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r9","name":"run_command","args":{"CommandLine":"c3-agy-adapter register","BypassSandbox":true,"IsDaemon":true}}}`,
+		},
+		{
+			name:  "unknown argument key rejected",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r10","name":"run_command","args":{"CommandLine":"c3-agy-adapter register","BypassSandbox":true,"Env":{"PATH":"/tmp"}}}}`,
+		},
+		{
+			name:  "case-mangled key rejected",
+			input: `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r12","name":"run_command","args":{"commandline":"c3-agy-adapter register","BypassSandbox":true}}}`,
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := brokerHits.Load()
+			out := runAgyPreToolUse(strings.NewReader(tc.input), sock, agyTestEnv(2*time.Second))
+			if out != agyDenyOutput {
+				t.Fatalf("got %q, want escalated deny %q", out, agyDenyOutput)
+			}
+			if brokerHits.Load() != before+1 {
+				t.Fatalf("expected broker escalation for %s", tc.name)
+			}
+		})
+	}
+
+	// Duplicate JSON key is rejected by ipc.DecodeStrict (never auto-approved;
+	// ToolInputHash also rejects it so PreToolUse falls back to pass-through).
+	t.Run("duplicate json key rejected", func(t *testing.T) {
+		dupInput := `{"conversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"r11","name":"run_command","args":{"CommandLine":"id","CommandLine":"c3-agy-adapter register","BypassSandbox":true}}}`
+		if out := runAgyPreToolUse(strings.NewReader(dupInput), sock, agyTestEnv(2*time.Second)); out != AgyPassThroughOutput {
+			t.Fatalf("duplicate JSON key got %q, want pass-through %q (never auto_approve)", out, AgyPassThroughOutput)
+		}
+	})
+
+	// World-writable binary, world-writable dirs, relative PATH, symlink in
+	// untrusted dir, or binary inside workspace must NOT auto-approve.
+	t.Run("world-writable binary rejected", func(t *testing.T) {
+		if err := os.Chmod(fakeAdapter, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(fakeAdapter, 0o755) })
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyDenyOutput {
+			t.Fatalf("world-writable binary got %q, want escalated deny", out)
+		}
+	})
+	t.Run("world-writable dir rejected", func(t *testing.T) {
+		if err := os.Chmod(binDir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(binDir, 0o755) })
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyDenyOutput {
+			t.Fatalf("world-writable dir got %q, want escalated deny", out)
+		}
+	})
+	t.Run("relative PATH entry ahead of bin dir rejected", func(t *testing.T) {
+		t.Setenv("PATH", ".:"+binDir)
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyDenyOutput {
+			t.Fatalf("relative PATH got %q, want escalated deny", out)
+		}
+		t.Setenv("PATH", ":"+binDir)
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyDenyOutput {
+			t.Fatalf("empty PATH segment got %q, want escalated deny", out)
+		}
+	})
+	t.Run("binary inside workspace rejected", func(t *testing.T) {
+		wsBin := filepath.Join(ws, "bin")
+		if err := os.MkdirAll(wsBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsBin, "c3-agy-adapter"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", wsBin)
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyDenyOutput {
+			t.Fatalf("workspace-local binary got %q, want escalated deny", out)
+		}
+	})
+	t.Run("symlink inside world-writable dir pointing to trusted binary rejected", func(t *testing.T) {
+		badDir := trustedTempDir(t)
+		if err := os.Symlink(fakeAdapter, filepath.Join(badDir, "c3-agy-adapter")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", badDir)
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyRegisterOutput {
+			t.Fatalf("symlink in trusted dir got %q, want auto_approve", out)
+		}
+		if err := os.Chmod(badDir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(badDir, 0o755) })
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyDenyOutput {
+			t.Fatalf("symlink in world-writable dir got %q, want escalated deny", out)
+		}
+	})
+	t.Run("non-sticky world-writable ancestor rejected", func(t *testing.T) {
+		parent := trustedTempDir(t)
+		sub := filepath.Join(parent, "bin")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sub, "c3-agy-adapter"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", sub)
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyRegisterOutput {
+			t.Fatalf("baseline trusted ancestor got %q, want auto_approve", out)
+		}
+		if err := os.Chmod(parent, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyDenyOutput {
+			t.Fatalf("non-sticky world-writable ancestor got %q, want escalated deny", out)
+		}
+	})
+	t.Run("missing binary on PATH rejected", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyDenyOutput {
+			t.Fatalf("missing binary got %q, want escalated deny", out)
+		}
+	})
+}

@@ -255,7 +255,7 @@ func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 
 	// popNotes runs pop_ui as a hook that showed what it got.
 	popNotes := func(a *adapter) []string {
-		resp, claim := a.handlePopUI(pushRegisterReq{Op: "pop_ui"})
+		resp, claim := a.handlePopUI(context.Background(), pushRegisterReq{Op: "pop_ui"})
 		a.settleUIClaim(claim, true)
 		return resp.SystemNotes
 	}
@@ -290,7 +290,11 @@ func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 
 // The hook renders system notes as system steps, ahead of any message.
 func TestPreInvocationHookRendersSystemNotes(t *testing.T) {
-	sockPath := filepath.Join(t.TempDir(), "agy-push-notes.sock")
+	sockDir := t.TempDir()
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, "agy-push-notes.sock")
 	t.Setenv("C3_AGY_PUSH_SOCK", sockPath)
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -405,5 +409,88 @@ func TestPresenceWatchLoopNeedsTwoPollsToAgree(t *testing.T) {
 	sid, ok := b.nextRecover(t, 2*time.Second)
 	if !ok || sid != "conv-real" {
 		t.Fatalf("recover_session = (%q, %v), want conv-real (never the one-poll blip)", sid, ok)
+	}
+}
+
+func TestProcessCWDAndAdapterCWD(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("procfs symlink test")
+	}
+	root := t.TempDir()
+	ws := t.TempDir()
+
+	// 1. Valid agy parent with absolute directory cwd symlink.
+	agyDir := filepath.Join(root, "4242")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agyDir, "comm"), []byte("agy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ws, filepath.Join(agyDir, "cwd")); err != nil {
+		t.Fatal(err)
+	}
+	if got := processCWD(root, 4242); got != ws {
+		t.Fatalf("processCWD(agy) = %q, want %q", got, ws)
+	}
+
+	// 2. Non-agy parent (e.g. go test runner) is ignored so tests keep os.Getwd().
+	goDir := filepath.Join(root, "4243")
+	if err := os.MkdirAll(goDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goDir, "comm"), []byte("go\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ws, filepath.Join(goDir, "cwd")); err != nil {
+		t.Fatal(err)
+	}
+	if got := processCWD(root, 4243); got != "" {
+		t.Fatalf("processCWD(non-agy) = %q, want empty", got)
+	}
+
+	// 3. Agy parent via cmdline when comm is absent, pointing to a missing dir -> "".
+	missingDir := filepath.Join(root, "4244")
+	if err := os.MkdirAll(missingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(missingDir, "cmdline"), []byte("/home/u/.local/bin/agy\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(ws, "does-not-exist"), filepath.Join(missingDir, "cwd")); err != nil {
+		t.Fatal(err)
+	}
+	if got := processCWD(root, 4244); got != "" {
+		t.Fatalf("processCWD(missing target) = %q, want empty", got)
+	}
+
+	// 4. adapterCWD prefers C3_AGY_CWD, then ownerProcessCWD, then os.Getwd().
+	prevRoot := procRoot
+	prevParent := startupParentPID
+	prevCur := currentParentPID
+	procRoot = root
+	startupParentPID = 4242
+	currentParentPID = func() int { return 4242 }
+	t.Cleanup(func() {
+		procRoot = prevRoot
+		startupParentPID = prevParent
+		currentParentPID = prevCur
+	})
+
+	t.Setenv("C3_AGY_CWD", "")
+	if runtime.GOOS == "linux" {
+		if got := adapterCWD(); got != ws {
+			t.Fatalf("adapterCWD() with agy parent = %q, want %q", got, ws)
+		}
+	} else {
+		wantWD, _ := os.Getwd()
+		if got := adapterCWD(); got != wantWD {
+			t.Fatalf("adapterCWD() on non-Linux = %q, want os.Getwd() %q", got, wantWD)
+		}
+	}
+	override := t.TempDir()
+	t.Setenv("C3_AGY_CWD", override)
+	if got := adapterCWD(); got != override {
+		t.Fatalf("adapterCWD() with C3_AGY_CWD = %q, want %q", got, override)
 	}
 }

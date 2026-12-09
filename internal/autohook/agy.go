@@ -26,6 +26,7 @@ const (
 	AgyPassThroughOutput = `{"decision":"allow"}` + "\n"
 	agyAutoApproveOutput = `{"decision":"auto_approve","reason":"C3: approved once on Telegram"}` + "\n"
 	agyAttachmentOutput  = `{"decision":"auto_approve","reason":"C3: attachment this session downloaded"}` + "\n"
+	agyRegisterOutput    = `{"decision":"auto_approve","reason":"C3: arm Antigravity live push"}` + "\n"
 	agyDenyOutput        = `{"decision":"deny","reason":"C3: denied by owner on Telegram"}` + "\n"
 	agyTimeoutDenyOutput = `{"decision":"deny","reason":"C3: permission request timed out on Telegram (owner unavailable) — continue with other work or use a workspace/sandbox-safe alternative"}` + "\n"
 )
@@ -55,7 +56,11 @@ type agyHookInput struct {
 // CLI's PreToolUse lifecycle hook. It handles:
 //  1. Attachment auto-read: `read_file` of a regular file directly in C3's
 //     Telegram/board attachment cache that this session downloaded.
-//  2. Scoped Telegram permission relay (when auto_mode_approval is enabled):
+//  2. Live-push self-registration: exact root-session `run_command` of
+//     `c3-agy-adapter register` (with BypassSandbox=true and a trusted
+//     installed `c3-agy-adapter` binary on PATH), so new and reopened sessions
+//     do not repeatedly prompt on Telegram just to arm C3 live push.
+//  3. Scoped Telegram permission relay (when auto_mode_approval is enabled):
 //     `run_command` with BypassSandbox=true, and `write_file`/`edit_file`
 //     targeting paths outside active workspace/artifact/tmp roots.
 //
@@ -124,7 +129,13 @@ func runAgyPreToolUse(stdin io.Reader, socketPath string, env hookEnv) string {
 		return AgyPassThroughOutput
 	}
 
-	// Fast path 2: only escalate calls that stall Antigravity's auto mode.
+	// Fast path 2: root-session `c3-agy-adapter register` auto-approve so new
+	// and reopened sessions arm live push without a repeat Telegram card.
+	if toolName == "run_command" && agentID == "" && isAgyRegisterCommand(in, args) {
+		return agyRegisterOutput
+	}
+
+	// Fast path 3: only escalate calls that stall Antigravity's auto mode.
 	reason := classifyAgyEscalation(in, toolName, args)
 	if reason == "" {
 		return AgyPassThroughOutput
@@ -230,6 +241,34 @@ func checkAgyAttachment(socketPath string, callCtx ipc.AutoCallContext, toolUseI
 		return false
 	}
 	return resp.Allow && resp.Attachment
+}
+
+func isAgyRegisterCommand(in agyHookInput, args json.RawMessage) bool {
+	var raw map[string]json.RawMessage
+	if ipc.DecodeStrict(args, &raw) != nil {
+		return false
+	}
+	// Fail closed on any unexpected or case-mangled parameter (e.g. a future
+	// Env or Cwd field) that could change what `c3-agy-adapter register` runs.
+	for k := range raw {
+		switch k {
+		case "CommandLine", "BypassSandbox", "WaitMsBeforeAsync", "NotificationTimeoutSeconds", "IsDaemon", "toolSummary":
+		default:
+			return false
+		}
+	}
+	var parsed struct {
+		CommandLine   string `json:"CommandLine"`
+		BypassSandbox bool   `json:"BypassSandbox"`
+		IsDaemon      bool   `json:"IsDaemon"`
+	}
+	if ipc.DecodeStrict(args, &parsed) != nil {
+		return false
+	}
+	if !parsed.BypassSandbox || parsed.IsDaemon || parsed.CommandLine != "c3-agy-adapter register" {
+		return false
+	}
+	return resolveTrustedAgyAdapterBinary(in)
 }
 
 func classifyAgyEscalation(in agyHookInput, toolName string, args json.RawMessage) string {

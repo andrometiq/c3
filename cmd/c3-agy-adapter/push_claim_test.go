@@ -164,7 +164,7 @@ func TestPopUIGivesMessagesOnlyToTheirConversation(t *testing.T) {
 
 	// A message queued with no conversation is never handed out.
 	item := a.enqueueUIItem("", "no owner")
-	resp, claim := a.handlePopUI(pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
+	resp, claim := a.handlePopUI(context.Background(), pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
 	a.settleUIClaim(claim, true)
 	if len(resp.Messages) != 0 || item.popped {
 		t.Fatalf("message without a conversation popped: %v", resp.Messages)
@@ -242,7 +242,7 @@ func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("stdout c
 func TestFallbackWaitsForAClaimInFlight(t *testing.T) {
 	a := newAdapter()
 	item := a.enqueueUIItem("conv-A", "in flight")
-	_, claim := a.handlePopUI(pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
+	_, claim := a.handlePopUI(context.Background(), pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
 	if len(claim.items) != 1 {
 		t.Fatalf("claimed %d items, want 1", len(claim.items))
 	}
@@ -260,7 +260,7 @@ func TestFallbackWaitsForAClaimInFlight(t *testing.T) {
 
 	// Released instead: the message goes back and is withdrawn for the fallback.
 	item2 := a.enqueueUIItem("conv-A", "released")
-	_, claim2 := a.handlePopUI(pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
+	_, claim2 := a.handlePopUI(context.Background(), pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
 	go func() { done <- a.removeUIItemIfUnpopped(item2) }()
 	a.settleUIClaim(claim2, false)
 	if shown := <-done; shown {
@@ -283,18 +283,18 @@ func TestUnconfirmedPopRestoresDisplayAndNudge(t *testing.T) {
 	a.registerNudgePending.Store(true)
 	a.enqueueUIDisplay("conv-A", "shown earlier via agentapi")
 
-	resp, claim := a.handlePopUI(pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
+	resp, claim := a.handlePopUI(context.Background(), pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
 	if len(resp.DisplayMessages) != 1 || len(resp.SystemNotes) != 1 {
 		t.Fatalf("first pop = %+v, want the display step and the nudge", resp)
 	}
 	a.settleUIClaim(claim, false)
 
-	resp, claim = a.handlePopUI(pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
+	resp, claim = a.handlePopUI(context.Background(), pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
 	a.settleUIClaim(claim, true)
 	if len(resp.DisplayMessages) != 1 || len(resp.SystemNotes) != 1 {
 		t.Fatalf("after an unconfirmed pop = %+v, want both offered again", resp)
 	}
-	resp, claim = a.handlePopUI(pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
+	resp, claim = a.handlePopUI(context.Background(), pushRegisterReq{Op: "pop_ui", ConversationID: "conv-A"})
 	a.settleUIClaim(claim, true)
 	if len(resp.DisplayMessages) != 0 || len(resp.SystemNotes) != 0 {
 		t.Fatalf("after a confirmed pop = %+v, want nothing left", resp)

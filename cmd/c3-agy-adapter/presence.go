@@ -120,6 +120,64 @@ func ownerPresenceConversationID() string {
 	return presenceConversationID(procRoot, startupParentPID)
 }
 
+// isAgyProcessName reports whether a process basename is an Antigravity CLI
+// executable (matching headless.go).
+func isAgyProcessName(name string) bool {
+	switch filepath.Base(strings.TrimSpace(name)) {
+	case "agy", "antigravity", "antigravity-cli":
+		return true
+	}
+	return false
+}
+
+// isAgyProcess reports whether <root>/<pid> belongs to an Antigravity CLI
+// executable, checked via comm or argv[0] in cmdline.
+func isAgyProcess(root string, pid int) bool {
+	if pid <= 1 {
+		return false
+	}
+	pidDir := filepath.Join(root, strconv.Itoa(pid))
+	if comm, err := os.ReadFile(filepath.Join(pidDir, "comm")); err == nil && isAgyProcessName(string(comm)) {
+		return true
+	}
+	if cmdline, err := os.ReadFile(filepath.Join(pidDir, "cmdline")); err == nil && len(cmdline) > 0 {
+		arg0, _, _ := strings.Cut(string(cmdline), "\x00")
+		if isAgyProcessName(arg0) {
+			return true
+		}
+	}
+	return false
+}
+
+// processCWD returns the working directory of an Antigravity CLI process at
+// <root>/<ownerPID>/cwd. Antigravity spawns plugin MCP servers with cwd set to
+// the plugin folder (~/.gemini/config/plugins/c3), whereas the parent agy
+// process's own cwd is the user's actual workspace. Returns "" if ownerPID is
+// not an agy process or its cwd link is unavailable / not an existing directory.
+func processCWD(root string, ownerPID int) string {
+	if !isAgyProcess(root, ownerPID) {
+		return ""
+	}
+	target, err := os.Readlink(filepath.Join(root, strconv.Itoa(ownerPID), "cwd"))
+	if err != nil || !filepath.IsAbs(target) {
+		return ""
+	}
+	fi, err := os.Stat(target)
+	if err != nil || !fi.IsDir() {
+		return ""
+	}
+	return target
+}
+
+// ownerProcessCWD returns the parent agy process's workspace directory on
+// Linux when this adapter is still a direct child of its startup parent.
+func ownerProcessCWD() string {
+	if runtime.GOOS != "linux" || currentParentPID() != startupParentPID {
+		return ""
+	}
+	return processCWD(procRoot, startupParentPID)
+}
+
 // presenceWatchLoop follows the conversation open in the parent agy process
 // and reports each change through updateConversationMeta: the first one runs
 // the resume recovery startup had to skip, later ones are conversation

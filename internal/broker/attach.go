@@ -1178,7 +1178,8 @@ func (b *Broker) sendRecoverWelcome(stub *Stub, key RouteKey, name string, queue
 		t := key.TopicID
 		topicID = &t
 	}
-	text := recoverWelcomeText(name, queued)
+	live := stub.canDeliverLiveOn(key)
+	text := recoverWelcomeText(name, queued, live)
 	if _, err := ch.SendReply(c3types.ReplyArgs{
 		Channel: key.Channel,
 		ChatID:  key.ChatID,
@@ -1188,18 +1189,25 @@ func (b *Broker) sendRecoverWelcome(stub *Stub, key RouteKey, name string, queue
 		log.Printf("recover-welcome: send failed for %s: %v", routeKeyStr(key), err)
 		return
 	}
-	log.Printf("recover-welcome: sent for %s cli=%s queued=%d", routeKeyStr(key), stub.CLI, queued)
+	log.Printf("recover-welcome: sent for %s cli=%s queued=%d live=%v", routeKeyStr(key), stub.CLI, queued, live)
 }
 
 // recoverWelcomeText renders the resume re-attach confirmation. Names the held
-// backlog when present so the user knows messages are waiting.
-func recoverWelcomeText(name string, queued int) string {
+// backlog when present so the user knows messages are waiting, and avoids
+// claiming "Listening here again." when the session is currently queue-only.
+func recoverWelcomeText(name string, queued int, live bool) string {
 	if queued > 0 {
 		noun := "message"
 		if queued > 1 {
 			noun = "messages"
 		}
+		if !live {
+			return fmt.Sprintf("🔄 Resumed — re-attached to **%s** (queue-only). %d held %s waiting.", name, queued, noun)
+		}
 		return fmt.Sprintf("🔄 Resumed — re-attached to **%s**. %d held %s waiting.", name, queued, noun)
+	}
+	if !live {
+		return fmt.Sprintf("🔄 Resumed — re-attached to **%s** (queue-only). Messages sent here will be held until the session pulls them or arms live push.", name)
 	}
 	return fmt.Sprintf("🔄 Resumed — re-attached to **%s**. Listening here again.", name)
 }

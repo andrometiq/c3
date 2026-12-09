@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -329,11 +330,14 @@ func (a *adapter) executeDeliver(ctx context.Context, msg ipc.DeliverMsg) {
 	marker := receiptMarker(&wrapped, text)
 	tpath := fullTranscriptPathFor(a.currentTranscriptPath(ep))
 	preOffset, hadTranscript := transcriptFileSize(tpath)
+	started := time.Now()
+	log.Printf("agy: pid=%d conv=%s negotiated deliver start token=%s kind=%s message_id=%d budget_ms=%d preinv_active=%v",
+		os.Getpid(), ep.conversationID, msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, msg.DeadlineMS, a.preInvHookSeen.Load())
 
 	via, err := a.deliverTextWithHook(deliverCtx, ep, text, msg.Inbound.MessageID, popWait)
 	if err != nil {
-		log.Printf("agy: negotiated deliver FAIL token=%s kind=%s message_id=%d: %v",
-			msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, err)
+		log.Printf("agy: pid=%d conv=%s negotiated deliver FAIL token=%s kind=%s message_id=%d elapsed_ms=%d: %v",
+			os.Getpid(), ep.conversationID, msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, time.Since(started).Milliseconds(), err)
 		a.sendAttemptResult(msg.Token, "failed", err.Error())
 		return
 	}
@@ -341,14 +345,14 @@ func (a *adapter) executeDeliver(ctx context.Context, msg ipc.DeliverMsg) {
 	maxWait := time.Until(deadlineFromContext(deliverCtx, time.Now().Add(hookReceiptWait)))
 	receiptStatus, shown := receiptOutcome(deliverCtx, via, tpath, preOffset, hadTranscript, marker, maxWait)
 	if !shown {
-		log.Printf("agy: negotiated deliver NOT SHOWN token=%s kind=%s message_id=%d conv=%s: the hook wrote it but agy recorded no such step — failed, the broker keeps it",
-			msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, ep.conversationID)
+		log.Printf("agy: pid=%d conv=%s negotiated deliver NOT SHOWN token=%s kind=%s message_id=%d elapsed_ms=%d: the hook wrote it but agy recorded no such step — failed, the broker keeps it",
+			os.Getpid(), ep.conversationID, msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, time.Since(started).Milliseconds())
 		a.sendAttemptResult(msg.Token, "failed", "hook output not recorded in the transcript")
 		return
 	}
 
-	log.Printf("agy: negotiated delivered token=%s kind=%s message_id=%d conv=%s via=%s receipt=%s",
-		msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, ep.conversationID, via, receiptStatus)
+	log.Printf("agy: pid=%d conv=%s negotiated delivered token=%s kind=%s message_id=%d via=%s receipt=%s elapsed_ms=%d",
+		os.Getpid(), ep.conversationID, msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, via, receiptStatus, time.Since(started).Milliseconds())
 	a.sendAttemptResult(msg.Token, "confirmed", "")
 }
 
@@ -428,19 +432,31 @@ func (a *adapter) sendAttemptResult(token, outcome, reason string) {
 // message to agy as a userMessage step and confirmed it.
 const viaPreInvocation = "preinvocation-userMessage"
 
+// fallbackDedupHint rides only on the hidden <SYSTEM_MESSAGE> delivered via
+// direct agentapi fallback (never rendered in the TUI) so that when the next
+// PreInvocation renders the clean message visibly as a userMessage step, the
+// model treats both as one message.
+const fallbackDedupHint = "\n(delivered mid-turn via agentapi; if also shown in this conversation, treat as one message)"
+
 // deliverTextWithHook delivers text into Antigravity via PreInvocation
-// userMessage when active, falling back to direct agentapi send-message +
-// display-only user_markdown if no hook confirms showing it within popWait.
-// It reports the hook route only after the hook's "ui_shown" confirmation: a
-// hook that took the message and died leaves it to the fallback.
+// userMessage when active, falling back to direct agentapi send-message plus
+// a deferred userMessage TUI display item if no hook confirms showing it
+// within popWait. It reports the hook route only after the hook's "ui_shown"
+// confirmation: a hook that took the message and died leaves it to the fallback.
 func (a *adapter) deliverTextWithHook(ctx context.Context, ep pushEndpoint, text string, messageID int64, popWait time.Duration) (string, error) {
 	if a.preInvHookSeen.Load() {
 		item := a.enqueueUIItem(ep.conversationID, text)
 		wakeText := "[C3] Incoming message (rendered in user message below)."
+		wakeStart := time.Now()
 		if err := a.deliverText(ctx, ep, wakeText); err != nil {
-			_ = a.removeUIItemIfUnpopped(item)
+			if a.removeUIItemIfUnpopped(item) {
+				return viaPreInvocation, nil
+			}
+			log.Printf("agy: pid=%d conv=%s wake send failed message_id=%d elapsed_ms=%d: %v",
+				os.Getpid(), ep.conversationID, messageID, time.Since(wakeStart).Milliseconds(), err)
 			return "", fmt.Errorf("wake: %w", err)
 		}
+		wakeMS := time.Since(wakeStart).Milliseconds()
 		select {
 		case <-item.poppedCh:
 			return viaPreInvocation, nil
@@ -453,15 +469,21 @@ func (a *adapter) deliverTextWithHook(ctx context.Context, ep pushEndpoint, text
 			if a.removeUIItemIfUnpopped(item) {
 				return viaPreInvocation, nil
 			}
-			log.Printf("agy: no PreInvocation hook showed message_id=%d within %v — falling back to direct agentapi send-message",
-				messageID, popWait)
+			log.Printf("agy: pid=%d conv=%s no PreInvocation hook showed message_id=%d within %v (wake_ms=%d) — falling back to direct agentapi send-message",
+				os.Getpid(), ep.conversationID, messageID, popWait, wakeMS)
 			a.preInvHookSeen.Store(false)
 		}
 	}
 
-	if err := a.deliverText(ctx, ep, text); err != nil {
+	// Queue the TUI display item before agentapi returns so a PreInvocation
+	// triggered by the language server as soon as it accepts the RPC renders
+	// the message on that very model call instead of missing it by milliseconds.
+	dispItem := a.enqueueUIDisplay(ep.conversationID, text)
+	if err := a.deliverText(ctx, ep, text+fallbackDedupHint); err != nil {
+		if a.removeUIDisplayIfUnpopped(dispItem) {
+			return viaPreInvocation, nil
+		}
 		return "", err
 	}
-	a.enqueueUIDisplay(ep.conversationID, text)
 	return "agentapi", nil
 }
