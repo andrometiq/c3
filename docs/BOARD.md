@@ -436,10 +436,14 @@ can still be heard.
 - **Sheet buttons.** The page chooses when the sheet opens and what it shows, so a press on any button
   in it (Send, a quick answer, a proposal's button, Close, …) counts only if it went down on that same
   button at least 500 ms after the sheet opened, the page last changed its title, line, answers or
-  quote, an act of the page's redrew its thread, a selection's crop (its arrival, its upload's end)
-  redrew the reply bar or the thread, or the narration card that lay over the sheet went (closed or
-  faded: the page chose what lies under it and can tell when it fades); a press that began earlier,
-  or on another button, does nothing. A keyboard click needs the shell's focus, which the page can't give, and waits as long.
+  quote, an act of the page's redrew its thread, or a selection's crop (its arrival, its upload's end)
+  redrew the reply bar or the thread; a press that began earlier, or on another button, does nothing.
+  A keyboard click needs the shell's focus, which the page can't give, and waits as long. Where C3's
+  narration card lay as it went (closed, or faded at a time the page can tell, from over what the page
+  chose to put under it), a press on any of the shell's buttons (the sheet's, a mic, Cancel) counts
+  only if it went down 500 ms after the card was gone, and starts no hold; a press anywhere else
+  doesn't wait for it, and a keyboard click isn't judged by it. (A swipe that picks a reply and a
+  Magic Pencil stroke act on the press itself and aren't covered.)
   A sheet the page opens never takes the keyboard (focus goes to its title), so keys the owner was typing into the page
   don't land in C3's box or send. This doesn't stop a page that predicts where the owner will tap after
   a pause.
@@ -447,10 +451,10 @@ can still be heard.
   reached only from a trusted tap on its own mic button (the camera's preview and a video's sound are
   under Camera); the shell draws the recording state and its part itself. The frame has no
   microphone (sandboxed, opaque origin, no `allow`). The page chooses when the sheet opens and where a
-  docked mic sits, so a press counts only if it went down on that mic at least 500 ms after the mic
-  appeared or last moved, or, with no sheet open, the narration card went while the docked mic showed
-  (closed or faded: the card may lie over the spot the page chose, and the page can tell when it
-  fades); a press that began earlier, or anywhere else, never starts or stops a recording. (A keyboard
+  docked mic sits, so a press counts only if it went down on that mic at least 500 ms after that mic
+  appeared or last moved (each mic waits on its own: the page moving its docked mic never holds the
+  toolbar's or the sheet's), and a press where the narration card just lay waits as under Sheet
+  buttons; a press that began earlier, or anywhere else, never starts or stops a recording. (A keyboard
   or assistive click needs the shell's focus on the mic, which the page can't give.) This doesn't stop
   a page that predicts where the owner will tap after a pause; the recording state and its Cancel then
   show at once. The page can only name a part, its Send's spot and whether its box has text, so its

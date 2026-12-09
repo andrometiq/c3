@@ -28,9 +28,10 @@
 // again, and the part's thread, reopened, says it, as does the sheet the card's own "Open the chat" opens; the words
 // sent again from that thread end it once C3 took them, and every file with them (a resend C3 refuses, even its second
 // file only, or a tap on the page's quick answer, leaves it; a resend never ends a newer command's card), and an "Open
-// the chat" refused while the owner records elsewhere keeps it. As the card goes from over another
-// part's sheet, that sheet's buttons wait again, and with no sheet open the page's docked mic under it does: a second
-// tap on its close, or a press as it fades, takes none of the page's quick answers and starts no recording. The card fades
+// the chat" refused while the owner records elsewhere keeps it. As the card goes, a press where it lay waits (its
+// shadow): a second tap on its close, or a press as it fades, takes none of the page's quick answers and starts no
+// recording; a press elsewhere (the sheet's mic, the toolbar's) counts at once, and each mic waits on its own, so the
+// page moving its docked mic holds no other. The card fades
 // 45 s after it is done, and only the owner hearing its answer holds it, never the page's c3.speak (the shell's clock is
 // moved on, so no case waits the 45 s out). A file over 20 MB picked
 // in a command bar leaves no tray: the words typed next go as the command. A selection's row that gains its picture in
@@ -1739,6 +1740,81 @@ try {
     `the answer's card, no sheet; the owner plays the answer: 50 s on while it plays -> card ${holdPlay.during ? "shown" : "GONE"}; it ends, 40 s on -> `
     + `${holdPlay.after40 ? "shown" : "GONE"}, 46 s on -> ${holdPlay.after46 ? "STILL SHOWN" : "gone"}`);
   if (await shown("narration")) await click(await center("#narration-close"));
+
+  // The card's going makes only a press where it lay wait: elsewhere the owner's press counts at once. cardhold: the card
+  // over part one's sheet, clear of its composer; the owner closes the card and 250 ms later holds the sheet's mic for
+  // 2 s: a voice note goes. toolhold: the answer's card, no sheet, the page's docked mic far from the card; the owner
+  // closes the card and 150 ms later holds the toolbar's mic: it records. dockstorm: the page moves its docked mic every
+  // 300 ms; the owner's tap on the toolbar's mic records (each mic waits on its own).
+  const anyRecording = () => inShell(`["mic", "chat-mic", "magic-mic"].some((id) => document.getElementById(id).ariaPressed === "true")`);
+  const voiceNotesSince = (from) => received().slice(from).map((line) => line.Text.split("\n")[0]).filter((head) => /\] Voice note:/.test(head));
+  /** Ends whatever recording a case left, and the bar and the card it left. */
+  async function tidyVoice() {
+    for (let i = 0; i < 3 && (await anyRecording()); i++) {
+      await sleep(700);
+      const cancel = (await shown("chat-cancel")) ? "#chat-cancel" : (await shown("cancel")) ? "#cancel" : null;
+      if (cancel) await click(await center(cancel));
+      await sleep(300);
+    }
+    await tidyBack();
+    if (await shown("chat")) { await closeBar(); await sleep(400); }
+  }
+  await refusedCommandOnTwo();
+  await inFrame(`c3.chat("one", { title: "Sent", ask: "Your change is on its way." }).then(() => true, () => true)`);
+  await until(async () => (await shown("chat")) && (await text("chat-title")) === "Sent", "the page's sheet on part one");
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await sleep(1000); // that sheet has sat still
+  const sheetMicSpot = await center("#chat-mic");
+  const cardHold = { card: await cardNow(), micClear: (await inShell(`document.elementFromPoint(${sheetMicSpot.x}, ${sheetMicSpot.y})?.closest("button")?.id ?? null`)) === "chat-mic" };
+  const cardHoldFrom = received().length;
+  await click(await center("#narration-close")); // the click waits 150 ms after the press
+  await sleep(100);
+  await mouse("mousePressed", sheetMicSpot.x, sheetMicSpot.y, 1);
+  await sleep(1000);
+  cardHold.during = await anyRecording();
+  await sleep(1000);
+  await mouse("mouseReleased", sheetMicSpot.x, sheetMicSpot.y);
+  await until(() => voiceNotesSince(cardHoldFrom).length > 0, "the held voice note", 10000).catch(() => {});
+  cardHold.sent = voiceNotesSince(cardHoldFrom);
+  await tidyVoice();
+  report(cardHold.card.isShown && cardHold.micClear && cardHold.during && cardHold.sent.length === 1 && cardHold.sent[0].startsWith("[board plan · one · msg "), "cardhold",
+    `the "Not sent" card ${cardHold.card.isShown ? "shown" : "HIDDEN"} over part one's sheet, its mic clear of the card ${cardHold.micClear}; the owner closed the card and 250 ms later `
+    + `held the sheet's mic 2 s -> ${cardHold.during ? "recording" : "NOT RECORDING"}, at the session ${JSON.stringify(cardHold.sent)}`);
+  await answeredCard();
+  await inFrame(`c3.focus("one", { dock: { x: 90, y: 230, width: 52, height: 52 }, hasText: false }).then(() => true, () => true)`);
+  await until(() => shown("mic"), "the docked mic far from the card", 5000).catch(() => {});
+  await sleep(1500); // long past the docked mic's settle time
+  const toolSpot = await center("#magic-mic");
+  const toolHold = { card: await cardNow(), dock: await shown("mic") };
+  const toolHoldFrom = received().length;
+  await click(await center("#narration-close"));
+  await mouse("mousePressed", toolSpot.x, toolSpot.y, 1);
+  await sleep(1000);
+  toolHold.during = await anyRecording();
+  await sleep(1000);
+  await mouse("mouseReleased", toolSpot.x, toolSpot.y);
+  await until(() => voiceNotesSince(toolHoldFrom).length > 0, "the toolbar's voice command", 10000).catch(() => {});
+  toolHold.sent = voiceNotesSince(toolHoldFrom).length;
+  await until(async () => (await shown("narration")) && !(await text("narration-text")).startsWith("Sending"), "the card past sending", 15000).catch(() => {});
+  await tidyVoice();
+  await inFrame(`c3.focus(null).then(() => true, () => true)`);
+  report(toolHold.card.isShown && toolHold.dock && toolHold.during && toolHold.sent === 1, "toolhold",
+    `the answer's card, no sheet, the page's docked mic far from it ${toolHold.dock ? "shown" : "HIDDEN"}; the owner closed the card and 150 ms later held the toolbar's mic 2 s -> `
+    + `${toolHold.during ? "recording" : "NOT RECORDING"}, ${toolHold.sent} voice command at the session`);
+  await sleep(1500); // the toolbar docks again
+  await inFrame(`(() => { let n = 0; window.__dockStorm = setInterval(() => c3.focus("one", { dock: { x: 60 + (n++ % 2) * 60, y: 230, width: 52, height: 52 }, hasText: false })
+    .catch(() => {}), 300); return true; })()`);
+  await until(() => shown("mic"), "the page's moving docked mic", 5000).catch(() => {});
+  await sleep(1200);
+  const stormDock = await shown("mic");
+  await click(await center("#magic-mic"));
+  await until(anyRecording, "the toolbar's recording", 3000).catch(() => {});
+  const dockStorm = { dock: stormDock, recording: await anyRecording() };
+  await inFrame(`(clearInterval(window.__dockStorm), true)`);
+  await tidyVoice();
+  await inFrame(`c3.focus(null).then(() => true, () => true)`);
+  report(dockStorm.dock && dockStorm.recording, "dockstorm",
+    `the page moves its docked mic every 300 ms (${dockStorm.dock ? "shown" : "HIDDEN"}); the owner's tap on the toolbar's mic -> ${dockStorm.recording ? "recording" : "NOT RECORDING"}`);
 
   // The page's quote never reaches the Magic Pencil's command bar: the bar neither shows nor sends it, and it waits for the
   // part's next ordinary comment. A quote C3 won't pass on (one that reads as C3's own header) gets that comment refused

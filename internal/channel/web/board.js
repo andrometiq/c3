@@ -169,7 +169,9 @@
   let recording = null; // {part, started, isOpening, stop(isCancelled)} while the mic is on
   let voiceKeys = 0;
   let isClosing = false; // Make read-only is waiting for the voice acts on their way
-  let micSettlesAt = 0; // a press on a mic that began before this performance.now() is ignored
+  const micSettles = new Map(); // mic -> {at}: a press on that mic that began before this performance.now() is ignored
+  let cardGone = null; // {box, at}: where the narration card lay as it went, and until when a press there is dropped
+  let isShadowPress = false; // the last primary press began where the card just lay
   let micPress = null; // {mic, at}: the last trusted pointerdown on a mic, which its click must follow
   let sheetSettlesAt = 0; // a press on a sheet button that began before this performance.now() is ignored
   let sheetChangesSettleAt = 0; // the same after the page last changed the open sheet: Enter in its box is ignored until then
@@ -417,14 +419,18 @@
   // The settle time runs from the second animation frame after a change, once a frame showing it has been handed over:
   // a page that shares the shell's thread (phones keep the frame in process) can't use the time up by holding the
   // thread busy before the change is even drawn. Until then the wait has no end.
-  let micMark = 0, sheetMark = 0, isChangePending = false;
+  let sheetMark = 0, isChangePending = false;
   const afterPaint = (run) => requestAnimationFrame(() => requestAnimationFrame(run));
-  /** A mic that just appeared or moved waits MIC_SETTLE_MS before it takes a tap. */
-  function settleMic() {
-    const mark = ++micMark;
-    micSettlesAt = Infinity;
-    afterPaint(() => { if (mark === micMark) micSettlesAt = performance.now() + MIC_SETTLE_MS; });
+  /** Each of mics just appeared or moved: it waits MIC_SETTLE_MS before it takes a tap. Each mic has its own wait, so
+   *  the page moving its docked mic never holds the toolbar's or the sheet's. */
+  function settleMic(...mics) {
+    for (const mic of mics) {
+      const wait = { at: Infinity };
+      micSettles.set(mic, wait);
+      afterPaint(() => { if (micSettles.get(mic) === wait) micSettles.set(mic, { at: performance.now() + MIC_SETTLE_MS }); });
+    }
   }
+  const micSettlesAt = (mic) => micSettles.get(mic)?.at ?? 0;
 
   /** When a press really began: the input's own time, not when a busy thread got round to it. */
   const pressTime = (event) => Math.min(performance.now(), event.timeStamp);
@@ -440,7 +446,7 @@
       if (isChangePending) sheetChangesSettleAt = sheetSettlesAt;
       isChangePending = false;
     });
-    settleMic();
+    settleMic(controls.chatMic);
   }
 
   function drawClock() {
@@ -465,7 +471,7 @@
     const mic = micBox(frameBox);
     place(controls.mic, mic);
     const spot = [mic.left, mic.top, mic.width].map(Math.round).join();
-    if (spot !== placedMic) settleMic(); // it appeared or the page moved it
+    if (spot !== placedMic) settleMic(controls.mic); // it appeared or the page moved it
     placedMic = spot;
     controls.mic.disabled = recording ? recording.isOpening : isClosing;
     controls.mic.ariaPressed = String(Boolean(recording));
@@ -921,7 +927,7 @@
   function drawMagic() {
     const wasHidden = controls.magic.hidden;
     controls.magic.hidden = !state || state.closed || Boolean(chat) || Boolean(camera);
-    if (wasHidden && !controls.magic.hidden) settleMic(); // its mic just came into view, perhaps under a finger
+    if (wasHidden && !controls.magic.hidden) settleMic(controls.magicMic); // its mic just came into view, perhaps under a finger
     controls.pencilFreeform.ariaPressed = String(drawing?.kind === "freeform" && !drawing.isDrawn);
     controls.pencilRectangle.ariaPressed = String(drawing?.kind === "rectangle" && !drawing.isDrawn);
     controls.magicMic.ariaPressed = String(Boolean(recording));
@@ -1544,10 +1550,11 @@
     clearTimeout(narrationTimer);
     narrationTimer = 0;
     fadeKey = null;
-    // The card lay over the open sheet and goes (its fade comes at a time the page can tell): the buttons it uncovers wait.
+    // The card goes (closed, or its fade at a time the page can tell) from over what the page may have put under it (its
+    // sheet's quick answers, its docked mic and that mic's Cancel): its shadow drops a press where it lay, nowhere else.
     if (narration && !controls.narration.hidden) {
-      if (chat) settleSheet();
-      else if (!controls.mic.hidden) settleMic(); // no sheet: the page's docked mic, which it may have put under the card
+      const gone = cardGone = { box: controls.narration.getBoundingClientRect(), at: Infinity };
+      afterPaint(() => { if (cardGone === gone) cardGone = { ...gone, at: performance.now() + MIC_SETTLE_MS }; });
     }
     narration = null;
     controls.narration.hidden = true;
@@ -2022,7 +2029,7 @@
     controls.chatRecorder.hidden = !isRecording;
     controls.chatSend.hidden = isRecording || !hasText || state.closed;
     controls.chatMic.hidden = !isRecording && (hasText || state.closed);
-    if (wasMicHidden && !controls.chatMic.hidden) settleMic();
+    if (wasMicHidden && !controls.chatMic.hidden) settleMic(controls.chatMic);
     controls.chatMic.disabled = recording ? recording.isOpening : isClosing;
     controls.chatMic.ariaPressed = String(isRecording);
     controls.chatSend.disabled = controls.chatAttach.disabled = controls.chatCamera.disabled = pendingActs.has(chat.part) || sendingTrays.has(chat.part);
@@ -2765,7 +2772,7 @@
     micPress = null;
     clearTimeout(press?.timer);
     if (!event.isTrusted || press?.isHold) return; // a hold started (and sent) it already
-    if (press ? press.mic !== event.currentTarget || press.at < micSettlesAt : event.detail !== 0) return;
+    if (press ? press.mic !== event.currentTarget || press.at < micSettlesAt(press.mic) : event.detail !== 0) return;
     if (!canRecord) return notify("Voice needs the HTTPS link.", false);
     if (recording) recording.stop(false);
     else beginTalk(event.currentTarget);
@@ -2802,12 +2809,33 @@
     if (box === viewportSeen) return; // the same change told twice (the window's event and the visual viewport's)
     viewportSeen = box;
     if (chat) settleSheet();
-    else settleMic(); // the toolbar and its mic ride the viewport's bottom too
+    else settleMic(controls.mic, controls.magicMic); // the toolbar and its mic ride the viewport's bottom too
   };
   addEventListener("resize", onViewportMove);
   globalThis.visualViewport?.addEventListener("resize", onViewportMove);
   globalThis.visualViewport?.addEventListener("scroll", onViewportMove);
   addEventListener("pointerdown", onViewportMove, true); // a press that comes before the resize event is judged against the viewport as it now stands
+  // The narration card's shadow (hideNarration casts it; the page can't): a primary press that began inside the box where
+  // the card lay, before MIC_SETTLE_MS after the paint without it, is dropped at its click, before any of the shell's own
+  // listeners (the sheet's guard, a mic, Cancel), and starts no hold. So a second tap on the card's close, or a press just
+  // as it fades, never lands on what the page put under it; a press anywhere else waits for nothing.
+  addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary) return;
+    const box = cardGone?.box;
+    isShadowPress = event.isTrusted && event.button === 0 && Boolean(box) && pressTime(event) < cardGone.at
+      && event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+  }, true);
+  addEventListener("click", (event) => {
+    if (event.detail === 0) return; // a key or assistive click: no press to judge
+    const isDropped = isShadowPress;
+    isShadowPress = false;
+    if (!isDropped) return;
+    sheetPress = null;
+    clearTimeout(micPress?.timer);
+    micPress = null;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+  }, true);
   controls.chat.addEventListener("click", (event) => {
     const button = event.target.closest?.("button");
     if (!button) { sheetPress = null; return; } // a press on the box or the thread is spent here
@@ -2818,7 +2846,7 @@
   function onMicPress(event) {
     clearTimeout(micPress?.timer);
     micPress = event.isTrusted ? { mic: event.currentTarget, at: pressTime(event) } : null;
-    if (!micPress || event.button > 0 || recording || micPress.at < micSettlesAt || !canRecord) return; // while recording, a press is a tap: it sends
+    if (!micPress || event.button > 0 || recording || micPress.at < micSettlesAt(micPress.mic) || isShadowPress || !canRecord) return; // while recording, a press is a tap: it sends
     const { mic, at } = micPress;
     micPress = { ...micPress, pointerId: event.pointerId };
     const timer = setTimeout(() => {

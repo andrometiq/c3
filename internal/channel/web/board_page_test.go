@@ -205,7 +205,7 @@ func TestOnlyTheShellsOwnButtonOpensTheMicrophone(t *testing.T) {
 	if talks := regexp.MustCompile(`beginTalk\([^)]*\)`).FindAllString(shell, -1); strings.Join(talks, " ") != "beginTalk(event.currentTarget) beginTalk(mic) beginTalk(mic)" ||
 		trusted < 0 || strings.Index(tap, "beginTalk(event.currentTarget)") < trusted ||
 		!strings.Contains(press, "micPress = event.isTrusted ? { mic: event.currentTarget, at: pressTime(event) } : null;") ||
-		!strings.Contains(press, "if (!micPress || event.button > 0 || recording || micPress.at < micSettlesAt || !canRecord) return;") {
+		!strings.Contains(press, "if (!micPress || event.button > 0 || recording || micPress.at < micSettlesAt(micPress.mic) || isShadowPress || !canRecord) return;") {
 		t.Fatalf("beginTalk calls %q: want only a trusted tap (onMicTap) or a trusted, settled hold (onMicPress)", talks)
 	}
 	if strings.Count(shell, "onMicTap") != 2 || !strings.Contains(shell, `for (const mic of [controls.mic, controls.chatMic, controls.magicMic]) {
@@ -388,30 +388,44 @@ func TestPageCannotPlaceTheMicOverTheShellsOwnControls(t *testing.T) {
 
 // A page chooses when the chat sheet opens and, for a page that draws its own
 // chat, where the docked mic sits. So a press on a mic counts only if it went
-// down on that mic at least 500 ms after the mic appeared or last moved: a
-// press that began earlier, or elsewhere, never starts a recording.
+// down on that mic at least 500 ms after that mic appeared or last moved: a
+// press that began earlier, or elsewhere, never starts a recording. Each mic
+// waits on its own, so the page moving its docked mic never holds the
+// toolbar's or the sheet's (no call settles every mic at once).
 func TestAMicPressCountsOnlyIfItBeganOnTheSettledMic(t *testing.T) {
 	shell := readPage(t, "board.js")
-	if !strings.Contains(shell, "const MIC_SETTLE_MS = 500;") || !strings.Contains(functionBody(t, shell, "function settleMic("), "micSettlesAt = performance.now() + MIC_SETTLE_MS; });") {
-		t.Fatal("board.js has no 500 ms settle time for its mic")
+	settle := functionBody(t, shell, "function settleMic(")
+	if !strings.Contains(shell, "const MIC_SETTLE_MS = 500;") || !strings.Contains(settle, "function settleMic(...mics) {") ||
+		!strings.Contains(settle, "afterPaint(() => { if (micSettles.get(mic) === wait) micSettles.set(mic, { at: performance.now() + MIC_SETTLE_MS }); });") ||
+		!strings.Contains(shell, "const micSettlesAt = (mic) => micSettles.get(mic)?.at ?? 0;") {
+		t.Fatal("board.js has no 500 ms settle time of each mic's own")
+	}
+	if calls := regexp.MustCompile(`settleMic\(([^)]*)\)`).FindAllStringSubmatch(shell, -1); len(calls) != 6 {
+		t.Errorf("settleMic appears %d times, want its definition and five calls", len(calls))
+	} else {
+		for _, call := range calls[1:] {
+			if !strings.HasPrefix(call[1], "controls.") {
+				t.Errorf("settleMic(%s) doesn't name the mics it settles", call[1])
+			}
+		}
 	}
 	if !strings.Contains(functionBody(t, shell, "function onMicPress("), "micPress = event.isTrusted ? { mic: event.currentTarget, at: pressTime(event) } : null;") ||
 		!strings.Contains(shell, `for (const mic of [controls.mic, controls.chatMic, controls.magicMic]) {
     mic.addEventListener("pointerdown", onMicPress);`) {
 		t.Error("a mic press isn't timed when it goes down")
 	}
-	if !strings.Contains(functionBody(t, shell, "function drawMagic("), "if (wasHidden && !controls.magic.hidden) settleMic();") {
+	if !strings.Contains(functionBody(t, shell, "function drawMagic("), "if (wasHidden && !controls.magic.hidden) settleMic(controls.magicMic);") {
 		t.Error("the toolbar's mic takes a tap right after the toolbar comes into view")
 	}
-	if !strings.Contains(functionBody(t, shell, "function onMicTap("), "if (press ? press.mic !== event.currentTarget || press.at < micSettlesAt : event.detail !== 0) return;") {
+	if !strings.Contains(functionBody(t, shell, "function onMicTap("), "if (press ? press.mic !== event.currentTarget || press.at < micSettlesAt(press.mic) : event.detail !== 0) return;") {
 		t.Error("a tap on the mic is judged by something other than where and when its press began")
 	}
-	if !strings.Contains(functionBody(t, shell, "function drawVoice("), "if (spot !== placedMic) settleMic(); // it appeared or the page moved it") {
+	if !strings.Contains(functionBody(t, shell, "function drawVoice("), "if (spot !== placedMic) settleMic(controls.mic); // it appeared or the page moved it") {
 		t.Error("the docked mic takes a tap right after it appears or moves")
 	}
 	if !strings.Contains(functionBody(t, shell, "function openChat("), "if (isNew || isReshaped) settleSheet(isNew);") ||
-		!strings.Contains(functionBody(t, shell, "function settleSheet("), "settleMic();") ||
-		!strings.Contains(functionBody(t, shell, "function drawComposer("), "if (wasMicHidden && !controls.chatMic.hidden) settleMic();") {
+		!strings.Contains(functionBody(t, shell, "function settleSheet("), "settleMic(controls.chatMic);") ||
+		!strings.Contains(functionBody(t, shell, "function drawComposer("), "if (wasMicHidden && !controls.chatMic.hidden) settleMic(controls.chatMic);") {
 		t.Error("the chat sheet's mic takes a tap right after the sheet opens or the mic comes back")
 	}
 }
@@ -438,7 +452,7 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	if !strings.Contains(shell, `addEventListener("resize", onViewportMove);`) ||
 		!strings.Contains(shell, `globalThis.visualViewport?.addEventListener("resize", onViewportMove);`) ||
 		!strings.Contains(shell, `if (chat) settleSheet();
-    else settleMic();`) || strings.Contains(shell, "isShellPointerDown") {
+    else settleMic(controls.mic, controls.magicMic);`) || strings.Contains(shell, "isShellPointerDown") {
 		t.Error("the sheet or the toolbar doesn't settle when the viewport changes")
 	}
 	// Enter in the box waits out a change the page made to the open sheet (a swapped quote, say).
@@ -452,7 +466,7 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	// the viewport's resize event is judged against the viewport as it stands.
 	if !strings.Contains(shell, "const afterPaint = (run) => requestAnimationFrame(() => requestAnimationFrame(run));") ||
 		!strings.Contains(functionBody(t, shell, "function settleSheet("), "sheetSettlesAt = Infinity;") ||
-		!strings.Contains(functionBody(t, shell, "function settleMic("), "micSettlesAt = Infinity;") ||
+		!strings.Contains(functionBody(t, shell, "function settleMic("), "const wait = { at: Infinity };") ||
 		!strings.Contains(shell, "const pressTime = (event) => Math.min(performance.now(), event.timeStamp);") ||
 		!strings.Contains(shell, `addEventListener("pointerdown", onViewportMove, true);`) ||
 		!strings.Contains(shell, "let viewportSeen = viewportNow();") {
@@ -478,13 +492,13 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function receive("), "if (data.from_page && data.part === chat?.part) settleSheet();") {
 		t.Error("the page's own act redraws the open sheet without a new wait")
 	}
-	// C3's narration card going from over the open sheet (a tap on its close, its fade at a time the page can tell)
-	// uncovers buttons the page chose: they wait again. With no sheet open it may lie over the page's docked mic, whose
-	// spot the page picked: that mic waits again.
-	if !strings.Contains(functionBody(t, shell, "function hideNarration("), `if (narration && !controls.narration.hidden) {
-      if (chat) settleSheet();
-      else if (!controls.mic.hidden) settleMic();`) {
-		t.Error("the sheet's buttons, or the docked mic, under the narration card take a press the moment the card goes")
+	// C3's narration card going (a tap on its close, its fade at a time the page can tell) uncovers what the page chose
+	// to put under it: the sheet's buttons, its docked mic and that mic's Cancel. A press where the card lay waits
+	// (TestTheCardsShadowDropsAPressWhereItLay); nothing else does.
+	if hide := functionBody(t, shell, "function hideNarration("); !strings.Contains(hide, `if (narration && !controls.narration.hidden) {
+      const gone = cardGone = { box: controls.narration.getBoundingClientRect(), at: Infinity };
+      afterPaint(() => { if (cardGone === gone) cardGone = { ...gone, at: performance.now() + MIC_SETTLE_MS }; });`) || strings.Contains(hide, "settle") {
+		t.Error("the card's going doesn't cast its shadow where it lay, or makes buttons elsewhere wait")
 	}
 	// The page chooses when its crop comes and the network when its upload fails: each redraw of the reply bar they
 	// cause waits again. A thread picture's box is fixed before it loads, so its row never grows when it lands.
@@ -526,6 +540,43 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	}
 	if !strings.Contains(finish, "recording.stop(true);\n        if (chat?.part === part) settleSheet();") {
 		t.Error("a recording into a refused selection ends in the open bar without a new wait")
+	}
+}
+
+// The narration card's shadow: only hideNarration casts it (the page can't),
+// and a primary press that began inside the box where the card lay, before
+// MIC_SETTLE_MS after the paint without it, is dropped at its click on the
+// window's capture, before the sheet's guard and every shell button (a mic,
+// Cancel), and starts no hold. The verdict is spent on that click; a keyboard
+// or assistive click (detail 0) isn't judged by it.
+func TestTheCardsShadowDropsAPressWhereItLay(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if strings.Count(shell, "cardGone = {") != 2 || strings.Count(functionBody(t, shell, "function hideNarration("), "cardGone = {") != 2 {
+		t.Error("something other than the card's going casts its shadow")
+	}
+	if !strings.Contains(shell, `addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary) return;
+    const box = cardGone?.box;
+    isShadowPress = event.isTrusted && event.button === 0 && Boolean(box) && pressTime(event) < cardGone.at
+      && event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+  }, true);`) {
+		t.Error("a press isn't judged against where the card lay and when it went")
+	}
+	if !strings.Contains(shell, `addEventListener("click", (event) => {
+    if (event.detail === 0) return; // a key or assistive click: no press to judge
+    const isDropped = isShadowPress;
+    isShadowPress = false;
+    if (!isDropped) return;
+    sheetPress = null;
+    clearTimeout(micPress?.timer);
+    micPress = null;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+  }, true);`) {
+		t.Error("a click whose press began in the card's shadow reaches a shell button")
+	}
+	if !strings.Contains(functionBody(t, shell, "function onMicPress("), "|| isShadowPress ||") {
+		t.Error("a hold starts from a press in the card's shadow")
 	}
 }
 
