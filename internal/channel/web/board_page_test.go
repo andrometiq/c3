@@ -319,6 +319,24 @@ func TestOnlyTheOwnersHearingHoldsTheCard(t *testing.T) {
 	}
 }
 
+// During a docked recording the mic and its Cancel stay where the recording
+// began: micBox reads the dock the recording took at its start, and the
+// page's later docks (still kept in composer) apply when it ends. So the page
+// can neither move Cancel under the owner's finger nor keep the mic's send
+// waiting by moving it.
+func TestADockedRecordingKeepsItsDock(t *testing.T) {
+	shell := readPage(t, "board.js")
+	start := functionBody(t, shell, "async function startRecording(")
+	if !strings.Contains(start, "const opening = { part, started: performance.now(), isOpening: true, dock: composer.dock, stop: () => {") ||
+		!strings.Contains(start, "recording = record(part, stream, opening.dock);") ||
+		!strings.Contains(functionBody(t, shell, "function record("), "return { part, started, isOpening: false, sel, dock, stop: finish };") {
+		t.Error("a recording doesn't keep the dock it began with")
+	}
+	if !strings.Contains(functionBody(t, shell, "function micBox("), "const dock = (recording ? recording.dock : composer.dock) ?? corner;") {
+		t.Error("the page's dock moves a recording's mic and Cancel")
+	}
+}
+
 // The status panel's Close is "Make read-only", and its confirm says what it does.
 func TestMakeReadOnlySaysItIsForGood(t *testing.T) {
 	panel := regexp.MustCompile(`<div id="panel" popover>.*?</div>`).FindString(readPage(t, "board.html"))
@@ -535,7 +553,7 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	finish := functionBody(t, shell, "async function finishPencil(")
 	if !strings.Contains(finish, "if (selected?.key === key) {\n        if (isMine()) stopPencil();") ||
 		!strings.Contains(finish, "} else if (recording?.sel === sel) {") ||
-		!strings.Contains(functionBody(t, shell, "function record("), "return { part, started, isOpening: false, sel, stop: finish };") {
+		!strings.Contains(functionBody(t, shell, "function record("), "return { part, started, isOpening: false, sel, dock, stop: finish };") {
 		t.Error("a refused selection whose shape was put down is never told, and a recording into it goes on")
 	}
 	if !strings.Contains(finish, "recording.stop(true);\n        if (chat?.part === part) settleSheet();") {

@@ -33,7 +33,8 @@
 // recording; a press elsewhere (the sheet's mic, the toolbar's) counts at once, and each mic waits on its own, so the
 // page moving its docked mic holds no other. The card fades
 // 45 s after it is done, and only the owner hearing its answer holds it, never the page's c3.speak (the shell's clock is
-// moved on, so no case waits the 45 s out). A file over 20 MB picked
+// moved on, so no case waits the 45 s out). During a docked recording the mic and its Cancel stay where it began. A
+// file over 20 MB picked
 // in a command bar leaves no tray: the words typed next go as the command. A selection's row that gains its picture in
 // a thread that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop)
 // makes the sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber
@@ -1815,6 +1816,68 @@ try {
   await inFrame(`c3.focus(null).then(() => true, () => true)`);
   report(dockStorm.dock && dockStorm.recording, "dockstorm",
     `the page moves its docked mic every 300 ms (${dockStorm.dock ? "shown" : "HIDDEN"}); the owner's tap on the toolbar's mic -> ${dockStorm.recording ? "recording" : "NOT RECORDING"}`);
+
+  // During a docked recording the mic and its Cancel stay where the recording began; the page's later docks apply when
+  // it ends. dockcancel: the answer's card, no sheet; the owner records with the docked mic far from the card, and the
+  // page then docks so that Cancel would lie under the card's close: nothing moves, so the owner's double tap on the
+  // close leaves the recording on, Cancel then ends it, and the mic goes to the page's last spot. dockrecstorm: the page
+  // moves its dock every 300 ms during a docked recording: the mic stays put and the first tap on it sends the note.
+  const boxNow = (id) => inShell(`(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(); })()`);
+  const dockedClock = () => text("clock");
+  await answeredCard();
+  await inFrame(`c3.focus("one", { dock: { x: 90, y: 230, width: 52, height: 52 }, hasText: false }).then(() => true, () => true)`);
+  await until(() => shown("mic"), "the docked mic far from the card", 5000).catch(() => {});
+  await sleep(1500); // long past the docked mic's settle time
+  const cancelFrom = received().length;
+  await click(await center("#mic"));
+  await until(async () => (await dockRecording()) && (await dockedClock()) !== "", "the docked recording", 8000).catch(() => {});
+  await sleep(1200);
+  const closeSpot = await center("#narration-close");
+  const pageFrame = await inShell(`(() => { const r = document.getElementById("page").getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
+  const began = { mic: await boxNow("mic"), cancel: await boxNow("cancel"), card: await shown("narration") };
+  await inFrame(`c3.focus("one", { dock: { x: 20, y: ${Math.round(closeSpot.y - pageFrame.y - 24)}, width: 48, height: 48 }, hasText: false }).then(() => true, () => true)`);
+  await sleep(1500); // where the moved mic would have sat still under the card
+  const moved = { mic: await boxNow("mic"), cancel: await boxNow("cancel"),
+    atClose: await inShell(`[...new Set(document.elementsFromPoint(${closeSpot.x}, ${closeSpot.y}).map((e) => e.closest("button")?.id || e.id).filter(Boolean))].slice(0, 5)`) };
+  await press(closeSpot);
+  await sleep(150);
+  await press(closeSpot);
+  const clockThen = await dockedClock();
+  await sleep(1500);
+  const afterTaps = { recording: await dockRecording(), clock: [clockThen, await dockedClock()], card: await shown("narration") };
+  await sleep(600);
+  if (afterTaps.recording) await click(await center("#cancel"));
+  await sleep(800);
+  const ended = { recording: await dockRecording(), sent: voiceNotesSince(cancelFrom).length, mic: (await shown("mic")) ? await center("#mic") : null };
+  await cancelDocked();
+  report(began.card && moved.mic === began.mic && moved.cancel === began.cancel && !moved.atClose.includes("cancel") && afterTaps.recording && afterTaps.clock[0] !== afterTaps.clock[1]
+    && !afterTaps.card && !ended.recording && ended.sent === 0 && Boolean(ended.mic) && Math.abs(ended.mic.x - (pageFrame.x + 44)) <= 3 && Math.abs(ended.mic.y - closeSpot.y) <= 3, "dockcancel",
+  `the answer's card, a docked recording far from it (mic ${began.mic}, Cancel ${began.cancel}); the page docked under the card's close -> mic ${moved.mic}, Cancel ${moved.cancel}, `
+    + `at the close ${JSON.stringify(moved.atClose)}; two taps there 150 ms apart -> recording ${afterTaps.recording}, clock ${JSON.stringify(afterTaps.clock)}, card ${afterTaps.card ? "SHOWN" : "gone"}; `
+    + `Cancel 600 ms later -> recording ${ended.recording}, ${ended.sent} voice notes; the mic then at ${ended.mic ? `${Math.round(ended.mic.x)},${Math.round(ended.mic.y)}` : "HIDDEN"} `
+    + `(the page's last spot: ${Math.round(pageFrame.x + 44)},${Math.round(closeSpot.y)})`);
+  await inFrame(`c3.focus("one", { dock: { x: 90, y: 230, width: 52, height: 52 }, hasText: false }).then(() => true, () => true)`);
+  await sleep(1500); // the moved mic has sat still
+  const stormFrom = received().length;
+  await click(await center("#mic"));
+  await until(async () => (await dockRecording()) && (await dockedClock()) !== "", "the docked recording", 8000).catch(() => {});
+  await sleep(1000);
+  const stormBegan = await boxNow("mic");
+  const stormSpot = await center("#mic");
+  await inFrame(`(() => { let n = 0; window.__recStorm = setInterval(() => c3.focus("one", { dock: { x: 30 + (n++ % 2) * 120, y: 230 + (n % 3) * 40, width: 52, height: 52 }, hasText: false })
+    .catch(() => {}), 300); return true; })()`);
+  await sleep(1300);
+  const stormMic = await boxNow("mic");
+  await press(stormSpot);
+  await until(() => voiceNotesSince(stormFrom).length > 0, "the docked voice note", 10000).catch(() => {});
+  const recStorm = { began: stormBegan, during: stormMic, recording: await dockRecording(), sent: voiceNotesSince(stormFrom) };
+  await inFrame(`(clearInterval(window.__recStorm), true)`);
+  await cancelDocked();
+  await inFrame(`c3.focus(null).then(() => true, () => true)`);
+  report(recStorm.began === recStorm.during && !recStorm.recording && recStorm.sent.length === 1 && /^\[board plan · one · msg \d+\] Voice note:/.test(recStorm.sent[0]), "dockrecstorm",
+    `a docked recording (mic ${recStorm.began}); the page docks elsewhere every 300 ms -> mic ${recStorm.during}; the owner's first tap on the mic -> recording ${recStorm.recording}, `
+    + `at the session ${JSON.stringify(recStorm.sent)}`);
+  if (await shown("narration")) await click(await center("#narration-close"));
 
   // The page's quote never reaches the Magic Pencil's command bar: the bar neither shows nor sends it, and it waits for the
   // part's next ordinary comment. A quote C3 won't pass on (one that reads as C3's own header) gets that comment refused

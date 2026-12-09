@@ -455,7 +455,9 @@ can still be heard.
   appeared or last moved (each mic waits on its own: the page moving its docked mic never holds the
   toolbar's or the sheet's), and a press where the narration card just lay waits as under Sheet
   buttons; a press that began earlier, or anywhere else, never starts or stops a recording. (A keyboard
-  or assistive click needs the shell's focus on the mic, which the page can't give.) This doesn't stop
+  or assistive click needs the shell's focus on the mic, which the page can't give.) During a docked
+  recording the mic and its Cancel stay where the recording began: the page's later spots apply when it
+  ends, so it can't move Cancel under the owner's finger or keep the mic's send waiting. This doesn't stop
   a page that predicts where the owner will tap after a pause; the recording state and its Cancel then
   show at once. The page can only name a part, its Send's spot and whether its box has text, so its
   script can never hear the owner or send a voice act. A spot that isn't four finite numbers is

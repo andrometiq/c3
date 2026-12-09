@@ -166,7 +166,7 @@
   // or c3.focus for a page that draws its own chat, with where its Send sits); a recording keeps its part.
   const canRecord = Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
   let composer = { part: null, dock: null, hasText: false }; // c3.focus: dock is the page's Send in frame CSS pixels, or null
-  let recording = null; // {part, started, isOpening, stop(isCancelled)} while the mic is on
+  let recording = null; // {part, started, isOpening, dock, stop(isCancelled)} while the mic is on
   let voiceKeys = 0;
   let isClosing = false; // Make read-only is waiting for the voice acts on their way
   const micSettles = new Map(); // mic -> {at}: a press on that mic that began before this performance.now() is ignored
@@ -485,10 +485,12 @@
 
   /** Where the docked mic goes: centred on the page's Send spot, mapped through the frame's box, as a circle MIC.minPx to
    *  MIC.maxPx wide, inside the frame's visible box, its row below the status circle. So no page can put it out of
-   *  sight, cover the circle with it or with the recording bar beside it, or shrink or blow up the shell's control. */
+   *  sight, cover the circle with it or with the recording bar beside it, or shrink or blow up the shell's control.
+   *  While it records it stays at the spot the recording began with: the page can't move it or its Cancel under a
+   *  finger, nor keep its send waiting; the page's later spot applies when the recording ends. */
   function micBox(frameBox) {
     const corner = { x: frameBox.width - MIC.cornerPx - MIC.defaultPx, y: frameBox.height - MIC.cornerPx - MIC.defaultPx, width: MIC.defaultPx, height: MIC.defaultPx };
-    const dock = composer.dock ?? corner;
+    const dock = (recording ? recording.dock : composer.dock) ?? corner; // a recording's mic and Cancel stay where it began
     const size = clamp(Math.min(dock.width, dock.height), MIC.minPx, MIC.maxPx);
     const view = visibleBox(frameBox);
     const left = clamp(frameBox.left + dock.x + (dock.width - size) / 2, view.left, view.right - size);
@@ -520,7 +522,8 @@
     if (!audioContext && window.AudioContext) audioContext = new AudioContext(); // in the tap, so a phone lets it run
     audioContext?.resume().catch(() => {});
     let isCancelled = false;
-    const opening = { part, started: performance.now(), isOpening: true, stop: () => {
+    // A docked recording keeps the dock it began with (micBox): the page's later docks apply when it ends.
+    const opening = { part, started: performance.now(), isOpening: true, dock: composer.dock, stop: () => {
       isCancelled = true;
       recording = null; // Cancel frees the shell at once, not when the browser opens the mic
       drawVoice();
@@ -538,14 +541,14 @@
       playNext();
       return drawVoice();
     }
-    recording = record(part, stream);
+    recording = record(part, stream, opening.dock);
     drawVoice();
   }
 
   /** The mic on for part: every VOICE.segmentMs the recording so far goes out as a numbered part, and recording goes on.
    *  Once a part has gone out, the recording always ends with a last part the session sees: its audio, or a line that
    *  it was not sent. */
-  function record(part, stream) {
+  function record(part, stream, dock) {
     const started = performance.now();
     const type = VOICE_TYPES.find((candidate) => MediaRecorder.isTypeSupported?.(candidate)) ?? "";
     const stopListening = listen(stream);
@@ -604,7 +607,7 @@
       playNext(); // replies that came while the mic was on
       return finished;
     }
-    return { part, started, isOpening: false, sel, stop: finish };
+    return { part, started, isOpening: false, sel, dock, stop: finish };
   }
 
   /** The wave and the ring: the mic's loudness, as a bar every WAVE.stepMs moving left and as a ring around the mic
