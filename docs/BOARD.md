@@ -336,7 +336,10 @@ handler that drew it, reloads the frame too, so the page's script draws the new 
 command shows as narration: a card over the page above the toolbar. It says the command is being
 sent, then shows a voice command's transcript ("You said: …") and thinking dots until the agent
 answers, then the answer, with a play button, moving bars while it is read and **Open the chat**; it
-fades 45 seconds after the answer, never while it is read. Any command from the command bar (typed,
+fades 45 seconds after the answer (a "Not sent" card 45 seconds after C3 refused the command), never
+while the owner hears its answer read, and 45 seconds after that ends. Nothing else holds or restarts
+the fade: not the page's `c3.speak` (of that answer or any other), an edit of the answer or a
+reconnect, so the page can't keep a card on screen. Any command from the command bar (typed,
 spoken, a photo, video or file) is narrated the same way. With narration on, the answer is read aloud
 in C3's voice, or in the browser's own voice (`speechSynthesis`) when C3 has none or can't be reached.
 

@@ -292,6 +292,33 @@ func TestWhatThePageAsksToHearShowsNoNotice(t *testing.T) {
 	}
 }
 
+// The narration card fades narrationMs after it is done (its answer, or C3's
+// refusal), and only the owner hearing its answer holds it: the playing state
+// of the card's own reply, from an entry the page didn't start. tellSpeech
+// moves the fade only when that begins or ends, and nothing else restarts a
+// done card's fade (an edit, a reconnect, the page's c3.speak of any id), so
+// the page can't keep a card, a false "Not sent" say, on screen.
+func TestOnlyTheOwnersHearingHoldsTheCard(t *testing.T) {
+	shell := readPage(t, "board.js")
+	tell := functionBody(t, shell, "function tellSpeech(")
+	if !strings.Contains(tell, `heardReply = phase === "playing" && !speaking?.isPages ? id : 0;`) ||
+		!strings.Contains(shell, "const isNarrationHeld = () => Boolean(narration?.reply) && heardReply === narration.reply;") ||
+		!strings.Contains(tell, "if (narration && isNarrationHeld() !== wasHeld) scheduleFade();") {
+		t.Error("the card's fade moves with speech other than the owner hearing its answer")
+	}
+	if !strings.Contains(functionBody(t, shell, "function scheduleFade("), "if (fadeKey && !isNarrationHeld()) narrationTimer = setTimeout(hideNarration, PENCIL.narrationMs);") {
+		t.Error("a done card's fade waits on something other than the owner hearing its answer")
+	}
+	draw := functionBody(t, shell, "function drawNarration(")
+	if strings.Contains(draw, "clearTimeout(narrationTimer)") || !strings.Contains(draw, "if (done !== fadeKey) {") ||
+		strings.Contains(functionBody(t, shell, "function drawNarrationPlay("), "scheduleFade") {
+		t.Error("a redraw of the card restarts its fade")
+	}
+	if calls := strings.Count(shell, "scheduleFade();"); calls != 2 {
+		t.Errorf("scheduleFade is called from %d places, want 2 (the card becoming done, the owner's hearing)", calls)
+	}
+}
+
 // The status panel's Close is "Make read-only", and its confirm says what it does.
 func TestMakeReadOnlySaysItIsForGood(t *testing.T) {
 	panel := regexp.MustCompile(`<div id="panel" popover>.*?</div>`).FindString(readPage(t, "board.html"))

@@ -30,7 +30,9 @@
 // file only, or a tap on the page's quick answer, leaves it; a resend never ends a newer command's card), and an "Open
 // the chat" refused while the owner records elsewhere keeps it. As the card goes from over another
 // part's sheet, that sheet's buttons wait again, and with no sheet open the page's docked mic under it does: a second
-// tap on its close, or a press as it fades, takes none of the page's quick answers and starts no recording. A file over 20 MB picked
+// tap on its close, or a press as it fades, takes none of the page's quick answers and starts no recording. The card fades
+// 45 s after it is done, and only the owner hearing its answer holds it, never the page's c3.speak (the shell's clock is
+// moved on, so no case waits the 45 s out). A file over 20 MB picked
 // in a command bar leaves no tray: the words typed next go as the command. A selection's row that gains its picture in
 // a thread that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop)
 // makes the sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber
@@ -115,6 +117,18 @@ try {
   await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send("Network.setCookie", { ...cookies[0], url });
+  // A clock the check can move on, in the shell only: window.__jump(ms) runs at once each shell timer due within the next
+  // ms, as if that much time had passed, so a case needs no real 45 s wait for the narration card's fade. Until a case
+  // calls it, nothing changes: timers run on time, and performance.now() and the presses' times stay real.
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { if (window.top !== window) return;
+    const set = window.setTimeout.bind(window), clear = window.clearTimeout.bind(window), timers = new Map(); let skipped = 0;
+    window.setTimeout = (handler, ms, ...args) => { if (typeof handler !== "function") return set(handler, ms, ...args);
+      const id = set(() => { timers.delete(id); handler(...args); }, ms);
+      timers.set(id, { due: performance.now() + skipped + (Number(ms) || 0), run: () => handler(...args) }); return id; };
+    window.clearTimeout = (id) => { timers.delete(id); clear(id); };
+    window.__jump = (ms) => { skipped += ms; const now = performance.now() + skipped;
+      for (const [id, timer] of [...timers].sort((a, b) => a[1].due - b[1].due)) if (timer.due <= now && timers.delete(id)) { clear(id); timer.run(); } };
+  })();` });
   await send("Page.navigate", { url: boards.plan });
 
   async function evaluate(expression, sessionId = session) {
@@ -124,6 +138,10 @@ try {
   }
   const inShell = (expression) => evaluate(expression);
   const inFrame = (expression) => evaluate(expression, frameSession);
+  /** Moves the shell's clock on by ms (the shim above): what was due meanwhile runs now. */
+  const jump = (ms) => inShell(`(window.__jump(${ms}), true)`);
+  /** The card's play button is idle: nothing of its answer loads or plays (C3's read-aloud of it holds its fade). */
+  const isPlayIdle = () => inShell(`document.getElementById("narration-play").classList.contains("idle")`);
   async function until(check, what, ms = 10000) {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await Promise.resolve().then(check).catch(() => false)) return true;
     throw new Error(`timed out waiting for ${what}`);
@@ -1344,8 +1362,7 @@ try {
   if (!fadeSpot.miss) {
     const tapsBefore = await ownersTapsOn("ask2");
     await pressesReached();
-    const end = Date.now() + 60000;
-    while (Date.now() < end && await shown("narration")) await sleep(5);
+    await jump(46000); // the card fades (45 s after C3's answer), as if that time had passed
     await press(fadeSpot);
     await sleep(1200);
     fade = { reached: await pressesReached(), taps: (await ownersTapsOn("ask2")) - tapsBefore };
@@ -1640,8 +1657,8 @@ try {
   await inFrame(`(c3.focus(null), true)`);
   const fadeDock = await dockUnderTheCard();
   await pressesReached();
-  const dockFadeEnd = Date.now() + 60000;
-  while (Date.now() < dockFadeEnd && await shown("narration")) await sleep(5);
+  await until(isPlayIdle, "C3's read-aloud of the answer over", 8000).catch(() => {});
+  await jump(46000); // the card fades, as if 45 s had passed
   await press(fadeDock);
   await sleep(1200);
   const dockFade = { reached: await pressesReached(), recording: await dockRecording() };
@@ -1650,6 +1667,78 @@ try {
     `the answer's card over the page's docked mic (${JSON.stringify(fadeDock.stack)}) faded; a press at once where its close lay reached ${JSON.stringify(dockFade.reached)} -> `
     + `${dockFade.recording ? "RECORDING" : "not recording"}`);
   await inFrame(`(c3.focus(null), true)`);
+
+  // The card fades 45 s after it is done, and only the owner hearing its answer holds it: what the page asks c3.speak for
+  // neither holds nor restarts it. The shell's clock is moved on (__jump), so no case waits the 45 s out. holdcard: a
+  // "Not sent" card, no sheet open; the page calls c3.speak(1) then c3.speak(null) every 10 s: the card is gone 45 s after
+  // C3's refusal. holdanswer: an answered card; the page asks for its answer every 50 ms, never null, so it loads again and
+  // again: gone 45 s after the answer. holdplay (the control): the owner's own play of the answer holds the card while it
+  // plays, and its fade starts again as it ends.
+  /** "make it green" sent from part two's bar and answered: the card shows the answer with no sheet open. Resolves with the
+   *  answer's id once C3's own read-aloud of it is over. */
+  async function answeredCard() {
+    await sleep(1500); // the toolbar docks again as the sheet shuts
+    await selectAround("#second");
+    await sleep(1500); // C3 has the area
+    await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); box.focus(); return true; })()`);
+    await send("Input.insertText", { text: "make it green" });
+    await sleep(700); // past the settle time
+    const before = received().length;
+    await click(await center("#chat-send"));
+    await until(() => received().length > before, "the command at the session", 8000).catch(() => {});
+    await until(async () => (await shown("narration")) && !(await shown("chat")) && (await text("narration-text")).startsWith("Changed #second"), "the agent's answer on the card", 15000)
+      .catch(() => {});
+    await sleep(300);
+    await until(isPlayIdle, "C3's read-aloud of the answer over", 8000).catch(() => {});
+    return (await log()).findLast((entry) => entry.dir === "out" && entry.op === "message")?.id ?? 0;
+  }
+  await inFrame(`(() => { window.__heard = []; c3.on("speech", (event) => window.__heard.push(event.id + ":" + event.state)); return true; })()`);
+  await refusedCommandOnTwo();
+  await closeBar();
+  await until(() => shown("narration"), "the Not sent card", 5000).catch(() => {});
+  const holdCard = { card: await cardNow(), shown: [] };
+  for (let i = 0; i < 5; i++) {
+    await inFrame(`c3.speak(1).then(() => c3.speak(null)).then(() => true, () => true)`);
+    await sleep(150);
+    await jump(10000);
+    holdCard.shown.push(await shown("narration"));
+  }
+  report(holdCard.card.isShown && holdCard.card.text.startsWith("Not sent") && JSON.stringify(holdCard.shown) === "[true,true,true,true,false]", "holdcard",
+    `the "Not sent" card ${holdCard.card.isShown ? "shown" : "HIDDEN"} ("${holdCard.card.text}"), no sheet; the page calls c3.speak(1), c3.speak(null) every 10 s -> `
+    + `card shown at 10, 20, 30, 40, 50 s: ${JSON.stringify(holdCard.shown)}`);
+  await tidyBack();
+  const reasked = await answeredCard();
+  await inFrame(`(window.__heard = [], window.__reask = setInterval(() => c3.speak(${reasked}).catch(() => {}), 50), true)`);
+  const holdAnswer = { card: await cardNow(), shown: [] };
+  for (let i = 0; i < 5; i++) {
+    await sleep(400);
+    await jump(10000);
+    holdAnswer.shown.push(await shown("narration"));
+  }
+  await inFrame(`(clearInterval(window.__reask), true)`);
+  await sleep(200);
+  await inFrame(`c3.speak(null).then(() => true, () => true)`);
+  const reaskHeard = await inFrame("window.__heard");
+  holdAnswer.asks = reaskHeard.filter((event) => event === `${reasked}:loading`).length;
+  holdAnswer.played = reaskHeard.filter((event) => event === `${reasked}:playing`).length;
+  report(reasked > 0 && holdAnswer.card.isShown && holdAnswer.card.text.startsWith("Changed #second") && holdAnswer.asks >= 10 && JSON.stringify(holdAnswer.shown) === "[true,true,true,true,false]",
+    "holdanswer", `the answer's card ("${holdAnswer.card.text.slice(0, 40)}…"), no sheet; the page asks c3.speak(${reasked}) every 50 ms (${holdAnswer.asks} loads, ${holdAnswer.played} plays) -> `
+    + `card shown at 10, 20, 30, 40, 50 s: ${JSON.stringify(holdAnswer.shown)}`);
+  if (await shown("narration")) await click(await center("#narration-close"));
+  const played = await answeredCard();
+  await click(await center("#narration-play"));
+  await until(() => inShell(`document.getElementById("narration-play").classList.contains("playing")`), "the owner's play of the answer", 8000).catch(() => {});
+  await jump(50000);
+  const holdPlay = { during: await shown("narration") };
+  await until(isPlayIdle, "the owner's play to end", 8000).catch(() => {});
+  await jump(40000);
+  holdPlay.after40 = await shown("narration");
+  await jump(6000);
+  holdPlay.after46 = await shown("narration");
+  report(played > 0 && holdPlay.during && holdPlay.after40 && !holdPlay.after46, "holdplay",
+    `the answer's card, no sheet; the owner plays the answer: 50 s on while it plays -> card ${holdPlay.during ? "shown" : "GONE"}; it ends, 40 s on -> `
+    + `${holdPlay.after40 ? "shown" : "GONE"}, 46 s on -> ${holdPlay.after46 ? "STILL SHOWN" : "gone"}`);
+  if (await shown("narration")) await click(await center("#narration-close"));
 
   // The page's quote never reaches the Magic Pencil's command bar: the bar neither shows nor sends it, and it waits for the
   // part's next ordinary comment. A quote C3 won't pass on (one that reads as C3's own header) gets that comment refused

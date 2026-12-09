@@ -218,7 +218,9 @@
   let pageScroll = { x: 0, y: 0 }; // the frame's scroll as the page last told it: a drawn shape follows it
   // Narration: the owner's command from the toolbar or the pencil, and the agent's answer to it, over the page.
   let narration = null; // {part, commands: Set of act ids, reply, phase: "sending" | "waiting" | "error", error}
-  let narrationTimer = 0;
+  let narrationTimer = 0; // the card's fade, while it is armed
+  let fadeKey = null; // what the done card showed when its fade was armed: its answer's id, or "error"
+  let heardReply = 0; // the reply the owner (or C3's read-aloud, never the page) is hearing now
   // Files picked, shot or recorded for a part's chat, shown with a preview until Send: part -> [{file, url}].
   const trays = new Map();
   const sendingTrays = new Set(); // parts whose tray is on its way, one file after another
@@ -846,10 +848,13 @@
   /** A reply's place in the player, for the chat's play buttons and the page (c3.on("speech")): loading, playing, ended,
    *  or failed with C3's rule (blocked: the browser waits for a tap). */
   function tellSpeech(id, phase, error) {
+    const wasHeld = isNarrationHeld();
     speechState = { id, state: phase, ...(error && { error }) };
+    heardReply = phase === "playing" && !speaking?.isPages ? id : 0;
     if (isFrameReady) toFrame({ c3: "speech", speech: speechState });
     drawChat();
     if (narration) drawNarrationPlay();
+    if (narration && isNarrationHeld() !== wasHeld) scheduleFade(); // the owner began or stopped hearing the card's reply
   }
 
   /** c3.speak(id) from the page (isPages), or a play button in the chat or on the card: id plays now, in place of whatever
@@ -1477,10 +1482,9 @@
     ? `Not sent: ${CHAT_REASONS[narration.error] ?? VOICE_REASONS[narration.error] ?? "C3 refused it"}.` : "");
 
   /** The narration card: sending, transcribing or thinking (with the dots) until the agent answers, then the answer as
-   *  it now reads, with bars while it is read aloud; it fades narrationMs after the answer unless the chat is open on
-   *  its part (the thread shows it there). */
+   *  it now reads, with bars while it is read aloud; it fades narrationMs after the answer (or C3's refusal), steps
+   *  aside while the chat is open on its part (the thread shows it there). */
   function drawNarration() {
-    clearTimeout(narrationTimer);
     if (!narration || !state) return hideNarration();
     const { commands, phase } = narration;
     const replyEntry = narration.reply && logById.get(narration.reply);
@@ -1502,15 +1506,21 @@
     controls.narrationPlay.hidden = !reply;
     drawNarrationPlay();
     controls.narration.hidden = chat?.part === narration.part;
-    scheduleFade();
+    const done = narration.reply || (phase === "error" ? "error" : null);
+    if (done !== fadeKey) { // the card just became done, or shows a new answer: its fade starts (or stops: not done)
+      fadeKey = done;
+      scheduleFade();
+    }
     return undefined;
   }
 
-  /** An answered (or refused) narration fades narrationMs after its last change, never while it is read aloud. */
+  /** A done card (answered or refused) fades narrationMs after it is done, or after the owner's hearing of its reply ends;
+   *  never while that plays. Nothing else restarts it: not an edit, a reconnect or anything the page asks c3.speak for,
+   *  so the page can't hold a card (a false "Not sent" say) on screen. */
   function scheduleFade() {
     clearTimeout(narrationTimer);
-    const isDone = Boolean(narration?.reply) || narration?.phase === "error";
-    if (isDone && !isNarrationPlaying()) narrationTimer = setTimeout(hideNarration, PENCIL.narrationMs);
+    narrationTimer = 0;
+    if (fadeKey && !isNarrationHeld()) narrationTimer = setTimeout(hideNarration, PENCIL.narrationMs);
   }
 
   /** A reply's whole text as it now reads, without a proposal's marker line. */
@@ -1520,17 +1530,20 @@
   }
 
   const isNarrationPlaying = () => Boolean(narration?.reply) && speechState?.id === narration.reply && ["loading", "playing"].includes(speechState.state);
+  /** The owner is hearing the card's reply: only that holds its fade (the page's c3.speak of it never does). */
+  const isNarrationHeld = () => Boolean(narration?.reply) && heardReply === narration.reply;
   function drawNarrationPlay() {
     const phase = isNarrationPlaying() ? speechState.state : "idle";
     controls.narrationPlay.classList.remove("idle", "loading", "playing");
     controls.narrationPlay.classList.add(phase);
     controls.narrationPlay.ariaLabel = { loading: "Preparing spoken reply", playing: "Stop spoken reply" }[phase] ?? "Play spoken reply";
     controls.narrationBars.hidden = phase !== "playing";
-    scheduleFade();
   }
 
   function hideNarration() {
     clearTimeout(narrationTimer);
+    narrationTimer = 0;
+    fadeKey = null;
     // The card lay over the open sheet and goes (its fade comes at a time the page can tell): the buttons it uncovers wait.
     if (narration && !controls.narration.hidden) {
       if (chat) settleSheet();
