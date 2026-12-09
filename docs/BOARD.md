@@ -397,6 +397,10 @@ mic stops it, a reply that comes while the mic is on waits for the recording to 
 while recording is refused (`recording`). A phone plays sound only after a tap. In Chromium a tap in
 the page counts for the shell too; otherwise (and before any tap) the reply waits, fails as `blocked`
 for the page, and a notice asks for a tap on the circle, which plays C3's silent clip and then the reply.
+What the page asks `c3.speak` for never shows a notice: the page hears its own refusals and failures
+(the promise, `c3.on("speech")`), so it can't lay a notice over the shell's controls or put one in
+place of C3's own. A reply the owner asked for stays theirs when the page asks for it again, and a
+reply C3 reads aloud after the page's read was blocked still brings the notice.
 
 The shell asks `POST /board/<name>/speak` and plays `/board/<name>/audio/<token>`. Synthesis is the
 web chat's (its provider, its two-worker, eight-waiting bound and its 15-minute in-memory audio

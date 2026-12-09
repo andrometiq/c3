@@ -760,10 +760,13 @@
   }
 
   /** Queues reply id and asks C3 for its audio at once, so it is ready when its turn comes. While the browser waits for a
-   *  tap, only the newest reply waits with it. */
-  function queueSpeech(id) {
+   *  tap, only the newest reply waits with it, and one the page didn't ask for says so (a page's blocked read tells
+   *  nobody but the page, so C3's own read-aloud would otherwise wait in silence). isPages: the page asked for it, and its
+   *  failures are the page's alone. */
+  function queueSpeech(id, isPages = false) {
     if (isAudioBlocked) speechQueue.splice(0);
-    speechQueue.push({ id, audio: fetchSpeech(id) });
+    speechQueue.push({ id, audio: fetchSpeech(id), isPages });
+    if (isAudioBlocked && !isPages) notify(SPEECH_BLOCKED);
     playNext();
   }
 
@@ -787,7 +790,7 @@
       speechQueue.unshift(entry);
       isAudioBlocked = true;
       tellSpeech(entry.id, "failed", "blocked");
-      notify(SPEECH_BLOCKED);
+      if (!entry.isPages) notify(SPEECH_BLOCKED);
     });
   }
 
@@ -817,13 +820,14 @@
     return controls.player.play();
   }
 
-  /** The player is done with the reply (error: why it wasn't read); the next one plays. */
+  /** The player is done with the reply (error: why it wasn't read; told to the owner unless the page asked for it, which
+   *  hears it itself); the next one plays. */
   function endSpeech(error = "") {
-    const { id } = speaking;
+    const { id, isPages } = speaking;
     speaking = null;
     isSpeakingLocally = false;
     tellSpeech(id, error ? "failed" : "ended", error);
-    if (error) notify(`Couldn't read the reply aloud: ${SPEECH_REASONS[error] ?? "C3 refused it"}.`, false);
+    if (error && !isPages) notify(`Couldn't read the reply aloud: ${SPEECH_REASONS[error] ?? "C3 refused it"}.`, false);
     playNext();
   }
 
@@ -848,18 +852,22 @@
     if (narration) drawNarrationPlay();
   }
 
-  /** c3.speak(id) from the page, or a play button in the chat: id plays now, in place of whatever played or waited; null
-   *  stops. Not while the mic is on. Returns the rule refusing it, or "". */
-  function speakForPage(id) {
+  /** c3.speak(id) from the page (isPages), or a play button in the chat or on the card: id plays now, in place of whatever
+   *  played or waited; null stops. Not while the mic is on. Returns the rule refusing it, or "". What the page asked for
+   *  never shows a notice: the page hears its own refusals and failures (the promise, c3.on("speech")), so it can't put
+   *  a notice over the shell's controls or in place of C3's own. A reply the owner asked for stays theirs when the page
+   *  asks for it again. */
+  function speakForPage(id, isPages = false) {
     if (id !== null && !(Number.isSafeInteger(id) && id > 0)) return "invalid";
     if (id !== null && recording) {
-      notify("Stop recording to listen.", false);
+      if (!isPages) notify("Stop recording to listen.", false);
       return "recording";
     }
+    const isOwners = !isPages || [speaking, ...speechQueue].some((entry) => entry?.id === id && !entry.isPages);
     stopSpeech();
     if (id === null) return "";
     isAudioBlocked = false; // the tap that asked may have let the shell play: try
-    queueSpeech(id);
+    queueSpeech(id, !isOwners);
     return "";
   }
 
@@ -2687,7 +2695,7 @@
       return toFrame({ c3: "result", call, ...(next ? {} : { error: "invalid" }) });
     }
     if (op === "speak") {
-      const problem = speakForPage(value);
+      const problem = speakForPage(value, true);
       return toFrame({ c3: "result", call, ...(problem ? { error: problem } : {}) });
     }
     if (op === "keep") {

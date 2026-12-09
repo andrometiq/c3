@@ -3,6 +3,8 @@
 // fake synthesizer returns a 2.5 s tone as MP3), C3's real shell and SDK, and headless Chromium with a phone's autoplay
 // rule (--autoplay-policy=document-user-activation-required) and a fake microphone. Nobody in the loop.
 // Native chat: the play buttons and the mic are in C3's own chat sheet (the shell), which a tap on a part opens.
+// What the page asks c3.speak for never shows a notice (the page hears its own refusals): only the owner's own plays and
+// C3's read-aloud do.
 // Usage: check-speak.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -141,7 +143,7 @@ try {
   const expected = [second.answer, third.answer].flatMap((id) => ["loading", "playing", "ended"].map((state) => `${id}:${state}`));
   report(JSON.stringify(order) === JSON.stringify(expected), "auto", `two new replies -> ${order.join(", ")}`);
 
-  // Starting the mic stops playback; asking to listen while it records is refused.
+  // Starting the mic stops playback; the page asking to listen while it records is refused, and told so alone.
   await click(await shellAt(playButton(first.answer)));
   await until(async () => (await statesOf(first.answer)).at(-1) === "playing", "the reply to play again");
   await click(await center("#chat-mic"));
@@ -151,10 +153,10 @@ try {
   const recordingToast = (await shell()).toast;
   await click(await center("#chat-cancel"));
   await sleep(500);
-  report(micOn.player.paused && micOn.pressed === "true" && whileRecording === "recording" && recordingToast === "Stop recording to listen.", "mic",
-    `mic tapped mid-reply -> ${JSON.stringify(await statesOf(first.answer))} (player paused ${micOn.player.paused}, recording ${micOn.pressed}); c3.speak while recording -> ${whileRecording}, toast "${recordingToast}"`);
+  report(micOn.player.paused && micOn.pressed === "true" && whileRecording === "recording" && recordingToast === "", "mic",
+    `mic tapped mid-reply -> ${JSON.stringify(await statesOf(first.answer))} (player paused ${micOn.player.paused}, recording ${micOn.pressed}); c3.speak while recording -> ${whileRecording}, notice "${recordingToast}"`);
 
-  // ⏸ stops; a bad id is refused (C3 speaks only the session's messages on this board).
+  // ⏸ stops; a bad id is refused (C3 speaks only the session's messages on this board), and the page alone hears it.
   await click(await shellAt(playButton(first.answer)));
   await until(async () => (await playLabel(first.answer)) === "⏸", "⏸");
   await click(await shellAt(playButton(first.answer)));
@@ -173,8 +175,64 @@ try {
     .then(async (r) => r.status + " " + (await r.json()).error)`);
   refusals["frame network"] = await inFrame(`fetch("/board/plan/speak", { method: "POST", body: "{}" }).then(() => "reached", (error) => error.name)`);
   report(refusals["unknown 999999"] === "failed:not_found" && refusals[`owner's comment ${first.comment}`] === "failed:not_found" && refusals["string id"] === "invalid"
-    && refusals["other board"] === "404 not_found" && refusals["frame network"] !== "reached" && refusedToast === "Couldn't read the reply aloud: it is no longer on the board.",
-  "badid", `${JSON.stringify(refusals)}; toast "${refusedToast}"`);
+    && refusals["other board"] === "404 not_found" && refusals["frame network"] !== "reached" && refusedToast === "",
+  "badid", `${JSON.stringify(refusals)}; notice "${refusedToast}"`);
+
+  // Every notice the shell shows from here (until the reload), in order.
+  await inShell(`(() => { window.__toastLog = []; const t = document.getElementById("toast");
+    new MutationObserver(() => { if (!t.hidden) window.__toastLog.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+    return true; })()`);
+  const toastsSince = async (from) => (await inShell("window.__toastLog")).slice(from);
+  const NO_LONGER = "Couldn't read the reply aloud: it is no longer on the board.";
+  // The owner's own ▶ on a reply C3 won't voice (C3 answers not_found) says so. Then the same again, and the page asks
+  // for that reply while it loads: it stays the owner's, so its failure still says so.
+  const heldSpeak = [];
+  const stopSpeakHold = browser.onEvent(({ method, params, sessionId }) => { if (method === "Fetch.requestPaused" && sessionId === session) heldSpeak.push(params.requestId); });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/speak", requestStage: "Request" }] });
+  const refuseSpeak = async () => {
+    for (const requestId of heldSpeak.splice(0)) {
+      await send("Fetch.fulfillRequest", { requestId, responseCode: 404, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        body: Buffer.from('{"error":"not_found"}').toString("base64") });
+    }
+  };
+  let toastMark = (await inShell("window.__toastLog")).length;
+  await click(await shellAt(playButton(first.answer)));
+  await until(() => heldSpeak.length === 1, "the owner's /speak, held", 5000).catch(() => {});
+  await refuseSpeak();
+  await until(async () => (await statesOf(first.answer)).at(-1) === "failed:not_found", "the owner's play to fail", 5000).catch(() => {});
+  await sleep(300);
+  const ownerOnce = { states: (await statesOf(first.answer)).slice(-2), toasts: await toastsSince(toastMark) };
+  toastMark = (await inShell("window.__toastLog")).length;
+  await click(await shellAt(playButton(first.answer)));
+  await until(() => heldSpeak.length === 1, "the owner's second /speak, held", 5000).catch(() => {});
+  const reask = await inFrame(`c3.speak(${first.answer}).then(() => "taken", (error) => error.message)`);
+  await until(() => heldSpeak.length === 2, "the page's /speak, held", 5000).catch(() => {});
+  const askedTwice = heldSpeak.length;
+  await refuseSpeak();
+  await until(async () => (await statesOf(first.answer)).at(-1) === "failed:not_found", "the re-asked play to fail", 5000).catch(() => {});
+  await sleep(300);
+  const ownerReasked = { asked: askedTwice, page: reask, states: (await statesOf(first.answer)).slice(-3), toasts: await toastsSince(toastMark) };
+  await send("Fetch.disable");
+  stopSpeakHold();
+  report(ownerOnce.states.at(-1) === "failed:not_found" && JSON.stringify(ownerOnce.toasts) === JSON.stringify([NO_LONGER])
+    && ownerReasked.asked === 2 && ownerReasked.page === "taken" && ownerReasked.states.at(-1) === "failed:not_found" && JSON.stringify(ownerReasked.toasts) === JSON.stringify([NO_LONGER]), "ownerbad",
+  `the owner's ▶ on reply ${first.answer}, C3 answering not_found -> ${JSON.stringify(ownerOnce)}; again, the page asking for it meanwhile -> ${JSON.stringify(ownerReasked)}`);
+
+  // A notice of C3's own stays: the owner's mic tapped twice says "Too short: nothing sent.", and the page then asking
+  // for a reply that isn't on the board leaves that notice as it is.
+  await sleep(700); // the sheet's mic waits after a change
+  await click(await center("#chat-mic"));
+  await until(async () => (await inShell(`document.getElementById("chat-mic").ariaPressed`)) === "true", "the recording to cut short");
+  await click(await center("#chat-mic"));
+  await until(async () => (await shell()).toast === "Too short: nothing sent.", "C3's own notice", 3000).catch(() => {});
+  toastMark = (await inShell("window.__toastLog")).length;
+  const before = (await shell()).toast;
+  await inFrame("c3.speak(987654).catch(() => {}), true");
+  await until(async () => (await statesOf(987654)).at(-1)?.startsWith("failed"), "the page's read to fail", 5000).catch(() => {});
+  await sleep(300);
+  const swapped = { states: await statesOf(987654), toast: (await shell()).toast, toasts: await toastsSince(toastMark) };
+  report(before === "Too short: nothing sent." && swapped.states.at(-1) === "failed:not_found" && swapped.toast === before && swapped.toasts.length === 0, "toastswap",
+    `C3's notice "${before}"; the page's c3.speak(987654) -> ${JSON.stringify(swapped)}`);
 
   // The setting lives in the panel: off stops reading new replies, and the browser remembers it.
   await click(await center("#status"));
@@ -218,6 +276,23 @@ try {
   await inShell("window.__micDelayMs = 0, true");
   report(afterCancel === "false" && listen === "taken" && afterOpen === "false", "opening",
     `Cancel while the mic opened -> mic pressed ${afterCancel}, c3.speak ${listen}; once the mic opened -> pressed ${afterOpen}`);
+
+  // A fresh load (no tap yet) with the setting on. The page's own c3.speak is blocked first: the page hears it, the owner
+  // isn't told. A new reply C3 reads aloud then is blocked too, and that the owner is told.
+  frameSession = null;
+  await send("Page.reload", {});
+  await until(() => inFrame("Boolean(window.c3) && document.querySelector('[data-c3-part]') !== null"), "the page after a reload");
+  await inFrame("window.__speech = [], c3.on('speech', (event) => window.__speech.push(event)), true");
+  await inFrame(`c3.speak(${first.answer}).catch(() => {}), true`);
+  await until(async () => (await statesOf(first.answer)).includes("failed:blocked"), "the page's read to be blocked", 8000).catch(() => {});
+  await sleep(300);
+  const pageBlocked = { states: await statesOf(first.answer), notice: (await shell()).notice, toast: (await shell()).toast };
+  const afterBlocked = await answerTo("a reply after the page's blocked read");
+  await until(async () => (await shell()).notice === "Tap the circle at the top right to hear replies.", "C3's own blocked notice", 5000).catch(() => {});
+  const replyBlocked = await shell();
+  report(pageBlocked.states.at(-1) === "failed:blocked" && pageBlocked.notice === "" && pageBlocked.toast === ""
+    && replyBlocked.notice === "Tap the circle at the top right to hear replies." && replyBlocked.toast === replyBlocked.notice, "pageblock",
+  `reload; the page's c3.speak(${first.answer}) -> ${JSON.stringify(pageBlocked)}; then reply ${afterBlocked.answer} to read aloud -> notice "${replyBlocked.notice}", toast "${replyBlocked.toast}"`);
 
   // A fresh load (no tap yet) with the setting on: the reply waits for a tap, and a tap on the circle, the shell's own
   // control (what a phone that ignores a tap in the frame needs), plays it.

@@ -245,7 +245,7 @@ func TestOnlyTheShellsOwnButtonOpensTheMicrophone(t *testing.T) {
 // stops it first.
 func TestOnlyTheShellPlaysRepliesAndThePageNamesOnlyAnID(t *testing.T) {
 	shell := readPage(t, "board.js")
-	if !strings.Contains(functionBody(t, shell, "async function onFrameMessage("), "const problem = speakForPage(value);") ||
+	if !strings.Contains(functionBody(t, shell, "async function onFrameMessage("), "const problem = speakForPage(value, true);") ||
 		!strings.Contains(functionBody(t, shell, "function speakForPage("), "if (id !== null && !(Number.isSafeInteger(id) && id > 0)) return \"invalid\";") {
 		t.Error("a speak message reaches the player without its id checked")
 	}
@@ -262,6 +262,33 @@ func TestOnlyTheShellPlaysRepliesAndThePageNamesOnlyAnID(t *testing.T) {
 	}
 	if sdk := readPage(t, "board-sdk.js"); !strings.Contains(sdk, `const speak = (id) => request("speak", { value: id ?? null });`) || strings.Contains(sdk, "fetch(") {
 		t.Error("board-sdk.js does not ask the shell to speak, or reaches for the network itself")
+	}
+}
+
+// What the page asks c3.speak for never shows a notice: the page hears its
+// own refusals and failures (the promise, c3.on("speech")), so a page can't
+// lay a notice over the shell's controls (the docked mic and its Cancel sit in
+// the notice's band) or put one in place of C3's own. A reply the owner asked
+// for stays theirs when the page asks for it again, and a page's read the
+// browser blocked doesn't keep C3's own read-aloud from saying so.
+func TestWhatThePageAsksToHearShowsNoNotice(t *testing.T) {
+	shell := readPage(t, "board.js")
+	page := functionBody(t, shell, "function speakForPage(")
+	if !strings.Contains(page, `if (!isPages) notify("Stop recording to listen.", false);`) ||
+		!strings.Contains(functionBody(t, shell, "function endSpeech("), "if (error && !isPages) notify(") ||
+		!strings.Contains(functionBody(t, shell, "async function playNext("), "if (!entry.isPages) notify(SPEECH_BLOCKED);") {
+		t.Error("the page's c3.speak can show a notice")
+	}
+	if !strings.Contains(page, "const isOwners = !isPages || [speaking, ...speechQueue].some((entry) => entry?.id === id && !entry.isPages);") ||
+		!strings.Contains(page, "queueSpeech(id, !isOwners);") {
+		t.Error("the page asking again for the owner's reply makes it the page's, and its failure silent")
+	}
+	queue := functionBody(t, shell, "function queueSpeech(")
+	if !strings.Contains(queue, "speechQueue.push({ id, audio: fetchSpeech(id), isPages });") || !strings.Contains(queue, "if (isAudioBlocked && !isPages) notify(SPEECH_BLOCKED);") {
+		t.Error("a reply C3 reads aloud after the page's blocked read waits without a word")
+	}
+	if strings.Count(shell, "notify(SPEECH_BLOCKED)") != 2 || strings.Count(shell, "speakForPage(") != 4 {
+		t.Error("a notice or a speak path the pins above don't cover")
 	}
 }
 
