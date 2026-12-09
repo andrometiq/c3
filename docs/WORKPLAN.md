@@ -4,11 +4,12 @@ What to do next, in order. `ROADMAP.md` holds the longer-term features and `DECI
 rulings; this file is the near-term plan for whoever picks the work up. Keep it current: strike an
 item when it lands and add the commit.
 
-## Where things stand (2026-12-07)
+## Where things stand (2026-12-09)
 
-- The last release is `v0.5.0` (2026-12-07): live boards, Magic Link, Antigravity CLI support at
-  parity with Claude Code, and the Gemini 3.7 Flash speech-to-text default. Anything on `master`
-  after it is unreleased (`git rev-list --count v0.5.0..master`).
+- The last release is `v0.5.1` (2026-12-09): Magic Link UX/performance and cropped previews, Claude
+  adapter `/resume` receipt and reconnect fixes, Antigravity seamless register auto-approve, visible
+  mid-turn fallback, self-exec CWD upgrade handoff, and opt-in `agy_relay`. Anything on `master`
+  after it is unreleased (`git rev-list --count v0.5.1..master`).
 - The big feature of v0.5.0 is **live boards** (`docs/BOARD.md`): an agent-written HTML page served
   by the web channel, with a chat per part that C3 draws itself (typing, voice notes, files, replies to
   a message, read-aloud), proposals the owner approves in one tap, and parts redrawn in place. Boards
@@ -103,9 +104,9 @@ after it.
   it opens, but the push endpoint still points at the outer language server. Antigravity
   does not give these variables to MCP servers (checked on 1.5.25), so a value present at adapter
   startup is inherited; decide whether to ignore it there.
-- The Antigravity adapter reports its plugin folder as its working directory (MCP servers start
-  there), so `c3-broker sessions` and the attach picker's "current project" suggestion show the
-  plugin folder. Hook input carries the agent's real `cwd`; pass it on.
+- ~~The Antigravity adapter reports its plugin folder as its working directory~~ — fixed (`6c3c23c`,
+  `7810ee9`): reads parent `agy` workspace `cwd` on Linux and transfers claims across self-exec
+  upgrades when `cwd` changes.
 - An Antigravity recovery answer is applied without checking that its conversation is still the
   open one (`fireRecover` and `dispatchRecoverSessionResult` in `cmd/c3-agy-adapter/main.go`).
   If the conversation switches before the broker answers, the old topic's routes and
@@ -155,9 +156,8 @@ after it.
     skips pid 1, so live push is off there (documented in ADAPTERS.md); admit it if containers matter.
   - Antigravity tests: `TestReparentedAdapterTrustsNoOwner` passes with the reparent guard removed
     (its owner is no ancestor anyway), and nothing pins the `it.claim != nil` check in `push.go`.
-  - Antigravity delivery: a wake error drops "already shown", so the attempt fails and the message
-    comes again (`delivery.go` executeDeliver); time a message waits in `deliverCh` is not taken
-    from its work budget.
+  - Antigravity delivery: ~~a wake error drops "already shown"~~ (fixed in `6c3c23c`); time a
+    message waits in `deliverCh` is not taken from its work budget.
 
 ## Claude Desktop adapter: open probes
 

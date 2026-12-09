@@ -246,7 +246,8 @@ is one tap away) on the marked selection's part, else the board-level chat.
 again drops it; a mouse wheel or, on touch, two fingers still scroll the page). The owner draws with a mouse, pen
 or finger; the shape stays drawn on the shell's canvas with a dashed outline. The shell then asks the page's SDK, the
 only code that can read the frame's DOM, what lies under the shape: the visible outermost elements
-mostly (60 %, sampled on a grid finer for a larger box) inside it, a wrapper with one such child
+mostly (55 %, or 25 % shape overlap for leaf elements, sampled on a grid finer for a larger box, with
+12 px buffering for open strokes) inside it, a wrapper with one such child
 standing for the child, up to 12, each with a CSS selector, tag, first words, board part, box,
 coverage, nearest heading (120 runes) and up to 6 of its `id`, `role`, `aria-label`, `data-testid`, `name`, `type`,
 `href`, `src` and `alt` (120 runes each); the innermost element holding the whole shape; the words inside the shape (each word whose
