@@ -755,6 +755,30 @@ func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 	}
 }
 
+// A tray goes as one send: a caption too long for a file header goes first as
+// a comment of its own, then the files one after another, and no act of the
+// shell holds the part between them. So until the last file is through (or
+// one is refused) the part's Send, Enter and quick answers send nothing, and
+// no later words go between the caption and the files or end a "Not sent" a
+// later file may still earn. Once the tray is through, the sheet is drawn again.
+func TestATrayOnItsWayHoldsItsPart(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function drawComposer("),
+		"controls.chatSend.disabled = controls.chatAttach.disabled = controls.chatCamera.disabled = pendingActs.has(chat.part) || sendingTrays.has(chat.part);") {
+		t.Error("Send, the paperclip or the camera takes a press while the part's tray is on its way")
+	}
+	if !strings.Contains(functionBody(t, shell, "async function sendText("), "if (!text || state.closed || pendingActs.has(part) || sendingTrays.has(part)) return;") {
+		t.Error("Enter sends words on a part whose tray is on its way")
+	}
+	if !strings.Contains(functionBody(t, shell, "function drawChat("), "button.disabled = state.closed || Boolean(pending) || sendingTrays.has(part);") ||
+		!strings.Contains(functionBody(t, shell, "async function choose("), "if (state.closed || pendingActs.has(part) || sendingTrays.has(part)) return;") {
+		t.Error("a quick answer is drawn live, or taken, while the part's tray is on its way")
+	}
+	if !strings.Contains(functionBody(t, shell, "async function sendTray("), "sendingTrays.delete(part);\n      drawChat();") {
+		t.Error("the sheet keeps its tray-time state once the tray is through")
+	}
+}
+
 // A part's command bar is C3's, so its title is too, chosen by what the bar
 // answers and agreeing with its reply row: "Change the marked area" for its
 // selection (C3 has it or not yet) or a reply that is a Magic Pencil selection

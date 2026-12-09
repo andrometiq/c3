@@ -1941,7 +1941,7 @@
     controls.chatAsk.hidden = !chat.ask;
     controls.chatChoices.replaceChildren(...chat.choices.map((choice) => {
       const button = element("button", "", choice);
-      button.disabled = state.closed || Boolean(pending);
+      button.disabled = state.closed || Boolean(pending) || sendingTrays.has(part);
       pressKeys.set(button, `choice:${choice}`);
       button.addEventListener("click", () => choose(part, choice));
       return button;
@@ -1996,7 +1996,7 @@
     if (wasMicHidden && !controls.chatMic.hidden) settleMic();
     controls.chatMic.disabled = recording ? recording.isOpening : isClosing;
     controls.chatMic.ariaPressed = String(isRecording);
-    controls.chatSend.disabled = controls.chatAttach.disabled = controls.chatCamera.disabled = pendingActs.has(chat.part);
+    controls.chatSend.disabled = controls.chatAttach.disabled = controls.chatCamera.disabled = pendingActs.has(chat.part) || sendingTrays.has(chat.part);
     controls.chatAttach.hidden = controls.chatCamera.hidden = isRecording || state.closed;
     const isPendingSelection = selected?.part === chat.part;
     // From the stroke on the bar is the selection's: a Reply picked before it was marked doesn't show while C3 has yet to
@@ -2336,7 +2336,7 @@
   async function sendText() {
     const part = chat.part, text = controls.chatText.value.trim();
     if (trays.has(part)) return sendTray(part, text);
-    if (!text || state.closed || pendingActs.has(part)) return;
+    if (!text || state.closed || pendingActs.has(part) || sendingTrays.has(part)) return; // a tray on its way holds the part to its last file
     const quote = quotes.get(part), ref = answering(part), sel = holdSelection(part), isCommand = chat.isCommand;
     const ends = notSentCard(part); // taken, these words end it
     drafts.delete(part);
@@ -2369,7 +2369,8 @@
   }
 
   /** The tray's files, one act each, in order; each answers the reply bar's message. A caption too long for a file
-   *  header goes first as a comment. */
+   *  header goes first as a comment. Until the last file is through (or one is refused), nothing else the owner sends
+   *  on the part goes: Send, Enter and its quick answers wait, so no words fall between the caption and the files. */
   async function sendTray(part, text) {
     if (state.closed || pendingActs.has(part) || sendingTrays.has(part)) return;
     sendingTrays.add(part);
@@ -2377,6 +2378,7 @@
       await sendTrayItems(part, text);
     } finally {
       sendingTrays.delete(part);
+      drawChat();
     }
   }
 
@@ -2450,7 +2452,7 @@
   }
 
   async function choose(part, choice) {
-    if (state.closed || pendingActs.has(part)) return;
+    if (state.closed || pendingActs.has(part) || sendingTrays.has(part)) return;
     const error = await deliver(part, { text: choice }, () => postChecked({ op: "tap", part, value: choice }));
     if (error) tellFailure(part, "Not sent", error);
   }

@@ -9,7 +9,8 @@
 // The docked mic (c3.focus) stays for pages that draw their own chat.
 // Composer: files from the paperclip (the browser's own picker) in a tray that shows whole above the box, replies picked
 // by a swipe or a hover Reply button (refused with a hint while the mic records, taken once it ends), quote headers that
-// jump to the message, a reply dropped once its message leaves the log, and a play button drawn as a filled disc. The owner's long lines (typed, or a voice note's transcript) fold their
+// jump to the message, a reply dropped once its message leaves the log, and a play button drawn as a filled disc. A tray
+// whose caption goes first as a comment is one send: until its last file, nothing else on the part goes. The owner's long lines (typed, or a voice note's transcript) fold their
 // middle behind ✂ ⋯ ✂.
 // Usage: check-voice.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
@@ -572,6 +573,63 @@ try {
     `a 20 MB + 1 file -> "${tooBig.error}", tray ${trayAfterBig}; a 6.5 KB caption -> sent first as a ${longCaption.comment}-rune message, then the file without one; `
     + `the page's "file" and file-act messages and a script click on the paperclip -> picker ${isPickerOpened ? "OPENED" : "never opened"}, file acts ${await fileActs()}; `
     + `the page's comment answering msg ${fileAct.id} -> ${JSON.stringify(pageResults)}, logged ${pageReply}`);
+
+  // A caption too long for a file header goes first as a comment of its own, while the files wait: the whole tray is one
+  // send. Until C3 has answered it all, Send, Enter and the page's quick answer on the part send nothing, so no later
+  // words can go between the caption and the files (nor end a "Not sent" a later file may still earn). C3 holds the
+  // caption here and refuses the second file: the line says so, and the words typed meanwhile are still in the box.
+  await inFrame(`c3.chat("1", { choices: ["Keep"] }), true`);
+  await until(async () => (await ui()).choices.length === 1, "part 1's quick answer");
+  await settled();
+  const second = path.join(work, "second.txt");
+  fs.writeFileSync(second, "the second file\n");
+  let heldCaption = null, captionFiles = 0;
+  const stopHoldingCaption = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    const isFile = /\/file$/.test(params.request.url);
+    if (!heldCaption && !isFile && (params.request.postData ?? "").includes("wait wait")) heldCaption = params.requestId;
+    else if (isFile && ++captionFiles === 2) {
+      browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" },
+        { name: "Retry-After", value: "30" }], body: Buffer.from(JSON.stringify({ error: "rate" })).toString("base64") }, session).catch(() => {});
+    } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }, { urlPattern: "*/board/plan/file", requestStage: "Request" }] });
+  const ownerActs = async (op) => (await log()).filter((entry) => entry.dir === "in" && entry.op === op).length;
+  const [commentsBefore, tapsBefore, filesBefore] = [await ownerActs("comment"), await ownerActs("tap"), await fileActs()];
+  await typeInSheet("wait ".repeat(1300));
+  await pickFile(notes);
+  await pickFile(second);
+  await click(await center("#chat-send"));
+  await until(async () => heldCaption !== null, "the long caption held on its way");
+  await typeInSheet("also blue");
+  const gapSend = await inShell(`(() => { const b = document.getElementById("chat-send"); return { hidden: b.hidden, disabled: b.disabled }; })()`);
+  await inShell(`document.querySelector("#chat-choices button").scrollIntoView({ block: "center" }), true`); // above a long thread
+  await settled();
+  await click(await center("#chat-choices button"));
+  await sleep(1000); // a tap C3 took is in the log by now: it no longer holds the part
+  await click(await center("#chat-send"));
+  await press("Enter");
+  await sleep(700);
+  const gap = { comments: await ownerActs("comment") - commentsBefore, taps: await ownerActs("tap") - tapsBefore, files: await fileActs() - filesBefore };
+  await send("Fetch.continueRequest", { requestId: heldCaption });
+  await until(async () => (await ui()).error.startsWith("Not sent"), "the second file refused");
+  await sleep(300);
+  const captionEnd = { ...await ui(), comments: await ownerActs("comment") - commentsBefore, files: await fileActs() - filesBefore,
+    tray: await inShell(`[...document.querySelectorAll("#chat-tray li .name")].map((n) => n.textContent)`) };
+  stopHoldingCaption();
+  await send("Fetch.disable");
+  report(gapSend.hidden === false && gapSend.disabled === true && gap.comments === 0 && gap.taps === 0 && captionEnd.comments === 1 && captionEnd.files === 1
+    && captionEnd.error === "Not sent: too many this minute, wait a moment." && captionEnd.box === "also blue" && JSON.stringify(captionEnd.tray) === '["second.txt"]', "captionwait",
+    `a 6.5 KB caption with two files, C3 holding the caption -> the owner typed "also blue": Send ${JSON.stringify(gapSend)}; the quick answer, Send and Enter -> `
+    + `at C3 comments +${gap.comments}, taps +${gap.taps}, files +${gap.files}; C3 took the caption and the first file and refused the second -> comments +${captionEnd.comments}, `
+    + `files +${captionEnd.files}, line "${captionEnd.error}", box "${captionEnd.box}", tray ${JSON.stringify(captionEnd.tray)}`);
+  // What came back leaves the sheet as the next checks expect it: no tray, an empty box, no quick answers.
+  await settled();
+  for (let left = 3; left > 0 && await inShell(`document.querySelectorAll("#chat-tray li").length`); left -= 1) { await click(await center("#chat-tray li .drop")); await settled(); }
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await inFrame(`c3.chat("1", {}), true`);
+  await until(async () => (await ui()).choices.length === 0, "part 1's sheet without its quick answer");
+  await settled();
 
   // Replies on touch: a swipe right on a message puts it in the reply bar, and what is sent next answers it; the new row
   // opens with a quote of that message, and a tap on the quote scrolls the thread to it and flashes it.
