@@ -60,9 +60,10 @@ type agyHookInput struct {
 //     `c3-agy-adapter register` (with BypassSandbox=true and a trusted
 //     installed `c3-agy-adapter` binary on PATH), so new and reopened sessions
 //     do not repeatedly prompt on Telegram just to arm C3 live push.
-//  3. Scoped Telegram permission relay (when auto_mode_approval is enabled):
-//     `run_command` with BypassSandbox=true, and `write_file`/`edit_file`
-//     targeting paths outside active workspace/artifact/tmp roots.
+//  3. Scoped Telegram permission relay (when auto_mode_approval.enabled and
+//     auto_mode_approval.agy_relay are both enabled): `run_command` with
+//     BypassSandbox=true, and `write_file`/`edit_file` targeting paths outside
+//     active workspace/artifact/tmp roots.
 //
 // Every failure, panic, disabled setting, or non-escalated call prints
 // AgyPassThroughOutput (`{"decision":"allow"}`) so Antigravity's normal local

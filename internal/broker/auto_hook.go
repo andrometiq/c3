@@ -51,7 +51,7 @@ func (b *Broker) handleAutoClient(conn *ipc.Conn, helloFrame []byte) {
 // the hook treats the same way.
 func (b *Broker) handleAutoDenied(conn *ipc.Conn, helloCLI string, raw []byte) {
 	received := time.Now()
-	if !b.Mappings().AutoModeApprovalSettings().Enabled {
+	if !b.Mappings().AutoModeApprovalSettings().EnabledForCLI(helloCLI) {
 		writeAutoDecision(conn, received.Add(autoReplyTimeout), autoNone)
 		return
 	}

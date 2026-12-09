@@ -63,3 +63,37 @@ func TestAutoModeApprovalOnTimeout(t *testing.T) {
 		t.Fatalf("expected unknown on_timeout ignored to default deny, got %+v", got)
 	}
 }
+
+func TestAutoModeApprovalAgyRelay(t *testing.T) {
+	var mf MappingsFile
+	if err := json.Unmarshal([]byte(`{"schema_version":1,"auto_mode_approval":{"enabled":true}}`), &mf); err != nil {
+		t.Fatal(err)
+	}
+	got := mf.AutoModeApprovalSettings()
+	if got.AgyRelay {
+		t.Fatal("agy_relay should default to false")
+	}
+	if !got.EnabledForCLI("claude") {
+		t.Fatal("claude should remain enabled when enabled=true and agy_relay=false")
+	}
+	if got.EnabledForCLI("agy") {
+		t.Fatal("agy should stay disabled when agy_relay=false")
+	}
+
+	var mfAgy MappingsFile
+	if err := json.Unmarshal([]byte(`{"schema_version":1,"auto_mode_approval":{"enabled":true,"agy_relay":true}}`), &mfAgy); err != nil {
+		t.Fatal(err)
+	}
+	gotAgy := mfAgy.AutoModeApprovalSettings()
+	if !gotAgy.AgyRelay || !gotAgy.EnabledForCLI("agy") || !gotAgy.EnabledForCLI("claude") {
+		t.Fatalf("expected agy_relay=true enabled for both claude and agy, got %+v", gotAgy)
+	}
+	if (AutoModeApprovalConfig{Enabled: false, AgyRelay: true}).EnabledForCLI("agy") {
+		t.Fatal("agy_relay=true must not activate when enabled=false")
+	}
+	cloned := mfAgy.Clone()
+	cloned.AutoModeApproval.AgyRelay = false
+	if !mfAgy.AutoModeApproval.AgyRelay {
+		t.Fatal("Clone aliases AgyRelay")
+	}
+}

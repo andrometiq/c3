@@ -257,6 +257,8 @@ Add the block to `~/.config/c3/mappings.json`, then run `/c3:reload-config`:
 | `wait_seconds` | `300` | 30–300 | The whole hook transaction: attachment upload, card send and the wait for a tap. A slow send leaves less time to tap. The hook's own 320-second bound also applies, and the broker stops 5 s before it. |
 | `grant_ttl_seconds` | `120` | 30–120 | How long an armed grant stays usable. |
 | `max_pending` | `5` | at least 1 | Undecided cards per route. Beyond it, a denial gets no card and is logged. |
+| `agy_relay` | `false` | — | Opt Antigravity CLI's `PreToolUse` hook into Telegram cards for `BypassSandbox` commands and outside-workspace edits. Off by default so Antigravity's own Auto Mode and allowlist run first (Claude Code's `PermissionDenied` relay is unaffected). |
+| `on_timeout` | `"deny"` | `"deny"` \| `"ask"` | For pre-execution hooks (`agy_relay: true`), whether a timed-out card denies cleanly or falls back to the local CLI prompt. |
 
 A zero or omitted number takes the default. Values outside the limits are clamped. Turning the feature off on reload cancels every open card and armed grant.
 

@@ -15,6 +15,9 @@ import (
 func newAgyAutoFixture(t *testing.T) *autoFixture {
 	t.Helper()
 	f := newAutoFixture(t)
+	mf := f.b.Mappings().Clone()
+	mf.AutoModeApproval.AgyRelay = true
+	f.b.SetMappings(mf)
 	// Replace the default claude owner with an agy adapter holding the confirmed route.
 	f.owner.MarkDisconnected()
 	f.b.Routes.Release(f.route, f.owner.ConnID)
@@ -209,6 +212,100 @@ func TestAgyAutoApproval_AllowDenyAndTimeoutEndToEnd(t *testing.T) {
 			!isClassifierBlock("agy", "[Antigravity] Write outside workspace") ||
 			!isClassifierBlock("agy", "[Antigravity] Edit outside workspace") {
 			t.Fatal("rejected valid agy reason")
+		}
+	})
+
+	t.Run("agy_relay defaults off and passes BypassSandbox through to Antigravity Auto Mode", func(t *testing.T) {
+		f := newAgyAutoFixture(t)
+		mf := f.b.Mappings().Clone()
+		mf.AutoModeApproval.AgyRelay = false
+		f.b.SetMappings(mf)
+		sock := listenAuto(t, f)
+		ws := t.TempDir()
+		stdin := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],` +
+			`"toolCall":{"id":"call_pass","name":"run_command","args":{"CommandLine":"git push origin master","BypassSandbox":true}}}`
+
+		var out bytes.Buffer
+		autohook.RunAgyPreToolUse(strings.NewReader(stdin), &out, sock)
+		if got := out.String(); got != autohook.AgyPassThroughOutput {
+			t.Fatalf("hook stdout = %q, want pass-through %q", got, autohook.AgyPassThroughOutput)
+		}
+		if len(f.ch.sent()) != 0 {
+			t.Fatalf("expected zero Telegram cards with agy_relay=false, got %d", len(f.ch.sent()))
+		}
+	})
+
+	t.Run("disabling agy_relay on reload cancels live agy card without cancelling claude card", func(t *testing.T) {
+		f := newAgyAutoFixture(t)
+		// Also attach a live Claude owner on a second confirmed route so we verify
+		// toggling agy_relay=false leaves Claude cards untouched.
+		claudeRoute := RouteKey{Channel: "telegram", ChatID: -1001, TopicID: 99}
+		claudeOwner := f.b.Stubs.Register("claude", 8282, "/workspace", struct{}{})
+		claudeOwner.SetStableSessionID("claude-conv-1")
+		claimConfirmed(t, f.b, claudeOwner, claudeRoute)
+
+		agyRaw, _ := json.Marshal(f.req)
+		agyHook, agyBroker := newConnPair(t)
+		go func() {
+			defer agyBroker.Close()
+			f.b.handleAutoDenied(agyBroker, "agy", agyRaw)
+		}()
+		agyReq := f.postedCard(t)
+
+		claudeRaw, _ := json.Marshal(ipc.AutoDeniedReq{
+			Op: ipc.OpAutoDenied,
+			AutoCallContext: ipc.AutoCallContext{
+				CLI:       "claude",
+				SessionID: "claude-conv-1",
+				CWD:       "/workspace",
+				ToolName:  "Bash",
+			},
+			ToolUseID: "call_claude_1",
+			ToolInput: json.RawMessage(`{"command":"rm -rf /tmp/x"}`),
+			Reason:    "[Destructive] blocked",
+			BudgetMS:  60_000,
+		})
+		claudeHook, claudeBroker := newConnPair(t)
+		defer claudeHook.Close()
+		go func() {
+			defer claudeBroker.Close()
+			f.b.handleAutoDenied(claudeBroker, "claude", claudeRaw)
+		}()
+		eventually(t, func() bool {
+			f.b.auto.mu.Lock()
+			defer f.b.auto.mu.Unlock()
+			return len(f.b.auto.byID) == 2
+		})
+		var claudeReq *autoRequest
+		f.b.auto.mu.Lock()
+		for _, r := range f.b.auto.byID {
+			if r.id != agyReq.id {
+				claudeReq = r
+			}
+		}
+		f.b.auto.mu.Unlock()
+		if claudeReq == nil {
+			t.Fatal("expected live claude request")
+		}
+
+		mf := f.b.Mappings().Clone()
+		mf.AutoModeApproval.AgyRelay = false
+		f.b.SetMappings(mf)
+
+		// Agy hook receives immediate none/pass-through and agy request is cancelled.
+		frame, err := agyHook.ReadFrame()
+		if err != nil {
+			t.Fatalf("agy ReadFrame err = %v", err)
+		}
+		var msg ipc.AutoDecisionMsg
+		if err := ipc.DecodeStrict(frame, &msg); err != nil || msg.State != ipc.AutoDecisionNone || msg.Outcome != "" {
+			t.Fatalf("agy decision = %+v (err=%v), want plain none", msg, err)
+		}
+		if f.state(agyReq) != autoCancelled {
+			t.Fatalf("agy state = %q, want cancelled", f.state(agyReq))
+		}
+		if f.state(claudeReq) != autoPending {
+			t.Fatalf("claude state = %q, want pending", f.state(claudeReq))
 		}
 	})
 }

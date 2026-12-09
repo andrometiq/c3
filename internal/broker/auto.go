@@ -289,7 +289,7 @@ func (b *Broker) openAutoRequest(req ipc.AutoDeniedReq, inputHash string, waiter
 	b.auto.mu.Lock()
 	defer b.auto.mu.Unlock()
 	settings := b.Mappings().AutoModeApprovalSettings()
-	if !settings.Enabled {
+	if !settings.EnabledForCLI(req.CLI) {
 		return nil, false, ""
 	}
 	key := autoKey{AutoCallContext: req.AutoCallContext, inputHash: inputHash}
@@ -371,7 +371,7 @@ func (b *Broker) refreshAutoLocked(r *autoRequest) bool {
 	switch {
 	case b.ctx.Err() != nil:
 		b.setAutoStateLocked(r, autoCancelled, "broker stopping")
-	case !b.Mappings().AutoModeApprovalSettings().Enabled:
+	case !b.Mappings().AutoModeApprovalSettings().EnabledForCLI(r.key.CLI):
 		b.setAutoStateLocked(r, autoCancelled, "feature disabled")
 	case !b.isAutoOwnerLive(r):
 		b.setAutoStateLocked(r, autoCancelled, "session no longer holds the route")

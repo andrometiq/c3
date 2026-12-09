@@ -394,10 +394,12 @@ Usage:
                         session. Otherwise prints nothing; always exits 0.
   c3-broker agy-pretooluse-hook
                         Internal: the Antigravity CLI PreToolUse hook. Auto-approves
-                        read_file of session-downloaded attachments and relays
-                        scoped escalated calls (BypassSandbox commands and writes
-                        outside workspace) to Telegram when auto_mode_approval is
-                        enabled. Always prints a valid decision JSON and exits 0.
+                        read_file of session-downloaded attachments and exact
+                        root-session c3-agy-adapter register, and relays scoped
+                        escalated calls (BypassSandbox commands and writes outside
+                        workspace) to Telegram when auto_mode_approval.enabled and
+                        auto_mode_approval.agy_relay are both true. Always prints
+                        a valid decision JSON and exits 0.
   c3-broker permission-denied-hook
                         Internal: the c3 plugin's PermissionDenied hook.
                         Reports an auto-mode denial so the broker can post an

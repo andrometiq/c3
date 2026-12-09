@@ -485,8 +485,11 @@ func (b *Broker) SetMappings(mf *mappings.MappingsFile) {
 	// reload turns it off and before the cancel below.
 	b.auto.mu.Lock()
 	b.mappings.Store(mf)
-	if !mf.AutoModeApprovalSettings().Enabled {
-		b.cancelAutoLocked(nil, nil, "feature disabled")
+	autoSettings := mf.AutoModeApprovalSettings()
+	for _, r := range b.auto.byKey {
+		if !autoSettings.EnabledForCLI(r.key.CLI) {
+			b.setAutoStateLocked(r, autoCancelled, "feature disabled")
+		}
 	}
 	b.auto.mu.Unlock()
 	b.mutationMu.Unlock()

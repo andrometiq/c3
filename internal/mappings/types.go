@@ -69,6 +69,15 @@ type AutoModeApprovalConfig struct {
 	// so unattended/overnight sessions continue without stalling at a local
 	// TUI prompt) or "ask" (falls back to the local CLI prompt).
 	OnTimeout string `json:"on_timeout,omitempty"`
+	// AgyRelay opts Antigravity CLI's PreToolUse hook into Telegram approval
+	// cards for BypassSandbox commands and outside-workspace edits. Default
+	// false: Antigravity has no PermissionDenied hook, so PreToolUse fires
+	// before Antigravity's own Auto Mode and allowlist; leaving AgyRelay off
+	// lets Antigravity's native Auto Mode evaluate those calls while Claude
+	// Code keeps Telegram cards on PermissionDenied. Attachment auto-reads and
+	// exact root-session `c3-agy-adapter register` auto-approve stay on
+	// regardless.
+	AgyRelay bool `json:"agy_relay,omitempty"`
 }
 
 // DenyOnTimeout reports whether a timed-out pre-execution approval card should
@@ -76,6 +85,18 @@ type AutoModeApprovalConfig struct {
 // Absent or any value other than "ask" defaults to true.
 func (c AutoModeApprovalConfig) DenyOnTimeout() bool {
 	return c.OnTimeout != "ask"
+}
+
+// EnabledForCLI reports whether Telegram auto-mode approval cards are enabled
+// for the named CLI. Antigravity requires AgyRelay in addition to Enabled.
+func (c AutoModeApprovalConfig) EnabledForCLI(cli string) bool {
+	if !c.Enabled {
+		return false
+	}
+	if cli == "agy" {
+		return c.AgyRelay
+	}
+	return true
 }
 
 // AutoModeApprovalSettings returns the effective auto-mode approval settings:
@@ -87,6 +108,7 @@ func (mf *MappingsFile) AutoModeApprovalSettings() AutoModeApprovalConfig {
 	}
 	configured := mf.AutoModeApproval
 	settings.Enabled = configured.Enabled
+	settings.AgyRelay = configured.AgyRelay
 	if configured.WaitSeconds != 0 {
 		settings.WaitSeconds = min(max(configured.WaitSeconds, 30), 300)
 	}
