@@ -158,7 +158,7 @@ func (b *Broker) handleObserve(conn *ipc.Conn, stub *Stub, raw []byte) {
 	}
 	if holder, held := b.Routes.Holder(res.key); held && holder.IsAlive() {
 		resp.Holder = &ipc.Holder{CLI: holder.CLI, PID: holder.PID, CWD: holder.CWD}
-		resp.HeldByYou = sameLogicalSession(holder, stub)
+		resp.HeldByYou = sameLogicalSession(holder, stub) || sameUpgradeSession(holder, stub)
 	}
 
 	// Peek by KEY (no claim). Ack is hard-false: an observe never consumes.

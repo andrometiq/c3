@@ -264,7 +264,7 @@ func (r *permRegistry) takeOwned(requestID string, stub *Stub, outcome string) (
 	if !ok {
 		return nil, permTakeMiss
 	}
-	if p.owner == nil || stub == nil || (p.owner != stub && !sameLogicalSession(p.owner, stub)) {
+	if p.owner == nil || stub == nil || (p.owner != stub && !sameLogicalSession(p.owner, stub) && !sameUpgradeSession(p.owner, stub)) {
 		return p, permTakeRefused
 	}
 	if p.settled {
@@ -597,7 +597,7 @@ func (b *Broker) ownerRecipient(owner *Stub, route RouteKey) (*Stub, bool) {
 	if !claimed || holder == nil {
 		return nil, false
 	}
-	if holder == owner || sameLogicalSession(holder, owner) {
+	if holder == owner || sameLogicalSession(holder, owner) || sameUpgradeSession(owner, holder) {
 		// The HOLDER, not the recorded owner: after a routine adapter reconnect the
 		// same logical session is a fresh stub with the live conn, and the recorded
 		// owner's conn is dead. They are the same session — deliver to the live one.

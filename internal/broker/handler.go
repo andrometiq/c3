@@ -68,14 +68,20 @@ func (b *Broker) HandleConn(nc net.Conn) {
 		log.Print(w)
 	}
 
-	// Reconnect detection: if we have a disconnected stub for the same
-	// (CLI, PID, CWD), this is the same adapter coming back after a brief
-	// drop. Transfer its claims to a fresh ConnID instead of registering a
-	// new stub and racing the original's claims. Per the "broker is the
-	// authority" principle, claims survive conn drops as long as PID lives.
+	// Reconnect detection: if we have a stub for the same (CLI, PID, CWD) — or
+	// for the same (CLI, PID) that we explicitly instructed to self-exec into
+	// hello.Build and whose upgraded binary now reports a different CWD — this
+	// is the same adapter coming back after a brief drop or upgrade. Transfer
+	// its claims to a fresh ConnID instead of registering a new stub and racing
+	// the original's claims. Per the "broker is the authority" principle, claims
+	// survive conn drops as long as PID lives.
 	var stub *Stub
 	var routeIdentity recoverRouteIdentity
-	if existing := b.Routes.FindByLogicalSession(hello.CLI, hello.PID, hello.CWD); existing != nil {
+	existing := b.Routes.FindByLogicalSession(hello.CLI, hello.PID, hello.CWD)
+	if existing == nil {
+		existing = b.Routes.FindByUpgradeSession(hello.CLI, hello.PID, hello.Build)
+	}
+	if existing != nil {
 		stub = b.registerDeliveryHello(hello, conn, existing)
 		oldConnID := existing.ConnID
 		// Carry the stable session id across a reconnect so a post-reconnect
@@ -158,8 +164,13 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			stub.AdoptPushRoutes(existing)
 			b.attempts.adopt(existing, shadowHolder(stub), time.Now())
 		}
-		log.Printf("hello: RECONNECT cli=%s pid=%d cwd=%q old-conn=%d new-conn=%d (claims transferred)",
-			hello.CLI, hello.PID, hello.CWD, oldConnID, stub.ConnID)
+		if existing.CWD != hello.CWD {
+			log.Printf("hello: RECONNECT cli=%s pid=%d cwd=%q old-cwd=%q old-build=%q new-build=%q old-conn=%d new-conn=%d (claims transferred on upgrade)",
+				hello.CLI, hello.PID, hello.CWD, existing.CWD, existing.Build, hello.Build, oldConnID, stub.ConnID)
+		} else {
+			log.Printf("hello: RECONNECT cli=%s pid=%d cwd=%q old-conn=%d new-conn=%d (claims transferred)",
+				hello.CLI, hello.PID, hello.CWD, oldConnID, stub.ConnID)
+		}
 	} else {
 		stub = b.registerDeliveryHello(hello, conn, nil)
 		log.Printf("hello: NEW cli=%s pid=%d cwd=%q conn=%d",

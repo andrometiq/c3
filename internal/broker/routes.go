@@ -71,10 +71,17 @@ func (r *Routes) Claim(key RouteKey, stub *Stub) (*Stub, bool) {
 				routeKeyStr(key), stub.CLI, stub.PID, stub.ConnID)
 			return existing, true
 		}
-		// Same logical session reconnecting (same CLI+PID+CWD)? Transfer.
-		if sameLogicalSession(existing, stub) {
-			log.Printf("routes Claim TRANSFER key=%s from conn=%d to conn=%d (same cli=%s pid=%d cwd=%q)",
-				routeKeyStr(key), existing.ConnID, stub.ConnID, stub.CLI, stub.PID, stub.CWD)
+		// Same logical session reconnecting (same CLI+PID+CWD), or the exact
+		// broker-authorized self-exec target build for the same (CLI, PID)?
+		// Transfer.
+		if sameLogicalSession(existing, stub) || sameUpgradeSession(existing, stub) {
+			if existing.CWD != stub.CWD {
+				log.Printf("routes Claim TRANSFER key=%s from conn=%d to conn=%d (upgrade cli=%s pid=%d old-cwd=%q new-cwd=%q old-build=%q new-build=%q)",
+					routeKeyStr(key), existing.ConnID, stub.ConnID, stub.CLI, stub.PID, existing.CWD, stub.CWD, existing.Build, stub.Build)
+			} else {
+				log.Printf("routes Claim TRANSFER key=%s from conn=%d to conn=%d (same cli=%s pid=%d cwd=%q)",
+					routeKeyStr(key), existing.ConnID, stub.ConnID, stub.CLI, stub.PID, stub.CWD)
+			}
 			since := time.Now().UTC()
 			r.m[key] = stub
 			r.claimedAt[key] = since
@@ -140,6 +147,26 @@ func sameLogicalSession(a, b *Stub) bool {
 	return a.CLI == b.CLI && a.PID == b.PID && a.CWD == b.CWD
 }
 
+// sameUpgradeSession reports whether candidate is the exact broker-authorized
+// self-exec upgrade successor of existing (same CLI and PID, distinct non-empty
+// builds, and candidate.Build equals the upgrade target sent to existing).
+// Directional by design: an older build can never displace an upgraded stub.
+func sameUpgradeSession(existing, candidate *Stub) bool {
+	if existing == nil || candidate == nil {
+		return false
+	}
+	if !completeIdentity(existing.CLI, existing.PID) || !completeIdentity(candidate.CLI, candidate.PID) {
+		return false
+	}
+	if existing.CLI != candidate.CLI || existing.PID != candidate.PID {
+		return false
+	}
+	if existing.Build == "" || candidate.Build == "" || existing.Build == candidate.Build {
+		return false
+	}
+	return existing.UpgradeTargetBuild() == candidate.Build
+}
+
 // FindByLogicalSession returns the (first) stub matching the (CLI, PID,
 // CWD) triple, or nil if none. Used during hello to detect a reconnect
 // and transfer claims atomically.
@@ -163,6 +190,24 @@ func (r *Routes) FindByLogicalSession(cli string, pid int, cwd string) *Stub {
 		// and worse than useless, because it would make the one guard above look
 		// optional to anyone reverting it, and to any test trying to pin it.
 		if s.CLI == cli && s.PID == pid && s.CWD == cwd {
+			return s
+		}
+	}
+	return nil
+}
+
+// FindByUpgradeSession matches a route-holding stub for the same (CLI, PID)
+// process that the broker explicitly instructed to self-exec into build, even
+// if the upgraded binary reports a changed CWD (e.g., switching from a plugin
+// directory to the host workspace directory).
+func (r *Routes) FindByUpgradeSession(cli string, pid int, build string) *Stub {
+	if !completeIdentity(cli, pid) || build == "" {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, s := range r.m {
+		if s.CLI == cli && s.PID == pid && s.Build != "" && s.Build != build && s.UpgradeTargetBuild() == build {
 			return s
 		}
 	}

@@ -1198,6 +1198,9 @@ func (a *adapter) replayLastAttach() {
 	if conn := a.currentConn(); conn != nil {
 		replay := *req
 		replay.Replay = true
+		if cwd := adapterCWD(); cwd != "" {
+			replay.CWD = cwd
+		}
 		if err := conn.WriteJSON(replay); err != nil {
 			log.Printf("replay attach failed: %v", err)
 			return

@@ -928,7 +928,7 @@ func (b *Broker) heldByDifferentLiveSession(key RouteKey, stub *Stub) (*Stub, bo
 	if !held {
 		return nil, false
 	}
-	if sameLogicalSession(holder, stub) {
+	if sameLogicalSession(holder, stub) || sameUpgradeSession(holder, stub) {
 		return nil, false
 	}
 	if !holder.IsAlive() {
@@ -976,7 +976,7 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 	//      claim is a no-op (re-attach during a single connection).
 	isFresh := !replay
 	if isFresh {
-		if existing, held := b.Routes.Holder(key); held && sameLogicalSession(existing, stub) {
+		if existing, held := b.Routes.Holder(key); held && (sameLogicalSession(existing, stub) || sameUpgradeSession(existing, stub)) {
 			isFresh = false
 		}
 	}

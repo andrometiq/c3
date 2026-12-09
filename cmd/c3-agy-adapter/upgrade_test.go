@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"runtime"
 	"strings"
 	"testing"
@@ -173,4 +174,46 @@ func TestUpgradeDefersWhileInFlightWorkActive(t *testing.T) {
 			t.Fatalf("reason=%q, want PreInvocation deferral", reason)
 		}
 	})
+}
+
+func TestReplayLastAttach_RefreshesStaleCWD(t *testing.T) {
+	wantCWD := t.TempDir()
+	t.Setenv("C3_AGY_CWD", wantCWD)
+
+	clientSide, serverSide := net.Pipe()
+	defer clientSide.Close()
+	defer serverSide.Close()
+
+	a := newAdapter()
+	a.conn = ipc.NewConn(clientSide)
+	tid := int64(281)
+	a.rememberAttach(ipc.AttachReq{
+		Op:      ipc.OpAttach,
+		CWD:     "/old/.gemini/config/plugins/c3",
+		TopicID: &tid,
+		Group:   "main",
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.replayLastAttach()
+	}()
+
+	raw, err := ipc.NewConn(serverSide).ReadFrame()
+	if err != nil {
+		t.Fatalf("read replayed attach: %v", err)
+	}
+	<-done
+
+	var got ipc.AttachReq
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal attach: %v", err)
+	}
+	if !got.Replay || got.CWD != wantCWD {
+		t.Fatalf("replayed attach = {Replay:%v CWD:%q}, want {Replay:true CWD:%q}", got.Replay, got.CWD, wantCWD)
+	}
+	if got.TopicID == nil || *got.TopicID != tid {
+		t.Fatalf("replayed TopicID = %v, want %d", got.TopicID, tid)
+	}
 }

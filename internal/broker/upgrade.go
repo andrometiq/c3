@@ -70,6 +70,7 @@ func (b *Broker) prepareUpgrade(hello ipc.HelloMsg, stub *Stub, ack *ipc.HelloAc
 		return installed.Build
 	}
 	ack.Upgrade = &ipc.UpgradeHint{Path: installed.Path, Build: installed.Build}
+	stub.SetUpgradeTargetBuild(installed.Build)
 	log.Printf("upgrade hint sent conn=%d from=%s to=%s", stub.ConnID, hello.Build, installed.Build)
 	return ""
 }

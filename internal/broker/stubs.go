@@ -130,6 +130,13 @@ type Stub struct {
 	// bounds it (attachment_read.go). Guarded by stubMu.
 	attachments     map[stubAttachment]string
 	attachmentOrder []stubAttachment
+
+	// upgradeTargetBuild records the exact target build authorized by
+	// prepareUpgrade when the broker sent an UpgradeHint to this connection.
+	// Used only to transfer claims across a self-exec upgrade if the upgraded
+	// adapter reports a different CWD under the same (CLI, PID). Guarded by
+	// stubMu.
+	upgradeTargetBuild string
 }
 
 type pushRouteRecord struct {
@@ -420,6 +427,28 @@ func (s *Stub) PeerProtocolVersion() int {
 	s.stubMu.Lock()
 	defer s.stubMu.Unlock()
 	return s.peerProtocolVersion
+}
+
+// SetUpgradeTargetBuild records the target build authorized by prepareUpgrade
+// for an in-place self-exec upgrade on this connection.
+func (s *Stub) SetUpgradeTargetBuild(build string) {
+	if s == nil {
+		return
+	}
+	s.stubMu.Lock()
+	defer s.stubMu.Unlock()
+	s.upgradeTargetBuild = build
+}
+
+// UpgradeTargetBuild returns the target build previously authorized by
+// prepareUpgrade for this connection, or "" if no upgrade hint was sent.
+func (s *Stub) UpgradeTargetBuild() string {
+	if s == nil {
+		return ""
+	}
+	s.stubMu.Lock()
+	defer s.stubMu.Unlock()
+	return s.upgradeTargetBuild
 }
 
 // MarkReplied records that this connection has dispatched at least one reply
