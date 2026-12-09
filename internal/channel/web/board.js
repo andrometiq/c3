@@ -1969,9 +1969,10 @@
   }
 
   /** The quote that goes with the next comment, whole: the page gave it, so it says so, and when it is taller than its
-   *  box the label says it scrolls, so no line rides the owner's words out of sight. */
+   *  box the label says it scrolls, so no line rides the owner's words out of sight. Never in the command bar, which
+   *  sends none: the quote waits for the part's next ordinary comment. */
   function drawQuote() {
-    const quote = quotes.get(chat.part) ?? "";
+    const quote = chat.isCommand ? "" : quotes.get(chat.part) ?? "";
     const wasText = controls.chatQuote.textContent;
     controls.chatQuote.textContent = quote;
     controls.chatQuoteRow.hidden = !quote;
@@ -2337,10 +2338,11 @@
     const part = chat.part, text = controls.chatText.value.trim();
     if (trays.has(part)) return sendTray(part, text);
     if (!text || state.closed || pendingActs.has(part) || sendingTrays.has(part)) return; // a tray on its way holds the part to its last file
-    const quote = quotes.get(part), ref = answering(part), sel = holdSelection(part), isCommand = chat.isCommand;
+    const isCommand = chat.isCommand;
+    const quote = isCommand ? undefined : quotes.get(part), ref = answering(part), sel = holdSelection(part); // a command takes no page quote
     const ends = notSentCard(part); // taken, these words end it
     drafts.delete(part);
-    quotes.delete(part);
+    if (!isCommand) quotes.delete(part); // it waits for the part's next ordinary comment
     replies.delete(part);
     controls.chatText.value = "";
     if (isCommand) sentCommand(part);
@@ -2356,7 +2358,7 @@
       return tracked(part, isCommand, postChecked({ op: "comment", part, text, ...(quote && { quote }), ...(finalRef && { ref: finalRef }) }));
     });
     if (!error) return;
-    if (!isSelectionLost) return giveBack(part, { text, quote, ref: finalRef }, error, isCommand);
+    if (!isSelectionLost) return giveBack(part, { text, quote, ref: finalRef, isQuoteJudged: true }, error, isCommand);
     giveBack(part, { text, quote, ref: null }, error, false, "Selection not sent"); // its bar doesn't come back: the selection is gone
     if (chat?.part === part) settleSheet(); // the words came back into the open sheet on the network's timing
   }
@@ -2425,24 +2427,28 @@
 
   /** An act C3 refused or never got: its text goes back into part's box ahead of whatever the owner typed since (and into
    *  the part's draft, so shutting the sheet keeps it), its quote and reply where they were (not a reply C3 found
-   *  invalid), and the owner is told why. isFilesBack: the caller put the files that didn't go back in the tray. */
-  function giveBack(part, { text, quote, ref, isFilesBack = false }, error, isCommand = false, what = "Not sent") {
+   *  invalid), and the owner is told why. isFilesBack: the caller put the files that didn't go back in the tray.
+   *  isQuoteJudged: C3 judged the comment with its quote. C3 refuses (invalid) a page quote it won't pass on (one that
+   *  reads as C3's own header) as it refuses a reply it can't take, and stays the only judge: such a quote is left out
+   *  and the reply kept, and the line says so; if the reply was at fault, the send without the quote says so. */
+  function giveBack(part, { text, quote, ref, isFilesBack = false, isQuoteJudged = false }, error, isCommand = false, what = "Not sent") {
     if (isCommand && !chat) openCommand(part, "", false); // the bar stepped aside for the command: it comes back with it
-    if (quote && !quotes.has(part)) quotes.set(part, quote);
-    if (ref && error !== "invalid" && !replies.has(part)) replies.set(part, ref);
+    const isQuoteLeftOut = isQuoteJudged && Boolean(quote) && error === "invalid";
+    if (quote && !isQuoteLeftOut && !quotes.has(part)) quotes.set(part, quote);
+    if (ref && (error !== "invalid" || isQuoteLeftOut) && !replies.has(part)) replies.set(part, ref);
     const isShown = chat?.part === part;
     const typed = isShown ? controls.chatText.value : drafts.get(part) ?? "";
     const restored = text && typed.trim() ? `${text}\n\n${typed}` : text || typed;
     if (restored) drafts.set(part, restored);
     if (isShown) controls.chatText.value = restored;
-    tellFailure(part, what, error, Boolean(text), isFilesBack);
+    tellFailure(part, what, error, Boolean(text), isFilesBack, isQuoteLeftOut);
   }
 
   /** What failed on part (what: "Not sent", …) and C3's rule why: in the sheet when it shows part; else a notice naming
    *  the chat, kept in the panel, and the sheet says it again when part's chat opens next. */
-  function tellFailure(part, what, error, isTextBack = false, isFilesBack = false) {
+  function tellFailure(part, what, error, isTextBack = false, isFilesBack = false, isQuoteLeftOut = false) {
     const back = isFilesBack && error === "unauthorized" ? filesBack(isTextBack) : isTextBack ? textBack(error) : "";
-    const why = `${CHAT_REASONS[error] ?? error}.${back ? ` ${back}` : ""}`;
+    const why = `${CHAT_REASONS[error] ?? error}.${isQuoteLeftOut ? " The page's quote was left out." : ""}${back ? ` ${back}` : ""}`;
     if (chat?.part === part) showChatError(`${what}: ${why}`);
     else {
       failures.set(part, `${what}: ${why}`);

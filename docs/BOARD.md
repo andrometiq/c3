@@ -198,7 +198,10 @@ it; the agent's answer to the line right before it needs none. The page
 asks with `c3.chat(part, {title, ask, choices, quote})` and shuts it with `c3.chat(null)`; `c3.threads()`
 opens it on a tap on a part, titled by the part's first heading, the words selected there its quote.
 The quote shows whole over the composer under "Quote from the page" (a long one scrolls in its box, its
-label giving its line count), × drops it, and it goes with the next comment there. A sheet the page
+label giving its line count), × drops it, and it goes with the next comment there. The Magic Pencil's command bar
+neither shows nor sends it: it waits for the part's next ordinary comment. A quote C3 won't pass on (one that reads as
+C3's own header) gets that comment refused: the words come back without the quote, and the line says the page's quote
+was left out, so Send goes again without it. A sheet the page
 opens doesn't take the keyboard (the owner's own opens do, on a keyboard), and every button in the sheet
 waits for it to sit still ([Trust](#trust)). A comment C3 couldn't take comes back to its part's box,
 ahead of anything typed since, and stays that part's draft; when the sheet is shut or on another part, a

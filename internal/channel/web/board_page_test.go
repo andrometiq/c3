@@ -779,6 +779,35 @@ func TestATrayOnItsWayHoldsItsPart(t *testing.T) {
 	}
 }
 
+// The page's quote never reaches the Magic Pencil's command bar: the bar
+// neither shows nor sends it, and it waits for the part's next ordinary
+// comment. C3 alone judges a quote: one it won't pass on (it reads as C3's own
+// header) gets the comment refused as invalid, and the shell then leaves the
+// quote out, keeps the reply, and says so, so the next Send goes without it.
+// No mirror of C3's rule in the shell, which could only be laxer.
+func TestTheCommandBarNeverCarriesThePagesQuote(t *testing.T) {
+	shell := readPage(t, "board.js")
+	if !strings.Contains(functionBody(t, shell, "function drawQuote("), `const quote = chat.isCommand ? "" : quotes.get(chat.part) ?? "";`) {
+		t.Error("the command bar shows the page's quote")
+	}
+	text := functionBody(t, shell, "async function sendText(")
+	if !strings.Contains(text, "const quote = isCommand ? undefined : quotes.get(part),") || strings.Index(text, "const isCommand = chat.isCommand;") > strings.Index(text, "const quote = ") ||
+		!strings.Contains(text, "if (!isCommand) quotes.delete(part);") {
+		t.Error("a command sends the page's quote, or spends it")
+	}
+	back := functionBody(t, shell, "function giveBack(")
+	if !strings.Contains(text, "giveBack(part, { text, quote, ref: finalRef, isQuoteJudged: true }, error, isCommand);") ||
+		!strings.Contains(back, `const isQuoteLeftOut = isQuoteJudged && Boolean(quote) && error === "invalid";`) ||
+		!strings.Contains(back, "if (quote && !isQuoteLeftOut && !quotes.has(part)) quotes.set(part, quote);") ||
+		!strings.Contains(back, `if (ref && (error !== "invalid" || isQuoteLeftOut) && !replies.has(part)) replies.set(part, ref);`) ||
+		!strings.Contains(functionBody(t, shell, "function tellFailure("), `isQuoteLeftOut ? " The page's quote was left out." : ""`) {
+		t.Error("a page quote C3 refused comes back, so every send on the part is refused, or the owner isn't told it was left out")
+	}
+	if regexp.MustCompile(`board\(\\s\|\$\)|TextCouldForgeBoardHeader`).MatchString(shell) {
+		t.Error("the shell mirrors C3's header rule, which only C3 may judge")
+	}
+}
+
 // A part's command bar is C3's, so its title is too, chosen by what the bar
 // answers and agreeing with its reply row: "Change the marked area" for its
 // selection (C3 has it or not yet) or a reply that is a Magic Pencil selection
@@ -838,7 +867,7 @@ func TestChatRefusalsSayWhyInWords(t *testing.T) {
 	}
 	tell := functionBody(t, shell, "function tellFailure(")
 	if !strings.Contains(tell, "const back = isFilesBack && error === \"unauthorized\" ? filesBack(isTextBack) : isTextBack ? textBack(error) : \"\";") ||
-		!strings.Contains(tell, "const why = `${CHAT_REASONS[error] ?? error}.${back ? ` ${back}` : \"\"}`;") ||
+		!strings.Contains(tell, "const why = `${CHAT_REASONS[error] ?? error}.${isQuoteLeftOut ? \" The page's quote was left out.\" : \"\"}${back ? ` ${back}` : \"\"}`;") ||
 		!strings.Contains(functionBody(t, shell, "async function finishPencil("), "if (isTyped) failures.set(part, `${why} ${textBack(error)}`);") {
 		t.Error("a line that gives text back doesn't say what to do with it before a reload")
 	}
@@ -848,7 +877,7 @@ func TestChatRefusalsSayWhyInWords(t *testing.T) {
 		t.Error("signed out, a refused selection's notice says the typed words wait and to reload, not to copy them first")
 	}
 	if !strings.Contains(shell, "const filesBack = (isText) => `${isText ? \"Your text and files are back\" : \"Your files are back in the tray\"}: to keep them, sign in again in another tab and send them before you reload.`;") ||
-		!strings.Contains(functionBody(t, shell, "function giveBack("), "tellFailure(part, what, error, Boolean(text), isFilesBack);") {
+		!strings.Contains(functionBody(t, shell, "function giveBack("), "tellFailure(part, what, error, Boolean(text), isFilesBack, isQuoteLeftOut);") {
 		t.Error("signed out, files given back to the tray are told to reload, which empties the tray")
 	}
 	tray := functionBody(t, shell, "async function sendTrayItems(")
