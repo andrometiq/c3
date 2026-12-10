@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/proctree"
 )
 
 // Antigravity starts its MCP servers before a conversation is chosen: `agy`
@@ -43,64 +45,7 @@ var procRoot = "/proc"
 // process holds locks for several conversations (an unknown identity is never
 // guessed), or when procfs is unavailable (non-Linux).
 func presenceConversationID(root string, ownerPID int) string {
-	if ownerPID <= 1 {
-		return ""
-	}
-	fdDir := filepath.Join(root, strconv.Itoa(ownerPID), "fd")
-	entries, err := os.ReadDir(fdDir)
-	if err != nil {
-		return ""
-	}
-	found := ""
-	for _, e := range entries {
-		target, err := os.Readlink(filepath.Join(fdDir, e.Name()))
-		if err != nil {
-			continue
-		}
-		id, ok := presenceLockConversation(target)
-		if !ok || !fdHoldsExclusiveLock(filepath.Join(root, strconv.Itoa(ownerPID), "fdinfo", e.Name())) {
-			continue
-		}
-		if found != "" && found != id {
-			return ""
-		}
-		found = id
-	}
-	return found
-}
-
-// fdHoldsExclusiveLock reports whether the /proc fdinfo file at path lists a
-// write (exclusive) lock on that descriptor, as Linux prints for a held flock
-// or POSIX lock ("lock:\t1: FLOCK  ADVISORY  WRITE …").
-func fdHoldsExclusiveLock(path string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "lock:") && strings.Contains(line, " WRITE ") {
-			return true
-		}
-	}
-	return false
-}
-
-// presenceLockConversation reports whether path is an Antigravity presence
-// lock (<…antigravity…>/presence/<id>.lock) and returns its conversation id.
-func presenceLockConversation(path string) (string, bool) {
-	name := filepath.Base(path)
-	dir := filepath.Dir(path)
-	if filepath.Base(dir) != "presence" {
-		return "", false
-	}
-	if !strings.HasPrefix(filepath.Base(filepath.Dir(dir)), "antigravity") {
-		return "", false
-	}
-	id, ok := strings.CutSuffix(name, ".lock")
-	if !ok || !isSafeConversationID(id) {
-		return "", false
-	}
-	return id, true
+	return proctree.AgyPresenceConversationID(root, ownerPID)
 }
 
 // startupParentPID is the agy process that started this adapter. A var so
@@ -118,6 +63,44 @@ func ownerPresenceConversationID() string {
 		return ""
 	}
 	return presenceConversationID(procRoot, startupParentPID)
+}
+
+// ownerConversationDisagrees reports whether the parent agy process currently
+// holds an exclusive presence lock for a DIFFERENT conversation than cid.
+// Antigravity can execute turns of a peer root conversation inside another
+// agy process (for example via send_message or a cross-process agentapi call)
+// while keeping its exclusive presence flock on its own foreground
+// conversation. When ownerConversationDisagrees returns true, cid belongs to
+// a foreign conversation and must not hijack this adapter's identity, routes,
+// hooks, or push endpoint.
+func ownerConversationDisagrees(cid string) (string, bool) {
+	cid = strings.TrimSpace(cid)
+	if cid == "" {
+		return "", false
+	}
+	ownerCID := ownerPresenceConversationID()
+	if ownerCID == "" || ownerCID == cid {
+		return "", false
+	}
+	return ownerCID, true
+}
+
+// ownerLSAddressDisagrees reports whether addr names a loopback TCP port that
+// does NOT belong to this adapter's parent agy process (for example, an
+// ANTIGRAVITY_LS_ADDRESS inherited when one agy session spawned another via
+// tmux without clearing ANTIGRAVITY_*). Returns false when procfs ownership
+// cannot be positively determined (non-Linux, non-agy parent in tests, or
+// parent has not opened a listening TCP socket yet).
+func ownerLSAddressDisagrees(addr string) bool {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || runtime.GOOS != "linux" || currentParentPID() != startupParentPID {
+		return false
+	}
+	if !isAgyProcess(procRoot, startupParentPID) {
+		return false
+	}
+	known, owned := proctree.AgyOwnerListeningPort(procRoot, startupParentPID, addr)
+	return known && !owned
 }
 
 // isAgyProcessName reports whether a process basename is an Antigravity CLI

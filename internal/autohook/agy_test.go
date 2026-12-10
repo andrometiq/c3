@@ -526,4 +526,20 @@ func TestAgyPreToolUse_RegisterAutoApproveAndStrictRejections(t *testing.T) {
 			t.Fatalf("missing binary got %q, want escalated deny", out)
 		}
 	})
+	t.Run("foreign peer conversation inside another agy process not auto-approved", func(t *testing.T) {
+		before := brokerHits.Load()
+		envForeign := agyTestEnv(2 * time.Second)
+		envForeign.ownerPresence = func() string { return "other-owner" }
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, envForeign); out != AgyPassThroughOutput {
+			t.Fatalf("foreign peer register got %q, want pass-through %q (neither auto_approve nor spurious broker card)", out, AgyPassThroughOutput)
+		}
+		if brokerHits.Load() != before {
+			t.Fatalf("foreign peer register contacted broker %d extra time(s), want 0", brokerHits.Load()-before)
+		}
+		envOwner := agyTestEnv(2 * time.Second)
+		envOwner.ownerPresence = func() string { return "root-1" }
+		if out := runAgyPreToolUse(strings.NewReader(okInput), sock, envOwner); out != agyRegisterOutput {
+			t.Fatalf("matching owner register got %q, want auto_approve", out)
+		}
+	})
 }

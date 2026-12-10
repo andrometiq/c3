@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/hostid"
@@ -27,6 +28,11 @@ var sessionHookOwnerKey = func() (string, bool) {
 var agyHookOwnerKey = func() (string, bool) {
 	return hostid.ProcessKey(proctree.BestEffortCallerPID())
 }
+
+// agyHookOwnerPresence returns the exclusive presence conversation id held by
+// the calling agy process on Linux (or "" when unavailable). Replaceable in
+// tests so runs inside an agy session remain hermetic.
+var agyHookOwnerPresence = proctree.AgyCallerPresenceConversationID
 
 // sessionHookInput is the subset of the SessionStart hook's stdin JSON we use.
 // Claude Code sends {session_id, cwd, source, transcript_path, hook_event_name};
@@ -70,6 +76,7 @@ func runSessionHook() error {
 		SessionID      string `json:"sessionId"`
 		ConversationID string `json:"conversation_id"`
 		ConvID         string `json:"conversationId"`
+		RootConvID     string `json:"rootConversationId"`
 		CWD            string `json:"cwd"`
 		Source         string `json:"source"`
 		TranscriptPath string `json:"transcript_path"`
@@ -144,6 +151,24 @@ func runSessionHook() error {
 			fmt.Println("{}")
 		}
 		return nil
+	}
+	if agyHook {
+		// Never overwrite the parent agy process's owner handoff or inject
+		// backlog hints from a nested subagent or a foreign peer conversation
+		// woken inside another conversation's agy process.
+		rootID := strings.TrimSpace(alt.RootConvID)
+		convID := strings.TrimSpace(alt.ConvID)
+		if convID == "" {
+			convID = strings.TrimSpace(in.SessionID)
+		}
+		if rootID != "" && convID != "" && rootID != convID {
+			fmt.Println("{}")
+			return nil
+		}
+		if ownerCID := strings.TrimSpace(agyHookOwnerPresence()); ownerCID != "" && ownerCID != strings.TrimSpace(in.SessionID) {
+			fmt.Println("{}")
+			return nil
+		}
 	}
 
 	// One entry, written under the instance, stable, and (on Linux) owner keys. The adapter

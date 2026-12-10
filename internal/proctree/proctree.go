@@ -42,7 +42,7 @@ const maxWalkDepth = 10
 // from a stub's adapter pid must skip the adapter and reach the real CLI.
 func isCLIComm(comm string) bool {
 	switch comm {
-	case "claude", "codex", "agy":
+	case "claude", "codex", "agy", "antigravity", "antigravity-cli":
 		return true
 	}
 	return false

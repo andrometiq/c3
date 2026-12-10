@@ -98,20 +98,50 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 	if state.Contract != upgradeContract() || state.MCP.InitializeParams == nil || state.MCP.InitializedParams == nil {
 		return nil, fmt.Errorf("incompatible MCP resume state")
 	}
-	a.setRouteState(state.Routes, state.Output)
-	a.amu.Lock()
-	a.lastAttach = state.Attach
-	a.amu.Unlock()
-	a.pushMu.Lock()
-	a.convID = state.ConvID
-	a.transcriptPath = state.TranscriptPath
-	a.push = pushEndpoint{
+	convID := state.ConvID
+	transcriptPath := state.TranscriptPath
+	push := pushEndpoint{
 		lsAddress:      state.Push.LSAddress,
 		csrfToken:      state.Push.CSRFToken,
 		conversationID: state.Push.ConversationID,
 		appDataDir:     state.Push.AppDataDir,
 		agentAPIExe:    state.Push.AgentAPIExe,
 	}
+	foreignConv := false
+	checkCID := convID
+	if checkCID == "" {
+		checkCID = push.conversationID
+	}
+	if ownerCID, disagrees := ownerConversationDisagrees(checkCID); disagrees {
+		log.Printf("agy: upgrade restore discarded foreign conv_id=%s (parent agy owns %s)", checkCID, ownerCID)
+		foreignConv = true
+		convID = ownerCID
+		transcriptPath = ""
+		if push.lsAddress != "" {
+			push.conversationID = ownerCID
+		} else {
+			push.conversationID = ""
+		}
+	} else if push.conversationID != "" && push.conversationID != convID {
+		if ownerCID, disagrees := ownerConversationDisagrees(push.conversationID); disagrees {
+			log.Printf("agy: upgrade restore discarded foreign push conv_id=%s (parent agy owns %s)", push.conversationID, ownerCID)
+			push.conversationID = ownerCID
+		}
+	}
+	if push.lsAddress != "" && ownerLSAddressDisagrees(push.lsAddress) {
+		log.Printf("agy: upgrade restore discarded foreign ls_address=%s (parent agy pid=%d) — will re-arm on next PreInvocation or register", push.lsAddress, startupParentPID)
+		push = pushEndpoint{}
+	}
+	if !foreignConv {
+		a.setRouteState(state.Routes, state.Output)
+		a.amu.Lock()
+		a.lastAttach = state.Attach
+		a.amu.Unlock()
+	}
+	a.pushMu.Lock()
+	a.convID = convID
+	a.transcriptPath = transcriptPath
+	a.push = push
 	a.pushMu.Unlock()
 	a.preInvHookSeen.Store(state.PreInvHookSeen)
 	a.upgrade.resumed = true

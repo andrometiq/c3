@@ -132,7 +132,13 @@ func runAgyPreToolUse(stdin io.Reader, socketPath string, env hookEnv) string {
 
 	// Fast path 2: root-session `c3-agy-adapter register` auto-approve so new
 	// and reopened sessions arm live push without a repeat Telegram card.
+	// Never auto-approve (or send a spurious approval card for) a peer
+	// conversation running inside another session's agy process (its parent agy
+	// holds an exclusive presence lock for a different conversation).
 	if toolName == "run_command" && agentID == "" && isAgyRegisterCommand(in, args) {
+		if agyOwnerDisagrees(sessionID, env) {
+			return AgyPassThroughOutput
+		}
 		return agyRegisterOutput
 	}
 
@@ -242,6 +248,14 @@ func checkAgyAttachment(socketPath string, callCtx ipc.AutoCallContext, toolUseI
 		return false
 	}
 	return resp.Allow && resp.Attachment
+}
+
+func agyOwnerDisagrees(sessionID string, env hookEnv) bool {
+	if env.ownerPresence == nil || sessionID == "" {
+		return false
+	}
+	ownerCID := strings.TrimSpace(env.ownerPresence())
+	return ownerCID != "" && ownerCID != sessionID
 }
 
 func isAgyRegisterCommand(in agyHookInput, args json.RawMessage) bool {

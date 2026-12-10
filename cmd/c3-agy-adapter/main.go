@@ -1443,10 +1443,18 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 			}
 			if req != nil {
 				if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && params != nil && params.Meta != nil {
-					if cid, ok := params.Meta["antigravity.google/root_conversation_id"].(string); ok && cid != "" {
-						a.updateConversationID(cid)
-					} else if cid, ok := params.Meta["antigravity.google/conversation_id"].(string); ok && cid != "" {
-						a.updateConversationID(cid)
+					metaCID := ""
+					if cid, ok := params.Meta["antigravity.google/root_conversation_id"].(string); ok && strings.TrimSpace(cid) != "" {
+						metaCID = strings.TrimSpace(cid)
+					} else if cid, ok := params.Meta["antigravity.google/conversation_id"].(string); ok && strings.TrimSpace(cid) != "" {
+						metaCID = strings.TrimSpace(cid)
+					}
+					if metaCID != "" {
+						if ownerCID, disagrees := ownerConversationDisagrees(metaCID); disagrees {
+							log.Printf("agy: pid=%d refused C3 MCP tool %q from foreign conversation %s (parent agy owns %s)", os.Getpid(), params.Name, metaCID, ownerCID)
+							return toolErrorResult(fmt.Sprintf("C3 tool %q refused: conversation %s is running inside another Antigravity process whose active session is %s; use C3 tools only from that conversation's own Antigravity window", params.Name, metaCID, ownerCID)), nil
+						}
+						a.updateConversationID(metaCID)
 					}
 				}
 			}

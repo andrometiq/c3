@@ -154,7 +154,12 @@ func TestRunSessionHook_AntigravityJSONAndOwnerHandoff(t *testing.T) {
 	const agyKey = "abcdef12_424242_99"
 	prevOwner := agyHookOwnerKey
 	agyHookOwnerKey = func() (string, bool) { return agyKey, true }
-	t.Cleanup(func() { agyHookOwnerKey = prevOwner })
+	prevPresence := agyHookOwnerPresence
+	agyHookOwnerPresence = func() string { return "" }
+	t.Cleanup(func() {
+		agyHookOwnerKey = prevOwner
+		agyHookOwnerPresence = prevPresence
+	})
 
 	// 1. Fresh session with no saved attachment prints {} and writes both stable + owner handoffs.
 	input := fmt.Sprintf(`{"hookEventName":"SessionStart","conversationId":%q,"cwd":"/work","transcriptPath":"/tmp/t.jsonl"}`, convID)
@@ -219,6 +224,82 @@ func TestRunSessionHook_AntigravityJSONAndOwnerHandoff(t *testing.T) {
 	}
 	if len(parsed.InjectSteps) != 1 || !strings.Contains(parsed.InjectSteps[0].SystemMessage.SystemMessage, "agy-C3") {
 		t.Fatalf("unexpected injectSteps: %+v", parsed)
+	}
+}
+
+func TestRunSessionHook_AntigravityIgnoresSubagentAndForeignPeer(t *testing.T) {
+	setupTestEnv(t)
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	qdir := t.TempDir()
+	t.Setenv("C3_QUEUE_DIR", qdir)
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	const agyKey = "abcdef12_424242_77"
+	prevOwner := agyHookOwnerKey
+	agyHookOwnerKey = func() (string, bool) { return agyKey, true }
+	prevPresence := agyHookOwnerPresence
+	agyHookOwnerPresence = func() string { return "conv-owner" }
+	t.Cleanup(func() {
+		agyHookOwnerKey = prevOwner
+		agyHookOwnerPresence = prevPresence
+	})
+
+	// Seed a saved attachment + queued message for conv-peer so we verify that
+	// neither a subagent nor a foreign peer injects backlog hints or overwrites
+	// the owner handoff.
+	mf := &mappings.MappingsFile{SchemaVersion: 1}
+	topicID := int64(888)
+	mf.UpsertSessionAttachment("agy", "conv-peer", mappings.SessionAttachment{
+		Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "peer-topic", LastAttachedAt: time.Now().UTC(),
+	})
+	data, _ := json.MarshalIndent(mf, "", "  ")
+	mpath := filepath.Join(cfg, "c3", "mappings.json")
+	_ = os.MkdirAll(filepath.Dir(mpath), 0o700)
+	_ = os.WriteFile(mpath, data, 0o600)
+	store, err := queue.NewStore(qdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Append(queue.RouteKey{Channel: "telegram", ChatID: -100, TopicID: &topicID}, &c3types.Inbound{
+		Channel: "telegram", ChatID: -100, MessageID: 1, Text: "queued", Timestamp: time.Now(),
+	})
+
+	// 1. Nested subagent SessionStart must print {} and write no handoff.
+	subInput := `{"hookEventName":"SessionStart","conversationId":"sub-1","rootConversationId":"conv-owner","cwd":"/work"}`
+	var out string
+	withStdin(t, subInput, func() {
+		out = captureStdout(t, func() {
+			if err := runSessionHook(); err != nil {
+				t.Fatalf("subagent runSessionHook err = %v", err)
+			}
+		})
+	})
+	if strings.TrimSpace(out) != "{}" {
+		t.Fatalf("subagent SessionStart stdout = %q, want {}", out)
+	}
+	if _, ok := sessionhandoff.Read("agy-owner-" + agyKey); ok {
+		t.Fatal("subagent SessionStart wrote agy-owner handoff")
+	}
+
+	// 2. Foreign peer SessionStart (rootConversationId == conversationId == conv-peer,
+	// while parent agy holds conv-owner) must print {} and write no handoff.
+	peerInput := `{"hookEventName":"SessionStart","conversationId":"conv-peer","rootConversationId":"conv-peer","cwd":"/work"}`
+	withStdin(t, peerInput, func() {
+		out = captureStdout(t, func() {
+			if err := runSessionHook(); err != nil {
+				t.Fatalf("peer runSessionHook err = %v", err)
+			}
+		})
+	})
+	if strings.TrimSpace(out) != "{}" {
+		t.Fatalf("foreign peer SessionStart stdout = %q, want {}", out)
+	}
+	if _, ok := sessionhandoff.Read("agy-owner-" + agyKey); ok {
+		t.Fatal("foreign peer SessionStart overwrote agy-owner handoff")
+	}
+	if _, ok := sessionhandoff.Read("conv-peer"); ok {
+		t.Fatal("foreign peer SessionStart wrote stable handoff from another agy process")
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/proctree"
 )
 
 const (
@@ -311,19 +312,7 @@ func isLoopbackAddress(addr string) bool {
 }
 
 func isSafeConversationID(id string) bool {
-	id = strings.TrimSpace(id)
-	if id == "" || len(id) > 128 || id == "." || id == ".." || strings.HasPrefix(id, "-") {
-		return false
-	}
-	if strings.ContainsAny(id, "/\\ \t\r\n") {
-		return false
-	}
-	for _, r := range id {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	return true
+	return proctree.IsSafeAgyConversationID(id)
 }
 
 func (a *adapter) pushArmed() bool {
@@ -349,9 +338,6 @@ func (a *adapter) currentConversationID() string {
 	if cid != "" {
 		return cid
 	}
-	if envID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); envID != "" {
-		return envID
-	}
 	if pID := ownerPresenceConversationID(); pID != "" {
 		a.updateConversationMeta(pID, "")
 		return pID
@@ -359,6 +345,12 @@ func (a *adapter) currentConversationID() string {
 	if hID, tp := readOwnerHandoffConversationID(startupParentPID); hID != "" {
 		a.updateConversationMeta(hID, tp)
 		return hID
+	}
+	if envID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); envID != "" && isSafeConversationID(envID) {
+		if lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS")); lsAddr != "" && ownerLSAddressDisagrees(lsAddr) {
+			return ""
+		}
+		return envID
 	}
 	return ""
 }
@@ -376,8 +368,22 @@ func (a *adapter) updateConversationMeta(cid, tpath string) {
 	if cid == "" && tpath == "" {
 		return
 	}
+	if cid != "" {
+		if ownerCID, disagrees := ownerConversationDisagrees(cid); disagrees {
+			log.Printf("agy: pid=%d ignoring foreign conversation_id=%s (parent agy owns %s)", os.Getpid(), cid, ownerCID)
+			return
+		}
+	} else if ownerPresenceConversationID() != "" {
+		// Never let an anonymous call overwrite transcriptPath when the parent
+		// agy already has an identified foreground conversation.
+		return
+	}
 	a.pushMu.Lock()
 	prev := a.convID
+	if cid == "" && prev != "" {
+		a.pushMu.Unlock()
+		return
+	}
 	switched := cid != "" && prev != "" && prev != cid
 	if cid != "" {
 		a.convID = cid
@@ -417,6 +423,14 @@ func (a *adapter) loadPushEndpointFromEnv() {
 	lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
 	token := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
 	convID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	if ownerCID, disagrees := ownerConversationDisagrees(convID); disagrees {
+		log.Printf("agy: ignoring inherited startup env ANTIGRAVITY_CONVERSATION_ID=%s (parent agy owns %s)", convID, ownerCID)
+		return
+	}
+	if lsAddr != "" && ownerLSAddressDisagrees(lsAddr) {
+		log.Printf("agy: ignoring inherited startup env (ls=%s does not belong to parent agy pid=%d)", lsAddr, startupParentPID)
+		return
+	}
 	if convID != "" && isSafeConversationID(convID) {
 		a.pushMu.Lock()
 		a.convID = convID
@@ -590,6 +604,20 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 	if !isSafeConversationID(convID) {
 		return pushRegisterResp{OK: false, Error: "invalid ANTIGRAVITY_CONVERSATION_ID"}
 	}
+	if ownerCID, disagrees := ownerConversationDisagrees(convID); disagrees {
+		log.Printf("agy: pid=%d rejected register for foreign conversation %s (parent agy owns %s)", os.Getpid(), convID, ownerCID)
+		return pushRegisterResp{
+			OK:    false,
+			Error: fmt.Sprintf("conversation %s does not match this Antigravity process's active conversation %s", convID, ownerCID),
+		}
+	}
+	if ownerLSAddressDisagrees(lsAddr) {
+		log.Printf("agy: pid=%d rejected register for foreign ls_address=%s (parent agy pid=%d)", os.Getpid(), lsAddr, startupParentPID)
+		return pushRegisterResp{
+			OK:    false,
+			Error: fmt.Sprintf("ANTIGRAVITY_LS_ADDRESS %s does not belong to this Antigravity process", lsAddr),
+		}
+	}
 
 	var exe string
 	if a.pushFn == nil {
@@ -686,6 +714,32 @@ func (a *adapter) pushLoop(ctx context.Context) {
 	}
 }
 
+// discardForeignPushEndpoint clears a.push if its lsAddress is positively
+// owned by another agy process (for example if startup inherited an outer
+// agy's LS before the parent bound its own listener), returning true if it
+// disarmed live push so the broker can be notified and the hook can re-arm or
+// nudge cleanly.
+func (a *adapter) discardForeignPushEndpoint() bool {
+	a.pushMu.Lock()
+	lsAddr := a.push.lsAddress
+	a.pushMu.Unlock()
+	if lsAddr == "" || !ownerLSAddressDisagrees(lsAddr) {
+		return false
+	}
+	a.pushMu.Lock()
+	cleared := false
+	if a.push.lsAddress == lsAddr {
+		a.push = pushEndpoint{}
+		cleared = true
+	}
+	a.pushMu.Unlock()
+	if cleared {
+		log.Printf("agy: pid=%d cleared foreign push endpoint ls=%s (parent agy pid=%d)", os.Getpid(), lsAddr, startupParentPID)
+		a.reportDeliveryFacts()
+	}
+	return cleared
+}
+
 // handlePopUI hands a PreInvocation hook the messages queued for its
 // conversation. They are claimed, not delivered: only the hook's "ui_shown"
 // confirmation (settleUIClaim) makes them delivered. A hook that names no
@@ -695,11 +749,16 @@ func (a *adapter) pushLoop(ctx context.Context) {
 // arms live push silently before checking the register nudge.
 func (a *adapter) handlePopUI(ctx context.Context, req pushRegisterReq) (pushRegisterResp, *uiClaim) {
 	cid := strings.TrimSpace(req.ConversationID)
+	if ownerCID, disagrees := ownerConversationDisagrees(cid); disagrees {
+		log.Printf("agy: pid=%d ignoring foreign PreInvocation hook for conv=%s (parent agy owns %s)", os.Getpid(), cid, ownerCID)
+		return pushRegisterResp{OK: true, ConversationID: ownerCID}, &uiClaim{}
+	}
 	hasLS := strings.TrimSpace(req.LSAddress) != "" && strings.TrimSpace(req.CSRFToken) != ""
 	if cid != "" && a.preInvHookSeen.CompareAndSwap(false, true) {
 		log.Printf("agy: pid=%d conv=%s PreInvocation hook active (has_ls=%v; visible TUI userMessage delivery enabled)", os.Getpid(), cid, hasLS)
 	}
 	a.updateConversationMeta(req.ConversationID, req.TranscriptPath)
+	a.discardForeignPushEndpoint()
 
 	if headless, _ := headlessAgyRun(); !headless && !a.pushArmed() && hasLS && cid != "" {
 		armCtx, armCancel := context.WithTimeout(ctx, time.Second)
@@ -744,7 +803,11 @@ func (a *adapter) handlePopUI(ctx context.Context, req pushRegisterReq) (pushReg
 	}
 
 	var notes []string
-	if !a.pushArmed() && a.holdsRoute() && a.registerNudgePending.CompareAndSwap(true, false) {
+	a.pushMu.Lock()
+	ownCID := a.convID
+	a.pushMu.Unlock()
+	nudgeMatchesConv := cid == "" || ownCID == "" || cid == ownCID
+	if nudgeMatchesConv && !a.pushArmed() && a.holdsRoute() && a.registerNudgePending.CompareAndSwap(true, false) {
 		notes = append(notes, registerNudgeText)
 		claim.nudge = true
 	}

@@ -185,7 +185,7 @@ func TestCLISessionPID_AgyAlsoMatches(t *testing.T) {
 // ONLY the real CLIs, NOT the adapter comms. This is the property the whole
 // fix hinges on.
 func TestIsCLIComm_StrictExcludesAdapters(t *testing.T) {
-	cliMatches := []string{"claude", "codex", "agy"}
+	cliMatches := []string{"claude", "codex", "agy", "antigravity", "antigravity-cli"}
 	for _, c := range cliMatches {
 		if !isCLIComm(c) {
 			t.Errorf("isCLIComm(%q)=false, want true (real CLI)", c)

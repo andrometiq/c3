@@ -24,6 +24,7 @@ import (
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/peercred"
+	"github.com/Andrometiq/c3/internal/proctree"
 )
 
 // CLI is the CLI namespace the hooks report. The broker ops are CLI-agnostic;
@@ -70,11 +71,17 @@ type hookEnv struct {
 	budget         time.Duration
 	now            func() time.Time
 	verifyPeer     func(net.Conn) error
-	attachmentDirs []string // the attachment caches a Read's file is checked against
+	attachmentDirs []string      // the attachment caches a Read's file is checked against
+	ownerPresence  func() string // parent agy's active presence conversation id (Linux)
 }
 
 func defaultEnv(budget time.Duration) hookEnv {
-	return hookEnv{budget: budget, now: time.Now, verifyPeer: peercred.VerifySameUser}
+	return hookEnv{
+		budget:        budget,
+		now:           time.Now,
+		verifyPeer:    peercred.VerifySameUser,
+		ownerPresence: proctree.AgyCallerPresenceConversationID,
+	}
 }
 
 // RunPreToolUse prints the allow decision only when, within PreToolUseBudget,
