@@ -81,9 +81,10 @@ type agyHookInput struct {
 //  1. Attachment auto-read: `read_file` of a regular file directly in C3's
 //     Telegram/board attachment cache that this session downloaded.
 //  2. Live-push self-registration: exact root-session `run_command` of
-//     `c3-agy-adapter register` (with BypassSandbox=true and a trusted
-//     installed `c3-agy-adapter` binary on PATH), so new and reopened sessions
-//     do not repeatedly prompt on Telegram just to arm C3 live push.
+//     `c3-agy-adapter register` (with BypassSandbox=true, or BypassSandbox
+//     omitted when sandbox is disabled, and a trusted installed
+//     `c3-agy-adapter` binary on PATH), so new and reopened sessions do not
+//     repeatedly prompt on Telegram just to arm C3 live push.
 //  3. Scoped Telegram permission relay (when auto_mode_approval.enabled and
 //     auto_mode_approval.agy_relay are both enabled): `run_command` with
 //     BypassSandbox=true, and `write_file`/`edit_file` targeting paths outside
@@ -307,7 +308,12 @@ func isAgyRegisterCommand(in agyHookInput, args json.RawMessage) bool {
 	if ipc.DecodeStrict(args, &parsed) != nil {
 		return false
 	}
-	if !parsed.BypassSandbox || parsed.IsDaemon || parsed.CommandLine != "c3-agy-adapter register" {
+	// When Antigravity runs with sandbox enabled, only BypassSandbox:true needs
+	// auto-approval (explicit BypassSandbox:false stays sandboxed). When sandbox
+	// is disabled, Antigravity omits BypassSandbox from the run_command schema
+	// entirely — allow that exact no-sandbox invocation too.
+	_, hasBypass := raw["BypassSandbox"]
+	if (hasBypass && !parsed.BypassSandbox) || parsed.IsDaemon || parsed.CommandLine != "c3-agy-adapter register" {
 		return false
 	}
 	return resolveTrustedAgyAdapterBinary(in)

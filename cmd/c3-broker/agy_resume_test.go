@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/queue"
 )
 
 func writeResumeTestMappings(t *testing.T, mf *mappings.MappingsFile) string {
@@ -92,8 +94,9 @@ func TestCollectResumableAgySessions_DedupesAndFilters(t *testing.T) {
 }
 
 func TestRunAgyResumeIO_SingleAndTmuxAll(t *testing.T) {
-	// Isolate from any real running broker on the host.
+	// Isolate from any real running broker or host queue dir.
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:9999")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "secret-token")
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "foreign-conv")
@@ -224,6 +227,7 @@ func TestRunAgyResumeIO_SingleAndTmuxAll(t *testing.T) {
 
 func TestAgyResume_MultiRouteWebPrefersTelegramAndDisambiguatesTmux(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	workDir := t.TempDir()
 	now := time.Now().UTC()
 	tidA := int64(51)
@@ -286,6 +290,7 @@ func TestAgyResume_MultiRouteWebPrefersTelegramAndDisambiguatesTmux(t *testing.T
 
 func TestAgyResume_InteractiveNumberPicker(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	workDir := t.TempDir()
 	now := time.Now().UTC()
 	tidA := int64(61)
@@ -401,5 +406,89 @@ func TestAgyResume_InteractiveNumberPicker(t *testing.T) {
 	}
 	if len(launched) != 0 || !strings.Contains(out.String(), "--resume 11111111-first") {
 		t.Fatalf("interactive --dry-run launched=%v out=%q", launched, out.String())
+	}
+}
+
+func TestAgyResume_StartupPromptAdaptsToQueueDepth(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	qdir := t.TempDir()
+	t.Setenv("C3_QUEUE_DIR", qdir)
+	workDir := t.TempDir()
+	now := time.Now().UTC()
+	tid := int64(77)
+
+	mf := &mappings.MappingsFile{
+		SchemaVersion: 1,
+		Channels: map[string]mappings.ChannelConfig{
+			"telegram": {
+				DefaultGroup: "main",
+				Topics:       []mappings.Topic{{ChatID: -100, TopicID: tid, Name: "alpha", Group: "main"}},
+			},
+		},
+		SessionAttachmentsByCLI: map[string]map[string]mappings.SessionAttachment{
+			"agy": {
+				"11111111-alpha": {
+					Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "alpha",
+					Routes: []mappings.RouteRef{
+						{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "alpha", Group: "main"},
+						{Channel: "web", ChatID: 1, Name: "web"},
+					},
+					CWD: workDir, LastAttachedAt: now.Add(-1 * time.Minute),
+				},
+			},
+		},
+	}
+	mpath := writeResumeTestMappings(t, mf)
+
+	var lastArgs []string
+	runner := func(dir string, env []string, name string, args ...string) error {
+		lastArgs = append([]string(nil), args...)
+		return nil
+	}
+	var out, errBuf bytes.Buffer
+	// Empty queue: startup prompt skips fetch_queue (1-tool-call arming).
+	if err := runAgyResumeIO([]string{"--mappings", mpath, "alpha"}, &out, &errBuf, runner); err != nil {
+		t.Fatalf("idle resume err = %v", err)
+	}
+	joined := strings.Join(lastArgs, " ")
+	if !strings.Contains(joined, "do not call fetch_queue") {
+		t.Fatalf("idle startup prompt should skip fetch_queue, got: %s", joined)
+	}
+
+	// Non-empty queue: startup prompt instructs calling fetch_queue(limit="all").
+	store, err := queue.NewStore(qdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(queue.RouteKey{Channel: "telegram", ChatID: -100, TopicID: &tid}, &c3types.Inbound{
+		Channel: "telegram", ChatID: -100, TopicID: &tid, MessageID: 1, Text: "hi", Timestamp: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lastArgs = nil
+	if err := runAgyResumeIO([]string{"--mappings", mpath, "alpha"}, &out, &errBuf, runner); err != nil {
+		t.Fatalf("queued resume err = %v", err)
+	}
+	joined = strings.Join(lastArgs, " ")
+	if !strings.Contains(joined, `call fetch_queue(limit="all")`) {
+		t.Fatalf("queued startup prompt should call fetch_queue, got: %s", joined)
+	}
+
+	// Drain Telegram and enqueue only on the sibling +web route: must still detect queued work.
+	if _, err := store.Consume(queue.RouteKey{Channel: "telegram", ChatID: -100, TopicID: &tid}, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(queue.RouteKey{Channel: "web", ChatID: 1}, &c3types.Inbound{
+		Channel: "web", ChatID: 1, MessageID: 2, Text: "web msg", Timestamp: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lastArgs = nil
+	if err := runAgyResumeIO([]string{"--mappings", mpath, "alpha"}, &out, &errBuf, runner); err != nil {
+		t.Fatalf("web-queued resume err = %v", err)
+	}
+	joined = strings.Join(lastArgs, " ")
+	if !strings.Contains(joined, `call fetch_queue(limit="all")`) {
+		t.Fatalf("sibling web-queued startup prompt should call fetch_queue, got: %s", joined)
 	}
 }

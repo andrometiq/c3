@@ -8,7 +8,7 @@ type agyPluginSkill struct {
 
 const agyPluginRuleAGENTS = `# C3 — Antigravity CLI Rules
 
-- **Arm live push once per session:** After calling C3's ` + "`attach`" + ` tool, if the result says live push is not armed yet, run ` + "`c3-agy-adapter register`" + ` once via ` + "`run_command`" + ` with ` + "`BypassSandbox: true`" + ` so inbound Telegram and web messages arrive automatically (C3's PreToolUse hook auto-approves this exact command).
+- **Arm live push once per session:** After calling C3's ` + "`attach`" + ` tool, if the result says live push is not armed yet, run ` + "`c3-agy-adapter register`" + ` once via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled) so inbound Telegram and web messages arrive automatically (C3's PreToolUse hook auto-approves this exact command).
 - **Respect the active output mode:** When C3 is in Telegram or web mode, send substantive replies with the C3 ` + "`reply`" + ` tool and keep the local CLI reply to a brief one-line status. When in CLI mode, answer in the CLI unless the user asks you to message Telegram/web.
 - **Questions in Telegram mode:** When attached to Telegram, use C3's ` + "`ask`" + ` tool (never local ` + "`ask_question`" + `) so questions reach the owner on Telegram instead of stalling in the CLI.
 - **Attachments:** When an inbound message lists ` + "`attachment=<kind> file_id=<id>`" + `, call ` + "`download_attachment`" + ` first and then read the returned path with ` + "`read_file`" + ` (C3's PreToolUse hook auto-approves attachments downloaded by this session).
@@ -132,7 +132,7 @@ If ` + "`attach`" + ` returns **needs_confirmation**:
 - ` + "`pick_topic`" + `: present the exact listed options via ` + "`ask_question`" + ` (or C3 ` + "`ask`" + ` if already attached to Telegram; never auto-pick or guess), then call ` + "`attach`" + ` with the user's chosen option. For "See the full list", call ` + "`topics`" + ` first.
 - ` + "`create`" + `, ` + "`use_existing_other_group`" + `, ` + "`disambiguate_dm`" + `, or ` + "`force_steal`" + `: confirm explicitly via ` + "`ask_question`" + ` (or C3 ` + "`ask`" + ` if already attached to Telegram) showing the proposal details (holder cli/pid/cwd for ` + "`force_steal`" + `), then re-invoke ` + "`attach`" + ` with the confirmed parameters (` + "`create=true`" + `, ` + "`steal=true`" + `, etc.).
 
-After a successful attach (or right away if a PreInvocation notice already confirmed the session re-attached), if live push is not armed yet, run ` + "`c3-agy-adapter register`" + ` once via ` + "`run_command`" + ` with ` + "`BypassSandbox: true`" + ` so inbound messages arrive automatically. Display the broker's response cleanly.
+After a successful attach (or right away if a PreInvocation notice already confirmed the session re-attached), if live push is not armed yet, run ` + "`c3-agy-adapter register`" + ` once via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled) so inbound messages arrive automatically. Display the broker's response cleanly.
 `,
 	},
 	{
@@ -192,7 +192,7 @@ description: Rebuild C3 binaries from source, refresh the Antigravity plugin, an
 
 # Build and Upgrade C3
 
-From the C3 repository root, run via ` + "`run_command`" + ` (with ` + "`BypassSandbox: true`" + `):
+From the C3 repository root, run via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled):
 
 ` + "```sh" + `
 make install && c3-broker install-agy && c3-broker restart
@@ -279,7 +279,7 @@ description: Show C3 broker health, channel status, and live route claims.
 
 # C3 Status
 
-Run ` + "`c3-broker status`" + ` via ` + "`run_command`" + ` (with ` + "`BypassSandbox: true`" + ` so it can reach the broker unix socket) and display the output verbatim.
+Run ` + "`c3-broker status`" + ` via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled so it can reach the broker unix socket) and display the output verbatim.
 
 If the broker is unreachable, tell the user to run ` + "`/mcp`" + ` in Antigravity, select ` + "`c3`" + `, and restart it (which auto-spawns a fresh broker). For config-only changes, use ` + "`/c3-reload-config`" + ` instead of restarting.
 `,
@@ -293,7 +293,7 @@ description: List every live CLI session connected to the C3 broker with CWD and
 
 # List Live C3 Sessions
 
-Run ` + "`c3-broker sessions`" + ` via ` + "`run_command`" + ` (with ` + "`BypassSandbox: true`" + `) and display the output verbatim. Combine with ` + "`/c3-ping`" + ` to identify which terminal owns a specific topic before evicting.
+Run ` + "`c3-broker sessions`" + ` via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled) and display the output verbatim. Combine with ` + "`/c3-ping`" + ` to identify which terminal owns a specific topic before evicting.
 `,
 	},
 	{
@@ -305,7 +305,7 @@ description: Send a one-shot identification message to Telegram naming which CLI
 
 # Ping C3 Session
 
-Run ` + "`c3-broker ping`" + ` via ` + "`run_command`" + ` (with ` + "`BypassSandbox: true`" + `) and display the output verbatim.
+Run ` + "`c3-broker ping`" + ` via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled) and display the output verbatim.
 `,
 	},
 	{
@@ -317,7 +317,7 @@ description: Arm a 10-minute C3 Telegram pairing window for DM or a group chat i
 
 # Pair Telegram with C3
 
-Run ` + "`c3-broker pair <args>`" + ` (default ` + "`dm`" + `, or ` + "`group <chat_id>`" + `) via ` + "`run_command`" + ` (with ` + "`BypassSandbox: true`" + `) and display the output verbatim.
+Run ` + "`c3-broker pair <args>`" + ` (default ` + "`dm`" + `, or ` + "`group <chat_id>`" + `) via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled) and display the output verbatim.
 
 Explain to the user to send the exact 4-digit code to the bot in DM (for ` + "`dm`" + `) or in the target group (for ` + "`group`" + `).
 `,
@@ -331,7 +331,7 @@ description: Reload ~/.config/c3/mappings.json in the running C3 broker without 
 
 # Reload C3 Config
 
-Run this command via ` + "`run_command`" + ` (with ` + "`BypassSandbox: true`" + `):
+Run this command via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled):
 
 ` + "```sh" + `
 CAPS="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/c3-broker.caps"
@@ -356,7 +356,7 @@ description: Guided C3 setup — bot token, code-based DM and group pairing, voi
 
 # Guided C3 Setup
 
-Walk the user through C3 setup one step at a time, skipping steps already completed. Run commands with ` + "`BypassSandbox: true`" + ` so ` + "`c3-broker`" + ` can access ` + "`~/.config/c3/mappings.json`" + ` and Telegram APIs. Never run bare interactive ` + "`c3-broker setup`" + ` from here — use the phased subcommands:
+Walk the user through C3 setup one step at a time, skipping steps already completed. Pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled so ` + "`c3-broker`" + ` can access ` + "`~/.config/c3/mappings.json`" + ` and Telegram APIs. Never run bare interactive ` + "`c3-broker setup`" + ` from here — use the phased subcommands:
 
 1. **Inspect current state:** Run ` + "`c3-broker status`" + ` to see what is already configured.
 2. **Bot token (if missing):** Guide user through @BotFather (` + "`/newbot`" + ` + ` + "`/setprivacy`" + ` → Disable), then pipe the pasted token via stdin: ` + "`printf %s 'TOKEN' | c3-broker setup token`" + `.
@@ -375,7 +375,7 @@ description: Update C3 binaries to the latest checksum-verified release and refr
 
 # Update C3
 
-Run ` + "`c3-broker update`" + ` via ` + "`run_command`" + ` (with ` + "`BypassSandbox: true`" + `) and display the output verbatim.
+Run ` + "`c3-broker update`" + ` via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled) and display the output verbatim.
 
 A successful update replaces the core binaries, refreshes ` + "`~/.gemini/config/plugins/c3`" + ` in place, and bounces the broker. Compatible open Antigravity and Claude adapters drain in-flight work and self-exec seamlessly; incompatible builds prompt you to run ` + "`/mcp`" + ` → ` + "`c3`" + ` → Restart.
 `,

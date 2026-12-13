@@ -17,10 +17,14 @@ import (
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/queue"
 	"golang.org/x/term"
 )
 
-const agyResumeStartupPrompt = `C3 startup: run c3-agy-adapter register with BypassSandbox=true to arm live push, call fetch_queue(limit="all") only if messages are held, then reply briefly in CLI only (do not message Telegram unless queued messages need an answer) that live push is ready and wait.`
+const (
+	agyResumeStartupPromptIdle   = `C3 startup: run c3-agy-adapter register once (pass BypassSandbox: true only if your run_command schema supports it), then reply "Live push ready." in CLI only — do not call fetch_queue or message Telegram.`
+	agyResumeStartupPromptQueued = `C3 startup: run c3-agy-adapter register once (pass BypassSandbox: true only if your run_command schema supports it), then call fetch_queue(limit="all") and handle the held message(s) waiting for you.`
+)
 
 // agyResumeEntry describes one recoverable saved Antigravity session.
 type agyResumeEntry struct {
@@ -30,6 +34,7 @@ type agyResumeEntry struct {
 	Channel        string
 	ChatID         int64
 	TopicID        *int64
+	Routes         []mappings.RouteRef
 	CWD            string
 	LastAttachedAt time.Time
 	LiveClaim      *ipc.ClaimEntry
@@ -183,7 +188,11 @@ func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, 
 		if fallbackWarn != "" {
 			fmt.Fprintln(stderr, fallbackWarn)
 		}
-		agyArgs := buildAgyResumeArgs(target.SessionID, strings.TrimSpace(*modeFlag), !*noPrompt)
+		queued := 0
+		if !*noPrompt {
+			queued = countAgyResumeQueued(target)
+		}
+		agyArgs := buildAgyResumeArgs(target.SessionID, strings.TrimSpace(*modeFlag), !*noPrompt, queued > 0)
 		if *tmuxFlag {
 			baseName := tmuxSessionNameForTopic(target.TopicName, target.SessionID)
 			sessName := baseName
@@ -353,10 +362,45 @@ func buildAgyResumeEntry(mf *mappings.MappingsFile, sid string, sa mappings.Sess
 		Channel:        ch,
 		ChatID:         chatID,
 		TopicID:        tid,
+		Routes:         nonBoardRoutesFromSA(sa),
 		CWD:            sa.CWD,
 		LastAttachedAt: sa.LastAttachedAt,
 		LiveClaim:      claim,
 	}
+}
+
+func nonBoardRoutesFromSA(sa mappings.SessionAttachment) []mappings.RouteRef {
+	seen := make(map[agyRouteIdent]bool)
+	var out []mappings.RouteRef
+	add := func(r mappings.RouteRef) {
+		if r.Channel == "" || r.Channel == "board" || r.ChatID == 0 {
+			return
+		}
+		id := agyRouteIdent{channel: r.Channel, chatID: r.ChatID}
+		if r.TopicID != nil {
+			id.hasTopic = true
+			id.topicID = *r.TopicID
+		}
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, r)
+	}
+	if sa.Output != nil {
+		add(*sa.Output)
+	}
+	for _, r := range sa.Routes {
+		add(r)
+	}
+	add(mappings.RouteRef{
+		Channel: sa.Channel,
+		ChatID:  sa.ChatID,
+		TopicID: sa.TopicID,
+		Name:    sa.Name,
+		Group:   sa.Group,
+	})
+	return out
 }
 
 func selectAgyResumeTarget(deduped []agyResumeEntry, mf *mappings.MappingsFile, query string, now time.Time) (agyResumeEntry, error) {
@@ -412,13 +456,45 @@ func selectAgyResumeTarget(deduped []agyResumeEntry, mf *mappings.MappingsFile, 
 	return agyResumeEntry{}, fmt.Errorf("no saved Antigravity session matches %q (run `c3-broker agy-resume --list` to see available sessions)", q)
 }
 
-func buildAgyResumeArgs(sessionID, mode string, withStartupPrompt bool) []string {
+func countAgyResumeQueued(e agyResumeEntry) int {
+	routes := e.Routes
+	if len(routes) == 0 && e.Channel != "" && e.Channel != "board" && e.ChatID != 0 {
+		routes = []mappings.RouteRef{{Channel: e.Channel, ChatID: e.ChatID, TopicID: e.TopicID}}
+	}
+	if len(routes) == 0 {
+		return 0
+	}
+	qdir := queue.QueueDir()
+	if fi, err := os.Stat(qdir); err != nil || !fi.IsDir() {
+		return 0
+	}
+	store, err := queue.NewStore(qdir)
+	if err != nil {
+		return 0
+	}
+	total := 0
+	for _, r := range routes {
+		if r.Channel == "" || r.Channel == "board" || r.ChatID == 0 {
+			continue
+		}
+		if n, _ := store.Pending(queue.RouteKey{Channel: r.Channel, ChatID: r.ChatID, TopicID: r.TopicID}); n > 0 {
+			total += n
+		}
+	}
+	return total
+}
+
+func buildAgyResumeArgs(sessionID, mode string, withStartupPrompt, hasQueued bool) []string {
 	args := []string{"--resume", sessionID}
 	if mode != "" {
 		args = append(args, "--mode", mode)
 	}
 	if withStartupPrompt {
-		args = append(args, "-i", agyResumeStartupPrompt)
+		prompt := agyResumeStartupPromptIdle
+		if hasQueued {
+			prompt = agyResumeStartupPromptQueued
+		}
+		args = append(args, "-i", prompt)
 	}
 	return args
 }

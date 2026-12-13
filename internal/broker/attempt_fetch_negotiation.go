@@ -102,6 +102,7 @@ func (b *Broker) handleDeliveryReport(s *Stub, raw []byte) {
 			}
 			s.deliveryReady.Store(true)
 			b.rearmDelivery(s)
+			b.refreshRecoverWelcomeIfLive(s)
 		}
 		if slices.Contains(msg.AcceptedCapabilities, "event_push_renders:1") {
 			s.stubMu.Lock()
@@ -135,6 +136,7 @@ func (b *Broker) handleDeliveryReport(s *Stub, raw []byte) {
 	d.mu.Unlock()
 	if changed {
 		b.rearmDelivery(s)
+		b.refreshRecoverWelcomeIfLive(s)
 	}
 }
 

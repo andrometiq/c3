@@ -1235,34 +1235,119 @@ func (b *Broker) sendRecoverWelcome(stub *Stub, key RouteKey, name string, queue
 		topicID = &t
 	}
 	live := stub.canDeliverLiveOn(key)
-	text := recoverWelcomeText(name, queued, live)
-	if _, err := ch.SendReply(c3types.ReplyArgs{
+	text := recoverWelcomeTextForCLI(stub.CLI, name, queued, live)
+	msgID, err := ch.SendReply(c3types.ReplyArgs{
 		Channel: key.Channel,
 		ChatID:  key.ChatID,
 		TopicID: topicID,
 		Text:    text,
-	}); err != nil {
+	})
+	if err != nil {
 		log.Printf("recover-welcome: send failed for %s: %v", routeKeyStr(key), err)
 		return
 	}
-	log.Printf("recover-welcome: sent for %s cli=%s queued=%d live=%v", routeKeyStr(key), stub.CLI, queued, live)
+	log.Printf("recover-welcome: sent for %s cli=%s queued=%d live=%v msg_id=%d", routeKeyStr(key), stub.CLI, queued, live, msgID)
+	if !live && msgID > 0 && ch.Capabilities().EditMessages {
+		if holder, ok := b.Routes.Holder(key); ok && holder == stub {
+			stub.stubMu.Lock()
+			if stub.hasRouteLocked(key) {
+				stub.recoverWelcome = &recoverWelcomeNotice{
+					key:    key,
+					name:   name,
+					queued: queued,
+					msgID:  msgID,
+				}
+			}
+			stub.stubMu.Unlock()
+			// Re-check immediately in case delivery_report flipped live=true
+			// while SendReply was in flight.
+			b.refreshRecoverWelcomeIfLive(stub)
+		}
+	}
+}
+
+// refreshRecoverWelcomeIfLive edits a stub's earlier non-live recover-welcome
+// message in-place once the stub becomes live-delivery capable (for example,
+// right after `c3-agy-adapter register` reports Channel.Eligible=true), so the
+// topic does not stay stuck showing an outdated non-live notice.
+func (b *Broker) refreshRecoverWelcomeIfLive(stub *Stub) {
+	if b == nil || stub == nil {
+		return
+	}
+	stub.stubMu.Lock()
+	rw := stub.recoverWelcome
+	stub.stubMu.Unlock()
+	if rw == nil || !stub.canDeliverLiveOn(rw.key) {
+		return
+	}
+	// Atomically claim the pending edit so only one goroutine edits the message.
+	stub.stubMu.Lock()
+	if stub.recoverWelcome != rw {
+		stub.stubMu.Unlock()
+		return
+	}
+	stub.recoverWelcome = nil
+	stub.stubMu.Unlock()
+
+	if holder, ok := b.Routes.Holder(rw.key); !ok || holder != stub {
+		return
+	}
+	ch, err := b.Channel(rw.key.Channel)
+	if err != nil || !ch.Capabilities().EditMessages {
+		return
+	}
+	go func() {
+		defer recoverGoroutine("recoverWelcomeEdit")
+		queued := rw.queued
+		if b.Queue != nil {
+			if st, err := b.statusSnapshot(rw.key); err == nil {
+				queued = st.Pending
+			} else if b.ctx.Err() != nil {
+				return
+			}
+		}
+		if holder, ok := b.Routes.Holder(rw.key); !ok || holder != stub {
+			return
+		}
+		updated := recoverWelcomeText(rw.name, queued, true)
+		if _, err := ch.EditMessage(c3types.EditArgs{
+			Channel:   rw.key.Channel,
+			ChatID:    rw.key.ChatID,
+			MessageID: rw.msgID,
+			Text:      updated,
+		}); err != nil {
+			log.Printf("recover-welcome: live edit failed for %s msg=%d: %v", routeKeyStr(rw.key), rw.msgID, err)
+			return
+		}
+		log.Printf("recover-welcome: updated to live for %s cli=%s queued=%d msg=%d", routeKeyStr(rw.key), stub.CLI, queued, rw.msgID)
+	}()
 }
 
 // recoverWelcomeText renders the resume re-attach confirmation. Names the held
 // backlog when present so the user knows messages are waiting, and avoids
 // claiming "Listening here again." when the session is currently queue-only.
 func recoverWelcomeText(name string, queued int, live bool) string {
+	return recoverWelcomeTextForCLI("", name, queued, live)
+}
+
+func recoverWelcomeTextForCLI(cli, name string, queued int, live bool) string {
 	if queued > 0 {
 		noun := "message"
 		if queued > 1 {
 			noun = "messages"
 		}
 		if !live {
+			if cli == "agy" {
+				return fmt.Sprintf("🔄 Resumed — re-attached to **%s** (arming live push…). %d held %s waiting.", name, queued, noun)
+			}
 			return fmt.Sprintf("🔄 Resumed — re-attached to **%s** (queue-only). %d held %s waiting.", name, queued, noun)
 		}
 		return fmt.Sprintf("🔄 Resumed — re-attached to **%s**. %d held %s waiting.", name, queued, noun)
 	}
 	if !live {
+		if cli == "agy" {
+			return fmt.Sprintf("🔄 Resumed — re-attached to **%s** (arming live push…).", name)
+		}
 		return fmt.Sprintf("🔄 Resumed — re-attached to **%s** (queue-only). Messages sent here will be held until the session pulls them or arms live push.", name)
 	}
 	return fmt.Sprintf("🔄 Resumed — re-attached to **%s**. Listening here again.", name)

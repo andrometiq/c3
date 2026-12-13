@@ -1479,9 +1479,9 @@ func (a *adapter) buildInstructions() string {
 		head = "C3 not yet configured. Run `c3-broker setup` from a shell to provide your Telegram bot token, DM chat id, and at least one group chat id, then restart this Antigravity session."
 	case a.helloAck.NoMapping:
 		cwd := adapterCWD()
-		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call the `attach` tool with no argument: the broker returns a picker of suggested topics — list them for the user and let them choose (never guess), then re-invoke `attach` with the chosen `topic_id` or `name`. Or attach a specific topic directly with `attach(name=\"<name>\")`. Live inbound Telegram/web messages arrive automatically once push is armed (run `c3-agy-adapter register` with BypassSandbox=true right after attaching if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog.", cwd)
+		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call the `attach` tool with no argument: the broker returns a picker of suggested topics — list them for the user and let them choose (never guess), then re-invoke `attach` with the chosen `topic_id` or `name`. Or attach a specific topic directly with `attach(name=\"<name>\")`. Live inbound Telegram/web messages arrive automatically once push is armed (run `c3-agy-adapter register` once after attaching — pass BypassSandbox=true only if sandbox is enabled — if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog.", cwd)
 	default:
-		head = "C3 connected. Use `attach` to claim a Telegram topic, `reply` to send, and `ask` for blocking Telegram button questions. Live inbound messages arrive automatically once push is armed (run `c3-agy-adapter register` with BypassSandbox=true once after attaching if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog."
+		head = "C3 connected. Use `attach` to claim a Telegram topic, `reply` to send, and `ask` for blocking Telegram button questions. Live inbound messages arrive automatically once push is armed (run `c3-agy-adapter register` once after attaching — pass BypassSandbox=true only if sandbox is enabled — if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog."
 	}
 	return head + mode.Combined(a.capsOrDefault())
 }
@@ -1646,7 +1646,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 			if a.pushArmed() {
 				text += "\n\nLive push active: incoming messages will arrive automatically."
 			} else {
-				text += "\n\nLive push is not armed yet for this session. Run `c3-agy-adapter register` once (with BypassSandbox=true) to enable automatic inbound delivery."
+				text += "\n\nLive push is not armed yet for this session. Run `c3-agy-adapter register` once (with BypassSandbox=true only if sandbox is enabled) to enable automatic inbound delivery."
 			}
 		}
 		return toolTextResult(text), nil

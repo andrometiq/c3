@@ -489,8 +489,8 @@ func TestSendRecoverWelcome_HonestForPullOnlyStub(t *testing.T) {
 	if len(replies) != 3 {
 		t.Fatalf("got %d recover-welcome replies, want 3", len(replies))
 	}
-	if strings.Contains(replies[0].Text, "Listening here again") || !strings.Contains(replies[0].Text, "queue-only") {
-		t.Fatalf("negotiated pull-only welcome = %q", replies[0].Text)
+	if strings.Contains(replies[0].Text, "Listening here again") || !strings.Contains(replies[0].Text, "arming live push") {
+		t.Fatalf("negotiated pull-only agy welcome = %q, want arming live push", replies[0].Text)
 	}
 	if strings.Contains(replies[1].Text, "Listening here again") || !strings.Contains(replies[1].Text, "queue-only") {
 		t.Fatalf("legacy queue-only welcome = %q", replies[1].Text)
@@ -498,4 +498,129 @@ func TestSendRecoverWelcome_HonestForPullOnlyStub(t *testing.T) {
 	if !strings.Contains(replies[2].Text, "Listening here again") {
 		t.Fatalf("live-capable welcome = %q", replies[2].Text)
 	}
+}
+
+func TestSendRecoverWelcome_EditsInPlaceWhenLivePushArms(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	mf := mfWithTelegram()
+	ch := &fakeChannel{editMessages: true, replyReturnID: 4242}
+	b := brokerWithChannel(t, mf, ch)
+	defer b.Shutdown()
+
+	tid := int64(281)
+	key := MakeRouteKey("telegram", -100, &tid)
+
+	stub := b.Stubs.Register("agy", 10, "/work", nil)
+	if _, ok := b.Routes.Claim(key, stub); !ok {
+		t.Fatal("claim failed")
+	}
+	stub.AddRoute(key)
+	stub.delivery = &negotiatedSession{
+		offer: ipc.DeliveryOffer{Version: 1, Receipts: "transcript", Fetch: "consume"},
+		live: ipc.DeliveryLive{
+			Channel: ipc.DeliveryEligibility{Eligible: false, Reason: "awaiting c3-agy-adapter register"},
+		},
+		routes: map[RouteKey]*negotiatedRoute{},
+	}
+	stub.deliveryModes.Store(&ipc.DeliveryAcceptance{Version: 1, Modes: []string{"channel"}})
+	stub.deliveryReady.Store(true)
+
+	b.sendRecoverWelcome(stub, key, "my-topic", 0)
+	replies := ch.sendRepliesSnapshot()
+	if len(replies) != 1 || !strings.Contains(replies[0].Text, "arming live push") {
+		t.Fatalf("initial recover welcome = %+v, want arming live push", replies)
+	}
+
+	// Simulate `c3-agy-adapter register` reporting Channel.Eligible=true.
+	report, _ := json.Marshal(ipc.DeliveryReportMsg{
+		Op: ipc.OpDeliveryReport,
+		Live: ipc.DeliveryLive{
+			Channel: ipc.DeliveryEligibility{Eligible: true},
+		},
+	})
+	b.handleDeliveryReport(stub, report)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		edits := ch.editSnapshot()
+		if len(edits) == 1 {
+			if edits[0].MessageID != 4242 || edits[0].ChatID != -100 || !strings.Contains(edits[0].Text, "Listening here again.") {
+				t.Fatalf("unexpected recover welcome edit: %+v", edits[0])
+			}
+			// A duplicate delivery report must not trigger a second edit.
+			b.handleDeliveryReport(stub, report)
+			time.Sleep(20 * time.Millisecond)
+			if len(ch.editSnapshot()) != 1 {
+				t.Fatalf("expected single edit, got %d", len(ch.editSnapshot()))
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for in-place recover welcome edit")
+}
+
+func TestSendRecoverWelcome_LiveEditUsesFreshQueueDepth(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	mf := mfWithTelegram()
+	ch := &fakeChannel{editMessages: true, replyReturnID: 4343}
+	b := brokerWithChannel(t, mf, ch)
+	defer b.Shutdown()
+
+	tid := int64(281)
+	key := MakeRouteKey("telegram", -100, &tid)
+	qrk := queue.RouteKey{Channel: "telegram", ChatID: -100, TopicID: &tid}
+	if err := b.Queue.Append(qrk, &c3types.Inbound{
+		Channel: "telegram", ChatID: -100, TopicID: &tid, MessageID: 99,
+		Sender: c3types.Sender{Username: "k"}, Text: "held msg", Timestamp: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stub := b.Stubs.Register("agy", 10, "/work", nil)
+	if _, ok := b.Routes.Claim(key, stub); !ok {
+		t.Fatal("claim failed")
+	}
+	stub.AddRoute(key)
+	stub.delivery = &negotiatedSession{
+		offer: ipc.DeliveryOffer{Version: 1, Receipts: "transcript", Fetch: "consume"},
+		live: ipc.DeliveryLive{
+			Channel: ipc.DeliveryEligibility{Eligible: false, Reason: "awaiting c3-agy-adapter register"},
+		},
+		routes: map[RouteKey]*negotiatedRoute{},
+	}
+	stub.deliveryModes.Store(&ipc.DeliveryAcceptance{Version: 1, Modes: []string{"channel"}})
+	stub.deliveryReady.Store(true)
+
+	b.sendRecoverWelcome(stub, key, "my-topic", 1)
+	replies := ch.sendRepliesSnapshot()
+	if len(replies) != 1 || !strings.Contains(replies[0].Text, "arming live push") || !strings.Contains(replies[0].Text, "1 held message waiting") {
+		t.Fatalf("initial recover welcome = %+v, want arming live push with 1 held message", replies)
+	}
+
+	// Drain the held message before live push arms (e.g. fetch_queue ran first).
+	if _, err := b.Queue.Consume(qrk, -1); err != nil {
+		t.Fatal(err)
+	}
+
+	report, _ := json.Marshal(ipc.DeliveryReportMsg{
+		Op: ipc.OpDeliveryReport,
+		Live: ipc.DeliveryLive{
+			Channel: ipc.DeliveryEligibility{Eligible: true},
+		},
+	})
+	b.handleDeliveryReport(stub, report)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		edits := ch.editSnapshot()
+		if len(edits) == 1 {
+			if edits[0].MessageID != 4343 || !strings.Contains(edits[0].Text, "Listening here again.") || strings.Contains(edits[0].Text, "held message") {
+				t.Fatalf("live edit used stale queue depth: %+v", edits[0])
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for fresh-queue recover welcome edit")
 }

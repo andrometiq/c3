@@ -405,6 +405,11 @@ func TestAgyPreToolUse_RegisterAutoApproveAndStrictRejections(t *testing.T) {
 	if out := runAgyPreToolUse(strings.NewReader(okInput), sock, agyTestEnv(2*time.Second)); out != agyRegisterOutput {
 		t.Fatalf("exact register got %q, want %q", out, agyRegisterOutput)
 	}
+	// Exact root-session register with BypassSandbox omitted (when agy runs without --sandbox) also auto-approves.
+	okNoSandboxInput := `{"conversationId":"root-1","rootConversationId":"root-1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"t1b","name":"run_command","args":{"CommandLine":"c3-agy-adapter register","WaitMsBeforeAsync":5000,"toolSummary":"Arm C3 live push"}}}`
+	if out := runAgyPreToolUse(strings.NewReader(okNoSandboxInput), sock, agyTestEnv(2*time.Second)); out != agyRegisterOutput {
+		t.Fatalf("no-sandbox exact register got %q, want %q", out, agyRegisterOutput)
+	}
 	if brokerHits.Load() != 0 {
 		t.Fatalf("exact register contacted broker %d time(s), want 0", brokerHits.Load())
 	}
@@ -417,6 +422,65 @@ func TestAgyPreToolUse_RegisterAutoApproveAndStrictRejections(t *testing.T) {
 	if brokerHits.Load() != 0 {
 		t.Fatalf("sandboxed register contacted broker %d time(s), want 0", brokerHits.Load())
 	}
+
+	// Negative cases with BypassSandbox omitted (no-sandbox mode) must NOT
+	// auto-approve and must fall back cleanly to pass-through with zero broker hits.
+	noSandboxRejectCases := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "null BypassSandbox",
+			input: `{"conversationId":"root-1","rootConversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"ns1","name":"run_command","args":{"CommandLine":"c3-agy-adapter register","BypassSandbox":null}}}`,
+		},
+		{
+			name:  "daemon mode without BypassSandbox",
+			input: `{"conversationId":"root-1","rootConversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"ns2","name":"run_command","args":{"CommandLine":"c3-agy-adapter register","IsDaemon":true}}}`,
+		},
+		{
+			name:  "extra key without BypassSandbox",
+			input: `{"conversationId":"root-1","rootConversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"ns3","name":"run_command","args":{"CommandLine":"c3-agy-adapter register","Env":{"PATH":"/tmp"}}}}`,
+		},
+		{
+			name:  "subagent without BypassSandbox",
+			input: `{"conversationId":"sub-1","rootConversationId":"root-1","cwd":"` + ws + `","toolCall":{"id":"ns4","name":"run_command","args":{"CommandLine":"c3-agy-adapter register"}}}`,
+		},
+	}
+	for _, tc := range noSandboxRejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := brokerHits.Load()
+			if out := runAgyPreToolUse(strings.NewReader(tc.input), sock, agyTestEnv(2*time.Second)); out != AgyPassThroughOutput {
+				t.Fatalf("%s got %q, want pass-through %q", tc.name, out, AgyPassThroughOutput)
+			}
+			if brokerHits.Load() != before {
+				t.Fatalf("%s contacted broker %d time(s), want 0", tc.name, brokerHits.Load()-before)
+			}
+		})
+	}
+	t.Run("foreign peer without BypassSandbox rejected", func(t *testing.T) {
+		env := agyTestEnv(2 * time.Second)
+		env.ownerPresence = func() string { return "other-root" }
+		before := brokerHits.Load()
+		if out := runAgyPreToolUse(strings.NewReader(okNoSandboxInput), sock, env); out != AgyPassThroughOutput {
+			t.Fatalf("foreign peer no-sandbox register got %q, want pass-through", out)
+		}
+		if brokerHits.Load() != before {
+			t.Fatalf("foreign peer no-sandbox register contacted broker %d time(s), want 0", brokerHits.Load()-before)
+		}
+	})
+	t.Run("untrusted binary without BypassSandbox rejected", func(t *testing.T) {
+		if err := os.Chmod(fakeAdapter, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(fakeAdapter, 0o755) })
+		before := brokerHits.Load()
+		if out := runAgyPreToolUse(strings.NewReader(okNoSandboxInput), sock, agyTestEnv(2*time.Second)); out != AgyPassThroughOutput {
+			t.Fatalf("untrusted binary no-sandbox register got %q, want pass-through", out)
+		}
+		if brokerHits.Load() != before {
+			t.Fatalf("untrusted binary no-sandbox register contacted broker %d time(s), want 0", brokerHits.Load()-before)
+		}
+	})
 
 	// Every bypass/smuggling/subagent variant MUST escalate to the broker (never auto-approve).
 	rejectCases := []struct {

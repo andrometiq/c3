@@ -113,6 +113,7 @@ type Stub struct {
 	// durable tombstone once the identity finally arrives). Guarded by stubMu.
 	explicitlyDetached bool
 	replied            map[RouteKey]bool
+	recoverWelcome     *recoverWelcomeNotice // stubMu; in-memory only, cleared on edit/release
 
 	// pushRoutes records, per outstanding live push, the ROUTE that push went out
 	// on. DeliveryToken is the primary key: unlike MessageID it is unique across
@@ -286,6 +287,9 @@ func (s *Stub) removeRouteLocked(key RouteKey) (removed bool, wasOutput bool, ne
 	s.routes = append(s.routes[:idx], s.routes[idx+1:]...)
 	delete(s.confirmed, key)
 	delete(s.replied, key)
+	if s.recoverWelcome != nil && s.recoverWelcome.key == key {
+		s.recoverWelcome = nil
+	}
 	if wasOutput {
 		s.output = nil
 		if len(s.routes) > 0 {
@@ -327,6 +331,18 @@ func (s *Stub) ClearRoutes() {
 	s.output = nil
 	s.confirmed = nil
 	s.replied = nil
+	s.recoverWelcome = nil
+}
+
+// recoverWelcomeNotice tracks an in-flight non-live recover welcome message
+// sent for this connection so handleDeliveryReport can edit it in-place once
+// live push arms (e.g. after `c3-agy-adapter register`). Purely in-memory on
+// the live Stub; never persisted.
+type recoverWelcomeNotice struct {
+	key    RouteKey
+	name   string
+	queued int
+	msgID  int64
 }
 
 // ClearRouteIf removes key only when it is held. This is the steal-eviction
