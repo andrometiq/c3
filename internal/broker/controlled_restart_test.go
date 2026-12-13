@@ -698,3 +698,136 @@ func TestControlledRestartAbandonLeavesPromptsUncancelled(t *testing.T) {
 		t.Fatal("abandoned drain cancelled a relay")
 	}
 }
+
+func TestControlledRestartDrainsAndCancelsAutoCards(t *testing.T) {
+	t.Run("drain waits for pending auto card to settle", func(t *testing.T) {
+		clearFetchTestEnvironment(t)
+		f := newAgyAutoFixture(t)
+		hook, _ := f.startHookCLI(t, "agy", f.req)
+		defer hook.Close()
+		r := f.postedCard(t)
+
+		f.b.BeginControlledRestart()
+		drainDone := make(chan struct{})
+		go func() { f.b.DrainRequests(); close(drainDone) }()
+
+		select {
+		case <-drainDone:
+			t.Fatal("DrainRequests returned while auto card was still pending")
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		// New auto requests are refused while draining.
+		newReq := f.req
+		newReq.ToolInput = json.RawMessage(`{"CommandLine":"go test","BypassSandbox":true}`)
+		newHook, _ := f.startHookCLI(t, "agy", newReq)
+		defer newHook.Close()
+		refused := readDecision(t, newHook)
+		if refused.State != ipc.AutoDecisionNone || refused.Outcome != ipc.AutoOutcomeCancelled {
+			t.Fatalf("new agy request during drain = %+v, want none+cancelled", refused)
+		}
+
+		// Resolving the existing pending card releases DrainRequests.
+		f.tap(r, "deny")
+		decision := readDecision(t, hook)
+		if decision.State != ipc.AutoDecisionNone || decision.Outcome != ipc.AutoOutcomeDenied {
+			t.Fatalf("existing agy request decision = %+v, want denied", decision)
+		}
+		restartWait(t, drainDone)
+	})
+
+	t.Run("cap cancels live auto cards synchronously with MarkupNative and notifies waiting hooks", func(t *testing.T) {
+		clearFetchTestEnvironment(t)
+		f := newAgyAutoFixture(t)
+
+		// Attach a live Claude session on a second Telegram route so we verify
+		// Agy receives AutoOutcomeCancelled while Claude stays byte-identical (empty Outcome).
+		claudeRoute := RouteKey{Channel: "telegram", ChatID: -100, HasTopic: true, TopicID: 88}
+		claudeOwner := f.b.Stubs.Register("claude", 9191, "/workspace", struct{}{})
+		claudeOwner.SetStableSessionID("claude-restart-1")
+		claimConfirmed(t, f.b, claudeOwner, claudeRoute)
+		claudeReq := ipc.AutoDeniedReq{
+			Op:              ipc.OpAutoDenied,
+			AutoCallContext: ipc.AutoCallContext{CLI: "claude", SessionID: "claude-restart-1", CWD: "/workspace", ToolName: "Bash"},
+			ToolInput:       json.RawMessage(`{"command":"rm -rf /tmp/x"}`),
+			Reason:          "[Destructive] blocked",
+			BudgetMS:        60_000,
+		}
+
+		agyHook, _ := f.startHookCLI(t, "agy", f.req)
+		defer agyHook.Close()
+		agyCard := f.postedCard(t)
+
+		claudeHook, _ := f.startHookCLI(t, "claude", claudeReq)
+		defer claudeHook.Close()
+		eventually(t, func() bool { return len(f.ch.cards()) == 2 })
+		var claudeCard *autoRequest
+		f.b.auto.mu.Lock()
+		for _, r := range f.b.auto.byID {
+			if r.id != agyCard.id {
+				claudeCard = r
+			}
+		}
+		f.b.auto.mu.Unlock()
+		if claudeCard == nil {
+			t.Fatal("missing claude auto request")
+		}
+		eventually(t, func() bool {
+			f.b.auto.mu.Lock()
+			defer f.b.auto.mu.Unlock()
+			return claudeCard.messageID != 0
+		})
+
+		f.b.BeginControlledRestart()
+		f.b.cancelRestartPrompts()
+
+		// Both auto entries must be cleared synchronously before cancelRestartPrompts returns.
+		f.b.auto.mu.Lock()
+		remaining := len(f.b.auto.byID) + len(f.b.auto.byKey)
+		f.b.auto.mu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("live auto entries survived restart cap: %d", remaining)
+		}
+
+		// Both cards must ALREADY be edited cleanly with MarkupNative + empty buttons
+		// (bounded restart worker pool finished before return, no async edit leak).
+		edits := f.ch.editCallsSnapshot()
+		if len(edits) != 2 {
+			t.Fatalf("expected exactly 2 synchronous card edits on restart cap, got %d: %+v", len(edits), edits)
+		}
+		for _, e := range edits {
+			if e.Markup != c3types.MarkupNative {
+				t.Fatalf("auto restart edit markup = %q, want %q", e.Markup, c3types.MarkupNative)
+			}
+			if e.Buttons == nil || len(e.Buttons) != 0 {
+				t.Fatalf("auto restart edit left buttons active: %+v", e.Buttons)
+			}
+			if !strings.Contains(e.Text, "Cancelled (C3 is restarting)") {
+				t.Fatalf("auto restart edit missing restart status: %q", e.Text)
+			}
+		}
+
+		agyDecision := readDecision(t, agyHook)
+		if agyDecision.State != ipc.AutoDecisionNone || agyDecision.Outcome != ipc.AutoOutcomeCancelled {
+			t.Fatalf("agy decision on restart cancel = %+v, want none+cancelled", agyDecision)
+		}
+		claudeDecision := readDecision(t, claudeHook)
+		if claudeDecision.State != ipc.AutoDecisionNone || claudeDecision.Outcome != "" {
+			t.Fatalf("claude decision on restart cancel = %+v, want plain none", claudeDecision)
+		}
+
+		// Post-seal new requests are also refused cleanly.
+		postAgyHook, _ := f.startHookCLI(t, "agy", f.req)
+		defer postAgyHook.Close()
+		postAgyDecision := readDecision(t, postAgyHook)
+		if postAgyDecision.State != ipc.AutoDecisionNone || postAgyDecision.Outcome != ipc.AutoOutcomeCancelled {
+			t.Fatalf("post-seal agy decision = %+v, want none+cancelled", postAgyDecision)
+		}
+		postClaudeHook, _ := f.startHookCLI(t, "claude", claudeReq)
+		defer postClaudeHook.Close()
+		postClaudeDecision := readDecision(t, postClaudeHook)
+		if postClaudeDecision.State != ipc.AutoDecisionNone || postClaudeDecision.Outcome != "" {
+			t.Fatalf("post-seal claude decision = %+v, want plain none", postClaudeDecision)
+		}
+	})
+}

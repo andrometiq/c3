@@ -92,10 +92,12 @@ func (b *Broker) drainRequestsUntil(deadline time.Time, now func() time.Time, ti
 		}
 		b.Asks.mu.Lock()
 		b.Perms.mu.Lock()
-		empty := len(b.Asks.m)+len(b.Perms.m)+b.prompts.active == 0
+		b.auto.mu.Lock()
+		empty := len(b.Asks.m)+len(b.Perms.m)+len(b.auto.byID)+b.prompts.active == 0
 		if empty {
 			b.prompts.sealed.Store(true)
 		}
+		b.auto.mu.Unlock()
 		b.Perms.mu.Unlock()
 		b.Asks.mu.Unlock()
 		b.prompts.mu.Unlock()
@@ -116,7 +118,9 @@ type restartNotice struct {
 	route     RouteKey
 	messageID int64
 	text      string
+	markup    c3types.Markup
 	owner     *Stub
+	autoReq   *autoRequest
 }
 
 func (b *Broker) cancelRestartPrompts() {
@@ -134,7 +138,7 @@ func (b *Broker) cancelRestartPromptsWithin(budget time.Duration) {
 	b.Asks.mu.Lock()
 	for id, p := range b.Asks.m {
 		p.cancelled.Store(true)
-		notices = append(notices, restartNotice{"ask", id, p.route, p.messageID, p.question + "\n\n" + restartAskCancelled, p.owner})
+		notices = append(notices, restartNotice{kind: "ask", id: id, route: p.route, messageID: p.messageID, text: p.question + "\n\n" + restartAskCancelled, markup: c3types.MarkupNone, owner: p.owner})
 		delete(b.Asks.m, id)
 	}
 	b.Asks.mu.Unlock()
@@ -146,11 +150,35 @@ func (b *Broker) cancelRestartPromptsWithin(budget time.Duration) {
 				b.Perms.cancelled = make(map[string]RouteKey)
 			}
 			b.Perms.cancelled[id] = p.route
-			notices = append(notices, restartNotice{"permission", id, p.route, p.messageID, permPromptText(p.toolName, p.preview) + "\n\n" + restartPermCancelled, nil})
+			notices = append(notices, restartNotice{kind: "permission", id: id, route: p.route, messageID: p.messageID, text: permPromptText(p.toolName, p.preview) + "\n\n" + restartPermCancelled, markup: c3types.MarkupNone})
 		}
 		delete(b.Perms.m, id)
 	}
 	b.Perms.mu.Unlock()
+	b.auto.mu.Lock()
+	for id, r := range b.auto.byID {
+		if !r.state.isLive() {
+			delete(b.auto.byID, id)
+			continue
+		}
+		b.transitionAutoStateLocked(r, autoCancelled, autoCancelBrokerRestarting, false)
+		if r.messageID != 0 {
+			text := r.cardText
+			if status := b.autoCardStatusText(r.key.CLI, autoCancelled, autoCancelBrokerRestarting); status != "" {
+				text += "\n\n<b>" + status + "</b>"
+			}
+			notices = append(notices, restartNotice{
+				kind:      "auto",
+				id:        id,
+				route:     r.route,
+				messageID: r.messageID,
+				text:      text,
+				markup:    c3types.MarkupNative,
+				autoReq:   r,
+			})
+		}
+	}
+	b.auto.mu.Unlock()
 	b.prompts.mu.Unlock()
 	ctx, cancel := context.WithTimeout(b.restartContext(), budget)
 	defer cancel()
@@ -218,8 +246,19 @@ func (b *Broker) renderRestartNoticeContext(ctx context.Context, n restartNotice
 	if ctx.Err() != nil {
 		return
 	}
+	if n.autoReq != nil {
+		n.autoReq.editMu.Lock()
+		defer n.autoReq.editMu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	markup := n.markup
+	if markup == "" {
+		markup = c3types.MarkupNone
+	}
 	if n.messageID != 0 {
-		if found, err := b.editKeyboardMessage(n.route, n.messageID, n.text, [][]c3types.Button{}, c3types.MarkupNone); found && err == nil {
+		if found, err := b.editKeyboardMessage(n.route, n.messageID, n.text, [][]c3types.Button{}, markup); found && err == nil {
 			return
 		}
 	}
@@ -233,7 +272,7 @@ func (b *Broker) renderRestartNoticeContext(ctx context.Context, n restartNotice
 			t := n.route.TopicID
 			topic = &t
 		}
-		_, err = ch.SendReply(c3types.ReplyArgs{Channel: n.route.Channel, ChatID: n.route.ChatID, TopicID: topic, Text: n.text, Markup: c3types.MarkupNone, Buttons: [][]c3types.Button{}})
+		_, err = ch.SendReply(c3types.ReplyArgs{Channel: n.route.Channel, ChatID: n.route.ChatID, TopicID: topic, Text: n.text, Markup: markup, Buttons: [][]c3types.Button{}})
 	}
 	if err != nil {
 		log.Printf("controlled restart notification failed kind=%s id=%s route=%v: %v", n.kind, n.id, n.route, err)

@@ -3,11 +3,13 @@ package autohook
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -217,6 +219,17 @@ func TestAgyPreToolUse_ApprovalOutcomes(t *testing.T) {
 		out := runAgyPreToolUse(strings.NewReader(stdin), sock, agyTestEnv(5*time.Second))
 		if out != agyTimeoutDenyOutput {
 			t.Fatalf("got %q, want %q", out, agyTimeoutDenyOutput)
+		}
+	})
+
+	t.Run("cancelled outcome -> deny with retry guidance", func(t *testing.T) {
+		sock := startFakeAgyBroker(t, func(conn *ipc.Conn, hello ipc.HookHelloMsg, frame []byte) {
+			_ = conn.WriteJSON(ipc.AutoDecisionMsg{Op: ipc.OpAutoDecision, RequestID: "req-3c", State: ipc.AutoDecisionNone, Outcome: ipc.AutoOutcomeCancelled})
+		})
+		stdin := `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"call_3c","name":"run_command","args":{"CommandLine":"go install","BypassSandbox":true}}}`
+		out := runAgyPreToolUse(strings.NewReader(stdin), sock, agyTestEnv(5*time.Second))
+		if out != agyCancelDenyOutput {
+			t.Fatalf("got %q, want %q", out, agyCancelDenyOutput)
 		}
 	})
 
@@ -751,4 +764,144 @@ func TestAgyPreToolUse_OutsideReadMCPAndAskQuestion(t *testing.T) {
 	if out := runAgyPreToolUse(strings.NewReader(askIn), sock, agyTestEnv(2*time.Second)); out != AgyPassThroughOutput {
 		t.Fatalf("unattached ask_question got %q, want pass-through", out)
 	}
+}
+
+type failingAgyWriter struct {
+	writes atomic.Int32
+	err    error
+}
+
+func (f *failingAgyWriter) Write(p []byte) (int, error) {
+	f.writes.Add(1)
+	return 0, f.err
+}
+
+type gatedAgyWriter struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (g *gatedAgyWriter) Write(p []byte) (int, error) {
+	g.once.Do(func() { close(g.entered) })
+	<-g.release
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.buf.Write(p)
+}
+
+func (g *gatedAgyWriter) String() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.buf.String()
+}
+
+func TestAgyPreToolUse_GrantDeliveredStrictlyAfterStdoutWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test")
+	}
+	ws := t.TempDir()
+	stdin := `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"call_order_1","name":"run_command","args":{"CommandLine":"go install","BypassSandbox":true}}}`
+
+	t.Run("stdout write failure suppresses OpGrantDelivered and does not double-write", func(t *testing.T) {
+		grantDone := make(chan bool, 1)
+		sock := startFakeAgyBroker(t, func(conn *ipc.Conn, hello ipc.HookHelloMsg, frame []byte) {
+			op, _ := ipc.PeekOp(frame)
+			switch op {
+			case ipc.OpAutoDenied:
+				_ = conn.WriteJSON(ipc.AutoDecisionMsg{Op: ipc.OpAutoDecision, RequestID: "req-fail", State: ipc.AutoDecisionApproved})
+				if _, err := conn.ReadFrame(); err != nil {
+					return
+				}
+				_ = conn.WriteJSON(ipc.AutoDecisionMsg{Op: ipc.OpAutoDecision, RequestID: "req-fail", State: ipc.AutoDecisionArmed})
+			case ipc.OpGrantCheck:
+				_ = conn.WriteJSON(ipc.GrantCheckResp{Op: ipc.OpGrantCheckResult, Allow: true})
+				dFrame, err := conn.ReadFrame()
+				if err != nil {
+					grantDone <- false
+					return
+				}
+				var d ipc.GrantDeliveredMsg
+				grantDone <- (ipc.DecodeStrict(dFrame, &d) == nil && d.Op == ipc.OpGrantDelivered)
+			}
+		})
+
+		fw := &failingAgyWriter{err: errors.New("broken pipe")}
+		w := &agyDecisionWriter{out: fw}
+		runAgyPreToolUseWithWriter(strings.NewReader(stdin), w, sock, agyTestEnv(5*time.Second))
+
+		select {
+		case gotDelivered := <-grantDone:
+			if gotDelivered {
+				t.Fatal("OpGrantDelivered was sent even though stdout write failed")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for grant_check socket to close")
+		}
+		if fw.writes.Load() != 1 {
+			t.Fatalf("expected exactly 1 stdout write attempt, got %d", fw.writes.Load())
+		}
+	})
+
+	t.Run("stdout already contains agyAutoApproveOutput before OpGrantDelivered arrives", func(t *testing.T) {
+		gw := &gatedAgyWriter{
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		deliveredCh := make(chan string, 1)
+		sock := startFakeAgyBroker(t, func(conn *ipc.Conn, hello ipc.HookHelloMsg, frame []byte) {
+			op, _ := ipc.PeekOp(frame)
+			switch op {
+			case ipc.OpAutoDenied:
+				_ = conn.WriteJSON(ipc.AutoDecisionMsg{Op: ipc.OpAutoDecision, RequestID: "req-ord", State: ipc.AutoDecisionApproved})
+				if _, err := conn.ReadFrame(); err != nil {
+					return
+				}
+				_ = conn.WriteJSON(ipc.AutoDecisionMsg{Op: ipc.OpAutoDecision, RequestID: "req-ord", State: ipc.AutoDecisionArmed})
+			case ipc.OpGrantCheck:
+				_ = conn.WriteJSON(ipc.GrantCheckResp{Op: ipc.OpGrantCheckResult, Allow: true})
+				dFrame, err := conn.ReadFrame()
+				if err != nil {
+					return
+				}
+				var d ipc.GrantDeliveredMsg
+				if ipc.DecodeStrict(dFrame, &d) == nil && d.Op == ipc.OpGrantDelivered && d.ToolUseID == "call_order_1" {
+					// Capture stdout snapshot at the exact instant OpGrantDelivered arrives.
+					deliveredCh <- gw.String()
+				}
+			}
+		})
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w := &agyDecisionWriter{out: gw}
+			runAgyPreToolUseWithWriter(strings.NewReader(stdin), w, sock, agyTestEnv(5*time.Second))
+		}()
+
+		select {
+		case <-gw.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("hook never attempted stdout write")
+		}
+		// While stdout.Write is still blocked, OpGrantDelivered must NOT arrive.
+		select {
+		case got := <-deliveredCh:
+			t.Fatalf("OpGrantDelivered arrived before stdout write completed (stdout=%q)", got)
+		case <-time.After(40 * time.Millisecond):
+		}
+		close(gw.release)
+
+		select {
+		case stdoutAtDelivery := <-deliveredCh:
+			if stdoutAtDelivery != agyAutoApproveOutput {
+				t.Fatalf("stdout at OpGrantDelivered = %q, want %q", stdoutAtDelivery, agyAutoApproveOutput)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for OpGrantDelivered")
+		}
+		<-done
+	})
 }

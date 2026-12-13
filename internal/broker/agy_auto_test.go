@@ -3,6 +3,8 @@ package broker
 import (
 	"bytes"
 	"encoding/json"
+	"html"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,8 +13,31 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/autohook"
+	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
+
+func (f *autoFixture) startHookCLI(t *testing.T, helloCLI string, req ipc.AutoDeniedReq) (*ipc.Conn, <-chan struct{}) {
+	t.Helper()
+	hookSide, brokerSide := net.Pipe()
+	done := make(chan struct{})
+	raw, _ := json.Marshal(req)
+	go func() {
+		defer close(done)
+		defer brokerSide.Close()
+		f.b.handleAutoDenied(ipc.NewConn(brokerSide), helloCLI, raw)
+	}()
+	t.Cleanup(func() {
+		hookSide.Close()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("hook handler leaked")
+		}
+	})
+	return ipc.NewConn(hookSide), done
+}
 
 func isolateAgyPresenceForTest(t *testing.T) {
 	t.Helper()
@@ -543,6 +568,316 @@ func TestAgyAutoApproval_PolicyAllowlistsMCPAndAskRedirect(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for denied card")
+		}
+	})
+}
+
+func TestAgyAutoApproval_CancelledOutcomeAndGates(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test")
+	}
+
+	t.Run("max_pending sends AutoOutcomeCancelled for agy default and plain none for ask/claude", func(t *testing.T) {
+		f := newAgyAutoFixture(t)
+		mf := f.b.Mappings().Clone()
+		mf.AutoModeApproval.MaxPending = 1
+		f.b.SetMappings(mf)
+		sock := listenAuto(t, f)
+
+		// Fill the 1 pending slot.
+		firstHook, _ := f.startHookCLI(t, "agy", f.req)
+		defer firstHook.Close()
+		_ = f.postedCard(t)
+
+		// Second Agy call hits max_pending -> end-to-end hook outputs explicit deny-retry.
+		ws := t.TempDir()
+		secondIn := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"call_mp","name":"run_command","args":{"CommandLine":"go test ./...","BypassSandbox":true}}}`
+		var out bytes.Buffer
+		autohook.RunAgyPreToolUse(strings.NewReader(secondIn), &out, sock)
+		if !strings.Contains(out.String(), `"decision":"deny"`) || !strings.Contains(out.String(), "cancelled") {
+			t.Fatalf("agy max_pending stdout = %q, want explicit cancelled deny", out.String())
+		}
+
+		// With on_timeout="ask", max_pending passes through (plain none -> allow).
+		mfAsk := f.b.Mappings().Clone()
+		mfAsk.AutoModeApproval.OnTimeout = "ask"
+		f.b.SetMappings(mfAsk)
+		out.Reset()
+		autohook.RunAgyPreToolUse(strings.NewReader(secondIn), &out, sock)
+		if out.String() != autohook.AgyPassThroughOutput {
+			t.Fatalf("agy on_timeout=ask max_pending stdout = %q, want pass-through %q", out.String(), autohook.AgyPassThroughOutput)
+		}
+
+		// Claude max_pending NEVER carries an Outcome field.
+		claudeRoute := RouteKey{Channel: "telegram", ChatID: -100, HasTopic: true, TopicID: 77}
+		claudeOwner := f.b.Stubs.Register("claude", 9292, "/workspace", struct{}{})
+		claudeOwner.SetStableSessionID("claude-mp-1")
+		claimConfirmed(t, f.b, claudeOwner, claudeRoute)
+		mfDeny := f.b.Mappings().Clone()
+		mfDeny.AutoModeApproval.OnTimeout = "deny"
+		f.b.SetMappings(mfDeny)
+
+		c1 := ipc.AutoDeniedReq{
+			Op:              ipc.OpAutoDenied,
+			AutoCallContext: ipc.AutoCallContext{CLI: "claude", SessionID: "claude-mp-1", CWD: "/workspace", ToolName: "Bash"},
+			ToolInput:       json.RawMessage(`{"command":"echo 1"}`),
+			Reason:          "[Destructive] blocked",
+			BudgetMS:        60_000,
+		}
+		cHook1, _ := f.startHook(t, c1)
+		defer cHook1.Close()
+		eventually(t, func() bool { return len(f.ch.cards()) == 2 })
+
+		c2 := c1
+		c2.ToolInput = json.RawMessage(`{"command":"echo 2"}`)
+		cHook2, _ := f.startHook(t, c2)
+		defer cHook2.Close()
+		cDec := readDecision(t, cHook2)
+		if cDec.State != ipc.AutoDecisionNone || cDec.Outcome != "" {
+			t.Fatalf("claude max_pending decision = %+v, want plain none", cDec)
+		}
+	})
+
+	t.Run("unattached, disabled, unknown-reason, and on_timeout=ask never emit AutoOutcomeCancelled", func(t *testing.T) {
+		f := newAgyAutoFixture(t)
+
+		// Unknown reason during restart -> plain none.
+		f.b.BeginControlledRestart()
+		badReason := f.req
+		badReason.Reason = "unknown untrusted reason"
+		hBad, _ := f.startHookCLI(t, "agy", badReason)
+		defer hBad.Close()
+		if dec := readDecision(t, hBad); dec.State != ipc.AutoDecisionNone || dec.Outcome != "" {
+			t.Fatalf("unknown reason got %+v, want plain none", dec)
+		}
+
+		// Unattached agy session during restart -> plain none.
+		unattached := f.req
+		unattached.SessionID = "agy-unattached"
+		hUnatt, _ := f.startHookCLI(t, "agy", unattached)
+		defer hUnatt.Close()
+		if dec := readDecision(t, hUnatt); dec.State != ipc.AutoDecisionNone || dec.Outcome != "" {
+			t.Fatalf("unattached agy got %+v, want plain none", dec)
+		}
+
+		// on_timeout="ask" during restart -> plain none.
+		mfAsk := f.b.Mappings().Clone()
+		mfAsk.AutoModeApproval.OnTimeout = "ask"
+		f.b.SetMappings(mfAsk)
+		hAsk, _ := f.startHookCLI(t, "agy", f.req)
+		defer hAsk.Close()
+		if dec := readDecision(t, hAsk); dec.State != ipc.AutoDecisionNone || dec.Outcome != "" {
+			t.Fatalf("ask-mode agy during restart got %+v, want plain none", dec)
+		}
+
+		// Disabled during restart -> plain none.
+		mfOff := f.b.Mappings().Clone()
+		mfOff.AutoModeApproval.OnTimeout = "deny"
+		mfOff.AutoModeApproval.AgyRelay = false
+		f.b.SetMappings(mfOff)
+		hOff, _ := f.startHookCLI(t, "agy", f.req)
+		defer hOff.Close()
+		if dec := readDecision(t, hOff); dec.State != ipc.AutoDecisionNone || dec.Outcome != "" {
+			t.Fatalf("disabled agy got %+v, want plain none", dec)
+		}
+	})
+}
+
+func TestAutoCardNoOperatorHintPersistsAcrossEdit(t *testing.T) {
+	f := newAgyAutoFixture(t)
+	mf := f.b.Mappings().Clone()
+	mf.Allowlist = nil
+	f.b.SetMappings(mf)
+
+	hook, _ := f.startHookCLI(t, "agy", f.req)
+	defer hook.Close()
+	r := f.postedCard(t)
+
+	cards := f.ch.cards()
+	wantEscaped := html.EscapeString(permNoOperatorHint)
+	if len(cards) != 1 || !strings.Contains(cards[0].args.Text, wantEscaped) {
+		t.Fatalf("posted card missing no-operator hint: %+v", cards)
+	}
+
+	// Cancel the card and verify the edited card still retains the no-operator hint.
+	f.b.cancelAuto(f.owner, &f.route, "test cancel")
+	eventually(t, func() bool {
+		edits := f.ch.editCallsSnapshot()
+		return len(edits) > 0 && strings.Contains(edits[len(edits)-1].Text, wantEscaped) &&
+			strings.Contains(edits[len(edits)-1].Text, "Cancelled")
+	})
+	_ = r
+}
+
+func TestAutoApproval_WebAndBoardOnlyAdvisory(t *testing.T) {
+	setupWebBoardFixture := func(t *testing.T) (*autoFixture, *fakeChannel, *fakeBoardChannel) {
+		t.Helper()
+		f := newAgyAutoFixture(t)
+		webCh := &fakeChannel{caps: &c3types.Capabilities{Channel: "web"}}
+		boardCh := &fakeBoardChannel{fakeChannel: &fakeChannel{}}
+		f.b.chMu.Lock()
+		f.b.channels["web"] = &channelRegistration{Channel: webCh}
+		f.b.channels[channel.BoardChannelName] = &channelRegistration{Channel: boardCh}
+		f.b.chMu.Unlock()
+		return f, webCh, boardCh
+	}
+
+	webRoute := RouteKey{Channel: "web", ChatID: 100}
+	board1 := RouteKey{Channel: channel.BoardChannelName, ChatID: 1}
+	board2 := RouteKey{Channel: channel.BoardChannelName, ChatID: 2}
+
+	t.Run("web-only session gets tool-only laptop advisory with MarkupNone", func(t *testing.T) {
+		f, webCh, boardCh := setupWebBoardFixture(t)
+		f.b.Routes.Release(f.route, f.owner.ConnID)
+		f.owner.ClearRoutes()
+		claimConfirmed(t, f.b, f.owner, webRoute)
+
+		hook, _ := f.startHookCLI(t, "agy", f.req)
+		defer hook.Close()
+		dec := readDecision(t, hook)
+		if dec.State != ipc.AutoDecisionNone || dec.Outcome != "" {
+			t.Fatalf("web-only decision = %+v, want plain none", dec)
+		}
+		replies := webCh.sendRepliesSnapshot()
+		if len(replies) != 1 {
+			t.Fatalf("web replies = %+v, want 1", replies)
+		}
+		if replies[0].Text != "⏸ Permission needed at the laptop: run_command" || replies[0].Markup != c3types.MarkupNone || len(replies[0].Buttons) != 0 {
+			t.Fatalf("unexpected web advisory: %+v", replies[0])
+		}
+		if len(boardCh.sendRepliesSnapshot()) != 0 || len(f.ch.sent()) != 0 {
+			t.Fatalf("unexpected extra sends: board=%d tg=%d", len(boardCh.sendRepliesSnapshot()), len(f.ch.sent()))
+		}
+	})
+
+	t.Run("boards-only session gets exact boardPermissionNotice with zero tool leak", func(t *testing.T) {
+		f, webCh, boardCh := setupWebBoardFixture(t)
+		f.b.Routes.Release(f.route, f.owner.ConnID)
+		f.owner.ClearRoutes()
+		claimConfirmed(t, f.b, f.owner, board1)
+		claimConfirmed(t, f.b, f.owner, board2)
+
+		hook, _ := f.startHookCLI(t, "agy", f.req)
+		defer hook.Close()
+		dec := readDecision(t, hook)
+		if dec.State != ipc.AutoDecisionNone || dec.Outcome != "" {
+			t.Fatalf("boards-only decision = %+v, want plain none", dec)
+		}
+		replies := boardCh.sendRepliesSnapshot()
+		if len(replies) != 2 {
+			t.Fatalf("board replies = %+v, want 2", replies)
+		}
+		for _, r := range replies {
+			if r.Text != boardPermissionNotice || r.Markup != c3types.MarkupNone || len(r.Buttons) != 0 {
+				t.Fatalf("unexpected board advisory: %+v, want exact %q", r, boardPermissionNotice)
+			}
+		}
+		if len(webCh.sendRepliesSnapshot()) != 0 || len(f.ch.sent()) != 0 {
+			t.Fatalf("unexpected extra sends: web=%d tg=%d", len(webCh.sendRepliesSnapshot()), len(f.ch.sent()))
+		}
+	})
+
+	t.Run("web plus board session notifies only web", func(t *testing.T) {
+		f, webCh, boardCh := setupWebBoardFixture(t)
+		f.b.Routes.Release(f.route, f.owner.ConnID)
+		f.owner.ClearRoutes()
+		claimConfirmed(t, f.b, f.owner, webRoute)
+		claimConfirmed(t, f.b, f.owner, board1)
+		f.owner.SetOutputRoute(board1)
+
+		hook, _ := f.startHookCLI(t, "agy", f.req)
+		defer hook.Close()
+		_ = readDecision(t, hook)
+		if got := webCh.sendRepliesSnapshot(); len(got) != 1 || got[0].Text != "⏸ Permission needed at the laptop: run_command" {
+			t.Fatalf("web replies = %+v, want 1 laptop advisory", got)
+		}
+		if got := boardCh.sendRepliesSnapshot(); len(got) != 0 {
+			t.Fatalf("board should stay quiet when web is held: %+v", got)
+		}
+	})
+
+	t.Run("ambiguous multi-Telegram with web output sends neither card nor web advisory", func(t *testing.T) {
+		f, webCh, boardCh := setupWebBoardFixture(t)
+		secondTG := f.route
+		secondTG.TopicID++
+		claimConfirmed(t, f.b, f.owner, secondTG)
+		claimConfirmed(t, f.b, f.owner, webRoute)
+		f.owner.SetOutputRoute(webRoute)
+
+		hook, _ := f.startHookCLI(t, "agy", f.req)
+		defer hook.Close()
+		dec := readDecision(t, hook)
+		if dec.State != ipc.AutoDecisionNone || dec.Outcome != "" {
+			t.Fatalf("multi-tg decision = %+v, want plain none", dec)
+		}
+		if len(webCh.sendRepliesSnapshot()) != 0 || len(boardCh.sendRepliesSnapshot()) != 0 || len(f.ch.sent()) != 0 {
+			t.Fatalf("unexpected advisory on ambiguous multi-Telegram session: web=%d board=%d tg=%d",
+				len(webCh.sendRepliesSnapshot()), len(boardCh.sendRepliesSnapshot()), len(f.ch.sent()))
+		}
+	})
+
+	t.Run("unknown classifier reason on web-only session sends no advisory", func(t *testing.T) {
+		f, webCh, _ := setupWebBoardFixture(t)
+		f.b.Routes.Release(f.route, f.owner.ConnID)
+		f.owner.ClearRoutes()
+		claimConfirmed(t, f.b, f.owner, webRoute)
+
+		req := f.req
+		req.Reason = "unknown untrusted reason"
+		hook, _ := f.startHookCLI(t, "agy", req)
+		defer hook.Close()
+		_ = readDecision(t, hook)
+		if len(webCh.sendRepliesSnapshot()) != 0 {
+			t.Fatalf("unexpected web advisory on unknown reason: %+v", webCh.sendRepliesSnapshot())
+		}
+	})
+
+	t.Run("unconfirmed Telegram plus confirmed web sends no advisory", func(t *testing.T) {
+		f, webCh, boardCh := setupWebBoardFixture(t)
+		// Release confirmed TG claim and re-claim WITHOUT confirming so TG is unconfirmed.
+		f.b.Routes.Release(f.route, f.owner.ConnID)
+		f.owner.ClearRoutes()
+		if _, ok := f.b.Routes.Claim(f.route, f.owner); !ok {
+			t.Fatal("claim unconfirmed telegram failed")
+		}
+		f.owner.AddRoute(f.route)
+		claimConfirmed(t, f.b, f.owner, webRoute)
+		f.owner.SetOutputRoute(webRoute)
+
+		hook, _ := f.startHookCLI(t, "agy", f.req)
+		defer hook.Close()
+		dec := readDecision(t, hook)
+		if dec.State != ipc.AutoDecisionNone || dec.Outcome != "" {
+			t.Fatalf("unconfirmed-tg decision = %+v, want plain none", dec)
+		}
+		if len(webCh.sendRepliesSnapshot()) != 0 || len(boardCh.sendRepliesSnapshot()) != 0 {
+			t.Fatalf("unexpected advisory with unconfirmed Telegram route: web=%d board=%d",
+				len(webCh.sendRepliesSnapshot()), len(boardCh.sendRepliesSnapshot()))
+		}
+	})
+
+	t.Run("Claude auto-mode denial on web-only or board-only session sends no laptop advisory", func(t *testing.T) {
+		f := newAutoFixture(t)
+		webCh := &fakeChannel{caps: &c3types.Capabilities{Channel: "web"}}
+		boardCh := &fakeBoardChannel{fakeChannel: &fakeChannel{}}
+		f.b.chMu.Lock()
+		f.b.channels["web"] = &channelRegistration{Channel: webCh}
+		f.b.channels[channel.BoardChannelName] = &channelRegistration{Channel: boardCh}
+		f.b.chMu.Unlock()
+		f.b.Routes.Release(f.route, f.owner.ConnID)
+		f.owner.ClearRoutes()
+		claimConfirmed(t, f.b, f.owner, webRoute)
+		claimConfirmed(t, f.b, f.owner, board1)
+
+		hook, _ := f.startHookCLI(t, "claude", f.req)
+		defer hook.Close()
+		dec := readDecision(t, hook)
+		if dec.State != ipc.AutoDecisionNone || dec.Outcome != "" {
+			t.Fatalf("claude web/board decision = %+v, want plain none", dec)
+		}
+		if len(webCh.sendRepliesSnapshot()) != 0 || len(boardCh.sendRepliesSnapshot()) != 0 {
+			t.Fatalf("Claude auto-mode denial leaked laptop advisory: web=%+v board=%+v",
+				webCh.sendRepliesSnapshot(), boardCh.sendRepliesSnapshot())
 		}
 	})
 }

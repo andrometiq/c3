@@ -15,6 +15,7 @@ import (
 	"github.com/Andrometiq/c3/internal/plugin"
 	"github.com/Andrometiq/c3/internal/proctree"
 	"github.com/Andrometiq/c3/internal/queue"
+	"github.com/Andrometiq/c3/internal/updater"
 )
 
 // Broker holds the in-memory state shared by all connections: stubs registry,
@@ -158,6 +159,11 @@ type Broker struct {
 	updateMu        sync.RWMutex
 	updateAvailable bool
 	latestVersion   string
+
+	// Test seams for background auto_update (nil in production).
+	autoUpdateFn           func(ctx context.Context, opts updater.Options) (*updater.Result, error)
+	autoUpdateSelfExeFn    func() string
+	autoUpdateInstallAgyFn func(ctx context.Context, brokerPath string) error
 }
 
 const defaultWorkerIdle = 60 * time.Second
@@ -488,7 +494,7 @@ func (b *Broker) SetMappings(mf *mappings.MappingsFile) {
 	autoSettings := mf.AutoModeApprovalSettings()
 	for _, r := range b.auto.byKey {
 		if !autoSettings.EnabledForCLI(r.key.CLI) {
-			b.setAutoStateLocked(r, autoCancelled, "feature disabled")
+			b.setAutoStateLocked(r, autoCancelled, autoCancelFeatureDisabled)
 		}
 	}
 	b.auto.mu.Unlock()

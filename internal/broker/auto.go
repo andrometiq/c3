@@ -55,6 +55,12 @@ const (
 	autoBudgetMargin = 5 * time.Second
 	// autoReplyTimeout bounds a single frame written to a hook.
 	autoReplyTimeout = time.Second
+
+	autoRefusalNoTelegramRoute  = "no unique confirmed Telegram route"
+	autoRefusalBrokerRestarting = "broker restarting"
+	autoRefusalMaxPendingPrefix = "max_pending reached on route "
+	autoCancelFeatureDisabled   = "feature disabled"
+	autoCancelBrokerRestarting  = "broker restarting"
 )
 
 type autoState string
@@ -101,8 +107,9 @@ type autoRequest struct {
 	route           RouteKey
 	claimGeneration uint64
 
-	state   autoState
-	changed chan struct{} // closed and replaced on every state change
+	state        autoState
+	cancelDetail string
+	changed      chan struct{} // closed and replaced on every state change
 
 	// deadline ends the hook transaction (§5.4: queueing, upload, card send,
 	// wait and handoff). ctx expires with it and is cancelled at any terminal
@@ -308,7 +315,10 @@ func (b *Broker) openAutoRequest(req ipc.AutoDeniedReq, inputHash string, waiter
 	}
 	route, generation, ok := b.resolveAutoRoute(owner)
 	if !ok {
-		return nil, false, "no unique confirmed Telegram route"
+		return nil, false, autoRefusalNoTelegramRoute
+	}
+	if b.prompts.draining.Load() || b.prompts.sealed.Load() {
+		return nil, false, autoRefusalBrokerRestarting
 	}
 	if existing := b.auto.byKey[key]; existing != nil && b.refreshAutoLocked(existing) {
 		if existing.state == autoArmed {
@@ -325,7 +335,7 @@ func (b *Broker) openAutoRequest(req ipc.AutoDeniedReq, inputHash string, waiter
 		}
 	}
 	if undecided >= settings.MaxPending {
-		return nil, false, "max_pending reached on route " + routeKeyStr(route)
+		return nil, false, autoRefusalMaxPendingPrefix + routeKeyStr(route)
 	}
 	budget := time.Duration(min(req.BudgetMS, autoHookBudgetMax.Milliseconds()))*time.Millisecond - autoBudgetMargin
 	deadline := received.Add(min(time.Duration(settings.WaitSeconds)*time.Second, budget))
@@ -375,7 +385,7 @@ func (b *Broker) refreshAutoLocked(r *autoRequest) bool {
 	case b.ctx.Err() != nil:
 		b.setAutoStateLocked(r, autoCancelled, "broker stopping")
 	case !b.Mappings().AutoModeApprovalSettings().EnabledForCLI(r.key.CLI):
-		b.setAutoStateLocked(r, autoCancelled, "feature disabled")
+		b.setAutoStateLocked(r, autoCancelled, autoCancelFeatureDisabled)
 	case !b.isAutoOwnerLive(r):
 		b.setAutoStateLocked(r, autoCancelled, "session no longer holds the route")
 	case r.state == autoArmed && !now.Before(r.expires):
@@ -402,7 +412,14 @@ func (b *Broker) refreshAutoAfter(r *autoRequest, delay time.Duration) {
 // setAutoStateLocked moves a live request to state. A terminal state removes
 // the request, so its id and key can never resolve again.
 func (b *Broker) setAutoStateLocked(r *autoRequest, state autoState, detail string) {
+	b.transitionAutoStateLocked(r, state, detail, true)
+}
+
+func (b *Broker) transitionAutoStateLocked(r *autoRequest, state autoState, detail string, asyncEdit bool) {
 	r.state = state
+	if state == autoCancelled {
+		r.cancelDetail = detail
+	}
 	close(r.changed)
 	r.changed = make(chan struct{})
 	b.auditAuto(r, string(state), 0, detail)
@@ -413,9 +430,36 @@ func (b *Broker) setAutoStateLocked(r *autoRequest, state autoState, detail stri
 		delete(b.auto.byID, r.id)
 		r.cancel()
 	}
-	if state != autoPending && state != autoApproved {
+	if asyncEdit && state != autoPending && state != autoApproved {
 		go b.editAutoCard(r)
 	}
+}
+
+// autoWebBoardNoticeRoutes returns the routes to notify with a laptop-approval
+// advisory when owner holds ONLY confirmed web and/or board routes (no
+// Telegram routes at all — ambiguous multi-Telegram or unconfirmed Telegram
+// sessions return nil).
+func (b *Broker) autoWebBoardNoticeRoutes(owner *Stub) []RouteKey {
+	if owner == nil {
+		return nil
+	}
+	routes := orderedHeldRoutes(owner)
+	if len(routes) == 0 {
+		return nil
+	}
+	var confirmed []RouteKey
+	for _, route := range routes {
+		if route.Channel != "web" && !isBoardRoute(route) {
+			return nil
+		}
+		if _, ok := b.confirmedClaimGeneration(owner, route); ok {
+			confirmed = append(confirmed, route)
+		}
+	}
+	if len(confirmed) == 0 {
+		return nil
+	}
+	return permissionNoticeRoutes(confirmed)
 }
 
 // cancelAuto cancels every live request owned by owner (nil: every request),

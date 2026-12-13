@@ -2,6 +2,7 @@ package mappings
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -208,5 +209,88 @@ func TestWebFrontNeedsAllFourKeysAndOnlyOnWeb(t *testing.T) {
 	}
 	if data, err := json.Marshal(ChannelConfig{}); err != nil || string(data) != "{}" {
 		t.Fatalf("a stanza without a front marshals as %s/%v, want {}", data, err)
+	}
+}
+
+func TestValidate_AutoModeApproval(t *testing.T) {
+	nonexistentAbs := filepath.Join(t.TempDir(), "does-not-exist", "allowed")
+	validConfigs := []struct {
+		name string
+		cfg  AutoModeApprovalConfig
+	}{
+		{name: "empty defaults", cfg: AutoModeApprovalConfig{}},
+		{name: "deny with allowlists", cfg: AutoModeApprovalConfig{
+			Enabled:           true,
+			AgyRelay:          true,
+			OnTimeout:         "deny",
+			AgyAllowCommands:  []string{"c3-broker", "git status", `echo "hello world"`, `grep 'literal $VAR'`},
+			AgyAllowReadRoots: []string{"~", "~/projects", "~/docs/", nonexistentAbs},
+		}},
+		{name: "ask on timeout", cfg: AutoModeApprovalConfig{
+			Enabled:   true,
+			OnTimeout: "ask",
+		}},
+		{name: "out-of-range numeric fields still allowed for settings clamping", cfg: AutoModeApprovalConfig{
+			Enabled:         true,
+			WaitSeconds:     999,
+			GrantTTLSeconds: 5,
+			MaxPending:      -1,
+		}},
+	}
+	for _, tc := range validConfigs {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			mf := newTestFile()
+			mf.SchemaVersion = 1
+			cfg := tc.cfg
+			mf.AutoModeApproval = &cfg
+			if err := mf.Validate(); err != nil {
+				t.Fatalf("valid auto_mode_approval rejected: %v", err)
+			}
+		})
+	}
+
+	invalidConfigs := []struct {
+		name    string
+		cfg     AutoModeApprovalConfig
+		wantSub string
+	}{
+		{"bad on_timeout", AutoModeApprovalConfig{OnTimeout: "allow"}, "on_timeout"},
+		{"uppercase on_timeout", AutoModeApprovalConfig{OnTimeout: "DENY"}, "on_timeout"},
+		{"empty command", AutoModeApprovalConfig{AgyAllowCommands: []string{""}}, "agy_allow_commands[0]"},
+		{"whitespace command", AutoModeApprovalConfig{AgyAllowCommands: []string{"   "}}, "agy_allow_commands[0]"},
+		{"quoted empty command", AutoModeApprovalConfig{AgyAllowCommands: []string{`""`}}, "agy_allow_commands[0]"},
+		{"chained command", AutoModeApprovalConfig{AgyAllowCommands: []string{"git status && id"}}, "agy_allow_commands[0]"},
+		{"piped command", AutoModeApprovalConfig{AgyAllowCommands: []string{"c3-broker | cat"}}, "agy_allow_commands[0]"},
+		{"unclosed quote", AutoModeApprovalConfig{AgyAllowCommands: []string{`git "status`}}, "agy_allow_commands[0]"},
+		{"command substitution", AutoModeApprovalConfig{AgyAllowCommands: []string{"echo $(id)"}}, "agy_allow_commands[0]"},
+		{"newline in command", AutoModeApprovalConfig{AgyAllowCommands: []string{"git status\nid"}}, "agy_allow_commands[0]"},
+		{"env assignment prefix", AutoModeApprovalConfig{AgyAllowCommands: []string{"PATH=/tmp c3-broker"}}, "agy_allow_commands[0]"},
+		{"bare env assignment", AutoModeApprovalConfig{AgyAllowCommands: []string{"FOO=bar"}}, "agy_allow_commands[0]"},
+		{"empty read root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{""}}, "agy_allow_read_roots[0]"},
+		{"whitespace read root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"   "}}, "agy_allow_read_roots[0]"},
+		{"relative read root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"relative/dir"}}, "agy_allow_read_roots[0]"},
+		{"dot relative read root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"./dir"}}, "agy_allow_read_roots[0]"},
+		{"tilde other user", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"~other/dir"}}, "agy_allow_read_roots[0]"},
+		{"dotdot in abs root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"/tmp/foo/../bar"}}, "agy_allow_read_roots[0]"},
+		{"dotdot in tilde root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"~/../etc"}}, "agy_allow_read_roots[0]"},
+		{"nul byte in read root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"/tmp/a\x00b"}}, "agy_allow_read_roots[0]"},
+		{"newline in read root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"/tmp/a\nb"}}, "agy_allow_read_roots[0]"},
+		{"tab in read root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"/tmp/a\tb"}}, "agy_allow_read_roots[0]"},
+		{"slash filesystem root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"/"}}, "agy_allow_read_roots[0]"},
+		{"multi-slash filesystem root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"///"}}, "agy_allow_read_roots[0]"},
+		{"slash-dot filesystem root", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"/."}}, "agy_allow_read_roots[0]"},
+		{"second entry invalid", AutoModeApprovalConfig{AgyAllowReadRoots: []string{"~/ok", "/"}}, "agy_allow_read_roots[1]"},
+	}
+	for _, tc := range invalidConfigs {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			mf := newTestFile()
+			mf.SchemaVersion = 1
+			cfg := tc.cfg
+			mf.AutoModeApproval = &cfg
+			err := mf.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantSub, err)
+			}
+		})
 	}
 }

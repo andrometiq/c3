@@ -4,6 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -23,6 +27,9 @@ const (
 	updateCheckTimeout = 25 * time.Second
 	// updateInstallTimeout bounds a full self-update (download + verify + swap).
 	updateInstallTimeout = 12 * time.Minute
+	// updateInstallAgyTimeout bounds the post-swap `c3-broker install-agy`
+	// plugin refresh so a slow or broken hook never stalls broker restart.
+	updateInstallAgyTimeout = 30 * time.Second
 )
 
 // setUpdateAvailable records that a newer stable release exists. Idempotent —
@@ -123,10 +130,17 @@ func (b *Broker) runUpdateCheck(requestShutdown func()) {
 // shutdown still cancels it cleanly.
 func (b *Broker) performAutoUpdate(requestShutdown func()) {
 	log.Printf("update: auto_update ON — installing latest release now")
+	// Capture the on-disk broker path BEFORE updater.Update atomically replaces
+	// it (on Linux, /proc/self/exe acquires a " (deleted)" suffix after rename).
+	brokerPath := b.resolvedSelfExecutable()
 	ictx, cancel := context.WithTimeout(b.ctx, updateInstallTimeout)
 	defer cancel()
 
-	res, err := updater.Update(ictx, updater.Options{
+	updateFn := b.autoUpdateFn
+	if updateFn == nil {
+		updateFn = updater.Update
+	}
+	res, err := updateFn(ictx, updater.Options{
 		CurrentVersion: version.Current(),
 		Client:         updater.DefaultClient(),
 	})
@@ -139,6 +153,8 @@ func (b *Broker) performAutoUpdate(requestShutdown func()) {
 		return
 	}
 
+	b.refreshInstalledAgyPlugin(brokerPath)
+
 	// Binaries swapped on disk. The running process still holds the OLD inode
 	// (safe on Linux — see updater.ExecutableDir). Announce loudly, notify once,
 	// then drain and exit so an adapter reconnect spawns the NEW broker.
@@ -148,6 +164,71 @@ func (b *Broker) performAutoUpdate(requestShutdown func()) {
 	if requestShutdown != nil {
 		requestShutdown()
 	}
+}
+
+func (b *Broker) resolvedSelfExecutable() string {
+	if b.autoUpdateSelfExeFn != nil {
+		return strings.TrimSuffix(b.autoUpdateSelfExeFn(), " (deleted)")
+	}
+	return resolvedSelfExecutable()
+}
+
+// resolvedSelfExecutable captures the on-disk path of this binary, stripping
+// any Linux " (deleted)" suffix so a post-swap exec targets the new binary.
+func resolvedSelfExecutable() string {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	exe = strings.TrimSuffix(exe, " (deleted)")
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil && resolved != "" {
+		return resolved
+	}
+	return exe
+}
+
+// refreshInstalledAgyPlugin refreshes ~/.gemini/config/plugins/c3 in place
+// only when the Antigravity plugin is already installed, invoking the newly
+// installed c3-broker binary so the updated plugin assets are written before
+// the broker restarts. Non-fatal: any error is logged and restart proceeds.
+func (b *Broker) refreshInstalledAgyPlugin(brokerPath string) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "plugins", "c3", "plugin.json")); err != nil {
+		return
+	}
+	if brokerPath == "" {
+		brokerPath, _ = exec.LookPath("c3-broker")
+	}
+	if brokerPath == "" {
+		log.Printf("update: failed to refresh Antigravity C3 plugin (non-fatal): could not locate updated c3-broker binary")
+		return
+	}
+	ctx, cancel := context.WithTimeout(b.ctx, updateInstallAgyTimeout)
+	defer cancel()
+	installFn := b.autoUpdateInstallAgyFn
+	if installFn == nil {
+		installFn = runInstalledBrokerInstallAgy
+	}
+	if err := installFn(ctx, brokerPath); err != nil {
+		log.Printf("update: failed to refresh Antigravity C3 plugin (non-fatal): %v", err)
+		return
+	}
+	log.Printf("update: refreshed Antigravity C3 plugin via %s", brokerPath)
+}
+
+func runInstalledBrokerInstallAgy(ctx context.Context, brokerPath string) error {
+	cmd := exec.CommandContext(ctx, brokerPath, "install-agy")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 // notifyUpdateRestart posts a one-shot "updated, restarting" advisory to every

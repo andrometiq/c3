@@ -320,3 +320,76 @@ func TestAutoRenderRejectsWhatItCannotShow(t *testing.T) {
 		t.Fatal("metadata too large for any card was accepted")
 	}
 }
+
+func TestAutoRenderNoOperatorHint(t *testing.T) {
+	base := autoCardFields{
+		cli:       "agy",
+		requestID: renderTestID,
+		inputHash: renderTestHash,
+		toolName:  "run_command",
+		cwd:       "/workspace",
+		reason:    "[Antigravity] BypassSandbox command",
+		toolInput: json.RawMessage(`{"CommandLine":"go install","BypassSandbox":true}`),
+		grantTTL:  120 * time.Second,
+	}
+
+	withoutHint, err := renderAutoCard(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(withoutHint.text, permNoOperatorHint) {
+		t.Fatalf("unexpected no-operator hint when operator is paired:\n%s", withoutHint.text)
+	}
+
+	withHintFields := base
+	withHintFields.noOperator = true
+	withHint, err := renderAutoCard(withHintFields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withHint.overflow != nil {
+		t.Fatalf("unexpected overflow for small card with no-operator hint")
+	}
+	wantEscaped := html.EscapeString(permNoOperatorHint)
+	if !strings.Contains(withHint.text, wantEscaped) {
+		t.Fatalf("card missing no-operator hint %q:\n%s", wantEscaped, withHint.text)
+	}
+	if utf16Len(withHint.text) > autoCardLimit {
+		t.Fatalf("card with no-operator hint exceeds autoCardLimit: %d > %d", utf16Len(withHint.text), autoCardLimit)
+	}
+
+	// Near-limit input that fits alone must spill to overflow once the hint is appended,
+	// and the overflow card itself must stay <= autoCardLimit and carry the hint.
+	hintUnits := utf16Len("\n\n" + wantEscaped)
+	baseUnits := utf16Len(withoutHint.text)
+	padLen := autoCardLimit - baseUnits - hintUnits/2
+	if padLen < 1 {
+		padLen = 1
+	}
+	nearLimitInput, _ := json.Marshal(map[string]any{
+		"CommandLine":   "go install",
+		"BypassSandbox": true,
+		"note":          strings.Repeat("a", padLen),
+	})
+	nearNoHint := base
+	nearNoHint.toolInput = nearLimitInput
+	c1, err := renderAutoCard(nearNoHint)
+	if err != nil || c1.overflow != nil {
+		t.Fatalf("expected near-limit card without hint to stay inline: err=%v overflow=%v", err, c1.overflow != nil)
+	}
+	nearWithHint := nearNoHint
+	nearWithHint.noOperator = true
+	c2, err := renderAutoCard(nearWithHint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.overflow == nil {
+		t.Fatalf("expected near-limit card with no-operator hint to spill to overflow (len=%d)", utf16Len(c2.text))
+	}
+	if utf16Len(c2.text) > autoCardLimit {
+		t.Fatalf("overflow card with no-operator hint exceeds autoCardLimit: %d > %d", utf16Len(c2.text), autoCardLimit)
+	}
+	if !strings.Contains(c2.text, wantEscaped) {
+		t.Fatalf("overflow card missing no-operator hint:\n%s", c2.text)
+	}
+}

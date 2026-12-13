@@ -35,6 +35,7 @@ type autoCardFields struct {
 	toolName, cwd, reason string
 	toolInput             json.RawMessage
 	grantTTL              time.Duration
+	noOperator            bool
 }
 
 // autoCard is a rendered card: HTML text, plus the full input as a plain-text
@@ -78,13 +79,17 @@ func renderAutoCard(fields autoCardFields) (autoCard, error) {
 			"Text values are in double quotes; ⟦U+XXXX⟧ marks an escaped character.",
 			shortID, hashPrefix, int(fields.grantTTL.Seconds()))
 	}
-	full := header + htmlFields(metadata) + htmlFields(inputFields)
+	operatorNotice := ""
+	if fields.noOperator {
+		operatorNotice = "\n\n" + html.EscapeString(permNoOperatorHint)
+	}
+	full := header + htmlFields(metadata) + htmlFields(inputFields) + operatorNotice
 	if utf16Len(full) <= autoCardLimit {
 		return autoCard{text: full}, nil
 	}
 	card := header + htmlFields(metadata) + fmt.Sprintf(
 		"\n\nThe tool input is too long for one message. It is in full in <code>%s</code>, the file this card replies to "+
-			"(request <code>%s</code>, input <code>%s</code>).", autoOverflowName(fields.requestID), shortID, hashPrefix)
+			"(request <code>%s</code>, input <code>%s</code>).", autoOverflowName(fields.requestID), shortID, hashPrefix) + operatorNotice
 	if utf16Len(card) > autoCardLimit {
 		return autoCard{}, errors.New("card metadata exceeds one message")
 	}

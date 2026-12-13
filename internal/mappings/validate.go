@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -61,7 +62,138 @@ func (mf *MappingsFile) Validate() error {
 			return fmt.Errorf("mappings: cwd %q maps to unknown channel %q", cwd, m.Channel)
 		}
 	}
+	if mf.AutoModeApproval != nil {
+		if err := validateAutoModeApproval(mf.AutoModeApproval); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// SplitSimpleShellCommand tokenizes a single shell command without pipes,
+// chaining, redirections, command/variable expansion, comments, or newlines.
+// Any shell metacharacter or unclosed quote fails closed (ok=false).
+func SplitSimpleShellCommand(cmd string) ([]string, bool) {
+	if strings.TrimSpace(cmd) == "" {
+		return nil, false
+	}
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	const (
+		quoteNone   = 0
+		quoteSingle = 1
+		quoteDouble = 2
+	)
+	quote := quoteNone
+
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if c == 0 || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			return nil, false
+		}
+		switch quote {
+		case quoteSingle:
+			if c == '\'' {
+				quote = quoteNone
+			} else {
+				cur.WriteByte(c)
+			}
+		case quoteDouble:
+			switch c {
+			case '"':
+				quote = quoteNone
+			case '$', '`', '\\', '!':
+				return nil, false
+			default:
+				cur.WriteByte(c)
+			}
+		default:
+			switch c {
+			case ' ', '\t':
+				if inToken {
+					tokens = append(tokens, cur.String())
+					cur.Reset()
+					inToken = false
+				}
+			case '\'':
+				quote = quoteSingle
+				inToken = true
+			case '"':
+				quote = quoteDouble
+				inToken = true
+			case ';', '|', '&', '<', '>', '(', ')', '`', '$', '\\', '{', '}', '#', '!':
+				return nil, false
+			default:
+				cur.WriteByte(c)
+				inToken = true
+			}
+		}
+	}
+	if quote != quoteNone {
+		return nil, false
+	}
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+	if len(tokens) == 0 {
+		return nil, false
+	}
+	return tokens, true
+}
+
+func validateAutoModeApproval(cfg *AutoModeApprovalConfig) error {
+	switch cfg.OnTimeout {
+	case "", "deny", "ask":
+	default:
+		return fmt.Errorf("mappings: auto_mode_approval.on_timeout %q must be \"deny\" or \"ask\"", cfg.OnTimeout)
+	}
+	for i, raw := range cfg.AgyAllowCommands {
+		if strings.TrimSpace(raw) == "" {
+			return fmt.Errorf("mappings: auto_mode_approval.agy_allow_commands[%d] must not be empty", i)
+		}
+		tokens, ok := SplitSimpleShellCommand(raw)
+		if !ok || len(tokens) == 0 || tokens[0] == "" {
+			return fmt.Errorf("mappings: auto_mode_approval.agy_allow_commands[%d] %q is not a simple shell command prefix", i, raw)
+		}
+		if strings.ContainsRune(tokens[0], '=') {
+			return fmt.Errorf("mappings: auto_mode_approval.agy_allow_commands[%d] %q must not begin with an environment assignment", i, raw)
+		}
+	}
+	for i, raw := range cfg.AgyAllowReadRoots {
+		if strings.ContainsFunc(raw, unicode.IsControl) {
+			return fmt.Errorf("mappings: auto_mode_approval.agy_allow_read_roots[%d] must not contain control characters", i)
+		}
+		root := strings.TrimSpace(raw)
+		if root == "" {
+			return fmt.Errorf("mappings: auto_mode_approval.agy_allow_read_roots[%d] must not be empty", i)
+		}
+		if hasDotDotPathSegment(root) {
+			return fmt.Errorf("mappings: auto_mode_approval.agy_allow_read_roots[%d] %q must not contain \"..\" segments", i, raw)
+		}
+		switch {
+		case root == "~" || strings.HasPrefix(root, "~/"):
+		case filepath.IsAbs(root):
+			clean := filepath.Clean(root)
+			if filepath.Dir(clean) == clean {
+				return fmt.Errorf("mappings: auto_mode_approval.agy_allow_read_roots[%d] %q must not be a filesystem root", i, raw)
+			}
+		default:
+			return fmt.Errorf("mappings: auto_mode_approval.agy_allow_read_roots[%d] %q must be an absolute path or start with \"~/\"", i, raw)
+		}
+	}
+	return nil
+}
+
+func hasDotDotPathSegment(p string) bool {
+	for _, part := range strings.FieldsFunc(p, func(r rune) bool {
+		return r == filepath.Separator || r == '/'
+	}) {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func validateWebChannelConfig(cc ChannelConfig) error {

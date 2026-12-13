@@ -312,10 +312,7 @@ func main() {
 			fmt.Print(usage)
 			return
 		default:
-			// A hook this binary predates (newer plugin files, older binary)
-			// stays silent: exiting non-zero from a PreToolUse hook blocks the
-			// tool call.
-			if strings.HasSuffix(os.Args[1], "-hook") {
+			if handleUnknownHookSubcommand(os.Args[1], os.Stdout) {
 				return
 			}
 			fmt.Fprintf(os.Stderr, "c3-broker: unknown subcommand %q\n%s", os.Args[1], usage)
@@ -327,6 +324,18 @@ func main() {
 		fmt.Fprintf(os.Stderr, "c3-broker: %v\n", err)
 		os.Exit(exitFailure)
 	}
+}
+
+// handleUnknownHookSubcommand handles future *-hook subcommands that an older
+// binary does not recognise yet: exiting non-zero from a PreToolUse hook blocks
+// the tool call. Antigravity hooks treat empty stdout as an implicit deny, so
+// unknown agy-*-hook subcommands emit AgyPassThroughOutput before exiting 0.
+func handleUnknownHookSubcommand(arg string, stdout io.Writer) bool {
+	if strings.HasPrefix(arg, "agy-") && strings.HasSuffix(arg, "-hook") {
+		_, _ = io.WriteString(stdout, autohook.AgyPassThroughOutput)
+		return true
+	}
+	return strings.HasSuffix(arg, "-hook")
 }
 
 const usage = `c3-broker — C3 daemon and operational tool.

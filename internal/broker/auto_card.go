@@ -57,14 +57,15 @@ var autoCardStatus = map[autoState]string{
 func (b *Broker) sendAutoCard(r *autoRequest, toolInput json.RawMessage, reason string) {
 	defer recoverGoroutine("autoCard")
 	card, err := renderAutoCard(autoCardFields{
-		cli:       r.key.CLI,
-		requestID: r.id,
-		inputHash: r.key.inputHash,
-		toolName:  r.key.ToolName,
-		cwd:       r.key.CWD,
-		reason:    reason,
-		toolInput: toolInput,
-		grantTTL:  r.grantTTL,
+		cli:        r.key.CLI,
+		requestID:  r.id,
+		inputHash:  r.key.inputHash,
+		toolName:   r.key.ToolName,
+		cwd:        r.key.CWD,
+		reason:     reason,
+		toolInput:  toolInput,
+		grantTTL:   r.grantTTL,
+		noOperator: len(b.Mappings().AllowlistOrEmpty().Users) == 0,
 	})
 	if err != nil {
 		b.failAutoCard(r, "render", err)
@@ -214,9 +215,9 @@ func (b *Broker) editAutoCard(r *autoRequest) {
 	r.editMu.Lock()
 	defer r.editMu.Unlock()
 	b.auto.mu.Lock()
-	state, cli, messageID, text := r.state, r.key.CLI, r.messageID, r.cardText
+	state, cli, detail, messageID, text := r.state, r.key.CLI, r.cancelDetail, r.messageID, r.cardText
 	b.auto.mu.Unlock()
-	status := b.autoCardStatusText(cli, state)
+	status := b.autoCardStatusText(cli, state, detail)
 	if status == "" || messageID == 0 {
 		return
 	}
@@ -226,7 +227,10 @@ func (b *Broker) editAutoCard(r *autoRequest) {
 	}
 }
 
-func (b *Broker) autoCardStatusText(cli string, state autoState) string {
+func (b *Broker) autoCardStatusText(cli string, state autoState, detail string) string {
+	if state == autoCancelled && detail == autoCancelBrokerRestarting {
+		return "🚫 Cancelled (C3 is restarting)"
+	}
 	if cli == "agy" {
 		switch state {
 		case autoArmed:

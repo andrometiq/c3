@@ -31,6 +31,7 @@ const (
 	agyRegisterOutput    = `{"decision":"auto_approve","reason":"C3: arm Antigravity live push"}` + "\n"
 	agyDenyOutput        = `{"decision":"deny","reason":"C3: denied by owner on Telegram"}` + "\n"
 	agyTimeoutDenyOutput = `{"decision":"deny","reason":"C3: permission request timed out on Telegram (owner unavailable) — continue with other work or use a workspace/sandbox-safe alternative"}` + "\n"
+	agyCancelDenyOutput  = `{"decision":"deny","reason":"C3: permission request was cancelled (broker restarting, approval queue full, or delivery interrupted) — retry the call shortly or use a workspace/sandbox-safe alternative"}` + "\n"
 	agyAskRedirectOutput = `{"decision":"deny","reason":"C3: this session is attached to Telegram — use C3's ask tool instead of local ask_question so the owner can answer on Telegram"}` + "\n"
 )
 
@@ -94,29 +95,51 @@ type agyHookInput struct {
 // AgyPassThroughOutput (`{"decision":"allow"}`) so Antigravity's normal local
 // permission policy remains intact.
 func RunAgyPreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, attachmentDirs ...string) {
-	written := false
-	write := func(out string) {
-		if !written {
-			written = true
-			_, _ = io.WriteString(stdout, out)
-		}
-	}
+	w := &agyDecisionWriter{out: stdout}
 	defer func() {
 		_ = recover()
-		if !written {
-			_, _ = io.WriteString(stdout, AgyPassThroughOutput)
+		if !w.written {
+			_ = w.write(AgyPassThroughOutput)
 		}
 	}()
 	env := defaultEnv(PermissionDeniedBudget)
 	env.attachmentDirs = attachmentDirs
-	write(runAgyPreToolUse(stdin, socketPath, env))
+	runAgyPreToolUseWithWriter(stdin, w, socketPath, env)
+}
+
+// agyDecisionWriter enforces that at most one Antigravity decision JSON line is
+// ever written to stdout across normal paths, grant confirmation, and panic
+// recovery.
+type agyDecisionWriter struct {
+	out     io.Writer
+	written bool
+}
+
+func (w *agyDecisionWriter) write(s string) error {
+	if w.written {
+		return nil
+	}
+	w.written = true
+	_, err := io.WriteString(w.out, s)
+	return err
 }
 
 func runAgyPreToolUse(stdin io.Reader, socketPath string, env hookEnv) string {
+	var buf bytes.Buffer
+	w := &agyDecisionWriter{out: &buf}
+	runAgyPreToolUseWithWriter(stdin, w, socketPath, env)
+	if !w.written {
+		_ = w.write(AgyPassThroughOutput)
+	}
+	return buf.String()
+}
+
+func runAgyPreToolUseWithWriter(stdin io.Reader, w *agyDecisionWriter, socketPath string, env hookEnv) {
 	now := env.now()
 	in, ok := readAgyHookInput(stdin, now.Add(min(agyStdinReadBudget, env.budget)))
 	if !ok {
-		return AgyPassThroughOutput
+		_ = w.write(AgyPassThroughOutput)
+		return
 	}
 	sessionID := strings.TrimSpace(in.RootConversationID)
 	agentID := ""
@@ -131,13 +154,15 @@ func runAgyPreToolUse(stdin io.Reader, socketPath string, env hookEnv) string {
 	toolName := strings.TrimSpace(in.ToolCall.Name)
 	cwd := strings.TrimSpace(in.CWD)
 	if sessionID == "" || toolName == "" || cwd == "" {
-		return AgyPassThroughOutput
+		_ = w.write(AgyPassThroughOutput)
+		return
 	}
 	// Never auto-approve or send approval cards for a foreign peer conversation
 	// woken inside another session's agy process (its parent agy holds an
 	// exclusive presence lock for a different conversation).
 	if agyOwnerDisagrees(sessionID, env) {
-		return AgyPassThroughOutput
+		_ = w.write(AgyPassThroughOutput)
+		return
 	}
 
 	args := normalizeAgyArgs(in.ToolCall.Args)
@@ -153,7 +178,8 @@ func runAgyPreToolUse(stdin io.Reader, socketPath string, env hookEnv) string {
 	if toolName == "read_file" {
 		if attPath := agyAttachmentReadPath(args, env.attachmentDirs); attPath != "" {
 			if checkAgyAttachment(socketPath, callCtx, in.ToolCall.ID, args, attPath, env) {
-				return agyAttachmentOutput
+				_ = w.write(agyAttachmentOutput)
+				return
 			}
 		}
 	}
@@ -161,7 +187,8 @@ func runAgyPreToolUse(stdin io.Reader, socketPath string, env hookEnv) string {
 	// Fast path 2: root-session `c3-agy-adapter register` auto-approve so new
 	// and reopened sessions arm live push without a repeat Telegram card.
 	if toolName == "run_command" && agentID == "" && isAgyRegisterCommand(in, args) {
-		return agyRegisterOutput
+		_ = w.write(agyRegisterOutput)
+		return
 	}
 
 	// Fast path 3: escalate calls that can stall a Telegram-attached session
@@ -169,13 +196,14 @@ func runAgyPreToolUse(stdin io.Reader, socketPath string, env hookEnv) string {
 	// ops, C3 MCP tools, and local ask_question).
 	reason := classifyAgyEscalation(in, toolName, args)
 	if reason == "" {
-		return AgyPassThroughOutput
+		_ = w.write(AgyPassThroughOutput)
+		return
 	}
 	budget := env.budget
 	if reason == agyReasonC3MCPTool || reason == agyReasonAskQuestion {
 		budget = min(agyPolicyBudget, budget)
 	}
-	return runAgyApproval(socketPath, callCtx, in.ToolCall.ID, args, reason, now.Add(budget), env)
+	runAgyApproval(w, socketPath, callCtx, in.ToolCall.ID, args, reason, now.Add(budget), env)
 }
 
 func readAgyHookInput(stdin io.Reader, deadline time.Time) (agyHookInput, bool) {
@@ -502,17 +530,20 @@ func resolvePathWithMissingTail(p string) (string, bool) {
 	}
 }
 
-func runAgyApproval(socketPath string, callCtx ipc.AutoCallContext, toolUseID string, args json.RawMessage, reason string, deadline time.Time, env hookEnv) string {
+func runAgyApproval(w *agyDecisionWriter, socketPath string, callCtx ipc.AutoCallContext, toolUseID string, args json.RawMessage, reason string, deadline time.Time, env hookEnv) {
 	if !json.Valid(args) {
-		return AgyPassThroughOutput
+		_ = w.write(AgyPassThroughOutput)
+		return
 	}
 	inputHash, err := ipc.ToolInputHash(args)
 	if err != nil {
-		return AgyPassThroughOutput
+		_ = w.write(AgyPassThroughOutput)
+		return
 	}
 	conn, err := dialHookCLI(socketPath, AgyCLI, deadline, env)
 	if err != nil {
-		return AgyPassThroughOutput
+		_ = w.write(AgyPassThroughOutput)
+		return
 	}
 	defer conn.close()
 
@@ -525,55 +556,67 @@ func runAgyApproval(socketPath string, callCtx ipc.AutoCallContext, toolUseID st
 		BudgetMS:        deadline.Sub(env.now()).Milliseconds(),
 	}
 	if conn.WriteJSONContext(conn.ctx, req) != nil {
-		return AgyPassThroughOutput
+		_ = w.write(AgyPassThroughOutput)
+		return
 	}
 	approvedID := ""
 	for {
 		frame, err := conn.ReadFrame()
 		if err != nil {
-			return AgyPassThroughOutput
+			_ = w.write(AgyPassThroughOutput)
+			return
 		}
 		var decision ipc.AutoDecisionMsg
 		if ipc.DecodeStrict(frame, &decision) != nil || decision.Op != ipc.OpAutoDecision {
-			return AgyPassThroughOutput
+			_ = w.write(AgyPassThroughOutput)
+			return
 		}
 		switch decision.State {
 		case ipc.AutoDecisionApproved:
 			if approvedID != "" || decision.RequestID == "" {
-				return AgyPassThroughOutput
+				_ = w.write(AgyPassThroughOutput)
+				return
 			}
 			approvedID = decision.RequestID
 			conn.writeBestEffort(ipc.AutoAckMsg{Op: ipc.OpAutoAck, RequestID: approvedID})
 		case ipc.AutoDecisionArmed:
 			if approvedID != "" && decision.RequestID != approvedID {
-				return AgyPassThroughOutput
+				_ = w.write(AgyPassThroughOutput)
+				return
 			}
 			// Consume the armed single-use grant immediately so the broker
 			// marks the card Allowed once and no second call can reuse it.
-			if consumeAgyGrant(socketPath, callCtx, toolUseID, inputHash, deadline, env) {
-				return agyAutoApproveOutput
+			// consumeAgyGrant writes agyAutoApproveOutput to stdout BEFORE
+			// sending OpGrantDelivered so a failed stdout write never confirms
+			// delivery.
+			if !consumeAgyGrant(w, socketPath, callCtx, toolUseID, inputHash, deadline, env) {
+				_ = w.write(AgyPassThroughOutput)
 			}
-			return AgyPassThroughOutput
+			return
 		case ipc.AutoDecisionNone:
 			switch decision.Outcome {
 			case ipc.AutoOutcomeAutoApproved:
-				return agyPolicyAllowOutput
+				_ = w.write(agyPolicyAllowOutput)
 			case ipc.AutoOutcomeRedirectToC3:
-				return agyAskRedirectOutput
+				_ = w.write(agyAskRedirectOutput)
 			case ipc.AutoOutcomeDenied:
-				return agyDenyOutput
+				_ = w.write(agyDenyOutput)
 			case ipc.AutoOutcomeTimedOut:
-				return agyTimeoutDenyOutput
+				_ = w.write(agyTimeoutDenyOutput)
+			case ipc.AutoOutcomeCancelled:
+				_ = w.write(agyCancelDenyOutput)
 			default:
-				return AgyPassThroughOutput
+				_ = w.write(AgyPassThroughOutput)
 			}
+			return
 		default:
-			return AgyPassThroughOutput
+			_ = w.write(AgyPassThroughOutput)
+			return
 		}
 	}
 }
 
-func consumeAgyGrant(socketPath string, callCtx ipc.AutoCallContext, toolUseID, inputHash string, parentDeadline time.Time, env hookEnv) bool {
+func consumeAgyGrant(w *agyDecisionWriter, socketPath string, callCtx ipc.AutoCallContext, toolUseID, inputHash string, parentDeadline time.Time, env hookEnv) bool {
 	consumeDeadline := env.now().Add(agyConsumeGrantBudget)
 	maxDeadline := parentDeadline.Add(agyConsumeGrantMargin)
 	if maxDeadline.Before(consumeDeadline) {
@@ -604,6 +647,14 @@ func consumeAgyGrant(socketPath string, callCtx ipc.AutoCallContext, toolUseID, 
 	var resp ipc.GrantCheckResp
 	if ipc.DecodeStrict(frame, &resp) != nil || resp.Op != ipc.OpGrantCheckResult || !resp.Allow || resp.Attachment {
 		return false
+	}
+	if !env.now().Before(consumeDeadline) {
+		return false
+	}
+	if err := w.write(agyAutoApproveOutput); err != nil {
+		// stdout failed: never tell the broker the allow reached the host, and
+		// do not attempt a second decision write on the broken stream.
+		return true
 	}
 	if toolUseID != "" {
 		conn.writeBestEffort(ipc.GrantDeliveredMsg{Op: ipc.OpGrantDelivered, ToolUseID: toolUseID})

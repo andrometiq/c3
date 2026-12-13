@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/autohook"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -236,4 +237,41 @@ func TestPluginHooksExitZeroSilently(t *testing.T) {
 		}
 	}
 	run(binDir, filepath.Join(binDir, "c3-broker"), "some-future-hook")
+
+	// Unknown agy-*-hook must emit Antigravity's explicit allow JSON (empty
+	// stdout is an implicit deny in Antigravity).
+	agyCmd := exec.Command(filepath.Join(binDir, "c3-broker"), "agy-future-hook")
+	agyCmd.Env = []string{"PATH=" + binDir, "HOME=" + home, "XDG_RUNTIME_DIR=" + home, "XDG_CONFIG_HOME=" + home}
+	agyCmd.Stdin = strings.NewReader("{}")
+	var agyOut bytes.Buffer
+	agyCmd.Stdout = &agyOut
+	if err := agyCmd.Run(); err != nil || agyOut.String() != autohook.AgyPassThroughOutput {
+		t.Fatalf("agy-future-hook: err=%v stdout=%q, want %q", err, agyOut.String(), autohook.AgyPassThroughOutput)
+	}
+}
+
+func TestHandleUnknownHookSubcommand(t *testing.T) {
+	var agyBuf bytes.Buffer
+	if !handleUnknownHookSubcommand("agy-future-hook", &agyBuf) {
+		t.Fatal("expected agy-future-hook to be handled")
+	}
+	if agyBuf.String() != autohook.AgyPassThroughOutput {
+		t.Fatalf("agy-future-hook stdout = %q, want %q", agyBuf.String(), autohook.AgyPassThroughOutput)
+	}
+
+	var otherBuf bytes.Buffer
+	if !handleUnknownHookSubcommand("other-hook", &otherBuf) {
+		t.Fatal("expected other-hook to be handled")
+	}
+	if otherBuf.Len() != 0 {
+		t.Fatalf("other-hook stdout = %q, want empty", otherBuf.String())
+	}
+
+	var badBuf bytes.Buffer
+	if handleUnknownHookSubcommand("unknown-cmd", &badBuf) {
+		t.Fatal("expected unknown-cmd not to be handled as a hook")
+	}
+	if badBuf.Len() != 0 {
+		t.Fatalf("unknown-cmd stdout = %q, want empty", badBuf.String())
+	}
 }

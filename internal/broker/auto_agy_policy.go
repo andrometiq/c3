@@ -140,12 +140,12 @@ func matchAgyAllowCommand(toolInput json.RawMessage, allowCommands []string) (st
 	if ipc.DecodeStrict(toolInput, &parsed) != nil || !parsed.BypassSandbox || parsed.IsDaemon {
 		return "", false
 	}
-	cmdTokens, ok := splitSimpleShellCommand(parsed.CommandLine)
+	cmdTokens, ok := mappings.SplitSimpleShellCommand(parsed.CommandLine)
 	if !ok || len(cmdTokens) == 0 || strings.ContainsRune(cmdTokens[0], '=') {
 		return "", false
 	}
 	for _, rule := range allowCommands {
-		patTokens, ok := splitSimpleShellCommand(rule)
+		patTokens, ok := mappings.SplitSimpleShellCommand(rule)
 		if !ok || len(patTokens) == 0 || strings.ContainsRune(patTokens[0], '=') {
 			continue
 		}
@@ -164,79 +164,6 @@ func matchAgyAllowCommand(toolInput json.RawMessage, allowCommands []string) (st
 		}
 	}
 	return "", false
-}
-
-// splitSimpleShellCommand tokenizes a single shell command without pipes,
-// chaining, redirections, command/variable expansion, comments, or newlines.
-// Any shell metacharacter or unclosed quote fails closed (ok=false) so the
-// call falls back to an interactive Telegram approval card.
-func splitSimpleShellCommand(cmd string) ([]string, bool) {
-	if strings.TrimSpace(cmd) == "" {
-		return nil, false
-	}
-	var tokens []string
-	var cur strings.Builder
-	inToken := false
-	const (
-		quoteNone   = 0
-		quoteSingle = 1
-		quoteDouble = 2
-	)
-	quote := quoteNone
-
-	for i := 0; i < len(cmd); i++ {
-		c := cmd[i]
-		if c == 0 || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
-			return nil, false
-		}
-		switch quote {
-		case quoteSingle:
-			if c == '\'' {
-				quote = quoteNone
-			} else {
-				cur.WriteByte(c)
-			}
-		case quoteDouble:
-			switch c {
-			case '"':
-				quote = quoteNone
-			case '$', '`', '\\', '!':
-				return nil, false
-			default:
-				cur.WriteByte(c)
-			}
-		default:
-			switch c {
-			case ' ', '\t':
-				if inToken {
-					tokens = append(tokens, cur.String())
-					cur.Reset()
-					inToken = false
-				}
-			case '\'':
-				quote = quoteSingle
-				inToken = true
-			case '"':
-				quote = quoteDouble
-				inToken = true
-			case ';', '|', '&', '<', '>', '(', ')', '`', '$', '\\', '{', '}', '#', '!':
-				return nil, false
-			default:
-				cur.WriteByte(c)
-				inToken = true
-			}
-		}
-	}
-	if quote != quoteNone {
-		return nil, false
-	}
-	if inToken {
-		tokens = append(tokens, cur.String())
-	}
-	if len(tokens) == 0 {
-		return nil, false
-	}
-	return tokens, true
 }
 
 func matchAgyAllowReadRoot(toolInput json.RawMessage, cwd string, allowRoots []string) (string, bool) {

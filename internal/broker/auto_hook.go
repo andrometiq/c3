@@ -2,9 +2,12 @@ package broker
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -100,7 +103,25 @@ func (b *Broker) handleAutoDenied(conn *ipc.Conn, helloCLI string, raw []byte) {
 				truncateRunes(req.SessionID, 100), truncateRunes(req.ToolName, 100), inputHash,
 				truncateRunes(req.Reason, 200), refusal)
 		}
-		writeAutoDecision(conn, received.Add(autoReplyTimeout), autoNone)
+		if helloCLI == "agy" && refusal == autoRefusalNoTelegramRoute {
+			if owner := b.sessionAdapter(req.CLI, req.SessionID); owner != nil {
+				for _, noticeRoute := range b.autoWebBoardNoticeRoutes(owner) {
+					b.sendAutoPermissionNotice(noticeRoute, req.ToolName)
+				}
+			}
+		}
+		decision := autoNone
+		if helloCLI == "agy" && isOperationalAutoRefusal(refusal) {
+			currentSettings := b.Mappings().AutoModeApprovalSettings()
+			if currentSettings.EnabledForCLI("agy") && currentSettings.DenyOnTimeout() {
+				decision = ipc.AutoDecisionMsg{
+					Op:      ipc.OpAutoDecision,
+					State:   ipc.AutoDecisionNone,
+					Outcome: ipc.AutoOutcomeCancelled,
+				}
+			}
+		}
+		writeAutoDecision(conn, received.Add(autoReplyTimeout), decision)
 		return
 	}
 	frames, disconnected := readAutoFrames(conn)
@@ -165,7 +186,7 @@ func (b *Broker) awaitAutoOutcome(r *autoRequest, waiter *autoWaiter, frames <-c
 	for {
 		b.auto.mu.Lock()
 		isLive := b.refreshAutoLocked(r)
-		state, changed := r.state, r.changed
+		state, changed, cancelDetail := r.state, r.changed, r.cancelDetail
 		b.auto.mu.Unlock()
 		switch {
 		case isLive && state == autoArmed:
@@ -201,6 +222,17 @@ func (b *Broker) awaitAutoOutcome(r *autoRequest, waiter *autoWaiter, frames <-c
 						// reaches the waiting PreToolUse hook cleanly.
 						writeDeadline = r.deadline.Add(autoBudgetMargin)
 					}
+				case autoCancelled:
+					currentSettings := b.Mappings().AutoModeApprovalSettings()
+					if cancelDetail != autoCancelFeatureDisabled && currentSettings.EnabledForCLI("agy") && currentSettings.DenyOnTimeout() {
+						decision = ipc.AutoDecisionMsg{
+							Op:        ipc.OpAutoDecision,
+							RequestID: r.id,
+							State:     ipc.AutoDecisionNone,
+							Outcome:   ipc.AutoOutcomeCancelled,
+						}
+						writeDeadline = r.deadline.Add(autoBudgetMargin)
+					}
 				}
 			}
 			writeAutoDecision(waiter.conn, writeDeadline, decision)
@@ -228,6 +260,36 @@ func (b *Broker) awaitAutoOutcome(r *autoRequest, waiter *autoWaiter, frames <-c
 
 // autoNone tells a hook there is no grant.
 var autoNone = ipc.AutoDecisionMsg{Op: ipc.OpAutoDecision, State: ipc.AutoDecisionNone}
+
+func isOperationalAutoRefusal(refusal string) bool {
+	return refusal == autoRefusalBrokerRestarting || strings.HasPrefix(refusal, autoRefusalMaxPendingPrefix)
+}
+
+func (b *Broker) sendAutoPermissionNotice(route RouteKey, toolName string) {
+	ch, err := b.Channel(route.Channel)
+	if err != nil {
+		log.Printf("auto-approval notice: channel %s lookup: %v", route.Channel, err)
+		return
+	}
+	text := "⏸ Permission needed at the laptop"
+	if strings.TrimSpace(toolName) != "" {
+		text = fmt.Sprintf("⏸ Permission needed at the laptop: %s", toolName)
+	}
+	if isBoardRoute(route) {
+		text = boardPermissionNotice
+	}
+	if _, err := ch.SendReply(c3types.ReplyArgs{
+		Channel: route.Channel,
+		ChatID:  route.ChatID,
+		TopicID: routeTopicID(route),
+		Text:    text,
+		Markup:  c3types.MarkupNone,
+	}); err != nil {
+		log.Printf("auto-approval notice: channel %s send failed: %v", route.Channel, err)
+		return
+	}
+	log.Printf("auto-approval notice: channel %s requires laptop approval", route.Channel)
+}
 
 // writeAutoDecision writes one decision frame, unless deadline has passed:
 // after the deadline the broker answers nothing (§5.4).
