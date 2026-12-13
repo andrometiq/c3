@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/Andrometiq/c3/internal/channel/telegram"
+	"github.com/Andrometiq/c3/internal/mode"
 )
 
 // runInstallAgy configures the host for C3 × Antigravity CLI:
@@ -48,7 +52,13 @@ func installAgyIntoHome(home string) error {
         "attach": { "eager": true },
         "reply": { "eager": true },
         "fetch_queue": { "eager": true },
-        "ask": { "eager": true }
+        "ask": { "eager": true },
+        "topics": { "eager": true },
+        "react": { "eager": true },
+        "edit_message": { "eager": true },
+        "download_attachment": { "eager": true },
+        "detach": { "eager": true },
+        "output": { "eager": true }
       }
     }
   }
@@ -59,7 +69,8 @@ func installAgyIntoHome(home string) error {
 	}
 
 	// 3. Write hooks.json (Antigravity flat arrays for SessionStart + PreInvocation;
-	//    grouped matcher array for PreToolUse attachment auto-read & Telegram approval relay).
+	//    grouped matcher array for PreToolUse attachment auto-read, C3 MCP auto-approve,
+	//    ask_question redirect, and Telegram approval relay).
 	hooksJSON := `{
   "c3-agy": {
     "SessionStart": [
@@ -77,7 +88,7 @@ func installAgyIntoHome(home string) error {
     ],
     "PreToolUse": [
       {
-        "matcher": "read_file|run_command|write_file|edit_file",
+        "matcher": "read_file|run_command|write_file|edit_file|ask_question|mcp_c3_c3_.*|call_mcp_tool",
         "hooks": [
           {
             "type": "command",
@@ -94,12 +105,16 @@ func installAgyIntoHome(home string) error {
 		return fmt.Errorf("failed to write hooks.json: %w", err)
 	}
 
-	// 4. Write rules/AGENTS.md
+	// 4. Write rules/AGENTS.md — includes mode.Combined(...) natively because
+	//    Antigravity CLI loads plugin rules/AGENTS.md directly into the system
+	//    prompt (whereas MCP initialize instructions are not surfaced to the model).
 	rulesDir := filepath.Join(pluginsDir, "rules")
 	if err := os.MkdirAll(rulesDir, 0700); err != nil {
 		return fmt.Errorf("failed to create rules directory: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(rulesDir, "AGENTS.md"), []byte(agyPluginRuleAGENTS), 0644); err != nil {
+	modeBlock := strings.TrimLeft(mode.Combined(telegram.New().Capabilities()), "\n")
+	rulesContent := strings.TrimRight(agyPluginRuleAGENTS, "\n") + "\n\n" + modeBlock + "\n"
+	if err := os.WriteFile(filepath.Join(rulesDir, "AGENTS.md"), []byte(rulesContent), 0644); err != nil {
 		return fmt.Errorf("failed to write rules/AGENTS.md: %w", err)
 	}
 
@@ -135,6 +150,8 @@ func installAgyIntoHome(home string) error {
 	fmt.Println("  # Start Antigravity CLI:")
 	fmt.Println("  agy")
 	fmt.Println("  # in session: /c3-attach <topic> (the agent runs `c3-agy-adapter register` once to arm live push)")
+	fmt.Println("  # Optional: show C3 topic + working/idle icon in Antigravity terminal tab titles:")
+	fmt.Println(`  # add to ~/.gemini/antigravity-cli/settings.json: "title": {"type": "command", "command": "c3-broker agy-title"}`)
 	fmt.Println()
 	return nil
 }

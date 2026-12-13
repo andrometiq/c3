@@ -358,3 +358,109 @@ func TestContainsMarkerEndsAtTheMessageID(t *testing.T) {
 		}
 	}
 }
+
+// TestPreInvocationWaitsForLateLearnRecoveryAndEmitsRegisterNudge verifies that
+// when PreInvocation is the first hook to learn a reopened conversation id
+// (before presenceWatchLoop finishes its 2-poll debounce), handlePopUI waits
+// briefly for the newly spawned recovery RPC to settle so registerNudgeText is
+// injected on Turn 1 instead of leaving the session pull-only.
+func TestPreInvocationWaitsForLateLearnRecoveryAndEmitsRegisterNudge(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	aSide, bSide := net.Pipe()
+	t.Cleanup(func() { _ = aSide.Close(); _ = bSide.Close() })
+	brokerConn := ipc.NewConn(bSide)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	a := newAdapter()
+	a.runCtx = ctx
+	a.publishBrokerConnection(ipc.NewConn(aSide))
+	a.commitBrokerHello(a.rawCurrentConn(), ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.learnRecoverArmed.Store(true)
+	go a.brokerReader(ctx)
+
+	// Fake broker answers OpRecoverSession with a recovered Telegram route after a short delay.
+	tid := int64(101)
+	go func() {
+		raw, err := brokerConn.ReadFrame()
+		if err != nil {
+			return
+		}
+		var req ipc.RecoverSessionReq
+		if json.Unmarshal(raw, &req) != nil || req.Op != ipc.OpRecoverSession {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+		_ = brokerConn.WriteJSON(ipc.RecoverSessionResp{
+			Op:        ipc.OpRecoverSessionResult,
+			Recovered: true,
+			Channel:   "telegram",
+			ChatID:    -100,
+			TopicID:   &tid,
+			Name:      "recovered-topic",
+			Group:     "main",
+		})
+	}()
+
+	resp, claim := a.handlePopUI(ctx, pushRegisterReq{
+		Op:             "pop_ui",
+		ConversationID: "late-conv-1",
+	})
+	if !resp.OK {
+		t.Fatalf("handlePopUI failed: %+v", resp)
+	}
+	if len(resp.SystemNotes) != 1 || resp.SystemNotes[0] != registerNudgeText {
+		t.Fatalf("SystemNotes = %v, want registerNudgeText on Turn 1", resp.SystemNotes)
+	}
+	if !claim.nudge {
+		t.Fatal("expected claim.nudge=true")
+	}
+	a.settleUIClaim(claim, true)
+}
+
+func TestRegisterNudgePending_RespectsPushArmedAndClearsOnRegisterOrRelease(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a := newAdapter()
+	a.runCtx = ctx
+	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
+
+	// 1. dispatchRecoverSessionResult must not latch registerNudgePending when live push is already armed.
+	a.pushMu.Lock()
+	a.push = pushEndpoint{lsAddress: "127.0.0.1:1", csrfToken: "tok", conversationID: "conv-1"}
+	a.pushMu.Unlock()
+	tid := int64(101)
+	rawRec, _ := json.Marshal(ipc.RecoverSessionResp{
+		Op: ipc.OpRecoverSessionResult, Recovered: true,
+		Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "alpha", Group: "main",
+	})
+	a.dispatchRecoverSessionResult(rawRec)
+	if a.registerNudgePending.Load() {
+		t.Fatal("dispatchRecoverSessionResult latched registerNudgePending even though push was already armed")
+	}
+
+	// 2. applyPushRegistration clears a stale registerNudgePending.
+	a.registerNudgePending.Store(true)
+	resp := a.applyPushRegistration(ctx, pushRegisterReq{
+		Op: "register", LSAddress: "127.0.0.1:2", CSRFToken: "tok2", ConversationID: "conv-1",
+	})
+	if !resp.OK {
+		t.Fatalf("applyPushRegistration failed: %+v", resp)
+	}
+	if a.registerNudgePending.Load() {
+		t.Fatal("applyPushRegistration did not clear registerNudgePending")
+	}
+
+	// 3. dispatchReleaseResult with empty Routes clears registerNudgePending.
+	a.registerNudgePending.Store(true)
+	ch := make(chan ipc.ToolResultMsg, 1)
+	a.pmu.Lock()
+	a.pending["release_result"] = ch
+	a.pmu.Unlock()
+	rawRel, _ := json.Marshal(ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true, Routes: nil})
+	a.dispatchReleaseResult(rawRel)
+	if a.registerNudgePending.Load() {
+		t.Fatal("dispatchReleaseResult with empty routes did not clear registerNudgePending")
+	}
+}

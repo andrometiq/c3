@@ -51,12 +51,39 @@ func (b *Broker) handleAutoClient(conn *ipc.Conn, helloFrame []byte) {
 // the hook treats the same way.
 func (b *Broker) handleAutoDenied(conn *ipc.Conn, helloCLI string, raw []byte) {
 	received := time.Now()
-	if !b.Mappings().AutoModeApprovalSettings().EnabledForCLI(helloCLI) {
+	settings := b.Mappings().AutoModeApprovalSettings()
+	if !settings.EnabledForCLI(helloCLI) {
 		writeAutoDecision(conn, received.Add(autoReplyTimeout), autoNone)
 		return
 	}
 	var req ipc.AutoDeniedReq
 	inputHash, refusal := decodeAutoDenied(raw, helloCLI, &req)
+	if refusal == "" && helloCLI == "agy" {
+		if owner := b.sessionAdapter(req.CLI, req.SessionID); owner != nil {
+			route, _, hasRoute := b.resolveAutoRoute(owner)
+			if outcome, rule := evaluateAgyPolicy(settings, req, hasRoute); outcome != "" {
+				routeLabel := "unattached"
+				if hasRoute {
+					routeLabel = routeKeyStr(route)
+				}
+				log.Printf("auto-approval agy-policy session=%q route=%s tool=%q hash=%s outcome=%s rule=%q",
+					truncateRunes(req.SessionID, 100), routeLabel, truncateRunes(req.ToolName, 100),
+					inputHash, outcome, truncateRunes(rule, 120))
+				writeAutoDecision(conn, received.Add(autoReplyTimeout), ipc.AutoDecisionMsg{
+					Op:      ipc.OpAutoDecision,
+					State:   ipc.AutoDecisionNone,
+					Outcome: outcome,
+				})
+				return
+			}
+		}
+		// Policy-only reasons (C3 MCP tools, ask_question redirects) never open
+		// Telegram approval cards; answer plain none without noisy no-card logs.
+		if isAgyPolicyOnlyReason(req.Reason) {
+			writeAutoDecision(conn, received.Add(autoReplyTimeout), autoNone)
+			return
+		}
+	}
 	waiter := &autoWaiter{conn: conn}
 	var r *autoRequest
 	var isNew bool

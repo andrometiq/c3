@@ -10,6 +10,7 @@ const agyPluginRuleAGENTS = `# C3 — Antigravity CLI Rules
 
 - **Arm live push once per session:** After calling C3's ` + "`attach`" + ` tool, if the result says live push is not armed yet, run ` + "`c3-agy-adapter register`" + ` once via ` + "`run_command`" + ` with ` + "`BypassSandbox: true`" + ` so inbound Telegram and web messages arrive automatically (C3's PreToolUse hook auto-approves this exact command).
 - **Respect the active output mode:** When C3 is in Telegram or web mode, send substantive replies with the C3 ` + "`reply`" + ` tool and keep the local CLI reply to a brief one-line status. When in CLI mode, answer in the CLI unless the user asks you to message Telegram/web.
+- **Questions in Telegram mode:** When attached to Telegram, use C3's ` + "`ask`" + ` tool (never local ` + "`ask_question`" + `) so questions reach the owner on Telegram instead of stalling in the CLI.
 - **Attachments:** When an inbound message lists ` + "`attachment=<kind> file_id=<id>`" + `, call ` + "`download_attachment`" + ` first and then read the returned path with ` + "`read_file`" + ` (C3's PreToolUse hook auto-approves attachments downloaded by this session).
 - **Live boards & Magic Links:** When holding a ` + "`+board:<name>`" + ` route or when the user asks for a live board / Magic Link, load and follow the ` + "`board`" + ` skill.
 `
@@ -128,10 +129,10 @@ Call C3's ` + "`attach`" + ` MCP tool with ` + "`expr`" + ` set to the user's re
 - ` + "`+board:<name>`" + ` makes or re-holds a live board beside held routes (follow the ` + "`board`" + ` skill).
 
 If ` + "`attach`" + ` returns **needs_confirmation**:
-- ` + "`pick_topic`" + `: present the exact listed options via ` + "`ask_question`" + ` (never auto-pick or guess), then call ` + "`attach`" + ` with the user's chosen option. For "See the full list", call ` + "`topics`" + ` first.
-- ` + "`create`" + `, ` + "`use_existing_other_group`" + `, ` + "`disambiguate_dm`" + `, or ` + "`force_steal`" + `: confirm explicitly with ` + "`ask_question`" + ` showing the proposal details (holder cli/pid/cwd for ` + "`force_steal`" + `), then re-invoke ` + "`attach`" + ` with the confirmed parameters (` + "`create=true`" + `, ` + "`steal=true`" + `, etc.).
+- ` + "`pick_topic`" + `: present the exact listed options via ` + "`ask_question`" + ` (or C3 ` + "`ask`" + ` if already attached to Telegram; never auto-pick or guess), then call ` + "`attach`" + ` with the user's chosen option. For "See the full list", call ` + "`topics`" + ` first.
+- ` + "`create`" + `, ` + "`use_existing_other_group`" + `, ` + "`disambiguate_dm`" + `, or ` + "`force_steal`" + `: confirm explicitly via ` + "`ask_question`" + ` (or C3 ` + "`ask`" + ` if already attached to Telegram) showing the proposal details (holder cli/pid/cwd for ` + "`force_steal`" + `), then re-invoke ` + "`attach`" + ` with the confirmed parameters (` + "`create=true`" + `, ` + "`steal=true`" + `, etc.).
 
-After a successful attach, if the result notes that live push is not armed yet, run ` + "`c3-agy-adapter register`" + ` once via ` + "`run_command`" + ` with ` + "`BypassSandbox: true`" + ` so inbound messages arrive automatically. Display the broker's response cleanly.
+After a successful attach (or right away if a PreInvocation notice already confirmed the session re-attached), if live push is not armed yet, run ` + "`c3-agy-adapter register`" + ` once via ` + "`run_command`" + ` with ` + "`BypassSandbox: true`" + ` so inbound messages arrive automatically. Display the broker's response cleanly.
 `,
 	},
 	{

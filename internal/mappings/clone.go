@@ -18,6 +18,12 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 	}
 	if mf.AutoModeApproval != nil {
 		config := *mf.AutoModeApproval
+		if mf.AutoModeApproval.AgyAllowCommands != nil {
+			config.AgyAllowCommands = append([]string(nil), mf.AutoModeApproval.AgyAllowCommands...)
+		}
+		if mf.AutoModeApproval.AgyAllowReadRoots != nil {
+			config.AgyAllowReadRoots = append([]string(nil), mf.AutoModeApproval.AgyAllowReadRoots...)
+		}
 		out.AutoModeApproval = &config
 	}
 	if mf.AutoAttachOnResume != nil { // deep-copy the pointer per the Clone contract (cf. Invasive below)

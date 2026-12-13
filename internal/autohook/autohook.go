@@ -75,12 +75,22 @@ type hookEnv struct {
 	ownerPresence  func() string // parent agy's active presence conversation id (Linux)
 }
 
+// AgyOwnerPresenceTestHook overrides parent Antigravity presence-lock lookup in
+// cross-package tests so running `go test` from inside a live Antigravity CLI
+// session does not leak the developer's own conversation ID into test fixtures.
+// Always nil in production.
+var AgyOwnerPresenceTestHook func() string
+
 func defaultEnv(budget time.Duration) hookEnv {
+	ownerPresence := proctree.AgyCallerPresenceConversationID
+	if AgyOwnerPresenceTestHook != nil {
+		ownerPresence = AgyOwnerPresenceTestHook
+	}
 	return hookEnv{
 		budget:        budget,
 		now:           time.Now,
 		verifyPeer:    peercred.VerifySameUser,
-		ownerPresence: proctree.AgyCallerPresenceConversationID,
+		ownerPresence: ownerPresence,
 	}
 }
 

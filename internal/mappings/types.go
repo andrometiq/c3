@@ -1,6 +1,9 @@
 package mappings
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // MappingsFile is the root structure of ~/.config/c3/mappings.json.
 //
@@ -70,14 +73,27 @@ type AutoModeApprovalConfig struct {
 	// TUI prompt) or "ask" (falls back to the local CLI prompt).
 	OnTimeout string `json:"on_timeout,omitempty"`
 	// AgyRelay opts Antigravity CLI's PreToolUse hook into Telegram approval
-	// cards for BypassSandbox commands and outside-workspace edits. Default
-	// false: Antigravity has no PermissionDenied hook, so PreToolUse fires
-	// before Antigravity's own Auto Mode and allowlist; leaving AgyRelay off
-	// lets Antigravity's native Auto Mode evaluate those calls while Claude
+	// cards for BypassSandbox commands and outside-workspace file operations.
+	// Default false: Antigravity has no PermissionDenied hook, so PreToolUse
+	// fires before Antigravity's own Auto Mode and allowlist; leaving AgyRelay
+	// off lets Antigravity's native Auto Mode evaluate those calls while Claude
 	// Code keeps Telegram cards on PermissionDenied. Attachment auto-reads and
 	// exact root-session `c3-agy-adapter register` auto-approve stay on
 	// regardless.
 	AgyRelay bool `json:"agy_relay,omitempty"`
+	// AgyAllowCommands lists simple command prefixes (e.g. "c3-broker",
+	// "git status", "make test") that Antigravity's PreToolUse hook may
+	// auto-approve immediately when AgyRelay is enabled and the session holds
+	// a confirmed Telegram route. Fail-closed: any shell metacharacter
+	// (chaining, pipes, redirections, command substitution, subshells, or
+	// newlines) refuses the prefix match and falls back to a Telegram card.
+	AgyAllowCommands []string `json:"agy_allow_commands,omitempty"`
+	// AgyAllowReadRoots lists directory roots outside the active workspace from
+	// which Antigravity's read_file may auto-approve when AgyRelay is enabled
+	// and the session holds a confirmed Telegram route. Leading "~/" expands to
+	// the user's home directory; symlinks are resolved before containment checks
+	// and root "/" is refused.
+	AgyAllowReadRoots []string `json:"agy_allow_read_roots,omitempty"`
 }
 
 // DenyOnTimeout reports whether a timed-out pre-execution approval card should
@@ -121,7 +137,25 @@ func (mf *MappingsFile) AutoModeApprovalSettings() AutoModeApprovalConfig {
 	if configured.OnTimeout == "ask" || configured.OnTimeout == "deny" {
 		settings.OnTimeout = configured.OnTimeout
 	}
+	settings.AgyAllowCommands = normalizeNonEmptyStrings(configured.AgyAllowCommands)
+	settings.AgyAllowReadRoots = normalizeNonEmptyStrings(configured.AgyAllowReadRoots)
 	return settings
+}
+
+func normalizeNonEmptyStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // NotificationsConfig governs the "invasive" health-notification surfaces

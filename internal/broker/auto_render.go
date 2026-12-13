@@ -157,7 +157,7 @@ func autoInputFields(raw json.RawMessage) ([]autoField, error) {
 		// closing bracket, so no literal key can render as an annotated label:
 		// a bare label always ends in "], an annotated one never does.
 		label := "tool_input[" + quoted(key, false) + "]"
-		if key == "description" {
+		if key == "description" || key == "toolSummary" {
 			label += " (the model's own words)"
 		}
 		text, err := autoFieldValue(value)

@@ -37,16 +37,25 @@ import (
 
 // ModeProtocol is the per-session output-mode contract every agent using
 // c3 must honor. Appended to every adapter MCP-initialize instructions
-// variant so the rule travels with the plugin, not with the user's
-// AGENTS.md. the maintainer's standing instruction (2026-05-15): make this part
-// of the plugin contract so any agent using c3 understands the protocol
-// without per-user setup.
-const ModeProtocol = "OUTPUT MODE PROTOCOL (per-session, agent-only state — default CLI mode on every fresh session):\n" +
-	"• CLI mode (DEFAULT): your replies go to the CLI terminal. Held channel routes are INPUT-ONLY — voice and replies from them arrive as `<channel>` blocks. DO NOT call the `reply` tool to respond unless the user explicitly asks.\n" +
-	"• Telegram mode and Drive mode are OUTPUT-ROUTE choices: Telegram mode sends substantive `reply` calls to the held Telegram output route; Drive mode sends them to the held web output route. Switch ONLY when the user EXPLICITLY asks (e.g. \"switch to Telegram\" / \"Telegram mode\", \"switch to the web chat\" / \"Drive mode\", or \"switch to CLI\" / \"CLI mode\"). NEVER auto-switch by inferring where the user is — a message arriving from Telegram or web is NOT a switch request, and neither is 'stepping away from the laptop'. If you think a switch is warranted, ASK and get explicit confirmation first; do not switch unilaterally.\n" +
+// variant (and written into host rules files for hosts that do not surface
+// MCP initialize instructions, such as Codex and Antigravity CLI) so the rule
+// travels with the plugin without per-user setup.
+const ModeProtocol = "OUTPUT MODE PROTOCOL (per-session, agent-only state — Telegram mode is DEFAULT once attached to a Telegram route):\n" +
+	"• Telegram mode (DEFAULT once attached to a Telegram route): send substantive replies via the `reply` tool to the held Telegram output route, and keep any local CLI reply to a brief one-line status. Before attaching to any route, reply in the CLI terminal.\n" +
+	"• CLI mode: your replies go to the CLI terminal only. Held channel routes are INPUT-ONLY — voice and replies from them arrive as `<channel>` blocks. DO NOT call the `reply` tool to respond unless the user explicitly asks.\n" +
+	"• Drive mode: sends substantive `reply` calls to the held `web` output route.\n" +
+	"• Switch output modes ONLY when the user EXPLICITLY asks (e.g. \"switch to Telegram\" / \"Telegram mode\", \"switch to the web chat\" / \"Drive mode\", or \"switch to CLI\" / \"CLI mode\"). NEVER auto-switch by inferring where the user is — a message arriving from CLI, Telegram, or web is NOT a switch request. If you think a switch is warranted, ASK and get explicit confirmation first; do not switch unilaterally.\n" +
 	"• When you hold more than one route, `reply` goes to your OUTPUT route (Telegram mode → the Telegram route; Drive mode → the web route). To answer on another route you hold for a single message, pass `channel=<that route>` on `reply`. Move the output route itself only on an explicit request, with the `output` tool.\n" +
-	"• The CLI/Telegram/Drive mode is your responsibility to track. The broker stores only the held route set and output route. Always start in CLI mode; honor the user's EXPLICIT switch instructions immediately, but never switch on your own.\n" +
-	"• After attach completes, briefly announce your current output mode (\"currently in CLI mode\" / \"currently in Telegram mode\" / \"currently in Drive mode\") so the human has explicit confirmation of where replies will land."
+	"• The CLI/Telegram/Drive mode is your responsibility to track. The broker stores only the held route set and output route. Start in Telegram mode as soon as attached to a Telegram route (or Drive mode if attached only to web); honor the user's EXPLICIT switch instructions immediately, and never switch on your own.\n" +
+	"• After attach completes, briefly announce your current output mode (\"currently in Telegram mode (crisp)\" / \"currently in CLI mode\" / \"currently in Drive mode\") so the human has explicit confirmation of where replies will land."
+
+// CrispProtocol defines the reply-conciseness contract for C3 sessions.
+// Enabled by default once attached to a C3 route so phone/chat replies stay
+// short, actionable, and free of walls of text unless the user opts into
+// normal/detailed mode.
+const CrispProtocol = "CRISP MODE PROTOCOL (per-session reply style — Crisp mode is DEFAULT once attached to a C3 route):\n" +
+	"• Crisp mode (DEFAULT when attached): keep replies minimal, tight, and direct — short lines only, no walls of text, and no unsolicited background, reports, or long lists upfront. Take one topic at a time, lead with what needs the user, keep acknowledgements to 2–3 words, and give details only when asked.\n" +
+	"• Switch off only when the user explicitly asks (\"normal mode\" / \"detailed mode\" / \"verbose mode\"), and switch back on with \"crisp mode\"."
 
 // OnTheGoProtocol defines the web-chat trigger phrases as explicit output-mode
 // requests while retaining the Telegram topic as a held input route.
@@ -90,5 +99,5 @@ const MultipartProtocol = "MULTI-PART REPLY PROTOCOL:\n" +
 // voice-burst convention moves LAST. The leading "\n\n" + ModeProtocol
 // byte-shape is preserved for the existing wire tests.
 func Combined(c c3types.Capabilities) string {
-	return "\n\n" + ModeProtocol + "\n\n" + capability.GuidanceFor(c) + "\n\n" + OnTheGoProtocol + "\n\n" + MultipartProtocol
+	return "\n\n" + ModeProtocol + "\n\n" + CrispProtocol + "\n\n" + capability.GuidanceFor(c) + "\n\n" + OnTheGoProtocol + "\n\n" + MultipartProtocol
 }

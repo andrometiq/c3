@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/proctree"
@@ -285,7 +286,7 @@ func resumeBacklogHintText(cli, stableID string) string {
 		return ""
 	}
 	sa, ok := mf.LookupSessionAttachment(cli, stableID)
-	if !ok {
+	if !ok || !sa.Recoverable(time.Now(), broker.SessionAttachmentTTL) {
 		return ""
 	}
 	store, err := queue.NewStore(queue.QueueDir())

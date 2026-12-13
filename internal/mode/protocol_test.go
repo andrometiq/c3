@@ -30,19 +30,34 @@ var testCaps = c3types.Capabilities{
 func TestModeProtocol_HasCanonicalKeyPhrases(t *testing.T) {
 	for _, want := range []string{
 		"OUTPUT MODE PROTOCOL",
-		"CLI mode (DEFAULT)",
+		"Telegram mode (DEFAULT once attached",
+		"CLI mode",
 		"Telegram mode",
 		"Drive mode",
 		"OUTPUT route",
 		"channel=<that route>",
 		"`output` tool",
-		"reply", // the tool name we tell agents NOT to call by default
+		"reply",
 		"switch to Telegram",
 		"switch to CLI",
 		"NEVER auto-switch",
 	} {
 		if !strings.Contains(ModeProtocol, want) {
 			t.Errorf("ModeProtocol missing %q:\n%s", want, ModeProtocol)
+		}
+	}
+}
+
+func TestCrispProtocol_HasCanonicalKeyPhrases(t *testing.T) {
+	for _, want := range []string{
+		"CRISP MODE PROTOCOL",
+		"Crisp mode (DEFAULT when attached)",
+		"no walls of text",
+		"normal mode",
+		"crisp mode",
+	} {
+		if !strings.Contains(CrispProtocol, want) {
+			t.Errorf("CrispProtocol missing %q:\n%s", want, CrispProtocol)
 		}
 	}
 }
@@ -123,6 +138,9 @@ func TestCombined_ContainsAllProtocols(t *testing.T) {
 	got := Combined(testCaps)
 	if !strings.Contains(got, ModeProtocol) {
 		t.Error("Combined() missing ModeProtocol body")
+	}
+	if !strings.Contains(got, CrispProtocol) {
+		t.Error("Combined() missing CrispProtocol body")
 	}
 	if !strings.Contains(got, OnTheGoProtocol) {
 		t.Error("Combined() missing OnTheGoProtocol body")

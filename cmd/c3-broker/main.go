@@ -260,6 +260,18 @@ func main() {
 				os.Exit(exitConfig)
 			}
 			return
+		case "agy-resume":
+			if err := runAgyResume(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker agy-resume: %v\n", err)
+				os.Exit(exitFailure)
+			}
+			return
+		case "agy-title":
+			if err := runAgyTitle(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker agy-title: %v\n", err)
+				os.Exit(exitFailure)
+			}
+			return
 		case "install-cursor":
 			if err := runInstallCursor(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "c3-broker install-cursor: %v\n", err)
@@ -379,6 +391,13 @@ Usage:
                         broker is currently tracking, with its CWD and
                         attached topic. Marks the calling session if it
                         can be matched via a parent-PID walk.
+  c3-broker agy-resume [--list|--all --tmux|--mode auto|--force] [topic]
+                        List or resume saved Antigravity CLI sessions with
+                        auto-armed live push (uses agy --resume -i so
+                        reopened sessions do not sit in queue-only mode).
+  c3-broker agy-title   Render a terminal tab title (working/idle indicator +
+                        attached C3 topic name) from Antigravity CLI's native
+                        title command JSON payload on stdin.
   c3-broker session-hook
                         Internal: the c3 plugin's SessionStart hook. Reads
                         the hook JSON on stdin, maps the ephemeral MCP

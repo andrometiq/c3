@@ -233,6 +233,10 @@ func (b *Broker) autoCardStatusText(cli string, state autoState) string {
 			return "✅ Allowed — approving call"
 		case autoConsumed:
 			return "✅ Allowed once"
+		case autoVetoed:
+			return "⚠️ Allowed, but Antigravity still blocked the call; it did not run"
+		case autoUnconfirmed:
+			return "⌛ Allowed, but C3 couldn't confirm the approval reached Antigravity; it did not run. A new card asks again."
 		case autoTimedOut:
 			if b.Mappings().AutoModeApprovalSettings().DenyOnTimeout() {
 				return "⌛ Timed out (denied so agent continues)"

@@ -281,6 +281,12 @@ const maxPickOptions = 4
 // agent re-invokes attach with an explicit topic_id / create after the human
 // picks. Ranking (spec §4), capped at 3 suggestions:
 //
+//  0. This session's own saved topic — when stub carries a stable session id
+//     with a recoverable (non-tombstoned, within TTL) attachment on chanName
+//     whose recovery was skipped (typically because another live session holds
+//     it), rank THAT route #1 with Reason "this session's last topic" and its
+//     ClaimedBy holder so the user immediately sees why it did not auto-attach
+//     instead of being offered an unrelated cwd default first.
 //  1. Current project — cwd → LookupByCwd, else basename(cwd) in the default
 //     group, else basename(cwd) across groups (offered with its Group so the
 //     re-invoke disambiguates instead of minting a duplicate), else a
@@ -299,12 +305,9 @@ const maxPickOptions = 4
 //     by a non-topic row. A final ≤4-option budget trim (suggestions + the
 //     optional full-list row) keeps the host AskUserQuestion cap.
 //
-// stub is threaded for signature parity with the other attach helpers (and for a
-// future same-session ClaimedBy suppression); the picker itself reads only the
-// mappings + the live route table. Returns a *ipc.Proposal (Action "pick_topic")
-// kept pure of any conn write so ranking is unit-testable.
+// Returns a *ipc.Proposal (Action "pick_topic") kept pure of any conn write so
+// ranking is unit-testable.
 func (b *Broker) buildPickTopic(stub *Stub, chanName, cwd string) *ipc.Proposal {
-	_ = stub
 	mf := b.Mappings()
 	cc, hasChan := mf.Channels[chanName]
 	webAvailable := false
@@ -322,6 +325,55 @@ func (b *Broker) buildPickTopic(stub *Stub, chanName, cwd string) *ipc.Proposal 
 	markClaim := func(s *ipc.PickSuggestion, key RouteKey) {
 		if holder, ok := b.Routes.Holder(key); ok && holder.IsAlive() {
 			s.ClaimedBy = &ipc.Holder{CLI: holder.CLI, PID: holder.PID, CWD: holder.CWD}
+		}
+	}
+
+	// (0) This session's own saved topic (e.g. recoverable attachment skipped
+	// because another live process holds the same topic). Surface it first so
+	// the human sees their own session's topic + live holder instead of an
+	// unrelated cwd default.
+	if stub != nil && !stub.ExplicitlyDetached() {
+		if sid := stub.StableSessionIDValue(); sid != "" {
+			if sa, ok := b.lookupSessionAttachment(stub.CLI, sid); ok && sa.Recoverable(time.Now(), SessionAttachmentTTL) {
+				ownKey := routeKeyFromSessionAttachment(sa)
+				if ownKey.Channel != chanName || isBoardRoute(ownKey) {
+					ownKey = RouteKey{}
+					for _, ref := range routeRefsFromSessionAttachment(sa) {
+						cand := routeKeyFromRef(ref)
+						if cand.Channel == chanName && !isBoardRoute(cand) {
+							ownKey = cand
+							break
+						}
+					}
+				}
+				if ownKey.Channel == chanName && !isBoardRoute(ownKey) {
+					var own *ipc.PickSuggestion
+					if !ownKey.HasTopic {
+						if hasChan && cc.DMChatID != 0 {
+							own = &ipc.PickSuggestion{
+								Kind: "attach_existing", Reason: "this session's last topic",
+								Name: "dm", ChatID: cc.DMChatID,
+							}
+						}
+					} else if tp, okReg := mf.LookupTopicByID(chanName, ownKey.ChatID, ownKey.TopicID); okReg {
+						tid := tp.TopicID
+						grp := ""
+						if hasChan && tp.Group != cc.DefaultGroup {
+							grp = tp.Group
+						}
+						own = &ipc.PickSuggestion{
+							Kind: "attach_existing", Reason: "this session's last topic",
+							Name: tp.Name, Group: grp, ChatID: tp.ChatID, TopicID: &tid,
+						}
+					}
+					if own != nil {
+						key := MakeRouteKey(chanName, own.ChatID, own.TopicID)
+						seen[key] = true
+						markClaim(own, key)
+						suggestions = append(suggestions, *own)
+					}
+				}
+			}
 		}
 	}
 
@@ -391,13 +443,17 @@ func (b *Broker) buildPickTopic(stub *Stub, chanName, cwd string) *ipc.Proposal 
 		if cur != nil {
 			// Mark seen + claim for any attach_existing row, INCLUDING the DM row
 			// (TopicID nil → MakeRouteKey builds the DM key) so a duplicate DM
-			// recents row is deduped. A create row references no route.
+			// recents row is deduped. Skip if (0) already surfaced this exact route.
 			if cur.Kind == "attach_existing" {
 				key := MakeRouteKey(chanName, cur.ChatID, cur.TopicID)
-				seen[key] = true
-				markClaim(cur, key)
+				if !seen[key] {
+					seen[key] = true
+					markClaim(cur, key)
+					suggestions = append(suggestions, *cur)
+				}
+			} else {
+				suggestions = append(suggestions, *cur)
 			}
-			suggestions = append(suggestions, *cur)
 		}
 	}
 

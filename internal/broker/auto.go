@@ -37,10 +37,13 @@ var autoClassifierHardDenyRules = []string{"Data Exfiltration"}
 
 // Closed allowlist of Antigravity PreToolUse escalation reasons accepted for
 // Telegram approval cards. Arbitrary untrusted reason strings are refused.
+// Policy-only reasons (C3 MCP tools, ask_question redirects) are intentionally
+// excluded here so they can never post an approval card if policy declines them.
 var agyAutoApprovalReasons = []string{
-	"[Antigravity] BypassSandbox command",
-	"[Antigravity] Write outside workspace",
-	"[Antigravity] Edit outside workspace",
+	agyReasonBypassSandbox,
+	agyReasonWriteOutsideWS,
+	agyReasonEditOutsideWS,
+	agyReasonReadOutsideWS,
 }
 
 const (

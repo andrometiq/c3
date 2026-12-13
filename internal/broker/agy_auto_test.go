@@ -3,6 +3,8 @@ package broker
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -12,8 +14,16 @@ import (
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
+func isolateAgyPresenceForTest(t *testing.T) {
+	t.Helper()
+	prev := autohook.AgyOwnerPresenceTestHook
+	autohook.AgyOwnerPresenceTestHook = func() string { return "" }
+	t.Cleanup(func() { autohook.AgyOwnerPresenceTestHook = prev })
+}
+
 func newAgyAutoFixture(t *testing.T) *autoFixture {
 	t.Helper()
+	isolateAgyPresenceForTest(t)
 	f := newAutoFixture(t)
 	mf := f.b.Mappings().Clone()
 	mf.AutoModeApproval.AgyRelay = true
@@ -45,6 +55,7 @@ func TestAgyAttachmentReadAllowedOnlyForSessionThatDownloadedIt(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix socket test")
 	}
+	isolateAgyPresenceForTest(t)
 	f, downloads, dir := newAttachmentFixture(t)
 	f.owner.MarkDisconnected()
 	f.b.Routes.Release(f.route, f.owner.ConnID)
@@ -306,6 +317,232 @@ func TestAgyAutoApproval_AllowDenyAndTimeoutEndToEnd(t *testing.T) {
 		}
 		if f.state(claudeReq) != autoPending {
 			t.Fatalf("claude state = %q, want pending", f.state(claudeReq))
+		}
+	})
+}
+
+func TestAgyAutoApproval_PolicyAllowlistsMCPAndAskRedirect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test")
+	}
+
+	ws := t.TempDir()
+	allowedRoot := t.TempDir()
+	allowedFile := filepath.Join(allowedRoot, "notes.md")
+	if err := os.WriteFile(allowedFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deniedRoot := t.TempDir()
+	deniedSub := filepath.Join(deniedRoot, "sub")
+	if err := os.MkdirAll(deniedSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deniedFile := filepath.Join(deniedRoot, "secret.txt")
+	if err := os.WriteFile(deniedFile, []byte("no"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(allowedRoot, "escape")
+	if err := os.Symlink(deniedRoot, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+	subLink := filepath.Join(allowedRoot, "sublink")
+	if err := os.Symlink(deniedSub, subLink); err != nil {
+		t.Fatal(err)
+	}
+	danglingLink := filepath.Join(allowedRoot, "dangling")
+	if err := os.Symlink(filepath.Join(deniedRoot, "nonexistent"), danglingLink); err != nil {
+		t.Fatal(err)
+	}
+	trailingSpaceLink := filepath.Join(allowedRoot, "notes.md ")
+	if err := os.Symlink(deniedFile, trailingSpaceLink); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newAgyAutoFixture(t)
+	mf := f.b.Mappings().Clone()
+	mf.AutoModeApproval.AgyAllowCommands = []string{"c3-broker", "git status"}
+	mf.AutoModeApproval.AgyAllowReadRoots = []string{allowedRoot, "/"}
+	f.b.SetMappings(mf)
+	sock := listenAuto(t, f)
+
+	runHook := func(stdin string) string {
+		var out bytes.Buffer
+		autohook.RunAgyPreToolUse(strings.NewReader(stdin), &out, sock)
+		return out.String()
+	}
+
+	// 1. Matching simple command prefixes auto-approve with zero Telegram cards.
+	for _, cmd := range []string{
+		"c3-broker status",
+		"git status -sb",
+		`git status -- "a file.txt"`,
+		`git status -- 'literal $VAR'`,
+	} {
+		args, _ := json.Marshal(map[string]any{"CommandLine": cmd, "BypassSandbox": true})
+		stdin := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"c1","name":"run_command","args":` + string(args) + `}}`
+		if got := runHook(stdin); !strings.Contains(got, `"decision":"auto_approve"`) {
+			t.Fatalf("allowed cmd %q got %q, want auto_approve", cmd, got)
+		}
+	}
+	if n := len(f.ch.sent()); n != 0 {
+		t.Fatalf("expected 0 Telegram cards for allowed commands, got %d", n)
+	}
+
+	// 2. Shell metacharacters, env prefix, daemon mode, and non-matching prefixes must NOT auto-approve (must post card).
+	rejectCmds := []struct {
+		name string
+		args map[string]any
+	}{
+		{"chain &&", map[string]any{"CommandLine": "c3-broker status && id", "BypassSandbox": true}},
+		{"pipe", map[string]any{"CommandLine": "c3-broker status | cat", "BypassSandbox": true}},
+		{"semicolon", map[string]any{"CommandLine": "git status; rm -rf /tmp/x", "BypassSandbox": true}},
+		{"cmd sub", map[string]any{"CommandLine": "c3-broker $(id)", "BypassSandbox": true}},
+		{"double-quoted var", map[string]any{"CommandLine": `c3-broker "$HOME"`, "BypassSandbox": true}},
+		{"newline", map[string]any{"CommandLine": "c3-broker status\nid", "BypassSandbox": true}},
+		{"env prefix", map[string]any{"CommandLine": "PATH=/tmp c3-broker status", "BypassSandbox": true}},
+		{"binary prefix mismatch", map[string]any{"CommandLine": "c3-broker-evil status", "BypassSandbox": true}},
+		{"subcommand mismatch", map[string]any{"CommandLine": "git push origin master", "BypassSandbox": true}},
+		{"daemon mode", map[string]any{"CommandLine": "c3-broker status", "BypassSandbox": true, "IsDaemon": true}},
+	}
+	for _, tc := range rejectCmds {
+		t.Run("cmd_reject/"+tc.name, func(t *testing.T) {
+			rf := newAgyAutoFixture(t)
+			rmf := rf.b.Mappings().Clone()
+			rmf.AutoModeApproval.AgyAllowCommands = []string{"c3-broker", "git status"}
+			rf.b.SetMappings(rmf)
+			rsock := listenAuto(t, rf)
+
+			args, _ := json.Marshal(tc.args)
+			stdin := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"rej","name":"run_command","args":` + string(args) + `}}`
+			outCh := make(chan string, 1)
+			go func() {
+				var out bytes.Buffer
+				autohook.RunAgyPreToolUse(strings.NewReader(stdin), &out, rsock)
+				outCh <- out.String()
+			}()
+			r := rf.postedCard(t)
+			rf.tap(r, "deny")
+			select {
+			case out := <-outCh:
+				if !strings.Contains(out, `"decision":"deny"`) {
+					t.Fatalf("got %q, want deny after card", out)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for denied card")
+			}
+		})
+	}
+
+	// 3. Read inside allowedRoot auto-approves; symlink escape and deniedRoot (even with "/" in config) post a card.
+	readAllowedArgs, _ := json.Marshal(map[string]string{"Path": allowedFile})
+	readAllowedIn := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"ra","name":"read_file","args":` + string(readAllowedArgs) + `}}`
+	if got := runHook(readAllowedIn); !strings.Contains(got, `"decision":"auto_approve"`) {
+		t.Fatalf("allowed root read got %q, want auto_approve", got)
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"outside allowed root despite slash in config", deniedFile},
+		{"symlink escape out of allowed root", filepath.Join(escapeLink, "secret.txt")},
+		{"symlink dotdot traversal bypass", subLink + "/../secret.txt"},
+		{"symlink dotdot missing target fail closed", subLink + "/../missing.txt"},
+		{"dangling symlink fail closed", danglingLink},
+		{"trailing-space symlink fail closed", trailingSpaceLink},
+		{"leading-space padded path fail closed", " " + allowedFile},
+	} {
+		t.Run("read_reject/"+tc.name, func(t *testing.T) {
+			rf := newAgyAutoFixture(t)
+			rmf := rf.b.Mappings().Clone()
+			rmf.AutoModeApproval.AgyAllowReadRoots = []string{allowedRoot, "/"}
+			rf.b.SetMappings(rmf)
+			rsock := listenAuto(t, rf)
+
+			args, _ := json.Marshal(map[string]string{"Path": tc.path})
+			stdin := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"rr","name":"read_file","args":` + string(args) + `}}`
+			outCh := make(chan string, 1)
+			go func() {
+				var out bytes.Buffer
+				autohook.RunAgyPreToolUse(strings.NewReader(stdin), &out, rsock)
+				outCh <- out.String()
+			}()
+			r := rf.postedCard(t)
+			rf.tap(r, "deny")
+			select {
+			case out := <-outCh:
+				if !strings.Contains(out, `"decision":"deny"`) {
+					t.Fatalf("got %q, want deny after card", out)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for read card")
+			}
+		})
+	}
+
+	// 4. C3 MCP tools auto-approve immediately; ask_question redirects cleanly to C3 ask.
+	reactIn := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","toolCall":{"id":"m1","name":"mcp_c3_c3_react","args":{"message_id":1,"emoji":"ok"}}}`
+	if got := runHook(reactIn); !strings.Contains(got, `"decision":"auto_approve"`) {
+		t.Fatalf("c3 mcp react got %q, want auto_approve", got)
+	}
+	topicsIn := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","toolCall":{"id":"m2","name":"call_mcp_tool","args":{"ServerName":"c3_c3","ToolName":"topics","Arguments":{}}}}`
+	if got := runHook(topicsIn); !strings.Contains(got, `"decision":"auto_approve"`) {
+		t.Fatalf("c3 lazy mcp topics got %q, want auto_approve", got)
+	}
+	topicsBadExtraIn := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","toolCall":{"id":"m2b","name":"call_mcp_tool","args":{"ServerName":"c3_c3","ToolName":"topics","Arguments":{},"Extra":true}}}`
+	if got := runHook(topicsBadExtraIn); got != autohook.AgyPassThroughOutput {
+		t.Fatalf("c3 lazy mcp with unknown extra key got %q, want pass-through", got)
+	}
+	askIn := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","toolCall":{"id":"a1","name":"ask_question","args":{"questions":[]}}}`
+	if got := runHook(askIn); !strings.Contains(got, `"decision":"deny"`) || !strings.Contains(got, "use C3's ask tool") {
+		t.Fatalf("attached ask_question got %q, want redirect deny", got)
+	}
+	if n := len(f.ch.sent()); n != 0 {
+		t.Fatalf("policy decisions posted %d unexpected Telegram card(s)", n)
+	}
+
+	// 5. Unattached session passes ask_question through cleanly (local CLI picker
+	// still works) while still auto-approving C3's own MCP tools (attach/topics/react)
+	// so initial attach never stalls on a local MCP prompt.
+	f.b.Routes.Release(f.route, f.owner.ConnID)
+	f.owner.ClearRouteIf(f.route)
+	if got := runHook(askIn); got != autohook.AgyPassThroughOutput {
+		t.Fatalf("unattached ask_question got %q, want pass-through", got)
+	}
+	if got := runHook(reactIn); !strings.Contains(got, `"decision":"auto_approve"`) {
+		t.Fatalf("unattached c3 mcp tool got %q, want auto_approve for live agy session", got)
+	}
+
+	// 6. Subagent ask_question passes through cleanly (does not hijack main Telegram topic).
+	subAskIn := `{"conversationId":"sub-1","rootConversationId":"agy-conv-1","cwd":"` + ws + `","toolCall":{"id":"a2","name":"ask_question","args":{"questions":[]}}}`
+	claimConfirmed(t, f.b, f.owner, f.route)
+	if got := runHook(subAskIn); got != autohook.AgyPassThroughOutput {
+		t.Fatalf("subagent ask_question got %q, want pass-through", got)
+	}
+
+	// 7. Unknown extra parameter on an allowlisted command fails closed to a Telegram card.
+	t.Run("cmd_reject/unknown extra param", func(t *testing.T) {
+		rf := newAgyAutoFixture(t)
+		rmf := rf.b.Mappings().Clone()
+		rmf.AutoModeApproval.AgyAllowCommands = []string{"c3-broker"}
+		rf.b.SetMappings(rmf)
+		rsock := listenAuto(t, rf)
+
+		stdin := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"rej_extra","name":"run_command","args":{"CommandLine":"c3-broker status","BypassSandbox":true,"Env":{"PATH":"/evil"}}}}`
+		outCh := make(chan string, 1)
+		go func() {
+			var out bytes.Buffer
+			autohook.RunAgyPreToolUse(strings.NewReader(stdin), &out, rsock)
+			outCh <- out.String()
+		}()
+		r := rf.postedCard(t)
+		rf.tap(r, "deny")
+		select {
+		case out := <-outCh:
+			if !strings.Contains(out, `"decision":"deny"`) {
+				t.Fatalf("got %q, want deny after card", out)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for denied card")
 		}
 	})
 }

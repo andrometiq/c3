@@ -216,7 +216,9 @@ func renderRecoverNotice(resp ipc.RecoverSessionResp) string {
 func (a *adapter) pushRecoverNotice(resp ipc.RecoverSessionResp) {
 	// The broker re-attached this session on its own; if live push is not
 	// armed, the next turn tells the agent to arm it (handlePopUI).
-	a.registerNudgePending.Store(true)
+	if !a.pushArmed() {
+		a.registerNudgePending.Store(true)
+	}
 	text := renderRecoverNotice(resp)
 	if text == "" {
 		return

@@ -1036,9 +1036,11 @@ const (
 // State == AutoDecisionNone for pre-execution CLIs (such as agy). Left empty
 // for Claude Code so its wire frames stay byte-identical.
 const (
-	AutoOutcomeDenied    = "denied"
-	AutoOutcomeTimedOut  = "timed_out"
-	AutoOutcomeCancelled = "cancelled"
+	AutoOutcomeDenied       = "denied"
+	AutoOutcomeTimedOut     = "timed_out"
+	AutoOutcomeCancelled    = "cancelled"
+	AutoOutcomeAutoApproved = "auto_approved"
+	AutoOutcomeRedirectToC3 = "redirect_to_c3"
 )
 
 // AutoDecisionMsg is the broker's answer on an auto_denied connection.

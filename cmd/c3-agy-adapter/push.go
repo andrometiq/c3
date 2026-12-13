@@ -49,6 +49,13 @@ var uiPopWaitTimeout = 8 * time.Second
 // receiptWaitBudget bounds post-delivery transcript.jsonl confirmation.
 var receiptWaitBudget = 1500 * time.Millisecond
 
+// preInvRecoverWait bounds how long handlePopUI waits for an in-flight
+// session recovery (triggered when PreInvocation is the first hook to learn the
+// conversation id) before checking registerNudgePending. Local Unix socket
+// recovery normally finishes in a few milliseconds; waiting briefly lets Turn 1
+// inject registerNudgeText immediately instead of staying pull-only.
+var preInvRecoverWait = 500 * time.Millisecond
+
 // pushEndpoint holds the in-memory Antigravity language-server coordinates used
 // to inject inbound C3 messages via `agentapi send-message`. The CSRF token
 // stays in memory only — never written to disk, never passed in argv, never logged.
@@ -644,6 +651,7 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 	}
 	a.pushMu.Unlock()
 	a.pushBlocked.Store(false)
+	a.registerNudgePending.Store(false)
 	if switched {
 		a.beginConversationSwitch(convID)
 	} else if prevConv == "" {
@@ -759,6 +767,21 @@ func (a *adapter) handlePopUI(ctx context.Context, req pushRegisterReq) (pushReg
 	}
 	a.updateConversationMeta(req.ConversationID, req.TranscriptPath)
 	a.discardForeignPushEndpoint()
+
+	// If PreInvocation was the first signal to learn this conversation (before
+	// presenceWatchLoop's 2-poll debounce), wait briefly for the newly spawned
+	// recovery RPC to settle so registerNudgePending is visible on Turn 1.
+	if !a.pushArmed() && !a.holdsRoute() && a.recoverStarted.Load() {
+		if epoch := a.currentIdentityEpoch(); epoch != nil && epoch.gate != nil {
+			timer := time.NewTimer(preInvRecoverWait)
+			select {
+			case <-epoch.gate:
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+			timer.Stop()
+		}
+	}
 
 	if headless, _ := headlessAgyRun(); !headless && !a.pushArmed() && hasLS && cid != "" {
 		armCtx, armCancel := context.WithTimeout(ctx, time.Second)

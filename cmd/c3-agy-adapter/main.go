@@ -1309,6 +1309,9 @@ func (a *adapter) dispatchReleaseResult(raw []byte) {
 	if ok {
 		if resp.OK {
 			a.setRouteState(resp.Routes, resp.Output)
+			if len(resp.Routes) == 0 {
+				a.registerNudgePending.Store(false)
+			}
 		}
 		ch <- ipc.ToolResultMsg{Result: map[string]any{"_release": resp}}
 	}
@@ -1387,8 +1390,11 @@ func (a *adapter) dispatchRecoverSessionResult(raw []byte) {
 		a.setRouteState(routes, output)
 		// The broker re-attached this session on its own. Set the register
 		// nudge here, with the routes, so an answer that arrives after the
-		// recovery's own wait gave up still tells the next turn to arm push.
-		a.registerNudgePending.Store(true)
+		// recovery's own wait gave up still tells the next turn to arm push —
+		// unless live push is already armed.
+		if !a.pushArmed() {
+			a.registerNudgePending.Store(true)
+		}
 	} else if len(resp.Routes) > 0 {
 		// Not a recovery, but the broker re-claimed recorded boards beside a
 		// replayed attach (after a broker restart) and reports the whole set.
@@ -1728,6 +1734,7 @@ func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*m
 	a.lastAttach = nil
 	a.clearRouteStateLocked()
 	a.amu.Unlock()
+	a.registerNudgePending.Store(false)
 	termtitle.Clear()
 	return toolTextResult("detached successfully"), nil
 }

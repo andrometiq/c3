@@ -56,7 +56,7 @@ func TestInstallAgyIntoHome_WritesValidConfigPlugin(t *testing.T) {
 	if c3srv.Command != "c3-agy-adapter" || c3srv.TimeoutSeconds < 600 {
 		t.Fatalf("unexpected mcp_config c3 entry: %+v", c3srv)
 	}
-	for _, eagerTool := range []string{"attach", "reply", "fetch_queue", "ask"} {
+	for _, eagerTool := range []string{"attach", "reply", "fetch_queue", "ask", "topics", "react", "edit_message", "download_attachment", "detach", "output"} {
 		if !c3srv.Tools[eagerTool].Eager {
 			t.Fatalf("expected mcp tool %q to be eager in mcp_config.json: %+v", eagerTool, c3srv.Tools)
 		}
@@ -100,8 +100,10 @@ func TestInstallAgyIntoHome_WritesValidConfigPlugin(t *testing.T) {
 		t.Fatalf("unexpected PreToolUse hook: %+v", grp.PreToolUse)
 	}
 	ptu := grp.PreToolUse[0]
-	if !strings.Contains(ptu.Matcher, "read_file") || !strings.Contains(ptu.Matcher, "run_command") {
-		t.Fatalf("unexpected PreToolUse matcher: %q", ptu.Matcher)
+	for _, tok := range []string{"read_file", "run_command", "write_file", "edit_file", "ask_question", "mcp_c3_c3_.*", "call_mcp_tool"} {
+		if !strings.Contains(ptu.Matcher, tok) {
+			t.Fatalf("PreToolUse matcher %q missing %q", ptu.Matcher, tok)
+		}
 	}
 	if !strings.Contains(ptu.Hooks[0].Command, "c3-broker agy-pretooluse-hook") ||
 		!strings.Contains(ptu.Hooks[0].Command, `"decision":"allow"`) || ptu.Hooks[0].Timeout < 300 {
@@ -117,8 +119,17 @@ func TestInstallAgyIntoHome_WritesValidConfigPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing rules/AGENTS.md: %v", err)
 	}
-	if !strings.Contains(string(ruleRaw), "c3-agy-adapter register") {
-		t.Fatalf("rules/AGENTS.md should mention c3-agy-adapter register: %q", string(ruleRaw))
+	ruleText := string(ruleRaw)
+	for _, want := range []string{
+		"c3-agy-adapter register",
+		"OUTPUT MODE PROTOCOL",
+		"Telegram mode (DEFAULT once attached",
+		"CRISP MODE PROTOCOL",
+		"Crisp mode (DEFAULT when attached)",
+	} {
+		if !strings.Contains(ruleText, want) {
+			t.Fatalf("rules/AGENTS.md missing %q:\n%s", want, ruleText)
+		}
 	}
 
 	// skills/*/SKILL.md (board + 17 C3 slash commands = 18 total, matching Claude Code)

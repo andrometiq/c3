@@ -1260,7 +1260,7 @@ func (a *adapter) promptFetchQueue(ctx context.Context, req *mcp.GetPromptReques
 	body, _ := a.doFetchQueue(ctx, ack, limit, all, "")
 	text := "📨 C3 queue (via /fetch-queue):\n\n" + body
 	if ack {
-		text += "\n\nRead these and respond or act as needed — use the `reply` tool to answer on Telegram when the user asks (CLI mode keeps replies in the terminal by default)."
+		text += "\n\nRead these and respond or act as needed — use the `reply` tool to answer on Telegram (Telegram mode + crisp mode are default once attached; switch to CLI mode if the user asks)."
 	} else {
 		text += "\n\n(peeked — still queued; run without ack=false to consume.)"
 	}

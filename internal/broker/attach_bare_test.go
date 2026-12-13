@@ -199,9 +199,16 @@ func TestAttachBare_TombstonedThenExplicitReenablesResume(t *testing.T) {
 
 // TestAttachBare_OwnRouteHeldByAnotherLiveSession_ShowsPicker: a bare attach
 // whose own recorded route is held by ANOTHER live session must skip the recover
-// (no steal) and fall to the picker; the original holder keeps its claim.
+// (no steal) and fall to the picker with THIS session's own saved topic ranked
+// first (clearly marked held by the live owner instead of hiding it behind an
+// unrelated cwd default); the original holder keeps its claim.
 func TestAttachBare_OwnRouteHeldByAnotherLiveSession_ShowsPicker(t *testing.T) {
 	mf := mfWithTelegram()
+	// Seed an unrelated cwd mapping on "/proj" → feature-x (412) so we prove
+	// the session's own saved topic (c3 / 281) still ranks #1 ahead of the cwd default.
+	mf.Mappings["/proj"] = mappings.Mapping{
+		Channel: "telegram", ChatID: -200, TopicID: 412, Name: "feature-x", Group: "work",
+	}
 	seedSessionAttachment(mf, "sess-1", time.Now().UTC(), false) // → c3 / 281
 	b := brokerWithChannel(t, mf, &fakeChannel{})
 	defer b.Shutdown()
@@ -223,6 +230,13 @@ func TestAttachBare_OwnRouteHeldByAnotherLiveSession_ShowsPicker(t *testing.T) {
 	}
 	if ack.Proposal == nil || ack.Proposal.Action != "pick_topic" {
 		t.Fatalf("held own route → picker; got Proposal=%+v", ack.Proposal)
+	}
+	if len(ack.Proposal.Suggestions) == 0 {
+		t.Fatalf("expected own held topic in picker suggestions; got none")
+	}
+	first := ack.Proposal.Suggestions[0]
+	if first.Name != "c3" || first.Reason != "this session's last topic" || first.ClaimedBy == nil || first.ClaimedBy.PID != 9999 {
+		t.Fatalf("option #1 = %+v, want own saved topic c3 held by pid 9999", first)
 	}
 	if h, ok := b.Routes.Holder(key); !ok || h.ConnID != holder.ConnID {
 		t.Error("the original live holder must keep the claim")

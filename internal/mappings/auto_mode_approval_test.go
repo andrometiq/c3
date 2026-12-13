@@ -2,6 +2,7 @@ package mappings
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -23,7 +24,7 @@ func TestAutoModeApprovalSettings(t *testing.T) {
 			AutoModeApprovalConfig{WaitSeconds: 30, GrantTTLSeconds: 30, MaxPending: 1}},
 	}
 	for _, test := range cases {
-		if got := test.file.AutoModeApprovalSettings(); got != test.want {
+		if got := test.file.AutoModeApprovalSettings(); !reflect.DeepEqual(got, test.want) {
 			t.Errorf("%s: got %+v, want %+v", test.name, got, test.want)
 		}
 	}
@@ -95,5 +96,36 @@ func TestAutoModeApprovalAgyRelay(t *testing.T) {
 	cloned.AutoModeApproval.AgyRelay = false
 	if !mfAgy.AutoModeApproval.AgyRelay {
 		t.Fatal("Clone aliases AgyRelay")
+	}
+}
+
+func TestAutoModeApprovalAgyAllowlists(t *testing.T) {
+	var mf MappingsFile
+	raw := `{
+		"schema_version": 1,
+		"auto_mode_approval": {
+			"enabled": true,
+			"agy_relay": true,
+			"agy_allow_commands": ["  c3-broker  ", "", "   ", "git status"],
+			"agy_allow_read_roots": ["  ~/projects  ", ""]
+		}
+	}`
+	if err := json.Unmarshal([]byte(raw), &mf); err != nil {
+		t.Fatal(err)
+	}
+	got := mf.AutoModeApprovalSettings()
+	wantCmds := []string{"c3-broker", "git status"}
+	wantRoots := []string{"~/projects"}
+	if !reflect.DeepEqual(got.AgyAllowCommands, wantCmds) {
+		t.Fatalf("AgyAllowCommands = %v, want %v", got.AgyAllowCommands, wantCmds)
+	}
+	if !reflect.DeepEqual(got.AgyAllowReadRoots, wantRoots) {
+		t.Fatalf("AgyAllowReadRoots = %v, want %v", got.AgyAllowReadRoots, wantRoots)
+	}
+	cloned := mf.Clone()
+	cloned.AutoModeApproval.AgyAllowCommands[0] = "mutated"
+	cloned.AutoModeApproval.AgyAllowReadRoots[0] = "/mutated"
+	if mf.AutoModeApproval.AgyAllowCommands[0] != "  c3-broker  " || mf.AutoModeApproval.AgyAllowReadRoots[0] != "  ~/projects  " {
+		t.Fatalf("Clone aliases agy allowlist slices: %+v", mf.AutoModeApproval)
 	}
 }

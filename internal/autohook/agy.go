@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,19 +26,42 @@ const AgyCLI = "agy"
 const (
 	AgyPassThroughOutput = `{"decision":"allow"}` + "\n"
 	agyAutoApproveOutput = `{"decision":"auto_approve","reason":"C3: approved once on Telegram"}` + "\n"
+	agyPolicyAllowOutput = `{"decision":"auto_approve","reason":"C3: allowed by auto_mode_approval policy"}` + "\n"
 	agyAttachmentOutput  = `{"decision":"auto_approve","reason":"C3: attachment this session downloaded"}` + "\n"
 	agyRegisterOutput    = `{"decision":"auto_approve","reason":"C3: arm Antigravity live push"}` + "\n"
 	agyDenyOutput        = `{"decision":"deny","reason":"C3: denied by owner on Telegram"}` + "\n"
 	agyTimeoutDenyOutput = `{"decision":"deny","reason":"C3: permission request timed out on Telegram (owner unavailable) — continue with other work or use a workspace/sandbox-safe alternative"}` + "\n"
+	agyAskRedirectOutput = `{"decision":"deny","reason":"C3: this session is attached to Telegram — use C3's ask tool instead of local ask_question so the owner can answer on Telegram"}` + "\n"
 )
 
 const (
 	agyReasonBypassSandbox  = "[Antigravity] BypassSandbox command"
 	agyReasonWriteOutsideWS = "[Antigravity] Write outside workspace"
 	agyReasonEditOutsideWS  = "[Antigravity] Edit outside workspace"
+	agyReasonReadOutsideWS  = "[Antigravity] Read outside workspace"
+	agyReasonC3MCPTool      = "[Antigravity] C3 MCP tool"
+	agyReasonAskQuestion    = "[Antigravity] CLI ask_question while attached"
 	agyStdinReadBudget      = 2 * time.Second
+	agyPolicyBudget         = 2 * time.Second
 	agyConsumeGrantBudget   = 2 * time.Second
+	agyConsumeGrantMargin   = 5 * time.Second
 )
+
+var agyC3MCPToolNames = []string{
+	"attach",
+	"reply",
+	"ask",
+	"fetch_queue",
+	"topics",
+	"react",
+	"edit_message",
+	"poll",
+	"stop_poll",
+	"download_attachment",
+	"retranscribe",
+	"detach",
+	"output",
+}
 
 type agyHookInput struct {
 	ConversationID        string   `json:"conversationId"`
@@ -108,6 +132,12 @@ func runAgyPreToolUse(stdin io.Reader, socketPath string, env hookEnv) string {
 	if sessionID == "" || toolName == "" || cwd == "" {
 		return AgyPassThroughOutput
 	}
+	// Never auto-approve or send approval cards for a foreign peer conversation
+	// woken inside another session's agy process (its parent agy holds an
+	// exclusive presence lock for a different conversation).
+	if agyOwnerDisagrees(sessionID, env) {
+		return AgyPassThroughOutput
+	}
 
 	args := normalizeAgyArgs(in.ToolCall.Args)
 	callCtx := ipc.AutoCallContext{
@@ -120,34 +150,31 @@ func runAgyPreToolUse(stdin io.Reader, socketPath string, env hookEnv) string {
 
 	// Fast path 1: attachment auto-read for `read_file`.
 	if toolName == "read_file" {
-		attPath := agyAttachmentReadPath(args, env.attachmentDirs)
-		if attPath == "" {
-			return AgyPassThroughOutput
+		if attPath := agyAttachmentReadPath(args, env.attachmentDirs); attPath != "" {
+			if checkAgyAttachment(socketPath, callCtx, in.ToolCall.ID, args, attPath, env) {
+				return agyAttachmentOutput
+			}
 		}
-		if checkAgyAttachment(socketPath, callCtx, in.ToolCall.ID, args, attPath, env) {
-			return agyAttachmentOutput
-		}
-		return AgyPassThroughOutput
 	}
 
 	// Fast path 2: root-session `c3-agy-adapter register` auto-approve so new
 	// and reopened sessions arm live push without a repeat Telegram card.
-	// Never auto-approve (or send a spurious approval card for) a peer
-	// conversation running inside another session's agy process (its parent agy
-	// holds an exclusive presence lock for a different conversation).
 	if toolName == "run_command" && agentID == "" && isAgyRegisterCommand(in, args) {
-		if agyOwnerDisagrees(sessionID, env) {
-			return AgyPassThroughOutput
-		}
 		return agyRegisterOutput
 	}
 
-	// Fast path 3: only escalate calls that stall Antigravity's auto mode.
+	// Fast path 3: escalate calls that can stall a Telegram-attached session
+	// on local CLI prompts (BypassSandbox commands, outside-workspace file
+	// ops, C3 MCP tools, and local ask_question).
 	reason := classifyAgyEscalation(in, toolName, args)
 	if reason == "" {
 		return AgyPassThroughOutput
 	}
-	return runAgyApproval(socketPath, callCtx, in.ToolCall.ID, args, reason, now.Add(env.budget), env)
+	budget := env.budget
+	if reason == agyReasonC3MCPTool || reason == agyReasonAskQuestion {
+		budget = min(agyPolicyBudget, budget)
+	}
+	return runAgyApproval(socketPath, callCtx, in.ToolCall.ID, args, reason, now.Add(budget), env)
 }
 
 func readAgyHookInput(stdin io.Reader, deadline time.Time) (agyHookInput, bool) {
@@ -299,7 +326,7 @@ func classifyAgyEscalation(in agyHookInput, toolName string, args json.RawMessag
 		var parsed struct {
 			Path string `json:"Path"`
 		}
-		if json.Unmarshal(args, &parsed) != nil || strings.TrimSpace(parsed.Path) == "" {
+		if json.Unmarshal(args, &parsed) != nil || parsed.Path == "" {
 			return ""
 		}
 		if isPathWithinAgySafeRoots(parsed.Path, in.CWD, in.WorkspacePaths, in.ArtifactDirectoryPath) {
@@ -309,17 +336,76 @@ func classifyAgyEscalation(in agyHookInput, toolName string, args json.RawMessag
 			return agyReasonEditOutsideWS
 		}
 		return agyReasonWriteOutsideWS
+	case "read_file":
+		var parsed struct {
+			Path string `json:"Path"`
+		}
+		if json.Unmarshal(args, &parsed) != nil || parsed.Path == "" {
+			return ""
+		}
+		if isPathWithinAgyReadSafeRoots(parsed.Path, in) {
+			return ""
+		}
+		return agyReasonReadOutsideWS
+	case "ask_question":
+		return agyReasonAskQuestion
+	case "call_mcp_tool":
+		var parsed struct {
+			ServerName string `json:"ServerName"`
+			ToolName   string `json:"ToolName"`
+		}
+		if json.Unmarshal(args, &parsed) == nil && parsed.ServerName == "c3_c3" && slices.Contains(agyC3MCPToolNames, parsed.ToolName) {
+			return agyReasonC3MCPTool
+		}
+	default:
+		if suffix, ok := strings.CutPrefix(toolName, "mcp_c3_c3_"); ok && slices.Contains(agyC3MCPToolNames, suffix) {
+			return agyReasonC3MCPTool
+		}
 	}
 	return ""
 }
 
+// isPathWithinAgyReadSafeRoots extends the workspace/artifact check for
+// read_file to include Antigravity's own read-only plugin/builtin/MCP schema
+// directories (never settings.json or arbitrary home paths) so routine skill
+// and schema reads do not contact the broker or post Telegram cards.
+func isPathWithinAgyReadSafeRoots(targetPath string, in agyHookInput) bool {
+	if isPathWithinAgySafeRoots(targetPath, in.CWD, in.WorkspacePaths, in.ArtifactDirectoryPath) {
+		return true
+	}
+	var extraRoots []string
+	if art := strings.TrimSpace(in.ArtifactDirectoryPath); art != "" {
+		// ArtifactDirectoryPath is typically <appDataDir>/brain/<convID>.
+		brainDir := filepath.Dir(filepath.Clean(art))
+		if filepath.Base(brainDir) == "brain" {
+			appDataDir := filepath.Dir(brainDir)
+			extraRoots = append(extraRoots,
+				filepath.Join(appDataDir, "builtin"),
+				filepath.Join(appDataDir, "mcp"),
+			)
+		}
+	}
+	if pluginRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT")); pluginRoot != "" && filepath.IsAbs(pluginRoot) {
+		extraRoots = append(extraRoots, pluginRoot)
+	}
+	if len(extraRoots) == 0 {
+		return false
+	}
+	return isPathWithinAgySafeRoots(targetPath, in.CWD, extraRoots, "")
+}
+
 func isPathWithinAgySafeRoots(targetPath, cwd string, workspacePaths []string, artifactDir string) bool {
-	p := strings.TrimSpace(targetPath)
+	p := targetPath
 	if p == "" {
 		return true
 	}
+	// Never trim Path before resolution: a trailing-space symlink or padded
+	// relative path is opened verbatim by the host, so fail closed (escalate).
+	if strings.TrimSpace(p) != p {
+		return false
+	}
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(cwd, p)
+		p = joinRawAgyPath(cwd, p)
 	}
 	resolvedTarget, ok := resolvePathWithMissingTail(p)
 	if !ok {
@@ -356,26 +442,57 @@ func isPathWithinAgySafeRoots(targetPath, cwd string, workspacePaths []string, a
 	return false
 }
 
-// resolvePathWithMissingTail resolves symlinks on the deepest existing ancestor
-// of p and re-attaches any non-existent trailing path segments. This catches
-// symlink escapes out of a workspace even when creating a brand-new file.
+func joinRawAgyPath(base, rel string) string {
+	if base == "" {
+		return rel
+	}
+	if strings.HasSuffix(base, string(filepath.Separator)) || (filepath.Separator != '/' && strings.HasSuffix(base, "/")) {
+		return base + rel
+	}
+	return base + string(filepath.Separator) + rel
+}
+
+func hasAgyDotDotSegment(p string) bool {
+	for _, part := range strings.FieldsFunc(p, func(r rune) bool {
+		return r == filepath.Separator || r == '/'
+	}) {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvePathWithMissingTail resolves symlinks on the uncleaned path first
+// (matching OS kernel left-to-right resolution so `<symlink>/..` cannot bypass
+// workspace checks via lexical cleaning). For non-existent paths it fails
+// closed on any ".." segment, dangling symlink, or non-ENOENT Lstat error.
 func resolvePathWithMissingTail(p string) (string, bool) {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved), true
+	}
+	if hasAgyDotDotSegment(p) {
+		return "", false
+	}
 	cleaned := filepath.Clean(p)
 	var tail []string
 	cur := cleaned
 	for {
+		if _, err := os.Lstat(cur); err == nil || !os.IsNotExist(err) {
+			return "", false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
 		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
 			for i := len(tail) - 1; i >= 0; i-- {
 				resolved = filepath.Join(resolved, tail[i])
 			}
 			return filepath.Clean(resolved), true
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return cleaned, true
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
 	}
 }
 
@@ -433,6 +550,10 @@ func runAgyApproval(socketPath string, callCtx ipc.AutoCallContext, toolUseID st
 			return AgyPassThroughOutput
 		case ipc.AutoDecisionNone:
 			switch decision.Outcome {
+			case ipc.AutoOutcomeAutoApproved:
+				return agyPolicyAllowOutput
+			case ipc.AutoOutcomeRedirectToC3:
+				return agyAskRedirectOutput
 			case ipc.AutoOutcomeDenied:
 				return agyDenyOutput
 			case ipc.AutoOutcomeTimedOut:
@@ -448,8 +569,9 @@ func runAgyApproval(socketPath string, callCtx ipc.AutoCallContext, toolUseID st
 
 func consumeAgyGrant(socketPath string, callCtx ipc.AutoCallContext, toolUseID, inputHash string, parentDeadline time.Time, env hookEnv) bool {
 	consumeDeadline := env.now().Add(agyConsumeGrantBudget)
-	if parentDeadline.Before(consumeDeadline) {
-		consumeDeadline = parentDeadline
+	maxDeadline := parentDeadline.Add(agyConsumeGrantMargin)
+	if maxDeadline.Before(consumeDeadline) {
+		consumeDeadline = maxDeadline
 	}
 	if !env.now().Before(consumeDeadline) {
 		return false

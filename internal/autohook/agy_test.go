@@ -252,6 +252,60 @@ func TestAgyPreToolUse_ApprovalOutcomes(t *testing.T) {
 		}
 	})
 
+	t.Run("symlink dotdot traversal outside workspace is escalated", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		outsideSub := filepath.Join(outsideDir, "sub")
+		if err := os.MkdirAll(outsideSub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		outsideSecret := filepath.Join(outsideDir, "secret.txt")
+		if err := os.WriteFile(outsideSecret, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		subLink := filepath.Join(ws, "sublink")
+		if err := os.Symlink(outsideSub, subLink); err != nil {
+			t.Fatal(err)
+		}
+		danglingLink := filepath.Join(ws, "dangling")
+		if err := os.Symlink(filepath.Join(outsideDir, "nonexistent"), danglingLink); err != nil {
+			t.Fatal(err)
+		}
+		trailingSpaceLink := filepath.Join(ws, "ok.txt ")
+		if err := os.Symlink(outsideSecret, trailingSpaceLink); err != nil {
+			t.Fatal(err)
+		}
+		spaceOnlyLink := filepath.Join(ws, " ")
+		if err := os.Symlink(outsideSecret, spaceOnlyLink); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			tool       string
+			target     string
+			wantReason string
+		}{
+			{"read_file", subLink + "/../secret.txt", agyReasonReadOutsideWS},
+			{"write_file", subLink + "/../new.txt", agyReasonWriteOutsideWS},
+			{"read_file", danglingLink, agyReasonReadOutsideWS},
+			{"read_file", trailingSpaceLink, agyReasonReadOutsideWS},
+			{"read_file", " ", agyReasonReadOutsideWS},
+			{"write_file", " " + filepath.Join(ws, "ok.txt"), agyReasonWriteOutsideWS},
+		} {
+			var sawReason string
+			sock := startFakeAgyBroker(t, func(conn *ipc.Conn, hello ipc.HookHelloMsg, frame []byte) {
+				var req ipc.AutoDeniedReq
+				_ = ipc.DecodeStrict(frame, &req)
+				sawReason = req.Reason
+				_ = conn.WriteJSON(ipc.AutoDecisionMsg{Op: ipc.OpAutoDecision, State: ipc.AutoDecisionNone, Outcome: ipc.AutoOutcomeDenied})
+			})
+			argsJSON, _ := json.Marshal(map[string]any{"Path": tc.target})
+			stdin := `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"call_dd","name":"` + tc.tool + `","args":` + string(argsJSON) + `}}`
+			out := runAgyPreToolUse(strings.NewReader(stdin), sock, agyTestEnv(5*time.Second))
+			if out != agyDenyOutput || sawReason != tc.wantReason {
+				t.Fatalf("%s(%q): got out=%q reason=%q, want deny + %q", tc.tool, tc.target, out, sawReason, tc.wantReason)
+			}
+		}
+	})
+
 	t.Run("RunAgyPreToolUse never prints empty stdout when broker missing", func(t *testing.T) {
 		var buf bytes.Buffer
 		RunAgyPreToolUse(strings.NewReader(`{}`), &buf, filepath.Join(t.TempDir(), "missing.sock"))
@@ -542,4 +596,95 @@ func TestAgyPreToolUse_RegisterAutoApproveAndStrictRejections(t *testing.T) {
 			t.Fatalf("matching owner register got %q, want auto_approve", out)
 		}
 	})
+}
+
+func TestAgyPreToolUse_OutsideReadMCPAndAskQuestion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test")
+	}
+	ws := t.TempDir()
+	appData := t.TempDir()
+	art := filepath.Join(appData, "brain", "conv-1")
+	builtinSkill := filepath.Join(appData, "builtin", "skills", "x", "SKILL.md")
+	mcpSchema := filepath.Join(appData, "mcp", "c3_c3", "topics.json")
+	pluginDir := t.TempDir()
+	pluginSkill := filepath.Join(pluginDir, "skills", "c3-attach", "SKILL.md")
+	outsideFile := filepath.Join(t.TempDir(), "hooks.json")
+	t.Setenv("PLUGIN_ROOT", pluginDir)
+
+	var hits atomic.Int32
+	var lastReason string
+	var replyOutcome string
+	sock := startFakeAgyBroker(t, func(conn *ipc.Conn, hello ipc.HookHelloMsg, frame []byte) {
+		hits.Add(1)
+		var req ipc.AutoDeniedReq
+		_ = ipc.DecodeStrict(frame, &req)
+		lastReason = req.Reason
+		_ = conn.WriteJSON(ipc.AutoDecisionMsg{
+			Op:      ipc.OpAutoDecision,
+			State:   ipc.AutoDecisionNone,
+			Outcome: replyOutcome,
+		})
+	})
+
+	// Read-only Antigravity builtin, mcp schema, plugin root, and non-C3 MCP tools pass through with zero broker traffic.
+	safeInputs := []struct {
+		name  string
+		input string
+	}{
+		{"builtin skill", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"artifactDirectoryPath":"` + art + `","toolCall":{"id":"s1","name":"read_file","args":{"Path":"` + builtinSkill + `"}}}`},
+		{"mcp schema", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"artifactDirectoryPath":"` + art + `","toolCall":{"id":"s2","name":"read_file","args":{"Path":"` + mcpSchema + `"}}}`},
+		{"plugin skill", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"artifactDirectoryPath":"` + art + `","toolCall":{"id":"s3","name":"read_file","args":{"Path":"` + pluginSkill + `"}}}`},
+		{"unrelated call_mcp_tool", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"s4","name":"call_mcp_tool","args":{"ServerName":"other","ToolName":"topics"}}}`},
+		{"unrelated eager mcp tool", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"s5","name":"mcp_other_foo","args":{}}}`},
+	}
+	for _, tc := range safeInputs {
+		if out := runAgyPreToolUse(strings.NewReader(tc.input), sock, agyTestEnv(2*time.Second)); out != AgyPassThroughOutput {
+			t.Fatalf("%s got %q, want pass-through", tc.name, out)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("safe reads/non-C3 MCP tools hit broker %d time(s), want 0", hits.Load())
+	}
+
+	// Outside-workspace read_file escalates and honors AutoOutcomeAutoApproved.
+	replyOutcome = ipc.AutoOutcomeAutoApproved
+	outRead := `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"artifactDirectoryPath":"` + art + `","toolCall":{"id":"r1","name":"read_file","args":{"Path":"` + outsideFile + `"}}}`
+	if out := runAgyPreToolUse(strings.NewReader(outRead), sock, agyTestEnv(2*time.Second)); out != agyPolicyAllowOutput {
+		t.Fatalf("outside read policy allow got %q, want %q", out, agyPolicyAllowOutput)
+	}
+	if lastReason != agyReasonReadOutsideWS {
+		t.Fatalf("outside read reason = %q, want %q", lastReason, agyReasonReadOutsideWS)
+	}
+
+	// C3 MCP tools (eager and lazy) escalate with agyReasonC3MCPTool.
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{"eager react", `{"conversationId":"c1","cwd":"` + ws + `","toolCall":{"id":"m1","name":"mcp_c3_c3_react","args":{"message_id":1,"emoji":"ok"}}}`},
+		{"lazy topics", `{"conversationId":"c1","cwd":"` + ws + `","toolCall":{"id":"m2","name":"call_mcp_tool","args":{"ServerName":"c3_c3","ToolName":"topics","Arguments":{}}}}`},
+	} {
+		lastReason = ""
+		if out := runAgyPreToolUse(strings.NewReader(tc.input), sock, agyTestEnv(2*time.Second)); out != agyPolicyAllowOutput {
+			t.Fatalf("%s got %q, want %q", tc.name, out, agyPolicyAllowOutput)
+		}
+		if lastReason != agyReasonC3MCPTool {
+			t.Fatalf("%s reason = %q, want %q", tc.name, lastReason, agyReasonC3MCPTool)
+		}
+	}
+
+	// ask_question redirects cleanly when attached, passes through when unattached (plain none).
+	replyOutcome = ipc.AutoOutcomeRedirectToC3
+	askIn := `{"conversationId":"c1","cwd":"` + ws + `","toolCall":{"id":"a1","name":"ask_question","args":{"questions":[]}}}`
+	if out := runAgyPreToolUse(strings.NewReader(askIn), sock, agyTestEnv(2*time.Second)); out != agyAskRedirectOutput {
+		t.Fatalf("ask_question redirect got %q, want %q", out, agyAskRedirectOutput)
+	}
+	if lastReason != agyReasonAskQuestion {
+		t.Fatalf("ask_question reason = %q, want %q", lastReason, agyReasonAskQuestion)
+	}
+	replyOutcome = ""
+	if out := runAgyPreToolUse(strings.NewReader(askIn), sock, agyTestEnv(2*time.Second)); out != AgyPassThroughOutput {
+		t.Fatalf("unattached ask_question got %q, want pass-through", out)
+	}
 }
