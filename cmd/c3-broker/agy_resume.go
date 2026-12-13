@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -8,12 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"golang.org/x/term"
 )
 
 const agyResumeStartupPrompt = `C3 startup: run c3-agy-adapter register with BypassSandbox=true to arm live push, call fetch_queue(limit="all") only if messages are held, then reply briefly in CLI only (do not message Telegram unless queued messages need an answer) that live push is ready and wait.`
@@ -50,7 +54,11 @@ var agyInheritedEnvKeys = []string{
 // prompt that runs `c3-agy-adapter register` so live push arms automatically
 // instead of sitting in queue-only mode after a reopen.
 func runAgyResume(args []string) error {
-	return runAgyResumeIO(args, os.Stdout, os.Stderr, execAgyCommand)
+	return runAgyResumeFull(args, os.Stdin, isInteractiveTTY(), os.Stdout, os.Stderr, execAgyCommand)
+}
+
+func isInteractiveTTY() bool {
+	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
 type agyExecFn func(dir string, env []string, name string, args ...string) error
@@ -68,6 +76,10 @@ func execAgyCommand(dir string, env []string, name string, args ...string) error
 }
 
 func runAgyResumeIO(args []string, stdout, stderr io.Writer, runner agyExecFn) error {
+	return runAgyResumeFull(args, nil, false, stdout, stderr, runner)
+}
+
+func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, stderr io.Writer, runner agyExecFn) error {
 	fs := flag.NewFlagSet("agy-resume", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	listOnly := fs.Bool("list", false, "list resumable Antigravity sessions")
@@ -99,7 +111,7 @@ func runAgyResumeIO(args []string, stdout, stderr io.Writer, runner agyExecFn) e
 	claims := queryLiveClaimsBestEffort()
 	entries := collectResumableAgySessions(mf, claims, time.Now())
 
-	if *listOnly || *listShort || (len(fs.Args()) == 0 && !*allFlag) {
+	if *listOnly || *listShort {
 		fmt.Fprint(stdout, renderAgyResumeTable(entries))
 		return nil
 	}
@@ -133,6 +145,23 @@ func runAgyResumeIO(args []string, stdout, stderr io.Writer, runner agyExecFn) e
 			fmt.Fprintln(stdout, "No inactive saved Antigravity sessions to resume.")
 			return nil
 		}
+	} else if len(fs.Args()) == 0 {
+		fmt.Fprint(stdout, renderAgyResumeTable(entries))
+		if !interactive || stdin == nil || len(entries) == 0 {
+			return nil
+		}
+		matched, ok, err := promptPickAgySession(entries, mf, stdin, stdout, time.Now())
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		if matched.LiveClaim != nil && !*forceFlag {
+			return fmt.Errorf("topic %q is already held: %s — pass --force to launch anyway",
+				matched.TopicName, liveClaimStateLabel(matched.LiveClaim))
+		}
+		targets = []agyResumeEntry{matched}
 	} else {
 		query := strings.TrimSpace(fs.Args()[0])
 		matched, err := selectAgyResumeTarget(entries, mf, query, time.Now())
@@ -487,15 +516,42 @@ func liveClaimStateLabel(c *ipc.ClaimEntry) string {
 	return fmt.Sprintf("live (%s pid %d)", c.HolderCLI, c.HolderPID)
 }
 
+func promptPickAgySession(entries []agyResumeEntry, mf *mappings.MappingsFile, stdin io.Reader, stdout io.Writer, now time.Time) (agyResumeEntry, bool, error) {
+	fmt.Fprintf(stdout, "\nSelect session [1-%d] (or topic name, q to cancel): ", len(entries))
+	line, err := bufio.NewReader(stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return agyResumeEntry{}, false, fmt.Errorf("read selection: %w", err)
+	}
+	if errors.Is(err, io.EOF) && len(line) == 0 {
+		fmt.Fprintln(stdout)
+		return agyResumeEntry{}, false, nil
+	}
+	choice := strings.TrimSpace(line)
+	if choice == "" || strings.EqualFold(choice, "q") || strings.EqualFold(choice, "quit") {
+		return agyResumeEntry{}, false, nil
+	}
+	if n, convErr := strconv.Atoi(choice); convErr == nil {
+		if n < 1 || n > len(entries) {
+			return agyResumeEntry{}, false, fmt.Errorf("selection %d out of range (1-%d)", n, len(entries))
+		}
+		return entries[n-1], true, nil
+	}
+	matched, selErr := selectAgyResumeTarget(entries, mf, choice, now)
+	if selErr != nil {
+		return agyResumeEntry{}, false, selErr
+	}
+	return matched, true, nil
+}
+
 func renderAgyResumeTable(entries []agyResumeEntry) string {
 	if len(entries) == 0 {
 		return "No resumable Antigravity sessions found in mappings.json.\n"
 	}
 	home, _ := os.UserHomeDir()
-	headers := []string{"TOPIC", "SESSION", "CWD", "LAST ATTACHED", "STATUS"}
+	headers := []string{"#", "TOPIC", "SESSION", "CWD", "LAST ATTACHED", "STATUS"}
 	rows := make([][]string, 0, len(entries))
 	now := time.Now()
-	for _, e := range entries {
+	for i, e := range entries {
 		cwd := e.CWD
 		if home != "" && (cwd == home || strings.HasPrefix(cwd, home+string(filepath.Separator))) {
 			cwd = "~" + cwd[len(home):]
@@ -504,6 +560,7 @@ func renderAgyResumeTable(entries []agyResumeEntry) string {
 			cwd = "-"
 		}
 		rows = append(rows, []string{
+			strconv.Itoa(i + 1),
 			e.TopicName,
 			shortID(e.SessionID),
 			cwd,
@@ -528,8 +585,9 @@ func renderAgyResumeTable(entries []agyResumeEntry) string {
 	for _, r := range rows {
 		writeRow(&b, r, widths)
 	}
-	b.WriteString("\nResume one:  c3-broker agy-resume <topic>\n")
-	b.WriteString("Resume all:  c3-broker agy-resume --all --tmux\n")
+	b.WriteString("\nPick interactively: c3-broker agy-resume\n")
+	b.WriteString("Resume by topic:    c3-broker agy-resume <topic>\n")
+	b.WriteString("Resume all idle:    c3-broker agy-resume --all --tmux\n")
 	return b.String()
 }
 

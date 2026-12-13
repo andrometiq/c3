@@ -149,6 +149,242 @@ func TestInstallAgyIntoHome_WritesValidConfigPlugin(t *testing.T) {
 			t.Fatalf("skill %s still contains Claude-only MCP tool prefix", skill.Name)
 		}
 	}
+
+	// settings.json auto-configured with c3-broker agy-title when absent.
+	sRaw, err := os.ReadFile(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"))
+	if err != nil {
+		t.Fatalf("missing auto-configured settings.json: %v", err)
+	}
+	var st struct {
+		Title struct {
+			Type    string `json:"type"`
+			Command string `json:"command"`
+		} `json:"title"`
+	}
+	if err := json.Unmarshal(sRaw, &st); err != nil {
+		t.Fatalf("settings.json invalid JSON: %v", err)
+	}
+	if st.Title.Type != "command" || st.Title.Command != "c3-broker agy-title" {
+		t.Fatalf("unexpected auto-configured title: %+v", st.Title)
+	}
+}
+
+func TestConfigureAgyTitleSetting_PreservesExistingAndFailsSafe(t *testing.T) {
+	// 1. Existing settings without "title": preserves other keys and adds "title".
+	t.Run("preserves existing keys and adds title", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "settings.json")
+		if err := os.WriteFile(path, []byte("{\n  \"toolPermission\": \"proceed-in-sandbox\",\n  \"model\": \"test-model\"\n}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		status, warn := configureAgyTitleSetting(home)
+		if warn != "" || !strings.Contains(status, "configured") {
+			t.Fatalf("status=%q warn=%q, want configured", status, warn)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["toolPermission"] != "proceed-in-sandbox" || doc["model"] != "test-model" {
+			t.Fatalf("lost existing settings keys: %+v", doc)
+		}
+		titleMap, ok := doc["title"].(map[string]any)
+		if !ok || titleMap["type"] != "command" || titleMap["command"] != "c3-broker agy-title" {
+			t.Fatalf("unexpected title block: %+v", doc["title"])
+		}
+		// Second run is idempotent and reports already configured.
+		status2, warn2 := configureAgyTitleSetting(home)
+		if warn2 != "" || !strings.Contains(status2, "already configured") {
+			t.Fatalf("second run status=%q warn=%q, want already configured", status2, warn2)
+		}
+	})
+
+	// 2. Existing custom "title": never overwritten.
+	t.Run("never overwrites custom title", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "settings.json")
+		orig := "{\n  \"title\": {\n    \"type\": \"command\",\n    \"command\": \"my-custom-title\"\n  }\n}\n"
+		if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		status, warn := configureAgyTitleSetting(home)
+		if warn != "" || !strings.Contains(status, "kept existing") {
+			t.Fatalf("status=%q warn=%q, want kept existing", status, warn)
+		}
+		after, _ := os.ReadFile(path)
+		if string(after) != orig {
+			t.Fatalf("custom settings.json was modified:\ngot:  %q\nwant: %q", string(after), orig)
+		}
+	})
+
+	// 3. Invalid JSON: left untouched, returns non-fatal warning.
+	t.Run("leaves invalid json untouched", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "settings.json")
+		orig := "{ // comment\n  not-valid-json\n}\n"
+		if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, warn := configureAgyTitleSetting(home)
+		if warn == "" {
+			t.Fatal("expected warning for unparseable settings.json")
+		}
+		after, _ := os.ReadFile(path)
+		if string(after) != orig {
+			t.Fatalf("invalid settings.json was overwritten: %q", string(after))
+		}
+	})
+
+	// 4. Symlinked settings.json: left untouched, returns non-fatal warning.
+	t.Run("skips symlinked settings.json", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "dotfiles-settings.json")
+		orig := "{}\n"
+		if err := os.WriteFile(target, []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "settings.json")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		_, warn := configureAgyTitleSetting(home)
+		if warn == "" || !strings.Contains(warn, "symlink") {
+			t.Fatalf("warn=%q, want symlink warning", warn)
+		}
+		fi, err := os.Lstat(link)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink was replaced: %v %v", fi, err)
+		}
+	})
+
+	// 5. Revert removes ONLY C3's agy-title entry while preserving all other keys and custom titles.
+	t.Run("revert removes only c3 agy-title and preserves other keys", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "settings.json")
+		if err := os.WriteFile(path, []byte("{\n  \"toolPermission\": \"always-proceed\"\n}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, warn := configureAgyTitleSetting(home); warn != "" {
+			t.Fatalf("configure warn=%q", warn)
+		}
+		status, warn := revertAgyTitleSetting(home)
+		if warn != "" || !strings.Contains(status, "reverted") {
+			t.Fatalf("revert status=%q warn=%q, want reverted", status, warn)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := doc["title"]; exists {
+			t.Fatalf("expected title key to be removed, got %+v", doc)
+		}
+		if doc["toolPermission"] != "always-proceed" {
+			t.Fatalf("revert dropped sibling key: %+v", doc)
+		}
+		// Custom title must NOT be touched by revert.
+		custom := "{\n  \"title\": {\n    \"type\": \"command\",\n    \"command\": \"custom-title\"\n  }\n}\n"
+		if err := os.WriteFile(path, []byte(custom), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		status2, warn2 := revertAgyTitleSetting(home)
+		if warn2 != "" || !strings.Contains(status2, "kept existing") {
+			t.Fatalf("revert custom status=%q warn=%q, want kept existing", status2, warn2)
+		}
+		after, _ := os.ReadFile(path)
+		if string(after) != custom {
+			t.Fatalf("revert modified custom title: %q", string(after))
+		}
+	})
+
+	// 6. Sibling HTML-special characters (&, <, >) are preserved unescaped and file mode is preserved.
+	t.Run("preserves unescaped sibling values and file permissions", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "settings.json")
+		if err := os.WriteFile(path, []byte("{\n  \"allow\": [\"echo a && echo b 2>&1\"]\n}\n"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if _, warn := configureAgyTitleSetting(home); warn != "" {
+			t.Fatalf("warn=%q", warn)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), `\u0026`) || strings.Contains(string(raw), `\u003e`) {
+			t.Fatalf("HTML-escaped sibling setting:\n%s", string(raw))
+		}
+		if !strings.Contains(string(raw), `echo a && echo b 2>&1`) {
+			t.Fatalf("missing verbatim sibling command:\n%s", string(raw))
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o640 {
+			t.Fatalf("mode = %v err=%v, want 0640", fi.Mode().Perm(), err)
+		}
+	})
+
+	// 7. CLI flag validation and --revert-title error propagation.
+	t.Run("runInstallAgyIntoHome flags and revert errors", func(t *testing.T) {
+		home := t.TempDir()
+		if err := runInstallAgyIntoHome([]string{"--no-title", "--revert-title"}, home); err == nil {
+			t.Fatal("expected error for conflicting --no-title and --revert-title")
+		}
+		if err := runInstallAgyIntoHome([]string{"extra"}, home); err == nil {
+			t.Fatal("expected error for unexpected positional arg")
+		}
+		// --no-title installs plugin without creating settings.json.
+		if err := runInstallAgyIntoHome([]string{"--no-title"}, home); err != nil {
+			t.Fatalf("--no-title err = %v", err)
+		}
+		settingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+		if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
+			t.Fatalf("--no-title unexpectedly created settings.json: %v", err)
+		}
+		// --revert-title on missing file is a clean no-op (exit 0).
+		if err := runInstallAgyIntoHome([]string{"--revert-title"}, home); err != nil {
+			t.Fatalf("--revert-title on missing file err = %v", err)
+		}
+		// --revert-title on invalid JSON must return a non-nil error.
+		if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(settingsPath, []byte("{bad-json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runInstallAgyIntoHome([]string{"--revert-title"}, home); err == nil {
+			t.Fatal("expected non-nil error for --revert-title on invalid JSON")
+		}
+	})
 }
 
 func TestRunSessionHook_AntigravityJSONAndOwnerHandoff(t *testing.T) {

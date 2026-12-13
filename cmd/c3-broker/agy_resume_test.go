@@ -283,3 +283,123 @@ func TestAgyResume_MultiRouteWebPrefersTelegramAndDisambiguatesTmux(t *testing.T
 		t.Fatalf("tmuxSessions = %v, want [c3-agy-ops-one c3-agy-ops-one-bbbb2222]", tmuxSessions)
 	}
 }
+
+func TestAgyResume_InteractiveNumberPicker(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	workDir := t.TempDir()
+	now := time.Now().UTC()
+	tidA := int64(61)
+	tidB := int64(62)
+
+	mf := &mappings.MappingsFile{
+		SchemaVersion: 1,
+		Channels: map[string]mappings.ChannelConfig{
+			"telegram": {
+				DefaultGroup: "main",
+				Topics: []mappings.Topic{
+					{ChatID: -100, TopicID: tidA, Name: "first-topic", Group: "main"},
+					{ChatID: -100, TopicID: tidB, Name: "second-topic", Group: "main"},
+				},
+			},
+		},
+		SessionAttachmentsByCLI: map[string]map[string]mappings.SessionAttachment{
+			"agy": {
+				"11111111-first": {
+					Channel: "telegram", ChatID: -100, TopicID: &tidA, Name: "first-topic",
+					CWD: workDir, LastAttachedAt: now.Add(-1 * time.Minute),
+				},
+				"22222222-second": {
+					Channel: "telegram", ChatID: -100, TopicID: &tidB, Name: "second-topic",
+					CWD: workDir, LastAttachedAt: now.Add(-5 * time.Minute),
+				},
+			},
+		},
+	}
+	mpath := writeResumeTestMappings(t, mf)
+
+	var launched [][]string
+	runner := func(dir string, env []string, name string, args ...string) error {
+		launched = append(launched, append([]string{name}, args...))
+		return nil
+	}
+
+	// 1. Selecting "2" launches the second session.
+	var out, errBuf bytes.Buffer
+	if err := runAgyResumeFull([]string{"--mappings", mpath}, strings.NewReader("2\n"), true, &out, &errBuf, runner); err != nil {
+		t.Fatalf("interactive pick 2 err = %v", err)
+	}
+	if len(launched) != 1 || launched[0][0] != "agy" || !strings.Contains(strings.Join(launched[0], " "), "--resume 22222222-second") {
+		t.Fatalf("launched = %v, want agy --resume 22222222-second", launched)
+	}
+
+	// 2. Selecting "1" with --tmux launches in tmux.
+	launched = nil
+	out.Reset()
+	if err := runAgyResumeFull([]string{"--mappings", mpath, "--tmux"}, strings.NewReader("1\n"), true, &out, &errBuf, runner); err != nil {
+		t.Fatalf("interactive --tmux pick 1 err = %v", err)
+	}
+	if len(launched) != 1 || launched[0][0] != "tmux" || !strings.Contains(strings.Join(launched[0], " "), "-s c3-agy-first-topic") {
+		t.Fatalf("launched = %v, want tmux c3-agy-first-topic", launched)
+	}
+
+	// 3. Typing "q" cancels cleanly with 0 launches.
+	launched = nil
+	out.Reset()
+	if err := runAgyResumeFull([]string{"--mappings", mpath}, strings.NewReader("q\n"), true, &out, &errBuf, runner); err != nil {
+		t.Fatalf("cancel err = %v", err)
+	}
+	if len(launched) != 0 {
+		t.Fatalf("cancel launched %v", launched)
+	}
+
+	// 4. Out-of-range number errors cleanly with 0 launches.
+	launched = nil
+	if err := runAgyResumeFull([]string{"--mappings", mpath}, strings.NewReader("9\n"), true, &out, &errBuf, runner); err == nil {
+		t.Fatal("expected out-of-range error, got nil")
+	}
+	if len(launched) != 0 {
+		t.Fatalf("out-of-range launched %v", launched)
+	}
+
+	// 5. --list stays strictly non-interactive even on a TTY with queued input.
+	launched = nil
+	out.Reset()
+	if err := runAgyResumeFull([]string{"--mappings", mpath, "--list"}, strings.NewReader("1\n"), true, &out, &errBuf, runner); err != nil {
+		t.Fatalf("--list on TTY err = %v", err)
+	}
+	if len(launched) != 0 || strings.Contains(out.String(), "Select session") {
+		t.Fatalf("--list prompted or launched on TTY: launched=%v out=%q", launched, out.String())
+	}
+
+	// 6. Non-TTY bare call prints table only and never prompts.
+	launched = nil
+	out.Reset()
+	if err := runAgyResumeFull([]string{"--mappings", mpath}, strings.NewReader("1\n"), false, &out, &errBuf, runner); err != nil {
+		t.Fatalf("non-TTY bare err = %v", err)
+	}
+	if len(launched) != 0 || strings.Contains(out.String(), "Select session") {
+		t.Fatalf("non-TTY bare prompted or launched: launched=%v out=%q", launched, out.String())
+	}
+
+	// 7. Pure EOF and blank Enter cancel cleanly with 0 launches.
+	for _, input := range []string{"", "\n"} {
+		launched = nil
+		out.Reset()
+		if err := runAgyResumeFull([]string{"--mappings", mpath}, strings.NewReader(input), true, &out, &errBuf, runner); err != nil {
+			t.Fatalf("input %q err = %v", input, err)
+		}
+		if len(launched) != 0 {
+			t.Fatalf("input %q launched %v", input, launched)
+		}
+	}
+
+	// 8. --dry-run on interactive pick prints command without launching.
+	launched = nil
+	out.Reset()
+	if err := runAgyResumeFull([]string{"--mappings", mpath, "--dry-run"}, strings.NewReader("1\n"), true, &out, &errBuf, runner); err != nil {
+		t.Fatalf("interactive --dry-run err = %v", err)
+	}
+	if len(launched) != 0 || !strings.Contains(out.String(), "--resume 11111111-first") {
+		t.Fatalf("interactive --dry-run launched=%v out=%q", launched, out.String())
+	}
+}
