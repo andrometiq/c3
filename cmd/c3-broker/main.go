@@ -4,6 +4,7 @@
 //	c3-broker setup       — interactive config; calls Telegram getMe; writes mappings.json
 //	c3-broker status      — read-only health check
 //	c3-broker web link    — mint a web login link and deliver it by Telegram DM
+//	c3-broker board share|shares|revoke — manage shareable public Magic Links for a board
 //	c3-broker validate    — parse + validate mappings.json
 //	c3-broker release CWD — drop the claim on a route bound to CWD
 //	c3-broker reload-config — re-read mappings.json without dropping live claims (running broker only)
@@ -188,6 +189,12 @@ func main() {
 		case "web":
 			if err := runWeb(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "c3-broker web: %v\n", err)
+				os.Exit(exitFailure)
+			}
+			return
+		case "board":
+			if err := runBoard(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker board: %v\n", err)
 				os.Exit(exitFailure)
 			}
 			return

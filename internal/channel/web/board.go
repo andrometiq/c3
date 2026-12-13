@@ -51,6 +51,9 @@ const boardWaitingRecheck = 2 * time.Second
 // boardRecording is a recording waiting for its next part.
 type boardRecording struct {
 	part, from string
+	guestLabel string
+	shareID    string
+	senderID   string
 	segment    int // the part it waits after
 	stop       func() bool
 }
@@ -83,10 +86,11 @@ type boardState struct {
 }
 
 type boardStream struct {
-	viewer string
-	events chan boardEvent
-	done   chan struct{}
-	once   sync.Once
+	viewer  string
+	isOwner bool
+	events  chan boardEvent
+	done    chan struct{}
+	once    sync.Once
 }
 
 type boardEvent struct {
@@ -367,7 +371,7 @@ func (b *boardChannel) SendTyping(chatID int64, threadID *int64) error {
 		return errors.New("board: boards have no topics")
 	}
 	return b.withOpenBoard(chatID, func(board *boardState) error {
-		board.broadcast(board.statusEvent(true))
+		board.broadcastStatus(true)
 		return nil
 	})
 }
@@ -526,7 +530,7 @@ func (b *boardChannel) SetRouteHolder(chatID int64, topicID *int64, holder *chan
 	}
 	err := b.withBoard(chatID, func(board *boardState) error {
 		board.holder = current
-		board.broadcast(board.statusEvent(false))
+		board.broadcastStatus(false)
 		return nil
 	})
 	if err == nil {
@@ -555,7 +559,7 @@ func (b *boardChannel) applyWaiting(number int64, count int) {
 	_ = b.withBoard(number, func(board *boardState) error {
 		if board.waiting != count {
 			board.waiting = count
-			board.broadcast(board.statusEvent(false))
+			board.broadcastStatus(false)
 		}
 		if count > 0 && board.holder != nil && !board.record.Closed && !board.isWaitingRechecked {
 			board.isWaitingRechecked = true
@@ -717,9 +721,19 @@ func (b *boardChannel) endRecording(number int64, key string, recording *boardRe
 		if board.record.Closed {
 			return b.appendLocked(board, entry)
 		}
+		sender := c3types.Sender{UserID: b.web.operatorID, Username: recording.from}
+		line := fmt.Sprintf("[board %s · %s · msg %d] %s", board.name, recording.part, entry.ID, entry.Text)
+		if recording.guestLabel != "" {
+			username := recording.guestLabel
+			if recording.senderID != "" {
+				username = recording.senderID
+			}
+			sender = c3types.Sender{UserID: 0, Username: username}
+			line = fmt.Sprintf("[board %s · %s · msg %d · guest %q] %s", board.name, recording.part, entry.ID, recording.guestLabel, entry.Text)
+		}
 		inbound = &c3types.Inbound{Channel: channel.BoardChannelName, ChatID: number, MessageID: entry.ID, Timestamp: b.web.now(),
-			Sender: c3types.Sender{UserID: b.web.operatorID, Username: recording.from}, ConvKind: c3types.ConvKindDM, Kind: c3types.InboundMessage,
-			V: c3types.InboundRecordVersion, Text: fmt.Sprintf("[board %s · %s · msg %d] %s", board.name, recording.part, entry.ID, entry.Text)}
+			Sender: sender, ConvKind: c3types.ConvKindDM, Kind: c3types.InboundMessage,
+			V: c3types.InboundRecordVersion, Text: line, Guest: recording.guestLabel, GuestShareID: recording.shareID, GuestSenderID: recording.senderID}
 		return nil
 	})
 	if host, _ := b.boardHost(); err == nil && inbound != nil && host != nil {
@@ -791,14 +805,41 @@ func (board *boardState) entry(id int64) (boardLogEntry, bool) {
 }
 
 func (board *boardState) statusEvent(isTyping bool) boardEvent {
-	var holder any
-	if board.holder != nil {
-		holder = map[string]string{"cli": board.holder.CLI, "cwd": board.holder.CWD}
-	}
-	return jsonEvent("status", map[string]any{
+	return board.statusEventFor(isTyping, true)
+}
+
+func (board *boardState) statusEventFor(isTyping, includeHolder bool) boardEvent {
+	payload := map[string]any{
 		"live": board.holder != nil, "waiting": board.waiting, "closed": board.record.Closed,
-		"typing": isTyping, "holder": holder,
-	})
+		"typing": isTyping,
+	}
+	if includeHolder {
+		var holder any
+		if board.holder != nil {
+			holder = map[string]string{"cli": board.holder.CLI, "cwd": board.holder.CWD}
+		}
+		payload["holder"] = holder
+	}
+	return jsonEvent("status", payload)
+}
+
+// broadcastStatus sends holder metadata only to owner streams so local CLI and
+// filesystem paths are never exposed to shared guests. b.mu held.
+func (board *boardState) broadcastStatus(isTyping bool) {
+	ownerEvent := board.statusEventFor(isTyping, true)
+	guestEvent := board.statusEventFor(isTyping, false)
+	for stream := range board.streams {
+		event := ownerEvent
+		if !stream.isOwner {
+			event = guestEvent
+		}
+		select {
+		case stream.events <- event:
+		default:
+			stream.close()
+			delete(board.streams, stream)
+		}
+	}
 }
 
 // entryEvent names a viewer's action "action" and every other entry by op,

@@ -4,6 +4,51 @@
 (() => {
   "use strict";
 
+  // In-memory Web Storage shim for opaque sandboxed iframes (no allow-same-origin) so
+  // HTML apps using localStorage/sessionStorage work smoothly without throwing SecurityError.
+  const makeMemoryStorage = () => {
+    const store = new Map();
+    const api = {
+      get length() { return store.size; },
+      key(index) { return [...store.keys()][Number(index)] ?? null; },
+      getItem(key) { const k = String(key); return store.has(k) ? store.get(k) : null; },
+      setItem(key, value) { store.set(String(key), String(value)); },
+      removeItem(key) { store.delete(String(key)); },
+      clear() { store.clear(); },
+    };
+    return new Proxy(api, {
+      get(target, prop) {
+        if (prop in target) return typeof target[prop] === "function" ? target[prop].bind(target) : target[prop];
+        return typeof prop === "string" && store.has(prop) ? store.get(prop) : undefined;
+      },
+      set(target, prop, value) {
+        if (typeof prop === "string" && !(prop in target)) { store.set(prop, String(value)); return true; }
+        return false;
+      },
+      deleteProperty(target, prop) {
+        if (typeof prop === "string" && !(prop in target)) { store.delete(prop); return true; }
+        return false;
+      },
+      has(target, prop) { return prop in target || (typeof prop === "string" && store.has(prop)); },
+      ownKeys() { return [...store.keys()]; },
+      getOwnPropertyDescriptor(target, prop) {
+        if (typeof prop === "string" && store.has(prop)) {
+          return { enumerable: true, configurable: true, value: store.get(prop) };
+        }
+        return undefined;
+      },
+    });
+  };
+  for (const storageName of ["localStorage", "sessionStorage"]) {
+    try {
+      if (!window[storageName]) throw new Error("missing");
+    } catch {
+      try {
+        Object.defineProperty(window, storageName, { value: makeMemoryStorage(), configurable: true });
+      } catch { /* host prevented redefining */ }
+    }
+  }
+
   const SDK_SCRIPT = document.currentScript; // C3's own script, which a live page update never touches
   const KINDS = ["message", "edit", "reaction", "action", "update", "status", "voice", "speech", "chat", "reveal"];
   const CONTROLS = "a[href], button, input, select, textarea, label, summary, [contenteditable]";
@@ -249,7 +294,7 @@
 
   /** Thrown when a change can't be patched in place: a script changed, moved or came in new (it must run). */
   class NeedsReload extends Error {}
-  const MORPH_FLASHES = 12;
+  const MORPH_FLASHES = 4;
   const isDataScript = (node) => node.localName === "script" && /^application\/(?:ld\+)?json$/i.test(node.getAttribute("type") ?? "");
   const isScript = (node) => node.nodeType === Node.ELEMENT_NODE && node.localName === "script" && !isDataScript(node);
   /** A node's children the morph works on: never C3's own script or style, nor blank text in head (where C3's inlined
@@ -684,7 +729,7 @@
     });
     const container = containerOf(bounds, elements, probes);
     if (!elements.length && container && container !== document.body && container !== document.documentElement) elements = [container];
-    for (const element of elements.slice(0, PENCIL.elements)) flash(element);
+    for (const element of elements.slice(0, MORPH_FLASHES)) flash(element);
     const view = (element) => element && { ...describe(element), ...(covered.has(element) && { coverage: Math.round(covered.get(element) * 100) / 100 }) };
     const parts = new Set(elements.map((element) => partOf(element)?.getAttribute("data-c3-part") ?? null));
     return {
@@ -1046,6 +1091,43 @@
       const bg = !isTransparent(bodyBg) ? bodyBg : !isTransparent(htmlBg) ? htmlBg : fallbackBg;
 
       const clone = document.documentElement.cloneNode(true);
+      // Freeze settled animation states and preserve inner scroll offsets while live/clone elements align 1:1.
+      const liveEls = document.documentElement.querySelectorAll("*");
+      const cloneEls = clone.querySelectorAll("*");
+      const elCount = Math.min(liveEls.length, cloneEls.length);
+      const animatedTargets = new Set();
+      for (const anim of document.getAnimations?.() ?? []) {
+        if (anim.effect?.target instanceof Element) animatedTargets.add(anim.effect.target);
+      }
+      for (let i = 0; i < elCount; i++) {
+        const live = liveEls[i], copy = cloneEls[i];
+        if (animatedTargets.has(live)) {
+          const cs = getComputedStyle(live);
+          copy.style.opacity = cs.opacity;
+          if (cs.transform && cs.transform !== "none") copy.style.transform = cs.transform;
+        }
+        if (live !== document.body && (live.scrollTop > 0 || live.scrollLeft > 0)) {
+          const cs = getComputedStyle(live);
+          if (cs.overflowY !== "visible" || cs.overflowX !== "visible") {
+            copy.style.overflow = "hidden";
+            for (const child of copy.children) {
+              const prev = child.style.transform;
+              const shift = `translate(${-live.scrollLeft}px, ${-live.scrollTop}px)`;
+              child.style.transform = prev ? `${shift} ${prev}` : shift;
+            }
+          }
+        }
+      }
+
+      // Inject an override stylesheet so SVG foreignObject renders settled visual states instead of keyframe t = 0
+      // (which otherwise hides elements with entrance animations like `from { opacity: 0 }`).
+      const freezeStyle = document.createElement("style");
+      freezeStyle.setAttribute("data-c3-crop-freeze", "1");
+      freezeStyle.textContent = "*, *::before, *::after { animation: none !important; transition: none !important; }";
+      const cloneHead = clone.querySelector("head");
+      if (cloneHead) cloneHead.appendChild(freezeStyle);
+      else clone.prepend(freezeStyle);
+
       // Remove scripts/embeds and sanitize non-data img src so SVG foreignObject never taints the offscreen canvas.
       for (const s of clone.querySelectorAll("script, iframe, object, embed")) s.remove();
       for (const im of clone.querySelectorAll("img[src]")) {
@@ -1094,19 +1176,21 @@
         } catch { /* tainted canvas: keep blank */ }
       }
 
-      const docH = Math.max(innerHeight, document.documentElement.scrollHeight);
+      const vw = Math.max(1, innerWidth), vh = Math.max(1, innerHeight);
+      const docH = Math.max(vh, document.documentElement.scrollHeight);
       clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
-      clone.style.width = `${innerWidth}px`;
+      clone.style.width = `${vw}px`;
       clone.style.minHeight = `${docH}px`;
       clone.style.overflow = "visible";
-      clone.style.transform = `translate(${-(x + scrollX)}px, ${-(y + scrollY)}px)`;
-      clone.style.transformOrigin = "0 0";
-      clone.style.background = bg;
+      if (scrollX || scrollY) {
+        clone.style.transform = `translate(${-scrollX}px, ${-scrollY}px)`;
+        clone.style.transformOrigin = "0 0";
+      }
 
       const serialized = new XMLSerializer().serializeToString(clone).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${vw}" height="${vh}" viewBox="0 0 ${vw} ${vh}">` +
         `<rect width="100%" height="100%" fill="${bg}"/>` +
-        `<foreignObject x="0" y="0" width="${w}" height="${h}">${serialized}</foreignObject></svg>`;
+        `<foreignObject x="0" y="0" width="${vw}" height="${vh}">${serialized}</foreignObject></svg>`;
       const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
       const img = await new Promise((resolve, reject) => {
@@ -1124,7 +1208,7 @@
       if (!ctx) return noCrop();
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, outW, outH);
-      ctx.drawImage(img, 0, 0, outW, outH);
+      ctx.drawImage(img, x, y, w, h, 0, 0, outW, outH);
 
       // Draw the user's Magic Pencil contour/rectangle overlay onto the crop so both user & agent see the exact mark.
       const isStroke = isOpenStroke(kind, points, rawBounds);
@@ -1147,10 +1231,9 @@
       ctx.restore();
 
       const toBlob = (mime, quality) => new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
-      let blob = await toBlob("image/webp", 0.85);
-      if (!blob || (blob.type !== "image/webp" && blob.type !== "image/png")) blob = await toBlob("image/png");
-      if (!blob) return noCrop();
-      if (blob.size > PENCIL.cropMaxBytes) blob = await toBlob("image/webp", 0.6);
+      let blob = await toBlob("image/png");
+      if (!blob || blob.size > PENCIL.cropMaxBytes) blob = await toBlob("image/webp", 0.85);
+      if (!blob || blob.size > PENCIL.cropMaxBytes) blob = await toBlob("image/webp", 0.6);
       if (!blob || blob.size > PENCIL.cropMaxBytes) return noCrop();
       const mime = blob.type === "image/webp" ? "image/webp" : "image/png";
       const bytes = await blob.arrayBuffer();
@@ -1160,7 +1243,7 @@
 
   /** A short outline on a part C3 just changed or brought into view. */
   const flash = (element) => element.animate([{ outline: "3px solid #d4a72c", outlineOffset: "2px" }, { outline: "3px solid transparent", outlineOffset: "2px" }],
-    { duration: 1200, easing: "ease-out" });
+    { duration: 700, easing: "ease-out" });
 
   /** The shell asks for part to be shown (the owner picked its unread reply in the panel; its chat opens there). A
    *  c3.on("reveal") handler that returns true has shown it; else the part's element scrolls to the top and flashes. */

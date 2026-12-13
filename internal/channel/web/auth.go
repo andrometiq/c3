@@ -216,6 +216,14 @@ func clearSessionCookie(w http.ResponseWriter) {
 }
 
 func (c *Channel) sameOrigin(r *http.Request) bool {
+	if isPublicShareRequest(r) {
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			allowed := c.publicShareOrigin()
+			return allowed != "" && normalizeOrigin(origin) == allowed
+		}
+		return r.Header.Get("Sec-Fetch-Site") == "same-origin"
+	}
 	origin := r.Header.Get("Origin")
 	if origin != "" {
 		return c.allowedOrigin[normalizeOrigin(origin)]
@@ -224,6 +232,14 @@ func (c *Channel) sameOrigin(r *http.Request) bool {
 }
 
 func (c *Channel) eventsOriginAllowed(r *http.Request) bool {
+	if isPublicShareRequest(r) {
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		allowed := c.publicShareOrigin()
+		return allowed != "" && normalizeOrigin(origin) == allowed
+	}
 	origin := r.Header.Get("Origin")
 	return origin == "" || c.allowedOrigin[normalizeOrigin(origin)]
 }

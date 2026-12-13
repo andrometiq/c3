@@ -143,5 +143,9 @@ func cloneChannelConfig(cc ChannelConfig) ChannelConfig {
 		v := *cc.RichInbound
 		out.RichInbound = &v
 	}
+	if cc.PublicShare != nil {
+		ps := *cc.PublicShare
+		out.PublicShare = &ps
+	}
 	return out
 }

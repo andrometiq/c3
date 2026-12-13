@@ -39,11 +39,11 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	}
 	// .src assignments are strictly: (1) player's board audio, (2) tray blob preview, (3) applyMediaSrc (checked shell
 	// blob: or /board/{name}/media/<positive-int>), and (4) the frame's own page URL.
-	if sources := regexp.MustCompile(`\.src\s*=[^=][^\n]*`).FindAllString(shell, -1); strings.Join(sources, " ") != ".src = `${base}/audio/${name}`; .src = url; .src = url; .src = pageURL();" {
+	if sources := regexp.MustCompile(`\.src\s*=[^=][^\n]*`).FindAllString(shell, -1); strings.Join(sources, " ") != ".src = `${base}/audio/${name}${shareQuery}`; .src = url; .src = url; .src = pageURL();" {
 		t.Errorf("board.js .src assignments = %q, want only the player's board audio, tray preview, applyMediaSrc and the frame's own page URL", sources)
 	}
 	applyMedia := functionBody(t, shell, "function applyMediaSrc(")
-	if !strings.Contains(applyMedia, "const isMedia = url.startsWith(`${base}/media/`) && /^[1-9]\\d*$/.test(url.slice(base.length + 7));") ||
+	if !strings.Contains(applyMedia, "const isMedia = raw.startsWith(`${base}/media/`) && /^[1-9]\\d*$/.test(raw.slice(base.length + 7));") ||
 		!strings.Contains(applyMedia, `if (!url || (!url.startsWith("blob:") && !isMedia)) return false;`) ||
 		!strings.Contains(applyMedia, "img.src = url;") {
 		t.Error("applyMediaSrc does not restrict image .src strictly to shell blob: URLs or numeric /media/{id}")
@@ -92,8 +92,10 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	if regexp.MustCompile(`(?i)\son\w+\s*=`).MatchString(html) || strings.Contains(html, "://") || strings.Contains(html, "srcdoc") {
 		t.Error("board.html carries an inline handler, an outside URL or srcdoc")
 	}
-	if frames := regexp.MustCompile(`<iframe[^>]*>`).FindAllString(html, -1); len(frames) != 1 || !strings.Contains(frames[0], `sandbox="allow-scripts"`) || strings.Contains(frames[0], " src=") {
-		t.Errorf("board.html frames = %q, want one sandboxed frame whose src only the shell sets", frames)
+	if frames := regexp.MustCompile(`<iframe[^>]*>`).FindAllString(html, -1); len(frames) != 1 ||
+		!strings.Contains(frames[0], `sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"`) ||
+		strings.Contains(frames[0], "allow-same-origin") || strings.Contains(frames[0], " src=") {
+		t.Errorf("board.html frames = %q, want one sandboxed frame (without allow-same-origin) whose src only the shell sets", frames)
 	}
 }
 

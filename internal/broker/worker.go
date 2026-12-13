@@ -1262,6 +1262,9 @@ func (w *RouteWorker) forwardOrFallback(ctx context.Context, in *c3types.Inbound
 // idsKnown says the caller enumerated the appended lines exactly, so
 // len(coveredIDs) — including ZERO — is authoritative for this push.
 func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inbound, sources []inboundOccurrence, covered int, coveredIDs []string, idsKnown bool) {
+	if in != nil && !in.IsEvent() && in.Channel == channel.BoardChannelName {
+		w.broker.mirrorBoardInboundToTelegram(w.key, in)
+	}
 	defer func() {
 		if !in.IsEvent() {
 			w.broker.evaluateNotices(w.key, true)

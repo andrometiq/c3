@@ -380,10 +380,13 @@ func TestLintWarnsButNeverRefuses(t *testing.T) {
 		t.Fatalf("the warned page was not stored as the current page: %q/%v", served, err)
 	}
 	logged := host.logText()
-	for _, want := range []string{"storage", "network", "outside URL", "form", "new windows"} {
+	for _, want := range []string{"network", "outside URL", "form", "new windows"} {
 		if !strings.Contains(logged, want) {
 			t.Fatalf("lint log %q lacks %q", logged, want)
 		}
+	}
+	if strings.Contains(logged, "uses browser storage") {
+		t.Fatalf("lint log %q unexpectedly warned about shimmed browser storage", logged)
 	}
 	waitFor(t, func() bool { _, body := stream.snapshot(); return strings.Contains(body, "event: notice") })
 	if _, body := stream.snapshot(); strings.Count(body, "event: notice") != 1 {

@@ -34,7 +34,7 @@ const (
 	boardActBodyLimit  = 256 << 10
 	boardClientIDBytes = 128
 	boardEmojiMaxBytes = 32
-	boardPageCSP       = documentContentSecurityPolicy + "; connect-src 'none'"
+	boardPageCSP       = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; connect-src 'none'; sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
 	// The shell holds the cookie and shows agent strings, so it runs only its
 	// own script file: no inline script or event handlers. blob: images and
 	// media are the owner's own files, previewed before they are sent.
@@ -103,6 +103,9 @@ type boardAct struct {
 	Selection    *pencilSelection `json:"selection,omitempty"`
 	RefSelection json.RawMessage  `json:"-"`
 	RefCrop      *boardMediaRef   `json:"-"`
+	// GuestLabel is stamped server-side from an authenticated board share; never
+	// decoded from client JSON.
+	GuestLabel string `json:"-"`
 }
 
 // boardFields are the fields an op needs and the ones it may add.
@@ -126,7 +129,6 @@ var boardLintRules = []struct {
 	pattern *regexp.Regexp
 	warning string
 }{
-	{regexp.MustCompile(`localStorage|sessionStorage`), "uses browser storage, which throws in a board frame"},
 	{regexp.MustCompile(`\bfetch\(|XMLHttpRequest`), "makes network requests, which a board frame blocks"},
 	{regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*["']?\s*https?://`), "loads or links an outside URL, which a board frame blocks"},
 	{regexp.MustCompile(`(?i)<form\b`), "has a form, which a board frame cannot submit"},
@@ -160,7 +162,8 @@ func (c *Channel) handleBoardList(w http.ResponseWriter, r *http.Request) {
 // handleBoardShell serves C3's shell, whose frame may load only this board's
 // page and which no opener can reach.
 func (c *Channel) handleBoardShell(w http.ResponseWriter, r *http.Request) {
-	if _, status := c.boardViewer(r, false); status != 0 {
+	viewer, status := c.boardViewer(r, false)
+	if status != 0 {
 		refuseBoardPage(w, r, status)
 		return
 	}
@@ -174,6 +177,10 @@ func (c *Channel) handleBoardShell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "page unavailable", http.StatusInternalServerError)
 		return
 	}
+	if isPublicShareRequest(r) && viewer.isShare {
+		c.setBoardShareCookie(w, name, extractBoardShareToken(r))
+		w.Header().Set("Referrer-Policy", "no-referrer")
+	}
 	setPageHeaders(w)
 	w.Header().Set("Content-Security-Policy", boardShellCSP+"; frame-src "+c.requestOrigin(r)+"/board/"+name+"/page")
 	w.Header().Set("Permissions-Policy", boardShellPermissions)
@@ -183,8 +190,12 @@ func (c *Channel) handleBoardShell(w http.ResponseWriter, r *http.Request) {
 }
 
 func refuseBoardPage(w http.ResponseWriter, r *http.Request, status int) {
-	if status == http.StatusUnauthorized {
+	if status == http.StatusUnauthorized && !isPublicShareRequest(r) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	if status == http.StatusUnauthorized {
+		http.Error(w, "unauthorized", status)
 		return
 	}
 	http.Error(w, "forbidden", status)
@@ -232,11 +243,16 @@ func etagMatches(header, etag string) bool {
 }
 
 func (c *Channel) handleBoardAsset(w http.ResponseWriter, r *http.Request) {
-	if _, status := c.boardViewer(r, false); status != 0 {
-		http.Error(w, http.StatusText(status), status)
+	name := strings.TrimPrefix(r.URL.Path, channel.BoardAssetPathPrefix)
+	if !isPublicShareRequest(r) {
+		if _, status := c.boardViewer(r, false); status != 0 {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+	} else if name != "board.js" {
+		http.NotFound(w, r)
 		return
 	}
-	name := strings.TrimPrefix(r.URL.Path, channel.BoardAssetPathPrefix)
 	contentType, ok := boardAssetTypes[name]
 	asset, err := fs.ReadFile(c.board.assets, name)
 	if !ok || err != nil {
@@ -263,7 +279,7 @@ type boardStateView struct {
 	Cap     string            `json:"cap"`
 	Viewer  map[string]string `json:"viewer"`
 	Live    bool              `json:"live"`
-	Holder  map[string]string `json:"holder"`
+	Holder  map[string]string `json:"holder,omitempty"`
 	Waiting int               `json:"waiting"`
 	Closed  bool              `json:"closed"`
 	Log     []boardLogEntry   `json:"log"`
@@ -275,7 +291,15 @@ func (c *Channel) handleBoardState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	view := boardStateView{Board: name, Viewer: map[string]string{"name": viewer.sender.Username, "role": "owner"}}
+	viewerInfo := map[string]string{"name": viewer.sender.Username, "role": "owner"}
+	if viewer.isShare {
+		role := "guest"
+		if viewer.isViewerOnly() {
+			role = "viewer"
+		}
+		viewerInfo = map[string]string{"role": role, "label": viewer.shareLabel}
+	}
+	view := boardStateView{Board: name, Viewer: viewerInfo}
 	var (
 		number      int64
 		extension   channel.BoardHost
@@ -287,7 +311,7 @@ func (c *Channel) handleBoardState(w http.ResponseWriter, r *http.Request) {
 		view.Cap = c.board.capabilityLocked(name, viewer.id)
 		view.Title, view.Rev, view.Closed, view.Waiting = state.record.Title, state.record.Rev, state.record.Closed, state.waiting
 		view.Live, view.Log = state.holder != nil, append([]boardLogEntry{}, state.log...)
-		if state.holder != nil {
+		if viewer.isOwner() && state.holder != nil {
 			view.Holder = map[string]string{"cli": state.holder.CLI, "cwd": state.holder.CWD}
 		}
 		needRecheck = state.holder != nil && !state.record.Closed && !state.isWaitingRechecked
@@ -463,6 +487,10 @@ func (c *Channel) handleBoardAct(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if viewer.isViewerOnly() {
+		writeBoardError(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	name := r.PathValue("name")
 	var act boardAct
 	if err := decodeJSONLimit(w, r, &act, boardActBodyLimit); err != nil {
@@ -502,7 +530,10 @@ func (c *Channel) admitAct(w http.ResponseWriter, name string, viewer boardViewe
 		writeBoardStoreError(w, err)
 		return inboundRoute{}, key, number, false
 	}
-	return c.boardInbound(host, name, number, admitted), key, number, true
+	if viewer.isShare {
+		admitted.GuestLabel = viewer.shareLabel
+	}
+	return c.boardInbound(host, name, number, viewer, admitted), key, number, true
 }
 
 // writeActOutcome answers an admitted act: 202 {id}, or why C3 didn't take it.
@@ -562,6 +593,10 @@ func (c *Channel) handleBoardVoice(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if viewer.isViewerOnly() {
+		writeBoardError(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	act, isValid := voiceAct(r.Header)
 	if !isValid {
 		writeBoardError(w, http.StatusBadRequest, "invalid")
@@ -609,6 +644,10 @@ func (c *Channel) handleBoardFile(w http.ResponseWriter, r *http.Request) {
 	}
 	viewer, ok := c.boardRequest(w, r, true)
 	if !ok {
+		return
+	}
+	if viewer.isViewerOnly() {
+		writeBoardError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	act, status, rule := fileAct(r.Header)
@@ -664,7 +703,12 @@ func (c *Channel) handleBoardPencilCrop(w http.ResponseWriter, r *http.Request) 
 		writeBoardError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if _, ok := c.boardRequest(w, r, true); !ok {
+	viewer, ok := c.boardRequest(w, r, true)
+	if !ok {
+		return
+	}
+	if viewer.isViewerOnly() {
+		writeBoardError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	name := r.PathValue("name")
@@ -1083,7 +1127,7 @@ var (
 
 // boardInbound is acceptInbound's route for one board: its own records (never
 // persisted with web's), id counter, C3-drawn line and log.
-func (c *Channel) boardInbound(host channel.Host, name string, number int64, act boardAct) inboundRoute {
+func (c *Channel) boardInbound(host channel.Host, name string, number int64, viewer boardViewer, act boardAct) inboundRoute {
 	return inboundRoute{
 		host: host, channel: channel.BoardChannelName, chatID: number,
 		records: c.boardClientMessages, persist: func(string) {},
@@ -1093,6 +1137,11 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 			return id
 		},
 		line: func(inbound *c3types.Inbound) {
+			if viewer.isShare {
+				inbound.Guest = viewer.shareLabel
+				inbound.GuestShareID = viewer.shareID
+				inbound.GuestSenderID = viewer.shareSender
+			}
 			inbound.Text = boardLine(name, act, inbound.MessageID)
 			if act.Ref > 0 {
 				inbound.ReplyTo = &c3types.ReplyContext{MessageID: act.Ref}
@@ -1113,7 +1162,7 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 		checkOpen: func() error { return c.board.withOpenBoard(number, func(*boardState) error { return nil }) },
 		source:    func(inbound *c3types.Inbound) *intake.Source { return boardSource(inbound, act.FromPage) },
 		echo: func(inbound *c3types.Inbound, _ string) {
-			entry := boardLogEntry{Dir: "in", ID: inbound.MessageID, Op: act.Op, Part: act.Part, Text: act.logText(), Ref: act.Ref, From: inbound.Sender.Username,
+			entry := boardLogEntry{Dir: "in", ID: inbound.MessageID, Op: act.Op, Part: act.Part, Text: act.logText(), Ref: act.Ref, From: viewer.logFrom(),
 				Segment: act.Segment, HasMore: act.HasMore, Recording: act.Recording, Status: act.Unsent, FromPage: act.FromPage,
 				Name: act.Name, MIME: act.MIME, Size: act.Size}
 			hasRasterMedia := act.Op == "file" && act.FileID != "" && isBoardRasterImageMIME(act.SniffedMIME)
@@ -1138,7 +1187,17 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 						entry.MediaMIME = ""
 					}
 				}
-				return c.board.appendLocked(board, entry)
+				if err := c.board.appendLocked(board, entry); err != nil {
+					return err
+				}
+				if viewer.isShare && entry.Op == "voice" && entry.Segment > 0 && entry.HasMore {
+					if rec := board.recordings[entry.Part+" "+entry.Recording]; rec != nil {
+						rec.guestLabel = viewer.shareLabel
+						rec.shareID = viewer.shareID
+						rec.senderID = viewer.shareSender
+					}
+				}
+				return nil
 			}); err != nil {
 				c.board.logf("board: log %q action %d: %v", name, inbound.MessageID, err)
 			}
@@ -1181,6 +1240,9 @@ func actLine(name string, act boardAct, messageID int64) string {
 		header += " · " + act.Part
 	}
 	header += fmt.Sprintf(" · msg %d", messageID)
+	if act.GuestLabel != "" {
+		header += fmt.Sprintf(" · guest %q", act.GuestLabel)
+	}
 	if boardReplyOps[act.Op] && act.Ref > 0 {
 		whose := "msg"
 		if act.IsRefFromPage {
@@ -1309,7 +1371,12 @@ func (c *Channel) handleBoardClose(w http.ResponseWriter, r *http.Request) {
 		writeBoardError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if _, ok := c.boardRequest(w, r, true); !ok {
+	viewer, ok := c.boardRequest(w, r, true)
+	if !ok {
+		return
+	}
+	if !viewer.isOwner() {
+		writeBoardError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, postBodyLimit)
@@ -1328,7 +1395,7 @@ func (c *Channel) handleBoardClose(w http.ResponseWriter, r *http.Request) {
 			}
 			board.record = record
 		}
-		board.broadcast(board.statusEvent(false))
+		board.broadcastStatus(false)
 		return nil
 	})
 	if err != nil {
@@ -1357,12 +1424,12 @@ func (c *Channel) handleBoardEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unavailable", http.StatusInternalServerError)
 		return
 	}
-	stream := &boardStream{viewer: viewer.id, events: make(chan boardEvent, 64), done: make(chan struct{})}
+	stream := &boardStream{viewer: viewer.id, isOwner: viewer.isOwner(), events: make(chan boardEvent, 64), done: make(chan struct{})}
 	var replay []boardEvent
 	name := r.PathValue("name")
 	last, lastErr := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)
 	err := c.board.withBoardNamed(name, func(board *boardState) error {
-		replay = append(replay, board.statusEvent(false))
+		replay = append(replay, board.statusEventFor(false, viewer.isOwner()))
 		for _, entry := range board.log {
 			if lastErr == nil && entry.Seq > last {
 				replay = append(replay, entryEvent(entry))

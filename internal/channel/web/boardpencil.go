@@ -333,7 +333,7 @@ func (c *Channel) handleBoardPencil(w http.ResponseWriter, viewer boardViewer, n
 		return
 	}
 	content, _ := json.Marshal(admitted)
-	messageID, err := c.logPencil(key, string(content), number, admitted, viewer.sender.Username)
+	messageID, err := c.logPencil(key, string(content), number, admitted, viewer.logFrom())
 	status := http.StatusAccepted
 	if errors.Is(err, errClientIDConflict) {
 		status = http.StatusConflict

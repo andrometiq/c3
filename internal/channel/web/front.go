@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 )
 
 // The authenticated HTTPS front (channels.web.front) serves the web chat and
@@ -24,9 +25,25 @@ const frontViewerPrefix = "front:"
 // capabilities: the web session key, a SHA-256 hex digest, or for the front
 // frontViewerPrefix plus identity, which no cookie hashes to.
 type boardViewer struct {
-	id      string
-	sender  c3types.Sender
-	isFront bool
+	id          string
+	sender      c3types.Sender
+	isFront     bool
+	isShare     bool
+	shareID     string
+	shareRole   string
+	shareLabel  string
+	shareSender string
+}
+
+func (v boardViewer) isOwner() bool { return !v.isShare }
+func (v boardViewer) isViewerOnly() bool {
+	return v.isShare && v.shareRole == channel.BoardShareRoleViewer
+}
+func (v boardViewer) logFrom() string {
+	if v.isShare {
+		return v.shareLabel
+	}
+	return v.sender.Username
 }
 
 func (c *Channel) hasFront() bool { return c.cfg.Front.Origin != "" }
@@ -173,9 +190,13 @@ func (c *Channel) isFrontOperator(r *http.Request) bool {
 }
 
 // boardViewer returns the viewer of a web-chat or board request, or the
-// status that refuses it: on the front 404 for a route it doesn't reach and
-// 403 for anyone but the operator, elsewhere 401 without a live web login.
+// status that refuses it: on public_share only a valid share token for the
+// requested board counts; on the front 404 for a route it doesn't reach and
+// 403 for anyone but the operator; elsewhere 401 without a live web login.
 func (c *Channel) boardViewer(r *http.Request, touch bool) (boardViewer, int) {
+	if isPublicShareRequest(r) {
+		return c.shareBoardViewer(r)
+	}
 	if c.isFrontRequest(r) {
 		if !c.isFrontRoute(r) {
 			return boardViewer{}, http.StatusNotFound
@@ -197,10 +218,14 @@ func (c *Channel) boardViewer(r *http.Request, touch bool) (boardViewer, int) {
 }
 
 // capabilityViewers lists the viewer ids a frame capability may name on this
-// request. On the front it is the front's operator, and only when the front
+// request. On public_share it is only the requested board's active non-revoked
+// shares; on the front it is the front's operator, and only when the front
 // vouches for this request; elsewhere each live operator login. So a cap
-// minted on one path never opens the page on the other.
+// minted on one path never opens the page on another.
 func (c *Channel) capabilityViewers(r *http.Request) []string {
+	if isPublicShareRequest(r) {
+		return c.board.activeShareViewerIDs(r.PathValue("name"))
+	}
 	if c.isFrontRequest(r) {
 		if !c.isFrontOperator(r) {
 			return nil
@@ -222,6 +247,9 @@ func (c *Channel) capabilityViewers(r *http.Request) []string {
 // requestOrigin is the origin the browser loaded this request from, which the
 // shell's frame-src must name exactly.
 func (c *Channel) requestOrigin(r *http.Request) string {
+	if isPublicShareRequest(r) {
+		return c.publicShareOrigin()
+	}
 	if c.isFrontRequest(r) {
 		return normalizeOrigin(c.cfg.Front.Origin)
 	}

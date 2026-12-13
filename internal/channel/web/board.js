@@ -98,12 +98,21 @@
 
   const name = location.pathname.split("/")[2] ?? "";
   const base = `/board/${name}`;
+  const bootParams = new URLSearchParams(location.search);
+  const shareKey = bootParams.get("k") || "";
+  const shareQuery = shareKey ? `?k=${encodeURIComponent(shareKey)}` : "";
+  const shareHeaders = (extra = {}) => (shareKey ? { ...extra, "X-Board-Share": shareKey } : extra);
+  if (shareKey) {
+    bootParams.delete("k");
+    const rest = bootParams.toString();
+    history.replaceState(null, "", `${location.pathname}${rest ? `?${rest}` : ""}${location.hash}`);
+  }
   const READ_KEY = `c3.board.read.${name}`; // the owner's read marks for this board, in this browser
   const frame = document.getElementById("page");
   const controls = Object.fromEntries(["status", "badge", "panel", "title", "session", "typing", "unread", "talk", "notice", "close", "waiting",
     "toast", "shield", "mic", "recorder", "clock", "dock-wave", "cancel", "aloud", "player", "chat", "chat-title", "chat-close", "chat-scroll",
     "chat-ask", "chat-choices", "chat-lines", "chat-new", "chat-typing", "chat-error", "chat-quote-row", "chat-quote-label", "chat-quote", "chat-drop-quote",
-    "chat-text", "chat-recorder", "chat-cancel", "chat-clock", "chat-wave", "chat-send", "chat-mic", "chat-attach", "chat-file", "chat-reply-row",
+    "chat-compose", "chat-text", "chat-recorder", "chat-cancel", "chat-clock", "chat-wave", "chat-send", "chat-mic", "chat-attach", "chat-file", "chat-reply-row",
     "chat-reply-text", "chat-reply-thumb", "chat-redraw", "chat-drop-reply", "chat-expand", "chat-camera", "chat-tray", "magic", "pencil", "magic-tools", "pencil-freeform",
     "pencil-rectangle", "magic-mic", "magic-camera", "magic-attach", "magic-narrate", "magic-chat", "pencil-layer", "pencil-stage", "pencil-ink", "pencil-picks",
     "pencil-hint", "narration", "narration-label", "narration-said", "narration-text", "narration-close", "narration-play", "narration-bars",
@@ -236,6 +245,9 @@
   const clip = (text, runes) => ([...text].length > runes ? `${[...text].slice(0, runes - 1).join("")}…` : text);
   const isReply = (entry) => entry.dir === "out" && entry.op === "message" && Boolean(entry.part);
   const isTouch = () => matchMedia("(pointer: coarse)").matches;
+  const isGuestViewer = () => state?.viewer?.role === "guest" || state?.viewer?.role === "viewer";
+  const isReadOnlyViewer = () => state?.viewer?.role === "viewer";
+  const canWriteBoard = () => Boolean(state) && !state.closed && !isReadOnlyViewer();
 
   /** A new element with its classes, holding text (as text nodes) and elements; empty ones are left out. */
   function element(tag, className, ...children) {
@@ -293,14 +305,14 @@
     controls.title.textContent = title;
     document.title = `${title} · board`;
     drawTypingIndicator();
-    const folder = holder?.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? holder?.cwd;
+    const folder = !isGuestViewer() ? (holder?.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? holder?.cwd) : "";
     // While the stream is down or C3 refuses the tab, the line says so (showOffline) until /state is read again.
     if (!isOffline) controls.session.textContent = closed ? "Read-only." : !live ? `Session ended.${waiting ? ` ${messages(waiting)} ${waiting === 1 ? "waits" : "wait"} for it.` : ""}`
-      : holder ? `${holder.cli} · ${folder}` : "Live";
+      : !isGuestViewer() && holder ? `${holder.cli} · ${folder}` : "Live";
     // Waiting is a line at the panel's foot, never a badge: only unread replies ask for the owner's eye.
     controls.waiting.textContent = live && !closed && waiting ? `${messages(waiting)} waiting for the session` : "";
-    controls.close.hidden = closed;
-    if (closed) stopPencil();
+    controls.close.hidden = closed || isGuestViewer();
+    if (closed || isReadOnlyViewer()) stopPencil();
     const closedChanged = closed !== lastClosed;
     lastClosed = closed;
     drawBadge();
@@ -451,7 +463,7 @@
     drawMagic();
     if (chat) drawComposer();
     const hasSpot = composer.dock === null || composer.dock.width > 0 && composer.dock.height > 0;
-    const isShown = !chat && (Boolean(recording) || composer.part !== null && !composer.hasText && hasSpot && Boolean(state) && !state.closed);
+    const isShown = !chat && (Boolean(recording) || composer.part !== null && !composer.hasText && hasSpot && canWriteBoard());
     controls.mic.hidden = !isShown;
     controls.recorder.hidden = !(isShown && recording);
     drawClock();
@@ -701,7 +713,7 @@
 
   /** Posts one voice act; a lost connection, 429 or 503 is retried with the same client_id, so C3 takes it once. */
   async function postVoice(headers, body, onAttempt = () => {}) {
-    const request = { method: "POST", headers: { ...headers, "X-Client-Id": randomID() }, body };
+    const request = { method: "POST", headers: shareHeaders({ ...headers, "X-Client-Id": randomID() }), body };
     for (let attempt = 0; ; attempt++) {
       onAttempt(attempt);
       const response = await fetch(`${base}/act`, request).catch(() => null);
@@ -751,7 +763,7 @@
 
   /** Reply id's audio from C3: {token}, or {error} with C3's rule. */
   async function fetchSpeech(id) {
-    const response = await fetch(`${base}/speak`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) })
+    const response = await fetch(`${base}/speak`, { method: "POST", headers: shareHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ id }) })
       .catch(() => null);
     const body = (await response?.json().catch(() => null)) ?? {};
     if (response?.ok && /^[0-9a-f]{32}$/.test(body.token)) return { token: body.token };
@@ -812,7 +824,7 @@
   /** Plays name on the shell's one player: a token C3 gave for this board's audio (fetchSpeech checks it), or "unlock",
    *  C3's silent clip. */
   function playAudio(name) {
-    controls.player.src = `${base}/audio/${name}`;
+    controls.player.src = `${base}/audio/${name}${shareQuery}`;
     return controls.player.play();
   }
 
@@ -906,7 +918,7 @@
    *  its tools show what is on. */
   function drawMagic() {
     const wasHidden = controls.magic.hidden;
-    controls.magic.hidden = !state || state.closed || Boolean(chat) || Boolean(camera);
+    controls.magic.hidden = !canWriteBoard() || Boolean(chat) || Boolean(camera);
     if (wasHidden && !controls.magic.hidden) settleMic(); // its mic just came into view, perhaps under a finger
     controls.pencilFreeform.ariaPressed = String(drawing?.kind === "freeform" && !drawing.isDrawn);
     controls.pencilRectangle.ariaPressed = String(drawing?.kind === "rectangle" && !drawing.isDrawn);
@@ -932,7 +944,7 @@
    *  or the same tool again. Not while the mic records. */
   function startPencil(kind) {
     if (recording) return notify("Stop recording first.", false);
-    if (!state || state.closed) return undefined;
+    if (!canWriteBoard()) return undefined;
     if (drawing?.kind === kind && !drawing.isDrawn) return stopPencil(); // the same tool again puts it down
     if (chat) closeChat();
     hideNarration();
@@ -1035,8 +1047,12 @@
       if (!drawing) return done.abort(); // dropped mid-stroke (Escape)
       if (moved.pointerId !== event.pointerId) return undefined;
       if (moved.pointerType === "touch") activeTouches.set(moved.pointerId, { x: moved.clientX, y: moved.clientY });
-      for (const point of moved.getCoalescedEvents?.() ?? []) add([point.clientX, point.clientY]);
-      add([moved.clientX, moved.clientY]);
+      if (drawing.kind === "rectangle") {
+        drawing = { ...drawing, points: [start, [moved.clientX, moved.clientY]] };
+      } else {
+        for (const point of moved.getCoalescedEvents?.() ?? []) add([point.clientX, point.clientY]);
+        add([moved.clientX, moved.clientY]);
+      }
       return queueDrawInk();
     };
     controls.pencilLayer.addEventListener("pointermove", move, { signal: done.signal });
@@ -1073,7 +1089,7 @@
    *  scroll via GPU-composited transform on #pencil-stage (zero continuous repaints). */
   function drawInk() {
     const canvas = controls.pencilInk;
-    const scale = devicePixelRatio || 1;
+    const scale = Math.min(devicePixelRatio || 1, 2);
     const [width, height] = [Math.round(innerWidth * scale), Math.round(innerHeight * scale)];
     if (canvas.width !== width || canvas.height !== height) [canvas.width, canvas.height] = [width, height];
     inkCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1168,7 +1184,7 @@
     const crop = crops.get(key);
     if (!crop || !id) return null;
     if (!cropUploads.has(key)) {
-      cropUploads.set(key, fetch(`${base}/pencil/${id}/crop`, { method: "POST", headers: { "Content-Type": crop.mime }, body: crop.blob })
+      cropUploads.set(key, fetch(`${base}/pencil/${id}/crop`, { method: "POST", headers: shareHeaders({ "Content-Type": crop.mime }), body: crop.blob })
         .then((response) => {
           if (!response.ok) throw new Error(`crop ${response.status}`);
           cropOutcomes.set(key, "stored");
@@ -1741,13 +1757,14 @@
   /** Media URL for a message id or local selection key: strictly a shell-created blob: URL or this board's numeric /media/{id}. */
   function mediaURL(id) {
     if (localMedia.has(id)) return localMedia.get(id);
-    if (Number.isSafeInteger(id) && id > 0) return `${base}/media/${id}`;
+    if (Number.isSafeInteger(id) && id > 0) return `${base}/media/${id}${shareQuery}`;
     return "";
   }
 
   /** Assigns a checked shell media URL (blob: or this board's /media/<positive-int>) to an image element. */
   function applyMediaSrc(img, url) {
-    const isMedia = url.startsWith(`${base}/media/`) && /^[1-9]\d*$/.test(url.slice(base.length + 7));
+    const raw = shareQuery && url.endsWith(shareQuery) ? url.slice(0, -shareQuery.length) : url;
+    const isMedia = raw.startsWith(`${base}/media/`) && /^[1-9]\d*$/.test(raw.slice(base.length + 7));
     if (!url || (!url.startsWith("blob:") && !isMedia)) return false;
     img.src = url;
     return true;
@@ -1913,19 +1930,32 @@
   /** Updates a single message row in place (e.g. when SSE event: media arrives) without rebuilding the chat. */
   function patchChatRow(id) {
     if (!chat || !state) return;
-    const cached = renderedRows.get(`msg:${id}`);
     const entry = logById.get(id);
-    if (!cached || !entry || entry.part !== chat.part) return;
+    if (!entry || entry.part !== chat.part) return;
     const folded = { edits: outEditsById, statuses: inStatusById, reactions: reactionsByRef, approved: approvedRefs, logged: logById };
     const lines = state.log.filter((item) => item.part === chat.part && THREAD_OPS.has(item.op));
-    const index = lines.findIndex((item) => item.id === id);
-    if (index < 0) return;
     const latestReply = lines.findLast(isReply)?.id;
-    const fresh = rowOf(entry, folded, latestReply);
-    if (fresh.classList.contains("msg")) answerable(fresh, entry, lines[index - 1]);
-    const sig = rowSignature(entry, folded, latestReply, lines[index - 1]);
-    cached.node.replaceWith(fresh);
-    renderedRows.set(`msg:${id}`, { sig, node: fresh });
+    let patched = false;
+    const replaceRow = (targetId) => {
+      const cached = renderedRows.get(`msg:${targetId}`);
+      const target = logById.get(targetId);
+      if (!cached || !target || target.part !== chat.part) return;
+      const index = lines.findIndex((item) => item.id === targetId);
+      if (index < 0) return;
+      const fresh = rowOf(target, folded, latestReply);
+      if (fresh.classList.contains("msg")) answerable(fresh, target, lines[index - 1]);
+      const sig = rowSignature(target, folded, latestReply, lines[index - 1]);
+      cached.node.replaceWith(fresh);
+      renderedRows.set(`msg:${targetId}`, { sig, node: fresh });
+      patched = true;
+    };
+    replaceRow(id);
+    if (entry.op === "pencil") {
+      for (const item of lines) {
+        if (item.ref === id && REPLY_OPS.has(item.op)) replaceRow(item.id);
+      }
+    }
+    if (!patched) return;
     return controls.chat.dataset.mode === "thread"; // the thread shows: the row's new size moves what is around it
   }
 
@@ -1988,16 +2018,18 @@
   function drawComposer() {
     const hasText = controls.chatText.value.trim() !== "" || trays.has(chat.part);
     const isRecording = Boolean(recording);
+    const readOnly = state.closed || isReadOnlyViewer();
     const wasMicHidden = controls.chatMic.hidden;
+    controls.chatCompose.hidden = isReadOnlyViewer();
     controls.chatText.hidden = isRecording;
     controls.chatRecorder.hidden = !isRecording;
-    controls.chatSend.hidden = isRecording || !hasText || state.closed;
-    controls.chatMic.hidden = !isRecording && (hasText || state.closed);
+    controls.chatSend.hidden = isRecording || !hasText || readOnly;
+    controls.chatMic.hidden = !isRecording && (hasText || readOnly);
     if (wasMicHidden && !controls.chatMic.hidden) settleMic();
     controls.chatMic.disabled = recording ? recording.isOpening : isClosing;
     controls.chatMic.ariaPressed = String(isRecording);
     controls.chatSend.disabled = controls.chatAttach.disabled = controls.chatCamera.disabled = pendingActs.has(chat.part);
-    controls.chatAttach.hidden = controls.chatCamera.hidden = isRecording || state.closed;
+    controls.chatAttach.hidden = controls.chatCamera.hidden = isRecording || readOnly;
     const isPendingSelection = selected?.part === chat.part;
     // From the stroke on the bar is the selection's: a Reply picked before it was marked doesn't show while C3 has yet to
     // answer its POST (what a command then answers is the selection's, once C3 has it).
@@ -2007,12 +2039,12 @@
     const thumbUrl = replyThumbURL();
     const hasThumb = Boolean(thumbUrl) && applyMediaSrc(controls.chatReplyThumb, thumbUrl);
     controls.chatReplyThumb.hidden = !hasThumb;
-    controls.chatRedraw.hidden = !(isPendingSelection || drawing?.isDrawn) || state.closed || isRecording;
+    controls.chatRedraw.hidden = !(isPendingSelection || drawing?.isDrawn) || readOnly || isRecording;
     // Every part of a recording answers what the bar showed when it started (record() takes the reply and the selection
     // then), so × can't drop either while the mic is on; its box stays, so nothing in the bar moves as it goes and comes.
     controls.chatDropReply.hidden = isRecording;
-    controls.chatReplyRow.hidden = !controls.chatReplyText.textContent || state.closed;
-    controls.chatText.disabled = state.closed;
+    controls.chatReplyRow.hidden = !controls.chatReplyText.textContent || readOnly;
+    controls.chatText.disabled = readOnly;
     controls.chatText.placeholder = state.closed ? "This board is read-only." : chat.isCommand && chat.ask ? chat.ask
       : chat.part === GENERAL ? "Message the agent" : "Message";
     controls.chatClose.disabled = isRecording;
@@ -2030,7 +2062,9 @@
     const prevId = previous?.id ?? 0;
     const isUnfolded = unfolded.has(entry.id) ? 1 : 0; // a line unfolded while it was sending lands unfolded
     const quoted = answeredBy(entry, previous); // the line it quotes may be edited, heard or leave the log
-    return `${entry.op}|${entry.text ?? ""}|${edit}|${status?.status ?? entry.status ?? ""}|${status?.text ?? ""}|${react}|${approved}|${isApp}|${isLatest}|${speech}|${media}|${state.closed ? 1 : 0}|${prevId}|${isUnfolded}|${quoted ? firstLineOf(quoted) : ""}`;
+    const quotedEntry = quoted ? logById.get(quoted) : null;
+    const quotedCrop = entry.dir === "in" && REPLY_OPS.has(entry.op) && quotedEntry?.op === "pencil" && quotedEntry.has_media ? 1 : 0;
+    return `${entry.op}|${entry.text ?? ""}|${edit}|${status?.status ?? entry.status ?? ""}|${status?.text ?? ""}|${react}|${approved}|${isApp}|${isLatest}|${speech}|${media}|${state.closed ? 1 : 0}|${prevId}|${isUnfolded}|${quoted ? firstLineOf(quoted) : ""}|${quotedCrop}`;
   }
 
   /** The open part's rows: its lines from the log (edits, statuses and reactions folded in), the owner's recordings C3 hasn't
@@ -2086,7 +2120,9 @@
     if (pending && !(pending.id && folded.logged.has(pending.id))) {
       const key = `pending:${pending.key}`;
       activeKeys.add(key);
-      const sig = `${pending.key}|${pending.ref ?? 0}|${pending.text ?? ""}|${pending.file?.name ?? ""}|${pending.url ?? ""}|${unfolded.has(pending.id ?? pending.key) ? 1 : 0}`;
+      const pendingRefEntry = pending.ref ? logById.get(pending.ref) : null;
+      const pendingCrop = pendingRefEntry?.op === "pencil" && pendingRefEntry.has_media ? 1 : 0;
+      const sig = `${pending.key}|${pending.ref ?? 0}|${pendingCrop}|${pending.text ?? ""}|${pending.file?.name ?? ""}|${pending.url ?? ""}|${unfolded.has(pending.id ?? pending.key) ? 1 : 0}`;
       const cached = renderedRows.get(key);
       if (cached && cached.sig === sig) {
         rows.push(cached.node);
@@ -2095,7 +2131,7 @@
         const progressNode = document.createTextNode(`sending…${sent}`);
         pendingProgressNodes.set(part, progressNode);
         if (pending.url) localMedia.set(pending.key, pending.url);
-        const node = element("li", "msg mine", pending.ref && quoteHeader(pending.ref), pending.file && fileLabel(pending.file),
+        const node = element("li", "msg mine", pending.ref && quoteHeader(pending.ref), pendingCrop && cropThumb(pending.ref), pending.file && fileLabel(pending.file),
           pending.text && foldedBody(pending.text, pending.id ?? pending.key), pending.url && mediaThumb(pending.key, "Photo"), element("div", "meta", progressNode));
         renderedRows.set(key, { sig, node });
         rows.push(node);
@@ -2207,7 +2243,10 @@
   function answerable(row, entry, previous) {
     rowIds.set(row, entry.id);
     const answered = answeredBy(entry, previous);
+    const answeredEntry = answered ? logById.get(answered) : null;
+    const refCrop = entry.dir === "in" && REPLY_OPS.has(entry.op) && answeredEntry?.op === "pencil" && answeredEntry.has_media ? cropThumb(answered) : null;
     const header = answered && quoteHeader(answered);
+    if (refCrop) row.prepend(refCrop);
     if (header) row.prepend(header);
     const reply = element("button", "reply", "Reply");
     reply.addEventListener("click", () => replyTo(entry.id));
@@ -2616,7 +2655,7 @@
     return new Promise((resolve) => {
       const request = new XMLHttpRequest();
       request.open("POST", url);
-      for (const [header, value] of Object.entries(headers)) request.setRequestHeader(header, value);
+      for (const [header, value] of Object.entries(shareHeaders(headers))) request.setRequestHeader(header, value);
       request.upload.addEventListener("progress", (event) => onProgress(event.loaded / (event.total || 1)));
       request.addEventListener("loadend", () => {
         let reply = {};
@@ -2631,7 +2670,7 @@
   async function postAct(body) {
     const request = JSON.stringify({ client_id: randomID(), ...body });
     for (let attempt = 0; ; attempt++) {
-      const response = await fetch(`${base}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: request })
+      const response = await fetch(`${base}/act`, { method: "POST", headers: shareHeaders({ "Content-Type": "application/json" }), body: request })
         .catch(() => null);
       if (response?.ok) return { value: { id: (await response.json()).id } };
       if (response && response.status !== 503 || attempt === RETRIES) {
@@ -2883,7 +2922,8 @@
     if (event.isTrusted && !openCommand(commandPart(), selected ? "Say or type what to change in the marked area." : COMMAND_ASK)) openCamera();
   });
   controls.magicChat.addEventListener("click", () => {
-    if (openChat(selected?.part ?? GENERAL, null, { isOwners: true })) notify("Stop recording first.", false);
+    const recentPart = selected?.part ?? narration?.part ?? state?.log?.findLast((entry) => THREAD_OPS.has(entry.op) && entry.part)?.part ?? GENERAL;
+    if (openChat(recentPart, null, { isOwners: true })) notify("Stop recording first.", false);
   });
   controls.magicNarrate.addEventListener("click", (event) => setNarration(!isReadingAloud, event));
   controls.cameraClose.addEventListener("click", closeCamera);
@@ -2961,7 +3001,7 @@
   /** Every open of the stream, the browser's own reconnects included, reads /state again: lines replayed after a drop
    *  are caught up as after any time away (only the newest missed reply is read aloud), never as new ones. */
   function connect() {
-    const stream = new EventSource(`${base}/events`);
+    const stream = new EventSource(`${base}/events${shareQuery}`);
     for (const kind of STREAM_KINDS) stream.addEventListener(kind, (event) => receive(kind, JSON.parse(event.data)));
     stream.addEventListener("open", () => sync(stream));
     stream.addEventListener("error", () => {
@@ -2982,7 +3022,7 @@
     if (state) showOffline("Reconnecting…");
     await sleep(retryMs);
     retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
-    const { status } = await fetch(`${base}/state`).catch(() => ({}));
+    const { status } = await fetch(`${base}/state`, { headers: shareHeaders() }).catch(() => ({}));
     if (REFUSALS[status]) showOffline(REFUSALS[status]);
     else connect();
   }
@@ -2990,7 +3030,7 @@
   async function sync(stream) {
     const turn = ++syncs;
     isSynced = false;
-    const response = await fetch(`${base}/state`).catch(() => null);
+    const response = await fetch(`${base}/state`, { headers: shareHeaders() }).catch(() => null);
     const fresh = response?.ok ? await response.json().catch(() => null) : null;
     // A later open reads it again, and so does a stream that dropped meanwhile (its own reconnect opens it again): an
     // answer is applied only while the stream it was read for is open.

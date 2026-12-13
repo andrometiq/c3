@@ -77,6 +77,9 @@ const (
 	OpPermissionSettled Op = "permission_settled"
 	OpWebLoginLink      Op = "web_login_link"
 	OpWebCA             Op = "web_ca"
+	OpBoardShare        Op = "board_share"
+	OpBoardListShares   Op = "board_list_shares"
+	OpBoardRevokeShare  Op = "board_revoke_share"
 	OpBye               Op = "bye"
 
 	// broker → adapter
@@ -119,8 +122,11 @@ const (
 	// prompt by RequestID; the adapter emits it into Claude Code as
 	// notifications/claude/channel/permission. Fire-and-forget (no caller blocks
 	// on it — a never-delivered verdict just leaves CC waiting in the TUI).
-	OpPermissionVerdict Op = "permission_verdict"
-	OpWebLoginLinkReply Op = "web_login_link_reply"
-	OpWebCAReply        Op = "web_ca_reply"
-	OpError             Op = "error"
+	OpPermissionVerdict     Op = "permission_verdict"
+	OpWebLoginLinkReply     Op = "web_login_link_reply"
+	OpWebCAReply            Op = "web_ca_reply"
+	OpBoardShareReply       Op = "board_share_reply"
+	OpBoardListSharesReply  Op = "board_list_shares_reply"
+	OpBoardRevokeShareReply Op = "board_revoke_share_reply"
+	OpError                 Op = "error"
 )

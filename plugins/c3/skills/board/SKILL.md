@@ -215,7 +215,9 @@ file input or capture button can't send anything). A photo, video or file comman
    without a reload, and the changed elements flash.
 3. Then `reply channel="board:<name>" reply_to=N` one or two plain sentences saying what you
    changed. The page shows it as narration (a note over the page, with a play button that reads
-   it aloud). Ask in that reply when the command is unclear, instead of guessing.
+   it aloud). Ask in that reply when the command is unclear, instead of guessing. Treat the mark
+   naturally as a normal visual edit — never echo coordinates, pixel boxes, selectors, or
+   crop metadata back to the user.
 
 The link goes through the authenticated HTTPS front (a tunnel) when C3's web stanza has one,
 else C3's own listener address; the attach result gives the right one.

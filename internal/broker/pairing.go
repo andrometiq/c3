@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
@@ -372,6 +373,16 @@ func (b *Broker) Gate(in *c3types.Inbound) GateDecision {
 	// real user (per-voter would-be answers, reactions, callbacks gate normally).
 	if in.Kind == c3types.InboundPollResult {
 		return GateAllow
+	}
+
+	// Board guest share: allow ONLY when the inbound arrived on the board
+	// channel carrying an authenticated active editor share for this specific
+	// board. Never weakens Telegram or operator web-chat allowlists.
+	if in.Channel == channel.BoardChannelName && in.Guest != "" && in.GuestShareID != "" {
+		if sharer, err := b.boardSharer(); err == nil && sharer.HasActiveBoardShare(in.ChatID, in.GuestShareID) {
+			return GateAllow
+		}
+		return GateDrop
 	}
 
 	// Allowlist miss. Check pairing.

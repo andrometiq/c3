@@ -8,10 +8,10 @@
 <style>
 :root { --ink: #1f2328; --muted: #59636e; --paper: #fff; --soft: #f0f2f4; --mine: #ddf4ff; --line: #d1d9e0; --accent: #0969da;
   --live: #1a7f37; --ended: #9a6700; --closed: #818b98; --shadow: 0 1px 6px rgb(0 0 0 / 18%); --magic: #8250df; --danger: #cf222e; --bubble: #0969da;
-  --glass: rgb(255 255 255 / 96%); --glass-line: rgb(31 35 40 / 14%); --lift: 0 8px 24px rgb(0 0 0 / 14%), 0 2px 6px rgb(0 0 0 / 8%); }
+  --glass: rgb(255 255 255 / 98%); --glass-line: rgb(31 35 40 / 14%); --lift: 0 4px 14px rgb(0 0 0 / 12%), 0 1px 3px rgb(0 0 0 / 6%); }
 @media (prefers-color-scheme: dark) { :root { --ink: #e6edf3; --muted: #9198a1; --paper: #151b23; --soft: #212830; --mine: #0c2d6b;
   --line: #3d444d; --accent: #4493f8; --live: #3fb950; --ended: #d29922; --closed: #656c76; --shadow: 0 1px 8px rgb(0 0 0 / 60%); --magic: #ab7df8; --bubble: #1f6feb;
-  --danger: #f85149; --glass: rgb(21 27 35 / 96%); --glass-line: rgb(240 246 252 / 14%); --lift: 0 8px 24px rgb(0 0 0 / 50%), 0 2px 6px rgb(0 0 0 / 36%); } }
+  --danger: #f85149; --glass: rgb(21 27 35 / 98%); --glass-line: rgb(240 246 252 / 14%); --lift: 0 4px 14px rgb(0 0 0 / 42%), 0 1px 3px rgb(0 0 0 / 28%); } }
 html, body { margin: 0; height: 100%; background: var(--paper); color: var(--ink); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
 body { height: 100dvh; overflow: hidden; }
 [hidden] { display: none !important; }
@@ -65,8 +65,8 @@ svg { fill: currentColor; }
   border-radius: 20px 20px 0 0; background: var(--paper); box-shadow: 0 -10px 30px rgb(0 0 0 / 18%); }
 @media (min-width: 720px) { #chat { left: auto; right: 16px; bottom: 16px; width: 420px; max-height: min(72dvh, 680px);
   border: 1px solid var(--line); border-radius: 16px; } }
-@media (prefers-reduced-motion: no-preference) { #chat { animation: rise 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.1); } }
-@keyframes rise { from { transform: translateY(24px); opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) { #chat { animation: rise 0.16s ease-out; } }
+@keyframes rise { from { transform: translateY(12px); opacity: 0; } }
 #chat-head { display: flex; align-items: center; gap: 8px; padding: 8px 6px 6px 16px; }
 #chat-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: 16px; font-weight: 650; white-space: nowrap; text-overflow: ellipsis;
   outline: none; }
@@ -83,10 +83,10 @@ svg { fill: currentColor; }
 .msg { max-width: 85%; box-sizing: border-box; padding: 8px 12px 5px; border-radius: 18px 18px 18px 6px; background: var(--soft);
   overflow-wrap: anywhere; box-shadow: 0 1px 1px rgb(0 0 0 / 6%); }
 .msg.mine { align-self: flex-end; border-radius: 18px 18px 6px 18px; background: var(--bubble); color: #fff; }
-.msg.mine :is(.label, .meta, .state) { color: rgb(255 255 255 / 80%); }
+.msg.mine :is(.label, .meta, .state, .chat-crop figcaption) { color: rgb(255 255 255 / 80%); }
 .msg.mine .quoted { border-left-color: #fff; background: rgb(255 255 255 / 18%); color: rgb(255 255 255 / 88%); }
-@media (prefers-reduced-motion: no-preference) { .msg.enter { animation: bubble 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.2); } }
-@keyframes bubble { from { opacity: 0; translate: 0 10px; scale: 0.96; } }
+@media (prefers-reduced-motion: no-preference) { .msg.enter { animation: bubble 0.14s ease-out; } }
+@keyframes bubble { from { opacity: 0; transform: translateY(6px); } }
 .msg.page { align-self: flex-end; border: 1px dashed var(--line); background: none; color: var(--muted); }
 .msg .body { white-space: pre-wrap; }
 /* An owner's long line, folded as the web chat folds a transcript: its first lines, a ✂ ⋯ ✂ button that unfolds the middle
@@ -96,7 +96,7 @@ svg { fill: currentColor; }
 .msg.mine .fold { background: rgb(255 255 255 / 18%); }
 .msg .label { display: block; color: var(--muted); font-size: 12px; font-weight: 650; }
 .msg .state { color: var(--muted); font-style: italic; }
-@media (prefers-reduced-motion: no-preference) { .msg .fresh { animation: fade 0.6s ease-out; } }
+@media (prefers-reduced-motion: no-preference) { .msg .fresh { animation: fade 0.22s ease-out; } }
 @keyframes fade { from { opacity: 0; } }
 .meta { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 18px; color: var(--muted); font-size: 12px; }
 /* A reply's play button, as Telegram draws a voice note's: a filled disc (32 px seen, 44 px to tap) with a play triangle,
@@ -120,7 +120,7 @@ svg { fill: currentColor; }
 .msg:hover .reply, .msg .reply:focus-visible { opacity: 1; }
 @media (pointer: coarse) { .msg .reply { display: none; } }
 @keyframes flash { from { box-shadow: 0 0 0 3px var(--accent); } }
-.msg.flash { animation: flash 1.2s ease-out; }
+.msg.flash { animation: flash 0.7s ease-out; }
 .msg .apply { display: block; width: 100%; min-height: 40px; margin: 6px 0 4px; border: 0; border-radius: 10px; background: var(--accent);
   color: #fff; font-weight: 650; }
 /* Where the owner's unread replies begin when the chat opened: a quiet rule with a word, fixed while it stays open. */
@@ -216,13 +216,13 @@ svg { fill: currentColor; }
 #magic-mic[aria-pressed="true"] { background: var(--danger); }
 #pencil-freeform[aria-pressed="true"], #pencil-rectangle[aria-pressed="true"] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
-  #magic { transition: translate 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.15), opacity 0.18s, visibility 0.24s; animation: dock 0.36s cubic-bezier(0.2, 0.9, 0.3, 1.15); }
-  #magic[data-mode="open"] #magic-tools { animation: tools-in 0.18s ease-out; }
-  .tool { transition: background-color 0.15s, color 0.15s, transform 0.12s; }
-  .tool:active { transform: scale(0.9); }
+  #magic { transition: translate 0.16s ease-out, opacity 0.14s ease-out, visibility 0.16s; animation: dock 0.18s ease-out; }
+  #magic[data-mode="open"] #magic-tools { animation: tools-in 0.14s ease-out; }
+  .tool { transition: background-color 0.12s, color 0.12s, transform 0.1s; }
+  .tool:active { transform: scale(0.92); }
 }
-@keyframes dock { from { translate: -50% 120%; opacity: 0; } }
-@keyframes tools-in { from { opacity: 0; transform: scale(0.94); } }
+@keyframes dock { from { translate: -50% 100%; opacity: 0; } }
+@keyframes tools-in { from { opacity: 0; transform: translateX(-6px); } }
 #pencil-layer { position: fixed; z-index: 2; inset: 0; cursor: crosshair; touch-action: none; }
 #pencil-layer.drawn { pointer-events: none; cursor: default; }
 /* While a tool is out, a notice over the page lets the stroke through: it has nothing to press, and the owner draws again
@@ -235,14 +235,14 @@ svg { fill: currentColor; }
   background: color-mix(in srgb, var(--magic) 12%, transparent); }
 .pick.container { border-style: dashed; background: none; }
 @media (prefers-reduced-motion: no-preference) {
-  .pick { animation: pick 0.38s cubic-bezier(0.2, 0.9, 0.3, 1.3) backwards; }
-  .pick:nth-child(2) { animation-delay: 45ms; } .pick:nth-child(3) { animation-delay: 90ms; } .pick:nth-child(n+4) { animation-delay: 135ms; }
+  .pick { animation: pick 0.16s ease-out backwards; }
+  .pick:nth-child(2) { animation-delay: 20ms; } .pick:nth-child(n+3) { animation-delay: 40ms; }
 }
-@keyframes pick { from { opacity: 0; scale: 1.08; } }
+@keyframes pick { from { opacity: 0; transform: translateY(4px); } }
 #pencil-hint { position: fixed; z-index: 3; top: calc(10px + env(safe-area-inset-top)); left: 50%; translate: -50% 0; max-width: calc(100vw - 124px);
   margin: 0; padding: 9px 16px; overflow: hidden; border-radius: 999px; background: var(--ink); color: var(--paper); font-size: 14px; font-weight: 600;
   white-space: nowrap; text-overflow: ellipsis; box-shadow: var(--lift); pointer-events: none; }
-@media (prefers-reduced-motion: no-preference) { #pencil-hint { animation: drop 0.25s ease-out; } }
+@media (prefers-reduced-motion: no-preference) { #pencil-hint { animation: drop 0.15s ease-out; } }
 @keyframes drop { from { translate: -50% -12px; opacity: 0; } }
 /* Narration: what the agent says about a command, over the page above the toolbar: sending, the transcript, thinking,
    then the answer, read aloud while narration is on. */
@@ -251,8 +251,8 @@ svg { fill: currentColor; }
   padding: 10px 6px 8px 14px; border: 1px solid var(--glass-line); border-radius: 18px; background: var(--glass);
   box-shadow: var(--lift); contain: layout style; }
 #narration[data-mode="error"] { border-color: var(--ended); }
-@media (prefers-reduced-motion: no-preference) { #narration { animation: lift 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.2); } }
-@keyframes lift { from { translate: -50% 24px; opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) { #narration { animation: lift 0.16s ease-out; } }
+@keyframes lift { from { translate: -50% 12px; opacity: 0; } }
 #narration-face { grid-row: 1 / 3; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #fff;
   background: linear-gradient(135deg, var(--accent), var(--magic)); }
 #narration-face svg { width: 18px; height: 18px; }
@@ -296,7 +296,7 @@ svg { fill: currentColor; }
 #camera-shutter::after { content: ""; display: block; width: 56px; height: 56px; margin: auto; border-radius: 50%; background: #fff; }
 #camera[data-mode="video"] #camera-shutter::after { background: var(--danger); }
 #camera-shutter[aria-pressed="true"]::after { width: 26px; height: 26px; border-radius: 6px; }
-@media (prefers-reduced-motion: no-preference) { #camera { animation: fade 0.2s ease-out; } #camera-shutter::after { transition: all 0.2s; } }
+@media (prefers-reduced-motion: no-preference) { #camera { animation: fade 0.14s ease-out; } #camera-shutter::after { transition: transform 0.14s ease-out, border-radius 0.14s ease-out; } }
 /* Files picked, shot or recorded wait here, each with a preview and a remove button, until Send. The tray keeps its full
    height: it scrolls sideways, which would let the sheet squeeze it under the composer when the thread fills the sheet. */
 #chat-tray { flex: none; display: flex; gap: 8px; margin: 0; padding: 8px 12px 2px; overflow-x: auto; list-style: none; }
@@ -310,7 +310,7 @@ svg { fill: currentColor; }
 #chat-tray .name { display: block; margin-top: 2px; overflow: hidden; color: var(--muted); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
 #chat-tray .drop { position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; padding: 0; border: 2px solid var(--paper); border-radius: 50%;
   background: var(--ink); color: var(--paper); font: 700 14px/1 system-ui, sans-serif; }
-@media (prefers-reduced-motion: no-preference) { #chat-tray li { animation: pick 0.25s ease-out; } }
+@media (prefers-reduced-motion: no-preference) { #chat-tray li { animation: pick 0.16s ease-out; } }
 /* A command: the sheet as a compact bar over the page (the marked area stays in view), its thread a tap away. */
 #chat[data-mode="command"] #chat-scroll, #chat[data-mode="command"] #chat-typing { display: none; }
 #chat-expand { display: none; }
@@ -319,7 +319,7 @@ svg { fill: currentColor; }
 </style>
 </head>
 <body>
-<iframe id="page" sandbox="allow-scripts" title="The board's page"></iframe>
+<iframe id="page" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads" title="The board's page"></iframe>
 <div id="recorder" hidden><span id="clock" class="clock"></span><canvas id="dock-wave" class="wave" aria-hidden="true"></canvas><button id="cancel" type="button">Cancel</button></div>
 <button id="mic" class="mic" type="button" aria-pressed="false" aria-label="Record a voice note" hidden><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2Z"/></svg><svg class="busy" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 20V7.83l-5.6 5.6L4 12l8-8 8 8-1.4 1.43-5.6-5.6V20h-2Z"/></svg></button>
 <section id="chat" role="dialog" aria-labelledby="chat-title" hidden>

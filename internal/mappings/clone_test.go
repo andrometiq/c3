@@ -124,6 +124,31 @@ func TestClone_PreservesWebTLS(t *testing.T) {
 	}
 }
 
+func TestClone_DeepCopiesWebPublicShare(t *testing.T) {
+	original := &MappingsFile{
+		SchemaVersion: 1,
+		Channels: map[string]ChannelConfig{
+			"web": {
+				PublicShare: &WebPublicShareConfig{
+					Listen:    "127.0.0.1:18805",
+					PublicURL: "https://share.example.test",
+				},
+			},
+		},
+	}
+	clone := original.Clone()
+	cloned := clone.Channels["web"].PublicShare
+	if cloned == nil || cloned.Listen != "127.0.0.1:18805" || cloned.PublicURL != "https://share.example.test" {
+		t.Fatalf("clone PublicShare = %+v", cloned)
+	}
+	cloned.Listen = "127.0.0.1:19999"
+	cloned.PublicURL = "https://other.example.test"
+	if original.Channels["web"].PublicShare.Listen != "127.0.0.1:18805" ||
+		original.Channels["web"].PublicShare.PublicURL != "https://share.example.test" {
+		t.Fatal("mutating cloned PublicShare changed original")
+	}
+}
+
 func TestClone_NilSafe(t *testing.T) {
 	var mf *MappingsFile
 	if got := mf.Clone(); got != nil {

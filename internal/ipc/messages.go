@@ -533,6 +533,69 @@ type WebCAReply struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
+// BoardShareReq asks the running broker to mint a shareable public link for a board.
+type BoardShareReq struct {
+	Op         Op     `json:"op"` // = OpBoardShare
+	Board      string `json:"board"`
+	Label      string `json:"label,omitempty"`
+	Role       string `json:"role,omitempty"`
+	SenderID   string `json:"sender_id,omitempty"`
+	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
+}
+
+// BoardShareReply returns the minted share link and metadata (token returned once).
+type BoardShareReply struct {
+	Op        Op         `json:"op"` // = OpBoardShareReply
+	OK        bool       `json:"ok"`
+	ShareID   string     `json:"share_id,omitempty"`
+	Token     string     `json:"token,omitempty"`
+	URL       string     `json:"url,omitempty"`
+	Label     string     `json:"label,omitempty"`
+	Role      string     `json:"role,omitempty"`
+	SenderID  string     `json:"sender_id,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Err       string     `json:"err,omitempty"`
+}
+
+// BoardShareEntry is one share's safe metadata (never token or hash).
+type BoardShareEntry struct {
+	ShareID   string     `json:"share_id"`
+	Label     string     `json:"label"`
+	Role      string     `json:"role"`
+	SenderID  string     `json:"sender_id,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Revoked   bool       `json:"revoked"`
+}
+
+// BoardListSharesReq asks the running broker to list shares for a board.
+type BoardListSharesReq struct {
+	Op    Op     `json:"op"` // = OpBoardListShares
+	Board string `json:"board"`
+}
+
+// BoardListSharesReply returns safe share metadata for a board.
+type BoardListSharesReply struct {
+	Op     Op                `json:"op"` // = OpBoardListSharesReply
+	OK     bool              `json:"ok"`
+	Shares []BoardShareEntry `json:"shares,omitempty"`
+	Err    string            `json:"err,omitempty"`
+}
+
+// BoardRevokeShareReq asks the running broker to revoke a share on a board.
+type BoardRevokeShareReq struct {
+	Op      Op     `json:"op"` // = OpBoardRevokeShare
+	Board   string `json:"board"`
+	ShareID string `json:"share_id"`
+}
+
+// BoardRevokeShareReply reports whether revoking a board share succeeded.
+type BoardRevokeShareReply struct {
+	Op  Op     `json:"op"` // = OpBoardRevokeShareReply
+	OK  bool   `json:"ok"`
+	Err string `json:"err,omitempty"`
+}
+
 // HealthListMsg is the broker's response to ListHealthReq. One entry per channel
 // that has reported at least one health edge. Renders into the `c3-broker
 // status` "Channel health:" section.

@@ -74,6 +74,14 @@ func refuseIncompatibleStateChange(conn *ipc.Conn, stub *Stub, op ipc.Op, raw []
 		refuse()
 		_ = conn.WriteJSON(ipc.WebLoginLinkReply{Op: ipc.OpWebLoginLinkReply, Err: reason})
 		return true
+	case ipc.OpBoardShare:
+		refuse()
+		_ = conn.WriteJSON(ipc.BoardShareReply{Op: ipc.OpBoardShareReply, Err: reason})
+		return true
+	case ipc.OpBoardRevokeShare:
+		refuse()
+		_ = conn.WriteJSON(ipc.BoardRevokeShareReply{Op: ipc.OpBoardRevokeShareReply, Err: reason})
+		return true
 	default:
 		return false
 	}
