@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -336,6 +337,7 @@ func (a *adapter) executeDeliver(ctx context.Context, msg ipc.DeliverMsg) {
 
 	via, err := a.deliverTextWithHook(deliverCtx, ep, text, msg.Inbound.MessageID, popWait)
 	if err != nil {
+		a.recordLiveReceiptOutcome("", receiptObservation{}, false)
 		log.Printf("agy: pid=%d conv=%s negotiated deliver FAIL token=%s kind=%s message_id=%d elapsed_ms=%d: %v",
 			os.Getpid(), ep.conversationID, msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, time.Since(started).Milliseconds(), err)
 		a.sendAttemptResult(msg.Token, "failed", err.Error())
@@ -343,7 +345,8 @@ func (a *adapter) executeDeliver(ctx context.Context, msg ipc.DeliverMsg) {
 	}
 
 	maxWait := time.Until(deadlineFromContext(deliverCtx, time.Now().Add(hookReceiptWait)))
-	receiptStatus, shown := receiptOutcome(deliverCtx, via, tpath, preOffset, hadTranscript, marker, maxWait)
+	receiptStatus, shown, obs, expired := observeReceiptOutcome(deliverCtx, via, tpath, preOffset, hadTranscript, marker, maxWait, &a.liveScanMu)
+	a.recordLiveReceiptOutcome(via, obs, expired)
 	if !shown {
 		log.Printf("agy: pid=%d conv=%s negotiated deliver NOT SHOWN token=%s kind=%s message_id=%d elapsed_ms=%d: the hook wrote it but agy recorded no such step — failed, the broker keeps it",
 			os.Getpid(), ep.conversationID, msg.Token, inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, time.Since(started).Milliseconds())
@@ -379,23 +382,64 @@ var hookReceiptWait = 5 * time.Second
 // broker deliver again a message the conversation already has. A record that
 // lands in time is logged as the stronger evidence.
 func receiptOutcome(ctx context.Context, via, tpath string, preOffset int64, hadTranscript bool, marker string, maxWait time.Duration) (string, bool) {
+	status, shown, _, _ := observeReceiptOutcome(ctx, via, tpath, preOffset, hadTranscript, marker, maxWait, nil)
+	return status, shown
+}
+
+func observeReceiptOutcome(ctx context.Context, via, tpath string, preOffset int64, hadTranscript bool, marker string, maxWait time.Duration, scanMu *sync.Mutex) (string, bool, receiptObservation, bool) {
+	obs := receiptObservation{size: preOffset}
 	status := receiptEvidence(via)
 	if !hadTranscript || marker == "" {
-		return status, true
+		return status, true, obs, false
 	}
 	wait := receiptWaitBudget
 	if via == viaPreInvocation {
 		wait = hookReceiptWait
 	}
-	if wait = min(wait, maxWait); wait > 0 && waitTranscriptReceipt(ctx, tpath, preOffset, marker, wait) {
-		return "transcript", true
+	wait = min(wait, maxWait)
+	offset := preOffset
+	discarding := false
+	scanOnce := func() bool {
+		if scanMu != nil {
+			scanMu.Lock()
+			defer scanMu.Unlock()
+		}
+		offset = obs.scan(tpath, offset, marker, &discarding)
+		return obs.record != ""
+	}
+	if wait > 0 {
+		if scanOnce() {
+			return "transcript", true, obs, false
+		}
+		deadline := time.Now().Add(wait)
+		for time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					if scanOnce() {
+						return "transcript", true, obs, false
+					}
+					return status, via != viaPreInvocation, obs, true
+				}
+				return status, via != viaPreInvocation, obs, false
+			case <-time.After(40 * time.Millisecond):
+			}
+			if scanOnce() {
+				return "transcript", true, obs, false
+			}
+		}
+		if scanOnce() {
+			return "transcript", true, obs, false
+		}
+		return status, via != viaPreInvocation, obs, true
 	}
 	// No time left to wait (a slow claim spent it): the record may already be
 	// there, so read once rather than fail a delivery agy has shown.
-	if wait <= 0 && checkTranscriptReceipt(tpath, preOffset, marker) {
-		return "transcript", true
+	if scanOnce() {
+		return "transcript", true, obs, false
 	}
-	return status, via != viaPreInvocation
+	expired := ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded)
+	return status, via != viaPreInvocation, obs, expired
 }
 
 // receiptEvidence names what a delivery via the given route proved before any

@@ -15,20 +15,27 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// notifyWriteTimeout bounds how long Notify waits to acquire the write slot
+// and flush a notification onto the underlying MCP connection. A var (not a
+// const) so tests can shorten it.
+var notifyWriteTimeout = 15 * time.Second
+
 type logNotifyTransport struct {
-	inner mcp.Transport
+	inner     mcp.Transport
+	writeSlot chan struct{}
 
 	mu   sync.Mutex
 	conn mcp.Connection
 }
 
 func newLogNotifyTransport(inner mcp.Transport) *logNotifyTransport {
-	return &logNotifyTransport{inner: inner}
+	return &logNotifyTransport{inner: inner, writeSlot: make(chan struct{}, 1)}
 }
 
 // Connect implements mcp.Transport.
@@ -55,8 +62,14 @@ func (t *logNotifyTransport) Disconnect() {
 // Notify writes a JSON-RPC notification with the given method and params
 // onto the captured connection.
 func (t *logNotifyTransport) Notify(ctx context.Context, method string, params any) error {
+	ctx, cancel := context.WithTimeout(ctx, notifyWriteTimeout)
+	defer cancel()
 	t.mu.Lock()
 	c := t.conn
+	if t.writeSlot == nil {
+		t.writeSlot = make(chan struct{}, 1)
+	}
+	slot := t.writeSlot
 	t.mu.Unlock()
 	if c == nil {
 		return errors.New("logNotifyTransport: connection not yet established")
@@ -70,5 +83,27 @@ func (t *logNotifyTransport) Notify(ctx context.Context, method string, params a
 		raw = data
 	}
 	msg := &jsonrpc.Request{Method: method, Params: raw}
-	return c.Write(ctx, msg)
+	// The SDK checks context only before Write, so a stalled stdout cannot be
+	// interrupted there. Bound admission to one active write and let cancellation
+	// release the caller; no later notifications accumulate behind a stuck writer.
+	select {
+	case slot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		<-slot
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer func() { <-slot }()
+		done <- c.Write(ctx, msg)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

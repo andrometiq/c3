@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -19,14 +17,15 @@ import (
 const maxAgyFetchObservers = 64
 
 type agyFetchObserver struct {
-	conn      *ipc.Conn
-	path      string
-	token     string
-	members   []ipc.FetchReceiptMember
-	offset    int64
-	deadline  time.Time
-	confirmed bool
-	reporting bool
+	conn       *ipc.Conn
+	path       string
+	token      string
+	members    []ipc.FetchReceiptMember
+	offset     int64
+	deadline   time.Time
+	discarding bool
+	confirmed  bool
+	reporting  bool
 }
 
 // fullTranscriptPathFor returns the untruncated transcript_full.jsonl sibling
@@ -39,7 +38,7 @@ func fullTranscriptPathFor(path string) string {
 	}
 	if filepath.Base(path) == "transcript.jsonl" {
 		full := filepath.Join(filepath.Dir(path), "transcript_full.jsonl")
-		if fi, err := os.Stat(full); err == nil && !fi.IsDir() {
+		if fi, err := os.Stat(full); err == nil && fi.Mode().IsRegular() {
 			return full
 		}
 	}
@@ -169,11 +168,12 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 
 func (a *adapter) pollFetchReceipts() {
 	type scanTask struct {
-		token   string
-		obs     *agyFetchObserver
-		path    string
-		offset  int64
-		members []ipc.FetchReceiptMember
+		token      string
+		obs        *agyFetchObserver
+		path       string
+		offset     int64
+		discarding bool
+		members    []ipc.FetchReceiptMember
 	}
 	now := time.Now()
 	a.deliveryMu.Lock()
@@ -187,11 +187,12 @@ func (a *adapter) pollFetchReceipts() {
 		}
 		if !o.confirmed {
 			scans = append(scans, scanTask{
-				token:   token,
-				obs:     o,
-				path:    o.path,
-				offset:  o.offset,
-				members: o.members,
+				token:      token,
+				obs:        o,
+				path:       o.path,
+				offset:     o.offset,
+				discarding: o.discarding,
+				members:    o.members,
 			})
 			continue
 		}
@@ -204,17 +205,25 @@ func (a *adapter) pollFetchReceipts() {
 
 	if len(scans) > 0 {
 		type scanRes struct {
-			task      scanTask
-			newOffset int64
-			ok        bool
+			task       scanTask
+			newOffset  int64
+			discarding bool
+			ok         bool
 		}
 		results := make([]scanRes, len(scans))
 		for i, s := range scans {
-			newOffset, ok := scanAgyFetchReceipt(s.path, s.offset, s.token, s.members)
-			results[i] = scanRes{task: s, newOffset: newOffset, ok: ok}
+			discarding := s.discarding
+			a.liveScanMu.Lock()
+			newOffset, ok := scanAgyFetchReceipt(s.path, s.offset, &discarding, s.token, s.members)
+			a.liveScanMu.Unlock()
+			results[i] = scanRes{task: s, newOffset: newOffset, discarding: discarding, ok: ok}
 		}
+		wireVer := a.wireClientVersion()
 		now = time.Now()
 		a.deliveryMu.Lock()
+		if a.receiptDiagnostics.HostVersion == "" && wireVer != "" {
+			a.receiptDiagnostics.HostVersion = wireVer
+		}
 		curConn = a.currentConn()
 		for _, r := range results {
 			o := r.task.obs
@@ -225,11 +234,10 @@ func (a *adapter) pollFetchReceipts() {
 				delete(a.deliveryFetchObservers, r.task.token)
 				continue
 			}
-			if r.newOffset > o.offset {
-				o.offset = r.newOffset
-			}
+			o.offset, o.discarding = r.newOffset, r.discarding
 			if r.ok {
 				o.confirmed = true
+				a.receiptConfirmed("GENERIC")
 			}
 			if o.confirmed && !o.reporting {
 				o.reporting = true
@@ -259,45 +267,20 @@ func (a *adapter) pollFetchReceipts() {
 
 // scanAgyFetchReceipt scans Antigravity's transcript_full.jsonl (or
 // transcript.jsonl) from offset for a completed GENERIC tool-result step whose
-// content carries the exact matching fetch-receipt trailer. Only advances the
-// returned offset past complete newline-terminated lines so a partially flushed
-// line is retried on the next tick.
-func scanAgyFetchReceipt(path string, offset int64, token string, expected []ipc.FetchReceiptMember) (int64, bool) {
+// content carries the exact matching fetch-receipt trailer. Uses the bounded
+// streaming transcript scanner so oversized lines never OOM, incomplete lines
+// retry from their start, and file shrinks clamp back to offset 0.
+func scanAgyFetchReceipt(path string, offset int64, discarding *bool, token string, expected []ipc.FetchReceiptMember) (int64, bool) {
 	if path == "" || token == "" || len(expected) == 0 {
 		return offset, false
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return offset, false
-	}
-	defer f.Close()
-	if offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return offset, false
-		}
-	}
-	r := bufio.NewReaderSize(f, 64*1024)
-	cur := offset
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) == 0 {
-			return cur, false
-		}
-		if line[len(line)-1] != '\n' {
-			// Incomplete line currently being flushed; retry on next tick.
-			return cur, false
-		}
-		cur += int64(len(line))
+	return scanReceiptRecords(path, offset, discarding, func(line []byte) bool {
 		var rec agyTranscriptLine
-		if json.Unmarshal(line, &rec) == nil && rec.Type == "GENERIC" && (rec.Status == "" || rec.Status == "DONE") {
-			if ipc.FetchReceiptTrailerMatches(strings.TrimRight(rec.Content, "\r\n"), token, expected) {
-				return cur, true
-			}
+		if json.Unmarshal(line, &rec) != nil || rec.Type != "GENERIC" || (rec.Status != "" && rec.Status != "DONE") {
+			return false
 		}
-		if err != nil {
-			return cur, false
-		}
-	}
+		return ipc.FetchReceiptTrailerMatches(strings.TrimRight(rec.Content, "\r\n"), token, expected)
+	})
 }
 
 func (a *adapter) renderDeliveryBacklog(count int, items []ipc.QueuedItem, route string) string {

@@ -62,11 +62,13 @@ type pushEndpointResume struct {
 }
 
 type upgradeResumeState struct {
+	Receipts         receiptDiagnostics     `json:"receipts,omitempty"`
 	Contract         string                 `json:"contract"`
 	MCP              mcp.ServerSessionState `json:"mcp"`
 	Routes           []ipc.RouteRef         `json:"routes,omitempty"`
 	Output           *ipc.RouteRef          `json:"output,omitempty"`
 	Attach           *ipc.AttachReq         `json:"attach,omitempty"`
+	AttachStableID   string                 `json:"attach_stable_id,omitempty"`
 	ConvID           string                 `json:"conv_id,omitempty"`
 	TranscriptPath   string                 `json:"transcript_path,omitempty"`
 	Push             pushEndpointResume     `json:"push,omitempty"`
@@ -112,6 +114,9 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 	if checkCID == "" {
 		checkCID = push.conversationID
 	}
+	if checkCID == "" {
+		checkCID = state.AttachStableID
+	}
 	if ownerCID, disagrees := ownerConversationDisagrees(checkCID); disagrees {
 		log.Printf("agy: upgrade restore discarded foreign conv_id=%s (parent agy owns %s)", checkCID, ownerCID)
 		foreignConv = true
@@ -136,8 +141,20 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 		a.setRouteState(state.Routes, state.Output)
 		a.amu.Lock()
 		a.lastAttach = state.Attach
+		a.lastAttachStableID = state.AttachStableID
 		a.amu.Unlock()
 	}
+	receipts := state.Receipts
+	if receipts.HostVersion == "" && state.MCP.InitializeParams.ClientInfo != nil {
+		receipts.HostVersion = ipc.ReceiptHostVersion(state.MCP.InitializeParams.ClientInfo.Version)
+	}
+	if foreignConv {
+		receipts = receiptDiagnostics{HostVersion: receipts.HostVersion}
+	}
+	a.deliveryMu.Lock()
+	a.receiptDiagnostics = receipts
+	a.receiptDriftSent = nil
+	a.deliveryMu.Unlock()
 	a.pushMu.Lock()
 	a.convID = convID
 	a.transcriptPath = transcriptPath
@@ -184,6 +201,7 @@ func (a *adapter) upgradePollLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
+			a.publishReceiptDrift()
 			a.pollFetchReceipts()
 			a.pollDeliveryFetchUpgrade()
 			a.pollUpgrade(now)
@@ -313,18 +331,26 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 	}
 
 	a.amu.Lock()
-	routes, output, lastAttach := cloneRouteRefs(a.routes), a.outputRoute, a.lastAttach
+	routes, output, lastAttach, attachStableID := cloneRouteRefs(a.routes), a.outputRoute, a.lastAttach, a.lastAttachStableID
 	a.amu.Unlock()
+	a.deliveryMu.Lock()
+	receipts := a.receiptDiagnostics
+	a.deliveryMu.Unlock()
+	if receipts.HostVersion == "" && u.wire.state.InitializeParams != nil && u.wire.state.InitializeParams.ClientInfo != nil && u.wire.state.InitializeParams.ClientInfo.Version != "" {
+		receipts.HostVersion = ipc.ReceiptHostVersion(u.wire.state.InitializeParams.ClientInfo.Version)
+	}
 	a.pushMu.Lock()
 	convID, tpath, ep := a.convID, a.transcriptPath, a.push
 	a.pushMu.Unlock()
 
 	state := upgradeResumeState{
+		Receipts:       receipts,
 		Contract:       upgradeContract(),
 		MCP:            u.wire.state,
 		Routes:         routes,
 		Output:         output,
 		Attach:         lastAttach,
+		AttachStableID: attachStableID,
 		ConvID:         convID,
 		TranscriptPath: tpath,
 		Push: pushEndpointResume{

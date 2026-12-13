@@ -1087,13 +1087,15 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 
 	via, err := a.deliverTextWithHook(ctx, ep, text, req.msg.Inbound.MessageID, uiPopWaitTimeout)
 	if err != nil {
+		a.recordLiveReceiptOutcome("", receiptObservation{}, false)
 		a.pushBlocked.Store(true)
 		log.Printf("agy: push FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — CONTENT: %s",
 			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, err, inboundContentSummary(&req.msg.Inbound))
 		return
 	}
 
-	receiptStatus, shown := receiptOutcome(ctx, via, tpath, preOffset, hadTranscript, marker, hookReceiptWait)
+	receiptStatus, shown, obs, expired := observeReceiptOutcome(ctx, via, tpath, preOffset, hadTranscript, marker, hookReceiptWait, &a.liveScanMu)
+	a.recordLiveReceiptOutcome(via, obs, expired)
 	if !shown {
 		a.pushBlocked.Store(true)
 		log.Printf("agy: push NOT SHOWN kind=%s message_id=%d: the hook wrote it but agy recorded no such step — NOT acked, stays queued — CONTENT: %s",

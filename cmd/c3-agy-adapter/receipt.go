@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -34,14 +32,23 @@ func transcriptPathFor(appDataDir, convID string) string {
 	return filepath.Join(base, "brain", convID, ".system_generated", "logs", "transcript.jsonl")
 }
 
-// transcriptFileSize returns the current byte size of path, or (0, false) if
-// the transcript file does not exist yet.
+// transcriptFileSize returns the current byte size of a readable regular
+// transcript file, or (0, false) if unavailable.
 func transcriptFileSize(path string) (int64, bool) {
 	if path == "" {
 		return 0, false
 	}
 	fi, err := os.Stat(path)
-	if err != nil || fi.IsDir() {
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	fi, err = f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
 		return 0, false
 	}
 	return fi.Size(), true
@@ -56,37 +63,33 @@ type agyTranscriptLine struct {
 	Content string `json:"content"`
 }
 
+// matchTranscriptReceipt is the strict receipt predicate for pushed messages:
+// valid JSON with type SYSTEM_MESSAGE or USER_INPUT whose content carries
+// marker. Returns the matched record type only after the predicate succeeds.
+func matchTranscriptReceipt(line []byte, marker string) (string, bool) {
+	var rec agyTranscriptLine
+	if json.Unmarshal(line, &rec) != nil {
+		return "", false
+	}
+	if rec.Type != "SYSTEM_MESSAGE" && rec.Type != "USER_INPUT" {
+		return "", false
+	}
+	if !containsMarker(rec.Content, marker) {
+		return "", false
+	}
+	return rec.Type, true
+}
+
 // checkTranscriptReceipt scans path starting at offset for a SYSTEM_MESSAGE or
 // USER_INPUT step whose content contains marker.
 func checkTranscriptReceipt(path string, offset int64, marker string) bool {
 	if path == "" || marker == "" {
 		return false
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	if offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return false
-		}
-	}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		var rec agyTranscriptLine
-		if json.Unmarshal(sc.Bytes(), &rec) != nil {
-			continue
-		}
-		if rec.Type != "SYSTEM_MESSAGE" && rec.Type != "USER_INPUT" {
-			continue
-		}
-		if containsMarker(rec.Content, marker) {
-			return true
-		}
-	}
-	return false
+	var obs receiptObservation
+	var discarding bool
+	obs.scan(path, offset, marker, &discarding)
+	return obs.record != ""
 }
 
 // containsMarker reports whether content contains marker; a message_id
@@ -114,7 +117,10 @@ func waitTranscriptReceipt(ctx context.Context, path string, offset int64, marke
 	if path == "" || marker == "" {
 		return false
 	}
-	if checkTranscriptReceipt(path, offset, marker) {
+	obs := receiptObservation{size: offset}
+	discarding := false
+	offset = obs.scan(path, offset, marker, &discarding)
+	if obs.record != "" {
 		return true
 	}
 	deadline := time.Now().Add(budget)
@@ -124,7 +130,8 @@ func waitTranscriptReceipt(ctx context.Context, path string, offset int64, marke
 			return false
 		case <-time.After(40 * time.Millisecond):
 		}
-		if checkTranscriptReceipt(path, offset, marker) {
+		offset = obs.scan(path, offset, marker, &discarding)
+		if obs.record != "" {
 			return true
 		}
 	}
