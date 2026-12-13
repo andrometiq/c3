@@ -1,10 +1,12 @@
 package broker
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
@@ -47,6 +49,102 @@ func (b *Broker) boardKeeper() (channel.BoardKeeper, error) {
 		return nil, errors.New("boards need the web channel, which is not running in this broker")
 	}
 	return keeper, nil
+}
+
+// boardSharer finds the board channel's public-share capability.
+func (b *Broker) boardSharer() (channel.BoardSharer, error) {
+	registered, err := b.Channel(channel.BoardChannelName)
+	sharer, ok := registered.(channel.BoardSharer)
+	if err != nil || !ok {
+		return nil, errors.New("board sharing requires the web channel, which is not running in this broker")
+	}
+	return sharer, nil
+}
+
+func (b *Broker) handleBoardShare(conn *ipc.Conn, raw []byte) {
+	var req ipc.BoardShareReq
+	if err := json.Unmarshal(raw, &req); err != nil {
+		_ = conn.WriteJSON(ipc.BoardShareReply{Op: ipc.OpBoardShareReply, Err: "invalid board_share request: " + err.Error()})
+		return
+	}
+	if req.TTLSeconds < 0 {
+		_ = conn.WriteJSON(ipc.BoardShareReply{Op: ipc.OpBoardShareReply, Err: "ttl_seconds must not be negative"})
+		return
+	}
+	sharer, err := b.boardSharer()
+	if err != nil {
+		_ = conn.WriteJSON(ipc.BoardShareReply{Op: ipc.OpBoardShareReply, Err: err.Error()})
+		return
+	}
+	created, err := sharer.CreateBoardShare(req.Board, req.Label, req.Role, req.SenderID, time.Duration(req.TTLSeconds)*time.Second)
+	if err != nil {
+		_ = conn.WriteJSON(ipc.BoardShareReply{Op: ipc.OpBoardShareReply, Err: err.Error()})
+		return
+	}
+	_ = conn.WriteJSON(ipc.BoardShareReply{
+		Op:        ipc.OpBoardShareReply,
+		OK:        true,
+		ShareID:   created.ShareID,
+		Token:     created.Token,
+		URL:       created.URL,
+		Label:     created.Label,
+		Role:      created.Role,
+		SenderID:  created.SenderID,
+		ExpiresAt: created.ExpiresAt,
+	})
+}
+
+func (b *Broker) handleBoardListShares(conn *ipc.Conn, raw []byte) {
+	var req ipc.BoardListSharesReq
+	if err := json.Unmarshal(raw, &req); err != nil {
+		_ = conn.WriteJSON(ipc.BoardListSharesReply{Op: ipc.OpBoardListSharesReply, Err: "invalid board_list_shares request: " + err.Error()})
+		return
+	}
+	sharer, err := b.boardSharer()
+	if err != nil {
+		_ = conn.WriteJSON(ipc.BoardListSharesReply{Op: ipc.OpBoardListSharesReply, Err: err.Error()})
+		return
+	}
+	summaries, err := sharer.ListBoardShares(req.Board)
+	if err != nil {
+		_ = conn.WriteJSON(ipc.BoardListSharesReply{Op: ipc.OpBoardListSharesReply, Err: err.Error()})
+		return
+	}
+	entries := make([]ipc.BoardShareEntry, 0, len(summaries))
+	for _, s := range summaries {
+		entries = append(entries, ipc.BoardShareEntry{
+			ShareID:   s.ShareID,
+			Label:     s.Label,
+			Role:      s.Role,
+			SenderID:  s.SenderID,
+			CreatedAt: s.CreatedAt,
+			ExpiresAt: s.ExpiresAt,
+			Revoked:   s.Revoked,
+		})
+	}
+	_ = conn.WriteJSON(ipc.BoardListSharesReply{
+		Op:     ipc.OpBoardListSharesReply,
+		OK:     true,
+		Shares: entries,
+	})
+}
+
+func (b *Broker) handleBoardRevokeShare(conn *ipc.Conn, raw []byte) {
+	var req ipc.BoardRevokeShareReq
+	if err := json.Unmarshal(raw, &req); err != nil {
+		_ = conn.WriteJSON(ipc.BoardRevokeShareReply{Op: ipc.OpBoardRevokeShareReply, Err: "invalid board_revoke_share request: " + err.Error()})
+		return
+	}
+	sharer, err := b.boardSharer()
+	if err != nil {
+		_ = conn.WriteJSON(ipc.BoardRevokeShareReply{Op: ipc.OpBoardRevokeShareReply, Err: err.Error()})
+		return
+	}
+	if err := sharer.RevokeBoardShare(req.Board, req.ShareID); err != nil {
+		_ = conn.WriteJSON(ipc.BoardRevokeShareReply{Op: ipc.OpBoardRevokeShareReply, Err: err.Error()})
+		return
+	}
+	_ = conn.WriteJSON(ipc.BoardRevokeShareReply{Op: ipc.OpBoardRevokeShareReply, OK: true})
 }
 
 // boardSelector is a board route's name and selector, board:<name>. A number

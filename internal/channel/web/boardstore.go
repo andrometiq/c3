@@ -64,14 +64,29 @@ func isBoardRasterImageMIME(mediaType string) bool {
 	return boardRasterImageMIMEs[mediaType]
 }
 
+// boardShare is one persisted public share capability on a board. Only the
+// SHA-256 hex digest of the raw token is stored; raw tokens are never written
+// to disk.
+type boardShare struct {
+	ID        string     `json:"id"`
+	TokenHash string     `json:"token_hash"`
+	Label     string     `json:"label"`
+	Role      string     `json:"role"`
+	SenderID  string     `json:"sender_id,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Revoked   bool       `json:"revoked,omitempty"`
+}
+
 // boardRecord is board.json. Rev is the current page revision, 0 before the
 // first page; it is the one switch that decides which stored page is served.
 type boardRecord struct {
-	Number int64              `json:"number"`
-	Owner  channel.BoardOwner `json:"owner"`
-	Title  string             `json:"title"`
-	Rev    int64              `json:"rev"`
-	Closed bool               `json:"closed"`
+	Number int64                  `json:"number"`
+	Owner  channel.BoardOwner     `json:"owner"`
+	Title  string                 `json:"title"`
+	Rev    int64                  `json:"rev"`
+	Closed bool                   `json:"closed"`
+	Shares map[string]*boardShare `json:"shares,omitempty"`
 }
 
 // boardLogEntry is one log.jsonl line, one /state log item and one replayable

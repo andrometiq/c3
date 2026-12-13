@@ -319,7 +319,7 @@ svg { fill: currentColor; }
 </style>
 </head>
 <body>
-<iframe id="page" sandbox="allow-scripts" title="The board's page"></iframe>
+<iframe id="page" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads" title="The board's page"></iframe>
 <div id="recorder" hidden><span id="clock" class="clock"></span><canvas id="dock-wave" class="wave" aria-hidden="true"></canvas><button id="cancel" type="button">Cancel</button></div>
 <button id="mic" class="mic" type="button" aria-pressed="false" aria-label="Record a voice note" hidden><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2Z"/></svg><svg class="busy" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 20V7.83l-5.6 5.6L4 12l8-8 8 8-1.4 1.43-5.6-5.6V20h-2Z"/></svg></button>
 <section id="chat" role="dialog" aria-labelledby="chat-title" hidden>

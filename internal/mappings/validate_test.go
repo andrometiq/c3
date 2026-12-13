@@ -210,3 +210,60 @@ func TestWebFrontNeedsAllFourKeysAndOnlyOnWeb(t *testing.T) {
 		t.Fatalf("a stanza without a front marshals as %s/%v, want {}", data, err)
 	}
 }
+
+func TestWebPublicShareValidation(t *testing.T) {
+	valid := []*WebPublicShareConfig{
+		nil,
+		{Listen: "127.0.0.1:18805", PublicURL: "https://share.example.test"},
+		{Listen: "127.0.0.1:18805", PublicURL: "https://share.example.test:8443"},
+		{Listen: "[::1]:18805", PublicURL: "http://127.0.0.1:18805"},
+	}
+	for _, ps := range valid {
+		mf := newTestFile()
+		mf.SchemaVersion = 1
+		mf.Channels["web"] = ChannelConfig{Listen: "127.0.0.1:8371", PublicShare: ps}
+		if err := mf.Validate(); err != nil {
+			t.Fatalf("valid public_share %+v refused: %v", ps, err)
+		}
+	}
+
+	invalid := []struct {
+		name      string
+		webListen string
+		ps        *WebPublicShareConfig
+	}{
+		{"empty listen", "127.0.0.1:8371", &WebPublicShareConfig{PublicURL: "https://share.example.test"}},
+		{"empty public_url", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1:18805"}},
+		{"listen missing port", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1", PublicURL: "https://share.example.test"}},
+		{"listen port zero", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1:0", PublicURL: "https://share.example.test"}},
+		{"listen port too high", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1:70000", PublicURL: "https://share.example.test"}},
+		{"public_url ftp", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1:18805", PublicURL: "ftp://share.example.test"}},
+		{"public_url path", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1:18805", PublicURL: "https://share.example.test/board"}},
+		{"public_url slash", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1:18805", PublicURL: "https://share.example.test/"}},
+		{"public_url query", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1:18805", PublicURL: "https://share.example.test?a=1"}},
+		{"public_url fragment", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1:18805", PublicURL: "https://share.example.test#x"}},
+		{"public_url userinfo", "127.0.0.1:8371", &WebPublicShareConfig{Listen: "127.0.0.1:18805", PublicURL: "https://u:p@share.example.test"}},
+		{"collides with explicit web listen", "127.0.0.1:9000", &WebPublicShareConfig{Listen: "127.0.0.1:9000", PublicURL: "https://share.example.test"}},
+		{"collides with default web listen", "", &WebPublicShareConfig{Listen: "127.0.0.1:8371", PublicURL: "https://share.example.test"}},
+		{"collides canonical ipv6", "[::1]:8371", &WebPublicShareConfig{Listen: "[0:0:0:0:0:0:0:1]:8371", PublicURL: "https://share.example.test"}},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			mf := newTestFile()
+			mf.SchemaVersion = 1
+			mf.Channels["web"] = ChannelConfig{Listen: tc.webListen, PublicShare: tc.ps}
+			if err := mf.Validate(); err == nil || !strings.Contains(err.Error(), "public_share.") {
+				t.Fatalf("invalid public_share %+v: err=%v, want public_share error", tc.ps, err)
+			}
+		})
+	}
+
+	mf := newTestFile()
+	mf.SchemaVersion = 1
+	tg := mf.Channels["telegram"]
+	tg.PublicShare = &WebPublicShareConfig{Listen: "127.0.0.1:18805", PublicURL: "https://share.example.test"}
+	mf.Channels["telegram"] = tg
+	if err := mf.Validate(); err == nil || !strings.Contains(err.Error(), "does not support public_share") {
+		t.Fatalf("public_share on telegram: %v", err)
+	}
+}

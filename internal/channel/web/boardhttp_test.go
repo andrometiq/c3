@@ -445,8 +445,8 @@ func TestBoardPageNeedsItsOwnCapability(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "<p>rev 6</p>") || !strings.Contains(page.Body.String(), "window.c3") {
 		t.Fatalf("own cap, no cookie=%d %q", page.Code, page.Body.String())
 	}
-	if got := page.Header().Get("Content-Security-Policy"); got != documentContentSecurityPolicy+"; connect-src 'none'" {
-		t.Fatalf("page CSP %q", got)
+	if got := page.Header().Get("Content-Security-Policy"); got != boardPageCSP || strings.Contains(got, "allow-same-origin") {
+		t.Fatalf("page CSP %q, want %q", got, boardPageCSP)
 	}
 	raw := getPage(c, "cap="+capability+"&rev=2&raw=1")
 	if raw.Code != http.StatusOK || raw.Body.String() != "<!doctype html><p>rev 2</p>" || raw.Header().Get("Content-Type") != "text/plain; charset=utf-8" || raw.Header().Get("X-Content-Type-Options") != "nosniff" {

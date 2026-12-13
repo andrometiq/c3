@@ -20,6 +20,11 @@ const (
 	BoardPageActsPerMinute = 30 // per board, the acts the page's script sends, counted apart from the owner's
 	BoardRevisionsKept     = 5
 	BoardLogHistoryEntries = 500
+
+	BoardShareRoleEditor  = "editor"
+	BoardShareRoleViewer  = "viewer"
+	BoardShareLabelRunes  = 64
+	BoardShareSenderRunes = 128
 )
 
 var (

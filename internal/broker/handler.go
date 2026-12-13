@@ -304,6 +304,12 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.handleWebLoginLink(conn)
 		case ipc.OpWebCA:
 			b.handleWebCA(conn)
+		case ipc.OpBoardShare:
+			b.handleBoardShare(conn, raw)
+		case ipc.OpBoardListShares:
+			b.handleBoardListShares(conn, raw)
+		case ipc.OpBoardRevokeShare:
+			b.handleBoardRevokeShare(conn, raw)
 		case ipc.OpFetchQueue:
 			b.handleFetchQueue(conn, stub, raw)
 		case ipc.OpObserve:

@@ -39,8 +39,13 @@ func (mf *MappingsFile) Validate() error {
 			if err := validateWebChannelConfig(cc); err != nil {
 				return err
 			}
-		} else if cc.Front != (WebFront{}) {
-			return fmt.Errorf("mappings: channel %q does not support front", chanName)
+		} else {
+			if cc.Front != (WebFront{}) {
+				return fmt.Errorf("mappings: channel %q does not support front", chanName)
+			}
+			if cc.PublicShare != nil {
+				return fmt.Errorf("mappings: channel %q does not support public_share", chanName)
+			}
 		}
 		if cc.DefaultGroup != "" {
 			if _, ok := cc.Groups[cc.DefaultGroup]; !ok {
@@ -84,7 +89,7 @@ func validateWebChannelConfig(cc ChannelConfig) error {
 		return fmt.Errorf("mappings: channel %q does not support topics", "web")
 	}
 	if cc.DebounceMS != 0 || cc.DebounceMaxMessages != 0 || cc.FallbackCooldownS != 0 || cc.STTPrefix != "" || cc.APIBaseURL != "" || len(cc.APIBaseURLs) != 0 || cc.RichInbound != nil {
-		return fmt.Errorf("mappings: channel %q permits only enabled, listen, public_url, tls, and front", "web")
+		return fmt.Errorf("mappings: channel %q permits only enabled, listen, public_url, tls, front, and public_share", "web")
 	}
 	if err := ValidateWebFront(cc.Front); err != nil {
 		return fmt.Errorf("mappings: channel %q %w", "web", err)
@@ -92,6 +97,9 @@ func validateWebChannelConfig(cc ChannelConfig) error {
 	listen := cc.Listen
 	if listen == "" {
 		listen = "127.0.0.1:8371"
+	}
+	if err := ValidateWebPublicShare(cc.PublicShare, listen); err != nil {
+		return fmt.Errorf("mappings: channel %q %w", "web", err)
 	}
 	listenHost, port, err := net.SplitHostPort(listen)
 	if err != nil {
@@ -116,7 +124,7 @@ func validateWebChannelConfig(cc ChannelConfig) error {
 // IsHTTPSOrigin reports whether raw is exactly https://host[:port].
 func IsHTTPSOrigin(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || strings.ContainsAny(raw, "?#") {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || strings.ContainsAny(raw, "?#") {
 		return false
 	}
 	if port := u.Port(); port != "" {
@@ -124,6 +132,63 @@ func IsHTTPSOrigin(raw string) bool {
 		return err == nil && n >= 1 && n <= 65535
 	}
 	return true
+}
+
+// IsHTTPOrHTTPSOrigin reports whether raw is exactly http://host[:port] or https://host[:port].
+func IsHTTPOrHTTPSOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		return err == nil && n >= 1 && n <= 65535
+	}
+	return true
+}
+
+// ValidateWebPublicShare checks channels.web.public_share; nil means disabled.
+func ValidateWebPublicShare(ps *WebPublicShareConfig, webListen string) error {
+	if ps == nil {
+		return nil
+	}
+	if strings.TrimSpace(ps.Listen) == "" {
+		return errors.New("public_share.listen is required")
+	}
+	if strings.TrimSpace(ps.PublicURL) == "" {
+		return errors.New("public_share.public_url is required")
+	}
+	psHost, psPort, err := net.SplitHostPort(ps.Listen)
+	if err != nil {
+		return fmt.Errorf("public_share.listen must be host:port: %w", err)
+	}
+	n, err := strconv.Atoi(psPort)
+	if err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("public_share.listen has invalid port %q", psPort)
+	}
+	if !IsHTTPOrHTTPSOrigin(ps.PublicURL) {
+		return errors.New("public_share.public_url must be http:// or https:// host[:port] with no path, query, fragment, userinfo, or invalid port")
+	}
+	if webListen == "" {
+		webListen = "127.0.0.1:8371"
+	}
+	if strings.EqualFold(ps.Listen, webListen) {
+		return errors.New("public_share.listen must not equal web.listen")
+	}
+	if wHost, wPort, wErr := net.SplitHostPort(webListen); wErr == nil {
+		if canonicalListenHost(psHost) == canonicalListenHost(wHost) && psPort == wPort {
+			return errors.New("public_share.listen must not equal web.listen")
+		}
+	}
+	return nil
+}
+
+func canonicalListenHost(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return host
 }
 
 var headerNameRule = regexp.MustCompile(`^[A-Za-z0-9-]+$`)

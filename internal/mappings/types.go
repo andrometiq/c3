@@ -242,6 +242,18 @@ type ChannelConfig struct {
 	// Front is the web channel's authenticated HTTPS front for boards; zero
 	// means none.
 	Front WebFront `json:"front,omitzero"`
+	// PublicShare is channels.web.public_share: an isolated plain-HTTP listener
+	// behind a public reverse proxy / tunnel that serves only share-token-
+	// authorized boards. Nil means disabled.
+	PublicShare *WebPublicShareConfig `json:"public_share,omitempty"`
+}
+
+// WebPublicShareConfig configures channels.web.public_share: an isolated
+// plain-HTTP listener serving only board share links (no operator login,
+// no web chat, no board listing, no /files, no /close).
+type WebPublicShareConfig struct {
+	Listen    string `json:"listen,omitempty"`
+	PublicURL string `json:"public_url,omitempty"`
 }
 
 // WebFront is channels.web.front: an authenticated HTTPS front that proxies

@@ -48,11 +48,12 @@ var pages embed.FS
 
 // Config is the channels.web stanza.
 type Config struct {
-	Enabled   *bool             `json:"enabled,omitempty"`
-	Listen    string            `json:"listen,omitempty"`
-	PublicURL string            `json:"public_url,omitempty"`
-	TLS       bool              `json:"tls,omitempty"`
-	Front     mappings.WebFront `json:"front,omitzero"`
+	Enabled     *bool                          `json:"enabled,omitempty"`
+	Listen      string                         `json:"listen,omitempty"`
+	PublicURL   string                         `json:"public_url,omitempty"`
+	TLS         bool                           `json:"tls,omitempty"`
+	Front       mappings.WebFront              `json:"front,omitzero"`
+	PublicShare *mappings.WebPublicShareConfig `json:"public_share,omitempty"`
 }
 
 type telegramConfig struct {
@@ -83,14 +84,17 @@ type Channel struct {
 	cfg        Config
 	operatorID int64
 
-	lifecycleMu   sync.Mutex
-	server        *http.Server
-	listener      net.Listener
-	listeners     []net.Listener
-	cancel        context.CancelFunc
-	listen        string
-	baseURL       string
-	allowedOrigin map[string]bool
+	lifecycleMu         sync.Mutex
+	server              *http.Server
+	listener            net.Listener
+	listeners           []net.Listener
+	publicShareServer   *http.Server
+	publicShareListener net.Listener
+	publicShareListen   string
+	cancel              context.CancelFunc
+	listen              string
+	baseURL             string
+	allowedOrigin       map[string]bool
 
 	idMu             sync.Mutex
 	nextReplyID      int64
@@ -342,6 +346,25 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 		}
 	}
 
+	var publicShareListener net.Listener
+	var publicShareServer *http.Server
+	var actualPublicShareListen string
+	if c.cfg.PublicShare != nil {
+		publicShareListener, err = c.listenFunc("tcp", c.cfg.PublicShare.Listen)
+		if err != nil {
+			for _, current := range listeners {
+				_ = current.Close()
+			}
+			return c.refuse(host, "public_share listen %s: %v", c.cfg.PublicShare.Listen, err)
+		}
+		actualPublicShareListen = publicShareListener.Addr().String()
+		publicShareServer = &http.Server{
+			Handler:           c.publicShareHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       120 * time.Second,
+		}
+	}
+
 	childContext, cancel := context.WithCancel(ctx)
 	server := &http.Server{
 		Handler:           c.routes(),
@@ -357,6 +380,9 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 	c.listener = listener
 	c.listeners = listeners
 	c.server = server
+	c.publicShareServer = publicShareServer
+	c.publicShareListener = publicShareListener
+	c.publicShareListen = actualPublicShareListen
 	c.cancel = cancel
 	c.listen = actualListen
 	c.baseURL = strings.TrimSuffix(baseURL, "/")
@@ -377,11 +403,21 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 	for _, current := range listeners {
 		go serve(current)
 	}
+	if publicShareServer != nil && publicShareListener != nil {
+		go func() {
+			if err := publicShareServer.Serve(publicShareListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				host.Logf("web: public_share listener stopped: %v", err)
+			}
+		}()
+	}
 	go func() {
 		<-childContext.Done()
 		shutdownContext, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
 		_ = server.Shutdown(shutdownContext)
+		if publicShareServer != nil {
+			_ = publicShareServer.Shutdown(shutdownContext)
+		}
 		c.closeAllStreams()
 	}()
 	if c.cfg.TLS {
@@ -391,6 +427,9 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 		}
 	} else {
 		host.Logf("web: listening on %s", actualListen)
+	}
+	if publicShareServer != nil {
+		host.Logf("web: public_share listening on %s (%s)", actualPublicShareListen, c.publicShareOrigin())
 	}
 	return nil
 }
@@ -420,9 +459,14 @@ func (c *Channel) Stop() error {
 	c.lifecycleMu.Lock()
 	server, cancel := c.server, c.cancel
 	listeners := append([]net.Listener(nil), c.listeners...)
+	publicShareServer := c.publicShareServer
+	publicShareListener := c.publicShareListener
 	c.server = nil
 	c.listener = nil
 	c.listeners = nil
+	c.publicShareServer = nil
+	c.publicShareListener = nil
+	c.publicShareListen = ""
 	c.cancel = nil
 	c.lifecycleMu.Unlock()
 	if c.speechCancel != nil {
@@ -431,15 +475,20 @@ func (c *Channel) Stop() error {
 	if cancel != nil {
 		cancel()
 	}
-	if server == nil {
-		for _, listener := range listeners {
-			_ = listener.Close()
-		}
-		return c.waitBackgroundUntil(ctx)
+	var err error
+	if server != nil {
+		err = server.Shutdown(ctx)
 	}
-	err := server.Shutdown(ctx)
+	if publicShareServer != nil {
+		if psErr := publicShareServer.Shutdown(ctx); err == nil {
+			err = psErr
+		}
+	}
 	for _, listener := range listeners {
 		_ = listener.Close()
+	}
+	if publicShareListener != nil {
+		_ = publicShareListener.Close()
 	}
 	c.closeAllStreams()
 	if waited := c.waitBackgroundUntil(ctx); err == nil {
@@ -558,7 +607,10 @@ func validateConfig(cfg Config) error {
 	if cfg.PublicURL != "" && !mappings.IsHTTPSOrigin(cfg.PublicURL) {
 		return errors.New("public_url must be https://host[:port] with no path, query, fragment, userinfo, or invalid port")
 	}
-	return mappings.ValidateWebFront(cfg.Front)
+	if err := mappings.ValidateWebFront(cfg.Front); err != nil {
+		return err
+	}
+	return mappings.ValidateWebPublicShare(cfg.PublicShare, listen)
 }
 
 func isLoopbackHost(host string) bool {

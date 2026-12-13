@@ -142,6 +142,40 @@ type BoardKeeper interface {
 	StarterHTML() (string, error)
 }
 
+// BoardShareCreated is returned when minting a shareable public Magic Link.
+// Token is returned once on creation and is never stored raw on disk.
+type BoardShareCreated struct {
+	ShareID   string     `json:"share_id"`
+	Token     string     `json:"token"`
+	URL       string     `json:"url"`
+	Label     string     `json:"label"`
+	Role      string     `json:"role"`
+	SenderID  string     `json:"sender_id,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// BoardShareSummary is the safe metadata for a board share (never token or hash).
+type BoardShareSummary struct {
+	ShareID   string     `json:"share_id"`
+	Label     string     `json:"label"`
+	Role      string     `json:"role"`
+	SenderID  string     `json:"sender_id,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Revoked   bool       `json:"revoked"`
+}
+
+// BoardSharer is the optional public-share capability implemented by the board
+// channel (internal/channel/web). The broker discovers it via type assertion.
+type BoardSharer interface {
+	CreateBoardShare(name, label, role, senderID string, ttl time.Duration) (BoardShareCreated, error)
+	ListBoardShares(name string) ([]BoardShareSummary, error)
+	RevokeBoardShare(name, shareID string) error
+	// HasActiveBoardShare reports whether board number is open and holds an
+	// active (non-revoked, non-expired) editor share with id shareID.
+	HasActiveBoardShare(number int64, shareID string) bool
+}
+
 // BoardHost is the host extension the board channel calls on the broker
 // (broker.BrokerHost). Boards are keyed by number.
 type BoardHost interface {

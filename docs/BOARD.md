@@ -534,6 +534,74 @@ there. C3 can't end a stream the front keeps open after the owner signs out ther
 it. With a front set, board links use its origin, and when the front serves the web chat the attach
 result names it too. `c3-broker status` does not print `front`.
 
+## Shareable Public Magic Links
+
+A board can be shared with external guests through an isolated plain-HTTP listener behind a public
+reverse proxy or tunnel without exposing the operator's web chat, login endpoints, or other boards.
+
+### Configuration (`channels.web.public_share`)
+
+```json
+"channels": {
+  "web": {
+    "listen": "127.0.0.1:8371",
+    "public_share": {
+      "listen": "127.0.0.1:18805",
+      "public_url": "https://share.example.com"
+    }
+  }
+}
+```
+
+When `public_share` is configured, both `listen` and `public_url` are required, `public_url` must
+be a bare `http://` or `https://` origin (no path, query, fragment, or userinfo), and
+`public_share.listen` must not equal `web.listen`.
+
+### Security boundaries
+
+- **Isolated listener:** `public_share` serves only `GET /board/assets/board.js` and per-board
+  routes (`/board/<name>` and its `state`, `page`, `events`, `act`, `file`, `pencil/<id>/crop`,
+  `media/<id>`, `speak`, and `audio/*` endpoints). Operator routes (`/`, `/login`, `/auth`,
+  `/board`, `/events`, `/send`, `/files/*`, `/healthz`) return `404 Not Found`; `POST /close`
+  returns `403 Forbidden`.
+- **Per-board capability tokens:** Each share mints a 32-byte random token returned once on
+  creation; only its SHA-256 hex digest is persisted in `board.json` under `shares`. Lookups use
+  constant-time hash comparison scoped strictly to the requested board `<name>`.
+- **Browser transport:** Opening `GET /board/<name>?k=<token>` validates the token, sets an
+  `HttpOnly; SameSite=Lax; Path=/board/<name>` cookie (`c3_board_share`, plus `Secure` for
+  `https://` origins), and `board.js` immediately scrubs `?k=` from the address bar via
+  `history.replaceState` while passing `X-Board-Share` on API calls. Frame capabilities
+  (`/page?cap=...`) are bound to `HMAC(key, name + "\nshare:" + share_id)` and checked strictly
+  against that board's active shares.
+- **Guest privacy and role isolation:**
+  - `state.viewer` reports `{"role": "guest", "label": "<label>"}` for `editor` shares and
+    `{"role": "viewer", "label": "<label>"}` for `viewer` shares.
+  - `holder` (`cli` / `cwd`) is omitted from both `GET /state` and SSE `status` events for all
+    non-owner viewers so local filesystem paths are never exposed.
+  - `role: "viewer"` guests can read the page, thread, and live updates, while `POST /act`,
+    `POST /file`, `POST /pencil/<id>/crop`, and `POST /close` return `403 Forbidden` and the
+    shell hides the Magic Pencil toolbar and composer.
+  - Guest editor acts arrive at the session attributed as
+    `[board <name> · <part> · msg N · guest "<label>"]` with structured `Guest`, `GuestShareID`,
+    and optional `GuestSenderID` fields on `c3types.Inbound`, and pass `GateInbound` only while
+    that board holds an active, non-revoked, non-expired `editor` share.
+- **Immediate revocation:** Revoking a share persists `revoked: true`, immediately closes active
+  SSE streams for that share, and rejects all subsequent requests and frame capabilities.
+
+### CLI and IPC
+
+```bash
+c3-broker board share <name> [--label "Guest"] [--role editor|viewer] [--ttl 24h] [--sender-id "..."] [--json]
+c3-broker board shares <name> [--json]
+c3-broker board revoke <name> <share-id>
+```
+
+Over the broker Unix socket, service clients can call the corresponding IPC operations:
+- `board_share` (`{op, board, label, role, sender_id, ttl_seconds}`) → `board_share_reply`
+  (`{ok, share_id, token, url, label, role, sender_id, expires_at}`)
+- `board_list_shares` (`{op, board}`) → `board_list_shares_reply` (`{ok, shares: [...]}`)
+- `board_revoke_share` (`{op, board, share_id}`) → `board_revoke_share_reply` (`{ok}`)
+
 ## Residual leaks
 
 These escape the frame's CSP in shipping engines (seen in C3's containment probe, except DNS

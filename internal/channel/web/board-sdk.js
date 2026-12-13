@@ -4,6 +4,51 @@
 (() => {
   "use strict";
 
+  // In-memory Web Storage shim for opaque sandboxed iframes (no allow-same-origin) so
+  // HTML apps using localStorage/sessionStorage work smoothly without throwing SecurityError.
+  const makeMemoryStorage = () => {
+    const store = new Map();
+    const api = {
+      get length() { return store.size; },
+      key(index) { return [...store.keys()][Number(index)] ?? null; },
+      getItem(key) { const k = String(key); return store.has(k) ? store.get(k) : null; },
+      setItem(key, value) { store.set(String(key), String(value)); },
+      removeItem(key) { store.delete(String(key)); },
+      clear() { store.clear(); },
+    };
+    return new Proxy(api, {
+      get(target, prop) {
+        if (prop in target) return typeof target[prop] === "function" ? target[prop].bind(target) : target[prop];
+        return typeof prop === "string" && store.has(prop) ? store.get(prop) : undefined;
+      },
+      set(target, prop, value) {
+        if (typeof prop === "string" && !(prop in target)) { store.set(prop, String(value)); return true; }
+        return false;
+      },
+      deleteProperty(target, prop) {
+        if (typeof prop === "string" && !(prop in target)) { store.delete(prop); return true; }
+        return false;
+      },
+      has(target, prop) { return prop in target || (typeof prop === "string" && store.has(prop)); },
+      ownKeys() { return [...store.keys()]; },
+      getOwnPropertyDescriptor(target, prop) {
+        if (typeof prop === "string" && store.has(prop)) {
+          return { enumerable: true, configurable: true, value: store.get(prop) };
+        }
+        return undefined;
+      },
+    });
+  };
+  for (const storageName of ["localStorage", "sessionStorage"]) {
+    try {
+      if (!window[storageName]) throw new Error("missing");
+    } catch {
+      try {
+        Object.defineProperty(window, storageName, { value: makeMemoryStorage(), configurable: true });
+      } catch { /* host prevented redefining */ }
+    }
+  }
+
   const SDK_SCRIPT = document.currentScript; // C3's own script, which a live page update never touches
   const KINDS = ["message", "edit", "reaction", "action", "update", "status", "voice", "speech", "chat", "reveal"];
   const CONTROLS = "a[href], button, input, select, textarea, label, summary, [contenteditable]";

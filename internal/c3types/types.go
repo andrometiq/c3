@@ -124,6 +124,19 @@ type Inbound struct {
 	// "Edited":false on every record would itself be a format change. An old
 	// JSONL line without the key unmarshals to false, the correct reading.
 	Edited bool `json:"Edited,omitempty"`
+
+	// Guest carries the authenticated share label (display name) when an inbound
+	// originates from a public board share link; empty for operator/owner messages.
+	// omitempty preserves byte-identical serialization for all existing records.
+	Guest string `json:"Guest,omitempty"`
+
+	// GuestShareID carries the authenticated share ID for a board share inbound
+	// so the broker's Gate verifies the board still has an active editor share.
+	GuestShareID string `json:"GuestShareID,omitempty"`
+
+	// GuestSenderID carries the optional caller-supplied sender identifier for
+	// downstream bridges on a board share link.
+	GuestSenderID string `json:"GuestSenderID,omitempty"`
 }
 
 // InboundRecordVersion is the record format version a writer stamps into
