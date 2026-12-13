@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/broker"
@@ -22,9 +24,16 @@ import (
 )
 
 const (
-	agyResumeStartupPromptIdle   = `C3 startup: run c3-agy-adapter register once (pass BypassSandbox: true only if your run_command schema supports it), then reply "Live push ready." in CLI only — do not call fetch_queue or message Telegram.`
+	agyResumeStartupPromptIdle   = `C3 startup: run c3-agy-adapter register once (pass BypassSandbox: true only if your run_command schema supports it), then reply "Live push ready." in CLI only - do not call fetch_queue or message Telegram.`
 	agyResumeStartupPromptQueued = `C3 startup: run c3-agy-adapter register once (pass BypassSandbox: true only if your run_command schema supports it), then call fetch_queue(limit="all") and handle the held message(s) waiting for you.`
 )
+
+func agyResumeStartupPrompt(hasQueued bool) string {
+	if hasQueued {
+		return agyResumeStartupPromptQueued
+	}
+	return agyResumeStartupPromptIdle
+}
 
 // agyResumeEntry describes one recoverable saved Antigravity session.
 type agyResumeEntry struct {
@@ -55,11 +64,11 @@ var agyInheritedEnvKeys = []string{
 }
 
 // runAgyResume implements `c3-broker agy-resume`: resumes one or all saved
-// Antigravity CLI sessions with `--mode auto` and an initial `-i` startup
-// prompt that runs `c3-agy-adapter register` so live push arms automatically
-// instead of sitting in queue-only mode after a reopen.
+// Antigravity CLI sessions with `--mode auto` and sends a startup prompt
+// AFTER Antigravity's MCP servers finish initializing (avoiding Antigravity's
+// `-i` startup race where Turn 1 can run before MCP servers/plugins load).
 func runAgyResume(args []string) error {
-	return runAgyResumeFull(args, os.Stdin, isInteractiveTTY(), os.Stdout, os.Stderr, execAgyCommand)
+	return runAgyResumeWithOps(args, os.Stdin, isInteractiveTTY(), os.Stdout, os.Stderr, defaultAgyResumeOps())
 }
 
 func isInteractiveTTY() bool {
@@ -67,6 +76,34 @@ func isInteractiveTTY() bool {
 }
 
 type agyExecFn func(dir string, env []string, name string, args ...string) error
+
+type agyResumeOps struct {
+	execCmd      agyExecFn
+	execDeferred func(dir string, env []string, name string, args []string, prompt string) error
+	tmuxPanePID  func(sessName string) (int, error)
+	waitMCP      func(ctx context.Context, pid int) (ready bool, alreadyArmed bool)
+}
+
+func defaultAgyResumeOps() agyResumeOps {
+	return agyResumeOps{
+		execCmd:      execAgyCommand,
+		execDeferred: execAgyInteractiveDeferred,
+		tmuxPanePID:  queryTmuxPanePID,
+		waitMCP:      waitForAgyMCPReady,
+	}
+}
+
+func queryTmuxPanePID(sessName string) (int, error) {
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", "="+sessName, "#{pane_pid}").Output()
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("invalid tmux pane pid %q", strings.TrimSpace(string(out)))
+	}
+	return pid, nil
+}
 
 func execAgyCommand(dir string, env []string, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
@@ -85,6 +122,10 @@ func runAgyResumeIO(args []string, stdout, stderr io.Writer, runner agyExecFn) e
 }
 
 func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, stderr io.Writer, runner agyExecFn) error {
+	return runAgyResumeWithOps(args, stdin, interactive, stdout, stderr, agyResumeOps{execCmd: runner})
+}
+
+func runAgyResumeWithOps(args []string, stdin io.Reader, interactive bool, stdout, stderr io.Writer, ops agyResumeOps) error {
 	fs := flag.NewFlagSet("agy-resume", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	listOnly := fs.Bool("list", false, "list resumable Antigravity sessions")
@@ -93,7 +134,7 @@ func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, 
 	tmuxFlag := fs.Bool("tmux", false, "launch inside detached tmux session(s) named c3-agy-<topic>")
 	modeFlag := fs.String("mode", "auto", "Antigravity execution mode (auto, accept-edits, plan, or empty to omit)")
 	forceFlag := fs.Bool("force", false, "launch even if the topic is currently held by another live session")
-	noPrompt := fs.Bool("no-prompt", false, "omit the -i startup prompt that arms live push automatically")
+	noPrompt := fs.Bool("no-prompt", false, "omit the startup prompt that arms live push automatically")
 	dryRun := fs.Bool("dry-run", false, "print launch commands without executing them")
 	mappingsPathFlag := fs.String("mappings", "", "override mappings.json path (for testing)")
 	if err := fs.Parse(args); err != nil {
@@ -180,9 +221,17 @@ func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, 
 		targets = []agyResumeEntry{matched}
 	}
 
+	type pendingTmuxArm struct {
+		sessName  string
+		topicName string
+		prompt    string
+	}
+	var tmuxToArm []pendingTmuxArm
+
 	env := cleanAgyLaunchEnv(os.Environ())
 	var failed []string
 	usedTmux := make(map[string]int, len(targets))
+	mode := strings.TrimSpace(*modeFlag)
 	for _, target := range targets {
 		dir, fallbackWarn := resolveExistingDir(target.CWD)
 		if fallbackWarn != "" {
@@ -192,8 +241,15 @@ func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, 
 		if !*noPrompt {
 			queued = countAgyResumeQueued(target)
 		}
-		agyArgs := buildAgyResumeArgs(target.SessionID, strings.TrimSpace(*modeFlag), !*noPrompt, queued > 0)
+		prompt := ""
+		if !*noPrompt {
+			prompt = agyResumeStartupPrompt(queued > 0)
+		}
 		if *tmuxFlag {
+			// Never pass `-i` inside tmux: Antigravity's `-i` can fire before
+			// MCP servers finish initializing. Instead, wait for MCP readiness
+			// and send the startup prompt via `tmux send-keys`.
+			agyArgs := buildAgyResumeArgs(target.SessionID, mode, false, false)
 			baseName := tmuxSessionNameForTopic(target.TopicName, target.SessionID)
 			sessName := baseName
 			usedTmux[baseName]++
@@ -203,9 +259,12 @@ func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, 
 			tmuxArgs := buildTmuxAgyResumeArgs(sessName, dir, agyArgs)
 			if *dryRun {
 				fmt.Fprintf(stdout, "tmux %s\n", shellJoinForDisplay(tmuxArgs))
+				if prompt != "" {
+					fmt.Fprintf(stdout, "# after MCP ready: tmux send-keys -t =%s -l -- %q && Enter\n", sessName, prompt)
+				}
 				continue
 			}
-			if err := runner(dir, env, "tmux", tmuxArgs...); err != nil {
+			if err := ops.execCmd(dir, env, "tmux", tmuxArgs...); err != nil {
 				if *allFlag {
 					fmt.Fprintf(stderr, "skip %s (%s): launch tmux %s failed: %v\n", target.TopicName, shortID(target.SessionID), sessName, err)
 					failed = append(failed, target.TopicName)
@@ -214,15 +273,90 @@ func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, 
 				return fmt.Errorf("launch tmux %s for %s: %w", sessName, target.TopicName, err)
 			}
 			fmt.Fprintf(stdout, "launched %s (%s) in tmux session %q (cwd=%s)\n", target.TopicName, shortID(target.SessionID), sessName, dir)
+			if prompt != "" && ops.tmuxPanePID != nil && ops.waitMCP != nil {
+				tmuxToArm = append(tmuxToArm, pendingTmuxArm{
+					sessName:  sessName,
+					topicName: target.TopicName,
+					prompt:    prompt,
+				})
+			}
 			continue
 		}
+		useDeferredPTY := prompt != "" && interactive && ops.execDeferred != nil && supportsPTYDeferredPrompt()
 		if *dryRun {
-			fmt.Fprintf(stdout, "(cd %q && agy %s)\n", dir, shellJoinForDisplay(agyArgs))
+			if prompt != "" && supportsPTYDeferredPrompt() {
+				agyArgs := buildAgyResumeArgs(target.SessionID, mode, false, false)
+				fmt.Fprintf(stdout, "(cd %q && agy %s)  # startup prompt sent after MCP ready\n", dir, shellJoinForDisplay(agyArgs))
+			} else {
+				agyArgs := buildAgyResumeArgs(target.SessionID, mode, prompt != "", queued > 0)
+				fmt.Fprintf(stdout, "(cd %q && agy %s)\n", dir, shellJoinForDisplay(agyArgs))
+			}
 			continue
 		}
-		if err := runner(dir, env, "agy", agyArgs...); err != nil {
+		if useDeferredPTY {
+			agyArgs := buildAgyResumeArgs(target.SessionID, mode, false, false)
+			if err := ops.execDeferred(dir, env, "agy", agyArgs, prompt); err != nil {
+				return fmt.Errorf("launch agy for %s: %w", target.TopicName, err)
+			}
+			continue
+		}
+		agyArgs := buildAgyResumeArgs(target.SessionID, mode, prompt != "", queued > 0)
+		if err := ops.execCmd(dir, env, "agy", agyArgs...); err != nil {
 			return fmt.Errorf("launch agy for %s: %w", target.TopicName, err)
 		}
+	}
+	if len(tmuxToArm) > 0 {
+		var outMu sync.Mutex
+		var wg sync.WaitGroup
+		for _, item := range tmuxToArm {
+			wg.Add(1)
+			go func(item pendingTmuxArm) {
+				defer wg.Done()
+				pid, err := ops.tmuxPanePID(item.sessName)
+				if err != nil {
+					outMu.Lock()
+					fmt.Fprintf(stderr, "warning: %s: could not read tmux pane pid for %q (%v); send any message in that pane to arm live push\n", item.topicName, item.sessName, err)
+					outMu.Unlock()
+					return
+				}
+				ready, alreadyArmed := ops.waitMCP(context.Background(), pid)
+				if alreadyArmed {
+					outMu.Lock()
+					fmt.Fprintf(stdout, "armed %s in tmux session %q (already active)\n", item.topicName, item.sessName)
+					outMu.Unlock()
+					return
+				}
+				if !ready {
+					outMu.Lock()
+					if !processAlive(pid) {
+						fmt.Fprintf(stderr, "warning: %s: Antigravity exited before MCP startup finished (tmux session %q)\n", item.topicName, item.sessName)
+					} else {
+						fmt.Fprintf(stderr, "warning: %s: timed out waiting for Antigravity MCP startup; send any message in tmux session %q to arm live push\n", item.topicName, item.sessName)
+					}
+					outMu.Unlock()
+					return
+				}
+				if err := ops.execCmd("", env, "tmux", "send-keys", "-t", "="+item.sessName, "-l", "--", item.prompt); err != nil {
+					outMu.Lock()
+					fmt.Fprintf(stderr, "warning: %s: tmux send-keys failed for %q: %v\n", item.topicName, item.sessName, err)
+					outMu.Unlock()
+					return
+				}
+				if agyResumeEnterDelay > 0 {
+					time.Sleep(agyResumeEnterDelay)
+				}
+				if err := ops.execCmd("", env, "tmux", "send-keys", "-t", "="+item.sessName, "Enter"); err != nil {
+					outMu.Lock()
+					fmt.Fprintf(stderr, "warning: %s: tmux Enter failed for %q: %v\n", item.topicName, item.sessName, err)
+					outMu.Unlock()
+					return
+				}
+				outMu.Lock()
+				fmt.Fprintf(stdout, "sent startup prompt to %s in tmux session %q (MCP ready)\n", item.topicName, item.sessName)
+				outMu.Unlock()
+			}(item)
+		}
+		wg.Wait()
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("failed to launch %d session(s): %s", len(failed), strings.Join(failed, ", "))

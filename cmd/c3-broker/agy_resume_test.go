@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -490,5 +496,254 @@ func TestAgyResume_StartupPromptAdaptsToQueueDepth(t *testing.T) {
 	joined = strings.Join(lastArgs, " ")
 	if !strings.Contains(joined, `call fetch_queue(limit="all")`) {
 		t.Fatalf("sibling web-queued startup prompt should call fetch_queue, got: %s", joined)
+	}
+}
+
+func TestWaitForAgyMCPReady_StatusTransitions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix push control socket test")
+	}
+	prevTimeout := agyResumeMCPWaitTimeout
+	prevPoll := agyResumeMCPPollInterval
+	prevSettle := agyResumeMCPSettleDelay
+	prevLegacy := agyResumeLegacySettleDelay
+	agyResumeMCPWaitTimeout = 2 * time.Second
+	agyResumeMCPPollInterval = 15 * time.Millisecond
+	agyResumeMCPSettleDelay = 20 * time.Millisecond
+	agyResumeLegacySettleDelay = 20 * time.Millisecond
+	t.Cleanup(func() {
+		agyResumeMCPWaitTimeout = prevTimeout
+		agyResumeMCPPollInterval = prevPoll
+		agyResumeMCPSettleDelay = prevSettle
+		agyResumeLegacySettleDelay = prevLegacy
+	})
+
+	startFakePushSock := func(t *testing.T, replyFn func(call int) string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sock := filepath.Join(dir, "agy-push-test.sock")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		var calls atomic.Int32
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				n := int(calls.Add(1))
+				go func(conn net.Conn, call int) {
+					defer conn.Close()
+					_, _ = bufio.NewReader(conn).ReadBytes('\n')
+					_, _ = conn.Write([]byte(replyFn(call) + "\n"))
+				}(c, n)
+			}
+		}()
+		return sock
+	}
+
+	// 1. Polls through mcp_ready=false until mcp_ready=true, then returns ready.
+	sock1 := startFakePushSock(t, func(call int) string {
+		if call < 3 {
+			return `{"ok":true,"mcp_ready":false,"push_armed":false}`
+		}
+		return `{"ok":true,"mcp_ready":true,"push_armed":false}`
+	})
+	t.Setenv("C3_AGY_PUSH_SOCK", sock1)
+	ready, armed := waitForAgyMCPReady(context.Background(), os.Getpid())
+	if !ready || armed {
+		t.Fatalf("mcp_ready transition = (%v, %v), want (true, false)", ready, armed)
+	}
+
+	// 2. Already push_armed=true returns (true, true) immediately.
+	sock2 := startFakePushSock(t, func(int) string {
+		return `{"ok":true,"mcp_ready":true,"push_armed":true}`
+	})
+	t.Setenv("C3_AGY_PUSH_SOCK", sock2)
+	ready, armed = waitForAgyMCPReady(context.Background(), os.Getpid())
+	if !ready || !armed {
+		t.Fatalf("already armed = (%v, %v), want (true, true)", ready, armed)
+	}
+
+	// 3. Legacy adapter returning unsupported op "status" still treats socket as ready.
+	sock3 := startFakePushSock(t, func(int) string {
+		return `{"ok":false,"error":"unsupported op \"status\""}`
+	})
+	t.Setenv("C3_AGY_PUSH_SOCK", sock3)
+	ready, armed = waitForAgyMCPReady(context.Background(), os.Getpid())
+	if !ready || armed {
+		t.Fatalf("legacy adapter = (%v, %v), want (true, false)", ready, armed)
+	}
+
+	// 3b. Legacy Linux adapter that immediately writes "unauthorized peer" and
+	// closes before reading (triggering EPIPE on client Write) still yields LegacyReady.
+	if runtime.GOOS == "linux" {
+		legacyDir := t.TempDir()
+		if err := os.Chmod(legacyDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		legacySock := filepath.Join(legacyDir, "legacy.sock")
+		lln, err := net.Listen("unix", legacySock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = lln.Close() })
+		go func() {
+			for {
+				c, err := lln.Accept()
+				if err != nil {
+					return
+				}
+				_, _ = c.Write([]byte(`{"ok":false,"error":"unauthorized peer"}` + "\n"))
+				_ = c.Close()
+			}
+		}()
+		st, ok := probeAgyMCPStatus(context.Background(), legacySock, os.Getppid())
+		if !ok || !st.LegacyReady {
+			t.Fatalf("legacy immediate-close peer = (%+v, %v), want LegacyReady=true", st, ok)
+		}
+	}
+
+	// 4. Symlinked or group-writable socket directory is rejected by probeAgyMCPStatus.
+	sharedDir := t.TempDir()
+	if err := os.Chmod(sharedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sharedSock := filepath.Join(sharedDir, "agy-push-bad.sock")
+	ln, err := net.Listen("unix", sharedSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	if err := os.Chmod(sharedDir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := probeAgyMCPStatus(context.Background(), sharedSock, os.Getpid()); ok {
+		t.Fatal("probeAgyMCPStatus accepted a socket in a group-writable directory")
+	}
+	linkDir := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(filepath.Dir(sock1), linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := probeAgyMCPStatus(context.Background(), filepath.Join(linkDir, filepath.Base(sock1)), os.Getpid()); ok {
+		t.Fatal("probeAgyMCPStatus accepted a socket under a symlinked directory")
+	}
+}
+
+func TestAgyResume_DeferredPromptAvoidsInlineRace(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	prevEnter := agyResumeEnterDelay
+	agyResumeEnterDelay = 5 * time.Millisecond
+	t.Cleanup(func() { agyResumeEnterDelay = prevEnter })
+
+	workDir := t.TempDir()
+	now := time.Now().UTC()
+	tid := int64(88)
+	mf := &mappings.MappingsFile{
+		SchemaVersion: 1,
+		Channels: map[string]mappings.ChannelConfig{
+			"telegram": {
+				DefaultGroup: "main",
+				Topics:       []mappings.Topic{{ChatID: -100, TopicID: tid, Name: "gamma-test", Group: "main"}},
+			},
+		},
+		SessionAttachmentsByCLI: map[string]map[string]mappings.SessionAttachment{
+			"agy": {
+				"88888888-gamma": {
+					Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "gamma-test",
+					CWD: workDir, LastAttachedAt: now.Add(-1 * time.Minute),
+				},
+			},
+		},
+	}
+	mpath := writeResumeTestMappings(t, mf)
+
+	// 1. --tmux omits -i, waits for MCP ready, then sends literal prompt + Enter.
+	var mu sync.Mutex
+	var cmds [][]string
+	var waitedPID int
+	ops := agyResumeOps{
+		execCmd: func(dir string, env []string, name string, args ...string) error {
+			mu.Lock()
+			cmds = append(cmds, append([]string{name}, args...))
+			mu.Unlock()
+			return nil
+		},
+		tmuxPanePID: func(sessName string) (int, error) {
+			if sessName != "c3-agy-gamma-test" {
+				t.Errorf("unexpected tmux session %q", sessName)
+			}
+			return 424242, nil
+		},
+		waitMCP: func(ctx context.Context, pid int) (bool, bool) {
+			mu.Lock()
+			waitedPID = pid
+			mu.Unlock()
+			return true, false
+		},
+	}
+	var out, errBuf bytes.Buffer
+	if err := runAgyResumeWithOps([]string{"--mappings", mpath, "--tmux", "gamma-test"}, nil, false, &out, &errBuf, ops); err != nil {
+		t.Fatalf("--tmux deferred err = %v", err)
+	}
+	if waitedPID != 424242 {
+		t.Fatalf("waitMCP pid = %d, want 424242", waitedPID)
+	}
+	if len(cmds) != 3 {
+		t.Fatalf("got %d tmux commands (%v), want 3 (new-session, send-keys -l, send-keys Enter)", len(cmds), cmds)
+	}
+	if strings.Contains(strings.Join(cmds[0], " "), " -i ") {
+		t.Fatalf("tmux new-session must not pass -i: %v", cmds[0])
+	}
+	if !strings.Contains(strings.Join(cmds[1], " "), "send-keys -t =c3-agy-gamma-test -l --") || !strings.Contains(strings.Join(cmds[1], " "), "c3-agy-adapter register") {
+		t.Fatalf("expected literal send-keys prompt with exact = target, got: %v", cmds[1])
+	}
+	if strings.Join(cmds[2], " ") != "tmux send-keys -t =c3-agy-gamma-test Enter" {
+		t.Fatalf("expected Enter send-keys with exact = target, got: %v", cmds[2])
+	}
+
+	// 2. When alreadyArmed=true, --tmux skips send-keys entirely.
+	cmds = nil
+	ops.waitMCP = func(ctx context.Context, pid int) (bool, bool) { return true, true }
+	out.Reset()
+	if err := runAgyResumeWithOps([]string{"--mappings", mpath, "--tmux", "gamma-test"}, nil, false, &out, &errBuf, ops); err != nil {
+		t.Fatalf("--tmux alreadyArmed err = %v", err)
+	}
+	if len(cmds) != 1 {
+		t.Fatalf("alreadyArmed should not call send-keys, got %v", cmds)
+	}
+
+	// 3. Foreground interactive TTY invokes execDeferred with no -i flag in args.
+	if supportsPTYDeferredPrompt() {
+		var gotArgs []string
+		var gotPrompt string
+		fgOps := agyResumeOps{
+			execCmd: func(dir string, env []string, name string, args ...string) error {
+				t.Fatalf("unexpected direct execCmd in interactive deferred mode: %s %v", name, args)
+				return nil
+			},
+			execDeferred: func(dir string, env []string, name string, args []string, prompt string) error {
+				gotArgs = append([]string{name}, args...)
+				gotPrompt = prompt
+				return nil
+			},
+		}
+		out.Reset()
+		if err := runAgyResumeWithOps([]string{"--mappings", mpath, "gamma-test"}, strings.NewReader(""), true, &out, &errBuf, fgOps); err != nil {
+			t.Fatalf("interactive deferred err = %v", err)
+		}
+		if strings.Contains(strings.Join(gotArgs, " "), " -i ") {
+			t.Fatalf("interactive deferred args must not contain -i: %v", gotArgs)
+		}
+		if !strings.Contains(gotPrompt, "c3-agy-adapter register") {
+			t.Fatalf("interactive deferred prompt missing register: %q", gotPrompt)
+		}
 	}
 }

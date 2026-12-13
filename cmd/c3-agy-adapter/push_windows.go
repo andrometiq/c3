@@ -11,6 +11,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func verifyPeerSameUser(_ net.Conn) error {
+	return nil
+}
+
 func verifyPeerCred(_ net.Conn) error {
 	return nil
 }

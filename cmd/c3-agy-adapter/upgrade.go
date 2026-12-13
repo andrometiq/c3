@@ -146,6 +146,7 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 	a.preInvHookSeen.Store(state.PreInvHookSeen)
 	a.upgrade.resumed = true
 	a.dispatched.Store(true)
+	a.mcpReady.Store(true)
 	if a.upgrade.wire != nil {
 		a.upgrade.wire.state = state.MCP
 	}

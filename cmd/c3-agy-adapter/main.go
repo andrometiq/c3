@@ -237,6 +237,7 @@ type adapter struct {
 
 	brokerDownAdvised atomic.Bool
 	dispatched        atomic.Bool
+	mcpReady          atomic.Bool
 
 	pushMu            sync.Mutex
 	push              pushEndpoint
@@ -1444,6 +1445,9 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			defer a.upgradeNotificationDone(method)
 			a.dispatched.Store(true)
+			if method == "notifications/initialized" {
+				a.mcpReady.Store(true)
+			}
 			if a.resumedInitialized(method) {
 				return nil, nil
 			}

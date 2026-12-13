@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -753,5 +754,95 @@ func TestDeliverTextWithHook_FallbackFailureCleansUpUIDisplayQueue(t *testing.T)
 	via, err := b.deliverTextWithHook(context.Background(), epRace, "[C3 Telegram] raced msg", 100, 10*time.Millisecond)
 	if err != nil || via != viaPreInvocation {
 		t.Fatalf("deliverTextWithHook = (%q, %v), want (%q, nil) when hook already showed dispItem", via, err, viaPreInvocation)
+	}
+}
+
+func TestPushControl_StatusAndStartupRaceWarning(t *testing.T) {
+	sockDir := t.TempDir()
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, "agy-push-status.sock")
+	t.Setenv("C3_AGY_PUSH_SOCK", sockPath)
+
+	a := newAdapter()
+	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.startPushServer(ctx)
+	waitForSocket(t, sockPath)
+
+	queryStatus := func() pushRegisterResp {
+		t.Helper()
+		conn, err := net.DialTimeout("unix", sockPath, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte(`{"op":"status"}` + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(conn).ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp pushRegisterResp
+		if err := json.Unmarshal(bytes.TrimSpace(line), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Before MCP notifications/initialized: MCPReady=false, PushArmed=false,
+	// and probing status must not mutate a.convID (purely read-only).
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "env-conv-should-not-mutate")
+	st := queryStatus()
+	if !st.OK || st.MCPReady || st.PushArmed || st.PreInvSeen || st.ConversationID != "" {
+		t.Fatalf("initial status = %+v, want OK=true and empty conversation/flags", st)
+	}
+	a.pushMu.Lock()
+	mutatedConv := a.convID
+	a.pushMu.Unlock()
+	if mutatedConv != "" {
+		t.Fatalf("op:status mutated a.convID to %q", mutatedConv)
+	}
+
+	// After MCP initialized: MCPReady=true.
+	a.mcpReady.Store(true)
+	st = queryStatus()
+	if !st.OK || !st.MCPReady || st.PushArmed {
+		t.Fatalf("post-init status = %+v, want MCPReady=true PushArmed=false", st)
+	}
+
+	// Registering without PreInvocation ever firing succeeds with a non-fatal warning.
+	regResp := a.applyPushRegistration(ctx, pushRegisterReq{
+		Op:             "register",
+		LSAddress:      "127.0.0.1:46330",
+		CSRFToken:      "tok-race",
+		ConversationID: "conv-race-warn",
+	})
+	if !regResp.OK || regResp.PreInvSeen || !strings.Contains(regResp.Warning, "PreInvocation") {
+		t.Fatalf("register without PreInvocation = %+v, want OK=true PreInvSeen=false with warning", regResp)
+	}
+	if a.preInvHookSeen.Load() {
+		t.Fatal("applyPushRegistration must not force preInvHookSeen=true")
+	}
+
+	// Status now reports PushArmed=true.
+	st = queryStatus()
+	if !st.OK || !st.MCPReady || !st.PushArmed || st.ConversationID != "conv-race-warn" {
+		t.Fatalf("post-register status = %+v, want PushArmed=true", st)
+	}
+
+	// Once PreInvocation has fired, register returns no warning.
+	a.preInvHookSeen.Store(true)
+	regResp2 := a.applyPushRegistration(ctx, pushRegisterReq{
+		Op:             "register",
+		LSAddress:      "127.0.0.1:46330",
+		CSRFToken:      "tok-clean",
+		ConversationID: "conv-race-warn",
+	})
+	if !regResp2.OK || !regResp2.PreInvSeen || regResp2.Warning != "" {
+		t.Fatalf("register after PreInvocation = %+v, want OK=true PreInvSeen=true Warning empty", regResp2)
 	}
 }

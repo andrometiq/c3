@@ -14,6 +14,25 @@ import (
 	"github.com/Andrometiq/c3/internal/peercred"
 )
 
+// verifyPeerSameUser checks that the Unix peer runs as this user and that this
+// adapter has not been reparented away from its agy process. Used for read-only
+// status probes (e.g. `c3-broker agy-resume` waiting for MCP readiness, which
+// sits outside agy's descendant tree).
+func verifyPeerSameUser(conn net.Conn) error {
+	_, uid, err := unixPeerIdentity(conn)
+	if err != nil {
+		return err
+	}
+	if uid != uint32(os.Getuid()) {
+		return fmt.Errorf("peer uid %d != current uid %d", uid, os.Getuid())
+	}
+	owner := startupParentPID
+	if owner <= 1 || currentParentPID() != owner {
+		return fmt.Errorf("adapter no longer runs under its agy process (started under pid %d)", owner)
+	}
+	return nil
+}
+
 // verifyPeerCred admits a push-control peer only when the kernel says it runs
 // as this user AND it is a process inside this adapter's own agy: a
 // descendant of startupParentPID (the hook runs as agy → sh → c3-agy-adapter,

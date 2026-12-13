@@ -123,6 +123,10 @@ type pushRegisterResp struct {
 	ConversationID  string   `json:"conversation_id,omitempty"`
 	Upgraded        bool     `json:"upgraded,omitempty"`
 	AttachedTopic   string   `json:"attached_topic,omitempty"`
+	MCPReady        bool     `json:"mcp_ready,omitempty"`
+	PushArmed       bool     `json:"push_armed,omitempty"`
+	PreInvSeen      bool     `json:"pre_inv_seen,omitempty"`
+	Warning         string   `json:"warning,omitempty"`
 	Messages        []string `json:"messages,omitempty"`
 	DisplayMessages []string `json:"display_messages,omitempty"`
 	// SystemNotes are instructions for the agent, injected as system steps
@@ -335,6 +339,15 @@ func (a *adapter) pushSnapshot() (pushEndpoint, bool) {
 	return a.push, ok
 }
 
+func (a *adapter) knownConversationID() string {
+	a.pushMu.Lock()
+	defer a.pushMu.Unlock()
+	if a.convID != "" {
+		return a.convID
+	}
+	return a.push.conversationID
+}
+
 func (a *adapter) currentConversationID() string {
 	a.pushMu.Lock()
 	cid := a.convID
@@ -545,13 +558,13 @@ func (a *adapter) handlePushControlConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(pushControlTimeout))
 
-	if err := verifyPeerCred(conn); err != nil {
+	if err := verifyPeerSameUser(conn); err != nil {
 		log.Printf("agy: rejected push control connection: %v", err)
 		writePushControlResp(conn, pushRegisterResp{OK: false, Error: "unauthorized peer"})
 		return
 	}
 
-	br := bufio.NewReader(conn)
+	br := bufio.NewReader(io.LimitReader(conn, 64*1024))
 	line, err := br.ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		return
@@ -559,6 +572,22 @@ func (a *adapter) handlePushControlConn(ctx context.Context, conn net.Conn) {
 	var req pushRegisterReq
 	if err := json.Unmarshal(bytes.TrimSpace(line), &req); err != nil {
 		writePushControlResp(conn, pushRegisterResp{OK: false, Error: "invalid json"})
+		return
+	}
+	if req.Op == "status" {
+		writePushControlResp(conn, pushRegisterResp{
+			OK:             true,
+			ConversationID: a.knownConversationID(),
+			AttachedTopic:  a.currentTopicName(),
+			MCPReady:       a.mcpInitialized(),
+			PushArmed:      a.pushArmed(),
+			PreInvSeen:     a.preInvHookSeen.Load(),
+		})
+		return
+	}
+	if err := verifyPeerCred(conn); err != nil {
+		log.Printf("agy: rejected push control connection (op=%q): %v", req.Op, err)
+		writePushControlResp(conn, pushRegisterResp{OK: false, Error: "unauthorized peer"})
 		return
 	}
 	switch req.Op {
@@ -688,12 +717,39 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 		}
 	}
 
+	preInvSeen := a.preInvHookSeen.Load()
+	warning := ""
+	if !preInvSeen {
+		log.Printf("agy: pid=%d registered live push before PreInvocation hook fired (conv=%s) — Turn 1 likely raced Antigravity MCP/plugin startup", os.Getpid(), convID)
+		warning = "Antigravity Turn 1 started before plugins/MCP finished initializing (PreInvocation hook not seen) — MCP tools may be blocked until one CLI turn runs."
+	}
+
 	return pushRegisterResp{
 		OK:             true,
 		ConversationID: convID,
 		Upgraded:       upgraded,
 		AttachedTopic:  a.currentTopicName(),
+		MCPReady:       a.mcpInitialized(),
+		PushArmed:      a.pushArmed(),
+		PreInvSeen:     preInvSeen,
+		Warning:        warning,
 	}
+}
+
+func (a *adapter) mcpInitialized() bool {
+	if a.mcpReady.Load() {
+		return true
+	}
+	if a.upgrade.wire != nil {
+		a.upgrade.wire.mu.Lock()
+		ready := a.upgrade.wire.state.InitializedParams != nil
+		a.upgrade.wire.mu.Unlock()
+		if ready {
+			a.mcpReady.Store(true)
+			return true
+		}
+	}
+	return false
 }
 
 func (a *adapter) enqueueInboundPush(conn *ipc.Conn, msg ipc.InboundMsg) {
@@ -1358,6 +1414,9 @@ func runRegister() error {
 		fmt.Printf("live push active for conversation %s on %s (upgraded=%v)\n", resp.ConversationID, resp.AttachedTopic, resp.Upgraded)
 	} else {
 		fmt.Printf("live push armed for conversation %s (upgraded=%v)\n", resp.ConversationID, resp.Upgraded)
+	}
+	if resp.Warning != "" {
+		fmt.Printf("warning: %s\n", resp.Warning)
 	}
 	return nil
 }

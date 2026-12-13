@@ -4,7 +4,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -405,5 +407,68 @@ func TestPushSocketClientChecksThePath(t *testing.T) {
 	}
 	if err := checkPushSocketPath(plain); err == nil {
 		t.Fatal("a regular file was accepted as the socket")
+	}
+}
+
+// Same-user processes outside agy's descendant tree (such as `c3-broker agy-resume`
+// launching agy in a PTY or tmux) may query read-only `op:"status"` to wait for
+// MCP readiness, while mutating ops (`register`, `pop_ui`, unknown) remain
+// strictly refused with "unauthorized peer".
+func TestPushControlStatusNonDescendant(t *testing.T) {
+	foreignOwner := startForeignProcess(t)
+	standInOwner(t, foreignOwner)
+
+	sockDir := t.TempDir()
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, "p.sock")
+	t.Setenv("C3_AGY_PUSH_SOCK", sockPath)
+
+	a := newAdapter()
+	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
+	a.mcpReady.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.startPushServer(ctx)
+	waitForSocket(t, sockPath)
+
+	sendOp := func(payload string) pushRegisterResp {
+		t.Helper()
+		conn, err := net.DialTimeout("unix", sockPath, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte(payload + "\n"))
+		line, err := bufio.NewReader(conn).ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp pushRegisterResp
+		if err := json.Unmarshal(bytes.TrimSpace(line), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Read-only status probe succeeds for a same-user non-descendant peer.
+	st := sendOp(`{"op":"status"}`)
+	if !st.OK || !st.MCPReady || st.PushArmed {
+		t.Fatalf("status from non-descendant same-user peer = %+v, want OK=true MCPReady=true", st)
+	}
+	// Mutating and unknown ops from that exact same peer MUST stay refused.
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{"register", `{"op":"register","ls_address":"127.0.0.1:46331","csrf_token":"tok","conversation_id":"conv-x"}`},
+		{"pop_ui", `{"op":"pop_ui","conversation_id":"conv-x"}`},
+		{"unknown", `{"op":"bogus"}`},
+	} {
+		resp := sendOp(tc.payload)
+		if resp.OK || resp.Error != "unauthorized peer" {
+			t.Fatalf("%s from non-descendant peer = %+v, want unauthorized peer", tc.name, resp)
+		}
 	}
 }

@@ -15,11 +15,19 @@ import (
 	"github.com/Andrometiq/c3/internal/peercred"
 )
 
-func verifyPeerCred(_ net.Conn) error {
-	// The socket directory is a validated 0700 directory of this user and the
-	// socket file is 0600, restricting access to the current user. The peer's
-	// process ancestry is checked on Linux only.
+func verifyPeerSameUser(conn net.Conn) error {
+	if runtime.GOOS == "darwin" {
+		return peercred.VerifySameUser(conn)
+	}
 	return nil
+}
+
+func verifyPeerCred(conn net.Conn) error {
+	// The socket directory is a validated 0700 directory of this user and the
+	// socket file is 0600, restricting access to the current user. On macOS,
+	// also enforce LOCAL_PEERCRED same-user verification; process ancestry is
+	// checked on Linux only.
+	return verifyPeerSameUser(conn)
 }
 
 // verifyPushServer is the client's check on a dialed push control socket
