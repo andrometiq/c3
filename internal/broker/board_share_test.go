@@ -362,13 +362,13 @@ func TestBoardMagicPencilMirrorsToTelegram(t *testing.T) {
 	if !bytes.Equal(gotBytes, pngBytes) {
 		t.Fatalf("mirrored photo bytes mismatch: got %d bytes, want %d", len(gotBytes), len(pngBytes))
 	}
-	for _, want := range []string{"🎨 Board mirrordemo", "page", "Guest Editor", "Make this CTA pop", "📍 (20, 40) 200×60", "Start Free"} {
-		if !strings.Contains(item.Caption, want) {
-			t.Errorf("mirrored photo caption %q missing %q", item.Caption, want)
-		}
+	if want := "[mirrordemo · Guest Editor] Make this CTA pop"; item.Caption != want {
+		t.Errorf("mirrored photo caption = %q, want %q", item.Caption, want)
 	}
-	if strings.Contains(item.Caption, shareReply.Token) {
-		t.Errorf("mirrored photo caption leaked share token: %q", item.Caption)
+	for _, forbidden := range []string{shareReply.Token, "(20, 40)", "200×60", "#cta", "📍"} {
+		if strings.Contains(item.Caption, forbidden) {
+			t.Errorf("mirrored photo caption %q must not contain %q", item.Caption, forbidden)
+		}
 	}
 
 	// 4. Plain text comment without a crop mirrors as compact text.
@@ -398,8 +398,8 @@ func TestBoardMagicPencilMirrorsToTelegram(t *testing.T) {
 	if mirroredText == nil {
 		t.Fatalf("expected mirrored Telegram text SendReply, got calls=%+v", tg.sendRepliesSnapshot())
 	}
-	if !strings.Contains(mirroredText.Text, "🎨 Board mirrordemo · general (Guest Editor): Ship this header") {
-		t.Errorf("unexpected mirrored text: %q", mirroredText.Text)
+	if want := "[mirrordemo · Guest Editor] Ship this header"; mirroredText.Text != want {
+		t.Errorf("unexpected mirrored text: %q, want %q", mirroredText.Text, want)
 	}
 
 	// 5. Session holding ONLY a board route (no Telegram route) produces zero extra Telegram calls.
