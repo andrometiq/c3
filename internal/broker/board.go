@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"time"
 
@@ -357,4 +358,303 @@ func (b *Broker) dropBoardFromIdleRecord(owner channel.BoardOwner, key RouteKey)
 		}
 	})
 	return isChanged
+}
+
+const (
+	boardMirrorMaxRunes  = 850
+	boardMirrorMaxElems  = 3
+	boardMirrorElemRunes = 36
+)
+
+type boardMirrorSelection struct {
+	Bounds struct {
+		X      float64 `json:"x"`
+		Y      float64 `json:"y"`
+		Width  float64 `json:"width"`
+		Height float64 `json:"height"`
+	} `json:"bounds"`
+	Elements []struct {
+		Selector string `json:"selector"`
+		Tag      string `json:"tag"`
+		Text     string `json:"text"`
+	} `json:"elements"`
+}
+
+// boardMirrorTelegramRoute returns the Telegram route held by the live session
+// currently owning boardKey (preferring its output route if Telegram).
+func (b *Broker) boardMirrorTelegramRoute(boardKey RouteKey) (RouteKey, bool) {
+	if b == nil || b.Routes == nil {
+		return RouteKey{}, false
+	}
+	holder, claimed := b.Routes.Holder(boardKey)
+	if !claimed || holder == nil || !holder.IsAlive() {
+		return RouteKey{}, false
+	}
+	routes, output := holder.RouteSnapshot()
+	if output != nil && output.Channel == "telegram" {
+		return *output, true
+	}
+	for _, r := range routes {
+		if r.Channel == "telegram" {
+			return r, true
+		}
+	}
+	return RouteKey{}, false
+}
+
+// mirrorBoardInboundToTelegram mirrors a board inbound (Magic Pencil crop +
+// comment/voice transcript, or plain board comment/voice) to the holding
+// session's Telegram route. Outbound-only (sent by the bot, never re-ingested),
+// asynchronous, and non-fatal so it never blocks or breaks board delivery.
+func (b *Broker) mirrorBoardInboundToTelegram(boardKey RouteKey, in *c3types.Inbound) {
+	if b == nil || in == nil || in.IsEvent() || in.Channel != channel.BoardChannelName {
+		return
+	}
+	if b.prompts.draining.Load() || b.ctx.Err() != nil {
+		return
+	}
+	tgKey, ok := b.boardMirrorTelegramRoute(boardKey)
+	if !ok {
+		return
+	}
+	tgCh, err := b.Channel("telegram")
+	if err != nil {
+		return
+	}
+
+	var photoAtt *c3types.Attachment
+	for i := range in.Attachments {
+		att := &in.Attachments[i]
+		if att.Kind != "photo" || att.FileID == "" {
+			continue
+		}
+		if strings.HasPrefix(att.Name, "magic-pencil-crop.") {
+			cp := *att
+			photoAtt = &cp
+			break
+		}
+		if photoAtt == nil {
+			cp := *att
+			photoAtt = &cp
+		}
+	}
+
+	boardName := strings.TrimPrefix(b.boardSelector(boardKey.ChatID), channel.BoardSelectorPrefix)
+	caption := formatBoardMirrorCaption(boardName, in, photoAtt != nil)
+	if caption == "" {
+		return
+	}
+
+	boardCh, _ := b.Channel(channel.BoardChannelName)
+	topicID := routeTopicID(tgKey)
+	go func() {
+		defer recoverGoroutine("mirrorBoardToTelegram")
+		if b.ctx.Err() != nil {
+			return
+		}
+		if photoAtt != nil && boardCh != nil {
+			localPath, dlErr := boardCh.DownloadAttachment(photoAtt.FileID)
+			if dlErr == nil && localPath != "" {
+				if b.ctx.Err() != nil {
+					return
+				}
+				_, sendErr := tgCh.SendReply(c3types.ReplyArgs{
+					Channel: "telegram",
+					ChatID:  tgKey.ChatID,
+					TopicID: topicID,
+					Media: []c3types.MediaItem{{
+						Kind:    c3types.MediaPhoto,
+						Path:    localPath,
+						Caption: caption,
+					}},
+				})
+				if sendErr != nil && strings.HasSuffix(strings.ToLower(localPath), ".webp") && b.ctx.Err() == nil {
+					_, sendErr = tgCh.SendReply(c3types.ReplyArgs{
+						Channel: "telegram",
+						ChatID:  tgKey.ChatID,
+						TopicID: topicID,
+						Media: []c3types.MediaItem{{
+							Kind:    c3types.MediaFile,
+							Path:    localPath,
+							Caption: caption,
+						}},
+					})
+				}
+				if sendErr != nil {
+					log.Printf("board-mirror: telegram photo send failed chat=%d topic=%s: %v", tgKey.ChatID, TopicKeyStr(tgKey), sendErr)
+				}
+				return
+			}
+			if dlErr != nil {
+				log.Printf("board-mirror: download attachment failed board=%d: %v", boardKey.ChatID, dlErr)
+			}
+		}
+		if b.ctx.Err() != nil {
+			return
+		}
+		if _, sendErr := tgCh.SendReply(c3types.ReplyArgs{
+			Channel:            "telegram",
+			ChatID:             tgKey.ChatID,
+			TopicID:            topicID,
+			Text:               caption,
+			Markup:             c3types.MarkupNone,
+			DisableLinkPreview: true,
+		}); sendErr != nil {
+			log.Printf("board-mirror: telegram text send failed chat=%d topic=%s: %v", tgKey.ChatID, TopicKeyStr(tgKey), sendErr)
+		}
+	}()
+}
+
+// formatBoardMirrorCaption builds a compact Telegram caption or text mirror
+// from a board inbound message (never exposing tokens, file_ids, or paths).
+func formatBoardMirrorCaption(fallbackBoard string, in *c3types.Inbound, hasPhoto bool) string {
+	boardName := fallbackBoard
+	part := ""
+	who := strings.TrimSpace(in.Guest)
+	if who == "" {
+		who = "owner"
+	}
+
+	var bodyLines []string
+	var locationLine string
+	sawVoiceHeader := false
+
+	for _, rawLine := range strings.Split(in.Text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[board ") {
+			if closeIdx := strings.IndexByte(line, ']'); closeIdx > len("[board ") {
+				headerInner := line[len("[board "):closeIdx]
+				segs := strings.Split(headerInner, " · ")
+				if len(segs) > 0 && strings.TrimSpace(segs[0]) != "" {
+					boardName = strings.TrimSpace(segs[0])
+				}
+				if len(segs) > 1 && !strings.HasPrefix(segs[1], "msg ") {
+					part = strings.TrimSpace(segs[1])
+				}
+				rest := strings.TrimSpace(line[closeIdx+1:])
+				if rest != "" {
+					if strings.HasPrefix(rest, "Voice note") && strings.HasSuffix(rest, ":") {
+						sawVoiceHeader = true
+					} else {
+						bodyLines = append(bodyLines, rest)
+					}
+				}
+				continue
+			}
+		}
+		if strings.HasPrefix(line, "Magic Pencil selection (") {
+			if loc := formatBoardMirrorSelection(line); loc != "" {
+				locationLine = loc
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "[transcript update for voice message ") {
+			continue
+		}
+		if transcript, ok := strings.CutPrefix(line, "[Transcribed voice]:"); ok {
+			transcript = strings.TrimSpace(transcript)
+			if transcript != "" {
+				bodyLines = append(bodyLines, transcript)
+			}
+			continue
+		}
+		bodyLines = append(bodyLines, line)
+	}
+
+	body := strings.TrimSpace(strings.Join(bodyLines, "\n"))
+	if body == "" && sawVoiceHeader && hasPhoto {
+		body = "Voice note"
+	}
+	if body == "" && locationLine == "" && !hasPhoto {
+		return ""
+	}
+	if boardName == "" {
+		boardName = "board"
+	}
+
+	header := fmt.Sprintf("🎨 Board %s", boardName)
+	if part != "" {
+		header += " · " + part
+	}
+	header += fmt.Sprintf(" (%s)", who)
+
+	var out string
+	if !hasPhoto && locationLine == "" && !strings.Contains(body, "\n") {
+		out = header + ": " + body
+	} else {
+		var sb strings.Builder
+		sb.WriteString(header)
+		if body != "" {
+			sb.WriteByte('\n')
+			sb.WriteString(body)
+		}
+		if locationLine != "" {
+			sb.WriteByte('\n')
+			sb.WriteString(locationLine)
+		}
+		out = sb.String()
+	}
+	return clipMirrorRunes(out, boardMirrorMaxRunes)
+}
+
+func formatBoardMirrorSelection(line string) string {
+	idx := strings.Index(line, "): {")
+	if idx < 0 {
+		return ""
+	}
+	var sel boardMirrorSelection
+	if err := json.Unmarshal([]byte(line[idx+3:]), &sel); err != nil {
+		return ""
+	}
+	var parts []string
+	if sel.Bounds.Width > 0 || sel.Bounds.Height > 0 {
+		parts = append(parts, fmt.Sprintf("(%d, %d) %d×%d",
+			int(math.Round(sel.Bounds.X)),
+			int(math.Round(sel.Bounds.Y)),
+			int(math.Round(sel.Bounds.Width)),
+			int(math.Round(sel.Bounds.Height)),
+		))
+	}
+	if len(sel.Elements) > 0 {
+		var elems []string
+		limit := min(len(sel.Elements), boardMirrorMaxElems)
+		for i := 0; i < limit; i++ {
+			e := sel.Elements[i]
+			label := strings.TrimSpace(e.Text)
+			if label != "" {
+				label = fmt.Sprintf("%s %q", e.Tag, clipMirrorRunes(label, boardMirrorElemRunes))
+			} else if e.Selector != "" {
+				label = clipMirrorRunes(e.Selector, boardMirrorElemRunes)
+			} else {
+				label = e.Tag
+			}
+			if label != "" {
+				elems = append(elems, label)
+			}
+		}
+		if extra := len(sel.Elements) - limit; extra > 0 {
+			elems = append(elems, fmt.Sprintf("+%d more", extra))
+		}
+		if len(elems) > 0 {
+			parts = append(parts, strings.Join(elems, ", "))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "📍 " + strings.Join(parts, " · ")
+}
+
+func clipMirrorRunes(s string, limit int) string {
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	if limit <= 1 {
+		return "…"
+	}
+	return string(runes[:limit-1]) + "…"
 }
