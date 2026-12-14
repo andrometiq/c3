@@ -18,20 +18,30 @@ import (
 // tests.
 var agyTitleCallerPresence = proctree.AgyCallerPresenceConversationID
 
+// agyTitleSubagent mirrors one entry in Antigravity CLI's `subagents` array.
+type agyTitleSubagent struct {
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	Status string `json:"status"`
+}
+
 // agyTitleInput mirrors the JSON telemetry payload Antigravity CLI pipes to a
 // custom terminal-title command (`"title": {"type": "command", "command": "c3-broker agy-title"}`).
 type agyTitleInput struct {
-	AgentState                 string `json:"agent_state"`
-	AgentStateCam              string `json:"agentState"`
-	ToolConfirmationPending    bool   `json:"tool_confirmation_pending"`
-	ToolConfirmationPendingCam bool   `json:"toolConfirmationPending"`
-	ConversationID             string `json:"conversation_id"`
-	ConversationIDCam          string `json:"conversationId"`
-	SessionID                  string `json:"session_id"`
-	SessionIDCam               string `json:"sessionId"`
-	ConversationTitle          string `json:"conversation_title"`
-	ConvTitleCam               string `json:"conversationTitle"`
-	CWD                        string `json:"cwd"`
+	AgentState                 string             `json:"agent_state"`
+	AgentStateCam              string             `json:"agentState"`
+	ToolConfirmationPending    bool               `json:"tool_confirmation_pending"`
+	ToolConfirmationPendingCam bool               `json:"toolConfirmationPending"`
+	Subagents                  []agyTitleSubagent `json:"subagents"`
+	TaskCount                  int                `json:"task_count"`
+	TaskCountCam               int                `json:"taskCount"`
+	ConversationID             string             `json:"conversation_id"`
+	ConversationIDCam          string             `json:"conversationId"`
+	SessionID                  string             `json:"session_id"`
+	SessionIDCam               string             `json:"sessionId"`
+	ConversationTitle          string             `json:"conversation_title"`
+	ConvTitleCam               string             `json:"conversationTitle"`
+	CWD                        string             `json:"cwd"`
 	Workspace                  struct {
 		CurrentDir string `json:"current_dir"`
 		ProjectDir string `json:"project_dir"`
@@ -119,11 +129,34 @@ func renderAgyTitle(stdin io.Reader, mappingsPath string) string {
 	if label == "" {
 		label = "agy"
 	}
-	icon := agyTitleStateIcon(state)
-	if in.ToolConfirmationPending || in.ToolConfirmationPendingCam {
-		icon = "⏸"
-	}
+	icon := agyTitleIcon(state, in.ToolConfirmationPending || in.ToolConfirmationPendingCam, hasRunningAgySubagent(in.Subagents), max(in.TaskCount, in.TaskCountCam))
 	return icon + " " + label
+}
+
+func hasRunningAgySubagent(subagents []agyTitleSubagent) bool {
+	for _, sa := range subagents {
+		switch strings.ToLower(strings.TrimSpace(sa.Status)) {
+		case "running", "working", "active", "in_progress", "starting", "queued", "pending":
+			return true
+		}
+	}
+	return false
+}
+
+func agyTitleIcon(state string, confirmationPending bool, subagentRunning bool, taskCount int) string {
+	if confirmationPending {
+		return "⏸"
+	}
+	icon := agyTitleStateIcon(state)
+	if icon == "✳" {
+		if subagentRunning {
+			return "⟳🤖"
+		}
+		if taskCount > 0 {
+			return "⟳⚙"
+		}
+	}
+	return icon
 }
 
 func agyTitleStateIcon(state string) string {

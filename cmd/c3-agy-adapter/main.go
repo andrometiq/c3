@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,6 +139,7 @@ func run() error {
 	a.trySessionRecover(ctx)
 	a.armLateLearnRecovery()
 	go a.presenceWatchLoop(ctx)
+	go a.quotaWatchLoop(ctx)
 
 	err = a.runMCP(ctx, srv, resumeOpts)
 	switch {
@@ -204,9 +206,10 @@ type adapter struct {
 	// has not yet been validated. currentConn hides it from ordinary tools while
 	// hello uses rawCurrentConn for the handshake. Direct test-installed conns do
 	// not set this field and remain usable by default.
-	connHelloPending *ipc.Conn
-	conn             *ipc.Conn
-	epoch            *identityEpoch
+	connHelloPending      *ipc.Conn
+	conn                  *ipc.Conn
+	epoch                 *identityEpoch
+	sessionAlertSupported bool
 	// connectBrokerFn is an optional dial seam used by reconnect-path tests to
 	// inject an in-memory broker connection while driving recoverBroker. Nil in
 	// production.
@@ -259,6 +262,7 @@ type adapter struct {
 	brokerDownAdvised atomic.Bool
 	dispatched        atomic.Bool
 	mcpReady          atomic.Bool
+	quotaAlerts       quotaAlertTracker
 
 	pushMu            sync.Mutex
 	push              pushEndpoint
@@ -408,7 +412,7 @@ func (a *adapter) helloWithReady(markEpochReady bool) error {
 		ResumeContract:       upgradeContract(),
 		UpgradeDisabled:      a.upgrade.disabled.Load(),
 		ReceiptShapeDrift:    a.receiptDriftHost(),
-		Capabilities:         []string{"fetch_queue", "event_push_renders:1", "intake_metadata:1"},
+		Capabilities:         []string{"fetch_queue", "event_push_renders:1", "intake_metadata:1", "session_alert:1"},
 		Delivery:             offer,
 		CannotRenderChannels: !pushReady,
 		RenderState:          renderState,
@@ -495,6 +499,7 @@ func (a *adapter) publishBrokerConnection(conn *ipc.Conn) {
 	a.epoch = &identityEpoch{conn: conn, gate: make(chan struct{})}
 	a.conn = conn
 	a.connHelloPending = conn
+	a.sessionAlertSupported = false
 	a.bmu.Unlock()
 }
 
@@ -533,6 +538,7 @@ func (a *adapter) commitBrokerHelloState(conn *ipc.Conn, ack ipc.HelloAckMsg, ma
 	}
 	a.helloAck = ack
 	a.brokerVersion.Store(int64(ipc.PeerProtocolVersion(ack.ProtocolVersion)))
+	a.sessionAlertSupported = slices.Contains(ack.AcceptedCapabilities, "session_alert:1")
 	if markEpochReady {
 		a.markBrokerHelloReadyLocked(conn)
 	}
@@ -561,6 +567,7 @@ func (a *adapter) retireBrokerConnection() {
 	a.epoch = down
 	a.conn = nil
 	a.connHelloPending = nil
+	a.sessionAlertSupported = false
 	a.bmu.Unlock()
 	a.deliveryMu.Lock()
 	a.deliveryRehello.closing = false
@@ -625,14 +632,19 @@ func (a *adapter) brokerReader(ctx context.Context) {
 				}
 				if msg.Inbound.Kind == c3types.InboundSystem {
 					a.handleSystemInbound(&msg.Inbound)
-				} else if a.pushArmed() && a.mcpInitialized() {
-					a.enqueueInboundPush(conn, msg)
 				} else {
-					// Pull-only fallback before `c3-agy-adapter register` arms
-					// live push (or before host MCP initialization completes):
-					// human messages stay in the broker's durable queue for
-					// fetch_queue; synthesized events are logged visibly.
-					log.Printf("agy: dropped non-system inbound push (kind=%q message_id=%d) — live push not ready (armed=%v mcp_ready=%v)", msg.Inbound.Kind, msg.Inbound.MessageID, a.pushArmed(), a.mcpInitialized())
+					if !msg.Inbound.IsEvent() {
+						a.noteUserInboundForQuotaAlert()
+					}
+					if a.pushArmed() && a.mcpInitialized() {
+						a.enqueueInboundPush(conn, msg)
+					} else {
+						// Pull-only fallback before `c3-agy-adapter register` arms
+						// live push (or before host MCP initialization completes):
+						// human messages stay in the broker's durable queue for
+						// fetch_queue; synthesized events are logged visibly.
+						log.Printf("agy: dropped non-system inbound push (kind=%q message_id=%d) — live push not ready (armed=%v mcp_ready=%v)", msg.Inbound.Kind, msg.Inbound.MessageID, a.pushArmed(), a.mcpInitialized())
+					}
 				}
 			}
 		case ipc.OpError:

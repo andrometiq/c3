@@ -1089,3 +1089,12 @@ type GrantDeliveredMsg struct {
 	Op        Op     `json:"op"` // = OpGrantDelivered
 	ToolUseID string `json:"tool_use_id"`
 }
+
+// SessionAlertMsg notifies the human on the stub's attached non-board route
+// about an out-of-band host condition (such as model quota exhaustion) without
+// requiring a model turn or tool call. Fire-and-forget.
+type SessionAlertMsg struct {
+	Op      Op     `json:"op"` // = OpSessionAlert
+	Kind    string `json:"kind,omitempty"`
+	Message string `json:"message"`
+}

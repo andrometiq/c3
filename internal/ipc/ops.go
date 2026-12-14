@@ -77,7 +77,11 @@ const (
 	OpPermissionSettled Op = "permission_settled"
 	OpWebLoginLink      Op = "web_login_link"
 	OpWebCA             Op = "web_ca"
-	OpBye               Op = "bye"
+	// OpSessionAlert notifies the human on the stub's attached non-board chat
+	// route about an out-of-band host session condition (such as model quota
+	// exhaustion) without invoking the model. Fire-and-forget.
+	OpSessionAlert Op = "session_alert"
+	OpBye          Op = "bye"
 
 	// broker → adapter
 	OpHelloAck Op = "hello_ack"

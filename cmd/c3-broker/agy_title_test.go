@@ -95,6 +95,51 @@ func TestRenderAgyTitle_TopicAndStateIcons(t *testing.T) {
 			want:  "✳ Refactor]0;evil auth",
 		},
 		{
+			name:  "idle with running subagent shows subagent-running icon",
+			stdin: `{"agent_state":"idle","conversation_id":"conv-1","subagents":[{"name":"research","role":"Reviewer","status":"running"}]}`,
+			want:  "⟳🤖 renamed-topic",
+		},
+		{
+			name:  "idle with completed subagent only shows idle star",
+			stdin: `{"agent_state":"idle","conversation_id":"conv-1","subagents":[{"name":"research","role":"Reviewer","status":"completed"}]}`,
+			want:  "✳ renamed-topic",
+		},
+		{
+			name:  "idle with running background task shows task-running icon",
+			stdin: `{"agent_state":"idle","conversation_id":"conv-1","task_count":1}`,
+			want:  "⟳⚙ renamed-topic",
+		},
+		{
+			name:  "idle with both running subagent and running task prefers subagent icon",
+			stdin: `{"agent_state":"idle","conversation_id":"conv-1","task_count":2,"subagents":[{"name":"self","role":"Builder","status":"running"}]}`,
+			want:  "⟳🤖 renamed-topic",
+		},
+		{
+			name:  "idle with completed subagent and running task shows task-running icon",
+			stdin: `{"agent_state":"idle","conversation_id":"conv-1","task_count":1,"subagents":[{"name":"research","role":"Reviewer","status":"completed"}]}`,
+			want:  "⟳⚙ renamed-topic",
+		},
+		{
+			name:  "tool_confirmation_pending beats running subagent and task",
+			stdin: `{"agent_state":"idle","tool_confirmation_pending":true,"conversation_id":"conv-1","task_count":1,"subagents":[{"name":"self","status":"running"}]}`,
+			want:  "⏸ renamed-topic",
+		},
+		{
+			name:  "idle with camelCase taskCount shows task-running icon",
+			stdin: `{"agent_state":"idle","conversation_id":"conv-1","taskCount":2}`,
+			want:  "⟳⚙ renamed-topic",
+		},
+		{
+			name:  "error state overrides running subagent and task",
+			stdin: `{"agent_state":"error","conversation_id":"conv-1","task_count":1,"subagents":[{"name":"self","status":"running"}]}`,
+			want:  "⚠ renamed-topic",
+		},
+		{
+			name:  "active main turn with running subagent keeps working spinner",
+			stdin: `{"agent_state":"working","conversation_id":"conv-1","subagents":[{"name":"research","status":"running"}]}`,
+			want:  "⟳ renamed-topic",
+		},
+		{
 			name:  "unknown conversation falls back to workspace basename",
 			stdin: `{"agent_state":"thinking","conversation_id":"conv-unknown","workspace":{"current_dir":"/work/my-app"}}`,
 			want:  "⟳ my-app",

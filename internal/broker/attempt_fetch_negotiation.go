@@ -10,7 +10,7 @@ import (
 )
 
 func supportedCapabilities() []string {
-	return []string{"intake_metadata:1", "event_push_renders:1"}
+	return []string{"intake_metadata:1", "event_push_renders:1", "session_alert:1"}
 }
 
 func deliveryAcceptance(offer ipc.DeliveryOffer) *ipc.DeliveryAcceptance {

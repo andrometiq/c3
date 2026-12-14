@@ -117,6 +117,11 @@ type Broker struct {
 	loginLinkMu   sync.Mutex
 	loginLinkLast map[int64]time.Time
 
+	// sessionAlertLast is a broker-side rate-limit floor for out-of-band
+	// OpSessionAlert notices from adapters, keyed by logical session + kind.
+	sessionAlertMu   sync.Mutex
+	sessionAlertLast map[string]time.Time
+
 	// presencePending is an unbounded, in-memory handoff from the serialized
 	// route table to optional channel presence notifiers. Route changes only
 	// append and wake; channel code runs on the dispatcher goroutine.

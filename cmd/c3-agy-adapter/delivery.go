@@ -361,6 +361,9 @@ func (a *adapter) handleDeliver(raw []byte) {
 		a.sendAttemptResult(msg.Token, "failed", "delivery loop unavailable")
 		return
 	}
+	if !msg.Inbound.IsEvent() {
+		a.noteUserInboundForQuotaAlert()
+	}
 	select {
 	case a.deliverCh <- msg:
 	default:

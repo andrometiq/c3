@@ -328,6 +328,8 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.handlePingThisSession(conn, raw)
 		case ipc.OpListSessions:
 			b.handleListSessions(conn, raw)
+		case ipc.OpSessionAlert:
+			b.handleSessionAlert(stub, raw)
 		case ipc.OpBye:
 			return
 		default:
