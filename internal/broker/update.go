@@ -220,7 +220,9 @@ func (b *Broker) refreshInstalledAgyPlugin(brokerPath string) {
 }
 
 func runInstalledBrokerInstallAgy(ctx context.Context, brokerPath string) error {
-	cmd := exec.CommandContext(ctx, brokerPath, "install-agy")
+	// Pass --no-title so automatic plugin refreshes never re-enable agy-title
+	// after an operator explicitly opted out via --revert-title or --no-title.
+	cmd := exec.CommandContext(ctx, brokerPath, "install-agy", "--no-title")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if msg := strings.TrimSpace(string(out)); msg != "" {

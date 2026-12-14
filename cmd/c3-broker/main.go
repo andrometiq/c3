@@ -400,10 +400,13 @@ Usage:
                         broker is currently tracking, with its CWD and
                         attached topic. Marks the calling session if it
                         can be matched via a parent-PID walk.
+  c3-broker install-agy [--no-title|--revert-title]
+                        Install or refresh the C3 Antigravity CLI plugin
+                        (MCP config, hooks, rules, skills) and auto-configure
+                        c3-broker agy-title when no title command is set.
   c3-broker agy-resume [--list|--all --tmux|--mode auto|--force] [topic]
-                        List or resume saved Antigravity CLI sessions with
-                        auto-armed live push (uses agy --resume -i so
-                        reopened sessions do not sit in queue-only mode).
+                        Pick, list, or resume saved Antigravity CLI sessions
+                        with automatic live-push arming once MCP is ready.
   c3-broker agy-title   Render a terminal tab title (working/idle indicator +
                         attached C3 topic name) from Antigravity CLI's native
                         title command JSON payload on stdin.

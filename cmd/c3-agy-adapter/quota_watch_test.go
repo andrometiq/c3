@@ -246,6 +246,19 @@ func TestQuotaLogTailer_EOFSplitLinesTruncationRotationAndIgnoredContinuations(t
 	if !ok || len(alerts) != 1 || !strings.Contains(alerts[0].Message, "resets in 7m") {
 		t.Fatalf("after inode rotation = (%+v, %v)", alerts, ok)
 	}
+
+	// Multi-line glog E-record continuation inherits error context, while I-record continuation stays ignored.
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("I1214 21:12:00.000000 1 input_loop.go:145] HandleUserInput called with text:\nResourceExhausted (HTTP 429) Resets in 5m\n")
+	_, _ = f.WriteString("E1214 21:12:01.000000 1 errorreport.go:287] request failed:\nResourceExhausted (HTTP 429) Resets in 20m\n")
+	_ = f.Close()
+	alerts, ok = tailer.poll()
+	if !ok || len(alerts) != 1 || !strings.Contains(alerts[0].Message, "resets in 20m") {
+		t.Fatalf("multiline error continuation = (%+v, %v), want exactly 1 alert for 20m", alerts, ok)
+	}
 }
 
 func TestQuotaAlertTracker_CooldownReAlertAndMixedVersionReset(t *testing.T) {

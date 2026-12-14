@@ -495,7 +495,7 @@ func (b *Broker) mirrorBoardInboundToTelegram(boardKey RouteKey, in *c3types.Inb
 					return
 				}
 				uploadName := strings.TrimSpace(photoAtt.Name)
-				if uploadName == "" {
+				if uploadName == "" || uploadName == "." || uploadName == ".." {
 					uploadName = "board-image"
 				}
 				_, sendErr := tgCh.SendReply(c3types.ReplyArgs{

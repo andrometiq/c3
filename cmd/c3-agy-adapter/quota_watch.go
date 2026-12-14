@@ -140,6 +140,10 @@ func isIgnoredGlogHeader(line, low string) bool {
 // human-facing wording changes, while non-blocking info/prompt/telemetry lines
 // are excluded to prevent false alerts.
 func classifyAgyQuotaError(line string) (quotaAlert, bool) {
+	return classifyAgyQuotaErrorWithContext(line, false)
+}
+
+func classifyAgyQuotaErrorWithContext(line string, inheritedErrCtx bool) (quotaAlert, bool) {
 	line = strings.TrimSpace(strings.TrimRight(line, "\r"))
 	if line == "" {
 		return quotaAlert{}, false
@@ -148,7 +152,7 @@ func classifyAgyQuotaError(line string) (quotaAlert, bool) {
 	if lineContainsIgnoredTerm(low) {
 		return quotaAlert{}, false
 	}
-	if !hasErrorLogContext(line, low) {
+	if !inheritedErrCtx && !hasErrorLogContext(line, low) {
 		return quotaAlert{}, false
 	}
 
@@ -254,6 +258,7 @@ type quotaLogTailer struct {
 	carry           string
 	discardingLine  bool
 	inIgnoredRecord bool
+	inErrorRecord   bool
 	ready           bool
 }
 
@@ -268,6 +273,7 @@ func (t *quotaLogTailer) attach(path string) bool {
 	t.carry = ""
 	t.discardingLine = false
 	t.inIgnoredRecord = false
+	t.inErrorRecord = false
 	t.ready = true
 	return true
 }
@@ -279,6 +285,7 @@ func (t *quotaLogTailer) reset() {
 	t.carry = ""
 	t.discardingLine = false
 	t.inIgnoredRecord = false
+	t.inErrorRecord = false
 	t.ready = false
 }
 
@@ -298,6 +305,7 @@ func (t *quotaLogTailer) poll() ([]quotaAlert, bool) {
 		t.carry = ""
 		t.discardingLine = false
 		t.inIgnoredRecord = false
+		t.inErrorRecord = false
 	}
 	size := info.Size()
 	if size < t.offset {
@@ -305,6 +313,7 @@ func (t *quotaLogTailer) poll() ([]quotaAlert, bool) {
 		t.carry = ""
 		t.discardingLine = false
 		t.inIgnoredRecord = false
+		t.inErrorRecord = false
 	}
 	if size == t.offset {
 		return nil, true
@@ -314,6 +323,7 @@ func (t *quotaLogTailer) poll() ([]quotaAlert, bool) {
 		t.carry = ""
 		t.discardingLine = true
 		t.inIgnoredRecord = false
+		t.inErrorRecord = false
 	}
 	f, err := os.Open(t.path)
 	if err != nil {
@@ -351,7 +361,9 @@ func (t *quotaLogTailer) poll() ([]quotaAlert, bool) {
 				// the remainder of this oversized line cleanly.
 				head := strings.TrimSpace(strings.TrimRight(chunk[:quotaWatchMaxCarryBytes], "\r"))
 				if reGlogAny.MatchString(head) {
-					t.inIgnoredRecord = isIgnoredGlogHeader(head, strings.ToLower(head))
+					headLow := strings.ToLower(head)
+					t.inIgnoredRecord = isIgnoredGlogHeader(head, headLow)
+					t.inErrorRecord = !t.inIgnoredRecord && hasErrorLogContext(head, headLow)
 				}
 				t.carry = ""
 				t.discardingLine = true
@@ -367,16 +379,20 @@ func (t *quotaLogTailer) poll() ([]quotaAlert, bool) {
 			continue
 		}
 		low := strings.ToLower(trimmed)
+		inheritedErrCtx := false
 		if reGlogAny.MatchString(trimmed) {
 			t.inIgnoredRecord = isIgnoredGlogHeader(trimmed, low)
+			t.inErrorRecord = !t.inIgnoredRecord && hasErrorLogContext(trimmed, low)
 			if t.inIgnoredRecord {
 				continue
 			}
 		} else if t.inIgnoredRecord {
 			// Skip multi-line continuations belonging to an ignored/info glog record.
 			continue
+		} else {
+			inheritedErrCtx = t.inErrorRecord
 		}
-		if alert, ok := classifyAgyQuotaError(trimmed); ok {
+		if alert, ok := classifyAgyQuotaErrorWithContext(trimmed, inheritedErrCtx); ok {
 			alerts = append(alerts, alert)
 		}
 	}

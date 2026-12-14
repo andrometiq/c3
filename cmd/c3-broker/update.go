@@ -121,7 +121,9 @@ func resolvedSelfExecutable() string {
 var runInstalledBrokerInstallAgyFn = func(brokerPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, brokerPath, "install-agy")
+	// Pass --no-title so automatic plugin refreshes never re-enable agy-title
+	// after an operator explicitly opted out via --revert-title or --no-title.
+	cmd := exec.CommandContext(ctx, brokerPath, "install-agy", "--no-title")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if msg := strings.TrimSpace(string(out)); msg != "" {
