@@ -1101,8 +1101,12 @@
       if (!drawing) return done.abort(); // dropped mid-stroke (Escape)
       if (moved.pointerId !== event.pointerId) return undefined;
       if (moved.pointerType === "touch") activeTouches.set(moved.pointerId, { x: moved.clientX, y: moved.clientY });
-      for (const point of moved.getCoalescedEvents?.() ?? []) add([point.clientX, point.clientY]);
-      add([moved.clientX, moved.clientY]);
+      if (drawing.kind === "rectangle") {
+        drawing = { ...drawing, points: [start, [moved.clientX, moved.clientY]] };
+      } else {
+        for (const point of moved.getCoalescedEvents?.() ?? []) add([point.clientX, point.clientY]);
+        add([moved.clientX, moved.clientY]);
+      }
       return queueDrawInk();
     };
     controls.pencilLayer.addEventListener("pointermove", move, { signal: done.signal });
@@ -1139,7 +1143,7 @@
    *  scroll via GPU-composited transform on #pencil-stage (zero continuous repaints). */
   function drawInk() {
     const canvas = controls.pencilInk;
-    const scale = devicePixelRatio || 1;
+    const scale = Math.min(devicePixelRatio || 1, 2);
     const [width, height] = [Math.round(innerWidth * scale), Math.round(innerHeight * scale)];
     if (canvas.width !== width || canvas.height !== height) [canvas.width, canvas.height] = [width, height];
     inkCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -2049,19 +2053,32 @@
   /** Updates a single message row in place (e.g. when SSE event: media arrives) without rebuilding the chat. */
   function patchChatRow(id) {
     if (!chat || !state) return;
-    const cached = renderedRows.get(`msg:${id}`);
     const entry = logById.get(id);
-    if (!cached || !entry || entry.part !== chat.part) return;
+    if (!entry || entry.part !== chat.part) return;
     const folded = { edits: outEditsById, statuses: inStatusById, reactions: reactionsByRef, approved: approvedRefs, logged: logById };
     const lines = state.log.filter((item) => item.part === chat.part && THREAD_OPS.has(item.op));
-    const index = lines.findIndex((item) => item.id === id);
-    if (index < 0) return;
     const latestReply = lines.findLast(isReply)?.id;
-    const fresh = rowOf(entry, folded, latestReply);
-    if (fresh.classList.contains("msg")) answerable(fresh, entry, lines[index - 1]);
-    const sig = rowSignature(entry, folded, latestReply, lines[index - 1]);
-    cached.node.replaceWith(fresh);
-    renderedRows.set(`msg:${id}`, { sig, node: fresh });
+    let patched = false;
+    const replaceRow = (targetId) => {
+      const cached = renderedRows.get(`msg:${targetId}`);
+      const target = logById.get(targetId);
+      if (!cached || !target || target.part !== chat.part) return;
+      const index = lines.findIndex((item) => item.id === targetId);
+      if (index < 0) return;
+      const fresh = rowOf(target, folded, latestReply);
+      if (fresh.classList.contains("msg")) answerable(fresh, target, lines[index - 1]);
+      const sig = rowSignature(target, folded, latestReply, lines[index - 1]);
+      cached.node.replaceWith(fresh);
+      renderedRows.set(`msg:${targetId}`, { sig, node: fresh });
+      patched = true;
+    };
+    replaceRow(id);
+    if (entry.op === "pencil") {
+      for (const item of lines) {
+        if (item.ref === id && REPLY_OPS.has(item.op)) replaceRow(item.id);
+      }
+    }
+    if (!patched) return;
     return controls.chat.dataset.mode === "thread"; // the thread shows: the row's new size moves what is around it
   }
 
@@ -2168,7 +2185,9 @@
     const prevId = previous?.id ?? 0;
     const isUnfolded = unfolded.has(entry.id) ? 1 : 0; // a line unfolded while it was sending lands unfolded
     const quoted = answeredBy(entry, previous); // the line it quotes may be edited, heard or leave the log
-    return `${entry.op}|${entry.text ?? ""}|${edit}|${status?.status ?? entry.status ?? ""}|${status?.text ?? ""}|${react}|${approved}|${isApp}|${isLatest}|${speech}|${media}|${state.closed ? 1 : 0}|${prevId}|${isUnfolded}|${quoted ? firstLineOf(quoted) : ""}`;
+    const quotedEntry = quoted ? logById.get(quoted) : null;
+    const quotedCrop = entry.dir === "in" && REPLY_OPS.has(entry.op) && quotedEntry?.op === "pencil" && quotedEntry.has_media ? 1 : 0;
+    return `${entry.op}|${entry.text ?? ""}|${edit}|${status?.status ?? entry.status ?? ""}|${status?.text ?? ""}|${react}|${approved}|${isApp}|${isLatest}|${speech}|${media}|${state.closed ? 1 : 0}|${prevId}|${isUnfolded}|${quoted ? firstLineOf(quoted) : ""}|${quotedCrop}`;
   }
 
   /** The open part's rows: its lines from the log (edits, statuses and reactions folded in), the owner's recordings C3 hasn't
@@ -2224,7 +2243,9 @@
     if (pending && !(pending.id && folded.logged.has(pending.id))) {
       const key = `pending:${pending.key}`;
       activeKeys.add(key);
-      const sig = `${pending.key}|${pending.ref ?? 0}|${pending.text ?? ""}|${pending.file?.name ?? ""}|${pending.url ?? ""}|${unfolded.has(pending.id ?? pending.key) ? 1 : 0}`;
+      const pendingRefEntry = pending.ref ? logById.get(pending.ref) : null;
+      const pendingCrop = pendingRefEntry?.op === "pencil" && pendingRefEntry.has_media ? 1 : 0;
+      const sig = `${pending.key}|${pending.ref ?? 0}|${pendingCrop}|${pending.text ?? ""}|${pending.file?.name ?? ""}|${pending.url ?? ""}|${unfolded.has(pending.id ?? pending.key) ? 1 : 0}`;
       const cached = renderedRows.get(key);
       if (cached && cached.sig === sig) {
         rows.push(cached.node);
@@ -2233,7 +2254,7 @@
         const progressNode = document.createTextNode(`sending…${sent}`);
         pendingProgressNodes.set(part, progressNode);
         if (pending.url) localMedia.set(pending.key, pending.url);
-        const node = element("li", "msg mine", pending.ref && quoteHeader(pending.ref), pending.file && fileLabel(pending.file),
+        const node = element("li", "msg mine", pending.ref && quoteHeader(pending.ref), pendingCrop && cropThumb(pending.ref), pending.file && fileLabel(pending.file),
           pending.text && foldedBody(pending.text, pending.id ?? pending.key), pending.url && mediaThumb(pending.key, "Photo"), element("div", "meta", progressNode));
         renderedRows.set(key, { sig, node });
         rows.push(node);
@@ -2345,7 +2366,10 @@
   function answerable(row, entry, previous) {
     rowIds.set(row, entry.id);
     const answered = answeredBy(entry, previous);
+    const answeredEntry = answered ? logById.get(answered) : null;
+    const refCrop = entry.dir === "in" && REPLY_OPS.has(entry.op) && answeredEntry?.op === "pencil" && answeredEntry.has_media ? cropThumb(answered) : null;
     const header = answered && quoteHeader(answered);
+    if (refCrop) row.prepend(refCrop);
     if (header) row.prepend(header);
     const reply = element("button", "reply", "Reply");
     reply.addEventListener("click", () => replyTo(entry.id));
@@ -3083,7 +3107,8 @@
     if (event.isTrusted && !openCommand(commandPart(), selected ? "Say or type what to change in the marked area." : COMMAND_ASK)) openCamera();
   });
   controls.magicChat.addEventListener("click", () => {
-    if (openChat(selected?.part ?? GENERAL, null, { isOwners: true })) notify("Stop recording first.", false);
+    const recentPart = selected?.part ?? narration?.part ?? state?.log?.findLast((entry) => THREAD_OPS.has(entry.op) && entry.part)?.part ?? GENERAL;
+    if (openChat(recentPart, null, { isOwners: true })) notify("Stop recording first.", false);
   });
   controls.magicNarrate.addEventListener("click", (event) => setNarration(!isReadingAloud, event));
   controls.cameraClose.addEventListener("click", closeCamera);

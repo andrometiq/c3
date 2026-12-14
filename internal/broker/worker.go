@@ -1262,6 +1262,23 @@ func (w *RouteWorker) forwardOrFallback(ctx context.Context, in *c3types.Inbound
 // idsKnown says the caller enumerated the appended lines exactly, so
 // len(coveredIDs) — including ZERO — is authoritative for this push.
 func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inbound, sources []inboundOccurrence, covered int, coveredIDs []string, idsKnown bool) {
+	if in != nil && !in.IsEvent() && in.Channel == channel.BoardChannelName {
+		// Mirror only newly persisted discrete occurrences (skipping deduped
+		// replays, failed-append retries, untrusted from_page acts, and
+		// duplicate crop re-sends on transcript revisions).
+		if !(w.broker.Queue != nil && idsKnown && len(coveredIDs) == 0) {
+			if len(sources) > 0 {
+				for _, occ := range sources {
+					if occ.Inbound == nil || occ.Inbound.IsEvent() || (occ.source != nil && occ.source.FromPage) {
+						continue
+					}
+					w.broker.mirrorBoardInboundToTelegram(w.key, occ.Inbound, !isBoardTranscriptRevision(occ.Inbound))
+				}
+			} else {
+				w.broker.mirrorBoardInboundToTelegram(w.key, in, !isBoardTranscriptRevision(in))
+			}
+		}
+	}
 	defer func() {
 		if !in.IsEvent() {
 			w.broker.evaluateNotices(w.key, true)

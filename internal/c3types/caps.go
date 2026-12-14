@@ -179,6 +179,7 @@ type MediaItem struct {
 	Kind    MediaKind `json:"Kind"`
 	Path    string    `json:"Path"`
 	URL     string    `json:"URL"`
+	Name    string    `json:"Name,omitempty"`
 	Caption string    `json:"Caption"`
 	Spoiler bool      `json:"Spoiler"`
 }

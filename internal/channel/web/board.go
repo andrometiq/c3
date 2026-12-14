@@ -104,13 +104,14 @@ var (
 )
 
 var (
-	_ channel.Channel            = (*boardChannel)(nil)
-	_ channel.BoardKeeper        = (*boardChannel)(nil)
-	_ channel.PresenceNotifier   = (*boardChannel)(nil)
-	_ channel.ReadbackSender     = (*boardChannel)(nil)
-	_ channel.VoiceStatusSender  = (*boardChannel)(nil)
-	_ channel.LocalAudioProvider = (*boardChannel)(nil)
-	_ channel.BoardProvider      = (*Channel)(nil)
+	_ channel.Channel                 = (*boardChannel)(nil)
+	_ channel.BoardKeeper             = (*boardChannel)(nil)
+	_ channel.PresenceNotifier        = (*boardChannel)(nil)
+	_ channel.ReadbackSender          = (*boardChannel)(nil)
+	_ channel.VoiceStatusSender       = (*boardChannel)(nil)
+	_ channel.LocalAudioProvider      = (*boardChannel)(nil)
+	_ channel.LocalAttachmentProvider = (*boardChannel)(nil)
+	_ channel.BoardProvider           = (*Channel)(nil)
 )
 
 func newBoardChannel(web *Channel) *boardChannel {
@@ -477,6 +478,12 @@ func (board *boardState) voiceStatus(voice boardLogEntry) string {
 // LocalAudioPath resolves a voice act's audio, which the web channel stores.
 func (b *boardChannel) LocalAudioPath(fileID string) (string, error) {
 	return b.web.LocalAudioPath(fileID)
+}
+
+// LocalAttachmentPath resolves a stored board attachment directly without
+// copying it into the unpruned agent attachment cache.
+func (b *boardChannel) LocalAttachmentPath(fileID string) (string, error) {
+	return b.web.mintedFilePath(boardFilesDirectory, fileID, "", true)
 }
 
 // DownloadAttachment copies an owner's file act's stored file, by C3's id for

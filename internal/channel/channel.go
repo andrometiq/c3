@@ -167,6 +167,15 @@ type LocalAudioProvider interface {
 	LocalAudioPath(fileID string) (path string, err error)
 }
 
+// LocalAttachmentProvider is the optional retained-attachment bridge
+// implemented by a channel whose attachment file IDs resolve directly to
+// stored files on the broker's local disk without copying them into the
+// unpruned agent attachment cache. Implementations must accept only
+// channel-minted IDs and fail closed for paths, unknown IDs, and symlinks.
+type LocalAttachmentProvider interface {
+	LocalAttachmentPath(fileID string) (path string, err error)
+}
+
 // CertificateProvider is the optional private-CA export implemented by a
 // channel that terminates TLS itself. The broker uses it only to deliver the
 // public CA certificate and fingerprint to the configured operator.

@@ -3,14 +3,65 @@ package telegram
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf16"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 )
+
+var sniffedMediaExtensions = map[string]string{
+	"image/png":       ".png",
+	"image/jpeg":      ".jpg",
+	"image/webp":      ".webp",
+	"image/gif":       ".gif",
+	"application/pdf": ".pdf",
+	"video/mp4":       ".mp4",
+	"application/ogg": ".ogg",
+	"audio/ogg":       ".ogg",
+	"audio/mpeg":      ".mp3",
+	"audio/wave":      ".wav",
+	"audio/wav":       ".wav",
+	"audio/x-wav":     ".wav",
+}
+
+// mediaUploadName chooses the multipart filename for a local file upload:
+// prefers a sanitized explicit MediaItem.Name (so extensionless storage paths
+// like board file_ids keep their real name/extension and never expose internal
+// ids), falling back to filepath.Base(localPath) and appending a sniffed
+// extension when none is present.
+func mediaUploadName(itemName, localPath string, fh *os.File) (string, error) {
+	name := ""
+	if cleaned := strings.TrimSpace(itemName); cleaned != "" {
+		base := filepath.Base(cleaned)
+		hasControl := strings.IndexFunc(base, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0
+		if base != "" && base != "." && base != ".." && base != string(filepath.Separator) && !strings.ContainsAny(base, `/\`) && !hasControl {
+			name = base
+		}
+	}
+	if name == "" {
+		name = filepath.Base(localPath)
+	}
+	if filepath.Ext(name) != "" || fh == nil {
+		return name, nil
+	}
+	var head [512]byte
+	n, _ := fh.Read(head[:])
+	if _, err := fh.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("telegram: rewind media file %s: %w", localPath, err)
+	}
+	if n > 0 {
+		if ext := sniffedMediaExtensions[http.DetectContentType(head[:n])]; ext != "" {
+			return name + ext, nil
+		}
+	}
+	return name, nil
+}
 
 // captionUTF16Len counts a caption's length in UTF-16 code units — the unit
 // Telegram measures caption length in (an astral rune is a surrogate pair = 2
@@ -65,7 +116,11 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		}
 		fh = f
 		defer fh.Close()
-		src = gotgbot.InputFileByReader(filepath.Base(item.Path), fh)
+		uploadName, err := mediaUploadName(item.Name, item.Path, fh)
+		if err != nil {
+			return 0, err
+		}
+		src = gotgbot.InputFileByReader(uploadName, fh)
 	} else {
 		src = gotgbot.InputFileByURL(item.URL)
 	}
@@ -78,10 +133,21 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 	// converted over-limit caption here as a clean pre-send error instead. (v1:
 	// no gate trim+follow-up; a clear actionable rejection is the behavior.)
 	caption := item.Caption
-	captionHTML := mdToTelegramHTML(caption)
-	if captionUTF16Len(captionHTML) > maxCaptionRunes {
+	captionText := caption
+	parseMode := ""
+	if caption != "" {
+		convertMd := args.Markup == c3types.MarkupMarkdown || args.Markup == ""
+		useHTML := convertMd || args.Markup == c3types.MarkupNative
+		if convertMd {
+			captionText = mdToTelegramHTML(caption)
+		}
+		if useHTML {
+			parseMode = "HTML"
+		}
+	}
+	if captionUTF16Len(captionText) > maxCaptionRunes {
 		return 0, fmt.Errorf("telegram: formatted caption is %d chars, over the %d-char caption limit — shorten it or send the text as a separate message (markdown formatting expands the length Telegram counts)",
-			captionUTF16Len(captionHTML), maxCaptionRunes)
+			captionUTF16Len(captionText), maxCaptionRunes)
 	}
 
 	// Inline keyboard (P7). The gate rides any kept Buttons on the FIRST emitted
@@ -108,14 +174,12 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 	switch item.Kind {
 	case c3types.MediaPhoto:
 		opts := &gotgbot.SendPhotoOpts{
-			Caption:         captionHTML,
+			Caption:         captionText,
+			ParseMode:       parseMode,
 			HasSpoiler:      item.Spoiler,
 			RequestOpts:     c.requestOptsFor("sendPhoto"),
 			MessageThreadId: threadID(args.TopicID),
 			ReplyParameters: replyParams(args.ReplyTo),
-		}
-		if caption != "" {
-			opts.ParseMode = "HTML"
 		}
 		if markup != nil {
 			opts.ReplyMarkup = markup
@@ -123,13 +187,11 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		msg, err = c.bot.SendPhoto(args.ChatID, src, opts)
 	case c3types.MediaFile:
 		opts := &gotgbot.SendDocumentOpts{
-			Caption:         captionHTML,
+			Caption:         captionText,
+			ParseMode:       parseMode,
 			RequestOpts:     c.requestOptsFor("sendDocument"),
 			MessageThreadId: threadID(args.TopicID),
 			ReplyParameters: replyParams(args.ReplyTo),
-		}
-		if caption != "" {
-			opts.ParseMode = "HTML"
 		}
 		if markup != nil {
 			opts.ReplyMarkup = markup
@@ -137,7 +199,8 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		msg, err = c.bot.SendDocument(args.ChatID, src, opts)
 	case c3types.MediaVideo:
 		opts := &gotgbot.SendVideoOpts{
-			Caption:    captionHTML,
+			Caption:    captionText,
+			ParseMode:  parseMode,
 			HasSpoiler: item.Spoiler,
 			// Hint that the upload is progressive-playback friendly so clients
 			// can start playing before the full file downloads. Duration/size
@@ -147,22 +210,17 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 			MessageThreadId:   threadID(args.TopicID),
 			ReplyParameters:   replyParams(args.ReplyTo),
 		}
-		if caption != "" {
-			opts.ParseMode = "HTML"
-		}
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
 		msg, err = c.bot.SendVideo(args.ChatID, src, opts)
 	case c3types.MediaAudio:
 		opts := &gotgbot.SendAudioOpts{
-			Caption:         captionHTML,
+			Caption:         captionText,
+			ParseMode:       parseMode,
 			RequestOpts:     c.requestOptsFor("sendAudio"),
 			MessageThreadId: threadID(args.TopicID),
 			ReplyParameters: replyParams(args.ReplyTo),
-		}
-		if caption != "" {
-			opts.ParseMode = "HTML"
 		}
 		if markup != nil {
 			opts.ReplyMarkup = markup
@@ -170,13 +228,11 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		msg, err = c.bot.SendAudio(args.ChatID, src, opts)
 	case c3types.MediaVoice:
 		opts := &gotgbot.SendVoiceOpts{
-			Caption:         captionHTML,
+			Caption:         captionText,
+			ParseMode:       parseMode,
 			RequestOpts:     c.requestOptsFor("sendVoice"),
 			MessageThreadId: threadID(args.TopicID),
 			ReplyParameters: replyParams(args.ReplyTo),
-		}
-		if caption != "" {
-			opts.ParseMode = "HTML"
 		}
 		if markup != nil {
 			opts.ReplyMarkup = markup
@@ -184,14 +240,12 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		msg, err = c.bot.SendVoice(args.ChatID, src, opts)
 	case c3types.MediaAnimation:
 		opts := &gotgbot.SendAnimationOpts{
-			Caption:         captionHTML,
+			Caption:         captionText,
+			ParseMode:       parseMode,
 			HasSpoiler:      item.Spoiler,
 			RequestOpts:     c.requestOptsFor("sendAnimation"),
 			MessageThreadId: threadID(args.TopicID),
 			ReplyParameters: replyParams(args.ReplyTo),
-		}
-		if caption != "" {
-			opts.ParseMode = "HTML"
 		}
 		if markup != nil {
 			opts.ReplyMarkup = markup

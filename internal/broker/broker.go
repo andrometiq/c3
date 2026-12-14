@@ -122,6 +122,10 @@ type Broker struct {
 	sessionAlertMu   sync.Mutex
 	sessionAlertLast map[string]time.Time
 
+	// boardMirrors serializes outbound board→Telegram mirror jobs in FIFO order
+	// and drains them during ShutdownWithin before Channel.Stop().
+	boardMirrors boardMirrorQueue
+
 	// presencePending is an unbounded, in-memory handoff from the serialized
 	// route table to optional channel presence notifiers. Route changes only
 	// append and wake; channel code runs on the dispatcher goroutine.
@@ -435,6 +439,7 @@ func (b *Broker) ShutdownWithin(grace time.Duration) {
 	if !b.Workers.StopWithin(grace) {
 		log.Printf("broker: worker pool did not drain within %s — proceeding with shutdown (leaked workers exit with the process; durable queue keeps this loss-free)", grace)
 	}
+	b.boardMirrors.StopWithin(grace)
 	b.chMu.Lock()
 	for name, reg := range b.channels {
 		if err := reg.Channel.Stop(); err != nil { // e.g. background work still running when its budget ran out

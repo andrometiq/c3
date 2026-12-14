@@ -338,9 +338,9 @@ func wireGoldens() []wireGolden {
 		{
 			name: "MediaItem",
 			// URL, not Url.
-			value:     MediaItem{Kind: MediaPhoto, Path: "/tmp/x.png", URL: "https://example.invalid/x.png", Caption: "c", Spoiler: true},
-			keys:      []string{"Kind", "Path", "URL", "Caption", "Spoiler"},
-			omitEmpty: nil,
+			value:     MediaItem{Kind: MediaPhoto, Path: "/tmp/x.png", URL: "https://example.invalid/x.png", Name: "x.png", Caption: "c", Spoiler: true},
+			keys:      []string{"Kind", "Path", "URL", "Name", "Caption", "Spoiler"},
+			omitEmpty: []string{"Name"},
 		},
 		{
 			name: "PollSpec",
