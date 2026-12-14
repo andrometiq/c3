@@ -104,9 +104,14 @@ func ownerLSAddressDisagrees(addr string) bool {
 }
 
 // isAgyProcessName reports whether a process basename is an Antigravity CLI
-// executable (matching headless.go).
+// executable (matching headless.go, including Windows .exe suffixes).
 func isAgyProcessName(name string) bool {
-	switch filepath.Base(strings.TrimSpace(name)) {
+	s := strings.TrimSpace(name)
+	if i := strings.LastIndexAny(s, "/\\"); i >= 0 {
+		s = s[i+1:]
+	}
+	base := strings.TrimSuffix(strings.ToLower(s), ".exe")
+	switch base {
 	case "agy", "antigravity", "antigravity-cli":
 		return true
 	}
@@ -152,13 +157,48 @@ func processCWD(root string, ownerPID int) string {
 	return target
 }
 
-// ownerProcessCWD returns the parent agy process's workspace directory on
-// Linux when this adapter is still a direct child of its startup parent.
-func ownerProcessCWD() string {
-	if runtime.GOOS != "linux" || currentParentPID() != startupParentPID {
+// parseLsofCWD extracts the cwd path for wantPID from `lsof -a -p <pid> -d cwd -Fn`
+// output. Returns "" if no matching absolute path is present.
+func parseLsofCWD(out []byte, wantPID int) string {
+	if wantPID <= 1 {
 		return ""
 	}
-	return processCWD(procRoot, startupParentPID)
+	inPID := false
+	inCWD := false
+	wantPrefix := "p" + strconv.Itoa(wantPID)
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		switch line[0] {
+		case 'p':
+			inPID = line == wantPrefix
+			inCWD = false
+		case 'f':
+			if inPID {
+				inCWD = line == "fcwd"
+			}
+		case 'n':
+			if inPID && inCWD {
+				path := line[1:]
+				if filepath.IsAbs(path) {
+					return path
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// ownerProcessCWD returns the parent agy process's workspace directory when
+// this adapter is still a direct child of its startup parent (Linux procfs,
+// macOS lsof; unsupported platforms return "").
+func ownerProcessCWD() string {
+	if startupParentPID <= 1 || currentParentPID() != startupParentPID {
+		return ""
+	}
+	return platformProcessCWD(startupParentPID)
 }
 
 // presenceWatchLoop follows the conversation open in the parent agy process

@@ -691,11 +691,11 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 
 	upgraded := false
 	if a.deliveryAccepted.Load() {
-		if a.reportDeliveryFacts() {
+		if a.mcpInitialized() && a.reportDeliveryFacts() {
 			upgraded = true
 			log.Printf("agy: push now armed — published live delivery_report without reconnect")
 		}
-	} else if a.helloCannotRender.Load() {
+	} else if a.helloCannotRender.Load() && a.mcpInitialized() {
 		if conn := a.currentConn(); conn != nil {
 			log.Printf("agy: push now armed — reconnecting broker to upgrade from pull-only to live push")
 			_ = conn.Close()
@@ -912,6 +912,7 @@ func (a *adapter) settleUIClaim(c *uiClaim, shown bool) {
 	if c.empty() {
 		return
 	}
+	curConv := a.knownConversationID()
 	a.uiMu.Lock()
 	for _, it := range c.items {
 		if shown {
@@ -925,8 +926,11 @@ func (a *adapter) settleUIClaim(c *uiClaim, shown bool) {
 		}
 	}
 	for _, it := range c.display {
+		stale := it.convID != "" && curConv != "" && it.convID != curConv
 		if shown {
 			it.popped = true
+		}
+		if shown || stale {
 			a.uiDisplayQueue = withoutUIDisplayItem(a.uiDisplayQueue, it)
 		}
 		if it.claim != nil {
@@ -969,6 +973,38 @@ func withoutUIDisplayItem(queue []*uiDisplayItem, item *uiDisplayItem) []*uiDisp
 	return queue
 }
 
+// pruneStaleUIQueuesForSwitch drops unclaimed uiDisplayQueue items belonging
+// to previous conversations (and unclaimed uiQueue items when no delivery/push
+// goroutine is actively awaiting them) so unpoppable old-conversation entries
+// cannot stall self-exec upgrades after an in-process conversation switch.
+// Items currently claimed by an active PreInvocation hook remain until
+// settleUIClaim finishes with them.
+func (a *adapter) pruneStaleUIQueuesForSwitch(newConvID string) {
+	prunePending := a.activeDeliveryCount() == 0 && a.pushInFlight.Load() == 0
+	a.uiMu.Lock()
+	defer a.uiMu.Unlock()
+	if prunePending && len(a.uiQueue) > 0 {
+		kept := a.uiQueue[:0]
+		for _, it := range a.uiQueue {
+			if it.claim != nil || it.convID == newConvID {
+				kept = append(kept, it)
+			}
+		}
+		clear(a.uiQueue[len(kept):])
+		a.uiQueue = kept
+	}
+	if len(a.uiDisplayQueue) > 0 {
+		kept := a.uiDisplayQueue[:0]
+		for _, it := range a.uiDisplayQueue {
+			if it.claim != nil || it.convID == newConvID {
+				kept = append(kept, it)
+			}
+		}
+		clear(a.uiDisplayQueue[len(kept):])
+		a.uiDisplayQueue = kept
+	}
+}
+
 // registerNudgeText is told to the agent once after each re-attach the broker
 // made on its own (a recovery), on the next turn, when the session holds a
 // route but live push is not armed. Antigravity does not give its
@@ -988,6 +1024,9 @@ func (a *adapter) holdsRoute() bool {
 func (a *adapter) enqueueUIDisplay(convID, text string) *uiDisplayItem {
 	md := strings.TrimSpace(text)
 	if md == "" {
+		return nil
+	}
+	if cur := a.knownConversationID(); cur != "" && convID != "" && cur != convID {
 		return nil
 	}
 	item := &uiDisplayItem{convID: convID, markdown: md}

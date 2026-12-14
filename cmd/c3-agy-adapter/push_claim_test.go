@@ -99,6 +99,7 @@ func newClaimAdapter(t *testing.T, convID string) (*adapter, *frameSink, chan st
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.runCtx = ctx
 	a.publishBrokerConnection(conn)
 	a.commitBrokerHello(conn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
@@ -374,6 +375,7 @@ func TestPreInvocationWaitsForLateLearnRecoveryAndEmitsRegisterNudge(t *testing.
 	t.Cleanup(cancel)
 
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.runCtx = ctx
 	a.publishBrokerConnection(ipc.NewConn(aSide))
 	a.commitBrokerHello(a.rawCurrentConn(), ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
@@ -423,6 +425,7 @@ func TestRegisterNudgePending_RespectsPushArmedAndClearsOnRegisterOrRelease(t *t
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.runCtx = ctx
 	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
 

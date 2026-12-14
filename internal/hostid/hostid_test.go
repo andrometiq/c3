@@ -197,3 +197,73 @@ func TestProcessKey(t *testing.T) {
 		t.Fatalf("missing process got a key %q", k)
 	}
 }
+
+func TestFormatDarwinUUIDProcessKey(t *testing.T) {
+	got, ok := formatDarwinUUIDProcessKey(1234, "A1B2C3D4-E5F6-7890-ABCD-EF0123456789\x00", 1700000500, 654321)
+	if !ok || got != "darwin_a1b2c3d4_1234_1700000500_654321" {
+		t.Fatalf("darwin uuid key = (%q, %v)", got, ok)
+	}
+	if again, _ := formatDarwinUUIDProcessKey(1234, "a1b2c3d4-e5f6-7890-abcd-ef0123456789", 1700000999, 0); again == got {
+		t.Fatalf("pid reuse kept darwin uuid key %q", again)
+	}
+	if reboot, _ := formatDarwinUUIDProcessKey(1234, "deadbeef-e5f6-7890-abcd-ef0123456789", 1700000500, 654321); reboot == got {
+		t.Fatalf("reboot kept darwin uuid key %q", reboot)
+	}
+	for _, tc := range []struct {
+		pid  int
+		uuid string
+		sec  int64
+		usec int64
+	}{
+		{1, "a1b2c3d4-e5f6-7890-abcd-ef0123456789", 1700000500, 0},
+		{1234, "", 1700000500, 0},
+		{1234, "not-a-uuid", 1700000500, 0},
+		{1234, "zzzzzzzz-e5f6-7890-abcd-ef0123456789", 1700000500, 0},
+		{1234, "a1b2c3d4-e5f6-7890-abcd-ef0123456789", 0, 0},
+		{1234, "a1b2c3d4-e5f6-7890-abcd-ef0123456789", 1700000500, -1},
+	} {
+		if k, ok := formatDarwinUUIDProcessKey(tc.pid, tc.uuid, tc.sec, tc.usec); ok {
+			t.Fatalf("invalid darwin uuid input %+v yielded key %q", tc, k)
+		}
+	}
+}
+
+func TestFormatDarwinProcessKey(t *testing.T) {
+	got, ok := formatDarwinProcessKey(1234, 1700000000, 123456, 1700000500, 654321)
+	if !ok || got != "darwin_1700000000_123456_1234_1700000500_654321" {
+		t.Fatalf("darwin key = (%q, %v)", got, ok)
+	}
+	if again, _ := formatDarwinProcessKey(1234, 1700000000, 123456, 1700000999, 0); again == got {
+		t.Fatalf("pid reuse kept darwin key %q", again)
+	}
+	if reboot, _ := formatDarwinProcessKey(1234, 1700005555, 0, 1700000500, 654321); reboot == got {
+		t.Fatalf("reboot kept darwin key %q", reboot)
+	}
+	for _, bad := range [][5]int64{
+		{1, 1700, 0, 1701, 0},
+		{1234, 0, 0, 1701, 0},
+		{1234, 1700, -1, 1701, 0},
+		{1234, 1700, 0, 0, 0},
+		{1234, 1700, 0, 1701, -5},
+	} {
+		if k, ok := formatDarwinProcessKey(int(bad[0]), bad[1], bad[2], bad[3], bad[4]); ok {
+			t.Fatalf("invalid darwin input %v yielded key %q", bad, k)
+		}
+	}
+}
+
+func TestFormatWindowsProcessKey(t *testing.T) {
+	got, ok := formatWindowsProcessKey(4321, 0x12345678, 0x01d9abcd)
+	if !ok || !strings.HasPrefix(got, "win_4321_") {
+		t.Fatalf("windows key = (%q, %v)", got, ok)
+	}
+	if again, _ := formatWindowsProcessKey(4321, 0x12345679, 0x01d9abcd); again == got {
+		t.Fatalf("pid reuse kept windows key %q", again)
+	}
+	if k, ok := formatWindowsProcessKey(1, 1, 1); ok {
+		t.Fatalf("pid 1 got windows key %q", k)
+	}
+	if k, ok := formatWindowsProcessKey(4321, 0, 0); ok {
+		t.Fatalf("zero creation time got windows key %q", k)
+	}
+}

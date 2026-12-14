@@ -2,45 +2,35 @@ package main
 
 import (
 	"os"
-	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
+
+	"github.com/Andrometiq/c3/internal/hostid"
 )
 
 const headlessAttachDisabledMessage = "attach is disabled for a non-interactive agy run (-p / --print / --prompt); set C3_ALLOW_HEADLESS_ATTACH=1 to allow"
 
 // agyAncestorCommandLines is replaceable in tests. Production reads at most
-// four parents from Linux procfs; an unreadable procfs yields no ancestors.
+// four parents via hostid.PlatformProcReaders (procfs on Linux, sysctl on
+// macOS); unreadable process ancestry yields no ancestors.
 var agyAncestorCommandLines = func() [][]string {
-	if runtime.GOOS != "linux" {
+	return ancestorCommandLinesWithReaders(os.Getpid(), hostid.PlatformProcReaders())
+}
+
+func ancestorCommandLinesWithReaders(startPID int, readers hostid.ProcReaders) [][]string {
+	if startPID <= 1 || readers.PPID == nil || readers.Cmdline == nil {
 		return nil
 	}
 	var commandLines [][]string
-	processID := os.Getpid()
+	processID := startPID
+	seen := map[int]bool{processID: true}
 	for depth := 0; depth < 4; depth++ {
-		processStat, err := os.ReadFile("/proc/" + strconv.Itoa(processID) + "/stat")
-		if err != nil {
+		parentPID, ok := readers.PPID(processID)
+		if !ok || parentPID <= 1 || seen[parentPID] {
 			break
 		}
-		closingParenthesis := strings.LastIndexByte(string(processStat), ')')
-		if closingParenthesis < 0 {
-			break
-		}
-		fields := strings.Fields(string(processStat[closingParenthesis+1:]))
-		if len(fields) < 2 {
-			break
-		}
-		parentPID, err := strconv.Atoi(fields[1])
-		if err != nil || parentPID <= 1 || parentPID == processID {
-			break
-		}
-		commandLine, err := os.ReadFile("/proc/" + strconv.Itoa(parentPID) + "/cmdline")
-		if err == nil && len(commandLine) > 0 {
-			arguments := strings.Split(strings.TrimRight(string(commandLine), "\x00"), "\x00")
-			if len(arguments) > 0 && arguments[0] != "" {
-				commandLines = append(commandLines, arguments)
-			}
+		seen[parentPID] = true
+		if arguments, ok := readers.Cmdline(parentPID); ok && len(arguments) > 0 && arguments[0] != "" {
+			commandLines = append(commandLines, arguments)
 		}
 		processID = parentPID
 	}
@@ -67,8 +57,7 @@ func isAgyPrintFlag(argument string) bool {
 // headlessAgyRun reports an Antigravity CLI parent carrying a non-interactive
 // print flag (-p / --print / --prompt). The returned command line is bounded
 // for safe single-line logging. Set C3_ALLOW_HEADLESS_ATTACH=1 to explicitly
-// opt in. Linux only: elsewhere the ancestors' command lines are not read and
-// nothing is detected.
+// opt in. Platforms without readable ancestor command lines yield (false, "").
 func headlessAgyRun() (bool, string) {
 	if os.Getenv("C3_ALLOW_HEADLESS_ATTACH") == "1" {
 		return false, ""
@@ -77,8 +66,7 @@ func headlessAgyRun() (bool, string) {
 		if len(arguments) == 0 {
 			continue
 		}
-		command := filepath.Base(arguments[0])
-		if command != "agy" && command != "antigravity" && command != "antigravity-cli" {
+		if !isAgyProcessName(arguments[0]) {
 			continue
 		}
 		for _, argument := range arguments[1:] {

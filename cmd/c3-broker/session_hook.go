@@ -25,7 +25,7 @@ var sessionHookOwnerKey = func() (string, bool) {
 // (agy's direct child) names its parent: boot id, pid and start time, so a
 // later agy reusing the pid never adopts this conversation. Antigravity runs
 // hook commands through `sh -c`, so walk past that shell to the agy ancestor.
-// Linux only; elsewhere no alias is written.
+// Supported on Linux, macOS, and Windows; elsewhere no alias is written.
 var agyHookOwnerKey = func() (string, bool) {
 	return hostid.ProcessKey(proctree.BestEffortCallerPID())
 }

@@ -156,8 +156,8 @@ func receiptMarker(msg *ipc.InboundMsg, rendered string) string {
 // agyOwnerHandoffKey returns the sessionhandoff key written by `c3-broker
 // session-hook` for the Antigravity process ownerPID (this adapter's parent).
 // The key names that one process (boot id, pid, start time), so a later agy
-// reusing the pid never reads a dead process's conversation. Linux only;
-// elsewhere there is no key and the handoff is not used.
+// reusing the pid never reads a dead process's conversation. Supported on
+// Linux, macOS, and Windows; elsewhere there is no key and the handoff is not used.
 func agyOwnerHandoffKey(ownerPID int) (string, bool) {
 	k, ok := hostid.ProcessKey(ownerPID)
 	if !ok {

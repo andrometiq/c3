@@ -1,5 +1,5 @@
 // Package proctree is the single source of truth for resolving a CLI
-// session's PID from a point in the Linux /proc process tree.
+// session's PID from a point in the host process tree (Linux, macOS, Windows).
 //
 // Two distinct walks live here, both built on the same primitives:
 //
@@ -26,9 +26,10 @@ package proctree
 import (
 	"fmt"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/Andrometiq/c3/internal/hostid"
 )
 
 // maxWalkDepth caps every ancestor walk so a pathological /proc tree (or a
@@ -41,11 +42,40 @@ const maxWalkDepth = 10
 // and their untruncated forms). That exclusion is the whole point: an ancestor walk
 // from a stub's adapter pid must skip the adapter and reach the real CLI.
 func isCLIComm(comm string) bool {
-	switch comm {
+	s := strings.TrimSpace(comm)
+	if i := strings.LastIndexAny(s, "/\\"); i >= 0 {
+		s = s[i+1:]
+	}
+	base := strings.TrimSuffix(strings.ToLower(s), ".exe")
+	switch base {
 	case "claude", "codex", "agy", "antigravity", "antigravity-cli":
 		return true
 	}
 	return false
+}
+
+// cliSessionPIDFromReaders walks UP from startPID (inclusive) using
+// hostid.ProcReaders (such as Darwin sysctl readers) with an optional fallback
+// comm reader for processes whose argv cannot be inspected.
+func cliSessionPIDFromReaders(startPID int, readers hostid.ProcReaders, fallbackComm func(int) string) int {
+	if readers.PPID == nil {
+		return 0
+	}
+	commOf := func(pid int) string {
+		if readers.Cmdline != nil {
+			if args, ok := readers.Cmdline(pid); ok && len(args) > 0 {
+				if hostid.IsClaudeHost(args) {
+					return "claude"
+				}
+				return args[0]
+			}
+		}
+		if fallbackComm != nil {
+			return fallbackComm(pid)
+		}
+		return ""
+	}
+	return cliSessionPID(startPID, commOf, readers.PPID)
 }
 
 // cliSessionPID walks UP from startPID (INCLUSIVE) using ppidOf and returns
@@ -83,30 +113,22 @@ func bestEffortCallerPID(startPPID int, commOf func(int) string, ppidOf func(int
 }
 
 // CLISessionPID resolves the real CLI session pid for a registered stub's pid
-// by walking the live /proc tree. For a Claude stub registered under the
-// adapter pid, this returns the claude ancestor (skipping the adapter); for a
-// stub registered directly under the CLI pid, it returns that pid unchanged.
-// Returns 0 on non-Linux or when no CLI ancestor is found.
+// by walking the live process tree (Linux /proc, macOS sysctl, Windows
+// Toolhelp32). For a stub registered under the adapter pid, this returns the
+// real CLI ancestor (skipping the adapter); for a stub registered directly
+// under the CLI pid, it returns that pid unchanged. Returns 0 on unsupported
+// platforms or when no CLI ancestor is found.
 func CLISessionPID(startPID int) int {
-	if runtime.GOOS != "linux" {
-		return 0
-	}
-	return cliSessionPID(startPID, ProcComm, procPPID)
+	return platformCLISessionPID(startPID)
 }
 
 // BestEffortCallerPID resolves the calling CLI session's pid for a transient
-// CLI subprocess (c3-broker ping / sessions). It walks up from os.Getppid()
-// to the first real-CLI ancestor. On non-Linux it degrades to a single-level
-// os.Getppid() guess (the broker matches that pid against its stub registry,
-// so even a single-level guess is useful); 0 only if the Linux walk finds no
-// CLI ancestor.
+// CLI subprocess (c3-broker ping / sessions / session-hook). It walks up from
+// os.Getppid() to the first real-CLI ancestor on Linux, macOS, and Windows
+// (returning 0 when no CLI ancestor is present); on other platforms it degrades
+// to os.Getppid().
 func BestEffortCallerPID() int {
-	if runtime.GOOS != "linux" {
-		// Single-level fallback. The shell-out chain typically lands at the
-		// shell pid, not the CLI — best-effort only, tolerable degradation.
-		return os.Getppid()
-	}
-	return bestEffortCallerPID(os.Getppid(), ProcComm, procPPID)
+	return platformBestEffortCallerPID()
 }
 
 // ProcComm returns the "Name:" field from /proc/<pid>/status (the

@@ -16,9 +16,26 @@ import (
 )
 
 const (
-	deliverQueueSize    = 64
-	deliverWriteTimeout = time.Second
+	deliverQueueSize        = 64
+	deliverWriteTimeout     = time.Second
+	deliveryRehelloInterval = 10 * time.Second
 )
+
+type deliveryRehelloState struct {
+	facts            ipc.DeliveryLive
+	fetch            bool
+	pending, closing bool
+	last             time.Time
+}
+
+// deliveryHostReason returns a non-empty reason while the host's MCP handshake
+// has not completed (`notifications/initialized` not yet observed).
+func (a *adapter) deliveryHostReason() string {
+	if !a.mcpInitialized() {
+		return "host MCP initialization pending"
+	}
+	return ""
+}
 
 // deliveryFacts reports Antigravity's current live-push eligibility to the
 // broker's negotiated delivery contract.
@@ -27,6 +44,12 @@ func (a *adapter) deliveryFacts() ipc.DeliveryLive {
 	if a.upgrade.quiescing.Load() {
 		return ipc.DeliveryLive{
 			Channel: ipc.DeliveryEligibility{Eligible: false, Reason: "adapter upgrade pending"},
+			Inbox:   inbox,
+		}
+	}
+	if reason := a.deliveryHostReason(); reason != "" {
+		return ipc.DeliveryLive{
+			Channel: ipc.DeliveryEligibility{Eligible: false, Reason: reason},
 			Inbox:   inbox,
 		}
 	}
@@ -48,10 +71,13 @@ func (a *adapter) deliveryFacts() ipc.DeliveryLive {
 // pull_only until `c3-agy-adapter register` sends OpDeliveryReport flipping
 // Channel.Eligible to true without needing a socket drop).
 func (a *adapter) deliveryOffer() json.RawMessage {
-	live := a.deliveryFacts()
+	return a.deliveryOfferFor(a.deliveryFacts(), a.deliveryFetchEligible())
+}
+
+func (a *adapter) deliveryOfferFor(live ipc.DeliveryLive, fetchEligible bool) json.RawMessage {
 	live.Channel.EventPushRenders = false
 	fetchMode := "consume"
-	if a.deliveryFetchEligible() {
+	if fetchEligible {
 		fetchMode = "receipt"
 	}
 	data, err := json.Marshal(ipc.DeliveryOffer{
@@ -75,6 +101,14 @@ func (a *adapter) acceptDelivery(conn *ipc.Conn, offerRaw json.RawMessage, ack i
 	fetchOK := offered != nil && offered.Fetch == "receipt" && ack.Delivery != nil && ack.Delivery.Version == 1 && ack.Delivery.HasMode("fetch_receipt")
 	enabled := channelOK || fetchOK
 	a.deliveryAccepted.Store(enabled)
+
+	// Sample deliveryFacts before acquiring deliveryMu: deliveryFacts may
+	// inspect upgrade.wire.mu when mcpReady is false, and upgrade/rehello
+	// paths acquire wire.mu before deliveryMu.
+	var facts ipc.DeliveryLive
+	if enabled {
+		facts = a.deliveryFacts()
+	}
 
 	a.deliveryMu.Lock()
 	a.deliveryOfferedFetch = offered != nil && offered.Fetch == "receipt"
@@ -100,7 +134,6 @@ func (a *adapter) acceptDelivery(conn *ipc.Conn, offerRaw json.RawMessage, ack i
 	a.deliveryEventPushCap = eventCap
 	a.deliveryFetchAccepted = fetchOK
 	a.deliveryFetchObservers = nil
-	facts := a.deliveryFacts()
 	if !eventCap {
 		facts.Channel.EventPushRenders = false
 	}
@@ -148,8 +181,10 @@ func (a *adapter) reportDeliveryFacts() bool {
 	if conn == nil {
 		return false
 	}
-	a.deliveryMu.Lock()
+	// Sample deliveryFacts before acquiring deliveryMu to preserve the
+	// wire.mu -> deliveryMu lock order.
 	facts := a.deliveryFacts()
+	a.deliveryMu.Lock()
 	if !a.deliveryEventPushCap {
 		facts.Channel.EventPushRenders = false
 	}
@@ -173,34 +208,99 @@ func (a *adapter) reportDeliveryFacts() bool {
 	return true
 }
 
-// pollDeliveryFetchUpgrade triggers a single idle broker re-hello when the
-// initial handshake ran before Antigravity's conversation transcript became
+// pollDeliveryRehello performs at most one rate-limited idle broker reconnect
+// per eligibility gain when delivery negotiation was not accepted on the
+// current connection (for example on a legacy broker or before MCP initialized),
+// waiting until in-flight pushes/deliveries/asks/MCP frames are idle.
+func (a *adapter) pollDeliveryRehello(facts ipc.DeliveryLive, now time.Time, fetchEligible ...bool) {
+	a.deliveryMu.Lock()
+	conn := a.currentConn()
+	r := &a.deliveryRehello
+	if a.upgrade.quiescing.Load() || a.deliveryAccepted.Load() || conn == nil || r.closing {
+		a.deliveryMu.Unlock()
+		return
+	}
+	fetch := len(fetchEligible) > 0 && fetchEligible[0]
+	if fetch && !r.fetch {
+		r.pending = true
+	}
+	r.fetch = fetch
+	if facts != r.facts {
+		becameEligible := (!r.facts.Channel.Eligible && facts.Channel.Eligible) ||
+			(!r.facts.Inbox.Eligible && facts.Inbox.Eligible)
+		r.facts = facts
+		r.pending = r.pending || becameEligible
+	}
+	if !facts.Channel.Eligible && !facts.Inbox.Eligible && !fetch {
+		r.pending = false
+	}
+	if !r.pending || (!r.last.IsZero() && now.Sub(r.last) < deliveryRehelloInterval) {
+		a.deliveryMu.Unlock()
+		return
+	}
+	a.deliveryMu.Unlock()
+
+	a.withUpgradeRehelloIdle(func() {
+		a.deliveryMu.Lock()
+		conn := a.currentConn()
+		r := &a.deliveryRehello
+		if a.upgrade.quiescing.Load() || a.deliveryAccepted.Load() || conn == nil || r.closing || !r.pending {
+			a.deliveryMu.Unlock()
+			return
+		}
+		if !r.last.IsZero() && now.Sub(r.last) < deliveryRehelloInterval {
+			a.deliveryMu.Unlock()
+			return
+		}
+		r.last, r.pending, r.closing = now, false, true
+		a.deliveryMu.Unlock()
+		log.Print("agy: delivery eligibility available — reconnecting to offer delivery")
+		_ = conn.Close()
+	})
+}
+
+// pollDeliveryFetchUpgrade triggers a rate-limited idle broker re-hello when
+// the initial handshake ran before Antigravity's conversation transcript became
 // known (so OpHello offered Fetch="consume") and the transcript is now
 // readable. Re-helloing lets the broker negotiate fetch_receipt and
 // intake_metadata:1 without looping on legacy brokers that reject it.
-func (a *adapter) pollDeliveryFetchUpgrade() {
+func (a *adapter) pollDeliveryFetchUpgrade(nowArg ...time.Time) {
 	if !a.deliveryAccepted.Load() || a.upgrade.quiescing.Load() {
 		return
 	}
+	now := time.Now()
+	if len(nowArg) > 0 && !nowArg[0].IsZero() {
+		now = nowArg[0]
+	}
 	a.deliveryMu.Lock()
+	r := &a.deliveryRehello
 	alreadyOffered := a.deliveryOfferedFetch || a.deliveryFetchAccepted
+	throttled := r.closing || (!r.last.IsZero() && now.Sub(r.last) < deliveryRehelloInterval)
 	a.deliveryMu.Unlock()
-	if alreadyOffered || !a.deliveryFetchEligible() {
+	if alreadyOffered || throttled || !a.deliveryFetchEligible() {
 		return
 	}
 	a.withUpgradeRehelloIdle(func() {
 		a.deliveryMu.Lock()
-		if a.deliveryOfferedFetch || a.deliveryFetchAccepted {
+		conn := a.currentConn()
+		r := &a.deliveryRehello
+		if a.upgrade.quiescing.Load() || !a.deliveryAccepted.Load() || conn == nil || a.deliveryOfferedFetch || a.deliveryFetchAccepted || r.closing || (!r.last.IsZero() && now.Sub(r.last) < deliveryRehelloInterval) {
 			a.deliveryMu.Unlock()
 			return
 		}
 		a.deliveryOfferedFetch = true
+		r.last = now
+		r.closing = true
 		a.deliveryMu.Unlock()
-		if conn := a.currentConn(); conn != nil {
-			log.Printf("agy: transcript now readable — idle re-hello to negotiate fetch_receipt")
-			_ = conn.Close()
-		}
+		log.Printf("agy: transcript now readable — idle re-hello to negotiate fetch_receipt")
+		_ = conn.Close()
 	})
+}
+
+func (a *adapter) clearFetchObserversForSwitch() {
+	a.deliveryMu.Lock()
+	a.deliveryFetchObservers = nil
+	a.deliveryMu.Unlock()
 }
 
 func writeDeliveryFrame(conn *ipc.Conn, frame any) error {
@@ -239,6 +339,10 @@ func (a *adapter) handleDeliver(raw []byte) {
 	}
 	if a.upgrade.quiescing.Load() {
 		a.sendAttemptResult(msg.Token, "failed", "adapter upgrade pending")
+		return
+	}
+	if reason := a.deliveryHostReason(); reason != "" {
+		a.sendAttemptResult(msg.Token, "failed", reason)
 		return
 	}
 	a.deliveryMu.Lock()
@@ -294,6 +398,10 @@ func (a *adapter) executeDeliver(ctx context.Context, msg ipc.DeliverMsg) {
 
 	if a.upgrade.quiescing.Load() {
 		a.sendAttemptResult(msg.Token, "failed", "adapter upgrade pending")
+		return
+	}
+	if reason := a.deliveryHostReason(); reason != "" {
+		a.sendAttemptResult(msg.Token, "failed", reason)
 		return
 	}
 	ep, ok := a.pushSnapshot()

@@ -69,6 +69,7 @@ func TestReceiptDrift_ThreeConsecutivePreInvocationMissesTriggerAndPublish(t *te
 	}()
 
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.publishBrokerConnection(aConn)
 	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.deliveryAccepted.Store(true)
@@ -198,6 +199,7 @@ func TestReceiptDrift_AgentAPIMissNeverIncrementsDrift(t *testing.T) {
 	}()
 
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.publishBrokerConnection(aConn)
 	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.deliveryAccepted.Store(true)
@@ -259,6 +261,7 @@ func TestReceiptDrift_PreInvocationExecuteDeliverEndToEnd(t *testing.T) {
 	}()
 
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.publishBrokerConnection(aConn)
 	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.deliveryAccepted.Store(true)

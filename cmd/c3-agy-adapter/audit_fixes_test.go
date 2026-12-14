@@ -181,6 +181,7 @@ func TestPollDeliveryFetchUpgradeRehellosOnce(t *testing.T) {
 	}()
 
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.publishBrokerConnection(ipc.NewConn(client))
 	if err := a.hello(); err != nil {
 		t.Fatalf("hello: %v", err)

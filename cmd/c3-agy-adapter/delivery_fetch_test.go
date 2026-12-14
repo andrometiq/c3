@@ -33,6 +33,7 @@ func TestFetchReceipt_TranscriptFullConfirmationAndPartialLineSafety(t *testing.
 	bConn := ipc.NewConn(bSide)
 
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.publishBrokerConnection(aConn)
 	a.transcriptPath = compactPath
 

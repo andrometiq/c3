@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/buildidentity"
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/spawn"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,8 +23,8 @@ import (
 // tool names, schemas, or descriptions require a real MCP reconnect.
 // TestUpgradeToolContract pins upgradeToolContract to the SDK tools/list output.
 const upgradeContractEpoch = "1"
-const upgradeToolContract = "6fdfa57a5e7ac0e2fa9d0614725bcb73cb5aaa549f50e66d88a155188625e482"
-const upgradeContractMarker = "C3_MCP_CONTRACT_V1:175762d6e146b3f18fc637fc57dbc73d5ed19ad1c0520c653a807b59a2e3bb19:"
+const upgradeToolContract = "745e764373e2818efd82b4674190ec86e729b8c16760364470a22e3f1fd685ba"
+const upgradeContractMarker = "C3_MCP_CONTRACT_V1:f3f5e997335eaed20c548868e1145324e47af56a76c68afe0775ab188add2e48:"
 
 func upgradeContract() string {
 	return strings.TrimSuffix(strings.TrimPrefix(upgradeContractMarker, "C3_MCP_CONTRACT_V1:"), ":")
@@ -40,6 +41,8 @@ type adapterUpgrade struct {
 	reconnecting atomic.Bool
 	reported     bool
 	waitingHello bool
+	noticeMu     sync.Mutex
+	notice       string
 	mu           sync.Mutex
 	wire         *upgradeTransport
 	hint         *ipc.UpgradeHint
@@ -62,18 +65,20 @@ type pushEndpointResume struct {
 }
 
 type upgradeResumeState struct {
-	Receipts         receiptDiagnostics     `json:"receipts,omitempty"`
-	Contract         string                 `json:"contract"`
-	MCP              mcp.ServerSessionState `json:"mcp"`
-	Routes           []ipc.RouteRef         `json:"routes,omitempty"`
-	Output           *ipc.RouteRef          `json:"output,omitempty"`
-	Attach           *ipc.AttachReq         `json:"attach,omitempty"`
-	AttachStableID   string                 `json:"attach_stable_id,omitempty"`
-	ConvID           string                 `json:"conv_id,omitempty"`
-	TranscriptPath   string                 `json:"transcript_path,omitempty"`
-	Push             pushEndpointResume     `json:"push,omitempty"`
-	PreInvHookSeen   bool                   `json:"pre_inv_hook_seen,omitempty"`
-	UnreapedChildren []int                  `json:"unreaped_children,omitempty"`
+	Receipts             receiptDiagnostics     `json:"receipts,omitempty"`
+	Contract             string                 `json:"contract"`
+	MCP                  mcp.ServerSessionState `json:"mcp"`
+	Routes               []ipc.RouteRef         `json:"routes,omitempty"`
+	Output               *ipc.RouteRef          `json:"output,omitempty"`
+	Attach               *ipc.AttachReq         `json:"attach,omitempty"`
+	AttachStableID       string                 `json:"attach_stable_id,omitempty"`
+	Guidance             string                 `json:"guidance,omitempty"`
+	ConvID               string                 `json:"conv_id,omitempty"`
+	TranscriptPath       string                 `json:"transcript_path,omitempty"`
+	Push                 pushEndpointResume     `json:"push,omitempty"`
+	PreInvHookSeen       bool                   `json:"pre_inv_hook_seen,omitempty"`
+	RegisterNudgePending bool                   `json:"register_nudge_pending,omitempty"`
+	UnreapedChildren     []int                  `json:"unreaped_children,omitempty"`
 }
 
 func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, error) {
@@ -144,6 +149,9 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 		a.lastAttachStableID = state.AttachStableID
 		a.amu.Unlock()
 	}
+	a.amu.Lock()
+	a.initGuidanceChannel = state.Guidance
+	a.amu.Unlock()
 	receipts := state.Receipts
 	if receipts.HostVersion == "" && state.MCP.InitializeParams.ClientInfo != nil {
 		receipts.HostVersion = ipc.ReceiptHostVersion(state.MCP.InitializeParams.ClientInfo.Version)
@@ -160,6 +168,9 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 	a.transcriptPath = transcriptPath
 	a.push = push
 	a.pushMu.Unlock()
+	if !foreignConv && state.RegisterNudgePending && !a.pushArmed() {
+		a.registerNudgePending.Store(true)
+	}
 	a.preInvHookSeen.Store(state.PreInvHookSeen)
 	a.upgrade.resumed = true
 	a.dispatched.Store(true)
@@ -202,8 +213,14 @@ func (a *adapter) upgradePollLoop(ctx context.Context) {
 			return
 		case now := <-tick.C:
 			a.publishReceiptDrift()
+			a.flushUpgradeNotice()
+			a.reportDeliveryFacts()
 			a.pollFetchReceipts()
-			a.pollDeliveryFetchUpgrade()
+			if !a.deliveryAccepted.Load() {
+				a.pollDeliveryRehello(a.deliveryFacts(), now, a.deliveryFetchEligible())
+			} else {
+				a.pollDeliveryFetchUpgrade(now)
+			}
 			a.pollUpgrade(now)
 		}
 	}
@@ -281,7 +298,7 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 		return "blocking ask in flight"
 	}
 	a.uiMu.Lock()
-	uiBusy := len(a.uiQueue) != 0
+	uiBusy := len(a.uiQueue) != 0 || len(a.uiDisplayQueue) != 0
 	a.uiMu.Unlock()
 	if uiBusy {
 		return "PreInvocation delivery pending"
@@ -331,7 +348,7 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 	}
 
 	a.amu.Lock()
-	routes, output, lastAttach, attachStableID := cloneRouteRefs(a.routes), a.outputRoute, a.lastAttach, a.lastAttachStableID
+	routes, output, lastAttach, attachStableID, guidance := cloneRouteRefs(a.routes), a.outputRoute, a.lastAttach, a.lastAttachStableID, a.initGuidanceChannel
 	a.amu.Unlock()
 	a.deliveryMu.Lock()
 	receipts := a.receiptDiagnostics
@@ -351,6 +368,7 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 		Output:         output,
 		Attach:         lastAttach,
 		AttachStableID: attachStableID,
+		Guidance:       guidance,
 		ConvID:         convID,
 		TranscriptPath: tpath,
 		Push: pushEndpointResume{
@@ -360,7 +378,8 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 			AppDataDir:     ep.appDataDir,
 			AgentAPIExe:    ep.agentAPIExe,
 		},
-		PreInvHookSeen: a.preInvHookSeen.Load(),
+		PreInvHookSeen:       a.preInvHookSeen.Load(),
+		RegisterNudgePending: a.registerNudgePending.Load(),
 	}
 
 	children, release := spawn.HoldForExec()
@@ -451,8 +470,54 @@ func (a *adapter) runMCP(ctx context.Context, server *mcp.Server, opts *mcp.Serv
 	if err != nil {
 		return err
 	}
+	if opts != nil {
+		a.mcpReady.Store(true)
+	}
 	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
 	defer stop()
 	defer session.Close()
 	return session.Wait()
+}
+
+// Upgrade notices use the existing system-event path, but wait for MCP
+// readiness if hello preceded initialization. No extra timer is needed:
+// notifications/initialized and upgradePollLoop flush once ready.
+func (a *adapter) holdUpgradeNotice(in ipc.InboundMsg) bool {
+	if in.Inbound.Kind != c3types.InboundSystem || in.Inbound.Event == nil || in.Inbound.Event.System == nil {
+		return false
+	}
+	event := in.Inbound.Event.System
+	if event.Source != "c3-broker" || event.Title != "C3 adapter update" {
+		return false
+	}
+	a.upgrade.noticeMu.Lock()
+	a.upgrade.notice = event.Message
+	a.upgrade.noticeMu.Unlock()
+	return true
+}
+
+func (a *adapter) flushUpgradeNotice() {
+	if !a.mcpInitialized() || a.transport == nil {
+		return
+	}
+	a.upgrade.noticeMu.Lock()
+	defer a.upgrade.noticeMu.Unlock()
+	if a.upgrade.notice == "" {
+		return
+	}
+	msg := a.upgrade.notice
+	if a.transport.Notify(context.Background(), "notifications/message", map[string]any{
+		"level":  "warning",
+		"logger": "c3",
+		"data":   msg,
+	}) == nil {
+		a.upgrade.notice = ""
+		if ep, ok := a.pushSnapshot(); ok {
+			go func() {
+				if err := a.deliverText(context.Background(), ep, "[C3] "+msg); err != nil {
+					log.Printf("upgrade notice push failed: %v", err)
+				}
+			}()
+		}
+	}
 }

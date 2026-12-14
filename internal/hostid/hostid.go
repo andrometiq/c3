@@ -205,12 +205,8 @@ func procStartTime(pid int, readFile func(string) ([]byte, error)) (int64, bool)
 // BootID8 returns the first eight hex digits of a well-formed Linux boot UUID.
 func BootID8() (string, bool) { return bootID8(os.ReadFile) }
 
-func bootID8(readFile func(string) ([]byte, error)) (string, bool) {
-	data, err := readFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		return "", false
-	}
-	id := strings.TrimSpace(string(data))
+func parseUUID8(s string) (string, bool) {
+	id := strings.TrimSpace(strings.TrimRight(s, "\x00"))
 	if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {
 		return "", false
 	}
@@ -224,11 +220,12 @@ func bootID8(readFile func(string) ([]byte, error)) (string, bool) {
 	return strings.ToLower(id[:8]), true
 }
 
-// ProcessKey returns <boot8>_<pid>_<starttime> for pid on Linux only: a name
-// for one process that a later process reusing the pid, before or after a
-// reboot, does not share.
-func ProcessKey(pid int) (string, bool) {
-	return processKey(pid, os.ReadFile)
+func bootID8(readFile func(string) ([]byte, error)) (string, bool) {
+	data, err := readFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", false
+	}
+	return parseUUID8(string(data))
 }
 
 func processKey(pid int, readFile func(string) ([]byte, error)) (string, bool) {
@@ -244,6 +241,35 @@ func processKey(pid int, readFile func(string) ([]byte, error)) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("%s_%d_%d", boot, pid, start), true
+}
+
+func formatDarwinUUIDProcessKey(pid int, bootUUID string, startSec, startUsec int64) (string, bool) {
+	if pid <= 1 || startSec <= 0 || startUsec < 0 {
+		return "", false
+	}
+	boot8, ok := parseUUID8(bootUUID)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("darwin_%s_%d_%d_%d", boot8, pid, startSec, startUsec), true
+}
+
+func formatDarwinProcessKey(pid int, bootSec, bootUsec, startSec, startUsec int64) (string, bool) {
+	if pid <= 1 || bootSec <= 0 || bootUsec < 0 || startSec <= 0 || startUsec < 0 {
+		return "", false
+	}
+	return fmt.Sprintf("darwin_%d_%d_%d_%d_%d", bootSec, bootUsec, pid, startSec, startUsec), true
+}
+
+func formatWindowsProcessKey(pid int, creationLow, creationHigh uint32) (string, bool) {
+	if pid <= 1 {
+		return "", false
+	}
+	creation := uint64(creationHigh)<<32 | uint64(creationLow)
+	if creation == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("win_%d_%d", pid, creation), true
 }
 
 // OwnerKey returns host_<boot8>_<pid>_<starttime> on Linux only.

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -128,6 +129,88 @@ func TestUpgradeResumeRoundTrip_PreservesPushEndpointAndRoutes(t *testing.T) {
 	}
 	if resumed.currentTopicName() == "" {
 		t.Fatal("expected attached topic preserved")
+	}
+}
+
+func TestUpgradeResumeRoundTrip_RegisterNudgePendingAndGuidance(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-exec is Unix-only")
+	}
+	runRoundTrip := func(t *testing.T, armed bool, nudge bool, guidance string) *adapter {
+		t.Helper()
+		a := newAdapter()
+		a.upgrade.wire = &upgradeTransport{
+			state: mcp.ServerSessionState{
+				InitializeParams:  &mcp.InitializeParams{ProtocolVersion: "2025-03-26"},
+				InitializedParams: &mcp.InitializedParams{},
+			},
+		}
+		a.convID = "conv-nudge-1"
+		a.initGuidanceChannel = guidance
+		if armed {
+			a.push = pushEndpoint{
+				lsAddress:      "127.0.0.1:46323",
+				csrfToken:      "csrf-tok",
+				conversationID: "conv-nudge-1",
+				agentAPIExe:    "/tmp/agentapi",
+			}
+		}
+		a.registerNudgePending.Store(nudge)
+		a.upgrade.read = func(path string) (buildidentity.Installed, error) {
+			return buildidentity.Installed{Path: path, Build: "next-build", Contract: upgradeContract()}, nil
+		}
+		var execEnv []string
+		a.upgrade.exec = func(_ string, _ []string, env []string) error {
+			execEnv = env
+			return nil
+		}
+		if reason := a.tryUpgrade(&ipc.UpgradeHint{Path: "/usr/local/bin/c3-agy-adapter", Build: "next-build"}); reason != "" {
+			t.Fatalf("tryUpgrade refused: %s", reason)
+		}
+		var encoded string
+		for _, kv := range execEnv {
+			if v, ok := strings.CutPrefix(kv, upgradeResumeEnv+"="); ok {
+				encoded = v
+			}
+		}
+		t.Setenv(upgradeResumeEnv, encoded)
+		resumed := newAdapter()
+		if _, err := resumed.restoreUpgrade([]string{"--mcp-resume"}); err != nil {
+			t.Fatalf("restoreUpgrade err = %v", err)
+		}
+		return resumed
+	}
+
+	// Unarmed + nudge pending -> preserved across self-exec, along with Guidance
+	// even after buildMCPServer() runs with empty helloAck.Capabilities.
+	resumed := runRoundTrip(t, false, true, "telegram")
+	if !resumed.registerNudgePending.Load() {
+		t.Fatal("expected registerNudgePending preserved when unarmed")
+	}
+	_ = resumed.buildMCPServer()
+	resumed.amu.Lock()
+	gotGuidance := resumed.initGuidanceChannel
+	resumed.amu.Unlock()
+	if gotGuidance != "telegram" {
+		t.Fatalf("initGuidanceChannel after buildMCPServer = %q, want telegram", gotGuidance)
+	}
+
+	// Armed + nudge pending -> cleared because live push is already armed.
+	resumedArmed := runRoundTrip(t, true, true, "web")
+	if resumedArmed.registerNudgePending.Load() {
+		t.Fatal("expected registerNudgePending NOT restored when push is already armed")
+	}
+
+	// Foreign conversation -> registerNudgePending must NOT be restored.
+	if runtime.GOOS == "linux" {
+		prevRoot := procRoot
+		procRoot = t.TempDir()
+		t.Cleanup(func() { procRoot = prevRoot })
+		fakeProc(t, procRoot, os.Getppid(), presenceDir+"conv-other-owner.lock")
+		resumedForeign := runRoundTrip(t, false, true, "telegram")
+		if resumedForeign.registerNudgePending.Load() {
+			t.Fatal("expected registerNudgePending NOT restored when parent agy owns another conversation")
+		}
 	}
 }
 

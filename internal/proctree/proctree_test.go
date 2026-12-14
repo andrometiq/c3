@@ -1,6 +1,10 @@
 package proctree
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/Andrometiq/c3/internal/hostid"
+)
 
 // synthTree builds commOf/ppidOf closures over a static map describing a
 // synthetic process tree, so the ancestor walks can be tested WITHOUT a
@@ -185,7 +189,7 @@ func TestCLISessionPID_AgyAlsoMatches(t *testing.T) {
 // ONLY the real CLIs, NOT the adapter comms. This is the property the whole
 // fix hinges on.
 func TestIsCLIComm_StrictExcludesAdapters(t *testing.T) {
-	cliMatches := []string{"claude", "codex", "agy", "antigravity", "antigravity-cli"}
+	cliMatches := []string{"claude", "codex", "agy", "antigravity", "antigravity-cli", "agy.exe", "CLAUDE.EXE", `C:\bin\antigravity.exe`}
 	for _, c := range cliMatches {
 		if !isCLIComm(c) {
 			t.Errorf("isCLIComm(%q)=false, want true (real CLI)", c)
@@ -194,7 +198,7 @@ func TestIsCLIComm_StrictExcludesAdapters(t *testing.T) {
 	adapterComms := []string{
 		"c3-claude-adapt", "c3-claude-adapter",
 		"c3-codex-adapte", "c3-codex-adapter",
-		"c3-agy-adapter",
+		"c3-agy-adapter", "c3-agy-adapter.exe",
 	}
 	for _, c := range adapterComms {
 		if isCLIComm(c) {
@@ -205,5 +209,50 @@ func TestIsCLIComm_StrictExcludesAdapters(t *testing.T) {
 		if isCLIComm(c) {
 			t.Errorf("isCLIComm(%q)=true, want false", c)
 		}
+	}
+}
+
+func TestCLISessionPIDFromReaders(t *testing.T) {
+	type proc struct {
+		ppid int
+		args []string
+		comm string
+	}
+	tree := map[int]proc{
+		500: {ppid: 400, args: []string{"/bin/sh", "-c", "c3-broker session-hook"}, comm: "sh"},
+		400: {ppid: 300, args: []string{"/usr/local/bin/agy", "--mode=auto"}, comm: "agy"},
+		300: {ppid: 1, args: []string{"zsh"}, comm: "zsh"},
+		600: {ppid: 601, args: []string{"c3-agy-adapter"}, comm: "c3-agy-adapter"},
+		601: {ppid: 1, args: nil, comm: "agy"}, // Cmdline unreadable; fallbackComm succeeds
+		700: {ppid: 701, args: []string{"sh"}, comm: "sh"},
+		701: {ppid: 1, args: []string{"node", "/opt/node_modules/@anthropic-ai/claude-code/cli.js"}, comm: "node"},
+	}
+	readers := hostid.ProcReaders{
+		PPID: func(pid int) (int, bool) {
+			p, ok := tree[pid]
+			return p.ppid, ok
+		},
+		Cmdline: func(pid int) ([]string, bool) {
+			p, ok := tree[pid]
+			return p.args, ok && len(p.args) > 0
+		},
+	}
+	fallback := func(pid int) string {
+		if p, ok := tree[pid]; ok {
+			return p.comm
+		}
+		return ""
+	}
+	if got := cliSessionPIDFromReaders(500, readers, fallback); got != 400 {
+		t.Fatalf("sh -> agy resolved %d, want 400", got)
+	}
+	if got := cliSessionPIDFromReaders(600, readers, fallback); got != 601 {
+		t.Fatalf("fallbackComm agy resolved %d, want 601", got)
+	}
+	if got := cliSessionPIDFromReaders(700, readers, fallback); got != 701 {
+		t.Fatalf("node claude host resolved %d, want 701", got)
+	}
+	if got := cliSessionPIDFromReaders(300, readers, fallback); got != 0 {
+		t.Fatalf("no CLI ancestor resolved %d, want 0", got)
 	}
 }

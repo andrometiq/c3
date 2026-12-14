@@ -72,6 +72,9 @@ func (a *adapter) fetchTranscriptPath() string {
 }
 
 func (a *adapter) deliveryFetchEligible() bool {
+	if !a.mcpInitialized() {
+		return false
+	}
 	_, ok := transcriptFileSize(a.fetchTranscriptPath())
 	return ok
 }

@@ -494,3 +494,28 @@ func TestProcessCWDAndAdapterCWD(t *testing.T) {
 		t.Fatalf("adapterCWD() with C3_AGY_CWD = %q, want %q", got, override)
 	}
 }
+
+func TestParseLsofCWDAndIsAgyProcessName(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		sample := []byte("p100\nfcwd\nn/other/dir\np4242\nf3\nn/dev/null\nfcwd\nn/work/project\n")
+		if got := parseLsofCWD(sample, 4242); got != "/work/project" {
+			t.Fatalf("parseLsofCWD = %q, want /work/project", got)
+		}
+		if got := parseLsofCWD([]byte("p4242\nfcwd\nnrelative/path\n"), 4242); got != "" {
+			t.Fatalf("parseLsofCWD accepted relative path: %q", got)
+		}
+		if got := parseLsofCWD([]byte("p9999\nfcwd\nn/work/other\n"), 4242); got != "" {
+			t.Fatalf("parseLsofCWD matched wrong pid: %q", got)
+		}
+	}
+	for _, match := range []string{"agy", "/usr/local/bin/agy", "antigravity", "antigravity-cli", `C:\bin\agy.exe`, `ANTIGRAVITY.EXE`} {
+		if !isAgyProcessName(match) {
+			t.Errorf("isAgyProcessName(%q) = false, want true", match)
+		}
+	}
+	for _, reject := range []string{"", "c3-agy-adapter", "c3-agy-adapter.exe", "sh", "node"} {
+		if isAgyProcessName(reject) {
+			t.Errorf("isAgyProcessName(%q) = true, want false", reject)
+		}
+	}
+}

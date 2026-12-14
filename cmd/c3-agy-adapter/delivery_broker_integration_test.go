@@ -80,6 +80,7 @@ func TestAgyNegotiatedDelivery_RealBrokerEndToEnd(t *testing.T) {
 	t.Cleanup(cancel)
 
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.runCtx = ctx
 	a.transcriptPath = tpath
 	a.publishBrokerConnection(ipc.NewConn(client))

@@ -23,6 +23,7 @@ func TestDeliveryNegotiation_HelloPin0AndRegisterUpgradeWithoutReconnect(t *test
 	bConn := ipc.NewConn(bSide)
 
 	a := newAdapter()
+	a.mcpReady.Store(true)
 	a.publishBrokerConnection(aConn)
 	a.pushFn = func(_ context.Context, _ pushEndpoint, _ string) error { return nil }
 
@@ -123,6 +124,7 @@ func TestNegotiatedDeliver_ConfirmsAndHandlesFailure(t *testing.T) {
 		}
 
 		a := newAdapter()
+		a.mcpReady.Store(true)
 		a.publishBrokerConnection(aConn)
 		a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 		a.deliveryAccepted.Store(true)
@@ -175,6 +177,7 @@ func TestNegotiatedDeliver_ConfirmsAndHandlesFailure(t *testing.T) {
 		bConn := ipc.NewConn(bSide)
 
 		a := newAdapter()
+		a.mcpReady.Store(true)
 		a.publishBrokerConnection(aConn)
 		a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 		a.deliveryAccepted.Store(true)
