@@ -4,12 +4,14 @@ What to do next, in order. `ROADMAP.md` holds the longer-term features and `DECI
 rulings; this file is the near-term plan for whoever picks the work up. Keep it current: strike an
 item when it lands and add the commit.
 
-## Where things stand (2026-12-09)
+## Where things stand (2026-12-14)
 
-- The last release is `v0.5.1` (2026-12-09): Magic Link UX/performance and cropped previews, Claude
-  adapter `/resume` receipt and reconnect fixes, Antigravity seamless register auto-approve, visible
-  mid-turn fallback, self-exec CWD upgrade handoff, and opt-in `agy_relay`. Anything on `master`
-  after it is unreleased (`git rev-list --count v0.5.1..master`).
+- The last release is `v0.5.2` (2026-12-14): full Antigravity CLI parity with Claude Code (conversation
+  isolation, unattended `agy_relay` + Telegram/crisp defaults, `agy-resume` interactive picker and MCP
+  readiness gate, `agy-title` live topic + subagent/task indicators, zero-token quota alerts, receipt
+  drift & reconnect hardening, auto-update plugin refresh), Magic Link UX/crop rendering polish with
+  confirmed-route Telegram mirroring, and unified board failure/recording/signed-out hardening.
+  Anything on `master` after it is unreleased (`git rev-list --count v0.5.2..master`).
 - The big feature of v0.5.0 is **live boards** (`docs/BOARD.md`): an agent-written HTML page served
   by the web channel, with a chat per part that C3 draws itself (typing, voice notes, files, replies to
   a message, read-aloud), proposals the owner approves in one tap, and parts redrawn in place. Boards
@@ -60,7 +62,9 @@ The gaps between what runs today and a release, roughly in order:
 5. **Small UX items** found in daily use:
    - Read marks are per browser (shell-origin storage; a first visit counts everything as read).
      Server-side marks per viewer would follow the owner across devices.
-   - A reply target that leaves the 500-entry log while a recording is running.
+   - ~~A reply target that leaves the 500-entry log while a recording is running.~~ — fixed (`384fd16`):
+     `giveBack` parks replies in a WeakMap until recording finishes and drops/retries stale plain reply
+     refs when a 500-line flood evicts the target.
    - A press on the mic or any chat sheet button inside its 500 ms settle window is dropped with no
      feedback.
    - Some file types get the extension their bytes show (a `.docx` arrives as `.zip`).
@@ -97,23 +101,15 @@ after it.
   session and one for a resumed one.
 - The Grok cross-CLI rig (September) and a narrower guest-DM branch (November) were dropped; the
   guest work is item 0 now.
-- Antigravity started from inside another Antigravity's shell inherits that session's
-  `ANTIGRAVITY_*` variables, so its adapter starts with the outer conversation's id and arms live
-  push with the outer process's credentials (seen during the adapter's own probes). The presence
-  watcher (`cmd/c3-agy-adapter/presence.go`) switches the identity to the inner conversation once
-  it opens, but the push endpoint still points at the outer language server. Antigravity
-  does not give these variables to MCP servers (checked on 1.5.25), so a value present at adapter
-  startup is inherited; decide whether to ignore it there.
+- ~~Antigravity started from inside another Antigravity's shell inherits that session's
+  `ANTIGRAVITY_*` variables~~ — fixed (`e58f36b`): adapter, hooks, and push endpoint isolate to the
+  parent `agy` process's conversation.
 - ~~The Antigravity adapter reports its plugin folder as its working directory~~ — fixed (`6c3c23c`,
   `7810ee9`): reads parent `agy` workspace `cwd` on Linux and transfers claims across self-exec
   upgrades when `cwd` changes.
-- An Antigravity recovery answer is applied without checking that its conversation is still the
-  open one (`fireRecover` and `dispatchRecoverSessionResult` in `cmd/c3-agy-adapter/main.go`).
-  If the conversation switches before the broker answers, the old topic's routes and
-  remembered attach stay in place until the switch's own answer replaces or clears them, and a
-  reconnect in that window replays the old topic. The broker answers in milliseconds and the
-  presence watcher polls once a second, so it has not been seen; tag the pending request with
-  its conversation id and drop a stale answer.
+- ~~An Antigravity recovery answer is applied without checking that its conversation is still the
+  open one~~ — fixed (`1b5a125`): monotonic `convEpoch` tags recovery requests and drops stale answers
+  when the conversation switches before the broker responds.
 - Left from the v0.5.0 release audit (none blocks the release):
   - A failed board voice note can't be recovered as C3 says: `retranscribe` asks the output route's
     STT inbox (Telegram), not the board's, and `download_attachment` looks in `board-files`, not

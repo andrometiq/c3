@@ -316,19 +316,26 @@ The session gets a `cancelled` line only for a recording it already has a part o
 selection.
 
 **The crop.** The SDK also draws the marked area, its bounds and 24 px around them, from a copy of the page's own
-markup (without scripts, frames, or images not inlined as `data:`) into a picture at most 960 px on its long side:
-WebP, else PNG, at most 2 MiB. It is no screenshot: the shell can't read the sandboxed frame's pixels, so the page's
+markup (without scripts, frames, or images not inlined as `data:`, freezing settled CSS animations and inner container
+scroll offsets) into a picture at most 960 px on its long side:
+PNG, falling back to WebP when over 2 MiB, at most 2 MiB. It is no screenshot: the shell can't read the sandboxed frame's pixels, so the page's
 markup, and any script on it, decides what it shows. The shell takes one crop per selection, only for a selection
 key it issued and still holds (a second crop, or one for a key the page made up, is dropped), and frees it once the
 selection and the command answering it are through. When the page can't draw it (its canvas gives no picture), the SDK
 says so for that key, once, and nothing waits for it; that word can't take the place of a crop already taken. It stores it with `POST /board/<name>/pencil/<id>/crop` once C3
 has logged the selection; C3 takes one crop per selection and only before a command answers it. A command answering
 the selection waits up to 1.5 s for the crop to be stored; C3 then hands it to the session with the command as a
-`photo` attachment named `magic-pencil-crop.webp` (or `.png`, `.jpg`), after the command's own file or voice note,
+`photo` attachment named `magic-pencil-crop.png` (or `.webp`, `.jpg`), after the command's own file or voice note,
 and the selection's line names it with its `file_id` as the page's drawing: page data, not proof of what the owner
 saw, never the owner's words. Any other attachment is the owner's. The thread shows the crop on the selection's line
 (with the visible caption "Drawn by the page", which stays when a tap enlarges it) only once C3 has stored it, and the reply bar drops it when its
 upload fails, so the owner never sees a crop the agent didn't get with the command.
+
+**Telegram mirror.** When a session holds both a confirmed board route and a confirmed Telegram route, C3 mirrors
+confirmed owner board comments, voice transcripts, and Magic Pencil crops out-of-band to that Telegram route in FIFO
+order (human-plain text/caption only — never coordinates, selectors, page quotes, `from_page` acts, or broker STT
+diagnostics; voice transcript revisions mirror text only without re-uploading the crop). Failure to upload a photo falls
+back cleanly to a document and then plain text so board delivery is never blocked.
 
 **Live update and narration.** The agent changes the page and sends it again answering the command.
 The SDK swaps changed parts in place as before, and now patches a change outside parts into the live
