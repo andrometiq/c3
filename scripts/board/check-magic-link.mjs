@@ -27,9 +27,10 @@ for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true, mode
 dirs.runtime = fs.mkdtempSync("/tmp/c3rt-"); // a unix socket path must stay under 108 bytes
 // This test's own processes: every one of this user's processes whose HOME is the test's own home (a mkdtemp folder), read
 // from /proc, so a broker the adapter spawned detached (setsid) is found as well as the script's own children.
+const uid = process.getuid();
 const ownProcesses = () => fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
   try {
-    if (fs.statSync(`/proc/${name}`).uid !== os.userInfo().uid) return [];
+    if (fs.statSync(`/proc/${name}`).uid !== uid) return [];
     const environ = fs.readFileSync(`/proc/${name}/environ`, "utf8").split("\0");
     if (!environ.includes(`HOME=${dirs.home}`)) return [];
     return [{ pid: Number(name), name: fs.readFileSync(`/proc/${name}/comm`, "utf8").trim() }];

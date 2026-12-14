@@ -86,7 +86,7 @@ const info = path.join(work, "harness.json");
 const inbounds = path.join(work, "inbounds.jsonl");
 const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
   cwd: checkout, stdio: "ignore",
-  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "600", C3_BOARD_HARNESS_PAGE: page, C3_BOARD_HARNESS_SPEECH: tone,
+  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "900", C3_BOARD_HARNESS_PAGE: page, C3_BOARD_HARNESS_SPEECH: tone,
     C3_BOARD_HARNESS_INBOUNDS: inbounds },
 });
 for (let waited = 0; !fs.existsSync(info); waited += 200) {
@@ -587,9 +587,57 @@ try {
     && typedBack.error === "Selection not sent: signed out, reload to sign in. Your text is back in the box: copy it before you reload.", "refusedtyped",
     `C3 refused a selection with 401 while the owner typed -> notice "${typedNotice}"; the part's chat opened next -> box "${typedBack.box}", "${typedBack.error}"`);
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
-  await inFrame(`c3.chat(null).then(() => true, () => true)`);
+  await sleep(700);
+  await click(await center("#chat-close"));
   await until(async () => !(await shown("chat")), "the whole page's chat shut");
   await sleep(1500); // the toolbar docks again as the sheet shuts
+  // Signed out with files waiting in the bar's tray (alone, or with typed words): the notice and the reopened chat name
+  // the waiting files and how to keep them before reloading, and dropping the last file ends the kept line.
+  const trayPicture = path.join(work, "tray.png");
+  fs.writeFileSync(trayPicture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+  const trayCount = () => inShell(`document.querySelectorAll("#chat-tray li").length`);
+  for (const [caseName, words, wantNotice, wantLine] of [
+    ["selfiles", "", "Selection not sent: signed out, reload to sign in. Your files wait in “The page”: to keep them, sign in again in another tab and send them before you reload.",
+      "Selection not sent: signed out, reload to sign in. Your files wait in the tray: to keep them, sign in again in another tab and send them before you reload."],
+    ["selfilestyped", "keep these words", "Selection not sent: signed out, reload to sign in. What you typed and your files wait in “The page”: to keep them, sign in again in another tab and send them before you reload.",
+      "Selection not sent: signed out, reload to sign in. Your text and files wait: to keep them, sign in again in another tab and send them before you reload."],
+  ]) {
+    refusal = { code: 401, error: "unauthorized" };
+    refuseAfterMs = 1500;
+    await inShell(`document.getElementById("notice").textContent = "", true`);
+    await click(await center("#pencil-rectangle"));
+    const box = await frameBox("#pro");
+    await stroke([[box.x - 10, box.y - 8], [box.x + box.width / 2, box.y + 4], [box.x + box.width + 10, box.y + box.height + 8]]);
+    await until(() => shown("chat"), `the bar for ${caseName}`);
+    const { root: r } = await send("DOM.getDocument", {});
+    const { nodeId: n } = await send("DOM.querySelector", { nodeId: r.nodeId, selector: "#chat-file" });
+    await send("DOM.setFileInputFiles", { nodeId: n, files: [trayPicture] });
+    await until(async () => (await trayCount()) === 1, `the picture in the tray for ${caseName}`);
+    if (words) {
+      await inShell(`(() => { const b = document.getElementById("chat-text"); b.value = ""; b.dispatchEvent(new Event("input")); b.focus(); return true; })()`);
+      await send("Input.insertText", { text: words });
+    }
+    await until(async () => (await notice()) !== "", `the 401 refusal for ${caseName}`, 6000).catch(() => {});
+    const gotNotice = await notice();
+    for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await escape();
+    await sleep(700);
+    await inFrame(`c3.chat("page").then(() => true, () => true)`);
+    await until(() => shown("chat"), `the whole page's chat after ${caseName}`);
+    const opened = await inShell(`({ error: document.getElementById("chat-error").hidden ? "" : document.getElementById("chat-error").textContent, box: document.getElementById("chat-text").value, tray: document.querySelectorAll("#chat-tray li").length })`);
+    await inShell(`(() => { const b = document.getElementById("chat-text"); b.value = ""; b.dispatchEvent(new Event("input")); return true; })()`);
+    await sleep(700);
+    await click(await center("#chat-tray li .drop"));
+    await until(async () => (await trayCount()) === 0, `the picture dropped after ${caseName}`);
+    const afterDrop = await inShell(`document.getElementById("chat-error").hidden ? "" : document.getElementById("chat-error").textContent`);
+    report(gotNotice === wantNotice && opened.tray === 1 && opened.box === words && opened.error === wantLine && afterDrop === "", caseName,
+      `401 selection refusal -> notice "${gotNotice}"; reopened -> tray ${opened.tray}, box "${opened.box}", "${opened.error}"; dropped -> "${afterDrop}"`);
+    await sleep(700);
+    await click(await center("#chat-close"));
+    await until(async () => !(await shown("chat")), `the chat shut after ${caseName}`);
+    await sleep(1500);
+  }
+  refusal = { code: 400, error: "invalid" };
+  refuseAfterMs = 0;
   // The same, but the page moved the sheet off the bar and back to the part's thread before C3 answered: the bar is gone,
   // the words wait in the thread's box, and the notice says to copy them before the reload.
   refusal = { code: 401, error: "unauthorized" };
@@ -620,9 +668,6 @@ try {
   // Signed out, a picture in the bar's tray and words typed, sent before C3 answered the selection: the command doesn't
   // go without it, the picture goes back in the tray and the words in the box, and the notice says how to keep them (a
   // reload empties the tray): sign in again in another tab and send them first.
-  const trayPicture = path.join(work, "tray.png");
-  fs.writeFileSync(trayPicture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
-  const trayCount = () => inShell(`document.querySelectorAll("#chat-tray li").length`);
   refusal = { code: 401, error: "unauthorized" };
   refuseAfterMs = 3000;
   await inShell(`document.getElementById("notice").textContent = "", true`);
@@ -929,7 +974,7 @@ try {
   // 4a. The page alone: it switches the sheet to another part and back (part one's thread shows, the selection still
   // pending), then hands over a heavy crop (its own toBlob) on a slow uplink, so the upload ends long after the crop came.
   const proposalA = await proposalOn("one");
-  await inFrame(`(() => { let go; const ready = new Promise((resolve) => (go = resolve)); window.__fire = go; const real = HTMLCanvasElement.prototype.toBlob;
+  await inFrame(`(() => { let go; const ready = new Promise((resolve) => (go = resolve)); window.__fire = go; const real = window.__realToBlob = HTMLCanvasElement.prototype.toBlob;
     HTMLCanvasElement.prototype.toBlob = function (callback) { ready.then(() => { const canvas = document.createElement("canvas"); canvas.width = 720; canvas.height = 520;
       const ctx = canvas.getContext("2d"), noise = ctx.createImageData(720, 520); for (let i = 0; i < noise.data.length; i++) noise.data[i] = Math.random() * 256;
       ctx.putImageData(noise, 0, 0); real.call(canvas, callback, "image/png"); }); };
@@ -948,6 +993,7 @@ try {
   await sleep(750); // the crop's arrival settled the sheet; that wait is over
   const pageTimed = await approveAsTheRowGains(proposalA);
   await send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await inFrame(`(HTMLCanvasElement.prototype.toBlob = window.__realToBlob, true)`);
   report(pageMode === "thread" && pageTimed.gained && pageTimed.atOnce === 0 && pageTimed.total === 1, "pagegrown",
     `the page switched the sheet away and back (${pageMode}), then handed over a heavy crop on a slow uplink; the row gained its picture `
     + `(Approve at y ${pageTimed.before} -> ${pageTimed.after}) -> a press at once approved ${pageTimed.atOnce}, one after the settle time ${pageTimed.total - pageTimed.atOnce}`);
@@ -1142,6 +1188,85 @@ try {
     + `(recording ${isDockRecording}) -> ${JSON.stringify(docked.split("\n")[0])}${docked.includes("Magic Pencil selection") ? " WITH THE SELECTION" : ""}`);
   await sleep(1500);
 
+  // 4c'''. If the page switches the sheet off the command bar and back while an area is marked, a typed comment or voice
+  // note sent from that thread spends the selection and puts its shape down (including when C3 takes the selection
+  // mid-recording), so the next comment or docked note carries no reply_to and no selection.
+  {
+    for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
+    await sleep(700);
+    let held = null;
+    const stopHolding = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (held === null && /"op":"pencil"/.test(params.request.postData ?? "")) held = params.requestId;
+      else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+    await selectAround("#second");
+    await until(() => held !== null, "the selection POST held for reopensend", 8000);
+    await inFrame(`c3.chat("one").then(() => c3.chat("two")).then(() => true, () => true)`);
+    await until(async () => (await shown("chat")) && (await inShell(`document.getElementById("chat").dataset.mode`)) === "thread", "part two's thread with selection pending");
+    await inShell(`(() => { const b = document.getElementById("chat-text"); b.value = ""; b.dispatchEvent(new Event("input")); b.focus(); return true; })()`);
+    await send("Input.insertText", { text: "one" });
+    await sleep(700);
+    const firstFrom = received().length;
+    await click(await center("#chat-send"));
+    await sleep(300);
+    browser.send("Fetch.continueRequest", { requestId: held }, session).catch(() => {});
+    await until(() => received().length > firstFrom, "reopensend first comment", 10000).catch(() => {});
+    const firstSent = received()[firstFrom]?.Text ?? "";
+    const afterFirst = { reply: await shown("chat-reply-row"), layer: await shown("pencil-layer") };
+    await sleep(700);
+    await inShell(`document.getElementById("chat-text").focus(), true`);
+    await send("Input.insertText", { text: "an unrelated note" });
+    await sleep(700);
+    const nextFrom = received().length;
+    await click(await center("#chat-send"));
+    await until(() => received().length > nextFrom, "reopensend second comment", 10000).catch(() => {});
+    const secondSent = received()[nextFrom]?.Text ?? "";
+    await closeBar();
+    await sleep(1200);
+    // Voice variant: POST held, page switches away and back, owner starts recording, POST let go mid-recording, then sent.
+    held = null;
+    const pencilsBefore = (await log()).filter((entry) => entry.op === "pencil").length;
+    await selectAround("#second");
+    await until(() => held !== null, "the selection POST held for reopensend voice", 8000);
+    await inFrame(`c3.chat("one").then(() => c3.chat("two")).then(() => true, () => true)`);
+    await until(async () => (await shown("chat")) && (await inShell(`document.getElementById("chat").dataset.mode`)) === "thread", "part two's thread for voice reopensend");
+    await inShell(`(() => { const b = document.getElementById("chat-text"); b.value = ""; b.dispatchEvent(new Event("input")); return true; })()`);
+    await sleep(700);
+    await click(await center("#chat-mic"));
+    await until(async () => (await micPressed()) === "true", "recording in reopened thread", 5000);
+    await sleep(300);
+    browser.send("Fetch.continueRequest", { requestId: held }, session).catch(() => {});
+    await until(async () => (await log()).filter((entry) => entry.op === "pencil").length > pencilsBefore, "selection taken mid-recording", 8000);
+    await sleep(900);
+    const voiceFrom = received().length;
+    await click(await center("#chat-mic"));
+    await until(() => received().length > voiceFrom, "voice note in reopened thread", 15000).catch(() => {});
+    const voiceSent = received()[voiceFrom]?.Text ?? "";
+    stopHolding();
+    await send("Fetch.disable");
+    await sleep(1500);
+    for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
+    await inFrame(`c3.focus("two", { dock: { x: 300, y: 600, width: 52, height: 52 }, hasText: false }), true`);
+    await until(() => shown("mic"), "docked mic after voice reopensend", 5000);
+    await sleep(900);
+    const dockFrom = received().length;
+    await click(await center("#mic"));
+    await until(async () => (await inShell(`document.getElementById("mic").ariaPressed`)) === "true", "docked recording after voice reopensend", 5000);
+    await sleep(1100);
+    await click(await center("#mic"));
+    await until(() => received().length > dockFrom, "docked note after voice reopensend", 15000).catch(() => {});
+    const dockAfter = received()[dockFrom]?.Text ?? "";
+    await inFrame(`(c3.focus(null), true)`);
+    report(firstSent.includes("Magic Pencil selection") && !afterFirst.reply && !afterFirst.layer
+      && /^\[board plan · two · msg \d+\] an unrelated note$/.test(secondSent.split("\n")[0]) && !secondSent.includes("Magic Pencil selection")
+      && voiceSent.includes("Magic Pencil selection") && /^\[board plan · two · msg \d+\] Voice note:/.test(dockAfter.split("\n")[0]) && !dockAfter.includes("Magic Pencil selection"), "reopensend",
+    `typed in reopened thread: first carried selection ${firstSent.includes("Magic Pencil selection")}, reply ${afterFirst.reply}, layer ${afterFirst.layer}, next ${JSON.stringify(secondSent.split("\n")[0])}; `
+      + `voice with POST resolved mid-recording: carried selection ${voiceSent.includes("Magic Pencil selection")}, docked after ${JSON.stringify(dockAfter.split("\n")[0])}`);
+    await sleep(1500);
+  }
+
   // 4c+. A command C3 refuses (429) comes back in its bar still answering its area (the words in the box, the area as
   // the reply), so the bar's title says so: C3's own, never the title the page once gave the part's chat.
   for (let i = 0; i < 3 && ((await shown("chat")) || (await shown("pencil-layer"))); i++) await closeBar();
@@ -1239,14 +1364,18 @@ try {
   }
   const cardNow = async () => ({ isShown: await shown("narration"), text: await text("narration-text") });
   const lineNow = async () => ((await shown("chat-error")) ? text("chat-error") : "");
-  /** The page shuts its sheet, the box emptied and the reply dropped first, and the card goes with the case. */
+  const notSent = "Not sent: too many this minute, wait a moment.";
+  const notSentBack = "Not sent: too many this minute, wait a moment. Your text is back in the box.";
+  /** The owner empties the box, drops any tray/reply and shuts the sheet (clearing kept failures), and shuts any card. */
   async function tidyBack() {
     if (await shown("chat")) {
       await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
       await sleep(700);
+      for (let i = 0; i < 4 && await inShell(`document.querySelectorAll("#chat-tray li").length`); i++) { await click(await center("#chat-tray li .drop")); await sleep(200); }
       if (await shown("chat-drop-reply")) await click(await center("#chat-drop-reply"));
-      await inFrame(`c3.chat(null).then(() => true, () => true)`);
-      await until(async () => !(await shown("chat")), "the page's sheet shut");
+      await sleep(700);
+      await click(await center("#chat-close"));
+      await until(async () => !(await shown("chat")), "the sheet shut");
     }
     if (await shown("narration")) await click(await center("#narration-close"));
   }
@@ -1256,7 +1385,7 @@ try {
   await until(async () => (await shown("chat")) && (await text("chat-title")) === "Sent", "the page's sheet on part one");
   await sleep(300);
   const cardOnOne = await cardNow();
-  report(!cardOnBar.isShown && cardOnOne.isShown && cardOnOne.text === "Not sent: too many this minute, wait a moment.", "backswitch",
+  report(!cardOnBar.isShown && cardOnOne.isShown && cardOnOne.text === notSentBack, "backswitch",
     `the refused command's bar back (card ${cardOnBar.isShown ? "SHOWN" : "hidden"}), then the page switched the sheet to part one -> "Not sent" card `
     + `${cardOnOne.isShown ? `shown, "${cardOnOne.text}"` : "HIDDEN"}, the sheet's line "${await lineNow()}"`);
   await tidyBack();
@@ -1269,7 +1398,7 @@ try {
   await until(async () => (await shown("chat")) && (await text("chat-title")) === "Two", "the page's thread on part two");
   await sleep(300);
   const reopenedTwo = { card: await cardNow(), line: await lineNow(), box: await inShell(`document.getElementById("chat-text").value`) };
-  report(cardShut.isShown && !reopenedTwo.card.isShown && reopenedTwo.line === "Not sent: too many this minute, wait a moment." && reopenedTwo.box === "make it green", "backreopen",
+  report(cardShut.isShown && !reopenedTwo.card.isShown && reopenedTwo.line === notSentBack && reopenedTwo.box === "make it green", "backreopen",
     `the refused command's bar back, the owner shut it (card ${cardShut.isShown ? "shown" : "HIDDEN"}), then the page opened part two's thread -> card `
     + `${reopenedTwo.card.isShown ? "SHOWN" : "hidden"}, the thread's line "${reopenedTwo.line}", box "${reopenedTwo.box}"`);
   // The owner sends those words from that thread, a plain comment C3 takes: what the card said of the command is over, as
@@ -1293,6 +1422,48 @@ try {
     + `${cardResent.isShown ? `SHOWN "${cardResent.text}"` : "hidden"}; the page opened part two's thread again -> line "${reopenedResent.line}"`);
   await tidyBack();
 
+  // A 401 command's full "copy it before you reload." line survives both the page switching away and back and the
+  // owner closing the bar while the text is still in the box.
+  {
+    await sleep(1500);
+    let isRefusing401 = false;
+    const stop401 = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (isRefusing401 && /"op":"comment"/.test(params.request.postData ?? "")) {
+        isRefusing401 = false;
+        browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 401, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+          body: Buffer.from('{"error":"unauthorized"}').toString("base64") }, session).catch(() => {});
+      } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+    await selectAround("#second");
+    await sleep(1200);
+    await inShell(`(() => { const b = document.getElementById("chat-text"); b.value = ""; b.dispatchEvent(new Event("input")); b.focus(); return true; })()`);
+    await send("Input.insertText", { text: "make it green" });
+    await sleep(700);
+    isRefusing401 = true;
+    await click(await center("#chat-send"));
+    await until(async () => (await shown("chat")) && (await lineNow()).endsWith("copy it before you reload."), "401 command bar back", 8000);
+    stop401();
+    await send("Fetch.disable");
+    await inFrame(`c3.chat("one", { title: "One" }).then(() => true, () => true)`);
+    await until(async () => (await text("chat-title")) === "One", "page switched to one");
+    const card401 = await cardNow();
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(async () => (await text("chat-title")) === "Two", "page switched back to two");
+    const afterSwitch401 = await lineNow();
+    await sleep(700);
+    await click(await center("#chat-close")); // box still holds "make it green"
+    await until(async () => !(await shown("chat")), "owner closed bar with text still in box");
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(async () => (await text("chat-title")) === "Two", "page reopened two after owner close");
+    const afterClose401 = await lineNow();
+    report(card401.isShown && card401.text.endsWith("copy it before you reload.") && afterSwitch401.endsWith("copy it before you reload.")
+      && afterClose401.endsWith("copy it before you reload."), "shortline",
+    `401 command -> switched away card "${card401.text}", switched back "${afterSwitch401}", owner closed with text in box & reopened "${afterClose401}"`);
+    await tidyBack();
+  }
+
   // The card's own "Open the chat" puts its part's sheet in the card's place, and that sheet says what the card said.
   await refusedCommandOnTwo();
   await sleep(700); // the bar's buttons wait after it opens
@@ -1303,7 +1474,7 @@ try {
   await until(() => shown("chat"), "part two's sheet from the card");
   await sleep(300);
   const fromCard = { title: await text("chat-title"), line: await lineNow(), box: await inShell(`document.getElementById("chat-text").value`), card: await cardNow() };
-  report(cardToOpen.isShown && cardToOpen.text === "Not sent: too many this minute, wait a moment." && fromCard.line === "Not sent: too many this minute, wait a moment."
+  report(cardToOpen.isShown && cardToOpen.text === notSentBack && fromCard.line === notSentBack
     && fromCard.box === "make it green" && !fromCard.card.isShown, "opencard",
   `the refused command's bar back, the owner shut it (card ${cardToOpen.isShown ? `"${cardToOpen.text}"` : "HIDDEN"}) and pressed the card's "Open the chat" -> `
     + `"${fromCard.title}", line "${fromCard.line}", box "${fromCard.box}", card ${fromCard.card.isShown ? "SHOWN" : "hidden"}`);
@@ -1430,7 +1601,6 @@ try {
     await until(async () => (await shown("chat")) && (await text("chat-title")) === options.title, "the page's sheet on part two");
     await sleep(1000); // that sheet has sat still
   }
-  const notSent = "Not sent: too many this minute, wait a moment.";
   await shutThenPageOpensTwo({ title: "Two" });
   const againBefore = received().length;
   const stopAgain = await refuseNextComment();
@@ -1446,8 +1616,8 @@ try {
   await until(async () => (await shown("chat")) && (await text("chat-title")) === "Two", "part two's thread again");
   await sleep(300);
   const reopenedAgain = { line: await lineNow(), box: await inShell(`document.getElementById("chat-text").value`) };
-  report(received().length === againBefore && againLine.startsWith("Not sent: too many this minute") && cardAgain.isShown && cardAgain.text === notSent
-    && reopenedAgain.line === notSent && reopenedAgain.box === "make it green", "resendno",
+  report(received().length === againBefore && againLine.startsWith("Not sent: too many this minute") && cardAgain.isShown && cardAgain.text === notSentBack
+    && reopenedAgain.line === notSentBack && reopenedAgain.box === "make it green", "resendno",
   `the owner sent "make it green" again from part two's thread, C3 refused it again -> ${received().length - againBefore} lines at the session, the line "${againLine}"; `
     + `the page shut the sheet -> card ${cardAgain.isShown ? `"${cardAgain.text}"` : "HIDDEN"}; the page opened part two's thread again -> line "${reopenedAgain.line}", box "${reopenedAgain.box}"`);
   await tidyBack();
@@ -1459,14 +1629,72 @@ try {
   await click(await center("#chat-choices button"));
   await until(async () => (await ownersTapsOn("two")) > okBefore, "the owner's tap at C3", 5000).catch(() => {});
   const okTaps = (await ownersTapsOn("two")) - okBefore;
+  const lineAfterOk = await lineNow();
   await inFrame(`c3.chat(null).then(() => true, () => true)`);
   await until(async () => !(await shown("chat")), "the page's sheet shut");
   await sleep(300);
   const cardAfterOk = await cardNow();
-  report(okLine === notSent && okTaps === 1 && cardAfterOk.isShown && cardAfterOk.text === notSent, "quickno",
-    `the page opened part two's thread with its own "OK" (line "${okLine}"), the owner tapped it -> ${okTaps} taps at C3; the page shut the sheet -> card `
+  report(okLine === notSentBack && okTaps === 1 && lineAfterOk === notSentBack && cardAfterOk.isShown && cardAfterOk.text === notSentBack, "quickno",
+    `the page opened part two's thread with its own "OK" (line "${okLine}"), the owner tapped it -> ${okTaps} taps at C3, line still "${lineAfterOk}"; the page shut the sheet -> card `
     + `${cardAfterOk.isShown ? `"${cardAfterOk.text}"` : "HIDDEN"}`);
   await tidyBack();
+
+  // Approve variant & refused-tap-preserves-401: a taken Approve keeps the part's "Not sent" line and card, and a
+  // refused tap never overwrites a kept 401 line's copy clause.
+  {
+    const propTwo = await proposalOn("two");
+    await shutThenPageOpensTwo({ title: "Two" });
+    await inShell(`document.querySelector("#chat-lines .apply").scrollIntoView({ block: "center" }), true`);
+    await sleep(300);
+    await click(await center("#chat-lines .apply"));
+    await until(async () => (await approvesOf(propTwo)) > 0, "the approve on part two", 8000);
+    await sleep(400);
+    const lineAfterApprove = await lineNow();
+    await inFrame(`c3.chat(null).then(() => true, () => true)`);
+    await until(async () => !(await shown("chat")), "sheet shut after approve");
+    await sleep(300);
+    const cardAfterApprove = await cardNow();
+    await tidyBack();
+    // Refused tap over a kept 401 send failure leaves the 401 copy clause intact.
+    await sleep(1500);
+    let faultMode = "401comment";
+    const stopFault = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      const body = params.request.postData ?? "";
+      if (faultMode === "401comment" && /"op":"comment"/.test(body)) {
+        faultMode = "429tap";
+        browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 401, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+          body: Buffer.from('{"error":"unauthorized"}').toString("base64") }, session).catch(() => {});
+      } else if (faultMode === "429tap" && /"op":"tap"/.test(body)) {
+        faultMode = "";
+        browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+          body: Buffer.from('{"error":"rate"}').toString("base64") }, session).catch(() => {});
+      } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/act", requestStage: "Request" }] });
+    await selectAround("#second");
+    await sleep(1200);
+    await inShell(`(() => { const b = document.getElementById("chat-text"); b.value = ""; b.dispatchEvent(new Event("input")); b.focus(); return true; })()`);
+    await send("Input.insertText", { text: "make it green" });
+    await sleep(700);
+    await click(await center("#chat-send"));
+    await until(async () => (await shown("chat")) && (await lineNow()).endsWith("copy it before you reload."), "401 command back", 8000);
+    await inFrame(`c3.chat("one").then(() => c3.chat("two", { title: "Two", choices: ["OK"] })).then(() => true, () => true)`);
+    await until(async () => (await text("chat-title")) === "Two", "thread on two with choice");
+    await sleep(700);
+    await inShell(`document.querySelector("#chat-choices button").scrollIntoView({ block: "center" }), true`);
+    await sleep(200);
+    await click(await center("#chat-choices button"));
+    await until(() => faultMode === "", "refused tap handled", 5000);
+    await sleep(200);
+    const lineAfterBadTap = await lineNow();
+    stopFault();
+    await send("Fetch.disable");
+    report(lineAfterApprove === notSentBack && cardAfterApprove.isShown && cardAfterApprove.text === notSentBack
+      && lineAfterBadTap.endsWith("copy it before you reload."), "choicekeep",
+    `after Approve -> line "${lineAfterApprove}", shut -> card "${cardAfterApprove.text}"; refused tap over 401 -> line still "${lineAfterBadTap}"`);
+    await tidyBack();
+  }
 
   // A resend with files is one act per file: only C3 taking the last (so all of them) ends the card. C3 takes the first
   // file and refuses the second: the card still says "Not sent" once the page moves the sheet (resendpart); taken whole,
@@ -1533,6 +1761,182 @@ try {
   `"Not sent" on part two, the owner sent "make it green" with two files from its thread, C3 took both -> at the session ${JSON.stringify(whole.sent)}, `
     + `the line "${whole.line}", tray ${JSON.stringify(whole.tray)}; the page switched the sheet to part one -> card `
     + `${whole.card.isShown ? `SHOWN "${whole.card.text}"` : "hidden"}; part two's thread again -> line "${whole.reopened}"`);
+
+  // After a 429 command, the owner resends a photo with words from the thread and gets 401. Both the card (when
+  // the page shuts the sheet) and the reopened thread show the full 401 line with the keep-files clause, not stale 429.
+  {
+    await shutThenPageOpensTwo({ title: "Two" });
+    const stop401File = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (/\/file$/.test(params.request.url)) {
+        browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 401, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+          body: Buffer.from('{"error":"unauthorized"}').toString("base64") }, session).catch(() => {});
+      } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/file", requestStage: "Request" }] });
+    const { root } = await send("DOM.getDocument", {});
+    const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#chat-file" });
+    await send("DOM.setFileInputFiles", { nodeId, files: [twoFiles[0]] });
+    await until(async () => (await trayNames()).length === 1, "one photo in tray for filefail");
+    await sleep(700);
+    await click(await center("#chat-send"));
+    const want401Files = "Not sent: signed out, reload to sign in. Your text and files are back: to keep them, sign in again in another tab and send them before you reload.";
+    await until(async () => (await lineNow()) === want401Files, "401 file refusal line", 8000).catch(() => {});
+    stop401File();
+    await send("Fetch.disable");
+    await inFrame(`c3.chat(null).then(() => true, () => true)`);
+    await until(async () => !(await shown("chat")), "page shut sheet after 401 file");
+    await sleep(300);
+    const card401File = await cardNow();
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(async () => (await text("chat-title")) === "Two", "page reopened two after 401 file");
+    const reopen401File = await lineNow();
+    report(card401File.isShown && card401File.text === want401Files && reopen401File === want401Files, "filefail",
+      `401 photo resend after 429 command -> shut card "${card401File.text}", reopened "${reopen401File}"`);
+    await tidyBack();
+  }
+
+  // Three files with the second refused leaves b.png and c.png in the tray and keeps the card; once the owner removes
+  // both with an empty box, the card and line end; if words remain in the box, the card stays.
+  {
+    const threeFiles = [pngNamed("a.png"), pngNamed("b.png"), pngNamed("c.png")];
+    await shutThenPageOpensTwo({ title: "Two" });
+    let count = 0;
+    const stop2nd = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (/\/file$/.test(params.request.url) && ++count === 2) {
+        browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+          body: Buffer.from('{"error":"rate"}').toString("base64") }, session).catch(() => {});
+      } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/file", requestStage: "Request" }] });
+    const { root } = await send("DOM.getDocument", {});
+    const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#chat-file" });
+    await send("DOM.setFileInputFiles", { nodeId, files: threeFiles });
+    await until(async () => (await trayNames()).length === 3, "three files in tray");
+    await sleep(700);
+    await click(await center("#chat-send"));
+    await until(async () => count >= 2 && (await lineNow()) === notSent, "second of three files refused", 8000);
+    stop2nd();
+    await send("Fetch.disable");
+    const midTray = await trayNames();
+    await inFrame(`c3.chat(null).then(() => true, () => true)`);
+    await until(async () => !(await shown("chat")), "page shut sheet after mid refusal");
+    const midCard = await cardNow();
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(async () => (await text("chat-title")) === "Two", "page reopened two for drop");
+    await sleep(700);
+    await click(await center("#chat-tray li .drop")); // drop b.png
+    await until(async () => (await trayNames()).length === 1, "b.png dropped");
+    await sleep(200);
+    await click(await center("#chat-tray li .drop")); // drop c.png (tray and box now empty)
+    await until(async () => (await trayNames()).length === 0, "c.png dropped");
+    await click(await center("#chat-close"));
+    await until(async () => !(await shown("chat")), "owner shut sheet after dropping all");
+    const cardAfterDrop = await cardNow();
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(async () => (await text("chat-title")) === "Two", "reopened two after drop");
+    const lineAfterDrop = await lineNow();
+    await tidyBack();
+    // Variant: words still in box when the last returned file is removed -> card stays.
+    await shutThenPageOpensTwo({ title: "Two" });
+    count = 0;
+    const stop2ndB = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (/\/file$/.test(params.request.url) && ++count === 2) {
+        browser.send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+          body: Buffer.from('{"error":"rate"}').toString("base64") }, session).catch(() => {});
+      } else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/file", requestStage: "Request" }] });
+    const { root: rB } = await send("DOM.getDocument", {});
+    const { nodeId: nB } = await send("DOM.querySelector", { nodeId: rB.nodeId, selector: "#chat-file" });
+    await send("DOM.setFileInputFiles", { nodeId: nB, files: twoFiles });
+    await until(async () => (await trayNames()).length === 2, "two files for words-kept variant");
+    await sleep(700);
+    await click(await center("#chat-send"));
+    await until(async () => count >= 2 && (await lineNow()) === notSent, "second file refused for words-kept variant", 8000);
+    stop2ndB();
+    await send("Fetch.disable");
+    await inShell(`(() => { const b = document.getElementById("chat-text"); b.focus(); return true; })()`);
+    await send("Input.insertText", { text: "still here" });
+    await sleep(700);
+    await click(await center("#chat-tray li .drop"));
+    await until(async () => (await trayNames()).length === 0, "returned file dropped with words in box");
+    await inFrame(`c3.chat(null).then(() => true, () => true)`);
+    await until(async () => !(await shown("chat")), "page shut sheet with words still in box");
+    const cardWithWords = await cardNow();
+    report(JSON.stringify(midTray) === '["b.png","c.png"]' && midCard.isShown && !cardAfterDrop.isShown && lineAfterDrop === ""
+      && cardWithWords.isShown, "resenddrop",
+    `3 files, 2nd refused -> tray ${JSON.stringify(midTray)}, card ${midCard.isShown}; dropped both with empty box -> card ${cardAfterDrop.isShown}, reopened "${lineAfterDrop}"; `
+      + `dropped with words in box -> card ${cardWithWords.isShown}`);
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(() => shown("chat"), "reopen two to tidy");
+    await tidyBack();
+  }
+
+  // A voice note sent on the part ends its "Not sent" card and kept line once box and tray are empty (thread mic
+  // and docked mic), while a docked note aimed at a part that still holds words leaves the card.
+  {
+    await shutThenPageOpensTwo({ title: "Two" });
+    await inShell(`(() => { const b = document.getElementById("chat-text"); b.value = ""; b.dispatchEvent(new Event("input")); return true; })()`);
+    await sleep(700); // mic appeared and settled
+    const beforeThread = received().length;
+    await click(await center("#chat-mic"));
+    await until(async () => (await micPressed()) === "true", "thread voice resend recording", 5000);
+    await sleep(900);
+    await click(await center("#chat-mic"));
+    await until(() => received().length > beforeThread, "thread voice resend at session", 15000);
+    await sleep(300);
+    await inFrame(`c3.chat(null).then(() => true, () => true)`);
+    await until(async () => !(await shown("chat")), "page shut sheet after voice resend");
+    const cardAfterThreadVoice = await cardNow();
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(async () => (await text("chat-title")) === "Two", "reopen two after voice resend");
+    const lineAfterThreadVoice = await lineNow();
+    await tidyBack();
+    // Docked mic while part two still holds draft words -> card STAYS; once box is emptied -> docked mic ENDS card.
+    await refusedCommandOnTwo();
+    await sleep(700);
+    await click(await center("#chat-close")); // "make it green" still in part two's draft!
+    await until(async () => !(await shown("chat")), "owner shut bar with draft kept");
+    await inFrame(`c3.focus("two", { dock: { x: 90, y: 230, width: 52, height: 52 }, hasText: false }).then(() => true, () => true)`);
+    await until(() => shown("mic"), "docked mic on part two with draft", 5000);
+    await sleep(900);
+    const beforeDockDraft = received().length;
+    await click(await center("#mic"));
+    await until(async () => (await inShell(`document.getElementById("mic").ariaPressed`)) === "true", "docked recording with draft", 5000);
+    await sleep(900);
+    await click(await center("#mic"));
+    await until(() => received().length > beforeDockDraft, "docked note with draft at session", 15000);
+    await sleep(400);
+    const cardAfterDockDraft = await cardNow();
+    // Empty part two's box and close (card stays), then record docked on part two -> card ends!
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(() => shown("chat"), "reopen two to empty draft");
+    await inShell(`(() => { const b = document.getElementById("chat-text"); b.value = ""; b.dispatchEvent(new Event("input")); return true; })()`);
+    await sleep(700);
+    await click(await center("#chat-close"));
+    await until(async () => !(await shown("chat")), "close two with empty draft");
+    await sleep(900);
+    const beforeDockEmpty = received().length;
+    await click(await center("#mic"));
+    await until(async () => (await inShell(`document.getElementById("mic").ariaPressed`)) === "true", "docked recording on empty part", 5000);
+    await sleep(900);
+    await click(await center("#mic"));
+    await until(() => received().length > beforeDockEmpty, "docked note on empty part at session", 15000);
+    await sleep(400);
+    const cardAfterDockEmpty = await cardNow();
+    await inFrame(`(c3.focus(null), true)`);
+    await inFrame(`c3.chat("two", { title: "Two" }).then(() => true, () => true)`);
+    await until(async () => (await text("chat-title")) === "Two", "reopen two after empty docked note");
+    const lineAfterDockEmpty = await lineNow();
+    report(!cardAfterThreadVoice.isShown && lineAfterThreadVoice === "" && cardAfterDockDraft.isShown
+      && !cardAfterDockEmpty.isShown && lineAfterDockEmpty === "", "voiceresend",
+    `thread voice resend -> card ${cardAfterThreadVoice.isShown}, line "${lineAfterThreadVoice}"; docked with draft -> card ${cardAfterDockDraft.isShown}; `
+      + `docked on empty part -> card ${cardAfterDockEmpty.isShown}, line "${lineAfterDockEmpty}"`);
+    await tidyBack();
+  }
 
   // A resend ends only the "Not sent" that showed when the owner sent it: while it is on its way (held), the owner marks
   // the part again and speaks a command C3 refuses; C3 then takes the resend, and the newer card stays (wrongcard).
@@ -1603,7 +2007,7 @@ try {
   await sleep(300);
   const recOpen = { notice: (await shown("toast")) ? await text("toast") : "", card: await cardNow(), title: await text("chat-title"), recording: await micPressed() };
   for (let i = 0; i < 3 && (await micPressed()) === "true"; i++) { await click(await center("#chat-cancel")); await sleep(500); }
-  report(cardOverOne.isShown && recOpen.recording === "true" && recOpen.notice === "Stop recording first." && recOpen.card.isShown && recOpen.card.text === notSent
+  report(cardOverOne.isShown && recOpen.recording === "true" && recOpen.notice === "Stop recording first." && recOpen.card.isShown && recOpen.card.text === notSentBack
     && recOpen.title === "One", "openrec",
   `"Not sent" on part two (card ${cardOverOne.isShown ? "shown" : "HIDDEN"} over part one's sheet), the owner recording there (${recOpen.recording}), pressed the card's "Open the chat" -> `
     + `notice "${recOpen.notice}", sheet "${recOpen.title}", card ${recOpen.card.isShown ? `"${recOpen.card.text}"` : "HIDDEN"}`);
@@ -1867,16 +2271,18 @@ try {
   await inFrame(`(() => { let n = 0; window.__recStorm = setInterval(() => c3.focus("one", { dock: { x: 30 + (n++ % 2) * 120, y: 230 + (n % 3) * 40, width: 52, height: 52 }, hasText: false })
     .catch(() => {}), 300); return true; })()`);
   await sleep(1300);
+  const stormChat = await inFrame(`c3.chat("one", { title: "Hijack" }).then(() => "opened", (error) => error.message)`);
+  const stormChatShown = await shown("chat");
   const stormMic = await boxNow("mic");
   await press(stormSpot);
   await until(() => voiceNotesSince(stormFrom).length > 0, "the docked voice note", 10000).catch(() => {});
-  const recStorm = { began: stormBegan, during: stormMic, recording: await dockRecording(), sent: voiceNotesSince(stormFrom) };
+  const recStorm = { began: stormBegan, during: stormMic, chat: stormChat, chatShown: stormChatShown, recording: await dockRecording(), sent: voiceNotesSince(stormFrom) };
   await inFrame(`(clearInterval(window.__recStorm), true)`);
   await cancelDocked();
   await inFrame(`c3.focus(null).then(() => true, () => true)`);
-  report(recStorm.began === recStorm.during && !recStorm.recording && recStorm.sent.length === 1 && /^\[board plan · one · msg \d+\] Voice note:/.test(recStorm.sent[0]), "dockrecstorm",
-    `a docked recording (mic ${recStorm.began}); the page docks elsewhere every 300 ms -> mic ${recStorm.during}; the owner's first tap on the mic -> recording ${recStorm.recording}, `
-    + `at the session ${JSON.stringify(recStorm.sent)}`);
+  report(recStorm.began === recStorm.during && recStorm.chat === "recording" && !recStorm.chatShown && !recStorm.recording && recStorm.sent.length === 1 && /^\[board plan · one · msg \d+\] Voice note:/.test(recStorm.sent[0]), "dockrecstorm",
+    `a docked recording (mic ${recStorm.began}); the page docks elsewhere every 300 ms and calls c3.chat("one") -> mic ${recStorm.during}, chat ${recStorm.chat} (shown ${recStorm.chatShown}); `
+    + `the owner's first tap on the mic -> recording ${recStorm.recording}, at the session ${JSON.stringify(recStorm.sent)}`);
   if (await shown("narration")) await click(await center("#narration-close"));
 
   // The page's quote never reaches the Magic Pencil's command bar: the bar neither shows nor sends it, and it waits for the

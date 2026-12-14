@@ -329,7 +329,7 @@ func TestADockedRecordingKeepsItsDock(t *testing.T) {
 	start := functionBody(t, shell, "async function startRecording(")
 	if !strings.Contains(start, "const opening = { part, started: performance.now(), isOpening: true, dock: composer.dock, stop: () => {") ||
 		!strings.Contains(start, "recording = record(part, stream, opening.dock);") ||
-		!strings.Contains(functionBody(t, shell, "function record("), "return { part, started, isOpening: false, sel, dock, stop: finish };") {
+		!strings.Contains(functionBody(t, shell, "function record("), "const handle = { part, started, isOpening: false, sel, dock, stop: finish };") {
 		t.Error("a recording doesn't keep the dock it began with")
 	}
 	if !strings.Contains(functionBody(t, shell, "function micBox("), "const dock = (recording ? recording.dock : composer.dock) ?? corner;") {
@@ -553,7 +553,7 @@ func TestASheetButtonTakesOnlyASettledPress(t *testing.T) {
 	finish := functionBody(t, shell, "async function finishPencil(")
 	if !strings.Contains(finish, "if (selected?.key === key) {\n        if (isMine()) stopPencil();") ||
 		!strings.Contains(finish, "} else if (recording?.sel === sel) {") ||
-		!strings.Contains(functionBody(t, shell, "function record("), "return { part, started, isOpening: false, sel, dock, stop: finish };") {
+		!strings.Contains(functionBody(t, shell, "function record("), "const handle = { part, started, isOpening: false, sel, dock, stop: finish };") {
 		t.Error("a refused selection whose shape was put down is never told, and a recording into it goes on")
 	}
 	if !strings.Contains(finish, "recording.stop(true);\n        if (chat?.part === part) settleSheet();") {
@@ -750,17 +750,28 @@ func TestAReplyPickWhileAnAreaIsMarkedIsRefused(t *testing.T) {
 	}
 }
 
-// A command that went with the held selection spends the part's reply when
-// that is the selection, also when C3 took the selection after a recording
-// into it began (the recording bound the reply it found then). Otherwise the
-// owner's next comment in the part, or a note on the docked mic, goes as a
-// second command on the old area, its crop included. It runs before closeChat,
-// which lets go of the selection.
+// Any send that went with the held selection (a command, a thread comment or
+// tray, or a thread or docked voice note) spends the part's reply when that is
+// the selection, also when C3 took the selection after a recording into it
+// began (matched by key, since finishPencil replaces the selection object once
+// C3 gives it an id). Otherwise a later send on the part goes as a second
+// command on the old area, its crop included. In sentCommand it runs before
+// closeChat, which lets go of the selection.
 func TestACommandSpendsItsSelectionAsThePartsReply(t *testing.T) {
-	sent := functionBody(t, readPage(t, "board.js"), "function sentCommand(")
-	spend := "if (selected?.part === part && selected.id && replies.get(part) === selected.id) replies.delete(part);"
-	if !strings.Contains(sent, spend) || strings.Index(sent, spend) > strings.Index(sent, "closeChat();") {
+	shell := readPage(t, "board.js")
+	spend := functionBody(t, shell, "function spendSelection(")
+	if !strings.Contains(spend, "if (selected?.part === part && selected.id && replies.get(part) === selected.id) replies.delete(part);") ||
+		!strings.Contains(spend, "if (drawing?.isDrawn) stopPencil();") || !strings.Contains(spend, "selected = null;") {
+		t.Error("spendSelection doesn't clear the selection as the part's reply and put its shape down")
+	}
+	sent := functionBody(t, shell, "function sentCommand(")
+	if !strings.Contains(sent, "spendSelection(part);") || strings.Index(sent, "spendSelection(part);") > strings.Index(sent, "closeChat();") {
 		t.Error("a command sent with the marked area leaves the area as the part's reply")
+	}
+	if !strings.Contains(functionBody(t, shell, "async function sendText("), "else if (sel) spendSelection(part);") ||
+		!strings.Contains(functionBody(t, shell, "async function sendTrayItems("), "else if (sel) spendSelection(part);") ||
+		!strings.Contains(functionBody(t, shell, "function record("), "else if (sel && !isDropped && selected?.key === sel.key) spendSelection(part);") {
+		t.Error("a thread or docked send with the marked area leaves the area as the part's reply")
 	}
 }
 
@@ -813,11 +824,14 @@ func TestDroppingTheMarkedAreaRewordsTheBar(t *testing.T) {
 // whose card would cover the bar's title, ×, expand and close). It steps aside
 // for that sheet only: a sheet that opens on another part brings it back, as
 // drawNarration does, so the page can't take C3's "Not sent" off the screen
-// by moving the sheet; and the part's sheet, opening with no line of its own
-// kept, says what the card says, also when the card's own "Open the chat"
-// opens it. The owner's own words or files sent again on the part end the
-// card's "Not sent" once C3 took them all, and only the card that showed when
-// they were sent; a quick answer the page worded never ends it.
+// by moving the sheet; and the part's sheet keeps its failure record across
+// page switches and closes (falling back to the card's line when no record is
+// kept), also when the card's own "Open the chat" opens it. The owner's own
+// words, files or empty-part voice note sent again on the part, or dropping
+// the last returned file when the box is empty, end the card and kept failure
+// matched by identity; a quick answer or Approve never ends a send failure or
+// "Not sent" card, and the owner's own settled close ends the kept line only
+// once box and tray are empty.
 func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 	shell := readPage(t, "board.js")
 	if !strings.Contains(functionBody(t, shell, "function drawNarration("), "controls.narration.hidden = chat?.part === narration.part;") {
@@ -827,42 +841,88 @@ func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
       ? cardFailure(narration.part)`) {
 		t.Error("the card's \"Not sent\" and its part's sheet's are worded in two places")
 	}
+	if !strings.Contains(shell, "const notSentCard = (part) => (narration?.part === part && narration.phase === \"error\" ? narration : null);") {
+		t.Error("no single rule for the part's \"Not sent\" card")
+	}
+	cardStart := strings.Index(shell, "const cardFailure = (part) => {")
+	if cardStart < 0 {
+		t.Fatal("cardFailure helper missing from board.js")
+	}
+	cardFn := shell[cardStart:]
+	cardEnd := strings.Index(cardFn, "\n  };")
+	if cardEnd < 0 {
+		t.Fatal("cardFailure terminator missing from board.js")
+	}
+	cardFn = cardFn[:cardEnd]
+	if !strings.Contains(cardFn, "notSentCard(part)") {
+		t.Error("cardFailure doesn't use notSentCard(part)")
+	}
 	open := functionBody(t, shell, "function openChat(")
 	isNew, follows := strings.Index(open, "if (isNew) {"), strings.Index(open, "if (narration) controls.narration.hidden = narration.part === part;")
 	if isNew < 0 || follows < isNew || follows > strings.Index(open, "settleSheet(isNew)") {
 		t.Error("a sheet opening leaves the narration card over its own part's sheet, or hidden over another part's")
 	}
-	if says := strings.Index(open, "showChatError(failures.get(part) ?? cardFailure(part));"); says < isNew || says > follows {
-		t.Error("a part's sheet the card steps aside for doesn't say what the card says")
+	if says := strings.Index(open, `showChatError(isCommand ? "" : failureOf(part));`); says < isNew || says > follows || strings.Contains(open, "failures.delete(part)") {
+		t.Error("a part's sheet doesn't show failureOf(part), or openChat deletes the kept failure on open")
 	}
-	// The owner's own words or files on the part, once C3 took them, end what its card said of the last command, as they
-	// end the line, so a resend from the part's thread leaves no "Not sent" to come back. A send C3 refused again, or a
-	// tap on a quick answer the page worded, leaves the card: it still says so once the sheet shuts or moves.
+	if !strings.Contains(functionBody(t, shell, "function notifyHiddenFailure("), "pendingActs.get(part)?.ends?.record === kept || sendingTrays.has(part)") {
+		t.Error("notifyHiddenFailure fires while the owner's retry is in flight")
+	}
+	// The owner's own words, files or voice note on the part, once C3 took them, end the captured failure record and card
+	// matched by identity. A quick answer or Approve never ends a send failure or "Not sent" card.
 	deliver := functionBody(t, shell, "async function deliver(")
 	sent, ends := strings.Index(deliver, "const { value, error } = await post();"),
-		strings.Index(deliver, "if (!error && pending.ends && narration === pending.ends) hideNarration();")
-	if sent < 0 || ends < sent {
-		t.Error("a part's \"Not sent\" card outlives the owner's resend that C3 took, or ends before C3 answers it")
+		strings.Index(deliver, "if (!error && pending.ends) endFailure(part, pending.ends);")
+	if sent < 0 || ends < sent || !strings.Contains(deliver, `showChatError(pending.ends || pending.file ? "" : failureOf(part));`) ||
+		strings.Contains(deliver, "failures.delete(part)") {
+		t.Error("deliver clears a kept failure prematurely or doesn't end pending.ends after post()")
 	}
-	// The send names the card it ends: the part's "Not sent" card as the owner sent, never a newer command's that C3
-	// refused while the send was on its way; with files, only the last one names it, so C3 must take them all.
-	if !strings.Contains(shell, `const notSentCard = (part) => (narration?.part === part && narration.phase === "error" ? narration : null);`) {
-		t.Error("no single rule for the part's \"Not sent\" card")
+	endFn := functionBody(t, shell, "function endFailure(")
+	if !strings.Contains(endFn, "if (ends.record && failures.get(part) === ends.record) failures.delete(part);") ||
+		!strings.Contains(endFn, "if (ends.card && narration === ends.card) hideNarration();") ||
+		!strings.Contains(endFn, "if (chat?.part === part) showChatError(failureOf(part));") {
+		t.Error("endFailure doesn't match the kept record and card by identity")
 	}
 	text := functionBody(t, shell, "async function sendText(")
-	if !strings.Contains(text, "const ends = notSentCard(part);") || !strings.Contains(text, "deliver(part, { text, ref, ends }, ") ||
-		strings.Index(text, "const ends = notSentCard(part);") > strings.Index(text, "if (isCommand) sentCommand(part);") {
-		t.Error("the owner's words sent again end a card other than the one that showed as they were sent")
+	if !strings.Contains(text, "const ends = { card: notSentCard(part), record: failures.get(part) ?? null };") || !strings.Contains(text, "deliver(part, { text, ref, ends }, ") {
+		t.Error("the owner's words sent again don't capture the part's Not sent card and kept failure")
 	}
 	tray := functionBody(t, shell, "async function sendTrayItems(")
-	if !strings.Contains(tray, "const ends = notSentCard(part);") || !strings.Contains(tray, "...(index === items.length - 1 && { ends })") ||
-		strings.Index(tray, "const ends = notSentCard(part);") > strings.Index(tray, "if (isCommand) sentCommand(part);") {
-		t.Error("a resend's first file ends the card's \"Not sent\" though C3 may refuse a later one")
+	if !strings.Contains(tray, "const ends = { card: notSentCard(part), record: failures.get(part) ?? null };") {
+		t.Error("the tray's send doesn't capture the part's Not sent card")
 	}
-	if !strings.Contains(functionBody(t, shell, "async function choose("), "deliver(part, { text: choice }, ") {
-		t.Error("a tap on the page's quick answer ends the card's \"Not sent\"")
+	if !strings.Contains(tray, "...(index === items.length - 1 && { ends })") {
+		t.Error("a file before the last names the card, so C3 may refuse a later one")
 	}
-	// The card's own "Open the chat" opens its part's sheet before the card goes, so that sheet says what it said.
+	if !strings.Contains(tray, "if (error) return giveBackFrom(index, error);") {
+		t.Error("sendTrayItems doesn't stop at the first refused file")
+	}
+	choose := functionBody(t, shell, "async function choose(")
+	if !strings.Contains(choose, `const ends = kept?.kind === "tap" ? { record: kept } : null;`) || strings.Contains(choose, "notSentCard") {
+		t.Error("a tap on the page's quick answer can end a send failure or the card's \"Not sent\"")
+	}
+	approve := functionBody(t, shell, "async function approveReply(")
+	if !strings.Contains(approve, `const ends = kept?.kind === "approve" ? { record: kept } : null;`) ||
+		!strings.Contains(approve, "else if (chat?.part === part) showChatError(failureOf(part));") {
+		t.Error("Approve clears a send failure or the card's \"Not sent\"")
+	}
+	// A voice note on an empty part ends its Not sent card and kept failure once C3 takes it; removing the last returned
+	// file when the box is empty does too; the owner's own settled close clears the kept line once box and tray are empty.
+	if !strings.Contains(functionBody(t, shell, "function record("), "const ends = !isDropped && !last.segment && isPartEmpty(part) ? { card: notSentCard(part), record: failures.get(part) ?? null } : null;") ||
+		!strings.Contains(functionBody(t, shell, "async function upload("), "if (ends) endFailure(part, ends);") {
+		t.Error("a voice note on an empty part doesn't end its Not sent card and kept failure, or ends it while words/files wait")
+	}
+	if !strings.Contains(functionBody(t, shell, "function dropFromTray("), "if (kept?.isFilesBack && isPartEmpty(part)) endFailure(part, { card: kept.card, record: kept });") {
+		t.Error("dropping the last returned file leaves the part's Not sent card and line")
+	}
+	closeOwner := functionBody(t, shell, "function closeByOwner(")
+	if !strings.Contains(closeOwner, "if (isSettled && isEmpty) {") || !strings.Contains(closeOwner, "failures.delete(part);") ||
+		!strings.Contains(shell, `controls.chatClose.addEventListener("click", () => closeByOwner());`) ||
+		!strings.Contains(shell, "else if (chat) closeByOwner(performance.now() >= sheetSettlesAt);") {
+		t.Error("owner close doesn't gate clearing the kept failure on settled press and empty box/tray")
+	}
+	// The card's own "Open the chat" opens its part's sheet before the card goes, persists only an error card's failure,
+	// and keeps the card when refused while recording.
 	start := strings.Index(shell, `controls.narrationOpen.addEventListener("click", () => {`)
 	if start < 0 {
 		t.Fatal(`no "Open the chat" handler on the card`)
@@ -872,9 +932,9 @@ func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 	if opens, goes := strings.Index(card, "openChat(part, null, { isOwners: true })"), strings.Index(card, "hideNarration();"); opens < 0 || goes < opens {
 		t.Error("the card's \"Open the chat\" ends the card before its part's sheet can say what it said")
 	}
-	// Refused (the owner records on another part), no sheet says it: the card stays.
-	if !strings.Contains(card, `if (problem) notify("Stop recording first.", false);`) || !strings.Contains(card, "\n    else hideNarration();") {
-		t.Error("the card's \"Open the chat\", refused while recording, still ends the card")
+	if !strings.Contains(card, `if (problem) notify("Stop recording first.", false);`) || !strings.Contains(card, "const card = part ? notSentCard(part) : null;") ||
+		!strings.Contains(card, "if (card && !failures.has(part)) {") {
+		t.Error("the card's \"Open the chat\" loses an error card's line, stores one for an answered card, or hides on refusal")
 	}
 }
 
@@ -883,7 +943,9 @@ func TestTheNarrationCardNeverLiesOverItsPartsSheet(t *testing.T) {
 // shell holds the part between them. So until the last file is through (or
 // one is refused) the part's Send, Enter and quick answers send nothing, and
 // no later words go between the caption and the files or end a "Not sent" a
-// later file may still earn. Once the tray is through, the sheet is drawn again.
+// later file may still earn. The sheet is redrawn before awaiting the selection
+// or caption so choices, pickers and tray reflect the wait immediately, and
+// redrawn again once the tray is through.
 func TestATrayOnItsWayHoldsItsPart(t *testing.T) {
 	shell := readPage(t, "board.js")
 	if !strings.Contains(functionBody(t, shell, "function drawComposer("),
@@ -896,6 +958,11 @@ func TestATrayOnItsWayHoldsItsPart(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function drawChat("), "button.disabled = state.closed || Boolean(pending) || sendingTrays.has(part);") ||
 		!strings.Contains(functionBody(t, shell, "async function choose("), "if (state.closed || pendingActs.has(part) || sendingTrays.has(part)) return;") {
 		t.Error("a quick answer is drawn live, or taken, while the part's tray is on its way")
+	}
+	tray := functionBody(t, shell, "async function sendTrayItems(")
+	draw, resolve := strings.Index(tray, "drawChat();"), strings.Index(tray, "await resolveSelectionRef(")
+	if draw < 0 || resolve < 0 || draw > resolve {
+		t.Error("sendTrayItems doesn't redraw the sheet before awaiting resolveSelectionRef, leaving choices, pickers and tray live")
 	}
 	if !strings.Contains(functionBody(t, shell, "async function sendTray("), "sendingTrays.delete(part);\n      drawChat();") {
 		t.Error("the sheet keeps its tray-time state once the tray is through")
@@ -919,10 +986,11 @@ func TestTheCommandBarNeverCarriesThePagesQuote(t *testing.T) {
 		t.Error("a command sends the page's quote, or spends it")
 	}
 	back := functionBody(t, shell, "function giveBack(")
-	if !strings.Contains(text, "giveBack(part, { text, quote, ref: finalRef, isQuoteJudged: true }, error, isCommand);") ||
+	if !strings.Contains(text, `giveBack(part, { text, quote, ref: finalRef, isQuoteJudged: true }, error, isCommand, "Not sent", ends);`) ||
 		!strings.Contains(back, `const isQuoteLeftOut = isQuoteJudged && Boolean(quote) && error === "invalid";`) ||
 		!strings.Contains(back, "if (quote && !isQuoteLeftOut && !quotes.has(part)) quotes.set(part, quote);") ||
-		!strings.Contains(back, `if (ref && (error !== "invalid" || isQuoteLeftOut) && !replies.has(part)) replies.set(part, ref);`) ||
+		!strings.Contains(back, `if (ref && (error !== "invalid" || isQuoteLeftOut)) {`) ||
+		!strings.Contains(back, "else if (!replies.has(part)) replies.set(part, ref);") ||
 		!strings.Contains(functionBody(t, shell, "function tellFailure("), `isQuoteLeftOut ? " The page's quote was left out." : ""`) {
 		t.Error("a page quote C3 refused comes back, so every send on the part is refused, or the owner isn't told it was left out")
 	}
@@ -931,19 +999,19 @@ func TestTheCommandBarNeverCarriesThePagesQuote(t *testing.T) {
 	}
 }
 
-// While the mic records, the page can't redraw the sheet (it already can't
-// switch or shut it): its buttons never wait on a change the page made then,
-// so Cancel and the mic take the owner's first press, and no quote the page
-// gives then rides a later comment. The quote row is decided in one place,
-// hidden in the command bar and while recording. A tool that is out lays its
-// layer over the page and the sheet: a bar the owner opens, or a recording,
-// puts it down first.
+// While the mic records, the page can't open, switch, shut or redraw the sheet:
+// a docked recording stays in view, the sheet's buttons never wait on a change
+// the page made then, so Cancel and the mic take the owner's first press, and
+// no quote the page gives then rides a later comment. The quote row is decided
+// in one place, hidden in the command bar and while recording. A tool that is
+// out lays its layer over the page and the sheet: a bar the owner opens, or a
+// recording, puts it down first.
 func TestThePageCantRedrawTheSheetWhileItRecords(t *testing.T) {
 	shell := readPage(t, "board.js")
 	open := functionBody(t, shell, "function openChat(")
-	refusal := strings.Index(open, `if (recording && !isNew && !isOwners) return "recording";`)
+	refusal := strings.Index(open, `if (recording && (part !== recording.part || !isOwners)) return "recording";`)
 	if refusal < 0 || refusal > strings.Index(open, "if (quote) quotes.set(part, quote);") || refusal > strings.Index(open, "chat = { part,") {
-		t.Error("the page can redraw the sheet, or change its quote, while the mic records")
+		t.Error("the page can open, switch or redraw the sheet, or change its quote, while the mic records")
 	}
 	if !strings.Contains(functionBody(t, shell, "function drawQuote("), `const quote = chat.isCommand || recording ? "" : quotes.get(chat.part) ?? "";`) ||
 		!strings.HasPrefix(strings.TrimSpace(strings.SplitN(functionBody(t, shell, "function drawComposer(")+"\n", "\n", 3)[1]), "drawQuote();") ||
@@ -1010,28 +1078,52 @@ func TestChatRefusalsSayWhyInWords(t *testing.T) {
 			t.Errorf("the chat's and the voice note's refusals don't both say %s", reason)
 		}
 	}
+	for _, reason := range []string{`forbidden: "C3 refused it"`, `conflict: "C3 refused it"`, `unavailable: "C3 couldn't take it, try again"`} {
+		if !strings.Contains(chat, reason) {
+			t.Errorf("CHAT_REASONS lacks %s", reason)
+		}
+	}
+	if strings.Contains(chat, "unreadable:") {
+		t.Error("CHAT_REASONS defines unreadable, overriding VOICE_REASONS on voice command cards")
+	}
+	if regexp.MustCompile(`\?\?\s*error\b`).MatchString(shell) {
+		t.Error("board.js falls back to C3's raw rule word instead of words")
+	}
 	if !strings.Contains(shell, `const textBack = (error) => (error === "unauthorized" ? "Your text is back in the box: copy it before you reload." : "Your text is back in the box.");`) {
 		t.Error("text given back after a signed-out refusal isn't told to be copied before the reload")
 	}
+	if !strings.Contains(shell, "const keepInTab = (what = \"them\") => `to keep ${what}, sign in again in another tab and send ${what} before you reload.`;") ||
+		!strings.Contains(shell, "const filesBack = (isText, verb = \"are back\") => `${isText ? `Your text and files ${verb}` : `Your files ${verb} in the tray`}: ${keepInTab()}`;") {
+		t.Error("signed out, files given back or waiting don't share one keep-in-tab sentence")
+	}
 	tell := functionBody(t, shell, "function tellFailure(")
-	if !strings.Contains(tell, "const back = isFilesBack && error === \"unauthorized\" ? filesBack(isTextBack) : isTextBack ? textBack(error) : \"\";") ||
-		!strings.Contains(tell, "const why = `${CHAT_REASONS[error] ?? error}.${isQuoteLeftOut ? \" The page's quote was left out.\" : \"\"}${back ? ` ${back}` : \"\"}`;") ||
-		!strings.Contains(functionBody(t, shell, "async function finishPencil("), "if (isTyped) failures.set(part, `${why} ${textBack(error)}`);") {
-		t.Error("a line that gives text back doesn't say what to do with it before a reload")
+	if !strings.Contains(tell, `const back = isFilesBack && error === "unauthorized" ? filesBack(isTextBack) : isTextBack ? textBack(error) : "";`) ||
+		!strings.Contains(tell, "const why = `${CHAT_REASONS[error] ?? \"C3 refused it\"}.${isQuoteLeftOut ? \" The page's quote was left out.\" : \"\"}${back ? ` ${back}` : \"\"}`;") {
+		t.Error("a line that gives text or files back doesn't say why in words and what to do before a reload")
 	}
 	pencil := functionBody(t, shell, "async function finishPencil(")
-	if !strings.Contains(pencil, "const typedWaits = `${why} What you typed waits in “${titleOf(part)}”${error === \"unauthorized\" ? \": copy it before you reload\" : \"\"}.`;") ||
-		!strings.Contains(pencil, "notify(isTyped ? typedWaits : why);") || !strings.Contains(pencil, "notify(isTyped && error === \"unauthorized\" ? typedWaits : why);") {
-		t.Error("signed out, a refused selection's notice says the typed words wait and to reload, not to copy them first")
+	if !strings.Contains(pencil, `const isFiled = error === "unauthorized" && trays.has(part);`) ||
+		!strings.Contains(pencil, `const back = isFiled ? filesBack(isTyped, "wait") : textBack(error);`) ||
+		!strings.Contains(pencil, "notify(isTyped || isFiled ? waits : why);") ||
+		!strings.Contains(pencil, `notify(error === "unauthorized" && (isTyped || isFiled) ? waits : why);`) {
+		t.Error("signed out, a refused selection doesn't name waiting files as well as typed words")
 	}
-	if !strings.Contains(shell, "const filesBack = (isText) => `${isText ? \"Your text and files are back\" : \"Your files are back in the tray\"}: to keep them, sign in again in another tab and send them before you reload.`;") ||
-		!strings.Contains(functionBody(t, shell, "function giveBack("), "tellFailure(part, what, error, Boolean(text), isFilesBack, isQuoteLeftOut);") {
-		t.Error("signed out, files given back to the tray are told to reload, which empties the tray")
+	if !strings.Contains(functionBody(t, shell, "function giveBack("), `tellFailure(part, what, error, { isTextBack: Boolean(text), isFilesBack, isQuoteLeftOut, kind: "send", card });`) {
+		t.Error("giveBack doesn't tellFailure with its send flags and card")
 	}
 	tray := functionBody(t, shell, "async function sendTrayItems(")
-	if !strings.Contains(tray, "giveBack(part, { text, ref: null, isFilesBack: true }, resolved.error, false, \"Selection not sent\");") ||
-		!strings.Contains(tray, "giveBack(part, { text: caption, ref: finalRef, isFilesBack: true }, error, isCommand);") {
+	if !strings.Contains(tray, `giveBack(part, { text, ref: null, isFilesBack: true }, resolved.error, false, "Selection not sent", ends);`) ||
+		!strings.Contains(tray, `giveBack(part, { text: caption, ref: finalRef, isFilesBack: true }, error, isCommand, "Not sent", ends);`) {
 		t.Error("a caller that puts files back in the tray doesn't say so")
+	}
+	// Signed out in the panel: names waiting drafts/files and how to keep them, recomputed when the panel opens; once C3
+	// takes an act from the tab again (comment, file or voice), the refused stream comes back.
+	if !strings.Contains(shell, "const signedOutLine = () => (hasWaiting() ? `Signed out. What you typed or attached waits only in this tab: ${keepInTab(\"it\")}` : REFUSALS[401]);") ||
+		!strings.Contains(shell, "if (refusedStatus === 401) controls.session.textContent = signedOutLine();") ||
+		!strings.Contains(functionBody(t, shell, "async function postAct("), "comeBack();") ||
+		!strings.Contains(functionBody(t, shell, "async function postFile("), "comeBack();") ||
+		!strings.Contains(functionBody(t, shell, "async function postVoice("), "comeBack();") {
+		t.Error("a signed-out panel doesn't name waiting work, or a refused tab doesn't reconnect once C3 takes an act")
 	}
 }
 
@@ -1058,12 +1150,28 @@ func TestAnOpenSheetTakesItsPartsNewHeading(t *testing.T) {
 }
 
 // A recording the session saw no part of ends without a line: a cancel sends
-// its "cancelled" line only once a part reached the session.
+// its "cancelled" line only once a part reached the session. A plain reply that
+// left the 500-line log mid-recording is dropped for both uploads and cancelled
+// lines (with one retry without ref on invalid, never for a selection), and a
+// refused comment's reply waits until a recording on that part ends.
 func TestACancelledRecordingNoPartOfWhichWentOutSendsNoLine(t *testing.T) {
 	shell := readPage(t, "board.js")
-	if !strings.Contains(functionBody(t, shell, "function record("), `(await Promise.all(sentParts)).some(Boolean) && sendUnsent(last, "cancelled")`) ||
+	rec := functionBody(t, shell, "function record(")
+	if !strings.Contains(rec, `(await Promise.all(sentParts)).some(Boolean)
+          && sendUnsent({ ...last, ref: liveReplyRef(sel, ref) }, "cancelled", Boolean(sel))`) ||
 		!strings.Contains(functionBody(t, shell, "async function upload("), "return Boolean(unsent.id);") {
-		t.Error("a cancelled recording sends its last part's line though no part of it went out")
+		t.Error("a cancelled recording sends its last part's line though no part of it went out, or keeps a stale plain ref")
+	}
+	if !strings.Contains(shell, "const liveReplyRef = (sel, ref) => (ref && (sel || logById.has(ref)) ? ref : undefined);") ||
+		!strings.Contains(functionBody(t, shell, "async function upload("), "let resolvedRef = liveReplyRef(sel, resolved.ref);") ||
+		!strings.Contains(functionBody(t, shell, "async function upload("), `if (sent.error === "invalid" && !sel && resolvedRef) {`) ||
+		!strings.Contains(functionBody(t, shell, "async function sendUnsent("), `if (sent.error === "invalid" && !isSelection && fields.ref) return post(undefined);`) {
+		t.Error("a voice note or unsent line loses itself when its plain reply leaves the log mid-recording")
+	}
+	if !strings.Contains(functionBody(t, shell, "function giveBack("), "if (recording?.part === part && !recording.isOpening) parkedReplies.set(recording, ref);") ||
+		!strings.Contains(rec, "const parked = parkedReplies.get(handle);") ||
+		strings.Index(rec, "spendSelection(part);") > strings.Index(rec, "const parked = parkedReplies.get(handle);") {
+		t.Error("giveBack restores a reply during a recording instead of parking it until the recording ends")
 	}
 }
 
@@ -1071,8 +1179,9 @@ func TestACancelledRecordingNoPartOfWhichWentOutSendsNoLine(t *testing.T) {
 // with, and a sent photo's blob URL is freed once its line leaves the tab's log.
 func TestTheShellLetsGoOfWhatItHasTold(t *testing.T) {
 	shell := readPage(t, "board.js")
-	if !strings.Contains(functionBody(t, shell, "function openCommand("), "failures.delete(part);") {
-		t.Error("a new command bar shows the part's old error")
+	if !strings.Contains(functionBody(t, shell, "function openCommand("), "if (isPartEmpty(part)) failures.delete(part);") ||
+		!strings.Contains(functionBody(t, shell, "function openCommand("), `showChatError("");`) {
+		t.Error("a new command bar shows the part's old error or fails to clear #chat-error")
 	}
 	if !strings.Contains(functionBody(t, shell, "function openCommand("), "if (problem && failure) failures.set(part, failure);") {
 		t.Error("a command bar that didn't open loses the part's unseen error")

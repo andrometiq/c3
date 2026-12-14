@@ -461,7 +461,7 @@ try {
 
   // 8. A comment that can't be sent comes back. C3 can't be reached (the connection drops on every try) while the owner
   // types the next one: both are in the box afterwards, the failed one first.
-  let actFault = null; // null: acts go through; "down": the connection drops; "rate": C3 answers 429; "signedout": 401
+  let actFault = null; // null: acts go through; "down": the connection drops; "rate": C3 answers 429; "signedout": 401; "unavailable": 500
   browser.onEvent(({ method, params, sessionId }) => {
     if (method !== "Fetch.requestPaused" || sessionId !== session) return;
     const reply = actFault === "down" ? send("Fetch.failRequest", { requestId: params.requestId, errorReason: "ConnectionClosed" })
@@ -469,6 +469,8 @@ try {
         responseHeaders: [{ name: "Content-Type", value: "application/json" }, { name: "Retry-After", value: "30" }], body: Buffer.from('{"error":"rate"}').toString("base64") })
       : actFault === "signedout" ? send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 401,
         responseHeaders: [{ name: "Content-Type", value: "application/json" }], body: Buffer.from('{"error":"unauthorized"}').toString("base64") })
+      : actFault === "unavailable" ? send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 500,
+        responseHeaders: [{ name: "Content-Type", value: "application/json" }], body: Buffer.from('{"error":"unavailable"}').toString("base64") })
         : send("Fetch.continueRequest", { requestId: params.requestId });
     reply.catch(() => {});
   });
@@ -512,6 +514,7 @@ try {
     && reopened.box === "please stop the deploy" && reopened.error === "Not sent: C3 can't be reached, try again. Your text is back in the box.", "givenshut",
   `sheet shut while sending -> notice "${shut.toast}" (kept in the panel: ${shut.notice === shut.toast}); reopened -> box "${reopened.box}", "${reopened.error}"`);
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await settled();
   await key("Escape");
   await until(async () => !(await isOpen()), "Escape to shut part 2's chat");
 
@@ -585,11 +588,73 @@ try {
   const kept = await sheet();
   report(refused.box === "third message" && refused.error === "Not sent: too many this minute, wait a moment. Your text is back in the box." && kept.box === "third message", "giverate",
     `429 -> box "${refused.box}", "${refused.error}"; shut and opened again -> box "${kept.box}"`);
-  actFault = null;
-  await send("Fetch.disable");
   await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await settled();
   await key("Escape");
   await until(async () => !(await isOpen()), "Escape to shut part 1's chat");
+
+  // 500 unavailable says so in words, never raw "unavailable".
+  actFault = "unavailable";
+  await inFrame(`c3.chat("1", { title: "One" }), true`);
+  await until(isOpen, "part 1's chat for unavailable");
+  await settled();
+  await click(await center("#chat-text"));
+  await send("Input.insertText", { text: "unavailable message" });
+  await key("Enter", "\r");
+  await until(async () => (await sheet()).error !== "", "the unavailable refusal", 8000).catch(() => {});
+  const unavail = await sheet();
+  report(unavail.box === "unavailable message" && unavail.error === "Not sent: C3 couldn't take it, try again. Your text is back in the box.", "giveunavail",
+    `500 unavailable -> box "${unavail.box}", "${unavail.error}"`);
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await settled();
+  await key("Escape");
+  await until(async () => !(await isOpen()), "Escape to shut part 1's chat after unavailable");
+
+  // A plain comment's "Not sent" line survives the page switching the sheet away (notifying once) and back; an unsettled
+  // Escape doesn't clear it, while the owner's settled close with an empty box does.
+  actFault = "rate";
+  await inShell(`document.getElementById("notice").textContent = "", true`);
+  await inFrame(`c3.chat("2", { title: "Two" }), true`);
+  await until(isOpen, "part 2's chat for hideplain");
+  await settled();
+  await click(await center("#chat-text"));
+  await send("Input.insertText", { text: "keep this failure" });
+  await key("Enter", "\r");
+  await until(async () => (await sheet()).error !== "", "the 429 on part 2", 8000).catch(() => {});
+  await inFrame(`c3.chat("1", { title: "One" }), true`);
+  await until(async () => (await sheet()).title === "One", "the page switching away to part 1");
+  await sleep(200);
+  const switchedNotice = (await sheet()).notice;
+  await inFrame(`c3.chat("2", { title: "Two" }), true`);
+  await until(async () => (await sheet()).title === "Two", "the page switching back to part 2");
+  const backTwo = await sheet();
+  // Empty the box, reopen unsettled and press Escape at once: an unsettled Escape shuts the sheet without ending the line.
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await inFrame(`c3.chat("1", { title: "One" }), true`);
+  await until(async () => (await sheet()).title === "One", "part 1 before unsettled Escape");
+  await inFrame(`c3.chat("2", { title: "Two" }), true`);
+  await until(async () => (await sheet()).title === "Two", "part 2 right before unsettled Escape", 5000, 10);
+  await key("Escape");
+  await until(async () => !(await isOpen()), "unsettled Escape to shut part 2");
+  await inFrame(`c3.chat("2", { title: "Two" }), true`);
+  await until(async () => (await sheet()).title === "Two", "part 2 reopened after unsettled Escape");
+  const afterUnsettledEsc = (await sheet()).error;
+  await settled();
+  await click(await center("#chat-close"));
+  await until(async () => !(await isOpen()), "the owner's settled close");
+  await inFrame(`c3.chat("2", { title: "Two" }), true`);
+  await until(async () => (await sheet()).title === "Two", "part 2 reopened after owner's settled close");
+  const afterOwnerClose = (await sheet()).error;
+  const rateLine = "Not sent: too many this minute, wait a moment. Your text is back in the box.";
+  report(switchedNotice === "Not sent in “Two”: too many this minute, wait a moment. Your text is back in the box."
+    && backTwo.error === rateLine && backTwo.box === "keep this failure"
+    && afterUnsettledEsc === rateLine && afterOwnerClose === "", "hideplain",
+  `page switched away -> notice "${switchedNotice}", switched back -> "${backTwo.error}" (box "${backTwo.box}"); `
+    + `empty box, unsettled Escape -> "${afterUnsettledEsc}"; settled close -> "${afterOwnerClose}"`);
+  actFault = null;
+  await send("Fetch.disable");
+  await key("Escape");
+  await until(async () => !(await isOpen()), "Escape to shut part 2's chat");
 
   // A file over 20 MB is refused by the tray and never leaves the browser; it leaves no tray behind, so nothing waits to
   // be sent (the mic, not Send) and the words typed next go as a comment, never dropped with the empty tray.
@@ -641,7 +706,48 @@ try {
     && command.ask === "Say or type what to change in the marked area.", "command",
     `the page refreshed the command bar's chat -> title "${command.title}", box "${command.placeholder}", line "${command.ask}"`);
   await inFrame(`window.__hijack = false, true`);
+  for (let i = 0; i < 2 && (await isOpen()); i++) { await key("Escape"); await sleep(200); }
+  await until(async () => !(await isOpen()), "Escape to shut the command bar");
+
+  // 10. Real sign-out via POST /logout while words and a picture wait in part 1: the panel names them and how to keep
+  // them, and once signed in again (in another tab) and sent, C3 takes the act, the refused stream reconnects on its
+  // own, "sending…" clears, the agent's answer arrives, and a second comment goes through.
+  await inFrame(`c3.chat("1", { title: "One" }), true`);
+  await until(isOpen, "part 1's chat for signedoutpanel");
+  await settled();
+  const { root: outRoot } = await send("DOM.getDocument", {});
+  const { nodeId: outInput } = await send("DOM.querySelector", { nodeId: outRoot.nodeId, selector: "#chat-file" });
+  await send("DOM.setFileInputFiles", { nodeId: outInput, files: [picture] });
+  await until(async () => (await trayCount()) === 1, "the picture in part 1's tray");
+  await click(await center("#chat-text"));
+  await send("Input.insertText", { text: "saved before logout" });
+  const logoutStatus = await inShell(`fetch("/logout", { method: "POST" }).then((r) => r.status)`);
+  await until(() => inShell(`document.body.dataset.mode === "offline" && document.getElementById("session").textContent.startsWith("Signed out.")`), "the tab signed out", 15000);
+  await click(await center("#status"));
+  await until(() => inShell(`document.getElementById("panel").matches(":popover-open")`), "the signed-out panel");
+  const panelOut = await inShell(`document.getElementById("session").textContent`);
   await key("Escape");
+  await until(() => inShell(`!document.getElementById("panel").matches(":popover-open")`), "Escape to shut the panel");
+  // Sign in again in another tab (second session cookie from the harness), then press Send.
+  await send("Network.setCookie", { ...cookies[1], url });
+  await settled();
+  await click(await center("#chat-send"));
+  await until(() => inShell(`["live", "typing"].includes(document.body.dataset.mode)`), "the refused stream to come back", 15000);
+  await until(async () => (await log()).some((entry) => entry.op === "file" && entry.text === "saved before logout"), "the sent file in the log", 10000);
+  const recoveredFile = (await log()).findLast((entry) => entry.op === "file" && entry.text === "saved before logout");
+  await until(async () => (await answers("1")).some((entry) => entry.reply_to === recoveredFile.id), "the agent's answer after sign-in", 10000);
+  const hasSending = await inShell(`[...document.querySelectorAll("#chat-lines .meta")].some((m) => m.textContent.includes("sending…"))`);
+  await settled();
+  await click(await center("#chat-text"));
+  await send("Input.insertText", { text: "after coming back" });
+  await key("Enter", "\r");
+  await until(async () => (await ownersActs("comment")).some((entry) => entry.text === "after coming back"), "a second comment after coming back", 10000);
+  const secondBack = (await ownersActs("comment")).findLast((entry) => entry.text === "after coming back");
+  await until(async () => (await answers("1")).some((entry) => entry.reply_to === secondBack.id), "the answer to the second comment", 10000);
+  report(logoutStatus === 204
+    && panelOut === "Signed out. What you typed or attached waits only in this tab: to keep it, sign in again in another tab and send it before you reload."
+    && !hasSending && Boolean(recoveredFile) && Boolean(secondBack), "signedoutpanel",
+  `POST /logout (${logoutStatus}) -> panel "${panelOut}"; signed in again and sent -> stream live, sending… gone ${!hasSending}, file msg ${recoveredFile?.id} answered, second comment msg ${secondBack?.id} answered`);
 
   report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
 } catch (error) {

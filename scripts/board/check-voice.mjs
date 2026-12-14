@@ -329,7 +329,7 @@ try {
   await sleep(300);
   await inFrame(`window.__stormAnswers = []; window.__n = 0; window.__storm = setInterval(() => c3.chat("1", { quote: "q" + (++window.__n) })
     .then(() => __stormAnswers.push("ok"), (e) => __stormAnswers.push(e.message)), 300); true`);
-  await sleep(1000);
+  await sleep(1200);
   const stormQuote = await inShell(`document.getElementById("chat-quote-row").hidden ? "" : document.getElementById("chat-quote").textContent`);
   await inFrame(`(clearInterval(window.__storm), true)`);
   await click(await center("#chat-cancel"));
@@ -639,6 +639,8 @@ try {
   await pickFile(second);
   await click(await center("#chat-send"));
   await until(async () => heldCaption !== null, "the long caption held on its way");
+  const gapBeforeType = await inShell(`({ choice: document.querySelector("#chat-choices button")?.disabled, attach: document.getElementById("chat-attach").disabled,
+    camera: document.getElementById("chat-camera").disabled, trayHidden: document.getElementById("chat-tray").hidden })`);
   await typeInSheet("also blue");
   const gapSend = await inShell(`(() => { const b = document.getElementById("chat-send"); return { hidden: b.hidden, disabled: b.disabled }; })()`);
   await inShell(`document.querySelector("#chat-choices button").scrollIntoView({ block: "center" }), true`); // above a long thread
@@ -656,15 +658,16 @@ try {
     tray: await inShell(`[...document.querySelectorAll("#chat-tray li .name")].map((n) => n.textContent)`) };
   stopHoldingCaption();
   await send("Fetch.disable");
-  report(gapSend.hidden === false && gapSend.disabled === true && gap.comments === 0 && gap.taps === 0 && captionEnd.comments === 1 && captionEnd.files === 1
+  report(gapBeforeType.choice === true && gapBeforeType.attach === true && gapBeforeType.camera === true && gapBeforeType.trayHidden === true
+    && gapSend.hidden === false && gapSend.disabled === true && gap.comments === 0 && gap.taps === 0 && captionEnd.comments === 1 && captionEnd.files === 1
     && captionEnd.error === "Not sent: too many this minute, wait a moment." && captionEnd.box === "also blue" && JSON.stringify(captionEnd.tray) === '["second.txt"]', "captionwait",
-    `a 6.5 KB caption with two files, C3 holding the caption -> the owner typed "also blue": Send ${JSON.stringify(gapSend)}; the quick answer, Send and Enter -> `
+    `a 6.5 KB caption with two files, C3 holding the caption -> before typing ${JSON.stringify(gapBeforeType)}; the owner typed "also blue": Send ${JSON.stringify(gapSend)}; the quick answer, Send and Enter -> `
     + `at C3 comments +${gap.comments}, taps +${gap.taps}, files +${gap.files}; C3 took the caption and the first file and refused the second -> comments +${captionEnd.comments}, `
     + `files +${captionEnd.files}, line "${captionEnd.error}", box "${captionEnd.box}", tray ${JSON.stringify(captionEnd.tray)}`);
   // What came back leaves the sheet as the next checks expect it: no tray, an empty box, no quick answers.
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   await settled();
   for (let left = 3; left > 0 && await inShell(`document.querySelectorAll("#chat-tray li").length`); left -= 1) { await click(await center("#chat-tray li .drop")); await settled(); }
-  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
   await inFrame(`c3.chat("1", {}), true`);
   await until(async () => (await ui()).choices.length === 0, "part 1's sheet without its quick answer");
   await settled();
@@ -794,6 +797,44 @@ try {
     `recording: a swipe on "${firstComment.text}" -> bar "${swipeWhile.reply}", hint "${swipeWhile.toast}"; cancelled, the swipe again -> bar "${swipeAfter}"; `
     + `recording: the Reply button on the file -> bar "${buttonWhile.reply}", hint "${buttonWhile.toast}"; cancelled, the button again -> bar "${buttonAfter}"`);
 
+  // A refused comment's reply waits while the owner records on that part: the bar stays empty during the recording (so it
+  // never shows a reply the recording won't carry), the voice note goes with no ref, and the reply comes back once the
+  // recording ends.
+  await replyButton();
+  let heldGiveBack = null;
+  const stopGiveBack = browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+    if (!heldGiveBack && (params.request.postData ?? "").includes("Please change this.")) heldGiveBack = params.requestId;
+    else browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+  });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }] });
+  await typeInSheet("Please change this.");
+  await settled();
+  await click(await center("#chat-send"));
+  await until(async () => heldGiveBack !== null, "the comment held for giveBack while recording");
+  await settled();
+  const giveBackVoicesBefore = (await voiceActs()).length;
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording while the comment is out");
+  await send("Fetch.fulfillRequest", { requestId: heldGiveBack, responseCode: 413, responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+    body: Buffer.from('{"error":"too_big"}').toString("base64") });
+  await until(async () => (await ui()).error.startsWith("Not sent: too long"), "the 413 refusal while recording");
+  const duringGiveBack = { reply: (await ui()).reply, error: (await ui()).error };
+  await sleep(800);
+  await click(await center("#chat-mic"));
+  await until(async () => (await voiceActs()).length > giveBackVoicesBefore, "the voice note sent during giveBack", 10000);
+  stopGiveBack();
+  await send("Fetch.disable");
+  const giveBackVoice = (await voiceActs()).at(-1);
+  await until(async () => (await answers("1")).some((entry) => entry.reply_to === giveBackVoice.id), "the answer to the voice note", 15000);
+  const afterGiveBack = { reply: (await ui()).reply, box: (await ui()).box };
+  report(duringGiveBack.reply === "" && giveBackVoice.ref === 0 && afterGiveBack.reply === "📎 notes.txt" && afterGiveBack.box === "Please change this.", "givebackrec",
+    `comment refused 413 while recording -> bar during recording "${duringGiveBack.reply}", voice note ref ${giveBackVoice.ref}; after recording -> bar "${afterGiveBack.reply}", box "${afterGiveBack.box}"`);
+  await settled();
+  await click(await center("#chat-drop-reply"));
+  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+  await settled();
+
   // A picked message that leaves the log (its newest 500 lines) is dropped from the bar, and the next message answers
   // nothing, so C3 never refuses it for a ref it no longer holds.
   await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: fileBox.x, y: fileBox.y });
@@ -812,6 +853,59 @@ try {
   report(beforeFlood === "📎 notes.txt" && afterFlood.ref === 0 && !(await log()).some((entry) => entry.id === fileAct.id) && (await ui()).error === "", "stale",
     `bar "${beforeFlood}"; the log moved past msg ${fileAct.id} -> bar gone; the next message sent with ref ${afterFlood.ref}, no error`);
   await until(async () => (await answers("1")).some((entry) => entry.reply_to === afterFlood.id), "the answer after the flood");
+
+  // A picked message leaving the 500-line log mid-recording drops the plain ref on upload (with a notice) and on a
+  // multi-part cancel's unsent line, so neither the voice note nor the cancelled line is lost to 400 invalid.
+  async function hoverReplyOn(bodyText) {
+    const row = await inShell(`(() => { const r = [...document.querySelectorAll("#chat-lines .msg")].findLast((n) => n.querySelector(".body")?.textContent === ${JSON.stringify(bodyText)});
+      if (!r) return null; r.scrollIntoView({ block: "center" }); const b = r.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...row });
+    await sleep(200);
+    const btn = await inShell(`(() => { const r = [...document.querySelectorAll("#chat-lines .msg")].findLast((n) => n.querySelector(".body")?.textContent === ${JSON.stringify(bodyText)});
+      const b = r.querySelector(".reply").getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...btn });
+    await sleep(200);
+    await click(btn);
+  }
+  await inShell(`(() => { window.__floodToasts = []; const t = document.getElementById("toast");
+    new MutationObserver(() => { if (!t.hidden && t.textContent) window.__floodToasts.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+    return true; })()`);
+  await hoverReplyOn("After the flood.");
+  const floodPick = (await ui()).reply;
+  await settled();
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording before the mid-recording flood");
+  fs.writeFileSync(control, "flood plan\n");
+  await until(async () => !(await log()).some((entry) => entry.id === afterFlood.id), "the picked message to leave the log mid-recording", 30000);
+  await sleep(500);
+  await click(await center("#chat-mic"));
+  await until(async () => (await voiceActs()).some((entry) => entry.id > afterFlood.id), "the voice note sent after the flood", 15000);
+  const floodVoice = (await voiceActs()).findLast((entry) => entry.id > afterFlood.id);
+  const floodToasts = await inShell("window.__floodToasts");
+  await until(async () => (await answers("1")).some((entry) => entry.reply_to === floodVoice.id), "the answer to the flooded voice note", 15000);
+  // Cancelled multi-part recording after its picked reply left the log: the cancelled line still reaches the session.
+  await typeInSheet("Pick before cancel flood.");
+  await settled();
+  await click(await center("#chat-send"));
+  await until(async () => (await log()).some((entry) => entry.text === "Pick before cancel flood."), "the cancel-flood target in the log", 10000);
+  const cancelTarget = (await log()).findLast((entry) => entry.text === "Pick before cancel flood.");
+  await until(async () => (await answers("1")).some((entry) => entry.reply_to === cancelTarget.id), "the answer to the cancel-flood target", 10000);
+  await hoverReplyOn("Pick before cancel flood.");
+  await settled();
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording past part 1 before cancel flood");
+  await until(async () => (await voiceActs()).some((entry) => entry.id > cancelTarget.id), "part 1 before cancel flood", 8000);
+  fs.writeFileSync(control, "flood plan\n");
+  await until(async () => !(await log()).some((entry) => entry.id === cancelTarget.id), "cancel target to leave the log", 30000);
+  await click(await center("#chat-cancel"));
+  await until(async () => (await voiceActs()).some((entry) => entry.id > cancelTarget.id && entry.status === "cancelled"), "the cancelled line after flood", 10000);
+  const cancelFloodParts = (await voiceActs()).filter((entry) => entry.id > cancelTarget.id);
+  report(floodPick === "After the flood." && floodVoice.ref === 0 && !floodToasts.some((t) => t.includes("not sent"))
+    && floodToasts.includes("Voice note sent without its reply: that message left the board.")
+    && cancelFloodParts.at(-1)?.status === "cancelled" && cancelFloodParts.at(-1)?.ref === 0, "floodvoice",
+  `reply "${floodPick}" left the log mid-recording -> voice ref ${floodVoice.ref}, toasts ${JSON.stringify(floodToasts)}; `
+    + `multi-part cancel after flood -> ${describe(cancelFloodParts)}`);
+  for (let last = -1, now = (await log()).length; now !== last; await sleep(1500)) [last, now] = [now, (await log()).length];
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await sleep(1200); // the answers are read: the chat is open on them
   await inFrame(`c3.chat("2"), true`); // back to the short thread the steps below start from

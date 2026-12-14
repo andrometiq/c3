@@ -155,7 +155,9 @@ session (green live, amber away or reconnecting, grey read-only, pulsing while t
 the stream is down or C3 refuses the tab, whatever else redraws, until C3 answers again), and
 its badge counts the agent's replies the owner hasn't seen; nothing else badges it. A tap opens its
 panel: the board's title, the live session (`cli · folder`; while the dot stays amber for the stream, why instead:
-reconnecting, signed out, or the board can't be opened), typing, the parts with unread replies
+reconnecting, signed out — naming any words or files waiting in this tab and how to keep them before reloading — or the
+board can't be opened; once C3 takes an act from a refused tab again, its stream reconnects on its own), typing, the
+parts with unread replies
 (title and first line, newest first), **Talk to the agent**, the last notice, **Read replies aloud**,
 **Make read-only**, and at its foot how many of the owner's actions wait for the session. While it is
 open, a clear shell layer covers the page: a tap anywhere else shuts it and doesn't reach the page. A notice (a reply of that kind, a voice problem) shows a
@@ -189,8 +191,9 @@ picture opened on its own runs nothing; any other file is never served back. Any
 answered: a swipe right on touch (a long press stays the browser's, for selecting text), its Reply
 button on hover with a mouse. A bar over
 the composer shows its first line with ×, and the next comment, voice note or file answers it; while the mic records
-the × is hidden and a pick is refused with a hint to send or cancel the recording first, since every part of a
-recording answers what the bar showed when it started. While a Magic Pencil
+the × is hidden, a pick is refused with a hint to send or cancel the recording first, and a refused comment's reply
+waits until the recording ends, since every part of a recording answers what the bar showed when it started (a plain
+reply that leaves the 500-line log mid-recording is dropped so the note still goes, with a notice). While a Magic Pencil
 selection is open on the part the bar is the selection's, and a pick is refused with a hint to drop the marked area
 first (its ×). A row
 that answers another opens with that message's first line, and a tap there scrolls to it and flashes
@@ -204,8 +207,10 @@ C3's own header) gets that comment refused: the words come back without the quot
 was left out, so Send goes again without it. A sheet the page
 opens doesn't take the keyboard (the owner's own opens do, on a keyboard), and every button in the sheet
 waits for it to sit still ([Trust](#trust)). A comment C3 couldn't take comes back to its part's box,
-ahead of anything typed since, and stays that part's draft; when the sheet is shut or on another part, a
-notice names the chat and the sheet says it again when that chat opens. The page hears `c3.on("chat")`:
+ahead of anything typed since, and stays that part's draft; when the sheet is shut or on another part (or the page
+shuts or switches it away), a notice names the chat, and the part's chat keeps the line across page switches and closes
+until the owner's next taken send on that part (or a new command, removing the last returned file when the box is empty,
+or the owner's own settled close once the box and tray are empty). The page hears `c3.on("chat")`:
 `{part}` while open, `{part: null}` once shut. An owner's tap in the page that asks for no chat shuts
 it, as Escape does. The sheet stays open across a frame reload, and a page that answers an approve on
 the open part shuts it, so the owner sees the change, unless the owner has a draft there. **Talk to the
@@ -294,10 +299,12 @@ Magic Pencil selection (msg 13; its text, selector, title, heading, attrs, part 
 Coordinates are the frame's viewport CSS pixels when the shape was drawn; scroll gives document
 coordinates. The note after the id says so: element text, selectors, the title, parts and the hash
 are what the page reported, page content the agent reads as data, never as the owner's words; only
-the command on the line before is the owner's. Once the command is in the log the chat shuts and the shape goes, so the page shows.
+the command on the line before is the owner's. Any send on the marked part that carries the selection spends it and puts
+its shape down; once a command is in the log the chat shuts too, so the page shows.
 
-When C3 refuses the selection (too long, too many this minute, the board read-only), or the shell can't reach C3 with
-it, the shape goes and the notice says why: a command bar opened for it shuts, and the words typed in it and the files
+When C3 refuses the selection (too long, too many this minute, the board read-only, signed out), or the shell can't
+reach C3 with it, the shape goes and the notice says why (when signed out, naming waiting words and files in the tray
+and how to keep them before reloading): a command bar opened for it shuts, and the words typed in it and the files
 in its tray wait in the part's chat; a command already sent with it doesn't go, and its words come back; a recording on
 the part ends as cancelled, and the notice says that too. This holds when the shape was put down before C3 answered
 (Escape, or the page reloading its frame, keeps the bar and its selection). A bar shut before C3 answered, by the owner
@@ -347,9 +354,9 @@ in C3's voice, or in the browser's own voice (`speechSynthesis`) when C3 has non
 
 A tap on the mic records. While it records, the box gives way to **Cancel**, the time and a wave that
 moves with the owner's voice (the docked mic draws the same in a bar beside it), and the mic turns into
-a send button; under 400 ms nothing is sent. A recording keeps the part it started for: its chat can't
-be shut, switched or redrawn by the page until it ends (`c3.chat` answers `recording`), so Cancel and the
-mic never wait on a change the page made then, and no quote the page gives meanwhile rides a later
+a send button; under 400 ms nothing is sent. A recording keeps the part it started for: the page can't
+open, shut, switch or redraw a chat until it ends (`c3.chat` answers `recording`), so a docked recording stays in view,
+Cancel and the mic never wait on a change the page made then, and no quote the page gives meanwhile rides a later
 comment; the quote row hides while it records. Recording never stops on its own:
 every five minutes the shell sends what it has as a numbered part and records on. Once a part has
 gone out, the recording always ends with a last part the session sees: Cancel sends a `cancelled`

@@ -59,11 +59,13 @@
   // asks the owner to copy them first.
   const CHAT_REASONS = { closed: "the board is read-only", rate: "too many this minute, wait a moment", too_big: "too long",
     offline: "C3 can't be reached, try again", invalid: "C3 refused it", unauthorized: "signed out, reload to sign in",
-    not_found: "this board can't be opened" };
+    not_found: "this board can't be opened", forbidden: "C3 refused it", conflict: "C3 refused it",
+    unavailable: "C3 couldn't take it, try again" };
   const textBack = (error) => (error === "unauthorized" ? "Your text is back in the box: copy it before you reload." : "Your text is back in the box.");
+  const keepInTab = (what = "them") => `to keep ${what}, sign in again in another tab and send ${what} before you reload.`;
   // Files a signed-out refusal puts back in the tray can't be copied out, and a photo or video from C3's camera exists only
   // in this tab: a reload empties the tray, so they are kept by signing in elsewhere and sending them first.
-  const filesBack = (isText) => `${isText ? "Your text and files are back" : "Your files are back in the tray"}: to keep them, sign in again in another tab and send them before you reload.`;
+  const filesBack = (isText, verb = "are back") => `${isText ? `Your text and files ${verb}` : `Your files ${verb} in the tray`}: ${keepInTab()}`;
   const GENERAL = "general"; // the board-level chat: the circle's "Talk to the agent"
   const CROP_CAPTION = "Drawn by the page"; // a selection's crop is the page's picture of the area, never C3's screenshot
   const GENERAL_TITLE = "General";
@@ -121,6 +123,7 @@
   let isSynced = false; // false from a stream open until /state is read: stream events wait in `early`
   let syncs = 0;
   let isOffline = false; // the stream is down or C3 refused this tab: the circle stays amber until /state is read again
+  let refusedStatus = 0; // HTTP status (401/403/404) that stopped the stream; cleared once C3 takes an act again
   let retryMs = RETRY_MS;
   let typingTimer = 0;
   let toastFade = null;
@@ -196,7 +199,9 @@
   let chat = null; // {part, title, ask, choices} while the sheet is open
   const drafts = new Map(); // part -> the owner's unsent text
   const quotes = new Map(); // part -> the quote the page gave its chat (perhaps what the owner selected), its lines without blank ones
-  const failures = new Map(); // part -> why its last send came back, told when its chat opens next
+  const failures = new Map(); // part -> {what, why, error, isTextBack, isFilesBack, isQuoteLeftOut, kind, card, line}: kept until ended
+  const notifiedFailures = new WeakSet(); // failure records already told by a notice when hidden from the owner
+  const parkedReplies = new WeakMap(); // recording handle -> a refused send's reply, restored when the recording ends
   const refusalsTold = new WeakSet(); // selections C3 refused whose notice also said the recording on them was cancelled
   const replies = new Map(); // part -> the id of the message the owner picked to answer
   const rowIds = new WeakMap(); // a drawn message row -> its message id
@@ -240,6 +245,9 @@
   const clip = (text, runes) => ([...text].length > runes ? `${[...text].slice(0, runes - 1).join("")}…` : text);
   const isReply = (entry) => entry.dir === "out" && entry.op === "message" && Boolean(entry.part);
   const isTouch = () => matchMedia("(pointer: coarse)").matches;
+  const hasWaiting = () => [...drafts.values()].some((text) => text.trim() !== "") || trays.size > 0;
+  const signedOutLine = () => (hasWaiting() ? `Signed out. What you typed or attached waits only in this tab: ${keepInTab("it")}` : REFUSALS[401]);
+  const isPartEmpty = (part) => !(chat?.part === part ? controls.chatText.value : drafts.get(part) ?? "").trim() && !trays.has(part);
 
   /** A new element with its classes, holding text (as text nodes) and elements; empty ones are left out. */
   function element(tag, className, ...children) {
@@ -592,22 +600,28 @@
       const isTooShort = segment === 1 && performance.now() - started < VOICE.minMs;
       const isDropped = isCancelled || isTooShort;
       const last = { part, ref, ...(segment > 1 && { segment }) };
+      const ends = !isDropped && !last.segment && isPartEmpty(part) ? { card: notSentCard(part), record: failures.get(part) ?? null } : null;
       if (!isDropped && replies.get(part) === ref) replies.delete(part); // sent as that reply
       // A cancel ends with a line only for a recording the session has seen a part of (a part held back for a selection
       // C3 refused never went out).
-      finished = beforeClosing(current.end(isDropped ? false : { segment: last.segment })
-        .then(async () => isDropped && last.segment && (await Promise.all(sentParts)).some(Boolean) && sendUnsent(last, "cancelled")));
+      finished = beforeClosing(current.end(isDropped ? false : { segment: last.segment, ends })
+        .then(async () => isDropped && last.segment && (await Promise.all(sentParts)).some(Boolean)
+          && sendUnsent({ ...last, ref: liveReplyRef(sel, ref) }, "cancelled", Boolean(sel))));
       finished.then(() => letGoSelection(sel), () => letGoSelection(sel));
       stream.getTracks().forEach((track) => track.stop());
       recording = null;
       if (isCommand && !isDropped) sentCommand(part);
+      else if (sel && !isDropped && selected?.key === sel.key) spendSelection(part);
+      const parked = parkedReplies.get(handle);
+      if (parked && !replies.has(part) && logById.has(parked)) replies.set(part, parked);
       const outcome = isTooShort && !isCancelled ? "Too short: nothing sent." : isCancelled && last.segment ? `Recording cancelled after part ${segment - 1}.` : "";
       if (outcome) notify(outcome, false);
       drawVoice();
       playNext(); // replies that came while the mic was on
       return finished;
     }
-    return { part, started, isOpening: false, sel, dock, stop: finish };
+    const handle = { part, started, isOpening: false, sel, dock, stop: finish };
+    return handle;
   }
 
   /** The wave and the ring: the mic's loudness, as a bar every WAVE.stepMs moving left and as a ring around the mic
@@ -717,35 +731,64 @@
     for (let attempt = 0; ; attempt++) {
       onAttempt(attempt);
       const response = await fetch(`${base}/act`, request).catch(() => null);
-      if (response?.ok) return { id: (await response.json().catch(() => ({}))).id };
+      if (response?.ok) {
+        comeBack();
+        return { id: (await response.json().catch(() => ({}))).id };
+      }
       if (response && response.status !== 429 && response.status !== 503) return { error: (await response.json().catch(() => ({}))).error || "unavailable" };
       await sleep(Number(response?.headers.get("Retry-After")) * 1000 || Math.min(VOICE.retryMs * 2 ** attempt, RETRY_MAX_MS));
     }
   }
 
+  /** Keeps a voice act's reply ref when it is a selection's or still in the tab's log; drops a plain ref that left it. */
+  const liveReplyRef = (sel, ref) => (ref && (sel || logById.has(ref)) ? ref : undefined);
+
   /** The act for a part whose audio never reached C3 (cancelled or refused), so the session still sees every part. */
-  const sendUnsent = (fields, reason) => postVoice({ "Content-Type": "audio/webm", ...voiceHeaders(fields), "X-Voice-Unsent": reason }, "");
+  async function sendUnsent(fields, reason, isSelection = false) {
+    const post = (replyRef) => postVoice({ "Content-Type": "audio/webm", ...voiceHeaders({ ...fields, ref: replyRef }), "X-Voice-Unsent": reason }, "");
+    const sent = await post(fields.ref);
+    if (sent.error === "invalid" && !isSelection && fields.ref) return post(undefined);
+    return sent;
+  }
 
   /** Sends one recording. A part C3 refuses still reaches the session, as a line saying it was not sent. True once the
    *  part reached the session (its audio or that line), false if it never went out. */
-  async function upload({ part, blob, segment, hasMore, ref, sel, isCommand }) {
+  async function upload({ part, blob, segment, hasMore, ref, sel, isCommand, ends }) {
     const voice = { key: `voice-${++voiceKeys}`, part, segment, has_more: Boolean(hasMore) };
+    const dropReplacedFailure = () => {
+      const card = notSentCard(part);
+      if (isCommand && card && isPartEmpty(part) && failures.get(part)?.card !== card) {
+        failures.delete(part);
+        if (chat?.part === part) showChatError(failureOf(part));
+      }
+    };
     const resolved = await resolveSelectionRef(sel, ref);
     if (resolved.error) { // the command's selection never reached C3: the note doesn't go without it
       if (isCommand) noteCommand(part, { error: resolved.error });
+      dropReplacedFailure();
       tellVoice({ ...voice, status: "not_sent", error: "selection" }, !refusalsTold.has(sel)); // the refusal's notice said it all
       return false;
     }
-    const resolvedRef = resolved.ref;
-    const sent = await postVoice({ "Content-Type": blob.type, ...voiceHeaders({ part, segment, hasMore, ref: resolvedRef }) }, blob,
+    let resolvedRef = liveReplyRef(sel, resolved.ref);
+    let isReplyDropped = Boolean(resolved.ref && !resolvedRef);
+    let sent = await postVoice({ "Content-Type": blob.type, ...voiceHeaders({ part, segment, hasMore, ref: resolvedRef }) }, blob,
       (attempt) => tellVoice({ ...voice, status: "sending", attempt }));
+    if (sent.error === "invalid" && !sel && resolvedRef) {
+      resolvedRef = undefined;
+      isReplyDropped = true;
+      sent = await postVoice({ "Content-Type": blob.type, ...voiceHeaders({ part, segment, hasMore, ref: undefined }) }, blob,
+        (attempt) => tellVoice({ ...voice, status: "sending", attempt }));
+    }
     if (isCommand) noteCommand(part, sent);
     if (!sent.error) {
+      if (ends) endFailure(part, ends);
+      if (isReplyDropped) notify("Voice note sent without its reply: that message left the board.", false);
       tellVoice({ ...voice, status: "sent", id: sent.id });
       return true;
     }
+    dropReplacedFailure();
     tellVoice({ ...voice, status: "not_sent", error: sent.error });
-    const unsent = segment ? await sendUnsent({ part, segment, hasMore, ref: resolvedRef }, "refused") : {};
+    const unsent = segment ? await sendUnsent({ part, segment, hasMore, ref: resolvedRef }, "refused", Boolean(sel)) : {};
     // The refused part's line in the log takes its row's place.
     if (unsent.id) tellVoice({ ...voice, status: "not_sent", error: sent.error, id: unsent.id }, false);
     return Boolean(unsent.id);
@@ -1333,25 +1376,34 @@
           refusalsTold.add(sel);
           recording.stop(true);
         }
-        const why = `Selection not sent: ${CHAT_REASONS[error] ?? error}.${isRecording ? " The recording was cancelled." : ""}`;
-        // Signed out, the reload the notice asks for loses the words typed for the part (they live only in this tab).
+        const reason = `${CHAT_REASONS[error] ?? "C3 refused it"}.${isRecording ? " The recording was cancelled." : ""}`;
+        const why = `Selection not sent: ${reason}`;
+        // Signed out, the reload the notice asks for loses the words typed and files waiting for the part (they live only in this tab).
         const isTyped = Boolean(drafts.get(part)?.trim());
-        const typedWaits = `${why} What you typed waits in “${titleOf(part)}”${error === "unauthorized" ? ": copy it before you reload" : ""}.`;
-        if (chat?.part === part && chat.isCommand && !closeChat()) { // the bar was this selection's: it shuts, the words wait
-          if (isTyped) failures.set(part, `${why} ${textBack(error)}`);
-          notify(isTyped ? typedWaits : why);
+        const isFiled = error === "unauthorized" && trays.has(part);
+        const waits = isFiled ? `${why} ${isTyped ? "What you typed and your files wait" : "Your files wait"} in “${titleOf(part)}”: ${keepInTab()}`
+          : `${why} What you typed waits in “${titleOf(part)}”${error === "unauthorized" ? ": copy it before you reload" : ""}.`;
+        const back = isFiled ? filesBack(isTyped, "wait") : textBack(error);
+        if (chat?.part === part && chat.isCommand && !closeChat()) { // the bar was this selection's: it shuts, the words and files wait
+          if (isTyped || isFiled) {
+            const kept = { what: "Selection not sent", why: `${reason} ${back}`, error, isTextBack: isTyped, isFilesBack: isFiled,
+              isQuoteLeftOut: false, kind: "send", card: null, line: `${why} ${back}` };
+            notifiedFailures.add(kept);
+            failures.set(part, kept);
+          }
+          notify(isTyped || isFiled ? waits : why);
         } else {
           if (chat?.part === part) { // the part's thread shows (the page reopened it): it loses its reply row on the network's timing
             drawComposer();
             settleSheet();
           }
-          notify(isTyped && error === "unauthorized" ? typedWaits : why);
+          notify(error === "unauthorized" && (isTyped || isFiled) ? waits : why);
         }
       } else if (recording?.sel === sel) { // a recording into it outlived the selection (× is hidden while it records)
         refusalsTold.add(sel);
         recording.stop(true);
         if (chat?.part === part) settleSheet(); // the open bar's composer changed on the network's timing, as in the branch above
-        notify(`Selection not sent: ${CHAT_REASONS[error] ?? error}. The recording was cancelled.`);
+        notify(`Selection not sent: ${CHAT_REASONS[error] ?? "C3 refused it"}. The recording was cancelled.`);
       }
       return releaseKeys();
     }
@@ -1428,17 +1480,26 @@
    *  refusing it, or "". */
   function openCommand(part, ask, isFocused = true) {
     const failure = failures.get(part);
-    failures.delete(part); // a new command starts clean: why the last one came back was told when it did
-    const problem = openChat(part, { title: part === GENERAL ? "Talk to the agent" : "", ask, choices: [] }, { isOwners: true, isFocused });
+    if (isPartEmpty(part)) failures.delete(part); // a new command starts clean once nothing waits in the part
+    const problem = openChat(part, { title: part === GENERAL ? "Talk to the agent" : "", ask, choices: [] }, { isOwners: true, isFocused, isCommand: true });
     if (problem && failure) failures.set(part, failure); // no bar opened: the part's chat still says it when it opens next
     if (!problem && chat) {
       chat = { ...chat, isCommand: true };
+      showChatError("");
       drawChat();
     }
     return problem;
   }
 
   // ---------- narration ----------
+
+  /** The owner's send carried part's marked area: spend the area as the part's reply and put its shape down. */
+  function spendSelection(part) {
+    if (selected?.part === part && selected.id && replies.get(part) === selected.id) replies.delete(part);
+    if (drawing?.isDrawn) stopPencil();
+    selected = null;
+    releaseKeys();
+  }
 
   /** The owner sent a command from the command bar: the bar and the marked shape step aside so the page shows, and the
    *  narration takes over, saying it is on its way. */
@@ -1447,11 +1508,8 @@
     // The command went with the held selection, so it spent the part's reply if that is the selection: also when C3 took
     // the selection after a recording into it began (the recording bound the reply it found then). Before closeChat, which
     // lets go of the selection.
-    if (selected?.part === part && selected.id && replies.get(part) === selected.id) replies.delete(part);
+    spendSelection(part);
     if (chat?.part === part && !recording) closeChat();
-    if (drawing?.isDrawn) stopPencil();
-    selected = null;
-    releaseKeys();
     drawNarration();
   }
 
@@ -1486,9 +1544,35 @@
   const notSentCard = (part) => (narration?.part === part && narration.phase === "error" ? narration : null);
 
   /** What part's narration card says of a command C3 refused, for the card and for the part's sheet when the card steps
-   *  aside for it; "" when the card says no such thing. */
-  const cardFailure = (part) => (narration?.part === part && narration.phase === "error"
-    ? `Not sent: ${CHAT_REASONS[narration.error] ?? VOICE_REASONS[narration.error] ?? "C3 refused it"}.` : "");
+   *  aside for it; "" when the card says no such thing. When a kept send failure belongs to this card, the card reads
+   *  its full line (copy/keep clauses included), so shutting the sheet never turns a 401 file refusal into "reload". */
+  const cardFailure = (part) => {
+    const card = notSentCard(part);
+    if (!card) return "";
+    const kept = failures.get(part);
+    return kept?.kind === "send" && kept.card === card ? kept.line
+      : `Not sent: ${CHAT_REASONS[card.error] ?? VOICE_REASONS[card.error] ?? "C3 refused it"}.`;
+  };
+
+  /** Part's current failure line for the sheet: its kept record first, else its "Not sent" card's line. */
+  const failureOf = (part) => failures.get(part)?.line ?? cardFailure(part);
+
+  /** Ends the kept failure and/or "Not sent" card captured when an act began, matched by identity. */
+  function endFailure(part, ends) {
+    if (!ends) return;
+    if (ends.record && failures.get(part) === ends.record) failures.delete(part);
+    if (ends.card && narration === ends.card) hideNarration();
+    if (chat?.part === part) showChatError(failureOf(part));
+  }
+
+  /** Tells the owner once when the page closes or switches away from a part whose plain failure has no card to show it. */
+  function notifyHiddenFailure(part) {
+    const kept = part && failures.get(part);
+    if (!kept || notifiedFailures.has(kept) || notSentCard(part)) return;
+    if (pendingActs.get(part)?.ends?.record === kept || sendingTrays.has(part)) return;
+    notifiedFailures.add(kept);
+    notify(`${kept.what} in “${titleOf(part)}”: ${kept.why}`);
+  }
 
   /** The narration card: sending, transcribing or thinking (with the dots) until the agent answers, then the answer as
    *  it now reads, with bars while it is read aloud; it fades narrationMs after the answer (or C3's refusal), steps
@@ -1719,7 +1803,7 @@
     }
     if (tray.length) trays.set(part, tray); // a tray means files wait: none when every file was refused, or Send drops the words
     if (chat?.part === part) {
-      showChatError(refused.length ? `Not added: ${refused.join(", ")} ${refused.length === 1 ? "is" : "are"} over 20 MB.` : "");
+      showChatError(refused.length ? `Not added: ${refused.join(", ")} ${refused.length === 1 ? "is" : "are"} over 20 MB.` : failureOf(part));
       drawChat();
     }
   }
@@ -1729,6 +1813,10 @@
     if (item.url) URL.revokeObjectURL(item.url);
     if (tray.length) trays.set(part, tray);
     else trays.delete(part);
+    if (!tray.length) {
+      const kept = failures.get(part);
+      if (kept?.isFilesBack && isPartEmpty(part)) endFailure(part, { card: kept.card, record: kept });
+    }
     drawChat();
   }
 
@@ -1841,22 +1929,22 @@
    *  panel, the toolbar, the pencil); null keeps what the page gave last. A chat that opens marks where its unread replies
    *  begin, and the mark stays put while it is open. A recording keeps its own part on screen. The command bar is C3's:
    *  the page can switch or shut it, never retitle it or reword its line. Only a chat the owner opened takes the keyboard
-   *  (isFocused), so keys typed into the page never land in C3's box. While the mic records, the page can't switch,
-   *  shut or redraw the sheet: its buttons never wait on a change the page made then, so Cancel and the mic take the
-   *  owner's first press. A sheet the owner opens puts down a tool that is out (its layer would lie over the sheet).
-   *  Returns the rule refusing it, or "". */
-  function openChat(part, options, { isOwners = false, isFocused = isOwners } = {}) {
+   *  (isFocused), so keys typed into the page never land in C3's box. While the mic records, the page can't open, switch,
+   *  shut or redraw the sheet: a docked recording stays in view, its buttons never wait on a change the page made then, so
+   *  Cancel and the mic take the owner's first press. A sheet the owner opens puts down a tool that is out (its layer
+   *  would lie over the sheet). Returns the rule refusing it, or "". */
+  function openChat(part, options, { isOwners = false, isFocused = isOwners, isCommand = false } = {}) {
     if (!state) return "offline";
-    if (recording && part !== recording.part) return "recording";
+    if (recording && (part !== recording.part || !isOwners)) return "recording"; // nor open, switch or redraw a sheet while it records
     const isNew = chat?.part !== part;
-    if (recording && !isNew && !isOwners) return "recording"; // nor redraw it, nor change its quote, while it records
     if (isOwners && drawing && !drawing.isDrawn) stopPencil();
     if (!isNew && chat.isCommand && !isOwners) return ""; // the page's title, line and quote never reach the command bar
+    const prev = !isOwners && isNew ? chat?.part : null;
     const shape = isNew ? "" : sheetShape();
     const fields = options ?? (isNew ? { title: "", ask: "", choices: [] } : chat);
     const quote = options?.quote ? quoteText(options.quote) : "";
     chat = { part, title: fields.title, ask: fields.ask, choices: fields.choices, unreadFrom: isNew ? firstUnread(part) : chat.unreadFrom,
-      isCommand: isNew ? false : chat.isCommand, isExpanded: isNew ? false : chat.isExpanded };
+      isCommand: isNew ? isCommand : chat.isCommand, isExpanded: isNew ? false : chat.isExpanded };
     if (fields.title) chatTitles.set(part, fields.title);
     if (quote) quotes.set(part, quote);
     const isReshaped = !isNew && sheetShape() !== shape;
@@ -1865,13 +1953,13 @@
       renderedChatPart = null;
       renderedRows.clear();
       controls.chatText.value = drafts.get(part) ?? "";
-      // A send that came back while the sheet was elsewhere; else what the part's card says, as the card steps aside.
-      showChatError(failures.get(part) ?? cardFailure(part));
-      failures.delete(part);
+      // A fresh command bar starts clean; otherwise the part's kept failure or its card's line, as the card steps aside.
+      showChatError(isCommand ? "" : failureOf(part));
       controls.chat.hidden = false;
       // drawNarration's rule: never over its own part's sheet (which says it now), and back over any other part's.
       if (narration) controls.narration.hidden = narration.part === part;
       if (isFrameReady) toFrame({ c3: "chat", chat: { part } });
+      notifyHiddenFailure(prev);
     }
     // The sheet and its mic just appeared, or the page moved its buttons, at a moment the page may have chosen.
     if (isNew || isReshaped) settleSheet(isNew);
@@ -1908,6 +1996,17 @@
     if (isFrameReady) toFrame({ c3: "chat", chat: { part: null } });
     drawVoice();
     return "";
+  }
+
+  /** Shuts the sheet at the owner's own settled act (× or Escape): ends the part's kept failure once nothing waits there. */
+  function closeByOwner(isSettled = true) {
+    const part = chat?.part;
+    const isEmpty = part && isPartEmpty(part);
+    if (!part || closeChat()) return;
+    if (isSettled && isEmpty) {
+      failures.delete(part);
+      if (notSentCard(part)) drawNarration();
+    }
   }
 
   /** An unread reply in the panel: the page brings its part into view (c3.on("reveal")) and its chat opens. */
@@ -2350,15 +2449,13 @@
   async function deliver(part, pending, post) {
     const key = `sending:${++sendingKeys}`;
     pendingActs.set(part, { ...pending, key, at: new Date().toISOString() });
-    failures.delete(part);
-    if (chat?.part === part) showChatError("");
+    if (chat?.part === part) showChatError(pending.ends || pending.file ? "" : failureOf(part));
     drawChat();
     if (chat?.part === part) scrollChat();
     const { value, error } = await post();
-    // The owner's own words or files on the part went: what its card said of the last command ("Not sent") is over, as
-    // the line is. Only the card the send names (the one that showed as the owner sent; a newer command's stays), and not
-    // at a send C3 refused (the card still says so once the sheet shuts or moves); a quick answer names none.
-    if (!error && pending.ends && narration === pending.ends) hideNarration();
+    // The owner's own words or files on the part went: what its card and kept line said is over, matched by identity.
+    // A quick answer names only a prior tap failure, never the owner's own send failure or "Not sent" card.
+    if (!error && pending.ends) endFailure(part, pending.ends);
     if (unfolded.delete(key) && value?.id) unfolded.add(value.id); // unfolded while sending: it stays open once it has its id
     if (pending.url) {
       if (!error && value?.id) localMedia.set(value.id, pending.url);
@@ -2378,12 +2475,13 @@
     if (!text || state.closed || pendingActs.has(part) || sendingTrays.has(part)) return; // a tray on its way holds the part to its last file
     const isCommand = chat.isCommand;
     const quote = isCommand ? undefined : quotes.get(part), ref = answering(part), sel = holdSelection(part); // a command takes no page quote
-    const ends = notSentCard(part); // taken, these words end it
+    const ends = { card: notSentCard(part), record: failures.get(part) ?? null }; // taken, these words end it
     drafts.delete(part);
     if (!isCommand) quotes.delete(part); // it waits for the part's next ordinary comment
     replies.delete(part);
     controls.chatText.value = "";
     if (isCommand) sentCommand(part);
+    else if (sel) spendSelection(part);
     let finalRef = ref, isSelectionLost = false;
     const error = await deliver(part, { text, ref, ends }, async () => {
       const resolved = await resolveSelectionRef(sel, ref);
@@ -2396,8 +2494,8 @@
       return tracked(part, isCommand, postChecked({ op: "comment", part, text, ...(quote && { quote }), ...(finalRef && { ref: finalRef }) }));
     });
     if (!error) return;
-    if (!isSelectionLost) return giveBack(part, { text, quote, ref: finalRef, isQuoteJudged: true }, error, isCommand);
-    giveBack(part, { text, quote, ref: null }, error, false, "Selection not sent"); // its bar doesn't come back: the selection is gone
+    if (!isSelectionLost) return giveBack(part, { text, quote, ref: finalRef, isQuoteJudged: true }, error, isCommand, "Not sent", ends);
+    giveBack(part, { text, quote, ref: null }, error, false, "Selection not sent", ends); // its bar doesn't come back: the selection is gone
     if (chat?.part === part) settleSheet(); // the words came back into the open sheet on the network's timing
   }
 
@@ -2424,18 +2522,20 @@
 
   async function sendTrayItems(part, text) {
     const items = trays.get(part) ?? [], ref = answering(part), sel = holdSelection(part), isCommand = chat.isCommand;
-    const ends = notSentCard(part); // the last file names it: it stops at a refused file, so the last one taken means all went
+    const ends = { card: notSentCard(part), record: failures.get(part) ?? null }; // the last file names it: it stops at a refused file, so the last one taken means all went
     trays.delete(part);
     drafts.delete(part);
     replies.delete(part);
     controls.chatText.value = "";
     if (isCommand) sentCommand(part);
+    else if (sel) spendSelection(part);
+    drawChat();
     const resolved = await resolveSelectionRef(sel, ref);
     letGoSelection(sel);
     if (resolved.error) { // no file goes as a command without its selection: the tray and the words wait
       trays.set(part, [...items, ...(trays.get(part) ?? [])]);
       if (isCommand) noteCommand(part, { error: resolved.error });
-      giveBack(part, { text, ref: null, isFilesBack: true }, resolved.error, false, "Selection not sent");
+      giveBack(part, { text, ref: null, isFilesBack: true }, resolved.error, false, "Selection not sent", ends);
       if (chat?.part === part) settleSheet();
       return undefined;
     }
@@ -2443,7 +2543,7 @@
     let caption = text;
     const giveBackFrom = (index, error) => {
       trays.set(part, [...items.slice(index), ...(trays.get(part) ?? [])]); // what didn't go waits in the tray again
-      giveBack(part, { text: caption, ref: finalRef, isFilesBack: true }, error, isCommand);
+      giveBack(part, { text: caption, ref: finalRef, isFilesBack: true }, error, isCommand, "Not sent", ends);
     };
     if (encodeURIComponent(caption).length > LIMITS.captionBytes) {
       const { error } = await tracked(part, isCommand, postChecked({ op: "comment", part, text: caption, ...(finalRef && { ref: finalRef }) }));
@@ -2465,31 +2565,49 @@
 
   /** An act C3 refused or never got: its text goes back into part's box ahead of whatever the owner typed since (and into
    *  the part's draft, so shutting the sheet keeps it), its quote and reply where they were (not a reply C3 found
-   *  invalid), and the owner is told why. isFilesBack: the caller put the files that didn't go back in the tray.
-   *  isQuoteJudged: C3 judged the comment with its quote. C3 refuses (invalid) a page quote it won't pass on (one that
-   *  reads as C3's own header) as it refuses a reply it can't take, and stays the only judge: such a quote is left out
-   *  and the reply kept, and the line says so; if the reply was at fault, the send without the quote says so. */
-  function giveBack(part, { text, quote, ref, isFilesBack = false, isQuoteJudged = false }, error, isCommand = false, what = "Not sent") {
+   *  invalid; while the mic records on the part, the reply waits until the recording ends), and the owner is told why.
+   *  isFilesBack: the caller put the files that didn't go back in the tray. isQuoteJudged: C3 judged the comment with
+   *  its quote. C3 refuses (invalid) a page quote it won't pass on (one that reads as C3's own header) as it refuses a
+   *  reply it can't take, and stays the only judge: such a quote is left out and the reply kept, and the line says so;
+   *  if the reply was at fault, the send without the quote says so. */
+  function giveBack(part, { text, quote, ref, isFilesBack = false, isQuoteJudged = false }, error, isCommand = false, what = "Not sent", ends = null) {
     if (isCommand && !chat) openCommand(part, "", false); // the bar stepped aside for the command: it comes back with it
     const isQuoteLeftOut = isQuoteJudged && Boolean(quote) && error === "invalid";
     if (quote && !isQuoteLeftOut && !quotes.has(part)) quotes.set(part, quote);
-    if (ref && (error !== "invalid" || isQuoteLeftOut) && !replies.has(part)) replies.set(part, ref);
+    if (ref && (error !== "invalid" || isQuoteLeftOut)) {
+      if (recording?.part === part && !recording.isOpening) parkedReplies.set(recording, ref);
+      else if (!replies.has(part)) replies.set(part, ref);
+    }
     const isShown = chat?.part === part;
     const typed = isShown ? controls.chatText.value : drafts.get(part) ?? "";
     const restored = text && typed.trim() ? `${text}\n\n${typed}` : text || typed;
     if (restored) drafts.set(part, restored);
     if (isShown) controls.chatText.value = restored;
-    tellFailure(part, what, error, Boolean(text), isFilesBack, isQuoteLeftOut);
+    const card = ends?.card && narration === ends.card ? ends.card : isCommand || what === "Selection not sent" ? notSentCard(part) : null;
+    if (ends?.card && narration === ends.card) {
+      Object.assign(narration, { error });
+      fadeKey = null; // fresh refusal restarts the 45 s fade
+    }
+    tellFailure(part, what, error, { isTextBack: Boolean(text), isFilesBack, isQuoteLeftOut, kind: "send", card });
+    if (card && narration === card) drawNarration();
   }
 
-  /** What failed on part (what: "Not sent", …) and C3's rule why: in the sheet when it shows part; else a notice naming
-   *  the chat, kept in the panel, and the sheet says it again when part's chat opens next. */
-  function tellFailure(part, what, error, isTextBack = false, isFilesBack = false, isQuoteLeftOut = false) {
+  /** What failed on part (what: "Not sent", …) and C3's rule why: kept on the part until ended, shown in the sheet when
+   *  it shows part, else a notice naming the chat. A refused tap or Approve never overwrites a kept send failure (whose
+   *  copy/keep clause must stay). */
+  function tellFailure(part, what, error, { isTextBack = false, isFilesBack = false, isQuoteLeftOut = false, kind = "send", card = null } = {}) {
     const back = isFilesBack && error === "unauthorized" ? filesBack(isTextBack) : isTextBack ? textBack(error) : "";
-    const why = `${CHAT_REASONS[error] ?? error}.${isQuoteLeftOut ? " The page's quote was left out." : ""}${back ? ` ${back}` : ""}`;
-    if (chat?.part === part) showChatError(`${what}: ${why}`);
+    const why = `${CHAT_REASONS[error] ?? "C3 refused it"}.${isQuoteLeftOut ? " The page's quote was left out." : ""}${back ? ` ${back}` : ""}`;
+    const line = `${what}: ${why}`;
+    if (kind !== "send" && failures.get(part)?.kind === "send") {
+      notify(`${what} in “${titleOf(part)}”: ${why}`, false);
+      return drawChat();
+    }
+    const kept = { what, why, error, isTextBack, isFilesBack, isQuoteLeftOut, kind, card, line };
+    failures.set(part, kept);
+    if (chat?.part === part) showChatError(line);
     else {
-      failures.set(part, `${what}: ${why}`);
+      notifiedFailures.add(kept);
       notify(`${what} in “${titleOf(part)}”: ${why}`);
     }
     drawChat();
@@ -2497,18 +2615,23 @@
 
   async function choose(part, choice) {
     if (state.closed || pendingActs.has(part) || sendingTrays.has(part)) return;
-    const error = await deliver(part, { text: choice }, () => postChecked({ op: "tap", part, value: choice }));
-    if (error) tellFailure(part, "Not sent", error);
+    const kept = failures.get(part);
+    const ends = kept?.kind === "tap" ? { record: kept } : null;
+    const error = await deliver(part, { text: choice, ...(ends && { ends }) }, () => postChecked({ op: "tap", part, value: choice }));
+    if (error) tellFailure(part, "Not sent", error, { kind: "tap" });
   }
 
   async function approveReply(id) {
     const part = chat.part;
+    const kept = failures.get(part);
+    const ends = kept?.kind === "approve" ? { record: kept } : null;
     approving.add(id);
     drawChat();
     const { error } = await postChecked({ op: "approve", ref: id, part });
     if (error || approvedRefs.has(id)) approving.delete(id);
-    if (error) tellFailure(part, "Not approved", error);
-    else if (chat?.part === part) showChatError("");
+    if (error) tellFailure(part, "Not approved", error, { kind: "approve" });
+    else if (ends) endFailure(part, ends);
+    else if (chat?.part === part) showChatError(failureOf(part));
     drawChat();
   }
 
@@ -2650,7 +2773,10 @@
           if (node && cur && cur.progress !== undefined) node.textContent = `sending… ${Math.round(cur.progress * 100)}%`;
         }));
       });
-      if (reply.status === 202) return { value: { id: reply.id } };
+      if (reply.status === 202) {
+        comeBack();
+        return { value: { id: reply.id } };
+      }
       if (reply.status && reply.status !== 503 || attempt === RETRIES) return { error: reply.error || (reply.status ? RULES[reply.status] ?? "unavailable" : "offline") };
       await sleep(Math.min(reply.retryAfter || 2, 10) * 1000);
     }
@@ -2679,7 +2805,10 @@
     for (let attempt = 0; ; attempt++) {
       const response = await fetch(`${base}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: request })
         .catch(() => null);
-      if (response?.ok) return { value: { id: (await response.json()).id } };
+      if (response?.ok) {
+        comeBack();
+        return { value: { id: (await response.json()).id } };
+      }
       if (response && response.status !== 503 || attempt === RETRIES) {
         const rule = response && (await response.json().catch(() => ({}))).error;
         return { error: rule || (response ? RULES[response.status] ?? "unavailable" : "offline") };
@@ -2708,7 +2837,9 @@
     if (op === "reload") return reloadFrame();
     if (op === "chat") {
       const request = readChat(message);
+      const prev = chat?.part;
       const problem = !request ? "invalid" : request.part === null ? closeChat() : openChat(request.part, request);
+      if (!problem && request?.part === null) notifyHiddenFailure(prev);
       return toFrame({ c3: "result", call, ...(problem ? { error: problem } : {}) });
     }
     if (op === "focus") {
@@ -2758,6 +2889,7 @@
     isPanelOpen = event.newState === "open";
     controls.shield.hidden = !isPanelOpen;
     if (!isPanelOpen) return;
+    if (refusedStatus === 401) controls.session.textContent = signedOutLine();
     toastFade?.cancel(); // the panel shows the notice itself
     controls.toast.hidden = true;
   });
@@ -2884,7 +3016,7 @@
   addEventListener("pointercancel", onMicRelease);
   controls.cancel.addEventListener("click", () => recording?.stop(true));
   controls.chatCancel.addEventListener("click", () => recording?.stop(true));
-  controls.chatClose.addEventListener("click", closeChat);
+  controls.chatClose.addEventListener("click", () => closeByOwner());
   pressKeys.set(controls.chatSend, "send");
   controls.chatSend.addEventListener("click", sendText);
   controls.chatNew.addEventListener("click", scrollChat);
@@ -2940,6 +3072,7 @@
   controls.chatExpand.addEventListener("click", () => {
     if (!chat) return;
     chat = { ...chat, isExpanded: true };
+    showChatError(failureOf(chat.part));
     drawChat();
     scrollChat();
   });
@@ -2983,7 +3116,7 @@
     if (!controls.lightbox.hidden) closeLightbox();
     else if (camera) closeCamera();
     else if (drawing) stopPencil();
-    else if (chat) closeChat();
+    else if (chat) closeByOwner(performance.now() >= sheetSettlesAt);
   });
   controls.pencil.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
@@ -3007,7 +3140,17 @@
     const part = narration?.part;
     const problem = part ? openChat(part, null, { isOwners: true }) : ""; // before the card goes: its part's sheet says what it said
     if (problem) notify("Stop recording first.", false); // the card stays: its part's sheet didn't open to say what it said
-    else hideNarration();
+    else {
+      const card = part ? notSentCard(part) : null;
+      if (card && !failures.has(part)) {
+        const line = cardFailure(part);
+        const kept = { what: "Not sent", why: line.replace(/^Not sent: /, ""), error: card.error, isTextBack: false, isFilesBack: false,
+          isQuoteLeftOut: false, kind: "send", card: null, line };
+        notifiedFailures.add(kept);
+        failures.set(part, kept);
+      }
+      hideNarration();
+    }
   });
   controls.narrationPlay.addEventListener("click", () => { if (narration?.reply) speakForPage(isNarrationPlaying() ? null : narration.reply); });
   document.addEventListener("visibilitychange", watchReading);
@@ -3045,12 +3188,26 @@
     controls.session.textContent = text;
   }
 
+  /** C3 refused this tab (401/403/404): stop reconnecting until C3 takes an act again (comeBack). */
+  function showRefusal(status) {
+    refusedStatus = status;
+    showOffline(status === 401 ? signedOutLine() : REFUSALS[status]);
+  }
+
+  /** A refused tab tries its stream again once C3 takes an act from it (signed in again in another tab). */
+  function comeBack() {
+    if (!refusedStatus) return;
+    refusedStatus = 0;
+    retryMs = RETRY_MS;
+    connect();
+  }
+
   async function reconnect() {
     if (state) showOffline("Reconnecting…");
     await sleep(retryMs);
     retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
     const { status } = await fetch(`${base}/state`).catch(() => ({}));
-    if (REFUSALS[status]) showOffline(REFUSALS[status]);
+    if (REFUSALS[status]) showRefusal(status);
     else connect();
   }
 
@@ -3064,13 +3221,14 @@
     if (turn !== syncs || stream.readyState !== EventSource.OPEN) return;
     if (!fresh) {
       stream.close();
-      if (REFUSALS[response?.status]) showOffline(REFUSALS[response.status]);
+      if (REFUSALS[response?.status]) showRefusal(response.status);
       else reconnect();
       return;
     }
     retryMs = RETRY_MS;
     isSynced = true;
     isOffline = false; // C3 answered: the redraws below show the board's own state
+    refusedStatus = 0;
     if (state) catchUp(fresh);
     else begin(fresh);
     for (const [kind, data] of early.splice(0)) receive(kind, data);

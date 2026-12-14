@@ -222,7 +222,7 @@ try {
   // for a reply that isn't on the board leaves that notice as it is.
   await sleep(700); // the sheet's mic waits after a change
   await click(await center("#chat-mic"));
-  await until(async () => (await inShell(`document.getElementById("chat-mic").ariaPressed`)) === "true", "the recording to cut short");
+  await until(() => inShell(`(() => { const m = document.getElementById("chat-mic"); return m.ariaPressed === "true" && !m.disabled; })()`), "the recording to cut short");
   await click(await center("#chat-mic"));
   await until(async () => (await shell()).toast === "Too short: nothing sent.", "C3's own notice", 3000).catch(() => {});
   toastMark = (await inShell("window.__toastLog")).length;
