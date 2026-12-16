@@ -26,6 +26,10 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 		}
 		out.AutoModeApproval = &config
 	}
+	if mf.Board != nil {
+		bc := *mf.Board
+		out.Board = &bc
+	}
 	if mf.AutoAttachOnResume != nil { // deep-copy the pointer per the Clone contract (cf. Invasive below)
 		v := *mf.AutoAttachOnResume
 		out.AutoAttachOnResume = &v

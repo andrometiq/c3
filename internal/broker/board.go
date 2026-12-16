@@ -445,6 +445,9 @@ func (b *Broker) mirrorBoardInboundToTelegram(boardKey RouteKey, in *c3types.Inb
 	if b == nil || in == nil || in.IsEvent() || isBoardFromPageInbound(in) || in.Channel != channel.BoardChannelName {
 		return
 	}
+	if !b.Mappings().BoardTelegramMirrorEnabled() {
+		return
+	}
 	if b.prompts.draining.Load() || b.ctx.Err() != nil {
 		return
 	}

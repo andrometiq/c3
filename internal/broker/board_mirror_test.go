@@ -80,6 +80,141 @@ func (f *failingMediaTelegramChannel) Stop() error {
 	return f.fakeChannel.Stop()
 }
 
+func TestBoardMirrorToTelegram_OffByDefault(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+
+	// Default config omits Board (Board == nil ⇒ telegram_mirror disabled).
+	mf := multiMappings()
+	mf.Allowlist = &mappings.Allowlist{Users: []int64{42}}
+	if mf.BoardTelegramMirrorEnabled() {
+		t.Fatal("expected default mappings to disable board Telegram mirroring")
+	}
+
+	b := newTestBroker(t, mf)
+	t.Cleanup(b.Shutdown)
+
+	tgCaps := c3types.Capabilities{Channel: "telegram", InlineKeyboards: true}
+	tg := &fakeChannel{caps: &tgCaps}
+	registerTestChannel(b, tg)
+
+	boardCh := &mirrorBoardChannel{
+		fakeBoardChannel: &fakeBoardChannel{fakeChannel: &fakeChannel{}},
+		files:            map[string]string{},
+	}
+	if err := b.RegisterChannel(boardCh); err != nil {
+		t.Fatalf("register board: %v", err)
+	}
+
+	// Session holds BOTH a confirmed Telegram topic route AND a live board route.
+	peer, _, _ := connectSession(t, b, 7100, boardCWD, "board-mirror-default-off")
+	if err := peer.WriteJSON(ipc.AttachReq{Op: ipc.OpAttach, Expr: "c3"}); err != nil {
+		t.Fatal(err)
+	}
+	var tgAttached ipc.AttachedMsg
+	if err := json.Unmarshal(readOp(t, peer, ipc.OpAttached), &tgAttached); err != nil || !tgAttached.OK {
+		t.Fatalf("attach telegram = %+v / %v", tgAttached, err)
+	}
+	if err := peer.WriteJSON(ipc.AttachReq{Op: ipc.OpAttach, Expr: "+board:quietdemo"}); err != nil {
+		t.Fatal(err)
+	}
+	var boardAttached ipc.AttachedMsg
+	if err := json.Unmarshal(readOp(t, peer, ipc.OpAttached), &boardAttached); err != nil || !boardAttached.OK {
+		t.Fatalf("attach board = %+v / %v", boardAttached, err)
+	}
+
+	host := NewBrokerHost(b, channel.BoardChannelName)
+	beforeCount := len(tg.sendRepliesSnapshot())
+
+	// Typed comment: delivered to session on board route, NOT echoed to Telegram.
+	if !host.Emit(&c3types.Inbound{
+		Channel:   channel.BoardChannelName,
+		ChatID:    boardAttached.ChatID,
+		MessageID: 1,
+		Sender:    c3types.Sender{UserID: 42},
+		Text:      "[board quietdemo · general · msg 1] Keep this off Telegram",
+		ConvKind:  c3types.ConvKindDM,
+		Timestamp: time.Now(),
+	}) {
+		t.Fatal("emit typed board comment failed")
+	}
+	var got1 ipc.InboundMsg
+	if err := json.Unmarshal(readOp(t, peer, ipc.OpInbound), &got1); err != nil || !strings.Contains(got1.Inbound.Text, "Keep this off Telegram") {
+		t.Fatalf("session did not receive typed comment: %+v / %v", got1, err)
+	}
+
+	// Voice note transcript: delivered to session on board route, NOT echoed to Telegram.
+	if !host.Emit(&c3types.Inbound{
+		Channel:   channel.BoardChannelName,
+		ChatID:    boardAttached.ChatID,
+		MessageID: 2,
+		Sender:    c3types.Sender{UserID: 42},
+		Text:      "[board quietdemo · general · msg 2] Voice note:\n[Transcribed voice]: Spoken board note",
+		ConvKind:  c3types.ConvKindDM,
+		Timestamp: time.Now(),
+	}) {
+		t.Fatal("emit voice board comment failed")
+	}
+	var got2 ipc.InboundMsg
+	if err := json.Unmarshal(readOp(t, peer, ipc.OpInbound), &got2); err != nil || !strings.Contains(got2.Inbound.Text, "Spoken board note") {
+		t.Fatalf("session did not receive voice note: %+v / %v", got2, err)
+	}
+
+	// Direct call to mirrorBoardInboundToTelegram also respects the default-off gate.
+	b.mirrorBoardInboundToTelegram(boardRouteKey(boardAttached.ChatID), &c3types.Inbound{
+		Channel:   channel.BoardChannelName,
+		ChatID:    boardAttached.ChatID,
+		MessageID: 3,
+		Sender:    c3types.Sender{UserID: 42},
+		Text:      "[board quietdemo · general · msg 3] Direct mirror call",
+		ConvKind:  c3types.ConvKindDM,
+		Timestamp: time.Now(),
+	}, false)
+
+	time.Sleep(120 * time.Millisecond)
+	if afterCount := len(tg.sendRepliesSnapshot()); afterCount != beforeCount {
+		t.Fatalf("default config unexpectedly sent %d Telegram mirror calls: %+v", afterCount-beforeCount, tg.sendRepliesSnapshot()[beforeCount:])
+	}
+
+	// SIGHUP-style config reload enabling board.telegram_mirror turns mirroring on live.
+	onMF := b.Mappings().Clone()
+	onMF.Board = &mappings.BoardConfig{TelegramMirror: true}
+	b.SetMappings(onMF)
+
+	if !host.Emit(&c3types.Inbound{
+		Channel:   channel.BoardChannelName,
+		ChatID:    boardAttached.ChatID,
+		MessageID: 4,
+		Sender:    c3types.Sender{UserID: 42},
+		Text:      "[board quietdemo · general · msg 4] Mirrored after reload",
+		ConvKind:  c3types.ConvKindDM,
+		Timestamp: time.Now(),
+	}) {
+		t.Fatal("emit post-reload comment failed")
+	}
+	_ = readOp(t, peer, ipc.OpInbound)
+
+	deadline := time.Now().Add(3 * time.Second)
+	found := false
+	for time.Now().Before(deadline) {
+		for _, call := range tg.sendRepliesSnapshot()[beforeCount:] {
+			if call.Text == "[quietdemo] Mirrored after reload" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !found {
+		t.Fatalf("expected mirror after enabling board.telegram_mirror; calls=%+v", tg.sendRepliesSnapshot()[beforeCount:])
+	}
+}
+
 func TestBoardMirrorToTelegram_CropPlainVoiceAndIsolation(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -88,6 +223,7 @@ func TestBoardMirrorToTelegram_CropPlainVoiceAndIsolation(t *testing.T) {
 
 	mf := multiMappings()
 	mf.Allowlist = &mappings.Allowlist{Users: []int64{42}}
+	mf.Board = &mappings.BoardConfig{TelegramMirror: true}
 
 	b := newTestBroker(t, mf)
 	t.Cleanup(b.Shutdown)
@@ -373,6 +509,7 @@ func TestBoardMirrorToTelegram_HardeningCases(t *testing.T) {
 
 	mf := multiMappings()
 	mf.Allowlist = &mappings.Allowlist{Users: []int64{42}}
+	mf.Board = &mappings.BoardConfig{TelegramMirror: true}
 
 	b := newTestBroker(t, mf)
 	t.Cleanup(b.Shutdown)
