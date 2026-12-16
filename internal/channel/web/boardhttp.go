@@ -455,21 +455,29 @@ func (c *Channel) handleBoardAct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.postDeadline(w, r)
+	name := r.PathValue("name")
 	if !c.sameOrigin(r) {
+		c.logBoardActRefusal(name, "act", r.Header.Get("X-Board-Part"), http.StatusForbidden, "forbidden", "same_origin")
 		writeBoardError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	viewer, ok := c.boardRequest(w, r, true)
+	viewer, ok := c.boardActRequest(w, r, "act", r.Header.Get("X-Board-Part"))
 	if !ok {
 		return
 	}
-	name := r.PathValue("name")
 	var act boardAct
 	if err := decodeJSONLimit(w, r, &act, boardActBodyLimit); err != nil {
-		writeBodyError(w, err)
+		status, code := bodyErrorInfo(err)
+		c.logBoardActRefusal(name, "act", r.Header.Get("X-Board-Part"), status, code, fmt.Sprintf("json_body:%s", sanitizeBoardLogValue(r.Header.Get("Content-Type"))))
+		writeBoardError(w, status, code)
 		return
 	}
 	if status, rule := act.check(); status != 0 {
+		op := "act"
+		if _, known := boardOpFields[act.Op]; known {
+			op = act.Op
+		}
+		c.logBoardActRefusal(name, op, act.Part, status, rule, "act_check")
 		writeBoardError(w, status, rule)
 		return
 	}
@@ -484,7 +492,7 @@ func (c *Channel) handleBoardAct(w http.ResponseWriter, r *http.Request) {
 	}
 	messageID, status, err := c.acceptInbound(route, key, viewer.sender, string(content))
 	c.board.refreshWaiting(number)
-	c.writeActOutcome(w, name, messageID, status, err)
+	c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
 }
 
 // admitAct runs admit on a checked act: its route, or the refusal written.
@@ -499,6 +507,8 @@ func (c *Channel) admitAct(w http.ResponseWriter, name string, viewer boardViewe
 		if retryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		}
+		status, code, reason := boardStoreErrorInfo(err)
+		c.logBoardActRefusal(name, act.Op, act.Part, status, code, reason)
 		writeBoardStoreError(w, err)
 		return inboundRoute{}, key, number, false
 	}
@@ -506,20 +516,26 @@ func (c *Channel) admitAct(w http.ResponseWriter, name string, viewer boardViewe
 }
 
 // writeActOutcome answers an admitted act: 202 {id}, or why C3 didn't take it.
-func (c *Channel) writeActOutcome(w http.ResponseWriter, name string, messageID int64, status int, err error) {
+func (c *Channel) writeActOutcome(w http.ResponseWriter, name, op, part string, messageID int64, status int, err error) {
 	switch {
 	case errors.Is(err, errClientIDConflict):
+		c.logBoardActRefusal(name, op, part, status, "conflict", "client_id_conflict")
 		writeBoardError(w, status, "conflict")
 	case errors.Is(err, errBoardClosed), errors.Is(err, errNoBoard), errors.Is(err, errBoardsStopped):
+		st, code, reason := boardStoreErrorInfo(err)
+		c.logBoardActRefusal(name, op, part, st, code, reason)
 		writeBoardStoreError(w, err) // made read-only (or gone) since it was admitted
 	case errors.Is(err, errVoiceDecode):
+		c.logBoardActRefusal(name, op, part, http.StatusUnprocessableEntity, "unreadable", "voice_decode")
 		writeBoardError(w, http.StatusUnprocessableEntity, "unreadable")
 	case err != nil:
-		c.board.logf("board: store %q act: %v", name, err)
+		c.logBoardActRefusal(name, op, part, http.StatusInternalServerError, "unavailable", fmt.Sprintf("store_error:%v", err))
 		writeBoardError(w, http.StatusInternalServerError, "unavailable")
 	case status == http.StatusForbidden:
+		c.logBoardActRefusal(name, op, part, status, "forbidden", "gate_denied")
 		writeBoardError(w, status, "forbidden")
 	case status == http.StatusServiceUnavailable:
+		c.logBoardActRefusal(name, op, part, status, "offline", "emit_busy")
 		w.Header().Set("Retry-After", boardRetryAfterBusy)
 		writeBoardError(w, status, "offline")
 	default:
@@ -529,14 +545,18 @@ func (c *Channel) writeActOutcome(w http.ResponseWriter, name string, messageID 
 	}
 }
 
-// writeBodyError refuses a body cut short: too_big past its limit, else invalid.
-func writeBodyError(w http.ResponseWriter, err error) {
+func bodyErrorInfo(err error) (int, string) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		writeBoardError(w, http.StatusRequestEntityTooLarge, "too_big")
-	} else {
-		writeBoardError(w, http.StatusBadRequest, "invalid")
+		return http.StatusRequestEntityTooLarge, "too_big"
 	}
+	return http.StatusBadRequest, "invalid"
+}
+
+// writeBodyError refuses a body cut short: too_big past its limit, else invalid.
+func writeBodyError(w http.ResponseWriter, err error) {
+	status, code := bodyErrorInfo(err)
+	writeBoardError(w, status, code)
 }
 
 func isAudioRequest(r *http.Request) bool {
@@ -554,34 +574,44 @@ var voiceMeterPattern = regexp.MustCompile(`^[a-z]+=[A-Za-z0-9.-]{1,16}(;[a-z]+=
 
 func (c *Channel) handleBoardVoice(w http.ResponseWriter, r *http.Request) {
 	extendVoiceDeadline(w)
+	name := r.PathValue("name")
+	rawPart := r.Header.Get("X-Board-Part")
 	if !c.sameOrigin(r) {
+		c.logBoardActRefusal(name, "voice", rawPart, http.StatusForbidden, "forbidden", "same_origin")
 		writeBoardError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	viewer, ok := c.boardRequest(w, r, true)
+	viewer, ok := c.boardActRequest(w, r, "voice", rawPart)
 	if !ok {
 		return
 	}
-	act, isValid := voiceAct(r.Header)
-	if !isValid {
+	act, badReason := parseVoiceAct(r.Header)
+	if badReason != "" {
+		c.logBoardActRefusal(name, "voice", rawPart, http.StatusBadRequest, "invalid", badReason)
 		writeBoardError(w, http.StatusBadRequest, "invalid")
 		return
 	}
 	if meter := r.Header.Get("X-Voice-Meter"); meter != "" && voiceMeterPattern.MatchString(meter) {
-		c.board.logf("board: %q voice meter %s", r.PathValue("name"), meter) // what the shell's wave measured
+		c.board.logf("board: %q voice meter %s", name, meter) // what the shell's wave measured
 	}
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	r.Body = http.MaxBytesReader(w, r.Body, voiceBodyLimit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeBodyError(w, err)
+		status, code := bodyErrorInfo(err)
+		reason := "body_read:" + err.Error()
+		if status == http.StatusRequestEntityTooLarge {
+			reason = "body_limit"
+		}
+		c.logBoardActRefusal(name, "voice", act.Part, status, code, reason)
+		writeBoardError(w, status, code)
 		return
 	}
 	if act.Unsent != "" && len(body) != 0 {
+		c.logBoardActRefusal(name, "voice", act.Part, http.StatusBadRequest, "invalid", "unsent_nonempty_body")
 		writeBoardError(w, http.StatusBadRequest, "invalid")
 		return
 	}
-	name := r.PathValue("name")
 	route, key, number, ok := c.admitAct(w, name, viewer, act)
 	if !ok {
 		return
@@ -595,7 +625,7 @@ func (c *Channel) handleBoardVoice(w http.ResponseWriter, r *http.Request) {
 			func(inbound *c3types.Inbound, _ float64) { route.echo(inbound, act.ClientID) })
 	}
 	c.board.refreshWaiting(number)
-	c.writeActOutcome(w, name, messageID, status, err)
+	c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
 }
 
 // handleBoardFile takes a file the owner picked in C3's chat under a voice act's
@@ -603,32 +633,37 @@ func (c *Channel) handleBoardVoice(w http.ResponseWriter, r *http.Request) {
 // place) and reaches the session as an attachment of the act's line.
 func (c *Channel) handleBoardFile(w http.ResponseWriter, r *http.Request) {
 	extendVoiceDeadline(w)
+	name := r.PathValue("name")
+	rawPart := r.Header.Get("X-Board-Part")
 	if !c.sameOrigin(r) {
+		c.logBoardActRefusal(name, "file", rawPart, http.StatusForbidden, "forbidden", "same_origin")
 		writeBoardError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	viewer, ok := c.boardRequest(w, r, true)
+	viewer, ok := c.boardActRequest(w, r, "file", rawPart)
 	if !ok {
 		return
 	}
 	act, status, rule := fileAct(r.Header)
 	if status != 0 {
+		c.logBoardActRefusal(name, "file", rawPart, status, rule, "file_headers")
 		writeBoardError(w, status, rule)
 		return
 	}
-	name := r.PathValue("name")
 	temporary, fileID, sniffedMIME, size, err := c.receiveBoardFile(http.MaxBytesReader(w, r.Body, boardFileLimit))
 	if err != nil {
 		if errors.As(err, new(*http.MaxBytesError)) {
+			c.logBoardActRefusal(name, "file", act.Part, http.StatusRequestEntityTooLarge, "too_big", "body_limit")
 			writeBodyError(w, err)
 		} else {
-			c.writeActOutcome(w, name, 0, 0, err)
+			c.writeActOutcome(w, name, "file", act.Part, 0, 0, err)
 		}
 		return
 	}
 	defer os.Remove(temporary) // already gone once kept
 	act.FileID, act.SniffedMIME, act.Size = fileID, sniffedMIME, size
 	if c.isClientIDReused(clientMessageKey{scope: name, sessionID: viewer.id, clientID: act.ClientID}, act.fileFields()) {
+		c.logBoardActRefusal(name, "file", act.Part, http.StatusConflict, "conflict", "client_id_conflict")
 		writeBoardError(w, http.StatusConflict, "conflict")
 		return
 	}
@@ -644,7 +679,7 @@ func (c *Channel) handleBoardFile(w http.ResponseWriter, r *http.Request) {
 		messageID, status, err = c.acceptInbound(route, key, viewer.sender, act.fileFields())
 	}
 	c.board.refreshWaiting(number)
-	c.writeActOutcome(w, name, messageID, status, err)
+	c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
 }
 
 func parseBoardMediaID(raw string) (int64, bool) {
@@ -896,18 +931,31 @@ func replyRef(header http.Header) (int64, bool) {
 // parts), X-Voice-Unsent (cancelled: the last part; refused: any) for a
 // part whose audio never reached C3, and the optional X-Reply-To.
 func voiceAct(header http.Header) (boardAct, bool) {
+	act, reason := parseVoiceAct(header)
+	return act, reason == ""
+}
+
+func parseVoiceAct(header http.Header) (boardAct, string) {
 	ref, isRefValid := replyRef(header)
+	if !isRefValid {
+		return boardAct{}, "bad_ref"
+	}
 	act := boardAct{Op: "voice", ClientID: strings.TrimSpace(header.Get("X-Client-Id")), Part: header.Get("X-Board-Part"),
 		Recording: strings.TrimSpace(header.Get("X-Voice-Recording")), Ref: ref}
-	if !isRefValid || act.ClientID == "" || len(act.ClientID) > boardClientIDBytes || !channel.IsValidBoardPart(act.Part) ||
-		len(act.Recording) > boardClientIDBytes || strings.ContainsFunc(act.Recording, func(r rune) bool { return r < '!' || r > '~' }) {
-		return boardAct{}, false
+	if act.ClientID == "" || len(act.ClientID) > boardClientIDBytes {
+		return boardAct{}, "bad_client_id"
+	}
+	if !channel.IsValidBoardPart(act.Part) {
+		return boardAct{}, "bad_part"
+	}
+	if len(act.Recording) > boardClientIDBytes || strings.ContainsFunc(act.Recording, func(r rune) bool { return r < '!' || r > '~' }) {
+		return boardAct{}, "bad_recording"
 	}
 	segment, more := header.Get("X-Voice-Segment"), header.Get("X-Voice-More")
 	if segment != "" {
 		number, err := strconv.Atoi(segment)
 		if err != nil || number < 1 || number > boardVoiceMaxSegment || strconv.Itoa(number) != segment {
-			return boardAct{}, false
+			return boardAct{}, "bad_segment"
 		}
 		act.Segment = number
 	}
@@ -915,15 +963,15 @@ func voiceAct(header http.Header) (boardAct, bool) {
 	case more == "1" && act.Segment > 0:
 		act.HasMore = true
 	case more != "":
-		return boardAct{}, false
+		return boardAct{}, "bad_more"
 	}
 	act.Unsent = header.Get("X-Voice-Unsent")
 	isUnsentValid := act.Unsent == "" || act.Segment > 0 &&
 		(act.Unsent == voiceUnsentRefused || act.Unsent == voiceUnsentCancelled && !act.HasMore)
 	if !isUnsentValid {
-		return boardAct{}, false
+		return boardAct{}, "bad_unsent"
 	}
-	return act, true
+	return act, ""
 }
 
 // voiceFields are a voice act's own fields, which a retry of its client id
@@ -1424,40 +1472,110 @@ func writeBoardSSE(w io.Writer, event boardEvent) error {
 // but a signed-in viewer or the front's operator, is refused) and names its
 // board 404 when the name breaks the rule.
 func (c *Channel) boardRequest(w http.ResponseWriter, r *http.Request, touch bool) (boardViewer, bool) {
-	if !c.eventsOriginAllowed(r) {
-		writeBoardError(w, http.StatusForbidden, "forbidden")
-		return boardViewer{}, false
-	}
-	viewer, status := c.boardViewer(r, touch)
+	viewer, status, code, _ := c.checkBoardRequest(r, touch)
 	if status != 0 {
-		writeBoardError(w, status, map[int]string{http.StatusUnauthorized: "unauthorized", http.StatusForbidden: "forbidden"}[status])
-		return boardViewer{}, false
-	}
-	if !channel.IsValidBoardName(r.PathValue("name")) {
-		writeBoardError(w, http.StatusNotFound, "not_found")
+		writeBoardError(w, status, code)
 		return boardViewer{}, false
 	}
 	return viewer, true
 }
 
-func writeBoardStoreError(w http.ResponseWriter, err error) {
+func (c *Channel) boardActRequest(w http.ResponseWriter, r *http.Request, op, part string) (boardViewer, bool) {
+	viewer, status, code, reason := c.checkBoardRequest(r, true)
+	if status != 0 {
+		c.logBoardActRefusal(r.PathValue("name"), op, part, status, code, reason)
+		writeBoardError(w, status, code)
+		return boardViewer{}, false
+	}
+	return viewer, true
+}
+
+func (c *Channel) checkBoardRequest(r *http.Request, touch bool) (boardViewer, int, string, string) {
+	if !c.eventsOriginAllowed(r) {
+		return boardViewer{}, http.StatusForbidden, "forbidden", "origin"
+	}
+	viewer, status := c.boardViewer(r, touch)
+	if status != 0 {
+		code := map[int]string{
+			http.StatusUnauthorized: "unauthorized",
+			http.StatusForbidden:    "forbidden",
+			http.StatusNotFound:     "not_found",
+		}[status]
+		if code == "" {
+			code = "forbidden"
+		}
+		return boardViewer{}, status, code, "viewer"
+	}
+	if !channel.IsValidBoardName(r.PathValue("name")) {
+		return boardViewer{}, http.StatusNotFound, "not_found", "board_name"
+	}
+	return viewer, 0, "", ""
+}
+
+func sanitizeBoardLogValue(raw string) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range raw {
+		if unicode.IsControl(r) || c3types.IsLineBreak(r) {
+			r = ' '
+		}
+		b.WriteRune(r)
+		count++
+		if count >= 120 {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func (c *Channel) logBoardActRefusal(boardName, op, part string, status int, code, reason string) {
+	if c == nil || c.board == nil {
+		return
+	}
+	c.board.logf("board: act refused board=%q op=%q part=%q status=%d code=%q reason=%q",
+		sanitizeBoardLogValue(boardName), sanitizeBoardLogValue(op), sanitizeBoardLogValue(part), status, sanitizeBoardLogValue(code), sanitizeBoardLogValue(reason))
+}
+
+func (c *Channel) logBoardRouteRefusal(r *http.Request, status int, code, reason string) {
+	if r == nil || r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/board/") {
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/board/"), "/")
+	if len(parts) != 2 || (parts[1] != "act" && parts[1] != "file") {
+		return
+	}
+	op := parts[1]
+	if op == "act" && isAudioRequest(r) {
+		op = "voice"
+	}
+	c.logBoardActRefusal(parts[0], op, r.Header.Get("X-Board-Part"), status, code, reason)
+}
+
+func boardStoreErrorInfo(err error) (int, string, string) {
 	switch {
 	case errors.Is(err, errNoBoard):
-		writeBoardError(w, http.StatusNotFound, "not_found")
+		return http.StatusNotFound, "not_found", "no_board"
 	case errors.Is(err, errBoardClosed):
-		writeBoardError(w, http.StatusConflict, "closed")
+		return http.StatusConflict, "closed", "board_closed"
 	case errors.Is(err, errBoardRef):
-		writeBoardError(w, http.StatusBadRequest, "invalid")
+		return http.StatusBadRequest, "invalid", "bad_ref"
 	case errors.Is(err, errBoardRate):
-		writeBoardError(w, http.StatusTooManyRequests, "rate")
+		return http.StatusTooManyRequests, "rate", "rate_limit"
 	case errors.Is(err, errCropTaken):
-		writeBoardError(w, http.StatusConflict, "conflict")
+		return http.StatusConflict, "conflict", "crop_taken"
 	case errors.Is(err, errBoardsStopped):
-		w.Header().Set("Retry-After", boardRetryAfterBusy)
-		writeBoardError(w, http.StatusServiceUnavailable, "offline")
+		return http.StatusServiceUnavailable, "offline", "boards_stopped"
 	default:
-		writeBoardError(w, http.StatusInternalServerError, "unavailable")
+		return http.StatusInternalServerError, "unavailable", "store_error"
 	}
+}
+
+func writeBoardStoreError(w http.ResponseWriter, err error) {
+	status, code, _ := boardStoreErrorInfo(err)
+	if status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", boardRetryAfterBusy)
+	}
+	writeBoardError(w, status, code)
 }
 
 func writeBoardError(w http.ResponseWriter, status int, rule string) {

@@ -329,6 +329,8 @@ func (c *Channel) handleBoardPencil(w http.ResponseWriter, viewer boardViewer, n
 		if retryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		}
+		status, code, reason := boardStoreErrorInfo(err)
+		c.logBoardActRefusal(name, act.Op, act.Part, status, code, reason)
 		writeBoardStoreError(w, err)
 		return
 	}
@@ -338,7 +340,7 @@ func (c *Channel) handleBoardPencil(w http.ResponseWriter, viewer boardViewer, n
 	if errors.Is(err, errClientIDConflict) {
 		status = http.StatusConflict
 	}
-	c.writeActOutcome(w, name, messageID, status, err)
+	c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
 }
 
 // logPencil logs a new pencil act under its client_id record, or returns the

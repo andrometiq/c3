@@ -39,10 +39,14 @@ fs.writeFileSync(path.join(assets, "board.js"), shellSource.replace("segmentMs: 
 const tone = path.join(work, "tone.mp3");
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "32k", tone]);
 const info = path.join(work, "harness.json");
+const inboundsPath = path.join(work, "inbounds.jsonl");
+const downloadsDir = path.join(work, "downloads");
+fs.mkdirSync(downloadsDir);
 const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
   cwd: checkout, stdio: "ignore",
-  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "360", C3_BOARD_HARNESS_ASSETS: assets, C3_BOARD_HARNESS_SPEECH: tone },
+  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "360", C3_BOARD_HARNESS_ASSETS: assets, C3_BOARD_HARNESS_SPEECH: tone, C3_BOARD_HARNESS_INBOUNDS: inboundsPath },
 });
+const receivedInbounds = () => (fs.existsSync(inboundsPath) ? fs.readFileSync(inboundsPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
 for (let waited = 0; !fs.existsSync(info); waited += 200) {
   if (waited > 120000) throw new Error("the harness did not start");
   await sleep(200);
@@ -73,6 +77,7 @@ try {
   });
   const send = (method, params) => browser.send(method, params, session);
   for (const domain of ["Page", "Runtime", "Network"]) await send(`${domain}.enable`);
+  await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadsDir }).catch(() => {});
   // Keep each AudioContext the shell makes, so a check can suspend it as a phone does.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const Base = window.AudioContext; if (!Base) return;
     window.__audioContexts = []; window.AudioContext = class extends Base { constructor(...args) { super(...args); window.__audioContexts.push(this); } }; })()` });
@@ -408,12 +413,21 @@ try {
     window.__restoreFetch = () => { window.fetch = real; }; return true; })()`);
   partsBefore = await recordPastOnePart();
   await click(await center("#chat-mic"));
-  await until(async () => (await voiceActs()).length === partsBefore + 2, "the refused last part's line", 8000);
+  await until(() => inShell(`Boolean(document.querySelector(".voice-resend") && document.querySelector(".voice-download") && document.querySelector(".voice-discard"))`), "the refused part 2 row with Resend, Download, Discard", 8000);
   await inShell("window.__restoreFetch(), true");
-  const refusedParts = (await voiceActs()).slice(partsBefore);
   const refusedNote = await ui();
-  report(describe(refusedParts) === "1+, 2 refused" && refusedNote.notice === "Part 2 not sent: C3 couldn't read the recording." && !refusedNote.badge, "refused",
-    `a part out, then the last part refused (422) -> voice acts ${describe(refusedParts)}; notice "${refusedNote.notice}" (no badge: "${refusedNote.badge}")`);
+  const hasActionsBeforeDiscard = await inShell(`({
+    resend: Boolean(document.querySelector(".voice-resend")),
+    download: Boolean(document.querySelector(".voice-download")),
+    discard: Boolean(document.querySelector(".voice-discard")),
+  })`);
+  await settled();
+  await click(await center(".voice-discard"));
+  await until(async () => (await voiceActs()).length === partsBefore + 2, "the discarded refused part 2 line", 8000);
+  const refusedParts = (await voiceActs()).slice(partsBefore);
+  report(describe(refusedParts) === "1+, 2 refused" && hasActionsBeforeDiscard.resend && hasActionsBeforeDiscard.download && hasActionsBeforeDiscard.discard
+    && refusedNote.notice.startsWith("Part 2 not sent: C3 couldn't read the recording.") && !refusedNote.badge, "refused",
+    `a part out, then the last part refused (422) -> kept with Resend/Download/Discard (${JSON.stringify(hasActionsBeforeDiscard)}); after Discard -> voice acts ${describe(refusedParts)}; notice "${refusedNote.notice}" (no badge: "${refusedNote.badge}")`);
 
   // The wave and the ring follow the voice (the fake mic's file: 1 s silence, 1 s loud, 1 s silence). Silence draws
   // round dots, the loud second tall bars; the ring behind the mic swells while it is loud and the button doesn't move,
@@ -857,8 +871,12 @@ try {
   // A picked message leaving the 500-line log mid-recording drops the plain ref on upload (with a notice) and on a
   // multi-part cancel's unsent line, so neither the voice note nor the cancelled line is lost to 400 invalid.
   async function hoverReplyOn(bodyText) {
-    const row = await inShell(`(() => { const r = [...document.querySelectorAll("#chat-lines .msg")].findLast((n) => n.querySelector(".body")?.textContent === ${JSON.stringify(bodyText)});
-      if (!r) return null; r.scrollIntoView({ block: "center" }); const b = r.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+    let row = null;
+    await until(async () => {
+      row = await inShell(`(() => { const r = [...document.querySelectorAll("#chat-lines .msg")].findLast((n) => n.querySelector(".body")?.textContent === ${JSON.stringify(bodyText)});
+        if (!r) return null; r.scrollIntoView({ block: "center" }); const b = r.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+      return Boolean(row);
+    }, `row "${bodyText}" in DOM`, 8000);
     await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...row });
     await sleep(200);
     const btn = await inShell(`(() => { const r = [...document.querySelectorAll("#chat-lines .msg")].findLast((n) => n.querySelector(".body")?.textContent === ${JSON.stringify(bodyText)});
@@ -1100,6 +1118,256 @@ try {
   }
   report(heldParts.length === 0 && heldEnd.pressed !== "true" && heldEnd.notice === "Selection not sent: C3 refused it. The recording was cancelled.", "refusedheld",
     `a part held for a selection C3 then refused -> voice acts ${describe(heldParts) || "none"}, recording ${heldEnd.pressed === "true" ? "still on" : "ended"}, notice "${heldEnd.notice}"`);
+
+  // Voice durability: every refusal (400 invalid, 403, 409, 413, 500, offline) keeps the audio in memory + IndexedDB
+  // with a concrete reason (never "C3 refused it"), offers Download (playable audio file) and Resend, and delivers
+  // to the session exactly once when resent.
+  const verifyDownloadPlayable = async (label) => {
+    const beforeFiles = new Set(fs.readdirSync(downloadsDir));
+    await settled();
+    await click(await center(".voice-download"));
+    let downloaded = "";
+    await until(async () => {
+      const fresh = fs.readdirSync(downloadsDir).filter((f) => !beforeFiles.has(f) && !f.endsWith(".crdownload") && !f.endsWith(".tmp"));
+      if (!fresh.length) return false;
+      const full = path.join(downloadsDir, fresh[0]);
+      if (fs.statSync(full).size === 0) return false;
+      downloaded = full;
+      return true;
+    }, `downloaded audio file for ${label}`, 8000);
+    // Probe with ffmpeg to prove the downloaded file is genuinely playable audio.
+    execFileSync("ffmpeg", ["-v", "error", "-i", downloaded, "-f", "null", "-"]);
+    return path.basename(downloaded);
+  };
+
+  await inFrame(`c3.chat("1"), true`);
+  await until(async () => Boolean((await ui()).chat) && (await ui()).mic !== null, "part 1 sheet for durability checks");
+  // Discard any kept recording left over from refusedheld above so durability checks start with a clean thread.
+  while (await inShell(`Boolean(document.querySelector(".voice-discard"))`)) {
+    await inShell(`document.querySelector(".voice-discard").scrollIntoView({ block: "center" }), true`);
+    await settled();
+    await click(await center(".voice-discard"));
+    await sleep(150);
+  }
+
+  const refusalCases = [
+    { name: "400", status: 400, error: "invalid", wantReason: "invalid" },
+    { name: "403", status: 403, error: "forbidden", wantReason: "permission denied" },
+    { name: "409", status: 409, error: "conflict", wantReason: "conflict" },
+    { name: "413", status: 413, error: "too_big", wantReason: "too long" },
+    { name: "500", status: 500, error: "unavailable", wantReason: "server error" },
+    { name: "200html", status: 200, html: "<html>Sign in</html>", wantReason: "server error" },
+    { name: "offline", status: 0, error: "offline", wantReason: "can't be reached" },
+  ];
+  let allRefusalsOK = true;
+  const refusalDetails = [];
+  for (const tc of refusalCases) {
+    let failVoice = true;
+    const stopFault = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      const ct = Object.entries(params.request.headers || {}).find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "";
+      if (failVoice && /\/board\/plan\/act$/.test(params.request.url) && ct.startsWith("audio/")) {
+        if (tc.status === 0) {
+          browser.send("Fetch.failRequest", { requestId: params.requestId, errorReason: "InternetDisconnected" }, session).catch(() => {});
+        } else if (tc.html) {
+          browser.send("Fetch.fulfillRequest", {
+            requestId: params.requestId,
+            responseCode: tc.status,
+            responseHeaders: [{ name: "Content-Type", value: "text/html" }],
+            body: Buffer.from(tc.html).toString("base64"),
+          }, session).catch(() => {});
+        } else {
+          browser.send("Fetch.fulfillRequest", {
+            requestId: params.requestId,
+            responseCode: tc.status,
+            responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+            body: Buffer.from(JSON.stringify({ error: tc.error })).toString("base64"),
+          }, session).catch(() => {});
+        }
+        return;
+      }
+      browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }] });
+    const inboundsBefore = receivedInbounds().length;
+    const voicesBefore = (await voiceActs()).length;
+    await settled();
+    await click(await center("#chat-mic"));
+    await until(isRecording, `recording for ${tc.name} refusal`);
+    await sleep(700);
+    await click(await center("#chat-mic"));
+    await until(() => inShell(`Boolean(document.querySelector(".voice-resend") && document.querySelector(".voice-download"))`),
+      `Resend + Download buttons for ${tc.name}`, 12000);
+    const rowState = await inShell(`(() => {
+      const row = document.querySelector(".voice-resend")?.closest("li");
+      return { text: row?.querySelector(".body")?.textContent ?? "", resend: Boolean(row?.querySelector(".voice-resend")), download: Boolean(row?.querySelector(".voice-download")) };
+    })()`);
+    const dlFile = await verifyDownloadPlayable(tc.name);
+    // Lift the fault and tap Resend: must deliver exactly once to the session.
+    failVoice = false;
+    await settled();
+    await click(await center(".voice-resend"));
+    await until(async () => (await voiceActs()).length === voicesBefore + 1, `resent voice act for ${tc.name}`, 10000);
+    await until(() => inShell(`!document.querySelector(".voice-resend")`), `cleared unsent row after resend for ${tc.name}`, 8000);
+    await sleep(250);
+    stopFault();
+    await send("Fetch.disable");
+    const newInbounds = receivedInbounds().slice(inboundsBefore).filter((entry) => entry.Text.includes("Voice note:"));
+    const ok = rowState.resend && rowState.download
+      && !rowState.text.includes("C3 refused it")
+      && rowState.text.toLowerCase().includes(tc.wantReason)
+      && Boolean(dlFile)
+      && newInbounds.length === 1;
+    if (!ok) allRefusalsOK = false;
+    refusalDetails.push(`${tc.name}:${ok ? "ok" : `FAIL(${JSON.stringify({ rowState, dlFile, inbounds: newInbounds.length })})`}`);
+  }
+  report(allRefusalsOK, "durability", `voice refusal codes -> ${refusalDetails.join(", ")}`);
+
+  // Tab reload persistence: record, fail with 500, reload the tab, verify the note survives in IndexedDB with Resend
+  // and Download, download is playable after reload, and Resend delivers it once.
+  {
+    let failVoice = true;
+    const stopReloadFault = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      const ct = Object.entries(params.request.headers || {}).find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "";
+      if (failVoice && /\/board\/plan\/act$/.test(params.request.url) && ct.startsWith("audio/")) {
+        browser.send("Fetch.fulfillRequest", {
+          requestId: params.requestId,
+          responseCode: 500,
+          responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+          body: Buffer.from(JSON.stringify({ error: "unavailable" })).toString("base64"),
+        }, session).catch(() => {});
+        return;
+      }
+      browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }] });
+    await settled();
+    await click(await center("#chat-mic"));
+    await until(isRecording, "recording for reload durability");
+    await sleep(700);
+    await click(await center("#chat-mic"));
+    await until(() => inShell(`Boolean(document.querySelector(".voice-resend"))`), "not-sent row before tab reload", 8000);
+    failVoice = false;
+    stopReloadFault();
+    await send("Fetch.disable");
+
+    const inboundsBeforeReload = receivedInbounds().length;
+    const voicesBeforeReload = (await voiceActs()).length;
+    await inShell("window.__beforeReload = true");
+    await send("Page.reload");
+    await until(() => inShell(`!window.__beforeReload && document.body?.dataset.mode === "live" && Boolean(document.querySelector("#unsent .unsent-open") && document.querySelector("#unsent .unsent-dl"))`),
+      "restored unsent voice entry + direct Download in panel after reload", 12000);
+    await click(await center("#status"));
+    await until(async () => (await ui()).panel, "panel open after reload");
+    await click(await center("#unsent .unsent-open"));
+    await until(() => inShell(`Boolean(document.querySelector(".voice-resend") && document.querySelector(".voice-download"))`), "restored Resend + Download in chat after reload", 8000);
+    const reloadDl = await verifyDownloadPlayable("reload");
+    await settled();
+    await click(await center(".voice-resend"));
+    await until(async () => (await voiceActs()).length === voicesBeforeReload + 1, "post-reload resent voice act", 10000);
+    await until(() => inShell(`!document.querySelector(".voice-resend") && document.getElementById("unsent").hidden`), "unsent cleared after post-reload Resend", 8000);
+    await sleep(250);
+    const reloadInbounds = receivedInbounds().slice(inboundsBeforeReload).filter((entry) => entry.Text.includes("Voice note:"));
+    report(Boolean(reloadDl) && reloadInbounds.length === 1, "reloaddb",
+      `tab reload with unsent voice note -> restored in panel & thread, downloaded ${reloadDl}, resent once (${reloadInbounds.length} session inbound)`);
+  }
+
+  // Approve + page-resend race during recording + settled part + removed-part fallback to general.
+  {
+    for (let last = -1, now = (await log()).length; now !== last; await sleep(1200)) [last, now] = [now, (await log()).length];
+    await typeInSheet("Please propose settling part 1.");
+    await click(await center("#chat-send"));
+    await until(async () => (await ui()).applies.length === 1, "proposal button for approve-resend race", 10000);
+    await settled();
+    // Pause the approve POST so we start recording deterministically BEFORE the approve-resend page arrives.
+    let heldApprove = null;
+    const stopApproveHold = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (!heldApprove && /\/board\/plan\/act$/.test(params.request.url) && (params.request.postData ?? "").includes('"op":"approve"')) {
+        heldApprove = params.requestId;
+        return;
+      }
+      browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }] });
+    const revBefore = await inShell(`fetch(location.pathname + "/state").then((r) => r.json()).then((s) => s.rev)`);
+    await click(await center("#chat-lines .apply"));
+    await until(async () => heldApprove !== null, "approve POST held in flight", 8000);
+    await settled();
+    await click(await center("#chat-mic"));
+    await until(isRecording, "recording started before approve-resend", 8000);
+    // Release approve while recording is in progress: the new page revision lands and settles part 1 mid-recording!
+    await send("Fetch.continueRequest", { requestId: heldApprove });
+    stopApproveHold();
+    await send("Fetch.disable");
+    await until(async () => (await inShell(`fetch(location.pathname + "/state").then((r) => r.json()).then((s) => s.rev)`)) > revBefore,
+      "approve-resend new page revision during recording", 10000);
+    const midRecording = await isRecording();
+    const voicesBeforeSettle = (await voiceActs()).length;
+    await sleep(500);
+    await click(await center("#chat-mic"));
+    await until(async () => (await voiceActs()).length === voicesBeforeSettle + 1, "voice delivered across approve-resend on settled part", 10000);
+    const settledVoice = (await voiceActs()).at(-1);
+    report(midRecording && settledVoice?.part === "1", "settled",
+      `approve-resend arrived mid-recording (kept recording=${midRecording}) -> delivered to settled part ${JSON.stringify(settledVoice?.part)} (msg ${settledVoice?.id})`);
+
+    // Removed part fallback: record on part 2, fail 500, resend a page WITHOUT data-c3-part="2", tap Resend -> goes to general.
+    await inFrame(`c3.chat("2"), true`);
+    await until(async () => Boolean((await ui()).chat) && (await ui()).title.includes("Second") && (await ui()).mic !== null, "part 2 sheet for removed-part check");
+    let failPart2 = true;
+    const stopPart2Fault = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      const ct = Object.entries(params.request.headers || {}).find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "";
+      if (failPart2 && /\/board\/plan\/act$/.test(params.request.url) && ct.startsWith("audio/")) {
+        browser.send("Fetch.fulfillRequest", {
+          requestId: params.requestId,
+          responseCode: 500,
+          responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+          body: Buffer.from(JSON.stringify({ error: "unavailable" })).toString("base64"),
+        }, session).catch(() => {});
+        return;
+      }
+      browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
+    });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }] });
+    await settled();
+    await click(await center("#chat-mic"));
+    await until(isRecording, "recording on part 2 before part removal");
+    await sleep(700);
+    await click(await center("#chat-mic"));
+    await until(() => inShell(`Boolean(document.querySelector(".voice-resend"))`), "part 2 not-sent row", 8000);
+    failPart2 = false;
+    stopPart2Fault();
+    await send("Fetch.disable");
+
+    const trimmedPage = path.join(work, "trimmed.html");
+    fs.writeFileSync(trimmedPage, `<!doctype html><html><body><section data-c3-part="1"><h1>1 First part</h1><p>Only part 1 remains.</p></section><script src="/board/assets/board-sdk.js"></script><script>c3.threads();</script></body></html>`);
+    fs.appendFileSync(control, `page plan ${trimmedPage}\n`);
+    await until(() => inFrame(`!document.querySelector('[data-c3-part="2"]')`), "part 2 removed from page", 10000);
+    await sleep(300);
+    const voicesBeforeFallback = (await voiceActs()).length;
+    await settled();
+    await click(await center(".voice-resend"));
+    await until(async () => (await voiceActs()).length === voicesBeforeFallback + 1, "resent voice after part 2 removal", 10000);
+    const fallbackVoice = (await voiceActs()).at(-1);
+    report(fallbackVoice?.part === "general", "gonepart",
+      `part 2 removed after failed voice note -> Resend delivered to part ${JSON.stringify(fallbackVoice?.part)} (msg ${fallbackVoice?.id})`);
+
+    // Script-rendered / ad-hoc part (not in static [data-c3-part] HTML) must deliver to that part, never reroute to general.
+    await inFrame(`c3.chat("adhoc-card", { title: "Dynamic Card" }), true`);
+    await until(async () => Boolean((await ui()).chat) && (await ui()).title === "Dynamic Card" && (await ui()).mic !== null, "ad-hoc script part sheet", 8000);
+    const voicesBeforeAdhoc = (await voiceActs()).length;
+    await settled();
+    await click(await center("#chat-mic"));
+    await until(isRecording, "recording on ad-hoc part", 8000);
+    await sleep(700);
+    await click(await center("#chat-mic"));
+    await until(async () => (await voiceActs()).length === voicesBeforeAdhoc + 1, "ad-hoc part voice delivered", 10000);
+    const adhocVoice = (await voiceActs()).at(-1);
+    report(adhocVoice?.part === "adhoc-card", "adhocpart",
+      `voice recorded on script-rendered part "adhoc-card" -> delivered to ${JSON.stringify(adhocVoice?.part)} (msg ${adhocVoice?.id})`);
+  }
 
   // Make read-only mid-recording: the last part's line reaches C3 before the board stops taking acts.
   await inFrame(`c3.chat("1"), true`);

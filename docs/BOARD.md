@@ -368,11 +368,20 @@ open, shut, switch or redraw a chat until it ends (`c3.chat` answers `recording`
 Cancel and the mic never wait on a change the page made then, and no quote the page gives meanwhile rides a later
 comment; the quote row hides while it records. Recording never stops on its own:
 every five minutes the shell sends what it has as a numbered part and records on. Once a part has
-gone out, the recording always ends with a last part the session sees: Cancel sends a `cancelled`
-line in place of the last part's audio, and a part C3 refuses (413, 422, …) goes out again as a
-`refused` line. **Make read-only** first ends a recording this way and waits for every voice act on
-its way, then closes the board. A board made read-only from another tab takes nothing more; the
-session is told the board closed.
+gone out, Cancel ends the recording with a `cancelled` line in place of the last part's audio. From
+the moment recording stops, the shell keeps each recording (including segments of a long note) in
+memory and in its own IndexedDB until C3 confirms delivery or the owner taps **Discard**. Any
+not-sent voice row explains why it failed and offers **Resend** (reusing the same `X-Client-Id`
+when unchanged so C3 delivers it at most once, targeting the same part even after it settled or
+closed, and falling back to `general` if the part left the board), **Download** (saving the audio
+file to the device — always available, even when offline or read-only), and **Discard** (which
+deletes the saved audio and, for a multi-part segment, sends a `refused` line so the session sees
+the recording ended). Unsent recordings survive page resends, part swaps, chat closing, frame
+reloads, and tab reloads, and remain reachable from the status circle's panel. **Make read-only**
+first ends a recording and waits for every voice act on its way, then closes the board. A board
+made read-only from another tab takes nothing more (preserving any in-progress recording for
+Download); the session is told the board closed. Every refused `/act` or `/file` request is logged
+on the server with its board, op, part, HTTP status, error code, and reason.
 
 Each recording is a voice act: `POST /board/<name>/act` with the `audio/*` body (at most 12 MiB) and
 headers `X-Client-Id`, `X-Board-Part`, and for a part of a longer recording `X-Voice-Segment` (1, 2,

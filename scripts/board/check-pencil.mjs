@@ -1940,7 +1940,7 @@ try {
 
   // A resend ends only the "Not sent" that showed when the owner sent it: while it is on its way (held), the owner marks
   // the part again and speaks a command C3 refuses; C3 then takes the resend, and the newer card stays (wrongcard).
-  const voiceNotSent = "Not sent: C3 couldn't read the recording.";
+  const voiceNotSent = "Not sent: C3 couldn't read the recording. Tap Download to keep the audio, or Resend to try again.";
   await shutThenPageOpensTwo({ title: "Two" });
   let heldResend = null, isRefusingVoice = false;
   const stopHoldingResend = browser.onEvent(({ method, params, sessionId }) => {

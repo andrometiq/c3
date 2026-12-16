@@ -617,3 +617,303 @@ func TestVoiceMeterLineIsLoggedOnlyWhenWellFormed(t *testing.T) {
 		t.Fatalf("meter lines logged = %q, want only the well-formed one", meters)
 	}
 }
+
+// Every refused board /act logs one structured line with its board, op, part,
+// HTTP status, error code, and reason, so no refusal is ever silent.
+func TestBoardActRefusalLogging(t *testing.T) {
+	c, host, cookie := newBoardTest(t)
+	createBoard(t, c, "plan")
+	shut := createBoard(t, c, "shut")
+	if err := c.board.withBoard(shut.Number, func(board *boardState) error { board.record.Closed = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	logCount := func() int {
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		return len(host.logs)
+	}
+	logsSince := func(n int) []string {
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		return append([]string(nil), host.logs[n:]...)
+	}
+	expectRefusalLog := func(t *testing.T, label string, before int, wantSubstrings ...string) {
+		t.Helper()
+		lines := logsSince(before)
+		for _, line := range lines {
+			if !strings.Contains(line, "board: act refused") {
+				continue
+			}
+			if strings.ContainsAny(line, "\r\n\u2028\u2029") {
+				t.Fatalf("%s: refusal log must not contain line breaks: %q", label, line)
+			}
+			ok := true
+			for _, sub := range wantSubstrings {
+				if !strings.Contains(line, sub) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return
+			}
+		}
+		t.Fatalf("%s: expected refusal log containing %q, got logs=%q", label, wantSubstrings, lines)
+	}
+
+	// 1. 403 forbidden (same_origin)
+	n := logCount()
+	w := postVoice(c, cookie, "plan", []byte("x"), map[string]string{"Origin": "https://evil.example", "X-Client-Id": "r1", "X-Board-Part": "p1"})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("same_origin status=%d, want 403", w.Code)
+	}
+	expectRefusalLog(t, "same_origin", n, `board="plan"`, `op="voice"`, `part="p1"`, "status=403", `code="forbidden"`, `reason="same_origin"`)
+
+	// 2. 401 unauthorized (viewer)
+	n = logCount()
+	w = postVoice(c, nil, "plan", []byte("x"), map[string]string{"X-Client-Id": "r2", "X-Board-Part": "p1"})
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status=%d, want 401", w.Code)
+	}
+	expectRefusalLog(t, "unauthorized", n, `board="plan"`, `op="voice"`, `part="p1"`, "status=401", `code="unauthorized"`, `reason="viewer"`)
+
+	// 3. 400 invalid (bad header — bad_part, and ASCII + Unicode line breaks sanitized)
+	n = logCount()
+	w = postVoice(c, cookie, "plan", []byte("x"), map[string]string{"X-Client-Id": "r3", "X-Board-Part": "bad part\nforged\u2028x"})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad_part status=%d, want 400", w.Code)
+	}
+	expectRefusalLog(t, "bad_part", n, `board="plan"`, `op="voice"`, `part="bad part forged x"`, "status=400", `code="invalid"`, `reason="bad_part"`)
+
+	// 4. 400 invalid (bad_ref)
+	n = logCount()
+	w = postVoice(c, cookie, "plan", []byte("x"), map[string]string{"X-Client-Id": "r4", "X-Board-Part": "p1", "X-Reply-To": "99999"})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad_ref status=%d, want 400", w.Code)
+	}
+	expectRefusalLog(t, "bad_ref", n, `board="plan"`, `op="voice"`, `part="p1"`, "status=400", `code="invalid"`, `reason="bad_ref"`)
+
+	// 5. 409 closed (board_closed)
+	n = logCount()
+	w = postVoice(c, cookie, "shut", []byte("x"), map[string]string{"X-Client-Id": "r5", "X-Board-Part": "p1"})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("closed status=%d, want 409", w.Code)
+	}
+	expectRefusalLog(t, "closed", n, `board="shut"`, `op="voice"`, `part="p1"`, "status=409", `code="closed"`, `reason="board_closed"`)
+
+	// 6. 404 not_found (no_board)
+	n = logCount()
+	w = postVoice(c, cookie, "missing", []byte("x"), map[string]string{"X-Client-Id": "r6", "X-Board-Part": "p1"})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("missing status=%d, want 404", w.Code)
+	}
+	expectRefusalLog(t, "missing", n, `board="missing"`, `op="voice"`, `part="p1"`, "status=404", `code="not_found"`, `reason="no_board"`)
+
+	// 7. 413 too_big (body_limit)
+	n = logCount()
+	w = postVoice(c, cookie, "plan", make([]byte, voiceBodyLimit+1), map[string]string{"X-Client-Id": "r7", "X-Board-Part": "p1"})
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("too_big status=%d, want 413", w.Code)
+	}
+	expectRefusalLog(t, "too_big", n, `board="plan"`, `op="voice"`, `part="p1"`, "status=413", `code="too_big"`, `reason="body_limit"`)
+
+	// 8. 409 conflict (client_id_conflict on unsent acts with different parts)
+	w = postVoice(c, cookie, "plan", nil, map[string]string{"X-Client-Id": "r8", "X-Board-Part": "p1", "X-Voice-Segment": "1", "X-Voice-Unsent": "refused"})
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("first unsent status=%d %s, want 202", w.Code, w.Body)
+	}
+	n = logCount()
+	w = postVoice(c, cookie, "plan", nil, map[string]string{"X-Client-Id": "r8", "X-Board-Part": "p2", "X-Voice-Segment": "1", "X-Voice-Unsent": "refused"})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("conflict status=%d, want 409", w.Code)
+	}
+	expectRefusalLog(t, "conflict", n, `board="plan"`, `op="voice"`, `part="p2"`, "status=409", `code="conflict"`, `reason="client_id_conflict"`)
+
+	// 9. 400 invalid on non-audio Content-Type falling into JSON decode (quoted reason preserves spaces safely)
+	n = logCount()
+	w = postVoice(c, cookie, "plan", []byte("not-json-binary"), map[string]string{"Content-Type": "video/webm; codecs=opus", "X-Client-Id": "r9", "X-Board-Part": "p1"})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("non-audio status=%d, want 400", w.Code)
+	}
+	expectRefusalLog(t, "non_audio", n, `board="plan"`, `op="act"`, `part="p1"`, "status=400", `code="invalid"`, `reason="json_body:video/webm; codecs=opus"`)
+
+	// 9b. Unknown JSON op cannot inject log fields (clamped to op="act").
+	n = logCount()
+	w = httptest.NewRecorder()
+	c.routes().ServeHTTP(w, request(http.MethodPost, "/board/plan/act", `{"op":"bad status=202 code=ok","part":"p1","client_id":"r9b"}`, cookie, true))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad_op status=%d, want 400", w.Code)
+	}
+	expectRefusalLog(t, "bad_op", n, `board="plan"`, `op="act"`, `part="p1"`, "status=400", `code="invalid"`, `reason="act_check"`)
+
+	// 10. 503 offline (emit_busy)
+	host.mu.Lock()
+	host.emitResults = []bool{false}
+	host.mu.Unlock()
+	n = logCount()
+	w = postVoice(c, cookie, "plan", nil, map[string]string{"X-Client-Id": "r10", "X-Board-Part": "p1", "X-Voice-Segment": "1", "X-Voice-Unsent": "refused"})
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("emit_busy status=%d, want 503", w.Code)
+	}
+	expectRefusalLog(t, "emit_busy", n, `board="plan"`, `op="voice"`, `part="p1"`, "status=503", `code="offline"`, `reason="emit_busy"`)
+
+	// 11. 403 forbidden (gate_denied)
+	host.mu.Lock()
+	host.gate = channel.GateInboundDrop
+	host.mu.Unlock()
+	n = logCount()
+	w = postVoice(c, cookie, "plan", nil, map[string]string{"X-Client-Id": "r11", "X-Board-Part": "p1", "X-Voice-Segment": "1", "X-Voice-Unsent": "refused"})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("gate_denied status=%d, want 403", w.Code)
+	}
+	expectRefusalLog(t, "gate_denied", n, `board="plan"`, `op="voice"`, `part="p1"`, "status=403", `code="forbidden"`, `reason="gate_denied"`)
+
+	// 12. Front-route refusal logs from handlers.go (403 front_operator) and checkBoardRequest 404 "not_found".
+	fc, fhost, _ := newFrontTest(t)
+	fhost.mu.Lock()
+	fn := len(fhost.logs)
+	fhost.mu.Unlock()
+	fr := frontRequest(http.MethodPost, "/board/plan/act", "x", frontAddress, "stranger@example.test")
+	fr.Header.Set("Content-Type", "audio/webm")
+	fr.Header.Set("X-Board-Part", "p1")
+	fw := serve(fc, fr)
+	if fw.Code != http.StatusForbidden {
+		t.Fatalf("front_operator status=%d, want 403", fw.Code)
+	}
+	fhost.mu.Lock()
+	flines := append([]string(nil), fhost.logs[fn:]...)
+	fhost.mu.Unlock()
+	foundFront := false
+	for _, line := range flines {
+		if strings.Contains(line, `board: act refused board="plan" op="voice" part="p1" status=403 code="forbidden" reason="front_operator"`) {
+			foundFront = true
+			break
+		}
+	}
+	if !foundFront {
+		t.Fatalf("front_operator: expected refusal log, got %q", flines)
+	}
+
+	// Verify checkBoardRequest maps invalid board name and 404 from boardViewer to non-empty "not_found" JSON error.
+	badNameW := postVoice(c, cookie, "bad!name", []byte("x"), map[string]string{"X-Client-Id": "r12", "X-Board-Part": "p1"})
+	if badNameW.Code != http.StatusNotFound || !strings.Contains(badNameW.Body.String(), `"not_found"`) {
+		t.Fatalf("bad board name = %d %s, want 404 not_found", badNameW.Code, badNameW.Body)
+	}
+	nonBoardFrontReq := frontRequest(http.MethodPost, "/not-a-board", "", frontAddress, frontOperator)
+	if _, st, code, _ := fc.checkBoardRequest(nonBoardFrontReq, false); st != http.StatusNotFound || code != "not_found" {
+		t.Fatalf("checkBoardRequest 404 viewer = (%d, %q), want (404, \"not_found\")", st, code)
+	}
+
+	// 13. 422 unreadable (voice_decode)
+	host.mu.Lock()
+	host.gate = channel.GateInboundAllow
+	host.emitResults = nil
+	host.mu.Unlock()
+	if _, err := exec.LookPath("ffmpeg"); err == nil {
+		n = logCount()
+		w = postVoice(c, cookie, "plan", []byte("not valid audio bytes"), map[string]string{"X-Client-Id": "r13", "X-Board-Part": "p1"})
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("unreadable status=%d, want 422", w.Code)
+		}
+		expectRefusalLog(t, "unreadable", n, `board="plan"`, `op="voice"`, `part="p1"`, "status=422", `code="unreadable"`, `reason="voice_decode"`)
+	}
+
+	// 14. 429 rate (rate_limit)
+	rateBoard := createBoard(t, c, "ratecheck")
+	_ = rateBoard
+	for i := 0; i < channel.BoardActsPerMinute; i++ {
+		rw := postVoice(c, cookie, "ratecheck", nil, map[string]string{
+			"X-Client-Id": fmt.Sprintf("rate-%d", i), "X-Board-Part": "p1", "X-Voice-Segment": "1", "X-Voice-Unsent": "refused",
+		})
+		if rw.Code != http.StatusAccepted {
+			t.Fatalf("rate setup %d status=%d %s", i, rw.Code, rw.Body)
+		}
+	}
+	n = logCount()
+	w = postVoice(c, cookie, "ratecheck", nil, map[string]string{"X-Client-Id": "rate-over", "X-Board-Part": "p1", "X-Voice-Segment": "1", "X-Voice-Unsent": "refused"})
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate_limit status=%d, want 429", w.Code)
+	}
+	expectRefusalLog(t, "rate_limit", n, `board="ratecheck"`, `op="voice"`, `part="p1"`, "status=429", `code="rate"`, `reason="rate_limit"`)
+
+	// 15. 500 unavailable (store_error)
+	n = logCount()
+	errW := httptest.NewRecorder()
+	c.writeActOutcome(errW, "plan", "voice", "p1", 0, 0, errors.New("disk full"))
+	if errW.Code != http.StatusInternalServerError {
+		t.Fatalf("store_error status=%d, want 500", errW.Code)
+	}
+	expectRefusalLog(t, "store_error", n, `board="plan"`, `op="voice"`, `part="p1"`, "status=500", `code="unavailable"`, `reason="store_error:disk full"`)
+}
+
+// Resending an earlier part (hasMore: true) out of order after a terminal part
+// of the same recording already arrived must not arm a spurious end timer.
+func TestOutOfOrderPartResendDoesNotArmSpuriousTimeout(t *testing.T) {
+	test := newRecordingTest(t)
+	test.send("rec-ooo", 2, false, "refused") // part 2 (terminal) arrives first
+	test.send("rec-ooo", 1, true, "refused")  // part 1 (hasMore) resent out of order later
+	test.clock.advance(boardVoiceWait + time.Second)
+	for _, entry := range boardLog(t, test.c, "plan") {
+		if entry.Op == "voice_ended" {
+			t.Fatalf("unexpected voice_ended timeout entry after out-of-order resend: %+v", entry)
+		}
+	}
+}
+
+// A settled part (approved + new page revision) still accepts voice acts and
+// retries with the same X-Client-Id deliver to the session exactly once.
+func TestBoardSettledPartAcceptsVoiceAct(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available; real voice transcode test skipped")
+	}
+	c, host, cookie := newBoardTest(t)
+	plan := createBoard(t, c, "plan")
+	// Agent posts a proposal on part "point.positioning".
+	proposalID, err := c.board.SendReply(c3types.ReplyArgs{
+		Channel: channel.BoardChannelName,
+		ChatID:  plan.Number,
+		Text:    "[part:point.positioning] Proposed copy.\n[apply: Apply]",
+	})
+	if err != nil {
+		t.Fatalf("proposal SendReply: %v", err)
+	}
+	// Owner approves it.
+	approveBody := fmt.Sprintf(`{"op":"approve","part":"point.positioning","ref":%d,"client_id":"approve-1"}`, proposalID)
+	approveW := httptest.NewRecorder()
+	c.routes().ServeHTTP(approveW, request(http.MethodPost, "/board/plan/act", approveBody, cookie, true))
+	if approveW.Code != http.StatusAccepted {
+		t.Fatalf("approve status=%d %s", approveW.Code, approveW.Body)
+	}
+	var approveResp struct{ ID int64 }
+	if err := json.Unmarshal(approveW.Body.Bytes(), &approveResp); err != nil {
+		t.Fatal(err)
+	}
+	// Agent resends the page answering the approval (settling point.positioning).
+	pagePath := filepath.Join(t.TempDir(), "settled.html")
+	if err := os.WriteFile(pagePath, []byte(`<!doctype html><div data-c3-part="point.positioning">Settled</div>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.board.SendReply(c3types.ReplyArgs{
+		Channel: channel.BoardChannelName,
+		ChatID:  plan.Number,
+		ReplyTo: &approveResp.ID,
+		Media:   []c3types.MediaItem{{Kind: c3types.MediaFile, Path: pagePath}},
+	}); err != nil {
+		t.Fatalf("page SendReply: %v", err)
+	}
+	before := len(host.emittedSnapshot())
+
+	// Voice note on that settled part succeeds and exact-once retry with same client_id does not duplicate.
+	wav := sineWAV(t, time.Second)
+	hdrs := map[string]string{"X-Client-Id": "settled-voice-1", "X-Board-Part": "point.positioning"}
+	first := postVoice(c, cookie, "plan", wav, hdrs)
+	retry := postVoice(c, cookie, "plan", wav, hdrs)
+	if first.Code != http.StatusAccepted || retry.Code != http.StatusAccepted || first.Body.String() != retry.Body.String() {
+		t.Fatalf("settled voice first=%d %s retry=%d %s", first.Code, first.Body, retry.Code, retry.Body)
+	}
+	after := host.emittedSnapshot()[before:]
+	if len(after) != 1 || !strings.Contains(after[0].Text, "point.positioning") {
+		t.Fatalf("emitted after settled voice = %+v, want exactly 1 voice inbound on point.positioning", after)
+	}
+}

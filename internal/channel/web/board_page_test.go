@@ -31,7 +31,7 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 		"disabled": true, "ariaPressed": true, "checked": true, "value": true, "placeholder": true, "scrollTop": true, "ariaLabel": true,
 		"ariaBusy": true, "width": true, "height": true, "fillStyle": true, "ariaExpanded": true, "lineWidth": true, "lineJoin": true, "lineCap": true,
 		"strokeStyle": true, "lineDashOffset": true, "srcObject": true, "muted": true, "playsInline": true, "preload": true, "ariaControlsElements": true,
-		"loading": true, "decoding": true, "alt": true, "has_media": true, "media_mime": true}
+		"loading": true, "decoding": true, "alt": true, "has_media": true, "media_mime": true, "href": true, "download": true}
 	for _, match := range regexp.MustCompile(`\.([A-Za-z_$][\w$]*)\s*=[^=]`).FindAllStringSubmatch(shell, -1) {
 		if !allowed[match[1]] {
 			t.Errorf("board.js assigns .%s, which is not an allowed sink", match[1])
@@ -56,7 +56,24 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	if streams := regexp.MustCompile(`\.srcObject\s*=[^=][^\n]*`).FindAllString(shell, -1); strings.Join(streams, " ") != ".srcObject = stream; .srcObject = null;" {
 		t.Errorf("board.js .srcObject assignments = %q, want only the camera's stream", streams)
 	}
-	for _, sink := range []string{"inner" + "HTML", "outer" + "HTML", "insertAdjacent", "document.write", "eval(", "Function(", "srcdoc", "href", "setAttribute", "location.assign", "location.replace", "location.reload", "location.href", "window.open", "createContextualFragment", "setTimeout(\"", "setTimeout('", "setTimeout(`"} {
+	// .href and .download assignments are strictly inside downloadBlob(), which creates a local blob: URL from a shell-owned Blob only.
+	if hrefs := regexp.MustCompile(`\.href\s*=[^=][^\n]*`).FindAllString(shell, -1); strings.Join(hrefs, " ") != ".href = url;" {
+		t.Errorf("board.js .href assignments = %q, want only downloadBlob's local blob: URL", hrefs)
+	}
+	if downloads := regexp.MustCompile(`\.download\s*=[^=][^\n]*`).FindAllString(shell, -1); strings.Join(downloads, " ") != ".download = filename;" {
+		t.Errorf("board.js .download assignments = %q, want only downloadBlob's filename", downloads)
+	}
+	dlFn := functionBody(t, shell, "function downloadBlob(")
+	if !strings.Contains(dlFn, "if (!(blob instanceof Blob)) return;") ||
+		!strings.Contains(dlFn, "const url = URL.createObjectURL(blob);") ||
+		!strings.Contains(dlFn, "link.href = url;") ||
+		!strings.Contains(dlFn, "link.download = filename;") {
+		t.Error("downloadBlob does not restrict .href/.download strictly to a local Blob object URL")
+	}
+	if strings.Contains(shell, "toFrame({ c3: \"voice\", voice })") {
+		t.Error("board.js hands raw upload objects (containing Blob/clientId) to the sandboxed frame instead of frameVoice()")
+	}
+	for _, sink := range []string{"inner" + "HTML", "outer" + "HTML", "insertAdjacent", "document.write", "eval(", "Function(", "srcdoc", "setAttribute", "location.assign", "location.replace", "location.reload", "location.href", "window.open", "createContextualFragment", "setTimeout(\"", "setTimeout('", "setTimeout(`"} {
 		if strings.Contains(shell, sink) {
 			t.Errorf("board.js uses %q", sink)
 		}
@@ -1159,8 +1176,9 @@ func TestACancelledRecordingNoPartOfWhichWentOutSendsNoLine(t *testing.T) {
 	rec := functionBody(t, shell, "function record(")
 	if !strings.Contains(rec, `(await Promise.all(sentParts)).some(Boolean)
           && sendUnsent({ ...last, ref: liveReplyRef(sel, ref) }, "cancelled", Boolean(sel))`) ||
-		!strings.Contains(functionBody(t, shell, "async function upload("), "return Boolean(unsent.id);") {
-		t.Error("a cancelled recording sends its last part's line though no part of it went out, or keeps a stale plain ref")
+		!strings.Contains(functionBody(t, shell, "async function upload("), "await writeStoredVoice(failed);") ||
+		!strings.Contains(functionBody(t, shell, "function discardVoice("), `sendUnsent({`) {
+		t.Error("a cancelled recording sends its last part's line though no part of it went out, or a failed voice upload is not persisted until Discard")
 	}
 	if !strings.Contains(shell, "const liveReplyRef = (sel, ref) => (ref && (sel || logById.has(ref)) ? ref : undefined);") ||
 		!strings.Contains(functionBody(t, shell, "async function upload("), "let resolvedRef = liveReplyRef(sel, resolved.ref);") ||

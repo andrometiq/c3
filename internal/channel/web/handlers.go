@@ -54,12 +54,14 @@ func (c *Channel) routes() http.Handler {
 	mux.HandleFunc("GET /board/{name}/audio/{token}", c.handleBoardAudio)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c.isOffFrontAlias(r) || c.isFrontRequest(r) && !c.isFrontRoute(r) {
+			c.logBoardRouteRefusal(r, http.StatusNotFound, "not_found", "front_route")
 			http.NotFound(w, r)
 			return
 		}
 		// A boards-only front (local from) keeps its rules from before D044:
 		// each board handler refuses anyone but the front's operator.
 		if c.isFrontRequest(r) && c.isChatOnFront() && !c.admitFrontRequest(w, r) {
+			c.logBoardRouteRefusal(r, http.StatusForbidden, "forbidden", "front_operator")
 			return
 		}
 		isRead := r.Method == http.MethodGet || r.Method == http.MethodHead

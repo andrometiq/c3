@@ -702,6 +702,15 @@ func (b *boardChannel) waitForNextPartLocked(board *boardState, part boardLogEnt
 		delete(board.recordings, key)
 	}
 	if part.HasMore {
+		// If an earlier segment was resent out of order after a later or terminal
+		// segment of the same recording already arrived, do not arm a stale timer.
+		if part.Recording != "" {
+			for _, existing := range board.log {
+				if existing.Op == "voice" && existing.Part == part.Part && existing.Recording == part.Recording && (!existing.HasMore || existing.Segment > part.Segment) {
+					return
+				}
+			}
+		}
 		recording, number := &boardRecording{part: part.Part, from: part.From, segment: segment}, board.record.Number
 		recording.stop = b.after(boardVoiceWait, func() { b.endRecording(number, key, recording) })
 		board.recordings[key] = recording
