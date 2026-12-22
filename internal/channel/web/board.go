@@ -496,11 +496,15 @@ func (b *boardChannel) OwnsAttachment(fileID string) bool {
 
 // DownloadAttachment copies an owner's file act's stored file, by C3's id for
 // it, into the board's attachment cache, where the c3 plugin lets the session
-// it was returned to read it without a prompt.
+// it was returned to read it without a prompt. A voice act's id gets the
+// recording itself, as Telegram's does.
 func (b *boardChannel) DownloadAttachment(fileID string) (string, error) {
 	id, extension := splitBoardFileID(fileID)
 	stored, err := b.web.mintedFilePath(boardFilesDirectory, id, "", true)
 	if err != nil {
+		if audio, audioErr := b.LocalAudioPath(fileID); audioErr == nil {
+			return audio, nil
+		}
 		return "", err
 	}
 	cache, err := channel.AttachmentCacheDir(channel.BoardChannelName)

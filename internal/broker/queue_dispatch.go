@@ -294,16 +294,22 @@ func (b *Broker) handleRetranscribe(conn *ipc.Conn, stub *Stub, raw []byte) {
 		_ = conn.WriteJSON(ipc.RetranscribeResp{Op: ipc.OpRetranscribeResult, ID: req.ID, Err: "retranscribe: file_id required"})
 		return
 	}
-	// A board output is never the readback's route: its queue and log are the
-	// board's, so the transcript goes to the first other held route, if any.
+	// The audio is where the id was minted. A board's note is transcribed for
+	// the caller only: its message id may name another held board's message, and
+	// the failure the board shows is final. A board that didn't mint the id has
+	// no part in it.
 	route := stub.OutputRoute()
-	if route != nil && isBoardRoute(*route) {
-		route = nil
-		if held, ok := firstNonBoardRoute(orderedHeldRoutes(stub)); ok {
-			route = &held
+	isBoardNote := false
+	if route != nil {
+		minted := b.attachmentRoute(stub, *route, req.FileID)
+		route = &minted
+		if isBoardRoute(minted) {
+			if isBoardNote, _ = b.mintedAttachment(minted, req.FileID); !isBoardNote {
+				route = nil
+			}
 		}
 	}
-	transcriptOnly := route == nil || req.MessageID == 0
+	transcriptOnly := route == nil || req.MessageID == 0 || isBoardNote
 	chanName := "telegram"
 	var chatID int64
 	var topicID *int64

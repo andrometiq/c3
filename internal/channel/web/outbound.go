@@ -154,8 +154,15 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 
 func (c *Channel) React(c3types.ReactArgs) error { return fmt.Errorf("%w: reactions", errUnsupported) }
 
-func (c *Channel) DownloadAttachment(string) (string, error) {
-	return "", fmt.Errorf("%w: attachments", errUnsupported)
+// OwnsAttachment implements channel.AttachmentOwner: a voice note's id is 32
+// lowercase hex characters, a shape no Telegram file id has. A board's ids look
+// the same.
+func (c *Channel) OwnsAttachment(fileID string) bool { return isBoardFileID(fileID) }
+
+// DownloadAttachment returns a voice note's retained recording, the only
+// attachment a web chat message has.
+func (c *Channel) DownloadAttachment(fileID string) (string, error) {
+	return c.LocalAudioPath(fileID)
 }
 
 func (c *Channel) StopPoll(int64, int64) (*c3types.PollResult, error) {

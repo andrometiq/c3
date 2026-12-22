@@ -25,6 +25,9 @@ type webFakeChannel struct {
 	chatFrontOrigin string
 }
 
+// OwnsAttachment: as the real one, by the shape it shares with a board.
+func (c *webFakeChannel) OwnsAttachment(fileID string) bool { return len(fileID) == 32 }
+
 type slowTelegramChannel struct {
 	*fakeChannel
 	entered chan struct{}

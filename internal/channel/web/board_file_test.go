@@ -347,9 +347,8 @@ func TestThePageCanNeverSendAFile(t *testing.T) {
 	}
 }
 
-// The agent gets a path only for a file the owner sent on a board: an id C3
-// gave one, a regular file in board-files, never a voice note, a link or a
-// path.
+// The agent gets a path only for a file or voice note the owner sent: an id C3
+// gave one, a regular file in board-files or voice, never a link or a path.
 func TestDownloadAttachmentRefusesAnIDItDidNotMint(t *testing.T) {
 	c, host, cookie := newBoardTest(t)
 	createBoard(t, c, "plan")
@@ -366,11 +365,16 @@ func TestDownloadAttachmentRefusesAnIDItDidNotMint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(voiceDirectory, voice+".oga"), []byte("ogg"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refused := []string{"", "../board-files/" + minted, strings.ToUpper(minted), minted[:30], minted + ".", minted + ".PNG", minted + ".tar.gz", minted + ".png/x", minted + ".toolongname", "00000000000000000000000000000000", voice, voice + ".oga", "../voice/" + voice + ".oga"}
+	refused := []string{"", "../board-files/" + minted, strings.ToUpper(minted), minted[:30], minted + ".", minted + ".PNG", minted + ".tar.gz", minted + ".png/x", minted + ".toolongname", "00000000000000000000000000000000", voice + ".oga", "../voice/" + voice + ".oga"}
 	outside := filepath.Join(t.TempDir(), "secret")
 	link, _ := randomHexID()
 	if os.WriteFile(outside, []byte("secret"), 0o600) == nil && os.Symlink(outside, filepath.Join(c.stateDirectory, "board-files", link)) == nil {
 		refused = append(refused, link)
+	}
+	for _, download := range []func(string) (string, error){c.board.DownloadAttachment, c.DownloadAttachment} {
+		if path, err := download(voice); err != nil || path != filepath.Join(voiceDirectory, voice+".oga") {
+			t.Errorf("a voice note's recording = %q, %v", path, err)
+		}
 	}
 	for _, id := range refused {
 		if path, err := c.board.DownloadAttachment(id); err == nil {

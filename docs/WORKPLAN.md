@@ -67,7 +67,8 @@ The gaps between what runs today and a release, roughly in order:
      refs when a 500-line flood evicts the target.
    - A press on the mic or any chat sheet button inside its 500 ms settle window is dropped with no
      feedback.
-   - Some file types get the extension their bytes show (a `.docx` arrives as `.zip`).
+   - ~~Some file types get the extension their bytes show (a `.docx` arrives as `.zip`).~~ — fixed
+     (`8316e91`): the owner's own extension is kept.
 6. **Validation:** use boards for real work on a few projects, and give the release one independent
    end-to-end review before tagging.
 
@@ -111,12 +112,9 @@ after it.
   open one~~ — fixed (`1b5a125`): monotonic `convEpoch` tags recovery requests and drops stale answers
   when the conversation switches before the broker responds.
 - Left from the v0.5.0 release audit (none blocks the release):
-  - A failed board voice note can't be recovered as C3 says: `retranscribe` asks the output route's
-    STT inbox (Telegram), not the board's, and `download_attachment` looks in `board-files`, not
-    `voice` (`internal/broker/queue_dispatch.go`).
-  - `attachmentRoute` (`internal/broker/handler.go`) falls back to the output route without asking
-    whether its channel could own the file id: with a board as output and a topic held, a Telegram
-    file id goes to the board and fails.
+  - ~~A failed board voice note can't be recovered as C3 says, and with a board as output a Telegram
+    file id goes to the board~~ — fixed: `download_attachment` and `retranscribe` go to the held
+    route whose channel gave out the id (`attachmentRoute`, `internal/broker/handler.go`).
   - Boards a restart keeps in the record without claiming them (auto-attach off, or not claimable
     then) drop out at the next record write: a second `recover_session` with the same id turns
     {topic, board} into {topic} (`internal/broker/handler.go`, the quiet path).

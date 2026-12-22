@@ -36,6 +36,9 @@ const (
 )
 
 func (c *fakeBoardChannel) Name() string { return channel.BoardChannelName }
+
+// OwnsAttachment: as the real web and board channels do, both by one shape.
+func (c *fakeBoardChannel) OwnsAttachment(fileID string) bool { return len(fileID) == 32 }
 func (c *fakeBoardChannel) Capabilities() c3types.Capabilities {
 	return c3types.Capabilities{Channel: channel.BoardChannelName, EditMessages: true, InlineKeyboards: c.isKeyboardCapable}
 }
@@ -1305,6 +1308,61 @@ func TestBrokerTextsNeverLandInABoardsLog(t *testing.T) {
 			t.Fatalf("topic queue rows=%+v err=%v, want the transcript update", rows, err)
 		}
 	})
+}
+
+// TestAFileIDGoesToTheChannelThatMintedIt: a voice note's audio and a file are
+// where their id was minted, whichever route is the output. Neither an id nor
+// a transcript may land on another channel's route.
+func TestAFileIDGoesToTheChannelThatMintedIt(t *testing.T) {
+	const minted, telegramID = "0123456789abcdef0123456789abcdef", "AwACAgUAAx"
+	for _, test := range []struct {
+		name         string
+		held         []RouteKey // the last is the output
+		fileID       string
+		wantRoute    RouteKey
+		wantRevision bool // the transcript also lands on wantRoute
+	}{
+		{"a board's id with a topic output", []RouteKey{firstBoard, c3TopicKey}, minted, firstBoard, false},
+		{"a board's id with the web chat held too", []RouteKey{c3TopicKey, firstBoard, webChatKey}, minted, firstBoard, false},
+		{"a web chat's id with a topic output", []RouteKey{webChatKey, c3TopicKey}, minted, webChatKey, true},
+		{"a Telegram id with a board output", []RouteKey{c3TopicKey, firstBoard}, telegramID, c3TopicKey, true},
+		{"a Telegram id with a web chat output", []RouteKey{c3TopicKey, firstBoard, webChatKey}, telegramID, c3TopicKey, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			b, _, _, _ := newBoardBroker(t)
+			asked := make(chan c3types.VoicePayload, 4)
+			b.Plugins.OnVoiceReceived(func(_ context.Context, payload c3types.VoicePayload) (string, error) {
+				asked <- payload
+				return "fresh transcript", nil
+			})
+			stub := b.Stubs.Register("claude", 11, boardCWD, nil)
+			for _, route := range test.held {
+				claimConfirmed(t, b, stub, route)
+				stub.SetOutputRoute(route)
+			}
+			if got := b.attachmentRoute(stub, *stub.OutputRoute(), test.fileID); got != test.wantRoute {
+				t.Errorf("download goes to %v, want %v", got, test.wantRoute)
+			}
+			agentSide, brokerSide := newConnPair(t)
+			raw, _ := json.Marshal(ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: "r", FileID: test.fileID, MessageID: 999})
+			go b.handleRetranscribe(brokerSide, stub, raw)
+			if resp := readRetranscribeResp(t, agentSide); resp.Err != "" || resp.Text != "fresh transcript" {
+				t.Fatalf("retranscribe=%+v", resp)
+			}
+			if payload := <-asked; payload.Channel != test.wantRoute.Channel || payload.ChatID != test.wantRoute.ChatID {
+				t.Errorf("the audio was asked of %s %d, want %v", payload.Channel, payload.ChatID, test.wantRoute)
+			}
+			for _, route := range test.held {
+				want := 0
+				if test.wantRevision && route == test.wantRoute {
+					want = 1
+				}
+				if rows, err := b.Queue.Peek(queueRouteKey(route), -1); err != nil || len(rows) != want {
+					t.Errorf("%v holds %d rows, %v; want %d", route, len(rows), err, want)
+				}
+			}
+		})
+	}
 }
 
 func TestBoardInputNeverSettlesAPermission(t *testing.T) {

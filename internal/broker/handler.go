@@ -716,23 +716,43 @@ func (b *Broker) runToolOn(route RouteKey, name string, args map[string]any) (Ou
 	}
 }
 
-// attachmentRoute is the route a download_attachment without a channel selector
-// goes to: a route the stub holds on another channel that mints fileID itself
-// (a board's file lives with its board), else output. The id never reaches a
-// channel that didn't mint it.
+// attachmentRoute is the route a download or retranscribe without a
+// channel selector goes to: the held route whose channel minted fileID, a board
+// before the web chat, whose voice notes it can serve too; else the first held
+// route, output first, of a channel that can't tell its ids (Telegram), so an
+// id never reaches a channel that knows it isn't its own; else output.
 func (b *Broker) attachmentRoute(stub *Stub, output RouteKey, fileID string) RouteKey {
-	routes, _ := stub.RouteSnapshot()
-	for _, route := range routes {
-		if route.Channel == output.Channel {
+	var minted, unsure *RouteKey
+	for _, route := range append([]RouteKey{output}, orderedHeldRoutes(stub)...) {
+		if holder, isHeld := b.Routes.Holder(route); !isHeld || holder != stub {
 			continue
 		}
-		ch, err := b.Channel(route.Channel)
-		owner, isOwner := ch.(channel.AttachmentOwner)
-		if holder, isHeld := b.Routes.Holder(route); err == nil && isOwner && isHeld && holder == stub && owner.OwnsAttachment(fileID) {
-			return route
+		isMinted, canTell := b.mintedAttachment(route, fileID)
+		switch {
+		case isMinted && (minted == nil || isBoardRoute(route) && !isBoardRoute(*minted)):
+			minted = &route
+		case !canTell && unsure == nil:
+			unsure = &route
 		}
 	}
+	switch {
+	case minted != nil:
+		return *minted
+	case unsure != nil:
+		return *unsure
+	}
 	return output
+}
+
+// mintedAttachment reports whether route's channel minted fileID, and whether
+// that channel can tell.
+func (b *Broker) mintedAttachment(route RouteKey, fileID string) (isMinted, canTell bool) {
+	registered, err := b.Channel(route.Channel)
+	if err != nil {
+		return false, false
+	}
+	owner, canTell := registered.(channel.AttachmentOwner)
+	return canTell && owner.OwnsAttachment(fileID), canTell
 }
 
 // handleAskRegister registers a blocking, correlated `ask`, sends the question to
