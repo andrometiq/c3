@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Send files</title>
+<style>
+:root { --ink: #1f2328; --muted: #59636e; --paper: #f6f8fa; --card: #fff; --line: #d1d9e0; --track: #e4e8ec; --accent: #0969da; --button: #0969da;
+  --good: #1a7f37; --warn: #9a6700; --danger: #cf222e; }
+@media (prefers-color-scheme: dark) { :root { --ink: #e6edf3; --muted: #9198a1; --paper: #0d1117; --card: #151b23; --line: #3d444d;
+  --track: #2a313c; --accent: #4493f8; --button: #1f6feb; --good: #3fb950; --warn: #d29922; --danger: #f85149; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100dvh; background: var(--paper); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { width: min(640px, 100%); margin: 0 auto; padding: calc(20px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); }
+h1 { margin: 0 0 2px; font-size: 24px; line-height: 1.2; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+#pick { display: grid; gap: 10px; margin: 18px 0; }
+#pick button { min-height: 56px; border-radius: 12px; border: 1px solid var(--button); background: var(--button); color: #fff; font: inherit; font-size: 17px;
+  font-weight: 650; cursor: pointer; }
+#pick button + button { background: none; border-color: var(--line); color: var(--ink); }
+#drop-hint { display: none; text-align: center; font-size: 14px; }
+@media (min-width: 560px) { #pick { grid-template-columns: 1fr 1fr; } #pick button:has(+ [hidden]), #drop-hint { grid-column: 1 / -1; } }
+@media (hover: hover) and (pointer: fine) { #drop-hint { display: block; } }
+body.is-dropping main { outline: 3px dashed var(--accent); outline-offset: -6px; border-radius: 16px; }
+button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.note { margin: 14px 0; padding: 12px 14px; border: 1px solid var(--warn); border-radius: 12px; background: var(--card); }
+#total { position: sticky; top: 0; z-index: 1; margin: 0 -16px 12px; padding: 12px 16px; background: var(--paper); }
+#total-card { padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+#headline { font-size: 18px; font-weight: 650; }
+[data-tone="good"] #headline { color: var(--good); }
+[data-tone="warn"] #headline { color: var(--warn); }
+[data-tone="danger"] #headline { color: var(--danger); }
+#figures { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+#speed { font-size: 26px; font-weight: 700; line-height: 1.1; }
+.bar { height: 8px; margin: 10px 0 6px; overflow: hidden; border-radius: 99px; background: var(--track); }
+.bar > div { width: 100%; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: left; transform: scaleX(0); }
+[data-tone="good"] .bar > div { background: var(--good); }
+[data-tone="warn"] .bar > div { background: var(--warn); }
+[data-tone="danger"] .bar > div { background: var(--danger); }
+#detail { font-size: 14px; }
+#files { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+#files li { display: grid; grid-template-columns: minmax(0, 1fr) 44px; align-items: center; padding: 8px 4px 8px 14px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--card); content-visibility: auto; contain-intrinsic-size: auto 70px; }
+#files li > div { min-width: 0; padding-right: 10px; }
+.name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.state { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+[data-tone="good"] > div > .state { color: var(--good); }
+[data-tone="warn"] > div > .state { color: var(--warn); }
+[data-tone="danger"] > div > .state { color: var(--danger); }
+#files .bar { height: 5px; margin: 5px 0 3px; }
+#files li:is([data-state="received"], [data-state="failed"]) .bar { display: none; }
+.remove { width: 44px; height: 44px; border: 0; border-radius: 50%; background: none; color: var(--muted); font: 22px/1 system-ui, sans-serif; cursor: pointer; }
+a { color: var(--accent); font-weight: 650; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Send files</h1>
+  <p class="muted" id="intro">They go to the session that gave you this link. If the connection drops, sending carries on by itself; keep this page open.</p>
+  <p class="note" id="expired" role="alert" hidden>This link has expired. Ask the session for a new one.</p>
+  <div id="pick">
+    <button type="button" id="choose-files">Choose files</button>
+    <button type="button" id="choose-folder" hidden>Choose a folder</button>
+    <p id="drop-hint" class="muted">or drop files and folders anywhere on this page</p>
+  </div>
+  <input type="file" id="files-input" multiple hidden>
+  <input type="file" id="folder-input" webkitdirectory hidden>
+  <p class="note" id="unfinished" hidden></p>
+  <p class="note" id="sign-in" role="alert" hidden>You are signed out. <a target="_blank" rel="noopener">Sign in again</a>, then come back to this page; sending carries on.</p>
+  <div id="total" hidden><div id="total-card">
+    <p id="headline" role="status" aria-live="polite"></p>
+    <div id="figures"><span id="speed"></span><span id="left" class="muted"></span></div>
+    <div class="bar" role="progressbar" aria-label="All files" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+    <p id="detail" class="muted"></p>
+  </div></div>
+  <ul id="files"></ul>
+  <template id="file-row"><li>
+    <div><div class="name"></div><div class="bar" aria-hidden="true"><div></div></div><div class="state"></div></div>
+    <button type="button" class="remove">×</button>
+  </li></template>
+</main>
+<script>
+(() => {
+  const LINK = location.pathname;
+  const MIB = 1 << 20;
+  const MAX_FILES = 2000;
+  const AT_ONCE = 2;
+  const STALL_MS = 15000; // without progress: ask what C3 has and go on from there
+  const SPEED_WINDOW_MS = 6000;
+  const REASONS = {
+    expired: 'this link has expired. Ask the session for a new one.',
+    not_found: 'C3 no longer has the start of it. Choose the file again.',
+    no_space: 'the computer C3 runs on is out of space.',
+    store_full: 'C3 holds as much as it may. Ask the session to fetch what is waiting there.',
+    too_big_in_all: 'this is more than C3 takes at once. Choose fewer files.',
+    too_many_files: 'that is too many files at once. Choose fewer, or zip them first.',
+    unreadable: 'this device can’t read the file. Choose it again.',
+  };
+  const byId = (id) => document.getElementById(id);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+
+  const files = []; // what the total counts: everything picked since nothing was under way
+  const queue = []; // registered files no worker has yet
+  const selections = [];
+  let workers = 0;
+  let pieceLimit = 4 * MIB; // halved for good when a proxy says 413
+  let pieceSize = MIB; // a few seconds' worth: a proxy that buffers loses all of a cut piece, and a silent one shows sooner
+  let maxFileBytes = 0;
+
+  // A refusal is C3's own word that trying again won't help; anything else is a connection to try again.
+  class Refusal extends Error { constructor(code) { super(code); this.code = code; } }
+  class SignedOut extends Error {}
+
+  function checkAnswer(status, code, isRedirect) {
+    if (isRedirect || status === 401 || status === 403) throw new SignedOut();
+    if (code && ![408, 500, 503].includes(status)) throw new Refusal(code);
+    throw new Error(`status ${status}`);
+  }
+
+  // Redirects are the front's sign-in, so they are seen, not followed.
+  async function ask(method, path, body, failures = 0) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), (body ? 15000 : 4000) * Math.min(4, Math.max(1, failures)));
+    try {
+      const response = await fetch(LINK + path, { method, redirect: 'manual', cache: 'no-store', signal: abort.signal,
+        ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+      const code = response.headers.get('Upload-Error') || (response.status === 413 && 'too_many_files'); // a proxy's limit on the list
+      if (!response.ok) checkAnswer(response.status, code, response.type === 'opaqueredirect');
+      return body ? await response.json() : response;
+    } finally { clearTimeout(timer); }
+  }
+
+  // Everything that waits to try again, and every piece under way: a network that comes back wakes them at once.
+  const waiting = new Set();
+  const pieces = new Set();
+  function wake(isNetworkNew) {
+    for (const resume of [...waiting]) resume();
+    for (const piece of [...pieces]) if (isNetworkNew || Date.now() - piece.progressAt > 3000) piece.abort();
+  }
+  addEventListener('online', () => wake(true));
+  navigator.connection?.addEventListener?.('change', () => wake(true));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(false); holdScreen(); } });
+
+  function untilWoken(ms) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() { clearTimeout(timer); waiting.delete(done); resolve(); }
+      waiting.add(done);
+    });
+  }
+
+  // Runs work until it succeeds or C3 refuses, starting 1 to 15 s apart: after a change of network the browser may
+  // first try connections that are dead already.
+  async function persist(work, onLost = () => {}) {
+    for (let failures = 0; ; failures++) {
+      const startedAt = Date.now();
+      try {
+        const result = await work(failures);
+        byId('sign-in').hidden = true;
+        return result;
+      } catch (error) {
+        if (error instanceof Refusal) throw error;
+        const isSignedOut = error instanceof SignedOut;
+        if (isSignedOut) byId('sign-in').hidden = false;
+        onLost(isSignedOut);
+        const apart = isSignedOut ? 15000 : Math.min(15000, 1000 * 2 ** failures);
+        await untilWoken(Math.max(250, apart - (Date.now() - startedAt)));
+      }
+    }
+  }
+
+  // ---- one file ----
+
+  const stops = (file) => ['received', 'failed', 'removed'].includes(file.state);
+
+  function setState(file, state, reason = '') {
+    if (file.state === 'removed') return;
+    Object.assign(file, { state, reason });
+    if (stops(file)) file.inFlight = 0;
+    draw(file);
+    if (state === 'failed') byId('files').prepend(file.row);
+    drawTotal();
+    if (stops(file)) finishSelection(file.selection);
+  }
+
+  const askOffset = async (file, failures) => Number((await ask('HEAD', `/files/${file.id}`, null, failures)).headers.get('Upload-Offset'));
+
+  const smaller = () => Math.min(pieceLimit, Math.max(MIB / 4, pieceSize / 2));
+
+  // Sends one piece and resolves with C3's new offset. XMLHttpRequest, because fetch can't tell how much is out.
+  async function sendPiece(file) {
+    let piece;
+    try { piece = await file.source.slice(file.offset, file.offset + pieceSize).arrayBuffer(); } catch { throw new Refusal('unreadable'); }
+    if (stops(file)) throw new Error('stopped');
+    const request = new XMLHttpRequest();
+    let timer;
+    const underWay = { progressAt: Date.now(), abort: () => request.abort() };
+    const watch = () => { clearTimeout(timer); underWay.progressAt = Date.now(); timer = setTimeout(() => request.abort(), STALL_MS); };
+    const startedAt = Date.now();
+    pieces.add(underWay);
+    file.abort = underWay.abort;
+    try {
+      return await new Promise((resolve, reject) => {
+        request.open('PATCH', `${LINK}/files/${file.id}`);
+        request.setRequestHeader('Upload-Offset', file.offset);
+        request.setRequestHeader('Content-Type', 'application/offset+octet-stream');
+        request.upload.onprogress = (event) => {
+          watch();
+          file.inFlight = event.loaded;
+          if (file.state !== 'sending') setState(file, 'sending'); else draw(file);
+        };
+        request.onload = () => {
+          const offset = request.getResponseHeader('Upload-Offset');
+          if (offset !== null && (request.status === 204 || request.status === 409)) {
+            const took = Date.now() - startedAt;
+            pieceSize = took > 5000 ? smaller() : took < 2500 ? Math.min(pieceLimit, pieceSize * 2) : pieceSize;
+            return resolve(Number(offset));
+          }
+          if (request.status === 413) pieceLimit = pieceSize = Math.max(MIB / 16, piece.byteLength / 2);
+          try { checkAnswer(request.status, request.status !== 413 && request.getResponseHeader('Upload-Error')); } catch (error) { reject(error); }
+        };
+        request.onerror = request.onabort = () => reject(new Error('cut'));
+        watch();
+        request.send(piece);
+      });
+    } finally {
+      clearTimeout(timer);
+      pieces.delete(underWay);
+      file.inFlight = 0;
+    }
+  }
+
+  async function sendFile(file) {
+    let isOffsetKnown = true; // from registering
+    try {
+      while (!stops(file)) {
+        await persist(async (failures) => {
+          if (stops(file)) return;
+          if (!isOffsetKnown) {
+            const before = file.offset;
+            file.offset = await askOffset(file, failures);
+            isOffsetKnown = true;
+            pieceSize = smaller();
+            if (file.offset > before) return; // it moves: no waiting longer each time
+          }
+          if (file.offset < file.source.size) {
+            isOffsetKnown = false;
+            file.offset = await sendPiece(file);
+            isOffsetKnown = true;
+          }
+        }, (isSignedOut) => { if (!stops(file)) setState(file, isSignedOut ? 'paused' : 'lost'); });
+        if (!stops(file)) setState(file, file.offset < file.source.size ? 'sending' : 'received');
+      }
+    } catch (error) {
+      setState(file, 'failed', error.code);
+    }
+  }
+
+  function startWorkers() {
+    while (workers < AT_ONCE && queue.length) {
+      workers++;
+      (async () => {
+        for (let file; (file = queue.shift());) if (!stops(file)) await sendFile(file);
+        workers--;
+        startWorkers();
+      })();
+    }
+    holdScreen();
+  }
+
+  const forget = (file) => file.selection.removals.push(persist(() => ask('DELETE', `/files/${file.id}`)).catch(() => {}));
+
+  function removeFile(file) {
+    const wasRegistered = file.id && file.state !== 'failed';
+    if (wasRegistered) forget(file);
+    file.row.remove();
+    if (files.includes(file)) files.splice(files.indexOf(file), 1);
+    setState(file, 'removed');
+    file.abort?.();
+  }
+
+  // ---- one selection ----
+
+  // The same file picked again after a reload is known by its path, size and this hash of its ends. Not by its time:
+  // phones give a new one with every pick. Without a secure page there is no hash, and so no resuming after a reload.
+  async function fingerprint(source) {
+    if (!crypto.subtle) return newId() + newId();
+    const end = 64 * 1024;
+    const ends = await new Blob([source.slice(0, end), source.slice(Math.max(end, source.size - end))]).arrayBuffer();
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', ends))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  const isBusy = () => selections.some((selection) => selection.state !== 'done');
+
+  // picked is [{source: File, path}].
+  async function sendSelection(picked) {
+    if (!picked.length) return;
+    byId('unfinished').hidden = true;
+    if (picked.length > MAX_FILES) {
+      showNote(`Couldn’t send: ${REASONS.too_many_files}`);
+      return;
+    }
+    if (!isBusy()) files.length = 0;
+    const selection = { id: newId(), files: [], removals: [], state: 'preparing' };
+    selections.push(selection);
+    selection.files = picked.map(({ source, path }) => ({ source, path, selection, state: 'preparing', offset: 0, inFlight: 0 }));
+    files.push(...selection.files);
+    byId('files').prepend(...selection.files.map(newRow)); // the newest on top, where they are seen
+    drawTotal();
+    for (const file of selection.files) {
+      if (stops(file)) continue;
+      try { file.fingerprint = await fingerprint(file.source); } catch { setState(file, 'failed', 'unreadable'); }
+    }
+    const ready = selection.files.filter((file) => !stops(file));
+    try {
+      if (ready.length) {
+        const answer = await persist(async (failures) => {
+          try {
+            return await ask('POST', '/files', { selection: selection.id,
+              files: ready.map(({ path, source, fingerprint }) => ({ path, size: source.size, fingerprint })) }, failures);
+          } catch (error) {
+            if (error.code === 'closed') { selection.id = newId(); throw new Error('again'); }
+            throw error;
+          }
+        }, (isSignedOut) => ready.forEach((file) => setState(file, isSignedOut ? 'paused' : 'lost')));
+        maxFileBytes = answer.max_file_bytes;
+        selection.state = 'sending';
+        ready.forEach((file, index) => {
+          const ticket = answer.files[index];
+          file.id = ticket.id;
+          file.offset = ticket.offset;
+          if (file.state === 'removed') { if (file.id) forget(file); return; }
+          if (ticket.error) { setState(file, 'failed', ticket.error); return; }
+          setState(file, 'waiting');
+          queue.push(file);
+        });
+      }
+    } catch (error) {
+      ready.forEach((file) => setState(file, 'failed', error.code));
+    }
+    selection.state = 'sending';
+    finishSelection(selection);
+    startWorkers();
+  }
+
+  // Tells C3 the selection is complete, once: that is what delivers it.
+  async function finishSelection(selection) {
+    if (selection.state !== 'sending' || !selection.files.every(stops)) return;
+    selection.state = 'finishing';
+    drawTotal();
+    const received = selection.files.filter((file) => file.state === 'received');
+    received.forEach((file) => { file.row.querySelector('.remove').hidden = true; });
+    try {
+      await Promise.all(selection.removals);
+      if (received.length) await persist((failures) => ask('POST', '/done', { selection: selection.id, files: received.map((file) => file.id) }, failures));
+    } catch (error) {
+      received.forEach((file) => { Object.assign(file, { state: 'failed', reason: error.code }); draw(file); });
+    }
+    selection.state = 'done';
+    drawTotal();
+  }
+
+  // ---- what the owner sees ----
+
+  function showNote(text) {
+    byId('unfinished').textContent = text;
+    byId('unfinished').hidden = false;
+  }
+
+  function size(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let unit = 0;
+    for (; bytes >= 1000 && unit < 3; unit++) bytes /= 1000;
+    return `${bytes.toFixed(unit < 2 || bytes >= 100 ? 0 : unit === 3 && bytes < 10 ? 2 : 1)} ${units[unit]}`;
+  }
+
+  function duration(seconds) {
+    if (seconds < 60) return `${Math.max(5, Math.ceil(seconds / 5) * 5)} s left`;
+    if (seconds < 3600) return `${Math.ceil(seconds / 60)} min left`;
+    return `${Math.floor(seconds / 3600)} h ${Math.round(seconds % 3600 / 60)} min left`;
+  }
+
+  function reasonText(code) {
+    if (code === 'file_too_big') return `it is over the limit of ${size(maxFileBytes)} a file.`;
+    return REASONS[code] || 'C3 refused it.';
+  }
+
+  const STATES = {
+    preparing: ['', () => 'Getting ready'],
+    waiting: ['', (file) => (file.offset ? `Waiting, ${size(file.offset)} already there` : 'Waiting')],
+    sending: ['', (file) => `Sending, ${Math.min(99, Math.floor(100 * sentOf(file) / file.source.size))}%`],
+    lost: ['warn', () => 'Connection lost, trying again'],
+    paused: ['warn', () => 'Waiting for you to sign in'],
+    received: ['good', () => 'Received'],
+    failed: ['danger', (file) => `Couldn’t send: ${reasonText(file.reason)}`],
+  };
+  const sentOf = (file) => (file.state === 'received' ? file.source.size : Math.min(file.source.size, file.offset + file.inFlight));
+
+  function newRow(file) {
+    const row = byId('file-row').content.firstElementChild.cloneNode(true);
+    row.querySelector('.name').textContent = file.path;
+    row.querySelector('.name').title = file.path;
+    const remove = row.querySelector('.remove');
+    remove.setAttribute('aria-label', `Remove ${file.path}`);
+    remove.addEventListener('click', () => removeFile(file));
+    file.row = row;
+    draw(file);
+    return row;
+  }
+
+  function draw(file) {
+    const [tone, text] = STATES[file.state] ?? ['', () => ''];
+    file.row.dataset.tone = tone;
+    file.row.dataset.state = file.state;
+    file.row.querySelector('.state').textContent = `${size(file.source.size)} · ${text(file)}`;
+    file.row.querySelector('.bar > div').style.transform = `scaleX(${file.source.size ? sentOf(file) / file.source.size : 0})`;
+  }
+
+  const samples = []; // [time, bytes out], the last few seconds
+  function speedNow(sent) {
+    const now = Date.now();
+    if (samples.length && sent < samples.at(-1)[1]) samples.length = 0; // a cut piece, or a file removed
+    samples.push([now, sent]);
+    while (now - samples[0][0] > SPEED_WINDOW_MS) samples.shift();
+    const [then, before] = samples[0];
+    return now - then < 700 ? null : 1000 * (sent - before) / (now - then);
+  }
+
+  function drawTotal() {
+    const active = files.filter((file) => !stops(file));
+    const received = files.filter((file) => file.state === 'received');
+    const failed = files.filter((file) => file.state === 'failed');
+    const counted = files.filter((file) => file.state !== 'failed');
+    const total = counted.reduce((sum, file) => sum + file.source.size, 0);
+    const sent = counted.reduce((sum, file) => sum + sentOf(file), 0);
+    const isPaused = active.some((file) => file.state === 'paused');
+    const isLost = isPaused || active.some((file) => file.state === 'lost') && !active.some((file) => file.state === 'sending');
+    const isPreparing = active.length > 0 && active.every((file) => file.state === 'preparing');
+    const isUnderWay = isBusy();
+    const count = (n) => `${n} file${n === 1 ? '' : 's'}`;
+
+    byId('total').hidden = !files.length;
+    let [tone, headline] = ['', `Sending ${count(counted.length)}`];
+    if (isLost) [tone, headline] = ['warn', isPaused ? 'Sign in to carry on' : 'Connection lost, trying again'];
+    else if (isPreparing) headline = 'Getting ready';
+    else if (!active.length && isUnderWay) headline = 'Finishing';
+    else if (!isUnderWay && received.length && failed.length) [tone, headline] = ['warn', `${count(received.length)} received, ${failed.length} not sent`];
+    else if (!isUnderWay && received.length) [tone, headline] = ['good', 'Received. You can close this page.'];
+    else if (!isUnderWay) [tone, headline] = ['danger', 'Nothing was sent'];
+    byId('total-card').dataset.tone = tone;
+    if (byId('headline').textContent !== headline) byId('headline').textContent = headline;
+
+    const speed = active.length && !isLost && !isPreparing ? speedNow(sent) : (samples.length = 0, null);
+    byId('figures').hidden = !active.length || isPreparing;
+    byId('speed').textContent = isLost ? `${size(0)}/s` : speed === null ? '…' : `${size(speed)}/s`;
+    byId('left').textContent = speed > 0 ? duration((total - sent) / speed) : speed === 0 ? 'Waiting for the network' : '';
+    const fraction = total ? sent / total : received.length ? 1 : 0;
+    const bar = document.querySelector('#total .bar');
+    bar.hidden = !counted.length;
+    bar.setAttribute('aria-valuenow', Math.round(100 * fraction));
+    bar.firstChild.style.transform = `scaleX(${fraction})`;
+    byId('detail').textContent = active.length
+      ? `${size(sent)} of ${size(total)}${counted.length > 1 ? ` · ${received.length} of ${counted.length} files received` : ''}${isLost ? '. Nothing sent so far is lost.' : ''}`
+      : received.length ? `${count(received.length)}, ${size(total)}` : '';
+    remember(isUnderWay ? active : []);
+  }
+  setInterval(() => { if (isBusy()) drawTotal(); }, 500);
+
+  // A reload loses the picked files, not what C3 has of them: remember what to ask for. Storage may be off.
+  let remembered = '';
+  function remember(unfinished) {
+    const names = JSON.stringify(unfinished.slice(0, 3).map((file) => file.path).concat(unfinished.length > 3 ? [`${unfinished.length - 3} more`] : []));
+    if (names === remembered) return;
+    remembered = names;
+    try { if (unfinished.length) localStorage.setItem(`c3-upload:${LINK}`, names); else localStorage.removeItem(`c3-upload:${LINK}`); } catch {}
+  }
+  try {
+    const names = JSON.parse(localStorage.getItem(`c3-upload:${LINK}`) || '[]');
+    if (names.length) showNote(`Not finished yet: ${names.join(', ')}. Choose the same again and it carries on from where it stopped.`);
+  } catch {}
+
+  let screenLock;
+  async function holdScreen() {
+    const isSending = files.some((file) => !stops(file));
+    if (isSending && !screenLock && document.visibilityState === 'visible' && navigator.wakeLock) {
+      screenLock = true;
+      try {
+        const lock = await navigator.wakeLock.request('screen');
+        lock.addEventListener('release', () => { screenLock = null; });
+        while (files.some((file) => !stops(file)) && !lock.released) await sleep(1000);
+        await lock.release();
+      } catch {}
+      screenLock = null;
+    }
+  }
+  addEventListener('beforeunload', (event) => { if (files.some((file) => !stops(file))) event.preventDefault(); });
+
+  // ---- picking ----
+
+  const filesInput = byId('files-input');
+  const folderInput = byId('folder-input');
+  byId('choose-folder').hidden = !('webkitdirectory' in folderInput);
+  byId('choose-files').addEventListener('click', () => filesInput.click());
+  byId('choose-folder').addEventListener('click', () => folderInput.click());
+  for (const input of [filesInput, folderInput]) {
+    input.addEventListener('change', () => {
+      sendSelection([...input.files].map((source) => ({ source, path: source.webkitRelativePath || source.name })));
+      input.value = ''; // so the same file can be picked again
+    });
+  }
+
+  async function filesUnder(entry) {
+    if (entry.isFile) return [{ source: await new Promise((resolve, reject) => entry.file(resolve, reject)), path: entry.fullPath.slice(1) }];
+    const reader = entry.createReader();
+    const found = [];
+    for (let entries; (entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject))).length;) {
+      for (const child of entries) found.push(...await filesUnder(child));
+    }
+    return found;
+  }
+  addEventListener('dragover', (event) => { event.preventDefault(); document.body.classList.add('is-dropping'); });
+  addEventListener('dragleave', (event) => { if (!event.relatedTarget) document.body.classList.remove('is-dropping'); });
+  addEventListener('drop', async (event) => {
+    event.preventDefault();
+    document.body.classList.remove('is-dropping');
+    if (byId('pick').hidden) return;
+    const entries = [...event.dataTransfer.items].map((item) => item.webkitGetAsEntry?.()).filter(Boolean); // gone after this turn
+    try { sendSelection((await Promise.all(entries.map(filesUnder))).flat()); } catch { showNote(`Couldn’t send: ${REASONS.unreadable}`); }
+  });
+
+  byId('sign-in').querySelector('a').href = LINK;
+  if (document.body.hasAttribute('data-expired')) {
+    byId('expired').hidden = false;
+    for (const id of ['pick', 'intro', 'unfinished']) byId(id).hidden = true;
+  }
+})();
+</script>
+</body>
+</html>

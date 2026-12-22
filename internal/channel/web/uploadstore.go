@@ -283,6 +283,13 @@ func (s *uploadStore) linkLocked(id string) (*uploadLink, error) {
 	return link, nil
 }
 
+func (s *uploadStore) useLink(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.linkLocked(id)
+	return err
+}
+
 // uploadWanted is one file of a selection as the page names it.
 type uploadWanted struct {
 	Path        string `json:"path"`

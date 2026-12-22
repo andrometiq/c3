@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+// Upload page browser check: the REAL Go upload routes (TestUploadBrowserHarness) and page, headless Chromium, and
+// between them a proxy that cuts, silences and slows connections the way a phone's network does. Nobody in the loop.
+// Usage: check-upload.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { Browser } from "./cdp.mjs";
+
+const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
+const MIB = 1 << 20;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-upload-check-"));
+const results = [];
+const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
+
+// The network: bytes from the browser pass at `rate` a second (0: at once), are swallowed on every connection open when
+// `silence` is called, and are cut off by `cut`. `isDown` refuses new connections.
+const network = { rate: 0, isDown: false, links: new Set(), port: 0 };
+network.cut = () => { for (const link of [...network.links]) { link.browser.resetAndDestroy(); link.c3.destroy(); } };
+network.silence = () => { for (const link of network.links) link.isSilent = true; };
+const proxy = net.createServer((browser) => {
+  if (network.isDown) return browser.resetAndDestroy();
+  const c3 = net.connect(network.port, "127.0.0.1");
+  const link = { browser, c3, isSilent: false };
+  network.links.add(link);
+  browser.on("data", async (chunk) => {
+    if (link.isSilent) return;
+    if (network.rate) { browser.pause(); await sleep(1000 * chunk.length / network.rate); browser.resume(); }
+    if (!link.isSilent) c3.write(chunk);
+  });
+  c3.on("data", (chunk) => { if (!link.isSilent) browser.write(chunk); });
+  const end = () => { network.links.delete(link); browser.destroy(); c3.destroy(); };
+  for (const socket of [browser, c3]) { socket.on("error", end); socket.on("close", end); }
+});
+await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+const origin = `http://127.0.0.1:${proxy.address().port}`;
+
+const info = path.join(work, "harness.json");
+const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestUploadBrowserHarness$", "-count=1"], {
+  cwd: checkout, stdio: "ignore",
+  env: { ...process.env, GOFLAGS: "-buildvcs=false", C3_UPLOAD_HARNESS: info, C3_UPLOAD_HARNESS_ORIGIN: origin, C3_UPLOAD_HARNESS_SECONDS: "300" },
+});
+for (let waited = 0; !fs.existsSync(info); waited += 200) {
+  if (waited > 180000) throw new Error("the harness did not start");
+  await sleep(200);
+}
+const harnessInfo = JSON.parse(fs.readFileSync(info, "utf8"));
+network.port = harnessInfo.port;
+// Every selection the session was given: {files: [{name, size, sha256, entries}], received, missing}.
+const deliveries = () => (fs.existsSync(harnessInfo.deliveries) ? fs.readFileSync(harnessInfo.deliveries, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
+
+const sent = {}; // path -> SHA-256
+function makeFile(name, bytes) {
+  const file = path.join(work, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const content = crypto.randomBytes(bytes);
+  fs.writeFileSync(file, content);
+  sent[name] = crypto.createHash("sha256").update(content).digest("hex");
+  return file;
+}
+
+const browser = Browser.launch({ width: 390, height: 844 });
+const errors = [];
+try {
+  browser.onEvent(({ method, params }) => {
+    if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+  });
+  const page = await browser.newPage();
+  const send = (method, params = {}) => browser.send(method, params, page);
+  for (const domain of ["Page", "Runtime", "DOM"]) await send(`${domain}.enable`);
+  // A reload with an upload under way asks first; the owner says yes.
+  browser.onEvent(({ method, sessionId }) => { if (method === "Page.javascriptDialogOpening" && sessionId === page) send("Page.handleJavaScriptDialog", { accept: true }); });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  async function evaluate(expression) {
+    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
+    return result.result.value;
+  }
+  const view = () => evaluate(`({ headline: document.getElementById("headline").textContent, speed: document.getElementById("speed").textContent,
+    left: document.getElementById("left").textContent, detail: document.getElementById("detail").textContent,
+    note: document.getElementById("unfinished").hidden ? "" : document.getElementById("unfinished").textContent, signIn: !document.getElementById("sign-in").hidden,
+    rows: [...document.querySelectorAll("#files li")].map((row) => ({ name: row.querySelector(".name").textContent, state: row.dataset.state, text: row.querySelector(".state").textContent })) })`);
+  async function until(check, what, ms = 45000) {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) { const found = await check(); if (found) return found; }
+    throw new Error(`timed out waiting for ${what}; page ${JSON.stringify(await view().catch(() => null))}`);
+  }
+  const untilView = (check, what, ms) => until(async () => { const now = await view(); return check(now) && now; }, what, ms);
+  const isAllReceived = (now) => now.headline === "Received. You can close this page." && now.rows.every((row) => ["received", "failed"].includes(row.state));
+  async function shot(name) {
+    if (!shots) return;
+    fs.mkdirSync(shots, { recursive: true });
+    for (const scheme of ["light", "dark"]) {
+      await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+      await sleep(80);
+      fs.writeFileSync(path.join(shots, `upload-${name}-${scheme}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    }
+  }
+  async function pick(input, paths) {
+    const { root } = await send("DOM.getDocument");
+    const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: input });
+    await send("DOM.setFileInputFiles", { nodeId, files: paths });
+  }
+  async function open() {
+    await send("Page.navigate", { url: origin + harnessInfo.link });
+    await until(() => evaluate(`document.readyState === "complete" && Boolean(document.getElementById("pick"))`).catch(() => false), "the page");
+  }
+  const delivered = (count) => until(async () => deliveries().length >= count && deliveries()[count - 1], `delivery ${count}`);
+  const isIntact = (delivery) => delivery.files.every((file) => file.entries ? file.entries.every((entry) => entry.sha256 === sent[entry.name]) : file.sha256 === sent[file.name]);
+  const percent = (now) => Number(/(\d+)%/.exec(now.rows[0]?.text)?.[1] ?? 0);
+
+  // Signed out, the page goes to sign-in, which remembers where to return to.
+  await open().catch(() => {});
+  await until(() => evaluate(`location.pathname === "/login"`), "the sign-in page");
+  const remembered = await evaluate(`localStorage.getItem("c3-login-next")`);
+  await send("Page.navigate", { url: `${origin}/auth#${harnessInfo.token}` });
+  await until(() => evaluate(`Boolean(document.getElementById("continue"))`), "the Continue button");
+  await evaluate(`document.getElementById("continue").click(), true`);
+  await until(() => evaluate(`Boolean(document.getElementById("choose-files"))`).catch(() => false), "the return to the upload page");
+  report(remembered === harnessInfo.link && await evaluate("location.pathname") === harnessInfo.link, "sign-in", `returned to the link after signing in`);
+  await sleep(200);
+  await shot("empty");
+
+  // One recording over Telegram's limit. The connection is cut in the middle of a piece.
+  network.rate = 8 * MIB;
+  await pick("#files-input", [makeFile("Meeting recording.m4a", 24 * MIB)]);
+  const sending = await untilView((now) => percent(now) >= 25 && /MB\/s/.test(now.speed) && now.left, "speed and time left");
+  await shot("sending");
+  network.isDown = true;
+  network.cut();
+  const lost = await untilView((now) => now.headline === "Connection lost, trying again", "the lost connection to show");
+  await shot("lost");
+  await sleep(1500);
+  network.isDown = false;
+  const cutAt = Date.now();
+  await untilView((now) => now.rows[0].state === "sending" && percent(now) >= percent(lost), "sending again");
+  const recovered = Date.now() - cutAt;
+  network.rate = 0;
+  await untilView(isAllReceived, "the recording received");
+  await shot("received");
+  let delivery = await delivered(1);
+  report(isIntact(delivery) && delivery.files[0].size === 24 * MIB && recovered < 8000, "cut",
+    `at ${percent(sending)}% "${sending.speed}", "${sending.left}"; then "${lost.headline}"; sending again ${recovered} ms after the network was back; 24 MiB intact`);
+
+  // The network changes: the open connections go silent without closing, and only new ones work.
+  network.rate = 8 * MIB;
+  await pick("#files-input", [makeFile("Silent.mov", 20 * MIB)]);
+  const newest = (now) => now.rows[0];
+  await untilView((now) => /[2-9]\d%/.test(newest(now).text), "the second file under way");
+  network.silence();
+  await sleep(300);
+  const changedAt = Date.now();
+  await evaluate(`window.dispatchEvent(new Event("online")), true`);
+  network.rate = 0;
+  await untilView(isAllReceived, "the file over the new connection");
+  const moved = Date.now() - changedAt;
+  delivery = await delivered(2);
+  report(isIntact(delivery) && moved < 15000, "silent", `the old connections silent, all over a new one ${moved} ms later (C3 itself would wait 30 s for the old one); intact`);
+
+  // The same with no event from the browser: the page notices by itself.
+  network.rate = 8 * MIB;
+  await pick("#files-input", [makeFile("Unnoticed.mov", 20 * MIB)]);
+  await untilView((now) => /[2-9]\d%/.test(newest(now).text), "the third file under way");
+  network.silence();
+  const silentAt = Date.now();
+  await untilView((now) => newest(now).state === "lost", "the page to notice");
+  const noticed = Date.now() - silentAt;
+  network.rate = 0;
+  await untilView(isAllReceived, "the file after the silence");
+  delivery = await delivered(3);
+  report(isIntact(delivery) && noticed < 25000, "stall", `noticed after ${noticed} ms without any event; intact`);
+
+  // A reload in the middle: the page asks for the same file and goes on from where it was.
+  network.rate = 8 * MIB;
+  const reloadFile = makeFile("Reloaded.bin", 24 * MIB);
+  await pick("#files-input", [reloadFile]);
+  await untilView((now) => /[4-9]\d%/.test(newest(now).text), "the fourth file under way");
+  await send("Page.reload");
+  await until(() => evaluate(`document.readyState === "complete" && !document.querySelector("#files li")`).catch(() => false), "the reloaded page");
+  const after = await untilView((now) => now.note, "the note after the reload");
+  await shot("reloaded");
+  network.rate = 1 * MIB;
+  await pick("#files-input", [reloadFile]);
+  const resumed = await untilView((now) => now.rows[0]?.state === "sending", "sending after the reload");
+  network.rate = 0;
+  await untilView(isAllReceived, "the reloaded file");
+  delivery = await delivered(4);
+  report(percent(resumed) >= 25 && isIntact(delivery) && after.note.includes("Reloaded.bin"), "reload", `"${after.note}" went on at ${percent(resumed)}%; intact`);
+
+  // Several files at once, one of them empty, one removed on the way.
+  network.rate = 3 * MIB;
+  await pick("#files-input", [makeFile("IMG_2041.jpg", 3 * MIB), makeFile("A long name that a phone screen has no room for, really.pdf", 2 * MIB), makeFile("empty.txt", 0), makeFile("Unwanted.zip", 6 * MIB)]);
+  await untilView((now) => now.rows.length === 5 && now.rows.slice(0, 2).every((row) => row.state === "sending"), "several files");
+  await shot("several");
+  await evaluate(`[...document.querySelectorAll("#files li")].find((row) => row.textContent.includes("Unwanted.zip")).querySelector(".remove").click(), true`);
+  network.rate = 0;
+  await untilView(isAllReceived, "several files received");
+  delivery = await delivered(5);
+  report(delivery.files.length === 3 && delivery.missing === 0 && isIntact(delivery), "several", `${delivery.files.map((file) => file.name).join(", ")} in one delivery; the removed one not in it`);
+
+  // A folder keeps its paths, in one zip.
+  for (let i = 1; i <= 30; i++) makeFile(`Site photos/day ${1 + i % 2}/IMG_${i}.jpg`, 40000 + i);
+  await pick("#folder-input", [path.join(work, "Site photos")]);
+  await untilView((now) => now.rows.length === 34 && isAllReceived(now), "the folder received");
+  await shot("folder");
+  delivery = await delivered(6);
+  report(delivery.files.length === 1 && delivery.files[0].name === "Site photos.zip" && delivery.files[0].entries.length === 30 && isIntact(delivery), "folder", `30 files as ${delivery.files[0].name}, paths kept, intact`);
+
+  // Files and a folder dropped on the page (a computer).
+  makeFile("Dropped/inner/note.txt", 100);
+  makeFile("Loose.txt", 200);
+  const at = { x: 190, y: 300, data: { items: [], files: [path.join(work, "Dropped"), path.join(work, "Loose.txt")], dragOperationsMask: 1 } };
+  for (const type of ["dragEnter", "dragOver", "drop"]) await send("Input.dispatchDragEvent", { type, ...at });
+  delivery = await delivered(7);
+  report(delivery.files[0].entries?.map((entry) => entry.name).sort().join() === "Dropped/inner/note.txt,Loose.txt" && isIntact(delivery), "drop", `${delivery.files[0].name}: ${delivery.files[0].entries?.map((entry) => entry.name).join(", ")}`);
+
+  // A small body limit on a proxy: the pieces get smaller until they pass.
+  fs.writeFileSync(harnessInfo.control, "limit\n");
+  await until(async () => !fs.existsSync(harnessInfo.control), "the limit");
+  await pick("#files-input", [makeFile("Behind a proxy.bin", 5 * MIB)]);
+  delivery = await delivered(8);
+  report(isIntact(delivery), "proxy", "5 MiB through a proxy that takes 1 MB at a time");
+  await untilView(isAllReceived, "the page to finish");
+
+  // Signed out on the way: the page says so and carries on after the sign-in.
+  network.rate = 6 * MIB;
+  await pick("#files-input", [makeFile("Signed out.bin", 12 * MIB)]);
+  await untilView((now) => /[2-9]\d%/.test(newest(now).text), "the last file under way");
+  const { cookies } = await send("Network.getCookies", { urls: [origin] });
+  await send("Network.clearBrowserCookies");
+  const out = await untilView((now) => now.signIn, "the signed-out note");
+  await shot("signed-out");
+  await send("Network.setCookie", { ...cookies[0], url: origin });
+  await evaluate(`document.dispatchEvent(new Event("visibilitychange")), true`);
+  network.rate = 0;
+  const back = await untilView(isAllReceived, "the upload after signing in");
+  delivery = await delivered(9);
+  report(isIntact(delivery) && out.headline === "Sign in to carry on" && !back.signIn, "signed out", `"${out.headline}", then all received; intact`);
+
+  // Too big for the harness's 30 MB limit, and an expired link: plain words.
+  await pick("#files-input", [makeFile("Too big.bin", 31 * MIB)]);
+  const refused = await untilView((now) => newest(now).state === "failed", "the refusal");
+  await shot("refused");
+  const wide = await evaluate("document.documentElement.scrollWidth");
+  await send("Page.navigate", { url: `${origin}/upload/${"0".repeat(32)}` });
+  await until(() => evaluate(`document.getElementById("expired")?.checkVisibility() && !document.getElementById("pick").checkVisibility()`), "the expired note");
+  await shot("expired");
+  report(/over the limit of 31(\.\d)? MB/.test(newest(refused).text) && wide <= 390, "refused", `"${newest(refused).text}"; an unknown link says it has expired; no sideways scrolling`);
+
+  await sleep(500);
+  report(deliveries().length === 9 && errors.length === 0, "once", `${deliveries().length} deliveries for 9 selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
+} catch (error) {
+  report(false, "run", String(error.stack ?? error));
+} finally {
+  await browser.close();
+  proxy.close();
+  network.cut();
+  fs.rmSync(info, { force: true });
+  await new Promise((resolve) => { harness.once("exit", resolve); setTimeout(() => { harness.kill(); resolve(); }, 5000); });
+  fs.rmSync(work, { recursive: true, force: true });
+}
+const failed = results.filter((isPass) => !isPass).length;
+console.log(`${results.length - failed}/${results.length} passed`);
+process.exit(failed ? 1 : 0);

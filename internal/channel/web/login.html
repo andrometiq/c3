@@ -23,6 +23,12 @@
 </main>
 <script>
 (() => {
+  // Where to return to after signing in: only ever an upload link. auth.html reads it.
+  const next = new URLSearchParams(location.search).get('next') || '';
+  try {
+    if (/^\/upload\/[0-9a-f]{32}$/.test(next)) localStorage.setItem('c3-login-next', next);
+    else localStorage.removeItem('c3-login-next');
+  } catch (_) {}
   const button = document.getElementById('fresh');
   const result = document.getElementById('result');
   button.addEventListener('click', async () => {

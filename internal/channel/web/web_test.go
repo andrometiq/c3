@@ -1008,7 +1008,7 @@ func TestLoginLinkEndpointHourlyLimit(t *testing.T) {
 }
 
 func TestEmbeddedPagesAreSelfContainedAndUseTextContent(t *testing.T) {
-	for _, name := range []string{"page.html", "login.html", "auth.html"} {
+	for _, name := range []string{"page.html", "login.html", "auth.html", "upload.html"} {
 		contents, err := pages.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)

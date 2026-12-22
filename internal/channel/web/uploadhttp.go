@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -63,10 +64,43 @@ func (c *Channel) writeUploadError(w http.ResponseWriter, err error) {
 	writeBoardError(w, refusal.status, refusal.code)
 }
 
+func (c *Channel) writeUploadBodyError(w http.ResponseWriter, err error) {
+	refusal := errUploadInvalid
+	if errors.As(err, new(*http.MaxBytesError)) {
+		refusal = errUploadTooMany
+	}
+	c.writeUploadError(w, refusal)
+}
+
 func writeUploadJSON(w http.ResponseWriter, answer any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(answer)
+}
+
+// handleUploadPage serves the page. Signed out it goes to C3's sign-in, which
+// comes back to the link.
+func (c *Channel) handleUploadPage(w http.ResponseWriter, r *http.Request) {
+	link := r.PathValue("link")
+	if _, status := c.boardViewer(r, true); status == http.StatusUnauthorized && isBoardFileID(link) {
+		http.Redirect(w, r, "/login?next=/upload/"+link, http.StatusSeeOther)
+		return
+	} else if status != 0 {
+		refuseBoardPage(w, r, status)
+		return
+	}
+	page, err := pages.ReadFile("upload.html")
+	if err != nil || c.uploads == nil {
+		http.Error(w, "uploads are off", http.StatusServiceUnavailable)
+		return
+	}
+	setPageHeaders(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := c.uploads.useLink(link); err != nil {
+		page = bytes.Replace(page, []byte("<body>"), []byte("<body data-expired>"), 1)
+		w.WriteHeader(http.StatusGone)
+	}
+	_, _ = w.Write(page)
 }
 
 func (c *Channel) handleUploadRegister(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +114,7 @@ func (c *Channel) handleUploadRegister(w http.ResponseWriter, r *http.Request) {
 		Files     []uploadWanted `json:"files"`
 	}
 	if err := decodeJSONLimit(w, r, &body, uploadRegisterLimit); err != nil {
-		writeBodyError(w, err)
+		c.writeUploadBodyError(w, err)
 		return
 	}
 	tickets, err := c.uploads.register(r.PathValue("link"), body.Selection, viewer.sender, body.Files)
@@ -183,7 +217,7 @@ func (c *Channel) handleUploadDone(w http.ResponseWriter, r *http.Request) {
 		Files     []string `json:"files"`
 	}
 	if err := decodeJSONLimit(w, r, &body, uploadRegisterLimit); err != nil {
-		writeBodyError(w, err)
+		c.writeUploadBodyError(w, err)
 		return
 	}
 	received, missing, err := c.uploads.finish(r.PathValue("link"), body.Selection, body.Files)

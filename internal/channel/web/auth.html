@@ -43,7 +43,12 @@
       });
       window.clearTimeout(timeout);
       if (!response.ok) throw new Error('denied');
-      location.assign('/');
+      let next = '';
+      try {
+        next = localStorage.getItem('c3-login-next') || '';
+        localStorage.removeItem('c3-login-next');
+      } catch (_) {}
+      location.assign(/^\/upload\/[0-9a-f]{32}$/.test(next) ? next : '/');
     } catch (_) {
       result.textContent = 'Link invalid or expired — request a fresh one.';
       result.className = 'failure';

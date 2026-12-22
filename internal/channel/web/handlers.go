@@ -48,6 +48,7 @@ func (c *Channel) routes() http.Handler {
 	mux.HandleFunc("POST /board/{name}/file", c.handleBoardFile)
 	mux.HandleFunc("POST /board/{name}/pencil/{id}/crop", c.handleBoardPencilCrop)
 	mux.HandleFunc("GET /board/{name}/media/{id}", c.handleBoardMedia)
+	mux.HandleFunc("GET /upload/{link}", c.handleUploadPage)
 	mux.HandleFunc("POST /upload/{link}/files", c.handleUploadRegister)
 	mux.HandleFunc("HEAD /upload/{link}/files/{id}", c.handleUploadOffset)
 	mux.HandleFunc("PATCH /upload/{link}/files/{id}", c.handleUploadPiece)
