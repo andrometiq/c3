@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
+	webchannel "github.com/Andrometiq/c3/internal/channel/web"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
@@ -211,6 +213,32 @@ func TestBoardChannelRegistersOnlyWhenWebStarts(t *testing.T) {
 				t.Fatalf("board registered=%v started=%v, want %v", isRegistered, boardChannel.started, test.wantBoard)
 			}
 		})
+	}
+}
+
+// TestWebAndBoardsRegisterBeforeTheListenAddressIsUp: after a reboot the
+// tailnet address comes up later than the broker. Sessions must find both
+// channels then, or none could hold its web or board route again.
+func TestWebAndBoardsRegisterBeforeTheListenAddressIsUp(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const listen = "192.0.2.10:8371" // TEST-NET-1: on no host
+	if listener, err := net.Listen("tcp", listen); err == nil {
+		_ = listener.Close()
+		t.Skip("this host binds addresses it doesn't have")
+	}
+	mf := registrationMappings(nil)
+	mf.Channels["web"] = mappings.ChannelConfig{Listen: listen}
+	b := newRegistrationBroker(t, mf)
+	defer b.Shutdown()
+	registerConfiguredChannels(b, b.Mappings(),
+		func() channel.Channel { return &registrationChannel{name: "telegram"} },
+		func() channel.Channel { return webchannel.New() },
+	)
+	for _, name := range []string{"web", channel.BoardChannelName} {
+		if _, err := b.Channel(name); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

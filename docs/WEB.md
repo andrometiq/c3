@@ -45,6 +45,13 @@ are legal in the web stanza. `c3-broker status` prints `enabled`, `listen`,
 `public_url` and `tls`, and the live CA fingerprint when TLS is on; it does not
 print `front`.
 
+When this host doesn't have the `listen` address yet (a tailnet address comes up
+after the broker at boot), web and boards still start, sessions keep their
+routes, and C3 retries the bind until it works, waiting 1 s at first and at most
+30 s. The broker log has the failure once and `web: listening` when it serves. An
+address the host never gets reads the same, so check `listen` if that line never
+comes. A malformed `listen` or a port in use still refuses to start.
+
 ## Attach and use it
 
 Run the attach tool with the exact selector:

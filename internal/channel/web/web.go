@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -37,6 +38,8 @@ const (
 	filesDirectoryName    = "files"
 	filesRetention        = 200
 	maxDocumentBytes      = 5 << 20
+	bindRetryFirst        = time.Second
+	bindRetryMax          = 30 * time.Second
 )
 
 var errUnsupported = errors.New("web: operation unsupported")
@@ -85,7 +88,6 @@ type Channel struct {
 
 	lifecycleMu   sync.Mutex
 	server        *http.Server
-	listener      net.Listener
 	listeners     []net.Listener
 	cancel        context.CancelFunc
 	listen        string
@@ -218,7 +220,10 @@ func (c *Channel) Capabilities() c3types.Capabilities {
 }
 
 // Start validates the private listener and operator identity before accepting
-// any browser traffic.
+// any browser traffic. When this host doesn't have the listen address yet (a
+// tailnet address comes up after boot), Start succeeds and the bind is retried
+// until it works: sessions hold web and board routes meanwhile. Any other bind
+// failure is refused.
 func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 	if host == nil {
 		return errors.New("web: nil host")
@@ -297,33 +302,24 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 			return c.refuse(host, "phone cannot reach a loopback-only listener")
 		}
 	}
-	listener, err := c.listenFunc("tcp", listen)
-	if err != nil {
-		return c.refuse(host, "listen %s: %v", listen, err)
+	listeners, bindErr := c.bind(listen)
+	if bindErr != nil && !isAddressMissing(bindErr) {
+		return c.refuse(host, "%v", bindErr)
 	}
-	listeners := []net.Listener{listener}
-
-	actualListen := listener.Addr().String()
+	actualListen := listen
+	if bindErr == nil {
+		actualListen = listeners[0].Addr().String()
+	}
 	_, actualPort, _ := net.SplitHostPort(actualListen)
 	if configuredHost == "" {
 		configuredHost = "127.0.0.1"
 	}
-	if c.cfg.TLS && !isLoopbackHost(configuredHost) {
-		loopbackListen := net.JoinHostPort("127.0.0.1", actualPort)
-		loopbackListener, err := c.listenFunc("tcp", loopbackListen)
-		if err != nil {
-			_ = listener.Close()
-			return c.refuse(host, "listen %s: %v", loopbackListen, err)
-		}
-		listeners = append(listeners, loopbackListener)
-	}
 	caGenerated := false
 	if c.cfg.TLS {
+		var err error
 		caGenerated, err = c.prepareTLS(net.JoinHostPort(configuredHost, configuredPort))
 		if err != nil {
-			for _, current := range listeners {
-				_ = current.Close()
-			}
+			closeListeners(listeners)
 			return c.refuse(host, "tls: %v", err)
 		}
 	}
@@ -361,7 +357,6 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 	c.lifecycleMu.Lock()
 	c.host = host
 	c.operatorID = telegram.MasterUserID
-	c.listener = listener
 	c.listeners = listeners
 	c.server = server
 	c.cancel = cancel
@@ -381,8 +376,15 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 			host.Logf("web: listener stopped: %v", err)
 		}
 	}
-	for _, current := range listeners {
-		go serve(current)
+	serveAll := func(listeners []net.Listener) {
+		for _, current := range listeners {
+			go serve(current)
+		}
+		if c.cfg.TLS {
+			host.Logf("web: listening https://%s (tls: private CA sha256 %s)", actualListen, c.caFingerprint())
+		} else {
+			host.Logf("web: listening on %s", actualListen)
+		}
 	}
 	go func() {
 		<-childContext.Done()
@@ -391,15 +393,83 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 		_ = server.Shutdown(shutdownContext)
 		c.closeAllStreams()
 	}()
-	if c.cfg.TLS {
-		host.Logf("web: listening https://%s (tls: private CA sha256 %s)", actualListen, c.caFingerprint())
-		if caGenerated {
-			host.Logf("web: new CA generated — run 'c3-broker web ca' to send it to the operator")
-		}
+	if bindErr == nil {
+		serveAll(listeners)
 	} else {
-		host.Logf("web: listening on %s", actualListen)
+		host.Logf("web: %v; this host doesn't have that address yet, retrying until it does", bindErr)
+		c.goBackground(func() {
+			bound := c.bindWhenAddressComes(childContext, host, listen, bindErr)
+			c.lifecycleMu.Lock()
+			isCurrent := c.server == server // false once Stop has begun
+			if isCurrent {
+				c.listeners = bound
+			}
+			c.lifecycleMu.Unlock()
+			if !isCurrent {
+				closeListeners(bound)
+			} else if bound != nil {
+				serveAll(bound)
+			}
+		})
+	}
+	if caGenerated {
+		host.Logf("web: new CA generated — run 'c3-broker web ca' to send it to the operator")
 	}
 	return nil
+}
+
+// bind opens the listener and, for TLS on a non-loopback address, its loopback
+// twin on the same port: both or neither.
+func (c *Channel) bind(listen string) ([]net.Listener, error) {
+	listener, err := c.listenFunc("tcp", listen)
+	if err != nil {
+		return nil, fmt.Errorf("listen %s: %w", listen, err)
+	}
+	listeners := []net.Listener{listener}
+	hostName, _, _ := net.SplitHostPort(listen)
+	if c.cfg.TLS && hostName != "" && !isLoopbackHost(hostName) {
+		_, port, _ := net.SplitHostPort(listener.Addr().String())
+		loopbackListen := net.JoinHostPort("127.0.0.1", port)
+		loopbackListener, err := c.listenFunc("tcp", loopbackListen)
+		if err != nil {
+			_ = listener.Close()
+			return nil, fmt.Errorf("listen %s: %w", loopbackListen, err)
+		}
+		listeners = append(listeners, loopbackListener)
+	}
+	return listeners, nil
+}
+
+// bindWhenAddressComes retries bind with a growing wait, logging an error only
+// when it changes, and returns nil once ctx is done.
+func (c *Channel) bindWhenAddressComes(ctx context.Context, host channel.Host, listen string, lastErr error) []net.Listener {
+	for wait := bindRetryFirst; ; wait = min(2*wait, bindRetryMax) {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		listeners, err := c.bind(listen)
+		if err == nil {
+			return listeners
+		}
+		if err.Error() != lastErr.Error() {
+			host.Logf("web: %v; still retrying", err)
+			lastErr = err
+		}
+	}
+}
+
+// isAddressMissing: the bind failed because no interface of this host has the
+// address. 10049 is Windows' WSAEADDRNOTAVAIL, which syscall doesn't name.
+func isAddressMissing(err error) bool {
+	return errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.Errno(10049))
+}
+
+func closeListeners(listeners []net.Listener) {
+	for _, listener := range listeners {
+		_ = listener.Close()
+	}
 }
 
 func (c *Channel) refuse(host channel.Host, format string, args ...any) error {
@@ -428,7 +498,6 @@ func (c *Channel) Stop() error {
 	server, cancel := c.server, c.cancel
 	listeners := append([]net.Listener(nil), c.listeners...)
 	c.server = nil
-	c.listener = nil
 	c.listeners = nil
 	c.cancel = nil
 	c.lifecycleMu.Unlock()
@@ -439,15 +508,11 @@ func (c *Channel) Stop() error {
 		cancel()
 	}
 	if server == nil {
-		for _, listener := range listeners {
-			_ = listener.Close()
-		}
+		closeListeners(listeners)
 		return c.waitBackgroundUntil(ctx)
 	}
 	err := server.Shutdown(ctx)
-	for _, listener := range listeners {
-		_ = listener.Close()
-	}
+	closeListeners(listeners)
 	c.closeAllStreams()
 	if waited := c.waitBackgroundUntil(ctx); err == nil {
 		err = waited
