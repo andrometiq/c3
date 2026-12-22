@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -20,6 +22,71 @@ import (
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/queue"
 )
+
+// TestAgyResumeTmuxTypesTheStartupPrompt runs the real tmux, on a private
+// socket, with a stand-in agy that echoes what is typed: the startup prompt
+// must reach the pane. A session with the same prefix must not get it.
+func TestAgyResumeTmuxTypesTheStartupPrompt(t *testing.T) {
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux not available")
+	}
+	bin := t.TempDir()
+	socketDir, err := os.MkdirTemp("", "c3tmux") // short: a socket path has about 100 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	t.Setenv("TMUX_TMPDIR", socketDir)
+	for name, script := range map[string]string{
+		"tmux": fmt.Sprintf("#!/bin/sh\nexec '%s' -L c3-test -f /dev/null \"$@\"\n", tmux),
+		"agy":  "#!/bin/sh\nexec cat\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMUX", "")
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	privateTmux := func(args ...string) (string, error) {
+		out, err := exec.Command(filepath.Join(bin, "tmux"), args...).CombinedOutput()
+		return string(out), err
+	}
+	t.Cleanup(func() { _, _ = privateTmux("kill-server") })
+	if out, err := privateTmux("new-session", "-d", "-s", "c3-agy-gamma-test-2", "cat"); err != nil {
+		t.Fatalf("private tmux: %v %s", err, out)
+	}
+	topic := int64(88)
+	mpath := writeResumeTestMappings(t, &mappings.MappingsFile{SessionAttachmentsByCLI: map[string]map[string]mappings.SessionAttachment{
+		"agy": {"88888888-gamma": {Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "gamma-test", CWD: t.TempDir(), LastAttachedAt: time.Now()}},
+	}})
+	ops := defaultAgyResumeOps()
+	ops.waitMCP = func(context.Context, int) (bool, bool) { return true, false }
+	var out, errOut bytes.Buffer
+	if err := runAgyResumeWithOps([]string{"--mappings", mpath, "--tmux", "gamma-test"}, nil, false, &out, &errOut, ops); err != nil {
+		t.Fatal(err)
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("stderr: %s", errOut.String())
+	}
+	pane := ""
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if pane, _ = privateTmux("capture-pane", "-p", "-J", "-t", "=c3-agy-gamma-test:"); strings.Contains(pane, "C3 startup") {
+			break
+		}
+	}
+	if !strings.Contains(pane, "C3 startup") {
+		t.Fatalf("the startup prompt never reached the pane:\n%s", pane)
+	}
+	if other, _ := privateTmux("capture-pane", "-p", "-t", "=c3-agy-gamma-test-2:"); strings.Contains(other, "C3 startup") {
+		t.Fatalf("the prompt went to another session:\n%s", other)
+	}
+	if pid, err := queryTmuxPanePID("c3-agy-gone"); err == nil || !strings.Contains(err.Error(), "no pane") {
+		t.Errorf("pane pid of a missing session = %d, %v; want an error saying there is no pane", pid, err)
+	}
+}
 
 func writeResumeTestMappings(t *testing.T, mf *mappings.MappingsFile) string {
 	t.Helper()
@@ -702,10 +769,10 @@ func TestAgyResume_DeferredPromptAvoidsInlineRace(t *testing.T) {
 	if strings.Contains(strings.Join(cmds[0], " "), " -i ") {
 		t.Fatalf("tmux new-session must not pass -i: %v", cmds[0])
 	}
-	if !strings.Contains(strings.Join(cmds[1], " "), "send-keys -t =c3-agy-gamma-test -l --") || !strings.Contains(strings.Join(cmds[1], " "), "c3-agy-adapter register") {
+	if !strings.Contains(strings.Join(cmds[1], " "), "send-keys -t =c3-agy-gamma-test: -l --") || !strings.Contains(strings.Join(cmds[1], " "), "c3-agy-adapter register") {
 		t.Fatalf("expected literal send-keys prompt with exact = target, got: %v", cmds[1])
 	}
-	if strings.Join(cmds[2], " ") != "tmux send-keys -t =c3-agy-gamma-test Enter" {
+	if strings.Join(cmds[2], " ") != "tmux send-keys -t =c3-agy-gamma-test: Enter" {
 		t.Fatalf("expected Enter send-keys with exact = target, got: %v", cmds[2])
 	}
 

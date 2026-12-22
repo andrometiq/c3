@@ -93,10 +93,18 @@ func defaultAgyResumeOps() agyResumeOps {
 	}
 }
 
+// tmuxPaneTarget is the active pane of exactly the session sessName. Without
+// the colon tmux looks for a pane named "=<session>": send-keys fails, and
+// display-message prints an empty line and exits 0.
+func tmuxPaneTarget(sessName string) string { return "=" + sessName + ":" }
+
 func queryTmuxPanePID(sessName string) (int, error) {
-	out, err := exec.Command("tmux", "display-message", "-p", "-t", "="+sessName, "#{pane_pid}").Output()
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", tmuxPaneTarget(sessName), "#{pane_pid}").Output()
 	if err != nil {
 		return 0, err
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return 0, fmt.Errorf("tmux has no pane for session %q", sessName)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
 	if err != nil || pid <= 0 {
@@ -260,7 +268,7 @@ func runAgyResumeWithOps(args []string, stdin io.Reader, interactive bool, stdou
 			if *dryRun {
 				fmt.Fprintf(stdout, "tmux %s\n", shellJoinForDisplay(tmuxArgs))
 				if prompt != "" {
-					fmt.Fprintf(stdout, "# after MCP ready: tmux send-keys -t =%s -l -- %q && Enter\n", sessName, prompt)
+					fmt.Fprintf(stdout, "# after MCP ready: tmux send-keys -t %s -l -- %q && Enter\n", tmuxPaneTarget(sessName), prompt)
 				}
 				continue
 			}
@@ -336,7 +344,7 @@ func runAgyResumeWithOps(args []string, stdin io.Reader, interactive bool, stdou
 					outMu.Unlock()
 					return
 				}
-				if err := ops.execCmd("", env, "tmux", "send-keys", "-t", "="+item.sessName, "-l", "--", item.prompt); err != nil {
+				if err := ops.execCmd("", env, "tmux", "send-keys", "-t", tmuxPaneTarget(item.sessName), "-l", "--", item.prompt); err != nil {
 					outMu.Lock()
 					fmt.Fprintf(stderr, "warning: %s: tmux send-keys failed for %q: %v\n", item.topicName, item.sessName, err)
 					outMu.Unlock()
@@ -345,7 +353,7 @@ func runAgyResumeWithOps(args []string, stdin io.Reader, interactive bool, stdou
 				if agyResumeEnterDelay > 0 {
 					time.Sleep(agyResumeEnterDelay)
 				}
-				if err := ops.execCmd("", env, "tmux", "send-keys", "-t", "="+item.sessName, "Enter"); err != nil {
+				if err := ops.execCmd("", env, "tmux", "send-keys", "-t", tmuxPaneTarget(item.sessName), "Enter"); err != nil {
 					outMu.Lock()
 					fmt.Fprintf(stderr, "warning: %s: tmux Enter failed for %q: %v\n", item.topicName, item.sessName, err)
 					outMu.Unlock()
