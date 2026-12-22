@@ -60,6 +60,7 @@ var agyC3MCPToolNames = []string{
 	"stop_poll",
 	"download_attachment",
 	"retranscribe",
+	"upload_link",
 	"detach",
 	"output",
 }
@@ -80,7 +81,7 @@ type agyHookInput struct {
 // RunAgyPreToolUse implements `c3-broker agy-pretooluse-hook` for Antigravity
 // CLI's PreToolUse lifecycle hook. It handles:
 //  1. Attachment auto-read: `read_file` of a regular file directly in C3's
-//     Telegram/board attachment cache that this session downloaded.
+//     Telegram/board/upload attachment cache that this session downloaded.
 //  2. Live-push self-registration: exact root-session `run_command` of
 //     `c3-agy-adapter register` (with BypassSandbox=true, or BypassSandbox
 //     omitted when sandbox is disabled, and a trusted installed

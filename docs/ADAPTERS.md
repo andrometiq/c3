@@ -272,7 +272,7 @@ The only way a session claims a route. See the attach parser and proposal flow i
 
 `id` is yours to generate and is echoed verbatim. `result` is the MCP content shape.
 
-**Only seven tool names route through `tool_call`:** `reply`, `react`, `edit_message`, `send_typing`, `poll`, `stop_poll`, `download_attachment`. Anything else returns `error.message = "unknown tool \"<name>\""`. Everything else your CLI exposes is adapter-local and hits a dedicated op — see [Adapter-local tools](#adapter-local-tools-vs-forwarded-tools).
+**Only eight tool names route through `tool_call`:** `reply`, `react`, `edit_message`, `send_typing`, `poll`, `stop_poll`, `download_attachment`, `upload_link`. Anything else returns `error.message = "unknown tool \"<name>\""`. Everything else your CLI exposes is adapter-local and hits a dedicated op — see [Adapter-local tools](#adapter-local-tools-vs-forwarded-tools).
 
 A `tool_call` before any attach returns `error.message = "tool_call before attach: no route claimed"`. A stalled route worker returns a clean timeout error rather than wedging your read loop.
 
@@ -1111,7 +1111,7 @@ checklist in [TESTING-LIVE-MATRIX.md](TESTING-LIVE-MATRIX.md#acceptance-for-a-re
 
 - **`serverInfo.name` MUST equal the key your CLI registers the server under** — the key in `.mcp.json` (or `mcp_servers.<key>`, or your host's equivalent) — **not your binary name.** Every reference MCP implementation does this, and using the binary name is a real, previously-shipped bug: the broker delivered, the notification frame went out correctly, and the host never injected it as a channel event. Delivery looks fine end to end and nothing renders. Budget a day if you get this wrong and don't know to look here.
 - **`instructions`** is where you fold the channel `capabilities` from `hello_ack` into agent-facing guidance (rich text? message-length limit? polls? reactions? media kinds?). With `capabilities` null, render honest all-NO guidance — never fabricate a capability. The channel owns its format sheet (`Formats`): show the agent that list, and the new channel's after an attach that changes it (`capability.AttachGuidance`). Start with `mode.FormatRule` and stay within `mode.MaxInstructionsRunes`: Claude Code cuts a longer text at about 4,100 characters without telling the agent.
-- **The tool list is adapter-owned**, and it is the natural place for host-specific wording. The reference Claude Code adapter registers **12** tools: `attach`, `detach`, `topics`, `reply`, `react`, `edit_message`, `poll`, `ask`, `stop_poll`, `download_attachment`, `fetch_queue`, `retranscribe`. Note `send_typing` is deliberately **not** an agent tool — the typing indicator is relayed programmatically by the broker's route worker, never by a model tool call, though the broker still dispatches the op for in-flight callers.
+- **The tool list is adapter-owned**, and it is the natural place for host-specific wording. The reference Claude Code adapter registers **14** tools: `attach`, `detach`, `output`, `topics`, `reply`, `react`, `edit_message`, `poll`, `ask`, `stop_poll`, `download_attachment`, `upload_link`, `fetch_queue`, `retranscribe`. Note `send_typing` is deliberately **not** an agent tool — the typing indicator is relayed programmatically by the broker's route worker, never by a model tool call, though the broker still dispatches the op for in-flight callers.
 
 ---
 
@@ -1121,7 +1121,7 @@ Half the reference tool set never touches `tool_call`. Get this wrong and you ge
 
 | tool | how it reaches the broker |
 |---|---|
-| `reply`, `react`, `edit_message`, `poll`, `stop_poll`, `download_attachment` | forwarded via **`tool_call`** |
+| `reply`, `react`, `edit_message`, `poll`, `stop_poll`, `download_attachment`, `upload_link` | forwarded via **`tool_call`** |
 | `attach` | direct **`attach`** op |
 | `detach` | direct **`release`** op |
 | `topics` | direct **`list_topics`** op |

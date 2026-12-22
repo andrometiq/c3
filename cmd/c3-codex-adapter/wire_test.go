@@ -98,7 +98,7 @@ func TestServerInfoName(t *testing.T) {
 	}
 	wantTools := []string{
 		"attach", "detach", "output", "topics", "fetch_queue", "retranscribe", "reply", "react",
-		"edit_message", "poll", "download_attachment", "codex_forward",
+		"edit_message", "poll", "download_attachment", "upload_link", "codex_forward",
 	}
 	got := map[string]bool{}
 	gotDesc := map[string]string{}

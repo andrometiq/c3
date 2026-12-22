@@ -786,6 +786,24 @@ func TestUploadPruning(t *testing.T) {
 	u.fetch(newer) // it is still there, so is its record
 }
 
+// A route that takes no message at all doesn't hold its files for ever.
+func TestUploadUndeliverableFilesGoInTheEnd(t *testing.T) {
+	u := newUploadTest(t, false)
+	content := testContent(1000)
+	id := u.register(1, want("a.bin", content))[0].ID
+	u.upload(id, content)
+	u.done(1, id)
+	u.pass(27 * 24 * time.Hour)
+	if deliveries, _ := u.c.SweepUploads(); len(deliveries) != 1 {
+		t.Fatalf("%d deliveries, want it still tried", len(deliveries))
+	}
+	u.pass(24 * time.Hour)
+	u.nothingToDeliver()
+	if _, err := os.Stat(u.c.uploads.filePath(id)); !os.IsNotExist(err) || !strings.Contains(u.host.logText(), "took no message") {
+		t.Fatalf("the file stayed, or went without a word: %s", u.host.logText())
+	}
+}
+
 func TestUploadFetchAcrossDisks(t *testing.T) {
 	u := newUploadTest(t, false)
 	otherDisk, err := os.MkdirTemp("/dev/shm", "c3-upload-test-")

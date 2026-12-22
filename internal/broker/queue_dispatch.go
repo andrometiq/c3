@@ -295,6 +295,10 @@ func (b *Broker) handleRetranscribe(conn *ipc.Conn, stub *Stub, raw []byte) {
 		_ = conn.WriteJSON(ipc.RetranscribeResp{Op: ipc.OpRetranscribeResult, ID: req.ID, Err: "retranscribe: file_id required"})
 		return
 	}
+	if uploadFileID.MatchString(req.FileID) {
+		_ = conn.WriteJSON(ipc.RetranscribeResp{Op: ipc.OpRetranscribeResult, ID: req.ID, Err: "retranscribe: this file came through an upload link, and only voice notes are transcribed; get it with download_attachment"})
+		return
+	}
 	// The audio is where the id was minted. A board's note is transcribed for
 	// the caller only: its message id may name another held board's message, and
 	// the failure the board shows is final. A board that didn't mint the id has

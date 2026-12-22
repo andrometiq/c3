@@ -1548,6 +1548,14 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		},
 		{
 			tool: &mcp.Tool{
+				Name:        "upload_link",
+				Description: mcptools.UploadLinkDescription,
+				InputSchema: mcptools.UploadLinkToolSchema(),
+			},
+			handler: a.toolForward("upload_link"),
+		},
+		{
+			tool: &mcp.Tool{
 				Name:        "detach",
 				Description: "Bare = release ALL your routes. `target=<web|telegram|topic-name>` releases just that one held route; if it was your output route, output falls back to your most-recently-added remaining route.",
 				InputSchema: map[string]any{"type": "object", "properties": map[string]any{

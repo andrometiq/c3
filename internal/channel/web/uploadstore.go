@@ -171,7 +171,7 @@ type uploadStore struct {
 // openUploadStore reads the state. An unreadable state is an error, never an
 // empty store: that would sweep away files sessions still wait for.
 func openUploadStore(directory string, limits mappings.WebUpload, now func() time.Time, logf func(string, ...any)) (*uploadStore, error) {
-	cacheDirectory, err := channel.AttachmentCacheDir("upload")
+	cacheDirectory, err := channel.AttachmentCacheDir(channel.UploadCacheName)
 	if err != nil {
 		return nil, err
 	}

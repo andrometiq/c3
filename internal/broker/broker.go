@@ -133,6 +133,8 @@ type Broker struct {
 	presencePending []routePresenceChange
 	presenceWake    chan struct{}
 
+	uploadWake chan struct{} // a selection of uploaded files is ready to deliver
+
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -196,6 +198,7 @@ func New(mf *mappings.MappingsFile, options ...Option) *Broker {
 		persistFailedCB:     map[string]func(in *c3types.Inbound){},
 		loginLinkLast:       map[int64]time.Time{},
 		presenceWake:        make(chan struct{}, 1),
+		uploadWake:          make(chan struct{}, 1),
 		desktopNotifier:     newDesktopNotifier(), // desktop notifications removed 2026-07-07 per maintainer; retained dormant, health surfaces only on the status line
 		lastHealth:          map[string]c3types.HealthEvent{},
 		sessionPIDResolver:  proctree.CLISessionPID,
@@ -304,6 +307,9 @@ func (b *Broker) RegisterChannel(ch channel.Channel) error {
 	b.channels[ch.Name()] = &channelRegistration{Channel: ch, Host: host}
 	b.chMu.Unlock()
 	b.replayRouteHolders(ch)
+	if keeper, ok := ch.(channel.UploadKeeper); ok {
+		go b.deliverUploads(keeper)
+	}
 	// Degraded mode is announced HERE, not in New(): New() has no channel to speak
 	// through and no session to speak to, so its loud log line is the only trace —
 	// and a log nobody tails is exactly how this stayed silent. This is the first

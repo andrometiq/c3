@@ -39,6 +39,7 @@ const (
 	JobAttemptWake
 	JobAttemptResult
 	JobAttemptAdopt
+	JobUpload // upload.go: store one selection of uploaded files, and say whether it is
 )
 
 // Job is one unit of work for a route worker. Exactly one of the payload
@@ -58,6 +59,7 @@ type Job struct {
 	DrainAppend      *DrainAppendJob
 	DrainRemove      *DrainRemoveJob
 	ResolveVoice     *ResolveVoiceJob
+	Upload           *UploadJob
 }
 
 type ResolveVoiceJob struct {
@@ -542,6 +544,9 @@ func (w *RouteWorker) run(ctx context.Context) {
 						debC = debTimer.C
 					}
 				}
+			case JobUpload:
+				flushDeb() // never merged with what the user typed meanwhile
+				w.handleUpload(ctx, job.Upload)
 			case JobOutbound:
 				w.dispatchOutbound(ctx, job.Outbound)
 			case JobFetch:
@@ -3039,6 +3044,8 @@ func (w *RouteWorker) drainOnShutdown() []*c3types.Inbound {
 					default:
 					}
 				}
+			case JobUpload:
+				job.Upload.answer(errWorkerStopped)
 			case JobResolveVoice:
 				// The scheduler counted every accepted resolve job in its own
 				// WaitGroup. If idle/shutdown wins before this job starts, release

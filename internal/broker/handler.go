@@ -677,10 +677,23 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 
-	if _, isSelected := req.Args["channel"]; req.Name == "download_attachment" && !isSelected {
-		route = b.attachmentRoute(stub, route, argString(forwardedArgs, "file_id", ""), false)
+	// Uploads belong to no channel's worker, and a fetch across disks may outlast a
+	// worker's time limit.
+	fileID := argString(forwardedArgs, "file_id", "")
+	var res OutboundResult
+	var failure string
+	switch _, isSelected := req.Args["channel"]; {
+	case req.Name == "upload_link":
+		res.Result, res.Err = b.createUploadLink(route, forwardedArgs)
+	case req.Name == "download_attachment" && uploadFileID.MatchString(fileID):
+		route = RouteKey{Channel: channel.UploadCacheName}
+		res.Result, res.Err = b.fetchUpload(fileID)
+	case req.Name == "download_attachment" && !isSelected:
+		route = b.attachmentRoute(stub, route, fileID, false)
+		fallthrough
+	default:
+		res, failure = b.runToolOn(route, req.Name, forwardedArgs)
 	}
-	res, failure := b.runToolOn(route, req.Name, forwardedArgs)
 	if failure != "" {
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: req.ID, Error: &ipc.ErrorPayload{Code: -32000, Message: failure}})
 		return

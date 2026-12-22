@@ -23,8 +23,8 @@ import (
 // tool names, schemas, or descriptions require a real MCP reconnect.
 // TestUpgradeToolContract pins upgradeToolContract to the SDK tools/list output.
 const upgradeContractEpoch = "2"
-const upgradeToolContract = "a0cac2c2779ecb0290143b994127d7b1669baad6f4cf5834cb1ca2462364c223"
-const upgradeContractMarker = "C3_MCP_CONTRACT_V1:97c2db760d500553a0a8b2ceb9cdfc1ca573ba07b411ca049b7648fd0e25819a:"
+const upgradeToolContract = "6633b950147f3867b32463baae852e82c9e27e567bf3b843cb0b0811fa3a7392"
+const upgradeContractMarker = "C3_MCP_CONTRACT_V1:a915581e9f5cfb2bf42f121ffc67feec047cd3082bff34702c3f3f503721b569:"
 
 func upgradeContract() string {
 	return strings.TrimSuffix(strings.TrimPrefix(upgradeContractMarker, "C3_MCP_CONTRACT_V1:"), ":")

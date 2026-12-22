@@ -11,7 +11,7 @@ const agyPluginRuleAGENTS = `# C3 — Antigravity CLI Rules
 - **Arm live push once per session:** After calling C3's ` + "`attach`" + ` tool, if the result says live push is not armed yet, run ` + "`c3-agy-adapter register`" + ` once via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled) so inbound Telegram and web messages arrive automatically (C3's PreToolUse hook auto-approves this exact command).
 - **Respect the active output mode:** When C3 is in Telegram or web mode, send substantive replies with the C3 ` + "`reply`" + ` tool and keep the local CLI reply to a brief one-line status. When in CLI mode, answer in the CLI unless the user asks you to message Telegram/web.
 - **Questions in Telegram mode:** When attached to Telegram, use C3's ` + "`ask`" + ` tool (never local ` + "`ask_question`" + `) so questions reach the owner on Telegram instead of stalling in the CLI.
-- **Attachments:** When an inbound message lists ` + "`attachment=<kind> file_id=<id>`" + `, call ` + "`download_attachment`" + ` first and then read the returned path with ` + "`read_file`" + ` (C3's PreToolUse hook auto-approves attachments downloaded by this session).
+- **Attachments:** When an inbound message lists ` + "`attachment=<kind> file_id=<id>`" + `, call ` + "`download_attachment`" + ` first and then read the returned path with ` + "`read_file`" + ` (C3's PreToolUse hook auto-approves attachments downloaded by this session). If a file is too big to download, call ` + "`upload_link`" + ` and send the user the link it returns.
 - **Live boards & Magic Links:** When holding a ` + "`+board:<name>`" + ` route or when the user asks for a live board / Magic Link, load and follow the ` + "`board`" + ` skill.
 `
 

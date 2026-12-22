@@ -155,19 +155,22 @@ func sizeSuffix(statedSize int64) string {
 	return fmt.Sprintf(" (%s / %d bytes, as stated on the incoming message)", mbString(statedSize), statedSize)
 }
 
+// uploadLinkOffer tells the agent the way around the bot server's size limit.
+const uploadLinkOffer = "call upload_link and send the user the link it returns; there they can send the SAME file at full size."
+
 // voiceTooBigAgentText is the AGENT-facing marker for a voice note the bot
 // server refuses to hand over. It shares no wording with sttFailureText: that
 // text promises the audio is saved and retryable, and here every one of those
 // promises is false. The distinct "[voice too big:" prefix lets an agent tell
 // the two apart at a glance.
 //
-// It SUGGESTS the two routes that keep the original audio — share that same file
-// another way, or split it — and says nothing at all about re-recording. Whether
+// It SUGGESTS the two routes that keep the original audio — send that same file
+// through an upload link, or split it — and says nothing at all about re-recording. Whether
 // to re-record is the sender's own call, and neither recommending nor forbidding
 // it is C3's business (maintainer, 2026-07-29).
 func voiceTooBigAgentText(cause error, statedSize int64) string {
-	return fmt.Sprintf(voiceTooBigOpening+" %s%s. Unrecoverable via the bot API — the audio was NOT saved, and download_attachment / retranscribe will fail identically, so do not call them. Recovery: ask the sender to share the SAME file another way (a local file drop), or to SPLIT that same file and resend the parts.]",
-		cause.Error(), sizeSuffix(statedSize))
+	return fmt.Sprintf(voiceTooBigOpening+" %s%s. Unrecoverable via the bot API — the audio was NOT saved, and download_attachment / retranscribe will fail identically, so do not call them. Recovery: %s Or ask them to SPLIT that same file and resend the parts.]",
+		cause.Error(), sizeSuffix(statedSize), uploadLinkOffer)
 }
 
 // voiceTooBigNotice is the human-facing notice echoed into the chat, in place of
@@ -178,7 +181,7 @@ func voiceTooBigNotice(statedSize int64) string {
 	if statedSize > 0 {
 		size = " (" + mbString(statedSize) + ")"
 	}
-	return fmt.Sprintf(c3types.VoiceDownloadFailureNoticePrefix+"%s — it's over the bot server's size limit. Send the same file another way (file drop), or split that same file and resend it.", size)
+	return fmt.Sprintf(c3types.VoiceDownloadFailureNoticePrefix+"%s — it's over the bot server's size limit. Send the same file through an upload link (ask the session for one), or split that same file and resend it.", size)
 }
 
 // voiceFetchFailedAgentText passes a non-size fetch failure through verbatim.

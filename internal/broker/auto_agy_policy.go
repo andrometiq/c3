@@ -34,6 +34,7 @@ var agyC3MCPToolNames = []string{
 	"stop_poll",
 	"download_attachment",
 	"retranscribe",
+	"upload_link",
 	"detach",
 	"output",
 }

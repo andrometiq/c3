@@ -125,19 +125,21 @@ var hookCommands = map[string]func(){
 	"pretooluse-hook": func() {
 		telegramDir, _ := channel.AttachmentCacheDir(telegram.Name)
 		boardDir, _ := channel.AttachmentCacheDir(channel.BoardChannelName)
+		uploadDir, _ := channel.AttachmentCacheDir(channel.UploadCacheName)
 		runAutoHook(func(stdin io.Reader, stdout io.Writer, socketPath string) {
-			autohook.RunPreToolUse(stdin, stdout, socketPath, telegramDir, boardDir)
+			autohook.RunPreToolUse(stdin, stdout, socketPath, telegramDir, boardDir, uploadDir)
 		})
 	},
 	"agy-pretooluse-hook": func() {
 		telegramDir, _ := channel.AttachmentCacheDir(telegram.Name)
 		boardDir, _ := channel.AttachmentCacheDir(channel.BoardChannelName)
+		uploadDir, _ := channel.AttachmentCacheDir(channel.UploadCacheName)
 		socketPath, err := broker.SocketPath()
 		if err != nil {
 			_, _ = io.WriteString(os.Stdout, autohook.AgyPassThroughOutput)
 			return
 		}
-		autohook.RunAgyPreToolUse(os.Stdin, os.Stdout, socketPath, telegramDir, boardDir)
+		autohook.RunAgyPreToolUse(os.Stdin, os.Stdout, socketPath, telegramDir, boardDir, uploadDir)
 	},
 	"permission-denied-hook": func() { runAutoHook(autohook.RunPermissionDenied) },
 }

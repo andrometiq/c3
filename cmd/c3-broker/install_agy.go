@@ -96,6 +96,7 @@ func installAgyIntoHomeWithOptions(home string, configureTitle bool) error {
         "react": { "eager": true },
         "edit_message": { "eager": true },
         "download_attachment": { "eager": true },
+        "upload_link": { "eager": true },
         "detach": { "eager": true },
         "output": { "eager": true }
       }

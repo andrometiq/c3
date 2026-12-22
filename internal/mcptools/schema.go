@@ -225,3 +225,12 @@ func StopPollToolSchema() map[string]any {
 		"required": []string{"message_id"},
 	}
 }
+
+// UploadLinkDescription and UploadLinkToolSchema are the `upload_link` tool.
+const UploadLinkDescription = "Get a link to a page where the user sends big files (Telegram bots can't fetch over 20 MB), many files at once or a whole folder. Call it when they ask for an upload link or when a file is too big to download, and send them the link. What they send arrives as a message with file ids for `download_attachment`."
+
+func UploadLinkToolSchema() map[string]any {
+	channelProp := ChannelSelectorProp()
+	channelProp["description"] = "Optional. The route you HOLD (`telegram`, `web` or a held Telegram topic name) the files should come to; default your output route. Not a board."
+	return map[string]any{"type": "object", "properties": map[string]any{"channel": channelProp}}
+}

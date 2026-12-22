@@ -18,6 +18,9 @@ item when it lands and add the commit.
   are reached from a phone through an authenticated HTTPS front (`docs/BOARD.md`, "The authenticated
   HTTPS front").
 - The web chat (`docs/WEB.md`) shares the board's voice and speech plumbing.
+- **Upload links** (`docs/WEB.md`, "Upload links") are built and unreleased. Left: a check on real phones (Chrome on
+  Android, Safari on iPhone: a change of network, a locked screen, a folder), an attach button in the web chat, and
+  board files over 20 MB through the same engine.
 
 ## 0. Guest access (the owner's priority)
 

@@ -1497,6 +1497,14 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		},
 		{
 			tool: &mcp.Tool{
+				Name:        "upload_link",
+				Description: mcptools.UploadLinkDescription,
+				InputSchema: mcptools.UploadLinkToolSchema(),
+			},
+			handler: a.toolForward("upload_link"),
+		},
+		{
+			tool: &mcp.Tool{
 				Name:        "codex_forward",
 				Description: "Inspect the configured Codex delivery transport and pinned conversation. Supplied endpoint/thread must match the current configuration; this tool cannot rebind a live topic to another conversation.",
 				InputSchema: map[string]any{

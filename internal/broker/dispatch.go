@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -440,6 +441,9 @@ func dispatchDownloadAttachment(ch channel.Channel, args map[string]any) (map[st
 		return nil, fmt.Errorf("download_attachment: file_id required")
 	}
 	path, err := ch.DownloadAttachment(fid)
+	if errors.Is(err, channel.ErrAttachmentTooLarge) {
+		return nil, fmt.Errorf("%w. Retrying won't help: %s", err, uploadLinkOffer)
+	}
 	if err != nil {
 		return nil, err
 	}

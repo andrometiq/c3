@@ -39,9 +39,9 @@ path, query, fragment, or user information when `tls` is enabled. A TLS listener
 may bind only loopback or a Tailscale address (`100.64.0.0/10` or
 `fd7a:115c:a1e0::/48`). Web refuses to start unless Telegram is already
 registered and `master_user_id` is nonzero and in `allowlist.users`. Only
-`enabled`, `listen`, `public_url`, `tls`, and `front` (the web chat and boards
+`enabled`, `listen`, `public_url`, `tls`, `front` (the web chat and boards
 behind an authenticated HTTPS front, [Sign-in flow](#through-an-authenticated-https-front))
-are legal in the web stanza. `c3-broker status` prints `enabled`, `listen`,
+and `upload` ([Upload links](#upload-links)) are legal in the web stanza. `c3-broker status` prints `enabled`, `listen`,
 `public_url` and `tls`, and the live CA fingerprint when TLS is on; it does not
 print `front`.
 
@@ -232,7 +232,7 @@ asynchronous recorder and database work.
    No route sends CORS headers.
 6. The default listener is loopback. HTTP headers and idle connections have
    timeouts, ordinary POST bodies are capped at 64 KiB, voice-note bodies at
-   12 MiB, and SSE has no server-wide write timeout. `/healthz` reveals only
+   12 MiB, a piece of an upload at 8 MiB with 30 seconds of silence at most, and SSE has no server-wide write timeout. `/healthz` reveals only
    that the listener exists.
 7. The fresh-link endpoint always targets the configured operator, is debounced
    to one per minute and five per hour, and labels the Telegram DM as requested
@@ -283,6 +283,10 @@ asynchronous recorder and database work.
     [BOARD.md](BOARD.md#the-authenticated-https-front) says. Same-origin and SSE
     Origin rules apply on the front as off it. A local `from` never opens the
     web chat on the front, since any process on this host could send from it.
+21. An upload link's 128 random bits name a route and are no credential: every
+    upload route needs the sign-in or the front, and writes need same-origin
+    evidence. Uploaded names never choose a path, on disk or in a zip. The sign-in
+    page returns only to `/upload/<32 hex>`, checked on both of its pages.
 
 ## Transport behavior and limitations
 
@@ -365,6 +369,60 @@ chat's stream, replay or message ids. The `front` key puts the web chat and
 boards behind one authenticated HTTPS front, the web chat only when the front
 runs on another host ([Sign-in flow](#through-an-authenticated-https-front)).
 Routes, trust, storage and the front are in [BOARD.md](BOARD.md).
+
+## Upload links
+
+Telegram bots can't fetch a file over 20 MB. The `upload_link` tool gives the
+session a link to a page where the owner sends files of any normal size, many at
+once or a whole folder, from a phone or a computer. A link belongs to the route
+it was asked for (a Telegram topic or DM, or the web chat; not a board), and
+expires 24 hours after its last use. It needs C3's sign-in, or the front, like
+every web page: signed out, the page goes to the sign-in and comes back to the
+link. In Telegram, long-press the link and choose **Open in browser**. The link
+names the front when it serves the web chat, else `public_url`; without either it
+is a loopback address, which only this host can open, and the tool says so.
+
+**The page** shows live speed, time left and a bar per file. It carries on by
+itself after a lost connection, a change of network, or a sign-out once the owner
+is signed in again. After a reload, choosing the same files again resumes them (on plain
+HTTP other than localhost browsers offer no hash, so there they start over). It must stay open in the
+foreground: phone browsers stop a page in the background.
+
+**What arrives.** One selection is one delivery: the bot posts "Received 3 files
+(1.2 GB)" on the route, and the session gets one message listing each file's name,
+size and `up-…` id for `download_attachment`. If no session holds the route, the
+message waits in its queue. A folder, or more than 10 files, comes as one zip with
+its paths. A page that went away for 30 minutes delivers the files that are
+complete; the others can still be resumed for 24 hours.
+
+```json
+"upload": {"max_file_mb": 1024, "max_total_mb": 5120}
+```
+
+These are the defaults: the largest file, and everything C3 stores in all. C3
+also takes at most 2,000 files at once and keeps 512 MB free on the disk; a
+selection that can't fit is refused before it is sent, and one that becomes a zip
+needs its size twice. When the total is reached, files a session has fetched go
+first, the oldest first. A file nobody fetched goes after 14 days, with a line on
+its route.
+
+**How it resumes.** `POST /upload/<link>/files` names the selection and answers
+with each file's id and the offset C3 has. `HEAD …/files/<id>` tells the offset,
+`PATCH …/files/<id>` with `Upload-Offset` appends a piece of at most 8 MiB, and a wrong
+offset gets `409` with the right one. What came of a cut piece is kept. A new
+request on a file ends the old one, so a connection that went silent holds nothing
+up. `DELETE …/files/<id>` removes a file, and `POST …/done` closes the selection;
+repeating it changes nothing.
+
+**Storage.** `$XDG_STATE_HOME/c3/web/uploads/`: `state.json` and `files/`, 0700/0600.
+C3 names the files; the owner's names are labels, and no route serves an upload
+back. The first `download_attachment` moves a file to
+`$XDG_CACHE_HOME/c3/upload/attachments/<id>.<ext>`. If `state.json` can't be read C3
+turns uploads off and says so in the broker log, and removes nothing.
+
+**Behind a proxy** allow bodies of 5 MB (nginx `client_max_body_size 5m;`), or the
+page falls back to smaller, slower pieces, and turn request buffering off
+(`proxy_request_buffering off;`), so a cut piece isn't sent again from its start.
 
 ## Drive view
 

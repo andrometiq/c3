@@ -100,6 +100,13 @@ failed cells with `--cell`.
   number rewritten) were a coin flip on every Flash model; never judge a model from one run. The bake-off harness is
   `plugins/c3/stt/bakeoff/run_bakeoff.py` (`C3_STT_GEMINI_MODEL`).
 
+## Upload links
+
+`upload <id> for <route>: not delivered yet` in the broker log means a selection arrived but its line could not be posted
+or queued; C3 tries again every minute and after a restart, and never posts or queues it twice. `uploads are off` means
+`uploads/state.json` could not be opened: repair or move it aside, then restart. Moving it aside removes the files it named.
+Details and limits: [WEB.md](WEB.md#upload-links).
+
 ## Telegram rendering facts
 
 `<blockquote expandable>` collapses only in normal messages (at most 4096 characters), not in rich

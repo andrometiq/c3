@@ -6,6 +6,10 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 )
 
+// UploadCacheName names the attachment cache (AttachmentCacheDir) that fetched
+// uploads are moved to.
+const UploadCacheName = "upload"
+
 // UploadRoute is the route an upload link belongs to: its files go to whoever
 // holds that route, or wait in its queue.
 type UploadRoute struct {

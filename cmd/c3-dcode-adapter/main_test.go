@@ -491,7 +491,7 @@ func TestMCPServerNameAndTools(t *testing.T) {
 		"attach": false, "topics": false, "fetch_queue": false,
 		"retranscribe": false, "reply": false, "react": false,
 		"edit_message": false, "poll": false, "stop_poll": false,
-		"download_attachment": false, "detach": false, "output": false,
+		"download_attachment": false, "upload_link": false, "detach": false, "output": false,
 	}
 	for _, tool := range listResult.Tools {
 		if _, ok := want[tool.Name]; ok {
