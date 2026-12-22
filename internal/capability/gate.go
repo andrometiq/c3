@@ -118,6 +118,18 @@ func Gate(c c3types.Capabilities, out c3types.Outbound) (parts []c3types.Outboun
 		markup = c3types.MarkupNone
 	}
 
+	// --- HTML tags in markdown (the text goes out as typed) ---------------
+	if markup == c3types.MarkupMarkdown {
+		written := out.Text
+		for _, item := range out.Media {
+			written += "\n" + item.Caption
+		}
+		if note := HTMLTagsNote(written); note != "" {
+			notes = append(notes, note)
+			alts = append(alts, c3types.Alteration{Kind: "html_tags_noted", Detail: "HTML tags sent as typed; the agent was told"})
+		}
+	}
+
 	// --- Text chunking (construct-aware, UTF-16 measured) ----------------
 	// The chunker measures the SOURCE text. The channel may render the source
 	// (e.g. markdown→HTML) before sending, which EXPANDS it, so a source chunk

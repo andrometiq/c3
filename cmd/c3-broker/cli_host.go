@@ -300,11 +300,8 @@ func codexAgentsMdPath() (string, error) {
 // the Claude MCP-initialize path and the Codex AGENTS.md path quote
 // identical protocol text (TODO #20 single-source-of-truth audit).
 //
-// Note: mode.Combined() opens with "\n\n" (it splices onto Claude's
-// head text). We strip that here — the AGENTS.md block already
-// provides its own structural newlines around the markers, and a
-// double-newline-at-top would render as an empty paragraph in any
-// markdown viewer.
+// The format rule comes first, as in every adapter's instructions;
+// mode.Combined() opens with the blank line that separates the two.
 func codexAgentsMdBlock() string {
 	// Setup runs with NO live broker/connection, so caps come from the static
 	// channel literal. telegram.New() merely allocates (it does not dial the
@@ -312,7 +309,7 @@ func codexAgentsMdBlock() string {
 	// live broker would deliver over hello_ack, so the AGENTS.md guidance
 	// matches what Claude gets at MCP-initialize (Codex/Claude parity).
 	caps := telegram.New().Capabilities()
-	body := strings.TrimLeft(mode.Combined(caps), "\n")
+	body := mode.FormatRule + mode.Combined(caps)
 	return agentsMdBlockStart + "\n" +
 		"<!-- c3 manages this block. Do not edit between markers; rerun `c3-broker setup` to refresh. -->\n\n" +
 		body + "\n\n" +

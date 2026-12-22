@@ -191,7 +191,7 @@ If your CLI has no unsolicited-notification path at all — the exact case this 
 
 ```json
 {"op":"hello_ack","conn_id":18,"no_mapping":true,
- "capabilities":{"Channel":"telegram","RichText":true,"MaxMessageRunes":4096,"…":"…"},
+ "capabilities":{"Channel":"telegram","RichText":true,"Formats":["**bold**","…"],"MaxMessageRunes":4096,"…":"…"},
  "protocol_version":1}
 ```
 
@@ -1110,7 +1110,7 @@ checklist in [TESTING-LIVE-MATRIX.md](TESTING-LIVE-MATRIX.md#acceptance-for-a-re
 `serverInfo`, `instructions`, and the tool list are **yours**. The broker does not supply them and has no op that does.
 
 - **`serverInfo.name` MUST equal the key your CLI registers the server under** — the key in `.mcp.json` (or `mcp_servers.<key>`, or your host's equivalent) — **not your binary name.** Every reference MCP implementation does this, and using the binary name is a real, previously-shipped bug: the broker delivered, the notification frame went out correctly, and the host never injected it as a channel event. Delivery looks fine end to end and nothing renders. Budget a day if you get this wrong and don't know to look here.
-- **`instructions`** is where you fold the channel `capabilities` from `hello_ack` into agent-facing guidance (rich text? message-length limit? polls? reactions? media kinds?). With `capabilities` null, render honest all-NO guidance — never fabricate a capability.
+- **`instructions`** is where you fold the channel `capabilities` from `hello_ack` into agent-facing guidance (rich text? message-length limit? polls? reactions? media kinds?). With `capabilities` null, render honest all-NO guidance — never fabricate a capability. The channel owns its format sheet (`Formats`): show the agent that list, and the new channel's after an attach that changes it (`capability.AttachGuidance`). Start with `mode.FormatRule` and stay within `mode.MaxInstructionsRunes`: Claude Code cuts a longer text at about 4,100 characters without telling the agent.
 - **The tool list is adapter-owned**, and it is the natural place for host-specific wording. The reference Claude Code adapter registers **12** tools: `attach`, `detach`, `topics`, `reply`, `react`, `edit_message`, `poll`, `ask`, `stop_poll`, `download_attachment`, `fetch_queue`, `retranscribe`. Note `send_typing` is deliberately **not** an agent tool — the typing indicator is relayed programmatically by the broker's route worker, never by a model tool call, though the broker still dispatches the op for in-flight callers.
 
 ---

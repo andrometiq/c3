@@ -86,6 +86,7 @@ func (c *Channel) Capabilities() c3types.Capabilities {
 	return c3types.Capabilities{
 		Channel:               Name,
 		RichText:              true,
+		Formats:               textFormats,
 		MaxMessageRunes:       maxMessageRunes,
 		MaxMessageRunesSource: maxMessageRunesSource,
 		MaxCaptionRunes:       maxCaptionRunes,

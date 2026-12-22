@@ -68,6 +68,11 @@ type Capabilities struct {
 	Threads         bool `json:"Threads"`
 	Typing          bool `json:"Typing"`
 
+	// Formats is the channel's format sheet: everything its renderer shows,
+	// each entry as an agent writes it. The channel owns the list, beside the
+	// renderer, and its tests hold the two together.
+	Formats []string `json:"Formats,omitempty"`
+
 	// ExpandableQuotes reports whether the channel can render a long quoted
 	// block as a collapsible "Show more" affordance (Telegram's
 	// expandable_blockquote). Channel-neutral: the trigger construct and wire

@@ -34,6 +34,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
@@ -191,6 +192,8 @@ type routeKey struct {
 }
 
 type adapter struct {
+	initGuidanceChannel string // the channel whose guidance the instructions carry
+
 	// transport wraps the stdio transport to expose Notify for the
 	// `notifications/message` log frame the SDK's Log API would normally
 	// emit but with our own shape (no level filtering).
@@ -1389,6 +1392,7 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 }
 
 func (a *adapter) buildInstructions() string {
+	a.initGuidanceChannel = a.capsOrDefault().Channel
 	leaderNote := "\n\nGrok C3 REQUIRES leader mode for live Telegram inject: set `[cli] use_leader = true` in ~/.grok/config.toml (or launch with `--leader`). Without a leader socket, inbound messages stay in the durable queue — call `fetch_queue` to drain them."
 	sid := resolveGrokSessionID()
 	if sid != "" {
@@ -1405,11 +1409,11 @@ func (a *adapter) buildInstructions() string {
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
-		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call the `attach` tool with no argument: the broker returns a picker of suggested topics — list them for the user and let them choose (never guess), then re-invoke `attach` with the chosen `topic_id` or `name`. Or attach a specific topic directly with `attach(name=\"<name>\")`.", cwd)
+		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call `attach` with no argument for a picker: list it for the user (never guess), then `attach` with the chosen `topic_id` or `name`. Or `attach(name=\"<name>\")`.", cwd)
 	default:
 		head = "C3 connected. Use `attach` to claim a Telegram topic, `reply` to send to Telegram. Live inbound is injected as a normal user turn via the Grok leader (session/prompt). Use `fetch_queue` only for backlog recovery."
 	}
-	return head + leaderNote + mode.Combined(a.capsOrDefault())
+	return mode.FormatRule + "\n\n" + head + leaderNote + mode.Combined(a.capsOrDefault())
 }
 
 // capsOrDefault returns the channel capability manifest the broker delivered
@@ -1495,11 +1499,11 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "reply",
-				Description: "Send a Telegram reply to the currently-attached topic. The `text` is markdown — use formatting (lists, tables, code blocks, bold, block quotes) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
+				Description: "Send a Telegram reply to the currently-attached topic. Reply text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. Use what the channel's formatting list allows (CHANNEL CAPABILITIES, or the last attach result) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"text":     map[string]any{"type": "string"},
+						"text":     mcptools.MarkdownTextProp(),
 						"reply_to": map[string]any{"type": "integer"},
 						"media":    mcptools.ReplyMediaSchema(caps),
 						"buttons":  mcptools.ReplyButtonsSchema(),
@@ -1529,12 +1533,12 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "edit_message",
-				Description: "Edit a previously-sent Telegram message. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
+				Description: "Edit a previously-sent Telegram message. The new text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"message_id": map[string]any{"type": "integer"},
-						"text":       map[string]any{"type": "string"},
+						"text":       mcptools.MarkdownTextProp(),
 						"channel":    mcptools.ChannelSelectorProp(),
 					},
 					"required": []string{"message_id", "text"},
@@ -1711,6 +1715,9 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 			termtitle.EmitAttach(&attached)
 		}
 		text := ipc.FormatAttached(&attached)
+		if attached.OK {
+			text += capability.AttachGuidance(a.initGuidanceChannel, attached.Capabilities)
+		}
 		// Backlog summary on attach (spec Component 6): if the just-claimed route
 		// has held inbound, tell the agent to call fetch_queue. Handles the
 		// broker's degraded count-only case (QueuedCount>0 with empty

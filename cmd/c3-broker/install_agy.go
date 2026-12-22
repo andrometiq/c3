@@ -151,7 +151,7 @@ func installAgyIntoHomeWithOptions(home string, configureTitle bool) error {
 	if err := os.MkdirAll(rulesDir, 0700); err != nil {
 		return fmt.Errorf("failed to create rules directory: %w", err)
 	}
-	modeBlock := strings.TrimLeft(mode.Combined(telegram.New().Capabilities()), "\n")
+	modeBlock := mode.FormatRule + mode.Combined(telegram.New().Capabilities())
 	rulesContent := strings.TrimRight(agyPluginRuleAGENTS, "\n") + "\n\n" + modeBlock + "\n"
 	if err := os.WriteFile(filepath.Join(rulesDir, "AGENTS.md"), []byte(rulesContent), 0644); err != nil {
 		return fmt.Errorf("failed to write rules/AGENTS.md: %w", err)

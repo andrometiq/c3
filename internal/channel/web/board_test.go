@@ -680,7 +680,7 @@ func TestBoardTextIsPlain(t *testing.T) {
 	if err != nil || len(parts) != 1 || parts[0].Markup != c3types.MarkupNone || parts[0].Text != "**bold**" {
 		t.Fatalf("gate parts=%+v err=%v, want the text as typed with no markup", parts, err)
 	}
-	if guidance := capability.GuidanceFor(caps); !strings.Contains(guidance, "Rich text: NOT supported") {
+	if guidance := capability.GuidanceFor(caps); !strings.Contains(guidance, "Formatting: NONE") {
 		t.Fatalf("board guidance does not ask for plain text:\n%s", guidance)
 	}
 }

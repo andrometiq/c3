@@ -1828,10 +1828,9 @@ func (a *adapter) buildInstructions() string {
 	var head string
 	switch {
 	case a.helloAck.NoConfig:
-		head = "C3 not yet configured. Run `/c3:setup` (or `c3-broker setup`) to provide your Telegram bot token, DM chat id, and at least one group chat id, then restart this session."
+		head = "C3 not yet configured. Run `/c3:setup` (or `c3-broker setup`) to add your Telegram bot token and chat ids, then restart this session."
 	case a.helloAck.NoMapping:
-		cwd, _ := os.Getwd()
-		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call the `attach` tool with no argument: if this session has a topic it attached to before, it silently re-attaches that one; otherwise the broker returns a picker of suggested topics for you to choose from (it never guesses). Or attach a specific topic by name: `attach(name=\"<name>\")`.", cwd)
+		head = "No saved C3 topic for this session. Call `attach` with no argument: it re-attaches the earlier topic or returns a picker for the user. Or `attach(name=\"<name>\")`."
 	case a.helloAck.AutoAttached && a.helloAck.Mapping != nil:
 		// Vestigial: the broker no longer auto-attaches at hello (recovery moved
 		// to the post-hello RecoverSessionReq path, surfaced via a notification).
@@ -1847,7 +1846,7 @@ func (a *adapter) buildInstructions() string {
 	// returned in the MCP initialize RESULT (a normal JSON-RPC response the CLI
 	// always processes), NOT a channel push, so they render even in the broken
 	// session. The human separately sees the Telegram held-notice.
-	return a.liveRoutePreamble() + head + "\n\nRelay C3 adapter update system notices to the user verbatim." + permissionContractNote + attachmentReadNote + mode.Combined(caps)
+	return mode.FormatRule + "\n\n" + a.liveRoutePreamble() + head + "\n\nRelay C3 adapter update system notices to the user verbatim." + permissionContractNote + attachmentReadNote + mode.Combined(caps)
 }
 
 // permissionContractNote is the security contract carried in the MCP instructions
@@ -1855,11 +1854,11 @@ func (a *adapter) buildInstructions() string {
 // plugin). Declaring the capability asserts C3 authenticates the replier — C3
 // only honors an Allow/Deny verdict from an allowlisted operator, and tapping
 // Allow over Telegram AUTHORIZES the pending tool use.
-const permissionContractNote = "\n\nPermission relay: C3 declares the claude/channel/permission capability, which asserts the channel authenticates the replier. When the host has registered the channel, C3 surfaces a tool-use permission prompt as an Allow/Deny keyboard, honors a verdict only from an allowlisted operator, and an Allow tap over Telegram authorizes the pending tool use. This relay is unavailable on the cross-session route."
+const permissionContractNote = "\n\nPermission relay: where available, C3 shows prompts as Allow/Deny buttons; only an allowlisted operator's tap counts, and Allow authorizes that tool use."
 
 // attachmentReadNote tells the agent how to view an attachment. The c3 plugin's
 // PreToolUse hook allows a session's Read of a file it downloaded.
-const attachmentReadNote = "\n\nAttachments: to view a photo or file someone sent, call `download_attachment` with its file_id, then `Read` the exact path it returns (images render). The c3 plugin pre-approves that Read for this session and its sub-agents. If the Read still asks for permission (for example after C3 restarted), call `download_attachment` once more (it is served from the cache); if it still asks, tell the user it needs their approval. A voice note served from the STT inbox, and hosts without the c3 plugin's hooks or on Windows, always ask."
+const attachmentReadNote = "\n\nAttachments: `download_attachment` with the file_id, then `Read` the exact path it returns (images render). The c3 plugin pre-approves that Read for this session and its subagents; if it still asks, download once more, then tell the user it needs their approval."
 
 // capsOrDefault returns the channel capability manifest the broker delivered
 // on hello_ack (or a fresh attach), falling back to a sensible default when
@@ -1933,11 +1932,11 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "reply",
-				Description: "Send a Telegram reply to the currently-attached topic. The `text` is markdown — use formatting (lists, tables, code blocks, bold, block quotes) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
+				Description: "Send a Telegram reply to the currently-attached topic. Reply text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. Use what the channel's formatting list allows (CHANNEL CAPABILITIES, or the last attach result) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"text":     map[string]any{"type": "string"},
+						"text":     mcptools.MarkdownTextProp(),
 						"reply_to": map[string]any{"type": "integer"},
 						"media":    mcptools.ReplyMediaSchema(caps),
 						"buttons":  mcptools.ReplyButtonsSchema(),
@@ -1967,12 +1966,12 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "edit_message",
-				Description: "Edit a previously-sent Telegram message. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
+				Description: "Edit a previously-sent Telegram message. The new text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"message_id": map[string]any{"type": "integer"},
-						"text":       map[string]any{"type": "string"},
+						"text":       mcptools.MarkdownTextProp(),
 						"channel":    mcptools.ChannelSelectorProp(),
 					},
 					"required": []string{"message_id", "text"},
@@ -1998,7 +1997,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "ask",
-				Description: "Ask the human a question with choices and BLOCK until they answer. Provide `question` plus a non-empty `options` array; C3 shows the options as Telegram buttons and waits — the chosen option string is returned as this tool's result, so your turn proceeds deterministically with the answer in hand. Use this (NOT the host's AskUserQuestion, NOT a fire-and-forget `reply` with buttons) whenever you need the human to pick before you continue. Single-select in this phase; times out after ~10 minutes (returns a timeout notice you can recover from). Note: an answer here is informational input to you — it does NOT authorize actions your harness blocks in auto-accept mode's safety review (e.g. high-severity persistence or ~/.claude self-modification); those still need a terminal confirmation, so don't retry expecting a tap to clear such a block.",
+				Description: "Ask the human a question with choices and BLOCK until they answer. Provide `question` plus a non-empty `options` array; C3 shows the options as Telegram buttons and waits — the chosen option string is returned as this tool's result, so your turn proceeds deterministically with the answer in hand. Use this (NOT the host's AskUserQuestion, NOT a fire-and-forget `reply` with buttons) whenever you need the human to pick before you continue. `multi` allows several; times out after ~10 minutes (returns a timeout notice you can recover from). Note: an answer here is informational input to you — it does NOT authorize actions your harness blocks in auto-accept mode's safety review (e.g. high-severity persistence or ~/.claude self-modification); those still need a terminal confirmation, so don't retry expecting a tap to clear such a block.",
 				InputSchema: mcptools.AskToolSchema(),
 			},
 			handler: a.toolAsk,
@@ -2184,14 +2183,8 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 		// whose guidance the agent already received (or that channel was unknown).
 		// The manifest names its own channel: a board attach carries the output
 		// channel's, so attached.Channel ("board") would repeat that guidance.
-		if attached.OK && attached.Capabilities != nil {
-			attachedChannel := attached.Capabilities.Channel
-			if attachedChannel == "" {
-				attachedChannel = attached.Channel
-			}
-			if a.initGuidanceChannel == "" || attachedChannel != a.initGuidanceChannel {
-				text += "\n\n" + capability.GuidanceFor(*attached.Capabilities)
-			}
+		if attached.OK {
+			text += capability.AttachGuidance(a.initGuidanceChannel, attached.Capabilities)
 		}
 		// Backlog-on-attach: surface any inbound held while no session was
 		// attached (spec backlog-on-attach). renderBacklogSummary degrades

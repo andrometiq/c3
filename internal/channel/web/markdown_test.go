@@ -109,10 +109,28 @@ results.spoilerClick = serialise(clickSpoiler);
 const keySpoiler = run('||secret||');
 findTag(keySpoiler, 'span').dispatch('keydown', {key: 'Enter', preventDefault() {}});
 results.spoilerKey = serialise(keySpoiler);
+for (const [format, example] of Object.entries(formatExamples)) results['format ' + format] = serialise(run(example));
 results.fallback = serialise(run('boom', 'p'));
 process.stdout.write(JSON.stringify(results));
 `
-	command := exec.Command(nodePath, "-e", domShim+"\n"+string(match[1])+cases)
+	// Every entry of the format sheet, and the element that shows it.
+	formats := map[string][2]string{
+		"**bold**": {"**bold**", "<strong>"}, "_italic_": {"_italic_", "<em>"}, "~~strike~~": {"~~strike~~", "<s>"},
+		"||spoiler||": {"||spoiler||", `class="spoiler"`}, "`code`": {"`code`", "<code>"},
+		"```lang code block```": {"```go\nx := 1\n```", `<pre><code data-language="go">`},
+		"[text](url)":           {"[text](https://x.example)", "<a href="}, "## heading": {"## heading", `class="heading"`},
+		"- list": {"- a", "<ul><li>"}, "1. list": {"1. a", "<ol start"}, "| table |": {"| a | b |\n|---|---|\n| 1 | 2 |", "<table>"},
+		"> quote": {"> quote", "<blockquote>"}, "---": {"---", "<hr>"},
+	}
+	examples := map[string]string{}
+	for format, example := range formats {
+		examples[format] = example[0]
+	}
+	examplesJSON, err := json.Marshal(examples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(nodePath, "-e", domShim+"\nconst formatExamples = "+string(examplesJSON)+";\n"+string(match[1])+cases)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node renderer execution failed: %v\n%s", err, output)
@@ -122,6 +140,11 @@ process.stdout.write(JSON.stringify(results));
 		t.Fatalf("decode node renderer output: %v\n%s", err, output)
 	}
 
+	for _, format := range textFormats {
+		if example, ok := formats[format]; !ok || !strings.Contains(rendered["format "+format], example[1]) {
+			t.Errorf("format %q rendered as %s; want %s", format, rendered["format "+format], example[1])
+		}
+	}
 	for _, marker := range []string{"<table>", "<thead>", "<tbody>", "<th>A|B</th>", "<th>C</th>", "<td>1</td>", "<td>2</td>", "<td>3</td>", "<td>4</td>"} {
 		if !strings.Contains(rendered["table"], marker) {
 			t.Errorf("table rendering missing %q: %s", marker, rendered["table"])

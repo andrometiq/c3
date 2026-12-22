@@ -2,8 +2,19 @@ package telegram
 
 import (
 	"html"
+	"regexp"
 	"strings"
 )
+
+// textFormats is Telegram's format sheet for agents: what mdToTelegramHTML
+// (and, for a table, the rich message) shows. TestEveryTextFormatRenders fails
+// for an entry it can't prove.
+var textFormats = []string{
+	"**bold**", "_italic_", "~~strike~~", "||spoiler||", "`code`", "```lang code block```", "[text](url)", "## heading",
+	"- list", "1. list", "| table |", "> quote", "> long quote|| (folds)",
+}
+
+var headingLine = regexp.MustCompile(`^ {0,3}#{1,6}[ \t]+(\S.*?)(?:[ \t]+#+)?[ \t]*$`)
 
 // mdToTelegramHTML converts standard (common) markdown to Telegram's HTML
 // parse_mode. Telegram doesn't render raw markdown; without conversion,
@@ -14,20 +25,30 @@ import (
 // allowed tags:
 //
 //   - Bold:          **x** | __x__              → <b>x</b>
+//
 //   - Italic:        *x*   | _x_                → <i>x</i>
+//
 //   - Strikethrough: ~~x~~                      → <s>x</s>
+//
 //   - Spoiler:       ||x||                      → <span class="tg-spoiler">x</span>
+//
 //   - Inline code:   `x`                        → <code>x</code>
+//
 //   - Fenced code:   ```lang\n...\n```          → <pre><code class="language-lang">...</code></pre>
 //     ```\n...\n```              → <pre>...</pre>
+//
 //   - Link:          [label](url)               → <a href="url">label</a>
+//
 //   - Blockquote:    a run of "> " lines        → <blockquote>...</blockquote>
 //     a "> " run ending in "||"  → <blockquote expandable>...</blockquote>
 //     (the "Show more" affordance; the bare trailing "||" is the
 //     terminator and is stripped — distinct from an inline spoiler)
+//
 //   - Lists:         "- "/"* "/"+ "/"N. " items → bullet TEXT ("• item"), since
 //     Telegram HTML has NO list tag. Ordered lists keep their
 //     numbers; unordered lists get a "• " prefix.
+//
+//   - Heading:       "# x" … "###### x"         → <b>x</b> (Telegram has none)
 //
 // There is no standard markdown for underline, so underline is not emitted.
 //
@@ -123,6 +144,12 @@ func mdToTelegramHTML(s string) string {
 		if rows, end, ok := detectTable(lines, i); ok {
 			out = append(out, renderTableMono(rows))
 			i = end
+			continue
+		}
+
+		if heading := headingLine.FindStringSubmatch(line); heading != nil {
+			out = append(out, "<b>"+renderInlineState(heading[1], true, false)+"</b>")
+			i++
 			continue
 		}
 

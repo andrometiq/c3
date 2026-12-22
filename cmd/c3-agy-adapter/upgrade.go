@@ -22,9 +22,9 @@ import (
 // Bump upgradeContractEpoch and update the hashes whenever cached capabilities,
 // tool names, schemas, or descriptions require a real MCP reconnect.
 // TestUpgradeToolContract pins upgradeToolContract to the SDK tools/list output.
-const upgradeContractEpoch = "1"
-const upgradeToolContract = "745e764373e2818efd82b4674190ec86e729b8c16760364470a22e3f1fd685ba"
-const upgradeContractMarker = "C3_MCP_CONTRACT_V1:f3f5e997335eaed20c548868e1145324e47af56a76c68afe0775ab188add2e48:"
+const upgradeContractEpoch = "2"
+const upgradeToolContract = "a0cac2c2779ecb0290143b994127d7b1669baad6f4cf5834cb1ca2462364c223"
+const upgradeContractMarker = "C3_MCP_CONTRACT_V1:97c2db760d500553a0a8b2ceb9cdfc1ca573ba07b411ca049b7648fd0e25819a:"
 
 func upgradeContract() string {
 	return strings.TrimSuffix(strings.TrimPrefix(upgradeContractMarker, "C3_MCP_CONTRACT_V1:"), ":")

@@ -48,6 +48,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
@@ -295,6 +296,8 @@ type routeKey struct {
 }
 
 type adapter struct {
+	initGuidanceChannel string // the channel whose guidance the instructions carry
+
 	transport *logNotifyTransport
 
 	// eventPath is the dcode TUI's external-event socket ("" = pull-only).
@@ -1025,12 +1028,13 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 }
 
 func (a *adapter) buildInstructions() string {
+	a.initGuidanceChannel = a.capsOrDefault().Channel
 	var head string
 	switch {
 	case a.helloAck.NoConfig:
 		head = "C3 not yet configured. Run `c3-broker setup` from a shell to provide your Telegram bot token, DM chat id, and at least one group chat id, then restart this dcode session."
 	case a.helloAck.NoMapping:
-		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call the `attach` tool with no argument: the broker returns a picker of suggested topics — list them for the user and let them choose (never guess), then re-invoke `attach` with the chosen `topic_id` or `name`. Or attach a specific topic directly with `attach(name=\"<name>\")`. Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them.", adapterCWD())
+		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call `attach` with no argument for a picker: list it for the user (never guess), then `attach` with the chosen `topic_id` or `name`. Or `attach(name=\"<name>\")`. Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them.", adapterCWD())
 	default:
 		if a.eventPath != "" {
 			head = "C3 connected with LIVE inbound: Telegram messages arrive in this conversation automatically as user turns prefixed [Telegram]. Use `attach` to claim a topic, `reply` to send. Messages that arrive while detached wait in the durable queue — `fetch_queue` drains them."
@@ -1038,7 +1042,7 @@ func (a *adapter) buildInstructions() string {
 			head = "C3 connected (pull-only: launch dcode with DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1 for live inbound). Use `attach` to claim a Telegram topic, `fetch_queue` to read held/new inbound, `reply` to send. Call `fetch_queue` when you see a 'new Telegram message' nudge or periodically."
 		}
 	}
-	return head + mode.Combined(a.capsOrDefault())
+	return mode.FormatRule + "\n\n" + head + mode.Combined(a.capsOrDefault())
 }
 
 func (a *adapter) capsOrDefault() c3types.Capabilities {
@@ -1158,6 +1162,9 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 			termtitle.EmitAttach(&attached)
 		}
 		text := ipc.FormatAttached(&attached)
+		if attached.OK {
+			text += capability.AttachGuidance(a.initGuidanceChannel, attached.Capabilities)
+		}
 		if summary := renderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name); summary != "" {
 			text += "\n\n" + summary
 		}
@@ -1462,11 +1469,11 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "reply",
-				Description: "Send a Telegram reply to the currently-attached topic. The `text` is markdown — use formatting (lists, tables, code blocks, bold, block quotes) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
+				Description: "Send a Telegram reply to the currently-attached topic. Reply text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. Use what the channel's formatting list allows (CHANNEL CAPABILITIES, or the last attach result) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"text":     map[string]any{"type": "string"},
+						"text":     mcptools.MarkdownTextProp(),
 						"reply_to": map[string]any{"type": "integer"},
 						"media":    mcptools.ReplyMediaSchema(caps),
 						"buttons":  mcptools.ReplyButtonsSchema(),
@@ -1496,12 +1503,12 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "edit_message",
-				Description: "Edit a previously-sent Telegram message. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
+				Description: "Edit a previously-sent Telegram message. The new text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"message_id": map[string]any{"type": "integer"},
-						"text":       map[string]any{"type": "string"},
+						"text":       mcptools.MarkdownTextProp(),
 						"channel":    mcptools.ChannelSelectorProp(),
 					},
 					"required": []string{"message_id", "text"},

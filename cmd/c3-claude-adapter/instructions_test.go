@@ -36,9 +36,9 @@ func TestBuildInstructions_Default(t *testing.T) {
 func TestBuildInstructions_SayHowToViewAnAttachment(t *testing.T) {
 	isolateAdapterTest(t)
 	out := (&adapter{helloAck: ipc.HelloAckMsg{}}).buildInstructions()
-	for _, want := range []string{"call `download_attachment` with its file_id, then `Read` the exact path it returns",
-		"pre-approves that Read for this session and its sub-agents", "call `download_attachment` once more",
-		"if it still asks, tell the user it needs their approval", "always ask"} {
+	for _, want := range []string{"`download_attachment` with the file_id, then `Read` the exact path it returns",
+		"pre-approves that Read for this session and its subagents", "download once more",
+		"then tell the user it needs their approval"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("instructions missing %q: %q", want, out)
 		}

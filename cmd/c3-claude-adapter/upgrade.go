@@ -22,9 +22,9 @@ import (
 // Change this compatibility epoch whenever cached capabilities, instructions,
 // schemas OR semantics require a real reconnect. The tool-contract test pins the
 // corresponding SDK tools/list result; changing that test alone is insufficient.
-const upgradeContractEpoch = "1"
-const upgradeToolContract = "5b06d4fe9d3a3f8ae401a0c14793a1df5eaf54e88a1136509a936aa009370ff5"
-const upgradeContractMarker = "C3_MCP_CONTRACT_V1:4bd931b168e0f26397b8634893ee56cd2d1638a8854a0aec945c47bb8d799cb3:"
+const upgradeContractEpoch = "2"
+const upgradeToolContract = "56dc9e6d90ebb3c93c08f8ead3102853bbe648418a5a3a6696b793d350a1b4f3"
+const upgradeContractMarker = "C3_MCP_CONTRACT_V1:ca38bdeaa7184d58f836050103e2a811957d5cd4d1284abeae3264e77f0a73cb:"
 
 func upgradeContract() string {
 	return strings.TrimSuffix(strings.TrimPrefix(upgradeContractMarker, "C3_MCP_CONTRACT_V1:"), ":")

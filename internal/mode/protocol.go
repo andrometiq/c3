@@ -35,31 +35,39 @@ import (
 	"github.com/Andrometiq/c3/internal/capability"
 )
 
+// MaxInstructionsRunes bounds what an adapter returns as MCP instructions.
+// Claude Code cuts a server's instructions at about 4,100 characters and drops
+// the rest without telling the agent, so a rule past the cut doesn't exist.
+// Details that only matter while using one tool belong in that tool's
+// description (internal/mcptools), not here.
+const MaxInstructionsRunes = 4000
+
+// FormatRule opens every instructions text, ahead of the head line, so no cut
+// can drop it. An agent that loses it guesses HTML, which users see as raw tags.
+const FormatRule = "Reply text is MARKDOWN (**bold**). Never write HTML tags such as <b>: users see them as raw text."
+
 // ModeProtocol is the per-session output-mode contract every agent using
 // c3 must honor. Appended to every adapter MCP-initialize instructions
 // variant (and written into host rules files for hosts that do not surface
 // MCP initialize instructions, such as Codex and Antigravity CLI) so the rule
 // travels with the plugin without per-user setup.
-const ModeProtocol = "OUTPUT MODE PROTOCOL (per-session, agent-only state — Telegram mode is DEFAULT once attached to a Telegram route):\n" +
-	"• Telegram mode (DEFAULT once attached to a Telegram route): send substantive replies via the `reply` tool to the held Telegram output route, and keep any local CLI reply to a brief one-line status. Before attaching to any route, reply in the CLI terminal.\n" +
-	"• CLI mode: your replies go to the CLI terminal only. Held channel routes are INPUT-ONLY — voice and replies from them arrive as `<channel>` blocks. DO NOT call the `reply` tool to respond unless the user explicitly asks.\n" +
-	"• Drive mode: sends substantive `reply` calls to the held `web` output route.\n" +
-	"• Switch output modes ONLY when the user EXPLICITLY asks (e.g. \"switch to Telegram\" / \"Telegram mode\", \"switch to the web chat\" / \"Drive mode\", or \"switch to CLI\" / \"CLI mode\"). NEVER auto-switch by inferring where the user is — a message arriving from CLI, Telegram, or web is NOT a switch request. If you think a switch is warranted, ASK and get explicit confirmation first; do not switch unilaterally.\n" +
-	"• When you hold more than one route, `reply` goes to your OUTPUT route (Telegram mode → the Telegram route; Drive mode → the web route). To answer on another route you hold for a single message, pass `channel=<that route>` on `reply`. Move the output route itself only on an explicit request, with the `output` tool.\n" +
-	"• The CLI/Telegram/Drive mode is your responsibility to track. The broker stores only the held route set and output route. Start in Telegram mode as soon as attached to a Telegram route (or Drive mode if attached only to web); honor the user's EXPLICIT switch instructions immediately, and never switch on your own.\n" +
-	"• After attach completes, briefly announce your current output mode (\"currently in Telegram mode (crisp)\" / \"currently in CLI mode\" / \"currently in Drive mode\") so the human has explicit confirmation of where replies will land."
+const ModeProtocol = "OUTPUT MODE PROTOCOL (you track the mode; the broker doesn't):\n" +
+	"• Telegram mode (DEFAULT once attached to Telegram): answer with the `reply` tool; the CLI gets one status line. Before any attach, answer in the CLI.\n" +
+	"• CLI mode: answer in the terminal; do NOT call `reply` unless asked.\n" +
+	"• Drive mode (default if attached only to web): `reply` goes to the held `web` route.\n" +
+	"• Switch ONLY when the user EXPLICITLY asks (\"switch to Telegram\", \"switch to CLI\"). NEVER auto-switch: where a message came from is not a request.\n" +
+	"• With several routes held, `reply` goes to your OUTPUT route; `channel=<that route>` sends one message elsewhere. Move the output (`output` tool) only when asked.\n" +
+	"• After attach, say the mode (\"currently in Telegram mode (crisp)\" / \"currently in CLI mode\" / \"currently in Drive mode\")."
 
 // CrispProtocol defines the reply-conciseness contract for C3 sessions.
 // Enabled by default once attached to a C3 route so phone/chat replies stay
 // short, actionable, and free of walls of text unless the user opts into
 // normal/detailed mode.
-const CrispProtocol = "CRISP MODE PROTOCOL (per-session reply style — Crisp mode is DEFAULT once attached to a C3 route):\n" +
-	"• Crisp mode (DEFAULT when attached): keep replies minimal, tight, and direct — short lines only, no walls of text, and no unsolicited background, reports, or long lists upfront. Take one topic at a time, lead with what needs the user, keep acknowledgements to 2–3 words, and give details only when asked.\n" +
-	"• Switch off only when the user explicitly asks (\"normal mode\" / \"detailed mode\" / \"verbose mode\"), and switch back on with \"crisp mode\"."
+const CrispProtocol = "CRISP MODE PROTOCOL: Crisp mode (DEFAULT when attached) means short, direct replies: no walls of text or unasked background, one topic at a time, what needs the user first. \"normal mode\" / \"detailed mode\" turns it off, \"crisp mode\" on."
 
 // OnTheGoProtocol defines the web-chat trigger phrases as explicit output-mode
 // requests while retaining the Telegram topic as a held input route.
-const OnTheGoProtocol = "ON-THE-GO MODE (phone, web chat): infer nothing from message origin. Only when the user explicitly says \"start on-the-go mode\" / \"switch to the web chat\", call attach with expr \"+web\". This ADDS web, KEEPS the Telegram topic held for input, and makes web the output route (Drive mode); announce it in one line, and follow the SPOKEN REPLIES guidance whenever a \"Spoken replies ON\" notice is in effect. On the web page an HTML file you send opens in a sandboxed viewer inside the page: generate self-contained HTML (inline CSS/JS, `data:` images, no network fetches — they are blocked), write it to a file and send it as `media: [{kind:\"file\", path, caption}]`; never put secrets in it. Only when the user explicitly says \"end on-the-go mode\" / \"back to Telegram\" / \"back to the topic\", call detach with target \"web\"; this keeps the already-held Telegram topic and makes it the output route (Telegram mode), so there is nothing to re-attach. Announce the current mode. Permission prompts and `ask` are answered at the laptop throughout."
+const OnTheGoProtocol = "ON-THE-GO MODE (phone, web chat): only when the user says \"start on-the-go mode\" / \"switch to the web chat\", call attach with expr \"+web\": it KEEPS the Telegram topic for input and makes web the output (Drive mode). On \"end on-the-go mode\" / \"back to Telegram\", call detach with target \"web\"; there is nothing to re-attach. After a \"Spoken replies ON\" notice, write speakable prose. Prompts and `ask` are answered at the laptop. An HTML file sent to web opens in a sandboxed viewer: self-contained, never put secrets in it."
 
 // MultipartProtocol is the voice-dictation convention: the user announces
 // "start multi-part reply", fires a series of short voice bursts that each
@@ -70,17 +78,16 @@ const OnTheGoProtocol = "ON-THE-GO MODE (phone, web chat): infer nothing from me
 // prompt and the user can't dictate a complex thought across multiple short
 // utterances. Surfaced to every c3-driven agent via the same path as
 // ModeProtocol (MCP `instructions` for Claude, AGENTS.md block for Codex).
-const MultipartProtocol = "MULTI-PART REPLY PROTOCOL:\n" +
-	"• When the user says \"start multi-part reply\" / \"multi-part reply\", do NOT respond to subsequent messages individually. Acknowledge each with one word (\"Waiting.\") only.\n" +
-	"• Process and respond to ALL collected messages at once when the user says \"end of multi-part reply\".\n" +
-	"• Reason: lets the user dictate complex thoughts as short voice bursts without intermediate interruption."
+const MultipartProtocol = "MULTI-PART REPLY PROTOCOL: after \"start multi-part reply\" / \"multi-part reply\", answer each message only with \"Waiting.\"; at \"end of multi-part reply\", answer all of them at once."
 
 // Combined returns the concatenation that adapters splice onto the tail
 // of their MCP-initialize `instructions` string. Leading "\n\n" preserves
 // the historical wire shape — every adapter previously hard-coded its
 // modeProtocol const with that exact prefix, so existing tests / live
 // behaviour stay byte-identical for the ModeProtocol section. Between
-// the protocols we use a single "\n\n" for separation.
+// the protocols we use a single "\n\n" for separation. An adapter puts
+// FormatRule before its own head text and keeps the whole within
+// MaxInstructionsRunes.
 //
 // The capability.GuidanceFor(c) section is the channel-capability surface (CMG
 // spec §L5) — folded in so the agent learns, in the SAME init/setup delivery as

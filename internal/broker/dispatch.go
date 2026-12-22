@@ -384,6 +384,11 @@ func dispatchEditMessage(ch channel.Channel, key RouteKey, args map[string]any) 
 			key.Channel, key.ChatID, TopicKeyStr(key),
 			"edit markup downgraded to none (channel RichText=false)")
 	}
+	if markup == c3types.MarkupMarkdown {
+		if note := capability.HTMLTagsNote(text); note != "" {
+			notes = append(notes, note)
+		}
+	}
 	if caps.MaxMessageRunes > 0 && utf16Len(text) > caps.MaxMessageRunes {
 		return nil, fmt.Errorf("edit text is %d chars, over the channel's %d-char limit; an edit is a single message and cannot be split — shorten it or send a new reply instead",
 			utf16Len(text), caps.MaxMessageRunes)

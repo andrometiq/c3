@@ -91,8 +91,7 @@ func TestOnTheGoProtocol_HasCanonicalKeyPhrases(t *testing.T) {
 		"back to Telegram",
 		"nothing to re-attach",
 		"answered at the laptop",
-		"On the web page an HTML file you send opens in a sandboxed viewer inside the page",
-		`media: [{kind:"file", path, caption}]`,
+		"opens in a sandboxed viewer",
 		"never put secrets in it",
 	} {
 		if !strings.Contains(OnTheGoProtocol, want) {

@@ -297,6 +297,7 @@ func wireGoldens() []wireGolden {
 				MaxSendBytes: 50 << 20,
 				Polls:        true, Reactions: true, ReactionsSingle: true,
 				EditMessages: true, Threads: true, Typing: true,
+				Formats:          []string{"**bold**"},
 				ExpandableQuotes: true, InlineKeyboards: true,
 				RichMessages: true, RichTables: true,
 				Inbound: InboundCaps{MaxDownloadBytes: 20 << 20},
@@ -307,11 +308,11 @@ func wireGoldens() []wireGolden {
 				"MaxCaptionRunes", "AutoChunks", "MediaKinds", "CompressedPhoto",
 				"OriginalFile", "Albums", "MaxSendBytes", "Polls", "Reactions",
 				"ReactionsSingle", "EditMessages", "Threads", "Typing",
-				"ExpandableQuotes", "InlineKeyboards", "RichMessages", "RichTables",
+				"Formats", "ExpandableQuotes", "InlineKeyboards", "RichMessages", "RichTables",
 				// "Inbound" is the FIELD name, not the type name (InboundCaps).
 				"Inbound", "Stream",
 			},
-			omitEmpty: nil,
+			omitEmpty: []string{"Formats"},
 		},
 		{
 			name: "InboundCaps",

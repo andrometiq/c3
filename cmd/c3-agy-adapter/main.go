@@ -1980,7 +1980,7 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 
 // attachmentReadNote tells the agent how to view an attachment. C3's
 // PreToolUse hook auto-approves read_file for a file downloaded by this session.
-const attachmentReadNote = "\n\nAttachments: to view a photo or file someone sent, call `download_attachment` with its file_id, then `read_file` on the exact path it returns (images render). C3's PreToolUse hook auto-approves that `read_file` for this session and its subagents. If `read_file` still asks for permission (for example after C3 restarted), call `download_attachment` once more (it is served from the cache); if it still asks, tell the user it needs their approval. A voice note served from the STT inbox, and hosts without C3's hooks or on Windows, always ask."
+const attachmentReadNote = "\n\nAttachments: `download_attachment` with the file_id, then `read_file` the exact path it returns (images render). C3's PreToolUse hook pre-approves that `read_file` for this session and its subagents; if it still asks, download once more, then tell the user it needs their approval. Voice notes from the STT inbox always ask."
 
 func (a *adapter) buildInstructions() string {
 	caps := a.capsOrDefault()
@@ -1994,11 +1994,11 @@ func (a *adapter) buildInstructions() string {
 		head = "C3 not yet configured. Run `c3-broker setup` from a shell to provide your Telegram bot token, DM chat id, and at least one group chat id, then restart this Antigravity session."
 	case a.helloAck.NoMapping:
 		cwd := adapterCWD()
-		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call the `attach` tool with no argument: the broker returns a picker of suggested topics — list them for the user and let them choose (never guess), then re-invoke `attach` with the chosen `topic_id` or `name`. Or attach a specific topic directly with `attach(name=\"<name>\")`. Live inbound Telegram/web messages arrive automatically once push is armed (run `c3-agy-adapter register` once after attaching — pass BypassSandbox=true only if sandbox is enabled — if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog.", cwd)
+		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call `attach` with no argument for a picker: list it for the user (never guess), then `attach` with the chosen `topic_id` or `name`. Or `attach(name=\"<name>\")`. Live inbound Telegram/web messages arrive automatically once push is armed (run `c3-agy-adapter register` once after attaching — pass BypassSandbox=true only if sandbox is enabled — if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog.", cwd)
 	default:
 		head = "C3 connected. Use `attach` to claim a Telegram topic, `reply` to send, and `ask` for blocking Telegram button questions. Live inbound messages arrive automatically once push is armed (run `c3-agy-adapter register` once after attaching — pass BypassSandbox=true only if sandbox is enabled — if `attach` says live push is not armed yet); `fetch_queue` drains any held backlog."
 	}
-	return head + "\n\nRelay C3 adapter update system notices to the user verbatim." + attachmentReadNote + mode.Combined(caps)
+	return mode.FormatRule + "\n\n" + head + "\n\nRelay C3 adapter update system notices to the user verbatim." + attachmentReadNote + mode.Combined(caps)
 }
 
 func (a *adapter) capsOrDefault() c3types.Capabilities {
@@ -2160,17 +2160,11 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 			termtitle.EmitAttach(&attached)
 		}
 		text := ipc.FormatAttached(&attached)
-		if attached.OK && attached.Capabilities != nil {
-			attachedChannel := attached.Capabilities.Channel
-			if attachedChannel == "" {
-				attachedChannel = attached.Channel
-			}
+		if attached.OK {
 			a.amu.Lock()
-			initCh := a.initGuidanceChannel
+			instructionsChannel := a.initGuidanceChannel
 			a.amu.Unlock()
-			if initCh == "" || attachedChannel != initCh {
-				text += "\n\n" + capability.GuidanceFor(*attached.Capabilities)
-			}
+			text += capability.AttachGuidance(instructionsChannel, attached.Capabilities)
 		}
 		if summary := a.renderDeliveryBacklog(attached.QueuedCount, attached.QueuedSummary, attached.Name); summary != "" {
 			text += "\n\n" + summary
@@ -2468,11 +2462,11 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "reply",
-				Description: "Send a Telegram reply to the currently-attached topic. The `text` is markdown — use formatting (lists, tables, code blocks, bold, block quotes) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
+				Description: "Send a Telegram reply to the currently-attached topic. Reply text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. Use what the channel's formatting list allows (CHANNEL CAPABILITIES, or the last attach result) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"text":     map[string]any{"type": "string"},
+						"text":     mcptools.MarkdownTextProp(),
 						"reply_to": map[string]any{"type": "integer"},
 						"media":    mcptools.ReplyMediaSchema(caps),
 						"buttons":  mcptools.ReplyButtonsSchema(),
@@ -2502,12 +2496,12 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "edit_message",
-				Description: "Edit a previously-sent Telegram message. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
+				Description: "Edit a previously-sent Telegram message. The new text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"message_id": map[string]any{"type": "integer"},
-						"text":       map[string]any{"type": "string"},
+						"text":       mcptools.MarkdownTextProp(),
 						"channel":    mcptools.ChannelSelectorProp(),
 					},
 					"required": []string{"message_id", "text"},

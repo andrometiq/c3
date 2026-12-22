@@ -26,6 +26,16 @@ func ChannelSelectorProp() map[string]any {
 	}
 }
 
+// MarkdownTextProp is the shared JSON-schema property for the text of `reply`
+// and `edit_message`. It repeats the format rule where the agent writes the
+// text, because a host may drop the server instructions.
+func MarkdownTextProp() map[string]any {
+	return map[string]any{
+		"type":        "string",
+		"description": "Reply text in MARKDOWN (**bold**), never HTML tags such as <b>: users see them as raw text.",
+	}
+}
+
 // OutputToolSchema is the shared JSON-schema for changing a session's output
 // route without changing its held route set.
 func OutputToolSchema() map[string]any {
@@ -132,7 +142,7 @@ func PollToolSchema() map[string]any {
 			"question": map[string]any{"type": "string"},
 			"options": map[string]any{
 				"type":  "array",
-				"items": map[string]any{"type": "string"},
+				"items": map[string]any{"type": "string"}, "description": "2 to 10 choices.",
 			},
 			"anonymous": map[string]any{"type": "boolean", "description": "default true"},
 			"multiple":  map[string]any{"type": "boolean", "description": "allow multiple answers; default false (ignored for a quiz)"},
