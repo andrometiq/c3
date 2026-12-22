@@ -117,9 +117,9 @@ process.stdout.write(JSON.stringify(results));
 	formats := map[string][2]string{
 		"**bold**": {"**bold**", "<strong>"}, "_italic_": {"_italic_", "<em>"}, "~~strike~~": {"~~strike~~", "<s>"},
 		"||spoiler||": {"||spoiler||", `class="spoiler"`}, "`code`": {"`code`", "<code>"},
-		"```lang code block```": {"```go\nx := 1\n```", `<pre><code data-language="go">`},
-		"[text](url)":           {"[text](https://x.example)", "<a href="}, "## heading": {"## heading", `class="heading"`},
-		"- list": {"- a", "<ul><li>"}, "1. list": {"1. a", "<ol start"}, "| table |": {"| a | b |\n|---|---|\n| 1 | 2 |", "<table>"},
+		"```lang⏎code⏎```": {"```go\nx := 1\n```", `<pre><code data-language="go">`},
+		"[text](url)":      {"[text](https://x.example)", "<a href="}, "## heading": {"## heading", `class="heading"`},
+		"- list": {"- a", "<ul><li>"}, "1. list": {"1. a", "<ol start"}, "| a | b |⏎|---|---|⏎| 1 | 2 |": {"| a | b |\n|---|---|\n| 1 | 2 |", "<table>"},
 		"> quote": {"> quote", "<blockquote>"}, "---": {"---", "<hr>"},
 	}
 	examples := map[string]string{}

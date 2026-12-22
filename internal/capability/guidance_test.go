@@ -66,7 +66,7 @@ func TestGuidanceFor_PositiveLines(t *testing.T) {
 	g := GuidanceFor(telegramLikeCaps())
 	assertContainsAll(t, g, []string{
 		"CHANNEL CAPABILITIES (telegram):",
-		"Formatting, all that shows here, written exactly so: **bold**   > quote.",
+		"Formatting, exactly so (⏎ = new line): **bold**   > quote.",
 		"splits into several messages",
 		// Media: the load-bearing file-vs-photo distinction.
 		`kind="file" sends the ORIGINAL bytes`,

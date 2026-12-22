@@ -121,6 +121,9 @@ func Gate(c c3types.Capabilities, out c3types.Outbound) (parts []c3types.Outboun
 	// --- HTML tags in markdown (the text goes out as typed) ---------------
 	if markup == c3types.MarkupMarkdown {
 		written := out.Text
+		if c.RichMessages && hasTable(out.Text) {
+			written = "" // sent as a rich message, which renders HTML tags
+		}
 		for _, item := range out.Media {
 			written += "\n" + item.Caption
 		}

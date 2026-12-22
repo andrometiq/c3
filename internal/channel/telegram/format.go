@@ -10,8 +10,8 @@ import (
 // (and, for a table, the rich message) shows. TestEveryTextFormatRenders fails
 // for an entry it can't prove.
 var textFormats = []string{
-	"**bold**", "_italic_", "~~strike~~", "||spoiler||", "`code`", "```lang code block```", "[text](url)", "## heading",
-	"- list", "1. list", "| table |", "> quote", "> long quote|| (folds)",
+	"**bold**", "_italic_", "~~strike~~", "||spoiler||", "`code`", "```lang⏎code⏎```", "[text](url)", "## heading",
+	"- list", "1. list", "| a | b |⏎|---|---|⏎| 1 | 2 |", "> quote", "> long quote|| (folds)",
 }
 
 var headingLine = regexp.MustCompile(`^ {0,3}#{1,6}[ \t]+(\S.*?)(?:[ \t]+#+)?[ \t]*$`)

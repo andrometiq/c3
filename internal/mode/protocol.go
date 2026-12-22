@@ -52,7 +52,7 @@ const FormatRule = "Reply text is MARKDOWN (**bold**). Never write HTML tags suc
 // MCP initialize instructions, such as Codex and Antigravity CLI) so the rule
 // travels with the plugin without per-user setup.
 const ModeProtocol = "OUTPUT MODE PROTOCOL (you track the mode; the broker doesn't):\n" +
-	"• Telegram mode (DEFAULT once attached to Telegram): answer with the `reply` tool; the CLI gets one status line. Before any attach, answer in the CLI.\n" +
+	"• Telegram mode (DEFAULT once attached to Telegram): answer with the `reply` tool; the CLI gets one status line. Before an attach, in the CLI.\n" +
 	"• CLI mode: answer in the terminal; do NOT call `reply` unless asked.\n" +
 	"• Drive mode (default if attached only to web): `reply` goes to the held `web` route.\n" +
 	"• Switch ONLY when the user EXPLICITLY asks (\"switch to Telegram\", \"switch to CLI\"). NEVER auto-switch: where a message came from is not a request.\n" +

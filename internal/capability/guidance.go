@@ -25,7 +25,7 @@ func GuidanceFor(c c3types.Capabilities) string {
 	// answers stay plain, but structured/dense content gets the matching markdown.
 	if c.RichText {
 		if len(c.Formats) > 0 {
-			fmt.Fprintf(&b, "- Formatting, all that shows here, written exactly so: %s.\n", strings.Join(c.Formats, "   "))
+			fmt.Fprintf(&b, "- Formatting, exactly so (⏎ = new line): %s.\n", strings.Join(c.Formats, "   "))
 		} else { // an older broker sends no sheet
 			b.WriteString("- Formatting: standard markdown.\n")
 		}

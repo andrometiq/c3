@@ -9,7 +9,7 @@ import (
 
 func TestHTMLTagsNote(t *testing.T) {
 	for _, in := range []string{
-		"<b>Hi</b>", "<B>Hi", "a<br/>b", `<a href="https://x.example">x</a>`, "<h2>T</h2>", "ok\n- <li>x", "```\nx\n```\n<i>y</i>",
+		"<b>Hi</b>", "<B>Hi", "a<br/>b", `<a href="https://x.example">x</a>`, "<h2>T</h2>", "ok\n- <li>x", "```\nx\n```\n<i>y</i>", "```\n<b>x</b>", "```x```\n<hr>",
 	} {
 		if note := HTMLTagsNote(in); !strings.Contains(note, "raw text") {
 			t.Errorf("HTMLTagsNote(%q) = %q; want a note", in, note)
@@ -20,6 +20,18 @@ func TestHTMLTagsNote(t *testing.T) {
 	} {
 		if note := HTMLTagsNote(in); note != "" {
 			t.Errorf("HTMLTagsNote(%q) = %q; want none", in, note)
+		}
+	}
+}
+
+// A native table goes out as a rich message, which renders HTML tags itself.
+func TestGateGivesNoHTMLNoteForARichMessage(t *testing.T) {
+	caps := telegramLikeCaps()
+	out := c3types.Outbound{Text: "<b>x</b>\n\n| a | b |\n|---|---|\n| 1 | 2 |", Markup: c3types.MarkupMarkdown}
+	for _, isRich := range []bool{true, false} {
+		caps.RichMessages = isRich
+		if _, notes, _, _ := Gate(caps, out); (len(notes) == 0) != isRich {
+			t.Errorf("RichMessages=%t: notes = %q", isRich, notes)
 		}
 	}
 }

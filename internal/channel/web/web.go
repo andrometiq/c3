@@ -211,8 +211,8 @@ func (c *Channel) Name() string { return Name }
 // textFormats is the web chat's format sheet for agents: what page.html's
 // renderText shows. TestEveryTextFormatRenders fails for an entry it can't prove.
 var textFormats = []string{
-	"**bold**", "_italic_", "~~strike~~", "||spoiler||", "`code`", "```lang code block```", "[text](url)", "## heading",
-	"- list", "1. list", "| table |", "> quote", "---",
+	"**bold**", "_italic_", "~~strike~~", "||spoiler||", "`code`", "```lang⏎code⏎```", "[text](url)", "## heading",
+	"- list", "1. list", "| a | b |⏎|---|---|⏎| 1 | 2 |", "> quote", "---",
 }
 
 func (c *Channel) Capabilities() c3types.Capabilities {
