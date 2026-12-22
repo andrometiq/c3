@@ -689,7 +689,10 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 		route = RouteKey{Channel: channel.UploadCacheName}
 		res.Result, res.Err = b.fetchUpload(fileID)
 	case req.Name == "download_attachment" && !isSelected:
-		route = b.attachmentRoute(stub, route, fileID, false)
+		if route = b.attachmentRoute(stub, route, fileID, false); b.isUnheldAttachment(&route, fileID) {
+			res.Err = fmt.Errorf("download_attachment: %w", errAttachmentUnheld)
+			break
+		}
 		fallthrough
 	default:
 		res, failure = b.runToolOn(route, req.Name, forwardedArgs)
@@ -757,6 +760,22 @@ func (b *Broker) attachmentRoute(stub *Stub, output RouteKey, fileID string, isT
 		return *unsure
 	}
 	return output
+}
+
+// errAttachmentUnheld answers for a file id no held route can serve.
+var errAttachmentUnheld = errors.New("this came from a live board or the web chat, and this session doesn't hold that route now; " +
+	"attach it again (expr \"+board:<name>\" or \"+web\") and retry. A board closed from its page can't be attached: ask the user to send it again")
+
+// isUnheldAttachment reports whether fileID is a board's or the web chat's, and
+// route, the one chosen for it, is neither.
+func (b *Broker) isUnheldAttachment(route *RouteKey, fileID string) bool {
+	if route != nil {
+		if isMinted, _ := b.mintedAttachment(*route, fileID); isMinted {
+			return false
+		}
+	}
+	isBoards, _ := b.mintedAttachment(RouteKey{Channel: channel.BoardChannelName}, fileID) // takes the web chat's ids too
+	return isBoards
 }
 
 // mintedAttachment reports whether route's channel minted fileID, and whether

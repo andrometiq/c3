@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -304,19 +303,16 @@ func (b *Broker) handleRetranscribe(conn *ipc.Conn, stub *Stub, raw []byte) {
 	// the failure the board shows is final. A board that didn't mint the id has
 	// no part in it.
 	route := stub.OutputRoute()
-	isMinted := false
 	if route != nil {
 		chosen := b.attachmentRoute(stub, *route, req.FileID, true)
 		route = &chosen
-		if isMinted, _ = b.mintedAttachment(chosen, req.FileID); !isMinted && isBoardRoute(chosen) {
+		if isMinted, _ := b.mintedAttachment(chosen, req.FileID); !isMinted && isBoardRoute(chosen) {
 			route = nil
 		}
 	}
-	if !isMinted {
-		if isBoards, _ := b.mintedAttachment(RouteKey{Channel: channel.BoardChannelName}, req.FileID); isBoards {
-			_ = conn.WriteJSON(ipc.RetranscribeResp{Op: ipc.OpRetranscribeResult, ID: req.ID, Err: "retranscribe: this voice note came from a live board or the web chat, and this session doesn't hold that route now; attach it again (expr \"+board:<name>\" or \"+web\"), then retry"})
-			return
-		}
+	if b.isUnheldAttachment(route, req.FileID) {
+		_ = conn.WriteJSON(ipc.RetranscribeResp{Op: ipc.OpRetranscribeResult, ID: req.ID, Err: "retranscribe: " + errAttachmentUnheld.Error()})
+		return
 	}
 	transcriptOnly := route == nil || req.MessageID == 0 || isBoardRoute(*route)
 	chanName := "telegram"

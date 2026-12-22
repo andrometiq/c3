@@ -1360,6 +1360,10 @@ func TestAFileIDGoesToTheChannelThatMintedIt(t *testing.T) {
 				if len(asked) != 0 || !strings.Contains(resp.Err, "attach it again") {
 					t.Fatalf("retranscribe=%+v, asked %d times; want it refused", resp, len(asked))
 				}
+				download := toolCallForTest(t, b, stub, "d", "download_attachment", map[string]any{"file_id": test.fileID})
+				if download.Error == nil || !strings.Contains(download.Error.Message, "attach it again") {
+					t.Errorf("download=%+v, want it refused", download)
+				}
 			} else {
 				if resp.Err != "" || resp.Text != "fresh transcript" {
 					t.Fatalf("retranscribe=%+v", resp)
