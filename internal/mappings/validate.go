@@ -42,6 +42,8 @@ func (mf *MappingsFile) Validate() error {
 			}
 		} else if cc.Front != (WebFront{}) {
 			return fmt.Errorf("mappings: channel %q does not support front", chanName)
+		} else if cc.Upload != (WebUpload{}) {
+			return fmt.Errorf("mappings: channel %q does not support upload", chanName)
 		}
 		if cc.DefaultGroup != "" {
 			if _, ok := cc.Groups[cc.DefaultGroup]; !ok {
@@ -216,9 +218,12 @@ func validateWebChannelConfig(cc ChannelConfig) error {
 		return fmt.Errorf("mappings: channel %q does not support topics", "web")
 	}
 	if cc.DebounceMS != 0 || cc.DebounceMaxMessages != 0 || cc.FallbackCooldownS != 0 || cc.STTPrefix != "" || cc.APIBaseURL != "" || len(cc.APIBaseURLs) != 0 || cc.RichInbound != nil {
-		return fmt.Errorf("mappings: channel %q permits only enabled, listen, public_url, tls, and front", "web")
+		return fmt.Errorf("mappings: channel %q permits only enabled, listen, public_url, tls, front, and upload", "web")
 	}
 	if err := ValidateWebFront(cc.Front); err != nil {
+		return fmt.Errorf("mappings: channel %q %w", "web", err)
+	}
+	if err := ValidateWebUpload(cc.Upload); err != nil {
 		return fmt.Errorf("mappings: channel %q %w", "web", err)
 	}
 	listen := cc.Listen
@@ -276,6 +281,16 @@ func ValidateWebFront(front WebFront) error {
 	}
 	if strings.TrimSpace(front.Operator) == "" || strings.ContainsFunc(front.Operator, unicode.IsControl) {
 		return errors.New("front.operator must be the owner's identity as the front names it")
+	}
+	return nil
+}
+
+// ValidateWebUpload checks channels.web.upload.
+func ValidateWebUpload(upload WebUpload) error {
+	const mostMB = 1 << 20 // 1 TiB, far from overflowing a byte count
+	maxFile, maxTotal := upload.LimitsMB()
+	if maxFile < 1 || maxTotal > mostMB || maxFile > maxTotal {
+		return errors.New("upload needs 1 <= max_file_mb <= max_total_mb <= 1048576 (defaults 1024 and 5120)")
 	}
 	return nil
 }

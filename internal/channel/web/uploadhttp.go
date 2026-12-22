@@ -1,0 +1,248 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/Andrometiq/c3/internal/channel"
+)
+
+// The upload routes. An upload is resumed the way tus does it: HEAD tells the
+// offset C3 has, PATCH appends a piece there, and a wrong offset is answered
+// with the right one, so a lost or repeated piece never harms the file.
+
+const uploadRegisterLimit = 2 << 20 // uploadMaxFiles names and fingerprints
+
+// openUploads opens the upload store. Without it the rest of the web channel
+// still works, and every upload route answers that uploads are off.
+func (c *Channel) openUploads(host channel.Host) *uploadStore {
+	directory, err := c.ensurePrivateDirectory(uploadsDirectory)
+	if err == nil {
+		var store *uploadStore
+		if store, err = openUploadStore(directory, c.cfg.Upload, c.now, host.Logf); err == nil {
+			return store
+		}
+	}
+	host.Logf("web: uploads are off: %v", err)
+	return nil
+}
+
+// admitUpload checks an upload request: C3's sign-in or the front, and for a
+// write (isWrite) this site's own page.
+func (c *Channel) admitUpload(w http.ResponseWriter, r *http.Request, isWrite bool) (boardViewer, bool) {
+	viewer, status := c.boardViewer(r, true)
+	if status == 0 && (isWrite && !c.sameOrigin(r) || !c.eventsOriginAllowed(r)) {
+		status = http.StatusForbidden
+	}
+	code := "forbidden"
+	if status == http.StatusUnauthorized {
+		code = "unauthorized"
+	}
+	if status == 0 && c.uploads == nil {
+		status, code = http.StatusServiceUnavailable, "offline"
+	}
+	if status != 0 {
+		c.writeUploadError(w, &uploadRefusal{status, code})
+		return boardViewer{}, false
+	}
+	return viewer, true
+}
+
+// writeUploadError names the refusal in the body, and in a header for HEAD.
+func (c *Channel) writeUploadError(w http.ResponseWriter, err error) {
+	refusal := &uploadRefusal{http.StatusInternalServerError, "unavailable"}
+	if !errors.As(err, &refusal) {
+		c.host.Logf("web: upload: %v", err)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Upload-Error", refusal.code)
+	writeBoardError(w, refusal.status, refusal.code)
+}
+
+func writeUploadJSON(w http.ResponseWriter, answer any) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+func (c *Channel) handleUploadRegister(w http.ResponseWriter, r *http.Request) {
+	viewer, ok := c.admitUpload(w, r, true)
+	if !ok {
+		return
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadStall))
+	var body struct {
+		Selection string         `json:"selection"`
+		Files     []uploadWanted `json:"files"`
+	}
+	if err := decodeJSONLimit(w, r, &body, uploadRegisterLimit); err != nil {
+		writeBodyError(w, err)
+		return
+	}
+	tickets, err := c.uploads.register(r.PathValue("link"), body.Selection, viewer.sender, body.Files)
+	if err != nil {
+		c.writeUploadError(w, err)
+		return
+	}
+	writeUploadJSON(w, map[string]any{"files": tickets, "max_file_bytes": c.uploads.maxFile})
+}
+
+// withUploadFile runs work as the one request at work on the file the path names
+// and answers with the offset C3 then has.
+func (c *Channel) withUploadFile(w http.ResponseWriter, r *http.Request, work func(*uploadFile, *uploadWriter) error) {
+	link := r.PathValue("link")
+	controller := http.NewResponseController(w)
+	file, writer, err := c.uploads.take(r.Context(), link, r.PathValue("id"), controller.SetReadDeadline)
+	if err != nil {
+		c.writeUploadError(w, err)
+		return
+	}
+	defer c.uploads.release(file, writer)
+	err = work(file, writer)
+	w.Header().Set("Upload-Offset", strconv.FormatInt(file.received, 10))
+	if err != nil {
+		c.writeUploadError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *Channel) handleUploadOffset(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.admitUpload(w, r, false); !ok {
+		return
+	}
+	c.withUploadFile(w, r, func(file *uploadFile, _ *uploadWriter) error { return c.uploads.checkDisk(file) })
+}
+
+func (c *Channel) handleUploadPiece(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.admitUpload(w, r, true); !ok {
+		return
+	}
+	offset, err := strconv.ParseInt(r.Header.Get("Upload-Offset"), 10, 64)
+	if err != nil {
+		c.writeUploadError(w, errUploadInvalid)
+		return
+	}
+	c.withUploadFile(w, r, func(file *uploadFile, writer *uploadWriter) error {
+		body := http.MaxBytesReader(w, r.Body, max(0, min(uploadPieceLimit, file.Size-offset)))
+		err := c.uploads.append(r.PathValue("link"), file, offset, &uploadPieceReader{body, writer})
+		switch {
+		case err == nil || errors.As(err, new(*uploadRefusal)):
+			return err
+		case errors.As(err, new(*http.MaxBytesError)):
+			return &uploadRefusal{http.StatusRequestEntityTooLarge, "too_big"}
+		case errors.As(err, new(uploadReadError)):
+			return &uploadRefusal{http.StatusRequestTimeout, "cut"} // nobody is likely to read this
+		case c.uploads.checkDisk(file) != nil:
+			return errUploadDiskFull
+		}
+		return err
+	})
+}
+
+// uploadPieceReader gives the sender uploadStall more after each read, and marks
+// its errors as the connection's, not the disk's.
+type uploadPieceReader struct {
+	body   io.Reader
+	writer *uploadWriter
+}
+
+type uploadReadError struct{ error }
+
+func (e uploadReadError) Unwrap() error { return e.error }
+
+func (r *uploadPieceReader) Read(buffer []byte) (int, error) {
+	r.writer.keepAlive()
+	n, err := r.body.Read(buffer)
+	if err != nil && err != io.EOF {
+		err = uploadReadError{err}
+	}
+	return n, err
+}
+
+func (c *Channel) handleUploadRemove(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.admitUpload(w, r, true); !ok {
+		return
+	}
+	c.withUploadFile(w, r, func(file *uploadFile, _ *uploadWriter) error {
+		return c.uploads.remove(r.PathValue("link"), file)
+	})
+}
+
+func (c *Channel) handleUploadDone(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.admitUpload(w, r, true); !ok {
+		return
+	}
+	var body struct {
+		Selection string   `json:"selection"`
+		Files     []string `json:"files"`
+	}
+	if err := decodeJSONLimit(w, r, &body, uploadRegisterLimit); err != nil {
+		writeBodyError(w, err)
+		return
+	}
+	received, missing, err := c.uploads.finish(r.PathValue("link"), body.Selection, body.Files)
+	if err != nil {
+		c.writeUploadError(w, err)
+		return
+	}
+	if host, ok := c.host.(channel.UploadHost); ok && received > 0 {
+		host.UploadsReady()
+	}
+	writeUploadJSON(w, map[string]int{"received": received, "missing": missing})
+}
+
+var errUploadsOff = errors.New("uploads are off: C3 could not open its upload store (see the broker log)")
+
+// CreateUploadLink makes a link whose files go to route.
+func (c *Channel) CreateUploadLink(route channel.UploadRoute) (channel.UploadLink, error) {
+	if c.uploads == nil {
+		return channel.UploadLink{}, errUploadsOff
+	}
+	id, expires, err := c.uploads.createLink(route)
+	if err != nil {
+		return channel.UploadLink{}, err
+	}
+	base := c.ChatFrontOrigin() // a boards-only front doesn't serve uploads
+	if base == "" {
+		base = c.baseURL
+	}
+	return channel.UploadLink{URL: base + "/upload/" + id, Expires: expires}, nil
+}
+
+func (c *Channel) SweepUploads() (deliveries, unfetched []channel.UploadDelivery) {
+	if c.uploads == nil {
+		return nil, nil
+	}
+	return c.uploads.sweep()
+}
+
+// AnnounceUpload: on the web chat's own route replies and inbounds are counted
+// apart, so the inbound gets an id of its own there.
+func (c *Channel) AnnounceUpload(id string, sentID int64) (messageID int64, err error) {
+	err = c.uploads.advance(id, func(selection *uploadSelection) {
+		if messageID = sentID; selection.Route.Channel == Name {
+			messageID = c.nextInboundMessageID()
+		}
+		selection.Stage, selection.MessageID = uploadAnnounced, messageID
+	})
+	return messageID, err
+}
+
+func (c *Channel) FinishUpload(id string) error {
+	return c.uploads.advance(id, func(selection *uploadSelection) { selection.Stage = uploadDelivered })
+}
+
+func (c *Channel) DropUpload(id string) error { return c.uploads.drop(id) }
+
+func (c *Channel) FetchUpload(fileID string) (string, error) {
+	if c.uploads == nil {
+		return "", errUploadsOff
+	}
+	return c.uploads.fetch(fileID)
+}

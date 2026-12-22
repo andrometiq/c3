@@ -51,11 +51,12 @@ var pages embed.FS
 
 // Config is the channels.web stanza.
 type Config struct {
-	Enabled   *bool             `json:"enabled,omitempty"`
-	Listen    string            `json:"listen,omitempty"`
-	PublicURL string            `json:"public_url,omitempty"`
-	TLS       bool              `json:"tls,omitempty"`
-	Front     mappings.WebFront `json:"front,omitzero"`
+	Enabled   *bool              `json:"enabled,omitempty"`
+	Listen    string             `json:"listen,omitempty"`
+	PublicURL string             `json:"public_url,omitempty"`
+	TLS       bool               `json:"tls,omitempty"`
+	Front     mappings.WebFront  `json:"front,omitzero"`
+	Upload    mappings.WebUpload `json:"upload,omitzero"`
 }
 
 type telegramConfig struct {
@@ -164,7 +165,8 @@ type Channel struct {
 	bgWg        sync.WaitGroup
 	stopTimeout time.Duration // Stop's whole budget: the server's shutdown, then the background work
 
-	board *boardChannel
+	board   *boardChannel
+	uploads *uploadStore // nil when its state could not be read
 }
 
 var _ channel.Channel = (*Channel)(nil)
@@ -175,6 +177,7 @@ var _ channel.AttachmentOwner = (*Channel)(nil)
 var _ channel.ReadbackSender = (*Channel)(nil)
 var _ channel.CertificateProvider = (*Channel)(nil)
 var _ channel.ChatFrontProvider = (*Channel)(nil)
+var _ channel.UploadKeeper = (*Channel)(nil)
 
 // New returns an unstarted channel.
 func New() *Channel {
@@ -346,6 +349,7 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 		}
 	}
 
+	c.uploads = c.openUploads(host)
 	childContext, cancel := context.WithCancel(ctx)
 	server := &http.Server{
 		Handler:           c.routes(),
@@ -391,6 +395,9 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 		<-childContext.Done()
 		shutdownContext, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
+		if c.uploads != nil {
+			c.uploads.stop()
+		}
 		_ = server.Shutdown(shutdownContext)
 		c.closeAllStreams()
 	}()
@@ -631,7 +638,10 @@ func validateConfig(cfg Config) error {
 	if cfg.PublicURL != "" && !mappings.IsHTTPSOrigin(cfg.PublicURL) {
 		return errors.New("public_url must be https://host[:port] with no path, query, fragment, userinfo, or invalid port")
 	}
-	return mappings.ValidateWebFront(cfg.Front)
+	if err := mappings.ValidateWebFront(cfg.Front); err != nil {
+		return err
+	}
+	return mappings.ValidateWebUpload(cfg.Upload)
 }
 
 func isLoopbackHost(host string) bool {

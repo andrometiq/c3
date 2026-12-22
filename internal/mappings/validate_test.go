@@ -212,6 +212,37 @@ func TestWebFrontNeedsAllFourKeysAndOnlyOnWeb(t *testing.T) {
 	}
 }
 
+func TestWebUploadLimits(t *testing.T) {
+	for _, test := range []struct {
+		upload WebUpload
+		isOK   bool
+	}{
+		{WebUpload{}, true}, {WebUpload{MaxFileMB: 5120}, true}, {WebUpload{MaxFileMB: 10, MaxTotalMB: 10}, true},
+		{WebUpload{MaxFileMB: 5121}, false}, {WebUpload{MaxTotalMB: 1000}, false}, {WebUpload{MaxFileMB: -1}, false},
+		{WebUpload{MaxTotalMB: 1<<20 + 1}, false},
+	} {
+		mf := newTestFile()
+		mf.SchemaVersion = 1
+		mf.Channels["web"] = ChannelConfig{Upload: test.upload}
+		if err := mf.Validate(); (err == nil) != test.isOK {
+			t.Errorf("%+v: %v", test.upload, err)
+		}
+	}
+	mf := newTestFile()
+	mf.SchemaVersion = 1
+	telegram := mf.Channels["telegram"]
+	telegram.Upload = WebUpload{MaxFileMB: 1}
+	mf.Channels["telegram"] = telegram
+	if err := mf.Validate(); err == nil || !strings.Contains(err.Error(), "does not support upload") {
+		t.Fatalf("upload on telegram: %v", err)
+	}
+	// What SaveMappings writes, and what the web channel is handed.
+	data, err := json.Marshal(ChannelConfig{Upload: WebUpload{MaxFileMB: 2048}})
+	if err != nil || string(data) != `{"upload":{"max_file_mb":2048}}` {
+		t.Fatalf("marshals as %s/%v", data, err)
+	}
+}
+
 func TestValidate_AutoModeApproval(t *testing.T) {
 	nonexistentAbs := filepath.Join(t.TempDir(), "does-not-exist", "allowed")
 	validConfigs := []struct {

@@ -1,6 +1,7 @@
 package mappings
 
 import (
+	"cmp"
 	"strings"
 	"time"
 )
@@ -260,6 +261,19 @@ type ChannelConfig struct {
 	// Front is the web channel's authenticated HTTPS front for boards; zero
 	// means none.
 	Front WebFront `json:"front,omitzero"`
+	// Upload is the web channel's limits for files sent through an upload link.
+	Upload WebUpload `json:"upload,omitzero"`
+}
+
+// WebUpload is channels.web.upload; a zero field means the default.
+type WebUpload struct {
+	MaxFileMB  int64 `json:"max_file_mb,omitempty"`
+	MaxTotalMB int64 `json:"max_total_mb,omitempty"`
+}
+
+// LimitsMB returns the largest file and the most stored in all, in MiB.
+func (upload WebUpload) LimitsMB() (maxFile, maxTotal int64) {
+	return cmp.Or(upload.MaxFileMB, 1024), cmp.Or(upload.MaxTotalMB, 5120)
 }
 
 // WebFront is channels.web.front: an authenticated HTTPS front that proxies
