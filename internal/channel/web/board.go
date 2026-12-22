@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -483,21 +482,24 @@ func (b *boardChannel) LocalAudioPath(fileID string) (string, error) {
 // LocalAttachmentPath resolves a stored board attachment directly without
 // copying it into the unpruned agent attachment cache.
 func (b *boardChannel) LocalAttachmentPath(fileID string) (string, error) {
-	return b.web.mintedFilePath(boardFilesDirectory, fileID, "", true)
+	id, _ := splitBoardFileID(fileID)
+	return b.web.mintedFilePath(boardFilesDirectory, id, "", true)
+}
+
+// OwnsAttachment implements channel.AttachmentOwner: the board mints its file
+// ids as 32 lowercase hex characters, some followed by the owner's extension, a
+// shape no Telegram file id has.
+func (b *boardChannel) OwnsAttachment(fileID string) bool {
+	id, _ := splitBoardFileID(fileID)
+	return isBoardFileID(id)
 }
 
 // DownloadAttachment copies an owner's file act's stored file, by C3's id for
 // it, into the board's attachment cache, where the c3 plugin lets the session
 // it was returned to read it without a prompt.
-// OwnsAttachment implements channel.AttachmentOwner: the board mints its file
-// ids as 32 lowercase hex characters, a shape no Telegram file id has.
-func (b *boardChannel) OwnsAttachment(fileID string) bool {
-	decoded, err := hex.DecodeString(fileID)
-	return err == nil && len(decoded) == 16 && hex.EncodeToString(decoded) == fileID
-}
-
 func (b *boardChannel) DownloadAttachment(fileID string) (string, error) {
-	stored, err := b.web.mintedFilePath(boardFilesDirectory, fileID, "", true)
+	id, extension := splitBoardFileID(fileID)
+	stored, err := b.web.mintedFilePath(boardFilesDirectory, id, "", true)
 	if err != nil {
 		return "", err
 	}
@@ -505,7 +507,7 @@ func (b *boardChannel) DownloadAttachment(fileID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return copyBoardFile(stored, cache)
+	return copyBoardFile(stored, cache, extension)
 }
 
 func (b *boardChannel) StopPoll(int64, int64) (*c3types.PollResult, error) {

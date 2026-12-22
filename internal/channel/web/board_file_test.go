@@ -180,6 +180,46 @@ func TestASentFileReachesTheAgentAsATypedCopy(t *testing.T) {
 	}
 }
 
+// The owner's own extension survives where the bytes show another type or none
+// (Office files are zips), also after a restart and for the same bytes sent
+// under two names; a name without a usable one gets the type the bytes show.
+func TestASentFileKeepsTheOwnersExtension(t *testing.T) {
+	c, host, cookie := newBoardTest(t)
+	createBoard(t, c, "plan")
+	const zipped = "PK\x03\x04 an office file is a zip"
+	files := []struct{ name, body, want string }{
+		{"Quote.docx", zipped, ".docx"},
+		{"Sheet.XLSX", zipped, ".xlsx"},
+		{strings.Repeat("long ", 40) + "name.pptx", zipped, ".pptx"},
+		{"notes.md", "# plain words", ".md"},
+		{"clip.mp4", "\x00\x01\x02 unknown", ".mp4"},
+		{"archive.zip", zipped, ".zip"},
+		{"release v1.2", zipped, ".zip"},
+		{"odd.d-o_c", zipped, ".zip"},
+		{"odd.verylongextension", zipped, ".zip"},
+	}
+	fileIDs := make([]string, len(files))
+	for i, file := range files {
+		acceptedID(t, postFile(c, cookie, "plan", []byte(file.body), fileHeaders("own-"+itoa(int64(i)), map[string]string{"X-File-Name": url.PathEscape(file.name)})))
+		fileIDs[i] = host.emittedSnapshot()[i].Attachments[0].FileID
+	}
+	restarted := New()
+	restarted.stateDirectory = c.stateDirectory
+	for i, file := range files {
+		if !restarted.board.OwnsAttachment(fileIDs[i]) {
+			t.Errorf("%q: the board does not own its id %q", file.name, fileIDs[i])
+		}
+		path, err := restarted.board.DownloadAttachment(fileIDs[i])
+		copied, _ := os.ReadFile(path)
+		if err != nil || filepath.Ext(path) != file.want || string(copied) != file.body {
+			t.Errorf("%q: DownloadAttachment = %q, %v holding %q; want a %s", file.name, path, err, copied, file.want)
+		}
+		if _, err := restarted.board.LocalAttachmentPath(fileIDs[i]); err != nil {
+			t.Errorf("%q: LocalAttachmentPath: %v", file.name, err)
+		}
+	}
+}
+
 // A file act gets a voice act's checks: sign-in, same origin, a part, a
 // client id, an open board; its caption is checked as a comment's text.
 func TestAFileActTakesAVoiceActsChecks(t *testing.T) {
@@ -326,7 +366,7 @@ func TestDownloadAttachmentRefusesAnIDItDidNotMint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(voiceDirectory, voice+".oga"), []byte("ogg"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refused := []string{"", "../board-files/" + minted, strings.ToUpper(minted), minted[:30], minted + ".png", "00000000000000000000000000000000", voice, voice + ".oga", "../voice/" + voice + ".oga"}
+	refused := []string{"", "../board-files/" + minted, strings.ToUpper(minted), minted[:30], minted + ".", minted + ".PNG", minted + ".tar.gz", minted + ".png/x", minted + ".toolongname", "00000000000000000000000000000000", voice, voice + ".oga", "../voice/" + voice + ".oga"}
 	outside := filepath.Join(t.TempDir(), "secret")
 	link, _ := randomHexID()
 	if os.WriteFile(outside, []byte("secret"), 0o600) == nil && os.Symlink(outside, filepath.Join(c.stateDirectory, "board-files", link)) == nil {
@@ -443,11 +483,13 @@ func TestAReplyToThePagesMessageSaysSo(t *testing.T) {
 func TestTheBoardOwnsOnlyIdsItMints(t *testing.T) {
 	board := &boardChannel{}
 	for id, want := range map[string]bool{
-		"0123456789abcdef0123456789abcdef":   true,
-		"0123456789ABCDEF0123456789ABCDEF":   false,
-		"0123456789abcdef0123456789abcde":    false,
-		"AgACAgUAAyEFAATt3T-EAAJH8Wr-zntnZF": false,
-		"":                                   false,
+		"0123456789abcdef0123456789abcdef":      true,
+		"0123456789abcdef0123456789abcdef.docx": true,
+		"0123456789abcdef0123456789abcdef./x":   false,
+		"0123456789ABCDEF0123456789ABCDEF":      false,
+		"0123456789abcdef0123456789abcde":       false,
+		"AgACAgUAAyEFAATt3T-EAAJH8Wr-zntnZF":    false,
+		"":                                      false,
 	} {
 		if got := board.OwnsAttachment(id); got != want {
 			t.Errorf("OwnsAttachment(%q) = %v, want %v", id, got, want)

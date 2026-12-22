@@ -85,6 +85,7 @@ page's own comment never answers a message. A file comes as an attachment (`phot
 `document`, with its MIME type, size and name) under a line naming it, its caption below.
 `download_attachment` with its `file_id` (C3 sends a board's file id to the board route the session
 holds, never to another channel) copies it to `$XDG_CACHE_HOME/c3/board/attachments/<id>.<ext>`, the extension
+the owner's own (the `file_id` ends in it when the bytes show another type: a `.docx` is a zip), else
 from the type its bytes show, and the c3 plugin lets that session `Read` the copy without a prompt. Copies in that cache stay
 when the board's own store drops an old file, as Telegram's downloads do.
 

@@ -92,6 +92,7 @@ type boardAct struct {
 	SniffedMIME string `json:"-"`
 	Size        int64  `json:"-"`
 	FileID      string `json:"-"`
+	Extension   string `json:"-"` // the owner's own, from the file's whole name, or ""
 	// RefText is the start of the message a reply answers, as admit read it,
 	// and IsRefFromPage tells that message came from the page's script.
 	RefText       string `json:"-"`
@@ -872,7 +873,7 @@ func fileAct(header http.Header) (boardAct, int, string) {
 		mediaType = "application/octet-stream"
 	}
 	act := boardAct{Op: "file", ClientID: strings.TrimSpace(header.Get("X-Client-Id")), Part: header.Get("X-Board-Part"),
-		Text: caption, Ref: ref, Name: safeFileName(name), MIME: mediaType}
+		Text: caption, Ref: ref, Name: safeFileName(name), MIME: mediaType, Extension: ownFileExtension(name)}
 	if len(header.Get("X-Caption")) > boardFileCaptionBytes {
 		return boardAct{}, http.StatusRequestEntityTooLarge, "too_big"
 	}
@@ -893,6 +894,16 @@ func safeFileName(name string) string {
 		return r
 	}, strings.ToValidUTF8(name, "\uFFFD")))
 	return strings.TrimSpace(string(safe[:min(len(safe), boardFileNameRunes)]))
+}
+
+// attachmentID is the file id the session gets: the stored id, followed by the
+// owner's extension when the file's bytes wouldn't show it (a .docx is a zip),
+// so a download keeps it, also after a restart.
+func (act boardAct) attachmentID() string {
+	if act.Extension == boardFileExtensions[act.SniffedMIME] {
+		return act.FileID
+	}
+	return act.FileID + act.Extension
 }
 
 // fileFields are what a file act's client id retry must repeat.
@@ -1150,7 +1161,7 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 				if strings.HasPrefix(act.MIME, "image/") {
 					kind = "photo"
 				}
-				inbound.Attachments = append(inbound.Attachments, c3types.Attachment{Kind: kind, FileID: act.FileID, MIME: act.MIME, Size: act.Size, Name: act.Name})
+				inbound.Attachments = append(inbound.Attachments, c3types.Attachment{Kind: kind, FileID: act.attachmentID(), MIME: act.MIME, Size: act.Size, Name: act.Name})
 			}
 			if act.RefCrop != nil {
 				inbound.Attachments = append(inbound.Attachments, c3types.Attachment{

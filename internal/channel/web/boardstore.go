@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -411,13 +413,38 @@ func (c *Channel) keepBoardFile(temporary, fileID string) error {
 }
 
 // boardFileExtensions name a file copied out for the agent by its sniffed type,
-// so an image or a PDF opens as one.
+// when its id carries no extension of the owner's, so an image or a PDF opens as one.
 var boardFileExtensions = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
 	"application/pdf": ".pdf", "application/zip": ".zip", "text/plain": ".txt", "text/html": ".html", "text/xml": ".xml"}
 
-// copyBoardFile copies a stored file into dir as <id><extension>, the
-// extension from the type its first 512 bytes show.
-func copyBoardFile(stored, dir string) (string, error) {
+// ownFileExtension is the lowercased extension of the owner's name for a file:
+// a dot, then 1 to 10 ASCII letters or digits, at least one a letter ("v1.2"
+// has none). Anything else is "".
+func ownFileExtension(name string) string {
+	extension := strings.ToLower(filepath.Ext(name))
+	if !fileExtensionPattern.MatchString(extension) || strings.Trim(extension, ".0123456789") == "" {
+		return ""
+	}
+	return extension
+}
+
+var fileExtensionPattern = regexp.MustCompile(`^\.[a-z0-9]{1,10}$`)
+
+// splitBoardFileID splits a file id the session was given (boardAct.attachmentID)
+// into the stored id and the owner's extension. Any other string comes back
+// whole, which no store takes for an id.
+func splitBoardFileID(fileID string) (id, extension string) {
+	id, _, _ = strings.Cut(fileID, ".")
+	extension = fileID[len(id):]
+	if extension != ownFileExtension(extension) {
+		return fileID, ""
+	}
+	return id, extension
+}
+
+// copyBoardFile copies a stored file into dir as <id><extension>; without an
+// extension, it is the one of the type the file's first 512 bytes show.
+func copyBoardFile(stored, dir, extension string) (string, error) {
 	file, err := os.Open(stored)
 	if err != nil {
 		return "", err
@@ -430,7 +457,10 @@ func copyBoardFile(stored, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, filepath.Base(stored)+boardFileExtensions[mediaType])
+	if extension == "" {
+		extension = boardFileExtensions[mediaType]
+	}
+	path := filepath.Join(dir, filepath.Base(stored)+extension)
 	if err := os.Rename(temporary, path); err != nil {
 		_ = os.Remove(temporary)
 		return "", err
