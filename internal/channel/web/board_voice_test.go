@@ -87,6 +87,9 @@ func TestBoardVoiceActReachesTheSessionAsABoardLine(t *testing.T) {
 	if path, err := c.board.LocalAudioPath(inbound.Attachments[0].FileID); err != nil || path == "" {
 		t.Fatalf("board audio path=%q/%v, want the stored recording", path, err)
 	}
+	if id := inbound.Attachments[0].FileID; !c.board.OwnsAttachment(id) || c.OwnsAttachment(id) {
+		t.Fatalf("the voice id %q doesn't tell the board from the web chat", id)
+	}
 	log := boardLog(t, c, "plan")
 	if len(log) != 1 || log[0].Op != "voice" || log[0].Dir != "in" || log[0].ID != accepted.ID || log[0].Part != "1.5" || log[0].Text != "" {
 		t.Fatalf("log=%+v, want one voice act on 1.5", log)

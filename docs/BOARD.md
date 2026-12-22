@@ -87,9 +87,9 @@ page's own comment never answers a message. A file comes as an attachment (`phot
 holds, never to another channel) copies it to `$XDG_CACHE_HOME/c3/board/attachments/<id>.<ext>`, the extension
 the owner's own (the `file_id` ends in it when the bytes show another type: a `.docx` is a zip), else
 from the type its bytes show, and the c3 plugin lets that session `Read` the copy without a prompt. Copies in that cache stay
-when the board's own store drops an old file, as Telegram's downloads do. For a voice note's `file_id` it
-returns the stored recording's own path, and `retranscribe` returns a fresh transcript to the session;
-the board keeps showing the note as failed.
+when the board's own store drops an old file, as Telegram's downloads do. For a voice note's `file_id` (it
+ends in `.oga`) it returns the stored recording's own path, whose `Read` asks for permission, and `retranscribe`
+returns a fresh transcript to the session; the board keeps showing the note as failed.
 
 ```text
 [board plan · 1.5 · msg 432 · reply to msg 418 "Shorter, and the risk moved to the top."] why the top?

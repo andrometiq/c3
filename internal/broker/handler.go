@@ -678,7 +678,7 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 	}
 
 	if _, isSelected := req.Args["channel"]; req.Name == "download_attachment" && !isSelected {
-		route = b.attachmentRoute(stub, route, argString(forwardedArgs, "file_id", ""))
+		route = b.attachmentRoute(stub, route, argString(forwardedArgs, "file_id", ""), false)
 	}
 	res, failure := b.runToolOn(route, req.Name, forwardedArgs)
 	if failure != "" {
@@ -717,11 +717,13 @@ func (b *Broker) runToolOn(route RouteKey, name string, args map[string]any) (Ou
 }
 
 // attachmentRoute is the route a download or retranscribe without a
-// channel selector goes to: the held route whose channel minted fileID, a board
-// before the web chat, whose voice notes it can serve too; else the first held
-// route, output first, of a channel that can't tell its ids (Telegram), so an
-// id never reaches a channel that knows it isn't its own; else output.
-func (b *Broker) attachmentRoute(stub *Stub, output RouteKey, fileID string) RouteKey {
+// channel selector goes to: the held route whose channel minted fileID; else the
+// first held route, output first, of a channel that can't tell its ids
+// (Telegram), so an id never reaches a channel that knows it isn't its own; else
+// output. An id both a board and the web chat take for their own is the web
+// chat's voice note when a transcript is asked for; a download goes to the
+// board, which can serve that note too.
+func (b *Broker) attachmentRoute(stub *Stub, output RouteKey, fileID string, isTranscript bool) RouteKey {
 	var minted, unsure *RouteKey
 	for _, route := range append([]RouteKey{output}, orderedHeldRoutes(stub)...) {
 		if holder, isHeld := b.Routes.Holder(route); !isHeld || holder != stub {
@@ -729,7 +731,7 @@ func (b *Broker) attachmentRoute(stub *Stub, output RouteKey, fileID string) Rou
 		}
 		isMinted, canTell := b.mintedAttachment(route, fileID)
 		switch {
-		case isMinted && (minted == nil || isBoardRoute(route) && !isBoardRoute(*minted)):
+		case isMinted && (minted == nil || isBoardRoute(*minted) == isTranscript && isBoardRoute(route) != isTranscript):
 			minted = &route
 		case !canTell && unsure == nil:
 			unsure = &route

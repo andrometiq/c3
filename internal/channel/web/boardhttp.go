@@ -1156,6 +1156,9 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 			if act.Ref > 0 {
 				inbound.ReplyTo = &c3types.ReplyContext{MessageID: act.Ref}
 			}
+			for i := range inbound.Attachments { // the voice note, if any
+				inbound.Attachments[i].FileID += boardVoiceExtension
+			}
 			if act.FileID != "" {
 				kind := "document"
 				if strings.HasPrefix(act.MIME, "image/") {

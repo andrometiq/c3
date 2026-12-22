@@ -474,9 +474,14 @@ func (board *boardState) voiceStatus(voice boardLogEntry) string {
 	return status
 }
 
+// boardVoiceExtension ends the id a session gets for a board's voice note. The
+// web channel stores it beside the web chat's, whose ids have no extension, so
+// an id names the one it came from, also once the board is let go.
+const boardVoiceExtension = ".oga"
+
 // LocalAudioPath resolves a voice act's audio, which the web channel stores.
 func (b *boardChannel) LocalAudioPath(fileID string) (string, error) {
-	return b.web.LocalAudioPath(fileID)
+	return b.web.LocalAudioPath(strings.TrimSuffix(fileID, boardVoiceExtension))
 }
 
 // LocalAttachmentPath resolves a stored board attachment directly without

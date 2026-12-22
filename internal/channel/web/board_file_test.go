@@ -365,14 +365,17 @@ func TestDownloadAttachmentRefusesAnIDItDidNotMint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(voiceDirectory, voice+".oga"), []byte("ogg"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refused := []string{"", "../board-files/" + minted, strings.ToUpper(minted), minted[:30], minted + ".", minted + ".PNG", minted + ".tar.gz", minted + ".png/x", minted + ".toolongname", "00000000000000000000000000000000", voice + ".oga", "../voice/" + voice + ".oga"}
+	refused := []string{"", "../board-files/" + minted, strings.ToUpper(minted), minted[:30], minted + ".", minted + ".PNG", minted + ".tar.gz", minted + ".png/x", minted + ".toolongname", "00000000000000000000000000000000", "../voice/" + voice + ".oga"}
 	outside := filepath.Join(t.TempDir(), "secret")
 	link, _ := randomHexID()
 	if os.WriteFile(outside, []byte("secret"), 0o600) == nil && os.Symlink(outside, filepath.Join(c.stateDirectory, "board-files", link)) == nil {
 		refused = append(refused, link)
 	}
-	for _, download := range []func(string) (string, error){c.board.DownloadAttachment, c.DownloadAttachment} {
-		if path, err := download(voice); err != nil || path != filepath.Join(voiceDirectory, voice+".oga") {
+	if path, err := c.DownloadAttachment(voice + ".oga"); err == nil {
+		t.Errorf("the web chat gave out a board's recording %q", path)
+	}
+	for id, download := range map[string]func(string) (string, error){voice + ".oga": c.board.DownloadAttachment, voice: c.DownloadAttachment} {
+		if path, err := download(id); err != nil || path != filepath.Join(voiceDirectory, voice+".oga") {
 			t.Errorf("a voice note's recording = %q, %v", path, err)
 		}
 	}
