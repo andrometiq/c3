@@ -178,7 +178,8 @@ bash -n scripts/live-matrix/run.sh
 ```
 
 Python discovery is a required Phase 2 gate in addition to the Go checks; the
-repository's `make ci` does not run it. The focused replay gate is
+repository's `make ci` does not run it, `scripts/ci.sh python` and hosted CI do.
+The focused replay gate is
 `python3 -m unittest test_extractor_replay` from this directory. Other focused gates are
 `python3 -m unittest test_sanitize` and
 `python3 -m unittest test_harness test_verdict_core` from this directory, plus

@@ -14,7 +14,33 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read # the first step asks which ci runs this commit had
     steps:
+      # An ordinary ci run may skip a job that passed before and uses stored Go
+      # results; a run started by hand skips nothing. No answer stops the
+      # release too.
+      - name: This commit had a full ci run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          if ! full_run="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" \
+            --event workflow_dispatch --status success --limit 1 \
+            --json url --jq '.[].url')"; then
+            echo "release: could not ask GitHub for the ci runs of ${GITHUB_SHA}; nothing was released. Re-run this job." >&2
+            exit 1
+          fi
+          if [ -z "$full_run" ]; then
+            echo "release: commit ${GITHUB_SHA} has no successful full ci run; nothing was released." >&2
+            echo "Start one on a branch whose newest commit is this one: gh workflow run ci.yml --ref <branch>" >&2
+            echo "When it is green, re-run this job." >&2
+            exit 1
+          fi
+          echo "full ci run: ${full_run}"
+
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
 

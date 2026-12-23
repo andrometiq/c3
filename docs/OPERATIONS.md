@@ -63,8 +63,9 @@ also deadlocked held voice notes).
 
 - Keep the Go cache off a small tmpfs (`GOCACHE=$HOME/.cache/...`): a full `/tmp` makes every later
   command fail quietly.
-- The pre-commit hook runs the full Go gate plus cross-compiles; it is not cheap. On a loaded machine
-  run full suites with `go test -p 2 ./...`, one heavy job at a time.
+- The pre-commit hook runs the format check, build, vet for four platforms and all Go tests; it is not
+  cheap. `make ci` adds the six release cross-builds. On a loaded machine run full suites with
+  `go test -p 2 ./...`, one heavy job at a time.
 - Known flaky tests and how to treat them: `docs/WORKPLAN.md`, "Known flaky tests".
 - When an AI agent runs Codex lanes in this repository, launch them with
   `-c mcp_servers.c3_codex.enabled=false`: without it a headless lane loads C3 and can attach to a
@@ -117,7 +118,8 @@ prefer lists. A reaction on a message (C3's own `react` included) makes Telegram
 
 ## Before a push
 
-- `make ci` green.
+- `make ci` green: the hook alone doesn't cross-build the release targets. After a change to
+  `scripts/live-matrix/` or `cmd/c3-claude-adapter/testdata/`, `scripts/ci.sh python` too.
 - A secrets scan over the push (for example `gitleaks git --log-opts=origin/master..HEAD`).
 - Grep the diff and the commit messages (`git log -p origin/master..HEAD`) for personal names, home
   paths, hostnames and IPs, account ids and downstream project names: the repository is public, and

@@ -100,8 +100,8 @@ failure, and `test_arbitrary_identifiers_preserve_policy_and_order` extend those
 checks here. The latter compares the real selected scenario, contract, case,
 workload, and timeouts as well as the complete call sequence.
 
-CI discovery was already present in `scripts/ci.sh`, guarded by `CI=true` or
-`RUN_PY_TESTS=1`; this step does not change it or the pre-commit hook.
+CI discovery is the `python` stage of `scripts/ci.sh`. Hosted CI runs it; the
+pre-commit hook and `make ci` do not.
 
 Hermetic coverage does not establish live broker instrumentation or certify a
 current tmux/Claude interaction. The maintainer's step-7 smoke and broader live

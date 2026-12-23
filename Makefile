@@ -34,7 +34,7 @@ test:
 	go test ./...
 
 ci:
-	./scripts/ci.sh
+	./scripts/ci.sh check test cross
 
 hooks:
 	git config core.hooksPath .githooks

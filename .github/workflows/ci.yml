@@ -1,6 +1,7 @@
 name: ci
 
-# Cheap sanity gate: build, vet, and test on every push and PR to master.
+# Every push and pull request to master, a full run every week, and a full run
+# by hand, which a release needs on its commit (release.yml).
 on:
   push:
     branches:
@@ -8,12 +9,26 @@ on:
   pull_request:
     branches:
       - master
+  schedule:
+    - cron: "23 2 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  # A full run skips nothing: no job is spared because it passed before, no
+  # stored Go test result counts, and the race detector is on.
+  FULL_RUN: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+
+# The commands are the stages of scripts/ci.sh, which the commit hook and
+# `make ci` run too, so local checks and hosted CI can't drift apart.
+#
+# The Go jobs keep their own build cache instead of setup-go's, whose key only
+# changes with go.sum: it is never saved again, so every push recompiled the
+# whole product. Here each push to master starts from the one before it.
 jobs:
-  build-test:
+  go:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,9 +38,117 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
-      # The same gate runs from .githooks/pre-commit. Keeping the command list
-      # in one script prevents local checks and hosted CI from drifting apart.
-      - name: Commit gate
-        run: make ci
+      # Tests that need one of these skip without a word when it is missing.
+      - name: Tools the tests use
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg tmux
+          for tool in ffmpeg tmux node python3; do
+            command -v "$tool" || { echo "$tool is missing: its tests would be skipped" >&2; exit 1; }
+          done
+
+      - name: Restore the Go cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ github.job }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-${{ github.job }}-${{ hashFiles('go.sum') }}-
+
+      - name: Check
+        run: ./scripts/ci.sh check
+
+      - name: Test
+        env:
+          GOFLAGS: ${{ env.FULL_RUN == 'true' && '-race -count=1' || '' }}
+        run: ./scripts/ci.sh test
+
+      - name: Save the Go cache
+        if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  cross:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore the Go cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ github.job }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-${{ github.job }}-${{ hashFiles('go.sum') }}-
+
+      - name: Cross-compile
+        run: ./scripts/ci.sh cross
+
+      - name: Save the Go cache
+        if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # A slow job whose files rarely change is skipped only when it already passed
+  # on exactly these files. Only a pass saves the entry looked up here, so a red
+  # job stays red on every later push until its files are fixed. A lost entry
+  # costs one more run. List every file the job reads.
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      # Not hashFiles(): it hashes contents without names, so a renamed module
+      # could count as passed. A path that matches nothing fails the job.
+      - name: Name this job's files
+        id: files
+        run: |
+          files="$(git ls-files -s --error-unmatch -- \
+            scripts/live-matrix cmd/c3-claude-adapter/testdata \
+            .github/workflows/ci.yml scripts/ci.sh)"
+          hash="$(printf '%s\n' "$files" | sha256sum | cut -d ' ' -f 1)"
+          echo "passed-key=passed-${GITHUB_JOB}-${hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Look for an earlier pass
+        id: passed
+        if: env.FULL_RUN != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/passed
+          key: ${{ steps.files.outputs.passed-key }}
+          lookup-only: true
+
+      - name: Live-matrix Python suites
+        if: steps.passed.outputs.cache-hit != 'true'
+        run: |
+          ./scripts/ci.sh python
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/passed"
+
+      - name: Remember the pass
+        if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/passed
+          key: ${{ steps.files.outputs.passed-key }}

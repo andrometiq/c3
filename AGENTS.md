@@ -26,8 +26,12 @@ and `docs/` for the architecture.
 - Test:    `go test ./...`    — hermetic; no network required
 - Vet:     `go vet ./...`
 - Format:  `gofmt -l .` should print nothing
-- Full CI gate: `make ci`
-- Install the repository pre-commit gate once per clone: `make hooks`
+- Full gate, before a push: `make ci` (`scripts/ci.sh check test cross`)
+- Install the pre-commit hook once per clone: `make hooks`. It checks the exact staged tree with
+  `scripts/ci.sh check test`: format, build, vet (also for Windows, macOS and linux/arm64) and the Go
+  tests, but not the six release cross-builds, which `make ci` and hosted CI run.
+- Python suites of the live matrix: `scripts/ci.sh python` (minutes). Neither the hook nor `make ci`
+  runs them; hosted CI does, unless they already passed on the same files.
 
 Keep the tree green: build + `go test ./...` must pass before a change is considered done.
 
@@ -51,6 +55,11 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
   reads the latest release. Pushing the default branch or redeploying a local broker is not a
   release. An untagged local build may report release version `dev`, and a local deploy alone
   never shows that anything was published.
+- The tagged commit needs a full CI run first, or the release workflow stops before building:
+  `gh workflow run ci.yml --ref <branch whose newest commit is the one to tag>`, then wait for green.
+  A full run skips nothing, uses no stored test results and has the race detector on; the weekly run
+  does the same but doesn't count for a release. If the tag went first, start the run, then re-run
+  the release job.
 - Every release has notes, and the annotated tag message is where they live. The notes file is
   line 1 `vX.Y.Z — <one-line summary>` (shown by `git tag -n`; the release page title stays the
   bare tag), line 2 blank, then the user-facing note, which the release page shows exactly as
