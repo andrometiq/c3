@@ -153,3 +153,16 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 		})
 	}
 }
+
+func TestDetachRestoresTerminalTitle(t *testing.T) {
+	title := boardTitleCapture(t)
+	a := newAdapter()
+	boardTestBroker(t, a, ipc.RecoverSessionResp{})
+	a.brokerVersion.Store(int64(ipc.ProtocolVersion))
+	if result, err := a.toolDetach(context.Background(), nil); err != nil || result.IsError {
+		t.Fatalf("detach result=%+v err=%v", result, err)
+	}
+	if title.Len() == 0 {
+		t.Fatal("the terminal keeps the released topic's name")
+	}
+}

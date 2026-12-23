@@ -1472,6 +1472,7 @@ func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*m
 	a.LastAttach = nil
 	a.ClearRouteStateLocked()
 	a.RouteMu.Unlock()
+	termtitle.Clear()
 	return adaptercore.TextResult("detached successfully"), nil
 }
 
