@@ -65,6 +65,8 @@ var (
 	errUploadStoreFull  = &uploadRefusal{http.StatusInsufficientStorage, "store_full"}
 	errUploadDiskFull   = &uploadRefusal{http.StatusInsufficientStorage, "no_space"}
 	errUploadCut        = &uploadRefusal{http.StatusRequestTimeout, "cut"}
+	errUploadClaimed    = &uploadRefusal{http.StatusConflict, "conflict"}
+	errBoardUploadsOff  = &uploadRefusal{http.StatusNotImplemented, "uploads_off"} // not 503, which a board's shell tries again
 	errUploadsStopped   = &uploadRefusal{http.StatusServiceUnavailable, "offline"}
 )
 
@@ -100,6 +102,7 @@ type uploadSelection struct {
 	Missing   int                 `json:"missing,omitempty"`
 	Items     []*uploadItem       `json:"items,omitempty"` // what the session gets, once packed
 	MessageID int64               `json:"message_id,omitempty"`
+	ClaimedBy string              `json:"claimed_by,omitempty"` // the board act this one file is for
 
 	zipPath string // of the zip being written, under the store's lock
 }
@@ -168,6 +171,7 @@ type uploadStore struct {
 	writers   map[string]*uploadWriter
 	isStopped bool
 
+	actMu   sync.Mutex // held from a board act's claim to its outcome, so one file never goes to two
 	fetchMu sync.Mutex // one fetch at a time; a move across disks is slow, so mu isn't held
 }
 
@@ -311,6 +315,16 @@ func (s *uploadStore) useLink(id string) error {
 	defer s.mu.Unlock()
 	_, err := s.linkLocked(id)
 	return err
+}
+
+// routeOf is where a link's files go; an unknown link has the zero route.
+func (s *uploadStore) routeOf(id string) channel.UploadRoute {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if link := s.state.Links[id]; link != nil {
+		return link.Route
+	}
+	return channel.UploadRoute{}
 }
 
 // uploadWanted is one file of a selection as the page names it.

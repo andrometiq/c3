@@ -45,6 +45,18 @@ func newUploadTest(t *testing.T, isHTTP2 bool) *uploadTest {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	c, host, cookie := newHandlerChannel()
 	c.stateDirectory = t.TempDir()
+	u := serveUploads(t, c, host, cookie, isHTTP2)
+	topic := int64(7)
+	link, err := c.CreateUploadLink(channel.UploadRoute{Channel: "telegram", ChatID: -100, TopicID: &topic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.link = strings.TrimPrefix(link.URL, c.baseURL)
+	return u
+}
+
+func serveUploads(t *testing.T, c *Channel, host *fakeHost, cookie *http.Cookie, isHTTP2 bool) *uploadTest {
+	t.Helper()
 	u := &uploadTest{T: t, c: c, host: host, cookie: cookie}
 	u.free.Store(1 << 40)
 	start := time.Now()
@@ -58,13 +70,15 @@ func newUploadTest(t *testing.T, isHTTP2 bool) *uploadTest {
 		u.server.Start()
 	}
 	c.allowedOrigin[u.server.URL] = true
-	t.Cleanup(func() { c.uploads.stop(); u.server.Close() })
-	topic := int64(7)
-	link, err := c.CreateUploadLink(channel.UploadRoute{Channel: "telegram", ChatID: -100, TopicID: &topic})
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.link = strings.TrimPrefix(link.URL, c.baseURL)
+	t.Cleanup(func() {
+		c.uploads.stop()
+		u.server.Close()
+		eventually(t, "a sign-in was still being saved", func() bool { // into a directory that goes now
+			c.authMu.Lock()
+			defer c.authMu.Unlock()
+			return !c.touchSaveInFlight
+		})
+	})
 	return u
 }
 

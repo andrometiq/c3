@@ -67,12 +67,12 @@ func (s *uploadStore) expireLocked() {
 		idle := now.Sub(selection.Progress)
 		switch {
 		case selection.Stage == uploadOpen && s.isBeingWrittenLocked(selection):
-		case selection.Stage == uploadOpen && idle >= uploadUnfinishedTTL && !selection.hasComplete():
+		case selection.Stage == uploadOpen && idle >= uploadUnfinishedTTL && (!selection.hasComplete() || selection.isBoards()):
 			for _, file := range selection.Files {
 				s.logRemoval(removeIfPresent(s.filePath(file.ID)))
 			}
 			delete(s.state.Selections, id)
-		case selection.Stage == uploadOpen && idle >= uploadIdleClose && selection.hasComplete():
+		case selection.Stage == uploadOpen && idle >= uploadIdleClose && selection.hasComplete() && !selection.isBoards():
 			if err := s.closeLocked(selection, false); err != nil {
 				s.logf("web: close idle upload: %v", err)
 			}
@@ -105,6 +105,11 @@ func (s *uploadStore) isBeingWrittenLocked(selection *uploadSelection) bool {
 
 func (selection *uploadSelection) hasComplete() bool {
 	return len(keepUploadFiles(selection.Files, (*uploadFile).isComplete)) > 0
+}
+
+// isBoards: a board's file goes to the session with its act, never by itself.
+func (selection *uploadSelection) isBoards() bool {
+	return selection.Route.Channel == channel.BoardChannelName
 }
 
 func (selection *uploadSelection) hasUnfetched() bool {
@@ -279,6 +284,83 @@ func zipName(files []*uploadFile) string {
 		return folder + ".zip"
 	}
 	return "files.zip"
+}
+
+// claim gives the act by the one complete file of a board it names, and to no
+// other act. Asked again by the same act it answers the same, with the act's
+// message id once settle recorded one.
+func (s *uploadStore) claim(fileID string, route channel.UploadRoute, by string) (item uploadItem, messageID int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.isStopped {
+		return uploadItem{}, 0, errUploadsStopped
+	}
+	if claimed := s.claimedLocked(fileID); claimed != nil && claimed.Route == route {
+		if claimed.ClaimedBy != by {
+			return uploadItem{}, 0, errUploadClaimed
+		}
+		return *claimed.Items[0], claimed.MessageID, nil
+	}
+	for id, selection := range s.state.Selections {
+		if selection.Route != route || selection.Stage != uploadOpen {
+			continue
+		}
+		for _, file := range selection.Files {
+			if file.ID != fileID {
+				continue
+			}
+			if !file.isComplete() {
+				return uploadItem{}, 0, errUploadIncomplete
+			}
+			claimedID, err := randomHexID()
+			if err != nil {
+				return uploadItem{}, 0, err
+			}
+			item := &uploadItem{ID: file.ID, Name: path.Base(file.Path), Size: file.Size}
+			s.state.Selections[claimedID] = &uploadSelection{Link: selection.Link, Route: route, Sender: selection.Sender, Stage: uploadDelivered,
+				Progress: s.now(), Files: []*uploadFile{file}, Items: []*uploadItem{item}, ClaimedBy: by}
+			before := selection.Files
+			selection.Files = keepUploadFiles(before, func(other *uploadFile) bool { return other != file })
+			if len(selection.Files) == 0 {
+				delete(s.state.Selections, id)
+			}
+			if err := s.saveLocked(); err != nil {
+				delete(s.state.Selections, claimedID)
+				selection.Files, s.state.Selections[id] = before, selection
+				return uploadItem{}, 0, err
+			}
+			return *item, 0, nil
+		}
+	}
+	return uploadItem{}, 0, errUploadFile
+}
+
+func (s *uploadStore) claimedLocked(fileID string) *uploadSelection {
+	for _, selection := range s.state.Selections {
+		if selection.ClaimedBy != "" && selection.Items[0].ID == fileID {
+			return selection
+		}
+	}
+	return nil
+}
+
+// settle ends a claim: the session heard of the file as messageID or, with 0, the
+// act was refused and the file waits for another one, as before.
+func (s *uploadStore) settle(fileID string, messageID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	claimed := s.claimedLocked(fileID)
+	switch {
+	case claimed == nil:
+		return
+	case messageID != 0:
+		claimed.MessageID = messageID
+	case len(claimed.Files) > 0: // else a claim from before a restart, a day old: only its own act may repeat it
+		claimed.Stage, claimed.Progress, claimed.Items, claimed.ClaimedBy = uploadOpen, s.now(), nil, ""
+	}
+	if err := s.saveLocked(); err != nil {
+		s.logf("web: upload %s: %v", fileID, err)
+	}
 }
 
 func (s *uploadStore) advance(id string, change func(*uploadSelection)) error {

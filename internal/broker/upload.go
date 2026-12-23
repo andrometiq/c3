@@ -117,7 +117,7 @@ func (b *Broker) sweepUploads(keeper channel.UploadKeeper) {
 		}
 	}
 	for _, delivery := range unfetched {
-		text := fmt.Sprintf("🗑 %s sent through an upload link and never opened by a session, removed after two weeks: %s.", uploadCount(len(delivery.Files)), uploadNames(delivery.Files))
+		text := fmt.Sprintf("🗑 %s never opened by a session, removed after two weeks: %s.", uploadCount(len(delivery.Files)), uploadNames(delivery.Files))
 		_, err := b.sendUploadNotice(delivery, text, text)
 		if err == nil {
 			err = keeper.DropUpload(delivery.ID)

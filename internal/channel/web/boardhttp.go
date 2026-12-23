@@ -652,6 +652,10 @@ func (c *Channel) handleBoardFile(w http.ResponseWriter, r *http.Request) {
 		writeBoardError(w, status, rule)
 		return
 	}
+	if act.FileID = r.Header.Get("X-Upload-File"); act.FileID != "" {
+		c.handleUploadedFile(w, r, name, viewer, act)
+		return
+	}
 	temporary, fileID, sniffedMIME, size, err := c.receiveBoardFile(http.MaxBytesReader(w, r.Body, boardFileLimit))
 	if err != nil {
 		if errors.As(err, new(*http.MaxBytesError)) {
@@ -679,6 +683,60 @@ func (c *Channel) handleBoardFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		messageID, status, err = c.acceptInbound(route, key, viewer.sender, act.fileFields())
+	}
+	c.board.refreshWaiting(number)
+	c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
+}
+
+// handleUploadedFile takes a file act whose bytes came in pieces through the
+// board's upload link: X-Upload-File names them, and there is no body. The file is
+// this one act's, and waits for another when C3 doesn't take this one.
+func (c *Channel) handleUploadedFile(w http.ResponseWriter, r *http.Request, name string, viewer boardViewer, act boardAct) {
+	refuse := func(err error) {
+		refusal := &uploadRefusal{http.StatusInternalServerError, "unavailable"}
+		if !errors.As(err, &refusal) {
+			c.board.logf("board: %q uploaded file: %v", name, err)
+		}
+		c.logBoardActRefusal(name, "file", act.Part, refusal.status, refusal.code, "uploaded_file")
+		writeBoardError(w, refusal.status, refusal.code)
+	}
+	if c.uploads == nil {
+		refuse(errBoardUploadsOff)
+		return
+	}
+	hexID, isUpload := strings.CutPrefix(act.FileID, uploadIDPrefix)
+	if !isUpload || !isBoardFileID(hexID) || r.ContentLength != 0 {
+		refuse(errUploadInvalid)
+		return
+	}
+	number, _, err := c.boardNumber(name)
+	if err != nil {
+		c.writeActOutcome(w, name, act.Op, act.Part, 0, 0, err)
+		return
+	}
+	act.Extension = "" // download_attachment knows it by the id alone
+	c.uploads.actMu.Lock()
+	defer c.uploads.actMu.Unlock()
+	mark := fmt.Sprintf("%x", textHash(act.ClientID+"\n"+act.fileFields()))
+	item, messageID, err := c.uploads.claim(act.FileID, boardUploadRoute(number), mark)
+	if err != nil {
+		refuse(err)
+		return
+	}
+	if messageID != 0 { // told already
+		c.writeActOutcome(w, name, act.Op, act.Part, messageID, http.StatusAccepted, nil)
+		return
+	}
+	acceptedID := int64(0)
+	defer func() { c.uploads.settle(act.FileID, acceptedID) }()
+	act.Size = item.Size
+	route, key, _, ok := c.admitAct(w, name, viewer, act)
+	if !ok {
+		return
+	}
+	messageID, status, err := c.acceptInbound(route, key, viewer.sender, act.fileFields())
+	if err == nil && status == http.StatusAccepted {
+		acceptedID = messageID
 	}
 	c.board.refreshWaiting(number)
 	c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
@@ -1182,7 +1240,7 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 			}
 			if act.FileID != "" {
 				kind := "document"
-				if strings.HasPrefix(act.MIME, "image/") {
+				if strings.HasPrefix(act.MIME, "image/") && !strings.HasPrefix(act.FileID, uploadIDPrefix) { // C3 looked into no uploaded file
 					kind = "photo"
 				}
 				inbound.Attachments = append(inbound.Attachments, c3types.Attachment{Kind: kind, FileID: act.attachmentID(), MIME: act.MIME, Size: act.Size, Name: act.Name})

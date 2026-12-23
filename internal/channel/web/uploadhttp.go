@@ -33,8 +33,8 @@ func (c *Channel) openUploads(host channel.Host) *uploadStore {
 	return nil
 }
 
-// admitUpload checks an upload request: C3's sign-in or the front, and for a
-// write (isWrite) this site's own page.
+// admitUpload checks an upload request: C3's sign-in or the front, for a write
+// (isWrite) this site's own page, and that the link is one for this address.
 func (c *Channel) admitUpload(w http.ResponseWriter, r *http.Request, isWrite bool) (boardViewer, bool) {
 	viewer, status := c.boardViewer(r, true)
 	if status == 0 && (isWrite && !c.sameOrigin(r) || !c.eventsOriginAllowed(r)) {
@@ -46,12 +46,54 @@ func (c *Channel) admitUpload(w http.ResponseWriter, r *http.Request, isWrite bo
 	}
 	if status == 0 && c.uploads == nil {
 		status, code = http.StatusServiceUnavailable, "offline"
+		if r.PathValue("name") != "" {
+			status, code = errBoardUploadsOff.status, errBoardUploadsOff.code
+		}
 	}
 	if status != 0 {
 		c.writeUploadError(w, &uploadRefusal{status, code})
 		return boardViewer{}, false
 	}
+	if link := r.PathValue("link"); link != "" {
+		if err := c.checkUploadPlace(r, link); err != nil {
+			c.writeUploadError(w, err)
+			return boardViewer{}, false
+		}
+	}
 	return viewer, true
+}
+
+// checkUploadPlace: a board's link works under that board only, where a page made
+// read-only takes no more bytes, and every other link under /upload only.
+func (c *Channel) checkUploadPlace(r *http.Request, link string) error {
+	route := c.uploads.routeOf(link)
+	name := r.PathValue("name")
+	if name == "" {
+		if route.Channel == channel.BoardChannelName {
+			return errUploadLink
+		}
+		return nil
+	}
+	number, isClosed, err := c.boardNumber(name)
+	if err != nil || route != boardUploadRoute(number) {
+		return errUploadLink
+	}
+	if isClosed && (r.Method == http.MethodPost || r.Method == http.MethodPatch) {
+		return errUploadClosed
+	}
+	return nil
+}
+
+func boardUploadRoute(number int64) channel.UploadRoute {
+	return channel.UploadRoute{Channel: channel.BoardChannelName, ChatID: number}
+}
+
+func (c *Channel) boardNumber(name string) (number int64, isClosed bool, err error) {
+	err = c.board.withBoardNamed(name, func(board *boardState) error {
+		number, isClosed = board.record.Number, board.record.Closed
+		return nil
+	})
+	return number, isClosed, err
 }
 
 // writeUploadError names the refusal in the body, and in a header for HEAD.
@@ -103,6 +145,30 @@ func (c *Channel) handleUploadOpen(w http.ResponseWriter, r *http.Request) {
 	writeUploadJSON(w, map[string]string{"path": "/upload/" + link})
 }
 
+// handleBoardUploadOpen gives a board's shell the address its big files go to.
+// They reach the session only with a file act that names them (handleUploadedFile).
+func (c *Channel) handleBoardUploadOpen(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.admitUpload(w, r, true); !ok {
+		return
+	}
+	name := r.PathValue("name")
+	number, isClosed, err := c.boardNumber(name)
+	if err == nil && isClosed {
+		err = errBoardClosed
+	}
+	if err != nil {
+		status, code, _ := boardStoreErrorInfo(err)
+		c.writeUploadError(w, &uploadRefusal{status, code})
+		return
+	}
+	link, err := c.uploads.linkFor(boardUploadRoute(number))
+	if err != nil {
+		c.writeUploadError(w, err)
+		return
+	}
+	writeUploadJSON(w, map[string]string{"path": "/board/" + name + "/upload/" + link})
+}
+
 // handleUploadPage serves the page, which only the web chat may frame. Signed out
 // it goes to C3's sign-in, which comes back to the link.
 func (c *Channel) handleUploadPage(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +189,11 @@ func (c *Channel) handleUploadPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Content-Security-Policy", strings.Replace(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'", "frame-ancestors 'self'", 1))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := c.uploads.useLink(link); err != nil {
+	err = c.checkUploadPlace(r, link)
+	if err == nil {
+		err = c.uploads.useLink(link)
+	}
+	if err != nil {
 		page = bytes.Replace(page, []byte("<body>"), []byte("<body data-expired>"), 1)
 		w.WriteHeader(http.StatusGone)
 	}
