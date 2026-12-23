@@ -37,11 +37,18 @@ const telegramMessageOK = `{"ok":true,"result":{"message_id":123,"date":1,"chat"
 // An approval tap's single answer belongs to the broker's resolver, and its
 // keyboard must never be collapsed like a generic button's.
 func TestApprovalCallbackDeferredAndNeverCollapsed(t *testing.T) {
-	for _, decision := range []channel.GateInboundDecision{channel.GateInboundAllow, channel.GateInboundDrop} {
+	for _, tc := range []struct {
+		prefix   string
+		decision channel.GateInboundDecision
+	}{
+		{autoTapDataPrefix, channel.GateInboundAllow}, {autoTapDataPrefix, channel.GateInboundDrop},
+		{ownerTapDataPrefix, channel.GateInboundAllow}, {ownerTapDataPrefix, channel.GateInboundDrop},
+	} {
+		decision := tc.decision
 		host := &fakeHost{decision: decision}
 		client := &recordingBotClient{}
 		c := makeChannelWithBot(host, client)
-		query := permTapQuery("approval", autoTapDataPrefix+"allow:opaque", 7)
+		query := permTapQuery("approval", tc.prefix+"allow:opaque", 7)
 		query.Message.(*gotgbot.Message).ReplyMarkup = &gotgbot.InlineKeyboardMarkup{
 			InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{Text: "Allow once", CallbackData: query.Data}}},
 		}

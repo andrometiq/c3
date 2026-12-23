@@ -294,6 +294,7 @@ Allow does **not**:
 - **Everyone who can read the topic sees the full tool input**, including any secret in a command, file content or URL. Nothing is masked: C3 only escapes the input for display. Invisible, bidirectional and control characters show as `⟦U+XXXX⟧`. Every text value is in double quotes, including the tool name, `cwd` and reason, so leading or trailing spaces stay visible. Each tool-input field is labelled `tool_input["<key>"]`; the `description` field's label adds `(the model's own words)` after the closing bracket, so no other key can pass for it. The masking the harness applies to permission prompts does not apply here. Input too long for one message is posted first as a plain-text file, `c3-approval-<id>.txt`, with the same escaping, and the card replies to it. The card and the file's caption show the same request id and input-hash prefix. If the file can't be sent, no card is sent.
 - Cards stay in the topic's history after they're decided. If a card showed a secret, delete the card and its file in Telegram and rotate the secret.
 - **An owner-only group is a prerequisite.** C3 controls which group it listens to, not who is in that group. Turn this on only where every member may see everything your sessions run.
+- In a [guest chat](#a-group-for-guests) the card and its file go to the owner's private chat instead.
 - **Only operators' taps count.** Operators are the users in `allowlist.users`, the list DM pairing fills. Any operator can approve any card on any route. Anyone else's tap is answered "Not authorized" and changes nothing. Approval comes only from a button tap on the card itself, never from a text message, a reply or a forward.
 
 ### Requirement: no other hook may rewrite tool input
@@ -348,6 +349,22 @@ A guest's message that you quote is marked too. Somebody without a name under `g
 Telegram decides who can vote in a poll, not C3, so a poll's result says "guests could vote here" everywhere but in your own chat. Take an approval from a button, never from a poll.
 
 If someone else in your group should have your rights, add their user id to `allowlist.users`.
+
+### A group for guests
+
+Make a group with the bot and the people, then run `c3-broker pair group <chat_id> --guests`. C3 asks you in your private chat with the bot, because any local agent can run the command. After Allow, the card gives you a code to send in the group (a group that is paired already needs none), and a session attaches there as in any group.
+
+In a guest group C3 itself says only "Connected." and "Kept for later, nobody is connected now." Permission prompts with their buttons, approval cards and all other notices come to your private chat and name the chat they are about. What you write on a board is not copied there. Groups you paired without `--guests` keep their prompts and notices.
+
+The attach result tells the session that it has a guest chat and who is in it. Run such a session with permission prompts on, in a folder of its own.
+
+### Guests by name
+
+`c3-broker guest add Asha` asks you in the same way; the card then shows a code for Asha to send to the bot. That code can only make a guest. From then on Asha shows by that name in every paired group. A session can't attach to a guest's private chat yet, so what Asha writes to the bot there waits in the queue.
+
+`c3-broker guest list` shows guests and guest groups, and `c3-broker guest remove <name or chat_id>` ends their access at once. A group that was a guest group is one again if you pair it anew; to make it an ordinary one, take its id out of `allowlist.guest_groups`.
+
+All of this needs `channels.telegram.master_user_id`, which setup records, on `allowlist.users`. Without it C3 doesn't know which operator is you: `guest add` and `--guests` are refused, prompts of a guest chat stay in the terminal, and its notices only go to the log.
 
 ## Editing mappings.json by hand
 

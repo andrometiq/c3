@@ -324,6 +324,8 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.handleInboundDelivered(stub, raw)
 		case ipc.OpPairModeStart:
 			b.handlePairModeStart(conn, raw)
+		case ipc.OpGuest:
+			b.handleGuest(conn, raw)
 		case ipc.OpPingThisSession:
 			b.handlePingThisSession(conn, raw)
 		case ipc.OpListSessions:
@@ -972,8 +974,18 @@ func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
 		}
 		return
 	}
+	held := *route
+	chat, about, ok := b.promptChat(held)
+	if !ok {
+		log.Printf("perm DROP id=%s tool=%s: a guest chat, and no owner's chat to ask in (master_user_id); it waits in the terminal", req.RequestID, req.ToolName)
+		return
+	}
+	*route = chat
+	if about != "" {
+		req.Preview = about + " · " + stub.CLI + " in " + stub.CWD + "\n\n" + req.Preview
+	}
 	for _, candidate := range routes {
-		if candidate == *route || isBoardRoute(candidate) {
+		if candidate == held || isBoardRoute(candidate) {
 			continue
 		}
 		candidateChannel, err := b.Channel(candidate.Channel)
@@ -990,7 +1002,7 @@ func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
 	// the held set, so the requesting session is already in hand; deriving
 	// the owner later stamps whoever holds the route by then, which a force_steal
 	// in that window makes a DIFFERENT session (see pendingPerm.owner).
-	p := &pendingPerm{requestID: req.RequestID, route: *route, toolName: req.ToolName, preview: req.Preview, owner: stub}
+	p := &pendingPerm{requestID: req.RequestID, route: *route, held: held, toolName: req.ToolName, preview: req.Preview, owner: stub}
 	if !b.registerPerm(p) {
 		if b.prompts.draining.Load() {
 			b.refuseRestartPermission(stub, req.RequestID)
@@ -1379,8 +1391,7 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 		})
 		return
 	}
-	ch, err := b.Channel(key.Channel)
-	if err != nil {
+	if _, err := b.Channel(key.Channel); err != nil {
 		_ = conn.WriteJSON(ipc.PingThisSessionReplyMsg{
 			Op: ipc.OpPingThisSessionReply, OK: false,
 			Err: fmt.Sprintf("channel lookup: %v", err),
@@ -1395,7 +1406,7 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 		t := key.TopicID
 		topicID = &t
 	}
-	if _, err := ch.SendReply(c3types.ReplyArgs{
+	if _, err := b.sendNotice(c3types.ReplyArgs{
 		Channel: key.Channel,
 		ChatID:  key.ChatID,
 		TopicID: topicID,

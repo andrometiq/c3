@@ -453,6 +453,21 @@ func TestUploadForADeletedTopicIsToldInTheOwnersChatAndQueued(t *testing.T) {
 	}
 }
 
+func TestUploadForAGuestChatIsToldInTheOwnersChatAndQueued(t *testing.T) {
+	isolateUploadState(t)
+	b, telegram := uploadBroker(t, "")
+	defer b.Shutdown()
+	keeper := newFakeUploads(uploadTopicRoute())
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(uploadTopicRoute().ChatID) })
+	b.sweepUploads(keeper)
+	if replies := telegram.sendRepliesSnapshot(); len(replies) != 1 || replies[0].ChatID != 42 || !strings.Contains(replies[0].Text, "Site photos.zip") {
+		t.Fatalf("replies = %+v, want one to the owner", replies)
+	}
+	if rows := queuedRows(t, b, uploadTopic); keeper.stage != "delivered" || len(rows) != 1 {
+		t.Fatalf("stage %q, queued %+v", keeper.stage, rows)
+	}
+}
+
 func TestUploadNobodyCanBeToldOfStaysAndIsTriedLessAndLess(t *testing.T) {
 	for name, prepare := range map[string]func(*fakeUploads){
 		"received":  func(*fakeUploads) {},

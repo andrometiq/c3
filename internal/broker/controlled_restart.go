@@ -170,7 +170,7 @@ func (b *Broker) cancelRestartPromptsWithin(budget time.Duration) {
 			notices = append(notices, restartNotice{
 				kind:      "auto",
 				id:        id,
-				route:     r.route,
+				route:     r.card,
 				messageID: r.messageID,
 				text:      text,
 				markup:    c3types.MarkupNative,
@@ -265,16 +265,7 @@ func (b *Broker) renderRestartNoticeContext(ctx context.Context, n restartNotice
 	if ctx.Err() != nil {
 		return
 	}
-	ch, err := b.Channel(n.route.Channel)
-	if err == nil {
-		var topic *int64
-		if n.route.HasTopic {
-			t := n.route.TopicID
-			topic = &t
-		}
-		_, err = ch.SendReply(c3types.ReplyArgs{Channel: n.route.Channel, ChatID: n.route.ChatID, TopicID: topic, Text: n.text, Markup: markup, Buttons: [][]c3types.Button{}})
-	}
-	if err != nil {
+	if _, err := b.sendNotice(c3types.ReplyArgs{Channel: n.route.Channel, ChatID: n.route.ChatID, TopicID: topicPointer(n.route), Text: n.text, Markup: markup, Buttons: [][]c3types.Button{}}); err != nil {
 		log.Printf("controlled restart notification failed kind=%s id=%s route=%v: %v", n.kind, n.id, n.route, err)
 	}
 }

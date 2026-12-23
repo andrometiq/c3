@@ -859,6 +859,22 @@ type PairModeReplyMsg struct {
 	Err    string `json:"err,omitempty"`
 }
 
+// GuestReq is what `c3-broker guest` and `pair group --guests` ask of the
+// broker. "add" and "group" only post a card to the owner.
+type GuestReq struct {
+	Op     Op     `json:"op"`                // = OpGuest
+	Action string `json:"action"`            // "add", "group", "list" or "remove"
+	Name   string `json:"name,omitempty"`    // add: the guest's name; remove: a key or a group's chat id
+	ChatID int64  `json:"chat_id,omitempty"` // group
+}
+
+// GuestReply carries what to print, or why not.
+type GuestReply struct {
+	Op   Op     `json:"op"` // = OpGuestReply
+	Text string `json:"text,omitempty"`
+	Err  string `json:"err,omitempty"`
+}
+
 // PingThisSessionReq is sent by the `c3-broker ping` transient client
 // (slash command `/c3:ping`) to ask the broker to send a one-shot
 // identification message to whichever Telegram route the calling

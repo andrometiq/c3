@@ -474,11 +474,6 @@ func (b *Broker) drainAdvisory(spec DrainSpec, res *DrainResult) {
 			}
 		}
 	}
-	ch, err := b.Channel(spec.Target.Channel)
-	if err != nil {
-		log.Printf("drain notice dst=%s: channel lookup failed: %v (queue is still truth; attach will advertise the backlog)", res.TargetKey, err)
-		return
-	}
 	var topicID *int64
 	if spec.Target.HasTopic {
 		t := spec.Target.TopicID
@@ -488,7 +483,7 @@ func (b *Broker) drainAdvisory(spec DrainSpec, res *DrainResult) {
 	// rights controls — it must render as inert plain text, never as live
 	// Telegram markdown from the trusted bot (an empty Markup would default to
 	// markdown, outbound.go).
-	if _, serr := ch.SendReply(c3types.ReplyArgs{
+	if _, serr := b.sendNotice(c3types.ReplyArgs{
 		Channel: spec.Target.Channel, ChatID: spec.Target.ChatID, TopicID: topicID,
 		Markup: c3types.MarkupNone,
 		Text: fmt.Sprintf("↩︎ %d drained in from «%s» — %d total queued. Attach & run fetch_queue to recover.",

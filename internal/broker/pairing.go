@@ -41,6 +41,9 @@ const (
 	// from within that chat adds the chat_id (not the user_id) to
 	// allowlist.Groups.
 	PairTargetGroup
+	// PairTargetGuest — pairing for one named guest, in the bot's private
+	// surface. A match adds the sender to guests, never to the allowlist.
+	PairTargetGuest
 )
 
 // PairTTL is the lifetime of any one pairing window. After this elapses
@@ -67,10 +70,12 @@ const pairMaxWrongCodes = 10
 
 // PairWindow describes one active pairing session.
 type PairWindow struct {
-	Target   PairTargetType
-	ChatID   int64 // populated for PairTargetGroup; zero for DM
-	Code     string
-	ExpireAt time.Time
+	Target              PairTargetType
+	ChatID              int64  // populated for PairTargetGroup; zero for DM
+	IsGuests            bool   // PairTargetGroup: it becomes a guest group
+	GuestKey, GuestName string // PairTargetGuest
+	Code                string
+	ExpireAt            time.Time
 	// Wrong counts rejected 4-digit candidates seen by this window. At
 	// pairMaxWrongCodes the window is closed — see pairMaxWrongCodes.
 	Wrong int
@@ -91,6 +96,8 @@ type pairingState struct {
 	// groups maps chat_id → live group-pairing window for that chat.
 	// Independent per chat so two simultaneous group pairings can run.
 	groups map[int64]*PairWindow
+	// guests maps a guest's key → live window. Codes in here and dm's differ.
+	guests map[string]*PairWindow
 	// now overrides time.Now for tests. Nil = use real clock.
 	now func() time.Time
 }
@@ -99,6 +106,7 @@ type pairingState struct {
 func newPairingState() *pairingState {
 	return &pairingState{
 		groups: map[int64]*PairWindow{},
+		guests: map[string]*PairWindow{},
 		now:    time.Now,
 	}
 }
@@ -119,12 +127,12 @@ func generateCode() (string, error) {
 // StartDM starts (or restarts) the DM-pairing window with a fresh code
 // and TTL. Returns the new code.
 func (p *pairingState) StartDM() (string, error) {
-	code, err := generateCode()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	code, err := p.privateCodeLocked()
 	if err != nil {
 		return "", err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.dm = &PairWindow{
 		Target:   PairTargetDM,
 		Code:     code,
@@ -133,8 +141,78 @@ func (p *pairingState) StartDM() (string, error) {
 	return code, nil
 }
 
+// privateCodeLocked returns a code no window of the private surface has: the
+// code alone decides there whether its sender becomes an operator or a guest.
+func (p *pairingState) privateCodeLocked() (string, error) {
+	for {
+		code, err := generateCode()
+		if err != nil {
+			return "", err
+		}
+		isUsed := p.dm != nil && p.dm.Code == code
+		for _, w := range p.guests {
+			isUsed = isUsed || w.Code == code
+		}
+		if !isUsed {
+			return code, nil
+		}
+	}
+}
+
+// StartGuest starts (or restarts) the window of one guest.
+func (p *pairingState) StartGuest(key, name string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	code, err := p.privateCodeLocked()
+	if err != nil {
+		return "", err
+	}
+	p.guests[key] = &PairWindow{Target: PairTargetGuest, GuestKey: key, GuestName: name, Code: code, ExpireAt: p.now().Add(PairTTL)}
+	return code, nil
+}
+
+// ConsumeGuest ends and returns the live guest window with this code. A code
+// that matches none counts as a wrong one against each of them.
+func (p *pairingState) ConsumeGuest(code string) *PairWindow {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for key, w := range p.guests {
+		if !w.IsActive(p.now()) {
+			delete(p.guests, key)
+		} else if w.Code == code {
+			delete(p.guests, key)
+			return w
+		}
+	}
+	for key, w := range p.guests {
+		if w.Wrong++; w.Wrong >= pairMaxWrongCodes {
+			log.Printf("pairing: guest %s window CLOSED after %d wrong codes", key, w.Wrong)
+			delete(p.guests, key)
+		}
+	}
+	return nil
+}
+
+// ClearGuest ends one guest's window and reports whether there was one.
+func (p *pairingState) ClearGuest(key string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w := p.guests[key]
+	delete(p.guests, key)
+	return w.IsActive(p.now())
+}
+
 // StartGroup starts (or restarts) pairing for one group chat_id.
 func (p *pairingState) StartGroup(chatID int64) (string, error) {
+	return p.startGroup(chatID, false)
+}
+
+// StartGuestGroup is StartGroup for a group that becomes a guest group.
+func (p *pairingState) StartGuestGroup(chatID int64) (string, error) {
+	return p.startGroup(chatID, true)
+}
+
+func (p *pairingState) startGroup(chatID int64, isGuests bool) (string, error) {
 	code, err := generateCode()
 	if err != nil {
 		return "", err
@@ -144,6 +222,7 @@ func (p *pairingState) StartGroup(chatID int64) (string, error) {
 	p.groups[chatID] = &PairWindow{
 		Target:   PairTargetGroup,
 		ChatID:   chatID,
+		IsGuests: isGuests,
 		Code:     code,
 		ExpireAt: p.now().Add(PairTTL),
 	}
@@ -391,6 +470,10 @@ func (b *Broker) Gate(in *c3types.Inbound) GateDecision {
 	}
 
 	if isPrivateChat(in) {
+		if w := b.Pairing.ConsumeGuest(body); w != nil {
+			b.acceptGuestPair(in.Sender, w)
+			return GatePairConsumed
+		}
 		w := b.Pairing.DMWindow()
 		if w == nil {
 			return GateDrop
@@ -427,7 +510,7 @@ func (b *Broker) Gate(in *c3types.Inbound) GateDecision {
 	if !b.Pairing.ConsumeGroup(in.ChatID, w) {
 		return GateDrop // pairing restarted while this inbound was evaluated
 	}
-	b.acceptGroupPair(in.ChatID, w.Code)
+	b.acceptGroupPair(in.ChatID, w.IsGuests, w.Code)
 	return GatePairConsumed
 }
 
@@ -447,10 +530,15 @@ func (b *Broker) acceptDMPair(userID int64, code string) {
 }
 
 // acceptGroupPair finalizes an already-consumed group pairing match: adds the
-// chat_id to allowlist.Groups and persists.
-func (b *Broker) acceptGroupPair(chatID int64, code string) {
+// chat_id to allowlist.Groups, and to GuestGroups if it was paired with
+// --guests, and persists.
+func (b *Broker) acceptGroupPair(chatID int64, isGuests bool, code string) {
 	b.mutateMappings(func(mf *mappings.MappingsFile) {
-		mf.AddAllowedGroup(chatID)
+		if isGuests {
+			mf.AddGuestGroup(chatID)
+		} else {
+			mf.AddAllowedGroup(chatID)
+		}
 	})
 	if err := b.SaveMappings(); err != nil {
 		log.Printf("pairing: group match chat=%d code=%s ACCEPTED (in-memory); persist failed: %v", chatID, code, err)

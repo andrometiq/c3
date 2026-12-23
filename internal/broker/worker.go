@@ -1042,7 +1042,7 @@ func (w *RouteWorker) echoReadback(in *c3types.Inbound, transcript, failNotice s
 		return
 	}
 	heldCount := 0
-	if in.Channel == "telegram" && w.broker.Queue != nil {
+	if in.Channel == "telegram" && w.broker.Queue != nil && !w.broker.isGuestChat(w.key) {
 		rows, countErr := w.broker.noticeSnapshot(w.key)
 		if countErr != nil {
 			log.Printf("readback held count failed route=%s: %v", routeKeyStr(w.key), countErr)
@@ -1165,7 +1165,11 @@ func (w *RouteWorker) flushEvent(ctx context.Context, ev *c3types.Inbound) {
 		// SUPPRESS it, whether or not it resolved: a non-operator / unknown / expired /
 		// route-mismatched tap must not be surfaced as a raw callback event into the
 		// session (it's already auto-acked by the channel regardless).
-		// Auto-mode approval cards: same rule, resolved by resolveAutoTap.
+		// Auto-mode approval cards and the owner's cards: same rule.
+		if strings.HasPrefix(cb.Data, ownerCardPrefix) {
+			w.broker.resolveOwnerCard(w.key, cb)
+			return
+		}
 		if strings.HasPrefix(cb.Data, autoCallbackPrefix) {
 			w.broker.resolveAutoTap(w.key, cb)
 			return
@@ -1469,9 +1473,9 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 				// The source update stays at Telegram without a local durable
 				// copy. Explain replay on the same route, cooldown-gated like
 				// the no-claim degraded path.
-				if ch, chErr := w.broker.Channel(in.Channel); chErr == nil &&
+				if _, chErr := w.broker.Channel(in.Channel); chErr == nil &&
 					(w.broker.Fallbacks == nil || w.broker.Fallbacks.ShouldSend(w.key)) {
-					if _, sendErr := ch.SendReply(c3types.ReplyArgs{
+					if _, sendErr := w.broker.sendNotice(c3types.ReplyArgs{
 						Channel: in.Channel, ChatID: in.ChatID, TopicID: in.TopicID,
 						Text: heldDegradedText(),
 					}); sendErr != nil {
@@ -1560,9 +1564,9 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		return
 	}
 	// Degraded mode keeps its exceptional warning and five-minute cooldown.
-	if ch, err := w.broker.Channel(in.Channel); err == nil &&
+	if _, err := w.broker.Channel(in.Channel); err == nil &&
 		(w.broker.Fallbacks == nil || w.broker.Fallbacks.ShouldSend(w.key)) {
-		_, err = ch.SendReply(c3types.ReplyArgs{Channel: in.Channel, ChatID: in.ChatID, TopicID: in.TopicID, Text: heldDegradedText()})
+		_, err = w.broker.sendNotice(c3types.ReplyArgs{Channel: in.Channel, ChatID: in.ChatID, TopicID: in.TopicID, Text: heldDegradedText()})
 		if err != nil {
 			log.Printf("hold degraded notice failed: %v", err)
 		}
@@ -1653,17 +1657,8 @@ func (w *RouteWorker) noteStorageFailure(text string) {
 	if w.broker == nil || w.broker.Fallbacks == nil || !w.broker.Fallbacks.ShouldSend(w.key) {
 		return
 	}
-	ch, err := w.broker.Channel(w.key.Channel)
-	if err != nil {
-		return
-	}
-	var topicID *int64
-	if w.key.HasTopic {
-		t := w.key.TopicID
-		topicID = &t
-	}
-	_, _ = ch.SendReply(c3types.ReplyArgs{
-		Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicID,
+	_, _ = w.broker.sendNotice(c3types.ReplyArgs{
+		Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicPointer(w.key),
 		Text: text,
 	})
 }
@@ -1684,17 +1679,10 @@ func (w *RouteWorker) evictIfOverCap(qrk queue.RouteKey) {
 	}
 	log.Printf("queue eviction chan=%s chat=%d topic=%s: expired=%d over_count=%d", w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), aged, overCount)
 	remaining, countErr := w.broker.noticePending(w.key, nil)
-	if ch, cerr := w.broker.Channel(w.key.Channel); cerr == nil {
-		var topicID *int64
-		if w.key.HasTopic {
-			t := w.key.TopicID
-			topicID = &t
-		}
-		_, _ = ch.SendReply(c3types.ReplyArgs{
-			Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicID,
-			Text: evictionNotice(aged, overCount, remaining, countErr, w.broker.Queue.RetentionDir() != ""),
-		})
-	}
+	_, _ = w.broker.sendNotice(c3types.ReplyArgs{
+		Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicPointer(w.key),
+		Text: evictionNotice(aged, overCount, remaining, countErr, w.broker.Queue.RetentionDir() != ""),
+	})
 }
 
 // fetchFrameFitReserved answers the only question that may be asked BEFORE a destructive
@@ -1888,21 +1876,12 @@ func (w *RouteWorker) notifyOversizeSetAside(n int) {
 	if n == 0 || w.broker == nil {
 		return
 	}
-	ch, err := w.broker.Channel(w.key.Channel)
-	if err != nil {
-		return
-	}
-	var topicID *int64
-	if w.key.HasTopic {
-		t := w.key.TopicID
-		topicID = &t
-	}
 	retained := "no copy was kept (queue retention is disabled)"
 	if dir := w.broker.Queue.RetentionDir(); dir != "" {
 		retained = fmt.Sprintf("the full original(s) are retained under %s for %d days", dir, int(queue.TrashTTL/(24*time.Hour)))
 	}
-	_, _ = ch.SendReply(c3types.ReplyArgs{
-		Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicID,
+	_, _ = w.broker.sendNotice(c3types.ReplyArgs{
+		Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicPointer(w.key),
 		Text: fmt.Sprintf("⚠️ %d message(s) were too large to deliver to the session (over the %d MiB transport limit) and were moved out of the queue so the rest could be delivered — %s. Please resend them in smaller parts.",
 			n, ipc.MaxFrameSize/(1024*1024), retained),
 	})
@@ -2855,22 +2834,13 @@ func (w *RouteWorker) flushPendingAck(reason string) {
 	if requeued == 0 || w.broker == nil {
 		return
 	}
-	ch, err := w.broker.Channel(w.key.Channel)
-	if err != nil {
-		return
-	}
-	var topicID *int64
-	if w.key.HasTopic {
-		t := w.key.TopicID
-		topicID = &t
-	}
 	args := c3types.ReplyArgs{
 		Channel: w.key.Channel,
 		ChatID:  w.key.ChatID,
-		TopicID: topicID,
+		TopicID: topicPointer(w.key),
 		Text:    unprocessedNoticeText(requeued, reason),
 	}
-	if _, serr := ch.SendReply(args); serr != nil {
+	if _, serr := w.broker.sendNotice(args); serr != nil {
 		log.Printf("pendingAck flush chan=%s chat=%d topic=%s: send notice failed: %v",
 			w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), serr)
 	}

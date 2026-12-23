@@ -1841,3 +1841,30 @@ func TestBrokerSocketOwnerOnly(t *testing.T) {
 		t.Fatalf("socket mode %o, want 0600", info.Mode().Perm())
 	}
 }
+
+// A guest chat's session asks on the owner's private chat: the card is there,
+// and only a tap there counts.
+func TestAutoCardOfAGuestChatGoesToTheOwner(t *testing.T) {
+	f := newAutoFixture(t)
+	f.b.mutateMappings(func(mf *mappings.MappingsFile) {
+		telegram := mf.Channels["telegram"]
+		telegram.MasterUserID = testOperatorUID
+		mf.Channels["telegram"] = telegram
+		mf.AddGuestGroup(f.route.ChatID)
+	})
+	f.startHook(t, f.req)
+	r := f.postedCard(t)
+	card := f.ch.cards()[0]
+	if card.args.ChatID != testOperatorUID || card.args.TopicID != nil || !strings.Contains(card.args.Text, "Session in guest group main") {
+		t.Fatalf("card = %+v", card.args)
+	}
+	f.tap(r, "allow")
+	if got := f.state(r); got != autoPending {
+		t.Fatalf("a tap in the guest chat made it %s", got)
+	}
+	f.route = MakeRouteKey("telegram", testOperatorUID, nil)
+	f.tap(r, "allow")
+	if got := f.state(r); got != autoApproved {
+		t.Fatalf("the owner's tap made it %s", got)
+	}
+}

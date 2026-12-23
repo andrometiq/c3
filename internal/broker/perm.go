@@ -82,7 +82,8 @@ const permNoOperatorHint = "⚠️ No operator is DM-paired yet — Allow/Deny t
 type pendingPerm struct {
 	cancelled atomic.Bool
 	requestID string
-	route     RouteKey
+	route     RouteKey // the chat the prompt is in
+	held      RouteKey // the route the session holds; unset: route itself
 	toolName  string
 	preview   string
 	messageID int64
@@ -152,6 +153,9 @@ func (r *permRegistry) register(p *pendingPerm) (evicted *pendingPerm, ok bool) 
 	}
 	if p.createdAt.IsZero() {
 		p.createdAt = time.Now()
+	}
+	if p.held == (RouteKey{}) {
+		p.held = p.route
 	}
 	if len(r.m) >= maxPendingPerms {
 		evicted = r.evictOldestLocked()
@@ -433,7 +437,7 @@ func (b *Broker) resolvePerm(route RouteKey, cb *c3types.CallbackEvent) bool {
 	// re-reading the holder inside delivery made the gate advisory: a steal landing
 	// between the two reads passed the check against the old holder and then wrote
 	// the verdict to the new one.
-	recipient, ok := b.ownerRecipient(p.owner, route)
+	recipient, ok := b.ownerRecipient(p.owner, p.held)
 	if !ok {
 		log.Printf("perm STALE-OWNER chan=%s chat=%d topic=%s id=%s tool=%s actor=%d: route changed hands since the prompt was relayed — verdict NOT delivered",
 			route.Channel, route.ChatID, TopicKeyStr(route), requestID, p.toolName, cb.Actor.UserID)

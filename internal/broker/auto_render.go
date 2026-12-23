@@ -30,7 +30,7 @@ const (
 const autoSpaceRunMin = 16
 
 type autoCardFields struct {
-	cli                   string
+	cli, about            string
 	requestID, inputHash  string
 	toolName, cwd, reason string
 	toolInput             json.RawMessage
@@ -79,6 +79,7 @@ func renderAutoCard(fields autoCardFields) (autoCard, error) {
 			"Text values are in double quotes; ⟦U+XXXX⟧ marks an escaped character.",
 			shortID, hashPrefix, int(fields.grantTTL.Seconds()))
 	}
+	header += aboutHTML(fields.about)
 	operatorNotice := ""
 	if fields.noOperator {
 		operatorNotice = "\n\n" + html.EscapeString(permNoOperatorHint)

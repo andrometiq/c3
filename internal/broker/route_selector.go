@@ -208,6 +208,9 @@ func (b *Broker) withRouteSet(stub *Stub, msg ipc.AttachedMsg) ipc.AttachedMsg {
 		route := stub.RenderRouteFor(key)
 		msg.DeliveryRoute = &route
 	}
+	if key := MakeRouteKey(msg.Channel, msg.ChatID, msg.TopicID); msg.OK && b.isGuestChat(key) {
+		msg.Notice = b.guestAttachNotice(key)
+	}
 	msg.Routes = routes
 	msg.Output = output
 	return msg

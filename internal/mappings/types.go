@@ -227,6 +227,9 @@ func (mf *MappingsFile) AutoUpdateEnabled() bool {
 type Allowlist struct {
 	Users  []int64 `json:"users,omitempty"`
 	Groups []int64 `json:"groups,omitempty"`
+	// GuestGroups are the groups paired with --guests: C3 posts no prompts or
+	// notices of its own there. Only Groups admits a group.
+	GuestGroups []int64 `json:"guest_groups,omitempty"`
 }
 
 // ChannelConfig holds typed per-channel state for the in-tree transports.

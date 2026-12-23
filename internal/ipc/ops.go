@@ -30,6 +30,7 @@ const (
 	OpToolCall        Op = "tool_call"
 	OpPairModeStart   Op = "pair_mode_start"
 	OpPingThisSession Op = "ping_this_session"
+	OpGuest           Op = "guest"
 	OpListSessions    Op = "list_sessions"
 	OpFetchQueue      Op = "fetch_queue"
 	// OpObserve asks the broker to PEEK a topic's durable queue READ-ONLY,
@@ -98,6 +99,7 @@ const (
 	OpHealthList           Op = "health_list"
 	OpPairModeReply        Op = "pair_mode_reply"
 	OpPingThisSessionReply Op = "ping_this_session_reply"
+	OpGuestReply           Op = "guest_reply"
 	OpListSessionsReply    Op = "list_sessions_reply"
 	OpFetchQueueResult     Op = "fetch_queue_result"
 	// OpObserveResult is the broker's response to OpObserve: the peeked

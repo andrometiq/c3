@@ -1,6 +1,9 @@
 package mappings
 
-import "maps"
+import (
+	"maps"
+	"slices"
+)
 
 // Clone returns a deep copy of mf. Used by the broker's copy-on-write
 // mutation path so concurrent readers always see an immutable snapshot.
@@ -74,6 +77,7 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 		if mf.Allowlist.Groups != nil {
 			al.Groups = append([]int64(nil), mf.Allowlist.Groups...)
 		}
+		al.GuestGroups = slices.Clone(mf.Allowlist.GuestGroups)
 		out.Allowlist = &al
 	}
 	out.Guests = maps.Clone(mf.Guests)

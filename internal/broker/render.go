@@ -162,10 +162,13 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 			return
 		}
 		b.notices.mu.Unlock()
-		ch, err := b.Channel(key.Channel)
-		if err == nil {
-			_, err = ch.SendReply(c3types.ReplyArgs{Channel: key.Channel, ChatID: key.ChatID,
-				TopicID: topicPointer(key), ReplyTo: heldReplySource(key, rows), Text: heldReplyText(key.Channel, len(rows))})
+		args := c3types.ReplyArgs{Channel: key.Channel, ChatID: key.ChatID,
+			TopicID: topicPointer(key), ReplyTo: heldReplySource(key, rows), Text: heldReplyText(key.Channel, len(rows))}
+		if _, isHeld := b.Routes.Holder(key); !isHeld && b.isGuestChat(key) {
+			args.Text = guestHeldText
+			err = b.sendInGuestChat(args)
+		} else {
+			_, err = b.sendNotice(args)
 		}
 		b.notices.mu.Lock()
 		if err == nil {

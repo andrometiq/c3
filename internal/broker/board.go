@@ -352,7 +352,7 @@ func (b *Broker) boardMirrorTelegramRoute(boardKey RouteKey) (RouteKey, bool) {
 		return RouteKey{}, false
 	}
 	usable := func(r RouteKey) bool {
-		if r.Channel != "telegram" || !holder.RouteConfirmed(r) {
+		if r.Channel != "telegram" || b.isGuestChat(r) || !holder.RouteConfirmed(r) { // what the owner says on a board isn't for guests
 			return false
 		}
 		tgHolder, ok := b.Routes.Holder(r)

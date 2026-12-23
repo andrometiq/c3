@@ -39,8 +39,7 @@ func (b *Broker) handleSessionAlert(stub *Stub, raw []byte) {
 	if !ok {
 		return
 	}
-	ch, err := b.Channel(key.Channel)
-	if err != nil {
+	if _, err := b.Channel(key.Channel); err != nil {
 		log.Printf("session-alert: channel %s lookup failed: %v", key.Channel, err)
 		return
 	}
@@ -57,7 +56,7 @@ func (b *Broker) handleSessionAlert(stub *Stub, raw []byte) {
 		if b.ctx.Err() != nil {
 			return
 		}
-		if _, sendErr := ch.SendReply(c3types.ReplyArgs{
+		if _, sendErr := b.sendNotice(c3types.ReplyArgs{
 			Channel:            key.Channel,
 			ChatID:             key.ChatID,
 			TopicID:            topicID,

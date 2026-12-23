@@ -261,8 +261,7 @@ func (b *Broker) notifyAttachedTopics(text string) {
 			continue
 		}
 		seen[e.Key] = true
-		ch, err := b.Channel(e.Key.Channel)
-		if err != nil {
+		if _, err := b.Channel(e.Key.Channel); err != nil {
 			continue
 		}
 		var topicID *int64
@@ -274,7 +273,7 @@ func (b *Broker) notifyAttachedTopics(text string) {
 		if isBoardRoute(e.Key) {
 			routeText = "⚠️ " + text // a shell notice only: never a line in the board's log
 		}
-		if _, err := ch.SendReply(c3types.ReplyArgs{
+		if _, err := b.sendNotice(c3types.ReplyArgs{
 			Channel: e.Key.Channel,
 			ChatID:  e.Key.ChatID,
 			TopicID: topicID,

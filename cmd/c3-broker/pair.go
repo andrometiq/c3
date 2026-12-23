@@ -17,6 +17,7 @@ import (
 //	c3-broker pair                  # arm DM pairing
 //	c3-broker pair dm               # arm DM pairing (explicit)
 //	c3-broker pair group <chat_id>  # arm group pairing for chat_id
+//	c3-broker pair group <chat_id> --guests  # ask the owner for a guest group
 //
 // The matching slash command is /c3:pair (plugins/c3/commands/c3-pair.md).
 func runPair(args []string) error {
@@ -36,6 +37,12 @@ func runPair(args []string) error {
 				return fmt.Errorf("parse chat_id %q: %w", args[1], err)
 			}
 			chatID = n
+			if len(args) > 2 {
+				if args[2] != "--guests" || len(args) > 3 {
+					return fmt.Errorf("unknown argument %q (want --guests)", args[len(args)-1])
+				}
+				return askGuest(ipc.GuestReq{Action: "group", ChatID: chatID})
+			}
 		default:
 			return fmt.Errorf("unknown pair target %q (want \"dm\" or \"group <chat_id>\")", args[0])
 		}

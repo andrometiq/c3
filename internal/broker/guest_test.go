@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -31,10 +33,12 @@ func guestMappings() *mappings.MappingsFile {
 
 func guestBroker(t *testing.T) (*Broker, *fakeChannel) {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	ch := &fakeChannel{caps: &c3types.Capabilities{Channel: "telegram", EditMessages: true, InlineKeyboards: true}, replyReturnID: 900}
 	b := brokerWithChannel(t, guestMappings(), ch)
+	if err := os.MkdirAll(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "c3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(b.Shutdown)
 	return b, ch
 }

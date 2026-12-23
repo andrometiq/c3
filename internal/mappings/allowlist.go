@@ -1,5 +1,7 @@
 package mappings
 
+import "slices"
+
 // AllowlistOrEmpty returns the current allowlist, or an empty one if unset.
 // Safe to call on a nil MappingsFile (returns an empty allowlist).
 //
@@ -67,4 +69,28 @@ func (mf *MappingsFile) AddAllowedGroup(chatID int64) {
 		}
 	}
 	mf.Allowlist.Groups = append(mf.Allowlist.Groups, chatID)
+}
+
+// IsGuestGroup reports whether chatID was paired with --guests. It says
+// nothing about whether the group is let in: that is IsGroupAllowed.
+func (mf *MappingsFile) IsGuestGroup(chatID int64) bool {
+	return mf != nil && mf.Allowlist != nil && slices.Contains(mf.Allowlist.GuestGroups, chatID)
+}
+
+// AddGuestGroup lets the group in, as a guest group.
+func (mf *MappingsFile) AddGuestGroup(chatID int64) {
+	mf.AddAllowedGroup(chatID)
+	if !mf.IsGuestGroup(chatID) {
+		mf.Allowlist.GuestGroups = append(mf.Allowlist.GuestGroups, chatID)
+	}
+}
+
+// RemoveAllowedGroup shuts a group out and reports whether it was in. One that
+// was a guest group is one again if it is ever paired anew.
+func (mf *MappingsFile) RemoveAllowedGroup(chatID int64) bool {
+	if !mf.IsGroupAllowed(chatID) {
+		return false
+	}
+	mf.Allowlist.Groups = slices.DeleteFunc(mf.Allowlist.Groups, func(id int64) bool { return id == chatID })
+	return true
 }

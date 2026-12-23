@@ -107,6 +107,9 @@ type autoRequest struct {
 	route           RouteKey
 	claimGeneration uint64
 
+	card  RouteKey // the chat the card is in: route, or the owner's for a guest chat
+	about string   // the card's line on where it comes from, for the latter
+
 	state        autoState
 	cancelDetail string
 	changed      chan struct{} // closed and replaced on every state change
@@ -317,6 +320,10 @@ func (b *Broker) openAutoRequest(req ipc.AutoDeniedReq, inputHash string, waiter
 	if !ok {
 		return nil, false, autoRefusalNoTelegramRoute
 	}
+	card, about, ok := b.promptChat(route)
+	if !ok {
+		return nil, false, "a guest chat, and no owner's chat to ask in"
+	}
 	if b.prompts.draining.Load() || b.prompts.sealed.Load() {
 		return nil, false, autoRefusalBrokerRestarting
 	}
@@ -353,6 +360,8 @@ func (b *Broker) openAutoRequest(req ipc.AutoDeniedReq, inputHash string, waiter
 		owner:           owner,
 		route:           route,
 		claimGeneration: generation,
+		card:            card,
+		about:           about,
 		state:           autoPending,
 		changed:         make(chan struct{}),
 		deadline:        deadline,

@@ -58,6 +58,7 @@ func (b *Broker) sendAutoCard(r *autoRequest, toolInput json.RawMessage, reason 
 	defer recoverGoroutine("autoCard")
 	card, err := renderAutoCard(autoCardFields{
 		cli:        r.key.CLI,
+		about:      r.about,
 		requestID:  r.id,
 		inputHash:  r.key.inputHash,
 		toolName:   r.key.ToolName,
@@ -71,7 +72,7 @@ func (b *Broker) sendAutoCard(r *autoRequest, toolInput json.RawMessage, reason 
 		b.failAutoCard(r, "render", err)
 		return
 	}
-	ch, err := b.Channel(r.route.Channel)
+	ch, err := b.Channel(r.card.Channel)
 	if err != nil {
 		b.failAutoCard(r, "channel", err)
 		return
@@ -81,7 +82,7 @@ func (b *Broker) sendAutoCard(r *autoRequest, toolInput json.RawMessage, reason 
 		b.failAutoCard(r, "channel", errors.New("cannot send approval cards"))
 		return
 	}
-	args := c3types.ReplyArgs{Channel: r.route.Channel, ChatID: r.route.ChatID, TopicID: routeTopicID(r.route)}
+	args := c3types.ReplyArgs{Channel: r.card.Channel, ChatID: r.card.ChatID, TopicID: routeTopicID(r.card)}
 	if card.overflow != nil {
 		document := args
 		document.Text = "Approval " + autoShortID(r.id) + " · input " + r.key.inputHash[:12]
@@ -174,7 +175,7 @@ func (b *Broker) resolveAutoTap(route RouteKey, cb *c3types.CallbackEvent) {
 		answer, cause = autoAnswerDecidedText, "already decided"
 	case r.messageID == 0:
 		answer, cause = autoAnswerWrongCardText, "card not recorded yet"
-	case r.route != route || r.messageID != cb.MessageID:
+	case r.card != route || r.messageID != cb.MessageID:
 		answer, cause = autoAnswerWrongCardText, "wrong chat, topic or message"
 	case verb == "allow":
 		b.setAutoStateLocked(r, autoApproved, "")
@@ -222,8 +223,8 @@ func (b *Broker) editAutoCard(r *autoRequest) {
 		return
 	}
 	text += "\n\n<b>" + status + "</b>"
-	if _, err := b.editKeyboardMessage(r.route, messageID, text, [][]c3types.Button{}, c3types.MarkupNative); err != nil {
-		log.Printf("auto-approval card-edit-failed id=%s route=%s msg=%d: %v", r.id, routeKeyStr(r.route), messageID, err)
+	if _, err := b.editKeyboardMessage(r.card, messageID, text, [][]c3types.Button{}, c3types.MarkupNative); err != nil {
+		log.Printf("auto-approval card-edit-failed id=%s route=%s msg=%d: %v", r.id, routeKeyStr(r.card), messageID, err)
 	}
 }
 

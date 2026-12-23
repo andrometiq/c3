@@ -144,6 +144,7 @@ const uploadRetryMax = time.Hour
 var (
 	errUploadNoticeLater = errors.New("the notice waits for its next try")
 	errUploadRouteClosed = errors.New("C3's allowlist no longer admits it")
+	errUploadGuestChat   = errors.New("it is a guest chat")
 )
 
 // sendUploadNotice says text on the delivery's route and returns the message's
@@ -157,7 +158,9 @@ func (b *Broker) sendUploadNotice(delivery channel.UploadDelivery, text, ownersT
 	}
 	var sentID int64
 	err := errUploadRouteClosed
-	if text != "" {
+	if text != "" && b.isGuestChat(uploadRouteKey(delivery)) {
+		err = errUploadGuestChat
+	} else if text != "" {
 		var replyTo *int64
 		if isBoardRoute(uploadRouteKey(delivery)) { // there it shows only in the thread of the line it answers
 			replyTo = &delivery.MessageID

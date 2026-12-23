@@ -226,6 +226,12 @@ func main() {
 				os.Exit(exitFailure)
 			}
 			return
+		case "guest":
+			if err := runGuest(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker guest: %v\n", err)
+				os.Exit(exitFailure)
+			}
+			return
 		case "ping":
 			if err := runPing(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "c3-broker ping: %v\n", err)
@@ -391,9 +397,14 @@ Usage:
                         mcpServers.c3 entry into claude_desktop_config.json at
                         the per-OS default path (or --config PATH, e.g. an MSIX
                         install). Poll-only bridge; every other server is kept.
-  c3-broker pair [dm|group <chat_id>]
+  c3-broker pair [dm|group <chat_id> [--guests]]
                         Arm a pairing window on the running broker and print
                         the generated 4-digit code. Default target is "dm".
+                        --guests asks the owner on Telegram first; the group's
+                        prompts and notices then go to the owner's own chat.
+  c3-broker guest add <name> | list | remove <name or chat_id>
+                        People who may write to a session and nothing more.
+                        "add" asks the owner on Telegram first.
   c3-broker ping        Send a one-shot "this is me" reply to the Telegram
                         route the calling session currently holds, so the
                         human reading Telegram can identify which CLI tab

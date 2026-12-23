@@ -1150,10 +1150,8 @@ func (b *Broker) sendWelcome(stub *Stub, key RouteKey, label string) {
 	// startup (maintainer 2026-05-14: typed `attach` 21s after a broker
 	// restart and got no welcome). Replay is the authoritative signal;
 	// trust it.
-	ch, err := b.Channel(key.Channel)
-	if err != nil {
-		log.Printf("welcome: channel %s lookup failed: %v", key.Channel, err)
-		return
+	if b.isGuestChat(key) {
+		b.sendGuestConnected(key)
 	}
 	var topicID *int64
 	if key.HasTopic {
@@ -1171,7 +1169,7 @@ func (b *Broker) sendWelcome(stub *Stub, key RouteKey, label string) {
 	// resolveAttachCWD returns stub.CWD unchanged — no behavior change.
 	resolved := resolveAttachCWD(stub.CWD, label)
 	text := welcomeText(stub, label, resolved)
-	if _, err := ch.SendReply(c3types.ReplyArgs{
+	if _, err := b.sendNotice(c3types.ReplyArgs{
 		Channel: key.Channel,
 		ChatID:  key.ChatID,
 		TopicID: topicID,
@@ -1236,7 +1234,11 @@ func (b *Broker) sendRecoverWelcome(stub *Stub, key RouteKey, name string, queue
 	}
 	live := stub.canDeliverLiveOn(key)
 	text := recoverWelcomeTextForCLI(stub.CLI, name, queued, live)
-	msgID, err := ch.SendReply(c3types.ReplyArgs{
+	isGuestChat := b.isGuestChat(key)
+	if isGuestChat {
+		b.sendGuestConnected(key)
+	}
+	msgID, err := b.sendNotice(c3types.ReplyArgs{
 		Channel: key.Channel,
 		ChatID:  key.ChatID,
 		TopicID: topicID,
@@ -1247,7 +1249,7 @@ func (b *Broker) sendRecoverWelcome(stub *Stub, key RouteKey, name string, queue
 		return
 	}
 	log.Printf("recover-welcome: sent for %s cli=%s queued=%d live=%v msg_id=%d", routeKeyStr(key), stub.CLI, queued, live, msgID)
-	if !live && msgID > 0 && ch.Capabilities().EditMessages {
+	if !live && msgID > 0 && !isGuestChat && ch.Capabilities().EditMessages {
 		if holder, ok := b.Routes.Holder(key); ok && holder == stub {
 			stub.stubMu.Lock()
 			if stub.hasRouteLocked(key) {
