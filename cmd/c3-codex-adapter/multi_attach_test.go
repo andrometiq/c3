@@ -206,3 +206,32 @@ func TestDetachTargetReleasesOne(t *testing.T) {
 		t.Fatalf("bare detach did not clear state: routes=%+v output=%+v attach=%+v", a.Routes, a.OutputRoute, a.LastAttach)
 	}
 }
+
+func TestToolCallsEndWithoutTheBroker(t *testing.T) {
+	a := newAdapter()
+	call := multiRouteToolRequest(t, "reply", map[string]any{"text": "hello"})
+	result, err := a.toolForward("reply")(context.Background(), call)
+	if err != nil || !result.IsError || !strings.Contains(multiRouteResultText(t, result), "retry reply in a moment") {
+		t.Fatalf("result=%+v err=%v, want the agent told to retry reply", result, err)
+	}
+	if result, err = a.toolDetach(context.Background(), nil); err != nil || !strings.Contains(multiRouteResultText(t, result), "retry detach in a moment") {
+		t.Fatalf("result=%+v err=%v, want the agent told to retry detach", result, err)
+	}
+
+	adapterSide, brokerSide := net.Pipe()
+	defer adapterSide.Close()
+	defer brokerSide.Close()
+	a.conn = ipc.NewConn(adapterSide)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _, _ = ipc.NewConn(brokerSide).ReadFrame(); cancel() }()
+	done := make(chan *mcp.CallToolResult, 1)
+	go func() { result, _ := a.toolForward("reply")(ctx, call); done <- result }()
+	select {
+	case result := <-done:
+		if !result.IsError || !strings.Contains(multiRouteResultText(t, result), "canceled") {
+			t.Fatalf("result=%+v, want canceled", result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a canceled call still waits for the broker")
+	}
+}

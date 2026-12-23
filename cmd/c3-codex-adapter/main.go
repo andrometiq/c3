@@ -1305,7 +1305,7 @@ func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	target, _ := args["target"].(string)
 	conn := a.currentConn()
 	if conn == nil {
-		return adaptercore.ErrorResult("broker not connected"), nil
+		return adaptercore.ErrorResult("broker reconnecting — retry detach in a moment"), nil
 	}
 	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
 		return adaptercore.ErrorResult("detach refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
@@ -1350,7 +1350,7 @@ func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	// Restore the terminal-emulator's default title — see the EmitAttach
 	// call-site comment in toolAttach for context.
 	termtitle.Clear()
-	return adaptercore.TextResult("detached"), nil
+	return adaptercore.TextResult("detached successfully"), nil
 }
 
 func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1629,7 +1629,7 @@ func (a *adapter) toolCodexForward(_ context.Context, req *mcp.CallToolRequest) 
 }
 
 func (a *adapter) toolForward(name string) mcp.ToolHandler {
-	return func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
@@ -1639,28 +1639,22 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 		a.PendingMu.Lock()
 		a.Pending[id] = ch
 		a.PendingMu.Unlock()
+		defer func() { a.PendingMu.Lock(); delete(a.Pending, id); a.PendingMu.Unlock() }()
 
 		tcReq := ipc.ToolCallReq{Op: ipc.OpToolCall, ID: id, Name: name, Args: args}
 		conn := a.currentConn()
 		if conn == nil {
-			a.PendingMu.Lock()
-			delete(a.Pending, id)
-			a.PendingMu.Unlock()
-			return adaptercore.ErrorResult("broker reconnecting — retry tool call in a moment"), nil
+			return adaptercore.ErrorResult("broker reconnecting — retry " + name + " in a moment"), nil
 		}
 		if err := conn.WriteJSON(tcReq); err != nil {
-			a.PendingMu.Lock()
-			delete(a.Pending, id)
-			a.PendingMu.Unlock()
 			return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 		}
 
 		select {
+		case <-ctx.Done():
+			return adaptercore.ErrorResult("canceled"), nil
 		case <-time.After(120 * time.Second):
-			a.PendingMu.Lock()
-			delete(a.Pending, id)
-			a.PendingMu.Unlock()
-			return adaptercore.ErrorResult("tool timeout"), nil
+			return adaptercore.ErrorResult(name + " timeout"), nil
 		case res := <-ch:
 			if res.Error != nil {
 				return adaptercore.ErrorResult(res.Error.Message), nil
