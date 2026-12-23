@@ -75,13 +75,13 @@ func TestWaitingPrompts_OutliveTheTimeLimitsAndTheCap(t *testing.T) {
 	perms := newPermRegistry()
 	asks := newAskRegistry()
 	for i := range maxPendingPerms {
-		perms.register(&pendingPerm{requestID: formatInt64(int64(i)), waits: i != 7})
-		asks.register(&pendingAsk{askID: formatInt64(int64(i)), waits: i != 7})
+		perms.register(&pendingPerm{requestID: formatInt64(int64(i)), waiting: waiting{waits: i != 7}})
+		asks.register(&pendingAsk{askID: formatInt64(int64(i)), waiting: waiting{waits: i != 7}})
 	}
-	if evicted, ok := perms.register(&pendingPerm{requestID: "one more", waits: true}); !ok || evicted == nil || evicted.requestID != "7" {
+	if evicted, ok := perms.register(&pendingPerm{requestID: "one more", waiting: waiting{waits: true}}); !ok || evicted == nil || evicted.requestID != "7" {
 		t.Errorf("a full registry evicted %+v (ok=%v), want the only prompt that does not wait", evicted, ok)
 	}
-	if evicted, ok := asks.register(&pendingAsk{askID: "one more", waits: true}); !ok || evicted == nil || evicted.askID != "7" {
+	if evicted, ok := asks.register(&pendingAsk{askID: "one more", waiting: waiting{waits: true}}); !ok || evicted == nil || evicted.askID != "7" {
 		t.Errorf("a full registry evicted %+v (ok=%v), want the only ask that does not wait", evicted, ok)
 	}
 	if _, ok := perms.register(&pendingPerm{requestID: "too many"}); ok {
@@ -165,7 +165,7 @@ func TestWaitingPrompts_DoNotHoldUpARestart(t *testing.T) {
 		t.Fatalf("%d cards were edited, want 2", len(edits))
 	}
 	for _, edit := range edits {
-		if !strings.Contains(edit.Text, "comes back as a new card") || strings.Contains(edit.Text, "laptop") {
+		if !strings.Contains(edit.Text, "a new card follows") || strings.Contains(edit.Text, "laptop") {
 			t.Errorf("the card says %q", edit.Text)
 		}
 	}
@@ -177,9 +177,11 @@ func TestWaitingPrompts_DoNotHoldUpARestart(t *testing.T) {
 func TestWaitingPrompts_OfAGuestChatAskTheOwner(t *testing.T) {
 	b, ch := guestChatBroker(t)
 	ch.caps = &c3types.Capabilities{Channel: "telegram", InlineKeyboards: true}
+	ch.replyReturnID = 71
 	key := RouteKey{Channel: "telegram", ChatID: guestTestGroup}
-	stub, _ := bindingSession(t, b, key, "t3", os.Getpid(), "/work")
+	stub, conn := bindingSession(t, b, key, "t3", os.Getpid(), "/work")
 	stub.Thread = "one"
+	frames := restartFrames(t, conn)
 	postWaitingPerm(t, b, stub)
 	sent := ch.sendRepliesSnapshot()
 	if card := sent[len(sent)-1]; card.ChatID != guestTestOwner || !strings.Contains(card.Text, "guest group") {
@@ -188,5 +190,242 @@ func TestWaitingPrompts_OfAGuestChatAskTheOwner(t *testing.T) {
 	b.sweepExpiredPerms()
 	if !b.Perms.has("req") {
 		t.Fatal("the card in the owner's chat was closed though its session still holds the guest chat")
+	}
+	tap := func(chat, user int64) bool {
+		return b.resolvePerm(RouteKey{Channel: "telegram", ChatID: chat}, &c3types.CallbackEvent{Data: "perm:allow:req", MessageID: 71, Actor: c3types.Sender{UserID: user}})
+	}
+	if tap(guestTestOwner, guestTestAsha) || tap(guestTestGroup, guestTestOwner) {
+		t.Fatal("a guest, or a button in the guest chat, approved it")
+	}
+	assertNoRestartFrame(t, frames)
+	if !tap(guestTestOwner, guestTestOwner) || !strings.Contains(string(restartFrame(t, frames)), `"allow"`) {
+		t.Fatal("the owner's tap did not reach the session")
+	}
+	if card := ch.editCallsSnapshot(); len(card) != 1 || card[0].ChatID != guestTestOwner || !strings.Contains(card[0].Text, "Sent") {
+		t.Fatalf("the edits are %+v", card)
+	}
+}
+
+func tapWaitingPerm(b *Broker, data string) bool {
+	return b.resolvePerm(waitingRoute, &c3types.CallbackEvent{Data: data, MessageID: 71, CallbackID: "tap", Actor: c3types.Sender{UserID: testOperatorUID}})
+}
+
+func tapWaitingAsk(b *Broker, data string) bool {
+	return b.resolveAsk(waitingRoute, &c3types.CallbackEvent{Data: data, MessageID: 71, CallbackID: "tap", Actor: c3types.Sender{UserID: testOperatorUID}})
+}
+
+// noneSaysAllowed fails when a card or a toast claims more than the broker knows.
+func noneSaysAllowed(t *testing.T, fc *permFakeChannel) {
+	t.Helper()
+	for _, edit := range fc.editCallsSnapshot() {
+		if strings.Contains(edit.Text, "Allowed") || strings.Contains(edit.Text, "Denied") {
+			t.Errorf("the card says %q", edit.Text)
+		}
+	}
+	for _, answer := range fc.answersSnapshot() {
+		if strings.Contains(answer.Text, "Allowed") || strings.Contains(answer.Text, "Denied") {
+			t.Errorf("the toast says %q", answer.Text)
+		}
+	}
+}
+
+func TestWaitingApproval_SaysSentUntilItsAdapterSettlesIt(t *testing.T) {
+	for _, tc := range []struct{ tap, outcome, reason, want string }{
+		{"allow", "allow", "", "✅ Allowed ·"},
+		{"deny", "deny", "", "❌ Denied ·"},
+		{"allow", "answered", "", "🖥 Answered in T3 ·"},
+		{"allow", "deny", "", "❌ Denied in T3 ·"},
+		{"allow", "not_run", "", "⏹ Not run ·"},
+		{"allow", "not_run", "T3 restarted", "⏹ T3 restarted, not run ·"},
+		{"allow", "surprise", "", "🖥 Closed in T3 ·"},
+		{"", "allow", "", "✅ Allowed in T3 ·"},
+	} {
+		t.Run(tc.tap+" then "+tc.outcome+tc.reason, func(t *testing.T) {
+			b, fc, stub, frames := waitingSession(t)
+			postWaitingPerm(t, b, stub)
+			if tc.tap != "" {
+				if !tapWaitingPerm(b, "perm:"+tc.tap+":req") {
+					t.Fatal("the tap was not taken")
+				}
+				if raw := string(restartFrame(t, frames)); raw != `{"op":"permission_verdict","request_id":"req","behavior":"`+tc.tap+`"}` {
+					t.Fatalf("the adapter got %s", raw)
+				}
+				if card := lastEdit(t, fc); !strings.Contains(card.Text, "📨 Sent: ") || !strings.Contains(card.Text, "make") || card.Buttons == nil || len(card.Buttons) != 0 {
+					t.Fatalf("after the tap the card says %q with buttons %v", card.Text, card.Buttons)
+				}
+				noneSaysAllowed(t, fc)
+				if tapWaitingPerm(b, "perm:deny:req") {
+					t.Fatal("a second tap sent a second verdict")
+				}
+				assertNoRestartFrame(t, frames)
+			}
+			b.handlePermissionSettled(nil, stub, restartJSON(t, ipc.PermissionSettledMsg{RequestID: "req", Outcome: tc.outcome, Reason: tc.reason}))
+			if card := lastEdit(t, fc); !strings.Contains(card.Text, tc.want) || strings.Contains(card.Text, "Sent") || len(card.Buttons) != 0 {
+				t.Fatalf("the settled card says %q, want %q", card.Text, tc.want)
+			}
+			if b.Perms.has("req") {
+				t.Fatal("the settled approval is still open")
+			}
+		})
+	}
+}
+
+func TestWaitingApproval_ATapWhileItsAdapterIsAwayNeverSaysAllowed(t *testing.T) {
+	b, fc, stub, _ := waitingSession(t)
+	postWaitingPerm(t, b, stub)
+	stub.MarkDisconnected()
+	if tapWaitingPerm(b, "perm:allow:req") {
+		t.Fatal("a verdict that reached nobody counts as given")
+	}
+	noneSaysAllowed(t, fc)
+	if answers := fc.answersSnapshot(); len(answers) != 1 || !strings.Contains(answers[0].Text, "Not sent: T3") || !answers[0].ShowAlert {
+		t.Fatalf("the tapper was told %+v", answers)
+	}
+	if edits := fc.editCallsSnapshot(); len(edits) != 0 || !b.Perms.has("req") {
+		t.Fatalf("the card lost its buttons: %+v", edits)
+	}
+
+	// The same process reconnects, and the next tap counts, whichever it is.
+	_, conn := bindingSession(t, b, waitingRoute, "t3", os.Getpid(), "/work")
+	frames := restartFrames(t, conn)
+	if !tapWaitingPerm(b, "perm:deny:req") {
+		t.Fatal("after the reconnect the tap was not taken")
+	}
+	if raw := string(restartFrame(t, frames)); !strings.Contains(raw, `"deny"`) {
+		t.Fatalf("the adapter got %s", raw)
+	}
+}
+
+func TestWaitingApproval_AFastSettleIsNotOverwrittenBySent(t *testing.T) {
+	b, fc, stub, _ := waitingSession(t)
+	postWaitingPerm(t, b, stub)
+	fc.onAnswer = func() { // after the verdict left, before the card says so
+		b.handlePermissionSettled(nil, stub, []byte(`{"request_id":"req","outcome":"allow"}`))
+	}
+	tapWaitingPerm(b, "perm:allow:req")
+	if card := lastEdit(t, fc); !strings.Contains(card.Text, "Allowed") {
+		t.Fatalf("the card ends as %q", card.Text)
+	}
+}
+
+func TestWaitingApproval_AskedAgainAfterItsVerdictWasLost(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	postWaitingPerm(t, b, stub)
+	tapWaitingPerm(b, "perm:allow:req")
+	restartFrame(t, frames)
+	postWaitingPerm(t, b, stub)
+	if card := lastEdit(t, fc); !strings.Contains(card.Text, "Sent: Allow") || !strings.Contains(card.Text, "a new card follows") {
+		t.Fatalf("the old card says %q", card.Text)
+	}
+	noneSaysAllowed(t, fc)
+	if !tapWaitingPerm(b, "perm:deny:req") {
+		t.Fatal("the new card takes no tap")
+	}
+}
+
+func TestWaitingApproval_OfAnotherSessionCannotBePostedAgainOrSettled(t *testing.T) {
+	b, fc, stub, _ := waitingSession(t)
+	postWaitingPerm(t, b, stub)
+	sibling, _ := bindingSession(t, b, RouteKey{Channel: "telegram", ChatID: -100}, "t3", os.Getpid(), "/work")
+	sibling.Thread = "another"
+	b.handlePermissionRequest(nil, sibling, []byte(`{"request_id":"req","tool_name":"Bash","preview":"other","waits":true}`))
+	b.handlePermissionSettled(nil, sibling, []byte(`{"request_id":"req","outcome":"allow"}`))
+	if b.Perms.m["req"].owner != stub || len(fc.editCallsSnapshot()) != 0 {
+		t.Fatal("another thread touched the approval")
+	}
+}
+
+func TestWaitingApproval_OnlyAnOperatorMayTap(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	postWaitingPerm(t, b, stub)
+	b.resolvePerm(waitingRoute, &c3types.CallbackEvent{Data: "perm:allow:req", MessageID: 71, CallbackID: "tap", Actor: c3types.Sender{UserID: testOperatorUID + 1}})
+	assertNoRestartFrame(t, frames)
+	if len(fc.editCallsSnapshot()) != 0 || !tapWaitingPerm(b, "perm:allow:req") {
+		t.Fatal("a stranger's tap changed the card")
+	}
+}
+
+func TestWaitingQuestion_SaysSentUntilItsAdapterSettlesIt(t *testing.T) {
+	const multi = `,"multi":true,"allow_skip":true`
+	for _, tc := range []struct {
+		name, extra    string
+		taps           []string
+		answer, sent   string
+		outcome, final string
+	}{
+		{"one", "", []string{"ask:ask:1"}, `{"selected":["B"]}`, "📨 Sent: B", "accepted", "✅ B"},
+		{"several", multi, []string{"ask:ask:0", "ask:ask:1", "ask:ask:done"}, `{"selected":["A","B"]}`, "📨 Sent: A, B", "accepted", "✅ A, B"},
+		{"skip", multi, []string{"ask:ask:skip"}, `{"skipped":true}`, "📨 Sent: ⏭ Skip", "accepted", "⏭ Skipped"},
+		{"answered in the host first", "", []string{"ask:ask:1"}, `{"selected":["B"]}`, "📨 Sent: B", "answered", "🖥 Answered in T3"},
+		{"no tap", "", nil, "", "", "accepted", "🖥 Answered in T3"},
+		{"typed", "", nil, "", "", "chat", "💬 Answered by a message here"},
+		{"closed", "", nil, "", "", "closed", "⏹ Closed: archived"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, fc, stub, frames := waitingSession(t)
+			postWaitingAsk(t, b, stub, frames, tc.extra)
+			for _, tap := range tc.taps {
+				if !tapWaitingAsk(b, tap) {
+					t.Fatalf("%s was not taken", tap)
+				}
+			}
+			if tc.answer != "" {
+				if raw := string(restartFrame(t, frames)); raw != `{"op":"ask_result","ask_id":"ask","answer":`+tc.answer+`}` {
+					t.Fatalf("the adapter got %s", raw)
+				}
+				if card := lastEdit(t, fc); !strings.HasSuffix(card.Text, tc.sent) || len(card.Buttons) != 0 {
+					t.Fatalf("after the tap the card says %q with buttons %v", card.Text, card.Buttons)
+				}
+				if !tapWaitingAsk(b, "ask:ask:0") {
+					t.Fatal("a second tap went on to the agent as a message")
+				}
+				assertNoRestartFrame(t, frames)
+			}
+			b.handleAskSettled(&Stub{CLI: "t3", PID: os.Getpid(), CWD: "/work", Thread: "another"}, []byte(`{"ask_id":"ask","outcome":"accepted"}`))
+			if !b.Asks.has("ask") {
+				t.Fatal("another thread closed the question")
+			}
+			b.handleAskSettled(stub, restartJSON(t, ipc.AskSettledMsg{AskID: "ask", Outcome: tc.outcome, Reason: "archived"}))
+			if card := lastEdit(t, fc); card.Text != "Which?\n\n"+tc.final || card.Buttons == nil || len(card.Buttons) != 0 {
+				t.Fatalf("the settled card says %q, want %q", card.Text, tc.final)
+			}
+			if b.Asks.has("ask") {
+				t.Fatal("the settled question is still open")
+			}
+		})
+	}
+}
+
+func TestWaitingQuestion_ATapWhileItsAdapterIsAwayKeepsTheButtons(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	postWaitingAsk(t, b, stub, frames, "")
+	stub.MarkDisconnected()
+	tapWaitingAsk(b, "ask:ask:1")
+	if card := lastEdit(t, fc); !strings.Contains(card.Text, "Not sent: T3") || strings.Contains(card.Text, "✅") || len(card.Buttons) != 2 {
+		t.Fatalf("the card says %q with buttons %v", card.Text, card.Buttons)
+	}
+	// Answered in T3 afterwards: the lost tap is no answer.
+	b.handleAskSettled(stub, []byte(`{"ask_id":"ask","outcome":"accepted"}`))
+	if card := lastEdit(t, fc); !strings.HasSuffix(card.Text, "Answered in T3") {
+		t.Fatalf("the settled card says %q", card.Text)
+	}
+}
+
+func TestWaitingPrompts_SettledWhileTheirCardIsOnItsWay(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	fc.onSendReply = func() {
+		if tapWaitingPerm(b, "perm:allow:req") {
+			t.Error("a tap before the card is known counts")
+		}
+		b.handlePermissionSettled(nil, stub, []byte(`{"request_id":"req","outcome":"answered"}`))
+	}
+	b.handlePermissionRequest(nil, stub, []byte(`{"request_id":"req","tool_name":"Bash","waits":true}`))
+	if card := lastEdit(t, fc); !strings.Contains(card.Text, "Answered in T3") || b.Perms.has("req") {
+		t.Fatalf("the approval's card says %q", card.Text)
+	}
+	fc.onSendReply = func() { b.handleAskSettled(stub, []byte(`{"ask_id":"ask","outcome":"chat"}`)) }
+	postWaitingAsk(t, b, stub, frames, "")
+	if card := lastEdit(t, fc); !strings.Contains(card.Text, "Answered by a message") || b.Asks.has("ask") {
+		t.Fatalf("the question's card says %q", card.Text)
 	}
 }

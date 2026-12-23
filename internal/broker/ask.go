@@ -76,8 +76,8 @@ type pendingAsk struct {
 	// which the resolve gate REFUSES (ownerRecipient).
 	owner *Stub
 
-	// waits: no time limit (ipc.AskRegisterReq.Waits); see waiting.go.
-	waits bool
+	waiting
+	accepted string // the card's last body if the sent answer counts
 
 	// createdAt is when the ask was registered, stamped by register (FIX-1). The
 	// reaper expires asks older than askExpiryTTL, and the size cap evicts the
@@ -424,6 +424,10 @@ func (b *Broker) resolveAsk(route RouteKey, cb *c3types.CallbackEvent) bool {
 	if !bound {
 		return false
 	}
+	if p, answer := b.Asks.tapWaiting(askID, route, action, idx); p != nil {
+		b.resolveWaitingAsk(route, recipient, p, answer)
+		return true
+	}
 	switch action {
 	case askActionIndex:
 		return b.resolveAskIndex(route, recipient, askID, idx)
@@ -499,7 +503,7 @@ func (b *Broker) resolveAskIndex(route RouteKey, recipient *Stub, askID string, 
 		// accepts the edit even though the text is unchanged.
 		b.editAskMessage(route, askID, res.messageID, res.question, res.kb)
 		if res.pending.cancelled.Load() {
-			b.renderRestartNotice(restartNotice{kind: "ask", id: askID, route: route, messageID: res.messageID, text: res.pending.restartText()})
+			b.renderRestartNotice(restartNotice{kind: "ask", id: askID, route: route, messageID: res.messageID, text: res.pending.closed})
 		}
 		log.Printf("ask TOGGLE chan=%s chat=%d topic=%s ask=%s idx=%d",
 			route.Channel, route.ChatID, TopicKeyStr(route), askID, idx)
@@ -554,17 +558,17 @@ func (b *Broker) resolveAskSkip(route RouteKey, recipient *Stub, askID string) b
 // Best-effort delivery: a disconnected recipient is logged, not fatal (the tool
 // call will time out and recover). A nil recipient is refused — there is no
 // session this answer has been shown to belong to.
-func (b *Broker) deliverAskResult(route RouteKey, recipient *Stub, askID string, answer ipc.AskAnswer) {
+func (b *Broker) deliverAskResult(route RouteKey, recipient *Stub, askID string, answer ipc.AskAnswer) (delivered bool) {
 	if recipient == nil {
 		log.Printf("ask deliver DROP chan=%s chat=%d topic=%s ask=%s: no checked recipient — answer not delivered",
 			route.Channel, route.ChatID, TopicKeyStr(route), askID)
-		return
+		return false
 	}
 	conn, ok := recipient.ConnValue().(*ipc.Conn)
 	if !ok || conn == nil {
 		log.Printf("ask deliver DROP chan=%s chat=%d topic=%s ask=%s: recipient cli=%s pid=%d disconnected — answer not delivered",
 			route.Channel, route.ChatID, TopicKeyStr(route), askID, recipient.CLI, recipient.PID)
-		return
+		return false
 	}
 	if err := conn.WriteJSON(ipc.AskResultMsg{
 		Op:     ipc.OpAskResult,
@@ -573,7 +577,9 @@ func (b *Broker) deliverAskResult(route RouteKey, recipient *Stub, askID string,
 	}); err != nil {
 		log.Printf("ask deliver FAIL chan=%s chat=%d topic=%s ask=%s: %v",
 			route.Channel, route.ChatID, TopicKeyStr(route), askID, err)
+		return false
 	}
+	return true
 }
 
 // editKeyboardMessage edits a route's message text + inline keyboard via the
@@ -649,7 +655,7 @@ func (b *Broker) sweepExpiredAsks() {
 		return
 	}
 	defer b.prompts.end()
-	b.closeOrphanedAsks()
+	b.closeOrphanedAsks(nil)
 	expired := b.Asks.sweepExpired(time.Now(), askExpiryTTL)
 	if len(expired) == 0 {
 		return

@@ -41,6 +41,7 @@ type permFakeChannel struct {
 	// force_steal race the owner binding exists to survive).
 	onCapabilities func()
 	onSendReply    func()
+	onAnswer       func()
 }
 
 func (f *permFakeChannel) Capabilities() c3types.Capabilities {
@@ -52,6 +53,10 @@ func (f *permFakeChannel) Capabilities() c3types.Capabilities {
 }
 
 func (f *permFakeChannel) AnswerCallback(callbackID, text string, showAlert bool) error {
+	if hook := f.onAnswer; hook != nil {
+		f.onAnswer = nil
+		hook()
+	}
 	f.ansMu.Lock()
 	defer f.ansMu.Unlock()
 	f.answers = append(f.answers, answeredCallback{callbackID, text, showAlert})

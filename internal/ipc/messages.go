@@ -220,6 +220,17 @@ type AskRegisterReq struct {
 	Waits bool `json:"waits,omitempty"`
 }
 
+// AskSettledMsg is the adapter → broker report of how a question ended.
+// Fire-and-forget, and owner-checked like PermissionSettledMsg.
+type AskSettledMsg struct {
+	Op    Op     `json:"op"` // = OpAskSettled
+	AskID string `json:"ask_id"`
+	// Outcome: "accepted" (the tapped answer counts), "answered" (in the host),
+	// "chat" (by a message in the chat), "closed" (no answer).
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"` // why it closed
+}
+
 // AskRegisteredMsg is the broker → adapter SYNCHRONOUS ack to AskRegisterReq.
 // OK=true means the question + inline keyboard was sent (MessageID is the sent
 // message's id); OK=false means a fast failure (ask before attach, oversized
@@ -270,16 +281,21 @@ type PermissionReq struct {
 	// Waits keeps the prompt open without a time limit, for a host that waits as
 	// long as it takes. It closes when its session leaves the chat, and an
 	// adapter whose process is replaced posts what its host still has open again.
+	// A tap then shows as sent, no more: the adapter says how the prompt ended,
+	// with PermissionSettledMsg (or AskSettledMsg), always.
 	Waits bool `json:"waits,omitempty"`
 }
 
 // PermissionSettledMsg is the adapter → broker report that a relayed prompt
 // was resolved in the CLI. Outcome is "allow" when the transcript tool_result
-// is not an error and "unknown" otherwise. Fire-and-forget: there is no reply.
+// is not an error and "unknown" otherwise. A prompt that waits also ends as
+// "deny", "answered" (in the host, the verdict not known) or "not_run", with a
+// Reason such as "T3 restarted". Fire-and-forget: there is no reply.
 type PermissionSettledMsg struct {
 	Op        Op     `json:"op"` // = OpPermissionSettled
 	RequestID string `json:"request_id"`
 	Outcome   string `json:"outcome"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 // PermissionVerdictMsg is the broker → adapter UNSOLICITED push of a human's

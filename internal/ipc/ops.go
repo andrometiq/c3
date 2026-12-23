@@ -76,8 +76,11 @@ const (
 	// owner-checks it against the requesting stub. Fire-and-forget: it only clears
 	// the pending keyboard and never produces a verdict or synchronous reply.
 	OpPermissionSettled Op = "permission_settled"
-	OpWebLoginLink      Op = "web_login_link"
-	OpWebCA             Op = "web_ca"
+	// OpAskSettled reports how a question of ask_register ended. Like
+	// permission_settled it only closes the card.
+	OpAskSettled   Op = "ask_settled"
+	OpWebLoginLink Op = "web_login_link"
+	OpWebCA        Op = "web_ca"
 	// OpSessionAlert notifies the human on the stub's attached non-board chat
 	// route about an out-of-band host session condition (such as model quota
 	// exhaustion) without invoking the model. Fire-and-forget.

@@ -239,7 +239,7 @@ func TestThreads_OfOneProcessCannotSettleEachOthersCard(t *testing.T) {
 		t.Fatal("registerPerm failed")
 	}
 	for _, thread := range []string{"two", ""} {
-		if _, got := b.Perms.takeOwned("abcde", &Stub{CLI: "t3", PID: 42, CWD: "/work", Thread: thread}, "allow"); got != permTakeRefused {
+		if _, got := b.Perms.takeOwned(ipc.PermissionSettledMsg{RequestID: "abcde", Outcome: "allow"}, &Stub{CLI: "t3", PID: 42, CWD: "/work", Thread: thread}); got != permTakeRefused {
 			t.Errorf("thread %q closed thread one's card: %v", thread, got)
 		}
 	}
@@ -248,6 +248,19 @@ func TestThreads_OfOneProcessCannotSettleEachOthersCard(t *testing.T) {
 	b.Routes.Claim(key, &Stub{ConnID: 99, CLI: "t3", PID: 42, CWD: "/work", Thread: "two"})
 	if recipient, ok := b.ownerRecipient(owner, key); ok {
 		t.Errorf("a tap on thread one's card would reach %+v", recipient)
+	}
+}
+
+func TestHelloAck_NamesThreadsOnlyToAnAdapterThatAsks(t *testing.T) {
+	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
+	defer b.Shutdown()
+	peer, done := peerPair(t, b)
+	defer done()
+	if err := peer.WriteJSON(ipc.HelloMsg{Op: ipc.OpHello, CLI: "claude", PID: 1, CWD: "/work", Capabilities: []string{"session_alert:1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if raw := string(readOp(t, peer, ipc.OpHelloAck)); !strings.Contains(raw, `"accepted_capabilities":["session_alert:1"]`) || strings.Contains(raw, "thread") {
+		t.Fatalf("an old adapter's ack changed: %s", raw)
 	}
 }
 

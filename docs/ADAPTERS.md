@@ -108,9 +108,9 @@ The socket carries request/response traffic **and** unsolicited broker pushes on
 The correct shape is **one dedicated reader task** that dispatches every frame by op, plus a pending-request map that wakes the right caller:
 
 - Ops that carry a correlation `id` — `tool_call`/`tool_result`, `fetch_queue`/`fetch_queue_result`, `retranscribe`/`retranscribe_result`, `observe`/`observe_result` — are matched on that id. Generate it yourself; the broker echoes it verbatim.
-- `ask_register`/`ask_registered`/`ask_result` are matched on `ask_id`; `permission_request`/`permission_verdict`/`permission_settled` on `request_id`. Claude Code derives that five-letter permission id from the corresponding transcript `tool_use_id`; other hosts may mint it differently.
+- `ask_register`/`ask_registered`/`ask_result`/`ask_settled` are matched on `ask_id`; `permission_request`/`permission_verdict`/`permission_settled` on `request_id`. Claude Code derives that five-letter permission id from the corresponding transcript `tool_use_id`; other hosts may mint it differently.
 - **`attach`/`attached`, `list_topics`/`topics_list`, and every op in the CLI-client section carry no correlation id** and are matched **by op alone**. Keep at most one of each in flight per connection. (An optional `id` may be added additively in a future version; until then, serialise them.)
-- On a compatible dialect, `release`, `inbound_delivered`, `permission_request`, `permission_settled`, and `bye` get **no reply on their normal path**. Do not await one — you will deadlock. An incompatible `release` or `inbound_delivered` is refused with `error`; your demux reader handles that unsolicited frame.
+- On a compatible dialect, `release`, `inbound_delivered`, `permission_request`, `permission_settled`, `ask_settled`, and `bye` get **no reply on their normal path**. Do not await one — you will deadlock. An incompatible `release` or `inbound_delivered` is refused with `error`; your demux reader handles that unsolicited frame.
 
 On a broker drop, wake every pending request with an error so the host CLI's tool calls don't hang.
 
@@ -475,7 +475,20 @@ The Claude adapter observes complete `tool_result` records appended after the pe
 
 A `permission_request` is closed after 30 minutes and an `ask` after 11. For a host that waits as long as it takes, send `"waits":true` in `permission_request` or `ask_register`. Such a prompt has no time limit and stays open while your connection is down. It is closed when your session leaves the chat (detached, taken over, process gone), and by a restart of C3, which does not wait for it.
 
-The broker keeps no prompt on disk. When your process is replaced, or C3 restarted, post again what your host still lists as pending, under the same id if you like; the old card is closed first. A `request_id` ends up in a button, so keep it under 50 bytes. An `ask_result` with `err` says that the card is gone, not that the question was answered.
+A tap settles nothing. The verdict or answer is pushed to you as usual and the card says “Sent”; when your connection is down the card keeps its buttons and the tapper is told that nothing was sent. **You report how every waiting prompt ended**, tapped or not:
+
+```json
+{"op":"permission_settled","request_id":"<same>","outcome":"not_run","reason":"T3 restarted"}
+{"op":"ask_settled","ask_id":"<same>","outcome":"accepted"}
+```
+
+- `permission_settled.outcome`: `allow` and `deny` (the card adds “in &lt;your host&gt;” unless that was the tap), `answered` (in the host, the verdict not known), `not_run`, or `unknown`.
+- `ask_settled.outcome`: `accepted` (the tapped answer counts), `answered` (in the host), `chat` (by a message typed in the chat), or `closed`. Any other value reads as `closed`.
+- `reason?` is a few words for `not_run` and `closed`.
+
+`ask_settled` gets no reply and is owner-bound like `permission_settled`: an unknown id, or another session's, changes nothing.
+
+The broker keeps no prompt on disk. When your process was replaced, C3 restarted, or your connection dropped, post again what your host still lists as pending, under the same id if you like; the old card is closed first. A `request_id` ends up in a button, so keep it under 50 bytes. An `ask_result` with `err` says that the card is gone, not that the question was answered.
 
 #### `retranscribe` → `retranscribe_result`
 

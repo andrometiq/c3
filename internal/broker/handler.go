@@ -308,6 +308,8 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.handlePermissionRequest(conn, stub, raw)
 		case ipc.OpPermissionSettled:
 			b.handlePermissionSettled(conn, stub, raw)
+		case ipc.OpAskSettled:
+			b.handleAskSettled(stub, raw)
 		case ipc.OpWebLoginLink:
 			b.handleWebLoginLink(conn)
 		case ipc.OpWebCA:
@@ -900,10 +902,10 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 	p := &pendingAsk{
 		askID: req.AskID, route: route, question: req.Question, options: req.Options,
 		multi: req.Multi, allowSkip: req.AllowSkip, selected: make([]bool, len(req.Options)),
-		owner: stub, waits: req.Waits,
+		owner: stub, waiting: waiting{waits: req.Waits},
 	}
 	if p.waits {
-		b.closeOrphanedAsks()
+		b.closeOrphanedAsks(p)
 	}
 	if !b.registerAsk(p) {
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{
@@ -935,10 +937,14 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 		})
 		return
 	}
-	if !b.Asks.publish(p, msgID) && p.cancelled.Load() {
-		b.renderRestartNotice(restartNotice{kind: "ask", id: p.askID, route: p.route, messageID: msgID, text: p.restartText()})
+	isPublished, isSettled := b.Asks.publish(p, msgID)
+	if !isPublished && p.cancelled.Load() {
+		b.renderRestartNotice(restartNotice{kind: "ask", id: p.askID, route: p.route, messageID: msgID, text: p.closed})
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: restartAskCancelled})
 		return
+	}
+	if isSettled {
+		b.closeAskCard(p)
 	}
 	log.Printf("ask REGISTERED chan=%s chat=%d topic=%s ask=%s opts=%d msg=%d",
 		route.Channel, route.ChatID, TopicKeyStr(route), req.AskID, len(req.Options), msgID)
@@ -1021,9 +1027,9 @@ func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
 	// the held set, so the requesting session is already in hand; deriving
 	// the owner later stamps whoever holds the route by then, which a force_steal
 	// in that window makes a DIFFERENT session (see pendingPerm.owner).
-	p := &pendingPerm{requestID: req.RequestID, route: *route, held: held, toolName: req.ToolName, preview: req.Preview, owner: stub, waits: req.Waits}
+	p := &pendingPerm{requestID: req.RequestID, route: *route, held: held, toolName: req.ToolName, preview: req.Preview, owner: stub, waiting: waiting{waits: req.Waits}}
 	if p.waits {
-		b.closeOrphanedPerms()
+		b.closeOrphanedPerms(p)
 	}
 	if !b.registerPerm(p) {
 		if b.prompts.draining.Load() {
@@ -1072,17 +1078,17 @@ func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 	if p.cancelled.Load() {
-		b.renderRestartNotice(restartNotice{kind: "permission", id: p.requestID, route: p.route, messageID: msgID, text: p.restartText()})
+		b.renderRestartNotice(restartNotice{kind: "permission", id: p.requestID, route: p.route, messageID: msgID, text: p.closed})
 		return
 	}
 	if settled, ok := b.Perms.publish(p, msgID); ok {
-		b.editPermMessage(settled.route, settled.requestID, settled.messageID, permSettledText(settled.toolName, settled.preview, settled.outcome, time.Now()), [][]c3types.Button{})
+		b.closePermCard(settled)
 		log.Printf("perm settled chan=%s chat=%d topic=%s id=%s tool=%s outcome=%s msg=%d",
 			settled.route.Channel, settled.route.ChatID, TopicKeyStr(settled.route), settled.requestID, settled.toolName, settled.outcome, settled.messageID)
 		return
 	}
 	if p.cancelled.Load() {
-		b.renderRestartNotice(restartNotice{kind: "permission", id: p.requestID, route: p.route, messageID: msgID, text: p.restartText()})
+		b.renderRestartNotice(restartNotice{kind: "permission", id: p.requestID, route: p.route, messageID: msgID, text: p.closed})
 		return
 	}
 	log.Printf("perm REGISTERED chan=%s chat=%d topic=%s id=%s tool=%s msg=%d",

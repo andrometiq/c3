@@ -1,24 +1,55 @@
 package broker
 
 import (
+	"cmp"
+	"encoding/json"
 	"log"
-	"slices"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/ipc"
 )
 
 // Prompts that wait (ipc.PermissionReq.Waits, ipc.AskRegisterReq.Waits): the
 // host behind them has no time limit, so neither the reaper nor the size cap
-// ends one. What ends one: a tap, a settle, a restart of C3, or its session
+// ends one. A tap doesn't either: the card says "Sent", and only the adapter's
+// settle says what came of it. A restart of C3 ends it, and so does its session
 // leaving the chat.
 
-const waitingOrphanedText = "⌛ Closed: its session is no longer connected here"
+const (
+	waitingClosedText   = "⌛ Closed. If this is still open, a new card follows."
+	waitingNotReadyText = "⏳ Not ready yet. Tap again."
+)
 
-// waitingLocked: the caller holds r.mu.
+// waiting is what a waiting prompt has beyond any other. The registry lock
+// guards all but editMu.
+type waiting struct {
+	waits  bool
+	sent   string     // the tap that was passed on, as the card names it
+	closed string     // the card's last body, once it is settled or closed
+	editMu sync.Mutex // orders the edits of the card; taken before the registry lock
+}
+
+// body is the card's text so far.
+func (w *waiting) body(prompt string) string {
+	if w.sent == "" {
+		return prompt
+	}
+	return prompt + "\n\n📨 Sent: " + w.sent
+}
+
+func waitingAwayText(owner *Stub) string {
+	return "⚠️ Not sent: " + surfaceLabel(owner.CLI) + " can't be reached now. Tap again later."
+}
+
+// waitingLocked lists the waiting prompts whose card is out. The caller holds
+// r.mu.
 func (r *permRegistry) waitingLocked() []*pendingPerm {
 	var out []*pendingPerm
 	for _, p := range r.m {
-		if p.waits {
+		if p.waits && p.messageID != 0 {
 			out = append(out, p)
 		}
 	}
@@ -28,7 +59,7 @@ func (r *permRegistry) waitingLocked() []*pendingPerm {
 func (r *askRegistry) waitingLocked() []*pendingAsk {
 	var out []*pendingAsk
 	for _, p := range r.m {
-		if p.waits {
+		if p.waits && p.messageID != 0 {
 			out = append(out, p)
 		}
 	}
@@ -43,47 +74,219 @@ func (b *Broker) isOrphaned(owner *Stub, held RouteKey) bool {
 	return !ok || !holder.IsAlive()
 }
 
-// closeOrphanedPerms closes the waiting prompts whose session is gone. It also
-// runs before a waiting prompt is registered: a replaced adapter process posts
-// the same request again, under the same id.
-func (b *Broker) closeOrphanedPerms() {
+// closeOrphanedPerms closes the waiting prompts whose session is gone, and the
+// one that next, about to be registered, asks again: an adapter posts what its
+// host still has open after its process was replaced, or after its connection
+// dropped with a verdict on it.
+func (b *Broker) closeOrphanedPerms(next *pendingPerm) {
 	b.Perms.mu.Lock()
-	// One whose card is still being sent has no message to edit: next time.
-	waiting := slices.DeleteFunc(b.Perms.waitingLocked(), func(p *pendingPerm) bool { return p.messageID == 0 })
+	waiting := b.Perms.waitingLocked()
 	b.Perms.mu.Unlock()
 	for _, p := range waiting {
-		if b.isOrphaned(p.owner, p.held) && b.Perms.deletePending(p) {
-			log.Printf("perm ORPHANED route=%s id=%s: its session left", routeKeyStr(p.route), p.requestID)
-			b.editPermMessage(p.route, p.requestID, p.messageID, permPromptText(p.toolName, p.preview)+"\n\n"+waitingOrphanedText, [][]c3types.Button{})
+		isAgain := next != nil && p.requestID == next.requestID && isOwner(p.owner, next.owner)
+		if (isAgain || b.isOrphaned(p.owner, p.held)) && b.Perms.deletePending(p) {
+			log.Printf("perm CLOSED route=%s id=%s again=%v", routeKeyStr(p.route), p.requestID, isAgain)
+			b.closePermCard(p)
 		}
 	}
 }
 
 // closeOrphanedAsks is closeOrphanedPerms for questions.
-func (b *Broker) closeOrphanedAsks() {
+func (b *Broker) closeOrphanedAsks(next *pendingAsk) {
 	b.Asks.mu.Lock()
-	// One whose card is still being sent has no message to edit: next time.
-	waiting := slices.DeleteFunc(b.Asks.waitingLocked(), func(p *pendingAsk) bool { return p.messageID == 0 })
+	waiting := b.Asks.waitingLocked()
 	b.Asks.mu.Unlock()
 	for _, p := range waiting {
-		if b.isOrphaned(p.owner, p.route) && b.Asks.deletePending(p) {
-			log.Printf("ask ORPHANED route=%s ask=%s: its session left", routeKeyStr(p.route), p.askID)
-			b.editAskMessage(p.route, p.askID, p.messageID, p.question+"\n\n"+waitingOrphanedText, [][]c3types.Button{})
+		isAgain := next != nil && p.askID == next.askID && isOwner(p.owner, next.owner)
+		if (isAgain || b.isOrphaned(p.owner, p.route)) && b.Asks.deletePending(p) {
+			log.Printf("ask CLOSED route=%s ask=%s again=%v", routeKeyStr(p.route), p.askID, isAgain)
+			b.closeAskCard(p)
 		}
 	}
 }
 
-// restartText is the card's body after a controlled restart cancelled it.
-func (p *pendingPerm) restartText() string {
+// sendWaitingVerdict passes a tap on. When nobody was there to take the verdict
+// the card keeps its buttons, and the next tap counts.
+func (b *Broker) sendWaitingVerdict(route RouteKey, cb *c3types.CallbackEvent, p *pendingPerm, recipient *Stub, behavior string) bool {
+	if !b.deliverPermVerdict(route, recipient, p.requestID, behavior) {
+		b.Perms.mu.Lock()
+		p.sent = ""
+		b.Perms.mu.Unlock()
+		b.answerPermCallback(route, cb.CallbackID, waitingAwayText(p.owner), true)
+		return false
+	}
+	b.answerPermCallback(route, cb.CallbackID, "📨 Sent", false)
+	p.editMu.Lock()
+	defer p.editMu.Unlock()
+	b.Perms.mu.Lock()
+	isOpen := b.Perms.m[p.requestID] == p // else the settle came first, and stands
+	text := p.body(permPromptText(p.toolName, p.preview))
+	b.Perms.mu.Unlock()
+	if isOpen {
+		b.editPermMessage(p.route, p.requestID, p.messageID, text, [][]c3types.Button{})
+	}
+	log.Printf("perm SENT route=%s id=%s tool=%s behavior=%s actor=%d", routeKeyStr(route), p.requestID, p.toolName, behavior, cb.Actor.UserID)
+	return true
+}
+
+// closePermCard writes the last body of a card that left the registry.
+func (b *Broker) closePermCard(p *pendingPerm) {
+	p.editMu.Lock()
+	defer p.editMu.Unlock()
+	b.editPermMessage(p.route, p.requestID, p.messageID, p.closed, [][]c3types.Button{})
+}
+
+// settledText is the card's last body. The caller holds the registry lock.
+func (p *pendingPerm) settledText(msg ipc.PermissionSettledMsg, at time.Time) string {
+	if !p.waits {
+		return permSettledText(p.toolName, p.preview, msg.Outcome, at)
+	}
+	host := surfaceLabel(p.owner.CLI)
+	inHost := " in " + host
+	if strings.EqualFold(p.sent, msg.Outcome) {
+		inHost = "" // the tap decided it
+	}
+	line := "🖥 Closed in " + host
+	switch msg.Outcome {
+	case "allow":
+		line = "✅ Allowed" + inHost
+	case "deny":
+		line = "❌ Denied" + inHost
+	case "answered":
+		line = "🖥 Answered in " + host
+	case "not_run":
+		line = "⏹ Not run"
+		if msg.Reason != "" {
+			line = "⏹ " + msg.Reason + ", not run"
+		}
+	}
+	return permPromptText(p.toolName, p.preview) + "\n\n" + line + " · " + at.Format("15:04")
+}
+
+// tapWaiting applies a tap to a waiting question. answer is what to send; nil
+// when a choice of several was only switched, or nothing changed.
+func (r *askRegistry) tapWaiting(askID string, route RouteKey, action askAction, idx int) (p *pendingAsk, answer *ipc.AskAnswer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p = r.m[askID]
+	if p == nil || !p.waits || p.route != route || r.drain != nil && r.drain.sealed.Load() {
+		return nil, nil
+	}
+	if p.sent != "" || p.messageID == 0 || action == askActionIndex && idx >= len(p.options) {
+		return p, nil
+	}
+	switch {
+	case action == askActionIndex && p.multi:
+		p.selected[idx] = !p.selected[idx]
+		return p, nil
+	case action == askActionIndex:
+		p.sent, p.accepted = p.options[idx], askAnsweredText(p.question, p.options[idx])
+		return p, &ipc.AskAnswer{Selected: []string{p.options[idx]}}
+	case action == askActionDone:
+		selected := selectedOptions(p)
+		p.sent, p.accepted = cmp.Or(strings.Join(selected, ", "), "nothing selected"), askDoneText(p.question, selected)
+		return p, &ipc.AskAnswer{Selected: selected}
+	default:
+		p.sent, p.accepted = "⏭ Skip", askSkippedText(p.question)
+		return p, &ipc.AskAnswer{Skipped: true}
+	}
+}
+
+func (b *Broker) resolveWaitingAsk(route RouteKey, recipient *Stub, p *pendingAsk, answer *ipc.AskAnswer) {
+	note := ""
+	if answer != nil && !b.deliverAskResult(route, recipient, p.askID, *answer) { // as in sendWaitingVerdict
+		b.Asks.mu.Lock()
+		p.sent = ""
+		b.Asks.mu.Unlock()
+		// The channel has answered the tap already, so the card has to say it.
+		note = "\n\n" + waitingAwayText(p.owner)
+	}
+	p.editMu.Lock()
+	defer p.editMu.Unlock()
+	b.Asks.mu.Lock()
+	isOpen := b.Asks.m[p.askID] == p && p.messageID != 0
+	text, buttons := p.body(p.question)+note, askKeyboardFor(p)
+	if p.sent != "" {
+		buttons = [][]c3types.Button{}
+	}
+	b.Asks.mu.Unlock()
+	if isOpen {
+		b.editAskMessage(p.route, p.askID, p.messageID, text, buttons)
+	}
+}
+
+func (b *Broker) closeAskCard(p *pendingAsk) {
+	p.editMu.Lock()
+	defer p.editMu.Unlock()
+	b.editAskMessage(p.route, p.askID, p.messageID, p.closed, [][]c3types.Button{})
+}
+
+// handleAskSettled closes a question's card with what its adapter says became
+// of it. Only the session that asked may.
+func (b *Broker) handleAskSettled(stub *Stub, raw []byte) {
+	if !b.prompts.begin(false) {
+		return
+	}
+	defer b.prompts.end()
+	var msg ipc.AskSettledMsg
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		log.Printf("ask settled: malformed: %v", err)
+		return
+	}
+	p, result := b.Asks.takeOwned(msg, stub)
+	log.Printf("ask settled ask=%s outcome=%q sender=%s result=%d", msg.AskID, msg.Outcome, permStubIdentity(stub), result)
+	if result == permTakeTaken {
+		b.closeAskCard(p)
+	}
+}
+
+// takeOwned is permRegistry.takeOwned for questions; publish does the edit of a
+// deferred one.
+func (r *askRegistry) takeOwned(msg ipc.AskSettledMsg, stub *Stub) (*pendingAsk, permTakeResult) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.m[msg.AskID]
+	if p == nil || p.closed != "" || r.drain != nil && r.drain.sealed.Load() {
+		return nil, permTakeMiss
+	}
+	if !isOwner(p.owner, stub) {
+		return nil, permTakeRefused
+	}
+	p.closed = p.settledText(msg)
+	if p.messageID == 0 {
+		return nil, permTakeDeferred
+	}
+	delete(r.m, msg.AskID)
+	return p, permTakeTaken
+}
+
+func (p *pendingAsk) settledText(msg ipc.AskSettledMsg) string {
+	line := "⏹ Closed"
+	switch {
+	case msg.Outcome == "accepted" && p.sent != "":
+		return p.accepted
+	case msg.Outcome == "accepted", msg.Outcome == "answered":
+		line = "🖥 Answered in " + surfaceLabel(p.owner.CLI)
+	case msg.Outcome == "chat":
+		line = "💬 Answered by a message here"
+	case msg.Reason != "":
+		line += ": " + msg.Reason
+	}
+	return p.question + "\n\n" + line
+}
+
+// closingText is the card's body when C3 closes it with no word of how it ended.
+// The caller holds the registry lock.
+func (p *pendingPerm) closingText() string {
 	if p.waits {
-		return permPromptText(p.toolName, p.preview) + "\n\n" + restartWaitingCancelled
+		return p.body(permPromptText(p.toolName, p.preview)) + "\n\n" + waitingClosedText
 	}
 	return permPromptText(p.toolName, p.preview) + "\n\n" + restartPermCancelled
 }
 
-func (p *pendingAsk) restartText() string {
+func (p *pendingAsk) closingText() string {
 	if p.waits {
-		return p.question + "\n\n" + restartWaitingCancelled
+		return p.body(p.question) + "\n\n" + waitingClosedText
 	}
 	return p.question + "\n\n" + restartAskCancelled
 }

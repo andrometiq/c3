@@ -64,6 +64,7 @@ const (
 	permAnswerGoneText          = "⌛ This permission prompt is no longer active — already answered or expired."
 	permAnswerWrongRouteText    = "⚠️ This prompt belongs to a different chat/topic — tap not processed."
 	permAnswerWrongMessageText  = "⚠️ This button is not the one this prompt was sent with — tap not processed."
+	permAnswerSentText          = "📨 Already sent — waiting to hear what came of it."
 	permAnswerOwnerChangedText  = "⚠️ The session that asked for this no longer holds this topic — verdict not delivered. Ask that session to request again."
 )
 
@@ -109,8 +110,7 @@ type pendingPerm struct {
 	// owns can never authorise anything.
 	owner *Stub
 
-	// waits: no time limit (ipc.PermissionReq.Waits); see waiting.go.
-	waits bool
+	waiting
 
 	// createdAt is when the perm was registered, stamped by register. The reaper
 	// expires perms older than permExpiryTTL; the size cap evicts the entry with
@@ -265,29 +265,35 @@ func (r *permRegistry) take(requestID string) (*pendingPerm, bool) {
 // takeOwned resolves a settle only for the session that registered the prompt.
 // A settle received before the keyboard send returns marks the entry in place;
 // setMessageID performs the eventual remove-and-edit.
-func (r *permRegistry) takeOwned(requestID string, stub *Stub, outcome string) (*pendingPerm, permTakeResult) {
+func (r *permRegistry) takeOwned(msg ipc.PermissionSettledMsg, stub *Stub) (*pendingPerm, permTakeResult) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.drain != nil && r.drain.sealed.Load() {
 		return nil, permTakeMiss
 	}
-	p, ok := r.m[requestID]
+	p, ok := r.m[msg.RequestID]
 	if !ok {
 		return nil, permTakeMiss
 	}
-	if p.owner == nil || stub == nil || (p.owner != stub && !isSameSession(p.owner, stub)) {
+	if !isOwner(p.owner, stub) {
 		return p, permTakeRefused
 	}
 	if p.settled {
 		return p, permTakeMiss
 	}
+	p.outcome = msg.Outcome
+	p.closed = p.settledText(msg, time.Now())
 	if p.messageID == 0 {
 		p.settled = true
-		p.outcome = outcome
 		return p, permTakeDeferred
 	}
-	delete(r.m, requestID)
+	delete(r.m, msg.RequestID)
 	return p, permTakeTaken
+}
+
+// isOwner reports whether stub is the session a prompt was asked for.
+func isOwner(owner, stub *Stub) bool {
+	return owner != nil && stub != nil && (owner == stub || isSameSession(owner, stub))
 }
 
 func (b *Broker) handlePermissionSettled(_ *ipc.Conn, stub *Stub, raw []byte) {
@@ -304,11 +310,13 @@ func (b *Broker) handlePermissionSettled(_ *ipc.Conn, stub *Stub, raw []byte) {
 		log.Printf("perm settled: permission_settled missing request id — dropping")
 		return
 	}
-	if msg.Outcome != "allow" && msg.Outcome != "unknown" {
+	switch msg.Outcome {
+	case "allow", "deny", "answered", "not_run", "unknown":
+	default:
 		log.Printf("perm settled id=%s: invalid outcome %q; coercing to unknown", msg.RequestID, msg.Outcome)
 		msg.Outcome = "unknown"
 	}
-	p, result := b.Perms.takeOwned(msg.RequestID, stub, msg.Outcome)
+	p, result := b.Perms.takeOwned(msg, stub)
 	switch result {
 	case permTakeMiss:
 		log.Printf("perm settled MISS id=%s: no active prompt", msg.RequestID)
@@ -319,7 +327,7 @@ func (b *Broker) handlePermissionSettled(_ *ipc.Conn, stub *Stub, raw []byte) {
 		log.Printf("perm settled DEFERRED chan=%s chat=%d topic=%s id=%s outcome=%s: keyboard send in flight",
 			p.route.Channel, p.route.ChatID, TopicKeyStr(p.route), msg.RequestID, msg.Outcome)
 	case permTakeTaken:
-		b.editPermMessage(p.route, msg.RequestID, p.messageID, permSettledText(p.toolName, p.preview, msg.Outcome, time.Now()), [][]c3types.Button{})
+		b.closePermCard(p)
 		log.Printf("perm settled chan=%s chat=%d topic=%s id=%s tool=%s outcome=%s msg=%d",
 			p.route.Channel, p.route.ChatID, TopicKeyStr(p.route), msg.RequestID, p.toolName, msg.Outcome, p.messageID)
 	}
@@ -427,7 +435,7 @@ func (b *Broker) resolvePerm(route RouteKey, cb *c3types.CallbackEvent) bool {
 		return false
 	}
 	defer b.prompts.end()
-	p, reason := b.Perms.takeCallback(requestID, route, cb.MessageID)
+	p, reason := b.Perms.takeCallback(requestID, behavior, route, cb.MessageID)
 	if p == nil {
 		b.answerPermCallback(route, cb.CallbackID, reason, false)
 		return false
@@ -445,7 +453,11 @@ func (b *Broker) resolvePerm(route RouteKey, cb *c3types.CallbackEvent) bool {
 	// between the two reads passed the check against the old holder and then wrote
 	// the verdict to the new one.
 	recipient, ok := b.ownerRecipient(p.owner, p.held)
+	if ok && p.waits {
+		return b.sendWaitingVerdict(route, cb, p, recipient, behavior)
+	}
 	if !ok {
+		b.Perms.deletePending(p) // a waiting prompt is still registered
 		log.Printf("perm STALE-OWNER chan=%s chat=%d topic=%s id=%s tool=%s actor=%d: route changed hands since the prompt was relayed — verdict NOT delivered",
 			route.Channel, route.ChatID, TopicKeyStr(route), requestID, p.toolName, cb.Actor.UserID)
 		b.answerPermCallback(route, cb.CallbackID, permAnswerOwnerChangedText, true)
@@ -502,17 +514,17 @@ func (b *Broker) answerPermCallback(route RouteKey, callbackID, text string, sho
 // Best-effort delivery: a disconnected recipient is logged, not fatal (CC simply
 // keeps waiting in the TUI). A nil recipient is refused — there is no session
 // this verdict has been shown to belong to.
-func (b *Broker) deliverPermVerdict(route RouteKey, recipient *Stub, requestID, behavior string) {
+func (b *Broker) deliverPermVerdict(route RouteKey, recipient *Stub, requestID, behavior string) (delivered bool) {
 	if recipient == nil {
 		log.Printf("perm deliver DROP chan=%s chat=%d topic=%s id=%s: no checked recipient — verdict not delivered",
 			route.Channel, route.ChatID, TopicKeyStr(route), requestID)
-		return
+		return false
 	}
 	conn, ok := recipient.ConnValue().(*ipc.Conn)
 	if !ok || conn == nil {
 		log.Printf("perm deliver DROP chan=%s chat=%d topic=%s id=%s: recipient cli=%s pid=%d disconnected — verdict not delivered",
 			route.Channel, route.ChatID, TopicKeyStr(route), requestID, recipient.CLI, recipient.PID)
-		return
+		return false
 	}
 	if err := conn.WriteJSON(ipc.PermissionVerdictMsg{
 		Op:        ipc.OpPermissionVerdict,
@@ -521,7 +533,9 @@ func (b *Broker) deliverPermVerdict(route RouteKey, recipient *Stub, requestID, 
 	}); err != nil {
 		log.Printf("perm deliver FAIL chan=%s chat=%d topic=%s id=%s: %v",
 			route.Channel, route.ChatID, TopicKeyStr(route), requestID, err)
+		return false
 	}
+	return true
 }
 
 // editPermMessage edits the perm's Telegram message to text + buttons.
@@ -628,7 +642,7 @@ func (b *Broker) sweepExpiredPerms() {
 		return
 	}
 	defer b.prompts.end()
-	b.closeOrphanedPerms()
+	b.closeOrphanedPerms(nil)
 	expired := b.Perms.sweepExpired(time.Now(), permExpiryTTL)
 	if len(expired) == 0 {
 		return

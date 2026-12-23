@@ -18,7 +18,6 @@ const (
 	restartPermRefused               = "C3 is restarting; new permission relays are paused. This request may still be waiting at the laptop."
 	restartAskCancelled              = "C3 is restarting; this request was cancelled — ask again."
 	restartPermCancelled             = "C3 is restarting; this permission relay was cancelled. The request may still be waiting at the laptop — cancel it there and ask again."
-	restartWaitingCancelled          = "C3 is restarting. If this is still open, it comes back as a new card."
 	restartPermTap                   = "C3 is restarting; this permission relay was cancelled. Check the requesting session."
 )
 
@@ -127,7 +126,7 @@ type restartNotice struct {
 	text      string
 	markup    c3types.Markup
 	owner     *Stub
-	autoReq   *autoRequest
+	editMu    *sync.Mutex // orders the edits of one card
 }
 
 func (b *Broker) cancelRestartPrompts() {
@@ -144,20 +143,24 @@ func (b *Broker) cancelRestartPromptsWithin(budget time.Duration) {
 	b.prompts.sealed.Store(true)
 	b.Asks.mu.Lock()
 	for id, p := range b.Asks.m {
+		if p.closed == "" {
+			p.closed = p.closingText()
+		}
 		p.cancelled.Store(true)
-		notices = append(notices, restartNotice{kind: "ask", id: id, route: p.route, messageID: p.messageID, text: p.restartText(), markup: c3types.MarkupNone, owner: p.owner})
+		notices = append(notices, restartNotice{kind: "ask", id: id, route: p.route, messageID: p.messageID, text: p.closed, markup: c3types.MarkupNone, owner: p.owner, editMu: &p.editMu})
 		delete(b.Asks.m, id)
 	}
 	b.Asks.mu.Unlock()
 	b.Perms.mu.Lock()
 	for id, p := range b.Perms.m {
 		if !p.settled {
+			p.closed = p.closingText()
 			p.cancelled.Store(true)
 			if b.Perms.cancelled == nil {
 				b.Perms.cancelled = make(map[string]RouteKey)
 			}
 			b.Perms.cancelled[id] = p.route
-			notices = append(notices, restartNotice{kind: "permission", id: id, route: p.route, messageID: p.messageID, text: p.restartText(), markup: c3types.MarkupNone})
+			notices = append(notices, restartNotice{kind: "permission", id: id, route: p.route, messageID: p.messageID, text: p.closed, markup: c3types.MarkupNone, editMu: &p.editMu})
 		}
 		delete(b.Perms.m, id)
 	}
@@ -181,7 +184,7 @@ func (b *Broker) cancelRestartPromptsWithin(budget time.Duration) {
 				messageID: r.messageID,
 				text:      text,
 				markup:    c3types.MarkupNative,
-				autoReq:   r,
+				editMu:    &r.editMu,
 			})
 		}
 	}
@@ -253,9 +256,9 @@ func (b *Broker) renderRestartNoticeContext(ctx context.Context, n restartNotice
 	if ctx.Err() != nil {
 		return
 	}
-	if n.autoReq != nil {
-		n.autoReq.editMu.Lock()
-		defer n.autoReq.editMu.Unlock()
+	if n.editMu != nil {
+		n.editMu.Lock()
+		defer n.editMu.Unlock()
 		if ctx.Err() != nil {
 			return
 		}
@@ -310,6 +313,7 @@ func (r *askRegistry) deletePending(p *pendingAsk) (removed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if removed = r.m[p.askID] == p; removed {
+		p.closed = p.closingText()
 		delete(r.m, p.askID)
 	}
 	return removed
@@ -318,19 +322,27 @@ func (r *permRegistry) deletePending(p *pendingPerm) (removed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if removed = r.m[p.requestID] == p; removed {
+		p.closed = p.closingText()
 		delete(r.m, p.requestID)
 	}
 	return removed
 }
-func (r *askRegistry) publish(p *pendingAsk, id int64) bool {
+
+// publish records the card's message. isSettled: the question was settled while
+// its card was on the way, so the card only needs its last body.
+func (r *askRegistry) publish(p *pendingAsk, id int64) (isPublished, isSettled bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.m[p.askID] != p || p.cancelled.Load() {
-		return false
+		return false, false
 	}
 	p.messageID = id
-	return true
+	if isSettled = p.closed != ""; isSettled {
+		delete(r.m, p.askID)
+	}
+	return true, isSettled
 }
+
 func (r *permRegistry) publish(p *pendingPerm, id int64) (*pendingPerm, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -362,7 +374,7 @@ func (r *askRegistry) takeRoute(id string, route RouteKey) (*pendingAsk, bool) {
 	delete(r.m, id)
 	return p, true
 }
-func (r *permRegistry) takeCallback(id string, route RouteKey, messageID int64) (*pendingPerm, string) {
+func (r *permRegistry) takeCallback(id, behavior string, route RouteKey, messageID int64) (*pendingPerm, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.drain != nil && r.drain.sealed.Load() {
@@ -377,6 +389,19 @@ func (r *permRegistry) takeCallback(id string, route RouteKey, messageID int64) 
 	}
 	if p.messageID != 0 && messageID != 0 && p.messageID != messageID {
 		return nil, permAnswerWrongMessageText
+	}
+	if p.waits {
+		if p.sent != "" {
+			return nil, permAnswerSentText
+		}
+		if p.messageID == 0 {
+			return nil, waitingNotReadyText
+		}
+		p.sent = "Allow"
+		if behavior == "deny" {
+			p.sent = "Deny"
+		}
+		return p, ""
 	}
 	delete(r.m, id)
 	return p, ""
