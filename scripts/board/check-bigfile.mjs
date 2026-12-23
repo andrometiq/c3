@@ -2,7 +2,7 @@
 // Big files on a board, browser check: the REAL Go board and upload routes (TestBoardBrowserHarness, whose fake agent
 // answers every line and fetches an uploaded file as a session would), C3's real shell and SDK, and headless Chromium.
 // A file over 20 MB goes up in pieces in a row of its own while other words and files go past it, and becomes one file
-// act; it survives a lost network and a reload; × takes it back.
+// act; it survives a lost network, a sign-out and a reload; × takes it back, and only it. What C3 says of a file shows.
 // Usage: check-bigfile.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import crypto from "node:crypto";
@@ -22,7 +22,7 @@ const report = (isPass, name, detail) => { results.push(isPass); console.log(`${
 
 // The network between the browser and C3: rate limits what the browser sends (bytes a second, 0: not at all), and it can
 // be down.
-const network = { rate: 0, isDown: false, port: 0, links: new Set() };
+const network = { rate: 0, isDown: false, isFull: false, port: 0, links: new Set() };
 const proxy = net.createServer((browser) => {
   if (network.isDown || !network.port) return browser.destroy();
   const c3 = net.connect(network.port, "127.0.0.1");
@@ -42,8 +42,8 @@ function cut() { network.isDown = true; for (const { browser, c3 } of [...networ
 
 const info = path.join(work, "harness.json");
 const inboundsPath = path.join(work, "inbounds.jsonl");
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
-  cwd: checkout, stdio: "ignore", env: { ...process.env, TMPDIR: work, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "300", C3_BOARD_HARNESS_INBOUNDS: inboundsPath, C3_BOARD_HARNESS_ORIGIN: origin },
+const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1", "-timeout=20m"], {
+  cwd: checkout, stdio: "ignore", env: { ...process.env, TMPDIR: work, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "900", C3_BOARD_HARNESS_INBOUNDS: inboundsPath, C3_BOARD_HARNESS_ORIGIN: origin },
 });
 for (let waited = 0; !fs.existsSync(info); waited += 200) {
   if (waited > 180000) throw new Error("the harness did not start");
@@ -93,7 +93,7 @@ try {
   /** The rows of big files in the open sheet: name line, words, foot, and whether × shows. */
   const bigRows = () => evaluate(`[...document.querySelectorAll("#chat-lines .msg.big")].map((row) => ({ name: row.querySelector(".label").textContent, text: row.querySelector(".body")?.textContent ?? "",
     foot: row.querySelector(".meta").textContent, quoted: row.querySelector(".quoted")?.textContent ?? "", isDroppable: !row.querySelector(".drop").hidden }))`);
-  async function until(check, what, ms = 15000) {
+  async function until(check, what, ms = 40000) {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(40)) { const found = await check().catch(() => false); if (found) return found; }
     throw new Error(`timed out waiting for ${what}; rows ${JSON.stringify(await bigRows().catch(() => null))}, error "${await text("chat-error").catch(() => "")}"`);
   }
@@ -111,7 +111,7 @@ try {
     const [act] = await fileActs(name);
     const fetched = act && inbounds().find((line) => line.fetched === act.id);
     return fetched && { act, inbound: inbounds().find((line) => line.MessageID === act.id), isIntact: fetched.sha256 === sums[name] };
-  }, `${name} to reach the session`, 40000);
+  }, `${name} to reach the session`, 90000);
   async function shot(name) {
     if (!shots) return;
     fs.mkdirSync(shots, { recursive: true });
@@ -140,10 +140,30 @@ try {
     await sleep(150);
   }
   const percent = (row) => Number(/(\d+)%/.exec(row.foot)?.[1] ?? 0);
+  /** × of the row whose text has words, by a real press. */
+  async function drop(words) {
+    await evaluate(`(() => { for (const row of document.querySelectorAll("#chat-lines .msg.big")) row.querySelector(".drop").toggleAttribute("data-press", row.textContent.includes(${JSON.stringify(words)})); return true; })()`);
+    await click("#chat-lines .msg.big .drop[data-press]");
+  }
+  const stored = () => fs.readdirSync(work, { recursive: true }).filter((name) => /uploads\/files\/up-/.test(name));
+  /** Answers the page's requests to pattern by answer(request): how to fail or fulfil it, or nothing to let it through. */
+  async function intercept(pattern, answer) {
+    await send("Fetch.enable", { patterns: [{ urlPattern: pattern, requestStage: "Request" }] });
+    const stop = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      const { errorReason, ...response } = answer(params.request) ?? {};
+      const how = errorReason ? "failRequest" : response.responseCode ? "fulfillRequest" : "continueRequest";
+      send(`Fetch.${how}`, { requestId: params.requestId, ...(errorReason ? { errorReason } : response) }).catch(() => {});
+    });
+    return async () => { stop(); await send("Fetch.disable"); };
+  }
+  const isOver = async () => { const rows = await bigRows(); return rows.every((row) => row.foot.startsWith("Not sent")) && [rows]; };
   const notes = () => evaluate(`Object.keys(localStorage).filter((key) => key.startsWith("c3-upload:")).length`);
   async function step(name, run) {
     try { const [isPass, detail] = await run(); report(isPass, name, detail); } catch (error) { report(false, name, error.message); }
-    Object.assign(network, { rate: 0, isDown: false });
+    Object.assign(network, { rate: 0, isDown: false, isFull: false });
+    for (const name of Object.keys(sums)) fs.rmSync(path.join(work, name), { force: true }); // they add up, and /tmp is often memory
+    for (const name of stored()) fs.rmSync(path.join(work, name), { force: true });
   }
 
   await load("1");
@@ -275,6 +295,205 @@ try {
     return [isIntact && !waiting.isDroppable && act.text === "said after the reload" && (await fileActs("Last word.mp4")).length === 1 && await notes() === 0, `C3 has it all and its act is lost: × ${waiting.isDroppable ? "still offered" : "gone"}; said again after a reload with nothing picked, once, "${act.text}"; intact ${isIntact}`];
   });
 
+  await step("twice", async () => {
+    await load("1");
+    const file = makeFile("Twice.mp4", 21 * MIB);
+    await type("only once said");
+    await pick(file, file);
+    await click("#chat-send");
+    await until(async () => (await fileActs("Twice.mp4")).length === 2 && !(await bigRows()).length, "both acts", 120000);
+    const captions = (await fileActs("Twice.mp4")).map((act) => act.text ?? "");
+    return [captions.join("|") === "only once said|" && await notes() === 0, `one file twice in a tray -> 2 acts, captions ${JSON.stringify(captions)}`];
+  });
+
+  await step("unheard", async () => {
+    const outcomes = [];
+    for (const how of ["no network", "signed out"]) {
+      const name = `Unheard, ${how}.mp4`, words = `words, ${how}`;
+      await load("1");
+      if (how === "no network") cut(); else await send("Network.clearBrowserCookies");
+      await type(words);
+      await pick(makeFile(name, 21 * MIB));
+      await click("#chat-send");
+      const before = await untilRow((row) => row.foot === (how === "no network" ? "connection lost, trying again" : "waiting for you to sign in"), "C3 not to hear of it", 40000);
+      network.isDown = false;
+      await send("Network.setCookie", { ...cookies[0], url: origin });
+      await load("1");
+      const left = await untilRow((row) => row.name.includes(name), "its row after the reload");
+      const notice = await text("toast");
+      if (how === "no network") { // a new pick brings the words back, × does too
+        await pick(path.join(work, name));
+        await click("#chat-send");
+        const { act } = await delivered(name);
+        outcomes.push([left.text === words && notice.includes(name) && act.text === words, `${before.foot} -> after a reload "${left.foot}", picked again it went with "${act.text}"`]);
+      } else {
+        await drop(name);
+        await until(async () => !(await bigRows()).length, "the row to go");
+        const box = await text("chat-text");
+        await evaluate(`document.getElementById("chat-text").value = "", true`);
+        outcomes.push([left.text === words && notice.includes(name) && box === words && await notes() === 0, `${before.foot} -> after signing in here "${left.foot}", × put "${box}" back`]);
+      }
+    }
+    return [outcomes.every(([isPass]) => isPass), outcomes.map(([, detail]) => detail).join("; ")];
+  });
+
+  await step("panel", async () => {
+    await load("1");
+    network.rate = 1 * MIB;
+    await pick(makeFile("Under way.mp4", 24 * MIB));
+    await click("#chat-send");
+    await untilRow((row) => percent(row) >= 4, "some to go");
+    await send("Network.clearBrowserCookies");
+    cut();
+    network.isDown = false;
+    const line = await until(async () => { const now = await evaluate(`document.getElementById("session").textContent`); return now.startsWith("Signed out") && now; }, "the panel to say so", 40000);
+    await send("Network.setCookie", { ...cookies[0], url: origin });
+    network.rate = 0;
+    const { isIntact } = await delivered("Under way.mp4");
+    return [line.includes("another tab") && isIntact, `signed out with a file under way -> "${line}"; signed in elsewhere it went on; intact ${isIntact}`];
+  });
+
+  await step("× old row", async () => {
+    await load("1");
+    const file = makeFile("Again.mp4", 24 * MIB);
+    network.rate = 6 * MIB;
+    let isRefused = false;
+    const stop = await intercept("*/files/up-*", ({ method }) => {
+      if (method !== "PATCH" || isRefused || !network.isFull) return undefined;
+      isRefused = true;
+      return { responseCode: 507, responseHeaders: [{ name: "Upload-Error", value: "no_space" }] };
+    });
+    await pick(file);
+    await click("#chat-send");
+    await untilRow((row) => percent(row) >= 15, "some to go");
+    network.isFull = true;
+    const refused = await untilRow((row) => row.foot.startsWith("Not sent"), "the refusal");
+    await stop();
+    network.rate = 3 * MIB;
+    await pick(file);
+    await click("#chat-send");
+    await until(async () => (await bigRows()).some((row) => percent(row) >= 25), "the second to go on");
+    await drop("Not sent");
+    await sleep(1500);
+    network.rate = 0;
+    const [rows] = await until(isOver, "an end", 120000);
+    return [rows.length === 0 && (await delivered("Again.mp4")).isIntact, `"${refused.foot}"; sent again, × on the old row -> ${rows.length ? `"${rows[0].foot}"` : "the new one arrived"}`];
+  });
+
+  await step("× refused", async () => {
+    let isRefused = false;
+    const stop = await intercept("*/files/up-*", ({ method }) => {
+      if (method !== "PATCH" || isRefused || !stored().length) return undefined;
+      isRefused = true;
+      return { responseCode: 507, responseHeaders: [{ name: "Upload-Error", value: "no_space" }] };
+    });
+    const before = stored().length;
+    await pick(makeFile("Alone.mp4", 21 * MIB));
+    await click("#chat-send");
+    await untilRow((row) => row.foot.startsWith("Not sent"), "the refusal");
+    const during = stored().length;
+    await drop("Alone.mp4");
+    await until(async () => stored().length === before, "C3 to drop it");
+    await stop();
+    return [during === before + 1, `a refused file alone: × takes C3's ${during - before} file too`];
+  });
+
+  await step("× again", async () => {
+    network.rate = 4 * MIB;
+    const file = makeFile("Taken back.mp4", 24 * MIB);
+    await pick(file);
+    await click("#chat-send");
+    await untilRow((row) => percent(row) >= 15, "some to go");
+    let lost = 0;
+    const stop = await intercept("*/files/up-*", ({ method }) => (method === "DELETE" && lost < 2 ? (lost++, { errorReason: "ConnectionReset" }) : undefined));
+    await drop("Taken back.mp4");
+    await pick(file, file);
+    await click("#chat-send");
+    await sleep(4000);
+    network.rate = 0;
+    const [rows] = await until(isOver, "an end", 120000);
+    await stop();
+    const acts = await fileActs("Taken back.mp4");
+    return [lost === 2 && rows.length === 0 && acts.length === 2, `×, its removal lost ${lost} times, the same file twice again -> ${rows.length ? `"${rows[0].foot}"` : `${acts.length} acts`}`];
+  });
+
+  await step("true words", async () => {
+    const file = makeFile("Changed.mp4", 21 * MIB);
+    await pick(file);
+    await sleep(1200);
+    fs.writeFileSync(file, crypto.randomBytes(21 * MIB)); // the device can't read what was picked any more
+    await click("#chat-send");
+    const unreadable = await untilRow((row) => row.foot.startsWith("Not sent"), "the refusal");
+    await drop("Changed.mp4");
+    let times = 0;
+    const stop = await intercept("*/file", () => (times++ < 2 ? { responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" }], body: Buffer.from('{"error":"rate"}').toString("base64") } : undefined));
+    await pick(makeFile("Rate.mp4", 21 * MIB));
+    await click("#chat-send");
+    const rate = await untilRow((row) => !row.foot.startsWith("sending"), "the word on the rate", 20000);
+    const { isIntact } = await delivered("Rate.mp4");
+    await stop();
+    return [unreadable.foot === "Not sent: this device can’t read the file. Choose it again." && rate.foot === "too many messages this minute, trying again" && isIntact, `"${unreadable.foot}"; "${rate.foot}", then it went`];
+  });
+
+  await step("two left", async () => {
+    await load("1");
+    network.rate = 3 * MIB;
+    await type("older words");
+    const file = makeFile("Left A.mp4", 24 * MIB);
+    await pick(file, makeFile("Left B.mp4", 24 * MIB));
+    await click("#chat-send");
+    await until(async () => (await bigRows()).filter((row) => percent(row) >= 3).length === 2, "both to go");
+    await load("1");
+    await until(async () => (await bigRows()).length === 2, "both rows");
+    const notice = await text("toast");
+    await drop("Left B.mp4");
+    network.rate = 0;
+    await type("newer words");
+    await pick(file);
+    await click("#chat-send");
+    const { act } = await delivered("Left A.mp4"), box = await text("chat-text");
+    await evaluate(`document.getElementById("chat-text").value = "", true`);
+    return [notice.includes("Left A.mp4") && notice.includes("Left B.mp4") && act.text === "newer words" && box === "older words", `"${notice}"; the first again with "${act.text}" puts "${box}" back in the box`];
+  });
+
+  await step("plain HTTP", async () => { // neither locks nor hashes
+    const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(Navigator.prototype, "locks", { get() {} }); Object.defineProperty(Crypto.prototype, "subtle", { get() {} });` });
+    await load("1");
+    network.rate = 4 * MIB;
+    const before = stored().length;
+    const file = makeFile("Plain.mp4", 24 * MIB);
+    await pick(file);
+    await click("#chat-send");
+    await untilRow((row) => percent(row) >= 15, "some to go");
+    await load("1");
+    const left = await untilRow((row) => row.foot.startsWith("Not finished"), "the row of what was cut off");
+    await pick(file);
+    await click("#chat-send");
+    await until(async () => (await bigRows()).some((row) => percent(row) > 0), "it to start over");
+    await until(async () => stored().length === before + 1, "C3 to drop the old half");
+    network.rate = 0;
+    const { isIntact } = await delivered("Plain.mp4");
+    await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    return [left.foot === "Not finished. Choose the same file again to send it." && isIntact, `"${left.foot}"; it starts over, and C3 drops the old half; intact ${isIntact}`];
+  });
+
+  await step("C3's word", async () => {
+    await load("1");
+    const [{ id }] = await fileActs("Rate.mp4"), notice = "🗑 1 file never opened by a session";
+    const isShown = () => evaluate(`[...document.querySelectorAll("#chat-lines .msg")].some((row) => row.checkVisibility() && row.textContent.includes(${JSON.stringify(notice)}))`);
+    fs.appendFileSync(control, `answer plan ${id} ${notice}\n`);
+    await until(isShown, "the notice in the file's thread");
+    fs.appendFileSync(control, "flood plan\n");
+    await until(async () => !(await log()).some((entry) => entry.id === id), "the file's line to leave the log", 40000);
+    fs.appendFileSync(control, `answer plan ${id} ${notice}\n`);
+    await until(async () => (await log()).some((entry) => entry.text === notice && entry.part === "general"), "the notice after its line left");
+    await click("#chat-close");
+    await click("#status");
+    await click("#talk");
+    await until(isShown, "the notice in the general chat");
+    return [true, "the notice of an unopened file shows in the file's thread, and in the general chat once the file's line left the log"];
+  });
+
   await step("part gone", async () => {
     await load("2");
     network.rate = 2 * MIB;
@@ -293,6 +512,36 @@ try {
     await click("#talk");
     const row = await untilRow((each) => each.name.includes("On part 2.mp4"), "its row on the general chat");
     return [onOne === 0 && row.foot.startsWith("Not finished"), `part 2 left the page -> on part 1 ${onOne} rows, in the general chat "${row.foot}"`];
+  });
+
+  await step("part goes", async () => {
+    await load("1");
+    network.rate = 2 * MIB;
+    await pick(makeFile("As part 1 goes.mp4", 24 * MIB));
+    await click("#chat-send");
+    await untilRow((row) => percent(row) >= 10, "some of it to go");
+    const bare = path.join(work, "bare.html");
+    fs.writeFileSync(bare, `<!doctype html><html><body><h1 data-c3-part="9">Another</h1><script>c3.threads();</script></body></html>`);
+    fs.appendFileSync(control, `page plan ${bare}\n`);
+    await until(() => inFrame(`!document.querySelector('[data-c3-part="1"]')`), "part 1 to leave the page");
+    network.rate = 0;
+    const { act } = await delivered("As part 1 goes.mp4");
+    return [act.part === "general", `part 1 left the page while its file went up -> the file is on "${act.part}", where its row was`];
+  });
+
+  await step("closed", async () => {
+    await openChat("9");
+    network.rate = 2 * MIB;
+    await type("for a board that closes");
+    const before = stored().length;
+    await pick(makeFile("Closing.mp4", 24 * MIB));
+    await click("#chat-send");
+    await untilRow((row) => percent(row) >= 10, "some of it to go");
+    await evaluate(`fetch(location.pathname + "/close", { method: "POST" }).then((r) => r.status)`);
+    const row = await untilRow((each) => each.foot.startsWith("Not sent"), "the refusal", 30000);
+    await drop("Closing.mp4");
+    await until(async () => stored().length === before, "C3 to drop it");
+    return [row.foot === "Not sent: the board is read-only." && await text("chat-text") === "for a board that closes", `"${row.foot}"; × put "${await text("chat-text")}" back, nothing left at C3`];
   });
   report(errors.length === 0, "errors", `${errors.length} errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 } catch (error) {

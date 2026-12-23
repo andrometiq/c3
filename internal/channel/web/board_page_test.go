@@ -26,13 +26,13 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	shell := readPage(t, "board.js")
 	// Allowed property sinks are shell-only non-HTML properties: text, ARIA/form state, canvas 2D drawing
 	// (lineCap/lineJoin/lineWidth/fillStyle/strokeStyle), lazy image hints (loading/decoding/alt — shell constants only),
-	// SSE media flags (has_media/media_mime) on log entries, and a big file's own record (fingerprint/over/end/messageID/row).
+	// SSE media flags (has_media/media_mime) on log entries, and a big file's own record (fingerprint/over/end/messageID/row/registered).
 	allowed := map[string]bool{"textContent": true, "title": true, "hidden": true, "mode": true, "src": true, "typing": true, "holder": true, "rev": true,
 		"disabled": true, "ariaPressed": true, "checked": true, "value": true, "placeholder": true, "scrollTop": true, "ariaLabel": true,
 		"ariaBusy": true, "width": true, "height": true, "fillStyle": true, "ariaExpanded": true, "lineWidth": true, "lineJoin": true, "lineCap": true,
 		"strokeStyle": true, "lineDashOffset": true, "srcObject": true, "muted": true, "playsInline": true, "preload": true, "ariaControlsElements": true,
 		"loading": true, "decoding": true, "alt": true, "has_media": true, "media_mime": true, "href": true, "download": true, "ariaLive": true,
-		"fingerprint": true, "over": true, "end": true, "messageID": true, "row": true}
+		"fingerprint": true, "over": true, "end": true, "messageID": true, "row": true, "registered": true}
 	for _, match := range regexp.MustCompile(`\.([A-Za-z_$][\w$]*)\s*=[^=]`).FindAllStringSubmatch(shell, -1) {
 		if !allowed[match[1]] {
 			t.Errorf("board.js assigns .%s, which is not an allowed sink", match[1])

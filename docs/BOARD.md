@@ -221,8 +221,9 @@ unless `upload` says otherwise), in a row of its own that holds nothing up: word
 it. The row shows how far it is, its speed and the time left, carries on by itself after a lost network or a new
 sign-in, and becomes the file's line once all of it is in. Its × stops it, removes what C3 has of it and puts its words
 back in the box; once all is in, it goes. A reload asks first. Afterwards a cut-off file has a row on its part (on
-`general` when the page has lost the part) and a notice: choosing the same file again carries on, its × removes what C3
-has. As in the web chat, only one page shows it, and it goes after 24 hours. A picture sent this way has no preview, and
+`general` when the page has lost the part) with its words, and a notice: choosing the same file again carries on with them
+(over plain HTTP it starts over), its × removes what C3 has. As in the web chat, only one page shows it, and it goes after
+24 hours. A picture sent this way has no preview, and
 the agent gets a `document`. C3 keeps such a file until a session opened it, 14 days at most. Before it goes, C3 says
 so in answer to the file's line, or in the owner's direct chat with the bot when the board is read-only; with neither, it
 stays.

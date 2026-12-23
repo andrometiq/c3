@@ -795,6 +795,14 @@ func (host *harnessHost) control(line string) {
 		}
 		return
 	}
+	if verb == "answer" { // C3 or the session answers a line: argument is "<id> <text>"
+		idText, text, _ := strings.Cut(argument, " ")
+		id, _ := strconv.ParseInt(idText, 10, 64)
+		if _, err := host.c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: board.Number, ReplyTo: &id, Text: text}); err != nil {
+			host.t.Logf("harness: answer %d: %v", id, err)
+		}
+		return
+	}
 	if verb == "say" { // the session says argument on the board
 		if _, err := host.c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: board.Number, Text: argument}); err != nil {
 			host.t.Logf("harness: say %q: %v", argument, err)
