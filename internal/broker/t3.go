@@ -452,7 +452,7 @@ func (b *Broker) t3Holder(key RouteKey) (identity, name string) {
 	return t3Identity(stub), surfaceLabel(stub.CLI)
 }
 
-func t3Identity(stub *Stub) string { return fmt.Sprintf("%s %d %s", stub.CLI, stub.PID, stub.CWD) }
+func t3Identity(stub *Stub) string { return stub.identity().String() }
 
 // folderOf is the folder of the session that has a topic, else of the last one that had it, or "".
 func (b *Broker) folderOf(key RouteKey) (folder string) {
