@@ -35,8 +35,9 @@ still running or has given up, and recovery runs before the call itself. The
 identity is then cached for the life of the process.
 
 So a conversation gets its topic back however it was resumed: `codex resume` at
-once, `/resume` inside Codex at its first C3 tool call, because Codex starts a
-second conversation's adapter only then. A topic stays with its conversation on
+once, `/resume` inside Codex at its first C3 tool call at the latest, because
+Codex starts a second conversation's adapter then, or earlier when another
+adapter's search asks about it. A topic stays with its conversation on
 `/new`; it does not follow the window.
 
 Codex before 0.159 can't say which adapter a thread runs. There only a tool call

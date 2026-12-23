@@ -382,7 +382,8 @@ func (a *adapter) startSessionRecover(epoch *sessionRecoverEpoch) {
 // learnThreadID takes the thread id Codex stamps on every tool call: the exact
 // thread, with no question asked. When it is the first answer, recovery starts
 // over on this connection, whether the startup question is still open or has
-// ended without one, and the returned gate opens once the topic is back.
+// ended without one. The returned gate opens once the topic is back; every call
+// waits on it, so none overtakes the recovery.
 func (a *adapter) learnThreadID(req mcp.Request) <-chan struct{} {
 	call, ok := req.(*mcp.CallToolRequest)
 	if !ok || codexForwardConfigFromEnv().ThreadID != "" {
@@ -396,13 +397,16 @@ func (a *adapter) learnThreadID(req mcp.Request) <-chan struct{} {
 	// one can't see the id and still think it is current.
 	a.rcmu.Lock()
 	defer a.rcmu.Unlock()
-	if !a.adoptThreadID(id) {
-		return nil
+	isFirst := a.adoptThreadID(id)
+	if isFirst {
+		log.Printf("recover-session: thread=%s named by a tool call", id)
 	}
-	log.Printf("recover-session: thread=%s named by a tool call", id)
 	old := a.recoverEpoch
-	if old == nil || !old.started {
-		return nil // the connection's own recovery is still to start, and will use the id
+	if old == nil || !old.started && a.currentConn() == nil {
+		return nil // no broker to overtake, and one that never answers the hello would hold the call for good
+	}
+	if !isFirst || !old.started {
+		return old.gate // the connection's own recovery uses the id
 	}
 	epoch := newSessionRecoverEpoch(old.parent, old.conn)
 	epoch.started = true

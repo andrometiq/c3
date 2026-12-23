@@ -48,8 +48,8 @@ func TestMain(m *testing.M) {
 // stand-in broker and a stand-in model: every adapter it starts must name the
 // thread that Codex started it for. No account, no terminal, nothing sent out.
 func TestInstalledCodexNamesTheRightThread(t *testing.T) {
-	if testing.Short() {
-		t.Skip("starts the installed Codex")
+	if os.Getenv("C3_LIVE_CODEX") == "" {
+		t.Skip("starts the installed Codex; set C3_LIVE_CODEX=1 to run it (docs/OPERATIONS.md)")
 	}
 	rig := newLiveCodex(t)
 

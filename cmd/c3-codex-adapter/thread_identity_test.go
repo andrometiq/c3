@@ -244,6 +244,87 @@ func TestToolCallSettlesTheThreadAndRecoversItsTopic(t *testing.T) {
 	}
 }
 
+// While the topic is on its way back, a call the owner stops never goes out, and
+// a second call doesn't overtake the recovery.
+func TestToolCallsWaitForTheRecoveryOrAreStopped(t *testing.T) {
+	a, broker, ctx := recoverTestAdapter(t, "")
+	go a.brokerReader(ctx)
+	select {
+	case <-a.identityGate():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the startup question never ended")
+	}
+	clientSide, serverSide := mcp.NewInMemoryTransports()
+	go func() { _ = a.buildMCPServer().Run(ctx, serverSide) }()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "codex", Version: "0"}, nil).Connect(ctx, clientSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(ctx context.Context, params *mcp.CallToolParams) <-chan error {
+		params.Meta = mcp.Meta{"threadId": ownThread}
+		done := make(chan error, 1)
+		go func() { _, err := session.CallTool(ctx, params); done <- err }()
+		return done
+	}
+
+	stoppable, stop := context.WithCancel(ctx)
+	defer stop()
+	stopped := call(stoppable, &mcp.CallToolParams{Name: "reply", Arguments: map[string]any{"text": "hello"}})
+	if raw, ok := broker.next(t, 5*time.Second); !ok || frameOp(t, raw) != ipc.OpRecoverSession {
+		t.Fatalf("first frame = %s, want the recovery", raw)
+	}
+	second := call(ctx, &mcp.CallToolParams{Name: "topics"})
+	stop()
+	if err := <-stopped; err == nil {
+		t.Fatal("the stopped call succeeded")
+	}
+	if raw, ok := broker.next(t, 300*time.Millisecond); ok {
+		t.Fatalf("sent before the topic was back: %s", raw)
+	}
+
+	if err := broker.WriteJSON(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, ok := broker.next(t, 5*time.Second); !ok || frameOp(t, raw) != ipc.OpListTopics {
+		t.Fatalf("after the recovery = %s, want only the second call", raw)
+	}
+	if err := broker.WriteJSON(ipc.TopicsListMsg{Op: ipc.OpTopicsList}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A broker that takes the connection but never answers the hello must not hold
+// a call: it is answered at once, as without a broker.
+func TestToolCallIsNotHeldByASilentBroker(t *testing.T) {
+	a, broker, ctx := recoverTestAdapter(t, "")
+	a.adoptThreadID(ownThread)
+	conn := a.rawConn()
+	a.prepareSessionRecoverForConn(ctx, conn) // as connectBroker leaves it until the hello is answered
+	a.bmu.Lock()
+	a.connHelloPending = true
+	a.bmu.Unlock()
+
+	clientSide, serverSide := mcp.NewInMemoryTransports()
+	go func() { _ = a.buildMCPServer().Run(ctx, serverSide) }()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "codex", Version: "0"}, nil).Connect(ctx, clientSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	result, err := session.CallTool(bounded, &mcp.CallToolParams{
+		Meta: mcp.Meta{"threadId": ownThread}, Name: "reply", Arguments: map[string]any{"text": "hello"}})
+	if err != nil || !result.IsError {
+		t.Fatalf("reply = %+v, %v, want an error result at once", result, err)
+	}
+	if raw, ok := broker.next(t, 100*time.Millisecond); ok {
+		t.Fatalf("sent to a broker that hasn't answered: %s", raw)
+	}
+}
+
 func TestToolCallNeverReplacesAKnownThread(t *testing.T) {
 	t.Setenv("C3_CODEX_THREAD_ID", "")
 	a := newAdapter()

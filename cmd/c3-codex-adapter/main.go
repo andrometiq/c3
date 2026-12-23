@@ -1278,7 +1278,8 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 			if recovered := a.learnThreadID(req); recovered != nil {
 				select {
 				case <-recovered:
-				case <-ctx.Done():
+				case <-ctx.Done(): // the owner stopped the call: it must not go out now
+					return nil, ctx.Err()
 				}
 			}
 			return next(ctx, method, req)

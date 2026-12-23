@@ -204,8 +204,10 @@ func TestCodexForward_AllSuccess_AcksInOrder(t *testing.T) {
 	second := ipc.InboundMsg{Op: ipc.OpInbound, Covered: 2, Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 2, Text: "second"}}
 	rawFirst, _ := json.Marshal(first)
 	rawSecond, _ := json.Marshal(second)
-	a.handleInbound(rawFirst)
-	a.handleInbound(rawSecond)
+	go func() { // the peer has no buffer: the first ack can hold up the second message until it is read below
+		a.handleInbound(rawFirst)
+		a.handleInbound(rawSecond)
+	}()
 
 	ack1, got1 := readDeliveredAck(t, peer, 3*time.Second)
 	if !got1 {

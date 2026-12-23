@@ -120,6 +120,8 @@ prefer lists. A reaction on a message (C3's own `react` included) makes Telegram
 
 - `make ci` green: the hook alone doesn't cross-build the release targets. After a change to
   `scripts/live-matrix/` or `cmd/c3-claude-adapter/testdata/`, `scripts/ci.sh python` too.
+- After a change to `cmd/c3-codex-adapter`, or a new Codex release: `C3_LIVE_CODEX=1 go test -count=1 -run TestInstalledCodex
+  ./cmd/c3-codex-adapter`. It runs the installed Codex in a scratch home with a stand-in model, no account.
 - A secrets scan over the push (for example `gitleaks git --log-opts=origin/master..HEAD`).
 - Grep the diff and the commit messages (`git log -p origin/master..HEAD`) for personal names, home
   paths, hostnames and IPs, account ids and downstream project names: the repository is public, and
