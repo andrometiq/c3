@@ -21,8 +21,8 @@ func RouteKeyFor(channel string, chatID int64, topicID *int64) RouteKey {
 	return key
 }
 
-// CloneRouteRef copies route, its topic id included.
-func CloneRouteRef(route ipc.RouteRef) ipc.RouteRef {
+// cloneRouteRef copies route, its topic id included.
+func cloneRouteRef(route ipc.RouteRef) ipc.RouteRef {
 	copy := route
 	if route.TopicID != nil {
 		topicID := *route.TopicID
@@ -35,7 +35,7 @@ func CloneRouteRef(route ipc.RouteRef) ipc.RouteRef {
 func CloneRouteRefs(routes []ipc.RouteRef) []ipc.RouteRef {
 	cloned := make([]ipc.RouteRef, 0, len(routes))
 	for _, route := range routes {
-		cloned = append(cloned, CloneRouteRef(route))
+		cloned = append(cloned, cloneRouteRef(route))
 	}
 	return cloned
 }

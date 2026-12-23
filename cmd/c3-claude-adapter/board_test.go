@@ -144,7 +144,7 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 func TestQuietBoardReclaimUpdatesTheHeldSet(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
-	a.setRouteState([]ipc.RouteRef{boardTestTopic}, &boardTestTopic)
+	a.holdRoutes([]ipc.RouteRef{boardTestTopic}, &boardTestTopic)
 	resp, _ := json.Marshal(ipc.RecoverSessionResp{
 		Op: ipc.OpRecoverSessionResult, Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestTopic,
 	})

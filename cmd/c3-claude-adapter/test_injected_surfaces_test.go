@@ -13,7 +13,7 @@ func TestInjectedMarkerSingleRouteFetchAndPreview(t *testing.T) {
 	a := newAdapter()
 	topic := int64(42)
 	route := ipc.RouteRef{Channel: "test-inject", ChatID: -1, TopicID: &topic}
-	a.setRouteState([]ipc.RouteRef{route}, &route)
+	a.holdRoutes([]ipc.RouteRef{route}, &route)
 	for _, synthetic := range []bool{false, true} {
 		in := c3types.Inbound{Channel: route.Channel, ChatID: route.ChatID, TopicID: &topic, Text: "sample", TestInjected: synthetic}
 		if got := a.OriginTag(&in); got != "" {

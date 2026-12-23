@@ -233,7 +233,7 @@ type adapter struct {
 
 func newAdapter() *adapter {
 	a := &adapter{
-		Session:   adaptercore.NewSession(),
+		Session:   adaptercore.NewSession("desktop"),
 		obPending: map[string]chan ipc.ObserveResp{},
 	}
 	a.ErrorPrefix = "Error: "
@@ -517,7 +517,7 @@ func (a *adapter) fireRecover(ctx context.Context, stableID, cwd string) {
 			return
 		}
 		if resp.Channel != channel.BoardChannelName { // a topic-less board would replay as a DM attach
-			a.RememberAttach(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
+			a.RememberAttach(adaptercore.RememberedIdentityReq(cwd, resp.Channel, resp.ChatID, resp.TopicID, resp.Group))
 		}
 		log.Printf("recover-session: re-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
 		if text := renderDesktopRecoverNotice(resp); text != "" {

@@ -419,7 +419,7 @@ func TestRecoverBroker_OrdinaryRestartReplayKeepsClaimWithoutResumeNotice(t *tes
 				wantBrokerID = entry.StableSessionID
 			}
 			topicA := int64(281)
-			a.rememberAttachForIdentity(adaptercore.RememberedIdentityReq("/projects/a", -100, &topicA, "main"), stamp)
+			a.stampAttachFor(adaptercore.RememberedIdentityReq("/projects/a", "telegram", -100, &topicA, "main"), stamp)
 			setTestOutputRoute(a, "topic-a")
 
 			if !a.recoverBroker(ctx) {
@@ -481,7 +481,7 @@ func TestRecoverBroker_AttachBeforeIdentityReplayAndReregisters(t *testing.T) {
 	})
 
 	topicA := int64(281)
-	a.rememberAttachForIdentity(adaptercore.RememberedIdentityReq("/projects/a", -100, &topicA, "main"), "")
+	a.stampAttachFor(adaptercore.RememberedIdentityReq("/projects/a", "telegram", -100, &topicA, "main"), "")
 	setTestOutputRoute(a, "topic-a")
 	writeIdentityHandoff(t, "spawn", "conversation-a", 10)
 	establishSettledIdentity(a, sessionhandoff.Entry{
@@ -539,7 +539,7 @@ func TestRecoverBroker_IdentitySwitchSkipsStaleReplayAndPreservesAttachments(t *
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
 	topicA := int64(281)
-	a.rememberAttach(adaptercore.RememberedIdentityReq("/projects/a", -100, &topicA, "main"))
+	a.stampAttach(adaptercore.RememberedIdentityReq("/projects/a", "telegram", -100, &topicA, "main"))
 	setTestOutputRoute(a, "topic-a")
 
 	if !a.recoverBroker(ctx) {
@@ -597,7 +597,7 @@ func TestRecoverBroker_UnsettledTimeoutDoesNotReplayPreviousConversation(t *test
 	}
 
 	topicA := int64(281)
-	a.rememberAttach(adaptercore.RememberedIdentityReq("/projects/a", -100, &topicA, "main"))
+	a.stampAttach(adaptercore.RememberedIdentityReq("/projects/a", "telegram", -100, &topicA, "main"))
 	setTestOutputRoute(a, "topic-a")
 	a.RouteMu.Lock()
 	stamp := a.lastAttachStableID
@@ -642,7 +642,7 @@ func TestReconnectIdentitySwitch_DoesNotBlockBrokerReaderDispatch(t *testing.T) 
 	establishSettledIdentity(a, sessionhandoff.Entry{
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-a"})
+	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-a"})
 	setTestOutputRoute(a, "topic-a")
 
 	adapterSide, brokerSide := net.Pipe()
@@ -797,7 +797,7 @@ func TestReconnectSupersededSwitchFallsBackToReregistration(t *testing.T) {
 	establishSettledIdentity(a, sessionhandoff.Entry{
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
-	a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-a"}, "conversation-a")
+	a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-a"}, "conversation-a")
 
 	// Hold switch execution after restore has decided A→B, then model a
 	// concurrent hook/recovery settling B before that scheduled switch runs.
@@ -841,7 +841,7 @@ func TestSwitchWatch_ReopensGateAndRefires(t *testing.T) {
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
 	setTestOutputRoute(a, "old-topic")
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "old-topic"})
+	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "old-topic"})
 
 	oldGate := a.identityGate()
 	oldEpoch := a.identityEpoch()
@@ -1003,7 +1003,7 @@ func TestPendingRecoverNotice_DroppedOnEpochChange(t *testing.T) {
 			StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 		})
 		setTestOutputRoute(a, "old-topic")
-		a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "old-topic"})
+		a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "old-topic"})
 		a.setPendingRecoverNotice(`📨 Re-attached to "old-topic"`)
 
 		a.checkForIdentitySwitch(ctx)

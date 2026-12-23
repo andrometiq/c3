@@ -317,7 +317,7 @@ func TestResumedSessionReconnectKeepsResumedIdentity(t *testing.T) {
 	broker := newRecoveryBroker(t, a)
 	resumedB := sessionhandoff.Entry{StableSessionID: "B", TranscriptPath: current, Source: "resume", UnixNano: 20}
 	establishSettledIdentity(a, resumedB)
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-b"})
+	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-b"})
 
 	a.restoreSessionAfterReconnect(ctx)
 

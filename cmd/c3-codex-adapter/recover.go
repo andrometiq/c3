@@ -539,7 +539,7 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 			return // a detach superseded this recovery's route snapshot
 		}
 		if resp.Channel != channel.BoardChannelName { // a topic-less board would replay as a DM attach
-			a.RememberAttachLocked(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
+			a.RememberAttachLocked(adaptercore.RememberedIdentityReq(cwd, resp.Channel, resp.ChatID, resp.TopicID, resp.Group))
 		}
 		// Route state becomes visible only AFTER the replay identity above is
 		// remembered (same goroutine): once the session can name its topic, a

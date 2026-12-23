@@ -42,7 +42,7 @@ func detachRoutes(t *testing.T, a *adapter, peer *brokerPeer, target string, res
 	}
 	if target != "" {
 		data, _ := json.Marshal(resp)
-		a.dispatchReleaseResult(data)
+		a.onReleased(data)
 	}
 	select {
 	case result := <-done:
@@ -119,7 +119,7 @@ func TestDetachReconnectForgetsReleasedRoutes(t *testing.T) {
 					t.Errorf("unsafe replay: %+v", replay)
 				}
 				if tc.output.Channel == "web" {
-					if replay.Target != "web" {
+					if replay.Channel != "web" || replay.Target != "" {
 						t.Errorf("wrong surviving route: %+v", replay)
 					}
 				} else if replay.TopicID == nil || *replay.TopicID != tid || replay.ChatID != topic.ChatID || replay.Group != topic.Group {
@@ -238,7 +238,7 @@ func TestDetachThenReattachDoesNotDeliverReleasedInput(t *testing.T) {
 	a.Pending["attached"] = make(chan ipc.ToolResultMsg, 1)
 	a.PendingMu.Unlock()
 	raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, Routes: []ipc.RouteRef{web}, Output: &web})
-	a.dispatchAttached(raw)
+	a.onAttached(raw)
 	enqueueRecord(a, "telegram", 2, "late old input", "late")
 	enqueueRecord(a, "web", 3, "new input", "new")
 	a.deliveryMu.Unlock()
@@ -269,16 +269,16 @@ func TestReconnectReplaysConfirmedRoutesWithOutputLast(t *testing.T) {
 	a.RememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Expr: "+web", Steal: true})
 	a.SetRouteState([]ipc.RouteRef{web, topic}, &web)
 	a.replayLastAttach()
-	for _, target := range []string{"", "web"} {
+	for _, channelName := range []string{"telegram", "web"} {
 		raw, ok := peer.next(t, time.Second)
 		var req ipc.AttachReq
 		if !ok || json.Unmarshal(raw, &req) != nil {
 			t.Fatalf("missing replay: %s", raw)
 		}
-		if !req.Add || !req.Replay || req.Steal || req.Target != target {
+		if !req.Add || !req.Replay || req.Steal || req.Channel != channelName || req.Target != "" {
 			t.Fatalf("wrong replay: %+v", req)
 		}
-		if target == "" && (req.TopicID == nil || *req.TopicID != tid || req.ChatID != topic.ChatID) {
+		if channelName == "telegram" && (req.TopicID == nil || *req.TopicID != tid || req.ChatID != topic.ChatID) {
 			t.Fatalf("topic identity lost: %+v", req)
 		}
 	}
@@ -348,7 +348,7 @@ func TestDetachRejectsLateReplayResponse(t *testing.T) {
 			detachRoutes(t, a, peer, target, resp)
 			// A replay written before release can still have its response in flight.
 			raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, Routes: []ipc.RouteRef{topic, web}, Output: &topic})
-			a.dispatchAttached(raw)
+			a.onAttached(raw)
 			if a.CurrentTopicName() == topic.Name || len(a.Routes) != len(resp.Routes) {
 				t.Fatal("late replay response restored released route")
 			}

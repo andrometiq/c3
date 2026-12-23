@@ -278,7 +278,7 @@ type codexForwardState struct {
 
 func newAdapter() *adapter {
 	a := &adapter{
-		Session:   adaptercore.NewSession(),
+		Session:   adaptercore.NewSession("codex"),
 		fqAck:     map[string]bool{},
 		rsPending: map[*ipc.Conn]chan ipc.RecoverSessionResp{},
 		forwardCh: make(chan codexForwardReq, 256),
@@ -431,15 +431,15 @@ func (a *adapter) brokerReader(ctx context.Context) {
 		case ipc.OpToolResult:
 			a.DispatchToolResult(raw)
 		case ipc.OpAttached:
-			a.dispatchAttached(raw)
+			a.onAttached(raw)
 		case ipc.OpReleaseResult:
-			a.dispatchReleaseResult(raw)
+			a.onReleased(raw)
 		case ipc.OpSetOutputRouteResult:
 			a.DispatchSetOutputRouteResult(raw)
 		case ipc.OpTopicsList:
 			a.DispatchTopicsList(raw)
 		case ipc.OpFetchQueueResult:
-			a.dispatchFetchQueueResult(raw)
+			a.onFetched(raw)
 		case ipc.OpRetranscribeResult:
 			a.DispatchRetranscribeResult(raw)
 		case ipc.OpRecoverSessionResult:
@@ -594,7 +594,7 @@ func (a *adapter) clearBrokerDownAdvisory() {
 // Best-effort — failures are logged and not surfaced. The Replay flag tells the
 // broker to suppress the on-attach welcome (a bounce isn't a user-initiated
 // attach). The broker's AttachedMsg response flows back through brokerReader →
-// dispatchAttached; no pending channel is registered for a replay, so it's
+// onAttached; no pending channel is registered for a replay, so it's
 // simply absorbed. The point is to re-claim the route, not to confirm.
 func (a *adapter) replayLastAttach() {
 	a.RouteMu.Lock()
@@ -611,10 +611,10 @@ func (a *adapter) replayLastAttach() {
 			if route.Channel == channel.BoardChannelName || (a.OutputRoute != nil && adaptercore.RouteKeyFor(route.Channel, route.ChatID, route.TopicID) == adaptercore.RouteKeyFor(a.OutputRoute.Channel, a.OutputRoute.ChatID, a.OutputRoute.TopicID)) {
 				continue
 			}
-			requests = append(requests, rememberedRouteReq(a.LastAttach.CWD, route))
+			requests = append(requests, adaptercore.RememberedIdentityReq(a.LastAttach.CWD, route.Channel, route.ChatID, route.TopicID, route.Group))
 		}
 		if a.OutputRoute != nil && a.OutputRoute.Channel != channel.BoardChannelName {
-			requests = append(requests, rememberedRouteReq(a.LastAttach.CWD, *a.OutputRoute))
+			requests = append(requests, adaptercore.RememberedIdentityReq(a.LastAttach.CWD, a.OutputRoute.Channel, a.OutputRoute.ChatID, a.OutputRoute.TopicID, a.OutputRoute.Group))
 		}
 	}
 	if conn := a.currentConn(); conn != nil {
@@ -630,15 +630,6 @@ func (a *adapter) replayLastAttach() {
 	}
 }
 
-func rememberedRouteReq(cwd string, route ipc.RouteRef) ipc.AttachReq {
-	req := adaptercore.RememberedIdentityReq(cwd, route.ChatID, route.TopicID, route.Group)
-	req.Channel = route.Channel
-	if route.Channel == "web" {
-		req.Target = "web"
-	}
-	return req
-}
-
 // applyReleaseLocked replaces only route-owned state with the broker's surviving
 // set. Call with RouteMu held, including across the release-all write, so replay
 // cannot snapshot a claim and write it after that claim was released.
@@ -650,7 +641,7 @@ func (a *adapter) applyReleaseLocked(routes []ipc.RouteRef, output *ipc.RouteRef
 	}
 	a.LastAttach = nil
 	if output != nil && output.Channel != channel.BoardChannelName {
-		a.RememberAttachLocked(rememberedRouteReq(cwd, *output))
+		a.RememberAttachLocked(adaptercore.RememberedIdentityReq(cwd, output.Channel, output.ChatID, output.TopicID, output.Group))
 	}
 	if len(routes) == 0 {
 		a.ClearRouteStateLocked()
@@ -865,7 +856,7 @@ func (a *adapter) forwardStatusNotice(text string) {
 	}
 }
 
-func (a *adapter) dispatchAttached(raw []byte) {
+func (a *adapter) onAttached(raw []byte) {
 	a.DispatchAttached(raw, func(attached ipc.AttachedMsg, asked bool) {
 		routes, output := adaptercore.AttachedRoutes(attached)
 		a.RouteMu.Lock()
@@ -887,7 +878,7 @@ func (a *adapter) dispatchAttached(raw []byte) {
 	})
 }
 
-func (a *adapter) dispatchReleaseResult(raw []byte) {
+func (a *adapter) onReleased(raw []byte) {
 	a.DispatchReleaseResult(raw, func(resp ipc.ReleaseResp) {
 		a.RouteMu.Lock()
 		a.applyReleaseLocked(resp.Routes, resp.Output)
@@ -1435,9 +1426,9 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 	}
 }
 
-// dispatchFetchQueueResult routes a broker FetchQueueResp back to the waiting
+// onFetched routes a broker FetchQueueResp back to the waiting
 // toolFetchQueue call by request ID.
-func (a *adapter) dispatchFetchQueueResult(raw []byte) {
+func (a *adapter) onFetched(raw []byte) {
 	var resp ipc.FetchQueueResp
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return

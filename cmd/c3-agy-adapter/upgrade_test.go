@@ -67,7 +67,7 @@ func TestUpgradeResumeRoundTrip_PreservesPushEndpointAndRoutes(t *testing.T) {
 	tid := int64(42)
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "dev", Group: "main"}
 	a.SetRouteState([]ipc.RouteRef{route}, &route)
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &tid, Group: "main"})
+	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &tid, Group: "main"})
 	a.push = pushEndpoint{
 		lsAddress:      "127.0.0.1:46323",
 		csrfToken:      "csrf-secret-xyz",
@@ -270,7 +270,7 @@ func TestReplayLastAttach_RefreshesStaleCWD(t *testing.T) {
 	a := newAdapter()
 	a.conn = ipc.NewConn(clientSide)
 	tid := int64(281)
-	a.rememberAttach(ipc.AttachReq{
+	a.stampAttach(ipc.AttachReq{
 		Op:      ipc.OpAttach,
 		CWD:     "/old/.gemini/config/plugins/c3",
 		TopicID: &tid,

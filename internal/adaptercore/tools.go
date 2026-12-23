@@ -42,7 +42,7 @@ func (s *Session) CallTool(ctx context.Context, conn *ipc.Conn, name string, arg
 		if res.Error != nil {
 			return s.ToolError(res.Error.Message)
 		}
-		return ResultFromMap(res.Result)
+		return resultFromMap(res.Result)
 	}
 }
 
@@ -53,8 +53,15 @@ func (s *Session) Attach(ctx context.Context, conn *ipc.Conn, req ipc.AttachReq,
 	if conn == nil {
 		return ipc.AttachedMsg{}, s.ToolError("broker reconnecting — retry attach in a moment")
 	}
+	s.RouteMu.Lock()
 	ch := s.expect("attached")
-	if err := conn.WriteJSON(req); err != nil {
+	err := conn.WriteJSON(req)
+	if err == nil {
+		s.attachesOlder = s.attachesSent
+		s.attachesSent++
+	}
+	s.RouteMu.Unlock()
+	if err != nil {
 		s.AbandonPending("attached", ch)
 		return ipc.AttachedMsg{}, s.ToolError("broker write: " + err.Error())
 	}
@@ -70,6 +77,9 @@ func (s *Session) Attach(ctx context.Context, conn *ipc.Conn, req ipc.AttachReq,
 	case <-expired:
 		return ipc.AttachedMsg{}, s.ToolError("attach timeout")
 	case res := <-ch:
+		if res.Error != nil {
+			return ipc.AttachedMsg{}, s.ToolError("attach: " + res.Error.Message)
+		}
 		attached, _ := res.Result["_attached"].(ipc.AttachedMsg)
 		return attached, nil
 	}
@@ -112,9 +122,10 @@ func (s *Session) Detach(ctx context.Context, conn *ipc.Conn, brokerProtocol int
 	return TextResult("detached successfully")
 }
 
-// ReleaseAll releases every route at the broker, which does not answer that,
-// and forgets them and the attach to replay. also forgets, under RouteMu and
-// before the routes go, what a host keeps with them; it may be nil.
+// ReleaseAll releases every route at the broker, which does not answer that, and
+// forgets them, with the attach to replay: a reconnect must not claim back a
+// route released on purpose. also forgets, under RouteMu and before the routes
+// go, what a host keeps with them; it may be nil.
 func (s *Session) ReleaseAll(conn *ipc.Conn, also func()) error {
 	if err := conn.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease}); err != nil {
 		return err

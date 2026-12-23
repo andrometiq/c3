@@ -52,7 +52,7 @@ func IsBareAttachReq(req ipc.AttachReq) bool {
 }
 
 // RememberedIdentityReq builds the AttachReq to remember for a route that
-// resolved to a concrete identity, addressing a topic by its stable id + group
+// resolved to a concrete identity on channelName, addressing a topic by its stable id + group
 // (NOT by name + group). A name+non-default-group replay can't re-claim across
 // groups: attachByName's step-1 searches only the default group, and its
 // otherGroupHits step excludes same-group hits — so a default-group-name replay
@@ -63,8 +63,11 @@ func IsBareAttachReq(req ipc.AttachReq) bool {
 // (ipc.AttachReq.ChatID): a replay whose group resolves to a DIFFERENT chat than
 // the topic lived in is refused instead of binding a same-id thread in the wrong
 // chat.
-func RememberedIdentityReq(cwd string, chatID int64, topicID *int64, group string) ipc.AttachReq {
-	req := ipc.AttachReq{Op: ipc.OpAttach, CWD: cwd}
+func RememberedIdentityReq(cwd, channelName string, chatID int64, topicID *int64, group string) ipc.AttachReq {
+	req := ipc.AttachReq{Op: ipc.OpAttach, CWD: cwd, Channel: channelName}
+	if channelName == "web" {
+		return req // The web chat has no topic either, but is no DM: its channel names it.
+	}
 	if topicID == nil {
 		req.Target = "dm" // DM has no topic; replay by target, not by a "dm" name.
 		return req
@@ -87,7 +90,7 @@ func ResolvedAttachReq(req ipc.AttachReq, attached ipc.AttachedMsg) ipc.AttachRe
 	if !IsBareAttachReq(req) {
 		return req
 	}
-	return RememberedIdentityReq(req.CWD, attached.ChatID, attached.TopicID, attached.Group)
+	return RememberedIdentityReq(req.CWD, attached.Channel, attached.ChatID, attached.TopicID, attached.Group)
 }
 
 func argStringList(v any) []string {

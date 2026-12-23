@@ -53,7 +53,7 @@ func TestOriginTag(t *testing.T) {
 		{"a topic that is not held", []ipc.RouteRef{testTopic, testWeb}, &c3types.Inbound{Channel: "telegram", ChatID: -100}, "[telegram] "},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			s := NewSession()
+			s := NewSession("test")
 			s.SetRouteState(test.routes, &test.routes[0])
 			if got := s.OriginTag(test.in); got != test.want {
 				t.Fatalf("origin tag=%q, want %q", got, test.want)
@@ -65,7 +65,7 @@ func TestOriginTag(t *testing.T) {
 // A steal is confirmed by a person, once: replayed, it would evict whoever
 // holds the route by then.
 func TestRememberedAttachNeverSteals(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	s.RememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "c3", TopicID: &testTopicID, Steal: true})
 	got := s.LastAttach
 	if got == nil || got.Steal || got.Name != "c3" || got.TopicID == nil || *got.TopicID != testTopicID {
@@ -79,7 +79,7 @@ func TestAttachedRoutesAreHeld(t *testing.T) {
 		"a broker that names one route":      {OK: true, Channel: "telegram", ChatID: -100, TopicID: &testTopicID, Name: "c3"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := NewSession()
+			s := NewSession("test")
 			caller := s.expect("attached")
 			s.DispatchAttached(frame(t, msg), nil)
 			requireAnswered(t, caller)
@@ -91,7 +91,7 @@ func TestAttachedRoutesAreHeld(t *testing.T) {
 }
 
 func TestAttachAnswerIsHeldBeforeItsCallerContinues(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	caller := s.expect("attached")
 	var asked []bool
 	hold := func(_ ipc.AttachedMsg, byCaller bool) {
@@ -113,17 +113,17 @@ func TestRejectedReplayIsLogged(t *testing.T) {
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
-	s := NewSession()
+	s := NewSession("test")
 	s.SetRouteState([]ipc.RouteRef{testTopic}, &testTopic)
 	s.DispatchAttached(frame(t, ipc.AttachedMsg{Err: "held elsewhere"}), nil)
-	if !strings.Contains(logs.String(), "held elsewhere") || len(s.Routes) != 1 {
+	if !strings.Contains(logs.String(), "test: ") || !strings.Contains(logs.String(), "held elsewhere") || len(s.Routes) != 1 {
 		t.Fatalf("log=%q routes=%+v, want the refusal logged and the routes kept", logs.String(), s.Routes)
 	}
 }
 
 // A caller that gave up has told its agent so; the state must match that.
 func TestLateRouteAnswersChangeNothing(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	s.SetRouteState([]ipc.RouteRef{testTopic, testWeb}, &testWeb)
 	s.DispatchReleaseResult(frame(t, ipc.ReleaseResp{OK: true, Routes: []ipc.RouteRef{testTopic}, Output: &testTopic}), nil)
 	s.DispatchSetOutputRouteResult(frame(t, ipc.SetOutputRouteResp{OK: true, Output: &testTopic}))
@@ -133,7 +133,7 @@ func TestLateRouteAnswersChangeNothing(t *testing.T) {
 }
 
 func TestRouteAnswersAreHeld(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	s.SetRouteState([]ipc.RouteRef{testTopic, testWeb}, &testWeb)
 	caller := s.expect("set_output_route_result")
 	s.DispatchSetOutputRouteResult(frame(t, ipc.SetOutputRouteResp{OK: true, Output: &testTopic}))
@@ -152,7 +152,7 @@ func TestRouteAnswersAreHeld(t *testing.T) {
 // A broker error names no request, so it fails only the calls an older broker
 // may not know.
 func TestBrokerErrorFailsOnlyRouteChanges(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	release, output, tool := s.expect("release_result"), s.expect("set_output_route_result"), s.expect("7")
 	s.FailPendingRouteResults("unsupported op")
 	for _, caller := range []chan ipc.ToolResultMsg{release, output} {
@@ -169,11 +169,21 @@ func TestBrokerErrorFailsOnlyRouteChanges(t *testing.T) {
 	}
 }
 
+func TestTranscriptReachesItsCaller(t *testing.T) {
+	s := NewSession("test")
+	caller, other := make(chan ipc.RetranscribeResp, 1), make(chan ipc.RetranscribeResp, 1)
+	s.Retranscribes["7"], s.Retranscribes["8"] = caller, other
+	s.DispatchRetranscribeResult(frame(t, ipc.RetranscribeResp{ID: "7", Text: "hello"}))
+	if len(caller) != 1 || len(other) != 0 || (<-caller).Text != "hello" {
+		t.Fatal("the transcript did not reach the caller that asked for it, and only that one")
+	}
+}
+
 func TestPeekCountsWithoutTaking(t *testing.T) {
 	adapterSide, brokerSide := net.Pipe()
 	defer adapterSide.Close()
 	defer brokerSide.Close()
-	s := NewSession()
+	s := NewSession("test")
 	acked := make(chan bool, 1)
 	go func() {
 		raw, err := ipc.NewConn(brokerSide).ReadFrame()

@@ -148,7 +148,7 @@ func TestReplayLastAttach_ResendsLastAttachWithReplayFlag(t *testing.T) {
 	a.bmu.Unlock()
 
 	tid := int64(914)
-	a.rememberAttach(ipc.AttachReq{
+	a.stampAttach(ipc.AttachReq{
 		Op:      ipc.OpAttach,
 		CWD:     "/projects/c3",
 		Name:    "c3",

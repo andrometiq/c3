@@ -184,7 +184,7 @@ func (a *adapter) fireRecoverEpoch(ctx context.Context, stableID, cwd string, ep
 			return
 		}
 		if resp.Channel != channel.BoardChannelName { // a topic-less board would replay as a DM attach
-			a.RememberAttach(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
+			a.RememberAttach(adaptercore.RememberedIdentityReq(cwd, resp.Channel, resp.ChatID, resp.TopicID, resp.Group))
 		}
 		log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
 		if text := renderGrokRecoverNotice(resp); text != "" {

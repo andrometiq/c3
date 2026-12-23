@@ -620,7 +620,7 @@ func TestDispatchAttached_RefreshesCapabilitiesAndToolAttachDedupesGuidance(t *t
 		t.Fatalf("toolAttach omitted guidance for switched channel:\n%s", text2)
 	}
 	if got := a.capsOrDefault().Channel; got != "web" {
-		t.Fatalf("dispatchAttached did not refresh helloAck.Capabilities: got %q, want web", got)
+		t.Fatalf("onAttached did not refresh helloAck.Capabilities: got %q, want web", got)
 	}
 }
 

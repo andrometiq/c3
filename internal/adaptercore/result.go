@@ -11,7 +11,8 @@ func TextResult(text string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
 }
 
-// ErrorResult is a failed tool call; msg tells the agent why.
+// ErrorResult is a failed tool call; msg tells the agent why. It is not a
+// protocol error, which the model may never see: this it can read and act on.
 func ErrorResult(msg string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		IsError: true,
@@ -19,12 +20,12 @@ func ErrorResult(msg string) *mcp.CallToolResult {
 	}
 }
 
-// ResultFromMap converts a broker-returned result map into a CallToolResult. The
+// resultFromMap converts a broker-returned result map into a CallToolResult. The
 // broker always returns the standard MCP shape
 // `{"content":[{"type":"text","text":…}]}` (internal/broker/dispatch.go mcpText),
 // never a top-level "text" key, so each content element becomes an SDK text
 // block. The JSON dump is only for a result without usable "content".
-func ResultFromMap(result map[string]any) *mcp.CallToolResult {
+func resultFromMap(result map[string]any) *mcp.CallToolResult {
 	if result == nil {
 		return TextResult("")
 	}

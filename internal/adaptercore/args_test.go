@@ -24,6 +24,12 @@ func TestBareAttachIsRememberedAsWhatItResolvedTo(t *testing.T) {
 	if got.Target != "dm" || got.Name != "" || got.TopicID != nil {
 		t.Fatalf("bare→DM remembered %+v, want {Target:dm}", got)
 	}
+
+	// The web chat has no topic either; as a DM it would come back on another channel.
+	got = ResolvedAttachReq(bare, ipc.AttachedMsg{OK: true, Channel: "web", ChatID: 42, Name: "web"})
+	if got.Channel != "web" || got.Target != "" || got.Name != "" {
+		t.Fatalf("bare→web remembered %+v, want {Channel:web}", got)
+	}
 }
 
 func TestExplicitAttachIsRememberedVerbatim(t *testing.T) {

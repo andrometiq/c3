@@ -52,7 +52,7 @@ func TestRecoverBroker_SwitchedConversationWhileDisconnectedSkipsStaleReplay(t *
 		topicA := int64(281)
 		routeA := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicA, Name: "topic-a", Group: "main"}
 		a.SetRouteState([]ipc.RouteRef{routeA}, &routeA)
-		a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
+		a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 		a.pushMu.Lock()
 		a.convID = "conv-b"
 		a.pushMu.Unlock()
@@ -149,7 +149,7 @@ func TestRecoverBroker_SwitchedConversationWhileDisconnectedSkipsStaleReplay(t *
 		topicA := int64(281)
 		routeA := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicA, Name: "topic-a", Group: "main"}
 		a.SetRouteState([]ipc.RouteRef{routeA}, &routeA)
-		a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
+		a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 
 		frames := make(chan []byte, 8)
 		serverConn := ipc.NewConn(serverSide)
@@ -221,7 +221,7 @@ func TestRecoverBroker_ToolAttachAndLateLearnWaitBehindReplayEpoch(t *testing.T)
 	a.learnRecoverArmed.Store(true)
 	a.convID = "conv-same"
 	topicA := int64(301)
-	a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-same")
+	a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-same")
 	a.connectBrokerFn = func() error {
 		a.publishBrokerConnection(ipc.NewConn(clientSide))
 		return nil
@@ -412,7 +412,7 @@ func TestUpgradeResumeRoundTrip_PreservesAttachStableID(t *testing.T) {
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "dev", Group: "main"}
 	a.SetRouteState([]ipc.RouteRef{route}, &route)
 	a.convID = "conv-stamp-1"
-	a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &tid, Group: "main"}, "conv-stamp-1")
+	a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &tid, Group: "main"}, "conv-stamp-1")
 
 	var execEnv []string
 	a.upgrade.exec = func(_ string, _, env []string) error {
@@ -463,7 +463,7 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		topicA := int64(612)
 		routeA := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicA, Name: "topic-a", Group: "main"}
 		a.SetRouteState([]ipc.RouteRef{routeA}, &routeA)
-		a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
+		a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 
 		a.publishBrokerConnection(ipc.NewConn(clientSide))
 		conn := a.rawCurrentConn()
@@ -572,7 +572,7 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		a.convID = "conv-a"
 		topicA := int64(612)
 		topicB := int64(613)
-		a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
+		a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 
 		a.publishBrokerConnection(ipc.NewConn(clientSide))
 		conn := a.rawCurrentConn()
@@ -679,7 +679,7 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		a.runCtx = ctx
 		a.convID = "conv-a"
 		topicA := int64(614)
-		a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
+		a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 
 		a.publishBrokerConnection(ipc.NewConn(clientSide))
 		conn := a.rawCurrentConn()

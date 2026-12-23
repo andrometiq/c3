@@ -14,15 +14,18 @@ import (
 )
 
 // Session is what one agent session holds at the broker and waits for from it.
-// An adapter embeds one; a process that serves several sessions has one for
-// each, with its own broker connection.
+// An adapter embeds one, made by NewSession; a process that serves several
+// sessions has one for each, with its own broker connection.
 //
-// Every field stands under the lock that guards it. The methods here take one
-// lock at a time and hold none while they call an adapter's function, write to
-// the broker or answer a waiter. A name ending in Locked needs RouteMu held. An
-// adapter may hold RouteMu across a write, so that a detach and a replay reach
-// the broker in the order they changed the routes.
+// Every field stands under the lock that guards it. A name ending in Locked
+// needs RouteMu held. RouteMu is held across the write of an attach, so that the
+// order on the wire is the order in which the answers are matched, and may be
+// taken before PendingMu; no other two locks here are held together. No channel
+// send here can block: a caller's channel has room for its one answer.
 type Session struct {
+	// Name says in the log which session this is.
+	Name string
+
 	// NextID numbers the requests that the broker answers by id.
 	NextID atomic.Uint64
 
@@ -34,6 +37,8 @@ type Session struct {
 	OutputRoute   *ipc.RouteRef
 	AttachedTopic string              // OutputRoute as an agent reads it
 	RouteNames    map[RouteKey]string // of Routes
+	attachesSent  int                 // the attach answers still to come; the broker gives them in order
+	attachesOlder int                 // those of them due before the waiting caller's own
 
 	// PendingMu guards Pending: the callers waiting for an answer, by request id
 	// or, for an answer that carries no id, by its op (one caller at a time).
@@ -64,8 +69,9 @@ type Session struct {
 }
 
 // NewSession returns a session that holds nothing.
-func NewSession() Session {
+func NewSession(name string) Session {
 	return Session{
+		Name:             name,
 		Pending:          map[string]chan ipc.ToolResultMsg{},
 		Fetches:          map[string]chan ipc.FetchQueueResp{},
 		Retranscribes:    map[string]chan ipc.RetranscribeResp{},
@@ -115,7 +121,7 @@ func (s *Session) setOutputLocked(output *ipc.RouteRef) {
 	s.OutputRoute = nil
 	s.AttachedTopic = ""
 	if output != nil {
-		copy := CloneRouteRef(*output)
+		copy := cloneRouteRef(*output)
 		s.OutputRoute = &copy
 		s.AttachedTopic = ipc.FormatRouteRef(copy)
 	}
@@ -172,11 +178,15 @@ func AttachedRoutes(msg ipc.AttachedMsg) ([]ipc.RouteRef, *ipc.RouteRef) {
 }
 
 // expect registers a caller waiting for key; it must be done before the request
-// is written, and the answer comes in the returned channel.
+// is written, and the answer comes in the returned channel. An earlier caller
+// that still waits for the same key is told so: no answer can reach it any more.
 func (s *Session) expect(key string) chan ipc.ToolResultMsg {
 	ch := make(chan ipc.ToolResultMsg, 1)
 	s.PendingMu.Lock()
 	defer s.PendingMu.Unlock()
+	if earlier, ok := s.Pending[key]; ok {
+		earlier <- ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Code: -32000, Message: "superseded by a later call"}}
+	}
 	s.Pending[key] = ch
 	return ch
 }
@@ -190,7 +200,8 @@ func (s *Session) takePending(key string) (chan ipc.ToolResultMsg, bool) {
 }
 
 // AbandonPending removes the caller's own entry and reports whether it won the
-// race with the answer; an answer that won is already in ch.
+// race with the answer; one that won is in ch, or on its way there. A caller that
+// expect replaced has its answer too.
 func (s *Session) AbandonPending(key string, ch chan ipc.ToolResultMsg) bool {
 	s.PendingMu.Lock()
 	defer s.PendingMu.Unlock()
@@ -198,10 +209,9 @@ func (s *Session) AbandonPending(key string, ch chan ipc.ToolResultMsg) bool {
 	if !ok {
 		return false
 	}
-	if current != ch {
-		return true
+	if current == ch {
+		delete(s.Pending, key)
 	}
-	delete(s.Pending, key)
 	return true
 }
 
@@ -218,9 +228,13 @@ func (s *Session) FailPendingRouteResults(message string) {
 	}
 }
 
-// WakePendingWithErr fails every waiting caller, once the connection their
-// answers would have come on is gone.
+// WakePendingWithErr fails the callers in Pending, once the connection their
+// answers would have come on is gone. A fetch or a transcript waits out its own
+// limit, and an ask stays open: a broker that stayed up still sends its answer.
 func (s *Session) WakePendingWithErr(msg string) {
+	s.RouteMu.Lock()
+	s.attachesSent, s.attachesOlder = 0, 0
+	s.RouteMu.Unlock()
 	s.PendingMu.Lock()
 	pending := s.Pending
 	s.Pending = map[string]chan ipc.ToolResultMsg{}
@@ -244,22 +258,37 @@ func (s *Session) DispatchToolResult(raw []byte) {
 	}
 }
 
+// takeAttach returns the caller that the next attach answer is for: none when
+// it answers a replay, or an attach that a later one replaced.
+func (s *Session) takeAttach() (chan ipc.ToolResultMsg, bool) {
+	s.RouteMu.Lock()
+	defer s.RouteMu.Unlock()
+	if s.attachesSent > 0 {
+		s.attachesSent--
+	}
+	if s.attachesOlder > 0 {
+		s.attachesOlder--
+		return nil, false
+	}
+	return s.takePending("attached")
+}
+
 // DispatchAttached hands the answer to an attach to its caller, after hold has
-// stored what a successful one changed. asked is false for the answer to a
-// replay, which nobody waits for. A nil hold stores the routes.
+// stored what a successful one changed. asked is false when nobody waits for it
+// (takeAttach). A nil hold stores the routes.
 func (s *Session) DispatchAttached(raw []byte, hold func(msg ipc.AttachedMsg, asked bool)) {
 	var msg ipc.AttachedMsg
 	if err := json.Unmarshal(raw, &msg); err != nil {
 		return
 	}
-	ch, asked := s.takePending("attached")
+	ch, asked := s.takeAttach()
 	switch {
 	case msg.OK && hold != nil:
 		hold(msg, asked)
 	case msg.OK:
 		s.SetRouteState(AttachedRoutes(msg))
 	case !asked && msg.Err != "":
-		log.Printf("replay attach rejected by broker: %s", msg.Err)
+		log.Printf("%s: replay attach rejected by broker: %s", s.Name, msg.Err)
 	}
 	if asked {
 		ch <- ipc.ToolResultMsg{Result: map[string]any{"_attached": msg}}

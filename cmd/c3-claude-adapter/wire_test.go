@@ -273,7 +273,7 @@ func TestHandleInboundOriginRouteTags(t *testing.T) {
 	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
 
 	single := newAdapter()
-	single.setRouteState([]ipc.RouteRef{telegram}, &telegram)
+	single.holdRoutes([]ipc.RouteRef{telegram}, &telegram)
 	singleInbound := c3types.Inbound{Channel: "telegram", ChatID: -100, TopicID: &topicID, MessageID: 1, Text: "hello"}
 	gotSingle := captureClaudeInboundFrame(t, single, singleInbound)
 	if wantSingle := captureClaudeGoldenFrame(t, singleInbound); !bytes.Equal(gotSingle, wantSingle) {
@@ -290,7 +290,7 @@ func TestHandleInboundOriginRouteTags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newAdapter()
-			a.setRouteState([]ipc.RouteRef{telegram, web}, &web)
+			a.holdRoutes([]ipc.RouteRef{telegram, web}, &web)
 			if got := claudeFrameContent(t, captureClaudeInboundFrame(t, a, tc.in)); got != tc.want {
 				t.Fatalf("live channel content=%q, want %q", got, tc.want)
 			}

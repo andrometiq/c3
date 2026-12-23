@@ -71,7 +71,7 @@ func TestParseAttachArgs(t *testing.T) {
 }
 
 func TestToolsWithoutTheBrokerAskForARetry(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	s.ErrorPrefix = "Error: "
 	ctx := context.Background()
 	for name, tool := range map[string]func() *mcp.CallToolResult{
@@ -90,7 +90,7 @@ func TestToolsWithoutTheBrokerAskForARetry(t *testing.T) {
 }
 
 func TestCallTool(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	conn, broker := brokerPipe(t)
 	for _, answer := range []struct {
 		result ipc.ToolResultMsg
@@ -114,7 +114,7 @@ func TestCallTool(t *testing.T) {
 }
 
 func TestCanceledToolCallEndsAtOnce(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	conn, broker := brokerPipe(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := start(func() *mcp.CallToolResult { return s.CallTool(ctx, conn, "reply", nil) })
@@ -128,7 +128,7 @@ func TestCanceledToolCallEndsAtOnce(t *testing.T) {
 }
 
 func TestLateAnswerToACanceledAttachWasAskedFor(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	conn, broker := brokerPipe(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := start(func() *mcp.CallToolResult {
@@ -146,8 +146,77 @@ func TestLateAnswerToACanceledAttachWasAskedFor(t *testing.T) {
 	})
 }
 
+// attach starts an attach by name and waits until it is at the broker.
+func attach(t *testing.T, ctx context.Context, s *Session, conn, broker *ipc.Conn, name string) <-chan *mcp.CallToolResult {
+	t.Helper()
+	done := start(func() *mcp.CallToolResult {
+		attached, failed := s.Attach(ctx, conn, ipc.AttachReq{Op: ipc.OpAttach, Name: name}, 0)
+		if failed != nil {
+			return failed
+		}
+		return TextResult(attached.Name)
+	})
+	var req ipc.AttachReq
+	if read(t, broker, &req); req.Name != name {
+		t.Fatalf("request=%+v, want %q", req, name)
+	}
+	return done
+}
+
+func TestAnswerToACanceledAttachIsNotTheNextOnes(t *testing.T) {
+	s := NewSession("test")
+	conn, broker := brokerPipe(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	first := attach(t, ctx, &s, conn, broker, "one")
+	cancel()
+	requireResult(t, first, true, "canceled")
+	second := attach(t, context.Background(), &s, conn, broker, "two")
+	for _, name := range []string{"one", "two"} {
+		s.DispatchAttached(frame(t, ipc.AttachedMsg{OK: true, Channel: "telegram", Name: name}), nil)
+	}
+	requireResult(t, second, false, "two")
+	if s.CurrentTopicName() != "two" {
+		t.Fatalf("held=%q, want the last attach", s.CurrentTopicName())
+	}
+}
+
+func TestAnswersOfALostConnectionAreNotAwaited(t *testing.T) {
+	s := NewSession("test")
+	conn, broker := brokerPipe(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	first := attach(t, ctx, &s, conn, broker, "one")
+	cancel()
+	requireResult(t, first, true, "canceled")
+	s.WakePendingWithErr("broker reconnect")
+	second := attach(t, context.Background(), &s, conn, broker, "two")
+	s.DispatchAttached(frame(t, ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "two"}), nil)
+	requireResult(t, second, false, "two")
+}
+
+func TestCallerReplacedByALaterOneIsTold(t *testing.T) {
+	s := attachedSession()
+	conn, broker := brokerPipe(t)
+	detach := func(target string) <-chan *mcp.CallToolResult {
+		done := start(func() *mcp.CallToolResult {
+			return s.Detach(context.Background(), conn, ipc.ProtocolVersion, target, nil)
+		})
+		read(t, broker, &ipc.ReleaseReq{})
+		return done
+	}
+	first := detach("web")
+	second := detach("c3")
+	requireResult(t, first, true, "superseded by a later call")
+	answer := ipc.ReleaseResp{OK: true, Routes: []ipc.RouteRef{testTopic}, Output: &testTopic}
+	s.DispatchReleaseResult(frame(t, answer), nil)
+	requireResult(t, second, false, ipc.FormatRelease("c3", answer))
+
+	first = attach(t, context.Background(), s, conn, broker, "one")
+	attach(t, context.Background(), s, conn, broker, "two")
+	requireResult(t, first, true, "attach: superseded by a later call")
+}
+
 func TestAttachGivesUpAfterItsTimeout(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	conn, broker := brokerPipe(t)
 	done := start(func() *mcp.CallToolResult {
 		_, failed := s.Attach(context.Background(), conn, ipc.AttachReq{Op: ipc.OpAttach}, 10*time.Millisecond)
@@ -173,9 +242,35 @@ func TestAttachText(t *testing.T) {
 	}
 }
 
+// The answer can come while the caller gives up; it is the answer all the same.
+func TestDetachAnswerThatBeatsTheEndOfTheWaitCounts(t *testing.T) {
+	s := attachedSession()
+	conn, broker := brokerPipe(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := start(func() *mcp.CallToolResult { return s.Detach(ctx, conn, ipc.ProtocolVersion, "web", nil) })
+	read(t, broker, &ipc.ReleaseReq{})
+	caller, _ := s.takePending("release_result") // the answer is on its way
+	cancel()
+	time.Sleep(10 * time.Millisecond)
+	answer := ipc.ReleaseResp{OK: true, Routes: []ipc.RouteRef{testTopic}, Output: &testTopic}
+	caller <- ipc.ToolResultMsg{Result: map[string]any{"_release": answer}}
+	requireResult(t, done, false, ipc.FormatRelease("web", answer))
+}
+
+func TestBrokerErrorFailsADetach(t *testing.T) {
+	s := attachedSession()
+	conn, broker := brokerPipe(t)
+	done := start(func() *mcp.CallToolResult {
+		return s.Detach(context.Background(), conn, ipc.ProtocolVersion, "web", nil)
+	})
+	read(t, broker, &ipc.ReleaseReq{})
+	s.FailPendingRouteResults("unsupported op")
+	requireResult(t, done, true, "unsupported op")
+}
+
 // attachedSession holds a topic and the web chat, and would replay the topic.
 func attachedSession() *Session {
-	s := NewSession()
+	s := NewSession("test")
 	s.LastAttach = &ipc.AttachReq{Op: ipc.OpAttach, Name: "c3"}
 	s.SetRouteState([]ipc.RouteRef{testTopic, testWeb}, &testWeb)
 	return &s

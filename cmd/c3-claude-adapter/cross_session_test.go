@@ -188,7 +188,7 @@ func TestCrossSessionAttachReportsProbeAndLimits(t *testing.T) {
 		t.Fatalf("expected attach: %s", raw)
 	}
 	raw, _ = json.Marshal(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: "telegram", ChatID: -100, Name: "example"})
-	a.dispatchAttached(raw)
+	a.onAttached(raw)
 	select {
 	case result := <-results:
 		text := result.Content[0].(*mcp.TextContent).Text

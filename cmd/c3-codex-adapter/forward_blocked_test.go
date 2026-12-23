@@ -24,7 +24,7 @@ func TestHandleInbound_Codex_ForwardBufferFullDrop_LatchesBlocked(t *testing.T) 
 	// drop branch (no drain race). transport is nil → latchForwardBlocked latches but
 	// skips the best-effort recovery nudge (covered separately below).
 	a := &adapter{
-		Session:   adaptercore.NewSession(),
+		Session:   adaptercore.NewSession("codex"),
 		forwardCh: make(chan codexForwardReq, 1),
 	}
 	a.forwardCh <- codexForwardReq{} // 1/1 → buffer full

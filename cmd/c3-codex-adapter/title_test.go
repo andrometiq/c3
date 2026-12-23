@@ -33,7 +33,7 @@ func titleScope(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// drivePendingAttached mirrors dispatchAttached without a real broker.
+// drivePendingAttached mirrors onAttached without a real broker.
 // Polls for pending["attached"] registration to avoid a fixed sleep.
 func drivePendingAttached(t *testing.T, a *adapter, msg ipc.AttachedMsg) {
 	t.Helper()
@@ -47,7 +47,7 @@ func drivePendingAttached(t *testing.T, a *adapter, msg ipc.AttachedMsg) {
 			if err != nil {
 				t.Fatalf("marshal attached response: %v", err)
 			}
-			a.dispatchAttached(raw)
+			a.onAttached(raw)
 			return
 		}
 		time.Sleep(2 * time.Millisecond)

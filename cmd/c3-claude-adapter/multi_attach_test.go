@@ -100,7 +100,7 @@ func TestOutputToolSetsRoute(t *testing.T) {
 	topicID := int64(281)
 	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}
 	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
-	a.setRouteState([]ipc.RouteRef{telegram, web}, &web)
+	a.holdRoutes([]ipc.RouteRef{telegram, web}, &web)
 
 	type outcome struct {
 		result *mcp.CallToolResult
@@ -168,7 +168,7 @@ func TestOutputToolBrokerErrorFailsPendingWait(t *testing.T) {
 	topicID := int64(281)
 	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}
 	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
-	a.setRouteState([]ipc.RouteRef{telegram, web}, &web)
+	a.holdRoutes([]ipc.RouteRef{telegram, web}, &web)
 
 	type outcome struct {
 		result *mcp.CallToolResult
@@ -223,7 +223,7 @@ func TestOutputToolSilentBrokerTimesOut(t *testing.T) {
 	topicID := int64(281)
 	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}
 	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
-	a.setRouteState([]ipc.RouteRef{telegram, web}, &web)
+	a.holdRoutes([]ipc.RouteRef{telegram, web}, &web)
 	requestRead := make(chan error, 1)
 	go func() {
 		_, err := peer.ReadFrame()

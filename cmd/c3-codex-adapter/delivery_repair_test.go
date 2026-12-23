@@ -114,7 +114,7 @@ func dispatchConsumed(a *adapter, ids []string, remaining int) {
 		resp.Messages = append(resp.Messages, c3types.Inbound{ConsumedRecordID: id})
 	}
 	raw, _ := json.Marshal(resp)
-	a.dispatchFetchQueueResult(raw)
+	a.onFetched(raw)
 }
 
 func TestQueueAcceptanceControlsBrokerAck(t *testing.T) {
@@ -334,7 +334,7 @@ func TestDestructiveFetchWaitsForInflightDelivery(t *testing.T) {
 		t.Fatal("fetch never started")
 	}
 	raw, _ := json.Marshal(ipc.FetchQueueResp{ID: fq.ID, Messages: []c3types.Inbound{{ConsumedRecordID: "row", Text: "inflight"}}})
-	a.dispatchFetchQueueResult(raw)
+	a.onFetched(raw)
 	select {
 	case <-done:
 	case <-ctx.Done():
@@ -358,7 +358,7 @@ func TestFailedResolutionAttachRemainsPullOnly(t *testing.T) {
 		t.Fatal("resolution should fail")
 	}
 	raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, Channel: "telegram", ChatID: 1, QueuedCount: 1})
-	a.dispatchAttached(raw)
+	a.onAttached(raw)
 	enqueueRecord(a, "telegram", 1, "must-not-discover", "row")
 	expectNoAck(t, acks)
 	if submissions.Load() != 0 {
@@ -372,7 +372,7 @@ func TestBenignAttachDoesNotConsumeFailureNudge(t *testing.T) {
 	a.Pending["attached"] = make(chan ipc.ToolResultMsg, 1)
 	a.PendingMu.Unlock()
 	raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, QueuedCount: 3})
-	a.dispatchAttached(raw)
+	a.onAttached(raw)
 	a.latchForwardBlocked("first real failure")
 	if got := buf.String(); !strings.Contains(got, "first real failure") || strings.Count(got, "notifications/message") != 1 {
 		t.Fatalf("missing one-shot recovery notice: %s", got)

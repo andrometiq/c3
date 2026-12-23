@@ -180,7 +180,7 @@ func TestNegotiatedRouteDisplayUsesOutput(t *testing.T) {
 	a, _, _, _ := negotiatedAdapter(t)
 	topic := int64(7)
 	ref := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topic}
-	a.setRouteState([]ipc.RouteRef{ref}, &ref)
+	a.holdRoutes([]ipc.RouteRef{ref}, &ref)
 	raw, _ := json.Marshal(ipc.RenderStateMsg{Op: ipc.OpRenderState, Channel: "telegram", ChatID: -100, TopicID: &topic, RenderRoute: ipc.RenderRoute{State: "live_channel", Confirmed: time.Now()}})
 	a.handleDeliveryState(raw)
 	raw, _ = json.Marshal(ipc.RenderStateMsg{Op: ipc.OpRenderState, Channel: "other", ChatID: -200, RenderRoute: ipc.RenderRoute{State: "pull_only", Reason: "unavailable"}})
@@ -279,7 +279,7 @@ func TestNegotiatedInboxAttachAndPreamble(t *testing.T) {
 		t.Fatal(string(raw))
 	}
 	raw, _ = json.Marshal(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: "telegram", ChatID: -100, Name: "example", DeliveryRoute: &ipc.RenderRoute{State: "live_inbox", Confirmed: time.Now(), Transport: "inbox"}})
-	a.dispatchAttached(raw)
+	a.onAttached(raw)
 	select {
 	case r := <-results:
 		if r == nil || len(r.Content) == 0 || !strings.Contains(r.Content[0].(*mcp.TextContent).Text, "live: inbox, confirmed") {

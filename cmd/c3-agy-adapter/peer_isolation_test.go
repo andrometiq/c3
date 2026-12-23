@@ -77,7 +77,7 @@ func TestForeignPeerInsideSameAgyCannotHijackIdentityOrPush(t *testing.T) {
 	topic := int64(7001)
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "owner-topic"}
 	a.SetRouteState([]ipc.RouteRef{route}, &route)
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "owner-topic"})
+	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "owner-topic"})
 	a.registerNudgePending.Store(true)
 
 	// 2. Foreign peer PreInvocation hook must be completely ignored.

@@ -275,7 +275,7 @@ type adapter struct {
 
 func newAdapter() *adapter {
 	a := &adapter{
-		Session: adaptercore.NewSession(),
+		Session: adaptercore.NewSession("dcode"),
 	}
 	a.ErrorPrefix = "Error: "
 	return a

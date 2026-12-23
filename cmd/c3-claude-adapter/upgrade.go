@@ -93,7 +93,7 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 	if state.Contract != upgradeContract() || state.MCP.InitializeParams == nil || state.MCP.InitializedParams == nil {
 		return nil, fmt.Errorf("incompatible MCP resume state")
 	}
-	a.setRouteState(state.Routes, state.Output)
+	a.holdRoutes(state.Routes, state.Output)
 	a.LastAttach, a.lastAttachStableID = state.Attach, state.AttachStableID
 	a.currentStableID, a.currentHandoffEntry = state.StableID, state.Handoff
 	a.initGuidanceChannel = state.Guidance
@@ -199,6 +199,10 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 		return "session recovery in flight"
 	}
 	defer a.recoverMu.Unlock()
+	// Before liveMu, as in holdRoutes. Held through the exec, so that the routes
+	// handed over are still the held ones.
+	a.RouteMu.Lock()
+	defer a.RouteMu.Unlock()
 	a.liveMu.Lock()
 	defer a.liveMu.Unlock()
 	if a.liveActive != 0 || len(a.livePending) != 0 {
@@ -234,9 +238,7 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 		u.disabled.Store(true)
 		return "installed binary or MCP contract changed"
 	}
-	a.RouteMu.Lock()
 	state := upgradeResumeState{Receipts: a.receiptDiagnostics, Contract: upgradeContract(), MCP: u.wire.state, Routes: a.Routes, Output: a.OutputRoute, Attach: a.LastAttach, AttachStableID: a.lastAttachStableID, Guidance: a.initGuidanceChannel}
-	a.RouteMu.Unlock()
 	a.idmu.Lock()
 	state.StableID, state.Handoff = a.currentStableID, a.currentHandoffEntry
 	a.idmu.Unlock()
@@ -332,6 +334,10 @@ func (a *adapter) withUpgradeRehelloIdle(action func()) bool {
 		return false
 	}
 	defer a.recoverMu.Unlock()
+	// Before liveMu, as in holdRoutes. Held through the exec, so that the routes
+	// handed over are still the held ones.
+	a.RouteMu.Lock()
+	defer a.RouteMu.Unlock()
 	a.liveMu.Lock()
 	defer a.liveMu.Unlock()
 	if a.liveActive != 0 || len(a.livePending) != 0 || len(a.deliveryObservers) != 0 || a.upgrade.deliveryWrites.Load() != 0 {

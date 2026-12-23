@@ -37,7 +37,7 @@ func TestConversationSwitchClearsTranscriptAndRoutesAndSerializesAttach(t *testi
 	a.settleIdentity(a.currentIdentityEpoch())
 	a.convID = "conv-old"
 	a.transcriptPath = "/tmp/old-conv/transcript.jsonl"
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "old-topic"})
+	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "old-topic"})
 	a.SetRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -100, Name: "old-topic"}}, &ipc.RouteRef{Channel: "telegram", ChatID: -100, Name: "old-topic"})
 	go a.brokerReader(ctx)
 
@@ -139,7 +139,7 @@ func TestApplyPushRegistrationSwitchClearsStaleTranscript(t *testing.T) {
 	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
 	a.convID = "conv-1"
 	a.transcriptPath = "/tmp/conv-1/transcript.jsonl"
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-a"})
+	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-a"})
 
 	resp := a.applyPushRegistration(context.Background(), pushRegisterReq{
 		Op:             "register",

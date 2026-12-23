@@ -143,7 +143,7 @@ func TestBoardAttachIsNeverRememberedForReplay(t *testing.T) {
 	a.Pending["release_result"] = ch
 	a.PendingMu.Unlock()
 	raw, _ := json.Marshal(ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true, Routes: []ipc.RouteRef{boardTestBoard}, Output: &boardTestBoard})
-	a.dispatchReleaseResult(raw)
+	a.onReleased(raw)
 	<-ch
 	a.RouteMu.Lock()
 	remembered = a.LastAttach

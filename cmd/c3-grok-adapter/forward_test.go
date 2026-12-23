@@ -214,7 +214,7 @@ func (l *fakeGrokLeader) serveConn(conn net.Conn) {
 func newForwardTestAdapter(t *testing.T, sock string) (*adapter, *ipc.Conn) {
 	t.Helper()
 	a := &adapter{
-		Session:   adaptercore.NewSession(),
+		Session:   adaptercore.NewSession("grok"),
 		forwardCh: make(chan grokForwardReq, 256),
 		leader: &leaderClient{
 			sessionID: "sess-test",

@@ -84,7 +84,7 @@ func boardAttachTurn(t *testing.T, a *adapter, args map[string]any, resp ipc.Att
 		}
 	}
 	msg, _ := json.Marshal(resp)
-	a.dispatchAttached(msg)
+	a.onAttached(msg)
 	select {
 	case <-done:
 	case <-ctx.Done():

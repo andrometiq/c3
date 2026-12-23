@@ -369,6 +369,41 @@ func TestUpgradeExecGating(t *testing.T) {
 		})
 	}
 }
+
+// The broker's answer to a replay can arrive during the check before an upgrade.
+func TestUpgradeCheckAndChangedRoutesDoNotBlockEachOther(t *testing.T) {
+	isolateAdapterTest(t)
+	if !upgradeSupported {
+		t.Skip("exec unsupported")
+	}
+	a, _ := upgradeReadyAdapter(t)
+	read, changed := a.upgrade.read, make(chan struct{})
+	a.upgrade.read = func(path string) (buildidentity.Installed, error) {
+		go func() {
+			defer close(changed)
+			a.holdRoutes([]ipc.RouteRef{{Channel: "telegram", ChatID: 17, Name: "project"}}, nil)
+		}()
+		for a.RouteMu.TryLock() { // until the change has the lock, or waits for it
+			a.RouteMu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+		return read(path)
+	}
+	upgraded := make(chan string, 1)
+	go func() { upgraded <- a.tryUpgrade(&ipc.UpgradeHint{Path: "adapter", Build: "next"}) }()
+	for range 2 {
+		select {
+		case reason := <-upgraded:
+			if reason != "" {
+				t.Fatal(reason)
+			}
+		case <-changed:
+			changed = nil
+		case <-time.After(5 * time.Second):
+			t.Fatal("the upgrade check and the changed routes wait for each other")
+		}
+	}
+}
 func TestUpgradeTransportRetainsFramesUntilResponse(t *testing.T) {
 	isolateAdapterTest(t)
 	wire := &upgradeTransport{output: io.Discard}
@@ -424,7 +459,7 @@ func TestUpgradeResumeRestoresStateAndIdleReadiness(t *testing.T) {
 	a, _ := upgradeReadyAdapter(t)
 	a.receiptDiagnostics = receiptDiagnostics{HostVersion: "2.1.266", FirstRecord: "queue-operation/enqueue", Consecutive: 3, Drift: true}
 	route := ipc.RouteRef{Channel: "telegram", ChatID: 17, Name: "project"}
-	a.setRouteState([]ipc.RouteRef{route}, &route)
+	a.holdRoutes([]ipc.RouteRef{route}, &route)
 	var transferred string
 	a.upgrade.exec = func(_ string, _ []string, env []string) error {
 		for _, entry := range env {

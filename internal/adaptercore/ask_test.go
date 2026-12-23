@@ -14,9 +14,14 @@ import (
 // ask starts a question and returns the request that reached the broker.
 func ask(t *testing.T, s *Session, args map[string]any, answerWithin time.Duration) (ipc.AskRegisterReq, <-chan *mcp.CallToolResult) {
 	t.Helper()
+	return askWith(t, context.Background(), s, args, answerWithin)
+}
+
+func askWith(t *testing.T, ctx context.Context, s *Session, args map[string]any, answerWithin time.Duration) (ipc.AskRegisterReq, <-chan *mcp.CallToolResult) {
+	t.Helper()
 	conn, broker := brokerPipe(t)
 	done := start(func() *mcp.CallToolResult {
-		return s.Ask(context.Background(), conn, args, 5*time.Second, answerWithin)
+		return s.Ask(ctx, conn, args, 5*time.Second, answerWithin)
 	})
 	var req ipc.AskRegisterReq
 	if read(t, broker, &req); req.Op != ipc.OpAskRegister || req.AskID == "" {
@@ -38,7 +43,7 @@ func TestAskReturnsTheOwnersAnswer(t *testing.T) {
 		{"a skip", map[string]any{"allow_skip": true}, ipc.AskAnswer{Skipped: true}, "(skipped)"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			s := NewSession()
+			s := NewSession("test")
 			args := map[string]any{"question": "Which?", "options": []any{"Red, large", "Blue", " "}}
 			for key, value := range test.args {
 				args[key] = value
@@ -60,21 +65,61 @@ func TestAskReturnsTheOwnersAnswer(t *testing.T) {
 }
 
 func TestUnansweredAskIsNoToolError(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	req, done := ask(t, &s, map[string]any{"question": "Which?", "options": []any{"A"}}, 10*time.Millisecond)
 	s.DispatchAskRegistered(frame(t, ipc.AskRegisteredMsg{AskID: req.AskID, OK: true}))
 	requireResult(t, done, false, renderAskAnswer(ipc.AskAnswer{TimedOut: true}))
 }
 
 func TestAskEndsWhenTheQuestionIsNotShown(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	req, done := ask(t, &s, map[string]any{"question": "Which?", "options": []any{"A"}}, time.Minute)
 	s.DispatchAskRegistered(frame(t, ipc.AskRegisteredMsg{AskID: req.AskID, Err: "ask before attach"}))
 	requireResult(t, done, true, "ask: ask before attach")
 }
 
+func TestCanceledAskEndsAtOnce(t *testing.T) {
+	for name, isShown := range map[string]bool{"before the question is shown": false, "before the answer": true} {
+		t.Run(name, func(t *testing.T) {
+			s := NewSession("test")
+			ctx, cancel := context.WithCancel(context.Background())
+			req, done := askWith(t, ctx, &s, map[string]any{"question": "Which?", "options": []any{"A"}}, time.Minute)
+			if isShown {
+				s.DispatchAskRegistered(frame(t, ipc.AskRegisteredMsg{AskID: req.AskID, OK: true}))
+				for len(s.AskRegistrations[req.AskID]) != 0 {
+					time.Sleep(time.Millisecond)
+				}
+			}
+			cancel()
+			requireResult(t, done, true, "canceled")
+		})
+	}
+}
+
+// The reader hands over every answer, so one it could not hand over would stop all others.
+func TestRepeatedAskAnswersDoNotStopTheReader(t *testing.T) {
+	s := NewSession("test")
+	askID, _, answered := s.expectAsk()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 2 {
+			s.DispatchAskRegistered(frame(t, ipc.AskRegisteredMsg{AskID: askID, OK: true}))
+			s.DispatchAskResult(frame(t, ipc.AskResultMsg{AskID: askID, Answer: ipc.AskAnswer{Selected: []string{"A"}}}))
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a second answer stopped the reader")
+	}
+	if len(answered) != 1 {
+		t.Fatalf("the caller has %d answers, want the first", len(answered))
+	}
+}
+
 func TestOnlyWakeAsksEndsAnOpenAsk(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	req, done := ask(t, &s, map[string]any{"question": "Which?", "options": []any{"A"}}, time.Minute)
 	s.DispatchAskRegistered(frame(t, ipc.AskRegisteredMsg{AskID: req.AskID, OK: true}))
 	s.WakePendingWithErr("the reconnect")
@@ -83,7 +128,7 @@ func TestOnlyWakeAsksEndsAnOpenAsk(t *testing.T) {
 }
 
 func TestAskRefusesWhatTheBrokerCannotShow(t *testing.T) {
-	s := NewSession()
+	s := NewSession("test")
 	for _, test := range []struct {
 		args map[string]any
 		want string

@@ -36,7 +36,7 @@ func TestResultFromMap(t *testing.T) {
 		{"no result", nil, []string{""}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := resultTexts(t, ResultFromMap(test.result)); strings.Join(got, "|") != strings.Join(test.want, "|") {
+			if got := resultTexts(t, resultFromMap(test.result)); strings.Join(got, "|") != strings.Join(test.want, "|") {
 				t.Fatalf("texts=%q, want %q", got, test.want)
 			}
 		})

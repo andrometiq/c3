@@ -432,7 +432,7 @@ type adapter struct {
 
 func newAdapter() *adapter {
 	return &adapter{
-		Session:     adaptercore.NewSession(),
+		Session:     adaptercore.NewSession("claude"),
 		renderRoute: ipc.RenderRoute{State: ipc.RenderQueueOnly, Reason: "host not detected"},
 	}
 }
@@ -597,9 +597,9 @@ func (a *adapter) brokerReader(ctx context.Context) {
 		case ipc.OpToolResult:
 			a.DispatchToolResult(raw)
 		case ipc.OpAttached:
-			a.dispatchAttached(raw)
+			a.onAttached(raw)
 		case ipc.OpReleaseResult:
-			a.dispatchReleaseResult(raw)
+			a.onReleased(raw)
 		case ipc.OpSetOutputRouteResult:
 			a.DispatchSetOutputRouteResult(raw)
 		case ipc.OpTopicsList:
@@ -755,35 +755,36 @@ func (a *adapter) clearBrokerDownAdvisory() {
 	a.brokerDownAdvised.Store(false)
 }
 
-// rememberAttach stores the last successful attach request for replay on
+// stampAttach stores the last successful attach request for replay on
 // reconnect and attributes it to the best stable identity available now. A
 // settled broker registration wins; after an attempted-but-unregistered
 // recovery, the terminal handoff still identifies the conversation under which
 // a manual attach was made.
-func (a *adapter) rememberAttach(req ipc.AttachReq) {
+func (a *adapter) stampAttach(req ipc.AttachReq) {
 	stableID := ""
 	if current, settled := a.currentStableIdentity(); settled {
 		stableID = current.StableSessionID
 	} else if terminal, found := a.reconnectTerminalHandoff(); found {
 		stableID = terminal.StableSessionID
 	}
-	a.rememberAttachForIdentity(req, stableID)
+	a.stampAttachFor(req, stableID)
 }
 
-// rememberAttachForIdentity is the explicit-stamp form used by call sites that
+// stampAttachFor is the explicit-stamp form used by call sites that
 // already know the identity governing the operation. In particular, toolAttach
 // captures it before writing the request, so a hook that lands while the attach
 // is in flight cannot relabel the remembered route as the new conversation.
-func (a *adapter) rememberAttachForIdentity(req ipc.AttachReq, stableID string) {
+func (a *adapter) stampAttachFor(req ipc.AttachReq, stableID string) {
 	a.RouteMu.Lock()
 	defer a.RouteMu.Unlock()
 	a.RememberAttachLocked(req)
 	a.lastAttachStableID = stableID
 }
 
-// setRouteState is the only writer for the adapter's held-set snapshot: use it,
+// holdRoutes is the only writer for the adapter's held-set snapshot: use it,
 // not the session's own SetRouteState, which does not end live readbacks.
-func (a *adapter) setRouteState(routes []ipc.RouteRef, output *ipc.RouteRef) {
+// Its order, RouteMu before liveMu, is the adapter's.
+func (a *adapter) holdRoutes(routes []ipc.RouteRef, output *ipc.RouteRef) {
 	a.RouteMu.Lock()
 	defer a.RouteMu.Unlock()
 	changed := len(a.Routes) != len(routes)
@@ -798,7 +799,7 @@ func (a *adapter) setRouteState(routes []ipc.RouteRef, output *ipc.RouteRef) {
 	a.SetRouteStateLocked(routes, output)
 }
 
-func (a *adapter) clearRouteStateLocked() {
+func (a *adapter) dropRoutesLocked() {
 	if len(a.Routes) > 0 {
 		a.cancelLiveReadbacks()
 	}
@@ -1261,7 +1262,7 @@ func buildEventFrame(in *c3types.Inbound) (string, map[string]any) {
 	}
 }
 
-func (a *adapter) dispatchAttached(raw []byte) {
+func (a *adapter) onAttached(raw []byte) {
 	a.DispatchAttached(raw, func(attached ipc.AttachedMsg, asked bool) {
 		if a.deliveryAccepted.Load() && attached.DeliveryRoute != nil {
 			a.liveMu.Lock()
@@ -1272,7 +1273,7 @@ func (a *adapter) dispatchAttached(raw []byte) {
 			a.deliveryRoutes[adaptercore.RouteKeyFor(attached.Channel, attached.ChatID, attached.TopicID)] = *attached.DeliveryRoute
 			a.liveMu.Unlock()
 		}
-		a.setRouteState(adaptercore.AttachedRoutes(attached))
+		a.holdRoutes(adaptercore.AttachedRoutes(attached))
 		a.resetLiveRoute(true)
 		// A successful attach may carry the just-claimed channel's manifest.
 		// Store it as the latest caps so any subsequent instructions rebuild
@@ -1287,8 +1288,8 @@ func (a *adapter) dispatchAttached(raw []byte) {
 	})
 }
 
-func (a *adapter) dispatchReleaseResult(raw []byte) {
-	a.DispatchReleaseResult(raw, func(resp ipc.ReleaseResp) { a.setRouteState(resp.Routes, resp.Output) })
+func (a *adapter) onReleased(raw []byte) {
+	a.DispatchReleaseResult(raw, func(resp ipc.ReleaseResp) { a.holdRoutes(resp.Routes, resp.Output) })
 }
 
 // ─── MCP server wiring (modelcontextprotocol/go-sdk) ────────────────────────
@@ -1675,7 +1676,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	if attached.OK && attached.Channel != channel.BoardChannelName {
 		// §3d1: remember the RESOLVED identity for a bare attach so a
 		// post-broker-restart replay re-binds the same topic explicitly.
-		a.rememberAttachForIdentity(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
+		a.stampAttachFor(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
 		// Side-effect surface: write OSC-0 title-bar escape to
 		// stderr so the user's terminal-emulator title reflects
 		// the currently-attached topic. Closes TODO #19(a).
@@ -1705,7 +1706,7 @@ func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*m
 	return a.Detach(ctx, conn, int(a.brokerVersion.Load()), target, func() error {
 		if err := a.ReleaseAll(conn, func() {
 			a.lastAttachStableID = ""
-			a.clearRouteStateLocked()
+			a.dropRoutesLocked()
 		}); err != nil {
 			return err
 		}
@@ -2163,7 +2164,7 @@ func (a *adapter) clearConversationStateForSwitch() string {
 	oldTopic := a.AttachedTopic
 	a.LastAttach = nil
 	a.lastAttachStableID = ""
-	a.clearRouteStateLocked()
+	a.dropRoutesLocked()
 	return oldTopic
 }
 
@@ -2426,7 +2427,7 @@ func (a *adapter) fireRecoverLocked(ctx context.Context, entry sessionhandoff.En
 		// resp.TopicID==nil → {Target:"dm"} and a topic → {TopicID, Group}, which a
 		// fresh broker re-claims via attachByTopicID (item B, shared with item C).
 		if resp.Channel != channel.BoardChannelName { // a topic-less board would replay as a DM attach
-			a.rememberAttachForIdentity(adaptercore.RememberedIdentityReq(entry.CWD, resp.ChatID, resp.TopicID, resp.Group), entry.StableSessionID)
+			a.stampAttachFor(adaptercore.RememberedIdentityReq(entry.CWD, resp.Channel, resp.ChatID, resp.TopicID, resp.Group), entry.StableSessionID)
 		}
 		log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
 		if text := renderRecoverNotice(resp); text != "" {
@@ -2706,11 +2707,11 @@ func (a *adapter) dispatchRecoverSessionResult(raw []byte) {
 			legacy := ipc.RouteRef{Channel: resp.Channel, ChatID: resp.ChatID, TopicID: resp.TopicID, Name: resp.Name, Group: resp.Group}
 			routes, output = []ipc.RouteRef{legacy}, &legacy
 		}
-		a.setRouteState(routes, output)
+		a.holdRoutes(routes, output)
 	} else if len(resp.Routes) > 0 {
 		// Not a recovery, but the broker re-claimed recorded boards beside a
 		// replayed attach (after a broker restart) and reports the whole set.
-		a.setRouteState(resp.Routes, resp.Output)
+		a.holdRoutes(resp.Routes, resp.Output)
 	}
 	a.rsmu.Lock()
 	ch := a.rsPending

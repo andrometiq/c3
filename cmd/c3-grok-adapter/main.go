@@ -301,7 +301,7 @@ func newAdapter() *adapter {
 		cwd = v
 	}
 	a := &adapter{
-		Session:   adaptercore.NewSession(),
+		Session:   adaptercore.NewSession("grok"),
 		forwardCh: make(chan grokForwardReq, 256),
 		leader: &leaderClient{
 			sessionID: resolveGrokSessionID(),
@@ -450,7 +450,7 @@ func (a *adapter) brokerReader(ctx context.Context) {
 		case ipc.OpToolResult:
 			a.DispatchToolResult(raw)
 		case ipc.OpAttached:
-			a.dispatchAttached(raw)
+			a.onAttached(raw)
 		case ipc.OpReleaseResult:
 			a.DispatchReleaseResult(raw, nil)
 		case ipc.OpSetOutputRouteResult:
@@ -594,7 +594,7 @@ func (a *adapter) clearBrokerDownAdvisory() {
 // Best-effort — failures are logged and not surfaced. The Replay flag tells the
 // broker to suppress the on-attach welcome (a bounce isn't a user-initiated
 // attach). The broker's AttachedMsg response flows back through brokerReader →
-// dispatchAttached; no pending channel is registered for a replay, so it's
+// onAttached; no pending channel is registered for a replay, so it's
 // simply absorbed. The point is to re-claim the route, not to confirm.
 func (a *adapter) replayLastAttach() {
 	a.RouteMu.Lock()
@@ -929,7 +929,7 @@ func (a *adapter) clearForwardBlocked() {
 	}
 }
 
-func (a *adapter) dispatchAttached(raw []byte) {
+func (a *adapter) onAttached(raw []byte) {
 	a.DispatchAttached(raw, func(attached ipc.AttachedMsg, asked bool) {
 		a.SetRouteState(adaptercore.AttachedRoutes(attached))
 		// A successful attach may carry the just-claimed channel's manifest.

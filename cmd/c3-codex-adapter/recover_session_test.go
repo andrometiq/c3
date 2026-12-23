@@ -518,7 +518,7 @@ func TestToolAttach_ExplicitTargetWaitsPastBareBudgetUntilIdentitySettles(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.dispatchAttached(attachedRaw)
+	a.onAttached(attachedRaw)
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
@@ -825,7 +825,7 @@ func TestPreparedConnectionBlocksAttachBeforeRecoveryStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.dispatchAttached(attachedRaw)
+	a.onAttached(attachedRaw)
 	select {
 	case <-done:
 	case <-time.After(time.Second):

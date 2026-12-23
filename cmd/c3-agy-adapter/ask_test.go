@@ -88,7 +88,7 @@ func TestToolAsk_TimeoutAndReconnectWake(t *testing.T) {
 		regRaw, _ := json.Marshal(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, OK: true})
 		a.DispatchAskRegistered(regRaw)
 		time.Sleep(20 * time.Millisecond)
-		a.wakePendingWithErr("broker reconnect")
+		a.wakeCallers("broker reconnect")
 	}()
 	go func() {
 		done <- callAskTool(t, a, map[string]any{

@@ -307,7 +307,7 @@ type identityEpoch struct {
 
 func newAdapter() *adapter {
 	a := &adapter{
-		Session:   adaptercore.NewSession(),
+		Session:   adaptercore.NewSession("agy"),
 		pushCh:    make(chan pushRequest, pushQueueSize),
 		deliverCh: make(chan ipc.DeliverMsg, deliverQueueSize),
 	}
@@ -575,9 +575,9 @@ func (a *adapter) brokerReader(ctx context.Context) {
 		case ipc.OpToolResult:
 			a.DispatchToolResult(raw)
 		case ipc.OpAttached:
-			a.dispatchAttached(raw)
+			a.onAttached(raw)
 		case ipc.OpReleaseResult:
-			a.dispatchReleaseResult(raw)
+			a.onReleased(raw)
 		case ipc.OpSetOutputRouteResult:
 			a.DispatchSetOutputRouteResult(raw)
 		case ipc.OpTopicsList:
@@ -660,7 +660,7 @@ func (a *adapter) handleSystemInbound(in *c3types.Inbound) {
 
 func (a *adapter) reconnectBroker() (*ipc.Conn, error) {
 	a.recoverStarted.Store(true)
-	a.wakePendingWithErr("broker reconnect — request canceled")
+	a.wakeCallers("broker reconnect — request canceled")
 	a.retireBrokerConnection()
 
 	connect := a.connectBroker
@@ -1045,7 +1045,7 @@ func (a *adapter) fireRecoverOnEpoch(ctx context.Context, epoch *identityEpoch, 
 			return
 		}
 		if resp.Channel != channel.BoardChannelName { // a topic-less board would replay as a DM attach
-			a.rememberAttachForIdentity(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group), stableID)
+			a.stampAttachFor(adaptercore.RememberedIdentityReq(cwd, resp.Channel, resp.ChatID, resp.TopicID, resp.Group), stableID)
 		}
 		log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
 		if text := renderAgyRecoverNotice(resp, a.pushArmed()); text != "" {
@@ -1188,7 +1188,7 @@ func (a *adapter) onConversationSwitch(newConvID, oldTopic string, epoch *identi
 		}
 		if resp.Recovered {
 			if resp.Channel != channel.BoardChannelName {
-				a.rememberAttachForIdentity(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group), newConvID)
+				a.stampAttachFor(adaptercore.RememberedIdentityReq(cwd, resp.Channel, resp.ChatID, resp.TopicID, resp.Group), newConvID)
 			} else {
 				a.RouteMu.Lock()
 				a.LastAttach = nil
@@ -1358,15 +1358,15 @@ func (a *adapter) flushPendingRecoverNotice() {
 	a.emitRecoverNotice(stored)
 }
 
-func (a *adapter) rememberAttach(req ipc.AttachReq) {
-	a.rememberAttachForIdentity(req, a.knownConversationID())
+func (a *adapter) stampAttach(req ipc.AttachReq) {
+	a.stampAttachFor(req, a.knownConversationID())
 }
 
-// rememberAttachForIdentity stores the last successful attach request for
+// stampAttachFor stores the last successful attach request for
 // replay on reconnect and stamps it with the stable conversation id governing
 // that attach, so a conversation switch during a broker disconnect never
 // replays a stale route onto the new conversation.
-func (a *adapter) rememberAttachForIdentity(req ipc.AttachReq, stableID string) {
+func (a *adapter) stampAttachFor(req ipc.AttachReq, stableID string) {
 	a.RouteMu.Lock()
 	defer a.RouteMu.Unlock()
 	if stableID != "" {
@@ -1532,12 +1532,12 @@ func (a *adapter) replayLastAttachOn(conn *ipc.Conn) (replayedFor, switchedTo st
 	return replayedFor, ""
 }
 
-func (a *adapter) wakePendingWithErr(msg string) {
+func (a *adapter) wakeCallers(msg string) {
 	a.WakePendingWithErr(msg)
 	a.WakeAsks(msg)
 }
 
-func (a *adapter) dispatchAttached(raw []byte) {
+func (a *adapter) onAttached(raw []byte) {
 	a.DispatchAttached(raw, func(msg ipc.AttachedMsg, _ bool) {
 		a.SetRouteState(adaptercore.AttachedRoutes(msg))
 		if msg.Capabilities != nil {
@@ -1548,7 +1548,7 @@ func (a *adapter) dispatchAttached(raw []byte) {
 	})
 }
 
-func (a *adapter) dispatchReleaseResult(raw []byte) {
+func (a *adapter) onReleased(raw []byte) {
 	a.DispatchReleaseResult(raw, func(resp ipc.ReleaseResp) {
 		a.SetRouteState(resp.Routes, resp.Output)
 		if len(resp.Routes) == 0 {
@@ -1774,7 +1774,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	}
 	// A board is never remembered for replay or shown as the title: recovery restores it.
 	if attached.OK && attached.Channel != channel.BoardChannelName {
-		a.rememberAttachForIdentity(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
+		a.stampAttachFor(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
 		termtitle.EmitAttach(&attached)
 	}
 	a.RouteMu.Lock()

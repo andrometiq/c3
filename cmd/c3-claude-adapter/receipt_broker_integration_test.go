@@ -75,7 +75,7 @@ func TestReceiptBrokerLifecycle(t *testing.T) {
 			defer cancel()
 			a.runCtx = ctx
 			route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "topic-a", Group: "main"}
-			a.setRouteState([]ipc.RouteRef{route}, &route)
+			a.holdRoutes([]ipc.RouteRef{route}, &route)
 			var output safeBuffer
 			a.notifyTx = newNotifyTransport(&mcp.IOTransport{Reader: nopCloseReader{strings.NewReader("")}, Writer: nopCloseWriter{&output}})
 			if _, err := a.notifyTx.Connect(ctx); err != nil {
@@ -149,7 +149,7 @@ func TestReceiptBrokerLifecycle(t *testing.T) {
 				if json.Unmarshal(result, &attached) != nil || attached.OK != (variant == "same route attach") {
 					t.Fatalf("attach setup: %s", result)
 				}
-				a.dispatchAttached(result)
+				a.onAttached(result)
 				select {
 				case result := <-attachDone:
 					if result == nil {

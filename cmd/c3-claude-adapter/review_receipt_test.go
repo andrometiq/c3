@@ -150,10 +150,10 @@ func TestLiveReceiptSurvivesAttach(t *testing.T) {
 			a.initialRenderRoute = ipc.RenderRoute{State: ipc.RenderCapable}
 			a.liveTimeout = time.Second
 			route := ipc.RouteRef{Channel: "telegram", ChatID: -100}
-			a.setRouteState([]ipc.RouteRef{route}, &route)
+			a.holdRoutes([]ipc.RouteRef{route}, &route)
 			pushLive(t, a, "reattach")
 			raw, _ := json.Marshal(ipc.AttachedMsg{Op: ipc.OpAttached, OK: success, Routes: []ipc.RouteRef{route}, Output: &route})
-			a.dispatchAttached(raw)
+			a.onAttached(raw)
 			if success {
 				nextLiveFrame(t, frames)
 			} // successful retry publishes eligibility
@@ -231,15 +231,15 @@ func TestLiveReceiptCancelsOnRouteOrSessionChange(t *testing.T) {
 			a, _, frames := liveFixture(t, ipc.RenderCapable)
 			a.liveTimeout = time.Second
 			route := ipc.RouteRef{Channel: "telegram", ChatID: -100}
-			a.setRouteState([]ipc.RouteRef{route}, &route)
+			a.holdRoutes([]ipc.RouteRef{route}, &route)
 			pushLive(t, a, "old-route")
 			switch change {
 			case "route":
 				route.ChatID = -200
-				a.setRouteState([]ipc.RouteRef{route}, &route)
+				a.holdRoutes([]ipc.RouteRef{route}, &route)
 			case "detach":
 				a.RouteMu.Lock()
-				a.clearRouteStateLocked()
+				a.dropRoutesLocked()
 				a.RouteMu.Unlock()
 			case "session":
 				a.setCurrentStableIdentity(sessionhandoff.Entry{StableSessionID: "new-session"})

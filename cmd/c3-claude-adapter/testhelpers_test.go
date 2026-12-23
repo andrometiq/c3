@@ -60,5 +60,5 @@ func newTestClient() *mcp.Client {
 // AttachedTopic independently of Routes/OutputRoute.
 func setTestOutputRoute(a *adapter, name string) {
 	route := ipc.RouteRef{Channel: "telegram", Name: name}
-	a.setRouteState([]ipc.RouteRef{route}, &route)
+	a.holdRoutes([]ipc.RouteRef{route}, &route)
 }

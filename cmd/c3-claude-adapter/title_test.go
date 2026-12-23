@@ -36,7 +36,7 @@ func titleScope(t *testing.T) *bytes.Buffer {
 
 // drivePendingAttached pumps a synthetic OpAttached response into the
 // adapter's pending["attached"] channel so toolAttach returns. Mirrors
-// brokerReader's dispatchAttached helper without requiring a real
+// brokerReader's onAttached helper without requiring a real
 // broker conn. Polls for the registration to avoid a fixed sleep.
 func drivePendingAttached(t *testing.T, a *adapter, msg ipc.AttachedMsg) {
 	t.Helper()
@@ -50,7 +50,7 @@ func drivePendingAttached(t *testing.T, a *adapter, msg ipc.AttachedMsg) {
 			if err != nil {
 				t.Fatalf("marshal attached response: %v", err)
 			}
-			a.dispatchAttached(raw)
+			a.onAttached(raw)
 			return
 		}
 		time.Sleep(2 * time.Millisecond)
