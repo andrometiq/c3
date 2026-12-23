@@ -21,13 +21,16 @@ import (
 // A guest chat is a guest's private chat or a group paired with --guests. Of
 // C3's own lines it shows only guestConnectedText, guestHeldText and what
 // answers a message there: the transcript of a voice note, or that it failed,
-// and guestWaitText. The rest (prompts, notices, the answers to commands) goes
+// guestWaitText, and how a waiting question ended. The rest (prompts, notices, the answers to commands) goes
 // to the owner's private chat, because it carries commands, folders and other
 // projects.
 
 const (
 	guestConnectedText = "Connected."
 	guestHeldText      = "Kept for later, nobody is connected now."
+	guestNotSentText   = "Not sent, try again later."
+	guestAnsweredText  = "Answered."
+	guestClosedText    = "Closed."
 )
 
 func (b *Broker) isGuestChat(key RouteKey) bool {

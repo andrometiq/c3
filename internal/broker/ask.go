@@ -77,7 +77,8 @@ type pendingAsk struct {
 	owner *Stub
 
 	waiting
-	accepted string // the card's last body if the sent answer counts
+	accepted    string // the card's last body if the sent answer counts
+	inGuestChat bool   // its card names no program and no reason
 
 	// createdAt is when the ask was registered, stamped by register (FIX-1). The
 	// reaper expires asks older than askExpiryTTL, and the size cap evicts the

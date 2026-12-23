@@ -200,6 +200,9 @@ func (b *Broker) resolveWaitingAsk(route RouteKey, recipient *Stub, p *pendingAs
 		b.Asks.mu.Unlock()
 		// The channel has answered the tap already, so the card has to say it.
 		note = "\n\n" + waitingAwayText(p.owner)
+		if p.inGuestChat {
+			note = "\n\n" + guestNotSentText
+		}
 	}
 	p.editMu.Lock()
 	defer p.editMu.Unlock()
@@ -265,6 +268,11 @@ func (p *pendingAsk) settledText(msg ipc.AskSettledMsg) string {
 	switch {
 	case msg.Outcome == "accepted" && p.sent != "":
 		return p.accepted
+	case p.inGuestChat:
+		line = guestClosedText
+		if msg.Outcome == "accepted" || msg.Outcome == "answered" || msg.Outcome == "chat" {
+			line = guestAnsweredText
+		}
 	case msg.Outcome == "accepted", msg.Outcome == "answered":
 		line = "🖥 Answered in " + surfaceLabel(p.owner.CLI)
 	case msg.Outcome == "chat":
@@ -285,6 +293,9 @@ func (p *pendingPerm) closingText() string {
 }
 
 func (p *pendingAsk) closingText() string {
+	if p.waits && p.inGuestChat {
+		return p.body(p.question) + "\n\n" + guestClosedText
+	}
 	if p.waits {
 		return p.body(p.question) + "\n\n" + waitingClosedText
 	}

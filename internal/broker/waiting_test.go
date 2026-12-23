@@ -206,6 +206,43 @@ func TestWaitingPrompts_OfAGuestChatAskTheOwner(t *testing.T) {
 	}
 }
 
+func TestWaitingQuestion_InAGuestChatNamesNoProgramAndNoReason(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		end        func(b *Broker, stub *Stub)
+	}{
+		{"not sent", "Not sent, try again later.", func(b *Broker, stub *Stub) {
+			stub.MarkDisconnected()
+			b.resolveAsk(RouteKey{Channel: "telegram", ChatID: guestTestGroup}, &c3types.CallbackEvent{Data: "ask:ask:0", MessageID: 71})
+		}},
+		{"answered in the host", "Answered.", func(b *Broker, stub *Stub) {
+			b.handleAskSettled(stub, []byte(`{"ask_id":"ask","outcome":"answered"}`))
+		}},
+		{"answered by a message", "Answered.", func(b *Broker, stub *Stub) {
+			b.handleAskSettled(stub, []byte(`{"ask_id":"ask","outcome":"chat"}`))
+		}},
+		{"closed with a reason", "Closed.", func(b *Broker, stub *Stub) {
+			b.handleAskSettled(stub, []byte(`{"ask_id":"ask","outcome":"closed","reason":"T3 restarted"}`))
+		}},
+		{"closed by C3", "Closed.", func(b *Broker, stub *Stub) {
+			b.Routes.ForceReleaseKey(RouteKey{Channel: "telegram", ChatID: guestTestGroup})
+			b.sweepExpiredAsks()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, ch := guestChatBroker(t)
+			ch.caps = &c3types.Capabilities{Channel: "telegram", InlineKeyboards: true}
+			ch.replyReturnID = 71
+			stub, conn := bindingSession(t, b, RouteKey{Channel: "telegram", ChatID: guestTestGroup}, "t3", os.Getpid(), "/work")
+			postWaitingAsk(t, b, stub, restartFrames(t, conn), "")
+			tc.end(b, stub)
+			if edits := ch.editCallsSnapshot(); len(edits) != 1 || edits[0].ChatID != guestTestGroup || edits[0].Text != "Which?\n\n"+tc.want {
+				t.Fatalf("the edits are %+v, want %q", edits, tc.want)
+			}
+		})
+	}
+}
+
 func tapWaitingPerm(b *Broker, data string) bool {
 	return b.resolvePerm(waitingRoute, &c3types.CallbackEvent{Data: data, MessageID: 71, CallbackID: "tap", Actor: c3types.Sender{UserID: testOperatorUID}})
 }

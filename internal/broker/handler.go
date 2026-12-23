@@ -902,7 +902,7 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 	p := &pendingAsk{
 		askID: req.AskID, route: route, question: req.Question, options: req.Options,
 		multi: req.Multi, allowSkip: req.AllowSkip, selected: make([]bool, len(req.Options)),
-		owner: stub, waiting: waiting{waits: req.Waits},
+		owner: stub, waiting: waiting{waits: req.Waits}, inGuestChat: b.isGuestChat(route),
 	}
 	if p.waits {
 		b.closeOrphanedAsks(p)
