@@ -287,19 +287,15 @@ func TestNewRevisionIsStoredLoggedAndAnnounced(t *testing.T) {
 	defer stop()
 	answer, _ := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "draft"})
 
-	for rev := 1; rev <= channel.BoardRevisionsKept+2; rev++ {
+	for rev := 1; rev <= 7; rev++ {
 		sendPage(t, c, plan.Number, "<title>Plan v"+string(rune('0'+rev))+"</title><p>rev</p>", answer)
 	}
-	last := int64(channel.BoardRevisionsKept + 2)
+	last := int64(7)
 	directory := filepath.Join(c.board.directory, "plan")
 	for rev := int64(1); rev <= last; rev++ {
 		info, err := os.Stat(boardRevisionPath(directory, rev))
-		isKept := rev > last-channel.BoardRevisionsKept
-		if isKept != (err == nil) {
-			t.Fatalf("revision %d kept=%v, stat err %v", rev, isKept, err)
-		}
-		if isKept && info.Mode().Perm() != 0o600 {
-			t.Fatalf("revision %d mode %v, want 0600", rev, info.Mode().Perm())
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("revision %d: %v/%v, want it kept with mode 0600", rev, info, err)
 		}
 	}
 	record, err := os.ReadFile(filepath.Join(directory, boardRecordName))
@@ -321,16 +317,13 @@ func TestNewRevisionIsStoredLoggedAndAnnounced(t *testing.T) {
 	}
 }
 
-// TestFailedRecordSaveKeepsEveryKeptRevision: a page whose board.json save
-// fails never drops the oldest page board.json still points into.
-func TestFailedRecordSaveKeepsEveryKeptRevision(t *testing.T) {
-	c, _, _ := newBoardTest(t)
+// A page is published by its log line: when the broker dies before board.json
+// says so (here its save fails), the next start finishes it, title included.
+func TestAPageWhoseRecordWasNeverSavedIsStillThePage(t *testing.T) {
+	c, host, _ := newBoardTest(t)
 	plan := createBoard(t, c, "plan")
-	for rev := 1; rev <= channel.BoardRevisionsKept; rev++ {
-		sendPage(t, c, plan.Number, "<title>Plan</title><p>rev "+itoa(int64(rev))+"</p>", 0)
-	}
-	directory := filepath.Join(c.board.directory, "plan")
-	record := filepath.Join(directory, boardRecordName)
+	sendPage(t, c, plan.Number, "<title>One</title>", 0)
+	record := filepath.Join(c.board.directory, "plan", boardRecordName)
 	saved := readFile(t, record)
 	// A non-empty directory where board.json goes makes its atomic rename fail.
 	if err := os.Remove(record); err != nil {
@@ -339,26 +332,52 @@ func TestFailedRecordSaveKeepsEveryKeptRevision(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(record, "blocker"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number,
-		Media: []c3types.MediaItem{{Kind: c3types.MediaFile, Path: writePageFile(t, "page.html", "<p>rev 6</p>")}}})
-	if err == nil {
-		t.Fatal("a page whose record save failed was accepted")
-	}
-	if page, err := c.board.revision("plan", "1"); err != nil || !strings.Contains(string(page), "rev 1") {
-		t.Fatalf("oldest kept revision after a failed save: %q, %v", page, err)
-	}
+	sendPage(t, c, plan.Number, "<title>Two</title>", 0)
 	if err := os.RemoveAll(record); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(record, []byte(saved), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sendPage(t, c, plan.Number, "<p>rev 6</p>", 0)
-	if _, err := os.Stat(boardRevisionPath(directory, 1)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("revision 1 after rev 6 was saved: %v, want it dropped", err)
+
+	restarted := startBoardChannel(t, host)
+	if page, err := restarted.board.revision("plan", ""); err != nil || string(page) != "<title>Two</title>" {
+		t.Fatalf("page after the restart: %q, %v, want the logged one", page, err)
 	}
-	if page, err := c.board.revision("plan", "6"); err != nil || string(page) != "<p>rev 6</p>" {
-		t.Fatalf("revision 6: %q, %v", page, err)
+	if record := readFile(t, record); !strings.Contains(record, `"rev":2`) || !strings.Contains(record, `"title":"Two"`) {
+		t.Fatalf("board.json after the restart: %s, want page 2", record)
+	}
+}
+
+// A page that couldn't be logged (its disk is full) never happened: the one
+// before stays the page, and the next takes its number.
+func TestAPageThatCannotBeLoggedChangesNothing(t *testing.T) {
+	c, _, cookie := newBoardTest(t)
+	plan := createBoard(t, c, "plan")
+	sendPage(t, c, plan.Number, "<p>one</p>", 0)
+	log := filepath.Join(c.board.directory, "plan", boardLogName)
+	if err := os.Rename(log, log+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(log, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number,
+		Media: []c3types.MediaItem{{Kind: c3types.MediaFile, Path: writePageFile(t, "page.html", "<p>lost</p>")}}}); err == nil {
+		t.Fatal("a page whose log line failed was accepted")
+	}
+	if page, err := c.board.revision("plan", ""); err != nil || string(page) != "<p>one</p>" {
+		t.Fatalf("page after the failure: %q, %v", page, err)
+	}
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(log+".away", log); err != nil {
+		t.Fatal(err)
+	}
+	sendPage(t, c, plan.Number, "<p>two</p>", 0)
+	if state := boardStateOf(t, c, cookie, "plan"); state.Rev != 2 {
+		t.Fatalf("rev %d after the next page, want 2", state.Rev)
 	}
 }
 

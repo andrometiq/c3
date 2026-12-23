@@ -76,6 +76,8 @@ type boardState struct {
 
 	isWaitingRechecked bool // a later read of the waiting count is scheduled
 
+	versions []boardVersion // every page line ever logged, oldest first
+
 	// pageActs counts, as acts does, the acts the page's script sent: a script
 	// that loops never spends the owner's own rate.
 	pageActs []time.Time
@@ -338,23 +340,11 @@ func (b *boardChannel) sendPage(args c3types.ReplyArgs) (int64, error) {
 	warnings := lintBoardPage(page)
 	var entry boardLogEntry
 	err = b.withOpenBoard(args.ChatID, func(board *boardState) error {
-		record := board.record
-		record.Rev++
-		record.Title = pageTitle(page, board.name)
-		directory := filepath.Join(b.directory, board.name)
-		if err := storeBoardRevision(directory, record.Rev, page); err != nil {
-			return err
+		entry, err = b.publishLocked(board, page, boardLogEntry{Text: args.Media[0].Caption, ReplyTo: replyToID(args.ReplyTo)})
+		if err == nil && len(warnings) != 0 {
+			board.broadcast(jsonEvent("notice", map[string]string{"text": fmt.Sprintf("⚠️ Page %d: %s.", entry.Rev, strings.Join(warnings, "; "))}))
 		}
-		if err := saveBoardRecord(directory, record); err != nil {
-			return err
-		}
-		dropExpiredBoardRevision(directory, record.Rev)
-		board.record = record
-		entry = boardLogEntry{Dir: "out", ID: board.nextID(), Op: "page", Text: args.Media[0].Caption, ReplyTo: replyToID(args.ReplyTo), Rev: record.Rev}
-		if len(warnings) != 0 {
-			board.broadcast(jsonEvent("notice", map[string]string{"text": fmt.Sprintf("⚠️ Page %d: %s.", record.Rev, strings.Join(warnings, "; "))}))
-		}
-		return b.appendLocked(board, entry)
+		return err
 	})
 	if err == nil && len(warnings) != 0 {
 		b.logf("board: page %d lint (stored anyway): %v", entry.Rev, warnings)
@@ -766,6 +756,9 @@ func (board *boardState) remember(entry boardLogEntry) {
 	if entry.ID > 0 && entry.Op != "edit" && entry.Op != "reaction" {
 		ref, ok := board.media[entry.ID] // the index decides, not a has_media an older log line kept
 		entry.HasMedia, entry.MediaMIME = ok, ref.MIME
+	}
+	if entry.Op == "page" {
+		board.versions = append(board.versions, board.version(entry))
 	}
 	board.lastSeq = entry.Seq
 	board.lastID = max(board.lastID, entry.ID)

@@ -137,6 +137,7 @@ live page attaches a board under a new name.
 | `GET /board/<name>` | the shell: the page's frame filling the window, C3's status circle over its top-right corner, and C3's chat sheet when a part's chat is open |
 | `GET /board/<name>/state` | title, rev, frame capability, viewer, live, holder, waiting, closed, last 500 log entries |
 | `GET /board/<name>/page?cap=…` | the page with the SDK inlined; `&rev=N&raw=1` gives a stored revision as `text/plain`; a `rev=N` answer is `private, no-cache` with an ETag (it hashes the page's bytes, the inlined one's the SDK's too, so an upgrade shows at once and a recreated board never matches an old copy) |
+| `GET /board/<name>/history` | `{rev, versions}`: every page version whose file is stored, newest first, past the 500 log entries. A version has `rev`, `at`, the start of the agent's `caption` and the `reply_to` it answered. When that is an act on the board, it also has the act's `op`, `part`, `from_page` and the start of its `words` (for an approval, the approved button's label) |
 | `GET /board/<name>/events` | SSE `message`, `edit`, `reaction`, `action`, `page`, `status`, `notice`, and `media` (`{id, mime}`: a Magic Pencil crop was stored for entry `id`); `id:` is the log seq, `Last-Event-ID` replays after it |
 | `POST /board/<name>/act` | `{client_id, op, …}`, op `comment`, `approve`, `tap`, `react` or `pencil` (a [selection](#magic-link-and-the-magic-pencil)); or a voice act (below); 202 `{id}` |
 | `POST /board/<name>/file` | the owner's file from C3's chat as the body (at most 20 MB), with headers `X-Client-Id`, `X-Board-Part`, `X-File-Name` and optionally `X-Caption` (both percent-encoded UTF-8; the caption at most 6 KB as sent, since a fronting proxy refuses large headers) and `X-Reply-To`; an act's checks and `client_id` retry (a reused id with other bytes is 409 before anything is kept); 202 `{id}` |
@@ -531,7 +532,7 @@ can still be heard.
 
 `boards/` under the web state directory (`$XDG_STATE_HOME/c3/web`, else `~/.local/state/c3/web`),
 directories 0700, files 0600: `capability.key` (the cap key) and per board `board.json` (number,
-owner, title, rev, closed), `pages/<rev>.html` (the last 5; `rev` picks the served one) and
+owner, title, rev, closed), `pages/<rev>.html` (every version, none is ever deleted; `rev` picks the served one) and
 `log.jsonl` (append-only: seq, at, dir, id, op, part, text, ref, reply_to, from, for voice
 segment, has_more, recording, status, for a file name, mime, size, and for a pencil act selection), and
 `media-index.json` (entry id to the picture `/media/<id>` serves: a pencil crop or an image the owner sent; an entry
@@ -542,6 +543,8 @@ after a burst); their log entries stay, and the log never
 holds the id. The upload streams into a temporary file there, which is renamed into place. Voice recordings are the web
 chat's: `voice/` under the web state directory, the newest 200 kept for both. Spoken replies' audio
 is kept in memory only; **Read replies aloud** and the read marks are the browser's, in the shell origin's storage. An unreadable `board.json` stops the board channel from starting.
+A page is published by its log line, written after its file and before `board.json`: a start that finds a
+logged version `board.json` doesn't name yet finishes it.
 
 ## The authenticated HTTPS front
 

@@ -61,7 +61,8 @@ const (
 	boardFileMIMEBytes  = 127 // a media type's longest name (RFC 6838)
 	// A caption travels as a header, which a fronting proxy refuses when large.
 	boardFileCaptionBytes = 6 << 10
-	// The session's line for a reply quotes this much of the message it answers.
+	// The session's line for a reply quotes this much of the message it answers,
+	// and a row of the history this much of what its page answers.
 	boardReplySnippetRunes = 80
 )
 
@@ -379,7 +380,7 @@ func (c *Channel) handleBoardPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // revision returns the stored text of rev ("" for the current one), or a
-// placeholder before the first page; only the kept window is served.
+// placeholder before the first page.
 func (b *boardChannel) revision(name, rawRev string) ([]byte, error) {
 	data, _, err := b.revisionWithNumber(name, rawRev)
 	return data, err
@@ -392,7 +393,7 @@ func (b *boardChannel) revisionWithNumber(name, rawRev string) ([]byte, int64, e
 		rev := board.record.Rev
 		if rawRev != "" {
 			parsed, err := strconv.ParseInt(rawRev, 10, 64)
-			if err != nil || parsed < 1 || parsed <= rev-channel.BoardRevisionsKept || parsed > rev {
+			if err != nil || parsed < 1 || parsed > rev {
 				return errNoBoard
 			}
 			rev = parsed
@@ -1097,16 +1098,26 @@ func (b *boardChannel) admit(name string, act boardAct, isNewClientID bool) (boa
 	return act, number, retryAfter, err
 }
 
-// replySnippet is the start of message answered as it now reads (its latest
-// edit or transcript; a file's name when it has no caption), on one line.
+// replySnippet is the start of message answered as it now reads, on one line.
 func (board *boardState) replySnippet(answered boardLogEntry) string {
-	text := cmp.Or(answered.Text, answered.Name)
+	return boardSnippet(boardSnippetBrackets.Replace(board.latestText(answered)))
+}
+
+// latestText is a message as it now reads: its latest edit or transcript; a
+// file's name when it has no caption.
+func (board *boardState) latestText(message boardLogEntry) string {
+	text := cmp.Or(message.Text, message.Name)
 	for _, entry := range board.log {
-		if entry.ID == answered.ID && entry.Op == "edit" && (entry.Status == "" || entry.Status == c3types.VoiceStatusHeard) {
+		if entry.ID == message.ID && entry.Op == "edit" && (entry.Status == "" || entry.Status == c3types.VoiceStatusHeard) {
 			text = entry.Text
 		}
 	}
-	snippet := []rune(boardSnippetBrackets.Replace(strings.Join(strings.Fields(text), " ")))
+	return text
+}
+
+// boardSnippet is the start of text, on one line.
+func boardSnippet(text string) string {
+	snippet := []rune(strings.Join(strings.Fields(text), " "))
 	if len(snippet) > boardReplySnippetRunes {
 		return string(snippet[:boardReplySnippetRunes]) + "…"
 	}

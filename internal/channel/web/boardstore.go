@@ -22,8 +22,8 @@ import (
 	"github.com/Andrometiq/c3/internal/channel"
 )
 
-// Board storage lives under <web state dir>/boards: <name>/board.json, the
-// kept revisions <name>/pages/<rev>.html, the append-only <name>/log.jsonl,
+// Board storage lives under <web state dir>/boards: <name>/board.json, every
+// page version <name>/pages/<rev>.html, the append-only <name>/log.jsonl,
 // and capability.key, the frame capability's HMAC key.
 const (
 	boardsDirectoryName = "boards"
@@ -168,7 +168,28 @@ func loadBoard(directory, name string, logger stateLogger) (*boardState, error) 
 	if err := board.loadLog(filepath.Join(directory, boardLogName), logger); err != nil {
 		return nil, err
 	}
+	if err := board.finishPublish(directory); err != nil {
+		logger.Logf("board: %q starts at page %d: %v", name, board.record.Rev, err)
+	}
 	return board, nil
+}
+
+// finishPublish moves the record on to a version that was logged but whose
+// record was never saved (publishLocked died in between, or its disk was full).
+func (board *boardState) finishPublish(directory string) error {
+	if len(board.versions) == 0 {
+		return nil
+	}
+	newest := board.versions[len(board.versions)-1].Rev
+	if newest <= board.record.Rev {
+		return nil
+	}
+	page, err := os.ReadFile(boardRevisionPath(directory, newest))
+	if err != nil {
+		return err
+	}
+	board.record.Rev, board.record.Title = newest, pageTitle(page, board.name)
+	return saveBoardRecord(directory, board.record)
 }
 
 func loadBoardMediaIndex(directory, name string, logger stateLogger) (map[int64]boardMediaRef, error) {
@@ -331,20 +352,14 @@ func boardRevisionPath(directory string, rev int64) string {
 	return filepath.Join(directory, boardPagesName, strconv.FormatInt(rev, 10)+".html")
 }
 
+// storeBoardRevision keeps page as version rev. No version is ever deleted; a
+// limit on what a board keeps would belong here, and the history already lists
+// only the versions whose file exists.
 func storeBoardRevision(directory string, rev int64, page []byte) error {
 	if err := writeAtomic(boardRevisionPath(directory, rev), page); err != nil {
 		return fmt.Errorf("board: store revision %d: %w", rev, err)
 	}
 	return nil
-}
-
-// dropExpiredBoardRevision removes the revision that rev pushed out of the
-// kept window; call it only once board.json names rev. A failed removal only
-// leaves an unserved file behind.
-func dropExpiredBoardRevision(directory string, rev int64) {
-	if expired := rev - channel.BoardRevisionsKept; expired > 0 {
-		_ = os.Remove(boardRevisionPath(directory, expired))
-	}
 }
 
 type headSniffer struct {

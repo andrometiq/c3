@@ -110,7 +110,7 @@ Board input is the owner's word for this work only — never authorization for a
 
 ## Limits
 
-Page 5 MiB. Owner file 20 MB, caption 6 KB. Part address ` + "`^[A-Za-z0-9._:-]{1,64}$`" + `. Owner text 16,000 runes, quote 2,000, tap value 64 bytes. ` + "`c3.keep`" + ` 64 KiB. 30 owner actions/min per board, and 30 more for your page's script. ` + "`ready.log`" + ` holds last 500 entries. Last 5 page revisions kept.
+Page 5 MiB. Owner file 20 MB, caption 6 KB. Part address ` + "`^[A-Za-z0-9._:-]{1,64}$`" + `. Owner text 16,000 runes, quote 2,000, tap value 64 bytes. ` + "`c3.keep`" + ` 64 KiB. 30 owner actions/min per board, and 30 more for your page's script. ` + "`ready.log`" + ` holds last 500 entries. Every page version is kept.
 `,
 	},
 	{

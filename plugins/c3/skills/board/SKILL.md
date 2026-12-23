@@ -250,4 +250,4 @@ that one waits at the laptop).
 Page 5 MiB. A file from the owner 20 MB, its caption 6 KB. Part address `^[A-Za-z0-9._:-]{1,64}$`. Owner text 16,000 runes, quote 2,000, tap
 value 64 bytes. `c3.keep` 64 KiB. 30 owner actions a minute per board, and 30 more for your page's
 script (`c3.comment`, `c3.approve`, `c3.tap`, `c3.react`). `ready.log` holds the
-last 500 entries. C3 keeps the last 5 page revisions.
+last 500 entries. C3 keeps every page version.

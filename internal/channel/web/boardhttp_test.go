@@ -435,7 +435,7 @@ func TestBoardPageNeedsItsOwnCapability(t *testing.T) {
 	c, _, cookie := newBoardTest(t)
 	plan := createBoard(t, c, "plan")
 	createBoard(t, c, "other")
-	for rev := 1; rev <= channel.BoardRevisionsKept+1; rev++ {
+	for rev := 1; rev <= 6; rev++ {
 		sendPage(t, c, plan.Number, fmt.Sprintf("<!doctype html><p>rev %d</p>", rev), 0)
 	}
 	capability := boardStateOf(t, c, cookie, "plan").Cap
@@ -448,9 +448,9 @@ func TestBoardPageNeedsItsOwnCapability(t *testing.T) {
 	if got := page.Header().Get("Content-Security-Policy"); got != documentContentSecurityPolicy+"; connect-src 'none'" {
 		t.Fatalf("page CSP %q", got)
 	}
-	raw := getPage(c, "cap="+capability+"&rev=2&raw=1")
-	if raw.Code != http.StatusOK || raw.Body.String() != "<!doctype html><p>rev 2</p>" || raw.Header().Get("Content-Type") != "text/plain; charset=utf-8" || raw.Header().Get("X-Content-Type-Options") != "nosniff" {
-		t.Fatalf("raw rev 2=%d %q %v", raw.Code, raw.Body.String(), raw.Header())
+	raw := getPage(c, "cap="+capability+"&rev=1&raw=1")
+	if raw.Code != http.StatusOK || raw.Body.String() != "<!doctype html><p>rev 1</p>" || raw.Header().Get("Content-Type") != "text/plain; charset=utf-8" || raw.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("raw rev 1=%d %q %v", raw.Code, raw.Body.String(), raw.Header())
 	}
 	for _, query := range []string{"", "cap=", "cap=" + otherCapability, "cap=" + capability[:len(capability)-2] + "AA", "raw=1", "cap=" + otherCapability + "&raw=1"} {
 		if w := getPage(c, query); w.Code != http.StatusForbidden {
@@ -462,9 +462,9 @@ func TestBoardPageNeedsItsOwnCapability(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("plan's cap opened the other board's page: %d", w.Code)
 	}
-	for _, rev := range []string{"1", "7", "0", "x"} {
+	for _, rev := range []string{"7", "0", "x"} {
 		if w := getPage(c, "cap="+capability+"&rev="+rev+"&raw=1"); w.Code != http.StatusNotFound {
-			t.Fatalf("rev %s outside the kept window=%d", rev, w.Code)
+			t.Fatalf("rev %s, never sent=%d", rev, w.Code)
 		}
 	}
 	c.destroySession(sessionKey(cookie.Value))
