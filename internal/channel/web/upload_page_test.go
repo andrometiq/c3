@@ -49,9 +49,23 @@ func TestUploadPageNeedsASignInAndReturnsToTheLink(t *testing.T) {
 	}
 }
 
+// The web chat shows the page in a frame; no other page may be framed, and no
+// other site may frame this one.
+func TestUploadPageAloneMayBeFramedByTheChat(t *testing.T) {
+	u := newUploadTest(t, false)
+	for path, ancestors := range map[string][2]string{u.link: {"SAMEORIGIN", "'self'"}, "/upload/" + selectionID(1): {"SAMEORIGIN", "'self'"},
+		"/": {"DENY", "'none'"}, "/login": {"DENY", "'none'"}} {
+		response, _ := u.send("GET", path, nil)
+		if options, policy := response.Header.Get("X-Frame-Options"), response.Header.Get("Content-Security-Policy"); options != ancestors[0] ||
+			!strings.Contains(policy, "frame-ancestors "+ancestors[1]+";") || !strings.Contains(policy, "default-src 'self';") {
+			t.Errorf("%s: %q, %q", path, options, policy)
+		}
+	}
+}
+
 // TestUploadBrowserHarness serves the real upload routes for a browser driver
-// (scripts/board/check-upload.mjs), with a fake broker that delivers at once and
-// writes down what the session would fetch.
+// (scripts/board/check-upload.mjs), the web chat with them, and a fake broker that
+// delivers at once and writes down what the session would fetch.
 func TestUploadBrowserHarness(t *testing.T) {
 	infoPath := os.Getenv("C3_UPLOAD_HARNESS")
 	if infoPath == "" {
@@ -110,6 +124,9 @@ func TestUploadBrowserHarness(t *testing.T) {
 		}
 		deliveries, _ := c.SweepUploads()
 		for _, delivery := range deliveries {
+			if _, err := c.AnnounceUpload(delivery.ID, 55, "📎 "+delivery.Files[0].Name); err != nil {
+				t.Fatal(err)
+			}
 			if err := c.FinishUpload(delivery.ID); err != nil {
 				t.Fatal(err)
 			}

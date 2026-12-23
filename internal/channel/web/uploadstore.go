@@ -269,6 +269,26 @@ func (s *uploadStore) createLink(route channel.UploadRoute) (string, time.Time, 
 	return id, now.Add(uploadLinkTTL), s.saveLocked()
 }
 
+// linkFor returns the live link of a route without a topic, or a new one. The
+// oldest, so a page that is opened again knows what it left unfinished.
+func (s *uploadStore) linkFor(route channel.UploadRoute) (string, error) {
+	s.mu.Lock()
+	oldest := ""
+	for id, link := range s.state.Links {
+		if link.Route == route && s.now().Sub(link.LastUsed) < uploadLinkTTL && (oldest == "" || link.Created.Before(s.state.Links[oldest].Created)) {
+			oldest = id
+		}
+	}
+	if oldest != "" {
+		defer s.mu.Unlock()
+		_, err := s.linkLocked(oldest)
+		return oldest, err
+	}
+	s.mu.Unlock()
+	id, _, err := s.createLink(route)
+	return id, err
+}
+
 // linkLocked returns a live link and counts this as a use of it.
 func (s *uploadStore) linkLocked(id string) (*uploadLink, error) {
 	if s.isStopped {

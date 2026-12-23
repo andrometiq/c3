@@ -182,7 +182,7 @@ func (u *uploadTest) deliver() channel.UploadDelivery {
 	if len(deliveries) != 1 {
 		u.Fatalf("%d selections to deliver, want 1", len(deliveries))
 	}
-	if _, err := u.c.AnnounceUpload(deliveries[0].ID, 55); err != nil {
+	if _, err := u.c.AnnounceUpload(deliveries[0].ID, 55, "announced"); err != nil {
 		u.Fatal(err)
 	}
 	if err := u.c.FinishUpload(deliveries[0].ID); err != nil {
@@ -575,10 +575,93 @@ func TestUploadThroughTheFront(t *testing.T) {
 	if w := serve(c, frontRequest("POST", path+"/files", body, frontAddress, "someone@example.test")); w.Code != http.StatusForbidden {
 		t.Fatalf("someone else on the front: %d", w.Code)
 	}
+	if w := serve(c, frontRequest("POST", "/upload", "", frontAddress, frontOperator)); w.Code != http.StatusOK {
+		t.Fatalf("the web chat on the front: %d %s", w.Code, w.Body)
+	}
 	useLocalFrom(c)
+	if w := serve(c, frontRequest("POST", "/upload", "", "127.0.0.1", frontOperator)); w.Code != http.StatusNotFound {
+		t.Fatalf("a boards-only front opened an upload page: %d", w.Code)
+	}
 	link, err = c.CreateUploadLink(channel.UploadRoute{Channel: "telegram", ChatID: 1})
 	if err != nil || !strings.HasPrefix(link.URL, c.baseURL+"/upload/") {
 		t.Fatalf("with a boards-only front the link is %s/%v", link.URL, err)
+	}
+}
+
+// The web chat's own page asks for one: the same link every time while it lives,
+// so a reloaded page knows what it left unfinished.
+func TestUploadLinkOfTheWebChatIsReused(t *testing.T) {
+	u := newUploadTest(t, false)
+	open := func() string {
+		response, answer := u.send("POST", "/upload", nil)
+		u.expect(response, answer, http.StatusOK, "")
+		var page struct{ Path string }
+		if err := json.Unmarshal([]byte(answer), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page.Path
+	}
+	first := open()
+	if route := u.c.uploads.state.Links[strings.TrimPrefix(first, "/upload/")].Route; route != (channel.UploadRoute{Channel: Name, ChatID: 42}) {
+		t.Fatalf("the link's route is %+v", route)
+	}
+	u.pass(time.Hour)
+	if _, err := u.c.CreateUploadLink(channel.UploadRoute{Channel: Name, ChatID: 42}); err != nil { // the session's own
+		t.Fatal(err)
+	}
+	u.pass(22 * time.Hour)
+	if again := open(); again != first {
+		t.Fatalf("opened as %s, then as %s", first, again)
+	}
+	u.pass(23 * time.Hour) // opening it was a use
+	if again := open(); again != first {
+		t.Fatalf("a used link was replaced: %s, then %s", first, again)
+	}
+	u.pass(24 * time.Hour)
+	for _, session := range u.c.sessions {
+		session.lastSeen = u.c.now() // the sign-in outlives the link
+	}
+	fresh := open()
+	if fresh == first {
+		t.Fatal("an expired link was handed out")
+	}
+	if response, _ := u.send("GET", fresh, nil); response.StatusCode != http.StatusOK {
+		t.Fatalf("the new link's page: %d", response.StatusCode)
+	}
+
+	response, answer := u.send("POST", "/upload", nil, "Origin", "https://elsewhere.example.test")
+	u.expect(response, answer, http.StatusForbidden, "forbidden")
+	u.cookie = &http.Cookie{Name: sessionCookieName, Value: "someone-else"}
+	response, answer = u.send("POST", "/upload", nil)
+	u.expect(response, answer, http.StatusUnauthorized, "unauthorized")
+}
+
+// On the web chat files are the owner's own message, once.
+func TestUploadAnnouncedOnTheWebChatIsTheOwnersMessage(t *testing.T) {
+	u := newUploadTest(t, false)
+	content := testContent(1000)
+	send := func(n int, link string) channel.UploadDelivery {
+		u.link = link
+		id := u.register(n, want("Meeting.m4a", content))[0].ID
+		u.upload(id, content)
+		u.done(n, id)
+		return u.deliver()
+	}
+	send(1, u.link) // a topic's
+	if len(u.c.replay) != 0 {
+		t.Fatalf("a topic's files showed in the web chat: %+v", u.c.replay)
+	}
+	_, answer := u.send("POST", "/upload", nil)
+	var page struct{ Path string }
+	if err := json.Unmarshal([]byte(answer), &page); err != nil {
+		t.Fatal(err)
+	}
+	delivery := send(2, page.Path)
+	if len(u.c.replay) != 1 || u.c.replay[0].kind != "own" || u.c.replay[0].payload.Text != "announced" {
+		t.Fatalf("the chat shows %+v", u.c.replay)
+	}
+	if shown, stored := u.c.replay[0].payload.MessageID, u.c.uploads.state.Selections[delivery.ID].MessageID; shown != stored || shown == 0 || shown == 55 {
+		t.Fatalf("shown as message %d, delivered as %d", shown, stored)
 	}
 }
 
@@ -788,7 +871,7 @@ func TestUploadSurvivesARestartInEveryStage(t *testing.T) {
 	if len(deliveries) != 1 || len(again) != 1 || again[0].ID != deliveries[0].ID || again[0].Files[0] != deliveries[0].Files[0] || again[0].MessageID != 0 {
 		t.Fatalf("before %+v, after %+v", deliveries, again)
 	}
-	if messageID, err := u.c.AnnounceUpload(again[0].ID, 55); err != nil || messageID != 55 {
+	if messageID, err := u.c.AnnounceUpload(again[0].ID, 55, ""); err != nil || messageID != 55 {
 		t.Fatalf("announced as %d/%v", messageID, err)
 	}
 	u.reopen() // announced, not delivered: the announcement isn't repeated

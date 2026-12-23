@@ -285,7 +285,9 @@ asynchronous recorder and database work.
     web chat on the front, since any process on this host could send from it.
 21. An upload link's 128 random bits name a route and are no credential: every
     upload route needs the sign-in or the front, and writes need same-origin
-    evidence. Uploaded names never choose a path, on disk or in a zip. The sign-in
+    evidence. Uploaded names never choose a path, on disk or in a zip. The upload
+    page is the only one that may be framed, and only by C3's own pages; the chat
+    takes its progress messages from that frame and origin alone. The sign-in
     page returns only to `/upload/<32 hex>`, checked on both of its pages.
 
 ## Transport behavior and limitations
@@ -389,8 +391,14 @@ brings them with those that had already arrived (on plain HTTP other than localh
 hash, so there they start over). It must stay open in the
 foreground: phone browsers stop a page in the background.
 
+**In the web chat** the 📎 left of the message box opens the same page in a sheet
+over the chat (`POST /upload` answers with the chat's own link, the same one while
+it lives). Closing the sheet only hides it: sending goes on, 📎 shows how far, and
+leaving the chat asks first. A ⚠️ in its place says a file was refused.
+
 **What arrives.** One selection is one delivery: the bot posts "Received 3 files
-(1.2 GB)" on the route, and the session gets one message listing each file's name,
+(1.2 GB)" on the route (in the web chat the files show as the owner's own message,
+which is never read aloud), and the session gets one message listing each file's name,
 size and `up-…` id for `download_attachment`. If no session holds the route, the
 message waits in its queue. A folder, or more than 10 files, comes as one zip with
 its paths. A page that went away for 30 minutes delivers the files that are

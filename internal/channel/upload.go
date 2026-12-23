@@ -52,8 +52,9 @@ type UploadKeeper interface {
 	// be delivered, and the delivered ones holding files nobody fetched in time.
 	SweepUploads() (deliveries, unfetched []UploadDelivery)
 	// AnnounceUpload records that sentID announced the selection on its route and
-	// returns the message id its inbound must carry.
-	AnnounceUpload(id string, sentID int64) (messageID int64, err error)
+	// returns the message id its inbound must carry. On the web chat's own route
+	// sentID is 0: the channel shows text as the owner's own message.
+	AnnounceUpload(id string, sentID int64, text string) (messageID int64, err error)
 	// FinishUpload records that the selection's inbound is stored.
 	FinishUpload(id string) error
 	// DropUpload removes the files of a selection nobody will fetch.

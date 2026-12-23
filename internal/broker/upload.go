@@ -152,11 +152,15 @@ func (b *Broker) deliverUpload(keeper channel.UploadKeeper, delivery channel.Upl
 		return keeper.DropUpload(delivery.ID)
 	}
 	if delivery.MessageID == 0 {
-		sentID, err := b.sendUploadNotice(delivery, uploadAnnouncement(delivery))
-		if err != nil {
-			return fmt.Errorf("announce: %w", err)
+		text := uploadAnnouncement(delivery)
+		var sentID int64
+		var err error
+		if delivery.Route.Channel != "web" { // there a reply would be the agent's, and be read aloud
+			if sentID, err = b.sendUploadNotice(delivery, text); err != nil {
+				return fmt.Errorf("announce: %w", err)
+			}
 		}
-		if inbound.MessageID, err = keeper.AnnounceUpload(delivery.ID, sentID); err != nil {
+		if inbound.MessageID, err = keeper.AnnounceUpload(delivery.ID, sentID, text); err != nil {
 			return err
 		}
 	}
@@ -200,17 +204,24 @@ func uploadSize(bytes int64) string {
 	return mbString(bytes)
 }
 
-// uploadAnnouncement is what the route's people read.
+// uploadAnnouncement is what the route's people read; on the web chat it is the
+// owner's own message.
 func uploadAnnouncement(delivery channel.UploadDelivery) string {
 	var total int64
 	for _, file := range delivery.Files {
 		total += file.Size
 	}
-	text := fmt.Sprintf("📎 Received %s (%s).", uploadCount(delivery.Received), uploadSize(total))
-	if delivery.Missing > 0 {
-		text += fmt.Sprintf(" %s didn't arrive; choose the same again on the upload page and it carries on.", uploadCount(delivery.Missing))
+	text, end := fmt.Sprintf("📎 Received %s (%s)", uploadCount(delivery.Received), uploadSize(total)), "."
+	if delivery.Route.Channel == "web" {
+		text, end = fmt.Sprintf("📎 %s (%s): %s", uploadCount(delivery.Received), uploadSize(total), uploadNames(delivery.Files)), ""
+		if delivery.Received == 1 {
+			text = fmt.Sprintf("📎 %s (%s)", delivery.Files[0].Name, uploadSize(total))
+		}
 	}
-	return text
+	if delivery.Missing > 0 {
+		end = fmt.Sprintf(". %s didn't arrive; choose the same again on the upload page and it carries on.", uploadCount(delivery.Missing))
+	}
+	return text + end
 }
 
 // uploadInbound is the session's message. Names are listed in the text too: most
@@ -225,7 +236,7 @@ func uploadInbound(delivery channel.UploadDelivery) *c3types.Inbound {
 		inbound.ConvKind = c3types.ConvKindGroup
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "Uploaded through your upload link: %s", uploadCount(delivery.Received))
+	fmt.Fprintf(&text, "Uploaded: %s", uploadCount(delivery.Received))
 	if delivery.Received > len(delivery.Files) {
 		text.WriteString(" in one zip")
 	}

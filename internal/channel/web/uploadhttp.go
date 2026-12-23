@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 )
 
@@ -88,8 +90,21 @@ func writeUploadJSON(w http.ResponseWriter, answer any) {
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
-// handleUploadPage serves the page. Signed out it goes to C3's sign-in, which
-// comes back to the link.
+// handleUploadOpen gives the web chat the page its 📎 shows.
+func (c *Channel) handleUploadOpen(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.admitUpload(w, r, true); !ok {
+		return
+	}
+	link, err := c.uploads.linkFor(channel.UploadRoute{Channel: Name, ChatID: c.operatorID})
+	if err != nil {
+		c.writeUploadError(w, err)
+		return
+	}
+	writeUploadJSON(w, map[string]string{"path": "/upload/" + link})
+}
+
+// handleUploadPage serves the page, which only the web chat may frame. Signed out
+// it goes to C3's sign-in, which comes back to the link.
 func (c *Channel) handleUploadPage(w http.ResponseWriter, r *http.Request) {
 	link := r.PathValue("link")
 	if _, status := c.boardViewer(r, true); status == http.StatusUnauthorized && isBoardFileID(link) {
@@ -105,6 +120,8 @@ func (c *Channel) handleUploadPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setPageHeaders(w)
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("Content-Security-Policy", strings.Replace(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'", "frame-ancestors 'self'", 1))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := c.uploads.useLink(link); err != nil {
 		page = bytes.Replace(page, []byte("<body>"), []byte("<body data-expired>"), 1)
@@ -265,15 +282,20 @@ func (c *Channel) SweepUploads() (deliveries, unfetched []channel.UploadDelivery
 	return c.uploads.sweep()
 }
 
-// AnnounceUpload: on the web chat's own route replies and inbounds are counted
-// apart, so the inbound gets an id of its own there.
-func (c *Channel) AnnounceUpload(id string, sentID int64) (messageID int64, err error) {
+// AnnounceUpload: on the web chat's own route the files are the owner's own
+// message, with an inbound id of its own.
+func (c *Channel) AnnounceUpload(id string, sentID int64, text string) (messageID int64, err error) {
+	isWebChat := false
 	err = c.uploads.advance(id, func(selection *uploadSelection) {
-		if messageID = sentID; selection.Route.Channel == Name {
+		isWebChat = selection.Route.Channel == Name
+		if messageID = sentID; isWebChat {
 			messageID = c.nextInboundMessageID()
 		}
 		selection.Stage, selection.MessageID = uploadAnnounced, messageID
 	})
+	if isWebChat { // also when that wasn't saved: it isn't announced again
+		c.echoOwnMessage(&c3types.Inbound{MessageID: messageID, Text: text, Timestamp: c.now()}, "")
+	}
 	return messageID, err
 }
 

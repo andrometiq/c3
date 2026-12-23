@@ -155,7 +155,7 @@ func TestUploadFromLinkToDownloadAttachment(t *testing.T) {
 	// Nobody holds the route after the restart: the message waits in its queue.
 	waitUntil(t, "the queued message", func() bool { return len(queuedRows(t, b, uploadTopic)) > 0 })
 	rows := queuedRows(t, b, uploadTopic)
-	want := "Uploaded through your upload link: 1 file. Fetch with download_attachment:\n- Recording.m4a (21.0 MB): " + fileID
+	want := "Uploaded: 1 file. Fetch with download_attachment:\n- Recording.m4a (21.0 MB): " + fileID
 	if len(rows) != 1 || rows[0].Text != want || rows[0].MessageID != 900 || rows[0].Sender.UserID != 42 || rows[0].ConvKind != c3types.ConvKindGroup ||
 		len(rows[0].Attachments) != 1 || rows[0].Attachments[0].Kind != "document" || rows[0].Attachments[0].FileID != fileID {
 		t.Fatalf("queued %+v", rows)
@@ -221,6 +221,7 @@ type fakeUploads struct {
 	*routeCaptureChannel
 	delivery    channel.UploadDelivery
 	stage       string // "", announced, delivered, dropped
+	announced   string
 	isUnfetched bool
 	finishErr   error
 }
@@ -245,8 +246,11 @@ func (f *fakeUploads) SweepUploads() (deliveries, unfetched []channel.UploadDeli
 	}
 	return nil, nil
 }
-func (f *fakeUploads) AnnounceUpload(_ string, sentID int64) (int64, error) {
-	f.stage, f.delivery.MessageID = "announced", sentID
+func (f *fakeUploads) AnnounceUpload(_ string, sentID int64, text string) (int64, error) {
+	if sentID == 0 {
+		sentID = 7 // the web chat's own
+	}
+	f.stage, f.delivery.MessageID, f.announced = "announced", sentID, text
 	return sentID, nil
 }
 func (f *fakeUploads) FinishUpload(string) error {
@@ -308,6 +312,38 @@ func TestUploadDeliverySurvivesEveryInterruption(t *testing.T) {
 	}
 	if announced != 1 {
 		t.Fatalf("announced %d times", announced)
+	}
+}
+
+// On the web chat a reply would show as the agent's and be read aloud: the text
+// goes to the channel, as the owner's own message.
+func TestUploadOnTheWebChatIsNoReply(t *testing.T) {
+	isolateUploadState(t)
+	b, telegram := uploadBroker(t, "")
+	defer b.Shutdown()
+	for n, test := range []struct {
+		delivery channel.UploadDelivery
+		text     string
+	}{
+		{channel.UploadDelivery{Received: 1, Files: []channel.UploadedFile{{Name: "Meeting.m4a", Size: 24 << 20}}}, "📎 Meeting.m4a (24.0 MB)"},
+		{channel.UploadDelivery{Received: 2, Files: []channel.UploadedFile{{Name: "a.jpg", Size: 1 << 30}, {Name: "b.jpg", Size: 200 << 20}}}, "📎 2 files (1.2 GB): a.jpg, b.jpg"},
+		{channel.UploadDelivery{Received: 30, Missing: 2, Files: []channel.UploadedFile{{Name: "Site photos.zip", Size: 3 << 30}}},
+			"📎 30 files (3.0 GB): Site photos.zip. 2 files didn't arrive; choose the same again on the upload page and it carries on."},
+	} {
+		keeper := newFakeUploads(channel.UploadRoute{Channel: "web", ChatID: 42})
+		test.delivery.ID, test.delivery.Route, test.delivery.Sender = "s1", keeper.delivery.Route, keeper.delivery.Sender
+		keeper.delivery = test.delivery
+		for i := range keeper.delivery.Files {
+			keeper.delivery.Files[i].ID = fmt.Sprintf("up-%032x", 16*n+i)
+		}
+		registerTestChannel(b, keeper)
+		b.sweepUploads(keeper)
+		if replies := len(keeper.sendRepliesSnapshot()) + len(telegram.sendRepliesSnapshot()); keeper.stage != "delivered" || replies != 0 || keeper.announced != test.text {
+			t.Errorf("stage %q, %d replies, announced %q, want %q", keeper.stage, replies, keeper.announced, test.text)
+		}
+	}
+	if rows := queuedRows(t, b, MakeRouteKey("web", 42, nil)); len(rows) == 0 || rows[0].MessageID != 7 || !strings.HasPrefix(rows[0].Text, "Uploaded: 1 file. Fetch with download_attachment:") {
+		t.Fatalf("queued %+v", rows)
 	}
 }
 

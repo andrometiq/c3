@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Upload page browser check: the REAL Go upload routes (TestUploadBrowserHarness) and page, headless Chromium, and
+// Upload page browser check, alone and in the web chat's 📎: the REAL Go routes (TestUploadBrowserHarness) and pages, headless Chromium, and
 // between them a proxy that cuts, silences and slows connections the way a phone's network does. Nobody in the loop.
 // Usage: check-upload.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
@@ -74,8 +74,10 @@ try {
   const page = await browser.newPage();
   const send = (method, params = {}) => browser.send(method, params, page);
   for (const domain of ["Page", "Runtime", "DOM"]) await send(`${domain}.enable`);
-  // A reload with an upload under way asks first; the owner says yes.
-  browser.onEvent(({ method, sessionId }) => { if (method === "Page.javascriptDialogOpening" && sessionId === page) send("Page.handleJavaScriptDialog", { accept: true }); });
+  // A reload with an upload under way asks first; the owner says yes, or no while `isStaying`.
+  let isStaying = false;
+  let asked = 0;
+  browser.onEvent(({ method, sessionId }) => { if (method === "Page.javascriptDialogOpening" && sessionId === page) { asked++; send("Page.handleJavaScriptDialog", { accept: !isStaying }).catch(() => {}); } });
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   async function evaluate(expression) {
     const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
@@ -303,8 +305,99 @@ try {
   await shot("expired");
   report(/over the limit of 31(\.\d)? MB/.test(newest(refused).text) && wide <= 390, "refused", `"${newest(refused).text}"; an unknown link says it has expired; no sideways scrolling`);
 
+  // The web chat's 📎: the same page in a sheet, by real taps. Closed, it goes on sending through a cut, and 📎 shows how far.
+  const chat = `document.getElementById("upload-frame").contentDocument`;
+  const attach = () => evaluate(`document.getElementById("attach").textContent`);
+  const tap = async (selector, isInSheet) => {
+    const { x, y } = await evaluate(`(() => { const page = ${isInSheet ? chat : "document"}; const box = page.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      const frame = ${isInSheet} ? document.getElementById("upload-frame").getBoundingClientRect() : { x: 0, y: 0 };
+      return { x: frame.x + box.x + box.width / 2, y: frame.y + box.y + box.height / 2 }; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  };
+  const mine = () => evaluate(`[...document.querySelectorAll(".message")].map((row) => [row.classList.contains("mine"), row.querySelector(".body").textContent])`);
+  await send("Page.navigate", { url: `${origin}/` });
+  await until(() => evaluate(`document.readyState === "complete" && Boolean(document.getElementById("drive-chat"))`).catch(() => false), "the web chat");
+  await evaluate(`document.getElementById("drive-chat").click(), true`);
+  await until(() => evaluate(`document.getElementById("view-chat").classList.contains("history-ready")`), "the chat's history");
+  await sleep(400);
+  await evaluate(`document.getElementById("text").value = "Words in the box", true`);
+  await shot("chat");
+  // Signed out, the sheet says so instead of staying empty, and works on the next tap once signed in.
+  const signIn = (await send("Network.getCookies", { urls: [origin] })).cookies[0];
+  await send("Network.clearBrowserCookies");
+  await tap("#attach");
+  await until(() => evaluate(`document.getElementById("upload-status").textContent.startsWith("You are signed out")`), "the signed-out line");
+  await shot("sheet-signed-out");
+  await send("Network.setCookie", { ...signIn, url: origin });
+  await tap("#upload-close");
+  await send("Page.setInterceptFileChooserDialog", { enabled: true });
+  let chooser = null;
+  browser.onEvent(({ method, params, sessionId }) => { if (method === "Page.fileChooserOpened" && sessionId === page) chooser = params; });
+  await tap("#attach");
+  await until(() => evaluate(`!document.getElementById("upload-frame").hidden`), "the upload page in the sheet");
+  await sleep(200);
+  await shot("sheet-empty");
+  const isSheetFull = await evaluate(`(() => { const box = document.getElementById("upload-frame").getBoundingClientRect(); return box.height > 400 && Math.abs(innerHeight - box.bottom) < 2; })()`);
+  await tap("#choose-files", true);
+  await until(() => chooser, "the file picker");
+  network.rate = 6 * MIB;
+  await send("DOM.setFileInputFiles", { backendNodeId: chooser.backendNodeId, files: [makeFile("From the chat.m4a", 24 * MIB)] });
+  await until(async () => /^[1-9]\d%$/.test(await attach()), "the percentage on 📎");
+  await shot("sheet-sending");
+  await tap("#upload-close");
+  await until(() => evaluate(`!document.getElementById("upload-sheet").open`), "the closed sheet");
+  const closedAt = await attach();
+  await shot("chat-sending");
+  network.isDown = true;
+  network.cut();
+  await until(() => evaluate(`document.getElementById("attach").dataset.tone === "warn"`), "📎 to show the lost connection");
+  await shot("chat-lost");
+  network.isDown = false;
+  await evaluate(`document.getElementById("send").click(), true`);
+  isStaying = true;
+  asked = 0;
+  send("Page.reload").catch(() => {}); // refused, so it may not answer
+  await until(() => asked, "the question before leaving");
+  isStaying = false;
+  await until(async () => parseInt(await attach(), 10) > parseInt(closedAt, 10) + 10, "📎 to go on after the cut");
+  await tap("#attach");
+  const reopened = await evaluate(`${chat}.querySelector("#files .state").textContent`);
+  network.rate = 0;
+  delivery = await delivered(14);
+  await until(async () => await attach() === "📎", "📎 at rest");
+  await until(async () => (await mine()).some(([, text]) => text.startsWith("📎")), "the files in the chat");
   await sleep(500);
-  report(deliveries().length === 13 && errors.length === 0, "once", `${deliveries().length} deliveries for 13 selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
+  await shot("sheet-received");
+  await tap("#upload-close");
+  await sleep(200);
+  await shot("chat-received");
+  const rows = (await mine()).filter(([, text]) => /📎|Words/.test(text));
+  const chatWidth = await evaluate("document.documentElement.scrollWidth");
+  report(isIntact(delivery) && isSheetFull && asked === 1 && chatWidth <= 390 && JSON.stringify(rows) === JSON.stringify([[true, "Words in the box"], [true, "📎 From the chat.m4a"]]), "chat",
+    `closed at ${closedAt}, cut, reopened at "${reopened}"; leaving asked ${asked} time; the owner's messages: ${rows.map(([isMine, text]) => `${isMine ? "" : "NOT HIS "}"${text}"`).join(", ")}; intact`);
+
+  // A file refused while the sheet is closed marks 📎 until it was looked at.
+  network.isDown = true;
+  network.cut();
+  await tap("#attach");
+  chooser = null;
+  await tap("#choose-files", true);
+  await until(() => chooser, "the file picker again");
+  await send("DOM.setFileInputFiles", { backendNodeId: chooser.backendNodeId, files: [makeFile("Too big for the chat.bin", 31 * MIB)] });
+  await until(async () => await attach() === "0%", "the file on its way");
+  await tap("#upload-close");
+  network.isDown = false;
+  await until(async () => await attach() === "⚠️", "📎 to show the refusal");
+  await shot("chat-refused");
+  await tap("#attach");
+  await shot("sheet-refused");
+  const inSheet = await evaluate(`${chat}.querySelector("#files .state").textContent`);
+  await tap("#upload-close");
+  await until(async () => await attach() === "📎", "📎 at rest again");
+  report(/over the limit/.test(inSheet), "chat no", `"${inSheet}", ⚠️ on 📎 until it was opened`);
+
+  await sleep(500);
+  report(deliveries().length === 14 && errors.length === 0, "once", `${deliveries().length} deliveries for 14 selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
 } catch (error) {
   report(false, "run", String(error.stack ?? error));
 } finally {

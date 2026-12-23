@@ -100,6 +100,7 @@ a { color: var(--accent); font-weight: 650; }
     unreadable: 'this device can’t read the file. Choose it again.',
   };
   const byId = (id) => document.getElementById(id);
+  const isInChat = parent !== window; // framed by the web chat, in a sheet with its own title
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
@@ -470,7 +471,7 @@ a { color: var(--accent); font-weight: 650; }
     else if (isPreparing) headline = 'Getting ready';
     else if (!active.length && isSending) headline = 'Finishing';
     else if (!isSending && received.length && failed.length) [tone, headline] = ['warn', `${count(received.length)} received, ${failed.length} not sent`];
-    else if (!isSending && received.length) [tone, headline] = ['good', 'Received. You can close this page.'];
+    else if (!isSending && received.length) [tone, headline] = ['good', `Received.${isInChat ? '' : ' You can close this page.'}`];
     else if (!isSending) [tone, headline] = ['danger', 'Nothing was sent'];
     byId('total-card').dataset.tone = tone;
     if (byId('headline').textContent !== headline) byId('headline').textContent = headline;
@@ -488,6 +489,7 @@ a { color: var(--accent); font-weight: 650; }
       ? `${size(sent)} of ${size(total)}${counted.length > 1 ? ` · ${received.length} of ${counted.length} files received` : ''}${isLost ? '. Nothing sent so far is lost.' : ''}`
       : received.length ? `${count(received.length)}, ${size(total)}` : '';
     remember(isSending ? active : []);
+    if (isInChat) parent.postMessage({ percent: isSending ? Math.floor(100 * fraction) : null, tone: files.length ? tone : '' }, location.origin);
   }
   setInterval(() => { if (isBusy()) drawTotal(); }, 500);
 
@@ -567,6 +569,10 @@ a { color: var(--accent); font-weight: 650; }
     try { sendSelection((await Promise.all(entries.map(filesUnder))).flat()); } catch { showNote(`Couldn’t send: ${REASONS.unreadable}`); }
   });
 
+  if (isInChat) {
+    document.querySelector('h1').hidden = true;
+    byId('intro').textContent = 'You can close this and keep chatting; sending goes on while the chat is open.';
+  }
   byId('sign-in').querySelector('a').href = LINK;
   if (document.body.hasAttribute('data-expired')) {
     byId('expired').hidden = false;
