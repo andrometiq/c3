@@ -61,30 +61,40 @@ func (c *Channel) MintLoginLink(userID int64) (string, error) {
 }
 
 func (c *Channel) HasLiveSession(userID int64) bool {
+	c.endIdleSessions()
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+	for _, current := range c.sessions {
+		if current.userID == userID {
+			return true
+		}
+	}
+	return false
+}
+
+// endIdleSessions signs out every session idle for sessionIdleTTL and closes
+// its streams. Each open stream calls it on its heartbeat: a page left open makes
+// no request that would find its own sign-in too old.
+func (c *Channel) endIdleSessions() {
 	c.ensureState()
 	now := c.now()
 	var expired []string
-	found := false
 	c.authMu.Lock()
 	for key, current := range c.sessions {
 		if now.Sub(current.lastSeen) >= sessionIdleTTL {
 			delete(c.sessions, key)
 			expired = append(expired, key)
-			continue
-		}
-		if current.userID == userID {
-			found = true
 		}
 	}
 	c.authMu.Unlock()
-	if len(expired) != 0 {
-		c.deleteClientMessagesForSessions(expired)
-		for _, key := range expired {
-			c.closeViewerStreams(key)
-		}
-		c.persistSessions("idle session eviction")
+	if len(expired) == 0 {
+		return
 	}
-	return found
+	c.deleteClientMessagesForSessions(expired)
+	for _, key := range expired {
+		c.closeViewerStreams(key)
+	}
+	c.persistSessions("idle session eviction")
 }
 
 func (c *Channel) consumeToken(token string) (loginToken, bool) {

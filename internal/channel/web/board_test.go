@@ -185,6 +185,33 @@ func startBoardSSE(t *testing.T, c *Channel, cookie *http.Cookie, name, lastID s
 	return recorder, func() { cancel(); <-done }
 }
 
+// A page left open makes no request that would find its sign-in too old: its own
+// streams have to end.
+func TestStreamsEndWithAnIdleSignIn(t *testing.T) {
+	c, _, cookie := newBoardTest(t)
+	createBoard(t, c, "plan")
+	c.heartbeatInterval = 5 * time.Millisecond
+	board, stopBoard := startBoardSSE(t, c, cookie, "plan", "")
+	defer stopBoard()
+	chat, stopChat, _ := startSSE(c, cookie, "", "")
+	defer stopChat()
+	beats := func(stream *streamRecorder) bool {
+		_, body := stream.snapshot()
+		return strings.Contains(body, ":hb")
+	}
+	waitFor(t, func() bool { return beats(board) && beats(chat) })
+	if boardStreamCount(c, "plan") != 1 || streamCount(c) != 1 {
+		t.Fatal("a live sign-in lost its streams")
+	}
+
+	c.authMu.Lock()
+	for _, current := range c.sessions {
+		current.lastSeen = current.lastSeen.Add(-sessionIdleTTL)
+	}
+	c.authMu.Unlock()
+	waitFor(t, func() bool { return boardStreamCount(c, "plan") == 0 && streamCount(c) == 0 })
+}
+
 func TestBoardReplyReachesOnlyThatBoardsViewers(t *testing.T) {
 	c, _, cookie := newBoardTest(t)
 	plan, other := createBoard(t, c, "plan"), createBoard(t, c, "other")

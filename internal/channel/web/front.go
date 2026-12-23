@@ -161,10 +161,10 @@ func (c *Channel) isFrontPeer(r *http.Request) bool {
 }
 
 // isOffFrontAlias is a request the front proxied under another of its names
-// for this port. A loopback from can't tell the front from a local client,
-// so then the Host alone decides, as before.
+// for this port. A from on this host can't tell the front from a local client,
+// so then the Host alone decides.
 func (c *Channel) isOffFrontAlias(r *http.Request) bool {
-	return c.isFrontPeer(r) && !net.ParseIP(c.cfg.Front.From).IsLoopback() && !c.isFrontRequest(r)
+	return c.isFrontPeer(r) && !c.isFrontRequest(r) && !c.isLocalAddress(c.cfg.Front.From)
 }
 
 func (c *Channel) isFrontOperator(r *http.Request) bool {

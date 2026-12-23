@@ -1553,6 +1553,7 @@ func (c *Channel) handleBoardEvents(w http.ResponseWriter, r *http.Request) {
 		case event := <-stream.events:
 			err = writeBoardSSE(w, event)
 		case <-heartbeat.C:
+			c.endIdleSessions()
 			_, err = io.WriteString(w, ":hb\n\n")
 		case <-stream.done:
 			return

@@ -393,8 +393,8 @@ func TestFrontIdentityCountsOnlyFromTheFrontAddress(t *testing.T) {
 // TestFrontAddressReachesNothingUnderAnotherName: the front also proxies this
 // port under other names; a request from the front's address under any Host
 // but the front origin reaches no route, so the web chat stays off the front.
-// A loopback front address can't be told from a local client: there the Host
-// alone decides (a known residual).
+// A front address on this host can't be told from a local client: there the
+// Host alone decides (a known residual).
 func TestFrontAddressReachesNothingUnderAnotherName(t *testing.T) {
 	c, _, cookie := newFrontTest(t)
 	alias := func(method, path string) *http.Request {
@@ -416,6 +416,15 @@ func TestFrontAddressReachesNothingUnderAnotherName(t *testing.T) {
 	}
 	if w := serve(c, request(http.MethodGet, "/", "", cookie, false)); w.Code != http.StatusOK {
 		t.Fatalf("direct web chat from another peer=%d, want 200", w.Code)
+	}
+
+	c.interfaceAddresses = func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP(frontAddress), Mask: net.CIDRMask(24, 32)}}, nil
+	}
+	own := request(http.MethodGet, "/", "", cookie, false)
+	own.RemoteAddr = net.JoinHostPort(frontAddress, "43210")
+	if w := serve(c, own); w.Code != http.StatusOK {
+		t.Fatalf("front address is this host's own: local web chat=%d, want 200 (the Host decides)", w.Code)
 	}
 
 	useLocalFrom(c)

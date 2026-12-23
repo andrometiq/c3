@@ -449,6 +449,7 @@ func (c *Channel) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 		case <-heartbeat.C:
+			c.endIdleSessions()
 			if _, err := io.WriteString(w, ":hb\n\n"); err != nil {
 				return
 			}

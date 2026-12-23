@@ -168,7 +168,7 @@ func (c *Channel) voiceViewers() map[string]bool {
 }
 
 func (c *Channel) hasVoiceSession() bool {
-	c.HasLiveSession(c.operatorID) // evicts idle web sessions and closes their streams
+	c.endIdleSessions()
 	enabled := c.voiceViewers()
 	c.streamMu.Lock()
 	defer c.streamMu.Unlock()
