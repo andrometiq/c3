@@ -26,6 +26,8 @@ type threadState struct {
 	Answers []string            // the requests answered in chat, newest last
 	Outbox  []outgoing          // not sent to chat yet
 
+	Given map[string]map[string]any // the chat's answers to requests still open, by question
+
 	Handed []string          // the chat messages T3 has, newest last
 	Trying *handover         // one that T3 may or may not have
 	Told   map[string]string // what a line was last sent about, by subject

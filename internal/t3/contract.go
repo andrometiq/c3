@@ -78,6 +78,9 @@ var records = map[string]struct {
 	"item/command_execution":  {Blocked, as[TurnItem], "id runId? status input"},
 	"item/approval_request":   {Approvals, as[TurnItem], "id runId? status requestId requestKind"},
 	"item/user_input_request": {Questions, as[TurnItem], "id runId? status requestId questions.id questions.question questions.options.label"},
+	"item/secret_request":     {Questions, as[TurnItem], "id"},
+	"item/file_change":        {Blocked, as[TurnItem], "id"},
+	"item/web_search":         {Blocked, as[TurnItem], "id"},
 	"item/compaction":         {Notices, as[TurnItem], "id status"},
 	"item/error":              {Notices, as[TurnItem], "id runId? status failure.class failure.message retry~.attempt"},
 }

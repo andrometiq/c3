@@ -80,6 +80,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"two threads in one folder answer their own topics", l.checkAnswers},
 		{"what is typed in T3 stays in T3", l.checkDesk},
 		{"a question with buttons", l.checkAsk},
+		{"cards for what T3 asks", l.checkCards},
 		{"/t3 makes a thread in another folder", l.checkNewThread},
 		{"Codex proves its thread", l.checkCodex},
 		{"a file goes along", l.checkFile},

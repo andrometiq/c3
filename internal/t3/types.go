@@ -51,7 +51,10 @@ type (
 	// Request is what an agent waits for: an approval or an answer.
 	Request struct {
 		ID, Kind, Status, Decision string
-		ResponseCapability         struct{ Type string }
+		ResponseCapability         struct {
+			Type, Reason     string // Reason: why it is not_resumable
+			SupportsFeedback bool
+		}
 	}
 	ProviderThread struct {
 		ID, Driver             string // which kind of agent
@@ -68,7 +71,9 @@ type (
 		Input                          json.RawMessage // a command's is a string, a tool's its arguments
 		NativeItemRef                  struct{ NativeID string }
 
+		CompletedAt                            string
 		RequestID, RequestKind, Prompt, Reason string
+		SecretStatus                           string
 		Questions                              []Question
 
 		Notification

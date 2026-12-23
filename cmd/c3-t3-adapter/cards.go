@@ -1,0 +1,719 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf16"
+
+	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/t3"
+)
+
+const (
+	mostCards      = 50               // of a kind; the broker drops any beyond
+	longestCard    = 3000             // in UTF-16 units; Telegram takes 4096, with the broker's own lines
+	blockedCards   = 30 * time.Minute // how long a blocked command can be allowed
+	endKnownWithin = 2 * time.Second  // when T3 refuses an answer because the request is over, it says so
+
+	blockedText  = "Claude's own check blocked something that can't be allowed here. See T3."
+	archivedText = "This T3 thread is archived. `/t3` picks another."
+	secretText   = "The agent asks for a secret. Enter it in T3, never here."
+)
+
+// card is one thing the chat is asked with buttons.
+type card struct {
+	id       string
+	item     t3.TurnItem // the approval, the request with the question, or the blocked command
+	question t3.Question
+	text     string
+	isPlain  bool // a question that buttons can't answer: a message of its own, not a card
+	isDone   bool // the chat has decided it; T3 hasn't said yet what came of that
+}
+
+// about is what a card decides. Two of its cards never count both.
+func (c *card) about() string { return cmp.Or(c.item.RequestID, c.item.ID) }
+
+func (c *card) isQuestion() bool { return c.item.Type == "user_input_request" }
+
+// cards is what the chat was asked. All but showing is under the store's lock.
+type cards struct {
+	showing sync.Mutex // one look at a time, so that a card is posted before it is settled
+	handing sync.Mutex // and one message to the agent at a time
+	hasNews chan struct{}
+
+	posted     []card
+	tapped     map[string]string // allow, deny or sent, by what the card is about
+	calls      map[string]call
+	since      map[string]time.Time // when something was first seen that has no card
+	isRefused  map[string]bool      // the questions that the broker couldn't post
+	overtaking string               // the last chat message, by T3's id for it
+}
+
+type call int
+
+const (
+	underWay call = iota + 1
+	taken         // T3 has what the chat decided
+)
+
+func newCards() cards {
+	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, isRefused: map[string]bool{}}
+}
+
+// watchCards keeps the chat's cards as T3 has it, until the thread goes.
+func (m *member) watchCards() {
+	ticker := time.NewTicker(10 * m.delay)
+	defer ticker.Stop()
+	for {
+		m.showCards()
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-ticker.C:
+		case <-m.hasNews:
+		}
+	}
+}
+
+// showCards compares the cards in the chat with what T3 waits for now: it posts what is missing, settles
+// what is over, and gives T3 what the chat decided. What T3 doesn't say clearly gets no card.
+func (m *member) showCards() {
+	m.showing.Lock()
+	defer m.showing.Unlock()
+	hasTopic := m.topic() != ""
+	var frames []any
+	_ = m.change(func() {
+		if !m.isKnown || m.IsLoose || !hasTopic || !m.isCurrent && m.Told["T3"] == "" {
+			return
+		}
+		wanted := m.wanted(time.Now())
+		count := map[bool]int{}
+		m.posted = slices.DeleteFunc(m.posted, func(old card) bool {
+			isOver := !slices.ContainsFunc(wanted, func(c card) bool { return c.id == old.id }) &&
+				!(old.isQuestion() && m.calls[old.about()] == underWay && m.requests[old.about()].Status == "resolved") // by whom, it will tell
+			if isOver {
+				frames = append(frames, m.ending(old))
+			} else {
+				count[old.isQuestion()]++
+			}
+			return isOver
+		})
+		for _, c := range wanted {
+			isPosted := slices.ContainsFunc(m.posted, func(old card) bool { return c.id == old.id })
+			if !isPosted && !c.isDone && !c.isPlain && count[c.isQuestion()] < mostCards {
+				m.posted = append(m.posted, c)
+				frames = append(frames, c.frame())
+				count[c.isQuestion()]++
+			}
+			if isDecided := m.tapped[c.about()] != "" || c.isQuestion() && m.isAnswered(c.item); isDecided && m.calls[c.about()] == 0 {
+				m.calls[c.about()] = underWay
+				m.working.Go(func() { m.decide(c) })
+			}
+		}
+		for _, request := range m.overtaken() {
+			if m.calls[request.ID] == 0 {
+				m.calls[request.ID] = underWay
+				m.working.Go(func() { m.noteCall(request.ID, m.decline(m.ctx, request)) })
+			}
+		}
+		for id := range m.Given {
+			if request, isKnown := m.requests[id]; isKnown && request.Status != "pending" && m.calls[id] != underWay {
+				delete(m.Given, id)
+				m.isChanged = true
+			}
+		}
+		if thread := m.view.thread; thread.ArchivedAt != "" && thread.DeletedAt == "" && len(frames) > 0 {
+			m.tell("held", "archived", archivedText)
+		}
+	})
+	for _, frame := range frames {
+		_ = m.conn.WriteJSON(frame) // without the broker this process ends
+	}
+}
+
+func (c *card) frame() any {
+	if !c.isQuestion() {
+		title := "run this command"
+		if c.item.Type == "command_execution" {
+			title = "Blocked by Claude's own check"
+		}
+		return ipc.PermissionReq{Op: ipc.OpPermissionRequest, RequestID: c.id, ToolName: title, Preview: c.text, Waits: true}
+	}
+	var labels []string
+	for _, option := range c.question.Options {
+		labels = append(labels, option.Label)
+	}
+	return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: labels, Multi: c.question.MultiSelect, Waits: true}
+}
+
+// wanted are the cards for what T3 waits for now, in the order in which it asked.
+func (m *member) wanted(now time.Time) (wanted []card) {
+	version, off := m.server.Offers()
+	if m.view.thread.ArchivedAt != "" || m.view.thread.DeletedAt != "" || m.Told["T3"] != "" {
+		return nil
+	}
+	for _, lost := range []struct {
+		feature t3.Feature
+		what    string
+	}{{t3.Approvals, "show what it asks. Answer it in T3."}, {t3.Questions, "show its questions. Answer them in T3."}, {t3.Blocked, "tell what Claude's own check blocks. Look in T3."}} {
+		if off[lost.feature] != "" {
+			m.tell(string(lost.feature), version, "T3 is now "+version+", and this C3 can't "+lost.what)
+		}
+	}
+	hasCard := map[string]bool{}
+	for _, item := range slices.SortedFunc(maps.Values(m.items), func(a, b t3.TurnItem) int {
+		return cmp.Or(cmp.Compare(a.Ordinal, b.Ordinal), cmp.Compare(a.ID, b.ID))
+	}) {
+		request := m.requests[item.RequestID]
+		isOpen := request.Status == "pending" && off[t3.Approvals] == "" && !m.isClosed(request.ID)
+		switch {
+		case item.Type == "approval_request" && isOpen:
+			if hasCard[request.ID] = m.isShellCommand(item, request) && m.fits(item.Prompt); hasCard[request.ID] {
+				isDone := m.tapped[request.ID] != "" || m.isOvertaken(item)
+				wanted = append(wanted, card{id: m.cardID(request.ID, item.Prompt), item: item, text: item.Prompt, isDone: isDone})
+			}
+		case item.Type == "user_input_request" && isOpen && off[t3.Questions] == "" && canAnswer(request):
+			hasCard[request.ID] = true
+			wanted = append(wanted, m.questions(item)...)
+		case item.Type == "secret_request" && item.SecretStatus == "pending" && off[t3.Questions] == "":
+			m.once(item.ID, secretText)
+		case item.ToolNonExecutionKind == "automode-blocked" && off[t3.Blocked] == "" && m.isBlockOpen(item, now):
+			command := shellCommand(item)
+			if command == "" || !m.fits(command) || channelTag.MatchString(command) {
+				m.once(item.ID, blockedText)
+				continue
+			}
+			wanted = append(wanted, card{id: m.cardID(item.ID, command), item: item, text: command, isDone: m.tapped[item.ID] != ""})
+		}
+	}
+	for id, request := range m.requests { // give T3 time to tell the rest of it, then send the reader there
+		isMissing := request.Status == "pending" && !hasCard[id] && off[t3.Approvals] == "" && (request.Kind != "user_input" || off[t3.Questions] == "")
+		if isMissing && m.since[id].IsZero() {
+			m.since[id] = now
+		}
+		if isMissing && now.Sub(m.since[id]) >= 10*m.delay && m.tapped[id] == "" && m.calls[id] == 0 && !m.isClosed(id) {
+			text := "The agent waits for an answer that can't be given here. Give it in T3"
+			if isApproval(request) {
+				text += ", or write here to decline it"
+			}
+			m.once("notice:"+id, text+".") // a card may still come
+		}
+	}
+	return wanted
+}
+
+// cardID is the same after a restart, and another one for any other request or text.
+func (m *member) cardID(parts ...string) string {
+	return digest(m.id + "\n" + strings.Join(parts, "\n"))
+}
+
+// once tells the chat about something that gets no card.
+func (c *conversation) once(id, text string) {
+	if !c.isClosed(id) {
+		c.close(id)
+		c.say(text)
+	}
+}
+
+func (c *conversation) isClosed(id string) bool { return slices.Contains(c.Said, "card:"+id) }
+
+// close ends what the chat can do about a request or a blocked command.
+func (c *conversation) close(id string) {
+	remember(&c.Said, "card:"+id)
+	c.isChanged = true
+}
+
+// isApproval says whether T3 can still take a yes or no.
+func isApproval(request t3.Request) bool {
+	return request.Status == "pending" && request.Kind != "user_input" && request.ResponseCapability.Type == "live"
+}
+
+func canAnswer(request t3.Request) bool {
+	return request.Kind == "user_input" && slices.Contains([]string{"live", "message"}, request.ResponseCapability.Type)
+}
+
+func shellCommand(item t3.TurnItem) (command string) {
+	if item.Type == "command_execution" {
+		_ = json.Unmarshal(item.Input, &command)
+	}
+	return command
+}
+
+// isShellCommand says whether an approval is certain to be for the shell command it names, and names all of it.
+// T3 gives other tools the same kind, with no more than a title, so the command itself must be there too.
+func (m *member) isShellCommand(item t3.TurnItem, request t3.Request) bool {
+	command := shellCommand(m.commandBehind(item))
+	return item.RequestKind == "command" && request.Kind == "command" && isApproval(request) && command != "" &&
+		(item.Prompt == command || strings.HasPrefix(item.Prompt, command+"\n")) // Codex adds where it runs
+}
+
+// commandBehind is the command that an approval is for, as the agent's own turn shows it.
+func (c *conversation) commandBehind(approval t3.TurnItem) (found t3.TurnItem) {
+	for _, item := range c.items {
+		if item.Type == "command_execution" && item.RunID == approval.RunID && item.NativeItemRef.NativeID == approval.NativeItemRef.NativeID && item.NativeItemRef.NativeID != "" {
+			if found.ID != "" {
+				return t3.TurnItem{}
+			}
+			found = item
+		}
+	}
+	return found
+}
+
+// fits says whether a card shows all of a command: it isn't too long, and nothing in it is invisible.
+func (m *member) fits(command string) bool {
+	return len(utf16.Encode([]rune(command+m.Folder))) <= longestCard && !strings.ContainsFunc(command, func(r rune) bool {
+		return !unicode.IsPrint(r) && r != '\n' && r != '\t' || r == unicode.ReplacementChar || r == '\u2800' ||
+			unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	})
+}
+
+// isBlockOpen says whether a command that Claude's own check blocked may still be allowed: for a while, in a
+// turn of the chat, until it is tried again or a person writes something else.
+func (c *conversation) isBlockOpen(blocked t3.TurnItem, now time.Time) bool {
+	at, _ := time.Parse(time.RFC3339, blocked.CompletedAt) // without a time it counts as long ago
+	if now.Sub(at) >= blockedCards || blocked.Status != "failed" || c.IsFresh || c.turnOf(blocked.RunID) != chatTurn || c.isClosed(blocked.ID) {
+		return false
+	}
+	for _, item := range c.items {
+		isSame := item.ID != blocked.ID && item.Type == blocked.Type && string(item.Input) == string(blocked.Input)
+		if isSame && (item.Ordinal > blocked.Ordinal || slices.Contains([]string{"pending", "running", "waiting"}, item.Status)) {
+			return false
+		}
+		if item.Type == "user_message" && item.Ordinal > blocked.Ordinal && c.isWritten(c.messages[item.MessageID]) {
+			return false
+		}
+	}
+	for _, message := range c.messages { // one that waits for its turn
+		if c.runs[message.RunID].Ordinal > c.runs[blocked.RunID].Ordinal && c.isWritten(message) {
+			return false
+		}
+	}
+	return true
+}
+
+// isWritten says whether a person wrote a message, and didn't only answer a card.
+func (c *conversation) isWritten(message t3.Message) bool {
+	return message.CreatedBy == "user" && !strings.HasPrefix(message.ID, answerPrefix) && !strings.HasPrefix(message.ID, "approval-feedback:")
+}
+
+// questions are the cards of a request, up to the first question that has no answer. One that buttons can't
+// answer is a plain message; the next message here answers either.
+func (m *member) questions(item t3.TurnItem) (asked []card) {
+	for i, question := range item.Questions {
+		_, isGiven := m.Given[item.RequestID][question.ID]
+		text, labels := strings.TrimSpace(question.Header+"\n"+question.Question), []string{}
+		for _, option := range question.Options {
+			if labels = append(labels, option.Label); option.Description != "" {
+				text += "\n• " + option.Label + ": " + option.Description
+			}
+		}
+		c := card{id: m.cardID(item.RequestID, fmt.Sprint(i), text, strings.Join(labels, "\n")), item: item, question: question, isDone: isGiven}
+		slices.Sort(labels)
+		hasButtons := len(labels) > 0 && labels[0] != "" && len(slices.Compact(labels)) == len(question.Options) && !m.isRefused[c.id]
+		c.isPlain, c.text = !hasButtons, text+"\n\nOr write your own answer here."
+		if asked = append(asked, c); isGiven {
+			continue
+		}
+		if c.isPlain {
+			for _, option := range question.Options {
+				if option.Description == "" {
+					text += "\n• " + option.Label
+				}
+			}
+			m.once(c.id, text+"\n\nYour next message here is the answer.")
+		}
+		break
+	}
+	return asked
+}
+
+func (c *conversation) isAnswered(item t3.TurnItem) bool {
+	return !slices.ContainsFunc(item.Questions, func(question t3.Question) bool { _, isGiven := c.Given[item.RequestID][question.ID]; return !isGiven })
+}
+
+// ending says how a card ended, by T3's word alone.
+func (m *member) ending(c card) any {
+	request := m.requests[c.item.RequestID]
+	outcome, reason := "not_run", ""
+	_, hasLanded := m.messages[messagePrefix+c.id]
+	switch {
+	case c.item.Type == "command_execution" && (hasLanded || m.tapped[c.item.ID] == "sent"):
+		outcome = "allow"
+	case c.item.Type == "command_execution" && m.tapped[c.item.ID] == "deny":
+		outcome = "deny"
+	case c.item.Type == "command_execution":
+		reason = "No longer open"
+	case request.Status != "resolved" && (m.view.thread.ArchivedAt != "" || m.view.thread.DeletedAt != ""):
+		reason = "The thread is closed"
+	case request.Status == "cancelled", request.Status == "expired", request.Decision == "cancel":
+		reason = "The turn was stopped"
+		why := request.ResponseCapability.Reason
+		if request.Status == "expired" || strings.Contains(why, "restart") || strings.Contains(why, "shut down") || strings.Contains(why, "session was closed") {
+			reason = "T3 restarted"
+		}
+	case request.Status == "resolved" && c.isQuestion():
+		outcome = "answered"
+		if m.calls[request.ID] == taken {
+			outcome = cmp.Or(m.tapped[c.id], "accepted")
+		}
+	case request.Status == "resolved" && strings.HasPrefix(request.Decision, "accept"):
+		outcome = "allow"
+	case request.Status == "resolved" && request.Decision == "decline" && m.tapped[request.ID] == "" && m.calls[request.ID] != 0:
+		reason = "A message came instead"
+	case request.Status == "resolved" && request.Decision == "decline":
+		outcome = "deny"
+	case request.Status == "resolved":
+		outcome = "answered"
+	default:
+		reason = "Answer it in T3"
+	}
+	if !c.isQuestion() {
+		return ipc.PermissionSettledMsg{Op: ipc.OpPermissionSettled, RequestID: c.id, Outcome: outcome, Reason: reason}
+	}
+	if outcome == "not_run" {
+		outcome = "closed"
+	}
+	return ipc.AskSettledMsg{Op: ipc.OpAskSettled, AskID: c.id, Outcome: outcome, Reason: reason}
+}
+
+// tap takes what the chat decided on a card. It counts only while the card is in the chat, was not decided yet,
+// and T3 still waits for exactly what it shows.
+func (m *member) tap(id string, decide func(card)) {
+	_ = m.change(func() {
+		if !slices.ContainsFunc(m.posted, func(c card) bool { return c.id == id }) {
+			return
+		}
+		for _, c := range m.wanted(time.Now()) {
+			if c.id == id && !c.isDone {
+				decide(c)
+			}
+		}
+	})
+	wake(m.hasNews)
+}
+
+// takeCardFrame takes what the broker says about a card.
+func (m *member) takeCardFrame(raw []byte) {
+	var frame struct {
+		Op        ipc.Op
+		RequestID string `json:"request_id"`
+		Behavior  string
+		AskID     string `json:"ask_id"`
+		OK        bool
+		Answer    ipc.AskAnswer
+	}
+	if json.Unmarshal(raw, &frame) != nil {
+		return
+	}
+	switch frame.Op {
+	case ipc.OpPermissionVerdict:
+		if frame.Behavior == "allow" || frame.Behavior == "deny" {
+			m.tap(frame.RequestID, func(c card) { m.tapped[c.about()] = frame.Behavior })
+		}
+	case ipc.OpAskRegistered:
+		if !frame.OK {
+			m.locked(func() {
+				m.posted = slices.DeleteFunc(m.posted, func(c card) bool {
+					m.isRefused[frame.AskID] = m.isRefused[frame.AskID] || c.id == frame.AskID
+					return c.id == frame.AskID
+				})
+			})
+			wake(m.hasNews)
+		}
+	case ipc.OpAskResult:
+		m.tap(frame.AskID, func(c card) {
+			values := []string{}
+			for _, label := range frame.Answer.Selected {
+				values = append(values, valueOf(c.question, label))
+			}
+			switch {
+			case c.question.MultiSelect && len(values) > 0:
+				m.give(c, values)
+			case c.question.MultiSelect:
+				m.give(c, "None of these")
+			case len(values) == 1:
+				m.give(c, values[0])
+			}
+		})
+	}
+}
+
+// valueOf is what T3 takes for one of a question's options, or for anything else that was written.
+func valueOf(question t3.Question, answer string) string {
+	for _, option := range question.Options {
+		if strings.EqualFold(option.Label, strings.TrimSpace(answer)) {
+			return cmp.Or(option.Value, option.Label)
+		}
+	}
+	return answer
+}
+
+func (c *conversation) give(asked card, answer any) {
+	if c.Given == nil {
+		c.Given = map[string]map[string]any{}
+	}
+	if c.Given[asked.about()] == nil {
+		c.Given[asked.about()] = map[string]any{}
+	}
+	c.Given[asked.about()][asked.question.ID], c.isChanged = answer, true
+}
+
+// takeAnswers looks for the answer to an open question among all the messages that wait, so that none is stuck
+// behind one that T3 doesn't take.
+func (m *member) takeAnswers(ctx context.Context) {
+	var waiting []*ipc.InboundMsg
+	m.locked(func() { waiting = slices.Clone(m.pushed) })
+	for _, push := range waiting {
+		batch := batches([]c3types.Inbound{push.Inbound})
+		keys := keysOf(&push.Inbound)
+		if word, _ := commandOf(&batch[0][0]); word != "" || len(batch) > 1 {
+			continue
+		}
+		if isAnswer, err := m.takeAnswer(ctx, handover{ID: digest(strings.Join(keys, "\n")), Keys: keys}, batch[0]); isAnswer && err == nil {
+			m.finish(push)
+		}
+	}
+}
+
+// takeAnswer uses a chat message as the answer to the question that is open, if one is. A guest answers none, and
+// a message that T3 was given before the question came isn't one.
+func (m *member) takeAnswer(ctx context.Context, send handover, batch []c3types.Inbound) (isAnswer bool, err error) {
+	open := func() card {
+		for _, c := range m.wanted(time.Now()) {
+			if c.isQuestion() && !c.isDone {
+				return c
+			}
+		}
+		return card{}
+	}
+	var asked card
+	var isEarlier, isCurrent bool
+	_ = m.change(func() {
+		asked, isCurrent = open(), m.isCurrent
+		isEarlier = m.Trying != nil && m.Trying.ID == send.ID || slices.Contains(m.Handed, send.Keys[0])
+	})
+	batch = slices.DeleteFunc(slices.Clone(batch), func(in c3types.Inbound) bool { return in.IsEvent() })
+	switch {
+	case asked.id == "" || isEarlier || len(batch) == 0 || slices.ContainsFunc(batch, isFromGuest):
+		return false, nil
+	case !isCurrent: // whether it is still open will show
+		return false, t3.ErrDown
+	}
+	var lines []string
+	for i := range batch {
+		if text := c3types.RenderInboundBody(&batch[i]); text != "" {
+			lines = append(lines, text)
+		}
+		for _, attachment := range batch[i].Attachments {
+			if attachment.Kind != "voice" { // its words are in the text
+				path := m.session.CallTool(ctx, m.conn, "download_attachment", map[string]any{"file_id": attachment.FileID})
+				lines = append(lines, "("+attachment.Kind+" from the chat: "+resultText(path)+")")
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	err = m.change(func() {
+		if isAnswer = m.isCurrent && open().id == asked.id; isAnswer { // files take a while
+			m.give(asked, valueOf(asked.question, strings.Join(lines, "\n")))
+			m.tapped[asked.id] = "chat"
+			m.markHanded(send.Keys)
+		}
+	})
+	wake(m.hasNews)
+	return isAnswer, err
+}
+
+// decide gives T3 what the chat decided on a card.
+func (m *member) decide(c card) {
+	var err error
+	switch {
+	case c.item.Type == "command_execution":
+		err = m.answerBlocked(c)
+	case c.isQuestion():
+		var answers map[string]any
+		var isNoted bool
+		m.locked(func() { answers, isNoted = maps.Clone(m.Given[c.about()]), slices.Contains(m.Answers, c.about()) })
+		if !isNoted { // before T3 has it: the turn can end while it takes this in
+			_ = m.answered(c.about())
+		}
+		err = m.respond(m.ctx, c.about(), "answers", map[string]any{"answers": answers})
+	default:
+		var request t3.Request
+		var verdict string
+		m.locked(func() { request, verdict = m.requests[c.about()], m.tapped[c.about()] })
+		decision := map[string]any{"decision": "accept"}
+		if verdict != "allow" {
+			decision = declining(request, "The user tapped Deny in chat")
+		}
+		err = m.respond(m.ctx, request.ID, verdict, decision)
+	}
+	m.noteCall(c.about(), err)
+}
+
+func (m *member) respond(ctx context.Context, request, mark string, answer map[string]any) error {
+	payload := map[string]any{"type": "runtime-request.respond", "commandId": "c3:cmd:" + m.cardID(request, mark), "threadId": m.id, "requestId": request}
+	maps.Copy(payload, answer)
+	return m.server.Call(ctx, "orchestration.dispatchCommand", payload, nil)
+}
+
+func declining(request t3.Request, why string) map[string]any {
+	decision := map[string]any{"decision": "decline"}
+	if request.ResponseCapability.SupportsFeedback {
+		decision["feedback"] = why
+	}
+	return decision
+}
+
+// noteCall keeps how T3 took a decision. One that may not have reached it is given again, and T3 drops a repeat.
+// One that it refuses although it still waits must be made in T3.
+func (m *member) noteCall(about string, err error) {
+	var refused *t3.CallError
+	isOver := func() bool { return m.requests[about].Status != "pending" && m.requests[about].ID != "" }
+	if errors.As(err, &refused) {
+		m.waitFor(m.ctx, endKnownWithin, isOver)
+	}
+	_ = m.change(func() {
+		switch {
+		case err == nil:
+			m.calls[about] = taken
+			return
+		case refused == nil:
+			delete(m.calls, about)
+			return
+		}
+		isTyped := slices.ContainsFunc(m.posted, func(c card) bool { return c.about() == about && m.tapped[c.id] == "chat" })
+		m.Answers = slices.DeleteFunc(m.Answers, func(request string) bool { return request == about })
+		delete(m.calls, about)
+		delete(m.Given, about)
+		if m.isChanged = true; !isOver() {
+			m.once(about, "T3 didn't take that answer. Give it in T3.")
+		} else if isTyped {
+			m.say("T3 had an answer already. Send your message again if the agent should still have it.")
+		}
+	})
+	if err == nil || refused != nil { // else the next look gives it again
+		wake(m.hasNews)
+	}
+}
+
+// answerBlocked tells the agent, in a turn of its own, that it may run a command after all. A message that goes
+// into the turn at work isn't enough for Claude's check.
+func (m *member) answerBlocked(c card) error {
+	var isDenied bool
+	if m.locked(func() { isDenied = m.tapped[c.about()] == "deny" }); isDenied {
+		return m.change(func() { m.close(c.item.ID) })
+	}
+	m.handing.Lock()
+	defer m.handing.Unlock()
+	var isCurrent, isOpen bool
+	m.locked(func() { isCurrent, isOpen = m.isCurrent, m.isBlockOpen(c.item, time.Now()) })
+	switch {
+	case !isCurrent:
+		return t3.ErrDown
+	case !isOpen:
+		return nil
+	}
+	fence := "```"
+	for strings.Contains(c.text, fence) {
+		fence += "`"
+	}
+	text := fmt.Sprintf("<channel source=\"c3\" topic=\"%s\" button=\"Allow\">\nI approve this exact command, once:\n%s\n%s\n%[2]s\nRun it now.\n</channel>\n\n%[4]s",
+		html.EscapeString(m.topic()), fence, c.text, howToAnswer)
+	err := m.dispatch(m.ctx, handover{ID: c.id, IsRaw: true}, nil, text)
+	if err == nil {
+		m.locked(func() { m.tapped[c.about()] = "sent" }) // the next message may close the card before T3 shows this one
+	}
+	return err
+}
+
+// makeWay declines the approvals that a chat message finds open, since the turn can't take it in before that,
+// and closes the cards of blocked commands.
+func (m *member) makeWay(ctx context.Context, send handover, messages []c3types.Inbound) error {
+	if !slices.ContainsFunc(messages, func(in c3types.Inbound) bool { return !in.IsEvent() }) {
+		return nil
+	}
+	var open []t3.Request
+	if err := m.change(func() {
+		for _, item := range m.items {
+			if item.ToolNonExecutionKind == "automode-blocked" && m.isBlockOpen(item, time.Now()) {
+				m.close(item.ID)
+			}
+		}
+		m.overtaking = messagePrefix + send.ID
+		open = m.overtaken()
+		for _, request := range open {
+			m.calls[request.ID] = underWay
+		}
+	}); err != nil {
+		return err
+	}
+	for _, request := range open {
+		err := m.decline(ctx, request)
+		var refused *t3.CallError
+		m.locked(func() { m.calls[request.ID] = taken })
+		if err != nil && !errors.As(err, &refused) {
+			return err
+		}
+	}
+	wake(m.hasNews)
+	return nil
+}
+
+func (m *member) decline(ctx context.Context, request t3.Request) error {
+	return m.respond(ctx, request.ID, "message", declining(request, "The user wrote a message in the chat instead of approving this"))
+}
+
+// overtaken are the open approvals that the last chat message came after.
+func (m *member) overtaken() (open []t3.Request) {
+	if m.overtaking == "" {
+		return nil
+	}
+	approvals := map[string]t3.TurnItem{}
+	for _, item := range m.items {
+		if item.Type == "approval_request" {
+			approvals[item.RequestID] = item
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(m.requests)) {
+		if request := m.requests[id]; isApproval(request) && m.tapped[id] == "" && m.isOvertaken(approvals[id]) {
+			open = append(open, request)
+		}
+	}
+	return open
+}
+
+// isOvertaken says whether the last chat message is on its way into an approval's turn, or came into it after the
+// agent had begun what the approval is for. Those of one batch are asked one after another, so declining the first
+// isn't enough.
+func (m *member) isOvertaken(approval t3.TurnItem) bool {
+	message, isThere := m.messages[m.overtaking]
+	if m.overtaking == "" || isThere && message.RunID != approval.RunID {
+		return false
+	}
+	begun := cmp.Or(m.commandBehind(approval).Ordinal, approval.Ordinal)
+	for _, item := range m.items {
+		if item.Type == "user_message" && item.MessageID == m.overtaking {
+			return begun < item.Ordinal
+		}
+	}
+	return !isThere
+}
+
+// hasQuestion says whether the agent waits for an answer.
+func (c *conversation) hasQuestion() bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(c.requests)), func(request t3.Request) bool { return request.Status == "pending" && request.Kind == "user_input" })
+}

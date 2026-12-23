@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ type fakeT3 struct {
 	changed   chan struct{}
 	commands  []map[string]any // each once, as T3 takes them
 	refuse    func(command map[string]any) error
-	off       map[t3.Feature]string
+	off       atomic.Pointer[map[t3.Feature]string] // not under mu, which refuse runs under
 	uploaded  []string
 	runs      int
 	shell     t3.Shell
@@ -156,9 +157,10 @@ func (f *fakeT3) Follow(ctx context.Context, _ string, after int64, handle func(
 }
 
 func (f *fakeT3) Offers() (string, map[t3.Feature]string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return "0.2.0", f.off
+	if off := f.off.Load(); off != nil {
+		return "0.2.0", *off
+	}
+	return "0.2.0", nil
 }
 
 func (f *fakeT3) Upload(_ context.Context, name, mimeType string, data []byte) (t3.Attachment, error) {
@@ -230,8 +232,10 @@ type fakeBroker struct {
 	fail    string // why the next reply fails
 	files   map[string]string
 	tap     string
-	notice  string // what it says of a chat as it is attached
-	noAcks  bool   // the adapter ends before the broker hears that T3 has a message
+	notice  string   // what it says of a chat as it is attached
+	cards   []string // the ids of the cards, in order
+	isPicky bool     // it can't show a question
+	noAcks  bool     // the adapter ends before the broker hears that T3 has a message
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -334,8 +338,15 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		var ask ipc.AskRegisterReq
 		_ = json.Unmarshal(raw, &ask)
 		b.sent = append(b.sent, ask.Question+" "+fmt.Sprint(ask.Options))
+		if ask.Waits {
+			b.cards = append(b.cards, ask.AskID)
+			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, OK: !b.isPicky})
+			break
+		}
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, OK: true})
 		_ = conn.WriteJSON(ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: ask.AskID, Answer: ipc.AskAnswer{Selected: []string{b.tap}}})
+	case ipc.OpPermissionRequest, ipc.OpPermissionSettled, ipc.OpAskSettled:
+		b.takeCard(raw)
 	case ipc.OpToolCall:
 		b.runTool(conn, raw)
 	}
@@ -780,6 +791,22 @@ func TestATopicTakenAwayStaysAway(t *testing.T) {
 			})
 			eventually(t, "the owner connected it again", func() bool { return m.topic() == "alpha" && len(adapter.store.connected()) == 1 })
 		})
+	}
+}
+
+// The one that sends to the chat looks at the state itself. If a look woke it, it would never rest.
+func TestOnlyAChangeWakesTheOneThatSends(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &member{runner: newRunner(t.Context(), newFakeT3(), store), hasWords: make(chan struct{}, 1)}
+	m.conversation = newConversation(store.thread(threadID))
+	if _ = m.change(func() {}); len(m.hasWords) != 0 {
+		t.Error("a look at the state woke it")
+	}
+	if _ = m.change(func() { m.say("a line") }); len(m.hasWords) != 1 {
+		t.Error("a line for the chat didn't wake it")
 	}
 }
 

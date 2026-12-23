@@ -135,30 +135,29 @@ func (b *Bot) Sends(topic int64, text, file, content string) {
 	b.updates = append(b.updates, map[string]any{"update_id": b.last, "message": message})
 }
 
-// Taps has the owner tap the button of a topic's last message whose label holds a word.
+// Taps has the owner tap the last button in a topic whose label holds a word.
 func (b *Bot) Taps(topic int64, label string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	last := b.sent[topic][len(b.sent[topic])-1]
-	var keyboard struct {
-		Rows [][]struct {
-			Text string `json:"text"`
-			Data string `json:"callback_data"`
-		} `json:"inline_keyboard"`
-	}
-	if err := json.Unmarshal([]byte(last["reply_markup"]), &keyboard); err != nil {
-		return err
-	}
-	for _, row := range keyboard.Rows {
-		for _, button := range row {
-			if strings.Contains(button.Text, label) {
-				b.last++
-				id, _ := strconv.Atoi(last["id"])
-				b.updates = append(b.updates, map[string]any{"update_id": b.last, "callback_query": map[string]any{"id": strconv.Itoa(b.last), "chat_instance": "1", "data": button.Data,
-					"from": map[string]any{"id": b.owner, "first_name": "Owner"}, "message": b.message(topic, id)}})
-				return nil
+	for _, sent := range slices.Backward(b.sent[topic]) {
+		var keyboard struct {
+			Rows [][]struct {
+				Text string `json:"text"`
+				Data string `json:"callback_data"`
+			} `json:"inline_keyboard"`
+		}
+		_ = json.Unmarshal([]byte(sent["reply_markup"]), &keyboard) // most messages have none
+		for _, row := range keyboard.Rows {
+			for _, button := range row {
+				if strings.Contains(button.Text, label) {
+					b.last++
+					id, _ := strconv.Atoi(sent["id"])
+					b.updates = append(b.updates, map[string]any{"update_id": b.last, "callback_query": map[string]any{"id": strconv.Itoa(b.last), "chat_instance": "1", "data": button.Data,
+						"from": map[string]any{"id": b.owner, "first_name": "Owner"}, "message": b.message(topic, id)}})
+					return nil
+				}
 			}
 		}
 	}
-	return fmt.Errorf("no button says %q: %s", label, last["reply_markup"])
+	return fmt.Errorf("no button in topic %d says %q", topic, label)
 }

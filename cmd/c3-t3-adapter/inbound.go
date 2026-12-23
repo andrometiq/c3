@@ -132,6 +132,8 @@ func sheet(capabilities c3types.Capabilities, hasTools bool) string {
 
 // handOver gives messages from the chat to T3, or does what they ask of C3. It returns nil once T3 has them.
 func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error {
+	m.handing.Lock()
+	defer m.handing.Unlock()
 	for _, batch := range batches(messages) {
 		var keys []string
 		var isLoose bool
@@ -157,9 +159,10 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 		word, rest := commandOf(&batch[0])
 		send.IsRaw = word != ""
 		var err error
+		var isAnswer bool
 		if send.IsRaw {
 			err = m.command(ctx, send, batch[0], word, rest)
-		} else {
+		} else if isAnswer, err = m.takeAnswer(ctx, send, batch); err == nil && !isAnswer {
 			err = m.dispatch(ctx, send, batch, "")
 		}
 		if err == nil {
@@ -291,9 +294,11 @@ var (
 // dispatch sends messages to the agent: raw as it is, or else each in a block of its own.
 func (m *member) dispatch(ctx context.Context, send handover, messages []c3types.Inbound, raw string) error {
 	thread := m.known()
-	var isFresh, needsSheet bool
+	var isFresh, needsSheet, hasQuestion bool
 	var notice string
-	m.locked(func() { isFresh, needsSheet, notice = m.IsFresh, m.NeedsSheet, m.Notice })
+	m.locked(func() {
+		isFresh, needsSheet, hasQuestion, notice = m.IsFresh, m.NeedsSheet, m.hasQuestion(), m.Notice
+	})
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {
 		return errGone
 	}
@@ -301,6 +306,9 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 		return errOther
 	}
 	if err := m.askBeforeActing(ctx, thread, send); err != nil {
+		return err
+	}
+	if err := m.makeWay(ctx, send, messages); err != nil {
 		return err
 	}
 	text := raw
@@ -336,7 +344,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	switch {
 	case isFresh:
 		payload["freshContext"] = true
-	case raw == "":
+	case raw == "" && !hasQuestion: // T3 lets no message into a turn that waits for an answer
 		payload["deliveryIntent"] = "auto" // T3 puts it into the turn at work, if there is one
 	}
 	// Before T3 has it: the turn at work can end while T3 takes this in.

@@ -70,8 +70,17 @@ func sendT3(t *testing.T, b *Broker, ch *fakeChannel) c3types.ReplyArgs {
 	if reply, isHandled := NewBrokerHost(b, "telegram").HandleCommand(in); !isHandled || reply != "" {
 		t.Fatalf("/t3 = (%q, %v)", reply, isHandled)
 	}
-	waitUntil(t, "an answer to /t3", func() bool { return len(ch.sendRepliesSnapshot()) > before })
-	return ch.sendRepliesSnapshot()[before]
+	var answer c3types.ReplyArgs
+	waitUntil(t, "an answer to /t3", func() bool {
+		for _, sent := range ch.sendRepliesSnapshot()[before:] {
+			if !strings.HasPrefix(sent.Text, "👋") { // the greeting of a session that just attached comes when it likes
+				answer = sent
+				return true
+			}
+		}
+		return false
+	})
+	return answer
 }
 
 func tapT3(b *Broker, card c3types.ReplyArgs, button int, userID, messageID int64) {

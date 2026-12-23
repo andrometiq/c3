@@ -86,6 +86,7 @@ type member struct {
 	blocked   *t3.CallError     // why it doesn't
 	hasWork   chan struct{}     // a message to T3, or a change that may let one through
 	hasWords  chan struct{}     // something in the outbox
+	cards
 }
 
 func wake(signal chan struct{}) {
@@ -105,16 +106,19 @@ func (m *member) locked(read func()) {
 // after a restart, so it stops instead.
 func (m *member) change(edit func()) error {
 	var err error
+	var isChanged bool
 	m.locked(func() {
 		edit()
-		if m.isChanged {
+		if isChanged = m.isChanged; isChanged {
 			m.isChanged, err = false, m.store.save()
 		}
 	})
 	if err != nil {
 		m.fail(err)
 	}
-	wake(m.hasWords)
+	if isChanged { // speak looks here itself, so a wake for nothing would never end
+		wake(m.hasWords)
+	}
 	return err
 }
 
@@ -160,7 +164,7 @@ func (r *runner) connect(id string) (*member, error) {
 		return nil, errLongID
 	}
 	ctx, stop := context.WithCancel(r.ctx)
-	m := &member{runner: r, ctx: ctx, stop: stop, id: id, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1)}
+	m := &member{runner: r, ctx: ctx, stop: stop, id: id, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), cards: newCards()}
 	m.locked(func() { m.conversation = newConversation(r.store.thread(id)) })
 	if m.Folder == "" {
 		if err := m.findFolder(); err != nil {
@@ -179,6 +183,7 @@ func (r *runner) connect(id string) (*member, error) {
 	r.working.Go(m.watch)
 	r.working.Go(m.deliver)
 	r.working.Go(m.speak)
+	r.working.Go(m.watchCards)
 	return m, nil
 }
 
@@ -289,6 +294,7 @@ func (m *member) listen() {
 				m.giveUp()
 			}
 			m.locked(func() { m.isClaimed = true })
+			wake(m.hasNews)
 		case ipc.OpAttached:
 			m.session.DispatchAttached(raw, func(attached ipc.AttachedMsg) {
 				m.session.SetRouteStateLocked(adaptercore.AttachedRoutes(attached))
@@ -296,10 +302,11 @@ func (m *member) listen() {
 				if attached.Capabilities != nil {
 					m.caps.Store(attached.Capabilities)
 				}
-				_ = m.change(func() { m.NeedsSheet, m.IsLoose, m.isChanged = true, false, true })
+				_ = m.change(func() { m.NeedsSheet, m.IsLoose, m.posted, m.isChanged = true, false, nil, true })
 				m.isBehind.Store(true)
 				_ = m.claim() // the broker remembers a topic under the id that this brings
 				wake(m.hasWork)
+				wake(m.hasNews)
 			})
 		case ipc.OpToolResult:
 			m.session.DispatchToolResult(raw)
@@ -315,8 +322,12 @@ func (m *member) listen() {
 			m.session.DispatchRetranscribeResult(raw)
 		case ipc.OpAskRegistered:
 			m.session.DispatchAskRegistered(raw)
+			m.takeCardFrame(raw)
 		case ipc.OpAskResult:
 			m.session.DispatchAskResult(raw)
+			m.takeCardFrame(raw)
+		case ipc.OpPermissionVerdict:
+			m.takeCardFrame(raw)
 		case ipc.OpError:
 			var refused ipc.ErrorMsg
 			_ = json.Unmarshal(raw, &refused)
@@ -333,12 +344,13 @@ func (m *member) listen() {
 func (m *member) giveUp() {
 	m.session.SetRouteState(nil, nil)
 	m.isBehind.Store(false)
-	_ = m.change(func() { m.pushed, m.IsLoose, m.isChanged = nil, true, true }) // the broker keeps what it pushed
+	_ = m.change(func() { m.pushed, m.posted, m.IsLoose, m.isChanged = nil, nil, true, true }) // the broker keeps what it pushed, and closes the cards
 }
 
 // disconnect ends C3's part in a thread that is no more. Without the release the broker would hold its topic
 // and its cards for as long as this process lives. Messages that wait stay in the topic's queue.
 func (m *member) disconnect() {
+	m.showCards() // each says how it ended, before the broker closes the rest
 	_ = m.conn.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease})
 	m.session.PeekPendingCount(m.conn, 5*time.Second) // once this is answered, the release was read
 	m.stop()
@@ -412,6 +424,7 @@ func (m *member) take(update t3.Update) error {
 		m.isKnown, m.blocked = true, nil
 	})
 	wake(m.hasWork)
+	wake(m.hasNews)
 	return err
 }
 
@@ -427,6 +440,7 @@ func (m *member) rest(pause time.Duration) {
 func (m *member) deliver() {
 	pause := m.delay
 	for m.ctx.Err() == nil {
+		m.takeAnswers(m.ctx)
 		var push *ipc.InboundMsg
 		var isKnown bool
 		var blocked *t3.CallError
@@ -470,9 +484,7 @@ func (m *member) finish(push *ipc.InboundMsg) {
 		_ = m.conn.WriteJSON(ipc.InboundDeliveredMsg{Op: ipc.OpInboundDelivered, UpdateID: push.Inbound.MessageID, OK: true, Count: push.Covered, DeliveryToken: push.DeliveryToken})
 	}
 	m.locked(func() {
-		if len(m.pushed) > 0 && m.pushed[0] == push { // else the topic went in the meantime
-			m.pushed = m.pushed[1:]
-		}
+		m.pushed = slices.DeleteFunc(m.pushed, func(other *ipc.InboundMsg) bool { return other == push }) // unless the topic went
 	})
 	if m.isStuck { // the push may be the words that others waited for
 		m.isBehind.Store(true)
@@ -488,7 +500,7 @@ func (m *member) hold(err error) {
 		case errors.Is(err, errApart): // the broker still has it
 		case errors.Is(err, errGone) && m.view.thread.DeletedAt != "": // said already
 		case errors.Is(err, errGone):
-			m.tell("held", "archived", "This T3 thread is archived. `/t3` picks another.")
+			m.tell("held", "archived", archivedText)
 		case errors.Is(err, errOther):
 			m.tell("held", version, "T3 is now "+version+", which this C3 doesn't know yet. Your messages are kept.")
 		case errors.As(err, &refused):
