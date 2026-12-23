@@ -95,7 +95,7 @@ func (b *Broker) botUserID(channelName string) int64 {
 
 // guestsVotedNote goes with a poll's result where somebody other than an
 // operator could vote: any group, and a guest's own chat (its id is theirs).
-const guestsVotedNote = " (guests could vote here)"
+const guestsVotedNote = " " + c3types.GuestsVoted
 
 func (b *Broker) canGuestsVote(key RouteKey) bool {
 	return !b.Mappings().IsUserAllowed(key.ChatID)

@@ -232,11 +232,11 @@ func TestFollowTellsAStreamCutShortFromARefusal(t *testing.T) {
 			s.exit(id, `{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":4}]}`)
 			return
 		}
-		s.exit(id, `{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"message":"no such thread"}}]}`)
+		s.exit(id, `{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"message":"no such thread","cause":{"message":"No orchestration projection exists for thread thread:1."}}}]}`)
 	})
 	err := fake.run().Follow(t.Context(), "thread:1", 0, func(Update) error { return nil })
 	var refusal *CallError
-	if !errors.As(err, &refusal) || refusal.Reason != "no such thread" {
+	if !errors.As(err, &refusal) || refusal.Reason != "no such thread" || !refusal.HasNoThread {
 		t.Errorf("ended with %v", err)
 	}
 }

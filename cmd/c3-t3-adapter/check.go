@@ -30,14 +30,14 @@ const (
 )
 
 // lab is a T3 and a C3 of their own, with a stand-in for Telegram. Two threads of Claude work in one folder,
-// and one of Codex; each gets the topic with its number. The owner's T3 and broker are never touched.
+// and one of Codex; each gets the topic with its number. Topic 4 gets a new thread, and topic 5 one with full access. The owner's T3 and broker are never touched.
 type lab struct {
 	labParts
 	ctx             context.Context
 	folder, address string // the address is T3's
 	bot             *standin.Bot
 	client          *t3.Client
-	threads         [3]string
+	threads         [5]string
 	expected        map[int64][]string // what each topic must have got by now
 	t3, broker      *program
 
@@ -47,7 +47,7 @@ type lab struct {
 }
 
 // labParts are what a lab is made of. Without codex its step is left out; plugin is C3's folder for Claude Code.
-type labParts struct{ t3Command, brokerCommand, codex, plugin string }
+type labParts struct{ t3Command, brokerCommand, codex, plugin, steps string }
 
 // check plays the flows of C3's T3 support as chat traffic, with the agent that the installed T3 runs for
 // Claude and this machine's login to it. What it did stays on disk if a step fails.
@@ -72,7 +72,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 	if err := l.setUp(); err != nil {
 		return err
 	}
-	for _, step := range []struct {
+	for i, step := range []struct {
 		name string
 		play func() error
 	}{
@@ -86,6 +86,9 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"a file goes along", l.checkFile},
 		{"/new starts with an empty context", l.checkNew},
 		{"/stop ends a turn", l.checkStop},
+		{"/stop holds back what waits, until the next message", l.checkHeld},
+		{"what follows /new stays behind it", l.checkAfterNew},
+		{"full access goes before a message comes in", l.checkFullAccess},
 		{"/compact", l.checkCompact},
 		{"/model", l.checkModels},
 		{"background work answers when it ends", l.checkBackground},
@@ -93,9 +96,14 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"the adapter restarts during a turn", l.checkAdapterRestart},
 		{"the broker restarts", l.checkBrokerRestart},
 		{"T3 restarts during a turn", l.checkT3Restart},
+		{"T3 restarts with a message in its queue", l.checkQueueAfterRestart},
 		{"a deleted thread says so", l.checkDeleted},
+		{"a thread deleted while C3 was away", l.checkDeletedMeanwhile},
 		{"T3 support goes off", l.checkOff},
 	} {
+		if i > 0 && !slices.ContainsFunc(strings.Split(l.steps, ","), func(word string) bool { return strings.Contains(step.name, word) }) {
+			continue
+		}
 		start := time.Now()
 		if err := errors.Join(step.play(), l.checkTopics()); err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)
@@ -193,10 +201,14 @@ func (l *lab) checkDesk() error { return l.typeIn(1, "Reply with exactly: DESK")
 // typeIn sends a message as T3's own window does and waits for the end of the turn.
 func (l *lab) typeIn(topic int64, text string) error {
 	before := l.runs(topic)
-	if err := l.dispatch(topic, "message.dispatch", map[string]any{"messageId": fmt.Sprint("check:", time.Now().UnixNano()), "text": text, "attachments": []string{}, "dispatchMode": map[string]string{"type": "queue_after_active"}}); err != nil {
+	if err := l.write(topic, text); err != nil {
 		return err
 	}
 	return l.waitFor("the turn ends", func() bool { return l.runs(topic) > before && l.atWork(topic) == "" })
+}
+
+func (l *lab) write(topic int64, text string) error {
+	return l.dispatch(topic, "message.dispatch", map[string]any{"messageId": fmt.Sprint("check:", time.Now().UnixNano()), "text": text, "attachments": []string{}, "dispatchMode": map[string]string{"type": "queue_after_active"}})
 }
 
 func (l *lab) checkFile() error {
@@ -349,6 +361,10 @@ func (l *lab) checkOff() error {
 func (l *lab) startSleep(topic int64, seconds int, word string) error {
 	command := fmt.Sprintf("sleep %d; echo %s", seconds, word)
 	l.bot.Says(topic, "Run `"+command+"` with the Bash tool, in the foreground, and when it ended reply with exactly: "+word)
+	return l.waitForCommand(topic)
+}
+
+func (l *lab) waitForCommand(topic int64) error {
 	return l.waitFor("the command runs", func() bool {
 		run := l.atWork(topic)
 		for _, item := range l.view(topic).items {
@@ -379,7 +395,7 @@ func (l *lab) checkTopics() error {
 	if started, err := os.ReadFile(l.path("direct")); err == nil {
 		return fmt.Errorf("T3 let an agent start its own C3: %s", started)
 	}
-	for _, topic := range []int64{1, 2, 3, 4} {
+	for _, topic := range []int64{1, 2, 3, 4, 5} {
 		if texts := l.bot.Texts(topic); len(texts) != len(l.expected[topic]) {
 			return fmt.Errorf("topic %d got %q", topic, texts)
 		}
@@ -509,7 +525,7 @@ func (l *lab) setUp() error {
 		return err
 	}
 	topics := []any{}
-	for i := 1; i <= 4; i++ {
+	for i := 1; i <= 5; i++ {
 		topics = append(topics, map[string]any{"chat_id": checkChat, "topic_id": i, "name": fmt.Sprint("topic", i), "group": "lab"})
 	}
 	config := map[string]any{
@@ -562,7 +578,7 @@ func (l *lab) makeThreads(work string) error {
 	}); waited != nil || err != nil {
 		return cmp.Or(err, waited)
 	}
-	for i := range l.threads {
+	for i := range 3 {
 		model := map[string]string{"instanceId": "claudeAgent", "model": checkModel}
 		if i == 2 {
 			model = map[string]string{"instanceId": "codex", "model": "stand-in"}
@@ -570,16 +586,25 @@ func (l *lab) makeThreads(work string) error {
 				break
 			}
 		}
-		var made struct{ ThreadID string }
-		if err := l.client.Call(l.ctx, "orchestration.launchThread", map[string]any{"commandId": fmt.Sprint("check:thread:", i), "creationSource": "web", "projectId": "check-project",
-			"title": fmt.Sprint("check ", i+1), "modelSelection": model, "runtimeMode": "auto", "interactionMode": "default",
-			"workspaceStrategy": map[string]string{"type": "root"}}, &made); err != nil {
+		if err := l.makeThread(int64(i+1), model, "auto"); err != nil {
 			return err
 		}
-		v := newView()
-		l.threads[i], l.views[made.ThreadID] = made.ThreadID, &v
-		go l.follow(made.ThreadID)
 	}
+	return nil
+}
+
+func (l *lab) makeThread(topic int64, model map[string]string, mode string) error {
+	var made struct{ ThreadID string }
+	if err := l.client.Call(l.ctx, "orchestration.launchThread", map[string]any{"commandId": fmt.Sprint("check:thread:", topic), "creationSource": "web", "projectId": "check-project",
+		"title": fmt.Sprint("check ", topic), "modelSelection": model, "runtimeMode": mode, "interactionMode": "default",
+		"workspaceStrategy": map[string]string{"type": "root"}}, &made); err != nil {
+		return err
+	}
+	v := newView()
+	l.mu.Lock()
+	l.threads[topic-1], l.views[made.ThreadID] = made.ThreadID, &v
+	l.mu.Unlock()
+	go l.follow(made.ThreadID)
 	return nil
 }
 

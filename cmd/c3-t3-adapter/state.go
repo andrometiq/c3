@@ -13,10 +13,12 @@ import (
 
 // threadState is what C3 must still know about a connected thread after a restart. T3 has the rest.
 type threadState struct {
-	Folder   string // where the agent works; to the broker a part of who this is, so it never changes
-	IsLoose  bool   // it has no topic, or lost it, and C3 doesn't ask for one
-	Notice   string // the broker's word on the chat as it was attached: that it has guests
-	Sequence int64  // of the last event that changed something here
+	Folder    string // where the agent works; to the broker a part of who this is, so it never changes
+	IsLoose   bool   // it has no topic, or lost it, and C3 doesn't ask for one
+	Chat      string // the last chat it had
+	Notice    string // the broker's word on it as it was attached: that it has guests
+	HasGuests bool   // and a guest has written there
+	Sequence  int64  // of the last event that changed something here
 
 	LastRun int64               // the highest ordinal of a run seen
 	Open    map[string][]string // the runs not finished yet, each with the runs whose background tasks were pending as it began
@@ -28,9 +30,11 @@ type threadState struct {
 
 	Given map[string]map[string]any // the chat's answers to requests still open, by question
 
-	Handed []string          // the chat messages T3 has, newest last
-	Trying *handover         // one that T3 may or may not have
-	Told   map[string]string // what a line was last sent about, by subject
+	Handed    []string          // the chat messages T3 has, newest last
+	Trying    *handover         // one that T3 may or may not have
+	Refused   int64             // how often T3 has refused a message
+	StoppedAt int64             // the /stop that went ahead of waiting messages; they wait for one that came after it
+	Told      map[string]string // what a line was last sent about, by subject
 
 	IsFresh    bool // the next message starts with an empty context
 	NeedsSheet bool // and the next block carries the rules for this chat
@@ -40,14 +44,21 @@ type threadState struct {
 type handover struct {
 	ID    string
 	Keys  []string
-	IsRaw bool // a slash command as typed, without C3's block
+	IsRaw bool  // a slash command as typed, without C3's block
+	Try   int64 // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
 }
+
+func (h handover) command() string { return fmt.Sprintf("c3:cmd:%s:%d", h.ID, h.Try) }
 
 // outgoing is one message to chat.
 type outgoing struct {
-	Text     string
-	Images   []string
-	IsTrying bool // it may have been sent
+	Text      string
+	Images    []string
+	IsNotice  bool // C3's own line; where guests read the chat, the owner gets it instead
+	IsShared  bool // an answer that may be meant for somebody at T3; guests get ForGuests instead, or nothing
+	ForGuests string
+	IsTrying  bool // it may have been sent
+	Doubts    int  // for the line that says so: how often this may have been sent itself
 }
 
 // store keeps the state of every connected thread in one file. Its lock guards the states themselves too.
@@ -65,6 +76,9 @@ func openStore(folder string) (*store, error) {
 	}
 	if err == nil {
 		err = json.Unmarshal(data, &s.threads)
+	}
+	if err == nil && (s.threads == nil || slices.Contains(slices.Collect(maps.Values(s.threads)), nil)) {
+		err = errors.New("a thread in it is empty")
 	}
 	if err != nil { // starting without it would send old answers again
 		return nil, fmt.Errorf("t3: %s can't be read; move it away and connect the threads again: %w", s.path, err)

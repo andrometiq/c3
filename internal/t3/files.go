@@ -59,7 +59,7 @@ func (c *Client) Upload(ctx context.Context, name, mimeType string, data []byte)
 	}
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
-		return file, fmt.Errorf("t3: T3 answered an upload with HTTP %d", response.StatusCode)
+		return file, &CallError{Method: fmt.Sprintf("an upload with HTTP %d", response.StatusCode)}
 	}
 	return file, nil
 }

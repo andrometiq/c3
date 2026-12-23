@@ -53,8 +53,9 @@ type agentThread interface {
 	// HasToolCall waits until T3 shows a dynamic_tool item of the run going on now that is still running, whose
 	// nativeItemRef is callID and whose tool is C3's of this name, or ctx ends.
 	HasToolCall(ctx context.Context, callID, tool string) bool
-	// Replied records that C3 accepted a reply, on disk before it returns.
-	Replied() error
+	// Replying is called before a reply is sent. What it returns records that C3 accepted the reply, on disk
+	// before it returns. A message that comes in between isn't answered by it.
+	Replying() func() error
 	// Attached does what connecting the thread takes (its mode, the first block's sheet) and returns what the
 	// agent should tell the user about it. The session holds the topic already.
 	Attached(ctx context.Context, attached ipc.AttachedMsg) string
@@ -211,9 +212,10 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 	switch tool {
 	case "reply":
 		// An agent that stops waiting doesn't stop the message, and whether it went out decides if the final answer is passed on.
+		accepted := thread.Replying()
 		result := session.CallTool(context.WithoutCancel(ctx), thread.Conn(), tool, args)
 		if !result.IsError {
-			if err := thread.Replied(); err != nil {
+			if err := accepted(); err != nil {
 				log.Printf("tools: a reply went out but wasn't recorded: %v", err)
 			}
 		}

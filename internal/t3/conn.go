@@ -1,6 +1,7 @@
 package t3
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ var (
 type CallError struct {
 	Method, Request string
 	Reason          string // T3's words: for the chat, never for a log, so not in Error
+	HasNoThread     bool   // T3 has no such thread, or it was deleted
 }
 
 func (e *CallError) Error() string {
@@ -333,10 +335,14 @@ func (c *conn) failure(method string, f frame) error {
 	for _, cause := range f.Exit.Cause {
 		if cause.Tag == "Fail" || cause.Tag == "Die" {
 			var reason string
-			var said struct{ Message string }
+			var said struct {
+				Message string
+				Cause   json.RawMessage
+			}
 			_ = json.Unmarshal(cause.Defect, &reason)
 			_ = json.Unmarshal(append(cause.Error, cause.Defect...), &said)
-			return &CallError{method, f.RequestID, strings.ReplaceAll(reason+said.Message, c.token.secret(), "[token]")}
+			return &CallError{method, f.RequestID, strings.ReplaceAll(reason+said.Message, c.token.secret(), "[token]"),
+				bytes.Contains(said.Cause, []byte("No orchestration projection exists for thread"))}
 		}
 	}
 	return ErrLost

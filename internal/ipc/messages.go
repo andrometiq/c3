@@ -14,6 +14,14 @@ import (
 // definition lives with SessionAttachment so persistence and IPC cannot drift.
 type RouteRef = mappings.RouteRef
 
+// RouteID names a route in one string. A tool call with it in only_route is refused once the session has another one.
+func RouteID(channel string, chatID int64, topicID *int64) string {
+	if topicID == nil {
+		return fmt.Sprintf("%s/%d", channel, chatID)
+	}
+	return fmt.Sprintf("%s/%d/%d", channel, chatID, *topicID)
+}
+
 // InboundMsg is the broker → adapter push for a single normalized inbound
 // message. The adapter translates this into its host CLI's notification
 // dialect (Claude Code: notifications/claude/channel; Codex: log + inbox).

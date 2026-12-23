@@ -690,6 +690,43 @@ func TestGuestChatNoticesGoToTheOwner(t *testing.T) {
 	}
 }
 
+// What the adapter for T3 sends by itself.
+func TestT3sLinesInAGuestChat(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	about := "About guest group main › c3:\n"
+	for _, test := range []struct {
+		chat, wantChat int64
+		tool           string
+		args           map[string]any
+		want           string // empty: nothing is sent
+	}{
+		{guestTestGroup, guestTestOwner, "notice", map[string]any{"text": "The turn failed."}, about + "The turn failed."},
+		{guestTestOwner, guestTestOwner, "notice", map[string]any{"text": "The turn failed."}, "The turn failed."},
+		{guestTestGroup, guestTestGroup, "reply", map[string]any{"text": "42"}, "42"},
+		{guestTestGroup, guestTestGroup, "reply", map[string]any{"text": "42", "media": []any{map[string]any{"kind": "photo", "url": "https://example.com/x"}}, "for_guests": "It stayed."}, "It stayed."},
+		{guestTestGroup, 0, "reply", map[string]any{"text": "42", "for_guests": ""}, ""},
+		{guestTestOwner, guestTestOwner, "reply", map[string]any{"text": "42", "for_guests": "It stayed."}, "42"},
+	} {
+		var topic *int64
+		if test.chat == guestTestGroup {
+			topic = ptrI64Val(281)
+		}
+		w := &RouteWorker{key: MakeRouteKey("telegram", test.chat, topic), broker: b}
+		before, result := len(ch.sendRepliesSnapshot()), make(chan OutboundResult, 1)
+		w.dispatchOutbound(context.Background(), &OutboundJob{Tool: test.tool, Args: test.args, ResultCh: result})
+		if err := (<-result).Err; err != nil {
+			t.Errorf("%s %v: %v", test.tool, test.args, err)
+		}
+		sent := ch.sendRepliesSnapshot()[before:]
+		if test.want == "" && len(sent) == 0 {
+			continue
+		}
+		if len(sent) != 1 || sent[0].ChatID != test.wantChat || sent[0].Text != test.want || len(sent[0].Media) != 0 {
+			t.Errorf("%s %v: sent %+v", test.tool, test.args, sent)
+		}
+	}
+}
+
 // The welcome of a session that is not live yet is edited once it is; in a guest
 // chat that message is in another chat.
 func TestNoEditIsPlannedForAGuestChatsWelcome(t *testing.T) {

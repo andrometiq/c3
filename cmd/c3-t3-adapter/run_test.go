@@ -35,11 +35,24 @@ type fakeT3 struct {
 	uploaded  []string
 	runs      int
 	shell     t3.Shell
-	isDown    bool // the stream is broken off
+	isDown    bool                               // the stream is broken off
+	refusals  map[string]string                  // by command id: T3 answers a repeat with the old one
+	after     func(command map[string]any) error // it took the command, and this is what C3 hears
+	isGone    bool                               // the thread was deleted
+	fileLimit int
+	hasQueue  bool        // it steers, queues and holds messages as T3 does; else each runs at once
+	turns     []*fakeTurn // of a T3 with a queue
+}
+
+// fakeTurn is a run of a T3 with a queue.
+type fakeTurn struct {
+	number                int
+	message, text, status string
+	isHeld                bool
 }
 
 func newFakeT3() *fakeT3 {
-	f := &fakeT3{changed: make(chan struct{})}
+	f := &fakeT3{changed: make(chan struct{}), refusals: map[string]string{}, fileLimit: 100}
 	f.tell(`thread.created {"id":"thread:1","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`)
 	return f
 }
@@ -84,8 +97,16 @@ func (f *fakeT3) Call(_ context.Context, method string, payload, result any) err
 		return json.Unmarshal([]byte(`{"threadId":"thread:1"}`), result)
 	}
 	command := payload.(map[string]any)
+	id := command["commandId"].(string)
+	if reason, isOld := f.refusals[id]; isOld {
+		return &t3.CallError{Reason: "Command " + id + " was previously rejected: " + reason}
+	}
 	if f.refuse != nil {
 		if err := f.refuse(command); err != nil {
+			var refused *t3.CallError
+			if errors.As(err, &refused) {
+				f.refusals[id] = refused.Reason
+			}
 			return err
 		}
 	}
@@ -95,13 +116,83 @@ func (f *fakeT3) Call(_ context.Context, method string, payload, result any) err
 		}
 	}
 	f.commands = append(f.commands, command)
-	if command["type"] == "message.dispatch" {
+	if f.hasQueue {
+		f.carryOut(command)
+	} else if command["type"] == "message.dispatch" {
 		f.runs++
 		run, id := fmt.Sprint("run:", f.runs), command["messageId"].(string)
 		text, _ := json.Marshal(command["text"])
 		f.add(runIs(run, f.runs, "running", id), fmt.Sprintf(`message.updated {"id":%q,"runId":%q,"createdBy":"user","text":%s}`, id, run, text))
 	}
+	if f.after != nil {
+		return f.after(command)
+	}
 	return nil
+}
+
+func (f *fakeT3) show(turn *fakeTurn) {
+	run := fmt.Sprint("run:", turn.number)
+	f.add(fmt.Sprintf(`run.updated {"id":%q,"ordinal":%d,"status":%q,"userMessageId":%q,"queueHeld":%v}`, run, turn.number, turn.status, turn.message, turn.isHeld),
+		fmt.Sprintf(`message.updated {"id":%q,"runId":%q,"createdBy":"user","text":%q}`, turn.message, run, turn.text))
+}
+
+func (f *fakeT3) atWork() *fakeTurn {
+	if at := slices.IndexFunc(f.turns, func(turn *fakeTurn) bool { return turn.status == "running" }); at >= 0 {
+		return f.turns[at]
+	}
+	return nil
+}
+
+// carryOut does what Orchestrator.ts does with a command that touches the queue.
+func (f *fakeT3) carryOut(command map[string]any) {
+	isHolding := slices.ContainsFunc(f.turns, func(turn *fakeTurn) bool { return turn.isHeld })
+	switch working := f.atWork(); command["type"] {
+	case "message.dispatch":
+		turn := &fakeTurn{number: len(f.turns) + 1, message: command["messageId"].(string), text: command["text"].(string), status: "running"}
+		if working != nil && command["deliveryIntent"] == "auto" {
+			f.add(fmt.Sprintf(`message.updated {"id":%q,"runId":"run:%d","createdBy":"user","text":%q}`, turn.message, working.number, turn.text))
+			return
+		}
+		if working != nil {
+			turn.status, turn.isHeld = "queued", isHolding
+		}
+		f.turns = append(f.turns, turn)
+		f.show(turn)
+	case "thread.stop":
+		f.endTurn("interrupted", true)
+	case "queue.resume":
+		f.holdQueue(false)
+		f.startNext()
+	}
+}
+
+func (f *fakeT3) holdQueue(isHeld bool) {
+	for _, turn := range f.turns {
+		if turn.status == "queued" {
+			turn.isHeld = isHeld
+			f.show(turn)
+		}
+	}
+}
+
+func (f *fakeT3) startNext() {
+	next := slices.IndexFunc(f.turns, func(turn *fakeTurn) bool { return turn.status == "queued" && !turn.isHeld })
+	if f.atWork() == nil && next >= 0 {
+		f.turns[next].status = "running"
+		f.show(f.turns[next])
+	}
+}
+
+// endTurn ends the turn at work; T3 holds back what waits behind one that didn't complete.
+func (f *fakeT3) endTurn(status string, isHolding bool) {
+	if isHolding {
+		f.holdQueue(true)
+	}
+	if turn := f.atWork(); turn != nil {
+		turn.status = status
+		f.show(turn)
+	}
+	f.startNext()
 }
 
 // answer ends the run at work with a text.
@@ -121,8 +212,14 @@ func (f *fakeT3) answer(text string) {
 func (f *fakeT3) Follow(ctx context.Context, _ string, after int64, handle func(t3.Update) error) error {
 	for isLive := false; ; {
 		f.mu.Lock()
-		events, changed, forgotten, isDown := slices.Clone(f.events), f.changed, f.forgotten, f.isDown
+		events, changed, forgotten, isDown, isGone := slices.Clone(f.events), f.changed, f.forgotten, f.isDown, f.isGone
 		f.mu.Unlock()
+		if isGone {
+			return &t3.CallError{Reason: "Failed to load orchestration V2 thread " + threadID, HasNoThread: true}
+		}
+		if isDown {
+			events = events[:1]
+		}
 		if last := events[len(events)-1].Sequence; after == 0 || after < forgotten {
 			after = last
 			if err := handle(snapshotOf(&testing.T{}, events)); err != nil {
@@ -164,11 +261,11 @@ func (f *fakeT3) Offers() (string, map[t3.Feature]string) {
 }
 
 func (f *fakeT3) Upload(_ context.Context, name, mimeType string, data []byte) (t3.Attachment, error) {
-	if len(data) > 100 {
-		return t3.Attachment{}, t3.ErrTooLarge
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if len(data) > f.fileLimit {
+		return t3.Attachment{}, t3.ErrTooLarge
+	}
 	f.uploaded = append(f.uploaded, name+" "+mimeType)
 	return t3.Attachment{ID: "pending-1", Name: name}, nil
 }
@@ -215,27 +312,32 @@ func (f *fakeT3) refuses(refuse func(map[string]any) error) {
 
 // fakeBroker keeps one topic's queue and what was sent to it. It outlives the adapter's connections.
 type fakeBroker struct {
-	mu      sync.Mutex
-	conn    *ipc.Conn
-	hello   map[string]any
-	refuses bool // the topic is no longer this thread's
-	isSlow  bool // to give it back
-	isFree  bool // the topic was released
-	attach  ipc.AttachReq
-	isTaken bool      // attach is refused
-	isKept  bool      // an attach was followed by the thread's id, so it outlives the connection
-	own     *ipc.Conn // the adapter's, for /t3
-	answers chan ipc.T3Answer
-	queue   []c3types.Inbound
-	covered map[string][]int64 // the messages of each push, by its token
-	sent    []string
-	fail    string // why the next reply fails
-	files   map[string]string
-	tap     string
-	notice  string   // what it says of a chat as it is attached
-	cards   []string // the ids of the cards, in order
-	isPicky bool     // it can't show a question
-	noAcks  bool     // the adapter ends before the broker hears that T3 has a message
+	mu       sync.Mutex
+	conn     *ipc.Conn
+	hello    map[string]any
+	refuses  bool // the topic is no longer this thread's
+	isSlow   bool // to give it back
+	isFree   bool // the topic was released
+	attach   ipc.AttachReq
+	isTaken  bool      // attach is refused
+	isKept   bool      // an attach was followed by the thread's id, so it outlives the connection
+	own      *ipc.Conn // the adapter's, for /t3
+	answers  chan ipc.T3Answer
+	queue    []c3types.Inbound
+	covered  map[string][]int64 // the messages of each push, by its token
+	sent     []string
+	fail     string // why the next reply fails
+	fails    int    // and how many after it
+	isMute   bool   // it answers nobody
+	files    map[string]string
+	tap      string
+	moved    *ipc.RouteRef // the topic that the thread has now, if not alpha
+	isGuests bool          // guests read the topic
+	owners   []string      // what the owner got instead
+	notice   string        // what it says of a chat as it is attached
+	cards    []string      // the ids of the cards, in order
+	isPicky  bool          // it can't show a question
+	noAcks   bool          // the adapter ends before the broker hears that T3 has a message
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -288,9 +390,19 @@ func alpha() ipc.RouteRef {
 	return ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "alpha"}
 }
 
+func (b *fakeBroker) route() ipc.RouteRef {
+	if b.moved != nil {
+		return *b.moved
+	}
+	return alpha()
+}
+
 func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
-	route := alpha()
+	route := b.route()
 	op, _ := ipc.PeekOp(raw)
+	if b.isMute {
+		return
+	}
 	switch op {
 	case ipc.OpHello:
 		_ = json.Unmarshal(raw, &b.hello)
@@ -359,18 +471,36 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 	switch {
 	case call.Name == "download_attachment":
 		text = b.files[call.Args["file_id"].(string)]
+	case call.Args["only_route"] != nil && call.Args["only_route"] != routeID(b.route()):
+		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "nothing was sent: this session has another chat now"}})
+		return
 	case b.fail != "":
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: b.fail}})
-		b.fail = ""
+		if b.fails--; b.fails < 0 {
+			b.fail, b.fails = "", 0
+		}
 		return
 	default:
 		line := call.Args["text"].(string)
+		instead, isShared := call.Args["for_guests"].(string)
+		if b.isGuests && call.Name == "notice" {
+			b.owners = append(b.owners, line)
+			break
+		} else if b.isGuests && isShared {
+			if line = instead; line == "" {
+				break
+			}
+		}
 		if media := call.Args["media"]; media != nil {
 			line += fmt.Sprint(" ", media)
 		}
 		b.sent = append(b.sent, line)
 	}
 	_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Result: map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}})
+}
+
+func routeID(route ipc.RouteRef) string {
+	return ipc.RouteID(route.Channel, route.ChatID, route.TopicID)
 }
 
 func message(id int64, text string) c3types.Inbound {
@@ -424,7 +554,16 @@ type adapter struct {
 	stop func()
 }
 
+// startAdapter starts one and waits until it has handed over what waited.
 func startAdapter(t *testing.T, server server, folder string) *adapter {
+	t.Helper()
+	a := newAdapter(t, server, folder)
+	m := a.members[threadID]
+	eventually(t, "the topic is back and what waited is handed over", func() bool { return m.topic() == "alpha" && !m.isBehind() })
+	return a
+}
+
+func newAdapter(t *testing.T, server server, folder string) *adapter {
 	t.Helper()
 	store, err := openStore(folder)
 	if err != nil {
@@ -438,11 +577,9 @@ func startAdapter(t *testing.T, server server, folder string) *adapter {
 	stop := func() { cancel(); r.working.Wait() }
 	t.Cleanup(stop)
 	r.delay = 2 * time.Millisecond
-	m, err := r.connect(threadID)
-	if err != nil {
+	if _, err := r.connect(threadID); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the topic is back and what waited is handed over", func() bool { return m.topic() == "alpha" && !m.isBehind.Load() })
 	return &adapter{r, stop}
 }
 
@@ -688,7 +825,7 @@ func TestFilesGoAlong(t *testing.T) {
 	in.Attachments = []c3types.Attachment{{Kind: "photo", FileID: "small.png"}, {Kind: "document", FileID: "large.bin", Name: "report.bin"}, {Kind: "document", FileID: "gone", Name: "x"}, {Kind: "voice", FileID: "words"}}
 	chat.push(in)
 	text := waitForTexts(t, server, 1)[0]
-	for _, want := range []string{"(report.bin is on this computer: " + chat.files["large.bin"] + ")", "(The document could not be fetched from the chat.)"} {
+	for _, want := range []string{"(large.bin is on this computer: " + chat.files["large.bin"] + ")", "(The document could not be fetched from the chat.)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q isn't in %q", want, text)
 		}
@@ -702,8 +839,9 @@ func TestAnAnswerIsSentAgainOnlyIfItCannotHaveArrived(t *testing.T) {
 	for reason, want := range map[string][]string{
 		"send failed: connection setup to host failed: refused": {"42"},
 		"no route claimed": {"42"},
-		"partial send: sent 1 of 2; part 2 failed: Too Many Requests": {},
-		"send failed: context deadline exceeded":                      {},
+		"partial send: sent 1 of 3; part 2 failed: telegram: SendMessage: Too Many Requests: retry after 9": {"The rest of this answer didn't arrive; it is in T3."},
+		"partial send: sent 1 of 3; part 2 failed: connection setup to host failed: refused":                {"The rest of this answer didn't arrive; it is in T3."},
+		"send failed: context deadline exceeded":                                                            {inDoubt},
 	} {
 		t.Run(reason, func(t *testing.T) {
 			server, chat, _ := connectedChat(t)
@@ -830,7 +968,7 @@ func TestAnAnswerWaitsForTheTopicToComeBack(t *testing.T) {
 	}
 	chat.set(func() { chat.isSlow = true })
 	startAdapter(t, server, folder)
-	waitForChat(t, chat, "42")
+	waitForChat(t, chat, inDoubt, "42")
 }
 
 // toolsOf is the thread as the agent's tools see it.
@@ -886,7 +1024,7 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 	if isChat, _ := thread.Turn(); !isChat {
 		t.Error("the chat answered its question, and it isn't the chat's")
 	}
-	if err := thread.Replied(); err != nil {
+	if err := thread.Replying()(); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := openStore(filepath.Dir(adapter.store.path))
@@ -982,9 +1120,12 @@ func TestAGuestWhoSteersAnOperatorsRunMakesItNoLongerTheirs(t *testing.T) {
 	guest.Sender = c3types.Sender{UserID: 7, Guest: "ann"}
 	chat.push(guest)
 	waitForTexts(t, server, 1)
-	if isByOperator() {
-		t.Error("the run is still the operator's")
+	waitForEmptyQueue(t, chat)
+	if !isByOperator() || server.last()["deliveryIntent"] != nil {
+		t.Errorf("a guest got into the operator's run: %v", server.last())
 	}
+	server.tell(`message.updated {"id":"` + server.last()["messageId"].(string) + `","runId":"run:100","createdBy":"user"}`) // "Send now" in T3
+	eventually(t, "the run is no longer the operator's", func() bool { return !isByOperator() })
 	for _, tool := range []string{"attach", "detach"} {
 		if result := run(t.Context(), thread, tool, nil); resultText(result) != notOperatorText {
 			t.Errorf("%s: %s", tool, resultText(result))
@@ -999,7 +1140,7 @@ func TestAMessageThatCrossesTheEndOfAnAnsweredRunRepeatsNothing(t *testing.T) {
 	first := server.last()["messageId"].(string)
 	server.tell(runIs("run:100", 100, "running", first), `message.updated {"id":"`+first+`","runId":"run:100","createdBy":"user"}`)
 	settle()
-	if err := toolsOf(t, adapter).Replied(); err != nil {
+	if err := toolsOf(t, adapter).Replying()(); err != nil {
 		t.Fatal(err)
 	}
 	chat.push(message(2, "two"))
@@ -1015,7 +1156,7 @@ func TestAMessageThatCrossesTheEndOfAnAnsweredRunRepeatsNothing(t *testing.T) {
 	third := server.last()["messageId"].(string)
 	server.tell(runIs("run:102", 102, "running", third), `message.updated {"id":"`+third+`","runId":"run:102","createdBy":"user"}`)
 	settle()
-	if err := toolsOf(t, adapter).Replied(); err != nil {
+	if err := toolsOf(t, adapter).Replying()(); err != nil {
 		t.Fatal(err)
 	}
 	chat.push(message(4, "and this"))

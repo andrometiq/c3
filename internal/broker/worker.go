@@ -2712,7 +2712,12 @@ func (w *RouteWorker) dispatchOutbound(_ context.Context, job *OutboundJob) {
 		job.ResultCh <- OutboundResult{Err: err}
 		return
 	}
-	result, err := dispatchTool(ch, w.key, job.Tool, job.Args)
+	key, tool, args, isSent := w.broker.forGuests(w.key, job.Tool, job.Args)
+	if isSent {
+		job.ResultCh <- OutboundResult{Result: mcpText("sent")}
+		return
+	}
+	result, err := dispatchTool(ch, key, tool, args)
 	if err == nil && job.Tool == "stop_poll" && w.broker.canGuestsVote(w.key) {
 		result = mcpText(mcpTextOf(result) + "\n" + strings.TrimSpace(guestsVotedNote))
 	}
@@ -2726,7 +2731,7 @@ func (w *RouteWorker) dispatchOutbound(_ context.Context, job *OutboundJob) {
 	//     gated the same way as the initial arm (holder HasReplied + Typing cap)
 	//     via armTyping.
 	if err == nil {
-		if job.Tool == "reply" {
+		if tool == "reply" {
 			if holder, ok := w.broker.Routes.Holder(w.key); ok {
 				holder.MarkReplied(w.key)
 			}

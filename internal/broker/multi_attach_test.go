@@ -731,12 +731,17 @@ func TestToolChannelSelectorHeldOnly(t *testing.T) {
 	if resp := toolCallForTest(t, b, stub, "raw", "reply", map[string]any{"channel": "telegram", "chat_id": float64(-100), "text": "no"}); resp.Error == nil || !strings.Contains(resp.Error.Message, "chat_id is not a tool argument") {
 		t.Fatalf("raw destination override response=%+v", resp.Error)
 	}
-	_, forwarded, err := b.resolveToolRoute(stub, map[string]any{"channel": "telegram", "text": "x"})
+	key, _, err := b.resolveToolRoute(stub, map[string]any{"channel": "telegram", "text": "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, leaked := forwarded["channel"]; leaked {
-		t.Fatal("channel selector leaked into worker/channel args")
+	only := ipc.RouteID(key.Channel, key.ChatID, topicPointer(key))
+	_, forwarded, err := b.resolveToolRoute(stub, map[string]any{"channel": "telegram", "only_route": only, "text": "x"})
+	if err != nil || len(forwarded) != 1 {
+		t.Fatalf("forwarded %v, %v: a selector leaked into worker/channel args", forwarded, err)
+	}
+	if _, _, err := b.resolveToolRoute(stub, map[string]any{"channel": "telegram", "only_route": only + "0", "text": "x"}); err == nil {
+		t.Fatal("a call meant for another chat went through")
 	}
 }
 

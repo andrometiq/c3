@@ -103,6 +103,26 @@ func (b *Broker) sendNotice(args c3types.ReplyArgs) (int64, error) {
 	return ch.SendReply(args)
 }
 
+// forGuests fits what C3's adapter for T3 sends by itself to the chat. In a guest chat, a notice of C3's goes to the
+// owner instead, and an answer that may be meant for the person at the computer gives way to for_guests. isSent is
+// true when that leaves nothing to send.
+func (b *Broker) forGuests(key RouteKey, tool string, args map[string]any) (to RouteKey, name string, fitted map[string]any, isSent bool) {
+	instead, isShared := args["for_guests"].(string)
+	switch isGuests := b.isGuestChat(key); {
+	case tool == "notice" && isGuests:
+		owner, isKnown := b.ownerChat()
+		if !isKnown {
+			log.Printf("notice for guest chat %s not sent, no owner to tell (master_user_id)", routeKeyStr(key))
+		}
+		return owner, "reply", map[string]any{"text": "About " + b.guestChatName(key) + ":\n" + argString(args, "text", "")}, !isKnown
+	case tool == "notice":
+		return key, "reply", args, false
+	case tool == "reply" && isShared && isGuests:
+		return key, tool, map[string]any{"text": instead}, instead == ""
+	}
+	return key, tool, args, false
+}
+
 // sendInGuestChat sends one of the lines a guest chat may see.
 func (b *Broker) sendInGuestChat(args c3types.ReplyArgs) error {
 	ch, err := b.Channel(args.Channel)

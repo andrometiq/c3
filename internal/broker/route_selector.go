@@ -149,9 +149,12 @@ func (b *Broker) resolveToolRoute(stub *Stub, args map[string]any) (RouteKey, ma
 	if !held || holder != stub {
 		return RouteKey{}, nil, fmt.Errorf("selected route is no longer held by this session")
 	}
+	if only, has := args["only_route"]; has && only != ipc.RouteID(route.Channel, route.ChatID, topicPointer(route)) {
+		return RouteKey{}, nil, fmt.Errorf("nothing was sent: this session has another chat now")
+	}
 	forwarded := make(map[string]any, len(args))
 	for key, value := range args {
-		if key != "channel" {
+		if key != "channel" && key != "only_route" {
 			forwarded[key] = value
 		}
 	}

@@ -127,11 +127,13 @@ func (t *testThread) HasToolCall(_ context.Context, id, tool string) bool {
 }
 func (t *testThread) Attached(context.Context, ipc.AttachedMsg) string { return "Now in Auto." }
 func (t *testThread) Detached()                                        { t.isDetached = true }
-func (t *testThread) Replied() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.replies++
-	return nil
+func (t *testThread) Replying() func() error {
+	return func() error {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.replies++
+		return nil
+	}
 }
 
 // seen returns what the broker received and how many replies were recorded.

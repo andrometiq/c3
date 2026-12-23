@@ -58,6 +58,7 @@ type cards struct {
 	since      map[string]time.Time // when something was first seen that has no card
 	isRefused  map[string]bool      // the questions that the broker couldn't post
 	overtaking string               // the last chat message, by T3's id for it
+	refusal    []string             // the keys of the one that T3 refused last
 }
 
 type call int
@@ -183,7 +184,7 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 				isDone := m.tapped[request.ID] != "" || m.isOvertaken(item)
 				wanted = append(wanted, card{id: m.cardID(request.ID, item.Prompt), item: item, text: item.Prompt, isDone: isDone})
 			}
-		case item.Type == "user_input_request" && isOpen && off[t3.Questions] == "" && canAnswer(request):
+		case item.Type == "user_input_request" && isOpen && off[t3.Questions] == "" && canAnswer(request) && !m.isPrivate(item.RunID):
 			hasCard[request.ID] = true
 			wanted = append(wanted, m.questions(item)...)
 		case item.Type == "secret_request" && item.SecretStatus == "pending" && off[t3.Questions] == "":
@@ -332,11 +333,21 @@ func (m *member) questions(item t3.TurnItem) (asked []card) {
 					text += "\n• " + option.Label
 				}
 			}
-			m.once(c.id, text+"\n\nYour next message here is the answer.")
+			if !m.isClosed(c.id) { // the agent's words, so guests may read them as they may its answers
+				m.close(c.id)
+				m.Outbox = append(m.Outbox, outgoing{Text: text + "\n\nYour next message here is the answer."})
+			}
 		}
 		break
 	}
 	return asked
+}
+
+// isPrivate says whether a chat with guests isn't to see what the agent asks in a run: somebody wrote to it in T3, or
+// from another chat.
+func (c *conversation) isPrivate(run string) bool {
+	return c.Notice != "" && (c.turnOf(run) != chatTurn ||
+		c.holds(run, func(message t3.Message) bool { return isTyped(message) || c.isForeign(message) }, map[string]bool{}))
 }
 
 func (c *conversation) isAnswered(item t3.TurnItem) bool {
@@ -347,7 +358,7 @@ func (c *conversation) isAnswered(item t3.TurnItem) bool {
 func (m *member) ending(c card) any {
 	request := m.requests[c.item.RequestID]
 	outcome, reason := "not_run", ""
-	_, hasLanded := m.messages[messagePrefix+c.id]
+	_, hasLanded := m.messages[messagePrefix+c.id+chatMark(m.Chat)]
 	switch {
 	case c.item.Type == "command_execution" && (hasLanded || m.tapped[c.item.ID] == "sent"):
 		outcome = "allow"
@@ -440,11 +451,11 @@ func (m *member) takeCardFrame(raw []byte) {
 			}
 			switch {
 			case c.question.MultiSelect && len(values) > 0:
-				m.give(c, values)
+				m.noteAnswer(c, values)
 			case c.question.MultiSelect:
-				m.give(c, "None of these")
+				m.noteAnswer(c, "None of these")
 			case len(values) == 1:
-				m.give(c, values[0])
+				m.noteAnswer(c, values[0])
 			}
 		})
 	}
@@ -460,7 +471,7 @@ func valueOf(question t3.Question, answer string) string {
 	return answer
 }
 
-func (c *conversation) give(asked card, answer any) {
+func (c *conversation) noteAnswer(asked card, answer any) {
 	if c.Given == nil {
 		c.Given = map[string]map[string]any{}
 	}
@@ -474,14 +485,14 @@ func (c *conversation) give(asked card, answer any) {
 // behind one that T3 doesn't take.
 func (m *member) takeAnswers(ctx context.Context) {
 	var waiting []*ipc.InboundMsg
-	m.locked(func() { waiting = slices.Clone(m.pushed) })
+	var chat string
+	m.locked(func() { waiting, chat = slices.Clone(m.pushed), m.Chat })
 	for _, push := range waiting {
 		batch := batches([]c3types.Inbound{push.Inbound})
-		keys := keysOf(&push.Inbound)
-		if word, _ := commandOf(&batch[0][0]); word != "" || len(batch) > 1 {
+		if word, _ := commandOf(&batch[0][0]); word != "" || len(batch) > 1 || isElsewhere(&push.Inbound, chat) {
 			continue
 		}
-		if isAnswer, err := m.takeAnswer(ctx, handover{ID: digest(strings.Join(keys, "\n")), Keys: keys}, batch[0]); isAnswer && err == nil {
+		if isAnswer, err := m.takeAnswer(ctx, keysOf(&push.Inbound), batch[0]); isAnswer && err == nil {
 			m.finish(push)
 		}
 	}
@@ -489,7 +500,7 @@ func (m *member) takeAnswers(ctx context.Context) {
 
 // takeAnswer uses a chat message as the answer to the question that is open, if one is. A guest answers none, and
 // a message that T3 was given before the question came isn't one.
-func (m *member) takeAnswer(ctx context.Context, send handover, batch []c3types.Inbound) (isAnswer bool, err error) {
+func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.Inbound) (isAnswer bool, err error) {
 	open := func() card {
 		for _, c := range m.wanted(time.Now()) {
 			if c.isQuestion() && !c.isDone {
@@ -502,7 +513,7 @@ func (m *member) takeAnswer(ctx context.Context, send handover, batch []c3types.
 	var isEarlier, isCurrent bool
 	_ = m.change(func() {
 		asked, isCurrent = open(), m.isCurrent
-		isEarlier = m.Trying != nil && m.Trying.ID == send.ID || slices.Contains(m.Handed, send.Keys[0])
+		isEarlier = m.Trying != nil && slices.Contains(m.Trying.Keys, keys[0]) || slices.Contains(m.refusal, keys[0]) || slices.Contains(m.Handed, keys[0])
 	})
 	batch = slices.DeleteFunc(slices.Clone(batch), func(in c3types.Inbound) bool { return in.IsEvent() })
 	switch {
@@ -528,9 +539,9 @@ func (m *member) takeAnswer(ctx context.Context, send handover, batch []c3types.
 	}
 	err = m.change(func() {
 		if isAnswer = m.isCurrent && open().id == asked.id; isAnswer { // files take a while
-			m.give(asked, valueOf(asked.question, strings.Join(lines, "\n")))
+			m.noteAnswer(asked, valueOf(asked.question, strings.Join(lines, "\n")))
 			m.tapped[asked.id] = "chat"
-			m.markHanded(send.Keys)
+			m.markHanded(keys)
 		}
 	})
 	wake(m.hasNews)
@@ -620,7 +631,8 @@ func (m *member) answerBlocked(c card) error {
 	m.handing.Lock()
 	defer m.handing.Unlock()
 	var isCurrent, isOpen bool
-	m.locked(func() { isCurrent, isOpen = m.isCurrent, m.isBlockOpen(c.item, time.Now()) })
+	var mark string
+	m.locked(func() { isCurrent, isOpen, mark = m.isCurrent, m.isBlockOpen(c.item, time.Now()), chatMark(m.Chat) })
 	switch {
 	case !isCurrent:
 		return t3.ErrDown
@@ -633,7 +645,7 @@ func (m *member) answerBlocked(c card) error {
 	}
 	text := fmt.Sprintf("<channel source=\"c3\" topic=\"%s\" button=\"Allow\">\nI approve this exact command, once:\n%s\n%s\n%[2]s\nRun it now.\n</channel>\n\n%[4]s",
 		html.EscapeString(m.topic()), fence, c.text, howToAnswer)
-	err := m.dispatch(m.ctx, handover{ID: c.id, IsRaw: true}, nil, text)
+	err := m.dispatch(m.ctx, handover{ID: c.id + mark, IsRaw: true}, nil, text)
 	if err == nil {
 		m.locked(func() { m.tapped[c.about()] = "sent" }) // the next message may close the card before T3 shows this one
 	}
@@ -641,9 +653,9 @@ func (m *member) answerBlocked(c card) error {
 }
 
 // makeWay declines the approvals that a chat message finds open, since the turn can't take it in before that,
-// and closes the cards of blocked commands.
+// and closes the cards of blocked commands. A guest's message waits for a turn of its own, so it decides nothing.
 func (m *member) makeWay(ctx context.Context, send handover, messages []c3types.Inbound) error {
-	if !slices.ContainsFunc(messages, func(in c3types.Inbound) bool { return !in.IsEvent() }) {
+	if slices.ContainsFunc(messages, isFromGuest) || !slices.ContainsFunc(messages, func(in c3types.Inbound) bool { return !in.IsEvent() }) {
 		return nil
 	}
 	var open []t3.Request

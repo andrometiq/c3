@@ -168,9 +168,13 @@ func TestAnswerOfAChatTurnGoesToTheChat(t *testing.T) {
 		"compacted in T3":                   {events: typed(recorded(t, "compacted"))[5:]},
 		"failed": {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"error","runId":"run:1","status":"failed","ordinal":2,"failure":{"class":"x","message":"Usage limit reached"}}`, runIs("run:1", 1, "failed", "c3:msg:1")),
 			want: []string{"The turn failed: Usage limit reached"}},
-		"failed in T3":  {events: made(runIs("run:1", 1, "running", "typed:1"), runIs("run:1", 1, "failed", "typed:1"))},
-		"interrupted":   {events: made(runIs("run:1", 1, "running", "c3:msg:1"), says("run:1", "half"), runIs("run:1", 1, "interrupted", "c3:msg:1"))},
-		"sent mid-turn": {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`, `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`), want: []string{"a draft"}},
+		"failed in T3":              {events: made(runIs("run:1", 1, "running", "typed:1"), runIs("run:1", 1, "failed", "typed:1"))},
+		"interrupted":               {events: made(runIs("run:1", 1, "running", "c3:msg:1"), says("run:1", "half"), runIs("run:1", 1, "interrupted", "c3:msg:1")), want: []string{"The turn was stopped."}},
+		"compacted with a capital":  {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user","text":"/Compact"}`, `turn-item.updated {"id":"item:1","type":"compaction","runId":"run:1","status":"completed","ordinal":5}`, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"Compacted."}},
+		"done without a word":       {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"Done, without an answer."}},
+		"done in T3 without a word": {events: made(runIs("run:1", 1, "running", "typed:1"), runIs("run:1", 1, "completed", "typed:1"))},
+		"without a word yet":        {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, `provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[{"taskId":"task:1","runId":"run:1"}]}`, runIs("run:1", 1, "completed", "c3:msg:1"))},
+		"sent mid-turn":             {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`, `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`), want: []string{"a draft"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := connected()
@@ -301,18 +305,25 @@ func TestWhatWasThereBeforeTheConnectionIsNotSent(t *testing.T) {
 func TestSilenceGetsOneLine(t *testing.T) {
 	retrying := []string{"The model can't be reached; T3 keeps trying."}
 	cutOff := []string{"T3 cut this turn off"}
+	waiting := slices.Clip(made(runIs("run:1", 1, "running", "typed:1"), runIs("run:2", 2, "queued", "c3:msg:2"), `message.updated {"id":"c3:msg:2","runId":"run:2","createdBy":"user"}`))
+	held := `run.updated {"id":"run:2","ordinal":2,"status":"queued","userMessageId":"c3:msg:2","queueHeld":true}`
 	for name, test := range map[string]struct {
 		events []change
 		after  time.Duration
 		want   []string
 	}{
-		"the model can't be reached":       {recorded(t, "retrying"), 2 * time.Minute, retrying},
-		"not for a short while":            {recorded(t, "retrying"), time.Minute, nil},
-		"nor in a T3 turn":                 {typed(recorded(t, "retrying")), 2 * time.Minute, nil},
-		"nor once it is reached":           {append(recorded(t, "retrying"), made(`turn-item.updated {"id":"item:2","type":"error","runId":"run:2","status":"completed"}`)...), 2 * time.Minute, nil},
-		"a run that T3 doesn't go on with": {recorded(t, "restarted")[:8], time.Minute, cutOff},
-		"one that it does":                 {recorded(t, "restarted"), time.Minute, nil},
-		"one that waits for an answer":     {recorded(t, "answered late")[:12], time.Hour, nil},
+		"the model can't be reached":          {recorded(t, "retrying"), 2 * time.Minute, retrying},
+		"not for a short while":               {recorded(t, "retrying"), time.Minute, nil},
+		"nor in a T3 turn":                    {typed(recorded(t, "retrying")), 2 * time.Minute, nil},
+		"nor once it is reached":              {append(recorded(t, "retrying"), made(`turn-item.updated {"id":"item:2","type":"error","runId":"run:2","status":"completed"}`)...), 2 * time.Minute, nil},
+		"a run that T3 doesn't go on with":    {recorded(t, "restarted")[:8], time.Minute, cutOff},
+		"one that it does":                    {recorded(t, "restarted"), time.Minute, nil},
+		"taken out of the queue":              {append(waiting, made(runIs("run:2", 2, "cancelled", "c3:msg:2"))...), 5 * time.Second, []string{"A message that was waiting was taken out of the queue in T3."}},
+		"moved into the turn at work":         {append(waiting, made(runIs("run:2", 2, "cancelled", "c3:msg:2"), `message.updated {"id":"c3:msg:2","runId":"run:1","createdBy":"user"}`)...), time.Hour, nil},
+		"held back for no known reason":       {append(waiting, made(runIs("run:1", 1, "completed", "typed:1"), held)...), 5 * time.Second, []string{"What was still waiting is held back. It goes first"}},
+		"held back, but T3 may still say why": {append(waiting, made(runIs("run:1", 1, "completed", "typed:1"), held)...), time.Second, nil},
+		"held back, typed in T3":              {typed(append(waiting, made(held)...)), time.Hour, nil},
+		"one that waits for an answer":        {recorded(t, "answered late")[:12], time.Hour, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := connected()
@@ -388,10 +399,12 @@ func TestStateSurvivesAndABrokenFileStopsTheStart(t *testing.T) {
 			t.Errorf("%s: %v, %v", path, info.Mode(), err)
 		}
 	}
-	if err := os.WriteFile(second.path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openStore(folder); err == nil || !strings.Contains(err.Error(), second.path) {
-		t.Errorf("a broken file: %v", err)
+	for _, broken := range []string{"{", "null", `{"thread:1":null}`} {
+		if err := os.WriteFile(second.path, []byte(broken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openStore(folder); err == nil || !strings.Contains(err.Error(), second.path) {
+			t.Errorf("%s in the file: %v", broken, err)
+		}
 	}
 }

@@ -293,6 +293,8 @@ Bare `{"op":"release"}` drops all held routes, sends **no response**, and *tombs
 
 **Only eight tool names route through `tool_call`:** `reply`, `react`, `edit_message`, `send_typing`, `poll`, `stop_poll`, `download_attachment`, `upload_link`. Anything else returns `error.message = "unknown tool \"<name>\""`. Everything else your CLI exposes is adapter-local and hits a dedicated op — see [Adapter-local tools](#adapter-local-tools-vs-forwarded-tools).
 
+C3's own adapter for T3 Code also sends the name `notice` (a line of C3's: like `reply`, but the owner gets it where the chat is for guests) and two more args: `only_route` (the call is refused once the session has another chat) and `for_guests` (what a guest chat gets instead of `text`; empty means nothing). They are not for agents.
+
 A `tool_call` before any attach returns `error.message = "tool_call before attach: no route claimed"`. A stalled route worker returns a clean timeout error rather than wedging your read loop.
 
 **`args` never carries a destination.** Every tool call goes to the route your session claimed with `attach`, and only there. A `chat_id` or `topic_id` inside `args` is **refused**, not honoured and not ignored — the call fails with `"<field> is not a tool argument"`. Do not add either to a tool schema you expose. They were once honoured, which meant a compromised or prompt-injected agent could address any chat and thread the `topics` tool showed it; the destination is now structurally the claimed route. Note the refusal is on **presence**, not on disagreement: sending `chat_id` equal to your own route's id is still an error, because a value-comparing check would accept `chat_id: null`.

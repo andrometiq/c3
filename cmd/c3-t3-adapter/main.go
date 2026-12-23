@@ -56,6 +56,7 @@ func execute(arguments []string) error {
 		flags.StringVar(&parts.t3Command, "t3", "t3", "T3's command")
 		flags.StringVar(&parts.brokerCommand, "broker", "c3-broker", "C3's broker")
 		flags.StringVar(&parts.codex, "codex", "", "the path of Codex, for its step")
+		flags.StringVar(&parts.steps, "steps", "", "play only the first step and those whose names hold one of these words, separated by commas")
 		flags.StringVar(&parts.plugin, "plugin", "", "the folder of C3's plugin for Claude Code, which T3 must skip")
 		if err := flags.Parse(arguments); err != nil {
 			return err

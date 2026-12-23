@@ -1,6 +1,7 @@
 package t3
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,7 +49,7 @@ func TestUploadHandsOverAFileWithoutTheKey(t *testing.T) {
 			eventually(t, "a connection", client.isConnected)
 			file, err := client.Upload(t.Context(), "a.bin", test.mimeType, make([]byte, test.size))
 			if err != nil {
-				if !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "s1gned") {
+				if !strings.Contains(err.Error(), test.want) || test.status != http.StatusNoContent && !errors.As(err, new(*CallError)) || strings.Contains(err.Error(), "s1gned") {
 					t.Errorf("error %v", err)
 				}
 				return

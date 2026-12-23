@@ -240,6 +240,10 @@ After a reboot, C3 starts with the first agent that starts, in T3 or elsewhere. 
 
 Send `/t3` in a topic to connect it. The card shows T3's recent threads, and "New thread" if C3 knows the topic's folder. If a session has the topic, the card names it, and your pick takes the topic over. A card is good for one tap and ten minutes, and a new `/t3` replaces it. In a group everybody can read the card with the threads' titles; only operators can pick. For a [guest chat](#a-group-for-guests) it comes to your private chat.
 
+A message goes into the turn at work, or starts one. `/stop` ends the turn, and what still waited in T3 stays there until you write again; then it goes first. The same holds after a turn that failed and after a restart of T3, and C3 says so once. While a thread has full access, nothing from the chat goes in: C3 first sets it to Auto, which T3 may allow only when the turn is over.
+
+A guest's message never goes into a turn at work; it gets the next one. If you type in T3 into a turn that has a message from a chat with guests, the answer stays in T3, and the chat reads "The answer to this stayed at the computer." When you connect a thread to another topic, nothing that began in the old one goes to the new one.
+
 `c3-broker t3 off` stops the adapter, revokes the key and takes C3's entries out of T3's settings, also if you changed other settings since. If a step fails, for example because T3 isn't running, it says which; run it again afterwards. If T3's folder was moved or deleted, it can't revoke the key: it then names the file with the key for you to delete. `c3-broker t3 status` shows the state of all three.
 
 After an update from a version of C3 without `c3-t3-adapter`, that program is missing, because the old version did the update; `c3-broker t3 on` says so. Install it as in [INSTALL.md](INSTALL.md#step-2-get-the-binaries-onto-your-path).

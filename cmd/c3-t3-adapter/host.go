@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -119,19 +118,27 @@ func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
 	})
 }
 
-func (s served) Replied() error {
+func (s served) Replying() func() error {
 	s.m.hasTools.Store(true)
-	return s.m.change(func() { s.m.conversation.Replied, s.m.Pending, s.m.isChanged = s.m.currentRun(), "", true })
+	var answered string
+	s.m.locked(func() { answered = s.m.Pending })
+	return func() error {
+		return s.m.change(func() {
+			if s.m.Replied, s.m.isChanged = s.m.currentRun(), true; s.m.Pending == answered {
+				s.m.Pending = ""
+			}
+		})
+	}
 }
 
 func (s served) Attached(ctx context.Context, _ ipc.AttachedMsg) string {
 	thread := s.m.known()
-	err := s.m.askBeforeActing(ctx, thread, handover{ID: fmt.Sprint("attach:", time.Now().UnixNano())})
+	err := s.m.askBeforeActing(ctx, thread)
 	switch {
 	case thread.RuntimeMode != "full-access":
 		return ""
 	case err != nil:
-		return "This thread has full access. C3 sets it to Auto before the first message from the chat."
+		return "This thread has full access, and T3 doesn't change that while it works. C3 sets it to Auto before the first message from the chat goes in."
 	}
 	return nowAutoText
 }
