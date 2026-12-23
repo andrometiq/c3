@@ -1260,7 +1260,8 @@ func (b *Broker) handleHealth(conn *ipc.Conn) {
 // users running /c3:pair twice get fresh codes, no leftover stale ones.
 // A DM code makes an operator, and any local agent can run the command, so the
 // owner is asked first. Only while there is no operator at all, in the first
-// setup, it is given without asking.
+// setup, it is given without asking. A group's code needs no tap: it counts only
+// from an operator, so there must be one.
 func (b *Broker) handlePairModeStart(conn *ipc.Conn, raw []byte) {
 	var req ipc.PairModeStartReq
 	if err := json.Unmarshal(raw, &req); err != nil {
@@ -1296,6 +1297,10 @@ func (b *Broker) handlePairModeStart(conn *ipc.Conn, raw []byte) {
 			resp.Err = "group pair requires chat_id"
 			_ = conn.WriteJSON(resp)
 			return
+		}
+		if len(b.Mappings().AllowlistOrEmpty().Users) == 0 {
+			resp.Err = errNoOperator.Error()
+			break
 		}
 		code, err := b.Pairing.StartGroup(req.ChatID)
 		if err != nil {

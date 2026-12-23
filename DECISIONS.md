@@ -27,7 +27,10 @@ guest is added only by the owner's tap (`master_user_id`, not just any operator)
 agent can run the command, and a guest's code can never make an operator. For
 the same reason `pair dm`, whose code makes a full operator, asks the owner
 first, and `setup pair dm` takes nobody new. Only while there is no operator at
-all is a code given without a tap, and its sender becomes the owner. An owner
+all is a code given without a tap, and its sender becomes the owner. A group's
+code needs no tap, because it counts only from an operator's own hand in that
+group; an anonymous admin can't be recognised, and without an operator no group
+is paired. An owner
 who lost their account edits `mappings.json`; there is no other way in, because
 one would be open to every local agent too.
 The board page's empty connection allowlist belongs to the same work: a page

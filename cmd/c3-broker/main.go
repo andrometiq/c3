@@ -408,8 +408,10 @@ Usage:
                         the generated 4-digit code. Default target is "dm":
                         a new operator, so a known owner is asked on Telegram
                         first and the code shows on that card.
-                        --guests asks the owner on Telegram first; the group's
-                        prompts and notices then go to the owner's own chat.
+                        A group's code counts only from an operator: send it
+                        as yourself, not as an anonymous admin. With --guests
+                        the group's prompts and notices go to the owner's own
+                        chat; for a group paired already the owner is asked.
   c3-broker guest add <name> | list | remove <name or chat_id>
                         People who may write to a session and nothing more.
                         "add" asks the owner on Telegram first.

@@ -212,7 +212,8 @@ read it and drive the phased subcommands it describes). In short:
    the user DMs the code to the bot; their user id is discovered and
    recorded automatically (no `@userinfobot` hunt).
 3. `c3-broker setup pair group --code <fresh code> --name main --timeout-sec 240`
-   — the user sends the code in the (Topics-enabled) group; the group
+   — the user sends the code in the (Topics-enabled) group from the account
+   paired in step 2, as themselves, not as an anonymous admin; the group
    chat id is discovered and recorded automatically (no `-100…` hunt).
 4. `c3-broker setup stt` — optional voice-transcription keys. **On Windows,
    STT needs extra setup (real Python, not the Store stub) — §7.**

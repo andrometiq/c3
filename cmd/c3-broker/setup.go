@@ -92,9 +92,11 @@ Usage:
                                   Once recorded, it takes no other person; use
                                   c3-broker pair dm for that.
   c3-broker setup pair group [--code NNNN] [--timeout-sec N] [--name NAME] [--id CHAT_ID]
-                                  Same, for a group: send the code in the group
-                                  and the group's chat id is discovered and
-                                  recorded. --name is the config name for the
+                                  Same, for a group, after pair dm: send the code
+                                  in the group from your paired account, as
+                                  yourself, not as an anonymous admin, and the
+                                  group's chat id is discovered and recorded.
+                                  --name is the config name for the
                                   group (default: the group's title, else "main").
   c3-broker setup stt             Voice-transcription key setup (interactive or
                                   piped answers).
@@ -295,8 +297,11 @@ func runSetupInteractive() error {
 	}
 
 	if needGroup {
+		if err := errIfNoOperator(mf); err != nil {
+			return err
+		}
 		walkBotGroupChecklist(r)
-		capture, err := pairGroupInteractive(r, token, groupPairSenderGate(mf))
+		capture, err := pairGroupInteractive(r, token, mf.IsUserAllowed)
 		if err != nil {
 			return err
 		}
@@ -455,6 +460,12 @@ func runSetupPair(args []string) error {
 		return errors.New("no bot token configured yet — run `c3-broker setup token` first")
 	}
 
+	if target == "group" {
+		if err := errIfNoOperator(mf); err != nil {
+			return err
+		}
+	}
+
 	// Last-resort direct entry: record the id without pairing.
 	if *directID != 0 {
 		switch target {
@@ -547,12 +558,8 @@ func runSetupPair(args []string) error {
 		fmt.Println("Next: `c3-broker setup pair group` to discover + record the group's chat id.")
 	case "group":
 		poller := newPairPoller(token, pairCode, pairTargetGroup)
-		poller.senderAllowed = groupPairSenderGate(mf)
-		if poller.senderAllowed != nil {
-			fmt.Printf("Send exactly `%s` in the group (bot added, Topics on) FROM YOUR PAIRED ACCOUNT — codes from other members are ignored. Waiting up to %ds...\n", pairCode, *timeoutSec)
-		} else {
-			fmt.Printf("Send exactly `%s` in the group (bot added, Topics on — any member can send it). Waiting up to %ds...\n", pairCode, *timeoutSec)
-		}
+		poller.senderAllowed = mf.IsUserAllowed
+		fmt.Printf("Send exactly `%s` in the group (bot added, Topics on) FROM YOUR PAIRED ACCOUNT, as yourself, not as an anonymous admin — codes from others are ignored. Waiting up to %ds...\n", pairCode, *timeoutSec)
 		capture, err := poller.wait(deadline)
 		if err != nil {
 			return fmt.Errorf("%w — usual causes: bot privacy mode still enabled (@BotFather → /setprivacy → Disable) or bot not in the group. Re-run for a fresh code, or record the id directly with `c3-broker setup pair group --id <chat_id>`", err)
@@ -860,16 +867,13 @@ func repairAllowlist(mf *mappings.MappingsFile) bool {
 	return repaired
 }
 
-// groupPairSenderGate returns the sender filter for GROUP pairing. Once an
-// operator allowlist exists (both flows pair the DM first, so by group time
-// the owner is allowlisted), only an allowlisted sender's code is accepted —
-// a random group member must not be able to complete the pairing. The
-// any-sender behavior survives only for the bootstrap case (empty Users).
-func groupPairSenderGate(mf *mappings.MappingsFile) func(int64) bool {
+// errIfNoOperator refuses to pair a group before the private chat: a group's
+// code counts only from an operator, because any local agent can start this.
+func errIfNoOperator(mf *mappings.MappingsFile) error {
 	if len(mf.AllowlistOrEmpty().Users) == 0 {
-		return nil
+		return errors.New("C3 has no operator yet, and a group's code counts only from one — pair your private chat with the bot first: `c3-broker setup pair dm`")
 	}
-	return mf.IsUserAllowed
+	return nil
 }
 
 // writeMappingsFile persists mf at path (0600, parent 0700).
@@ -974,9 +978,8 @@ type pairPoller struct {
 	retryDelay  time.Duration // sleep after a transient fetch error
 	client      *http.Client
 	progress    func(remaining time.Duration) // optional between-poll hook
-	// senderAllowed, when non-nil, restricts a GROUP pairing match to codes
-	// sent by an approved sender (the already-allowlisted operator). nil =
-	// any sender (the bootstrap case). See groupPairSenderGate.
+	// senderAllowed says whose code counts in a GROUP: an operator's. nil =
+	// nobody's.
 	senderAllowed func(userID int64) bool
 	// warn is where non-fatal poller warnings go; nil = os.Stderr. A test
 	// seam so the full-page-skip warning is assertable.
@@ -1090,6 +1093,7 @@ func (p *pairPoller) wait(deadline time.Time) (pairCapture, error) {
 	var offset int64
 	seen := make(map[int64]bool)
 	wrongCodes := 0
+	isOutsiderSaid := false
 	var lastTransient string
 	for time.Now().Before(deadline) {
 		updates, fatal, err := p.fetchPairUpdates(offset)
@@ -1150,8 +1154,11 @@ func (p *pairPoller) wait(deadline time.Time) (pairCapture, error) {
 				if m.From != nil {
 					fromID = m.From.ID
 				}
-				if p.senderAllowed != nil && !p.senderAllowed(fromID) {
-					fmt.Fprintf(p.warnWriter(), "  (ignored the group code from non-allowlisted sender %d — send it from the paired account)\n", fromID)
+				if p.senderAllowed == nil || !p.senderAllowed(fromID) {
+					if !isOutsiderSaid {
+						fmt.Fprintf(p.warnWriter(), "  (ignored the group code from non-allowlisted sender %d — send it from the paired account, as yourself, not as an anonymous admin)\n", fromID)
+						isOutsiderSaid = true
+					}
 					continue
 				}
 				return pairCapture{UserID: fromID, ChatID: m.Chat.ID, ChatTitle: m.Chat.Title}, nil
@@ -1210,17 +1217,11 @@ func dmPairIntro(botUsername, code string) string {
 }
 
 // groupPairIntro is the group pairing banner shown before the wait.
-// restricted=true once an operator allowlist exists: only the paired
-// account's code is accepted then (see groupPairSenderGate).
-func groupPairIntro(code string, restricted bool) string {
-	if restricted {
-		return fmt.Sprintf(`Pair the group — C3 discovers the group's chat id from a code
-  In the group (bot added, Topics on), send exactly this code: %s
-  Send it from your own (paired) account — codes from other members are ignored.`, code)
-	}
+func groupPairIntro(code string) string {
 	return fmt.Sprintf(`Pair the group — C3 discovers the group's chat id from a code
   In the group (bot added, Topics on), send exactly this code: %s
-  Any member can send it — C3 records the group, not the sender.`, code)
+  Send it from your own (paired) account, as yourself, not as an anonymous admin —
+  codes from others are ignored.`, code)
 }
 
 // waitProgressPrinter returns a between-poll hook that prints a throttled
@@ -1269,8 +1270,7 @@ func pairDMInteractive(r *bufio.Reader, token, botUsername string) (int64, error
 }
 
 // pairGroupInteractive is pairDMInteractive's group twin. The direct-entry
-// gate accepts a negative chat id. senderAllowed (nil = any sender) scopes
-// which sender's code completes the pairing — see groupPairSenderGate.
+// gate accepts a negative chat id. senderAllowed says whose code counts.
 func pairGroupInteractive(r *bufio.Reader, token string, senderAllowed func(int64) bool) (pairCapture, error) {
 	for attempt := 1; attempt <= 3; attempt++ {
 		code, err := generatePairCode()
@@ -1278,7 +1278,7 @@ func pairGroupInteractive(r *bufio.Reader, token string, senderAllowed func(int6
 			return pairCapture{}, err
 		}
 		fmt.Println()
-		fmt.Println(groupPairIntro(code, senderAllowed != nil))
+		fmt.Println(groupPairIntro(code))
 		fmt.Print(pairArmPrompt)
 		if line := readLine(r); line != "" {
 			id, perr := strconv.ParseInt(line, 10, 64)

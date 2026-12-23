@@ -79,6 +79,9 @@ type PairWindow struct {
 	// Wrong counts rejected 4-digit candidates seen by this window. At
 	// pairMaxWrongCodes the window is closed — see pairMaxWrongCodes.
 	Wrong int
+	// isOutsiderLogged: PairTargetGroup: the log has said that somebody who is
+	// no operator sent the code.
+	isOutsiderLogged bool
 }
 
 // IsActive reports whether the window has not yet expired.
@@ -312,6 +315,16 @@ func (p *pairingState) RecordWrongGroup(chatID int64, expected *PairWindow) (att
 	return attempts, false
 }
 
+// firstOutsider reports whether nobody but an operator had sent the code of this
+// group's window before, so that the log says it once.
+func (p *pairingState) firstOutsider(w *PairWindow) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	isFirst := !w.isOutsiderLogged
+	w.isOutsiderLogged = true
+	return isFirst
+}
+
 // ConsumeDM atomically consumes expected after a matching code. A concurrent
 // restart replaces the pointer, so a stale match cannot clear the new window.
 func (p *pairingState) ConsumeDM(expected *PairWindow) bool {
@@ -520,6 +533,14 @@ func (b *Broker) gate(in *c3types.Inbound) GateDecision {
 	if body != w.Code {
 		if n, exhausted := b.Pairing.RecordWrongGroup(in.ChatID, w); exhausted {
 			log.Printf("pairing: group %d window CLOSED after %d wrong codes — possible brute-force; run /c3:pair again to re-arm", in.ChatID, n)
+		}
+		return GateDrop
+	}
+	if !isOperator {
+		// Any local agent can get a code and have somebody in the group send it.
+		// From an operator's hand it needs no tap.
+		if b.Pairing.firstOutsider(w) {
+			log.Printf("pairing: group %d: IGNORED the right code from user %d, who is no operator. An operator must send it as themselves, not as an anonymous admin", in.ChatID, in.Sender.UserID)
 		}
 		return GateDrop
 	}

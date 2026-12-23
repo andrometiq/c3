@@ -370,7 +370,7 @@ If someone else should have your rights, run `c3-broker pair`. C3 asks you first
 
 ### A group for guests
 
-Make a group with the bot and the people, then run `c3-broker pair group <chat_id> --guests`. C3 asks you in your private chat with the bot, because any local agent can run the command. After Allow, the card gives you a code to send in the group (a group that is paired already needs none), and a session attaches there as in any group.
+Make a group with the bot and the people, then run `c3-broker pair group <chat_id> --guests` and send its code in the group. Send it as yourself, not as an anonymous admin: any local agent can run the command, so the code of a group, for guests or not, counts only from an operator, and Telegram doesn't tell C3 who an anonymous admin is. A group that is paired already needs no code; there C3 asks you in your private chat with the bot. A session then attaches as in any group.
 
 In a guest group C3 itself says "Connected.", "Kept for later, nobody is connected now." and what answers a message there: the transcript of a voice note, or that it could not be transcribed, and "Please wait a minute" to somebody who writes too much. A question the session asks shows its buttons there, and its card then says what was picked, "Not sent, try again later.", "Answered." or "Closed." Permission prompts with their buttons, approval cards, the answers to `/status`, `/queue` and `/drain` typed there, and all other notices come to your private chat and name the chat they are about. What you write on a board is not copied there. Groups you paired without `--guests` keep their prompts and notices.
 
@@ -378,7 +378,7 @@ The attach result tells the session that it has a guest chat and who is in it. R
 
 ### Guests by name
 
-`c3-broker guest add Asha` asks you in the same way; the card then shows a code for Asha to send to the bot. That code can only make a guest. From then on Asha shows by that name in every paired group. A session can't attach to a guest's private chat yet, so what Asha writes to the bot there waits in the queue.
+`c3-broker guest add Asha` asks you in your private chat with the bot; after Allow, the card shows a code for Asha to send to the bot. That code can only make a guest. From then on Asha shows by that name in every paired group. A session can't attach to a guest's private chat yet, so what Asha writes to the bot there waits in the queue.
 
 `c3-broker guest list` shows guests and guest groups. `c3-broker guest remove <chat_id>` ends the access of a guest group at once. `c3-broker guest remove <name>` ends what the entry gave: the name, and writing to the bot in private. In a paired group that person can still write, like anybody there, now without a name; to stop that, take them out of the group in Telegram. A group that was a guest group is one again if you pair it anew; to make it an ordinary one, take its id out of `allowlist.guest_groups`.
 

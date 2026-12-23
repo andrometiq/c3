@@ -29,7 +29,7 @@ On success it prints the captured user id and records `dm_chat_id`, `master_user
 3. Add the bot as a member.
 4. Promote the bot to admin with exactly: Manage Topics, Send Messages, Delete Messages, Pin Messages.
 
-Then generate another fresh random 4-digit code (`shuf -i 1000-9999 -n 1` again — never reuse the DM code or an example), ask the user to send it **in the group from their own just-paired account** (once a DM pairing exists, codes from other members are ignored), and run:
+Then generate another fresh random 4-digit code (`shuf -i 1000-9999 -n 1` again — never reuse the DM code or an example), ask the user to send it **in the group from their own just-paired account, as themselves, not as an anonymous admin** (codes from anybody else are ignored, and without step 2 the command refuses), and run:
 
 ```
 c3-broker setup pair group --code <GENERATED_CODE> --name main --timeout-sec 240

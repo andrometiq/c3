@@ -18,7 +18,7 @@ import (
 //	c3-broker pair                  # arm DM pairing
 //	c3-broker pair dm               # arm DM pairing (explicit)
 //	c3-broker pair group <chat_id>  # arm group pairing for chat_id
-//	c3-broker pair group <chat_id> --guests  # ask the owner for a guest group
+//	c3-broker pair group <chat_id> --guests  # the same, as a guest group
 //
 // The matching slash command is /c3:pair (plugins/c3/commands/c3-pair.md).
 func runPair(args []string) error {
@@ -85,7 +85,7 @@ func pairText(resp ipc.PairModeReplyMsg) string {
 	case "dm":
 		return fmt.Sprintf("Send `%s` to your bot now to pair (DM, %ds window).", resp.Code, resp.TTLSec)
 	case "group":
-		return fmt.Sprintf("In group chat_id=%d, send `%s` from any account to pair the group (%ds window).",
+		return fmt.Sprintf("In group chat_id=%d, send `%s` to pair the group (%ds window). Send it as yourself, not as an anonymous admin: only an operator's code counts.",
 			resp.ChatID, resp.Code, resp.TTLSec)
 	}
 	return fmt.Sprintf("Pairing code: %s (ttl %ds)", resp.Code, resp.TTLSec)

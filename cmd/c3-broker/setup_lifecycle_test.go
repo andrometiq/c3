@@ -355,15 +355,20 @@ func readTestMappings(t *testing.T) *mappings.MappingsFile {
 	return mf
 }
 
-// serveCode is a bot whose inbox holds code, sent by a person.
+// serveCode is a bot whose inbox holds code, sent by a person in private.
 func serveCode(t *testing.T, code string, from int64) {
+	t.Helper()
+	serveCodeIn(t, from, code, from)
+}
+
+func serveCodeIn(t *testing.T, chat int64, code string, from int64) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/getMe") {
 			fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"username":"test_bot"}}`)
 			return
 		}
-		fmt.Fprintf(w, `{"ok":true,"result":[{"update_id":1,"message":{"text":%q,"from":{"id":%d},"chat":{"id":%d}}}]}`, code, from, from)
+		fmt.Fprintf(w, `{"ok":true,"result":[{"update_id":1,"message":{"text":%q,"from":{"id":%d},"chat":{"id":%d}}}]}`, code, from, chat)
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("C3_TELEGRAM_API_URL", srv.URL)
@@ -437,6 +442,37 @@ func TestSetupPairDMNamesTheOwner(t *testing.T) {
 				t.Errorf("owner %d, %v; operators %v", owner, isKnown, got.AllowlistOrEmpty().Users)
 			}
 		})
+	}
+}
+
+func TestSetupPairGroupNeedsAnOperatorFirst(t *testing.T) {
+	for _, args := range [][]string{{"group", "--code", "4242", "--timeout-sec", "1"}, {"group", "--id", "-300"}} {
+		sandboxSetupEnv(t)
+		stopBrokerFn = func() (bool, string) {
+			t.Errorf("%v: the wait began", args)
+			return false, ""
+		}
+		mf := skeletonMappings()
+		applyBotToken(mf, "123:TESTTOKEN")
+		writeTestMappings(t, mf)
+		if err := runSetupPair(args); err == nil || !strings.Contains(err.Error(), "c3-broker setup pair dm") {
+			t.Errorf("%v: %v", args, err)
+		}
+		if readTestMappings(t).IsGroupAllowed(-300) {
+			t.Errorf("%v paired the group", args)
+		}
+	}
+}
+
+func TestSetupPairGroupTakesOnlyAnOperatorsCode(t *testing.T) {
+	for from, isPaired := range map[int64]bool{42: true, 777: false} {
+		sandboxSetupEnv(t)
+		writeTestMappings(t, pairedWithOwner(t))
+		serveCodeIn(t, -300, "4242", from)
+		err := runSetupPair([]string{"group", "--code", "4242", "--timeout-sec", "1"})
+		if (err == nil) != isPaired || readTestMappings(t).IsGroupAllowed(-300) != isPaired {
+			t.Errorf("the code from %d: %v", from, err)
+		}
 	}
 }
 

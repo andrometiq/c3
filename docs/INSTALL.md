@@ -196,7 +196,7 @@ The guided flow walks through:
 
 - Your bot token (the `1234567:abc...` string).
 - **DM pairing** — you send a short code to the bot in DM; setup discovers and records your user id (`dm_chat_id`, `master_user_id`, and the operator allowlist entry) automatically.
-- **Group pairing** — you send another code in the (Topics-enabled) group; setup discovers and records the group's chat id. You can add more groups later with `/c3:pair` or by editing `~/.config/c3/mappings.json`.
+- **Group pairing** — you send another code in the (Topics-enabled) group, as yourself, not as an anonymous admin; setup discovers and records the group's chat id. You can add more groups later with `/c3:pair` or by editing `~/.config/c3/mappings.json`.
 - (Optional) voice-transcription API keys.
 
 Completed steps are skipped on re-runs.

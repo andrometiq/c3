@@ -913,7 +913,8 @@ type PairModeReplyMsg struct {
 }
 
 // GuestReq is what `c3-broker guest` and `pair group --guests` ask of the
-// broker. "add" and "group" only post a card to the owner.
+// broker. "add" only posts a card to the owner, and so does "group" for a group
+// that is paired already; for another it gives a code.
 type GuestReq struct {
 	Op     Op     `json:"op"`                // = OpGuest
 	Action string `json:"action"`            // "add", "group", "list" or "remove"

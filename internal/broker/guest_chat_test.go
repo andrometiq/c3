@@ -346,17 +346,16 @@ func TestGuestCardsNoAndAStaleTapGiveNothing(t *testing.T) {
 func TestGuestGroupPairing(t *testing.T) {
 	b, ch := guestBroker(t)
 	const newGroup = -300
-	askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "group", ChatID: newGroup})
-	code := codeOn(t, tapCard(t, b, ch, 0, guestTestOwner))
-	if b.Mappings().IsGroupAllowed(newGroup) || b.Gate(messageFrom(newGroup, guestTestMember, 1, code)) != GatePairConsumed {
+	code := codeOn(t, askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "group", ChatID: newGroup}).Text)
+	if b.Mappings().IsGroupAllowed(newGroup) || b.Gate(messageFrom(newGroup, guestTestOwner, 1, code)) != GatePairConsumed {
 		t.Fatal("the code did not pair the group")
 	}
 	if mf := b.Mappings(); !mf.IsGroupAllowed(newGroup) || !mf.IsGuestGroup(newGroup) || mf.IsUserAllowed(guestTestMember) {
 		t.Fatalf("allowlist = %+v", mf.Allowlist)
 	}
 
-	// A group paired before has no code to wait for, and pairing it again the
-	// ordinary way doesn't bring the prompts back.
+	// A group paired before has no code to wait for, so the owner is asked, and
+	// pairing it again the ordinary way doesn't bring the prompts back.
 	askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "group", ChatID: guestTestGroup})
 	if b.Mappings().IsGuestGroup(guestTestGroup) {
 		t.Fatal("a guest group before the owner's tap")

@@ -599,10 +599,41 @@ func TestPairPoller_TooManyWrongCodesFailsClosed(t *testing.T) {
 	}
 }
 
-// TestPairPoller_GroupSenderScoping — once an operator allowlist exists,
-// only an allowlisted sender's code completes a GROUP pairing: the same code
-// from a random member must be ignored. Any-sender remains only for the
-// bootstrap case (senderAllowed == nil), covered by
+// Any local agent can start a pairing, so a group's code counts only from an
+// operator; from others it is ignored, said once, and the wait goes on.
+func TestPairPoller_AGroupsCodeCountsOnlyFromAnOperator(t *testing.T) {
+	const operator, namedGuest, stranger, anonymousAdmin = 42, 123, 555, 1087968824
+	var others strings.Builder
+	for i := range pairMaxWrongCodes {
+		for j, sender := range []int{namedGuest, stranger, anonymousAdmin} {
+			fmt.Fprintf(&others, `{"update_id":%d,"message":{"text":"4321","from":{"id":%d},"chat":{"id":-100200,"title":"Ops"}}},`, 10*i+j, sender)
+		}
+	}
+	others.WriteString(`{"update_id":500,"message":{"text":"4321","chat":{"id":-100200,"title":"Ops"}}}`) // no sender at all
+	mf := pairedWithOwner(t)
+	mf.Guests = map[string]mappings.Guest{"asha": {Name: "Asha", TelegramUserID: namedGuest}}
+	for _, isOperatorThere := range []bool{false, true} {
+		page := others.String()
+		if isOperatorThere {
+			page += fmt.Sprintf(`,{"update_id":501,"message":{"text":"4321","from":{"id":%d},"chat":{"id":-100200,"title":"Ops"}}}`, operator)
+		}
+		fake := &fakeBotAPI{t: t, responses: []string{`{"ok":true,"result":[` + page + `]}`, `{"ok":true,"result":[]}`}}
+		srv := httptest.NewServer(http.HandlerFunc(fake.handler))
+		defer srv.Close()
+		p := newTestPoller(srv.URL, "4321", pairTargetGroup)
+		p.senderAllowed = mf.IsUserAllowed
+		var warnings strings.Builder
+		p.warn = &warnings
+		capture, err := p.wait(time.Now().Add(300 * time.Millisecond))
+		if isOperatorThere != (err == nil) || isOperatorThere && (capture.UserID != operator || capture.ChatID != -100200) {
+			t.Errorf("operator there %v: captured %+v, %v", isOperatorThere, capture, err)
+		}
+		if strings.Count(warnings.String(), "\n") != 1 || !strings.Contains(warnings.String(), "anonymous admin") {
+			t.Errorf("operator there %v: warnings %q", isOperatorThere, warnings.String())
+		}
+	}
+}
+
 // TestPairPoller_GroupCaptureIgnoresDMs.
 func TestPairPoller_GroupSenderScoping(t *testing.T) {
 	fake := &fakeBotAPI{t: t, responses: []string{
@@ -631,7 +662,7 @@ func TestPairPoller_GroupSenderScoping(t *testing.T) {
 
 // TestPairPoller_GroupCaptureIgnoresDMs — the group poller must skip a
 // matching code sent in a DM and capture the group's chat id + title from
-// the in-group match. The sender is incidental (we trust the group).
+// the in-group match.
 func TestPairPoller_GroupCaptureIgnoresDMs(t *testing.T) {
 	fake := &fakeBotAPI{t: t, responses: []string{
 		`{"ok":true,"result":[
@@ -644,6 +675,7 @@ func TestPairPoller_GroupCaptureIgnoresDMs(t *testing.T) {
 	defer srv.Close()
 
 	p := newTestPoller(srv.URL, "4321", pairTargetGroup)
+	p.senderAllowed = func(id int64) bool { return id == 555 }
 	capture, err := p.wait(time.Now().Add(5 * time.Second))
 	if err != nil {
 		t.Fatalf("wait: %v", err)
@@ -890,15 +922,11 @@ func TestPairIntros_ContainCodeAndNoIDHunting(t *testing.T) {
 	if !strings.Contains(dm, "1234") || !strings.Contains(dm, "@my_test_bot") {
 		t.Errorf("dmPairIntro missing code or bot username:\n%s", dm)
 	}
-	group := groupPairIntro("5678", false)
-	if !strings.Contains(group, "5678") {
-		t.Errorf("groupPairIntro missing code:\n%s", group)
+	group := groupPairIntro("5678")
+	if !strings.Contains(group, "5678") || !strings.Contains(group, "not as an anonymous admin") {
+		t.Errorf("groupPairIntro missing code or who must send it:\n%s", group)
 	}
-	restricted := groupPairIntro("5678", true)
-	if !strings.Contains(restricted, "5678") || !strings.Contains(restricted, "paired") {
-		t.Errorf("restricted groupPairIntro missing code or the paired-sender instruction:\n%s", restricted)
-	}
-	for _, text := range []string{dm, group, restricted, pairArmPrompt} {
+	for _, text := range []string{dm, group, pairArmPrompt} {
 		for _, banned := range bannedSetupCopy {
 			if strings.Contains(text, banned) {
 				t.Errorf("pairing copy contains banned id-hunting breadcrumb %q in:\n%s", banned, text)
@@ -959,8 +987,7 @@ func TestPostSetupWhatNow_Codex(t *testing.T) {
 func TestSetupCopy_NoIDHuntingAnywhere(t *testing.T) {
 	texts := []string{
 		dmPairIntro("bot", "0000"),
-		groupPairIntro("0000", false),
-		groupPairIntro("0000", true),
+		groupPairIntro("0000"),
 		pairArmPrompt,
 		postSetupWhatNow(HostClaude),
 		postSetupWhatNow(HostCodex),

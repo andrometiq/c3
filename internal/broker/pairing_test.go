@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -250,32 +251,56 @@ func TestGate_RightCodeDuringPairing_AllowlistsAndConsumes(t *testing.T) {
 	}
 }
 
-func TestGate_GroupPairing_AllowlistsGroupNotUser(t *testing.T) {
+// Whoever sends a group's code lets everybody in that group write to C3, and any
+// local agent can ask for a code, so it takes an operator's own hand.
+func TestAGroupsCodeCountsOnlyFromAnOperator(t *testing.T) {
+	const group, anonymousAdmin = -300, 1087968824 // Telegram's GroupAnonymousBot
+	for _, isGuests := range []bool{false, true} {
+		b, ch := guestChatBroker(t)
+		var code string
+		if isGuests {
+			code = codeOn(t, askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "group", ChatID: group}).Text)
+		} else {
+			code = startPairing(t, b, ipc.PairModeStartReq{Target: "group", ChatID: group}).Code
+		}
+		if sent := ch.sendRepliesSnapshot(); len(sent) != 0 {
+			t.Fatalf("a tap was asked for: %+v", sent)
+		}
+		logged := captureLog(t, func() {
+			for i := range int64(pairMaxWrongCodes) {
+				for _, sender := range []int64{guestTestAsha, guestTestMember, anonymousAdmin} {
+					if got := b.Gate(messageFrom(group, sender, 10*i+sender, code)); got != GateDrop {
+						t.Fatalf("guests %v: the code from %d: %v", isGuests, sender, got)
+					}
+				}
+			}
+		})
+		if b.Mappings().IsGroupAllowed(group) || strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "anonymous admin") {
+			t.Fatalf("guests %v: paired %v, log %q", isGuests, b.Mappings().IsGroupAllowed(group), logged)
+		}
+		if got := b.Gate(messageFrom(group, guestTestSecondOperator, 9000, code)); got != GatePairConsumed {
+			t.Fatalf("guests %v: an operator's code: %v", isGuests, got)
+		}
+		if mf := b.Mappings(); !mf.IsGroupAllowed(group) || mf.IsGuestGroup(group) != isGuests || b.Pairing.GroupWindow(group) != nil {
+			t.Fatalf("guests %v: allowlist %+v", isGuests, mf.Allowlist)
+		}
+	}
+}
+
+func TestNoGroupIsPairedBeforeThereIsAnOperator(t *testing.T) {
 	b := pairingTestBroker(t)
-	chatID := int64(-1009123456789)
-	code, err := b.Pairing.StartGroup(chatID)
+	if reply := startPairing(t, b, ipc.PairModeStartReq{Target: "group", ChatID: -300}); reply.OK || reply.Code != "" || !strings.Contains(reply.Err, "c3-broker pair dm") {
+		t.Errorf("pair group: %+v", reply)
+	}
+	if reply := askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "group", ChatID: -300}); reply.Text != "" || !strings.Contains(reply.Err, "c3-broker pair dm") {
+		t.Errorf("pair group --guests: %+v", reply)
+	}
+	code, err := b.Pairing.StartGroup(-300) // the operator left the allowlist after the command
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := &c3types.Inbound{
-		Channel: "telegram",
-		ChatID:  chatID,
-		Sender:  c3types.Sender{UserID: 12345}, // some member; should be incidental
-		Text:    code,
-	}
-	if got := b.Gate(in); got != GatePairConsumed {
-		t.Fatalf("right code in group: got %v, want GatePairConsumed", got)
-	}
-	if !b.Mappings().IsGroupAllowed(chatID) {
-		t.Errorf("group chat_id must be allowlisted")
-	}
-	// Critical: the user_id who typed the code must NOT be allowlisted —
-	// we trust the group, not the individual member.
-	if b.Mappings().IsUserAllowed(12345) {
-		t.Errorf("group pairing must NOT allowlist the typist's user_id (spec: trust the group)")
-	}
-	if b.Pairing.GroupWindow(chatID) != nil {
-		t.Errorf("group window must clear after match")
+	if b.Gate(messageFrom(-300, 555, 1, code)) != GateDrop || b.Mappings().IsGroupAllowed(-300) {
+		t.Error("a code counted with no operator")
 	}
 }
 

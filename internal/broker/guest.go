@@ -168,6 +168,8 @@ const (
 
 var errNoOwner = errors.New("C3 doesn't know who the owner is: channels.telegram.master_user_id must be set in mappings.json and be on allowlist.users. To name the owner, run `c3-broker setup pair dm` and send its code to the bot from an operator's own account")
 
+var errNoOperator = errors.New("C3 has no operator yet, and a group's code counts only from one. Pair your private chat with the bot first: `c3-broker pair dm`")
+
 func (b *Broker) postOwnerCard(text string, allow func() string) error {
 	chat, ok := b.ownerChat()
 	if !ok {
@@ -310,26 +312,33 @@ func (b *Broker) askForGuestGroup(chatID int64) (string, error) {
 	if chatID >= 0 {
 		return "", fmt.Errorf("%d is not a group's chat id", chatID)
 	}
-	name := b.groupName(chatID)
-	if mf := b.Mappings(); mf.IsGuestGroup(chatID) && mf.IsGroupAllowed(chatID) {
-		return "Group " + name + " is a guest group already.", nil
-	}
-	err := b.postOwnerCard("👥 Make group "+name+" a guest group?\n\n"+
-		"Everyone in it but the operators can write to its sessions as a guest. Permission prompts and C3's notices for it then come here, not to the group.", func() string {
-		if b.Mappings().IsGroupAllowed(chatID) { // paired already: there is no code to wait for
-			b.acceptGroupPair(chatID, true, "")
-			return "Allowed. It is a guest group now."
+	name, mf := b.groupName(chatID), b.Mappings()
+	if !mf.IsGroupAllowed(chatID) {
+		if len(mf.AllowlistOrEmpty().Users) == 0 {
+			return "", errNoOperator
+		}
+		if _, isKnown := mf.Owner(); !isKnown { // its prompts go to the owner
+			return "", errNoOwner
 		}
 		code, err := b.Pairing.StartGuestGroup(chatID)
 		if err != nil {
-			return "Allowed, but no code could be made: " + err.Error()
+			return "", err
 		}
-		return "Allowed. Send this code in the group within 10 minutes: " + code
+		return "To make group " + name + " a guest group, an operator sends this code in it within 10 minutes. Send it as yourself, not as an anonymous admin: " + code, nil
+	}
+	if mf.IsGuestGroup(chatID) {
+		return "Group " + name + " is a guest group already.", nil
+	}
+	// Paired already, so there is no code to wait for.
+	err := b.postOwnerCard("👥 Make group "+name+" a guest group?\n\n"+
+		"Everyone in it but the operators can write to its sessions as a guest. Permission prompts and C3's notices for it then come here, not to the group.", func() string {
+		b.acceptGroupPair(chatID, true, "")
+		return "Allowed. It is a guest group now."
 	})
 	if err != nil {
 		return "", err
 	}
-	return askedOwnerText + "the card then says what comes next.", nil
+	return askedOwnerText + "then it is a guest group.", nil
 }
 
 func (b *Broker) listGuests() string {
