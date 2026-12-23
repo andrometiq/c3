@@ -244,9 +244,27 @@ A message goes into the turn at work, or starts one. `/stop` ends the turn, and 
 
 A guest's message never goes into a turn at work; it gets the next one. If you type in T3 into a turn that has a message from a chat with guests, the answer stays in T3, and the chat reads "The answer to this stayed at the computer." When you connect a thread to another topic, nothing that began in the old one goes to the new one.
 
+When an agent in T3 asks before it runs a shell command, the topic gets a card with the whole command, and your tap on Allow or Deny is the answer. Its questions come with their options as buttons, or you write your own answer. If you write something else while an approval is open, C3 declines that approval first, because T3 lets no message into the turn before. A command that Claude's own check blocked without asking gets a card too, for half an hour; Allow tells the agent so in a new turn. What C3 can't show in full, such as a file change or a command that is too long, you answer in T3, and the topic says so. In T3's "approval required" mode, T3 also asks before each of C3's own tools, and only T3 can allow those. For a guest chat, approvals come to your private chat, and only an operator can answer the questions.
+
 `c3-broker t3 off` stops the adapter, revokes the key and takes C3's entries out of T3's settings, also if you changed other settings since. If a step fails, for example because T3 isn't running, it says which; run it again afterwards. If T3's folder was moved or deleted, it can't revoke the key: it then names the file with the key for you to delete. `c3-broker t3 status` shows the state of all three.
 
 After an update from a version of C3 without `c3-t3-adapter`, that program is missing, because the old version did the update; `c3-broker t3 on` says so. Install it as in [INSTALL.md](INSTALL.md#step-2-get-the-binaries-onto-your-path).
+
+### What works with which agent
+
+With every agent, your messages reach the thread, its final answers come back, its approvals and questions come as cards, and `/new`, `/stop` and `/model` work. `/compact` works with Claude Code and Codex; another agent gets it as typed. Sending files to the chat, reactions, C3's own questions with buttons and `attach` need C3's tools inside the thread, and C3 has to be sure which thread a call comes from. Where it can't be, the tools refuse, the agent is told so, and its final answer still comes.
+
+| Agent in T3 | C3's tools | Tested with T3 0.1.17 |
+|---|---|---|
+| Claude Code | yes | yes |
+| Codex | yes | the real program with a stand-in model |
+| Antigravity, Kiro, fx, agents from the ACP registry | should work | no |
+| Cursor, Grok Build, OpenCode | no: T3 doesn't name the thread | no |
+| Muse, Pi | no: T3 doesn't hand them your MCP servers | no |
+
+- In T3's Auto mode, Codex has a model check every call of C3's tools, replies included. It costs a run and can refuse a reply; the final answer then comes instead.
+- All this is tested with T3's standalone Linux program. With T3 from npm or as a desktop app, expect C3's tools in Claude Code and Codex only.
+- C3's tools act only for the thread that calls them. That stops mistakes, not a hostile program running as your own user.
 
 ## Approving auto-mode denials from Telegram
 

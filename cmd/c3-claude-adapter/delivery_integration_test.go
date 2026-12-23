@@ -58,6 +58,21 @@ func TestNegotiatedInboxBrokerAdapterLifecycle(t *testing.T) {
 			if !a.deliveryAccepted.Load() {
 				t.Fatal("bilateral inbox acceptance failed")
 			}
+			// The broker delivers the old way until it has read the adapter's acceptance. It reads in order, so
+			// an answer to a later request shows that it has.
+			if err := a.Conn.WriteJSON(ipc.ListClaimsReq{Op: ipc.OpListClaims}); err != nil {
+				t.Fatal(err)
+			}
+			client.SetReadDeadline(time.Now().Add(4 * time.Second))
+			for op := ipc.Op(""); op != ipc.OpClaimsList; {
+				raw, err := a.Conn.ReadFrame()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if op, _ = ipc.PeekOp(raw); op == ipc.OpRenderState {
+					a.handleDeliveryState(raw)
+				}
+			}
 			stub := b.Stubs.Snapshot()[0]
 			topic := int64(281)
 			key := broker.MakeRouteKey("telegram", -100, &topic)

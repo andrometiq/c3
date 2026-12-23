@@ -3,6 +3,37 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D051: T3 Code gets one adapter for all its agents, and T3's own word decides
+
+**Date:** 2026-12-24
+
+**Decision:** one process, `c3-t3-adapter`, speaks for every thread of a T3 Code
+that is connected to a topic. It follows the thread through T3's own API, puts
+chat messages into it and brings the final answers back, whatever agent runs
+there. It has no code for a kind of agent; what works with which one is in
+`docs/USAGE.md`. C3's own adapters come up without tools inside T3. For what an
+agent waits for, what T3 lists as open decides which cards the chat has, and T3
+says how each ended. It is off until the owner runs `c3-broker t3 on`, and works
+only with the versions of T3 whose records it knows: a missing field turns off
+what needs it, and the chat is told.
+
+C3's tools inside a thread act only for that thread. T3 names it to some agents;
+for the others a call counts if T3 shows it running in the thread. Where neither
+is certain the tools refuse, and the final answer still comes.
+
+**Why:** the agents that T3 starts have no terminal and no session that C3's
+other adapters could hold, and T3 changes how it starts them. Its API is the one
+place where all threads look alike. An approval is only as good as what the card
+shows, so Allow is offered only for a shell command that is there in full and
+that the agent's own turn names too. The proof of the thread stops mistakes and
+easy tricks; it is no wall, because any program of the same user can reach the
+broker's socket itself.
+
+A message goes into the turn at work, as it does when typed into T3, but a
+guest's waits for a turn of its own: it must not steer the owner's work or
+receive its answer. For the same reason nothing that began in one chat follows a
+thread to the next, and what somebody types in T3 is not answered to guests.
+
 ## D050: Everybody but the operators is a guest, and guests can only write
 
 **Date:** 2026-12-23
