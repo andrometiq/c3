@@ -47,17 +47,18 @@ func (t Token) header() http.Header {
 
 // Key is the token with what it takes to renew and revoke it.
 type Key struct {
-	Token     Token
-	SessionID string // T3's name for the key; not a secret
-	ExpiresAt time.Time
-	Replaced  []string // sessions this key took over from, not revoked yet
+	Token         Token
+	SessionID     string // T3's name for the key; not a secret
+	EnvironmentID string // T3's name for itself: the T3 that made the key
+	ExpiresAt     time.Time
+	Replaced      []string // sessions this key took over from, not revoked yet
 }
 
 // storedKey is the key in the open: the file's form, and part of what T3's command answers.
 type storedKey struct {
-	Token, SessionID string
-	ExpiresAt        time.Time
-	Replaced         []string
+	Token, SessionID, EnvironmentID string
+	ExpiresAt                       time.Time
+	Replaced                        []string
 }
 
 // sessionIDShape keeps anything but a session's name off a command line. A token has a dot.
@@ -69,7 +70,7 @@ func parseKey(data []byte) (Key, error) {
 	if json.NewDecoder(bytes.NewReader(data)).Decode(&stored) != nil || stored.Token == "" || stored.ExpiresAt.IsZero() || !sessionIDShape.MatchString(stored.SessionID) {
 		return Key{}, errUnreadable
 	}
-	return Key{Token{func() string { return stored.Token }}, stored.SessionID, stored.ExpiresAt, stored.Replaced}, nil
+	return Key{Token{func() string { return stored.Token }}, stored.SessionID, stored.EnvironmentID, stored.ExpiresAt, stored.Replaced}, nil
 }
 
 // Keys keeps C3's one key to T3 in a file only the owner can read. T3's own command makes and revokes
@@ -78,6 +79,24 @@ type Keys struct {
 	Path    string // token.json; nothing in its folder is for others
 	Server  Server
 	Command string // T3's command
+	Home    string // T3's folder, for the command and to find the server; empty in tests
+}
+
+// checkKey asks about a key, but only the T3 that made it: any other says that it doesn't know the key, which
+// would read as revoked.
+func (k *Keys) checkKey(ctx context.Context, key Key) error {
+	environment, err := k.Server.environmentID(ctx)
+	if err != nil {
+		return err
+	}
+	if environment != key.EnvironmentID {
+		return k.otherT3()
+	}
+	return k.Server.checkKey(ctx, key.Token)
+}
+
+func (k *Keys) otherT3() error {
+	return fmt.Errorf("%w; give C3 the T3CODE_HOME of the one that did, or, if that no longer exists, delete %s", errOtherT3, k.Path)
 }
 
 // Load returns the stored key, but not one other users could have read.
@@ -135,7 +154,7 @@ func (k *Keys) locked(ctx context.Context, work func() error) error {
 // save fails only while the old file still stands: after the rename nothing can.
 func (k *Keys) save(key Key) error {
 	folder, temporary := filepath.Dir(k.Path), k.Path+".tmp"
-	data, _ := json.Marshal(storedKey{key.Token.secret(), key.SessionID, key.ExpiresAt, key.Replaced})
+	data, _ := json.Marshal(storedKey{key.Token.secret(), key.SessionID, key.EnvironmentID, key.ExpiresAt, key.Replaced})
 	_ = os.Remove(temporary) // left by a crash; readAll took its key along
 	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -194,7 +213,7 @@ func (k *Keys) renew(ctx context.Context, used Key) (key Key, err error) {
 			return readError
 		}
 		if time.Until(key.ExpiresAt) < renewBefore {
-			if err = k.Server.checkKey(ctx, key.Token); err == nil {
+			if err = k.checkKey(ctx, key); err == nil {
 				key, err = k.replace(ctx, key)
 			}
 		} else {
@@ -208,6 +227,13 @@ func (k *Keys) renew(ctx context.Context, used Key) (key Key, err error) {
 // replace makes a key, sees that T3 accepts it, stores it, and revokes the old one. If the new one can't be
 // stored, it is revoked instead, and the old one stays in use.
 func (k *Keys) replace(ctx context.Context, old Key) (Key, error) {
+	environment, err := k.Server.environmentID(ctx)
+	if err != nil {
+		return old, err
+	}
+	if old.SessionID != "" && old.EnvironmentID != environment { // its session can't be ended here
+		return old, k.otherT3()
+	}
 	ctx = context.WithoutCancel(ctx) // being told to stop must not leave a key nobody knows of
 	answer, failed := k.run(ctx, "issue", "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d", "--label", "C3", "--json")
 	key, err := parseKey(answer) // one it printed before it failed is as good, and nobody else knows of it
@@ -217,10 +243,11 @@ func (k *Keys) replace(ctx context.Context, old Key) (Key, error) {
 	if err != nil {
 		return old, fmt.Errorf(`%w: the new key, which "t3 auth session list" shows as C3`, err)
 	}
+	key.EnvironmentID = environment
 	if key.Replaced = old.Replaced; old.SessionID != "" {
 		key.Replaced = append(key.Replaced, old.SessionID)
 	}
-	switch err = k.Server.checkKey(ctx, key.Token); {
+	switch err = k.checkKey(ctx, key); {
 	case errors.Is(err, ErrKeyRefused):
 		err = fmt.Errorf("t3: the new key was not stored: the T3 at %s doesn't know it, so T3's command made it in another T3; give C3 the T3CODE_HOME that this one runs with", k.Server)
 		if k.end(ctx, key.SessionID) != nil { // the refusal by this T3 doesn't tell whether that worked
@@ -261,17 +288,19 @@ func (k *Keys) revokeReplaced(ctx context.Context, key Key) (Key, error) {
 func (k *Keys) isGone(ctx context.Context, old string, key Key) bool {
 	active, err := k.run(ctx, "list", "--json")
 	has := func(session string) bool { return bytes.Contains(active, []byte(`"`+session+`"`)) }
-	return err == nil && has(key.SessionID) && !has(old) && k.Server.checkKey(ctx, key.Token) == nil
+	return err == nil && has(key.SessionID) && !has(old) && k.checkKey(ctx, key) == nil
 }
 
 // revoke ends a key and asks T3 itself whether that worked. If T3 can't say, its command's word must do.
 func (k *Keys) revoke(ctx context.Context, key Key) error {
 	err := k.end(ctx, key.SessionID)
-	switch answer := k.Server.checkKey(ctx, key.Token); {
+	switch answer := k.checkKey(ctx, key); {
 	case errors.Is(answer, ErrKeyRefused):
 		return nil
 	case answer == nil || errors.Is(answer, errRights):
 		return errors.Join(errors.New("t3: T3 still accepts the key"), err)
+	case errors.Is(answer, errOtherT3) && err != nil:
+		return errors.Join(answer, err)
 	}
 	return err
 }
@@ -293,6 +322,9 @@ func (k *Keys) run(ctx context.Context, arguments ...string) ([]byte, error) {
 	var output bytes.Buffer
 	command := exec.CommandContext(ctx, k.Command, append([]string{"auth", "session"}, arguments...)...)
 	command.Stdout, command.WaitDelay = &output, 5*time.Second
+	if k.Home != "" {
+		command.Env = append(os.Environ(), "T3CODE_HOME="+k.Home)
+	}
 	err := command.Run()
 	if err != nil {
 		err = fmt.Errorf(`t3: "t3 auth session %s": %w`, arguments[0], err)

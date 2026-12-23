@@ -621,9 +621,11 @@ func TestACommandThatHangsIsEnded(t *testing.T) {
 	usual := commandLimit
 	commandLimit = 100 * time.Millisecond
 	t.Cleanup(func() { commandLimit = usual })
-	fake.answers(func(_ string, _ http.ResponseWriter, r *http.Request) bool {
-		<-r.Context().Done()
-		return true
+	fake.answers(func(name string, _ http.ResponseWriter, r *http.Request) bool {
+		if name == "issue" {
+			<-r.Context().Done()
+		}
+		return name == "issue"
 	})
 	ended := make(chan error, 1)
 	go func() { ended <- fake.keys.Issue(t.Context()) }()
@@ -654,5 +656,45 @@ func TestAKeyMadeInAnotherT3IsNamedAsThat(t *testing.T) {
 	})
 	if err := fake.keys.Issue(t.Context()); err == nil || !strings.Contains(err.Error(), "revoke "+sessionID(2)) {
 		t.Errorf("a key that works on there isn't named: %v", err)
+	}
+}
+
+// Another T3 doesn't know C3's key, which must not read as "revoked": it still works where it was made.
+func TestAnotherT3SaysNothingAboutTheKey(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	other := newFakeT3(t) // the command asks this one from now on, as with another T3CODE_HOME
+	other.set(func() { other.environment = strings.Replace(other.environment, "000000000126", "000000000127", 1) })
+	keys := *fake.keys
+	keys.Server = Server(other.http.URL)
+	key := stored(t, &keys)
+
+	if err := keys.Revoke(t.Context()); !errors.Is(err, errOtherT3) || !strings.Contains(err.Error(), "revoke "+key.SessionID) {
+		t.Errorf("revoke: %v", err)
+	}
+	if err := keys.Issue(t.Context()); !errors.Is(err, errOtherT3) {
+		t.Errorf("issue: %v", err)
+	}
+	near := key
+	near.ExpiresAt = time.Now().Add(day)
+	if err := keys.save(near); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.renew(t.Context(), near); !errors.Is(err, errOtherT3) {
+		t.Errorf("renew: %v", err)
+	}
+	if _, err := keys.Check(t.Context()); !errors.Is(err, errOtherT3) {
+		t.Errorf("check: %v", err)
+	}
+	if left := stored(t, &keys); left.SessionID != key.SessionID || fake.isRevoked(1) {
+		t.Errorf("left %v, revoked: %v", left, fake.isRevoked(1))
+	}
+	if len(other.sessions) != 0 || other.count("/api/auth/session") != 0 {
+		t.Errorf("the other T3 made %d keys and was sent C3's %d times", len(other.sessions), other.count("/api/auth/session"))
+	}
+
+	t.Setenv("C3_TEST_T3", fake.http.URL)
+	if err := fake.keys.Revoke(t.Context()); err != nil || !fake.isRevoked(1) {
+		t.Errorf("where it was made: %v", err)
 	}
 }

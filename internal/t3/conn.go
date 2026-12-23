@@ -85,9 +85,12 @@ func (c *Client) Run(ctx context.Context) error {
 
 // connect does the quick check and holds one connection until it ends. nil means there is a new key.
 func (c *Client) connect(ctx context.Context, key Key) error {
-	err := c.checkServer(ctx, c.keys.Server)
+	err := c.keys.locate()
 	if err == nil {
-		err = c.keys.Server.checkKey(ctx, key.Token)
+		err = c.checkServer(ctx, c.keys.Server)
+	}
+	if err == nil {
+		err = c.keys.checkKey(ctx, key)
 	}
 	if err != nil {
 		return err

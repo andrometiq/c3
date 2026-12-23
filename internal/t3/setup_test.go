@@ -1,0 +1,72 @@
+package t3
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestTheServerIsFoundAgainOnAnotherPort(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.keys.Home = t.TempDir()
+	runtime := filepath.Join(fake.keys.Home, "userdata", "server-runtime.json")
+	if err := fake.keys.locate(); err == nil || !strings.Contains(err.Error(), "isn't running") {
+		t.Errorf("without a server: %v", err)
+	}
+	writeOrigin := func(origin string) {
+		t.Helper()
+		if err := WriteFile(runtime, []byte(`{"version":1,"pid":1,"port":1,"origin":"`+origin+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeOrigin(fake.http.URL)
+	fake.giveKey(30 * day)
+	writeOrigin("http://127.0.0.1:1")
+	client := fake.run()
+	eventually(t, "a failed try at the old address", func() bool { return len(client.seen()) > 0 })
+	writeOrigin(fake.http.URL)
+	eventually(t, "a connection", client.isConnected)
+}
+
+func TestTheCommandGetsT3sFolder(t *testing.T) {
+	folder := t.TempDir()
+	command := filepath.Join(folder, "t3")
+	if err := os.WriteFile(command, []byte("#!/bin/sh\necho \"$T3CODE_HOME\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("T3CODE_HOME", "/elsewhere")
+	keys := &Keys{Command: command, Home: folder}
+	if answer, err := keys.run(t.Context(), "list"); err != nil || strings.TrimSpace(string(answer)) != folder {
+		t.Errorf("the command got %q, %v", answer, err)
+	}
+}
+
+func TestTheSetupIsForItsOwnerAndGoesAway(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if setup, err := LoadSetup(); setup != nil || err != nil || IsOn() {
+		t.Fatalf("before: %v, %v, on: %v", setup, err, IsOn())
+	}
+	setup := &Setup{Home: "/t3", Command: "/bin/t3"}
+	if err := errors.Join(setup.Save(), SetOn(true)); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadSetup()
+	if err != nil || *loaded != *setup || !IsOn() {
+		t.Errorf("loaded %+v, %v, on: %v", loaded, err, IsOn())
+	}
+	folder, _ := StateFolder()
+	for path, want := range map[string]os.FileMode{folder: 0o700, filepath.Join(folder, "setup.json"): 0o600, filepath.Join(folder, "on"): 0o600} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: %v, %v", path, info, err)
+		}
+	}
+	setup = nil
+	if err := errors.Join(setup.Save(), SetOn(false)); err != nil || IsOn() {
+		t.Errorf("after: %v, on: %v", err, IsOn())
+	}
+	if loaded, err := LoadSetup(); loaded != nil || err != nil {
+		t.Errorf("after: %v, %v", loaded, err)
+	}
+}

@@ -29,6 +29,7 @@ var scopes = []string{"orchestration:operate", "orchestration:read"}
 var (
 	errUnreadable = errors.New("t3: T3 sent something C3 can't read")
 	errRights     = errors.New("t3: the key doesn't have exactly the rights C3 asks for")
+	errOtherT3    = errors.New("t3: the T3 at this address isn't the one that made C3's key")
 	errStranger   = errors.New("t3: the program at T3's address isn't known to be this user's, so C3 sent it nothing")
 )
 
@@ -160,6 +161,16 @@ func (s Server) address(scheme, path string) (string, error) {
 		return "", errors.New("t3: the server must be an http address on this machine")
 	}
 	return scheme + "://" + base.Host + path, nil
+}
+
+// environmentID is T3's name for itself, which it keeps for as long as its folder lives.
+func (s Server) environmentID(ctx context.Context) (string, error) {
+	var about struct{ EnvironmentID string }
+	err := s.get(ctx, "/.well-known/t3/environment", Token{}, &about)
+	if err == nil && about.EnvironmentID == "" {
+		err = errUnreadable
+	}
+	return about.EnvironmentID, err
 }
 
 // checkKey asks T3 whether it accepts the key, and that it lets C3 do what it needs and no more.
