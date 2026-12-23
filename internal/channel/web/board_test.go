@@ -94,6 +94,7 @@ func startBoardChannel(t *testing.T, host *fakeBoardHost, options ...func(*Chann
 	if err := c.board.Start(context.Background(), host); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = c.Stop() }) // else background work still writes while the test's folder is removed
 	return c
 }
 
