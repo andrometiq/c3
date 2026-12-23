@@ -50,7 +50,7 @@ type Store struct {
 	// Keying by File() collapses that per-call pointer churn into exactly one
 	// canonical entry per route — so the count is deterministic, drain clears it,
 	// and StatusFor/StatusAll stay file-free / race-free (I7).
-	idx map[string]Status
+	idx map[string]indexEntry
 
 	// lastTrashGC is the UnixNano of the last gcTrash sweep. It throttles the
 	// GC piggybacked on retirePair/snapshotDropped to once per trashGCInterval
@@ -72,6 +72,15 @@ type Store struct {
 	// SyncDirTestHook injects a failure after file bytes land, before directory fsync.
 	// Tests set it only while the route owner is idle.
 	SyncDirTestHook func() error
+}
+
+// indexEntry is a route's Status and what it was counted from: the file as it was
+// then, and the cursor. While both still hold, an append can add its own line to
+// the Status instead of reading the file again.
+type indexEntry struct {
+	Status
+	file   os.FileInfo
+	cursor int
 }
 
 // storedInbound is the queue's private on-disk envelope. Embedding keeps every
@@ -114,7 +123,7 @@ func NewStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("queue: mkdir %s: %w", dir, err)
 	}
-	s := &Store{dir: dir, idx: map[string]Status{}}
+	s := &Store{dir: dir, idx: map[string]indexEntry{}}
 	if err := os.MkdirAll(filepath.Join(dir, trashDirName), 0700); err != nil {
 		// Item G: the .trash/ retention window is defense-in-depth on top of the
 		// primary durable queue. Its subdir failing to create (e.g. a stray FILE
@@ -132,7 +141,7 @@ func NewStore(dir string) (*Store, error) {
 func (s *Store) jsonlPath(rk RouteKey) string { return filepath.Join(s.dir, rk.File()+".jsonl") }
 func (s *Store) curPath(rk RouteKey) string   { return filepath.Join(s.dir, rk.File()+".cur") }
 
-// Append writes one JSON line and fsyncs it (data + parent dir), then refreshes
+// Append writes one JSON line and fsyncs it (data + parent dir), then updates
 // the status index. The caller (worker) only treats the source update_id as
 // offset-eligible AFTER this returns nil.
 func (s *Store) Append(rk RouteKey, in *c3types.Inbound, sources ...*intake.Source) error {
@@ -257,14 +266,19 @@ func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRe
 	// line of its own (quarantined + logged on the next read) and lands this record
 	// intact. Never truncate the fragment: a duplicate is recoverable, a destroyed
 	// message is not.
-	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
+	before, statErr := f.Stat()
+	endsWithNewline := false
+	if statErr == nil && before.Size() > 0 {
 		var last [1]byte
-		if _, rerr := f.ReadAt(last[:], fi.Size()-1); rerr == nil && last[0] != '\n' {
-			log.Printf("queue: %s: torn tail detected (file ends mid-line at %d bytes) — inserting the missing separator so the incoming record is not concatenated onto the fragment", rk.File(), fi.Size())
+		_, rerr := f.ReadAt(last[:], before.Size()-1)
+		endsWithNewline = rerr == nil && last[0] == '\n'
+		if rerr == nil && !endsWithNewline {
+			log.Printf("queue: %s: torn tail detected (file ends mid-line at %d bytes) — inserting the missing separator so the incoming record is not concatenated onto the fragment", rk.File(), before.Size())
 			data = append([]byte{'\n'}, data...)
 		}
 	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
+	data = append(data, '\n')
+	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return "", fmt.Errorf("queue: write: %w", err)
 	}
@@ -272,6 +286,7 @@ func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRe
 		_ = f.Close()
 		return "", fmt.Errorf("queue: fsync: %w", err)
 	}
+	after, statErr := f.Stat()
 	if err := f.Close(); err != nil {
 		return "", fmt.Errorf("queue: close: %w", err)
 	}
@@ -282,9 +297,12 @@ func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRe
 	if err := s.syncDir(); err != nil {
 		return "", err
 	}
-	s.refreshIndex(rk)
 	if rec == nil {
+		s.refreshIndex(rk)
 		return "", nil
+	}
+	if !endsWithNewline || statErr != nil || !s.countAppended(rk, before, after, len(data), rec.Timestamp) {
+		s.refreshIndex(rk)
 	}
 	return rec.RecordID, nil
 }
@@ -656,7 +674,7 @@ func (s *Store) Consume(rk RouteKey, n int) ([]c3types.Inbound, error) {
 // Pending returns the count of pending messages and the oldest (MIN) pending
 // timestamp (zero time when empty).
 func (s *Store) Pending(rk RouteKey) (int, time.Time) {
-	n, oldest, _ := s.pendingStats(rk)
+	n, oldest, _, _ := s.pendingStats(rk)
 	return n, oldest
 }
 
@@ -666,8 +684,9 @@ func (s *Store) Pending(rk RouteKey) (int, time.Time) {
 // set, NOT head/tail positional (B5), so a drained-in line whose original
 // timestamp lands at the tail is still reflected. Zero-timestamp lines (synthetic
 // / unset) are ignored so a stray one never drags MIN to the epoch — mirroring
-// oldestSuffix's Unix<=0 guard.
-func (s *Store) pendingStats(rk RouteKey) (n int, oldest, newest time.Time) {
+// oldestSuffix's Unix<=0 guard. cursor is the one counted from, -1 when the
+// lines could not be read.
+func (s *Store) pendingStats(rk RouteKey) (n int, oldest, newest time.Time, cursor int) {
 	lines, cursor, err := s.readLines(rk)
 	if err != nil {
 		// An unreadable queue is NOT an empty queue. Returning 0 here reported a
@@ -685,7 +704,7 @@ func (s *Store) pendingStats(rk RouteKey) (n int, oldest, newest time.Time) {
 		log.Printf("queue: %s: UNREADABLE (%v) — reporting %d pending line(s) counted WITHOUT parsing (count error: %v). "+
 			"Peek/Consume will keep failing on this route until the offending line is removed; the retained copies are under %s",
 			rk.File(), err, counted, cerr, s.trashDir())
-		return counted, time.Time{}, time.Time{}
+		return counted, time.Time{}, time.Time{}, -1
 	}
 	pending := pendingFrom(lines, cursor)
 	for _, in := range pending {
@@ -699,7 +718,7 @@ func (s *Store) pendingStats(rk RouteKey) (n int, oldest, newest time.Time) {
 			newest = in.Timestamp
 		}
 	}
-	return len(pending), oldest, newest
+	return len(pending), oldest, newest, cursor
 }
 
 // StatusFor returns the single-route snapshot from the in-memory status index
@@ -717,7 +736,7 @@ func (s *Store) pendingStats(rk RouteKey) (n int, oldest, newest time.Time) {
 func (s *Store) StatusFor(rk RouteKey) Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.idx[rk.File()]
+	return s.idx[rk.File()].Status
 }
 
 // StatusAll returns a snapshot of the in-memory status index (all known routes
@@ -729,7 +748,7 @@ func (s *Store) StatusAll() map[RouteKey]Status {
 	for fileBase, v := range s.idx {
 		if v.Pending > 0 {
 			if rk, ok := parseRouteFile(fileBase); ok {
-				out[rk] = v
+				out[rk] = v.Status
 			}
 		}
 	}
@@ -1614,13 +1633,14 @@ func (s *Store) rewrite(rk RouteKey, lines []storedInbound) error {
 }
 
 // refreshIndex recomputes the cheap status counters for one route (Pending +
-// MIN/MAX pending ages). Every mutation path funnels through here (Append,
-// Consume, EvictOverCap, ResolveVoiceText, RemoveIDs, RecoverOnStartup) and this is
-// the ONLY writer of the index, so a full MIN/MAX recompute here keeps NewestUnix
-// correct everywhere with no extra rescan — the pendingStats scan replaces the
-// Pending scan this already did.
+// MIN/MAX pending ages) from its files. Every mutation path funnels through here
+// (Consume, EvictOverCap, ResolveVoiceText, RemoveIDs, RecoverOnStartup), and so
+// does Append when countAppended can't vouch for its count. A full MIN/MAX
+// recompute here keeps NewestUnix correct everywhere with no extra rescan.
 func (s *Store) refreshIndex(rk RouteKey) {
-	n, oldest, newest := s.pendingStats(rk)
+	// Taken before the read: a change during it then shows as a difference later.
+	file, _ := os.Stat(s.jsonlPath(rk))
+	n, oldest, newest, cursor := s.pendingStats(rk)
 	key := rk.File()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1628,7 +1648,49 @@ func (s *Store) refreshIndex(rk RouteKey) {
 		delete(s.idx, key)
 		return
 	}
-	s.idx[key] = Status{Pending: n, OldestUnix: oldest.Unix(), NewestUnix: newest.Unix()}
+	s.idx[key] = indexEntry{
+		Status: Status{Pending: n, OldestUnix: oldest.Unix(), NewestUnix: newest.Unix()},
+		file:   file,
+		cursor: cursor,
+	}
+}
+
+// countAppended adds the line Append just wrote to the route's index entry, which
+// spares a read of the whole file. before and after are the file around that write
+// of size bytes. It reports false, leaving the entry alone, unless the entry was
+// counted from exactly before, the write is all that happened since, and the
+// cursor has not moved. A route with nothing pending has no entry, so the new line
+// is never counted while the cursor is past it.
+func (s *Store) countAppended(rk RouteKey, before, after os.FileInfo, size int, at time.Time) bool {
+	key := rk.File()
+	s.mu.Lock()
+	entry := s.idx[key]
+	s.mu.Unlock()
+	if !sameFileState(entry.file, before) || after.Size() != before.Size()+int64(size) {
+		return false
+	}
+	current, _ := os.Stat(s.jsonlPath(rk))
+	if !sameFileState(current, after) || s.readCursor(rk) != entry.cursor {
+		return false
+	}
+	entry.file = after
+	entry.Pending++
+	if !at.IsZero() { // ignored, as in pendingStats
+		if entry.OldestUnix == (time.Time{}).Unix() || at.Unix() < entry.OldestUnix {
+			entry.OldestUnix = at.Unix()
+		}
+		entry.NewestUnix = max(entry.NewestUnix, at.Unix())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.idx[key] = entry
+	return true
+}
+
+// sameFileState reports whether a and b are one file with nothing written to it in
+// between. A nil (a failed stat) matches nothing.
+func sameFileState(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 // parseRouteFile reverses RouteKey.File(): "<channel>__<chat>__<topic|none>".
