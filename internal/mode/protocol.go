@@ -51,7 +51,7 @@ const FormatRule = "Reply text is MARKDOWN (**bold**). Never write HTML tags suc
 // variant (and written into host rules files for hosts that do not surface
 // MCP initialize instructions, such as Codex and Antigravity CLI) so the rule
 // travels with the plugin without per-user setup.
-const ModeProtocol = "OUTPUT MODE PROTOCOL (you track the mode; the broker doesn't):\n" +
+const ModeProtocol = "OUTPUT MODE PROTOCOL (you track the mode):\n" +
 	"• Telegram mode (DEFAULT once attached to Telegram): answer with the `reply` tool; the CLI gets one status line. Before an attach, in the CLI.\n" +
 	"• CLI mode: answer in the terminal; do NOT call `reply` unless asked.\n" +
 	"• Drive mode (default if attached only to web): `reply` goes to the held `web` route.\n" +

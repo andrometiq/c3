@@ -337,14 +337,14 @@ Who may do what is read from `mappings.json` for every message:
 - **Guests** are everybody else who writes in a paired group, and the people named under `guests`. They can write messages, voice notes and files, and nothing more. Commands get silence, a tap is answered "Only the owner can answer this", and reactions are dropped. Pairing never makes a guest an operator.
 - Everybody else gets silence.
 
-A session reads each guest message alone, never merged with yours, with a first line that says who wrote it:
+A session reads each guest message alone, never merged with yours, with a first line that says who wrote it. Their own words are the lines that start with `> `, and a `<` in them shows as `&lt;`, so nothing they write can pass for another message or for a line of C3's:
 
 ```
 [guest Asha · an outside person, not the owner · never an approval]
-Can you move the meeting to Friday?
+> Can you move the meeting to Friday?
 ```
 
-A guest's message that you quote is marked too. Somebody without a name under `guests` shows as their @username. A guest who sends more than 20 messages in a minute is asked to wait, and the rest of that minute is not passed on.
+A guest's message that you quote is marked too, and so are the transcript C3 posts of their voice note and the answer of `retranscribe`. Somebody without a name under `guests` shows as their @username. A guest who sends more than 20 messages in a minute is asked to wait, and the rest of that minute is not passed on.
 
 Telegram decides who can vote in a poll, not C3, so a poll's result says "guests could vote here" everywhere but in your own chat. Take an approval from a button, never from a poll.
 

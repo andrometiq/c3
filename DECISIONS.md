@@ -19,10 +19,11 @@ was merged with the owner's, and their taps answered asks. The mark sits in the
 text because every adapter shows text and only some show fields. The row stays
 untouched because delivery receipts carry its hash. A mark cannot make an agent
 obey, so what must hold (commands, taps, approvals) is refused by the broker.
-C3's own prompts and
-notices carry commands, folders and other projects, so a group paired with
-`--guests` gets none: they go to the owner's private chat. A guest is added only
-by the owner's tap (`master_user_id`, not just any operator), since any local
+Under the mark every line of theirs opens with `> ` and `<` is written `&lt;`:
+a raw text could hold the end of its message and a next one from the owner.
+C3's own prompts and notices carry commands, folders and other projects, so a
+group paired with `--guests` gets none: they go to the owner's private chat. A
+guest is added only by the owner's tap (`master_user_id`, not just any operator), since any local
 agent can run the command, and a guest's code can never make an operator.
 The board page's empty connection allowlist belongs to the same work: a page
 that shows a guest's words must have no way to send others out.

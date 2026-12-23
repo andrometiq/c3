@@ -53,31 +53,20 @@ func (b *Broker) isFromGuest(in *c3types.Inbound) bool {
 	return id != ""
 }
 
-// markGuest returns in as a session reads it: a guest's text opens with who
-// they are, in the text itself so that every adapter shows it. It is for the
-// copy that leaves the broker; the stored row stays as it came, because
-// receipts carry the row's hash.
+// markGuest returns in as a session reads it, with the mark on a guest's text
+// and on a guest's message that it quotes. It is for the copy that leaves the
+// broker; the stored row stays as it came, because receipts carry the row's
+// hash.
 func (b *Broker) markGuest(in c3types.Inbound) c3types.Inbound {
 	mf := b.Mappings()
 	if in.ReplyTo != nil && in.ReplyTo.User.UserID != b.botUserID(in.Channel) {
 		if id, name := guestOf(mf, in.ReplyTo.User); id != "" {
-			quoted := *in.ReplyTo
-			quoted.User.Guest = id
-			if quoted.Text != "" {
-				quoted.Text = "[guest " + name + "] " + quoted.Text
-			}
-			in.ReplyTo = &quoted
+			in.ReplyTo = c3types.MarkGuestQuote(*in.ReplyTo, id, name)
 		}
 	}
-	id, name := guestOf(mf, in.Sender)
-	if id == "" || in.IsEvent() {
-		return in
+	if id, name := guestOf(mf, in.Sender); id != "" && !in.IsEvent() {
+		return c3types.MarkGuest(in, id, name)
 	}
-	if in.Text == "" { // the adapters' own label shows for an empty text only
-		in.Text = c3types.AttachmentBodyLabel(in.Attachments)
-	}
-	in.Sender.Guest = id
-	in.Text = "[guest " + name + " · an outside person, not the owner · never an approval]\n" + in.Text
 	return in
 }
 
@@ -168,6 +157,51 @@ func (b *Broker) gateGuest(in *c3types.Inbound) GateDecision {
 		}()
 	}
 	return GateDrop
+}
+
+const fileSenderLimit = 1000
+
+// fileSenders remembers who sent the last files, by file id: a transcript made
+// again on request comes without its message.
+type fileSenders struct {
+	mu     sync.Mutex
+	byID   map[string]c3types.Sender
+	oldest []string
+}
+
+func (f *fileSenders) record(in *c3types.Inbound) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, att := range in.Attachments {
+		if _, isKnown := f.byID[att.FileID]; !isKnown {
+			if f.byID == nil {
+				f.byID = map[string]c3types.Sender{}
+			}
+			if len(f.oldest) == fileSenderLimit {
+				delete(f.byID, f.oldest[0])
+				f.oldest = f.oldest[1:]
+			}
+			f.oldest = append(f.oldest, att.FileID)
+		}
+		f.byID[att.FileID] = in.Sender
+	}
+}
+
+// markTranscript is markGuest for the bare transcript of a file.
+func (b *Broker) markTranscript(route *RouteKey, fileID, transcript string) string {
+	b.fileSenders.mu.Lock()
+	sender, isKnown := b.fileSenders.byID[fileID]
+	b.fileSenders.mu.Unlock()
+	if isKnown {
+		if id, name := guestOf(b.Mappings(), sender); id != "" {
+			return c3types.GuestMark(name) + c3types.QuoteGuest(transcript)
+		}
+		return transcript
+	}
+	if route != nil && b.isGuestChat(*route) {
+		return "[C3 no longer knows who sent this voice note, and guests write here]\n" + c3types.QuoteGuest(transcript)
+	}
+	return transcript
 }
 
 // senderLabelWithRole is senderLabel, saying so when the sender is a guest.

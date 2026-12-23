@@ -541,7 +541,7 @@ func (b *Broker) peekAndRenderQueue(ref queueRef, start int) string {
 		if r.Err != nil {
 			return fmt.Sprintf("⚠️ reading «%s» failed: %v", ref.name, r.Err)
 		}
-		return renderQueueMessages(ref.name, r.Pending, start)
+		return b.renderQueueMessages(ref.name, r.Pending, start)
 	case <-time.After(b.jobTimeout()):
 		return fmt.Sprintf("⚠️ «%s»'s worker did not respond within %s (it may be mid-transcription) — try again shortly", ref.name, b.jobTimeout())
 	}
@@ -559,7 +559,7 @@ const queueMsgBudget = 4000
 // ordinals (the SAME ordinals /drain selectors address — A2: ordinals number
 // LINES, exactly the frozen snapshot order), kind icon + preview + sender +
 // age, kind counts in the header (content-class info lives HERE — A3), pagination footer, and a copy-pasteable drain hint.
-func renderQueueMessages(name string, pending []c3types.Inbound, start int) string {
+func (b *Broker) renderQueueMessages(name string, pending []c3types.Inbound, start int) string {
 	total := len(pending)
 	if total == 0 {
 		return fmt.Sprintf("📥 «%s» is empty — nothing queued.", name)
@@ -571,11 +571,11 @@ func renderQueueMessages(name string, pending []c3types.Inbound, start int) stri
 	if end > total {
 		end = total
 	}
-	msg := buildQueuePage(name, pending, start, end, total, drainPreviewMax)
+	msg := b.buildQueuePage(name, pending, start, end, total, drainPreviewMax)
 	if len(msg) > queueMsgBudget {
 		// Degrade gracefully (emoji-heavy previews can inflate bytes): shorter
 		// previews first, hard rune-safe truncation as the last resort.
-		msg = buildQueuePage(name, pending, start, end, total, 24)
+		msg = b.buildQueuePage(name, pending, start, end, total, 24)
 	}
 	if len(msg) > queueMsgBudget {
 		msg = truncateAtRune(msg, queueMsgBudget) + "\n…"
@@ -584,7 +584,7 @@ func renderQueueMessages(name string, pending []c3types.Inbound, start int) stri
 }
 
 // buildQueuePage assembles one page with the given per-line preview cap.
-func buildQueuePage(name string, pending []c3types.Inbound, start, end, total, previewMax int) string {
+func (b *Broker) buildQueuePage(name string, pending []c3types.Inbound, start, end, total, previewMax int) string {
 	var sb strings.Builder
 	voice, text := 0, 0
 	for i := range pending {
@@ -618,7 +618,7 @@ func buildQueuePage(name string, pending []c3types.Inbound, start, end, total, p
 			preview = previewLine(in, previewMax)
 		}
 		fmt.Fprintf(&sb, "\n%d. %s %s", i+1, icon, preview)
-		if lbl := senderLabel(in.Sender); lbl != "" {
+		if lbl := b.senderLabelWithRole(in.Sender); lbl != "" {
 			sb.WriteString(" · " + lbl)
 		}
 		if !in.Timestamp.IsZero() && in.Timestamp.Unix() > 0 {
@@ -658,9 +658,9 @@ func isSTTFailurePlaceholder(text string) bool {
 		strings.Contains(text, "[STT FAILED:")
 }
 
-// (Sender attribution reuses attach.go's senderLabel — "@name" / "uid=123".)
+// (Sender attribution reuses role.go's senderLabelWithRole — "@name" / "uid=123" / "guest Name".)
 
-// previewLine renders a short single-line preview of a stored line: newlines
+// previewLine renders a short single-line preview of a stored line: line breaks
 // collapse to spaces, over-long text truncates on a rune boundary, a text-less
 // media line names its attachment kind. drainPreview delegates here.
 func previewLine(in *c3types.Inbound, max int) string {
@@ -668,7 +668,7 @@ func previewLine(in *c3types.Inbound, max int) string {
 }
 
 func previewLineBody(in *c3types.Inbound, max int) string {
-	text := strings.TrimSpace(strings.ReplaceAll(in.Text, "\n", " "))
+	text := strings.TrimSpace(oneLine(in.Text))
 	if text == "" {
 		if len(in.Attachments) > 0 {
 			return "(" + in.Attachments[0].Kind + ")"

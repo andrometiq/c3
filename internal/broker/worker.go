@@ -1088,6 +1088,9 @@ func (w *RouteWorker) echoReadback(in *c3types.Inbound, transcript, failNotice s
 	if !ok {
 		return
 	}
+	if _, name := guestOf(w.broker.Mappings(), in.Sender); name != "" {
+		transcript = "[guest " + name + "] " + transcript // the post is the bot's, and somebody may quote it
+	}
 	args := c3types.ReadbackArgs{
 		ChatID: in.ChatID, ReplyTo: &in.MessageID, TopicID: in.TopicID, Transcript: c3types.WithTestInjectionMarker(in, transcript),
 	}

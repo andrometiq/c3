@@ -424,6 +424,14 @@ func isPrivateChat(in *c3types.Inbound) bool {
 // When the decision is GatePairConsumed, the broker has already mutated and
 // persisted the allowlist.
 func (b *Broker) Gate(in *c3types.Inbound) GateDecision {
+	decision := b.gate(in)
+	if decision == GateAllow {
+		b.fileSenders.record(in)
+	}
+	return decision
+}
+
+func (b *Broker) gate(in *c3types.Inbound) GateDecision {
 	if in == nil {
 		return GateDrop
 	}

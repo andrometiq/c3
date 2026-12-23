@@ -2020,9 +2020,20 @@ func inboundKindLabel(in *c3types.Inbound) string {
 	return "text"
 }
 
+// oneLine turns every line break into a space, so that a message shown in a
+// list can't add a row of its own to it.
+func oneLine(text string) string {
+	return strings.Map(func(r rune) rune {
+		if c3types.IsLineBreak(r) {
+			return ' '
+		}
+		return r
+	}, text)
+}
+
 // previewText returns a rune-safe truncated snippet of an inbound's text.
 func previewText(in *c3types.Inbound, n int) string {
-	text := in.Text
+	text := oneLine(in.Text)
 	if r := []rune(text); len(r) > n {
 		text = string(r[:n]) + "…"
 	}

@@ -78,7 +78,8 @@ func TestGuidanceFor_PositiveLines(t *testing.T) {
 		"the user's arrive as `<channel>` events",
 		"Buttons: the `buttons` arg; a tap comes back",
 		"the `ask` tool if you have it, NOT AskUserQuestion",
-		"they may ask, but only the owner approves",
+		"`> ` lines are their words",
+		"they may\n  ask, but only the owner approves",
 		"A tap never authorizes an action your harness blocks",
 		"Editing: the `edit_message` tool",
 	})
