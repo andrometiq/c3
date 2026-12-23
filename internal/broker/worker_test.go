@@ -487,11 +487,10 @@ func TestForwardOrFallback_AliveButDisconnectedHolder_BouncesToFallback(t *testi
 }
 
 // Companion to the bounce: a synthesized EVENT (not a human message) on an
-// alive-but-disconnected route must NOT bounce the fallback boilerplate into
-// the chat — events are never bounced (a late poll close shouldn't spam the
-// topic). It falls through and is dropped with a metadata-only log, same as the
-// unclaimed-event path.
-func TestForwardOrFallback_AliveButDisconnectedHolder_EventNotBounced(t *testing.T) {
+// alive-but-disconnected route is kept for the session as one held message
+// (convertEvent), with the usual held notice and never the bounce boilerplate.
+func TestForwardOrFallback_AliveButDisconnectedHolder_EventIsHeld(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	mf := mfWithTelegram()
 	fc := &fakeChannel{}
 	b := brokerWithChannel(t, mf, fc)
@@ -517,8 +516,13 @@ func TestForwardOrFallback_AliveButDisconnectedHolder_EventNotBounced(t *testing
 	if _, held := b.Routes.Holder(key); !held {
 		t.Error("alive-but-disconnected claim must be preserved for an event too")
 	}
-	if got := len(fc.sendRepliesSnapshot()); got != 0 {
-		t.Errorf("an event must not bounce the fallback boilerplate; got %d sends", got)
+	rows, err := b.Queue.Peek(queueRouteKey(key), -1)
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Text, `[poll result] poll="p-late"`) {
+		t.Fatalf("held rows=%+v err=%v, want the poll result once", rows, err)
+	}
+	replies := waitNoticeReplies(t, fc, 1) // sent from a goroutine of its own
+	if len(replies) != 1 || !strings.HasPrefix(replies[0].Text, "📨 Held — nothing lost. 1 message queued") {
+		t.Errorf("sends=%+v, want the held notice alone", replies)
 	}
 }
 
