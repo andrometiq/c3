@@ -1,0 +1,84 @@
+package t3
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+)
+
+// ErrTooLarge means T3 takes no file of this size.
+var ErrTooLarge = errors.New("t3: the file is larger than T3 takes")
+
+// images are the types T3 shows to the agent as pictures; it hands over any other as a file to open.
+var images = []string{"image/gif", "image/jpeg", "image/png", "image/webp"}
+
+// Attachment is an uploaded file as a message names it.
+type Attachment struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	MIMEType  string `json:"mimeType"`
+	SizeBytes int    `json:"sizeBytes"`
+}
+
+// Upload hands T3 a file for a message that is sent next.
+func (c *Client) Upload(ctx context.Context, name, mimeType string, data []byte) (Attachment, error) {
+	file, limit := Attachment{Type: "file", Name: name, MIMEType: mimeType, SizeBytes: len(data)}, 50<<20
+	if slices.Contains(images, mimeType) && len(data) <= 10<<20 {
+		file.Type = "image"
+	}
+	if len(data) == 0 || len(data) > limit {
+		return file, ErrTooLarge
+	}
+	var place struct{ AttachmentID, RelativeURL string }
+	ask := map[string]any{"type": file.Type, "name": file.Name, "mimeType": file.MIMEType, "sizeBytes": file.SizeBytes}
+	if err := c.Call(ctx, "attachments.createUploadUrl", ask, &place); err != nil {
+		return file, err
+	}
+	file.ID = place.AttachmentID
+	address, err := c.keys.Server.address("http", place.RelativeURL)
+	if err != nil {
+		return file, err
+	}
+	// The address is signed, so whoever has it can upload; it stays out of every error.
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(data))
+	if err != nil {
+		return file, errUnreadable
+	}
+	request.Header.Set("Content-Type", mimeType)
+	response, err := httpClient.Do(request)
+	if err != nil {
+		return file, errors.New("t3: the upload didn't reach T3")
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		return file, fmt.Errorf("t3: T3 answered an upload with HTTP %d", response.StatusCode)
+	}
+	return file, nil
+}
+
+// Folder is where a thread's agent works: its own copy of the project, or the project itself.
+func (c *Client) Folder(ctx context.Context, thread Thread) (string, error) {
+	if thread.WorktreePath != "" {
+		return thread.WorktreePath, nil
+	}
+	key, err := c.keys.Load()
+	if err != nil {
+		return "", err
+	}
+	var known struct {
+		Projects []struct{ ID, WorkspaceRoot string }
+	}
+	if err := c.keys.Server.get(ctx, "/api/projects", key.Token, &known); err != nil {
+		return "", err
+	}
+	for _, project := range known.Projects {
+		if project.ID == thread.ProjectID {
+			return project.WorkspaceRoot, nil
+		}
+	}
+	return "", fmt.Errorf("t3: T3 doesn't list the project of thread %s", thread.ID)
+}

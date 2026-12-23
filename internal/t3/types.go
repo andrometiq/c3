@@ -38,6 +38,7 @@ type (
 	}
 	Message struct {
 		ID, RunID, Role, CreatedBy, Text string
+		ScheduledTaskID                  string // sent by a schedule, though CreatedBy says user
 		DelegatedCompletion              struct{ ParentRunID string }
 		Notification                     Notification
 	}
@@ -52,8 +53,10 @@ type (
 	}
 	ProviderThread struct {
 		ID                     string
-		PendingBackgroundTasks []struct{ TaskID, Kind, RunID string }
+		PendingBackgroundTasks []Task
 	}
+	// Task is work an agent left running. T3 0.1.17 often names only the item that started it, not the run.
+	Task struct{ TaskID, Kind, RunID, ItemID string }
 	// TurnItem is one line of a turn; Type says which fields it has.
 	TurnItem struct {
 		ID, Type, RunID, Status, Title, MessageID, Text string

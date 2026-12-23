@@ -1,0 +1,397 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Andrometiq/c3/internal/t3"
+)
+
+// change is one event as T3 sends it.
+type change struct {
+	Sequence int64
+	Type     string
+	Payload  json.RawMessage
+}
+
+func (c change) update(t *testing.T) t3.Update {
+	t.Helper()
+	records := map[string]any{"run": &t3.Run{}, "message": &t3.Message{}, "turn-item": &t3.TurnItem{}, "thread": &t3.Thread{},
+		"provider-thread": &t3.ProviderThread{}, "runtime-request": &t3.Request{}}
+	kind, _, _ := strings.Cut(c.Type, ".")
+	record := records[kind]
+	if record == nil {
+		t.Fatalf("no record for %s", c.Type)
+	}
+	if err := json.Unmarshal(c.Payload, record); err != nil {
+		t.Fatal(err)
+	}
+	return t3.Update{Sequence: c.Sequence, Events: []t3.Event{{Type: c.Type, Record: record}}}
+}
+
+// recorded returns events that a real T3 0.1.17 sent, with its ids renamed. Every message in them that a
+// person sent has an id of C3's; typed gives them ids of T3's.
+func recorded(t *testing.T, name string) []change {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "turns.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all map[string][]change
+	if err := json.Unmarshal(data, &all); err != nil || all[name] == nil {
+		t.Fatalf("no events %q: %v", name, err)
+	}
+	return all[name]
+}
+
+func typed(changes []change) []change {
+	changes = slices.Clone(changes)
+	for i := range changes {
+		changes[i].Payload = bytes.ReplaceAll(changes[i].Payload, []byte(messagePrefix), []byte("typed:"))
+	}
+	return changes
+}
+
+// made writes events by hand: "type {payload}" each.
+func made(events ...string) []change {
+	var changes []change
+	for i, event := range events {
+		kind, payload, _ := strings.Cut(event, " ")
+		changes = append(changes, change{int64(100000 + i), kind, json.RawMessage(payload)})
+	}
+	return changes
+}
+
+func run(id string, ordinal int, status, message string) string {
+	return fmt.Sprintf(`run.updated {"id":%q,"ordinal":%d,"status":%q,"userMessageId":%q}`, id, ordinal, status, message)
+}
+
+func says(run, text string) string {
+	return fmt.Sprintf(`turn-item.updated {"id":"says:%[1]s:%[2]s","type":"assistant_message","runId":%[1]q,"status":"completed","ordinal":9000000,"text":%[2]q}`, run, text)
+}
+
+func connected() *conversation {
+	state := (&store{threads: map[string]*threadState{}}).thread("thread:1")
+	state.Sequence = 1
+	return newConversation(state)
+}
+
+var start = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func play(t *testing.T, c *conversation, changes []change) {
+	t.Helper()
+	for _, change := range changes {
+		c.apply(change.update(t), start)
+	}
+}
+
+// snapshotOf is what T3 sends in place of the events: every record as it is at the end.
+func snapshotOf(t *testing.T, changes []change) t3.Update {
+	t.Helper()
+	snapshot := t3.Update{Sequence: changes[len(changes)-1].Sequence, Snapshot: true}
+	places := map[[2]any]int{}
+	for _, change := range changes {
+		event := change.update(t).Events[0]
+		key := [2]any{reflect.TypeOf(event.Record), reflect.ValueOf(event.Record).Elem().FieldByName("ID").String()}
+		if place, isKnown := places[key]; isKnown {
+			snapshot.Events[place] = event
+			continue
+		}
+		places[key] = len(snapshot.Events)
+		snapshot.Events = append(snapshot.Events, event)
+	}
+	return snapshot
+}
+
+func sent(c *conversation) []string {
+	texts := []string{}
+	for _, message := range c.Outbox {
+		texts = append(texts, message.Text)
+	}
+	return texts
+}
+
+func startsWith(got, want []string) bool {
+	return slices.EqualFunc(got, want, strings.HasPrefix)
+}
+
+func TestAnswerOfAChatTurnGoesToTheChat(t *testing.T) {
+	restartEnds := made(says("run:2", "SLEEP-DONE"), `run.updated {"id":"run:2","ordinal":2,"status":"completed","userMessageId":"message:restart-continuation:run:1","restartContinuationOfRunId":"run:1"}`)
+	usageLimit := func(changes []change) []change {
+		changes = slices.Clone(changes)
+		for i := range changes {
+			changes[i].Payload = bytes.ReplaceAll(changes[i].Payload, []byte("restartContinuationOfRunId"), []byte("usageLimitContinuationOfRunId"))
+		}
+		return changes
+	}
+	withoutRuns := slices.Clone(recorded(t, "steered"))
+	for i := range withoutRuns {
+		if withoutRuns[i].Type == "provider-thread.updated" { // as T3 also sends it
+			withoutRuns[i].Payload = bytes.ReplaceAll(withoutRuns[i].Payload, []byte(`"runId": "run:1", `), nil)
+		}
+	}
+	background := []string{"The sleep command is still running", "SLEEP-DONE\n\nKIWI"}
+	delegated := []string{"The child thread is started: c3 reply check. It runs", "The child declined"}
+	for name, test := range map[string]struct {
+		events  []change
+		answers []string
+		want    []string
+	}{
+		"steered and ended by a background command": {events: recorded(t, "steered"), want: background},
+		"the command names only its item":           {events: withoutRuns, want: background},
+		"the same, typed in T3":                     {events: typed(recorded(t, "steered"))},
+		"the result of a delegated task":            {events: recorded(t, "delegated"), want: delegated},
+		"the same task, typed in T3":                {events: typed(recorded(t, "delegated"))},
+		"T3 restarted":                              {events: append(recorded(t, "restarted"), restartEnds...), want: []string{"SLEEP-DONE"}},
+		"T3 restarted, typed in T3":                 {events: typed(append(recorded(t, "restarted"), restartEnds...))},
+		"on after a usage limit":                    {events: usageLimit(append(recorded(t, "restarted"), restartEnds...)), want: []string{"SLEEP-DONE"}},
+		"a question answered in chat after a restart": {
+			events: typed(recorded(t, "answered late")), answers: []string{"request:1"}, want: []string{"Blue"}},
+		"the question answered in T3": {events: recorded(t, "answered late")},
+		"a question of a T3 turn answered in chat": {
+			events:  made(run("run:1", 1, "running", "typed:1"), `turn-item.updated {"id":"item:1","type":"user_input_request","runId":"run:1","status":"waiting","requestId":"request:1"}`, says("run:1", "Blue it is"), run("run:1", 1, "completed", "typed:1")),
+			answers: []string{"request:1"}, want: []string{"Blue it is"}},
+		"a chat message steered into a T3 turn": {
+			events: made(run("run:1", 1, "running", "typed:1"), `message.updated {"id":"c3:msg:9","runId":"run:1","createdBy":"user"}`, says("run:1", "both"), run("run:1", 1, "completed", "typed:1")),
+			want:   []string{"both"}},
+		"a scheduled task":                  {events: made(run("run:1", 1, "running", "message:7"), `message.updated {"id":"message:7","runId":"run:1","createdBy":"user","scheduledTaskId":"task:1"}`, says("run:1", "morning"), run("run:1", 1, "completed", "message:7"))},
+		"started by T3 for no known reason": {events: made(run("run:1", 1, "running", "message:7"), `message.updated {"id":"message:7","runId":"run:1","createdBy":"agent"}`, says("run:1", "news"), run("run:1", 1, "completed", "message:7"))},
+		"compacted from the chat":           {events: recorded(t, "compacted")[5:], want: []string{"Compacted."}},
+		"compacted in T3":                   {events: typed(recorded(t, "compacted"))[5:]},
+		"failed": {events: made(run("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"error","runId":"run:1","status":"failed","ordinal":2,"failure":{"class":"x","message":"Usage limit reached"}}`, run("run:1", 1, "failed", "c3:msg:1")),
+			want: []string{"The turn failed: Usage limit reached"}},
+		"failed in T3":  {events: made(run("run:1", 1, "running", "typed:1"), run("run:1", 1, "failed", "typed:1"))},
+		"interrupted":   {events: made(run("run:1", 1, "running", "c3:msg:1"), says("run:1", "half"), run("run:1", 1, "interrupted", "c3:msg:1"))},
+		"sent mid-turn": {events: made(run("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`, `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`), want: []string{"a draft"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := connected()
+			c.Answers = test.answers
+			play(t, c, test.events)
+			if got := sent(c); !startsWith(got, test.want) {
+				t.Errorf("sent %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// background plays a chat turn and a T3 turn that each leave a command running, or only the given one, and
+// then the run that T3 starts when one ends.
+func background(pending ...string) []string {
+	tasks := []string{}
+	for _, run := range pending {
+		tasks = append(tasks, fmt.Sprintf(`{"taskId":"task:%[1]s","runId":%[1]q}`, run))
+	}
+	return []string{run("run:chat", 1, "completed", "c3:msg:1"), run("run:desk", 2, "completed", "typed:1"), run("run:chat 2", 3, "completed", "c3:msg:2"),
+		`provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[` + strings.Join(tasks, ",") + `]}`,
+		run("run:late", 4, "running", "message:thread:1"), `message.updated {"id":"message:thread:1","runId":"run:late","createdBy":"agent"}`,
+		`provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[]}`,
+		says("run:late", "it finished"), run("run:late", 4, "completed", "message:thread:1")}
+}
+
+func TestBackgroundWorkGoesWhereItsTurnCameFrom(t *testing.T) {
+	for name, test := range map[string]struct{ pending, want []string }{
+		"a chat turn, with a T3 turn in between": {[]string{"run:chat"}, []string{"it finished"}},
+		"a T3 turn":                              {[]string{"run:desk"}, nil},
+		"one of each":                            {[]string{"run:chat", "run:desk"}, []string{"Something in the background finished; see T3."}},
+		"two chat turns":                         {[]string{"run:chat", "run:chat 2"}, []string{"it finished"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := connected()
+			play(t, c, made(background(test.pending...)...))
+			if got := sent(c); !startsWith(got, test.want) {
+				t.Errorf("sent %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestAReplyStandsForTheAnswerOfItsOwnRunOnly(t *testing.T) {
+	for name, test := range map[string]struct {
+		replied string
+		events  []change
+		want    []string
+	}{
+		"replied":                             {"run:4", recorded(t, "delegated")[:21], nil},
+		"the delegated result comes later":    {"run:4", recorded(t, "delegated"), []string{"The child declined"}},
+		"replied, then T3 restarted":          {"run:1", append(recorded(t, "restarted"), made(says("run:2", "again"), `run.updated {"id":"run:2","ordinal":2,"status":"completed","userMessageId":"message:restart-continuation:run:1","restartContinuationOfRunId":"run:1"}`)...), nil},
+		"replied, and the background ends it": {"run:1", recorded(t, "steered"), []string{"SLEEP-DONE"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := connected()
+			c.Replied = test.replied
+			play(t, c, test.events)
+			if got := sent(c); !startsWith(got, test.want) {
+				t.Errorf("sent %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// Wherever C3 stops and starts again, each answer goes out once.
+func TestARestartOfC3LosesAndRepeatsNoAnswer(t *testing.T) {
+	for _, name := range []string{"steered", "delegated"} {
+		events := recorded(t, name)
+		whole := connected()
+		play(t, whole, events)
+		for stop := range events {
+			first := connected()
+			first.Sequence = 0
+			first.apply(t3.Update{Sequence: 1, Snapshot: true}, start)
+			saved := *first.threadState
+			for _, change := range events[:stop] {
+				first.isChanged = false
+				if first.apply(change.update(t), start); first.isChanged {
+					data, _ := json.Marshal(first.threadState)
+					saved = threadState{}
+					_ = json.Unmarshal(data, &saved)
+				}
+			}
+			for _, isGap := range []bool{false, true} { // T3 replays what came after, or has only the whole
+				state := saved
+				state.Open = map[string][]string{}
+				for run, tasks := range saved.Open {
+					state.Open[run] = tasks
+				}
+				second := newConversation(&state)
+				for _, change := range events { // what the snapshot at the start shows
+					second.put(change.update(t).Events[0].Record)
+				}
+				if isGap {
+					second.apply(snapshotOf(t, events), start)
+				} else {
+					for _, change := range events {
+						if change.Sequence > saved.Sequence {
+							second.apply(change.update(t), start)
+						}
+					}
+				}
+				got, want := sent(second), sent(whole)
+				isLost := isGap && len(got) == 1 && name == "steered" // which command ended isn't in a snapshot
+				if !slices.Equal(got, want) && !isLost {
+					t.Errorf("%s, stopped before event %d, gap %v: sent %q, want %q", name, stop, isGap, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestWhatWasThereBeforeTheConnectionIsNotSent(t *testing.T) {
+	c := connected()
+	c.Sequence = 0
+	changes := append(recorded(t, "delegated"), made(run("run:6", 6, "running", "c3:msg:6"))...)
+	c.apply(snapshotOf(t, changes), start)
+	if got := sent(c); len(got) != 0 {
+		t.Errorf("sent %q", got)
+	}
+	play(t, c, made(says("run:6", "new"), run("run:6", 6, "completed", "c3:msg:6")))
+	if got := sent(c); !slices.Equal(got, []string{"new"}) {
+		t.Errorf("the run under way as the thread was connected: sent %q", got)
+	}
+}
+
+func TestSilenceGetsOneLine(t *testing.T) {
+	retrying := []string{"The model can't be reached; T3 keeps trying."}
+	cutOff := []string{"T3 cut this turn off"}
+	for name, test := range map[string]struct {
+		events []change
+		after  time.Duration
+		want   []string
+	}{
+		"the model can't be reached":       {recorded(t, "retrying"), 2 * time.Minute, retrying},
+		"not for a short while":            {recorded(t, "retrying"), time.Minute, nil},
+		"nor in a T3 turn":                 {typed(recorded(t, "retrying")), 2 * time.Minute, nil},
+		"nor once it is reached":           {append(recorded(t, "retrying"), made(`turn-item.updated {"id":"item:2","type":"error","runId":"run:2","status":"completed"}`)...), 2 * time.Minute, nil},
+		"a run that T3 doesn't go on with": {recorded(t, "restarted")[:8], time.Minute, cutOff},
+		"one that it does":                 {recorded(t, "restarted"), time.Minute, nil},
+		"one that waits for an answer":     {recorded(t, "answered late")[:12], time.Hour, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := connected()
+			play(t, c, test.events)
+			for range 3 {
+				c.tick(start)
+				c.tick(start.Add(test.after))
+			}
+			if got := sent(c); !startsWith(got, test.want) {
+				t.Errorf("sent %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestForwardedTextFitsTheChat(t *testing.T) {
+	folder, other := t.TempDir(), t.TempDir()
+	inside, outside := filepath.Join(folder, "plot.png"), filepath.Join(other, "secret.png")
+	for _, path := range []string{inside, outside} {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(folder, "link.png")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]outgoing{
+		"See [the plan](t3-thread://v2/abc) and [docs](https://example.com).": {Text: "See the plan and [docs](https://example.com)."},
+		"Here:\n![plot](" + inside + ")":                                      {Text: "Here:", Images: []string{inside}},
+		"![x](" + outside + ")":                                               {Text: "(image: " + outside + ")"},
+		"![x](" + link + ")":                                                  {Text: "(image: " + link + ")"},
+		"![x](" + folder + "/../" + filepath.Base(other) + "/secret.png)":     {Text: "(image: " + folder + "/../" + filepath.Base(other) + "/secret.png)"},
+	} {
+		c := connected()
+		c.Folder = folder
+		c.forward(text)
+		if !reflect.DeepEqual(c.Outbox, []outgoing{want}) {
+			t.Errorf("%q became %+v", text, c.Outbox)
+		}
+	}
+}
+
+func TestOnlyARunThatAPersonStartedIsPersonal(t *testing.T) {
+	c := connected()
+	play(t, c, append(recorded(t, "delegated"), made(run("run:9", 9, "running", "message:7"), `message.updated {"id":"message:7","runId":"run:9","createdBy":"user","scheduledTaskId":"task:1"}`)...))
+	for run, want := range map[string]bool{"run:4": true, "run:5": false, "run:9": false, "run:404": false} {
+		if c.isPersonal(run) != want {
+			t.Errorf("%s: %v", run, !want)
+		}
+	}
+	if got := c.currentRun(); got != "run:9" {
+		t.Errorf("the run at work is %s", got)
+	}
+}
+
+func TestStateSurvivesAndABrokenFileStopsTheStart(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "t3")
+	first, err := openStore(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.thread("thread:1").Replied = "run:1"
+	if err := first.save(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := openStore(folder)
+	if err != nil || second.thread("thread:1").Replied != "run:1" {
+		t.Fatalf("read %+v, %v", second, err)
+	}
+	for path, want := range map[string]os.FileMode{folder: 0o700, second.path: 0o600} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: %v, %v", path, info.Mode(), err)
+		}
+	}
+	if err := os.WriteFile(second.path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openStore(folder); err == nil || !strings.Contains(err.Error(), second.path) {
+		t.Errorf("a broken file: %v", err)
+	}
+}

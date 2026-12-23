@@ -1,0 +1,110 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+// threadState is what C3 must still know about a connected thread after a restart. T3 has the rest.
+type threadState struct {
+	Folder   string // where the agent works
+	Sequence int64  // of the last event that changed something here
+
+	LastRun int64               // the highest ordinal of a run seen
+	Open    map[string][]string // the runs not finished yet, each with the runs whose background tasks were pending as it began
+	Replied string              // the run in which the last chat message got its reply; empty: it has none yet
+	Said    []string            // the items that were passed on or told about, newest last
+	Answers []string            // the requests answered in chat, newest last
+	Outbox  []outgoing          // not sent to chat yet
+
+	Handed []string          // the chat messages T3 has, newest last
+	Trying *handover         // one that T3 may or may not have
+	Told   map[string]string // what a line was last sent about, by subject
+
+	IsFresh    bool // the next message starts with an empty context
+	NeedsSheet bool // and the next block carries the rules for this chat
+}
+
+// handover is one message to T3, made of one or more of the chat's.
+type handover struct {
+	ID    string
+	Keys  []string
+	IsRaw bool // a slash command as typed, without C3's block
+}
+
+// outgoing is one message to chat.
+type outgoing struct {
+	Text     string
+	Images   []string
+	IsTrying bool // it may have been sent
+}
+
+// store keeps the state of every connected thread in one file. Its lock guards the states themselves too.
+type store struct {
+	sync.Mutex
+	path    string
+	threads map[string]*threadState
+}
+
+func openStore(folder string) (*store, error) {
+	s := &store{path: filepath.Join(folder, "threads.json"), threads: map[string]*threadState{}}
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &s.threads)
+	}
+	if err != nil { // starting without it would send old answers again
+		return nil, fmt.Errorf("t3: %s can't be read; move it away and connect the threads again: %w", s.path, err)
+	}
+	return s, nil
+}
+
+// thread returns the state of a thread, new if there is none. The caller holds the lock.
+func (s *store) thread(id string) *threadState {
+	state := s.threads[id]
+	if state == nil {
+		state = &threadState{NeedsSheet: true}
+		s.threads[id] = state
+	}
+	if state.Open == nil {
+		state.Open = map[string][]string{}
+	}
+	if state.Told == nil {
+		state.Told = map[string]string{}
+	}
+	return state
+}
+
+// save writes the file. The caller holds the lock.
+func (s *store) save() error {
+	data, err := json.Marshal(s.threads)
+	if err != nil {
+		return err
+	}
+	folder := filepath.Dir(s.path)
+	if err := errors.Join(os.MkdirAll(folder, 0o700), os.Chmod(folder, 0o700)); err != nil {
+		return err
+	}
+	temporary := s.path + ".tmp"
+	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(temporary, s.path)
+}
+
+// remember adds an entry to a list that keeps the last 200.
+func remember(list *[]string, entry string) {
+	*list = append(*list, entry)
+	*list = (*list)[max(0, len(*list)-200):]
+}
