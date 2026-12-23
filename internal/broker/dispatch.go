@@ -74,6 +74,9 @@ func dispatchReply(ch channel.Channel, key RouteKey, args map[string]any) (map[s
 		return nil, err
 	}
 	out.Buttons = buttons
+	if err := refuseSecretMedia(out.Media); err != nil {
+		return nil, err
+	}
 
 	// Route through the pure capability gate: it validates (hard-reject), down-
 	// converts (e.g. markup→none), and splits the text into ordered parts that
@@ -109,9 +112,9 @@ func sendParts(ch channel.Channel, key RouteKey, parts []c3types.Outbound, notes
 	for i, part := range parts {
 		// SECURITY AUDIT (2026-06-15): record the absolute path of every local
 		// file being sent out to a chat. Under the trusted-local-agent model the
-		// media `path` arg may reference ANY broker-readable file (the bot token,
-		// ssh keys, …), so a prompt-injected agent could exfiltrate secrets to the
-		// chat. That is accepted by the threat model but MUST be detectable — this
+		// media `path` arg may reference any broker-readable file except C3's own
+		// secrets (refuseSecretMedia), so a prompt-injected agent could exfiltrate
+		// ssh keys to the chat. That is accepted by the threat model but MUST be detectable — this
 		// log line is the audit trail. URL-only media (no Path) is not logged here.
 		for _, m := range part.Media {
 			if m.Path == "" {
