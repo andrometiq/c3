@@ -1638,9 +1638,13 @@ func (s *Store) rewrite(rk RouteKey, lines []storedInbound) error {
 // does Append when countAppended can't vouch for its count. A full MIN/MAX
 // recompute here keeps NewestUnix correct everywhere with no extra rescan.
 func (s *Store) refreshIndex(rk RouteKey) {
-	// Taken before the read: a change during it then shows as a difference later.
 	file, _ := os.Stat(s.jsonlPath(rk))
 	n, oldest, newest, cursor := s.pendingStats(rk)
+	// A file that changed around the read may not be the one counted: forget it, so
+	// the next append reads again.
+	if now, _ := os.Stat(s.jsonlPath(rk)); !sameFileState(file, now) {
+		file = nil
+	}
 	key := rk.File()
 	s.mu.Lock()
 	defer s.mu.Unlock()
