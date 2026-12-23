@@ -42,9 +42,9 @@ await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${proxy.address().port}`;
 
 const info = path.join(work, "harness.json");
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestUploadBrowserHarness$", "-count=1"], {
+const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestUploadBrowserHarness$", "-count=1", "-timeout=20m"], {
   cwd: checkout, stdio: "ignore",
-  env: { ...process.env, GOFLAGS: "-buildvcs=false", C3_UPLOAD_HARNESS: info, C3_UPLOAD_HARNESS_ORIGIN: origin, C3_UPLOAD_HARNESS_SECONDS: "560" },
+  env: { ...process.env, GOFLAGS: "-buildvcs=false", C3_UPLOAD_HARNESS: info, C3_UPLOAD_HARNESS_ORIGIN: origin, C3_UPLOAD_HARNESS_SECONDS: "800" },
 });
 for (let waited = 0; !fs.existsSync(info); waited += 200) {
   if (waited > 180000) throw new Error("the harness did not start");
@@ -438,6 +438,7 @@ try {
     Object.assign(network, { rate: 0, isDown: false, isDoneLost: false });
     for (const tab of [...tabs]) await tab.close();
     await evaluate(`localStorage.clear()`);
+    for (const name of Object.keys(sent)) if (!name.includes("/")) fs.rmSync(path.join(work, name), { force: true }); // they add up, and /tmp is often memory
   }
 
   await step("chat left", async () => {
@@ -597,6 +598,55 @@ try {
     return [isChat, `the left arrow with the sheet open ${isChat ? "left the chat where it was" : "SWITCHED the view behind it"}`];
   });
 
+  const rowOf = (name, state = "") => `[...${chat}.querySelectorAll('#files li${state && `[data-state="${state}"]`}')].find((row) => row.textContent.includes(${JSON.stringify(name)}))`;
+  /** Answers the first of tab's requests to C3's files that isMeant takes by how, a Fetch command and its fields; returns {isMet, stop}. */
+  async function refuseOne(tab, isMeant, how, fields) {
+    const refusal = { isMet: false, stop: async () => { off(); await tab.send("Fetch.disable"); } };
+    const off = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== tab.id) return;
+      const isIt = !refusal.isMet && isMeant(params.request);
+      refusal.isMet ||= isIt;
+      tab.send(isIt ? how : "Fetch.continueRequest", { requestId: params.requestId, ...(isIt && fields) }).catch(() => {});
+    });
+    await tab.send("Fetch.enable", { patterns: [{ urlPattern: "*/files/up-*", requestStage: "Request" }] });
+    return refusal;
+  }
+
+  for (const how of ["at once", "at the second try"]) await step(`× last, ${how}`, async () => {
+    const tab = await chatTab();
+    const kept = `Kept, ${how}.jpg`, unwanted = `Unwanted, ${how}.bin`;
+    await tab.sheet(true);
+    network.rate = 3 * MIB;
+    await tab.pick(makeFile(kept, 1000), makeFile(unwanted, 12 * MIB));
+    await tab.until(`${rowOf(kept, "received")} && ${rowOf(unwanted, "sending")}`, "one received, one under way");
+    const loss = how === "at once" ? null : await refuseOne(tab, ({ method }) => method === "DELETE", "Fetch.failRequest", { errorReason: "ConnectionReset" });
+    await tab.evaluate(`${rowOf(unwanted)}.querySelector(".remove").click()`);
+    const { files, missing } = await arrived(kept);
+    await loss?.stop();
+    return [files.length === 1 && missing === 0 && (!loss || loss.isMet), `the last one under way taken out, C3 hears of it ${how} -> the session got ${files.map((file) => file.name)}, missing ${missing}`];
+  });
+
+  await step("× refused", async () => {
+    const tab = await chatTab();
+    const file = makeFile("Refused once.bin", 12 * MIB);
+    await tab.sheet(true);
+    network.rate = 4 * MIB;
+    let pieces = 0;
+    const refusal = await refuseOne(tab, ({ method }) => method === "PATCH" && ++pieces === 3, "Fetch.fulfillRequest", { responseCode: 507, responseHeaders: [{ name: "Upload-Error", value: "no_space" }] });
+    await tab.pick(file);
+    await tab.until(rowOf("Refused once.bin", "failed"), "the refusal");
+    await refusal.stop();
+    network.rate = 2 * MIB;
+    await tab.pick(file);
+    await tab.until(rowOf("Refused once.bin", "sending"), "the second to go on");
+    await tab.evaluate(`${rowOf("Refused once.bin", "failed")}.querySelector(".remove").click()`);
+    await sleep(1000);
+    network.rate = 0;
+    await tab.until(`${rowOf("Refused once.bin", "received")} || ${rowOf("Refused once.bin", "failed")}`, "an end");
+    const end = await tab.evaluate(`${rowOf("Refused once.bin")}.querySelector(".state").textContent`);
+    return [timesArrived("Refused once.bin") === 1 || Boolean(await arrived("Refused once.bin")), `sent again, × on the refused row -> "${end}"`];
+  });
+
   await step("chat label", async () => {
     const tab = await chatTab();
     await tab.sheet(true);
@@ -632,7 +682,7 @@ try {
   });
 
   await sleep(500);
-  report(deliveries().length === 21 && errors.length === 0, "once", `${deliveries().length} deliveries for 21 finished selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
+  report(deliveries().length === 24 && errors.length === 0, "once", `${deliveries().length} deliveries for 24 finished selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
 } catch (error) {
   report(false, "run", String(error.stack ?? error));
 } finally {

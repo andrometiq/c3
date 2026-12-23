@@ -190,11 +190,12 @@ window.c3Uploader = ({ onState, onProgress, onSignIn }) => {
     holdScreen();
   }
 
-  // Takes a file out of the upload; its letGo settles once C3 has dropped what it had of it.
-  function remove(file) {
+  // Takes a file out of the upload; its letGo settles once C3 has dropped what it had of it. isKept: C3 keeps that, for the
+  // same file sent again has the same id. Forgets first, so what the new state ends can wait for letGo.
+  function remove(file, isKept = file.state === 'failed') {
+    if (file.id && !isKept) forget(file);
     setState(file, 'removed');
     file.abort?.();
-    if (file.id) forget(file);
   }
   function forget(file) { file.letGo = persist(() => ask('DELETE', file.url)).catch(() => {}); }
 

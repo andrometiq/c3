@@ -152,6 +152,7 @@ func recordHarnessDelivery(t *testing.T, c *Channel, logPath string, delivery ch
 		if err != nil {
 			t.Fatal(err)
 		}
+		_ = os.Remove(path) // the check's files add up, and /tmp is often memory
 		recorded := entry{Name: file.Name, Size: file.Size, SHA256: harnessHash(content)}
 		if archive, err := zip.NewReader(bytes.NewReader(content), int64(len(content))); err == nil {
 			for _, member := range archive.File {
