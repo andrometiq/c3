@@ -116,7 +116,7 @@ func TestThreads_OfOneProcessKeepTheirTopicsApart(t *testing.T) {
 		if got.OK || got.Proposal == nil || got.Proposal.Action != "force_steal" || got.Proposal.Holder.Thread != "one" {
 			t.Fatalf("%s attached to thread one's topic without being asked to steal it: %+v", name, got)
 		}
-		if !strings.Contains(got.Err, "thread one") {
+		if !strings.Contains(got.Err, `thread "one"`) {
 			t.Errorf("the steal question does not say which thread holds the topic: %q", got.Err)
 		}
 	}
@@ -173,6 +173,64 @@ func TestThreads_RecoverOnlyTheirOwnTopic(t *testing.T) {
 	}
 	if got := holderThread(t, b, key); got != "one" {
 		t.Fatalf("the topic is held by %q", got)
+	}
+}
+
+func TestHello_ACLIThatImitatesTheFamilyOfThreadsStaysAnonymous(t *testing.T) {
+	mf := mfWithTelegram()
+	mf.AutoAttachOnResume = boolPtr(true)
+	b := brokerWithChannel(t, mf, &fakeChannel{})
+	defer b.Shutdown()
+	one := connectThread(t, b, "one")
+	recoverThread(t, one, "one")
+	if got := attachThread(t, one, ipc.AttachReq{Name: "c3"}); !got.OK {
+		t.Fatalf("attach: %+v", got)
+	}
+	for _, stub := range b.Stubs.Snapshot() {
+		b.Routes.ReleaseAllByConnID(stub.ConnID)
+		b.Stubs.Unregister(stub.ConnID)
+	}
+
+	imitator, done := peerPair(t, b)
+	t.Cleanup(done)
+	if err := imitator.WriteJSON(ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3#thread", PID: os.Getpid(), CWD: "/work", ProtocolVersion: ipc.ProtocolVersion}); err != nil {
+		t.Fatal(err)
+	}
+	readOp(t, imitator, ipc.OpHelloAck)
+	if got := recoverThread(t, imitator, "one"); got.Recovered {
+		t.Fatalf("it recovered the topic of a thread: %+v", got)
+	}
+	if got := attachThread(t, imitator, ipc.AttachReq{Name: "c3"}); !got.OK {
+		t.Fatalf("it can't attach: %+v", got)
+	}
+	if sa, _ := b.Mappings().LookupSessionAttachment("t3#thread", "one"); sa.Name != "c3" || sa.Detached {
+		t.Errorf("it changed the record of a thread: %+v", sa)
+	}
+	if got := b.Mappings().SessionAttachmentsByCLI; len(got) != 1 {
+		t.Errorf("it got a record: %+v", got)
+	}
+	if a, c := (sessionIdentity{"t3#thread", 42, ""}), (sessionIdentity{"t3#thread", 42, ""}); a.matches(c) {
+		t.Error("two of its connections count as one session")
+	}
+	if stub := (&Stub{CLI: "t3#x", stableSessionID: "one"}); isBoardOwner(boardOwnerOf(stub), stub) {
+		t.Error("a board outlives its connection")
+	}
+}
+
+func TestHello_RefusesAThreadThatIsTooLong(t *testing.T) {
+	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
+	defer b.Shutdown()
+	connectThread(t, b, strings.Repeat("x", 200))
+	peer, done := peerPair(t, b)
+	t.Cleanup(done)
+	if err := peer.WriteJSON(ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", PID: os.Getpid(), Thread: strings.Repeat("x", 201)}); err != nil {
+		t.Fatal(err)
+	}
+	if raw := string(restartFrame(t, restartFrames(t, peer))); !strings.Contains(raw, `"op":"error"`) || !strings.Contains(raw, "200 bytes") {
+		t.Errorf("the refusal says %s", raw)
+	}
+	if got := len(b.Stubs.Snapshot()); got != 1 {
+		t.Errorf("%d sessions are registered, want 1", got)
 	}
 }
 

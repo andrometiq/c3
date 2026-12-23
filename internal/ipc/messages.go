@@ -455,7 +455,7 @@ type Holder struct {
 func (h Holder) Label() string {
 	label := fmt.Sprintf("%s pid %d", h.CLI, h.PID)
 	if h.Thread != "" {
-		label += " thread " + h.Thread
+		label += fmt.Sprintf(" thread %q", h.Thread)
 	}
 	return label
 }

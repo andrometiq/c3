@@ -68,9 +68,9 @@ func boardOwnerOf(stub *Stub) channel.BoardOwner {
 	return channel.BoardOwner{CLI: stub.sessionFamily(), SessionID: stub.StableSessionIDValue(), CWD: stub.CWD}
 }
 
-// isBoardOwner: CLI, stable session id and cwd all equal; an empty id never matches.
+// isBoardOwner: CLI, stable session id and cwd all equal; an empty CLI or id never matches.
 func isBoardOwner(owner channel.BoardOwner, stub *Stub) bool {
-	return owner.SessionID != "" && owner == boardOwnerOf(stub)
+	return owner.CLI != "" && owner.SessionID != "" && owner == boardOwnerOf(stub)
 }
 
 // boardClaimRefusal says why stub may not hold an existing board, or "". A

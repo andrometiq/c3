@@ -67,7 +67,7 @@ func renderSessionsTable(sessions []ipc.SessionEntry) string {
 			cwd = "~" + cwd[len(home):]
 		}
 		if s.Thread != "" {
-			cwd += " (thread " + s.Thread + ")"
+			cwd += fmt.Sprintf(" (thread %q)", s.Thread)
 		}
 		attached := s.AttachedTo
 		if attached == "" {

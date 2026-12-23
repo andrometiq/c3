@@ -3,6 +3,7 @@ package broker
 import (
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -131,7 +132,12 @@ func (r *Routes) Claim(key RouteKey, stub *Stub) (*Stub, bool) {
 // BUNDLED adapter of its reconnect transfer in a real scenario. Empty-CWD
 // equality is safe once PID > 0 is enforced: two simultaneously live processes
 // cannot share a PID, so CWD never decides between two unknowns — PID does.
-func completeIdentity(cli string, pid int) bool { return cli != "" && pid > 0 }
+//
+// A CLI with a "#" could pass for the family of another one's threads
+// (sessionFamily), so it names nothing.
+func completeIdentity(cli string, pid int) bool {
+	return cli != "" && !strings.Contains(cli, "#") && pid > 0
+}
 
 // sessionIdentity names a session: its process and, when one process serves
 // several sessions, the thread. String keeps a session's own counters apart.
@@ -140,6 +146,8 @@ type sessionIdentity struct {
 	pid    int
 	thread string
 }
+
+const maxThreadBytes = 200
 
 func (s *Stub) identity() sessionIdentity { return sessionIdentity{s.CLI, s.PID, s.Thread} }
 
@@ -166,9 +174,12 @@ func (id sessionIdentity) matches(other sessionIdentity) bool {
 // sessionFamily is the namespace a stub's stable session id lives in: its
 // recovery record, its boards, and the hooks that name a session by id. The ids
 // of threads have their own, so a connection that named no thread never reaches
-// the topic of one.
+// the topic of one. Empty, which has no records, for a CLI with a "#".
 func (s *Stub) sessionFamily() string {
-	if s.Thread == "" {
+	switch {
+	case strings.Contains(s.CLI, "#"):
+		return ""
+	case s.Thread == "":
 		return s.CLI
 	}
 	return s.CLI + "#thread"

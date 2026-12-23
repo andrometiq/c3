@@ -63,6 +63,10 @@ func (b *Broker) HandleConn(nc net.Conn) {
 		_ = conn.WriteJSON(ipc.ErrorMsg{Op: ipc.OpError, Err: "malformed hello"})
 		return
 	}
+	if len(hello.Thread) > maxThreadBytes { // cut, it could equal another one
+		_ = conn.WriteJSON(ipc.ErrorMsg{Op: ipc.OpError, Err: fmt.Sprintf("hello refused: thread is over %d bytes", maxThreadBytes)})
+		return
+	}
 
 	// Protocol version: retain the connection for safe operations, but refuse
 	// destructive/ownership-changing ops outside the explicitly implemented
