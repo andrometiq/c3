@@ -2712,6 +2712,10 @@ func (w *RouteWorker) dispatchOutbound(_ context.Context, job *OutboundJob) {
 		job.ResultCh <- OutboundResult{Err: err}
 		return
 	}
+	if notForGuests, _ := job.Args["not_for_guests"].(bool); notForGuests && w.broker.isGuestChat(w.key) {
+		job.ResultCh <- OutboundResult{Err: errNotForGuests}
+		return
+	}
 	key, tool, args, isSent := w.broker.forGuests(w.key, job.Tool, job.Args)
 	if isSent {
 		job.ResultCh <- OutboundResult{Result: mcpText("sent")}

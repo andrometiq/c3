@@ -103,6 +103,9 @@ func (b *Broker) sendNotice(args c3types.ReplyArgs) (int64, error) {
 	return ch.SendReply(args)
 }
 
+// errNotForGuests is what an agent hears whose turn somebody at the computer wrote into.
+var errNotForGuests = errors.New("nothing was sent: guests read this chat, and somebody at the computer wrote to you in this turn. Write your answer here instead")
+
 // forGuests fits what C3's adapter for T3 sends by itself to the chat. In a guest chat, a notice of C3's goes to the
 // owner instead, and an answer that may be meant for the person at the computer gives way to for_guests. isSent is
 // true when that leaves nothing to send.

@@ -75,6 +75,11 @@ func (s served) Turn() (isChat, isByOperator bool) {
 	return isChat, isByOperator
 }
 
+func (s served) IsShared() (isShared bool) {
+	s.m.locked(func() { isShared = s.m.isShared(s.m.currentRun()) })
+	return isShared
+}
+
 func (s served) IsRunning(ctx context.Context) bool {
 	return s.m.waitFor(ctx, callProofLimit, func() bool {
 		run := s.m.currentRun()

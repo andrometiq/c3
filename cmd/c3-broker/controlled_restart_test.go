@@ -482,7 +482,9 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 
 		// The broker that was ending is gone while restart still looks.
 		controlledRestartSocketWait = 5 * time.Second
-		time.AfterFunc(100*time.Millisecond, lock.Release)
+		isGone := make(chan struct{})
+		time.AfterFunc(100*time.Millisecond, func() { lock.Release(); close(isGone) })
+		defer func() { <-isGone }()
 		if stopped, note := stopBrokerForControlledRestart(); stopped || note != "" {
 			t.Fatalf("broker ended meanwhile: stopped=%v note=%q; want false, \"\"", stopped, note)
 		}

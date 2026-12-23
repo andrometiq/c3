@@ -478,6 +478,9 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 	case call.Args["only_route"] != nil && call.Args["only_route"] != routeID(b.route()):
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "nothing was sent: this session has another chat now"}})
 		return
+	case b.isGuests && call.Args["not_for_guests"] == true:
+		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "nothing was sent: guests read this chat"}})
+		return
 	case b.fail != "":
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: b.fail}})
 		if b.fails--; b.fails < 0 {

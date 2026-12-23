@@ -70,9 +70,10 @@ func TestAQuestionNotForGuestsStaysOutOfAGroupThatBecameAGuestGroup(t *testing.T
 
 func TestAPromptWritesOutWhatTheChatWouldNotShow(t *testing.T) {
 	for command, want := range map[string]string{
-		"./check\u0333.sh\n\tls": "./check⟦U+0333⟧.sh\n\tls",
-		"a\u200bb\u202ec\x1b":    "a⟦U+200B⟧b⟦U+202E⟧c⟦U+001B⟧",
-		"echo வணக்கம் ⚠️":        "echo வணக்கம் ⚠️",
+		"./check\u0333.sh\n\tls":  "./check⟦U+0333⟧.sh\n\tls",
+		"a\u200bb\u202ec\x1b":     "a⟦U+200B⟧b⟦U+202E⟧c⟦U+001B⟧",
+		"echo வணக்கம் ⚠️":         "echo வணக்கம் ⚠️",
+		"a\ufe0f b\u00a0c\u2028d": "a⟦U+FE0F⟧ b⟦U+00A0⟧c⟦U+2028⟧d",
 	} {
 		if got := permPromptText("Bash", command); got != "🔐 Permission: Bash\n\n"+want {
 			t.Errorf("%+q is shown as %+q", command, got)

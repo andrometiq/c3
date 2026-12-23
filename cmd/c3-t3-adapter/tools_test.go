@@ -120,6 +120,7 @@ func (t *testThread) Conn() *ipc.Conn                   { return t.conn }
 func (t *testThread) BrokerProtocol() int               { return ipc.ProtocolVersion }
 func (t *testThread) Folder() string                    { return "/work" }
 func (t *testThread) Turn() (isChat, isByOperator bool) { return t.isChat, t.isByOperator }
+func (t *testThread) IsShared() bool                    { return false }
 func (t *testThread) IsRunning(context.Context) bool    { return !t.isIdle }
 func (t *testThread) IsAgentGivenID() bool              { return !t.isSilent }
 func (t *testThread) HasToolCall(_ context.Context, id, tool string) bool {

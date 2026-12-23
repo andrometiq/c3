@@ -121,15 +121,26 @@ func TestAForwardedMessageSaysWhoseItIs(t *testing.T) {
 
 // docs/USAGE.md: if you type in T3 into a turn of a chat with guests, the answer stays in T3.
 func TestAReplyInATurnTypedIntoAtTheDesk(t *testing.T) {
-	server, chat, adapter := connectedChat(t)
-	inGuestChat(chat, adapter)
-	chat.push(fromGuest(1, "hello?"))
-	waitForTexts(t, server, 1)
-	server.tell(`message.updated {"id":"typed:1","runId":"run:1","createdBy":"user","text":"first tell me what it costs"}`)
-	settle()
-	result := run(t.Context(), toolsOf(t, adapter), "reply", map[string]any{"text": "90,000 a month"})
-	if got := chat.received(); len(got) > 0 {
-		t.Errorf("the guests read %q; the agent hears %q", got, resultText(result))
+	for name, isKnown := range map[string]bool{"guests known at the attach": true, "guests since then": false} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, adapter := chatting(t)
+			if chat.set(func() { chat.isGuests = true }); isKnown {
+				inGuestChat(chat, adapter)
+			}
+			thread := toolsOf(t, adapter)
+			eventually(t, "the chat's turn", func() bool { isChat, _ := thread.Turn(); return isChat && !thread.IsShared() })
+			if result := run(t.Context(), thread, "reply", map[string]any{"text": "hello"}); result.IsError {
+				t.Fatalf("a turn of the chat alone: %q", resultText(result))
+			}
+			server.tell(`message.updated {"id":"typed:1","runId":"run:1","createdBy":"user","text":"first tell me what it costs"}`)
+			eventually(t, "the typed line", thread.IsShared)
+			if result := run(t.Context(), thread, "reply", map[string]any{"text": "90,000 a month"}); !result.IsError || len(chat.received()) != 1 {
+				t.Errorf("the guests read %q; the agent hears %q", chat.received(), resultText(result))
+			}
+			if result := run(t.Context(), thread, "reply", map[string]any{"text": "It costs 90,000.", "asked_to_send": true}); result.IsError || len(chat.received()) != 2 {
+				t.Errorf("asked to send it, the agent hears %q", resultText(result))
+			}
+		})
 	}
 }
 

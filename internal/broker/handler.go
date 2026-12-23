@@ -897,7 +897,7 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 	}
 
 	if req.NotForGuests && b.isGuestChat(route) {
-		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: "this is a chat with guests", IsGuestChat: true})
+		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: errNotForGuests.Error(), IsGuestChat: true})
 		return
 	}
 

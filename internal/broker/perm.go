@@ -662,18 +662,18 @@ func (b *Broker) sweepExpiredPerms() {
 	}
 }
 
-// visible writes out what a chat wouldn't show, so that a prompt never seems to name another command or file.
-// U+0333, U+033F and U+030A are marks that Telegram takes out of every text.
+// visible writes out what a chat wouldn't show, so that a prompt never seems to name another command or file. The
+// mark that makes a symbol a colored one stays, right after a symbol.
 func visible(text string) string {
 	var out strings.Builder
+	var last rune
 	for _, r := range text {
-		isLost := strings.ContainsRune("\u0333\u033f\u030a\u2800", r) || unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point) ||
-			unicode.IsControl(r) && r != '\n' && r != '\t'
-		if isLost {
+		if c3types.IsUnseen(r) && (r != '\ufe0f' || !unicode.IsSymbol(last)) {
 			fmt.Fprintf(&out, "⟦U+%04X⟧", r)
 		} else {
 			out.WriteRune(r)
 		}
+		last = r
 	}
 	return out.String()
 }

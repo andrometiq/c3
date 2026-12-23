@@ -706,6 +706,8 @@ func TestT3sLinesInAGuestChat(t *testing.T) {
 		{guestTestGroup, guestTestGroup, "reply", map[string]any{"text": "42", "media": []any{map[string]any{"kind": "photo", "url": "https://example.com/x"}}, "for_guests": "It stayed."}, "It stayed."},
 		{guestTestGroup, 0, "reply", map[string]any{"text": "42", "for_guests": ""}, ""},
 		{guestTestOwner, guestTestOwner, "reply", map[string]any{"text": "42", "for_guests": "It stayed."}, "42"},
+		{guestTestGroup, 0, "reply", map[string]any{"text": "42", "not_for_guests": true}, ""},
+		{guestTestOwner, guestTestOwner, "reply", map[string]any{"text": "42", "not_for_guests": true}, "42"},
 	} {
 		var topic *int64
 		if test.chat == guestTestGroup {
@@ -714,7 +716,7 @@ func TestT3sLinesInAGuestChat(t *testing.T) {
 		w := &RouteWorker{key: MakeRouteKey("telegram", test.chat, topic), broker: b}
 		before, result := len(ch.sendRepliesSnapshot()), make(chan OutboundResult, 1)
 		w.dispatchOutbound(context.Background(), &OutboundJob{Tool: test.tool, Args: test.args, ResultCh: result})
-		if err := (<-result).Err; err != nil {
+		if err := (<-result).Err; (err != nil) != (test.args["not_for_guests"] != nil && test.want == "") {
 			t.Errorf("%s %v: %v", test.tool, test.args, err)
 		}
 		sent := ch.sendRepliesSnapshot()[before:]

@@ -42,6 +42,9 @@ type agentThread interface {
 	// Turn says what the run going on now is: a chat turn, and an operator's, so started by what one wrote in the
 	// chat or in T3, with no word of a guest's in it. Both are false when that isn't known.
 	Turn() (isChat, isByOperator bool)
+	// IsShared says whether what the agent says in this run may be meant for somebody else than its chat: a person
+	// wrote to it in T3, or from another chat.
+	IsShared() bool
 	// IsRunning waits until a run is going on in the thread and T3 has shown something that its agent made in it,
 	// or ctx ends. It is false while T3 can't be heard, and once C3 has sent a stop.
 	IsRunning(ctx context.Context) bool
@@ -205,8 +208,15 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 	if session.CurrentTopicName() == "" {
 		return adaptercore.ErrorResult(apartText)
 	}
-	if isAsked, _ := args["asked_to_send"].(bool); chatTools[tool] && !isChatTurn && !isAsked {
+	isAsked, _ := args["asked_to_send"].(bool)
+	if chatTools[tool] && !isChatTurn && !isAsked {
 		return adaptercore.ErrorResult(fmt.Sprintf(deskText, tool))
+	}
+	if chatTools[tool] && !isAsked && thread.IsShared() {
+		if args == nil {
+			args = map[string]any{}
+		}
+		args["not_for_guests"] = true // the broker knows whether the chat has guests by now
 	}
 	delete(args, "asked_to_send")
 	switch tool {

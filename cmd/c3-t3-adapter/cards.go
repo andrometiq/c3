@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf16"
 
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -305,10 +304,7 @@ func (c *conversation) commandBehind(approval t3.TurnItem) (found t3.TurnItem) {
 
 // fits says whether a card shows all of a command: it isn't too long, and nothing in it is invisible.
 func (m *member) fits(command string) bool {
-	return len(utf16.Encode([]rune(command+m.Folder))) <= longestCard && !strings.ContainsFunc(command, func(r rune) bool {
-		return !unicode.IsPrint(r) && r != '\n' && r != '\t' || strings.ContainsRune("\ufffd\u2800\u0333\u033f\u030a", r) || // Telegram drops the last three
-			unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
-	})
+	return len(utf16.Encode([]rune(command+m.Folder))) <= longestCard && !strings.ContainsFunc(command, c3types.IsUnseen)
 }
 
 // isBlockOpen says whether a command that Claude's own check blocked may still be allowed: for a while, in a

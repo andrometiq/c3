@@ -50,6 +50,8 @@ func (s *Session) Ask(ctx context.Context, conn *ipc.Conn, args map[string]any, 
 		Options:   options,
 		Multi:     argBool(args, "multi"),
 		AllowSkip: argBool(args, "allow_skip"),
+
+		NotForGuests: argBool(args, "not_for_guests"),
 	}); err != nil {
 		return s.ToolError("broker write: " + err.Error())
 	}
