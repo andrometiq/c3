@@ -109,7 +109,7 @@ let shown = "option:a";
 let isChoosing = false; // C3's chat is open on the choice
 
 function show(part) {
-  const option = optionAt(part) ?? document.querySelector(".option");
+  const option = optionAt(part) ?? document.querySelector(".option:not(.is-away)") ?? document.querySelector(".option"); // replaced: the one in its place
   shown = option.dataset.c3Part;
   for (const other of document.querySelectorAll(".option")) other.classList.toggle("is-away", other !== option);
   for (const tab of document.querySelectorAll("[data-show]")) tab.setAttribute("aria-pressed", tab.dataset.show === shown);
@@ -158,8 +158,8 @@ show(shown);
 c3.ready.then(({ kept }) => show(kept ?? shown)); // the option on screen before a changed page reloaded
 new MutationObserver(() => { // you added, replaced or removed one
   show(shown);
-  if (isChoosing) document.querySelectorAll(".option").length > 1 ? choose() : c3.chat(null);
-}).observe(document.querySelector(".options"), { subtree: true, childList: true, attributeFilter: ["data-c3-part"] });
+  if (isChoosing) document.querySelectorAll(".option").length > 1 ? choose() : c3.chat(null).catch(() => {});
+}).observe(document.querySelector("main"), { subtree: true, childList: true, attributeFilter: ["data-c3-part"] });
 c3.threads();
 </script>
 </body>

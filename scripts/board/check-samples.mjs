@@ -250,14 +250,21 @@ try {
   report(replaced.choices === "Keep A,Keep B,Keep D" && !pickD.includes("sent by the page"), "replaced", `D in C's place -> quick answers ${replaced.choices} -> ${pickD}`);
   if (await isChatOpen()) await closeChat();
 
+  // B alone, as the sample's own note says: without the others, the bar and the header's data-choose.
+  const onlyB = pages.options.replace(/ *<section class="option" data-c3-part="option:[ac]">[\s\S]*?<\/section>\n/g, "")
+    .replace(/ *<div class="bar"[\s\S]*?<\/div>\n/, "").replace(' data-choose>\n    <h1>', ">\n    <h1>");
+  publish("plan", "again", pages.options);
+  await until(async () => (await inFrame(`!!document.querySelector('[data-c3-part="option:c"]')`)), "option C again");
+  await tap(await frameSpot(`[data-show="option:c"]`));
   const opened = await openChoose("opened", pages.options, "abc");
   publish("plan", "meanwhile", pages.options.replace(sectionC, () => optionD).replace(tabC, () => tabD));
   await isWithin(async () => (await asked()).choices.includes("Keep D"), 3000);
   const updated = await asked();
-  publish("plan", "decided", pages.options.replace(/ *<section class="option" data-c3-part="option:[ac]">[\s\S]*?<\/section>\n/g, ""));
+  const inPlace = await optionsShown();
+  publish("plan", "decided", onlyB);
   const isShut = await isWithin(async () => !(await isChatOpen()), 3000);
-  report(opened.choices === "Keep A,Keep B,Keep C" && updated.choices === "Keep A,Keep B,Keep D" && isShut, "meanwhile",
-    `C becomes D while the owner is choosing -> quick answers ${opened.choices} -> ${updated.choices}; only B is left -> chat shut ${isShut}`);
+  report(opened.choices === "Keep A,Keep B,Keep C" && updated.choices === "Keep A,Keep B,Keep D" && inPlace === "d" && isShut, "meanwhile",
+    `C on screen becomes D while the owner is choosing -> "${inPlace}" shows, quick answers ${opened.choices} -> ${updated.choices}; only B is left -> chat shut ${isShut}`);
   if (await isChatOpen()) await closeChat();
 
   const four = await openChoose("four", pages.options.replace(sectionC, (section) => section + optionD).replace(tabC, (tab) => tab + tabD), "abcd");
@@ -275,9 +282,7 @@ try {
   publish("plan", "three", pages.options);
   await until(async () => (await inFrame(`document.querySelectorAll(".option").length`)) === 3, "the first three options");
   await tap(await frameSpot(`[data-show="option:c"]`));
-  // C is on screen; the agent keeps B alone, as the sample's own note says.
-  publish("plan", "kept", pages.options.replace(/ *<section class="option" data-c3-part="option:[ac]">[\s\S]*?<\/section>\n/g, "")
-    .replace(/ *<div class="bar"[\s\S]*?<\/div>\n/, "").replace(' data-choose>\n    <h1>', ">\n    <h1>"));
+  publish("plan", "kept", onlyB); // with C on screen
   await until(async () => (await inFrame(`document.querySelectorAll(".option").length`)) === 1, "the page with B alone");
   await sleep(200);
   report(await optionsShown() === "b", "winner", `the agent removed A and the option on screen, C -> "${await optionsShown()}" shows`);
