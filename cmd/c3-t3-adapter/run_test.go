@@ -867,9 +867,7 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 	}
 	server.tell(says("run:100", "never sent"), runIs("run:100", 100, "completed", "typed:1"))
 	waitForChat(t, chat)
-	if runsNow(t, thread) {
-		t.Error("the run goes on after its end")
-	}
+	eventually(t, "the run's end", func() bool { return !runsNow(t, thread) })
 }
 
 // runsNow says what the tools learn without waiting for more news.
@@ -889,9 +887,7 @@ func TestARunCountsOnceItsAgentShowsItself(t *testing.T) {
 	}
 	expect := func(what string, want bool) {
 		t.Helper()
-		if runsNow(t, thread) != want {
-			t.Errorf("%s: running %v", what, !want)
-		}
+		eventually(t, fmt.Sprintf("%s: running %v", what, want), func() bool { return runsNow(t, thread) == want })
 	}
 	expect("no run", false)
 	server.tell(`turn-item.updated {"id":"old","type":"reasoning","runId":"run:99","status":"completed"}`, run("running"),

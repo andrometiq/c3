@@ -55,7 +55,7 @@ func TestIdentify(t *testing.T) {
 			tree[middlePID], tree[callerPID].Parent = &middle, middlePID
 		}
 	}
-	first, silent := caller{"thread-1", true, true}, caller{"thread-1", false, false}
+	first, silent := caller{"thread-1", true, true}, caller{"thread-1", false, true}
 	crowded := caller{"thread-1", true, false}
 	for name, test := range map[string]struct {
 		change  func(tree map[int]*proctest.Process)
@@ -68,7 +68,7 @@ func TestIdentify(t *testing.T) {
 		"Codex, which names nothing": {func(tree map[int]*proctest.Process) {
 			tree[agentPID].Name, tree[agentPID].Environment = "codex", nil
 		}, silent, ""},
-		"an agent with a hidden environment": {func(tree map[int]*proctest.Process) { tree[agentPID].IsHidden = true }, caller{"thread-1", false, true}, ""},
+		"an agent with a hidden environment": {func(tree map[int]*proctest.Process) { tree[agentPID].IsHidden = true }, silent, ""},
 		"another agent names another thread": {func(tree map[int]*proctest.Process) {
 			tree[200] = &proctest.Process{PID: 200, Parent: launcherPID, Name: "claude", Environment: threadIs("thread-2")}
 		}, first, ""},
@@ -81,6 +81,9 @@ func TestIdentify(t *testing.T) {
 		"another of T3's processes is hidden": {func(tree map[int]*proctest.Process) {
 			tree[200] = &proctest.Process{PID: 200, Parent: launcherPID, Name: "claude", IsHidden: true}
 		}, crowded, ""},
+		"a terminal that the user opened in the thread": {func(tree map[int]*proctest.Process) {
+			tree[200] = &proctest.Process{PID: 200, Parent: serverPID, Name: "zsh", Terminal: 34817, Environment: threadIs("thread-1")}
+		}, first, ""},
 		"the agent's own child names it too": {func(tree map[int]*proctest.Process) {
 			tree[200] = &proctest.Process{PID: 200, Parent: agentPID, Name: "zsh", Environment: threadIs("thread-1")}
 		}, first, ""},

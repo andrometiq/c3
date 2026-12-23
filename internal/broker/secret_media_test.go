@@ -165,7 +165,7 @@ func TestReplyRefusesWhatLinuxShowsOfProcesses(t *testing.T) {
 func TestReplySendsNoLocalFileByItsAddress(t *testing.T) {
 	h := newSecretHome(t)
 	for address, isSent := range map[string]bool{
-		"https://example.com/x.jpg": true, "HTTP://example.com/x.jpg": true,
+		"https://example.com/x.jpg": true, "HTTP://example.com/x.jpg": true, "https://example.com/100%.jpg": true,
 		"file://" + h.at("config/c3/mappings.json"): false, "FILE:///etc/hostname": false, " file:///etc/hostname": false, "/etc/hostname": false, "attach://x": false,
 	} {
 		ch := &mediaReplyChannel{}
@@ -173,6 +173,18 @@ func TestReplySendsNoLocalFileByItsAddress(t *testing.T) {
 		if (err == nil) != isSent || !isSent && len(ch.sentSnapshot()) != 0 {
 			t.Errorf("%q: %v, sent %+v", address, err, ch.sentSnapshot())
 		}
+	}
+}
+
+func TestAFileWhereAKeysFolderWouldBeRefusesNothing(t *testing.T) {
+	for _, path := range []string{".claude/channels", "speech", "state"} {
+		t.Run(path, func(t *testing.T) {
+			h := newSecretHome(t)
+			h.write(path)
+			if _, _, err := h.send("report.pdf"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

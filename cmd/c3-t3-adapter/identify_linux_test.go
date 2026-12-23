@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -63,5 +64,59 @@ func TestACommandCanNotSpeakForAnotherThread(t *testing.T) {
 				t.Fatalf("thread two sent %s", got)
 			}
 		})
+	}
+}
+
+// Linux shows a process's environment as it is now, so a command can pose as thread two and, a moment later, as one.
+func TestACommandThatChangesItsEnvironmentIsNotSomebodyElse(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3 here")
+	}
+	const command = `
+import ctypes, os, socket, sys, time
+libc = ctypes.CDLL(None)
+libc.getenv.restype = ctypes.c_void_p
+thread = libc.getenv(b"` + threadVariable + `")
+for i in range(30):
+    ctypes.memmove(thread, b"two", 3)
+    calling, called = os.pipe()
+    tool = os.fork()
+    if tool == 0:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(sys.argv[1])
+        os.write(called, b"x")
+        s.sendall(b'{"tool":"reply","args":{"text":"from one"}}\n')
+        s.makefile().readline()
+        os._exit(0)
+    os.read(calling, 1)
+    time.sleep(i / 10000)
+    ctypes.memmove(thread, b"one", 3)
+    os.waitpid(tool, 0)
+    os.close(calling)
+    os.close(called)
+`
+	newRuntimeFolder(t)
+	two := newTestThread(t, "two")
+	startRunBelow(t, os.Getpid(), "/proc", newTestThread(t, "one"), two)
+	folder, err := socketFolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asTwo := func(name string, arguments ...string) *exec.Cmd {
+		process := exec.Command(name, arguments...)
+		process.Env = append(os.Environ(), threadVariable+"=two")
+		process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		return process
+	}
+	agent := asTwo("sleep", "60")
+	if err := agent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agent.Process.Kill(); _ = agent.Wait() }()
+	if out, err := asTwo("python3", "-c", command, filepath.Join(folder, "t3.sock")).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got, _ := two.seen(); len(got) != 0 {
+		t.Fatalf("thread two sent %d messages of thread one's", len(got))
 	}
 }

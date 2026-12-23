@@ -21,6 +21,12 @@ func TestLineageOfARealProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	for range 1000 { // Start returns a moment before Linux shows the new program
+		if value, _ := proc.Variable(child.Process.Pid, "T3CODE_THREAD_ID"); value == "thread-1" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	after, _ := proc.Uptime()
 	// Start returns while the kernel still puts the program in place.
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {

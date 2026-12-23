@@ -1,11 +1,14 @@
 package hostid
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"syscall"
 )
 
 // T3's own programs are named "t3" on Linux: its server, and the launcher that
@@ -43,8 +46,9 @@ func (p Proc) isLauncher(process Process) bool {
 
 // StartedByT3 returns the processes that T3's server started, itself or through
 // its launcher: agents, and the commands that it runs for some of them, with
-// whatever arguments and environment the agent chose.
-func (p Proc) StartedByT3(server int) ([]Process, error) {
+// whatever arguments and environment the agent chose. The terminals that the user
+// opens in T3 aren't among them.
+func (p Proc) StartedByT3(server Process) ([]Process, error) {
 	entries, err := os.ReadDir(string(p))
 	if err != nil {
 		return nil, err
@@ -52,18 +56,25 @@ func (p Proc) StartedByT3(server int) ([]Process, error) {
 	var all []Process
 	for _, entry := range entries {
 		if pid, err := strconv.Atoi(entry.Name()); err == nil {
-			if process, err := p.process(pid); err == nil { // else it has ended
-				all = append(all, process)
+			process, err := p.process(pid)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+				continue // it has ended
 			}
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, process)
 		}
 	}
-	isBelow := map[int]bool{server: true}
+	isBelow := map[int]bool{server.PID: true}
 	for _, process := range all {
-		if process.Parent == server && p.isLauncher(process) {
+		if process.Parent == server.PID && p.isLauncher(process) {
 			isBelow[process.PID] = true
 		}
 	}
-	return slices.DeleteFunc(all, func(process Process) bool { return isBelow[process.PID] || !isBelow[process.Parent] }), nil
+	return slices.DeleteFunc(all, func(process Process) bool {
+		return isBelow[process.PID] || !isBelow[process.Parent] || hasOwnTerminal([]Process{process}, server)
+	}), nil
 }
 
 // hasOwnTerminal reports whether one of processes has another terminal than T3.

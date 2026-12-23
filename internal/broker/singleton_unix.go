@@ -38,13 +38,21 @@ func AcquireSingleton(pidFile string) (*SingletonLock, error) {
 			if !isLocked(err) {
 				return nil, fmt.Errorf("flock %s: %w", pidFile, err)
 			}
-			alive, _ := pidAlive(pidFile)
+			alive, err := pidAlive(pidFile)
+			if os.IsNotExist(err) {
+				continue // its holder is about to unlock; by now a next one's file may be there
+			}
 			if alive {
 				return nil, fmt.Errorf("broker already running (pid file %s held)", pidFile)
 			}
 			if err := os.Remove(pidFile); err != nil && !os.IsNotExist(err) {
 				return nil, fmt.Errorf("remove stale pid file: %w", err)
 			}
+			continue
+		}
+
+		if !isFileAt(pidFile, fd) { // its last holder deleted it before we had the lock
+			_ = syscall.Close(fd)
 			continue
 		}
 
@@ -62,14 +70,20 @@ func AcquireSingleton(pidFile string) (*SingletonLock, error) {
 	return nil, fmt.Errorf("could not acquire singleton lock on %s", pidFile)
 }
 
-// Release releases the flock and removes the pid file.
+// Release removes the pid file and releases the flock, in that order: once it is
+// released, the file at that path may be the next holder's.
 func (s *SingletonLock) Release() {
 	if s == nil {
 		return
 	}
+	_ = os.Remove(s.pidFile)
 	_ = syscall.Flock(s.fd, syscall.LOCK_UN)
 	_ = syscall.Close(s.fd)
-	_ = os.Remove(s.pidFile)
+}
+
+func isFileAt(path string, fd int) bool {
+	var open, there syscall.Stat_t
+	return syscall.Fstat(fd, &open) == nil && syscall.Stat(path, &there) == nil && open.Dev == there.Dev && open.Ino == there.Ino
 }
 
 func isLocked(err error) bool {

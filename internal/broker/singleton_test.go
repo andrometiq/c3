@@ -59,3 +59,29 @@ func TestAcquireSingleton_WritesOurPid(t *testing.T) {
 		t.Error("pid file empty")
 	}
 }
+
+func TestTheLockHoldsAcrossARestart(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "broker.pid")
+	for range 300 {
+		first, err := AcquireSingleton(pidFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := make(chan *SingletonLock)
+		go func() {
+			for {
+				if second, err := AcquireSingleton(pidFile); err == nil {
+					next <- second
+					return
+				}
+			}
+		}()
+		first.Release()
+		second := <-next
+		if third, err := AcquireSingleton(pidFile); err == nil {
+			third.Release()
+			t.Fatal("a third took the lock from the second")
+		}
+		second.Release()
+	}
+}

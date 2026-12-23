@@ -4,10 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
@@ -28,7 +29,7 @@ func openableMedia(media []c3types.MediaItem) ([]c3types.MediaItem, error) {
 		item := &media[i]
 		if item.URL != "" {
 			// A Bot API server of one's own may read "file:" from this machine.
-			if address, err := url.Parse(item.URL); err != nil || address.Scheme != "http" && address.Scheme != "https" {
+			if address := strings.ToLower(item.URL); !strings.HasPrefix(address, "http://") && !strings.HasPrefix(address, "https://") {
 				return nil, fmt.Errorf("nothing was sent: %q is not an http or https address; a file on this machine goes in path", item.URL)
 			}
 		}
@@ -100,7 +101,7 @@ func c3Secrets() ([]os.FileInfo, error) {
 			}
 			return err
 		})
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil && !isMissing(err) {
 			return nil, err
 		}
 	}
@@ -109,11 +110,16 @@ func c3Secrets() ([]os.FileInfo, error) {
 		info, err := os.Stat(path)
 		if err == nil {
 			secrets = append(secrets, info)
-		} else if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
+		} else if !isMissing(err) && !errors.Is(err, fs.ErrPermission) {
 			return nil, err
 		}
 	}
 	return secrets, nil
+}
+
+// isMissing: also when what should be a folder above it is a file.
+func isMissing(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // isSecret compares the files themselves, path's and those of the folders it is

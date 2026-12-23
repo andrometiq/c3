@@ -3,6 +3,7 @@ package hostid_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,6 +77,55 @@ func TestAgentOfT3(t *testing.T) {
 				t.Fatalf("processes = %+v (%v), want the agent last", processes, err)
 			}
 		})
+	}
+}
+
+func TestWhatT3Started(t *testing.T) {
+	terminal := proctest.Process{PID: 200, Parent: serverPID, Name: "zsh", Terminal: 34817}
+	byHand := func(p *proctest.Process) { p.Terminal = 34817 }
+	for name, test := range map[string]struct {
+		tree []proctest.Process
+		want []int
+	}{
+		"with and without the launcher":        {[]proctest.Process{server, launcher, agent, caller, {PID: 200, Parent: serverPID, Name: "claude"}}, []int{agentPID, 200}},
+		"not a terminal that the user opened":  {[]proctest.Process{server, launcher, agent, terminal}, []int{agentPID}},
+		"all of a T3 that was started by hand": {[]proctest.Process{with(server, byHand), with(launcher, byHand), with(agent, byHand)}, []int{agentPID}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proc := proctest.Tree(t, test.tree...)
+			lineage, err := proc.Lineage(serverPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			started, err := proc.StartedByT3(lineage[0])
+			var got []int
+			for _, process := range started {
+				got = append(got, process.PID)
+			}
+			if err != nil || !slices.Equal(got, test.want) {
+				t.Fatalf("got %v (%v), want %v", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestOnlyAnEndedProcessIsLeftOut(t *testing.T) {
+	proc := proctest.Tree(t, server, launcher, agent)
+	lineage, err := proc.Lineage(serverPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(string(proc), "200"), 0o700); err != nil { // it ended after the folder was listed
+		t.Fatal(err)
+	}
+	if started, err := proc.StartedByT3(lineage[0]); err != nil || len(started) != 1 {
+		t.Fatalf("got %+v (%v), want the agent", started, err)
+	}
+	if err := os.Mkdir(filepath.Join(string(proc), "200", "stat"), 0o700); err != nil { // can't be read, as with too many open files
+		t.Fatal(err)
+	}
+	if started, err := proc.StartedByT3(lineage[0]); err == nil {
+		t.Fatalf("got %+v, and no word of the process that can't be read", started)
 	}
 }
 

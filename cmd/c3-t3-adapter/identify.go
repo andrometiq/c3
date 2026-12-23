@@ -80,22 +80,27 @@ func (t *tools) identifyProcess(ctx context.Context, pid int, accepted int64) (c
 			return caller{}, errors.New("it names another thread than the agent that made it")
 		}
 	}
-	started, err := t.proc.StartedByT3(serverPID)
-	namesakes := 0
-	for _, process := range started {
-		if other, isKnown := t.proc.Variable(process.PID, threadVariable); other == thread || !isKnown { // hidden: it may be the agent
-			namesakes++
+	started, err := t.proc.StartedByT3(lineage[server])
+	agent := between[len(between)-1].PID
+	hasNamesake := slices.ContainsFunc(started, func(process hostid.Process) bool {
+		if process.PID == agent { // by its pid: a process can change what its environment shows
+			return false
 		}
-	}
+		other, isKnown := t.proc.Variable(process.PID, threadVariable)
+		return other == thread || !isKnown // hidden: it may be the thread's agent
+	})
 	if !t.proc.IsUnchanged(lineage) {
 		return caller{}, errors.New("the program that made it has ended")
 	}
-	return caller{thread, named == thread, err == nil && namesakes == 1}, nil
+	return caller{thread, named == thread, err == nil && !hasNamesake}, nil
 }
 
 // prove fails unless the call comes from the thread that caller names. The word of the only agent that names it
 // counts while a run is going on there, if T3 gives that thread's agent the id: else the one that has it is
 // another. Any other call needs T3 to show it in the thread, and is good once.
+//
+// This keeps an agent from speaking in another thread by mistake or by an easy trick. It is no wall against a
+// hostile program of the same user: that one can reach the broker's socket itself.
 func (t *tools) prove(ctx context.Context, caller caller, thread agentThread, tool, callID string) error {
 	waiting, cancel := context.WithTimeout(ctx, callProofLimit)
 	defer cancel()

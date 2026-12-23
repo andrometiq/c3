@@ -138,7 +138,11 @@ func (l *lab) checkAnswers() error {
 // And whether T3 gave the agent's process the thread's id, as IsAgentGivenID says.
 func (l *lab) checkCall(topic int64, want string, isGivenID bool) error {
 	const proc = hostid.Proc("/proc")
-	started, err := proc.StartedByT3(l.t3.command.Process.Pid)
+	server, err := proc.Lineage(l.t3.command.Process.Pid)
+	if err != nil {
+		return err
+	}
+	started, err := proc.StartedByT3(server[0])
 	if err != nil || len(started) == 0 {
 		return fmt.Errorf("T3's processes can't be seen: %v", err)
 	}
