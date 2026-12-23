@@ -71,7 +71,7 @@ type fakeT3 struct {
 type socket struct {
 	*websocket.Conn
 	token string
-	acks  chan struct{}
+	acks  chan string // the request each names
 	gone  chan struct{}
 	mu    sync.Mutex
 }
@@ -163,16 +163,30 @@ func (f *fakeT3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "issue":
 		f.issue(w, arguments)
 	case "revoke":
+		answer := "No active session found for " + arguments[3] + ".\n"
 		f.set(func() {
 			for _, s := range f.sessions {
-				s.isRevoked = s.isRevoked || s.id == arguments[3]
+				if s.id == arguments[3] && !s.isRevoked {
+					s.isRevoked, answer = true, "Revoked session "+arguments[3]+".\n"
+				}
 			}
 		})
+		fmt.Fprintln(w, answer)
+	case "list":
+		active := []map[string]any{}
+		f.set(func() {
+			for _, s := range f.sessions {
+				if !s.isRevoked {
+					active = append(active, map[string]any{"sessionId": s.id, "scopes": s.scopes})
+				}
+			}
+		})
+		_ = json.NewEncoder(w).Encode(active)
 	case "/.well-known/t3/environment":
 		fmt.Fprint(w, environment)
 	case "/api/auth/session":
 		if s := f.accepted(r); s != nil {
-			_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": true, "scopes": s.scopes})
+			_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": true, "scopes": s.scopes, "permissions": s.scopes})
 		} else {
 			fmt.Fprint(w, `{"authenticated":false}`)
 		}
@@ -218,7 +232,7 @@ func (f *fakeT3) serveSocket(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential"}`)
 		return
 	}
-	s := &socket{token: r.Header.Get("Authorization"), acks: make(chan struct{}, 100), gone: make(chan struct{})}
+	s := &socket{token: r.Header.Get("Authorization"), acks: make(chan string, 100), gone: make(chan struct{})}
 	var err error
 	f.set(func() { // in one step, so that a socket the client has is also one dropSockets finds
 		if s.Conn, err = (&websocket.Upgrader{}).Upgrade(w, r, nil); err == nil {
@@ -232,17 +246,20 @@ func (f *fakeT3) serveSocket(w http.ResponseWriter, r *http.Request) {
 	defer s.Close()
 	for {
 		var message struct {
-			Tag     string `json:"_tag"`
-			ID      string
-			Method  string `json:"tag"`
-			Payload map[string]any
+			Tag       string `json:"_tag"`
+			ID        string
+			RequestID string
+			Method    string `json:"tag"`
+			Payload   map[string]any
 		}
 		if s.ReadJSON(&message) != nil {
 			return
 		}
 		switch message.Tag {
 		case "Ack":
-			s.acks <- struct{}{}
+			s.acks <- message.RequestID
+		case "Interrupt":
+			f.set(func() { f.requests = append(f.requests, "Interrupt "+message.RequestID) })
 		case "Request":
 			var serve func(*socket, string, string, map[string]any)
 			f.set(func() { f.requests, serve = append(f.requests, message.Method), f.serve })
@@ -274,8 +291,8 @@ func (s *socket) chunk(id string, entries ...json.RawMessage) bool {
 	values, _ := json.Marshal(entries)
 	s.write(`{"_tag":"Chunk","requestId":"` + id + `","values":` + string(values) + `}`)
 	select {
-	case <-s.acks:
-		return true
+	case acked := <-s.acks:
+		return acked == id
 	case <-s.gone:
 		return false
 	}
@@ -306,14 +323,18 @@ func (f *fakeT3) count(request string) (count int) {
 	return count
 }
 
-// giveKey issues a key and lets it end after what is left.
+// giveKey issues a key and has the file say that it ends after what is left.
 func (f *fakeT3) giveKey(left time.Duration) {
 	f.t.Helper()
-	f.set(func() { f.lifetime = left })
-	if err := f.keys.Issue(f.t.Context()); err != nil {
+	err := f.keys.Issue(f.t.Context())
+	if err == nil && left < f.lifetime {
+		key := stored(f.t, f.keys)
+		key.ExpiresAt = time.Now().Add(left)
+		err = f.keys.save(key)
+	}
+	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.set(func() { f.lifetime = 30 * 24 * time.Hour })
 }
 
 func eventually(t *testing.T, what string, holds func() bool) {

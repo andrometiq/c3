@@ -5,16 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
 
-const (
-	silenceLimit = time.Minute // T3 sends something at least every 20 seconds
-	longestDelay = 30 * time.Second
-)
+const longestDelay = 30 * time.Second
 
 var (
 	// ErrDown means T3 isn't connected and nothing was sent.
@@ -36,9 +34,9 @@ func (e *CallError) Error() string {
 // Client keeps one connection to T3 and brings it back when it drops.
 type Client struct {
 	Contract
-	keys                   *Keys
-	notify                 func(error)
-	firstDelay, renewCheck time.Duration
+	keys                                 *Keys
+	notify                               func(error)
+	firstDelay, renewCheck, silenceLimit time.Duration // T3 sends something at least every 20 seconds
 
 	mu      sync.Mutex
 	conn    *conn
@@ -48,7 +46,7 @@ type Client struct {
 // NewClient makes a client; Run connects it. notify must not block. It gets nil at each connection and an
 // error each time one fails or ends (*Incompatible: this T3 can't be used) or a renewal didn't finish.
 func NewClient(keys *Keys, notify func(error)) *Client {
-	return &Client{keys: keys, notify: notify, firstDelay: 500 * time.Millisecond, renewCheck: time.Hour}
+	return &Client{keys: keys, notify: notify, firstDelay: 500 * time.Millisecond, renewCheck: time.Hour, silenceLimit: time.Minute}
 }
 
 // Run stays connected until ctx ends or there is no key that T3 accepts, and says which.
@@ -93,7 +91,7 @@ func (c *Client) connect(ctx context.Context, key Key) error {
 	if err != nil {
 		return err
 	}
-	conn, err := c.keys.Server.dial(ctx, key.Token)
+	conn, err := c.keys.Server.dial(ctx, key.Token, c.silenceLimit)
 	if err != nil {
 		return err
 	}
@@ -129,15 +127,15 @@ func (c *Client) current() (*conn, error) {
 	return c.conn, c.stopped
 }
 
-// Call sends one request and reads the answer into result. ErrDown: not sent. *CallError: refused. After
-// any other error the outcome is unknown; T3 drops a repeat of a commandId, so a command can be sent again.
+// Call sends one request and reads the answer into result, if that isn't nil. ErrDown: not sent. *CallError:
+// refused. After any other error the outcome is unknown; T3 drops a repeat of a commandId, so send a command again.
 func (c *Client) Call(ctx context.Context, method string, payload, result any) error {
 	conn, _ := c.current()
 	if conn == nil {
 		return ErrDown
 	}
 	answer, err := conn.call(ctx, method, payload)
-	if err == nil && json.Unmarshal(answer, result) != nil {
+	if err == nil && result != nil && json.Unmarshal(answer, result) != nil {
 		err = errUnreadable
 	}
 	return err
@@ -145,12 +143,20 @@ func (c *Client) Call(ctx context.Context, method string, payload, result any) e
 
 // Follow hands a thread's stream to handle, in order and each event once, across reconnects. It starts
 // after a stored sequence, or with a snapshot when that is 0 or T3 no longer has what came after. It
-// returns when ctx ends, handle fails, T3 refuses the thread, or Run has stopped.
+// returns when ctx ends, handle fails, T3 sends an entry C3 can't read, Run has stopped, or T3 refuses the
+// thread. That can also be a thread T3 can't read just now, so try again later.
 func (c *Client) Follow(ctx context.Context, thread string, after int64, handle func(Update) error) error {
+	delay := c.firstDelay
+	handleNew := func(update Update) error {
+		if !update.Snapshot && update.Events != nil {
+			delay = c.firstDelay
+		}
+		return handle(update)
+	}
 	for {
 		conn, err := c.current()
 		if err == nil && conn != nil {
-			err = conn.follow(ctx, &c.Contract, thread, &after, handle)
+			err = conn.follow(ctx, &c.Contract, thread, &after, handleNew)
 		}
 		if err == nil {
 			err = ctx.Err()
@@ -158,7 +164,12 @@ func (c *Client) Follow(ctx context.Context, thread string, after int64, handle 
 		if err != nil && !errors.Is(err, ErrLost) {
 			return err
 		}
-		pause(ctx, c.firstDelay)
+		// Wait longer only when T3 ends the same stream again and again without a new event.
+		if conn == nil || conn.ctx.Err() != nil {
+			delay = c.firstDelay
+		}
+		pause(ctx, delay)
+		delay = min(2*delay, longestDelay)
 	}
 }
 
@@ -189,7 +200,7 @@ type frame struct {
 	}
 }
 
-func (s Server) dial(ctx context.Context, token Token) (*conn, error) {
+func (s Server) dial(ctx context.Context, token Token, silenceLimit time.Duration) (*conn, error) {
 	address, err := s.address("ws", fmt.Sprint("/ws?orchestrationProtocol=", protocolVersion))
 	if err != nil {
 		return nil, err
@@ -205,11 +216,11 @@ func (s Server) dial(ctx context.Context, token Token) (*conn, error) {
 	c := &conn{socket: socket, token: token, waiting: map[string]chan frame{}}
 	c.ctx, c.cancel = context.WithCancel(ctx)
 	context.AfterFunc(c.ctx, func() { _ = socket.Close() })
-	go c.read()
+	go c.read(silenceLimit)
 	return c, nil
 }
 
-func (c *conn) read() {
+func (c *conn) read(silenceLimit time.Duration) {
 	defer func() {
 		c.cancel()
 		_ = c.socket.Close() // first, so that a request made after this can't be sent
@@ -306,7 +317,7 @@ func (c *conn) failure(method string, f frame) error {
 			var said struct{ Message string }
 			_ = json.Unmarshal(cause.Defect, &reason)
 			_ = json.Unmarshal(append(cause.Error, cause.Defect...), &said)
-			return &CallError{method, f.RequestID, c.token.redact(reason + said.Message)}
+			return &CallError{method, f.RequestID, strings.ReplaceAll(reason+said.Message, c.token.secret(), "[token]")}
 		}
 	}
 	return ErrLost
@@ -330,12 +341,14 @@ func (c *conn) follow(ctx context.Context, contract *Contract, thread string, af
 		return err
 	}
 	defer func() { _ = c.send(map[string]any{"_tag": "Interrupt", "requestId": id, "interruptors": []int{}}) }()
-	for {
+	for hasBegun := false; ; hasBegun = true {
 		f, err := next(ctx, answers)
-		if err != nil {
+		switch {
+		case err != nil:
 			return err
-		}
-		if f.Tag == "Exit" {
+		case f.Tag == "Exit" && hasBegun:
+			return ErrLost // T3 gave up on a running stream; a thread that is gone is refused on the way back
+		case f.Tag == "Exit":
 			return c.failure(method, f)
 		}
 		for _, value := range f.Values {

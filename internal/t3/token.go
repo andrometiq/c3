@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strings"
 	"time"
 )
 
@@ -220,6 +219,3 @@ func (k *Keys) run(ctx context.Context, arguments ...string) ([]byte, error) {
 	}
 	return output.Bytes(), nil
 }
-
-// redact takes the key out of what T3 says.
-func (t Token) redact(text string) string { return strings.ReplaceAll(text, t.secret(), "[token]") }

@@ -120,6 +120,21 @@ func TestAMissingFieldTurnsOffWhatNeedsIt(t *testing.T) {
 	}
 }
 
+// What an agent sends with a tool is in its input, so without it forwarding would go on and forward nothing.
+func TestAToolCallWithoutItsInputTurnsForwardingOff(t *testing.T) {
+	var update struct {
+		Event struct{ Payload map[string]any }
+	}
+	if err := json.Unmarshal(recorded(t, "tool call"), &update); err != nil {
+		t.Fatal(err)
+	}
+	delete(update.Event.Payload, "input")
+	raw, _ := json.Marshal(update.Event.Payload)
+	if event, _ := (&Contract{off: map[Feature]string{}}).decodeEvent("turn-item.updated", raw); event.Broken != Forwarding {
+		t.Errorf("read as %+v", event)
+	}
+}
+
 func remove(value any, path []string) bool {
 	if list, isList := value.([]any); isList {
 		return len(list) > 0 && remove(list[0], path)

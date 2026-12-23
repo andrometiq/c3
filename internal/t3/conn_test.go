@@ -22,7 +22,7 @@ type running struct {
 	notified []error
 }
 
-func (f *fakeT3) run() *running {
+func (f *fakeT3) run(changes ...func(*Client)) *running {
 	r := &running{ended: make(chan error, 1)}
 	r.Client = NewClient(f.keys, func(err error) {
 		r.mu.Lock()
@@ -30,6 +30,9 @@ func (f *fakeT3) run() *running {
 		r.notified = append(r.notified, err)
 	})
 	r.firstDelay, r.renewCheck = 5*time.Millisecond, 20*time.Millisecond
+	for _, change := range changes {
+		change(r.Client)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -370,4 +373,157 @@ func TestAFeatureComesBackWithAnotherVersion(t *testing.T) {
 		version, off := client.Offers()
 		return version == "0.1.18" && len(off) == 0
 	})
+}
+
+// T3 ends a healthy stream too: when its buffer for this reader is full, or a read from its store fails.
+func TestFollowGoesOnAfterT3EndsARunningStream(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	fake.serves(func(s *socket, id, method string, payload map[string]any) {
+		if method == "orchestration.getThreadProjection" {
+			s.exit(id, `{"_tag":"Success","value":`+emptyThread+`}`)
+			return
+		}
+		if payload["afterSequence"] == nil {
+			s.chunk(id, runEvent(10, "running"))
+			s.exit(id, streamFailed)
+			return
+		}
+		s.chunk(id, runEvent(int(payload["afterSequence"].(float64))+1, "running"))
+	})
+	var read []int64
+	err := fake.run().Follow(t.Context(), "thread:1", 0, func(update Update) error {
+		if read = append(read, update.Sequence); len(read) == 2 {
+			return errEnough
+		}
+		return nil
+	})
+	if err != errEnough || !slices.Equal(read, []int64{10, 11}) {
+		t.Errorf("read %v and ended with %v", read, err)
+	}
+}
+
+const streamFailed = `{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationV2GetThreadProjectionError","threadId":"thread:1","message":"Failed while streaming orchestration V2 thread thread:1"}}]}`
+
+// A new event between two failures starts the waiting anew; a snapshot doesn't, as T3 can send one each time.
+func TestAStreamThatKeepsEndingIsAskedForLessAndLess(t *testing.T) {
+	for name, test := range map[string]struct {
+		entry   func(n int) entry
+		atLeast time.Duration // for 6 tries
+		atMost  time.Duration
+	}{
+		"only snapshots": {snapshot, 1550 * time.Millisecond, time.Minute}, // 50+100+200+400+800
+		"new events":     {func(n int) entry { return runEvent(n, "running") }, 250 * time.Millisecond, 1500 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeT3(t)
+			fake.giveKey(30 * day)
+			var asked []time.Time
+			enough := make(chan struct{})
+			fake.serves(func(s *socket, id, method string, _ map[string]any) {
+				if method == "orchestration.getThreadProjection" {
+					s.exit(id, `{"_tag":"Success","value":`+emptyThread+`}`)
+					return
+				}
+				n := 0
+				fake.set(func() { asked = append(asked, time.Now()); n = len(asked) })
+				if n == 6 {
+					close(enough)
+				}
+				s.chunk(id, test.entry(n))
+				s.exit(id, streamFailed)
+			})
+			client := fake.run(func(c *Client) { c.firstDelay = 50 * time.Millisecond })
+			eventually(t, "a connection", client.isConnected)
+			ctx, cancel := context.WithCancel(t.Context())
+			ended := make(chan error, 1)
+			go func() { ended <- client.Follow(ctx, "thread:1", 0, func(Update) error { return nil }) }()
+			<-enough
+			cancel()
+			if err := result(t, ended); !errors.Is(err, context.Canceled) {
+				t.Errorf("ended with %v", err)
+			}
+			fake.set(func() {
+				if took := asked[5].Sub(asked[0]); took < test.atLeast || took > test.atMost {
+					t.Errorf("6 tries took %v", took)
+				}
+			})
+		})
+	}
+}
+
+func TestFollowAcksByItsRequestAndEndsItsStream(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	acked := make(chan string, 1)
+	fake.serves(func(s *socket, id, method string, payload map[string]any) {
+		if method != "orchestration.subscribeThread" {
+			s.exit(id, `{"_tag":"Success","value":{}}`)
+			return
+		}
+		if payload["requestCompletionMarker"] != true {
+			t.Errorf("asked with %v", payload)
+		}
+		s.write(`{"_tag":"Chunk","requestId":"` + id + `","values":[` + string(runEvent(1, "running")) + `]}`)
+		acked <- id + " " + <-s.acks
+		s.chunk(id, runEvent(2, "running"))
+	})
+	client := fake.run()
+	eventually(t, "a connection", client.isConnected)
+	if err := client.Call(t.Context(), "first", nil, nil); err != nil { // so that the stream isn't request 1
+		t.Fatal(err)
+	}
+	err := client.Follow(t.Context(), "thread:1", 0, func(update Update) error {
+		if update.Sequence == 2 {
+			return errEnough
+		}
+		return nil
+	})
+	if err != errEnough || <-acked != "2 2" {
+		t.Errorf("ended with %v", err)
+	}
+	eventually(t, "the end of the stream in T3", func() bool { return fake.count("Interrupt 2") == 1 })
+	if !client.isConnected() {
+		t.Error("the connection ended as well")
+	}
+}
+
+func TestResumingChecksTheThreadAgainstTheContract(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	fake.serves(func(s *socket, id, method string, _ map[string]any) {
+		if method == "orchestration.getThreadProjection" {
+			s.exit(id, `{"_tag":"Success","value":{}}`)
+			return
+		}
+		s.chunk(id, runEvent(8, "running"))
+	})
+	client := fake.run()
+	_ = client.Follow(t.Context(), "thread:1", 7, func(Update) error { return errEnough })
+	if _, off := client.Offers(); off[Delivery] == "" {
+		t.Error("delivery stays on though the thread lacks everything")
+	}
+}
+
+func TestASilentT3EndsTheConnection(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	client := NewClient(fake.keys, func(error) {})
+	client.silenceLimit = 100 * time.Millisecond
+	client.renewCheck = 10 * time.Millisecond
+	ended := make(chan error, 1)
+	go func() { ended <- client.connect(t.Context(), stored(t, fake.keys)) }()
+	if err := result(t, ended); err != ErrLost {
+		t.Errorf("ended with %v", err)
+	}
+}
+
+func TestCallWithoutAResultSaysThatItWentThrough(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	client := fake.run()
+	eventually(t, "a connection", client.isConnected)
+	if err := client.Call(t.Context(), "orchestration.dispatchCommand", nil, nil); err != nil {
+		t.Errorf("ended with %v", err)
+	}
 }

@@ -326,7 +326,7 @@ func TestNoErrorCarriesTheKey(t *testing.T) {
 		fake.giveKey(30 * day)
 		key := stored(t, fake.keys)
 		fake.http.Close()
-		_, dialError := fake.keys.Server.dial(t.Context(), key.Token)
+		_, dialError := fake.keys.Server.dial(t.Context(), key.Token, time.Minute)
 		checkError := fake.keys.Server.checkKey(t.Context(), key.Token)
 		if dialError == nil || checkError == nil {
 			t.Fatal("no error")
