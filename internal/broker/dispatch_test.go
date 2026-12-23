@@ -260,12 +260,13 @@ func mcpResultText(t *testing.T, res map[string]any) string {
 // parsed and the gate splits it into one SendReply part per item, after the
 // text part.
 func TestDispatchReply_MediaArgSplitsIntoParts(t *testing.T) {
+	file := newSecretHome(t).at("work/report.pdf")
 	ch := &mediaReplyChannel{}
 	key := RouteKey{Channel: "telegram", ChatID: -100}
 	args := map[string]any{
 		"text": "see attached",
 		"media": []any{
-			map[string]any{"kind": "file", "path": "/tmp/a.pdf", "caption": "report"},
+			map[string]any{"kind": "file", "path": file, "caption": "report"},
 			map[string]any{"kind": "photo", "url": "https://example.com/x.jpg", "spoiler": true},
 		},
 	}
@@ -281,7 +282,7 @@ func TestDispatchReply_MediaArgSplitsIntoParts(t *testing.T) {
 		t.Errorf("part 0 should be the text part; got %+v", sent[0])
 	}
 	if len(sent[1].Media) != 1 || sent[1].Media[0].Kind != c3types.MediaFile ||
-		sent[1].Media[0].Path != "/tmp/a.pdf" || sent[1].Media[0].Caption != "report" {
+		sent[1].Media[0].Path != file || sent[1].Media[0].Caption != "report" {
 		t.Errorf("part 1 should carry the file item; got %+v", sent[1].Media)
 	}
 	if len(sent[2].Media) != 1 || sent[2].Media[0].Kind != c3types.MediaPhoto ||
@@ -297,6 +298,7 @@ func TestDispatchReply_MediaArgSplitsIntoParts(t *testing.T) {
 // detectable). The path is resolved with filepath.Abs. URL-only media must NOT
 // produce a media-send line.
 func TestSendParts_MediaPathAuditLogged(t *testing.T) {
+	newSecretHome(t).write("work/secret.pdf")
 	var buf bytes.Buffer
 	oldOut := log.Writer()
 	oldFlags := log.Flags()
@@ -312,7 +314,7 @@ func TestSendParts_MediaPathAuditLogged(t *testing.T) {
 	args := map[string]any{
 		"text": "see attached",
 		"media": []any{
-			map[string]any{"kind": "file", "path": "relative/secret.pdf"},
+			map[string]any{"kind": "file", "path": "secret.pdf"},
 			map[string]any{"kind": "photo", "url": "https://example.com/x.jpg"},
 		},
 	}
@@ -321,7 +323,7 @@ func TestSendParts_MediaPathAuditLogged(t *testing.T) {
 	}
 
 	out := buf.String()
-	wantAbs, _ := filepath.Abs("relative/secret.pdf")
+	wantAbs, _ := filepath.Abs("secret.pdf")
 	if !strings.Contains(out, "media-send") {
 		t.Fatalf("expected a media-send audit line; log was:\n%s", out)
 	}

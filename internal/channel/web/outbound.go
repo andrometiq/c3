@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,7 +107,7 @@ func (c *Channel) sendDocument(args c3types.ReplyArgs) (int64, error) {
 	if item.URL != "" {
 		return 0, errors.New("web: document must use a local path, not a URL")
 	}
-	name := filepath.Base(item.Path)
+	name := cmp.Or(item.Name, filepath.Base(item.Path))
 	token, byteCount, err := c.storeDocument(item.Path, name)
 	if err != nil {
 		return 0, err

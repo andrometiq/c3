@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -502,8 +503,9 @@ func readBoardPage(media []c3types.MediaItem) ([]byte, error) {
 	if item.Kind != c3types.MediaFile || item.Path == "" || item.URL != "" {
 		return nil, fmt.Errorf("board: a page must be one local HTML file (kind %q, path, no URL)", c3types.MediaFile)
 	}
-	if _, ok := allowedDocumentExtension(item.Path); !ok {
-		return nil, fmt.Errorf("board: %q is not an .html or .htm file", filepath.Base(item.Path))
+	name := cmp.Or(item.Name, filepath.Base(item.Path))
+	if _, ok := allowedDocumentExtension(name); !ok {
+		return nil, fmt.Errorf("board: %q is not an .html or .htm file", name)
 	}
 	// Stat before opening: opening a FIFO would block the send.
 	if info, err := os.Stat(item.Path); err != nil || !info.Mode().IsRegular() {

@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	sessionsFile              = "sessions.json"
 	stateVersion              = 1
 	sessionTouchWriteInterval = 5 * time.Minute
 	replayCompactLineLimit    = 5 * replayLimit
@@ -110,7 +111,7 @@ func (c *Channel) loadState(logger stateLogger) error {
 	c.nextInboundFloor = 0
 	c.nextEventID = 0
 	c.idMu.Unlock()
-	pruned, err := c.loadSessions(filepath.Join(directory, "sessions.json"), logger)
+	pruned, err := c.loadSessions(filepath.Join(directory, sessionsFile), logger)
 	if err == nil {
 		err = c.loadReplay(filepath.Join(directory, "replay.jsonl"), logger)
 	}
@@ -375,7 +376,7 @@ func (c *Channel) saveSessions() error {
 		return fmt.Errorf("web: marshal sessions state: %w", err)
 	}
 	data = append(data, '\n')
-	if err := writeAtomic(filepath.Join(c.stateDirectory, "sessions.json"), data); err != nil {
+	if err := writeAtomic(filepath.Join(c.stateDirectory, sessionsFile), data); err != nil {
 		return err
 	}
 	c.authMu.Lock()

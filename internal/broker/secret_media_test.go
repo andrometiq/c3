@@ -5,93 +5,184 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	_ "github.com/Andrometiq/c3/internal/channel/web" // names its keys
 )
 
-func TestReplyRefusesC3sOwnSecretsAsMedia(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	write := func(parts ...string) string {
-		t.Helper()
-		path := filepath.Join(append([]string{home}, parts...)...)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	link := func(target, name string) string {
-		t.Helper()
-		path := filepath.Join(home, name)
-		if err := os.Symlink(target, path); err != nil {
-			t.Skipf("no symbolic links here: %v", err)
-		}
-		return path
-	}
-	token := write("state", "c3", "t3", "token.json")
-	config := write("config", "c3", "mappings.json")
-	nested := write("config", "c3", "backup", "old.json")
-	harmless := write("work", "report.pdf")
-	page := write("state", "c3", "web", "page.html")
-	folderLink := link(filepath.Dir(token), "looks-harmless")
-	toConfig := link(config, "report.json")
-	t.Chdir(filepath.Join(home, "work"))
+// secretHome is a home folder with C3's secrets in it and the working folder "work".
+type secretHome struct {
+	*testing.T
+	path string
+}
 
-	for name, test := range map[string]struct {
-		path    string
-		refused bool
-	}{
-		"key to T3":             {token, true},
-		"config":                {config, true},
-		"folder below":          {nested, true},
-		"the folder itself":     {filepath.Dir(config), true},
-		"relative path":         {filepath.Join("..", "config", "c3", "mappings.json"), true},
-		"through a linked file": {toConfig, true},
-		"a link to a link":      {link(toConfig, "again.json"), true},
-		"through a folder link": {filepath.Join(folderLink, "token.json"), true},
-		"the owner's own file":  {harmless, false},
-		"C3's other state":      {page, false},
-		"a file that isn't":     {filepath.Join(home, "config", "c3-notes.txt"), false},
+func newSecretHome(t *testing.T) secretHome {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := secretHome{t, real}
+	t.Setenv("XDG_CONFIG_HOME", home.at("config"))
+	t.Setenv("XDG_STATE_HOME", home.at("state"))
+	home.write("work/report.pdf")
+	home.write("config/c3/mappings.json")
+	t.Chdir(home.at("work"))
+	return home
+}
+
+func (h secretHome) at(path string) string { return filepath.Join(h.path, filepath.FromSlash(path)) }
+
+func (h secretHome) write(path string) string {
+	h.Helper()
+	path = h.at(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		h.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		h.Fatal(err)
+	}
+	return path
+}
+
+func (h secretHome) link(target, name string) string {
+	h.Helper()
+	_ = os.MkdirAll(filepath.Dir(h.at(name)), 0o700)
+	if err := os.Symlink(target, h.at(name)); err != nil {
+		h.Skipf("no symbolic links here: %v", err)
+	}
+	return h.at(name)
+}
+
+// send replies with a harmless file and path, and returns what reached the channel.
+func (h secretHome) send(path string) (sent []string, names []string, err error) {
+	h.Helper()
+	ch := &mediaReplyChannel{}
+	_, err = dispatchReply(ch, RouteKey{Channel: "telegram", ChatID: -100}, map[string]any{
+		"text":  "here it is",
+		"media": []any{map[string]any{"path": h.at("work/report.pdf")}, map[string]any{"path": path}},
+	})
+	for _, part := range ch.sentSnapshot() {
+		for _, item := range part.Media {
+			sent, names = append(sent, item.Path), append(names, item.Name)
+		}
+		if err != nil {
+			h.Errorf("sent %+v before the refusal", part)
+		}
+	}
+	return sent, names, err
+}
+
+func TestReplyRefusesC3sOwnSecrets(t *testing.T) {
+	h := newSecretHome(t)
+	config := h.at("config/c3/mappings.json")
+	token := h.write("state/c3/t3/token.json")
+	h.write("dotfiles/keys.json")
+	h.write("other/notes.txt")
+	hardLink := func(target, name string) string {
+		if err := os.Link(target, h.at(name)); err != nil {
+			t.Skipf("no hard links here: %v", err)
+		}
+		return h.at(name)
+	}
+	toConfig := h.link(config, "work/report.json")
+	h.link(h.at("vault"), "config/c3/vault")
+	h.link(h.at("other/notes.txt"), "vault/notes.txt")
+	h.link(h.at("config/c3"), "work/sub")
+	for name, path := range map[string]string{
+		"key to T3":               token,
+		"its temporary file":      h.write("state/c3/t3/token.json.tmp"),
+		"config":                  config,
+		"folder below":            h.write("config/c3/backup/old.json"),
+		"the folder itself":       h.at("config/c3"),
+		"relative":                filepath.Join("..", "config", "c3", "mappings.json"),
+		"a link to it":            toConfig,
+		"a link to a link":        h.link(toConfig, "work/again.json"),
+		"through a linked folder": h.at("work/sub/mappings.json"),
+		"what the config links to": func() string {
+			h.link(h.at("dotfiles/keys.json"), "config/c3/keys.json")
+			return h.at("dotfiles/keys.json")
+		}(),
+		"a link the config leads to":  h.at("config/c3/vault/notes.txt"),
+		"a hard link":                 hardLink(token, "work/token.pdf"),
+		"web: CA key":                 h.write("state/c3/web/ca.key"),
+		"web: server key":             h.write("state/c3/web/server.key"),
+		"web: sessions":               h.write("state/c3/web/sessions.json"),
+		"web: board key":              h.write("state/c3/web/boards/capability.key"),
+		"web: a cut-off CA key":       h.write("state/c3/web/.ca.key-123"),
+		"web: upload links":           h.write("state/c3/web/uploads/state.json"),
+		"web: cut-off sessions":       h.write("state/c3/web/.sessions.json-123.tmp"),
+		"web: a cut-off board key":    h.write("state/c3/web/boards/.capability.key-123.tmp"),
+		"web: a hard link to the key": hardLink(h.write("state/c3/web/boards/capability.key"), "work/x.pdf"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			ch := &mediaReplyChannel{}
-			_, err := dispatchReply(ch, RouteKey{Channel: "telegram", ChatID: -100}, map[string]any{
-				"text":  "here it is",
-				"media": []any{map[string]any{"path": harmless}, map[string]any{"path": test.path}},
-			})
-			sent := len(ch.sentSnapshot())
-			if test.refused && (err == nil || !strings.Contains(err.Error(), "never go to a chat") || sent != 0) {
-				t.Fatalf("err = %v with %d messages sent, want a refusal and none", err, sent)
-			}
-			if !test.refused && (err != nil || sent != 3) {
-				t.Fatalf("err = %v with %d messages sent, want all three", err, sent)
+			if _, _, err := (secretHome{t, h.path}).send(path); err == nil || !strings.Contains(err.Error(), "never go to a chat") {
+				t.Fatalf("err = %v, want a refusal", err)
 			}
 		})
 	}
 }
 
-func TestReplyRefusesALinkedConfigFolder(t *testing.T) {
-	home := t.TempDir()
-	dotfiles := filepath.Join(home, "dotfiles")
-	config := filepath.Join(home, "config")
-	if err := os.MkdirAll(dotfiles, 0o700); err != nil {
+func TestReplyRefusesASecretBehindALinkedConfig(t *testing.T) {
+	h := newSecretHome(t)
+	h.write("dotfiles/c3/mappings.json")
+	if err := os.RemoveAll(h.at("config/c3")); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.MkdirAll(config, 0o700)
-	if err := os.Symlink(dotfiles, filepath.Join(config, "c3")); err != nil {
-		t.Skipf("no symbolic links here: %v", err)
-	}
-	secret := filepath.Join(dotfiles, "mappings.json")
-	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_CONFIG_HOME", config)
-	t.Setenv("XDG_STATE_HOME", home)
-	_, err := dispatchReply(&mediaReplyChannel{}, RouteKey{Channel: "telegram", ChatID: -100},
-		map[string]any{"text": "x", "media": []any{map[string]any{"path": secret}}})
-	if err == nil {
+	h.link(h.at("dotfiles/c3"), "config/c3")
+	if _, _, err := h.send(h.at("dotfiles/c3/mappings.json")); err == nil {
 		t.Fatal("the real folder behind a linked config folder was sent from")
+	}
+	if err := os.Link(h.at("dotfiles/c3/mappings.json"), h.at("work/hard.json")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	if _, _, err := h.send(h.at("work/hard.json")); err == nil {
+		t.Fatal("a hard link to a file in it was sent")
+	}
+}
+
+// "link/.." is the parent of what the link leads to. Read as text it would be the folder that the link is in.
+func TestReplySendsTheVeryFileItChecked(t *testing.T) {
+	h := newSecretHome(t)
+	h.write("config/keep") // makes the folder
+	h.link(h.at("config/c3"), "work/link")
+	separator := string(filepath.Separator)
+	h.write("work/mappings.json")
+	h.write("work/c3/mappings.json")
+	for name, path := range map[string]string{
+		"absolute": h.at("work/link") + separator + ".." + separator + "c3" + separator + "mappings.json",
+		"relative": "link" + separator + ".." + separator + "c3" + separator + "mappings.json",
+	} {
+		if sent, _, err := h.send(path); err == nil {
+			t.Errorf("%s: %s was sent as %v", name, path, sent)
+		}
+	}
+	sent, _, err := h.send("link" + separator + ".." + separator + "keep")
+	if err != nil || len(sent) != 2 || sent[1] != h.at("config/keep") {
+		t.Errorf("sent %v (%v), want the file that the system would open", sent, err)
+	}
+}
+
+func TestReplyWithAMissingFileSendsNothing(t *testing.T) {
+	h := newSecretHome(t)
+	if _, _, err := h.send(h.at("work/gone.pdf")); err == nil || !strings.Contains(err.Error(), "gone.pdf") {
+		t.Fatalf("err = %v, want one that names the file", err)
+	}
+}
+
+func TestReplyStillSendsTheRestOfC3sState(t *testing.T) {
+	h := newSecretHome(t)
+	for _, path := range []string{"state/c3/web/boards/plan/pages/3.html", "state/c3/web/board-files/abc", "state/c3/web/ca.crt", "config/c3-notes.txt", "work/capability.key"} {
+		if sent, _, err := h.send(h.write(path)); err != nil || len(sent) != 2 || sent[1] != h.at(path) {
+			t.Errorf("%s: sent %v (%v)", path, sent, err)
+		}
+	}
+}
+
+func TestReplyNamesAFileAsTheAgentDid(t *testing.T) {
+	h := newSecretHome(t)
+	h.write("store/6f1e2c")
+	sent, names, err := h.send(h.link(h.at("store/6f1e2c"), "work/invoice.pdf"))
+	if err != nil || sent[1] != h.at("store/6f1e2c") || names[0] != "report.pdf" || names[1] != "invoice.pdf" {
+		t.Fatalf("sent %v named %v (%v), want the real file under the name that was given", sent, names, err)
 	}
 }

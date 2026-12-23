@@ -946,3 +946,23 @@ func TestCloseReleasesTheBoardAndTellsTheSession(t *testing.T) {
 		t.Fatalf("a repeated close after a failed release=%d released=%v, want a second release try and 500", w.Code, host.closed)
 	}
 }
+
+// The broker sends the real file's path, which may have no extension, and the name that the agent gave.
+func TestAPageOrDocumentGoesByItsGivenName(t *testing.T) {
+	stored := writePageFile(t, "6f1e2c", "<p>stored</p>")
+	media := []c3types.MediaItem{{Kind: c3types.MediaFile, Path: stored, Name: "page.html"}}
+	page, err := readBoardPage(media)
+	if err != nil || string(page) != "<p>stored</p>" {
+		t.Errorf("page = %q (%v)", page, err)
+	}
+	media[0] = c3types.MediaItem{Kind: c3types.MediaFile, Path: writePageFile(t, "real.html", ""), Name: "page.txt"}
+	if _, err := readBoardPage(media); err == nil {
+		t.Error("a page named .txt was accepted")
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c, _, _ := newHandlerChannel()
+	media[0] = c3types.MediaItem{Kind: c3types.MediaFile, Path: stored, Name: "report.html"}
+	if _, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Media: media}); err != nil || c.replay[0].payload.Attachment.Name != "report.html" {
+		t.Errorf("web chat: %+v (%v)", c.replay, err)
+	}
+}

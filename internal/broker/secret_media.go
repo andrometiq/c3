@@ -3,16 +3,68 @@ package broker
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
-// secretFolders hold C3's own keys: its config, with the bot token, and the key
-// to T3.
-func secretFolders() ([]string, error) {
+// openableMedia returns media with the real path of every local file, links
+// resolved, and refuses the whole reply when one of them isn't there or is one of
+// C3's own secrets: a key in a chat gives away the bot or the machine's agents.
+//
+// It stops an agent that was talked into sending a key, not one that swaps the
+// file between this check and the channel's opening it: that one has a shell of
+// the same user and needs no reply for it.
+func openableMedia(media []c3types.MediaItem) ([]c3types.MediaItem, error) {
+	media = slices.Clone(media)
+	var secrets []os.FileInfo
+	for i := range media {
+		item := &media[i]
+		if item.Path == "" {
+			continue
+		}
+		if secrets == nil {
+			var err error
+			if secrets, err = c3Secrets(); err != nil {
+				return nil, fmt.Errorf("nothing was sent: C3 can't tell its own secrets apart: %w", err)
+			}
+		}
+		path := item.Path
+		if !filepath.IsAbs(path) { // not Join, nor Abs: they drop "link/.." as if it led nowhere
+			folder, err := os.Getwd()
+			if err != nil {
+				return nil, fmt.Errorf("nothing was sent: %w", err)
+			}
+			path = folder + string(filepath.Separator) + path
+		}
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, fmt.Errorf("nothing was sent: %s can't be opened: %w", item.Path, err)
+		}
+		// Where the file is, and where the name for it is: a link in a secret folder is C3's as well.
+		folder, name := filepath.Split(path)
+		if folder, err = filepath.EvalSymlinks(folder); err != nil {
+			return nil, fmt.Errorf("nothing was sent: %s can't be opened: %w", item.Path, err)
+		}
+		if isSecret(resolved, secrets) || isSecret(folder, secrets) {
+			return nil, fmt.Errorf("nothing was sent: %s belongs to C3's own keys and settings, and those never go to a chat", item.Path)
+		}
+		item.Path = resolved
+		if item.Name == "" {
+			item.Name = name // not what a link leads to
+		}
+	}
+	return media, nil
+}
+
+// c3Secrets returns C3's config folder, with the bot token, the folder of its key
+// to T3, all that is in the two or linked from there, and the channels' keys.
+func c3Secrets() ([]os.FileInfo, error) {
 	config, err := mappings.DefaultPath()
 	if err != nil {
 		return nil, err
@@ -25,50 +77,46 @@ func secretFolders() ([]string, error) {
 		}
 		state = filepath.Join(home, ".local", "state")
 	}
-	return []string{filepath.Dir(config), filepath.Join(state, "c3", "t3")}, nil
-}
-
-// refuseSecretMedia fails when an item's file is in one of C3's own secret
-// folders, whatever links lead there. An agent can be talked into sending a
-// file, and a key in a chat gives away the bot or the machine's agents.
-func refuseSecretMedia(media []c3types.MediaItem) error {
-	for _, item := range media {
-		if item.Path == "" {
-			continue
-		}
-		absolute, err := filepath.Abs(item.Path)
-		if err == nil {
-			absolute, err = filepath.EvalSymlinks(absolute)
-		}
-		if errors.Is(err, os.ErrNotExist) {
-			continue // the channel says so
-		}
-		folders, foldersErr := secretFolders()
-		if err = errors.Join(err, foldersErr); err != nil {
-			return fmt.Errorf("nothing was sent: C3 can't tell which file %s is: %w", item.Path, err)
-		}
-		for _, folder := range folders {
-			if isInside(absolute, folder) {
-				return fmt.Errorf("nothing was sent: %s is in %s, where C3 keeps its own keys and settings, and those never go to a chat", item.Path, folder)
-			}
-		}
-	}
-	return nil
-}
-
-// isInside compares the folders themselves, not their names: one folder can be
-// written in two ways, as by another case on macOS.
-func isInside(resolved, folder string) bool {
-	secret, err := os.Stat(folder)
+	paths, err := channel.SecretFiles()
 	if err != nil {
-		return false // no folder, nothing in it
+		return nil, err
 	}
-	for path := resolved; ; path = filepath.Dir(path) {
-		if info, err := os.Stat(path); err == nil && os.SameFile(info, secret) {
+	for _, folder := range []string{filepath.Dir(config), filepath.Join(state, "c3", "t3")} {
+		if real, err := filepath.EvalSymlinks(folder); err == nil {
+			folder = real // WalkDir doesn't follow a link, not even here
+		}
+		err := filepath.WalkDir(folder, func(path string, _ fs.DirEntry, err error) error {
+			if paths = append(paths, path); errors.Is(err, fs.ErrPermission) {
+				return nil // C3 can't open it either
+			}
+			return err
+		})
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	secrets := []os.FileInfo{}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err == nil {
+			secrets = append(secrets, info)
+		} else if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
+			return nil, err
+		}
+	}
+	return secrets, nil
+}
+
+// isSecret compares the files themselves, path's and those of the folders it is
+// in: one file can have two names, and one folder two spellings, as on macOS.
+func isSecret(path string, secrets []os.FileInfo) bool {
+	for {
+		if info, err := os.Stat(path); err == nil && slices.ContainsFunc(secrets, func(secret os.FileInfo) bool { return os.SameFile(info, secret) }) {
 			return true
 		}
 		if path == filepath.Dir(path) {
 			return false
 		}
+		path = filepath.Dir(path)
 	}
 }
