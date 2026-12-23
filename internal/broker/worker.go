@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,14 +40,21 @@ const (
 	JobAttemptWake
 	JobAttemptResult
 	JobAttemptAdopt
+	JobHolderDeath
 	JobUpload // upload.go: store one selection of uploaded files, and say whether it is
 )
+
+type holderDeathJob struct {
+	Dead   *Stub
+	Reason string
+}
 
 // Job is one unit of work for a route worker. Exactly one of the payload
 // fields is set based on Kind.
 type Job struct {
 	AttemptResult    *attemptResultJob
 	AttemptAdopt     *attemptAdoptJob
+	HolderDeath      *holderDeathJob
 	Kind             JobKind
 	Inbound          *c3types.Inbound
 	source           *intake.Source
@@ -202,6 +210,8 @@ type ConsumeJob struct {
 type OutboundJob struct {
 	Tool     string
 	Args     map[string]any
+	Owner    *Stub     // the session that called the tool
+	CalledAt time.Time // when its call reached the broker
 	ResultCh chan<- OutboundResult
 }
 
@@ -225,7 +235,8 @@ type RouteWorker struct {
 	attemptWritten     chan attemptWriteResult
 	attemptTick        *time.Ticker
 	attemptC           <-chan time.Time
-	shadowConsumeToken string // token already selected by takeCoveredByPush
+	attemptRetry       <-chan time.Time // the queue could not be read to start an attempt
+	shadowConsumeToken string           // token already selected by takeCoveredByPush
 
 	key     RouteKey
 	queue   chan Job
@@ -262,9 +273,10 @@ type RouteWorker struct {
 	// the worker's single run goroutine (flushInbounds), so it needs no lock.
 	dedup *deliveredDedup
 
-	// pendingAck retains discrete sources until fetched or receipt-confirmed;
-	// legacy acks keep this net until holder death. Outbound activity proves nothing
-	// about any particular inbound. Worker goroutine owns this bounded tracker.
+	// pendingAck retains discrete sources until fetched or receipt-confirmed.
+	// A session without receipts keeps them until it replies on this route
+	// (retireAnswered) or dies. No other outbound proves anything about a
+	// particular inbound. Worker goroutine owns this bounded tracker.
 	pendingAck []pendingDelivery
 
 	// coveredByPush records, per live push, the durable queue lines that push
@@ -415,11 +427,7 @@ func (w *RouteWorker) run(ctx context.Context) {
 	// Ensure the typing ticker is stopped on any exit (ctx cancel, idle,
 	// release, queue close) so it never leaks past the worker's life.
 	defer w.disarmTyping()
-	defer func() {
-		if w.attemptTick != nil {
-			w.attemptTick.Stop()
-		}
-	}()
+	defer w.disableAttemptTimer()
 
 	var debBuf []inboundOccurrence
 	var debTimer *time.Timer
@@ -475,7 +483,7 @@ func (w *RouteWorker) run(ctx context.Context) {
 			return
 		case <-idleTimer.C:
 			flushDeb()
-			if w.broker != nil && len(w.openAttempts()) > 0 {
+			if w.broker != nil && (len(w.openAttempts()) > 0 || w.awaitsReply()) {
 				resetIdle()
 				continue
 			}
@@ -484,6 +492,8 @@ func (w *RouteWorker) run(ctx context.Context) {
 			// flushDeb resets idle AFTER the (possibly long) flush — see its body.
 			flushDeb()
 		case <-w.attemptC:
+			w.tickAttempt(ctx)
+		case <-w.attemptRetry:
 			w.tickAttempt(ctx)
 		case result := <-w.attemptWritten:
 			if result.Err != nil {
@@ -505,7 +515,6 @@ func (w *RouteWorker) run(ctx context.Context) {
 			resetIdle()
 			switch job.Kind {
 			case JobAttemptWake:
-				w.enableAttemptTimer()
 				w.tickAttempt(ctx)
 			case JobAttemptResult:
 				w.handleAttemptResult(job.AttemptResult)
@@ -513,6 +522,10 @@ func (w *RouteWorker) run(ctx context.Context) {
 			case JobAttemptAdopt:
 				w.adoptAttempt(job.AttemptAdopt)
 				w.scheduleAttempt(ctx, false)
+			case JobHolderDeath:
+				if job.HolderDeath != nil {
+					w.flushPendingAckFor(job.HolderDeath.Dead, job.HolderDeath.Reason)
+				}
 
 			case JobInbound:
 				if job.Inbound == nil {
@@ -650,13 +663,15 @@ func (w *RouteWorker) flushOccurrences(ctx context.Context, occurrences []inboun
 				n++
 			}
 		}
-		w.flushMessageOccurrences(ctx, occurrences[:n], false)
+		w.flushMessageOccurrences(ctx, occurrences[:n], false, w.resender())
 		occurrences = occurrences[n:]
 	}
 }
 
 // Converted events already passed plugins and must not consume a legacy probe.
-func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences []inboundOccurrence, convertedEvent bool) {
+// resender names who sends a message again that could not be stored, so that it
+// must not go to the session before that; "" when nobody does.
+func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences []inboundOccurrence, convertedEvent bool, resender string) {
 	batch := make([]*c3types.Inbound, len(occurrences))
 	sources := make(map[*c3types.Inbound]*intake.Source, len(occurrences))
 	states := make(map[*c3types.Inbound]intake.AttachmentsState, len(occurrences))
@@ -669,7 +684,6 @@ func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences [
 		if w.broker != nil {
 			s, _ := w.broker.Routes.Holder(w.key)
 			if s.negotiated() {
-				w.enableAttemptTimer()
 				w.scheduleAttempt(ctx, true)
 			} else {
 				w.broker.evaluateNotices(w.key, true)
@@ -744,8 +758,11 @@ func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences [
 	// below covers. Channel MessageIDs are not sufficient because an edit reuses
 	// one while creating a distinct durable line.
 	var deliveryIDs []string
-	var deliverySources []inboundOccurrence
+	var deliverySources, unstored []inboundOccurrence
 	if w.broker != nil && w.broker.Queue != nil {
+		// Rebuild deliveryBatch from messages actually persisted, so that deduped
+		// replays are never live-pushed, nor failed appends that come again.
+		persistedBatch := make([]*c3types.Inbound, 0, len(deliveryBatch))
 		qrk := queueRouteKey(w.key)
 		for _, in := range batch {
 			// Dedup the at-least-once REPLAY a crash-mid-consume can produce
@@ -784,8 +801,8 @@ func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences [
 					w.noteEventStorageFailure(err)
 					continue
 				}
-				log.Printf("queue append FAIL chan=%s chat=%d topic=%s msg=%d: %v — offset will NOT advance; Telegram redelivers — %s",
-					w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, err, fallbackSummary(in))
+				log.Printf("queue append FAIL chan=%s chat=%d topic=%s msg=%d: %v — resender=%q — %s",
+					w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, err, resender, fallbackSummary(in))
 				// C2: do NOT record the id as seen — the Append failed, so a later
 				// Telegram redelivery of this same message_id must be allowed to
 				// persist (not dedup-suppressed and lost). markPersisted is
@@ -802,7 +819,12 @@ func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences [
 				// Best-effort Telegram notice (spec Error-handling: disk-full =
 				// persist failure → log + best-effort Telegram notice). Cooldown'd
 				// via the existing fallback tracker so a stuck disk doesn't spam.
-				w.notePersistFailure(in)
+				w.notePersistFailure(resender)
+				if resender == "" && !isPendingVoice {
+					// The live session is this message's only chance.
+					persistedBatch = append(persistedBatch, in)
+					unstored = append(unstored, occurrence(in, sources[in], states[in]))
+				}
 				continue
 			}
 			if persisted, ok := w.queuedRecord(qrk, recordID); ok {
@@ -831,10 +853,13 @@ func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences [
 				echo := w.reserveVoiceReadback()
 				w.enqueueVoiceReadback(ctx, in, "", plan.initialNotice, echo)
 			}
+			persistedBatch = append(persistedBatch, in)
 			deliveryAppended++
 			deliveryIDs = append(deliveryIDs, recordID)
 			deliverySources = append(deliverySources, occurrence(in, sources[in], states[in]))
 		}
+		deliveryBatch = persistedBatch
+		deliverySources = append(deliverySources, unstored...) // last: deliveryIDs names only the stored ones
 	} else if w.broker != nil {
 		if convertedEvent {
 			w.noteEventStorageFailure(fmt.Errorf("durable queue unavailable"))
@@ -1323,7 +1348,6 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		holder, claimed = nil, false
 	}
 	if holder.negotiated() && !in.IsEvent() {
-		w.enableAttemptTimer()
 		w.scheduleAttempt(ctx, true)
 		return
 	}
@@ -1341,7 +1365,7 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 			holder.CLI, holder.PID)
 		w.broker.Routes.Release(w.key, holder.ConnID)
 		// Restore any earlier unconfirmed deliveries from this dead holder.
-		w.flushPendingAck("The session exited")
+		w.flushPendingAckFor(holder, "The session exited")
 		claimed = false
 		holder = nil
 	}
@@ -1461,6 +1485,7 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		if in.IsEvent() && !eventPushRenders(holder) && w.convertEvent(ctx, in) {
 			return
 		}
+		sentAt := time.Now() // before the write: the session may answer at once
 		err := conn.WriteJSON(ipc.InboundMsg{
 			Op: ipc.OpInbound, Inbound: w.broker.markGuest(*in), Covered: covered, Pending: pending,
 			DeliveryToken: deliveryToken, RecordIDs: coveredIDs,
@@ -1520,7 +1545,7 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		// Track discrete sources until this delivery token is confirmed, so holder
 		// death can restore them. Events are never queued or recovery-tracked.
 		if !in.IsEvent() && len(sources) > 0 {
-			w.trackPendingOccurrences(sources, coveredIDs...)
+			w.trackPendingOccurrencesFor(holder, sentAt, sources, coveredIDs...)
 		}
 		return
 	}
@@ -1556,7 +1581,7 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 				}
 				if _, err := w.broker.Queue.AppendTrackedIntake(queueRouteKey(w.key), source.Inbound, source.source, source.attachmentsState); err != nil {
 					w.markPersistFailed(source.Inbound)
-					w.notePersistFailure(source.Inbound)
+					w.notePersistFailure(w.resender())
 				} else {
 					w.markPersisted(source.Inbound)
 					if w.dedup != nil {
@@ -1653,11 +1678,25 @@ func (w *RouteWorker) markPersistFailed(in *c3types.Inbound) {
 // notePersistFailure sends ONE best-effort, cooldown'd Telegram notice when a
 // durable Append fails (spec Error-handling: "Disk full on append: treat as
 // persist failure → do not advance offset → Telegram retains → log + (best-
-// effort) Telegram notice"). The offset non-advance + Telegram retention is the
-// real safety net; this notice just tells the human why a message seems stuck.
+// effort) Telegram notice"). A message that comes again is safe with its source,
+// and the notice only says why it seems stuck. The web chat and boards don't send
+// it again: at best a live session has it.
 // Reuses the existing fallback cooldown so a stuck disk does not spam the topic.
-func (w *RouteWorker) notePersistFailure(in *c3types.Inbound) {
-	w.noteStorageFailure("⚠️ Could not persist a received message (storage error) — it was NOT lost; Telegram will redeliver it. Check the broker host's disk.")
+func (w *RouteWorker) notePersistFailure(resender string) {
+	if resender == "" {
+		w.noteStorageFailure("⚠️ Could not persist a received message (storage error). If the session doesn't answer it, send it again. Check the broker host's disk.")
+		return
+	}
+	w.noteStorageFailure("⚠️ Could not persist a received message (storage error) — it was NOT lost; " + resender + " will redeliver it. Check the broker host's disk.")
+}
+
+// resender names who sends the route's ordinary messages again; see
+// flushMessageOccurrences.
+func (w *RouteWorker) resender() string {
+	if w.key.Channel == "telegram" {
+		return "Telegram"
+	}
+	return ""
 }
 
 func (w *RouteWorker) noteStorageFailure(text string) {
@@ -2168,7 +2207,6 @@ func (w *RouteWorker) handleBacklog(ctx context.Context, job *BacklogJob) {
 		return
 	}
 	if w.routeNegotiated() {
-		w.enableAttemptTimer()
 		w.scheduleAttempt(ctx, false)
 		rows, err := w.visibleAttemptRows(-1)
 		var preview []c3types.Inbound
@@ -2692,6 +2730,7 @@ func (w *RouteWorker) dispatchOutbound(_ context.Context, job *OutboundJob) {
 			if holder, ok := w.broker.Routes.Holder(w.key); ok {
 				holder.MarkReplied(w.key)
 			}
+			w.retireAnswered(job)
 			w.disarmTyping()
 		} else if holder, ok := w.broker.Routes.Holder(w.key); ok {
 			w.armTyping(holder)
@@ -2754,11 +2793,66 @@ func (w *RouteWorker) disarmTyping() {
 // pushes (oldest dropped + logged past the cap). See the pendingAck field and
 // flushPendingAck.
 type pendingDelivery struct {
-	ids     []string // durable identities parallel to sources
+	owner   *Stub     // the session it went to (nil = untagged / match any)
+	sentAt  time.Time // just before it went out
+	ids     []string  // durable identities parallel to sources
 	sources []inboundOccurrence
 }
 
+// sameProcess reports whether two stubs are connections of one adapter process.
+// A reconnect or an upgrade gives a session a new stub, and sometimes a new
+// CWD, but never a new PID.
+func sameProcess(a, b *Stub) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a == b || completeIdentity(a.CLI, a.PID) && a.CLI == b.CLI && a.PID == b.PID
+}
+
+// lacksReceipts reports whether nothing ever tells that this session read a
+// message it was sent.
+func (s *Stub) lacksReceipts() bool { return !s.ReceiptConfirming && !s.negotiated() }
+
+// retireAnswered drops the deliveries that a successful reply handles, so that
+// they don't come back when the session ends. Only for sessions without
+// receipts, and only what was sent to that session before it called: the
+// delivery with the message in reply_to, or without a reply_to all of them.
+func (w *RouteWorker) retireAnswered(job *OutboundJob) {
+	if holder, _ := w.broker.Routes.Holder(w.key); !sameProcess(holder, job.Owner) {
+		return
+	}
+	var replyTo int64
+	if id := argInt64Ptr(job.Args, "reply_to"); id != nil {
+		replyTo = *id
+	}
+	w.pendingAck = slices.DeleteFunc(w.pendingAck, func(p pendingDelivery) bool {
+		if !sameProcess(p.owner, job.Owner) || !p.owner.lacksReceipts() || p.sentAt.After(job.CalledAt) {
+			return false
+		}
+		return replyTo == 0 || slices.ContainsFunc(p.sources, func(s inboundOccurrence) bool { return s.MessageID == replyTo })
+	})
+}
+
+// awaitsReply reports whether the route's living holder has deliveries that only
+// its reply or its death settles; the worker must not end before that. It first
+// restores the deliveries of a session that died without the broker noticing.
+func (w *RouteWorker) awaitsReply() bool {
+	for _, p := range slices.Clone(w.pendingAck) {
+		if p.owner != nil && !p.owner.IsAlive() {
+			w.flushPendingAckFor(p.owner, "The session exited")
+		}
+	}
+	holder, _ := w.broker.Routes.Holder(w.key)
+	return slices.ContainsFunc(w.pendingAck, func(p pendingDelivery) bool {
+		return sameProcess(p.owner, holder) && p.owner.lacksReceipts()
+	})
+}
+
 func (w *RouteWorker) trackPendingOccurrences(sources []inboundOccurrence, ids ...string) {
+	w.trackPendingOccurrencesFor(nil, time.Time{}, sources, ids...)
+}
+
+func (w *RouteWorker) trackPendingOccurrencesFor(owner *Stub, sentAt time.Time, sources []inboundOccurrence, ids ...string) {
 	discrete := make([]inboundOccurrence, 0, len(sources))
 	var recordIDs []string
 	for i, source := range sources {
@@ -2774,7 +2868,7 @@ func (w *RouteWorker) trackPendingOccurrences(sources []inboundOccurrence, ids .
 	if len(discrete) == 0 {
 		return
 	}
-	w.pendingAck = append(w.pendingAck, pendingDelivery{ids: recordIDs, sources: discrete})
+	w.pendingAck = append(w.pendingAck, pendingDelivery{owner: owner, sentAt: sentAt, ids: recordIDs, sources: discrete})
 	if over := len(w.pendingAck) - maxPendingAck; over > 0 {
 		log.Printf("pendingAck chan=%s chat=%d topic=%s: over cap, dropping %d oldest tracked delivery(ies)",
 			w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), over)
@@ -2782,23 +2876,62 @@ func (w *RouteWorker) trackPendingOccurrences(sources []inboundOccurrence, ids .
 	}
 }
 
+// notifyHolderDeath asks an existing route worker to flush unconfirmed legacy
+// deliveries left behind by a confirmed-dead holder.
+func (b *Broker) notifyHolderDeath(key RouteKey, dead *Stub) {
+	if b == nil || b.Workers == nil {
+		return
+	}
+	b.Workers.SubmitIfRunning(key, Job{
+		Kind:        JobHolderDeath,
+		HolderDeath: &holderDeathJob{Dead: dead, Reason: "The session exited"},
+	})
+}
+
 // flushPendingAck re-queues every inbound that was delivered to a now-dead holder
 // but never handled, then posts one notice to the topic so the operator is told.
 // Receipt-confirmed and explicitly fetched rows have already retired their
-// entries; legacy blind acks retain entries so only missing rows are restored. Called ONLY on confirmed holder death, so it never
-// fires for a merely-slow live session. No-op when nothing is tracked.
+// entries, and a session without receipts retires them with its reply; legacy blind
+// acks retain entries so only missing rows are restored. Called ONLY on confirmed
+// holder death, so it never fires for a merely-slow live session. No-op when
+// nothing is tracked.
 func (w *RouteWorker) flushPendingAck(reason string) {
-	w.shadowHolderDeath()
-	// The holder is confirmed dead, so none of its outstanding push records may
-	// bleed into a replacement holder. Clear them even when pendingAck is empty
-	// (confirmed receipts may already have emptied the recovery tracker).
-	w.coveredByPush = nil
-	w.coveredOrder = nil
+	w.flushPendingAckFor(nil, reason)
+}
+
+// flushPendingAckFor does that for the deliveries of one dead session, over all
+// its connections; nil takes every delivery.
+func (w *RouteWorker) flushPendingAckFor(dead *Stub, reason string) {
+	replaced := false
+	if dead != nil && w.broker != nil {
+		if cur, ok := w.broker.Routes.Holder(w.key); ok && cur != dead && cur.IsAlive() {
+			replaced = true
+		}
+	}
+	if !replaced {
+		w.shadowHolderDeath()
+		// The holder is confirmed dead, so none of its outstanding push records may
+		// bleed into a replacement holder. Clear them even when pendingAck is empty
+		// (confirmed receipts may already have emptied the recovery tracker).
+		w.coveredByPush = nil
+		w.coveredOrder = nil
+		w.disarmTyping()
+	}
 	if len(w.pendingAck) == 0 {
 		return
 	}
-	lost := w.pendingAck
-	w.pendingAck = nil
+	var lost, kept []pendingDelivery
+	for _, p := range w.pendingAck {
+		if dead == nil || p.owner == nil || sameProcess(p.owner, dead) {
+			lost = append(lost, p)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	if len(lost) == 0 {
+		return
+	}
+	w.pendingAck = kept
 	lostRows := 0
 	for _, sources := range lost {
 		lostRows += len(sources.sources)
@@ -2807,7 +2940,7 @@ func (w *RouteWorker) flushPendingAck(reason string) {
 	if w.broker != nil && w.broker.Queue != nil {
 		rows, err := w.broker.Queue.PeekTracked(queueRouteKey(w.key), -1)
 		if err != nil {
-			w.pendingAck = lost
+			w.pendingAck = append(lost, kept...)
 			log.Printf("pendingAck recovery read failed: %v", err)
 			return
 		}
@@ -2879,7 +3012,7 @@ func (w *RouteWorker) pulseTyping(_ context.Context) {
 	// pushes it never handled, re-queue them + notify now rather than waiting for
 	// the next inbound to detect the dead claim.
 	if holder, ok := w.broker.Routes.Holder(w.key); ok && !holder.IsAlive() {
-		w.flushPendingAck("The session exited")
+		w.flushPendingAckFor(holder, "The session exited")
 		w.disarmTyping()
 		return
 	}

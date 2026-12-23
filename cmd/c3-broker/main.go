@@ -598,11 +598,63 @@ func runDaemon() (err error) {
 
 	br := broker.New(mf)
 
-	// Register builtin plugins BEFORE channels start emitting inbound, so the
-	// plugin pipeline is ready when first messages arrive.
+	// Register builtin plugins BEFORE listening or starting channels, so the
+	// plugin pipeline is ready when first requests or messages arrive.
 	if err := br.RegisterBuiltinPlugins(builtinPlugins); err != nil {
+		br.Shutdown()
 		return fmt.Errorf("register plugins: %w", err)
 	}
+
+	sigC := make(chan os.Signal, 1)
+	signal.Notify(sigC, append([]os.Signal{syscall.SIGTERM, syscall.SIGINT}, osutil.ReloadSignals()...)...)
+	intent := newRestartIntent()
+	defer intent.stop()
+	requestRestart := func() {
+		intent.request(br.BeginControlledRestart, controlledRestartWatchdog, func() {
+			log.Print(controlledRestartWatchdogText)
+			os.Exit(exitOK)
+		})
+	}
+	br.RestartRequested = requestRestart
+
+	// Bind the socket before writing caps, health, or starting channels/voice
+	// recovery so a losing sibling exits without touching the winner's files
+	// or polling Telegram.
+	sockPath, err := broker.SocketPath()
+	if err != nil {
+		br.Shutdown()
+		return fmt.Errorf("resolve broker socket: %w", err)
+	}
+	srv, err := broker.Bind(sockPath, br)
+	if err != nil {
+		br.Shutdown()
+		// Sibling broker already serving the socket — same silent exit as
+		// flock collision. 2026-05-09: prevents the
+		// two-brokers-overlapping-on-the-socket bug after a restart race.
+		if errors.Is(err, broker.ErrSiblingListening) {
+			fmt.Fprintf(os.Stderr, "c3-broker: %v — exiting silently\n", err)
+			return nil
+		}
+		return fmt.Errorf("listen on socket: %w", err)
+	}
+
+	// Capability marker: tells `/c3:reload-config` we support SIGHUP-driven
+	// config reload. Old brokers (pre-2026-05-15) lack this file and the
+	// slash command refuses to fire — sending SIGHUP to a broker without
+	// a handler terminates it (Go default) and indirectly kills the MCP
+	// adapter via CC's recycle behavior. Rewritten on every startup;
+	// removed at clean shutdown so a stale file from a crashed broker
+	// doesn't falsely advertise capabilities for a future older broker.
+	capsPath, err := broker.CapsFilePath()
+	if err != nil {
+		srv.Stop()
+		br.Shutdown()
+		return fmt.Errorf("resolve broker capabilities file: %w", err)
+	}
+	if err := os.WriteFile(capsPath, []byte("sighup-reload\npair-mode-start\n"), 0600); err != nil {
+		log.Printf("warn: write caps file %s: %v", capsPath, err)
+	}
+	defer os.Remove(capsPath)
 
 	// One-time startup write of the connectivity status file the Claude Code
 	// status line reads. At boot lastHealth is empty ⇒ writes "{}", which
@@ -625,24 +677,13 @@ func runDaemon() (err error) {
 	// keyboards, so an ask can't leak or leave a tappable keyboard past the
 	// adapter's answer timeout (FIX-1). Exits on br.Shutdown() (ctx cancel).
 	br.StartAskReaper()
-
-	sigC := make(chan os.Signal, 1)
-	signal.Notify(sigC, append([]os.Signal{syscall.SIGTERM, syscall.SIGINT}, osutil.ReloadSignals()...)...)
-	intent := newRestartIntent()
-	defer intent.stop()
-	requestRestart := func() {
-		intent.request(br.BeginControlledRestart, controlledRestartWatchdog, func() {
-			log.Print(controlledRestartWatchdogText)
-			os.Exit(exitOK)
-		})
-	}
-	br.RestartRequested = requestRestart
 	br.StartUpdateChecker(requestRestart)
 
 	registerConfiguredChannels(br, mf,
 		func() channel.Channel { return telegram.New() },
 		func() channel.Channel { return webchannel.New() },
 	)
+	srv.Serve()
 
 	// Default-deny posture (TODO #1): if no users are allowlisted yet,
 	// auto-arm DM pairing so the operator can register their account
@@ -653,38 +694,6 @@ func runDaemon() (err error) {
 		fmt.Fprintf(os.Stderr,
 			"c3-broker: PAIRING — send `%s` to your bot within %v to pair (DM)\n",
 			code, broker.PairTTL)
-	}
-
-	// Capability marker: tells `/c3:reload-config` we support SIGHUP-driven
-	// config reload. Old brokers (pre-2026-05-15) lack this file and the
-	// slash command refuses to fire — sending SIGHUP to a broker without
-	// a handler terminates it (Go default) and indirectly kills the MCP
-	// adapter via CC's recycle behavior. Rewritten on every startup;
-	// removed at clean shutdown so a stale file from a crashed broker
-	// doesn't falsely advertise capabilities for a future older broker.
-	capsPath, err := broker.CapsFilePath()
-	if err != nil {
-		return fmt.Errorf("resolve broker capabilities file: %w", err)
-	}
-	if err := os.WriteFile(capsPath, []byte("sighup-reload\npair-mode-start\n"), 0600); err != nil {
-		log.Printf("warn: write caps file %s: %v", capsPath, err)
-	}
-	defer os.Remove(capsPath)
-
-	sockPath, err := broker.SocketPath()
-	if err != nil {
-		return fmt.Errorf("resolve broker socket: %w", err)
-	}
-	srv, err := broker.Listen(sockPath, br)
-	if err != nil {
-		// Sibling broker already serving the socket — same silent exit as
-		// flock collision. 2026-05-09: prevents the
-		// two-brokers-overlapping-on-the-socket bug after a restart race.
-		if errors.Is(err, broker.ErrSiblingListening) {
-			fmt.Fprintf(os.Stderr, "c3-broker: %v — exiting silently\n", err)
-			return nil
-		}
-		return fmt.Errorf("listen on socket: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "c3-broker: listening on %s (pid %d)\n", sockPath, os.Getpid())
 	br.RestartT3Adapter() // it connects to the socket

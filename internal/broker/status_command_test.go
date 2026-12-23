@@ -30,6 +30,10 @@ func TestHandleCommand_StatusInTopic(t *testing.T) {
 	if !strings.Contains(reply, "1 queued") {
 		t.Errorf("in-topic status = %q, want '1 queued'", reply)
 	}
+	replies := fc.sendRepliesSnapshot()
+	if len(replies) == 0 || replies[len(replies)-1].Markup != c3types.MarkupNone {
+		t.Fatalf("in-topic /status Markup = %q, want %q", replies[len(replies)-1].Markup, c3types.MarkupNone)
+	}
 }
 
 func TestHandleCommand_GlobalInDM(t *testing.T) {
@@ -51,6 +55,10 @@ func TestHandleCommand_GlobalInDM(t *testing.T) {
 	}
 	if !strings.Contains(reply, "Broker up") {
 		t.Errorf("global status = %q, want 'Broker up'", reply)
+	}
+	replies := fc.sendRepliesSnapshot()
+	if len(replies) == 0 || replies[len(replies)-1].Markup != c3types.MarkupNone {
+		t.Fatalf("global /status Markup = %q, want %q", replies[len(replies)-1].Markup, c3types.MarkupNone)
 	}
 }
 

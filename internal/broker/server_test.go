@@ -11,12 +11,12 @@ import (
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
-func TestServer_AcceptsAndHandlesHello(t *testing.T) {
+func TestServer_AnswersOnceItServes(t *testing.T) {
 	dir := t.TempDir()
 	sockPath := filepath.Join(dir, "test.sock")
 
 	b := newTestBroker(t, &mappings.MappingsFile{SchemaVersion: 1})
-	srv, err := Listen(sockPath, b)
+	srv, err := Bind(sockPath, b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +32,11 @@ func TestServer_AcceptsAndHandlesHello(t *testing.T) {
 	if err := conn.WriteJSON(ipc.HelloMsg{Build: "test", Op: ipc.OpHello, CLI: "claude", PID: 1, CWD: "/x"}); err != nil {
 		t.Fatal(err)
 	}
+	c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if raw, err := conn.ReadFrame(); err == nil {
+		t.Fatalf("answered before Serve: %s", raw)
+	}
+	srv.Serve()
 	c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	raw, err := conn.ReadFrame()
 	if err != nil {

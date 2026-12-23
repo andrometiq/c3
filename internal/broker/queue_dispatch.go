@@ -188,13 +188,11 @@ func (b *Broker) fetchSelectedRoutes(stub *Stub, req ipc.FetchQueueReq, routes [
 		}
 		res, err := b.fetchHeldRoute(stub, route, req, limit, frameReserve, group)
 		if res.SkipReason != "" {
-			pending, _ := b.Queue.Pending(queueRouteKey(route))
-			resp.Remaining += pending
+			resp.Remaining += b.Queue.StatusFor(queueRouteKey(route)).Pending
 			log.Printf("fetch_queue conn=%d: SKIPPED route %s: %s", stub.ConnID, b.routeLabel(route), res.SkipReason)
 			if readyPrefix {
 				for _, pendingRoute := range routes[routeIndex+1:] {
-					pending, _ := b.Queue.Pending(queueRouteKey(pendingRoute))
-					resp.Remaining += pending
+					resp.Remaining += b.Queue.StatusFor(queueRouteKey(pendingRoute)).Pending
 				}
 				break
 			}
@@ -210,8 +208,7 @@ func (b *Broker) fetchSelectedRoutes(stub *Stub, req ipc.FetchQueueReq, routes [
 				// adapter discards. Report a partial batch with an honest remaining
 				// count so the next fetch retries this and later routes.
 				for _, pendingRoute := range routes[routeIndex:] {
-					pending, _ := b.Queue.Pending(queueRouteKey(pendingRoute))
-					resp.Remaining += pending
+					resp.Remaining += b.Queue.StatusFor(queueRouteKey(pendingRoute)).Pending
 				}
 				log.Printf("fetch_queue conn=%d: partial multi-route result after %d message(s): route %s failed: %v",
 					stub.ConnID, len(resp.Messages), routeKeyStr(route), err)
@@ -234,8 +231,7 @@ func (b *Broker) fetchSelectedRoutes(stub *Stub, req ipc.FetchQueueReq, routes [
 		if readyPrefix && res.Remaining > 0 {
 			resp.BlockedOn = res.BlockedOn
 			for _, pendingRoute := range routes[routeIndex+1:] {
-				pending, _ := b.Queue.Pending(queueRouteKey(pendingRoute))
-				resp.Remaining += pending
+				resp.Remaining += b.Queue.StatusFor(queueRouteKey(pendingRoute)).Pending
 			}
 			break
 		}

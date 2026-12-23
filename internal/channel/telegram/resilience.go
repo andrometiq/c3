@@ -360,22 +360,36 @@ func (b *authBreaker) Consec() int {
 	return b.consec
 }
 
-// recordOutboundErr classifies an outbound call's error and feeds the auth
-// breaker. Called from every Send/Edit/React/etc. on err. Logs loud on
-// permanent (401/403/4xx) so the user sees the underlying problem; transient
-// errors are quieter (the agent already sees them surface as tool errors).
-//
-// 429 retry_after is logged but NOT auto-retried at this layer — the agent
-// can decide whether to retry based on the error.
-func (c *Channel) recordOutboundErr(err error) {
+// isUnauthorizedError reports whether err is a typed Telegram HTTP 401.
+// Only 401 indicates a revoked or invalid bot token; routine 400/403/404
+// errors must not trip the channel-wide auth breaker.
+func isUnauthorizedError(err error) bool {
+	var tg *gotgbot.TelegramError
+	return errors.As(err, &tg) && tg.Code == 401
+}
+
+// recordOutboundErr classifies an outbound call's error, feeds the auth
+// breaker on HTTP 401, and pauses the chat on HTTP 429 retry_after. chatID is 0
+// for a call that goes to no chat (fetching a file). Its 429 pauses no sends:
+// Telegram's answer doesn't say that it means them.
+func (c *Channel) recordOutboundErr(chatID int64, err error) {
 	class, retryAfter := classifyError(err)
 	switch class {
 	case errClassPermanent:
-		tripped := c.authBrk.RecordFail()
-		c.logf("telegram: outbound permanent error (consec=%d, tripped=%v): %v",
-			c.authBrk.Consec(), tripped, err)
+		if isUnauthorizedError(err) && c.authBrk != nil {
+			tripped := c.authBrk.RecordFail()
+			c.logf("telegram: outbound 401 unauthorized (consec=%d, tripped=%v): %v",
+				c.authBrk.Consec(), tripped, err)
+		} else {
+			c.logf("telegram: outbound permanent error: %v", err)
+		}
 	case errClassRateLimited:
-		c.host.Logf("telegram: outbound 429 rate-limited; retry_after=%ds", retryAfter)
+		if retryAfter > 0 && c.rate != nil {
+			c.rate.pause(chatID, min(time.Duration(retryAfter)*time.Second, time.Minute))
+		}
+		if c.host != nil {
+			c.host.Logf("telegram: outbound 429 rate-limited; retry_after=%ds", retryAfter)
+		}
 	case errClassConflict:
 		c.logf("telegram: outbound 409 CONFLICT (unexpected on outbound): %v", err)
 	}

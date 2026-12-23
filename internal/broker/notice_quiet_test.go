@@ -130,7 +130,7 @@ func TestQuietHeldSuppressionDoesNotSilenceStorageOrDegradedWarnings(t *testing.
 	t.Cleanup(w.Stop)
 	b.HeldNotices.reserveHeld(key)
 	in := inboundOn(key.ChatID, &key.TopicID, 1, "test")
-	w.notePersistFailure(in)
+	w.notePersistFailure(w.resender())
 	if got := fc.sendRepliesSnapshot(); len(got) != 1 || !strings.Contains(got[0].Text, "storage error") || strings.Contains(got[0].Text, "nothing lost") {
 		t.Fatal(got)
 	}

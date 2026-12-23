@@ -689,7 +689,14 @@ live transport. Fetch is declared separately as `receipt` (successful matching
 host tool result) or `consume` (removed when returned, not proven displayed).
 Nothing weaker than the active connection's declared contract retires a row.
 Legacy recovery copies are separate from durable queue state and are never a
-second durability promise.
+second durability promise. For an adapter that sends no `render_state` in its hello
+(Grok, dcode), C3 keeps a copy of what the session acknowledged, at most the last
+32 deliveries per route, until the session answers or dies. A successful `reply` on
+that route drops the delivery that `reply_to` names, or without `reply_to`
+everything sent to the session there before the call. No other tool drops any. When
+the process ends first, the copies go back to the queue; a reconnect of the same
+process keeps them, a broker restart doesn't. After another session takes the
+topic, C3 keeps them for about a minute more.
 
 ### Capability offer, acceptance and confirmation (protocol v1)
 

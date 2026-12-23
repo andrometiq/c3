@@ -23,6 +23,7 @@ type routePresenceChange struct {
 	key   RouteKey
 	stub  *Stub
 	since time.Time
+	dead  *Stub // the dead holder a claim displaced
 }
 
 // NewRoutes returns an empty routes table.
@@ -106,7 +107,9 @@ func (r *Routes) Claim(key RouteKey, stub *Stub) (*Stub, bool) {
 		existing.invalidateClaim(key)
 		delete(r.m, key)
 		delete(r.claimedAt, key)
-		r.presenceChanged(key, nil, time.Time{})
+		if r.onChange != nil {
+			r.onChange(routePresenceChange{key: key, dead: existing})
+		}
 	}
 	since := time.Now().UTC()
 	r.m[key] = stub

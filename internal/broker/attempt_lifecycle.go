@@ -256,6 +256,24 @@ func (w *RouteWorker) enableAttemptTimer() {
 	}
 }
 
+func (w *RouteWorker) disableAttemptTimer() {
+	if w.attemptTick != nil {
+		w.attemptTick.Stop()
+		w.attemptTick = nil
+		w.attemptC = nil
+	}
+}
+
+// syncAttemptTimer runs the 100ms attempt ticker only while at least one
+// negotiated attempt is open on this route.
+func (w *RouteWorker) syncAttemptTimer() {
+	if w.broker != nil && len(w.openAttempts()) > 0 {
+		w.enableAttemptTimer()
+	} else {
+		w.disableAttemptTimer()
+	}
+}
+
 // Display uses the reusable bounded writer too, independent of the notice
 // cooldown. A confirmation refreshes age even when the semantic state is stable.
 func (w *RouteWorker) publishAttemptState(s *Stub) {

@@ -156,7 +156,7 @@ func (c *Channel) sendRich(args c3types.ReplyArgs) (int64, error) {
 		c.requestOptsFor("sendRichMessage"),
 	)
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return 0, fmt.Errorf("telegram: sendRichMessage: %w", err)
 	}
 	var res struct {
@@ -165,7 +165,7 @@ func (c *Channel) sendRich(args c3types.ReplyArgs) (int64, error) {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		// A success response we can't decode is still an error for the caller's
 		// fallback — record it so the breaker doesn't see a false success.
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return 0, fmt.Errorf("telegram: sendRichMessage: decode result: %w", err)
 	}
 	c.recordOutboundSuccess()
@@ -223,14 +223,14 @@ func (c *Channel) sendRichHTML(chatID int64, html string, topicID, replyTo *int6
 		c.requestOptsFor("sendRichMessage"),
 	)
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(chatID, err)
 		return 0, fmt.Errorf("telegram: sendRichMessage(html): %w", err)
 	}
 	var res struct {
 		MessageId int64 `json:"message_id"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(chatID, err)
 		return 0, fmt.Errorf("telegram: sendRichMessage(html): decode result: %w", err)
 	}
 	c.recordOutboundSuccess()

@@ -39,6 +39,25 @@ func restartSourceStore(t *testing.T, s *Store) *Store {
 	return next
 }
 
+// The session hook opens the queue only to count one topic's messages. Reading
+// every topic's file is for the broker's start.
+func TestNewStoreReadsNoQueueFiles(t *testing.T) {
+	s := newStore(t)
+	if _, err := s.AppendTrackedSource(RouteKey{Channel: "example", ChatID: -100}, msg(9, "hello"), testSource(1001)); err != nil {
+		t.Fatal(err)
+	}
+	next, err := NewStore(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.routeSources) != 0 {
+		t.Fatalf("read %d queue files", len(next.routeSources))
+	}
+	if err := next.RecoverOnStartup(); err != nil || len(next.routeSources) != 1 {
+		t.Fatalf("after the recovery: %d sources, %v", len(next.routeSources), err)
+	}
+}
+
 func TestSourcePersistsAcrossEnrichmentProjectionAndRestart(t *testing.T) {
 	s := newStore(t)
 	rk := RouteKey{Channel: "example", ChatID: -100}
@@ -191,5 +210,34 @@ func TestSourceOccurrenceKeyIncludesChannelChatAndNullableTopic(t *testing.T) {
 		if sourceJSON(t, row.Source) != sourceJSON(t, sources[i]) {
 			t.Fatalf("key conflated occurrence %d", i)
 		}
+	}
+}
+
+func TestFirstSource_DoesNotOpenSiblingRouteFiles(t *testing.T) {
+	s := newStore(t)
+	a := RouteKey{Channel: "example", ChatID: -100}
+	b := RouteKey{Channel: "example", ChatID: -200}
+	first := testSource(1001)
+	want := sourceJSON(t, first)
+	if err := s.Append(a, msg(9, "first"), first); err != nil {
+		t.Fatal(err)
+	}
+	// Remove route a's file outside Store so any disk scan of sibling .jsonl
+	// files misses it; an in-memory live-source index must still resolve it
+	// without opening route a's file.
+	if err := os.Remove(s.jsonlPath(a)); err != nil {
+		t.Fatal(err)
+	}
+	conflict := first.Clone()
+	conflict.Text = "changed"
+	if err := s.Append(b, msg(9, "second"), conflict); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.PeekTracked(b, -1)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%d err=%v", len(rows), err)
+	}
+	if got := sourceJSON(t, rows[0].Source); got != want {
+		t.Fatalf("source = %s; want %s (firstSource scanned disk instead of in-memory index)", got, want)
 	}
 }

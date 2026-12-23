@@ -1,10 +1,15 @@
 package telegram
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
+
+	"github.com/Andrometiq/c3/internal/channel"
 )
 
 // newChannelWithEndpoints is a tiny test helper: it builds a *Channel with a
@@ -281,5 +286,75 @@ func TestFileDownloadURL_FollowsFailover(t *testing.T) {
 	got := c.fileDownloadURL("v.mp4")
 	if !strings.HasPrefix(got, "https://b.example.com/file/botTOK/") {
 		t.Fatalf("download URL after failover = %q; want https://b.example.com base", got)
+	}
+}
+
+type optsCaptureBotClient struct {
+	mu    sync.Mutex
+	calls []struct {
+		method string
+		opts   *gotgbot.RequestOpts
+	}
+}
+
+func (o *optsCaptureBotClient) RequestWithContext(_ context.Context, _, method string, _ map[string]any, opts *gotgbot.RequestOpts) (json.RawMessage, error) {
+	o.mu.Lock()
+	o.calls = append(o.calls, struct {
+		method string
+		opts   *gotgbot.RequestOpts
+	}{method: method, opts: opts})
+	o.mu.Unlock()
+	if method == "stopPoll" {
+		return json.RawMessage(`{"id":"poll-1","question":"Q","options":[],"total_voter_count":0,"is_closed":true}`), nil
+	}
+	return json.RawMessage(`true`), nil
+}
+func (*optsCaptureBotClient) GetAPIURL(*gotgbot.RequestOpts) string               { return "" }
+func (*optsCaptureBotClient) FileURL(string, string, *gotgbot.RequestOpts) string { return "" }
+
+func TestFailover_CallbackAndStopPollUseActiveEndpoint(t *testing.T) {
+	const backup = "https://backup.example.com"
+	bc := &optsCaptureBotClient{}
+	c := &Channel{
+		bot:       &gotgbot.Bot{Token: "test", BotClient: bc},
+		host:      &fakeHost{decision: channel.GateInboundAllow},
+		endpoints: []string{"https://primary.example.com", backup},
+		rate:      newRateLimiter(),
+		sentPolls: newSentPollMap(10),
+		ctx:       context.Background(),
+	}
+	c.activeEndpoint.Store(1)
+
+	if err := c.AnswerCallback("cb-perm", "Allowed", false); err != nil {
+		t.Fatalf("AnswerCallback: %v", err)
+	}
+	c.dispatchCallback(1, genericTapWithKeyboard("cb-inert", callbackChosenData))
+	c.dispatchCallback(2, genericTapWithKeyboard("cb-gen", "choice:a"))
+	if _, err := c.StopPoll(-100, 55); err != nil {
+		t.Fatalf("StopPoll: %v", err)
+	}
+
+	wantMethods := []string{
+		"answerCallbackQuery",    // AnswerCallback
+		"answerCallbackQuery",    // dispatchCallback inert indicator
+		"answerCallbackQuery",    // dispatchCallback non-perm toast
+		"editMessageReplyMarkup", // collapseCallbackKeyboard
+		"stopPoll",               // StopPoll
+	}
+	if len(bc.calls) != len(wantMethods) {
+		t.Fatalf("captured %d calls, want %d: %+v", len(bc.calls), len(wantMethods), bc.calls)
+	}
+	for i, want := range wantMethods {
+		got := bc.calls[i]
+		if got.method != want {
+			t.Errorf("call[%d] method = %q; want %q", i, got.method, want)
+		}
+		if got.opts == nil || got.opts.APIURL != backup {
+			var gotURL string
+			if got.opts != nil {
+				gotURL = got.opts.APIURL
+			}
+			t.Errorf("call[%d] (%s) APIURL = %q (opts=%v); want %q", i, got.method, gotURL, got.opts, backup)
+		}
 	}
 }

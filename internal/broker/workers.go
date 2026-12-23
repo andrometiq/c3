@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"log"
 	"sync"
 	"time"
 )
@@ -128,6 +129,27 @@ func (p *WorkerPool) Submit(key RouteKey, job Job) bool {
 		// fails, returning false.
 	}
 	return false
+}
+
+// SubmitIfRunning enqueues job onto an already-running worker for key without
+// spawning a new one. Returns false if no live worker exists or its queue is full.
+func (p *WorkerPool) SubmitIfRunning(key RouteKey, job Job) bool {
+	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		return false
+	}
+	w, ok := p.workers[key]
+	if !ok || workerExited(w) {
+		p.mu.Unlock()
+		return false
+	}
+	p.mu.Unlock()
+	if !w.Submit(job) {
+		log.Printf("worker route=%s: queue full or worker ending, job kind=%d dropped", routeKeyStr(key), job.Kind)
+		return false
+	}
+	return true
 }
 
 // workerExited reports whether w's run goroutine has already returned (Done

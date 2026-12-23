@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -338,6 +339,9 @@ func TestFlushInbounds_MixedBatchCoveredCountsActualAppends(t *testing.T) {
 	if msg.Covered != 1 {
 		t.Fatalf("mixed batch (1 new + 1 already-seen) Covered = %d, want 1 (only the new line appended)", msg.Covered)
 	}
+	if msg.Inbound.Text != "new" {
+		t.Fatalf("mixed batch pushed Text = %q, want %q (dedup-suppressed replay must not be pushed live)", msg.Inbound.Text, "new")
+	}
 
 	// And the ack of Count=1 must consume exactly one (the new line + the pre-seed
 	// = 2 queued; consuming 1 leaves 1).
@@ -355,6 +359,49 @@ func TestFlushInbounds_MixedBatchCoveredCountsActualAppends(t *testing.T) {
 			t.Fatalf("ack(Count=1) should consume exactly 1; pending=%d, want 1", n)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestFlushInbounds_SuppressedAndFailedAppendsNotPushedLive(t *testing.T) {
+	queueDir := t.TempDir()
+	t.Setenv("C3_QUEUE_DIR", queueDir)
+	fc := &fakeChannel{}
+	b := brokerWithChannel(t, mfWithTelegram(), fc)
+	defer b.Shutdown()
+
+	tid := int64(914)
+	key := MakeRouteKey("telegram", -100, &tid)
+	qrk := queue.RouteKey{Channel: "telegram", ChatID: -100, TopicID: &tid}
+	_, pushes := liveHolderFrames(t, b, key)
+	w := newRouteWorker(context.Background(), key, time.Hour, b)
+	defer w.Stop()
+
+	// 1) Pure dedup-suppressed replay must not push live.
+	w.dedup.record(10)
+	w.flushInbounds(context.Background(), []*c3types.Inbound{
+		{Channel: "telegram", ChatID: -100, TopicID: &tid, MessageID: 10, Text: "replay", Timestamp: time.Now()},
+	})
+	// 2) Failed durable append (simulated by blocking the route file with a dir)
+	// must not push live either.
+	routeFile := filepath.Join(queueDir, qrk.File()+".jsonl")
+	if err := os.Mkdir(routeFile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	w.flushInbounds(context.Background(), []*c3types.Inbound{
+		{Channel: "telegram", ChatID: -100, TopicID: &tid, MessageID: 11, Text: "disk-full", Timestamp: time.Now()},
+	})
+	if err := os.Remove(routeFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// Follow with a normal message; it must be the very first frame received.
+	w.flushInbounds(context.Background(), []*c3types.Inbound{
+		{Channel: "telegram", ChatID: -100, TopicID: &tid, MessageID: 12, Text: "after", Timestamp: time.Now()},
+	})
+	got := waitInboundPush(t, pushes)
+	if got.Inbound.Text != "after" {
+		t.Fatalf("first pushed frame = %q (covered=%d); want %q — suppressed/failed message was pushed live",
+			got.Inbound.Text, got.Covered, "after")
 	}
 }
 

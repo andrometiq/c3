@@ -440,7 +440,7 @@ The order matters and is not the obvious one. Cancelling the context first, or s
 - **Transient transport errors** (network blips, rate limits) → log, back off, keep going. Do not return from `Start`.
 - **Fatal errors** (bad credentials, invalid listener, unsupported API version) → return from `Start`. Registration logs the failure and continues, so one failed transport does not take down transports already registered.
 - **`Send*` errors** → return them verbatim. The broker forwards them to the adapter, which surfaces them to the CLI and the user. Do not swallow.
-- **Rate limits** → respect provider-supplied retry-after (Telegram's `parameters.retry_after`, an HTTP `Retry-After` header, etc.). Sleep that long and retry once before giving up.
+- **Rate limits** → respect provider-supplied retry-after (Telegram's `parameters.retry_after`, an HTTP `Retry-After` header, etc.). Wait out a short pause (Telegram: up to 10 seconds) and return an error at once for a longer one: a tool call gives up after 30 seconds, and a send that still goes out later is sent twice when the agent tries again. Pause only the chat that was refused.
 
 ## Testing
 

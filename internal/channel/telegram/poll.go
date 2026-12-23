@@ -289,18 +289,19 @@ func (c *Channel) pollLoop() {
 				}
 				continue
 			case errClassPermanent:
-				// 401/403 — token issue. Trip-on-N pattern. Only a TRIPPED
-				// breaker (token revoked / persistently rejected) drives the
-				// health machine DOWN — a couple of transient auth blips
-				// shouldn't raise the out-of-band alarm.
-				// Permanent (401/403) follows you to every endpoint — never a
-				// reason to fail over. Reset the transient streak.
+				// Only HTTP 401 indicates a revoked/invalid token; other 4xx
+				// errors back off without tripping the 5-minute auth breaker.
 				consecTransient = 0
-				tripped := c.authBrk.RecordFail()
-				c.logf("telegram: GetUpdates permanent error (consec=%d, tripped=%v): %v",
-					c.authBrk.Consec(), tripped, err)
-				if tripped {
-					c.reportHealth(c.health.RecordFailure("token revoked / persistent 401"))
+				tripped := false
+				if isUnauthorizedError(err) {
+					tripped = c.authBrk.RecordFail()
+					c.logf("telegram: GetUpdates 401 unauthorized (consec=%d, tripped=%v): %v",
+						c.authBrk.Consec(), tripped, err)
+					if tripped {
+						c.reportHealth(c.health.RecordFailure("token revoked / persistent 401"))
+					}
+				} else {
+					c.logf("telegram: GetUpdates permanent error: %v", err)
 				}
 				wait := backoff
 				if tripped {
@@ -700,7 +701,9 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 	// an event. This is what makes a collapsed keyboard un-re-pressable.
 	if cq.Data == callbackChosenData {
 		if c.bot != nil {
-			if _, err := c.bot.AnswerCallbackQuery(cq.Id, &gotgbot.AnswerCallbackQueryOpts{}); err != nil {
+			if _, err := c.bot.AnswerCallbackQuery(cq.Id, &gotgbot.AnswerCallbackQueryOpts{
+				RequestOpts: c.requestOptsFor("answerCallbackQuery"),
+			}); err != nil {
 				c.logf("telegram: callback update=%d indicator ack failed: %v", updateID, err)
 			}
 		}
@@ -799,6 +802,7 @@ func (c *Channel) collapseCallbackKeyboard(updateID int64, msg *gotgbot.Message,
 		ChatId:      msg.Chat.Id,
 		MessageId:   msg.MessageId,
 		ReplyMarkup: collapsed,
+		RequestOpts: c.requestOptsFor("editMessageReplyMarkup"),
 	}); err != nil {
 		c.logf("telegram: callback update=%d collapse keyboard failed: %v", updateID, err)
 	}
@@ -862,8 +866,9 @@ func (c *Channel) AnswerCallback(callbackID, text string, showAlert bool) error 
 		return errors.New("telegram: bot not started")
 	}
 	_, err := c.bot.AnswerCallbackQuery(callbackID, &gotgbot.AnswerCallbackQueryOpts{
-		Text:      text,
-		ShowAlert: showAlert,
+		Text:        text,
+		ShowAlert:   showAlert,
+		RequestOpts: c.requestOptsFor("answerCallbackQuery"),
 	})
 	return c.scrubToken(err)
 }

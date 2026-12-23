@@ -682,7 +682,9 @@ func TestBoardMirrorToTelegram_HardeningCases(t *testing.T) {
 		t.Fatalf("FromPage inbound unexpectedly mirrored: delta=%d", got-beforeFromPage)
 	}
 
-	// 3. Deduped replay (duplicate MessageID 11) does not double-mirror.
+	// 3. Deduped replay (duplicate MessageID 11) is suppressed: neither pushed
+	//    live nor double-mirrored. Verified below when msg 15 is the next frame
+	//    and the only new mirror call.
 	beforeReplay := len(tg.sendRepliesSnapshot())
 	host.Emit(&c3types.Inbound{
 		Channel:   channel.BoardChannelName,
@@ -692,14 +694,8 @@ func TestBoardMirrorToTelegram_HardeningCases(t *testing.T) {
 		Text:      "[board hardening · page · msg 11] Second crop",
 		ConvKind:  c3types.ConvKindDM, Timestamp: time.Now(),
 	})
-	_ = readOp(t, peer, ipc.OpInbound)
-	time.Sleep(120 * time.Millisecond)
-	if got := len(tg.sendRepliesSnapshot()); got != beforeReplay {
-		t.Fatalf("deduped replay unexpectedly double-mirrored: delta=%d", got-beforeReplay)
-	}
 
 	// 4. Transcript revision with crop attachment mirrors text ONLY (no duplicate photo).
-	beforeRev := len(tg.sendRepliesSnapshot())
 	rev := voiceRevisionInbound(c3types.Inbound{
 		Channel:   channel.BoardChannelName,
 		ChatID:    boardAttached.ChatID,
@@ -712,9 +708,19 @@ func TestBoardMirrorToTelegram_HardeningCases(t *testing.T) {
 		ConvKind: c3types.ConvKindDM, Timestamp: time.Now(),
 	}, 15, "[Transcribed voice]: Refined headline")
 	host.Emit(rev)
-	_ = readOp(t, peer, ipc.OpInbound)
-	snap = waitCalls(beforeRev + 1)
-	revCall := snap[beforeRev]
+	raw := readOp(t, peer, ipc.OpInbound)
+	var pushed ipc.InboundMsg
+	if err := json.Unmarshal(raw, &pushed); err != nil {
+		t.Fatal(err)
+	}
+	if pushed.Inbound.MessageID != 15 {
+		t.Fatalf("expected msg 15 next (deduped replay msg 11 must not push live), got msg %d", pushed.Inbound.MessageID)
+	}
+	snap = waitCalls(beforeReplay + 1)
+	if len(snap) != beforeReplay+1 {
+		t.Fatalf("deduped replay unexpectedly double-mirrored: got %d calls, want %d", len(snap), beforeReplay+1)
+	}
+	revCall := snap[beforeReplay]
 	if len(revCall.Media) != 0 || revCall.Text != "[hardening] Refined headline" || revCall.Markup != c3types.MarkupNone {
 		t.Fatalf("transcript revision mirror = %+v, want plain text without photo", revCall)
 	}

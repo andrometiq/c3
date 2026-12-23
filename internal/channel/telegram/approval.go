@@ -42,7 +42,7 @@ func (c *Channel) SendApprovalCard(ctx context.Context, args c3types.ReplyArgs) 
 	}
 	msg, err := c.bot.SendMessageWithContext(ctx, args.ChatID, args.Text, opts)
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return 0, c.scrubTokenf("telegram: approval card: %w", err)
 	}
 	c.recordOutboundSuccess()
@@ -71,7 +71,7 @@ func (c *Channel) SendApprovalDocument(ctx context.Context, args c3types.ReplyAr
 	file := gotgbot.InputFileByReader(name, bytes.NewReader(content))
 	msg, err := c.bot.SendDocumentWithContext(ctx, args.ChatID, file, opts)
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return 0, c.scrubTokenf("telegram: approval attachment: %w", err)
 	}
 	c.recordOutboundSuccess()

@@ -433,3 +433,34 @@ func TestNegotiatedIdentityBackfillMutation(t *testing.T) {
 		t.Fatal("old queued row not assigned an identity")
 	}
 }
+
+func TestAttemptTimer_StopsWhenNoOpenAttempts(t *testing.T) {
+	clearFetchTestEnvironment(t)
+
+	t.Run("stops after attempt confirms", func(t *testing.T) {
+		_, w, s, frames, ctx := negotiatedFixture(t)
+		negotiatedAppend(t, w, 1, "hello")
+		w.scheduleAttempt(ctx, false)
+		f := nextDeliver(t, frames)
+		if w.attemptTick == nil || w.attemptC == nil {
+			t.Fatal("attempt timer must run while an attempt is open")
+		}
+		w.handleAttemptResult(resultFor(s, f, "confirmed"))
+		w.scheduleAttempt(ctx, false)
+		if len(w.openAttempts()) != 0 {
+			t.Fatalf("expected 0 open attempts, got %d", len(w.openAttempts()))
+		}
+		if w.attemptTick != nil || w.attemptC != nil {
+			t.Fatal("attempt timer must stop once no open attempts remain")
+		}
+	})
+
+	t.Run("stops on idle wake with no eligible work", func(t *testing.T) {
+		_, w, _, _, ctx := negotiatedFixture(t)
+		w.enableAttemptTimer()
+		w.tickAttempt(ctx)
+		if w.attemptTick != nil || w.attemptC != nil {
+			t.Fatal("attempt timer must stop when tickAttempt leaves 0 open attempts")
+		}
+	})
+}

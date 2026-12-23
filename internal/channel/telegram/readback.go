@@ -599,7 +599,7 @@ func (c *Channel) sendReadbackMessage(args readbackArgs, htmlText string) (int64
 		msg, err = c.bot.SendMessage(args.ChatID, args.Transcript+readbackHeldSuffix(args), &plainOpts)
 	}
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return 0, fmt.Errorf("telegram: readback sendMessage: %w", err)
 	}
 	c.recordOutboundSuccess()
@@ -643,7 +643,7 @@ func (c *Channel) sendReadbackDocument(args readbackArgs, captionHTML string) (i
 	}
 	msg, err := c.bot.SendDocument(args.ChatID, gotgbot.InputFileByReader("voice-transcript.txt", fh), opts)
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return 0, fmt.Errorf("telegram: readback sendDocument: %w", err)
 	}
 	c.recordOutboundSuccess()
@@ -665,7 +665,7 @@ func (c *Channel) sendReadbackNotice(args readbackArgs) (int64, error) {
 	msg, err := c.bot.SendMessage(args.ChatID,
 		"🎤 <b>Voice transcript</b> (too long to display; delivery failed — see logs)"+readbackHeldSuffix(args), opts)
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return 0, fmt.Errorf("telegram: readback notice: %w", err)
 	}
 	c.recordOutboundSuccess()

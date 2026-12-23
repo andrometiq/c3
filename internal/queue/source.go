@@ -3,11 +3,11 @@ package queue
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -15,30 +15,46 @@ import (
 	"github.com/Andrometiq/c3/internal/intake"
 )
 
+type sourceKey struct {
+	channel  string
+	chatID   int64
+	hasTopic bool
+	topicID  int64
+	updateID int64
+}
+
+func makeSourceKey(s *intake.Source) sourceKey {
+	k := sourceKey{
+		channel:  s.Channel,
+		chatID:   s.ChatID,
+		updateID: s.UpdateID,
+	}
+	if s.TopicID != nil {
+		k.hasTopic = true
+		k.topicID = *s.TopicID
+	}
+	return k
+}
+
 // AppendTrackedSource carries private provenance alongside the public payload.
 func (s *Store) AppendTrackedSource(rk RouteKey, in *c3types.Inbound, source *intake.Source, voicePending ...string) (string, error) {
 	return s.appendTracked(rk, in, "", voicePending, source, nil)
 }
 
-// firstSource is bounded by live queue files, including rows behind a cursor
-// until compaction. Rewrites preserve source; source-bearing appends serialize
-// this scan and write. Atomic removal may end a row's lifetime during the scan.
-// Drain destinations participate independently of the captured source route.
-func (s *Store) firstSource(source *intake.Source) (*intake.Source, error) {
+// firstSourceLocked resolves source conflicts from the in-memory live-source
+// index instead of opening sibling routes' .jsonl files (which conflicts with
+// concurrent os.Rename on Windows). Caller holds s.sourceMu.
+func (s *Store) firstSourceLocked(source *intake.Source) *intake.Source {
 	source = source.Clone()
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		return nil, fmt.Errorf("queue: source scan: %w", err)
+	key := makeSourceKey(source)
+	routes := make([]string, 0, len(s.routeSources))
+	for name := range s.routeSources {
+		routes = append(routes, name)
 	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
-			continue
-		}
-		first, err := sourceInFile(filepath.Join(s.dir, entry.Name()), source)
-		if err != nil {
-			return nil, fmt.Errorf("queue: source scan: %w", err)
-		}
-		if first == nil {
+	sort.Strings(routes)
+	for _, name := range routes {
+		first, ok := s.routeSources[name][key]
+		if !ok {
 			continue
 		}
 		if !reflect.DeepEqual(first, source) {
@@ -49,31 +65,95 @@ func (s *Store) firstSource(source *intake.Source) (*intake.Source, error) {
 			log.Printf("queue: source conflict channel=%s chat_id=%d topic_id=%s update_id=%d message_id=%d first_message_id=%d; keeping first",
 				source.Channel, source.ChatID, topic, source.UpdateID, source.MessageID, first.MessageID)
 		}
-		return first, nil
+		return first.Clone()
 	}
-	return source, nil
+	return source
 }
 
-func sourceInFile(path string, source *intake.Source) (*intake.Source, error) {
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return nil, nil
+func (s *Store) recordRouteSourceLocked(routeFile string, source *intake.Source) {
+	if source == nil {
+		return
 	}
+	m := s.routeSources[routeFile]
+	if m == nil {
+		m = map[sourceKey]*intake.Source{}
+		s.routeSources[routeFile] = m
+	}
+	k := makeSourceKey(source)
+	if _, exists := m[k]; !exists {
+		m[k] = source.Clone()
+	}
+}
+
+func (s *Store) setRouteSources(routeFile string, lines []storedInbound) {
+	m := make(map[sourceKey]*intake.Source)
+	for _, in := range lines {
+		if in.Channel == corruptSentinel || in.Source == nil {
+			continue
+		}
+		k := makeSourceKey(in.Source)
+		if _, exists := m[k]; !exists {
+			m[k] = in.Source.Clone()
+		}
+	}
+	s.sourceMu.Lock()
+	defer s.sourceMu.Unlock()
+	if len(m) == 0 {
+		delete(s.routeSources, routeFile)
+	} else {
+		s.routeSources[routeFile] = m
+	}
+}
+
+func (s *Store) clearRouteSources(routeFile string) {
+	s.sourceMu.Lock()
+	defer s.sourceMu.Unlock()
+	delete(s.routeSources, routeFile)
+}
+
+// loadSourcesFromDisk scans live *.jsonl files at startup (before route workers
+// run) to seed the in-memory live-source index.
+func (s *Store) loadSourcesFromDisk() {
+	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return nil, err
+		return
+	}
+	loaded := make(map[string]map[sourceKey]*intake.Source)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		m := loadSourcesInFile(filepath.Join(s.dir, entry.Name()))
+		if len(m) > 0 {
+			loaded[strings.TrimSuffix(entry.Name(), ".jsonl")] = m
+		}
+	}
+	s.sourceMu.Lock()
+	s.routeSources = loaded
+	s.sourceMu.Unlock()
+}
+
+func loadSourcesInFile(path string) map[sourceKey]*intake.Source {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
 	}
 	defer f.Close()
+	m := make(map[sourceKey]*intake.Source)
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	for sc.Scan() {
 		var row struct {
 			Source *intake.Source `json:"_c3_source"`
 		}
-		if json.Unmarshal(sc.Bytes(), &row) == nil && source.SameOccurrence(row.Source) {
-			return row.Source.Clone(), nil
+		if json.Unmarshal(sc.Bytes(), &row) == nil && row.Source != nil {
+			k := makeSourceKey(row.Source)
+			if _, exists := m[k]; !exists {
+				m[k] = row.Source.Clone()
+			}
 		}
 	}
-	return nil, sc.Err()
+	return m
 }
 
 // AppendTrackedIntake carries an owned attachment-state snapshot with provenance.

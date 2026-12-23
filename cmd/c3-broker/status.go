@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/osutil"
 	"github.com/Andrometiq/c3/internal/plugin/builtins/stt"
 	"github.com/Andrometiq/c3/internal/plugin/builtins/tts"
 )
@@ -44,8 +46,15 @@ func runStatus() error {
 		return fmt.Errorf("resolve broker pid file: %w", err)
 	}
 	fmt.Fprintf(&b, "  pid file:  %s\n", pidFile)
-	if data, err := os.ReadFile(pidFile); err == nil && len(data) > 0 {
-		fmt.Fprintf(&b, "  pid:       %s", string(data))
+	if data, err := os.ReadFile(pidFile); err == nil {
+		pidStr := strings.TrimSpace(string(data))
+		if pidStr == "" {
+			fmt.Fprintln(&b, "  pid:       (not running — no pid file)")
+		} else if pid, perr := strconv.Atoi(pidStr); perr == nil && pid > 0 && osutil.ProcessSignalable(pid) {
+			fmt.Fprintf(&b, "  pid:       %d\n", pid)
+		} else {
+			fmt.Fprintf(&b, "  pid:       (not running — stale pid %s)\n", pidStr)
+		}
 	} else {
 		fmt.Fprintln(&b, "  pid:       (not running — no pid file)")
 	}

@@ -217,6 +217,9 @@ func (b *Broker) HandleConn(nc net.Conn) {
 		b.releaseDelivery(stub)
 		b.attempts.release(stub, "holder_death", time.Now())
 		released := b.Routes.ReleaseAllByConnID(stub.ConnID)
+		for _, key := range released {
+			b.notifyHolderDeath(key, stub)
+		}
 		log.Printf("conn-drop: cli=%s pid=%d cwd=%q conn=%d (PID dead — released %d claim(s))",
 			stub.CLI, stub.PID, stub.CWD, stub.ConnID, len(released))
 	}()
@@ -719,7 +722,7 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 		}
 		fallthrough
 	default:
-		res, failure = b.runToolOn(route, req.Name, forwardedArgs)
+		res, failure = b.runToolOn(stub, route, req.Name, forwardedArgs)
 	}
 	if failure != nil {
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: req.ID, Error: failure})
@@ -737,12 +740,12 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 	_ = conn.WriteJSON(resp)
 }
 
-// runToolOn submits one outbound tool job to route's worker and waits for it.
+// runToolOn submits one outbound tool job of owner's to route's worker and waits for it.
 // failure is the tool call's error when the worker never answered; otherwise the
 // result carries the channel's own outcome.
-func (b *Broker) runToolOn(route RouteKey, name string, args map[string]any) (OutboundResult, *ipc.ErrorPayload) {
+func (b *Broker) runToolOn(owner *Stub, route RouteKey, name string, args map[string]any) (OutboundResult, *ipc.ErrorPayload) {
 	resultCh := make(chan OutboundResult, 1)
-	job := Job{Kind: JobOutbound, Outbound: &OutboundJob{Tool: name, Args: args, ResultCh: resultCh}}
+	job := Job{Kind: JobOutbound, Outbound: &OutboundJob{Tool: name, Args: args, Owner: owner, CalledAt: time.Now(), ResultCh: resultCh}}
 	if !b.Workers.Submit(route, job) {
 		return OutboundResult{}, &ipc.ErrorPayload{Code: -32000, Message: "worker queue full or stopped"}
 	}
@@ -1151,6 +1154,7 @@ func (b *Broker) handleListTopics(conn *ipc.Conn) {
 				} else {
 					b.attempts.release(holder, "holder_death", time.Now())
 					b.Routes.Release(key, holder.ConnID)
+					b.notifyHolderDeath(key, holder)
 				}
 			}
 			resp.Topics = append(resp.Topics, entry)
@@ -1167,6 +1171,7 @@ func (b *Broker) handleListTopics(conn *ipc.Conn) {
 				} else {
 					b.attempts.release(holder, "holder_death", time.Now())
 					b.Routes.Release(key, holder.ConnID)
+					b.notifyHolderDeath(key, holder)
 				}
 			}
 			resp.Topics = append(resp.Topics, entry)
@@ -1189,6 +1194,7 @@ func (b *Broker) handleListClaims(conn *ipc.Conn) {
 			// Releasing during iteration is safe.
 			b.attempts.release(e.Stub, "holder_death", time.Now())
 			b.Routes.Release(e.Key, e.Stub.ConnID)
+			b.notifyHolderDeath(e.Key, e.Stub)
 			continue
 		}
 		entry := ipc.ClaimEntry{

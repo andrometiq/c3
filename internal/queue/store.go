@@ -40,8 +40,9 @@ type Status struct {
 // the file ops hold no per-file locks. Only the cheap cross-route status index
 // is mutex-guarded — it touches no files.
 type Store struct {
-	dir      string
-	sourceMu sync.Mutex // serializes source-bearing appends across destination routes
+	dir          string
+	sourceMu     sync.Mutex // guards routeSources and serializes source-bearing appends across routes
+	routeSources map[string]map[sourceKey]*intake.Source
 
 	mu sync.Mutex // guards idx ONLY (the cross-route status counters)
 	// idx is keyed by the canonical RouteKey.File() string, NOT by RouteKey:
@@ -123,7 +124,11 @@ func NewStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("queue: mkdir %s: %w", dir, err)
 	}
-	s := &Store{dir: dir, idx: map[string]indexEntry{}}
+	s := &Store{
+		dir:          dir,
+		idx:          map[string]indexEntry{},
+		routeSources: map[string]map[sourceKey]*intake.Source{},
+	}
 	if err := os.MkdirAll(filepath.Join(dir, trashDirName), 0700); err != nil {
 		// Item G: the .trash/ retention window is defense-in-depth on top of the
 		// primary durable queue. Its subdir failing to create (e.g. a stray FILE
@@ -172,11 +177,7 @@ func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRe
 	if source != nil {
 		s.sourceMu.Lock()
 		defer s.sourceMu.Unlock()
-		var err error
-		source, err = s.firstSource(source)
-		if err != nil {
-			return "", err
-		}
+		source = s.firstSourceLocked(source)
 	}
 	if states == nil {
 		states = intake.NewAttachmentsState(attachmentSource(source, in), voicePending)
@@ -296,6 +297,9 @@ func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRe
 	// (and whose update_id it has since let the Telegram offset advance past).
 	if err := s.syncDir(); err != nil {
 		return "", err
+	}
+	if rec != nil && rec.Source != nil {
+		s.recordRouteSourceLocked(rk.File(), rec.Source)
 	}
 	if rec == nil {
 		s.refreshIndex(rk)
@@ -1169,6 +1173,7 @@ func (s *Store) RecoverOnStartup() error {
 		}
 		s.refreshIndex(rk)
 	}
+	s.loadSourcesFromDisk()
 	now := time.Now()
 	s.lastTrashGC.Store(now.UnixNano())
 	s.sweepTrash(now)
@@ -1209,6 +1214,7 @@ func (s *Store) deletePair(rk RouteKey) error {
 	if err := os.Remove(s.jsonlPath(rk)); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("queue: remove jsonl: %w", err)
 	}
+	s.clearRouteSources(rk.File())
 	return nil
 }
 
@@ -1312,6 +1318,7 @@ func (s *Store) retirePair(rk RouteKey) error {
 	if err := os.Rename(s.jsonlPath(rk), s.trashJSONL(base, stamp)); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("queue: retire jsonl: %w", err)
 	}
+	s.clearRouteSources(base)
 	// (3) durability polish: fsync the queue dir (entries removed) and .trash/
 	// (entries added). Correctness holds without these (either rename state is
 	// loss-free); they harden against power loss. Both renames already succeeded,
@@ -1626,6 +1633,7 @@ func (s *Store) rewrite(rk RouteKey, lines []storedInbound) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("queue: rename rewrite: %w", err)
 	}
+	s.setRouteSources(rk.File(), lines)
 	if err := s.syncDir(); err != nil {
 		return err
 	}

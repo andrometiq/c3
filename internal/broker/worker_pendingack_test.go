@@ -2,12 +2,16 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mappings"
 )
 
 // The silent-loss safety net (2026-07-12 dentist incident): a message delivered
@@ -186,4 +190,171 @@ func TestStalePath_FlushesPendingAck(t *testing.T) {
 	if len(w.pendingAck) != 0 {
 		t.Errorf("pendingAck must be cleared after the STALE flush; got %d", len(w.pendingAck))
 	}
+}
+
+func TestHandleConn_DeadHolderDeathFlushesPendingAck(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	mf := emptyMappings()
+	mf.Channels["telegram"] = mappings.ChannelConfig{
+		DefaultGroup: "main",
+		Groups:       map[string]mappings.GroupConfig{"main": {ChatID: -100}},
+		DMChatID:     42,
+		DebounceMS:   10,
+	}
+	fc := &fakeChannel{}
+	br := brokerWithChannel(t, mf, fc)
+	defer br.Shutdown()
+
+	a, b := net.Pipe()
+	handlerDone := make(chan struct{})
+	go func() {
+		br.HandleConn(a)
+		close(handlerDone)
+	}()
+	peer := ipc.NewConn(b)
+	defer peer.Close()
+
+	// Legacy non-receipt-confirming holder with sentinel dead PID (-1):
+	// alive while connected, dead the moment conn drops in HandleConn's defer.
+	if err := peer.WriteJSON(ipc.HelloMsg{Build: "test", Op: ipc.OpHello, CLI: "claude", PID: -1, CWD: "/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.ReadFrame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.WriteJSON(ipc.AttachReq{Op: ipc.OpAttach, Target: "dm"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.ReadFrame(); err != nil {
+		t.Fatal(err)
+	}
+
+	key := MakeRouteKey("telegram", 42, nil)
+	qrk := queueRouteKey(key)
+	in := &c3types.Inbound{
+		Channel: "telegram", ChatID: 42, MessageID: 50,
+		Text: "unconfirmed-before-crash", Timestamp: time.Now(),
+	}
+	if !br.Workers.Submit(key, Job{Kind: JobInbound, Inbound: in}) {
+		t.Fatal("submit inbound")
+	}
+
+	raw, err := peer.ReadFrame()
+	if err != nil {
+		t.Fatalf("read live push: %v", err)
+	}
+	var pushed ipc.InboundMsg
+	if err := json.Unmarshal(raw, &pushed); err != nil {
+		t.Fatal(err)
+	}
+	// Blind legacy ack removes the row from the queue while keeping it in pendingAck.
+	if err := peer.WriteJSON(ipc.InboundDeliveredMsg{
+		Op: ipc.OpInboundDelivered, UpdateID: pushed.Inbound.MessageID,
+		DeliveryToken: pushed.DeliveryToken, OK: true, Count: pushed.Covered,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if n, _ := br.Queue.Pending(qrk); n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("blind legacy ack did not consume queued row")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Simulate adapter crash.
+	_ = b.Close()
+	_ = a.Close()
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HandleConn did not return after conn drop")
+	}
+
+	// Unconfirmed message must be restored to the durable queue.
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		if n, _ := br.Queue.Pending(qrk); n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			n, _ := br.Queue.Pending(qrk)
+			t.Fatalf("dead holder conn-drop left Pending=%d, want 1 (pendingAck lost)", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestReadTimeAndClaimReap_FlushesPendingAck(t *testing.T) {
+	t.Run("statusForTopic reaps dead holder and flushes pendingAck", func(t *testing.T) {
+		t.Setenv("C3_QUEUE_DIR", t.TempDir())
+		fc := &fakeChannel{}
+		br := brokerWithChannel(t, mfWithTelegram(), fc)
+		defer br.Shutdown()
+
+		tid := int64(914)
+		key := MakeRouteKey("telegram", -1001234567890, &tid)
+		qrk := queueRouteKey(key)
+
+		dead := &Stub{CLI: "claude", PID: deadPID(t), CWD: "/x", ConnID: 19}
+		br.Routes.Claim(key, dead)
+
+		br.Workers.mu.Lock()
+		w := br.Workers.spawnLocked(key)
+		br.Workers.mu.Unlock()
+		w.pendingAck = []pendingDelivery{{sources: unsourcedInbounds([]*c3types.Inbound{inbound(tid, 7, "reap-status")})}}
+
+		_ = br.statusForTopic("telegram", -1001234567890, &tid)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if n, _ := br.Queue.Pending(qrk); n == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				n, _ := br.Queue.Pending(qrk)
+				t.Fatalf("statusForTopic reap left Pending=%d, want 1", n)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+
+	t.Run("Routes.Claim displacing dead holder flushes pendingAck", func(t *testing.T) {
+		t.Setenv("C3_QUEUE_DIR", t.TempDir())
+		fc := &fakeChannel{}
+		br := brokerWithChannel(t, mfWithTelegram(), fc)
+		defer br.Shutdown()
+
+		tid := int64(914)
+		key := MakeRouteKey("telegram", -1001234567890, &tid)
+		qrk := queueRouteKey(key)
+
+		dead := &Stub{CLI: "claude", PID: deadPID(t), CWD: "/x", ConnID: 21}
+		br.Routes.Claim(key, dead)
+
+		br.Workers.mu.Lock()
+		w := br.Workers.spawnLocked(key)
+		br.Workers.mu.Unlock()
+		w.pendingAck = []pendingDelivery{{sources: unsourcedInbounds([]*c3types.Inbound{inbound(tid, 8, "reap-claim")})}}
+
+		live := &Stub{CLI: "claude", PID: 1, CWD: "/y", ConnID: 22, Conn: struct{}{}}
+		if _, ok := br.Routes.Claim(key, live); !ok {
+			t.Fatal("new holder should displace dead holder")
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if n, _ := br.Queue.Pending(qrk); n == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				n, _ := br.Queue.Pending(qrk)
+				t.Fatalf("Routes.Claim displacement left Pending=%d, want 1", n)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
 }

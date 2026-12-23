@@ -28,9 +28,11 @@ func (c *Channel) StopPoll(chatID, messageID int64) (*c3types.PollResult, error)
 	if err := c.rate.Wait(c.ctx, chatID); err != nil {
 		return nil, fmt.Errorf("telegram: rate-wait: %w", err)
 	}
-	poll, err := c.bot.StopPoll(chatID, messageID, &gotgbot.StopPollOpts{})
+	poll, err := c.bot.StopPoll(chatID, messageID, &gotgbot.StopPollOpts{
+		RequestOpts: c.requestOptsFor("stopPoll"),
+	})
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(chatID, err)
 		return nil, c.scrubTokenf("telegram: StopPoll: %w", err)
 	}
 	c.recordOutboundSuccess()

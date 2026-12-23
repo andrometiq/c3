@@ -66,6 +66,9 @@ func (b *Broker) dispatchPresenceChanges() {
 				b.presencePending = b.presencePending[1:]
 				b.presenceMu.Unlock()
 				if change.stub == nil {
+					if change.dead != nil {
+						b.notifyHolderDeath(change.key, change.dead)
+					}
 					b.wakeDelivery(change.key)
 					b.refreshAutoRoute(change.key)
 				}

@@ -85,7 +85,7 @@ func (w *RouteWorker) convertEvent(ctx context.Context, ev *c3types.Inbound) boo
 		return false
 	}
 	log.Printf("event converted chan=%s topic=%s kind=%s reason=direct_push_unavailable", w.key.Channel, TopicKeyStr(w.key), ev.Kind)
-	w.flushMessageOccurrences(ctx, unsourcedInbounds([]*c3types.Inbound{converted}), true)
+	w.flushMessageOccurrences(ctx, unsourcedInbounds([]*c3types.Inbound{converted}), true, "")
 	return true
 }
 

@@ -73,7 +73,12 @@ func (h *BrokerHost) runCommand(in *c3types.Inbound, cmd, rest string) (string, 
 		if rest != "" {
 			return "", false // /status takes no arguments (unchanged behavior)
 		}
-		args := c3types.ReplyArgs{Channel: in.Channel, ChatID: in.ChatID, TopicID: topicPointer(MakeRouteKey(in.Channel, in.ChatID, in.TopicID))}
+		args := c3types.ReplyArgs{
+			Channel: in.Channel,
+			ChatID:  in.ChatID,
+			TopicID: topicPointer(MakeRouteKey(in.Channel, in.ChatID, in.TopicID)),
+			Markup:  c3types.MarkupNone,
+		}
 		go func() {
 			defer recoverGoroutine("broker.statusCommand")
 			if args.TopicID != nil {
@@ -129,6 +134,7 @@ func (b *Broker) statusForTopic(channelName string, chatID int64, topicID *int64
 			// re-claim landing between Holder and here is never clobbered.
 			b.attempts.release(h, "holder_death", time.Now())
 			b.Routes.Release(key, h.ConnID)
+			b.notifyHolderDeath(key, h)
 		}
 	}
 	count := fmt.Sprintf("%d queued%s", pending, oldestSuffix(oldest))

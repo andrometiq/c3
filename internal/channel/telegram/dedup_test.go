@@ -97,6 +97,24 @@ func TestDedupKey_CallbackQuery(t *testing.T) {
 	}
 }
 
+func TestDedupKey_PollUpdate(t *testing.T) {
+	d := newUpdateDedup(10, time.Minute)
+	u1 := &gotgbot.Update{UpdateId: 101, Poll: &gotgbot.Poll{Id: "poll-1", IsClosed: true}}
+	if dedupKey(u1) == "" {
+		t.Fatal("poll update should produce a non-empty dedup key")
+	}
+	if d.SeenOrAdd(u1) {
+		t.Fatal("first SeenOrAdd for poll update should return false")
+	}
+	if !d.SeenOrAdd(u1) {
+		t.Fatal("second SeenOrAdd for same poll update should return true (duplicate)")
+	}
+	u2 := &gotgbot.Update{UpdateId: 102, Poll: &gotgbot.Poll{Id: "poll-1", IsClosed: true}}
+	if d.SeenOrAdd(u2) {
+		t.Fatal("distinct update_id for same poll should not be deduped")
+	}
+}
+
 func TestDedupKey_EmptyForUnknownUpdateShape(t *testing.T) {
 	empty := &gotgbot.Update{UpdateId: 1} // no message/edited/cq/reaction
 	if dedupKey(empty) != "" {

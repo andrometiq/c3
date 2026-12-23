@@ -344,7 +344,7 @@ func (w *RouteWorker) handleUpload(ctx context.Context, job *UploadJob) {
 	// Stored before, by an answer that was lost: still pending, or already read.
 	isStored, err := w.isUploadPending(job.Inbound)
 	if err == nil && !isStored && !w.dedup.alreadySeen(job.Inbound.MessageID) {
-		w.flushOccurrences(ctx, []inboundOccurrence{occurrence(job.Inbound, nil)})
+		w.flushMessageOccurrences(ctx, []inboundOccurrence{occurrence(job.Inbound, nil)}, false, "C3") // the sweep hands it over again
 		if isStored, err = w.isUploadPending(job.Inbound); err == nil && !isStored {
 			err = errors.New("the queue did not take it")
 		}

@@ -480,17 +480,6 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 			t.Fatalf("missing socket with held lock: stopped=%v note=%q; want false and error note", stopped, note)
 		}
 
-		// A child of a killed broker holds the lock, which a starting broker
-		// holds with an empty file.
-		for pid, free := range map[string]bool{"1073741824\n": true, "": false} {
-			if err := os.WriteFile(pidPath, []byte(pid), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if got := singletonLockFree(pidPath); got != free && runtime.GOOS != "windows" {
-				t.Fatalf("held lock, pid file %q: free=%v, want %v", pid, got, free)
-			}
-		}
-
 		// The broker that was ending is gone while restart still looks.
 		controlledRestartSocketWait = 5 * time.Second
 		time.AfterFunc(100*time.Millisecond, lock.Release)

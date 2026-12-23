@@ -68,7 +68,9 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 	// sent: 400 (format) or 404 (a self-hosted Bot API server without the
 	// method). Any other failure may have posted the message, so it is returned,
 	// not resent.
-	if richTableEligible(richTablesEnabled, args.Markup, args.Text) {
+	// sendRichMessage does not carry reply_markup or link_preview_options, so
+	// replies with inline keyboards or disabled previews use sendMessage.
+	if len(args.Buttons) == 0 && !args.DisableLinkPreview && richTableEligible(richTablesEnabled, args.Markup, args.Text) {
 		id, err := c.sendRich(args)
 		if err == nil {
 			return id, nil
@@ -133,7 +135,7 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 		msg, err = c.bot.SendMessage(args.ChatID, args.Text, &plainOpts)
 	}
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		// Outbound-health feed site #1 (CRITIQUE FOLD #2): a single un-retried
 		// SendReply failure. feedOutboundFailure counts it ONLY if it is a genuine
 		// transient (not permanent / format / 429). This is NOT inside the shared
@@ -226,11 +228,16 @@ func (c *Channel) SendTyping(chatID int64, threadID *int64) error {
 	if threadID != nil {
 		opts.MessageThreadId = *threadID
 	}
+	// A typing signal that comes late says nothing, and the topic's worker would
+	// be stuck behind it.
+	if left := c.rate.pauseLeft(chatID); left > 0 {
+		return fmt.Errorf("telegram: rate-wait: %w", pausedError{left})
+	}
 	if err := c.rate.Wait(c.ctx, chatID); err != nil {
 		return fmt.Errorf("telegram: rate-wait: %w", err)
 	}
 	if _, err := c.bot.SendChatAction(chatID, "typing", opts); err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(chatID, err)
 		return c.scrubTokenf("telegram: SendChatAction: %w", err)
 	}
 	c.recordOutboundSuccess()
@@ -300,7 +307,7 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 		_, _, err = c.bot.EditMessageText(args.Text, &plainOpts)
 	}
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return nil, c.scrubTokenf("telegram: EditMessageText: %w", err)
 	}
 	c.recordOutboundSuccess()
@@ -360,7 +367,7 @@ func (c *Channel) React(args c3types.ReactArgs) error {
 		if c.editSupp != nil {
 			c.editSupp.disarmReact(args.ChatID, args.MessageID, armGen)
 		}
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return c.scrubTokenf("telegram: SetMessageReaction: %w", err)
 	}
 	c.recordOutboundSuccess()
@@ -438,7 +445,7 @@ func (c *Channel) FetchVoice(ctx context.Context, fileID string) (string, int64,
 		RequestOpts: c.requestOptsFor("getFile"),
 	})
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(0, err)
 		return "", 0, c.voiceGetFileErr(err)
 	}
 	if f.FilePath == "" {
@@ -570,7 +577,7 @@ func (c *Channel) DownloadAttachment(fileID string) (string, error) {
 		RequestOpts: c.requestOptsFor("getFile"),
 	})
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(0, err)
 		return "", c.getFileErr(err)
 	}
 	if f.FilePath == "" {
@@ -713,7 +720,7 @@ func (c *Channel) CreateTopic(chatID int64, name string) (int64, error) {
 		RequestOpts: c.requestOptsFor("createForumTopic"),
 	})
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(chatID, err)
 		return 0, c.scrubTokenf("telegram: CreateForumTopic %q: %w", name, err)
 	}
 	c.recordOutboundSuccess()

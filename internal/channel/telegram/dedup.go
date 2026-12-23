@@ -131,5 +131,8 @@ func dedupKey(u *gotgbot.Update) string {
 		// User may be nil for anonymous reactions; update_id is enough to dedupe.
 		return fmt.Sprintf("mr%d|c%d|m%d", u.UpdateId, mr.Chat.Id, mr.MessageId)
 	}
+	if p := u.Poll; p != nil {
+		return fmt.Sprintf("p%d|i%s", u.UpdateId, p.Id)
+	}
 	return ""
 }

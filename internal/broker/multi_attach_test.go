@@ -3,6 +3,8 @@ package broker
 import (
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -443,6 +445,33 @@ func TestFetchQueueSkipsRouteStolenAfterSnapshot(t *testing.T) {
 	}
 	if got := logs.String(); !strings.Contains(got, "SKIPPED route telegram · c3") || !strings.Contains(got, "no longer held") {
 		t.Fatalf("stolen-route skip log missing route label/reason: %q", got)
+	}
+}
+
+func TestFetchSelectedRoutes_UsesInMemoryStatusForSkippedRoute(t *testing.T) {
+	queueDir := t.TempDir()
+	t.Setenv("C3_QUEUE_DIR", queueDir)
+	b := newTestBroker(t, multiMappings())
+	defer b.Shutdown()
+	registerTestChannel(b, &fakeChannel{})
+
+	victim := b.Stubs.Register("claude", 11, "/victim", nil)
+	key := MakeRouteKey("telegram", -100, ptrI64Val(281))
+	claimConfirmed(t, b, victim, key)
+	appendQueued(t, b, key, 1, "queued")
+	staleRoutes := orderedHeldRoutes(victim)
+	b.Routes.ForceReleaseKey(key)
+
+	// Remove the .jsonl behind Store's back: StatusFor still has Pending=1 in
+	// memory, while an off-worker Queue.Pending opens the file and reads 0.
+	qrk := queueRouteKey(key)
+	if err := os.Remove(filepath.Join(queueDir, qrk.File()+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := b.fetchSelectedRoutes(victim, ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: "stale", All: true, Ack: true}, staleRoutes)
+	if resp.Remaining != 1 {
+		t.Fatalf("fetchSelectedRoutes Remaining = %d; want 1 from StatusFor without opening route jsonl", resp.Remaining)
 	}
 }
 

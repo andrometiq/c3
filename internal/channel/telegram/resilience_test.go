@@ -2,13 +2,17 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
+
+	"github.com/Andrometiq/c3/internal/c3types"
 )
 
 // ─── classifyError ──────────────────────────────────────────────────────────
@@ -243,4 +247,71 @@ func TestAuthBreaker_StaysTrippedUntilSuccess(t *testing.T) {
 			t.Errorf("fail %d: tripped=false, want stays tripped", i+3)
 		}
 	}
+}
+
+type errBotClient struct {
+	err error
+}
+
+func (e *errBotClient) RequestWithContext(context.Context, string, string, map[string]any, *gotgbot.RequestOpts) (json.RawMessage, error) {
+	return nil, e.err
+}
+func (*errBotClient) GetAPIURL(*gotgbot.RequestOpts) string               { return "" }
+func (*errBotClient) FileURL(string, string, *gotgbot.RequestOpts) string { return "" }
+
+func TestAuthBreaker_Only401TripsFromOutbound(t *testing.T) {
+	bc := &errBotClient{}
+	c := &Channel{
+		bot:       &gotgbot.Bot{Token: "test", BotClient: bc},
+		host:      &fakeHost{},
+		authBrk:   newAuthBreaker(3),
+		rate:      newRateLimiter(),
+		endpoints: []string{""},
+		ctx:       context.Background(),
+	}
+
+	for _, code := range []int{400, 403, 404} {
+		bc.err = &gotgbot.TelegramError{Code: code, Description: "non-auth error"}
+		for i := 0; i < 5; i++ {
+			_, _ = c.SendReply(c3types.ReplyArgs{ChatID: -100, Text: "hi"})
+		}
+		if c.authBrk.IsTripped() || c.authBrk.Consec() != 0 {
+			t.Fatalf("HTTP %d tripped/incremented authBreaker (consec=%d, tripped=%v); want untouched",
+				code, c.authBrk.Consec(), c.authBrk.IsTripped())
+		}
+	}
+
+	bc.err = &gotgbot.TelegramError{Code: 401, Description: "Unauthorized"}
+	for i := 0; i < 3; i++ {
+		_, _ = c.SendReply(c3types.ReplyArgs{ChatID: -100, Text: "hi"})
+	}
+	if !c.authBrk.IsTripped() {
+		t.Fatalf("3x HTTP 401 should trip authBreaker (consec=%d)", c.authBrk.Consec())
+	}
+}
+
+func TestAuthBreaker_Only401TripsFromPollLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &fakeHost{}
+		var c *Channel
+		fb := &funcBotClient{
+			fn: func(call int) (json.RawMessage, error) {
+				if call <= 4 {
+					return nil, &gotgbot.TelegramError{Code: 403, Description: "Forbidden"}
+				}
+				c.cancel()
+				return nil, context.Canceled
+			},
+		}
+		c = newConflictTestChannel(h, fb)
+		c.authBrk = newAuthBreaker(3)
+
+		done := startPollLoop(c)
+		<-done
+
+		if c.authBrk.IsTripped() || c.authBrk.Consec() != 0 {
+			t.Fatalf("pollLoop 403 touched authBreaker (consec=%d, tripped=%v); want untouched",
+				c.authBrk.Consec(), c.authBrk.IsTripped())
+		}
+	})
 }

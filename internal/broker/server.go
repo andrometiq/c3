@@ -28,13 +28,23 @@ type Server struct {
 	conns  map[net.Conn]struct{}
 }
 
-// ErrSiblingListening is returned by Listen when another broker is already
+// ErrSiblingListening is returned by Bind when another broker is already
 // serving the socket. The caller should treat it like an Acquire-singleton
 // failure (silently exit, do not race).
 var ErrSiblingListening = errors.New("broker: socket already served by sibling")
 
-// Listen binds a unix socket at path (mode 0600) and starts accepting
-// connections. Caller must Stop() at shutdown to drain in-flight handlers.
+// Listen is Bind and Serve in one step.
+func Listen(path string, br *Broker) (*Server, error) {
+	s, err := Bind(path, br)
+	if err == nil {
+		s.Serve()
+	}
+	return s, err
+}
+
+// Bind takes the unix socket at path (mode 0600). Whoever connects waits until
+// Serve: a session that comes back after a restart must find its channel there.
+// Caller must Stop() at shutdown to drain in-flight handlers.
 //
 // Singleton enforcement (2026-05-09 incident — two brokers ended up
 // with overlapping listen sockets after a restart-broker race that bypassed
@@ -50,7 +60,7 @@ var ErrSiblingListening = errors.New("broker: socket already served by sibling")
 // This makes the listen socket the authoritative singleton: even if two
 // brokers race past the pidfile flock (rm-pidfile bug, stale flock inode,
 // etc.), exactly one ends up serving the socket.
-func Listen(path string, br *Broker) (*Server, error) {
+func Bind(path string, br *Broker) (*Server, error) {
 	if siblingAlive(path) {
 		return nil, fmt.Errorf("%w (path=%s)", ErrSiblingListening, path)
 	}
@@ -74,10 +84,13 @@ func Listen(path string, br *Broker) (*Server, error) {
 		}
 	}
 
-	s := &Server{ln: ln, br: br}
+	return &Server{ln: ln, br: br}, nil
+}
+
+// Serve starts accepting connections. Call it once.
+func (s *Server) Serve() {
 	s.wg.Add(1)
 	go s.acceptLoop()
-	return s, nil
 }
 
 // siblingAlive returns whether the socket at path is actively served by

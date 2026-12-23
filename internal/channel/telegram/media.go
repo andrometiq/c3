@@ -256,7 +256,7 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 	}
 
 	if err != nil {
-		c.recordOutboundErr(err)
+		c.recordOutboundErr(args.ChatID, err)
 		return 0, c.scrubTokenf("telegram: send %s: %w", string(item.Kind), err)
 	}
 	c.recordOutboundSuccess()

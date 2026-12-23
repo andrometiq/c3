@@ -1,8 +1,11 @@
 package telegram
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 )
@@ -142,4 +145,66 @@ func TestRichTablesEnabled_On(t *testing.T) {
 	if caps := New().Capabilities(); !caps.RichTables {
 		t.Error("Capabilities().RichTables must reflect the ON switch (true)")
 	}
+}
+
+func TestSendReply_TableWithButtonsOrNoPreviewSkipsRich(t *testing.T) {
+	newChan := func(client *captureBotClient) *Channel {
+		return &Channel{
+			bot:       &gotgbot.Bot{Token: "test", BotClient: client},
+			ctx:       context.Background(),
+			rate:      newRateLimiter(),
+			endpoints: []string{""},
+		}
+	}
+
+	t.Run("buttons fall back to sendMessage", func(t *testing.T) {
+		client := &captureBotClient{}
+		c := newChan(client)
+		_, err := c.SendReply(c3types.ReplyArgs{
+			ChatID:  42,
+			Text:    sampleTable,
+			Buttons: [][]c3types.Button{{{Text: "Approve", Data: "ask:1:0"}}},
+		})
+		if err != nil {
+			t.Fatalf("SendReply: %v", err)
+		}
+		if client.method != "sendMessage" {
+			t.Fatalf("method = %q; want sendMessage so inline buttons are kept", client.method)
+		}
+		if client.params["reply_markup"] == nil {
+			t.Fatalf("reply_markup missing from sendMessage params")
+		}
+	})
+
+	t.Run("disable_link_preview falls back to sendMessage", func(t *testing.T) {
+		client := &captureBotClient{}
+		c := newChan(client)
+		_, err := c.SendReply(c3types.ReplyArgs{
+			ChatID:             42,
+			Text:               sampleTable,
+			Markup:             c3types.MarkupMarkdown,
+			DisableLinkPreview: true,
+		})
+		if err != nil {
+			t.Fatalf("SendReply: %v", err)
+		}
+		if client.method != "sendMessage" {
+			t.Fatalf("method = %q; want sendMessage so link preview stays disabled", client.method)
+		}
+		opts, ok := client.params["link_preview_options"].(*gotgbot.LinkPreviewOptions)
+		if !ok || opts == nil || !opts.IsDisabled {
+			t.Fatalf("link_preview_options = %#v; want is_disabled=true", client.params["link_preview_options"])
+		}
+	})
+
+	t.Run("plain table still uses sendRichMessage", func(t *testing.T) {
+		client := &captureBotClient{}
+		c := newChan(client)
+		if _, err := c.SendReply(c3types.ReplyArgs{ChatID: 42, Text: sampleTable}); err != nil {
+			t.Fatalf("SendReply: %v", err)
+		}
+		if client.method != "sendRichMessage" {
+			t.Fatalf("method = %q; want sendRichMessage", client.method)
+		}
+	})
 }

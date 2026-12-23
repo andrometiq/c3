@@ -12,6 +12,9 @@ import (
 // process's existence (Vista+). Not exported by the std syscall package.
 const _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
+// _STILL_ACTIVE is the GetExitCodeProcess result for a running process.
+const _STILL_ACTIVE = 259
+
 // ReloadSignals returns the signals that mean "reload config". Windows has no
 // SIGHUP, so there are none.
 func ReloadSignals() []os.Signal { return nil }
@@ -35,8 +38,10 @@ func TerminateProcess(pid int) error {
 	return syscall.TerminateProcess(h, 1)
 }
 
-// ProcessSignalable reports whether pid names a live process we can open — the
-// Windows analogue of the unix kill(pid,0) liveness probe. Same pid-reuse caveat.
+// ProcessSignalable reports whether pid names a running process we can open —
+// the Windows analogue of unix kill(pid,0) + !IsZombie. OpenProcess alone
+// succeeds for an exited process while another handle remains open, so we also
+// check GetExitCodeProcess == STILL_ACTIVE.
 func ProcessSignalable(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -45,6 +50,10 @@ func ProcessSignalable(pid int) bool {
 	if err != nil {
 		return false
 	}
-	_ = syscall.CloseHandle(h)
-	return true
+	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	return code == _STILL_ACTIVE
 }

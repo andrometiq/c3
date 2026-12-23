@@ -113,6 +113,7 @@ func minTime(a, b time.Time) time.Time {
 // P6: "Cycle = one selected batch (bounded to the IPC frame)."
 // This function only reserves; every terminal decision runs on this worker too.
 func (w *RouteWorker) scheduleAttempt(ctx context.Context, inbound bool) {
+	defer w.syncAttemptTimer()
 	if w.broker == nil || w.broker.Queue == nil || w.broker.prompts.draining.Load() {
 		return
 	}
@@ -139,11 +140,15 @@ func (w *RouteWorker) scheduleAttempt(ctx context.Context, inbound bool) {
 	}
 	authorized, _ := w.broker.Routes.withConfirmedHolder(w.key, s, func() { identityErr = w.broker.Queue.EnsureIdentities(queueRouteKey(w.key)) })
 	w.broker.drains.mu.Unlock()
-	if !authorized || identityErr != nil {
+	if !authorized {
 		return
 	}
-	rows, err := w.visibleAttemptRows(-1)
-	if err != nil {
+	var rows []queue.TrackedInbound
+	if identityErr == nil {
+		rows, identityErr = w.visibleAttemptRows(-1)
+	}
+	if identityErr != nil {
+		w.attemptRetry = time.After(time.Second) // no other event may come
 		return
 	}
 	eligible := make([]queue.TrackedInbound, 0, len(rows))

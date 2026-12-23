@@ -293,7 +293,11 @@ func (b *Broker) Drain(spec DrainSpec) (DrainResult, error) {
 	if !b.drains.tryAcquire(srcKey) {
 		return res, &DrainInProgressError{Source: res.SourceName}
 	}
-	defer b.drains.release(srcKey)
+	defer func() {
+		b.drains.release(srcKey)
+		// No delivery starts on the source meanwhile: what waited starts now.
+		b.wakeDelivery(spec.Source)
+	}()
 
 	// §7 edge table: a live-attached source is allowed (the blessed pool is
 	// unattached) but warned — a concurrent fetch there can consume frozen
