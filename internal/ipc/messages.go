@@ -596,6 +596,9 @@ type HealthListMsg struct {
 	// WebCAFingerprint is present when the registered web channel terminates
 	// TLS with its private CA. It lets status render the live trust anchor.
 	WebCAFingerprint string `json:"web_ca_fingerprint,omitempty"`
+	// WebMissingAddress is the web channel's listen address while this host
+	// doesn't have it yet, so nothing is served there.
+	WebMissingAddress string `json:"web_missing_address,omitempty"`
 }
 
 // HealthEntry is one channel's last-known fetch-health for status rendering.

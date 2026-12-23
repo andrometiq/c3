@@ -44,8 +44,14 @@ func TestStartKeepsTryingUntilItsAddressIsUp(t *testing.T) {
 		if err := c.board.Start(t.Context(), host); err != nil {
 			t.Fatalf("boards did not start with web: %v", err)
 		}
+		if _, err := c.MintLoginLink(42); c.MissingAddress() != "192.0.2.10:8371" || err == nil || !strings.Contains(err.Error(), "192.0.2.10:8371") {
+			t.Errorf("before the address is up: missing %q, login link error %v", c.MissingAddress(), err)
+		}
 		time.Sleep(5 * time.Minute)
 		synctest.Wait()
+		if _, err := c.MintLoginLink(42); c.MissingAddress() != "" || err != nil {
+			t.Errorf("once it is up: missing %q, login link error %v", c.MissingAddress(), err)
+		}
 		want := []time.Duration{0, 1, 2, 4, 8, 16, 30, 30}
 		for i := range want {
 			want[i] *= time.Second

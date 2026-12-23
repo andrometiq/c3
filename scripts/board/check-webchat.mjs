@@ -216,10 +216,11 @@ try {
   // A reload draws the same rows from history: parts joined, each with its final state. Lengths aren't compared: a
   // row keeps the page's own measure when C3 answers before its echo, and a refused part's row then has none.
   const placeOf = ({ label, state, text, continues, continued }) => JSON.stringify({ label: label.replace(/ · \d+:\d\d$/, ""), state, text, continues, continued });
+  await until(async () => (await voiceRows()).every((row) => row.state !== "transcribing"), "every transcript", 15000);
   const live = (await voiceRows()).map(placeOf);
   await send("Page.reload", {});
   await until(() => evaluate(`document.getElementById("view-chat").classList.contains("history-ready") && document.querySelectorAll(".message.mine").length > 0`), "history after reload");
-  await sleep(500);
+  await until(async () => (await voiceRows()).length >= live.length, "the voice rows after reload", 5000).catch(() => {});
   const reloaded = (await voiceRows()).map(placeOf);
   const differing = reloaded.filter((row, index) => row !== live[index]);
   report(reloaded.length === live.length && differing.length === 0, "reload", `${reloaded.length} voice rows after reload, ${differing.length} differ${differing.length ? `: ${differing.join(" ")}` : ""}`);
@@ -237,6 +238,36 @@ try {
   await evaluate(`document.getElementById("chat-drive").click(), true`, own);
   report(!ownLogout.hidden && ownLogout.shown && frontLogout.hidden && !frontLogout.shown, "logout",
     `C3 login: Logout ${ownLogout.shown ? "shown" : "hidden"}; front viewer: Logout ${frontLogout.shown ? "shown" : "hidden"}`);
+
+  // A logout names what this browser still keeps, and takes it along: a board's unsent recording, an upload's note.
+  await evaluate(`new Promise((resolve, reject) => {
+    localStorage.setItem("c3-upload:/board/x:1", "{}");
+    const request = indexedDB.open("c3-board-voice", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("recordings", { keyPath: "key" });
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const tx = request.result.transaction("recordings", "readwrite");
+      tx.objectStore("recordings").put({ key: "kept", board: "x", blob: new Blob(["sound"]) });
+      tx.oncomplete = () => { request.result.close(); resolve(true); };
+    };
+  })`);
+  const asked = [];
+  browser.onEvent(({ method, params, sessionId }) => {
+    if (method !== "Page.javascriptDialogOpening" || sessionId !== own) return;
+    asked.push(params.message);
+    send("Page.handleJavaScriptDialog", { accept: asked.length > 1 });
+  });
+  const kept = `indexedDB.databases().then((all) => all.map((one) => one.name).concat(Object.keys(localStorage).filter((key) => key.startsWith("c3-upload:"))).sort().join(" "))`;
+  await evaluate(`document.getElementById("logout").click(), true`);
+  await until(async () => asked.length === 1, "the logout to ask");
+  await sleep(500);
+  const refusedPath = await evaluate("location.pathname");
+  const keptThen = await evaluate(kept);
+  await evaluate(`document.getElementById("logout").click(), true`);
+  await until(() => evaluate(`location.pathname === "/login"`), "the sign-in page");
+  const keptLast = await evaluate(kept);
+  report(asked.length === 2 && /not sent/.test(asked[0]) && refusedPath === "/" && /c3-board-voice .*c3-upload:/.test(keptThen) && !/c3-board-voice|c3-upload|c3-drive-draft/.test(keptLast), "forget",
+    `asked ${asked.length} times (${JSON.stringify(asked[0])}); after No: ${refusedPath}, keeps "${keptThen}"; after Yes: keeps "${keptLast}"`);
 
   report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no page exceptions");
 } catch (error) {

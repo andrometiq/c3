@@ -105,6 +105,9 @@ func runStatus() error {
 					fmt.Fprintf(&b, " ca_sha256=%s", healthList.WebCAFingerprint)
 				}
 				fmt.Fprintln(&b)
+				if healthList != nil && healthList.WebMissingAddress != "" {
+					fmt.Fprintf(&b, "    ✗ not reachable yet: this computer doesn't have the address %s (is its network or VPN up?); C3 keeps trying\n", healthList.WebMissingAddress)
+				}
 				continue
 			}
 			tokenSet := cc.BotToken != ""

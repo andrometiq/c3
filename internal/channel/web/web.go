@@ -473,6 +473,17 @@ func isAddressMissing(err error) bool {
 	return errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.Errno(10049))
 }
 
+// MissingAddress is the configured address while C3 waits for this host to have
+// it, else "".
+func (c *Channel) MissingAddress() string {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	if c.server == nil || len(c.listeners) > 0 {
+		return ""
+	}
+	return c.listen
+}
+
 func closeListeners(listeners []net.Listener) {
 	for _, listener := range listeners {
 		_ = listener.Close()

@@ -485,3 +485,47 @@ func firstNonLoopbackIPv4(t *testing.T) string {
 	t.Skip("no non-loopback IPv4 address to serve the front on")
 	return ""
 }
+
+// A transcript can overtake its note's own line when the disk is slow to save
+// it. It is drawn as a row then, and must end in the note's row.
+func TestAnEarlyTranscriptEndsInItsNotesRowWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	page, err := pages.ReadFile("page.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := ""
+	for _, name := range []string{"mergeVoiceData", "updateVoiceRow", "recordMessageID", "renderOwn"} {
+		function := regexp.MustCompile(`(?s)  function ` + name + `\(.*?\n  \}\n`).Find(page)
+		if function == nil {
+			t.Fatalf("could not extract %s from page.html", name)
+		}
+		src += string(function)
+	}
+	script := `
+const rows = new Map(), pendingRows = new Map();
+const rowKey = (kind, id) => kind + id;
+const renderVoice = () => {}, showVoiceInDrive = () => {}, setDelivery = () => {};
+const newRow = () => ({ dataset: {}, classList: { toggle() {} }, remove() { this.isGone = true; } });
+` + src + `
+const result = [];
+for (const answers of ["echo", "upload"]) {
+  const note = newRow(), early = newRow();
+  updateVoiceRow(note, { segment: 1, has_more: true, isSending: true });
+  updateVoiceRow(early, { text: "hello", voice_status: "heard" });
+  rows.set("mine7", early);
+  pendingRows.set("id", note);
+  if (answers === "upload") recordMessageID(note, "mine", 7);
+  renderOwn({ client_id: "id", message_id: 7, voice: true, segment: 1, has_more: true });
+  result.push([early.isGone, rows.get("mine7") === note, note.voiceData.text, note.voiceData.segment, note.voiceData.isSending]);
+}
+process.stdout.write(JSON.stringify(result));
+`
+	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
+	if want := `[[true,true,"hello",1,false],[true,true,"hello",1,false]]`; err != nil || string(output) != want {
+		t.Fatalf("got %s (%v), want %s", output, err, want)
+	}
+}

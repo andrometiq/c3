@@ -447,6 +447,7 @@
   const HAPTICS_STORAGE_KEY = 'c3-haptics';
   const DRIVE_DRAFT_DATABASE_NAME = 'c3-drive-draft';
   const DRIVE_DRAFT_STORE_NAME = 'drafts';
+  const BOARD_VOICE_DATABASE_NAME = 'c3-board-voice'; // board.js keeps recordings there until they are sent
   const DRIVE_DRAFT_SLOT = 'latest';
 
   // This table is the only definition of local sound, vibration, and speech cues.
@@ -845,6 +846,7 @@
   // The upload page in a sheet. Closing the sheet only hides it, so sending goes on, and 📎 shows how far it is.
   let uploadPath = '';
   let uploadPercent = null; // null while nothing is being sent
+  let isLoggedOut = false;
 
   function openUploadSheet() {
     uploadSheet.showModal();
@@ -1898,6 +1900,11 @@
 
   function recordMessageID(row, kind, id) {
     if (!id) return;
+    const early = rows.get(rowKey(kind, id)); // drawn by a transcript that came before the note had its number
+    if (early && early !== row && early.voiceData) {
+      updateVoiceRow(row, {text: early.voiceData.text, voice_status: early.voiceData.voice_status, isSending: false});
+      early.remove();
+    }
     row.dataset.messageId = String(id);
     rows.set(rowKey(kind, id), row);
   }
@@ -2084,7 +2091,7 @@
   let recordingStarting = false;
 
   function hasUnsentWork() {
-    return unsentWork({
+    return !isLoggedOut && unsentWork({
       recording: Boolean(recording && recording.recorder.state !== 'inactive'),
       recordingStarting,
       handsFree: Boolean(handsFreeCapture),
@@ -2376,6 +2383,7 @@
       if (data.voice) {
         const change = Object.assign({}, data, {isSending: false});
         if (!Number(data.duration_seconds || 0)) delete change.duration_seconds;
+        if (!data.text) delete change.text;
         updateVoiceRow(pending, change);
         showVoiceInDrive(Number(data.message_id || 0), pending.voiceData);
       }
@@ -2897,6 +2905,7 @@
   }
 
   function preserveVoiceWorkOnHide() {
+    if (isLoggedOut) return;
     const action = hideVoiceAction({
       liveSendBeat: Boolean(liveSendBeat),
       handsFree: Boolean(handsFreeCapture)
@@ -3931,13 +3940,44 @@
   document.addEventListener('pointerup', finishEdgeSwipe, true);
   document.addEventListener('pointercancel', () => { edgeSwipe = null; }, true);
 
+  // How many recordings the boards still keep in this browser (board.js).
+  function countBoardVoices() {
+    return new Promise(resolve => {
+      const request = window.indexedDB.open(BOARD_VOICE_DATABASE_NAME);
+      request.onupgradeneeded = () => request.transaction.abort(); // no board was open here: leave no empty database
+      request.onerror = () => resolve(0);
+      request.onsuccess = () => {
+        const database = request.result;
+        const count = database.transaction('recordings').objectStore('recordings').count();
+        count.onsuccess = () => resolve(count.result);
+        count.onerror = () => resolve(0);
+        database.close();
+      };
+    }).catch(() => 0);
+  }
+
+  // What waits to be sent outlives a sign-in that ran out, but not a logout: the browser may be a borrowed one.
+  function forgetUnsent() {
+    try {
+      for (const key of Object.keys(localStorage)) if (key.startsWith('c3-upload:')) localStorage.removeItem(key);
+    } catch (_) {}
+    return Promise.allSettled([BOARD_VOICE_DATABASE_NAME, DRIVE_DRAFT_DATABASE_NAME].map(name => new Promise(resolve => {
+      const request = window.indexedDB.deleteDatabase(name);
+      request.onsuccess = request.onerror = request.onblocked = resolve; // a blocked one goes once the other tab lets go
+    })));
+  }
+
   logoutButton.addEventListener('click', async () => {
     if (hasUnsentWork() && !window.confirm('You have an unsent voice note. Leave and lose it?')) return;
     if (uploadPercent !== null && !window.confirm('Files are still being sent. Leave and stop them?')) return;
+    if (!hasUnsentWork() && (driveDraft || await countBoardVoices()) &&
+      !window.confirm('This browser still keeps a voice note that was not sent. Log out and lose it?')) return;
     const response = await fetch('/logout', {method: 'POST'});
     if (!response.ok && response.status !== 401) return;
+    isLoggedOut = true;
     uploadPercent = null; // asked already
     uploadFrame.remove(); // it would ask as well
+    await forgetUnsent();
     location.assign('/login');
   });
   window.addEventListener('beforeunload', event => {

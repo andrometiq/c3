@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -140,5 +142,35 @@ func TestRunStatus_HealthLineNamesChannel(t *testing.T) {
 	if !strings.Contains(out, "• telegram: DOWN since") || !strings.Contains(out, "outbound send failing") ||
 		!strings.Contains(out, "• web: UP") || strings.Contains(out, "fetch:") {
 		t.Fatalf("health lines should name the channel, not fetch. Output:\n%s", out)
+	}
+}
+
+func TestStatusNamesTheAddressTheWebChatWaitsFor(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	if err := os.MkdirAll(filepath.Join(config, "c3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mappings := `{"schema_version":1,"channels":{"web":{"listen":"192.0.2.10:8371"}},"mappings":{}}`
+	if err := os.WriteFile(filepath.Join(config, "c3", "mappings.json"), []byte(mappings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldHealth, oldClaims := statusFetchHealth, statusFetchClaims
+	t.Cleanup(func() { statusFetchHealth, statusFetchClaims = oldHealth, oldClaims })
+	statusFetchClaims = func() (*ipc.ClaimsListMsg, error) { return &ipc.ClaimsListMsg{Op: ipc.OpClaimsList}, nil }
+	for _, missing := range []string{"192.0.2.10:8371", ""} {
+		statusFetchHealth = func() (*ipc.HealthListMsg, error) {
+			return &ipc.HealthListMsg{Op: ipc.OpHealthList, WebMissingAddress: missing}, nil
+		}
+		out := captureStdout(t, func() {
+			if err := runStatus(); err != nil {
+				t.Error(err)
+			}
+		})
+		if got := strings.Contains(out, "not reachable yet: this computer doesn't have the address 192.0.2.10:8371"); got != (missing != "") {
+			t.Errorf("missing %q: said so %v, in:\n%s", missing, got, out)
+		}
 	}
 }

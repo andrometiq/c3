@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -44,6 +45,9 @@ func (c *Channel) MintLoginLink(userID int64) (string, error) {
 	c.ensureState()
 	if userID == 0 || userID != c.operatorID {
 		return "", errors.New("web: login links are available only for the configured operator")
+	}
+	if address := c.MissingAddress(); address != "" {
+		return "", fmt.Errorf("web: %s isn't an address of this computer yet (is its network or VPN up?); C3 opens the web chat as soon as it is", address)
 	}
 	token, err := randomID()
 	if err != nil {

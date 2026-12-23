@@ -1250,6 +1250,9 @@ func (b *Broker) handleHealth(conn *ipc.Conn) {
 				resp.WebCAFingerprint = fingerprint
 			}
 		}
+		if waiter, ok := webChannel.(channel.AddressWaiter); ok {
+			resp.WebMissingAddress = waiter.MissingAddress()
+		}
 	}
 	_ = conn.WriteJSON(resp)
 }

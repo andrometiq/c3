@@ -183,6 +183,13 @@ type CertificateProvider interface {
 	CACertificatePEM() (pem []byte, sha256Fingerprint string, err error)
 }
 
+// AddressWaiter is implemented by a channel that can start before this host has
+// the address it listens on. MissingAddress is that address, or "" once it is
+// served.
+type AddressWaiter interface {
+	MissingAddress() string
+}
+
 // ChatFrontProvider is the optional bridge implemented by a web channel that
 // can serve its chat through an authenticated front. ChatFrontOrigin is that
 // front's origin as the running channel enforces it, or "" when it serves none.
