@@ -383,8 +383,6 @@ func TestAnActWaitsForTheOneBeforeItOnItsFile(t *testing.T) {
 	}
 }
 
-// Read-only from one moment to the next: no more bytes, no act, but what is
-// there can still be taken away.
 // The server answers before the boards are loaded and after they stopped: an
 // upload must hear "try again" then, not that its link is over.
 func TestABoardsUploadCarriesOnOverARestart(t *testing.T) {
@@ -407,6 +405,8 @@ func TestABoardsUploadCarriesOnOverARestart(t *testing.T) {
 	}
 }
 
+// Read-only from one moment to the next: no more bytes, no act, but what is
+// there can still be taken away.
 func TestAClosedBoardTakesNoBytes(t *testing.T) {
 	u, host := newBoardUploadTest(t)
 	content := testContent(1000)
@@ -460,6 +460,44 @@ func TestABoardsUnopenedFileIsReportedAfterTwoWeeks(t *testing.T) {
 	_, unfetched := u.c.SweepUploads()
 	if len(unfetched) != 1 || unfetched[0].Route.Channel != channel.BoardChannelName || len(unfetched[0].Files) != 1 || unfetched[0].Files[0].Name != "a.mp4" {
 		t.Fatalf("unopened: %+v", unfetched)
+	}
+}
+
+// What C3 says about it answers the file's line, so it shows in that part's
+// thread. Once the line has left the log it shows in the general chat.
+func TestTheNoticeOfAnUnopenedFileShowsInAThread(t *testing.T) {
+	u, host := newBoardUploadTest(t)
+	id := u.putFile(1, "a.mp4", testContent(1000))
+	u.postUploaded("plan", id, "act-1", nil)
+	line := host.emittedSnapshot()[0]
+	say := func(replyTo int64) string {
+		t.Helper()
+		sent, err := u.c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: line.ChatID, ReplyTo: &replyTo, Text: "🗑 1 file never opened"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var part string
+		if err := u.c.board.withBoard(line.ChatID, func(board *boardState) error {
+			entry, _ := board.entry(sent)
+			part = entry.Part
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return part
+	}
+	if part := say(line.MessageID); part != "1" {
+		t.Fatalf("it shows on part %q, want 1", part)
+	}
+	for range channel.BoardLogHistoryEntries {
+		if _, err := u.c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: line.ChatID, Text: "Filler."}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, gone := range []int64{line.MessageID, 0} { // 0: C3 stopped before its act was in
+		if part := say(gone); part != "general" {
+			t.Fatalf("answering line %d, which is gone, it shows on part %q, want general", gone, part)
+		}
 	}
 }
 

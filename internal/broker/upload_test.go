@@ -485,6 +485,31 @@ func TestUploadNobodyCanBeToldOfStaysAndIsTriedLessAndLess(t *testing.T) {
 			if lines := strings.Count(logged.String(), "no direct chat with the owner"); lines == 0 || lines > 2 || topic.tries > 2 {
 				t.Fatalf("60 sweeps at once: %d lines, %d tries\n%s", lines, topic.tries, logged.String())
 			}
+
+			// It goes on being tried, at most an hour apart, until somebody hears of it.
+			isTriedAfterItsWait := func() {
+				t.Helper()
+				retry, tries := b.uploadRetries[keeper.delivery.ID], strings.Count(logged.String(), "no direct chat with the owner")
+				if wait := time.Until(retry.at); wait <= 0 || wait > time.Hour {
+					t.Fatalf("after %d tries the next is in %s", tries, wait)
+				}
+				retry.at = time.Now()
+				b.uploadRetries[keeper.delivery.ID] = retry
+				b.sweepUploads(keeper)
+				if now := strings.Count(logged.String(), "no direct chat with the owner"); now != tries+1 && keeper.stage == "" {
+					t.Fatalf("not tried once its wait was over: %d lines, then %d", tries, now)
+				}
+			}
+			for range 8 {
+				isTriedAfterItsWait()
+			}
+			telegram.DMChatID = 42
+			b.Mappings().Channels["telegram"] = telegram
+			registerTestChannel(b, deadTopicChannel{topic.fakeChannel})
+			isTriedAfterItsWait()
+			if keeper.stage == "" || len(b.uploadRetries) != 0 {
+				t.Fatalf("stage %q once the owner could be told, still waiting: %v", keeper.stage, b.uploadRetries)
+			}
 		})
 	}
 }
@@ -515,6 +540,30 @@ func TestUploadUnfetchedFilesGoOnlyOnceThatWasSaid(t *testing.T) {
 	replies := telegram.sendRepliesSnapshot()
 	if keeper.stage != "dropped" || !strings.Contains(replies[len(replies)-1].Text, "Site photos.zip") {
 		t.Fatalf("stage %q after %+v", keeper.stage, replies)
+	}
+}
+
+// On a board a line that answers none shows in no thread, so nobody would read it.
+func TestUploadUnfetchedFileOfABoardIsToldWhereItWasSent(t *testing.T) {
+	isolateUploadState(t)
+	b, telegram := uploadBroker(t, "")
+	defer b.Shutdown()
+	board := &fakeChannel{}
+	registerTestChannel(b, &routeCaptureChannel{fakeChannel: board, name: channel.BoardChannelName})
+	keeper := newFakeUploads(channel.UploadRoute{Channel: channel.BoardChannelName, ChatID: 3})
+	keeper.delivery.MessageID, keeper.isUnfetched = 433, true
+	b.sweepUploads(keeper)
+	replies := board.sendRepliesSnapshot()
+	if keeper.stage != "dropped" || len(replies) != 1 || replies[0].ReplyTo == nil || *replies[0].ReplyTo != 433 || len(telegram.sendRepliesSnapshot()) != 0 {
+		t.Fatalf("stage %q after %+v", keeper.stage, replies)
+	}
+
+	keeper.stage, keeper.isUnfetched = "", true
+	board.sendReplyErr = errors.New("this board is read-only")
+	b.sweepUploads(keeper)
+	replies = telegram.sendRepliesSnapshot()
+	if keeper.stage != "dropped" || len(replies) != 1 || replies[0].ChatID != 42 || replies[0].ReplyTo != nil || !strings.Contains(replies[0].Text, "Site photos.zip") {
+		t.Fatalf("a read-only board: stage %q, the owner's chat got %+v", keeper.stage, replies)
 	}
 }
 

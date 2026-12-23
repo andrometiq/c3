@@ -48,6 +48,10 @@ const boardVoiceWait = 5*time.Minute + 2*time.Minute
 // wait for a live session the count is read again this often.
 const boardWaitingRecheck = 2 * time.Second
 
+// boardGeneralPart is the shell's own chat ("Talk to the agent"), of no part of
+// the page (board.js: GENERAL).
+const boardGeneralPart = "general"
+
 // boardRecording is a recording waiting for its next part.
 type boardRecording struct {
 	part, from string
@@ -329,8 +333,12 @@ func (b *boardChannel) SendReply(args c3types.ReplyArgs) (int64, error) {
 	}
 	var id int64
 	err := b.withOpenBoard(args.ChatID, func(board *boardState) error {
-		id = board.nextID()
-		return b.appendLocked(board, boardLogEntry{Dir: "out", ID: id, Op: "message", Text: args.Text, ReplyTo: replyToID(args.ReplyTo)})
+		entry := boardLogEntry{Dir: "out", ID: board.nextID(), Op: "message", Text: args.Text, ReplyTo: replyToID(args.ReplyTo)}
+		if _, isLogged := board.entry(entry.ReplyTo); args.ReplyTo != nil && !isLogged {
+			entry.Part = boardGeneralPart // an answer to a line that left the log would show in no thread
+		}
+		id = entry.ID
+		return b.appendLocked(board, entry)
 	})
 	return id, err
 }

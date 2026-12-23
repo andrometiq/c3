@@ -158,7 +158,11 @@ func (b *Broker) sendUploadNotice(delivery channel.UploadDelivery, text, ownersT
 	var sentID int64
 	err := errUploadRouteClosed
 	if text != "" {
-		sentID, err = b.sendUploadText(delivery.Route, text)
+		var replyTo *int64
+		if isBoardRoute(uploadRouteKey(delivery)) { // there it shows only in the thread of the line it answers
+			replyTo = &delivery.MessageID
+		}
+		sentID, err = b.sendUploadText(delivery.Route, text, replyTo)
 	}
 	if err != nil {
 		sentID, err = b.tellUploadOwner(delivery, ownersText, err)
@@ -173,12 +177,12 @@ func (b *Broker) sendUploadNotice(delivery channel.UploadDelivery, text, ownersT
 	return 0, err
 }
 
-func (b *Broker) sendUploadText(route channel.UploadRoute, text string) (int64, error) {
+func (b *Broker) sendUploadText(route channel.UploadRoute, text string, replyTo *int64) (int64, error) {
 	ch, err := b.Channel(route.Channel)
 	if err != nil {
 		return 0, err
 	}
-	return ch.SendReply(c3types.ReplyArgs{Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID, Text: text})
+	return ch.SendReply(c3types.ReplyArgs{Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID, ReplyTo: replyTo, Text: text})
 }
 
 // tellUploadOwner says in the owner's direct chat what the route didn't take,
@@ -188,7 +192,7 @@ func (b *Broker) tellUploadOwner(delivery channel.UploadDelivery, text string, c
 	if direct.ChatID == 0 || delivery.Route == direct {
 		return 0, fmt.Errorf("%w; no direct chat with the owner to say it in", cause)
 	}
-	sentID, err := b.sendUploadText(direct, fmt.Sprintf("⚠️ C3 couldn't say this in %s (%v):\n%s", b.routeLabel(uploadRouteKey(delivery)), cause, text))
+	sentID, err := b.sendUploadText(direct, fmt.Sprintf("⚠️ C3 couldn't say this in %s (%v):\n%s", b.routeLabel(uploadRouteKey(delivery)), cause, text), nil)
 	if err != nil {
 		return 0, fmt.Errorf("%w; the owner's direct chat: %w", cause, err)
 	}

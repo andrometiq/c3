@@ -101,7 +101,7 @@ returns a fresh transcript to the session; the board keeps showing the note as f
 this is what I see
 ```
 
-The session sends text (shown in the part its `reply_to` answers), edits of its own messages,
+The session sends text (shown in the part its `reply_to` answers, or on `general` once that line left the log), edits of its own messages,
 reactions, and pages: one regular `.html`/`.htm` file of at most 5 MiB per reply, stored as the
 next revision. Buttons, polls and other media are not taken. C3 lints a page for storage,
 `fetch(`/XHR, outside `src`/`href` URLs, forms and `target="_blank"`, warns the viewer and the
@@ -223,8 +223,9 @@ sign-in, and becomes the file's line once all of it is in. Its × stops it, remo
 back in the box; once all is in, it goes. A reload asks first. Afterwards a cut-off file has a row on its part (on
 `general` when the page has lost the part) and a notice: choosing the same file again carries on, its × removes what C3
 has. As in the web chat, only one page shows it, and it goes after 24 hours. A picture sent this way has no preview, and
-the agent gets a `document`. C3 keeps such a file until a session opened it, 14 days at most, then says on the board
-that it goes.
+the agent gets a `document`. C3 keeps such a file until a session opened it, 14 days at most. Before it goes, C3 says
+so in answer to the file's line, or in the owner's direct chat with the bot when the board is read-only; with neither, it
+stays.
 
 C3 serves back only pictures, at
 `/media/<id>`: a PNG, JPEG, GIF or WebP file the owner sent (typed by its bytes) and the Magic Pencil's crops, each with
