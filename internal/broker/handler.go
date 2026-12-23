@@ -689,7 +689,7 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 	// worker's time limit.
 	fileID := argString(forwardedArgs, "file_id", "")
 	var res OutboundResult
-	var failure string
+	var failure *ipc.ErrorPayload
 	switch _, isSelected := req.Args["channel"]; {
 	case req.Name == "upload_link":
 		res.Result, res.Err = b.createUploadLink(route, forwardedArgs)
@@ -705,8 +705,8 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 	default:
 		res, failure = b.runToolOn(route, req.Name, forwardedArgs)
 	}
-	if failure != "" {
-		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: req.ID, Error: &ipc.ErrorPayload{Code: -32000, Message: failure}})
+	if failure != nil {
+		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: req.ID, Error: failure})
 		return
 	}
 	resp := ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: req.ID}
@@ -724,19 +724,19 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 // runToolOn submits one outbound tool job to route's worker and waits for it.
 // failure is the tool call's error when the worker never answered; otherwise the
 // result carries the channel's own outcome.
-func (b *Broker) runToolOn(route RouteKey, name string, args map[string]any) (OutboundResult, string) {
+func (b *Broker) runToolOn(route RouteKey, name string, args map[string]any) (OutboundResult, *ipc.ErrorPayload) {
 	resultCh := make(chan OutboundResult, 1)
 	job := Job{Kind: JobOutbound, Outbound: &OutboundJob{Tool: name, Args: args, ResultCh: resultCh}}
 	if !b.Workers.Submit(route, job) {
-		return OutboundResult{}, "worker queue full or stopped"
+		return OutboundResult{}, &ipc.ErrorPayload{Code: -32000, Message: "worker queue full or stopped"}
 	}
 	select {
 	case res := <-resultCh:
-		return res, ""
+		return res, nil
 	case <-time.After(b.jobTimeout()):
 		// A3: an EXITED worker already replied errWorkerStopped fast; this fires only
 		// for a worker that genuinely STALLED, so the read loop is not wedged.
-		return OutboundResult{}, fmt.Sprintf("worker did not respond within %s", b.jobTimeout())
+		return OutboundResult{}, &ipc.ErrorPayload{Code: ipc.CodeNoAnswer, Message: fmt.Sprintf("worker did not respond within %s", b.jobTimeout())}
 	}
 }
 

@@ -91,6 +91,9 @@ func TestHandleToolCall_WorkerStall_ReturnsError(t *testing.T) {
 		if resp.Error == nil || resp.Error.Message == "" {
 			t.Fatalf("stalled worker: expected a non-empty Error, got %+v", resp)
 		}
+		if resp.Error.Code != ipc.CodeNoAnswer {
+			t.Fatalf("code = %d: the reply may still go out, and the caller isn't told", resp.Error.Code)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("handleToolCall did not return on a stalled worker — the read loop is wedged")
 	}

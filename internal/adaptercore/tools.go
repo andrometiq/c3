@@ -35,10 +35,13 @@ func (s *Session) CallTool(ctx context.Context, conn *ipc.Conn, name string, arg
 	}
 	select {
 	case <-ctx.Done():
-		return s.ToolError("canceled")
+		return s.noAnswer("canceled")
 	case <-time.After(120 * time.Second):
-		return s.ToolError(name + " timeout")
+		return s.noAnswer(name + " timeout")
 	case res := <-ch:
+		if res.Error != nil && (res.ID == "" || res.Error.Code == ipc.CodeNoAnswer) { // without an id it isn't the broker's: WakePendingWithErr
+			return s.noAnswer(res.Error.Message)
+		}
 		if res.Error != nil {
 			return s.ToolError(res.Error.Message)
 		}
@@ -73,12 +76,12 @@ func (s *Session) Attach(ctx context.Context, conn *ipc.Conn, req ipc.AttachReq,
 	// session, and that late answer is one that was asked for.
 	select {
 	case <-ctx.Done():
-		return ipc.AttachedMsg{}, s.ToolError("canceled")
+		return ipc.AttachedMsg{}, s.noAnswer("canceled")
 	case <-expired:
-		return ipc.AttachedMsg{}, s.ToolError("attach timeout")
+		return ipc.AttachedMsg{}, s.noAnswer("attach timeout")
 	case res := <-ch:
-		if res.Error != nil {
-			return ipc.AttachedMsg{}, s.ToolError("attach: " + res.Error.Message)
+		if res.Error != nil { // never the broker's, which refuses in the frame
+			return ipc.AttachedMsg{}, s.noAnswer("attach: " + res.Error.Message)
 		}
 		attached, _ := res.Result["_attached"].(ipc.AttachedMsg)
 		return attached, nil

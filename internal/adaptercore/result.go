@@ -2,6 +2,7 @@ package adaptercore
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -18,6 +19,16 @@ func ErrorResult(msg string) *mcp.CallToolResult {
 		IsError: true,
 		Content: []mcp.Content{&mcp.TextContent{Text: msg}},
 	}
+}
+
+// ErrNoAnswer is the GetError of a failed call that the broker may have carried
+// out: it was sent, and nothing says what became of it.
+var ErrNoAnswer = errors.New("the broker didn't answer")
+
+func (s *Session) noAnswer(msg string) *mcp.CallToolResult {
+	result := s.ToolError(msg)
+	result.SetError(ErrNoAnswer) // the text stays
+	return result
 }
 
 // resultFromMap converts a broker-returned result map into a CallToolResult. The

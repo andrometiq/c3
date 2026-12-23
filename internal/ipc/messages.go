@@ -60,6 +60,10 @@ type ToolResultMsg struct {
 	Error  *ErrorPayload  `json:"error,omitempty"`
 }
 
+// CodeNoAnswer is the ErrorPayload.Code of a call that the broker passed on and heard no more of: it may have been
+// done, or be done yet.
+const CodeNoAnswer = -32001
+
 // ErrorPayload carries a tool call's error.
 type ErrorPayload struct {
 	Code    int    `json:"code"`

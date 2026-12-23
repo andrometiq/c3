@@ -58,20 +58,26 @@ func (s *Session) Ask(ctx context.Context, conn *ipc.Conn, args map[string]any, 
 	// tool here instead of after the whole wait for an answer.
 	select {
 	case <-ctx.Done():
-		return s.ToolError("canceled")
+		return s.noAnswer("canceled")
 	case <-time.After(registerWithin):
-		return s.ToolError("ask: timed out waiting for the broker to register the question")
+		return s.noAnswer("ask: timed out waiting for the broker to register the question")
 	case msg := <-registered:
+		if msg.AskID == "" { // not the broker's: WakeAsks
+			return s.noAnswer("ask: " + msg.Err)
+		}
 		if !msg.OK {
 			return s.ToolError("ask: " + msg.Err)
 		}
 	}
 	select {
 	case <-ctx.Done():
-		return s.ToolError("canceled")
+		return s.noAnswer("canceled")
 	case <-time.After(answerWithin):
 		return TextResult(renderAskAnswer(ipc.AskAnswer{TimedOut: true}))
 	case msg := <-answered:
+		if msg.Err != "" && msg.AskID == "" {
+			return s.noAnswer("ask: " + msg.Err)
+		}
 		if msg.Err != "" {
 			return s.ToolError("ask: " + msg.Err)
 		}
