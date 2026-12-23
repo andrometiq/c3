@@ -1141,12 +1141,43 @@ func (c *Channel) dispatchMessage(updateID int64, msg *gotgbot.Message, edited b
 	// with the SAME MessageID, and the broker's delivered-dedup is keyed on that
 	// id alone. (The phantom-edit suppressor below drops content-free edits, so
 	// anything that survives to Emit carries content the session must see.)
-	in.Edited = edited
+	if edited {
+		var at time.Time
+		if msg.EditDate != 0 {
+			at = time.Unix(msg.EditDate, 0)
+		}
+		in.SetEdited(at)
+	}
 	kind := "text"
 	if len(in.Attachments) > 0 && in.Attachments[0].Kind != "" {
 		kind = in.Attachments[0].Kind
 	}
-	// I-SEC: the allowlist gate runs FIRST — BEFORE the /status intercept. A
+	// Phantom-edit suppression. Telegram emits edited_message updates for
+	// non-content changes too — documented: "may at times be triggered by
+	// changes to message fields that are either unavailable or not actively
+	// used by your bot"; the live trigger is a REACTION on the message,
+	// including C3's own `react` tool. Re-dispatching one re-runs STT and
+	// delivers the same transcription again (2026-07-19 duplicate report), so
+	// an edit whose deliverable fingerprint is unchanged is dropped here — as
+	// is one on a message too old to edit, or one echoing C3's own react
+	// (2026-07-27, editsupp.go suppressReason). A same-update_id redelivery is
+	// exempt (the loss-free Append-retry path must re-dispatch), and so is any
+	// edit whose content actually changed. Runs BEFORE the gate, which counts a
+	// guest's edits: a reaction must not use up what they may send.
+	//
+	// Both SERVER timestamps: msg.Date is the original send time (it stays put
+	// across an edit) and msg.EditDate is when the edit happened. Passing both
+	// lets the age rule measure the gap Telegram itself saw, instead of one
+	// that grows while C3 is offline (editsupp.go editAge).
+	if edited && c.editSupp != nil {
+		if why := c.editSupp.suppressReason(msg.Chat.Id, msg.MessageId, updateID, editFingerprint(in, msg), msg.Date, msg.EditDate); why != "" {
+			c.host.Logf("telegram: suppress phantom edit update=%d msg=%d chat=%d thread=%d kind=%s — %s; not re-dispatched",
+				updateID, msg.MessageId, msg.Chat.Id, msg.MessageThreadId, kind, why)
+			c.markUpdateDone(updateID)
+			return
+		}
+	}
+	// I-SEC: the allowlist gate runs BEFORE the /status intercept. A
 	// non-allowlisted stranger must get nothing back (no reply) and must never
 	// leak the broker-wide /status summary (topic names, pending counts, session
 	// counts) in a DM / group-General. So a stranger's "/status" falls into the
@@ -1211,38 +1242,14 @@ func (c *Channel) dispatchMessage(updateID int64, msg *gotgbot.Message, edited b
 			return
 		}
 	}
-	// Phantom-edit suppression. Telegram emits edited_message updates for
-	// non-content changes too — documented: "may at times be triggered by
-	// changes to message fields that are either unavailable or not actively
-	// used by your bot"; the live trigger is a REACTION on the message,
-	// including C3's own `react` tool. Re-dispatching one re-runs STT and
-	// delivers the same transcription again (2026-07-19 duplicate report), so
-	// an edit whose deliverable fingerprint is unchanged is dropped here — as
-	// is one on a message too old to edit, or one echoing C3's own react
-	// (2026-07-27, editsupp.go suppressReason). A same-update_id redelivery is
-	// exempt (the loss-free Append-retry path must re-dispatch), and so is any
-	// edit whose content actually changed. Runs AFTER the gate so
-	// non-allowlisted senders can never populate the baseline memory.
 	if c.editSupp != nil {
-		fp := editFingerprint(in, msg)
-		// Both SERVER timestamps: msg.Date is the original send time (it stays put
-		// across an edit) and msg.EditDate is when the edit happened. Passing both
-		// lets the age rule measure the gap Telegram itself saw, instead of one
-		// that grows while C3 is offline (editsupp.go editAge).
-		if edited {
-			if why := c.editSupp.suppressReason(msg.Chat.Id, msg.MessageId, updateID, fp, msg.Date, msg.EditDate); why != "" {
-				c.host.Logf("telegram: suppress phantom edit update=%d msg=%d chat=%d thread=%d kind=%s — %s; not re-dispatched",
-					updateID, msg.MessageId, msg.Chat.Id, msg.MessageThreadId, kind, why)
-				c.markUpdateDone(updateID)
-				return
-			}
-		}
-		// Baseline the just-dispatched content (original OR real edit).
+		// Baseline the just-dispatched content (original OR real edit), only now
+		// that the gate let it in: a dropped one never reached a session.
 		// Recorded before Emit: a capacity-dropped Emit leaves the baseline
 		// set, which at worst suppresses a later byte-identical edit of a
 		// message the session never saw — the same visibility loss as the
 		// drop itself, and the drop is already logged loudly.
-		c.editSupp.record(msg.Chat.Id, msg.MessageId, updateID, fp)
+		c.editSupp.record(msg.Chat.Id, msg.MessageId, updateID, editFingerprint(in, msg))
 	}
 	c.attachmentRecords.record(in.Attachments)
 	c.host.Logf("telegram: inbound update=%d msg=%d chat=%d thread=%d kind=%s edited=%v",

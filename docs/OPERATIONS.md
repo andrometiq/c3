@@ -10,7 +10,7 @@ Practical knowledge from running and developing C3 day to day that the other doc
   `grep 'GATE drop' ~/.local/state/c3/broker.log`. `~/.config/c3/mappings.json` decides
   (`internal/broker/pairing.go`, `Gate()`): operators (`allowlist.users`) are let in everywhere, anybody
   else only as a [guest](USAGE.md#guests), who can write messages in a paired group and nothing more, at
-  most 20 a minute; everyone else is dropped. The fix is an
+  most 20 a minute with their edits; everyone else is dropped. The fix is an
   `"allowlist": {"users": [<owner user id>], "groups": [<group chat id>]}` entry, then a hot reload
   with SIGHUP (`/c3:reload-config`, or `pkill -HUP -x c3-broker`), but only when
   `$XDG_RUNTIME_DIR/c3-broker.caps` lists `sighup-reload` (older brokers treat SIGHUP as terminate).

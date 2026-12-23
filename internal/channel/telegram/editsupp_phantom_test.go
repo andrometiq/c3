@@ -422,3 +422,57 @@ func TestEditSuppressor_DisarmKeepsTheFingerprint(t *testing.T) {
 		t.Fatal("rolling back a failed reaction destroyed the content baseline — every later phantom edit of that message is now re-delivered")
 	}
 }
+
+// gateRecorder keeps what the gate is asked about: a guest's messages are
+// counted there.
+type gateRecorder struct {
+	*fakeHost
+	gated []*c3types.Inbound
+}
+
+func (h *gateRecorder) GateInbound(in *c3types.Inbound) channel.GateInboundDecision {
+	h.gated = append(h.gated, in)
+	return h.fakeHost.GateInbound(in)
+}
+
+func TestAPhantomEditDoesNotReachTheGate(t *testing.T) {
+	h := &gateRecorder{fakeHost: &fakeHost{decision: channel.GateInboundAllow}}
+	c := suppressorChannel(h)
+	c.dispatchMessage(1, voiceMsg(700, "v"), false, nil)
+	c.dispatchMessage(2, voiceMsg(700, "v"), true, nil) // somebody reacted to it
+	if len(h.gated) != 1 {
+		t.Fatalf("the gate was asked %d times, want once", len(h.gated))
+	}
+}
+
+func TestADroppedEditIsNoBaseline(t *testing.T) {
+	h := &gateRecorder{fakeHost: &fakeHost{decision: channel.GateInboundDrop}}
+	c := suppressorChannel(h)
+	c.dispatchMessage(1, voiceMsg(700, "v"), true, nil)
+	h.decision = channel.GateInboundAllow
+	c.dispatchMessage(2, voiceMsg(700, "v"), true, nil)
+	if h.emitCount() != 1 {
+		t.Fatal("content that never reached a session counted as delivered")
+	}
+}
+
+func TestTheGateLearnsWhenAnEditWasMade(t *testing.T) {
+	h := &gateRecorder{fakeHost: &fakeHost{decision: channel.GateInboundAllow}}
+	c := suppressorChannel(h)
+	msg := textMsg("one", 42)
+	c.dispatchMessage(1, msg, false, nil)
+	edited := *msg
+	edited.Text, edited.EditDate = "two", msg.Date+90
+	c.dispatchMessage(2, &edited, true, nil)
+	edited.Text, edited.EditDate = "three", 0 // Telegram gives no time
+	c.dispatchMessage(3, &edited, true, nil)
+	if len(h.gated) != 3 || h.gated[0].Edited || !h.gated[1].Edited || !h.gated[2].Edited {
+		t.Fatalf("gated = %+v", h.gated)
+	}
+	if got := h.gated[1].EditedAt().Unix(); got != msg.Date+90 || h.gated[1].Timestamp.Unix() != msg.Date {
+		t.Errorf("edited at %d, sent at %v", got, h.gated[1].Timestamp)
+	}
+	if !h.gated[0].EditedAt().IsZero() || !h.gated[2].EditedAt().IsZero() {
+		t.Error("a time was made up")
+	}
+}

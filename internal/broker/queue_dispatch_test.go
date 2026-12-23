@@ -12,6 +12,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/queue"
 )
 
@@ -112,10 +113,22 @@ func TestHandleFetchQueue_PeekDoesNotConsume(t *testing.T) {
 	}
 }
 
+// operatorSent makes the broker remember an operator as the sender of files,
+// so their transcripts carry no mark.
+func operatorSent(b *Broker, fileIDs ...string) {
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddAllowedUser(testOperatorUID) })
+	in := c3types.Inbound{Sender: c3types.Sender{UserID: testOperatorUID}}
+	for _, id := range fileIDs {
+		in.Attachments = append(in.Attachments, c3types.Attachment{FileID: id})
+	}
+	b.fileSenders.record(&in)
+}
+
 func TestHandleRetranscribe_ReRunsSTT(t *testing.T) {
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
 	defer b.Shutdown()
+	operatorSent(b, "vf")
 	b.Plugins.OnVoiceReceived(func(_ context.Context, p c3types.VoicePayload) (string, error) {
 		if p.FileID == "vf" {
 			return "fresh transcript", nil
@@ -143,6 +156,7 @@ func TestHandleRetranscribe_DownHealthCachedSucceedsOffline(t *testing.T) {
 	ch := &cachedProbeChannel{fakeChannel: &fakeChannel{}, path: cachePath}
 	b := brokerWithGenericChannel(t, mfWithTelegram(), ch)
 	defer b.Shutdown()
+	operatorSent(b, "cached-voice")
 	b.setLastHealth(c3types.HealthEvent{Channel: "telegram", State: c3types.HealthStateDown, Since: time.Now()})
 	var calls atomic.Int64
 	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
@@ -171,6 +185,7 @@ func TestHandleRetranscribe_DownHealthUncachedRuns(t *testing.T) {
 	ch := &probeChannel{fakeChannel: &fakeChannel{}, size: 100}
 	b := brokerWithProbe(t, ch)
 	defer b.Shutdown()
+	operatorSent(b, "uncached-voice")
 	b.setLastHealth(c3types.HealthEvent{Channel: "telegram", State: c3types.HealthStateDown, Since: time.Now()})
 	var calls atomic.Int64
 	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
@@ -193,6 +208,7 @@ func TestHandleRetranscribe_WithoutRouteOrMessageIDIsTranscriptOnly(t *testing.T
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
 	defer b.Shutdown()
+	operatorSent(b, "voice-a", "voice-b")
 	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
 		return "transcript only", nil
 	})
@@ -231,6 +247,7 @@ func TestHandleRetranscribe_AbsentMessageIDReturnsAndAppendsRevision(t *testing.
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
 	defer b.Shutdown()
+	operatorSent(b, "vf")
 	b.Plugins.OnVoiceReceived(func(_ context.Context, p c3types.VoicePayload) (string, error) {
 		return "fresh transcript", nil
 	})
@@ -257,6 +274,7 @@ func TestHandleRetranscribe_ResolvesPendingOwnerInPlace(t *testing.T) {
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
 	defer b.Shutdown()
+	operatorSent(b, "vf")
 	b.Plugins.OnVoiceReceived(func(_ context.Context, _ c3types.VoicePayload) (string, error) {
 		return "manual transcript", nil
 	})
@@ -301,6 +319,7 @@ func TestHandleRetranscribe_LegacyFinalRowAppendsRevisionWithoutMutation(t *test
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
 	defer b.Shutdown()
+	operatorSent(b, "vf")
 	b.Plugins.OnVoiceReceived(func(_ context.Context, p c3types.VoicePayload) (string, error) {
 		return "fresh transcript", nil
 	})
@@ -354,6 +373,7 @@ func TestHandleRetranscribe_DrainedVoiceCollisionDoesNotRewriteOrganicMessage(t 
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
 	defer b.Shutdown()
+	operatorSent(b, "V1")
 	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
 		return "fresh transcript", nil
 	})

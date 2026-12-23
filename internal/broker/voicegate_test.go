@@ -739,6 +739,7 @@ func TestHandleRetranscribe_RevisionPreservesFinalRichMessage(t *testing.T) {
 	pc := &probeChannel{fakeChannel: &fakeChannel{}, size: 100}
 	b := brokerWithProbe(t, pc)
 	defer b.Shutdown()
+	operatorSent(b, "V1")
 	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
 		return "fresh transcript", nil
 	})
@@ -790,6 +791,7 @@ func TestHandleRetranscribe_DoesNotOverwriteACaptionThatLooksLikeATranscript(t *
 	pc := &probeChannel{fakeChannel: &fakeChannel{}, size: 100}
 	b := brokerWithProbe(t, pc)
 	defer b.Shutdown()
+	operatorSent(b, "V1")
 	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
 		return "fresh transcript", nil
 	})

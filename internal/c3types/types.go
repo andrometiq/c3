@@ -124,7 +124,17 @@ type Inbound struct {
 	// "Edited":false on every record would itself be a format change. An old
 	// JSONL line without the key unmarshals to false, the correct reading.
 	Edited bool `json:"Edited,omitempty"`
+
+	// editedAt is for the gate only, so it is not part of the record.
+	editedAt time.Time
 }
+
+// SetEdited marks in as an edit made at a time the provider gives; zero when
+// it gives none.
+func (in *Inbound) SetEdited(at time.Time) { in.Edited, in.editedAt = true, at }
+
+// EditedAt is when the edit was made, or zero when nobody said.
+func (in *Inbound) EditedAt() time.Time { return in.editedAt }
 
 // InboundRecordVersion is the record format version a writer stamps into
 // Inbound.V today. It is 1 because the format that shipped without a V key at

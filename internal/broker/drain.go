@@ -333,7 +333,7 @@ func (b *Broker) Drain(spec DrainSpec) (DrainResult, error) {
 	res.Requested = len(captured)
 	res.WindowLo, res.WindowHi = lo, hi
 	res.Clamped = clamped
-	res.FirstPreview = drainPreview(&captured[0])
+	res.FirstPreview = b.markPreview(&captured[0], drainPreview(&captured[0]))
 	// Freeze immutable source-line IDs for both target presence and source
 	// removal. Empty IDs are legacy records: they may be copied, but are never
 	// guessed at during removal and never presence-skipped on retry.

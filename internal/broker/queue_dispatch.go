@@ -344,6 +344,7 @@ func (b *Broker) handleRetranscribe(conn *ipc.Conn, stub *Stub, raw []byte) {
 	att := c3types.Attachment{Kind: "voice", FileID: req.FileID}
 	in := c3types.Inbound{
 		Channel: chanName, ChatID: chatID, TopicID: topicID, MessageID: req.MessageID,
+		Sender:      b.fileSender(manualRoute, req.FileID),
 		Attachments: []c3types.Attachment{att}, Timestamp: time.Now(),
 	}
 	hook := make(chan voiceScheduleResult, 1)
@@ -367,7 +368,7 @@ func (b *Broker) handleRetranscribe(conn *ipc.Conn, stub *Stub, raw []byte) {
 			resp.Err = "retranscribe: " + result.Err.Error()
 			log.Printf("retranscribe chan=%s file_id=%s msg=%d ok=false: %v", chanName, req.FileID, req.MessageID, result.Err)
 		} else {
-			resp.Text = b.markTranscript(route, req.FileID, result.Transcript)
+			resp.Text = b.markTranscript(in.Sender, result.Transcript)
 			log.Printf("retranscribe chan=%s file_id=%s msg=%d ok=true", chanName, req.FileID, req.MessageID)
 		}
 	case <-timer.C:

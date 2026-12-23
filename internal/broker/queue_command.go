@@ -614,7 +614,7 @@ func (b *Broker) buildQueuePage(name string, pending []c3types.Inbound, start, e
 			icon = "🎤"
 			preview = "(transcription failed)"
 		} else {
-			preview = previewLine(in, previewMax)
+			preview = b.markPreview(in, previewLine(in, previewMax))
 		}
 		fmt.Fprintf(&sb, "\n%d. %s %s", i+1, icon, preview)
 		if lbl := b.senderLabelWithRole(in.Sender); lbl != "" {

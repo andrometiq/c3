@@ -32,7 +32,8 @@ func guestID(mf *mappings.MappingsFile, sender c3types.Sender) string {
 // guestOf returns the id and shown name of a message's sender, or "" for an
 // operator and for C3 itself, whose lines have no sender. A sender who was a
 // guest when the message came stays one, so a message that waited in the queue
-// keeps its mark whatever the config says by then.
+// keeps its mark whatever the config says by then. An id without a name is
+// unknownFileSender's.
 func guestOf(mf *mappings.MappingsFile, sender c3types.Sender) (id, name string) {
 	if sender.Guest == "" && (sender.UserID == 0 || mf.IsUserAllowed(sender.UserID)) {
 		return "", ""
@@ -46,7 +47,7 @@ func guestOf(mf *mappings.MappingsFile, sender c3types.Sender) (id, name string)
 	case sender.UserID != 0:
 		return id, "id " + formatInt64(sender.UserID)
 	}
-	return id, "unknown"
+	return id, ""
 }
 
 func (b *Broker) isFromGuest(in *c3types.Inbound) bool {
@@ -57,12 +58,19 @@ func (b *Broker) isFromGuest(in *c3types.Inbound) bool {
 // markGuest returns in as a session reads it, with the mark on a guest's text
 // and on a guest's message that it quotes. It is for the copy that leaves the
 // broker; the stored row stays as it came, because receipts carry the row's
-// hash.
+// hash. A row read after a restart also teaches C3 again who sent its files.
 func (b *Broker) markGuest(in c3types.Inbound) c3types.Inbound {
+	b.fileSenders.record(&in)
 	mf := b.Mappings()
-	if in.ReplyTo != nil && in.ReplyTo.User.UserID != b.botUserID(in.Channel) {
-		if id, name := guestOf(mf, in.ReplyTo.User); id != "" {
-			in.ReplyTo = c3types.MarkGuestQuote(*in.ReplyTo, id, name)
+	if in.ReplyTo != nil {
+		quoted := *in.ReplyTo
+		if quoted.User.UserID == b.botUserID(in.Channel) {
+			if c3types.QuotesGuest(quoted.Text) {
+				quoted.Text = c3types.QuoteGuest(quoted.Text)
+				in.ReplyTo = &quoted
+			}
+		} else if id, name := guestOf(mf, quoted.User); id != "" {
+			in.ReplyTo = c3types.MarkGuestQuote(quoted, id, name)
 		}
 	}
 	if id, name := guestOf(mf, in.Sender); id != "" && !in.IsEvent() {
@@ -97,9 +105,9 @@ const (
 	guestWaitText          = "Please wait a minute: too many messages at once. This one was not passed on."
 )
 
-// guestLimiter counts what each guest sends in a minute, by the time Telegram
-// gives a message and not by when it gets here: after a pause many come at
-// once, and one that C3 could not store comes again and again.
+// guestLimiter counts the messages and edits of each guest in a minute, by the
+// time Telegram gives them and not by when they get here: after a pause many
+// come at once, and one that C3 could not store comes again and again.
 type guestLimiter struct {
 	mu      sync.Mutex
 	minutes map[guestMinute]*guestCount
@@ -113,7 +121,12 @@ type guestCount struct {
 	lastSeen time.Time // by C3's own clock
 }
 
-type guestMessage struct{ chatID, messageID int64 }
+// guestMessage is one message, or one edit of it: each edit counts.
+type guestMessage struct {
+	chatID, messageID int64
+	editedAt          int64  // unix time
+	editedText        string // several edits can share a second
+}
 
 // take says whether a guest's message may pass, and whether it is the first of
 // its minute that may not. A message gets the same answer each time it comes.
@@ -122,12 +135,15 @@ func (l *guestLimiter) take(in *c3types.Inbound) (isAllowed, isFirstOver bool) {
 	defer l.mu.Unlock()
 	now := time.Now()
 	maps.DeleteFunc(l.minutes, func(_ guestMinute, count *guestCount) bool { return now.Sub(count.lastSeen) > time.Minute })
-	key := guestMinute{in.Sender.UserID, in.Timestamp.Unix() / 60}
-	message := guestMessage{in.ChatID, in.MessageID}
-	count := l.minutes[key]
-	if in.Edited { // no new message: it goes the way the message went
-		return count == nil || !count.isOver || count.passed[message], false
+	sentAt, message := in.Timestamp, guestMessage{chatID: in.ChatID, messageID: in.MessageID}
+	if in.Edited {
+		message.editedAt, message.editedText = in.EditedAt().Unix(), in.Text
+		if sentAt = in.EditedAt(); sentAt.IsZero() {
+			sentAt = now
+		}
 	}
+	key := guestMinute{in.Sender.UserID, sentAt.Unix() / 60}
+	count := l.minutes[key]
 	if count == nil {
 		if l.minutes == nil {
 			l.minutes = map[guestMinute]*guestCount{}
@@ -181,6 +197,9 @@ type fileSenders struct {
 }
 
 func (f *fileSenders) record(in *c3types.Inbound) {
+	if in.Sender.UserID == 0 {
+		return // a line of C3's own
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, att := range in.Attachments {
@@ -198,27 +217,42 @@ func (f *fileSenders) record(in *c3types.Inbound) {
 	}
 }
 
-// markTranscript is markGuest for the bare transcript of a file.
-func (b *Broker) markTranscript(route *RouteKey, fileID, transcript string) string {
+// unknownFileSender stands for whoever sent a file C3 has forgotten.
+var unknownFileSender = c3types.Sender{Guest: "unknown"}
+
+// fileSender is who sent a file, for a transcript made again on key's route.
+// Where only operators write, a forgotten sender is nobody, as for C3's lines.
+func (b *Broker) fileSender(key RouteKey, fileID string) c3types.Sender {
 	b.fileSenders.mu.Lock()
 	sender, isKnown := b.fileSenders.byID[fileID]
 	b.fileSenders.mu.Unlock()
-	if isKnown {
-		if id, name := guestOf(b.Mappings(), sender); id != "" {
-			return c3types.GuestMark(name) + c3types.QuoteGuest(transcript)
-		}
-		return transcript
+	if !isKnown && key.Channel == "telegram" && !b.Mappings().IsUserAllowed(key.ChatID) {
+		return unknownFileSender
 	}
-	if route != nil && b.isGuestChat(*route) {
-		return "[C3 no longer knows who sent this voice note, and guests write here]\n" + c3types.QuoteGuest(transcript)
+	return sender
+}
+
+// markTranscript is markGuest for the bare transcript of a file.
+func (b *Broker) markTranscript(sender c3types.Sender, transcript string) string {
+	if id, name := guestOf(b.Mappings(), sender); id != "" {
+		return c3types.GuestMark(name) + c3types.QuoteGuest(transcript)
 	}
 	return transcript
+}
+
+// markPreview is markGuest for a line of a list of messages, which names the
+// sender beside it.
+func (b *Broker) markPreview(in *c3types.Inbound, preview string) string {
+	if b.isFromGuest(in) {
+		return c3types.WithoutTags(preview)
+	}
+	return preview
 }
 
 // senderLabelWithRole is senderLabel, saying so when the sender is a guest.
 func (b *Broker) senderLabelWithRole(sender c3types.Sender) string {
 	if id, name := guestOf(b.Mappings(), sender); id != "" {
-		return "guest " + name
+		return c3types.GuestLabel(name)
 	}
 	return senderLabel(sender)
 }

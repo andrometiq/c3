@@ -2039,7 +2039,7 @@ func (b *Broker) backlogSummary(key RouteKey) (int, []ipc.QueuedItem) {
 			Sender:    b.senderLabelWithRole(in.Sender),
 			Kind:      inboundKindLabel(in),
 			Unix:      in.Timestamp.Unix(),
-			Preview:   previewText(in, 80),
+			Preview:   b.markPreview(in, previewText(in, 80)),
 		})
 	}
 	return res.Total, items

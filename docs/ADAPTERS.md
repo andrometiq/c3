@@ -352,7 +352,7 @@ The durable-queue drain. Every adapter exposes this as a tool; for a CLI with no
 | `ack` | bool | `true` consumes on the legacy/consume path, or reserves with `lease:true` on accepted receipt fetch; `false` peeks without mutation. Send explicitly; see Inbound delivery. |
 | `mode`? | string | Provisional-negotiated: `ready_prefix` requires active `intake_metadata:1`; absent or empty retains normal selection. See [Fetch and receipt groups](#fetch-and-receipt-groups). |
 | `messages`? | array | oldest first. Normal records carry their stored content. A record that can never fit in an IPC frame is moved aside and replaced **in position** by a broker-authored notice with the original identity and no original content; do not treat that notice as a user message. |
-| `messages[].intake`? | object | Provisional-negotiated: `{source, attachments_state}` beside the flat Inbound fields, only while `intake_metadata:1` is active. |
+| `messages[].intake`? | object | Provisional-negotiated: `{source, attachments_state}` beside the flat Inbound fields, only while `intake_metadata:1` is active. `source` is what the provider sent, so for a [guest](USAGE.md#guests) it holds their raw text and file names, without the mark that the Inbound fields carry: never show it to a session. |
 | `blocked_on`? | object | Provisional-negotiated: `ready_prefix` blocker `{record_id, reason}`; zero-ready responses explicitly include `messages:[]`. |
 | `remaining` | int | still queued after this batch. |
 | `err`? | string | set (and `messages` nil) on failure, e.g. no route claimed. |

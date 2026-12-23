@@ -1305,6 +1305,7 @@ func TestBrokerTextsNeverLandInABoardsLog(t *testing.T) {
 	})
 	t.Run("a retranscribe with a board output records on the topic", func(t *testing.T) {
 		b, _, _, _ := newBoardBroker(t)
+		operatorSent(b, "vf")
 		b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) { return "fresh transcript", nil })
 		stub := b.Stubs.Register("claude", 11, boardCWD, nil)
 		claimConfirmed(t, b, stub, c3TopicKey)
@@ -1351,6 +1352,7 @@ func TestAFileIDGoesToTheChannelThatMintedIt(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			b, _, _, _ := newBoardBroker(t)
+			operatorSent(b, telegramID)
 			asked := make(chan c3types.VoicePayload, 4)
 			b.Plugins.OnVoiceReceived(func(_ context.Context, payload c3types.VoicePayload) (string, error) {
 				asked <- payload
