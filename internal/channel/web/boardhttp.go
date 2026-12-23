@@ -339,6 +339,9 @@ func (c *Channel) handleBoardPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	// Closes what the CSP leaves open in Chrome 152+: preconnect, a blocked
+	// navigation's TCP connection, WebRTC. On the 304 too, for cached pages.
+	w.Header().Set("Connection-Allowlist", "()")
 	if rawRev != "" && rev > 0 {
 		// A stored revision never changes, but the SDK inlined into it does
 		// with an upgrade, and a wiped and recreated board numbers its

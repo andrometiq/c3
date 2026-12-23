@@ -449,6 +449,9 @@ func TestBoardPageNeedsItsOwnCapability(t *testing.T) {
 	if got := page.Header().Get("Content-Security-Policy"); got != documentContentSecurityPolicy+"; connect-src 'none'" {
 		t.Fatalf("page CSP %q", got)
 	}
+	if got := page.Header().Get("Connection-Allowlist"); got != "()" {
+		t.Fatalf("page Connection-Allowlist %q, want ()", got)
+	}
 	raw := getPage(c, "cap="+capability+"&rev=1&raw=1")
 	if raw.Code != http.StatusOK || raw.Body.String() != "<!doctype html><p>rev 1</p>" || raw.Header().Get("Content-Type") != "text/plain; charset=utf-8" || raw.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("raw rev 1=%d %q %v", raw.Code, raw.Body.String(), raw.Header())
@@ -1085,6 +1088,9 @@ func TestBoardAssetAndRevisionETags(t *testing.T) {
 	c.routes().ServeHTTP(revNotMod, revReq304)
 	if revNotMod.Code != http.StatusNotModified || revNotMod.Body.Len() != 0 {
 		t.Fatalf("GET page?rev=2 with If-None-Match=%d len=%d, want 304 empty", revNotMod.Code, revNotMod.Body.Len())
+	}
+	if got := revNotMod.Header().Get("Connection-Allowlist"); got != "()" {
+		t.Fatalf("304 Connection-Allowlist %q: a page cached before the header would keep leaking", got)
 	}
 
 	// raw=1 has a distinct ETag so it does not collide with SDK-inlined cache entries.

@@ -70,8 +70,8 @@ The gaps between what runs today and a release, roughly in order:
 
 ## 2. Board features after the release
 
-- Others watching a board, and (if the owner allows) typing. The residual frame leaks in
-  `docs/BOARD.md` must be closed first.
+- Others watching a board, and (if the owner allows) typing. The frame leaks in
+  `docs/BOARD.md` are closed in Chrome 152 and later; Safari and Firefox still have them.
 - A C3-drawn Approve that the page can't press.
 - Boards for CLIs whose host turns C3's tools off (including the T3 adapter below).
 - Handing a board to a new conversation; page history past 500 entries.

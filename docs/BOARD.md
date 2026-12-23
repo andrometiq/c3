@@ -637,8 +637,13 @@ prefetch, which it could not observe):
   a named host the DNS lookup carries the name.
 - WebRTC: Chromium gathers candidates and sends STUN to any host. Safari is untested.
 
-So a page could leak what it holds plus the viewer's IP address. Today only the owner views a
-board, and a page holds only what its agent already has; this must be closed before others view.
+Every page response therefore carries `Connection-Allowlist: ()`, which Chrome enforces from version
+152 on desktop, Android and WebView. In desktop Chromium 158 the probe's preconnects, blocked
+navigation and STUN no longer arrive, from a nested `srcdoc` frame either.
+
+Safari (so every browser on an iPhone) and Firefox don't know the header. There a page can still leak
+what it holds plus the viewer's IP address. Today only the owner views a board, and a page holds only
+what its agent already has.
 
 **Not yet:** others watching (and, if the owner allows, typing), a C3-drawn Approve the
 page can't press, boards for CLIs whose host turns C3's tools off, handing a board to a new
