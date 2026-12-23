@@ -231,7 +231,7 @@ Recovery ids are scoped by CLI family. If two hosts happen to issue the same opa
 Linux only for now. With T3 running, `c3-broker t3 on` once on the computer turns it on. It checks that the T3 it found is yours, and then:
 
 - makes a key to T3 that lasts 30 days, which C3 renews before it runs out. With it C3 can read T3's threads, and start and steer the agents in them. The key is in `~/.local/state/c3/t3/`, which only you can read;
-- adds C3's tools for the agents to T3's `settings.json`, as the MCP server `c3_t3`, and has T3 skip C3's own entries in Claude Code and Codex, so that no agent has C3 twice. Other settings stay as they are, and a copy from before is in the same folder. If the file has comments or spare commas, C3 changes nothing and says so;
+- adds C3's tools for the agents to T3's `settings.json`, as the MCP server `c3_t3`, and has T3 skip C3's own entries in Claude Code and Codex, so that no agent has C3 twice. In other agents that T3 starts, C3's own entry comes up without tools. Other settings stay as they are, and a copy from before is in the same folder. If the file has comments or spare commas, C3 changes nothing and says so;
 - has the broker keep `c3-t3-adapter` running. If it keeps stopping, C3 tells you once in your private chat.
 
 Agents that run already get the tools at their next start.

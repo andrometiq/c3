@@ -50,7 +50,7 @@ type agentThread interface {
 	// claudeAgent, acpRegistry, antigravity, fx, kiro, pi and muse, and doesn't for codex, cursor and opencode. (A
 	// thread's modelSelection has the instance's id, which the user chooses.)
 	IsAgentGivenID() bool
-	// HasToolCall waits until T3 shows a dynamic_tool item of this thread that is still running, whose
+	// HasToolCall waits until T3 shows a dynamic_tool item of the run going on now that is still running, whose
 	// nativeItemRef is callID and whose tool is C3's of this name, or ctx ends.
 	HasToolCall(ctx context.Context, callID, tool string) bool
 	// Replied records that C3 accepted a reply, on disk before it returns.
@@ -170,7 +170,8 @@ func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, r
 	if err != nil {
 		return adaptercore.ErrorResult("Nothing was done: the arguments aren't an object.")
 	}
-	caller, err := t.identify(ctx, connection, accepted)
+	identify := func() (caller, error) { return t.identify(ctx, connection, accepted) }
+	caller, err := identify()
 	if err != nil {
 		log.Printf("tools: refused %s: %v", request.Tool, err)
 		return adaptercore.ErrorResult(fmt.Sprintf(unprovenText, err))
@@ -179,7 +180,7 @@ func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, r
 	if err != nil {
 		return adaptercore.ErrorResult(fmt.Sprintf(unreadText, err))
 	}
-	if err := t.prove(ctx, caller, thread, request.Tool, request.CallID); err != nil {
+	if err := t.prove(ctx, caller, thread, request.Tool, request.CallID, identify); err != nil {
 		log.Printf("tools: refused %s: %v", request.Tool, err)
 		return adaptercore.ErrorResult(fmt.Sprintf(unprovenText, err))
 	}

@@ -99,8 +99,12 @@ func (p Proc) IsInsideT3(pid int) bool {
 
 // StandsDownForT3 says that this process, one of C3's direct adapters, offers no
 // tools and says no hello: C3's T3 support is on, and T3 gives this agent C3's
-// tools under another name. With both, agents use the wrong ones.
+// tools under another name. With both, agents use the wrong ones. An adapter that
+// goes on after an upgrade didn't stand down before, so it doesn't now.
 func StandsDownForT3() bool {
+	if slices.Contains(os.Args, "--mcp-resume") {
+		return false
+	}
 	state := os.Getenv("XDG_STATE_HOME")
 	if state == "" {
 		home, _ := os.UserHomeDir()

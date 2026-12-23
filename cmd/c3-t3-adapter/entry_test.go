@@ -51,11 +51,11 @@ func newRuntimeFolder(t *testing.T) {
 
 func listenOrFail(t *testing.T) net.Listener {
 	t.Helper()
-	listener, err := listenForTools()
+	listener, release, err := listenForTools()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = listener.Close() })
+	t.Cleanup(release)
 	return listener
 }
 
@@ -67,7 +67,10 @@ func startRun(t *testing.T, proc hostid.Proc, threads ...*testThread) (stop func
 
 func startRunBelow(t *testing.T, server int, proc hostid.Proc, threads ...*testThread) (stop func()) {
 	t.Helper()
-	listener := listenOrFail(t)
+	listener, release, err := listenForTools()
+	if err != nil {
+		t.Fatal(err)
+	}
 	host := &testHost{server: server, threads: map[string]*testThread{}}
 	for _, thread := range threads {
 		host.threads[thread.id] = thread
@@ -75,7 +78,7 @@ func startRunBelow(t *testing.T, server int, proc hostid.Proc, threads ...*testT
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = newTools(host, proc).listen(ctx, listener) }()
-	stop = func() { cancel(); <-done }
+	stop = func() { cancel(); <-done; release() }
 	t.Cleanup(stop)
 	return stop
 }
@@ -263,18 +266,65 @@ func TestACutOffCallIsNotSentAgain(t *testing.T) {
 
 func TestOnlyOneRunHasTheSocket(t *testing.T) {
 	newRuntimeFolder(t)
-	first := listenOrFail(t)
-	if second, err := listenForTools(); err == nil {
-		_ = second.Close()
+	first, release, err := listenForTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, release, err := listenForTools(); err == nil {
+		release()
 		t.Fatal("a second run took the socket")
 	}
 	path := first.Addr().String()
 	if info, err := os.Stat(filepath.Dir(path)); err != nil || info.Mode().Perm() != 0o700 {
 		t.Errorf("the socket's folder: %v (%v), want it private", info, err)
 	}
-	first.(*toolListener).Listener.(*net.UnixListener).SetUnlinkOnClose(false) // as after a crash
-	_ = first.Close()
+	first.(*net.UnixListener).SetUnlinkOnClose(false) // as after a crash
+	release()
 	listenOrFail(t)
+}
+
+// A run that is told to end still writes what its last calls did, so the next one has to wait.
+func TestTheNextRunWaitsForTheLastCall(t *testing.T) {
+	newRuntimeFolder(t)
+	thread := newTestThread(t, "thread-1")
+	isCalled, mayEnd := make(chan struct{}), make(chan struct{})
+	thread.onTool = func() { close(isCalled); <-mayEnd }
+	proc := proctest.Tree(t, t3Tree(nil)...)
+	listener, release, err := listenForTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = newTools(&testHost{server: serverPID, threads: map[string]*testThread{thread.id: thread}}, proc).listen(ctx, listener)
+	}()
+	client, pid := startAgent(t)
+	placeAgent(t, proc, pid, 200, thread.id)
+	proctest.Set(t, proc, proctest.Process{PID: agentPID, Parent: 1, Name: "claude"}) // leaves one agent in the thread
+	called := make(chan struct{})
+	go func() { defer close(called); reply(t, client, nil) }()
+	<-isCalled
+	cancel()
+	select {
+	case <-ended:
+		t.Error("run ended in the middle of a call")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if _, release, err := listenForTools(); err == nil {
+		release()
+		t.Error("the next run started in the middle of a call")
+	}
+	close(mayEnd)
+	<-ended
+	<-called
+	if _, replies := thread.seen(); replies != 1 {
+		t.Errorf("%d replies recorded", replies)
+	}
 }
 
 func TestAnAgentsStartBringsTheBrokerBack(t *testing.T) {
@@ -312,8 +362,8 @@ func TestABusyRunKeepsItsSocket(t *testing.T) {
 	if err := os.Remove(path); err != nil { // nobody can connect
 		t.Fatal(err)
 	}
-	if second, err := listenForTools(); err == nil {
-		_ = second.Close()
+	if _, release, err := listenForTools(); err == nil {
+		release()
 		t.Fatal("a second run took the place of one that didn't answer")
 	}
 }

@@ -230,7 +230,8 @@ type fakeBroker struct {
 	fail    string // why the next reply fails
 	files   map[string]string
 	tap     string
-	noAcks  bool // the adapter ends before the broker hears that T3 has a message
+	notice  string // what it says of a chat as it is attached
+	noAcks  bool   // the adapter ends before the broker hears that T3 has a message
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -328,7 +329,7 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, Err: "someone has it"})
 			break
 		}
-		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID, Name: route.Name, Routes: []ipc.RouteRef{route}, Output: &route})
+		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID, Name: route.Name, Routes: []ipc.RouteRef{route}, Output: &route, Notice: b.notice})
 	case ipc.OpAskRegister:
 		var ask ipc.AskRegisterReq
 		_ = json.Unmarshal(raw, &ask)

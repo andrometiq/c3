@@ -60,46 +60,36 @@ func socketFolder() (string, error) {
 	return broker.ValidateOrCreatePrivateDir(filepath.Join(filepath.Dir(path), "c3"))
 }
 
-// toolListener is run's end of the socket, with the lock that makes this run the only one.
-type toolListener struct {
-	net.Listener
-	release func()
-}
-
-func (l *toolListener) Close() error {
-	err := l.Listener.Close()
-	l.release()
-	return err
-}
-
-// listenForTools opens run's end of the socket, unless another run has it.
-func listenForTools() (net.Listener, error) {
+// listenForTools opens run's end of the socket, unless another run has it. release closes it and lets the next
+// run start.
+func listenForTools() (listener net.Listener, release func(), err error) {
 	folder, err := socketFolder()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// A busy run may not answer on the socket, and two that start at once both find nobody there. The lock tells.
 	lock, err := broker.AcquireSingleton(filepath.Join(folder, "t3.pid"))
 	if err != nil {
-		return nil, fmt.Errorf("another c3-t3-adapter is running: %w", err)
+		return nil, nil, fmt.Errorf("another c3-t3-adapter is running: %w", err)
 	}
 	path := filepath.Join(folder, "t3.sock")
 	if err = os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
-		var listener net.Listener
 		if listener, err = net.Listen("unix", path); err == nil {
-			return &toolListener{listener, sync.OnceFunc(lock.Release)}, nil
+			return listener, sync.OnceFunc(func() { _ = listener.Close(); lock.Release() }), nil
 		}
 	}
 	lock.Release()
-	return nil, err
+	return nil, nil, err
 }
 
-// serveTools answers agents' calls until ctx ends.
+// serveTools answers agents' calls until ctx ends and the last one is done.
 func serveTools(ctx context.Context, listener net.Listener, host host) error {
 	return newTools(host, "/proc").listen(ctx, listener)
 }
 
 func (t *tools) listen(ctx context.Context, listener net.Listener) error {
+	var calls sync.WaitGroup
+	defer calls.Wait()
 	defer context.AfterFunc(ctx, func() { _ = listener.Close() })()
 	for {
 		connection, err := listener.Accept()
@@ -112,13 +102,14 @@ func (t *tools) listen(ctx context.Context, listener net.Listener) error {
 			log.Printf("tools: %v", err)
 			time.Sleep(100 * time.Millisecond)
 		default:
-			go t.serve(ctx, connection)
+			calls.Go(func() { t.serve(ctx, connection) })
 		}
 	}
 }
 
 func (t *tools) serve(ctx context.Context, connection net.Conn) {
 	defer connection.Close()
+	defer context.AfterFunc(ctx, func() { _ = connection.Close() })()
 	accepted, err := t.proc.Uptime()
 	if err != nil {
 		log.Printf("tools: %v", err) // identify then refuses the call

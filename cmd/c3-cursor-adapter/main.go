@@ -30,6 +30,7 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
+	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
@@ -57,6 +58,9 @@ func run() error {
 	// Persistent adapter log at $XDG_STATE_HOME/c3/adapter.log.
 	if path, err := setupAdapterLog(); err == nil {
 		fmt.Fprintf(os.Stderr, "c3-cursor-adapter: log file %s\n", path)
+	}
+	if hostid.StandsDownForT3() {
+		return adaptercore.StandDown()
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

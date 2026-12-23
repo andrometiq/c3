@@ -243,7 +243,9 @@ func (m *member) claim() error {
 	if m.locked(func() { isLoose, m.isClaimed = m.IsLoose, m.IsLoose }); isLoose {
 		return nil
 	}
-	return m.conn.WriteJSON(ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: m.id, CWD: m.Folder})
+	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
+	defer cancel()
+	return m.conn.WriteJSONContext(ctx, ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: m.id, CWD: m.Folder})
 }
 
 // listen takes what the broker sends, until it goes.
@@ -290,6 +292,7 @@ func (m *member) listen() {
 		case ipc.OpAttached:
 			m.session.DispatchAttached(raw, func(attached ipc.AttachedMsg) {
 				m.session.SetRouteStateLocked(adaptercore.AttachedRoutes(attached))
+				m.locked(func() { m.Notice = attached.Notice }) // saved below
 				if attached.Capabilities != nil {
 					m.caps.Store(attached.Capabilities)
 				}
@@ -613,11 +616,11 @@ func (r *runner) heard(err error) {
 
 // serve looks after the connected threads until ctx ends, or the broker goes, or something is wrong with C3's files.
 func serve(ctx context.Context, folder string, keys *t3.Keys) error {
-	listener, err := listenForTools() // fails if another run is at work
+	listener, release, err := listenForTools() // fails if another run is at work
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
+	defer release() // last: until then the workers may write threads.json
 	store, err := openStore(folder)
 	if err != nil {
 		return err

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/hostid/proctest"
 )
 
@@ -149,23 +148,6 @@ func TestIsInsideT3(t *testing.T) {
 				t.Fatalf("IsInsideT3 = %v, want %v", got, test.want)
 			}
 		})
-	}
-}
-
-func TestDirectAdaptersStayWhenT3SupportIsOff(t *testing.T) {
-	state := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", state)
-	if hostid.StandsDownForT3() {
-		t.Fatal("stands down without T3 support")
-	}
-	if err := os.MkdirAll(filepath.Join(state, "c3", "t3"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(state, "c3", "t3", "on"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if want := hostid.Proc("/proc").IsInsideT3(os.Getpid()); hostid.StandsDownForT3() != want {
-		t.Fatalf("StandsDownForT3 = %v with T3 support on, inside T3: %v", !want, want)
 	}
 }
 

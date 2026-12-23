@@ -32,6 +32,7 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
+	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
@@ -65,6 +66,9 @@ func run() error {
 	// adapter's setupAdapterLog.
 	if path, err := setupAdapterLog(); err == nil {
 		fmt.Fprintf(os.Stderr, "c3-grok-adapter: log file %s\n", path)
+	}
+	if hostid.StandsDownForT3() {
+		return adaptercore.StandDown()
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

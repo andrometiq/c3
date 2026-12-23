@@ -15,6 +15,7 @@ import (
 type threadState struct {
 	Folder   string // where the agent works; to the broker a part of who this is, so it never changes
 	IsLoose  bool   // it has no topic, or lost it, and C3 doesn't ask for one
+	Notice   string // the broker's word on the chat as it was attached: that it has guests
 	Sequence int64  // of the last event that changed something here
 
 	LastRun int64               // the highest ordinal of a run seen

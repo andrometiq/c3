@@ -106,8 +106,12 @@ func (s served) IsAgentGivenID() (isGiven bool) {
 func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
 	names := []string{"mcp__" + t3.ToolServer + "__" + tool, t3.ToolServer + "." + tool} // Claude's and Codex's way
 	return s.m.waitFor(ctx, callProofLimit, func() bool {
+		run := s.m.currentRun()
+		if !s.m.isCurrent || !isAtWork(s.m.runs[run]) { // a call left over from a run that ended
+			return false
+		}
 		for _, item := range s.m.items {
-			if id != "" && item.NativeItemRef.NativeID == id && item.Type == "dynamic_tool" && item.Status == "running" && slices.Contains(names, item.ToolName) {
+			if id != "" && item.RunID == run && item.NativeItemRef.NativeID == id && item.Type == "dynamic_tool" && item.Status == "running" && slices.Contains(names, item.ToolName) {
 				return true
 			}
 		}

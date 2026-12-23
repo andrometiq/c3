@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/broker"
@@ -145,7 +146,7 @@ func (r *runner) attach(ctx context.Context, id string, request *ipc.AttachReq) 
 	case !attached.OK:
 		return "", errors.New(cmp.Or(attached.Err, "the broker refused it"))
 	}
-	return thread.Attached(ctx, attached), nil
+	return strings.TrimSpace(attached.Notice + "\n" + thread.Attached(ctx, attached)), nil
 }
 
 // newThread makes a thread in a folder. The request's id makes a repeat harmless.

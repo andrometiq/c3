@@ -97,14 +97,19 @@ func (t *tools) identifyProcess(ctx context.Context, pid int, accepted int64) (c
 
 // prove fails unless the call comes from the thread that caller names. The word of the only agent that names it
 // counts while a run is going on there, if T3 gives that thread's agent the id: else the one that has it is
-// another. Any other call needs T3 to show it in the thread, and is good once.
+// another. again identifies the caller once more after that: T3 may have started the thread's agent only while C3
+// waited for the run. Any other call needs T3 to show it in the thread, and is good once.
 //
 // This keeps an agent from speaking in another thread by mistake or by an easy trick. It is no wall against a
 // hostile program of the same user: that one can reach the broker's socket itself.
-func (t *tools) prove(ctx context.Context, caller caller, thread agentThread, tool, callID string) error {
+func (t *tools) prove(ctx context.Context, caller caller, thread agentThread, tool, callID string, again func() (caller, error)) error {
 	waiting, cancel := context.WithTimeout(ctx, callProofLimit)
 	defer cancel()
 	isItsWord := caller.isNamed && caller.isOnlyOne && thread.IsAgentGivenID() && thread.IsRunning(waiting)
+	if isItsWord {
+		now, err := again()
+		isItsWord = err == nil && now == caller
+	}
 	isShown := !isItsWord && callID != "" && thread.HasToolCall(waiting, callID, tool)
 	t.mu.Lock()
 	defer t.mu.Unlock()

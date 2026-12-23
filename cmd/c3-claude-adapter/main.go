@@ -111,6 +111,9 @@ func run() error {
 	if path, err := setupAdapterLog(); err == nil {
 		fmt.Fprintf(os.Stderr, "c3-claude-adapter: log file %s\n", path)
 	}
+	if hostid.StandsDownForT3() {
+		return adaptercore.StandDown()
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

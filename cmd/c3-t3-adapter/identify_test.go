@@ -159,6 +159,10 @@ func TestIdentifyRefusesWhenT3CantBeFound(t *testing.T) {
 	}
 }
 
+func unchanged(who caller) func() (caller, error) {
+	return func() (caller, error) { return who, nil }
+}
+
 // An agent's word is worth nothing by itself: T3 also runs commands that an agent chose, with any thread's id.
 func TestWhoseCallItIs(t *testing.T) {
 	alone, crowded, silent := caller{"one", true, true}, caller{"one", true, false}, caller{"one", false, false}
@@ -187,7 +191,7 @@ func TestWhoseCallItIs(t *testing.T) {
 			thread.running = map[string]string{"reply-1": "reply", "reply-2": "reply", "ask-1": "ask", "": "reply"} // T3 also shows calls without an id
 			tools := newTools(nil, "")
 			for i, call := range test.calls {
-				if err := tools.prove(context.Background(), call.caller, thread, "reply", call.id); (err == nil) != call.isProven {
+				if err := tools.prove(context.Background(), call.caller, thread, "reply", call.id, unchanged(call.caller)); (err == nil) != call.isProven {
 					t.Errorf("call %d: %v, want proven: %v", i+1, err, call.isProven)
 				}
 			}
@@ -203,7 +207,7 @@ func TestAnIDProvesOneOfTwoCallsAtOnce(t *testing.T) {
 	var proven atomic.Int32
 	for range 20 {
 		calls.Go(func() {
-			if tools.prove(context.Background(), caller{thread: "one"}, thread, "reply", "reply-1") == nil {
+			if tools.prove(context.Background(), caller{thread: "one"}, thread, "reply", "reply-1", nil) == nil {
 				proven.Add(1)
 			}
 		})

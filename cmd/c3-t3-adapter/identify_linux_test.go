@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -118,5 +119,64 @@ for i in range(30):
 	}
 	if got, _ := two.seen(); len(got) != 0 {
 		t.Fatalf("thread two sent %d messages of thread one's", len(got))
+	}
+}
+
+// belowTest is the real run, with this test as the T3 that it is connected to.
+type belowTest struct{ *adapter }
+
+func (belowTest) T3Process(context.Context, []int) (int, error) { return os.Getpid(), nil }
+
+// A command that T3 runs names the thread and calls while T3 is only starting the thread's own agent. That agent's
+// first sign mustn't prove the command's call.
+func TestACommandCanNotSpeakWhileTheAgentStarts(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash here")
+	}
+	path := os.Getenv("PATH")
+	server, chat, adapter := connectedChat(t)
+	t.Setenv("PATH", path) // which the stand-in broker empties
+	chat.push(message(1, "hello"))
+	waitForTexts(t, server, 1)
+	server.tell(`provider-thread.updated {"id":"provider-thread:1","driver":"claudeAgent"}`,
+		`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":"`+server.last()["messageId"].(string)+`","providerThreadId":"provider-thread:1"}`)
+	thread := toolsOf(t, adapter)
+	eventually(t, "the agent's kind is known", thread.IsAgentGivenID)
+	tools := newTools(belowTest{adapter}, "/proc")
+	listener := listenOrFail(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() { defer close(ended); _ = tools.listen(ctx, listener) }()
+	defer func() { cancel(); <-ended }()
+
+	command := exec.Command("bash", "-c", "exec env "+threadVariable+"="+threadID+` C3_TEST_AGENT='exec env C3_TEST_ENTRY=1 "$BIN"' "$BIN"`)
+	command.Env = append(os.Environ(), "BIN="+os.Args[0], threadVariable+"=")
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "agent", Version: "0"}, nil).Connect(t.Context(), &mcp.CommandTransport{Command: command}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	agent := exec.Command("sleep", "60")
+	agent.Env = append(os.Environ(), threadVariable+"="+threadID)
+	agent.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	started := make(chan struct{})
+	defer func() {
+		if <-started; agent.Process != nil {
+			_ = agent.Process.Kill()
+			_ = agent.Wait()
+		}
+	}()
+	go func() {
+		defer close(started)
+		time.Sleep(700 * time.Millisecond) // the call waits for the run's first sign by now
+		if err := agent.Start(); err != nil {
+			t.Error(err)
+		}
+		time.Sleep(700 * time.Millisecond)
+		server.tell(`turn-item.updated {"id":"r","type":"reasoning","runId":"run:1","status":"running"}`)
+	}()
+	if text := reply(t, client, nil); !strings.HasPrefix(text, "Nothing was done") {
+		t.Errorf("reply = %q, and the chat has %q", text, chat.received())
 	}
 }

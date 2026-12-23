@@ -63,6 +63,7 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
+	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
@@ -91,6 +92,9 @@ func main() {
 }
 
 func run() error {
+	if hostid.StandsDownForT3() {
+		return adaptercore.StandDown()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	installSignalHandlers(cancel)

@@ -292,7 +292,8 @@ var (
 func (m *member) dispatch(ctx context.Context, send handover, messages []c3types.Inbound, raw string) error {
 	thread := m.known()
 	var isFresh, needsSheet bool
-	m.locked(func() { isFresh, needsSheet = m.IsFresh, m.NeedsSheet })
+	var notice string
+	m.locked(func() { isFresh, needsSheet, notice = m.IsFresh, m.NeedsSheet, m.Notice })
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {
 		return errGone
 	}
@@ -323,6 +324,9 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	if raw == "" {
 		text += "\n" + howToAnswer
 		if needsSheet {
+			if notice != "" {
+				text += "\n\n" + notice
+			}
 			text += "\n\n" + sheet(m.capabilities(), m.hasTools.Load())
 		}
 	}
