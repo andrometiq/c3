@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -1424,6 +1425,18 @@ const drawVoice = () => {};
   out.validAct = await postAct({ op: "comment", part: "1", text: "hi" });
   out.cameBackAfterValid = cameBack;
 
+  // 4b. A 202 whose body is cut off is asked for once more, with the same client_id.
+  const sent = [];
+  const cut = () => Promise.reject(new SyntaxError("Unexpected end of JSON input"));
+  fetchImpl = async (_url, init) => { sent.push(init.body); return { ok: true, status: 202, type: "basic", json: () => (sent.length === 1 ? cut() : Promise.resolve({ id: 8 })) }; };
+  out.cutAct = await postAct({ op: "comment", part: "1", text: "hi" });
+  out.cutSent = sent.length;
+  out.cutSameBody = sent[0] === sent[1];
+  sent.length = 0;
+  fetchImpl = async (_url, init) => { sent.push(init.body); return { ok: true, status: 202, type: "basic", json: cut }; };
+  out.alwaysCutAct = await postAct({ op: "comment", part: "1", text: "hi" });
+  out.alwaysCutSent = sent.length;
+
   // 5. 302 -> 200 SSO redirect on controls.close
   let closeInit;
   fetchImpl = async (_url, init) => {
@@ -1475,12 +1488,22 @@ const drawVoice = () => {};
 	if v, _ := got["validAct"].(map[string]any); v == nil || v["value"] == nil || got["cameBackAfterValid"] != float64(1) {
 		t.Fatalf("postAct valid = %v cameBack=%v", got["validAct"], got["cameBackAfterValid"])
 	}
+	if fmt.Sprint(got["cutAct"]) != "map[value:map[id:8]]" || got["cutSent"] != float64(2) || got["cutSameBody"] != true {
+		t.Fatalf("postAct after a cut answer = %v in %v posts (same body %v), want id 8 in 2", got["cutAct"], got["cutSent"], got["cutSameBody"])
+	}
+	if fmt.Sprint(got["alwaysCutAct"]) != "map[error:unavailable]" || got["alwaysCutSent"] != float64(2) {
+		t.Fatalf("postAct with every answer cut = %v in %v posts, want unavailable in 2", got["alwaysCutAct"], got["alwaysCutSent"])
+	}
 	if got["closeRedirectMode"] != "manual" || got["closedOnRedirect"] != float64(0) || got["closedOn200"] != float64(0) || got["closedOn204"] != float64(1) {
 		t.Fatalf("controls.close handling failed: %v", got)
 	}
 }
 
-func TestBoardVoiceRestoreSkipsLiveTabUploadsWithNode(t *testing.T) {
+// runVoiceTabs runs script against the shell's own voice-note functions, in tabs
+// (makeTab) that share one IndexedDB and one set of locks, and returns the JSON
+// it writes.
+func runVoiceTabs(t *testing.T, cases string) map[string]any {
+	t.Helper()
 	nodePath, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not on PATH")
@@ -1554,9 +1577,9 @@ const sharedIndexedDB = {
   },
 };
 
-function makeTab(postVoiceImpl) {
+function makeTab(postVoiceImpl, locks = sharedLocks) {
   const window = { indexedDB: sharedIndexedDB };
-  const navigator = { locks: sharedLocks };
+  const navigator = { locks };
   const name = "plan";
   const GENERAL = "general";
   const VOICE_DB = { name: "c3-board-voice", version: 1, store: "voices" };
@@ -1595,6 +1618,23 @@ function makeTab(postVoiceImpl) {
   return { upload, resendVoice, restoreStoredVoices, uploads, notices };
 }
 
+const recorded = () => ({ part: "1", wasPagePart: true, blob: new Blob(["audio"], { type: "audio/webm" }), mimeType: "audio/webm" });
+const unsent = (key, blob = new Blob(["audio2"], { type: "audio/webm" })) => ({ key, board: "plan", part: "1", clientId: "old-cid", blob,
+  mimeType: "audio/webm", status: "not_sent", error: "offline", at: new Date().toISOString() });
+` + cases
+	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, output)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("decode %s: %v", output, err)
+	}
+	return got
+}
+
+func TestBoardVoiceRestoreSkipsLiveTabUploadsWithNode(t *testing.T) {
+	got := runVoiceTabs(t, `
 (async () => {
   // Scenario 1: Tab 1 is mid-upload while Tab 2 opens and calls restoreStoredVoices().
   let resolveTab1Post;
@@ -1605,7 +1645,7 @@ function makeTab(postVoiceImpl) {
   let tab2Posts = 0;
   const tab2 = makeTab(async () => { tab2Posts++; return { id: 99 }; });
 
-  const uploadPromise = tab1.upload({ part: "1", wasPagePart: true, blob: new Blob(["audio"], { type: "audio/webm" }), mimeType: "audio/webm" });
+  const uploadPromise = tab1.upload(recorded());
   await tab1InFlight;
 
   await tab2.restoreStoredVoices();
@@ -1618,7 +1658,7 @@ function makeTab(postVoiceImpl) {
   // Scenario 2: Both tabs restored a crashed record; Tab 1 resends and succeeds, then Tab 2 taps Resend.
   sharedDB.clear();
   const crashedKey = "voice-crashed-1";
-  sharedDB.set(crashedKey, { key: crashedKey, board: "plan", part: "1", clientId: "old-cid", blob: new Blob(["audio2"], { type: "audio/webm" }), mimeType: "audio/webm", status: "not_sent", error: "offline", at: new Date().toISOString() });
+  sharedDB.set(crashedKey, unsent(crashedKey));
   let tabAposts = 0, tabBposts = 0;
   const tabA = makeTab(async () => { tabAposts++; return { id: 50 }; });
   const tabB = makeTab(async () => { tabBposts++; return { id: 51 }; });
@@ -1633,23 +1673,98 @@ function makeTab(postVoiceImpl) {
     tab2Notices: tab2.notices.length,
     idbRemainingAfterTab1: sharedDB.size,
     resA, resB, tabAposts, tabBposts,
-    tabBUploadsAfterDuplicateCheck: tabB.uploads.size,
   }));
 })();
-`
-	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
-	if err != nil {
-		t.Fatalf("node: %v\n%s", err, output)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(output, &got); err != nil {
-		t.Fatalf("decode %s: %v", output, err)
-	}
+`)
 	if got["tab2RestoredDuringLiveUpload"] != float64(0) || got["idbStatusDuringLiveUpload"] != "sending" || got["tab2Notices"] != float64(0) {
 		t.Fatalf("Tab 2 clobbered Tab 1's live upload: %v", got)
 	}
-	if got["resA"] != true || got["resB"] != false || got["tabAposts"] != float64(1) || got["tabBposts"] != float64(0) || got["tabBUploadsAfterDuplicateCheck"] != float64(0) {
+	if got["resA"] != true || got["resB"] != false || got["tabAposts"] != float64(1) || got["tabBposts"] != float64(0) {
 		t.Fatalf("Tab 2 resent already-delivered voice note: %v", got)
+	}
+}
+
+// Resend finds no saved copy when another tab sent the note, but also when the
+// browser dropped it; then the tab holds the only audio left.
+func TestBoardVoiceResendKeepsTheOnlyCopyWithNode(t *testing.T) {
+	got := runVoiceTabs(t, `
+(async () => {
+  const out = {};
+  for (const [name, spoil] of [["missing", () => sharedDB.clear()], ["unreadable", () => sharedDB.set("v", unsent("v", new Blob([])))]]) {
+    sharedDB.clear();
+    sharedDB.set("v", unsent("v"));
+    const posted = [];
+    const tab = makeTab(async (_headers, body, _onAttempt, clientId) => { posted.push([clientId, body.size]); return { id: 7 }; });
+    await tab.restoreStoredVoices();
+    spoil();
+    tab.notices.length = 0;
+    const taps = [];
+    for (let tap = 0; tap < 2 && !posted.length; tap++) {
+      await tab.resendVoice("v");
+      const voice = tab.uploads.get("v");
+      taps.push([posted.length, voice?.status, voice?.durable, tab.notices.length]);
+    }
+    out[name] = JSON.stringify({ taps, posted });
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+`)
+	want := map[string]string{
+		"missing":    `{"taps":[[0,"not_sent",false,1],[1,"sent",true,1]],"posted":[["old-cid",6]]}`,
+		"unreadable": `{"taps":[[1,"sent",true,0]],"posted":[["old-cid",6]]}`,
+	}
+	for name, taps := range want {
+		if got[name] != taps {
+			t.Errorf("%s copy: %v, want %s", name, got[name], taps)
+		}
+	}
+}
+
+func TestBoardVoiceLocksNeverHideOrHoldANoteWithNode(t *testing.T) {
+	got := runVoiceTabs(t, `
+(async () => {
+  const out = {};
+
+  // The browser has locks and refuses every request: the note goes out all the same, once.
+  let posts = 0;
+  const denied = makeTab(async () => { posts++; return { id: 1 }; }, { request: () => Promise.reject(new Error("denied")) });
+  out.deniedSent = await denied.upload(recorded()).catch(String);
+  out.deniedPosts = posts;
+
+  // Tab 1 is sending while tab 2 opens, then tab 1 is closed: the note shows up in tab 2.
+  sharedDB.clear();
+  let started;
+  const isSending = new Promise((r) => { started = r; });
+  const tab1 = makeTab(() => { started(); return new Promise(() => {}); });
+  tab1.upload(recorded());
+  await isSending;
+  const tab2 = makeTab(async () => ({ id: 2 }));
+  await tab2.restoreStoredVoices();
+  out.shownWhileSending = tab2.uploads.size;
+  heldLocks.clear();
+  await new Promise((r) => setTimeout(r, 50));
+  out.shownAfterClose = [...tab2.uploads.values()].map((voice) => voice.status + " " + voice.error).join();
+  out.noticesAfterClose = tab2.notices.length;
+
+  // Resend while another tab holds the note says so.
+  const [key] = tab2.uploads.keys();
+  heldLocks.add("c3-board-voice:plan:" + key);
+  tab2.notices.length = 0;
+  out.heldSent = await tab2.resendVoice(key);
+  out.heldStatus = tab2.uploads.get(key).status;
+  out.heldNotice = tab2.notices.join();
+  process.stdout.write(JSON.stringify(out));
+})();
+`)
+	want := map[string]any{
+		"deniedSent": true, "deniedPosts": 1.0,
+		"shownWhileSending": 0.0, "shownAfterClose": "not_sent interrupted", "noticesAfterClose": 1.0,
+		"heldSent": false, "heldStatus": "not_sent", "heldNotice": "Another tab is sending this voice note.",
+	}
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("%s = %v, want %v", name, got[name], value)
+		}
 	}
 }
 

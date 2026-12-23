@@ -417,11 +417,13 @@ the moment recording stops, the shell keeps each recording (including segments o
 memory and in its own IndexedDB until C3 confirms delivery or the owner taps **Discard**. Any
 not-sent voice row explains why it failed and offers **Resend** (reusing the same `X-Client-Id`
 when unchanged so C3 delivers it at most once, targeting the same part even after it settled or
-closed, and falling back to `general` if the part left the board), **Download** (saving the audio
+closed, and falling back to `general` if the part left the board; when the saved copy is gone, the first
+tap only says that another tab may have sent the note, and the next one sends it), **Download** (saving the audio
 file to the device — always available, even when offline or read-only), and **Discard** (which
 deletes the saved audio and, for a multi-part segment, sends a `refused` line so the session sees
 the recording ended). Unsent recordings survive page resends, part swaps, chat closing, frame
-reloads, and tab reloads, and remain reachable from the status circle's panel. **Make read-only**
+reloads, and tab reloads, and remain reachable from the status circle's panel. A note another tab is
+sending shows up here only if that tab closes or fails to send it. **Make read-only**
 first ends a recording and waits for every voice act on its way, then closes the board. A board
 made read-only from another tab takes nothing more (preserving any in-progress recording for
 Download); the session is told the board closed. Every refused `/act` or `/file` request is logged
@@ -618,9 +620,10 @@ counts off it. What the front reaches depends on `from`:
   `/board/*` (else 404), so the web chat stays off it. Such a `from` can't tell the front from any
   process on this host, the owner's own browser included.
 
-A request from the front's address under any other `Host` gets 404 (unless `from` is loopback). So
+A request from the front's address under any other `Host` gets 404 (unless `from` is local). So
 the front must pass the browser's `Host` unchanged: under any other its requests are not the
-front's (404, or with a loopback `from` the direct web chat, which wants C3's own login). A health
+front's (404, or with a local `from` the direct web chat, which wants C3's own login). Through the
+front only a page from the front's own origin can send anything; any other `Origin` gets 403. A health
 check from the front can ask `/board` under the front's name: 403 without the operator's identity
 means C3 is up. C3 trusts anything that can send from `from` as the front, so run the front where
 nothing else can reach the web listener, or fence the listener's port to the front's own user

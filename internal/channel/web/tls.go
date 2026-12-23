@@ -27,6 +27,9 @@ const (
 	serverKeyFile   = "server.key"
 	serverCertFile  = "server.crt"
 	leafRenewBefore = 30 * 24 * time.Hour
+
+	// leafRenewalRetry keeps a renewal that can't work off every handshake.
+	leafRenewalRetry = time.Minute
 )
 
 type certificateMaterial struct {
@@ -36,6 +39,7 @@ type certificateMaterial struct {
 	directory   string
 	sans        subjectAltNames
 	commonName  string
+	renewAfter  time.Time // no renewal before this, after one that failed
 }
 
 type subjectAltNames struct {
@@ -499,7 +503,7 @@ func (c *Channel) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error)
 	now := c.now()
 	c.tlsMu.RLock()
 	current := c.tlsMaterial.certificate
-	if leafUsable(current.Leaf, now) {
+	if leafUsable(current.Leaf, now) || now.Before(c.tlsMaterial.renewAfter) {
 		c.tlsMu.RUnlock()
 		return &current, nil
 	}
@@ -507,12 +511,13 @@ func (c *Channel) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error)
 
 	c.tlsMu.Lock()
 	defer c.tlsMu.Unlock()
-	if leafUsable(c.tlsMaterial.certificate.Leaf, now) {
+	if leafUsable(c.tlsMaterial.certificate.Leaf, now) || now.Before(c.tlsMaterial.renewAfter) {
 		current := c.tlsMaterial.certificate
 		return &current, nil
 	}
 	renewed, err := renewLeaf(c.tlsMaterial.directory, now, c.tlsMaterial.sans, c.tlsMaterial.commonName)
 	if err != nil {
+		c.tlsMaterial.renewAfter = now.Add(leafRenewalRetry)
 		if c.host != nil {
 			c.host.Logf("web: tls leaf renewal failed: %v", err)
 		}

@@ -194,6 +194,17 @@ func (c *Channel) destroySession(key string) {
 	c.persistSessions("session logout")
 }
 
+// isStillSignedIn is what a stream asks once it is registered: a sign-out
+// since its request was admitted found no stream to close.
+func (c *Channel) isStillSignedIn(viewer boardViewer) bool {
+	if viewer.isFront {
+		return true // the front signs its viewer in and out
+	}
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+	return c.sessions[viewer.id] != nil
+}
+
 // closeViewerStreams ends a signed-out session's web and board streams.
 func (c *Channel) closeViewerStreams(key string) {
 	c.closeSessionStreams(key)
@@ -232,14 +243,24 @@ func clearSessionCookie(w http.ResponseWriter) {
 func (c *Channel) sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin != "" {
-		return c.allowedOrigin[normalizeOrigin(origin)]
+		return c.originAllowed(r, origin)
 	}
 	return r.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 
 func (c *Channel) eventsOriginAllowed(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	return origin == "" || c.allowedOrigin[normalizeOrigin(origin)]
+	return origin == "" || c.originAllowed(r, origin)
+}
+
+// originAllowed: through the front only the front's own origin counts. The
+// listener's address, or a loopback one, can be another machine's on the
+// network the owner's browser is on.
+func (c *Channel) originAllowed(r *http.Request, origin string) bool {
+	if c.isFrontRequest(r) {
+		return normalizeOrigin(origin) == normalizeOrigin(c.cfg.Front.Origin)
+	}
+	return c.allowedOrigin[normalizeOrigin(origin)]
 }
 
 func normalizeOrigin(origin string) string {

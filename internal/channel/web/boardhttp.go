@@ -1535,6 +1535,10 @@ func (c *Channel) handleBoardEvents(w http.ResponseWriter, r *http.Request) {
 		_ = c.board.withBoardNamed(name, func(board *boardState) error { delete(board.streams, stream); return nil })
 		stream.close()
 	}()
+	if !c.isStillSignedIn(viewer) {
+		writeBoardError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")

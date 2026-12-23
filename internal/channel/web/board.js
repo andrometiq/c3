@@ -428,16 +428,30 @@
 
   const voiceLockName = (key) => `c3-board-voice:${name}:${key}`;
 
+  /** Runs work(hasLock) under a note's lock. A browser can have locks and still refuse the request: the note must go out
+   *  all the same, so work then runs as in a browser without them. */
+  async function requestVoiceLock(key, options, work) {
+    let hasBegun = false;
+    try {
+      return await navigator.locks.request(voiceLockName(key), options, (lock) => {
+        hasBegun = true;
+        return work(Boolean(lock));
+      });
+    } catch (error) {
+      if (hasBegun) throw error;
+      return work(true);
+    }
+  }
+
   function withVoiceLock(key, work) {
-    if (!navigator.locks) return work();
-    return navigator.locks.request(voiceLockName(key), work);
+    return navigator.locks ? requestVoiceLock(key, {}, work) : work(true);
   }
 
   function tryVoiceLock(key, work) {
-    if (!navigator.locks) return work(true);
-    return navigator.locks.request(voiceLockName(key), { ifAvailable: true }, (lock) => (lock ? work(true) : work(false)));
+    return navigator.locks ? requestVoiceLock(key, { ifAvailable: true }, work) : work(true);
   }
 
+  /** A note's stored copy: record is null when it can't be used, isGone says there is none at all. */
   function readStoredVoice(key) {
     return enqueueVoiceDB(async () => {
       let db = null;
@@ -449,9 +463,9 @@
           request.addEventListener("success", () => resolve(request.result || null));
           request.addEventListener("error", () => reject(request.error || new Error("voice read failed")));
         });
-        return { ok: true, record: record?.board === name && record.blob instanceof Blob && record.blob.size > 0 ? record : null };
+        return { ok: true, isGone: !record, record: record?.board === name && record.blob instanceof Blob && record.blob.size > 0 ? record : null };
       } catch {
-        return { ok: false, record: null };
+        return { ok: false, isGone: false, record: null };
       } finally {
         db?.close();
       }
@@ -486,40 +500,54 @@
     for (const rec of records.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")))) {
       if (uploads.has(rec.key)) continue;
       await tryVoiceLock(rec.key, async (hasLock) => {
-        if (!hasLock || uploads.has(rec.key)) return;
-        const live = await readStoredVoice(rec.key);
-        if (live.ok && !live.record) return;
-        const current = live.record || rec;
-        const wasSending = current.status !== "not_sent";
-        const restored = {
-          key: current.key,
-          part: current.part || GENERAL,
-          lastSentPart: current.lastSentPart || "",
-          wasPagePart: Boolean(current.wasPagePart),
-          segment: current.segment || 0,
-          has_more: Boolean(current.hasMore),
-          recordingId: current.recordingId || "",
-          ref: current.ref || 0,
-          isSelection: Boolean(current.isSelection),
-          isCommand: Boolean(current.isCommand),
-          clientId: current.clientId || randomID(),
-          blob: current.blob,
-          mimeType: voiceMimeType(current.mimeType || current.blob.type),
-          status: "not_sent",
-          error: wasSending ? "interrupted" : (current.error || "unavailable"),
-          httpStatus: wasSending ? 0 : (current.httpStatus || 0),
-          at: current.at || new Date().toISOString(),
-          durable: true,
-        };
-        uploads.set(restored.key, restored);
-        restoredCount += 1;
-        if (wasSending) await writeStoredVoice(restored);
+        if (hasLock) {
+          restoredCount += await restoreVoice(rec);
+          return;
+        }
+        // Another tab is sending it: once that tab is done or closed, show the note here if it is still unsent.
+        withVoiceLock(rec.key, () => restoreVoice(rec)).then(showRestored);
       });
     }
-    if (!restoredCount) return;
+    showRestored(restoredCount);
+  }
+
+  /** Puts a stored note back in this tab as not sent, under its lock; how many that was (0 when it has gone out since). */
+  async function restoreVoice(rec) {
+    if (uploads.has(rec.key)) return 0;
+    const live = await readStoredVoice(rec.key);
+    if (live.ok && !live.record) return 0;
+    const current = live.record || rec;
+    const wasSending = current.status !== "not_sent";
+    const restored = {
+      key: current.key,
+      part: current.part || GENERAL,
+      lastSentPart: current.lastSentPart || "",
+      wasPagePart: Boolean(current.wasPagePart),
+      segment: current.segment || 0,
+      has_more: Boolean(current.hasMore),
+      recordingId: current.recordingId || "",
+      ref: current.ref || 0,
+      isSelection: Boolean(current.isSelection),
+      isCommand: Boolean(current.isCommand),
+      clientId: current.clientId || randomID(),
+      blob: current.blob,
+      mimeType: voiceMimeType(current.mimeType || current.blob.type),
+      status: "not_sent",
+      error: wasSending ? "interrupted" : (current.error || "unavailable"),
+      httpStatus: wasSending ? 0 : (current.httpStatus || 0),
+      at: current.at || new Date().toISOString(),
+      durable: true,
+    };
+    uploads.set(restored.key, restored);
+    if (wasSending) await writeStoredVoice(restored);
+    return 1;
+  }
+
+  function showRestored(count) {
+    if (!count) return;
     drawUnsent();
     drawChat();
-    notify(`${restoredCount === 1 ? "1 unsent voice note" : `${restoredCount} unsent voice notes`} kept — open its chat to Resend or Download.`);
+    notify(`${count === 1 ? "1 unsent voice note" : `${count} unsent voice notes`} kept — open its chat to Resend or Download.`);
   }
 
   /** A new element with its classes, holding text (as text nodes) and elements; empty ones are left out. */
@@ -1243,16 +1271,16 @@
         uploads.set(key, voice);
         drawUnsent();
         drawChat();
+        notify("Another tab is sending this voice note.");
         return false;
       }
-      if (voice.durable) {
-        const live = await readStoredVoice(key);
-        if (live.ok && !live.record) {
-          uploads.delete(key);
-          drawUnsent();
-          drawChat();
-          return false;
-        }
+      if (voice.durable && (await readStoredVoice(key)).isGone) {
+        // Most likely sent from another tab, but this may be the only copy left: the row stays, and the next tap sends it.
+        uploads.set(key, { ...voice, durable: false });
+        drawUnsent();
+        drawChat();
+        notify("Another tab sent or discarded this voice note, or the browser dropped its saved copy. Tap Resend again to send it from here, or Discard.");
+        return false;
       }
       await writeStoredVoice(sendingVoice);
       let sent = await postVoice({ "Content-Type": mimeType, ...voiceHeaders({ part: targetPart, segment: sendingVoice.segment, hasMore: sendingVoice.has_more, recordingId: sendingVoice.recordingId, ref: nextRef || undefined }) },
@@ -3573,6 +3601,7 @@
   /** Posts one act; a 503 or a lost connection is retried with the same client_id, so C3 takes it once. */
   async function postAct(body) {
     const request = JSON.stringify({ client_id: randomID(), ...body });
+    let isAskedAgain = false;
     for (let attempt = 0; ; attempt++) {
       const response = await fetch(`${base}/act`, { method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" }, body: request })
         .catch(() => null);
@@ -3583,9 +3612,13 @@
           comeBack();
           return { value: { id: parsed.id } };
         }
+        if (response.status === 202 && !parsed && !isAskedAgain) { // C3 took it, but the answer was cut off: the same client_id brings it again
+          isAskedAgain = true;
+          continue;
+        }
         return { error: response.redirected ? "unauthorized" : "unavailable" };
       }
-      if (response && response.status !== 503 || attempt === RETRIES) {
+      if (response && response.status !== 503 || attempt >= RETRIES) {
         const rule = response && (await response.json().catch(() => ({}))).error;
         return { error: rule || (response ? RULES[response.status] ?? "unavailable" : "offline") };
       }

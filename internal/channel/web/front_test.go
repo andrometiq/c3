@@ -639,3 +639,35 @@ func TestWebStartTakesTheFrontOriginAndRefusesABrokenFront(t *testing.T) {
 		t.Fatalf("Start with a broken front: %v", err)
 	}
 }
+
+// The listener's own address, or a loopback one, can be another machine's on
+// the network the owner's browser is on: a page from there is another site to
+// the front. Off the front the same origins are C3's own.
+func TestFrontTakesOnlyItsOwnOrigin(t *testing.T) {
+	c, _, cookie := newFrontTest(t)
+	const listener = "http://192.0.2.5:8371"
+	c.allowedOrigin[listener] = true
+	send := func(origin string) int {
+		r := frontRequest(http.MethodPost, "/send", `{"text":"hi","client_id":"`+origin+`"}`, frontAddress, frontOperator)
+		r.Header.Set("Origin", origin)
+		return serve(c, r).Code
+	}
+	for origin, want := range map[string]int{
+		frontOrigin: http.StatusAccepted, "https://BOARDS.example.test:443": http.StatusAccepted,
+		listener: http.StatusForbidden, "http://127.0.0.1:8371": http.StatusForbidden, "null": http.StatusForbidden,
+	} {
+		if got := send(origin); got != want {
+			t.Errorf("POST /send through the front from %s=%d, want %d", origin, got, want)
+		}
+	}
+	stream := frontRequest(http.MethodGet, "/board/plan/state", "", frontAddress, frontOperator)
+	stream.Header.Set("Origin", listener)
+	if got := serve(c, stream).Code; got != http.StatusForbidden {
+		t.Errorf("GET a board's state through the front from the listener's origin=%d, want 403", got)
+	}
+	direct := request(http.MethodPost, "/send", `{"text":"hi","client_id":"direct"}`, cookie, false)
+	direct.Header.Set("Origin", listener)
+	if got := serve(c, direct).Code; got != http.StatusAccepted {
+		t.Errorf("POST /send straight to the listener from its own origin=%d, want 202", got)
+	}
+}

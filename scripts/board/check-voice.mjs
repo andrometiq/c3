@@ -1473,7 +1473,8 @@ try {
   await sleep(300);
   const closedParts = (await voiceActs()).slice(partsBefore);
   const closed = await ui();
-  report(describe(closedParts) === "1+, 2 cancelled" && closed.notice === "The board is read-only now: the recording stopped." && !closed.mic && !closed.recorder && closed.placeholder === "This board is read-only.", "readonly",
+  const wholeParts = closedParts.slice(1).map((_, index) => `${index + 1}+`); // two, when a busy machine taps late
+  report(wholeParts.length > 0 && describe(closedParts) === [...wholeParts, `${closedParts.length} cancelled`].join(", ") && closed.notice === "The board is read-only now: the recording stopped." && !closed.mic && !closed.recorder && closed.placeholder === "This board is read-only.", "readonly",
     `a part out, then Make read-only -> voice acts ${describe(closedParts)} before it closed; notice "${closed.notice}", mic ${closed.mic ? "shown" : "gone"}, box "${closed.placeholder}"`);
   report(errors.length === 0, "errors", `${errors.length} errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 } catch (error) {

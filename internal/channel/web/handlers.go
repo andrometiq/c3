@@ -418,6 +418,9 @@ func (c *Channel) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	client, replay, incomplete := c.connectStream(viewer.id, r.Header.Get("Last-Event-ID"))
 	defer c.removeStream(viewer.id, client)
+	if !c.isStillSignedIn(viewer) {
+		return
+	}
 	c.authMu.Lock()
 	voiceFlag := c.voiceFlagLocked(viewer)
 	voice := voiceFlag != nil && *voiceFlag

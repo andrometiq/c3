@@ -162,11 +162,11 @@ func TestReplayedReplyClearsDriveAndHandsFreeThinkingWithNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handlers := regexp.MustCompile(`(?s)  function handleHandsFreeReply\(data\) \{.*?  function refreshAudioWait\(\)`).Find(page)
+	handlers := regexp.MustCompile(`(?s)  function answersAwaited\(data\) \{.*?  function refreshAudioWait\(\)`).Find(page)
 	if handlers == nil {
 		t.Fatal("could not extract handleHandsFreeReply and handleDriveReply from page.html")
 	}
-	src := strings.TrimSuffix(string(handlers), "  function refreshAudioWait()")
+	src := strings.TrimSuffix(string(handlers), "  function refreshAudioWait()") + functionBody(t, string(page), "function renderOwn(") + "\n  }\n"
 	script := `
 const REPLY_TIMEOUT_MS = 90000;
 let handsFreeEnabled = false, state = 'thinking', awaitingMessageID = 0, activeReplyID = 0;
@@ -178,6 +178,8 @@ const resetReplyTracking = () => { resets++; awaitingMessageID = 0; activeReplyI
 const setState = (next) => { state = next; };
 const localNotice = (n) => { notices.push(n); };
 const refreshAudioWait = () => { refreshed++; };
+const ownMessageIDs = new Set(), pendingRows = new Map();
+const addMessage = () => {}, ownDelivery = () => '';
 
 ` + src + `
 
@@ -199,9 +201,22 @@ const driveAudioReplyID = activeReplyID;
 // 4. Drive mode, document attachment arrives as SSE replay -> leaves thinking immediately.
 handsFreeEnabled = false; state = 'thinking'; awaitingMessageID = 40; activeReplyID = 0; voiceEnabled = true; driveMuted = false; replyTimer = 4;
 handleDriveReply({ message_id: 41, reply_to: 40, attachment: { kind: 'file' }, replay: true });
-const driveDocState = state;
+const driveDocState = state, driveRefreshed = refreshed;
 
-process.stdout.write(JSON.stringify({ driveState, hfState, driveAudioReplyID, refreshed, driveDocState }));
+// 5. A reply that names no message, said before the question but missed while the stream was down, is no answer to it.
+// One replayed after the question is.
+const waits = [];
+for (const [isHandsFree, handle] of [[false, handleDriveReply], [true, handleHandsFreeReply]]) {
+  ownMessageIDs.clear();
+  handsFreeEnabled = isHandsFree; state = 'thinking'; awaitingMessageID = 50; activeReplyID = 0; voiceEnabled = true; driveMuted = false;
+  handle({ message_id: 51, text: 'older', replay: true });
+  waits.push(activeReplyID);
+  renderOwn({ message_id: 50, replay: true });
+  handle({ message_id: 52, text: 'the answer', replay: true });
+  waits.push(activeReplyID);
+}
+
+process.stdout.write(JSON.stringify({ driveState, hfState, driveAudioReplyID, refreshed: driveRefreshed, driveDocState, waits }));
 `
 	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
 	if err != nil {
@@ -213,6 +228,9 @@ process.stdout.write(JSON.stringify({ driveState, hfState, driveAudioReplyID, re
 	}
 	if got["driveState"] != "idle" || got["hfState"] != "listening" || got["driveAudioReplyID"] != float64(31) || got["refreshed"] != float64(1) || got["driveDocState"] != "idle" {
 		t.Fatalf("replayed replies left UI stuck in thinking: %v", got)
+	}
+	if fmt.Sprint(got["waits"]) != "[0 52 0 52]" {
+		t.Fatalf("active reply after the older line, then after the answer (Drive, Hands-free) = %v, want [0 52 0 52]", got["waits"])
 	}
 }
 
@@ -506,7 +524,7 @@ func TestAnEarlyTranscriptEndsInItsNotesRowWithNode(t *testing.T) {
 		src += string(function)
 	}
 	script := `
-const rows = new Map(), pendingRows = new Map();
+const rows = new Map(), pendingRows = new Map(), ownMessageIDs = new Set();
 const rowKey = (kind, id) => kind + id;
 const renderVoice = () => {}, showVoiceInDrive = () => {}, setDelivery = () => {};
 const newRow = () => ({ dataset: {}, classList: { toggle() {} }, remove() { this.isGone = true; } });
@@ -527,5 +545,104 @@ process.stdout.write(JSON.stringify(result));
 	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
 	if want := `[[true,true,"hello",1,false],[true,true,"hello",1,false]]`; err != nil || string(output) != want {
 		t.Fatalf("got %s (%v), want %s", output, err, want)
+	}
+}
+
+// A note C3 can't take through a fault of its own stays with the operator: as
+// the draft, or, when it can't be the draft, on its way as after a 503.
+func TestVoiceNoteOutlivesAServerFaultWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	page := readPage(t, "page.html")
+	src := ""
+	for _, name := range []string{"function settleVoiceUpload(", "function keepAsDraft(", "function failVoiceUpload(", "async function deliverVoice("} {
+		src += functionBody(t, page, name) + "\n  }\n"
+	}
+	script := `
+const window = { setTimeout: (work, ms) => { if (ms < 60000) retries += 1; }, clearTimeout() {} };
+const voiceUploads = new Set(), pendingRows = new Map(), micButton = { setAttribute() {} };
+const recording = null, recordingStarting = false, handsFreeEnabled = false;
+const startHandsFreeUploadDeadline = () => {}, finishVoiceUpload = () => {}, voicePartHeaders = () => ({});
+const resetReplyTracking = () => {}, setState = () => {}, localNotice = () => {}, sendUnsentPart = () => { refusedParts += 1; };
+const setDelivery = (row, text) => { row.delivery = text; };
+const keepDriveDraft = (draft) => { driveDraft = draft; };
+let driveDraft = null, retries = 0, refusedParts = 0, status = 500;
+globalThis.fetch = async () => ({ status, json: async () => ({ error: "voice upload unavailable" }) });
+` + src + `
+const send = async (id, place) => {
+  const pending = { blob: "audio " + id, mimeType: "audio/webm", clientID: id, row: { voiceData: { duration_seconds: 4 } }, attempt: 0, place };
+  retries = refusedParts = 0;
+  await deliverVoice(pending);
+  return [pending.row.delivery, retries, refusedParts, driveDraft];
+};
+(async () => {
+  const draft = (id) => ({ blob: "audio " + id, mimeType: "audio/webm", duration: 4, clientID: id, source: "chat" });
+  const result = { whole: await send("a"), second: await send("b") };
+  driveDraft = null;
+  result.part = await send("c", { segment: 1, has_more: true });
+  status = 422;
+  result.refused = await send("d");
+  const want = {
+    whole: ["not sent — voice upload unavailable; saved as draft", 0, 0, draft("a")],
+    second: ["not delivered — retrying", 1, 0, draft("a")], // the slot holds one note
+    part: ["not delivered — retrying", 1, 0, null],
+    refused: ["not sent — voice upload unavailable", 0, 0, null], // the note's own fault: another try can't help
+  };
+  require("node:assert").deepStrictEqual(result, want);
+})();
+`
+	if output, err := exec.Command(nodePath, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("node: %v\n%s", err, output)
+	}
+}
+
+// A logout deletes what the browser keeps unsent, so it asks about each kind of
+// it: another tab's draft and a file's note in either store too.
+func TestLogoutAsksAboutAllItDeletesWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	page := readPage(t, "page.html")
+	src := ""
+	for _, name := range []string{"function uploadNotes(", "async function keepsUnsent(", "function forgetUnsent("} {
+		src += functionBody(t, page, name) + "\n  }\n"
+	}
+	script := `
+class Store { removeItem(key) { delete this[key]; } }
+const BOARD_VOICE_DATABASE_NAME = "voices", DRIVE_DRAFT_DATABASE_NAME = "draft";
+const window = { localStorage: new Store(), sessionStorage: new Store(), indexedDB: { deleteDatabase() { const request = {}; queueMicrotask(() => request.onsuccess()); return request; } } };
+let driveDraft = null, uploadPercent = null, stored = async () => null, voices = 0;
+const readStoredDriveDraft = () => stored(), countBoardVoices = async () => voices;
+` + src + `
+(async () => {
+  const asks = {};
+  window.localStorage["c3-login-next"] = "/";
+  asks.nothing = await keepsUnsent();
+  stored = async () => ({ clientID: "another tab's" });
+  asks.draft = await keepsUnsent();
+  stored = async () => { throw new Error("no storage"); };
+  asks.unreadable = await keepsUnsent();
+  voices = 1;
+  asks.voice = await keepsUnsent();
+  voices = 0;
+  for (const name of ["localStorage", "sessionStorage"]) {
+    window[name]["c3-upload:/board/plan:1"] = "{}";
+    asks[name] = await keepsUnsent();
+    uploadPercent = 40;
+    asks[name + " under way"] = await keepsUnsent();
+    uploadPercent = null;
+    await forgetUnsent();
+    asks[name + " after"] = Object.keys(window[name]).join();
+  }
+  require("node:assert").deepStrictEqual(asks, { nothing: false, draft: true, unreadable: false, voice: true,
+    localStorage: true, "localStorage under way": false, "localStorage after": "c3-login-next",
+    sessionStorage: true, "sessionStorage under way": false, "sessionStorage after": "" });
+})();
+`
+	if output, err := exec.Command(nodePath, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("node: %v\n%s", err, output)
 	}
 }

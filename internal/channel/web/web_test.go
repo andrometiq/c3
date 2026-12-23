@@ -1174,7 +1174,7 @@ func TestHandsFreePageStateMachineRules(t *testing.T) {
 	for _, rule := range []string{
 		"if (!handsFreeEnabled || state !== 'thinking' || !awaitingMessageID || activeReplyID) return;",
 		"const replyTo = Number(data.reply_to || 0);",
-		"if (replyTo !== 0 && replyTo !== awaitingMessageID) return;",
+		"if (replyTo !== 0) return replyTo === awaitingMessageID;",
 		"if (handsFreeEnabled && awaitingMessageID && !activeReplyID && state === 'listening') setState('thinking');",
 		"if (closed && handsFreeEnabled && state === 'thinking') {\n        resetReplyTracking();\n        setState('listening');",
 		"if (currentAudio || audioQueue.length) enterHandsFreeSpeaking();",

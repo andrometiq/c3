@@ -250,7 +250,8 @@ func isBoardFileID(fileID string) bool {
 }
 
 // loadLog replays log.jsonl into memory. A torn last line (a crash mid-append)
-// is cut off so the next append starts on a line of its own.
+// is cut off so the next append starts on a line of its own; one that lacks only
+// its newline is whole, and gets it instead.
 func (board *boardState) loadLog(path string, logger stateLogger) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -259,7 +260,12 @@ func (board *boardState) loadLog(path string, logger stateLogger) error {
 	if err != nil {
 		return fmt.Errorf("board: read %q log: %w", board.name, err)
 	}
-	if torn := len(data) - (bytes.LastIndexByte(data, '\n') + 1); torn > 0 {
+	lastLine := data[bytes.LastIndexByte(data, '\n')+1:]
+	if json.Valid(lastLine) {
+		if err := endLastLine(path); err != nil {
+			return fmt.Errorf("board: end last %q log line: %w", board.name, err)
+		}
+	} else if torn := len(lastLine); torn > 0 {
 		data = data[:len(data)-torn]
 		if err := os.Truncate(path, int64(len(data))); err != nil {
 			return fmt.Errorf("board: cut torn %q log line: %w", board.name, err)

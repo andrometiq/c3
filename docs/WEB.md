@@ -43,7 +43,10 @@ registered and `master_user_id` is nonzero and in `allowlist.users`. Only
 behind an authenticated HTTPS front, [Sign-in flow](#through-an-authenticated-https-front))
 and `upload` ([Upload links](#upload-links)) are legal in the web stanza. `c3-broker status` prints `enabled`, `listen`,
 `public_url` and `tls`, and the live CA fingerprint when TLS is on; it does not
-print `front`.
+print `front`. With `listen` on every interface (`0.0.0.0` or `[::]`) a
+page opened at one of this host's addresses can't sign in or send (403): put
+that one address in `listen`, or the HTTPS origin a proxy serves C3 at in
+`public_url`.
 
 When this host doesn't have the `listen` address yet (a tailnet address comes up
 after the broker at boot), web and boards still start, sessions keep their
@@ -299,7 +302,11 @@ Browser input is accepted synchronously by `POST /send`. A `202` means â€œsentâ€
 the broker accepted it onto the route worker queue, not that it is already on
 disk. A broker crash in the short interval before the worker appends can lose
 it. A `503` leaves the same browser message in retry state; retries reuse the
-same `client_id` and message id so accepted input is not emitted twice.
+same `client_id` and message id so accepted input is not emitted twice. A voice
+note that C3 couldn't take through a fault of its own (any other `5xx`: no
+ffmpeg, a full disk) becomes the draft, with **Resend draft**; when it can't,
+because it is a part of a longer recording or another draft is waiting, it is
+retried like a `503`.
 
 Replies use SSE with a 20-second heartbeat. The browser reconnects and replays
 the last 200 sequenced conversation events: agent replies and edits plus
@@ -574,7 +581,9 @@ confirmed durable, and an IndexedDB write in flight. Thinking or speaking alone
 does not count once the server has accepted the note. Browser navigation and
 close use the native `beforeunload` prompt, and logout uses an explicit
 confirmation; switching between Chat and Drive does not leave the document and
-does not prompt.
+does not prompt. Logout also deletes what this browser still keeps unsent, and
+asks first: the draft, the boards' recordings and the notes of unfinished
+uploads (over plain HTTP only this tab's).
 
 On `visibilitychange` to hidden and `pagehide`, an unreleased Chat or Drive
 push-to-talk capture is stopped and assembled into one IndexedDB
@@ -689,7 +698,7 @@ happens during a recording, the page finishes and uploads the utterance first.
 | `listening` | VAD follows the ambient floor and arms capture. Tracking for a recent reply is retained for its 90-second late-audio window. | Speech enters `recording`; matching late audio enters `speaking`; disabling enters `idle`; reconnecting with an unanswered inbound id returns to `thinking`. |
 | `recording` | A recorder captures the continuously delayed microphone stream. | Hangover, the 60-second cap, or hiding the page stops after 300 ms and enters `sending`; a short utterance returns to `listening`. |
 | `sending` | The captured blob uploads with its client id. All attempts share a 60-second deadline. | Acceptance records the inbound message id and enters `thinking`; failure or deadline expiry marks the bubble **not sent**, sounds the error cue, and enters `listening`. Push-to-talk uploads retain their normal retry policy. |
-| `thinking` | The 90-second reply cap runs. The first live, non-replayed agent message with no `reply_to` or one matching the inbound id becomes the active reply; a different non-zero `reply_to` is ignored. Its 10-second audio wait is refreshed by typing. Transient SSE errors retain both ids; a reconnect restores this state while the inbound id is still awaited. | Audio for the active reply enters `speaking`; the audio wait, reply cap, or a closed SSE stream enters `listening`; disabling enters `idle`. `own`, `status`, `typing`, replayed, and unrelated message events do not select a reply. |
+| `thinking` | The 90-second reply cap runs. The first agent message with no `reply_to` or one matching the inbound id becomes the active reply; a different non-zero `reply_to` is ignored, and so is a message without one that a reconnect replays before the inbound message's own `own` event. Its 10-second audio wait is refreshed by typing. Transient SSE errors retain both ids; a reconnect restores this state while the inbound id is still awaited. | Audio for the active reply enters `speaking`; the audio wait, reply cap, or a closed SSE stream enters `listening`; disabling enters `idle`. `own`, `status`, `typing`, and unrelated message events do not select a reply. |
 | `speaking` | Reply audio plays while VAD calibrates for barge-in. | Playback completion enters `listening`; confirmed speech enters `recording`; disabling enters `idle`. |
 
 The dependency-free VAD samples the microphone every 50 ms. It removes each

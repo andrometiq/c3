@@ -42,8 +42,9 @@ function cut() { network.isDown = true; for (const { browser, c3 } of [...networ
 
 const info = path.join(work, "harness.json");
 const inboundsPath = path.join(work, "inbounds.jsonl");
+// GOTMPDIR too: Go puts a test's folder there when it is set, and "stop" and "left ×" look for C3's files under work.
 const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1", "-timeout=20m"], {
-  cwd: checkout, stdio: "ignore", env: { ...process.env, TMPDIR: work, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "900", C3_BOARD_HARNESS_INBOUNDS: inboundsPath, C3_BOARD_HARNESS_ORIGIN: origin },
+  cwd: checkout, stdio: "ignore", env: { ...process.env, TMPDIR: work, GOTMPDIR: work, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "900", C3_BOARD_HARNESS_INBOUNDS: inboundsPath, C3_BOARD_HARNESS_ORIGIN: origin },
 });
 for (let waited = 0; !fs.existsSync(info); waited += 200) {
   if (waited > 180000) throw new Error("the harness did not start");
@@ -229,20 +230,23 @@ try {
     return [refused.foot === "Not sent: it is over the limit of 31.5 MB a file." && box === "too much" && (await fileActs("Too big.mov")).length === 0, `"${refused.foot}"; × put "${box}" back in the box`];
   });
 
+  const filesAtC3 = () => fs.readdirSync(work, { recursive: true }).filter((name) => /uploads\/files\/up-/.test(name)).length;
+
   await step("stop", async () => {
     network.rate = 2 * MIB;
     await type("on second thought");
     await pick(makeFile("Stopped.mp4", 24 * MIB));
     await click("#chat-send");
     await untilRow((row) => percent(row) >= 8, "some of it to go");
+    const before = filesAtC3();
     await click("#chat-lines .msg.big .drop");
     await until(async () => (await bigRows()).length === 0, "the row to go");
     const box = await text("chat-text");
     await evaluate(`document.getElementById("chat-text").value = "", true`);
     network.rate = 0;
     await sleep(1500);
-    const kept = fs.readdirSync(work, { recursive: true }).filter((name) => /uploads\/files\/up-/.test(name));
-    return [box === "on second thought" && (await fileActs("Stopped.mp4")).length === 0 && await notes() === 0 && kept.length === 0, `× put "${box}" back; no act, no note, ${kept.length} files left at C3`];
+    const kept = filesAtC3();
+    return [box === "on second thought" && (await fileActs("Stopped.mp4")).length === 0 && await notes() === 0 && before > 0 && kept === 0, `× put "${box}" back; no act, no note, ${kept} of ${before} files left at C3`];
   });
 
   await step("reload", async () => {
@@ -272,7 +276,6 @@ try {
     await pick(makeFile("Given up.mp4", 24 * MIB));
     await click("#chat-send");
     await untilRow((row) => percent(row) >= 10, "some of it to go");
-    const files = () => fs.readdirSync(work, { recursive: true }).filter((name) => /uploads\/files\/up-/.test(name)).length;
     await load("1");
     await untilRow((row) => row.foot.startsWith("Not finished"), "the row of what was cut off");
     const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" }); // the page that has it is alive: another tab says nothing of it
@@ -282,12 +285,12 @@ try {
     await sleep(4000);
     const elsewhere = await evaluate(`document.getElementById("toast").textContent`, other);
     await browser.send("Target.closeTarget", { targetId });
-    const before = files();
+    const before = filesAtC3();
     await click("#chat-lines .msg.big .drop");
-    await until(async () => (await bigRows()).length === 0 && files() === before - 1, "C3 to drop it");
+    await until(async () => (await bigRows()).length === 0 && filesAtC3() === before - 1, "C3 to drop it");
     await load("1");
     await sleep(1000);
-    return [elsewhere === "" && await notes() === 0 && (await bigRows()).length === 0, `another tab said "${elsewhere}"; × took the row, the note and C3's ${before - files()} file; nothing after another reload`];
+    return [elsewhere === "" && await notes() === 0 && (await bigRows()).length === 0, `another tab said "${elsewhere}"; × took the row, the note and C3's ${before - filesAtC3()} file; nothing after another reload`];
   });
 
   await step("last word", async () => {
@@ -440,7 +443,7 @@ try {
     const stop = await intercept("*/file", () => (times++ < 2 ? { responseCode: 429, responseHeaders: [{ name: "Content-Type", value: "application/json" }], body: Buffer.from('{"error":"rate"}').toString("base64") } : undefined));
     await pick(makeFile("Rate.mp4", 21 * MIB));
     await click("#chat-send");
-    const rate = await untilRow((row) => !row.foot.startsWith("sending"), "the word on the rate", 20000);
+    const rate = await untilRow((row) => /^(too many|Not sent)/.test(row.foot), "the word on the rate", 150000); // the whole file goes up first
     const { isIntact } = await delivered("Rate.mp4");
     await stop();
     return [unreadable.foot === "Not sent: this device can’t read the file. Choose it again." && rate.foot === "too many messages this minute, trying again" && isIntact, `"${unreadable.foot}"; "${rate.foot}", then it went`];

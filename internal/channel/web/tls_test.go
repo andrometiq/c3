@@ -706,3 +706,49 @@ func TestTLSConfigRenewsExpiringLeafOnHandshake(t *testing.T) {
 		t.Fatalf("renewed leaf NotAfter=%s too close to now=%s", second.NotAfter, getNow())
 	}
 }
+
+// A certificate that can't be renewed is still served, and tried again after a
+// minute, not on every handshake.
+func TestTLSRenewalThatFailsWaitsBeforeTheNextTry(t *testing.T) {
+	stateRoot := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+	listen := "127.0.0.1:43871"
+	host := tlsTestHost(Config{Listen: listen, PublicURL: "https://" + listen, TLS: true})
+	now := time.Now()
+	c := New()
+	c.now = func() time.Time { return now }
+	c.listenFunc = func(_, _ string) (net.Listener, error) { return newMemoryListener(), nil }
+	if err := c.Start(context.Background(), host); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	handshakes := func(want int) {
+		t.Helper()
+		for range 5 {
+			if certificate, err := c.getCertificate(nil); err != nil || certificate.Leaf == nil {
+				t.Fatalf("certificate %v (%v), want the old one", certificate, err)
+			}
+		}
+		if got := strings.Count(host.logText(), "tls leaf renewal failed"); got != want {
+			t.Fatalf("%d failed renewals logged, want %d", got, want)
+		}
+	}
+
+	caKey := filepath.Join(stateRoot, "c3", "web", caKeyFile)
+	if err := os.Rename(caKey, caKey+".away"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(340 * 24 * time.Hour)
+	handshakes(1)
+	now = now.Add(leafRenewalRetry)
+	handshakes(2)
+
+	if err := os.Rename(caKey+".away", caKey); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(leafRenewalRetry)
+	handshakes(2)
+	if certificate, _ := c.getCertificate(nil); !leafUsable(certificate.Leaf, now) {
+		t.Fatalf("the certificate was not renewed once it could be: %v", certificate.Leaf.NotAfter)
+	}
+}

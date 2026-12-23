@@ -1975,6 +1975,21 @@
     return true;
   }
 
+  // keepAsDraft marks a note C3 couldn't take through a fault of its own (no
+  // ffmpeg, a full disk) to become the draft when it fails, for Resend. False
+  // when it can't: a part of a longer recording, or another draft in the slot.
+  function keepAsDraft(pending) {
+    if (pending.place && pending.place.segment || driveDraft && driveDraft.clientID !== pending.clientID) return false;
+    pending.fromDraft = pending.fromDraft || {
+      blob: pending.blob,
+      mimeType: pending.mimeType,
+      duration: Number(pending.row.voiceData.duration_seconds || 0),
+      clientID: pending.clientID,
+      source: pending.drive || pending.handsFree ? 'drive' : 'chat'
+    };
+    return true;
+  }
+
   function failVoiceUpload(pending, reason) {
     if (!settleVoiceUpload(pending)) return;
     if (pending.fromDraft && (!driveDraft || driveDraft.clientID === pending.fromDraft.clientID)) keepDriveDraft(pending.fromDraft, false);
@@ -2041,6 +2056,10 @@
         if (result.error) reason = result.error;
       } catch (_) {
         if (response.status === 401) reason = 'sign in again';
+      }
+      if (response.status >= 500) {
+        if (!keepAsDraft(pending)) throw new Error('retry');
+        reason += '; saved as draft';
       }
       failVoiceUpload(pending, reason);
     } catch (_) {
@@ -2376,6 +2395,7 @@
   });
 
   function renderOwn(data) {
+    ownMessageIDs.add(Number(data.message_id || 0));
     const pending = pendingRows.get(data.client_id || '');
     if (pending) {
       recordMessageID(pending, 'mine', Number(data.message_id || 0));
@@ -2426,6 +2446,7 @@
   let suppressPlaybackPauseUntil = 0;
   let awaitingClientID = '';
   let awaitingMessageID = 0;
+  const ownMessageIDs = new Set(); // the operator's messages the stream has brought
   let activeReplyID = 0;
   let lateAudioUntil = 0;
   let replyTimer;
@@ -2963,10 +2984,18 @@
     localNotice('error');
   }
 
+  // answersAwaited: the reply is to the awaited message, or names none. One of
+  // those that a reconnect replays counts only after the awaited message itself
+  // came by: until then it is older than the question.
+  function answersAwaited(data) {
+    const replyTo = Number(data.reply_to || 0);
+    if (replyTo !== 0) return replyTo === awaitingMessageID;
+    return !data.replay || ownMessageIDs.has(awaitingMessageID);
+  }
+
   function handleHandsFreeReply(data) {
     if (!handsFreeEnabled || state !== 'thinking' || !awaitingMessageID || activeReplyID) return;
-    const replyTo = Number(data.reply_to || 0);
-    if (replyTo !== 0 && replyTo !== awaitingMessageID) return;
+    if (!answersAwaited(data)) return;
     if (normaliseDocumentAttachment(data.attachment)) {
       resetReplyTracking();
       setState('listening');
@@ -2988,8 +3017,7 @@
 
   function handleDriveReply(data) {
     if (handsFreeEnabled || state !== 'thinking' || !awaitingMessageID || activeReplyID) return;
-    const replyTo = Number(data.reply_to || 0);
-    if (replyTo !== 0 && replyTo !== awaitingMessageID) return;
+    if (!answersAwaited(data)) return;
     if (normaliseDocumentAttachment(data.attachment)) {
       resetReplyTracking();
       setState('idle');
@@ -3956,11 +3984,29 @@
     }).catch(() => 0);
   }
 
+  // The notes of files not sent yet, [store, key] each, with the words typed for them (upload.js): in
+  // localStorage, or over plain HTTP in this tab's sessionStorage.
+  function uploadNotes() {
+    return ['localStorage', 'sessionStorage'].flatMap(name => {
+      try {
+        const store = window[name];
+        return Object.keys(store).filter(key => key.startsWith('c3-upload:')).map(key => [store, key]);
+      } catch (_) {
+        return [];
+      }
+    });
+  }
+
+  // Whether this browser still keeps something unsent that a logout deletes; the draft may be another tab's.
+  // Files on their way have had their own question.
+  async function keepsUnsent() {
+    return Boolean(driveDraft || uploadPercent === null && uploadNotes().length ||
+      await readStoredDriveDraft().catch(() => null) || await countBoardVoices());
+  }
+
   // What waits to be sent outlives a sign-in that ran out, but not a logout: the browser may be a borrowed one.
   function forgetUnsent() {
-    try {
-      for (const key of Object.keys(localStorage)) if (key.startsWith('c3-upload:')) localStorage.removeItem(key);
-    } catch (_) {}
+    for (const [store, key] of uploadNotes()) store.removeItem(key);
     return Promise.allSettled([BOARD_VOICE_DATABASE_NAME, DRIVE_DRAFT_DATABASE_NAME].map(name => new Promise(resolve => {
       const request = window.indexedDB.deleteDatabase(name);
       request.onsuccess = request.onerror = request.onblocked = resolve; // a blocked one goes once the other tab lets go
@@ -3970,8 +4016,8 @@
   logoutButton.addEventListener('click', async () => {
     if (hasUnsentWork() && !window.confirm('You have an unsent voice note. Leave and lose it?')) return;
     if (uploadPercent !== null && !window.confirm('Files are still being sent. Leave and stop them?')) return;
-    if (!hasUnsentWork() && (driveDraft || await countBoardVoices()) &&
-      !window.confirm('This browser still keeps a voice note that was not sent. Log out and lose it?')) return;
+    if (!hasUnsentWork() && await keepsUnsent() &&
+      !window.confirm('This browser still keeps a voice note or a file that was not sent. Log out and lose it?')) return;
     const response = await fetch('/logout', {method: 'POST'});
     if (!response.ok && response.status !== 401) return;
     isLoggedOut = true;

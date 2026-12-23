@@ -212,6 +212,49 @@ func TestStreamsEndWithAnIdleSignIn(t *testing.T) {
 	waitFor(t, func() bool { return boardStreamCount(c, "plan") == 0 && streamCount(c) == 0 })
 }
 
+// A sign-out between a stream's sign-in check and its registration finds no
+// stream to close, so the stream has to end by itself.
+func TestAStreamThatConnectsAtASignOutEnds(t *testing.T) {
+	for path, lockOf := range map[string]func(c *Channel) *sync.Mutex{
+		"/events":            func(c *Channel) *sync.Mutex { return &c.replayMu },
+		"/board/plan/events": func(c *Channel) *sync.Mutex { return &c.board.mu },
+	} {
+		c, _, cookie := newBoardTest(t)
+		createBoard(t, c, "plan")
+		key := sessionKey(cookie.Value)
+		checkedAt := func() time.Time {
+			c.authMu.Lock()
+			defer c.authMu.Unlock()
+			return c.sessions[key].lastSeen
+		}
+		c.authMu.Lock()
+		c.sessions[key].lastSeen = c.sessions[key].lastSeen.Add(-time.Minute)
+		c.authMu.Unlock()
+		before := checkedAt()
+
+		registering := lockOf(c)
+		registering.Lock()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			c.routes().ServeHTTP(newStreamRecorder(), request(http.MethodGet, path, "", cookie, false).WithContext(ctx))
+			close(done)
+		}()
+		waitFor(t, func() bool { return checkedAt().After(before) })
+		c.authMu.Lock()
+		delete(c.sessions, key)
+		c.authMu.Unlock()
+		registering.Unlock()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Errorf("GET %s outlived the sign-out", path)
+		}
+		cancel()
+		<-done
+	}
+}
+
 func TestBoardReplyReachesOnlyThatBoardsViewers(t *testing.T) {
 	c, _, cookie := newBoardTest(t)
 	plan, other := createBoard(t, c, "plan"), createBoard(t, c, "other")
@@ -483,6 +526,34 @@ func TestBoardSurvivesBrokerRestart(t *testing.T) {
 	}
 	if log := boardLog(t, startBoardChannel(t, host), "plan"); len(log) != 3 || log[2].Text != "after restart" {
 		t.Fatalf("the entry appended after the torn line did not survive the next restart: %+v", log)
+	}
+}
+
+// A crash can keep back only the newline of the last line: that line is whole.
+func TestBoardLogKeepsALastLineWithoutItsNewline(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	host := newFakeBoardHost()
+	first := startBoardChannel(t, host)
+	plan := createBoard(t, first, "plan")
+	reply := func(c *Channel, text string) {
+		t.Helper()
+		if _, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply(first, "one")
+	reply(first, "two")
+	logPath := filepath.Join(first.board.directory, "plan", boardLogName)
+	if err := os.WriteFile(logPath, []byte(strings.TrimSuffix(readFile(t, logPath), "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reply(startBoardChannel(t, host), "three")
+	var texts []string
+	for _, entry := range boardLog(t, startBoardChannel(t, host), "plan") {
+		texts = append(texts, entry.Text)
+	}
+	if got := strings.Join(texts, " "); got != "one two three" {
+		t.Fatalf("log after two restarts=%q, want all three lines", got)
 	}
 }
 

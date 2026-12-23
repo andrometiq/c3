@@ -250,6 +250,7 @@ func validSHA256(value string) bool {
 
 // trimTornTrailingLine cuts any partial line after the last newline so the
 // next append lands on its own line rather than joining a fragment from a crash.
+// A line that lacks only its newline is whole, and gets it instead.
 func trimTornTrailingLine(file *os.File, path string, logger stateLogger) error {
 	info, err := file.Stat()
 	if err != nil {
@@ -283,11 +284,28 @@ func trimTornTrailingLine(file *os.File, path string, logger stateLogger) error 
 	if size-validSize > maxReplayLineBytes {
 		return nil // leave oversize non-JSONL blobs for the scanner's corrupt-file rename
 	}
+	tail := make([]byte, size-validSize)
+	if _, err := file.ReadAt(tail, validSize); err != nil {
+		return err
+	}
+	if json.Valid(tail) {
+		return endLastLine(path)
+	}
 	if err := os.Truncate(path, validSize); err != nil {
 		return err
 	}
 	logger.Logf("web: replay.jsonl ended in a torn line; cut %d bytes", size-validSize)
 	return nil
+}
+
+// endLastLine writes the newline a crash kept from a file's last line.
+func endLastLine(path string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString("\n")
+	return errors.Join(err, file.Close())
 }
 
 func (c *Channel) loadReplay(path string, logger stateLogger) error {
@@ -378,8 +396,8 @@ func (c *Channel) saveSessions() error {
 		current  *session
 		lastSeen time.Time
 	}
-	touches := make(map[string]sessionTouch, len(c.sessions))
 	c.authMu.Lock()
+	touches := make(map[string]sessionTouch, len(c.sessions))
 	stored.Sessions = make([]persistedSession, 0, len(c.sessions))
 	for key, current := range c.sessions {
 		stored.Sessions = append(stored.Sessions, persistedSession{

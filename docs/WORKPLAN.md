@@ -126,8 +126,7 @@ after it.
     focus in the frame instead stops Escape from reaching the shell; it needs another way to shut.
   - Board shell: a quote line of only control, private-use or unassigned characters is blank to the
     broker but shown by the shell (harmless: shown, not hidden). The Codex and Antigravity adapters'
-    branch for a restart's reported route set has no test. `TestPersistenceRoundTrip`
-    (`internal/channel/web/persist_test.go`) failed once under `-race`, then passed 15 runs alone.
+    branch for a restart's reported route set has no test.
   - Board shell: a keyboard click on a sheet button and Enter in its box are still judged when the
     shell gets round to them, so a page sharing the shell's thread (phones) could hold it busy past
     the settle time; taps are timed by their input time since v0.5.0. The "agent is typing" row

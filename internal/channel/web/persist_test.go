@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,7 +108,10 @@ func TestPersistenceRoundTrip(t *testing.T) {
 	<-done
 
 	resumed, resumedCancel, resumedDone := startSSE(second, cookie, "4", "")
-	waitFor(t, func() bool { return streamCount(second) == 1 })
+	waitFor(t, func() bool {
+		_, body := resumed.snapshot()
+		return strings.Contains(body, "event: presence") // written right before any replay
+	})
 	_, resumedBody := resumed.snapshot()
 	if !strings.Contains(resumedBody, "event: prefs") || strings.Contains(resumedBody, "event: message") || strings.Contains(resumedBody, "event: own") || strings.Contains(resumedBody, "event: edit") || strings.Contains(resumedBody, "history may be incomplete") {
 		t.Fatalf("Last-Event-ID at ring tip replayed data: %q", resumedBody)
@@ -536,6 +540,65 @@ func TestReplayTornTrailingLineIsTrimmedBeforeNextAppend(t *testing.T) {
 	if len(c2.replay) != 2 || c2.replay[1].payload.Text != "after torn" {
 		t.Fatalf("event appended after torn trailing line was lost: replay=%+v", c2.replay)
 	}
+}
+
+// A crash can keep back only the newline of the last line: that line is whole.
+func TestReplayKeepsALastLineWithoutItsNewline(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	send := func(texts ...string) *Channel {
+		t.Helper()
+		c := startPersistentChannel(t, persistentHost(), nil)
+		for _, text := range texts {
+			if _, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: text}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	path := filepath.Join(send("one", "two").stateDirectory, "replay.jsonl")
+	if err := os.WriteFile(path, []byte(strings.TrimSuffix(readFile(t, path), "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	send("three")
+	var texts []string
+	for _, event := range send().replay {
+		texts = append(texts, event.payload.Text)
+	}
+	if got := strings.Join(texts, " "); got != "one two three" {
+		t.Fatalf("replay after two restarts=%q, want all three lines", got)
+	}
+}
+
+// Only the race detector can fail this one.
+func TestSavingSessionsWhileOthersSignInAndOut(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := startPersistentChannel(t, persistentHost(), nil)
+	defer c.Stop()
+	saved := make(chan struct{})
+	var others sync.WaitGroup
+	others.Go(func() {
+		for {
+			select {
+			case <-saved:
+				return
+			default:
+				c.authMu.Lock()
+				c.sessions["other"] = &session{userID: 42}
+				delete(c.sessions, "other")
+				c.authMu.Unlock()
+			}
+		}
+	})
+	for range 20 {
+		if err := c.saveSessions(); err != nil {
+			t.Error(err)
+		}
+	}
+	close(saved)
+	others.Wait()
 }
 
 func TestFirstReplayAppendCreatesProtectedFile(t *testing.T) {
