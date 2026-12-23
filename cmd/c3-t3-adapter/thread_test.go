@@ -70,7 +70,7 @@ func made(events ...string) []change {
 	return changes
 }
 
-func run(id string, ordinal int, status, message string) string {
+func runIs(id string, ordinal int, status, message string) string {
 	return fmt.Sprintf(`run.updated {"id":%q,"ordinal":%d,"status":%q,"userMessageId":%q}`, id, ordinal, status, message)
 }
 
@@ -157,20 +157,20 @@ func TestAnswerOfAChatTurnGoesToTheChat(t *testing.T) {
 			events: typed(recorded(t, "answered late")), answers: []string{"request:1"}, want: []string{"Blue"}},
 		"the question answered in T3": {events: recorded(t, "answered late")},
 		"a question of a T3 turn answered in chat": {
-			events:  made(run("run:1", 1, "running", "typed:1"), `turn-item.updated {"id":"item:1","type":"user_input_request","runId":"run:1","status":"waiting","requestId":"request:1"}`, says("run:1", "Blue it is"), run("run:1", 1, "completed", "typed:1")),
+			events:  made(runIs("run:1", 1, "running", "typed:1"), `turn-item.updated {"id":"item:1","type":"user_input_request","runId":"run:1","status":"waiting","requestId":"request:1"}`, says("run:1", "Blue it is"), runIs("run:1", 1, "completed", "typed:1")),
 			answers: []string{"request:1"}, want: []string{"Blue it is"}},
 		"a chat message steered into a T3 turn": {
-			events: made(run("run:1", 1, "running", "typed:1"), `message.updated {"id":"c3:msg:9","runId":"run:1","createdBy":"user"}`, says("run:1", "both"), run("run:1", 1, "completed", "typed:1")),
+			events: made(runIs("run:1", 1, "running", "typed:1"), `message.updated {"id":"c3:msg:9","runId":"run:1","createdBy":"user"}`, says("run:1", "both"), runIs("run:1", 1, "completed", "typed:1")),
 			want:   []string{"both"}},
-		"a scheduled task":                  {events: made(run("run:1", 1, "running", "message:7"), `message.updated {"id":"message:7","runId":"run:1","createdBy":"user","scheduledTaskId":"task:1"}`, says("run:1", "morning"), run("run:1", 1, "completed", "message:7"))},
-		"started by T3 for no known reason": {events: made(run("run:1", 1, "running", "message:7"), `message.updated {"id":"message:7","runId":"run:1","createdBy":"agent"}`, says("run:1", "news"), run("run:1", 1, "completed", "message:7"))},
+		"a scheduled task":                  {events: made(runIs("run:1", 1, "running", "message:7"), `message.updated {"id":"message:7","runId":"run:1","createdBy":"user","scheduledTaskId":"task:1"}`, says("run:1", "morning"), runIs("run:1", 1, "completed", "message:7"))},
+		"started by T3 for no known reason": {events: made(runIs("run:1", 1, "running", "message:7"), `message.updated {"id":"message:7","runId":"run:1","createdBy":"agent"}`, says("run:1", "news"), runIs("run:1", 1, "completed", "message:7"))},
 		"compacted from the chat":           {events: recorded(t, "compacted")[5:], want: []string{"Compacted."}},
 		"compacted in T3":                   {events: typed(recorded(t, "compacted"))[5:]},
-		"failed": {events: made(run("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"error","runId":"run:1","status":"failed","ordinal":2,"failure":{"class":"x","message":"Usage limit reached"}}`, run("run:1", 1, "failed", "c3:msg:1")),
+		"failed": {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"error","runId":"run:1","status":"failed","ordinal":2,"failure":{"class":"x","message":"Usage limit reached"}}`, runIs("run:1", 1, "failed", "c3:msg:1")),
 			want: []string{"The turn failed: Usage limit reached"}},
-		"failed in T3":  {events: made(run("run:1", 1, "running", "typed:1"), run("run:1", 1, "failed", "typed:1"))},
-		"interrupted":   {events: made(run("run:1", 1, "running", "c3:msg:1"), says("run:1", "half"), run("run:1", 1, "interrupted", "c3:msg:1"))},
-		"sent mid-turn": {events: made(run("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`, `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`), want: []string{"a draft"}},
+		"failed in T3":  {events: made(runIs("run:1", 1, "running", "typed:1"), runIs("run:1", 1, "failed", "typed:1"))},
+		"interrupted":   {events: made(runIs("run:1", 1, "running", "c3:msg:1"), says("run:1", "half"), runIs("run:1", 1, "interrupted", "c3:msg:1"))},
+		"sent mid-turn": {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`, `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`), want: []string{"a draft"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := connected()
@@ -190,11 +190,11 @@ func background(pending ...string) []string {
 	for _, run := range pending {
 		tasks = append(tasks, fmt.Sprintf(`{"taskId":"task:%[1]s","runId":%[1]q}`, run))
 	}
-	return []string{run("run:chat", 1, "completed", "c3:msg:1"), run("run:desk", 2, "completed", "typed:1"), run("run:chat 2", 3, "completed", "c3:msg:2"),
+	return []string{runIs("run:chat", 1, "completed", "c3:msg:1"), runIs("run:desk", 2, "completed", "typed:1"), runIs("run:chat 2", 3, "completed", "c3:msg:2"),
 		`provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[` + strings.Join(tasks, ",") + `]}`,
-		run("run:late", 4, "running", "message:thread:1"), `message.updated {"id":"message:thread:1","runId":"run:late","createdBy":"agent"}`,
+		runIs("run:late", 4, "running", "message:thread:1"), `message.updated {"id":"message:thread:1","runId":"run:late","createdBy":"agent"}`,
 		`provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[]}`,
-		says("run:late", "it finished"), run("run:late", 4, "completed", "message:thread:1")}
+		says("run:late", "it finished"), runIs("run:late", 4, "completed", "message:thread:1")}
 }
 
 func TestBackgroundWorkGoesWhereItsTurnCameFrom(t *testing.T) {
@@ -287,12 +287,12 @@ func TestARestartOfC3LosesAndRepeatsNoAnswer(t *testing.T) {
 func TestWhatWasThereBeforeTheConnectionIsNotSent(t *testing.T) {
 	c := connected()
 	c.Sequence = 0
-	changes := append(recorded(t, "delegated"), made(run("run:6", 6, "running", "c3:msg:6"))...)
+	changes := append(recorded(t, "delegated"), made(runIs("run:6", 6, "running", "c3:msg:6"))...)
 	c.apply(snapshotOf(t, changes), start)
 	if got := sent(c); len(got) != 0 {
 		t.Errorf("sent %q", got)
 	}
-	play(t, c, made(says("run:6", "new"), run("run:6", 6, "completed", "c3:msg:6")))
+	play(t, c, made(says("run:6", "new"), runIs("run:6", 6, "completed", "c3:msg:6")))
 	if got := sent(c); !slices.Equal(got, []string{"new"}) {
 		t.Errorf("the run under way as the thread was connected: sent %q", got)
 	}
@@ -358,7 +358,7 @@ func TestForwardedTextFitsTheChat(t *testing.T) {
 
 func TestOnlyARunThatAPersonStartedIsPersonal(t *testing.T) {
 	c := connected()
-	play(t, c, append(recorded(t, "delegated"), made(run("run:9", 9, "running", "message:7"), `message.updated {"id":"message:7","runId":"run:9","createdBy":"user","scheduledTaskId":"task:1"}`)...))
+	play(t, c, append(recorded(t, "delegated"), made(runIs("run:9", 9, "running", "message:7"), `message.updated {"id":"message:7","runId":"run:9","createdBy":"user","scheduledTaskId":"task:1"}`)...))
 	for run, want := range map[string]bool{"run:4": true, "run:5": false, "run:9": false, "run:404": false} {
 		if c.isPersonal(run) != want {
 			t.Errorf("%s: %v", run, !want)

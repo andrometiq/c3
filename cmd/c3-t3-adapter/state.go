@@ -4,14 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
 // threadState is what C3 must still know about a connected thread after a restart. T3 has the rest.
 type threadState struct {
-	Folder   string // where the agent works
+	Folder   string // where the agent works; to the broker a part of who this is, so it never changes
+	IsLoose  bool   // it lost its topic, and C3 doesn't ask for it again
 	Sequence int64  // of the last event that changed something here
 
 	LastRun int64               // the highest ordinal of a run seen
@@ -79,6 +82,14 @@ func (s *store) thread(id string) *threadState {
 		state.Told = map[string]string{}
 	}
 	return state
+}
+
+// connected are the threads that have a topic.
+func (s *store) connected() []string {
+	s.Lock()
+	defer s.Unlock()
+	ids := slices.Sorted(maps.Keys(s.threads))
+	return slices.DeleteFunc(ids, func(id string) bool { return s.threads[id].IsLoose })
 }
 
 // save writes the file. The caller holds the lock.

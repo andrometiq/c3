@@ -368,6 +368,14 @@ func (c *conversation) tell(about, what, text string) {
 	}
 }
 
+// untell lets tell say it again.
+func (c *conversation) untell(about string) {
+	if _, isTold := c.Told[about]; isTold {
+		delete(c.Told, about)
+		c.isChanged = true
+	}
+}
+
 var (
 	threadLink = regexp.MustCompile(`\[([^\]]*)\]\(t3-thread://[^)\s]*\)`)
 	localImage = regexp.MustCompile(`!\[[^\]]*\]\((/[^)\s]+)\)`)
