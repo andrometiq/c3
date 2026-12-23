@@ -166,7 +166,8 @@ it must take the page the error names as its new start, or send its page again t
 | `POST /board/<name>/restore` | `{rev, from}`: the owner goes [back](#going-back) to version `rev` while looking at version `from`, the current one (same origin, an open board, counted with the owner's acts); 200 `{rev}`, the new version's number (a retry, or going to the version the page already is a return to: the same), 404 when `rev` is not stored, 409 `conflict` when the page changed since |
 | `GET /board/<name>/events` | SSE `message`, `edit`, `reaction`, `action`, `page`, `status`, `notice`, and `media` (`{id, mime}`: a Magic Pencil crop was stored for entry `id`); `id:` is the log seq, `Last-Event-ID` replays after it |
 | `POST /board/<name>/act` | `{client_id, op, …}`, op `comment`, `approve`, `tap`, `react` or `pencil` (a [selection](#magic-link-and-the-magic-pencil)); or a voice act (below); 202 `{id}` |
-| `POST /board/<name>/file` | the owner's file from C3's chat as the body (at most 20 MB), with headers `X-Client-Id`, `X-Board-Part`, `X-File-Name` and optionally `X-Caption` (both percent-encoded UTF-8; the caption at most 6 KB as sent, since a fronting proxy refuses large headers) and `X-Reply-To`; an act's checks and `client_id` retry (a reused id with other bytes is 409 before anything is kept); 202 `{id}` |
+| `POST /board/<name>/file` | the owner's file from C3's chat as the body (at most 20 MB), with headers `X-Client-Id`, `X-Board-Part`, `X-File-Name` and optionally `X-Caption` (both percent-encoded UTF-8; the caption at most 6 KB as sent, since a fronting proxy refuses large headers) and `X-Reply-To`; an act's checks and `client_id` retry (a reused id with other bytes is 409 before anything is kept); 202 `{id}`. A bigger file comes without a body, its `X-Upload-File: up-<id>` naming one that came in pieces (next row): an id of this board, complete, and no other act's (409 `conflict`); the same act again gets the same `{id}`, and one C3 refuses gives the file back |
+| `POST /board/<name>/upload` | same origin, an open board: 200 `{path}`, this board's own upload link; 501 `uploads_off`. `POST <path>/files` and `HEAD`, `PATCH` and `DELETE <path>/files/<id>` work as in [WEB.md](WEB.md#upload-links). The link works only under its board, and no other link works there; a board that is read-only takes no more bytes. Nothing here reaches the session: only the owner's file act does, and the page's script can send none |
 | `POST /board/<name>/pencil/<id>/crop` | the owner's shell only (same origin): the [crop](#magic-link-and-the-magic-pencil) of pencil entry `<id>` as the body, PNG, WebP or JPEG by its bytes, at most 2 MiB, on an open board; 200 `{id, mime}` (the same bytes again: the same 200), 404 for an id that is no pencil entry, 409 `conflict` once the selection has another crop or a command has answered it, 413 `too_big`, 415 `unsupported_media_type` |
 | `GET /board/<name>/media/<id>` | the picture stored for entry `<id>`: a pencil entry's crop, or a PNG, JPEG, GIF or WebP file the owner sent (typed by its bytes), `private, no-cache` with an ETag (what an id serves never changes, so a revalidation is a 304); 404 for anything else, a pruned file included |
 | `POST /board/<name>/close` | empty body; 204, or 500 `close_failed` (repeat to retry) |
@@ -210,11 +211,22 @@ breaks the line on a touch screen. The mic records on a tap (a second tap sends)
 picker (files of any type, several at once) and the camera button opens the shell's camera (a photo,
 or a video with sound of at most 90 seconds; where the browser can't open a camera, the phone's own
 camera app through `<input capture>`). Picked and taken files wait in a tray over the composer, each
-with a preview and ×, until Send; each is at most 20 MB (what a Telegram bot can fetch, so the agent
-meets one ceiling on both routes; the shell refuses a bigger one before it joins the tray). Each file
+with a preview and ×, until Send. Each file
 goes as its own act, the box's text as the first one's caption (a caption too long for a header goes
 first as a message); until the last file is through or one is refused, Send and the quick answers on that part wait,
-so nothing goes between them. Its row shows the upload's progress, then its time. C3 serves back only pictures, at
+so nothing goes between them. Its row shows the upload's progress, then its time.
+
+A file over 20 MB goes in pieces, through the engine and up to the limits of [WEB.md](WEB.md#upload-links) (1 GB
+unless `upload` says otherwise), in a row of its own that holds nothing up: words, voice notes and small files go past
+it. The row shows how far it is, its speed and the time left, carries on by itself after a lost network or a new
+sign-in, and becomes the file's line once all of it is in. Its × stops it, removes what C3 has of it and puts its words
+back in the box; once all is in, it goes. A reload asks first. Afterwards a cut-off file has a row on its part (on
+`general` when the page has lost the part) and a notice: choosing the same file again carries on, its × removes what C3
+has. As in the web chat, only one page shows it, and it goes after 24 hours. A picture sent this way has no preview, and
+the agent gets a `document`. C3 keeps such a file until a session opened it, 14 days at most, then says on the board
+that it goes.
+
+C3 serves back only pictures, at
 `/media/<id>`: a PNG, JPEG, GIF or WebP file the owner sent (typed by its bytes) and the Magic Pencil's crops, each with
 `Cache-Control: private, no-cache`, `X-Content-Type-Options: nosniff` and the CSP `default-src 'none'; sandbox`, so a
 picture opened on its own runs nothing; any other file is never served back. Any message in the thread can be

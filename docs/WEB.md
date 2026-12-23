@@ -377,12 +377,13 @@ Routes, trust, storage and the front are in [BOARD.md](BOARD.md).
 Telegram bots can't fetch a file over 20 MB. The `upload_link` tool gives the
 session a link to a page where the owner sends files of any normal size, many at
 once or a whole folder, from a phone or a computer. A link belongs to the route
-it was asked for (a Telegram topic or DM, or the web chat; not a board), and
-expires 24 hours after its last use. It needs C3's sign-in, or the front, like
-every web page: signed out, the page goes to the sign-in and comes back to the
-link. In Telegram, long-press the link and choose **Open in browser**. The link
-names the front when it serves the web chat, else `public_url`; without either it
-is a loopback address, which only this host can open, and the tool says so.
+it was asked for (a Telegram topic or DM, or the web chat; on a board the owner
+sends big files [in its own chat](BOARD.md)), and expires 24 hours after its last
+use. It needs C3's sign-in, or the front, like every web page: signed out, the page
+goes to the sign-in and comes back to the link. In Telegram, long-press the link
+and choose **Open in browser**. The link names the front when it serves the web
+chat, else `public_url`; without either it is a loopback address, which only this
+host can open, and the tool says so.
 
 **The page** shows live speed, time left and a bar per file. It carries on by
 itself after a lost connection, a change of network, or a sign-out once the owner

@@ -40,7 +40,7 @@ func (b *Broker) createUploadLink(route RouteKey, args map[string]any) (map[stri
 		return nil, err
 	}
 	if isBoardRoute(route) {
-		return nil, errors.New("upload_link: a board has no upload link; pass channel=<your Telegram topic or web>, or let the owner attach the file in the board's chat")
+		return nil, errors.New("upload_link: a board has no upload link; pass channel=<your Telegram topic or web>, or let the owner attach the file in the board's chat, which takes big files too")
 	}
 	keeper, err := b.uploadKeeper()
 	if err != nil {

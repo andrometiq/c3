@@ -18,9 +18,9 @@ item when it lands and add the commit.
   are reached from a phone through an authenticated HTTPS front (`docs/BOARD.md`, "The authenticated
   HTTPS front").
 - The web chat (`docs/WEB.md`) shares the board's voice and speech plumbing.
-- **Upload links** and the web chat's 📎 (`docs/WEB.md`, "Upload links") are built and unreleased. Left: a check on real
+- **Upload links**, the web chat's 📎 (`docs/WEB.md`, "Upload links") and big files on a board are built and unreleased. Left: a check on real
   phones (Chrome on Android, Safari on iPhone: a change of network, a locked screen, a folder, the chat's sheet closed
-  while sending), and board files over 20 MB through the same engine.
+  while sending, a phone's video on a board).
 
 ## 0. Guest access (the owner's priority)
 
@@ -189,7 +189,7 @@ alone (`go test ./internal/broker -run '^Name$' -count=5`) before suspecting the
   Save its output to a file and grep for `FAIL`: the output is long.
 - Board and web chat browser checks run the real Go routes against headless Chromium with a fake
   microphone, nobody in the loop: `node scripts/board/check-voice.mjs .`,
-  `node scripts/board/check-speak.mjs .`, `node scripts/board/check-webchat.mjs .`, `node scripts/board/check-pencil.mjs .`, `node scripts/board/check-live.mjs .`, `node scripts/board/check-magic-link.mjs .`, `node scripts/board/check-upload.mjs .`, `node scripts/board/check-samples.mjs .` from the repository
+  `node scripts/board/check-speak.mjs .`, `node scripts/board/check-webchat.mjs .`, `node scripts/board/check-pencil.mjs .`, `node scripts/board/check-live.mjs .`, `node scripts/board/check-magic-link.mjs .`, `node scripts/board/check-upload.mjs .`, `node scripts/board/check-bigfile.mjs .`, `node scripts/board/check-samples.mjs .` from the repository
   root (Node 20+, Chromium or `$CHROMIUM`, ffmpeg). Add `--shots <dir>` for screenshots. They start
   `TestBoardBrowserHarness` / `TestWebChatBrowserHarness` / `TestUploadBrowserHarness`, which serve the routes with a fake agent.
 - Building in a git worktree: `GOFLAGS=-buildvcs=false` (the build stamps VCS data and fails in some
