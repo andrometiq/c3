@@ -52,8 +52,8 @@ const (
 	// refused the part's upload.
 	voiceUnsentCancelled = "cancelled"
 	voiceUnsentRefused   = "refused"
-	// A file from C3's chat: at most what a Telegram bot can fetch, so the agent
-	// meets one ceiling on both routes. Its bytes live in boardFilesDirectory.
+	// A file from C3's chat that comes as one body, its bytes kept in
+	// boardFilesDirectory. A bigger one comes in pieces (handleUploadedFile).
 	boardFileLimit      = 20 << 20
 	boardCropMaxBytes   = 2 << 20
 	boardFileNameRunes  = 120

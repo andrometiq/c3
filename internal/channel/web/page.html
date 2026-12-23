@@ -858,7 +858,7 @@
     if (!uploadFrame.hidden) return;
     try {
       const store = navigator.locks ? localStorage : sessionStorage; // as upload.html has it
-      if (Object.keys(store).some(key => key.startsWith('c3-upload:'))) loadUploadPage();
+      if (Object.keys(store).some(key => key.startsWith('c3-upload:/upload/'))) loadUploadPage();
     } catch (_) {}
   }
 

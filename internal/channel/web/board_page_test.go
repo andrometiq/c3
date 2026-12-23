@@ -26,12 +26,13 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	shell := readPage(t, "board.js")
 	// Allowed property sinks are shell-only non-HTML properties: text, ARIA/form state, canvas 2D drawing
 	// (lineCap/lineJoin/lineWidth/fillStyle/strokeStyle), lazy image hints (loading/decoding/alt — shell constants only),
-	// and SSE media flags (has_media/media_mime) on log entries.
+	// SSE media flags (has_media/media_mime) on log entries, and a big file's own record (fingerprint/over/end/messageID/row).
 	allowed := map[string]bool{"textContent": true, "title": true, "hidden": true, "mode": true, "src": true, "typing": true, "holder": true, "rev": true,
 		"disabled": true, "ariaPressed": true, "checked": true, "value": true, "placeholder": true, "scrollTop": true, "ariaLabel": true,
 		"ariaBusy": true, "width": true, "height": true, "fillStyle": true, "ariaExpanded": true, "lineWidth": true, "lineJoin": true, "lineCap": true,
 		"strokeStyle": true, "lineDashOffset": true, "srcObject": true, "muted": true, "playsInline": true, "preload": true, "ariaControlsElements": true,
-		"loading": true, "decoding": true, "alt": true, "has_media": true, "media_mime": true, "href": true, "download": true}
+		"loading": true, "decoding": true, "alt": true, "has_media": true, "media_mime": true, "href": true, "download": true, "ariaLive": true,
+		"fingerprint": true, "over": true, "end": true, "messageID": true, "row": true}
 	for _, match := range regexp.MustCompile(`\.([A-Za-z_$][\w$]*)\s*=[^=]`).FindAllStringSubmatch(shell, -1) {
 		if !allowed[match[1]] {
 			t.Errorf("board.js assigns .%s, which is not an allowed sink", match[1])
@@ -103,8 +104,9 @@ func TestShellWritesAgentStringsOnlyToAllowedSinks(t *testing.T) {
 	}
 
 	html := readPage(t, "board.html")
-	if scripts := regexp.MustCompile(`<script[^>]*>`).FindAllString(html, -1); len(scripts) != 1 || scripts[0] != `<script src="/board/assets/board.js">` || !strings.Contains(html, `<script src="/board/assets/board.js"></script>`) {
-		t.Errorf("board.html scripts = %q, want only the shell script, empty", scripts)
+	if scripts := regexp.MustCompile(`<script[^>]*>`).FindAllString(html, -1); strings.Join(scripts, "") != `<script src="/board/assets/upload.js"><script src="/board/assets/board.js">` ||
+		!strings.Contains(html, `<script src="/board/assets/upload.js"></script>`+"\n"+`<script src="/board/assets/board.js"></script>`) {
+		t.Errorf("board.html scripts = %q, want only the upload engine's and the shell's, empty", scripts)
 	}
 	if regexp.MustCompile(`(?i)\son\w+\s*=`).MatchString(html) || strings.Contains(html, "://") || strings.Contains(html, "srcdoc") {
 		t.Error("board.html carries an inline handler, an outside URL or srcdoc")
@@ -1312,13 +1314,14 @@ func TestTheOwnersLongLinesFoldAsInTheWebChat(t *testing.T) {
 	if !strings.Contains(functionBody(t, shell, "function voiceRow("), `status === "heard" ? foldedBody(text, entry.id)`) ||
 		!strings.Contains(rows, `return element("li", "msg mine", foldedBody(entry.text, entry.id), meta(entry));`) ||
 		!strings.Contains(rows, "fileLabel(entry), entry.text && foldedBody(entry.text, entry.id)") ||
-		!strings.Contains(functionBody(t, shell, "function threadRows("), "pending.text && foldedBody(pending.text, pending.id ?? pending.key)") {
+		!strings.Contains(functionBody(t, shell, "function threadRows("), "pending.text && foldedBody(pending.text, pending.id ?? pending.key)") ||
+		!strings.Contains(functionBody(t, shell, "function bigRow("), "big.text && foldedBody(big.text, big.key)") {
 		t.Error("an owner's voice transcript, comment, caption or line on its way is not folded")
 	}
 	if !strings.Contains(functionBody(t, shell, "async function deliver("), "if (unfolded.delete(key) && value?.id) unfolded.add(value.id);") {
 		t.Error("a line unfolded while it sends folds again once it has its id")
 	}
-	if strings.Count(shell, "foldedBody(") != 5 || strings.Contains(functionBody(t, shell, "function replyRow("), "foldedBody") {
+	if strings.Count(shell, "foldedBody(") != 6 || strings.Contains(functionBody(t, shell, "function replyRow("), "foldedBody") {
 		t.Error("something other than the owner's own lines folds")
 	}
 }

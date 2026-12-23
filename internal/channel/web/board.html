@@ -106,6 +106,9 @@ svg { fill: currentColor; }
   color: #fff; font-size: 13px; font-weight: 650; }
 .voice-action.voice-resend { background: #fff; border-color: #fff; color: var(--bubble); }
 .voice-action.voice-discard { background: none; border-color: rgb(255 255 255 / 32%); color: rgb(255 255 255 / 88%); font-weight: 500; }
+.msg.big { position: relative; padding-right: 44px; }
+.msg.big .meta { justify-content: flex-start; font-variant-numeric: tabular-nums; }
+.msg.big .drop { position: absolute; top: 0; right: 0; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: inherit; font-size: 20px; line-height: 1; }
 @media (prefers-reduced-motion: no-preference) { .msg .fresh { animation: fade 0.22s ease-out; } }
 @keyframes fade { from { opacity: 0; } }
 .meta { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 18px; color: var(--muted); font-size: 12px; }
@@ -354,6 +357,7 @@ svg { fill: currentColor; }
 <p id="toast" role="status" hidden></p>
 <div id="lightbox" role="dialog" aria-modal="true" aria-label="Image preview" hidden><img id="lightbox-img" alt="Expanded image"><p id="lightbox-caption" hidden></p><button id="lightbox-close" class="round" type="button" aria-label="Close image preview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19Z"/></svg></button></div>
 <audio id="player" preload="auto" hidden></audio>
+<script src="/board/assets/upload.js"></script>
 <script src="/board/assets/board.js"></script>
 </body>
 </html>

@@ -31,7 +31,7 @@ const report = (isPass, name, detail) => { results.push(isPass); console.log(`${
 const web = path.join(checkout, "internal/channel/web");
 const assets = path.join(work, "assets");
 fs.mkdirSync(assets);
-for (const name of ["board.html", "board-sdk.js", "board-starter.html"]) fs.copyFileSync(path.join(web, name), path.join(assets, name));
+for (const name of ["board.html", "board-sdk.js", "board-starter.html", "upload.js"]) fs.copyFileSync(path.join(web, name), path.join(assets, name));
 const shellSource = fs.readFileSync(path.join(web, "board.js"), "utf8");
 if (!shellSource.includes("segmentMs: 5 * 60 * 1000")) throw new Error("board.js has no 5-minute segmentMs to shorten");
 fs.writeFileSync(path.join(assets, "board.js"), shellSource.replace("segmentMs: 5 * 60 * 1000", "segmentMs: 2500"));
@@ -672,15 +672,8 @@ try {
     `caption typed, paperclip, picked notes.txt -> box "${boxAfterPick}"; log ${JSON.stringify({ op: fileAct.op, part: fileAct.part, text: fileAct.text, name: fileAct.name, size: fileAct.size, mime: fileAct.mime })}; `
     + `row "${fileRow.label}" / "${fileRow.body}" (no link or image), its foot ${JSON.stringify(fileMeta)}; agent answered`);
 
-  // Over 20 MB the shell says so and nothing leaves; neither the page nor a script click can open the picker.
-  const big = path.join(work, "big.bin");
-  fs.closeSync(fs.openSync(big, "w"));
-  fs.truncateSync(big, 20 * 1024 * 1024 + 1);
+  // A caption too long for a header goes first; neither the page nor a script click can open the picker.
   const fileActs = async () => (await log()).filter((entry) => entry.op === "file").length;
-  await pickFile(big);
-  await sleep(400);
-  const tooBig = { error: (await ui()).error, acts: await fileActs() };
-  const trayAfterBig = await inShell(`document.querySelectorAll("#chat-tray li").length`);
   await typeInSheet("long ".repeat(1300)); // 6.5 KB as sent: too much for a header, so it goes first as a message
   await pickFile(notes);
   await click(await center("#chat-send"));
@@ -696,10 +689,10 @@ try {
   stopWatching();
   const pageResults = await inFrame("__results");
   const pageReply = (await log()).some((entry) => entry.text === "page reply");
-  report(tooBig.error === "Not added: big.bin is over 20 MB." && tooBig.acts === 1 && trayAfterBig === 0 && longCaption.comment > 6000
+  report(longCaption.comment > 6000
     && longCaption.file?.text === "" && !isPickerOpened && await fileActs() === 2 && !pageReply
     && JSON.stringify(pageResults.map(({ call, error }) => [call, error])) === '[[961,"invalid"],[962,"invalid"]]', "files",
-    `a 20 MB + 1 file -> "${tooBig.error}", tray ${trayAfterBig}; a 6.5 KB caption -> sent first as a ${longCaption.comment}-rune message, then the file without one; `
+    `a 6.5 KB caption -> sent first as a ${longCaption.comment}-rune message, then the file without one; `
     + `the page's "file" and file-act messages and a script click on the paperclip -> picker ${isPickerOpened ? "OPENED" : "never opened"}, file acts ${await fileActs()}; `
     + `the page's comment answering msg ${fileAct.id} -> ${JSON.stringify(pageResults)}, logged ${pageReply}`);
 
@@ -1000,7 +993,7 @@ try {
     && cancelFloodParts.at(-1)?.status === "cancelled" && cancelFloodParts.at(-1)?.ref === 0, "floodvoice",
   `reply "${floodPick}" left the log mid-recording -> voice ref ${floodVoice.ref}, toasts ${JSON.stringify(floodToasts)}; `
     + `multi-part cancel after flood -> ${describe(cancelFloodParts)}`);
-  for (let last = -1, now = (await log()).length; now !== last; await sleep(1500)) [last, now] = [now, (await log()).length];
+  await until(async () => (await answers("1")).some((entry) => entry.reply_to === cancelFloodParts.at(-1).id), "the answer to the cancelled line", 15000);
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await sleep(1200); // the answers are read: the chat is open on them
   await inFrame(`c3.chat("2"), true`); // back to the short thread the steps below start from

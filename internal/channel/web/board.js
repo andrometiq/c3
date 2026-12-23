@@ -242,6 +242,9 @@
   // Files picked, shot or recorded for a part's chat, shown with a preview until Send: part -> [{file, url}].
   const trays = new Map();
   const sendingTrays = new Set(); // parts whose tray is on its way, one file after another
+  // Files over LIMITS.fileBytes go up in pieces beside everything else on their part (upload.js), each with a row of its
+  // own: its note's key -> {part, path, size, text, ref, act, source, row} and the engine's own fields.
+  const bigFiles = new Map();
   let camera = null; // {stream, facing, recorder, mode} while the camera is open
 
   const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -257,6 +260,7 @@
   const isReply = (entry) => entry.dir === "out" && entry.op === "message" && Boolean(entry.part);
   const isTouch = () => matchMedia("(pointer: coarse)").matches;
   const hasUndurableVoice = () => [...uploads.values()].some((voice) => (voice.status === "not_sent" || voice.status === "sending") && voice.blob?.size > 0 && !voice.durable);
+  const hasBigUnderWay = () => [...bigFiles.values()].some((big) => big.source && big.state !== "failed" && !big.messageID);
   const hasWaiting = () => [...drafts.values()].some((text) => text.trim() !== "") || trays.size > 0 || hasUndurableVoice();
   const signedOutLine = () => (hasWaiting() ? `Signed out. What you typed or attached waits only in this tab: ${keepInTab("it")}` : REFUSALS[401]);
   const isPartEmpty = (part) => !(chat?.part === part ? controls.chatText.value : drafts.get(part) ?? "").trim() && !trays.has(part);
@@ -2271,17 +2275,13 @@
 
   // ---------- the tray: files waiting to be sent ----------
 
-  /** Adds files to part's tray, each with a preview; one over C3's limit is refused here and never leaves the browser. */
+  /** Adds files to part's tray, each with a preview. */
   function addToTray(part, files) {
     const tray = trays.get(part) ?? [];
-    const refused = [];
-    for (const file of files) {
-      if (file.size > LIMITS.fileBytes) refused.push(file.name);
-      else tray.push({ file, url: /^(image|video|audio)\//.test(file.type) ? URL.createObjectURL(file) : "" });
-    }
-    if (tray.length) trays.set(part, tray); // a tray means files wait: none when every file was refused, or Send drops the words
+    for (const file of files) tray.push({ file, url: /^(image|video|audio)\//.test(file.type) ? URL.createObjectURL(file) : "" });
+    if (tray.length) trays.set(part, tray); // a tray means files wait: none without one, or Send drops the words
     if (chat?.part === part) {
-      showChatError(refused.length ? `Not added: ${refused.join(", ")} ${refused.length === 1 ? "is" : "are"} over 20 MB.` : failureOf(part));
+      showChatError(failureOf(part));
       drawChat();
     }
   }
@@ -2717,6 +2717,9 @@
         }
       }
     }
+    for (const big of bigFiles.values()) {
+      if (effectiveVoicePart(big) === part && !folded.logged.has(big.messageID)) rows.push(big.row ??= bigRow(big));
+    }
     const pending = pendingActs.get(part);
     if (pending && !(pending.id && folded.logged.has(pending.id))) {
       const key = `pending:${pending.key}`;
@@ -3069,6 +3072,12 @@
     }
     for (const [index, item] of items.entries()) {
       const { file } = item;
+      if (file.size > LIMITS.fileBytes) { // nothing waits for it, and what goes wrong shows in its own row
+        sendBig(part, item, caption, finalRef, isCommand);
+        if (index === items.length - 1) endFailure(part, ends);
+        caption = "";
+        continue;
+      }
       const isImage = Boolean(item.url && file.type.startsWith("image/"));
       const error = await deliver(part, { text: caption, ref: finalRef, file: { name: file.name, size: file.size }, ...(isImage && { url: item.url }),
         ...(index === items.length - 1 && { ends }) }, () => tracked(part, isCommand, postFile(part, file, caption, finalRef)));
@@ -3095,11 +3104,7 @@
       if (recording?.part === part && !recording.isOpening) parkedReplies.set(recording, ref);
       else if (!replies.has(part)) replies.set(part, ref);
     }
-    const isShown = chat?.part === part;
-    const typed = isShown ? controls.chatText.value : drafts.get(part) ?? "";
-    const restored = text && typed.trim() ? `${text}\n\n${typed}` : text || typed;
-    if (restored) drafts.set(part, restored);
-    if (isShown) controls.chatText.value = restored;
+    putTextBack(part, text);
     const card = ends?.card && narration === ends.card ? ends.card : isCommand || what === "Selection not sent" ? notSentCard(part) : null;
     if (ends?.card && narration === ends.card) {
       Object.assign(narration, { error });
@@ -3107,6 +3112,151 @@
     }
     tellFailure(part, what, error, { isTextBack: Boolean(text), isFilesBack, isQuoteLeftOut, kind: "send", card });
     if (card && narration === card) drawNarration();
+  }
+
+  function putTextBack(part, text) {
+    const isShown = chat?.part === part;
+    const typed = isShown ? controls.chatText.value : drafts.get(part) ?? "";
+    const restored = text && typed.trim() ? `${text}\n\n${typed}` : text || typed;
+    if (restored) drafts.set(part, restored);
+    if (isShown) controls.chatText.value = restored;
+  }
+
+  // ---------- big files ----------
+
+  const uploader = window.c3Uploader({ onState: bigChanged, onProgress: drawBig, onSignIn: () => {} });
+  const BIG_KEY = `c3-upload:${base}:`; // its note, as the web chat's upload page keeps one: what a page that is gone left
+  const BIG_REASONS = { closed: "the board is read-only", uploads_off: "C3 couldn't open its store for big files, see its log",
+    expired: "C3 no longer has the start of it, choose the file again", conflict: "C3 already has it in another message" };
+
+  /** Sends one tray file over LIMITS.fileBytes: its bytes in pieces, then the file act that names them. */
+  async function sendBig(part, { file: source, url }, text, ref, isCommand) {
+    if (url) URL.revokeObjectURL(url);
+    const id = uploader.newId();
+    const big = { key: BIG_KEY + id, part, wasPagePart: pageParts.has(part), source, path: source.name, size: source.size, text, ref, isCommand,
+      state: "preparing", offset: 0, inFlight: 0, speedOf: uploader.speedometer(),
+      act: { "X-Client-Id": randomID(), "X-Board-Part": part, "X-File-Name": encodeURIComponent(source.name), "Content-Type": source.type || "application/octet-stream",
+        ...(text && { "X-Caption": encodeURIComponent(text) }), ...(ref && { "X-Reply-To": String(ref) }) } };
+    for (const left of bigFiles.values()) if (!left.source && left.path === big.path && left.size === big.size) forgetBig(left); // C3 goes on with it
+    bigFiles.set(big.key, big);
+    drawChat();
+    if (chat?.part === part) scrollChat();
+    try {
+      await uploader.own(big.key).catch(() => {});
+      big.fingerprint = await uploader.fingerprint(source);
+      const isTwin = (other) => other.over && other.path === big.path && other.size === big.size && other.fingerprint === big.fingerprint;
+      for (let twin; (twin = [...bigFiles.values()].find(isTwin));) await twin.over; // C3 keeps one copy of a file under way
+      big.over = new Promise((resolve) => { big.end = () => { delete big.over; resolve(); }; });
+      const { path } = await uploader.persist((failures) => uploader.ask("POST", `${base}/upload`, {}, failures), (isSignedOut) => bigWaits(big, isSignedOut));
+      if (!uploader.stops(big)) await uploader.register(path, { id }, [big]);
+    } catch (error) {
+      uploader.setState(big, "failed", error.code ?? "unreadable");
+    }
+  }
+
+  const bigWaits = (big, isSignedOut) => uploader.setState(big, isSignedOut ? "paused" : "lost");
+
+  function noteBig({ key, part, wasPagePart, path, size, id, url }, act) {
+    uploader.note(key, { part, wasPagePart, path, size, id, url, act });
+  }
+
+  function bigChanged(big) {
+    drawBig(big);
+    if (big.state === "waiting") noteBig(big);
+    if (big.state === "received") {
+      Object.assign(big, { isWhole: true });
+      noteBig(big, big.act); // from here on a reload has only this to say again
+      sayBig(big);
+    }
+    if (big.state !== "failed") return;
+    uploader.note(big.key, null);
+    endBigCommand(big);
+    if (chat?.part !== effectiveVoicePart(big)) notify(`Not sent in “${titleOf(effectiveVoicePart(big))}”: ${big.path}, ${bigReason(big)}`);
+    big.end?.();
+  }
+
+  /** The act that hands C3's copy to the session. C3 takes it once, however often it is said. */
+  async function sayBig(big) {
+    try {
+      const { id } = await uploader.persist(async (failures) => {
+        try {
+          return await uploader.ask("POST", `${base}/file`, null, failures, { ...big.act, "X-Upload-File": big.id });
+        } catch (error) {
+          if (error.code === "rate") throw new Error("again in a moment");
+          throw error;
+        }
+      }, (isSignedOut) => bigWaits(big, isSignedOut));
+      big.messageID = id;
+      uploader.note(big.key, null);
+      if (big.isCommand) noteCommand(big.part, { id });
+      if (logById.has(id)) bigFiles.delete(big.key); // else its line takes the row with it (receive)
+      big.end?.();
+      comeBack();
+      drawChat();
+    } catch (error) {
+      uploader.setState(big, "failed", error.code);
+    }
+  }
+
+  /** × on a big file: C3 drops what it has of it, and its words go back into the box. */
+  function dropBig(big) {
+    uploader.remove(big);
+    forgetBig(big);
+    endBigCommand(big);
+    if (big.text) putTextBack(effectiveVoicePart(big), big.text);
+    drawChat();
+  }
+
+  /** The card of a command that was only this file goes: the file's row, and a notice, say what came of it. */
+  function endBigCommand(big) {
+    if (big.isCommand && narration?.part === big.part && !narration.commands.size) hideNarration();
+  }
+
+  function forgetBig(big) {
+    uploader.note(big.key, null);
+    bigFiles.delete(big.key);
+    big.end?.();
+  }
+
+  /** A big file whose page is gone: its row says so; one that only had to be said is said again. */
+  function adoptBig(key, left) {
+    const big = { ...left, key, state: left.act ? "received" : "left", isWhole: Boolean(left.act) };
+    bigFiles.set(key, big);
+    if (left.act) sayBig(big);
+    else notify(`Not finished in “${titleOf(effectiveVoicePart(big))}”: ${big.path}. Choose the same file there again and it carries on.`);
+    drawChat();
+  }
+
+  const bigReason = ({ reason }) => (BIG_REASONS[reason] ? `${BIG_REASONS[reason]}.` : uploader.reasonText(reason));
+
+  function bigText(big) {
+    if (big.state === "left") return "Not finished. Choose the same file again and it carries on from where it stopped.";
+    if (big.state === "failed") return `Not sent: ${bigReason(big)}`;
+    if (big.state === "lost") return "connection lost, trying again";
+    if (big.state === "paused") return "waiting for you to sign in";
+    if (big.state !== "sending") return big.state === "received" ? "sending… 100%" : "sending…";
+    const sent = uploader.sentOf(big), speed = big.speedOf(sent);
+    return [`sending… ${Math.min(99, Math.floor(100 * sent / big.size))}%`, speed > 0 && `${uploader.size(speed)}/s`,
+      speed > 0 && uploader.duration((big.size - sent) / speed)].filter(Boolean).join(" · ");
+  }
+
+  function drawBig(big) {
+    if (!big.row) return;
+    if (big.state !== "sending") big.speedOf?.(null);
+    big.row.querySelector(".meta").textContent = bigText(big);
+    big.row.querySelector("button").hidden = big.isWhole && big.state !== "failed"; // its act is on the way: too late to take it back
+  }
+
+  function bigRow(big) {
+    const drop = element("button", "drop", "×");
+    drop.ariaLabel = `Remove ${big.path}`;
+    pressKeys.set(drop, `big-drop:${big.key}`);
+    drop.addEventListener("click", () => dropBig(big));
+    const line = element("div", "meta");
+    line.ariaLive = "off"; // it changes several times a second
+    big.row = element("li", "msg mine big", drop, big.ref && quoteHeader(big.ref), fileLabel({ name: big.path, size: big.size }), big.text && foldedBody(big.text, big.key), line);
+    drawBig(big);
+    return big.row;
   }
 
   /** What failed on part (what: "Not sent", …) and C3's rule why: kept on the part until ended, shown in the sheet when
@@ -3198,6 +3348,7 @@
       if (data.dir === "out" && (kind === "message" || kind === "page")) setTyping(false);
       if (isLive && data.dir === "out" && kind === "message") readAloud(data.id);
       if (pendingActs.get(data.part)?.id === data.id) pendingActs.delete(data.part); // the owner's line is in: its row is the log's now
+      for (const [key, big] of bigFiles) if (big.messageID === data.id) bigFiles.delete(key);
       for (const [key, voice] of uploads) {
         if (voice.id === data.id) {
           uploads.delete(key); // so is a recording's
@@ -3688,7 +3839,7 @@
   controls.player.addEventListener("ended", () => { if (isReplyPlaying() && !isSpeakingLocally) endSpeech(); });
   controls.player.addEventListener("error", () => { if (isReplyPlaying() && !isSpeakingLocally) endSpeech("unplayable"); });
   addEventListener("resize", drawVoice);
-  addEventListener("beforeunload", (event) => { if (recording || sending.size || durableVoiceWrites > 0 || hasUndurableVoice()) event.preventDefault(); });
+  addEventListener("beforeunload", (event) => { if (recording || sending.size || durableVoiceWrites > 0 || hasUndurableVoice() || hasBigUnderWay()) event.preventDefault(); });
 
   // Fetch /state on first load or when an EventSource hasn't received an event id yet (so no Last-Event-ID is sent).
   /** Every open of the stream, the browser's own reconnects included, reads /state again: lines replayed after a drop
@@ -3771,6 +3922,7 @@
       readTitles(pageText);
       drawBadge();
       drawChat();
+      uploader.leftBehind(BIG_KEY, adoptBig); // now that a part's title, or that it left the page, is known
     });
     reloadFrame();
   }

@@ -36,15 +36,17 @@ window.c3Uploader = ({ onState, onProgress, onSignIn }) => {
   }
 
   // Redirects are the front's sign-in, so they are seen, not followed.
-  async function ask(method, url, body, failures = 0) {
+  // headers are a board act's, whose refusal is in its body alone.
+  async function ask(method, url, body, failures = 0, headers = null) {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), (body ? 15000 : 4000) * Math.min(4, Math.max(1, failures)));
+    const timer = setTimeout(() => abort.abort(), (body || headers ? 15000 : 4000) * Math.min(4, Math.max(1, failures)));
     try {
       const response = await fetch(url, { method, redirect: 'manual', cache: 'no-store', signal: abort.signal,
-        ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
-      const code = response.headers.get('Upload-Error') || (response.status === 413 && 'too_many_files'); // a proxy's limit on the list
+        ...(headers && { headers }), ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+      const code = response.headers.get('Upload-Error') || (response.status === 413 && 'too_many_files') // a proxy's limit on the list
+        || (headers && !response.ok && (await response.json().catch(() => ({}))).error);
       if (!response.ok) checkAnswer(response.status, code, response.type === 'opaqueredirect');
-      return body ? await response.json() : response;
+      return body || headers ? await response.json() : response;
     } finally { clearTimeout(timer); }
   }
 
@@ -190,10 +192,9 @@ window.c3Uploader = ({ onState, onProgress, onSignIn }) => {
 
   // Takes a file out of the upload; its letGo settles once C3 has dropped what it had of it.
   function remove(file) {
-    const isRegistered = file.id && file.state !== 'failed';
     setState(file, 'removed');
     file.abort?.();
-    if (isRegistered) forget(file);
+    if (file.id) forget(file);
   }
   function forget(file) { file.letGo = persist(() => ask('DELETE', file.url)).catch(() => {}); }
 

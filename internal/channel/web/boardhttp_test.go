@@ -25,6 +25,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/intake"
+	"github.com/Andrometiq/c3/internal/mappings"
 )
 
 func itoa(value int64) string { return strconv.FormatInt(value, 10) }
@@ -529,7 +530,7 @@ func TestShellPinsTheFrameAndCutsTheOpener(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("shell of no board=%d", w.Code)
 	}
-	for path, want := range map[string]int{"/board/assets/board.js": http.StatusOK, "/board/assets/board-sdk.js": http.StatusNotFound, "/board/assets/../page.html": http.StatusNotFound} {
+	for path, want := range map[string]int{"/board/assets/board.js": http.StatusOK, "/board/assets/upload.js": http.StatusOK, "/board/assets/board-sdk.js": http.StatusNotFound, "/board/assets/../page.html": http.StatusNotFound} {
 		w = httptest.NewRecorder()
 		c.routes().ServeHTTP(w, request(http.MethodGet, path, "", cookie, false))
 		if w.Code != want {
@@ -619,7 +620,8 @@ type harnessHost struct {
 	// readback gives instead of the default one.
 	transcripts map[int64]string
 	// inbounds, when set, is a file each inbound is appended to as a JSON
-	// line: what the session would read.
+	// line: what the session would read. A file that came through the board's
+	// upload link is fetched as a session would, and its hash appended too.
 	inbounds string
 }
 
@@ -649,6 +651,14 @@ func (host *harnessHost) answer(inbound *c3types.Inbound) {
 		return
 	}
 	replyTo := inbound.MessageID
+	if len(inbound.Attachments) == 1 && strings.HasPrefix(inbound.Attachments[0].FileID, uploadIDPrefix) {
+		path, err := host.c.FetchUpload(inbound.Attachments[0].FileID)
+		content, readErr := os.ReadFile(path)
+		if err != nil || readErr != nil {
+			host.t.Logf("harness: fetch %+v: %v/%v", inbound.Attachments[0], err, readErr)
+		}
+		host.record(map[string]any{"fetched": inbound.MessageID, "sha256": fmt.Sprintf("%x", sha256.Sum256(content))})
+	}
 	if len(inbound.Attachments) == 1 && inbound.Attachments[0].Kind == "voice" {
 		// The broker's STT, played: the transcript names the stored audio,
 		// unless a driver set the next one.
@@ -691,7 +701,7 @@ func (host *harnessHost) answer(inbound *c3types.Inbound) {
 	}
 }
 
-func (host *harnessHost) record(inbound *c3types.Inbound) {
+func (host *harnessHost) record(inbound any) {
 	if host.inbounds == "" {
 		return
 	}
@@ -829,7 +839,8 @@ func (host *harnessHost) control(line string) {
 // starter); C3_BOARD_HARNESS_ASSETS a directory holding the page files to use
 // instead of the embedded ones; C3_BOARD_HARNESS_SPEECH an MP3 file the fake
 // synthesizer returns for every reply, after 300 ms; C3_BOARD_HARNESS_INBOUNDS
-// a file every inbound the session would read is appended to, one JSON line each.
+// a file every inbound the session would read is appended to, one JSON line each;
+// C3_BOARD_HARNESS_ORIGIN the origin of a driver's own proxy, taken as C3's own.
 func TestBoardBrowserHarness(t *testing.T) {
 	infoPath := os.Getenv("C3_BOARD_HARNESS")
 	if infoPath == "" {
@@ -859,6 +870,13 @@ func TestBoardBrowserHarness(t *testing.T) {
 	c.allowedOrigin = map[string]bool{c.baseURL: true, strings.Replace(c.baseURL, "127.0.0.1", "localhost", 1): true}
 	if err := c.loadState(host); err != nil {
 		t.Fatal(err)
+	}
+	if origin := os.Getenv("C3_BOARD_HARNESS_ORIGIN"); origin != "" { // a driver's own proxy, whose network it can cut
+		c.allowedOrigin[origin] = true
+	}
+	c.cfg.Upload = mappings.WebUpload{MaxFileMB: 30}
+	if c.uploads = c.openUploads(host); c.uploads == nil {
+		t.Fatal(host.logText())
 	}
 	if directory := os.Getenv("C3_BOARD_HARNESS_ASSETS"); directory != "" {
 		c.board.assets = os.DirFS(directory)

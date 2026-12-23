@@ -66,7 +66,7 @@ func serve(c *Channel, r *http.Request) *httptest.ResponseRecorder {
 // every path, never a login page or the fresh-link endpoint.
 func TestFrontVouchedOperatorReachesEveryRouteAndAnyoneElseGetsOne403(t *testing.T) {
 	c, host, cookie := newFrontTest(t)
-	for _, path := range []string{"/", "/sw.js", "/manifest.webmanifest", "/board", "/board/plan", "/board/plan/state", "/board/assets/board.js"} {
+	for _, path := range []string{"/", "/sw.js", "/manifest.webmanifest", "/board", "/board/plan", "/board/plan/state", "/board/assets/board.js", "/board/assets/upload.js"} {
 		if w := serve(c, frontRequest(http.MethodGet, path, "", frontAddress, frontOperator)); w.Code != http.StatusOK {
 			t.Fatalf("front operator GET %s=%d, want 200", path, w.Code)
 		}
@@ -491,7 +491,7 @@ func TestOnlyTheOperatorIdentityIsTheOwner(t *testing.T) {
 	for _, route := range []struct{ method, path, body string }{
 		{http.MethodGet, "/board", ""}, {http.MethodGet, "/board/plan", ""}, {http.MethodGet, "/board/plan/state", ""},
 		{http.MethodGet, "/board/plan/events", ""}, {http.MethodGet, operatorPage, ""},
-		{http.MethodGet, "/board/assets/board.js", ""}, {http.MethodPost, "/board/plan/close", ""},
+		{http.MethodGet, "/board/assets/board.js", ""}, {http.MethodPost, "/board/plan/close", ""}, {http.MethodPost, "/board/plan/upload", "{}"},
 		{http.MethodPost, "/board/plan/act", `{"client_id":"g","op":"comment","part":"1","text":"let me in"}`},
 	} {
 		if w := serve(c, frontRequest(route.method, route.path, route.body, frontAddress, guest)); w.Code != http.StatusForbidden {

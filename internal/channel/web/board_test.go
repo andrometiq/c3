@@ -59,6 +59,7 @@ func (host *fakeBoardHost) setHeld(number int64, count int) {
 var boardFixtures = fstest.MapFS{
 	"board.html":         {Data: []byte(`<!doctype html><title>shell</title><iframe sandbox="allow-scripts"></iframe><script src="/board/assets/board.js"></script>`)},
 	"board.js":           {Data: []byte("/* shell fixture */")},
+	"upload.js":          {Data: []byte("/* upload fixture */")},
 	"board-sdk.js":       {Data: []byte("window.c3 = {fixture: 'sdk'};")},
 	"board-starter.html": {Data: []byte(`<!doctype html><title>starter</title><div data-c3-part="1">one</div><script>c3.threads()</script>`)},
 }

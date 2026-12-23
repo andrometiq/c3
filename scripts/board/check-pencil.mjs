@@ -34,8 +34,7 @@
 // page moving its docked mic holds no other. The card fades
 // 45 s after it is done, and only the owner hearing its answer holds it, never the page's c3.speak (the shell's clock is
 // moved on, so no case waits the 45 s out). During a docked recording the mic and its Cancel stay where it began. A
-// file over 20 MB picked
-// in a command bar leaves no tray: the words typed next go as the command. A selection's row that gains its picture in
+// file over 20 MB picked in a command bar goes as the command, and one over C3's limit says so. A selection's row that gains its picture in
 // a thread that shows (from the stream, from the tab's own upload with the stream down, or from /state after a drop)
 // makes the sheet's buttons wait again. While the stream is down, or C3 refuses the tab, the status circle stays amber
 // and the panel's line says so whatever redraws the sheet or the status, and a /state read that answers once its stream
@@ -1364,6 +1363,7 @@ try {
   }
   const cardNow = async () => ({ isShown: await shown("narration"), text: await text("narration-text") });
   const lineNow = async () => ((await shown("chat-error")) ? text("chat-error") : "");
+  const isFileWithWords = (line, name) => line.includes(`File "${name}"`) && line.includes("make it green");
   const notSent = "Not sent: too many this minute, wait a moment.";
   const notSentBack = "Not sent: too many this minute, wait a moment. Your text is back in the box.";
   /** The owner empties the box, drops any tray/reply and shuts the sheet (clearing kept failures), and shuts any card. */
@@ -1545,35 +1545,40 @@ try {
     + `reached ${JSON.stringify(fade?.reached)} -> ${fade?.taps} taps`);
   await tidyBack();
 
-  // A file over 20 MB picked in a command bar is refused there and leaves no tray: nothing waits to be sent (the mic, not
-  // Send), the words typed next go as the command, and the card follows it to the agent's answer, never stuck sending.
-  const big = path.join(work, "big.bin");
-  fs.closeSync(fs.openSync(big, "w"));
-  fs.truncateSync(big, 21 * 1024 * 1024); // sparse: its size is all the shell reads
-  await sleep(1500); // the toolbar docks again as the sheet shuts
-  await selectAround("#second");
-  await sleep(1500); // C3 has the area
-  await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
-  const { root: barRoot } = await send("DOM.getDocument", {});
-  const { nodeId: barFile } = await send("DOM.querySelector", { nodeId: barRoot.nodeId, selector: "#chat-file" });
-  await send("DOM.setFileInputFiles", { nodeId: barFile, files: [big] });
-  await until(async () => (await lineNow()) !== "", "the refusal of the big file", 5000).catch(() => {});
-  const bigRefused = { line: await lineNow(), mic: await shown("chat-mic"), send: await shown("chat-send") };
-  await inShell(`document.getElementById("chat-text").focus(), true`);
-  await send("Input.insertText", { text: "make it green" });
-  await sleep(700); // past the settle time
-  const bigBefore = received().length;
-  await click(await center("#chat-send"));
-  await until(() => received().length > bigBefore, "the command at the session", 8000).catch(() => {});
+  // A file over 20 MB picked in a command bar goes as the command, with its words, and the card follows it to the agent's
+  // answer. One over C3's limit reaches nobody: no card is left sending, and a notice and its row say why.
+  async function sendBigCommand(name, bytes, words) {
+    const big = path.join(work, name);
+    fs.closeSync(fs.openSync(big, "w"));
+    fs.truncateSync(big, bytes); // sparse
+    await sleep(1500); // the toolbar docks again as the sheet shuts
+    await selectAround("#second");
+    await sleep(1500); // C3 has the area
+    await inShell(`(() => { const box = document.getElementById("chat-text"); box.value = ""; box.dispatchEvent(new Event("input")); return true; })()`);
+    const { root: barRoot } = await send("DOM.getDocument", {});
+    const { nodeId: barFile } = await send("DOM.querySelector", { nodeId: barRoot.nodeId, selector: "#chat-file" });
+    await send("DOM.setFileInputFiles", { nodeId: barFile, files: [big] });
+    await inShell(`document.getElementById("chat-text").focus(), true`);
+    await send("Input.insertText", { text: words });
+    await sleep(700); // past the settle time
+    const before = received().length;
+    await click(await center("#chat-send"));
+    return () => received().slice(before).filter((line) => line.Text);
+  }
+  const bigLines = await sendBigCommand("big.bin", 21 * 1024 * 1024, "make it green");
+  await until(() => bigLines().length > 0, "the command at the session", 20000).catch(() => {});
   await until(async () => (await text("narration-text")).startsWith("Changed #second"), "the agent's answer on the card", 15000).catch(() => {});
-  const bigSent = received().slice(bigBefore).map((line) => line.Text.split("\n")[0]);
-  const bigCard = await cardNow();
-  report(bigRefused.line === "Not added: big.bin is over 20 MB." && bigRefused.mic && !bigRefused.send && bigSent.length === 1 && bigSent[0].endsWith("] make it green")
-    && bigCard.text.startsWith("Changed #second"), "bigbar",
-  `a 21 MB file picked in part two's command bar -> ${JSON.stringify(bigRefused)}; "make it green" typed and sent -> at the session ${JSON.stringify(bigSent)}; `
-    + `the card "${bigCard.text}"`);
-  fs.rmSync(big, { force: true });
+  const bigCard = await cardNow(), bigCommand = bigLines();
   if (await shown("narration")) await click(await center("#narration-close"));
+  const refusedLines = await sendBigCommand("huge.bin", 32 * 1024 * 1024, "make it blue");
+  await until(async () => (await text("toast")).includes("huge.bin"), "the notice of the refusal", 10000).catch(() => {});
+  const huge = { toast: await text("toast"), card: await shown("narration"), lines: refusedLines().length };
+  report(bigCommand.length === 1 && isFileWithWords(bigCommand[0].Text, "big.bin")
+    && bigCommand[0].Text.includes("Magic Pencil selection (msg ") && bigCard.text.startsWith("Changed #second")
+    && /^Not sent in .*huge\.bin, it is over the limit of 31\.5 MB a file\.$/.test(huge.toast) && !huge.card && huge.lines === 0, "bigbar",
+  `a 21 MB file and "make it green" sent from part two's command bar -> at the session ${JSON.stringify(bigCommand.map((line) => line.Text.split("\n").slice(0, 2).join(" / ")))}, `
+    + `card "${bigCard.text}"; one of 32 MB -> "${huge.toast}", card ${huge.card ? "STILL SHOWN" : "gone"}, ${huge.lines} lines at the session`);
+  await tidyBack();
 
   // The card's "Not sent" ends only once the owner's own words on the part went: a resend C3 refuses again, or one tap on
   // a quick answer the page worded, leaves it, so the page shutting the sheet brings it back (resendno, quickno).
@@ -1747,7 +1752,6 @@ try {
     await tidyBack();
     return { sent, line, tray, card, reopened };
   }
-  const isFileWithWords = (line, name) => line.includes(`File "${name}"`) && line.includes("make it green");
   const partway = await resendTwoFiles(true);
   report(partway.sent.length === 1 && isFileWithWords(partway.sent[0], "first.png") && partway.line.startsWith("Not sent: too many this minute")
     && partway.tray.length === 1 && partway.tray[0] === "second.png" && partway.card.isShown && partway.card.text === notSent && partway.reopened.startsWith("Not sent"),

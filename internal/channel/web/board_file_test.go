@@ -262,7 +262,7 @@ func TestAFileActTakesAVoiceActsChecks(t *testing.T) {
 
 // Over 20 MB (what a Telegram bot can fetch) a file is refused too_big before
 // anything is stored; the limit itself is taken.
-func TestAFileOverTwentyMegabytesIsRefused(t *testing.T) {
+func TestAFileOverTwentyMegabytesIsNoPlainFileAct(t *testing.T) {
 	c, host, cookie := newBoardTest(t)
 	createBoard(t, c, "plan")
 	over := postFile(c, cookie, "plan", make([]byte, 20<<20+1), fileHeaders("big", nil))
@@ -274,8 +274,8 @@ func TestAFileOverTwentyMegabytesIsRefused(t *testing.T) {
 	}
 	acceptedID(t, postFile(c, cookie, "plan", make([]byte, 20<<20), fileHeaders("limit", nil)))
 	shell := readPage(t, "board.js")
-	if !strings.Contains(shell, "fileBytes: 20 << 20") || !strings.Contains(functionBody(t, shell, "function addToTray("), "if (file.size > LIMITS.fileBytes) refused.push(file.name);") {
-		t.Error("the shell doesn't refuse a file over 20 MB before it joins the tray")
+	if !strings.Contains(shell, "fileBytes: 20 << 20") || !strings.Contains(functionBody(t, shell, "async function sendTrayItems("), "if (file.size > LIMITS.fileBytes) {") {
+		t.Error("the shell doesn't send a file over 20 MB in pieces")
 	}
 }
 
@@ -322,6 +322,10 @@ func TestThePageCanNeverSendAFile(t *testing.T) {
 		!strings.Contains(functionBody(t, shell, "async function sendText("), "if (trays.has(part)) return sendTray(part, text);") {
 		t.Error("the shell's upload is reached from something other than the tray's Send")
 	}
+	if strings.Count(shell, "sendBig(") != 2 || !strings.Contains(functionBody(t, shell, "async function sendTrayItems("), "sendBig(") ||
+		strings.Count(shell, "X-Upload-File") != 1 || !strings.Contains(functionBody(t, shell, "async function sayBig("), "X-Upload-File") {
+		t.Error("a big file goes up, or is named, from somewhere other than the tray's Send")
+	}
 	if calls := regexp.MustCompile(`[^\n]*\.(?:chatFile|cameraFile)\.click\(\)[^\n]*`).FindAllString(shell, -1); len(calls) != 4 {
 		t.Errorf("the shell's pickers open from %d places, want 4", len(calls))
 	} else {
@@ -336,7 +340,7 @@ func TestThePageCanNeverSendAFile(t *testing.T) {
 		t.Errorf("files join the tray from %q, want only the camera's photo and video and the shell's own pickers", adds)
 	}
 	handler := functionBody(t, shell, "async function onFrameMessage(")
-	for _, upload := range []string{"File", "chatFile", "XMLHttpRequest"} {
+	for _, upload := range []string{"File", "chatFile", "XMLHttpRequest", "Big", "uploader"} {
 		if strings.Contains(handler, upload) {
 			t.Errorf("a frame message reaches %q", upload)
 		}

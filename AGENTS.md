@@ -41,7 +41,7 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
 - Boards and the web chat have browser checks against the real routes, with a fake microphone and
   nobody in the loop: `node scripts/board/check-voice.mjs .` (also `check-speak.mjs`,
   `check-webchat.mjs`, `check-pencil.mjs`, `check-live.mjs`, `check-magic-link.mjs`, `check-magic-tools.mjs`,
-  `check-sheet.mjs`, `check-upload.mjs`, `check-samples.mjs` for the board skill's sample pages). Run them
+  `check-sheet.mjs`, `check-upload.mjs`, `check-bigfile.mjs`, `check-samples.mjs` for the board skill's sample pages). Run them
   after any change under `internal/channel/web/`.
 
 - Install with `make install` (or `/c3:build`): it stamps the build identity; a plain `go install`
