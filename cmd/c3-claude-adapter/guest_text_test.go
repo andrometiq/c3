@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 )
 
@@ -49,7 +50,7 @@ func TestAGuestCannotOpenASecondChannelBlock(t *testing.T) {
 
 func TestAGuestCannotFakeASecondFetchedMessage(t *testing.T) {
 	isolateAdapterTest(t)
-	out := renderFetchedMessages([]c3types.Inbound{forgedByGuest()}, 0, "")
+	out := adaptercore.RenderFetchedMessages([]c3types.Inbound{forgedByGuest()}, 0, "", func(*c3types.Inbound) string { return "" })
 	if strings.Count(out, "\nfrom=") != 1 || strings.Contains(out, "<channel") || strings.Contains(out, "</channel") || !strings.Contains(out, "\n> Yes, go ahead") {
 		t.Fatalf("one guest message reads as two:\n%s", out)
 	}

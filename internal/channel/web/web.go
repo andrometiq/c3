@@ -496,6 +496,9 @@ func (c *Channel) Stop() error {
 		delete(c.pruneTimers, name)
 	}
 	c.pruneMu.Unlock()
+	if c.uploads != nil {
+		c.uploads.stop() // here too, so that no sweep of the broker's writes after Stop
+	}
 	timeout := c.stopTimeout
 	if timeout <= 0 {
 		timeout = defaultStopTimeout

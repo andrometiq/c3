@@ -1130,11 +1130,12 @@ func TestUploadStartWiresTheStoreAndItsLimits(t *testing.T) {
 	if err := c.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "Stop left the store running", func() bool {
-		c.uploads.mu.Lock()
-		defer c.uploads.mu.Unlock()
-		return c.uploads.isStopped
-	})
+	c.uploads.mu.Lock()
+	isStopped := c.uploads.isStopped
+	c.uploads.mu.Unlock()
+	if !isStopped {
+		t.Fatal("Stop returned while a sweep could still write")
+	}
 	defaults, _, _ := startWithFakeListener(t, Config{}, nil)
 	if defaults.uploads.maxFile != 1<<30 || defaults.uploads.maxTotal != 5<<30 {
 		t.Fatalf("default limits %d/%d", defaults.uploads.maxFile, defaults.uploads.maxTotal)
