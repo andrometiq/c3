@@ -220,14 +220,16 @@ func TestAKeyWithOtherRightsThanAskedForIsRefused(t *testing.T) {
 func TestRevokeIsDoneOnlyWhenTheKeyNoLongerWorks(t *testing.T) {
 	for name, test := range map[string]struct {
 		says         string // instead of revoking the key; "": it revokes it
+		status       int
 		isDown, isOK bool
 	}{
-		"revoked":                               {"", false, true},
-		"revoked, T3 down":                      {"", true, true},
-		"not found, T3 still accepts it":        {"No active session found for x.", false, false},
-		"said to be revoked, T3 still accepts":  {"Revoked session " + sessionID(1) + ".", false, false},
-		"not found, T3 down":                    {"No active session found for x.", true, false},
-		"another session revoked, with T3 down": {"Revoked session " + sessionID(2) + ".", true, false},
+		"revoked":                               {"", 200, false, true},
+		"revoked, T3 down":                      {"", 200, true, true},
+		"not found, T3 still accepts it":        {"No active session found for x.", 200, false, false},
+		"said to be revoked, T3 still accepts":  {"Revoked session " + sessionID(1) + ".", 200, false, false},
+		"not found, T3 down":                    {"No active session found for x.", 200, true, false},
+		"another session revoked, with T3 down": {"Revoked session " + sessionID(2) + ".", 200, true, false},
+		"said to be, but failed, with T3 down":  {"Revoked session " + sessionID(1) + ".", 500, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := newFakeT3(t)
@@ -235,6 +237,7 @@ func TestRevokeIsDoneOnlyWhenTheKeyNoLongerWorks(t *testing.T) {
 			fake.set(func() { fake.isDown = test.isDown })
 			fake.answers(func(name string, w http.ResponseWriter, _ *http.Request) bool {
 				if name == "revoke" && test.says != "" {
+					w.WriteHeader(test.status)
 					fmt.Fprintln(w, test.says)
 				}
 				return name == "revoke" && test.says != ""
@@ -268,13 +271,15 @@ func TestRevokeIsDoneOnlyWhenTheKeyNoLongerWorks(t *testing.T) {
 func TestAReplacedKeyIsForgottenOnlyWhenItIsSurelyGone(t *testing.T) {
 	for name, test := range map[string]struct {
 		list   string
+		status int
 		isDown bool
 		isGone bool
 	}{
-		"the command sees the key in use, not the old one": {`[{"sessionId":"` + sessionID(1) + `"}]`, false, true},
-		"it sees both":                              {`[{"sessionId":"` + sessionID(1) + `"},{"sessionId":"` + sessionID(77) + `"}]`, false, false},
-		"it looks into another T3":                  {`[{"sessionId":"` + sessionID(5) + `"}]`, false, false},
-		"it sees the key in use, T3 doesn't answer": {`[{"sessionId":"` + sessionID(1) + `"}]`, true, false},
+		"the command sees the key in use, not the old one": {`[{"sessionId":"` + sessionID(1) + `"}]`, 200, false, true},
+		"it sees both":                              {`[{"sessionId":"` + sessionID(1) + `"},{"sessionId":"` + sessionID(77) + `"}]`, 200, false, false},
+		"it looks into another T3":                  {`[{"sessionId":"` + sessionID(5) + `"}]`, 200, false, false},
+		"it sees the key in use, T3 doesn't answer": {`[{"sessionId":"` + sessionID(1) + `"}]`, 200, true, false},
+		"it fails after a part of the list":         {`[{"sessionId":"` + sessionID(1) + `"},`, 500, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := newFakeT3(t)
@@ -287,6 +292,7 @@ func TestAReplacedKeyIsForgottenOnlyWhenItIsSurelyGone(t *testing.T) {
 			fake.set(func() { fake.isDown = test.isDown })
 			fake.answers(func(name string, w http.ResponseWriter, _ *http.Request) bool {
 				if name == "list" {
+					w.WriteHeader(test.status)
 					fmt.Fprintln(w, test.list)
 				}
 				return name == "list"
@@ -414,6 +420,23 @@ func TestTheWaitForAnotherProcessEnds(t *testing.T) {
 	}
 }
 
+func TestBeingToldToStopEndsTheWaitForAnotherProcess(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	lock, err := lockFolder(t.Context(), filepath.Dir(fake.keys.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- fake.keys.Issue(ctx) }()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	if err := result(t, ended); !errors.Is(err, context.Canceled) || len(fake.commandNames()) != 1 {
+		t.Errorf("ended with %v; T3's command did %v", err, fake.commandNames())
+	}
+}
+
 // crash leaves a second key in the temporary file, as a crash before the rename does.
 func (f *fakeT3) crash() {
 	f.t.Helper()
@@ -465,21 +488,28 @@ func TestAnUnreadableKeyIsNamedAsOneThatMayStillWork(t *testing.T) {
 	if err := os.WriteFile(fake.keys.Path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, change := range map[string]func(context.Context) error{"revoke": fake.keys.Revoke, "issue": fake.keys.Issue} {
-		if err := change(t.Context()); err == nil || !strings.Contains(err.Error(), `may still work: "t3 auth session list"`) {
+	_, loadError := fake.keys.Load()
+	_, renewError := fake.keys.renew(t.Context(), Key{SessionID: sessionID(1)})
+	for name, err := range map[string]error{"load": loadError, "renew": renewError, "revoke": fake.keys.Revoke(t.Context())} {
+		if err == nil || !strings.Contains(err.Error(), "token.json can't be read, so a key in it may still work") || !strings.HasSuffix(err.Error(), "then make a new key") {
 			t.Errorf("%s: %v", name, err)
 		}
-		if name == "issue" {
-			if key := stored(t, fake.keys); key.SessionID != sessionID(2) {
-				t.Errorf("then stored %v", key)
-			}
-			break // the file is whole again
-		}
+	}
+	// The way out that the error names. Which of T3's keys is the new one, it says too.
+	if err := fake.keys.Issue(t.Context()); err == nil || !strings.Contains(err.Error(), "new key, session "+sessionID(2)) || strings.Contains(err.Error(), "make a new key") {
+		t.Errorf("issue: %v", err)
+	}
+	key := stored(t, fake.keys)
+	if key.SessionID != sessionID(2) {
+		t.Errorf("then stored %v", key)
 	}
 	if err := os.WriteFile(fake.keys.Path+".tmp", []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := fake.keys.Issue(t.Context()); err == nil || !strings.Contains(err.Error(), "token.json.tmp can't be read") {
+	if kept, err := fake.keys.renew(t.Context(), key); kept.SessionID != key.SessionID || err == nil || !strings.Contains(err.Error(), "token.json.tmp can't be read") {
+		t.Errorf("renewed beside a damaged temporary file to %v, %v", kept, err)
+	}
+	if err := fake.keys.Issue(t.Context()); err == nil || !strings.Contains(err.Error(), "new key, session "+sessionID(3)) {
 		t.Errorf("a damaged temporary file: %v", err)
 	}
 	if err := fake.keys.Issue(t.Context()); err != nil {
@@ -524,5 +554,68 @@ func TestTheCommandsErrorOutputGoesNowhere(t *testing.T) {
 	_ = file.Close()
 	if printed, _ := os.ReadFile(path); err == nil || len(printed) != 0 {
 		t.Errorf("ended with %v and printed %q", err, printed)
+	}
+}
+
+// By the time T3's command prints a key T3 has made it, so C3 must not lose it to what goes wrong after that.
+func TestAKeyThatWasPrintedIsNotLost(t *testing.T) {
+	usual := commandLimit
+	t.Cleanup(func() { commandLimit = usual })
+	for name, after := range map[string]func(w http.ResponseWriter, r *http.Request){
+		"the command fails": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "Error: something else") },
+		"the command hangs": func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeT3(t)
+			fake.giveKey(6 * day)
+			commandLimit = usual
+			if name == "the command hangs" {
+				commandLimit = 2 * time.Second // enough to print the key first
+			}
+			fake.answers(func(name string, w http.ResponseWriter, r *http.Request) bool {
+				if name == "issue" {
+					w.WriteHeader(http.StatusInternalServerError)
+					fake.issue(w, []string{"--scope", scopes[0], "--scope", scopes[1]})
+					after(w, r)
+				}
+				return name == "issue"
+			})
+			key, err := fake.keys.renew(t.Context(), stored(t, fake.keys))
+			if err != nil || key.SessionID != sessionID(2) || stored(t, fake.keys).Token.secret() != token(2) || !fake.isRevoked(1) {
+				t.Errorf("renewed to %v, %v", key, err)
+			}
+		})
+	}
+}
+
+func TestACommandThatHangsIsEnded(t *testing.T) {
+	fake := newFakeT3(t)
+	usual := commandLimit
+	commandLimit = 100 * time.Millisecond
+	t.Cleanup(func() { commandLimit = usual })
+	fake.answers(func(_ string, _ http.ResponseWriter, r *http.Request) bool {
+		<-r.Context().Done()
+		return true
+	})
+	ended := make(chan error, 1)
+	go func() { ended <- fake.keys.Issue(t.Context()) }()
+	if err := result(t, ended); err == nil || !strings.Contains(err.Error(), "t3 auth session issue") {
+		t.Errorf("ended with %v", err)
+	}
+}
+
+// T3's command finds its T3 by T3CODE_HOME, and that need not be the one at C3's address.
+func TestAKeyMadeInAnotherT3IsNamedAsThat(t *testing.T) {
+	fake, other := newFakeT3(t), newFakeT3(t) // the command asks the second
+	err := fake.keys.Issue(t.Context())
+	if err == nil || errors.Is(err, ErrKeyRefused) || strings.Contains(err.Error(), "ran out") ||
+		!strings.Contains(err.Error(), "the T3 at "+string(fake.keys.Server)) || !strings.Contains(err.Error(), "T3CODE_HOME") {
+		t.Errorf("ended with %v", err)
+	}
+	if !other.isRevoked(1) {
+		t.Error("the key still works in the other T3")
 	}
 }

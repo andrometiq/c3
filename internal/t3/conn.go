@@ -12,8 +12,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const longestDelay = 30 * time.Second
-
 var (
 	// ErrDown means T3 isn't connected and nothing was sent.
 	ErrDown = errors.New("t3: T3 isn't connected; nothing was sent")
@@ -34,19 +32,22 @@ func (e *CallError) Error() string {
 // Client keeps one connection to T3 and brings it back when it drops.
 type Client struct {
 	Contract
-	keys                                 *Keys
-	notify                               func(error)
-	firstDelay, renewCheck, silenceLimit time.Duration // T3 sends something at least every 20 seconds
+	keys                     *Keys
+	notify                   func(error)
+	firstDelay, longestDelay time.Duration // between tries
+	renewCheck, silenceLimit time.Duration // T3 sends something at least every 20 seconds
 
 	mu      sync.Mutex
 	conn    *conn
 	stopped error
 }
 
-// NewClient makes a client; Run connects it. notify must not block. It gets nil at each connection and an
-// error each time one fails or ends (*Incompatible: this T3 can't be used) or a renewal didn't finish.
+// NewClient makes a client; Run connects it. notify must not block and can be called from several places at
+// once. It gets nil at each connection and an error each time one fails or ends (*Incompatible: this T3 can't
+// be used), a renewal didn't finish, or T3 keeps ending the stream of a thread.
 func NewClient(keys *Keys, notify func(error)) *Client {
-	return &Client{keys: keys, notify: notify, firstDelay: 500 * time.Millisecond, renewCheck: time.Hour, silenceLimit: time.Minute}
+	return &Client{keys: keys, notify: notify, firstDelay: 500 * time.Millisecond, longestDelay: 30 * time.Second,
+		renewCheck: time.Hour, silenceLimit: time.Minute}
 }
 
 // Run stays connected until ctx ends or there is no key that T3 accepts, and says which.
@@ -74,11 +75,11 @@ func (c *Client) Run(ctx context.Context) error {
 			continue
 		}
 		c.notify(err)
-		if time.Since(started) > longestDelay {
+		if time.Since(started) > c.longestDelay {
 			delay = c.firstDelay
 		}
 		pause(ctx, delay)
-		delay = min(2*delay, longestDelay)
+		delay = min(2*delay, c.longestDelay)
 	}
 }
 
@@ -146,10 +147,10 @@ func (c *Client) Call(ctx context.Context, method string, payload, result any) e
 // returns when ctx ends, handle fails, T3 sends an entry C3 can't read, Run has stopped, or T3 refuses the
 // thread. That can also be a thread T3 can't read just now, so try again later.
 func (c *Client) Follow(ctx context.Context, thread string, after int64, handle func(Update) error) error {
-	delay := c.firstDelay
+	var delay time.Duration // before the last try
 	handleNew := func(update Update) error {
 		if !update.Snapshot && update.Events != nil {
-			delay = c.firstDelay
+			delay = 0
 		}
 		return handle(update)
 	}
@@ -166,10 +167,14 @@ func (c *Client) Follow(ctx context.Context, thread string, after int64, handle 
 		}
 		// Wait longer only when T3 ends the same stream again and again without a new event.
 		if conn == nil || conn.ctx.Err() != nil {
-			delay = c.firstDelay
+			delay = 0
 		}
+		longer := min(max(2*delay, c.firstDelay), c.longestDelay)
+		if longer == c.longestDelay && delay < longer { // once, until the wait starts anew
+			c.notify(fmt.Errorf("t3: T3 keeps ending the stream of thread %s, so its news comes late or not at all; C3 asks again every %v", thread, longer))
+		}
+		delay = longer
 		pause(ctx, delay)
-		delay = min(2*delay, longestDelay)
 	}
 }
 

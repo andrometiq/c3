@@ -430,7 +430,7 @@ func TestAStreamThatKeepsEndingIsAskedForLessAndLess(t *testing.T) {
 				if n == 6 {
 					close(enough)
 				}
-				s.chunk(id, test.entry(n))
+				s.chunk(id, test.entry(n), entry(`{"kind":"synchronized"}`)) // T3 sends that each time as well
 				s.exit(id, streamFailed)
 			})
 			client := fake.run(func(c *Client) { c.firstDelay = 50 * time.Millisecond })
@@ -449,6 +449,84 @@ func TestAStreamThatKeepsEndingIsAskedForLessAndLess(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// The connection looks fine then, so nothing else would tell.
+func TestAStreamThatKeepsEndingIsToldOnceUntilItRecovers(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	client := fake.run(func(c *Client) { c.longestDelay = 8 * c.firstDelay })
+	eventually(t, "a connection", client.isConnected)
+	told := func() (count int) {
+		for _, err := range client.seen() {
+			if err != nil && strings.Contains(err.Error(), "ending the stream of thread thread:1") {
+				count++
+			}
+		}
+		return count
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	tries, toldBy := 0, map[int]int{}
+	fake.serves(func(s *socket, id, method string, _ map[string]any) {
+		if method == "orchestration.getThreadProjection" {
+			s.exit(id, `{"_tag":"Success","value":`+emptyThread+`}`)
+			return
+		}
+		try, count := 0, told()
+		fake.set(func() { tries++; try = tries; toldBy[try] = count })
+		s.chunk(id, entry(`{"kind":"synchronized"}`))
+		if try == 10 {
+			s.chunk(id, runEvent(1, "running"))
+		}
+		if try == 20 {
+			cancel()
+		}
+		s.exit(id, streamFailed)
+	})
+	if err := client.Follow(ctx, "thread:1", 0, func(Update) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("ended with %v", err)
+	}
+	fake.set(func() { // the waits are 1, 2, 4 and then 8 times the first
+		for try, want := range map[int]int{4: 0, 5: 1, 10: 1, 13: 1, 14: 2, 20: 2} {
+			if toldBy[try] != want {
+				t.Errorf("told %d times by try %d, want %d", toldBy[try], try, want)
+			}
+		}
+	})
+}
+
+func TestALostConnectionStartsTheWaitForAStreamAnew(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	var lost time.Time
+	tries, again := 0, make(chan time.Duration, 1)
+	fake.serves(func(s *socket, id, _ string, _ map[string]any) {
+		try := 0
+		fake.set(func() {
+			if tries++; tries == 7 {
+				lost = time.Now()
+			}
+			try = tries
+		})
+		switch {
+		case try < 7:
+			s.exit(id, `{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":4}]}`)
+		case try == 7: // without the lost connection the next wait would be 1.28 s
+			_ = s.Close()
+		default:
+			fake.set(func() { again <- time.Since(lost) })
+			s.chunk(id, runEvent(1, "running"))
+		}
+	})
+	client := fake.run(func(c *Client) { c.firstDelay = 20 * time.Millisecond })
+	eventually(t, "a connection", client.isConnected)
+	if err := client.Follow(t.Context(), "thread:1", 0, func(Update) error { return errEnough }); err != errEnough {
+		t.Fatal(err)
+	}
+	if waited := <-again; waited > time.Second {
+		t.Errorf("asked again only after %v", waited)
 	}
 }
 

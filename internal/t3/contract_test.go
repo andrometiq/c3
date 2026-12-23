@@ -135,6 +135,21 @@ func TestAToolCallWithoutItsInputTurnsForwardingOff(t *testing.T) {
 	}
 }
 
+// Codex reports a call without arguments with null, and T3 passes that on.
+func TestAToolCallWithoutArgumentsTurnsNothingOff(t *testing.T) {
+	var update struct {
+		Event struct{ Payload map[string]any }
+	}
+	if err := json.Unmarshal(recorded(t, "tool call"), &update); err != nil {
+		t.Fatal(err)
+	}
+	update.Event.Payload["input"] = nil
+	raw, _ := json.Marshal(update.Event.Payload)
+	if event, _ := (&Contract{off: map[Feature]string{}}).decodeEvent("turn-item.updated", raw); event.Broken != "" {
+		t.Errorf("turned off %q", event.Broken)
+	}
+}
+
 func remove(value any, path []string) bool {
 	if list, isList := value.([]any); isList {
 		return len(list) > 0 && remove(list[0], path)

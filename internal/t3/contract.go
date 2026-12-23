@@ -73,7 +73,7 @@ var records = map[string]struct {
 	"item/user_message":       {Forwarding, as[TurnItem], "id runId? messageId"},
 	"item/assistant_message":  {Forwarding, as[TurnItem], "id runId? ordinal status text"},
 	"item/notification":       {Forwarding, as[TurnItem], "id runId? source.kind"},
-	"item/dynamic_tool":       {Forwarding, as[TurnItem], "id runId? status toolName? nativeItemRef? input"},
+	"item/dynamic_tool":       {Forwarding, as[TurnItem], "id runId? status toolName? nativeItemRef? input?"},
 	"item/command_execution":  {Blocked, as[TurnItem], "id runId? status input"},
 	"item/approval_request":   {Approvals, as[TurnItem], "id runId? status requestId requestKind"},
 	"item/user_input_request": {Questions, as[TurnItem], "id runId? status requestId questions.id questions.question questions.options.label"},

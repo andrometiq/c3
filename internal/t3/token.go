@@ -17,7 +17,11 @@ import (
 )
 
 const renewBefore = 7 * 24 * time.Hour // of a key's 30 days
-var lockLimit = 2 * time.Minute        // how long C3 waits for another process that changes the key
+
+var (
+	lockLimit    = 2 * time.Minute // how long C3 waits for another process that changes the key
+	commandLimit = time.Minute     // and for T3's command
+)
 
 var (
 	// ErrKeyRefused doesn't say which: T3 answers both alike. C3 makes no new key by itself.
@@ -59,9 +63,10 @@ type storedKey struct {
 // sessionIDShape keeps anything but a session's name off a command line. A token has a dot.
 var sessionIDShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:-]*$`)
 
+// parseKey takes the key at the start of data. T3's command can print more after it, such as why it failed.
 func parseKey(data []byte) (Key, error) {
 	var stored storedKey
-	if json.Unmarshal(data, &stored) != nil || stored.Token == "" || stored.ExpiresAt.IsZero() || !sessionIDShape.MatchString(stored.SessionID) {
+	if json.NewDecoder(bytes.NewReader(data)).Decode(&stored) != nil || stored.Token == "" || stored.ExpiresAt.IsZero() || !sessionIDShape.MatchString(stored.SessionID) {
 		return Key{}, errUnreadable
 	}
 	return Key{Token{func() string { return stored.Token }}, stored.SessionID, stored.ExpiresAt, stored.Replaced}, nil
@@ -93,7 +98,7 @@ func readKey(path string) (Key, error) {
 	}
 	key, unreadable := parseKey(data)
 	if err != nil || unreadable != nil {
-		return Key{}, fmt.Errorf(`t3: %s can't be read, so a key in it may still work: "t3 auth session list" shows it as C3, "t3 auth session revoke" ends it`, path)
+		return Key{}, fmt.Errorf(`t3: %s can't be read, so a key in it may still work: end every one that "t3 auth session list" shows as C3 with "t3 auth session revoke", then make a new key`, path)
 	}
 	return key, nil
 }
@@ -154,7 +159,10 @@ func (k *Keys) Issue(ctx context.Context) error {
 		if errors.Is(readError, ErrNoKey) {
 			readError = nil
 		}
-		_, err := k.replace(ctx, old)
+		key, err := k.replace(ctx, old)
+		if readError != nil && key.SessionID != old.SessionID {
+			readError = fmt.Errorf(`t3: C3 has a new key, session %s, but couldn't read what was stored before, so an older key may still work: end any other that "t3 auth session list" shows as C3 with "t3 auth session revoke"`, key.SessionID)
+		}
 		return errors.Join(err, readError)
 	})
 }
@@ -201,18 +209,21 @@ func (k *Keys) renew(ctx context.Context, used Key) (key Key, err error) {
 // stored, it is revoked instead, and the old one stays in use.
 func (k *Keys) replace(ctx context.Context, old Key) (Key, error) {
 	ctx = context.WithoutCancel(ctx) // being told to stop must not leave a key nobody knows of
-	answer, err := k.run(ctx, "issue", "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d", "--label", "C3", "--json")
-	if err != nil {
-		return old, err
+	answer, failed := k.run(ctx, "issue", "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d", "--label", "C3", "--json")
+	key, err := parseKey(answer) // one it printed before it failed is as good, and nobody else knows of it
+	if err != nil && failed != nil {
+		return old, failed
 	}
-	key, err := parseKey(answer)
 	if err != nil {
 		return old, fmt.Errorf(`%w: the new key, which "t3 auth session list" shows as C3`, err)
 	}
 	if key.Replaced = old.Replaced; old.SessionID != "" {
 		key.Replaced = append(key.Replaced, old.SessionID)
 	}
-	if err = k.Server.checkKey(ctx, key.Token); err == nil && time.Until(key.ExpiresAt) < renewBefore {
+	switch err = k.Server.checkKey(ctx, key.Token); {
+	case errors.Is(err, ErrKeyRefused):
+		err = fmt.Errorf("the T3 at %s doesn't know it, so T3's command made it in another T3; give C3 the T3CODE_HOME that this one runs with", k.Server)
+	case err == nil && time.Until(key.ExpiresAt) < renewBefore:
 		err = errors.New("T3 lets it run out too soon to be renewed in time")
 	}
 	if err == nil {
@@ -264,21 +275,23 @@ func (k *Keys) revoke(ctx context.Context, key Key) error {
 // end revokes a session. T3's command also succeeds when it finds none, which is an error here.
 func (k *Keys) end(ctx context.Context, session string) error {
 	answer, err := k.run(ctx, "revoke", session)
-	if bytes.Contains(answer, []byte("Revoked session "+session)) {
+	if err == nil && bytes.Contains(answer, []byte("Revoked session "+session)) {
 		return nil
 	}
 	return errors.Join(err, fmt.Errorf(`t3: a key of C3 may still work; run "t3 auth session revoke %s" with the T3CODE_HOME that T3 runs with`, session))
 }
 
-// run calls "t3 auth session". The key comes back through a pipe; what T3 prints never goes into an error.
+// run calls "t3 auth session". The key comes back through a pipe; what T3 prints never goes into an error,
+// but is returned beside one.
 func (k *Keys) run(ctx context.Context, arguments ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, commandLimit)
 	defer cancel()
 	var output bytes.Buffer
 	command := exec.CommandContext(ctx, k.Command, append([]string{"auth", "session"}, arguments...)...)
 	command.Stdout, command.WaitDelay = &output, 5*time.Second
-	if err := command.Run(); err != nil {
-		return nil, fmt.Errorf(`t3: "t3 auth session %s": %w`, arguments[0], err)
+	err := command.Run()
+	if err != nil {
+		err = fmt.Errorf(`t3: "t3 auth session %s": %w`, arguments[0], err)
 	}
-	return output.Bytes(), nil
+	return output.Bytes(), err
 }
