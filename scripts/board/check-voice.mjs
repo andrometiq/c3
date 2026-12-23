@@ -515,6 +515,43 @@ try {
   report(Object.values(ended).every(({ mics, readers }) => mics === 0 && readers === 0) && afterLong.made === beforeLong.made + 1 && afterSlow.reads === 0, "micoff",
     `left open -> ${Object.entries(ended).map(([how, { mics, readers }]) => `${how}: ${mics} mics, ${readers} readers`).join("; ")}; readers for the long one ${afterLong.made - beforeLong.made}, reads by the stopped one ${afterSlow.reads}`);
 
+  // The microphone permission withdrawn mid-word: the browser ends the mic's track, and the recording ends with it. What was
+  // heard goes out once, and nothing goes on showing a voice.
+  const setMicrophone = (setting) => browser.send("Browser.setPermission", { permission: { name: "microphone" }, setting, origin: new URL(url).origin });
+  const ringNow = () => inShell(`Number(getComputedStyle(document.getElementById("chat-mic")).getPropertyValue("--level")) || 0`);
+  const lastBeforeGone = (await voiceActs()).at(-1).id;
+  await settled();
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording until the mic goes away");
+  await until(async () => (await ringNow()) > 0.6, "the loud second");
+  await setMicrophone("denied");
+  const sinceGone = async () => (await voiceActs()).filter((entry) => entry.id > lastBeforeGone);
+  const isHeard = async () => { const last = (await sinceGone()).at(-1); return Boolean(last) && !last.has_more && (await log()).some((entry) => entry.id === last.id && entry.status === "heard"); };
+  await until(isHeard, "what was heard to arrive", 6000).catch(() => {});
+  await sleep(1000); // a second ending would send again
+  const gone = { ...await listening(), ring: await ringNow(), pressed: (await ui()).pressed, isHeard: await isHeard(), lasts: (await sinceGone()).filter((entry) => !entry.has_more).length };
+  if (gone.pressed === "true") await click(await center("#chat-mic"));
+  await setMicrophone("granted");
+  report(gone.pressed === "false" && gone.isHeard && gone.lasts === 1 && gone.ring === 0 && gone.mics === 0 && gone.readers === 0, "micgone",
+    `the mic's permission withdrawn mid-word -> recording ${gone.pressed}, what was heard ${gone.isHeard ? "arrived" : "DIDN'T ARRIVE"}, last parts ${gone.lasts}, ring ${gone.ring}; ${gone.mics} mics and ${gone.readers} readers open`);
+
+  // A recorder that won't start: the mic goes off again, the shell says so, and the next tap records.
+  await settled();
+  await inShell(`(() => { const real = MediaRecorder.prototype.start; window.__restoreStart = () => { MediaRecorder.prototype.start = real; };
+    MediaRecorder.prototype.start = () => { throw new DOMException("no encoder", "NotSupportedError"); }; return true; })()`);
+  await click(await center("#chat-mic"));
+  await sleep(1000);
+  const unstarted = { ...await listening(), ...await ui(), ring: await ringNow() };
+  await inShell("window.__restoreStart(), true");
+  if (unstarted.pressed === "true") await click(await center("#chat-cancel"));
+  await settled();
+  await click(await center("#chat-mic"));
+  const recordsAgain = await until(isRecording, "recording again after the recorder failed").catch(() => false);
+  await click(await center("#chat-cancel"));
+  report(unstarted.pressed === "false" && Boolean(unstarted.field) && unstarted.mics === 0 && unstarted.readers === 0 && unstarted.ring === 0
+    && unstarted.toast === "Recording didn't start in this browser. Try again." && recordsAgain, "norecorder",
+    `the recorder throws -> recording ${unstarted.pressed}, ${unstarted.mics} mics and ${unstarted.readers} readers open, toast "${unstarted.toast}", notice "${unstarted.notice}"; the next tap records: ${recordsAgain}`);
+
   // A proposal: the agent's [apply: …] line is drawn as one button; it approves that answer on this part, and the page
   // the agent sends for it shuts the sheet so the owner sees the change.
   // The harness still answers the parts above; a later answer would rightly take the proposal's button away.
@@ -1324,6 +1361,16 @@ try {
   }, "the answer to the note without a track reader", 15000);
   const contexts = await inShell("__audioContexts.length");
   report(noReader.follows && contexts === 1 && (await listening()).mics === 0, "noreader", `no track reader -> ${noReader.text}; ${contexts} AudioContext`);
+  // A phone may suspend that context once the mic opens: while it records, the shell resumes it.
+  await settled();
+  await click(await center("#chat-mic"));
+  await until(isRecording, "recording for the suspend check");
+  const suspendedTo = await inShell(`(async () => { const context = __audioContexts.at(-1); await context.suspend(); return context.state; })()`);
+  await sleep(600);
+  const resumedTo = await inShell("__audioContexts.at(-1).state");
+  await click(await center("#chat-cancel"));
+  await until(async () => (await ui()).pressed === "false", "Cancel to end the suspend check's recording");
+  report(suspendedTo === "suspended" && resumedTo === "running", "suspend", `audio context suspended mid-recording -> ${suspendedTo}, 0.6 s later -> ${resumedTo}`);
 
   // Approve + page-resend race during recording + settled part + removed-part fallback to general.
   {

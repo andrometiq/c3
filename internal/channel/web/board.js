@@ -799,7 +799,14 @@
       playNext();
       return drawVoice();
     }
-    recording = record(part, stream, opening.dock);
+    try {
+      recording = record(part, stream, opening.dock);
+    } catch { // the browser can't record it: the mic goes off again
+      stream.getTracks().forEach((track) => track.stop());
+      recording = null;
+      notify("Recording didn't start in this browser. Try again.");
+      playNext();
+    }
     drawVoice();
   }
 
@@ -809,6 +816,11 @@
   function record(part, stream, dock) {
     const started = performance.now();
     const type = VOICE_TYPES.find((candidate) => MediaRecorder.isTypeSupported?.(candidate)) ?? "";
+    let segment = 1;
+    let finished = null; // finish()'s promise: settled once C3 has answered the recording's last act
+    let current = startSegment(); // first: a recorder that throws leaves only the stream to stop
+    // Chromium ends the track and not the recorder when the permission is withdrawn. A track's own stop() fires no "ended".
+    stream.getAudioTracks()[0].addEventListener("ended", () => finish(false), { once: true });
     let stopListening = () => {};
     try { stopListening = listen(stream); } catch { meterLine = "meter=failed"; } // the wave never costs the recording
     const ref = answering(part); // every part answers the message picked when it started
@@ -816,10 +828,7 @@
     const isCommand = Boolean(chat?.isCommand && chat.part === part); // a command: its answer is narrated
     const wasPagePart = pageText !== null && pageParts.has(part); // only fall back to general if a static page part later leaves
     const recordingId = randomID();
-    let segment = 1;
-    let finished = null; // finish()'s promise: settled once C3 has answered the recording's last act
     const sentParts = []; // each part's upload so far: true once it reached the session
-    let current = startSegment();
     const ticker = setInterval(drawClock, 250);
     const rotation = setInterval(() => {
       const ended = current;
@@ -959,7 +968,7 @@
         blocks++;
       }
       state = "ended";
-    })().catch(() => { state = "failed"; });
+    })().catch(() => { state = "failed"; }).then(() => latest.fill(0)); // the last sound mustn't stay drawn
     return { read: (samples) => samples.set(latest), state: () => `meter=track;state=${state};rate=${rate};blocks=${blocks}`,
       stop: () => reader.cancel().catch(() => {}) };
   }
