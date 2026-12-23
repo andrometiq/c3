@@ -454,6 +454,21 @@ func TestUploadFileStartedOverIsNotMissing(t *testing.T) {
 	}
 }
 
+// The page is gone, but C3 may still be reading its last piece when the file is picked again.
+func TestUploadFileStartedOverWhileAPieceIsOpenIsNotMissing(t *testing.T) {
+	u := newUploadTest(t, false)
+	content := testContent(2000)
+	cutOff := u.register(1, want("a.bin", content), want("b.bin", content))
+	defer u.startSilentPiece(cutOff[0].ID, 0, content[:1200])()
+	again := want("a.bin", content)
+	again.Fingerprint = want("", []byte("another")).Fingerprint
+	ticket := u.register(1, again)[0]
+	u.upload(ticket.ID, content)
+	if received, missing := u.done(1, ticket.ID); received != 1 || missing != 1 { // b.bin
+		t.Fatalf("%d received, %d missing, want 1 and 1", received, missing)
+	}
+}
+
 func TestUploadIdleSelectionDeliversWhatCameAndStaysResumable(t *testing.T) {
 	u := newUploadTest(t, false)
 	first, second := testContent(1000), testContent(2000)

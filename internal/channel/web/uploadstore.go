@@ -678,7 +678,12 @@ func (s *uploadStore) closeLocked(selection *uploadSelection, isPageDone bool) e
 			closing = &other
 		}
 	}
-	closing.Files, closing.Missing = complete, len(unfinished)
+	hasCome := map[uploadWanted]bool{}
+	for _, file := range complete {
+		hasCome[uploadWanted{Path: file.Path, Size: file.Size}] = true
+	}
+	missing := keepUploadFiles(unfinished, func(file *uploadFile) bool { return !hasCome[uploadWanted{Path: file.Path, Size: file.Size}] }) // one started over while its last piece was open is not
+	closing.Files, closing.Missing = complete, len(missing)
 	closing.Stage, closing.Progress = uploadClosed, s.now()
 	return nil
 }
