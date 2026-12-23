@@ -19,8 +19,8 @@ const results = [];
 const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
 
 // The network: bytes from the browser pass at `rate` a second (0: at once), are swallowed on every connection open when
-// `silence` is called, and are cut off by `cut`. `isDown` refuses new connections.
-const network = { rate: 0, isDown: false, links: new Set(), port: 0 };
+// `silence` is called, and are cut off by `cut`. `isDown` refuses new connections. `isDoneLost` swallows every /done.
+const network = { rate: 0, isDown: false, isDoneLost: false, links: new Set(), port: 0 };
 network.cut = () => { for (const link of [...network.links]) { link.browser.resetAndDestroy(); link.c3.destroy(); } };
 network.silence = () => { for (const link of network.links) link.isSilent = true; };
 const proxy = net.createServer((browser) => {
@@ -29,6 +29,7 @@ const proxy = net.createServer((browser) => {
   const link = { browser, c3, isSilent: false };
   network.links.add(link);
   browser.on("data", async (chunk) => {
+    if (network.isDoneLost && chunk.includes("/done HTTP/")) link.isSilent = true;
     if (link.isSilent) return;
     if (network.rate) { browser.pause(); await sleep(1000 * chunk.length / network.rate); browser.resume(); }
     if (!link.isSilent) c3.write(chunk);
@@ -261,6 +262,37 @@ try {
   delivery = await delivered(10);
   report(isIntact(delivery) && delivery.files.length === 1 && again.rows.filter((row) => row.name === "Picked twice.bin").length === 1 && isCalm, "twice", `"${again.note}"; one row, one delivery, ${isCalm ? "no" : "a FALSE"} lost connection on a new speed estimate`);
 
+  // Two picks under way at a reload, each with one file received: both unfinished files picked again bring everything.
+  const reload = async () => {
+    await send("Page.reload");
+    await until(() => evaluate(`document.readyState === "complete" && !document.querySelector("#files li")`).catch(() => false), "the reloaded page");
+  };
+  network.rate = 4 * MIB;
+  const unfinished = [makeFile("Big one.bin", 12 * MIB), makeFile("Big two.bin", 12 * MIB)];
+  await pick("#files-input", [makeFile("Small one.jpg", 1000), unfinished[0]]);
+  await untilView((now) => newest(now).name === "Small one.jpg", "the first pick");
+  await pick("#files-input", [makeFile("Small two.jpg", 2000), unfinished[1]]);
+  await untilView((now) => newest(now).name === "Small two.jpg" && now.rows.slice(0, 4).every((row) => row.state === (row.name.startsWith("Small") ? "received" : "sending")), "both picks under way");
+  await reload();
+  network.rate = 0;
+  await pick("#files-input", unfinished);
+  await delivered(12);
+  const both = deliveries().slice(10);
+  report(both.every(isIntact) && both.flatMap((each) => each.files.map((file) => file.name)).sort().join() === "Big one.bin,Big two.bin,Small one.jpg,Small two.jpg",
+    "two picks", `after a reload: ${both.map((each) => each.files.map((file) => file.name).join(" + ")).join(", then ")}; intact`);
+  await untilView(isAllReceived, "the page to finish");
+
+  // Everything received, and only the page's last word lost with the reload.
+  network.isDoneLost = true;
+  await pick("#files-input", [makeFile("Last word.jpg", 3000)]);
+  await untilView((now) => now.headline === "Finishing", "the last word on its way");
+  await sleep(500);
+  const early = deliveries().length;
+  network.isDoneLost = false;
+  await reload();
+  delivery = await delivered(13);
+  report(early === 12 && isIntact(delivery) && delivery.files[0].name === "Last word.jpg", "last word", "said again after a reload, with nothing picked; intact");
+
   // Too big for the harness's 30 MB limit, and an expired link: plain words.
   await pick("#files-input", [makeFile("Too big.bin", 31 * MIB)]);
   const refused = await untilView((now) => newest(now).state === "failed", "the refusal");
@@ -272,7 +304,7 @@ try {
   report(/over the limit of 31(\.\d)? MB/.test(newest(refused).text) && wide <= 390, "refused", `"${newest(refused).text}"; an unknown link says it has expired; no sideways scrolling`);
 
   await sleep(500);
-  report(deliveries().length === 10 && errors.length === 0, "once", `${deliveries().length} deliveries for 10 selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
+  report(deliveries().length === 13 && errors.length === 0, "once", `${deliveries().length} deliveries for 13 selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
 } catch (error) {
   report(false, "run", String(error.stack ?? error));
 } finally {

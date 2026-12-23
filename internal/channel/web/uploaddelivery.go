@@ -180,7 +180,7 @@ func (s *uploadStore) pack(id string) error {
 			items = append(items, &uploadItem{ID: file.ID, Name: file.Path, Size: file.Size})
 		}
 	} else {
-		item, err := s.packZip(files)
+		item, err := s.packZip(selection, files)
 		if err != nil {
 			return err
 		}
@@ -202,7 +202,7 @@ func (s *uploadStore) pack(id string) error {
 	return nil
 }
 
-func (s *uploadStore) packZip(files []*uploadFile) (*uploadItem, error) {
+func (s *uploadStore) packZip(selection *uploadSelection, files []*uploadFile) (*uploadItem, error) {
 	free, err := s.diskFree(s.directory)
 	if err != nil {
 		return nil, err
@@ -219,6 +219,9 @@ func (s *uploadStore) packZip(files []*uploadFile) (*uploadItem, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	selection.zipPath = target.Name()
+	s.mu.Unlock()
 	err = s.writeZip(target, files)
 	if err == nil {
 		err = target.Sync()

@@ -629,6 +629,44 @@ func TestUploadKeepsRoomForAZipStillToCome(t *testing.T) {
 	u.offsetOf(other)
 }
 
+// The bytes of a zip that are written already are off the free space, so they
+// aren't kept free for it again.
+func TestUploadWhileAZipIsWrittenCountsItOnce(t *testing.T) {
+	u := newUploadTest(t, false)
+	first, second := testContent(3<<20), testContent(3<<20+1)
+	tickets := u.register(1, want("trip/a.bin", first), want("trip/b.bin", second))
+	u.upload(tickets[0].ID, first)
+	u.upload(tickets[1].ID, second)
+	u.done(1, tickets[0].ID, tickets[1].ID)
+
+	files := filepath.Join(u.c.uploads.directory, uploadFilesName)
+	storedBytes := func() (total int64) {
+		entries, _ := os.ReadDir(files)
+		for _, entry := range entries {
+			if info, err := entry.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return total
+	}
+	const spare = 10_000 // the zip's last few KB are still in memory
+	u.free.Store(uploadDiskFloor + 6<<20 + 1 + spare)
+	now, hasTried := u.c.uploads.now, false
+	u.c.uploads.now = func() time.Time { // called for each file that goes into the zip
+		if !hasTried && storedBytes() > 8<<20 {
+			hasTried = true
+			u.free.Add(-3 << 20) // the zip's first file
+			u.register2(want("later.bin", testContent(1000)))
+			u.refuseRegister(http.StatusInsufficientStorage, "no_space", want("big.bin", testContent(2*spare)))
+		}
+		return now()
+	}
+	u.deliver()
+	if !hasTried {
+		t.Fatal("nothing was registered while the zip was written")
+	}
+}
+
 // A list of files may take long on a weak network, and one that was cut is sent
 // again, not refused.
 func TestUploadSlowOrCutListIsNoRefusal(t *testing.T) {
@@ -908,7 +946,6 @@ func TestUploadRemove(t *testing.T) {
 	u.expect(response, answer, http.StatusConflict, "closed")
 }
 
-// Stop must not wait for an upload under way, and its bytes stay.
 func TestUploadRemoveThatCouldNotBeSavedCanBeRepeated(t *testing.T) {
 	u := newUploadTest(t, false)
 	id := u.register(1, want("a.bin", testContent(1000)))[0].ID
@@ -925,6 +962,7 @@ func TestUploadRemoveThatCouldNotBeSavedCanBeRepeated(t *testing.T) {
 	}
 }
 
+// Stop must not wait for an upload under way, and its bytes stay.
 func TestUploadStopEndsOpenPieces(t *testing.T) {
 	u := newUploadTest(t, false)
 	content := testContent(1000)

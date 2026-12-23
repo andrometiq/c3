@@ -100,6 +100,8 @@ type uploadSelection struct {
 	Missing   int                 `json:"missing,omitempty"`
 	Items     []*uploadItem       `json:"items,omitempty"` // what the session gets, once packed
 	MessageID int64               `json:"message_id,omitempty"`
+
+	zipPath string // of the zip being written, under the store's lock
 }
 
 // uploadFile is one file as the owner's browser sends it.
@@ -432,7 +434,11 @@ func (s *uploadStore) checkRoomLocked(selection *uploadSelection, files []*uploa
 			files = append(kept, files...)
 			continue
 		}
-		largestZip = max(largestZip, zipBytes(kept))
+		zipRemaining := zipBytes(kept)
+		if info, err := os.Stat(other.zipPath); err == nil { // being written: that much is off the free space already
+			zipRemaining -= info.Size()
+		}
+		largestZip = max(largestZip, zipRemaining)
 	}
 	largestZip = max(largestZip, zipBytes(files))
 	free, err := s.diskFree(s.directory)

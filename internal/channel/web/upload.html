@@ -106,7 +106,7 @@ a { color: var(--accent); font-weight: 650; }
   const files = []; // what the total counts: everything picked since nothing was under way
   const queue = []; // registered files no worker has yet
   const selections = [];
-  let interrupted = ''; // the selection a reload of this tab cut off; the next pick goes on with it
+  let interrupted = []; // the selections a reload of this tab cut off; the next pick goes on with the first
   let workers = 0;
   let pieceLimit = 4 * MIB; // halved for good when a proxy says 413
   let pieceSize = MIB; // a few seconds' worth: a proxy that buffers loses all of a cut piece, and a silent one shows sooner
@@ -291,6 +291,9 @@ a { color: var(--accent); font-weight: 650; }
 
   // ---- one selection ----
 
+  // isInterrupted: C3 may have files of it that this page doesn't know.
+  const newSelection = (id = newId(), isInterrupted = false) => ({ id, isInterrupted, files: [], removals: [], state: 'preparing' });
+
   // The same file picked again after a reload is known by its path, size and this hash of its ends. Not by its time:
   // phones give a new one with every pick. Without a secure page there is no hash, and so no resuming after a reload.
   async function fingerprint(source) {
@@ -316,9 +319,9 @@ a { color: var(--accent); font-weight: 650; }
       return;
     }
     if (!isBusy()) files.length = 0;
-    const selection = { id: interrupted || newId(), files: [], removals: [], state: 'preparing' };
-    interrupted = '';
-    selections.push(selection);
+    const [selection, ...others] = interrupted.length ? interrupted : [newSelection()];
+    interrupted = [];
+    selections.push(selection, ...others);
     selection.files = picked.map(({ source, path }) => ({ source, path, selection, state: 'preparing', offset: 0, inFlight: 0 }));
     files.push(...selection.files);
     byId('files').prepend(...selection.files.map(newRow)); // the newest on top, where they are seen
@@ -358,8 +361,10 @@ a { color: var(--accent); font-weight: 650; }
     } catch (error) {
       ready.forEach((file) => setState(file, 'failed', error.code));
     }
-    selection.state = 'sending';
-    finishSelection(selection);
+    for (const each of [selection, ...others]) { // the others only now: this one has taken over what goes on from them
+      each.state = 'sending';
+      finishSelection(each);
+    }
     startWorkers();
   }
 
@@ -372,7 +377,7 @@ a { color: var(--accent); font-weight: 650; }
     received.forEach((file) => { file.row.querySelector('.remove').hidden = true; });
     try {
       await Promise.all(selection.removals);
-      if (received.length) await persist((failures) => ask('POST', '/done', { selection: selection.id, files: received.map((file) => file.id) }, failures));
+      if (received.length || selection.isInterrupted) await persist((failures) => ask('POST', '/done', { selection: selection.id, files: received.map((file) => file.id) }, failures));
     } catch (error) {
       received.forEach((file) => { Object.assign(file, { state: 'failed', reason: error.code }); draw(file); });
     }
@@ -486,15 +491,15 @@ a { color: var(--accent); font-weight: 650; }
   }
   setInterval(() => { if (isBusy()) drawTotal(); }, 500);
 
-  // A reload loses the picked files, not what C3 has of them: remember what to ask for, and in this tab the selection, so
-  // that what C3 already received is delivered with the rest. Storage may be off.
+  // A reload loses the picked files, not what C3 has of them: remember what to ask for, and in this tab the selections,
+  // so that what C3 already received is delivered with the rest. Storage may be off.
   let remembered = '';
-  let rememberedId = '';
+  let rememberedIds = '';
   function remember(unfinished) {
-    const selectionId = selections.find((selection) => selection.state !== 'done')?.id ?? '';
-    if (selectionId !== rememberedId) {
-      rememberedId = selectionId;
-      try { if (selectionId) sessionStorage.setItem(`c3-upload:${LINK}`, selectionId); else sessionStorage.removeItem(`c3-upload:${LINK}`); } catch {}
+    const ids = JSON.stringify(selections.filter((selection) => selection.state !== 'done').map((selection) => selection.id));
+    if (ids !== rememberedIds) {
+      rememberedIds = ids;
+      try { sessionStorage.setItem(`c3-upload:${LINK}`, ids); } catch {}
     }
     const names = JSON.stringify(unfinished.slice(0, 3).map((file) => file.path).concat(unfinished.length > 3 ? [`${unfinished.length - 3} more`] : []));
     if (names === remembered) return;
@@ -504,9 +509,13 @@ a { color: var(--accent); font-weight: 650; }
   try {
     const names = JSON.parse(localStorage.getItem(`c3-upload:${LINK}`) || '[]');
     if (names.length) showNote(`Not finished yet: ${names.join(', ')}. Choose the same again and it carries on from where it stopped.`);
-    const selection = sessionStorage.getItem(`c3-upload:${LINK}`) || '';
-    if (names.length) interrupted = selection;
-    else if (selection) persist(() => ask('POST', '/done', { selection, files: [] })).catch(() => {}); // all received, only this was cut off
+    const cutOff = JSON.parse(sessionStorage.getItem(`c3-upload:${LINK}`) || '[]').map((id) => newSelection(id, true));
+    if (names.length) interrupted = cutOff;
+    else for (const selection of cutOff) { // all received, only the last word was cut off
+      selections.push(selection);
+      selection.state = 'sending';
+      finishSelection(selection);
+    }
   } catch {}
 
   let screenLock;
