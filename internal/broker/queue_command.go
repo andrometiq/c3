@@ -784,6 +784,9 @@ func renderDrainReply(res DrainResult, err error) string {
 	}
 	if res.FirstPreview != "" {
 		fmt.Fprintf(&sb, "\nfirst: %q", res.FirstPreview)
+		if res.FirstSender != "" {
+			sb.WriteString(" · " + res.FirstSender)
+		}
 	}
 	fmt.Fprintf(&sb, "\n«%s» now has %d queued", res.TargetName, res.TargetPending)
 	for _, w := range res.Warnings {

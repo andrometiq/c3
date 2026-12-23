@@ -530,17 +530,18 @@ func (b *Broker) gate(in *c3types.Inbound) GateDecision {
 	if w == nil {
 		return GateDrop
 	}
-	if body != w.Code {
-		if n, exhausted := b.Pairing.RecordWrongGroup(in.ChatID, w); exhausted {
-			log.Printf("pairing: group %d window CLOSED after %d wrong codes — possible brute-force; run /c3:pair again to re-arm", in.ChatID, n)
+	if !isOperator {
+		// Any local agent can get a code and have somebody in the group send it.
+		// From an operator's hand it needs no tap. A wrong one doesn't count
+		// either, or anybody in the group could close the window.
+		if body == w.Code && b.Pairing.firstOutsider(w) {
+			log.Printf("pairing: group %d: IGNORED the right code from user %d, who is no operator. An operator must send it as themselves, not as an anonymous admin", in.ChatID, in.Sender.UserID)
 		}
 		return GateDrop
 	}
-	if !isOperator {
-		// Any local agent can get a code and have somebody in the group send it.
-		// From an operator's hand it needs no tap.
-		if b.Pairing.firstOutsider(w) {
-			log.Printf("pairing: group %d: IGNORED the right code from user %d, who is no operator. An operator must send it as themselves, not as an anonymous admin", in.ChatID, in.Sender.UserID)
+	if body != w.Code {
+		if n, exhausted := b.Pairing.RecordWrongGroup(in.ChatID, w); exhausted {
+			log.Printf("pairing: group %d window CLOSED after %d wrong codes — possible brute-force; run /c3:pair again to re-arm", in.ChatID, n)
 		}
 		return GateDrop
 	}
@@ -548,6 +549,7 @@ func (b *Broker) gate(in *c3types.Inbound) GateDecision {
 		return GateDrop // pairing restarted while this inbound was evaluated
 	}
 	b.acceptGroupPair(in.ChatID, w.IsGuests, w.Code)
+	b.tellOwner(b.pairedGroupText(in.ChatID))
 	return GatePairConsumed
 }
 

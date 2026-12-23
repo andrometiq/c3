@@ -266,12 +266,17 @@ func TestAGroupsCodeCountsOnlyFromAnOperator(t *testing.T) {
 		if sent := ch.sendRepliesSnapshot(); len(sent) != 0 {
 			t.Fatalf("a tap was asked for: %+v", sent)
 		}
+		wrong := "0000"
+		if wrong == code {
+			wrong = "0001"
+		}
 		logged := captureLog(t, func() {
 			for i := range int64(pairMaxWrongCodes) {
 				for _, sender := range []int64{guestTestAsha, guestTestMember, anonymousAdmin} {
 					if got := b.Gate(messageFrom(group, sender, 10*i+sender, code)); got != GateDrop {
 						t.Fatalf("guests %v: the code from %d: %v", isGuests, sender, got)
 					}
+					b.Gate(messageFrom(group, sender, 5000+10*i+sender, wrong)) // nor do these close the window
 				}
 			}
 		})
@@ -283,6 +288,12 @@ func TestAGroupsCodeCountsOnlyFromAnOperator(t *testing.T) {
 		}
 		if mf := b.Mappings(); !mf.IsGroupAllowed(group) || mf.IsGuestGroup(group) != isGuests || b.Pairing.GroupWindow(group) != nil {
 			t.Fatalf("guests %v: allowlist %+v", isGuests, mf.Allowlist)
+		}
+		// An agent may have forgotten --guests, so the owner hears which kind it is.
+		waitUntil(t, "the line to the owner", func() bool { return len(ch.sendRepliesSnapshot()) == 1 })
+		kind := map[bool]string{true: "a guest group", false: "an ordinary group"}[isGuests]
+		if line := ch.sendRepliesSnapshot()[0]; line.ChatID != guestTestOwner || !strings.Contains(line.Text, "-300") || !strings.Contains(line.Text, kind) {
+			t.Fatalf("guests %v: told the owner %+v", isGuests, line)
 		}
 	}
 }
@@ -520,6 +531,7 @@ func TestGate_WrongCodes_ExhaustWindow(t *testing.T) {
 // A group window is limited independently of the DM window.
 func TestGate_WrongCodes_ExhaustGroupWindowIndependently(t *testing.T) {
 	b := pairingTestBroker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddAllowedUser(77) }) // only an operator's count
 	if _, err := b.Pairing.StartDM(); err != nil {
 		t.Fatal(err)
 	}

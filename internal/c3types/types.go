@@ -125,13 +125,20 @@ type Inbound struct {
 	// JSONL line without the key unmarshals to false, the correct reading.
 	Edited bool `json:"Edited,omitempty"`
 
-	// editedAt is for the gate only, so it is not part of the record.
+	// editedAt and editID are for the gate only, so not part of the record.
 	editedAt time.Time
+	editID   int64
 }
 
 // SetEdited marks in as an edit made at a time the provider gives; zero when
-// it gives none.
-func (in *Inbound) SetEdited(at time.Time) { in.Edited, in.editedAt = true, at }
+// it gives none. id is the provider's own for this edit.
+func (in *Inbound) SetEdited(at time.Time, id int64) {
+	in.Edited, in.editedAt, in.editID = true, at, id
+}
+
+// EditID tells one edit of a message from another, and is the same when the
+// provider sends the edit again.
+func (in *Inbound) EditID() int64 { return in.editID }
 
 // EditedAt is when the edit was made, or zero when nobody said.
 func (in *Inbound) EditedAt() time.Time { return in.editedAt }

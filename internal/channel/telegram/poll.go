@@ -1146,7 +1146,7 @@ func (c *Channel) dispatchMessage(updateID int64, msg *gotgbot.Message, edited b
 		if msg.EditDate != 0 {
 			at = time.Unix(msg.EditDate, 0)
 		}
-		in.SetEdited(at)
+		in.SetEdited(at, updateID)
 	}
 	kind := "text"
 	if len(in.Attachments) > 0 && in.Attachments[0].Kind != "" {

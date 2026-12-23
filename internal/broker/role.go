@@ -124,9 +124,7 @@ type guestCount struct {
 
 // guestMessage is one message, or one edit of it: each edit counts.
 type guestMessage struct {
-	chatID, messageID int64
-	editedAt          int64  // unix time
-	editedText        string // several edits can share a second
+	chatID, messageID, editID int64
 }
 
 // take says whether a guest's message may pass, and whether it is the first of
@@ -138,7 +136,7 @@ func (l *guestLimiter) take(in *c3types.Inbound) (isAllowed, isFirstOver bool) {
 	maps.DeleteFunc(l.minutes, func(_ guestMinute, count *guestCount) bool { return now.Sub(count.lastSeen) > time.Minute })
 	sentAt, message := in.Timestamp, guestMessage{chatID: in.ChatID, messageID: in.MessageID}
 	if in.Edited {
-		message.editedAt, message.editedText = in.EditedAt().Unix(), in.Text
+		message.editID = in.EditID()
 		if sentAt = in.EditedAt(); sentAt.IsZero() {
 			sentAt = now
 		}

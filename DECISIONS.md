@@ -30,7 +30,8 @@ first, and `setup pair dm` takes nobody new. Only while there is no operator at
 all is a code given without a tap, and its sender becomes the owner. A group's
 code needs no tap, because it counts only from an operator's own hand in that
 group; an anonymous admin can't be recognised, and without an operator no group
-is paired. An owner
+is paired. (`setup pair group --id` takes a chat id without a code, like an
+edit of `mappings.json`; C3 doesn't suggest it when a code stays away.) An owner
 who lost their account edits `mappings.json`; there is no other way in, because
 one would be open to every local agent too.
 The board page's empty connection allowlist belongs to the same work: a page

@@ -124,6 +124,8 @@ type DrainResult struct {
 	// FirstPreview is a short single-line preview of the OLDEST moved line, for
 	// the reply echo (mis-pick detection).
 	FirstPreview string
+	// FirstSender says whose words FirstPreview is, as /queue does.
+	FirstSender string
 	// TargetPending is the target's total pending count right after Step B —
 	// the "M total queued" the advisory quotes.
 	TargetPending int
@@ -334,6 +336,7 @@ func (b *Broker) Drain(spec DrainSpec) (DrainResult, error) {
 	res.WindowLo, res.WindowHi = lo, hi
 	res.Clamped = clamped
 	res.FirstPreview = b.markPreview(&captured[0], drainPreview(&captured[0]))
+	res.FirstSender = b.senderLabelWithRole(captured[0].Sender)
 	// Freeze immutable source-line IDs for both target presence and source
 	// removal. Empty IDs are legacy records: they may be copied, but are never
 	// guessed at during removal and never presence-skipped on retry.

@@ -472,6 +472,9 @@ func TestTheGateLearnsWhenAnEditWasMade(t *testing.T) {
 	if got := h.gated[1].EditedAt().Unix(); got != msg.Date+90 || h.gated[1].Timestamp.Unix() != msg.Date {
 		t.Errorf("edited at %d, sent at %v", got, h.gated[1].Timestamp)
 	}
+	if h.gated[1].EditID() != 2 || h.gated[2].EditID() != 3 {
+		t.Error("the gate can't tell one edit from another")
+	}
 	if !h.gated[0].EditedAt().IsZero() || !h.gated[2].EditedAt().IsZero() {
 		t.Error("a time was made up")
 	}

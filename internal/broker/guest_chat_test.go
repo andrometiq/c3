@@ -354,6 +354,8 @@ func TestGuestGroupPairing(t *testing.T) {
 		t.Fatalf("allowlist = %+v", mf.Allowlist)
 	}
 
+	waitUntil(t, "the line to the owner", func() bool { return len(ch.sendRepliesSnapshot()) == 1 })
+
 	// A group paired before has no code to wait for, so the owner is asked, and
 	// pairing it again the ordinary way doesn't bring the prompts back.
 	askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "group", ChatID: guestTestGroup})

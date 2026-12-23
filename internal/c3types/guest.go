@@ -57,6 +57,19 @@ func QuotesGuest(post string) bool {
 	return strings.Contains(post, "["+guestPrefix) || strings.Contains(post, "["+unknownSender)
 }
 
+// CutGuestLabel splits the label off a post that opens with one, so that
+// shortening the words keeps it.
+func CutGuestLabel(post string) (label, words string) {
+	if !strings.HasPrefix(post, "["+guestPrefix) && !strings.HasPrefix(post, "["+unknownSender) {
+		return "", post
+	}
+	label, words, isCut := strings.Cut(post, "] ")
+	if !isCut {
+		return "", post
+	}
+	return label + "] ", words
+}
+
 // MarkGuestQuote is MarkGuest for a guest's message that somebody quotes.
 func MarkGuestQuote(quoted ReplyContext, id, name string) *ReplyContext {
 	quoted.User.Guest = id

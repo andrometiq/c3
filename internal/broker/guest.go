@@ -437,6 +437,15 @@ func (b *Broker) acceptGuestPair(sender c3types.Sender, window *PairWindow) {
 	b.tellOwner("👤 " + window.GuestName + " is a guest now (" + who + "). Not the right person? c3-broker guest remove " + window.GuestKey)
 }
 
+// pairedGroupText says which kind of group was paired: its code doesn't, and an
+// agent may have forgotten --guests.
+func (b *Broker) pairedGroupText(chatID int64) string {
+	if b.Mappings().IsGuestGroup(chatID) {
+		return "👥 " + b.groupName(chatID) + " is a guest group now: its permission prompts and C3's notices come here."
+	}
+	return "👥 " + b.groupName(chatID) + " is an ordinary group now: everybody in it sees its permission prompts and C3's notices. For guests: c3-broker pair group " + formatInt64(chatID) + " --guests"
+}
+
 // tellOwner sends a line to the owner's private chat, if there is one, without
 // holding up its caller: Gate runs on the channel's poll loop.
 func (b *Broker) tellOwner(text string) {

@@ -607,6 +607,7 @@ func TestPairPoller_AGroupsCodeCountsOnlyFromAnOperator(t *testing.T) {
 	for i := range pairMaxWrongCodes {
 		for j, sender := range []int{namedGuest, stranger, anonymousAdmin} {
 			fmt.Fprintf(&others, `{"update_id":%d,"message":{"text":"4321","from":{"id":%d},"chat":{"id":-100200,"title":"Ops"}}},`, 10*i+j, sender)
+			fmt.Fprintf(&others, `{"update_id":%d,"message":{"text":"0000","from":{"id":%d},"chat":{"id":-100200,"title":"Ops"}}},`, 1000+10*i+j, sender)
 		}
 	}
 	others.WriteString(`{"update_id":500,"message":{"text":"4321","chat":{"id":-100200,"title":"Ops"}}}`) // no sender at all
@@ -657,6 +658,21 @@ func TestPairPoller_GroupSenderScoping(t *testing.T) {
 	}
 	if capture.ChatID != -100200 {
 		t.Errorf("capture.ChatID = %d, want -100200", capture.ChatID)
+	}
+}
+
+func TestPairPoller_AnOperatorsWrongCodesEndAGroupsWait(t *testing.T) {
+	var page []string
+	for i := range pairMaxWrongCodes {
+		page = append(page, fmt.Sprintf(`{"update_id":%d,"message":{"text":"%04d","from":{"id":42},"chat":{"id":-100200}}}`, i, i))
+	}
+	fake := &fakeBotAPI{t: t, responses: []string{`{"ok":true,"result":[` + strings.Join(page, ",") + `]}`, `{"ok":true,"result":[]}`}}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handler))
+	defer srv.Close()
+	p := newTestPoller(srv.URL, "4321", pairTargetGroup)
+	p.senderAllowed = pairedWithOwner(t).IsUserAllowed
+	if _, err := p.wait(time.Now().Add(300 * time.Millisecond)); err == nil || !strings.Contains(err.Error(), "too many wrong codes") {
+		t.Fatalf("wait = %v", err)
 	}
 }
 

@@ -206,32 +206,32 @@ func TestGuestLimitGoesByWhenAMessageWasSent(t *testing.T) { // a backlog after 
 func TestGuestEditsAreLimitedWithTheMessages(t *testing.T) {
 	b, ch := guestBroker(t)
 	minute := time.Date(2026, 5, 18, 12, 0, 0, 0, time.UTC)
-	gate := func(id int64, text string, editedAt time.Time) GateDecision {
-		in := messageFrom(guestTestGroup, guestTestAsha, id, text)
-		in.Timestamp = minute.Add(-24 * time.Hour) // an edit keeps the time of the message
-		if editedAt.IsZero() {
-			in.Timestamp = minute
-		} else {
-			in.SetEdited(editedAt)
-		}
+	edit := func(updateID int64, editedAt time.Time) GateDecision { // of the formatting only: the text stays
+		in := messageFrom(guestTestGroup, guestTestAsha, 500, "same")
+		in.Timestamp = minute.Add(-24 * time.Hour)
+		in.SetEdited(editedAt, updateID)
 		return b.Gate(in)
 	}
-	at := func(second int) time.Time { return minute.Add(time.Duration(second) * time.Second) }
-	for i := range guestMessagesPerMinute / 2 {
-		if gate(int64(i+1), "new", time.Time{}) != GateAllow || gate(500, fmt.Sprint("text ", i), at(i)) != GateAllow {
+	gate := func(id int64) GateDecision {
+		in := messageFrom(guestTestGroup, guestTestAsha, id, "new")
+		in.Timestamp = minute
+		return b.Gate(in)
+	}
+	second := func(n int64) time.Time { return minute.Add(time.Duration(n) * time.Second) }
+	for i := range int64(guestMessagesPerMinute / 2) {
+		if gate(i+1) != GateAllow || edit(i, second(i/5)) != GateAllow {
 			t.Fatalf("pair %d was dropped under the limit", i+1)
 		}
 	}
 	for what, got := range map[string]GateDecision{
-		"one more edit": gate(500, "again", at(30)), "an earlier text at another time": gate(500, "text 1", at(31)),
-		"another text in the same second": gate(500, "text x", at(1)), "a new message": gate(300, "new", time.Time{}),
+		"one more edit": edit(100, second(30)), "one in the same second": edit(101, second(1)), "a new message": gate(300),
 	} {
 		if got != GateDrop {
 			t.Errorf("%s over the limit = %v", what, got)
 		}
 	}
 	for range 2 { // Telegram sends an update again until C3 has stored it
-		if gate(500, "text 1", at(1)) != GateAllow || gate(1, "new", time.Time{}) != GateAllow {
+		if edit(1, second(0)) != GateAllow || gate(1) != GateAllow {
 			t.Error("what passed was dropped when it came again")
 		}
 	}
@@ -241,10 +241,12 @@ func TestGuestEditsAreLimitedWithTheMessages(t *testing.T) {
 func TestGuestLimitGoesByWhenAnEditWasMade(t *testing.T) {
 	b, _ := guestBroker(t)
 	sent := time.Now().Add(-24 * time.Hour)
+	updateID := int64(0)
 	edit := func(i int, editedAt time.Time) GateDecision {
 		in := messageFrom(guestTestGroup, guestTestAsha, 1, fmt.Sprint("text ", i))
 		in.Timestamp = sent
-		in.SetEdited(editedAt)
+		updateID++
+		in.SetEdited(editedAt, updateID)
 		return b.Gate(in)
 	}
 	for i := range 2 * guestMessagesPerMinute { // all come at once after C3 was off
@@ -580,6 +582,9 @@ func TestADrainPreviewOfAGuestsMessageHasNoTag(t *testing.T) {
 	res, err := b.Drain(drainSpec())
 	if err != nil || !strings.Contains(res.FirstPreview, "&lt;b>hi") {
 		t.Fatalf("preview = %q, %v", res.FirstPreview, err)
+	}
+	if answer := renderDrainReply(res, nil); !strings.Contains(answer, "guest @ben") {
+		t.Errorf("nothing says whose words these are: %s", answer)
 	}
 	moved := b.markGuest(drainPeekAll(t, b, drainDst())[0]) // in another chat it is the guest's still
 	if !strings.HasPrefix(moved.Text, benMark+"> ") || strings.Contains(moved.Text, "<b>") {

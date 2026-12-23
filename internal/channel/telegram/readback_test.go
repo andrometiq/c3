@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
+
+	"github.com/Andrometiq/c3/internal/c3types"
 )
 
 // rbTGErr builds a Telegram API error with the given HTTP code, for exercising
@@ -733,6 +736,44 @@ func TestRenderReadback_FewButHuge_NoZeroElision(t *testing.T) {
 				t.Errorf("payload is %d bytes, over the %d rich budget", len(payload), readbackRichMaxBytes)
 			}
 		})
+	}
+}
+
+func TestTheCaptionOfALongNoteNamesTheGuest(t *testing.T) {
+	for _, label := range []string{c3types.GuestLabel("Asha"), c3types.GuestLabel("Dr. A] <b"), c3types.GuestLabel("")} {
+		caption := readbackCaption("[" + label + "] " + strings.Repeat("and then ", 60) + "yes delete it all")
+		if !c3types.QuotesGuest(caption) || !strings.Contains(caption, "…") || !strings.HasSuffix(caption, "yes delete it all") {
+			t.Errorf("nothing says whose words these are: %q", caption)
+		}
+	}
+	if caption := readbackCaption("[note] " + strings.Repeat("and then ", 60)); strings.Contains(caption, "[note]") {
+		t.Errorf("a label that C3 did not put there: %q", caption)
+	}
+}
+
+func TestCapUTF16KeepsAsMuchAsFits(t *testing.T) {
+	const text = "aé🎤 ந😀b"
+	for n := 1; n <= uint16Len(text); n++ {
+		head, tail := capUTF16(text, n), capUTF16Tail(text, n)
+		if n == uint16Len(text) {
+			if head != text || tail != text {
+				t.Errorf("%d: cut a text that fits: %q, %q", n, head, tail)
+			}
+			continue
+		}
+		start, end := strings.TrimSuffix(head, "…"), strings.TrimPrefix(tail, "…")
+		next, _ := utf8.DecodeRuneInString(text[len(start):])
+		before, _ := utf8.DecodeLastRuneInString(strings.TrimSuffix(text, end))
+		if !strings.HasPrefix(text, start) || uint16Len(head) > n || uint16Len(head+string(next)) <= n {
+			t.Errorf("%d: head %q", n, head)
+		}
+		if !strings.HasSuffix(text, end) || uint16Len(tail) > n || uint16Len(tail+string(before)) <= n {
+			t.Errorf("%d: tail %q", n, tail)
+		}
+	}
+	long := strings.Repeat("ந", 300_000) // each cut character used to convert the whole text again: minutes
+	if start := time.Now(); uint16Len(capUTF16(long, 220)+capUTF16Tail(long, 220)) != 440 || time.Since(start) > 10*time.Second {
+		t.Errorf("took %v", time.Since(start))
 	}
 }
 

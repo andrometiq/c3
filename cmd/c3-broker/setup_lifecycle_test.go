@@ -445,6 +445,40 @@ func TestSetupPairDMNamesTheOwner(t *testing.T) {
 	}
 }
 
+// `guest remove` leaves the group under channels.telegram.groups, where the
+// repair of old configs finds it.
+func TestARemovedGuestGroupStaysOut(t *testing.T) {
+	sandboxSetupEnv(t)
+	restart := stopBrokerForControlledRestartFn
+	stopBrokerForControlledRestartFn = func() (bool, string) { return false, "" }
+	t.Cleanup(func() { stopBrokerForControlledRestartFn = restart })
+	mf := pairedWithOwner(t)
+	applyGroupPair(mf, "clients", -300, "Clients")
+	mf.AddGuestGroup(-300)
+	mf.RemoveAllowedGroup(-300)
+	writeTestMappings(t, mf)
+	if err := runSetupFinish(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTestMappings(t); got.IsGroupAllowed(-300) {
+		t.Fatalf("setup let it in again: %+v", got.Allowlist)
+	}
+}
+
+func TestSetupSaysWhenThePairedAccountIsNoOperator(t *testing.T) {
+	mf := pairedWithOwner(t)
+	if text := lostAccountText(mf); text != "" {
+		t.Errorf("the owner is an operator: %q", text)
+	}
+	mf.Allowlist.Users = []int64{43}
+	if repairAllowlist(mf); !strings.Contains(lostAccountText(mf), "42") || !strings.Contains(lostAccountText(mf), "docs/USAGE.md") {
+		t.Errorf("nothing says that 42 is shut out: %q", lostAccountText(mf))
+	}
+	if err := applyDMPair(pairedWithOwner(t), 777); err == nil || !strings.Contains(err.Error(), "docs/USAGE.md") {
+		t.Errorf("a refusal without the way back: %v", err)
+	}
+}
+
 func TestSetupPairGroupNeedsAnOperatorFirst(t *testing.T) {
 	for _, args := range [][]string{{"group", "--code", "4242", "--timeout-sec", "1"}, {"group", "--id", "-300"}} {
 		sandboxSetupEnv(t)
@@ -472,6 +506,9 @@ func TestSetupPairGroupTakesOnlyAnOperatorsCode(t *testing.T) {
 		err := runSetupPair([]string{"group", "--code", "4242", "--timeout-sec", "1"})
 		if (err == nil) != isPaired || readTestMappings(t).IsGroupAllowed(-300) != isPaired {
 			t.Errorf("the code from %d: %v", from, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "--id") {
+			t.Errorf("no code is the owner's no, and this tells an agent the way around it: %v", err)
 		}
 	}
 }

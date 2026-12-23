@@ -293,7 +293,11 @@ func runSetupInteractive() error {
 			}
 			fmt.Println("✓ repaired missing owner or allowlist entries for the configured DM/group (legacy config)")
 		}
-		fmt.Printf("✓ DM already paired: Telegram user id %d\n", progress.DMChatID)
+		if text := lostAccountText(mf); text != "" {
+			fmt.Fprintln(os.Stderr, text)
+		} else {
+			fmt.Printf("✓ DM already paired: Telegram user id %d\n", progress.DMChatID)
+		}
 	}
 
 	if needGroup {
@@ -562,7 +566,7 @@ func runSetupPair(args []string) error {
 		fmt.Printf("Send exactly `%s` in the group (bot added, Topics on) FROM YOUR PAIRED ACCOUNT, as yourself, not as an anonymous admin — codes from others are ignored. Waiting up to %ds...\n", pairCode, *timeoutSec)
 		capture, err := poller.wait(deadline)
 		if err != nil {
-			return fmt.Errorf("%w — usual causes: bot privacy mode still enabled (@BotFather → /setprivacy → Disable) or bot not in the group. Re-run for a fresh code, or record the id directly with `c3-broker setup pair group --id <chat_id>`", err)
+			return fmt.Errorf("%w — usual causes: bot privacy mode still enabled (@BotFather → /setprivacy → Disable) or bot not in the group. Re-run for a fresh code", err)
 		}
 		gname := *name
 		if gname == "" {
@@ -636,6 +640,10 @@ func runSetupFinish(args []string) error {
 			return err
 		}
 		fmt.Println("✓ repaired missing owner or allowlist entries for the configured DM/group (legacy config)")
+	}
+
+	if text := lostAccountText(mf); text != "" {
+		fmt.Fprintln(os.Stderr, text)
 	}
 
 	host := DetectHostCLI()
@@ -816,7 +824,7 @@ func applyBotToken(mf *mappings.MappingsFile, token string) {
 // there are operators and no known owner, one of them can be named.
 func applyDMPair(mf *mappings.MappingsFile, userID int64) error {
 	if owner, isKnown := mf.Owner(); isKnown && userID != owner {
-		return fmt.Errorf("not recorded: C3 already knows its owner, Telegram user id %d, and %d is somebody else — to give that account the same rights run `c3-broker pair dm`, which asks the owner on Telegram", owner, userID)
+		return fmt.Errorf("not recorded: C3 already knows its owner, Telegram user id %d, and %d is somebody else — to give that account the same rights run `c3-broker pair dm`, which asks the owner on Telegram; if the owner's account is lost, %s", owner, userID, lostAccountHint)
 	} else if !isKnown && len(mf.AllowlistOrEmpty().Users) > 0 && !mf.IsUserAllowed(userID) {
 		return fmt.Errorf("not recorded: C3 has operators but doesn't know which of them is the owner, and %d is not one of them — use the account of somebody on allowlist.users in mappings.json", userID)
 	}
@@ -851,7 +859,8 @@ func applyGroupPair(mf *mappings.MappingsFile, name string, chatID int64, title 
 // dropped-allowlist incident) can hold dm_chat_id/groups WITHOUT allowlist
 // entries — the default-deny inbound gate then drops everything while setup
 // reports the steps as done. applyDMPair/applyGroupPair only append missing
-// entries, so this never clobbers an intact config.
+// entries, so this never clobbers an intact config. A guest group is left alone:
+// `guest remove` takes it off allowlist.groups and keeps the rest.
 func repairAllowlist(mf *mappings.MappingsFile) bool {
 	cc := mf.Channels[telegramChannelName]
 	repaired := false
@@ -859,12 +868,25 @@ func repairAllowlist(mf *mappings.MappingsFile) bool {
 		repaired = applyDMPair(mf, cc.DMChatID) == nil
 	}
 	for name, g := range cc.Groups {
-		if g.ChatID != 0 && !mf.IsGroupAllowed(g.ChatID) {
+		if g.ChatID != 0 && !mf.IsGroupAllowed(g.ChatID) && !mf.IsGuestGroup(g.ChatID) {
 			applyGroupPair(mf, name, g.ChatID, g.Title)
 			repaired = true
 		}
 	}
 	return repaired
+}
+
+// lostAccountHint is the way back in for an owner whose account C3 doesn't let in.
+const lostAccountHint = "the owner puts the right one into mappings.json by hand: docs/USAGE.md, \"If you lose your Telegram account\""
+
+// lostAccountText says that the paired account is no operator, which
+// repairAllowlist doesn't change while others are; "" when it is one.
+func lostAccountText(mf *mappings.MappingsFile) string {
+	id := mf.Channels[telegramChannelName].DMChatID
+	if id == 0 || mf.IsUserAllowed(id) {
+		return ""
+	}
+	return fmt.Sprintf("warning: the paired Telegram user id %d is not on allowlist.users, so C3 drops everything it sends — %s", id, lostAccountHint)
 }
 
 // errIfNoOperator refuses to pair a group before the private chat: a group's
@@ -1132,11 +1154,17 @@ func (p *pairPoller) wait(deadline time.Time) (pairCapture, error) {
 			if !inScope {
 				continue
 			}
+			var fromID int64
+			if m.From != nil {
+				fromID = m.From.ID
+			}
+			isOutsider := p.target == pairTargetGroup && (p.senderAllowed == nil || !p.senderAllowed(fromID))
 			text := strings.TrimSpace(m.Text)
 			if text != p.code {
 				// Fail closed on repeated wrong 4-digit guesses in the
-				// watched chat type (non-code chatter doesn't count).
-				if isPairCode(text) {
+				// watched chat type (non-code chatter doesn't count, nor does
+				// an outsider in a group, whose right code wouldn't either).
+				if isPairCode(text) && !isOutsider {
 					wrongCodes++
 					if wrongCodes >= pairMaxWrongCodes {
 						return pairCapture{}, fmt.Errorf("too many wrong codes (%d) during the pairing window — aborting", wrongCodes)
@@ -1146,15 +1174,11 @@ func (p *pairPoller) wait(deadline time.Time) (pairCapture, error) {
 			}
 			switch p.target {
 			case pairTargetDM:
-				if m.From != nil && m.From.ID > 0 {
-					return pairCapture{UserID: m.From.ID, ChatID: m.Chat.ID}, nil
+				if fromID > 0 {
+					return pairCapture{UserID: fromID, ChatID: m.Chat.ID}, nil
 				}
 			case pairTargetGroup:
-				var fromID int64
-				if m.From != nil {
-					fromID = m.From.ID
-				}
-				if p.senderAllowed == nil || !p.senderAllowed(fromID) {
+				if isOutsider {
 					if !isOutsiderSaid {
 						fmt.Fprintf(p.warnWriter(), "  (ignored the group code from non-allowlisted sender %d — send it from the paired account, as yourself, not as an anonymous admin)\n", fromID)
 						isOutsiderSaid = true
@@ -1299,7 +1323,7 @@ func pairGroupInteractive(r *bufio.Reader, token string, senderAllowed func(int6
 		fmt.Println("  Usual causes: bot privacy mode still enabled (@BotFather → /setprivacy →")
 		fmt.Println("  Disable) or the bot isn't actually a member of the group.")
 	}
-	return pairCapture{}, errors.New("group pairing did not complete — re-run `c3-broker setup`, or run `c3-broker setup pair group --id <chat_id>`")
+	return pairCapture{}, errors.New("group pairing did not complete — re-run `c3-broker setup`")
 }
 
 // promptGroupName asks what to call the paired group in config. Default

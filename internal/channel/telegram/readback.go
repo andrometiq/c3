@@ -195,11 +195,14 @@ func capUTF16(s string, n int) string {
 	if uint16Len(s) <= n {
 		return s
 	}
-	runes := []rune(s)
-	for len(runes) > 0 && uint16Len(string(runes))+1 > n {
-		runes = runes[:len(runes)-1]
+	units, end := 1, 0 // 1 for the '…'
+	for i, r := range s {
+		if units += utf16.RuneLen(r); units > n {
+			end = i
+			break
+		}
 	}
-	return string(runes) + "…"
+	return s[:end] + "…"
 }
 
 // capUTF16Tail truncates s to at most n UTF-16 code units on rune boundaries,
@@ -212,11 +215,15 @@ func capUTF16Tail(s string, n int) string {
 	if uint16Len(s) <= n {
 		return s
 	}
-	runes := []rune(s)
-	for len(runes) > 0 && uint16Len(string(runes))+1 > n {
-		runes = runes[1:]
+	units, start := 1, len(s) // 1 for the '…'
+	for start > 0 {
+		r, size := utf8.DecodeLastRuneInString(s[:start])
+		if units += utf16.RuneLen(r); units > n {
+			break
+		}
+		start -= size
 	}
-	return "…" + string(runes)
+	return "…" + s[start:]
 }
 
 // capPreviewParts hard-caps the preview head (f3) and tail (l3) at
@@ -230,12 +237,14 @@ func capUTF16Tail(s string, n int) string {
 //
 // When more == 0 there is no elided middle or separate tail: f3 IS the whole
 // preview and its own last visible line, so it too keeps its END (leading '…')
-// rather than trailing off. Caps the UNescaped text so every assembly escapes
+// rather than trailing off, behind the label that says whose words they are, if
+// it has one. Caps the UNescaped text so every assembly escapes
 // once (entity-safe, like the caption); capUTF16/capUTF16Tail are no-ops when a
 // part already fits, so this never double-elides.
 func capPreviewParts(f3, l3 string, more int) (string, string) {
 	if more == 0 {
-		return capUTF16Tail(f3, readbackPreviewPartMaxU16), l3
+		label, words := c3types.CutGuestLabel(f3)
+		return label + capUTF16Tail(words, readbackPreviewPartMaxU16), l3
 	}
 	return capUTF16(f3, readbackPreviewPartMaxU16), capUTF16Tail(l3, readbackPreviewPartMaxU16)
 }
