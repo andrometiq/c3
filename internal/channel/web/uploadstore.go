@@ -405,26 +405,52 @@ func (s *uploadStore) register(linkID, selectionID string, sender c3types.Sender
 	if len(files) == 0 {
 		return tickets, nil
 	}
-	if err := s.checkRoomLocked(selection, files, isTaken, remaining, total); err != nil {
+	evict, err := s.checkRoomLocked(selection, files, isTaken, remaining, total)
+	if err != nil {
 		return nil, err
 	}
 
+	var createdZero []string
 	for _, file := range files {
-		if file.Size == 0 {
+		if file.Size == 0 && !isTaken[file] {
 			if err := os.WriteFile(s.filePath(file.ID), nil, 0o600); err != nil {
+				for _, id := range createdZero {
+					_ = removeIfPresent(s.filePath(id))
+				}
 				return nil, err
 			}
+			createdZero = append(createdZero, file.ID)
 		}
 	}
-	if selection == nil {
+	wasNew := selection == nil
+	var prevSelection uploadSelection
+	if !wasNew {
+		prevSelection = *selection
+	} else {
 		selection = &uploadSelection{Link: linkID, Route: link.Route, Stage: uploadOpen}
 		s.state.Selections[selectionID] = selection
 	}
+	type selectionSnapshot struct {
+		selection *uploadSelection
+		files     []*uploadFile
+	}
+	var otherSnapshots map[string]selectionSnapshot
 	for id, other := range s.state.Selections {
 		if other.Stage != uploadOpen {
 			continue
 		}
-		other.Files = keepUploadFiles(other.Files, func(file *uploadFile) bool { return !isTaken[file] })
+		before := other.Files
+		kept := keepUploadFiles(before, func(file *uploadFile) bool { return !isTaken[file] })
+		if len(kept) == len(before) {
+			continue
+		}
+		if other != selection {
+			if otherSnapshots == nil {
+				otherSnapshots = make(map[string]selectionSnapshot)
+			}
+			otherSnapshots[id] = selectionSnapshot{selection: other, files: before}
+		}
+		other.Files = kept
 		if len(other.Files) == 0 && other != selection {
 			delete(s.state.Selections, id)
 		}
@@ -442,11 +468,33 @@ func (s *uploadStore) register(linkID, selectionID string, sender c3types.Sender
 		replaced = append(replaced, file)
 		return false
 	})
+	now := s.now()
 	selection.Files = append(selection.Files, files...)
 	selection.Sender = sender
-	selection.Progress = s.now()
+	selection.Progress = now
+	for _, item := range evict {
+		item.Removed = now
+	}
 	if err := s.saveLocked(); err != nil {
+		for _, item := range evict {
+			item.Removed = time.Time{}
+		}
+		if wasNew {
+			delete(s.state.Selections, selectionID)
+		} else {
+			*selection = prevSelection
+		}
+		for id, snapshot := range otherSnapshots {
+			snapshot.selection.Files = snapshot.files
+			s.state.Selections[id] = snapshot.selection
+		}
+		for _, id := range createdZero {
+			_ = removeIfPresent(s.filePath(id))
+		}
 		return nil, err
+	}
+	for _, item := range evict {
+		s.unlinkItemLocked(item)
 	}
 	for _, file := range replaced {
 		_ = removeIfPresent(s.filePath(file.ID))
@@ -469,9 +517,9 @@ func keepUploadFiles(files []*uploadFile, isKept func(*uploadFile) bool) []*uplo
 // selection that becomes a zip needs its size twice until it is packed. Other
 // uploads count with what they still need. selection is the one files join, if
 // it exists already.
-func (s *uploadStore) checkRoomLocked(selection *uploadSelection, files []*uploadFile, isTaken map[*uploadFile]bool, remaining, total int64) error {
+func (s *uploadStore) checkRoomLocked(selection *uploadSelection, files []*uploadFile, isTaken map[*uploadFile]bool, remaining, total int64) ([]*uploadItem, error) {
 	if total > s.maxTotal {
-		return errUploadTooBig
+		return nil, errUploadTooBig
 	}
 	var largestZip int64 // zips are packed one at a time, and each makes room for the next
 	for _, other := range s.state.Selections {
@@ -496,15 +544,16 @@ func (s *uploadStore) checkRoomLocked(selection *uploadSelection, files []*uploa
 	largestZip = max(largestZip, zipBytes(files))
 	free, err := s.diskFree(s.directory)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if free-uploadDiskFloor < remaining+largestZip {
-		return errUploadDiskFull
+		return nil, errUploadDiskFull
 	}
-	if !s.makeRoomLocked(remaining) {
-		return errUploadStoreFull
+	evict, ok := s.roomPlanLocked(remaining)
+	if !ok {
+		return nil, errUploadStoreFull
 	}
-	return nil
+	return evict, nil
 }
 
 // take makes the caller the file's one writer, ending the request that was.

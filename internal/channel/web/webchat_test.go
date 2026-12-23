@@ -153,6 +153,169 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
+func TestReplayedReplyClearsDriveAndHandsFreeThinkingWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	page, err := pages.ReadFile("page.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlers := regexp.MustCompile(`(?s)  function handleHandsFreeReply\(data\) \{.*?  function refreshAudioWait\(\)`).Find(page)
+	if handlers == nil {
+		t.Fatal("could not extract handleHandsFreeReply and handleDriveReply from page.html")
+	}
+	src := strings.TrimSuffix(string(handlers), "  function refreshAudioWait()")
+	script := `
+const REPLY_TIMEOUT_MS = 90000;
+let handsFreeEnabled = false, state = 'thinking', awaitingMessageID = 0, activeReplyID = 0;
+let voiceEnabled = false, driveMuted = false, replyTimer = 123, lateAudioUntil = 0;
+let clearedTimers = [], refreshed = 0, notices = [], resets = 0;
+const window = { clearTimeout(id) { clearedTimers.push(id); } };
+const normaliseDocumentAttachment = (a) => a || null;
+const resetReplyTracking = () => { resets++; awaitingMessageID = 0; activeReplyID = 0; };
+const setState = (next) => { state = next; };
+const localNotice = (n) => { notices.push(n); };
+const refreshAudioWait = () => { refreshed++; };
+
+` + src + `
+
+// 1. Drive mode, muted/voice off, reply arrives as SSE replay after brief disconnect.
+handsFreeEnabled = false; state = 'thinking'; awaitingMessageID = 10; activeReplyID = 0; voiceEnabled = false; driveMuted = false; replyTimer = 1;
+handleDriveReply({ message_id: 11, reply_to: 10, text: 'done', replay: true });
+const driveState = state;
+
+// 2. Hands-free mode, muted, reply arrives as SSE replay after brief disconnect.
+handsFreeEnabled = true; state = 'thinking'; awaitingMessageID = 20; activeReplyID = 0; voiceEnabled = true; driveMuted = true; replyTimer = 2;
+handleHandsFreeReply({ message_id: 21, reply_to: 20, text: 'done', replay: true });
+const hfState = state;
+
+// 3. Drive mode, voice on, reply arrives as SSE replay -> sets activeReplyID and waits briefly for audio.
+handsFreeEnabled = false; state = 'thinking'; awaitingMessageID = 30; activeReplyID = 0; voiceEnabled = true; driveMuted = false; replyTimer = 3;
+handleDriveReply({ message_id: 31, reply_to: 30, text: 'spoken', replay: true });
+const driveAudioReplyID = activeReplyID;
+
+// 4. Drive mode, document attachment arrives as SSE replay -> leaves thinking immediately.
+handsFreeEnabled = false; state = 'thinking'; awaitingMessageID = 40; activeReplyID = 0; voiceEnabled = true; driveMuted = false; replyTimer = 4;
+handleDriveReply({ message_id: 41, reply_to: 40, attachment: { kind: 'file' }, replay: true });
+const driveDocState = state;
+
+process.stdout.write(JSON.stringify({ driveState, hfState, driveAudioReplyID, refreshed, driveDocState }));
+`
+	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, output)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("decode %s: %v", output, err)
+	}
+	if got["driveState"] != "idle" || got["hfState"] != "listening" || got["driveAudioReplyID"] != float64(31) || got["refreshed"] != float64(1) || got["driveDocState"] != "idle" {
+		t.Fatalf("replayed replies left UI stuck in thinking: %v", got)
+	}
+}
+
+func TestPushToTalkStopsWhenAudioTrackEndsWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	page, err := pages.ReadFile("page.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := regexp.MustCompile(`(?s)  function stopRecording\(discard, refuse, cancelNotice, saveAsDraft\) \{.*?  // sendRecordingPart sends`).Find(page)
+	if block == nil {
+		t.Fatal("could not extract stopRecording/startRecording from page.html")
+	}
+	src := strings.TrimSuffix(string(block), "  // sendRecordingPart sends")
+	script := `
+const VOICE_PART_MS = 300000;
+const MEDIA_RECORDER_TIMESLICE_MS = 250;
+let recording = null, recordingStarting = false;
+let preserveRecordingWhenStarted = '', drivePendingRecordingAction = '';
+let handsFreeEnabled = false, held = false, state = 'idle';
+const micButton = { disabled: false, textContent: '', setAttribute() {} };
+const handsFreeButton = { disabled: false };
+const setState = (s) => { state = s; };
+const setVoiceStatus = () => {};
+const setDriveLocked = () => {};
+const finishVoiceUpload = () => {};
+const recorderMimeType = () => 'audio/webm';
+const formatDuration = () => '0:00';
+const driveIsHeld = () => held;
+const uploadRecordingPart = () => {};
+const finishRecording = () => {};
+const failRecordingPart = () => {};
+const sendRecordingPart = () => {};
+const timers = new Map();
+let nextTimer = 1;
+const window = {
+  setInterval(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
+  clearInterval(id) { timers.delete(id); },
+  setTimeout(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
+};
+
+let lastTrack = null;
+let stopCalls = 0;
+class MediaRecorder {
+  constructor() { this.state = 'inactive'; this.listeners = new Map(); }
+  addEventListener(ev, fn) { this.listeners.set(ev, fn); }
+  start() { this.state = 'recording'; }
+  stop() { stopCalls++; this.state = 'inactive'; }
+}
+const navigator = {
+  mediaDevices: {
+    async getUserMedia() {
+      const listeners = new Map();
+      lastTrack = {
+        addEventListener(ev, fn) { listeners.set(ev, fn); },
+        stop() {},
+        fire(ev) { listeners.get(ev)?.(); },
+      };
+      return {
+        getAudioTracks: () => [lastTrack],
+        getTracks: () => [lastTrack],
+      };
+    },
+  },
+};
+
+` + src + `
+
+(async () => {
+  // 1. Chat push-to-talk: track ends -> stops recording (refuse=false).
+  await startRecording('chat');
+  const chatTrack = lastTrack;
+  const chatRec = recording;
+  chatTrack.fire('ended');
+  const chatStopped = stopCalls === 1 && chatRec.recorder.state === 'inactive' && chatRec.refuse === false && timers.size === 0;
+
+  // 2. Drive push-to-talk while held: track ends -> stops recording with refuse=true.
+  recording = null; held = true;
+  await startRecording('drive');
+  const driveTrack = lastTrack;
+  const driveRec = recording;
+  driveTrack.fire('ended');
+  const driveStopped = stopCalls === 2 && driveRec.recorder.state === 'inactive' && driveRec.refuse === true && timers.size === 0;
+
+  process.stdout.write(JSON.stringify({ chatStopped, driveStopped, stopCalls }));
+})();
+`
+	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, output)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("decode %s: %v", output, err)
+	}
+	if got["chatStopped"] != true || got["driveStopped"] != true {
+		t.Fatalf("push-to-talk ignored audio track ended: %v", got)
+	}
+}
+
 // webChatHarnessHost plays the broker at Emit, the boundary the broker
 // proves: each voice note gets the broker's STT readback (a transcript naming
 // its size) or, once asked, its no-speech status, then every message but a

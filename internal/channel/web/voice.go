@@ -79,6 +79,13 @@ func (c *Channel) handleVoiceNote(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errVoiceDecode):
 		writeSendError(w, http.StatusUnprocessableEntity, errVoiceDecode.Error())
 		return
+	case errors.Is(err, context.DeadlineExceeded):
+		if c.host != nil {
+			c.host.Logf("web: voice-note transcode timed out: %v", err)
+		}
+		w.Header().Set("Retry-After", "2")
+		writeSendError(w, http.StatusServiceUnavailable, "voice upload timed out")
+		return
 	case err != nil:
 		if c.host != nil {
 			c.host.Logf("web: voice-note storage failed: %v", err)
@@ -355,7 +362,14 @@ func (c *Channel) storeVoice(parent context.Context, mediaType string, body []by
 		if c.host != nil {
 			c.host.Logf("web: ffmpeg rejected voice note: %v (%s)", runErr, strings.TrimSpace(string(output)))
 		}
-		return "", 0, 0, errVoiceDecode
+		var exitErr *exec.ExitError
+		if ctx.Err() == nil && errors.As(runErr, &exitErr) && exitErr.Exited() && !isDiskFullOutput(output) {
+			return "", 0, 0, errVoiceDecode
+		}
+		if ctx.Err() != nil {
+			return "", 0, 0, fmt.Errorf("ffmpeg transcode: %w", ctx.Err())
+		}
+		return "", 0, 0, fmt.Errorf("ffmpeg transcode: %w", runErr)
 	}
 	if err := os.Chmod(outputPath, 0o600); err != nil {
 		_ = os.Remove(inputPath)
@@ -372,6 +386,11 @@ func (c *Channel) storeVoice(parent context.Context, mediaType string, body []by
 		return "", 0, 0, err
 	}
 	return fileID, info.Size(), probeVoiceDuration(outputPath), nil
+}
+
+func isDiskFullOutput(output []byte) bool {
+	text := strings.ToLower(string(output))
+	return strings.Contains(text, "no space left on device") || strings.Contains(text, "disk quota exceeded")
 }
 
 func voiceExtension(mediaType string) string {

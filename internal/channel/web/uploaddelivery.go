@@ -389,15 +389,19 @@ func (s *uploadStore) dropLocked(selection *uploadSelection) {
 	}
 }
 
-func (s *uploadStore) removeItemLocked(item *uploadItem) {
-	item.Removed = s.now()
+func (s *uploadStore) unlinkItemLocked(item *uploadItem) {
 	s.logRemoval(removeIfPresent(s.filePath(item.ID)))
 	s.logRemoval(removeIfPresent(s.cachePath(item)))
 }
 
-// makeRoomLocked removes fetched files, oldest first, until needed more bytes fit
-// in the total. When they can't fit it removes none and says false.
-func (s *uploadStore) makeRoomLocked(needed int64) bool {
+func (s *uploadStore) removeItemLocked(item *uploadItem) {
+	item.Removed = s.now()
+	s.unlinkItemLocked(item)
+}
+
+// roomPlanLocked returns fetched files, oldest first, whose removal makes room
+// for needed more bytes in the total, without removing them yet.
+func (s *uploadStore) roomPlanLocked(needed int64) ([]*uploadItem, bool) {
 	excess := needed - s.maxTotal
 	var fetched []*uploadItem
 	var fetchedBytes int64
@@ -419,15 +423,29 @@ func (s *uploadStore) makeRoomLocked(needed int64) bool {
 		}
 	}
 	if excess > fetchedBytes {
-		return false
+		return nil, false
 	}
 	sort.Slice(fetched, func(a, b int) bool { return fetched[a].Fetched.Before(fetched[b].Fetched) })
+	var evict []*uploadItem
 	for _, item := range fetched {
 		if excess <= 0 {
 			break
 		}
-		s.removeItemLocked(item)
+		evict = append(evict, item)
 		excess -= item.Size
+	}
+	return evict, true
+}
+
+// makeRoomLocked removes fetched files, oldest first, until needed more bytes fit
+// in the total. When they can't fit it removes none and says false.
+func (s *uploadStore) makeRoomLocked(needed int64) bool {
+	evict, ok := s.roomPlanLocked(needed)
+	if !ok {
+		return false
+	}
+	for _, item := range evict {
+		s.removeItemLocked(item)
 	}
 	return true
 }

@@ -921,6 +921,72 @@ func TestStartListenerWarningsValidationAndSeed(t *testing.T) {
 		}
 	})
 
+	t.Run("ipv6 loopback, non-loopback HTTP, and default ports match sameOrigin", func(t *testing.T) {
+		startAt := func(t *testing.T, cfg Config) *Channel {
+			t.Helper()
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			host := &fakeHost{webConfig: cfg, telegram: telegramConfig{MasterUserID: 42, DMChatID: 42}, registered: true, allowed: true}
+			c := New()
+			c.listenFunc = func(_, address string) (net.Listener, error) {
+				resolved, err := net.ResolveTCPAddr("tcp", address)
+				if err != nil {
+					return nil, err
+				}
+				return &fakeListener{address: resolved, done: make(chan struct{})}, nil
+			}
+			if err := c.Start(context.Background(), host); err != nil {
+				t.Fatalf("Start(%+v): %v", cfg, err)
+			}
+			t.Cleanup(func() { _ = c.Stop() })
+			return c
+		}
+
+		ipv6 := startAt(t, Config{Listen: "[::1]:8371"})
+		r := request(http.MethodPost, "/auth", "", nil, false)
+		r.Header.Set("Origin", "http://[::1]:8371")
+		if !ipv6.sameOrigin(r) {
+			t.Fatalf("ipv6 loopback origin rejected; allowed=%v", ipv6.allowedOrigin)
+		}
+
+		lan := startAt(t, Config{Listen: "198.51.100.5:8371"})
+		r = request(http.MethodPost, "/auth", "", nil, false)
+		r.Header.Set("Origin", "http://198.51.100.5:8371")
+		if !lan.sameOrigin(r) {
+			t.Fatalf("non-loopback HTTP origin rejected; allowed=%v", lan.allowedOrigin)
+		}
+
+		http80 := startAt(t, Config{Listen: "127.0.0.1:80"})
+		for _, origin := range []string{"http://127.0.0.1", "http://localhost", "http://[::1]"} {
+			r = request(http.MethodPost, "/send", "", nil, false)
+			r.Header.Set("Origin", origin)
+			if !http80.sameOrigin(r) {
+				t.Fatalf("port-80 origin %q rejected; allowed=%v", origin, http80.allowedOrigin)
+			}
+		}
+
+		https443 := startAt(t, Config{Listen: "127.0.0.1:443", PublicURL: "https://127.0.0.1:443", TLS: true})
+		for _, origin := range []string{"https://127.0.0.1", "https://localhost", "https://[::1]"} {
+			r = request(http.MethodPost, "/send", "", nil, false)
+			r.Header.Set("Origin", origin)
+			if !https443.sameOrigin(r) {
+				t.Fatalf("port-443 origin %q rejected; allowed=%v", origin, https443.allowedOrigin)
+			}
+		}
+		shellReq := request(http.MethodGet, "/board/demo", "", nil, false)
+		shellReq.Host = "localhost"
+		shellReq.TLS = &tls.ConnectionState{}
+		if got := https443.requestOrigin(shellReq); got != "https://localhost" {
+			t.Fatalf("requestOrigin for https://localhost = %q, want https://localhost", got)
+		}
+
+		if got := normalizeOrigin("https://[::1]:443"); got != "https://[::1]" {
+			t.Fatalf("normalizeOrigin ipv6 :443 = %q", got)
+		}
+		if got := normalizeOrigin("http://chat.example:443"); got != "http://chat.example:443" {
+			t.Fatalf("normalizeOrigin http :443 = %q", got)
+		}
+	})
+
 	for _, config := range []Config{
 		{PublicURL: "http://device.example"},
 		{PublicURL: "https://device.example/path"},
@@ -1106,7 +1172,7 @@ func TestHandsFreePageStateMachineRules(t *testing.T) {
 	}
 	text := string(page)
 	for _, rule := range []string{
-		"if (!handsFreeEnabled || state !== 'thinking' || data.replay || !awaitingMessageID || activeReplyID) return;",
+		"if (!handsFreeEnabled || state !== 'thinking' || !awaitingMessageID || activeReplyID) return;",
 		"const replyTo = Number(data.reply_to || 0);",
 		"if (replyTo !== 0 && replyTo !== awaitingMessageID) return;",
 		"if (handsFreeEnabled && awaitingMessageID && !activeReplyID && state === 'listening') setState('thinking');",

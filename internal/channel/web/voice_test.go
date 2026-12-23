@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"math"
@@ -129,6 +130,77 @@ func TestVoiceNoteSharesClientIDConflictStoreWithText(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(directory, "voice")); !os.IsNotExist(err) {
 		t.Fatalf("conflicting voice created storage: %v", err)
 	}
+}
+
+func TestStoreVoiceClassifiesFFmpegErrors(t *testing.T) {
+	writeFakeFFmpeg := func(t *testing.T, script string) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+	}
+
+	postWithCtx := func(ctx context.Context, c *Channel, cookie *http.Cookie, clientID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/voice-note", bytes.NewReader([]byte("audio"))).WithContext(ctx)
+		req.AddCookie(cookie)
+		req.Header.Set("Origin", "http://127.0.0.1:8371")
+		req.Header.Set("Content-Type", "audio/webm")
+		req.Header.Set("X-Client-Id", clientID)
+		rec := httptest.NewRecorder()
+		c.routes().ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("missing ffmpeg is 500 not 422", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		c, _, cookie, _ := voiceTestChannel(t)
+		res := voiceRequest(c, cookie, []byte("audio"), "audio/webm", "missing-ffmpeg", true)
+		if res.Code != http.StatusInternalServerError {
+			t.Fatalf("missing ffmpeg status=%d body=%q, want 500", res.Code, res.Body.String())
+		}
+	})
+
+	t.Run("timeout is 503 not 422", func(t *testing.T) {
+		writeFakeFFmpeg(t, "exit 1")
+		c, _, cookie, _ := voiceTestChannel(t)
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		res := postWithCtx(ctx, c, cookie, "timed-out")
+		if res.Code != http.StatusServiceUnavailable {
+			t.Fatalf("timed-out transcode status=%d body=%q, want 503", res.Code, res.Body.String())
+		}
+	})
+
+	t.Run("cancelled request is 500 not 422", func(t *testing.T) {
+		writeFakeFFmpeg(t, "exit 1")
+		c, _, cookie, _ := voiceTestChannel(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		res := postWithCtx(ctx, c, cookie, "cancelled")
+		if res.Code != http.StatusInternalServerError {
+			t.Fatalf("cancelled transcode status=%d body=%q, want 500", res.Code, res.Body.String())
+		}
+	})
+
+	t.Run("no space left on device is 500 not 422", func(t *testing.T) {
+		writeFakeFFmpeg(t, `echo "av_interleaved_write_frame(): No space left on device" >&2; exit 1`)
+		c, _, cookie, _ := voiceTestChannel(t)
+		res := voiceRequest(c, cookie, []byte("audio"), "audio/webm", "enospc", true)
+		if res.Code != http.StatusInternalServerError {
+			t.Fatalf("enospc transcode status=%d body=%q, want 500", res.Code, res.Body.String())
+		}
+	})
+
+	t.Run("corrupt audio stays 422", func(t *testing.T) {
+		writeFakeFFmpeg(t, `echo "Invalid data found when processing input" >&2; exit 1`)
+		c, _, cookie, _ := voiceTestChannel(t)
+		res := voiceRequest(c, cookie, []byte("not audio"), "audio/webm", "corrupt", true)
+		if res.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("corrupt audio status=%d body=%q, want 422", res.Code, res.Body.String())
+		}
+	})
 }
 
 func TestVoiceNoteAcceptsWAVIsIdempotentAndPrunes(t *testing.T) {

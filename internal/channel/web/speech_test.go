@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 )
 
 func postSpeak(c *Channel, cookie *http.Cookie, body string, withOrigin bool) *httptest.ResponseRecorder {
@@ -417,5 +419,111 @@ func TestSpeechConcurrencyAndQueueBound(t *testing.T) {
 	})
 	if maximum.Load() > speechConcurrency || !strings.Contains(host.logText(), "speech queue full") {
 		t.Fatalf("maximum/log=%d/%q", maximum.Load(), host.logText())
+	}
+}
+
+func TestStopUnblocksQueuedSpeakHandlers(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	host := newFakeBoardHost()
+	started := make(chan struct{}, 4)
+	host.synthesize = func(ctx context.Context, _ c3types.SpeechRequest) (c3types.SpeechResult, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return c3types.SpeechResult{}, ctx.Err()
+	}
+
+	c := New()
+	c.stopTimeout = time.Second
+	listener := newMemoryListener()
+	c.listenFunc = func(_, _ string) (net.Listener, error) { return listener, nil }
+	if err := c.Start(context.Background(), host); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := c.board.Start(context.Background(), host); err != nil {
+		t.Fatalf("board.Start: %v", err)
+	}
+	defer c.board.Stop()
+
+	cookieValue, err := c.createSession(loginToken{userID: 42, username: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: cookieValue}
+
+	var ids [3]int64
+	for i := range ids {
+		id, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: fmt.Sprintf("reply %d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = id
+	}
+	board, _, err := c.board.CreateBoard("plan", testOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boardMsgID, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: board.Number, Text: "board reply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	transport := &http.Transport{DialContext: listener.DialContext}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+
+	launch := func(path, body string) <-chan int {
+		status := make(chan int, 1)
+		go func() {
+			req, err := http.NewRequest(http.MethodPost, "http://"+c.listen+path, strings.NewReader(body))
+			if err != nil {
+				status <- -1
+				return
+			}
+			req.AddCookie(cookie)
+			req.Header.Set("Origin", "http://"+c.listen)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := client.Do(req)
+			if err != nil {
+				status <- -2
+				return
+			}
+			resp.Body.Close()
+			status <- resp.StatusCode
+		}()
+		return status
+	}
+
+	active1 := launch("/speak", fmt.Sprintf(`{"message_id":%d}`, ids[0]))
+	active2 := launch("/speak", fmt.Sprintf(`{"message_id":%d}`, ids[1]))
+	for range speechConcurrency {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("active speech jobs did not start")
+		}
+	}
+
+	queuedWeb := launch("/speak", fmt.Sprintf(`{"message_id":%d}`, ids[2]))
+	queuedBoard := launch("/board/plan/speak", fmt.Sprintf(`{"id":%d}`, boardMsgID))
+	waitFor(t, func() bool {
+		c.speechMu.Lock()
+		defer c.speechMu.Unlock()
+		return len(c.speechQueue) == 2
+	})
+
+	if err := c.Stop(); err != nil {
+		t.Fatalf("Stop() hung on queued speak handlers: %v", err)
+	}
+	for name, ch := range map[string]<-chan int{
+		"active1": active1, "active2": active2, "queuedWeb": queuedWeb, "queuedBoard": queuedBoard,
+	} {
+		select {
+		case code := <-ch:
+			if code != http.StatusServiceUnavailable {
+				t.Errorf("%s status = %d, want 503", name, code)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s handler did not finish after Stop", name)
+		}
 	}
 }

@@ -1095,6 +1095,75 @@ func TestUploadRemoveThatCouldNotBeSavedCanBeRepeated(t *testing.T) {
 	}
 }
 
+func TestUploadRegisterSaveFailureRollsBackStateAndFiles(t *testing.T) {
+	u := newUploadTest(t, false)
+	u.c.uploads.maxTotal = 1500
+
+	oldContent := testContent(1000)
+	oldID := u.register(1, want("old.bin", oldContent))[0].ID
+	u.upload(oldID, oldContent)
+	u.done(1, oldID)
+	u.deliver()
+	if got := u.fetch(oldID); !bytes.Equal(got, oldContent) {
+		t.Fatal("initial fetch mismatch")
+	}
+
+	otherContent := testContent(200)
+	otherID := u.register(2, want("other.bin", otherContent))[0].ID
+	u.upload(otherID, otherContent)
+
+	filesDir := filepath.Join(u.c.uploads.directory, uploadFilesName)
+	beforeEntries, err := os.ReadDir(filesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Make the upload root read-only so state.json fails to save while files/ stays writable.
+	dir := u.c.uploads.directory
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	body, _ := json.Marshal(map[string]any{
+		"selection": selectionID(3),
+		"files": []uploadWanted{
+			want("other.bin", otherContent),
+			want("empty.bin", nil),
+			want("big.bin", testContent(900)),
+		},
+	})
+	response, answer := u.send("POST", u.link+"/files", bytes.NewReader(body))
+	u.expect(response, answer, http.StatusInternalServerError, "unavailable")
+
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fetched file must not have been evicted or unlinked.
+	if got := u.fetch(oldID); !bytes.Equal(got, oldContent) {
+		t.Fatal("fetched file changed or vanished after failed register")
+	}
+	// Other selection must still exist and accept /done.
+	if received, missing := u.done(2, otherID); received != 1 || missing != 0 {
+		t.Fatalf("other selection /done = %d/%d, want 1/0", received, missing)
+	}
+	// Failed selection must not remain in memory, and no stray 0-byte file may remain on disk.
+	u.c.uploads.mu.Lock()
+	_, leaked := u.c.uploads.state.Selections[selectionID(3)]
+	u.c.uploads.mu.Unlock()
+	if leaked {
+		t.Fatal("failed selection leaked into memory")
+	}
+	afterEntries, err := os.ReadDir(filesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterEntries) != len(beforeEntries) {
+		t.Fatalf("files dir count = %d, want %d (stray 0-byte file left behind)", len(afterEntries), len(beforeEntries))
+	}
+}
+
 // Stop must not wait for an upload under way, and its bytes stay.
 func TestUploadStopEndsOpenPieces(t *testing.T) {
 	u := newUploadTest(t, false)

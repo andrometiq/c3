@@ -338,9 +338,8 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 	allowedOrigins := map[string]bool{
 		normalizeOrigin(scheme + "://" + net.JoinHostPort("127.0.0.1", actualPort)): true,
 		normalizeOrigin(scheme + "://" + net.JoinHostPort("localhost", actualPort)): true,
-	}
-	if c.cfg.PublicURL != "" {
-		allowedOrigins[normalizeOrigin(c.cfg.PublicURL)] = true
+		normalizeOrigin(scheme + "://" + net.JoinHostPort("::1", actualPort)):       true,
+		normalizeOrigin(baseURL): true,
 	}
 	if c.hasFront() {
 		allowedOrigins[normalizeOrigin(c.cfg.Front.Origin)] = true

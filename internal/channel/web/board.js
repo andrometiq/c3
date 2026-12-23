@@ -426,6 +426,38 @@
     });
   }
 
+  const voiceLockName = (key) => `c3-board-voice:${name}:${key}`;
+
+  function withVoiceLock(key, work) {
+    if (!navigator.locks) return work();
+    return navigator.locks.request(voiceLockName(key), work);
+  }
+
+  function tryVoiceLock(key, work) {
+    if (!navigator.locks) return work(true);
+    return navigator.locks.request(voiceLockName(key), { ifAvailable: true }, (lock) => (lock ? work(true) : work(false)));
+  }
+
+  function readStoredVoice(key) {
+    return enqueueVoiceDB(async () => {
+      let db = null;
+      try {
+        db = await openVoiceDB();
+        const record = await new Promise((resolve, reject) => {
+          const tx = db.transaction(VOICE_DB.store, "readonly");
+          const request = tx.objectStore(VOICE_DB.store).get(key);
+          request.addEventListener("success", () => resolve(request.result || null));
+          request.addEventListener("error", () => reject(request.error || new Error("voice read failed")));
+        });
+        return { ok: true, record: record?.board === name && record.blob instanceof Blob && record.blob.size > 0 ? record : null };
+      } catch {
+        return { ok: false, record: null };
+      } finally {
+        db?.close();
+      }
+    });
+  }
+
   async function readStoredVoices() {
     return enqueueVoiceDB(async () => {
       let db = null;
@@ -453,30 +485,36 @@
     let restoredCount = 0;
     for (const rec of records.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")))) {
       if (uploads.has(rec.key)) continue;
-      const wasSending = rec.status !== "not_sent";
-      const restored = {
-        key: rec.key,
-        part: rec.part || GENERAL,
-        lastSentPart: rec.lastSentPart || "",
-        wasPagePart: Boolean(rec.wasPagePart),
-        segment: rec.segment || 0,
-        has_more: Boolean(rec.hasMore),
-        recordingId: rec.recordingId || "",
-        ref: rec.ref || 0,
-        isSelection: Boolean(rec.isSelection),
-        isCommand: Boolean(rec.isCommand),
-        clientId: rec.clientId || randomID(),
-        blob: rec.blob,
-        mimeType: voiceMimeType(rec.mimeType || rec.blob.type),
-        status: "not_sent",
-        error: wasSending ? "interrupted" : (rec.error || "unavailable"),
-        httpStatus: wasSending ? 0 : (rec.httpStatus || 0),
-        at: rec.at || new Date().toISOString(),
-        durable: true,
-      };
-      uploads.set(restored.key, restored);
-      restoredCount += 1;
-      if (wasSending) await writeStoredVoice(restored);
+      await tryVoiceLock(rec.key, async (hasLock) => {
+        if (!hasLock || uploads.has(rec.key)) return;
+        const live = await readStoredVoice(rec.key);
+        if (live.ok && !live.record) return;
+        const current = live.record || rec;
+        const wasSending = current.status !== "not_sent";
+        const restored = {
+          key: current.key,
+          part: current.part || GENERAL,
+          lastSentPart: current.lastSentPart || "",
+          wasPagePart: Boolean(current.wasPagePart),
+          segment: current.segment || 0,
+          has_more: Boolean(current.hasMore),
+          recordingId: current.recordingId || "",
+          ref: current.ref || 0,
+          isSelection: Boolean(current.isSelection),
+          isCommand: Boolean(current.isCommand),
+          clientId: current.clientId || randomID(),
+          blob: current.blob,
+          mimeType: voiceMimeType(current.mimeType || current.blob.type),
+          status: "not_sent",
+          error: wasSending ? "interrupted" : (current.error || "unavailable"),
+          httpStatus: wasSending ? 0 : (current.httpStatus || 0),
+          at: current.at || new Date().toISOString(),
+          durable: true,
+        };
+        uploads.set(restored.key, restored);
+        restoredCount += 1;
+        if (wasSending) await writeStoredVoice(restored);
+      });
     }
     if (!restoredCount) return;
     drawUnsent();
@@ -1125,59 +1163,61 @@
     };
     tellVoice(initialVoice, false);
     releaseStop?.(); // registered in uploads: receive("page") now sees it via hasVoiceWorkOn()
-    await writeStoredVoice(initialVoice);
+    return withVoiceLock(key, async () => {
+      await writeStoredVoice(initialVoice);
 
-    const dropReplacedFailure = () => {
-      const card = notSentCard(part);
-      if (isCommand && card && isPartEmpty(part) && failures.get(part)?.card !== card) {
-        failures.delete(part);
-        if (chat?.part === part) showChatError(failureOf(part));
+      const dropReplacedFailure = () => {
+        const card = notSentCard(part);
+        if (isCommand && card && isPartEmpty(part) && failures.get(part)?.card !== card) {
+          failures.delete(part);
+          if (chat?.part === part) showChatError(failureOf(part));
+        }
+      };
+      const resolved = await resolveSelectionRef(sel, ref);
+      if (resolved.error) { // the command's selection never reached C3: keep the audio so the owner can still Resend or Download it
+        if (isCommand) noteCommand(part, { error: resolved.error, isVoice: true });
+        dropReplacedFailure();
+        // Clear ref so a later Resend never attaches an unrelated pre-selection reply id.
+        const voice = { ...(uploads.get(key) ?? initialVoice), ref: 0, isSelection: false, status: "not_sent", error: "selection", httpStatus: 0 };
+        await writeStoredVoice(voice);
+        tellVoice({ ...voice, status: "not_sent", error: "selection" }, !refusalsTold.has(sel)); // the refusal's notice said it all
+        return false;
       }
-    };
-    const resolved = await resolveSelectionRef(sel, ref);
-    if (resolved.error) { // the command's selection never reached C3: keep the audio so the owner can still Resend or Download it
-      if (isCommand) noteCommand(part, { error: resolved.error, isVoice: true });
+      let resolvedRef = liveReplyRef(sel, resolved.ref);
+      let isReplyDropped = Boolean(resolved.ref && !resolvedRef);
+      targetPart = effectiveVoicePart({ part, wasPagePart: isPagePart });
+      if (targetPart !== initialVoice.lastSentPart || (resolvedRef || 0) !== initialVoice.ref) {
+        const updated = { ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: resolvedRef || 0 };
+        uploads.set(key, updated);
+        await writeStoredVoice(updated);
+      }
+      let sent = await postVoice({ "Content-Type": initialMime, ...voiceHeaders({ part: targetPart, segment, hasMore, recordingId, ref: resolvedRef }) }, blob,
+        (attempt) => tellVoice({ ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: resolvedRef || 0, clientId, status: "sending", attempt }, false), clientId);
+      if (sent.error === "invalid" && !sel && resolvedRef) {
+        resolvedRef = undefined;
+        isReplyDropped = true;
+        clientId = randomID(); // X-Reply-To changed: fresh client_id avoids 409 conflict
+        const updated = { ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: 0, clientId };
+        uploads.set(key, updated);
+        await writeStoredVoice(updated);
+        sent = await postVoice({ "Content-Type": initialMime, ...voiceHeaders({ part: targetPart, segment, hasMore, recordingId, ref: undefined }) }, blob,
+          (attempt) => tellVoice({ ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: 0, clientId, status: "sending", attempt }, false), clientId);
+      }
+      if (isCommand) noteCommand(part, { ...sent, isVoice: true });
+      if (!sent.error) {
+        await deleteStoredVoice(key);
+        if (ends) endFailure(part, ends);
+        if (isReplyDropped) notify("Voice note sent without its reply: that message left the board.", false);
+        if (targetPart !== part) notify("Voice note sent to General (its original part left the board).", false);
+        tellVoice({ ...(uploads.get(key) ?? initialVoice), part: targetPart, lastSentPart: targetPart, ref: resolvedRef || 0, blob: null, status: "sent", error: "", httpStatus: 0, id: sent.id }, false);
+        return true;
+      }
       dropReplacedFailure();
-      // Clear ref so a later Resend never attaches an unrelated pre-selection reply id.
-      const voice = { ...(uploads.get(key) ?? initialVoice), ref: 0, isSelection: false, status: "not_sent", error: "selection", httpStatus: 0 };
-      await writeStoredVoice(voice);
-      tellVoice({ ...voice, status: "not_sent", error: "selection" }, !refusalsTold.has(sel)); // the refusal's notice said it all
+      const failed = { ...(uploads.get(key) ?? initialVoice), part, lastSentPart: targetPart, ref: resolvedRef || 0, clientId, status: "not_sent", error: sent.error, httpStatus: sent.status || 0 };
+      await writeStoredVoice(failed);
+      tellVoice(failed, true);
       return false;
-    }
-    let resolvedRef = liveReplyRef(sel, resolved.ref);
-    let isReplyDropped = Boolean(resolved.ref && !resolvedRef);
-    targetPart = effectiveVoicePart({ part, wasPagePart: isPagePart });
-    if (targetPart !== initialVoice.lastSentPart || (resolvedRef || 0) !== initialVoice.ref) {
-      const updated = { ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: resolvedRef || 0 };
-      uploads.set(key, updated);
-      await writeStoredVoice(updated);
-    }
-    let sent = await postVoice({ "Content-Type": initialMime, ...voiceHeaders({ part: targetPart, segment, hasMore, recordingId, ref: resolvedRef }) }, blob,
-      (attempt) => tellVoice({ ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: resolvedRef || 0, clientId, status: "sending", attempt }, false), clientId);
-    if (sent.error === "invalid" && !sel && resolvedRef) {
-      resolvedRef = undefined;
-      isReplyDropped = true;
-      clientId = randomID(); // X-Reply-To changed: fresh client_id avoids 409 conflict
-      const updated = { ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: 0, clientId };
-      uploads.set(key, updated);
-      await writeStoredVoice(updated);
-      sent = await postVoice({ "Content-Type": initialMime, ...voiceHeaders({ part: targetPart, segment, hasMore, recordingId, ref: undefined }) }, blob,
-        (attempt) => tellVoice({ ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: 0, clientId, status: "sending", attempt }, false), clientId);
-    }
-    if (isCommand) noteCommand(part, { ...sent, isVoice: true });
-    if (!sent.error) {
-      deleteStoredVoice(key);
-      if (ends) endFailure(part, ends);
-      if (isReplyDropped) notify("Voice note sent without its reply: that message left the board.", false);
-      if (targetPart !== part) notify("Voice note sent to General (its original part left the board).", false);
-      tellVoice({ ...(uploads.get(key) ?? initialVoice), part: targetPart, lastSentPart: targetPart, ref: resolvedRef || 0, blob: null, status: "sent", error: "", httpStatus: 0, id: sent.id }, false);
-      return true;
-    }
-    dropReplacedFailure();
-    const failed = { ...(uploads.get(key) ?? initialVoice), part, lastSentPart: targetPart, ref: resolvedRef || 0, clientId, status: "not_sent", error: sent.error, httpStatus: sent.status || 0 };
-    await writeStoredVoice(failed);
-    tellVoice(failed, true);
-    return false;
+    });
   }
 
   /** Resends a kept not-sent voice note using the same client_id when unchanged (exact-once), falling back to
@@ -1198,7 +1238,22 @@
     const sendingVoice = { ...voice, part: origPart, lastSentPart: targetPart, isSelection: nextIsSelection, ref: nextRef || 0, clientId, mimeType, status: "sending", error: "", httpStatus: 0, attempt: 0 };
     tellVoice(sendingVoice, false);
 
-    return beforeClosing((async () => {
+    return beforeClosing(tryVoiceLock(key, async (hasLock) => {
+      if (!hasLock) {
+        uploads.set(key, voice);
+        drawUnsent();
+        drawChat();
+        return false;
+      }
+      if (voice.durable) {
+        const live = await readStoredVoice(key);
+        if (live.ok && !live.record) {
+          uploads.delete(key);
+          drawUnsent();
+          drawChat();
+          return false;
+        }
+      }
       await writeStoredVoice(sendingVoice);
       let sent = await postVoice({ "Content-Type": mimeType, ...voiceHeaders({ part: targetPart, segment: sendingVoice.segment, hasMore: sendingVoice.has_more, recordingId: sendingVoice.recordingId, ref: nextRef || undefined }) },
         sendingVoice.blob,
@@ -1214,7 +1269,7 @@
           (attempt) => tellVoice({ ...(uploads.get(key) ?? sendingVoice), ref: 0, clientId, status: "sending", attempt }, false), clientId);
       }
       if (!sent.error) {
-        deleteStoredVoice(key);
+        await deleteStoredVoice(key);
         if (sendingVoice.isCommand) {
           noteCommand(origPart, { id: sent.id, isVoice: true });
           if (failures.get(origPart)?.kind === "send") {
@@ -1230,7 +1285,7 @@
       await writeStoredVoice(failed);
       tellVoice(failed, true);
       return false;
-    })());
+    }));
   }
 
   /** Saves a kept voice note's audio file to the device; always available, never blocked by server or auth state. */
@@ -3074,7 +3129,7 @@
     for (const [index, item] of items.entries()) {
       const { file } = item;
       if (file.size > LIMITS.fileBytes) { // nothing waits for it, and what goes wrong shows in its own row
-        sendBig(part, item, caption, finalRef, isCommand);
+        sendBig(part, item, caption, finalRef, isCommand, Boolean(sel));
         if (index === items.length - 1) endFailure(part, ends);
         caption = "";
         continue;
@@ -3131,7 +3186,7 @@
     expired: "C3 no longer has the start of it, choose the file again", conflict: "C3 already has it in another message" };
 
   /** Sends one tray file over LIMITS.fileBytes: its bytes in pieces, then the file act that names them. */
-  async function sendBig(part, { file: source, url }, text, ref, isCommand) {
+  async function sendBig(part, { file: source, url }, text, ref, isCommand, isSelection = false) {
     if (url) URL.revokeObjectURL(url);
     const lefts = [...bigFiles.values()].filter((left) => left.state === "left" && isSameFile(left, { path: source.name, size: source.size }));
     const old = text ? null : lefts.find((left) => left.text) ?? lefts[0]; // its reply mark goes with its words, never with newer ones
@@ -3139,7 +3194,7 @@
     if (logById.has(old?.ref)) ref ||= old.ref;
     for (const left of lefts) if (left.text && left.text !== text) putTextBack(effectiveVoicePart(left), left.text); // newer words went in its place
     const id = uploader.newId();
-    const big = { key: BIG_KEY + id, part, wasPagePart: pageParts.has(part), source, path: source.name, size: source.size, text, ref, isCommand,
+    const big = { key: BIG_KEY + id, part, wasPagePart: pageParts.has(part), source, path: source.name, size: source.size, text, ref, isCommand, isSelection,
       state: "preparing", offset: 0, inFlight: 0, speedOf: uploader.speedometer(),
       act: { "X-Client-Id": randomID(), "X-Board-Part": part, "X-File-Name": encodeURIComponent(source.name), "Content-Type": source.type || "application/octet-stream",
         ...(text && { "X-Caption": encodeURIComponent(text) }), ...(ref && { "X-Reply-To": String(ref) }) } };
@@ -3176,8 +3231,8 @@
   const canGoOn = (left) => Boolean(left.id && crypto.subtle); // without a hash (plain HTTP) the same file starts over
   const bigWaits = (big, isSignedOut) => uploader.setState(big, isSignedOut ? "paused" : "lost");
 
-  function noteBig({ key, part, wasPagePart, path, size, text, ref, id, url }, act) {
-    uploader.note(key, { part, wasPagePart, path, size, text, ref, id, url, act });
+  function noteBig({ key, part, wasPagePart, path, size, text, ref, isSelection, id, url }, act) {
+    uploader.note(key, { part, wasPagePart, path, size, text, ref, isSelection, id, url, act });
   }
 
   function bigChanged(big) {
@@ -3199,10 +3254,22 @@
   /** The act that hands C3's copy to the session. C3 takes it once, however often it is said. */
   async function sayBig(big) {
     let isBusy = false;
+    let isReplyDropped = false;
     try {
       const { id } = await uploader.persist(async (failures) => {
+        const send = () => uploader.ask("POST", `${base}/file`, null, failures, { ...big.act, "X-Upload-File": big.id });
         try {
-          return await uploader.ask("POST", `${base}/file`, null, failures, { ...big.act, "X-Upload-File": big.id });
+          try {
+            return await send();
+          } catch (error) {
+            if (error.code !== "invalid" || !big.act["X-Reply-To"] || big.isSelection) throw error;
+            delete big.act["X-Reply-To"];
+            big.act["X-Client-Id"] = randomID(); // X-Reply-To changed: fresh client_id avoids 409 conflict
+            Object.assign(big, { ref: 0 });
+            noteBig(big, big.act);
+            isReplyDropped = true;
+            return await send();
+          }
         } catch (error) {
           isBusy = error.code === "rate";
           if (isBusy) throw new Error("again in a moment");
@@ -3211,6 +3278,7 @@
       }, (isSignedOut) => (isBusy ? uploader.setState(big, "busy") : bigWaits(big, isSignedOut)));
       big.messageID = id;
       uploader.note(big.key, null);
+      if (isReplyDropped) notify("File sent without its reply: that message left the board.", false);
       if (big.isCommand) noteCommand(big.part, { id });
       if (logById.has(id)) bigFiles.delete(big.key); // else its line takes the row with it (receive)
       big.end?.();
@@ -3506,11 +3574,16 @@
   async function postAct(body) {
     const request = JSON.stringify({ client_id: randomID(), ...body });
     for (let attempt = 0; ; attempt++) {
-      const response = await fetch(`${base}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: request })
+      const response = await fetch(`${base}/act`, { method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" }, body: request })
         .catch(() => null);
+      if (response?.type === "opaqueredirect") return { error: "unauthorized" };
       if (response?.ok) {
-        comeBack();
-        return { value: { id: (await response.json()).id } };
+        const parsed = await response.json().catch(() => null);
+        if (Number.isSafeInteger(parsed?.id) && parsed.id > 0) {
+          comeBack();
+          return { value: { id: parsed.id } };
+        }
+        return { error: response.redirected ? "unauthorized" : "unavailable" };
       }
       if (response && response.status !== 503 || attempt === RETRIES) {
         const rule = response && (await response.json().catch(() => ({}))).error;
@@ -3580,10 +3653,11 @@
     recording?.stop(true);
     if (sending.size) notify("Sending the voice notes on their way first…");
     await Promise.all(sending);
-    const response = await fetch(`${base}/close`, { method: "POST" }).catch(() => null);
+    const response = await fetch(`${base}/close`, { method: "POST", redirect: "manual" }).catch(() => null);
     isClosing = false;
-    if (response?.ok) receive("status", { ...state, closed: true });
-    notify(!response?.ok ? "Making it read-only failed. Try again." : wasRecording ? "The board is read-only now: the recording stopped." : "");
+    const isClosed = response?.status === 204;
+    if (isClosed) receive("status", { ...state, closed: true });
+    notify(!isClosed ? "Making it read-only failed. Try again." : wasRecording ? "The board is read-only now: the recording stopped." : "");
     drawVoice();
   });
   // While the panel is open a clear shell layer covers the frame: a tap anywhere else shuts the panel (the popover's own

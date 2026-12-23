@@ -324,12 +324,19 @@ func (c *Channel) speakNow(r *http.Request, board, messageID int64, text string)
 	if _, ok := c.host.(synthesizerHost); !ok {
 		return "", c3types.ErrNoSynthesizer
 	}
+	c.speechMu.Lock()
+	speechCtx := c.speechContext
+	c.speechMu.Unlock()
 	result := make(chan speechResult, 1)
 	if !c.enqueueSpeech(speechJob{
 		board: board, messageID: messageID, text: text, explicit: true,
 		requestContext: r.Context(), result: result,
 	}) {
 		return "", errSpeechBusy
+	}
+	var speechDone <-chan struct{}
+	if speechCtx != nil {
+		speechDone = speechCtx.Done()
 	}
 	select {
 	case outcome := <-result:
@@ -339,6 +346,8 @@ func (c *Channel) speakNow(r *http.Request, board, messageID int64, text string)
 		return outcome.token, outcome.err
 	case <-r.Context().Done():
 		return "", r.Context().Err()
+	case <-speechDone:
+		return "", speechCtx.Err()
 	}
 }
 
@@ -375,11 +384,21 @@ func (c *Channel) agentReplyText(messageID int64) (string, bool) {
 func (c *Channel) finishSpeech() {
 	c.speechMu.Lock()
 	if c.speechContext == nil || c.speechContext.Err() != nil {
+		dropped := c.speechQueue
 		c.speechQueue = nil
 		if c.speechActive > 0 {
 			c.speechActive--
 		}
+		err := context.Canceled
+		if c.speechContext != nil && c.speechContext.Err() != nil {
+			err = c.speechContext.Err()
+		}
 		c.speechMu.Unlock()
+		for _, job := range dropped {
+			if job.result != nil {
+				job.result <- speechResult{err: err}
+			}
+		}
 		return
 	}
 	if len(c.speechQueue) == 0 {

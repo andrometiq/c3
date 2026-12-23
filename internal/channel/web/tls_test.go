@@ -609,3 +609,100 @@ func TestTLSStartRefusesUnreachableOrUnsafeListener(t *testing.T) {
 		})
 	}
 }
+
+func TestTLSLeafRegeneratesWhenClockBeforeNotBefore(t *testing.T) {
+	directory := t.TempDir()
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	caKey, caCert, _, err := generateCA(directory, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sans, cn, err := derivedSubjectAltNames("127.0.0.1:8371", "https://127.0.0.1:8371")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Issue a leaf two days after the CA, then jump the clock back by one day.
+	_, _, futureLeaf, err := loadOrCreateLeaf(directory, base.Add(48*time.Hour), caKey, caCert, sans, cn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := base.Add(24 * time.Hour)
+	_, _, reloaded, err := loadOrCreateLeaf(directory, earlier, caKey, caCert, sans, cn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.SerialNumber.Cmp(futureLeaf.SerialNumber) == 0 {
+		t.Fatalf("reused not-yet-valid leaf (NotBefore=%s at now=%s)", reloaded.NotBefore, earlier)
+	}
+	if earlier.Before(reloaded.NotBefore) {
+		t.Fatalf("regenerated leaf still starts after now: NotBefore=%s now=%s", reloaded.NotBefore, earlier)
+	}
+}
+
+func TestTLSConfigRenewsExpiringLeafOnHandshake(t *testing.T) {
+	stateRoot := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+	listen := "127.0.0.1:43871"
+	config := Config{Listen: listen, PublicURL: "https://" + listen, TLS: true}
+	host := tlsTestHost(config)
+
+	var clockMu sync.Mutex
+	now := time.Now()
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	c := New()
+	c.now = getNow
+	listener := newMemoryListener()
+	c.listenFunc = func(_, _ string) (net.Listener, error) { return listener, nil }
+	if err := c.Start(context.Background(), host); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+
+	caPEM, err := os.ReadFile(filepath.Join(stateRoot, "c3", "web", caCertFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		t.Fatal("append CA")
+	}
+
+	fetchLeaf := func() *x509.Certificate {
+		t.Helper()
+		transport := &http.Transport{
+			DialContext: listener.DialContext,
+			TLSClientConfig: &tls.Config{
+				RootCAs:    roots,
+				MinVersion: tls.VersionTLS12,
+				Time:       getNow,
+			},
+		}
+		defer transport.CloseIdleConnections()
+		resp, err := (&http.Client{Transport: transport}).Get("https://" + c.listen + "/healthz")
+		if err != nil {
+			t.Fatalf("GET /healthz at %s: %v", getNow(), err)
+		}
+		defer resp.Body.Close()
+		if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+			t.Fatal("missing peer certificate")
+		}
+		return resp.TLS.PeerCertificates[0]
+	}
+
+	first := fetchLeaf()
+	clockMu.Lock()
+	now = now.Add(340 * 24 * time.Hour) // within 30 days of 365-day NotAfter
+	clockMu.Unlock()
+	second := fetchLeaf()
+	if first.SerialNumber.Cmp(second.SerialNumber) == 0 {
+		t.Fatalf("served expiring leaf without renewal (NotAfter=%s at now=%s)", second.NotAfter, getNow())
+	}
+	if !second.NotAfter.After(getNow().Add(30 * 24 * time.Hour)) {
+		t.Fatalf("renewed leaf NotAfter=%s too close to now=%s", second.NotAfter, getNow())
+	}
+}

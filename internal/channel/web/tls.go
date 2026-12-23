@@ -22,16 +22,20 @@ import (
 )
 
 const (
-	caKeyFile      = "ca.key"
-	caCertFile     = "ca.crt"
-	serverKeyFile  = "server.key"
-	serverCertFile = "server.crt"
+	caKeyFile       = "ca.key"
+	caCertFile      = "ca.crt"
+	serverKeyFile   = "server.key"
+	serverCertFile  = "server.crt"
+	leafRenewBefore = 30 * 24 * time.Hour
 )
 
 type certificateMaterial struct {
 	caPEM       []byte
 	certificate tls.Certificate
 	fingerprint string
+	directory   string
+	sans        subjectAltNames
+	commonName  string
 }
 
 type subjectAltNames struct {
@@ -52,7 +56,8 @@ func (c *Channel) prepareTLS(listen string) (bool, error) {
 	if err := os.Chmod(directory, 0o700); err != nil {
 		return false, fmt.Errorf("secure certificate directory %s: %w", directory, err)
 	}
-	now := time.Now()
+	c.ensureState()
+	now := c.now()
 	caKey, caCertificate, caPEM, generated, err := loadOrCreateCA(directory, now)
 	if err != nil {
 		return false, err
@@ -65,23 +70,34 @@ func (c *Channel) prepareTLS(listen string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	chainPEM := make([]byte, 0, len(leafPEM)+len(caPEM))
-	chainPEM = append(chainPEM, leafPEM...)
-	chainPEM = append(chainPEM, caPEM...)
-	certificate, err := tls.X509KeyPair(chainPEM, leafKeyPEM)
+	certificate, err := buildCertificateChain(leafPEM, leafKeyPEM, caPEM, leafCertificate)
 	if err != nil {
-		return false, fmt.Errorf("load server certificate chain: %w", err)
+		return false, err
 	}
-	certificate.Leaf = leafCertificate
 
 	c.tlsMu.Lock()
 	c.tlsMaterial = certificateMaterial{
 		caPEM:       append([]byte(nil), caPEM...),
 		certificate: certificate,
 		fingerprint: certificateFingerprint(caCertificate),
+		directory:   directory,
+		sans:        sans,
+		commonName:  commonName,
 	}
 	c.tlsMu.Unlock()
 	return generated, nil
+}
+
+func buildCertificateChain(leafPEM, leafKeyPEM, caPEM []byte, leafCertificate *x509.Certificate) (tls.Certificate, error) {
+	chainPEM := make([]byte, 0, len(leafPEM)+len(caPEM))
+	chainPEM = append(chainPEM, leafPEM...)
+	chainPEM = append(chainPEM, caPEM...)
+	certificate, err := tls.X509KeyPair(chainPEM, leafKeyPEM)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("load server certificate chain: %w", err)
+	}
+	certificate.Leaf = leafCertificate
+	return certificate, nil
 }
 
 func loadOrCreateCA(directory string, now time.Time) (*ecdsa.PrivateKey, *x509.Certificate, []byte, bool, error) {
@@ -96,32 +112,39 @@ func loadOrCreateCA(directory string, now time.Time) (*ecdsa.PrivateKey, *x509.C
 	if keyErr != nil || certErr != nil {
 		return nil, nil, nil, false, fmt.Errorf("private CA is incomplete or unreadable (ca.key: %v; ca.crt: %v); refusing to replace the trusted CA", keyErr, certErr)
 	}
+	key, certificate, certificatePEM, err := loadCA(directory, now)
+	return key, certificate, certificatePEM, false, err
+}
+
+func loadCA(directory string, now time.Time) (*ecdsa.PrivateKey, *x509.Certificate, []byte, error) {
+	keyPath := filepath.Join(directory, caKeyFile)
+	certPath := filepath.Join(directory, caCertFile)
 	keyPEM, err := os.ReadFile(keyPath)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("read private CA key: %w; refusing to replace the trusted CA", err)
+		return nil, nil, nil, fmt.Errorf("read private CA key: %w; refusing to replace the trusted CA", err)
 	}
 	certificatePEM, err := os.ReadFile(certPath)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("read private CA certificate: %w; refusing to replace the trusted CA", err)
+		return nil, nil, nil, fmt.Errorf("read private CA certificate: %w; refusing to replace the trusted CA", err)
 	}
 	key, err := parseECDSAPrivateKey(keyPEM)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("parse private CA key: %w; refusing to replace the trusted CA", err)
+		return nil, nil, nil, fmt.Errorf("parse private CA key: %w; refusing to replace the trusted CA", err)
 	}
 	certificate, err := parseCertificate(certificatePEM)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("parse private CA certificate: %w; refusing to replace the trusted CA", err)
+		return nil, nil, nil, fmt.Errorf("parse private CA certificate: %w; refusing to replace the trusted CA", err)
 	}
 	if !certificate.IsCA || !certificate.BasicConstraintsValid || certificate.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return nil, nil, nil, false, errors.New("private CA certificate is not a certificate authority; refusing to replace the trusted CA")
+		return nil, nil, nil, errors.New("private CA certificate is not a certificate authority; refusing to replace the trusted CA")
 	}
 	if now.Before(certificate.NotBefore) || !now.Before(certificate.NotAfter) {
-		return nil, nil, nil, false, errors.New("private CA certificate is outside its validity period; refusing to replace the trusted CA")
+		return nil, nil, nil, errors.New("private CA certificate is outside its validity period; refusing to replace the trusted CA")
 	}
 	if !publicKeysMatch(&key.PublicKey, certificate.PublicKey) {
-		return nil, nil, nil, false, errors.New("private CA key does not match ca.crt; refusing to replace the trusted CA")
+		return nil, nil, nil, errors.New("private CA key does not match ca.crt; refusing to replace the trusted CA")
 	}
-	return key, certificate, certificatePEM, false, nil
+	return key, certificate, certificatePEM, nil
 }
 
 func generateCA(directory string, now time.Time) (*ecdsa.PrivateKey, *x509.Certificate, []byte, error) {
@@ -165,6 +188,10 @@ func generateCA(directory string, now time.Time) (*ecdsa.PrivateKey, *x509.Certi
 	return key, certificate, certificatePEM, nil
 }
 
+func leafUsable(certificate *x509.Certificate, now time.Time) bool {
+	return certificate != nil && !now.Before(certificate.NotBefore) && certificate.NotAfter.After(now.Add(leafRenewBefore))
+}
+
 func loadOrCreateLeaf(directory string, now time.Time, caKey *ecdsa.PrivateKey, caCertificate *x509.Certificate, sans subjectAltNames, commonName string) ([]byte, []byte, *x509.Certificate, error) {
 	certificatePath := filepath.Join(directory, serverCertFile)
 	keyPath := filepath.Join(directory, serverKeyFile)
@@ -176,7 +203,7 @@ func loadOrCreateLeaf(directory string, now time.Time, caKey *ecdsa.PrivateKey, 
 		if certificateParseErr == nil && keyParseErr == nil &&
 			publicKeysMatch(&key.PublicKey, certificate.PublicKey) &&
 			certificate.CheckSignatureFrom(caCertificate) == nil &&
-			certificate.NotAfter.After(now.Add(30*24*time.Hour)) &&
+			leafUsable(certificate, now) &&
 			sans.equalCertificate(certificate) {
 			return certificatePEM, keyPEM, certificate, nil
 		}
@@ -461,13 +488,51 @@ func (c *Channel) caFingerprint() string {
 }
 
 func (c *Channel) tlsConfig() *tls.Config {
-	c.tlsMu.RLock()
-	defer c.tlsMu.RUnlock()
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{c.tlsMaterial.certificate},
-		NextProtos:   []string{"h2", "http/1.1"},
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: c.getCertificate,
+		NextProtos:     []string{"h2", "http/1.1"},
 	}
+}
+
+func (c *Channel) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	now := c.now()
+	c.tlsMu.RLock()
+	current := c.tlsMaterial.certificate
+	if leafUsable(current.Leaf, now) {
+		c.tlsMu.RUnlock()
+		return &current, nil
+	}
+	c.tlsMu.RUnlock()
+
+	c.tlsMu.Lock()
+	defer c.tlsMu.Unlock()
+	if leafUsable(c.tlsMaterial.certificate.Leaf, now) {
+		current := c.tlsMaterial.certificate
+		return &current, nil
+	}
+	renewed, err := renewLeaf(c.tlsMaterial.directory, now, c.tlsMaterial.sans, c.tlsMaterial.commonName)
+	if err != nil {
+		if c.host != nil {
+			c.host.Logf("web: tls leaf renewal failed: %v", err)
+		}
+		current := c.tlsMaterial.certificate
+		return &current, nil
+	}
+	c.tlsMaterial.certificate = renewed
+	return &renewed, nil
+}
+
+func renewLeaf(directory string, now time.Time, sans subjectAltNames, commonName string) (tls.Certificate, error) {
+	caKey, caCertificate, caPEM, err := loadCA(directory, now)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	leafPEM, leafKeyPEM, leafCertificate, err := loadOrCreateLeaf(directory, now, caKey, caCertificate, sans, commonName)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return buildCertificateChain(leafPEM, leafKeyPEM, caPEM, leafCertificate)
 }
 
 // CACertificatePEM returns the private-CA certificate and its SHA-256

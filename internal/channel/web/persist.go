@@ -2,6 +2,7 @@ package web
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +24,7 @@ const (
 	stateVersion              = 1
 	sessionTouchWriteInterval = 5 * time.Minute
 	replayCompactLineLimit    = 5 * replayLimit
+	maxReplayLineBytes        = 1 << 20
 )
 
 type persistedState struct {
@@ -246,6 +248,48 @@ func validSHA256(value string) bool {
 	return err == nil && len(decoded) == sha256.Size && value == strings.ToLower(value)
 }
 
+// trimTornTrailingLine cuts any partial line after the last newline so the
+// next append lands on its own line rather than joining a fragment from a crash.
+func trimTornTrailingLine(file *os.File, path string, logger stateLogger) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	size := info.Size()
+	if size == 0 {
+		return nil
+	}
+	var last [1]byte
+	if _, err := file.ReadAt(last[:], size-1); err != nil {
+		return err
+	}
+	if last[0] == '\n' {
+		return nil
+	}
+	validSize := int64(0)
+	buf := make([]byte, 64<<10)
+	for end := size; end > 0; {
+		start := max(int64(0), end-int64(len(buf)))
+		chunk := buf[:end-start]
+		if _, err := file.ReadAt(chunk, start); err != nil {
+			return err
+		}
+		if idx := bytes.LastIndexByte(chunk, '\n'); idx >= 0 {
+			validSize = start + int64(idx) + 1
+			break
+		}
+		end = start
+	}
+	if size-validSize > maxReplayLineBytes {
+		return nil // leave oversize non-JSONL blobs for the scanner's corrupt-file rename
+	}
+	if err := os.Truncate(path, validSize); err != nil {
+		return err
+	}
+	logger.Logf("web: replay.jsonl ended in a torn line; cut %d bytes", size-validSize)
+	return nil
+}
+
 func (c *Channel) loadReplay(path string, logger stateLogger) error {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -258,12 +302,16 @@ func (c *Channel) loadReplay(path string, logger stateLogger) error {
 		_ = file.Close()
 		return fmt.Errorf("web: protect replay state: %w", err)
 	}
+	if err := trimTornTrailingLine(file, path, logger); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("web: cut torn replay line: %w", err)
+	}
 
 	var events []streamEvent
 	var maxSequence int64
 	lineCount := 0
 	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	scanner.Buffer(make([]byte, 64<<10), maxReplayLineBytes)
 	for scanner.Scan() {
 		lineCount++
 		var saved persistedReplayEvent
@@ -427,13 +475,9 @@ func (c *Channel) appendReplay(event streamEvent) error {
 		_ = file.Close()
 		return fmt.Errorf("web: protect replay state: %w", err)
 	}
-	if _, err := file.Write(line); err != nil {
+	if err := appendBoardLine(file, line); err != nil {
 		_ = file.Close()
 		return fmt.Errorf("web: append replay state: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("web: sync replay state: %w", err)
 	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("web: close replay state: %w", err)

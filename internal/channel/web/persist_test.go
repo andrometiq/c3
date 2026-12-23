@@ -504,6 +504,40 @@ func TestCorruptReplayLineIsSkipped(t *testing.T) {
 	}
 }
 
+func TestReplayTornTrailingLineIsTrimmedBeforeNextAppend(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	directory, err := stateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "replay.jsonl")
+	first, _ := json.Marshal(persistedReplayEvent{Sequence: 1, Kind: "message", Payload: streamPayload{MessageID: 1, Text: "before torn"}})
+	data := append(append(first, '\n'), []byte(`{"sequence":2,"kind":"message","pay`)...) // no trailing newline
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	c1 := startPersistentChannel(t, persistentHost(), nil)
+	if len(c1.replay) != 1 || c1.replay[0].payload.Text != "before torn" {
+		t.Fatalf("first load replay=%+v", c1.replay)
+	}
+	if _, err := c1.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "after torn"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c1.Stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	c2 := startPersistentChannel(t, persistentHost(), nil)
+	defer c2.Stop()
+	if len(c2.replay) != 2 || c2.replay[1].payload.Text != "after torn" {
+		t.Fatalf("event appended after torn trailing line was lost: replay=%+v", c2.replay)
+	}
+}
+
 func TestFirstReplayAppendCreatesProtectedFile(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	c := startPersistentChannel(t, persistentHost(), nil)

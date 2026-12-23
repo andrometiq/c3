@@ -1,6 +1,8 @@
 package web
 
 import (
+	"encoding/json"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1338,5 +1340,406 @@ func TestTheFileTrayIsNeverSqueezedUnderTheComposer(t *testing.T) {
 	}
 	if !strings.Contains(html, "\n@media (max-height: 320px) { #chat-tray { flex: 0 1 auto; } }\n") {
 		t.Error("on a very short screen the file tray pushes Send off the screen")
+	}
+}
+
+func TestPostActAndCloseHandleProxyRedirectsWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	shell := readPage(t, "board.js")
+	postActSrc := functionBody(t, shell, "async function postAct(") + "\n  }\n"
+	closeStart := strings.Index(shell, `controls.close.addEventListener("click", async () => {`)
+	if closeStart < 0 {
+		t.Fatal("missing controls.close click handler")
+	}
+	closeEnd := strings.Index(shell[closeStart:], "\n  });\n")
+	if closeEnd < 0 {
+		t.Fatal("unterminated controls.close click handler")
+	}
+	closeSrc := shell[closeStart : closeStart+closeEnd+len("\n  });\n")]
+
+	script := `
+const base = "/board/plan";
+const RETRIES = 0;
+const RULES = { 401: "unauthorized", 403: "forbidden" };
+const sleep = async () => {};
+let ids = 0;
+const randomID = () => "cid-" + (++ids);
+let cameBack = 0;
+const comeBack = () => { cameBack++; };
+let fetchImpl;
+globalThis.fetch = (url, init) => fetchImpl(url, init);
+
+` + postActSrc + `
+
+let closeHandler;
+const controls = {
+  close: { addEventListener(_ev, fn) { closeHandler = fn; } },
+  panel: { hidePopover() {} },
+};
+globalThis.confirm = () => true;
+let recording = null, isClosing = false, state = { closed: false };
+const sending = new Set();
+let closedReceived = 0, lastNotice = "";
+const receive = (_kind, next) => { if (next.closed) closedReceived++; };
+const notify = (msg) => { lastNotice = msg; };
+const drawVoice = () => {};
+
+` + closeSrc + `
+
+(async () => {
+  const out = {};
+
+  // 1. 302 -> 200 SSO HTML redirect on postAct
+  let actInit;
+  fetchImpl = async (_url, init) => {
+    actInit = init;
+    if (init.redirect === "manual") return { ok: false, status: 0, type: "opaqueredirect" };
+    return { ok: true, status: 200, redirected: true, type: "basic", json: () => Promise.reject(new SyntaxError("Unexpected token <")) };
+  };
+  try {
+    out.redirectAct = await postAct({ op: "comment", part: "1", text: "hi" });
+  } catch (e) {
+    out.redirectActThrew = String(e);
+  }
+  out.actRedirectMode = actInit?.redirect ?? null;
+
+  // 2. 200 OK non-JSON HTML (no redirect) on postAct
+  fetchImpl = async () => ({ ok: true, status: 200, redirected: false, type: "basic", json: () => Promise.reject(new SyntaxError("Unexpected token <")) });
+  try {
+    out.htmlAct = await postAct({ op: "comment", part: "1", text: "hi" });
+  } catch (e) {
+    out.htmlActThrew = String(e);
+  }
+
+  // 3. 200 OK JSON without valid id on postAct
+  fetchImpl = async () => ({ ok: true, status: 200, redirected: false, type: "basic", json: () => Promise.resolve({}) });
+  out.missingIdAct = await postAct({ op: "comment", part: "1", text: "hi" });
+  out.cameBackBeforeValid = cameBack;
+
+  // 4. Valid 202 { id: 7 }
+  fetchImpl = async () => ({ ok: true, status: 202, type: "basic", json: () => Promise.resolve({ id: 7 }) });
+  out.validAct = await postAct({ op: "comment", part: "1", text: "hi" });
+  out.cameBackAfterValid = cameBack;
+
+  // 5. 302 -> 200 SSO redirect on controls.close
+  let closeInit;
+  fetchImpl = async (_url, init) => {
+    closeInit = init;
+    if (init.redirect === "manual") return { ok: false, status: 0, type: "opaqueredirect" };
+    return { ok: true, status: 200, redirected: true, type: "basic" };
+  };
+  await closeHandler();
+  out.closeRedirectMode = closeInit?.redirect ?? null;
+  out.closedOnRedirect = closedReceived;
+  out.noticeOnRedirect = lastNotice;
+
+  // 6. 200 HTML (no redirect) on controls.close must not close
+  fetchImpl = async () => ({ ok: true, status: 200, type: "basic" });
+  await closeHandler();
+  out.closedOn200 = closedReceived;
+
+  // 7. 204 No Content on controls.close succeeds
+  fetchImpl = async () => ({ ok: true, status: 204, type: "basic" });
+  await closeHandler();
+  out.closedOn204 = closedReceived;
+
+  process.stdout.write(JSON.stringify(out));
+})();
+`
+	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, output)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("decode %s: %v", output, err)
+	}
+	if got["redirectActThrew"] != nil || got["actRedirectMode"] != "manual" {
+		t.Fatalf("postAct redirect handling failed: %v", got)
+	}
+	if m, _ := got["redirectAct"].(map[string]any); m["error"] != "unauthorized" {
+		t.Fatalf("postAct opaqueredirect = %v, want {error: unauthorized}", got["redirectAct"])
+	}
+	if got["htmlActThrew"] != nil {
+		t.Fatalf("postAct threw on 200 HTML: %v", got["htmlActThrew"])
+	}
+	if m, _ := got["htmlAct"].(map[string]any); m["error"] != "unavailable" {
+		t.Fatalf("postAct 200 HTML = %v, want {error: unavailable}", got["htmlAct"])
+	}
+	if m, _ := got["missingIdAct"].(map[string]any); m["error"] != "unavailable" || got["cameBackBeforeValid"] != float64(0) {
+		t.Fatalf("postAct missing id = %v cameBack=%v", got["missingIdAct"], got["cameBackBeforeValid"])
+	}
+	if v, _ := got["validAct"].(map[string]any); v == nil || v["value"] == nil || got["cameBackAfterValid"] != float64(1) {
+		t.Fatalf("postAct valid = %v cameBack=%v", got["validAct"], got["cameBackAfterValid"])
+	}
+	if got["closeRedirectMode"] != "manual" || got["closedOnRedirect"] != float64(0) || got["closedOn200"] != float64(0) || got["closedOn204"] != float64(1) {
+		t.Fatalf("controls.close handling failed: %v", got)
+	}
+}
+
+func TestBoardVoiceRestoreSkipsLiveTabUploadsWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	shell := readPage(t, "board.js")
+	dbStart := strings.Index(shell, "  function openVoiceDB()")
+	dbEnd := strings.Index(shell, "  /** A new element with its classes")
+	upStart := strings.Index(shell, "  async function upload(")
+	upEnd := strings.Index(shell, "  /** Saves a kept voice note's audio file")
+	if dbStart < 0 || dbEnd < 0 || upStart < 0 || upEnd < 0 {
+		t.Fatal("could not locate voice DB or upload functions in board.js")
+	}
+	voiceSrc := shell[dbStart:dbEnd] + "\n" + shell[upStart:upEnd]
+
+	script := `
+// Shared IndexedDB + Web Locks across two simulated tabs on the same board.
+const sharedDB = new Map();
+const heldLocks = new Set();
+const sharedLocks = {
+  async request(name, optsOrCb, maybeCb) {
+    const opts = typeof optsOrCb === "function" ? {} : (optsOrCb || {});
+    const cb = typeof optsOrCb === "function" ? optsOrCb : maybeCb;
+    if (opts.ifAvailable && heldLocks.has(name)) return cb(null);
+    while (heldLocks.has(name)) await new Promise((r) => setTimeout(r, 5));
+    heldLocks.add(name);
+    try { return await cb({ name }); } finally { heldLocks.delete(name); }
+  },
+};
+const makeReq = (fn) => {
+  const listeners = new Map();
+  const req = {
+    result: undefined, error: null,
+    addEventListener(ev, cb) { listeners.set(ev, [...(listeners.get(ev) || []), cb]); },
+  };
+  queueMicrotask(() => {
+    try {
+      req.result = fn();
+      for (const cb of listeners.get("success") || []) cb();
+    } catch (e) {
+      req.error = e;
+      for (const cb of listeners.get("error") || []) cb();
+    }
+  });
+  return req;
+};
+const sharedIndexedDB = {
+  open() {
+    const db = {
+      objectStoreNames: { contains: () => true },
+      createObjectStore() {},
+      addEventListener() {},
+      close() {},
+      transaction() {
+        const listeners = new Map();
+        const tx = {
+          error: null,
+          addEventListener(ev, cb) { listeners.set(ev, [...(listeners.get(ev) || []), cb]); },
+          objectStore() {
+            return {
+              put(rec) { sharedDB.set(rec.key, rec); queueMicrotask(() => (listeners.get("complete") || []).forEach((cb) => cb())); },
+              delete(key) { sharedDB.delete(key); queueMicrotask(() => (listeners.get("complete") || []).forEach((cb) => cb())); },
+              get(key) { return makeReq(() => sharedDB.get(key)); },
+              getAll() { return makeReq(() => [...sharedDB.values()]); },
+            };
+          },
+        };
+        return tx;
+      },
+    };
+    return makeReq(() => db);
+  },
+};
+
+function makeTab(postVoiceImpl) {
+  const window = { indexedDB: sharedIndexedDB };
+  const navigator = { locks: sharedLocks };
+  const name = "plan";
+  const GENERAL = "general";
+  const VOICE_DB = { name: "c3-board-voice", version: 1, store: "voices" };
+  let voiceDBQueue = Promise.resolve();
+  let durableVoiceWrites = 0;
+  let voicesRestored = false;
+  let voiceKeys = 0;
+  let idSeq = 0;
+  const uploads = new Map();
+  const state = { closed: false };
+  const notices = [];
+  const failures = new Map();
+  const refusalsTold = new WeakSet();
+  const chat = null;
+  const randomID = () => "cid-" + (++idSeq);
+  const voiceMimeType = (t) => t || "audio/webm";
+  const effectiveVoicePart = (v) => v.part || GENERAL;
+  const voiceHeaders = () => ({});
+  const liveReplyRef = (_sel, ref) => ref;
+  const resolveSelectionRef = async (_sel, ref) => ({ ref });
+  const notSentCard = () => null;
+  const isPartEmpty = () => true;
+  const failureOf = () => "";
+  const showChatError = () => {};
+  const noteCommand = () => {};
+  const endFailure = () => {};
+  const drawUnsent = () => {};
+  const drawChat = () => {};
+  const notify = (msg) => notices.push(msg);
+  const beforeClosing = (p) => p;
+  const tellVoice = (v) => { uploads.set(v.key, { ...v, durable: Boolean(v.durable || uploads.get(v.key)?.durable) }); };
+  const postVoice = (...args) => postVoiceImpl(...args);
+
+` + voiceSrc + `
+
+  return { upload, resendVoice, restoreStoredVoices, uploads, notices };
+}
+
+(async () => {
+  // Scenario 1: Tab 1 is mid-upload while Tab 2 opens and calls restoreStoredVoices().
+  let resolveTab1Post;
+  let tab1Started;
+  const tab1InFlight = new Promise((r) => { tab1Started = r; });
+  const tab1 = makeTab(() => { tab1Started(); return new Promise((r) => { resolveTab1Post = r; }); });
+
+  let tab2Posts = 0;
+  const tab2 = makeTab(async () => { tab2Posts++; return { id: 99 }; });
+
+  const uploadPromise = tab1.upload({ part: "1", wasPagePart: true, blob: new Blob(["audio"], { type: "audio/webm" }), mimeType: "audio/webm" });
+  await tab1InFlight;
+
+  await tab2.restoreStoredVoices();
+  const tab2RestoredDuringLiveUpload = tab2.uploads.size;
+  const idbStatusDuringLiveUpload = [...sharedDB.values()][0]?.status ?? null;
+
+  resolveTab1Post({ id: 42 });
+  await uploadPromise;
+
+  // Scenario 2: Both tabs restored a crashed record; Tab 1 resends and succeeds, then Tab 2 taps Resend.
+  sharedDB.clear();
+  const crashedKey = "voice-crashed-1";
+  sharedDB.set(crashedKey, { key: crashedKey, board: "plan", part: "1", clientId: "old-cid", blob: new Blob(["audio2"], { type: "audio/webm" }), mimeType: "audio/webm", status: "not_sent", error: "offline", at: new Date().toISOString() });
+  let tabAposts = 0, tabBposts = 0;
+  const tabA = makeTab(async () => { tabAposts++; return { id: 50 }; });
+  const tabB = makeTab(async () => { tabBposts++; return { id: 51 }; });
+  await tabA.restoreStoredVoices();
+  await tabB.restoreStoredVoices();
+  const resA = await tabA.resendVoice(crashedKey);
+  const resB = await tabB.resendVoice(crashedKey);
+
+  process.stdout.write(JSON.stringify({
+    tab2RestoredDuringLiveUpload,
+    idbStatusDuringLiveUpload,
+    tab2Notices: tab2.notices.length,
+    idbRemainingAfterTab1: sharedDB.size,
+    resA, resB, tabAposts, tabBposts,
+    tabBUploadsAfterDuplicateCheck: tabB.uploads.size,
+  }));
+})();
+`
+	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, output)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("decode %s: %v", output, err)
+	}
+	if got["tab2RestoredDuringLiveUpload"] != float64(0) || got["idbStatusDuringLiveUpload"] != "sending" || got["tab2Notices"] != float64(0) {
+		t.Fatalf("Tab 2 clobbered Tab 1's live upload: %v", got)
+	}
+	if got["resA"] != true || got["resB"] != false || got["tabAposts"] != float64(1) || got["tabBposts"] != float64(0) || got["tabBUploadsAfterDuplicateCheck"] != float64(0) {
+		t.Fatalf("Tab 2 resent already-delivered voice note: %v", got)
+	}
+}
+
+func TestSayBigRetriesWithoutStaleReplyRefWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	shell := readPage(t, "board.js")
+	noteBigSrc := functionBody(t, shell, "function noteBig(") + "\n  }\n"
+	sayBigSrc := functionBody(t, shell, "async function sayBig(") + "\n  }\n"
+
+	script := `
+const base = "/board/plan";
+let idSeq = 0;
+const randomID = () => "fresh-" + (++idSeq);
+const logById = new Map();
+const bigFiles = new Map();
+const notices = [];
+const notify = (msg) => notices.push(msg);
+const noteCommand = () => {};
+const comeBack = () => {};
+const drawChat = () => {};
+const bigWaits = () => {};
+
+class Refusal extends Error { constructor(code) { super(code); this.code = code; } }
+
+let askImpl;
+const noted = [];
+const states = [];
+const uploader = {
+  note(key, val) { noted.push({ key, val: val ? JSON.parse(JSON.stringify(val)) : null }); },
+  setState(big, state, reason) { states.push({ key: big.key, state, reason }); },
+  async persist(work) { return await work(0); },
+  async ask(...args) { return await askImpl(...args); },
+};
+
+` + noteBigSrc + "\n" + sayBigSrc + `
+
+(async () => {
+  // Case 1: plain reply aged out of 500-entry log -> strip X-Reply-To, rotate X-Client-Id, update note, retry once.
+  const calls1 = [];
+  askImpl = async (_method, _url, _body, _failures, headers) => {
+    calls1.push({ ...headers });
+    if (headers["X-Reply-To"]) throw new Refusal("invalid");
+    return { id: 550 };
+  };
+  const big1 = {
+    key: "k1", id: "up-1", part: "1", wasPagePart: true, path: "clip.mp4", size: 25e6, text: "", ref: 42, isSelection: false,
+    act: { "X-Client-Id": "orig-1", "X-Board-Part": "1", "X-File-Name": "clip.mp4", "Content-Type": "video/mp4", "X-Reply-To": "42" },
+    end() {},
+  };
+  await sayBig(big1);
+
+  // Case 2: pencil selection -> must NOT strip X-Reply-To or retry.
+  const calls2 = [];
+  askImpl = async (_method, _url, _body, _failures, headers) => {
+    calls2.push({ ...headers });
+    throw new Refusal("invalid");
+  };
+  const big2 = {
+    key: "k2", id: "up-2", part: "1", wasPagePart: true, path: "clip2.mp4", size: 25e6, text: "", ref: 77, isSelection: true,
+    act: { "X-Client-Id": "orig-2", "X-Board-Part": "1", "X-File-Name": "clip2.mp4", "Content-Type": "video/mp4", "X-Reply-To": "77" },
+    end() {},
+  };
+  await sayBig(big2);
+
+  process.stdout.write(JSON.stringify({
+    calls1, calls2, big1MessageID: big1.messageID ?? null, noted, states, notices,
+  }));
+})();
+`
+	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, output)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("decode %s: %v", output, err)
+	}
+	calls1, _ := got["calls1"].([]any)
+	calls2, _ := got["calls2"].([]any)
+	if len(calls1) != 2 || got["big1MessageID"] != float64(550) {
+		t.Fatalf("plain stale X-Reply-To did not retry without ref: %v", got)
+	}
+	second := calls1[1].(map[string]any)
+	if _, hasReply := second["X-Reply-To"]; hasReply || second["X-Client-Id"] == "orig-1" {
+		t.Fatalf("retry kept stale reply or client id: %v", second)
+	}
+	if len(calls2) != 1 {
+		t.Fatalf("selection big file retried without its selection: %v", calls2)
 	}
 }

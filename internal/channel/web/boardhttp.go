@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"embed"
@@ -533,6 +534,10 @@ func (c *Channel) writeActOutcome(w http.ResponseWriter, name, op, part string, 
 	case errors.Is(err, errVoiceDecode):
 		c.logBoardActRefusal(name, op, part, http.StatusUnprocessableEntity, "unreadable", "voice_decode")
 		writeBoardError(w, http.StatusUnprocessableEntity, "unreadable")
+	case errors.Is(err, context.DeadlineExceeded):
+		c.logBoardActRefusal(name, op, part, http.StatusServiceUnavailable, "offline", "transcode_timeout")
+		w.Header().Set("Retry-After", boardRetryAfterBusy)
+		writeBoardError(w, http.StatusServiceUnavailable, "offline")
 	case err != nil:
 		c.logBoardActRefusal(name, op, part, http.StatusInternalServerError, "unavailable", fmt.Sprintf("store_error:%v", err))
 		writeBoardError(w, http.StatusInternalServerError, "unavailable")
@@ -708,9 +713,16 @@ func (c *Channel) handleUploadedFile(w http.ResponseWriter, r *http.Request, nam
 		return
 	}
 	hexID, isUpload := strings.CutPrefix(act.FileID, uploadIDPrefix)
-	if !isUpload || !isBoardFileID(hexID) || r.ContentLength != 0 {
+	if !isUpload || !isBoardFileID(hexID) || r.ContentLength > 0 {
 		refuse(errUploadInvalid)
 		return
+	}
+	if r.Body != nil {
+		var extra [1]byte
+		if n, err := io.ReadAtLeast(r.Body, extra[:], 1); n > 0 || err != io.EOF {
+			refuse(errUploadInvalid)
+			return
+		}
 	}
 	number, _, err := c.boardNumber(name)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -510,5 +511,29 @@ func TestABoardWithUploadsOffSaysSoForGood(t *testing.T) {
 	u.expect(response, answer, http.StatusNotImplemented, "uploads_off") // 503 would be tried for ever
 	if status, answer := u.postUploaded("plan", uploadIDPrefix+selectionID(1), "a", nil); status != http.StatusNotImplemented {
 		t.Fatalf("the act: %d %s", status, answer)
+	}
+}
+
+func TestUploadedFileAcceptsChunkedEmptyBodyAndRefusesNonEmpty(t *testing.T) {
+	u, _ := newBoardUploadTest(t)
+	id := u.putFile(1, "a.mp4", testContent(1000))
+
+	postWith := func(clientID string, body io.Reader) (int, string) {
+		t.Helper()
+		headers := []string{"X-Upload-File", id, "Content-Type", "video/mp4"}
+		for key, value := range fileHeaders(clientID, nil) {
+			headers = append(headers, key, value)
+		}
+		response, answer := u.send("POST", "/board/plan/file", body, headers...)
+		return response.StatusCode, strings.TrimSpace(answer)
+	}
+
+	// Non-empty chunked body (ContentLength == -1) must still be refused.
+	if status, answer := postWith("act-nonempty", struct{ io.Reader }{strings.NewReader("x")}); status != http.StatusBadRequest || answer != `{"error":"invalid"}` {
+		t.Fatalf("non-empty chunked body: %d %s, want 400 invalid", status, answer)
+	}
+	// Empty chunked body (ContentLength == -1, 0 bytes) must be accepted.
+	if status, answer := postWith("act-chunked-empty", struct{ io.Reader }{strings.NewReader("")}); status != http.StatusAccepted {
+		t.Fatalf("empty chunked body: %d %s, want 202", status, answer)
 	}
 }
