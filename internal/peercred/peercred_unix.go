@@ -10,24 +10,30 @@ import (
 	"os"
 )
 
-// VerifySameUser fails unless conn is a Unix socket whose peer runs as this
-// process's user. It checks the connected descriptor, not the socket's path,
-// so a substituted path can't pass.
-func VerifySameUser(conn net.Conn) error {
+// Peer returns the pid and uid of the process that connected conn, a Unix socket.
+// It reads the connected descriptor, not the socket's path, so a substituted path
+// can't pass.
+func Peer(conn net.Conn) (pid int, uid uint32, err error) {
 	unixConn, ok := conn.(*net.UnixConn)
 	if !ok {
-		return errors.New("peercred: not a unix socket")
+		return 0, 0, errors.New("peercred: not a unix socket")
 	}
 	raw, err := unixConn.SyscallConn()
 	if err != nil {
+		return 0, 0, err
+	}
+	controlErr := raw.Control(func(fd uintptr) { pid, uid, err = Identity(int(fd)) })
+	return pid, uid, errors.Join(controlErr, err)
+}
+
+// VerifySameUser fails unless conn is a Unix socket whose peer runs as this
+// process's user.
+func VerifySameUser(conn net.Conn) error {
+	_, uid, err := Peer(conn)
+	if err != nil {
 		return err
 	}
-	isSameUser := false
-	err = raw.Control(func(fd uintptr) {
-		_, uid, err := Identity(int(fd))
-		isSameUser = err == nil && uid == uint32(os.Getuid())
-	})
-	if err != nil || !isSameUser {
+	if uid != uint32(os.Getuid()) {
 		return errors.New("peercred: peer is not this user")
 	}
 	return nil

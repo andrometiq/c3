@@ -5,9 +5,12 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,8 +23,8 @@ var ownUID, overflowUID = os.Getuid(), "/proc/sys/kernel/overflowuid"
 // user could hold T3's port while T3 is down. Until a program accepts it, a socket is nobody's, so wait.
 func checkPeer(ctx context.Context, connection net.Conn) error {
 	near, far := netip.MustParseAddrPort(connection.LocalAddr().String()), netip.MustParseAddrPort(connection.RemoteAddr().String())
-	uid, known := socketOwner(far, near)
-	for end := time.Now().Add(2 * time.Second); !known && ctx.Err() == nil && time.Now().Before(end); uid, known = socketOwner(far, near) {
+	uid, _, known := socketOwner(far, near)
+	for end := time.Now().Add(2 * time.Second); !known && ctx.Err() == nil && time.Now().Before(end); uid, _, known = socketOwner(far, near) {
 		pause(ctx, 20*time.Millisecond)
 	}
 	unmapped, err := os.ReadFile(overflowUID) // stands for every user that C3's user namespace doesn't have
@@ -47,8 +50,8 @@ func lockFolder(ctx context.Context, folder string) (*os.File, error) {
 	}
 }
 
-// socketOwner finds the uid of the TCP socket on this machine with these two addresses.
-func socketOwner(local, remote netip.AddrPort) (uid int, known bool) {
+// socketOwner finds the uid and the inode of the TCP socket on this machine with these two addresses.
+func socketOwner(local, remote netip.AddrPort) (uid int, inode string, known bool) {
 	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
 		table, _ := os.ReadFile(path)
 		for line := range strings.Lines(string(table)) {
@@ -57,10 +60,39 @@ func socketOwner(local, remote netip.AddrPort) (uid int, known bool) {
 				continue
 			}
 			uid, err := strconv.Atoi(column[7])
-			return uid, err == nil && column[9] != "0" // no inode: not accepted yet
+			return uid, column[9], err == nil && column[9] != "0" // no inode: not accepted yet
 		}
 	}
-	return 0, false
+	return 0, "", false
+}
+
+// ProcessAmong returns the one of pids that is the T3 at this address. A pid file or a process's name could
+// be anybody's, so C3 connects and looks which of them holds the other end.
+func (s Server) ProcessAmong(ctx context.Context, pids []int) (int, error) {
+	base, err := url.Parse(string(s))
+	if err == nil {
+		_, err = s.address("http", "") // refuses another machine
+	}
+	if err != nil {
+		return 0, err
+	}
+	connection, err := dialOwn(ctx, "tcp", base.Host)
+	if err != nil {
+		return 0, err
+	}
+	defer connection.Close()
+	near, far := netip.MustParseAddrPort(connection.LocalAddr().String()), netip.MustParseAddrPort(connection.RemoteAddr().String())
+	_, inode, known := socketOwner(far, near)
+	for _, pid := range pids {
+		folder := fmt.Sprintf("/proc/%d/fd", pid)
+		files, _ := os.ReadDir(folder) // another user's: not T3's
+		for _, file := range files {
+			if target, _ := os.Readlink(filepath.Join(folder, file.Name())); known && target == "socket:["+inode+"]" {
+				return pid, nil
+			}
+		}
+	}
+	return 0, errors.New("t3: none of these processes is the T3 that C3 uses")
 }
 
 // tableAddress reads "0100007F:0EBD": 32-bit words in this machine's byte order, then the port. An IPv4

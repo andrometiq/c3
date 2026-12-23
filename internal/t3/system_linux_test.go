@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -112,5 +113,23 @@ func TestTheUidOfUnmappedUsersCountsAsAStranger(t *testing.T) {
 		if err := fake.keys.Server.checkKey(t.Context(), Token{func() string { return secret }}); !errors.Is(err, errStranger) || fake.asked() != 0 {
 			t.Errorf("%s: %v after %d requests", name, err, fake.asked())
 		}
+	}
+}
+
+func TestTheServersProcessIsTheOneThatHoldsTheConnection(t *testing.T) {
+	server := newFakeT3(t).keys.Server
+	child := exec.Command("sleep", "60")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	if pid, err := server.ProcessAmong(t.Context(), []int{child.Process.Pid, 1, os.Getpid()}); err != nil || pid != os.Getpid() {
+		t.Errorf("found %d (%v), want this process, %d", pid, err, os.Getpid())
+	}
+	if pid, err := server.ProcessAmong(t.Context(), []int{child.Process.Pid, 1}); err == nil {
+		t.Errorf("found %d among processes that aren't T3", pid)
+	}
+	if pid, err := Server("http://127.0.0.1:1").ProcessAmong(t.Context(), []int{os.Getpid()}); err == nil {
+		t.Errorf("found %d with no T3 running", pid)
 	}
 }
