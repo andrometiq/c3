@@ -48,6 +48,16 @@ type Session struct {
 	RetranscribeMu sync.Mutex
 	Retranscribes  map[string]chan ipc.RetranscribeResp
 
+	// AskMu guards the open questions by ask id: AskRegistrations the callers told
+	// whether a question is shown, AskAnswers those waiting for the owner's tap.
+	AskMu            sync.Mutex
+	AskRegistrations map[string]chan ipc.AskRegisteredMsg
+	AskAnswers       map[string]chan ipc.AskResultMsg
+
+	// ErrorPrefix leads the text of a failed call, for a host whose agent sees
+	// the text but not the result's error flag. Set before the session starts.
+	ErrorPrefix string
+
 	// RouteResultTimeout bounds the wait for a changed route set; zero is
 	// mcptools.RouteResultTimeout. Set before the session starts (tests).
 	RouteResultTimeout time.Duration
@@ -56,9 +66,11 @@ type Session struct {
 // NewSession returns a session that holds nothing.
 func NewSession() Session {
 	return Session{
-		Pending:       map[string]chan ipc.ToolResultMsg{},
-		Fetches:       map[string]chan ipc.FetchQueueResp{},
-		Retranscribes: map[string]chan ipc.RetranscribeResp{},
+		Pending:          map[string]chan ipc.ToolResultMsg{},
+		Fetches:          map[string]chan ipc.FetchQueueResp{},
+		Retranscribes:    map[string]chan ipc.RetranscribeResp{},
+		AskRegistrations: map[string]chan ipc.AskRegisteredMsg{},
+		AskAnswers:       map[string]chan ipc.AskResultMsg{},
 	}
 }
 
@@ -159,6 +171,16 @@ func AttachedRoutes(msg ipc.AttachedMsg) ([]ipc.RouteRef, *ipc.RouteRef) {
 	return msg.Routes, msg.Output
 }
 
+// expect registers a caller waiting for key; it must be done before the request
+// is written, and the answer comes in the returned channel.
+func (s *Session) expect(key string) chan ipc.ToolResultMsg {
+	ch := make(chan ipc.ToolResultMsg, 1)
+	s.PendingMu.Lock()
+	defer s.PendingMu.Unlock()
+	s.Pending[key] = ch
+	return ch
+}
+
 func (s *Session) takePending(key string) (chan ipc.ToolResultMsg, bool) {
 	s.PendingMu.Lock()
 	defer s.PendingMu.Unlock()
@@ -167,9 +189,9 @@ func (s *Session) takePending(key string) (chan ipc.ToolResultMsg, bool) {
 	return ch, ok
 }
 
-// AbandonPendingRouteResult removes the caller's own entry and reports whether
-// it won the race with the answer; an answer that won is already in ch.
-func (s *Session) AbandonPendingRouteResult(key string, ch chan ipc.ToolResultMsg) bool {
+// AbandonPending removes the caller's own entry and reports whether it won the
+// race with the answer; an answer that won is already in ch.
+func (s *Session) AbandonPending(key string, ch chan ipc.ToolResultMsg) bool {
 	s.PendingMu.Lock()
 	defer s.PendingMu.Unlock()
 	current, ok := s.Pending[key]

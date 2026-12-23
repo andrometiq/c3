@@ -28,15 +28,6 @@ func frame(t *testing.T, msg any) []byte {
 	return raw
 }
 
-// expect registers a caller waiting for key, as a tool does before it writes.
-func expect(s *Session, key string) chan ipc.ToolResultMsg {
-	ch := make(chan ipc.ToolResultMsg, 1)
-	s.PendingMu.Lock()
-	s.Pending[key] = ch
-	s.PendingMu.Unlock()
-	return ch
-}
-
 func requireAnswered(t *testing.T, ch chan ipc.ToolResultMsg) ipc.ToolResultMsg {
 	t.Helper()
 	select {
@@ -89,7 +80,7 @@ func TestAttachedRoutesAreHeld(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := NewSession()
-			caller := expect(&s, "attached")
+			caller := s.expect("attached")
 			s.DispatchAttached(frame(t, msg), nil)
 			requireAnswered(t, caller)
 			if len(s.Routes) != 1 || s.OutputRoute == nil || s.OutputRoute.Name != "c3" || s.CurrentTopicName() == "" {
@@ -101,7 +92,7 @@ func TestAttachedRoutesAreHeld(t *testing.T) {
 
 func TestAttachAnswerIsHeldBeforeItsCallerContinues(t *testing.T) {
 	s := NewSession()
-	caller := expect(&s, "attached")
+	caller := s.expect("attached")
 	var asked []bool
 	hold := func(_ ipc.AttachedMsg, byCaller bool) {
 		if byCaller && len(caller) != 0 {
@@ -144,13 +135,13 @@ func TestLateRouteAnswersChangeNothing(t *testing.T) {
 func TestRouteAnswersAreHeld(t *testing.T) {
 	s := NewSession()
 	s.SetRouteState([]ipc.RouteRef{testTopic, testWeb}, &testWeb)
-	caller := expect(&s, "set_output_route_result")
+	caller := s.expect("set_output_route_result")
 	s.DispatchSetOutputRouteResult(frame(t, ipc.SetOutputRouteResp{OK: true, Output: &testTopic}))
 	requireAnswered(t, caller)
 	if len(s.Routes) != 2 || s.OutputRoute.Channel != "telegram" {
 		t.Fatalf("routes=%+v output=%+v, want both held and the topic the output", s.Routes, s.OutputRoute)
 	}
-	caller = expect(&s, "release_result")
+	caller = s.expect("release_result")
 	s.DispatchReleaseResult(frame(t, ipc.ReleaseResp{OK: true, Routes: []ipc.RouteRef{testWeb}, Output: &testWeb}), nil)
 	requireAnswered(t, caller)
 	if len(s.Routes) != 1 || s.OutputRoute.Channel != "web" {
@@ -162,7 +153,7 @@ func TestRouteAnswersAreHeld(t *testing.T) {
 // may not know.
 func TestBrokerErrorFailsOnlyRouteChanges(t *testing.T) {
 	s := NewSession()
-	release, output, tool := expect(&s, "release_result"), expect(&s, "set_output_route_result"), expect(&s, "7")
+	release, output, tool := s.expect("release_result"), s.expect("set_output_route_result"), s.expect("7")
 	s.FailPendingRouteResults("unsupported op")
 	for _, caller := range []chan ipc.ToolResultMsg{release, output} {
 		if msg := requireAnswered(t, caller); msg.Error == nil || msg.Error.Message != "unsupported op" {

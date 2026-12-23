@@ -39,10 +39,10 @@ func TestAskToolReturnsControlledRestartError(t *testing.T) {
 	}
 
 	// Existing error frames reach the waiting tool without a new protocol.
-	a.dispatchAskRegistered(mustMarshal(t, ipc.AskRegisteredMsg{
+	a.DispatchAskRegistered(mustMarshal(t, ipc.AskRegisteredMsg{
 		Op: ipc.OpAskRegistered, AskID: reg.AskID, OK: true, MessageID: 99,
 	}))
-	a.dispatchAskResult(mustMarshal(t, ipc.AskResultMsg{
+	a.DispatchAskResult(mustMarshal(t, ipc.AskResultMsg{
 		Op: ipc.OpAskResult, AskID: reg.AskID, Err: "C3 is restarting; this request was cancelled — ask again.",
 	}))
 

@@ -1,0 +1,245 @@
+package adaptercore
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/ipc"
+)
+
+func brokerPipe(t *testing.T) (conn, broker *ipc.Conn) {
+	t.Helper()
+	adapterSide, brokerSide := net.Pipe()
+	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
+	return ipc.NewConn(adapterSide), ipc.NewConn(brokerSide)
+}
+
+func read(t *testing.T, broker *ipc.Conn, into any) {
+	t.Helper()
+	raw, err := broker.ReadFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// start runs a tool while the test plays the broker.
+func start(tool func() *mcp.CallToolResult) <-chan *mcp.CallToolResult {
+	done := make(chan *mcp.CallToolResult, 1)
+	go func() { done <- tool() }()
+	return done
+}
+
+func requireResult(t *testing.T, done <-chan *mcp.CallToolResult, failed bool, want string) {
+	t.Helper()
+	select {
+	case result := <-done:
+		if text := strings.Join(resultTexts(t, result), "\n"); result.IsError != failed || text != want {
+			t.Fatalf("result=%q (error %v), want %q (error %v)", text, result.IsError, want, failed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tool did not return")
+	}
+}
+
+func TestParseAttachArgs(t *testing.T) {
+	topicID := int64(7)
+	got := ParseAttachArgs(map[string]any{
+		"expr": "+web", "target": "c3", "name": "c3", "group": "main", "topic_id": float64(7),
+		"create": true, "steal": true, "add": true, "policy_rejected": true,
+	}, "/work")
+	want := ipc.AttachReq{
+		Op: ipc.OpAttach, CWD: "/work", Expr: "+web", Target: "c3", Name: "c3", Group: "main", TopicID: &topicID,
+		Create: true, Steal: true, Add: true, PolicyRejected: true,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("request=%+v, want %+v", got, want)
+	}
+	if got := ParseAttachArgs(map[string]any{"name": 7, "topic_id": "7"}, "/work"); !IsBareAttachReq(got) {
+		t.Fatalf("arguments of the wrong type reached the request: %+v", got)
+	}
+}
+
+func TestToolsWithoutTheBrokerAskForARetry(t *testing.T) {
+	s := NewSession()
+	s.ErrorPrefix = "Error: "
+	ctx := context.Background()
+	for name, tool := range map[string]func() *mcp.CallToolResult{
+		"reply":  func() *mcp.CallToolResult { return s.CallTool(ctx, nil, "reply", nil) },
+		"attach": func() *mcp.CallToolResult { _, failed := s.Attach(ctx, nil, ipc.AttachReq{}, 0); return failed },
+		"detach": func() *mcp.CallToolResult { return s.Detach(ctx, nil, ipc.ProtocolVersion, "", nil) },
+		"ask": func() *mcp.CallToolResult {
+			return s.Ask(ctx, nil, map[string]any{"question": "Which?", "options": []any{"A"}}, time.Second, time.Second)
+		},
+	} {
+		requireResult(t, start(tool), true, "Error: broker reconnecting — retry "+name+" in a moment")
+	}
+	if len(s.Pending) != 0 {
+		t.Fatalf("callers left waiting: %v", s.Pending)
+	}
+}
+
+func TestCallTool(t *testing.T) {
+	s := NewSession()
+	conn, broker := brokerPipe(t)
+	for _, answer := range []struct {
+		result ipc.ToolResultMsg
+		failed bool
+		want   string
+	}{
+		{ipc.ToolResultMsg{Result: map[string]any{"content": []any{map[string]any{"type": "text", "text": "sent"}}}}, false, "sent"},
+		{ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Message: "no route"}}, true, "no route"},
+	} {
+		done := start(func() *mcp.CallToolResult {
+			return s.CallTool(context.Background(), conn, "reply", map[string]any{"text": "hello"})
+		})
+		var req ipc.ToolCallReq
+		if read(t, broker, &req); req.Name != "reply" || req.Args["text"] != "hello" {
+			t.Fatalf("request=%+v", req)
+		}
+		answer.result.ID = req.ID
+		s.DispatchToolResult(frame(t, answer.result))
+		requireResult(t, done, answer.failed, answer.want)
+	}
+}
+
+func TestCanceledToolCallEndsAtOnce(t *testing.T) {
+	s := NewSession()
+	conn, broker := brokerPipe(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := start(func() *mcp.CallToolResult { return s.CallTool(ctx, conn, "reply", nil) })
+	var req ipc.ToolCallReq
+	read(t, broker, &req)
+	cancel()
+	requireResult(t, done, true, "canceled")
+	if len(s.Pending) != 0 {
+		t.Fatalf("the canceled call still waits: %v", s.Pending)
+	}
+}
+
+func TestLateAnswerToACanceledAttachWasAskedFor(t *testing.T) {
+	s := NewSession()
+	conn, broker := brokerPipe(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := start(func() *mcp.CallToolResult {
+		_, failed := s.Attach(ctx, conn, ipc.AttachReq{Op: ipc.OpAttach}, 0)
+		return failed
+	})
+	var req ipc.AttachReq
+	read(t, broker, &req)
+	cancel()
+	requireResult(t, done, true, "canceled")
+	s.DispatchAttached(frame(t, ipc.AttachedMsg{Op: ipc.OpAttached, OK: true}), func(_ ipc.AttachedMsg, asked bool) {
+		if !asked {
+			t.Error("the late answer counts as a replay's")
+		}
+	})
+}
+
+func TestAttachGivesUpAfterItsTimeout(t *testing.T) {
+	s := NewSession()
+	conn, broker := brokerPipe(t)
+	done := start(func() *mcp.CallToolResult {
+		_, failed := s.Attach(context.Background(), conn, ipc.AttachReq{Op: ipc.OpAttach}, 10*time.Millisecond)
+		return failed
+	})
+	var req ipc.AttachReq
+	read(t, broker, &req)
+	requireResult(t, done, true, "attach timeout")
+}
+
+func TestAttachText(t *testing.T) {
+	web := &c3types.Capabilities{Channel: "web", RichText: true}
+	telegram := &c3types.Capabilities{Channel: "telegram", RichText: true}
+	ok := ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "c3", ChatID: -1, Capabilities: telegram}
+	if got, want := AttachText(ok, "note", "held", "telegram"), "attached to \"c3\" (chat -1, DM)\n\nnote\n\nheld"; got != want {
+		t.Fatalf("text=%q, want %q", got, want)
+	}
+	ok.Capabilities = web
+	requireText(t, AttachText(ok, "", "", "telegram"), "CHANNEL CAPABILITIES (web):")
+	refused := ipc.AttachedMsg{Err: "no such topic", Capabilities: web}
+	if got := AttachText(refused, "note", "", "telegram"); !strings.Contains(got, "no such topic") || strings.Contains(got, "note") || strings.Contains(got, "CAPABILITIES") {
+		t.Fatalf("refusal=%q, want only its reason", got)
+	}
+}
+
+// attachedSession holds a topic and the web chat, and would replay the topic.
+func attachedSession() *Session {
+	s := NewSession()
+	s.LastAttach = &ipc.AttachReq{Op: ipc.OpAttach, Name: "c3"}
+	s.SetRouteState([]ipc.RouteRef{testTopic, testWeb}, &testWeb)
+	return &s
+}
+
+func TestDetachReleasesOneRoute(t *testing.T) {
+	s := attachedSession()
+	conn, broker := brokerPipe(t)
+	for _, answer := range []struct {
+		resp   ipc.ReleaseResp
+		failed bool
+		want   string
+		held   int
+	}{
+		{ipc.ReleaseResp{Op: ipc.OpReleaseResult, Err: "not held"}, true, "not held", 2},
+		{ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true, Routes: []ipc.RouteRef{testTopic}, Output: &testTopic}, false, "", 1},
+	} {
+		if !answer.failed {
+			answer.want = ipc.FormatRelease("web", answer.resp)
+		}
+		done := start(func() *mcp.CallToolResult {
+			return s.Detach(context.Background(), conn, ipc.ProtocolVersion, "web", nil)
+		})
+		var req ipc.ReleaseReq
+		if read(t, broker, &req); req.Op != ipc.OpRelease || req.Target != "web" {
+			t.Fatalf("request=%+v", req)
+		}
+		s.DispatchReleaseResult(frame(t, answer.resp), nil)
+		requireResult(t, done, answer.failed, answer.want)
+		if len(s.Routes) != answer.held {
+			t.Fatalf("held routes=%+v, want %d", s.Routes, answer.held)
+		}
+	}
+}
+
+func TestDetachReleasesEveryRoute(t *testing.T) {
+	s := attachedSession()
+	conn, broker := brokerPipe(t)
+	done := start(func() *mcp.CallToolResult {
+		return s.Detach(context.Background(), conn, ipc.ProtocolVersion, "", func() error { return s.ReleaseAll(conn, nil) })
+	})
+	var req ipc.ReleaseReq
+	if read(t, broker, &req); req.Op != ipc.OpRelease || req.Target != "" {
+		t.Fatalf("request=%+v", req)
+	}
+	requireResult(t, done, false, "detached successfully")
+	if len(s.Routes) != 0 || s.OutputRoute != nil || s.LastAttach != nil {
+		t.Fatalf("still held: routes=%+v output=%+v replay=%+v", s.Routes, s.OutputRoute, s.LastAttach)
+	}
+}
+
+// The broker still holds the routes after either failure.
+func TestFailedDetachKeepsTheRoutes(t *testing.T) {
+	s := attachedSession()
+	conn, broker := brokerPipe(t)
+	releaseAll := func() error { return s.ReleaseAll(conn, nil) }
+	if result := s.Detach(context.Background(), conn, ipc.CompatibleProtocolMax+1, "", releaseAll); !result.IsError {
+		t.Fatalf("result=%+v, want a refusal at an incompatible broker", result)
+	}
+	_ = broker.Close()
+	if result := s.Detach(context.Background(), conn, ipc.ProtocolVersion, "", releaseAll); !result.IsError {
+		t.Fatalf("result=%+v, want the write error", result)
+	}
+	if len(s.Routes) != 2 || s.LastAttach == nil {
+		t.Fatalf("routes=%+v replay=%+v, want both kept", s.Routes, s.LastAttach)
+	}
+}

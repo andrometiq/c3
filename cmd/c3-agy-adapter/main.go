@@ -38,7 +38,6 @@ import (
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
@@ -211,10 +210,6 @@ type adapter struct {
 	// production.
 	connectBrokerFn func() error
 
-	askmu         sync.Mutex
-	askRegPending map[string]chan ipc.AskRegisteredMsg
-	askPending    map[string]chan ipc.AskResultMsg
-
 	recoverMu sync.Mutex
 	rsmu      sync.Mutex
 	rsPending chan ipc.RecoverSessionResp
@@ -311,13 +306,13 @@ type identityEpoch struct {
 }
 
 func newAdapter() *adapter {
-	return &adapter{
-		Session:       adaptercore.NewSession(),
-		askRegPending: map[string]chan ipc.AskRegisteredMsg{},
-		askPending:    map[string]chan ipc.AskResultMsg{},
-		pushCh:        make(chan pushRequest, pushQueueSize),
-		deliverCh:     make(chan ipc.DeliverMsg, deliverQueueSize),
+	a := &adapter{
+		Session:   adaptercore.NewSession(),
+		pushCh:    make(chan pushRequest, pushQueueSize),
+		deliverCh: make(chan ipc.DeliverMsg, deliverQueueSize),
 	}
+	a.ErrorPrefix = "Error: "
+	return a
 }
 
 func (a *adapter) connectBroker() error {
@@ -594,9 +589,9 @@ func (a *adapter) brokerReader(ctx context.Context) {
 		case ipc.OpRecoverSessionResult:
 			a.dispatchRecoverSessionResult(raw)
 		case ipc.OpAskRegistered:
-			a.dispatchAskRegistered(raw)
+			a.DispatchAskRegistered(raw)
 		case ipc.OpAskResult:
-			a.dispatchAskResult(raw)
+			a.DispatchAskResult(raw)
 		case ipc.OpDeliver:
 			a.handleDeliver(raw)
 		case ipc.OpRenderState:
@@ -1539,7 +1534,7 @@ func (a *adapter) replayLastAttachOn(conn *ipc.Conn) (replayedFor, switchedTo st
 
 func (a *adapter) wakePendingWithErr(msg string) {
 	a.WakePendingWithErr(msg)
-	a.wakePendingAskWithErr(msg)
+	a.WakeAsks(msg)
 }
 
 func (a *adapter) dispatchAttached(raw []byte) {
@@ -1660,7 +1655,7 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 					if metaCID != "" {
 						if ownerCID, disagrees := ownerConversationDisagrees(metaCID); disagrees {
 							log.Printf("agy: pid=%d refused C3 MCP tool %q from foreign conversation %s (parent agy owns %s)", os.Getpid(), params.Name, metaCID, ownerCID)
-							return toolErrorResult(fmt.Sprintf("C3 tool %q refused: conversation %s is running inside another Antigravity process whose active session is %s; use C3 tools only from that conversation's own Antigravity window", params.Name, metaCID, ownerCID)), nil
+							return a.ToolError(fmt.Sprintf("C3 tool %q refused: conversation %s is running inside another Antigravity process whose active session is %s; use C3 tools only from that conversation's own Antigravity window", params.Name, metaCID, ownerCID)), nil
 						}
 						a.updateConversationID(metaCID)
 					}
@@ -1728,80 +1723,24 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 			case errors.Is(err, errIdentityStillResolving):
 				conn = nil // the broker hello has not finished
 			default:
-				return toolErrorResult("canceled"), nil
+				return a.ToolError("canceled"), nil
 			}
 		}
-		id := strconv.FormatUint(a.NextID.Add(1), 10)
-		ch := make(chan ipc.ToolResultMsg, 1)
-		a.PendingMu.Lock()
-		a.Pending[id] = ch
-		a.PendingMu.Unlock()
-		defer func() { a.PendingMu.Lock(); delete(a.Pending, id); a.PendingMu.Unlock() }()
-
-		if conn == nil {
-			return toolErrorResult("broker reconnecting — retry " + name + " in a moment"), nil
-		}
-		if err := conn.WriteJSON(ipc.ToolCallReq{Op: ipc.OpToolCall, ID: id, Name: name, Args: args}); err != nil {
-			return toolErrorResult("broker write: " + err.Error()), nil
-		}
-		select {
-		case <-ctx.Done():
-			return toolErrorResult("canceled"), nil
-		case <-time.After(120 * time.Second):
-			return toolErrorResult(name + " timeout"), nil
-		case res := <-ch:
-			if res.Error != nil {
-				return toolErrorResult(res.Error.Message), nil
-			}
-			return adaptercore.ResultFromMap(res.Result), nil
-		}
+		return a.CallTool(ctx, conn, name, args), nil
 	}
 }
 
 func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if headless, cmdline := headlessAgyRun(); headless {
 		log.Printf("attach: %s; command_line=%q", headlessAttachDisabledMessage, cmdline)
-		return toolErrorResult(headlessAttachDisabledMessage), nil
+		return a.ToolError(headlessAttachDisabledMessage), nil
 	}
 	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	cwd := adapterCWD()
-	attachReq := ipc.AttachReq{Op: ipc.OpAttach, CWD: cwd}
-	if v, ok := args["expr"].(string); ok {
-		attachReq.Expr = v
-	}
-	if v, ok := args["target"].(string); ok {
-		attachReq.Target = v
-	}
-	if v, ok := args["name"].(string); ok {
-		attachReq.Name = v
-	}
-	if v, ok := args["group"].(string); ok {
-		attachReq.Group = v
-	}
-	if v, ok := args["create"].(bool); ok {
-		attachReq.Create = v
-	}
-	if v, ok := args["steal"].(bool); ok {
-		attachReq.Steal = v
-	}
-	if v, ok := args["add"].(bool); ok {
-		attachReq.Add = v
-	}
-	if v, ok := args["policy_rejected"].(bool); ok {
-		attachReq.PolicyRejected = v
-	}
-	if v, ok := args["topic_id"]; ok {
-		switch x := v.(type) {
-		case float64:
-			id := int64(x)
-			attachReq.TopicID = &id
-		case int64:
-			attachReq.TopicID = &x
-		}
-	}
+	attachReq := adaptercore.ParseAttachArgs(args, cwd)
 
 	// Register stable session id before attach. fireRecover is a no-op when a
 	// recover already fired on this connection (its CompareAndSwap), so this is
@@ -1817,66 +1756,39 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	epoch, err := a.awaitCurrentIdentityEpoch(ctx, adaptercore.IsBareAttachReq(attachReq))
 	if err != nil {
 		if errors.Is(err, errIdentityStillResolving) {
-			return toolErrorResult(err.Error()), nil
+			return a.ToolError(err.Error()), nil
 		}
-		return toolErrorResult("canceled"), nil
+		return a.ToolError("canceled"), nil
 	}
 	attachStableID, _ := a.resolveReconnectConversationID()
 	if attachStableID == "" {
 		attachStableID = sid
 	}
 
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["attached"] = ch
-	a.PendingMu.Unlock()
-
 	// Use the connection that answered the epoch we just waited on. Reading the
 	// latest connection here would let an old waiter adopt a freshly reconnected
 	// broker before that broker learned this session's stable identity.
-	conn := epoch.conn
-	if conn == nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "attached")
-		a.PendingMu.Unlock()
-		return toolErrorResult("broker reconnecting — retry attach in a moment"), nil
+	attached, failed := a.Attach(ctx, epoch.conn, attachReq, 0)
+	if failed != nil {
+		return failed, nil
 	}
-
-	if err := conn.WriteJSON(attachReq); err != nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "attached")
-		a.PendingMu.Unlock()
-		return toolErrorResult("broker write: " + err.Error()), nil
+	// A board is never remembered for replay or shown as the title: recovery restores it.
+	if attached.OK && attached.Channel != channel.BoardChannelName {
+		a.rememberAttachForIdentity(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
+		termtitle.EmitAttach(&attached)
 	}
-	select {
-	case <-ctx.Done():
-		return toolErrorResult("canceled"), nil
-	case res := <-ch:
-		attached, _ := res.Result["_attached"].(ipc.AttachedMsg)
-		// A board is never remembered for replay or shown as the title: recovery restores it.
-		if attached.OK && attached.Channel != channel.BoardChannelName {
-			a.rememberAttachForIdentity(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
-			termtitle.EmitAttach(&attached)
+	a.RouteMu.Lock()
+	instructionsChannel := a.initGuidanceChannel
+	a.RouteMu.Unlock()
+	text := adaptercore.AttachText(attached, "", a.renderDeliveryBacklog(attached.QueuedCount, attached.QueuedSummary, attached.Name), instructionsChannel)
+	if attached.OK {
+		if a.pushArmed() {
+			text += "\n\nLive push active: incoming messages will arrive automatically."
+		} else {
+			text += "\n\nLive push is not armed yet for this session. Run `c3-agy-adapter register` once (with BypassSandbox=true only if sandbox is enabled) to enable automatic inbound delivery."
 		}
-		text := ipc.FormatAttached(&attached)
-		if attached.OK {
-			a.RouteMu.Lock()
-			instructionsChannel := a.initGuidanceChannel
-			a.RouteMu.Unlock()
-			text += capability.AttachGuidance(instructionsChannel, attached.Capabilities)
-		}
-		if summary := a.renderDeliveryBacklog(attached.QueuedCount, attached.QueuedSummary, attached.Name); summary != "" {
-			text += "\n\n" + summary
-		}
-		if attached.OK {
-			if a.pushArmed() {
-				text += "\n\nLive push active: incoming messages will arrive automatically."
-			} else {
-				text += "\n\nLive push is not armed yet for this session. Run `c3-agy-adapter register` once (with BypassSandbox=true only if sandbox is enabled) to enable automatic inbound delivery."
-			}
-		}
-		return adaptercore.TextResult(text), nil
 	}
+	return adaptercore.TextResult(text), nil
 }
 
 func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1889,17 +1801,17 @@ func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.
 		a.PendingMu.Lock()
 		delete(a.Pending, "topics_list")
 		a.PendingMu.Unlock()
-		return toolErrorResult("broker reconnecting — retry topics in a moment"), nil
+		return a.ToolError("broker reconnecting — retry topics in a moment"), nil
 	}
 	if err := conn.WriteJSON(ipc.ListTopicsReq{Op: ipc.OpListTopics}); err != nil {
 		a.PendingMu.Lock()
 		delete(a.Pending, "topics_list")
 		a.PendingMu.Unlock()
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return a.ToolError("broker write: " + err.Error()), nil
 	}
 	select {
 	case <-ctx.Done():
-		return toolErrorResult("canceled"), nil
+		return a.ToolError("canceled"), nil
 	case res := <-ch:
 		list, _ := res.Result["_topics_list"].(ipc.TopicsListMsg)
 		return adaptercore.TextResult(ipc.FormatTopics(&list)), nil
@@ -1917,53 +1829,14 @@ func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*m
 	}
 	target, _ := args["target"].(string)
 	conn := a.currentConn()
-	if conn == nil {
-		return toolErrorResult("broker reconnecting — retry detach in a moment"), nil
-	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
-		return toolErrorResult("detach refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
-	}
-	releaseReq := ipc.ReleaseReq{Op: ipc.OpRelease, Target: target}
-	if target != "" {
-		ch := make(chan ipc.ToolResultMsg, 1)
-		a.PendingMu.Lock()
-		a.Pending["release_result"] = ch
-		a.PendingMu.Unlock()
-		if err := conn.WriteJSON(releaseReq); err != nil {
-			a.PendingMu.Lock()
-			delete(a.Pending, "release_result")
-			a.PendingMu.Unlock()
-			return toolErrorResult("broker write: " + err.Error()), nil
+	return a.Detach(ctx, conn, int(a.brokerVersion.Load()), target, func() error {
+		if err := a.ReleaseAll(conn, func() { a.lastAttachStableID = "" }); err != nil {
+			return err
 		}
-		res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
-			return a.AbandonPendingRouteResult("release_result", ch)
-		})
-		if waitErr != nil {
-			if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
-				return toolErrorResult(waitErr.Error()), nil
-			}
-			return toolErrorResult("canceled"), nil
-		}
-		if res.Error != nil {
-			return toolErrorResult(res.Error.Message), nil
-		}
-		resp, _ := res.Result["_release"].(ipc.ReleaseResp)
-		if resp.Err != "" {
-			return toolErrorResult(resp.Err), nil
-		}
-		return adaptercore.TextResult(ipc.FormatRelease(target, resp)), nil
-	}
-	if err := conn.WriteJSON(releaseReq); err != nil {
-		return toolErrorResult("broker write: " + err.Error()), nil
-	}
-	a.RouteMu.Lock()
-	a.LastAttach = nil
-	a.lastAttachStableID = ""
-	a.ClearRouteStateLocked()
-	a.RouteMu.Unlock()
-	a.registerNudgePending.Store(false)
-	termtitle.Clear()
-	return adaptercore.TextResult("detached successfully"), nil
+		a.registerNudgePending.Store(false)
+		termtitle.Clear()
+		return nil
+	}), nil
 }
 
 func (a *adapter) toolSetOutput(ctx context.Context, call *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1974,10 +1847,10 @@ func (a *adapter) toolSetOutput(ctx context.Context, call *mcp.CallToolRequest) 
 	target, _ := args["target"].(string)
 	conn := a.currentConn()
 	if conn == nil {
-		return toolErrorResult("broker reconnecting — retry output in a moment"), nil
+		return a.ToolError("broker reconnecting — retry output in a moment"), nil
 	}
 	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
-		return toolErrorResult("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
+		return a.ToolError("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
 	}
 	ch := make(chan ipc.ToolResultMsg, 1)
 	a.PendingMu.Lock()
@@ -1987,23 +1860,23 @@ func (a *adapter) toolSetOutput(ctx context.Context, call *mcp.CallToolRequest) 
 		a.PendingMu.Lock()
 		delete(a.Pending, "set_output_route_result")
 		a.PendingMu.Unlock()
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return a.ToolError("broker write: " + err.Error()), nil
 	}
 	res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
-		return a.AbandonPendingRouteResult("set_output_route_result", ch)
+		return a.AbandonPending("set_output_route_result", ch)
 	})
 	if waitErr != nil {
 		if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
-			return toolErrorResult(waitErr.Error()), nil
+			return a.ToolError(waitErr.Error()), nil
 		}
-		return toolErrorResult("canceled"), nil
+		return a.ToolError("canceled"), nil
 	}
 	if res.Error != nil {
-		return toolErrorResult(res.Error.Message), nil
+		return a.ToolError(res.Error.Message), nil
 	}
 	resp, _ := res.Result["_set_output"].(ipc.SetOutputRouteResp)
 	if resp.Err != "" {
-		return toolErrorResult(resp.Err), nil
+		return a.ToolError(resp.Err), nil
 	}
 	return adaptercore.TextResult(ipc.FormatSetOutputRoute(resp)), nil
 }
@@ -2033,19 +1906,19 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 
 	conn := a.currentConn()
 	if conn == nil {
-		return toolErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
+		return a.ToolError("broker reconnecting — retry fetch_queue in a moment"), nil
 	}
 	if err := conn.WriteJSON(fq); err != nil {
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return a.ToolError("broker write: " + err.Error()), nil
 	}
 	select {
 	case <-ctx.Done():
-		return toolErrorResult("canceled"), nil
+		return a.ToolError("canceled"), nil
 	case <-time.After(120 * time.Second):
-		return toolErrorResult("fetch_queue timeout"), nil
+		return a.ToolError("fetch_queue timeout"), nil
 	case resp := <-ch:
 		if resp.Err != "" {
-			return toolErrorResult(resp.Err), nil
+			return a.ToolError(resp.Err), nil
 		}
 		if fq.Ack {
 			a.pushBlocked.Store(false)
@@ -2061,7 +1934,7 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 	}
 	fileID, _ := args["file_id"].(string)
 	if fileID == "" {
-		return toolErrorResult("retranscribe: file_id is required"), nil
+		return a.ToolError("retranscribe: file_id is required"), nil
 	}
 	rt := ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: strconv.FormatUint(a.NextID.Add(1), 10), FileID: fileID}
 	if v, ok := args["message_id"].(float64); ok {
@@ -2075,19 +1948,19 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 
 	conn := a.currentConn()
 	if conn == nil {
-		return toolErrorResult("broker reconnecting — retry retranscribe in a moment"), nil
+		return a.ToolError("broker reconnecting — retry retranscribe in a moment"), nil
 	}
 	if err := conn.WriteJSON(rt); err != nil {
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return a.ToolError("broker write: " + err.Error()), nil
 	}
 	select {
 	case <-ctx.Done():
-		return toolErrorResult("canceled"), nil
+		return a.ToolError("canceled"), nil
 	case <-time.After(120 * time.Second):
-		return toolErrorResult("retranscribe timeout"), nil
+		return a.ToolError("retranscribe timeout"), nil
 	case resp := <-ch:
 		if resp.Err != "" {
-			return toolErrorResult(resp.Err), nil
+			return a.ToolError(resp.Err), nil
 		}
 		return adaptercore.TextResult("re-transcribed: Fresh transcript: " + resp.Text), nil
 	}
@@ -2276,8 +2149,4 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 	for _, t := range tools {
 		srv.AddTool(t.tool, t.handler)
 	}
-}
-
-func toolErrorResult(msg string) *mcp.CallToolResult {
-	return adaptercore.ErrorResult("Error: " + msg)
 }

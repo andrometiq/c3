@@ -2,6 +2,7 @@ package adaptercore
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -20,6 +21,27 @@ func DecodeArgs(raw json.RawMessage) (map[string]any, error) {
 		args = map[string]any{}
 	}
 	return args, nil
+}
+
+// ParseAttachArgs reads the attach tool's arguments; cwd is the session's folder.
+func ParseAttachArgs(args map[string]any, cwd string) ipc.AttachReq {
+	req := ipc.AttachReq{Op: ipc.OpAttach, CWD: cwd}
+	req.Expr, _ = args["expr"].(string)
+	req.Target, _ = args["target"].(string)
+	req.Name, _ = args["name"].(string)
+	req.Group, _ = args["group"].(string)
+	req.Create = argBool(args, "create")
+	req.Steal = argBool(args, "steal")
+	req.Add = argBool(args, "add")
+	req.PolicyRejected = argBool(args, "policy_rejected")
+	switch id := args["topic_id"].(type) {
+	case float64:
+		topicID := int64(id)
+		req.TopicID = &topicID
+	case int64:
+		req.TopicID = &id
+	}
+	return req
 }
 
 // IsBareAttachReq reports whether an attach request names no target (no Expr,
@@ -66,4 +88,23 @@ func ResolvedAttachReq(req ipc.AttachReq, attached ipc.AttachedMsg) ipc.AttachRe
 		return req
 	}
 	return RememberedIdentityReq(req.CWD, attached.ChatID, attached.TopicID, attached.Group)
+}
+
+func argStringList(v any) []string {
+	list, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, it := range list {
+		if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func argBool(args map[string]any, key string) bool {
+	b, _ := args[key].(bool)
+	return b
 }

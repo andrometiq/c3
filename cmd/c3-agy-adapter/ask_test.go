@@ -40,94 +40,6 @@ func firstText(t *testing.T, res *mcp.CallToolResult) string {
 	return tc.Text
 }
 
-func TestToolAsk_Validation(t *testing.T) {
-	a := newAdapter()
-	cases := []struct {
-		name string
-		args map[string]any
-		want string
-	}{
-		{"missing question", map[string]any{"options": []string{"A"}}, "question is required"},
-		{"free_text rejected", map[string]any{"question": "Why?", "free_text": true}, "not yet supported"},
-		{"allow_other rejected", map[string]any{"question": "Pick", "options": []string{"A"}, "allow_other": true}, "not yet supported"},
-		{"empty options", map[string]any{"question": "Pick", "options": []string{}}, "at least one option"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			res := callAskTool(t, a, tc.args)
-			if !res.IsError || !strings.Contains(firstText(t, res), tc.want) {
-				t.Fatalf("got isError=%v text=%q, want error containing %q", res.IsError, firstText(t, res), tc.want)
-			}
-		})
-	}
-}
-
-func TestToolAsk_SingleAndMultiSelectRoundTrip(t *testing.T) {
-	aSide, bSide := net.Pipe()
-	defer aSide.Close()
-	defer bSide.Close()
-
-	aConn := ipc.NewConn(aSide)
-	bConn := ipc.NewConn(bSide)
-
-	a := newAdapter()
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
-
-	// Single-select
-	go func() {
-		raw, err := bConn.ReadFrame()
-		if err != nil {
-			return
-		}
-		var req ipc.AskRegisterReq
-		_ = json.Unmarshal(raw, &req)
-		regRaw, _ := json.Marshal(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, OK: true})
-		a.dispatchAskRegistered(regRaw)
-		resRaw, _ := json.Marshal(ipc.AskResultMsg{
-			Op:     ipc.OpAskResult,
-			AskID:  req.AskID,
-			Answer: ipc.AskAnswer{Selected: []string{"Ship it"}},
-		})
-		a.dispatchAskResult(resRaw)
-	}()
-
-	res := callAskTool(t, a, map[string]any{
-		"question": "Deploy now?",
-		"options":  []string{"Ship it", "Wait"},
-	})
-	if res.IsError || firstText(t, res) != "Ship it" {
-		t.Fatalf("single-select got isError=%v text=%q", res.IsError, firstText(t, res))
-	}
-
-	// Multi-select
-	go func() {
-		raw, err := bConn.ReadFrame()
-		if err != nil {
-			return
-		}
-		var req ipc.AskRegisterReq
-		_ = json.Unmarshal(raw, &req)
-		regRaw, _ := json.Marshal(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, OK: true})
-		a.dispatchAskRegistered(regRaw)
-		resRaw, _ := json.Marshal(ipc.AskResultMsg{
-			Op:     ipc.OpAskResult,
-			AskID:  req.AskID,
-			Answer: ipc.AskAnswer{Selected: []string{"Alpha", "Beta"}},
-		})
-		a.dispatchAskResult(resRaw)
-	}()
-
-	res = callAskTool(t, a, map[string]any{
-		"question": "Which targets?",
-		"options":  []string{"Alpha", "Beta", "Gamma"},
-		"multi":    true,
-	})
-	if res.IsError || firstText(t, res) != "Selected:\n• Alpha\n• Beta" {
-		t.Fatalf("multi-select got isError=%v text=%q", res.IsError, firstText(t, res))
-	}
-}
-
 func TestToolAsk_TimeoutAndReconnectWake(t *testing.T) {
 	origAns := askAnswerTimeout
 	askAnswerTimeout = 60 * time.Millisecond
@@ -152,7 +64,7 @@ func TestToolAsk_TimeoutAndReconnectWake(t *testing.T) {
 		var req ipc.AskRegisterReq
 		_ = json.Unmarshal(raw, &req)
 		regRaw, _ := json.Marshal(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, OK: true})
-		a.dispatchAskRegistered(regRaw)
+		a.DispatchAskRegistered(regRaw)
 	}()
 
 	res := callAskTool(t, a, map[string]any{
@@ -174,7 +86,7 @@ func TestToolAsk_TimeoutAndReconnectWake(t *testing.T) {
 		var req ipc.AskRegisterReq
 		_ = json.Unmarshal(raw, &req)
 		regRaw, _ := json.Marshal(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, OK: true})
-		a.dispatchAskRegistered(regRaw)
+		a.DispatchAskRegistered(regRaw)
 		time.Sleep(20 * time.Millisecond)
 		a.wakePendingWithErr("broker reconnect")
 	}()

@@ -244,7 +244,7 @@ func TestUpgradeDefersWhileInFlightWorkActive(t *testing.T) {
 
 	t.Run("defers on pending ask", func(t *testing.T) {
 		a := makeReady()
-		a.askPending["ask-1"] = make(chan ipc.AskResultMsg, 1)
+		a.AskAnswers["ask-1"] = make(chan ipc.AskResultMsg, 1)
 		if reason := a.tryUpgrade(hint); !strings.Contains(reason, "blocking ask") {
 			t.Fatalf("reason=%q, want blocking ask deferral", reason)
 		}

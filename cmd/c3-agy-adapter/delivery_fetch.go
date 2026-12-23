@@ -96,19 +96,19 @@ func (a *adapter) pendingFetchObserverCount() int {
 func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*mcp.CallToolResult, error) {
 	conn := a.currentConn()
 	if conn == nil {
-		return toolErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
+		return a.ToolError("broker reconnecting — retry fetch_queue in a moment"), nil
 	}
 	var observer *agyFetchObserver
 	if fq.Ack {
 		path := a.fetchTranscriptPath()
 		offset, readable := transcriptFileSize(path)
 		if !readable {
-			return toolErrorResult("fetch receipt observation unavailable; retry or use ack:false to peek"), nil
+			return a.ToolError("fetch receipt observation unavailable; retry or use ack:false to peek"), nil
 		}
 		a.deliveryMu.Lock()
 		if len(a.deliveryFetchObservers)+a.deliveryFetchPreparing >= maxAgyFetchObservers {
 			a.deliveryMu.Unlock()
-			return toolErrorResult("fetch receipt observation limit reached; retry later"), nil
+			return a.ToolError("fetch receipt observation limit reached; retry later"), nil
 		}
 		a.deliveryFetchPreparing++
 		a.deliveryMu.Unlock()
@@ -133,16 +133,16 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 	defer func() { a.FetchMu.Lock(); delete(a.Fetches, fq.ID); a.FetchMu.Unlock() }()
 
 	if err := conn.WriteJSONContext(ctx, fq); err != nil {
-		return toolErrorResult("fetch broker write failed"), nil
+		return a.ToolError("fetch broker write failed"), nil
 	}
 	select {
 	case <-ctx.Done():
-		return toolErrorResult("canceled"), nil
+		return a.ToolError("canceled"), nil
 	case <-time.After(60 * time.Second):
-		return toolErrorResult("fetch_queue timeout"), nil
+		return a.ToolError("fetch_queue timeout"), nil
 	case resp := <-ch:
 		if resp.Err != "" {
-			return toolErrorResult(resp.Err), nil
+			return a.ToolError(resp.Err), nil
 		}
 		if fq.Ack {
 			a.pushBlocked.Store(false)
@@ -150,14 +150,14 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 		text := adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)
 		if observer != nil && len(resp.Messages) > 0 {
 			if resp.LeaseToken == "" || len(resp.Members) != len(resp.Messages) || !ipc.FetchReceiptTrailerMatches(resp.ReceiptTrailer, resp.LeaseToken, resp.Members) {
-				return toolErrorResult("fetch receipt trailer invalid; rows remain queued until reservation expiry"), nil
+				return a.ToolError("fetch receipt trailer invalid; rows remain queued until reservation expiry"), nil
 			}
 			observer.token = resp.LeaseToken
 			observer.members = slices.Clone(resp.Members)
 			a.deliveryMu.Lock()
 			if conn != a.currentConn() || !a.deliveryFetchAccepted {
 				a.deliveryMu.Unlock()
-				return toolErrorResult("broker reconnected during fetch; retry"), nil
+				return a.ToolError("broker reconnected during fetch; retry"), nil
 			}
 			if a.deliveryFetchObservers == nil {
 				a.deliveryFetchObservers = map[string]*agyFetchObserver{}

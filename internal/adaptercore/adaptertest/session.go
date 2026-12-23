@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -21,9 +24,10 @@ var (
 	web     = ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
 )
 
-// RunSession lists topics, attaches, adds a route, replies, fetches and detaches through the adapter's MCP server. start hands the
-// adapter its broker connection and starts its reader, which must stop when ctx ends.
-func RunSession(t *testing.T, server *mcp.Server, start func(ctx context.Context, conn *ipc.Conn)) {
+// RunSession lists topics, attaches, adds a route, replies, asks (if the adapter has the tool), fetches and detaches through the
+// adapter's MCP server. brokerVersion is the protocol that the adapter has the broker speak. start hands the adapter its broker
+// connection and starts its reader, which must stop when ctx ends.
+func RunSession(t *testing.T, server *mcp.Server, s *adaptercore.Session, brokerVersion *atomic.Int64, start func(ctx context.Context, conn *ipc.Conn)) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir()) // no broker to start after the connection ends
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
@@ -33,9 +37,18 @@ func RunSession(t *testing.T, server *mcp.Server, start func(ctx context.Context
 	answering := make(chan struct{})
 	go func() { defer close(answering); answer(ipc.NewConn(brokerSide), requests) }()
 	t.Cleanup(func() { cancel(); _ = adapterSide.Close(); _ = brokerSide.Close(); <-answering })
+	brokerVersion.Store(int64(ipc.ProtocolVersion))
 	start(ctx, ipc.NewConn(adapterSide))
 
-	call := connect(t, ctx, server)
+	client := connect(t, ctx, server)
+	call := func(name string, args map[string]any) string {
+		t.Helper()
+		text, failed := callTool(t, ctx, client, name, args)
+		if failed {
+			t.Fatalf("%s failed: %s", name, text)
+		}
+		return text
+	}
 	expect := func(text string, want ...string) {
 		t.Helper()
 		for _, part := range want {
@@ -78,6 +91,16 @@ func RunSession(t *testing.T, server *mcp.Server, start func(ctx context.Context
 		t.Fatalf("tool request=%+v", tool)
 	}
 
+	if hasTool(t, ctx, client, "ask") {
+		if text := call("ask", map[string]any{"question": "Which?", "options": []string{"A", "B"}}); text != "B" {
+			t.Fatalf("ask answer=%q, want the tapped option", text)
+		}
+		var ask ipc.AskRegisterReq
+		if sent(&ask); ask.Question != "Which?" || len(ask.Options) != 2 {
+			t.Fatalf("ask request=%+v", ask)
+		}
+	}
+
 	// -1 is the broker's own "drain everything"; an agent may only ask for that as "all".
 	expect(call("fetch_queue", map[string]any{"limit": -1}), "[web] from the web", "[telegram · c3] from the topic", "2 pending")
 	var fetch ipc.FetchQueueReq
@@ -94,41 +117,67 @@ func RunSession(t *testing.T, server *mcp.Server, start func(ctx context.Context
 		t.Fatalf("one held route still tags messages with their origin:\n%s", text)
 	}
 	sent(&fetch)
+
+	brokerVersion.Store(int64(ipc.CompatibleProtocolMax + 1))
+	if text, failed := callTool(t, ctx, client, "detach", nil); !failed || !strings.Contains(text, "compatibility window") {
+		t.Fatalf("detach at an incompatible broker=%q, want a refusal", text)
+	}
+	if routes, last := held(s); routes != 1 || last == nil {
+		t.Fatalf("a refused detach left %d routes and the replay %+v, want both kept", routes, last)
+	}
+	brokerVersion.Store(int64(ipc.ProtocolVersion))
 	call("detach", nil)
 	release = ipc.ReleaseReq{}
 	if sent(&release); release.Op != ipc.OpRelease || release.Target != "" {
 		t.Fatalf("bare release request=%+v", release)
 	}
+	if routes, last := held(s); routes != 0 || last != nil {
+		t.Fatalf("detach left %d routes and the replay %+v", routes, last)
+	}
 }
 
-// connect returns a function that calls one tool and returns its text, failing the test on a tool error.
-func connect(t *testing.T, ctx context.Context, server *mcp.Server) func(name string, args map[string]any) string {
+// held returns the number of held routes and the attach that a reconnect would replay.
+func held(s *adaptercore.Session) (int, *ipc.AttachReq) {
+	s.RouteMu.Lock()
+	defer s.RouteMu.Unlock()
+	return len(s.Routes), s.LastAttach
+}
+
+func connect(t *testing.T, ctx context.Context, server *mcp.Server) *mcp.ClientSession {
 	t.Helper()
 	clientSide, serverSide := mcp.NewInMemoryTransports()
 	go func() { _ = server.Run(ctx, serverSide) }()
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, clientSide, nil)
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, clientSide, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = session.Close() })
-	return func(name string, args map[string]any) string {
-		t.Helper()
-		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		var texts []string
-		for _, block := range result.Content {
-			if text, ok := block.(*mcp.TextContent); ok {
-				texts = append(texts, text.Text)
-			}
-		}
-		text := strings.Join(texts, "\n")
-		if result.IsError {
-			t.Fatalf("%s failed: %s", name, text)
-		}
-		return text
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func hasTool(t *testing.T, ctx context.Context, client *mcp.ClientSession, name string) bool {
+	t.Helper()
+	list, err := client.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == name })
+}
+
+// callTool returns the tool's text and whether it is a tool error.
+func callTool(t *testing.T, ctx context.Context, client *mcp.ClientSession, name string, args map[string]any) (string, bool) {
+	t.Helper()
+	result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	var texts []string
+	for _, block := range result.Content {
+		if text, ok := block.(*mcp.TextContent); ok {
+			texts = append(texts, text.Text)
+		}
+	}
+	return strings.Join(texts, "\n"), result.IsError
 }
 
 // answer plays the broker and passes on each tool's request; a session's identity recovery finds nothing.
@@ -155,6 +204,11 @@ func answer(conn *ipc.Conn, requests chan<- json.RawMessage) {
 			reply = ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: req.ID, Result: map[string]any{
 				"content": []any{map[string]any{"type": "text", "text": "sent"}},
 			}}
+		case ipc.OpAskRegister:
+			var req ipc.AskRegisterReq
+			_ = json.Unmarshal(raw, &req)
+			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, OK: true})
+			reply = ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: req.AskID, Answer: ipc.AskAnswer{Selected: req.Options[1:]}}
 		case ipc.OpFetchQueue:
 			var req ipc.FetchQueueReq
 			_ = json.Unmarshal(raw, &req)

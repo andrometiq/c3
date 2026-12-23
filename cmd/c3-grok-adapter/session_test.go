@@ -14,11 +14,10 @@ func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 	t.Setenv("C3_GROK_SESSION_ID", "")
 	t.Setenv("C3_GROK_CWD", t.TempDir())
 	a := newAdapter()
-	adaptertest.RunSession(t, a.buildMCPServer(), func(ctx context.Context, conn *ipc.Conn) {
+	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, &a.brokerVersion, func(ctx context.Context, conn *ipc.Conn) {
 		a.bmu.Lock()
 		a.conn = conn
 		a.bmu.Unlock()
-		a.brokerVersion.Store(int64(ipc.ProtocolVersion))
 		go a.brokerReader(ctx)
 	})
 }

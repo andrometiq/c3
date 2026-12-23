@@ -35,8 +35,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,7 +60,6 @@ import (
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -357,14 +354,6 @@ type adapter struct {
 	// triggering tools/call returns.
 	runCtx context.Context
 
-	// ask round-trip pending maps, keyed by askID (8-char base32 generated in
-	// toolAsk). askRegPending receives the broker's synchronous OpAskRegistered
-	// ack; askPending receives the later unsolicited OpAskResult once the human
-	// taps. Both guarded by askmu. Mirrors the Fetches fire-then-push pattern.
-	askmu         sync.Mutex
-	askRegPending map[string]chan ipc.AskRegisteredMsg
-	askPending    map[string]chan ipc.AskResultMsg
-
 	// Permission transcript observation is process-local. A restarted adapter
 	// cannot reconstruct prompts the host does not re-send; those keyboards fall
 	// back to the broker's 30-minute reaper.
@@ -443,10 +432,8 @@ type adapter struct {
 
 func newAdapter() *adapter {
 	return &adapter{
-		Session:       adaptercore.NewSession(),
-		askRegPending: map[string]chan ipc.AskRegisteredMsg{},
-		askPending:    map[string]chan ipc.AskResultMsg{},
-		renderRoute:   ipc.RenderRoute{State: ipc.RenderQueueOnly, Reason: "host not detected"},
+		Session:     adaptercore.NewSession(),
+		renderRoute: ipc.RenderRoute{State: ipc.RenderQueueOnly, Reason: "host not detected"},
 	}
 }
 
@@ -624,9 +611,9 @@ func (a *adapter) brokerReader(ctx context.Context) {
 		case ipc.OpRecoverSessionResult:
 			a.dispatchRecoverSessionResult(raw)
 		case ipc.OpAskRegistered:
-			a.dispatchAskRegistered(raw)
+			a.DispatchAskRegistered(raw)
 		case ipc.OpAskResult:
-			a.dispatchAskResult(raw)
+			a.DispatchAskResult(raw)
 		case ipc.OpPermissionVerdict:
 			a.dispatchPermissionVerdict(raw)
 		case ipc.OpError:
@@ -1678,160 +1665,53 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	cwd, _ := os.Getwd()
-	attachReq := ipc.AttachReq{Op: ipc.OpAttach, CWD: cwd}
-	if v, ok := args["expr"].(string); ok {
-		attachReq.Expr = v
-	}
-	if v, ok := args["target"].(string); ok {
-		attachReq.Target = v
-	}
-	if v, ok := args["name"].(string); ok {
-		attachReq.Name = v
-	}
-	if v, ok := args["group"].(string); ok {
-		attachReq.Group = v
-	}
-	if v, ok := args["create"].(bool); ok {
-		attachReq.Create = v
-	}
-	if v, ok := args["steal"].(bool); ok {
-		attachReq.Steal = v
-	}
-	if v, ok := args["add"].(bool); ok {
-		attachReq.Add = v
-	}
-	if v, ok := args["topic_id"]; ok {
-		switch x := v.(type) {
-		case float64:
-			id := int64(x)
-			attachReq.TopicID = &id
-		case int64:
-			attachReq.TopicID = &x
-		}
-	}
+	attachReq := adaptercore.ParseAttachArgs(args, cwd)
 
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["attached"] = ch
-	a.PendingMu.Unlock()
-
-	if identityConn == nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "attached")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker reconnecting — retry attach in a moment"), nil
+	attached, failed := a.Attach(ctx, identityConn, attachReq, 0)
+	if failed != nil {
+		return failed, nil
 	}
-	if err := identityConn.WriteJSON(attachReq); err != nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "attached")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
+	// A board is never remembered for replay or shown as the title: recovery restores it.
+	if attached.OK && attached.Channel != channel.BoardChannelName {
+		// §3d1: remember the RESOLVED identity for a bare attach so a
+		// post-broker-restart replay re-binds the same topic explicitly.
+		a.rememberAttachForIdentity(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
+		// Side-effect surface: write OSC-0 title-bar escape to
+		// stderr so the user's terminal-emulator title reflects
+		// the currently-attached topic. Closes TODO #19(a).
+		// Gated on tty + C3_NO_TERMINAL_TITLE — see
+		// internal/termtitle for the contract. Failure paths
+		// (NeedsConfirmation, Status=no_topics_configured,
+		// Status=policy_rejected, Err-set) never reach this
+		// branch because they leave OK=false.
+		termtitle.EmitAttach(&attached)
 	}
-
-	select {
-	case <-ctx.Done():
-		return adaptercore.ErrorResult("canceled"), nil
-	case res := <-ch:
-		attached, _ := res.Result["_attached"].(ipc.AttachedMsg)
-		// A board is never remembered for replay or shown as the title: recovery restores it.
-		if attached.OK && attached.Channel != channel.BoardChannelName {
-			// §3d1: remember the RESOLVED identity for a bare attach so a
-			// post-broker-restart replay re-binds the same topic explicitly.
-			a.rememberAttachForIdentity(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
-			// Side-effect surface: write OSC-0 title-bar escape to
-			// stderr so the user's terminal-emulator title reflects
-			// the currently-attached topic. Closes TODO #19(a).
-			// Gated on tty + C3_NO_TERMINAL_TITLE — see
-			// internal/termtitle for the contract. Failure paths
-			// (NeedsConfirmation, Status=no_topics_configured,
-			// Status=policy_rejected, Err-set) never reach this
-			// branch because they leave OK=false.
-			termtitle.EmitAttach(&attached)
-		}
-		text := ipc.FormatAttached(&attached)
-		if attached.OK {
-			text += "\n\n" + a.liveRoutePreamble()
-		}
-		// A successful attach can switch channels after initialize. Surface the
-		// just-attached manifest immediately only when it differs from the channel
-		// whose guidance the agent already received (or that channel was unknown).
-		// The manifest names its own channel: a board attach carries the output
-		// channel's, so attached.Channel ("board") would repeat that guidance.
-		if attached.OK {
-			text += capability.AttachGuidance(a.initGuidanceChannel, attached.Capabilities)
-		}
-		// Backlog-on-attach: surface any inbound held while no session was
-		// attached (spec backlog-on-attach). RenderBacklogSummary degrades
-		// gracefully when the broker reports QueuedCount>0 with an EMPTY
-		// QueuedSummary (count-only fallback when Peek failed): the agent still
-		// gets the count + a fetch_queue hint.
-		if summary := a.renderDeliveryBacklog(attached.QueuedCount, attached.QueuedSummary, attached.Name); summary != "" {
-			text += "\n\n" + summary
-		}
-		return adaptercore.TextResult(text), nil
-	}
+	backlog := a.renderDeliveryBacklog(attached.QueuedCount, attached.QueuedSummary, attached.Name)
+	return adaptercore.TextResult(adaptercore.AttachText(attached, a.liveRoutePreamble(), backlog, a.initGuidanceChannel)), nil
 }
 
 // toolDetach implements bare release-all and targeted single-route release.
-func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := map[string]any{}
-	if req != nil {
+	if call != nil {
 		var err error
-		args, err = adaptercore.DecodeArgs(req.Params.Arguments)
+		args, err = adaptercore.DecodeArgs(call.Params.Arguments)
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
 	}
 	target, _ := args["target"].(string)
 	conn := a.currentConn()
-	if conn == nil {
-		return adaptercore.ErrorResult("broker reconnecting — retry detach in a moment"), nil
-	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
-		return adaptercore.ErrorResult("detach refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
-	}
-	releaseReq := ipc.ReleaseReq{Op: ipc.OpRelease, Target: target}
-	if target != "" {
-		ch := make(chan ipc.ToolResultMsg, 1)
-		a.PendingMu.Lock()
-		a.Pending["release_result"] = ch
-		a.PendingMu.Unlock()
-		if err := conn.WriteJSON(releaseReq); err != nil {
-			a.PendingMu.Lock()
-			delete(a.Pending, "release_result")
-			a.PendingMu.Unlock()
-			return adaptercore.ErrorResult("broker write: " + err.Error()), nil
+	return a.Detach(ctx, conn, int(a.brokerVersion.Load()), target, func() error {
+		if err := a.ReleaseAll(conn, func() {
+			a.lastAttachStableID = ""
+			a.clearRouteStateLocked()
+		}); err != nil {
+			return err
 		}
-		res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
-			return a.AbandonPendingRouteResult("release_result", ch)
-		})
-		if waitErr != nil {
-			if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
-				return adaptercore.ErrorResult(waitErr.Error()), nil
-			}
-			return adaptercore.ErrorResult("canceled"), nil
-		}
-		if res.Error != nil {
-			return adaptercore.ErrorResult(res.Error.Message), nil
-		}
-		resp, _ := res.Result["_release"].(ipc.ReleaseResp)
-		if resp.Err != "" {
-			return adaptercore.ErrorResult(resp.Err), nil
-		}
-		return adaptercore.TextResult(ipc.FormatRelease(target, resp)), nil
-	}
-	if err := conn.WriteJSON(releaseReq); err != nil {
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-	a.RouteMu.Lock()
-	a.LastAttach = nil
-	a.lastAttachStableID = ""
-	a.clearRouteStateLocked()
-	a.RouteMu.Unlock()
-	// Restore the terminal-emulator's default title — see
-	// EmitAttach call-site comment in toolAttach for context.
-	termtitle.Clear()
-	return adaptercore.TextResult("detached successfully"), nil
+		termtitle.Clear()
+		return nil
+	}), nil
 }
 
 func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1858,7 +1738,7 @@ func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (
 		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
 	res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
-		return a.AbandonPendingRouteResult("set_output_route_result", ch)
+		return a.AbandonPending("set_output_route_result", ch)
 	})
 	if waitErr != nil {
 		if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
@@ -1922,33 +1802,7 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		id := strconv.FormatUint(a.NextID.Add(1), 10)
-		ch := make(chan ipc.ToolResultMsg, 1)
-		a.PendingMu.Lock()
-		a.Pending[id] = ch
-		a.PendingMu.Unlock()
-		defer func() { a.PendingMu.Lock(); delete(a.Pending, id); a.PendingMu.Unlock() }()
-
-		tcReq := ipc.ToolCallReq{Op: ipc.OpToolCall, ID: id, Name: name, Args: args}
-		conn := a.currentConn()
-		if conn == nil {
-			return adaptercore.ErrorResult("broker reconnecting — retry " + name + " in a moment"), nil
-		}
-		if err := conn.WriteJSON(tcReq); err != nil {
-			return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-		}
-
-		select {
-		case <-ctx.Done():
-			return adaptercore.ErrorResult("canceled"), nil
-		case <-time.After(120 * time.Second):
-			return adaptercore.ErrorResult(name + " timeout"), nil
-		case res := <-ch:
-			if res.Error != nil {
-				return adaptercore.ErrorResult(res.Error.Message), nil
-			}
-			return adaptercore.ResultFromMap(res.Result), nil
-		}
+		return a.CallTool(ctx, a.currentConn(), name, args), nil
 	}
 }
 
@@ -2881,122 +2735,12 @@ var askAnswerTimeout = 600 * time.Second
 // short; a var so tests can shorten it.
 var askRegisterTimeout = 30 * time.Second
 
-// toolAsk implements the blocking, correlated `ask` tool. It generates an askID,
-// registers two local pending channels (registration ack + answer), sends an
-// AskRegisterReq, waits for the broker's synchronous OpAskRegistered (bailing fast
-// on !OK so a send failure / ask-before-attach returns immediately), then blocks
-// until the human's OpAskResult arrives, the answer times out, or the call is
-// canceled. Mirrors toolFetchQueue's fire-then-push shape with a second wait.
 func (a *adapter) toolAsk(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
-	question, _ := args["question"].(string)
-	if strings.TrimSpace(question) == "" {
-		return adaptercore.ErrorResult("ask: question is required"), nil
-	}
-	// free_text (no-options questions) and allow_other (an option that opens a
-	// free-text answer) intercept the durable-queue text path and need a product
-	// decision; they are not yet supported. Reject up front (before any broker
-	// round-trip) so the agent learns to use single/multi-select instead.
-	if argBoolField(args, "free_text") || argBoolField(args, "allow_other") {
-		return adaptercore.ErrorResult("ask: free_text / allow_other are not yet supported (single/multi-select only)"), nil
-	}
-	options := argStringList(args["options"])
-	if len(options) == 0 {
-		return adaptercore.ErrorResult("ask: at least one option is required (single/multi-select; free-text questions are not yet available)"), nil
-	}
-
-	regCh := make(chan ipc.AskRegisteredMsg, 1)
-	resCh := make(chan ipc.AskResultMsg, 1)
-	a.askmu.Lock()
-	// Pick an askID not already in-flight (FIX-5). crypto/rand collisions are
-	// astronomically unlikely, but reusing a live id would silently clobber
-	// another pending ask's channels — cheap insurance to regenerate on a clash.
-	askID := newAskID()
-	for i := 0; i < 8; i++ {
-		_, regBusy := a.askRegPending[askID]
-		_, resBusy := a.askPending[askID]
-		if !regBusy && !resBusy {
-			break
-		}
-		askID = newAskID()
-	}
-	a.askRegPending[askID] = regCh
-	a.askPending[askID] = resCh
-	a.askmu.Unlock()
-	defer func() {
-		a.askmu.Lock()
-		delete(a.askRegPending, askID)
-		delete(a.askPending, askID)
-		a.askmu.Unlock()
-	}()
-
-	askReq := ipc.AskRegisterReq{
-		Op:       ipc.OpAskRegister,
-		AskID:    askID,
-		Question: question,
-		Options:  options,
-		// multi / allow_skip are functional (Phase 2); allow_other / free_text are
-		// rejected above and never reach here.
-		Multi:     argBoolField(args, "multi"),
-		AllowSkip: argBoolField(args, "allow_skip"),
-	}
-
-	conn := a.currentConn()
-	if conn == nil {
-		return adaptercore.ErrorResult("broker reconnecting — retry ask in a moment"), nil
-	}
-	if err := conn.WriteJSON(askReq); err != nil {
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-
-	// Wait for the broker's synchronous registration ack so a fast failure
-	// (ask-before-attach, oversized keyboard, channel/send error) returns the tool
-	// immediately instead of blocking the full answer timeout.
-	select {
-	case <-ctx.Done():
-		return adaptercore.ErrorResult("canceled"), nil
-	case <-time.After(askRegisterTimeout):
-		return adaptercore.ErrorResult("ask: timed out waiting for the broker to register the question"), nil
-	case reg := <-regCh:
-		if !reg.OK {
-			return adaptercore.ErrorResult("ask: " + reg.Err), nil
-		}
-	}
-
-	// Registered + question delivered to Telegram; block until the human taps a
-	// button or the ask times out.
-	select {
-	case <-ctx.Done():
-		return adaptercore.ErrorResult("canceled"), nil
-	case <-time.After(askAnswerTimeout):
-		return adaptercore.TextResult(renderAskAnswer(ipc.AskAnswer{TimedOut: true})), nil
-	case res := <-resCh:
-		if res.Err != "" {
-			return adaptercore.ErrorResult("ask: " + res.Err), nil
-		}
-		return adaptercore.TextResult(renderAskAnswer(res.Answer)), nil
-	}
-}
-
-// dispatchAskRegistered routes an OpAskRegistered ack to the waiting toolAsk
-// caller, keyed by askID.
-func (a *adapter) dispatchAskRegistered(raw []byte) {
-	var msg ipc.AskRegisteredMsg
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		return
-	}
-	a.askmu.Lock()
-	ch, ok := a.askRegPending[msg.AskID]
-	a.askmu.Unlock()
-	if ok {
-		select {
-		case ch <- msg:
-		default:
-		}
-	}
+	return a.Ask(ctx, a.currentConn(), args, askRegisterTimeout, askAnswerTimeout), nil
 }
 
 // renderRecoverNotice builds the one-shot auto-attach notice. With held backlog
@@ -3177,90 +2921,4 @@ func (a *adapter) dispatchPermissionVerdict(raw []byte) {
 	}); err != nil {
 		log.Printf("perm: verdict notify failed id=%s behavior=%s: %v", msg.RequestID, msg.Behavior, err)
 	}
-}
-
-// dispatchAskResult routes an OpAskResult push to the waiting toolAsk caller,
-// keyed by askID. A result for an unknown/expired askID (the tool already
-// returned/timed out) is dropped.
-func (a *adapter) dispatchAskResult(raw []byte) {
-	var msg ipc.AskResultMsg
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		return
-	}
-	a.askmu.Lock()
-	ch, ok := a.askPending[msg.AskID]
-	a.askmu.Unlock()
-	if ok {
-		select {
-		case ch <- msg:
-		default:
-		}
-	}
-}
-
-// renderAskAnswer renders an AskAnswer into the tool's text result so the agent
-// gets a clean value to branch on:
-//   - single-select (exactly one) → the chosen option verbatim.
-//   - multi-select (>1)           → a bulleted list, one option per line, so an
-//     option that itself contains a comma stays unambiguously separable (FIX-2:
-//     a plain ", " join could not be re-split by the agent).
-//   - multi-select (none toggled) → "Selected: (none)".
-//   - skip                        → a "(skipped)" notice.
-//   - timeout                     → a recoverable notice (re-ask or proceed).
-func renderAskAnswer(ans ipc.AskAnswer) string {
-	switch {
-	case ans.TimedOut:
-		return "No answer — the question timed out (no one tapped a button within the time limit). You can ask again or proceed without it."
-	case ans.Skipped:
-		return "(skipped)"
-	case len(ans.Selected) == 1:
-		// Single-select: the bare option string (unchanged contract).
-		return ans.Selected[0]
-	case len(ans.Selected) > 1:
-		// Multi-select: bulleted, one per line — unambiguous even if an option
-		// contains a comma.
-		return "Selected:\n• " + strings.Join(ans.Selected, "\n• ")
-	case ans.Text != "":
-		return ans.Text
-	default:
-		// Multi-select Done with nothing toggled (empty Selected, no text).
-		return "Selected: (none)"
-	}
-}
-
-// newAskID returns an 8-char lowercase base32 ask identifier (40 bits of
-// entropy). The base32 alphabet contains no colon, so it never collides with the
-// "ask:<id>:<idx>" callback_data separator.
-func newAskID() string {
-	var b [5]byte // 5 bytes = 40 bits → exactly 8 base32 chars (no padding)
-	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand failure is astronomically unlikely; fall back to a
-		// time-derived id so the tool still functions (uniqueness within a route's
-		// lifetime is all that's needed).
-		return strconv.FormatInt(time.Now().UnixNano(), 32)
-	}
-	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:]))
-}
-
-// argStringList parses a JSON array-of-strings arg (the []any form
-// json.Unmarshal produces) into []string, skipping empty/non-string elements.
-func argStringList(v any) []string {
-	list, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(list))
-	for _, e := range list {
-		if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// argBoolField reads an optional bool arg (the Phase-2-ready flags), defaulting
-// to false when absent or not a bool.
-func argBoolField(args map[string]any, key string) bool {
-	b, _ := args[key].(bool)
-	return b
 }
