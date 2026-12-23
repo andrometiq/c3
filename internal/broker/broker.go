@@ -134,7 +134,8 @@ type Broker struct {
 	presencePending []routePresenceChange
 	presenceWake    chan struct{}
 
-	uploadWake chan struct{} // a selection of uploaded files is ready to deliver
+	uploadWake    chan struct{}          // a selection of uploaded files is ready to deliver
+	uploadRetries map[string]uploadRetry // deliverUploads' own: notices nobody could be sent
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -200,6 +201,7 @@ func New(mf *mappings.MappingsFile, options ...Option) *Broker {
 		loginLinkLast:       map[int64]time.Time{},
 		presenceWake:        make(chan struct{}, 1),
 		uploadWake:          make(chan struct{}, 1),
+		uploadRetries:       map[string]uploadRetry{},
 		desktopNotifier:     newDesktopNotifier(), // desktop notifications removed 2026-07-07 per maintainer; retained dormant, health surfaces only on the status line
 		lastHealth:          map[string]c3types.HealthEvent{},
 		sessionPIDResolver:  proctree.CLISessionPID,

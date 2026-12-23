@@ -112,17 +112,17 @@ func (b *Broker) sweepUploads(keeper channel.UploadKeeper) {
 	defer recoverGoroutine("sweepUploads")
 	deliveries, unfetched := keeper.SweepUploads()
 	for _, delivery := range deliveries {
-		if err := b.deliverUpload(keeper, delivery); err != nil {
+		if err := b.deliverUpload(keeper, delivery); err != nil && !errors.Is(err, errUploadNoticeLater) {
 			log.Printf("upload %s for %s: not delivered yet: %v", delivery.ID, routeKeyStr(uploadRouteKey(delivery)), err)
 		}
 	}
 	for _, delivery := range unfetched {
 		text := fmt.Sprintf("🗑 %s sent through an upload link and never opened by a session, removed after two weeks: %s.", uploadCount(len(delivery.Files)), uploadNames(delivery.Files))
-		_, err := b.sendUploadNotice(delivery, text)
+		_, err := b.sendUploadNotice(delivery, text, text)
 		if err == nil {
 			err = keeper.DropUpload(delivery.ID)
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errUploadNoticeLater) {
 			log.Printf("upload %s: unfetched files kept, the notice failed: %v", delivery.ID, err)
 		}
 	}
@@ -132,12 +132,67 @@ func uploadRouteKey(delivery channel.UploadDelivery) RouteKey {
 	return MakeRouteKey(delivery.Route.Channel, delivery.Route.ChatID, delivery.Route.TopicID)
 }
 
-func (b *Broker) sendUploadNotice(delivery channel.UploadDelivery, text string) (int64, error) {
-	ch, err := b.Channel(delivery.Route.Channel)
+// uploadRetry spaces out the tries for a notice neither its route nor the
+// owner's own chat took.
+type uploadRetry struct {
+	failures int
+	at       time.Time
+}
+
+const uploadRetryMax = time.Hour
+
+var (
+	errUploadNoticeLater = errors.New("the notice waits for its next try")
+	errUploadRouteClosed = errors.New("C3's allowlist no longer admits it")
+)
+
+// sendUploadNotice says text on the delivery's route and returns the message's
+// id. When the route takes no message (a deleted topic, say; "" doesn't try it)
+// it says ownersText in the owner's direct chat, and the id is negative: it is
+// not one of the route's. An error means nobody was told, so the files must stay.
+func (b *Broker) sendUploadNotice(delivery channel.UploadDelivery, text, ownersText string) (int64, error) {
+	retry := b.uploadRetries[delivery.ID]
+	if time.Now().Before(retry.at) {
+		return 0, errUploadNoticeLater
+	}
+	var sentID int64
+	err := errUploadRouteClosed
+	if text != "" {
+		sentID, err = b.sendUploadText(delivery.Route, text)
+	}
+	if err != nil {
+		sentID, err = b.tellUploadOwner(delivery, ownersText, err)
+	}
+	if err == nil {
+		delete(b.uploadRetries, delivery.ID)
+		return sentID, nil
+	}
+	retry.failures++ // tried again at the next sweep, then after 1, 3, 7 … minutes
+	retry.at = time.Now().Add(min(uploadRetryMax, time.Minute<<min(retry.failures-1, 6)-time.Minute))
+	b.uploadRetries[delivery.ID] = retry
+	return 0, err
+}
+
+func (b *Broker) sendUploadText(route channel.UploadRoute, text string) (int64, error) {
+	ch, err := b.Channel(route.Channel)
 	if err != nil {
 		return 0, err
 	}
-	return ch.SendReply(c3types.ReplyArgs{Channel: delivery.Route.Channel, ChatID: delivery.Route.ChatID, TopicID: delivery.Route.TopicID, Text: text})
+	return ch.SendReply(c3types.ReplyArgs{Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID, Text: text})
+}
+
+// tellUploadOwner says in the owner's direct chat what the route didn't take,
+// and why.
+func (b *Broker) tellUploadOwner(delivery channel.UploadDelivery, text string, cause error) (int64, error) {
+	direct := channel.UploadRoute{Channel: "telegram", ChatID: b.Mappings().Channels["telegram"].DMChatID}
+	if direct.ChatID == 0 || delivery.Route == direct {
+		return 0, fmt.Errorf("%w; no direct chat with the owner to say it in", cause)
+	}
+	sentID, err := b.sendUploadText(direct, fmt.Sprintf("⚠️ C3 couldn't say this in %s (%v):\n%s", b.routeLabel(uploadRouteKey(delivery)), cause, text))
+	if err != nil {
+		return 0, fmt.Errorf("%w; the owner's direct chat: %w", cause, err)
+	}
+	return -sentID, nil
 }
 
 // deliverUpload announces a selection on its route once, then puts it in the
@@ -148,7 +203,10 @@ func (b *Broker) deliverUpload(keeper channel.UploadKeeper, delivery channel.Upl
 	}
 	inbound := uploadInbound(delivery)
 	if b.Gate(inbound) != GateAllow {
-		log.Printf("upload %s for %s: the route no longer admits its sender; files removed", delivery.ID, routeKeyStr(uploadRouteKey(delivery)))
+		text := fmt.Sprintf("🗑 %s received for it and removed without a session seeing them: %s.", uploadCount(len(delivery.Files)), uploadNames(delivery.Files))
+		if _, err := b.sendUploadNotice(delivery, "", text); err != nil {
+			return err
+		}
 		return keeper.DropUpload(delivery.ID)
 	}
 	if delivery.MessageID == 0 {
@@ -156,13 +214,15 @@ func (b *Broker) deliverUpload(keeper channel.UploadKeeper, delivery channel.Upl
 		var sentID int64
 		var err error
 		if delivery.Route.Channel != "web" { // there a reply would be the agent's, and be read aloud
-			if sentID, err = b.sendUploadNotice(delivery, text); err != nil {
+			ownersText := fmt.Sprintf("%s A session on that chat can still fetch it for two weeks: %s.", text, uploadNames(delivery.Files))
+			if sentID, err = b.sendUploadNotice(delivery, text, ownersText); err != nil {
 				return fmt.Errorf("announce: %w", err)
 			}
 		}
-		if inbound.MessageID, err = keeper.AnnounceUpload(delivery.ID, sentID, text); err != nil {
+		if delivery.MessageID, err = keeper.AnnounceUpload(delivery.ID, sentID, text); err != nil {
 			return err
 		}
+		inbound = uploadInbound(delivery)
 	}
 	resultCh := make(chan error, 1)
 	if !b.Workers.SubmitWait(uploadRouteKey(delivery), Job{Kind: JobUpload, Upload: &UploadJob{Inbound: inbound, ResultCh: resultCh}}) {
@@ -229,7 +289,7 @@ func uploadAnnouncement(delivery channel.UploadDelivery) string {
 func uploadInbound(delivery channel.UploadDelivery) *c3types.Inbound {
 	inbound := &c3types.Inbound{
 		Channel: delivery.Route.Channel, ChatID: delivery.Route.ChatID, TopicID: delivery.Route.TopicID,
-		MessageID: delivery.MessageID, Sender: delivery.Sender, Timestamp: time.Now(),
+		MessageID: max(0, delivery.MessageID), Sender: delivery.Sender, // negative: a message of the owner's direct chat Timestamp: time.Now(),
 		ConvKind: c3types.ConvKindDM, Kind: c3types.InboundMessage, V: c3types.InboundRecordVersion,
 	}
 	if delivery.Route.ChatID < 0 {

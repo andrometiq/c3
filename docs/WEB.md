@@ -423,7 +423,10 @@ also takes at most 2,000 files at once and keeps 512 MB free on the disk; a
 selection that can't fit is refused before it is sent, and one that becomes a zip
 needs its size twice. When the total is reached, files a session has fetched go
 first, the oldest first. A file nobody fetched goes after 14 days, with a line on
-its route.
+its route. What its route can't be told (a deleted topic, the bot removed) goes to
+the owner's direct chat with the bot, both when files arrive and before they are
+removed; the session's message then waits in the route's queue as always. With no
+direct chat either, C3 keeps the files, logs it and tries again, at most hourly.
 
 **How it resumes.** `POST /upload/<link>/files` names the selection and answers
 with each file's id and the offset C3 has. `HEAD …/files/<id>` tells the offset,

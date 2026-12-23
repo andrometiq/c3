@@ -76,9 +76,6 @@ func (s *uploadStore) expireLocked() {
 			if err := s.closeLocked(selection, false); err != nil {
 				s.logf("web: close idle upload: %v", err)
 			}
-		case selection.Stage != uploadOpen && idle >= 2*uploadUnfetchedTTL && selection.hasUnfetched():
-			s.logf("web: upload %s: its route took no message for two weeks; files nobody fetched removed", id)
-			s.dropLocked(selection)
 		case selection.Stage == uploadDelivered && idle >= uploadRecordTTL && selection.isRemoved():
 			delete(s.state.Selections, id)
 		case selection.Stage == uploadDelivered && idle >= uploadLinkTTL:
@@ -296,7 +293,7 @@ func (s *uploadStore) advance(id string, change func(*uploadSelection)) error {
 }
 
 // drop removes the files of a selection no session will fetch. Call it only once
-// that was said on the route, or when the route refuses its sender.
+// somebody was told.
 func (s *uploadStore) drop(id string) error {
 	return s.advance(id, s.dropLocked)
 }

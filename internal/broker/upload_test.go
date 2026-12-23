@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -401,15 +402,101 @@ func TestUploadWithoutADurableQueueWaits(t *testing.T) {
 	}
 }
 
-func TestUploadRefusedByTheGateIsFinal(t *testing.T) {
+func TestUploadRefusedByTheGateIsFinalAndTheOwnerHearsOfIt(t *testing.T) {
 	isolateUploadState(t)
 	b, telegram := uploadBroker(t, "")
 	defer b.Shutdown()
 	keeper := newFakeUploads(channel.UploadRoute{Channel: "telegram", ChatID: -555})
 	b.sweepUploads(keeper)
-	if keeper.stage != "dropped" || len(telegram.sendRepliesSnapshot()) != 0 {
-		t.Fatalf("stage %q after %d messages", keeper.stage, len(telegram.sendRepliesSnapshot()))
+	replies := telegram.sendRepliesSnapshot()
+	if keeper.stage != "dropped" || len(replies) != 1 || replies[0].ChatID != 42 || replies[0].TopicID != nil || !strings.Contains(replies[0].Text, "Site photos.zip") {
+		t.Fatalf("stage %q after %+v", keeper.stage, replies)
 	}
+}
+
+// deadTopicChannel is a Telegram whose topic was deleted; the owner's own chat works.
+type deadTopicChannel struct{ *fakeChannel }
+
+func (c deadTopicChannel) SendReply(args c3types.ReplyArgs) (int64, error) {
+	if args.TopicID != nil {
+		return 0, errors.New("message thread not found")
+	}
+	return c.fakeChannel.SendReply(args)
+}
+
+func TestUploadForADeletedTopicIsToldInTheOwnersChatAndQueued(t *testing.T) {
+	isolateUploadState(t)
+	b, telegram := uploadBroker(t, "")
+	defer b.Shutdown()
+	registerTestChannel(b, deadTopicChannel{telegram})
+	keeper := newFakeUploads(uploadTopicRoute())
+	queue := b.Queue
+	b.Queue = nil // the session's message fails at first: the owner isn't told a second time
+	b.sweepUploads(keeper)
+	b.sweepUploads(keeper)
+	b.Queue = queue
+	b.sweepUploads(keeper)
+	replies := telegram.sendRepliesSnapshot()
+	if len(replies) != 1 || replies[0].ChatID != 42 || !strings.Contains(replies[0].Text, "Received 30 files") ||
+		!strings.Contains(replies[0].Text, "Site photos.zip") || !strings.Contains(replies[0].Text, "message thread not found") {
+		t.Fatalf("the owner's chat got %+v", replies)
+	}
+	// Its message id is of another chat, so the session's message has none.
+	if rows := queuedRows(t, b, uploadTopic); keeper.stage != "delivered" || len(rows) != 1 || rows[0].MessageID != 0 {
+		t.Fatalf("stage %q, queued %+v", keeper.stage, rows)
+	}
+	keeper.isUnfetched = true
+	b.sweepUploads(keeper)
+	replies = telegram.sendRepliesSnapshot()
+	if keeper.stage != "dropped" || len(replies) != 2 || !strings.Contains(replies[1].Text, "removed after two weeks: Site photos.zip") {
+		t.Fatalf("stage %q after %+v", keeper.stage, replies)
+	}
+}
+
+func TestUploadNobodyCanBeToldOfStaysAndIsTriedLessAndLess(t *testing.T) {
+	for name, prepare := range map[string]func(*fakeUploads){
+		"received":  func(*fakeUploads) {},
+		"unfetched": func(keeper *fakeUploads) { keeper.isUnfetched = true },
+		"refused": func(keeper *fakeUploads) {
+			keeper.delivery.Route = channel.UploadRoute{Channel: "telegram", ChatID: -555}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateUploadState(t)
+			b, _ := uploadBroker(t, "")
+			defer b.Shutdown()
+			telegram := b.Mappings().Channels["telegram"]
+			telegram.DMChatID = 0
+			b.Mappings().Channels["telegram"] = telegram
+			topic := &countingDeadChannel{fakeChannel: &fakeChannel{}}
+			registerTestChannel(b, topic)
+			keeper := newFakeUploads(uploadTopicRoute())
+			prepare(keeper)
+			var logged bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logged)
+			defer log.SetOutput(previous)
+			for range 60 {
+				b.sweepUploads(keeper)
+			}
+			if keeper.stage != "" {
+				t.Fatalf("stage %q without a word to anyone", keeper.stage)
+			}
+			if lines := strings.Count(logged.String(), "no direct chat with the owner"); lines == 0 || lines > 2 || topic.tries > 2 {
+				t.Fatalf("60 sweeps at once: %d lines, %d tries\n%s", lines, topic.tries, logged.String())
+			}
+		})
+	}
+}
+
+type countingDeadChannel struct {
+	*fakeChannel
+	tries int
+}
+
+func (c *countingDeadChannel) SendReply(c3types.ReplyArgs) (int64, error) {
+	c.tries++
+	return 0, errors.New("message thread not found")
 }
 
 func TestUploadUnfetchedFilesGoOnlyOnceThatWasSaid(t *testing.T) {
