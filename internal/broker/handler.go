@@ -900,7 +900,10 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 	p := &pendingAsk{
 		askID: req.AskID, route: route, question: req.Question, options: req.Options,
 		multi: req.Multi, allowSkip: req.AllowSkip, selected: make([]bool, len(req.Options)),
-		owner: stub,
+		owner: stub, waits: req.Waits,
+	}
+	if p.waits {
+		b.closeOrphanedAsks()
 	}
 	if !b.registerAsk(p) {
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{
@@ -933,7 +936,7 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 	if !b.Asks.publish(p, msgID) && p.cancelled.Load() {
-		b.renderRestartNotice(restartNotice{kind: "ask", id: p.askID, route: p.route, messageID: msgID, text: p.question + "\n\n" + restartAskCancelled})
+		b.renderRestartNotice(restartNotice{kind: "ask", id: p.askID, route: p.route, messageID: msgID, text: p.restartText()})
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: restartAskCancelled})
 		return
 	}
@@ -1018,7 +1021,10 @@ func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
 	// the held set, so the requesting session is already in hand; deriving
 	// the owner later stamps whoever holds the route by then, which a force_steal
 	// in that window makes a DIFFERENT session (see pendingPerm.owner).
-	p := &pendingPerm{requestID: req.RequestID, route: *route, held: held, toolName: req.ToolName, preview: req.Preview, owner: stub}
+	p := &pendingPerm{requestID: req.RequestID, route: *route, held: held, toolName: req.ToolName, preview: req.Preview, owner: stub, waits: req.Waits}
+	if p.waits {
+		b.closeOrphanedPerms()
+	}
 	if !b.registerPerm(p) {
 		if b.prompts.draining.Load() {
 			b.refuseRestartPermission(stub, req.RequestID)
@@ -1066,7 +1072,7 @@ func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 	if p.cancelled.Load() {
-		b.renderRestartNotice(restartNotice{kind: "permission", id: p.requestID, route: p.route, messageID: msgID, text: permPromptText(p.toolName, p.preview) + "\n\n" + restartPermCancelled})
+		b.renderRestartNotice(restartNotice{kind: "permission", id: p.requestID, route: p.route, messageID: msgID, text: p.restartText()})
 		return
 	}
 	if settled, ok := b.Perms.publish(p, msgID); ok {
@@ -1076,7 +1082,7 @@ func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 	if p.cancelled.Load() {
-		b.renderRestartNotice(restartNotice{kind: "permission", id: p.requestID, route: p.route, messageID: msgID, text: permPromptText(p.toolName, p.preview) + "\n\n" + restartPermCancelled})
+		b.renderRestartNotice(restartNotice{kind: "permission", id: p.requestID, route: p.route, messageID: msgID, text: p.restartText()})
 		return
 	}
 	log.Printf("perm REGISTERED chan=%s chat=%d topic=%s id=%s tool=%s msg=%d",

@@ -109,6 +109,9 @@ type pendingPerm struct {
 	// owns can never authorise anything.
 	owner *Stub
 
+	// waits: no time limit (ipc.PermissionReq.Waits); see waiting.go.
+	waits bool
+
 	// createdAt is when the perm was registered, stamped by register. The reaper
 	// expires perms older than permExpiryTTL; the size cap evicts the entry with
 	// the smallest createdAt.
@@ -142,6 +145,7 @@ func newPermRegistry() *permRegistry {
 // requestID is already registered, so the caller can fail fast rather than
 // clobber a live perm. At maxPendingPerms it first evicts the OLDEST entry and
 // returns it as `evicted` so the caller can best-effort clear its keyboard.
+// A waiting prompt is never evicted; a registry full of them refuses.
 func (r *permRegistry) register(p *pendingPerm) (evicted *pendingPerm, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -173,6 +177,9 @@ func (r *permRegistry) register(p *pendingPerm) (evicted *pendingPerm, ok bool) 
 func (r *permRegistry) evictOldestLocked() *pendingPerm {
 	var oldest *pendingPerm
 	for _, p := range r.m {
+		if p.waits {
+			continue
+		}
 		if oldest == nil || p.createdAt.Before(oldest.createdAt) {
 			oldest = p
 		}
@@ -193,7 +200,7 @@ func (r *permRegistry) sweepExpired(now time.Time, ttl time.Duration) []*pending
 	}
 	var expired []*pendingPerm
 	for id, p := range r.m {
-		if now.Sub(p.createdAt) >= ttl {
+		if !p.waits && now.Sub(p.createdAt) >= ttl {
 			delete(r.m, id)
 			// A settled entry has no posted message id yet; otherwise
 			// setMessageID would already have removed it for the settled edit.
@@ -621,6 +628,7 @@ func (b *Broker) sweepExpiredPerms() {
 		return
 	}
 	defer b.prompts.end()
+	b.closeOrphanedPerms()
 	expired := b.Perms.sweepExpired(time.Now(), permExpiryTTL)
 	if len(expired) == 0 {
 		return

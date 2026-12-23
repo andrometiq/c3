@@ -76,6 +76,9 @@ type pendingAsk struct {
 	// which the resolve gate REFUSES (ownerRecipient).
 	owner *Stub
 
+	// waits: no time limit (ipc.AskRegisterReq.Waits); see waiting.go.
+	waits bool
+
 	// createdAt is when the ask was registered, stamped by register (FIX-1). The
 	// reaper expires asks older than askExpiryTTL, and the size cap evicts the
 	// entry with the smallest createdAt. Uses time.Now() — the same clock the rest
@@ -103,6 +106,7 @@ func newAskRegistry() *askRegistry {
 // evicts the OLDEST entry (smallest createdAt) and returns it as `evicted` so the
 // caller can best-effort clear its now-orphaned keyboard (the clear needs a
 // channel edit, which the registry has no handle on — see Broker.registerAsk).
+// A waiting ask is never evicted; a registry full of them refuses.
 func (r *askRegistry) register(p *pendingAsk) (evicted *pendingAsk, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -116,17 +120,22 @@ func (r *askRegistry) register(p *pendingAsk) (evicted *pendingAsk, ok bool) {
 		p.createdAt = time.Now()
 	}
 	if len(r.m) >= maxPendingAsks {
-		evicted = r.evictOldestLocked()
+		if evicted = r.evictOldestLocked(); evicted == nil {
+			return nil, false
+		}
 	}
 	r.m[p.askID] = p
 	return evicted, true
 }
 
-// evictOldestLocked removes and returns the entry with the smallest createdAt.
-// Caller holds r.mu. Returns nil only on an empty map (never the case at the cap).
+// evictOldestLocked removes and returns the entry with the smallest createdAt,
+// or nil when only waiting ones are left. Caller holds r.mu.
 func (r *askRegistry) evictOldestLocked() *pendingAsk {
 	var oldest *pendingAsk
 	for _, p := range r.m {
+		if p.waits {
+			continue
+		}
 		if oldest == nil || p.createdAt.Before(oldest.createdAt) {
 			oldest = p
 		}
@@ -148,7 +157,7 @@ func (r *askRegistry) sweepExpired(now time.Time, ttl time.Duration) []*pendingA
 	}
 	var expired []*pendingAsk
 	for id, p := range r.m {
-		if now.Sub(p.createdAt) >= ttl {
+		if !p.waits && now.Sub(p.createdAt) >= ttl {
 			expired = append(expired, p)
 			delete(r.m, id)
 		}
@@ -490,7 +499,7 @@ func (b *Broker) resolveAskIndex(route RouteKey, recipient *Stub, askID string, 
 		// accepts the edit even though the text is unchanged.
 		b.editAskMessage(route, askID, res.messageID, res.question, res.kb)
 		if res.pending.cancelled.Load() {
-			b.renderRestartNotice(restartNotice{kind: "ask", id: askID, route: route, messageID: res.messageID, text: res.question + "\n\n" + restartAskCancelled})
+			b.renderRestartNotice(restartNotice{kind: "ask", id: askID, route: route, messageID: res.messageID, text: res.pending.restartText()})
 		}
 		log.Printf("ask TOGGLE chan=%s chat=%d topic=%s ask=%s idx=%d",
 			route.Channel, route.ChatID, TopicKeyStr(route), askID, idx)
@@ -640,6 +649,7 @@ func (b *Broker) sweepExpiredAsks() {
 		return
 	}
 	defer b.prompts.end()
+	b.closeOrphanedAsks()
 	expired := b.Asks.sweepExpired(time.Now(), askExpiryTTL)
 	if len(expired) == 0 {
 		return

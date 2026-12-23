@@ -18,6 +18,7 @@ const (
 	restartPermRefused               = "C3 is restarting; new permission relays are paused. This request may still be waiting at the laptop."
 	restartAskCancelled              = "C3 is restarting; this request was cancelled — ask again."
 	restartPermCancelled             = "C3 is restarting; this permission relay was cancelled. The request may still be waiting at the laptop — cancel it there and ask again."
+	restartWaitingCancelled          = "C3 is restarting. If this is still open, it comes back as a new card."
 	restartPermTap                   = "C3 is restarting; this permission relay was cancelled. Check the requesting session."
 )
 
@@ -93,7 +94,10 @@ func (b *Broker) drainRequestsUntil(deadline time.Time, now func() time.Time, ti
 		b.Asks.mu.Lock()
 		b.Perms.mu.Lock()
 		b.auto.mu.Lock()
-		empty := len(b.Asks.m)+len(b.Perms.m)+len(b.auto.byID)+b.prompts.active == 0
+		// A waiting prompt has no end to wait for: once nothing else is open, it is
+		// cancelled at once.
+		waitingAsks, waitingPerms := b.Asks.waitingLocked(), b.Perms.waitingLocked()
+		empty := len(b.Asks.m)-len(waitingAsks)+len(b.Perms.m)-len(waitingPerms)+len(b.auto.byID)+b.prompts.active == 0
 		if empty {
 			b.prompts.sealed.Store(true)
 		}
@@ -101,6 +105,9 @@ func (b *Broker) drainRequestsUntil(deadline time.Time, now func() time.Time, ti
 		b.Perms.mu.Unlock()
 		b.Asks.mu.Unlock()
 		b.prompts.mu.Unlock()
+		if empty && len(waitingAsks)+len(waitingPerms) > 0 {
+			break
+		}
 		if empty {
 			return
 		}
@@ -138,7 +145,7 @@ func (b *Broker) cancelRestartPromptsWithin(budget time.Duration) {
 	b.Asks.mu.Lock()
 	for id, p := range b.Asks.m {
 		p.cancelled.Store(true)
-		notices = append(notices, restartNotice{kind: "ask", id: id, route: p.route, messageID: p.messageID, text: p.question + "\n\n" + restartAskCancelled, markup: c3types.MarkupNone, owner: p.owner})
+		notices = append(notices, restartNotice{kind: "ask", id: id, route: p.route, messageID: p.messageID, text: p.restartText(), markup: c3types.MarkupNone, owner: p.owner})
 		delete(b.Asks.m, id)
 	}
 	b.Asks.mu.Unlock()
@@ -150,7 +157,7 @@ func (b *Broker) cancelRestartPromptsWithin(budget time.Duration) {
 				b.Perms.cancelled = make(map[string]RouteKey)
 			}
 			b.Perms.cancelled[id] = p.route
-			notices = append(notices, restartNotice{kind: "permission", id: id, route: p.route, messageID: p.messageID, text: permPromptText(p.toolName, p.preview) + "\n\n" + restartPermCancelled, markup: c3types.MarkupNone})
+			notices = append(notices, restartNotice{kind: "permission", id: id, route: p.route, messageID: p.messageID, text: p.restartText(), markup: c3types.MarkupNone})
 		}
 		delete(b.Perms.m, id)
 	}
@@ -299,19 +306,21 @@ func (b *Broker) askRegistrationError() string {
 	}
 	return "ask id collision — retry"
 }
-func (r *askRegistry) deletePending(p *pendingAsk) {
+func (r *askRegistry) deletePending(p *pendingAsk) (removed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.m[p.askID] == p {
+	if removed = r.m[p.askID] == p; removed {
 		delete(r.m, p.askID)
 	}
+	return removed
 }
-func (r *permRegistry) deletePending(p *pendingPerm) {
+func (r *permRegistry) deletePending(p *pendingPerm) (removed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.m[p.requestID] == p {
+	if removed = r.m[p.requestID] == p; removed {
 		delete(r.m, p.requestID)
 	}
+	return removed
 }
 func (r *askRegistry) publish(p *pendingAsk, id int64) bool {
 	r.mu.Lock()

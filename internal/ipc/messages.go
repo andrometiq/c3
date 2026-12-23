@@ -215,6 +215,9 @@ type AskRegisterReq struct {
 	AllowOther bool     `json:"allow_other,omitempty"`
 	AllowSkip  bool     `json:"allow_skip,omitempty"`
 	FreeText   bool     `json:"free_text,omitempty"`
+
+	// Waits: see PermissionReq.Waits.
+	Waits bool `json:"waits,omitempty"`
 }
 
 // AskRegisteredMsg is the broker → adapter SYNCHRONOUS ack to AskRegisterReq.
@@ -263,6 +266,11 @@ type PermissionReq struct {
 	RequestID string `json:"request_id"`
 	ToolName  string `json:"tool_name,omitempty"`
 	Preview   string `json:"preview,omitempty"`
+
+	// Waits keeps the prompt open without a time limit, for a host that waits as
+	// long as it takes. It closes when its session leaves the chat, and an
+	// adapter whose process is replaced posts what its host still has open again.
+	Waits bool `json:"waits,omitempty"`
 }
 
 // PermissionSettledMsg is the adapter → broker report that a relayed prompt

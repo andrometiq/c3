@@ -642,3 +642,18 @@ func TestAttachedMsgCarriesBacklog(t *testing.T) {
 		t.Errorf("backlog round-trip mismatch: %+v", got)
 	}
 }
+
+func TestPrompts_ThatDoNotWaitKeepTheirExactBytes(t *testing.T) {
+	for _, tc := range []struct {
+		msg  any
+		want string
+	}{
+		{PermissionReq{Op: OpPermissionRequest, RequestID: "abcde", ToolName: "Bash", Preview: "ls"}, `{"op":"permission_request","request_id":"abcde","tool_name":"Bash","preview":"ls"}`},
+		{AskRegisterReq{Op: OpAskRegister, AskID: "a", Question: "Q", Options: []string{"x"}}, `{"op":"ask_register","ask_id":"a","question":"Q","options":["x"]}`},
+		{PermissionSettledMsg{Op: OpPermissionSettled, RequestID: "abcde", Outcome: "allow"}, `{"op":"permission_settled","request_id":"abcde","outcome":"allow"}`},
+	} {
+		if raw, err := json.Marshal(tc.msg); err != nil || string(raw) != tc.want {
+			t.Errorf("%T = %s (%v), want %s", tc.msg, raw, err, tc.want)
+		}
+	}
+}

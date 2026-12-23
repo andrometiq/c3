@@ -469,6 +469,14 @@ Reports that the host resolved a relayed prompt outside C3, so the broker can re
 
 The Claude adapter observes complete `tool_result` records appended after the permission request to the main session transcript or its subagent transcript subtree. The pending observation set is process-local: restarting the adapter loses it because the host does not re-send old permission requests; those keyboards fall back to the broker's 30-minute reaper. An absent `transcript_path` keeps the previous relay behavior. An old broker treats this additive op as unknown and returns `error`; the adapter logs that frame and stays connected.
 
+#### Prompts that wait
+
+*Provisional; known to a broker that accepts `threads:1`.*
+
+A `permission_request` is closed after 30 minutes and an `ask` after 11. For a host that waits as long as it takes, send `"waits":true` in `permission_request` or `ask_register`. Such a prompt has no time limit and stays open while your connection is down. It is closed when your session leaves the chat (detached, taken over, process gone), and by a restart of C3, which does not wait for it.
+
+The broker keeps no prompt on disk. When your process is replaced, or C3 restarted, post again what your host still lists as pending, under the same id if you like; the old card is closed first. A `request_id` ends up in a button, so keep it under 50 bytes. An `ask_result` with `err` says that the card is gone, not that the question was answered.
+
 #### `retranscribe` → `retranscribe_result`
 
 *Provisional: coupled to the bundled speech-to-text plugin's provider chain.*
