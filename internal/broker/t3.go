@@ -28,6 +28,7 @@ type t3Adapter struct {
 	state   string
 	conn    *ipc.Conn
 	waiting map[string]chan ipc.T3Answer
+	taken   map[RouteKey]*Stub // who lost a chat that /t3 is connecting now; nil: nobody so far
 
 	cardsMu sync.Mutex
 	cards   map[string]*t3Card
@@ -187,6 +188,12 @@ func (b *Broker) serveT3Adapter(conn *ipc.Conn, raw []byte) {
 	}
 }
 
+// After these the adapter may still do, or have done, what it was asked.
+var (
+	errT3Slow = errors.New("T3 didn't answer in time")
+	errT3Left = errors.New("C3's adapter for T3 stopped before it answered")
+)
+
 // askT3 sends one request to the adapter and waits for its answer.
 func (b *Broker) askT3(limit time.Duration, req ipc.T3Request) (ipc.T3Answer, error) {
 	id, err := newAutoRequestID()
@@ -218,14 +225,14 @@ func (b *Broker) askT3(limit time.Duration, req ipc.T3Request) (ipc.T3Answer, er
 	select {
 	case answer, isOpen := <-waiting:
 		if !isOpen {
-			return answer, errors.New("C3's adapter for T3 stopped before it answered")
+			return answer, errT3Left
 		}
 		if answer.Err != "" {
 			return answer, errors.New(answer.Err)
 		}
 		return answer, nil
 	case <-time.After(limit):
-		return ipc.T3Answer{}, errors.New("T3 didn't answer in time")
+		return ipc.T3Answer{}, errT3Slow
 	}
 }
 
@@ -365,19 +372,57 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 			log.Printf("/t3 card edit: %v", err)
 		}
 	}
-	if holder, _ := b.t3Holder(card.target); holder != "" && holder != card.holder {
+	holder, _ := b.t3Holder(card.target)
+	if holder != "" && holder != card.holder {
 		say("⌛ Not connected: another session took this chat since. Send /t3 again.")
 		return
 	}
 	say("Connecting to " + name + "…")
 	req.Attach = b.t3Attach(card.target)
+	b.setT3Taken(card.target, nil)
 	answer, err := b.askT3(t3ConnectLimit, req)
-	if err != nil {
-		log.Printf("/t3: %s not connected: %v", routeKeyStr(card.target), err)
-		say("❌ Not connected to " + name + ": " + err.Error())
-		return
+	result := strings.TrimSpace("✅ Connected to " + name + ".\n" + answer.Text)
+	switch {
+	case errors.Is(err, errT3Slow) || errors.Is(err, errT3Left):
+		result = "❔ " + name + ": " + err.Error() + ". C3 doesn't know whether it worked; look at the topic or send /t3 again."
+	case err != nil:
+		result = "❌ Not connected to " + name + ": " + err.Error()
 	}
-	say(strings.TrimSpace("✅ Connected to " + name + ".\n" + answer.Text))
+	if err != nil {
+		log.Printf("/t3: %s: %v", routeKeyStr(card.target), err)
+	}
+	if lost := b.takeT3Taken(card.target); lost != nil && t3Identity(lost) != holder {
+		result += "\n\nThis chat was taken from " + surfaceLabel(lost.CLI) + ", which got it after your tap."
+	}
+	say(result)
+}
+
+func (b *Broker) setT3Taken(chat RouteKey, from *Stub) {
+	b.t3.mu.Lock()
+	defer b.t3.mu.Unlock()
+	if b.t3.taken == nil {
+		b.t3.taken = map[RouteKey]*Stub{}
+	}
+	b.t3.taken[chat] = from
+}
+
+// takeT3Taken ends the watch that setT3Taken began.
+func (b *Broker) takeT3Taken(chat RouteKey) *Stub {
+	b.t3.mu.Lock()
+	defer b.t3.mu.Unlock()
+	from := b.t3.taken[chat]
+	delete(b.t3.taken, chat)
+	return from
+}
+
+// noteT3Takeover hears from tryClaim that a session took a chat from another.
+func (b *Broker) noteT3Takeover(chat RouteKey, by, from *Stub) {
+	b.t3.mu.Lock()
+	_, isConnecting := b.t3.taken[chat]
+	b.t3.mu.Unlock()
+	if isConnecting && by.CLI == "t3" && from.IsAlive() {
+		b.setT3Taken(chat, from)
+	}
 }
 
 // t3Attach is the request that claims a chat for a thread, or nil if no session can have that chat. The
@@ -404,8 +449,10 @@ func (b *Broker) t3Holder(key RouteKey) (identity, name string) {
 	if !isHeld || !stub.IsAlive() {
 		return "", ""
 	}
-	return fmt.Sprintf("%s %d %s", stub.CLI, stub.PID, stub.CWD), surfaceLabel(stub.CLI)
+	return t3Identity(stub), surfaceLabel(stub.CLI)
 }
+
+func t3Identity(stub *Stub) string { return fmt.Sprintf("%s %d %s", stub.CLI, stub.PID, stub.CWD) }
 
 // folderOf is the folder of the session that has a topic, else of the last one that had it, or "".
 func (b *Broker) folderOf(key RouteKey) (folder string) {

@@ -1046,6 +1046,7 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 	// confirmed displacement, so we evict the current holder of `key` first.
 	if steal {
 		if evicted := b.Routes.ForceReleaseKey(key); evicted != nil && evicted != stub {
+			b.noteT3Takeover(key, stub, evicted)
 			// The evicted holder still lists `key` in its set with confirmation, so
 			// its next destructive fetch_queue(ack=true) could drain a route it no
 			// longer owns. Clear only this key: an unconditional ClearRoutes would

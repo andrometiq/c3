@@ -3,6 +3,7 @@ package broker
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/t3"
@@ -175,6 +177,9 @@ func TestAStaleT3ChoiceDoesNothing(t *testing.T) {
 	tap(older, guestTestOwner, 900, t3AnswerGone)
 	tap(card, guestTestOwner, 901, t3AnswerGone)
 	tap(card, guestTestMember, 900, t3AnswerNotOperator)
+	elsewhere := card
+	elsewhere.TopicID = nil
+	tap(elsewhere, guestTestOwner, 900, t3AnswerGone)
 	tap(card, guestTestOwner, 900, "Connecting…") // still there for the operator
 	waitUntil(t, "the operator's tap", func() bool { return strings.HasPrefix(lastEdit(ch), "✅") })
 	tap(card, guestTestOwner, 900, t3AnswerGone)
@@ -241,6 +246,127 @@ func TestT3SaysWhyItCannot(t *testing.T) {
 	}
 	if said := sendT3(t, b, ch); !strings.Contains(said.Text, "T3 support is off") {
 		t.Errorf("when it is off: %+v", said)
+	}
+}
+
+func TestATapOnTheT3CardGoesThroughTheChatsWorker(t *testing.T) {
+	b, ch := t3Broker(t)
+	standInRun(t, b, twoT3Threads)
+	card := sendT3(t, b, ch)
+	owner := c3types.Sender{UserID: guestTestOwner}
+	in := &c3types.Inbound{Channel: "telegram", ChatID: card.ChatID, TopicID: card.TopicID, MessageID: 900, Sender: owner, Timestamp: time.Now(), Kind: c3types.InboundCallback,
+		Event: &c3types.InboundEvent{Callback: &c3types.CallbackEvent{CallbackID: "cb", MessageID: 900, Actor: owner, Data: card.Buttons[0][0].Data}}}
+	if host := NewBrokerHost(b, "telegram"); host.GateInbound(in) != channel.GateInboundAllow || !host.Emit(in) {
+		t.Fatal("the tap was not let in")
+	}
+	waitUntil(t, "the result", func() bool { return strings.HasPrefix(lastEdit(ch), "✅ Connected to") })
+}
+
+// attachAs is a session of its own that sends req and has the chat afterwards.
+func attachAs(t *testing.T, b *Broker, cli string, req *ipc.AttachReq) {
+	t.Helper()
+	conn, _ := peerPair(t, b)
+	err := conn.WriteJSON(ipc.HelloMsg{Op: ipc.OpHello, CLI: cli, PID: os.Getpid(), CWD: "/work/" + cli})
+	if _, readError := conn.ReadFrame(); err == nil {
+		err = readError
+	}
+	go func() { // it reads whatever comes, as the pipe holds nothing
+		for err := error(nil); err == nil; {
+			_, err = conn.ReadFrame()
+		}
+	}()
+	if err = errors.Join(err, conn.WriteJSON(req)); err != nil {
+		t.Error(err)
+	}
+	waitUntil(t, cli+" has the topic", func() bool {
+		holder, isHeld := b.Routes.Holder(t3TestTopic)
+		return isHeld && holder.CLI == cli
+	})
+}
+
+func TestT3SaysWhomItTookTheChatFromIfTheCardDidNot(t *testing.T) {
+	b, ch := t3Broker(t)
+	comesLater := ""
+	standInRun(t, b, func(req ipc.T3Request) ipc.T3Answer {
+		if req.Attach != nil {
+			if comesLater != "" {
+				attachAs(t, b, comesLater, req.Attach)
+			}
+			attachAs(t, b, "t3", req.Attach)
+		}
+		return twoT3Threads(req)
+	})
+	attachAs(t, b, "claude", b.t3Attach(t3TestTopic))
+	card := sendT3(t, b, ch)
+	if !strings.Contains(card.Text, "Claude Code has it now") {
+		t.Errorf("the card: %s", card.Text)
+	}
+	tapT3(b, card, 0, guestTestOwner, 900)
+	waitUntil(t, "the first result", func() bool { return strings.HasPrefix(lastEdit(ch), "✅") })
+	if strings.Contains(lastEdit(ch), "taken from") {
+		t.Errorf("it repeats the card: %s", lastEdit(ch))
+	}
+
+	comesLater = "codex"
+	tapT3(b, sendT3(t, b, ch), 0, guestTestOwner, 900)
+	waitUntil(t, "the second result", func() bool {
+		return strings.HasSuffix(lastEdit(ch), "This chat was taken from Codex, which got it after your tap.")
+	})
+}
+
+func TestT3DoesNotSayNotConnectedWhenItCannotKnow(t *testing.T) {
+	usual := t3ConnectLimit
+	t.Cleanup(func() { t3ConnectLimit = usual })
+	for name, isSlow := range map[string]bool{"T3 is slow": true, "the adapter stops": false} {
+		t.Run(name, func(t *testing.T) {
+			t3ConnectLimit = usual
+			if isSlow {
+				t3ConnectLimit = 20 * time.Millisecond
+			}
+			b, ch := t3Broker(t)
+			ended := make(chan struct{})
+			var conn *ipc.Conn
+			conn = standInRun(t, b, func(req ipc.T3Request) ipc.T3Answer {
+				if req.Action != ipc.T3Threads {
+					if !isSlow {
+						_ = conn.Close()
+					}
+					<-ended
+				}
+				return twoT3Threads(req)
+			})
+			tapT3(b, sendT3(t, b, ch), 0, guestTestOwner, 900)
+			waitUntil(t, "the result", func() bool {
+				return strings.HasSuffix(lastEdit(ch), "C3 doesn't know whether it worked; look at the topic or send /t3 again.")
+			})
+			close(ended)
+		})
+	}
+}
+
+func TestAnOlderConnectionOfTheT3AdapterEndsAlone(t *testing.T) {
+	b, ch := t3Broker(t)
+	current := func() *ipc.Conn {
+		b.t3.mu.Lock()
+		defer b.t3.mu.Unlock()
+		return b.t3.conn
+	}
+	older, side := net.Pipe()
+	ended := make(chan struct{})
+	go func() { b.HandleConn(side); close(ended) }()
+	if err := ipc.NewConn(older).WriteJSON(ipc.T3Hello{Op: ipc.OpT3Hello}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the older connection", func() bool { return current() != nil })
+	first := current()
+	standInRun(t, b, func(req ipc.T3Request) ipc.T3Answer {
+		_ = older.Close()
+		<-ended
+		return twoT3Threads(req)
+	})
+	waitUntil(t, "the newer connection", func() bool { return current() != first })
+	if said := sendT3(t, b, ch); len(said.Buttons) != 3 || current() == nil {
+		t.Errorf("said %s", said.Text)
 	}
 }
 
