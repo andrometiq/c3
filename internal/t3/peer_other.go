@@ -7,6 +7,6 @@ import (
 	"net"
 )
 
-// checkPeer checks nothing here: C3 can't yet ask this system who owns the other end. While T3 is down,
-// another user of the machine who takes its port would be sent the key.
-func checkPeer(context.Context, net.Conn) error { return nil }
+// checkPeer refuses every connection here: C3 can't yet ask this system who owns the other end, and while
+// T3 is down another user of the machine could take its port and be sent the key.
+func checkPeer(context.Context, net.Conn) error { return errStranger }
