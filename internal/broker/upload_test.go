@@ -157,7 +157,7 @@ func TestUploadFromLinkToDownloadAttachment(t *testing.T) {
 	waitUntil(t, "the queued message", func() bool { return len(queuedRows(t, b, uploadTopic)) > 0 })
 	rows := queuedRows(t, b, uploadTopic)
 	want := "Uploaded: 1 file. Fetch with download_attachment:\n- Recording.m4a (21.0 MB): " + fileID
-	if len(rows) != 1 || rows[0].Text != want || rows[0].MessageID != 900 || rows[0].Sender.UserID != 42 || rows[0].ConvKind != c3types.ConvKindGroup ||
+	if len(rows) != 1 || rows[0].Text != want || rows[0].MessageID != 900 || rows[0].Sender.UserID != 42 || time.Since(rows[0].Timestamp) > time.Minute || rows[0].ConvKind != c3types.ConvKindGroup ||
 		len(rows[0].Attachments) != 1 || rows[0].Attachments[0].Kind != "document" || rows[0].Attachments[0].FileID != fileID {
 		t.Fatalf("queued %+v", rows)
 	}

@@ -289,7 +289,8 @@ func uploadAnnouncement(delivery channel.UploadDelivery) string {
 func uploadInbound(delivery channel.UploadDelivery) *c3types.Inbound {
 	inbound := &c3types.Inbound{
 		Channel: delivery.Route.Channel, ChatID: delivery.Route.ChatID, TopicID: delivery.Route.TopicID,
-		MessageID: max(0, delivery.MessageID), Sender: delivery.Sender, // negative: a message of the owner's direct chat Timestamp: time.Now(),
+		MessageID: max(0, delivery.MessageID), // negative: a message of the owner's direct chat
+		Sender:    delivery.Sender, Timestamp: time.Now(),
 		ConvKind: c3types.ConvKindDM, Kind: c3types.InboundMessage, V: c3types.InboundRecordVersion,
 	}
 	if delivery.Route.ChatID < 0 {
