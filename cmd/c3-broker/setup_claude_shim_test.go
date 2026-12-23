@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Andrometiq/c3/internal/plugin/builtins/stt"
 )
 
 // Exercise both setup entry points: accepting the general setup consent must
@@ -33,10 +35,10 @@ func TestSetupClaudeShim_OptIn(t *testing.T) {
 			sandboxSetupEnv(t)
 			t.Setenv("C3_NO_PROMPT", "1")
 			writeTestMappings(t, legacyNoAllowlistMappings())
-			if err := os.MkdirAll(filepath.Dir(defaultSTTEnvPath()), 0o700); err != nil {
+			if err := os.MkdirAll(filepath.Dir(stt.EnvPath()), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(defaultSTTEnvPath(), []byte("# already configured\n"), 0o600); err != nil {
+			if err := os.WriteFile(stt.EnvPath(), []byte("# already configured\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

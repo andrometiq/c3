@@ -1,12 +1,16 @@
 package broker
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	_ "github.com/Andrometiq/c3/internal/channel/web" // names its keys
+	"github.com/Andrometiq/c3/internal/channel/telegram"
+	_ "github.com/Andrometiq/c3/internal/channel/web" // these name their keys
+	"github.com/Andrometiq/c3/internal/plugin/builtins/stt"
+	_ "github.com/Andrometiq/c3/internal/plugin/builtins/tts"
 )
 
 // secretHome is a home folder with C3's secrets in it and the working folder "work".
@@ -22,6 +26,10 @@ func newSecretHome(t *testing.T) secretHome {
 		t.Fatal(err)
 	}
 	home := secretHome{t, real}
+	t.Setenv("HOME", home.path)
+	t.Setenv("USERPROFILE", home.path)
+	t.Setenv("STT_ENV_FILE", home.at("speech/in.env"))
+	t.Setenv("TTS_ENV_FILE", home.at("speech/out.env"))
 	t.Setenv("XDG_CONFIG_HOME", home.at("config"))
 	t.Setenv("XDG_STATE_HOME", home.at("state"))
 	home.write("work/report.pdf")
@@ -109,6 +117,12 @@ func TestReplyRefusesC3sOwnSecrets(t *testing.T) {
 		"web: sessions":               h.write("state/c3/web/sessions.json"),
 		"web: board key":              h.write("state/c3/web/boards/capability.key"),
 		"web: a cut-off CA key":       h.write("state/c3/web/.ca.key-123"),
+		"web: damaged sessions":       h.write("state/c3/web/sessions.json.corrupt-1767225600"),
+		"speech keys":                 h.write(".claude/stt.env"),
+		"speech keys elsewhere":       h.write("speech/in.env"),
+		"voice keys":                  h.write(".claude/tts.env"),
+		"voice keys elsewhere":        h.write("speech/out.env"),
+		"the prototype's bot token":   h.write(".claude/channels/telegram/.env"),
 		"web: upload links":           h.write("state/c3/web/uploads/state.json"),
 		"web: cut-off sessions":       h.write("state/c3/web/.sessions.json-123.tmp"),
 		"web: a cut-off board key":    h.write("state/c3/web/boards/.capability.key-123.tmp"),
@@ -119,6 +133,46 @@ func TestReplyRefusesC3sOwnSecrets(t *testing.T) {
 				t.Fatalf("err = %v, want a refusal", err)
 			}
 		})
+	}
+}
+
+// The keys are listed where the programs that write them get the path from.
+func TestTheListedKeysAreTheOnesWritten(t *testing.T) {
+	h := newSecretHome(t)
+	if stt.EnvPath() != h.at(".claude/stt.env") || telegram.LegacyEnvPath() != h.at(".claude/channels/telegram/.env") {
+		t.Fatalf("%s, %s", stt.EnvPath(), telegram.LegacyEnvPath())
+	}
+}
+
+func TestReplyRefusesWhatLinuxShowsOfProcesses(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("no /proc here")
+	}
+	h := newSecretHome(t)
+	for _, path := range []string{
+		"/proc/self/environ", "/proc/thread-self/environ", fmt.Sprintf("/proc/self/task/%d/environ", os.Getpid()),
+		"/proc/self/root/proc/self/environ", h.link("/proc/self/environ", "work/notes.txt"), h.link("/proc/self", "work/me") + "/cmdline",
+	} {
+		if sent, _, err := h.send(path); err == nil {
+			t.Errorf("%s was sent as %v", path, sent)
+		}
+	}
+	if sent, _, err := h.send("/proc/self/cwd/report.pdf"); err != nil || sent[1] != h.at("work/report.pdf") {
+		t.Errorf("sent %v (%v), want the file outside /proc", sent, err)
+	}
+}
+
+func TestReplySendsNoLocalFileByItsAddress(t *testing.T) {
+	h := newSecretHome(t)
+	for address, isSent := range map[string]bool{
+		"https://example.com/x.jpg": true, "HTTP://example.com/x.jpg": true,
+		"file://" + h.at("config/c3/mappings.json"): false, "FILE:///etc/hostname": false, " file:///etc/hostname": false, "/etc/hostname": false, "attach://x": false,
+	} {
+		ch := &mediaReplyChannel{}
+		_, err := dispatchReply(ch, RouteKey{Channel: "telegram", ChatID: -100}, map[string]any{"text": "x", "media": []any{map[string]any{"url": address}}})
+		if (err == nil) != isSent || !isSent && len(ch.sentSnapshot()) != 0 {
+			t.Errorf("%q: %v, sent %+v", address, err, ch.sentSnapshot())
+		}
 	}
 }
 

@@ -7,9 +7,9 @@ var (
 	secretFiles   []func() ([]string, error)
 )
 
-// RegisterSecretFiles adds the keys that a channel keeps on disk to those the
-// broker never sends to a chat. The channel's package calls it in init, so that
-// they are known when the channel is off, too.
+// RegisterSecretFiles adds the keys that a package keeps on disk to those the
+// broker never sends to a chat. A channel or a plugin calls it in init, so that
+// they are known when it is off, too. A listed file need not exist.
 func RegisterSecretFiles(list func() ([]string, error)) {
 	secretFilesMu.Lock()
 	defer secretFilesMu.Unlock()

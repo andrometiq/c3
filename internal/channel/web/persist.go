@@ -19,6 +19,7 @@ import (
 
 const (
 	sessionsFile              = "sessions.json"
+	corruptMark               = ".corrupt-" // and the time, after the name of a file that couldn't be read
 	stateVersion              = 1
 	sessionTouchWriteInterval = 5 * time.Minute
 	replayCompactLineLimit    = 5 * replayLimit
@@ -509,7 +510,7 @@ func syncDirectory(directory string) error {
 }
 
 func (c *Channel) ignoreCorruptFile(path string, reason error, logger stateLogger) {
-	corruptPath := fmt.Sprintf("%s.corrupt-%d", path, c.now().Unix())
+	corruptPath := fmt.Sprintf("%s%s%d", path, corruptMark, c.now().Unix())
 	if err := os.Rename(path, corruptPath); err != nil {
 		logger.Logf("web: corrupt %s ignored (%v); rename failed: %v", filepath.Base(path), reason, err)
 		return

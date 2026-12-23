@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Andrometiq/c3/internal/channel/telegram"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
@@ -22,11 +23,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "migrate-legacy: cannot resolve default mappings path: %v\n", err)
 		os.Exit(1)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = os.Getenv("HOME")
-	}
-	envPath := flag.String("env", filepath.Join(home, ".claude", "channels", "telegram", ".env"), "path to legacy .env")
+	envPath := flag.String("env", telegram.LegacyEnvPath(), "path to legacy .env")
 	cfgPath := flag.String("config", "legacy-config.json", "path to legacy JSON config (with group_chat_id, dm_chat_id)")
 	outPath := flag.String("out", defaultOut, "path to write new mappings.json")
 	flag.Parse()

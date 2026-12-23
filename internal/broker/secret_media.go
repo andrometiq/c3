@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,12 @@ func openableMedia(media []c3types.MediaItem) ([]c3types.MediaItem, error) {
 	var secrets []os.FileInfo
 	for i := range media {
 		item := &media[i]
+		if item.URL != "" {
+			// A Bot API server of one's own may read "file:" from this machine.
+			if address, err := url.Parse(item.URL); err != nil || address.Scheme != "http" && address.Scheme != "https" {
+				return nil, fmt.Errorf("nothing was sent: %q is not an http or https address; a file on this machine goes in path", item.URL)
+			}
+		}
 		if item.Path == "" {
 			continue
 		}
@@ -63,7 +70,8 @@ func openableMedia(media []c3types.MediaItem) ([]c3types.MediaItem, error) {
 }
 
 // c3Secrets returns C3's config folder, with the bot token, the folder of its key
-// to T3, all that is in the two or linked from there, and the channels' keys.
+// to T3, all that is in the two or linked from there, the keys of its channels and
+// plugins, and /proc, where Linux shows the broker's own environment.
 func c3Secrets() ([]os.FileInfo, error) {
 	config, err := mappings.DefaultPath()
 	if err != nil {
@@ -81,6 +89,7 @@ func c3Secrets() ([]os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	paths = append(paths, "/proc")
 	for _, folder := range []string{filepath.Dir(config), filepath.Join(state, "c3", "t3")} {
 		if real, err := filepath.EvalSymlinks(folder); err == nil {
 			folder = real // WalkDir doesn't follow a link, not even here

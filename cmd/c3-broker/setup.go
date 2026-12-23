@@ -25,6 +25,7 @@ import (
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/osutil"
+	"github.com/Andrometiq/c3/internal/plugin/builtins/stt"
 	"github.com/Andrometiq/c3/internal/spawn"
 )
 
@@ -170,7 +171,7 @@ func runSetupInteractive() error {
 		mf = skeletonMappings()
 		existed = false
 	}
-	progress := deriveProgress(mf, defaultSTTEnvPath())
+	progress := deriveProgress(mf, stt.EnvPath())
 
 	if existed {
 		fmt.Printf("Existing config found at %s.\n", mfPath)
@@ -327,7 +328,7 @@ func runSetupInteractive() error {
 	// input channel for c3). Never re-shown once configured (#4).
 	sttWritten := progress.STTConfigured
 	if progress.STTConfigured {
-		fmt.Printf("✓ STT already configured (%s) — run `c3-broker setup stt` to change keys\n", defaultSTTEnvPath())
+		fmt.Printf("✓ STT already configured (%s) — run `c3-broker setup stt` to change keys\n", stt.EnvPath())
 	} else {
 		written, sttErr := promptSTTSetup(r)
 		if sttErr != nil {
@@ -589,7 +590,7 @@ func runSetupFinish(args []string) error {
 	if err := mf.Validate(); err != nil {
 		return fmt.Errorf("config at %s does not validate: %w", mfPath, err)
 	}
-	progress := deriveProgress(mf, defaultSTTEnvPath())
+	progress := deriveProgress(mf, stt.EnvPath())
 	if progress.Token == "" {
 		return errors.New("no bot token configured — run `c3-broker setup token` first")
 	}
@@ -771,15 +772,6 @@ func (p setupProgress) summaryLine() string {
 		part(group, p.GroupChatID != 0),
 		part("STT keys", p.STTConfigured),
 	}, ", ")
-}
-
-// defaultSTTEnvPath is where promptSTTSetup writes the API keys.
-func defaultSTTEnvPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = os.Getenv("HOME")
-	}
-	return filepath.Join(home, ".claude", "stt.env")
 }
 
 // applyBotToken upserts the bot token, preserving every other field.
@@ -1768,7 +1760,7 @@ func walkBotGroupChecklist(r *bufio.Reader) {
 // Under Codex, we walk the user through the manual file format because
 // the interactive path is unreliable.
 func sttHint(host HostCLI) {
-	envPath := defaultSTTEnvPath()
+	envPath := stt.EnvPath()
 	fmt.Println()
 	if host == HostCodex {
 		fmt.Printf("STT API keys were not wired up. Codex runs setup non-interactively so the\n")
@@ -1825,7 +1817,7 @@ func promptSTTSetup(r *bufio.Reader) (bool, error) {
 		return false, nil
 	}
 
-	envPath := defaultSTTEnvPath()
+	envPath := stt.EnvPath()
 	if err := os.MkdirAll(filepath.Dir(envPath), 0o700); err != nil {
 		return false, fmt.Errorf("mkdir %s: %w", filepath.Dir(envPath), err)
 	}
