@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -19,7 +20,21 @@ func injectionFixture(t *testing.T, enabled bool) *Broker {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	mf := &mappings.MappingsFile{SchemaVersion: 1, Mappings: map[string]mappings.Mapping{}, Allowlist: &mappings.Allowlist{Groups: []int64{-1}}, Channels: map[string]mappings.ChannelConfig{TestInjectChannel: {DebounceMS: 20}}}
 	b := newTestBroker(t, mf)
-	t.Cleanup(b.Shutdown)
+	// Shutdown does not join notice senders. A late one would write to the
+	// process-wide log while the next subtest is capturing it.
+	t.Cleanup(func() {
+		b.Shutdown()
+		waitForVoiceCondition(t, "notice senders finished", func() bool {
+			b.notices.mu.Lock()
+			defer b.notices.mu.Unlock()
+			for _, r := range b.notices.routes {
+				if r.pending {
+					return false
+				}
+			}
+			return true
+		})
+	})
 	if enabled {
 		if err := b.EnableTestInjection(); err != nil {
 			t.Fatal(err)
@@ -124,5 +139,42 @@ func TestInjectionRefusesRealConfigurationAndInvalidInput(t *testing.T) {
 	b.Queue = nil
 	if err := b.EnableTestInjection(); err == nil {
 		t.Fatal("enabled without durability")
+	}
+}
+
+type slowSink struct {
+	*testInjectChannel
+	started  chan struct{}
+	finished atomic.Bool
+}
+
+func (s *slowSink) SendReply(a c3types.ReplyArgs) (int64, error) {
+	close(s.started)
+	time.Sleep(100 * time.Millisecond)
+	defer s.finished.Store(true)
+	return s.testInjectChannel.SendReply(a)
+}
+
+// A Held notice still being sent when a subtest ends must not reach the log
+// that the next subtest captures.
+func TestInjectionFixtureJoinsNoticeSenders(t *testing.T) {
+	sink := &slowSink{started: make(chan struct{})}
+	t.Run("broker", func(t *testing.T) {
+		b := injectionFixture(t, true)
+		sink.testInjectChannel = b.testInjector
+		b.chMu.Lock()
+		b.channels[TestInjectChannel] = &channelRegistration{Channel: sink}
+		b.chMu.Unlock()
+		if r := b.Inject(ipc.TestInjectReq{Topic: 42, Text: "nobody attached"}); !r.Accepted {
+			t.Fatal(r)
+		}
+		select {
+		case <-sink.started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no Held notice")
+		}
+	})
+	if !sink.finished.Load() {
+		t.Fatal("a notice sender outlived its broker's fixture")
 	}
 }
