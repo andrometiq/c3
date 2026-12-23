@@ -193,7 +193,7 @@ func refuseBoardPage(w http.ResponseWriter, r *http.Request, status int) {
 }
 
 var (
-	boardAssetTypes         = map[string]string{"board.js": "text/javascript"}
+	boardAssetTypes         = map[string]string{"board.js": "text/javascript", "upload.js": "text/javascript"}
 	embeddedAssetETagsOnce  sync.Once
 	embeddedAssetETagsCache map[string]string
 )

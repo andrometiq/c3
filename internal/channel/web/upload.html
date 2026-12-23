@@ -82,227 +82,39 @@ a { color: var(--accent); font-weight: 650; }
     <button type="button" class="remove">×</button>
   </li></template>
 </main>
+<script src="/board/assets/upload.js"></script>
 <script>
 (() => {
   const LINK = location.pathname;
-  const MIB = 1 << 20;
   const MAX_FILES = 2000;
-  const AT_ONCE = 2;
-  const STALL_MS = 15000; // without progress: ask what C3 has and go on from there
-  const SPEED_WINDOW_MS = 6000;
-  const REASONS = {
-    expired: 'this link has expired. Ask the session for a new one.',
-    not_found: 'C3 no longer has the start of it. Choose the file again.',
-    no_space: 'the computer C3 runs on is out of space.',
-    store_full: 'C3 holds as much as it may. Ask the session to fetch what is waiting there.',
-    too_big_in_all: 'this is more than C3 takes at once. Choose fewer files.',
-    too_many_files: 'that is too many files at once. Choose fewer, or zip them first.',
-    unreadable: 'this device can’t read the file. Choose it again.',
-  };
   const byId = (id) => document.getElementById(id);
   const isInChat = parent !== window; // framed by the web chat, in a sheet with its own title
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  const uploader = window.c3Uploader({ onState: fileChanged, onProgress: draw, onSignIn: (isNeeded) => { byId('sign-in').hidden = !isNeeded; } });
+  const { newId, stops, setState, size, sentOf, reasonText } = uploader;
 
   const files = []; // what the total counts: everything picked since nothing was under way
-  const queue = []; // registered files no worker has yet
   const selections = [];
   let interrupted = []; // the selections a page that is gone left to this one, with files to be picked again
-  let workers = 0;
-  let pieceLimit = 4 * MIB; // halved for good when a proxy says 413
-  let pieceSize = MIB; // a few seconds' worth: a proxy that buffers loses all of a cut piece, and a silent one shows sooner
-  let maxFileBytes = 0;
-
-  // A refusal is C3's own word that trying again won't help; anything else is a connection to try again.
-  class Refusal extends Error { constructor(code) { super(code); this.code = code; } }
-  class SignedOut extends Error {}
-
-  function checkAnswer(status, code, isRedirect) {
-    if (isRedirect || status === 401 || status === 403) throw new SignedOut();
-    if (code && ![408, 500, 503].includes(status)) throw new Refusal(code);
-    throw new Error(`status ${status}`);
-  }
-
-  // Redirects are the front's sign-in, so they are seen, not followed.
-  async function ask(method, path, body, failures = 0) {
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), (body ? 15000 : 4000) * Math.min(4, Math.max(1, failures)));
-    try {
-      const response = await fetch(LINK + path, { method, redirect: 'manual', cache: 'no-store', signal: abort.signal,
-        ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
-      const code = response.headers.get('Upload-Error') || (response.status === 413 && 'too_many_files'); // a proxy's limit on the list
-      if (!response.ok) checkAnswer(response.status, code, response.type === 'opaqueredirect');
-      return body ? await response.json() : response;
-    } finally { clearTimeout(timer); }
-  }
-
-  // Everything that waits to try again, and every piece under way: a network that comes back wakes them at once.
-  const waiting = new Set();
-  const pieces = new Set();
-  function wake(isNetworkNew) {
-    for (const resume of [...waiting]) resume();
-    for (const piece of [...pieces]) if (isNetworkNew || Date.now() - piece.progressAt > 3000) piece.abort();
-  }
-  addEventListener('online', () => wake(true));
-  let networkType = navigator.connection?.type;
-  navigator.connection?.addEventListener?.('change', () => { // also fires when only the estimated speed moves
-    const isNetworkNew = navigator.connection.type !== networkType;
-    networkType = navigator.connection.type;
-    wake(isNetworkNew);
-  });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(false); holdScreen(); } });
-
-  function untilWoken(ms) {
-    return new Promise((resolve) => {
-      const timer = setTimeout(done, ms);
-      function done() { clearTimeout(timer); waiting.delete(done); resolve(); }
-      waiting.add(done);
-    });
-  }
-
-  // Runs work until it succeeds or C3 refuses, starting 1 to 15 s apart: after a change of network the browser may
-  // first try connections that are dead already.
-  async function persist(work, onLost = () => {}) {
-    for (let failures = 0; ; failures++) {
-      const startedAt = Date.now();
-      try {
-        const result = await work(failures);
-        byId('sign-in').hidden = true;
-        return result;
-      } catch (error) {
-        if (error instanceof Refusal) throw error;
-        const isSignedOut = error instanceof SignedOut;
-        if (isSignedOut) byId('sign-in').hidden = false;
-        onLost(isSignedOut);
-        const apart = isSignedOut ? 15000 : Math.min(15000, 1000 * 2 ** failures);
-        await untilWoken(Math.max(250, apart - (Date.now() - startedAt)));
-      }
-    }
-  }
 
   // ---- one file ----
 
-  const stops = (file) => ['received', 'failed', 'removed'].includes(file.state);
-
-  function setState(file, state, reason = '') {
-    if (file.state === 'removed') return;
-    Object.assign(file, { state, reason });
-    if (stops(file)) file.inFlight = 0;
+  function fileChanged(file) {
     draw(file);
-    if (state === 'failed') byId('files').prepend(file.row);
+    if (file.state === 'failed') byId('files').prepend(file.row);
     drawTotal();
     if (stops(file)) finishSelection(file.selection);
   }
 
-  const askOffset = async (file, failures) => Number((await ask('HEAD', `/files/${file.id}`, null, failures)).headers.get('Upload-Offset'));
-
-  const smaller = () => Math.min(pieceLimit, Math.max(MIB / 4, pieceSize / 2));
-
-  // Sends one piece and resolves with C3's new offset. XMLHttpRequest, because fetch can't tell how much is out.
-  async function sendPiece(file) {
-    let piece;
-    try { piece = await file.source.slice(file.offset, file.offset + pieceSize).arrayBuffer(); } catch { throw new Refusal('unreadable'); }
-    if (stops(file)) throw new Error('stopped');
-    const request = new XMLHttpRequest();
-    let timer;
-    const underWay = { progressAt: Date.now(), abort: () => request.abort() };
-    const watch = () => { clearTimeout(timer); underWay.progressAt = Date.now(); timer = setTimeout(() => request.abort(), STALL_MS); };
-    const startedAt = Date.now();
-    pieces.add(underWay);
-    file.abort = underWay.abort;
-    try {
-      return await new Promise((resolve, reject) => {
-        request.open('PATCH', `${LINK}/files/${file.id}`);
-        request.setRequestHeader('Upload-Offset', file.offset);
-        request.setRequestHeader('Content-Type', 'application/offset+octet-stream');
-        request.upload.onprogress = (event) => {
-          watch();
-          file.inFlight = event.loaded;
-          if (file.state !== 'sending') setState(file, 'sending'); else draw(file);
-        };
-        request.onload = () => {
-          const offset = request.getResponseHeader('Upload-Offset');
-          if (offset !== null && (request.status === 204 || request.status === 409)) {
-            const took = Date.now() - startedAt;
-            pieceSize = took > 5000 ? smaller() : took < 2500 ? Math.min(pieceLimit, pieceSize * 2) : pieceSize;
-            return resolve(Number(offset));
-          }
-          if (request.status === 413) pieceLimit = pieceSize = Math.max(MIB / 16, piece.byteLength / 2);
-          try { checkAnswer(request.status, request.status !== 413 && request.getResponseHeader('Upload-Error')); } catch (error) { reject(error); }
-        };
-        request.onerror = request.onabort = () => reject(new Error('cut'));
-        watch();
-        request.send(piece);
-      });
-    } finally {
-      clearTimeout(timer);
-      pieces.delete(underWay);
-      file.inFlight = 0;
-    }
-  }
-
-  async function sendFile(file) {
-    let isOffsetKnown = true; // from registering
-    try {
-      while (!stops(file)) {
-        await persist(async (failures) => {
-          if (stops(file)) return;
-          if (!isOffsetKnown) {
-            const before = file.offset;
-            file.offset = await askOffset(file, failures);
-            isOffsetKnown = true;
-            pieceSize = smaller();
-            if (file.offset > before) return; // it moves: no waiting longer each time
-          }
-          if (file.offset < file.source.size) {
-            isOffsetKnown = false;
-            file.offset = await sendPiece(file);
-            isOffsetKnown = true;
-          }
-        }, (isSignedOut) => { if (!stops(file)) setState(file, isSignedOut ? 'paused' : 'lost'); });
-        if (!stops(file)) setState(file, file.offset < file.source.size ? 'sending' : 'received');
-      }
-    } catch (error) {
-      setState(file, 'failed', error.code);
-    }
-  }
-
-  function startWorkers() {
-    while (workers < AT_ONCE && queue.length) {
-      workers++;
-      (async () => {
-        for (let file; (file = queue.shift());) if (!stops(file)) await sendFile(file);
-        workers--;
-        startWorkers();
-      })();
-    }
-    holdScreen();
-  }
-
-  const forget = (file) => file.selection.removals.push(persist(() => ask('DELETE', `/files/${file.id}`)).catch(() => {}));
-
   function removeFile(file) {
-    const wasRegistered = file.id && file.state !== 'failed';
-    if (wasRegistered) forget(file);
     file.row.remove();
     if (files.includes(file)) files.splice(files.indexOf(file), 1);
-    setState(file, 'removed');
-    file.abort?.();
+    uploader.remove(file);
   }
 
   // ---- one selection ----
 
   // isInterrupted: C3 may have files of it that this page doesn't know. names: its unfinished files that weren't picked again.
-  const newSelection = (id = newId(), isInterrupted = false) => ({ id, isInterrupted, names: [], files: [], removals: [], state: 'preparing' });
-
-  // The same file picked again after a reload is known by its path, size and this hash of its ends. Not by its time:
-  // phones give a new one with every pick. Without a secure page there is no hash, and so no resuming after a reload.
-  async function fingerprint(source) {
-    if (!crypto.subtle) return newId() + newId();
-    const end = 64 * 1024;
-    const ends = await new Blob([source.slice(0, end), source.slice(Math.max(end, source.size - end))]).arrayBuffer();
-    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', ends))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  }
+  const newSelection = (id = newId(), isInterrupted = false) => ({ id, isInterrupted, names: [], files: [], state: 'preparing' });
 
   // Whether another selection still sends this same file: C3 has one copy of it, which only one of the two may write.
   const isUnderWay = (file) => files.some((other) => other.selection !== file.selection && other.selection.state !== 'done'
@@ -316,7 +128,7 @@ a { color: var(--accent); font-weight: 650; }
     if (!picked.length) return;
     byId('unfinished').hidden = true;
     if (picked.length > MAX_FILES) {
-      showNote(`Couldn’t send: ${REASONS.too_many_files}`);
+      showNote(`Couldn’t send: ${reasonText('too_many_files')}`);
       return;
     }
     if (!isBusy()) files.length = 0;
@@ -332,44 +144,18 @@ a { color: var(--accent); font-weight: 650; }
     drawTotal();
     for (const file of selection.files) {
       if (stops(file)) continue;
-      try { file.fingerprint = await fingerprint(file.source); } catch { setState(file, 'failed', 'unreadable'); continue; }
+      try { file.fingerprint = await uploader.fingerprint(file.source); } catch { setState(file, 'failed', 'unreadable'); continue; }
       if (!stops(file) && isUnderWay(file)) {
         removeFile(file);
         showNote(`Already being sent: ${file.path}.`);
       }
     }
     const ready = selection.files.filter((file) => !stops(file));
-    try {
-      if (ready.length) {
-        const answer = await persist(async (failures) => {
-          try {
-            return await ask('POST', '/files', { selection: selection.id,
-              files: ready.map(({ path, source, fingerprint }) => ({ path, size: source.size, fingerprint })) }, failures);
-          } catch (error) {
-            if (error.code === 'closed') { await renew(selection); throw new Error('again'); }
-            throw error;
-          }
-        }, (isSignedOut) => ready.forEach((file) => setState(file, isSignedOut ? 'paused' : 'lost')));
-        maxFileBytes = answer.max_file_bytes;
-        selection.state = 'sending';
-        ready.forEach((file, index) => {
-          const ticket = answer.files[index];
-          file.id = ticket.id;
-          file.offset = ticket.offset;
-          if (file.state === 'removed') { if (file.id) forget(file); return; }
-          if (ticket.error) { setState(file, 'failed', ticket.error); return; }
-          setState(file, 'waiting');
-          queue.push(file);
-        });
-      }
-    } catch (error) {
-      ready.forEach((file) => setState(file, 'failed', error.code));
-    }
+    if (ready.length) await uploader.register(LINK, selection, ready, renew);
     for (const each of [selection, ...ended]) { // the ended ones only now: this one has taken over what goes on from them
       each.state = 'sending';
       finishSelection(each);
     }
-    startWorkers();
   }
 
   // A pick goes on with the first interrupted selection it has a file of. Returns the others it leaves nothing to wait for.
@@ -400,8 +186,10 @@ a { color: var(--accent); font-weight: 650; }
     const received = selection.files.filter((file) => file.state === 'received');
     received.forEach((file) => { file.row.querySelector('.remove').hidden = true; });
     try {
-      await Promise.all(selection.removals);
-      if (received.length || selection.isInterrupted) await persist((failures) => ask('POST', '/done', { selection: selection.id, files: received.map((file) => file.id) }, failures));
+      await Promise.all(selection.files.map((file) => file.letGo));
+      if (received.length || selection.isInterrupted) {
+        await uploader.persist((failures) => uploader.ask('POST', `${LINK}/done`, { selection: selection.id, files: received.map((file) => file.id) }, failures));
+      }
     } catch (error) {
       received.forEach((file) => { Object.assign(file, { state: 'failed', reason: error.code }); draw(file); });
     }
@@ -422,24 +210,6 @@ a { color: var(--accent); font-weight: 650; }
     showNote(`Not finished yet: ${[...names.slice(0, 3), ...more].join(', ')}. Choose the same again and it carries on from where it stopped.`);
   }
 
-  function size(bytes) {
-    const units = ['B', 'KB', 'MB', 'GB'];
-    let unit = 0;
-    for (; bytes >= 1000 && unit < 3; unit++) bytes /= 1000;
-    return `${bytes.toFixed(unit < 2 || bytes >= 100 ? 0 : unit === 3 && bytes < 10 ? 2 : 1)} ${units[unit]}`;
-  }
-
-  function duration(seconds) {
-    if (seconds < 60) return `${Math.max(5, Math.ceil(seconds / 5) * 5)} s left`;
-    if (seconds < 3600) return `${Math.ceil(seconds / 60)} min left`;
-    return `${Math.floor(seconds / 3600)} h ${Math.round(seconds % 3600 / 60)} min left`;
-  }
-
-  function reasonText(code) {
-    if (code === 'file_too_big') return `it is over the limit of ${size(maxFileBytes)} a file.`;
-    return REASONS[code] || 'C3 refused it.';
-  }
-
   const STATES = {
     preparing: ['', () => 'Getting ready'],
     waiting: ['', (file) => (file.offset ? `Waiting, ${size(file.offset)} already there` : 'Waiting')],
@@ -449,7 +219,6 @@ a { color: var(--accent); font-weight: 650; }
     received: ['good', () => 'Received'],
     failed: ['danger', (file) => `Couldn’t send: ${reasonText(file.reason)}`],
   };
-  const sentOf = (file) => (file.state === 'received' ? file.source.size : Math.min(file.source.size, file.offset + file.inFlight));
 
   function newRow(file) {
     const row = byId('file-row').content.firstElementChild.cloneNode(true);
@@ -471,15 +240,7 @@ a { color: var(--accent); font-weight: 650; }
     file.row.querySelector('.bar > div').style.transform = `scaleX(${file.source.size ? sentOf(file) / file.source.size : 0})`;
   }
 
-  const samples = []; // [time, bytes out], the last few seconds
-  function speedNow(sent) {
-    const now = Date.now();
-    if (samples.length && sent < samples.at(-1)[1]) samples.length = 0; // a cut piece, or a file removed
-    samples.push([now, sent]);
-    while (now - samples[0][0] > SPEED_WINDOW_MS) samples.shift();
-    const [then, before] = samples[0];
-    return now - then < 700 ? null : 1000 * (sent - before) / (now - then);
-  }
+  const speedNow = uploader.speedometer();
 
   function drawTotal() {
     const active = files.filter((file) => !stops(file));
@@ -505,10 +266,10 @@ a { color: var(--accent); font-weight: 650; }
     byId('total-card').dataset.tone = tone;
     if (byId('headline').textContent !== headline) byId('headline').textContent = headline;
 
-    const speed = active.length && !isLost && !isPreparing ? speedNow(sent) : (samples.length = 0, null);
+    const speed = active.length && !isLost && !isPreparing ? speedNow(sent) : speedNow(null);
     byId('figures').hidden = !active.length || isPreparing;
     byId('speed').textContent = isLost ? `${size(0)}/s` : speed === null ? '…' : `${size(speed)}/s`;
-    byId('left').textContent = speed > 0 ? duration((total - sent) / speed) : speed === 0 ? 'Waiting for the network' : '';
+    byId('left').textContent = speed > 0 ? uploader.duration((total - sent) / speed) : speed === 0 ? 'Waiting for the network' : '';
     const fraction = total ? sent / total : received.length ? 1 : 0;
     const bar = document.querySelector('#total .bar');
     bar.hidden = !counted.length;
@@ -528,16 +289,8 @@ a { color: var(--accent); font-weight: 650; }
   // its lock while it lives, and only that page touches the entry. One whose page is gone goes to the next page that
   // opens. Without locks (plain HTTP) the entries stay in their tab. The chat looks for them too (page.html).
   const KEY = `c3-upload:${LINK}:`;
-  const KEPT_MS = 24 * 3600 * 1000; // as long as C3 keeps an unfinished file
-  let store = null; // may be off
-  try { store = navigator.locks ? localStorage : sessionStorage; } catch {}
 
-  function own(selection, signal) {
-    return new Promise((resolve, reject) => {
-      const hold = () => { selection.isOwned = true; resolve(); return new Promise(() => {}); };
-      if (navigator.locks) navigator.locks.request(KEY + selection.id, { signal }, hold).catch(reject); else hold();
-    });
-  }
+  const own = (selection) => uploader.own(KEY + selection.id).then(() => { selection.isOwned = true; });
 
   function remember(selection) {
     if (!selection.isOwned) return;
@@ -545,24 +298,20 @@ a { color: var(--accent); font-weight: 650; }
     const entry = selection.state === 'done' ? '' : JSON.stringify(names);
     if (entry === selection.entry) return;
     selection.entry = entry;
-    try { if (entry) store.setItem(KEY + selection.id, JSON.stringify({ names, at: Date.now() })); else store.removeItem(KEY + selection.id); } catch {}
+    uploader.note(KEY + selection.id, entry ? { names } : null);
   }
 
   // C3 closed the selection meanwhile: the same files under a new id.
   async function renew(selection) {
-    try { store.removeItem(KEY + selection.id); } catch {}
+    uploader.note(KEY + selection.id, null);
     Object.assign(selection, { id: newId(), isOwned: false, entry: '' });
     await own(selection).catch(() => {});
     remember(selection);
   }
 
-  async function adopt(key) {
+  function adopt(key, { names }) {
     const selection = newSelection(key.slice(KEY.length), true);
-    try {
-      await own(selection, AbortSignal.timeout(2000)); // after a reload the page before may let go a moment later
-      selection.names = JSON.parse(store.getItem(key)).names;
-      selection.entry = JSON.stringify(selection.names); // as it is stored: taking it over doesn't restart its 24 hours
-    } catch { return; } // another page has it, or finished it just now
+    Object.assign(selection, { names, isOwned: true, entry: JSON.stringify(names) }); // as it is stored: taking it over doesn't restart its 24 hours
     if (selection.names.length) {
       interrupted.push(selection);
       showInterrupted();
@@ -574,30 +323,8 @@ a { color: var(--accent); font-weight: 650; }
     drawTotal();
   }
 
-  function leftBehind() {
-    try {
-      const keys = Object.keys(store).filter((key) => key.startsWith('c3-upload:'));
-      const isOld = (key) => !(Date.now() - JSON.parse(store.getItem(key)).at < KEPT_MS);
-      keys.filter(isOld).forEach((key) => store.removeItem(key));
-      return keys.filter((key) => key.startsWith(KEY) && store.getItem(key));
-    } catch { return []; }
-  }
-  const adopted = Promise.all(leftBehind().map(adopt));
+  const adopted = uploader.leftBehind(KEY, adopt);
 
-  let screenLock;
-  async function holdScreen() {
-    const isSending = files.some((file) => !stops(file));
-    if (isSending && !screenLock && document.visibilityState === 'visible' && navigator.wakeLock) {
-      screenLock = true;
-      try {
-        const lock = await navigator.wakeLock.request('screen');
-        lock.addEventListener('release', () => { screenLock = null; });
-        while (files.some((file) => !stops(file)) && !lock.released) await sleep(1000);
-        await lock.release();
-      } catch {}
-      screenLock = null;
-    }
-  }
   addEventListener('beforeunload', (event) => { if (files.some((file) => !stops(file))) event.preventDefault(); });
 
   // ---- picking ----
@@ -630,7 +357,7 @@ a { color: var(--accent); font-weight: 650; }
     document.body.classList.remove('is-dropping');
     if (byId('pick').hidden) return;
     const entries = [...event.dataTransfer.items].map((item) => item.webkitGetAsEntry?.()).filter(Boolean); // gone after this turn
-    try { sendSelection((await Promise.all(entries.map(filesUnder))).flat()); } catch { showNote(`Couldn’t send: ${REASONS.unreadable}`); }
+    try { sendSelection((await Promise.all(entries.map(filesUnder))).flat()); } catch { showNote(`Couldn’t send: ${reasonText('unreadable')}`); }
   });
 
   if (isInChat) {
