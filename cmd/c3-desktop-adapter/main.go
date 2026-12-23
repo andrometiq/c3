@@ -1013,7 +1013,7 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 			if res.Error != nil {
 				return toolErrorResult(res.Error.Message), nil
 			}
-			return mapResult(res.Result), nil
+			return adaptercore.ResultFromMap(res.Result), nil
 		}
 	}
 }
@@ -1241,7 +1241,7 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 	if v, ok := args["ack"].(bool); ok {
 		ack = v
 	}
-	limit, all := parseFetchLimit(args["limit"])
+	limit, all := mcptools.ParseFetchLimit(args["limit"])
 	channel, _ := args["channel"].(string)
 
 	text, isErr := a.doFetchQueue(ctx, ack, limit, all, channel)
@@ -1707,16 +1707,6 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 	}
 }
 
-func parseFetchLimit(val any) (int, bool) {
-	if s, ok := val.(string); ok && s == "all" {
-		return 0, true
-	}
-	if f, ok := val.(float64); ok {
-		return int(f), false
-	}
-	return 3, false
-}
-
 // parseFetchLimitStr parses the `limit` argument of the fetch-queue PROMPT, whose
 // arguments arrive as strings (MCP prompt args are always strings). Empty or
 // "all" ⇒ drain everything (the slash-command default); a positive integer ⇒ that
@@ -1811,17 +1801,6 @@ func renderQueuedInbound(in *c3types.Inbound) string {
 
 func toolErrorResult(msg string) *mcp.CallToolResult {
 	return adaptercore.ErrorResult("Error: " + msg)
-}
-
-func mapResult(m map[string]any) *mcp.CallToolResult {
-	content := []mcp.Content{}
-	if text, ok := m["text"].(string); ok {
-		content = append(content, &mcp.TextContent{Text: text})
-	} else {
-		data, _ := json.Marshal(m)
-		content = append(content, &mcp.TextContent{Text: string(data)})
-	}
-	return &mcp.CallToolResult{Content: content}
 }
 
 // --- MCP Apps: minimal "C3 Inbox" inline panel -----------------------------
