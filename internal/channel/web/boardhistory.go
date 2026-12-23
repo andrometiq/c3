@@ -192,13 +192,13 @@ func (b *boardChannel) refuseUnaware(board *boardState, replyTo int64) error {
 }
 
 // restore puts version rev back on top as a new version, for the viewer named
-// by, who was looking at version from. A retry finds it done.
+// by, who was looking at version from. A retry, or another tab, finds it done.
 func (b *boardChannel) restore(name, by string, rev, from int64) (current int64, retryAfter int, err error) {
 	err = b.withBoardNamed(name, func(board *boardState) error {
 		if board.record.Closed {
 			return errBoardClosed
 		}
-		if back := board.putBack; back != nil && back.backTo == rev && back.rev == from+1 {
+		if back := board.putBack; back != nil && back.backTo == rev {
 			current = back.rev
 			return nil
 		}
@@ -242,7 +242,7 @@ func (c *Channel) handleBoardRestore(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err)
 		return
 	}
-	if target.Rev < 1 || target.From <= target.Rev {
+	if target.Rev < 1 || target.From < 1 || target.From == target.Rev { // Rev is above From while board.json is behind the log
 		writeBoardError(w, http.StatusBadRequest, "invalid")
 		return
 	}

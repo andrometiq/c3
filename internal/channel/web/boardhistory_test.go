@@ -282,9 +282,10 @@ func TestGoingBackIsRefused(t *testing.T) {
 		expectBoardError(t, serve(c, r), http.StatusForbidden, "forbidden")
 	}
 	expectBoardError(t, serve(c, request(http.MethodPost, "/board/ghost/restore", body, cookie, true)), http.StatusNotFound, "not_found")
-	for _, bad := range []string{`{"rev":0,"from":3}`, `{"rev":3,"from":3}`, `{"rev":4,"from":3}`, `{"rev":1}`, `{"rev":1,"from":3,"by":"me"}`, `nonsense`} {
+	for _, bad := range []string{`{"rev":0,"from":3}`, `{"rev":3,"from":3}`, `{"rev":1}`, `{"rev":1,"from":3,"by":"me"}`, `nonsense`} {
 		expectBoardError(t, serve(c, request(http.MethodPost, path, bad, cookie, true)), http.StatusBadRequest, "invalid")
 	}
+	expectBoardError(t, postRestore(c, cookie, 4, 3), http.StatusNotFound, "not_found")
 	expectBoardError(t, postRestore(c, cookie, 1, 2), http.StatusConflict, "conflict") // another device, or the agent, was first
 	expectBoardError(t, postRestore(c, cookie, 1, 9), http.StatusConflict, "conflict")
 	if err := os.Remove(boardRevisionPath(filepath.Join(c.board.directory, "plan"), 2)); err != nil {
@@ -296,10 +297,11 @@ func TestGoingBackIsRefused(t *testing.T) {
 	}
 
 	from := int64(3)
-	for range channel.BoardActsPerMinute {
-		from = restored(t, c, cookie, 1, from)
+	to := func(turn int) int64 { return []int64{1, 3}[turn%2] } // the version it already is costs nothing
+	for turn := range channel.BoardActsPerMinute {
+		from = restored(t, c, cookie, to(turn), from)
 	}
-	limited := postRestore(c, cookie, 1, from)
+	limited := postRestore(c, cookie, to(channel.BoardActsPerMinute), from)
 	expectBoardError(t, limited, http.StatusTooManyRequests, "rate")
 	if limited.Header().Get("Retry-After") == "" {
 		t.Fatal("no Retry-After on a return past the rate")
@@ -617,6 +619,36 @@ func TestAReturnUnderAnUnloggedPageIsOver(t *testing.T) {
 // starts at the page board.json names, and the next page still takes a number
 // no published page has.
 func TestTheNextPageNeverTakesAPublishedPagesNumber(t *testing.T) {
+	c, cookie, plan := boardBehindItsLog(t)
+	if err := trySendPage(t, c, plan.Number, "<title>V6</title>", 0); err != nil { // the return never came to be
+		t.Fatal(err)
+	}
+	if page, err := c.board.revision("plan", "4"); err != nil || string(page) != "<title>V4</title>" {
+		t.Fatalf("version 4 now reads %q, %v", page, err)
+	}
+	if view := boardHistoryOf(t, c, cookie); view.Rev != 6 || versionNumbers(view) != "[6 4 3 2 1]" {
+		t.Fatalf("history at %d: %s", view.Rev, versionNumbers(view))
+	}
+}
+
+// There the history lists version 4 above the current one: the owner can go to
+// it, and a retry gets the same answer though the numbers jumped.
+func TestGoingToAVersionAboveTheCurrentOne(t *testing.T) {
+	c, cookie, _ := boardBehindItsLog(t)
+	for range 2 {
+		if rev := restored(t, c, cookie, 4, 3); rev != 6 {
+			t.Fatalf("version 4 is back as %d, want 6", rev)
+		}
+	}
+	if page, err := c.board.revision("plan", "6"); err != nil || string(page) != "<title>V4</title>" {
+		t.Fatalf("version 6 reads %q, %v", page, err)
+	}
+}
+
+// boardBehindItsLog starts a board at version 3 whose log names 4 and 5:
+// board.json was never saved after them, and 5's file is gone.
+func boardBehindItsLog(t *testing.T) (*Channel, *http.Cookie, channel.Board) {
+	t.Helper()
 	c, host, cookie, plan := newRestoreTest(t)
 	directory := filepath.Join(c.board.directory, "plan")
 	record := filepath.Join(directory, boardRecordName)
@@ -633,15 +665,7 @@ func TestTheNextPageNeverTakesAPublishedPagesNumber(t *testing.T) {
 	if state := boardStateOf(t, c, cookie, "plan"); state.Rev != 3 {
 		t.Fatalf("starts at %d, want 3", state.Rev)
 	}
-	if err := trySendPage(t, c, plan.Number, "<title>V6</title>", 0); err != nil { // the return never came to be
-		t.Fatal(err)
-	}
-	if page, err := c.board.revision("plan", "4"); err != nil || string(page) != "<title>V4</title>" {
-		t.Fatalf("version 4 now reads %q, %v", page, err)
-	}
-	if view := boardHistoryOf(t, c, cookie); view.Rev != 6 || versionNumbers(view) != "[6 4 3 2 1]" {
-		t.Fatalf("history at %d: %s", view.Rev, versionNumbers(view))
-	}
+	return c, cookie, plan
 }
 
 // An older broker, back after board.json fell behind, gives a logged number to
