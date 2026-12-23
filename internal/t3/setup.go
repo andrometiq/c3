@@ -98,6 +98,12 @@ func (s *Setup) Save() error {
 // WriteFile replaces a file in one step, so that nobody reads a part of it. A folder it has to make is for
 // the owner only.
 func WriteFile(path string, data []byte, mode os.FileMode) error {
+	return ReplaceFile(path, data, mode, func() error { return nil })
+}
+
+// ReplaceFile is WriteFile for a file others write too: check runs right before the old file goes, and its
+// error keeps it.
+func ReplaceFile(path string, data []byte, mode os.FileMode, check func() error) error {
 	folder := filepath.Dir(path)
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return err
@@ -109,6 +115,9 @@ func WriteFile(path string, data []byte, mode os.FileMode) error {
 	defer os.Remove(file.Name())
 	_, err = file.Write(data)
 	if err = errors.Join(err, file.Chmod(mode), file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	if err := check(); err != nil {
 		return err
 	}
 	return os.Rename(file.Name(), path)

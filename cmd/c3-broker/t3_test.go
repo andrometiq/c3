@@ -8,22 +8,34 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
-// TestMain also plays T3's command: `c3-broker t3` starts this binary, which passes its arguments to the
-// stand-in for T3 and prints what that says.
+// TestMain also plays the broker's daemon, and T3's command: `c3-broker t3` starts this binary, which passes
+// its arguments to the stand-in for T3 and prints what that says.
 func TestMain(m *testing.M) {
+	if os.Getenv("C3_TEST_DAEMON") != "" {
+		if err := runDaemon(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	server := os.Getenv("C3_TEST_T3")
 	if server == "" || len(os.Args) < 2 || os.Args[1] != "auth" {
 		os.Exit(m.Run())
@@ -40,10 +52,11 @@ const t3TestSecret = "k3yk3yk3y"
 
 // standInT3 is T3's server, command and folder, as far as `c3-broker t3` uses them.
 type standInT3 struct {
+	mu       sync.Mutex
 	home     string
 	keys     []string // the sessions T3 accepts, by number
 	made     int
-	isBroken bool // makes no keys
+	isBroken bool // its command fails
 	homes    []string
 }
 
@@ -61,6 +74,7 @@ func newStandInT3(t *testing.T) *standInT3 {
 		os.Symlink(self, filepath.Join(bin, "t3")),
 		os.WriteFile(filepath.Join(bin, "c3-t3-adapter"), []byte("#!/bin/sh\n"), 0o700),
 		t3.WriteFile(filepath.Join(stand.home, "userdata", "server-runtime.json"), []byte(`{"origin":"`+server.URL+`"}`), 0o600),
+		t3.WriteFile(filepath.Join(stand.home, "userdata", "environment-id"), []byte("one\n"), 0o600),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +88,8 @@ func newStandInT3(t *testing.T) *standInT3 {
 }
 
 func (s *standInT3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	switch r.URL.Path {
 	case "/.well-known/t3/environment":
 		fmt.Fprint(w, `{"environmentId":"one","serverVersion":"0.1.17","orchestrationProtocolVersion":2,"capabilities":{}}`)
@@ -89,12 +105,12 @@ func (s *standInT3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var arguments []string
 		_ = json.NewDecoder(r.Body).Decode(&arguments)
 		s.homes = append(s.homes, arguments[0])
+		if s.isBroken {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		switch arguments[3] {
 		case "issue":
-			if s.isBroken {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
 			s.made++
 			key := fmt.Sprint(s.made)
 			s.keys = append(s.keys, key)
@@ -106,6 +122,18 @@ func (s *standInT3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (s *standInT3) set(change func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change()
+}
+
+// working are the sessions T3 accepts now.
+func (s *standInT3) working() (keys []string) {
+	s.set(func() { keys = slices.Clone(s.keys) })
+	return keys
 }
 
 func (s *standInT3) settingsPath() string { return filepath.Join(s.home, "userdata", "settings.json") }
@@ -237,8 +265,8 @@ func TestT3SettingsC3CannotReadAreLeftAlone(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "c3_t3") || stand.readSettings(t) != broken {
 				t.Errorf("off: %v; the file is %s", err, stand.readSettings(t))
 			}
-			if len(stand.keys) != 0 || t3.IsOn() {
-				t.Errorf("the key works on: %v, on: %v", stand.keys, t3.IsOn())
+			if len(stand.working()) != 0 || t3.IsOn() {
+				t.Errorf("the key works on: %v, on: %v", stand.working(), t3.IsOn())
 			}
 			stand.writeSettings(t, `{"mcpServers": {"c3_t3": {}}}`)
 			if err := t3Off(t.Context(), io.Discard); err != nil || stand.readSettings(t) != "{}\n" {
@@ -277,14 +305,14 @@ func TestT3OnAndOff(t *testing.T) {
 	if err := errors.Join(t3Status(t.Context(), &out), t3On(t.Context(), &out)); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(stand.keys, []string{"2"}) {
-		t.Errorf("after a second `on` T3 accepts the keys %v", stand.keys)
+	if !slices.Equal(stand.working(), []string{"2"}) {
+		t.Errorf("after a second `on` T3 accepts the keys %v", stand.working())
 	}
 	if err := t3Off(t.Context(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(parsedJSON(t, stand.readSettings(t)), parsedJSON(t, original)) || len(stand.keys) != 0 {
-		t.Errorf("after `off` the settings are %s, the keys %v", stand.readSettings(t), stand.keys)
+	if !reflect.DeepEqual(parsedJSON(t, stand.readSettings(t)), parsedJSON(t, original)) || len(stand.working()) != 0 {
+		t.Errorf("after `off` the settings are %s, the keys %v", stand.readSettings(t), stand.working())
 	}
 	if left, err := os.ReadDir(folder); err != nil || len(left) != 0 {
 		t.Errorf("after `off` there is %v, %v", left, err)
@@ -305,11 +333,247 @@ func TestT3OnAndOff(t *testing.T) {
 func TestT3OnWithoutAKeyChangesNothing(t *testing.T) {
 	stand := newStandInT3(t)
 	stand.writeSettings(t, `{}`)
-	stand.isBroken = true
+	stand.set(func() { stand.isBroken = true })
 	err := t3On(t.Context(), io.Discard)
 	folder, _ := t3.StateFolder()
 	left, _ := os.ReadDir(folder)
 	if err == nil || stand.readSettings(t) != `{}` || len(left) != 0 {
 		t.Errorf("%v; the settings are %s, left: %v", err, stand.readSettings(t), left)
+	}
+}
+
+func turnedOnT3(t *testing.T) (stand *standInT3, folder string) {
+	t.Helper()
+	stand = newStandInT3(t)
+	stand.writeSettings(t, `{"defaultRuntimeMode": "auto"}`)
+	if err := t3On(t.Context(), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	folder, err := t3.StateFolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stand, folder
+}
+
+func TestT3OffSaysRevokedOnlyIfItRevoked(t *testing.T) {
+	stand, folder := turnedOnT3(t)
+	if err := os.Remove(filepath.Join(folder, "token.json")); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := t3Off(t.Context(), &out); err != nil || strings.Contains(out.String(), "is revoked") || !strings.Contains(out.String(), "no key to T3 stored, so it revoked none") {
+		t.Errorf("%v; the keys %v still work, and it says\n%s", err, stand.working(), &out)
+	}
+}
+
+func TestT3OffTakesOutWhatAnEarlierOnLeft(t *testing.T) {
+	stand, folder := turnedOnT3(t)
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := errors.Join(t3On(t.Context(), &out), t3Off(t.Context(), &out)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := parsedJSON(t, stand.readSettings(t)), map[string]any{"defaultRuntimeMode": "auto"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the settings are %v", got)
+	}
+}
+
+func TestAMovedT3CanBeTurnedOffAndOnAgain(t *testing.T) {
+	stand, folder := turnedOnT3(t)
+	old, moved := stand.home, filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(old, moved); err != nil {
+		t.Fatal(err)
+	}
+	stand.home = moved
+	t.Setenv("T3CODE_HOME", moved)
+	if err := t3On(t.Context(), io.Discard); err == nil || !strings.Contains(err.Error(), "`c3-broker t3 off` first") {
+		t.Errorf("on: %v", err)
+	}
+
+	keyFile := filepath.Join(folder, "token.json")
+	stand.set(func() { stand.keys = nil })          // the command now looks into the old folder, where there is no such session
+	for _, content := range []string{"", "two\n"} { // T3's command makes a new T3 there, with a name of its own
+		if content != "" {
+			if err := t3.WriteFile(filepath.Join(old, "userdata", "environment-id"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out bytes.Buffer
+		err := t3Off(t.Context(), &out)
+		if err == nil || !strings.Contains(err.Error(), "Delete "+keyFile) || !strings.Contains(err.Error(), "may still show the key") {
+			t.Errorf("off doesn't say what to do: %v", err)
+		}
+		if strings.Contains(out.String(), "are out of") || !strings.Contains(out.String(), "There is no "+filepath.Join(old, "userdata", "settings.json")) {
+			t.Errorf("off says\n%s", &out)
+		}
+	}
+
+	var out bytes.Buffer
+	if err := errors.Join(os.Remove(keyFile), t3Off(t.Context(), &out)); err != nil {
+		t.Fatalf("off, after the file was deleted: %v", err)
+	}
+	if err := t3On(t.Context(), &out); err != nil || !strings.Contains(stand.readSettings(t), "c3_t3") {
+		t.Fatalf("on, with the new folder: %v", err)
+	}
+	if err := t3Off(t.Context(), &out); err != nil || strings.Contains(stand.readSettings(t), "c3_") || len(stand.working()) != 0 {
+		t.Errorf("off, with the new folder: %v; the keys %v work, the settings are %s", err, stand.working(), stand.readSettings(t))
+	}
+}
+
+func TestT3OffNamesTheKeyFileOnlyWhenT3IsGone(t *testing.T) {
+	stand, folder := turnedOnT3(t)
+	stand.set(func() { stand.isBroken = true })
+	err := t3Off(t.Context(), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "may still work") || strings.Contains(err.Error(), filepath.Join(folder, "token.json")) {
+		t.Errorf("a T3 that only fails: %v", err)
+	}
+	if left := len(stand.working()); left != 1 {
+		t.Errorf("%d keys work", left)
+	}
+}
+
+func TestASecondT3OnThatGetsNoKeySaysSo(t *testing.T) {
+	stand, _ := turnedOnT3(t)
+	stand.set(func() { stand.isBroken = true })
+	var out bytes.Buffer
+	if err := t3On(t.Context(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if until := time.Now().Add(30 * 24 * time.Hour).Format(time.DateOnly); strings.Contains(out.String(), "has a new key") || !strings.Contains(out.String(), "got no new key") || !strings.Contains(out.String(), until) {
+		t.Errorf("it says\n%s", &out)
+	}
+}
+
+func TestT3StatusLooksForC3sEntries(t *testing.T) {
+	stand, _ := turnedOnT3(t)
+	settings := stand.readSettings(t)
+	for _, test := range []struct{ settings, want string }{
+		{settings, "C3's entries are there"},
+		{`{}`, "C3's tools are missing"},
+		{strings.Replace(settings, "c3-t3-adapter", "other", 1), "C3's tools are missing"},
+		{strings.Replace(settings, "c3_codex", "other", 1), "no longer skips c3_codex"},
+		{`{//`, "can't read"},
+	} {
+		stand.writeSettings(t, test.settings)
+		var out bytes.Buffer
+		if err := t3Status(t.Context(), &out); err != nil || !strings.Contains(out.String(), test.want) {
+			t.Errorf("want %q: %v\n%s", test.want, err, &out)
+		}
+	}
+}
+
+func TestWhatT3SavesMeanwhileIsKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"a":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tries := 0
+	err := changeT3Settings(path, func(data []byte) ([]byte, error) {
+		if tries++; tries == 1 {
+			if err := os.WriteFile(path, []byte(`{"a":2}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return append(data, '\n'), nil
+	})
+	if data, _ := os.ReadFile(path); err != nil || string(data) != "{\"a\":2}\n" {
+		t.Errorf("%v; the file is %s", err, data)
+	}
+}
+
+// standInBroker answers `c3-broker t3` with what answer returns, or, without answer, not at all.
+func standInBroker(t *testing.T, answer func(ipc.T3AdapterReq) string) {
+	t.Helper()
+	path, err := broker.SocketPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			accepted, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if answer == nil {
+				continue
+			}
+			conn := ipc.NewConn(accepted)
+			_, _ = conn.ReadFrame()
+			_ = conn.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck})
+			raw, _ := conn.ReadFrame()
+			var req ipc.T3AdapterReq
+			_ = json.Unmarshal(raw, &req)
+			_ = conn.WriteJSON(ipc.T3AdapterReply{Op: ipc.OpT3AdapterReply, State: answer(req)})
+		}
+	}()
+}
+
+func TestTheT3KeyIsRevokedAfterTheAdapterStopped(t *testing.T) {
+	stand, _ := turnedOnT3(t)
+	asked := 0
+	standInBroker(t, func(req ipc.T3AdapterReq) string {
+		if asked++; !req.Restart || t3.IsOn() || len(stand.working()) != 1 {
+			t.Errorf("asked %+v while it is on: %v, with the keys %v", req, t3.IsOn(), stand.working())
+		}
+		return "stopped"
+	})
+	if err := t3Off(t.Context(), io.Discard); err != nil || asked != 1 || len(stand.working()) != 0 {
+		t.Errorf("%v; asked %d times, the keys %v work", err, asked, stand.working())
+	}
+}
+
+func TestABrokerThatHangsKeepsNoT3Key(t *testing.T) {
+	stand, _ := turnedOnT3(t)
+	usual := t3BrokerLimit
+	t.Cleanup(func() { t3BrokerLimit = usual })
+	t3BrokerLimit = 50 * time.Millisecond
+	standInBroker(t, nil)
+	var out bytes.Buffer
+	if err := t3Off(t.Context(), &out); err != nil || len(stand.working()) != 0 || !strings.Contains(out.String(), "didn't answer") {
+		t.Errorf("%v; the keys %v work\n%s", err, stand.working(), &out)
+	}
+}
+
+func TestTheDaemonStartsAndEndsTheT3Adapter(t *testing.T) {
+	folder := t.TempDir()
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "C3_QUEUE_DIR"} {
+		path := filepath.Join(folder, name)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(name, path)
+	}
+	noted, adapter := filepath.Join(folder, "noted"), filepath.Join(folder, "c3-t3-adapter")
+	// It takes its time to end, and the daemon waits for it.
+	script := "#!/bin/sh\ntrap 'sleep 0.3; echo ended >> " + noted + "; exit' TERM\necho $1 >> " + noted + "\nwhile :; do sleep 0.02; done\n"
+	if err := errors.Join(os.WriteFile(adapter, []byte(script), 0o700), (&t3.Setup{Adapter: adapter}).Save(), t3.SetOn(true)); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := exec.Command(self)
+	daemon.Env = append(os.Environ(), "C3_TEST_DAEMON=1")
+	if err := daemon.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = daemon.Process.Kill() })
+	read := func() string { data, _ := os.ReadFile(noted); return string(data) }
+	for end := time.Now().Add(20 * time.Second); read() != "run\n"; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the adapter noted %q", read())
+		}
+	}
+	if err := errors.Join(daemon.Process.Signal(syscall.SIGTERM), daemon.Wait()); err != nil || read() != "run\nended\n" {
+		t.Errorf("%v; when the daemon ended, the adapter had noted %q", err, read())
 	}
 }

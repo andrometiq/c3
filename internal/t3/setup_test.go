@@ -25,7 +25,10 @@ func TestTheServerIsFoundAgainOnAnotherPort(t *testing.T) {
 	fake.giveKey(30 * day)
 	writeOrigin("http://127.0.0.1:1")
 	client := fake.run()
-	eventually(t, "a failed try at the old address", func() bool { return len(client.seen()) > 0 })
+	eventually(t, "a failed try at the old address", func() bool {
+		seen := client.seen()
+		return len(seen) > 0 && seen[0] != nil
+	})
 	writeOrigin(fake.http.URL)
 	eventually(t, "a connection", client.isConnected)
 }
@@ -68,5 +71,41 @@ func TestTheSetupIsForItsOwnerAndGoesAway(t *testing.T) {
 	}
 	if loaded, err := LoadSetup(); loaded != nil || err != nil {
 		t.Errorf("after: %v, %v", loaded, err)
+	}
+}
+
+func TestAFileIsCheckedRightBeforeItIsReplaced(t *testing.T) {
+	folder := t.TempDir()
+	path := filepath.Join(folder, "settings.json")
+	if err := WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed := errors.New("changed")
+	err := ReplaceFile(path, []byte("new"), 0o600, func() error {
+		written, _ := filepath.Glob(filepath.Join(folder, ".settings.json.*"))
+		if len(written) != 1 {
+			t.Fatalf("the new file isn't there yet: %v", written)
+		}
+		if data, _ := os.ReadFile(written[0]); string(data) != "new" {
+			t.Errorf("the new file is %q so far", data)
+		}
+		return changed
+	})
+	data, _ := os.ReadFile(path)
+	if left, _ := os.ReadDir(folder); !errors.Is(err, changed) || string(data) != "old" || len(left) != 1 {
+		t.Errorf("%v; the file is %q, beside %v", err, data, left)
+	}
+}
+
+func TestAnotherT3AtTheAddressIsNotSentTheKey(t *testing.T) {
+	fake, other := newFakeT3(t), newFakeT3(t)
+	t.Setenv("C3_TEST_T3", fake.http.URL)
+	fake.giveKey(30 * day)
+	other.set(func() { other.environment = strings.Replace(other.environment, "000000000126", "000000000127", 1) })
+	fake.keys.Server = Server(other.http.URL)
+	client := fake.run()
+	eventually(t, "a try", func() bool { return len(client.seen()) > 0 })
+	if err := client.seen()[0]; !errors.Is(err, errOtherT3) || other.count("/api/auth/session")+other.count("/ws") != 0 {
+		t.Errorf("%v; the other T3 was asked about the key", err)
 	}
 }

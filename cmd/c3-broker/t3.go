@@ -129,6 +129,11 @@ func t3On(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("%s: %w", setup.SettingsPath(), err)
 	}
 	if before == nil {
+		if settings, _ := parseT3Settings(original); runsC3(settings.servers[t3Entry]) { // left by an earlier `on`
+			if original, err = removeC3FromT3(original, nil); err != nil {
+				return err
+			}
+		}
 		if err := t3.WriteFile(copied, original, 0o600); err != nil {
 			return err
 		}
@@ -136,14 +141,21 @@ func t3On(ctx context.Context, out io.Writer) error {
 	if err := setup.Save(); err != nil {
 		return err
 	}
-	if err := keys.Issue(ctx); err != nil {
-		if _, checkError := keys.Check(ctx); checkError != nil {
+	old, _ := keys.Load()
+	err = keys.Issue(ctx)
+	key, checkError := keys.Load()
+	if err != nil {
+		if key, checkError = keys.Check(ctx); checkError != nil {
 			if before == nil {
 				err = errors.Join(err, forgetT3Setup())
 			}
 			return fmt.Errorf("T3 support was not turned on: %w", err)
 		}
-		fmt.Fprintf(out, "C3 has a new key, but: %v\n\n", err)
+		which := "has a new key"
+		if key.SessionID == old.SessionID {
+			which = "got no new key and goes on with the one it has"
+		}
+		fmt.Fprintf(out, "C3 %s, but: %v\n\n", which, err)
 	}
 	err = changeT3Settings(setup.SettingsPath(), func(data []byte) ([]byte, error) { return addC3ToT3(data, setup.Adapter) })
 	if err == nil {
@@ -155,8 +167,9 @@ func t3On(ctx context.Context, out io.Writer) error {
 	state := askAboutT3Adapter(true)
 	fmt.Fprintf(out, `T3 support is on, for T3 %s at %s.
 
-- C3 now keeps a key to T3. It lasts 30 days, and C3 renews it before it runs out. With it C3 can read T3's
-  threads, and start and steer the agents in them. It is in a file only you can read: %s
+- C3 now keeps a key to T3. A key lasts 30 days, this one until %s, and C3 renews it before it runs out.
+  With it C3 can read T3's threads, and start and steer the agents in them. It is in a file only you can
+  read: %s
 - T3's settings have a new MCP server, %s: C3's tools for the agents. T3 now skips C3's own entries in Claude
   Code and Codex (%s), or their agents would have C3 twice.
   Nothing else in the settings changed. A copy from before: %s
@@ -166,7 +179,7 @@ Agents that run already get the tools at their next start. To connect a chat top
 agent in T3: attach <topic>
 
 `+"`c3-broker t3 off`"+` stops the adapter, revokes the key and takes C3's entries out of T3's settings again.
-`, version, keys.Server, keys.Path, t3Entry, strings.Join(t3SkippedServers, ", "), copied, state)
+`, version, keys.Server, key.ExpiresAt.Local().Format(time.DateOnly), keys.Path, t3Entry, strings.Join(t3SkippedServers, ", "), copied, state)
 	return nil
 }
 
@@ -196,22 +209,31 @@ func t3Off(ctx context.Context, out io.Writer) error {
 	}
 	state := askAboutT3Adapter(true)
 	fmt.Fprintf(out, "The adapter: %s\n", state)
+	isGone := isT3Gone(setup.Home, keys) // asked first, as T3's command makes a new T3 in a folder without one
 	keyError := keys.Revoke(ctx)
-	if errors.Is(keyError, t3.ErrNoKey) {
+	switch {
+	case errors.Is(keyError, t3.ErrNoKey):
 		keyError = nil
-	}
-	if keyError == nil {
+		fmt.Fprintln(out, "C3 has no key to T3 stored, so it revoked none.")
+	case keyError == nil:
 		fmt.Fprintln(out, "C3's key to T3 is revoked.")
-	} else {
+	case isGone:
+		keyError = fmt.Errorf("C3's key to T3 may still work: %w\nThe T3 that made it is no longer in %s. Delete %s, and the key's secret is gone. If that T3 is somewhere else now, its list of sessions may still show the key, as C3",
+			keyError, setup.Home, keys.Path)
+	default:
 		keyError = fmt.Errorf("C3's key to T3 may still work: %w", keyError)
 	}
 	var settingsError error
 	if isSetUp {
 		path := setup.SettingsPath()
+		_, missing := os.Stat(path)
 		settingsError = restoreT3Settings(path)
-		if settingsError == nil {
+		switch {
+		case errors.Is(missing, os.ErrNotExist):
+			fmt.Fprintf(out, "There is no %s, so C3 took nothing out of it. If T3 was moved, its settings still have C3's entries: `c3-broker t3 on` and then `off`, both with T3's new T3CODE_HOME, take them out.\n", path)
+		case settingsError == nil:
 			fmt.Fprintf(out, "C3's entries are out of %s. Your other settings there are as they were.\n", path)
-		} else {
+		default:
 			settingsError = fmt.Errorf("C3's entries are still in T3's settings (%s under %s, and %s under %s): %w",
 				t3Entry, t3ServersKey, strings.Join(t3SkippedServers, ", "), t3SkippedKey, settingsError)
 		}
@@ -220,6 +242,17 @@ func t3Off(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("not all of it is undone, so run `c3-broker t3 off` again afterwards: %w", err)
 	}
 	return forgetT3Setup()
+}
+
+// isT3Gone tells whether the T3 that made C3's key is no longer in its folder: deleted, moved, or another one
+// is there now.
+func isT3Gone(home string, keys *t3.Keys) bool {
+	name, err := os.ReadFile(filepath.Join(home, "userdata", "environment-id"))
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	key, keyError := keys.Load()
+	return err == nil && keyError == nil && strings.TrimSpace(string(name)) != key.EnvironmentID
 }
 
 func t3Status(ctx context.Context, out io.Writer) error {
@@ -237,6 +270,9 @@ func t3Status(ctx context.Context, out io.Writer) error {
 		fmt.Fprintln(out, "T3 support is off, but not all of it is undone: run `c3-broker t3 off` again.")
 	}
 	fmt.Fprintf(out, "Adapter: %s\n", askAboutT3Adapter(false))
+	if t3.IsOn() {
+		fmt.Fprintf(out, "T3's settings: %s\n", t3SettingsState(setup.SettingsPath()))
+	}
 	keys, err := setup.Keys()
 	if err != nil {
 		return err
@@ -249,10 +285,34 @@ func t3Status(ctx context.Context, out io.Writer) error {
 	if key, err := keys.Check(ctx); err != nil {
 		fmt.Fprintf(out, "Key: %v\n", err)
 	} else {
-		fmt.Fprintf(out, "Key: works, until %s; C3 renews it a week before\n", key.ExpiresAt.Local().Format("2006-01-02"))
+		fmt.Fprintf(out, "Key: works, until %s; C3 renews it a week before\n", key.ExpiresAt.Local().Format(time.DateOnly))
 	}
 	return nil
 }
+
+// t3SettingsState looks whether C3's entries are still there: T3 can overwrite them with what it had in mind.
+func t3SettingsState(path string) string {
+	data, _, err := readT3Settings(path)
+	if err != nil {
+		return err.Error()
+	}
+	settings, err := parseT3Settings(data)
+	if err != nil {
+		return err.Error()
+	}
+	if !runsC3(settings.servers[t3Entry]) {
+		return "C3's tools are missing, so agents in T3 don't have them; `c3-broker t3 on` puts them back"
+	}
+	for _, name := range t3SkippedServers {
+		if !slices.Contains(settings.skipped, name) {
+			return "T3 no longer skips " + name + ", so an agent can have C3 twice; `c3-broker t3 on` puts that back"
+		}
+	}
+	return "C3's entries are there"
+}
+
+// runsC3 tells C3's own entry from another program's under the same name.
+func runsC3(entry json.RawMessage) bool { return bytes.Contains(entry, []byte("c3-t3-adapter")) }
 
 func t3SettingsCopy() (string, error) {
 	folder, err := t3.StateFolder()
@@ -280,8 +340,22 @@ func forgetT3Setup() error {
 	return errors.Join(none.Save(), os.RemoveAll(copied))
 }
 
-// askAboutT3Adapter returns the broker's words about the adapter.
+var t3BrokerLimit = 10 * time.Second
+
+// askAboutT3Adapter returns the broker's words about the adapter. A broker that hangs must not keep `off` from
+// revoking the key.
 func askAboutT3Adapter(isRestart bool) string {
+	answer := make(chan string, 1)
+	go func() { answer <- askBrokerAboutT3Adapter(isRestart) }()
+	select {
+	case state := <-answer:
+		return state
+	case <-time.After(t3BrokerLimit):
+		return fmt.Sprintf("unknown, C3's broker didn't answer within %v", t3BrokerLimit)
+	}
+}
+
+func askBrokerAboutT3Adapter(isRestart bool) string {
 	conn, err := dialBroker()
 	if err != nil {
 		return "not running, as C3's broker isn't; the broker starts it"
@@ -300,8 +374,10 @@ func askAboutT3Adapter(isRestart bool) string {
 	return reply.State
 }
 
+var errT3Saved = errors.New("T3 saved its settings meanwhile")
+
 // changeT3Settings lets change make the new content from the current one (nil: there is no file). T3 can save
-// its settings at any time too, so the content is looked at again right before it is replaced.
+// its settings at any time too, so the content is looked at again right before the new file takes its place.
 func changeT3Settings(path string, change func([]byte) ([]byte, error)) error {
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		path = real
@@ -315,10 +391,15 @@ func changeT3Settings(path string, change func([]byte) ([]byte, error)) error {
 		if err != nil || bytes.Equal(changed, data) {
 			return err
 		}
-		if now, _, err := readT3Settings(path); err != nil || !bytes.Equal(now, data) {
-			continue
+		err = t3.ReplaceFile(path, changed, mode, func() error {
+			if now, _, err := readT3Settings(path); err != nil || !bytes.Equal(now, data) {
+				return errT3Saved
+			}
+			return nil
+		})
+		if !errors.Is(err, errT3Saved) {
+			return err
 		}
-		return t3.WriteFile(path, changed, mode)
 	}
 	return fmt.Errorf("%s keeps changing", path)
 }
