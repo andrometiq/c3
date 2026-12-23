@@ -253,6 +253,7 @@ try {
   await click(await center("#aloud"));
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await sleep(700); // the sheet's mic waits after a change
   await click(await center("#chat-mic"));
   await until(async () => (await inShell(`document.getElementById("chat-mic").ariaPressed`)) === "true", "recording");
   const held = await answerTo("fifth comment");
