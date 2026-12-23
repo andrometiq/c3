@@ -50,9 +50,7 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strconv"
 	"sync"
@@ -63,14 +61,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
-	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/osutil"
-	"github.com/Andrometiq/c3/internal/spawn"
 	"github.com/Andrometiq/c3/internal/termtitle"
 )
 
@@ -100,7 +96,7 @@ func run() error {
 	installSignalHandlers(cancel)
 
 	a := newAdapter()
-	if err := a.connectBroker(ctx); err != nil {
+	if err := a.Connect(); err != nil {
 		log.Printf("adapter: exit pid=%d reason=connect-broker err=%v", os.Getpid(), err)
 		return fmt.Errorf("connect broker: %w", err)
 	}
@@ -108,9 +104,8 @@ func run() error {
 		log.Printf("adapter: exit pid=%d reason=hello err=%v", os.Getpid(), err)
 		return fmt.Errorf("hello: %w", err)
 	}
-	// Prepare happens before connectBroker publishes the conn; start recovery
-	// synchronously before the MCP server can dispatch its first attach.
-	a.ensureSessionRecoverForConn(ctx, a.currentConn())
+	// Start recovery before the MCP server can dispatch its first attach.
+	a.ensureSessionRecoverForConn(ctx, a.CurrentConn())
 
 	// No startup auto-attach: a FRESH Codex session starts UNATTACHED and
 	// attaches explicitly (a bare attach shows a picker). The old cwd-inferred
@@ -187,21 +182,11 @@ type adapter struct {
 	// emit but with our own shape (no level filtering).
 	transport *logNotifyTransport
 
-	bmu sync.Mutex
-	// connHelloPending keeps a production-dialed connection private from
-	// ordinary tool traffic until hello validates that connection's HelloAck.
-	// Its zero value is deliberately false so tests and manual callers that
-	// install conn directly retain the historical ready-by-default behavior.
-	connHelloPending bool
-	conn             *ipc.Conn
-
 	fqAck map[string]bool // the fetches that also take what they return; guarded by FetchMu
 
-	helloAck      ipc.HelloAckMsg
-	brokerVersion atomic.Int64
 	// initGuidanceChannel is the channel whose capability guidance was rendered
 	// into the MCP initialize instructions. It stays fixed even when a later
-	// attach refreshes helloAck.Capabilities; toolAttach uses it to avoid
+	// attach refreshes HelloAck.Capabilities; toolAttach uses it to avoid
 	// repeating guidance the agent already holds.
 	initGuidanceChannel string
 
@@ -212,21 +197,9 @@ type adapter struct {
 	// receiving middleware — i.e. Codex has sent at least one MCP frame.
 	dispatched atomic.Bool
 
-	// brokerDownAdvised guards the D5 loud advisory so the "inbound is down"
-	// SystemEvent is surfaced once per outage, not on every recovery cycle.
-	// Reset on a successful reconnect so a later outage re-advises.
-	brokerDownAdvised atomic.Bool
-
 	// ── session recovery (recover.go) ───────────────────────────────────────
-	// rsPending holds one response waiter per broker connection. A superseded
-	// recovery may still be unwinding while its replacement is already in flight;
-	// keying by conn prevents either one from stealing or clearing the other's
-	// uncorrelated RecoverSessionResp. Guarded by rsmu.
-	rsmu      sync.Mutex
-	rsPending map[*ipc.Conn]chan ipc.RecoverSessionResp
-
 	// recoverEpoch binds one broker connection to its identity-settlement gate and
-	// cancellation scope. It is prepared before that connection is published, so
+	// cancellation scope. It is prepared before a tool can use that connection, so
 	// attach can never observe a fresh conn with the previous conn's closed gate.
 	// Guarded by rcmu.
 	rcmu         sync.Mutex
@@ -280,7 +253,6 @@ func newAdapter() *adapter {
 	a := &adapter{
 		Session:   adaptercore.NewSession("codex"),
 		fqAck:     map[string]bool{},
-		rsPending: map[*ipc.Conn]chan ipc.RecoverSessionResp{},
 		forwardCh: make(chan codexForwardReq, 256),
 	}
 	// Preserve submission order without suppressing unrelated delivery acks.
@@ -288,359 +260,86 @@ func newAdapter() *adapter {
 	return a
 }
 
-func (a *adapter) connectBroker(ctx context.Context) error {
-	sockPath, err := broker.SocketPath()
-	if err != nil {
-		return fmt.Errorf("resolve broker socket: %w", err)
-	}
-	for attempt := 0; attempt < 50; attempt++ {
-		c, err := net.Dial("unix", sockPath)
-		if err == nil {
-			conn := ipc.NewConn(c)
-			// Establish the connection's open identity gate BEFORE publishing the
-			// conn. A concurrent attach may now wait on this epoch, but can never
-			// pair the fresh conn with the superseded epoch's closed gate.
-			a.prepareSessionRecoverForConn(ctx, conn)
-			a.bmu.Lock()
-			a.conn = conn
-			a.connHelloPending = true
-			a.bmu.Unlock()
-			return nil
-		}
-		if attempt == 0 {
-			_ = spawnBroker()
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return fmt.Errorf("could not reach broker at %s after 10s", sockPath)
-}
-
-// spawnBroker forks a `c3-broker` process detached from our process group
-// so it survives our shutdown. The detached-launch semantics (setsid, no
-// stdio, async reap) live in internal/spawn, shared with the Claude adapter
-// (D7) per the maintainer's "every flow must work the same in Codex" principle.
-//
-// Closes report MINOR m3 (2026-05-19).
-func spawnBroker() error {
-	return spawn.Detached(exec.Command("c3-broker"))
-}
-
 func (a *adapter) hello() error {
 	a.renderPublishMu.Lock()
 	defer a.renderPublishMu.Unlock()
-	conn := a.rawConn()
-	if conn == nil {
-		return errors.New("broker not connected")
-	}
 	cwd := os.Getenv("C3_CODEX_CWD")
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
 	route := a.codexRenderRoute()
-	if err := conn.WriteJSON(ipc.HelloMsg{
-		Op: ipc.OpHello, CLI: "codex", PID: os.Getpid(), CWD: cwd,
-		Capabilities:    []string{"log-notification", "fetch_queue", "ws-forwarder"},
-		ProtocolVersion: ipc.ProtocolVersion,
-		RenderState:     route.State, RenderReason: route.Reason,
+	if err := a.Hello(ipc.HelloMsg{
+		CLI: "codex", PID: os.Getpid(), CWD: cwd,
+		Capabilities: []string{"log-notification", "fetch_queue", "ws-forwarder"},
+		RenderState:  route.State, RenderReason: route.Reason,
 	}); err != nil {
 		return err
 	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		return err
-	}
-	var ack ipc.HelloAckMsg
-	if err := json.Unmarshal(raw, &ack); err != nil {
-		return err
-	}
-	if ack.Op != ipc.OpHelloAck {
-		return fmt.Errorf("unexpected hello response op %q", ack.Op)
-	}
-	// Version disagreement is logged, never fatal — see ipc.ProtocolVersion.
-	if w := ipc.AdapterProtocolWarning("codex", ack.ProtocolVersion); w != "" {
-		log.Print(w)
-	}
-	// Publish readiness only for the exact connection that produced this ack.
-	// A stale handshake must never unlock a replacement connection.
-	a.bmu.Lock()
-	if a.conn != conn {
-		a.bmu.Unlock()
-		return errors.New("broker connection changed during hello")
-	}
-	a.helloAck = ack
-	a.brokerVersion.Store(int64(ipc.PeerProtocolVersion(ack.ProtocolVersion)))
-	a.connHelloPending = false
-	a.bmu.Unlock()
 	a.publishedRoute = route
 	go a.publishCodexRenderRoute() // catch transitions that occurred during hello
 	return nil
 }
 
-func (a *adapter) currentConn() *ipc.Conn {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	if a.connHelloPending {
-		return nil
-	}
-	return a.conn
-}
-
-// rawConn returns the currently installed broker connection even while its
-// mandatory hello is in flight. Only handshake and reconnect teardown code may
-// use it; all ordinary traffic must go through currentConn.
-func (a *adapter) rawConn() *ipc.Conn {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	return a.conn
-}
-
-// brokerReader runs in a goroutine, draining frames from the broker. On any
-// read error it runs the recovery loop (exponential backoff, no give-up) until
-// either ctx is cancelled or a usable connection is re-established (D1 /
-// adapter-ipc-2). Previously this reconnected exactly ONCE (a one-shot flag),
-// so the next broker bounce left the adapter silently dead. After recovery it
-// replays the last successful attach so the route claim is restored without
-// user intervention (D3 / adapter-ipc-3). Mirrors the Claude adapter's
-// brokerReader/recoverBroker structure.
 func (a *adapter) brokerReader(ctx context.Context) {
-	for {
-		conn := a.currentConn()
-		if conn == nil {
-			return
-		}
-		// Ensure this session's identity recovery is running (recover.go). The
-		// startup/reconnect paths start it before publishing usable MCP state; this
-		// per-turn call is an idempotent backstop for manually-installed/test conns.
-		a.ensureSessionRecoverForConn(ctx, conn)
-		raw, err := conn.ReadFrame()
-		if err != nil {
-			log.Printf("broker read err: %v — recovering", err)
-			if !a.recoverBroker(ctx) {
-				log.Printf("broker recovery aborted")
-				return
-			}
-			continue
-		}
-		op, err := ipc.PeekOp(raw)
-		if err != nil {
-			continue
-		}
+	// Startup and reconnect start the recovery themselves; this is for a connection
+	// that a test installed.
+	a.ensureSessionRecoverForConn(ctx, a.CurrentConn())
+	a.ReadBroker(ctx, func(_ *ipc.Conn, op ipc.Op, raw []byte) bool {
 		switch op {
 		case ipc.OpInbound:
 			a.handleInbound(raw)
-		case ipc.OpToolResult:
-			a.DispatchToolResult(raw)
-		case ipc.OpAttached:
-			a.onAttached(raw)
 		case ipc.OpReleaseResult:
 			a.onReleased(raw)
-		case ipc.OpSetOutputRouteResult:
-			a.DispatchSetOutputRouteResult(raw)
-		case ipc.OpTopicsList:
-			a.DispatchTopicsList(raw)
 		case ipc.OpFetchQueueResult:
 			a.onFetched(raw)
-		case ipc.OpRetranscribeResult:
-			a.DispatchRetranscribeResult(raw)
-		case ipc.OpRecoverSessionResult:
-			a.dispatchRecoverSessionResult(conn, raw)
-		case ipc.OpError:
-			var errMsg ipc.ErrorMsg
-			_ = json.Unmarshal(raw, &errMsg)
-			a.FailPendingRouteResults(errMsg.Err)
-			log.Printf("broker error: %s", errMsg.Err)
 		default:
-			// An op this build does not know — normally a NEWER broker (mixed
-			// versions are routine after `c3 update`; see ipc.ProtocolVersion).
-			// Skipping it is correct: unknown ops are additive by contract. Log
-			// it so the skip is VISIBLE — a silent drop is the worst failure
-			// mode there is.
-			log.Printf("codex: ignoring unknown op %q from broker (this adapter speaks protocol v%d — the broker may be a newer c3 build; restart this CLI to match)", op, ipc.ProtocolVersion)
+			return false
 		}
-	}
+		return true
+	}, a.recoverBroker)
 }
 
-// reconnectBroker tears down the dead conn, dials a fresh one, sends hello.
-// Pending tool calls are woken with an error so callers don't hang during the
-// reconnect window. Single attempt; recoverBroker is the retry-loop wrapper.
 func (a *adapter) reconnectBroker(ctx context.Context) error {
-	a.WakePendingWithErr("broker reconnect — request canceled")
-
-	a.bmu.Lock()
-	oldConn := a.conn
-	if a.conn != nil {
-		_ = a.conn.Close()
-		a.conn = nil
-		a.connHelloPending = false
-	}
-	a.bmu.Unlock()
-	a.retireSessionRecoverForConn(oldConn)
-
-	if err := a.connectBroker(ctx); err != nil {
-		return err
-	}
-	conn := a.rawConn()
-	if err := a.hello(); err != nil {
-		a.bmu.Lock()
-		if a.conn == conn {
-			_ = a.conn.Close()
-			a.conn = nil
-			a.connHelloPending = false
+	lost := a.RawConn()
+	a.DropConn()
+	a.retireSessionRecoverForConn(lost)
+	return a.Reconnect(func() error {
+		// The connection's recovery epoch opens before a tool can use it, so an
+		// attach waits for the thread to be registered on it.
+		conn := a.RawConn()
+		a.prepareSessionRecoverForConn(ctx, conn)
+		if err := a.hello(); err != nil {
+			a.retireSessionRecoverForConn(conn)
+			return err
 		}
-		a.bmu.Unlock()
-		a.retireSessionRecoverForConn(conn)
-		return err
-	}
-	// hello must be the first frame, but recovery must be started before reconnect
-	// is reported usable and before replay/tool traffic can overtake registration.
-	a.ensureSessionRecoverForConn(ctx, conn)
-	return nil
+		a.ensureSessionRecoverForConn(ctx, conn)
+		return nil
+	})
 }
 
-// recoverBrokerAdviseAfter bounds how long the recovery loop retries silently
-// before surfacing the D5 loud advisory. ~30s at the 0.5→30s backoff schedule
-// is roughly 6 attempts (0.5+1+2+4+8+16 ≈ 31.5s), so attempt 6 is the trip
-// point — long enough to ride out an ordinary broker rebuild, short enough that
-// a real outage is surfaced before the user assumes inbound is working.
-const recoverBrokerAdviseAfter = 6
-
-// recoverBroker loops with exponential backoff until reconnectBroker succeeds,
-// or ctx cancellation aborts the loop (returns false). After a successful
-// reconnect it replays the last successful attach (best-effort) so the route
-// claim is restored (D3). If the broker is still unreachable after
-// recoverBrokerAdviseAfter attempts (~30s), it surfaces a one-shot loud
-// advisory so the user knows inbound is down (D5) — the session otherwise looks
-// alive. Mirrors the Claude adapter's recoverBroker.
 func (a *adapter) recoverBroker(ctx context.Context) bool {
-	const (
-		base       = 500 * time.Millisecond
-		maxBackoff = 30 * time.Second
-	)
-	backoff := base
-	for attempt := 1; ; attempt++ {
-		if err := ctx.Err(); err != nil {
-			log.Printf("broker recovery canceled (ctx done): %v", err)
-			return false
-		}
-		err := a.reconnectBroker(ctx)
-		if err == nil {
-			log.Printf("broker reconnected (attempt %d)", attempt)
-			a.clearBrokerDownAdvisory()
-			a.replayLastAttach()
-			return true
-		}
-		log.Printf("broker reconnect attempt %d failed: %v (retry in %v)", attempt, err, backoff)
-		if attempt >= recoverBrokerAdviseAfter {
-			a.adviseBrokerDown(attempt)
-		}
-		select {
-		case <-ctx.Done():
-			log.Printf("broker recovery canceled mid-backoff: %v", ctx.Err())
-			return false
-		case <-time.After(backoff):
-		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
+	return a.KeepReconnecting(ctx, func() error { return a.reconnectBroker(ctx) }, a.warnBrokerDown)
+}
+
+func (a *adapter) notify(kind, level, text string) {
+	if a.transport != nil {
+		adaptercore.ShowNotice(a.transport.Notify, kind, level, text)
 	}
 }
 
-// adviseBrokerDown surfaces a LOUD one-shot advisory to the Codex session when
-// the broker can't be re-established after several recovery cycles (D5 /
-// adapter-ipc-5). It reuses the broker's SystemEvent shape (the same channel a
-// broker-side health alert rides on) but synthesizes it adapter-side, since the
-// whole point is that the broker is unreachable. brokerDownAdvised keeps it
-// from spamming on every retry; it is cleared on the next successful reconnect
-// so a later outage re-advises.
-func (a *adapter) adviseBrokerDown(attempt int) {
-	if !a.brokerDownAdvised.CompareAndSwap(false, true) {
-		return
-	}
-	if a.transport == nil {
-		return
-	}
-	sysev := &c3types.SystemEvent{
-		Source:  "c3",
-		Level:   "warn",
-		Title:   "C3 broker unreachable",
-		Message: fmt.Sprintf("C3 lost its connection to the broker and could not reconnect after %d attempts. Inbound Telegram messages will NOT arrive until this recovers (the adapter is still retrying in the background). Your phone messages won't reach this session meanwhile.", attempt),
-	}
-	body := "⚠️ SYSTEM: " + sysev.Message
-	// The ring is retired; the broker's durable queue is the source of truth.
-	// But a broker-DOWN advisory can't be queued (the broker is exactly what's
-	// unreachable), so it is surfaced ONLY via the best-effort notify frame. If
-	// that notify fails we log the FULL advisory so it is recoverable from
-	// adapter.log — the same "don't lose undelivered content" rule the broker
-	// follows (DEBUGGING.md).
-	if err := a.transport.Notify(context.Background(), "notifications/message", map[string]any{
-		"level":  "warning",
-		"logger": "c3",
-		"data":   body,
-	}); err != nil {
-		log.Printf("broker-down advisory notify failed: %v — %s", err, body)
-	}
-	log.Printf("broker-down advisory surfaced (attempt %d)", attempt)
-}
-
-// clearBrokerDownAdvisory re-arms the D5 advisory after a successful reconnect
-// so a future outage surfaces a fresh advisory.
-func (a *adapter) clearBrokerDownAdvisory() {
-	a.brokerDownAdvised.Store(false)
-}
-
-// replayLastAttach re-sends the saved attach request to the (just-reconnected)
-// broker so the route claim is re-established without user intervention (D3).
-// Best-effort — failures are logged and not surfaced. The Replay flag tells the
-// broker to suppress the on-attach welcome (a bounce isn't a user-initiated
-// attach). The broker's AttachedMsg response flows back through brokerReader →
-// onAttached; no pending channel is registered for a replay, so it's
-// simply absorbed. The point is to re-claim the route, not to confirm.
-func (a *adapter) replayLastAttach() {
-	a.RouteMu.Lock()
-	defer a.RouteMu.Unlock()
-	if a.LastAttach == nil {
-		return
-	}
-	requests := []ipc.AttachReq{*a.LastAttach}
-	// Replay the confirmed set additively, with output last. A single cached
-	// request may have been an expression that also named a released route.
-	if len(a.Routes) > 0 {
-		requests = nil
-		for _, route := range a.Routes {
-			if route.Channel == channel.BoardChannelName || (a.OutputRoute != nil && adaptercore.RouteKeyFor(route.Channel, route.ChatID, route.TopicID) == adaptercore.RouteKeyFor(a.OutputRoute.Channel, a.OutputRoute.ChatID, a.OutputRoute.TopicID)) {
-				continue
-			}
-			requests = append(requests, adaptercore.RememberedIdentityReq(a.LastAttach.CWD, route.Channel, route.ChatID, route.TopicID, route.Group))
-		}
-		if a.OutputRoute != nil && a.OutputRoute.Channel != channel.BoardChannelName {
-			requests = append(requests, adaptercore.RememberedIdentityReq(a.LastAttach.CWD, a.OutputRoute.Channel, a.OutputRoute.ChatID, a.OutputRoute.TopicID, a.OutputRoute.Group))
-		}
-	}
-	if conn := a.currentConn(); conn != nil {
-		for _, replay := range requests {
-			replay.Replay = true
-			replay.Add = len(a.Routes) > 0
-			if err := conn.WriteJSON(replay); err != nil {
-				log.Printf("replay attach failed: %v", err)
-				return
-			}
-			log.Printf("replayed attach (target=%q name=%q)", replay.Target, replay.Name)
-		}
-	}
+func (a *adapter) warnBrokerDown(text string) {
+	a.notify("broker-down", "warning", "⚠️ SYSTEM: "+text)
 }
 
 // applyReleaseLocked replaces only route-owned state with the broker's surviving
-// set. Call with RouteMu held, including across the release-all write, so replay
-// cannot snapshot a claim and write it after that claim was released.
+// set. The shared code forgets the attach to replay once no route but boards is left.
 func (a *adapter) applyReleaseLocked(routes []ipc.RouteRef, output *ipc.RouteRef) {
 	a.releaseVersion++
-	cwd := ""
-	if a.LastAttach != nil {
-		cwd = a.LastAttach.CWD
-	}
-	a.LastAttach = nil
 	if output != nil && output.Channel != channel.BoardChannelName {
+		cwd := ""
+		if a.LastAttach != nil {
+			cwd = a.LastAttach.CWD
+		}
 		a.RememberAttachLocked(adaptercore.RememberedIdentityReq(cwd, output.Channel, output.ChatID, output.TopicID, output.Group))
 	}
 	if len(routes) == 0 {
@@ -685,7 +384,7 @@ func (a *adapter) handleInbound(raw []byte) {
 
 	req := codexForwardReq{
 		inbound: msg.Inbound, covered: msg.Covered, pending: msg.Pending,
-		originTag: a.OriginTagLocked(&msg.Inbound), token: msg.DeliveryToken, conn: a.currentConn(),
+		originTag: a.OriginTagLocked(&msg.Inbound), token: msg.DeliveryToken, conn: a.CurrentConn(),
 		state: &codexForwardState{ids: msg.RecordIDs, route: key},
 	}
 	a.deliveryStateMu.Lock()
@@ -856,33 +555,9 @@ func (a *adapter) forwardStatusNotice(text string) {
 	}
 }
 
-func (a *adapter) onAttached(raw []byte) {
-	a.DispatchAttached(raw, func(attached ipc.AttachedMsg, asked bool) {
-		routes, output := adaptercore.AttachedRoutes(attached)
-		a.RouteMu.Lock()
-		// After a detach, the delayed answer to a replay must not overwrite the
-		// confirmed surviving set. Explicit attach can still establish a new
-		// route (including one the user previously released).
-		if asked || a.releaseVersion == 0 {
-			a.SetRouteStateLocked(routes, output)
-		}
-		a.RouteMu.Unlock()
-		// A successful attach may carry the just-claimed channel's manifest.
-		// Store it as the latest caps so any subsequent instructions rebuild
-		// reflects the attached channel (multi-channel turn-time-refresh seam,
-		// spec §L5). v1 single-channel: the hello_ack caps already cover the
-		// live session — kept for parity with the Claude adapter.
-		if asked && attached.Capabilities != nil {
-			a.helloAck.Capabilities = attached.Capabilities
-		}
-	})
-}
-
 func (a *adapter) onReleased(raw []byte) {
 	a.DispatchReleaseResult(raw, func(resp ipc.ReleaseResp) {
-		a.RouteMu.Lock()
 		a.applyReleaseLocked(resp.Routes, resp.Output)
-		a.RouteMu.Unlock()
 		if resp.Output == nil {
 			termtitle.Clear()
 		} else if resp.Output.Channel != channel.BoardChannelName {
@@ -928,16 +603,16 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 }
 
 func (a *adapter) buildInstructions() string {
-	caps := a.capsOrDefault()
+	caps := a.Capabilities()
 	a.initGuidanceChannel = caps.Channel
 
 	var head string
 	switch {
-	case a.helloAck.NoConfig:
+	case a.HelloAck.NoConfig:
 		head = "C3 not yet configured. Run `c3-broker setup` from a shell to provide your Telegram bot token, DM chat id, and at least one group chat id, then restart this Codex session."
 	case a.CurrentTopicName() != "":
 		head = fmt.Sprintf("C3 attached to topic %q. Use `reply` to send and `fetch_queue` to recover held messages.", a.CurrentTopicName())
-	case a.helloAck.NoMapping:
+	case a.HelloAck.NoMapping:
 		cwd := os.Getenv("C3_CODEX_CWD")
 		if cwd == "" {
 			cwd, _ = os.Getwd()
@@ -954,23 +629,10 @@ func (a *adapter) buildInstructions() string {
 	return mode.FormatRule + "\n\n" + head + mode.Combined(caps)
 }
 
-// capsOrDefault returns the channel capability manifest the broker delivered
-// on hello_ack (or a fresh attach), falling back to a zero Capabilities when
-// the broker predates the CMG build (Capabilities==nil) or no channel was
-// resolvable. GuidanceFor renders the zero value as honest all-NO guidance —
-// no panic, no fabricated capability. Parity with the Claude adapter: caps
-// ride the once-delivered init/setup instructions, NOT per-turn text.
-func (a *adapter) capsOrDefault() c3types.Capabilities {
-	if a.helloAck.Capabilities != nil {
-		return *a.helloAck.Capabilities
-	}
-	return c3types.Capabilities{}
-}
-
 // registerTools adds all adapter tools to srv (user-facing tools + the
 // `codex_forward` debug tool).
 func (a *adapter) registerTools(srv *mcp.Server) {
-	caps := a.capsOrDefault()
+	caps := a.Capabilities()
 	tools := []struct {
 		tool    *mcp.Tool
 		handler mcp.ToolHandler
@@ -1183,24 +845,18 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	// any attach frame is registered or written.
 	conn, err := a.awaitIdentitySettled(ctx, adaptercore.IsBareAttachReq(attachReq))
 	if err != nil {
-		if errors.Is(err, errIdentityStillResolving) {
+		if errors.Is(err, adaptercore.ErrIdentityUnsettled) {
 			return adaptercore.ErrorResult(err.Error()), nil
 		}
 		return adaptercore.ErrorResult("canceled"), nil
 	}
 
-	attached, failed := a.Attach(ctx, conn, attachReq, 0)
+	attached, failed := a.Attach(ctx, conn, attachReq, nil)
 	if failed != nil {
 		return failed, nil
 	}
-	// A board is never remembered for replay or shown as the title: recovery restores it.
+	// A board is never shown as the title.
 	if attached.OK && attached.Channel != channel.BoardChannelName {
-		// D3 (adapter-ipc-3): remember the successful attach so a broker
-		// restart re-claims this route via replayLastAttach. §3d1: a
-		// bare-resolved attach is remembered as its resolved identity so a
-		// fresh-broker replay re-binds explicitly. Parity with the Claude
-		// adapter's toolAttach.
-		a.RememberAttach(adaptercore.ResolvedAttachReq(attachReq, attached))
 		// Side-effect surface: OSC-0 title-bar escape to stderr
 		// for the currently-attached topic. Closes TODO #19(a).
 		// Cross-CLI parity with the Claude adapter; same gates
@@ -1227,15 +883,11 @@ func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*m
 		}
 	}
 	target, _ := args["target"].(string)
-	conn := a.currentConn()
-	return a.Detach(ctx, conn, int(a.brokerVersion.Load()), target, func() error {
-		a.RouteMu.Lock()
-		if err := conn.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease}); err != nil {
-			a.RouteMu.Unlock()
+	conn := a.CurrentConn()
+	return a.Detach(ctx, conn, int(a.BrokerVersion.Load()), target, func() error {
+		if err := a.ReleaseAll(conn, func() { a.applyReleaseLocked(nil, nil) }); err != nil {
 			return err
 		}
-		a.applyReleaseLocked(nil, nil)
-		a.RouteMu.Unlock()
 		termtitle.Clear()
 		return nil
 	}), nil
@@ -1247,11 +899,11 @@ func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	target, _ := args["target"].(string)
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return adaptercore.ErrorResult("broker not connected"), nil
 	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
+	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
 		return adaptercore.ErrorResult("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
 	}
 	ch := make(chan ipc.ToolResultMsg, 1)
@@ -1288,7 +940,7 @@ func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.
 	a.PendingMu.Lock()
 	a.Pending["topics_list"] = ch
 	a.PendingMu.Unlock()
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		a.PendingMu.Lock()
 		delete(a.Pending, "topics_list")
@@ -1347,7 +999,7 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 		a.FetchMu.Unlock()
 	}()
 
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return adaptercore.ErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
 	}
@@ -1406,7 +1058,7 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 	a.RetranscribeMu.Unlock()
 	defer func() { a.RetranscribeMu.Lock(); delete(a.Retranscribes, rt.ID); a.RetranscribeMu.Unlock() }()
 
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return adaptercore.ErrorResult("broker reconnecting — retry retranscribe in a moment"), nil
 	}
@@ -1522,6 +1174,6 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		return a.CallTool(ctx, a.currentConn(), name, args), nil
+		return a.CallTool(ctx, a.CurrentConn(), name, args), nil
 	}
 }

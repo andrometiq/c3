@@ -237,7 +237,7 @@ func (a *adapter) pollUpgrade(now time.Time) {
 	if !u.retryAt.IsZero() {
 		if !now.Before(u.retryAt) {
 			a.withUpgradeRehelloIdle(func() {
-				if c := a.currentConn(); c != nil {
+				if c := a.CurrentConn(); c != nil {
 					u.waitingHello = true
 					u.quiescing.Store(true)
 					if u.wire != nil {
@@ -337,12 +337,9 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 	if a.pushActive.Load() != 0 {
 		return "push control request in flight"
 	}
-	a.bmu.Lock()
-	epoch := a.epoch
-	a.bmu.Unlock()
-	if epoch != nil && epoch.recoverFired.Load() {
+	if epoch := a.CurrentEpoch(); epoch.Asked.Load() {
 		select {
-		case <-epoch.gate:
+		case <-epoch.Gate:
 		default:
 			return "session identity settlement pending"
 		}

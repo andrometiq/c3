@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
 )
@@ -228,7 +229,7 @@ func TestTranscriptWatcher_FileLifecycle(t *testing.T) {
 	})
 
 	t.Run("shrink advances to new size without rereading", func(t *testing.T) {
-		sink := captureProtoLog(t)
+		sink := adaptertest.CaptureLog(t)
 		a := newTranscriptTestAdapter(t)
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 		path := filepath.Join(t.TempDir(), "shrunk.jsonl")
@@ -441,7 +442,7 @@ func TestTranscriptWatcher_BrokerVerdictRemovesPending(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- a.currentConn().WriteJSON(ipc.PermissionReq{
+		done <- a.CurrentConn().WriteJSON(ipc.PermissionReq{
 			Op: ipc.OpPermissionRequest, RequestID: "sentinel",
 		})
 	}()
@@ -468,17 +469,17 @@ func TestTranscriptWatcher_RetriesObservedSettleAfterReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedPendingTranscriptPermission(a, requestID, path, 0, time.Now().Add(-time.Second), nil)
-	a.bmu.Lock()
-	connection := a.conn
-	a.conn = nil
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	connection := a.Conn
+	a.Conn = nil
+	a.ConnMu.Unlock()
 	a.pollPendingPermissions(time.Now())
 	if pendingTranscriptCount(a) != 1 {
 		t.Fatal("an observed settle was lost while the broker was reconnecting")
 	}
-	a.bmu.Lock()
-	a.conn = connection
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = connection
+	a.ConnMu.Unlock()
 	settles := pollAndReadSettles(t, a, peer, 1)
 	if settles[0].RequestID != requestID || settles[0].Outcome != "allow" {
 		t.Fatalf("retried settle = %+v", settles[0])
@@ -507,7 +508,7 @@ func TestTranscriptWatcher_LifecycleAndTTL(t *testing.T) {
 
 func TestTranscriptWatcher_TTLExpiryLogsMissingSettle(t *testing.T) {
 	isolateAdapterTest(t)
-	sink := captureProtoLog(t)
+	sink := adaptertest.CaptureLog(t)
 	a := newTranscriptTestAdapter(t)
 	path := filepath.Join(t.TempDir(), "missing.jsonl")
 	seedPendingTranscriptPermission(a, "abcde", path, 0, time.Now().Add(-permissionPendingTTL-time.Second), nil)
@@ -522,7 +523,7 @@ func TestTranscriptWatcher_TTLExpiryLogsMissingSettle(t *testing.T) {
 
 func TestPermissionTranscriptLateHandoffLogsUnwatchedCount(t *testing.T) {
 	isolateAdapterTest(t)
-	sink := captureProtoLog(t)
+	sink := adaptertest.CaptureLog(t)
 	a := newTranscriptTestAdapter(t)
 	a.addPendingPermission("first", permissionSnapshot{since: time.Now()})
 	a.addPendingPermission("second", permissionSnapshot{since: time.Now()})
@@ -544,7 +545,7 @@ func TestPermissionTranscriptLateHandoffLogsUnwatchedCount(t *testing.T) {
 
 func TestOldBrokerPermissionSettledErrorDisablesOnce(t *testing.T) {
 	isolateAdapterTest(t)
-	sink := captureProtoLog(t)
+	sink := adaptertest.CaptureLog(t)
 	a := newTranscriptTestAdapter(t)
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	seedPendingTranscriptPermission(a, "abcde", path, 0, time.Now(), nil)

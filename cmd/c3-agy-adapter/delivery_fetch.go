@@ -94,7 +94,7 @@ func (a *adapter) pendingFetchObserverCount() int {
 }
 
 func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*mcp.CallToolResult, error) {
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return a.ToolError("broker reconnecting — retry fetch_queue in a moment"), nil
 	}
@@ -155,7 +155,7 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 			observer.token = resp.LeaseToken
 			observer.members = slices.Clone(resp.Members)
 			a.deliveryMu.Lock()
-			if conn != a.currentConn() || !a.deliveryFetchAccepted {
+			if conn != a.CurrentConn() || !a.deliveryFetchAccepted {
 				a.deliveryMu.Unlock()
 				return a.ToolError("broker reconnected during fetch; retry"), nil
 			}
@@ -181,7 +181,7 @@ func (a *adapter) pollFetchReceipts() {
 	}
 	now := time.Now()
 	a.deliveryMu.Lock()
-	curConn := a.currentConn()
+	curConn := a.CurrentConn()
 	var scans []scanTask
 	var reports []*agyFetchObserver
 	for token, o := range a.deliveryFetchObservers {
@@ -228,7 +228,7 @@ func (a *adapter) pollFetchReceipts() {
 		if a.receiptDiagnostics.HostVersion == "" && wireVer != "" {
 			a.receiptDiagnostics.HostVersion = wireVer
 		}
-		curConn = a.currentConn()
+		curConn = a.CurrentConn()
 		for _, r := range results {
 			o := r.task.obs
 			if a.deliveryFetchObservers[r.task.token] != o {

@@ -65,7 +65,7 @@ func TestUpgradePushAckExecHelloDeliveryOnce(t *testing.T) {
 	old.MarkRouteConfirmed(key)
 	old.SetOutputRoute(key)
 	a, out, _ := liveFixture(t, ipc.RenderCapable)
-	a.conn = conn
+	a.Conn = conn
 	a.liveTimeout = 2 * time.Second
 	ready, calls := upgradeReadyAdapter(t)
 	a.upgrade.wire, a.upgrade.read, a.upgrade.exec = ready.upgrade.wire, ready.upgrade.read, ready.upgrade.exec
@@ -120,7 +120,7 @@ func TestUpgradePushAckExecHelloDeliveryOnce(t *testing.T) {
 		t.Fatal("new build lost claim")
 	}
 	resumed, nextOut, _ := liveFixture(t, ipc.RenderCapable)
-	resumed.conn = nextConn
+	resumed.Conn = nextConn
 	resumed.liveTimeout = 2 * time.Second
 	send(2)
 	raw = inbound(nextFrames)

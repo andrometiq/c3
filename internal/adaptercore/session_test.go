@@ -1,9 +1,7 @@
 package adaptercore
 
 import (
-	"bytes"
 	"encoding/json"
-	"log"
 	"net"
 	"strings"
 	"testing"
@@ -93,31 +91,26 @@ func TestAttachedRoutesAreHeld(t *testing.T) {
 func TestAttachAnswerIsHeldBeforeItsCallerContinues(t *testing.T) {
 	s := NewSession("test")
 	caller := s.expect("attached")
-	var asked []bool
-	hold := func(_ ipc.AttachedMsg, byCaller bool) {
-		if byCaller && len(caller) != 0 {
+	held := 0
+	hold := func(ipc.AttachedMsg) {
+		if held++; len(caller) != 0 {
 			t.Error("the caller was answered before the routes were stored")
 		}
-		asked = append(asked, byCaller)
 	}
 	s.DispatchAttached(frame(t, ipc.AttachedMsg{OK: true}), hold)
 	requireAnswered(t, caller)
 	s.DispatchAttached(frame(t, ipc.AttachedMsg{OK: true}), hold) // a replay
-	if len(asked) != 2 || !asked[0] || asked[1] {
-		t.Fatalf("asked=%v, want the attach asked for and the replay not", asked)
+	if held != 2 {
+		t.Fatalf("%d answers were held, want the attach's and the replay's", held)
 	}
 }
 
 func TestRejectedReplayIsLogged(t *testing.T) {
-	var logs bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(previous) })
 	s := NewSession("test")
 	s.SetRouteState([]ipc.RouteRef{testTopic}, &testTopic)
-	s.DispatchAttached(frame(t, ipc.AttachedMsg{Err: "held elsewhere"}), nil)
-	if !strings.Contains(logs.String(), "test: ") || !strings.Contains(logs.String(), "held elsewhere") || len(s.Routes) != 1 {
-		t.Fatalf("log=%q routes=%+v, want the refusal logged and the routes kept", logs.String(), s.Routes)
+	out := logged(t, func() { s.DispatchAttached(frame(t, ipc.AttachedMsg{Err: "held elsewhere"}), nil) })
+	if !strings.Contains(out, "test: ") || !strings.Contains(out, "held elsewhere") || len(s.Routes) != 1 {
+		t.Fatalf("log=%q routes=%+v, want the refusal logged and the routes kept", out, s.Routes)
 	}
 }
 

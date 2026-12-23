@@ -31,9 +31,9 @@ func TestDeliveryRehelloFactsFlapBounded(t *testing.T) {
 	peer, client := net.Pipe()
 	defer peer.Close()
 	defer client.Close()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(client)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(client)
+	a.ConnMu.Unlock()
 	a.deliveryRehello.closing = false
 	for i := 1; i < 10; i++ {
 		a.pollDeliveryRehello(off, now.Add(time.Duration(i)*time.Second))

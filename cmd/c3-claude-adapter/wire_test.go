@@ -41,7 +41,7 @@ func TestServerInfoName(t *testing.T) {
 	// Seed the hello-ack caps so buildInstructions folds capability.GuidanceFor
 	// into the MCP `instructions` (P4). Mirrors the Telegram v1 manifest's
 	// load-bearing values so the positive guidance branches render.
-	a.helloAck.Capabilities = &c3types.Capabilities{
+	a.HelloAck.Capabilities = &c3types.Capabilities{
 		Channel:         "telegram",
 		RichText:        true,
 		MaxMessageRunes: 4096,
@@ -212,11 +212,11 @@ func captureClaudeInboundFrame(t *testing.T, a *adapter, in c3types.Inbound) []b
 	if a.liveTranscriptPath == nil {
 		seedLiveTranscript(t, a)
 	}
-	if a.currentConn() == nil {
+	if a.CurrentConn() == nil {
 		donor, _ := adapterWithConn(t)
-		a.bmu.Lock()
-		a.conn = donor.conn
-		a.bmu.Unlock()
+		a.ConnMu.Lock()
+		a.Conn = donor.Conn
+		a.ConnMu.Unlock()
 	}
 	var buf safeBuffer
 	a.notifyTx = newNotifyTransport(&mcp.IOTransport{

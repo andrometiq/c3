@@ -9,6 +9,9 @@ import (
 	"net"
 )
 
+// PID returns 0, for the process at the other end is unknown here.
+func PID(net.Conn) int { return 0 }
+
 // VerifySameUser always fails here: the peer can't be verified, so callers
 // that need it fail closed.
 func VerifySameUser(net.Conn) error {

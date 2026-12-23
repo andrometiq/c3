@@ -42,8 +42,8 @@ func TestRecoverBroker_SwitchedConversationWhileDisconnectedSkipsStaleReplay(t *
 
 		a := newAdapter()
 		a.runCtx = ctx
-		a.connectBrokerFn = func() error {
-			a.publishBrokerConnection(ipc.NewConn(clientSide))
+		a.Dial = func() error {
+			a.PublishConn(ipc.NewConn(clientSide))
 			return nil
 		}
 
@@ -132,8 +132,8 @@ func TestRecoverBroker_SwitchedConversationWhileDisconnectedSkipsStaleReplay(t *
 
 		a := newAdapter()
 		a.runCtx = ctx
-		a.connectBrokerFn = func() error {
-			a.publishBrokerConnection(ipc.NewConn(clientSide))
+		a.Dial = func() error {
+			a.PublishConn(ipc.NewConn(clientSide))
 			return nil
 		}
 
@@ -222,8 +222,8 @@ func TestRecoverBroker_ToolAttachAndLateLearnWaitBehindReplayEpoch(t *testing.T)
 	a.convID = "conv-same"
 	topicA := int64(301)
 	a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-same")
-	a.connectBrokerFn = func() error {
-		a.publishBrokerConnection(ipc.NewConn(clientSide))
+	a.Dial = func() error {
+		a.PublishConn(ipc.NewConn(clientSide))
 		return nil
 	}
 
@@ -268,9 +268,7 @@ func TestRecoverBroker_ToolAttachAndLateLearnWaitBehindReplayEpoch(t *testing.T)
 			case ipc.OpAttach:
 				var req ipc.AttachReq
 				_ = json.Unmarshal(f, &req)
-				if !req.Replay {
-					_ = serverConn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Name: req.Name, Channel: "telegram", ChatID: -100})
-				}
+				_ = serverConn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Name: req.Name, Channel: "telegram", ChatID: -100})
 			}
 		}
 	}()
@@ -294,13 +292,13 @@ func TestRecoverBroker_ToolAttachAndLateLearnWaitBehindReplayEpoch(t *testing.T)
 	// Wait briefly for helloWithReady(false) to finish and enter replayLastAttachOn.
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if a.brokerVersion.Load() == int64(ipc.ProtocolVersion) {
+		if a.BrokerVersion.Load() == int64(ipc.ProtocolVersion) {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	// Epoch must still be NOT ready while replayLastAttachOn is in flight.
-	if a.currentIdentityEpoch().ready.Load() {
+	if a.CurrentEpoch().Ready.Load() {
 		t.Fatal("epoch.ready became true before replayLastAttachOn completed")
 	}
 
@@ -465,8 +463,8 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		a.SetRouteState([]ipc.RouteRef{routeA}, &routeA)
 		a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 
-		a.publishBrokerConnection(ipc.NewConn(clientSide))
-		conn := a.rawCurrentConn()
+		a.PublishConn(ipc.NewConn(clientSide))
+		conn := a.RawConn()
 
 		var recoverOrder []string
 		var orderMu sync.Mutex
@@ -508,18 +506,18 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 
 		if window == "windowA" {
 			// Window A: switch happens after replayLastAttachOn unlocked RouteMu
-			// but before markBrokerHelloReady clears connHelloPending.
+			// but before openReplayedConn opens the connection.
 			a.updateConversationMeta("conv-b", "")
-			ep := a.markBrokerHelloReadyForReplay(conn, replayedFor)
+			ep := a.openReplayedConn(conn, replayedFor)
 			go a.brokerReader(ctx)
-			a.refireRecoverForOnReconnect(ctx, ep, replayedFor, switchedTo)
+			a.refireRecoverOnReconnect(ctx, ep, replayedFor, switchedTo)
 		} else {
-			// Window B: markBrokerHelloReady runs, then switch happens before
-			// refireRecoverForOnReconnect's goroutine runs fireRecoverOnEpoch.
-			ep := a.markBrokerHelloReadyForReplay(conn, replayedFor)
+			// Window B: openReplayedConn runs, then switch happens before
+			// refireRecoverOnReconnect's goroutine runs fireRecoverOnEpoch.
+			ep := a.openReplayedConn(conn, replayedFor)
 			go a.brokerReader(ctx)
 			a.updateConversationMeta("conv-b", "")
-			a.refireRecoverForOnReconnect(ctx, ep, replayedFor, switchedTo)
+			a.refireRecoverOnReconnect(ctx, ep, replayedFor, switchedTo)
 		}
 
 		select {
@@ -532,7 +530,7 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		}
 		// Wait for the current (conv-b) epoch to finish settling before asserting final state.
 		select {
-		case <-a.currentIdentityEpoch().gate:
+		case <-a.CurrentEpoch().Gate:
 		case <-time.After(2 * time.Second):
 			t.Fatalf("%s: timed out waiting for conv-b epoch to settle", window)
 		}
@@ -574,8 +572,8 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		topicB := int64(613)
 		a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 
-		a.publishBrokerConnection(ipc.NewConn(clientSide))
-		conn := a.rawCurrentConn()
+		a.PublishConn(ipc.NewConn(clientSide))
+		conn := a.RawConn()
 
 		var seq []string
 		var seqMu sync.Mutex
@@ -602,7 +600,11 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 						seq = append(seq, "attach:"+req.Name)
 					}
 					seqMu.Unlock()
-					if !req.Replay {
+					if req.Replay {
+						_ = serverConn.WriteJSON(ipc.AttachedMsg{
+							Op: ipc.OpAttached, OK: true, Channel: "telegram", ChatID: -100, TopicID: &topicA, Name: "topic-a", Group: "main",
+						})
+					} else {
 						_ = serverConn.WriteJSON(ipc.AttachedMsg{
 							Op: ipc.OpAttached, Channel: "telegram", ChatID: -100, TopicID: &topicB, Name: req.Name, Group: "main",
 						})
@@ -630,9 +632,9 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 
 		replayedFor, switchedTo := a.replayLastAttachOn(conn)
 		a.updateConversationMeta("conv-b", "")
-		ep := a.markBrokerHelloReadyForReplay(conn, replayedFor)
+		ep := a.openReplayedConn(conn, replayedFor)
 		go a.brokerReader(ctx)
-		a.refireRecoverForOnReconnect(ctx, ep, replayedFor, switchedTo)
+		a.refireRecoverOnReconnect(ctx, ep, replayedFor, switchedTo)
 
 		select {
 		case <-convARecoverSeen:
@@ -681,8 +683,8 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		topicA := int64(614)
 		a.stampAttachFor(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 
-		a.publishBrokerConnection(ipc.NewConn(clientSide))
-		conn := a.rawCurrentConn()
+		a.PublishConn(ipc.NewConn(clientSide))
+		conn := a.RawConn()
 
 		serverConn := ipc.NewConn(serverSide)
 		go func() {
@@ -710,13 +712,13 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		}()
 
 		replayedFor, switchedTo := a.replayLastAttachOn(conn)
-		ep := a.markBrokerHelloReadyForReplay(conn, replayedFor)
+		ep := a.openReplayedConn(conn, replayedFor)
 		go a.brokerReader(ctx)
 		a.updateConversationMeta("conv-b", "")
-		a.refireRecoverForOnReconnect(ctx, ep, replayedFor, switchedTo)
+		a.refireRecoverOnReconnect(ctx, ep, replayedFor, switchedTo)
 
 		select {
-		case <-a.currentIdentityEpoch().gate:
+		case <-a.CurrentEpoch().Gate:
 		case <-time.After(3 * time.Second):
 			t.Fatal("timed out waiting for conv-b error switch epoch")
 		}
@@ -742,8 +744,8 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		a := newAdapter()
 		a.runCtx = ctx
 		a.convID = "conv-a"
-		a.publishBrokerConnection(ipc.NewConn(clientSide))
-		conn := a.rawCurrentConn()
+		a.PublishConn(ipc.NewConn(clientSide))
+		conn := a.RawConn()
 
 		var recovered []string
 		var mu sync.Mutex
@@ -769,7 +771,7 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 			}
 		}()
 
-		epOld := a.markBrokerHelloReadyForReplay(conn, "")
+		epOld := a.openReplayedConn(conn, "")
 		go a.brokerReader(ctx)
 		a.updateConversationMeta("conv-b", "")
 		select {

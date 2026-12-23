@@ -143,9 +143,9 @@ func TestReplayLastAttach_ResendsLastAttachWithReplayFlag(t *testing.T) {
 	defer pipeA.Close()
 	defer pipeB.Close()
 
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(pipeA)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(pipeA)
+	a.ConnMu.Unlock()
 
 	tid := int64(914)
 	a.stampAttach(ipc.AttachReq{
@@ -208,9 +208,9 @@ func TestReplayLastAttach_NoopWithoutPriorAttach(t *testing.T) {
 	pipeA, pipeB := net.Pipe()
 	defer pipeA.Close()
 	defer pipeB.Close()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(pipeA)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(pipeA)
+	a.ConnMu.Unlock()
 
 	peer := ipc.NewConn(pipeB)
 	gotFrame := make(chan struct{}, 1)

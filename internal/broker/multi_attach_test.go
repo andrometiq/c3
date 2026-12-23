@@ -200,6 +200,26 @@ func TestAddModeRefusesSecondRouteOnSameChannel(t *testing.T) {
 	}
 }
 
+func TestAddOfAHeldRouteIsRefusedUnlessItIsAReplay(t *testing.T) {
+	b, _, _ := brokerWithWeb(t, nil)
+	defer b.Shutdown()
+	peer, closeConn := peerPair(t, b)
+	defer closeConn()
+	helloAck(t, peer, "/proj")
+	readAttach(t, peer, ipc.AttachReq{Op: ipc.OpAttach, Name: "c3"})
+	for _, replay := range []bool{true, false} {
+		attached := readAttach(t, peer, ipc.AttachReq{Op: ipc.OpAttach, Name: "c3", Add: true, Replay: replay})
+		if attached.OK != replay || !replay && !strings.Contains(attached.Err, "already holding telegram · c3") {
+			t.Errorf("replay=%v: attached=%+v", replay, attached)
+		}
+	}
+	topicID := int64(412)
+	other := readAttach(t, peer, ipc.AttachReq{Op: ipc.OpAttach, TopicID: &topicID, Group: "work", Add: true, Replay: true})
+	if !strings.Contains(other.Err, "already holding telegram · c3") {
+		t.Errorf("replay of another topic: attached=%+v, want a refusal", other)
+	}
+}
+
 func TestExprPlusSetsAdd(t *testing.T) {
 	for _, test := range []struct {
 		expr, channelName, name string

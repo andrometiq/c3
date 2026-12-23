@@ -134,8 +134,12 @@ func (r *runner) attach(ctx context.Context, id string, request *ipc.AttachReq) 
 	if err != nil {
 		return "", err
 	}
-	attached, failed := thread.Session().Attach(ctx, thread.Conn(), *request, claimedWithin)
+	waiting, cancel := context.WithTimeout(ctx, claimedWithin)
+	defer cancel()
+	attached, failed := thread.Session().Attach(waiting, thread.Conn(), *request, nil)
 	switch {
+	case failed != nil && errors.Is(waiting.Err(), context.DeadlineExceeded):
+		return "", errors.New("attach timeout")
 	case failed != nil:
 		return "", errors.New(resultText(failed))
 	case !attached.OK:

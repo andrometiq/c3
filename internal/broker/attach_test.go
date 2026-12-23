@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -376,6 +377,31 @@ func TestAttach_TopicID_ValidatesAndClaims(t *testing.T) {
 	}
 	if _, ok := b.Mappings().LookupTopicByID("telegram", -100, 999); !ok {
 		t.Error("placeholder topic should be in registry after attach-by-id")
+	}
+}
+
+func TestAttachByTopicIDNeedsTheChatUnlessAReplayNamesAListedTopic(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		topicID int64
+		replay  bool
+		wantOK  bool
+	}{
+		{"replay of a listed topic", 281, true, true},
+		{"attach to a listed topic", 281, false, false},
+		{"replay of an unlisted topic", 999, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{validateErr: errors.New("chat unreachable")})
+			defer b.Shutdown()
+			peer, done := peerPair(t, b)
+			defer done()
+			helloAck(t, peer, "/x")
+			attached := readAttach(t, peer, ipc.AttachReq{Op: ipc.OpAttach, TopicID: &test.topicID, Replay: test.replay})
+			if attached.OK != test.wantOK || !attached.OK && !strings.Contains(attached.Err, "chat unreachable") {
+				t.Fatalf("attached=%+v, want OK=%v", attached, test.wantOK)
+			}
+		})
 	}
 }
 

@@ -44,10 +44,7 @@ func TestEventFactMixedVersionRecovery(t *testing.T) {
 			a.deliveryHostRoute = func() ipc.RenderRoute { return ipc.RenderRoute{State: state} }
 			client, server := net.Pipe()
 			t.Cleanup(func() { client.Close(); server.Close() })
-			a.bmu.Lock()
-			a.conn = ipc.NewConn(client)
-			a.helloPending = true
-			a.bmu.Unlock()
+			a.PublishConn(ipc.NewConn(client))
 			peer := ipc.NewConn(server)
 			frames := make(chan []byte, 16)
 			errs := make(chan error, 1)
@@ -158,7 +155,7 @@ func TestEventFactAcceptanceBoundToConnection(t *testing.T) {
 	a, _, frames := liveFixture(t, ipc.RenderCapable)
 	a.initialRenderRoute = ipc.RenderRoute{State: ipc.RenderCapable}
 	a.deliveryHostInitialized.Store(true)
-	accepted := a.currentConn()
+	accepted := a.CurrentConn()
 	a.eventPushFactsConn.Store(accepted)
 	replacement := ipc.NewConn(nil)
 	if !a.deliveryReportFacts(accepted).Channel.EventPushRenders {
@@ -193,7 +190,7 @@ func TestEventFactAcceptanceBoundToConnection(t *testing.T) {
 func TestEventFactInitialCapableConfirmation(t *testing.T) {
 	isolateAdapterTest(t)
 	a, _, frames, _ := negotiatedAdapter(t)
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	a.eventPushFactsConn.Store(conn)
 	if strings.Contains(string(a.deliveryOffer()), "event_push_renders") {
 		t.Fatal("hello leaked unaccepted fact")

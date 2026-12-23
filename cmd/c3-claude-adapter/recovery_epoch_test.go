@@ -17,7 +17,7 @@ import (
 func TestIdentityWait_ReconnectChasesCurrentEpoch(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 
 	oldAdapter, oldBroker := net.Pipe()
 	newAdapterConn, newBroker := net.Pipe()
@@ -30,9 +30,9 @@ func TestIdentityWait_ReconnectChasesCurrentEpoch(t *testing.T) {
 	oldConn := ipc.NewConn(oldAdapter)
 	newConn := ipc.NewConn(newAdapterConn)
 
-	a.bmu.Lock()
-	a.conn = oldConn
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = oldConn
+	a.ConnMu.Unlock()
 	oldGate, _, _ := a.identityRecoverySnapshot()
 
 	type result struct {
@@ -48,9 +48,9 @@ func TestIdentityWait_ReconnectChasesCurrentEpoch(t *testing.T) {
 	}()
 
 	a.reopenIdentity() // opens the new gate before the new conn is published
-	a.bmu.Lock()
-	a.conn = newConn
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = newConn
+	a.ConnMu.Unlock()
 	newGate, _, _ := a.identityRecoverySnapshot()
 
 	select {
@@ -99,7 +99,7 @@ func TestReconnectIdentity_UnknownSessionSettlesAgainstFreshConn(t *testing.T) {
 	isolateAdapterTest(t)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	a := newAdapter()
-	a.recoverStarted.Store(true) // an earlier attempt answered "unidentified"
+	a.RecoverStarted.Store(true) // an earlier attempt answered "unidentified"
 
 	oldAdapterSide, oldBrokerSide := net.Pipe()
 	adapterSide, brokerSide := net.Pipe()
@@ -111,13 +111,11 @@ func TestReconnectIdentity_UnknownSessionSettlesAgainstFreshConn(t *testing.T) {
 	})
 	oldConn := ipc.NewConn(oldAdapterSide)
 	conn := ipc.NewConn(adapterSide)
-	a.bmu.Lock()
-	a.conn = oldConn
-	a.bmu.Unlock()
-	if retired := a.prepareIdentityReconnect(); retired != oldConn {
-		t.Fatalf("reconnect retired conn %p, want old conn %p", retired, oldConn)
-	}
-	if got := a.currentConn(); got != nil {
+	a.ConnMu.Lock()
+	a.Conn = oldConn
+	a.ConnMu.Unlock()
+	a.prepareIdentityReconnect()
+	if got := a.CurrentConn(); got != nil {
 		t.Fatalf("new identity gate was published while old conn %p was still visible", got)
 	}
 	gate := a.identityGate()
@@ -134,12 +132,12 @@ func TestReconnectIdentity_UnknownSessionSettlesAgainstFreshConn(t *testing.T) {
 	default:
 	}
 
-	a.bmu.Lock()
-	a.conn = conn
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = conn
+	a.ConnMu.Unlock()
 
 	a.activateIdentityReconnect()
-	a.restoreSessionAfterReconnect(context.Background())
+	a.recoverAfterReplay(context.Background(), a.replayLastAttach())
 	select {
 	case <-gate:
 	case <-time.After(time.Second):
@@ -186,9 +184,9 @@ func TestReconnectIdentity_PreHelloConnectionCannotBeClaimed(t *testing.T) {
 	})
 	conn := ipc.NewConn(adapterSide)
 	peer := ipc.NewConn(brokerSide)
-	a.bmu.Lock()
-	a.conn = conn // dial succeeded; replacement hello has not completed
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = conn // dial succeeded; replacement hello has not completed
+	a.ConnMu.Unlock()
 	gate := a.identityGate()
 
 	frames := make(chan []byte, 1)
@@ -231,7 +229,7 @@ func TestReconnectIdentity_PreHelloConnectionCannotBeClaimed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.dispatchRecoverSessionResult(resp)
+	a.DispatchRecovered(resp)
 	select {
 	case <-gate:
 	case <-time.After(time.Second):
@@ -293,9 +291,7 @@ func TestBrokerHelloGate_GenericToolCannotWriteBeforeAck(t *testing.T) {
 	})
 	conn := ipc.NewConn(adapterSide)
 	peer := ipc.NewConn(brokerSide)
-	a.bmu.Lock()
-	a.conn = conn // dial published; HelloAck has not arrived
-	a.bmu.Unlock()
+	a.PublishConn(conn) // HelloAck has not arrived
 
 	frames := make(chan []byte, 1)
 	go func() {
@@ -337,9 +333,7 @@ func TestBrokerHelloGate_GenericToolCannotWriteBeforeAck(t *testing.T) {
 
 	// Model the successful end of hello and prove the same generic path becomes
 	// usable afterward.
-	a.bmu.Lock()
-	a.helloPending = false
-	a.bmu.Unlock()
+	a.OpenConn(conn)
 	done := make(chan struct{})
 	go func() {
 		_, _ = a.toolForward("reply")(context.Background(), req)
@@ -366,94 +360,5 @@ func TestBrokerHelloGate_GenericToolCannotWriteBeforeAck(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("post-Hello generic tool did not return")
-	}
-}
-
-func TestBrokerHelloGate_RejectsNonAckWithoutPublishingConnection(t *testing.T) {
-	isolateAdapterTest(t)
-	a := newAdapter()
-	adapterSide, brokerSide := net.Pipe()
-	t.Cleanup(func() {
-		_ = adapterSide.Close()
-		_ = brokerSide.Close()
-	})
-	conn := ipc.NewConn(adapterSide)
-	peer := ipc.NewConn(brokerSide)
-	a.bmu.Lock()
-	a.conn = conn
-	a.helloPending = true
-	a.bmu.Unlock()
-
-	peerDone := make(chan error, 1)
-	go func() {
-		if _, err := peer.ReadFrame(); err != nil {
-			peerDone <- err
-			return
-		}
-		peerDone <- peer.WriteJSON(ipc.ErrorMsg{Op: ipc.OpError, Err: "expected hello"})
-	}()
-	if err := a.hello(); err == nil {
-		t.Fatal("non-HelloAck response published the broker connection as usable")
-	}
-	if err := <-peerDone; err != nil {
-		t.Fatal(err)
-	}
-	if got := a.currentConn(); got != nil {
-		t.Fatalf("connection %p became usable without HelloAck", got)
-	}
-}
-
-func TestBrokerHelloGate_OldAckCannotPublishReplacementConnection(t *testing.T) {
-	isolateAdapterTest(t)
-	a := newAdapter()
-	oldAdapter, oldBroker := net.Pipe()
-	newAdapter, newBroker := net.Pipe()
-	t.Cleanup(func() {
-		_ = oldAdapter.Close()
-		_ = oldBroker.Close()
-		_ = newAdapter.Close()
-		_ = newBroker.Close()
-	})
-	oldConn := ipc.NewConn(oldAdapter)
-	newConn := ipc.NewConn(newAdapter)
-	peer := ipc.NewConn(oldBroker)
-	a.helloAck = ipc.HelloAckMsg{ConnID: 99, ProtocolVersion: ipc.ProtocolVersion}
-	a.brokerVersion.Store(int64(ipc.ProtocolVersion))
-	a.bmu.Lock()
-	a.conn = oldConn
-	a.helloPending = true
-	a.bmu.Unlock()
-
-	helloSeen := make(chan struct{})
-	allowAck := make(chan struct{})
-	go func() {
-		_, _ = peer.ReadFrame()
-		close(helloSeen)
-		<-allowAck
-		_ = peer.WriteJSON(ipc.HelloAckMsg{
-			Op: ipc.OpHelloAck, ConnID: 1, ProtocolVersion: ipc.ProtocolVersion + 1,
-		})
-	}()
-	helloDone := make(chan error, 1)
-	go func() { helloDone <- a.hello() }()
-	select {
-	case <-helloSeen:
-	case <-time.After(time.Second):
-		t.Fatal("hello frame was not sent")
-	}
-
-	a.bmu.Lock()
-	a.conn = newConn
-	a.helloPending = true
-	a.bmu.Unlock()
-	close(allowAck)
-	if err := <-helloDone; err == nil {
-		t.Fatal("old connection's HelloAck published its replacement as usable")
-	}
-	if got := a.currentConn(); got != nil {
-		t.Fatalf("replacement connection %p became usable from old connection's HelloAck", got)
-	}
-	if a.helloAck.ConnID != 99 || a.brokerVersion.Load() != int64(ipc.ProtocolVersion) {
-		t.Fatalf("old connection's HelloAck replaced current metadata: ack=%+v version=%d", a.helloAck, a.brokerVersion.Load())
 	}
 }

@@ -28,7 +28,7 @@ var unreaped = struct {
 // group via setsid) with no inherited stdio, then reaps it asynchronously so
 // a child that exits never lingers as a <defunct> zombie.
 //
-// Why reap: spawnBroker is racy by design — several adapters can call it at
+// Why reap: starting the broker is racy by design — several adapters can do it at
 // once, but the broker's singleton flock lets only ONE win; the losers exit
 // within milliseconds. setsid creates a new SESSION but does NOT reparent the
 // child to init, so until the calling process itself exits an unreaped loser

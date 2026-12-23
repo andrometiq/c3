@@ -47,7 +47,7 @@ func drivePendingAttached(t *testing.T, a *adapter, msg ipc.AttachedMsg) {
 			if err != nil {
 				t.Fatalf("marshal attached response: %v", err)
 			}
-			a.onAttached(raw)
+			a.DispatchAttached(raw, nil)
 			return
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -61,9 +61,9 @@ func newAdapterWithDummyConn(t *testing.T) *adapter {
 	t.Helper()
 	a := newAdapter()
 	pipeA, pipeB := net.Pipe()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(pipeA)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(pipeA)
+	a.ConnMu.Unlock()
 	t.Cleanup(func() {
 		_ = pipeA.Close()
 		_ = pipeB.Close()
@@ -140,7 +140,7 @@ func TestToolAttach_WebResultIncludesSpokenReplyGuidance(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a := newAdapterWithDummyConn(t)
-			a.helloAck.Capabilities = test.initCaps
+			a.HelloAck.Capabilities = test.initCaps
 			_ = a.buildInstructions()
 			result := callToolAttachSync(t, a, ipc.AttachedMsg{
 				Op:      ipc.OpAttached,
@@ -166,7 +166,7 @@ func TestToolAttach_WebResultIncludesSpokenReplyGuidance(t *testing.T) {
 
 func TestToolAttach_TelegramResultMatchesPreModeText(t *testing.T) {
 	a := newAdapterWithDummyConn(t)
-	a.helloAck.Capabilities = &c3types.Capabilities{Channel: "telegram", RichText: true}
+	a.HelloAck.Capabilities = &c3types.Capabilities{Channel: "telegram", RichText: true}
 	_ = a.buildInstructions()
 	topicID := int64(42)
 	result := callToolAttachSync(t, a, ipc.AttachedMsg{
@@ -195,9 +195,9 @@ func TestToolAttach_ForwardsWebExpr(t *testing.T) {
 	t.Setenv("C3_CODEX_CWD", "/workspace/project")
 	a := newAdapter()
 	adapterSide, brokerSide := net.Pipe()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 	t.Cleanup(func() {
 		_ = adapterSide.Close()
 		_ = brokerSide.Close()

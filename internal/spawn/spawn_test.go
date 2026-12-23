@@ -13,7 +13,7 @@ import (
 )
 
 // TestDetached_ReapsExitedChild guards the zombie-broker fix shared by both
-// adapters. spawnBroker is racy by design: several adapters can spawn a broker
+// adapters. Starting the broker is racy by design: several adapters can spawn a broker
 // at once, but the singleton flock lets only ONE win — the losers exit within
 // milliseconds. setsid puts the child in a new session but does NOT reparent it
 // to init, so without async reaping each loser lingers as a <defunct> zombie

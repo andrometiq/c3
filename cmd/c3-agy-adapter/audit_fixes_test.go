@@ -32,9 +32,9 @@ func TestConversationSwitchClearsTranscriptAndRoutesAndSerializesAttach(t *testi
 
 	a := newAdapter()
 	a.runCtx = ctx
-	a.publishBrokerConnection(ipc.NewConn(client))
-	a.commitBrokerHello(a.rawCurrentConn(), ipc.HelloAckMsg{Op: ipc.OpHelloAck})
-	a.settleIdentity(a.currentIdentityEpoch())
+	a.PublishConn(ipc.NewConn(client))
+	commitHello(a, a.RawConn(), ipc.HelloAckMsg{Op: ipc.OpHelloAck})
+	a.CurrentEpoch().Settle()
 	a.convID = "conv-old"
 	a.transcriptPath = "/tmp/old-conv/transcript.jsonl"
 	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "old-topic"})
@@ -182,7 +182,7 @@ func TestPollDeliveryFetchUpgradeRehellosOnce(t *testing.T) {
 
 	a := newAdapter()
 	a.mcpReady.Store(true)
-	a.publishBrokerConnection(ipc.NewConn(client))
+	a.PublishConn(ipc.NewConn(client))
 	if err := a.hello(); err != nil {
 		t.Fatalf("hello: %v", err)
 	}
@@ -225,8 +225,8 @@ func TestReportDeliveryFactsDoesNotCacheFailedWrite(t *testing.T) {
 
 	a := newAdapter()
 	a.deliveryAccepted.Store(true)
-	a.publishBrokerConnection(ipc.NewConn(client))
-	a.commitBrokerHello(a.rawCurrentConn(), ipc.HelloAckMsg{Op: ipc.OpHelloAck})
+	a.PublishConn(ipc.NewConn(client))
+	commitHello(a, a.RawConn(), ipc.HelloAckMsg{Op: ipc.OpHelloAck})
 
 	if a.reportDeliveryFacts() {
 		t.Fatal("expected reportDeliveryFacts to return false on closed connection")

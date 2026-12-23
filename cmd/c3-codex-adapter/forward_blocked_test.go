@@ -31,9 +31,9 @@ func TestHandleInbound_Codex_ForwardBufferFullDrop_LatchesBlocked(t *testing.T) 
 
 	peerSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { peerSide.Close(); brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(brokerSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(brokerSide)
+	a.ConnMu.Unlock()
 	peer := ipc.NewConn(peerSide)
 
 	if a.recoveryNoticeSent.Load() {

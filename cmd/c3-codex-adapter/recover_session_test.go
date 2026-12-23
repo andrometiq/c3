@@ -60,9 +60,9 @@ func recoverTestAdapter(t *testing.T, wsURL string) (*adapter, *brokerPeer, cont
 
 	a := newAdapter()
 	adapterSide, brokerSide := net.Pipe()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
@@ -449,7 +449,7 @@ func TestToolAttach_WaitsUntilThisSessionsIdentityIsSettled(t *testing.T) {
 func unresolvedRecoverTestAdapter(t *testing.T) (*adapter, *brokerPeer, context.Context) {
 	t.Helper()
 	a, broker, ctx := recoverTestAdapter(t, "")
-	a.prepareSessionRecoverForConn(ctx, a.currentConn())
+	a.prepareSessionRecoverForConn(ctx, a.CurrentConn())
 	return a, broker, ctx
 }
 
@@ -518,7 +518,7 @@ func TestToolAttach_ExplicitTargetWaitsPastBareBudgetUntilIdentitySettles(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.onAttached(attachedRaw)
+	a.DispatchAttached(attachedRaw, nil)
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
@@ -542,7 +542,7 @@ func TestSessionRecover_ReRegistersOnAFreshBrokerConnectionOnly(t *testing.T) {
 	}
 	// Same connection: repeated calls (brokerReader makes one per frame) must not
 	// re-assert the identity.
-	a.ensureSessionRecoverForConn(ctx, a.currentConn())
+	a.ensureSessionRecoverForConn(ctx, a.CurrentConn())
 	if raw, ok := broker.next(t, 300*time.Millisecond); ok {
 		t.Fatalf("recovery re-fired on the SAME broker connection (%s); every inbound frame would re-assert "+
 			"the claim", raw)
@@ -552,9 +552,9 @@ func TestSessionRecover_ReRegistersOnAFreshBrokerConnectionOnly(t *testing.T) {
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
 	fresh := ipc.NewConn(adapterSide)
-	a.bmu.Lock()
-	a.conn = fresh
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = fresh
+	a.ConnMu.Unlock()
 	a.ensureSessionRecoverForConn(ctx, fresh)
 
 	raw, ok := newBrokerPeer(brokerSide).next(t, 5*time.Second)
@@ -691,7 +691,7 @@ func TestSupersededRecoveryCannotSettleReplacementEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.dispatchRecoverSessionResult(newConn, resp)
+	a.DispatchRecovered(resp)
 	select {
 	case <-newEpoch.gate:
 	case <-time.After(time.Second):
@@ -724,49 +724,21 @@ func TestRecoverResponseWaitersAreConnectionBound(t *testing.T) {
 		t.Fatalf("current recovery did not reach conn2: %s", raw)
 	}
 
-	// Install a stale connection's waiter AFTER conn2's waiter. Recover responses
-	// have no request id, so an unkeyed singleton would now send conn2's response
-	// to this stale waiter and leave conn2 parked until its eight-second timeout.
-	staleCtx, cancelStale := context.WithCancel(context.Background())
-	staleDone := make(chan struct{})
-	go func() {
-		defer close(staleDone)
-		a.fireRecover(staleCtx, staleConn, "thread-stale", "/w/proj")
-	}()
-	deadline := time.Now().Add(time.Second)
-	for {
-		a.rsmu.Lock()
-		staleInstalled := a.rsPending[staleConn] != nil
-		currentInstalled := a.rsPending[newConn] != nil
-		a.rsmu.Unlock()
-		if staleInstalled && currentInstalled {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("both connection-bound recover waiters were not installed")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	// A stale recovery that starts to ask AFTER conn2's. Recover responses have no
+	// request id, so a waiter for a request that conn2 never got would take conn2's
+	// response and leave conn2 parked until its eight-second timeout.
+	_ = staleConn.Close() // as the reconnect does
+	a.fireRecover(ctx, staleConn, "thread-stale", "/w/proj")
 
 	resp, err := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.dispatchRecoverSessionResult(newConn, resp)
+	a.DispatchRecovered(resp)
 	select {
 	case <-newEpoch.gate:
 	case <-time.After(time.Second):
 		t.Fatal("conn2 response was stolen by a stale connection's waiter")
-	}
-
-	cancelStale()
-	if _, err := ipc.NewConn(staleBrokerConn).ReadFrame(); err != nil {
-		t.Fatalf("release stale recover write: %v", err)
-	}
-	select {
-	case <-staleDone:
-	case <-time.After(time.Second):
-		t.Fatal("stale recovery did not unwind after cancellation")
 	}
 }
 
@@ -805,7 +777,7 @@ func TestAwaitIdentityEpochFollowsReplacementAndReturnsItsConn(t *testing.T) {
 
 func TestPreparedConnectionBlocksAttachBeforeRecoveryStarts(t *testing.T) {
 	a, broker, ctx := recoverTestAdapter(t, "")
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	epoch := a.prepareSessionRecoverForConn(ctx, conn)
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() {
@@ -825,7 +797,7 @@ func TestPreparedConnectionBlocksAttachBeforeRecoveryStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.onAttached(attachedRaw)
+	a.DispatchAttached(attachedRaw, nil)
 	select {
 	case <-done:
 	case <-time.After(time.Second):

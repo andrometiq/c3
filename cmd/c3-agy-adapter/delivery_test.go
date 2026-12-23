@@ -24,7 +24,7 @@ func TestDeliveryNegotiation_HelloPin0AndRegisterUpgradeWithoutReconnect(t *test
 
 	a := newAdapter()
 	a.mcpReady.Store(true)
-	a.publishBrokerConnection(aConn)
+	a.PublishConn(aConn)
 	a.pushFn = func(_ context.Context, _ pushEndpoint, _ string) error { return nil }
 
 	frames := make(chan []byte, 4)
@@ -92,7 +92,7 @@ func TestDeliveryNegotiation_HelloPin0AndRegisterUpgradeWithoutReconnect(t *test
 	if !resp.OK || !resp.Upgraded {
 		t.Fatalf("expected OK + Upgraded via delivery_report, got %+v", resp)
 	}
-	if a.currentConn() != aConn {
+	if a.CurrentConn() != aConn {
 		t.Fatal("negotiated register should not close/replace broker connection")
 	}
 
@@ -125,8 +125,8 @@ func TestNegotiatedDeliver_ConfirmsAndHandlesFailure(t *testing.T) {
 
 		a := newAdapter()
 		a.mcpReady.Store(true)
-		a.publishBrokerConnection(aConn)
-		a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+		a.PublishConn(aConn)
+		commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 		a.deliveryAccepted.Store(true)
 		a.push = pushEndpoint{lsAddress: "127.0.0.1:46323", csrfToken: "tok", conversationID: "conv-d1"}
 		a.transcriptPath = tpath
@@ -178,8 +178,8 @@ func TestNegotiatedDeliver_ConfirmsAndHandlesFailure(t *testing.T) {
 
 		a := newAdapter()
 		a.mcpReady.Store(true)
-		a.publishBrokerConnection(aConn)
-		a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+		a.PublishConn(aConn)
+		commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 		a.deliveryAccepted.Store(true)
 		a.push = pushEndpoint{lsAddress: "127.0.0.1:46323", csrfToken: "tok", conversationID: "conv-d2"}
 		a.pushFn = func(_ context.Context, _ pushEndpoint, _ string) error {

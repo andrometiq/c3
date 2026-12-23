@@ -28,7 +28,7 @@ func TestFetchReceiptBrokerAdapterToolResult(t *testing.T) {
 	a.deliveryHostInitialized.Store(true)
 	client, server := net.Pipe()
 	t.Cleanup(func() { client.Close() })
-	a.conn = ipc.NewConn(client)
+	a.Conn = ipc.NewConn(client)
 	go b.HandleConn(server)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.runCtx = ctx

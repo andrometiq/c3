@@ -697,7 +697,7 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 			log.Printf("agy: push now armed — published live delivery_report without reconnect")
 		}
 	} else if a.helloCannotRender.Load() && a.mcpInitialized() {
-		if conn := a.currentConn(); conn != nil {
+		if conn := a.CurrentConn(); conn != nil {
 			log.Printf("agy: push now armed — reconnecting broker to upgrade from pull-only to live push")
 			_ = conn.Close()
 			deadline := time.Now().Add(pushUpgradeTimeout)
@@ -705,7 +705,7 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 			defer tick.Stop()
 		waitUpgrade:
 			for time.Now().Before(deadline) {
-				if !a.helloCannotRender.Load() && a.currentConn() != nil {
+				if !a.helloCannotRender.Load() && a.CurrentConn() != nil {
 					upgraded = true
 					break
 				}
@@ -828,15 +828,11 @@ func (a *adapter) handlePopUI(ctx context.Context, req pushRegisterReq) (pushReg
 	// If PreInvocation was the first signal to learn this conversation (before
 	// presenceWatchLoop's 2-poll debounce), wait briefly for the newly spawned
 	// recovery RPC to settle so registerNudgePending is visible on Turn 1.
-	if !a.pushArmed() && !a.holdsRoute() && a.recoverStarted.Load() {
-		if epoch := a.currentIdentityEpoch(); epoch != nil && epoch.gate != nil {
-			timer := time.NewTimer(preInvRecoverWait)
-			select {
-			case <-epoch.gate:
-			case <-timer.C:
-			case <-ctx.Done():
-			}
-			timer.Stop()
+	if !a.pushArmed() && !a.holdsRoute() && a.RecoverStarted.Load() {
+		select {
+		case <-a.CurrentEpoch().Gate:
+		case <-time.After(preInvRecoverWait):
+		case <-ctx.Done():
 		}
 	}
 
@@ -1153,7 +1149,7 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 			req.msg.Inbound.MessageID)
 		return
 	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
+	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
 		log.Printf("agy: inbound_delivered skipped: broker protocol outside compatibility window — line stays queued")
 		return
 	}

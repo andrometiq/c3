@@ -64,13 +64,13 @@ func adapterWithConn(t *testing.T) (*adapter, *ipc.Conn) {
 	}
 	a.notifyTx = tx
 
-	// Broker socket pair: the adapter writes the delivered-ack to a.conn; the test
+	// Broker socket pair: the adapter writes the delivered-ack to a.Conn; the test
 	// reads it from the peer.
 	peerSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { peerSide.Close(); brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(brokerSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(brokerSide)
+	a.ConnMu.Unlock()
 	return a, ipc.NewConn(peerSide)
 }
 
@@ -149,9 +149,9 @@ func TestHandleInbound_PendingDecoratesPushWithNudge(t *testing.T) {
 	// Broker socket pair so the post-push delivered-ack write has somewhere to go.
 	peerSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { peerSide.Close(); brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(brokerSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(brokerSide)
+	a.ConnMu.Unlock()
 	// Drain the broker side so the ack write doesn't block on the pipe.
 	go func() {
 		c := ipc.NewConn(peerSide)

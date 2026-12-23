@@ -34,7 +34,7 @@ func TestFetchReceipt_TranscriptFullConfirmationAndPartialLineSafety(t *testing.
 
 	a := newAdapter()
 	a.mcpReady.Store(true)
-	a.publishBrokerConnection(aConn)
+	a.PublishConn(aConn)
 	a.transcriptPath = compactPath
 
 	if got := a.fetchTranscriptPath(); got != fullPath {
@@ -179,8 +179,8 @@ func TestConversationSwitchNotifiesBroker(t *testing.T) {
 
 	a := newAdapter()
 	a.runCtx = ctx
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.convID = "conv-old"
 	go a.brokerReader(ctx)
 

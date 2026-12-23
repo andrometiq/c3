@@ -10,6 +10,15 @@ import (
 	"os"
 )
 
+// PID returns the process at the other end of conn, or 0 when the kernel can't tell.
+func PID(conn net.Conn) int {
+	pid, _, err := Peer(conn)
+	if err != nil {
+		return 0
+	}
+	return pid
+}
+
 // Peer returns the pid and uid of the process that connected conn, a Unix socket.
 // It reads the connected descriptor, not the socket's path, so a substituted path
 // can't pass.

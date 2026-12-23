@@ -113,8 +113,8 @@ func newLateLearnAdapter(t *testing.T) (*adapter, *recoveryBroker, context.Cance
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
 	conn := ipc.NewConn(adapterSide)
-	a.publishBrokerConnection(conn)
-	a.commitBrokerHello(conn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(conn)
+	commitHello(a, conn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 
 	b := &recoveryBroker{frames: make(chan []byte, 8)}
 	peer := ipc.NewConn(brokerSide)
@@ -172,7 +172,7 @@ func TestLateLearnedConversationReclaimsItsTopic(t *testing.T) {
 		Channel: "telegram", ChatID: -100, TopicID: &topic,
 		Routes: []ipc.RouteRef{{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "agy-topic"}},
 	})
-	a.dispatchRecoverSessionResult(raw)
+	a.DispatchRecovered(raw)
 	deadline := time.Now().Add(time.Second)
 	for !a.holdsRoute() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -363,7 +363,7 @@ func TestConversationSwitchDropsTheRegisterNudge(t *testing.T) {
 	topic := int64(9)
 	raw, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Recovered: true, Name: "b",
 		Routes: []ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "b"}}})
-	a.dispatchRecoverSessionResult(raw)
+	a.DispatchRecovered(raw)
 	if !a.registerNudgePending.Load() {
 		t.Fatal("recovery of the new conversation did not set the register nudge")
 	}
@@ -372,17 +372,17 @@ func TestConversationSwitchDropsTheRegisterNudge(t *testing.T) {
 // A recovery answer that arrives after the recovery's own wait gave up still
 // installs the routes, and must then also set the register nudge.
 func TestLateRecoveryAnswerSetsTheRegisterNudge(t *testing.T) {
-	a := newAdapter()
+	a := recoverAndLeave(t, "conv", func(*adapter) {})
 	topic := int64(7)
 	raw, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Recovered: true, Name: "t",
 		Routes: []ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}})
-	a.dispatchRecoverSessionResult(raw) // nobody waiting any more
+	a.DispatchRecovered(raw) // nobody waiting any more
 	if !a.holdsRoute() || !a.registerNudgePending.Load() {
 		t.Fatalf("late recovery: holdsRoute=%v nudge=%v, want both", a.holdsRoute(), a.registerNudgePending.Load())
 	}
-	b := newAdapter()
+	b := recoverAndLeave(t, "conv", func(*adapter) {})
 	raw, _ = json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Recovered: false})
-	b.dispatchRecoverSessionResult(raw)
+	b.DispatchRecovered(raw)
 	if b.registerNudgePending.Load() {
 		t.Fatal("an unrecovered answer set the register nudge")
 	}

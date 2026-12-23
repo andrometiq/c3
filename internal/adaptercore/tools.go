@@ -36,7 +36,7 @@ func (s *Session) CallTool(ctx context.Context, conn *ipc.Conn, name string, arg
 	select {
 	case <-ctx.Done():
 		return s.noAnswer("canceled")
-	case <-time.After(120 * time.Second):
+	case <-time.After(callTimeout):
 		return s.noAnswer(name + " timeout")
 	case res := <-ch:
 		if res.Error != nil && (res.ID == "" || res.Error.Code == ipc.CodeNoAnswer) { // without an id it isn't the broker's: WakePendingWithErr
@@ -49,35 +49,38 @@ func (s *Session) CallTool(ctx context.Context, conn *ipc.Conn, name string, arg
 	}
 }
 
+// callTimeout bounds the wait for the broker's answer to a tool, an attach included.
+const callTimeout = 120 * time.Second
+
 // Attach sends req and waits for the answer: the attached frame, which may
-// itself refuse, or the result of a call that got none. A zero timeout waits as
-// long as the caller does.
-func (s *Session) Attach(ctx context.Context, conn *ipc.Conn, req ipc.AttachReq, timeout time.Duration) (ipc.AttachedMsg, *mcp.CallToolResult) {
+// itself refuse, or the result of a call that got none. remember stores the attach
+// to replay after a successful one, under RouteMu and even when the caller has left;
+// a nil remember stores what ResolvedAttachReq picks.
+func (s *Session) Attach(ctx context.Context, conn *ipc.Conn, req ipc.AttachReq, remember func(ipc.AttachedMsg)) (ipc.AttachedMsg, *mcp.CallToolResult) {
 	if conn == nil {
 		return ipc.AttachedMsg{}, s.ToolError("broker reconnecting — retry attach in a moment")
 	}
+	if remember == nil {
+		remember = func(attached ipc.AttachedMsg) { s.RememberAttachLocked(ResolvedAttachReq(req, attached)) }
+	}
 	s.RouteMu.Lock()
 	ch := s.expect("attached")
-	err := conn.WriteJSON(req)
+	err := writeUnderRouteMu(conn, req)
 	if err == nil {
-		s.attachesOlder = s.attachesSent
-		s.attachesSent++
+		s.attachesOlder = len(s.attaches)
+		s.attaches = append(s.attaches, remember)
 	}
 	s.RouteMu.Unlock()
 	if err != nil {
 		s.AbandonPending("attached", ch)
 		return ipc.AttachedMsg{}, s.ToolError("broker write: " + err.Error())
 	}
-	var expired <-chan time.Time
-	if timeout > 0 {
-		expired = time.After(timeout)
-	}
 	// A caller that leaves keeps its entry: the broker may still attach the
 	// session, and that late answer is one that was asked for.
 	select {
 	case <-ctx.Done():
 		return ipc.AttachedMsg{}, s.noAnswer("canceled")
-	case <-expired:
+	case <-time.After(callTimeout):
 		return ipc.AttachedMsg{}, s.noAnswer("attach timeout")
 	case res := <-ch:
 		if res.Error != nil { // never the broker's, which refuses in the frame
@@ -127,16 +130,27 @@ func (s *Session) Detach(ctx context.Context, conn *ipc.Conn, brokerProtocol int
 
 // ReleaseAll releases every route at the broker, which does not answer that, and
 // forgets them, with the attach to replay: a reconnect must not claim back a
-// route released on purpose. also forgets, under RouteMu and before the routes
-// go, what a host keeps with them; it may be nil.
-func (s *Session) ReleaseAll(conn *ipc.Conn, also func()) error {
-	if err := conn.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease}); err != nil {
-		return err
-	}
+// route released on purpose. RouteMu is held across the write, so that no replay
+// or answer can bring one back; an answer still to come is void, and its caller is
+// told. alsoLocked forgets, before the routes go, what a host keeps with them; it
+// may be nil.
+func (s *Session) ReleaseAll(conn *ipc.Conn, alsoLocked func()) error {
 	s.RouteMu.Lock()
 	defer s.RouteMu.Unlock()
-	if also != nil {
-		also()
+	if err := writeUnderRouteMu(conn, ipc.ReleaseReq{Op: ipc.OpRelease}); err != nil {
+		return err
+	}
+	s.attachesOlder, s.attachesVoid = 0, len(s.attaches)
+	for _, asked := range s.recoveries {
+		asked.void = true
+	}
+	for _, key := range []string{"attached", "release_result", "set_output_route_result"} {
+		if ch, ok := s.takePending(key); ok {
+			ch <- ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Code: -32000, Message: "every route was released before the answer came"}}
+		}
+	}
+	if alsoLocked != nil {
+		alsoLocked()
 	}
 	s.LastAttach = nil
 	s.ClearRouteStateLocked()

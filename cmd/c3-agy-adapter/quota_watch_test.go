@@ -283,16 +283,16 @@ func TestQuotaAlertTracker_CooldownReAlertAndMixedVersionReset(t *testing.T) {
 	}()
 
 	a := newAdapter()
-	a.publishBrokerConnection(aConn)
+	a.PublishConn(aConn)
 	// Without session_alert:1 capability, adapter must NOT emit OpSessionAlert.
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	t0 := time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)
 	if a.emitQuotaAlert(t0, quotaAlert{Message: "blocked by old broker"}) {
 		t.Fatal("emitted quota alert when broker did not advertise session_alert:1")
 	}
 
 	// Enable session_alert:1 capability.
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{
+	commitHello(a, aConn, ipc.HelloAckMsg{
 		Op:                   ipc.OpHelloAck,
 		ProtocolVersion:      ipc.ProtocolVersion,
 		AcceptedCapabilities: []string{"session_alert:1"},
@@ -341,19 +341,19 @@ func TestQuotaAlertTracker_CooldownReAlertAndMixedVersionReset(t *testing.T) {
 	}
 
 	// 5. Reconnecting to an older broker clears sessionAlertSupported atomically.
-	a.retireBrokerConnection()
+	a.DropConn()
 	if _, ok := a.sessionAlertConn(); ok {
-		t.Fatal("sessionAlertConn remained true after retireBrokerConnection")
+		t.Fatal("sessionAlertConn remained true after DropConn")
 	}
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
 	legacyConn := ipc.NewConn(c1)
-	a.publishBrokerConnection(legacyConn)
+	a.PublishConn(legacyConn)
 	if _, ok := a.sessionAlertConn(); ok {
 		t.Fatal("sessionAlertConn true before hello commit on new conn")
 	}
-	a.commitBrokerHello(legacyConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	commitHello(a, legacyConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	if a.emitQuotaAlert(t0.Add(time.Hour), quotaAlert{Message: "must not reach legacy broker"}) {
 		t.Fatal("emitted quota alert after reconnecting to broker without session_alert:1")
 	}

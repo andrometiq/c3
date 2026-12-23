@@ -53,7 +53,7 @@ func TestAskWaitsItsOwnTimeForTheAnswer(t *testing.T) {
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
 	a := newAdapter()
-	a.conn = ipc.NewConn(adapterSide)
+	a.Conn = ipc.NewConn(adapterSide)
 	go func() {
 		raw, err := ipc.NewConn(brokerSide).ReadFrame()
 		if err != nil {

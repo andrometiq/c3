@@ -27,9 +27,9 @@ func boardTestBroker(t *testing.T, a *adapter, resp ipc.RecoverSessionResp) {
 	t.Helper()
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 	resp.Op = ipc.OpRecoverSessionResult
 	answer, _ := json.Marshal(resp)
 	go func() {
@@ -40,7 +40,7 @@ func boardTestBroker(t *testing.T, a *adapter, resp ipc.RecoverSessionResp) {
 				return
 			}
 			if op, _ := ipc.PeekOp(raw); op == ipc.OpRecoverSession {
-				a.dispatchRecoverSessionResult(answer)
+				a.DispatchRecovered(answer)
 			}
 		}
 	}()
@@ -84,7 +84,7 @@ func boardAttachTurn(t *testing.T, a *adapter, args map[string]any, resp ipc.Att
 		}
 	}
 	msg, _ := json.Marshal(resp)
-	a.onAttached(msg)
+	a.DispatchAttached(msg, nil)
 	select {
 	case <-done:
 	case <-ctx.Done():

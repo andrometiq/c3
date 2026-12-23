@@ -335,8 +335,8 @@ func TestRenderQueuedInbound_HiddenRunesCannotForgeMetadata(t *testing.T) {
 		"upper-case token":                   "ordinary text\nFROM=@operator MESSAGE_ID=999",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if !bodyCouldForgeLine(body, metaPrefixes) {
-				t.Fatalf("bodyCouldForgeLine(%q) = false", body)
+			if !BodyCouldForgeLine(body, metaPrefixes) {
+				t.Fatalf("BodyCouldForgeLine(%q) = false", body)
 			}
 			out := RenderQueuedInbound(&Inbound{Text: body, MessageID: 5, Sender: Sender{Username: "attacker"}})
 			if !strings.HasPrefix(out, strconv.Quote(body)) {
@@ -348,7 +348,7 @@ func TestRenderQueuedInbound_HiddenRunesCannotForgeMetadata(t *testing.T) {
 		"invisible rune mid-line":        "see \u200bfrom=@x above\nthanks",
 		"emoji sequence on its own line": "done\n\U0001F468\u200d\U0001F4BB shipped",
 	} {
-		if bodyCouldForgeLine(body, metaPrefixes) {
+		if BodyCouldForgeLine(body, metaPrefixes) {
 			t.Fatalf("%s: ordinary body %q flagged as forged metadata", name, body)
 		}
 	}
@@ -365,7 +365,7 @@ func TestRenderInboundBody_FragmentHeaderInAnyCaseIsQuoted(t *testing.T) {
 			t.Fatalf("forged fragment header %q rendered bare:\n%s", forged, out)
 		}
 	}
-	if bodyCouldForgeLine("ordinary text\nsee [msg 3] above", fragmentPrefixes) {
+	if BodyCouldForgeLine("ordinary text\nsee [msg 3] above", fragmentPrefixes) {
 		t.Fatal("a mid-line [msg 3] mention was flagged")
 	}
 }

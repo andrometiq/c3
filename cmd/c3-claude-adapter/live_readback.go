@@ -81,7 +81,7 @@ func (a *adapter) resetLiveRoute(publish bool) {
 	if a.initialRenderRoute.State == "" {
 		return
 	} // uninitialised test adapter
-	a.syncLiveConnectionLocked(a.rawConn())
+	a.syncLiveConnectionLocked(a.RawConn())
 	if a.liveCrossSession {
 		// Cross-session is re-probed from channel eligibility on every attach.
 		a.liveGeneration++
@@ -105,7 +105,7 @@ func (a *adapter) resetLiveRoute(publish bool) {
 	}
 	a.renderRoute = route
 	if publish {
-		a.publishLiveRouteLocked(a.currentConn())
+		a.publishLiveRouteLocked(a.CurrentConn())
 	}
 }
 
@@ -130,7 +130,7 @@ func (a *adapter) publishLiveRoute(conn *ipc.Conn, route ipc.RenderRoute) {
 	a.livePublishMu.Lock()
 	defer a.livePublishMu.Unlock()
 	a.liveMu.Lock()
-	current := route == a.renderRoute && conn == a.currentConn()
+	current := route == a.renderRoute && conn == a.CurrentConn()
 	a.liveMu.Unlock()
 	if current {
 		writeLiveFrame(conn, ipc.RenderStateMsg{Op: ipc.OpRenderState, RenderRoute: route})
@@ -215,7 +215,7 @@ func (a *adapter) pushWithReadbackGeneration(ctx context.Context, in ipc.Inbound
 			a.liveMu.Unlock()
 		}
 	}()
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if a.upgrade.quiescing.Load() {
 		return
 	}
@@ -326,7 +326,7 @@ func (a *adapter) pushWithReadbackGeneration(ctx context.Context, in ipc.Inbound
 	defer cancel()
 	if a.notifyTx == nil || a.notifyTx.Notify(writeCtx, "notifications/claude/channel", frame) != nil {
 		a.liveMu.Lock()
-		if generation == a.liveGeneration && conn == a.currentConn() && !a.liveCrossSession && a.crossSession == nil {
+		if generation == a.liveGeneration && conn == a.CurrentConn() && !a.liveCrossSession && a.crossSession == nil {
 			a.downgradeLiveLocked(conn, "live push not confirmed")
 		}
 		a.liveMu.Unlock()
@@ -352,7 +352,7 @@ func (a *adapter) awaitLiveReadback(ctx context.Context, conn *ipc.Conn, generat
 			return
 		}
 		a.liveMu.Lock()
-		current := !a.deliveryAccepted.Load() && generation == a.liveGeneration && conn == a.currentConn()
+		current := !a.deliveryAccepted.Load() && generation == a.liveGeneration && conn == a.CurrentConn()
 		a.liveMu.Unlock()
 		if !current {
 			return
@@ -369,7 +369,7 @@ func (a *adapter) awaitLiveReadback(ctx context.Context, conn *ipc.Conn, generat
 		default:
 		}
 		a.liveMu.Lock()
-		if generation != a.liveGeneration || conn != a.currentConn() {
+		if generation != a.liveGeneration || conn != a.CurrentConn() {
 			a.liveMu.Unlock()
 			return
 		}

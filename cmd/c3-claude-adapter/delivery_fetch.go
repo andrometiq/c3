@@ -57,7 +57,7 @@ func (a *adapter) fetchReceiptAccepted() bool {
 }
 
 func (a *adapter) toolAttemptFetch(ctx context.Context, req *mcp.CallToolRequest, fq ipc.FetchQueueReq) (*mcp.CallToolResult, error) {
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return adaptercore.ErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
 	}
@@ -104,7 +104,7 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, req *mcp.CallToolRequest
 			}
 			observer.token, observer.members = resp.LeaseToken, slices.Clone(resp.Members)
 			a.liveMu.Lock()
-			if conn != a.currentConn() || !a.deliveryFetchAccepted {
+			if conn != a.CurrentConn() || !a.deliveryFetchAccepted {
 				a.liveMu.Unlock()
 				return adaptercore.ErrorResult("broker reconnected during fetch; retry"), nil
 			}
@@ -125,7 +125,7 @@ func (a *adapter) pollFetchReceipts() {
 	a.liveMu.Lock()
 	var reports []*deliveryFetchObserver
 	for token, o := range a.deliveryFetchObservers {
-		if o.conn != a.currentConn() || !time.Now().Before(o.deadline) {
+		if o.conn != a.CurrentConn() || !time.Now().Before(o.deadline) {
 			delete(a.deliveryFetchObservers, token)
 			continue
 		}

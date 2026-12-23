@@ -204,7 +204,7 @@ func TestCodexPullOnlyTransitionDuringHelloIsNotLost(t *testing.T) {
 	t.Setenv("C3_CODEX_THREAD_ID", "pinned")
 	a, peer := adapterWithBrokerConn(t)
 	frames := renderFrames(peer)
-	a.connHelloPending = true
+	a.HelloPending = a.Conn
 	done := make(chan error, 1)
 	go func() { done <- a.hello() }()
 	select {

@@ -135,9 +135,9 @@ func TestFetchReceiptToolObservationAndReconnect(t *testing.T) {
 			if event == "reconnect" {
 				peer, client := net.Pipe()
 				t.Cleanup(func() { peer.Close(); client.Close() })
-				a.bmu.Lock()
-				a.conn = ipc.NewConn(client)
-				a.bmu.Unlock()
+				a.ConnMu.Lock()
+				a.Conn = ipc.NewConn(client)
+				a.ConnMu.Unlock()
 			}
 			if event == "expired" {
 				a.deliveryFetchObservers[resp.LeaseToken].deadline = time.Now().Add(-time.Second)
@@ -174,7 +174,7 @@ func TestDeliveryAcceptanceConfirmationWire(t *testing.T) {
 	a, _, frames, _ := negotiatedAdapter(t)
 	ack := &ipc.DeliveryAcceptance{Version: 1, Modes: []string{"future", "fetch_receipt", "channel"}}
 	a.acceptDelivery(a.deliveryOffer(), ack)
-	if err := a.confirmDeliveryAcceptance(a.currentConn(), ack); err != nil {
+	if err := a.confirmDeliveryAcceptance(a.CurrentConn(), ack); err != nil {
 		t.Fatal(err)
 	}
 	raw := nextLiveFrame(t, frames)

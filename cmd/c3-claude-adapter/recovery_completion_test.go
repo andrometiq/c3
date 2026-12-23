@@ -33,9 +33,9 @@ func newRecoveryBroker(t *testing.T, a *adapter) *recoveryBroker {
 	t.Helper()
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 
 	b := &recoveryBroker{frames: make(chan []byte, 8)}
 	peer := ipc.NewConn(brokerSide)
@@ -74,7 +74,7 @@ func answerRecover(t *testing.T, a *adapter) {
 	if err != nil {
 		t.Fatalf("marshal recover resp: %v", err)
 	}
-	a.dispatchRecoverSessionResult(raw)
+	a.DispatchRecovered(raw)
 }
 
 func recoveryTestEntry() sessionhandoff.Entry {
@@ -157,7 +157,7 @@ func TestFirstToolsCall_IsHeldUntilRecoveryFinishesNotUntilItStarts(t *testing.T
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 	go a.fireRecover(ctx, recoveryTestEntry())
 	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("recovery never reached the broker (op=%q ok=%v), so this test cannot prove anything", op, ok)
@@ -232,8 +232,8 @@ func TestFireRecover_ASendThatNeverHappenedMustNotWedgeTheSession(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	a.recoverStarted.Store(true)
-	a.fireRecover(ctx, recoveryTestEntry()) // returns at once: currentConn() == nil
+	a.RecoverStarted.Store(true)
+	a.fireRecover(ctx, recoveryTestEntry()) // returns at once: CurrentConn() == nil
 
 	if a.recoverFired.Load() {
 		t.Fatal("the recovery sent NOTHING (no broker connection) yet left the once-per-connection flag set: " +
@@ -262,7 +262,7 @@ func TestFireRecover_SettlesIdentityEvenWhenItCannotSend(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 	a.fireRecover(ctx, recoveryTestEntry())
 
 	settled := make(chan struct{})
@@ -316,7 +316,7 @@ func TestAwaitIdentitySettled_GivingUpIsAnAnswerAndIsPaidOnlyOnce(t *testing.T) 
 	defer cancel()
 
 	// A recovery that is never answered: the gate can only close by giving up.
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 	go a.fireRecover(ctx, recoveryTestEntry())
 	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("recovery never reached the broker (op=%q ok=%v)", op, ok)

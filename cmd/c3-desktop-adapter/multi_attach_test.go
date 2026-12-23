@@ -91,8 +91,8 @@ func TestOutputToolSetsRoute(t *testing.T) {
 	defer left.Close()
 	defer right.Close()
 	a := newAdapter()
-	a.conn = ipc.NewConn(left)
-	a.brokerVersion.Store(int64(ipc.ProtocolVersion))
+	a.Conn = ipc.NewConn(left)
+	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
 	peer := ipc.NewConn(right)
 	topicID := int64(281)
 	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}

@@ -502,14 +502,11 @@ func TestCrossSessionChannelFirstOnReconnect(t *testing.T) {
 		hellos <- hello
 		_ = peer.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck})
 	}()
-	a.connectBrokerFn = func() error {
-		a.bmu.Lock()
-		a.conn = ipc.NewConn(client)
-		a.helloPending = true
-		a.bmu.Unlock()
+	a.Dial = func() error {
+		a.PublishConn(ipc.NewConn(client))
 		return nil
 	}
-	if err := a.reconnectBroker(); err != nil {
+	if err := a.reconnectBroker(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	hello := <-hellos

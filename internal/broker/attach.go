@@ -649,17 +649,21 @@ func (b *Broker) attachWeb(conn *ipc.Conn, stub *Stub, steal, replay, add bool) 
 		return
 	}
 	b.recordSessionAttachment(stub)
-	frontOrigin := b.webChatFrontOrigin()
-	var delivery webLoginDelivery
-	var linkErr error
-	if frontOrigin == "" { // behind the front the owner is already signed in
-		delivery, linkErr = b.sendWebLoginLink(stub, "attach web", true, true)
+	var notice string
+	if !replay { // nobody asked for a link, or reads the answer
+		frontOrigin := b.webChatFrontOrigin()
+		var delivery webLoginDelivery
+		var linkErr error
+		if frontOrigin == "" { // behind the front the owner is already signed in
+			delivery, linkErr = b.sendWebLoginLink(stub, "attach web", true, true)
+		}
+		notice = webAttachGuidance(delivery, linkErr, b.webTLSEnabled(), frontOrigin)
 	}
 	_ = conn.WriteJSON(b.withRouteSet(stub, b.withBacklog(key, ipc.AttachedMsg{
 		Op: ipc.OpAttached, OK: true, Status: ipc.AttachStatusOK,
 		Channel: "web", ChatID: key.ChatID, Name: "web",
 		Capabilities: b.capsForChannel("web"),
-		Notice:       webAttachGuidance(delivery, linkErr, b.webTLSEnabled(), frontOrigin),
+		Notice:       notice,
 	})))
 }
 
@@ -744,8 +748,9 @@ func (b *Broker) attachDM(conn *ipc.Conn, stub *Stub, chanName string, steal, re
 }
 
 // attachByTopicID validates a topic id against the channel (cheap typing
-// action) and, if valid, claims it. Adds to topics registry as `topic-<n>`
-// if not already known. Persists cwd mapping if cwd is provided.
+// action; not for a replay of a listed topic) and, if valid, claims it. Adds to
+// topics registry as `topic-<n>` if not already known. Persists cwd mapping if
+// cwd is provided.
 //
 // chatID is an OPTIONAL fail-closed cross-check (0 = skip): when non-zero it must
 // equal the chat the named group resolves to, or the attach is refused — this
@@ -788,12 +793,17 @@ func (b *Broker) attachByTopicID(conn *ipc.Conn, stub *Stub, chanName string, ch
 		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: false, Err: err.Error()})
 		return
 	}
-	if err := ch.ValidateTopic(gCfg.ChatID, topicID); err != nil {
-		_ = conn.WriteJSON(ipc.AttachedMsg{
-			Op: ipc.OpAttached, OK: false,
-			Err: fmt.Sprintf("attach --topic=%d: %v", topicID, err),
-		})
-		return
+	// A replay of a listed topic skips the check: nobody would repeat it, so a chat
+	// that does not answer right after a restart would cost the session its topic.
+	_, listed := b.Mappings().LookupTopicByID(chanName, gCfg.ChatID, topicID)
+	if !replay || !listed {
+		if err := ch.ValidateTopic(gCfg.ChatID, topicID); err != nil {
+			_ = conn.WriteJSON(ipc.AttachedMsg{
+				Op: ipc.OpAttached, OK: false,
+				Err: fmt.Sprintf("attach --topic=%d: %v", topicID, err),
+			})
+			return
+		}
 	}
 
 	// Register topic in registry if absent. Check-then-upsert under the
@@ -1000,9 +1010,10 @@ func (b *Broker) heldByDifferentLiveSession(key RouteKey, stub *Stub) (*Stub, bo
 //
 // Switch mode preserves the legacy invariant by claiming the new route first
 // and releasing every other held route but boards only after success. Add mode
-// keeps prior channels, refuses a second route on the same channel, and makes
-// the new route output. A board is always added, one of many, and becomes
-// output only when the session held nothing.
+// keeps prior channels, refuses a second route on the same channel (and the one
+// already held, unless a replay asks for it), and makes the new route output. A
+// board is always added, one of many, and becomes output only when the session
+// held nothing.
 //
 // steal=true: the user has confirmed displacement of any existing holder.
 // Force-release first, then claim. Only this path can evict a live PID's
@@ -1010,8 +1021,8 @@ func (b *Broker) heldByDifferentLiveSession(key RouteKey, stub *Stub) (*Stub, bo
 func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string, steal, replay, add bool) bool {
 	if add && !isBoardRoute(key) {
 		for _, held := range stub.Routes() {
-			if held.Channel != key.Channel {
-				continue
+			if held.Channel != key.Channel || replay && held == key {
+				continue // a reconnect carries the claim over before its replay arrives
 			}
 			if conn != nil {
 				_ = conn.WriteJSON(ipc.AttachedMsg{

@@ -50,20 +50,17 @@ func TestDeliveryStartupHelloBeforeHostInitialized(t *testing.T) {
 				t.Fatal(err)
 			}
 			var dials atomic.Int32
-			a.connectBrokerFn = func() error {
+			a.Dial = func() error {
 				client, server := net.Pipe()
 				t.Cleanup(func() { client.Close() })
 				go b.HandleConn(server)
-				a.bmu.Lock()
-				a.conn = ipc.NewConn(client)
-				a.helloPending = true
-				a.bmu.Unlock()
+				a.PublishConn(ipc.NewConn(client))
 				dials.Add(1)
 				return nil
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			a.runCtx = ctx
-			if err := a.connectBrokerFn(); err != nil {
+			if err := a.Dial(); err != nil {
 				t.Fatal(err)
 			}
 			if err := a.hello(); err != nil {
@@ -86,7 +83,7 @@ func TestDeliveryStartupHelloBeforeHostInitialized(t *testing.T) {
 			go func() { a.brokerReader(ctx); close(done) }()
 			t.Cleanup(func() {
 				cancel()
-				if c := a.rawConn(); c != nil {
+				if c := a.RawConn(); c != nil {
 					c.Close()
 				}
 				select {

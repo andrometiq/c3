@@ -4,6 +4,7 @@ package peercred
 
 import (
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -28,10 +29,13 @@ func TestVerifySameUserAcceptsOwnSocket(t *testing.T) {
 	if err := VerifySameUser(conn); err != nil {
 		t.Fatalf("own socket refused: %v", err)
 	}
+	if pid := PID(conn); pid != os.Getpid() {
+		t.Fatalf("the peer is process %d, want this one, %d", pid, os.Getpid())
+	}
 	client, server := net.Pipe()
 	defer client.Close()
 	defer server.Close()
-	if VerifySameUser(client) == nil {
+	if VerifySameUser(client) == nil || PID(client) != 0 {
 		t.Fatal("a non-unix connection was accepted")
 	}
 }

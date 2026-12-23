@@ -101,8 +101,8 @@ func newClaimAdapter(t *testing.T, convID string) (*adapter, *frameSink, chan st
 	a := newAdapter()
 	a.mcpReady.Store(true)
 	a.runCtx = ctx
-	a.publishBrokerConnection(conn)
-	a.commitBrokerHello(conn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(conn)
+	commitHello(a, conn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.deliveryAccepted.Store(true)
 	a.convID = convID
 	a.push = pushEndpoint{lsAddress: "127.0.0.1:46323", csrfToken: "tok", conversationID: convID}
@@ -377,8 +377,8 @@ func TestPreInvocationWaitsForLateLearnRecoveryAndEmitsRegisterNudge(t *testing.
 	a := newAdapter()
 	a.mcpReady.Store(true)
 	a.runCtx = ctx
-	a.publishBrokerConnection(ipc.NewConn(aSide))
-	a.commitBrokerHello(a.rawCurrentConn(), ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(ipc.NewConn(aSide))
+	commitHello(a, a.RawConn(), ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.learnRecoverArmed.Store(true)
 	go a.brokerReader(ctx)
 
@@ -424,23 +424,23 @@ func TestPreInvocationWaitsForLateLearnRecoveryAndEmitsRegisterNudge(t *testing.
 func TestRegisterNudgePending_RespectsPushArmedAndClearsOnRegisterOrRelease(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	a := newAdapter()
-	a.mcpReady.Store(true)
-	a.runCtx = ctx
-	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
-
-	// 1. dispatchRecoverSessionResult must not latch registerNudgePending when live push is already armed.
-	a.pushMu.Lock()
-	a.push = pushEndpoint{lsAddress: "127.0.0.1:1", csrfToken: "tok", conversationID: "conv-1"}
-	a.pushMu.Unlock()
+	// 1. A recovery must not latch registerNudgePending when live push is already armed.
+	a := recoverAndLeave(t, "conv-1", func(a *adapter) {
+		a.mcpReady.Store(true)
+		a.runCtx = ctx
+		a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
+		a.pushMu.Lock()
+		a.push = pushEndpoint{lsAddress: "127.0.0.1:1", csrfToken: "tok", conversationID: "conv-1"}
+		a.pushMu.Unlock()
+	})
 	tid := int64(101)
 	rawRec, _ := json.Marshal(ipc.RecoverSessionResp{
 		Op: ipc.OpRecoverSessionResult, Recovered: true,
 		Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "alpha", Group: "main",
 	})
-	a.dispatchRecoverSessionResult(rawRec)
-	if a.registerNudgePending.Load() {
-		t.Fatal("dispatchRecoverSessionResult latched registerNudgePending even though push was already armed")
+	a.DispatchRecovered(rawRec)
+	if !a.holdsRoute() || a.registerNudgePending.Load() {
+		t.Fatal("the recovery latched registerNudgePending even though push was already armed")
 	}
 
 	// 2. applyPushRegistration clears a stale registerNudgePending.

@@ -243,13 +243,12 @@ func attach(ctx context.Context, thread agentThread, args map[string]any) *mcp.C
 	// The broker attaches the thread whether the agent waits or not, and Attached has to follow.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attachLimit)
 	defer cancel()
-	attached, failed := session.Attach(ctx, thread.Conn(), request, 0)
+	attached, failed := session.Attach(ctx, thread.Conn(), request, nil)
 	if failed != nil {
 		return failed
 	}
 	note := ""
 	if attached.OK {
-		session.RememberAttach(adaptercore.ResolvedAttachReq(request, attached))
 		note = thread.Attached(ctx, attached)
 	}
 	return adaptercore.TextResult(adaptercore.AttachText(attached, note, "", attached.Channel)) // reply's description has the sheet

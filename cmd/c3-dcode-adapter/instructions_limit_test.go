@@ -28,7 +28,9 @@ func TestInstructionsLeadWithTheFormatRuleAndFit(t *testing.T) {
 		"no mapping":    {Capabilities: &telegramCaps, NoMapping: true},
 		"web, no topic": {Capabilities: &webCaps, NoMapping: true},
 	} {
-		out := (&adapter{helloAck: ack}).buildInstructions()
+		a := &adapter{}
+		a.HelloAck = ack
+		out := a.buildInstructions()
 		if !strings.HasPrefix(out, mode.FormatRule) {
 			t.Errorf("%s: instructions start with %.80q; want the format rule", name, out)
 		}

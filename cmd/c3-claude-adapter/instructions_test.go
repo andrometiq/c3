@@ -9,7 +9,8 @@ import (
 
 func TestBuildInstructions_NoConfig(t *testing.T) {
 	isolateAdapterTest(t)
-	a := &adapter{helloAck: ipc.HelloAckMsg{NoConfig: true}}
+	a := &adapter{}
+	a.HelloAck = ipc.HelloAckMsg{NoConfig: true}
 	out := a.buildInstructions()
 	if !strings.Contains(out, "/c3:setup") {
 		t.Fatalf("NoConfig head missing setup hint: %q", out)
@@ -18,7 +19,8 @@ func TestBuildInstructions_NoConfig(t *testing.T) {
 
 func TestBuildInstructions_Default(t *testing.T) {
 	isolateAdapterTest(t)
-	a := &adapter{helloAck: ipc.HelloAckMsg{}}
+	a := &adapter{}
+	a.HelloAck = ipc.HelloAckMsg{}
 	out := a.buildInstructions()
 	if !strings.Contains(out, "Use the `attach` tool") {
 		t.Fatalf("default head missing attach hint: %q", out)
@@ -35,7 +37,7 @@ func TestBuildInstructions_Default(t *testing.T) {
 // once more when the Read still prompts, then tell the user rather than loop.
 func TestBuildInstructions_SayHowToViewAnAttachment(t *testing.T) {
 	isolateAdapterTest(t)
-	out := (&adapter{helloAck: ipc.HelloAckMsg{}}).buildInstructions()
+	out := (&adapter{}).buildInstructions()
 	for _, want := range []string{"`download_attachment` with the file_id, then `Read` the exact path it returns",
 		"pre-approves that Read for this session and its subagents", "download once more",
 		"then tell the user it needs their approval"} {

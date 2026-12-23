@@ -16,12 +16,7 @@ import (
 // These tests pin ONE rule, the one the recover path kept getting wrong:
 // identity must be SETTLED before anything that depends on it is answered. An
 // attach is answered FROM this session's identity, so it must not be answered
-// while the recovery that establishes that identity is still in flight — and
-// "in flight" is not what `recoverFired` records. recoverFired records ENTRY
-// into fireRecover; toolAttach called fireRecover and went straight on to write
-// the attach, and a fireRecover that entered and then returned without sending
-// anything left the flag set forever, so every later attach was answered with no
-// identity at all.
+// while the recovery that establishes that identity is still in flight.
 
 const recoveryTestSID = "conv-recovery"
 
@@ -41,9 +36,9 @@ func newRecoveryAdapter(t *testing.T) (*adapter, *recoveryBroker) {
 
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 
 	b := &recoveryBroker{frames: make(chan []byte, 8)}
 	peer := ipc.NewConn(brokerSide)
@@ -57,6 +52,22 @@ func newRecoveryAdapter(t *testing.T) (*adapter, *recoveryBroker) {
 		}
 	}()
 	return a, b
+}
+
+// recoverAndLeave asks for a recovery and gives up on it before the answer.
+func recoverAndLeave(t *testing.T, stableID string, prepare func(*adapter)) *adapter {
+	t.Helper()
+	a, broker := newRecoveryAdapter(t)
+	prepare(a)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.fireRecover(ctx, stableID, "/work"); close(done) }()
+	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
+		t.Fatalf("no recovery was asked for (op=%q ok=%v)", op, ok)
+	}
+	cancel()
+	<-done
+	return a
 }
 
 // nextOp returns the op of the next frame, or ("", false) if none arrives in d.
@@ -82,7 +93,7 @@ func answerRecover(t *testing.T, a *adapter) {
 	if err != nil {
 		t.Fatalf("marshal recover resp: %v", err)
 	}
-	a.dispatchRecoverSessionResult(raw)
+	a.DispatchRecovered(raw)
 }
 
 // newRecoveryAttachReq builds the attach tool call.
@@ -174,15 +185,15 @@ func TestFireRecover_ASendThatNeverHappenedMustNotWedgeTheSession(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	a.bmu.Lock()
-	live := a.conn
-	a.conn = nil // the broker connection is down at the moment of the attempt
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	live := a.Conn
+	a.Conn = nil // the broker connection is down at the moment of the attempt
+	a.ConnMu.Unlock()
 
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 	a.fireRecover(ctx, recoveryTestSID, t.TempDir()) // returns at once: nothing sent
 
-	if a.currentIdentityEpoch().recoverFired.Load() {
+	if a.CurrentEpoch().Asked.Load() {
 		t.Fatal("the recovery sent NOTHING (no broker connection) yet left the once-per-connection flag set: " +
 			"every later attempt short-circuits on a recovery that never happened, the broker never learns this " +
 			"session's stable id, and every subsequent attach is answered with no identity")
@@ -190,9 +201,9 @@ func TestFireRecover_ASendThatNeverHappenedMustNotWedgeTheSession(t *testing.T) 
 
 	// Prove the consequence, not just the flag: a later attempt must actually
 	// reach the broker once the connection is back.
-	a.bmu.Lock()
-	a.conn = live
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = live
+	a.ConnMu.Unlock()
 	go a.fireRecover(ctx, recoveryTestSID, t.TempDir())
 	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("the retry never reached the broker (op=%q ok=%v): this session can never be registered, so "+
@@ -210,78 +221,37 @@ func TestFireRecover_SettlesIdentityEvenWhenItCannotSend(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	a.bmu.Lock()
-	a.conn = nil
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = nil
+	a.ConnMu.Unlock()
 
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 	a.fireRecover(ctx, recoveryTestSID, t.TempDir())
 
 	settled := make(chan struct{})
 	go func() {
 		defer close(settled)
-		_ = a.awaitIdentitySettled(ctx, false)
+		_, _ = a.AwaitIdentity(ctx, false)
 	}()
 	select {
 	case <-settled:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("a recovery that failed without sending never settled the identity question: every attach now "+
-			"blocks for the full %v settle budget before proceeding anyway", recoverSettleBudget)
-	}
-}
-
-// A session that never started a recovery has nothing to wait for. Waiting
-// anyway would stall the attach of every session with no Antigravity
-// conversation id for the full settle budget on an answer nobody will give.
-func TestAwaitIdentitySettled_DoesNotWaitWhenNoRecoveryWasEverStarted(t *testing.T) {
-	a, _ := newRecoveryAdapter(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = a.awaitIdentitySettled(ctx, false)
-	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatalf("a session that never started a recovery still waited on the identity gate: every attach would "+
-			"stall for up to %v on an answer that is never coming", recoverSettleBudget)
+			"blocks for the full %v settle budget before proceeding anyway", 10*time.Second)
 	}
 }
 
 func unresolvedIdentityAdapter(t *testing.T) (*adapter, *recoveryBroker) {
 	t.Helper()
 	a, broker := newRecoveryAdapter(t)
-	a.recoverStarted.Store(true)
-	a.currentIdentityEpoch().recoverFired.Store(true)
+	a.RecoverStarted.Store(true)
+	a.CurrentEpoch().Asked.Store(true)
 	return a, broker
 }
 
-func TestToolAttach_CanceledIdentityWaitWritesNoAttach(t *testing.T) {
-	a, broker := unresolvedIdentityAdapter(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	result, err := a.toolAttach(ctx, newRecoveryAttachReq(t, map[string]any{"name": "other-topic"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.IsError {
-		t.Fatalf("canceled identity wait returned success: %+v", result)
-	}
-	if op, ok := broker.nextOp(t, 100*time.Millisecond); ok {
-		t.Fatalf("a canceled identity wait still wrote a %q broker frame", op)
-	}
-}
-
 func TestToolAttach_BareIdentityTimeoutRefusesWithoutBrokerWrite(t *testing.T) {
-	prev := recoverSettleBudget
-	recoverSettleBudget = 20 * time.Millisecond
-	t.Cleanup(func() { recoverSettleBudget = prev })
-
 	a, broker := unresolvedIdentityAdapter(t)
+	a.RecoverTimeout = 16 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
 
@@ -301,47 +271,17 @@ func TestToolAttach_BareIdentityTimeoutRefusesWithoutBrokerWrite(t *testing.T) {
 	}
 }
 
-func TestToolAttach_ExplicitTargetWaitsPastBareBudgetUntilIdentitySettles(t *testing.T) {
-	prev := recoverSettleBudget
-	recoverSettleBudget = 20 * time.Millisecond
-	t.Cleanup(func() { recoverSettleBudget = prev })
-
-	a, broker := unresolvedIdentityAdapter(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	attachReq := newRecoveryAttachReq(t, map[string]any{"name": "other-topic"})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = a.toolAttach(ctx, attachReq)
-	}()
-
-	if op, ok := broker.nextOp(t, 100*time.Millisecond); ok {
-		t.Fatalf("an explicit attach overtook unsettled identity after the bare budget with a %q frame", op)
-	}
-	a.markIdentitySettled()
-	if op, ok := broker.nextOp(t, time.Second); !ok || op != ipc.OpAttach {
-		t.Fatalf("explicit attach was not released after identity settled (op=%q ok=%v)", op, ok)
-	}
-	driveAttached(t, a)
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("explicit attach did not return after the broker response")
-	}
-}
-
 func TestReconnectRecoveryRearmsIdentitySettlement(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "session-reconnect")
 	a := newAdapter()
-	old := a.identityGate()
-	a.markIdentitySettled()
+	old := a.CurrentEpoch().Gate
+	a.CurrentEpoch().Settle()
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(c1)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(c1)
+	a.ConnMu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	requestSeen := make(chan struct{})
@@ -349,8 +289,8 @@ func TestReconnectRecoveryRearmsIdentitySettlement(t *testing.T) {
 		_, _ = ipc.NewConn(c2).ReadFrame()
 		close(requestSeen)
 	}()
-	a.refireRecoverOnReconnect(ctx)
-	current := a.identityGate()
+	a.refireRecoverOnReconnect(ctx, a.CurrentEpoch(), "", "")
+	current := a.CurrentEpoch().Gate
 	if old == current {
 		t.Fatal("reconnect recovery reused the permanently closed identity gate")
 	}
@@ -372,45 +312,15 @@ func TestReconnectRecoveryRearmsIdentitySettlement(t *testing.T) {
 	}
 }
 
-func TestAwaitIdentityEpoch_ChasesReconnectInsteadOfReturningOldConnection(t *testing.T) {
-	a := newAdapter()
-	a.recoverStarted.Store(true)
-
-	oldClient, oldPeer := net.Pipe()
-	defer oldClient.Close()
-	defer oldPeer.Close()
-	a.publishBrokerConnection(ipc.NewConn(oldClient))
-	a.markCurrentIdentityEpochReady()
-	old := a.currentIdentityEpoch()
-
-	newClient, newPeer := net.Pipe()
-	defer newClient.Close()
-	defer newPeer.Close()
-	a.publishBrokerConnection(ipc.NewConn(newClient))
-	current := a.currentIdentityEpoch()
-
-	// A waiter already holding old sees its answer after the reconnect. It must
-	// chase current rather than return old and let toolAttach adopt newClient.
-	a.settleIdentity(old)
-	a.settleIdentity(current)
-	got, err := a.awaitIdentityEpoch(context.Background(), false, old)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != current || got.conn != current.conn {
-		t.Fatalf("old waiter returned epoch %+v / conn %p; want current epoch %+v / conn %p", got, got.conn, current, current.conn)
-	}
-}
-
 func TestOldRecoverySettlementCannotCloseReconnectGate(t *testing.T) {
 	a := newAdapter()
 
 	oldClient, oldPeer := net.Pipe()
 	defer oldClient.Close()
 	defer oldPeer.Close()
-	a.publishBrokerConnection(ipc.NewConn(oldClient))
-	a.markCurrentIdentityEpochReady()
-	old := a.currentIdentityEpoch()
+	a.PublishConn(ipc.NewConn(oldClient))
+	a.OpenConn(a.RawConn())
+	old := a.CurrentEpoch()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	requestSeen := make(chan error, 1)
@@ -431,19 +341,19 @@ func TestOldRecoverySettlementCannotCloseReconnectGate(t *testing.T) {
 	newClient, newPeer := net.Pipe()
 	defer newClient.Close()
 	defer newPeer.Close()
-	a.publishBrokerConnection(ipc.NewConn(newClient))
-	current := a.currentIdentityEpoch()
+	a.PublishConn(ipc.NewConn(newClient))
+	current := a.CurrentEpoch()
 
 	// Model the old RecoverSession goroutine returning after the reconnect. Its
 	// deferred settlement must answer only old, leaving current unresolved.
 	cancel()
 	select {
-	case <-old.gate:
+	case <-old.Gate:
 	case <-time.After(time.Second):
 		t.Fatal("old recovery did not settle its own identity gate after cancellation")
 	}
 	select {
-	case <-current.gate:
+	case <-current.Gate:
 		t.Fatal("old recovery settled the new connection's identity gate")
 	default:
 	}
@@ -456,8 +366,8 @@ func TestReconnectRecoveryCannotClaimBeforeHelloAck(t *testing.T) {
 	adapterSide, brokerSide := net.Pipe()
 	defer adapterSide.Close()
 	defer brokerSide.Close()
-	a.publishBrokerConnection(ipc.NewConn(adapterSide))
-	epoch := a.currentIdentityEpoch()
+	a.PublishConn(ipc.NewConn(adapterSide))
+	epoch := a.CurrentEpoch()
 
 	broker := &recoveryBroker{frames: make(chan []byte, 1)}
 	peer := ipc.NewConn(brokerSide)
@@ -470,29 +380,29 @@ func TestReconnectRecoveryCannotClaimBeforeHelloAck(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 	a.fireRecover(ctx, recoveryTestSID, t.TempDir())
 
 	if op, ok := broker.nextOp(t, 100*time.Millisecond); ok {
 		t.Fatalf("reconnect recovery wrote %q before HelloAck", op)
 	}
-	if epoch.recoverFired.Load() {
+	if epoch.Asked.Load() {
 		t.Fatal("pre-Hello recovery claimed the reconnect epoch")
 	}
 	select {
-	case <-epoch.gate:
+	case <-epoch.Gate:
 		t.Fatal("pre-Hello recovery settled the reconnect identity gate")
 	default:
 	}
 
-	a.markCurrentIdentityEpochReady() // models a validated HelloAck
+	a.OpenConn(a.RawConn()) // models a validated HelloAck
 	go a.fireRecover(ctx, recoveryTestSID, t.TempDir())
 	if op, ok := broker.nextOp(t, time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("post-Hello recovery did not register (op=%q ok=%v)", op, ok)
 	}
 	answerRecover(t, a)
 	select {
-	case <-epoch.gate:
+	case <-epoch.Gate:
 	case <-time.After(time.Second):
 		t.Fatal("post-Hello recovery response did not settle the reconnect identity gate")
 	}
@@ -505,7 +415,7 @@ func TestToolForwardCannotWriteBeforeHelloAck(t *testing.T) {
 	defer brokerSide.Close()
 	conn := ipc.NewConn(adapterSide)
 	peer := ipc.NewConn(brokerSide)
-	a.publishBrokerConnection(conn)
+	a.PublishConn(conn)
 
 	helloDone := make(chan error, 1)
 	go func() { helloDone <- a.hello() }()
@@ -569,98 +479,6 @@ func TestToolForwardCannotWriteBeforeHelloAck(t *testing.T) {
 	case <-callDone:
 	case <-time.After(time.Second):
 		t.Fatal("ordinary tool did not return after cancellation")
-	}
-}
-
-func TestHello_OldAckCannotPublishReplacementConnection(t *testing.T) {
-	a := newAdapter()
-	oldAdapter, oldBroker := net.Pipe()
-	newAdapter, newBroker := net.Pipe()
-	t.Cleanup(func() {
-		_ = oldAdapter.Close()
-		_ = oldBroker.Close()
-		_ = newAdapter.Close()
-		_ = newBroker.Close()
-	})
-	oldConn := ipc.NewConn(oldAdapter)
-	newConn := ipc.NewConn(newAdapter)
-	peer := ipc.NewConn(oldBroker)
-	a.helloAck = ipc.HelloAckMsg{ConnID: 99, ProtocolVersion: ipc.ProtocolVersion}
-	a.brokerVersion.Store(int64(ipc.ProtocolVersion))
-	a.publishBrokerConnection(oldConn)
-
-	helloSeen := make(chan struct{})
-	allowAck := make(chan struct{})
-	go func() {
-		_, _ = peer.ReadFrame()
-		close(helloSeen)
-		<-allowAck
-		_ = peer.WriteJSON(ipc.HelloAckMsg{
-			Op: ipc.OpHelloAck, ConnID: 1, ProtocolVersion: ipc.ProtocolVersion + 1,
-		})
-	}()
-	helloDone := make(chan error, 1)
-	go func() { helloDone <- a.hello() }()
-	select {
-	case <-helloSeen:
-	case <-time.After(time.Second):
-		t.Fatal("hello frame was not sent")
-	}
-
-	a.publishBrokerConnection(newConn)
-	close(allowAck)
-	if err := <-helloDone; err == nil {
-		t.Fatal("old connection's HelloAck published its replacement as usable")
-	}
-	if got := a.currentConn(); got != nil {
-		t.Fatalf("replacement connection %p became usable from old connection's HelloAck", got)
-	}
-	if a.helloAck.ConnID != 99 || a.brokerVersion.Load() != int64(ipc.ProtocolVersion) {
-		t.Fatalf("old connection's HelloAck replaced current metadata: ack=%+v version=%d", a.helloAck, a.brokerVersion.Load())
-	}
-}
-
-func TestToolAttachWithoutSessionIDCannotWriteBeforeHelloAck(t *testing.T) {
-	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
-	a := newAdapter()
-	adapterSide, brokerSide := net.Pipe()
-	t.Cleanup(func() {
-		_ = adapterSide.Close()
-		_ = brokerSide.Close()
-	})
-	a.publishBrokerConnection(ipc.NewConn(adapterSide))
-	broker := &recoveryBroker{frames: make(chan []byte, 1)}
-	peer := ipc.NewConn(brokerSide)
-	go func() {
-		if raw, err := peer.ReadFrame(); err == nil {
-			broker.frames <- raw
-		}
-	}()
-
-	type attachResult struct {
-		result *mcp.CallToolResult
-		err    error
-	}
-	req := newRecoveryAttachReq(t, map[string]any{"name": "topic"})
-	done := make(chan attachResult, 1)
-	go func() {
-		result, err := a.toolAttach(context.Background(), req)
-		done <- attachResult{result: result, err: err}
-	}()
-	select {
-	case got := <-done:
-		if got.err != nil {
-			t.Fatal(got.err)
-		}
-		if !got.result.IsError {
-			t.Fatalf("pre-Hello attach returned success: %+v", got.result)
-		}
-	case raw := <-broker.frames:
-		op, _ := ipc.PeekOp(raw)
-		driveAttached(t, a)
-		t.Fatalf("attach without a session id wrote %q before HelloAck", op)
-	case <-time.After(time.Second):
-		t.Fatal("pre-Hello attach did not refuse promptly")
 	}
 }
 

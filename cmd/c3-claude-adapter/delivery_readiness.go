@@ -29,7 +29,7 @@ func (a *adapter) reportDeliveryResult(token string, observer *deliveryObserver)
 	if a.deliveryObservers[token] == observer && observer.result != "" {
 		a.recordDeliveryReceiptOutcome(observer, false)
 	}
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil || a.deliveryObservers[token] != observer || observer.result == "" || observer.reporting {
 		a.liveMu.Unlock()
 		return

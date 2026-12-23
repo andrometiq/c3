@@ -36,7 +36,7 @@ func (a *adapter) codexRenderRoute() ipc.RenderRoute {
 func (a *adapter) publishCodexRenderRoute() {
 	a.renderPublishMu.Lock()
 	defer a.renderPublishMu.Unlock()
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return // hello will carry the state on reconnect
 	}

@@ -63,7 +63,7 @@ func TestResumeSDKSessionEnvironment(t *testing.T) {
 					return
 				}
 				reply, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult})
-				a.dispatchRecoverSessionResult(reply)
+				a.DispatchRecovered(reply)
 			} else {
 				var request ipc.FetchQueueReq
 				if err := json.Unmarshal(raw, &request); err != nil {

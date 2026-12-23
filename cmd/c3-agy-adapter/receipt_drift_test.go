@@ -70,8 +70,8 @@ func TestReceiptDrift_ThreeConsecutivePreInvocationMissesTriggerAndPublish(t *te
 
 	a := newAdapter()
 	a.mcpReady.Store(true)
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.deliveryAccepted.Store(true)
 	a.setReceiptHostVersion("1.9.42")
 
@@ -200,8 +200,8 @@ func TestReceiptDrift_AgentAPIMissNeverIncrementsDrift(t *testing.T) {
 
 	a := newAdapter()
 	a.mcpReady.Store(true)
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.deliveryAccepted.Store(true)
 	a.setReceiptHostVersion("1.9.42")
 	a.transcriptPath = tpath
@@ -262,8 +262,8 @@ func TestReceiptDrift_PreInvocationExecuteDeliverEndToEnd(t *testing.T) {
 
 	a := newAdapter()
 	a.mcpReady.Store(true)
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.deliveryAccepted.Store(true)
 	a.setReceiptHostVersion("1.10.0")
 	a.preInvHookSeen.Store(true)
@@ -327,8 +327,8 @@ func TestReceiptDrift_LegacyRenderStateAndHelloAndSessionReset(t *testing.T) {
 	}()
 
 	a := newAdapter()
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	// Legacy mode: deliveryAccepted == false.
 	a.deliveryMu.Lock()
 	a.receiptDiagnostics = receiptDiagnostics{HostVersion: "1.8.3", FirstRecord: "USER_INPUT", Consecutive: 3, Drift: true}
@@ -350,7 +350,7 @@ func TestReceiptDrift_LegacyRenderStateAndHelloAndSessionReset(t *testing.T) {
 	hSide, hPeer := net.Pipe()
 	defer hSide.Close()
 	defer hPeer.Close()
-	a.publishBrokerConnection(ipc.NewConn(hSide))
+	a.PublishConn(ipc.NewConn(hSide))
 	helloSeen := make(chan ipc.HelloMsg, 1)
 	go func() {
 		peer := ipc.NewConn(hPeer)
@@ -533,8 +533,8 @@ func TestFetchReceiptConfirm_RecordsFirstRecordAndPreservesConsecutive(t *testin
 	}()
 
 	a := newAdapter()
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.setReceiptHostVersion("1.9.5")
 	a.deliveryMu.Lock()
 	a.receiptDiagnostics.Consecutive = 2

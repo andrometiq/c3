@@ -17,10 +17,10 @@ func detachPeer(t *testing.T, a *adapter) *brokerPeer {
 	t.Helper()
 	left, right := net.Pipe()
 	t.Cleanup(func() { left.Close(); right.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(left)
-	a.bmu.Unlock()
-	a.brokerVersion.Store(int64(ipc.ProtocolVersion))
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(left)
+	a.ConnMu.Unlock()
+	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
 	return newBrokerPeer(right)
 }
 
@@ -104,7 +104,7 @@ func TestDetachReconnectForgetsReleasedRoutes(t *testing.T) {
 			}
 			// Replace only the transport: never dial or spawn a real broker.
 			peer = detachPeer(t, a)
-			a.replayLastAttach()
+			a.ReplayAttach(a.CurrentConn())
 			raw, sent := peer.next(t, 30*time.Millisecond)
 			if tc.output == nil {
 				if sent {
@@ -154,7 +154,7 @@ func TestDetachRejectsLateRecoveryState(t *testing.T) {
 	a := newAdapter()
 	peer := detachPeer(t, a)
 	done := make(chan struct{})
-	go func() { a.fireRecover(context.Background(), a.currentConn(), "conversation", "/project"); close(done) }()
+	go func() { a.fireRecover(context.Background(), a.CurrentConn(), "conversation", "/project"); close(done) }()
 	if raw, ok := peer.next(t, time.Second); !ok || frameOp(t, raw) != ipc.OpRecoverSession {
 		t.Fatal("missing recovery")
 	}
@@ -162,7 +162,7 @@ func TestDetachRejectsLateRecoveryState(t *testing.T) {
 	tid := int64(281)
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "released-topic"}
 	raw, _ := json.Marshal(ipc.RecoverSessionResp{Recovered: true, Name: route.Name, ChatID: route.ChatID, TopicID: &tid, Routes: []ipc.RouteRef{route}, Output: &route})
-	a.dispatchRecoverSessionResult(a.currentConn(), raw)
+	a.DispatchRecovered(raw)
 	select {
 	case <-done:
 	case <-time.After(time.Second):
@@ -171,7 +171,7 @@ func TestDetachRejectsLateRecoveryState(t *testing.T) {
 	if a.LastAttach != nil || a.CurrentTopicName() != "" {
 		t.Fatal("late recovery restored released state")
 	}
-	a.replayLastAttach()
+	a.ReplayAttach(a.CurrentConn())
 	if raw, ok := peer.next(t, 30*time.Millisecond); ok {
 		t.Fatalf("late recovery re-claimed: %s", raw)
 	}
@@ -238,7 +238,7 @@ func TestDetachThenReattachDoesNotDeliverReleasedInput(t *testing.T) {
 	a.Pending["attached"] = make(chan ipc.ToolResultMsg, 1)
 	a.PendingMu.Unlock()
 	raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, Routes: []ipc.RouteRef{web}, Output: &web})
-	a.onAttached(raw)
+	a.DispatchAttached(raw, nil)
 	enqueueRecord(a, "telegram", 2, "late old input", "late")
 	enqueueRecord(a, "web", 3, "new input", "new")
 	a.deliveryMu.Unlock()
@@ -257,30 +257,6 @@ func TestDetachThenReattachDoesNotDeliverReleasedInput(t *testing.T) {
 	}
 	if raw, ok := peer.next(t, 30*time.Millisecond); ok {
 		t.Fatalf("unexpected extra delivery: %s", raw)
-	}
-}
-
-func TestReconnectReplaysConfirmedRoutesWithOutputLast(t *testing.T) {
-	a := newAdapter()
-	peer := detachPeer(t, a)
-	tid := int64(281)
-	topic := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "project", Group: "group"}
-	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
-	a.RememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Expr: "+web", Steal: true})
-	a.SetRouteState([]ipc.RouteRef{web, topic}, &web)
-	a.replayLastAttach()
-	for _, channelName := range []string{"telegram", "web"} {
-		raw, ok := peer.next(t, time.Second)
-		var req ipc.AttachReq
-		if !ok || json.Unmarshal(raw, &req) != nil {
-			t.Fatalf("missing replay: %s", raw)
-		}
-		if !req.Add || !req.Replay || req.Steal || req.Channel != channelName || req.Target != "" {
-			t.Fatalf("wrong replay: %+v", req)
-		}
-		if channelName == "telegram" && (req.TopicID == nil || *req.TopicID != tid || req.ChatID != topic.ChatID) {
-			t.Fatalf("topic identity lost: %+v", req)
-		}
 	}
 }
 
@@ -334,24 +310,19 @@ func TestDetachObsoletesInflightCompletion(t *testing.T) {
 }
 
 func TestDetachRejectsLateReplayResponse(t *testing.T) {
-	for _, target := range []string{"", "telegram"} {
-		t.Run("target="+target, func(t *testing.T) {
-			a := newAdapter()
-			peer := detachPeer(t, a)
-			topic := ipc.RouteRef{Channel: "telegram", ChatID: 1, Name: "released-topic"}
-			web := ipc.RouteRef{Channel: "web", ChatID: 1, Name: "web"}
-			a.SetRouteState([]ipc.RouteRef{topic, web}, &topic)
-			resp := ipc.ReleaseResp{OK: true}
-			if target != "" {
-				resp.Routes, resp.Output = []ipc.RouteRef{web}, &web
-			}
-			detachRoutes(t, a, peer, target, resp)
-			// A replay written before release can still have its response in flight.
-			raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, Routes: []ipc.RouteRef{topic, web}, Output: &topic})
-			a.onAttached(raw)
-			if a.CurrentTopicName() == topic.Name || len(a.Routes) != len(resp.Routes) {
-				t.Fatal("late replay response restored released route")
-			}
-		})
+	a := newAdapter()
+	peer := detachPeer(t, a)
+	topic := ipc.RouteRef{Channel: "telegram", ChatID: 1, Name: "released-topic"}
+	a.RememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Target: "dm"})
+	a.SetRouteState([]ipc.RouteRef{topic}, &topic)
+	a.ReplayAttach(a.CurrentConn())
+	if raw, ok := peer.next(t, time.Second); !ok || frameOp(t, raw) != ipc.OpAttach {
+		t.Fatalf("missing replay: %s", raw)
+	}
+	detachRoutes(t, a, peer, "", ipc.ReleaseResp{})
+	raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, Routes: []ipc.RouteRef{topic}, Output: &topic})
+	a.DispatchAttached(raw, nil)
+	if a.CurrentTopicName() != "" || len(a.Routes) != 0 {
+		t.Fatal("late replay response restored released route")
 	}
 }

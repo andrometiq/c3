@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -87,8 +88,8 @@ func TestDeliverPushRequest_AcksHumanMessageAndSkipsEventAck(t *testing.T) {
 	var delivered []string
 
 	a := newAdapter()
-	a.publishBrokerConnection(adapterConn)
-	a.commitBrokerHello(adapterConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(adapterConn)
+	commitHello(a, adapterConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.pushFn = func(_ context.Context, ep pushEndpoint, text string) error {
 		mu.Lock()
 		delivered = append(delivered, ep.conversationID+"|"+text)
@@ -178,8 +179,8 @@ func TestDeliverPushRequest_FailureLatchesBlockUntilCleared(t *testing.T) {
 
 	failFirst := true
 	a := newAdapter()
-	a.publishBrokerConnection(adapterConn)
-	a.commitBrokerHello(adapterConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(adapterConn)
+	commitHello(a, adapterConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.pushFn = func(_ context.Context, _ pushEndpoint, _ string) error {
 		if failFirst {
 			failFirst = false
@@ -340,8 +341,8 @@ func TestPreInvocationHook_PopsUserMessageAndSkipsSubagent(t *testing.T) {
 	bConn := ipc.NewConn(bSide)
 
 	a := newAdapter()
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.push = pushEndpoint{lsAddress: "localhost:46323", csrfToken: "tok", conversationID: "main-conv"}
 
 	var wakeTexts []string
@@ -454,8 +455,8 @@ func TestPreInvocationHook_TimeoutFallsBackToDirectAgentAPI(t *testing.T) {
 	bConn := ipc.NewConn(bSide)
 
 	a := newAdapter()
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	a.push = pushEndpoint{lsAddress: "localhost:46323", csrfToken: "tok", conversationID: "main-conv"}
 	a.preInvHookSeen.Store(true)
 
@@ -849,7 +850,7 @@ func TestPushControl_StatusAndStartupRaceWarning(t *testing.T) {
 
 // The log keeps what was in a dropped message, but never a whole paste.
 func TestDroppedPushIsLoggedInPart(t *testing.T) {
-	logs := captureProtoLog(t)
+	logs := adaptertest.CaptureLog(t)
 	a := &adapter{pushCh: make(chan pushRequest)} // nobody reads it: full
 	a.enqueueInboundPush(nil, ipc.InboundMsg{Inbound: c3types.Inbound{MessageID: 7, Text: strings.Repeat("x", 5000)}})
 	if n := strings.Count(logs.String(), "x"); n < 100 || n > 300 {

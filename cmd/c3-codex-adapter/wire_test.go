@@ -26,7 +26,7 @@ func TestServerInfoName(t *testing.T) {
 	// Seed the hello-ack caps so buildInstructions folds capability.GuidanceFor
 	// into the MCP `instructions` (P4) — same path + parity as the Claude
 	// adapter. Mirrors the Telegram v1 manifest's load-bearing values.
-	a.helloAck.Capabilities = &c3types.Capabilities{
+	a.HelloAck.Capabilities = &c3types.Capabilities{
 		Channel:         "telegram",
 		RichText:        true,
 		MaxMessageRunes: 4096,

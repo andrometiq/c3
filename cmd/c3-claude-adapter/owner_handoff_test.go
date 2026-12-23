@@ -160,7 +160,7 @@ func recoverOwnerFixture(t *testing.T, a *adapter) *recoveryBroker {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	done := make(chan recoverOutcome, 1)
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 	go func() { done <- a.fireRecover(ctx, entry) }()
 	req := nextIdentitySwitchRecover(t, broker)
 	if req.StableSessionID != entry.StableSessionID {

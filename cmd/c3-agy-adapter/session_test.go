@@ -21,19 +21,14 @@ func sessionAdapter(t *testing.T) *adapter {
 
 func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 	a := sessionAdapter(t)
-	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, &a.brokerVersion, func(ctx context.Context, conn *ipc.Conn) {
-		a.bmu.Lock()
-		a.conn = conn
-		a.bmu.Unlock()
-		go a.brokerReader(ctx)
-	})
+	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, a.brokerReader)
 }
 
 // startSession connects an adapter as run does.
 func startSession(t *testing.T) func(ctx context.Context) (*mcp.Server, *adaptercore.Session) {
 	a := sessionAdapter(t)
 	return func(ctx context.Context) (*mcp.Server, *adaptercore.Session) {
-		if err := a.connectBroker(); err != nil {
+		if err := a.Connect(); err != nil {
 			t.Fatal(err)
 		}
 		if err := a.hello(); err != nil {
@@ -44,6 +39,28 @@ func startSession(t *testing.T) func(ctx context.Context) (*mcp.Server, *adapter
 	}
 }
 
+func TestBrokerRestartKeepsRoutesAndMessages(t *testing.T) {
+	adaptertest.RunRestart(t, startSession(t))
+}
+
 func TestBrokerRestartKeepsAWebSessionOnTheWebChat(t *testing.T) {
 	adaptertest.RunWebRestart(t, startSession(t))
+}
+
+// commitHello keeps ack as the answer to a hello on conn, and opens conn.
+func commitHello(a *adapter, conn *ipc.Conn, ack ipc.HelloAckMsg) bool {
+	if a.AcceptHello(conn, ack) != nil {
+		return false
+	}
+	a.OpenConn(conn)
+	return true
+}
+
+// stampAttach stores req as the last attach, made in the current conversation.
+func (a *adapter) stampAttach(req ipc.AttachReq) { a.stampAttachFor(req, a.knownConversationID()) }
+
+func (a *adapter) stampAttachFor(req ipc.AttachReq, stableID string) {
+	a.RouteMu.Lock()
+	defer a.RouteMu.Unlock()
+	a.stampAttachLocked(req, stableID)
 }

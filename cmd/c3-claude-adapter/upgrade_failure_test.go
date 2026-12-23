@@ -31,7 +31,7 @@ func blockedUpgradeBroker(t *testing.T, a *adapter) <-chan struct{} {
 	client, server := net.Pipe()
 	t.Cleanup(func() { client.Close(); server.Close() })
 	observed := &upgradeObservedWrite{Conn: client, entered: make(chan struct{})}
-	a.conn = ipc.NewConn(observed)
+	a.Conn = ipc.NewConn(observed)
 	return observed.entered
 }
 func TestUpgradeFetchWriteCancellation(t *testing.T) {

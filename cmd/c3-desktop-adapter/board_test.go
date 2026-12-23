@@ -29,9 +29,9 @@ func boardTestBroker(t *testing.T, a *adapter, resp ipc.RecoverSessionResp) {
 	t.Helper()
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 	resp.Op = ipc.OpRecoverSessionResult
 	answer, _ := json.Marshal(resp)
 	go func() {
@@ -42,7 +42,7 @@ func boardTestBroker(t *testing.T, a *adapter, resp ipc.RecoverSessionResp) {
 				return
 			}
 			if op, _ := ipc.PeekOp(raw); op == ipc.OpRecoverSession {
-				a.dispatchRecoverSessionResult(answer)
+				a.DispatchRecovered(answer)
 			}
 		}
 	}()
@@ -170,11 +170,11 @@ func TestDesktopRecoversAfterBrokerRestart(t *testing.T) {
 	}
 	a := newAdapter()
 	adapterSide, oldBroker := net.Pipe()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 	a.RememberAttach(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/projects/c3", Expr: "c3"})
-	a.recoverFired.Store(true) // the first explicit attach registered this session
+	a.RecoverStarted.Store(true) // the first explicit attach registered this session
 	ctx, cancel := context.WithCancel(context.Background())
 	go a.brokerReader(ctx)
 

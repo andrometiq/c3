@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -358,7 +359,7 @@ func TestFailedResolutionAttachRemainsPullOnly(t *testing.T) {
 		t.Fatal("resolution should fail")
 	}
 	raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, Channel: "telegram", ChatID: 1, QueuedCount: 1})
-	a.onAttached(raw)
+	a.DispatchAttached(raw, nil)
 	enqueueRecord(a, "telegram", 1, "must-not-discover", "row")
 	expectNoAck(t, acks)
 	if submissions.Load() != 0 {
@@ -372,7 +373,7 @@ func TestBenignAttachDoesNotConsumeFailureNudge(t *testing.T) {
 	a.Pending["attached"] = make(chan ipc.ToolResultMsg, 1)
 	a.PendingMu.Unlock()
 	raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, QueuedCount: 3})
-	a.onAttached(raw)
+	a.DispatchAttached(raw, nil)
 	a.latchForwardBlocked("first real failure")
 	if got := buf.String(); !strings.Contains(got, "first real failure") || strings.Count(got, "notifications/message") != 1 {
 		t.Fatalf("missing one-shot recovery notice: %s", got)
@@ -497,11 +498,21 @@ func TestEventPayloadsSubmitWithoutBrokerAcknowledgement(t *testing.T) {
 
 func TestBenignRecoveryDoesNotConsumeFailureNudge(t *testing.T) {
 	a, buf := adapterWithCaptureTransport(t)
-	a.rsmu.Lock()
-	a.rsPending[nil] = make(chan ipc.RecoverSessionResp, 1)
-	a.rsmu.Unlock()
+	recovering := make(chan error, 1)
+	asked, broker := net.Pipe()
+	t.Cleanup(func() { _ = asked.Close(); _ = broker.Close() })
+	go func() {
+		_, err := a.AskRecovery(context.Background(), ipc.NewConn(asked), "conversation", "/work", nil)
+		recovering <- err
+	}()
+	if _, err := ipc.NewConn(broker).ReadFrame(); err != nil {
+		t.Fatal(err)
+	}
 	raw, _ := json.Marshal(ipc.RecoverSessionResp{Recovered: true, QueuedCount: 3})
-	a.dispatchRecoverSessionResult(nil, raw)
+	a.DispatchRecovered(raw)
+	if err := <-recovering; err != nil {
+		t.Fatal(err)
+	}
 	a.latchForwardBlocked("first real failure")
 	if got := buf.String(); !strings.Contains(got, "first real failure") {
 		t.Fatalf("recovery backlog consumed failure notice: %s", got)

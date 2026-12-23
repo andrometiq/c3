@@ -15,15 +15,12 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -31,14 +28,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
-	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/osutil"
-	"github.com/Andrometiq/c3/internal/spawn"
 	"github.com/Andrometiq/c3/internal/termtitle"
 )
 
@@ -71,7 +66,7 @@ func run() error {
 	a.runCtx = ctx
 	installSignalHandlers(cancel)
 
-	if err := a.connectBroker(); err != nil {
+	if err := a.Connect(); err != nil {
 		log.Printf("adapter: exit pid=%d reason=connect-broker err=%v", os.Getpid(), err)
 		return fmt.Errorf("connect broker: %w", err)
 	}
@@ -87,7 +82,7 @@ func run() error {
 	go a.idleStartupWatchdog(ctx, cancel)
 	// Resume auto-attach: register stable session id + re-claim last topic.
 	// Prepare synchronously so the MCP server cannot expose attach while
-	// recoverStarted still says there is no identity question.
+	// RecoverStarted still says there is no identity question.
 	a.trySessionRecover(ctx)
 
 	err := srv.Run(ctx, a.transport)
@@ -142,42 +137,9 @@ type adapter struct {
 
 	transport *logNotifyTransport
 
-	bmu sync.Mutex
-	// connHelloPending is the production-published connection whose HelloAck
-	// has not yet been validated. currentConn hides it from ordinary tools while
-	// hello uses rawCurrentConn for the handshake. Direct test-installed conns do
-	// not set this field and remain usable by default.
-	connHelloPending *ipc.Conn
-	conn             *ipc.Conn
-	epoch            *identityEpoch
+	runCtx context.Context
 
-	recoverMu sync.Mutex
-	rsmu      sync.Mutex
-	rsPending chan ipc.RecoverSessionResp
-
-	// recoverStarted records that recovery has begun. The current per-connection
-	// identitySettled epoch says whether that registration has finished.
-	recoverStarted atomic.Bool
-	runCtx         context.Context
-
-	helloAck      ipc.HelloAckMsg
-	brokerVersion atomic.Int64
-
-	brokerDownAdvised atomic.Bool
-	dispatched        atomic.Bool
-}
-
-// identityEpoch pairs one broker connection with the answer to the identity
-// question asked on that connection. Neither field changes after construction:
-// an old recovery can therefore settle only its own gate, never a gate opened
-// by a reconnect.
-type identityEpoch struct {
-	conn *ipc.Conn
-	gate chan struct{}
-
-	recoverFired atomic.Bool
-	ready        atomic.Bool
-	settleOnce   sync.Once
+	dispatched atomic.Bool
 }
 
 func newAdapter() *adapter {
@@ -188,242 +150,46 @@ func newAdapter() *adapter {
 	return a
 }
 
-func (a *adapter) connectBroker() error {
-	sockPath, err := broker.SocketPath()
-	if err != nil {
-		return fmt.Errorf("resolve broker socket: %w", err)
+func cursorCWD() string {
+	if cwd := os.Getenv("C3_CURSOR_CWD"); cwd != "" {
+		return cwd
 	}
-	for attempt := 0; attempt < 50; attempt++ {
-		c, err := net.Dial("unix", sockPath)
-		if err == nil {
-			a.publishBrokerConnection(ipc.NewConn(c))
-			return nil
-		}
-		if attempt == 0 {
-			_ = spawnBroker()
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return fmt.Errorf("could not reach broker at %s after 10s", sockPath)
-}
-
-func spawnBroker() error {
-	return spawn.Detached(exec.Command("c3-broker"))
+	cwd, _ := os.Getwd()
+	return cwd
 }
 
 func (a *adapter) hello() error {
-	conn := a.rawCurrentConn()
-	if conn == nil {
-		return errors.New("broker connection unavailable during hello")
-	}
-	cwd := os.Getenv("C3_CURSOR_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	if err := conn.WriteJSON(ipc.HelloMsg{
-		Op: ipc.OpHello, CLI: "cursor", PID: os.Getpid(), CWD: cwd,
+	return a.Hello(ipc.HelloMsg{
+		CLI: "cursor", PID: os.Getpid(), CWD: cursorCWD(),
 		Capabilities:         []string{"fetch_queue"},
 		CannotRenderChannels: true,
-		ProtocolVersion:      ipc.ProtocolVersion,
-	}); err != nil {
-		return err
-	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		return err
-	}
-	var ack ipc.HelloAckMsg
-	if err := json.Unmarshal(raw, &ack); err != nil {
-		return err
-	}
-	if ack.Op != ipc.OpHelloAck {
-		return fmt.Errorf("unexpected broker hello response op %q", ack.Op)
-	}
-	// Version disagreement is logged, never fatal — see ipc.ProtocolVersion.
-	if w := ipc.AdapterProtocolWarning("cursor", ack.ProtocolVersion); w != "" {
-		log.Print(w)
-	}
-	if !a.commitBrokerHello(conn, ack) {
-		return errors.New("broker connection changed during hello")
-	}
-	return nil
-}
-
-func (a *adapter) currentConn() *ipc.Conn {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	if a.conn != nil && a.connHelloPending == a.conn {
-		return nil
-	}
-	return a.conn
-}
-
-// rawCurrentConn is reserved for the Hello handshake. Ordinary broker traffic
-// must use currentConn so it cannot overtake HelloAck validation.
-func (a *adapter) rawCurrentConn() *ipc.Conn {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	return a.conn
-}
-
-// currentIdentityEpoch returns the epoch for the currently published broker
-// connection. Bare test adapters sometimes install conn directly; treating that
-// as a fresh epoch keeps those fixtures faithful to a real connection publish.
-func (a *adapter) currentIdentityEpoch() *identityEpoch {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	if a.epoch == nil || a.epoch.conn != a.conn {
-		a.epoch = &identityEpoch{conn: a.conn, gate: make(chan struct{})}
-		a.epoch.ready.Store(true) // direct/test-installed conn is already usable
-	}
-	return a.epoch
-}
-
-func (a *adapter) isCurrentIdentityEpoch(epoch *identityEpoch) bool {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	if a.epoch == nil || a.epoch.conn != a.conn {
-		a.epoch = &identityEpoch{conn: a.conn, gate: make(chan struct{})}
-		a.epoch.ready.Store(true)
-	}
-	return a.epoch == epoch
-}
-
-// publishBrokerConnection opens its recovery epoch before making the connection
-// visible. An attach that wakes from an older epoch can then only write to its
-// captured old connection; it cannot silently adopt this one.
-func (a *adapter) publishBrokerConnection(conn *ipc.Conn) {
-	a.bmu.Lock()
-	a.epoch = &identityEpoch{conn: conn, gate: make(chan struct{})}
-	a.conn = conn
-	a.connHelloPending = conn
-	a.bmu.Unlock()
-}
-
-func (a *adapter) markCurrentIdentityEpochReady() {
-	a.markBrokerHelloReady(a.rawCurrentConn())
-}
-
-func (a *adapter) markBrokerHelloReady(conn *ipc.Conn) bool {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	if conn == nil || a.conn != conn {
-		return false
-	}
-	a.markBrokerHelloReadyLocked(conn)
-	return true
-}
-
-func (a *adapter) commitBrokerHello(conn *ipc.Conn, ack ipc.HelloAckMsg) bool {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	if conn == nil || a.conn != conn {
-		return false
-	}
-	a.helloAck = ack
-	a.brokerVersion.Store(int64(ipc.PeerProtocolVersion(ack.ProtocolVersion)))
-	a.markBrokerHelloReadyLocked(conn)
-	return true
-}
-
-func (a *adapter) markBrokerHelloReadyLocked(conn *ipc.Conn) {
-	if a.connHelloPending == conn {
-		a.connHelloPending = nil
-	}
-	if a.epoch != nil && a.epoch.conn == conn {
-		a.epoch.ready.Store(true)
-	}
-}
-
-// retireBrokerConnection replaces a lost connection with an already-answered
-// unavailable epoch. Wake old waiters promptly; their captured recovery owns
-// only the old gate and cannot affect a later reconnect's epoch.
-func (a *adapter) retireBrokerConnection() {
-	a.bmu.Lock()
-	oldConn := a.conn
-	oldEpoch := a.epoch
-	down := &identityEpoch{gate: make(chan struct{})}
-	down.ready.Store(true)
-	down.settleOnce.Do(func() { close(down.gate) })
-	a.epoch = down
-	a.conn = nil
-	a.connHelloPending = nil
-	a.bmu.Unlock()
-	if oldConn != nil {
-		_ = oldConn.Close()
-	}
-	if oldEpoch != nil {
-		a.settleIdentity(oldEpoch)
-	}
+	})
 }
 
 func (a *adapter) brokerReader(ctx context.Context) {
-	for {
-		conn := a.currentConn()
-		if conn == nil {
-			return
+	a.ReadBroker(ctx, func(_ *ipc.Conn, op ipc.Op, raw []byte) bool {
+		if op != ipc.OpInbound {
+			return false
 		}
-		raw, err := conn.ReadFrame()
-		if err != nil {
-			log.Printf("broker read err: %v — recovering", err)
-			if !a.recoverBroker(ctx) {
-				log.Printf("broker recovery aborted")
-				return
-			}
-			continue
+		var msg ipc.InboundMsg
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			return true
 		}
-		op, err := ipc.PeekOp(raw)
-		if err != nil {
-			continue
+		if msg.Inbound.Kind == c3types.InboundSystem {
+			a.handleSystemInbound(&msg.Inbound)
+		} else {
+			// Cursor is a pull-only host (CannotRenderChannels). The broker
+			// still pushes synthesized channel EVENTS (poll_result /
+			// reaction / callback) live to a claimed holder — see
+			// internal/broker/worker.go, where the held-in-queue path is
+			// gated to non-events — and events are NEVER queued, so they
+			// are not recoverable via fetch_queue. We do not render events
+			// here (this is not an event-rendering feature); log the drop
+			// so it is visible in debugging. Rare, so unrate-limited is fine.
+			log.Printf("cursor: dropped non-system inbound push (kind=%q message_id=%d) — this pull-only host cannot render channel-event pushes", msg.Inbound.Kind, msg.Inbound.MessageID)
 		}
-		switch op {
-		case ipc.OpToolResult:
-			a.DispatchToolResult(raw)
-		case ipc.OpAttached:
-			a.DispatchAttached(raw, nil)
-		case ipc.OpReleaseResult:
-			a.DispatchReleaseResult(raw, nil)
-		case ipc.OpSetOutputRouteResult:
-			a.DispatchSetOutputRouteResult(raw)
-		case ipc.OpTopicsList:
-			a.DispatchTopicsList(raw)
-		case ipc.OpFetchQueueResult:
-			a.DispatchFetchQueueResult(raw)
-		case ipc.OpRetranscribeResult:
-			a.DispatchRetranscribeResult(raw)
-		case ipc.OpRecoverSessionResult:
-			a.dispatchRecoverSessionResult(raw)
-		case ipc.OpInbound:
-			var msg ipc.InboundMsg
-			if err := json.Unmarshal(raw, &msg); err == nil {
-				if msg.Inbound.Kind == c3types.InboundSystem {
-					a.handleSystemInbound(&msg.Inbound)
-				} else {
-					// Cursor is a pull-only host (CannotRenderChannels). The broker
-					// still pushes synthesized channel EVENTS (poll_result /
-					// reaction / callback) live to a claimed holder — see
-					// internal/broker/worker.go, where the held-in-queue path is
-					// gated to non-events — and events are NEVER queued, so they
-					// are not recoverable via fetch_queue. We do not render events
-					// here (this is not an event-rendering feature); log the drop
-					// so it is visible in debugging. Rare, so unrate-limited is fine.
-					log.Printf("cursor: dropped non-system inbound push (kind=%q message_id=%d) — this pull-only host cannot render channel-event pushes", msg.Inbound.Kind, msg.Inbound.MessageID)
-				}
-			}
-		case ipc.OpError:
-			var errMsg ipc.ErrorMsg
-			_ = json.Unmarshal(raw, &errMsg)
-			a.FailPendingRouteResults(errMsg.Err)
-			log.Printf("broker error: %s", errMsg.Err)
-		default:
-			// An op this build does not know — normally a NEWER broker (mixed
-			// versions are routine after `c3 update`; see ipc.ProtocolVersion).
-			// Skipping it is correct: unknown ops are additive by contract. Log
-			// it so the skip is VISIBLE — a silent drop is the worst failure
-			// mode there is.
-			log.Printf("cursor: ignoring unknown op %q from broker (this adapter speaks protocol v%d — the broker may be a newer c3 build; restart this CLI to match)", op, ipc.ProtocolVersion)
-		}
-	}
+		return true
+	}, a.recoverBroker)
 }
 
 func (a *adapter) handleSystemInbound(in *c3types.Inbound) {
@@ -432,110 +198,28 @@ func (a *adapter) handleSystemInbound(in *c3types.Inbound) {
 	}
 	sys := in.Event.System
 	body := fmt.Sprintf("⚠️ [%s] %s: %s", sys.Level, sys.Title, sys.Message)
-	if a.transport != nil {
-		_ = a.transport.Notify(context.Background(), "notifications/message", map[string]any{
-			"level":  "warning",
-			"logger": "c3",
-			"data":   body,
-		})
-	}
+	a.notify("system", "warning", body)
 	log.Printf("system inbound: %s", body)
 }
 
-func (a *adapter) reconnectBroker() error {
-	a.WakePendingWithErr("broker reconnect — request canceled")
-	a.retireBrokerConnection()
-
-	if err := a.connectBroker(); err != nil {
-		return err
-	}
-	return a.hello()
-}
-
-const recoverBrokerAdviseAfter = 6
-
 func (a *adapter) recoverBroker(ctx context.Context) bool {
-	const (
-		base       = 500 * time.Millisecond
-		maxBackoff = 30 * time.Second
-	)
-	backoff := base
-	for attempt := 1; ; attempt++ {
-		if err := ctx.Err(); err != nil {
-			log.Printf("broker recovery canceled (ctx done): %v", err)
-			return false
-		}
-		err := a.reconnectBroker()
-		if err == nil {
-			log.Printf("broker reconnected (attempt %d)", attempt)
-			a.clearBrokerDownAdvisory()
-			a.replayLastAttach()
-			a.refireRecoverOnReconnect(ctx)
-			return true
-		}
-		log.Printf("broker reconnect attempt %d failed: %v (retry in %v)", attempt, err, backoff)
-		if attempt >= recoverBrokerAdviseAfter {
-			a.adviseBrokerDown(attempt)
-		}
-		select {
-		case <-ctx.Done():
-			log.Printf("broker recovery canceled mid-backoff: %v", ctx.Err())
-			return false
-		case <-time.After(backoff):
-		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
+	reconnect := func() error { return a.Reconnect(a.hello) }
+	if !a.KeepReconnecting(ctx, reconnect, a.warnBrokerDown) {
+		return false
+	}
+	a.trySessionRecover(ctx)
+	return true
+}
+
+func (a *adapter) notify(kind, level, text string) {
+	if a.transport != nil {
+		adaptercore.ShowNotice(a.transport.Notify, kind, level, text)
 	}
 }
 
-func (a *adapter) adviseBrokerDown(attempt int) {
-	if !a.brokerDownAdvised.CompareAndSwap(false, true) {
-		return
-	}
-	if a.transport == nil {
-		return
-	}
-	sysev := &c3types.SystemEvent{
-		Source:  "c3",
-		Level:   "warn",
-		Title:   "C3 broker unreachable",
-		Message: fmt.Sprintf("C3 lost its connection to the broker and could not reconnect after %d attempts. Inbound Telegram messages will NOT arrive until this recovers. Your phone messages won't reach this session meanwhile.", attempt),
-	}
-	body := "⚠️ SYSTEM: " + sysev.Message
-	if err := a.transport.Notify(context.Background(), "notifications/message", map[string]any{
-		"level":  "warning",
-		"logger": "c3",
-		"data":   body,
-	}); err != nil {
-		log.Printf("broker-down advisory notify failed: %v — %s", err, body)
-	}
-	log.Printf("broker-down advisory surfaced (attempt %d)", attempt)
+func (a *adapter) warnBrokerDown(text string) {
+	a.notify("broker-down", "warning", "⚠️ SYSTEM: "+text)
 }
-
-func (a *adapter) clearBrokerDownAdvisory() {
-	a.brokerDownAdvised.Store(false)
-}
-
-const (
-	// recoverRespTimeout bounds the wait for the broker's RecoverSessionResp
-	// (was an inline literal at the one call site).
-	recoverRespTimeout = 8 * time.Second
-)
-
-// recoverSettleBudget bounds how long a bare attach waits for the recovery
-// round-trip to FINISH before refusing with a retryable answer. Deliberately
-// longer than
-// recoverRespTimeout so it is a genuine backstop rather than the normal exit:
-// every ordinary failure inside fireRecover (write error, broker error, response
-// timeout) settles the gate by itself well inside this window, so reaching this
-// budget means the recovery goroutine is wedged. An explicit attach keeps
-// waiting for that already-bounded attempt rather than racing it. A var (not a
-// const) so tests can shorten it.
-var recoverSettleBudget = recoverRespTimeout + 2*time.Second
-
-var errIdentityStillResolving = errors.New("identity still resolving; retry attach")
 
 const headlessAttachDisabledMessage = "attach is disabled for a non-interactive cursor-agent run (headless review/tool run); set C3_ALLOW_HEADLESS_ATTACH=1 to allow"
 
@@ -616,282 +300,33 @@ func resolveCursorSessionID() string {
 	return ""
 }
 
+// trySessionRecover registers the conversation with a new broker connection, which
+// brings its topics back. Off this goroutine: the reader must stay free to read the
+// answer.
 func (a *adapter) trySessionRecover(ctx context.Context) {
 	sid := resolveCursorSessionID()
 	if sid == "" {
 		log.Printf("recover-session: no Cursor session id yet — skip auto-attach (will register id on first attach)")
 		return
 	}
-	cwd := os.Getenv("C3_CURSOR_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
 	// Mark the identity question OPEN before firing, so an attach arriving in the
 	// same instant waits for the answer instead of racing it.
-	a.recoverStarted.Store(true)
-	go a.fireRecover(ctx, sid, cwd)
-}
-
-func (a *adapter) refireRecoverOnReconnect(ctx context.Context) {
-	sid := resolveCursorSessionID()
-	if sid == "" {
-		// This freshly connected broker has no identity to learn. Answer its
-		// epoch rather than making an attach wait for a recovery nobody will fire.
-		a.markIdentitySettled()
-		return
-	}
-	cwd := os.Getenv("C3_CURSOR_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	a.recoverStarted.Store(true)
-	go func() {
-		a.fireRecover(ctx, sid, cwd)
-	}()
-}
-
-// identityGate returns the channel that closes when this session's identity
-// question has been answered, creating it on first use. Lazy so an adapter built
-// as a bare struct literal (as several tests do) behaves like one from
-// newAdapter instead of waiting on a nil channel forever.
-func (a *adapter) identityGate() chan struct{} {
-	return a.currentIdentityEpoch().gate
-}
-
-func (a *adapter) markIdentitySettled() {
-	a.settleIdentity(a.currentIdentityEpoch())
-}
-
-func (a *adapter) settleIdentity(epoch *identityEpoch) {
-	if epoch != nil {
-		epoch.settleOnce.Do(func() { close(epoch.gate) })
-	}
-}
-
-// awaitIdentitySettled blocks until this session's identity question has been
-// ANSWERED. Returns immediately when no recovery was ever started. A canceled
-// caller aborts. At the settle budget a bare attach is refused because its
-// answer depends on identity; an explicit target keeps waiting for the bounded
-// recovery attempt and is never raced against a late recover frame.
-func (a *adapter) awaitIdentitySettled(ctx context.Context, bare bool) error {
-	_, err := a.awaitCurrentIdentityEpoch(ctx, bare)
-	return err
-}
-
-// awaitCurrentIdentityEpoch waits for the current connection's recovery answer
-// and returns that immutable conn+gate pair. If a reconnect replaces it while
-// waiting, the old answer is deliberately not enough: chase the new epoch.
-func (a *adapter) awaitCurrentIdentityEpoch(ctx context.Context, bare bool) (*identityEpoch, error) {
-	epoch := a.currentIdentityEpoch()
-	if !a.recoverStarted.Load() {
-		if !epoch.ready.Load() {
-			return nil, errIdentityStillResolving
-		}
-		return epoch, nil
-	}
-	return a.awaitIdentityEpoch(ctx, bare, epoch)
-}
-
-// awaitIdentityEpoch is split out so the epoch handoff is directly testable.
-func (a *adapter) awaitIdentityEpoch(ctx context.Context, bare bool, epoch *identityEpoch) (*identityEpoch, error) {
-	for {
-		if err := waitForIdentityEpoch(ctx, bare, epoch.gate); err != nil {
-			return nil, err
-		}
-		if a.isCurrentIdentityEpoch(epoch) {
-			return epoch, nil
-		}
-		epoch = a.currentIdentityEpoch()
-	}
-}
-
-func waitForIdentityEpoch(ctx context.Context, bare bool, gate <-chan struct{}) error {
-	select {
-	case <-gate:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(recoverSettleBudget):
-		if bare {
-			return errIdentityStillResolving
-		}
-		log.Printf("recover-session: identity still resolving after %v — explicit target will wait for recovery to settle before it is sent", recoverSettleBudget)
-	}
-	select {
-	case <-gate:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	a.RecoverStarted.Store(true)
+	go a.fireRecover(ctx, sid, cursorCWD())
 }
 
 func (a *adapter) fireRecover(ctx context.Context, stableID, cwd string) {
-	a.recoverMu.Lock()
-	defer a.recoverMu.Unlock()
-	if stableID == "" {
-		return
-	}
-	epoch := a.currentIdentityEpoch()
-	if !epoch.ready.Load() {
-		return
-	}
-	if !epoch.recoverFired.CompareAndSwap(false, true) {
-		return
-	}
-	// The CAS winner OWNS the identity question, so it answers it on EVERY exit
-	// path below — recovered, registered, refused, write-failed, timed out. A
-	// session that could not be identified is a settled answer ("nobody"), not a
-	// session that blocks attaches until a budget expires: a hung attach is a
-	// worse failure than an unidentified one. (The CAS loser deliberately does
-	// NOT settle — the winner is still working, and letting the loser answer for
-	// it is the exact entry-read-as-completion mistake this guards against.)
-	defer a.settleIdentity(epoch)
+	epoch := a.CurrentEpoch()
 	if os.Getenv("C3_ALLOW_HEADLESS_ATTACH") != "1" {
 		if headless, commandLine := headlessCursorRun(); headless {
 			log.Printf("recover-session: %s; command_line=%q", headlessAttachDisabledMessage, commandLine)
+			epoch.Settle()
 			return
 		}
 	}
-
-	respCh := make(chan ipc.RecoverSessionResp, 1)
-	a.rsmu.Lock()
-	a.rsPending = respCh
-	a.rsmu.Unlock()
-	defer func() {
-		a.rsmu.Lock()
-		if a.rsPending == respCh {
-			a.rsPending = nil
-		}
-		a.rsmu.Unlock()
-	}()
-
-	conn := epoch.conn
-	if conn == nil {
-		// NOTHING WAS SENT — so nothing was registered, and holding the
-		// once-per-connection guard here wedges the session permanently: the
-		// broker never learns this session's stable id, and every subsequent
-		// attach is recorded against nothing. Release it so a later attempt can
-		// actually fire.
-		//
-		// Releasing does not re-open the identity gate (deliberately — see
-		// identitySettled): with no broker connection, toolAttach itself answers
-		// "broker reconnecting — retry attach in a moment", so no attach can be
-		// answered in this window anyway, and the reconnect path re-fires.
-		epoch.recoverFired.Store(false)
-		log.Printf("recover-session: no broker connection — nothing sent; releasing the once-per-connection guard so a later attempt can register this session")
-		return
-	}
-	req := ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: stableID, CWD: cwd}
-	if err := conn.WriteJSON(req); err != nil {
-		// Same as conn == nil: the request never reached the broker, so the guard
-		// must not stay set on a recovery that did not happen.
-		epoch.recoverFired.Store(false)
-		log.Printf("recover session write failed: %v (nothing sent — guard released for a later attempt)", err)
-		return
-	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(recoverRespTimeout):
-		log.Printf("recover session timed out")
-	case resp := <-respCh:
-		if resp.Err != "" {
-			log.Printf("recover session failed: %s", resp.Err)
-			return
-		}
-		if !resp.Recovered {
-			log.Printf("recover-session: session=%s registered (no prior attachment to re-claim)", stableID)
-			return
-		}
-		if resp.Channel != channel.BoardChannelName { // a topic-less board would replay as a DM attach
-			a.RememberAttach(adaptercore.RememberedIdentityReq(cwd, resp.Channel, resp.ChatID, resp.TopicID, resp.Group))
-		}
-		log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
-		if text := renderCursorRecoverNotice(resp); text != "" {
-			a.emitRecoverNotice(text)
-		}
-	}
-}
-
-func renderCursorRecoverNotice(resp ipc.RecoverSessionResp) string {
-	name := resp.Name
-	if name == "" {
-		return ""
-	}
-	if resp.QueuedCount > 0 {
-		noun := "message"
-		if resp.QueuedCount != 1 {
-			noun = "messages"
-		}
-		var sb strings.Builder
-		fmt.Fprintf(&sb, "C3: auto-attached to %q (resumed session). ~%d %s held — call fetch_queue (limit:\"all\") to drain:",
-			name, resp.QueuedCount, noun)
-		for _, it := range resp.QueuedSummary {
-			preview := it.Preview
-			if preview == "" {
-				preview = "(" + it.Kind + ")"
-			}
-			fmt.Fprintf(&sb, "\n  • [%d] %s %s: %s", it.MessageID, it.Sender, it.Kind, preview)
-		}
-		return sb.String()
-	}
-	return fmt.Sprintf("C3: auto-attached to %q (resumed session). Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them.", name)
-}
-
-func (a *adapter) emitRecoverNotice(text string) {
-	if a.transport == nil || text == "" {
-		return
-	}
-	_ = a.transport.Notify(context.Background(), "notifications/message", map[string]any{
-		"level":  "info",
-		"logger": "c3",
-		"data":   text,
-	})
-}
-
-func (a *adapter) replayLastAttach() {
-	a.RouteMu.Lock()
-	req := a.LastAttach
-	a.RouteMu.Unlock()
-	if req == nil {
-		return
-	}
-	if conn := a.currentConn(); conn != nil {
-		replay := *req
-		replay.Replay = true
-		if err := conn.WriteJSON(replay); err != nil {
-			log.Printf("replay attach failed: %v", err)
-			return
-		}
-		log.Printf("replayed attach (target=%q name=%q)", req.Target, req.Name)
-	}
-}
-
-func (a *adapter) dispatchRecoverSessionResult(raw []byte) {
-	var resp ipc.RecoverSessionResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return
-	}
-	if resp.Recovered {
-		routes, output := resp.Routes, resp.Output
-		if len(routes) == 0 && resp.Channel != "" {
-			legacy := ipc.RouteRef{Channel: resp.Channel, ChatID: resp.ChatID, TopicID: resp.TopicID, Name: resp.Name, Group: resp.Group}
-			routes, output = []ipc.RouteRef{legacy}, &legacy
-		}
-		a.SetRouteState(routes, output)
-	} else if len(resp.Routes) > 0 {
-		// Not a recovery, but the broker re-claimed recorded boards beside a
-		// replayed attach (after a broker restart) and reports the whole set.
-		a.SetRouteState(resp.Routes, resp.Output)
-	}
-	a.rsmu.Lock()
-	ch := a.rsPending
-	a.rsmu.Unlock()
-	if ch == nil {
-		return
-	}
-	select {
-	case ch <- resp:
-	default:
+	if resp, ok := a.Recover(ctx, epoch, stableID, cwd); ok {
+		a.notify("recovery", "info", adaptercore.RenderRecoverNotice(resp, "C3: auto-attached to %q (resumed session).",
+			"Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them."))
 	}
 }
 
@@ -984,12 +419,12 @@ func (a *adapter) promptFetchQueue(ctx context.Context, req *mcp.GetPromptReques
 }
 
 func (a *adapter) buildInstructions() string {
-	a.initGuidanceChannel = a.capsOrDefault().Channel
+	a.initGuidanceChannel = a.Capabilities().Channel
 	var head string
 	switch {
-	case a.helloAck.NoConfig:
+	case a.HelloAck.NoConfig:
 		head = "C3 not yet configured. Run `c3-broker setup` from a shell to provide your Telegram bot token, DM chat id, and at least one group chat id, then restart this Cursor session."
-	case a.helloAck.NoMapping:
+	case a.HelloAck.NoMapping:
 		cwd := os.Getenv("C3_CURSOR_CWD")
 		if cwd == "" {
 			cwd, _ = os.Getwd()
@@ -998,14 +433,7 @@ func (a *adapter) buildInstructions() string {
 	default:
 		head = "C3 connected. Use `attach` to claim a Telegram topic, `fetch_queue` to read held/new inbound, `reply` to send. Cursor doesn't render unsolicited MCP notifications today — call `fetch_queue`, or use the `/fetch-queue` MCP prompt / `/c3-fetch` slash command to drop the queue into the turn."
 	}
-	return mode.FormatRule + "\n\n" + head + " A headless run must not attach unless the operator explicitly allowed it." + mode.Combined(a.capsOrDefault())
-}
-
-func (a *adapter) capsOrDefault() c3types.Capabilities {
-	if a.helloAck.Capabilities != nil {
-		return *a.helloAck.Capabilities
-	}
-	return c3types.Capabilities{}
+	return mode.FormatRule + "\n\n" + head + " A headless run must not attach unless the operator explicitly allowed it." + mode.Combined(a.Capabilities())
 }
 
 func (a *adapter) toolForward(name string) mcp.ToolHandler {
@@ -1014,7 +442,7 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		return a.CallTool(ctx, a.currentConn(), name, args), nil
+		return a.CallTool(ctx, a.CurrentConn(), name, args), nil
 	}
 }
 
@@ -1032,10 +460,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
-	cwd := os.Getenv("C3_CURSOR_CWD")
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
+	cwd := cursorCWD()
 	attachReq := adaptercore.ParseAttachArgs(args, cwd)
 
 	// Register stable session id before attach. fireRecover is a no-op when a
@@ -1046,12 +471,12 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	// to be settled before the attach goes on the wire.
 	sid := resolveCursorSessionID()
 	if sid != "" {
-		a.recoverStarted.Store(true)
+		a.RecoverStarted.Store(true)
 		a.fireRecover(ctx, sid, cwd)
 	}
-	epoch, err := a.awaitCurrentIdentityEpoch(ctx, adaptercore.IsBareAttachReq(attachReq))
+	conn, err := a.AwaitIdentity(ctx, adaptercore.IsBareAttachReq(attachReq))
 	if err != nil {
-		if errors.Is(err, errIdentityStillResolving) {
+		if errors.Is(err, adaptercore.ErrIdentityUnsettled) {
 			return a.ToolError(err.Error()), nil
 		}
 		return a.ToolError("canceled"), nil
@@ -1060,13 +485,12 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	// Use the connection that answered the epoch we just waited on. Reading the
 	// latest connection here would let an old waiter adopt a freshly reconnected
 	// broker before that broker learned this session's stable identity.
-	attached, failed := a.Attach(ctx, epoch.conn, attachReq, 0)
+	attached, failed := a.Attach(ctx, conn, attachReq, nil)
 	if failed != nil {
 		return failed, nil
 	}
-	// A board is never remembered for replay or shown as the title: recovery restores it.
+	// A board is never shown as the title.
 	if attached.OK && attached.Channel != channel.BoardChannelName {
-		a.RememberAttach(adaptercore.ResolvedAttachReq(attachReq, attached))
 		termtitle.EmitAttach(&attached)
 	}
 	backlog := adaptercore.RenderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name)
@@ -1078,7 +502,7 @@ func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.
 	a.PendingMu.Lock()
 	a.Pending["topics_list"] = ch
 	a.PendingMu.Unlock()
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		a.PendingMu.Lock()
 		delete(a.Pending, "topics_list")
@@ -1110,8 +534,8 @@ func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*m
 		}
 	}
 	target, _ := args["target"].(string)
-	conn := a.currentConn()
-	return a.Detach(ctx, conn, int(a.brokerVersion.Load()), target, func() error {
+	conn := a.CurrentConn()
+	return a.Detach(ctx, conn, int(a.BrokerVersion.Load()), target, func() error {
 		if err := a.ReleaseAll(conn, nil); err != nil {
 			return err
 		}
@@ -1126,11 +550,11 @@ func (a *adapter) toolSetOutput(ctx context.Context, call *mcp.CallToolRequest) 
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	target, _ := args["target"].(string)
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return a.ToolError("broker reconnecting — retry output in a moment"), nil
 	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
+	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
 		return a.ToolError("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
 	}
 	ch := make(chan ipc.ToolResultMsg, 1)
@@ -1200,7 +624,7 @@ func (a *adapter) doFetchQueue(ctx context.Context, ack bool, limit int, all boo
 	a.FetchMu.Unlock()
 	defer func() { a.FetchMu.Lock(); delete(a.Fetches, fq.ID); a.FetchMu.Unlock() }()
 
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return "broker reconnecting — retry fetch_queue in a moment", true
 	}
@@ -1242,7 +666,7 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 	a.RetranscribeMu.Unlock()
 	defer func() { a.RetranscribeMu.Lock(); delete(a.Retranscribes, rt.ID); a.RetranscribeMu.Unlock() }()
 
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return a.ToolError("broker reconnecting — retry retranscribe in a moment"), nil
 	}
@@ -1263,7 +687,7 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 }
 
 func (a *adapter) registerTools(srv *mcp.Server) {
-	caps := a.capsOrDefault()
+	caps := a.Capabilities()
 	tools := []struct {
 		tool    *mcp.Tool
 		handler mcp.ToolHandler

@@ -77,7 +77,7 @@ func crossSessionBrokerLifecycle(t *testing.T, variant string) {
 	}
 	a := newAdapter()
 	seedLiveTranscript(t, a)
-	a.conn = conn
+	a.Conn = conn
 	a.liveTimeout = 600 * time.Millisecond
 	a.initialRenderRoute = ipc.RenderRoute{State: ipc.RenderQueueOnly, Reason: "channel not registered"}
 	var channelOutput safeBuffer

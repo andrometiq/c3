@@ -288,8 +288,8 @@ func (m *member) listen() {
 			}
 			m.locked(func() { m.isClaimed = true })
 		case ipc.OpAttached:
-			m.session.DispatchAttached(raw, func(attached ipc.AttachedMsg, _ bool) {
-				m.session.SetRouteState(adaptercore.AttachedRoutes(attached))
+			m.session.DispatchAttached(raw, func(attached ipc.AttachedMsg) {
+				m.session.SetRouteStateLocked(adaptercore.AttachedRoutes(attached))
 				if attached.Capabilities != nil {
 					m.caps.Store(attached.Capabilities)
 				}

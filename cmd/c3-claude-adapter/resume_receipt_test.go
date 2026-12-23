@@ -120,7 +120,7 @@ func TestResumedSessionDeliversEachMemberOnce(t *testing.T) {
 	}
 	client, server := net.Pipe()
 	t.Cleanup(func() { client.Close() })
-	a.conn = ipc.NewConn(client)
+	a.Conn = ipc.NewConn(client)
 	go b.HandleConn(server)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.runCtx = ctx
@@ -249,7 +249,7 @@ func TestResumedSessionUnconfirmedDeliveryStillRetries(t *testing.T) {
 	}
 	peerSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { peerSide.Close(); brokerSide.Close() })
-	a.conn = ipc.NewConn(brokerSide)
+	a.Conn = ipc.NewConn(brokerSide)
 	frames := make(chan []byte, 16)
 	go func() {
 		peer := ipc.NewConn(peerSide)
@@ -319,7 +319,7 @@ func TestResumedSessionReconnectKeepsResumedIdentity(t *testing.T) {
 	establishSettledIdentity(a, resumedB)
 	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-b"})
 
-	a.restoreSessionAfterReconnect(ctx)
+	a.recoverAfterReplay(ctx, a.replayLastAttach())
 
 	var gotAttach bool
 	var gotRecover bool

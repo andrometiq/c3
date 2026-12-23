@@ -81,7 +81,7 @@ func (a *adapter) acceptDelivery(offer json.RawMessage, accepted *ipc.DeliveryAc
 	offered := ipc.ParseDeliveryOffer(offer)
 	enabled := accepted.AcceptsOffer(offered)
 	inbox := enabled && accepted.HasMode("inbox")
-	conn := a.rawConn()
+	conn := a.RawConn()
 	a.deliveryAccepted.Store(enabled)
 	a.liveMu.Lock()
 	a.deliveryInboxAccepted = inbox
@@ -137,7 +137,7 @@ func (a *adapter) handleDeliver(ctx context.Context, raw []byte) {
 	}
 	if len(a.deliveryObservers) >= maxLiveReadbacks {
 		a.liveMu.Unlock()
-		if conn := a.currentConn(); conn != nil {
+		if conn := a.CurrentConn(); conn != nil {
 			writeLiveFrame(conn, ipc.AttemptResultMsg{Op: ipc.OpAttemptResult, Token: msg.Token, Outcome: "failed", Reason: "observation limit reached"})
 		}
 		return
@@ -211,7 +211,7 @@ func (a *adapter) deliveryReportFacts(conn *ipc.Conn) ipc.DeliveryLive {
 }
 
 func (a *adapter) pollDeliveries() {
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	facts := a.deliveryReportFacts(conn)
 	a.liveMu.Lock()
 	changed := facts != a.deliveryLastFacts || conn != a.deliveryLastFactsConn

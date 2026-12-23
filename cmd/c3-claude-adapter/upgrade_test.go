@@ -219,7 +219,7 @@ func TestUpgradeRetryConcurrentAdmission(t *testing.T) {
 	release := func() { releaseOnce.Do(func() { close(closing.release) }) }
 	defer release()
 	defer left.Close()
-	a.conn = ipc.NewConn(closing)
+	a.Conn = ipc.NewConn(closing)
 	ready, _ := upgradeReadyAdapter(t)
 	a.upgrade.wire = ready.upgrade.wire
 	wire := a.upgrade.wire

@@ -54,9 +54,9 @@ func adapterWithBrokerConn(t *testing.T) (*adapter, *ipc.Conn) {
 	a := newAdapter()
 	peerSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { peerSide.Close(); brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(brokerSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(brokerSide)
+	a.ConnMu.Unlock()
 	return a, ipc.NewConn(peerSide)
 }
 

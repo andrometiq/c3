@@ -3,10 +3,12 @@ package adaptercore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -76,7 +78,7 @@ func TestToolsWithoutTheBrokerAskForARetry(t *testing.T) {
 	ctx := context.Background()
 	for name, tool := range map[string]func() *mcp.CallToolResult{
 		"reply":  func() *mcp.CallToolResult { return s.CallTool(ctx, nil, "reply", nil) },
-		"attach": func() *mcp.CallToolResult { _, failed := s.Attach(ctx, nil, ipc.AttachReq{}, 0); return failed },
+		"attach": func() *mcp.CallToolResult { _, failed := s.Attach(ctx, nil, ipc.AttachReq{}, nil); return failed },
 		"detach": func() *mcp.CallToolResult { return s.Detach(ctx, nil, ipc.ProtocolVersion, "", nil) },
 		"ask": func() *mcp.CallToolResult {
 			return s.Ask(ctx, nil, map[string]any{"question": "Which?", "options": []any{"A"}}, time.Second, time.Second)
@@ -127,30 +129,11 @@ func TestCanceledToolCallEndsAtOnce(t *testing.T) {
 	}
 }
 
-func TestLateAnswerToACanceledAttachWasAskedFor(t *testing.T) {
-	s := NewSession("test")
-	conn, broker := brokerPipe(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := start(func() *mcp.CallToolResult {
-		_, failed := s.Attach(ctx, conn, ipc.AttachReq{Op: ipc.OpAttach}, 0)
-		return failed
-	})
-	var req ipc.AttachReq
-	read(t, broker, &req)
-	cancel()
-	requireResult(t, done, true, "canceled")
-	s.DispatchAttached(frame(t, ipc.AttachedMsg{Op: ipc.OpAttached, OK: true}), func(_ ipc.AttachedMsg, asked bool) {
-		if !asked {
-			t.Error("the late answer counts as a replay's")
-		}
-	})
-}
-
 // attach starts an attach by name and waits until it is at the broker.
 func attach(t *testing.T, ctx context.Context, s *Session, conn, broker *ipc.Conn, name string) <-chan *mcp.CallToolResult {
 	t.Helper()
 	done := start(func() *mcp.CallToolResult {
-		attached, failed := s.Attach(ctx, conn, ipc.AttachReq{Op: ipc.OpAttach, Name: name}, 0)
+		attached, failed := s.Attach(ctx, conn, ipc.AttachReq{Op: ipc.OpAttach, Name: name}, nil)
 		if failed != nil {
 			return failed
 		}
@@ -187,10 +170,93 @@ func TestAnswersOfALostConnectionAreNotAwaited(t *testing.T) {
 	first := attach(t, ctx, &s, conn, broker, "one")
 	cancel()
 	requireResult(t, first, true, "canceled")
+	releaseAll(t, &s, conn, broker)
 	s.WakePendingWithErr("broker reconnect")
 	second := attach(t, context.Background(), &s, conn, broker, "two")
 	s.DispatchAttached(frame(t, ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "two"}), nil)
 	requireResult(t, second, false, "two")
+	if s.CurrentTopicName() != "two" {
+		t.Fatalf("held=%q: the new connection's answer was taken for one that the release had overtaken", s.CurrentTopicName())
+	}
+}
+
+func TestUnreadableAnswerEndsOnlyItsOwnCall(t *testing.T) {
+	s := NewSession("test")
+	conn, broker := brokerPipe(t)
+	unreadable := []byte(`{"ok":true,"chat_id":"a string"}`)
+	first := attach(t, context.Background(), &s, conn, broker, "one")
+	s.DispatchAttached(unreadable, nil)
+	requireResult(t, first, false, "") // attached to nothing
+	second := attach(t, context.Background(), &s, conn, broker, "two")
+	s.DispatchAttached(frame(t, ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "two"}), nil)
+	requireResult(t, second, false, "two")
+
+	recovering := askRecovery(t, context.Background(), &s, conn, broker, "conversation")
+	s.DispatchRecovered(unreadable)
+	if got := <-recovering; got.err == nil {
+		t.Fatal("an unreadable answer passed for a recovery")
+	}
+	recovering = askRecovery(t, context.Background(), &s, conn, broker, "conversation")
+	s.DispatchRecovered(frame(t, ipc.RecoverSessionResp{}))
+	if got := <-recovering; got.err != nil {
+		t.Fatalf("the next recovery got %v", got.err)
+	}
+}
+
+func TestLateAttachIsReplayedToo(t *testing.T) {
+	s := NewSession("test")
+	conn, broker := brokerPipe(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	left := attach(t, ctx, &s, conn, broker, "c3")
+	cancel()
+	requireResult(t, left, true, "canceled")
+	s.DispatchAttached(frame(t, ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "c3", Routes: []ipc.RouteRef{testTopic}, Output: &testTopic}), nil)
+	if s.LastAttach == nil {
+		t.Fatal("nothing to replay")
+	}
+	if got := replay(t, &s, conn, broker, 1); got[0].TopicID == nil || *got[0].TopicID != testTopicID {
+		t.Fatalf("replay=%+v, want the topic that the late answer brought", got[0])
+	}
+}
+
+// The reader needs RouteMu, and the broker may wait for the reader: a write under it must end by itself.
+func TestRouteChangeThatCannotBeWrittenGivesUp(t *testing.T) {
+	for name, write := range map[string]func(s *Session, conn *ipc.Conn) (failed bool){
+		"attach": func(s *Session, conn *ipc.Conn) bool {
+			_, failed := s.Attach(context.Background(), conn, ipc.AttachReq{Op: ipc.OpAttach, Name: "c3"}, nil)
+			return failed != nil
+		},
+		"detach": func(s *Session, conn *ipc.Conn) bool { return s.ReleaseAll(conn, nil) != nil },
+		"replay": func(s *Session, conn *ipc.Conn) bool {
+			s.RouteMu.Lock()
+			defer s.RouteMu.Unlock()
+			return !s.ReplayAttachLocked(conn)
+		},
+		"recovery": func(s *Session, conn *ipc.Conn) bool {
+			_, err := s.AskRecovery(context.Background(), conn, "conversation", "", nil)
+			return errors.Is(err, ErrRecoverNotSent)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := attachedSession()
+				conn, broker := brokerPipe(t)
+				go func() { _ = conn.WriteJSON(ipc.ToolCallReq{ID: "long"}) }() // the broker doesn't read it yet
+				synctest.Wait()
+				start := time.Now()
+				if failed := write(s, conn); !failed || time.Since(start) != 10*time.Second {
+					t.Fatalf("failed=%v after %v, want an error after ten seconds", failed, time.Since(start))
+				}
+				var call ipc.ToolCallReq
+				if read(t, broker, &call); call.ID != "long" {
+					t.Fatalf("the broker read %+v, want the call that was under way", call)
+				}
+				if len(s.attaches) != 0 || len(s.recoveries) != 0 || len(s.Routes) != 2 {
+					t.Fatalf("attaches=%d recoveries=%d routes=%d, want nothing awaited and both routes kept", len(s.attaches), len(s.recoveries), len(s.Routes))
+				}
+			})
+		})
+	}
 }
 
 func TestCallerReplacedByALaterOneIsTold(t *testing.T) {
@@ -215,16 +281,25 @@ func TestCallerReplacedByALaterOneIsTold(t *testing.T) {
 	requireResult(t, first, true, "attach: superseded by a later call")
 }
 
-func TestAttachGivesUpAfterItsTimeout(t *testing.T) {
+func TestAttachGivesUpAfterTwoMinutes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSession("test")
+		conn, broker := brokerPipe(t)
+		began := time.Now()
+		done := attach(t, context.Background(), &s, conn, broker, "c3")
+		result := <-done
+		if text := strings.Join(resultTexts(t, result), "\n"); text != "attach timeout" || time.Since(began) != 2*time.Minute {
+			t.Fatalf("result=%q after %v, want a timeout after two minutes", text, time.Since(began))
+		}
+	})
+}
+
+func TestAttachCutOffByAReconnectAsksForARetry(t *testing.T) {
 	s := NewSession("test")
 	conn, broker := brokerPipe(t)
-	done := start(func() *mcp.CallToolResult {
-		_, failed := s.Attach(context.Background(), conn, ipc.AttachReq{Op: ipc.OpAttach}, 10*time.Millisecond)
-		return failed
-	})
-	var req ipc.AttachReq
-	read(t, broker, &req)
-	requireResult(t, done, true, "attach timeout")
+	done := attach(t, context.Background(), &s, conn, broker, "c3")
+	s.WakePendingWithErr("broker reconnect")
+	requireResult(t, done, true, "attach: cut off by a broker reconnect before the answer came — call attach again")
 }
 
 func TestAttachText(t *testing.T) {

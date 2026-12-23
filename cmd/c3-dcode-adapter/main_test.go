@@ -113,6 +113,15 @@ func (f *fakeEventTUI) payload(t *testing.T, i int) string {
 
 // --- tests -----------------------------------------------------------------
 
+func TestInjectedPromptNamesItsChannel(t *testing.T) {
+	for channel, want := range map[string]string{"telegram": "[Telegram] hello", "web": "[Web] hello", "": "[Unknown] hello"} {
+		msg := &ipc.InboundMsg{Inbound: c3types.Inbound{Channel: channel, Text: "hello"}}
+		if got := renderInjectedPrompt(msg); !strings.HasPrefix(got, want) {
+			t.Errorf("channel %q: prompt=%q, want %q", channel, got, want)
+		}
+	}
+}
+
 // The hello frame must carry cannot_render_channels=true exactly when there
 // is no live event socket — getting this inverted loses every message (the
 // broker would ack pushes the host never rendered).
@@ -123,7 +132,7 @@ func TestHelloCannotRenderChannels(t *testing.T) {
 
 	a := newAdapter()
 	a.eventPath = filepath.Join(t.TempDir(), "events.sock") // live-capable
-	a.conn = ipc.NewConn(c1)
+	a.Conn = ipc.NewConn(c1)
 	peer := ipc.NewConn(c2)
 
 	errCh := make(chan error, 1)
@@ -160,7 +169,7 @@ func TestHelloCannotRenderChannels(t *testing.T) {
 	defer c4.Close()
 	b := newAdapter()
 	b.eventPath = "" // pull-only
-	b.conn = ipc.NewConn(c3)
+	b.Conn = ipc.NewConn(c3)
 	peer2 := ipc.NewConn(c4)
 	errCh2 := make(chan error, 1)
 	go func() { errCh2 <- b.hello() }()
@@ -219,7 +228,7 @@ func TestInboundInjectThenAck(t *testing.T) {
 	defer c2.Close()
 	a := newAdapter()
 	a.eventPath = filepath.Join(dir, "events.sock")
-	a.conn = ipc.NewConn(c1)
+	a.Conn = ipc.NewConn(c1)
 	peer := ipc.NewConn(c2)
 	startReader(t, a)
 
@@ -313,7 +322,7 @@ func TestEventInboundInjectedButNeverAcked(t *testing.T) {
 	defer c2.Close()
 	a := newAdapter()
 	a.eventPath = filepath.Join(dir, "events.sock")
-	a.conn = ipc.NewConn(c1)
+	a.Conn = ipc.NewConn(c1)
 	peer := ipc.NewConn(c2)
 	startReader(t, a)
 
@@ -362,7 +371,7 @@ func TestInjectNackMeansNoBrokerAck(t *testing.T) {
 	defer c2.Close()
 	a := newAdapter()
 	a.eventPath = filepath.Join(dir, "events.sock")
-	a.conn = ipc.NewConn(c1)
+	a.Conn = ipc.NewConn(c1)
 	peer := ipc.NewConn(c2)
 	startReader(t, a)
 
@@ -393,7 +402,7 @@ func TestPullOnlyDropsOrdinaryPushWithoutAck(t *testing.T) {
 	defer c2.Close()
 	a := newAdapter()
 	a.eventPath = "" // pull-only
-	a.conn = ipc.NewConn(c1)
+	a.Conn = ipc.NewConn(c1)
 	peer := ipc.NewConn(c2)
 	startReader(t, a)
 

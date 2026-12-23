@@ -24,7 +24,7 @@ func (a *adapter) toolAsk(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
-	return a.Ask(ctx, a.currentConn(), args, askRegisterTimeout, askAnswerTimeout), nil
+	return a.Ask(ctx, a.CurrentConn(), args, askRegisterTimeout, askAnswerTimeout), nil
 }
 
 func (a *adapter) pendingAskCount() int {

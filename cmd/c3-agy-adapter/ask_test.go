@@ -40,7 +40,7 @@ func firstText(t *testing.T, res *mcp.CallToolResult) string {
 	return tc.Text
 }
 
-func TestToolAsk_TimeoutAndReconnectWake(t *testing.T) {
+func TestToolAsk_Timeout(t *testing.T) {
 	origAns := askAnswerTimeout
 	askAnswerTimeout = 60 * time.Millisecond
 	defer func() { askAnswerTimeout = origAns }()
@@ -53,8 +53,8 @@ func TestToolAsk_TimeoutAndReconnectWake(t *testing.T) {
 	bConn := ipc.NewConn(bSide)
 
 	a := newAdapter()
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 
 	go func() {
 		raw, err := bConn.ReadFrame()
@@ -73,36 +73,5 @@ func TestToolAsk_TimeoutAndReconnectWake(t *testing.T) {
 	})
 	if res.IsError || !strings.Contains(firstText(t, res), "timed out") {
 		t.Fatalf("timeout got isError=%v text=%q", res.IsError, firstText(t, res))
-	}
-
-	// Broker disconnect wakes pending ask cleanly.
-	askAnswerTimeout = 5 * time.Second
-	done := make(chan *mcp.CallToolResult, 1)
-	go func() {
-		raw, err := bConn.ReadFrame()
-		if err != nil {
-			return
-		}
-		var req ipc.AskRegisterReq
-		_ = json.Unmarshal(raw, &req)
-		regRaw, _ := json.Marshal(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, OK: true})
-		a.DispatchAskRegistered(regRaw)
-		time.Sleep(20 * time.Millisecond)
-		a.wakeCallers("broker reconnect")
-	}()
-	go func() {
-		done <- callAskTool(t, a, map[string]any{
-			"question": "Still there?",
-			"options":  []string{"Yes"},
-		})
-	}()
-
-	select {
-	case res := <-done:
-		if !res.IsError || !strings.Contains(firstText(t, res), "broker reconnect") {
-			t.Fatalf("wake got isError=%v text=%q", res.IsError, firstText(t, res))
-		}
-	case <-time.After(time.Second):
-		t.Fatal("toolAsk did not wake on broker reconnect")
 	}
 }

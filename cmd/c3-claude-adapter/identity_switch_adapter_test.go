@@ -156,7 +156,7 @@ func TestCheckForIdentitySwitch_SameIdNewerAliasAdvancesWatermarkNoSwitch(t *tes
 }
 
 func establishSettledIdentity(a *adapter, entry sessionhandoff.Entry) {
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 	a.recoverFired.Store(true)
 	a.setCurrentStableIdentity(entry)
 	a.markIdentitySettled()
@@ -291,11 +291,11 @@ func wireReconnectTestBroker(t *testing.T, a *adapter, b *c3broker.Broker) {
 	a.deliveryHostInitialized.Store(true)
 	a.liveTranscriptPath = func() string { return "" }
 	a.renderRoute = ipc.RenderRoute{State: ipc.RenderCapable}
-	a.connectBrokerFn = func() error {
+	a.Dial = func() error {
 		adapterSide, brokerSide := net.Pipe()
-		a.bmu.Lock()
-		a.conn = ipc.NewConn(adapterSide)
-		a.bmu.Unlock()
+		a.ConnMu.Lock()
+		a.Conn = ipc.NewConn(adapterSide)
+		a.ConnMu.Unlock()
 		go b.HandleConn(brokerSide)
 		return nil
 	}
@@ -403,7 +403,7 @@ func TestRecoverBroker_OrdinaryRestartReplayKeepsClaimWithoutResumeNotice(t *tes
 			wireReconnectTestBroker(t, a, freshBroker)
 			t.Cleanup(func() {
 				cancel()
-				if conn := a.currentConn(); conn != nil {
+				if conn := a.CurrentConn(); conn != nil {
 					_ = conn.Close()
 				}
 			})
@@ -420,7 +420,8 @@ func TestRecoverBroker_OrdinaryRestartReplayKeepsClaimWithoutResumeNotice(t *tes
 			}
 			topicA := int64(281)
 			a.stampAttachFor(adaptercore.RememberedIdentityReq("/projects/a", "telegram", -100, &topicA, "main"), stamp)
-			setTestOutputRoute(a, "topic-a")
+			held := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicA, Name: "topic-a", Group: "main"}
+			a.holdRoutes([]ipc.RouteRef{held}, &held)
 
 			if !a.recoverBroker(ctx) {
 				t.Fatal("T15 recoverBroker aborted before reconnecting to the fresh broker")
@@ -475,14 +476,15 @@ func TestRecoverBroker_AttachBeforeIdentityReplayAndReregisters(t *testing.T) {
 	wireReconnectTestBroker(t, a, freshBroker)
 	t.Cleanup(func() {
 		cancel()
-		if conn := a.currentConn(); conn != nil {
+		if conn := a.CurrentConn(); conn != nil {
 			_ = conn.Close()
 		}
 	})
 
 	topicA := int64(281)
 	a.stampAttachFor(adaptercore.RememberedIdentityReq("/projects/a", "telegram", -100, &topicA, "main"), "")
-	setTestOutputRoute(a, "topic-a")
+	held := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicA, Name: "topic-a", Group: "main"}
+	a.holdRoutes([]ipc.RouteRef{held}, &held)
 	writeIdentityHandoff(t, "spawn", "conversation-a", 10)
 	establishSettledIdentity(a, sessionhandoff.Entry{
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
@@ -508,7 +510,7 @@ func TestRecoverBroker_AttachBeforeIdentityReplayAndReregisters(t *testing.T) {
 
 // T12 reproduces the broker-restart race from F1 end to end through the real
 // recoverBroker entry point. This pins the production call-site ordering, not
-// only restoreSessionAfterReconnect in isolation.
+// only recoverAfterReplay in isolation.
 func TestRecoverBroker_IdentitySwitchSkipsStaleReplayAndPreservesAttachments(t *testing.T) {
 	isolateAdapterTest(t)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -530,7 +532,7 @@ func TestRecoverBroker_IdentitySwitchSkipsStaleReplayAndPreservesAttachments(t *
 	a.runCtx = ctx
 	wireReconnectTestBroker(t, a, freshBroker)
 	t.Cleanup(func() {
-		if conn := a.currentConn(); conn != nil {
+		if conn := a.CurrentConn(); conn != nil {
 			_ = conn.Close()
 		}
 	})
@@ -565,16 +567,13 @@ func TestRecoverBroker_UnsettledTimeoutDoesNotReplayPreviousConversation(t *test
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "spawn")
 	writeIdentityHandoff(t, "spawn", "conversation-a", 10)
 
-	oldTimeout := recoverRespTimeout
-	recoverRespTimeout = 25 * time.Millisecond
-	t.Cleanup(func() { recoverRespTimeout = oldTimeout })
-
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	a := newAdapter()
 	a.runCtx = ctx
+	a.RecoverTimeout = 25 * time.Millisecond
 	stalledBroker := newRecoveryBroker(t, a)
-	a.recoverStarted.Store(true)
+	a.RecoverStarted.Store(true)
 	outcomeCh := make(chan recoverOutcome, 1)
 	go func() {
 		outcomeCh <- a.fireRecover(ctx, sessionhandoff.Entry{
@@ -625,7 +624,7 @@ func TestRecoverBroker_UnsettledTimeoutDoesNotReplayPreviousConversation(t *test
 	}
 }
 
-// N2: restoreSessionAfterReconnect is called on brokerReader. Even when an
+// N2: recoverAfterReplay is called on brokerReader. Even when an
 // older recover owns recoverMu, restore must return so that same reader can
 // drain and dispatch the response that releases the lock holder.
 func TestReconnectIdentitySwitch_DoesNotBlockBrokerReaderDispatch(t *testing.T) {
@@ -650,15 +649,19 @@ func TestReconnectIdentitySwitch_DoesNotBlockBrokerReaderDispatch(t *testing.T) 
 		_ = adapterSide.Close()
 		_ = brokerSide.Close()
 	})
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 	peer := ipc.NewConn(brokerSide)
 
-	response := make(chan ipc.RecoverSessionResp, 1)
-	a.rsmu.Lock()
-	a.rsPending = response
-	a.rsmu.Unlock()
+	response := make(chan error, 1)
+	go func() {
+		_, err := a.AskRecovery(ctx, a.CurrentConn(), "conversation-a", "/projects/a", nil)
+		response <- err
+	}()
+	if _, err := peer.ReadFrame(); err != nil {
+		t.Fatal(err)
+	}
 
 	a.recoverMu.Lock() // an older round-trip is waiting for brokerReader
 	locked := true
@@ -670,10 +673,10 @@ func TestReconnectIdentitySwitch_DoesNotBlockBrokerReaderDispatch(t *testing.T) 
 
 	readerErr := make(chan error, 1)
 	go func() {
-		a.restoreSessionAfterReconnect(ctx)
-		raw, err := a.currentConn().ReadFrame()
+		a.recoverAfterReplay(ctx, a.replayLastAttach())
+		raw, err := a.CurrentConn().ReadFrame()
 		if err == nil {
-			a.dispatchRecoverSessionResult(raw)
+			a.DispatchRecovered(raw)
 		}
 		readerErr <- err
 	}()
@@ -693,7 +696,7 @@ func TestReconnectIdentitySwitch_DoesNotBlockBrokerReaderDispatch(t *testing.T) 
 			t.Fatalf("brokerReader liveness probe failed to read the response: %v", err)
 		}
 	case <-time.After(300 * time.Millisecond):
-		t.Fatal("restoreSessionAfterReconnect did not return control to brokerReader while a switch was in flight")
+		t.Fatal("recoverAfterReplay did not return control to brokerReader while a switch was in flight")
 	}
 
 	a.recoverMu.Unlock()
@@ -733,7 +736,7 @@ func TestReconnectSameIdentity_ResetsRecoverFiredAndReregisters(t *testing.T) {
 				StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 			})
 
-			a.restoreSessionAfterReconnect(ctx)
+			a.recoverAfterReplay(ctx, a.replayLastAttach())
 			select {
 			case raw := <-broker.frames:
 				var req ipc.RecoverSessionReq
@@ -763,7 +766,7 @@ func TestReconnectRefire_ReresolvesBeforeAsyncDispatch(t *testing.T) {
 		StableSessionID: "conversation-b", CWD: "/projects/b", UnixNano: 20,
 	})
 
-	// Simulate restoreSessionAfterReconnect having captured A immediately before
+	// Simulate recoverAfterReplay having captured A immediately before
 	// a newer SessionStart hook advanced the terminal identity to B.
 	a.refireResolvedHandoffOnReconnect(ctx, sessionhandoff.Entry{
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
@@ -804,7 +807,7 @@ func TestReconnectSupersededSwitchFallsBackToReregistration(t *testing.T) {
 	// The switch correctly bails, but reconnect must still register B with the
 	// fresh broker instead of returning after doing neither operation.
 	a.recoverMu.Lock()
-	a.restoreSessionAfterReconnect(ctx)
+	a.recoverAfterReplay(ctx, a.replayLastAttach())
 	a.setCurrentStableIdentity(sessionhandoff.Entry{
 		StableSessionID: "conversation-b", CWD: "/projects/b", UnixNano: 20,
 	})

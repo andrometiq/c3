@@ -107,9 +107,9 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 	a := newAdapter()
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 	peer := ipc.NewConn(brokerSide)
 
 	done := make(chan recoverOutcome, 1)
@@ -123,7 +123,7 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 		Op: ipc.OpRecoverSessionResult, Recovered: true, Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan",
 		Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestBoard,
 	})
-	a.dispatchRecoverSessionResult(resp)
+	a.DispatchRecovered(resp)
 	if outcome := <-done; !outcome.recovered {
 		t.Fatalf("recover outcome=%+v, want recovered", outcome)
 	}
@@ -145,10 +145,26 @@ func TestQuietBoardReclaimUpdatesTheHeldSet(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
 	a.holdRoutes([]ipc.RouteRef{boardTestTopic}, &boardTestTopic)
+	broker := newRecoveryBroker(t, a)
+	register := func(resp []byte) {
+		t.Helper()
+		a.recoverFired.Store(false)
+		done := make(chan recoverOutcome, 1)
+		go func() {
+			done <- a.fireRecover(context.Background(), sessionhandoff.Entry{StableSessionID: "stable-board", CWD: "/projects/c3"})
+		}()
+		if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
+			t.Fatalf("no recovery was asked for (op=%q ok=%v)", op, ok)
+		}
+		a.DispatchRecovered(resp)
+		if outcome := <-done; !outcome.registered || outcome.recovered {
+			t.Fatalf("recover outcome=%+v, want only registered", outcome)
+		}
+	}
 	resp, _ := json.Marshal(ipc.RecoverSessionResp{
 		Op: ipc.OpRecoverSessionResult, Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestTopic,
 	})
-	a.dispatchRecoverSessionResult(resp)
+	register(resp)
 	a.RouteMu.Lock()
 	routes, output := len(a.Routes), a.OutputRoute
 	a.RouteMu.Unlock()
@@ -157,7 +173,7 @@ func TestQuietBoardReclaimUpdatesTheHeldSet(t *testing.T) {
 	}
 	// A plain not-recovered answer (no routes) leaves the snapshot alone.
 	empty, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult})
-	a.dispatchRecoverSessionResult(empty)
+	register(empty)
 	a.RouteMu.Lock()
 	routes = len(a.Routes)
 	a.RouteMu.Unlock()

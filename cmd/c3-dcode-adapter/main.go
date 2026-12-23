@@ -34,7 +34,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -47,14 +46,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
-	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/osutil"
-	"github.com/Andrometiq/c3/internal/spawn"
 	"github.com/Andrometiq/c3/internal/termtitle"
 )
 
@@ -94,7 +91,7 @@ func run() error {
 		log.Printf("dcode: no event socket (launch dcode with DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1 for live push; requires /proc, i.e. Linux) — pull-only via fetch_queue")
 	}
 
-	if err := a.connectBroker(); err != nil {
+	if err := a.Connect(); err != nil {
 		log.Printf("adapter: exit pid=%d reason=connect-broker err=%v", os.Getpid(), err)
 		return fmt.Errorf("connect broker: %w", err)
 	}
@@ -256,18 +253,7 @@ type adapter struct {
 	// eventPath is the dcode TUI's external-event socket ("" = pull-only).
 	eventPath string
 
-	bmu sync.Mutex
-	// connHelloPending is the production-published connection whose HelloAck
-	// has not yet been validated. currentConn hides it from ordinary tools while
-	// hello uses rawCurrentConn for the handshake.
-	connHelloPending *ipc.Conn
-	conn             *ipc.Conn
-
-	helloAck      ipc.HelloAckMsg
-	brokerVersion atomic.Int64
-
-	brokerDownAdvised atomic.Bool
-	dispatched        atomic.Bool
+	dispatched atomic.Bool
 
 	// emu serializes event-socket connections (one in-flight inject at a time).
 	emu sync.Mutex
@@ -281,69 +267,12 @@ func newAdapter() *adapter {
 	return a
 }
 
-func (a *adapter) connectBroker() error {
-	sockPath, err := broker.SocketPath()
-	if err != nil {
-		return fmt.Errorf("resolve broker socket: %w", err)
-	}
-	for attempt := 0; attempt < 50; attempt++ {
-		c, err := net.Dial("unix", sockPath)
-		if err == nil {
-			a.publishBrokerConnection(ipc.NewConn(c))
-			return nil
-		}
-		if attempt == 0 {
-			// Spawn failure is non-fatal: the retry loop keeps dialing, and a
-			// broker started by any other means (systemd, another session) is
-			// picked up on a later attempt either way.
-			_ = spawnBroker()
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return fmt.Errorf("could not reach broker at %s after 10s", sockPath)
-}
-
-func spawnBroker() error {
-	return spawn.Detached(exec.Command("c3-broker"))
-}
-
 func (a *adapter) hello() error {
-	conn := a.rawCurrentConn()
-	if conn == nil {
-		return errors.New("broker connection unavailable during hello")
-	}
-	cwd := adapterCWD()
-	if err := conn.WriteJSON(ipc.HelloMsg{
-		Op: ipc.OpHello, CLI: "dcode", PID: os.Getpid(), CWD: cwd,
+	return a.Hello(ipc.HelloMsg{
+		CLI: "dcode", PID: os.Getpid(), CWD: adapterCWD(),
 		Capabilities:         []string{"fetch_queue"},
 		CannotRenderChannels: a.eventPath == "",
-		ProtocolVersion:      ipc.ProtocolVersion,
-	}); err != nil {
-		return err
-	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		return err
-	}
-	var ack ipc.HelloAckMsg
-	if err := json.Unmarshal(raw, &ack); err != nil {
-		return err
-	}
-	if ack.Op != ipc.OpHelloAck {
-		return fmt.Errorf("unexpected broker hello response op %q", ack.Op)
-	}
-	// Version disagreement is logged, never fatal — see ipc.ProtocolVersion.
-	if w := ipc.AdapterProtocolWarning("dcode", ack.ProtocolVersion); w != "" {
-		log.Print(w)
-	}
-	a.bmu.Lock()
-	a.helloAck = ack
-	a.brokerVersion.Store(int64(ipc.PeerProtocolVersion(ack.ProtocolVersion)))
-	if a.connHelloPending == conn {
-		a.connHelloPending = nil
-	}
-	a.bmu.Unlock()
-	return nil
+	})
 }
 
 func adapterCWD() string {
@@ -354,92 +283,17 @@ func adapterCWD() string {
 	return cwd
 }
 
-func (a *adapter) currentConn() *ipc.Conn {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	if a.conn != nil && a.connHelloPending == a.conn {
-		return nil
-	}
-	return a.conn
-}
-
-// rawCurrentConn is reserved for the Hello handshake.
-func (a *adapter) rawCurrentConn() *ipc.Conn {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	return a.conn
-}
-
-func (a *adapter) publishBrokerConnection(conn *ipc.Conn) {
-	a.bmu.Lock()
-	a.conn = conn
-	a.connHelloPending = conn
-	a.bmu.Unlock()
-}
-
-func (a *adapter) retireBrokerConnection() {
-	a.bmu.Lock()
-	oldConn := a.conn
-	a.conn = nil
-	a.connHelloPending = nil
-	a.bmu.Unlock()
-	if oldConn != nil {
-		_ = oldConn.Close()
-	}
-}
-
 func (a *adapter) brokerReader(ctx context.Context) {
-	for {
-		conn := a.currentConn()
-		if conn == nil {
-			return
+	a.ReadBroker(ctx, func(_ *ipc.Conn, op ipc.Op, raw []byte) bool {
+		if op != ipc.OpInbound {
+			return false
 		}
-		raw, err := conn.ReadFrame()
-		if err != nil {
-			log.Printf("broker read err: %v — recovering", err)
-			if !a.recoverBroker(ctx) {
-				log.Printf("broker recovery aborted")
-				return
-			}
-			continue
+		var msg ipc.InboundMsg
+		if err := json.Unmarshal(raw, &msg); err == nil {
+			a.handleInbound(ctx, &msg)
 		}
-		op, err := ipc.PeekOp(raw)
-		if err != nil {
-			continue
-		}
-		switch op {
-		case ipc.OpToolResult:
-			a.DispatchToolResult(raw)
-		case ipc.OpAttached:
-			a.DispatchAttached(raw, nil)
-		case ipc.OpReleaseResult:
-			a.DispatchReleaseResult(raw, nil)
-		case ipc.OpSetOutputRouteResult:
-			a.DispatchSetOutputRouteResult(raw)
-		case ipc.OpTopicsList:
-			a.DispatchTopicsList(raw)
-		case ipc.OpFetchQueueResult:
-			a.DispatchFetchQueueResult(raw)
-		case ipc.OpRetranscribeResult:
-			a.DispatchRetranscribeResult(raw)
-		case ipc.OpInbound:
-			var msg ipc.InboundMsg
-			if err := json.Unmarshal(raw, &msg); err == nil {
-				a.handleInbound(ctx, &msg)
-			}
-		case ipc.OpError:
-			var errMsg ipc.ErrorMsg
-			_ = json.Unmarshal(raw, &errMsg)
-			a.FailPendingRouteResults(errMsg.Err)
-			log.Printf("broker error: %s", errMsg.Err)
-		default:
-			// An op this build does not know — normally a NEWER broker (mixed
-			// versions are routine after `c3 update`; see ipc.ProtocolVersion).
-			// Skipping is correct: unknown ops are additive by contract. Log it
-			// so the skip is VISIBLE — a silent drop is the worst failure mode.
-			log.Printf("dcode: ignoring unknown op %q from broker (this adapter speaks protocol v%d — the broker may be a newer c3 build; restart this CLI to match)", op, ipc.ProtocolVersion)
-		}
-	}
+		return true
+	}, a.recoverBroker)
 }
 
 // handleInbound renders one broker push. With a live event socket the message
@@ -496,11 +350,11 @@ func (a *adapter) handleInbound(ctx context.Context, msg *ipc.InboundMsg) {
 	// refuses it with an uncorrelated error frame — skip the write outside
 	// the compatibility window so the refusal stays quiet and the line stays
 	// queued (protocol-version section of docs/ADAPTERS.md).
-	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
+	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
 		log.Printf("inbound_delivered skipped: broker protocol outside the state-change compatibility window — line stays queued")
 		return
 	}
-	if conn := a.currentConn(); conn != nil {
+	if conn := a.CurrentConn(); conn != nil {
 		_ = conn.WriteJSON(ipc.InboundDeliveredMsg{
 			Op: ipc.OpInboundDelivered, UpdateID: msg.Inbound.MessageID, OK: true,
 			Count: msg.Covered, DeliveryToken: msg.DeliveryToken,
@@ -574,107 +428,22 @@ func (a *adapter) handleSystemInbound(in *c3types.Inbound) {
 	}
 	sys := in.Event.System
 	body := fmt.Sprintf("⚠️ [%s] %s: %s", sys.Level, sys.Title, sys.Message)
-	if a.transport != nil {
-		_ = a.transport.Notify(context.Background(), "notifications/message", map[string]any{
-			"level":  "warning",
-			"logger": "c3",
-			"data":   body,
-		})
-	}
+	a.notify("system", "warning", body)
 	log.Printf("system inbound: %s", body)
 }
 
-func (a *adapter) reconnectBroker() error {
-	a.WakePendingWithErr("broker reconnect — request canceled")
-	a.retireBrokerConnection()
-
-	if err := a.connectBroker(); err != nil {
-		return err
-	}
-	return a.hello()
-}
-
-const recoverBrokerAdviseAfter = 6
-
 func (a *adapter) recoverBroker(ctx context.Context) bool {
-	const (
-		base       = 500 * time.Millisecond
-		maxBackoff = 30 * time.Second
-	)
-	backoff := base
-	for attempt := 1; ; attempt++ {
-		if err := ctx.Err(); err != nil {
-			log.Printf("broker recovery canceled (ctx done): %v", err)
-			return false
-		}
-		err := a.reconnectBroker()
-		if err == nil {
-			log.Printf("broker reconnected (attempt %d)", attempt)
-			a.clearBrokerDownAdvisory()
-			a.replayLastAttach()
-			return true
-		}
-		log.Printf("broker reconnect attempt %d failed: %v (retry in %v)", attempt, err, backoff)
-		if attempt >= recoverBrokerAdviseAfter {
-			a.adviseBrokerDown(attempt)
-		}
-		select {
-		case <-ctx.Done():
-			log.Printf("broker recovery canceled mid-backoff: %v", ctx.Err())
-			return false
-		case <-time.After(backoff):
-		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
+	return a.KeepReconnecting(ctx, func() error { return a.Reconnect(a.hello) }, a.warnBrokerDown)
+}
+
+func (a *adapter) notify(kind, level, text string) {
+	if a.transport != nil {
+		adaptercore.ShowNotice(a.transport.Notify, kind, level, text)
 	}
 }
 
-func (a *adapter) adviseBrokerDown(attempt int) {
-	if !a.brokerDownAdvised.CompareAndSwap(false, true) {
-		return
-	}
-	if a.transport == nil {
-		return
-	}
-	sysev := &c3types.SystemEvent{
-		Source:  "c3",
-		Level:   "warn",
-		Title:   "C3 broker unreachable",
-		Message: fmt.Sprintf("C3 lost its connection to the broker and could not reconnect after %d attempts. Inbound Telegram messages will NOT arrive until this recovers. Your phone messages won't reach this session meanwhile.", attempt),
-	}
-	body := "⚠️ SYSTEM: " + sysev.Message
-	if err := a.transport.Notify(context.Background(), "notifications/message", map[string]any{
-		"level":  "warning",
-		"logger": "c3",
-		"data":   body,
-	}); err != nil {
-		log.Printf("broker-down advisory notify failed: %v — %s", err, body)
-	}
-	log.Printf("broker-down advisory surfaced (attempt %d)", attempt)
-}
-
-func (a *adapter) clearBrokerDownAdvisory() {
-	a.brokerDownAdvised.Store(false)
-}
-
-func (a *adapter) replayLastAttach() {
-	a.RouteMu.Lock()
-	req := a.LastAttach
-	a.RouteMu.Unlock()
-	if req == nil {
-		return
-	}
-	if conn := a.currentConn(); conn != nil {
-		replay := *req
-		replay.Replay = true
-		if err := conn.WriteJSON(replay); err != nil {
-			log.Printf("replay attach failed: %v", err)
-			return
-		}
-		log.Printf("replayed attach (target=%q name=%q)", req.Target, req.Name)
-	}
+func (a *adapter) warnBrokerDown(text string) {
+	a.notify("broker-down", "warning", "⚠️ SYSTEM: "+text)
 }
 
 func (a *adapter) idleStartupWatchdog(ctx context.Context, cancel context.CancelFunc) {
@@ -717,28 +486,21 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 }
 
 func (a *adapter) buildInstructions() string {
-	a.initGuidanceChannel = a.capsOrDefault().Channel
+	a.initGuidanceChannel = a.Capabilities().Channel
 	var head string
 	switch {
-	case a.helloAck.NoConfig:
+	case a.HelloAck.NoConfig:
 		head = "C3 not yet configured. Run `c3-broker setup` from a shell to provide your Telegram bot token, DM chat id, and at least one group chat id, then restart this dcode session."
-	case a.helloAck.NoMapping:
+	case a.HelloAck.NoMapping:
 		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call `attach` with no argument for a picker: list it for the user (never guess), then `attach` with the chosen `topic_id` or `name`. Or `attach(name=\"<name>\")`. Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them.", adapterCWD())
 	default:
 		if a.eventPath != "" {
-			head = "C3 connected with LIVE inbound: Telegram messages arrive in this conversation automatically as user turns prefixed [Telegram]. Use `attach` to claim a topic, `reply` to send. Messages that arrive while detached wait in the durable queue — `fetch_queue` drains them."
+			head = "C3 connected with LIVE inbound: messages arrive in this conversation automatically as user turns prefixed with their channel, such as [Telegram] or [Web]. Use `attach` to claim a topic, `reply` to send. Messages that arrive while detached wait in the durable queue — `fetch_queue` drains them."
 		} else {
 			head = "C3 connected (pull-only: launch dcode with DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1 for live inbound). Use `attach` to claim a Telegram topic, `fetch_queue` to read held/new inbound, `reply` to send. Call `fetch_queue` when you see a 'new Telegram message' nudge or periodically."
 		}
 	}
-	return mode.FormatRule + "\n\n" + head + mode.Combined(a.capsOrDefault())
-}
-
-func (a *adapter) capsOrDefault() c3types.Capabilities {
-	if a.helloAck.Capabilities != nil {
-		return *a.helloAck.Capabilities
-	}
-	return c3types.Capabilities{}
+	return mode.FormatRule + "\n\n" + head + mode.Combined(a.Capabilities())
 }
 
 func (a *adapter) toolForward(name string) mcp.ToolHandler {
@@ -747,7 +509,7 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		return a.CallTool(ctx, a.currentConn(), name, args), nil
+		return a.CallTool(ctx, a.CurrentConn(), name, args), nil
 	}
 }
 
@@ -757,18 +519,17 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	cwd := adapterCWD()
-	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
+	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
 		return a.ToolError("attach refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
 	}
 	attachReq := adaptercore.ParseAttachArgs(args, cwd)
 
-	attached, failed := a.Attach(ctx, a.currentConn(), attachReq, 120*time.Second)
+	attached, failed := a.Attach(ctx, a.CurrentConn(), attachReq, nil)
 	if failed != nil {
 		return failed, nil
 	}
-	// A board is never remembered for replay or shown as the title: it ends with this connection.
+	// A board is never shown as the title.
 	if attached.OK && attached.Channel != channel.BoardChannelName {
-		a.RememberAttach(adaptercore.ResolvedAttachReq(attachReq, attached))
 		termtitle.EmitAttach(&attached)
 	}
 	backlog := adaptercore.RenderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name)
@@ -780,7 +541,7 @@ func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.
 	a.PendingMu.Lock()
 	a.Pending["topics_list"] = ch
 	a.PendingMu.Unlock()
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		a.PendingMu.Lock()
 		delete(a.Pending, "topics_list")
@@ -814,8 +575,8 @@ func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*m
 		}
 	}
 	target, _ := args["target"].(string)
-	conn := a.currentConn()
-	return a.Detach(ctx, conn, int(a.brokerVersion.Load()), target, func() error {
+	conn := a.CurrentConn()
+	return a.Detach(ctx, conn, int(a.BrokerVersion.Load()), target, func() error {
 		if err := a.ReleaseAll(conn, nil); err != nil {
 			return err
 		}
@@ -830,11 +591,11 @@ func (a *adapter) toolSetOutput(ctx context.Context, call *mcp.CallToolRequest) 
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	target, _ := args["target"].(string)
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return a.ToolError("broker reconnecting — retry output in a moment"), nil
 	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
+	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
 		return a.ToolError("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
 	}
 	ch := make(chan ipc.ToolResultMsg, 1)
@@ -880,7 +641,7 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 	}
 	// fetch_queue(ack=true) is destructive: refuse locally outside the
 	// broker's compatibility window rather than round-tripping a refusal.
-	if fq.Ack && !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
+	if fq.Ack && !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
 		return a.ToolError("fetch_queue refused: broker protocol is outside the state-change compatibility window; restart the CLI (peek with ack=false still works)"), nil
 	}
 	fq.Limit, fq.All = mcptools.ParseFetchLimit(args["limit"])
@@ -891,7 +652,7 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 	a.FetchMu.Unlock()
 	defer func() { a.FetchMu.Lock(); delete(a.Fetches, fq.ID); a.FetchMu.Unlock() }()
 
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return a.ToolError("broker reconnecting — retry fetch_queue in a moment"), nil
 	}
@@ -930,7 +691,7 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 	a.RetranscribeMu.Unlock()
 	defer func() { a.RetranscribeMu.Lock(); delete(a.Retranscribes, rt.ID); a.RetranscribeMu.Unlock() }()
 
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return a.ToolError("broker reconnecting — retry retranscribe in a moment"), nil
 	}
@@ -963,7 +724,7 @@ func stopPollModeNote(eventPath string) string {
 }
 
 func (a *adapter) registerTools(srv *mcp.Server) {
-	caps := a.capsOrDefault()
+	caps := a.Capabilities()
 	liveNote := ""
 	if a.eventPath == "" {
 		liveNote = " This host is currently pull-only — call fetch_queue periodically."
@@ -1150,22 +911,27 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 // renderInjectedPrompt formats one broker push as the literal user text
 // injected into the dcode conversation. The body uses the shared queued
 // renderer (sender, message_id, reply context, compact attachments) so live
-// and fetch_queue readbacks render identically; the [Telegram] prefix lets
-// the agent (and the human reading the TUI) tell pushed channel input from
-// typed input. A pending-backlog nudge is appended when the broker reports
+// and fetch_queue readbacks render identically; the channel's name in front
+// ([Telegram], [Web]) lets the agent (and the human reading the TUI) tell pushed
+// channel input from typed input. A pending-backlog nudge is appended when the broker reports
 // more queued lines than this push covered.
 func renderInjectedPrompt(msg *ipc.InboundMsg) string {
 	var b strings.Builder
+	channelName := msg.Inbound.Channel
+	if channelName == "" {
+		channelName = "unknown" // as OriginTag has it
+	}
+	b.WriteString("[" + strings.ToUpper(channelName[:1]) + channelName[1:] + "] ")
 	if msg.Inbound.IsEvent() {
 		// Events carry their payload in Event, not Text — render the payload
 		// so the tally/reaction/callback reaches the agent, then the shared
 		// metadata line (sender, message_id, event=kind).
-		b.WriteString("[Telegram] " + adaptercore.RenderEventContent(&msg.Inbound))
+		b.WriteString(adaptercore.RenderEventContent(&msg.Inbound))
 		if meta := adaptercore.EventMetaLine(&msg.Inbound); meta != "" {
 			b.WriteString("\n" + meta)
 		}
 	} else {
-		b.WriteString("[Telegram] " + c3types.RenderQueuedInbound(&msg.Inbound))
+		b.WriteString(c3types.RenderQueuedInbound(&msg.Inbound))
 	}
 	if msg.Pending > 0 {
 		b.WriteString(fmt.Sprintf("\n(%d pending — call `fetch_queue`)", msg.Pending))

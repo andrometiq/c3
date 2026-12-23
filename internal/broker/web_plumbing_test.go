@@ -275,6 +275,21 @@ func TestAttachWebThroughTheFrontSendsNoTelegramLink(t *testing.T) {
 	}
 }
 
+func TestReplayOfTheWebChatSendsNoLoginLink(t *testing.T) {
+	b, telegramChannel, webChannel := brokerWithWeb(t, nil)
+	defer b.Shutdown()
+	peer, done := peerPair(t, b)
+	defer done()
+	helloAck(t, peer, "/workspace/project")
+	attached := readAttach(t, peer, ipc.AttachReq{Op: ipc.OpAttach, Channel: "web", Replay: true})
+	if !attached.OK || attached.Notice != "" {
+		t.Fatalf("attached=%+v, want the web chat without a notice", attached)
+	}
+	if replies := telegramChannel.sendRepliesSnapshot(); len(replies) != 0 || webChannel.mintCount() != 0 {
+		t.Fatalf("the replay sent %d DMs and minted %d links, want none", len(replies), webChannel.mintCount())
+	}
+}
+
 func TestAttachStructuredTopicNamedWebStillUsesTelegram(t *testing.T) {
 	b, _, _ := brokerWithWeb(t, nil)
 	defer b.Shutdown()

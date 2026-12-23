@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -56,9 +57,9 @@ func newFlushTestAdapter(t *testing.T) (a *adapter, peer *ipc.Conn, rawPeer net.
 
 	pipeA, pipeB := net.Pipe()
 	t.Cleanup(func() { _ = pipeA.Close(); _ = pipeB.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(pipeA)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(pipeA)
+	a.ConnMu.Unlock()
 	peer = ipc.NewConn(pipeB)
 	rawPeer = pipeB
 
@@ -243,5 +244,16 @@ func TestFlushPendingRecoverNotice_NoTTLDropAfterDelay(t *testing.T) {
 
 	if got := emitted(); !strings.Contains(got, "2") || !strings.Contains(got, "fetch_queue") {
 		t.Fatalf("delayed flush must still fire with the live count; got %q", got)
+	}
+}
+
+func TestRecoverNoticeThatCannotBeShownStaysOutOfTheLog(t *testing.T) {
+	isolateAdapterTest(t)
+	a := newAdapter()
+	a.notifyTx = newNotifyTransport(nil)
+	logged := adaptertest.CaptureLog(t)
+	a.emitRecoverNotice("📨 [1] @a text: a private word")
+	if out := logged.String(); !strings.Contains(out, "C3 auto-attached") || strings.Contains(out, "private") {
+		t.Fatalf("log=%q, want what could not be shown but not its text", out)
 	}
 }

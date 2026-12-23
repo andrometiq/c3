@@ -94,8 +94,8 @@ func TestOutputToolSetsRoute(t *testing.T) {
 	defer left.Close()
 	defer right.Close()
 	a := newAdapter()
-	a.conn = ipc.NewConn(left)
-	a.brokerVersion.Store(int64(ipc.ProtocolVersion))
+	a.Conn = ipc.NewConn(left)
+	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
 	peer := ipc.NewConn(right)
 	topicID := int64(281)
 	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}
@@ -154,8 +154,8 @@ func TestOutputToolBrokerErrorFailsPendingWait(t *testing.T) {
 	isolateAdapterTest(t)
 	adapterSide, brokerSide := net.Pipe()
 	a := newAdapter()
-	a.conn = ipc.NewConn(adapterSide)
-	a.brokerVersion.Store(int64(ipc.ProtocolVersion))
+	a.Conn = ipc.NewConn(adapterSide)
+	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
 	peer := ipc.NewConn(brokerSide)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
@@ -215,8 +215,8 @@ func TestOutputToolSilentBrokerTimesOut(t *testing.T) {
 	defer adapterSide.Close()
 	defer brokerSide.Close()
 	a := newAdapter()
-	a.conn = ipc.NewConn(adapterSide)
-	a.brokerVersion.Store(int64(ipc.ProtocolVersion))
+	a.Conn = ipc.NewConn(adapterSide)
+	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
 	a.RouteResultTimeout = 20 * time.Millisecond
 	peer := ipc.NewConn(brokerSide)
 
@@ -266,7 +266,7 @@ func TestFetchQueueChannelSelectorIsForwarded(t *testing.T) {
 	defer left.Close()
 	defer right.Close()
 	a := newAdapter()
-	a.conn = ipc.NewConn(left)
+	a.Conn = ipc.NewConn(left)
 	peer := ipc.NewConn(right)
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() {

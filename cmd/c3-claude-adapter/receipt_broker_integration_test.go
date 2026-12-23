@@ -64,7 +64,7 @@ func TestReceiptBrokerLifecycle(t *testing.T) {
 			}
 			a := newAdapter()
 			seedLiveTranscript(t, a)
-			a.conn = conn
+			a.Conn = conn
 			a.initialRenderRoute = ipc.RenderRoute{State: ipc.RenderCapable}
 			a.liveTimeout = 2 * time.Second
 			if variant == "enqueue receipt" {

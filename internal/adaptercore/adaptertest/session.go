@@ -7,7 +7,6 @@ import (
 	"net"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,9 +24,8 @@ var (
 )
 
 // RunSession lists topics, attaches, adds a route, replies, asks (if the adapter has the tool), fetches and detaches through the
-// adapter's MCP server. brokerVersion is the protocol that the adapter has the broker speak. start hands the adapter its broker
-// connection and starts its reader, which must stop when ctx ends.
-func RunSession(t *testing.T, server *mcp.Server, s *adaptercore.Session, brokerVersion *atomic.Int64, start func(ctx context.Context, conn *ipc.Conn)) {
+// adapter's MCP server. start runs the adapter's broker reader, which must stop when ctx ends.
+func RunSession(t *testing.T, server *mcp.Server, s *adaptercore.Session, start func(ctx context.Context)) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir()) // no broker to start after the connection ends
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
@@ -37,8 +35,11 @@ func RunSession(t *testing.T, server *mcp.Server, s *adaptercore.Session, broker
 	answering := make(chan struct{})
 	go func() { defer close(answering); answer(ipc.NewConn(brokerSide), requests) }()
 	t.Cleanup(func() { cancel(); _ = adapterSide.Close(); _ = brokerSide.Close(); <-answering })
-	brokerVersion.Store(int64(ipc.ProtocolVersion))
-	start(ctx, ipc.NewConn(adapterSide))
+	conn := ipc.NewConn(adapterSide)
+	s.PublishConn(conn)
+	s.OpenConn(conn)
+	s.BrokerVersion.Store(int64(ipc.ProtocolVersion))
+	go start(ctx)
 
 	client := connect(t, ctx, server)
 	call := func(name string, args map[string]any) string {
@@ -118,14 +119,14 @@ func RunSession(t *testing.T, server *mcp.Server, s *adaptercore.Session, broker
 	}
 	sent(&fetch)
 
-	brokerVersion.Store(int64(ipc.CompatibleProtocolMax + 1))
+	s.BrokerVersion.Store(int64(ipc.CompatibleProtocolMax + 1))
 	if text, failed := callTool(t, ctx, client, "detach", nil); !failed || !strings.Contains(text, "compatibility window") {
 		t.Fatalf("detach at an incompatible broker=%q, want a refusal", text)
 	}
 	if routes, last := held(s); routes != 1 || last == nil {
 		t.Fatalf("a refused detach left %d routes and the replay %+v, want both kept", routes, last)
 	}
-	brokerVersion.Store(int64(ipc.ProtocolVersion))
+	s.BrokerVersion.Store(int64(ipc.ProtocolVersion))
 	call("detach", nil)
 	release = ipc.ReleaseReq{}
 	if sent(&release); release.Op != ipc.OpRelease || release.Target != "" {

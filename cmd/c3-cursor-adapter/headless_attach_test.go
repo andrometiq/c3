@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 )
 
 func setCursorAncestorCommandLines(t *testing.T, commandLines [][]string) {
@@ -76,7 +78,7 @@ func TestHeadlessCursorRunDetection(t *testing.T) {
 func TestToolAttachRefusesHeadlessCursorRunWithoutBrokerFrame(t *testing.T) {
 	t.Setenv("C3_ALLOW_HEADLESS_ATTACH", "")
 	setCursorAncestorCommandLines(t, [][]string{{"cursor-agent", "--print", "review"}})
-	sink := captureProtoLog(t)
+	sink := adaptertest.CaptureLog(t)
 	a, broker := newRecoveryAdapter(t)
 	t.Setenv("CURSOR_CONVERSATION_ID", "")
 
@@ -134,16 +136,16 @@ func TestToolAttachAllowedOutsideGuard(t *testing.T) {
 func TestRecoverAutoAttachSkippedForHeadlessCursorRun(t *testing.T) {
 	t.Setenv("C3_ALLOW_HEADLESS_ATTACH", "")
 	setCursorAncestorCommandLines(t, [][]string{{"cursor-agent", "--output-format", "json"}})
-	sink := captureProtoLog(t)
+	sink := adaptertest.CaptureLog(t)
 	a, broker := newRecoveryAdapter(t)
 
 	a.trySessionRecover(context.Background())
-	waitForLog(t, sink, "recover-session: "+headlessAttachDisabledMessage)
+	sink.WaitFor(t, "recover-session: "+headlessAttachDisabledMessage)
 	if op, ok := broker.nextOp(t, 150*time.Millisecond); ok {
 		t.Fatalf("headless recovery wrote broker frame %q", op)
 	}
 	select {
-	case <-a.identityGate():
+	case <-a.CurrentEpoch().Gate:
 	case <-time.After(time.Second):
 		t.Fatal("skipped headless recovery did not settle the identity gate")
 	}

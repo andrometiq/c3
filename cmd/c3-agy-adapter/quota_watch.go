@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -79,12 +80,12 @@ func (a *adapter) noteUserInboundForQuotaAlert() {
 // sessionAlertConn atomically fetches the ready broker connection only when it
 // negotiated "session_alert:1", preventing mixed-version TOCTOU across reconnects.
 func (a *adapter) sessionAlertConn() (*ipc.Conn, bool) {
-	a.bmu.Lock()
-	defer a.bmu.Unlock()
-	if a.conn == nil || a.conn == a.connHelloPending || !a.sessionAlertSupported {
+	a.ConnMu.Lock()
+	defer a.ConnMu.Unlock()
+	if a.Conn == nil || a.Conn == a.HelloPending || !slices.Contains(a.HelloAck.AcceptedCapabilities, "session_alert:1") {
 		return nil, false
 	}
-	return a.conn, true
+	return a.Conn, true
 }
 
 type quotaAlert struct {

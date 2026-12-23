@@ -75,9 +75,9 @@ func collectedConn(t *testing.T, a *adapter) func() []ipc.AttachReq {
 	t.Helper()
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 	frames := make(chan ipc.AttachReq, 8)
 	go func() {
 		peer := ipc.NewConn(brokerSide)
@@ -130,21 +130,27 @@ func TestBoardAttachIsNeverRememberedForReplay(t *testing.T) {
 	frames := collectedConn(t, a)
 	for _, output := range []ipc.RouteRef{boardTestTopic, boardTestBoard} {
 		a.SetRouteState([]ipc.RouteRef{boardTestTopic, boardTestBoard}, &output)
-		a.replayLastAttach()
+		a.ReplayAttach(a.CurrentConn())
 		replays := frames()
 		if len(replays) != 1 || replays[0].TopicID == nil || *replays[0].TopicID != boardTestTopicID || !replays[0].Replay {
 			t.Fatalf("output %s: replay frames=%+v, want only the topic", output.Name, replays)
 		}
 	}
 
-	// A release that leaves a board as output remembers nothing and keeps the title.
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["release_result"] = ch
-	a.PendingMu.Unlock()
-	raw, _ := json.Marshal(ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true, Routes: []ipc.RouteRef{boardTestBoard}, Output: &boardTestBoard})
-	a.onReleased(raw)
-	<-ch
+	// A release that leaves a board as output keeps the title; a topic still held is replayed, a board alone is not.
+	for _, left := range [][]ipc.RouteRef{{boardTestTopic, boardTestBoard}, {boardTestBoard}} {
+		ch := make(chan ipc.ToolResultMsg, 1)
+		a.PendingMu.Lock()
+		a.Pending["release_result"] = ch
+		a.PendingMu.Unlock()
+		raw, _ := json.Marshal(ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true, Routes: left, Output: &boardTestBoard})
+		a.onReleased(raw)
+		<-ch
+		a.ReplayAttach(a.CurrentConn())
+		if replays := frames(); len(replays) != len(left)-1 {
+			t.Fatalf("held %+v: replay frames=%+v, want %d", left, replays, len(left)-1)
+		}
+	}
 	a.RouteMu.Lock()
 	remembered = a.LastAttach
 	a.RouteMu.Unlock()
@@ -158,9 +164,9 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
 	conn := ipc.NewConn(adapterSide)
-	a.bmu.Lock()
-	a.conn = conn
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = conn
+	a.ConnMu.Unlock()
 	peer := ipc.NewConn(brokerSide)
 
 	done := make(chan struct{})
@@ -175,7 +181,7 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 		Op: ipc.OpRecoverSessionResult, Recovered: true, Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan",
 		Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestBoard,
 	})
-	a.dispatchRecoverSessionResult(conn, resp)
+	a.DispatchRecovered(resp)
 	<-done
 	a.RouteMu.Lock()
 	remembered, routes := a.LastAttach, len(a.Routes)

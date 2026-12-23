@@ -26,9 +26,9 @@ func boardTestBroker(t *testing.T, a *adapter) {
 	t.Helper()
 	adapterSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(adapterSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(adapterSide)
+	a.ConnMu.Unlock()
 	go func() {
 		peer := ipc.NewConn(brokerSide)
 		for {

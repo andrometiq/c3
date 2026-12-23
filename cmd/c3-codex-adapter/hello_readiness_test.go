@@ -22,13 +22,8 @@ func TestToolForward_ProductionConnUnavailableUntilHelloAck(t *testing.T) {
 	conn := ipc.NewConn(adapterSide)
 	peer := newBrokerPeer(brokerSide)
 
-	// Model connectBroker's production publication. Direct test-installed
-	// connections leave connHelloPending at its zero value and remain usable.
 	a.prepareSessionRecoverForConn(context.Background(), conn)
-	a.bmu.Lock()
-	a.conn = conn
-	a.connHelloPending = true
-	a.bmu.Unlock()
+	a.PublishConn(conn)
 
 	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
 		Name:      "reply",
@@ -84,7 +79,7 @@ func TestToolForward_ProductionConnUnavailableUntilHelloAck(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("hello did not reject the wrong response op")
 	}
-	if a.currentConn() != nil {
+	if a.CurrentConn() != nil {
 		t.Fatal("wrong hello response published the connection as ready")
 	}
 
@@ -140,52 +135,5 @@ func TestToolForward_ProductionConnUnavailableUntilHelloAck(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("post-hello toolForward did not complete")
-	}
-}
-
-func TestHello_OldAckCannotPublishReplacementConnection(t *testing.T) {
-	a := newAdapter()
-	oldAdapter, oldBroker := net.Pipe()
-	newAdapter, newBroker := net.Pipe()
-	t.Cleanup(func() {
-		_ = oldAdapter.Close()
-		_ = oldBroker.Close()
-		_ = newAdapter.Close()
-		_ = newBroker.Close()
-	})
-	oldConn := ipc.NewConn(oldAdapter)
-	newConn := ipc.NewConn(newAdapter)
-	peer := ipc.NewConn(oldBroker)
-	a.bmu.Lock()
-	a.conn = oldConn
-	a.connHelloPending = true
-	a.bmu.Unlock()
-
-	helloSeen := make(chan struct{})
-	allowAck := make(chan struct{})
-	go func() {
-		_, _ = peer.ReadFrame()
-		close(helloSeen)
-		<-allowAck
-		_ = peer.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck})
-	}()
-	helloDone := make(chan error, 1)
-	go func() { helloDone <- a.hello() }()
-	select {
-	case <-helloSeen:
-	case <-time.After(time.Second):
-		t.Fatal("hello frame was not sent")
-	}
-
-	a.bmu.Lock()
-	a.conn = newConn
-	a.connHelloPending = true
-	a.bmu.Unlock()
-	close(allowAck)
-	if err := <-helloDone; err == nil {
-		t.Fatal("old connection's HelloAck published its replacement as usable")
-	}
-	if got := a.currentConn(); got != nil {
-		t.Fatalf("replacement connection %p became usable from old connection's HelloAck", got)
 	}
 }

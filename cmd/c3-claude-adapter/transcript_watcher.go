@@ -508,7 +508,7 @@ func (a *adapter) sendPermissionSettlements(settlements []permissionSettlement) 
 		if !a.beginPermissionSettle(settlement) {
 			continue
 		}
-		conn := a.currentConn()
+		conn := a.CurrentConn()
 		if conn == nil {
 			a.finishPermissionSettle(settlement.requestID, false)
 			continue

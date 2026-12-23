@@ -140,7 +140,7 @@ func (a *adapter) pollUpgrade(now time.Time) {
 	if !u.retryAt.IsZero() {
 		if !now.Before(u.retryAt) {
 			a.withUpgradeRehelloIdle(func() {
-				if c := a.currentConn(); c != nil {
+				if c := a.CurrentConn(); c != nil {
 					u.waitingHello = true
 					u.quiescing.Store(true)
 					// Keep unread host frames outside the SDK until recovery has
@@ -155,7 +155,7 @@ func (a *adapter) pollUpgrade(now time.Time) {
 		return
 	}
 	if !u.reported {
-		if c := a.currentConn(); c != nil {
+		if c := a.CurrentConn(); c != nil {
 			if a.deliveryAccepted.Load() {
 				writeLiveFrame(c, ipc.DeliveryReportMsg{Op: ipc.OpDeliveryReport, Live: a.deliveryReportFacts(c)})
 			} else {

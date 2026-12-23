@@ -118,15 +118,41 @@ func TestRepeatedAskAnswersDoNotStopTheReader(t *testing.T) {
 	}
 }
 
-func TestOnlyWakeAsksEndsAnOpenAsk(t *testing.T) {
-	s := NewSession("test")
-	req, done := ask(t, &s, map[string]any{"question": "Which?", "options": []any{"A"}}, time.Minute)
-	s.DispatchAskRegistered(frame(t, ipc.AskRegisteredMsg{AskID: req.AskID, OK: true}))
-	s.WakePendingWithErr("the reconnect")
-	s.WakeAsks("broker reconnecting")
-	requireResult(t, done, true, "ask: broker reconnecting")
+func TestOnlyANewBrokerEndsAnOpenAsk(t *testing.T) {
+	for name, test := range map[string]struct {
+		connID uint64 // after connection 7
+		pid    int    // after process 100
+		isNew  bool
+	}{
+		"the same broker":                           {8, 100, false},
+		"a restarted one, which counts anew":        {7, 100, true},
+		"a restarted one that others found earlier": {30, 101, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := NewSession("test")
+			reconnect := func(connID uint64, pid int) {
+				conn, broker := brokerPipe(t)
+				s.PublishConn(conn)
+				s.peerPID = pid
+				if err := greet(t, &s, broker, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ConnID: connID}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reconnect(7, 100)
+			req, done := ask(t, &s, map[string]any{"question": "Which?", "options": []any{"A"}}, 5*time.Second)
+			s.DispatchAskRegistered(frame(t, ipc.AskRegisteredMsg{AskID: req.AskID, OK: true}))
+			s.DropConn()
+			s.WakePendingWithErr("the reconnect")
+			reconnect(test.connID, test.pid)
+			s.DispatchAskResult(frame(t, ipc.AskResultMsg{AskID: req.AskID, Answer: ipc.AskAnswer{Selected: []string{"A"}}}))
+			if test.isNew {
+				requireResult(t, done, true, "ask: the C3 broker was restarted and lost this question — ask again")
+			} else {
+				requireResult(t, done, false, "A")
+			}
+		})
+	}
 }
-
 func TestAskRefusesWhatTheBrokerCannotShow(t *testing.T) {
 	s := NewSession("test")
 	for _, test := range []struct {

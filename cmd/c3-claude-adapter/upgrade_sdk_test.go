@@ -38,7 +38,7 @@ func connectUpgradeSDK(t *testing.T, a *adapter, srv *mcp.Server, opts *mcp.Serv
 	abort := func() {
 		once.Do(func() {
 			cancel()
-			if conn := a.rawConn(); conn != nil {
+			if conn := a.RawConn(); conn != nil {
 				_ = conn.Close()
 			}
 			_ = client.Close()

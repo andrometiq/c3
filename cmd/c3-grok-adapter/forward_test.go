@@ -225,9 +225,9 @@ func newForwardTestAdapter(t *testing.T, sock string) (*adapter, *ipc.Conn) {
 	go a.grokForwardLoop()
 	peerSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { _ = peerSide.Close(); _ = brokerSide.Close() })
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(brokerSide)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(brokerSide)
+	a.ConnMu.Unlock()
 	return a, ipc.NewConn(peerSide)
 }
 
@@ -715,26 +715,16 @@ func readRecoverReq(t *testing.T, c *ipc.Conn, within time.Duration) (ipc.Recove
 	}
 }
 
-// Once-per-connection guard: with recoverFired already set, a direct fireRecover
-// must not write a second RecoverSessionReq on the same connection.
-func TestFireRecover_GuardBlocksSecondFireOnSameConnection(t *testing.T) {
-	a, peer := newForwardTestAdapter(t, filepath.Join(t.TempDir(), "missing.sock"))
-	a.recoverFired.Store(true)
-
-	go a.fireRecover(context.Background(), "sess-test", t.TempDir())
-
-	if req, got := readRecoverReq(t, peer, 300*time.Millisecond); got {
-		t.Fatalf("recoverFired guard must suppress a duplicate fire on one connection, got %+v", req)
-	}
-}
-
 // Broker-restart refire (§3d2): refireRecoverOnReconnect must demote the guard
 // from once-per-process to once-per-connection — reset it and re-send
 // RecoverSessionReq with the stable session id so a FRESH broker re-learns the
 // sid and post-restart attaches are recorded for future resume.
 func TestRefireRecoverOnReconnect_ResetsGuardAndRefires(t *testing.T) {
 	a, peer := newForwardTestAdapter(t, filepath.Join(t.TempDir(), "missing.sock"))
-	a.recoverFired.Store(true) // simulate: already fired on the OLD connection
+	a.CurrentEpoch().Asked.Store(true) // simulate: already fired on the OLD connection
+	conn := a.RawConn()
+	a.PublishConn(conn)
+	a.OpenConn(conn)
 
 	a.refireRecoverOnReconnect(context.Background())
 
@@ -748,9 +738,9 @@ func TestRefireRecoverOnReconnect_ResetsGuardAndRefires(t *testing.T) {
 	// Resolve the in-flight fireRecover (as brokerReader would) so its goroutine
 	// doesn't idle out on the 8s response timeout.
 	resp, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult})
-	a.dispatchRecoverSessionResult(resp)
+	a.DispatchRecovered(resp)
 
-	if !a.recoverFired.Load() {
+	if !a.CurrentEpoch().Asked.Load() {
 		t.Fatal("the refire must re-arm the once-per-connection guard")
 	}
 }

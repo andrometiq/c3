@@ -176,7 +176,7 @@ func TestDeliveryReadinessGate_GatedUntilMCPInitialized(t *testing.T) {
 	bConn := ipc.NewConn(bSide)
 
 	a := newAdapter()
-	a.publishBrokerConnection(aConn)
+	a.PublishConn(aConn)
 	a.transcriptPath = tpath
 	a.push = pushEndpoint{lsAddress: "127.0.0.1:46323", csrfToken: "tok", conversationID: "conv-gate"}
 	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
@@ -362,14 +362,13 @@ func TestPendingRecoverNotice_DeferredLiveRepeekAndFallback(t *testing.T) {
 			t.Fatalf("second take = (%q, %v)", txt, ok)
 		}
 
-		// Notice survives a same-conversation broker reconnect (identityEpoch
+		// Notice survives a same-conversation broker reconnect (Epoch
 		// changes, conversation epoch does NOT — e.g. fetch-upgrade re-hello
 		// between startup recovery and Turn 1).
 		a.setPendingRecoverNotice("survives-reconnect")
-		a.bmu.Lock()
-		a.epoch = &identityEpoch{gate: make(chan struct{})}
-		a.epoch.ready.Store(true)
-		a.bmu.Unlock()
+		conn := a.RawConn()
+		a.PublishConn(conn)
+		a.OpenConn(conn)
 		a.dropPendingRecoverNoticeOnEpochChange()
 		if txt, ok := a.takePendingRecoverNotice(); !ok || txt != "survives-reconnect" {
 			t.Fatalf("same-conversation reconnect dropped recover notice: (%q, %v)", txt, ok)
@@ -401,8 +400,8 @@ func TestPendingRecoverNotice_DeferredLiveRepeekAndFallback(t *testing.T) {
 
 		a := newAdapter()
 		a.runCtx = ctx
-		a.publishBrokerConnection(aConn)
-		a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+		a.PublishConn(aConn)
+		commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 		rec := &recordingMCPConn{}
 		a.transport = newLogNotifyTransport(&batch2cMCPTransport{conn: rec})
 		if _, err := a.transport.Connect(ctx); err != nil {
@@ -514,8 +513,8 @@ func TestConversationSwitch_DefersUnattachedNoticeReleasedAndUnknown(t *testing.
 
 			a := newAdapter()
 			a.runCtx = ctx
-			a.publishBrokerConnection(aConn)
-			a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+			a.PublishConn(aConn)
+			commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 			a.convID = "conv-old"
 			tid := int64(11)
 			route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "old-topic"}
@@ -536,9 +535,9 @@ func TestConversationSwitch_DefersUnattachedNoticeReleasedAndUnknown(t *testing.
 			}()
 
 			a.updateConversationMeta("conv-new", "")
-			epoch := a.currentIdentityEpoch()
+			epoch := a.CurrentEpoch()
 			select {
-			case <-epoch.gate:
+			case <-epoch.Gate:
 			case <-time.After(2 * time.Second):
 				t.Fatal("switch recovery did not settle")
 			}
@@ -572,8 +571,8 @@ func TestDispatchAttached_RefreshesCapabilitiesAndToolAttachDedupesGuidance(t *t
 
 	a := newAdapter()
 	a.runCtx = ctx
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{
 		Op:              ipc.OpHelloAck,
 		ProtocolVersion: ipc.ProtocolVersion,
 		Capabilities:    &c3types.Capabilities{Channel: "telegram", RichText: true},
@@ -619,14 +618,14 @@ func TestDispatchAttached_RefreshesCapabilitiesAndToolAttachDedupesGuidance(t *t
 	if !strings.Contains(text2, "CHANNEL CAPABILITIES (web)") {
 		t.Fatalf("toolAttach omitted guidance for switched channel:\n%s", text2)
 	}
-	if got := a.capsOrDefault().Channel; got != "web" {
+	if got := a.Capabilities().Channel; got != "web" {
 		t.Fatalf("onAttached did not refresh helloAck.Capabilities: got %q, want web", got)
 	}
 }
 
 func TestInstructionsAndAskToolDescriptionSafetyParity(t *testing.T) {
 	a := newAdapter()
-	a.helloAck = ipc.HelloAckMsg{Capabilities: &c3types.Capabilities{Channel: "telegram"}}
+	a.HelloAck = ipc.HelloAckMsg{Capabilities: &c3types.Capabilities{Channel: "telegram"}}
 	instr := a.buildInstructions()
 	for _, want := range []string{
 		"Relay C3 adapter update system notices to the user verbatim.",
@@ -682,8 +681,8 @@ func TestDeliveryRehello_RateLimitedAndIdleGated(t *testing.T) {
 
 	a := newAdapter()
 	conn1, peer1 := newConnPair(t)
-	a.publishBrokerConnection(conn1)
-	a.commitBrokerHello(conn1, ipc.HelloAckMsg{Op: ipc.OpHelloAck})
+	a.PublishConn(conn1)
+	commitHello(a, conn1, ipc.HelloAckMsg{Op: ipc.OpHelloAck})
 
 	off := ipc.DeliveryLive{}
 	on := ipc.DeliveryLive{Channel: ipc.DeliveryEligibility{Eligible: true}}
@@ -717,8 +716,8 @@ func TestDeliveryRehello_RateLimitedAndIdleGated(t *testing.T) {
 
 	// After reconnect (closing cleared), flapping within 10s must be rate-limited.
 	conn2, _ := newConnPair(t)
-	a.publishBrokerConnection(conn2)
-	a.commitBrokerHello(conn2, ipc.HelloAckMsg{Op: ipc.OpHelloAck})
+	a.PublishConn(conn2)
+	commitHello(a, conn2, ipc.HelloAckMsg{Op: ipc.OpHelloAck})
 	a.deliveryMu.Lock()
 	a.deliveryRehello.closing = false
 	a.deliveryMu.Unlock()
@@ -738,8 +737,8 @@ func TestDeliveryRehello_RateLimitedAndIdleGated(t *testing.T) {
 
 	// Same unchanged fact later must never loop.
 	conn3, _ := newConnPair(t)
-	a.publishBrokerConnection(conn3)
-	a.commitBrokerHello(conn3, ipc.HelloAckMsg{Op: ipc.OpHelloAck})
+	a.PublishConn(conn3)
+	commitHello(a, conn3, ipc.HelloAckMsg{Op: ipc.OpHelloAck})
 	a.deliveryMu.Lock()
 	a.deliveryRehello.closing = false
 	a.deliveryMu.Unlock()
@@ -784,7 +783,7 @@ func TestDeliveryRehello_RateLimitedAndIdleGated(t *testing.T) {
 	}
 
 	// Nil broker connection during idle re-hello must NOT latch closing or offeredFetch.
-	a.retireBrokerConnection()
+	a.DropConn()
 	a.deliveryMu.Lock()
 	a.deliveryOfferedFetch = false
 	a.deliveryRehello.closing = false
@@ -816,7 +815,7 @@ func TestDeliveryFacts_NoLockOrderInversionWithWireMu(t *testing.T) {
 
 	a := newAdapter()
 	a.upgrade.wire = &upgradeTransport{}
-	a.publishBrokerConnection(ipc.NewConn(c1))
+	a.PublishConn(ipc.NewConn(c1))
 	a.deliveryAccepted.Store(true)
 	a.mcpReady.Store(false)
 
@@ -834,7 +833,7 @@ func TestDeliveryFacts_NoLockOrderInversionWithWireMu(t *testing.T) {
 	go func() {
 		defer close(doneAccept)
 		offer := a.deliveryOfferFor(ipc.DeliveryLive{}, false)
-		a.acceptDelivery(a.currentConn(), offer, ipc.HelloAckMsg{
+		a.acceptDelivery(a.CurrentConn(), offer, ipc.HelloAckMsg{
 			Op:       ipc.OpHelloAck,
 			Delivery: &ipc.DeliveryAcceptance{Version: 1, Modes: []string{"channel"}},
 		})

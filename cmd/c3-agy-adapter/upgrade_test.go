@@ -182,7 +182,7 @@ func TestUpgradeResumeRoundTrip_RegisterNudgePendingAndGuidance(t *testing.T) {
 	}
 
 	// Unarmed + nudge pending -> preserved across self-exec, along with Guidance
-	// even after buildMCPServer() runs with empty helloAck.Capabilities.
+	// even after buildMCPServer() runs with empty HelloAck.Capabilities.
 	resumed := runRoundTrip(t, false, true, "telegram")
 	if !resumed.registerNudgePending.Load() {
 		t.Fatal("expected registerNudgePending preserved when unarmed")
@@ -268,7 +268,7 @@ func TestReplayLastAttach_RefreshesStaleCWD(t *testing.T) {
 	defer serverSide.Close()
 
 	a := newAdapter()
-	a.conn = ipc.NewConn(clientSide)
+	a.Conn = ipc.NewConn(clientSide)
 	tid := int64(281)
 	a.stampAttach(ipc.AttachReq{
 		Op:      ipc.OpAttach,

@@ -139,7 +139,7 @@ func RenderInboundBody(in *Inbound) string {
 			fmt.Fprintf(&prefix, " fwd %s", lineSafeName(source.ForwardOrigin.Name))
 		}
 		text := source.Text
-		if bodyCouldForgeLine(text, fragmentPrefixes) || in.Channel != boardChannelName && TextCouldForgeBoardHeader(text) {
+		if BodyCouldForgeLine(text, fragmentPrefixes) || in.Channel != boardChannelName && TextCouldForgeBoardHeader(text) {
 			text = fmt.Sprintf("%q", text)
 		}
 		fmt.Fprintf(&prefix, "] %s", text)
@@ -156,7 +156,7 @@ const boardChannelName = "board"
 // included, could be read as the "[board <name> · <part> · msg N]" header C3
 // writes in front of a board message. As a reader sees it: invisible runes
 // dropped, blank lookalikes as space, any case, and "[ board" as "[board", as
-// bodyCouldForgeLine reads "[ msg". A mention mid-line, or a word such as
+// BodyCouldForgeLine reads "[ msg". A mention mid-line, or a word such as
 // "[boarding", is not a header.
 func TextCouldForgeBoardHeader(text string) bool {
 	for _, line := range strings.FieldsFunc(text, IsLineBreak) {
@@ -196,7 +196,7 @@ func lineSafeName(name string) string {
 	}, name)
 }
 
-// bodyCouldForgeLine reports whether any line of a message body could be read as
+// BodyCouldForgeLine reports whether any line of a message body could be read as
 // a line C3 writes itself: one that starts with any of prefixes. With
 // metaPrefixes that is the metadata line RenderQueuedInbound appends. The
 // prefixes are lower-case.
@@ -211,7 +211,7 @@ func lineSafeName(name string) string {
 //
 // Every mandatory line break counts and invisible runes are dropped first, so
 // neither a vertical tab nor a leading U+200B can hide a forged line.
-func bodyCouldForgeLine(text string, prefixes []string) bool {
+func BodyCouldForgeLine(text string, prefixes []string) bool {
 	if !strings.ContainsFunc(text, IsLineBreak) {
 		return false // a single-line body can never produce a second line
 	}
@@ -265,7 +265,7 @@ func RenderQueuedInbound(in *Inbound) string {
 	// approved bare-text form is preserved for every ordinary message. Escaping
 	// collapses it to one %q-quoted line, exactly the unambiguous representation
 	// this format replaced.
-	if bodyCouldForgeLine(text, metaPrefixes) {
+	if BodyCouldForgeLine(text, metaPrefixes) {
 		text = fmt.Sprintf("%q", text)
 	}
 	if text == "" {

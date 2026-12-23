@@ -42,7 +42,7 @@ func TestNegotiatedInboxBrokerAdapterLifecycle(t *testing.T) {
 			go b.HandleConn(server)
 			a, _, _ := liveFixture(t, ipc.RenderCapable)
 			a.deliveryHostInitialized.Store(true)
-			a.conn = ipc.NewConn(client)
+			a.Conn = ipc.NewConn(client)
 			a.initialRenderRoute = ipc.RenderRoute{State: ipc.RenderQueueOnly, Reason: "no dev-channels flag on host"}
 			if first == "channel" {
 				a.initialRenderRoute = ipc.RenderRoute{State: ipc.RenderCapable}
@@ -72,7 +72,7 @@ func TestNegotiatedInboxBrokerAdapterLifecycle(t *testing.T) {
 			var tokens []string
 			for {
 				client.SetReadDeadline(time.Now().Add(4 * time.Second))
-				raw, err := a.conn.ReadFrame()
+				raw, err := a.Conn.ReadFrame()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -129,7 +129,7 @@ func TestNegotiatedInboxBrokerAdapterLifecycle(t *testing.T) {
 			deadline := time.Now().Add(2 * time.Second)
 			for time.Now().Before(deadline) {
 				client.SetReadDeadline(deadline)
-				raw, err := a.conn.ReadFrame()
+				raw, err := a.Conn.ReadFrame()
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -158,8 +158,8 @@ func TestPollFetchReceipts_ShrinkClampsObserverOffset(t *testing.T) {
 	}()
 
 	a := newAdapter()
-	a.publishBrokerConnection(aConn)
-	a.commitBrokerHello(aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
+	a.PublishConn(aConn)
+	commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 	obs := &agyFetchObserver{
 		conn:       aConn,
 		path:       path,

@@ -238,7 +238,7 @@ func runSetupInteractive() error {
 	// between (a failed pairing must never strand the broker stopped).
 	//
 	// Stopping is not enough on its own: a live adapter auto-respawns a dead
-	// broker within seconds (adapter recoverBroker → connectBroker), and the
+	// broker within seconds (adaptercore: KeepReconnecting → Connect), and the
 	// respawn would re-read the token we just wrote and steal getUpdates —
 	// gate-dropping the pairing code. So setup also HOLDS the broker
 	// singleton flock for the whole pairing window; a respawned broker then

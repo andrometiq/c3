@@ -178,7 +178,7 @@ func (a *adapter) reportDeliveryFacts() bool {
 	if !a.deliveryAccepted.Load() {
 		return false
 	}
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return false
 	}
@@ -201,7 +201,7 @@ func (a *adapter) reportDeliveryFacts() bool {
 		return false
 	}
 	a.deliveryMu.Lock()
-	if a.currentConn() == conn {
+	if a.CurrentConn() == conn {
 		a.deliveryLastFacts = facts
 		a.deliveryLastFactsConn = conn
 	}
@@ -215,7 +215,7 @@ func (a *adapter) reportDeliveryFacts() bool {
 // waiting until in-flight pushes/deliveries/asks/MCP frames are idle.
 func (a *adapter) pollDeliveryRehello(facts ipc.DeliveryLive, now time.Time, fetchEligible ...bool) {
 	a.deliveryMu.Lock()
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	r := &a.deliveryRehello
 	if a.upgrade.quiescing.Load() || a.deliveryAccepted.Load() || conn == nil || r.closing {
 		a.deliveryMu.Unlock()
@@ -243,7 +243,7 @@ func (a *adapter) pollDeliveryRehello(facts ipc.DeliveryLive, now time.Time, fet
 
 	a.withUpgradeRehelloIdle(func() {
 		a.deliveryMu.Lock()
-		conn := a.currentConn()
+		conn := a.CurrentConn()
 		r := &a.deliveryRehello
 		if a.upgrade.quiescing.Load() || a.deliveryAccepted.Load() || conn == nil || r.closing || !r.pending {
 			a.deliveryMu.Unlock()
@@ -283,7 +283,7 @@ func (a *adapter) pollDeliveryFetchUpgrade(nowArg ...time.Time) {
 	}
 	a.withUpgradeRehelloIdle(func() {
 		a.deliveryMu.Lock()
-		conn := a.currentConn()
+		conn := a.CurrentConn()
 		r := &a.deliveryRehello
 		if a.upgrade.quiescing.Load() || !a.deliveryAccepted.Load() || conn == nil || a.deliveryOfferedFetch || a.deliveryFetchAccepted || r.closing || (!r.last.IsZero() && now.Sub(r.last) < deliveryRehelloInterval) {
 			a.deliveryMu.Unlock()
@@ -572,7 +572,7 @@ func deadlineFromContext(ctx context.Context, fallback time.Time) time.Time {
 }
 
 func (a *adapter) sendAttemptResult(token, outcome, reason string) {
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if conn == nil {
 		return
 	}

@@ -23,7 +23,8 @@ func TestInstructionsLeadWithTheFormatRuleAndFit(t *testing.T) {
 		"web, no topic": {Capabilities: &webCaps, NoMapping: true},
 	} {
 		// The longest live-route preamble.
-		a := &adapter{helloAck: ack, crossSession: &crossSessionTransport{}}
+		a := &adapter{crossSession: &crossSessionTransport{}}
+		a.HelloAck = ack
 		a.renderRoute = a.crossSessionProbeLocked("no Claude Code host identified in the process tree")
 		out := a.buildInstructions()
 		if !strings.HasPrefix(out, mode.FormatRule) {

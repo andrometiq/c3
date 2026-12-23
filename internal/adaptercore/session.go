@@ -3,6 +3,7 @@ package adaptercore
 import (
 	"encoding/json"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -20,8 +22,10 @@ import (
 // Every field stands under the lock that guards it. A name ending in Locked
 // needs RouteMu held. RouteMu is held across the write of an attach, so that the
 // order on the wire is the order in which the answers are matched, and may be
-// taken before PendingMu; no other two locks here are held together. No channel
-// send here can block: a caller's channel has room for its one answer.
+// taken before PendingMu or ConnMu; no other two locks here are held together. No
+// channel send here can block: a caller's channel has room for its one answer. An
+// answer that changes the routes is taken and stored in one hold of RouteMu, or a
+// release between the two would be undone.
 type Session struct {
 	// Name says in the log which session this is.
 	Name string
@@ -37,8 +41,27 @@ type Session struct {
 	OutputRoute   *ipc.RouteRef
 	AttachedTopic string              // OutputRoute as an agent reads it
 	RouteNames    map[RouteKey]string // of Routes
-	attachesSent  int                 // the attach answers still to come; the broker gives them in order
+	attaches      []rememberAttach    // one for each attach answer still to come, in the order of the answers
 	attachesOlder int                 // those of them due before the waiting caller's own
+	attachesVoid  int                 // those of them that a release of every route has overtaken
+	recoveries    []*recovery         // those not answered yet, in the order of their answers
+
+	// ConnMu guards the connection to the broker and what the hello on it said. It
+	// may be taken under RouteMu. HelloPending is the connection whose hello has no
+	// answer yet.
+	ConnMu       sync.Mutex
+	Conn         *ipc.Conn
+	HelloPending *ipc.Conn
+	HelloAck     ipc.HelloAckMsg
+	epoch        *Epoch
+	peerPID      int // the broker at the other end of Conn, 0 if unknown
+	greetedPID   int // the one that sent HelloAck
+
+	// BrokerVersion is the protocol that the broker speaks.
+	BrokerVersion atomic.Int64
+
+	// Dial replaces the dialing of Connect. Set before the session starts (tests).
+	Dial func() error
 
 	// PendingMu guards Pending: the callers waiting for an answer, by request id
 	// or, for an answer that carries no id, by its op (one caller at a time).
@@ -66,7 +89,20 @@ type Session struct {
 	// RouteResultTimeout bounds the wait for a changed route set; zero is
 	// mcptools.RouteResultTimeout. Set before the session starts (tests).
 	RouteResultTimeout time.Duration
+
+	// RecoverTimeout bounds the wait for the answer to a recovery; zero is 8 s. An
+	// attach that depends on the answer waits a quarter longer, so that the recovery
+	// itself ends first. Set before the session starts (tests).
+	RecoverTimeout time.Duration
+
+	// RecoverStarted is set before the first recovery is asked for: from then on an
+	// attach waits for the epoch of its connection.
+	RecoverStarted atomic.Bool
 }
+
+// rememberAttach stores the attach to replay for a successful answer, under
+// RouteMu; nil for the answer to a replay, which leaves the stored one.
+type rememberAttach func(ipc.AttachedMsg)
 
 // NewSession returns a session that holds nothing.
 func NewSession(name string) Session {
@@ -228,17 +264,26 @@ func (s *Session) FailPendingRouteResults(message string) {
 	}
 }
 
-// WakePendingWithErr fails the callers in Pending, once the connection their
+// WakePendingWithErr fails the callers in Pending and the open recoveries, once the connection their
 // answers would have come on is gone. A fetch or a transcript waits out its own
 // limit, and an ask stays open: a broker that stayed up still sends its answer.
 func (s *Session) WakePendingWithErr(msg string) {
 	s.RouteMu.Lock()
-	s.attachesSent, s.attachesOlder = 0, 0
+	s.attaches, s.attachesOlder, s.attachesVoid = nil, 0, 0
+	for _, asked := range s.recoveries {
+		asked.answer <- ipc.RecoverSessionResp{Err: msg}
+	}
+	s.recoveries = nil
 	s.RouteMu.Unlock()
 	s.PendingMu.Lock()
 	pending := s.Pending
 	s.Pending = map[string]chan ipc.ToolResultMsg{}
 	s.PendingMu.Unlock()
+	if ch, ok := pending["attached"]; ok {
+		delete(pending, "attached")
+		// Unlike a sent message, an attach can be asked for twice.
+		ch <- ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Code: -32000, Message: "cut off by a broker reconnect before the answer came — call attach again"}}
+	}
 	for _, ch := range pending {
 		select {
 		case ch <- ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Code: -32000, Message: msg}}:
@@ -258,60 +303,85 @@ func (s *Session) DispatchToolResult(raw []byte) {
 	}
 }
 
-// takeAttach returns the caller that the next attach answer is for: none when
-// it answers a replay, or an attach that a later one replaced.
-func (s *Session) takeAttach() (chan ipc.ToolResultMsg, bool) {
-	s.RouteMu.Lock()
-	defer s.RouteMu.Unlock()
-	if s.attachesSent > 0 {
-		s.attachesSent--
+// takeAttachLocked returns the caller that the next attach answer is for: none
+// when it answers a replay, or an attach that a later one replaced. void says that
+// the routes in it were released since it was asked for.
+func (s *Session) takeAttachLocked() (ch chan ipc.ToolResultMsg, remember rememberAttach, void bool) {
+	if len(s.attaches) > 0 {
+		remember = s.attaches[0]
+		s.attaches = s.attaches[1:]
+	}
+	if s.attachesVoid > 0 {
+		s.attachesVoid--
+		void = true
 	}
 	if s.attachesOlder > 0 {
 		s.attachesOlder--
-		return nil, false
+		return nil, remember, void
 	}
-	return s.takePending("attached")
+	ch, _ = s.takePending("attached")
+	return ch, remember, void
 }
 
-// DispatchAttached hands the answer to an attach to its caller, after hold has
-// stored what a successful one changed. asked is false when nobody waits for it
-// (takeAttach). A nil hold stores the routes.
-func (s *Session) DispatchAttached(raw []byte, hold func(msg ipc.AttachedMsg, asked bool)) {
+// DispatchAttached hands the answer to an attach to its caller, after holdLocked
+// has stored what a successful one changed; it runs under RouteMu. A nil holdLocked
+// stores the routes. The attach to replay is stored in the same hold.
+func (s *Session) DispatchAttached(raw []byte, holdLocked func(ipc.AttachedMsg)) {
 	var msg ipc.AttachedMsg
 	if err := json.Unmarshal(raw, &msg); err != nil {
-		return
+		msg = ipc.AttachedMsg{Err: "unreadable answer from the broker: " + err.Error()} // it still counts as one
 	}
-	ch, asked := s.takeAttach()
-	switch {
-	case msg.OK && hold != nil:
-		hold(msg, asked)
-	case msg.OK:
-		s.SetRouteState(AttachedRoutes(msg))
-	case !asked && msg.Err != "":
+	ch, held := s.holdAttached(msg, holdLocked)
+	if ch != nil {
+		ch <- ipc.ToolResultMsg{Result: map[string]any{"_attached": msg}}
+	} else if !held && msg.Err != "" {
 		log.Printf("%s: replay attach rejected by broker: %s", s.Name, msg.Err)
 	}
-	if asked {
-		ch <- ipc.ToolResultMsg{Result: map[string]any{"_attached": msg}}
+}
+
+func (s *Session) holdAttached(msg ipc.AttachedMsg, holdLocked func(ipc.AttachedMsg)) (ch chan ipc.ToolResultMsg, held bool) {
+	s.RouteMu.Lock()
+	defer s.RouteMu.Unlock()
+	ch, remember, void := s.takeAttachLocked()
+	switch {
+	case !msg.OK || void:
+		return ch, false
+	case holdLocked != nil:
+		holdLocked(msg)
+	default:
+		s.SetRouteStateLocked(AttachedRoutes(msg))
 	}
+	// A board is never replayed: only the broker's record of a conversation brings it back.
+	if remember != nil && msg.Channel != channel.BoardChannelName {
+		remember(msg)
+	}
+	s.keepCapabilities(msg.Capabilities)
+	return ch, true
 }
 
 // DispatchReleaseResult hands the answer to a targeted release to its caller,
-// after hold has stored the surviving set. An answer that came too late changes
-// nothing. A nil hold stores the routes.
-func (s *Session) DispatchReleaseResult(raw []byte, hold func(ipc.ReleaseResp)) {
+// after holdLocked has stored the surviving set; it runs under RouteMu. An answer
+// that came too late changes nothing. A nil holdLocked stores the routes. The attach
+// to replay is forgotten when no route but boards is left.
+func (s *Session) DispatchReleaseResult(raw []byte, holdLocked func(ipc.ReleaseResp)) {
 	var resp ipc.ReleaseResp
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return
 	}
+	s.RouteMu.Lock()
+	defer s.RouteMu.Unlock()
 	ch, ok := s.takePending("release_result")
 	if !ok {
 		return
 	}
 	switch {
-	case resp.OK && hold != nil:
-		hold(resp)
+	case resp.OK && holdLocked != nil:
+		holdLocked(resp)
 	case resp.OK:
-		s.SetRouteState(resp.Routes, resp.Output)
+		s.SetRouteStateLocked(resp.Routes, resp.Output)
+	}
+	if resp.OK && !slices.ContainsFunc(resp.Routes, func(route ipc.RouteRef) bool { return route.Channel != channel.BoardChannelName }) {
+		s.LastAttach = nil // a reconnect must not claim back the route just released
 	}
 	ch <- ipc.ToolResultMsg{Result: map[string]any{"_release": resp}}
 }
@@ -323,14 +393,14 @@ func (s *Session) DispatchSetOutputRouteResult(raw []byte) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return
 	}
+	s.RouteMu.Lock()
+	defer s.RouteMu.Unlock()
 	ch, ok := s.takePending("set_output_route_result")
 	if !ok {
 		return
 	}
 	if resp.OK && resp.Output != nil {
-		s.RouteMu.Lock()
 		s.setOutputLocked(resp.Output)
-		s.RouteMu.Unlock()
 	}
 	ch <- ipc.ToolResultMsg{Result: map[string]any{"_set_output": resp}}
 }

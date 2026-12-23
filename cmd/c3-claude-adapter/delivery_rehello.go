@@ -21,7 +21,7 @@ type deliveryRehelloState struct {
 // observer only closes the old socket; brokerReader owns reconnect and hello.
 func (a *adapter) pollDeliveryRehello(facts ipc.DeliveryLive, now time.Time, fetchEligible ...bool) {
 	a.liveMu.Lock()
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	r := &a.deliveryRehello
 	if a.upgrade.quiescing.Load() || a.deliveryAccepted.Load() || conn == nil || r.closing {
 		a.liveMu.Unlock()

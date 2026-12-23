@@ -114,7 +114,7 @@ func (a *adapter) publishReceiptDrift() {
 	a.livePublishMu.Lock()
 	defer a.livePublishMu.Unlock()
 	a.liveMu.Lock()
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if !a.receiptDiagnostics.Drift || conn == nil || conn == a.receiptDriftSent {
 		a.liveMu.Unlock()
 		return

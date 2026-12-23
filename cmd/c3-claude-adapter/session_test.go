@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"testing"
+	"testing/synctest"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -14,12 +17,7 @@ import (
 func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
-	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, &a.brokerVersion, func(ctx context.Context, conn *ipc.Conn) {
-		a.bmu.Lock()
-		a.conn = conn
-		a.bmu.Unlock()
-		go a.brokerReader(ctx)
-	})
+	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, a.brokerReader)
 }
 
 // startSession connects an adapter as run does.
@@ -27,7 +25,7 @@ func startSession(t *testing.T) func(ctx context.Context) (*mcp.Server, *adapter
 	t.Helper()
 	a := newAdapter()
 	return func(ctx context.Context) (*mcp.Server, *adaptercore.Session) {
-		if err := a.connectBroker(); err != nil {
+		if err := a.Connect(); err != nil {
 			t.Fatal(err)
 		}
 		if err := a.hello(); err != nil {
@@ -38,7 +36,62 @@ func startSession(t *testing.T) func(ctx context.Context) (*mcp.Server, *adapter
 	}
 }
 
+func TestBrokerRestartKeepsRoutesAndMessages(t *testing.T) {
+	isolateAdapterTest(t)
+	adaptertest.RunRestart(t, startSession(t))
+}
+
 func TestBrokerRestartKeepsAWebSessionOnTheWebChat(t *testing.T) {
 	isolateAdapterTest(t)
 	adaptertest.RunWebRestart(t, startSession(t))
+}
+
+func TestToolsGetANewConnectionOnlyAfterTheReplay(t *testing.T) {
+	isolateAdapterTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		broker := ipc.NewConn(server)
+		a := newAdapter()
+		a.Dial = func() error { a.PublishConn(ipc.NewConn(client)); return nil }
+		a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "c3"})
+		go a.recoverBroker(t.Context())
+		if _, err := broker.ReadFrame(); err != nil {
+			t.Fatal(err)
+		}
+		if err := broker.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck, ConnID: 1, ProtocolVersion: ipc.ProtocolVersion}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait() // the replay is being written
+		if a.CurrentConn() != nil {
+			t.Error("a tool could reach the broker before the replay")
+		}
+		raw, err := broker.ReadFrame()
+		var replay ipc.AttachReq
+		if err != nil || json.Unmarshal(raw, &replay) != nil || replay.Op != ipc.OpAttach || !replay.Replay {
+			t.Fatalf("frame=%s err=%v, want the replay", raw, err)
+		}
+		synctest.Wait()
+		if a.CurrentConn() == nil {
+			t.Error("tools have no connection after the replay")
+		}
+	})
+}
+
+// stampAttach stores req as the last attach, made in the conversation that is known best: the settled one, or the terminal's.
+func (a *adapter) stampAttach(req ipc.AttachReq) {
+	stableID := ""
+	if current, settled := a.currentStableIdentity(); settled {
+		stableID = current.StableSessionID
+	} else if terminal, found := a.reconnectTerminalHandoff(); found {
+		stableID = terminal.StableSessionID
+	}
+	a.stampAttachFor(req, stableID)
+}
+
+func (a *adapter) stampAttachFor(req ipc.AttachReq, stableID string) {
+	a.RouteMu.Lock()
+	defer a.RouteMu.Unlock()
+	a.stampAttachLocked(req, stableID)
 }

@@ -159,7 +159,7 @@ func (a *adapter) publishReceiptDrift() {
 	if a.receiptDiagnostics.HostVersion == "" && wireVer != "" {
 		a.receiptDiagnostics.HostVersion = wireVer
 	}
-	conn := a.currentConn()
+	conn := a.CurrentConn()
 	if !a.receiptDiagnostics.Drift || conn == nil || conn == a.receiptDriftSent {
 		a.deliveryMu.Unlock()
 		return

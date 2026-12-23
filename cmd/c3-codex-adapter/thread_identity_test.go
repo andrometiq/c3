@@ -301,11 +301,11 @@ func TestToolCallsWaitForTheRecoveryOrAreStopped(t *testing.T) {
 func TestToolCallIsNotHeldByASilentBroker(t *testing.T) {
 	a, broker, ctx := recoverTestAdapter(t, "")
 	a.adoptThreadID(ownThread)
-	conn := a.rawConn()
-	a.prepareSessionRecoverForConn(ctx, conn) // as connectBroker leaves it until the hello is answered
-	a.bmu.Lock()
-	a.connHelloPending = true
-	a.bmu.Unlock()
+	conn := a.RawConn()
+	a.prepareSessionRecoverForConn(ctx, conn) // as reconnectBroker leaves it until the hello is answered
+	a.ConnMu.Lock()
+	a.HelloPending = a.Conn
+	a.ConnMu.Unlock()
 
 	clientSide, serverSide := mcp.NewInMemoryTransports()
 	go func() { _ = a.buildMCPServer().Run(ctx, serverSide) }()

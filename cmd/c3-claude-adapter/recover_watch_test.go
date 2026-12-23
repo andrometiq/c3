@@ -108,9 +108,9 @@ func TestFireRecover_RemembersDMByTargetNotName(t *testing.T) {
 	pipeA, pipeB := net.Pipe()
 	defer pipeA.Close()
 	defer pipeB.Close()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(pipeA)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(pipeA)
+	a.ConnMu.Unlock()
 	peer := ipc.NewConn(pipeB)
 
 	entry := sessionhandoff.Entry{StableSessionID: "stable-dm", CWD: "/projects/c3"}
@@ -123,7 +123,7 @@ func TestFireRecover_RemembersDMByTargetNotName(t *testing.T) {
 		Op: ipc.OpRecoverSessionResult, Recovered: true,
 		Channel: "telegram", ChatID: 42, Name: "dm", TopicID: nil,
 	})
-	a.dispatchRecoverSessionResult(respRaw)
+	a.DispatchRecovered(respRaw)
 
 	req := waitLastAttach(t, a)
 	if req.Target != "dm" || req.Name != "" || req.TopicID != nil {
@@ -143,9 +143,9 @@ func TestFireRecover_RemembersTopicById(t *testing.T) {
 	pipeA, pipeB := net.Pipe()
 	defer pipeA.Close()
 	defer pipeB.Close()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(pipeA)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(pipeA)
+	a.ConnMu.Unlock()
 	peer := ipc.NewConn(pipeB)
 
 	entry := sessionhandoff.Entry{StableSessionID: "stable-topic", CWD: "/projects/c3"}
@@ -159,7 +159,7 @@ func TestFireRecover_RemembersTopicById(t *testing.T) {
 		Op: ipc.OpRecoverSessionResult, Recovered: true,
 		Channel: "telegram", ChatID: -200, TopicID: &tid, Name: "feature-x", Group: "work",
 	})
-	a.dispatchRecoverSessionResult(respRaw)
+	a.DispatchRecovered(respRaw)
 
 	req := waitLastAttach(t, a)
 	if req.TopicID == nil || *req.TopicID != 412 || req.Group != "work" || req.ChatID != -200 || req.Name != "" || req.Target != "" {
@@ -177,9 +177,9 @@ func TestFireRecover_SendsOnceIdempotent(t *testing.T) {
 	pipeA, pipeB := net.Pipe()
 	defer pipeA.Close()
 	defer pipeB.Close()
-	a.bmu.Lock()
-	a.conn = ipc.NewConn(pipeA)
-	a.bmu.Unlock()
+	a.ConnMu.Lock()
+	a.Conn = ipc.NewConn(pipeA)
+	a.ConnMu.Unlock()
 	peer := ipc.NewConn(pipeB)
 
 	entry := sessionhandoff.Entry{StableSessionID: "stable-1", CWD: "/projects/c3"}
@@ -202,7 +202,7 @@ func TestFireRecover_SendsOnceIdempotent(t *testing.T) {
 	}
 	// Unblock the first fire with a (non-recovered) response so it returns.
 	respRaw, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Recovered: false})
-	a.dispatchRecoverSessionResult(respRaw)
+	a.DispatchRecovered(respRaw)
 
 	// Second fire (e.g. the belt-and-suspenders recheck): must be a no-op — no
 	// second frame on the wire.
