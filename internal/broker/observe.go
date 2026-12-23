@@ -201,8 +201,8 @@ func (b *Broker) handleObserve(conn *ipc.Conn, stub *Stub, raw []byte) {
 			resp.Messages = fr.Messages
 			resp.Remaining = fr.Remaining
 		}
-	case <-time.After(workerJobTimeout):
-		resp.Err = "observe: worker did not respond within " + workerJobTimeout.String()
+	case <-time.After(b.jobTimeout()):
+		resp.Err = "observe: worker did not respond within " + b.jobTimeout().String()
 	}
 	_ = conn.WriteJSON(resp)
 }

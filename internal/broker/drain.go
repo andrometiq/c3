@@ -313,11 +313,11 @@ func (b *Broker) Drain(spec DrainSpec) (DrainResult, error) {
 			return res, fmt.Errorf("drain: freeze peek on «%s»: %w", res.SourceName, r.Err)
 		}
 		pendingTracked = r.Tracked
-	case <-time.After(workerJobTimeout):
+	case <-time.After(b.jobTimeout()):
 		// Peek is non-destructive: abandoning a genuinely stalled worker (e.g. a
 		// >30s STT flush ahead of us) changes nothing — the late result is
 		// dropped by the cap-1 channel and the operator just retries.
-		return res, fmt.Errorf("drain: source worker did not respond within %s — nothing was changed; try again", workerJobTimeout)
+		return res, fmt.Errorf("drain: source worker did not respond within %s — nothing was changed; try again", b.jobTimeout())
 	}
 	if len(pendingTracked) == 0 {
 		return res, &EmptySourceError{Source: res.SourceName}

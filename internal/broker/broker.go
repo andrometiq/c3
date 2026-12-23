@@ -39,6 +39,7 @@ type Broker struct {
 	prompts          promptDrain
 	RestartRequested func()             // configured before serving connections
 	testInjector     *testInjectChannel // startup-only opt-in; nil in every normal deployment
+	testJobTimeout   time.Duration      // a test's own workerJobTimeout, set before the broker has work; 0 in every deployment
 	notices          routeNotices
 	recorded         recordedRows
 	attempts         attemptTable // negotiated authority and legacy delivery observations

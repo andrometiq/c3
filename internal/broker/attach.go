@@ -1966,12 +1966,12 @@ func (b *Broker) backlogSummary(key RouteKey) (int, []ipc.QueuedItem) {
 	var res BacklogResult
 	select {
 	case res = <-resultCh:
-	case <-time.After(workerJobTimeout):
+	case <-time.After(b.jobTimeout()):
 		// A3: an EXITED worker already replied errWorkerStopped fast; this fires only
 		// for a worker that genuinely STALLED. Fall back to the existing no-summary
 		// path so the attach completes instead of wedging on the never-written
 		// resultCh (the agent still learns of backlog via the next push's nudge).
-		log.Printf("backlog summary %s: worker did not respond within %s — skipping summary", routeKeyStr(key), workerJobTimeout)
+		log.Printf("backlog summary %s: worker did not respond within %s — skipping summary", routeKeyStr(key), b.jobTimeout())
 		return 0, nil
 	}
 	if res.Err != nil {

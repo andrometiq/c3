@@ -107,7 +107,7 @@ func (b *Broker) reconnectDelivery(old, next *Stub) {
 			if b.Workers.Submit(a.Route, Job{Kind: JobAttemptAdopt, AttemptAdopt: &attemptAdoptJob{Old: old, Next: next, Same: same, Done: done}}) {
 				select {
 				case <-done:
-				case <-time.After(workerJobTimeout):
+				case <-time.After(b.jobTimeout()):
 				}
 			}
 		}
@@ -123,7 +123,7 @@ func (b *Broker) releaseDelivery(s *Stub) {
 		if b.Workers.Submit(key, Job{Kind: JobAttemptAdopt, AttemptAdopt: &attemptAdoptJob{Old: s, Done: done}}) {
 			select {
 			case <-done:
-			case <-time.After(workerJobTimeout):
+			case <-time.After(b.jobTimeout()):
 			}
 		}
 	}

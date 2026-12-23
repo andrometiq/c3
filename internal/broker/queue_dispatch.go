@@ -25,9 +25,16 @@ var retranscribeTimeout = 750 * time.Second
 // exiting (a hung handler / stuck send) — then nothing is ever sent on resultCh
 // and the broker's single serial per-connection read loop would wedge forever.
 // On timeout each handler returns its own clean error/no-op for THIS op and the
-// read loop keeps serving the connection. It is a var (not a const) only so a
-// test can shorten it; production never reassigns it.
-var workerJobTimeout = 30 * time.Second
+// read loop keeps serving the connection. A test shortens it for its own broker
+// with testJobTimeout.
+const workerJobTimeout = 30 * time.Second
+
+func (b *Broker) jobTimeout() time.Duration {
+	if b.testJobTimeout > 0 {
+		return b.testJobTimeout
+	}
+	return workerJobTimeout
+}
 
 // maxFetchIDBytes bounds the correlation id a fetch_queue request may carry. See
 // handleFetchQueue for why an unbounded id is a problem at all. A real id is a
@@ -271,12 +278,12 @@ func (b *Broker) fetchHeldRoute(stub *Stub, route RouteKey, req ipc.FetchQueueRe
 	select {
 	case result := <-resultCh:
 		return result, result.Err
-	case <-time.After(workerJobTimeout):
+	case <-time.After(b.jobTimeout()):
 		if req.Ack && lease != nil && !lease.cancel() {
 			result := <-resultCh
 			return result, result.Err
 		}
-		return FetchResult{}, fmt.Errorf("fetch_queue: worker did not respond within %s", workerJobTimeout)
+		return FetchResult{}, fmt.Errorf("fetch_queue: worker did not respond within %s", b.jobTimeout())
 	}
 }
 

@@ -725,10 +725,10 @@ func (b *Broker) runToolOn(route RouteKey, name string, args map[string]any) (Ou
 	select {
 	case res := <-resultCh:
 		return res, ""
-	case <-time.After(workerJobTimeout):
+	case <-time.After(b.jobTimeout()):
 		// A3: an EXITED worker already replied errWorkerStopped fast; this fires only
 		// for a worker that genuinely STALLED, so the read loop is not wedged.
-		return OutboundResult{}, fmt.Sprintf("worker did not respond within %s", workerJobTimeout)
+		return OutboundResult{}, fmt.Sprintf("worker did not respond within %s", b.jobTimeout())
 	}
 }
 

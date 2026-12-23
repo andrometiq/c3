@@ -17,7 +17,7 @@ func (b *Broker) statusSnapshot(key RouteKey) (queue.Status, error) {
 	if b.Workers == nil || !b.Workers.Submit(key, Job{Kind: JobBacklog, Backlog: &BacklogJob{Status: true, ResultCh: done}}) {
 		return queue.Status{}, errWorkerStopped
 	}
-	timer := time.NewTimer(workerJobTimeout)
+	timer := time.NewTimer(b.jobTimeout())
 	defer timer.Stop()
 	select {
 	case result := <-done:

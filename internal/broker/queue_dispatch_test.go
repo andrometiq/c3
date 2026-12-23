@@ -516,9 +516,7 @@ func TestHandleFetchQueue_WorkerStall_ReturnsErrorNotWedge(t *testing.T) {
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	b, bc := brokerWithBlockingReply(t)
 
-	prev := workerJobTimeout
-	workerJobTimeout = 50 * time.Millisecond
-	defer func() { workerJobTimeout = prev }()
+	b.testJobTimeout = 50 * time.Millisecond
 
 	tid := int64(914)
 	key := MakeRouteKey("telegram", -100, &tid)
@@ -575,9 +573,7 @@ func TestHandleFetchQueue_AckTrue_TimeoutCancelsConsume(t *testing.T) {
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	b, bc := brokerWithBlockingReply(t)
 
-	prev := workerJobTimeout
-	workerJobTimeout = 50 * time.Millisecond
-	defer func() { workerJobTimeout = prev }()
+	b.testJobTimeout = 50 * time.Millisecond
 
 	tid := int64(914)
 	key := MakeRouteKey("telegram", -100, &tid)

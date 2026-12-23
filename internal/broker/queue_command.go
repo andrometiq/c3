@@ -550,8 +550,8 @@ func (b *Broker) peekAndRenderQueue(ref queueRef, start int) string {
 			return fmt.Sprintf("⚠️ reading «%s» failed: %v", ref.name, r.Err)
 		}
 		return renderQueueMessages(ref.name, r.Pending, start)
-	case <-time.After(workerJobTimeout):
-		return fmt.Sprintf("⚠️ «%s»'s worker did not respond within %s (it may be mid-transcription) — try again shortly", ref.name, workerJobTimeout)
+	case <-time.After(b.jobTimeout()):
+		return fmt.Sprintf("⚠️ «%s»'s worker did not respond within %s (it may be mid-transcription) — try again shortly", ref.name, b.jobTimeout())
 	}
 }
 
