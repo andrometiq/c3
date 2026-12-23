@@ -173,7 +173,7 @@ func TestHandleInboundForwarderOriginRouteTags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &adapter{forwardCh: make(chan codexForwardReq, 1)}
-			a.setRouteState(tc.routes, &tc.output)
+			a.SetRouteState(tc.routes, &tc.output)
 			raw, err := json.Marshal(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: tc.in})
 			if err != nil {
 				t.Fatal(err)

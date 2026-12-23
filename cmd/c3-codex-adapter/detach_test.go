@@ -79,12 +79,12 @@ func TestDetachReconnectForgetsReleasedRoutes(t *testing.T) {
 			if tc.target == "telegram" {
 				expr = "+released-topic"
 			}
-			a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Expr: expr, CWD: "/project"})
+			a.RememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Expr: expr, CWD: "/project"})
 			routes := []ipc.RouteRef{topic, web}
 			if tc.name == "last-target" {
 				routes = []ipc.RouteRef{topic}
 			}
-			a.setRouteState(routes, &routes[len(routes)-1])
+			a.SetRouteState(routes, &routes[len(routes)-1])
 			detachRoutes(t, a, peer, tc.target, ipc.ReleaseResp{OK: true, Routes: tc.remaining, Output: tc.output})
 			wantTitle := "\x1b]0;\x07"
 			if tc.output != nil {
@@ -93,11 +93,11 @@ func TestDetachReconnectForgetsReleasedRoutes(t *testing.T) {
 					wantTitle += " · " + tc.output.Group
 				}
 				wantTitle += "\x07"
-				if a.lastAttach == nil || a.lastAttach.Expr != "" {
-					t.Errorf("released expression still cached: %+v", a.lastAttach)
+				if a.LastAttach == nil || a.LastAttach.Expr != "" {
+					t.Errorf("released expression still cached: %+v", a.LastAttach)
 				}
-			} else if a.lastAttach != nil {
-				t.Errorf("released attach still cached: %+v", a.lastAttach)
+			} else if a.LastAttach != nil {
+				t.Errorf("released attach still cached: %+v", a.LastAttach)
 			}
 			if got := title.String(); got != wantTitle {
 				t.Errorf("title=%q want %q", got, wantTitle)
@@ -130,7 +130,7 @@ func TestDetachReconnectForgetsReleasedRoutes(t *testing.T) {
 			if tc.output != nil {
 				want = ipc.FormatRouteRef(*tc.output)
 			}
-			if got := a.currentTopicName(); got != want {
+			if got := a.CurrentTopicName(); got != want {
 				t.Errorf("topic=%q want %q", got, want)
 			}
 			instructions := a.buildInstructions()
@@ -140,7 +140,7 @@ func TestDetachReconnectForgetsReleasedRoutes(t *testing.T) {
 					t.Error("released topic advertised")
 				}
 			}
-			if len(a.routes) != len(tc.remaining) || len(a.routeNames) != len(tc.remaining) {
+			if len(a.Routes) != len(tc.remaining) || len(a.RouteNames) != len(tc.remaining) {
 				t.Error("released route still cached")
 			}
 			if a.codexForwardConfig().ThreadID != "conversation" {
@@ -168,7 +168,7 @@ func TestDetachRejectsLateRecoveryState(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("recovery stuck")
 	}
-	if a.lastAttach != nil || a.currentTopicName() != "" {
+	if a.LastAttach != nil || a.CurrentTopicName() != "" {
 		t.Fatal("late recovery restored released state")
 	}
 	a.replayLastAttach()
@@ -185,7 +185,7 @@ func TestDetachInvalidatesOnlyReleasedDeliveries(t *testing.T) {
 			peer := detachPeer(t, a)
 			topic := ipc.RouteRef{Channel: "telegram", ChatID: 1, Name: "old"}
 			web := ipc.RouteRef{Channel: "web", ChatID: 1, Name: "web"}
-			a.setRouteState([]ipc.RouteRef{topic, web}, &web)
+			a.SetRouteState([]ipc.RouteRef{topic, web}, &web)
 			// Hold the worker before dequeue completion; detach must invalidate its state.
 			a.deliveryMu.Lock()
 			defer a.deliveryMu.Unlock()
@@ -230,13 +230,13 @@ func TestDetachThenReattachDoesNotDeliverReleasedInput(t *testing.T) {
 	peer := detachPeer(t, a)
 	topic := ipc.RouteRef{Channel: "telegram", ChatID: 1, Name: "released-topic"}
 	web := ipc.RouteRef{Channel: "web", ChatID: 1, Name: "web"}
-	a.setRouteState([]ipc.RouteRef{topic}, &topic)
+	a.SetRouteState([]ipc.RouteRef{topic}, &topic)
 	a.deliveryMu.Lock()
 	enqueueRecord(a, "telegram", 1, "old buffered input", "old")
 	detachRoutes(t, a, peer, "", ipc.ReleaseResp{})
-	a.pmu.Lock()
-	a.pending["attached"] = make(chan ipc.ToolResultMsg, 1)
-	a.pmu.Unlock()
+	a.PendingMu.Lock()
+	a.Pending["attached"] = make(chan ipc.ToolResultMsg, 1)
+	a.PendingMu.Unlock()
 	raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, Routes: []ipc.RouteRef{web}, Output: &web})
 	a.dispatchAttached(raw)
 	enqueueRecord(a, "telegram", 2, "late old input", "late")
@@ -266,8 +266,8 @@ func TestReconnectReplaysConfirmedRoutesWithOutputLast(t *testing.T) {
 	tid := int64(281)
 	topic := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "project", Group: "group"}
 	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Expr: "+web", Steal: true})
-	a.setRouteState([]ipc.RouteRef{web, topic}, &web)
+	a.RememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Expr: "+web", Steal: true})
+	a.SetRouteState([]ipc.RouteRef{web, topic}, &web)
 	a.replayLastAttach()
 	for _, target := range []string{"", "web"} {
 		raw, ok := peer.next(t, time.Second)
@@ -305,7 +305,7 @@ func TestDetachObsoletesInflightCompletion(t *testing.T) {
 			a := newAdapter()
 			peer := detachPeer(t, a)
 			topic := ipc.RouteRef{Channel: "telegram", ChatID: 1, Name: "old"}
-			a.setRouteState([]ipc.RouteRef{topic}, &topic)
+			a.SetRouteState([]ipc.RouteRef{topic}, &topic)
 			enqueueRecord(a, "telegram", 1, "old input", "old")
 			select {
 			case <-entered:
@@ -318,7 +318,7 @@ func TestDetachObsoletesInflightCompletion(t *testing.T) {
 				defer close(resume)
 				detachRoutes(t, a, peer, "", ipc.ReleaseResp{})
 				web := ipc.RouteRef{Channel: "web", ChatID: 1, Name: "web"}
-				a.setRouteState([]ipc.RouteRef{web}, &web)
+				a.SetRouteState([]ipc.RouteRef{web}, &web)
 				enqueueRecord(a, "web", 2, "new input", "new")
 			}()
 			raw, ok := peer.next(t, time.Second)
@@ -340,7 +340,7 @@ func TestDetachRejectsLateReplayResponse(t *testing.T) {
 			peer := detachPeer(t, a)
 			topic := ipc.RouteRef{Channel: "telegram", ChatID: 1, Name: "released-topic"}
 			web := ipc.RouteRef{Channel: "web", ChatID: 1, Name: "web"}
-			a.setRouteState([]ipc.RouteRef{topic, web}, &topic)
+			a.SetRouteState([]ipc.RouteRef{topic, web}, &topic)
 			resp := ipc.ReleaseResp{OK: true}
 			if target != "" {
 				resp.Routes, resp.Output = []ipc.RouteRef{web}, &web
@@ -349,7 +349,7 @@ func TestDetachRejectsLateReplayResponse(t *testing.T) {
 			// A replay written before release can still have its response in flight.
 			raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, Routes: []ipc.RouteRef{topic, web}, Output: &topic})
 			a.dispatchAttached(raw)
-			if a.currentTopicName() == topic.Name || len(a.routes) != len(resp.Routes) {
+			if a.CurrentTopicName() == topic.Name || len(a.Routes) != len(resp.Routes) {
 				t.Fatal("late replay response restored released route")
 			}
 		})

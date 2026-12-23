@@ -641,7 +641,7 @@ func TestPreInvocationHook_AutoArmsLivePushWhenEnvPresent(t *testing.T) {
 	a := newAdapter()
 	a.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
 	topic := int64(281)
-	a.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "my-topic"}}, nil)
+	a.SetRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "my-topic"}}, nil)
 	a.registerNudgePending.Store(true)
 
 	// Invalid (non-loopback) LS env must NOT arm and must preserve the register nudge.
@@ -688,7 +688,7 @@ func TestPreInvocationHook_AutoArmsLivePushWhenEnvPresent(t *testing.T) {
 
 	b := newAdapter()
 	b.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
-	b.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "my-topic"}}, nil)
+	b.SetRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "my-topic"}}, nil)
 	b.registerNudgePending.Store(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

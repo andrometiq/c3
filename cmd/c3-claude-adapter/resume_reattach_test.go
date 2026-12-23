@@ -102,7 +102,7 @@ func answerPeek(t *testing.T, a *adapter, peer *ipc.Conn, returned, remaining in
 	respRaw, _ := json.Marshal(ipc.FetchQueueResp{
 		Op: ipc.OpFetchQueueResult, ID: req.ID, Remaining: remaining, Messages: msgs,
 	})
-	a.dispatchFetchQueueResult(respRaw)
+	a.DispatchFetchQueueResult(respRaw)
 }
 
 // TestFlushPendingRecoverNotice_LivePeekEmitsLiveCount: on the first tools/call

@@ -66,7 +66,7 @@ func TestUpgradeResumeRoundTrip_PreservesPushEndpointAndRoutes(t *testing.T) {
 	}
 	tid := int64(42)
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "dev", Group: "main"}
-	a.setRouteState([]ipc.RouteRef{route}, &route)
+	a.SetRouteState([]ipc.RouteRef{route}, &route)
 	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &tid, Group: "main"})
 	a.push = pushEndpoint{
 		lsAddress:      "127.0.0.1:46323",
@@ -127,7 +127,7 @@ func TestUpgradeResumeRoundTrip_PreservesPushEndpointAndRoutes(t *testing.T) {
 	if !resumed.preInvHookSeen.Load() {
 		t.Fatal("expected preInvHookSeen preserved")
 	}
-	if resumed.currentTopicName() == "" {
+	if resumed.CurrentTopicName() == "" {
 		t.Fatal("expected attached topic preserved")
 	}
 }
@@ -188,9 +188,9 @@ func TestUpgradeResumeRoundTrip_RegisterNudgePendingAndGuidance(t *testing.T) {
 		t.Fatal("expected registerNudgePending preserved when unarmed")
 	}
 	_ = resumed.buildMCPServer()
-	resumed.amu.Lock()
+	resumed.RouteMu.Lock()
 	gotGuidance := resumed.initGuidanceChannel
-	resumed.amu.Unlock()
+	resumed.RouteMu.Unlock()
 	if gotGuidance != "telegram" {
 		t.Fatalf("initGuidanceChannel after buildMCPServer = %q, want telegram", gotGuidance)
 	}

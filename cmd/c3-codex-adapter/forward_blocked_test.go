@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -23,9 +24,7 @@ func TestHandleInbound_Codex_ForwardBufferFullDrop_LatchesBlocked(t *testing.T) 
 	// drop branch (no drain race). transport is nil → latchForwardBlocked latches but
 	// skips the best-effort recovery nudge (covered separately below).
 	a := &adapter{
-		pending:   map[string]chan ipc.ToolResultMsg{},
-		fqPending: map[string]chan ipc.FetchQueueResp{},
-		rtPending: map[string]chan ipc.RetranscribeResp{},
+		Session:   adaptercore.NewSession(),
 		forwardCh: make(chan codexForwardReq, 1),
 	}
 	a.forwardCh <- codexForwardReq{} // 1/1 → buffer full

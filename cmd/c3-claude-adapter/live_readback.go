@@ -25,12 +25,12 @@ const maxLiveReadbacks = 64
 
 func (a *adapter) liveRoute() ipc.RenderRoute {
 	if a.deliveryAccepted.Load() {
-		a.amu.Lock()
+		a.RouteMu.Lock()
 		var key adaptercore.RouteKey
-		if a.outputRoute != nil {
-			key = adaptercore.RouteKeyFor(a.outputRoute.Channel, a.outputRoute.ChatID, a.outputRoute.TopicID)
+		if a.OutputRoute != nil {
+			key = adaptercore.RouteKeyFor(a.OutputRoute.Channel, a.OutputRoute.ChatID, a.OutputRoute.TopicID)
 		}
-		a.amu.Unlock()
+		a.RouteMu.Unlock()
 		a.liveMu.Lock()
 		defer a.liveMu.Unlock()
 		if route, ok := a.deliveryRoutes[key]; ok {

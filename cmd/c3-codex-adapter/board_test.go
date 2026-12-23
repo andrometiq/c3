@@ -119,9 +119,9 @@ func TestBoardAttachIsNeverRememberedForReplay(t *testing.T) {
 			Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestBoard,
 		})
 	}
-	a.amu.Lock()
-	remembered := a.lastAttach
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	remembered := a.LastAttach
+	a.RouteMu.Unlock()
 	if remembered == nil || remembered.Expr != "c3" || titled == "" || title.String() != titled {
 		t.Fatalf("remembered=%+v title=%q (was %q), want the topic attach and its title", remembered, title.String(), titled)
 	}
@@ -129,7 +129,7 @@ func TestBoardAttachIsNeverRememberedForReplay(t *testing.T) {
 	// The replay re-adds every held route but boards, whichever is output.
 	frames := collectedConn(t, a)
 	for _, output := range []ipc.RouteRef{boardTestTopic, boardTestBoard} {
-		a.setRouteState([]ipc.RouteRef{boardTestTopic, boardTestBoard}, &output)
+		a.SetRouteState([]ipc.RouteRef{boardTestTopic, boardTestBoard}, &output)
 		a.replayLastAttach()
 		replays := frames()
 		if len(replays) != 1 || replays[0].TopicID == nil || *replays[0].TopicID != boardTestTopicID || !replays[0].Replay {
@@ -139,15 +139,15 @@ func TestBoardAttachIsNeverRememberedForReplay(t *testing.T) {
 
 	// A release that leaves a board as output remembers nothing and keeps the title.
 	ch := make(chan ipc.ToolResultMsg, 1)
-	a.pmu.Lock()
-	a.pending["release_result"] = ch
-	a.pmu.Unlock()
+	a.PendingMu.Lock()
+	a.Pending["release_result"] = ch
+	a.PendingMu.Unlock()
 	raw, _ := json.Marshal(ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true, Routes: []ipc.RouteRef{boardTestBoard}, Output: &boardTestBoard})
 	a.dispatchReleaseResult(raw)
 	<-ch
-	a.amu.Lock()
-	remembered = a.lastAttach
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	remembered = a.LastAttach
+	a.RouteMu.Unlock()
 	if remembered != nil || title.String() != titled {
 		t.Fatalf("after a release to a board output: remembered=%+v title=%q", remembered, title.String())
 	}
@@ -177,9 +177,9 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 	})
 	a.dispatchRecoverSessionResult(conn, resp)
 	<-done
-	a.amu.Lock()
-	remembered, routes := a.lastAttach, len(a.routes)
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	remembered, routes := a.LastAttach, len(a.Routes)
+	a.RouteMu.Unlock()
 	if remembered != nil || routes != 2 {
 		t.Fatalf("remembered=%+v routes=%d, want nothing remembered and both routes held", remembered, routes)
 	}

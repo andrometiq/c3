@@ -238,9 +238,9 @@ func TestLiveReceiptCancelsOnRouteOrSessionChange(t *testing.T) {
 				route.ChatID = -200
 				a.setRouteState([]ipc.RouteRef{route}, &route)
 			case "detach":
-				a.amu.Lock()
+				a.RouteMu.Lock()
 				a.clearRouteStateLocked()
-				a.amu.Unlock()
+				a.RouteMu.Unlock()
 			case "session":
 				a.setCurrentStableIdentity(sessionhandoff.Entry{StableSessionID: "new-session"})
 			}

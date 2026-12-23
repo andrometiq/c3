@@ -579,7 +579,7 @@ func (a *adapter) handlePushControlConn(ctx context.Context, conn net.Conn) {
 		writePushControlResp(conn, pushRegisterResp{
 			OK:             true,
 			ConversationID: a.knownConversationID(),
-			AttachedTopic:  a.currentTopicName(),
+			AttachedTopic:  a.CurrentTopicName(),
 			MCPReady:       a.mcpInitialized(),
 			PushArmed:      a.pushArmed(),
 			PreInvSeen:     a.preInvHookSeen.Load(),
@@ -729,7 +729,7 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 		OK:             true,
 		ConversationID: convID,
 		Upgraded:       upgraded,
-		AttachedTopic:  a.currentTopicName(),
+		AttachedTopic:  a.CurrentTopicName(),
 		MCPReady:       a.mcpInitialized(),
 		PushArmed:      a.pushArmed(),
 		PreInvSeen:     preInvSeen,
@@ -1017,9 +1017,9 @@ const registerNudgeText = "C3: this session is attached to a C3 chat again, but 
 
 // holdsRoute reports whether this adapter currently holds at least one route.
 func (a *adapter) holdsRoute() bool {
-	a.amu.Lock()
-	defer a.amu.Unlock()
-	return len(a.routes) > 0 || a.attachedTopic != ""
+	a.RouteMu.Lock()
+	defer a.RouteMu.Unlock()
+	return len(a.Routes) > 0 || a.AttachedTopic != ""
 }
 
 func (a *adapter) enqueueUIDisplay(convID, text string) *uiDisplayItem {
@@ -1118,7 +1118,7 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID)
 		return
 	}
-	text := a.originTag(&req.msg.Inbound) + renderPushedInbound(&req.msg)
+	text := a.OriginTag(&req.msg.Inbound) + renderPushedInbound(&req.msg)
 	// The full transcript, as executeDeliver reads: the receipt is required
 	// on the hook route, and transcript.jsonl may truncate a step.
 	tpath := fullTranscriptPathFor(a.currentTranscriptPath(ep))

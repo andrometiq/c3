@@ -159,7 +159,7 @@ func TestLatchedArrivalNudgesAndStatusNoticeIsBestEffort(t *testing.T) {
 			a.deliveryStateMu.Lock()
 			a.deliveryUncertain, a.queueUnsupported = uncertain, !uncertain
 			a.deliveryStateMu.Unlock()
-			a.attachedTopic = "project"
+			a.AttachedTopic = "project"
 			for i := 0; i < 2; i++ {
 				a.deliverCodex(codexForwardReq{inbound: c3types.Inbound{Text: "held"}, covered: 3, pending: 2})
 			}

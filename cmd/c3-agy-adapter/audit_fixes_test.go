@@ -38,7 +38,7 @@ func TestConversationSwitchClearsTranscriptAndRoutesAndSerializesAttach(t *testi
 	a.convID = "conv-old"
 	a.transcriptPath = "/tmp/old-conv/transcript.jsonl"
 	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "old-topic"})
-	a.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -100, Name: "old-topic"}}, &ipc.RouteRef{Channel: "telegram", ChatID: -100, Name: "old-topic"})
+	a.SetRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -100, Name: "old-topic"}}, &ipc.RouteRef{Channel: "telegram", ChatID: -100, Name: "old-topic"})
 	go a.brokerReader(ctx)
 
 	type seenFrame struct {
@@ -68,7 +68,7 @@ func TestConversationSwitchClearsTranscriptAndRoutesAndSerializesAttach(t *testi
 	}()
 
 	// Switch to conversation B with empty transcript path -> must clear old
-	// transcriptPath, clear old lastAttach/routes, and block immediate toolAttach
+	// transcriptPath, clear old LastAttach/routes, and block immediate toolAttach
 	// until OpRecoverSession finishes.
 	a.updateConversationID("conv-new")
 
@@ -78,11 +78,11 @@ func TestConversationSwitchClearsTranscriptAndRoutesAndSerializesAttach(t *testi
 	if gotTranscript != "" {
 		t.Fatalf("stale transcriptPath survived switch: %q", gotTranscript)
 	}
-	a.amu.Lock()
-	gotAttach, gotTopic := a.lastAttach, a.attachedTopic
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	gotAttach, gotTopic := a.LastAttach, a.AttachedTopic
+	a.RouteMu.Unlock()
 	if gotAttach != nil || gotTopic != "" {
-		t.Fatalf("stale route state survived switch: lastAttach=%+v topic=%q", gotAttach, gotTopic)
+		t.Fatalf("stale route state survived switch: LastAttach=%+v topic=%q", gotAttach, gotTopic)
 	}
 
 	attachDone := make(chan *mcp.CallToolResult, 1)
@@ -156,11 +156,11 @@ func TestApplyPushRegistrationSwitchClearsStaleTranscript(t *testing.T) {
 	if tp != "" {
 		t.Fatalf("expected stale transcriptPath cleared on conv switch via register, got %q", tp)
 	}
-	a.amu.Lock()
-	la := a.lastAttach
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	la := a.LastAttach
+	a.RouteMu.Unlock()
 	if la != nil {
-		t.Fatalf("expected stale lastAttach cleared on conv switch via register, got %+v", la)
+		t.Fatalf("expected stale LastAttach cleared on conv switch via register, got %+v", la)
 	}
 }
 

@@ -265,7 +265,7 @@ func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 	}
 
 	topic := int64(7)
-	a.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
+	a.SetRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
 	if got := popNotes(a); len(got) != 0 {
 		t.Fatalf("explicit attach got notes %q", got)
 	}
@@ -279,7 +279,7 @@ func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 	}
 
 	armed := newAdapter()
-	armed.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
+	armed.SetRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
 	armed.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
 	armed.push = pushEndpoint{lsAddress: "127.0.0.1:1", csrfToken: "tok", conversationID: "c"}
 	armed.registerNudgePending.Store(true)

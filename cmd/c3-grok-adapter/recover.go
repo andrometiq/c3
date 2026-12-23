@@ -184,7 +184,7 @@ func (a *adapter) fireRecoverEpoch(ctx context.Context, stableID, cwd string, ep
 			return
 		}
 		if resp.Channel != channel.BoardChannelName { // a topic-less board would replay as a DM attach
-			a.rememberAttach(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
+			a.RememberAttach(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
 		}
 		log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
 		if text := renderGrokRecoverNotice(resp); text != "" {
@@ -204,11 +204,11 @@ func (a *adapter) dispatchRecoverSessionResult(raw []byte) {
 			legacy := ipc.RouteRef{Channel: resp.Channel, ChatID: resp.ChatID, TopicID: resp.TopicID, Name: resp.Name, Group: resp.Group}
 			routes, output = []ipc.RouteRef{legacy}, &legacy
 		}
-		a.setRouteState(routes, output)
+		a.SetRouteState(routes, output)
 	} else if len(resp.Routes) > 0 {
 		// Not a recovery, but the broker re-claimed recorded boards beside a
 		// replayed attach (after a broker restart) and reports the whole set.
-		a.setRouteState(resp.Routes, resp.Output)
+		a.SetRouteState(resp.Routes, resp.Output)
 	}
 	a.rsmu.Lock()
 	ch := a.rsPending

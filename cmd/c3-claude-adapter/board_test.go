@@ -91,9 +91,9 @@ func TestBoardAttachIsNeverRememberedForReplay(t *testing.T) {
 			Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestBoard,
 		})
 	}
-	a.amu.Lock()
-	remembered := a.lastAttach
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	remembered := a.LastAttach
+	a.RouteMu.Unlock()
 	if remembered == nil || remembered.Expr != "c3" {
 		t.Fatalf("remembered=%+v, want the topic attach", remembered)
 	}
@@ -127,9 +127,9 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 	if outcome := <-done; !outcome.recovered {
 		t.Fatalf("recover outcome=%+v, want recovered", outcome)
 	}
-	a.amu.Lock()
-	remembered, routes := a.lastAttach, len(a.routes)
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	remembered, routes := a.LastAttach, len(a.Routes)
+	a.RouteMu.Unlock()
 	if remembered != nil {
 		t.Fatalf("a recovered board output was remembered as %+v (a fresh broker would get a DM attach)", remembered)
 	}
@@ -149,18 +149,18 @@ func TestQuietBoardReclaimUpdatesTheHeldSet(t *testing.T) {
 		Op: ipc.OpRecoverSessionResult, Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestTopic,
 	})
 	a.dispatchRecoverSessionResult(resp)
-	a.amu.Lock()
-	routes, output := len(a.routes), a.outputRoute
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	routes, output := len(a.Routes), a.OutputRoute
+	a.RouteMu.Unlock()
 	if routes != 2 || output == nil || output.Channel != boardTestTopic.Channel {
 		t.Fatalf("held set after a quiet re-claim: %d routes, output %+v; want the topic and the board, output the topic", routes, output)
 	}
 	// A plain not-recovered answer (no routes) leaves the snapshot alone.
 	empty, _ := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult})
 	a.dispatchRecoverSessionResult(empty)
-	a.amu.Lock()
-	routes = len(a.routes)
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	routes = len(a.Routes)
+	a.RouteMu.Unlock()
 	if routes != 2 {
 		t.Fatalf("an empty answer changed the held set to %d routes", routes)
 	}

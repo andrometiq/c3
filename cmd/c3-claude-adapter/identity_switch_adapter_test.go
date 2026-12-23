@@ -599,9 +599,9 @@ func TestRecoverBroker_UnsettledTimeoutDoesNotReplayPreviousConversation(t *test
 	topicA := int64(281)
 	a.rememberAttach(adaptercore.RememberedIdentityReq("/projects/a", -100, &topicA, "main"))
 	setTestOutputRoute(a, "topic-a")
-	a.amu.Lock()
+	a.RouteMu.Lock()
 	stamp := a.lastAttachStableID
-	a.amu.Unlock()
+	a.RouteMu.Unlock()
 	if stamp != "conversation-a" {
 		t.Fatalf("T13 precondition: attach made after failed recovery was stamped %q, want conversation-a", stamp)
 	}
@@ -960,7 +960,7 @@ func TestDownloadAttachment_DuringAPendingSwitchIsRecordedUnderTheNewConversatio
 			t.Fatalf("after the switch settled the broker got %s, want the download", raw)
 		}
 		result, _ := json.Marshal(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID})
-		a.dispatchToolResult(result)
+		a.DispatchToolResult(result)
 	case <-time.After(5 * time.Second):
 		t.Fatal("the download never reached the broker after the switch settled")
 	}
@@ -1023,10 +1023,10 @@ func TestPendingRecoverNotice_DroppedOnEpochChange(t *testing.T) {
 		if strings.Contains(text, "Re-attached") {
 			t.Fatalf("stale Re-attached banner survived into the new conversation: %q", text)
 		}
-		a.amu.Lock()
-		lastAttach := a.lastAttach
-		topic := a.attachedTopic
-		a.amu.Unlock()
+		a.RouteMu.Lock()
+		lastAttach := a.LastAttach
+		topic := a.AttachedTopic
+		a.RouteMu.Unlock()
 		if lastAttach != nil || topic != "" {
 			t.Fatalf("identity switch retained old conversation state: lastAttach=%+v attachedTopic=%q", lastAttach, topic)
 		}

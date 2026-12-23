@@ -73,9 +73,9 @@ func boardAttachTurn(t *testing.T, a *adapter, args map[string]any, resp ipc.Att
 		close(done)
 	}()
 	for {
-		a.pmu.Lock()
-		_, pending := a.pending["attached"]
-		a.pmu.Unlock()
+		a.PendingMu.Lock()
+		_, pending := a.Pending["attached"]
+		a.PendingMu.Unlock()
 		if pending {
 			break
 		}
@@ -86,7 +86,7 @@ func boardAttachTurn(t *testing.T, a *adapter, args map[string]any, resp ipc.Att
 		}
 	}
 	msg, _ := json.Marshal(resp)
-	a.dispatchAttached(msg)
+	a.DispatchAttached(msg, nil)
 	select {
 	case <-done:
 	case <-ctx.Done():
@@ -112,9 +112,9 @@ func TestBoardAttachIsNeverRememberedForReplay(t *testing.T) {
 			Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestBoard,
 		})
 	}
-	a.amu.Lock()
-	remembered := a.lastAttach
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	remembered := a.LastAttach
+	a.RouteMu.Unlock()
 	if remembered == nil || remembered.Expr != "c3" || titled == "" || title.String() != titled {
 		t.Fatalf("remembered=%+v title=%q (was %q), want the topic attach and its title", remembered, title.String(), titled)
 	}
@@ -139,9 +139,9 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 				Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &test.output,
 			})
 			a.fireRecover(context.Background(), "session-board", "/projects/c3")
-			a.amu.Lock()
-			remembered, routes := a.lastAttach, len(a.routes)
-			a.amu.Unlock()
+			a.RouteMu.Lock()
+			remembered, routes := a.LastAttach, len(a.Routes)
+			a.RouteMu.Unlock()
 			if isReplayed := remembered != nil; isReplayed != test.wantReplayed || routes != 2 {
 				t.Fatalf("remembered=%+v routes=%d, want replayed=%v with both routes held", remembered, routes, test.wantReplayed)
 			}
@@ -173,7 +173,7 @@ func TestDesktopRecoversAfterBrokerRestart(t *testing.T) {
 	a.bmu.Lock()
 	a.conn = ipc.NewConn(adapterSide)
 	a.bmu.Unlock()
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/projects/c3", Expr: "c3"})
+	a.RememberAttach(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/projects/c3", Expr: "c3"})
 	a.recoverFired.Store(true) // the first explicit attach registered this session
 	ctx, cancel := context.WithCancel(context.Background())
 	go a.brokerReader(ctx)
@@ -223,9 +223,9 @@ func TestDesktopRecoversAfterBrokerRestart(t *testing.T) {
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		a.amu.Lock()
-		_, holdsBoard := a.routeNames[adaptercore.RouteKeyFor(boardTestBoard.Channel, boardTestBoard.ChatID, nil)]
-		a.amu.Unlock()
+		a.RouteMu.Lock()
+		_, holdsBoard := a.RouteNames[adaptercore.RouteKeyFor(boardTestBoard.Channel, boardTestBoard.ChatID, nil)]
+		a.RouteMu.Unlock()
 		if holdsBoard {
 			return
 		}

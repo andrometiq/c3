@@ -105,10 +105,10 @@ func enqueueRecord(a *adapter, channel string, id int64, text string, records ..
 
 func dispatchConsumed(a *adapter, ids []string, remaining int) {
 	ch := make(chan ipc.FetchQueueResp, 1)
-	a.fqmu.Lock()
-	a.fqPending["fetch"] = ch
+	a.FetchMu.Lock()
+	a.Fetches["fetch"] = ch
 	a.fqAck["fetch"] = true
-	a.fqmu.Unlock()
+	a.FetchMu.Unlock()
 	resp := ipc.FetchQueueResp{ID: "fetch", Remaining: remaining}
 	for _, id := range ids {
 		resp.Messages = append(resp.Messages, c3types.Inbound{ConsumedRecordID: id})
@@ -368,9 +368,9 @@ func TestFailedResolutionAttachRemainsPullOnly(t *testing.T) {
 
 func TestBenignAttachDoesNotConsumeFailureNudge(t *testing.T) {
 	a, buf := adapterWithCaptureTransport(t)
-	a.pmu.Lock()
-	a.pending["attached"] = make(chan ipc.ToolResultMsg, 1)
-	a.pmu.Unlock()
+	a.PendingMu.Lock()
+	a.Pending["attached"] = make(chan ipc.ToolResultMsg, 1)
+	a.PendingMu.Unlock()
 	raw, _ := json.Marshal(ipc.AttachedMsg{OK: true, QueuedCount: 3})
 	a.dispatchAttached(raw)
 	a.latchForwardBlocked("first real failure")

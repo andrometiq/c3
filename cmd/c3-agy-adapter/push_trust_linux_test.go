@@ -53,7 +53,7 @@ func TestPushControlRefusesAPeerFromAnotherAgy(t *testing.T) {
 	a, sink, _ := newClaimAdapter(t, "conv-Y")
 	tid := int64(7)
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "topic-Y"}
-	a.setRouteState([]ipc.RouteRef{route}, &route)
+	a.SetRouteState([]ipc.RouteRef{route}, &route)
 	a.enqueueUIItem("conv-X", "queued for conv-X")
 
 	if out := runHook("conv-X"); strings.TrimSpace(out) != "{}" {

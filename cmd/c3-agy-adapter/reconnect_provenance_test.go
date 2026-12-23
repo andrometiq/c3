@@ -48,10 +48,10 @@ func TestRecoverBroker_SwitchedConversationWhileDisconnectedSkipsStaleReplay(t *
 		}
 
 		// Attach was recorded for conv-a, then conversation switched to conv-b
-		// while disconnected (leaving a stale stamped lastAttach).
+		// while disconnected (leaving a stale stamped LastAttach).
 		topicA := int64(281)
 		routeA := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicA, Name: "topic-a", Group: "main"}
-		a.setRouteState([]ipc.RouteRef{routeA}, &routeA)
+		a.SetRouteState([]ipc.RouteRef{routeA}, &routeA)
 		a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 		a.pushMu.Lock()
 		a.convID = "conv-b"
@@ -106,12 +106,12 @@ func TestRecoverBroker_SwitchedConversationWhileDisconnectedSkipsStaleReplay(t *
 			t.Fatal("timed out waiting for switch recover_session")
 		}
 
-		// Stale lastAttach, stamp, and routes must be cleared.
-		a.amu.Lock()
-		la, stamp, topic := a.lastAttach, a.lastAttachStableID, a.attachedTopic
-		a.amu.Unlock()
+		// Stale LastAttach, stamp, and routes must be cleared.
+		a.RouteMu.Lock()
+		la, stamp, topic := a.LastAttach, a.lastAttachStableID, a.AttachedTopic
+		a.RouteMu.Unlock()
 		if la != nil || stamp != "" || topic != "" {
-			t.Fatalf("stale attach/route survived switch reconnect: lastAttach=%+v stamp=%q topic=%q", la, stamp, topic)
+			t.Fatalf("stale attach/route survived switch reconnect: LastAttach=%+v stamp=%q topic=%q", la, stamp, topic)
 		}
 	})
 
@@ -148,7 +148,7 @@ func TestRecoverBroker_SwitchedConversationWhileDisconnectedSkipsStaleReplay(t *
 		a.deliveryMu.Unlock()
 		topicA := int64(281)
 		routeA := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicA, Name: "topic-a", Group: "main"}
-		a.setRouteState([]ipc.RouteRef{routeA}, &routeA)
+		a.SetRouteState([]ipc.RouteRef{routeA}, &routeA)
 		a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 
 		frames := make(chan []byte, 8)
@@ -389,9 +389,9 @@ func TestRecoverBroker_ToolAttachAndLateLearnWaitBehindReplayEpoch(t *testing.T)
 	}
 
 	// Verify toolAttach stamped lastAttachStableID with conv-same.
-	a.amu.Lock()
+	a.RouteMu.Lock()
 	gotStamp := a.lastAttachStableID
-	a.amu.Unlock()
+	a.RouteMu.Unlock()
 	if gotStamp != "conv-same" {
 		t.Fatalf("lastAttachStableID = %q, want conv-same", gotStamp)
 	}
@@ -410,7 +410,7 @@ func TestUpgradeResumeRoundTrip_PreservesAttachStableID(t *testing.T) {
 	}
 	tid := int64(515)
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "dev", Group: "main"}
-	a.setRouteState([]ipc.RouteRef{route}, &route)
+	a.SetRouteState([]ipc.RouteRef{route}, &route)
 	a.convID = "conv-stamp-1"
 	a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &tid, Group: "main"}, "conv-stamp-1")
 
@@ -437,10 +437,10 @@ func TestUpgradeResumeRoundTrip_PreservesAttachStableID(t *testing.T) {
 	if _, err := resumed.restoreUpgrade([]string{"--mcp-resume"}); err != nil {
 		t.Fatalf("restoreUpgrade err = %v", err)
 	}
-	resumed.amu.Lock()
+	resumed.RouteMu.Lock()
 	gotStamp := resumed.lastAttachStableID
-	gotAttach := resumed.lastAttach
-	resumed.amu.Unlock()
+	gotAttach := resumed.LastAttach
+	resumed.RouteMu.Unlock()
 	if gotStamp != "conv-stamp-1" || gotAttach == nil || gotAttach.TopicID == nil || *gotAttach.TopicID != tid {
 		t.Fatalf("restored attach provenance mismatch: stamp=%q attach=%+v", gotStamp, gotAttach)
 	}
@@ -462,7 +462,7 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		a.convID = "conv-a"
 		topicA := int64(612)
 		routeA := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicA, Name: "topic-a", Group: "main"}
-		a.setRouteState([]ipc.RouteRef{routeA}, &routeA)
+		a.SetRouteState([]ipc.RouteRef{routeA}, &routeA)
 		a.rememberAttachForIdentity(ipc.AttachReq{Op: ipc.OpAttach, CWD: "/work", TopicID: &topicA, Group: "main"}, "conv-a")
 
 		a.publishBrokerConnection(ipc.NewConn(clientSide))
@@ -507,7 +507,7 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		}
 
 		if window == "windowA" {
-			// Window A: switch happens after replayLastAttachOn unlocked amu
+			// Window A: switch happens after replayLastAttachOn unlocked RouteMu
 			// but before markBrokerHelloReady clears connHelloPending.
 			a.updateConversationMeta("conv-b", "")
 			ep := a.markBrokerHelloReadyForReplay(conn, replayedFor)
@@ -542,9 +542,9 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		if len(got) != 2 || got[0] != "conv-a" || got[1] != "conv-b" {
 			t.Fatalf("%s: recover order = %v, want [conv-a conv-b]", window, got)
 		}
-		a.amu.Lock()
-		la, stamp := a.lastAttach, a.lastAttachStableID
-		a.amu.Unlock()
+		a.RouteMu.Lock()
+		la, stamp := a.LastAttach, a.lastAttachStableID
+		a.RouteMu.Unlock()
 		if la != nil || stamp != "" {
 			t.Fatalf("%s: conv-b inherited stale attach/stamp: la=%+v stamp=%q", window, la, stamp)
 		}
@@ -720,7 +720,7 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("timed out waiting for conv-b error switch epoch")
 		}
-		if topic := a.currentTopicName(); topic != "" {
+		if topic := a.CurrentTopicName(); topic != "" {
 			t.Fatalf("conv-b leaked topic %q after Window B recover error", topic)
 		}
 		if a.registerNudgePending.Load() {

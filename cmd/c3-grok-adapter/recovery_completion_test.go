@@ -113,17 +113,17 @@ func driveAttached(t *testing.T, a *adapter) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		a.pmu.Lock()
-		ch, ok := a.pending["attached"]
+		a.PendingMu.Lock()
+		ch, ok := a.Pending["attached"]
 		if ok {
-			delete(a.pending, "attached")
-			a.pmu.Unlock()
+			delete(a.Pending, "attached")
+			a.PendingMu.Unlock()
 			ch <- ipc.ToolResultMsg{Result: map[string]any{
 				"_attached": ipc.AttachedMsg{Op: ipc.OpAttached, OK: false, Err: "test"},
 			}}
 			return
 		}
-		a.pmu.Unlock()
+		a.PendingMu.Unlock()
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatal("pending['attached'] never registered")
@@ -681,7 +681,7 @@ func TestReconnectHello_GatesGenericToolUntilValidatedAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.dispatchToolResult(result)
+	a.DispatchToolResult(result)
 	select {
 	case <-toolDone:
 	case <-time.After(time.Second):

@@ -115,7 +115,7 @@ func (a *adapter) handleDeliver(ctx context.Context, raw []byte) {
 	deadline := time.Now().Add(time.Duration(msg.DeadlineMS) * time.Millisecond)
 	frame := buildClaudeChannelFrame(&msg.Inbound)
 	if content, ok := frame["content"].(string); ok {
-		frame["content"] = a.originTag(&msg.Inbound) + content
+		frame["content"] = a.OriginTag(&msg.Inbound) + content
 	}
 	path := a.livePath()
 	offset, available := transcriptOffset(path)

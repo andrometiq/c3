@@ -128,13 +128,13 @@ func TestDetach_IncompatibleBrokerRefusesWithoutClearingReplay(t *testing.T) {
 	a.conn = ipc.NewConn(c1)
 	go func() { _, _ = ipc.NewConn(c2).ReadFrame() }()
 	a.brokerVersion.Store(int64(ipc.CompatibleProtocolMax + 1))
-	a.lastAttach = &ipc.AttachReq{Op: ipc.OpAttach, Name: "kept"}
+	a.LastAttach = &ipc.AttachReq{Op: ipc.OpAttach, Name: "kept"}
 
 	res, err := a.toolDetach(context.Background(), nil)
 	if err != nil || !res.IsError {
 		t.Fatalf("incompatible detach reported success: result=%+v err=%v", res, err)
 	}
-	if a.lastAttach == nil {
+	if a.LastAttach == nil {
 		t.Fatal("incompatible detach cleared replay state even though the broker retained the claim")
 	}
 }

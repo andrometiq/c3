@@ -280,7 +280,7 @@ func TestUnconfirmedPopRestoresDisplayAndNudge(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	a := newAdapter()
 	topic := int64(7)
-	a.setRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
+	a.SetRouteState([]ipc.RouteRef{{Channel: "telegram", ChatID: -1, TopicID: &topic, Name: "t"}}, nil)
 	a.registerNudgePending.Store(true)
 	a.enqueueUIDisplay("conv-A", "shown earlier via agentapi")
 
@@ -458,9 +458,9 @@ func TestRegisterNudgePending_RespectsPushArmedAndClearsOnRegisterOrRelease(t *t
 	// 3. dispatchReleaseResult with empty Routes clears registerNudgePending.
 	a.registerNudgePending.Store(true)
 	ch := make(chan ipc.ToolResultMsg, 1)
-	a.pmu.Lock()
-	a.pending["release_result"] = ch
-	a.pmu.Unlock()
+	a.PendingMu.Lock()
+	a.Pending["release_result"] = ch
+	a.PendingMu.Unlock()
 	rawRel, _ := json.Marshal(ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true, Routes: nil})
 	a.dispatchReleaseResult(rawRel)
 	if a.registerNudgePending.Load() {

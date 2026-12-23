@@ -357,16 +357,16 @@ func TestSessionRecover_RecoveredRouteIsRememberedByIdentityNotName(t *testing.T
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
-	for a.currentTopicName() == "" && time.Now().Before(deadline) {
+	for a.CurrentTopicName() == "" && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if got := a.currentTopicName(); got != "proj" {
+	if got := a.CurrentTopicName(); got != "proj" {
 		t.Fatalf("attached topic = %q, want %q — the recovered route was never taken up, so the session does "+
 			"not know which topic its messages belong to", got, "proj")
 	}
-	a.amu.Lock()
-	remembered := a.lastAttach
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	remembered := a.LastAttach
+	a.RouteMu.Unlock()
 	if remembered == nil {
 		t.Fatal("the recovered route was not remembered for reconnect replay: a broker restart would drop the claim")
 	}

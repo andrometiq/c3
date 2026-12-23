@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/adaptercore"
-	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -88,35 +86,6 @@ func TestMultiRouteToolSchemas(t *testing.T) {
 	}
 }
 
-func TestOriginTagAbsentSingleRoute(t *testing.T) {
-	a := newAdapter()
-	topicID := int64(281)
-	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}
-	a.setRouteState([]ipc.RouteRef{telegram}, &telegram)
-	in := c3types.Inbound{Channel: "telegram", ChatID: -100, TopicID: &topicID}
-	if got := a.originTag(&in); got != "" {
-		t.Fatalf("single-route origin tag=%q, want empty", got)
-	}
-}
-
-func TestOriginTagPresentMultiRoute(t *testing.T) {
-	a := newAdapter()
-	topicID := int64(281)
-	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}
-	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
-	a.setRouteState([]ipc.RouteRef{telegram, web}, &web)
-	if got := a.originTag(&c3types.Inbound{Channel: "telegram", ChatID: -100, TopicID: &topicID}); got != "[telegram · c3] " {
-		t.Fatalf("telegram origin tag=%q", got)
-	}
-	if got := a.originTag(&c3types.Inbound{Channel: "web", ChatID: 42}); got != "[web] " {
-		t.Fatalf("web origin tag=%q", got)
-	}
-	rendered := adaptercore.RenderFetchedMessages([]c3types.Inbound{{Channel: "web", ChatID: 42, Text: "hello"}}, 0, "web", a.originTag)
-	if !strings.HasPrefix(rendered, "[web] hello") {
-		t.Fatalf("fetched origin tag missing: %q", rendered)
-	}
-}
-
 func TestOutputToolSetsRoute(t *testing.T) {
 	left, right := net.Pipe()
 	defer left.Close()
@@ -128,7 +97,7 @@ func TestOutputToolSetsRoute(t *testing.T) {
 	topicID := int64(281)
 	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}
 	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
-	a.setRouteState([]ipc.RouteRef{telegram, web}, &web)
+	a.SetRouteState([]ipc.RouteRef{telegram, web}, &web)
 
 	type outcome struct {
 		result *mcp.CallToolResult
@@ -151,13 +120,13 @@ func TestOutputToolSetsRoute(t *testing.T) {
 		t.Fatalf("set-output request=%+v", req)
 	}
 	respRaw, _ := json.Marshal(ipc.SetOutputRouteResp{Op: ipc.OpSetOutputRouteResult, OK: true, Output: &telegram})
-	a.dispatchSetOutputRouteResult(respRaw)
+	a.DispatchSetOutputRouteResult(respRaw)
 	got := <-done
 	if got.err != nil || got.result.IsError || multiRouteResultText(t, got.result) != "output route → c3" {
 		t.Fatalf("output result=%+v err=%v", got.result, got.err)
 	}
-	if a.outputRoute == nil || a.outputRoute.Channel != "telegram" {
-		t.Fatalf("output state=%+v", a.outputRoute)
+	if a.OutputRoute == nil || a.OutputRoute.Channel != "telegram" {
+		t.Fatalf("output state=%+v", a.OutputRoute)
 	}
 
 	go func() {
@@ -168,13 +137,13 @@ func TestOutputToolSetsRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	errRaw, _ := json.Marshal(ipc.SetOutputRouteResp{Op: ipc.OpSetOutputRouteResult, Err: "selected route is not held"})
-	a.dispatchSetOutputRouteResult(errRaw)
+	a.DispatchSetOutputRouteResult(errRaw)
 	got = <-done
 	if got.err != nil || !got.result.IsError || !strings.Contains(multiRouteResultText(t, got.result), "selected route is not held") {
 		t.Fatalf("output error result=%+v err=%v", got.result, got.err)
 	}
-	if a.outputRoute == nil || a.outputRoute.Channel != "telegram" {
-		t.Fatalf("error changed output state=%+v", a.outputRoute)
+	if a.OutputRoute == nil || a.OutputRoute.Channel != "telegram" {
+		t.Fatalf("error changed output state=%+v", a.OutputRoute)
 	}
 }
 
@@ -185,12 +154,12 @@ func TestDetachTargetReleasesOne(t *testing.T) {
 	a := newAdapter()
 	a.conn = ipc.NewConn(left)
 	a.brokerVersion.Store(int64(ipc.ProtocolVersion))
-	a.lastAttach = &ipc.AttachReq{Op: ipc.OpAttach, Expr: "+web"}
+	a.LastAttach = &ipc.AttachReq{Op: ipc.OpAttach, Expr: "+web"}
 	peer := ipc.NewConn(right)
 	topicID := int64(281)
 	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}
 	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
-	a.setRouteState([]ipc.RouteRef{telegram, web}, &web)
+	a.SetRouteState([]ipc.RouteRef{telegram, web}, &web)
 
 	type outcome struct {
 		result *mcp.CallToolResult
@@ -213,13 +182,13 @@ func TestDetachTargetReleasesOne(t *testing.T) {
 		t.Fatalf("release request=%+v", req)
 	}
 	respRaw, _ := json.Marshal(ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true, Routes: []ipc.RouteRef{telegram}, Output: &telegram})
-	a.dispatchReleaseResult(respRaw)
+	a.DispatchReleaseResult(respRaw, nil)
 	got := <-done
 	if got.err != nil || got.result.IsError {
 		t.Fatalf("target detach result=%+v err=%v", got.result, got.err)
 	}
-	if len(a.routes) != 1 || a.routes[0].Channel != "telegram" || a.outputRoute == nil || a.outputRoute.Channel != "telegram" {
-		t.Fatalf("target detach state routes=%+v output=%+v", a.routes, a.outputRoute)
+	if len(a.Routes) != 1 || a.Routes[0].Channel != "telegram" || a.OutputRoute == nil || a.OutputRoute.Channel != "telegram" {
+		t.Fatalf("target detach state routes=%+v output=%+v", a.Routes, a.OutputRoute)
 	}
 
 	go func() {
@@ -233,7 +202,7 @@ func TestDetachTargetReleasesOne(t *testing.T) {
 	if got.err != nil || got.result.IsError {
 		t.Fatalf("bare detach result=%+v err=%v", got.result, got.err)
 	}
-	if len(a.routes) != 0 || a.outputRoute != nil || a.lastAttach != nil {
-		t.Fatalf("bare detach did not clear state: routes=%+v output=%+v attach=%+v", a.routes, a.outputRoute, a.lastAttach)
+	if len(a.Routes) != 0 || a.OutputRoute != nil || a.LastAttach != nil {
+		t.Fatalf("bare detach did not clear state: routes=%+v output=%+v attach=%+v", a.Routes, a.OutputRoute, a.LastAttach)
 	}
 }

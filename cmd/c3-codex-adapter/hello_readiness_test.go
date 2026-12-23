@@ -57,7 +57,7 @@ func TestToolForward_ProductionConnUnavailableUntilHelloAck(t *testing.T) {
 			response, _ := json.Marshal(ipc.ToolResultMsg{
 				Op: ipc.OpToolResult, ID: call.ID, Result: map[string]any{"ok": true},
 			})
-			a.dispatchToolResult(response)
+			a.DispatchToolResult(response)
 		}
 		t.Fatalf("ordinary tool frame overtook HelloAck readiness: %s", raw)
 	case <-time.After(time.Second):
@@ -132,7 +132,7 @@ func TestToolForward_ProductionConnUnavailableUntilHelloAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.dispatchToolResult(response)
+	a.DispatchToolResult(response)
 	select {
 	case result := <-callDone:
 		if result == nil || result.IsError {

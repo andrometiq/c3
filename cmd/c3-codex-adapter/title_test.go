@@ -39,9 +39,9 @@ func drivePendingAttached(t *testing.T, a *adapter, msg ipc.AttachedMsg) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		a.pmu.Lock()
-		_, ok := a.pending["attached"]
-		a.pmu.Unlock()
+		a.PendingMu.Lock()
+		_, ok := a.Pending["attached"]
+		a.PendingMu.Unlock()
 		if ok {
 			raw, err := json.Marshal(msg)
 			if err != nil {

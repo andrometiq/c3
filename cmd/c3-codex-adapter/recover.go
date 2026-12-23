@@ -478,9 +478,9 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 	if conn == nil || stableID == "" {
 		return
 	}
-	a.amu.Lock()
+	a.RouteMu.Lock()
 	releaseVersion := a.releaseVersion
-	a.amu.Unlock()
+	a.RouteMu.Unlock()
 	respCh := make(chan ipc.RecoverSessionResp, 1)
 	a.rsmu.Lock()
 	if a.rsPending == nil {
@@ -522,24 +522,24 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 			if len(resp.Routes) > 0 {
 				// The broker re-claimed recorded boards beside a replayed
 				// attach (after a broker restart) and reports the whole set.
-				a.amu.Lock()
+				a.RouteMu.Lock()
 				if a.releaseVersion == releaseVersion {
-					a.setRouteStateLocked(resp.Routes, resp.Output)
+					a.SetRouteStateLocked(resp.Routes, resp.Output)
 				}
-				a.amu.Unlock()
+				a.RouteMu.Unlock()
 			}
 			return
 		}
 		// Remember the recovered route ADDRESSED BY IDENTITY ({topic_id, group}
 		// or {target:"dm"}), never by name — see RememberedIdentityReq — so a
 		// later broker restart replays a claim that actually re-binds.
-		a.amu.Lock()
+		a.RouteMu.Lock()
 		if a.releaseVersion != releaseVersion {
-			a.amu.Unlock()
+			a.RouteMu.Unlock()
 			return // a detach superseded this recovery's route snapshot
 		}
 		if resp.Channel != channel.BoardChannelName { // a topic-less board would replay as a DM attach
-			a.rememberAttachLocked(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
+			a.RememberAttachLocked(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
 		}
 		// Route state becomes visible only AFTER the replay identity above is
 		// remembered (same goroutine): once the session can name its topic, a
@@ -549,8 +549,8 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 			legacy := ipc.RouteRef{Channel: resp.Channel, ChatID: resp.ChatID, TopicID: resp.TopicID, Name: resp.Name, Group: resp.Group}
 			routes, output = []ipc.RouteRef{legacy}, &legacy
 		}
-		a.setRouteStateLocked(routes, output)
-		a.amu.Unlock()
+		a.SetRouteStateLocked(routes, output)
+		a.RouteMu.Unlock()
 		log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
 		if resp.QueuedCount > 0 {
 			a.forwardStatusNotice(renderCodexRecoverNotice(resp))

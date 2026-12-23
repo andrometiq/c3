@@ -146,7 +146,7 @@ func TestResumeSDKMethodMatrix(t *testing.T) {
 		}
 		response, err := json.Marshal(ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: request.ID})
 		if err == nil {
-			a.dispatchFetchQueueResult(response)
+			a.DispatchFetchQueueResult(response)
 		}
 		brokerDone <- err
 	}()
@@ -440,7 +440,7 @@ func TestUpgradeResumeRestoresStateAndIdleReadiness(t *testing.T) {
 	t.Setenv(upgradeResumeEnv, transferred)
 	next := newAdapter()
 	opts, err := next.restoreUpgrade([]string{"--mcp-resume"})
-	if err != nil || opts.State.InitializeParams.ProtocolVersion != "2025-03-26" || !next.dispatched.Load() || !next.upgrade.resumed || next.outputRoute.Name != "project" {
+	if err != nil || opts.State.InitializeParams.ProtocolVersion != "2025-03-26" || !next.dispatched.Load() || !next.upgrade.resumed || next.OutputRoute.Name != "project" {
 		t.Fatalf("resume: %+v %v", opts, err)
 	}
 	if next.receiptDiagnostics != a.receiptDiagnostics {

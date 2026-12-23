@@ -94,7 +94,7 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 		return nil, fmt.Errorf("incompatible MCP resume state")
 	}
 	a.setRouteState(state.Routes, state.Output)
-	a.lastAttach, a.lastAttachStableID = state.Attach, state.AttachStableID
+	a.LastAttach, a.lastAttachStableID = state.Attach, state.AttachStableID
 	a.currentStableID, a.currentHandoffEntry = state.StableID, state.Handoff
 	a.initGuidanceChannel = state.Guidance
 	a.receiptDiagnostics = state.Receipts
@@ -234,9 +234,9 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 		u.disabled.Store(true)
 		return "installed binary or MCP contract changed"
 	}
-	a.amu.Lock()
-	state := upgradeResumeState{Receipts: a.receiptDiagnostics, Contract: upgradeContract(), MCP: u.wire.state, Routes: a.routes, Output: a.outputRoute, Attach: a.lastAttach, AttachStableID: a.lastAttachStableID, Guidance: a.initGuidanceChannel}
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	state := upgradeResumeState{Receipts: a.receiptDiagnostics, Contract: upgradeContract(), MCP: u.wire.state, Routes: a.Routes, Output: a.OutputRoute, Attach: a.LastAttach, AttachStableID: a.lastAttachStableID, Guidance: a.initGuidanceChannel}
+	a.RouteMu.Unlock()
 	a.idmu.Lock()
 	state.StableID, state.Handoff = a.currentStableID, a.currentHandoffEntry
 	a.idmu.Unlock()

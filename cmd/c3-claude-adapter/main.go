@@ -255,6 +255,8 @@ type recoverOutcome struct {
 }
 
 type adapter struct {
+	adaptercore.Session
+
 	receiptDiagnostics      receiptDiagnostics // liveMu
 	receiptDriftSent        *ipc.Conn          // liveMu
 	upgrade                 adapterUpgrade
@@ -289,20 +291,6 @@ type adapter struct {
 	// inject an in-memory broker connection while still driving recoverBroker's
 	// production control flow. Nil in production.
 	connectBrokerFn func() error
-
-	// Pending tool calls awaiting broker response, keyed by request id.
-	pmu     sync.Mutex
-	pending map[string]chan ipc.ToolResultMsg
-	nextID  atomic.Uint64
-	// routeResultTimeout is a test seam; zero selects mcptools.RouteResultTimeout.
-	routeResultTimeout time.Duration
-
-	// fetch_queue / retranscribe have their own pending maps keyed by request
-	// id so their typed responses don't overload the ToolResultMsg pending map.
-	fqmu      sync.Mutex
-	fqPending map[string]chan ipc.FetchQueueResp
-	rtmu      sync.Mutex
-	rtPending map[string]chan ipc.RetranscribeResp
 
 	// recover-session permits one in-flight round-trip per adapter, so a single
 	// buffered channel suffices instead of a pending map. Set by fireRecover
@@ -372,7 +360,7 @@ type adapter struct {
 	// ask round-trip pending maps, keyed by askID (8-char base32 generated in
 	// toolAsk). askRegPending receives the broker's synchronous OpAskRegistered
 	// ack; askPending receives the later unsolicited OpAskResult once the human
-	// taps. Both guarded by askmu. Mirrors the fqPending fire-then-push pattern.
+	// taps. Both guarded by askmu. Mirrors the Fetches fire-then-push pattern.
 	askmu         sync.Mutex
 	askRegPending map[string]chan ipc.AskRegisteredMsg
 	askPending    map[string]chan ipc.AskResultMsg
@@ -415,28 +403,12 @@ type adapter struct {
 	// repeating guidance the agent already holds.
 	initGuidanceChannel string
 
-	// Last successful attach request — replayed on broker reconnect so a
-	// session that survives a broker restart auto-reclaims its route. Nil
-	// if the user hasn't attached yet (or detached).
-	amu sync.Mutex
-	// lastAttachStableID attributes lastAttach to the conversation under which
+	// lastAttachStableID attributes LastAttach to the conversation under which
 	// it was made. Empty means no stable identity could be established at attach
 	// time. It remains replayable when the subsequently-settled identity matches
 	// the terminal handoff: that is the supported attach-before-identity window.
-	lastAttach         *ipc.AttachReq
+	// Guarded by RouteMu.
 	lastAttachStableID string
-	// attachedTopic is the human-readable name of the currently-attached topic
-	// (attached.Name / resp.Name at attach time). Read when rendering the backlog
-	// and pending-fetch nudges so a human can see WHICH topic a fetch_queue would
-	// drain — a stale/wrong advertisement is then distinguishable rather than an
-	// anonymous "N pending" (spec §5). Empty when unattached. Guarded by amu.
-	attachedTopic string
-	// routes is the complete held set and outputRoute is the outbound default.
-	// routeNames lets inbound ids recover a human Telegram topic name for the
-	// multi-route origin tag. All three are guarded by amu.
-	routes      []ipc.RouteRef
-	outputRoute *ipc.RouteRef
-	routeNames  map[adaptercore.RouteKey]string
 
 	// brokerDownAdvised guards the D5 one-shot "broker unreachable" advisory so
 	// it surfaces once per outage, not on every recovery cycle. Cleared on a
@@ -471,9 +443,7 @@ type adapter struct {
 
 func newAdapter() *adapter {
 	return &adapter{
-		pending:       map[string]chan ipc.ToolResultMsg{},
-		fqPending:     map[string]chan ipc.FetchQueueResp{},
-		rtPending:     map[string]chan ipc.RetranscribeResp{},
+		Session:       adaptercore.NewSession(),
 		askRegPending: map[string]chan ipc.AskRegisteredMsg{},
 		askPending:    map[string]chan ipc.AskResultMsg{},
 		renderRoute:   ipc.RenderRoute{State: ipc.RenderQueueOnly, Reason: "host not detected"},
@@ -638,19 +608,19 @@ func (a *adapter) brokerReader(ctx context.Context) {
 		case ipc.OpInbound:
 			a.handleInbound(ctx, raw)
 		case ipc.OpToolResult:
-			a.dispatchToolResult(raw)
+			a.DispatchToolResult(raw)
 		case ipc.OpAttached:
 			a.dispatchAttached(raw)
 		case ipc.OpReleaseResult:
 			a.dispatchReleaseResult(raw)
 		case ipc.OpSetOutputRouteResult:
-			a.dispatchSetOutputRouteResult(raw)
+			a.DispatchSetOutputRouteResult(raw)
 		case ipc.OpTopicsList:
-			a.dispatchTopicsList(raw)
+			a.DispatchTopicsList(raw)
 		case ipc.OpFetchQueueResult:
-			a.dispatchFetchQueueResult(raw)
+			a.DispatchFetchQueueResult(raw)
 		case ipc.OpRetranscribeResult:
-			a.dispatchRetranscribeResult(raw)
+			a.DispatchRetranscribeResult(raw)
 		case ipc.OpRecoverSessionResult:
 			a.dispatchRecoverSessionResult(raw)
 		case ipc.OpAskRegistered:
@@ -666,7 +636,7 @@ func (a *adapter) brokerReader(ctx context.Context) {
 				log.Print("broker predates render_state; local receipt gating remains active")
 				continue
 			}
-			a.failPendingRouteResults(errMsg.Err)
+			a.FailPendingRouteResults(errMsg.Err)
 			a.handleBrokerError(errMsg.Err)
 		default:
 			// An op this build does not know — normally a NEWER broker (mixed
@@ -686,7 +656,7 @@ func (a *adapter) brokerReader(ctx context.Context) {
 func (a *adapter) reconnectBroker() error {
 	a.upgrade.reconnecting.Store(true)
 	oldConn := a.prepareIdentityReconnect()
-	a.wakePendingWithErr("broker reconnect — request canceled")
+	a.WakePendingWithErr("broker reconnect — request canceled")
 	if oldConn != nil {
 		_ = oldConn.Close()
 	}
@@ -818,88 +788,34 @@ func (a *adapter) rememberAttach(req ipc.AttachReq) {
 // captures it before writing the request, so a hook that lands while the attach
 // is in flight cannot relabel the remembered route as the new conversation.
 func (a *adapter) rememberAttachForIdentity(req ipc.AttachReq, stableID string) {
-	a.amu.Lock()
-	defer a.amu.Unlock()
-	cp := req
-	// A steal is a ONE-SHOT human confirmation, not a standing property (item D).
-	// Replaying steal=true verbatim after a broker bounce would silently
-	// force-evict whoever currently holds the route (last-reconnector-wins). On a
-	// fresh broker the route table is empty, so a plain replay claims fine; and a
-	// route genuinely re-claimed by another session must surface a force_steal
-	// proposal, not be silently evicted. So never remember the steal.
-	cp.Steal = false
-	a.lastAttach = &cp
+	a.RouteMu.Lock()
+	defer a.RouteMu.Unlock()
+	a.RememberAttachLocked(req)
 	a.lastAttachStableID = stableID
 }
 
-// setRouteState is the only writer for the adapter's held-set snapshot.
+// setRouteState is the only writer for the adapter's held-set snapshot: use it,
+// not the session's own SetRouteState, which does not end live readbacks.
 func (a *adapter) setRouteState(routes []ipc.RouteRef, output *ipc.RouteRef) {
-	a.amu.Lock()
-	defer a.amu.Unlock()
-	changed := len(a.routes) != len(routes)
+	a.RouteMu.Lock()
+	defer a.RouteMu.Unlock()
+	changed := len(a.Routes) != len(routes)
 	for _, route := range routes {
-		if _, ok := a.routeNames[adaptercore.RouteKeyFor(route.Channel, route.ChatID, route.TopicID)]; !ok {
+		if _, ok := a.RouteNames[adaptercore.RouteKeyFor(route.Channel, route.ChatID, route.TopicID)]; !ok {
 			changed = true
 		}
 	}
 	if changed && !a.deliveryAccepted.Load() {
 		a.cancelLiveReadbacks()
 	}
-	a.routes = adaptercore.CloneRouteRefs(routes)
-	a.routeNames = make(map[adaptercore.RouteKey]string, len(routes))
-	for _, route := range routes {
-		a.routeNames[adaptercore.RouteKeyFor(route.Channel, route.ChatID, route.TopicID)] = route.Name
-	}
-	a.outputRoute = nil
-	a.attachedTopic = ""
-	if output != nil {
-		copy := adaptercore.CloneRouteRef(*output)
-		a.outputRoute = &copy
-		a.attachedTopic = ipc.FormatRouteRef(copy)
-	}
-}
-
-func (a *adapter) setOutputRouteState(output *ipc.RouteRef) {
-	a.amu.Lock()
-	routes := adaptercore.CloneRouteRefs(a.routes)
-	a.amu.Unlock()
-	a.setRouteState(routes, output)
+	a.SetRouteStateLocked(routes, output)
 }
 
 func (a *adapter) clearRouteStateLocked() {
-	if len(a.routes) > 0 {
+	if len(a.Routes) > 0 {
 		a.cancelLiveReadbacks()
 	}
-	a.attachedTopic = ""
-	a.routes = nil
-	a.outputRoute = nil
-	a.routeNames = nil
-}
-
-func (a *adapter) originTag(in *c3types.Inbound) string {
-	a.amu.Lock()
-	defer a.amu.Unlock()
-	if len(a.routes) <= 1 {
-		return ""
-	}
-	channel := strings.ToLower(in.Channel)
-	if channel == "" {
-		channel = "unknown"
-	}
-	if channel == "telegram" {
-		if name := a.routeNames[adaptercore.RouteKeyFor(in.Channel, in.ChatID, in.TopicID)]; name != "" {
-			return "[telegram · " + name + "] "
-		}
-	}
-	return "[" + channel + "] "
-}
-
-// currentTopicName returns the currently-attached topic name (empty when
-// unattached), read on the push/fetch paths to name the fetch_queue nudge.
-func (a *adapter) currentTopicName() string {
-	a.amu.Lock()
-	defer a.amu.Unlock()
-	return a.attachedTopic
+	a.ClearRouteStateLocked()
 }
 
 type reconnectReplayDecision struct {
@@ -919,21 +835,21 @@ func (a *adapter) replayLastAttach() (sessionhandoff.Entry, bool, reconnectRepla
 // replayLastAttachResolved sends the saved attach request to the
 // (just-reconnected) broker only when its stable-identity stamp matches the
 // resolved terminal handoff. With no handoff record, this is a genuinely
-// non-resumed session and replay remains unchanged. amu stays held through the
+// non-resumed session and replay remains unchanged. RouteMu stays held through the
 // write: a concurrent switch must either clear the attach first or write its
 // recovery after this replay, never recover the new identity and then append a
 // stale replay behind it.
 func (a *adapter) replayLastAttachResolved(entry sessionhandoff.Entry, found bool) reconnectReplayDecision {
 	current, settled := a.currentStableIdentity()
-	a.amu.Lock()
-	defer a.amu.Unlock()
+	a.RouteMu.Lock()
+	defer a.RouteMu.Unlock()
 	if found && settled && current.StableSessionID != entry.StableSessionID {
 		return reconnectReplayDecision{
 			switchIdentity: true,
 			expected:       current.StableSessionID,
 		}
 	}
-	req := a.lastAttach
+	req := a.LastAttach
 	if req == nil {
 		return reconnectReplayDecision{}
 	}
@@ -1059,52 +975,6 @@ func (a *adapter) refireResolvedHandoffOnReconnect(ctx context.Context, entry se
 	}()
 }
 
-// wakePendingWithErr resolves every pending entry with an error.
-func (a *adapter) abandonPendingRouteResult(key string, ch chan ipc.ToolResultMsg) bool {
-	a.pmu.Lock()
-	defer a.pmu.Unlock()
-	current, ok := a.pending[key]
-	if !ok {
-		return false
-	}
-	if current != ch {
-		return true
-	}
-	delete(a.pending, key)
-	return true
-}
-
-func (a *adapter) failPendingRouteResults(message string) {
-	if message == "" {
-		message = "broker error"
-	}
-	var waiters []chan ipc.ToolResultMsg
-	a.pmu.Lock()
-	for _, key := range []string{string(ipc.OpReleaseResult), string(ipc.OpSetOutputRouteResult)} {
-		if ch, ok := a.pending[key]; ok {
-			delete(a.pending, key)
-			waiters = append(waiters, ch)
-		}
-	}
-	a.pmu.Unlock()
-	for _, ch := range waiters {
-		ch <- ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Code: -32000, Message: message}}
-	}
-}
-
-func (a *adapter) wakePendingWithErr(msg string) {
-	a.pmu.Lock()
-	pending := a.pending
-	a.pending = map[string]chan ipc.ToolResultMsg{}
-	a.pmu.Unlock()
-	for _, ch := range pending {
-		select {
-		case ch <- ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Code: -32000, Message: msg}}:
-		default:
-		}
-	}
-}
-
 func (a *adapter) currentConn() *ipc.Conn {
 	a.bmu.Lock()
 	defer a.bmu.Unlock()
@@ -1135,7 +1005,7 @@ func (a *adapter) handleInbound(ctx context.Context, raw []byte) {
 	}
 	frame := buildClaudeChannelFrame(&in.Inbound)
 	if content, ok := frame["content"].(string); ok {
-		frame["content"] = a.originTag(&in.Inbound) + content
+		frame["content"] = a.OriginTag(&in.Inbound) + content
 	}
 
 	// Push-path recovery nudge (spec Component 3 — the push half of the recovery
@@ -1143,7 +1013,7 @@ func (a *adapter) handleInbound(ctx context.Context, raw []byte) {
 	// "(N pending — call fetch_queue)" suffix so a stuck backlog item surfaces on
 	// THIS successful push, not only at the next re-attach.
 	if s, ok := frame["content"].(string); ok {
-		frame["content"] = decoratePushContent(s, in.Pending, a.currentTopicName())
+		frame["content"] = decoratePushContent(s, in.Pending, a.CurrentTopicName())
 	}
 
 	if a.deliveryAccepted.Load() {
@@ -1404,33 +1274,8 @@ func buildEventFrame(in *c3types.Inbound) (string, map[string]any) {
 	}
 }
 
-// dispatchToolResult routes the result to the waiting caller.
-func (a *adapter) dispatchToolResult(raw []byte) {
-	var msg ipc.ToolResultMsg
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		return
-	}
-	a.pmu.Lock()
-	ch, ok := a.pending[msg.ID]
-	if ok {
-		delete(a.pending, msg.ID)
-	}
-	a.pmu.Unlock()
-	if ok {
-		ch <- msg
-	}
-}
-
-// dispatchAttached / dispatchTopicsList are routed via the same pending map
-// using fixed keys ("attached", "topics_list") since at most one of each is
-// in flight at a time per adapter (attach is synchronous from the agent's
-// perspective).
 func (a *adapter) dispatchAttached(raw []byte) {
-	var attached ipc.AttachedMsg
-	if err := json.Unmarshal(raw, &attached); err != nil {
-		return
-	}
-	if attached.OK {
+	a.DispatchAttached(raw, func(attached ipc.AttachedMsg, asked bool) {
 		if a.deliveryAccepted.Load() && attached.DeliveryRoute != nil {
 			a.liveMu.Lock()
 			a.renderRoute = *attached.DeliveryRoute
@@ -1440,21 +1285,8 @@ func (a *adapter) dispatchAttached(raw []byte) {
 			a.deliveryRoutes[adaptercore.RouteKeyFor(attached.Channel, attached.ChatID, attached.TopicID)] = *attached.DeliveryRoute
 			a.liveMu.Unlock()
 		}
-		routes, output := attached.Routes, attached.Output
-		if len(routes) == 0 && attached.Channel != "" {
-			legacy := ipc.RouteRef{Channel: attached.Channel, ChatID: attached.ChatID, TopicID: attached.TopicID, Name: attached.Name, Group: attached.Group}
-			routes, output = []ipc.RouteRef{legacy}, &legacy
-		}
-		a.setRouteState(routes, output)
+		a.setRouteState(adaptercore.AttachedRoutes(attached))
 		a.resetLiveRoute(true)
-	}
-	a.pmu.Lock()
-	ch, ok := a.pending["attached"]
-	if ok {
-		delete(a.pending, "attached")
-	}
-	a.pmu.Unlock()
-	if ok {
 		// A successful attach may carry the just-claimed channel's manifest.
 		// Store it as the latest caps so any subsequent instructions rebuild
 		// (e.g. on a broker reconnect) reflects the attached channel. The MCP
@@ -1462,63 +1294,14 @@ func (a *adapter) dispatchAttached(raw []byte) {
 		// v1's single-channel world the hello_ack caps already cover the live
 		// session; this keeps the adapter's stored caps fresh for the future
 		// multi-channel turn-time-refresh seam (spec §L5).
-		if attached.OK && attached.Capabilities != nil {
+		if asked && attached.Capabilities != nil {
 			a.helloAck.Capabilities = attached.Capabilities
 		}
-		ch <- ipc.ToolResultMsg{Result: map[string]any{"_attached": attached}}
-	}
+	})
 }
 
 func (a *adapter) dispatchReleaseResult(raw []byte) {
-	var resp ipc.ReleaseResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return
-	}
-	a.pmu.Lock()
-	ch, ok := a.pending["release_result"]
-	if ok {
-		delete(a.pending, "release_result")
-	}
-	a.pmu.Unlock()
-	if ok {
-		if resp.OK {
-			a.setRouteState(resp.Routes, resp.Output)
-		}
-		ch <- ipc.ToolResultMsg{Result: map[string]any{"_release": resp}}
-	}
-}
-
-func (a *adapter) dispatchSetOutputRouteResult(raw []byte) {
-	var resp ipc.SetOutputRouteResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return
-	}
-	a.pmu.Lock()
-	ch, ok := a.pending["set_output_route_result"]
-	if ok {
-		delete(a.pending, "set_output_route_result")
-	}
-	a.pmu.Unlock()
-	if ok {
-		if resp.OK && resp.Output != nil {
-			a.setOutputRouteState(resp.Output)
-		}
-		ch <- ipc.ToolResultMsg{Result: map[string]any{"_set_output": resp}}
-	}
-}
-
-func (a *adapter) dispatchTopicsList(raw []byte) {
-	a.pmu.Lock()
-	ch, ok := a.pending["topics_list"]
-	if ok {
-		delete(a.pending, "topics_list")
-	}
-	a.pmu.Unlock()
-	if ok {
-		var list ipc.TopicsListMsg
-		_ = json.Unmarshal(raw, &list)
-		ch <- ipc.ToolResultMsg{Result: map[string]any{"_topics_list": list}}
-	}
+	a.DispatchReleaseResult(raw, func(resp ipc.ReleaseResp) { a.setRouteState(resp.Routes, resp.Output) })
 }
 
 // ─── MCP server wiring (modelcontextprotocol/go-sdk) ────────────────────────
@@ -1928,20 +1711,20 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	}
 
 	ch := make(chan ipc.ToolResultMsg, 1)
-	a.pmu.Lock()
-	a.pending["attached"] = ch
-	a.pmu.Unlock()
+	a.PendingMu.Lock()
+	a.Pending["attached"] = ch
+	a.PendingMu.Unlock()
 
 	if identityConn == nil {
-		a.pmu.Lock()
-		delete(a.pending, "attached")
-		a.pmu.Unlock()
+		a.PendingMu.Lock()
+		delete(a.Pending, "attached")
+		a.PendingMu.Unlock()
 		return adaptercore.ErrorResult("broker reconnecting — retry attach in a moment"), nil
 	}
 	if err := identityConn.WriteJSON(attachReq); err != nil {
-		a.pmu.Lock()
-		delete(a.pending, "attached")
-		a.pmu.Unlock()
+		a.PendingMu.Lock()
+		delete(a.Pending, "attached")
+		a.PendingMu.Unlock()
 		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
 
@@ -2010,17 +1793,17 @@ func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	releaseReq := ipc.ReleaseReq{Op: ipc.OpRelease, Target: target}
 	if target != "" {
 		ch := make(chan ipc.ToolResultMsg, 1)
-		a.pmu.Lock()
-		a.pending["release_result"] = ch
-		a.pmu.Unlock()
+		a.PendingMu.Lock()
+		a.Pending["release_result"] = ch
+		a.PendingMu.Unlock()
 		if err := conn.WriteJSON(releaseReq); err != nil {
-			a.pmu.Lock()
-			delete(a.pending, "release_result")
-			a.pmu.Unlock()
+			a.PendingMu.Lock()
+			delete(a.Pending, "release_result")
+			a.PendingMu.Unlock()
 			return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 		}
-		res, waitErr := mcptools.WaitRouteResult(ctx, a.routeResultTimeout, ch, func() bool {
-			return a.abandonPendingRouteResult("release_result", ch)
+		res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
+			return a.AbandonPendingRouteResult("release_result", ch)
 		})
 		if waitErr != nil {
 			if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
@@ -2040,11 +1823,11 @@ func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	if err := conn.WriteJSON(releaseReq); err != nil {
 		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
-	a.amu.Lock()
-	a.lastAttach = nil
+	a.RouteMu.Lock()
+	a.LastAttach = nil
 	a.lastAttachStableID = ""
 	a.clearRouteStateLocked()
-	a.amu.Unlock()
+	a.RouteMu.Unlock()
 	// Restore the terminal-emulator's default title — see
 	// EmitAttach call-site comment in toolAttach for context.
 	termtitle.Clear()
@@ -2065,17 +1848,17 @@ func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (
 		return adaptercore.ErrorResult("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
 	}
 	ch := make(chan ipc.ToolResultMsg, 1)
-	a.pmu.Lock()
-	a.pending["set_output_route_result"] = ch
-	a.pmu.Unlock()
+	a.PendingMu.Lock()
+	a.Pending["set_output_route_result"] = ch
+	a.PendingMu.Unlock()
 	if err := conn.WriteJSON(ipc.SetOutputRouteReq{Op: ipc.OpSetOutputRoute, Target: target}); err != nil {
-		a.pmu.Lock()
-		delete(a.pending, "set_output_route_result")
-		a.pmu.Unlock()
+		a.PendingMu.Lock()
+		delete(a.Pending, "set_output_route_result")
+		a.PendingMu.Unlock()
 		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
-	res, waitErr := mcptools.WaitRouteResult(ctx, a.routeResultTimeout, ch, func() bool {
-		return a.abandonPendingRouteResult("set_output_route_result", ch)
+	res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
+		return a.AbandonPendingRouteResult("set_output_route_result", ch)
 	})
 	if waitErr != nil {
 		if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
@@ -2096,21 +1879,21 @@ func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (
 // toolTopics implements the `topics` tool.
 func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	ch := make(chan ipc.ToolResultMsg, 1)
-	a.pmu.Lock()
-	a.pending["topics_list"] = ch
-	a.pmu.Unlock()
+	a.PendingMu.Lock()
+	a.Pending["topics_list"] = ch
+	a.PendingMu.Unlock()
 
 	conn := a.currentConn()
 	if conn == nil {
-		a.pmu.Lock()
-		delete(a.pending, "topics_list")
-		a.pmu.Unlock()
+		a.PendingMu.Lock()
+		delete(a.Pending, "topics_list")
+		a.PendingMu.Unlock()
 		return adaptercore.ErrorResult("broker reconnecting — retry topics in a moment"), nil
 	}
 	if err := conn.WriteJSON(ipc.ListTopicsReq{Op: ipc.OpListTopics}); err != nil {
-		a.pmu.Lock()
-		delete(a.pending, "topics_list")
-		a.pmu.Unlock()
+		a.PendingMu.Lock()
+		delete(a.Pending, "topics_list")
+		a.PendingMu.Unlock()
 		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
 	select {
@@ -2139,32 +1922,32 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		id := strconv.FormatUint(a.nextID.Add(1), 10)
+		id := strconv.FormatUint(a.NextID.Add(1), 10)
 		ch := make(chan ipc.ToolResultMsg, 1)
-		a.pmu.Lock()
-		a.pending[id] = ch
-		a.pmu.Unlock()
+		a.PendingMu.Lock()
+		a.Pending[id] = ch
+		a.PendingMu.Unlock()
 
 		tcReq := ipc.ToolCallReq{Op: ipc.OpToolCall, ID: id, Name: name, Args: args}
 		conn := a.currentConn()
 		if conn == nil {
-			a.pmu.Lock()
-			delete(a.pending, id)
-			a.pmu.Unlock()
+			a.PendingMu.Lock()
+			delete(a.Pending, id)
+			a.PendingMu.Unlock()
 			return adaptercore.ErrorResult("broker reconnecting — retry tool call in a moment"), nil
 		}
 		if err := conn.WriteJSON(tcReq); err != nil {
-			a.pmu.Lock()
-			delete(a.pending, id)
-			a.pmu.Unlock()
+			a.PendingMu.Lock()
+			delete(a.Pending, id)
+			a.PendingMu.Unlock()
 			return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 		}
 
 		select {
 		case <-time.After(120 * time.Second):
-			a.pmu.Lock()
-			delete(a.pending, id)
-			a.pmu.Unlock()
+			a.PendingMu.Lock()
+			delete(a.Pending, id)
+			a.PendingMu.Unlock()
 			return adaptercore.ErrorResult("tool timeout"), nil
 		case res := <-ch:
 			if res.Error != nil {
@@ -2183,7 +1966,7 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
-	fq := ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: strconv.FormatUint(a.nextID.Add(1), 10), Ack: true}
+	fq := ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: strconv.FormatUint(a.NextID.Add(1), 10), Ack: true}
 	if v, ok := args["channel"].(string); ok {
 		fq.Channel = v
 	}
@@ -2196,10 +1979,10 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 	}
 
 	ch := make(chan ipc.FetchQueueResp, 1)
-	a.fqmu.Lock()
-	a.fqPending[fq.ID] = ch
-	a.fqmu.Unlock()
-	defer func() { a.fqmu.Lock(); delete(a.fqPending, fq.ID); a.fqmu.Unlock() }()
+	a.FetchMu.Lock()
+	a.Fetches[fq.ID] = ch
+	a.FetchMu.Unlock()
+	defer func() { a.FetchMu.Lock(); delete(a.Fetches, fq.ID); a.FetchMu.Unlock() }()
 
 	conn := a.currentConn()
 	if conn == nil {
@@ -2217,7 +2000,7 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 		if resp.Err != "" {
 			return adaptercore.ErrorResult(resp.Err), nil
 		}
-		return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.currentTopicName(), a.originTag)), nil
+		return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
 	}
 }
 
@@ -2231,15 +2014,15 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 	if fileID == "" {
 		return adaptercore.ErrorResult("retranscribe: file_id is required"), nil
 	}
-	rt := ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: strconv.FormatUint(a.nextID.Add(1), 10), FileID: fileID}
+	rt := ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: strconv.FormatUint(a.NextID.Add(1), 10), FileID: fileID}
 	if v, ok := args["message_id"].(float64); ok {
 		rt.MessageID = int64(v)
 	}
 	ch := make(chan ipc.RetranscribeResp, 1)
-	a.rtmu.Lock()
-	a.rtPending[rt.ID] = ch
-	a.rtmu.Unlock()
-	defer func() { a.rtmu.Lock(); delete(a.rtPending, rt.ID); a.rtmu.Unlock() }()
+	a.RetranscribeMu.Lock()
+	a.Retranscribes[rt.ID] = ch
+	a.RetranscribeMu.Unlock()
+	defer func() { a.RetranscribeMu.Lock(); delete(a.Retranscribes, rt.ID); a.RetranscribeMu.Unlock() }()
 
 	conn := a.currentConn()
 	if conn == nil {
@@ -2258,42 +2041,6 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 			return adaptercore.ErrorResult(resp.Err), nil
 		}
 		return adaptercore.TextResult(resp.Text), nil
-	}
-}
-
-// dispatchFetchQueueResult routes an OpFetchQueueResult frame to the waiting
-// toolFetchQueue caller, keyed by the request ID.
-func (a *adapter) dispatchFetchQueueResult(raw []byte) {
-	var resp ipc.FetchQueueResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return
-	}
-	a.fqmu.Lock()
-	ch, ok := a.fqPending[resp.ID]
-	if ok {
-		delete(a.fqPending, resp.ID)
-	}
-	a.fqmu.Unlock()
-	if ok {
-		ch <- resp
-	}
-}
-
-// dispatchRetranscribeResult routes an OpRetranscribeResult frame to the waiting
-// toolRetranscribe caller, keyed by the request ID.
-func (a *adapter) dispatchRetranscribeResult(raw []byte) {
-	var resp ipc.RetranscribeResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return
-	}
-	a.rtmu.Lock()
-	ch, ok := a.rtPending[resp.ID]
-	if ok {
-		delete(a.rtPending, resp.ID)
-	}
-	a.rtmu.Unlock()
-	if ok {
-		ch <- resp
 	}
 }
 
@@ -2563,10 +2310,10 @@ func (a *adapter) startIdentitySwitchWatch(ctx context.Context) {
 // the previous conversation and returns its topic name for the corrective
 // unattached notice.
 func (a *adapter) clearConversationStateForSwitch() string {
-	a.amu.Lock()
-	defer a.amu.Unlock()
-	oldTopic := a.attachedTopic
-	a.lastAttach = nil
+	a.RouteMu.Lock()
+	defer a.RouteMu.Unlock()
+	oldTopic := a.AttachedTopic
+	a.LastAttach = nil
 	a.lastAttachStableID = ""
 	a.clearRouteStateLocked()
 	return oldTopic
@@ -3354,38 +3101,6 @@ func (a *adapter) dropPendingRecoverNoticeOnEpochChange() {
 	_, _ = a.takePendingRecoverNotice()
 }
 
-// peekPendingCount does a NON-DESTRUCTIVE (Ack=false) fetch_queue round-trip to
-// learn the live held count on the recovered route, reusing the fqPending
-// dispatch plumbing (same fire-then-push pattern as toolFetchQueue). Returns
-// (n, true) on success — n = returned + Remaining, robust for any limit — and
-// (0, false) on a reconnecting/absent conn, write error, or timeout. Ack=false
-// consumes nothing, so this preserves the pull-not-push invariant.
-func (a *adapter) peekPendingCount(timeout time.Duration) (int, bool) {
-	fq := ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: strconv.FormatUint(a.nextID.Add(1), 10), Ack: false}
-	ch := make(chan ipc.FetchQueueResp, 1)
-	a.fqmu.Lock()
-	a.fqPending[fq.ID] = ch
-	a.fqmu.Unlock()
-	defer func() { a.fqmu.Lock(); delete(a.fqPending, fq.ID); a.fqmu.Unlock() }()
-
-	conn := a.currentConn()
-	if conn == nil {
-		return 0, false
-	}
-	if err := conn.WriteJSON(fq); err != nil {
-		return 0, false
-	}
-	select {
-	case <-time.After(timeout):
-		return 0, false
-	case resp := <-ch:
-		if resp.Err != "" {
-			return 0, false
-		}
-		return len(resp.Messages) + resp.Remaining, true
-	}
-}
-
 // renderResumeReattachFrame builds the live-accurate first-turn notice from a
 // fresh count. N>0 is IMPERATIVE to the agent (surface now, call fetch_queue
 // before continuing); N==0 is the bare re-attach note.
@@ -3412,9 +3127,9 @@ func (a *adapter) flushPendingRecoverNotice() {
 	if !ok {
 		return
 	}
-	name := a.currentTopicName()
+	name := a.CurrentTopicName()
 	if name != "" {
-		if n, ok := a.peekPendingCount(livePeekTimeout); ok {
+		if n, ok := a.PeekPendingCount(a.currentConn(), livePeekTimeout); ok {
 			a.emitRecoverNotice(renderResumeReattachFrame(name, n))
 			return
 		}

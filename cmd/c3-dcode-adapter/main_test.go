@@ -291,7 +291,7 @@ func TestInjectedPromptOriginRouteTags(t *testing.T) {
 			tui := newFakeEventTUI(t, dir)
 			a := newAdapter()
 			a.eventPath = filepath.Join(dir, "events.sock")
-			a.setRouteState(tc.routes, &tc.output)
+			a.SetRouteState(tc.routes, &tc.output)
 			msg := &ipc.InboundMsg{Op: ipc.OpInbound, Inbound: tc.in}
 			a.handleInbound(context.Background(), msg)
 			if got, want := tui.payload(t, 0), tc.prefix+renderInjectedPrompt(msg); got != want {

@@ -321,7 +321,7 @@ func TestBrokerHelloGate_GenericToolCannotWriteBeforeAck(t *testing.T) {
 		var tc ipc.ToolCallReq
 		if err := json.Unmarshal(raw, &tc); err == nil {
 			resp, _ := json.Marshal(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: tc.ID})
-			a.dispatchToolResult(resp)
+			a.DispatchToolResult(resp)
 		}
 		t.Fatalf("generic tool wrote before HelloAck: %s", raw)
 	case got := <-preHelloDone:
@@ -361,7 +361,7 @@ func TestBrokerHelloGate_GenericToolCannotWriteBeforeAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.dispatchToolResult(resp)
+	a.DispatchToolResult(resp)
 	select {
 	case <-done:
 	case <-time.After(time.Second):

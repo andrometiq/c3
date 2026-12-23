@@ -80,15 +80,15 @@ func TestRecoverWatchBudget_OutlastsOldWindow(t *testing.T) {
 	}
 }
 
-// waitLastAttach polls a.lastAttach until fireRecover (which runs in a goroutine)
+// waitLastAttach polls a.LastAttach until fireRecover (which runs in a goroutine)
 // has recorded the remembered request, or fails after a short budget.
 func waitLastAttach(t *testing.T, a *adapter) ipc.AttachReq {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		a.amu.Lock()
-		la := a.lastAttach
-		a.amu.Unlock()
+		a.RouteMu.Lock()
+		la := a.LastAttach
+		a.RouteMu.Unlock()
 		if la != nil {
 			return *la
 		}

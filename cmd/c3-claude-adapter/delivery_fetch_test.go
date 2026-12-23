@@ -111,7 +111,7 @@ func TestFetchReceiptToolObservationAndReconnect(t *testing.T) {
 				resp.ReceiptTrailer = ipc.FetchReceiptTrailer(resp.LeaseToken, members)
 			}
 			raw, _ = json.Marshal(resp)
-			a.dispatchFetchQueueResult(raw)
+			a.DispatchFetchQueueResult(raw)
 			result := <-results
 			if result.IsError {
 				t.Fatal(result)
@@ -241,9 +241,9 @@ func TestFetchLegacyBrokerKeepsResponse(t *testing.T) {
 	}
 	resp := ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: req.ID, Messages: []c3types.Inbound{{Text: "held"}}}
 	raw, _ = json.Marshal(resp)
-	a.dispatchFetchQueueResult(raw)
+	a.DispatchFetchQueueResult(raw)
 	r := <-result
-	if got := r.Content[0].(*mcp.TextContent).Text; got != adaptercore.RenderFetchedMessages(resp.Messages, 0, "", a.originTag) {
+	if got := r.Content[0].(*mcp.TextContent).Text; got != adaptercore.RenderFetchedMessages(resp.Messages, 0, "", a.OriginTag) {
 		t.Fatal(got)
 	}
 	if len(a.deliveryFetchObservers) != 0 {

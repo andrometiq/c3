@@ -144,15 +144,15 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 		push = pushEndpoint{}
 	}
 	if !foreignConv {
-		a.setRouteState(state.Routes, state.Output)
-		a.amu.Lock()
-		a.lastAttach = state.Attach
+		a.SetRouteState(state.Routes, state.Output)
+		a.RouteMu.Lock()
+		a.LastAttach = state.Attach
 		a.lastAttachStableID = state.AttachStableID
-		a.amu.Unlock()
+		a.RouteMu.Unlock()
 	}
-	a.amu.Lock()
+	a.RouteMu.Lock()
 	a.initGuidanceChannel = state.Guidance
-	a.amu.Unlock()
+	a.RouteMu.Unlock()
 	receipts := state.Receipts
 	if receipts.HostVersion == "" && state.MCP.InitializeParams.ClientInfo != nil {
 		receipts.HostVersion = ipc.ReceiptHostVersion(state.MCP.InitializeParams.ClientInfo.Version)
@@ -348,9 +348,9 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 		}
 	}
 
-	a.amu.Lock()
-	routes, output, lastAttach, attachStableID, guidance := adaptercore.CloneRouteRefs(a.routes), a.outputRoute, a.lastAttach, a.lastAttachStableID, a.initGuidanceChannel
-	a.amu.Unlock()
+	a.RouteMu.Lock()
+	routes, output, lastAttach, attachStableID, guidance := adaptercore.CloneRouteRefs(a.Routes), a.OutputRoute, a.LastAttach, a.lastAttachStableID, a.initGuidanceChannel
+	a.RouteMu.Unlock()
 	a.deliveryMu.Lock()
 	receipts := a.receiptDiagnostics
 	a.deliveryMu.Unlock()

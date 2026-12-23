@@ -439,7 +439,7 @@ func (a *adapter) executeDeliver(ctx context.Context, msg ipc.DeliverMsg) {
 		DeliveryToken: msg.Token,
 		Covered:       1,
 	}
-	text := a.originTag(&msg.Inbound) + renderPushedInbound(&wrapped)
+	text := a.OriginTag(&msg.Inbound) + renderPushedInbound(&wrapped)
 	marker := receiptMarker(&wrapped, text)
 	tpath := fullTranscriptPathFor(a.currentTranscriptPath(ep))
 	preOffset, hadTranscript := transcriptFileSize(tpath)

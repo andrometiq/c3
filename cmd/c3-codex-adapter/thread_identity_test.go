@@ -231,7 +231,7 @@ func TestToolCallSettlesTheThreadAndRecoversItsTopic(t *testing.T) {
 			if !ok || frameOp(t, raw) != ipc.OpListTopics {
 				t.Fatalf("second frame = %s, want the call itself, once", raw)
 			}
-			if a.currentTopicName() == "" {
+			if a.CurrentTopicName() == "" {
 				t.Fatal("the call ran before the recovered topic was known")
 			}
 			if err := broker.WriteJSON(ipc.TopicsListMsg{Op: ipc.OpTopicsList}); err != nil {

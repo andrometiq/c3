@@ -439,7 +439,7 @@ func TestPendingRecoverNotice_DeferredLiveRepeekAndFallback(t *testing.T) {
 		// 1. Attached to topic: live re-peek replaces stale stored text with live count (1+2 = 3).
 		tid := int64(55)
 		route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "dev"}
-		a.setRouteState([]ipc.RouteRef{route}, &route)
+		a.SetRouteState([]ipc.RouteRef{route}, &route)
 		a.setPendingRecoverNotice("stale-at-recover")
 		a.flushPendingRecoverNotice()
 
@@ -453,7 +453,7 @@ func TestPendingRecoverNotice_DeferredLiveRepeekAndFallback(t *testing.T) {
 		}
 
 		// 2. Unattached (e.g. after conversation switch): must skip peek and preserve stored text!
-		a.setRouteState(nil, nil)
+		a.SetRouteState(nil, nil)
 		unattachedText := renderIdentitySwitchUnattachedNotice("dev", true)
 		a.setPendingRecoverNotice(unattachedText)
 		a.flushPendingRecoverNotice()
@@ -519,7 +519,7 @@ func TestConversationSwitch_DefersUnattachedNoticeReleasedAndUnknown(t *testing.
 			a.convID = "conv-old"
 			tid := int64(11)
 			route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "old-topic"}
-			a.setRouteState([]ipc.RouteRef{route}, &route)
+			a.SetRouteState([]ipc.RouteRef{route}, &route)
 			// Pre-existing notice for old-conv must be dropped on switch.
 			a.setPendingRecoverNotice("old-conv-stale-banner")
 			go a.brokerReader(ctx)
@@ -638,9 +638,9 @@ func TestInstructionsAndAskToolDescriptionSafetyParity(t *testing.T) {
 			t.Fatalf("buildInstructions missing %q:\n%s", want, instr)
 		}
 	}
-	a.amu.Lock()
+	a.RouteMu.Lock()
 	initCh := a.initGuidanceChannel
-	a.amu.Unlock()
+	a.RouteMu.Unlock()
 	if initCh != "telegram" {
 		t.Fatalf("initGuidanceChannel = %q, want telegram", initCh)
 	}

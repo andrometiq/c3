@@ -127,30 +127,6 @@ func TestDispatch_SetsDispatchedFlag(t *testing.T) {
 	}
 }
 
-// TestRememberAttach_SanitizesSteal (item D): a user-confirmed steal is a
-// ONE-SHOT confirmation, not a standing property. rememberAttach must clear Steal
-// in the stored copy so a post-broker-bounce replay does not silently force-evict
-// whoever holds the route (last-reconnector-wins). Other fields survive.
-func TestRememberAttach_SanitizesSteal(t *testing.T) {
-	isolateAdapterTest(t)
-	a := newAdapter()
-	tid := int64(914)
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "c3", TopicID: &tid, Group: "main", Steal: true})
-
-	a.amu.Lock()
-	got := a.lastAttach
-	a.amu.Unlock()
-	if got == nil {
-		t.Fatal("rememberAttach stored nothing")
-	}
-	if got.Steal {
-		t.Fatalf("remembered attach must clear Steal (one-shot, not standing): %+v", got)
-	}
-	if got.Name != "c3" || got.Group != "main" || got.TopicID == nil || *got.TopicID != 914 {
-		t.Fatalf("rememberAttach dropped non-Steal fields: %+v", got)
-	}
-}
-
 // TestReplayLastAttach_ResendsLastAttachWithReplayFlag verifies the
 // `--resume` re-attach path: after a broker reconnect the adapter
 // must re-send its last successful AttachReq with Replay=true so the
@@ -225,7 +201,7 @@ func TestReplayLastAttach_ResendsLastAttachWithReplayFlag(t *testing.T) {
 // TestReplayLastAttach_NoopWithoutPriorAttach is the guard for the
 // pre-attach-recovery case: an adapter that reconnects before the
 // user ever attached must not blast garbage at the broker. The early-
-// return on `lastAttach == nil` should keep the wire silent.
+// return on `LastAttach == nil` should keep the wire silent.
 func TestReplayLastAttach_NoopWithoutPriorAttach(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
@@ -248,7 +224,7 @@ func TestReplayLastAttach_NoopWithoutPriorAttach(t *testing.T) {
 
 	select {
 	case <-gotFrame:
-		t.Fatal("replayLastAttach wrote a frame despite lastAttach == nil")
+		t.Fatal("replayLastAttach wrote a frame despite LastAttach == nil")
 	case <-time.After(200 * time.Millisecond):
 		// Expected — wire stayed silent.
 	}

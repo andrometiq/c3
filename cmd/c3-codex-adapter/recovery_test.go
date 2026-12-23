@@ -50,37 +50,15 @@ func TestRecoverBroker_CtxCancelStopsLoop(t *testing.T) {
 // NOTE: the former TestAutoAttach_DoesNotRegisterPendingSlot was removed with
 // the startup auto-attach itself (spec §2 Phase 1). A Codex session no longer
 // silently binds a cwd-inferred topic name at startup — it attaches explicitly,
-// and a bare attach surfaces a picker. rememberAttach/replayLastAttach stay for
+// and a bare attach surfaces a picker. RememberAttach/replayLastAttach stay for
 // the `attach`-tool → broker-restart replay path (covered below).
-
-// TestRememberAttach_SanitizesSteal (item D): parity with the Claude adapter — a
-// one-shot user-confirmed steal must be cleared in the remembered copy so a
-// reconnect replay never silently force-evicts the current holder.
-func TestRememberAttach_SanitizesSteal(t *testing.T) {
-	a := newAdapter()
-	tid := int64(281)
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "c3", TopicID: &tid, Steal: true})
-
-	a.amu.Lock()
-	got := a.lastAttach
-	a.amu.Unlock()
-	if got == nil {
-		t.Fatal("rememberAttach stored nothing")
-	}
-	if got.Steal {
-		t.Fatalf("remembered attach must clear Steal (one-shot, not standing): %+v", got)
-	}
-	if got.Name != "c3" || got.TopicID == nil || *got.TopicID != 281 {
-		t.Fatalf("rememberAttach dropped non-Steal fields: %+v", got)
-	}
-}
 
 // TestReplayLastAttach_SendsReplayFrame covers the D3 (adapter-ipc-3) replay:
 // after a reconnect, the remembered attach is re-sent with Replay=true so the
 // route claim is re-established silently (no welcome message).
 func TestReplayLastAttach_SendsReplayFrame(t *testing.T) {
 	a := newAdapter()
-	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "proj", CWD: "/x"})
+	a.RememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "proj", CWD: "/x"})
 
 	cliEnd, brokerEnd := net.Pipe()
 	defer cliEnd.Close()

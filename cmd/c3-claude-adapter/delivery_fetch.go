@@ -81,10 +81,10 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, req *mcp.CallToolRequest
 		fq.Lease = json.RawMessage("true")
 	}
 	ch := make(chan ipc.FetchQueueResp, 1)
-	a.fqmu.Lock()
-	a.fqPending[fq.ID] = ch
-	a.fqmu.Unlock()
-	defer func() { a.fqmu.Lock(); delete(a.fqPending, fq.ID); a.fqmu.Unlock() }()
+	a.FetchMu.Lock()
+	a.Fetches[fq.ID] = ch
+	a.FetchMu.Unlock()
+	defer func() { a.FetchMu.Lock(); delete(a.Fetches, fq.ID); a.FetchMu.Unlock() }()
 	if err := conn.WriteJSONContext(ctx, fq); err != nil {
 		return adaptercore.ErrorResult("fetch broker write failed"), nil
 	}
@@ -97,7 +97,7 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, req *mcp.CallToolRequest
 		if resp.Err != "" {
 			return adaptercore.ErrorResult(resp.Err), nil
 		}
-		text := adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.currentTopicName(), a.originTag)
+		text := adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)
 		if observer != nil && len(resp.Messages) > 0 {
 			if resp.LeaseToken == "" || len(resp.Members) != len(resp.Messages) || !fetchReceiptTrailerMatches(resp.ReceiptTrailer, resp.LeaseToken, resp.Members) {
 				return adaptercore.ErrorResult("fetch receipt trailer invalid; rows remain queued until reservation expiry"), nil

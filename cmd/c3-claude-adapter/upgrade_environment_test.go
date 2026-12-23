@@ -71,7 +71,7 @@ func TestResumeSDKSessionEnvironment(t *testing.T) {
 					return
 				}
 				reply, _ := json.Marshal(ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: request.ID})
-				a.dispatchFetchQueueResult(reply)
+				a.DispatchFetchQueueResult(reply)
 			}
 		}
 		done <- nil

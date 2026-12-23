@@ -57,7 +57,7 @@ func newTestClient() *mcp.Client {
 
 // setTestOutputRoute seeds the same coherent route snapshot production receives
 // from attach/recover results. Tests that only need a topic label must not write
-// attachedTopic independently of routes/outputRoute.
+// AttachedTopic independently of Routes/OutputRoute.
 func setTestOutputRoute(a *adapter, name string) {
 	route := ipc.RouteRef{Channel: "telegram", Name: name}
 	a.setRouteState([]ipc.RouteRef{route}, &route)

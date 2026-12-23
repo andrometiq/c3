@@ -20,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -213,9 +214,7 @@ func (l *fakeGrokLeader) serveConn(conn net.Conn) {
 func newForwardTestAdapter(t *testing.T, sock string) (*adapter, *ipc.Conn) {
 	t.Helper()
 	a := &adapter{
-		pending:   map[string]chan ipc.ToolResultMsg{},
-		fqPending: map[string]chan ipc.FetchQueueResp{},
-		rtPending: map[string]chan ipc.RetranscribeResp{},
+		Session:   adaptercore.NewSession(),
 		forwardCh: make(chan grokForwardReq, 256),
 		leader: &leaderClient{
 			sessionID: "sess-test",
@@ -352,7 +351,7 @@ func TestGrokForward_OriginRouteTagsReachTurnText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			leader := startFakeGrokLeader(t, 0, "")
 			a, _ := newForwardTestAdapter(t, leader.sock)
-			a.setRouteState(tc.routes, &tc.output)
+			a.SetRouteState(tc.routes, &tc.output)
 			a.handleInbound(inboundRaw(t, ipc.InboundMsg{Op: ipc.OpInbound, Inbound: tc.in}))
 			if got, want := waitServed(t, leader, 3*time.Second), tc.prefix+formatInboundTurnText(&tc.in); got != want {
 				t.Fatalf("leader turn text=%q, want %q", got, want)
@@ -592,7 +591,7 @@ func TestToolFetchQueue_FullDrainClearsLatch_PeekDoesNot(t *testing.T) {
 			return
 		}
 		resp, _ := json.Marshal(ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: req.ID, Remaining: remaining})
-		a.dispatchFetchQueueResult(resp)
+		a.DispatchFetchQueueResult(resp)
 	}
 	call := func(args map[string]any) {
 		t.Helper()

@@ -76,7 +76,7 @@ func TestForeignPeerInsideSameAgyCannotHijackIdentityOrPush(t *testing.T) {
 	answerRecover(t, a)
 	topic := int64(7001)
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "owner-topic"}
-	a.setRouteState([]ipc.RouteRef{route}, &route)
+	a.SetRouteState([]ipc.RouteRef{route}, &route)
 	a.rememberAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "owner-topic"})
 	a.registerNudgePending.Store(true)
 
@@ -139,8 +139,8 @@ func TestForeignPeerInsideSameAgyCannotHijackIdentityOrPush(t *testing.T) {
 	if gotConv != "conv-owner" || gotTP != "/tmp/conv-owner/transcript.jsonl" || gotPush.conversationID != "conv-owner" {
 		t.Fatalf("owner state mutated by foreign peer: conv=%q tp=%q push=%+v", gotConv, gotTP, gotPush)
 	}
-	if !a.holdsRoute() || a.currentTopicName() != "owner-topic" {
-		t.Fatalf("owner route disturbed by foreign peer: holds=%v topic=%q", a.holdsRoute(), a.currentTopicName())
+	if !a.holdsRoute() || a.CurrentTopicName() != "owner-topic" {
+		t.Fatalf("owner route disturbed by foreign peer: holds=%v topic=%q", a.holdsRoute(), a.CurrentTopicName())
 	}
 }
 
@@ -158,7 +158,7 @@ func TestMCPMiddlewareRefusesForeignPeerToolCallAndAllowsOwnerSubagent(t *testin
 	a.convID = "conv-owner"
 	topic := int64(7001)
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "owner-topic"}
-	a.setRouteState([]ipc.RouteRef{route}, &route)
+	a.SetRouteState([]ipc.RouteRef{route}, &route)
 
 	srv := a.buildMCPServer()
 	clientT, serverT := mcp.NewInMemoryTransports()
@@ -324,11 +324,11 @@ func TestInheritedForeignStartupEnvAndUpgradeRestoreRejected(t *testing.T) {
 				t.Fatal("restoreUpgrade retained foreign LS address 40002")
 			}
 			if u.holdsRoute() {
-				t.Fatalf("restoreUpgrade kept foreign route state: topic=%q", u.currentTopicName())
+				t.Fatalf("restoreUpgrade kept foreign route state: topic=%q", u.CurrentTopicName())
 			}
-			u.amu.Lock()
-			gotAttach := u.lastAttach
-			u.amu.Unlock()
+			u.RouteMu.Lock()
+			gotAttach := u.LastAttach
+			u.RouteMu.Unlock()
 			if gotAttach != nil {
 				t.Fatalf("restoreUpgrade kept foreign lastAttach: %+v", gotAttach)
 			}
@@ -361,7 +361,7 @@ func TestInheritedForeignStartupEnvAndUpgradeRestoreRejected(t *testing.T) {
 	c.pushFn = func(context.Context, pushEndpoint, string) error { return nil }
 	ownTopic := int64(7001)
 	ownRoute := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &ownTopic, Name: "own-topic"}
-	c.setRouteState([]ipc.RouteRef{ownRoute}, &ownRoute)
+	c.SetRouteState([]ipc.RouteRef{ownRoute}, &ownRoute)
 	c.convID = "conv-own"
 	c.push = pushEndpoint{lsAddress: "localhost:40002", csrfToken: "other-tok", conversationID: "conv-own"}
 	c.registerNudgePending.Store(true)
