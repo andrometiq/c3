@@ -212,7 +212,7 @@ func (k *Keys) replace(ctx context.Context, old Key) (Key, error) {
 	answer, failed := k.run(ctx, "issue", "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d", "--label", "C3", "--json")
 	key, err := parseKey(answer) // one it printed before it failed is as good, and nobody else knows of it
 	if err != nil && failed != nil {
-		return old, failed
+		return old, fmt.Errorf(`%w; if T3 made a key before that, "t3 auth session list" shows it as C3`, failed)
 	}
 	if err != nil {
 		return old, fmt.Errorf(`%w: the new key, which "t3 auth session list" shows as C3`, err)
@@ -222,7 +222,11 @@ func (k *Keys) replace(ctx context.Context, old Key) (Key, error) {
 	}
 	switch err = k.Server.checkKey(ctx, key.Token); {
 	case errors.Is(err, ErrKeyRefused):
-		err = fmt.Errorf("the T3 at %s doesn't know it, so T3's command made it in another T3; give C3 the T3CODE_HOME that this one runs with", k.Server)
+		err = fmt.Errorf("t3: the new key was not stored: the T3 at %s doesn't know it, so T3's command made it in another T3; give C3 the T3CODE_HOME that this one runs with", k.Server)
+		if k.end(ctx, key.SessionID) != nil { // the refusal by this T3 doesn't tell whether that worked
+			err = errors.Join(err, fmt.Errorf(`t3: it may still work in the other T3; before you change T3CODE_HOME, run "t3 auth session revoke %s"`, key.SessionID))
+		}
+		return old, err
 	case err == nil && time.Until(key.ExpiresAt) < renewBefore:
 		err = errors.New("T3 lets it run out too soon to be renewed in time")
 	}

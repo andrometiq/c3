@@ -456,7 +456,7 @@ func TestAStreamThatKeepsEndingIsAskedForLessAndLess(t *testing.T) {
 func TestAStreamThatKeepsEndingIsToldOnceUntilItRecovers(t *testing.T) {
 	fake := newFakeT3(t)
 	fake.giveKey(30 * day)
-	client := fake.run(func(c *Client) { c.longestDelay = 8 * c.firstDelay })
+	client := fake.run(func(c *Client) { c.longestDelay = 6 * c.firstDelay })
 	eventually(t, "a connection", client.isConnected)
 	told := func() (count int) {
 		for _, err := range client.seen() {
@@ -488,7 +488,7 @@ func TestAStreamThatKeepsEndingIsToldOnceUntilItRecovers(t *testing.T) {
 	if err := client.Follow(ctx, "thread:1", 0, func(Update) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Errorf("ended with %v", err)
 	}
-	fake.set(func() { // the waits are 1, 2, 4 and then 8 times the first
+	fake.set(func() { // the waits are 1, 2, 4 and then 6 times the first
 		for try, want := range map[int]int{4: 0, 5: 1, 10: 1, 13: 1, 14: 2, 20: 2} {
 			if toldBy[try] != want {
 				t.Errorf("told %d times by try %d, want %d", toldBy[try], try, want)

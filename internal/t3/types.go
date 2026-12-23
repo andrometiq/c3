@@ -24,7 +24,7 @@ type Event struct {
 }
 
 // The records hold what C3 uses. Their fields are T3's, matched without regard to case; one that T3
-// left out or set to null is empty.
+// left out or set to null is empty, but for Input, which then holds the word null.
 type (
 	Thread struct {
 		ID, ProjectID, Title, RuntimeMode, WorktreePath string

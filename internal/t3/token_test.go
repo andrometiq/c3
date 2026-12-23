@@ -495,6 +495,16 @@ func TestAnUnreadableKeyIsNamedAsOneThatMayStillWork(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	fake.answers(func(name string, w http.ResponseWriter, _ *http.Request) bool {
+		if name == "issue" {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		return name == "issue"
+	})
+	if err := fake.keys.Issue(t.Context()); err == nil || !strings.HasSuffix(err.Error(), "then make a new key") {
+		t.Errorf("an issue that fails: %v", err)
+	}
+	fake.answers(nil)
 	// The way out that the error names. Which of T3's keys is the new one, it says too.
 	if err := fake.keys.Issue(t.Context()); err == nil || !strings.Contains(err.Error(), "new key, session "+sessionID(2)) || strings.Contains(err.Error(), "make a new key") {
 		t.Errorf("issue: %v", err)
@@ -591,6 +601,21 @@ func TestAKeyThatWasPrintedIsNotLost(t *testing.T) {
 	}
 }
 
+func TestAPrintedKeyThatCannotBeReadIsNamedAsOneThatMayExist(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.answers(func(name string, w http.ResponseWriter, _ *http.Request) bool {
+		if name == "issue" {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprintln(w, "Warning: something")
+			fake.issue(w, []string{"--scope", scopes[0], "--scope", scopes[1]})
+		}
+		return name == "issue"
+	})
+	if err := fake.keys.Issue(t.Context()); err == nil || !strings.Contains(err.Error(), `"t3 auth session list" shows it as C3`) || strings.Contains(err.Error(), token(1)) {
+		t.Errorf("ended with %v", err)
+	}
+}
+
 func TestACommandThatHangsIsEnded(t *testing.T) {
 	fake := newFakeT3(t)
 	usual := commandLimit
@@ -617,5 +642,17 @@ func TestAKeyMadeInAnotherT3IsNamedAsThat(t *testing.T) {
 	}
 	if !other.isRevoked(1) {
 		t.Error("the key still works in the other T3")
+	}
+	if strings.Contains(err.Error(), "may still work") {
+		t.Errorf("it doesn't, but the error says %v", err)
+	}
+	other.answers(func(name string, w http.ResponseWriter, _ *http.Request) bool {
+		if name == "revoke" {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		return name == "revoke"
+	})
+	if err := fake.keys.Issue(t.Context()); err == nil || !strings.Contains(err.Error(), "revoke "+sessionID(2)) {
+		t.Errorf("a key that works on there isn't named: %v", err)
 	}
 }
