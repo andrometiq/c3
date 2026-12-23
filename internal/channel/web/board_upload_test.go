@@ -264,6 +264,19 @@ func TestAnUploadedFileIsOneActsOnly(t *testing.T) {
 	}
 }
 
+// Its act takes a file out of what was never sent, which goes after a day.
+func TestASentFileOutlivesTheUnfinishedOnes(t *testing.T) {
+	u, _ := newBoardUploadTest(t)
+	content := testContent(1000)
+	id := u.putFile(1, "a.mp4", content)
+	u.postUploaded("plan", id, "act-1", nil)
+	u.pass(25 * time.Hour)
+	u.nothingToDeliver()
+	if !bytes.Equal(u.fetch(id), content) {
+		t.Fatal("other bytes")
+	}
+}
+
 func TestTwoActsRacingForOneUploadedFile(t *testing.T) {
 	u, host := newBoardUploadTest(t)
 	id := u.putFile(1, "a.mp4", testContent(1000))
@@ -372,6 +385,28 @@ func TestAnActWaitsForTheOneBeforeItOnItsFile(t *testing.T) {
 
 // Read-only from one moment to the next: no more bytes, no act, but what is
 // there can still be taken away.
+// The server answers before the boards are loaded and after they stopped: an
+// upload must hear "try again" then, not that its link is over.
+func TestABoardsUploadCarriesOnOverARestart(t *testing.T) {
+	u, host := newBoardUploadTest(t)
+	content := testContent(1000)
+	id := u.register(1, want("a.mp4", content))[0].ID
+	u.piece(id, 0, content[:500])
+	if err := u.c.board.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	response, _ := u.send("HEAD", u.link+"/files/"+id, nil)
+	u.expect(response, "", http.StatusServiceUnavailable, "offline")
+	response = u.piece(id, 500, content[500:])
+	u.expect(response, "", http.StatusServiceUnavailable, "offline")
+	if err := u.c.board.Start(t.Context(), host); err != nil {
+		t.Fatal(err)
+	}
+	if offset := u.offsetOf(id); offset != 500 {
+		t.Fatalf("C3 has %d bytes, want 500", offset)
+	}
+}
+
 func TestAClosedBoardTakesNoBytes(t *testing.T) {
 	u, host := newBoardUploadTest(t)
 	content := testContent(1000)

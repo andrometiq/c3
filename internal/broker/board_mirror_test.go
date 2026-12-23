@@ -589,6 +589,7 @@ func TestBoardMirrorToTelegram_HardeningCases(t *testing.T) {
 	// 1. Two Magic Pencil crops (including a multi-occurrence merged delivery)
 	//    mirror BOTH in FIFO order using LocalAttachmentPath (zero DownloadAttachment
 	//    calls) and MarkupNone.
+	waitUntil(t, "the greeting on Telegram", func() bool { return len(tg.sendRepliesSnapshot()) == 1 }) // sent after the attach is answered
 	baseCount := len(tg.sendRepliesSnapshot())
 	occ1 := &c3types.Inbound{
 		Channel:   channel.BoardChannelName,

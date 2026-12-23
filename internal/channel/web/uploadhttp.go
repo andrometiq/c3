@@ -75,6 +75,9 @@ func (c *Channel) checkUploadPlace(r *http.Request, link string) error {
 		return nil
 	}
 	number, isClosed, err := c.boardNumber(name)
+	if errors.Is(err, errBoardsStopped) {
+		return errUploadsStopped // C3 is starting or stopping: the page tries again
+	}
 	if err != nil || route != boardUploadRoute(number) {
 		return errUploadLink
 	}
