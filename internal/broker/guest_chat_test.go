@@ -491,7 +491,7 @@ func TestPairingAnOperatorAsksAKnownOwnerFirst(t *testing.T) {
 			t.Fatalf("before the tap: %+v", reply)
 		}
 		card := ch.sendRepliesSnapshot()[0]
-		if card.ChatID != guestTestOwner || !strings.Contains(card.Text, "operator") {
+		if card.ChatID != guestTestOwner || !strings.Contains(card.Text, "operator") || !strings.Contains(card.Text, "guest remove") {
 			t.Fatalf("card = %+v", card)
 		}
 		if text := tapCard(t, b, ch, 0, guestTestSecondOperator); text != "" || b.Pairing.AnyActive() {
@@ -517,24 +517,80 @@ func TestPairingAnOperatorAsksAKnownOwnerFirst(t *testing.T) {
 	}
 }
 
-func TestPairingAnOperatorGivesTheCodeWhileNoOwnerIsKnown(t *testing.T) {
+func forgetOwner(mf *mappings.MappingsFile) {
+	telegram := mf.Channels["telegram"]
+	telegram.MasterUserID = 0
+	mf.Channels["telegram"] = telegram
+}
+
+func TestPairingAnOperatorIsRefusedWhileNobodyCanAllowIt(t *testing.T) {
 	for name, forget := range map[string]func(*mappings.MappingsFile){
-		"no master_user_id": func(mf *mappings.MappingsFile) {
-			telegram := mf.Channels["telegram"]
-			telegram.MasterUserID = 0
-			mf.Channels["telegram"] = telegram
-		},
-		"the owner is no operator": func(mf *mappings.MappingsFile) { mf.Allowlist.Users = nil },
+		"no master_user_id":        forgetOwner,
+		"the owner is no operator": func(mf *mappings.MappingsFile) { mf.Allowlist.Users = []int64{guestTestSecondOperator} },
 	} {
 		b, ch := guestBroker(t)
 		b.mutateMappings(forget)
 		reply := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
-		if !reply.OK || reply.Text != "" || len(ch.sendRepliesSnapshot()) != 0 {
-			t.Fatalf("%s: %+v", name, reply)
+		if reply.OK || reply.Code != "" || !strings.Contains(reply.Err, "c3-broker setup pair dm") || b.Pairing.AnyActive() || len(ch.sendRepliesSnapshot()) != 0 {
+			t.Errorf("%s: %+v", name, reply)
 		}
-		if b.Gate(messageFrom(601, 601, 1, reply.Code)) != GatePairConsumed || !b.Mappings().IsUserAllowed(601) {
-			t.Fatalf("%s: the code did not pair", name)
+	}
+}
+
+func TestTheFirstOperatorPairedIsTheOwner(t *testing.T) {
+	b, ch := guestBroker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		forgetOwner(mf)
+		mf.Allowlist.Users = nil
+	})
+	reply := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
+	if !reply.OK || reply.Text != "" || len(ch.sendRepliesSnapshot()) != 0 {
+		t.Fatalf("first setup: %+v", reply)
+	}
+	if b.Gate(messageFrom(601, 601, 1, reply.Code)) != GatePairConsumed {
+		t.Fatal("the code did not pair")
+	}
+	path, err := mappings.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := mappings.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for where, mf := range map[string]*mappings.MappingsFile{"running": b.Mappings(), "saved": saved} {
+		if owner, isKnown := mf.Owner(); !isKnown || owner != 601 {
+			t.Errorf("%s: owner %d, %v", where, owner, isKnown)
 		}
+	}
+
+	startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
+	waitUntil(t, "the card", func() bool { return len(ch.sendRepliesSnapshot()) == 1 })
+	b.Gate(messageFrom(602, 602, 2, codeOn(t, tapCard(t, b, ch, 0, 601))))
+	if owner, _ := b.Mappings().Owner(); !b.Mappings().IsUserAllowed(602) || owner != 601 {
+		t.Errorf("after a second pairing the owner is %d", owner)
+	}
+}
+
+func TestALaterOperatorIsNotTheOwner(t *testing.T) { // the owner allowed the code, then the config lost them
+	b, _ := guestChatBroker(t)
+	code, err := b.Pairing.StartDM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.mutateMappings(forgetOwner)
+	b.Gate(messageFrom(601, 601, 1, code))
+	if mf := b.Mappings(); !mf.IsUserAllowed(601) || mf.Channels["telegram"].MasterUserID != 0 {
+		t.Errorf("operators %v, owner %d", mf.Allowlist.Users, mf.Channels["telegram"].MasterUserID)
+	}
+}
+
+func TestPairingLeavesANamedOwnerAlone(t *testing.T) { // the allowlist was lost, not the owner
+	b, _ := guestBroker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.Allowlist.Users = nil })
+	b.Gate(messageFrom(601, 601, 1, startPairing(t, b, ipc.PairModeStartReq{Target: "dm"}).Code))
+	if mf := b.Mappings(); !mf.IsUserAllowed(601) || mf.Channels["telegram"].MasterUserID != guestTestOwner {
+		t.Errorf("operators %v, owner %d", mf.Allowlist.Users, mf.Channels["telegram"].MasterUserID)
 	}
 }
 
@@ -709,4 +765,30 @@ func mustDefaultPath(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// While there is no operator a code is given without asking anybody. It must
+// not outlive that.
+func TestAReloadThatBringsAnOperatorEndsTheOpenCode(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	withOwner := b.Mappings()
+	withoutOwner := withOwner.Clone()
+	withoutOwner.Allowlist.Users = nil
+	withOperator := withoutOwner.Clone()
+	withOperator.AddAllowedUser(guestTestSecondOperator)
+	for _, reloaded := range []*mappings.MappingsFile{withOperator, withOwner} {
+		b.SetMappings(withoutOwner)
+		open := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"}).Code
+		b.SetMappings(reloaded)
+		if b.Gate(messageFrom(601, 601, 1, open)) != GateDrop || b.Mappings().IsUserAllowed(601) {
+			t.Error("a code nobody approved made an operator")
+		}
+	}
+	startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
+	waitUntil(t, "the card", func() bool { return len(ch.sendRepliesSnapshot()) == 1 })
+	approved := codeOn(t, tapCard(t, b, ch, 0, guestTestOwner))
+	b.SetMappings(b.Mappings()) // a reload for another reason
+	if b.Gate(messageFrom(602, 602, 2, approved)); !b.Mappings().IsUserAllowed(602) {
+		t.Error("a reload took away the code the owner approved")
+	}
 }

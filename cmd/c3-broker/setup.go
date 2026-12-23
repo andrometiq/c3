@@ -89,6 +89,8 @@ Usage:
                                   command watches the bot's inbox for the
                                   4-digit code you send it in a DM. --id skips
                                   pairing and records the id directly (last resort).
+                                  Once recorded, it takes no other person; use
+                                  c3-broker pair dm for that.
   c3-broker setup pair group [--code NNNN] [--timeout-sec N] [--name NAME] [--id CHAT_ID]
                                   Same, for a group: send the code in the group
                                   and the group's chat id is discovered and
@@ -204,6 +206,12 @@ func runSetupInteractive() error {
 		return err
 	}
 	applyBotToken(mf, token)
+	if owner, isKnown := mf.Owner(); isKnown && progress.DMChatID == 0 { // nobody to pair: only the id is missing
+		if err := applyDMPair(mf, owner); err != nil {
+			return err
+		}
+		progress.DMChatID = owner
+	}
 	if err := writeMappingsFile(mfPath, mf); err != nil {
 		return err
 	}
@@ -264,7 +272,9 @@ func runSetupInteractive() error {
 		if err != nil {
 			return err
 		}
-		applyDMPair(mf, userID)
+		if err := applyDMPair(mf, userID); err != nil {
+			return err
+		}
 		if err := writeMappingsFile(mfPath, mf); err != nil {
 			return err
 		}
@@ -279,7 +289,7 @@ func runSetupInteractive() error {
 			if err := writeMappingsFile(mfPath, mf); err != nil {
 				return err
 			}
-			fmt.Println("✓ repaired missing allowlist entries for the configured DM/group (legacy config)")
+			fmt.Println("✓ repaired missing owner or allowlist entries for the configured DM/group (legacy config)")
 		}
 		fmt.Printf("✓ DM already paired: Telegram user id %d\n", progress.DMChatID)
 	}
@@ -301,7 +311,7 @@ func runSetupInteractive() error {
 			if err := writeMappingsFile(mfPath, mf); err != nil {
 				return err
 			}
-			fmt.Println("✓ repaired missing allowlist entries for the configured DM/group (legacy config)")
+			fmt.Println("✓ repaired missing owner or allowlist entries for the configured DM/group (legacy config)")
 		}
 		fmt.Printf("✓ group already configured: %q (chat_id %d)\n", progress.GroupName, progress.GroupChatID)
 	}
@@ -452,7 +462,9 @@ func runSetupPair(args []string) error {
 			if *directID <= 0 {
 				return fmt.Errorf("--id %d: a Telegram user id is a positive integer", *directID)
 			}
-			applyDMPair(mf, *directID)
+			if err := applyDMPair(mf, *directID); err != nil {
+				return err
+			}
 			if err := writeMappingsFile(mfPath, mf); err != nil {
 				return err
 			}
@@ -514,13 +526,20 @@ func runSetupPair(args []string) error {
 
 	switch target {
 	case "dm":
+		if owner, isKnown := mf.Owner(); isKnown {
+			fmt.Printf("C3 already knows its owner, Telegram user id %d: only that account's code counts here.\n", owner)
+		} else if len(mf.AllowlistOrEmpty().Users) > 0 {
+			fmt.Println("This names C3's owner: only the code of somebody on allowlist.users counts here.")
+		}
 		fmt.Printf("Send exactly `%s` to your bot in a DM (press START first). Waiting up to %ds...\n", pairCode, *timeoutSec)
 		poller := newPairPoller(token, pairCode, pairTargetDM)
 		capture, err := poller.wait(deadline)
 		if err != nil {
 			return fmt.Errorf("%w — re-run for a fresh code, or record the id directly with `c3-broker setup pair dm --id <user_id>`", err)
 		}
-		applyDMPair(mf, capture.UserID)
+		if err := applyDMPair(mf, capture.UserID); err != nil {
+			return err
+		}
 		if err := writeMappingsFile(mfPath, mf); err != nil {
 			return err
 		}
@@ -609,7 +628,7 @@ func runSetupFinish(args []string) error {
 		if err := writeMappingsFile(mfPath, mf); err != nil {
 			return err
 		}
-		fmt.Println("✓ repaired missing allowlist entries for the configured DM/group (legacy config)")
+		fmt.Println("✓ repaired missing owner or allowlist entries for the configured DM/group (legacy config)")
 	}
 
 	host := DetectHostCLI()
@@ -785,13 +804,21 @@ func applyBotToken(mf *mappings.MappingsFile, token string) {
 // user id, and the default-deny allowlist entry — the same allowlist
 // mutation the broker's own DM pairing acceptance performs
 // (internal/broker/pairing.go acceptDMPair), plus the setup-owned
-// identity fields.
-func applyDMPair(mf *mappings.MappingsFile, userID int64) {
+// identity fields. Any local agent can run setup, so a known owner stays the
+// owner, and only their tap on `c3-broker pair dm` lets in anybody else. While
+// there are operators and no known owner, one of them can be named.
+func applyDMPair(mf *mappings.MappingsFile, userID int64) error {
+	if owner, isKnown := mf.Owner(); isKnown && userID != owner {
+		return fmt.Errorf("not recorded: C3 already knows its owner, Telegram user id %d, and %d is somebody else — to give that account the same rights run `c3-broker pair dm`, which asks the owner on Telegram", owner, userID)
+	} else if !isKnown && len(mf.AllowlistOrEmpty().Users) > 0 && !mf.IsUserAllowed(userID) {
+		return fmt.Errorf("not recorded: C3 has operators but doesn't know which of them is the owner, and %d is not one of them — use the account of somebody on allowlist.users in mappings.json", userID)
+	}
 	cc := mf.Channels[telegramChannelName]
 	cc.DMChatID = userID
 	cc.MasterUserID = userID
 	mf.Channels[telegramChannelName] = cc
 	mf.AddAllowedUser(userID)
+	return nil
 }
 
 // applyGroupPair records a discovered group: the groups entry, the
@@ -821,9 +848,8 @@ func applyGroupPair(mf *mappings.MappingsFile, name string, chatID int64, title 
 func repairAllowlist(mf *mappings.MappingsFile) bool {
 	cc := mf.Channels[telegramChannelName]
 	repaired := false
-	if cc.DMChatID != 0 && !mf.IsUserAllowed(cc.DMChatID) {
-		applyDMPair(mf, cc.DMChatID)
-		repaired = true
+	if _, isOwnerKnown := mf.Owner(); cc.DMChatID != 0 && !isOwnerKnown {
+		repaired = applyDMPair(mf, cc.DMChatID) == nil
 	}
 	for name, g := range cc.Groups {
 		if g.ChatID != 0 && !mf.IsGroupAllowed(g.ChatID) {

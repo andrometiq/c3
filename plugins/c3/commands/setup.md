@@ -20,7 +20,7 @@ It validates the token via getMe and writes it to `~/.config/c3/mappings.json` (
 c3-broker setup pair dm --code <GENERATED_CODE> --timeout-sec 240
 ```
 
-On success it prints the captured user id and records `dm_chat_id`, `master_user_id`, and the allowlist entry. It pauses a running broker during the wait and restarts it after — that is expected. If the window expires: re-check the bot username and the exact code, then re-run with a fresh code. Last resort only (user already knows their numeric id): `c3-broker setup pair dm --id <user_id>`.
+On success it prints the captured user id and records `dm_chat_id`, `master_user_id`, and the allowlist entry. It pauses a running broker during the wait and restarts it after — that is expected. If the window expires: re-check the bot username and the exact code, then re-run with a fresh code. Last resort only (user already knows their numeric id): `c3-broker setup pair dm --id <user_id>`. Once an owner is recorded, only that same account is accepted: to add another person, use `c3-broker pair dm`, which asks the owner on Telegram first. If there are operators but no recorded owner, only an operator's account is accepted, and becomes the owner.
 
 **Step 3 — group with Topics (discovers the group chat id — no id hunting).** Walk the user through, confirming each item:
 

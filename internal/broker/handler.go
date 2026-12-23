@@ -1258,8 +1258,9 @@ func (b *Broker) handleHealth(conn *ipc.Conn) {
 // 4-digit code so the CLI can display it. Idempotent in the sense that
 // re-arming the same surface generates a NEW code and extends the TTL —
 // users running /c3:pair twice get fresh codes, no leftover stale ones.
-// A DM code makes an operator, and any local agent can run the command, so a
-// known owner is asked first.
+// A DM code makes an operator, and any local agent can run the command, so the
+// owner is asked first. Only while there is no operator at all, in the first
+// setup, it is given without asking.
 func (b *Broker) handlePairModeStart(conn *ipc.Conn, raw []byte) {
 	var req ipc.PairModeStartReq
 	if err := json.Unmarshal(raw, &req); err != nil {
@@ -1272,7 +1273,7 @@ func (b *Broker) handlePairModeStart(conn *ipc.Conn, raw []byte) {
 	resp := ipc.PairModeReplyMsg{Op: ipc.OpPairModeReply, Target: req.Target, ChatID: req.ChatID}
 	switch req.Target {
 	case "dm":
-		if _, isOwnerKnown := b.ownerChat(); isOwnerKnown {
+		if len(b.Mappings().AllowlistOrEmpty().Users) > 0 {
 			text, err := b.askToPairOperator()
 			if err != nil {
 				resp.Err = err.Error()

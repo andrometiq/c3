@@ -510,6 +510,7 @@ func (b *Broker) lastHealthSnapshot() map[string]c3types.HealthEvent {
 //     a full broker restart.
 func (b *Broker) SetMappings(mf *mappings.MappingsFile) {
 	b.mutationMu.Lock()
+	hadOperators := len(b.Mappings().AllowlistOrEmpty().Users) > 0
 	// Swapped under the auto-approval lock: a request is created only while that
 	// lock is held and the feature reads enabled, so none can slip in after a
 	// reload turns it off and before the cancel below.
@@ -523,6 +524,9 @@ func (b *Broker) SetMappings(mf *mappings.MappingsFile) {
 	}
 	b.auto.mu.Unlock()
 	b.mutationMu.Unlock()
+	if !hadOperators && len(mf.AllowlistOrEmpty().Users) > 0 {
+		b.Pairing.ClearDM() // a code given out while there was nobody to ask
+	}
 	if b.Voice != nil {
 		b.Voice.setRetryExpiry(voiceRetryExpiryFromMappings(mf))
 	}

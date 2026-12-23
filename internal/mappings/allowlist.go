@@ -30,6 +30,16 @@ func (mf *MappingsFile) IsUserAllowed(userID int64) bool {
 	return false
 }
 
+// Owner is the operator that telegram's master_user_id names. Without one who is
+// also allowed in, C3 doesn't know who the owner is.
+func (mf *MappingsFile) Owner() (userID int64, isKnown bool) {
+	if mf == nil {
+		return 0, false
+	}
+	userID = mf.Channels["telegram"].MasterUserID
+	return userID, userID != 0 && mf.IsUserAllowed(userID)
+}
+
 // IsGroupAllowed reports whether chatID is in the group-cleared set.
 func (mf *MappingsFile) IsGroupAllowed(chatID int64) bool {
 	if mf == nil || mf.Allowlist == nil {

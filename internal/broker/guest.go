@@ -45,12 +45,10 @@ func (b *Broker) isGuestChat(key RouteKey) bool {
 	return isGuest && !mf.IsUserAllowed(key.ChatID)
 }
 
-// ownerChat is the owner's private chat with the bot. Without a
-// master_user_id that is also an operator, C3 doesn't know who the owner is.
+// ownerChat is the owner's private chat with the bot, if the owner is known.
 func (b *Broker) ownerChat() (RouteKey, bool) {
-	mf := b.Mappings()
-	owner := mf.Channels["telegram"].MasterUserID
-	return MakeRouteKey("telegram", owner, nil), owner != 0 && mf.IsUserAllowed(owner)
+	owner, isKnown := b.Mappings().Owner()
+	return MakeRouteKey("telegram", owner, nil), isKnown
 }
 
 // promptChat is where a prompt with buttons for the session on key goes, and
@@ -168,7 +166,7 @@ const (
 	cardAnswerGone     = "⌛ This card is no longer active. Run the command again."
 )
 
-var errNoOwner = errors.New("C3 doesn't know who the owner is: channels.telegram.master_user_id must be set in mappings.json and be on allowlist.users")
+var errNoOwner = errors.New("C3 doesn't know who the owner is: channels.telegram.master_user_id must be set in mappings.json and be on allowlist.users. To name the owner, run `c3-broker setup pair dm` and send its code to the bot from an operator's own account")
 
 func (b *Broker) postOwnerCard(text string, allow func() string) error {
 	chat, ok := b.ownerChat()
@@ -294,7 +292,8 @@ func (b *Broker) askToAddGuest(name string) (string, error) {
 // askToPairOperator asks before a code that makes a full operator.
 func (b *Broker) askToPairOperator() (string, error) {
 	err := b.postOwnerCard("🔑 Let somebody else be an operator?\n\n"+
-		"An operator has your rights: they approve what any session may do, and use C3's commands.", func() string {
+		"An operator has your rights: they approve what any session may do, and use C3's commands. "+
+		"A guest with a name stays a guest until you run `c3-broker guest remove <name>`.", func() string {
 		code, err := b.Pairing.StartDM()
 		if err != nil {
 			return "Allowed, but no code could be made: " + err.Error()

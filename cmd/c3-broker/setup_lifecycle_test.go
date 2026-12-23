@@ -330,3 +330,172 @@ func TestRedactToken(t *testing.T) {
 		t.Errorf("redactToken with empty token mutated the message: %q", got)
 	}
 }
+
+// pairedWithOwner is a config that knows its owner, 42.
+func pairedWithOwner(t *testing.T) *mappings.MappingsFile {
+	t.Helper()
+	mf := skeletonMappings()
+	applyBotToken(mf, "123:TESTTOKEN")
+	if err := applyDMPair(mf, 42); err != nil {
+		t.Fatal(err)
+	}
+	return mf
+}
+
+func readTestMappings(t *testing.T) *mappings.MappingsFile {
+	t.Helper()
+	path, err := mappings.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mf, err := mappings.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mf
+}
+
+// serveCode is a bot whose inbox holds code, sent by a person.
+func serveCode(t *testing.T, code string, from int64) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getMe") {
+			fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"username":"test_bot"}}`)
+			return
+		}
+		fmt.Fprintf(w, `{"ok":true,"result":[{"update_id":1,"message":{"text":%q,"from":{"id":%d},"chat":{"id":%d}}}]}`, code, from, from)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("C3_TELEGRAM_API_URL", srv.URL)
+}
+
+// `setup pair dm` makes the owner, and any local agent can run it: once C3
+// knows its owner, nobody else gets in without the owner's tap.
+func TestSetupPairDMKeepsTheKnownOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		from  int64
+		args  []string
+		isYes bool
+	}{
+		{"somebody else's code", 777, []string{"dm", "--code", "4242", "--timeout-sec", "3"}, false},
+		{"the owner's code", 42, []string{"dm", "--code", "4242", "--timeout-sec", "3"}, true},
+		{"somebody else's id", 0, []string{"dm", "--id", "777"}, false},
+		{"the owner's id", 0, []string{"dm", "--id", "42"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sandboxSetupEnv(t)
+			writeTestMappings(t, pairedWithOwner(t))
+			serveCode(t, "4242", tc.from)
+			err := runSetupPair(tc.args)
+			if tc.isYes != (err == nil) || err != nil && !strings.Contains(err.Error(), "c3-broker pair dm") {
+				t.Errorf("err = %v", err)
+			}
+			got := readTestMappings(t)
+			cc := got.Channels[telegramChannelName]
+			if users := got.AllowlistOrEmpty().Users; len(users) != 1 || users[0] != 42 || cc.MasterUserID != 42 || cc.DMChatID != 42 {
+				t.Errorf("operators %v, owner %d, chat %d", users, cc.MasterUserID, cc.DMChatID)
+			}
+		})
+	}
+}
+
+// An install made by pairing has operators and nobody named as the owner. The
+// broker gives no more codes then, so setup is the way to name one, but only
+// somebody who is an operator already.
+func TestSetupPairDMNamesTheOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		operators []int64
+		from      int64
+		args      []string
+		want      int64
+	}{
+		{"nobody yet, a code", nil, 777, []string{"dm", "--code", "4242", "--timeout-sec", "3"}, 777},
+		{"nobody yet, an id", nil, 0, []string{"dm", "--id", "777"}, 777},
+		{"an operator's code", []int64{5, 6}, 6, []string{"dm", "--code", "4242", "--timeout-sec", "3"}, 6},
+		{"an operator's id", []int64{5, 6}, 0, []string{"dm", "--id", "6"}, 6},
+		{"a stranger's code", []int64{5}, 777, []string{"dm", "--code", "4242", "--timeout-sec", "3"}, 0},
+		{"a stranger's id", []int64{5}, 0, []string{"dm", "--id", "777"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sandboxSetupEnv(t)
+			mf := skeletonMappings()
+			applyBotToken(mf, "123:TESTTOKEN")
+			for _, id := range tc.operators {
+				mf.AddAllowedUser(id)
+			}
+			writeTestMappings(t, mf)
+			serveCode(t, "4242", tc.from)
+			err := runSetupPair(tc.args)
+			if (err == nil) != (tc.want != 0) || err != nil && !strings.Contains(err.Error(), "allowlist.users") {
+				t.Errorf("err = %v", err)
+			}
+			got := readTestMappings(t)
+			owner, isKnown := got.Owner()
+			if owner != tc.want || isKnown != (tc.want != 0) || got.Channels[telegramChannelName].DMChatID != tc.want || tc.want == 0 && got.IsUserAllowed(777) {
+				t.Errorf("owner %d, %v; operators %v", owner, isKnown, got.AllowlistOrEmpty().Users)
+			}
+		})
+	}
+}
+
+func TestRepairAllowlistNamesTheOwner(t *testing.T) {
+	for dmChatID, want := range map[int64]int64{5: 5, 777: 0} { // 777 is no operator
+		mf := skeletonMappings()
+		mf.Channels[telegramChannelName] = mappings.ChannelConfig{DMChatID: dmChatID}
+		mf.AddAllowedUser(5)
+		repaired := repairAllowlist(mf)
+		if owner, isKnown := mf.Owner(); repaired != (want != 0) || isKnown != repaired || owner != want || mf.IsUserAllowed(777) {
+			t.Errorf("dm_chat_id %d: owner %d, %v; repaired %v", dmChatID, owner, isKnown, repaired)
+		}
+	}
+}
+
+func TestRepairAllowlistKeepsTheKnownOwner(t *testing.T) {
+	mf := pairedWithOwner(t)
+	cc := mf.Channels[telegramChannelName]
+	cc.DMChatID = 777 // edited by hand, or by an agent
+	mf.Channels[telegramChannelName] = cc
+	if repairAllowlist(mf) || mf.IsUserAllowed(777) || mf.Channels[telegramChannelName].MasterUserID != 42 {
+		t.Fatalf("a repair changed who the owner is: %+v", mf.Channels[telegramChannelName])
+	}
+}
+
+func TestSetupDoesNotPairAKnownOwnerAgain(t *testing.T) {
+	sandboxSetupEnv(t)
+	serveCode(t, "none", 777)
+	mf := pairedWithOwner(t)
+	applyGroupPair(mf, "main", -100200, "")
+	cc := mf.Channels[telegramChannelName]
+	cc.DMChatID = 0
+	mf.Channels[telegramChannelName] = cc
+	writeTestMappings(t, mf)
+
+	restart := stopBrokerForControlledRestartFn
+	stopBrokerForControlledRestartFn = func() (bool, string) { return false, "" }
+	t.Cleanup(func() { stopBrokerForControlledRestartFn = restart })
+	stops := 0
+	stopBrokerFn = func() (bool, string) { stops++; return false, "" } // it is stopped to wait for a code
+	input, err := os.CreateTemp(t.TempDir(), "answers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Continue, install, keep the token; a pairing prompt would then take 777.
+	if _, err := input.WriteString("y\ny\n\n777\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	stdin := os.Stdin
+	os.Stdin = input
+	t.Cleanup(func() { os.Stdin = stdin })
+	if err := runSetupInteractive(); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestMappings(t)
+	if cc := got.Channels[telegramChannelName]; stops != 0 || cc.DMChatID != 42 || cc.MasterUserID != 42 || got.IsUserAllowed(777) {
+		t.Fatalf("waited %d times; %+v", stops, cc)
+	}
+}

@@ -531,11 +531,17 @@ func (b *Broker) gate(in *c3types.Inbound) GateDecision {
 }
 
 // acceptDMPair finalizes an already-consumed DM pairing match: adds the user_id
-// to allowlist.Users and persists mappings.json. Best-effort
+// to allowlist.Users and persists mappings.json. The first operator becomes the
+// owner, whom C3 asks about everybody after that. Best-effort
 // persistence — failures are logged but the in-memory allowlist update
 // still takes effect (the gate will let the user through immediately).
 func (b *Broker) acceptDMPair(userID int64, code string) {
 	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		telegram, isConfigured := mf.Channels["telegram"]
+		if isConfigured && telegram.MasterUserID == 0 && len(mf.AllowlistOrEmpty().Users) == 0 {
+			telegram.MasterUserID = userID
+			mf.Channels["telegram"] = telegram
+		}
 		mf.AddAllowedUser(userID)
 	})
 	if err := b.SaveMappings(); err != nil {
