@@ -1,0 +1,164 @@
+// Package t3 is C3's client for a T3 Code server on this machine: the socket and its frames,
+// the key and its life, the events C3 reads, and the quick check of what the server speaks.
+package t3
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// Update is one step of a thread's stream. A Snapshot replaces all that was known, as if its events had
+// just happened. With no events and no snapshot, all that was stored has been sent and the rest is live.
+type Update struct {
+	Sequence int64
+	Snapshot bool
+	Events   []Event
+}
+
+// Event carries one record as it now is: *Thread, *Run, *Message, *Request, *ProviderThread or *TurnItem.
+// If T3 left out a field C3 needs, Record is nil and Broken names what stops working (see Contract).
+type Event struct {
+	Type   string
+	Record any
+	Broken Feature
+}
+
+// The records hold what C3 uses. Their fields are T3's, matched without regard to case; one that T3
+// left out or set to null is empty.
+type (
+	Thread struct {
+		ID, ProjectID, Title, RuntimeMode, WorktreePath string
+		ArchivedAt, DeletedAt                           string // empty: neither
+		ModelSelection                                  struct{ InstanceID, Model string }
+	}
+	Run struct {
+		ID, Status, UserMessageID                                 string
+		Ordinal                                                   int64
+		RestartContinuationOfRunID, UsageLimitContinuationOfRunID string
+	}
+	Message struct {
+		ID, RunID, Role, CreatedBy, Text string
+		DelegatedCompletion              struct{ ParentRunID string }
+		Notification                     Notification
+	}
+	Notification struct {
+		Source      struct{ Kind string }
+		SourceRunID string
+	}
+	// Request is what an agent waits for: an approval or an answer.
+	Request struct {
+		ID, Kind, Status, Decision string
+		ResponseCapability         struct{ Type string }
+	}
+	ProviderThread struct {
+		ID                     string
+		PendingBackgroundTasks []struct{ TaskID, Kind, RunID string }
+	}
+	// TurnItem is one line of a turn; Type says which fields it has.
+	TurnItem struct {
+		ID, Type, RunID, Status, Title, MessageID, Text string
+		Ordinal                                         int64
+
+		ToolName, ToolNonExecutionKind string
+		Input                          json.RawMessage // a command's is a string, a tool's its arguments
+		NativeItemRef                  struct{ NativeID string }
+
+		RequestID, RequestKind, Prompt, Reason string
+		Questions                              []Question
+
+		Notification
+		Failure struct{ Class, Message string }
+		Retry   struct{ Attempt, MaxAttempts int64 }
+	}
+	Question struct {
+		ID, Header, Question string
+		Options              []struct{ Label, Description, Value string }
+		MultiSelect          bool
+	}
+)
+
+func as[Record any](raw json.RawMessage) (any, error) {
+	record := new(Record)
+	return record, json.Unmarshal(raw, record)
+}
+
+// eventRecords are the events C3 reads, with their entry in records; a turn item's follows from its type.
+var eventRecords = map[string]string{
+	"thread.created": "thread", "thread.archived": "thread", "thread.unarchived": "thread", "thread.deleted": "thread",
+	"thread.metadata-updated": "thread", "thread.runtime-mode-updated": "thread",
+	"thread.model-selection-updated": "thread", "thread.provider-switched": "thread",
+	"run.created": "run", "run.updated": "run",
+	"message.updated": "message", "runtime-request.updated": "request", "provider-thread.updated": "provider thread",
+}
+
+// snapshotLists are the lists of a snapshot, with the event each entry stands for.
+var snapshotLists = [][2]string{{"runs", "run.updated"}, {"messages", "message.updated"}, {"runtimeRequests", "runtime-request.updated"},
+	{"providerThreads", "provider-thread.updated"}, {"turnItems", "turn-item.updated"}}
+
+// decodeUpdate reads one entry of a thread's stream. used is false for one C3 has no use for.
+func (c *Contract) decodeUpdate(raw json.RawMessage) (update Update, used bool, err error) {
+	var entry struct {
+		Kind                       string
+		Sequence, SnapshotSequence int64
+		Projection                 json.RawMessage
+		Event                      struct {
+			Type    string
+			Payload json.RawMessage
+		}
+	}
+	if json.Unmarshal(raw, &entry) != nil {
+		return Update{}, false, errUnreadable
+	}
+	switch entry.Kind {
+	case "synchronized":
+		return Update{}, true, nil
+	case "snapshot":
+		return Update{entry.SnapshotSequence, true, c.decodeSnapshot(entry.Projection)}, true, nil
+	}
+	event, used := c.decodeEvent(entry.Event.Type, entry.Event.Payload)
+	return Update{entry.Sequence, false, []Event{event}}, used, nil
+}
+
+func (c *Contract) decodeSnapshot(raw json.RawMessage) []Event {
+	var projection map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &projection) // unreadable: every part of it is missing
+	thread, _ := c.decodeEvent("thread.created", projection["thread"])
+	events := []Event{thread}
+	for _, list := range snapshotLists {
+		var entries []json.RawMessage
+		if json.Unmarshal(projection[list[0]], &entries) != nil || entries == nil {
+			c.turnOff(Delivery, "snapshot: "+list[0])
+		}
+		for _, entry := range entries {
+			if event, used := c.decodeEvent(list[1], entry); used {
+				events = append(events, event)
+			}
+		}
+	}
+	return events
+}
+
+func (c *Contract) decodeEvent(kind string, payload json.RawMessage) (event Event, used bool) {
+	name := eventRecords[kind]
+	if kind == "turn-item.updated" {
+		var item struct{ Type string }
+		_ = json.Unmarshal(payload, &item)
+		name = "item/" + item.Type
+	}
+	expected, used := records[name]
+	if !used {
+		return Event{}, false
+	}
+	var fields any
+	_ = json.Unmarshal(payload, &fields)
+	for _, path := range strings.Fields(expected.needs) {
+		if !hasField(fields, strings.Split(path, ".")) {
+			return Event{Type: kind, Broken: c.turnOff(expected.feature, name+": "+path)}, true
+		}
+	}
+	record, err := expected.decode(payload)
+	if err != nil { // a field changed its type
+		return Event{Type: kind, Broken: c.turnOff(expected.feature, name)}, true
+	}
+	return Event{Type: kind, Record: record}, true
+}

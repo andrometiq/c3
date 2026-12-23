@@ -1,0 +1,93 @@
+package t3
+
+import (
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"testing"
+	"time"
+)
+
+// Another user's program may sit on T3's port while T3 is down. It must get no byte from C3.
+func TestAStrangerOnT3sPortIsSentNothing(t *testing.T) {
+	received := make(chan []byte, 10)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			data, _ := io.ReadAll(connection)
+			received <- data
+			_ = connection.Close()
+		}
+	}()
+	ownUID++
+	t.Cleanup(func() { ownUID = os.Getuid() })
+	server, token := Server("http://"+listener.Addr().String()), Token{func() string { return secret }}
+	if err := server.checkKey(t.Context(), token); !errors.Is(err, errStranger) {
+		t.Errorf("ended with %v", err)
+	}
+	if data := <-received; len(data) != 0 {
+		t.Errorf("sent %q", data)
+	}
+}
+
+// A connection nobody has accepted yet has no owner the kernel could name.
+func TestAnUnknownOwnerCountsAsAStranger(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := Server("http://"+listener.Addr().String()).checkKey(t.Context(), Token{func() string { return secret }}); !errors.Is(err, errStranger) {
+		t.Errorf("ended with %v", err)
+	}
+}
+
+func TestAServerThatAcceptsLateIsStillKnown(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(200*time.Millisecond, func() { _ = http.Serve(listener, http.NotFoundHandler()) })
+	defer listener.Close()
+	if err := Server("http://"+listener.Addr().String()).checkKey(t.Context(), Token{}); err == nil || err.Error() != "t3: T3 answered HTTP 404" {
+		t.Errorf("ended with %v", err)
+	}
+}
+
+func TestTheOwnerIsFoundOverIPv4AndIPv6(t *testing.T) {
+	for _, way := range []struct{ network, listen, dial string }{
+		{"tcp4", "127.0.0.1:0", "127.0.0.1"},
+		{"tcp6", "[::1]:0", "::1"},
+		{"tcp", "[::]:0", "127.0.0.1"}, // an IPv4 connection to a socket for both
+	} {
+		listener, err := net.Listen(way.network, way.listen)
+		if err != nil {
+			t.Logf("no %s here: %v", way.listen, err)
+			continue
+		}
+		defer listener.Close()
+		accepted := make(chan net.Conn, 1)
+		go func() {
+			connection, _ := listener.Accept()
+			accepted <- connection // held, or the garbage collector closes it
+		}()
+		_, port, _ := net.SplitHostPort(listener.Addr().String())
+		connection, err := dialOwn(t.Context(), "tcp", net.JoinHostPort(way.dial, port))
+		if err != nil {
+			t.Errorf("%s to %s: %v", way.dial, way.listen, err)
+			continue
+		}
+		_ = connection.Close()
+		_ = (<-accepted).Close()
+	}
+}
