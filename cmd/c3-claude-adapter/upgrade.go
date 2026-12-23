@@ -23,8 +23,8 @@ import (
 // schemas OR semantics require a real reconnect. The tool-contract test pins the
 // corresponding SDK tools/list result; changing that test alone is insufficient.
 const upgradeContractEpoch = "2"
-const upgradeToolContract = "2dc4814a192945877b1613b27ae69a99d186ad02466b998eca7d095329c0c54e"
-const upgradeContractMarker = "C3_MCP_CONTRACT_V1:da9c5cedde9b4094e8c09ec1a05f61e11348d220bb1e32d6c042bacc3841ac76:"
+const upgradeToolContract = "389fd68ad98e40579e6ea73314b027ba42ff693c8f46c63493f67fdb15cb0340"
+const upgradeContractMarker = "C3_MCP_CONTRACT_V1:3064f815baed29d44c2da9fe414e15ed02eb07769ce779c8556ce41185821d12:"
 
 func upgradeContract() string {
 	return strings.TrimSuffix(strings.TrimPrefix(upgradeContractMarker, "C3_MCP_CONTRACT_V1:"), ":")

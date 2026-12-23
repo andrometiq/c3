@@ -71,7 +71,7 @@ You need:
   - No model downloads — the four bundled providers are remote APIs.
 
   If you don't need voice, set `mappings.json:plugins.stt.enabled=false` and skip the API keys. You can swap in a custom handler (whisper, local, anything that matches the argv contract) by setting `plugins.stt.handler_path` to your own script — see `docs/PLUGINS.md`.
-- **For voice synthesis (TTS plugin):** `~/.claude/tts.env` is optional. Put `OPENROUTER_API_KEY`, `SARVAM_API_KEY`, and/or `ELEVENLABS_API_KEY` there; any of those three missing from `tts.env` falls back to its existing value in `~/.claude/stt.env`. The plugin does not synthesize during ordinary text delivery in this phase—use `c3-broker tts check` to inspect availability and `c3-broker tts say <text> > reply.mp3` for a local test.
+- **For voice synthesis (TTS plugin):** `~/.claude/tts.env` is optional. Put `OPENROUTER_API_KEY`, `SARVAM_API_KEY`, and/or `ELEVENLABS_API_KEY` there; any of those three missing from `tts.env` falls back to its existing value in `~/.claude/stt.env`. Web chat and boards synthesize spoken replies through this plugin (automatically when Voice is on in web chat, or on demand via play buttons). Use `c3-broker tts check` to inspect availability and `c3-broker tts say <text> > reply.mp3` for a local test.
 
 ## Step 1: Install the Claude Code plugin
 
@@ -517,7 +517,7 @@ pkill c3-broker                                  # stop the daemon
 rm ~/.local/bin/codex 2>/dev/null                # restore your real codex (if you'd installed the shim)
 rm ~/.local/libexec/c3/codex 2>/dev/null         # remove the off-PATH staged launcher
 find ~/.nvm/versions/node -name codex -type l -delete 2>/dev/null   # remove NVM-side symlinks (CAUTION: only if they pointed at the C3 launcher)
-rm -f "${XDG_RUNTIME_DIR:-/tmp}/c3.sock" /tmp/c3-$UID.sock "${XDG_RUNTIME_DIR:-/run/user/$UID}/c3-broker.pid" "${XDG_RUNTIME_DIR:-/run/user/$UID}/c3-broker.caps"   # broker scratch files
+for d in "$XDG_RUNTIME_DIR" "/run/user/$UID" "/tmp/c3-$UID"; do [ -d "$d" ] && rm -f "$d/c3.sock" "$d/c3-broker.pid" "$d/c3-broker.caps"; done   # broker scratch files
 rm -f "/tmp/c3-codex-app-server-$UID.json"       # codex launcher scratch (per-uid path)
 rm -rf ~/.config/c3                              # CONFIG; remove only if you don't want to keep mappings/topics
 # binaries — remove them from wherever you installed them. The prebuilt path

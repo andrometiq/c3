@@ -951,15 +951,15 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 }
 
 // stopPollModeNote tailors the stop_poll description to the inbound mode.
-// Live mode: poll-close events ARE injected into the conversation (payload
-// included), so stop_poll is the deterministic read rather than the only one.
-// Pull-only: events are dropped (never queued, not recoverable), so stop_poll
-// is the ONLY way to read a tally.
+// Live mode: poll-close events are injected into the conversation, so
+// stop_poll is the early read. Pull-only: the broker converts poll-close
+// events into durable text messages for fetch_queue, and stop_poll closes
+// an open poll early.
 func stopPollModeNote(eventPath string) string {
 	if eventPath != "" {
 		return " Poll-close events also arrive in the conversation automatically (best-effort); this tool is the deterministic way to read the tally on demand."
 	}
-	return " This host does not render channel-event pushes, so the automatic poll-close event is NOT delivered here — poll results do NOT arrive on their own, and because channel events are never queued they are not recoverable via `fetch_queue` either. stop_poll is the reliable, deterministic way to read the tally."
+	return " This host is pull-only, so poll-close results are queued as text messages for `fetch_queue`. Use stop_poll to close an open poll early and read the tally now."
 }
 
 func (a *adapter) registerTools(srv *mcp.Server) {
@@ -975,7 +975,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "attach",
-				Description: "Attach this session to a Telegram topic. Either pass `expr` (raw user-supplied string the broker parses: empty=cwd-default, 'dm'=DM, '<int>'=topic-id, 'create <name>' or '-y <name>'=create that name, '<other>'=name) OR structured args. Prefix a target with `+` (e.g. expr `+web`, `+c3`) to ADD it to your held routes and make it the output route, instead of switching (the default). Structured: `add=true`. Empty = silently re-attach this session's own topic, or (first time) show a picker. `target='dm'` for the user's DM. `name='X'` for a topic name. `topic_id=N` to claim a known thread. `create=true` to confirm creation. `steal=true` only after user-confirmed force_steal. Expr `+board:<name>` makes or re-holds a live board that only this session can hold; the result gives its link and the rules for answering on it.",
+				Description: "Attach this session to a route (Telegram topic, DM, web, or +board:<name>). Pass `expr` (empty=re-attach this session's own topic or show a picker, 'dm'=DM, '<int>'=topic id, 'create <name>' or '-y <name>'=create, '<other>'=name) or structured args (`target='dm'`, `name`, `topic_id`, `group`, `create=true`, `steal=true` after confirmed force_steal). Prefix with `+` (e.g. `+web`, `+c3`) or pass `add=true` to add a route and make it output instead of switching. Expr `+board:<name>` makes or re-holds a live board for this session only; the result gives its link and rules.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1100,7 +1100,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "download_attachment",
-				Description: "Download a Telegram file by file_id; returns the local path.",
+				Description: "Download a Telegram, board, or upload file; returns path.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1122,7 +1122,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "detach",
-				Description: "Bare = release ALL your routes. `target=<web|telegram|topic-name>` releases just that one held route; if it was your output route, output falls back to your most-recently-added remaining route.",
+				Description: "Bare releases all held routes. `target=<web|telegram|board:<name>|topic-name>` releases only that held route; if it was output, output falls back to the most recently added remaining route.",
 				InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 					"target": map[string]any{"type": "string"},
 				}},

@@ -1456,7 +1456,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "attach",
-				Description: "Attach this session to a Telegram topic. Either pass `expr` (raw user-supplied string the broker parses: empty=cwd-default, 'dm'=DM, '<int>'=topic-id, 'create <name>' or '-y <name>'=create that name, '<other>'=name) OR structured args. Prefix a target with `+` (e.g. expr `+web`, `+c3`) to ADD it to your held routes and make it the output route, instead of switching (the default). Structured: `add=true`. `target='dm'` for the user's DM. `name='X'` for a specific name. `topic_id=N` to claim a known thread id. `create=true` to confirm a creation proposal. `steal=true` to displace an existing alive holder (only after user-confirmed force_steal proposal).",
+				Description: "Attach this session to a route (Telegram topic, DM, web, or +board:<name>). Pass `expr` (empty=re-attach this session's own topic or show a picker, 'dm'=DM, '<int>'=topic id, 'create <name>' or '-y <name>'=create, '<other>'=name) or structured args (`target='dm'`, `name`, `topic_id`, `group`, `create=true`, `steal=true` after confirmed force_steal). Prefix with `+` (e.g. `+web`, `+c3`) or pass `add=true` to add a route and make it output instead of switching. Expr `+board:<name>` makes or re-holds a live board for this session only; the result gives its link and rules.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1476,7 +1476,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "detach",
-				Description: "Bare = release ALL your routes. `target=<web|telegram|topic-name>` releases just that one held route; if it was your output route, output falls back to your most-recently-added remaining route.",
+				Description: "Bare releases all held routes. `target=<web|telegram|board:<name>|topic-name>` releases only that held route; if it was output, output falls back to the most recently added remaining route.",
 				InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 					"target": map[string]any{"type": "string"},
 				}},
@@ -1583,7 +1583,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "download_attachment",
-				Description: "Download a Telegram file by file_id; returns the local path.",
+				Description: "Download a Telegram, board, or upload file; returns path.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{

@@ -743,10 +743,11 @@ store; Telegram's in-app browser may still reject it. A changed tailnet IP
 requires a config update and restart so the leaf SANs can be reissued, but does
 not require reinstalling the CA.
 
-Other current limits: there is one web conversation per operator; voice notes
-are the only inbound media, while agent outbound media is limited to HTML
-documents (no photos, polls, reactions, buttons, or remote permission
-verdicts); and a CLI session can claim only one Telegram or web route at once.
+Other current limits: there is one web conversation per operator. Inbound
+supports text, voice notes, and file or folder uploads via 📎 or upload links,
+while agent outbound media on web chat is limited to HTML documents (no photos,
+polls, reactions, buttons, or remote permission verdicts). A CLI session can
+hold Telegram, web, and board routes at the same time, with one output route.
 Synthesized audio is intentionally transient rather than conversation history.
 Two open tabs sharing one browser session both receive the live audio event and
 play each spoken reply.

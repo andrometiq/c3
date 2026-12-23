@@ -22,7 +22,7 @@ import "github.com/Andrometiq/c3/internal/c3types"
 func ChannelSelectorProp() map[string]any {
 	return map[string]any{
 		"type":        "string",
-		"description": "Optional. Name a route you currently HOLD (a channel like `web` or `telegram`, or a held Telegram topic name) to send THIS message to that route instead of your output route. Must be a route you hold; an unheld name is refused and nothing is sent. Do NOT pass chat_id/topic_id — those are refused.",
+		"description": "Optional. Name a route you currently hold (`web`, `telegram`, `board:<name>`, or a held Telegram topic name) to target that route instead of your output route. An unheld name is refused and nothing is sent. Never pass chat_id or topic_id; both are refused.",
 	}
 }
 
@@ -45,7 +45,7 @@ func OutputToolSchema() map[string]any {
 		"properties": map[string]any{
 			"target": map[string]any{
 				"type":        "string",
-				"description": "A channel (`web` or `telegram`) or a held Telegram topic name.",
+				"description": "Held route: `web`, `telegram`, `board:<name>`, or topic name.",
 			},
 		},
 		"required": []string{"target"},
@@ -96,7 +96,7 @@ func ReplyMediaSchema(caps c3types.Capabilities) map[string]any {
 					"enum": mediaKindEnum(caps),
 				},
 				"path":    map[string]any{"type": "string", "description": "Local file path on the shared host."},
-				"url":     map[string]any{"type": "string", "description": "Public URL Telegram fetches server-side."},
+				"url":     map[string]any{"type": "string", "description": "Telegram-only URL (web/boards use path)."},
 				"caption": map[string]any{"type": "string"},
 				"spoiler": map[string]any{"type": "boolean"},
 			},

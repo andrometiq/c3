@@ -19,13 +19,14 @@ If what you want is a new transcription engine, you almost certainly want the ST
 
 ## Hook points — what fires, and what doesn't
 
-`plugin.Host` (`internal/plugin/host.go:18`) declares four callback subscription methods plus synthesizer and tool registration seams. **Two callbacks are live. Two are declared but never invoked by the broker in v0.1.0.** The synthesizer registration is live through explicit callers. This table is the authority on which paths actually run.
+`plugin.Host` (`internal/plugin/host.go`) declares five callback subscription methods plus synthesizer and tool registration seams. **Three callbacks are live. Two are declared but never invoked by the broker in v0.1.0.** The synthesizer registration is live through explicit callers. This table is the authority on which paths actually run.
 
 | Hook | Status in v0.1.0 | Semantics |
 |---|---|---|
 | `OnInbound` | **Live** | Called for debounce-merged non-voice inbounds and channel events before routing. Resolved voice rows use the durable voice-delivery path and do not re-enter this transform chain. Return a replacement `*Inbound` to mutate, or `drop=true` to short-circuit the chain and discard the message. |
 | `OnVoiceReceived` | **Live** | Called by the bounded voice scheduler for automatic voice enrichment and manual `retranscribe`. First callback to return a **non-empty string with a nil error** wins; a callback that errors or returns `""` is skipped and the next one runs. |
-| `RegisterSynthesizer` | **Live through explicit callers** | Registers the broker's text-to-speech function. `PluginHost.Synthesize` returns `ErrNoSynthesizer` when none is registered; phase 3a exposes it to the local `tts` CLI, while web wiring follows in the next phase. |
+| `OnVoiceReady` | **Live** | Called before the broker fetches audio for a voice note. While any callback returns `false`, the broker fetches nothing and retries later (STT uses this to wait while its handler script is missing). |
+| `RegisterSynthesizer` | **Live through explicit callers** | Registers the broker's text-to-speech function. `PluginHost.Synthesize` returns `ErrNoSynthesizer` when none is registered. Used by the local `tts` CLI, web chat spoken replies, and board play buttons. |
 | `RegisterTools` | **Registers, does not dispatch** | The registry accepts your tool and stores it. Nothing in the broker reads that map, and tool dispatch is a fixed switch. See [Tools](#tools-registered-but-not-dispatched-in-v010). |
 | `OnOutbound` | **Declared, not yet invoked** | The signature and the chain runner (`FireOnOutbound`) exist and are correct, but no broker code path calls them. Outbound messages go straight from `dispatchReply` to the channel. Subscribing succeeds and the callback never runs. |
 | `OnAttach` | **Declared, not yet invoked** | Same: `FireOnAttach` exists, the attach path does not call it. Subscribing succeeds and the callback never runs. |
@@ -128,7 +129,7 @@ Plugin config lives at `~/.config/c3/mappings.json` under `plugins.<name>`. `hos
 
 Two keys are conventional, and **neither is enforced by the host**:
 
-- `enabled` — by convention a bool defaulting to `true`. `RegisterBuiltinPlugins` does not read it. Your `Register` must check it and return early, as the skeleton above does and as STT does (`stt.go:79-80`). A plugin that trusts the host here cannot be turned off.
+- `enabled` — by convention a bool defaulting to `true`. `RegisterBuiltinPlugins` does not read it. Your `Register` must check it and return early, as the skeleton above does and as STT does (`Register` in `internal/plugin/builtins/stt/stt.go`). A plugin that trusts the host here cannot be turned off.
 - `priority` — accepted into config structs by convention, read by nothing. Chain order is registration order (see above). If you need to run before another plugin, move your entry earlier in `builtinPlugins`.
 
 Anything else under `plugins.<name>` is yours.
@@ -158,9 +159,9 @@ Arg and result types live in `internal/c3types`.
 
 ## Tools: registered but not dispatched in v0.1.0
 
-`host.RegisterTools` hands your callback a registry with `Add`/`Remove`/`List`. `Add` is **first-writer-wins**: a held name is refused, the incumbent remains, and the only signal is a broker-log line. Prefix tool names with your plugin name (for example, `<plugin>_<verb>`) to avoid collisions. **Nothing else in the broker reads that map**, no adapter queries it, and there is no wire op to fetch plugin tools. Tool dispatch is a fixed switch over seven built-in names (`reply`, `react`, `edit_message`, `send_typing`, `poll`, `stop_poll`, `download_attachment`; `upload_link` is answered before it, in `internal/broker/handler.go`) with `unknown tool %q` as the default (`internal/broker/dispatch.go:34-51`).
+`host.RegisterTools` hands your callback a registry with `Add`/`Remove`/`List`. `Add` is **first-writer-wins**: a held name is refused, the incumbent remains, and the only signal is a broker-log line. Prefix tool names with your plugin name (for example, `<plugin>_<verb>`) to avoid collisions. **Nothing else in the broker reads that map**, no adapter queries it, and there is no wire op to fetch plugin tools. Tool dispatch is a fixed switch over seven built-in names (`reply`, `react`, `edit_message`, `send_typing`, `poll`, `stop_poll`, `download_attachment`; `upload_link` is answered before it, in `internal/broker/handler.go`) with `unknown tool %q` as the default (`dispatchTool` in `internal/broker/dispatch.go`).
 
-So a plugin-registered tool is never listed to any CLI and is never routable. The shipped counter-example is instructive: STT's `retranscribe` is not a plugin tool at all — it is a dedicated IPC op (`ops.go:35`, `handler.go:251`), because that's what works today.
+So a plugin-registered tool is never listed to any CLI and is never routable. The shipped counter-example is instructive: STT's `retranscribe` is not a plugin tool at all — it is a dedicated IPC op (`OpRetranscribe` in `internal/ipc/ops.go`, handled in `internal/broker/handler.go` and `internal/broker/queue_dispatch.go`), because that's what works today.
 
 If you need a tool in v0.1.0, add an op to the IPC protocol and the dispatch switch in your fork. Wiring `RegisterTools` end-to-end is roadmap work.
 

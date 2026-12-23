@@ -1153,7 +1153,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "download_attachment",
-				Description: "Download a Telegram file by file_id; returns the local path.",
+				Description: "Download a Telegram, board, or upload file; returns path.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1175,7 +1175,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 		{
 			tool: &mcp.Tool{
 				Name:        "detach",
-				Description: "Bare = release ALL your routes. `target=<web|telegram|topic-name>` releases just that one held route; if it was your output route, output falls back to your most-recently-added remaining route.",
+				Description: "Bare releases all held routes. `target=<web|telegram|board:<name>|topic-name>` releases only that held route; if it was output, output falls back to the most recently added remaining route.",
 				InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 					"target": map[string]any{"type": "string"},
 				}},

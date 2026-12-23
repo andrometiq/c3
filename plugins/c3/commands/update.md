@@ -5,8 +5,9 @@ disable-model-invocation: true
 ---
 
 Run `c3-broker update` with Bash, using the longest timeout the Bash tool allows (a download can take minutes), then display its output verbatim. A successful update replaces the core binaries and
-bundled STT runtime, then bounces the broker. That bounce triggers upgrade hints
-on each adapter's reconnect. Compatible Claude adapters self-exec after draining
+bundled STT runtime, refreshes an installed Antigravity plugin, then
+bounces the broker. That bounce triggers upgrade hints on each adapter's reconnect.
+Compatible Claude and Antigravity adapters self-exec after draining
 outstanding work; older or incompatible adapters show a notice to run `/mcp` and
 reconnect c3 (or restart the session). A broker restart can cancel broker-side
 tool calls and permission prompts before the adapter's exec gate takes effect.

@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"slices"
 	"strings"
@@ -138,6 +139,11 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		r := b.notices.routes[key]
 		if r.heldVersion != version {
 			b.notices.mu.Unlock()
+			continue
+		}
+		if errors.Is(err, errWorkerStopped) && b.ctx.Err() == nil { // it was just going idle; the next one can say
+			b.notices.mu.Unlock()
+			time.Sleep(10 * time.Millisecond)
 			continue
 		}
 		if err != nil || len(rows) == 0 || r.readbacks > 0 || !hasHeldSource(key, rows) || isSilent {

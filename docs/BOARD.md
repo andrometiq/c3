@@ -607,7 +607,7 @@ one value, equal to `operator`. C3's own login never counts on the front, and th
 counts off it. What the front reaches depends on `from`:
 
 - **`from` on another host** (not loopback and not one of this host's own addresses, which the web
-  channel reads from the host's interfaces when it starts): the operator reaches every board and web
+  channel checks against the host's interfaces on every front request): the operator reaches every board and web
   chat route; anyone else gets the same `403 {"error":"forbidden"}` on every path. On the front,
   `GET /login` and `GET /auth` go to `/`, and C3's token exchange, fresh-link endpoint, logout and
   `/healthz` are 404; the Telegram login link opens the web chat directly, never through the front
@@ -647,4 +647,4 @@ what its agent already has.
 
 **Not yet:** others watching (and, if the owner allows, typing), a C3-drawn Approve the
 page can't press, boards for CLIs whose host turns C3's tools off, handing a board to a new
-conversation, page history past 500 entries, a list across machines.
+conversation, a list across machines.

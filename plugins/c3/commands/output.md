@@ -1,6 +1,6 @@
 ---
 description: Set which held route receives unqualified replies.
-argument-hint: "<web | telegram | topic-name>"
+argument-hint: "<web | telegram | board:<name> | topic-name>"
 allowed-tools: ["mcp__plugin_c3_c3__output"]
 ---
 

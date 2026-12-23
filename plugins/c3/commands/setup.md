@@ -37,7 +37,7 @@ c3-broker setup pair group --code <GENERATED_CODE> --name main --timeout-sec 240
 
 `--name` is the config name for the group (omit it to default to the group's Telegram title, else "main"). On success it prints the captured chat id and records the group, `default_group` (if unset), and the allowlist entry. If it expires, the usual causes are bot privacy mode still enabled (@BotFather → `/setprivacy` → Disable) or the bot not actually in the group; re-run with a fresh code.
 
-**Step 4 — voice transcription (optional, recommended).** Ask once. Voice notes are transcribed via a provider chain — default: Gemini 3.7 Flash (`google/gemini-3.7-flash` via OpenRouter; handles multilingual audio and mid-sentence language switches well) → Sarvam Saaras v3 fallback. Keys: OpenRouter https://openrouter.ai/keys, Sarvam https://dashboard.sarvam.ai. If yes, offer two paths and let the user choose:
+**Step 4 — voice transcription (optional, recommended).** Ask once. The default STT provider chain is Gemini 3.7 Flash (`google/gemini-3.7-flash` via OpenRouter), Soniox Async v5, ElevenLabs Scribe v2, and Sarvam Saaras v3. Providers without a key are skipped. `c3-broker setup stt` prompts for OpenRouter (https://openrouter.ai/keys) and Sarvam (https://dashboard.sarvam.ai) keys; `SONIOX_API_KEY` and `ELEVENLABS_API_KEY` can also be added to `~/.claude/stt.env`. If yes, offer two paths and let the user choose:
 
 - Privacy-first: the user runs `c3-broker setup stt` in any terminal themselves (keys stay out of this chat).
 - Quick: the user pastes the key(s) here and you run (empty string for a provider they skip):

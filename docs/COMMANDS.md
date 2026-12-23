@@ -20,7 +20,7 @@ support.
 | `web link`      | `c3-broker web link` (CLI)         | pure shell    | Ask the running broker to mint a fresh web login link and deliver it through the configured Telegram operator DM. The token is not printed on the local IPC response. |
 | `web ca`        | `c3-broker web ca` (CLI)           | pure shell    | Send the web channel's public private-CA certificate and SHA-256 fingerprint to the configured Telegram operator DM. No private key leaves the broker state directory. |
 | `build`         | core `go install` package set (shell) | pure shell | Rebuild C3's eleven core binaries; the PATH-shadowing Codex launcher remains opt-in. |
-| `update`        | `c3-broker update [--check]` (CLI) | pure shell    | Checks the latest GitHub release and performs checksum-verified on-disk binary replacement; does not touch the running broker. |
+| `update`        | `c3-broker update [--check]` (CLI) | pure shell    | Checks the latest GitHub release, verifies checksums, replaces the binaries, refreshes an installed Antigravity plugin, and bounces the running broker. |
 | `setup`         | `c3-broker setup …` (CLI)         | agent-guided / interactive | Configure C3. Primary path: the `/c3:setup` slash command drives the phased subcommands one step at a time — `setup token` (validate via getMe + record), `setup pair dm` / `setup pair group` (code-based id discovery: a 4-digit code sent in Telegram discovers the user id / group chat id — no id hunting; once there are operators, `setup pair dm` takes nobody new; a group's code counts only from an operator), `setup stt`, `setup finish` (host integrations + broker restart). Bare `c3-broker setup` is the full interactive TTY flow (fallback for a plain terminal). Writes mappings.json (mode 0600). |
 | `reload-config` | `c3-broker reload-config` (CLI)    | pure shell    | Signal the broker to re-read mappings.json. Non-disruptive — no process restart, in-memory pointer swap, live claims preserved. For binary updates, restart Claude Code instead. |
 | `pair`          | `c3-broker pair …` (CLI)          | pure shell    | Arm a Telegram pairing window. A 4-digit code sent from Telegram allowlists the DM `user_id` (`pair dm`) or a group `chat_id` (`pair group <chat_id>`). Only the first operator, who becomes the owner, gets a code from `pair dm`. After that it asks the owner on Telegram, and the code shows on that card, because it makes a full operator. A group's code counts only from an operator, sent as yourself, not as an anonymous admin, so the private chat is paired first. `pair group <chat_id> --guests` makes a [guest group](USAGE.md#a-group-for-guests); for a group that is paired already it asks the owner on Telegram instead of giving a code. |
@@ -55,7 +55,7 @@ Beyond `attach` / `detach` / `topics`, the adapters expose a set of message and 
 | `ask`                |   ✓    |   —   |  —   |   —   | Blocking human question (single/multi-select + Skip) via an inline keyboard.  |
 | `codex_forward`      |   —    |   ✓   |  —   |   —   | Env-gated debug tool: forward a payload into the Codex app-server (diagnostics). |
 
-Codex is at parity on the message/queue and route-management tools and lacks only `ask`. Grok matches that set; live inbound inject requires leader mode (`[cli] use_leader = true`) — see [`GROK-INJECT.md`](GROK-INJECT.md). dcode matches that message/queue set and has the same route-management tools; live inbound needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch (else pull-only). The permission relay is Claude Code only.
+Codex is at parity on the message/queue and route-management tools and lacks only `ask`. Grok matches that set; live inbound inject requires leader mode (`[cli] use_leader = true`) — see [`GROK-INJECT.md`](GROK-INJECT.md). dcode matches that message/queue set and has the same route-management tools; live inbound needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch (else pull-only). Telegram permission relay is available on Claude Code and (opt-in via `auto_mode_approval.agy_relay`) on Antigravity CLI.
 
 ## Telegram bot commands (human-typed, broker-owned)
 
@@ -242,7 +242,7 @@ rest of the surface is the MCP tools plus `c3-broker` subcommands, as on Codex.
 | `sessions`      | `/c3:sessions` (`commands/sessions.md`)         | `c3-broker sessions` (shell)            | `c3-broker sessions` (shell)                 |
 | `attach`        | `/c3:attach` + `attach` MCP tool                | `attach` MCP tool                       | `/skill:c3-attach` + `attach` MCP tool       |
 | `on-the-go`     | `/c3:on-the-go` + `attach` MCP tool             | trigger phrase + `attach` MCP tool      | —                                            |
-| `off-the-go`    | `/c3:off-the-go` + `attach` MCP tool            | trigger phrase + `attach` MCP tool      | —                                            |
+| `off-the-go`    | `/c3:off-the-go` + `detach` MCP tool            | trigger phrase + `detach` MCP tool      | —                                            |
 | `detach`        | `/c3:detach` + `detach` MCP tool                | `detach` MCP tool                       | `detach` MCP tool                            |
 | `fetch-queue`   | `/c3:fetch-queue` / `/c3:fetch`                 | `fetch_queue` MCP tool                  | `/skill:c3-fetch` + `fetch_queue` MCP tool   |
 | `update`        | `/c3:update` (`commands/update.md`)             | `c3-broker update [--check]` (shell)    | `c3-broker update [--check]` (shell)         |
@@ -256,7 +256,7 @@ When adding a new verb:
 
 ## Change-management notes
 
-- `attach.md` is the longest wrapper because the LLM has to handle four
+- `attach.md` is the longest wrapper because the LLM has to handle five
   distinct proposal flows. Every other wrapper is one Bash line + a
   one-sentence display instruction. **Resist adding logic to the
   wrappers** — push it into the broker or MCP tool so all CLIs benefit.

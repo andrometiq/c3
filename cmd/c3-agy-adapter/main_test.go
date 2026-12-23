@@ -27,11 +27,10 @@ func textBlocks(t *testing.T, res *mcp.CallToolResult) []string {
 	return out
 }
 
-// TestStopPollDescriptionHonesty locks finding 4 (updated for live-push agy):
-// poll-close events arrive automatically only once live push is armed via
-// `c3-agy-adapter register`; while pull-only, synthesized channel events are
-// never queued and cannot be recovered via fetch_queue, so stop_poll must
-// accurately qualify both modes and still point at stop_poll as deterministic.
+// TestStopPollDescriptionHonesty checks that stop_poll qualifies both modes:
+// poll-close events arrive automatically once live push is armed via
+// `c3-agy-adapter register`, and while pull-only they are queued as text
+// messages for fetch_queue.
 func TestStopPollDescriptionHonesty(t *testing.T) {
 	a := newAdapter()
 	srv := a.buildMCPServer()

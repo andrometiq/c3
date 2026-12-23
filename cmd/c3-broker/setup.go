@@ -1856,14 +1856,14 @@ func promptSTTSetup(r *bufio.Reader) (bool, error) {
 	fmt.Println()
 	fmt.Println("Voice transcription (optional)")
 	fmt.Println("Voice notes from Telegram are transcribed and handed to the CLI as text.")
-	fmt.Println("Default provider chain: Gemini → Sarvam Saaras v3. Gemini (an")
-	fmt.Println("audio-capable model via OpenRouter) handles multilingual audio and")
-	fmt.Println("mid-sentence language switches well.")
+	fmt.Println("Default provider chain: Gemini (OpenRouter), Soniox Async v5,")
+	fmt.Println("ElevenLabs Scribe v2, and Sarvam Saaras v3. Providers without a key")
+	fmt.Println("are skipped.")
 	fmt.Println()
 	fmt.Print("Set up STT? [Y/n]: ")
 	yes := readBoolDefault(r, true)
 	if !yes {
-		fmt.Println("Skipping STT setup. Voice messages will surface as `[STT FAILED: handler_missing]` until you configure it.")
+		fmt.Println("Skipping STT setup. Voice messages will surface as `[STT FAILED: empty]` until you add at least one provider key.")
 		return false, nil
 	}
 

@@ -130,7 +130,7 @@ func resolveCodexThreadID(ctx context.Context, cfg codexForwardConfig) (string, 
 		case ctx.Err() != nil:
 			return "", errCodexThreadNotFound
 		case id != "", errors.Is(err, errCodexTooOld), errors.Is(err, errCodexLoadedListUnreadable),
-			errors.As(err, &gone) && gone.Op == "dial":
+			errors.As(err, &gone) && gone.Op == "dial" && !gone.Timeout():
 			return id, err
 		case err != nil:
 			log.Printf("recover-session: asking Codex again: %v", err)

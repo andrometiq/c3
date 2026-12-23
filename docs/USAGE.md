@@ -246,7 +246,7 @@ After an update from a version of C3 without `c3-t3-adapter`, that program is mi
 
 ## Approving auto-mode denials from Telegram
 
-In auto mode, Claude Code's classifier allows or denies most tool calls without opening a prompt, so C3's permission relay (the Allow/Deny keyboard for Claude Code permission prompts) never sees them. With this feature on, a classifier denial posts an **Allow once / Deny** card to the session's Telegram topic, and Allow lets the model's next identical retry through, once. It is **off by default**, Claude Code only, Telegram routes only, and Linux and macOS only.
+In auto mode, Claude Code's classifier allows or denies most tool calls without opening a prompt, so C3's permission relay (the Allow/Deny keyboard for Claude Code permission prompts) never sees them. With this feature on, a classifier denial posts an **Allow once / Deny** card to the session's Telegram topic, and Allow lets the model's next identical retry through, once. It is **off by default**, for Telegram routes on Linux and macOS (Claude Code classifier denials, plus opt-in Antigravity CLI pre-execution relay via `agy_relay`).
 
 ### How it works
 
@@ -374,7 +374,7 @@ Make a group with the bot and the people, then run `c3-broker pair group <chat_i
 
 In a guest group C3 itself says "Connected.", "Kept for later, nobody is connected now." and what answers a message there: the transcript of a voice note, or that it could not be transcribed, and "Please wait a minute" to somebody who writes too much. A question the session asks shows its buttons there, and its card then says what was picked, "Not sent, try again later.", "Answered." or "Closed." Permission prompts with their buttons, approval cards, the answers to `/status`, `/queue` and `/drain` typed there, and all other notices come to your private chat and name the chat they are about. What you write on a board is not copied there. Groups you paired without `--guests` keep their prompts and notices.
 
-The attach result tells the session that it has a guest chat and who is in it. Run such a session with permission prompts on, in a folder of its own.
+The attach result tells the session that it has a guest chat and who is in it. Run such a session with permission prompts on, in a folder of its own. An agent in a guest chat can still be talked into sending any file or text that the computer's user can read, except C3's own keys. Invite only people you would trust with that.
 
 ### Guests by name
 
@@ -418,15 +418,15 @@ Quick sanity sweep when something feels off:
 
 ```
 c3-broker status              # one-shot summary of everything below
-ls -la "${XDG_RUNTIME_DIR:-/run/user/$UID}/c3.sock"     # broker socket; should exist + 0o600
-cat "${XDG_RUNTIME_DIR:-/run/user/$UID}/c3-broker.pid"  # the running broker's pid
+ls -la "${XDG_RUNTIME_DIR:-/run/user/$UID}/c3.sock"     # broker socket (fallback /tmp/c3-$UID/c3.sock); 0o600
+cat "${XDG_RUNTIME_DIR:-/run/user/$UID}/c3-broker.pid"  # broker pid (fallback /tmp/c3-$UID/c3-broker.pid)
 tail ~/.local/state/c3/broker.log     # broker activity (XDG_STATE_HOME, or default)
 tail ~/.local/state/c3/adapter.log    # adapter MCP frames
 tail /tmp/c3-codex-supervisor.log     # last codex launcher invocation (if Codex installed)
 cat /tmp/c3-codex-app-server-$UID.json  # current app-server signature (cwd, topic, adapter path)
 ```
 
-If the socket is missing or the pid file points at a nonexistent process, the next CLI session will spawn a fresh broker. If something looks corrupted, `pkill c3-broker; rm -f "${XDG_RUNTIME_DIR:-/tmp}/c3.sock" /tmp/c3-$UID.sock "${XDG_RUNTIME_DIR:-$HOME/.cache/c3}/c3-broker.pid"` resets the world — do this from a separate terminal, not from inside Claude Code (broker death + adapter recycle = double pain). Operational subcommands: `c3-broker status` prints liveness, `c3-broker topics` lists topics and live claim state, `c3-broker validate` parses mappings.json. After editing `~/.config/c3/mappings.json` by hand, `/c3:reload-config` sends SIGHUP to the running broker so it re-reads the file in-place (live claims preserved, no process churn). (`c3-broker release <cwd>` is wired but stubbed in v1 — roadmap.)
+If the socket is missing or the pid file points at a nonexistent process, the next CLI session will spawn a fresh broker. If something looks corrupted, `pkill c3-broker; for d in "$XDG_RUNTIME_DIR" "/run/user/$UID" "/tmp/c3-$UID"; do [ -d "$d" ] && rm -f "$d/c3.sock" "$d/c3-broker.pid" "$d/c3-broker.caps"; done` resets the world — do this from a separate terminal, not from inside Claude Code (broker death + adapter recycle = double pain). Operational subcommands: `c3-broker status` prints liveness, `c3-broker topics` lists topics and live claim state, `c3-broker validate` parses mappings.json. After editing `~/.config/c3/mappings.json` by hand, `/c3:reload-config` sends SIGHUP to the running broker so it re-reads the file in-place (live claims preserved, no process churn). (`c3-broker release <cwd>` is wired but stubbed in v1 — roadmap.)
 
 ## Updating C3
 
@@ -445,7 +445,8 @@ update` from any shell. It queries the latest release, downloads the tarball for
 your platform, verifies it against the release's `SHA256SUMS`, and validates all
 twelve shipped binaries plus the complete, non-empty STT handler, runner,
 vocabulary, and provider layout. It replaces the eleven core binaries and
-bundled STT runtime in place, and refreshes `codex` only if that destination is
+bundled STT runtime in place, refreshes an installed Antigravity plugin
+(`~/.gemini/config/plugins/c3`) in place, and refreshes `codex` only if that destination is
 already a verified C3 launcher; an absent or unrelated `codex` is never created
 or overwritten. Nothing is replaced before the whole download and runtime
 layout are verified and every binary is staged on its destination filesystem;
@@ -460,7 +461,7 @@ re-extract the newer release tarball over the installed binaries.
 
 A successful update ends with a broker bounce; `/c3:build` does the same after
 `make install`. The bounce triggers hello upgrade hints for every connected
-Claude adapter. On Linux and macOS, compatible adapters wait up to 30 seconds
+Claude and Antigravity adapter. On Linux and macOS, compatible adapters wait up to 30 seconds
 for requests, permission relays, stdout writes, and push acknowledgements or
 live attempt expiry, then self-exec with the same PID and stdio descriptors. They
 restore the initialized MCP state locally and re-offer delivery when ready.
@@ -525,7 +526,8 @@ binary), the new broker comes up on its own and sessions reattach — no manual
 step. Under **systemd** (`Restart=always`, see `docs/systemd/`) the unit restarts
 it; without systemd the next adapter reconnect spawns it.
 
-C3 updates its own **binaries and bundled STT runtime**. The other plugin files
+C3 updates its own **binaries and bundled STT runtime**, and refreshes an
+installed Antigravity plugin in place. The Claude Code plugin files
 (slash commands and hooks) update through Claude Code's marketplace — run
 `/plugin` and update the c3 marketplace when it offers a newer version.
 
@@ -553,7 +555,7 @@ This release changes how a session binds to a topic. Three user-visible changes:
   identity. The old launch-time cwd guess is gone.
 - **Compatibility with older attach behavior.** An older adapter replaying bare
   `attach` may receive a picker and stay detached until an explicit attach. Current
-  compatible Claude adapters pick up updates in place; use `/mcp` reconnect when
+  compatible Claude and Antigravity adapters pick up updates in place; use `/mcp` reconnect when
   the upgrade notice requests it. Inbound remains queued while detached.
 
 ## Privacy and safety

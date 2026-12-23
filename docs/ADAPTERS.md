@@ -146,7 +146,7 @@ fails back to legacy as specified under Inbound delivery.
 
 ## Op reference
 
-43 ops exist. This section documents all of them: **15 Frozen**, **12 Provisional**, **4 Provisional-negotiated**, **10 belonging to the bundled CLI rather than to adapters**, and **2 that are not implemented and must not be sent**.
+The full list of wire ops lives in `internal/ipc/ops.go` and its sibling files in `internal/ipc/`. This section documents the adapter-facing ops: the Frozen core (12 required, 3 optional), Provisional-negotiated delivery ops, Provisional adapter ops, common broker-CLI ops, and two unimplemented constants. Internal ops for auto-approval hooks, controlled restarts, web CLI commands, guests, and test injection live in `internal/ipc/`.
 
 Field names below are the literal JSON keys. `?` marks an optional field (omitted when empty/zero).
 
@@ -231,8 +231,9 @@ The only way a session claims a route. See the attach parser and proposal flow i
 | field | type | notes |
 |---|---|---|
 | `cwd`? | string | resolved-absolute. |
-| `expr`? | string | freeform: the raw user-supplied string, parsed broker-side. `""` = bare attach (own-session resume / picker — never a silent cwd claim); `"dm"` = the DM; `"<int>"` = topic id; `"create <name>"` or `"-y <name>"` = create; anything else = a name. Lets a slash-command wrapper be a one-liner. |
+| `expr`? | string | freeform: the raw user-supplied string, parsed broker-side. `""` = bare attach (own-session resume / picker; never a silent cwd claim); `"dm"` = the DM; `"web"` / `"telegram"` = channel selector; `"+<selector>"` (including `"+board:<name>"`) = add route and make it output; `"<int>"` = topic id; `"create <name>"` or `"-y <name>"` = create; anything else = a name. Lets a slash-command wrapper be a one-liner. |
 | `name`? / `target`? / `topic_id`? / `group`? / `channel`? | string / string / int64 / string / string | structured alternative to `expr`. `target` is `"dm"`. |
+| `add`? | bool | keep existing held routes and make the newly claimed route output. Absent or false switches and releases other routes. |
 | `create`? | bool | confirm a creation proposal. |
 | `steal`? | bool | evict a live holder. Only ever set after the user confirms a `force_steal` proposal — never silently. |
 | `replay`? | bool | set true when re-sending after a reconnect. Suppresses the on-attach welcome message so a broker bounce doesn't look like a user action. Refused for a route that another session took from yours; an attach without it gets the route again once it is free. |
@@ -250,19 +251,25 @@ The only way a session claims a route. See the attach parser and proposal flow i
 | `needs_confirmation`? | bool | with `proposal` — surface it to the user; claim nothing. |
 | `proposal`? | object | **Provisional sub-structure.** `action` is one of `create`, `use_existing_other_group`, `disambiguate_dm`, `force_steal`, `pick_topic`; plus `channel`, `group`, `name`, `existing?`, `alternative?` (recursive), `holder?`, and for `pick_topic` a ranked `suggestions[]` + `project` + `has_more`. |
 | `capabilities`? | object | the just-attached channel's manifest, PascalCase. Refresh your agent-facing guidance from this. |
+| `routes`? / `output`? | array / object | complete held route set (`[]RouteRef`) and current output route (`*RouteRef`) after this attach. |
+| `link`? | string | board URL, set only on a successful board attach. |
+| `notice`? | string | post-attach guidance for a channel-specific next step. |
+| `delivery_route`? | object | current delivery route state (`RenderRoute`). |
 | `queued_count`? / `queued_summary`? | int / array | held backlog on the claimed route. Summary rows are `{message_id, sender?, kind?, unix?, preview?}` — previews are truncated, never full bodies. Render them and tell the agent to drain the rest with `fetch_queue`. |
 | `cwd`? / `holder`? | string / object | set only on `cwd_default_collision`. |
 | `err`? | string | |
 
 **No correlation id.** Match by op; one attach in flight at a time.
 
-#### `release` — drop the claim
+#### `release` → `release_result` (targeted only): drop claims
 
 ```json
 {"op":"release"}
+{"op":"release","target":"web"}
+{"op":"release_result","ok":true,"routes":[…],"output":{…}}
 ```
 
-**No response.** Drops the claim and *tombstones* the session attachment, so a later resume of the same session deliberately stays unattached. A process exit is not a release — do not send this on shutdown unless the user actually asked to detach; the broker handles conn-drop separately and preserving that distinction is what makes resume work.
+Bare `{"op":"release"}` drops all held routes, sends **no response**, and *tombstones* the session attachment, so a later resume of the same session deliberately stays unattached. Targeted `{"op":"release","target":"<route>"}` (`"web"`, `"telegram"`, `"board:<name>"`, or a held Telegram topic name) releases only that held route and returns **`release_result`** (`ok`, remaining `routes`, current `output`, or `err`); it tombstones recovery only if no routes remain. A process exit is not a release — do not send this on shutdown unless the user actually asked to detach; the broker handles conn-drop separately and preserving that distinction is what makes resume work.
 
 #### `list_topics` → `topics_list`
 
@@ -386,9 +393,26 @@ Sent by either side. **Not correlated to any request** — you cannot match it t
 `fetch_queue_result.messages[].intake` / `blocked_on`. It adds no ops and does
 not freeze these new fields.
 
-### Provisional — 12 ops
+### Provisional adapter ops
 
 Implemented and shipping, but the shapes are not frozen for v0.1.0. Each entry names why.
+
+#### `set_output_route` → `set_output_route_result`: switch output route
+
+*Provisional: additive multi-route control.*
+
+```json
+{"op":"set_output_route","target":"web"}
+{"op":"set_output_route_result","ok":true,"output":{"channel":"web",…}}
+```
+
+Selects which currently held route (`"web"`, `"telegram"`, `"board:<name>"`, or a held Telegram topic name) receives unqualified outbound calls, without changing the held set. On error, `ok` is false, `output` is omitted, and `err` explains why.
+
+#### `session_alert` (adapter → broker, no reply)
+
+*Provisional: out-of-band host alert.*
+
+Fire-and-forget frame (`{"op":"session_alert","kind":"…","message":"…"}`) that posts an out-of-band host notice (such as model quota exhaustion) to the session's attached non-board chat route without invoking the model.
 
 #### `recover_session` → `recover_session_result` — session resume
 
@@ -534,9 +558,9 @@ A **read-only peek** at any topic's durable queue. Resolves the topic by `name` 
 
 ---
 
-### Broker-CLI ops — 10 ops, not part of the adapter contract
+### Broker-CLI ops: not part of the adapter contract
 
-*All Provisional.* These are spoken by the bundled `c3-broker` status/utility client (which introduces itself with `cli: "c3-broker-cli"` and is filtered out of session listings), not by adapters. They exist on the same socket, so you *can* send them, but no built-in adapter does and you do not need any of them for a correct adapter. They are listed so you can recognise them and so the op table is complete.
+*All Provisional.* These are spoken by the bundled `c3-broker` status/utility client (which introduces itself with `cli: "c3-broker-cli"` and is filtered out of session listings), not by adapters. They exist on the same socket, so you *can* send them, but no built-in adapter does and you do not need any of them for a correct adapter. Additional broker-CLI and internal ops (`web_login_link`/`web_login_link_reply`, `web_ca`/`web_ca_reply`, `guest`/`guest_reply`, `broker_restart`/`broker_restart_reply`, auto-approval hook ops, and `test_inject`) are defined in `internal/ipc/`.
 
 | request | response | purpose |
 |---|---|---|
@@ -1169,6 +1193,7 @@ Half the reference tool set never touches `tool_call`. Get this wrong and you ge
 | `reply`, `react`, `edit_message`, `poll`, `stop_poll`, `download_attachment`, `upload_link` | forwarded via **`tool_call`** |
 | `attach` | direct **`attach`** op |
 | `detach` | direct **`release`** op |
+| `output` | direct **`set_output_route`** op |
 | `topics` | direct **`list_topics`** op |
 | `ask` | direct **`ask_register`** op |
 | `fetch_queue` | direct **`fetch_queue`** op |
@@ -1203,7 +1228,7 @@ restart reports `capable` again.
 
 **Claude Desktop** has no way for an MCP server to push into a chat at all, so `c3-desktop-adapter` is **pull-only**: inbound never surfaces on its own — it stays in the durable queue and the user drains it by asking Claude to call `fetch_queue`. See [`DESKTOP.md`](DESKTOP.md). **Cursor Agent CLI** (`c3-cursor-adapter`) is pull-only for the same class of reason: the host has no channel push that starts a turn and no idle-wake API into the stock interactive TUI.
 
-**Antigravity CLI** (`c3-agy-adapter`) is at full feature parity with Claude Code: **broker-negotiated live push (`live_channel`)**, **transcript-confirmed `fetch_receipt` + `intake_metadata:1`**, **blocking `ask`**, **zero-drop self-exec adapter upgrade** (preserving live push state across broker restarts and `c3-broker update`), **headless `-p`/`--print` attach guard**, **`proctree` `sessions`/`ping` matching**, **parent-workspace `CWD` resolution** (reading parent `agy` workspace `cwd` on Linux and macOS so sessions report the user's workspace rather than `~/.gemini/config/plugins/c3`), and a **`PreToolUse` hook (`c3-broker agy-pretooluse-hook`)** for session-downloaded attachment auto-read, exact root-session `c3-agy-adapter register` auto-approve on Unix (verified against a trusted installed binary on `PATH` outside workspace/artifact roots, eliminating repeat Telegram permission cards; fails closed to normal approval on Windows), and Telegram permission relay. The adapter listens on a per-host-PID local unix socket (`$XDG_RUNTIME_DIR/c3/agy-push-<ppid>.sock`, `0600`, in a directory that must be the user's own `0700` directory, not a symlink). On Linux it admits a peer only when `SO_PEERCRED` shows the same user and a process descended from the adapter's own `agy` (on macOS `LOCAL_PEERCRED` verifies the same user; the hook runs as `agy` → `sh` → hook, `register` from the agent's shell), and nobody once the adapter has been reparented (nor when `agy` itself runs as PID 1, as a container's entrypoint: live push is then off and messages are fetched); elsewhere the directory and file modes are the only check. The clients check the other way before they send anything (`register` sends agy's CSRF token): the socket and its directory must be the user's, not symlinks, and the directory writable by no one else; on Linux the listener must also be the same user and a child of the `agy` the socket is named after (macOS: the same user). The hook and `register` use only the socket named for one of their own ancestors, never another session's. Because Antigravity does not export language-server credentials to MCP servers, `c3-agy-adapter` starts with `channel.eligible: false` until `c3-agy-adapter register` runs once inside an Antigravity shell — or until a `PreInvocation` hook supplies `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` over the peer-verified socket — sending credentials in memory only (never written to disk) and publishing an updated `delivery_report` over the live connection (or reconnecting on legacy brokers). Inbound messages wake idle and active turns via `agentapi send-message` (automatically falling back to `agy agentapi send-message` if a background `agy` self-update leaves `bin/agentapi` pointing at a deleted `.old` binary); when the C3 plugin's `PreInvocation` hook (`c3-agy-adapter preinvocation-hook`, installed by `c3-broker install-agy` into `~/.gemini/config/plugins/c3` alongside `rules/AGENTS.md`, 18 bundled `board` + C3 slash skills, and eager hot MCP tools) is active, each pushed message is injected as a visible `userMessage` (`USER_INPUT`) step in the TUI (falling back to direct `agentapi send-message` plus a deferred visible `userMessage` step on the next `PreInvocation` if no hook shows it within budget — avoiding `systemMessage.metadata.user_markdown`, which drops `injectSteps` on `agy` 1.5.x), and acknowledged via `attempt_result`. The hook gets only messages queued for the conversation it names (none when it names none), and a message counts as delivered only after the hook has written it to its stdout and confirmed that on the same connection (`ui_shown`); a hook that times out or dies first leaves the message for the next hook or the fallback. Where the conversation's transcript (`transcript_full.jsonl`/`transcript.jsonl`) is readable, the hook route also needs agy's record of the step (agy writes it as it injects the step); without it the attempt fails and the broker keeps the message. The direct fallback confirms on `agentapi` accepting the message, because a message sent while the agent is mid-tool reaches the transcript only when that step ends, often after the broker's 15-second attempt; a record that lands in time is logged as the stronger evidence. When both `auto_mode_approval.enabled` and `auto_mode_approval.agy_relay` are `true`, `c3-broker agy-pretooluse-hook` relays `BypassSandbox` commands (other than exact root-session `c3-agy-adapter register`) and outside-workspace writes/edits to Telegram (`auto_approve` on Allow, `deny` on Deny, and by default `deny` on timeout so unattended runs continue without stalling; set `auto_mode_approval.on_timeout: "ask"` to fall back to the local CLI prompt instead). `agy_relay` defaults to `false` because Antigravity has no `PermissionDenied` hook: leaving it off lets Antigravity's native Auto Mode and `settings.json` allowlist evaluate `BypassSandbox` calls without pre-empting them with Telegram cards, while keeping attachment auto-reads, `c3-agy-adapter register` auto-approve, and Claude Code's `PermissionDenied` cards active.
+**Antigravity CLI** (`c3-agy-adapter`) is at full feature parity with Claude Code: **broker-negotiated live push (`live_channel`)**, **transcript-confirmed `fetch_receipt` + `intake_metadata:1`**, **blocking `ask`**, **zero-drop self-exec adapter upgrade** (preserving live push state across broker restarts and `c3-broker update`), **headless `-p`/`--print` attach guard**, **`proctree` `sessions`/`ping` matching**, **parent-workspace `CWD` resolution** (reading parent `agy` workspace `cwd` on Linux and macOS so sessions report the user's workspace rather than `~/.gemini/config/plugins/c3`), and a **`PreToolUse` hook (`c3-broker agy-pretooluse-hook`)** for session-downloaded attachment auto-read, exact root-session `c3-agy-adapter register` auto-approve on Unix (verified against a trusted installed binary on `PATH` outside workspace/artifact roots, eliminating repeat Telegram permission cards; fails closed to normal approval on Windows), and Telegram permission relay. The adapter listens on a per-host-PID local unix socket (`$XDG_RUNTIME_DIR/c3/agy-push-<ppid>.sock`, `0600`, in a directory that must be the user's own `0700` directory, not a symlink). On Linux it admits a peer only when `SO_PEERCRED` shows the same user and a process descended from the adapter's own `agy` (on macOS `LOCAL_PEERCRED` verifies the same user; the hook runs as `agy` → `sh` → hook, `register` from the agent's shell), and nobody once the adapter has been reparented (nor when `agy` itself runs as PID 1, as a container's entrypoint: live push is then off and messages are fetched); elsewhere the directory and file modes are the only check. The clients check the other way before they send anything (`register` sends agy's CSRF token): the socket and its directory must be the user's, not symlinks, and the directory writable by no one else; on Linux the listener must also be the same user and a child of the `agy` the socket is named after (macOS: the same user). The hook and `register` use only the socket named for one of their own ancestors, never another session's. Because Antigravity does not export language-server credentials to MCP servers, `c3-agy-adapter` starts with `channel.eligible: false` until `c3-agy-adapter register` runs once inside an Antigravity shell — or until a `PreInvocation` hook supplies `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` over the peer-verified socket — sending credentials in memory only (never written to disk) and publishing an updated `delivery_report` over the live connection (or reconnecting on legacy brokers). Inbound messages wake idle and active turns via `agentapi send-message` (automatically falling back to `agy agentapi send-message` if a background `agy` self-update leaves `bin/agentapi` pointing at a deleted `.old` binary); when the C3 plugin's `PreInvocation` hook (`c3-agy-adapter preinvocation-hook`, installed by `c3-broker install-agy` into `~/.gemini/config/plugins/c3` alongside `rules/AGENTS.md`, 18 bundled `board` + C3 slash skills, and eager hot MCP tools) is active, each pushed message is injected as a visible `userMessage` (`USER_INPUT`) step in the TUI (falling back to direct `agentapi send-message` plus a deferred visible `userMessage` step on the next `PreInvocation` if no hook shows it within budget — avoiding `systemMessage.metadata.user_markdown`, which drops `injectSteps` on `agy` 1.5.x), and acknowledged via `attempt_result`. The hook gets only messages queued for the conversation it names (none when it names none), and a message counts as delivered only after the hook has written it to its stdout and confirmed that on the same connection (`ui_shown`); a hook that times out or dies first leaves the message for the next hook or the fallback. Where the conversation's transcript (`transcript_full.jsonl`/`transcript.jsonl`) is readable, the hook route also needs agy's record of the step (agy writes it as it injects the step); without it the attempt fails and the broker keeps the message. The direct fallback confirms on `agentapi` accepting the message, because a message sent while the agent is mid-tool reaches the transcript only when that step ends, often after the broker's 15-second attempt; a record that lands in time is logged as the stronger evidence. When both `auto_mode_approval.enabled` and `auto_mode_approval.agy_relay` are `true`, `c3-broker agy-pretooluse-hook` relays `BypassSandbox` commands (other than exact root-session `c3-agy-adapter register`) and outside-workspace reads/writes/edits to Telegram (`auto_approve` on Allow, `deny` on Deny, and by default `deny` on timeout so unattended runs continue without stalling; set `auto_mode_approval.on_timeout: "ask"` to fall back to the local CLI prompt instead). `agy_relay` defaults to `false` because Antigravity has no `PermissionDenied` hook: leaving it off lets Antigravity's native Auto Mode and `settings.json` allowlist evaluate `BypassSandbox` calls without pre-empting them with Telegram cards, while keeping attachment auto-reads, `c3-agy-adapter register` auto-approve, and Claude Code's `PermissionDenied` cards active.
 
 **Antigravity resume.** Antigravity starts MCP servers before a conversation is chosen and runs hooks only on a model turn, so a conversation reopened with `agy` then `/resume` is unknown to the adapter until someone types in it. The adapter therefore also follows the conversation its parent `agy` process holds open: Antigravity keeps an exclusive lock on `<app data>/presence/<conversation id>.lock` for the conversation it is streaming, and the adapter reads its parent's open files (`/proc/<agy pid>/fd`, Linux only) about once a second. The first conversation it sees runs the resume recovery startup had to skip, so `/resume`, `-c` or `-r` re-claims the conversation's topic at once and messages sent from the phone are held for it (with an awaiting-live-push notice that edits in place to live push active once armed); a later `/resume` to another conversation is a switch. Several presence locks at once name no conversation (never guessed). Live push still needs language-server credentials that Antigravity does not give to MCP servers (the agent's shell has them), so on the first turn of a reopened, attached session without live push the `PreInvocation` hook auto-arms live push if credentials are in its environment, and otherwise tells the agent once to run `c3-agy-adapter register` (auto-approved silently by `agy-pretooluse-hook`) and read what was held. Elsewhere than Linux the conversation is learned on that first turn (hook or `register`) and recovery runs then.
 

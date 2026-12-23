@@ -69,7 +69,7 @@ The gaps between what runs today and a release, roughly in order:
   `docs/BOARD.md` are closed in Chrome 152 and later; Safari and Firefox still have them.
 - A C3-drawn Approve that the page can't press.
 - Boards for CLIs whose host turns C3's tools off (including the T3 adapter below).
-- Handing a board to a new conversation; page history past 500 entries.
+- Handing a board to a new conversation.
 - Reply options for agents: today harnesses send buttons; research where polls and rich text fit
   and put it in the MCP instructions.
 

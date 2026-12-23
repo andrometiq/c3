@@ -1,6 +1,6 @@
 ---
 description: Release all held routes, or one named held route.
-argument-hint: "[web | telegram | <topic-name>]"
+argument-hint: "[web | telegram | board:<name> | <topic-name>]"
 allowed-tools: ["mcp__plugin_c3_c3__detach"]
 ---
 

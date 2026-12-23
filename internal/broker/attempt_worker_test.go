@@ -48,14 +48,14 @@ func TestNegotiatedWorkerDeadlineHeldOnceAndLiveness(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("terminal attempt kept worker alive")
 	}
-	fc.mu.Lock()
 	held := 0
-	for _, reply := range fc.replyCalls {
-		if strings.Contains(reply.Text, "Held —") {
-			held++
+	for deadline := time.Now().Add(5 * time.Second); held == 0 && time.Now().Before(deadline); time.Sleep(time.Millisecond) { // it has its own goroutine
+		for _, reply := range fc.sendRepliesSnapshot() {
+			if strings.Contains(reply.Text, "Held —") {
+				held++
+			}
 		}
 	}
-	fc.mu.Unlock()
 	if held != 1 {
 		t.Fatalf("Held notices=%d want 1", held)
 	}

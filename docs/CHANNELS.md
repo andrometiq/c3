@@ -96,6 +96,7 @@ type RouteHolder struct {
     CWD       string
     SessionID string
     Since     time.Time
+    Role      string // "output" for outbound default, "input" for other held routes
 }
 
 type PresenceNotifier interface {
@@ -132,7 +133,7 @@ channel that implements this today (`internal/channel/telegram/approval.go`).
 ```go
 type Host interface {
 	Config(name string, target any) error
-	Emit(in *c3types.Inbound) bool
+	Emit(in *c3types.Inbound, sources ...*intake.Source) bool
 	Logf(format string, args ...any)
 	Done() <-chan struct{}
 	NotifyHealth(ev c3types.HealthEvent)
@@ -142,7 +143,7 @@ type Host interface {
 ```
 
 - `Config(name, &cfg)` — JSON round-trip of `mappings.json:channels.<name>` into your struct. See blocker 3: the round-trip goes through a closed Go struct, so it can only ever hand you keys that struct already declares.
-- `Emit(*Inbound) bool` — submit an inbound to the per-route worker pool. **Read blocker 1 before you write the `false` branch.**
+- `Emit(*Inbound, ...*intake.Source) bool` — submit an inbound (with optional intake sources) to the per-route worker pool. **Read blocker 1 before you write the `false` branch.**
 - `GateInbound(*Inbound)` — allowlist + pairing gate. Channels **MUST** call this before `Emit` and act on the decision: `GateInboundAllow` → forward to `Emit`; `GateInboundDrop` → discard silently (never log content); `GateInboundPairConsumed` → discard silently, the broker has already mutated allowlist + pairing state.
 - `HandleCommand(*Inbound)` — hand a recognized broker command (`/status`, `/queue`, `/drain`) to the broker. On `handled=true` the channel sends the returned reply itself and MUST NOT gate, emit, queue, or route the message.
 - `NotifyHealth` — report a reachability UP/DOWN **edge** (not per attempt), non-blocking. The broker fans it out to out-of-band sinks so a dead channel can still raise an alarm through another path.
@@ -159,18 +160,20 @@ A channel emits one normalized struct per user-originated message. The real defi
 
 ```go
 type Inbound struct {
-	Channel       string         `json:"Channel"`
-	ChatID        int64          `json:"ChatID"`
-	TopicID       *int64         `json:"TopicID"`   // nil = no topic; &1 = Telegram General; >1 = custom
-	MessageID     int64          `json:"MessageID"`
-	Sender        Sender         `json:"Sender"`
-	Text          string         `json:"Text"`
-	Attachments   []Attachment   `json:"Attachments"`
-	ReplyTo       *ReplyContext  `json:"ReplyTo"`
-	Timestamp     time.Time      `json:"Timestamp"`
-	MediaGroupID  string         `json:"MediaGroupID,omitempty"`
-	ForwardOrigin *ForwardOrigin `json:"ForwardOrigin,omitempty"`
-	Merged        []MergedSource `json:"Merged,omitempty"`
+	TestInjected     bool           `json:"TestInjected,omitempty"`
+	Channel          string         `json:"Channel"`
+	ChatID           int64          `json:"ChatID"`
+	TopicID          *int64         `json:"TopicID"`   // nil = no topic; &1 = Telegram General; >1 = custom
+	MessageID        int64          `json:"MessageID"`
+	Sender           Sender         `json:"Sender"`
+	Text             string         `json:"Text"`
+	Attachments      []Attachment   `json:"Attachments"`
+	ReplyTo          *ReplyContext  `json:"ReplyTo"`
+	Timestamp        time.Time      `json:"Timestamp"`
+	MediaGroupID     string         `json:"MediaGroupID,omitempty"`
+	ForwardOrigin    *ForwardOrigin `json:"ForwardOrigin,omitempty"`
+	ConsumedRecordID string         `json:"ConsumedRecordID,omitempty"`
+	Merged           []MergedSource `json:"Merged,omitempty"`
 
 	Kind          InboundKind   `json:"Kind,omitempty"`        // "" = ordinary message; non-empty = channel event
 	Event         *InboundEvent `json:"Event,omitempty"`       // payload for a non-empty Kind
@@ -251,10 +254,10 @@ message ids overlap Telegram therefore cannot pop Telegram's offset seam.
 
 The user-visible failure is nasty because it is delayed: your channel works, the operator attaches a session to some unrelated topic, and your channel silently fails to start after the next restart. And `host.Config(name, &cfg)` round-trips through the same struct, so it can only ever hand you the subset of keys `ChannelConfig` declares, however the file was written.
 
-`ChannelConfig` now declares `enabled`, `listen`, `public_url`, and `tls`. `enabled`
+`ChannelConfig` now declares `enabled`, `listen`, `public_url`, `tls`, `front`, and `upload`. `enabled`
 is a deep-copied `*bool` (absent means enabled), `listen` is validated as
 host:port, and `public_url` must be an HTTPS origin with a host and no
-path/query/fragment. TLS additionally requires `public_url` and restricts the
+path/query/fragment. `front` configures an authenticated HTTPS front (see [`BOARD.md`](BOARD.md#the-authenticated-https-front)) and `upload` configures upload-link size limits (see [`WEB.md`](WEB.md#upload-links)). TLS additionally requires `public_url` and restricts the
 listener to loopback or Tailscale address ranges. A non-loopback,
 non-`*.ts.net` public host is warned at startup. Operator identity remains
 solely under `channels.telegram`.
@@ -373,17 +376,7 @@ identity and login-delivery source of truth.
 
 ### Connectivity notifications
 
-A top-level `notifications` block (sibling of `channels`, not per-channel) governs the *invasive* health-alert surfaces:
-
-```json
-{
-  "notifications": { "invasive": true }
-}
-```
-
-- Default is `true` (absent ⇒ enabled).
-- `false` silences the desktop popup **and** the CLI turn-injection, but **keeps** the always-on ambient status-line indicator (`health.json`).
-- It is SIGHUP-reloadable, like other mappings changes (`/c3:reload-config`).
+A top-level `notifications` block (`{"notifications": {"invasive": true}}`) is still parsed for backward compatibility, but `invasive` is retired and is now a no-op. Health edges no longer trigger desktop popups or CLI turn-injection. They surface only through `health.json`, `c3-broker status`, and `broker.log`.
 
 #### `health.json` shape (the ambient status-line read source)
 

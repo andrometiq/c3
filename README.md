@@ -100,13 +100,13 @@ An adapter is a small MCP server that connects one host CLI to the broker. Seven
 
 | Adapter | Host | Inbound delivery | Tools | Notes |
 |---|---|---|---|---|
-| `c3-claude-adapter` | Claude Code | live push (channel or owning-session inbox) | 13 | The reference adapter. Full channel/inbox push, `ask`, and the permission relay. |
-| `c3-codex-adapter` | Codex | queued input on supported Codex; pull-only if unsupported | 13 | Queue-acceptance ack, not transcript receipt. Adds `codex_forward`; no `ask` or permission relay. Launcher → app-server → adapter → TUI; opt-in [native queue](docs/CODEX-NATIVE-QUEUE.md) also supported. |
-| `c3-desktop-adapter` | Claude Desktop | pull only | 14 | Adds `observe` and `open_inbox`, plus an inbox panel. You ask Claude to check; it calls `fetch_queue`. |
-| `c3-grok-adapter` | Grok Build | live push, needs leader mode | 12 | Requires `[cli] use_leader = true` in Grok's config. Without it, pull only. |
-| `c3-agy-adapter` | Antigravity CLI | live push via `agentapi` + `PreInvocation` `userMessage` hook (broker-negotiated `live_channel` + `fetch_receipt`); pull-only before `register` | 13 | Full Claude Code parity: `ask`, visible TUI user messages (including mid-turn fallback), resilient `agy agentapi` fallback across self-updates, transcript-confirmed `fetch_receipt` with drift detection, `PreToolUse` attachment auto-read, silent `c3-agy-adapter register` auto-approve, opt-in Telegram permission relay (`auto_mode_approval.agy_relay: true`, off by default so Antigravity's native Auto Mode runs first), zero-drop self-exec adapter upgrade, headless `-p` guard, parent-workspace `CWD` + `proctree` `sessions`/`ping` matching, `c3-broker agy-resume` interactive picker & auto-arm, `c3-broker agy-title` terminal tab topic & state/subagent/task indicators, zero-token quota alerts to Telegram, Telegram + crisp mode defaults, 18 bundled skills (`board` + all C3 slash commands), eager hot tools, and session auto-reattach, including a conversation reopened with `/resume`, `-c` or `-r` (Linux). Install: `c3-broker install-agy`. |
-| `c3-cursor-adapter` | Cursor Agent CLI | pull only | 12 | Stock interactive TUI. No idle-wake / channel push on Cursor — use `fetch_queue`. Install: `c3-broker install-cursor`. |
-| `c3-dcode-adapter` | dcode (deepagents-code) | live push via the external-event socket; pull only without it | 12 | `{"kind":"prompt"}` events land as literal user turns. Needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch, else `fetch_queue`. Slash commands `/skill:c3-{attach,fetch,topics}`. Install: `c3-broker install-dcode`. |
+| `c3-claude-adapter` | Claude Code | live push (channel or owning-session inbox) | 14 | The reference adapter. Full channel/inbox push, `ask`, and the permission relay. |
+| `c3-codex-adapter` | Codex | queued input on supported Codex; pull-only if unsupported | 14 | Queue-acceptance ack, not transcript receipt. Adds `codex_forward`; no `ask` or permission relay. Launcher → app-server → adapter → TUI; opt-in [native queue](docs/CODEX-NATIVE-QUEUE.md) also supported. |
+| `c3-desktop-adapter` | Claude Desktop | pull only | 15 | Adds `observe` and `open_inbox`, plus an inbox panel. You ask Claude to check; it calls `fetch_queue`. |
+| `c3-grok-adapter` | Grok Build | live push, needs leader mode | 13 | Requires `[cli] use_leader = true` in Grok's config. Without it, pull only. |
+| `c3-agy-adapter` | Antigravity CLI | live push via `agentapi` + `PreInvocation` `userMessage` hook (broker-negotiated `live_channel` + `fetch_receipt`); pull-only before `register` | 14 | Full Claude Code parity: `ask`, visible TUI user messages (including mid-turn fallback), resilient `agy agentapi` fallback across self-updates, transcript-confirmed `fetch_receipt` with drift detection, `PreToolUse` attachment auto-read, silent `c3-agy-adapter register` auto-approve, opt-in Telegram permission relay (`auto_mode_approval.agy_relay: true`, off by default so Antigravity's native Auto Mode runs first), zero-drop self-exec adapter upgrade, headless `-p` guard, parent-workspace `CWD` + `proctree` `sessions`/`ping` matching, `c3-broker agy-resume` interactive picker & auto-arm, `c3-broker agy-title` terminal tab topic & state/subagent/task indicators, zero-token quota alerts to Telegram, Telegram + crisp mode defaults, 18 bundled skills (`board` + all C3 slash commands), eager hot tools, and session auto-reattach, including a conversation reopened with `/resume`, `-c` or `-r` (Linux). Install: `c3-broker install-agy`. |
+| `c3-cursor-adapter` | Cursor Agent CLI | pull only | 13 | Stock interactive TUI. No idle-wake / channel push on Cursor — use `fetch_queue`. Install: `c3-broker install-cursor`. |
+| `c3-dcode-adapter` | dcode (deepagents-code) | live push via the external-event socket; pull only without it | 13 | `{"kind":"prompt"}` events land as literal user turns. Needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch, else `fetch_queue`. Slash commands `/skill:c3-{attach,fetch,topics}`. Install: `c3-broker install-dcode`. |
 
 Claude Code is the adapter the others are measured against — everything else trades something
 away, and the Inbound column is where you'll feel it. Claude Code uses the C3
@@ -124,8 +124,10 @@ Telegram is the channel. A private web chat also lives in the broker as an opt-i
 | Telegram | shipping | Markdown, quote-replies, six media kinds, edits, reactions, polls, inline buttons |
 | Web | preview, opt-in | Private-CA HTTPS on the tailnet; rich text, typing, edits, held/system notices, and optional spoken replies in on-the-go mode; magic-link login through the Telegram operator DM; live boards and Magic Link pages ([`docs/BOARD.md`](docs/BOARD.md)) |
 
-Each CLI session drives one claimed route at a time: use `attach web` on the go and attach
-back to a Telegram topic at the desk. The web surface is private-first and intentionally
+A CLI session can hold Telegram, web, and board routes at the same time, with
+one output route. Use `attach +web` (or `/c3:on-the-go`) to add web while
+keeping your Telegram topic held, and `detach web` (or `/c3:off-the-go`) to
+return output to Telegram. The web surface is private-first and intentionally
 drive-only in phase 1; permission prompts remain at the laptop. See
 [`docs/WEB.md`](docs/WEB.md) and [`docs/CHANNELS.md`](docs/CHANNELS.md).
 
@@ -286,7 +288,7 @@ deliberately:
 Run `/c3:update` (or `/c3:build` for a source checkout). The final broker bounce
 compares running and installed build identities. Matching builds need no upgrade.
 When builds differ and self-exec is enabled with a compatible contract, open
-Claude sessions upgrade themselves after adapter requests and live deliveries
+Claude and Antigravity sessions upgrade themselves after adapter requests and live deliveries
 settle, so updates are picked up in place. Sessions that cannot self-exec or lack
 a compatible contract receive a one-time notice to run `/mcp` and reconnect c3.
 Release version ordering does not select the upgrade path. C3-controlled restarts

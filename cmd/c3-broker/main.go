@@ -372,15 +372,19 @@ Usage:
                         mappings.json without restarting sessions.
   c3-broker topics      List known topics + claim state (queries the
                         running broker via the unix socket).
-  c3-broker web link    Mint a fresh web login link and send it through
-                        the configured Telegram operator DM.
+  c3-broker web link|ca Mint a fresh web login link ("link") or send the web
+                        private-CA certificate and SHA-256 fingerprint ("ca")
+                        through the configured Telegram operator DM.
+  c3-broker tts check|say <text>
+                        Check TTS provider availability ("check"), or write
+                        synthesized MP3 audio for <text> to stdout ("say").
   c3-broker validate [path]
                         Parse + validate mappings.json. Defaults to default
-                        path. Exits 0 on valid, 1 on invalid.
+                        path. Exits 0 on valid, 65 on invalid.
   c3-broker release <cwd>
-                        Drop the claim on a route bound to <cwd>.
-                        (Runtime op against a running broker.)
-  c3-broker install-codex-shim
+                        Stubbed in v1. Prints how to free a held route and
+                        exits 0.
+  c3-broker install-codex-shim [--force]
                         Symlink the Go Codex launcher into ~/.local/bin and
                         Node-manager bin directories.
   c3-broker install-claude-shim [--force] [--path PATH]
@@ -407,11 +411,12 @@ Usage:
                         ~/.deepagents/.mcp.json. Live inbound when dcode runs
                         with DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1; otherwise
                         pull-only via fetch_queue.
-  c3-broker install-desktop [--config PATH]
+  c3-broker install-desktop [--config|--path PATH]
                         Register the C3 adapter with Claude Desktop: merge an
                         mcpServers.c3 entry into claude_desktop_config.json at
-                        the per-OS default path (or --config PATH, e.g. an MSIX
-                        install). Poll-only bridge; every other server is kept.
+                        the per-OS default path (or --config/--path PATH, e.g.
+                        an MSIX install). Poll-only bridge; every other server
+                        is kept.
   c3-broker pair [dm|group <chat_id> [--guests]]
                         Arm a pairing window on the running broker and print
                         the generated 4-digit code. Default target is "dm":
@@ -431,7 +436,8 @@ Usage:
   c3-broker ping        Send a one-shot "this is me" reply to the Telegram
                         route the calling session currently holds, so the
                         human reading Telegram can identify which CLI tab
-                        owns the topic. Matches by CWD against live stubs.
+                        owns the topic. Matches caller PID first, falling
+                        back to CWD.
   c3-broker sessions    List every live Claude Code / Codex session the
                         broker is currently tracking, with its CWD and
                         attached topic. Marks the calling session if it
@@ -440,7 +446,7 @@ Usage:
                         Install or refresh the C3 Antigravity CLI plugin
                         (MCP config, hooks, rules, skills) and auto-configure
                         c3-broker agy-title when no title command is set.
-  c3-broker agy-resume [--list|--all --tmux|--mode auto|--force] [topic]
+  c3-broker agy-resume [--list|-l|--all --tmux|--mode auto|--force|--no-prompt|--dry-run] [topic]
                         Pick, list, or resume saved Antigravity CLI sessions
                         with automatic live-push arming once MCP is ready.
   c3-broker agy-title   Render a terminal tab title (working/idle indicator +
@@ -456,15 +462,17 @@ Usage:
   c3-broker pretooluse-hook
                         Internal: the c3 plugin's PreToolUse hook. Allows a
                         tool call the broker holds an armed auto-mode
-                        approval for (consuming it), and a Read of a Telegram
-                        attachment download_attachment returned to the same
-                        session. Otherwise prints nothing; always exits 0.
+                        approval for (consuming it), and a Read of a Telegram,
+                        board, or upload attachment download_attachment
+                        returned to the same session. Otherwise prints
+                        nothing; always exits 0.
   c3-broker agy-pretooluse-hook
                         Internal: the Antigravity CLI PreToolUse hook. Auto-approves
                         read_file of session-downloaded attachments and exact
                         root-session c3-agy-adapter register, and relays scoped
-                        escalated calls (BypassSandbox commands and writes outside
-                        workspace) to Telegram when auto_mode_approval.enabled and
+                        escalated calls (BypassSandbox commands and reads,
+                        writes, or edits outside workspace) to Telegram when
+                        auto_mode_approval.enabled and
                         auto_mode_approval.agy_relay are both true. Always prints
                         a valid decision JSON and exits 0.
   c3-broker permission-denied-hook
@@ -473,14 +481,16 @@ Usage:
                         Allow/Deny card, and prints retry:true only after an
                         operator's Allow is armed. Otherwise prints nothing;
                         always exits 0.
+  c3-broker restart     Bounce the running broker with a controlled restart so
+                        adapters reconnect and pick up an updated build.
   c3-broker update [--check]
                         Update C3 to the latest GitHub release: download the
                         platform tarball, verify it against SHA256SUMS, and
                         stage and replace the eleven core binaries in place (and
-                        refresh a verified, already-installed C3 Codex launcher). --check only
-                        reports current vs latest without installing. Does NOT
-                        stop a running broker (it keeps its old code until it
-                        restarts); prints how to bounce it after installing.
+                        refresh a verified, already-installed C3 Codex launcher).
+                        --check only reports current vs latest without
+                        installing. A successful install refreshes an installed
+                        Antigravity plugin and bounces the running broker.
   c3-broker version     Print this binary's build version ("dev" if unversioned).
   c3-broker --help      This text.
 `

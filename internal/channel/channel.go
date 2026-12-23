@@ -211,14 +211,11 @@ type Host interface {
 	Logf(format string, args ...any)
 	Done() <-chan struct{}
 
-	// NotifyHealth reports a channel fetch-health transition (UP→DOWN /
-	// DOWN→UP). The broker fans this out to OUT-OF-BAND sinks (desktop
-	// notification, system-event broadcast to all CLI sessions, the
-	// `c3-broker status` health line, the broker log) so a dead channel can
-	// still raise an alarm through a different path. MUST be called only on an
-	// edge (not per attempt) and MUST NOT block — the broker fans out
-	// asynchronously. The alert path never re-enters the reporting channel
-	// (the dead channel can't carry its own outage alert).
+	// NotifyHealth reports a channel fetch-health transition (UP->DOWN /
+	// DOWN->UP). The broker updates the `c3-broker status` health cache, logs
+	// the edge, retries parked voice work on UP, and writes `health.json` for
+	// the ambient status line (no desktop popups or CLI broadcasts). MUST be
+	// called only on an edge (not per attempt) and MUST NOT block.
 	NotifyHealth(ev c3types.HealthEvent)
 
 	// GateInbound runs an inbound through the allowlist + pairing gate.

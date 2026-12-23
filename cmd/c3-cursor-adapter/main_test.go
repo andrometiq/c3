@@ -51,12 +51,9 @@ func textBlocks(t *testing.T, res *mcp.CallToolResult) []string {
 	return out
 }
 
-// TestStopPollDescriptionHonesty locks finding 4: cursor is a pull-only host
-// (CannotRenderChannels), so the automatic poll-close <channel> event is NOT
-// rendered here and — because synthesized channel events are never queued
-// (internal/broker/worker.go) — is not recoverable via fetch_queue either. The
-// stop_poll description must therefore NOT promise that results "arrive
-// automatically", and must point the agent at the deterministic read.
+// TestStopPollDescriptionHonesty checks that stop_poll matches pull-only
+// behavior: poll-close events are not pushed here and instead queue as text
+// messages for fetch_queue, while stop_poll closes an open poll early.
 func TestStopPollDescriptionHonesty(t *testing.T) {
 	a := newAdapter()
 	srv := a.buildMCPServer()

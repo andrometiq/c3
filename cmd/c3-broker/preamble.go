@@ -49,7 +49,7 @@ const preambleBody = `C3 — what it is
 
   C3 lets you talk to your Claude Code (or Codex) CLI sessions from
   Telegram. Text and voice both work — voice messages are transcribed
-  by a custom STT pipeline (Gemini via OpenRouter, Sarvam Saaras as fallback)
+  by an STT chain (Gemini via OpenRouter, Soniox, ElevenLabs, Sarvam Saaras)
   and surfaced to the CLI as text. Agent replies come back into Telegram.
 
 What we're about to set up

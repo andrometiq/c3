@@ -10,7 +10,8 @@ cd "${CLAUDE_PLUGIN_ROOT}/../.." && make install && c3-broker restart
 
 Display the output. The build embeds `git describe --always --dirty` as its build
 identity. The broker bounce triggers upgrade hints for every connected Claude
-adapter. Compatible adapters finish outstanding work and self-exec with MCP
+and Antigravity adapter. Compatible adapters finish outstanding work and
+self-exec with MCP
 resume; older or incompatible adapters show a notice to run `/mcp` and reconnect
 c3 (or restart the session). The Codex launcher remains opt-in via INSTALL.md §5.
 
