@@ -239,14 +239,25 @@ try {
     await tap(await frameSpot("button[data-choose]"));
     const isOpened = await isWithin(isChatOpen, 3000);
     await sleep(800);
-    return isOpened ? { ask: await inShell(`document.getElementById("chat-ask").textContent`), choices: await inShell(`[...document.querySelectorAll("#chat-choices button")].map((button) => button.textContent).join()`) } : { ask: "", choices: "no chat" };
+    return isOpened ? asked() : { ask: "", choices: "no chat" };
   };
+  const asked = async () => ({ ask: await inShell(`document.getElementById("chat-ask").textContent`), choices: await inShell(`[...document.querySelectorAll("#chat-choices button")].map((button) => button.textContent).join()`) });
   const pickedLine = async (word) => ((await isWithin(() => linesReceived().some((line) => line.includes(word)), 3000)) ? linesReceived().find((line) => line.includes(word)) : "none");
 
   const replaced = await openChoose("replaced", pages.options.replace(sectionC, () => optionD).replace(tabC, () => tabD), "abd");
   if (replaced.choices.includes("Keep D")) await press("#chat-choices button:nth-child(3)");
   const pickD = await pickedLine('Tapped "Keep D"');
   report(replaced.choices === "Keep A,Keep B,Keep D" && !pickD.includes("sent by the page"), "replaced", `D in C's place -> quick answers ${replaced.choices} -> ${pickD}`);
+  if (await isChatOpen()) await closeChat();
+
+  const opened = await openChoose("opened", pages.options, "abc");
+  publish("plan", "meanwhile", pages.options.replace(sectionC, () => optionD).replace(tabC, () => tabD));
+  await isWithin(async () => (await asked()).choices.includes("Keep D"), 3000);
+  const updated = await asked();
+  publish("plan", "decided", pages.options.replace(/ *<section class="option" data-c3-part="option:[ac]">[\s\S]*?<\/section>\n/g, ""));
+  const isShut = await isWithin(async () => !(await isChatOpen()), 3000);
+  report(opened.choices === "Keep A,Keep B,Keep C" && updated.choices === "Keep A,Keep B,Keep D" && isShut, "meanwhile",
+    `C becomes D while the owner is choosing -> quick answers ${opened.choices} -> ${updated.choices}; only B is left -> chat shut ${isShut}`);
   if (await isChatOpen()) await closeChat();
 
   const four = await openChoose("four", pages.options.replace(sectionC, (section) => section + optionD).replace(tabC, (tab) => tab + tabD), "abcd");

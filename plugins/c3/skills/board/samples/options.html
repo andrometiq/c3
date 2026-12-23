@@ -106,12 +106,22 @@
 <script>
 const optionAt = (part) => document.querySelector(`.option[data-c3-part="${CSS.escape(part)}"]`);
 let shown = "option:a";
+let isChoosing = false; // C3's chat is open on the choice
 
 function show(part) {
   const option = optionAt(part) ?? document.querySelector(".option");
   shown = option.dataset.c3Part;
   for (const other of document.querySelectorAll(".option")) other.classList.toggle("is-away", other !== option);
   for (const tab of document.querySelectorAll("[data-show]")) tab.setAttribute("aria-pressed", tab.dataset.show === shown);
+}
+
+/** Asks the owner to pick, in C3's sheet, so the answer is their word: a button here that calls c3.tap would arrive as the page's. */
+function choose() {
+  const letters = [...document.querySelectorAll(".option")].map((option) => option.dataset.c3Part.at(-1).toUpperCase());
+  c3.chat("choice", letters.length > 3 // C3 refuses more than three choices
+    ? { title: "Which one?", ask: `Say which to keep, or what to mix: ${letters.join(", ")}.` }
+    : { title: "Which one?", ask: "Pick one, or say what to mix.", choices: letters.map((letter) => `Keep ${letter}`) })
+    .catch(() => {}); // refused while the owner records
 }
 
 document.addEventListener("click", (event) => {
@@ -125,11 +135,7 @@ document.addEventListener("click", (event) => {
     c3.chat(option.dataset.c3Part, { title: option.querySelector("h2").textContent });
   } else if (event.target.closest("[data-choose]")) {
     event.preventDefault(); // c3.threads() then leaves this tap alone
-    // Through C3's sheet the answer is the owner's word. A button here that calls c3.tap would arrive as the page's.
-    const letters = [...document.querySelectorAll(".option")].map((option) => option.dataset.c3Part.at(-1).toUpperCase());
-    c3.chat("choice", letters.length > 3 // C3 refuses more than three choices
-      ? { title: "Which one?", ask: `Say which to keep, or what to mix: ${letters.join(", ")}.` }
-      : { title: "Which one?", ask: "Pick one, or say what to mix.", choices: letters.map((letter) => `Keep ${letter}`) });
+    choose();
   }
 });
 
@@ -137,16 +143,23 @@ document.addEventListener("click", (event) => {
 c3.on("reveal", ({ part }) => {
   if (!optionAt(part)) return false;
   show(part);
+  c3.keep(shown);
   document.body.classList.add("has-chat");
   optionAt(part).scrollIntoView({ block: "start" });
   return true;
 });
 
-c3.on("chat", ({ part }) => { if (part === null) document.body.classList.remove("has-chat"); });
+c3.on("chat", ({ part }) => {
+  isChoosing = part === "choice";
+  if (part === null) document.body.classList.remove("has-chat");
+});
 
 show(shown);
 c3.ready.then(({ kept }) => show(kept ?? shown)); // the option on screen before a changed page reloaded
-new MutationObserver(() => show(shown)).observe(document.querySelector(".options"), { childList: true }); // you added or removed one
+new MutationObserver(() => { // you added, replaced or removed one
+  show(shown);
+  if (isChoosing) document.querySelectorAll(".option").length > 1 ? choose() : c3.chat(null);
+}).observe(document.querySelector(".options"), { subtree: true, childList: true, attributeFilter: ["data-c3-part"] });
 c3.threads();
 </script>
 </body>

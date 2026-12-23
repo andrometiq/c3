@@ -226,6 +226,7 @@ bringOut = (screen) => {
   if (!view) return swipeTo(screen);
   const zoom = 0.2 * innerHeight / screen.offsetHeight; // whole in the fifth of the page the chat leaves free
   setView({ x: stage.clientWidth / 2 - (screen.offsetLeft + screen.offsetWidth / 2) * zoom, y: -screen.offsetTop * zoom, zoom });
+  keepView();
   stage.scrollIntoView({ block: "start" });
 };
 c3.ready.then(({ kept }) => { if (kept) setView(kept); });
