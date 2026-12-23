@@ -344,17 +344,17 @@ A session reads each guest message alone, never merged with yours, with a first 
 > Can you move the meeting to Friday?
 ```
 
-A guest's message that you quote is marked too, and so are the transcript C3 posts of their voice note and the answer of `retranscribe`. Somebody without a name under `guests` shows as their @username. A guest who sends more than 20 messages in a minute is asked to wait, and the rest of that minute is not passed on.
+A guest's message that you quote is marked too, and so are the transcript C3 posts of their voice note and the answer of `retranscribe`. Somebody without a name under `guests` shows as their @username. A guest who sends more than 20 messages in a minute is asked to wait, and the rest of that minute is not passed on. It goes by when they sent the messages, so what waited while C3 was off all comes through.
 
 Telegram decides who can vote in a poll, not C3, so a poll's result says "guests could vote here" everywhere but in your own chat. Take an approval from a button, never from a poll.
 
-If someone else in your group should have your rights, add their user id to `allowlist.users`.
+If someone else in your group should have your rights, add their user id to `allowlist.users`. Your own must be there too: with nobody on it, C3 takes you for an outsider in your own group, and says so in its log at start and in the attach result.
 
 ### A group for guests
 
 Make a group with the bot and the people, then run `c3-broker pair group <chat_id> --guests`. C3 asks you in your private chat with the bot, because any local agent can run the command. After Allow, the card gives you a code to send in the group (a group that is paired already needs none), and a session attaches there as in any group.
 
-In a guest group C3 itself says only "Connected." and "Kept for later, nobody is connected now." Permission prompts with their buttons, approval cards and all other notices come to your private chat and name the chat they are about. What you write on a board is not copied there. Groups you paired without `--guests` keep their prompts and notices.
+In a guest group C3 itself says "Connected.", "Kept for later, nobody is connected now." and what answers a message there: the transcript of a voice note, or that it could not be transcribed, and "Please wait a minute" to somebody who writes too much. Permission prompts with their buttons, approval cards, the answers to `/status`, `/queue` and `/drain` typed there, and all other notices come to your private chat and name the chat they are about. What you write on a board is not copied there. Groups you paired without `--guests` keep their prompts and notices.
 
 The attach result tells the session that it has a guest chat and who is in it. Run such a session with permission prompts on, in a folder of its own.
 
@@ -362,7 +362,7 @@ The attach result tells the session that it has a guest chat and who is in it. R
 
 `c3-broker guest add Asha` asks you in the same way; the card then shows a code for Asha to send to the bot. That code can only make a guest. From then on Asha shows by that name in every paired group. A session can't attach to a guest's private chat yet, so what Asha writes to the bot there waits in the queue.
 
-`c3-broker guest list` shows guests and guest groups, and `c3-broker guest remove <name or chat_id>` ends their access at once. A group that was a guest group is one again if you pair it anew; to make it an ordinary one, take its id out of `allowlist.guest_groups`.
+`c3-broker guest list` shows guests and guest groups. `c3-broker guest remove <chat_id>` ends the access of a guest group at once. `c3-broker guest remove <name>` ends what the entry gave: the name, and writing to the bot in private. In a paired group that person can still write, like anybody there, now without a name; to stop that, take them out of the group in Telegram. A group that was a guest group is one again if you pair it anew; to make it an ordinary one, take its id out of `allowlist.guest_groups`.
 
 All of this needs `channels.telegram.master_user_id`, which setup records, on `allowlist.users`. Without it C3 doesn't know which operator is you: `guest add` and `--guests` are refused, prompts of a guest chat stay in the terminal, and its notices only go to the log.
 

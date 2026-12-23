@@ -1,8 +1,11 @@
 package broker
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"regexp"
 	"slices"
@@ -117,6 +120,214 @@ func TestGuestAddWaitsForTheOwnersTapAndMakesOnlyAGuest(t *testing.T) {
 	}
 }
 
+// The route worker hands the tap over, and only one on the card itself counts.
+func TestOwnersTapReachesTheCard(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "add", Name: "Mary"})
+	card := ch.sendRepliesSnapshot()[0]
+	tap := func(chat, message int64) int {
+		w := &RouteWorker{broker: b, key: MakeRouteKey("telegram", chat, nil)}
+		actor := c3types.Sender{UserID: guestTestOwner}
+		w.flushEvent(context.Background(), &c3types.Inbound{Channel: "telegram", ChatID: chat, Kind: c3types.InboundCallback, Sender: actor,
+			Event: &c3types.InboundEvent{Callback: &c3types.CallbackEvent{CallbackID: "cb", MessageID: message, Actor: actor, Data: card.Buttons[0][0].Data}}})
+		return len(ch.editCallsSnapshot())
+	}
+	if tap(guestTestOwner, 901) != 0 || tap(guestTestGroup, 900) != 0 {
+		t.Fatal("a tap on another message settled the card")
+	}
+	if tap(guestTestOwner, 900) != 1 {
+		t.Fatal("the tap on the card did not count")
+	}
+}
+
+func TestTwoCardsForOneGuestGiveOneCodeThatWorks(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	var data []string
+	for range 2 {
+		askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "add", Name: "Mary"})
+		replies := ch.sendRepliesSnapshot()
+		data = append(data, replies[len(replies)-1].Buttons[0][0].Data)
+	}
+	allow := func(i int) string {
+		b.resolveOwnerCard(MakeRouteKey("telegram", guestTestOwner, nil),
+			&c3types.CallbackEvent{CallbackID: "cb", MessageID: 900, Actor: c3types.Sender{UserID: guestTestOwner}, Data: data[i]})
+		edits := ch.editCallsSnapshot()
+		return edits[len(edits)-1].Text
+	}
+	if b.Gate(messageFrom(601, 601, 1, codeOn(t, allow(0)))) != GatePairConsumed {
+		t.Fatal("the first card's code did not pair")
+	}
+	if text := allow(1); !strings.Contains(text, "there is a guest \"mary\" already") || b.Pairing.AnyActive() {
+		t.Fatalf("the second card gave a code nobody can use: %q", text)
+	}
+}
+
+func TestANameTakenBeforeTheCodeCameIsToldToTheOwner(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	code, err := b.Pairing.StartGuest("asha", "Asha") // a guest already, by hand
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Gate(messageFrom(601, 601, 1, code))
+	waitUntil(t, "word to the owner", func() bool { return len(ch.sendRepliesSnapshot()) == 1 })
+	if reply := ch.sendRepliesSnapshot()[0]; reply.ChatID != guestTestOwner || !strings.Contains(reply.Text, "NOT added") || b.Mappings().Guests["asha"].TelegramUserID != guestTestAsha {
+		t.Fatalf("told %+v, guests %+v", reply, b.Mappings().Guests)
+	}
+}
+
+func TestRemovingAGuestSaysWhatStillWorks(t *testing.T) {
+	b, _ := guestBroker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.Guests["Ravi"] = mappings.Guest{Name: "Ravi", TelegramUserID: 555} // a key written by hand
+	})
+	if reply := askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "add", Name: "ravi"}); reply.Err == "" {
+		t.Fatal("a second ravi beside Ravi")
+	}
+	for name, key := range map[string]string{"asha": "asha", "ravi": "Ravi"} {
+		reply := askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "remove", Name: name})
+		for _, part := range []string{"Removed " + key, "main", "can still write", "without a name", "in Telegram"} {
+			if !strings.Contains(reply.Text, part) {
+				t.Errorf("the answer doesn't say %q: %+v", part, reply)
+			}
+		}
+	}
+	if b.Gate(messageFrom(guestTestGroup, guestTestAsha, 1, "hi")) != GateAllow {
+		t.Fatal("the answer is wrong: they can't write in the group")
+	}
+	if guests := b.Mappings().Guests; len(guests) != 0 {
+		t.Fatalf("still there: %+v", guests)
+	}
+	if reply := askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "remove", Name: "-100"}); reply.Err == "" {
+		t.Fatal("an ordinary group counted as a guest group")
+	}
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.AddGuestGroup(guestTestGroup)
+		mf.Guests["asha"] = mappings.Guest{Name: "Asha", TelegramUserID: guestTestAsha}
+	})
+	if reply := askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "remove", Name: "-100"}); reply.Text != "Removed -100. C3 no longer reads that group." {
+		t.Fatalf("group: %+v", reply)
+	}
+	if reply := askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "remove", Name: "asha"}); reply.Text != "Removed asha." {
+		t.Fatalf("without a paired group: %+v", reply)
+	}
+}
+
+func TestARemovedGuestsChatHearsNothingMore(t *testing.T) {
+	b, ch := guestBroker(t)
+	key := MakeRouteKey("telegram", guestTestAsha, nil)
+	in := messageFrom(guestTestAsha, guestTestAsha, 1, "hi")
+	b.Gate(in)
+	if err := b.Queue.Append(queueRouteKey(key), in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.removeGuest("asha"); err != nil {
+		t.Fatal(err)
+	}
+	b.evaluateNotices(key, true)
+	settleNotice(t, b, key)
+	if replies := ch.sendRepliesSnapshot(); len(replies) != 0 {
+		t.Fatalf("told %+v", replies)
+	}
+}
+
+func TestAnUploadIsNotAnsweredInAGuestChat(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	key := MakeRouteKey("telegram", guestTestGroup, nil)
+	in := messageFrom(guestTestGroup, guestTestOwner, 0, "Uploaded: 1 file")
+	in.Attachments = []c3types.Attachment{{Kind: "document", FileID: "up-" + strings.Repeat("a", 32)}}
+	if err := b.Queue.Append(queueRouteKey(key), in); err != nil {
+		t.Fatal(err)
+	}
+	b.evaluateNotices(key, true)
+	settleNotice(t, b, key)
+	if replies := ch.sendRepliesSnapshot(); len(replies) != 0 {
+		t.Fatalf("nobody wrote there, and C3 said %+v", replies)
+	}
+}
+
+func TestCommandAnswersOfAGuestChatGoToTheOwner(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	waiting := inboundOn(guestTestGroup, ptrI64Val(281), 1, "x")
+	if err := b.Queue.Append(queueRouteKey(MakeRouteKey("telegram", guestTestGroup, ptrI64Val(281))), waiting); err != nil {
+		t.Fatal(err)
+	}
+	host := NewBrokerHost(b, "telegram")
+	for _, topic := range []*int64{ptrI64Val(281), nil} {
+		for _, text := range []string{"/status", "/queue", "/queue c3", "/queue nosuch", "/drain", "/drain c3 1"} { // the last one moves it, in the second round
+			before := len(ch.sendRepliesSnapshot())
+			in := messageFrom(guestTestGroup, guestTestSecondOperator, 1, text)
+			in.TopicID = topic
+			if reply, isHandled := host.HandleCommand(in); !isHandled || reply != "" { // the channel would send it in the chat
+				t.Errorf("%q answered in the guest chat: %q, %v", text, reply, isHandled)
+				continue
+			}
+			waitUntil(t, text+" answered to the owner", func() bool {
+				return slices.ContainsFunc(ch.sendRepliesSnapshot()[before:], func(reply c3types.ReplyArgs) bool {
+					return reply.ChatID == guestTestOwner && reply.TopicID == nil && strings.HasPrefix(reply.Text, "About guest group main")
+				})
+			})
+		}
+	}
+	for _, reply := range ch.sendRepliesSnapshot() {
+		if reply.ChatID != guestTestOwner && reply.Text != guestHeldText {
+			t.Errorf("the guest chat read %q", reply.Text)
+		}
+	}
+}
+
+func TestAnOperatorWhoIsAlsoAGuestKeepsAnOwnersChat(t *testing.T) {
+	b, _ := guestChatBroker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.Guests["second"] = mappings.Guest{Name: "Second", TelegramUserID: guestTestSecondOperator}
+	})
+	if b.isGuestChat(MakeRouteKey("telegram", guestTestSecondOperator, nil)) || !b.isGuestChat(MakeRouteKey("telegram", guestTestAsha, nil)) {
+		t.Fatal("whose chat is a guest's is wrong")
+	}
+	if in := messageFrom(guestTestSecondOperator, guestTestSecondOperator, 1, "hi"); b.Gate(in) != GateAllow || in.Sender.Guest != "" {
+		t.Fatalf("gated as a guest: %+v", in.Sender)
+	}
+}
+
+func TestTheGuestChatsVoiceNoteSaysNothingOfTheQueue(t *testing.T) {
+	b, ch := guestBroker(t)
+	rc := &heldReadbackRecorder{readbackRecorderChannel: &readbackRecorderChannel{fakeChannel: ch}}
+	b.chMu.Lock()
+	b.channels["telegram"] = &channelRegistration{Channel: rc}
+	b.chMu.Unlock()
+	key := MakeRouteKey("telegram", guestTestGroup, nil)
+	if err := b.Queue.Append(queueRouteKey(key), messageFrom(guestTestGroup, guestTestAsha, 1, "hi")); err != nil {
+		t.Fatal(err)
+	}
+	w := &RouteWorker{key: key, broker: b}
+	w.echoReadback(messageFrom(guestTestGroup, guestTestAsha, 1, ""), "hello", "")
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(guestTestGroup) })
+	w.echoReadback(messageFrom(guestTestGroup, guestTestAsha, 1, ""), "hello", "")
+	if fmt.Sprint(rc.counts) != "[1 0]" {
+		t.Fatalf("held counts in the ordinary and the guest group = %v", rc.counts)
+	}
+}
+
+func TestAnOwnerWithoutAnEntryIsToldHeCountsAsAnOutsider(t *testing.T) {
+	b, _ := guestBroker(t)
+	stub := &Stub{CLI: "claude", ConnID: 1}
+	notice := func(chatID int64) string {
+		return b.withRouteSet(stub, ipc.AttachedMsg{OK: true, Channel: "telegram", ChatID: chatID}).Notice
+	}
+	var logged bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logged)
+	if b.AutoStartDMPairingIfEmpty(); notice(guestTestGroup) != "" || strings.Contains(logged.String(), noOperatorText) {
+		t.Fatal("told although there is an operator")
+	}
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.Allowlist.Users = nil })
+	if got := notice(guestTestGroup); got != noOperatorText {
+		t.Fatalf("attach says %q", got)
+	}
+	if b.AutoStartDMPairingIfEmpty(); strings.Count(logged.String(), noOperatorText) != 1 {
+		t.Fatalf("the start logged %s", logged.String())
+	}
+}
+
 func TestGuestCardsNoAndAStaleTapGiveNothing(t *testing.T) {
 	b, ch := guestChatBroker(t)
 	askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "add", Name: "Mary"})
@@ -178,9 +389,12 @@ func TestGuestCodeAndOperatorCodeStayApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !b.Pairing.AnyActive() {
+		t.Fatal("a guest's open code is not known as one")
+	}
 	dmCode, err := b.Pairing.StartDM()
-	if err != nil || dmCode == guestCode {
-		t.Fatalf("codes %q and %q, %v", guestCode, dmCode, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	b.Gate(messageFrom(601, 601, 1, dmCode))
 	b.Gate(messageFrom(602, 602, 2, guestCode))
@@ -197,6 +411,22 @@ func TestGuestCodeAndOperatorCodeStayApart(t *testing.T) {
 	}
 	if b.Gate(messageFrom(700, 700, 99, code)) != GateDrop {
 		t.Fatal("the code still works after too many wrong ones")
+	}
+}
+
+func TestNoTwoPrivateCodesAreTheSame(t *testing.T) {
+	p := newPairingState()
+	drawn := []string{"1111", "1111", "2222", "2222", "1111", "3333"}
+	p.draw = func() (string, error) {
+		code := drawn[0]
+		drawn = drawn[1:]
+		return code, nil
+	}
+	guests, _ := p.StartGuest("mary", "Mary")
+	operators, _ := p.StartDM()
+	second, _ := p.StartGuest("eve", "Eve")
+	if guests != "1111" || operators != "2222" || second != "3333" {
+		t.Fatalf("codes %s, %s and %s: one code would make its sender either of two people", guests, operators, second)
 	}
 }
 
@@ -302,15 +532,38 @@ func TestGuestChatNoticesGoToTheOwner(t *testing.T) {
 		before := len(ch.sendRepliesSnapshot())
 		send()
 		waitUntil(t, name, func() bool { return len(ch.sendRepliesSnapshot()) > before })
-		hasOwner := false
+		hasOwner, isConnectedSaid := false, false
 		for _, reply := range ch.sendRepliesSnapshot()[before:] {
 			hasOwner = hasOwner || reply.ChatID == guestTestOwner && strings.Contains(reply.Text, "guest group main › c3")
 			if reply.ChatID != guestTestOwner && reply.Text != guestConnectedText {
 				t.Errorf("%s: a guest chat was told %q", name, reply.Text)
 			}
+			isConnectedSaid = isConnectedSaid || reply.ChatID == guestTestGroup && reply.Text == guestConnectedText
 		}
 		if !hasOwner {
 			t.Errorf("%s: the owner was not told", name)
+		}
+		if isConnectedSaid != (name == "welcome" || name == "recovered") {
+			t.Errorf("%s: the guest chat read \"Connected.\": %v", name, isConnectedSaid)
+		}
+	}
+}
+
+// The welcome of a session that is not live yet is edited once it is; in a guest
+// chat that message is in another chat.
+func TestNoEditIsPlannedForAGuestChatsWelcome(t *testing.T) {
+	for _, isGuests := range []bool{false, true} {
+		b, _ := guestBroker(t)
+		if isGuests {
+			b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(guestTestGroup) })
+		}
+		key := MakeRouteKey("telegram", guestTestGroup, nil)
+		stub, _ := liveHolderFrames(t, b, key)
+		stub.AddRoute(key)
+		stub.SetRenderRoute(ipc.RenderQueueOnly, "test", false)
+		b.sendRecoverWelcome(stub, key, "main", 0)
+		if (stub.recoverWelcome == nil) != isGuests {
+			t.Errorf("guest group %v: planned edit = %+v", isGuests, stub.recoverWelcome)
 		}
 	}
 }

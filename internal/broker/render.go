@@ -3,6 +3,7 @@ package broker
 import (
 	"encoding/json"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -129,13 +130,17 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		version := b.notices.routes[key].heldVersion
 		b.notices.mu.Unlock()
 		rows, err := b.noticeSnapshot(key)
+		_, isHeld := b.Routes.Holder(key)
+		isForGuests := !isHeld && b.isGuestChat(key)
+		isSilent := b.isRemovedGuestChat(key, rows) ||
+			isForGuests && !slices.ContainsFunc(rows, func(row queue.TrackedInbound) bool { return !isUpload(row) }) // nobody there wrote
 		b.notices.mu.Lock()
 		r := b.notices.routes[key]
 		if r.heldVersion != version {
 			b.notices.mu.Unlock()
 			continue
 		}
-		if err != nil || len(rows) == 0 || r.readbacks > 0 || !hasHeldSource(key, rows) {
+		if err != nil || len(rows) == 0 || r.readbacks > 0 || !hasHeldSource(key, rows) || isSilent {
 			r.pending = false
 			b.notices.mu.Unlock()
 			return
@@ -164,7 +169,7 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		b.notices.mu.Unlock()
 		args := c3types.ReplyArgs{Channel: key.Channel, ChatID: key.ChatID,
 			TopicID: topicPointer(key), ReplyTo: heldReplySource(key, rows), Text: heldReplyText(key.Channel, len(rows))}
-		if _, isHeld := b.Routes.Holder(key); !isHeld && b.isGuestChat(key) {
+		if isForGuests {
 			args.Text = guestHeldText
 			err = b.sendInGuestChat(args)
 		} else {

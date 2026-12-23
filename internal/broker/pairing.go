@@ -100,6 +100,8 @@ type pairingState struct {
 	guests map[string]*PairWindow
 	// now overrides time.Now for tests. Nil = use real clock.
 	now func() time.Time
+	// draw makes a code for the private surface; tests override it.
+	draw func() (string, error)
 }
 
 // newPairingState returns an empty state with the real clock.
@@ -108,6 +110,7 @@ func newPairingState() *pairingState {
 		groups: map[int64]*PairWindow{},
 		guests: map[string]*PairWindow{},
 		now:    time.Now,
+		draw:   generateCode,
 	}
 }
 
@@ -145,7 +148,7 @@ func (p *pairingState) StartDM() (string, error) {
 // code alone decides there whether its sender becomes an operator or a guest.
 func (p *pairingState) privateCodeLocked() (string, error) {
 	for {
-		code, err := generateCode()
+		code, err := p.draw()
 		if err != nil {
 			return "", err
 		}
@@ -343,6 +346,11 @@ func (p *pairingState) AnyActive() bool {
 		return true
 	}
 	for _, w := range p.groups {
+		if w.IsActive(now) {
+			return true
+		}
+	}
+	for _, w := range p.guests {
 		if w.IsActive(now) {
 			return true
 		}
@@ -566,6 +574,9 @@ func (b *Broker) AutoStartDMPairingIfEmpty() string {
 	mf := b.Mappings()
 	if len(mf.AllowlistOrEmpty().Users) > 0 {
 		return ""
+	}
+	if len(mf.AllowlistOrEmpty().Groups) > 0 {
+		log.Print(noOperatorText)
 	}
 	code, err := b.Pairing.StartDM()
 	if err != nil {

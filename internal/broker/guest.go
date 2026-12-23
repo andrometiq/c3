@@ -15,12 +15,15 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/queue"
 )
 
 // A guest chat is a guest's private chat or a group paired with --guests. Of
-// C3's own lines it shows only guestConnectedText and guestHeldText; the rest
-// (prompts, notices) goes to the owner's private chat, because it carries
-// commands, folders and other projects.
+// C3's own lines it shows only guestConnectedText, guestHeldText and what
+// answers a message there: the transcript of a voice note, or that it failed,
+// and guestWaitText. The rest (prompts, notices, the answers to commands) goes
+// to the owner's private chat, because it carries commands, folders and other
+// projects.
 
 const (
 	guestConnectedText = "Connected."
@@ -99,7 +102,7 @@ func (b *Broker) sendNotice(args c3types.ReplyArgs) (int64, error) {
 	return ch.SendReply(args)
 }
 
-// sendInGuestChat sends one of the two lines a guest chat may see.
+// sendInGuestChat sends one of the lines a guest chat may see.
 func (b *Broker) sendInGuestChat(args c3types.ReplyArgs) error {
 	ch, err := b.Channel(args.Channel)
 	if err == nil {
@@ -258,11 +261,20 @@ func (b *Broker) askToAddGuest(name string) (string, error) {
 	if err := mappings.ValidateGuest(key, mappings.Guest{Name: name}); err != nil {
 		return "", err
 	}
-	if _, isTaken := b.Mappings().Guests[key]; isTaken {
-		return "", fmt.Errorf("there is a guest %q already; `c3-broker guest remove %s` first, or take another name", key, key)
+	isTaken := func() error {
+		if taken, ok := guestKey(b.Mappings(), key); ok {
+			return fmt.Errorf("there is a guest %q already; `c3-broker guest remove %s` first, or take another name", taken, taken)
+		}
+		return nil
+	}
+	if err := isTaken(); err != nil {
+		return "", err
 	}
 	err := b.postOwnerCard("👤 Let "+name+" write to this bot as a guest?\n\n"+
 		"Sessions read a guest's messages with a mark. A guest can't approve anything or use C3's commands.", func() string {
+		if err := isTaken(); err != nil { // by the code of another card
+			return "Nothing to do: " + err.Error()
+		}
 		code, err := b.Pairing.StartGuest(key, name)
 		if err != nil {
 			return "Allowed, but no code could be made: " + err.Error()
@@ -319,19 +331,42 @@ func (b *Broker) listGuests() string {
 	return strings.Join(lines, "\n")
 }
 
+// guestKey finds the key of a guest in any case: C3 writes them small, but a
+// person may not have.
+func guestKey(mf *mappings.MappingsFile, key string) (string, bool) {
+	if _, ok := mf.Guests[key]; ok {
+		return key, true
+	}
+	for existing := range mf.Guests {
+		if strings.EqualFold(existing, key) {
+			return existing, true
+		}
+	}
+	return "", false
+}
+
 // removeGuest takes a guest's key or a guest group's chat id. What they wrote
 // before stays queued, and marked.
 func (b *Broker) removeGuest(which string) (string, error) {
-	key := strings.ToLower(strings.Join(strings.Fields(which), "-"))
-	isFound := b.Pairing.ClearGuest(key) // a code already given out
+	key := strings.Join(strings.Fields(which), "-")
+	isFound := b.Pairing.ClearGuest(strings.ToLower(key)) // a code already given out
+	more := ""
 	b.mutateMappings(func(mf *mappings.MappingsFile) {
-		if _, ok := mf.Guests[key]; ok {
-			delete(mf.Guests, key)
-			isFound = true
+		if existing, ok := guestKey(mf, key); ok {
+			delete(mf.Guests, existing)
+			key, isFound = existing, true
+			var groups []string
+			for _, chatID := range mf.AllowlistOrEmpty().Groups {
+				groups = append(groups, b.groupName(chatID))
+			}
+			if len(groups) > 0 {
+				more = " Where they are in a paired group (" + strings.Join(groups, ", ") + ") they can still write, now without a name. To stop that, take them out of the group in Telegram."
+			}
 		}
 		for _, chatID := range mf.AllowlistOrEmpty().GuestGroups {
 			if formatInt64(chatID) == key && mf.RemoveAllowedGroup(chatID) {
 				isFound = true
+				more = " C3 no longer reads that group."
 			}
 		}
 	})
@@ -341,7 +376,7 @@ func (b *Broker) removeGuest(which string) (string, error) {
 	if err := b.SaveMappings(); err != nil {
 		return "", fmt.Errorf("removed until C3 restarts, but mappings.json could not be saved: %w", err)
 	}
-	return "Removed " + key + ".", nil
+	return "Removed " + key + "." + more, nil
 }
 
 // acceptGuestPair finalizes a consumed guest window: whoever sent the code is
@@ -349,7 +384,7 @@ func (b *Broker) removeGuest(which string) (string, error) {
 func (b *Broker) acceptGuestPair(sender c3types.Sender, window *PairWindow) {
 	isAdded := false
 	b.mutateMappings(func(mf *mappings.MappingsFile) {
-		if _, isTaken := mf.Guests[window.GuestKey]; isTaken || sender.UserID == 0 {
+		if _, isTaken := guestKey(mf, window.GuestKey); isTaken || sender.UserID == 0 {
 			return
 		}
 		if mf.Guests == nil {
@@ -358,8 +393,13 @@ func (b *Broker) acceptGuestPair(sender c3types.Sender, window *PairWindow) {
 		mf.Guests[window.GuestKey] = mappings.Guest{Name: window.GuestName, TelegramUserID: sender.UserID}
 		isAdded = true
 	})
+	who := "id " + formatInt64(sender.UserID)
+	if sender.Username != "" {
+		who = "@" + sender.Username + ", " + who
+	}
 	if !isAdded {
 		log.Printf("pairing: guest %s NOT added: the name was taken meanwhile", window.GuestKey)
+		b.tellOwner("👤 " + window.GuestName + " (" + who + ") sent the code and was NOT added: there is a guest with that name already.")
 		return
 	}
 	if err := b.SaveMappings(); err != nil {
@@ -367,21 +407,36 @@ func (b *Broker) acceptGuestPair(sender c3types.Sender, window *PairWindow) {
 	} else {
 		log.Printf("pairing: guest %s user=%d ACCEPTED; persisted", window.GuestKey, sender.UserID)
 	}
-	who := "id " + formatInt64(sender.UserID)
-	if sender.Username != "" {
-		who = "@" + sender.Username + ", " + who
+	b.tellOwner("👤 " + window.GuestName + " is a guest now (" + who + "). Not the right person? c3-broker guest remove " + window.GuestKey)
+}
+
+// tellOwner sends a line to the owner's private chat, if there is one, without
+// holding up its caller: Gate runs on the channel's poll loop.
+func (b *Broker) tellOwner(text string) {
+	owner, ok := b.ownerChat()
+	if !ok {
+		return
 	}
-	go func() { // Gate runs on the channel's poll loop
-		defer recoverGoroutine("guest added notice")
-		owner, ok := b.ownerChat()
-		if !ok {
-			return
-		}
-		if _, err := b.sendNotice(c3types.ReplyArgs{Channel: owner.Channel, ChatID: owner.ChatID, Markup: c3types.MarkupNone,
-			Text: "👤 " + window.GuestName + " is a guest now (" + who + "). Not the right person? c3-broker guest remove " + window.GuestKey}); err != nil {
-			log.Printf("guest added notice: %v", err)
-		}
-	}()
+	go b.sendNoticeOrLog(c3types.ReplyArgs{Channel: owner.Channel, ChatID: owner.ChatID, Text: text, Markup: c3types.MarkupNone})
+}
+
+func (b *Broker) sendNoticeOrLog(args c3types.ReplyArgs) {
+	defer recoverGoroutine("notice")
+	if _, err := b.sendNotice(args); err != nil {
+		log.Printf("notice to chat=%d failed: %v", args.ChatID, err)
+	}
+}
+
+// isRemovedGuestChat: the private chat of somebody who was a guest when they
+// wrote what waits there. C3 is silent to them again, as to any stranger.
+func (b *Broker) isRemovedGuestChat(key RouteKey, rows []queue.TrackedInbound) bool {
+	return key.Channel == "telegram" && key.ChatID > 0 && !b.Mappings().IsUserAllowed(key.ChatID) && !b.isGuestChat(key) &&
+		slices.ContainsFunc(rows, func(row queue.TrackedInbound) bool { return row.Inbound.Sender.Guest != "" })
+}
+
+// isUpload reports the message C3 writes for files sent through an upload link.
+func isUpload(row queue.TrackedInbound) bool {
+	return len(row.Inbound.Attachments) > 0 && uploadFileID.MatchString(row.Inbound.Attachments[0].FileID)
 }
 
 // aboutHTML is promptChat's about line on an approval card.
@@ -391,3 +446,6 @@ func aboutHTML(about string) string {
 	}
 	return "\n" + html.EscapeString(about)
 }
+
+// noOperatorText is for whoever runs C3 with nobody on allowlist.users.
+const noOperatorText = "Nobody is on allowlist.users in mappings.json, so C3 takes everybody in a paired group for an outsider, the owner too: no commands, taps or approvals. `c3-broker pair` puts you on it."

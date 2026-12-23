@@ -58,6 +58,16 @@ func (h *BrokerHost) HandleCommand(in *c3types.Inbound) (string, bool) {
 	if j := strings.IndexByte(cmd, '@'); j >= 0 {
 		cmd = cmd[:j]
 	}
+	reply, handled := h.runCommand(in, cmd, rest)
+	if reply != "" && h.broker.isGuestChat(MakeRouteKey(in.Channel, in.ChatID, in.TopicID)) {
+		// The channel would post it in the chat, and it names other projects.
+		go h.broker.sendNoticeOrLog(c3types.ReplyArgs{Channel: in.Channel, ChatID: in.ChatID, TopicID: copyTopicPtr(in.TopicID), Text: reply, Markup: c3types.MarkupNone})
+		reply = ""
+	}
+	return reply, handled
+}
+
+func (h *BrokerHost) runCommand(in *c3types.Inbound, cmd, rest string) (string, bool) {
 	switch {
 	case strings.EqualFold(cmd, "/status"):
 		if rest != "" {
@@ -71,10 +81,8 @@ func (h *BrokerHost) HandleCommand(in *c3types.Inbound) (string, bool) {
 			} else {
 				args.Text = h.broker.statusGlobal()
 			}
-			if ch, err := h.broker.Channel(args.Channel); err == nil {
-				if _, err := ch.SendReply(args); err != nil {
-					log.Printf("status reply failed: %v", err)
-				}
+			if _, err := h.broker.sendNotice(args); err != nil {
+				log.Printf("status reply failed: %v", err)
 			}
 		}()
 		return "", true

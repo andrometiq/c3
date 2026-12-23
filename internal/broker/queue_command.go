@@ -503,8 +503,7 @@ func (b *Broker) queueCommand(in *c3types.Inbound, rest string) (string, bool) {
 	if rej != "" {
 		return rej, true
 	}
-	ch, cerr := b.Channel(in.Channel)
-	if cerr != nil {
+	if _, cerr := b.Channel(in.Channel); cerr != nil {
 		return "⚠️ channel unavailable: " + cerr.Error(), true
 	}
 	// MarkupNone (security): the page interpolates attacker-controlled message
@@ -517,7 +516,7 @@ func (b *Broker) queueCommand(in *c3types.Inbound, rest string) (string, bool) {
 	go func() {
 		defer recoverGoroutine("broker.queueCommand.peek")
 		reply.Text = b.peekAndRenderQueue(ref, start)
-		if _, serr := ch.SendReply(reply); serr != nil {
+		if _, serr := b.sendNotice(reply); serr != nil {
 			log.Printf("queue peek reply send failed chat=%d: %v", reply.ChatID, serr)
 		}
 	}()
@@ -732,8 +731,7 @@ func (b *Broker) drainCommand(in *c3types.Inbound, rest string) (string, bool) {
 	if src.bySerial && (p.sel.Kind == SelectAll || src.key.ChatID != dst.key.ChatID) {
 		return fmt.Sprintf("⚠️ serial %s = «%s» — an all/cross-chat drain must name the source to confirm: /drain %s …", p.src.text, src.name, cmdNameToken(src.name)), true
 	}
-	ch, cerr := b.Channel(in.Channel)
-	if cerr != nil {
+	if _, cerr := b.Channel(in.Channel); cerr != nil {
 		return "⚠️ channel unavailable: " + cerr.Error(), true
 	}
 	spec := DrainSpec{Source: src.key, Target: dst.key, SourceName: src.name, TargetName: dst.name, Selector: p.sel}
@@ -747,7 +745,7 @@ func (b *Broker) drainCommand(in *c3types.Inbound, rest string) (string, bool) {
 		defer recoverGoroutine("broker.drainCommand")
 		res, derr := b.Drain(spec)
 		reply.Text = renderDrainReply(res, derr)
-		if _, serr := ch.SendReply(reply); serr != nil {
+		if _, serr := b.sendNotice(reply); serr != nil {
 			log.Printf("drain command reply send failed chat=%d topic=%s: %v", reply.ChatID, TopicPtrStr(reply.TopicID), serr)
 		}
 	}()

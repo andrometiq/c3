@@ -24,16 +24,11 @@ item when it lands and add the commit.
 
 ## 0. Guest access (the owner's priority)
 
-Today the only way to let someone message the bot is the allowlist, and everyone on it is a full
-operator: they can answer any session's permission prompts, run `/status`, `/queue` and `/drain`,
-see broker notices, and get every command C3 adds later. Build a guest role before giving anyone
-else access:
-- The maintainer defines what a guest may do (commands, chats, which sessions they reach, notices,
-  prompts), default deny: a new command is operator-only until the guest policy grants it.
-- Every inbound from a guest is marked as a guest's, in the line the session reads and in the MCP
-  data, so the agent treats it as an outside person, never as the owner's instruction.
-- Design first (roles, where the policy lives in `mappings.json`, how each command and inbound kind
-  checks it, tests), record the ruling in `DECISIONS.md`, then build.
+Built and unreleased (`DECISIONS.md` D050, `docs/USAGE.md` "Guests"): operators and guests with
+default deny, a mark on every guest's message, guests by name, and groups for guests whose prompts and
+notices go to the owner's private chat. Left:
+- A session can't attach to a guest's private chat yet; what they write there waits.
+- A check with real accounts on Telegram, and with each harness reading a guest's message.
 
 ## 1. Ship boards as a release
 

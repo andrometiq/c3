@@ -82,7 +82,7 @@ func TestGuestGatePerKindAndRole(t *testing.T) {
 		} {
 			b, _ := guestBroker(t)
 			in := messageFrom(c.chat, c.sender, 1, "hello")
-			in.Kind = k.kind
+			in.Kind, in.Sender.Guest = k.kind, "not the gate's"
 			if got := b.Gate(in); got != c.want {
 				t.Errorf("kind %q, %s: gate = %v, want %v", k.kind, c.who, got, c.want)
 			} else if got == GateAllow && in.Sender.Guest != c.guest {
@@ -135,32 +135,98 @@ func TestGuestCommandsAreSilentAndStayFromTheAgent(t *testing.T) {
 
 func TestGuestMessagesAreLimitedPerMinute(t *testing.T) {
 	b, ch := guestBroker(t)
-	now := time.Date(2026, 5, 18, 12, 0, 0, 0, time.UTC)
-	b.guestLimit.now = func() time.Time { return now }
+	minute := time.Date(2026, 5, 18, 12, 0, 0, 0, time.UTC)
+	sent := func(user, id int64, at time.Time) *c3types.Inbound {
+		in := messageFrom(guestTestGroup, user, id, "x")
+		in.Timestamp = at
+		return in
+	}
 	for i := int64(1); i <= guestMessagesPerMinute; i++ {
-		if got := b.Gate(messageFrom(guestTestGroup, guestTestAsha, i, "x")); got != GateAllow {
+		if got := b.Gate(sent(guestTestAsha, i, minute.Add(time.Duration(i)*time.Second))); got != GateAllow {
 			t.Fatalf("message %d = %v", i, got)
 		}
 	}
 	for i := int64(0); i < 3; i++ {
-		if got := b.Gate(messageFrom(guestTestGroup, guestTestAsha, 100+i, "x")); got != GateDrop {
-			t.Fatalf("message over the limit = %v", got)
+		for range 2 { // the second time it is the same message again
+			if got := b.Gate(sent(guestTestAsha, 100+i, minute.Add(50*time.Second))); got != GateDrop {
+				t.Fatalf("message over the limit = %v", got)
+			}
 		}
 	}
 	waitUntil(t, "the one reply", func() bool { return len(ch.sendRepliesSnapshot()) == 1 })
 	if reply := ch.sendRepliesSnapshot()[0]; reply.ReplyTo == nil || *reply.ReplyTo != 100 || !strings.Contains(reply.Text, "wait a minute") {
 		t.Fatalf("reply = %+v", reply)
 	}
-	if b.Gate(messageFrom(guestTestGroup, guestTestMember, 200, "x")) != GateAllow || b.Gate(messageFrom(guestTestGroup, guestTestOwner, 201, "x")) != GateAllow {
+	if b.Gate(sent(guestTestMember, 200, minute)) != GateAllow || b.Gate(sent(guestTestOwner, 201, minute)) != GateAllow {
 		t.Fatal("one guest's limit stopped somebody else")
 	}
-	now = now.Add(time.Minute)
-	if b.Gate(messageFrom(guestTestGroup, guestTestAsha, 300, "x")) != GateAllow {
-		t.Fatal("the limit did not end after a minute")
+	if b.Gate(sent(guestTestAsha, 300, minute.Add(time.Minute))) != GateAllow {
+		t.Fatal("the limit did not end with the minute")
 	}
 	if got := len(ch.sendRepliesSnapshot()); got != 1 {
 		t.Fatalf("%d replies, want 1 a minute", got)
 	}
+}
+
+func TestGuestLimitCountsAMessageOnce(t *testing.T) { // one that could not be stored comes again
+	b, _ := guestBroker(t)
+	minute := time.Date(2026, 5, 18, 12, 0, 0, 0, time.UTC)
+	gate := func(chat, id int64) GateDecision {
+		in := messageFrom(chat, guestTestAsha, id, "x")
+		in.Timestamp = minute
+		return b.Gate(in)
+	}
+	for i := 1; i <= 2*guestMessagesPerMinute; i++ {
+		if got := gate(guestTestGroup, 9); got != GateAllow {
+			t.Fatalf("pass %d of the same message = %v", i, got)
+		}
+	}
+	for id := int64(9); id < 9+guestMessagesPerMinute-1; id++ { // the same id in another chat is another message
+		if got := gate(guestTestAsha, id); got != GateAllow {
+			t.Fatalf("message %d after one in the group = %v", id-8, got)
+		}
+	}
+	if gate(guestTestAsha, 50) != GateDrop || gate(guestTestGroup, 9) != GateAllow {
+		t.Fatal("over the limit: want a new message dropped and the first one still let in")
+	}
+}
+
+func TestGuestLimitGoesByWhenAMessageWasSent(t *testing.T) { // a backlog after downtime
+	b, _ := guestBroker(t)
+	for i := int64(0); i < 25; i++ {
+		in := messageFrom(guestTestGroup, guestTestAsha, 100+i, "x")
+		in.Timestamp = time.Now().Add(time.Duration(i-25) * time.Hour)
+		if got := b.Gate(in); got != GateAllow {
+			t.Fatalf("message %d, sent an hour after the one before = %v", i+1, got)
+		}
+	}
+}
+
+func TestGuestLimitDoesNotCountEdits(t *testing.T) {
+	b, ch := guestBroker(t)
+	minute := time.Date(2026, 5, 18, 12, 0, 0, 0, time.UTC)
+	gate := func(id int64, isEdit bool) GateDecision {
+		in := messageFrom(guestTestGroup, guestTestAsha, id, "x")
+		in.Timestamp, in.Edited = minute, isEdit // an edit keeps the time of the message
+		return b.Gate(in)
+	}
+	for id := int64(1); id <= 30; id++ { // of messages from before C3 started
+		if got := gate(id, true); got != GateAllow {
+			t.Fatalf("edit %d = %v", id, got)
+		}
+	}
+	for id := int64(101); id <= 100+guestMessagesPerMinute; id++ {
+		if got := gate(id, false); got != GateAllow {
+			t.Fatalf("message %d after the edits = %v", id-100, got)
+		}
+	}
+	if gate(101, true) != GateAllow {
+		t.Fatal("the edit of a message that passed was dropped")
+	}
+	if gate(200, false) != GateDrop || gate(200, true) != GateDrop {
+		t.Fatal("an edit brought a message over the limit in")
+	}
+	waitUntil(t, "the one reply", func() bool { return len(ch.sendRepliesSnapshot()) == 1 })
 }
 
 const fakeBotUserID int64 = 777

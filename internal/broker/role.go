@@ -2,6 +2,7 @@ package broker
 
 import (
 	"log"
+	"maps"
 	"sync"
 	"time"
 
@@ -96,41 +97,55 @@ const (
 	guestWaitText          = "Please wait a minute: too many messages at once. This one was not passed on."
 )
 
-// guestLimiter counts each guest's messages by the minute.
+// guestLimiter counts what each guest sends in a minute, by the time Telegram
+// gives a message and not by when it gets here: after a pause many come at
+// once, and one that C3 could not store comes again and again.
 type guestLimiter struct {
 	mu      sync.Mutex
-	now     func() time.Time // nil: time.Now
-	minutes map[int64]guestMinute
+	minutes map[guestMinute]*guestCount
 }
 
-type guestMinute struct {
-	start time.Time
-	count int
+type guestMinute struct{ userID, minute int64 }
+
+type guestCount struct {
+	passed   map[guestMessage]bool
+	isOver   bool
+	lastSeen time.Time // by C3's own clock
 }
 
-// take counts one message and returns how many the guest sent this minute.
-func (l *guestLimiter) take(userID int64) int {
+type guestMessage struct{ chatID, messageID int64 }
+
+// take says whether a guest's message may pass, and whether it is the first of
+// its minute that may not. A message gets the same answer each time it comes.
+func (l *guestLimiter) take(in *c3types.Inbound) (isAllowed, isFirstOver bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	if l.now != nil {
-		now = l.now()
+	maps.DeleteFunc(l.minutes, func(_ guestMinute, count *guestCount) bool { return now.Sub(count.lastSeen) > time.Minute })
+	key := guestMinute{in.Sender.UserID, in.Timestamp.Unix() / 60}
+	message := guestMessage{in.ChatID, in.MessageID}
+	count := l.minutes[key]
+	if in.Edited { // no new message: it goes the way the message went
+		return count == nil || !count.isOver || count.passed[message], false
 	}
-	for id, minute := range l.minutes {
-		if now.Sub(minute.start) >= time.Minute {
-			delete(l.minutes, id)
+	if count == nil {
+		if l.minutes == nil {
+			l.minutes = map[guestMinute]*guestCount{}
 		}
+		count = &guestCount{passed: map[guestMessage]bool{}}
+		l.minutes[key] = count
 	}
-	if l.minutes == nil {
-		l.minutes = map[int64]guestMinute{}
+	count.lastSeen = now
+	if count.passed[message] {
+		return true, false
 	}
-	minute, ok := l.minutes[userID]
-	if !ok {
-		minute.start = now
+	if len(count.passed) < guestMessagesPerMinute {
+		count.passed[message] = true
+		return true, false
 	}
-	minute.count++
-	l.minutes[userID] = minute
-	return minute.count
+	isFirstOver = !count.isOver
+	count.isOver = true
+	return false, isFirstOver
 }
 
 // gateGuest decides on what came from a guest where they may write.
@@ -139,19 +154,15 @@ func (b *Broker) gateGuest(in *c3types.Inbound) GateDecision {
 		return GateDrop // a tap or a reaction must not read as the owner's yes
 	}
 	in.Sender.Guest = guestID(b.Mappings(), in.Sender)
-	count := b.guestLimit.take(in.Sender.UserID)
-	if count <= guestMessagesPerMinute {
+	isAllowed, isFirstOver := b.guestLimit.take(in)
+	if isAllowed {
 		return GateAllow
 	}
-	if count == guestMessagesPerMinute+1 {
+	if isFirstOver {
 		args := c3types.ReplyArgs{Channel: in.Channel, ChatID: in.ChatID, TopicID: copyTopicPtr(in.TopicID), ReplyTo: &in.MessageID, Text: guestWaitText, Markup: c3types.MarkupNone}
 		go func() { // the send must not hold up the channel's poll loop
 			defer recoverGoroutine("guest wait notice")
-			ch, err := b.Channel(args.Channel)
-			if err == nil {
-				_, err = ch.SendReply(args)
-			}
-			if err != nil {
+			if err := b.sendInGuestChat(args); err != nil {
 				log.Printf("guest wait notice chan=%s chat=%d: %v", args.Channel, args.ChatID, err)
 			}
 		}()

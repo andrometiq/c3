@@ -460,6 +460,7 @@ func TestUploadForAGuestChatIsToldInTheOwnersChatAndQueued(t *testing.T) {
 	keeper := newFakeUploads(uploadTopicRoute())
 	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(uploadTopicRoute().ChatID) })
 	b.sweepUploads(keeper)
+	settleNotice(t, b, uploadTopic)
 	if replies := telegram.sendRepliesSnapshot(); len(replies) != 1 || replies[0].ChatID != 42 || !strings.Contains(replies[0].Text, "Site photos.zip") {
 		t.Fatalf("replies = %+v, want one to the owner", replies)
 	}

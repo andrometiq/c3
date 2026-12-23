@@ -1845,13 +1845,7 @@ func TestBrokerSocketOwnerOnly(t *testing.T) {
 // A guest chat's session asks on the owner's private chat: the card is there,
 // and only a tap there counts.
 func TestAutoCardOfAGuestChatGoesToTheOwner(t *testing.T) {
-	f := newAutoFixture(t)
-	f.b.mutateMappings(func(mf *mappings.MappingsFile) {
-		telegram := mf.Channels["telegram"]
-		telegram.MasterUserID = testOperatorUID
-		mf.Channels["telegram"] = telegram
-		mf.AddGuestGroup(f.route.ChatID)
-	})
+	f := newGuestAutoFixture(t)
 	f.startHook(t, f.req)
 	r := f.postedCard(t)
 	card := f.ch.cards()[0]
@@ -1867,4 +1861,28 @@ func TestAutoCardOfAGuestChatGoesToTheOwner(t *testing.T) {
 	if got := f.state(r); got != autoApproved {
 		t.Fatalf("the owner's tap made it %s", got)
 	}
+}
+
+func TestARestartTellsAGuestChatsCardAtTheOwners(t *testing.T) {
+	f := newGuestAutoFixture(t)
+	f.startHook(t, f.req)
+	f.postedCard(t)
+	f.b.cancelRestartPromptsWithin(3 * time.Second)
+	edits := f.ch.editCallsSnapshot()
+	if len(edits) != 1 || edits[0].ChatID != testOperatorUID {
+		t.Fatalf("edits = %+v", edits)
+	}
+}
+
+// newGuestAutoFixture is newAutoFixture for a session on a guest group.
+func newGuestAutoFixture(t *testing.T) *autoFixture {
+	t.Helper()
+	f := newAutoFixture(t)
+	f.b.mutateMappings(func(mf *mappings.MappingsFile) {
+		telegram := mf.Channels["telegram"]
+		telegram.MasterUserID = testOperatorUID
+		mf.Channels["telegram"] = telegram
+		mf.AddGuestGroup(f.route.ChatID)
+	})
+	return f
 }

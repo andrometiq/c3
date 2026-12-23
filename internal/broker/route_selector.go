@@ -210,6 +210,8 @@ func (b *Broker) withRouteSet(stub *Stub, msg ipc.AttachedMsg) ipc.AttachedMsg {
 	}
 	if key := MakeRouteKey(msg.Channel, msg.ChatID, msg.TopicID); msg.OK && b.isGuestChat(key) {
 		msg.Notice = b.guestAttachNotice(key)
+	} else if msg.OK && key.Channel == "telegram" && b.Mappings().IsGroupAllowed(key.ChatID) && len(b.Mappings().AllowlistOrEmpty().Users) == 0 {
+		msg.Notice = noOperatorText
 	}
 	msg.Routes = routes
 	msg.Output = output
