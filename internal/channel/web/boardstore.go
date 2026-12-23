@@ -90,6 +90,10 @@ type boardLogEntry struct {
 	ReplyTo int64     `json:"reply_to"`
 	From    string    `json:"from"`
 	Rev     int64     `json:"rev,omitempty"`
+	// BackTo is the earlier version a page line is a copy of, when the owner
+	// went back to it. It is only here: an older broker, which reads a log line
+	// with fields it doesn't know, refuses a board.json with one.
+	BackTo int64 `json:"back_to,omitempty"`
 	// A voice act's part of a longer recording (0 for a whole one), whether
 	// more parts follow it, and the shell's id for the recording, if any.
 	// C3's voice_ended line carries the part it ended after as Segment.

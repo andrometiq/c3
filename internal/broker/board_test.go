@@ -279,8 +279,9 @@ func TestBoardAttachBindsTheBoardToTheCallingSession(t *testing.T) {
 		t.Fatalf("attach result=%+v", attached)
 	}
 	for _, want := range []string{board.Link, `reply channel="board:plan"`, "[board plan · <part> · msg N]", "Approved your message M", "never their word for a push", testStarterHTML,
-		"and no text, a caption at most: a reply with text and a file splits, and reply_to rides only the first part",
-		`reply_to set to the approve line's own id, the N in its "[board plan · <part> · msg N]" header, not the M it approves`} {
+		"and no text, only a short caption saying what changed (it names that version in the page's history): a reply with text and a file splits, and reply_to rides only the first part",
+		`reply_to set to the approve line's own id, the N in its "[board plan · <part> · msg N]" header, not the M it approves`,
+		`"[board plan] The owner put the page back to version V (now version W)…" under a line is C3's`} {
 		if !strings.Contains(attached.Notice, want) {
 			t.Errorf("attach notice lacks %q:\n%s", want, attached.Notice)
 		}
@@ -1464,6 +1465,20 @@ func TestVoiceRevisionInboundPreservesBoardPencilContext(t *testing.T) {
 	}
 	if tgRev.ReplyTo == nil || tgRev.ReplyTo.MessageID != 3 {
 		t.Fatalf("telegram voice revision ReplyTo=%+v, want 3", tgRev.ReplyTo)
+	}
+}
+
+// C3's note about a page the owner put back stays on a spoken line's transcript
+// row, which is still known as one.
+func TestVoiceRevisionKeepsTheNoteAboutAPagePutBack(t *testing.T) {
+	line := "[board site · 1 · msg 7] Voice note:\n[board site] " + channel.BoardPutBackPrefix + "4 (now version 9). Your file is out of date."
+	source := c3types.Inbound{Channel: channel.BoardChannelName, ChatID: 1, MessageID: 7, Text: line + "\n" + voicePendingText("voice-file-1")}
+	revision := voiceRevisionInbound(source, 7, "[Transcribed voice]: and now?")
+	if want := line + "\n[transcript update for voice message 7]\n[Transcribed voice]: and now?"; revision.Text != want {
+		t.Fatalf("revision text=\n%s\nwant:\n%s", revision.Text, want)
+	}
+	if !isBoardTranscriptRevision(revision) {
+		t.Fatal("the revision is taken for a new line, so its photo would be mirrored twice")
 	}
 }
 

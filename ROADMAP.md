@@ -118,8 +118,9 @@ the agent in.
   (2026-12-07). Today a TLS listener binds only loopback or a tailnet address, so it needs the tunnel wiring and a
   security pass on everything reachable before sign-in. C3 refuses to serve boards or the web chat on an
   unauthenticated public link.
-- Board page history on the board's screen: C3 keeps every version of a page and lists them
-  (`GET /board/<name>/history`); the shell doesn't show them yet.
+- Board page history on the board's screen: C3 keeps every version of a page, lists them
+  and can put one back (`docs/BOARD.md`, Going back); the shell has no screen for it yet. With it, "settled"
+  marks must follow the page back.
 - Reply options beyond buttons: polls (multi-select, open answers) and rich text are available on
   Telegram but agents reach only for buttons. Research which form fits which kind of question, teach
   it in the MCP instructions, and refine from how agents actually use it.

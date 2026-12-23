@@ -44,6 +44,7 @@ func (c *Channel) routes() http.Handler {
 	mux.HandleFunc("GET /board/{name}/state", c.handleBoardState)
 	mux.HandleFunc("GET /board/{name}/page", c.handleBoardPage)
 	mux.HandleFunc("GET /board/{name}/history", c.handleBoardHistory)
+	mux.HandleFunc("POST /board/{name}/restore", c.handleBoardRestore)
 	mux.HandleFunc("GET /board/{name}/events", c.handleBoardEvents)
 	mux.HandleFunc("POST /board/{name}/act", c.handleBoardAct)
 	mux.HandleFunc("POST /board/{name}/file", c.handleBoardFile)

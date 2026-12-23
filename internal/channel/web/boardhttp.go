@@ -1149,6 +1149,7 @@ var (
 	errBoardRef  = errors.New("board: ref names no message of the session on this board")
 	errBoardRate = errors.New("board: too many acts this minute")
 	errCropTaken = errors.New("board: the selection has its crop, or a command answered it first")
+	errPageMoved = errors.New("board: the page changed since the owner looked")
 )
 
 // boardInbound is acceptInbound's route for one board: its own records (never
@@ -1164,6 +1165,7 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 		},
 		line: func(inbound *c3types.Inbound) {
 			inbound.Text = boardLine(name, act, inbound.MessageID)
+			_ = c.board.withBoard(number, func(board *boardState) error { inbound.Text += c.board.putBackLine(board); return nil })
 			if act.Ref > 0 {
 				inbound.ReplyTo = &c3types.ReplyContext{MessageID: act.Ref}
 			}
@@ -1588,6 +1590,8 @@ func boardStoreErrorInfo(err error) (int, string, string) {
 		return http.StatusTooManyRequests, "rate", "rate_limit"
 	case errors.Is(err, errCropTaken):
 		return http.StatusConflict, "conflict", "crop_taken"
+	case errors.Is(err, errPageMoved):
+		return http.StatusConflict, "conflict", "page_moved"
 	case errors.Is(err, errBoardsStopped):
 		return http.StatusServiceUnavailable, "offline", "boards_stopped"
 	default:

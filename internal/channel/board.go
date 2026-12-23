@@ -19,6 +19,10 @@ const (
 	BoardActsPerMinute     = 30 // per board, the owner's own acts
 	BoardPageActsPerMinute = 30 // per board, the acts the page's script sends, counted apart from the owner's
 	BoardLogHistoryEntries = 500
+
+	// BoardPutBackPrefix starts C3's words to the session after the owner went
+	// back to an earlier page; on a line, "[board <name>] " comes before it.
+	BoardPutBackPrefix = "The owner put the page back to version "
 )
 
 var (

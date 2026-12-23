@@ -3,18 +3,24 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
-## D048: Every version of a board's page is kept, whole
+## D048: Every version of a board's page is kept, whole, and the owner can go back
 
 **Date:** 2026-12-23
 
 **Decision:** C3 keeps every page version as its own file and deletes none; this
 replaces D043's last five, and its diff history. The version list is read from
-the board's log, so it says what each version answered.
+the board's log, so it says what each version answered. Going back to a version
+copies it on top as a new one, and only the owner can. What was said and
+approved never goes back. The session hears of it on the owner's next line, and
+a page it sent before it could know is refused once.
 
 **Why:** what a diff history was wanted for is that nothing is lost and any
 version can be seen. Whole files give that at about 100 KB a page, survive a
 damaged neighbour, and the agent can copy one. A diff chain adds code and a way
-to lose every later version after one bad link. A limit for boards that programs
+to lose every later version after one bad link. Rewriting history would make a
+wrong undo final. A line to the session at once would cost a turn with nothing to
+do (as D047 has it for selections), and without the refusal its next page would
+silently bring back what the owner just undid. A limit for boards that programs
 update by themselves is an open question.
 
 ## D047: Magic Link: a board as a live page the owner changes by pointing

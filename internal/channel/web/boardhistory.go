@@ -2,13 +2,19 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/channel"
 )
 
 // boardVersion is one version of a board's page: a row of GET
@@ -18,6 +24,7 @@ type boardVersion struct {
 	Rev     int64     `json:"rev"`
 	At      time.Time `json:"at"`
 	Caption string    `json:"caption,omitempty"` // the start of the agent's
+	BackTo  int64     `json:"back_to,omitempty"` // the version the owner went back to
 	ReplyTo int64     `json:"reply_to,omitempty"`
 	// The act the page answers, if it is one of the owner's (or of the page's
 	// script, FromPage) and was in the kept log: Words is the start of it. For
@@ -35,7 +42,7 @@ var boardProposal = regexp.MustCompile(`(?:^|\n)\[apply: ([^\]\n]{1,24})\]$`)
 
 // version is the page line entry as a row of the history.
 func (board *boardState) version(entry boardLogEntry) boardVersion {
-	version := boardVersion{Rev: entry.Rev, At: entry.At, Caption: boardSnippet(entry.Text), ReplyTo: entry.ReplyTo}
+	version := boardVersion{Rev: entry.Rev, At: entry.At, Caption: boardSnippet(entry.Text), BackTo: entry.BackTo, ReplyTo: entry.ReplyTo}
 	if answered, ok := board.entry(entry.ReplyTo); ok && answered.Dir == "in" {
 		version.Op, version.Part, version.FromPage = answered.Op, answered.Part, answered.FromPage
 		version.Words = boardSnippet(board.ownWords(answered))
@@ -129,4 +136,112 @@ func (c *Channel) handleBoardHistory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(view)
+}
+
+// boardPutBack is the owner's return to version backTo, made page rev by log
+// line id. The session's own file is out of date until it hears of it: on the
+// owner's next line (isNoted), or by the refusal of a page it sent unaware
+// (isRefused, forgotten at a restart, so at worst it is refused once more).
+type boardPutBack struct {
+	id, rev, backTo    int64
+	isNoted, isRefused bool
+}
+
+// putBackNote tells the session of the return and what to do. b.mu held.
+func (b *boardChannel) putBackNote(board *boardState) string {
+	return fmt.Sprintf("%s%d (now version %d). Your file is out of date: copy %s over it before you change anything.", channel.BoardPutBackPrefix,
+		board.putBack.backTo, board.putBack.rev, boardRevisionPath(filepath.Join(b.directory, board.name), board.putBack.rev))
+}
+
+// putBackLine is that note as the last line of the owner's next act, or "". It
+// opens as only C3's lines may (couldForgeBoardLine), so no text sent on the
+// board passes for it, and the broker keeps it on a voice note's transcript
+// row. b.mu held.
+func (b *boardChannel) putBackLine(board *boardState) string {
+	if board.putBack == nil || board.putBack.isNoted || board.putBack.isRefused {
+		return ""
+	}
+	return "\n[board " + board.name + "] " + b.putBackNote(board)
+}
+
+// refuseUnaware refuses, once, a page that would silently undo the owner's
+// return: one that answers no line newer than it. b.mu held.
+func (b *boardChannel) refuseUnaware(board *boardState, replyTo int64) error {
+	if board.putBack == nil || board.putBack.isRefused || replyTo > board.putBack.id {
+		return nil
+	}
+	board.putBack.isRefused = true
+	return fmt.Errorf("board: page not taken. %s Then make your change again, if the owner still wants it, and send the file; "+
+		"if yours already starts from that version, send it as it is. C3 takes the next page you send", b.putBackNote(board))
+}
+
+// restore puts version rev back on top as a new version, for the viewer named
+// by, who was looking at version from. A retry finds it done.
+func (b *boardChannel) restore(name, by string, rev, from int64) (current int64, retryAfter int, err error) {
+	err = b.withBoardNamed(name, func(board *boardState) error {
+		if board.record.Closed {
+			return errBoardClosed
+		}
+		if back := board.putBack; back != nil && back.backTo == rev && back.rev == from+1 {
+			current = back.rev
+			return nil
+		}
+		if board.record.Rev != from {
+			return errPageMoved
+		}
+		page, err := os.ReadFile(boardRevisionPath(filepath.Join(b.directory, board.name), rev))
+		if errors.Is(err, fs.ErrNotExist) {
+			return errNoBoard
+		}
+		if err != nil {
+			return err
+		}
+		if retryAfter = chargeMinute(&board.acts, b.web.now(), channel.BoardActsPerMinute); retryAfter > 0 {
+			return errBoardRate
+		}
+		entry, err := b.publishLocked(board, page, boardLogEntry{BackTo: rev, From: by})
+		current = entry.Rev
+		return err
+	})
+	return current, retryAfter, err
+}
+
+// handleBoardRestore takes {rev, from}: go back to version rev from version
+// from, the one the owner was looking at.
+func (c *Channel) handleBoardRestore(w http.ResponseWriter, r *http.Request) {
+	c.postDeadline(w, r)
+	if !c.sameOrigin(r) {
+		writeBoardError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	viewer, ok := c.boardRequest(w, r, true)
+	if !ok {
+		return
+	}
+	var target struct {
+		Rev  int64 `json:"rev"`
+		From int64 `json:"from"`
+	}
+	if err := decodeJSONLimit(w, r, &target, postBodyLimit); err != nil {
+		writeBodyError(w, err)
+		return
+	}
+	if target.Rev < 1 || target.From <= target.Rev {
+		writeBoardError(w, http.StatusBadRequest, "invalid")
+		return
+	}
+	name := r.PathValue("name")
+	current, retryAfter, err := c.board.restore(name, viewer.sender.Username, target.Rev, target.From)
+	if err != nil {
+		if retryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		}
+		if status, _, _ := boardStoreErrorInfo(err); status == http.StatusInternalServerError {
+			c.board.logf("board: put %q back to page %d: %v", name, target.Rev, err)
+		}
+		writeBoardStoreError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]int64{"rev": current})
 }

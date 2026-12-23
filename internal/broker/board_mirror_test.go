@@ -453,6 +453,13 @@ func TestFormatBoardMirrorCaption_HumanPlainCases(t *testing.T) {
 			hasPhoto: false,
 			want:     "",
 		},
+		{
+			name:     "strips C3's note about a page put back",
+			fallback: "plan",
+			text:     "[board plan · 1 · msg 14] make it blue\n[board plan] The owner put the page back to version 4 (now version 9). Your file is out of date: copy /state/boards/plan/pages/9.html over it before you change anything.",
+			hasPhoto: false,
+			want:     "[plan] make it blue",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

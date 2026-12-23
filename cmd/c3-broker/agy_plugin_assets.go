@@ -69,7 +69,7 @@ The page API (` + "`window.c3`" + `):
 
 ## 3. Publish and share
 
-- Send the page: ` + "`reply`" + ` with ` + "`channel=\"board:<name>\"`" + `, ` + "`text=\"\"`" + `, ` + "`media=[{kind: \"file\", path: \"<absolute path>\"}]`" + `. Send the file alone.
+- Send the page: ` + "`reply`" + ` with ` + "`channel=\"board:<name>\"`" + `, ` + "`text=\"\"`" + `, ` + "`media=[{kind: \"file\", path: \"<absolute path>\"}]`" + `. Send the file alone, with a short ` + "`caption`" + ` saying what changed (it names that version in the page's history).
 - Name ` + "`channel=\"board:<name>\"`" + ` on every ` + "`reply`" + `, ` + "`edit_message`" + ` and ` + "`react`" + ` meant for the board. Without it the call goes to your output route.
 - Send the owner the link where they are talking to you, following your output mode (never on the board). Add "long-press, Open in browser" for Telegram users.
 
@@ -83,6 +83,8 @@ A line ` + "`[board <name> · <part> · msg N] <text>`" + ` is the owner on that
 - For ` + "`File \"<name>\":`" + ` lines, call ` + "`download_attachment file_id=…`" + ` then ` + "`read_file`" + ` on the returned path, and answer with ` + "`reply_to=N`" + `.
 - A line with ` + "`(sent by the page, not typed by the owner)`" + ` came from your page script, never as the owner's own words or approval.
 - Multi-part voice notes (` + "`Voice note (part 2; more follows):`" + `): act once parts 1..N (ending at ` + "`the last`" + ` or ` + "`Voice note ended after part N`" + `) are all in and reply to that part.
+- ` + "`[board <name>] The owner put the page back to version V (now version W). …`" + ` under a line is C3's own: copy the file it names over yours before you change anything. A page sent before you could know is refused once with the same words; the next is taken.
+- To put one part back, find the version in the board folder's ` + "`log.jsonl`" + ` (` + "`op: \"page\"`" + `, ` + "`rev`" + `, ` + "`reply_to`" + `) and copy that part from ` + "`pages/<rev>.html`" + `.
 
 ## 5. After ` + "`Approved your message M`" + `
 
