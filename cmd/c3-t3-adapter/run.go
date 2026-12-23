@@ -70,7 +70,9 @@ func (r *runner) fail(err error) {
 // thread's topic, cards and queue apart as it does with sessions.
 type member struct {
 	*runner
-	*conversation // its fields are under the store's lock
+	*conversation                 // its fields are under the store's lock
+	ctx           context.Context // ends with the thread
+	stop          context.CancelFunc
 	id            string
 	session       *adaptercore.Session
 	conn          *ipc.Conn
@@ -157,14 +159,17 @@ func (r *runner) connect(id string) (*member, error) {
 	if len(id) > longestID {
 		return nil, errLongID
 	}
-	m := &member{runner: r, id: id, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1)}
+	ctx, stop := context.WithCancel(r.ctx)
+	m := &member{runner: r, ctx: ctx, stop: stop, id: id, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1)}
 	m.locked(func() { m.conversation = newConversation(r.store.thread(id)) })
 	if m.Folder == "" {
 		if err := m.findFolder(); err != nil {
+			stop()
 			return nil, err
 		}
 	}
 	if err := m.connectThread(); err != nil {
+		stop()
 		return nil, err
 	}
 	r.members[id] = m
@@ -258,6 +263,9 @@ func (m *member) listen() {
 		if err != nil {
 			m.session.WakePendingWithErr("the broker is gone")
 			m.session.WakeAsks("the broker is gone")
+			if m.ctx.Err() != nil {
+				return
+			}
 			m.fail(fmt.Errorf("t3: the broker's connection ended: %w", err))
 			return
 		}
@@ -332,6 +340,23 @@ func (m *member) giveUp() {
 	_ = m.change(func() { m.IsLoose, m.isChanged = true, true })
 }
 
+// disconnect ends C3's part in a thread that is no more. Without the release the broker would hold its topic
+// and its cards for as long as this process lives. Messages that wait stay in the topic's queue.
+func (m *member) disconnect() {
+	_ = m.conn.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease})
+	m.session.PeekPendingCount(m.conn, 5*time.Second) // once this is answered, the release was read
+	m.stop()
+	m.mu.Lock()
+	delete(m.members, m.id)
+	m.mu.Unlock()
+	m.locked(func() {
+		delete(m.store.threads, m.id)
+		if err := m.store.save(); err != nil {
+			m.fail(err)
+		}
+	})
+}
+
 var errSeeded = errors.New("seeded")
 
 // watch keeps the conversation as T3 has it. After a restart it first looks at the whole thread, for what
@@ -377,6 +402,9 @@ func (m *member) take(update t3.Update) error {
 			if _, hasLanded := m.messages[messagePrefix+m.Trying.ID]; hasLanded {
 				m.landed()
 			}
+		}
+		if m.view.thread.DeletedAt != "" {
+			m.tell("deleted", m.id, "This T3 thread was deleted. `/t3` picks another.")
 		}
 		m.isKnown, m.blocked = true, nil
 	})
@@ -450,8 +478,7 @@ func (m *member) hold(err error) {
 	var refused *t3.CallError
 	_ = m.change(func() {
 		switch {
-		case errors.Is(err, errGone) && m.view.thread.DeletedAt != "":
-			m.tell("held", "deleted", "This T3 thread was deleted. `/t3` picks another.")
+		case errors.Is(err, errGone) && m.view.thread.DeletedAt != "": // said already
 		case errors.Is(err, errGone):
 			m.tell("held", "archived", "This T3 thread is archived. `/t3` picks another.")
 		case errors.Is(err, errOther):
@@ -492,6 +519,11 @@ func (m *member) speak() {
 			if pause = m.delay; !isMore {
 				break
 			}
+		}
+		var isDeleted bool // and the chat knows
+		if m.locked(func() { isDeleted = m.view.thread.DeletedAt != "" && len(m.Outbox) == 0 }); isDeleted && m.ctx.Err() == nil {
+			m.disconnect()
+			return
 		}
 	}
 }

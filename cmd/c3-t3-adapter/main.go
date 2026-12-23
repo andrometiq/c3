@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -27,11 +28,11 @@ func execute(arguments []string) error {
 	if len(arguments) > 0 {
 		name, arguments = arguments[0], arguments[1:]
 	}
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	command := flags.String("t3", "t3", "T3's command")
 	switch name {
 	case "run":
-		flags := flag.NewFlagSet(name, flag.ContinueOnError)
 		address := flags.String("server", "http://127.0.0.1:3773", "the address of T3's server")
-		command := flags.String("t3", "t3", "T3's command")
 		if err := flags.Parse(arguments); err != nil {
 			return err
 		}
@@ -40,8 +41,14 @@ func execute(arguments []string) error {
 			return err
 		}
 		return serve(ctx, folder, &t3.Keys{Path: filepath.Join(folder, "token.json"), Server: t3.Server(*address), Command: *command})
+	case "check":
+		broker := flags.String("broker", "c3-broker", "C3's broker")
+		if err := flags.Parse(arguments); err != nil {
+			return err
+		}
+		return check(ctx, *command, *broker)
 	}
-	return fmt.Errorf("usage: c3-t3-adapter run [-server address] [-t3 command]")
+	return errors.New("usage: c3-t3-adapter run [-t3 command] [-server address] | check [-t3 command] [-broker command]")
 }
 
 // stateFolder is where C3 keeps what it knows about T3.

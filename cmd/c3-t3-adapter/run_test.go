@@ -101,7 +101,7 @@ func (f *fakeT3) answer(text string) {
 }
 
 func (f *fakeT3) Follow(ctx context.Context, _ string, after int64, handle func(t3.Update) error) error {
-	for {
+	for isLive := false; ; {
 		f.mu.Lock()
 		events, changed, forgotten := slices.Clone(f.events), f.changed, f.forgotten
 		f.mu.Unlock()
@@ -117,6 +117,12 @@ func (f *fakeT3) Follow(ctx context.Context, _ string, after int64, handle func(
 				if err := handle(event.update(&testing.T{})); err != nil {
 					return err
 				}
+			}
+		}
+		if !isLive {
+			isLive = true
+			if err := handle(t3.Update{Sequence: after}); err != nil {
+				return err
 			}
 		}
 		select {
@@ -180,6 +186,7 @@ type fakeBroker struct {
 	hello   map[string]any
 	refuses bool // the topic is no longer this thread's
 	isSlow  bool // to give it back
+	isFree  bool // the topic was released
 	queue   []c3types.Inbound
 	covered map[string][]int64 // the messages of each push, by its token
 	sent    []string
@@ -255,6 +262,8 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			settle()
 		}
 		_ = conn.WriteJSON(answer)
+	case ipc.OpRelease:
+		b.isFree = true
 	case ipc.OpFetchQueue:
 		var ask ipc.FetchQueueReq
 		_ = json.Unmarshal(raw, &ask)
@@ -367,7 +376,7 @@ func startAdapter(t *testing.T, server server, folder string) *adapter {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the topic is back", func() bool { return m.topic() == "alpha" })
+	eventually(t, "the topic is back and what waited is handed over", func() bool { return m.topic() == "alpha" && !m.isBehind.Load() })
 	return &adapter{r, stop}
 }
 
@@ -393,6 +402,12 @@ func waitForChat(t *testing.T, chat *fakeBroker, want ...string) {
 	if got := chat.received(); !slices.Equal(got, want) {
 		t.Fatalf("the chat has %q, want %q", got, want)
 	}
+}
+
+func waitForThread(t *testing.T, adapter *adapter, what string, holds func(t3.Thread) bool) {
+	t.Helper()
+	m := adapter.members[threadID]
+	eventually(t, "the thread is known as "+what, func() (isSo bool) { m.locked(func() { isSo = holds(m.view.thread) }); return isSo })
 }
 
 func waitForEmptyQueue(t *testing.T, chat *fakeBroker) {
@@ -545,13 +560,13 @@ func TestAnEmptyContextStartsWithTheNextMessageOnly(t *testing.T) {
 }
 
 func TestAnArchivedThreadKeepsTheQueue(t *testing.T) {
-	server, chat, _ := connectedChat(t)
+	server, chat, adapter := connectedChat(t)
 	thread := func(archived string) string {
 		return `thread.archived {"id":"thread:1","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"},"archivedAt":` + archived + `}`
 	}
 	for i := range 2 {
 		server.tell(thread(`"2026-01-01"`))
-		settle()
+		waitForThread(t, adapter, "archived", func(thread t3.Thread) bool { return thread.ArchivedAt != "" })
 		chat.push(message(int64(2*i+1), "first"))
 		chat.push(message(int64(2*i+2), "second"))
 		waitForChat(t, chat, slices.Repeat([]string{"This T3 thread is archived. `/t3` picks another."}, i+1)...)
@@ -577,9 +592,9 @@ func TestARefusalIsToldOnceWithT3sReason(t *testing.T) {
 }
 
 func TestAThreadWithFullAccessIsSetToAutoFirst(t *testing.T) {
-	server, chat, _ := connectedChat(t)
+	server, chat, adapter := connectedChat(t)
 	server.tell(`thread.runtime-mode-updated {"id":"thread:1","runtimeMode":"full-access","modelSelection":{"instanceId":"claude","model":"small"}}`)
-	settle()
+	waitForThread(t, adapter, "full access", func(thread t3.Thread) bool { return thread.RuntimeMode == "full-access" })
 	chat.push(message(1, "hello"))
 	chat.push(message(2, "again"))
 	waitForTexts(t, server, 2)
@@ -739,7 +754,10 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 	server.tell(runIs("run:100", 100, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:100","createdBy":"user"}`,
 		`turn-item.updated {"id":"item:1","type":"user_input_request","runId":"run:100","status":"waiting","requestId":"request:1"}`,
 		`turn-item.updated {"id":"item:2","type":"dynamic_tool","runId":"run:100","status":"running","nativeItemRef":{"nativeId":"call:1"}}`)
-	eventually(t, "the run is known", func() bool { _, isPersonal := m.turnNow(); return isPersonal })
+	eventually(t, "the run is known", func() bool { return m.hasToolCall(t.Context(), "call:1") })
+	if _, isPersonal := m.turnNow(); !isPersonal {
+		t.Error("a run typed in T3 isn't a person's")
+	}
 	if whose, _ := m.turnNow(); whose != deskTurn {
 		t.Errorf("a run typed in T3 is turn %v", whose)
 	}
@@ -758,7 +776,21 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 	}
 	server.tell(says("run:100", "never sent"), runIs("run:100", 100, "completed", "typed:1"))
 	waitForChat(t, chat)
-	if !m.hasToolCall(t.Context(), "call:1") || m.hasToolCall(t.Context(), "") {
+	if m.hasToolCall(t.Context(), "") {
 		t.Error("calls aren't told apart")
+	}
+}
+
+func TestADeletedThreadGivesItsTopicBack(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	server.tell(`thread.deleted {"id":"thread:1","deletedAt":"2026-01-01"}`)
+	waitForChat(t, chat, "This T3 thread was deleted. `/t3` picks another.")
+	eventually(t, "the topic is free", func() (isFree bool) { chat.set(func() { isFree = chat.isFree }); return isFree })
+	eventually(t, "the thread is forgotten", func() bool { return len(adapter.store.connected()) == 0 })
+	settle()
+	select {
+	case err := <-adapter.failed:
+		t.Errorf("the other threads ended with it: %v", err)
+	default:
 	}
 }

@@ -25,7 +25,7 @@ import (
 
 const (
 	howToAnswer = "Answer with `reply`; if you don't have it or it is refused, write your final answer for this chat."
-	withoutTool = "If you have no `reply` tool here, you can't send files or use C3's other tools in this thread. Say so when that matters; your final answer is passed on to the chat."
+	withoutTool = "If you have no `reply` tool here, you can't send files or use C3's other tools in this thread. Mention that only when it matters; your final answer is passed on to the chat."
 )
 
 // keysOf names the chat messages in an inbound. One that was edited gets another key.
