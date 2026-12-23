@@ -46,7 +46,8 @@
   // bar is a dot in silence and grows with the voice. Loudness is RMS in dB, from gateDb above a noise floor that
   // follows the quiet level (down at once, up slowly, never above floorMaxDb) to ceilingDb at full height. It starts at
   // floorMaxDb, so the first pause sets it: a phone's gain lifts room noise well above -60 dB.
-  const WAVE = { stepMs: 100, barPx: 3, gapPx: 2, levels: 200, ceilingDb: -10, gateDb: 6, floorStartDb: -30, floorMinDb: -90,
+  // Plain zeros, as a mic sends while it warms up, don't set it, nor does a window that still begins with them.
+  const WAVE = { samples: 2048, stepMs: 100, barPx: 3, gapPx: 2, levels: 200, ceilingDb: -10, gateDb: 6, floorStartDb: -30, floorMinDb: -90,
     floorMaxDb: -30, floorRise: 0.01, ringEase: 0.35 };
   // Spoken replies: why one wasn't read, and the setting's key in this shell's own storage (the frame has none).
   const SPEECH_REASONS = { not_found: "it is no longer on the board", rate: "too many this minute", unavailable: "speech is unavailable",
@@ -172,6 +173,7 @@
   let panScrollRaf = 0;
   // Only this shell opens the microphone, after a real tap on its own button. The page only names the part (c3.chat,
   // or c3.focus for a page that draws its own chat, with where its Send sits); a recording keeps its part.
+  const canReadTrack = Boolean(window.MediaStreamTrackProcessor && window.AudioData); // Chromium's window; Safari has it in workers, for video only
   const canRecord = Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
   let composer = { part: null, dock: null, hasText: false }; // c3.focus: dock is the page's Send in frame CSS pixels, or null
   let recording = null; // {part, started, isOpening, dock, stop(isCancelled)} while the mic is on
@@ -187,7 +189,7 @@
   const pressKeys = new WeakMap(); // a sheet button drawn afresh on each redraw -> what it does, so a redraw keeps the press
   let placedMic = ""; // where the docked mic was last put, to see it move
   let meterLine = ""; // the wave meter's last numbers, sent with a voice note for C3's log
-  let audioContext = null; // the wave's, made in the first tap on a mic: a phone runs one only after a tap
+  let audioContext = null; // the wave's where canReadTrack is false, made in the first tap on a mic: a phone runs one only after a tap
   const uploads = new Map(); // key -> the latest status (and kept Blob until confirmed or discarded) of a recording
   const sending = new Set(); // every voice act's promise until C3 answers it
   const stoppingVoiceParts = new Map(); // part -> count of recordings finishing stop() before upload() registers them
@@ -775,7 +777,7 @@
     if (recording || !part || state.closed || isClosing) return;
     if (drawing && !drawing.isDrawn) stopPencil(); // a tool's layer would lie over the recorder and its Cancel
     stopSpeech(); // recording and speaking never overlap
-    if (!audioContext && window.AudioContext) audioContext = new AudioContext(); // in the tap, so a phone lets it run
+    if (!canReadTrack && !audioContext && window.AudioContext) audioContext = new AudioContext(); // in the tap, so a phone lets it run
     audioContext?.resume().catch(() => {});
     let isCancelled = false;
     // A docked recording keeps the dock it began with (micBox): the page's later docks apply when it ends.
@@ -807,7 +809,8 @@
   function record(part, stream, dock) {
     const started = performance.now();
     const type = VOICE_TYPES.find((candidate) => MediaRecorder.isTypeSupported?.(candidate)) ?? "";
-    const stopListening = listen(stream);
+    let stopListening = () => {};
+    try { stopListening = listen(stream); } catch { meterLine = "meter=failed"; } // the wave never costs the recording
     const ref = answering(part); // every part answers the message picked when it started
     const sel = holdSelection(part); // let go once the last part is through
     const isCommand = Boolean(chat?.isCommand && chat.part === part); // a command: its answer is narrated
@@ -898,22 +901,16 @@
   /** The wave and the ring: the mic's loudness, as a bar every WAVE.stepMs moving left and as a ring around the mic
    *  that swells with the voice, so the owner sees at a glance that the mic hears them. Returns what stops it. */
   function listen(stream) {
-    if (!audioContext) return () => {};
-    // A phone can suspend the context once the mic opens (seen on Android: the wave read stale near-silence), so
-    // it is resumed whenever it isn't running while this recording lasts.
-    const keepRunning = () => { if (audioContext.state !== "running") audioContext.resume().catch(() => {}); };
-    keepRunning();
-    audioContext.addEventListener("statechange", keepRunning);
-    const analyser = audioContext.createAnalyser();
-    const source = audioContext.createMediaStreamSource(stream);
-    source.connect(analyser);
-    const samples = new Float32Array(analyser.fftSize);
+    meterLine = "";
+    const meter = canReadTrack ? trackMeter(stream) : audioContext ? contextMeter(stream) : null;
+    if (!meter) return () => {};
+    const samples = new Float32Array(WAVE.samples);
     const levels = [];
     let floorDb = WAVE.floorStartDb, loudestDb = -Infinity, ring = 0, barStarted = performance.now();
     let frames = 0, zeroFrames = 0, peakDb = -Infinity, litBars = 0; // what the meter saw, for C3's log
     let request = requestAnimationFrame(function step(now) {
       request = requestAnimationFrame(step);
-      analyser.getFloatTimeDomainData(samples);
+      meter.read(samples);
       const decibels = decibelsOf(samples);
       frames++;
       if (decibels < -100) zeroFrames++;
@@ -923,22 +920,67 @@
       ringTo(ring);
       if (now - barStarted < WAVE.stepMs) return;
       barStarted = now;
-      keepRunning();
       levels.push(levelAt(loudestDb, floorDb));
       if (levels.at(-1) > 0.05) litBars++;
-      meterLine = `state=${audioContext.state};rate=${audioContext.sampleRate};frames=${frames};zero=${zeroFrames};` +
+      meterLine = `${meter.state()};frames=${frames};zero=${zeroFrames};` +
         `peak=${Math.round(peakDb)};floor=${Math.round(floorDb)};lit=${litBars}`;
       levels.splice(0, levels.length - WAVE.levels);
-      floorDb = clamp(floorDb + (loudestDb - floorDb) * (loudestDb < floorDb ? 1 : WAVE.floorRise), WAVE.floorMinDb, WAVE.floorMaxDb);
+      if (samples[0] !== 0) floorDb = clamp(floorDb + (loudestDb - floorDb) * (loudestDb < floorDb ? 1 : WAVE.floorRise), WAVE.floorMinDb, WAVE.floorMaxDb);
       loudestDb = -Infinity;
       drawWave(levels);
     });
     return () => {
       cancelAnimationFrame(request);
-      audioContext.removeEventListener("statechange", keepRunning);
-      source.disconnect();
+      meter.stop();
       ringTo(0);
     };
+  }
+
+  /** The mic's newest samples straight from its track, the way MediaRecorder gets them: no AudioContext, so no speaker
+   *  stream that can fail. Android Chrome's can as the mic opens, and the context then stays suspended for good. */
+  function trackMeter(stream) {
+    const reader = new MediaStreamTrackProcessor({ track: stream.getAudioTracks()[0] }).readable.getReader();
+    const latest = new Float32Array(WAVE.samples);
+    let block = new Float32Array(0), blocks = 0, rate = 0, state = "live";
+    (async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        try {
+          if (block.length !== value.numberOfFrames) block = new Float32Array(value.numberOfFrames);
+          value.copyTo(block, { planeIndex: 0, format: "f32-planar" });
+          rate = value.sampleRate;
+        } finally {
+          value.close();
+        }
+        const newest = block.subarray(-latest.length);
+        latest.copyWithin(0, newest.length);
+        latest.set(newest, latest.length - newest.length);
+        blocks++;
+      }
+      state = "ended";
+    })().catch(() => { state = "failed"; });
+    return { read: (samples) => samples.set(latest), state: () => `meter=track;state=${state};rate=${rate};blocks=${blocks}`,
+      stop: () => reader.cancel().catch(() => {}) };
+  }
+
+  /** The same through Web Audio, where a page can't read the track (Safari, Firefox). */
+  function contextMeter(stream) {
+    // A phone can suspend the context once the mic opens, so it is resumed whenever it isn't running.
+    const keepRunning = () => { if (audioContext.state !== "running") audioContext.resume().catch(() => {}); };
+    keepRunning();
+    audioContext.addEventListener("statechange", keepRunning);
+    const analyser = audioContext.createAnalyser(); // its default window is WAVE.samples
+    const source = audioContext.createMediaStreamSource(stream);
+    source.connect(analyser);
+    const timer = setInterval(keepRunning, WAVE.stepMs);
+    return { read: (samples) => analyser.getFloatTimeDomainData(samples),
+      state: () => `meter=context;state=${audioContext.state};rate=${audioContext.sampleRate}`,
+      stop: () => {
+        clearInterval(timer);
+        audioContext.removeEventListener("statechange", keepRunning);
+        source.disconnect();
+      } };
   }
 
   /** The RMS loudness of samples in dB below full scale. */

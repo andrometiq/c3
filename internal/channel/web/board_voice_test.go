@@ -605,7 +605,7 @@ func TestARecordingOnABoardMadeReadOnlyEndsInTheLogOnly(t *testing.T) {
 func TestVoiceMeterLineIsLoggedOnlyWhenWellFormed(t *testing.T) {
 	c, host, cookie := newBoardTest(t)
 	createBoard(t, c, "plan")
-	meter := "state=running;rate=48000;frames=720;zero=0;peak=-7;floor=-52;lit=31"
+	meter := "meter=track;state=live;rate=48000;blocks=313;frames=183;zero=20;peak=-5;floor=-64;lit=15"
 	postVoice(c, cookie, "plan", []byte("x"), map[string]string{"X-Client-Id": "m1", "X-Board-Part": "1", "X-Voice-Meter": meter})
 	postVoice(c, cookie, "plan", []byte("x"), map[string]string{"X-Client-Id": "m2", "X-Board-Part": "1", "X-Voice-Meter": "state=running; board: forged line"})
 	host.mu.Lock()

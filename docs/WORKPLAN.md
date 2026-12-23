@@ -39,22 +39,15 @@ else access:
 
 The gaps between what runs today and a release, roughly in order:
 
-1. **Recording wave on Android Chrome.** While the owner records, the shell draws a level meter
-   (bars plus a ring around the mic) from a Web Audio `AnalyserNode` (`internal/channel/web/board.js`,
-   `listen()` and the `WAVE` constants). On at least one Android phone the `AudioContext` created in the
-   mic tap stays `suspended` and ignores `resume()`, so the wave stays flat; the recording itself
-   (`MediaRecorder`) is fine. Three fix rounds failed, so redesign rather than patch: first write down
-   how Android Chrome treats an `AudioContext` made before or after `getUserMedia` resolves, then pick
-   one of: a fresh context per recording created after the stream arrives (closed afterwards); the
-   analyser connected through a zero gain to `destination`; or a meter that doesn't use Web Audio. The
-   shell sends one diagnostic line per voice note in the `X-Voice-Meter` header
-   (`state=…;rate=…;frames=…;zero=…;peak=…;floor=…;lit=…`), which the broker logs as
-   `board: "<name>" voice meter …`; `zero == frames` with `state=suspended` is the failure. Seen on the
-   phone: with the first wave build, `state=suspended … peak=-52 lit=153` (some levels); after the
-   resume fix (`6409ce1`, resume on `statechange` and on every 100 ms bar),
-   `state=suspended;frames=3657;zero=3657;peak=-120;lit=0`. `scripts/board/check-voice.mjs` has a
-   suspended-context case and passes, yet the phone fails, so the check doesn't reproduce Android:
-   only a real Android recording proves a fix.
+1. **Recording wave on Android Chrome: fixed in code, open until a real Android phone confirms it.** The wave
+   stayed flat on at least one phone while the recording was fine: Chrome suspends an `AudioContext` whose speaker
+   stream fails and then ignores `resume()`; the likely trigger is the switch to call mode as the mic opens. The
+   shell now reads the level from the mic's track where the browser lets a page do that (Chromium), with no
+   `AudioContext`; Safari and Firefox still use one (`trackMeter` and `contextMeter` in
+   `internal/channel/web/board.js`). `scripts/board/check-voice.mjs` reproduces the failure on a desktop
+   ("nospeaker"). To close this: record about 5 s on an Android phone (quiet, talk, quiet), send it, and read the
+   broker's log line `board: "<name>" voice meter …`. `meter=track` with `lit` above 0 and bars on the screen is
+   the pass; `blocks=0` means the browser gave no audio; `zero` equal to `frames` means the mic sent silence.
 2. **Flaky broker tests** (below). Each one costs a pre-commit rerun.
 3. **Docs and release notes:** README's board section, `docs/BOARD.md` read through once against the
    code, release notes per `AGENTS.md`, and the `plugins/c3/.claude-plugin/plugin.json` version bump.

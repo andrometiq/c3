@@ -54,13 +54,15 @@ for (let waited = 0; !fs.existsSync(info); waited += 200) {
 const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
 
 const wrapper = path.join(work, "chromium");
-// The fake mic plays this file on a loop from each capture's start: 1 s of silence, 1 s of loud speech-like sound (a voiced
-// tone with syllable-rate swells), 1 s of silence, so the wave and the ring can be checked without anyone talking.
+// The fake mic plays this file on a loop from each capture's start: 0.4 s of nothing at all, as a mic sends while it warms
+// up, then faint room noise with 1 s of loud speech-like sound in it (a voiced tone with syllable-rate swells, from 1.5 s),
+// so the wave and the ring can be checked without anyone talking.
 const speech = path.join(work, "speech.wav");
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
-  "aevalsrc=exprs='if(between(t,1,2),(0.45*sin(2*PI*180*t)+0.15*sin(2*PI*540*t))*(0.6+0.4*sin(2*PI*4*t)),0)':s=48000:d=3",
+  "aevalsrc=exprs='if(lt(t,0.4),0,0.012*(random(0)-0.5)+if(between(t,1.5,2.5),(0.45*sin(2*PI*180*t)+0.15*sin(2*PI*540*t))*(0.6+0.4*sin(2*PI*4*t)),0))':s=48000:d=4",
   "-ac", "1", "-c:a", "pcm_s16le", speech]);
-fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(findChromium())} --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture=${speech} "$@"\n`, { mode: 0o755 });
+// --disable-audio-output: sound goes to a stand-in that takes 16 streams, so a check can use them all up.
+fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(findChromium())} --disable-audio-output --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture=${speech} "$@"\n`, { mode: 0o755 });
 process.env.CHROMIUM = wrapper;
 const browser = Browser.launch({ width: 390, height: 844 });
 const errors = [];
@@ -78,9 +80,22 @@ try {
   const send = (method, params) => browser.send(method, params, session);
   for (const domain of ["Page", "Runtime", "Network"]) await send(`${domain}.enable`);
   await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadsDir }).catch(() => {});
-  // Keep each AudioContext the shell makes, so a check can suspend it as a phone does.
-  await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const Base = window.AudioContext; if (!Base) return;
-    window.__audioContexts = []; window.AudioContext = class extends Base { constructor(...args) { super(...args); window.__audioContexts.push(this); } }; })()` });
+  // Keep what the shell opens to hear the owner: each AudioContext, mic track and track reader, so a check can see what is
+  // left open. __readDelayMs holds a reader's first read back.
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const media = navigator.mediaDevices; if (!media) return;
+    window.__audioContexts = []; window.__mics = []; window.__readers = [];
+    window.AudioContext = class extends AudioContext { constructor(...args) { super(...args); __audioContexts.push(this); } };
+    const open = media.getUserMedia.bind(media);
+    media.getUserMedia = async (constraints) => { const stream = await open(constraints); __mics.push(...stream.getTracks()); return stream; };
+    window.MediaStreamTrackProcessor = class extends MediaStreamTrackProcessor { get readable() {
+      const stream = super.readable, getReader = stream.getReader.bind(stream);
+      stream.getReader = () => { const reader = getReader(), read = reader.read.bind(reader), entry = { isOpen: true, reads: 0 };
+        __readers.push(entry);
+        reader.closed.catch(() => {}).then(() => { entry.isOpen = false; });
+        const held = new Promise((resolve) => setTimeout(resolve, window.__readDelayMs ?? 0));
+        reader.read = () => held.then(read).then((result) => { if (!result.done) entry.reads += 1; return result; });
+        return reader; };
+      return stream; } }; })()` });
   await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send("Network.setCookie", { ...cookies[0], url });
@@ -123,6 +138,8 @@ try {
       unread: [...document.querySelectorAll("#unread button")].map((b) => b.textContent), waiting: text("waiting"), session: text("session"),
       notice: text("notice"), toast: document.getElementById("toast").hidden ? "" : text("toast"), error: box("chat-error") ? text("chat-error") : "",
       reply: box("chat-reply-row") ? text("chat-reply-text") : "", box: document.getElementById("chat-text").value }; })()`);
+  /** Mic tracks and track readers still open, and how many readers there have been. */
+  const listening = () => inShell(`({ mics: __mics.filter((track) => track.readyState === "live").length, readers: __readers.filter((reader) => reader.isOpen).length, made: __readers.length })`);
   const isRecording = async () => { const now = await ui(); return now.pressed === "true" && /^\d+:\d\d$/.test(now.clock); };
   const log = () => inShell(`fetch(location.pathname + "/state").then((r) => r.json()).then((s) => s.log)`);
   const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await sleep(250); fs.writeFileSync(path.join(shots, name), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64")); } };
@@ -319,6 +336,7 @@ try {
   await click(await center("#chat-cancel"));
   await sleep(1200);
   const cancelled = await ui();
+  const afterCancel = await listening();
   report((await log()).length === afterShort && cancelled.pressed === "false" && !cancelled.recorder && cancelled.mic && cancelled.field, "cancel",
     `Cancel -> log ${afterShort} -> ${(await log()).length}, box back ${Boolean(cancelled.field)}, mic ${cancelled.mic ? "back" : "gone"}`);
 
@@ -361,6 +379,7 @@ try {
   }
 
   await settled();
+  const beforeLong = await listening();
   await click(await center("#chat-mic"));
   await until(isRecording, "a long recording");
   await inFrame(`c3.chat(null).then(() => "shut", (e) => e.message)`).then((answer) => { globalThis.closeWhileRecording = answer; });
@@ -368,6 +387,7 @@ try {
   const stillRecording = (await ui()).pressed;
   await click(await center("#chat-mic"));
   await until(async () => (await log()).filter((entry) => entry.op === "voice").length === 4 && (await log()).filter((entry) => entry.status === "heard").length === 4, "three parts heard", 15000);
+  const afterLong = await listening();
   const parts = (await log()).filter((entry) => entry.op === "voice").slice(1).map(({ segment, has_more }) => `${segment}${has_more ? "+" : ""}`);
   report(stillRecording === "true" && parts.join(",") === "1+,2+,3" && globalThis.closeWhileRecording === "recording", "parts",
     `6.2 s at 2.5 s parts -> recording still on (${stillRecording}); voice acts ${parts.join(", ")}; the page shutting the sheet meanwhile -> ${globalThis.closeWhileRecording}`);
@@ -429,51 +449,71 @@ try {
     && refusedNote.notice.startsWith("Part 2 not sent: C3 couldn't read the recording.") && !refusedNote.badge, "refused",
     `a part out, then the last part refused (422) -> kept with Resend/Download/Discard (${JSON.stringify(hasActionsBeforeDiscard)}); after Discard -> voice acts ${describe(refusedParts)}; notice "${refusedNote.notice}" (no badge: "${refusedNote.badge}")`);
 
-  // The wave and the ring follow the voice (the fake mic's file: 1 s silence, 1 s loud, 1 s silence). Silence draws
+  // The wave and the ring follow the voice (the fake mic's file: nothing, room noise, 1 s loud, room noise). Quiet draws
   // round dots, the loud second tall bars; the ring behind the mic swells while it is loud and the button doesn't move,
   // so a tap on it while the ring is large still stops the recording.
-  await settled();
-  await click(await center("#chat-mic"));
-  await until(isRecording, "recording the loud second");
-  const micBox = await inShell(`(() => { const r = document.getElementById("chat-mic").getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
-  const sample = () => inShell(`(() => { const mic = document.getElementById("chat-mic"), r = mic.getBoundingClientRect();
-    return { ring: Number(getComputedStyle(mic).getPropertyValue("--level")) || 0, x: r.x, y: r.y,
-      outside: document.elementFromPoint(r.x - 6, r.y + r.height / 2) === mic }; })()`);
-  const rings = [];
-  let movedOrWider = false, isLoudShot = false;
-  for (const started = Date.now(); Date.now() - started < 3200; await sleep(40)) {
-    const now = await sample();
-    rings.push({ at: Date.now() - started, ring: now.ring });
-    movedOrWider ||= now.x !== micBox.x || now.y !== micBox.y || now.outside;
-    if (now.ring > 0.6 && !isLoudShot) {
-      isLoudShot = true;
-      await shot("chat-recording-loud.png");
+  /** Records the fake mic's file once and stops: the bars drawn, the ring, and whether the mic kept its place. */
+  async function recordWave(shots = false) {
+    await settled();
+    await click(await center("#chat-mic"));
+    await until(isRecording, "recording the loud second");
+    const sample = () => inShell(`(() => { const mic = document.getElementById("chat-mic"), r = mic.getBoundingClientRect();
+      return { ring: Number(getComputedStyle(mic).getPropertyValue("--level")) || 0, x: r.x, y: r.y,
+        outside: document.elementFromPoint(r.x - 6, r.y + r.height / 2) === mic }; })()`);
+    const { x, y } = await sample();
+    const rings = [];
+    let movedOrWider = false, isLoudShot = false;
+    for (const started = Date.now(); Date.now() - started < 3800; await sleep(40)) {
+      const now = await sample();
+      rings.push({ at: Date.now() - started, ring: now.ring });
+      movedOrWider ||= now.x !== x || now.y !== y || now.outside;
+      if (shots && now.ring > 0.6 && !isLoudShot) {
+        isLoudShot = true;
+        await shot("chat-recording-loud.png");
+      }
     }
+    if (shots) await shot("chat-recording-quiet.png");
+    const bars = await inShell(`(() => { const c = document.getElementById("chat-wave"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, runs = [];
+      for (let x = 0, run = null; x <= c.width; x++) { let n = 0; for (let y = 0; x < c.width && y < c.height; y++) if (d[(y * c.width + x) * 4 + 3] > 128) n++;
+        if (n && !run) runs.push(run = { height: n }); else if (n) run.height = Math.max(run.height, n); else run = null; }
+      const dot = 3 * devicePixelRatio; return runs.map((bar) => (bar.height <= dot + 2 ? "d" : bar.height >= c.height / 2 ? "T" : "m")).join(""); })()`);
+    await click(await center("#chat-mic")); // the ring is the voice's, not the button's: this tap stops the recording
+    await until(async () => (await ui()).pressed === "false", "the tap to stop the recording");
+    const loud = Math.max(...rings.map(({ ring }) => ring)), quiet = Math.min(...rings.filter(({ at }) => at > 3100).map(({ ring }) => ring));
+    return { follows: /d{5,}[dm]*T{5,}[Tm]*d{5,}/.test(bars) && loud > quiet + 0.4, movedOrWider,
+      text: `bars, oldest first (d dot, T tall, m between): ${bars}; ring ${loud.toFixed(2)} while loud, ${quiet.toFixed(2)} in the last quiet` };
   }
-  await shot("chat-recording-quiet.png");
-  const bars = await inShell(`(() => { const c = document.getElementById("chat-wave"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, runs = [];
-    for (let x = 0, run = null; x <= c.width; x++) { let n = 0; for (let y = 0; x < c.width && y < c.height; y++) if (d[(y * c.width + x) * 4 + 3] > 128) n++;
-      if (n && !run) runs.push(run = { height: n }); else if (n) run.height = Math.max(run.height, n); else run = null; }
-    const dot = 3 * devicePixelRatio; return { height: c.height, shape: runs.map((bar) => (bar.height <= dot + 2 ? "d" : bar.height >= c.height / 2 ? "T" : "m")).join("") }; })()`);
-  await click(await center("#chat-mic")); // the ring is the voice's, not the button's: this tap stops the recording
-  await until(async () => (await ui()).pressed === "false", "the tap to stop the recording");
-  const loudRing = Math.max(...rings.map(({ ring }) => ring)), quietRing = Math.min(...rings.filter(({ at }) => at > 2600).map(({ ring }) => ring));
-  report(/d{5,}[dm]*T{5,}[Tm]*d{5,}/.test(bars.shape) && loudRing > quietRing + 0.4 && !movedOrWider, "loudness",
-    `bars, oldest first (d dot, T tall, m between): ${bars.shape}; ring ${loudRing.toFixed(2)} while loud, ${quietRing.toFixed(2)} in the last silence; `
-    + `the mic ${movedOrWider ? "MOVED or took taps outside itself" : "stayed put and took no taps outside itself"}; a tap stopped the recording`);
+  const loudness = await recordWave(true);
+  report(loudness.follows && !loudness.movedOrWider, "loudness", `${loudness.text}; `
+    + `the mic ${loudness.movedOrWider ? "MOVED or took taps outside itself" : "stayed put and took no taps outside itself"}; a tap stopped the recording`);
 
-  // A phone may suspend the wave's audio context once the mic opens (seen on Android: flat dots, no ring): while it
-  // records, the shell resumes it.
+  // Android Chrome's speaker stream can fail as the mic opens, and an AudioContext then stays suspended for good (seen on
+  // a phone: flat dots, no ring). Here every stream is taken, that of a context the shell already had too, so any context it
+  // records with fails the same way.
+  const shellContexts = await inShell("__audioContexts.length");
+  const spare = await inShell(`(async () => { await Promise.all(__audioContexts.map((context) => context.suspend())); window.__taken = Array.from({ length: 16 }, () => new AudioContext()); await new Promise((resolve) => setTimeout(resolve, 500));
+    const spare = new AudioContext(); await new Promise((resolve) => setTimeout(resolve, 500)); __taken.push(spare); return spare.state; })()`);
+  const noSpeaker = [await recordWave(), await recordWave()];
+  const afterNoSpeaker = await listening();
+  await inShell(`Promise.all(__taken.map((context) => context.close())).then(() => true)`);
+  report(spare === "suspended" && noSpeaker.every(({ follows }) => follows), "nospeaker",
+    `every speaker stream taken (one more context: ${spare}), two recordings in a row -> ${noSpeaker.map(({ text }) => text).join(" | ")}`);
+  report(shellContexts === 0, "nocontext", `AudioContexts the shell made for its recordings so far: ${shellContexts}`);
+
+  // However a recording ends, the mic is off and nothing reads it any more; a long one keeps one reader over its parts.
+  await inShell("window.__readDelayMs = 1500, true");
   await settled();
   await click(await center("#chat-mic"));
-  await until(isRecording, "recording for the suspend check");
-  const suspendedTo = await inShell(`(async () => { const context = __audioContexts.at(-1); await context.suspend(); return context.state; })()`);
-  await sleep(600);
-  const resumedTo = await inShell(`__audioContexts.at(-1).state`);
+  await until(isRecording, "recording with a slow reader");
+  await sleep(700);
   await click(await center("#chat-mic"));
-  await until(async () => (await ui()).pressed === "false", "the tap to stop the suspend check's recording");
-  report(suspendedTo === "suspended" && resumedTo === "running", "suspend",
-    `audio context suspended mid-recording -> ${suspendedTo}, 0.6 s later -> ${resumedTo}`);
+  await until(async () => (await ui()).pressed === "false", "the tap to stop before the first read");
+  await sleep(1500); // past the held read
+  const afterSlow = { ...await listening(), reads: await inShell("__readers.at(-1)?.reads") };
+  await inShell("window.__readDelayMs = 0, true");
+  const ended = { "two in a row": afterNoSpeaker, cancelled: afterCancel, "cut into parts": afterLong, "stopped before the first read": afterSlow };
+  report(Object.values(ended).every(({ mics, readers }) => mics === 0 && readers === 0) && afterLong.made === beforeLong.made + 1 && afterSlow.reads === 0, "micoff",
+    `left open -> ${Object.entries(ended).map(([how, { mics, readers }]) => `${how}: ${mics} mics, ${readers} readers`).join("; ")}; readers for the long one ${afterLong.made - beforeLong.made}, reads by the stopped one ${afterSlow.reads}`);
 
   // A proposal: the agent's [apply: …] line is drawn as one button; it approves that answer on this part, and the page
   // the agent sends for it shuts the sheet so the owner sees the change.
@@ -897,7 +937,7 @@ try {
   await until(async () => !(await log()).some((entry) => entry.id === afterFlood.id), "the picked message to leave the log mid-recording", 30000);
   await sleep(500);
   await click(await center("#chat-mic"));
-  await until(async () => (await voiceActs()).some((entry) => entry.id > afterFlood.id), "the voice note sent after the flood", 15000);
+  await until(async () => (await voiceActs()).some((entry) => entry.id > afterFlood.id && !entry.has_more), "the voice note's last part, sent after the flood", 15000);
   const floodVoice = (await voiceActs()).findLast((entry) => entry.id > afterFlood.id);
   const floodToasts = await inShell("window.__floodToasts");
   await until(async () => (await answers("1")).some((entry) => entry.reply_to === floodVoice.id), "the answer to the flooded voice note", 15000);
@@ -1255,6 +1295,7 @@ try {
     const inboundsBeforeReload = receivedInbounds().length;
     const voicesBeforeReload = (await voiceActs()).length;
     await inShell("window.__beforeReload = true");
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: "delete window.MediaStreamTrackProcessor" }); // for "noreader" below
     await send("Page.reload");
     await until(() => inShell(`!window.__beforeReload && document.body?.dataset.mode === "live" && Boolean(document.querySelector("#unsent .unsent-open") && document.querySelector("#unsent .unsent-dl"))`),
       "restored unsent voice entry + direct Download in panel after reload", 12000);
@@ -1272,6 +1313,17 @@ try {
     report(Boolean(reloadDl) && reloadInbounds.length === 1, "reloaddb",
       `tab reload with unsent voice note -> restored in panel & thread, downloaded ${reloadDl}, resent once (${reloadInbounds.length} session inbound)`);
   }
+
+  // Safari and Firefox can't read the track in the page: there the wave comes from an AudioContext. The checks from here on
+  // run that way too.
+  const lastNote = (await voiceActs()).at(-1).id;
+  const noReader = await recordWave();
+  await until(async () => { // its last part answered: a later answer would take the next proposal's button away
+    const note = (await voiceActs()).at(-1);
+    return note.id > lastNote && !note.has_more && (await log()).some((entry) => entry.dir === "out" && entry.op === "message" && entry.reply_to === note.id);
+  }, "the answer to the note without a track reader", 15000);
+  const contexts = await inShell("__audioContexts.length");
+  report(noReader.follows && contexts === 1 && (await listening()).mics === 0, "noreader", `no track reader -> ${noReader.text}; ${contexts} AudioContext`);
 
   // Approve + page-resend race during recording + settled part + removed-part fallback to general.
   {
