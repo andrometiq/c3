@@ -32,11 +32,14 @@ func TestAStrangerOnT3sPortIsSentNothing(t *testing.T) {
 	ownUID++
 	t.Cleanup(func() { ownUID = os.Getuid() })
 	server, token := Server("http://"+listener.Addr().String()), Token{func() string { return secret }}
-	if err := server.checkKey(t.Context(), token); !errors.Is(err, errStranger) {
-		t.Errorf("ended with %v", err)
-	}
-	if data := <-received; len(data) != 0 {
-		t.Errorf("sent %q", data)
+	_, dialError := server.dial(t.Context(), token)
+	for way, err := range map[string]error{"WebSocket": dialError, "GET": server.checkKey(t.Context(), token)} {
+		if !errors.Is(err, errStranger) {
+			t.Errorf("%s: %v", way, err)
+		}
+		if data := <-received; len(data) != 0 {
+			t.Errorf("sent %q", data)
+		}
 	}
 }
 
