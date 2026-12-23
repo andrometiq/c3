@@ -61,8 +61,8 @@ one-command add-ons layered on the same binaries and config — §5B.)
 
 ## 1. Install the binaries (all environments)
 
-C3 ships eleven binaries: `c3-broker`, `c3-claude-adapter`, `c3-codex-adapter`,
-`c3-grok-adapter`, `c3-agy-adapter`, `c3-cursor-adapter`, `c3-dcode-adapter`,
+C3 ships twelve binaries: `c3-broker`, `c3-claude-adapter`, `c3-codex-adapter`,
+`c3-grok-adapter`, `c3-agy-adapter`, `c3-cursor-adapter`, `c3-dcode-adapter`, `c3-t3-adapter`,
 `c3-desktop-adapter`, `claude-shim`, `codex`, `migrate-legacy`. Prefer the prebuilt release tarball; build from
 source only if there's no tarball for the user's platform. (**Windows:** a
 prebuilt tarball *is* published, but Windows is **beta** — see §7 for the
@@ -102,7 +102,7 @@ sha256sum -c SHA256SUMS.this || shasum -a 256 -c SHA256SUMS.this
 tar xzf "${pkg}.tar.gz"
 mkdir -p ~/.local/bin/plugins/c3/stt ~/.local/bin/plugins/c3-grok ~/.local/libexec/c3
 for b in c3-broker c3-claude-adapter c3-codex-adapter c3-grok-adapter \
-         c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-desktop-adapter claude-shim migrate-legacy; do
+         c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-t3-adapter c3-desktop-adapter claude-shim migrate-legacy; do
   install -m 0755 "${pkg}/${b}" ~/.local/bin/
 done
 cp -R "${pkg}/plugins/c3/stt/." ~/.local/bin/plugins/c3/stt/
@@ -140,7 +140,7 @@ build:
 [ -d ~/.local/share/c3/.git ] && git -C ~/.local/share/c3 pull || git clone https://github.com/Andrometiq/c3 ~/.local/share/c3
 cd ~/.local/share/c3 && go install \
   ./cmd/c3-broker ./cmd/c3-claude-adapter ./cmd/c3-codex-adapter \
-  ./cmd/c3-grok-adapter ./cmd/c3-agy-adapter ./cmd/c3-cursor-adapter ./cmd/c3-dcode-adapter ./cmd/c3-desktop-adapter \
+  ./cmd/c3-grok-adapter ./cmd/c3-agy-adapter ./cmd/c3-cursor-adapter ./cmd/c3-dcode-adapter ./cmd/c3-t3-adapter ./cmd/c3-desktop-adapter \
   ./cmd/claude-shim ./cmd/migrate-legacy
 ```
 
@@ -152,7 +152,7 @@ above, or the prebuilt tarball.)
 ### Verify the binaries are installed
 
 ```bash
-for bin in c3-broker c3-claude-adapter c3-codex-adapter c3-grok-adapter c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-desktop-adapter claude-shim migrate-legacy; do
+for bin in c3-broker c3-claude-adapter c3-codex-adapter c3-grok-adapter c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-t3-adapter c3-desktop-adapter claude-shim migrate-legacy; do
   command -v "$bin" >/dev/null && echo "  ✓ $bin" || echo "  ✗ $bin (missing)"
 done
 command -v c3-broker >/dev/null || echo "WARNING: the install dir is not on \$PATH"
@@ -546,6 +546,16 @@ flag inbound is **poll-only** — `fetch_queue` or `/skill:c3-fetch`. **Linux on
 push**: the adapter finds the TUI's event socket by walking `/proc` ancestors, so on macOS
 (without `/proc`) it stays pull-only even with the flag set.
 
+**T3 Code (Linux only):** with T3 running:
+
+```bash
+c3-broker t3 on
+```
+
+Gives C3 a 30-day key to the user's T3 and adds C3's tools to T3's settings, so ask the user first;
+it prints what it changed. `c3-broker t3 off` undoes it. The user connects a topic with `/t3` in
+Telegram. See `docs/USAGE.md`, "T3 Code".
+
 ## 6. (Optional, Linux only) Supervise the broker with systemd
 
 > **macOS / Windows:** there is no `systemd`/`systemctl` — skip this step. On
@@ -594,7 +604,7 @@ Apply these instead of the Linux-only steps referenced above:
 
 - **§1 binaries — prebuilt tarball or source.** The release publishes
   `c3_<version>_windows_amd64.tar.gz` and `..._windows_arm64.tar.gz`; the
-  binaries inside carry the `.exe` suffix. Extract it and put the ten core
+  binaries inside carry the `.exe` suffix. Extract it and put the eleven core
   `.exe` files from §1 on your PATH; leave `codex.exe` out unless and until the
   Windows Codex integration graduates from its current beta limitation (the §1
   verify loop and every `c3-broker …` command work the same under Git Bash /

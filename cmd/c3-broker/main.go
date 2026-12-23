@@ -232,6 +232,12 @@ func main() {
 				os.Exit(exitFailure)
 			}
 			return
+		case "t3":
+			if err := runT3(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker t3: %v\n", err)
+				os.Exit(exitFailure)
+			}
+			return
 		case "ping":
 			if err := runPing(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "c3-broker ping: %v\n", err)
@@ -407,6 +413,10 @@ Usage:
   c3-broker guest add <name> | list | remove <name or chat_id>
                         People who may write to a session and nothing more.
                         "add" asks the owner on Telegram first.
+  c3-broker t3 on|off|status
+                        Connect chat topics to threads of T3 Code (Linux only).
+                        "on" gives C3 a 30-day key to T3 and adds C3's tools to
+                        T3's settings; "off" undoes both.
   c3-broker ping        Send a one-shot "this is me" reply to the Telegram
                         route the calling session currently holds, so the
                         human reading Telegram can identify which CLI tab
@@ -455,7 +465,7 @@ Usage:
   c3-broker update [--check]
                         Update C3 to the latest GitHub release: download the
                         platform tarball, verify it against SHA256SUMS, and
-                        stage and replace the ten core binaries in place (and
+                        stage and replace the eleven core binaries in place (and
                         refresh a verified, already-installed C3 Codex launcher). --check only
                         reports current vs latest without installing. Does NOT
                         stop a running broker (it keeps its old code until it

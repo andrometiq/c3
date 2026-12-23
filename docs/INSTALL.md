@@ -11,7 +11,7 @@ Set-up steps for someone who has never run C3 before. Five minutes if everything
 
 For the Claude Code path below (default paths shown; C3 respects XDG overrides):
 
-- **Binaries and assets:** Step 2 copies the ten core binaries and runtime assets under `~/.local/bin`, and stages the optional Codex launcher at `~/.local/libexec/c3/codex`. Source setup runs `go install` into `$GOBIN` or `$(go env GOPATH)/bin`. Remove those C3 binaries/assets to undo; remove a source clone separately if you created one. Installing `claude-shim` itself does not replace `claude`.
+- **Binaries and assets:** Step 2 copies the eleven core binaries and runtime assets under `~/.local/bin`, and stages the optional Codex launcher at `~/.local/libexec/c3/codex`. Source setup runs `go install` into `$GOBIN` or `$(go env GOPATH)/bin`. Remove those C3 binaries/assets to undo; remove a source clone separately if you created one. Installing `claude-shim` itself does not replace `claude`.
 - **Plugin:** Step 1 registers the marketplace and installs C3 through Claude Code's plugin manager. Undo inside Claude with `/plugin uninstall c3@c3` and `/plugin marketplace remove c3`.
 - **Configuration:** setup creates `~/.config/c3/mappings.json` (0600), with a one-generation `mappings.json.bak` on rewrites, for the token, pairing allowlist, groups, and mappings. Restore a saved config to undo edits, or remove these files when retiring C3.
 - **Voice keys (optional):** `setup stt` writes `~/.claude/stt.env` (0600), creating its parent directory if needed. Restore your previous file or remove the added keys to undo.
@@ -100,7 +100,7 @@ project.
 
 ## Step 2: Get the binaries onto your PATH
 
-C3 ships eleven Go binaries:
+C3 ships twelve Go binaries:
 
 - `c3-broker` — the daemon
 - `c3-claude-adapter` — Claude Code MCP server
@@ -109,6 +109,7 @@ C3 ships eleven Go binaries:
 - `c3-agy-adapter` — Antigravity CLI MCP server
 - `c3-cursor-adapter` — Cursor Agent CLI MCP server (the `install-cursor` target)
 - `c3-dcode-adapter` — dcode (deepagents-code) MCP server (the `install-dcode` target)
+- `c3-t3-adapter` — connects threads of T3 Code (`c3-broker t3 on`, Linux)
 - `c3-desktop-adapter` — Claude Desktop MCP server (the `install-desktop` target)
 - `claude-shim` — the `claude` wrapper that auto-injects the dev-channels flag (symlinked into PATH by `install-claude-shim`; see Step 4.5)
 - `codex` — the C3 Codex **launcher**. Deliberately NOT installed by the step below: it is named `codex` so it can take the place of the real one, and this guide puts `~/.local/bin` first on `PATH`, so installing it would silently reroute every `codex` invocation on your machine through C3. Step 5 installs it, and only if you want Codex integration.
@@ -145,7 +146,7 @@ sha256sum -c SHA256SUMS.this || shasum -a 256 -c SHA256SUMS.this
 tar xzf "${pkg}.tar.gz"
 mkdir -p ~/.local/bin/plugins/c3/stt ~/.local/bin/plugins/c3-grok ~/.local/libexec/c3
 for b in c3-broker c3-claude-adapter c3-codex-adapter c3-grok-adapter \
-         c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-desktop-adapter claude-shim migrate-legacy; do
+         c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-t3-adapter c3-desktop-adapter claude-shim migrate-legacy; do
   install -m 0755 "${pkg}/${b}" ~/.local/bin/
 done
 cp -R "${pkg}/plugins/c3/stt/." ~/.local/bin/plugins/c3/stt/
@@ -170,7 +171,7 @@ PowerShell snippet in the **Windows (beta)** section. Do not use `setx PATH`.)
 **From source (contributors, or a platform without a prebuilt tarball).**
 With the repo cloned and added as a local marketplace
 (Step 1's contributor path), run `/c3:build` inside Claude Code — a slash
-command that installs the ten core binaries in `$GOBIN` (default `~/go/bin`).
+command that installs the eleven core binaries in `$GOBIN` (default `~/go/bin`).
 The PATH-shadowing Codex launcher remains opt-in until Step 5. Needs Go ≥1.25.
 Confirm `$GOBIN` (or `$(go env GOPATH)/bin`) is on your `PATH`:
 
@@ -371,6 +372,9 @@ are its slash-command surface). Live inbound needs the TUI launched with
 conversation as literal user turns over dcode's external-event socket. Without the flag inbound
 is **poll-only** — `fetch_queue` or `/skill:c3-fetch`. **Linux only for live push**: the adapter finds the TUI's event socket by walking `/proc` ancestors, so on macOS (without `/proc`) it stays pull-only even with the flag set.
 
+**T3 Code (Linux only):** with T3 running, `c3-broker t3 on` gives C3 a 30-day key to it and adds
+C3's tools to T3's settings; `c3-broker t3 off` undoes both. See [T3 Code](USAGE.md#t3-code).
+
 ## Step 6: Verify
 
 In a fresh Claude Code session (started with the dev-channels flag from
@@ -426,7 +430,7 @@ these deltas instead of the Linux-only steps above:
   clean-room CI pass. Keep the archive's `plugins\c3\stt` directory beside the
   installed `.exe` files; copying only the executables leaves voice
   transcription with no handler. To build instead, install **Go ≥1.25** (the portable zip
-  needs no admin), clone the repo into a durable dir, and run the ten core
+  needs no admin), clone the repo into a durable dir, and run the eleven core
   package installs used by `/c3:build`.
 - **PATH — edit the *User* PATH; there is no shell rc.** Easiest is the GUI:
   Start → search "Edit environment variables for your account" → under **User
@@ -508,6 +512,7 @@ For the Codex side, re-run `c3-broker install-codex-shim` after updating the bin
 ```
 /plugin uninstall c3@c3                          # removes the plugin from Claude Code
 c3-broker uninstall-claude-shim                 # only if you installed the optional wrapper; see Step 4.5
+c3-broker t3 off                                 # only if you turned T3 support on; revokes C3's key to T3
 pkill c3-broker                                  # stop the daemon
 rm ~/.local/bin/codex 2>/dev/null                # restore your real codex (if you'd installed the shim)
 rm ~/.local/libexec/c3/codex 2>/dev/null         # remove the off-PATH staged launcher
@@ -522,7 +527,7 @@ bindir="$(go env GOBIN)"; [ -n "$bindir" ] || bindir="$(go env GOPATH)/bin"
 for d in "$HOME/.local/bin" "$bindir"; do
   [ -d "$d" ] || continue
   rm -f "$d"/c3-broker "$d"/c3-claude-adapter "$d"/c3-codex-adapter \
-        "$d"/c3-grok-adapter "$d"/c3-agy-adapter "$d"/c3-cursor-adapter "$d"/c3-dcode-adapter "$d"/c3-desktop-adapter \
+        "$d"/c3-grok-adapter "$d"/c3-agy-adapter "$d"/c3-cursor-adapter "$d"/c3-dcode-adapter "$d"/c3-t3-adapter "$d"/c3-desktop-adapter \
         "$d"/claude-shim "$d"/migrate-legacy
   # "$d"/codex is C3's launcher shim shadowing your real codex — the line above
   # already restores it for ~/.local/bin; delete it here only if you installed

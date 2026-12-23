@@ -226,6 +226,22 @@ If you want Claude and Codex on different topics in the same group, attach Codex
 
 Recovery ids are scoped by CLI family. If two hosts happen to issue the same opaque session id, Claude's remembered topic and Codex's remembered topic remain separate; an old unqualified record can be adopted by at most one family.
 
+## T3 Code
+
+Linux only for now. With T3 running, `c3-broker t3 on` once on the computer turns it on. It checks that the T3 it found is yours, and then:
+
+- makes a key to T3 that lasts 30 days, which C3 renews before it runs out. With it C3 can read T3's threads, and start and steer the agents in them. The key is in `~/.local/state/c3/t3/`, which only you can read;
+- adds C3's tools for the agents to T3's `settings.json`, as the MCP server `c3_t3`, and has T3 skip C3's own entries in Claude Code and Codex, so that no agent has C3 twice. Other settings stay as they are, and a copy from before is in the same folder. If the file has comments or spare commas, C3 changes nothing and says so;
+- has the broker keep `c3-t3-adapter` running. If it keeps stopping, C3 tells you once in your private chat.
+
+Agents that run already get the tools at their next start.
+
+Send `/t3` in a topic to connect it. The card shows T3's recent threads, and "New thread" if C3 knows the topic's folder. If a session has the topic, the card names it, and your pick takes the topic over. A card is good for one tap and ten minutes, and a new `/t3` replaces it. In a group everybody can read the card with the threads' titles; only operators can pick. For a [guest chat](#a-group-for-guests) it comes to your private chat.
+
+`c3-broker t3 off` stops the adapter, revokes the key and takes C3's entries out of T3's settings, also if you changed other settings since. If a step fails, for example because T3 isn't running, it says which; run it again afterwards. `c3-broker t3 status` shows the state of all three.
+
+After an update from a version of C3 without `c3-t3-adapter`, that program is missing, because the old version did the update; `c3-broker t3 on` says so. Install it as in [INSTALL.md](INSTALL.md#step-2-get-the-binaries-onto-your-path).
+
 ## Approving auto-mode denials from Telegram
 
 In auto mode, Claude Code's classifier allows or denies most tool calls without opening a prompt, so C3's permission relay (the Allow/Deny keyboard for Claude Code permission prompts) never sees them. With this feature on, a classifier denial posts an **Allow once / Deny** card to the session's Telegram topic, and Allow lets the model's next identical retry through, once. It is **off by default**, Claude Code only, Telegram routes only, and Linux and macOS only.
@@ -425,8 +441,8 @@ has no release identity to compare against.)
 **Manual update (one command).** Run `/c3:update` in Claude Code, or `c3-broker
 update` from any shell. It queries the latest release, downloads the tarball for
 your platform, verifies it against the release's `SHA256SUMS`, and validates all
-eleven shipped binaries plus the complete, non-empty STT handler, runner,
-vocabulary, and provider layout. It replaces the ten core binaries and
+twelve shipped binaries plus the complete, non-empty STT handler, runner,
+vocabulary, and provider layout. It replaces the eleven core binaries and
 bundled STT runtime in place, and refreshes `codex` only if that destination is
 already a verified C3 launcher; an absent or unrelated `codex` is never created
 or overwritten. Nothing is replaced before the whole download and runtime

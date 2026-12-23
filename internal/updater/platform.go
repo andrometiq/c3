@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// BinaryNames are the eleven runnable binaries a release tarball carries,
+// BinaryNames are the twelve runnable binaries a release tarball carries,
 // WITHOUT a platform extension. Update validates all of them, but only installs
 // the opt-in `codex` launcher when a verified C3 launcher is already present at
 // the destination. MUST stay in sync with
@@ -22,6 +22,7 @@ var BinaryNames = []string{
 	"c3-agy-adapter",
 	"c3-cursor-adapter",
 	"c3-dcode-adapter",
+	"c3-t3-adapter",
 	"c3-desktop-adapter",
 	"codex",
 	"claude-shim",

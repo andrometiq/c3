@@ -1523,6 +1523,7 @@ var defaultInstallPackages = []string{
 	"./cmd/c3-agy-adapter",
 	"./cmd/c3-cursor-adapter",
 	"./cmd/c3-dcode-adapter",
+	"./cmd/c3-t3-adapter",
 	"./cmd/c3-desktop-adapter",
 	"./cmd/claude-shim",
 	"./cmd/migrate-legacy",
