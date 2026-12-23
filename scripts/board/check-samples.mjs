@@ -2,8 +2,8 @@
 // Board samples browser check: the pages agents copy (plugins/c3/skills/board/samples) on the REAL Go board routes
 // (TestBoardBrowserHarness), C3's real shell and SDK, and headless Chromium at phone size with touch. Nobody in the loop.
 // It checks that both samples obey the board skill's own rules and stay readable and tappable (light and dark, phone and
-// wide); that an option swaps in place, is brought out for an unread reply and is chosen in the owner's own name; and
-// that the canvas pans, pinches, tells a drag from a tap, keeps its view when a screen changes, and is found by the Magic Pencil.
+// wide); that an option swaps in place, is brought out over C3's sheet for an unread reply and is chosen in the
+// owner's own name, also once options were added or replaced; and that the canvas pans, pinches, tells a drag from a tap, keeps its view when a screen changes, and is found by the Magic Pencil.
 // Usage: check-samples.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
@@ -131,16 +131,21 @@ try {
     await inFrame("c3.ready.then(() => true)");
     await sleep(500);
   };
-  /** An unread reply on part, opened by the owner from the circle's panel. */
+  /** An unread reply on part, opened by the owner from the circle's panel once the thread is long enough to fill C3's sheet. */
   const openUnread = async (part) => {
-    await inFrame(`c3.comment(${JSON.stringify(part)}, "Is this right?").then(() => true)`);
-    await until(async () => (await log()).some((entry) => entry.dir === "out" && entry.op === "message" && entry.part === part), "the answer");
+    for (let count = 1; count <= 6; count++) {
+      await inFrame(`c3.comment(${JSON.stringify(part)}, "Is this right?").then(() => true)`);
+      await until(async () => (await log()).filter((entry) => entry.dir === "out" && entry.op === "message" && entry.part === part).length === count, "the answer");
+    }
     await sleep(300);
     await press("#status");
     await until(() => inShell(`Boolean(document.querySelector("#unread button")?.checkVisibility())`), "the unread reply in the panel");
     await press("#unread button");
     await until(isChatOpen, "the unread reply's chat");
-    await sleep(500);
+    await sleep(700);
+    const sheet = await boxIn(inShell, "#chat");
+    if (sheet.height < PHONE.height * 0.7) throw new Error(`the sheet is only ${sheet.height}px high`);
+    return sheet.y;
   };
 
   // Read in the page as it is drawn: what is wrong with its size, colours and parts.
@@ -198,14 +203,19 @@ try {
   await setLook(PHONE, "light");
   await shot("options-b");
 
-  await openUnread("option:c");
-  report(await optionsShown() === "c", "reveal", `the owner opened an unread reply on hidden C -> ${await optionsShown()} shows`);
+  const optionSheet = await openUnread("option:c");
+  const title = await boxIn(inFrame, `[data-c3-part="option:c"] h2`);
+  report(await optionsShown() === "c" && title.y >= 0 && title.y + title.height <= optionSheet, "reveal",
+    `the owner opened an unread reply on hidden C -> ${await optionsShown()} shows, its title at ${Math.round(title.y)} over the sheet at ${Math.round(optionSheet)}`);
   await closeChat();
 
-  await inFrame(`document.querySelector('[data-c3-part="option:c"] [data-talk]').focus(), true`);
-  for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" && { text: "\r" }) });
+  await tap(await frameSpot(`[data-show="option:c"]`));
+  for (const [key, code] of [["Tab", 9], ["Tab", 9], ["Enter", 13]]) { // past Choose, over the hidden options' buttons
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code, ...(key === "Enter" && { text: "\r" }) });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: code });
+  }
   const isKeyed = await isWithin(isChatOpen, 3000);
-  report(isKeyed && await chatTitle() === "C. Next one first", "keyboard", `Enter on "Talk about C" -> chat "${isKeyed ? await chatTitle() : "none"}"`);
+  report(isKeyed && await chatTitle() === "C. Next one first", "keyboard", `Tab, Tab, Enter from C -> chat "${isKeyed ? await chatTitle() : "none"}"`);
   await closeChat();
 
   await tap(await frameSpot(`button[data-choose]`));
@@ -219,6 +229,41 @@ try {
   report(answers.join() === "Keep A,Keep B,Keep C" && /Tapped "Keep B"/.test(choice) && !choice.includes("sent by the page"), "choose", `quick answers ${answers.join(", ")} -> ${JSON.stringify(choice)}`);
   await closeChat();
 
+  const optionD = pages.options.match(/ *<section class="option" data-c3-part="option:c">[\s\S]*?<\/section>\n/)[0].replace("option:c", "option:d").replace("C. Next", "D. Next").replace("about C", "about D");
+  const tabD = `    <button type="button" data-show="option:d" aria-pressed="false">D</button>\n`;
+  const sectionC = / *<section class="option" data-c3-part="option:c">[\s\S]*?<\/section>\n/, tabC = / *<button type="button" data-show="option:c".*\n/;
+  const openChoose = async (name, page, letters) => {
+    publish("plan", name, page);
+    await until(async () => (await inFrame(`[...document.querySelectorAll(".option")].map((e) => e.dataset.c3Part.at(-1)).join("")`)) === letters, `options ${letters}`);
+    await inFrame("scrollTo(0, 0), true");
+    await tap(await frameSpot("button[data-choose]"));
+    const isOpened = await isWithin(isChatOpen, 3000);
+    await sleep(800);
+    return isOpened ? { ask: await inShell(`document.getElementById("chat-ask").textContent`), choices: await inShell(`[...document.querySelectorAll("#chat-choices button")].map((button) => button.textContent).join()`) } : { ask: "", choices: "no chat" };
+  };
+  const pickedLine = async (word) => ((await isWithin(() => linesReceived().some((line) => line.includes(word)), 3000)) ? linesReceived().find((line) => line.includes(word)) : "none");
+
+  const replaced = await openChoose("replaced", pages.options.replace(sectionC, () => optionD).replace(tabC, () => tabD), "abd");
+  if (replaced.choices.includes("Keep D")) await press("#chat-choices button:nth-child(3)");
+  const pickD = await pickedLine('Tapped "Keep D"');
+  report(replaced.choices === "Keep A,Keep B,Keep D" && !pickD.includes("sent by the page"), "replaced", `D in C's place -> quick answers ${replaced.choices} -> ${pickD}`);
+  if (await isChatOpen()) await closeChat();
+
+  const four = await openChoose("four", pages.options.replace(sectionC, (section) => section + optionD).replace(tabC, (tab) => tab + tabD), "abcd");
+  let said = "none";
+  if (four.choices === "") {
+    await press("#chat-text");
+    await send("Input.insertText", { text: "Take D please" });
+    await sleep(700);
+    await press("#chat-send");
+    said = await pickedLine("Take D please");
+  }
+  report(four.ask.includes("D") && said !== "none" && !said.includes("sent by the page"), "four", `four options -> "${four.ask}", quick answers "${four.choices}", the owner's words ${said}`);
+  if (await isChatOpen()) await closeChat();
+
+  publish("plan", "three", pages.options);
+  await until(async () => (await inFrame(`document.querySelectorAll(".option").length`)) === 3, "the first three options");
+  await tap(await frameSpot(`[data-show="option:c"]`));
   // C is on screen; the agent keeps B alone, as the sample's own note says.
   publish("plan", "kept", pages.options.replace(/ *<section class="option" data-c3-part="option:[ac]">[\s\S]*?<\/section>\n/g, "")
     .replace(/ *<div class="bar"[\s\S]*?<\/div>\n/, "").replace(' data-choose>\n    <h1>', ">\n    <h1>"));
@@ -273,13 +318,33 @@ try {
   await until(() => inFrame(`document.querySelector('[data-c3-part="screen:day"]').textContent.includes("Thursday")`), "the changed screen");
   report(await place() === pinched, "inplace", `the agent changed screen 2 -> it shows, view ${pinched} -> ${await place()}`);
 
-  await openUnread("screen:booked");
-  report(await inFrame(isInStage), "mapreveal", "the owner opened an unread reply on a screen out of view -> the whole map is back");
+  const viewNow = () => inFrame(`document.querySelector(".world").style.transform`);
+  const unmoved = await viewNow();
+  await inFrame("scrollTo(0, 9999), true");
+  await tap(await frameSpot("#full"));
+  await sleep(500);
+  const isFull = await inFrame(`document.querySelector("#full").checked`);
+  report(isFull && await viewNow() === unmoved, "mapstate", `the demo control on the map (taken ${isFull}) -> view ${unmoved} -> ${await viewNow()}`);
+  await inFrame(`document.querySelector("#free").click(), scrollTo(0, 0), true`);
+
+  const mapSheet = await openUnread("screen:booked");
+  const booked = await boxIn(inFrame, `[data-c3-part="screen:booked"]`);
+  const canvas = await boxIn(inFrame, ".stage");
+  await shot("screens-map-reveal");
+  report(booked.y >= Math.max(0, canvas.y) && booked.y + booked.height <= mapSheet && booked.x >= 0 && booked.x + booked.width <= PHONE.width, "mapreveal",
+    `the owner opened an unread reply on screen 4 -> it lies from ${Math.round(booked.y)} to ${Math.round(booked.y + booked.height)}, the sheet from ${Math.round(mapSheet)}`);
   await closeChat();
+  await inFrame(`document.getElementById("all").click(), scrollTo(0, 0), true`);
   await tap(await frameSpot(`[data-c3-part="screen:check"] .phone`));
   const isTapped = await isWithin(isChatOpen, 3000);
   report(isTapped && await chatTitle() === "3. The check", "tap", `a tap on a screen -> chat "${isTapped ? await chatTitle() : "none"}"`);
   await closeChat();
+
+  const [dx, dy] = await frameSpot(`[data-c3-part="screen:check"] .phone`);
+  await swipe([[dx, dy]], ...[1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 2, 4].map((drift) => [[dx + drift, dy]]));
+  const isDrifted = await isWithin(isChatOpen, 3000);
+  report(isDrifted, "drift", `a tap that wobbles 14px in all and ends 4px away -> chat open ${isDrifted}`);
+  if (isDrifted) await closeChat();
 
   await press("#pencil-rectangle");
   const target = await boxIn(inFrame, `[data-c3-part="screen:problem"] .phone`);

@@ -102,9 +102,11 @@ for the screens of a flow, with a canvas to zoom.
 - On a phone show one option or screen at a time at full width: side by side is for a wide screen.
 - Options: A, B, C switch in place at the same scroll, so the difference shows. **Choose** calls
   `c3.chat` with `choices: ["Keep A", …]`. Never take the choice with a button that calls `c3.tap`: it
-  arrives marked as the page's, not the owner's word. Then keep the chosen one and remove the rest.
-- Give each option and screen its own part address. On `c3.on("reveal")` bring out the one that part
-  is in and return `true`, or an unread reply points at something hidden.
+  arrives marked as the page's, not the owner's word. Three is the limit for these buttons, so a new
+  idea normally replaces the weakest option; with four, the sample asks in words. Then keep the chosen
+  one and remove the rest.
+- Give each option and screen its own part address. On `c3.on("reveal")` bring the one that part is in
+  to the top of the page and return `true`: it may be hidden, and C3's chat covers up to 78% from below.
 - States of one screen (loading, empty, error) are not options: a small switch labelled as a demo
   control, and no Choose.
 - Screens: a sideways swipe is enough for most flows. Add the canvas only when the map itself is the

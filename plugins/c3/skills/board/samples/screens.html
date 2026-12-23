@@ -16,6 +16,7 @@
   @media (prefers-color-scheme: dark) { :root { --ink: #e6edf3; --muted: #9da7b1; --paper: #0d1117; --card: #151b23; --line: #3d444d; --accent: #8ab4f8; --on-accent: #0d1117; } }
   body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 1300px; margin: 0 auto; padding: 16px 16px 90px; } /* C3's toolbar floats over the last 70px */
+  .has-chat { padding-bottom: 80vh; } /* room to scroll a part above C3's sheet, which covers up to 78% from below */
   h1 { margin: 0 44px 4px 0; font-size: 24px; line-height: 1.25; } /* and its circle over the top right corner */
   h2 { margin: 0 0 8px; font-size: 19px; }
   p { margin: 0; }
@@ -33,7 +34,7 @@
 
   /* Map: the canvas takes every finger that lands on it, so it leaves page around it to scroll by */
   .stage.is-map { height: 60vh; overflow: clip; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; border: 1px solid var(--line); border-radius: 14px; }
-  .is-map .world { display: grid; grid-template-areas: "problem right day" ". . down" "booked left check"; gap: 12px 20px; padding: 24px; transform-origin: 0 0; }
+  .is-map .world { position: relative; display: grid; grid-template-areas: "problem right day" ". . down" "booked left check"; gap: 12px 20px; padding: 24px; transform-origin: 0 0; }
   .is-map .arrow { display: grid; place-items: center; font-size: 56px; line-height: 1; }
   .is-map h2 { font-size: 30px; }
   .is-map [data-talk] { display: none; } /* too small to hit on a map: a tap on the screen does the same */
@@ -133,20 +134,24 @@
 
 <script>
 const screenAt = (part) => document.querySelector(`.screen[data-c3-part="${CSS.escape(part)}"]`);
-let bringOut = (screen) => screen.scrollIntoView({ block: "nearest", inline: "center" });
+let bringOut = (screen) => screen.scrollIntoView({ block: "start", inline: "center" });
 
 document.addEventListener("click", (event) => {
   const screen = event.target.closest("[data-talk]")?.closest(".screen"); // the keyboard's way to what a tap on a screen does
   if (screen) c3.chat(screen.dataset.c3Part, { title: screen.querySelector("h2").textContent });
 });
-document.addEventListener("change", () => bringOut(screenAt("screen:day")));
+document.addEventListener("change", () => { // the demo control: swipe to the screen it changes; a map stays as the owner left it
+  if (!document.querySelector(".is-map")) screenAt("screen:day").scrollIntoView({ block: "nearest", inline: "center" });
+});
 
-// The owner opened an unread reply: bring out the screen it is about, which may be off to the side.
+// The owner opened an unread reply: bring out the screen it is about, which may be off to the side, above the chat.
 c3.on("reveal", ({ part }) => {
   if (!screenAt(part)) return false;
+  document.body.classList.add("has-chat");
   bringOut(screenAt(part));
   return true;
 });
+c3.on("chat", ({ part }) => { if (part === null) document.body.classList.remove("has-chat"); });
 </script>
 
 <script>
@@ -156,7 +161,8 @@ const world = document.querySelector(".world");
 const swipeTo = bringOut;
 const fingers = new Map(); // pointer id -> where it is on the stage
 let view = null; // {x, y, zoom} on the map, null one by one
-let travelled = 0; // how far this press has moved
+let pressed = null; // where this press began
+let isDrag = false;
 
 function setView(next) {
   view = next;
@@ -189,7 +195,7 @@ const spotOf = (event) => {
 };
 stage.addEventListener("pointerdown", (event) => {
   if (!view) return;
-  if (!fingers.size) travelled = 0;
+  if (!fingers.size) [pressed, isDrag] = [spotOf(event), false];
   fingers.set(event.pointerId, spotOf(event));
 });
 addEventListener("pointermove", (event) => {
@@ -198,7 +204,7 @@ addEventListener("pointermove", (event) => {
   const to = spotOf(event);
   const other = [...fingers].find(([id]) => id !== event.pointerId)?.[1];
   fingers.set(event.pointerId, to);
-  travelled += Math.hypot(to.x - from.x, to.y - from.y);
+  if (other || Math.hypot(to.x - pressed.x, to.y - pressed.y) > 10) isDrag = true; // less is a finger that slipped
   if (other) {
     const apart = (spot) => Math.hypot(spot.x - other.x, spot.y - other.y) || 1;
     zoomAt((to.x + other.x) / 2, (to.y + other.y) / 2, apart(to) / apart(from));
@@ -214,12 +220,13 @@ stage.addEventListener("wheel", (event) => {
   zoomAt(x, y, Math.exp(-event.deltaY / 300));
   keepView();
 }, { passive: false });
-stage.addEventListener("click", (event) => { if (view && travelled > 8) event.preventDefault(); }); // a drag's end is no tap: c3.threads() skips it
+stage.addEventListener("click", (event) => { if (view && isDrag) event.preventDefault(); }); // a drag's end is no tap: c3.threads() skips it
 
 bringOut = (screen) => {
   if (!view) return swipeTo(screen);
-  seeAll();
-  stage.scrollIntoView({ block: "nearest" });
+  const zoom = 0.2 * innerHeight / screen.offsetHeight; // whole in the fifth of the page the chat leaves free
+  setView({ x: stage.clientWidth / 2 - (screen.offsetLeft + screen.offsetWidth / 2) * zoom, y: -screen.offsetTop * zoom, zoom });
+  stage.scrollIntoView({ block: "start" });
 };
 c3.ready.then(({ kept }) => { if (kept) setView(kept); });
 </script>

@@ -8,7 +8,8 @@
 <!--
   Sample: options the owner chooses between. On a phone one shows at a time and A, B, C swap it in place, at the same
   scroll; on a wide screen they stand side by side.
-  Each option is its own part. A new idea gets the next letter and address (option:d), never an old one.
+  Each option is its own part. A new idea gets the next letter and address (option:d), never an old one, and normally
+  replaces the weakest option (its section and its button in the bar): C3 shows at most three answers to tap.
   Once the owner has chosen, keep that section and remove the others, the bar and the header's data-choose.
 -->
 <style>
@@ -16,6 +17,7 @@
   @media (prefers-color-scheme: dark) { :root { --ink: #e6edf3; --muted: #9da7b1; --paper: #0d1117; --card: #151b23; --line: #3d444d; --accent: #8ab4f8; --on-accent: #0d1117; } }
   body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 1160px; margin: 0 auto; padding: 16px 16px 90px; } /* C3's toolbar floats over the last 70px */
+  .has-chat { padding-bottom: 80vh; } /* room to scroll a part above C3's sheet, which covers up to 78% from below */
   h1 { margin: 0 44px 4px 0; font-size: 24px; line-height: 1.25; } /* and its circle over the top right corner */
   h2 { margin: 0 0 4px; font-size: 19px; }
   p { margin: 0; }
@@ -124,17 +126,23 @@ document.addEventListener("click", (event) => {
   } else if (event.target.closest("[data-choose]")) {
     event.preventDefault(); // c3.threads() then leaves this tap alone
     // Through C3's sheet the answer is the owner's word. A button here that calls c3.tap would arrive as the page's.
-    c3.chat("choice", { title: "Which one?", ask: "Pick one, or say what to mix.", choices: ["Keep A", "Keep B", "Keep C"] });
+    const letters = [...document.querySelectorAll(".option")].map((option) => option.dataset.c3Part.at(-1).toUpperCase());
+    c3.chat("choice", letters.length > 3 // C3 refuses more than three choices
+      ? { title: "Which one?", ask: `Say which to keep, or what to mix: ${letters.join(", ")}.` }
+      : { title: "Which one?", ask: "Pick one, or say what to mix.", choices: letters.map((letter) => `Keep ${letter}`) });
   }
 });
 
-// The owner opened an unread reply: bring out the option it is about, which may be hidden.
+// The owner opened an unread reply: bring out the option it is about, which may be hidden, above the chat.
 c3.on("reveal", ({ part }) => {
   if (!optionAt(part)) return false;
   show(part);
+  document.body.classList.add("has-chat");
   optionAt(part).scrollIntoView({ block: "start" });
   return true;
 });
+
+c3.on("chat", ({ part }) => { if (part === null) document.body.classList.remove("has-chat"); });
 
 show(shown);
 c3.ready.then(({ kept }) => show(kept ?? shown)); // the option on screen before a changed page reloaded
