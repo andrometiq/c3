@@ -3251,7 +3251,7 @@ func argStringList(v any) []string {
 	}
 	out := make([]string, 0, len(list))
 	for _, e := range list {
-		if s, ok := e.(string); ok && s != "" {
+		if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
 			out = append(out, s)
 		}
 	}

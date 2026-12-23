@@ -222,10 +222,12 @@ func TestAskTool_BailsFastOnRegisterFailure(t *testing.T) {
 // clear error (no broker round-trip) — free-text questions are not yet supported.
 func TestAskTool_RequiresOptions(t *testing.T) {
 	isolateAdapterTest(t)
-	a, _ := adapterWithConn(t)
-	res, _ := a.toolAsk(context.Background(), askRequest(t, "Free text?", nil))
-	if !res.IsError {
-		t.Fatalf("ask without options must be an error; got %q", resultText(t, res))
+	for _, options := range [][]string{nil, {" ", ""}} {
+		a := newAdapter() // no broker: an ask that is let through fails on that
+		res, _ := a.toolAsk(context.Background(), askRequest(t, "Free text?", options))
+		if !res.IsError || !strings.Contains(resultText(t, res), "at least one option") {
+			t.Fatalf("ask with options %q must be refused; got %q", options, resultText(t, res))
+		}
 	}
 }
 
