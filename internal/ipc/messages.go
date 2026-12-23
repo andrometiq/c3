@@ -856,7 +856,10 @@ type PairModeReplyMsg struct {
 	Target string `json:"target,omitempty"` // echoed: "dm" or "group"
 	ChatID int64  `json:"chat_id,omitempty"`
 	TTLSec int    `json:"ttl_sec,omitempty"`
-	Err    string `json:"err,omitempty"`
+	// Text is what to print when there is no Code yet: the owner was asked, and
+	// the code shows on that card.
+	Text string `json:"text,omitempty"`
+	Err  string `json:"err,omitempty"`
 }
 
 // GuestReq is what `c3-broker guest` and `pair group --guests` ask of the

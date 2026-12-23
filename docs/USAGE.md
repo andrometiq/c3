@@ -348,7 +348,7 @@ A guest's message that you quote is marked too, and so are the transcript C3 pos
 
 Telegram decides who can vote in a poll, not C3, so a poll's result says "guests could vote here" everywhere but in your own chat. Take an approval from a button, never from a poll.
 
-If someone else in your group should have your rights, add their user id to `allowlist.users`. Your own must be there too: with nobody on it, C3 takes you for an outsider in your own group, and says so in its log at start and in the attach result.
+If someone else should have your rights, run `c3-broker pair`. C3 asks you first, in your private chat with the bot, because any local agent can run the command; after Allow, the card shows a code, and whoever sends it to the bot is an operator. Adding their user id to `allowlist.users` does the same. Your own must be there too: with nobody on it, C3 takes you for an outsider in your own group, and says so in its log at start and in the attach result.
 
 ### A group for guests
 
@@ -364,7 +364,9 @@ The attach result tells the session that it has a guest chat and who is in it. R
 
 `c3-broker guest list` shows guests and guest groups. `c3-broker guest remove <chat_id>` ends the access of a guest group at once. `c3-broker guest remove <name>` ends what the entry gave: the name, and writing to the bot in private. In a paired group that person can still write, like anybody there, now without a name; to stop that, take them out of the group in Telegram. A group that was a guest group is one again if you pair it anew; to make it an ordinary one, take its id out of `allowlist.guest_groups`.
 
-All of this needs `channels.telegram.master_user_id`, which setup records, on `allowlist.users`. Without it C3 doesn't know which operator is you: `guest add` and `--guests` are refused, prompts of a guest chat stay in the terminal, and its notices only go to the log.
+All of this needs `channels.telegram.master_user_id`, which setup records, on `allowlist.users`. Without it C3 doesn't know which operator is you: `guest add` and `--guests` are refused, prompts of a guest chat stay in the terminal, its notices only go to the log, and `c3-broker pair` prints its code without asking, as in the first setup.
+
+If you lose your Telegram account, nobody can answer those cards. Edit `mappings.json`: put the new account's user id in `channels.telegram.master_user_id`, `channels.telegram.dm_chat_id` and `allowlist.users`, take the old one out, and run `/c3:reload-config`.
 
 ## Editing mappings.json by hand
 

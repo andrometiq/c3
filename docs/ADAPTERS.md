@@ -499,7 +499,7 @@ A **read-only peek** at any topic's durable queue. Resolves the topic by `name` 
 | `list_health` | `health_list` | last cached fetch-health per channel: top-level `{health:[…], queue_degraded?}` where `queue_degraded:true` means durable queue startup failed; each health row is `{channel, state:"up"\|"down", since_unix?, consec?, reason?, down_for_sec?}`. |
 | `list_sessions` | `list_sessions_reply` | every live adapter the broker tracks: `{cli, pid, cwd, conn_id, attached_to?, is_this_session?}`, newest first. Request carries optional `pid`/`cwd` hints for the "you are here" marker. |
 | `ping_this_session` | `ping_this_session_reply` | sends a one-shot "this is me" message to the route held by the calling user's session. Request: `{pid?, cwd}`. Response: `{ok, channel?, topic?, sent_text?, err?}`. |
-| `pair_mode_start` | `pair_mode_reply` | arms a pairing window. Request: `{target:"dm"\|"group", chat_id?}` (`chat_id` required for `group`). Response: `{ok, code?, target?, chat_id?, ttl_sec?, err?}`. |
+| `pair_mode_start` | `pair_mode_reply` | arms a pairing window. Request: `{target:"dm"\|"group", chat_id?}` (`chat_id` required for `group`). Response: `{ok, code?, target?, chat_id?, ttl_sec?, text?, err?}`; `text` instead of `code` when a known owner was asked first (`dm`). |
 
 ---
 

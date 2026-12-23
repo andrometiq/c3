@@ -10,7 +10,8 @@ import (
 
 // runPair is the `c3-broker pair` subcommand. Sends an OpPairModeStart to
 // the running broker and prints the generated code so the operator can
-// type it into the bot from their Telegram client.
+// type it into the bot from their Telegram client. For a DM with a known
+// owner the broker asks them first, and the code shows on that card.
 //
 // Usage:
 //
@@ -72,14 +73,20 @@ func runPair(args []string) error {
 	if !resp.OK {
 		return fmt.Errorf("broker refused: %s", resp.Err)
 	}
+	fmt.Println(pairText(resp))
+	return nil
+}
+
+func pairText(resp ipc.PairModeReplyMsg) string {
+	if resp.Text != "" { // the owner was asked, so there is no code yet
+		return resp.Text
+	}
 	switch resp.Target {
 	case "dm":
-		fmt.Printf("Send `%s` to your bot now to pair (DM, %ds window).\n", resp.Code, resp.TTLSec)
+		return fmt.Sprintf("Send `%s` to your bot now to pair (DM, %ds window).", resp.Code, resp.TTLSec)
 	case "group":
-		fmt.Printf("In group chat_id=%d, send `%s` from any account to pair the group (%ds window).\n",
+		return fmt.Sprintf("In group chat_id=%d, send `%s` from any account to pair the group (%ds window).",
 			resp.ChatID, resp.Code, resp.TTLSec)
-	default:
-		fmt.Printf("Pairing code: %s (ttl %ds)\n", resp.Code, resp.TTLSec)
 	}
-	return nil
+	return fmt.Sprintf("Pairing code: %s (ttl %ds)", resp.Code, resp.TTLSec)
 }

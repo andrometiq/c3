@@ -399,7 +399,9 @@ Usage:
                         install). Poll-only bridge; every other server is kept.
   c3-broker pair [dm|group <chat_id> [--guests]]
                         Arm a pairing window on the running broker and print
-                        the generated 4-digit code. Default target is "dm".
+                        the generated 4-digit code. Default target is "dm":
+                        a new operator, so a known owner is asked on Telegram
+                        first and the code shows on that card.
                         --guests asks the owner on Telegram first; the group's
                         prompts and notices then go to the owner's own chat.
   c3-broker guest add <name> | list | remove <name or chat_id>

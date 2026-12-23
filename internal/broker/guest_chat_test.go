@@ -464,6 +464,90 @@ func TestGuestGrantsNeedAKnownOwner(t *testing.T) {
 	}
 }
 
+func startPairing(t *testing.T, b *Broker, req ipc.PairModeStartReq) (reply ipc.PairModeReplyMsg) {
+	t.Helper()
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	raw, _ := json.Marshal(req)
+	go b.handlePairModeStart(ipc.NewConn(server), raw)
+	frame, err := ipc.NewConn(client).ReadFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(frame, &reply); err != nil {
+		t.Fatal(err)
+	}
+	return reply
+}
+
+func TestPairingAnOperatorAsksAKnownOwnerFirst(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	const newcomer = 601
+	var code string
+	logged := captureLog(t, func() {
+		reply := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
+		if !reply.OK || reply.Code != "" || !strings.Contains(reply.Text, "Asked the owner") || b.Pairing.AnyActive() {
+			t.Fatalf("before the tap: %+v", reply)
+		}
+		card := ch.sendRepliesSnapshot()[0]
+		if card.ChatID != guestTestOwner || !strings.Contains(card.Text, "operator") {
+			t.Fatalf("card = %+v", card)
+		}
+		if text := tapCard(t, b, ch, 0, guestTestSecondOperator); text != "" || b.Pairing.AnyActive() {
+			t.Fatalf("another operator's tap counted: %q", text)
+		}
+		code = codeOn(t, tapCard(t, b, ch, 0, guestTestOwner))
+	})
+	if strings.Contains(logged, code) {
+		t.Fatal("the code is in the log, where any local agent reads it")
+	}
+	if b.Gate(messageFrom(newcomer, newcomer, 1, code)) != GatePairConsumed || !b.Mappings().IsUserAllowed(newcomer) {
+		t.Fatal("the code did not make an operator")
+	}
+
+	startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
+	if text := tapCard(t, b, ch, 1, guestTestOwner); !strings.HasSuffix(text, "❌ Not allowed") || b.Pairing.AnyActive() {
+		t.Fatalf("after No: %q", text)
+	}
+
+	sent := len(ch.sendRepliesSnapshot())
+	if reply := startPairing(t, b, ipc.PairModeStartReq{Target: "group", ChatID: -300}); !reply.OK || len(reply.Code) != 4 || len(ch.sendRepliesSnapshot()) != sent {
+		t.Fatalf("an ordinary group: %+v", reply)
+	}
+}
+
+func TestPairingAnOperatorGivesTheCodeWhileNoOwnerIsKnown(t *testing.T) {
+	for name, forget := range map[string]func(*mappings.MappingsFile){
+		"no master_user_id": func(mf *mappings.MappingsFile) {
+			telegram := mf.Channels["telegram"]
+			telegram.MasterUserID = 0
+			mf.Channels["telegram"] = telegram
+		},
+		"the owner is no operator": func(mf *mappings.MappingsFile) { mf.Allowlist.Users = nil },
+	} {
+		b, ch := guestBroker(t)
+		b.mutateMappings(forget)
+		reply := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
+		if !reply.OK || reply.Text != "" || len(ch.sendRepliesSnapshot()) != 0 {
+			t.Fatalf("%s: %+v", name, reply)
+		}
+		if b.Gate(messageFrom(601, 601, 1, reply.Code)) != GatePairConsumed || !b.Mappings().IsUserAllowed(601) {
+			t.Fatalf("%s: the code did not pair", name)
+		}
+	}
+}
+
+func TestPairingAnOperatorWithoutAWayToAskGivesNoCode(t *testing.T) {
+	b, _ := guestBroker(t)
+	b.chMu.Lock()
+	delete(b.channels, "telegram")
+	b.chMu.Unlock()
+	if reply := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"}); reply.OK || reply.Err == "" || reply.Code != "" || b.Pairing.AnyActive() {
+		t.Fatalf("reply = %+v", reply)
+	}
+}
+
 func TestPermissionPromptOfAGuestChatGoesToTheOwner(t *testing.T) {
 	b, ch := guestChatBroker(t)
 	key, owners := MakeRouteKey("telegram", guestTestGroup, ptrI64Val(281)), MakeRouteKey("telegram", guestTestOwner, nil)

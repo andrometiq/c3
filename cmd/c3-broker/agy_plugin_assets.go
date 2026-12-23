@@ -321,7 +321,7 @@ description: Arm a 10-minute C3 Telegram pairing window for DM or a group chat i
 
 Run ` + "`c3-broker pair <args>`" + ` (default ` + "`dm`" + `, or ` + "`group <chat_id>`" + `) via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled) and display the output verbatim.
 
-Explain to the user to send the exact 4-digit code to the bot in DM (for ` + "`dm`" + `) or in the target group (for ` + "`group`" + `).
+Explain to the user to send the exact 4-digit code to the bot in DM (for ` + "`dm`" + `) or in the target group (for ` + "`group`" + `). If the output says the owner was asked, the code shows on the card in the owner's Telegram chat after they tap Allow.
 `,
 	},
 	{

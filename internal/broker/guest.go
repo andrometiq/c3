@@ -288,6 +288,22 @@ func (b *Broker) askToAddGuest(name string) (string, error) {
 		"No session can attach to a guest's private chat yet: what " + name + " writes there waits. In a paired group they show by name.", nil
 }
 
+// askToPairOperator asks before a code that makes a full operator.
+func (b *Broker) askToPairOperator() (string, error) {
+	err := b.postOwnerCard("🔑 Let somebody else be an operator?\n\n"+
+		"An operator has your rights: they approve what any session may do, and use C3's commands.", func() string {
+		code, err := b.Pairing.StartDM()
+		if err != nil {
+			return "Allowed, but no code could be made: " + err.Error()
+		}
+		return "Allowed. Whoever sends this code to this bot within 10 minutes is an operator: " + code
+	})
+	if err != nil {
+		return "", err
+	}
+	return askedOwnerText + "the code then shows on the card.", nil
+}
+
 func (b *Broker) askForGuestGroup(chatID int64) (string, error) {
 	if chatID >= 0 {
 		return "", fmt.Errorf("%d is not a group's chat id", chatID)
