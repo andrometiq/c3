@@ -3,6 +3,25 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D050: Everybody but the operators is a guest, and guests can only write
+
+**Date:** 2026-12-23
+
+**Decision:** in a paired group only the ids on `allowlist.users` are operators.
+Anyone else there, and anyone named under `guests`, is a guest: their plain
+messages reach the session, each alone and opening with a line that says who
+wrote it. Everything else is closed to them, new kinds of event and command
+included. The role is read from the live config at each step. The mark goes on
+the copy that leaves the broker; the queued row stays as it came.
+
+**Why:** a paired group used to give every member the owner's voice: their text
+was merged with the owner's, and their taps answered asks. The mark sits in the
+text because every adapter shows text and only some show fields. The row stays
+untouched because delivery receipts carry its hash. A mark cannot make an agent
+obey, so what must hold (commands, taps, approvals) is refused by the broker.
+The board page's empty connection allowlist belongs to the same work: a page
+that shows a guest's words must have no way to send others out.
+
 ## D049: Options and canvases are the page's, taught by samples
 
 **Date:** 2026-12-23

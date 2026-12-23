@@ -78,9 +78,8 @@ func TestGuidanceFor_PositiveLines(t *testing.T) {
 		"the user's arrive as `<channel>` events",
 		"Buttons: the `buttons` arg; a tap comes back",
 		"the `ask` tool if you have it, NOT AskUserQuestion",
-		// The answer is not locked to one user, and authorizes nothing.
-		"Anyone allowlisted in the\n  topic can tap",
-		"a tap never authorizes an action your harness blocks",
+		"they may ask, but only the owner approves",
+		"A tap never authorizes an action your harness blocks",
 		"Editing: the `edit_message` tool",
 	})
 	assertContainsNone(t, g, []string{"NOT supported", "NONE"})

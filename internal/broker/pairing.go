@@ -339,24 +339,29 @@ func isPrivateChat(in *c3types.Inbound) bool {
 	return in.ChatID > 0
 }
 
-// Gate runs an inbound through the allowlist + pairing gate. Returns
-// the decision the channel layer should act on. When the decision is
-// GatePairConsumed, the broker has already mutated and persisted the
-// allowlist.
+// Gate runs an inbound through the allowlist + pairing gate: everything from an
+// operator, a guest's plain messages where they may write (role.go), and else
+// only a pairing code. Returns the decision the channel layer should act on.
+// When the decision is GatePairConsumed, the broker has already mutated and
+// persisted the allowlist.
 func (b *Broker) Gate(in *c3types.Inbound) GateDecision {
 	if in == nil {
 		return GateDrop
 	}
 	mf := b.Mappings()
-	// Fast-path: allowlisted user (DM-cleared) or allowlisted group.
+	in.Sender.Guest = "" // only gateGuest sets it
+	isOperator := mf.IsUserAllowed(in.Sender.UserID)
+	isGuestPlace := false // where somebody who is no operator may write
 	if isPrivateChat(in) {
-		if mf.IsUserAllowed(in.Sender.UserID) {
+		if isOperator {
 			return GateAllow
 		}
-	} else {
-		if mf.IsGroupAllowed(in.ChatID) {
+		_, _, isGuestPlace = mf.GuestByTelegramID(in.Sender.UserID)
+	} else if mf.IsGroupAllowed(in.ChatID) {
+		if isOperator {
 			return GateAllow
 		}
+		isGuestPlace = true
 	}
 
 	// CB-2: an aggregate poll_result event is bot-initiated on an already-trusted
@@ -364,7 +369,7 @@ func (b *Broker) Gate(in *c3types.Inbound) GateDecision {
 	// an aggregate update carries NO voter (Telegram's `poll` update has no user),
 	// so the channel stamps the stored route-owner UserID before emit (see
 	// internal/channel/telegram/poll.go dispatchPollUpdate + the sentPolls map).
-	// The fast-path above normally clears it via IsUserAllowed(owner). This branch
+	// The operator check above normally clears it. This branch
 	// is the explicit safety net: if the owner could not be determined (stamp==0),
 	// a poll_result on a DM route the bot itself initiated must NOT be silently
 	// gate-dropped — that is the exact regression that made the headline feature
@@ -372,6 +377,10 @@ func (b *Broker) Gate(in *c3types.Inbound) GateDecision {
 	// real user (per-voter would-be answers, reactions, callbacks gate normally).
 	if in.Kind == c3types.InboundPollResult {
 		return GateAllow
+	}
+
+	if isGuestPlace {
+		return b.gateGuest(in) // before pairing: a guest's code is an ordinary message
 	}
 
 	// Allowlist miss. Check pairing.

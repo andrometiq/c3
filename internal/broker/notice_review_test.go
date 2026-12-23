@@ -13,6 +13,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mappings"
 )
 
 func TestNoticeLegacyReleasedObservationBecomesHeld(t *testing.T) {
@@ -334,7 +335,9 @@ func resumeStatusWorker(t *testing.T, b *Broker) {
 func TestStatusCommandDoesNotBlockPollBehindWorker(t *testing.T) {
 	clearFetchTestEnvironment(t)
 	fc := &fakeChannel{}
-	b := brokerWithChannel(t, mfWithTelegram(), fc)
+	mf := mfWithTelegram()
+	mf.AddAllowedUser(42)
+	b := brokerWithChannel(t, mf, fc)
 	t.Cleanup(b.Shutdown)
 	key := MakeRouteKey("telegram", -100, ptrI64Val(281))
 	ch := &firstNoticeBlockedChannel{fakeChannel: fc, entered: make(chan c3types.ReplyArgs, 4), release: make(chan struct{})}
@@ -352,7 +355,7 @@ func TestStatusCommandDoesNotBlockPollBehindWorker(t *testing.T) {
 	}
 	called := make(chan bool, 1)
 	go func() {
-		text, handled := NewBrokerHost(b, "telegram").HandleCommand(&c3types.Inbound{Channel: key.Channel, ChatID: key.ChatID, TopicID: &key.TopicID, Text: "/status"})
+		text, handled := NewBrokerHost(b, "telegram").HandleCommand(&c3types.Inbound{Channel: key.Channel, ChatID: key.ChatID, TopicID: &key.TopicID, Sender: c3types.Sender{UserID: 42}, Text: "/status"})
 		called <- handled && text == ""
 	}()
 	select {
@@ -376,6 +379,8 @@ func TestStatusCommandDoesNotBlockPollBehindWorker(t *testing.T) {
 func statusCommandReply(t *testing.T, host *BrokerHost, fc *fakeChannel, in *c3types.Inbound) (string, bool) {
 	t.Helper()
 	before := len(fc.sendRepliesSnapshot())
+	in.Sender.UserID = 42 // only an operator's commands are answered
+	host.broker.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddAllowedUser(42) })
 	text, handled := host.HandleCommand(in)
 	if !handled {
 		return text, false

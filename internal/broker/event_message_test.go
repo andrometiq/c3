@@ -14,6 +14,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/queue"
 )
 
@@ -59,6 +60,7 @@ func TestFlushEventLegacyRenderStates(t *testing.T) {
 
 func TestFlushEventNegotiatedInbox(t *testing.T) {
 	b, w, holder, frames, ctx := negotiatedFixture(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddAllowedUser(7) })
 	holder.delivery.mu.Lock()
 	holder.delivery.live.Channel.Eligible = false
 	holder.delivery.live.Inbox.Eligible = true
@@ -174,7 +176,7 @@ func TestEventMessageText(t *testing.T) {
 	}{
 		{"callback", c3types.InboundCallback, c3types.InboundEvent{Callback: &c3types.CallbackEvent{MessageID: 3, Actor: actor, Label: "Continue\nnow", Data: "yes\nplease"}}, `[button tap] @operator pressed "Continue\nnow" (data="yes\nplease") on message 3`},
 		{"reaction", c3types.InboundReaction, c3types.InboundEvent{Reaction: &c3types.ReactionEvent{MessageID: 3, Actor: actor, Added: []string{"👍", "[custom]"}, Removed: []string{"👎"}}}, `[reaction] @operator added ["👍" "[custom]"] removed ["👎"] on message 3`},
-		{"poll", c3types.InboundPollResult, c3types.InboundEvent{PollResult: &c3types.PollResult{PollID: "poll", Question: "Proceed?", TotalVoters: 4, IsClosed: true, Options: []c3types.PollOptionTally{{Text: "Yes", VoterCount: 3}, {Text: "No", VoterCount: 1}}}}, `[poll result] poll="poll" question="Proceed?" on message 3: options=["Yes"=3, "No"=1] total voters=4 closed=true`},
+		{"poll", c3types.InboundPollResult, c3types.InboundEvent{PollResult: &c3types.PollResult{PollID: "poll", Question: "Proceed?", TotalVoters: 4, IsClosed: true, Options: []c3types.PollOptionTally{{Text: "Yes", VoterCount: 3}, {Text: "No", VoterCount: 1}}}}, `[poll result] poll="poll" question="Proceed? (guests could vote here)" on message 3: options=["Yes"=3, "No"=1] total voters=4 closed=true`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, w, holder, _ := shadowFixture(t)

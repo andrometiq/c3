@@ -320,6 +320,14 @@ func New() *Channel {
 // Name returns the channel identifier.
 func (c *Channel) Name() string { return Name }
 
+// BotUserID is the bot's own account, which gotgbot reads from the token.
+func (c *Channel) BotUserID() int64 {
+	if c.bot == nil {
+		return 0
+	}
+	return c.bot.Id
+}
+
 // Start reads config from host, creates the gotgbot.Bot, and returns once the
 // channel is ready to be polled. The actual getUpdates loop launches in a
 // follow-up commit; for the scaffolding pass, Start just validates the token

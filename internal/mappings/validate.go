@@ -22,6 +22,7 @@ import (
 //   - For each channel: default_group, if set, exists in groups.
 //   - For each topic: its group, if set, exists in groups.
 //   - For each mapping: its channel exists.
+//   - For each guest: ValidateGuest, and no Telegram account twice.
 //
 // This does NOT validate against Telegram (e.g. that chat_ids are real groups
 // the bot has access to). Network validation lives in the channel module.
@@ -63,6 +64,9 @@ func (mf *MappingsFile) Validate() error {
 		if _, ok := mf.Channels[m.Channel]; !ok {
 			return fmt.Errorf("mappings: cwd %q maps to unknown channel %q", cwd, m.Channel)
 		}
+	}
+	if err := mf.validateGuests(); err != nil {
+		return err
 	}
 	if mf.AutoModeApproval != nil {
 		if err := validateAutoModeApproval(mf.AutoModeApproval); err != nil {

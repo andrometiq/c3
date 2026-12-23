@@ -109,10 +109,11 @@ func (w *RouteWorker) handleAttemptFetch(ctx context.Context, job *FetchJob) {
 			}
 			for _, row := range rows[:limit] {
 				member := ipc.FetchReceiptMember{RecordID: row.RecordID, Revision: rowRevision(row)}
-				in := row.Inbound
+				in := w.broker.markGuest(row.Inbound)
 				var metadata []intakeFetchMessage
 				if active {
 					metadata = []intakeFetchMessage{intakeMessage(row)}
+					metadata[0].Inbound = in
 				}
 				if !fits([]c3types.Inbound{in}, metadata, []ipc.FetchReceiptMember{member}, 0) {
 					if result.Err != nil {

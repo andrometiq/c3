@@ -1405,6 +1405,9 @@ func buildClaudeChannelFrame(in *c3types.Inbound) map[string]any {
 	if in.TestInjected {
 		meta["c3_test_injected"] = "true"
 	}
+	if in.Sender.Guest != "" {
+		meta["guest"] = in.Sender.Guest
+	}
 	if in.MessageID != 0 {
 		meta["message_id"] = strconv.FormatInt(in.MessageID, 10)
 	}
@@ -1828,9 +1831,9 @@ func (a *adapter) buildInstructions() string {
 	var head string
 	switch {
 	case a.helloAck.NoConfig:
-		head = "C3 not yet configured. Run `/c3:setup` (or `c3-broker setup`) to add your Telegram bot token and chat ids, then restart this session."
+		head = "C3 not yet configured. Run `/c3:setup` (or `c3-broker setup`) to add the bot token and chats, then restart this session."
 	case a.helloAck.NoMapping:
-		head = "No saved C3 topic for this session. Call `attach` with no argument: it re-attaches the earlier topic or returns a picker for the user. Or `attach(name=\"<name>\")`."
+		head = "No saved C3 topic. Call a bare `attach`: it re-attaches, or returns a picker for the user. Or `attach(name=\"<name>\")`."
 	case a.helloAck.AutoAttached && a.helloAck.Mapping != nil:
 		// Vestigial: the broker no longer auto-attaches at hello (recovery moved
 		// to the post-hello RecoverSessionReq path, surfaced via a notification).
@@ -1854,7 +1857,7 @@ func (a *adapter) buildInstructions() string {
 // plugin). Declaring the capability asserts C3 authenticates the replier — C3
 // only honors an Allow/Deny verdict from an allowlisted operator, and tapping
 // Allow over Telegram AUTHORIZES the pending tool use.
-const permissionContractNote = "\n\nPermission relay: where available, C3 shows prompts as Allow/Deny buttons; only an allowlisted operator's tap counts, and Allow authorizes that tool use."
+const permissionContractNote = "\n\nPermission relay: where available, prompts show as Allow/Deny buttons; only an operator's tap counts, and Allow authorizes that tool use."
 
 // attachmentReadNote tells the agent how to view an attachment. The c3 plugin's
 // PreToolUse hook allows a session's Read of a file it downloaded.

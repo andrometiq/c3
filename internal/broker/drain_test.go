@@ -29,7 +29,9 @@ func drainTestBroker(t *testing.T) (*Broker, *fakeChannel) {
 	t.Helper()
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	fc := &fakeChannel{}
-	b := brokerWithChannel(t, fastDebounceTelegram(), fc)
+	mf := fastDebounceTelegram()
+	mf.AddAllowedUser(11) // the sender of drainSrcMsg
+	b := brokerWithChannel(t, mf, fc)
 	t.Cleanup(b.Shutdown)
 	return b, fc
 }

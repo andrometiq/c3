@@ -9,31 +9,17 @@ import (
 	"github.com/Andrometiq/c3/internal/channel"
 )
 
-func TestIsBrokerCommand(t *testing.T) {
-	c := &Channel{}
-	cases := map[string]bool{
-		"/status":                 true,
-		" /status ":               true,
-		"/STATUS":                 true,
-		"/status@c3bot":           true,
-		"/statusly":               false,
-		"hello":                   false,
-		"please /status":          false,
-		"/queue":                  true,
-		"/QUEUE":                  true,
-		"/queue genie":            true,
-		"/queue@c3bot genie 26":   true, // A5: @ stripped from the FIRST token only
-		"/queuex":                 false,
-		"/drain":                  true,
-		"/drain genie first 10":   true,
-		"/drain@c3bot g all to x": true,
-		"/drainx":                 false,
-		"please /drain x all":     false,
-		"":                        false,
-	}
-	for text, want := range cases {
-		if got := c.isBrokerCommand(text); got != want {
-			t.Errorf("isBrokerCommand(%q) = %v, want %v", text, got, want)
+// The broker decides on every "/…" text, so a guest's command that C3 doesn't
+// know either never reaches the agent.
+func TestEveryCommandTextGoesToTheBrokerFirst(t *testing.T) {
+	for text, isAsked := range map[string]bool{
+		"/status": true, " /later@bot now": true, "/": true,
+		"hello": false, "please /status": false, "": false,
+	} {
+		h := &fakeHost{decision: channel.GateInboundAllow, cmdFn: func(*c3types.Inbound) (string, bool) { return "", true }}
+		makeChannel(h).dispatchMessage(1, textMsg(text, 42), false, nil)
+		if h.handleCommandCalled() != isAsked || (h.emitCount() == 0) != isAsked {
+			t.Errorf("%q: broker asked %v, emitted %d", text, h.handleCommandCalled(), h.emitCount())
 		}
 	}
 }

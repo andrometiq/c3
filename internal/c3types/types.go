@@ -270,6 +270,11 @@ type CallbackEvent struct {
 type Sender struct {
 	UserID   int64  `json:"UserID"`
 	Username string `json:"Username"`
+	// Guest is C3's id for a sender with a guest's rights: a key of guests in
+	// mappings.json, or "member:<user id>" for anyone else in a paired group.
+	// Empty for an operator. It is for showing only: what a sender may do is
+	// decided from the live config each time (broker/role.go).
+	Guest string `json:"Guest,omitempty"`
 }
 
 // ForwardOrigin is the flattened provenance of a forwarded message.

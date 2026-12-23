@@ -1987,7 +1987,7 @@ func (b *Broker) backlogSummary(key RouteKey) (int, []ipc.QueuedItem) {
 		in := &res.Preview[i]
 		items = append(items, ipc.QueuedItem{
 			MessageID: in.MessageID,
-			Sender:    senderLabel(in.Sender),
+			Sender:    b.senderLabelWithRole(in.Sender),
 			Kind:      inboundKindLabel(in),
 			Unix:      in.Timestamp.Unix(),
 			Preview:   previewText(in, 80),

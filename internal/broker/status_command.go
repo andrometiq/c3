@@ -21,6 +21,8 @@ import (
 //
 // Contract with the channel (telegram poll.go intercept):
 //   - Runs AFTER the allowlist gate (I-SEC) — strangers never reach here.
+//   - Any text that starts with "/" from a guest is handled silently, whatever
+//     the command.
 //   - No worker round-trip blocks the poll goroutine (A1): /status,
 //     /drain and /queue <q> return ("", true) and post their reply from a spawned
 //     goroutine via the channel's SendReply.
@@ -39,6 +41,12 @@ func (h *BrokerHost) HandleCommand(in *c3types.Inbound) (string, bool) {
 	text := strings.TrimSpace(in.Text)
 	if text == "" || text[0] != '/' {
 		return "", false
+	}
+	if !h.broker.Mappings().IsUserAllowed(in.Sender.UserID) {
+		// Before looking at which command it is, so one added later is closed to
+		// guests too: no answer, and the agent never sees it.
+		log.Printf("command DENY (silent) chan=%s chat=%d sender=%d", in.Channel, in.ChatID, in.Sender.UserID)
+		return "", true
 	}
 	first, rest := text, ""
 	if i := strings.IndexAny(text, " \t\n\r"); i >= 0 {

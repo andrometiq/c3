@@ -16,7 +16,9 @@ type MappingsFile struct {
 	Mappings      map[string]Mapping        `json:"mappings"`
 	Plugins       map[string]map[string]any `json:"plugins,omitempty"`
 	Allowlist     *Allowlist                `json:"allowlist,omitempty"`
-	Notifications *NotificationsConfig      `json:"notifications,omitempty"`
+	// Guests are people let in with a guest's rights, by C3's own id for them.
+	Guests        map[string]Guest     `json:"guests,omitempty"`
+	Notifications *NotificationsConfig `json:"notifications,omitempty"`
 	// SessionAttachments is the legacy, pre-namespace session-id → route store.
 	// New writes go to SessionAttachmentsByCLI. On first recovery, the broker
 	// atomically moves a legacy entry under the requesting CLI family; after that

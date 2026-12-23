@@ -25,7 +25,7 @@ func runInject(args []string) error {
 	socket := f.String("socket", "", "required explicit scratch broker socket; never auto-starts a broker")
 	f.Int64Var(&req.Topic, "topic", 0, "test topic id")
 	f.StringVar(&req.Text, "text", "", "generic synthetic text, or final voice transcript")
-	f.Int64Var(&req.From, "from", 1, "synthetic sender id")
+	f.Int64Var(&req.From, "from", 1, "synthetic sender id: 1 is the operator, any other a guest")
 	voice := f.Bool("voice", false, "persist a voice placeholder then resolve its transcript")
 	photo := f.Bool("photo", false, "include synthetic photo metadata")
 	f.IntVar(&req.Count, "count", 1, "1 or 2 messages in one debounce window")
@@ -116,7 +116,7 @@ func runTestServe(args []string) error {
 	defer lf.Close()
 	log.SetOutput(io.MultiWriter(os.Stderr, lf))
 	mf := &mappings.MappingsFile{SchemaVersion: 1, Mappings: map[string]mappings.Mapping{},
-		Allowlist: &mappings.Allowlist{Groups: []int64{broker.TestInjectChatID}},
+		Allowlist: &mappings.Allowlist{Users: []int64{1}, Groups: []int64{broker.TestInjectChatID}},
 		Channels: map[string]mappings.ChannelConfig{broker.TestInjectChannel: {
 			DefaultGroup: "matrix", Groups: map[string]mappings.GroupConfig{"matrix": {ChatID: broker.TestInjectChatID}}, DebounceMS: 250,
 		}},

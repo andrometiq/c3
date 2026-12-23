@@ -625,6 +625,7 @@ var sttFlushTimeout = 750 * time.Second
 // batch as a single ipc.OpInbound.
 //
 // Merge rules (spec §7.3):
+//   - A guest's message is never merged (flushOccurrences).
 //   - Text: each final, non-voice inbound's text joined with "\n", in arrival
 //     order. Pending voice rows are excluded and pushed by their own resolve.
 //   - MessageID: latest in the batch (canonical id for the merged block).
@@ -640,7 +641,18 @@ var sttFlushTimeout = 750 * time.Second
 //     per-source origins remain available in Merged either way.
 //   - OnInbound chain runs ONCE on the merged Inbound, not per-message.
 func (w *RouteWorker) flushOccurrences(ctx context.Context, occurrences []inboundOccurrence) {
-	w.flushMessageOccurrences(ctx, occurrences, false)
+	// A guest's message always travels alone: merged, their words would arrive
+	// under the name of whoever wrote last.
+	for len(occurrences) > 0 {
+		n := 1
+		if w.broker != nil && !w.broker.isFromGuest(occurrences[0].Inbound) {
+			for n < len(occurrences) && !w.broker.isFromGuest(occurrences[n].Inbound) {
+				n++
+			}
+		}
+		w.flushMessageOccurrences(ctx, occurrences[:n], false)
+		occurrences = occurrences[n:]
+	}
 }
 
 // Converted events already passed plugins and must not consume a legacy probe.
@@ -1163,6 +1175,9 @@ func (w *RouteWorker) flushEvent(ctx context.Context, ev *c3types.Inbound) {
 			return
 		}
 	}
+	if ev.Kind == c3types.InboundPollResult && ev.Event != nil && ev.Event.PollResult != nil && w.broker.canGuestsVote(w.key) {
+		ev.Event.PollResult.Question += guestsVotedNote
+	}
 	if w.broker.Plugins != nil {
 		next := w.broker.Plugins.FireOnInbound(ctx, ev)
 		if next == nil {
@@ -1436,7 +1451,7 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 			return
 		}
 		err := conn.WriteJSON(ipc.InboundMsg{
-			Op: ipc.OpInbound, Inbound: *in, Covered: covered, Pending: pending,
+			Op: ipc.OpInbound, Inbound: w.broker.markGuest(*in), Covered: covered, Pending: pending,
 			DeliveryToken: deliveryToken, RecordIDs: coveredIDs,
 		})
 		// Failed writes and downgrades can lose the direct event. Prefer a
@@ -1957,7 +1972,7 @@ func (w *RouteWorker) handleFetch(ctx context.Context, job *FetchJob) {
 		rows, err := w.visibleAttemptRows(n)
 		out := make([]c3types.Inbound, 0, len(rows))
 		for _, row := range rows {
-			in := row.Inbound
+			in := w.broker.markGuest(row.Inbound)
 			if job.Ack {
 				in.ConsumedRecordID = row.RecordID
 			}
@@ -2054,6 +2069,9 @@ func (w *RouteWorker) handleFetch(ctx context.Context, job *FetchJob) {
 					if err == nil {
 						w.retireConsumedRecords(msgs, records)
 						w.shadowLegacyFetch(job.Owner, msgs)
+						for i := range msgs {
+							msgs[i] = w.broker.markGuest(msgs[i])
+						}
 					}
 				}
 				if job.Owner == nil {
@@ -2671,6 +2689,9 @@ func (w *RouteWorker) dispatchOutbound(_ context.Context, job *OutboundJob) {
 		return
 	}
 	result, err := dispatchTool(ch, w.key, job.Tool, job.Args)
+	if err == nil && job.Tool == "stop_poll" && w.broker.canGuestsVote(w.key) {
+		result = mcpText(mcpTextOf(result) + "\n" + strings.TrimSpace(guestsVotedNote))
+	}
 
 	// Typing relay (P5). All of this runs in the worker's single goroutine.
 	//   - A successful `reply` ENDS the turn: mark the holder as having replied

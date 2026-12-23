@@ -103,14 +103,14 @@ func waitReplyWhere(t *testing.T, fc *fakeChannel, desc string, pred func(c3type
 
 // --- authz matrix (INV-7, B9) ---------------------------------------------------
 
-// A group-allowlisted NON-operator gets a silent drop for /drain and
-// /queue <q>: handled=true, EMPTY reply, and zero bytes ever sent (the drop is
-// decided synchronously — no goroutine is spawned, so the capture stays empty).
-func TestAuthz_NonOperator_SilentDropForDrainAndPeek(t *testing.T) {
+// A group-allowlisted NON-operator gets a silent drop for every command:
+// handled=true, EMPTY reply, and zero bytes ever sent (the drop is decided
+// synchronously — no goroutine is spawned, so the capture stays empty).
+func TestAuthz_NonOperator_SilentDropForEveryCommand(t *testing.T) {
 	b, fc, host := cmdTestBroker(t)
 	seedTexts(t, b, rC3(), 3, "body")
 
-	for _, cmd := range []string{"/drain c3 first 1 to notes", "/queue c3", "/queue c3 2"} {
+	for _, cmd := range []string{"/drain c3 first 1 to notes", "/queue c3", "/queue c3 2", "/queue", "/status"} {
 		reply, handled := host.HandleCommand(inGroupC3(cmd, cmdNonOperator))
 		if !handled {
 			t.Fatalf("%q from a non-operator must be handled=true (swallowed), got false", cmd)
@@ -125,22 +125,6 @@ func TestAuthz_NonOperator_SilentDropForDrainAndPeek(t *testing.T) {
 	// Nothing moved either.
 	if got := len(drainPeekAll(t, b, rNotes())); got != 0 {
 		t.Fatalf("non-operator /drain must not move anything; notes has %d", got)
-	}
-}
-
-// Bare /queue and /status stay group-cleared: a non-operator in an allowlisted
-// group gets a real (index-only) answer.
-func TestAuthz_NonOperator_GroupClearedBareQueueAndStatus(t *testing.T) {
-	b, fc, host := cmdTestBroker(t)
-	seedTexts(t, b, rC3(), 2, "body")
-
-	reply, handled := host.HandleCommand(inGroupC3("/queue", cmdNonOperator))
-	if !handled || !strings.Contains(reply, "Pooled queues") {
-		t.Fatalf("bare /queue must stay group-cleared; got handled=%v reply=%q", handled, reply)
-	}
-	reply, handled = statusCommandReply(t, host, fc, inGroupC3("/status", cmdNonOperator))
-	if !handled || !strings.Contains(reply, "queued") {
-		t.Fatalf("/status must stay group-cleared; got handled=%v reply=%q", handled, reply)
 	}
 }
 
@@ -203,9 +187,8 @@ func TestHandleCommand_AttachmentCaptionNotHandled(t *testing.T) {
 
 // --- bare /queue (A3 index-only + serial stability) --------------------------------
 
-// A3: the group-cleared bare /queue renders ONLY index fields — never message
-// content, never kind counts (content-class info lives in the operator-gated
-// /queue <q>).
+// A3: the bare /queue is read by the whole group, so it renders ONLY index fields — never message
+// content, never kind counts (content-class info lives in /queue <q>).
 func TestQueueList_IndexOnly_NoContentNoKinds(t *testing.T) {
 	b, _, host := cmdTestBroker(t)
 	seedTexts(t, b, rC3(), 2, "SECRETBODY")
@@ -215,7 +198,7 @@ func TestQueueList_IndexOnly_NoContentNoKinds(t *testing.T) {
 		Timestamp:   time.Now().Add(-time.Hour)}
 	drainSeed(t, b, rC3(), voice)
 
-	reply, handled := host.HandleCommand(inGroupC3("/queue", cmdNonOperator))
+	reply, handled := host.HandleCommand(inGroupC3("/queue", cmdOperator))
 	if !handled {
 		t.Fatal("bare /queue must be handled")
 	}

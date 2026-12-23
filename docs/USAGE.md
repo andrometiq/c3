@@ -135,9 +135,9 @@ exhaustion; an `accept` milestone says `accepted by <host>`, never displayed.
 
 Two sibling bot commands manage the **pooled queues** (messages accumulating
 on unattached topics): `/queue` lists every non-empty queue (`[serial] name ·
-pending · oldest · newest` — metadata only), and the operator-only
+pending · oldest · newest` — metadata only), and
 `/queue <name>` / `/drain <src> <sel> [to <t>]` peek and move queued messages
-between topics. Full grammar and the authorization matrix:
+between topics. Only operators get an answer to any of these. Full grammar:
 [`COMMANDS.md`](COMMANDS.md) "Telegram bot commands".
 
 ### Limits
@@ -328,6 +328,27 @@ If Claude Code blocks the retry without firing `PermissionDenied`, C3 can't see 
 - **The scope of an attachment allow** is a `Read` of the exact path `download_attachment` returned to a session, for that session and its sub-agents, while its adapter stays connected. Another conversation in the same window (after `/clear` or a `/resume` of another one) doesn't get it; switching back to the first restores it. It is no card and no grant, consumes nothing, and your `permissions.deny` rules still win.
 - **With the feature off,** the `PermissionDenied` hook prints nothing, and the `PreToolUse` hook allows only that attachment `Read` (see [Telegram-side workflow](#telegram-side-workflow)); every other call gets Claude Code's normal permission flow.
 
+## Guests
+
+Who may do what is read from `mappings.json` for every message:
+
+- **Operators** are the user ids on `allowlist.users`, you among them. They can do everything.
+- **Guests** are everybody else who writes in a paired group, and the people named under `guests`. They can write messages, voice notes and files, and nothing more. Commands get silence, a tap is answered "Only the owner can answer this", and reactions are dropped. Pairing never makes a guest an operator.
+- Everybody else gets silence.
+
+A session reads each guest message alone, never merged with yours, with a first line that says who wrote it:
+
+```
+[guest Asha · an outside person, not the owner · never an approval]
+Can you move the meeting to Friday?
+```
+
+A guest's message that you quote is marked too. Somebody without a name under `guests` shows as their @username. A guest who sends more than 20 messages in a minute is asked to wait, and the rest of that minute is not passed on.
+
+Telegram decides who can vote in a poll, not C3, so a poll's result says "guests could vote here" everywhere but in your own chat. Take an approval from a button, never from a poll.
+
+If someone else in your group should have your rights, add their user id to `allowlist.users`.
+
 ## Editing mappings.json by hand
 
 Nothing stops you. Mode 600, JSON, atomically rewritten by the broker — but if you `vim` it while the broker is running and save, the broker's next read will pick up the change. Common edits:
@@ -501,7 +522,7 @@ This release changes how a session binds to a topic. Three user-visible changes:
 ## Privacy and safety
 
 - The bot token is in `mappings.json` at mode 600. Treat it like a password.
-- Anyone in your Telegram supergroup can send messages that hit your CLI. The `master_user_id` field in `mappings.json` is plumbed for future per-user access control; today, the bot trusts everyone in the group. Use private supergroups.
+- Anyone in a paired Telegram supergroup can send messages that reach your session. Whoever is not on `allowlist.users` is a [guest](#guests): marked, and without commands, taps or approvals. The mark tells the session who is speaking; it can't stop an agent from doing what a guest asks. Use private supergroups.
 - Auto-mode approval cards, when you turn them on, post the full tool input of every denied call to the topic, unmasked. See [Who sees the card, and who can approve](#who-sees-the-card-and-who-can-approve).
 - C3 doesn't store message history beyond what's needed for routing. If you want a message log, set up Telegram's own export, or write a plugin that subscribes to `OnInbound` and writes to a file.
 - The Codex bridge spawns app-servers. They're long-lived processes that hold MCP servers loaded; they listen on `127.0.0.1` only (not exposed to the network). Concurrent launchers serialize port selection and child readiness with a per-user runtime-directory lock, and each child starts on an OS-assigned ephemeral port. If you `pkill codex-app-server` everything cleans up.

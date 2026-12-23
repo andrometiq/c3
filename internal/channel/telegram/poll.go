@@ -635,21 +635,24 @@ const callbackChosenData = "c3:_chosen"
 // Short (Telegram caps answer text at 200 chars) and content-free — they never
 // echo the prompt body.
 const (
-	permTapNotAuthorizedText = "⛔ Not authorized — this Telegram account/chat is not paired with C3, so the tap was ignored."
+	permTapNotAuthorizedText = "⛔ Not authorized — this Telegram account is not paired with C3 as an operator, so the tap was ignored."
 	permTapNotProcessedText  = "⚠️ C3 could not process the tap right now — try again shortly."
-	permTapUnroutableText    = "⚠️ This permission prompt is no longer accessible — tap not processed."
+	tapUnroutableText        = "⚠️ This message is no longer accessible — tap not processed."
 )
+
+// callbackOwnerOnlyText answers a guest's tap on an ask or on the agent's own
+// buttons. The buttons stay for the owner.
+const callbackOwnerOnlyText = "Only the owner can answer this."
 
 // callbackAckToastText is the confirmation toast for a NON-permission callback
 // tap (an ask-tool selection or a hand-rolled reply(buttons=…) button). The
 // bare empty-opts ack only cleared the loading spinner and showed nothing, so
 // the tap had no immediate confirmation — this brief non-alert toast is that
 // feedback, mirroring how the perm path carries its outcome Text in its own ack
-// (see AnswerCallback). Accurate for every non-perm kind, and truthful even on
-// the rare inaccessible-message drop path: we DID receive the tap.
+// (see AnswerCallback). Sent only once the gate let the tap through.
 const callbackAckToastText = "✅ Received"
 
-// dispatchCallback auto-acks an inline-keyboard callback (Q-RESULT-2: no
+// dispatchCallback gates an inline-keyboard callback, acks it (Q-RESULT-2: no
 // "loading…" spinner, no agent-in-the-loop for the ack) and THEN surfaces it as
 // a callback InboundEvent. P7 wires outbound keyboards that make these
 // actionable; P4 only routes the inbound press.
@@ -662,7 +665,8 @@ const callbackAckToastText = "✅ Received"
 // nothing" — the 2026-06-30 fresh-install live bug. Now the broker's
 // resolvePerm answers with the tap's real outcome, and every early exit below
 // that stops a perm tap short of the broker answers explicitly instead
-// (emitPermTap) — a perm tap can never again die silently.
+// (emitPermTap) — a perm tap can never again die silently. A tap the gate
+// refuses is answered too, and leaves the keyboard as it was.
 //
 // Pass-1 C4: CallbackQuery.Message is a MaybeInaccessibleMessage (interface).
 // gotgbot rc.34 resolves it in CallbackQuery.UnmarshalJSON via
@@ -695,28 +699,10 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 		return
 	}
 	permTap := strings.HasPrefix(cq.Data, permTapDataPrefix) || strings.HasPrefix(cq.Data, autoTapDataPrefix)
-	// Auto-ack immediately, regardless of whether we can route the event. A
-	// failed ack is logged but not fatal — the surfacing still proceeds. Perm
-	// taps are the exception: their single answer is deferred to the outcome
-	// (see the EXCEPTION note above).
-	if !permTap && c.bot != nil {
-		// Carry a confirmation toast, not a bare empty ack: the empty ack cleared
-		// the spinner but showed nothing, so this toast is the tap's only
-		// immediate feedback. ShowAlert stays false — a lightweight toast, not a
-		// modal (see callbackAckToastText).
-		if _, err := c.bot.AnswerCallbackQuery(cq.Id, &gotgbot.AnswerCallbackQueryOpts{Text: callbackAckToastText}); err != nil {
-			c.logf("telegram: callback update=%d answerCallbackQuery failed: %v", updateID, err)
-		}
-	}
-
 	msg := resolveCallbackMessage(cq.Message)
 	if msg == nil {
-		// Inaccessible message (deleted / too old) — no chat to route to. A perm
-		// tap still gets its deferred answer (a notice); anything else was already
-		// acked above (with the confirmation toast).
-		if permTap {
-			c.answerPermTap(updateID, cq.Id, permTapUnroutableText, false)
-		}
+		// Inaccessible message (deleted / too old) — no chat to route to.
+		c.answerTap(updateID, cq.Id, tapUnroutableText, false)
 		c.host.Logf("telegram: drop callback update=%d (message inaccessible; answered, cannot route)", updateID)
 		return
 	}
@@ -744,6 +730,18 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 		c.emitPermTap(updateID, in, cq.Id)
 		return
 	}
+	// The gate comes before the toast and the collapse: to the chat those say
+	// the choice was taken, and a guest's tap takes nothing.
+	if c.host.GateInbound(in) != channel.GateInboundAllow {
+		c.host.Logf("telegram: GATE drop update=%d kind=callback chat=%d msg=%d sender=%d",
+			updateID, in.ChatID, in.MessageID, in.Sender.UserID)
+		c.answerTap(updateID, cq.Id, callbackOwnerOnlyText, true)
+		return
+	}
+	// A confirmation toast, not a bare empty ack, which cleared the spinner but
+	// showed nothing: this toast is the tap's only immediate feedback. A failed
+	// ack is logged but not fatal — the surfacing still proceeds.
+	c.answerTap(updateID, cq.Id, callbackAckToastText, false)
 	// Generic agent-facing callback (a hand-rolled reply(buttons=…) tap). Collapse
 	// the keyboard to a single inert "✓ <label>" so it can't be pressed again and
 	// the message permanently records the choice. SKIP "ask:" — the ask flow owns
@@ -751,7 +749,7 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 	if !strings.HasPrefix(cq.Data, askTapDataPrefix) {
 		c.collapseCallbackKeyboard(updateID, msg, cq.Data)
 	}
-	c.emitEvent(updateID, in, "callback")
+	c.emitGated(updateID, in, "callback")
 }
 
 func callbackLabel(msg *gotgbot.Message, data string) string {
@@ -816,14 +814,14 @@ func (c *Channel) emitPermTap(updateID int64, in *c3types.Inbound, callbackID st
 		// Metadata-only log, as ever.
 		c.host.Logf("telegram: GATE drop update=%d kind=perm_tap chat=%d msg=%d sender=%d",
 			updateID, in.ChatID, in.MessageID, in.Sender.UserID)
-		c.answerPermTap(updateID, callbackID, permTapNotAuthorizedText, true)
+		c.answerTap(updateID, callbackID, permTapNotAuthorizedText, true)
 		return
 	case channel.GateInboundPairConsumed:
 		// Unreachable for a callback (no text body to match a pairing code) —
 		// parity with emitEvent. Still answered: no perm-tap branch may be silent.
 		c.host.Logf("telegram: GATE pair-consumed update=%d kind=perm_tap chat=%d (unexpected for an event)",
 			updateID, in.ChatID)
-		c.answerPermTap(updateID, callbackID, permTapNotProcessedText, false)
+		c.answerTap(updateID, callbackID, permTapNotProcessedText, false)
 		return
 	}
 	c.host.Logf("telegram: inbound update=%d kind=perm_tap chat=%d msg=%d", updateID, in.ChatID, in.MessageID)
@@ -831,17 +829,17 @@ func (c *Channel) emitPermTap(updateID int64, in *c3types.Inbound, callbackID st
 		// Worker queue full / stopped: the broker will never see this tap, so its
 		// deferred answer must happen here. The pending perm stays live
 		// broker-side — the notice invites a re-tap.
-		c.answerPermTap(updateID, callbackID, permTapNotProcessedText, false)
+		c.answerTap(updateID, callbackID, permTapNotProcessedText, false)
 	}
 }
 
-// answerPermTap answers a permission tap's callback query with outcome feedback
+// answerTap answers a tap's callback query with outcome feedback
 // — a toast, or a modal alert for the must-not-miss refusals. Best-effort: a
 // failed answer is logged (metadata only) and the client eventually clears the
 // spinner on its own.
-func (c *Channel) answerPermTap(updateID int64, callbackID, text string, showAlert bool) {
+func (c *Channel) answerTap(updateID int64, callbackID, text string, showAlert bool) {
 	if err := c.AnswerCallback(callbackID, text, showAlert); err != nil {
-		c.logf("telegram: perm-tap update=%d answerCallbackQuery failed: %v", updateID, err)
+		c.logf("telegram: callback update=%d answerCallbackQuery failed: %v", updateID, err)
 	}
 }
 
@@ -945,6 +943,11 @@ func (c *Channel) emitEvent(updateID int64, in *c3types.Inbound, kind string) {
 			updateID, kind, in.ChatID)
 		return
 	}
+	c.emitGated(updateID, in, kind)
+}
+
+// emitGated emits an event that passed the gate.
+func (c *Channel) emitGated(updateID int64, in *c3types.Inbound, kind string) {
 	c.host.Logf("telegram: inbound update=%d kind=%s chat=%d msg=%d", updateID, kind, in.ChatID, in.MessageID)
 	// The bool return is intentionally ignored for events: the event update_id's
 	// offset marking is owned by dispatchUpdate (it calls markUpdateDone after the
@@ -1049,27 +1052,6 @@ func reactionTypeString(r gotgbot.ReactionType) string {
 		}
 		return "[" + r.GetType() + "]"
 	}
-}
-
-// isBrokerCommand reports whether text is a broker-owned bot command —
-// "/status", "/queue" or "/drain" — optionally "@<botname>"-suffixed,
-// case-insensitive, after trimming. Only the FIRST token decides (and the
-// "@botname" strip applies to that token ONLY — amendment A5: truncating at
-// the first '@' anywhere would amputate /drain arguments containing '@').
-// "/statusly" and "please /status" are NOT matched; "/drain acme all" is.
-// The broker's HandleCommand does the real parsing — a matched-but-malformed
-// command it declines ("", false) falls through to normal routing.
-func (c *Channel) isBrokerCommand(text string) bool {
-	t := strings.TrimSpace(text)
-	if i := strings.IndexAny(t, " \t\n\r"); i >= 0 {
-		t = t[:i]
-	}
-	if i := strings.IndexByte(t, '@'); i >= 0 { // A5: first token only
-		t = t[:i]
-	}
-	return strings.EqualFold(t, "/status") ||
-		strings.EqualFold(t, "/queue") ||
-		strings.EqualFold(t, "/drain")
 }
 
 // markUpdateDone marks an update done in the persisted-offset tracker for every
@@ -1183,22 +1165,22 @@ func (c *Channel) dispatchMessage(updateID int64, msg *gotgbot.Message, edited b
 		c.markUpdateDone(updateID)
 		return
 	}
-	// Gate ALLOWED (allowlisted sender). Broker-owned command intercept: a
-	// "/status", "/queue" or "/drain" inbound from an allowlisted sender is
-	// handled by the broker directly (it answers + is NEVER queued or routed to
-	// an agent). It is intercepted AFTER the gate (I-SEC) so a stranger can
-	// never reach it. Other commands fall through to normal routing.
+	// Gate ALLOWED. Broker-owned command intercept: every "/…" text goes to the
+	// broker first, which answers an operator's "/status", "/queue" and "/drain"
+	// and takes any command of a guest's in silence; neither is ever queued or
+	// routed to an agent. It is intercepted AFTER the gate (I-SEC) so a stranger
+	// can never reach it. What the broker declines falls through to normal routing.
 	//
 	// A6: the intercept fires only for attachment-free messages — convertInbound
 	// puts media CAPTIONS into in.Text, and a handled caption would silently
 	// swallow the attachment (command-in-caption is unsupported in v1).
 	//
 	// Empty-reply skip: handled with reply == "" means there is NOTHING to send
-	// — either an operator-gated command silently dropped for a non-operator
+	// — either a command silently dropped for a non-operator
 	// (INV-7: zero bytes back, no hint the command exists) or an async command
 	// (/drain, /queue <q>) that posts its own reply from a broker goroutine
 	// (A1). The update is still marked done either way.
-	if len(in.Attachments) == 0 && c.isBrokerCommand(in.Text) {
+	if len(in.Attachments) == 0 && strings.HasPrefix(strings.TrimSpace(in.Text), "/") {
 		if reply, handled := c.host.HandleCommand(in); handled {
 			if reply == "" {
 				c.host.Logf("telegram: command handled silently update=%d chat=%d thread=%d (async or denied; not routed)",

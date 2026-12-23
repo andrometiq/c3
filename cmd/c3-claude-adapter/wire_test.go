@@ -814,6 +814,19 @@ func TestChannelFrame_SingleMessageGoldenUnchanged(t *testing.T) {
 	}
 }
 
+func TestChannelFrameNamesTheGuest(t *testing.T) {
+	isolateAdapterTest(t)
+	in := &c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 1, Text: "[guest Asha] hi", Sender: c3types.Sender{UserID: 7, Guest: "asha"}}
+	frame := buildClaudeChannelFrame(in)
+	if meta := frame["meta"].(map[string]any); meta["guest"] != "asha" || frame["content"] != "[guest Asha] hi" {
+		t.Fatalf("frame = %+v", frame)
+	}
+	in.Sender.Guest = ""
+	if _, ok := buildClaudeChannelFrame(in)["meta"].(map[string]any)["guest"]; ok {
+		t.Fatal("an operator's message carries a guest")
+	}
+}
+
 func TestChannelFrame_DiscreteForwardedGolden(t *testing.T) {
 	isolateAdapterTest(t)
 	in := &c3types.Inbound{

@@ -13,12 +13,9 @@ package broker
 // Broker.Drain and posts its own reply via the channel's SendReply;
 // HandleCommand returns ("", true) for those.
 //
-// Authorization (INV-7, B9): /drain (mutating) and /queue <q> (cross-topic
-// content) require the sender to be a DM-allowlisted operator
-// (Mappings().IsUserAllowed); everyone else gets ("", true) with an EMPTY
-// reply — a silent drop, no hint the command exists (default-deny). Bare
-// /queue renders index-only metadata (A3) and stays group-cleared, like
-// /status.
+// Authorization (INV-7, B9): only a DM-allowlisted operator gets here;
+// HandleCommand answers everyone else with silence. Bare /queue still renders
+// index-only metadata (A3), like /status, because the whole group reads it.
 //
 // Scoping (B2): typed in a group, names and serials resolve ONLY within that
 // group's routes (cross-group references reject — "run /queue there");
@@ -191,10 +188,10 @@ func (b *Broker) queueIndex(scope cmdScope) []queueRow {
 
 // --- bare /queue (A3: STRICTLY index-only) -------------------------------------
 
-// renderQueueList renders the bare-/queue index. Group-cleared like /status, so
+// renderQueueList renders the bare-/queue index. The whole group reads it, like /status, so
 // it must show ONLY status-index fields — serial · name · pending · oldest ·
 // newest. NO text previews, NO kind counts, NO per-route peeks (A3): those are
-// content and live in the operator-gated /queue <q>.
+// content and live in /queue <q>.
 func (b *Broker) renderQueueList(scope cmdScope) string {
 	rows := b.queueIndex(scope)
 	if len(rows) == 0 {
@@ -479,17 +476,12 @@ func parseDrainCommand(rest string) (drainParse, string) {
 
 // --- /queue command --------------------------------------------------------------
 
-// queueCommand handles "/queue" (bare: group-cleared index, A3) and
-// "/queue <q> [start]" (operator-gated content peek, async per A1).
+// queueCommand handles "/queue" (bare: the index, A3) and
+// "/queue <q> [start]" (content peek, async per A1).
 func (b *Broker) queueCommand(in *c3types.Inbound, rest string) (string, bool) {
 	scope := b.commandScope(in)
 	if strings.TrimSpace(rest) == "" {
 		return b.renderQueueList(scope), true
-	}
-	// Operator gate (INV-7): cross-topic message CONTENT. Silent drop otherwise.
-	if in.Sender.UserID == 0 || !b.Mappings().IsUserAllowed(in.Sender.UserID) {
-		log.Printf("queue command DENY (silent) chan=%s chat=%d sender=%d", in.Channel, in.ChatID, in.Sender.UserID)
-		return "", true
 	}
 	toks, err := tokenizeCommand(rest)
 	if err != nil {
@@ -566,8 +558,7 @@ const queueMsgBudget = 4000
 // renderQueueMessages renders one page of a queue's pending lines: oldest-first
 // ordinals (the SAME ordinals /drain selectors address — A2: ordinals number
 // LINES, exactly the frozen snapshot order), kind icon + preview + sender +
-// age, kind counts in the header (content-class info lives HERE, behind the
-// operator gate — A3), pagination footer, and a copy-pasteable drain hint.
+// age, kind counts in the header (content-class info lives HERE — A3), pagination footer, and a copy-pasteable drain hint.
 func renderQueueMessages(name string, pending []c3types.Inbound, start int) string {
 	total := len(pending)
 	if total == 0 {
@@ -705,15 +696,10 @@ func truncateAtRune(s string, maxBytes int) string {
 
 // --- /drain command ---------------------------------------------------------------
 
-// drainCommand handles "/drain <src> <sel> [to <t>]". Operator-gated (INV-7,
-// silent drop). Parse + resolve run synchronously (mappings + status index
+// drainCommand handles "/drain <src> <sel> [to <t>]". Parse + resolve run synchronously (mappings + status index
 // only); the drain itself runs on a spawned goroutine that posts its own reply
 // to the topic the command was typed in (A1).
 func (b *Broker) drainCommand(in *c3types.Inbound, rest string) (string, bool) {
-	if in.Sender.UserID == 0 || !b.Mappings().IsUserAllowed(in.Sender.UserID) {
-		log.Printf("drain command DENY (silent) chan=%s chat=%d sender=%d", in.Channel, in.ChatID, in.Sender.UserID)
-		return "", true
-	}
 	scope := b.commandScope(in)
 	p, perr := parseDrainCommand(rest)
 	if perr != "" {

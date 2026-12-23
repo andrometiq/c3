@@ -107,7 +107,7 @@ func TestCB1_EventSharingWindowDeliveredIntactAndSeparately(t *testing.T) {
 		t.Fatal("event payload dropped — the exact CB-1 corruption this test guards against")
 	}
 	pr := gotEvent.Event.PollResult
-	if pr.PollID != "p1" || pr.Question != "Lunch?" || pr.TotalVoters != 3 || !pr.IsClosed {
+	if pr.PollID != "p1" || pr.Question != "Lunch?"+guestsVotedNote || pr.TotalVoters != 3 || !pr.IsClosed {
 		t.Errorf("poll_result payload corrupted: %+v", pr)
 	}
 	if gotEvent.Text != "" {

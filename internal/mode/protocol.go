@@ -57,7 +57,7 @@ const ModeProtocol = "OUTPUT MODE PROTOCOL (you track the mode; the broker doesn
 	"• Drive mode (default if attached only to web): `reply` goes to the held `web` route.\n" +
 	"• Switch ONLY when the user EXPLICITLY asks (\"switch to Telegram\", \"switch to CLI\"). NEVER auto-switch: where a message came from is not a request.\n" +
 	"• With several routes held, `reply` goes to your OUTPUT route; `channel=<that route>` sends one message elsewhere. Move the output (`output` tool) only when asked.\n" +
-	"• After attach, say the mode (\"currently in Telegram mode (crisp)\" / \"currently in CLI mode\" / \"currently in Drive mode\")."
+	"• After attach, say the mode (\"currently in Telegram mode (crisp)\", \"currently in CLI mode\", or Drive)."
 
 // CrispProtocol defines the reply-conciseness contract for C3 sessions.
 // Enabled by default once attached to a C3 route so phone/chat replies stay
@@ -78,7 +78,7 @@ const OnTheGoProtocol = "ON-THE-GO MODE (phone, web chat): only when the user sa
 // prompt and the user can't dictate a complex thought across multiple short
 // utterances. Surfaced to every c3-driven agent via the same path as
 // ModeProtocol (MCP `instructions` for Claude, AGENTS.md block for Codex).
-const MultipartProtocol = "MULTI-PART REPLY PROTOCOL: after \"start multi-part reply\" / \"multi-part reply\", answer each message only with \"Waiting.\"; at \"end of multi-part reply\", answer all of them at once."
+const MultipartProtocol = "MULTI-PART REPLY PROTOCOL: after \"start multi-part reply\" / \"multi-part reply\", answer each message only with \"Waiting.\"; at \"end of multi-part reply\", answer all at once."
 
 // Combined returns the concatenation that adapters splice onto the tail
 // of their MCP-initialize `instructions` string. Leading "\n\n" preserves

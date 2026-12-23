@@ -66,6 +66,7 @@ func (w *RouteWorker) handleIntakePeek(job *FetchJob) {
 	}
 	for _, row := range rows[:limit] {
 		message := intakeMessage(row)
+		message.Inbound = w.broker.markGuest(message.Inbound)
 		messages := append(result.Messages, message.Inbound)
 		metadata := append(result.intakeMessages, message)
 		frame := fetchQueueResponse{attemptFetchResponse(job.RespID, "", messages, nil, total), metadata}

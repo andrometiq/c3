@@ -178,9 +178,9 @@ func wireGoldens() []wireGolden {
 		},
 		{
 			name:      "Sender",
-			value:     Sender{UserID: 70123456, Username: "u"},
-			keys:      []string{"UserID", "Username"},
-			omitEmpty: nil,
+			value:     Sender{UserID: 70123456, Username: "u", Guest: "g"},
+			keys:      []string{"UserID", "Username", "Guest"},
+			omitEmpty: []string{"Guest"},
 		},
 		{
 			name:      "ForwardOrigin",

@@ -119,3 +119,21 @@ func TestDispatchCallback_ChosenIndicator_Inert(t *testing.T) {
 		t.Fatalf("the inert indicator must still be acked once (clear the spinner); got %d", got)
 	}
 }
+
+// A tap the gate refuses (a guest's) must not look taken: no "✅ Received", the
+// buttons stay, and nothing reaches the broker.
+func TestGuestTapIsRefusedBeforeToastAndCollapse(t *testing.T) {
+	for _, data := range []string{"choice:a", "ask:abcde:0"} {
+		h := &fakeHost{decision: channel.GateInboundDrop}
+		rc := &recordingBotClient{}
+		makeChannelWithBot(h, rc).dispatchCallback(9, genericTapWithKeyboard("cb-guest", data))
+
+		if h.emitCount() != 0 || len(rc.callsFor("editMessageReplyMarkup")) != 0 {
+			t.Fatalf("%s: emitted %d, collapsed %d times", data, h.emitCount(), len(rc.callsFor("editMessageReplyMarkup")))
+		}
+		answers := rc.callsFor("answerCallbackQuery")
+		if len(answers) != 1 || answers[0].params["text"] != callbackOwnerOnlyText || answers[0].params["show_alert"] != true {
+			t.Fatalf("%s: answers = %+v, want one alert", data, answers)
+		}
+	}
+}

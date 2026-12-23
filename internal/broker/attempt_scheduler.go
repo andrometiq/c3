@@ -191,8 +191,11 @@ func (w *RouteWorker) scheduleAttempt(ctx context.Context, inbound bool) {
 	frame := ipc.DeliverMsg{Op: ipc.OpDeliver, Token: token, Transport: transport, DeadlineMS: 15000}
 	for _, row := range eligible {
 		in := row.Inbound
+		if len(batch) > 0 && (w.broker.isFromGuest(&in) || w.broker.isFromGuest(batch[0])) {
+			break // a guest's message travels alone; the rest goes in the next attempt
+		}
 		candidate := append(slices.Clone(batch), &in)
-		frame.Inbound = *mergeBatch(candidate)
+		frame.Inbound = w.broker.markGuest(*mergeBatch(candidate))
 		data, e := json.Marshal(frame)
 		if e != nil || len(data)+1 > ipc.MaxFrameSize {
 			if len(batch) == 0 && e == nil {
@@ -210,7 +213,7 @@ func (w *RouteWorker) scheduleAttempt(ctx context.Context, inbound bool) {
 		w.exhaustAttempt(s, "")
 		return
 	}
-	frame.Inbound = *mergeBatch(batch)
+	frame.Inbound = w.broker.markGuest(*mergeBatch(batch))
 	encoded, encodeErr := json.Marshal(frame)
 	if encodeErr != nil || len(encoded)+1 > ipc.MaxFrameSize {
 		w.releaseAttemptSlot(s, token)
