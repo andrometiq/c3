@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/channel/telegram/standin"
+	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
@@ -129,12 +130,25 @@ func (l *lab) pick(topic int64, button string) error {
 func (l *lab) checkAnswers() error {
 	l.bot.Says(1, "Reply with exactly: ONE")
 	l.bot.Says(2, "Reply with exactly: TWO")
-	return errors.Join(l.expect(1, "ONE"), l.expect(2, "TWO"), l.checkCall(1, "mcp__c3_t3__reply toolu_"), l.checkCall(2, "mcp__c3_t3__reply toolu_"))
+	return errors.Join(l.expect(1, "ONE"), l.expect(2, "TWO"), l.checkCall(1, "mcp__c3_t3__reply toolu_", true), l.checkCall(2, "mcp__c3_t3__reply toolu_", true))
 }
 
 // checkCall tells whether a topic's agent answered through C3's tool, and whether T3 showed the call while it
 // went on: for agents that don't name their thread that is the proof of who calls.
-func (l *lab) checkCall(topic int64, want string) error {
+// And whether T3 gave the agent's process the thread's id, as IsAgentGivenID says.
+func (l *lab) checkCall(topic int64, want string, isGivenID bool) error {
+	const proc = hostid.Proc("/proc")
+	started, err := proc.StartedByT3(l.t3.command.Process.Pid)
+	if err != nil || len(started) == 0 {
+		return fmt.Errorf("T3's processes can't be seen: %v", err)
+	}
+	isGiven := slices.ContainsFunc(started, func(process hostid.Process) bool {
+		id, _ := proc.Variable(process.PID, threadVariable)
+		return id == l.threads[topic-1]
+	})
+	if isGiven != isGivenID {
+		return fmt.Errorf("the agent of topic %d has its thread's id: %v", topic, isGiven)
+	}
 	return l.waitFor("T3 shows the running call "+want, func() bool {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -166,7 +180,7 @@ func (l *lab) checkCodex() error {
 		return err
 	}
 	l.bot.Says(3, "CALL HERALD")
-	return errors.Join(l.expect(3, "HERALD"), l.checkCall(3, "c3_t3.reply call_"))
+	return errors.Join(l.expect(3, "HERALD"), l.checkCall(3, "c3_t3.reply call_", false))
 }
 
 func (l *lab) checkDesk() error { return l.typeIn(1, "Reply with exactly: DESK") }

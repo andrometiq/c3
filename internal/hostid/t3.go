@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 )
 
 // T3's own programs are named "t3" on Linux: its server, and the launcher that
@@ -21,7 +22,7 @@ const (
 // environment.
 func (p Proc) AgentOfT3(lineage []Process, server int) ([]Process, error) {
 	between := lineage[1:server]
-	if last := len(between) - 1; last >= 0 && slices.Contains(p.arguments(between[last].PID)[1:], t3Launcher) {
+	if last := len(between) - 1; last >= 0 && p.isLauncher(between[last]) {
 		between = between[:last]
 	}
 	if len(between) == 0 {
@@ -34,6 +35,35 @@ func (p Proc) AgentOfT3(lineage []Process, server int) ([]Process, error) {
 		return nil, fmt.Errorf("a shell started it, not the agent itself")
 	}
 	return between, nil
+}
+
+func (p Proc) isLauncher(process Process) bool {
+	return slices.Contains(p.arguments(process.PID)[1:], t3Launcher)
+}
+
+// StartedByT3 returns the processes that T3's server started, itself or through
+// its launcher: agents, and the commands that it runs for some of them, with
+// whatever arguments and environment the agent chose.
+func (p Proc) StartedByT3(server int) ([]Process, error) {
+	entries, err := os.ReadDir(string(p))
+	if err != nil {
+		return nil, err
+	}
+	var all []Process
+	for _, entry := range entries {
+		if pid, err := strconv.Atoi(entry.Name()); err == nil {
+			if process, err := p.process(pid); err == nil { // else it has ended
+				all = append(all, process)
+			}
+		}
+	}
+	isBelow := map[int]bool{server: true}
+	for _, process := range all {
+		if process.Parent == server && p.isLauncher(process) {
+			isBelow[process.PID] = true
+		}
+	}
+	return slices.DeleteFunc(all, func(process Process) bool { return isBelow[process.PID] || !isBelow[process.Parent] }), nil
 }
 
 // hasOwnTerminal reports whether one of processes has another terminal than T3.

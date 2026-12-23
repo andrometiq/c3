@@ -168,6 +168,9 @@ func (c *Client) Follow(ctx context.Context, thread string, after int64, handle 
 		conn, err := c.current()
 		if err == nil && conn != nil {
 			err = conn.follow(ctx, &c.Contract, thread, &after, handleNew)
+			if errors.Is(err, ErrLost) && ctx.Err() == nil {
+				err = handle(Update{Lost: true})
+			}
 		}
 		if err == nil {
 			err = ctx.Err()

@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -41,7 +42,16 @@ type agentThread interface {
 	// Turn says what the run going on now is: a chat turn, and an operator's, so started by what one wrote in the
 	// chat or in T3, with no word of a guest's in it. Both are false when that isn't known.
 	Turn() (isChat, isByOperator bool)
-	// HasToolCall waits until T3 shows that this thread's agent is calling C3's tool right now under callID, or ctx ends.
+	// IsRunning waits until a run is going on in the thread and T3 has shown something that its agent made in it,
+	// or ctx ends. It is false while T3 can't be heard, and once C3 has sent a stop.
+	IsRunning(ctx context.Context) bool
+	// IsAgentGivenID says whether T3 starts this thread's agent with the thread's id in its environment, false
+	// when that isn't known. It is a fact about T3, by the driver of the run's provider thread. T3 0.1.16 does for
+	// claudeAgent, acpRegistry, antigravity, fx, kiro, pi and muse, and doesn't for codex, cursor and opencode. (A
+	// thread's modelSelection has the instance's id, which the user chooses.)
+	IsAgentGivenID() bool
+	// HasToolCall waits until T3 shows a dynamic_tool item of this thread that is still running, whose
+	// nativeItemRef is callID and whose tool is C3's of this name, or ctx ends.
 	HasToolCall(ctx context.Context, callID, tool string) bool
 	// Replied records that C3 accepted a reply, on disk before it returns.
 	Replied() error
@@ -53,9 +63,9 @@ type agentThread interface {
 }
 
 const (
-	callProofLimit = 3 * time.Second
-	askShownLimit  = 30 * time.Second
-	askTapLimit    = 10 * time.Minute
+	askShownLimit = 30 * time.Second
+	askTapLimit   = 10 * time.Minute
+	attachLimit   = 2 * time.Minute
 )
 
 // chatRules opens the server's instructions and reply's description: agents may drop the first and cut the second.
@@ -65,7 +75,8 @@ const (
 	unprovenText    = "Nothing was done: C3 can't prove which T3 thread this call comes from (%v). Don't try again. Write your answer here as your last message: if this thread is connected to a chat, C3 passes it on."
 	unreadText      = "Nothing was done: C3 can't see this thread in T3 right now (%v). Write your answer here as your last message."
 	apartText       = "Nothing was done: this T3 thread isn't connected to a chat. Write your answer here. If the user wants it connected, they name the topic and you call attach."
-	deskText        = "Nothing was sent: this message was typed in T3, so answer it here. Only if the user asked you to send something to the chat, call reply again with asked_to_send: true."
+	deskText        = "Nothing was sent: this message was typed in T3, so answer it here. Only if the user asked you to send this to the chat, call %s again with asked_to_send: true."
+	cutOffText      = "C3 was interrupted during this call, so it may or may not have been done. Don't do it again; write here what you wanted to say."
 	notOperatorText = "Nothing was done: only the user can connect this thread to a chat or disconnect it, by asking for it themselves in T3 or in the chat. A guest's message, a schedule or another agent can't."
 	oneTopicText    = "Nothing was done: a T3 thread can be connected to one Telegram topic. The web chat, boards and a second topic (add, or a + in front) don't work in T3 yet."
 )
@@ -74,7 +85,20 @@ const (
 type tools struct {
 	host host
 	proc hostid.Proc
+
+	mu   sync.Mutex
+	used map[string]map[string]bool // the ids of the calls let through, by thread; each is good for one
 }
+
+func newTools(host host, proc hostid.Proc) *tools {
+	return &tools{host: host, proc: proc, used: map[string]map[string]bool{}}
+}
+
+// chatTools put the agent's words into the chat. A turn that was typed in T3 needs the user's wish for that.
+var chatTools = map[string]bool{"reply": true, "ask": true, "poll": true, "edit_message": true}
+
+// readTools change nothing, so a call that was cut off can be made again.
+var readTools = map[string]bool{"download_attachment": true, "upload_link": true}
 
 func schema(properties map[string]any, required ...string) map[string]any {
 	return map[string]any{"type": "object", "properties": properties, "required": required}
@@ -99,14 +123,15 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 	no := false
 	adds := &mcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no}
 	changes := &mcp.ToolAnnotations{OpenWorldHint: &no}
-	return []*mcp.Tool{
+	// A chat may have guests, and a file sent there has left the house.
+	replies := &mcp.ToolAnnotations{DestructiveHint: &no}
+	tools := []*mcp.Tool{
 		// alwaysLoad: Claude Code otherwise lists only the tool's name until the agent searches for it.
-		{Name: "reply", Annotations: adds, Meta: mcp.Meta{"anthropic/alwaysLoad": true}, Description: reply, InputSchema: schema(map[string]any{
-			"text":          mcptools.MarkdownTextProp(),
-			"media":         mcptools.ReplyMediaSchema(media),
-			"buttons":       mcptools.ReplyButtonsSchema(),
-			"reply_to":      messageID,
-			"asked_to_send": property("boolean", "Only for a message typed in T3: true if the user asked you there to send something to the chat."),
+		{Name: "reply", Annotations: replies, Meta: mcp.Meta{"anthropic/alwaysLoad": true}, Description: reply, InputSchema: schema(map[string]any{
+			"text":     mcptools.MarkdownTextProp(),
+			"media":    mcptools.ReplyMediaSchema(media),
+			"buttons":  mcptools.ReplyButtonsSchema(),
+			"reply_to": messageID,
 		}, "text")},
 		{Name: "ask", Annotations: adds, InputSchema: mcptools.AskToolSchema(),
 			Description: "Ask the user a question in the chat, with one button per option, and wait up to 10 minutes for the tap, which is the result. For a turn that began in the chat; in T3, ask here. An answer doesn't approve an action that your own checks block."},
@@ -131,6 +156,12 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 			})},
 		{Name: "detach", Annotations: changes, Description: "Disconnect this T3 thread from its topic, when the user asks for it.", InputSchema: schema(map[string]any{})},
 	}
+	for _, tool := range tools {
+		if chatTools[tool.Name] {
+			tool.InputSchema.(map[string]any)["properties"].(map[string]any)["asked_to_send"] = property("boolean", "Only for a message typed in T3: true if the user asked you there to send this to the chat.")
+		}
+	}
+	return tools
 }
 
 // call answers one call that came in on connection.
@@ -148,29 +179,19 @@ func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, r
 	if err != nil {
 		return adaptercore.ErrorResult(fmt.Sprintf(unreadText, err))
 	}
-	if !caller.isAgentsOwn {
-		if err := proveCall(ctx, thread, request.CallID, request.Tool); err != nil {
-			log.Printf("tools: refused %s: %v", request.Tool, err)
-			return adaptercore.ErrorResult(fmt.Sprintf(unprovenText, err))
-		}
+	if err := t.prove(ctx, caller, thread, request.Tool, request.CallID); err != nil {
+		log.Printf("tools: refused %s: %v", request.Tool, err)
+		return adaptercore.ErrorResult(fmt.Sprintf(unprovenText, err))
 	}
-	return t.run(ctx, thread, request.Tool, args)
+	result := run(ctx, thread, request.Tool, args)
+	if errors.Is(result.GetError(), adaptercore.ErrNoAnswer) && !readTools[request.Tool] {
+		log.Printf("tools: the broker didn't answer %s", request.Tool)
+		return adaptercore.ErrorResult(cutOffText)
+	}
+	return result
 }
 
-// proveCall is the second proof for an agent whose own process names no thread: T3 lists this very call in the thread.
-func proveCall(ctx context.Context, thread agentThread, callID, tool string) error {
-	if callID == "" {
-		return errors.New("the agent doesn't say which of its calls this is")
-	}
-	ctx, cancel := context.WithTimeout(ctx, callProofLimit)
-	defer cancel()
-	if !thread.HasToolCall(ctx, callID, tool) {
-		return errors.New("T3 doesn't show this call in the thread that it names")
-	}
-	return nil
-}
-
-func (t *tools) run(ctx context.Context, thread agentThread, tool string, args map[string]any) *mcp.CallToolResult {
+func run(ctx context.Context, thread agentThread, tool string, args map[string]any) *mcp.CallToolResult {
 	session := thread.Session()
 	isChatTurn, isByOperator := thread.Turn()
 	if !isByOperator && (tool == "attach" || tool == "detach") {
@@ -182,12 +203,12 @@ func (t *tools) run(ctx context.Context, thread agentThread, tool string, args m
 	if session.CurrentTopicName() == "" {
 		return adaptercore.ErrorResult(apartText)
 	}
+	if isAsked, _ := args["asked_to_send"].(bool); chatTools[tool] && !isChatTurn && !isAsked {
+		return adaptercore.ErrorResult(fmt.Sprintf(deskText, tool))
+	}
+	delete(args, "asked_to_send")
 	switch tool {
 	case "reply":
-		if isAsked, _ := args["asked_to_send"].(bool); !isChatTurn && !isAsked {
-			return adaptercore.ErrorResult(deskText)
-		}
-		delete(args, "asked_to_send")
 		// An agent that stops waiting doesn't stop the message, and whether it went out decides if the final answer is passed on.
 		result := session.CallTool(context.WithoutCancel(ctx), thread.Conn(), tool, args)
 		if !result.IsError {
@@ -219,6 +240,9 @@ func attach(ctx context.Context, thread agentThread, args map[string]any) *mcp.C
 		}
 	}
 	session := thread.Session()
+	// The broker attaches the thread whether the agent waits or not, and Attached has to follow.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attachLimit)
+	defer cancel()
 	attached, failed := session.Attach(ctx, thread.Conn(), request, 0)
 	if failed != nil {
 		return failed

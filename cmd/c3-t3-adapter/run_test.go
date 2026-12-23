@@ -34,6 +34,7 @@ type fakeT3 struct {
 	uploaded  []string
 	runs      int
 	shell     t3.Shell
+	isDown    bool // the stream is broken off
 }
 
 func newFakeT3() *fakeT3 {
@@ -46,6 +47,13 @@ func (f *fakeT3) tell(events ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.add(events...)
+}
+
+func (f *fakeT3) set(edit func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	edit()
+	f.add()
 }
 
 func (f *fakeT3) add(events ...string) {
@@ -112,7 +120,7 @@ func (f *fakeT3) answer(text string) {
 func (f *fakeT3) Follow(ctx context.Context, _ string, after int64, handle func(t3.Update) error) error {
 	for isLive := false; ; {
 		f.mu.Lock()
-		events, changed, forgotten := slices.Clone(f.events), f.changed, f.forgotten
+		events, changed, forgotten, isDown := slices.Clone(f.events), f.changed, f.forgotten, f.isDown
 		f.mu.Unlock()
 		if last := events[len(events)-1].Sequence; after == 0 || after < forgotten {
 			after = last
@@ -128,7 +136,12 @@ func (f *fakeT3) Follow(ctx context.Context, _ string, after int64, handle func(
 				}
 			}
 		}
-		if !isLive {
+		if isDown {
+			isLive = false
+			if err := handle(t3.Update{Lost: true}); err != nil {
+				return err
+			}
+		} else if !isLive {
 			isLive = true
 			if err := handle(t3.Update{Sequence: after}); err != nil {
 				return err
@@ -812,6 +825,20 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 		`turn-item.updated {"id":"item:4","type":"dynamic_tool","runId":"run:100","status":"completed","toolName":"c3_t3.reply","nativeItemRef":{"nativeId":"call:3"}}`,
 		`turn-item.updated {"id":"item:5","type":"command_execution","runId":"run:100","status":"running","toolName":"c3_t3.reply","nativeItemRef":{"nativeId":"call:4"}}`,
 		`turn-item.updated {"id":"item:6","type":"dynamic_tool","runId":"run:100","status":"running","toolName":"other.reply","nativeItemRef":{"nativeId":"call:5"}}`)
+	if !thread.IsRunning(t.Context()) {
+		t.Fatal("the run isn't seen")
+	}
+	if thread.IsAgentGivenID() {
+		t.Error("T3 hasn't said which agent it is")
+	}
+	for driver, isGiven := range map[string]bool{"codex": false, "claudeAgent": true, "a-new-one": false, "kiro": true} {
+		server.tell(`provider-thread.updated {"id":"provider-thread:1","driver":"`+driver+`"}`,
+			`run.updated {"id":"run:100","ordinal":100,"status":"running","userMessageId":"typed:1","providerThreadId":"provider-thread:1"}`)
+		settle()
+		if thread.IsAgentGivenID() != isGiven {
+			t.Errorf("%s gets the thread's id: %v", driver, !isGiven)
+		}
+	}
 	if !thread.HasToolCall(t.Context(), "call:1", "reply") || !thread.HasToolCall(t.Context(), "call:2", "ask") {
 		t.Fatal("the agent's call isn't seen")
 	}
@@ -840,6 +867,58 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 	}
 	server.tell(says("run:100", "never sent"), runIs("run:100", 100, "completed", "typed:1"))
 	waitForChat(t, chat)
+	if runsNow(t, thread) {
+		t.Error("the run goes on after its end")
+	}
+}
+
+// runsNow says what the tools learn without waiting for more news.
+func runsNow(t *testing.T, thread agentThread) bool {
+	settle()
+	now, cancel := context.WithCancel(t.Context())
+	cancel()
+	return thread.IsRunning(now)
+}
+
+func TestARunCountsOnceItsAgentShowsItself(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	thread := toolsOf(t, adapter)
+	run := func(status string) string { return runIs("run:100", 100, status, "typed:1") }
+	item := func(kind string) string {
+		return `turn-item.updated {"id":"` + kind + `","type":"` + kind + `","runId":"run:100","status":"running"}`
+	}
+	expect := func(what string, want bool) {
+		t.Helper()
+		if runsNow(t, thread) != want {
+			t.Errorf("%s: running %v", what, !want)
+		}
+	}
+	expect("no run", false)
+	server.tell(`turn-item.updated {"id":"old","type":"reasoning","runId":"run:99","status":"completed"}`, run("running"),
+		item("user_message"), item("notification"), item("system_notice"), item("error"), item("handoff"))
+	expect("nothing of the agent's yet", false)
+	time.AfterFunc(50*time.Millisecond, func() { server.tell(item("reasoning")) })
+	if !thread.IsRunning(t.Context()) {
+		t.Error("the agent's first sign wasn't awaited")
+	}
+	for status, want := range map[string]bool{"preparing": false, "starting": false, "waiting": false, "running": true} {
+		server.tell(run(status))
+		expect(status, want)
+	}
+	server.tell(run("running"))
+	server.set(func() { server.isDown = true })
+	expect("T3 can't be heard", false)
+	server.set(func() { server.isDown = false })
+	expect("T3 is back", true)
+	server.refuses(func(map[string]any) error {
+		if runsNow(t, thread) {
+			t.Error("still running while the stop is on its way")
+		}
+		return nil
+	})
+	chat.push(message(1, "/stop"))
+	waitForChat(t, chat, "Stopped.")
+	expect("stopped", false)
 }
 
 func TestARunWithAGuestsWordsIsNotTheOperators(t *testing.T) {
@@ -883,10 +962,43 @@ func TestAGuestWhoSteersAnOperatorsRunMakesItNoLongerTheirs(t *testing.T) {
 		t.Error("the run is still the operator's")
 	}
 	for _, tool := range []string{"attach", "detach"} {
-		if result := (&tools{}).run(t.Context(), thread, tool, nil); resultText(result) != notOperatorText {
+		if result := run(t.Context(), thread, tool, nil); resultText(result) != notOperatorText {
 			t.Errorf("%s: %s", tool, resultText(result))
 		}
 	}
+}
+
+func TestAMessageThatCrossesTheEndOfAnAnsweredRunRepeatsNothing(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	chat.push(message(1, "one"))
+	waitForTexts(t, server, 1)
+	first := server.last()["messageId"].(string)
+	server.tell(runIs("run:100", 100, "running", first), `message.updated {"id":"`+first+`","runId":"run:100","createdBy":"user"}`)
+	settle()
+	if err := toolsOf(t, adapter).Replied(); err != nil {
+		t.Fatal(err)
+	}
+	chat.push(message(2, "two"))
+	waitForTexts(t, server, 2)
+	second := server.last()["messageId"].(string)
+	server.tell(says("run:100", "I replied"), runIs("run:100", 100, "completed", first),
+		runIs("run:101", 101, "running", second), `message.updated {"id":"`+second+`","runId":"run:101","createdBy":"user"}`,
+		says("run:101", "TWO"), runIs("run:101", 101, "completed", second))
+	waitForChat(t, chat, "TWO")
+
+	chat.push(message(3, "three"))
+	waitForTexts(t, server, 3)
+	third := server.last()["messageId"].(string)
+	server.tell(runIs("run:102", 102, "running", third), `message.updated {"id":"`+third+`","runId":"run:102","createdBy":"user"}`)
+	settle()
+	if err := toolsOf(t, adapter).Replied(); err != nil {
+		t.Fatal(err)
+	}
+	chat.push(message(4, "and this"))
+	waitForTexts(t, server, 4)
+	server.tell(`message.updated {"id":"`+server.last()["messageId"].(string)+`","runId":"run:102","createdBy":"user"}`,
+		says("run:102", "THIS"), runIs("run:102", 102, "completed", third))
+	waitForChat(t, chat, "TWO", "THIS") // it went into the answered run, after the reply
 }
 
 func TestDetachForgetsWhatWasMeantForTheTopic(t *testing.T) {
@@ -895,7 +1007,7 @@ func TestDetachForgetsWhatWasMeantForTheTopic(t *testing.T) {
 	server.refuses(func(map[string]any) error { return t3.ErrDown })
 	chat.push(message(1, "too late"))
 	settle()
-	if result := (&tools{}).run(t.Context(), operators{thread}, "detach", nil); result.IsError {
+	if result := run(t.Context(), operators{thread}, "detach", nil); result.IsError {
 		t.Fatal(resultText(result))
 	}
 	settle() // an attempt may be on its way

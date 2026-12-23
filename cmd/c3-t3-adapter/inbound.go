@@ -192,6 +192,7 @@ func (c *conversation) landed() {
 func (m *member) command(ctx context.Context, send handover, in c3types.Inbound, word, rest string) error {
 	switch strings.ToLower(word) {
 	case "stop":
+		m.locked(func() { m.stopped = m.currentRun() })
 		return m.order(ctx, send, "/stop", "thread.stop", nil, "Stopped.")
 	case "new", "clear":
 		if _, off := m.server.Offers(); off[t3.FreshContext] != "" {
@@ -340,7 +341,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 		if isLoose = m.IsLoose; isLoose { // files take a while
 			return
 		}
-		m.Trying, m.Replied, m.isChanged = &send, "", true
+		m.Trying, m.Pending, m.isChanged = &send, messagePrefix+send.ID, true
 		if strings.HasPrefix(send.ID, guestMark) { // it may go into the turn at work
 			m.hasGuest[m.currentRun()] = true
 		}

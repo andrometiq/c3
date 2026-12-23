@@ -9,10 +9,12 @@ import (
 
 // Update is one step of a thread's stream. A Snapshot replaces all that was known, as if its events had
 // just happened. With no events and no snapshot, all that was stored has been sent and the rest is live.
+// Lost comes alone: the stream broke off, and what is known may be out of date until one of those two comes.
 type Update struct {
 	Sequence int64
 	Snapshot bool
 	Events   []Event
+	Lost     bool
 }
 
 // Event carries one record as it now is: *Thread, *Run, *Message, *Request, *ProviderThread or *TurnItem.
@@ -32,7 +34,7 @@ type (
 		ModelSelection                                  struct{ InstanceID, Model string }
 	}
 	Run struct {
-		ID, Status, UserMessageID                                 string
+		ID, Status, UserMessageID, ProviderThreadID               string
 		Ordinal                                                   int64
 		RestartContinuationOfRunID, UsageLimitContinuationOfRunID string
 	}
@@ -52,7 +54,7 @@ type (
 		ResponseCapability         struct{ Type string }
 	}
 	ProviderThread struct {
-		ID                     string
+		ID, Driver             string // which kind of agent
 		PendingBackgroundTasks []Task
 	}
 	// Task is work an agent left running. T3 0.1.17 often names only the item that started it, not the run.
@@ -116,10 +118,10 @@ func (c *Contract) decodeUpdate(raw json.RawMessage) (update Update, used bool, 
 	case "synchronized":
 		return Update{}, true, nil
 	case "snapshot":
-		return Update{entry.SnapshotSequence, true, c.decodeSnapshot(entry.Projection)}, true, nil
+		return Update{Sequence: entry.SnapshotSequence, Snapshot: true, Events: c.decodeSnapshot(entry.Projection)}, true, nil
 	}
 	event, used := c.decodeEvent(entry.Event.Type, entry.Event.Payload)
-	return Update{entry.Sequence, false, []Event{event}}, used, nil
+	return Update{Sequence: entry.Sequence, Events: []Event{event}}, used, nil
 }
 
 func (c *Contract) decodeSnapshot(raw json.RawMessage) []Event {

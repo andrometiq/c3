@@ -59,14 +59,18 @@ func actAsModel(w http.ResponseWriter, r *http.Request) {
 	if len(request.Input) > 0 {
 		_ = json.Unmarshal(request.Input[len(request.Input)-1], &last)
 	}
-	words := ""
+	words, answer := "", fmt.Sprint("the tool said: ", last.Output)
 	for _, part := range last.Content {
+		if strings.Contains(part.Text, "APPROVAL REQUEST START") { // Codex has a model review some calls
+			words, answer = "", `{"outcome":"allow"}`
+			break
+		}
 		if _, after, isCall := strings.Cut(part.Text, "CALL "); isCall && last.Role == "user" {
 			words, _, _ = strings.Cut(after, "\n")
 		}
 	}
 	id := fmt.Sprint(len(request.Input)) // grows with the conversation
-	item := map[string]any{"type": "message", "role": "assistant", "id": "msg_" + id, "content": []any{map[string]string{"type": "output_text", "text": fmt.Sprint("the tool said: ", last.Output)}}}
+	item := map[string]any{"type": "message", "role": "assistant", "id": "msg_" + id, "content": []any{map[string]string{"type": "output_text", "text": answer}}}
 	if words != "" {
 		arguments, _ := json.Marshal(map[string]string{"text": words})
 		item = map[string]any{"type": "function_call", "id": "fc_" + id, "call_id": "call_" + id, "arguments": string(arguments)}

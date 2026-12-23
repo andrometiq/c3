@@ -19,7 +19,8 @@ type threadState struct {
 
 	LastRun int64               // the highest ordinal of a run seen
 	Open    map[string][]string // the runs not finished yet, each with the runs whose background tasks were pending as it began
-	Replied string              // the run in which the last chat message got its reply; empty: it has none yet
+	Replied string              // the run in which the agent last replied to the chat
+	Pending string              // the message handed over since then, by T3's id for it
 	Said    []string            // the items that were passed on or told about, newest last
 	Answers []string            // the requests answered in chat, newest last
 	Outbox  []outgoing          // not sent to chat yet

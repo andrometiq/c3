@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/peercred"
@@ -14,18 +15,22 @@ import (
 // threadVariable names the thread. T3 sets it for the MCP servers and for most agents, one process per thread.
 const threadVariable = "T3CODE_THREAD_ID"
 
+const callProofLimit = 3 * time.Second
+
 var errNoThread = errors.New("T3 doesn't tell this agent's tools which thread they are for")
 
-// caller is who made a call, as far as its processes prove it.
+// caller is who made a call, as far as its processes show it. An agent that can start a command can give it any
+// thread's id, so the id alone proves nothing.
 type caller struct {
 	thread string
-	// isAgentsOwn: the agent's process names the thread too. Without that, a project's settings may have started
-	// the caller with another thread's id, and the call itself has to be proven.
-	isAgentsOwn bool
+	// isNamed: the agent's process names the thread too.
+	isNamed bool
+	// isOnlyOne: and none of T3's other processes does.
+	isOnlyOne bool
 }
 
 // identify finds the thread of the process at the other end of connection, which was accepted at the given
-// time (hostid.Proc.Uptime). It asks the kernel and never the process; what it can't prove it refuses.
+// time (hostid.Proc.Uptime). It asks the kernel and never the process; what it can't tell it refuses.
 func (t *tools) identify(ctx context.Context, connection net.Conn, accepted int64) (caller, error) {
 	pid, uid, err := peercred.Peer(connection)
 	if err != nil {
@@ -75,8 +80,47 @@ func (t *tools) identifyProcess(ctx context.Context, pid int, accepted int64) (c
 			return caller{}, errors.New("it names another thread than the agent that made it")
 		}
 	}
+	started, err := t.proc.StartedByT3(serverPID)
+	namesakes := 0
+	for _, process := range started {
+		if other, isKnown := t.proc.Variable(process.PID, threadVariable); other == thread || !isKnown { // hidden: it may be the agent
+			namesakes++
+		}
+	}
 	if !t.proc.IsUnchanged(lineage) {
 		return caller{}, errors.New("the program that made it has ended")
 	}
-	return caller{thread, named == thread}, nil
+	return caller{thread, named == thread, err == nil && namesakes == 1}, nil
+}
+
+// prove fails unless the call comes from the thread that caller names. The word of the only agent that names it
+// counts while a run is going on there, if T3 gives that thread's agent the id: else the one that has it is
+// another. Any other call needs T3 to show it in the thread, and is good once.
+func (t *tools) prove(ctx context.Context, caller caller, thread agentThread, tool, callID string) error {
+	waiting, cancel := context.WithTimeout(ctx, callProofLimit)
+	defer cancel()
+	isItsWord := caller.isNamed && caller.isOnlyOne && thread.IsAgentGivenID() && thread.IsRunning(waiting)
+	isShown := !isItsWord && callID != "" && thread.HasToolCall(waiting, callID, tool)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	used := t.used[caller.thread]
+	if used == nil {
+		used = map[string]bool{}
+		t.used[caller.thread] = used
+	}
+	if !isItsWord {
+		if callID == "" {
+			return errors.New("the agent doesn't say which of its calls this is")
+		}
+		if !isShown {
+			return errors.New("T3 doesn't show this call in the thread that it names")
+		}
+		if used[callID] {
+			return errors.New("an earlier call had the same id")
+		}
+	}
+	if callID != "" {
+		used[callID] = true
+	}
+	return nil
 }

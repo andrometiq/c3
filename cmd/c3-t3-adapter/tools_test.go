@@ -47,11 +47,12 @@ type testThread struct {
 	session              adaptercore.Session
 	conn                 *ipc.Conn
 	isChat, isByOperator bool
-	calls                []string
-	refusal              string // the broker's answer to every tool
-	onTool               func() // when a tool reached the broker, before its answer
-
-	isDetached bool
+	isIdle               bool
+	isSilent             bool // T3 doesn't give its agent the id, or that isn't known
+	isDetached           bool
+	running              map[string]string // its tool calls, by id
+	refusal              string            // the broker's answer to every tool
+	onTool               func()            // when a call reached the broker, before its answer
 
 	mu      sync.Mutex
 	got     []json.RawMessage // what the broker received
@@ -76,21 +77,35 @@ func newTestThread(t *testing.T, id string) *testThread {
 			raw = slices.Clone(raw)
 			thread.mu.Lock()
 			thread.got = append(thread.got, raw)
+			onTool, refusal := thread.onTool, thread.refusal
 			thread.mu.Unlock()
 			var call ipc.ToolCallReq
 			switch op, _ := ipc.PeekOp(raw); op {
 			case ipc.OpAttach:
+				if onTool != nil {
+					onTool()
+				}
 				answer, _ := json.Marshal(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3", Group: "main",
 					Routes: []ipc.RouteRef{topic}, Output: &topic})
 				thread.session.DispatchAttached(answer, nil)
+			case ipc.OpAskRegister:
+				if onTool != nil {
+					onTool()
+				}
+				var question ipc.AskRegisterReq
+				_ = json.Unmarshal(raw, &question)
+				shown, _ := json.Marshal(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: question.AskID, OK: true})
+				thread.session.DispatchAskRegistered(shown)
+				answer, _ := json.Marshal(ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: question.AskID, Answer: ipc.AskAnswer{Selected: question.Options}})
+				thread.session.DispatchAskResult(answer)
 			case ipc.OpToolCall:
-				if thread.onTool != nil {
-					thread.onTool()
+				if onTool != nil {
+					onTool()
 				}
 				_ = json.Unmarshal(raw, &call)
 				answer := ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Result: map[string]any{"content": []any{map[string]any{"type": "text", "text": "done in " + id}}}}
-				if thread.refusal != "" {
-					answer.Result, answer.Error = nil, &ipc.ErrorPayload{Message: thread.refusal}
+				if refusal != "" {
+					answer.Result, answer.Error = nil, &ipc.ErrorPayload{Message: refusal}
 				}
 				line, _ := json.Marshal(answer)
 				thread.session.DispatchToolResult(line)
@@ -105,8 +120,10 @@ func (t *testThread) Conn() *ipc.Conn                   { return t.conn }
 func (t *testThread) BrokerProtocol() int               { return ipc.ProtocolVersion }
 func (t *testThread) Folder() string                    { return "/work" }
 func (t *testThread) Turn() (isChat, isByOperator bool) { return t.isChat, t.isByOperator }
-func (t *testThread) HasToolCall(_ context.Context, id, _ string) bool {
-	return slices.Contains(t.calls, id)
+func (t *testThread) IsRunning(context.Context) bool    { return !t.isIdle }
+func (t *testThread) IsAgentGivenID() bool              { return !t.isSilent }
+func (t *testThread) HasToolCall(_ context.Context, id, tool string) bool {
+	return tool != "" && t.running[id] == tool
 }
 func (t *testThread) Attached(context.Context, ipc.AttachedMsg) string { return "Now in Auto." }
 func (t *testThread) Detached()                                        { t.isDetached = true }
@@ -130,7 +147,7 @@ func (t *testThread) detached() *testThread {
 }
 
 func runTool(ctx context.Context, thread *testThread, tool string, args map[string]any) (text string, isError bool) {
-	result := (&tools{}).run(ctx, thread, tool, args)
+	result := run(ctx, thread, tool, args)
 	return result.Content[0].(*mcp.TextContent).Text, result.IsError
 }
 
@@ -172,20 +189,25 @@ func TestReplyIsRecordedWhenTheAgentStopsWaiting(t *testing.T) {
 }
 
 func TestAMessageTypedInT3IsAnsweredThere(t *testing.T) {
-	thread := newTestThread(t, "a")
-	thread.isChat = false
-	if text, failed := runTool(context.Background(), thread, "reply", map[string]any{"text": "hi"}); !failed || !strings.Contains(text, "answer it here") {
-		t.Fatalf("reply = %q, want a refusal", text)
-	}
-	if got, _ := thread.seen(); len(got) != 0 {
-		t.Fatalf("the broker received %s", got)
-	}
-	if text, failed := runTool(context.Background(), thread, "reply", map[string]any{"text": "hi", "asked_to_send": true}); failed {
-		t.Fatalf("a reply that the user asked for = %q", text)
-	}
-	got, _ := thread.seen()
-	if len(got) != 1 || strings.Contains(string(got[0]), "asked_to_send") {
-		t.Fatalf("the broker received %s, want the reply without our own argument", got)
+	for tool, args := range map[string]map[string]any{
+		"reply": {"text": "hi"}, "ask": {"question": "Which?", "options": []any{"A"}}, "poll": {"question": "Which?"}, "edit_message": {"message_id": 1.0, "text": "hi"},
+	} {
+		thread := newTestThread(t, "a")
+		thread.isChat = false
+		if text, failed := runTool(context.Background(), thread, tool, args); !failed || !strings.Contains(text, "answer it here") || !strings.Contains(text, "call "+tool+" again") {
+			t.Fatalf("%s = %q, want a refusal", tool, text)
+		}
+		if got, _ := thread.seen(); len(got) != 0 {
+			t.Fatalf("the broker received %s", got)
+		}
+		args["asked_to_send"] = true
+		if text, failed := runTool(context.Background(), thread, tool, args); failed {
+			t.Fatalf("%s that the user asked for = %q", tool, text)
+		}
+		got, _ := thread.seen()
+		if len(got) != 1 || strings.Contains(string(got[0]), "asked_to_send") {
+			t.Fatalf("the broker received %s, want the call without our own argument", got)
+		}
 	}
 }
 
@@ -223,6 +245,15 @@ func TestAttachConnectsTheThreadToOneTopic(t *testing.T) {
 	}
 }
 
+func TestAttachIsFinishedWhenTheAgentStopsWaiting(t *testing.T) {
+	thread := newTestThread(t, "a").detached()
+	ctx, cancel := context.WithCancel(context.Background())
+	thread.onTool = cancel
+	if text, failed := runTool(ctx, thread, "attach", map[string]any{"expr": "c3"}); failed || !strings.Contains(text, "Now in Auto.") || thread.session.LastAttach == nil {
+		t.Fatalf("attach = %q; the thread holds %q and nothing prepared it", text, thread.session.CurrentTopicName())
+	}
+}
+
 func TestAttachRefusals(t *testing.T) {
 	thread := newTestThread(t, "a").detached()
 	for _, args := range []map[string]any{{"expr": "c3", "add": true}, {"expr": "+c3"}, {"expr": "Web"}, {"target": "web"}, {"name": "web"}, {"expr": "board:plan"}} {
@@ -253,8 +284,12 @@ func TestOnlyAnOperatorsRunDisconnectsAThread(t *testing.T) {
 func TestToolDescriptions(t *testing.T) {
 	caps := (&testHost{}).Capabilities()
 	for _, tool := range agentTools(caps) {
-		if tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint {
-			t.Errorf("%s: Codex would review every call", tool.Name)
+		if isOwn := tool.Annotations.OpenWorldHint != nil && !*tool.Annotations.OpenWorldHint; isOwn == (tool.Name == "reply") {
+			t.Errorf("%s: open-world hint is wrong; only a reply's files can leave the house", tool.Name)
+		}
+		_, isAsking := tool.InputSchema.(map[string]any)["properties"].(map[string]any)["asked_to_send"]
+		if speaks := slices.Contains([]string{"reply", "ask", "poll", "edit_message"}, tool.Name); isAsking != speaks {
+			t.Errorf("%s: asked_to_send offered: %v", tool.Name, isAsking)
 		}
 		isAdding := tool.Annotations.DestructiveHint != nil && !*tool.Annotations.DestructiveHint
 		if changes := slices.Contains([]string{"edit_message", "stop_poll", "attach", "detach"}, tool.Name); isAdding == changes {

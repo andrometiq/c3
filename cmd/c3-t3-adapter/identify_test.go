@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Andrometiq/c3/internal/hostid"
@@ -43,7 +45,7 @@ func t3Tree(change func(tree map[int]*proctest.Process)) []proctest.Process {
 
 func identifyIn(t *testing.T, proc hostid.Proc) (caller, error) {
 	t.Helper()
-	return (&tools{&testHost{server: serverPID}, proc}).identifyProcess(context.Background(), callerPID, accepted)
+	return newTools(&testHost{server: serverPID}, proc).identifyProcess(context.Background(), callerPID, accepted)
 }
 
 func TestIdentify(t *testing.T) {
@@ -53,7 +55,8 @@ func TestIdentify(t *testing.T) {
 			tree[middlePID], tree[callerPID].Parent = &middle, middlePID
 		}
 	}
-	first, unsure := caller{"thread-1", true}, caller{"thread-1", false}
+	first, silent := caller{"thread-1", true, true}, caller{"thread-1", false, false}
+	crowded := caller{"thread-1", true, false}
 	for name, test := range map[string]struct {
 		change  func(tree map[int]*proctest.Process)
 		want    caller
@@ -64,14 +67,29 @@ func TestIdentify(t *testing.T) {
 		"through one that names nothing": {through(proctest.Process{Name: "node"}), first, ""},
 		"Codex, which names nothing": {func(tree map[int]*proctest.Process) {
 			tree[agentPID].Name, tree[agentPID].Environment = "codex", nil
-		}, unsure, ""},
-		"an agent with a hidden environment": {func(tree map[int]*proctest.Process) { tree[agentPID].IsHidden = true }, unsure, ""},
+		}, silent, ""},
+		"an agent with a hidden environment": {func(tree map[int]*proctest.Process) { tree[agentPID].IsHidden = true }, caller{"thread-1", false, true}, ""},
+		"another agent names another thread": {func(tree map[int]*proctest.Process) {
+			tree[200] = &proctest.Process{PID: 200, Parent: launcherPID, Name: "claude", Environment: threadIs("thread-2")}
+		}, first, ""},
+		"another of T3's processes names it": {func(tree map[int]*proctest.Process) {
+			tree[200] = &proctest.Process{PID: 200, Parent: launcherPID, Name: "python3", Environment: threadIs("thread-1")}
+		}, crowded, ""},
+		"another without the launcher names it": {func(tree map[int]*proctest.Process) {
+			tree[200] = &proctest.Process{PID: 200, Parent: serverPID, Name: "claude", Environment: threadIs("thread-1")}
+		}, crowded, ""},
+		"another of T3's processes is hidden": {func(tree map[int]*proctest.Process) {
+			tree[200] = &proctest.Process{PID: 200, Parent: launcherPID, Name: "claude", IsHidden: true}
+		}, crowded, ""},
+		"the agent's own child names it too": {func(tree map[int]*proctest.Process) {
+			tree[200] = &proctest.Process{PID: 200, Parent: agentPID, Name: "zsh", Environment: threadIs("thread-1")}
+		}, first, ""},
 		"T3 has an old thread, the agent its own": {func(tree map[int]*proctest.Process) {
 			tree[serverPID].Environment = threadIs("old")
 		}, first, ""},
 		"T3 has an old thread and passed it to the agent": {func(tree map[int]*proctest.Process) {
 			tree[serverPID].Environment, tree[agentPID].Environment = threadIs("old"), threadIs("old")
-		}, unsure, ""},
+		}, silent, ""},
 		"T3's old thread reached the tools": {func(tree map[int]*proctest.Process) {
 			for _, process := range tree {
 				process.Environment = threadIs("old")
@@ -126,24 +144,69 @@ func TestIdentifyRefusesAPidThatChangesHandsMeanwhile(t *testing.T) {
 	agent := processes[slices.IndexFunc(processes, func(p proctest.Process) bool { return p.PID == agentPID })]
 	agent.Started = 950
 	host := &swappingHost{change: func() { proctest.Set(t, proc, agent) }}
-	if got, err := (&tools{host, proc}).identifyProcess(context.Background(), callerPID, accepted); err == nil {
+	if got, err := newTools(host, proc).identifyProcess(context.Background(), callerPID, accepted); err == nil {
 		t.Fatalf("got %+v from a tree that changed", got)
 	}
 }
 
 func TestIdentifyRefusesWhenT3CantBeFound(t *testing.T) {
 	host := &testHost{server: serverPID, err: errors.New("T3 is down")}
-	if got, err := (&tools{host, proctest.Tree(t, t3Tree(nil)...)}).identifyProcess(context.Background(), callerPID, accepted); err == nil {
+	if got, err := newTools(host, proctest.Tree(t, t3Tree(nil)...)).identifyProcess(context.Background(), callerPID, accepted); err == nil {
 		t.Fatalf("got %+v without T3", got)
 	}
 }
 
-func TestACallWithoutTheAgentsWordNeedsT3s(t *testing.T) {
-	thread := newTestThread(t, "thread-1")
-	thread.calls = []string{"call_1"}
-	for id, isProven := range map[string]bool{"call_1": true, "call_2": false, "": false} {
-		if err := proveCall(context.Background(), thread, id, "reply"); (err == nil) != isProven {
-			t.Errorf("call %q: %v", id, err)
-		}
+// An agent's word is worth nothing by itself: T3 also runs commands that an agent chose, with any thread's id.
+func TestWhoseCallItIs(t *testing.T) {
+	alone, crowded, silent := caller{"one", true, true}, caller{"one", true, false}, caller{"one", false, false}
+	type call struct {
+		caller   caller
+		id       string
+		isProven bool
+	}
+	for name, test := range map[string]struct {
+		isIdle, isSilent bool
+		calls            []call
+	}{
+		"the only agent that names it":                            {false, false, []call{{alone, "", true}, {alone, "", true}, {alone, "unknown", true}}},
+		"the same while nothing runs":                             {true, false, []call{{alone, "", false}, {alone, "unknown", false}, {alone, "reply-1", true}}},
+		"one of two that name it":                                 {false, false, []call{{crowded, "", false}, {crowded, "unknown", false}, {crowded, "reply-1", true}, {alone, "", true}}},
+		"an agent that names nothing":                             {false, false, []call{{silent, "", false}, {silent, "unknown", false}, {silent, "reply-1", true}}},
+		"an agent that names nothing, beside a command that does": {false, false, []call{{caller{"one", false, true}, "", false}, {caller{"one", false, true}, "reply-1", true}}},
+		"an id for the second time":                               {false, false, []call{{silent, "reply-1", true}, {silent, "reply-1", false}, {silent, "reply-2", true}}},
+		"an id that came with an own word":                        {false, false, []call{{alone, "reply-1", true}, {silent, "reply-1", false}}},
+		"the call of another tool":                                {false, false, []call{{silent, "ask-1", false}}},
+		"a command that names a thread whose agent gets no id":    {false, true, []call{{alone, "", false}, {alone, "unknown", false}, {silent, "reply-1", true}, {alone, "", false}, {alone, "reply-1", false}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			thread := newTestThread(t, "one")
+			thread.isIdle, thread.isSilent = test.isIdle, test.isSilent
+			thread.running = map[string]string{"reply-1": "reply", "reply-2": "reply", "ask-1": "ask", "": "reply"} // T3 also shows calls without an id
+			tools := newTools(nil, "")
+			for i, call := range test.calls {
+				if err := tools.prove(context.Background(), call.caller, thread, "reply", call.id); (err == nil) != call.isProven {
+					t.Errorf("call %d: %v, want proven: %v", i+1, err, call.isProven)
+				}
+			}
+		})
+	}
+}
+
+func TestAnIDProvesOneOfTwoCallsAtOnce(t *testing.T) {
+	thread := newTestThread(t, "one")
+	thread.running = map[string]string{"reply-1": "reply"}
+	tools := newTools(nil, "")
+	var calls sync.WaitGroup
+	var proven atomic.Int32
+	for range 20 {
+		calls.Go(func() {
+			if tools.prove(context.Background(), caller{thread: "one"}, thread, "reply", "reply-1") == nil {
+				proven.Add(1)
+			}
+		})
+	}
+	calls.Wait()
+	if proven.Load() != 1 {
+		t.Fatalf("one id proved %d calls", proven.Load())
 	}
 }

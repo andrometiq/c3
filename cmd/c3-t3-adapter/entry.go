@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,7 +35,7 @@ import (
 type toolCall struct {
 	Tool   string          `json:"tool,omitempty"`
 	Args   json.RawMessage `json:"args,omitempty"`
-	CallID string          `json:"call_id,omitempty"` // the agent's own id of the call, checked with T3
+	CallID string          `json:"call_id,omitempty"` // the agent's own id of the call, which run checks with T3
 }
 
 // toolAnswer is run's line.
@@ -43,7 +46,9 @@ type toolAnswer struct {
 
 const (
 	notRunningText = "Nothing was done: C3 isn't running right now. Write your answer here."
-	cutOffText     = "C3 stopped during this call, so it may or may not have been done. Don't do it again; write here what you wanted to say."
+
+	callLimit     = 4 << 20 // of a call's line, whose text goes to a chat
+	callTimeLimit = 10 * time.Second
 )
 
 // socketFolder is where both ends look, whatever environment they were started with: Codex passes none of XDG's on.
@@ -55,26 +60,43 @@ func socketFolder() (string, error) {
 	return broker.ValidateOrCreatePrivateDir(filepath.Join(filepath.Dir(path), "c3"))
 }
 
-// listenForTools opens run's end of the socket.
+// toolListener is run's end of the socket, with the lock that makes this run the only one.
+type toolListener struct {
+	net.Listener
+	release func()
+}
+
+func (l *toolListener) Close() error {
+	err := l.Listener.Close()
+	l.release()
+	return err
+}
+
+// listenForTools opens run's end of the socket, unless another run has it.
 func listenForTools() (net.Listener, error) {
 	folder, err := socketFolder()
 	if err != nil {
 		return nil, err
 	}
+	// A busy run may not answer on the socket, and two that start at once both find nobody there. The lock tells.
+	lock, err := broker.AcquireSingleton(filepath.Join(folder, "t3.pid"))
+	if err != nil {
+		return nil, fmt.Errorf("another c3-t3-adapter is running: %w", err)
+	}
 	path := filepath.Join(folder, "t3.sock")
-	if other, err := net.Dial("unix", path); err == nil {
-		_ = other.Close()
-		return nil, errors.New("another c3-t3-adapter is running")
+	if err = os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+		var listener net.Listener
+		if listener, err = net.Listen("unix", path); err == nil {
+			return &toolListener{listener, sync.OnceFunc(lock.Release)}, nil
+		}
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	return net.Listen("unix", path)
+	lock.Release()
+	return nil, err
 }
 
 // serveTools answers agents' calls until ctx ends.
 func serveTools(ctx context.Context, listener net.Listener, host host) error {
-	return (&tools{host, "/proc"}).listen(ctx, listener)
+	return newTools(host, "/proc").listen(ctx, listener)
 }
 
 func (t *tools) listen(ctx context.Context, listener net.Listener) error {
@@ -101,18 +123,19 @@ func (t *tools) serve(ctx context.Context, connection net.Conn) {
 	if err != nil {
 		log.Printf("tools: %v", err) // identify then refuses the call
 	}
-	reader := bufio.NewReader(connection)
-	line, err := reader.ReadBytes('\n') // half a line is a call that was never made
+	_ = connection.SetReadDeadline(time.Now().Add(callTimeLimit))
+	line, err := bufio.NewReader(io.LimitReader(connection, callLimit)).ReadBytes('\n') // half a line is a call that was never made
 	var request toolCall
 	if err != nil || json.Unmarshal(line, &request) != nil {
 		return
 	}
 	answer := toolAnswer{Capabilities: t.host.Capabilities()}
 	if request.Tool != "" {
+		_ = connection.SetReadDeadline(time.Time{})
 		waiting, stop := context.WithCancel(ctx)
 		defer stop()
 		go func() {
-			_, _ = reader.ReadByte() // mcp sends no more, so this ends with the connection
+			_, _ = connection.Read(make([]byte, 1)) // mcp sends no more, so this ends with the connection
 			stop()
 		}()
 		answer = toolAnswer{Result: t.call(waiting, connection, accepted, request)}
@@ -172,7 +195,10 @@ func runEntry(ctx context.Context, transport mcp.Transport) error {
 	server := mcp.NewServer(&mcp.Implementation{Name: "c3", Version: buildidentity.Current()}, &mcp.ServerOptions{Instructions: chatRules})
 	for _, tool := range agentTools(about.Capabilities) {
 		server.AddTool(tool, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			callID, _ := request.Params.Meta["callId"].(string) // Codex's name for it
+			callID, _ := request.Params.Meta["callId"].(string) // Codex's name for it, then Claude Code's
+			if callID == "" {
+				callID, _ = request.Params.Meta["claudecode/toolUseId"].(string)
+			}
 			answer, isSent, err := exchange(ctx, toolCall{tool.Name, request.Params.Arguments, callID})
 			switch {
 			case !isSent:

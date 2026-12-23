@@ -80,12 +80,12 @@ type member struct {
 	protocol      int         // the broker's
 	caps          atomic.Pointer[c3types.Capabilities]
 
-	pushed    []ipc.InboundMsg // not handed over yet; under the store's lock
-	isKnown   bool             // T3 has told what the thread holds
-	isClaimed bool             // the broker has said which topic it has, if any
-	blocked   *t3.CallError    // why it doesn't
-	hasWork   chan struct{}    // a message to T3, or a change that may let one through
-	hasWords  chan struct{}    // something in the outbox
+	pushed    []*ipc.InboundMsg // not handed over yet; under the store's lock
+	isKnown   bool              // T3 has told what the thread holds
+	isClaimed bool              // the broker has said which topic it has, if any
+	blocked   *t3.CallError     // why it doesn't
+	hasWork   chan struct{}     // a message to T3, or a change that may let one through
+	hasWords  chan struct{}     // something in the outbox
 }
 
 func wake(signal chan struct{}) {
@@ -269,7 +269,7 @@ func (m *member) listen() {
 			switch err := json.Unmarshal(raw, &push); {
 			case err != nil:
 			case push.Inbound.Kind != c3types.InboundSystem:
-				m.locked(func() { m.pushed = append(m.pushed, push) })
+				m.locked(func() { m.pushed = append(m.pushed, &push) })
 				wake(m.hasWork)
 			case push.Inbound.Event != nil && push.Inbound.Event.System != nil && push.Inbound.Event.System.Title == "Output route changed":
 				m.giveUp() // the rest is for terminals
@@ -361,6 +361,9 @@ func (m *member) watch() {
 		var err error
 		if after > 0 && !m.isKnown {
 			err = m.server.Follow(m.ctx, m.id, 0, func(update t3.Update) error {
+				if update.Lost {
+					return nil
+				}
 				m.locked(func() {
 					for _, event := range update.Events {
 						m.put(event.Record)
@@ -372,6 +375,7 @@ func (m *member) watch() {
 		if err == nil || errors.Is(err, errSeeded) {
 			err = m.server.Follow(m.ctx, m.id, after, m.take)
 		}
+		m.locked(func() { m.isCurrent = false })
 		var refused *t3.CallError
 		if errors.As(err, &refused) {
 			m.locked(func() { m.blocked = refused })
@@ -386,6 +390,9 @@ func (m *member) watch() {
 func (m *member) take(update t3.Update) error {
 	version, off := m.server.Offers()
 	err := m.change(func() {
+		if m.isCurrent = !update.Lost && (m.isCurrent || update.Snapshot || update.Events == nil); update.Lost {
+			return
+		}
 		m.isMuted = off[t3.Forwarding] != ""
 		m.apply(update, time.Now())
 		if m.isMuted {
@@ -422,7 +429,7 @@ func (m *member) deliver() {
 		var blocked *t3.CallError
 		m.locked(func() {
 			if len(m.pushed) > 0 {
-				push = &m.pushed[0]
+				push = m.pushed[0]
 			}
 			isKnown, blocked = m.isKnown, m.blocked
 		})
@@ -460,7 +467,7 @@ func (m *member) finish(push *ipc.InboundMsg) {
 		_ = m.conn.WriteJSON(ipc.InboundDeliveredMsg{Op: ipc.OpInboundDelivered, UpdateID: push.Inbound.MessageID, OK: true, Count: push.Covered, DeliveryToken: push.DeliveryToken})
 	}
 	m.locked(func() {
-		if len(m.pushed) > 0 && &m.pushed[0] == push { // else the topic went in the meantime
+		if len(m.pushed) > 0 && m.pushed[0] == push { // else the topic went in the meantime
 			m.pushed = m.pushed[1:]
 		}
 	})

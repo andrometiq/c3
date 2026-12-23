@@ -31,14 +31,14 @@ type view struct {
 	messages map[string]t3.Message
 	requests map[string]t3.Request
 	items    map[string]t3.TurnItem
-	tasks    map[string][]t3.Task // by provider thread
-	hasChat  map[string]bool      // the runs that a chat message went into
-	hasGuest map[string]bool      // and those that a guest's went into
+	agents   map[string]t3.ProviderThread
+	hasChat  map[string]bool // the runs that a chat message went into
+	hasGuest map[string]bool // and those that a guest's went into
 }
 
 func newView() view {
 	return view{runs: map[string]t3.Run{}, messages: map[string]t3.Message{}, requests: map[string]t3.Request{},
-		items: map[string]t3.TurnItem{}, tasks: map[string][]t3.Task{}, hasChat: map[string]bool{}, hasGuest: map[string]bool{}}
+		items: map[string]t3.TurnItem{}, agents: map[string]t3.ProviderThread{}, hasChat: map[string]bool{}, hasGuest: map[string]bool{}}
 }
 
 func (v *view) put(record any) {
@@ -60,15 +60,15 @@ func (v *view) put(record any) {
 	case *t3.TurnItem:
 		v.items[r.ID] = *r
 	case *t3.ProviderThread:
-		v.tasks[r.ID] = r.PendingBackgroundTasks
+		v.agents[r.ID] = *r
 	}
 }
 
 // taskRuns are the runs that started the background tasks still pending.
 func (v *view) taskRuns() []string {
 	runs := []string{}
-	for _, tasks := range v.tasks {
-		for _, task := range tasks {
+	for _, agent := range v.agents {
+		for _, task := range agent.PendingBackgroundTasks {
 			run := cmp.Or(task.RunID, v.items[task.ItemID].RunID)
 			if run != "" && !slices.Contains(runs, run) {
 				runs = append(runs, run)
@@ -97,6 +97,8 @@ type conversation struct {
 	retrying  map[string]time.Time // since when T3 has been trying to reach the model, by run
 	cutOff    map[string]time.Time // since when a run has been cancelled
 	isChanged bool                 // the state must be saved
+	isCurrent bool                 // T3 tells about the thread as it happens
+	stopped   string               // the run that the chat stopped last
 }
 
 func newConversation(state *threadState) *conversation {
@@ -167,24 +169,31 @@ func (c *conversation) isPersonal(run string) bool {
 
 // currentRun is the run at work, or the last one.
 func (c *conversation) currentRun() string {
-	latest := func(isWanted func(t3.Run) bool) (found t3.Run) {
-		for _, run := range c.runs {
-			if isWanted(run) && run.Ordinal > found.Ordinal {
-				found = run
-			}
-		}
-		return found
-	}
-	working := latest(func(run t3.Run) bool {
-		return slices.Contains([]string{"preparing", "starting", "running", "waiting"}, run.Status)
-	})
-	return cmp.Or(working.ID, latest(func(run t3.Run) bool { return run.Status != "queued" }).ID)
+	return cmp.Or(c.latest(isAtWork), c.latest(func(run t3.Run) bool { return run.Status != "queued" }))
 }
 
-// isReplied says whether the agent answered the last chat message itself, in this run or before a restart
-// or a usage limit cut it. A reply before background work ended doesn't count: that result is still news.
+func isAtWork(run t3.Run) bool {
+	return slices.Contains([]string{"preparing", "starting", "running", "waiting"}, run.Status)
+}
+
+func (c *conversation) latest(isWanted func(t3.Run) bool) string {
+	var found t3.Run
+	for _, run := range c.runs {
+		if isWanted(run) && run.Ordinal > found.Ordinal {
+			found = run
+		}
+	}
+	return found.ID
+}
+
+// isReplied says whether the agent answered the last chat message of a run itself, in this run or before a
+// restart or a usage limit cut it. A message that came later but went into another run changes nothing. A
+// reply before background work ended doesn't count: that result is still news.
 func (c *conversation) isReplied(run string) bool {
 	for seen := map[string]bool{}; run != "" && !seen[run]; run = continued(c.runs[run]) {
+		if c.messages[c.Pending].RunID == run {
+			return false
+		}
 		if c.Replied == run {
 			return true
 		}

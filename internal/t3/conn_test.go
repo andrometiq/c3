@@ -114,7 +114,9 @@ func TestFollowReadsARecordedThreadAcrossARestart(t *testing.T) {
 		if update.Snapshot {
 			story = append(story, "snapshot")
 		}
-		if update.Events == nil {
+		if update.Lost {
+			story = append(story, "lost")
+		} else if update.Events == nil {
 			story = append(story, "live")
 		}
 		for _, event := range update.Events {
@@ -149,7 +151,7 @@ func TestFollowReadsARecordedThreadAcrossARestart(t *testing.T) {
 	if !slices.IsSorted(sequences) || len(slices.Compact(slices.Clone(sequences))) != len(sequences) {
 		t.Errorf("not each once and in order: %v", sequences)
 	}
-	want := []string{"snapshot", "live", "run 1 starting", "run 1 running", "user_input pending, answered by live",
+	want := []string{"snapshot", "live", "run 1 starting", "run 1 running", "user_input pending, answered by live", "lost",
 		"user_input pending, answered by message", "run 1 cancelled", "live", "user_input resolved, answered by message",
 		"run 2 starting", "run 2 running", "answer: Blue", "run 2 completed", "run 2 completed"}
 	if story = slices.Compact(story); !slices.Equal(story, slices.Compact(want)) {
@@ -181,6 +183,9 @@ func TestFollowSkipsWhatItHasAndWhatItCannotUse(t *testing.T) {
 	})
 	var read []string
 	err := fake.run().Follow(t.Context(), "thread:1", 9, func(update Update) error {
+		if update.Lost {
+			return nil
+		}
 		read = append(read, fmt.Sprint(update.Sequence, update.Events[0].Record.(*Run).Status))
 		if update.Sequence == 13 {
 			return errEnough
@@ -229,7 +234,7 @@ func TestFollowTellsAStreamCutShortFromARefusal(t *testing.T) {
 		}
 		s.exit(id, `{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"message":"no such thread"}}]}`)
 	})
-	err := fake.run().Follow(t.Context(), "thread:1", 0, nil)
+	err := fake.run().Follow(t.Context(), "thread:1", 0, func(Update) error { return nil })
 	var refusal *CallError
 	if !errors.As(err, &refusal) || refusal.Reason != "no such thread" {
 		t.Errorf("ended with %v", err)
@@ -393,6 +398,9 @@ func TestFollowGoesOnAfterT3EndsARunningStream(t *testing.T) {
 	})
 	var read []int64
 	err := fake.run().Follow(t.Context(), "thread:1", 0, func(update Update) error {
+		if update.Lost {
+			return nil
+		}
 		if read = append(read, update.Sequence); len(read) == 2 {
 			return errEnough
 		}
@@ -522,7 +530,12 @@ func TestALostConnectionStartsTheWaitForAStreamAnew(t *testing.T) {
 	})
 	client := fake.run(func(c *Client) { c.firstDelay = 20 * time.Millisecond })
 	eventually(t, "a connection", client.isConnected)
-	if err := client.Follow(t.Context(), "thread:1", 0, func(Update) error { return errEnough }); err != errEnough {
+	if err := client.Follow(t.Context(), "thread:1", 0, func(update Update) error {
+		if update.Lost {
+			return nil
+		}
+		return errEnough
+	}); err != errEnough {
 		t.Fatal(err)
 	}
 	if waited := <-again; waited > time.Second {

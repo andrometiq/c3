@@ -76,6 +76,33 @@ func (s served) Turn() (isChat, isByOperator bool) {
 	return isChat, isByOperator
 }
 
+func (s served) IsRunning(ctx context.Context) bool {
+	return s.m.waitFor(ctx, callProofLimit, func() bool {
+		run := s.m.currentRun()
+		return s.m.isCurrent && s.m.stopped != run && s.m.runs[run].Status == "running" && s.m.isAgentIn(run)
+	})
+}
+
+// isAgentIn says whether a run shows something that only its agent makes. T3 calls a run "running" before it
+// has started the agent, and writes some items itself.
+func (c *conversation) isAgentIn(run string) bool {
+	for _, item := range c.items {
+		if item.RunID == run && slices.Contains([]string{"assistant_message", "reasoning", "proposed_plan", "todo_list", "user_input_request",
+			"file_change", "command_execution", "file_search", "web_search", "subagent", "dynamic_tool"}, item.Type) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s served) IsAgentGivenID() (isGiven bool) {
+	s.m.locked(func() {
+		driver := s.m.agents[s.m.runs[s.m.currentRun()].ProviderThreadID].Driver
+		isGiven = slices.Contains([]string{"claudeAgent", "acpRegistry", "antigravity", "fx", "kiro", "pi", "muse"}, driver)
+	})
+	return isGiven
+}
+
 func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
 	names := []string{"mcp__" + t3.ToolServer + "__" + tool, t3.ToolServer + "." + tool} // Claude's and Codex's way
 	return s.m.waitFor(ctx, callProofLimit, func() bool {
@@ -90,7 +117,7 @@ func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
 
 func (s served) Replied() error {
 	s.m.hasTools.Store(true)
-	return s.m.change(func() { s.m.conversation.Replied, s.m.isChanged = s.m.currentRun(), true })
+	return s.m.change(func() { s.m.conversation.Replied, s.m.Pending, s.m.isChanged = s.m.currentRun(), "", true })
 }
 
 func (s served) Attached(ctx context.Context, _ ipc.AttachedMsg) string {

@@ -22,6 +22,13 @@ import (
 
 // The tests start their own binary as `c3-t3-adapter mcp`, for its real pid.
 func TestMain(m *testing.M) {
+	if command := os.Getenv("C3_TEST_AGENT"); command != "" { // an agent that runs one command in a shell
+		_ = os.Unsetenv("C3_TEST_AGENT")
+		shell := exec.Command("bash", "-c", command)
+		shell.Stdin, shell.Stdout = os.Stdin, os.Stdout
+		_ = shell.Run()
+		os.Exit(0)
+	}
 	if os.Getenv("C3_TEST_ENTRY") != "" {
 		if err := runEntry(context.Background(), &mcp.StdioTransport{}); err != nil {
 			os.Exit(1)
@@ -55,14 +62,19 @@ func listenOrFail(t *testing.T) net.Listener {
 // startRun serves the threads until the test ends or stop is called.
 func startRun(t *testing.T, proc hostid.Proc, threads ...*testThread) (stop func()) {
 	t.Helper()
+	return startRunBelow(t, serverPID, proc, threads...)
+}
+
+func startRunBelow(t *testing.T, server int, proc hostid.Proc, threads ...*testThread) (stop func()) {
+	t.Helper()
 	listener := listenOrFail(t)
-	host := &testHost{server: serverPID, threads: map[string]*testThread{}}
+	host := &testHost{server: server, threads: map[string]*testThread{}}
 	for _, thread := range threads {
 		host.threads[thread.id] = thread
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); _ = (&tools{host, proc}).listen(ctx, listener) }()
+	go func() { defer close(done); _ = newTools(host, proc).listen(ctx, listener) }()
 	stop = func() { cancel(); <-done }
 	t.Cleanup(stop)
 	return stop
@@ -90,9 +102,14 @@ func placeAgent(t *testing.T, proc hostid.Proc, pid, agent int, thread string) {
 
 func reply(t *testing.T, client *mcp.ClientSession, meta mcp.Meta) string {
 	t.Helper()
+	return callTool(t, client, meta, "reply", map[string]any{"text": "the same words"})
+}
+
+func callTool(t *testing.T, client *mcp.ClientSession, meta mcp.Meta, tool string, args map[string]any) string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	result, err := client.CallTool(ctx, &mcp.CallToolParams{Meta: meta, Name: "reply", Arguments: map[string]any{"text": "the same words"}})
+	result, err := client.CallTool(ctx, &mcp.CallToolParams{Meta: meta, Name: tool, Arguments: args})
 	if err != nil {
 		t.Error(err)
 		return ""
@@ -132,7 +149,7 @@ func TestCodexIsProvenByItsCall(t *testing.T) {
 	newRuntimeFolder(t)
 	proc := proctest.Tree(t, t3Tree(nil)...)
 	thread := newTestThread(t, "one")
-	thread.calls = []string{"call_7"}
+	thread.running = map[string]string{"call_7": "reply"}
 	startRun(t, proc, thread)
 	client, pid := startAgent(t)
 	proctest.Set(t, proc, proctest.Process{PID: 201, Parent: launcherPID, Name: "codex"})
@@ -143,6 +160,59 @@ func TestCodexIsProvenByItsCall(t *testing.T) {
 	}
 	if text := reply(t, client, mcp.Meta{"callId": "call_7"}); text != "done in one" {
 		t.Errorf("reply = %q", text)
+	}
+	if text := reply(t, client, mcp.Meta{"callId": "call_7"}); text == "done in one" {
+		t.Error("one call id was good for two replies")
+	}
+}
+
+func TestClaudeIsProvenByItsCallWhileAnotherProcessNamesItsThread(t *testing.T) {
+	newRuntimeFolder(t)
+	proc := proctest.Tree(t, t3Tree(nil)...)
+	thread := newTestThread(t, "one")
+	thread.running = map[string]string{"toolu_1": "reply"}
+	startRun(t, proc, thread)
+	client, pid := startAgent(t)
+	placeAgent(t, proc, pid, 201, "one")
+	proctest.Set(t, proc, proctest.Process{PID: 202, Parent: launcherPID, Name: "python3", Environment: threadIs("one")})
+
+	if text := reply(t, client, mcp.Meta{"claudecode/toolUseId": "toolu_2"}); text == "done in one" {
+		t.Error("the word of one of two processes was enough")
+	}
+	if text := reply(t, client, mcp.Meta{"claudecode/toolUseId": "toolu_1"}); text != "done in one" {
+		t.Errorf("reply = %q", text)
+	}
+}
+
+// The broker took the call and went before it answered, as when C3 restarts.
+func TestACallCutOffAtTheBrokerMayHaveBeenDone(t *testing.T) {
+	newRuntimeFolder(t)
+	proc := proctest.Tree(t, t3Tree(nil)...)
+	thread := newTestThread(t, "one")
+	thread.onTool = func() {
+		thread.session.WakePendingWithErr("the broker is gone")
+		thread.session.WakeAsks("the broker is gone")
+	}
+	startRun(t, proc, thread)
+	client, pid := startAgent(t)
+	placeAgent(t, proc, pid, 201, "one")
+	question := map[string]any{"question": "Which?", "options": []any{"A"}}
+	message := map[string]any{"message_id": 1, "text": "x", "emoji": "👍"}
+	for tool, args := range map[string]map[string]any{
+		"reply": message, "edit_message": message, "react": message, "stop_poll": message, "ask": question, "poll": question, "attach": {"expr": "c3"},
+	} {
+		if text := callTool(t, client, nil, tool, args); text != cutOffText {
+			t.Errorf("%s = %q", tool, text)
+		}
+	}
+	if text := callTool(t, client, nil, "download_attachment", map[string]any{"file_id": "x"}); text == cutOffText {
+		t.Error("a download can be made again, and the agent was told not to")
+	}
+	thread.mu.Lock()
+	thread.onTool, thread.refusal = nil, "too long"
+	thread.mu.Unlock()
+	if text := reply(t, client, nil); text != "too long" {
+		t.Errorf("a reply that the broker refused = %q", text)
 	}
 }
 
@@ -202,7 +272,7 @@ func TestOnlyOneRunHasTheSocket(t *testing.T) {
 	if info, err := os.Stat(filepath.Dir(path)); err != nil || info.Mode().Perm() != 0o700 {
 		t.Errorf("the socket's folder: %v (%v), want it private", info, err)
 	}
-	first.(*net.UnixListener).SetUnlinkOnClose(false) // as after a crash
+	first.(*toolListener).Listener.(*net.UnixListener).SetUnlinkOnClose(false) // as after a crash
 	_ = first.Close()
 	listenOrFail(t)
 }
@@ -232,5 +302,59 @@ func TestAnAgentsStartBringsTheBrokerBack(t *testing.T) {
 				t.Error("it was started")
 			}
 		})
+	}
+}
+
+// A run whose queue of callers is full refuses the next, and lives all the same.
+func TestABusyRunKeepsItsSocket(t *testing.T) {
+	newRuntimeFolder(t)
+	path := listenOrFail(t).Addr().String()
+	if err := os.Remove(path); err != nil { // nobody can connect
+		t.Fatal(err)
+	}
+	if second, err := listenForTools(); err == nil {
+		_ = second.Close()
+		t.Fatal("a second run took the place of one that didn't answer")
+	}
+}
+
+func TestRunReadsNoEndlessLine(t *testing.T) {
+	newRuntimeFolder(t)
+	startRun(t, proctest.Tree(t, t3Tree(nil)...))
+	folder, err := socketFolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, err := net.Dial("unix", filepath.Join(folder, "t3.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	_ = connection.SetWriteDeadline(time.Now().Add(20 * time.Second))
+	written, block := 0, make([]byte, 1<<20)
+	for err == nil && written < 4*callLimit {
+		var n int
+		n, err = connection.Write(block)
+		written += n
+	}
+	if err == nil {
+		t.Fatalf("run read %d bytes of one line", written)
+	}
+}
+
+type silentConnection struct {
+	net.Conn
+	readUntil time.Time
+}
+
+func (c *silentConnection) SetReadDeadline(end time.Time) error { c.readUntil = end; return nil }
+func (c *silentConnection) Read([]byte) (int, error)            { return 0, os.ErrDeadlineExceeded }
+func (c *silentConnection) Close() error                        { return nil }
+
+func TestRunWaitsForACallsLineOnlySoLong(t *testing.T) {
+	connection := &silentConnection{}
+	newTools(&testHost{}, proctest.Tree(t)).serve(context.Background(), connection)
+	if left := time.Until(connection.readUntil); left <= 0 || left > callTimeLimit {
+		t.Fatalf("run waits until %v", connection.readUntil)
 	}
 }
