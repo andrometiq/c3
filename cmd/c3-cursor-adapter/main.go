@@ -385,7 +385,7 @@ func (a *adapter) brokerReader(ctx context.Context) {
 		case ipc.OpSetOutputRouteResult:
 			a.DispatchSetOutputRouteResult(raw)
 		case ipc.OpTopicsList:
-			a.dispatchTopicsList(raw)
+			a.DispatchTopicsList(raw)
 		case ipc.OpFetchQueueResult:
 			a.DispatchFetchQueueResult(raw)
 		case ipc.OpRetranscribeResult:
@@ -862,20 +862,6 @@ func (a *adapter) replayLastAttach() {
 			return
 		}
 		log.Printf("replayed attach (target=%q name=%q)", req.Target, req.Name)
-	}
-}
-
-func (a *adapter) dispatchTopicsList(raw []byte) {
-	var msg ipc.TopicsListMsg
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		return
-	}
-	a.PendingMu.Lock()
-	ch, ok := a.Pending["topics_list"]
-	delete(a.Pending, "topics_list")
-	a.PendingMu.Unlock()
-	if ok {
-		ch <- ipc.ToolResultMsg{Result: map[string]any{"_topics_list": msg}}
 	}
 }
 

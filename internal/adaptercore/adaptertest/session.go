@@ -21,7 +21,7 @@ var (
 	web     = ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
 )
 
-// RunSession attaches, adds a route, replies, fetches and detaches through the adapter's MCP server. start hands the
+// RunSession lists topics, attaches, adds a route, replies, fetches and detaches through the adapter's MCP server. start hands the
 // adapter its broker connection and starts its reader, which must stop when ctx ends.
 func RunSession(t *testing.T, server *mcp.Server, start func(ctx context.Context, conn *ipc.Conn)) {
 	t.Helper()
@@ -55,6 +55,10 @@ func RunSession(t *testing.T, server *mcp.Server, start func(ctx context.Context
 			t.Fatal("the broker received nothing")
 		}
 	}
+
+	call("topics", nil) // the list does not decode; the tool answers all the same
+	var topics ipc.ListTopicsReq
+	sent(&topics)
 
 	expect(call("attach", map[string]any{"expr": "c3"}), "c3", "1 message(s) for topic \"c3\"")
 	var attach ipc.AttachReq
@@ -139,6 +143,8 @@ func answer(conn *ipc.Conn, requests chan<- json.RawMessage) {
 		case ipc.OpRecoverSession:
 			_ = conn.WriteJSON(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult})
 			continue
+		case ipc.OpListTopics:
+			reply = map[string]any{"op": ipc.OpTopicsList, "topics": "none"}
 		case ipc.OpAttach:
 			var req ipc.AttachReq
 			_ = json.Unmarshal(raw, &req)
