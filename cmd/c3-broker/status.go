@@ -216,8 +216,8 @@ func runStatus() error {
 			if c.IsOutput {
 				role = "output"
 			}
-			fmt.Fprintf(&b, "  • %s — held by %s pid %d conn=%d [%s] [%s]\n",
-				route, c.HolderCLI, c.HolderPID, c.ConnID, role, liveness)
+			fmt.Fprintf(&b, "  • %s — held by %s conn=%d [%s] [%s]\n",
+				route, ipc.Holder{CLI: c.HolderCLI, PID: c.HolderPID, Thread: c.HolderThread}.Label(), c.ConnID, role, liveness)
 			if c.HolderBuild != "" {
 				fmt.Fprintf(&b, "    build: %s\n", c.HolderBuild)
 			}

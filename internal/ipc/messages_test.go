@@ -29,6 +29,20 @@ func TestHelloMsg_Roundtrip(t *testing.T) {
 	}
 }
 
+func TestHelloMsg_WithoutAThreadKeepsItsExactBytes(t *testing.T) {
+	raw, err := json.Marshal(HelloMsg{Op: OpHello, CLI: "claude", PID: 1, CWD: "/x", Capabilities: []string{"a"}, ProtocolVersion: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"op":"hello","cli":"claude","pid":1,"cwd":"/x","capabilities":["a"],"protocol_version":1}`; string(raw) != want {
+		t.Fatalf("hello = %s, want %s", raw, want)
+	}
+	raw, _ = json.Marshal(HelloMsg{Op: OpHello, CLI: "t3", PID: 1, CWD: "/x", Thread: "th-1"})
+	if want := `{"op":"hello","cli":"t3","pid":1,"cwd":"/x","thread":"th-1"}`; string(raw) != want {
+		t.Fatalf("hello = %s, want %s", raw, want)
+	}
+}
+
 // The forked-session blackhole fix rides on an additive, omitempty
 // CannotRenderChannels flag with INVERTED sense: absent ⇒ renderable. An old
 // adapter (never sets it) and a capable new adapter both serialize NO field, so

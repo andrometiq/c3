@@ -93,8 +93,8 @@ func FormatAttached(a *AttachedMsg) string {
 				return fmt.Sprintf("Topic %q is currently held by your Claude Desktop C3 session in another chat/surface. Re-invoke attach with steal=true to move it here.",
 					a.Proposal.Name)
 			}
-			return fmt.Sprintf("Topic %q is currently held by %s pid %d (cwd %q). Re-invoke attach with steal=true to evict that session and take the claim. Only do this if the user explicitly confirms.",
-				a.Proposal.Name, h.CLI, h.PID, h.CWD)
+			return fmt.Sprintf("Topic %q is currently held by %s (cwd %q). Re-invoke attach with steal=true to evict that session and take the claim. Only do this if the user explicitly confirms.",
+				a.Proposal.Name, h.Label(), h.CWD)
 		case "pick_topic":
 			return formatPickTopic(a.Proposal)
 		}
@@ -119,7 +119,7 @@ func FormatAttached(a *AttachedMsg) string {
 		// handled by the agent on that confirmation).
 		holder := "another session"
 		if a.Holder != nil {
-			holder = fmt.Sprintf("%s pid %d", a.Holder.CLI, a.Holder.PID)
+			holder = a.Holder.Label()
 		}
 		return fmt.Sprintf(
 			"⚠ cwd %s maps to topic %q, already held by %s (a different session).\n"+
@@ -241,7 +241,7 @@ func formatPickTopic(p *Proposal) string {
 				cmd = fmt.Sprintf("attach(topic_id=%d)", *s.TopicID)
 			}
 			if s.ClaimedBy != nil {
-				desc += fmt.Sprintf(" — held by %s pid %d; picking it will ask before stealing", s.ClaimedBy.CLI, s.ClaimedBy.PID)
+				desc += fmt.Sprintf(" — held by %s; picking it will ask before stealing", s.ClaimedBy.Label())
 			}
 		}
 		fmt.Fprintf(&b, "\n  %d. %s → %s", n, desc, cmd)
@@ -277,7 +277,7 @@ func FormatTopics(list *TopicsListMsg) string {
 	for _, t := range list.Topics {
 		state := "free"
 		if t.ClaimedBy != nil {
-			state = fmt.Sprintf("held by %s pid %d", t.ClaimedBy.CLI, t.ClaimedBy.PID)
+			state = "held by " + t.ClaimedBy.Label()
 		}
 		if t.RouteKind == "dm" {
 			lines = append(lines, fmt.Sprintf("  • %s (chat %d, no topic) — %s", t.Name, t.ChatID, state))

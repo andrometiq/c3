@@ -37,6 +37,7 @@ type Stub struct {
 	CLI                  string
 	PID                  int
 	CWD                  string
+	Thread               string // immutable hello identity; "" when the process is the session
 	ConnID               uint64
 
 	// Conn is opaque from the registry's POV — broker package wires it after

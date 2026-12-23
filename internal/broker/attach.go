@@ -225,7 +225,7 @@ func (b *Broker) attachBare(conn *ipc.Conn, stub *Stub, chanName, cwd, group str
 	// re-introduce the §3c double-peek TOCTOU on this manual path).
 	if key, cnt, preview, ok := b.recoverSession(stub); ok {
 		name, groupName := b.nonTopicRouteName(key), ""
-		if sa, ok := b.lookupSessionAttachment(stub.CLI, stub.StableSessionIDValue()); ok {
+		if sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), stub.StableSessionIDValue()); ok {
 			name = sa.Name
 			groupName = sa.Group
 		}
@@ -324,7 +324,7 @@ func (b *Broker) buildPickTopic(stub *Stub, chanName, cwd string) *ipc.Proposal 
 
 	markClaim := func(s *ipc.PickSuggestion, key RouteKey) {
 		if holder, ok := b.Routes.Holder(key); ok && holder.IsAlive() {
-			s.ClaimedBy = &ipc.Holder{CLI: holder.CLI, PID: holder.PID, CWD: holder.CWD}
+			s.ClaimedBy = holderOf(holder)
 		}
 	}
 
@@ -334,7 +334,7 @@ func (b *Broker) buildPickTopic(stub *Stub, chanName, cwd string) *ipc.Proposal 
 	// unrelated cwd default.
 	if stub != nil && !stub.ExplicitlyDetached() {
 		if sid := stub.StableSessionIDValue(); sid != "" {
-			if sa, ok := b.lookupSessionAttachment(stub.CLI, sid); ok && sa.Recoverable(time.Now(), SessionAttachmentTTL) {
+			if sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), sid); ok && sa.Recoverable(time.Now(), SessionAttachmentTTL) {
 				ownKey := routeKeyFromSessionAttachment(sa)
 				if ownKey.Channel != chanName || isBoardRoute(ownKey) {
 					ownKey = RouteKey{}
@@ -984,7 +984,7 @@ func (b *Broker) heldByDifferentLiveSession(key RouteKey, stub *Stub) (*Stub, bo
 	if !held {
 		return nil, false
 	}
-	if sameLogicalSession(holder, stub) || sameUpgradeSession(holder, stub) {
+	if isSameSession(holder, stub) {
 		return nil, false
 	}
 	if !holder.IsAlive() {
@@ -1032,7 +1032,7 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 	//      claim is a no-op (re-attach during a single connection).
 	isFresh := !replay
 	if isFresh {
-		if existing, held := b.Routes.Holder(key); held && (sameLogicalSession(existing, stub) || sameUpgradeSession(existing, stub)) {
+		if existing, held := b.Routes.Holder(key); held && isSameSession(existing, stub) {
 			isFresh = false
 		}
 	}
@@ -1083,12 +1083,10 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 				Action:  "force_steal",
 				Channel: key.Channel,
 				Name:    label,
-				Holder: &ipc.Holder{
-					CLI: holder.CLI, PID: holder.PID, CWD: holder.CWD,
-				},
+				Holder:  holderOf(holder),
 			},
-			Err: fmt.Sprintf("attach %s: held by %s pid %d (cwd %s) — re-invoke with steal=true to force",
-				label, holder.CLI, holder.PID, holder.CWD),
+			Err: fmt.Sprintf("attach %s: held by %s (cwd %s) — re-invoke with steal=true to force",
+				label, holderOf(holder).Label(), holder.CWD),
 		})
 		return false
 	}
@@ -1527,7 +1525,7 @@ func (b *Broker) recoverSession(stub *Stub) (RouteKey, int, []ipc.QueuedItem, bo
 	if sid == "" {
 		return RouteKey{}, 0, nil, false
 	}
-	sa, ok := b.lookupSessionAttachment(stub.CLI, sid)
+	sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), sid)
 	if !ok || !sa.Recoverable(time.Now(), SessionAttachmentTTL) {
 		return RouteKey{}, 0, nil, false
 	}
@@ -1559,7 +1557,7 @@ func (b *Broker) recoverSession(stub *Stub) (RouteKey, int, []ipc.QueuedItem, bo
 	// stale-peek TOCTOU that §3c closes).
 	cnt, preview := b.backlogSummary(key)
 	if time.Since(sa.LastAttachedAt) > sessionRefreshInterval {
-		cli := stub.CLI
+		cli := stub.sessionFamily()
 		b.mutateMappings(func(mf *mappings.MappingsFile) {
 			if cur, ok := mf.LookupSessionAttachment(cli, sid); ok {
 				cur.LastAttachedAt = time.Now().UTC()
@@ -1656,7 +1654,7 @@ func (b *Broker) recordCurrentRoutesKeepingBoards(stub *Stub, sa mappings.Sessio
 		attachment.Name, attachment.Group = ref.Name, ref.Group
 	}
 	b.mutateMappings(func(mf *mappings.MappingsFile) {
-		mf.UpsertSessionAttachment(stub.CLI, sid, attachment)
+		mf.UpsertSessionAttachment(stub.sessionFamily(), sid, attachment)
 	})
 	_ = b.SaveMappings()
 }
@@ -1708,7 +1706,7 @@ func (b *Broker) persistMapping(stub *Stub, chanName string, chatID, topicID int
 		// no recording (fail-closed). The DM route records via
 		// recordSessionAttachment instead (it must not also write a cwd default).
 		if stableID != "" && hasAttachment {
-			mf.UpsertSessionAttachment(stub.CLI, stableID, attachment)
+			mf.UpsertSessionAttachment(stub.sessionFamily(), stableID, attachment)
 			persisted = true
 		}
 		// cwd → topic default (existing behavior, incl. the explicit rebind
@@ -1757,7 +1755,7 @@ func (b *Broker) recordSessionAttachment(stub *Stub) {
 		return
 	}
 	b.mutateMappings(func(mf *mappings.MappingsFile) {
-		mf.UpsertSessionAttachment(stub.CLI, sid, attachment)
+		mf.UpsertSessionAttachment(stub.sessionFamily(), sid, attachment)
 	})
 	_ = b.SaveMappings()
 }
@@ -1850,7 +1848,7 @@ func (b *Broker) resolveAttachChannel(req *ipc.AttachReq, stub *Stub) (string, s
 			return cur.Channel, ""
 		}
 		if sid := stub.StableSessionIDValue(); sid != "" {
-			if sa, ok := b.lookupSessionAttachment(stub.CLI, sid); ok && sa.Recoverable(time.Now(), SessionAttachmentTTL) && sa.Channel != channel.BoardChannelName {
+			if sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), sid); ok && sa.Recoverable(time.Now(), SessionAttachmentTTL) && sa.Channel != channel.BoardChannelName {
 				return sa.Channel, ""
 			}
 		}

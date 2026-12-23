@@ -66,6 +66,9 @@ func renderSessionsTable(sessions []ipc.SessionEntry) string {
 		if home != "" && strings.HasPrefix(cwd, home) {
 			cwd = "~" + cwd[len(home):]
 		}
+		if s.Thread != "" {
+			cwd += " (thread " + s.Thread + ")"
+		}
 		attached := s.AttachedTo
 		if attached == "" {
 			attached = "-"

@@ -2,7 +2,6 @@ package broker
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -103,7 +102,7 @@ func (b *Broker) sessionAlertRoute(stub *Stub) (RouteKey, bool) {
 }
 
 func (b *Broker) allowSessionAlert(stub *Stub, kind string, now time.Time) bool {
-	key := fmt.Sprintf("%s:%d:%s", stub.CLI, stub.PID, kind)
+	key := stub.identity().String() + ":" + kind
 	b.sessionAlertMu.Lock()
 	defer b.sessionAlertMu.Unlock()
 	if b.sessionAlertLast == nil {

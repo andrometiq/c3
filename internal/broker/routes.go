@@ -1,9 +1,12 @@
 package broker
 
 import (
+	"fmt"
 	"log"
 	"sync"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/ipc"
 )
 
 // Routes is the in-memory ROUTES map. Single-claim-per-route invariant
@@ -71,10 +74,10 @@ func (r *Routes) Claim(key RouteKey, stub *Stub) (*Stub, bool) {
 				routeKeyStr(key), stub.CLI, stub.PID, stub.ConnID)
 			return existing, true
 		}
-		// Same logical session reconnecting (same CLI+PID+CWD), or the exact
-		// broker-authorized self-exec target build for the same (CLI, PID)?
+		// Same logical session reconnecting, or the exact broker-authorized
+		// self-exec target build for the same process?
 		// Transfer.
-		if sameLogicalSession(existing, stub) || sameUpgradeSession(existing, stub) {
+		if isSameSession(existing, stub) {
 			if existing.CWD != stub.CWD {
 				log.Printf("routes Claim TRANSFER key=%s from conn=%d to conn=%d (upgrade cli=%s pid=%d old-cwd=%q new-cwd=%q old-build=%q new-build=%q)",
 					routeKeyStr(key), existing.ConnID, stub.ConnID, stub.CLI, stub.PID, existing.CWD, stub.CWD, existing.Build, stub.Build)
@@ -117,7 +120,7 @@ func (r *Routes) Claim(key RouteKey, stub *Stub) (*Stub, bool) {
 //
 // The broker accepts any hello it can parse — an incomplete identity is not a
 // protocol error and the connection works normally. What it does NOT get is to
-// be MATCHED: the two predicates below refuse it, so it never adopts, transfers,
+// be MATCHED: sessionIdentity.matches refuses it, so it never adopts, transfers,
 // or is transferred to. That is the project rule stated positively — identity is
 // what buys persistence, and a session that declines to name itself declines the
 // persistence, rather than being punished at the door.
@@ -130,35 +133,71 @@ func (r *Routes) Claim(key RouteKey, stub *Stub) (*Stub, bool) {
 // cannot share a PID, so CWD never decides between two unknowns — PID does.
 func completeIdentity(cli string, pid int) bool { return cli != "" && pid > 0 }
 
-// sameLogicalSession returns whether two stubs represent the same adapter
-// process — same CLI, same PID, same CWD. Used to detect a reconnect of
-// an existing session and let it transfer its claim instead of fighting
-// for it.
+// sessionIdentity names a session: its process and, when one process serves
+// several sessions, the thread. String keeps a session's own counters apart.
+type sessionIdentity struct {
+	cli    string
+	pid    int
+	thread string
+}
+
+func (s *Stub) identity() sessionIdentity { return sessionIdentity{s.CLI, s.PID, s.Thread} }
+
+func (id sessionIdentity) String() string {
+	if id.thread == "" {
+		return fmt.Sprintf("%s:%d", id.cli, id.pid)
+	}
+	return fmt.Sprintf("%s:%d:thread=%q", id.cli, id.pid, id.thread)
+}
+
+// matches is the ONE place that compares two identities; every "is this the
+// same session" question below ends here. All fields count, so an empty thread
+// never equals a named one.
 //
 // It FAILS CLOSED on an incomplete identity. Without that guard two adapters
 // that each sent an empty CLI, PID 0 and an empty CWD compared EQUAL, and the
-// caller below then handed one's claims to the other — the "two unknown
-// identities must never compare equal" rule, broken at the point that decides
-// who owns a route.
-func sameLogicalSession(a, b *Stub) bool {
-	if !completeIdentity(a.CLI, a.PID) || !completeIdentity(b.CLI, b.PID) {
-		return false
+// caller then handed one's claims to the other — the "two unknown identities
+// must never compare equal" rule, broken at the point that decides who owns a
+// route.
+func (id sessionIdentity) matches(other sessionIdentity) bool {
+	return completeIdentity(id.cli, id.pid) && id == other
+}
+
+// sessionFamily is the namespace a stub's stable session id lives in: its
+// recovery record, its boards, and the hooks that name a session by id. The ids
+// of threads have their own, so a connection that named no thread never reaches
+// the topic of one.
+func (s *Stub) sessionFamily() string {
+	if s.Thread == "" {
+		return s.CLI
 	}
-	return a.CLI == b.CLI && a.PID == b.PID && a.CWD == b.CWD
+	return s.CLI + "#thread"
+}
+
+func holderOf(stub *Stub) *ipc.Holder {
+	return &ipc.Holder{CLI: stub.CLI, PID: stub.PID, CWD: stub.CWD, Thread: stub.Thread}
+}
+
+// isSameSession reports whether candidate is existing's reconnect or its
+// authorized upgrade.
+func isSameSession(existing, candidate *Stub) bool {
+	return sameLogicalSession(existing, candidate) || sameUpgradeSession(existing, candidate)
+}
+
+// sameLogicalSession returns whether two stubs represent the same session of
+// the same adapter process — same identity, same CWD. Used to detect a
+// reconnect of an existing session and let it transfer its claim instead of
+// fighting for it.
+func sameLogicalSession(a, b *Stub) bool {
+	return a.identity().matches(b.identity()) && a.CWD == b.CWD
 }
 
 // sameUpgradeSession reports whether candidate is the exact broker-authorized
-// self-exec upgrade successor of existing (same CLI and PID, distinct non-empty
+// self-exec upgrade successor of existing (same identity, distinct non-empty
 // builds, and candidate.Build equals the upgrade target sent to existing).
 // Directional by design: an older build can never displace an upgraded stub.
 func sameUpgradeSession(existing, candidate *Stub) bool {
-	if existing == nil || candidate == nil {
-		return false
-	}
-	if !completeIdentity(existing.CLI, existing.PID) || !completeIdentity(candidate.CLI, candidate.PID) {
-		return false
-	}
-	if existing.CLI != candidate.CLI || existing.PID != candidate.PID {
+	if existing == nil || candidate == nil || !existing.identity().matches(candidate.identity()) {
 		return false
 	}
 	if existing.Build == "" || candidate.Build == "" || existing.Build == candidate.Build {
@@ -167,48 +206,28 @@ func sameUpgradeSession(existing, candidate *Stub) bool {
 	return existing.UpgradeTargetBuild() == candidate.Build
 }
 
-// FindByLogicalSession returns the (first) stub matching the (CLI, PID,
-// CWD) triple, or nil if none. Used during hello to detect a reconnect
-// and transfer claims atomically.
-//
-// The guard is repeated here rather than delegated because this is a SECOND,
-// independent copy of the same comparison, and it is the more dangerous one: it
-// runs at HELLO time, before any attach, so an unguarded match hands over a live
-// session's claims to a connection that has not asked for anything yet. Fixing
-// sameLogicalSession alone would have left exactly this path open while every
-// test on the other path went green.
-func (r *Routes) FindByLogicalSession(cli string, pid int, cwd string) *Stub {
-	if !completeIdentity(cli, pid) {
-		return nil
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for _, s := range r.m {
-		// No second completeIdentity check on s: reaching here means cli != "" and
-		// pid > 0, and a match requires s.CLI == cli && s.PID == pid, so a matched
-		// stub is necessarily complete too. A guard here would be unreachable —
-		// and worse than useless, because it would make the one guard above look
-		// optional to anyone reverting it, and to any test trying to pin it.
-		if s.CLI == cli && s.PID == pid && s.CWD == cwd {
-			return s
-		}
-	}
-	return nil
+// FindByLogicalSession returns the (first) route-holding stub that candidate, a
+// connection saying hello, is a reconnect of, or nil. Its claims transfer
+// before the connection has asked for anything, so a wrong match here hands
+// over a live session's topic.
+func (r *Routes) FindByLogicalSession(candidate *Stub) *Stub {
+	return r.findHolder(candidate, sameLogicalSession)
 }
 
-// FindByUpgradeSession matches a route-holding stub for the same (CLI, PID)
-// process that the broker explicitly instructed to self-exec into build, even
+// FindByUpgradeSession matches a route-holding stub for the same process that
+// the broker explicitly instructed to self-exec into candidate's build, even
 // if the upgraded binary reports a changed CWD (e.g., switching from a plugin
 // directory to the host workspace directory).
-func (r *Routes) FindByUpgradeSession(cli string, pid int, build string) *Stub {
-	if !completeIdentity(cli, pid) || build == "" {
-		return nil
-	}
+func (r *Routes) FindByUpgradeSession(candidate *Stub) *Stub {
+	return r.findHolder(candidate, sameUpgradeSession)
+}
+
+func (r *Routes) findHolder(candidate *Stub, isSame func(existing, candidate *Stub) bool) *Stub {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	for _, s := range r.m {
-		if s.CLI == cli && s.PID == pid && s.Build != "" && s.Build != build && s.UpgradeTargetBuild() == build {
-			return s
+	for _, holder := range r.m {
+		if isSame(holder, candidate) {
+			return holder
 		}
 	}
 	return nil

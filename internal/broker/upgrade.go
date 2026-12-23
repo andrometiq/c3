@@ -75,7 +75,7 @@ func (b *Broker) prepareUpgrade(hello ipc.HelloMsg, stub *Stub, ack *ipc.HelloAc
 	return ""
 }
 func (b *Broker) sendUpgradeNotice(stub *Stub, build string) {
-	key := fmt.Sprintf("%s:%d:%s", stub.CLI, stub.PID, stub.CWD)
+	key := stub.identity().String() + ":" + stub.CWD
 	b.upgrades.mu.Lock()
 	defer b.upgrades.mu.Unlock()
 	b.upgrades.loadNotices()

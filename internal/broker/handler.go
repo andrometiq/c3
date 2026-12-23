@@ -72,7 +72,7 @@ func (b *Broker) HandleConn(nc net.Conn) {
 		log.Print(w)
 	}
 
-	// Reconnect detection: if we have a stub for the same (CLI, PID, CWD) — or
+	// Reconnect detection: if we have a stub for the same (CLI, PID, CWD, thread) — or
 	// for the same (CLI, PID) that we explicitly instructed to self-exec into
 	// hello.Build and whose upgraded binary now reports a different CWD — this
 	// is the same adapter coming back after a brief drop or upgrade. Transfer
@@ -81,9 +81,10 @@ func (b *Broker) HandleConn(nc net.Conn) {
 	// survive conn drops as long as PID lives.
 	var stub *Stub
 	var routeIdentity recoverRouteIdentity
-	existing := b.Routes.FindByLogicalSession(hello.CLI, hello.PID, hello.CWD)
+	candidate := &Stub{CLI: hello.CLI, PID: hello.PID, CWD: hello.CWD, Thread: hello.Thread, Build: hello.Build}
+	existing := b.Routes.FindByLogicalSession(candidate)
 	if existing == nil {
-		existing = b.Routes.FindByUpgradeSession(hello.CLI, hello.PID, hello.Build)
+		existing = b.Routes.FindByUpgradeSession(candidate)
 	}
 	if existing != nil {
 		stub = b.registerDeliveryHello(hello, conn, existing)
@@ -184,6 +185,9 @@ func (b *Broker) HandleConn(nc net.Conn) {
 
 	render := stub.RenderRoute()
 	log.Printf("hello: cli=%s pid=%d conn=%d %s", hello.CLI, hello.PID, stub.ConnID, render.Text())
+	if hello.Thread != "" {
+		log.Printf("hello: conn=%d serves thread %q", stub.ConnID, hello.Thread)
+	}
 
 	// Defer: mark the stub as disconnected and decide whether to release
 	// its claims based on PID liveness. The "claims preserved while PID
@@ -428,7 +432,7 @@ func (b *Broker) handleRelease(conn *ipc.Conn, stub *Stub, raw []byte) bool {
 		b.enqueueOutputRoleChange(stub, &key, newOutput)
 		if len(stub.Routes()) > 0 {
 			stub.SetExplicitlyDetached(false)
-			if sid := stub.StableSessionIDValue(); sid != "" && b.dropStoredRoute(stub.CLI, sid, key, newOutput) {
+			if sid := stub.StableSessionIDValue(); sid != "" && b.dropStoredRoute(stub.sessionFamily(), sid, key, newOutput) {
 				_ = b.SaveMappings()
 			}
 			routes, output := b.routeSetRefs(stub)
@@ -446,7 +450,7 @@ func (b *Broker) handleRelease(conn *ipc.Conn, stub *Stub, raw []byte) bool {
 	// next explicit attach.
 	stub.SetExplicitlyDetached(true)
 	if sid := stub.StableSessionIDValue(); sid != "" {
-		if b.tombstoneSessionAttachment(stub.CLI, sid) {
+		if b.tombstoneSessionAttachment(stub.sessionFamily(), sid) {
 			_ = b.SaveMappings()
 		}
 	}
@@ -513,6 +517,12 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		_ = conn.WriteJSON(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Err: "bad recover_session"})
 		return
 	}
+	if stub.Thread != "" && req.StableSessionID != stub.Thread {
+		// A thread's stable id is the thread: it never takes over another's topic.
+		log.Printf("recover: REFUSED session=%s for %s: another thread's id", req.StableSessionID, stub.identity())
+		_ = conn.WriteJSON(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Err: "recover_session: the id is not this connection's thread"})
+		return
+	}
 	prev := stub.StableSessionIDValue()
 	stampedRouteIdentityMismatch := routeIdentity != nil &&
 		routeIdentity.requireMatch &&
@@ -524,7 +534,7 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 	var unheldBoards []RouteKey
 	if routeIdentity != nil && routeIdentity.automatic && !routeIdentity.requireMatch {
 		if stub.OutputRoute() != nil {
-			if sa, ok := b.lookupSessionAttachment(stub.CLI, req.StableSessionID); ok &&
+			if sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), req.StableSessionID); ok &&
 				sa.Recoverable(time.Now(), SessionAttachmentTTL) {
 				unheld, isMatch := recordedBoardsNotHeld(sa, stub)
 				recordedRouteIdentityMismatch = !isMatch
@@ -609,7 +619,7 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		// identity arrived" already means at handleRelease, instead of a weaker
 		// promise that depends on invisible timing. It is also reversible in the
 		// normal way: any explicit attach upserts the attachment and clears it.
-		if b.tombstoneSessionAttachment(stub.CLI, req.StableSessionID) {
+		if b.tombstoneSessionAttachment(stub.sessionFamily(), req.StableSessionID) {
 			_ = b.SaveMappings()
 		}
 		log.Printf("recover: REFUSED session=%s — this connection was explicitly detached before its id was known; identity recorded, route NOT restored, attachment tombstoned", req.StableSessionID)
@@ -637,7 +647,7 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		resp.QueuedSummary = preview
 		// Name/Group: prefer the recorded attachment, fall back to the topic
 		// registry. DM (no topic) reports name "dm".
-		if sa, ok := b.lookupSessionAttachment(stub.CLI, req.StableSessionID); ok {
+		if sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), req.StableSessionID); ok {
 			resp.Name = sa.Name
 			resp.Group = sa.Group
 		}
@@ -1116,7 +1126,7 @@ func (b *Broker) handleListTopics(conn *ipc.Conn) {
 				// (handleListClaims below). Two views of one fact must not be
 				// able to give different answers.
 				if holder.IsAlive() {
-					entry.ClaimedBy = &ipc.Holder{CLI: holder.CLI, PID: holder.PID, CWD: holder.CWD}
+					entry.ClaimedBy = holderOf(holder)
 				} else {
 					b.attempts.release(holder, "holder_death", time.Now())
 					b.Routes.Release(key, holder.ConnID)
@@ -1132,7 +1142,7 @@ func (b *Broker) handleListTopics(conn *ipc.Conn) {
 			}
 			if holder, ok := b.Routes.Holder(key); ok {
 				if holder.IsAlive() {
-					entry.ClaimedBy = &ipc.Holder{CLI: holder.CLI, PID: holder.PID, CWD: holder.CWD}
+					entry.ClaimedBy = holderOf(holder)
 				} else {
 					b.attempts.release(holder, "holder_death", time.Now())
 					b.Routes.Release(key, holder.ConnID)
@@ -1171,6 +1181,7 @@ func (b *Broker) handleListClaims(conn *ipc.Conn) {
 			ConnID:    e.Stub.ConnID,
 			Connected: e.Stub.IsConnected(),
 		}
+		entry.HolderThread = e.Stub.Thread
 		render := b.noticeRoute(e.Key)
 		entry.HolderBuild = sessionBuild(e.Stub)
 		entry.AcceptedBy = render.AcceptedBy
@@ -1370,7 +1381,7 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 			if len(s.Routes()) == 0 {
 				continue
 			}
-			if req.CWD == "" || !completeIdentity(s.CLI, s.PID) {
+			if req.CWD == "" || !completeIdentity(s.CLI, s.PID) || s.Thread != "" {
 				continue
 			}
 			if s.CWD != req.CWD {
@@ -1454,10 +1465,11 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 //     real claude/codex ancestor and compare that. This is THE bridge that
 //     makes /c3:ping and /c3:sessions work for Claude stubs.
 //
-// reqPID==0 never matches (caller had no usable hint). The shared resolver is
+// reqPID==0 never matches (caller had no usable hint), and neither does a stub
+// that serves one thread of its process: the caller names none. The shared resolver is
 // proctree.CLISessionPID by default; injectable for tests.
 func (b *Broker) stubMatchesPID(s *Stub, reqPID int) (rule string, ok bool) {
-	if reqPID == 0 {
+	if reqPID == 0 || s.Thread != "" {
 		return "", false
 	}
 	if s.PID == reqPID {
@@ -1546,6 +1558,7 @@ func (b *Broker) handleListSessions(conn *ipc.Conn, raw []byte) {
 			CLI:    cli,
 			PID:    s.PID,
 			CWD:    s.CWD,
+			Thread: s.Thread,
 			ConnID: s.ConnID,
 		}
 		s.stubMu.Lock()

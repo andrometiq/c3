@@ -235,7 +235,7 @@ func isClassifierBlock(cli, reason string) bool {
 func (b *Broker) sessionAdapter(cli, sessionID string) *Stub {
 	var found *Stub
 	for _, stub := range b.Stubs.Snapshot() {
-		if stub.CLI != cli || stub.StableSessionIDValue() != sessionID || !stub.IsConnected() {
+		if stub.sessionFamily() != cli || stub.StableSessionIDValue() != sessionID || !stub.IsConnected() {
 			continue
 		}
 		if found != nil {

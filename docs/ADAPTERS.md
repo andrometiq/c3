@@ -174,10 +174,20 @@ An adapter that implements only these is correct and complete for a CLI with no 
 | `render_reason`? | string | Short generic explanation, without personal paths or identifiers. |
 | `protocol_version`? | int | absent ⇒ 1. |
 | `delivery`? | object | Provisional-negotiated offer; see [Inbound delivery](#inbound-delivery). Absent, malformed, or unknown-version offers retain legacy delivery. |
+| `thread`? | string | names the session inside your process, for an adapter that serves several sessions from one pid and holds one connection for each. See [Several sessions in one process](#several-sessions-in-one-process). |
 
-**The identity rule: `cli`, `pid` and `cwd` together are your session identity, and identity is what buys persistence.** A hello with an empty `cli` or `pid ≤ 0` is **accepted** — it is not a protocol error and your connection works normally — but it is **anonymous**, and the broker will never match it to any other connection. Concretely, an anonymous adapter gets no reconnect claim transfer (its claims are released when the connection drops, since a pid of `0` is never live), and no cross-connection continuation: a permission verdict arriving after a reconnect, or a "held by you" report, is refused rather than guessed at. Everything within one connection — attach, tools, inbound, permissions — works exactly as documented.
+**The identity rule: `cli`, `pid` and `cwd` (and `thread`, when you send one) together are your session identity, and identity is what buys persistence.** A hello with an empty `cli` or `pid ≤ 0` is **accepted** — it is not a protocol error and your connection works normally — but it is **anonymous**, and the broker will never match it to any other connection. Concretely, an anonymous adapter gets no reconnect claim transfer (its claims are released when the connection drops, since a pid of `0` is never live), and no cross-connection continuation: a permission verdict arriving after a reconnect, or a "held by you" report, is refused rather than guessed at. Everything within one connection — attach, tools, inbound, permissions — works exactly as documented.
 
 The broker rejects only *malformed JSON*. It does not reject an incomplete identity; it declines to treat one as an identity. The reason is a rule this project holds without exception: **two unknown identities must never compare equal.** Two adapters that both omit these fields are not the same session, and the broker will not hand one's topic to the other on the strength of them matching in their emptiness.
+
+##### Several sessions in one process
+
+*Provisional.* An adapter that serves several host sessions from one process opens one connection for each and names the session in `hello.thread` (the host's own stable id for it). Two threads of one process are two sessions: a topic, a permission card and an `ask` belong to one of them, and taking a topic from a sibling asks before stealing, as from any other session. An empty `thread` never equals a named one.
+
+- Offer the capability `threads:1` and check that `hello_ack.accepted_capabilities` echoes it. A broker that does not echo it ignores the field and takes all your connections for **one** session, so stop there.
+- `recover_session` accepts only the connection's own thread as `stable_session_id`; any other id is answered with `err`. The records of threads are kept apart from those of connections that name none.
+- A pid or a folder cannot say which thread is meant, so "you are here" (`list_sessions`) and `ping_this_session` never pick a connection that names a thread.
+- `holder`, `claimed_by` and `list_sessions` rows carry `thread`, and `list_claims` rows `holder_thread`, when there is one.
 
 **Fail closed when host delivery is uncertain.** Until delivery negotiation is
 confirmed, report the legacy `cannot_render_channels` flag accurately. Its legacy
@@ -453,7 +463,7 @@ Reports that the host resolved a relayed prompt outside C3, so the broker can re
 {"op":"permission_settled","request_id":"<same>","outcome":"allow"}
 ```
 
-`outcome` is `"allow"` when the host can prove the tool result was not an error, and `"unknown"` otherwise. The broker renders “Allowed in the CLI” only for `allow`; every other value renders “Settled in the CLI” and never invents a denial. The report is owner-bound to the stub that sent `permission_request` (or a reconnect with the same `cli`/`pid`/`cwd`). An unknown id is a no-op; a non-owner report is refused and leaves the prompt live.
+`outcome` is `"allow"` when the host can prove the tool result was not an error, and `"unknown"` otherwise. The broker renders “Allowed in the CLI” only for `allow`; every other value renders “Settled in the CLI” and never invents a denial. The report is owner-bound to the stub that sent `permission_request` (or a reconnect of the same session). An unknown id is a no-op; a non-owner report is refused and leaves the prompt live.
 
 **A settle only removes the pending entry and clears the keyboard. It never emits `permission_verdict`.** If the keyboard send is still in flight, the broker records the settle and clears the message as soon as its message id arrives.
 
@@ -544,7 +554,7 @@ While running:
 On the broker dropping the connection:
 
 - **Reconnect with backoff** — the built-ins loop with exponential backoff (0.5s → 30s cap) rather than giving up, and surface a one-shot "broker unreachable" advisory after ~30s so the user learns inbound is down instead of assuming it works.
-- **Re-handshake with `hello`** — *not* `server_info`. The broker recognises the same `(cli, pid, cwd)` triple — **with `cli` non-empty and `pid > 0`** — as a reconnect and transfers your existing claims to the fresh connection, so your claim survives a bounce. An *anonymous* hello (see the identity rule above) gets no transfer: use the attach replay in the next bullet, which restores your claim precisely because dropping an anonymous connection releases it.
+- **Re-handshake with `hello`** — *not* `server_info`. The broker recognises the same `(cli, pid, cwd)` triple (and `thread`, if you sent one) — **with `cli` non-empty and `pid > 0`** — as a reconnect and transfers your existing claims to the fresh connection, so your claim survives a bounce. An *anonymous* hello (see the identity rule above) gets no transfer: use the attach replay in the next bullet, which restores your claim precisely because dropping an anonymous connection releases it.
 - **Replay your last successful attach** with `replay: true` so the claim is restored without the welcome message firing again. Address a remembered topic by `topic_id` + `group` (+ `chat_id` cross-check), **not** by name: a DM recovers as `name: "dm"`, and replaying `attach(name: "dm")` can silently bind a topic literally named `dm`.
 - **Re-fire `recover_session`** if you had one.
 - **Wake every pending request** with a "broker reconnect" error so the host's tool calls don't hang.

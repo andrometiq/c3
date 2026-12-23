@@ -463,7 +463,7 @@ func TestUpgradeReconnect_FailClosedGuards(t *testing.T) {
 
 	t.Run("no upgrade hint refuses changed-CWD transfer", func(t *testing.T) {
 		r, _ := makeHolder("v0.5.0", "")
-		if got := r.FindByUpgradeSession("agy", pid, "v0.5.1"); got != nil {
+		if got := r.FindByUpgradeSession(&Stub{CLI: "agy", PID: pid, Build: "v0.5.1"}); got != nil {
 			t.Fatalf("expected nil without upgrade hint, got %+v", got)
 		}
 		cand := &Stub{ConnID: 2, CLI: "agy", PID: pid, CWD: "/new/workspace", Build: "v0.5.1"}
@@ -489,7 +489,7 @@ func TestUpgradeReconnect_FailClosedGuards(t *testing.T) {
 			{"non-positive pid", "agy", 0, "v0.5.1"},
 		}
 		for _, tc := range cases {
-			if got := r.FindByUpgradeSession(tc.cli, tc.pid, tc.build); got != nil {
+			if got := r.FindByUpgradeSession(&Stub{CLI: tc.cli, PID: tc.pid, Build: tc.build}); got != nil {
 				t.Fatalf("%s: expected nil, got %+v", tc.name, got)
 			}
 			cand := &Stub{ConnID: 2, CLI: tc.cli, PID: tc.pid, CWD: "/new/workspace", Build: tc.build}
@@ -502,7 +502,7 @@ func TestUpgradeReconnect_FailClosedGuards(t *testing.T) {
 	t.Run("authorized upgrade target transfers in Routes.Claim and is directional", func(t *testing.T) {
 		r, holder := makeHolder("v0.5.0", "v0.5.1")
 		upgraded := &Stub{ConnID: 2, CLI: "agy", PID: pid, CWD: "/new/workspace", Build: "v0.5.1"}
-		if got := r.FindByUpgradeSession("agy", pid, "v0.5.1"); got != holder {
+		if got := r.FindByUpgradeSession(&Stub{CLI: "agy", PID: pid, Build: "v0.5.1"}); got != holder {
 			t.Fatalf("FindByUpgradeSession = %+v, want holder", got)
 		}
 		if sameUpgradeSession(upgraded, holder) {

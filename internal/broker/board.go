@@ -65,7 +65,7 @@ func (b *Broker) boardSelector(number int64) string {
 }
 
 func boardOwnerOf(stub *Stub) channel.BoardOwner {
-	return channel.BoardOwner{CLI: stub.CLI, SessionID: stub.StableSessionIDValue(), CWD: stub.CWD}
+	return channel.BoardOwner{CLI: stub.sessionFamily(), SessionID: stub.StableSessionIDValue(), CWD: stub.CWD}
 }
 
 // isBoardOwner: CLI, stable session id and cwd all equal; an empty id never matches.

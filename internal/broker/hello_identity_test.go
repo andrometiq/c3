@@ -92,17 +92,11 @@ func TestSameLogicalSession_AnEmptyCWDStillMatchesWhenCLIAndPIDAgree(t *testing.
 	}
 }
 
-// TestFindByLogicalSession_RefusesAnonymousBeforeAnyAttach pins the SECOND,
-// independent copy of the comparison — and it is the one that matters most.
-//
-// FindByLogicalSession does not call sameLogicalSession; it carries its own
-// hand-rolled triple equality. It runs at HELLO time, before any attach, and the
-// caller Unregisters the matched stub and moves its claims to the new
-// connection. So an unguarded match here steals a live session's topic from a
-// connection that has not asked for anything yet — and fixing only
-// sameLogicalSession would leave this path wide open while every test on the
-// other path went green. That is exactly the shape of hollow fix this project
-// keeps catching, so it gets its own test.
+// TestFindByLogicalSession_RefusesAnonymousBeforeAnyAttach pins the lookup that
+// matters most. It runs at HELLO time, before any attach, and the caller
+// Unregisters the matched stub and moves its claims to the new connection. So an
+// unguarded match here steals a live session's topic from a connection that has
+// not asked for anything yet. It once carried its own copy of the comparison.
 func TestFindByLogicalSession_RefusesAnonymousBeforeAnyAttach(t *testing.T) {
 	r := NewRoutes()
 	victim := anonStub(1)
@@ -111,7 +105,7 @@ func TestFindByLogicalSession_RefusesAnonymousBeforeAnyAttach(t *testing.T) {
 		t.Fatal("setup: the victim could not claim the route")
 	}
 
-	if got := r.FindByLogicalSession("", 0, ""); got != nil {
+	if got := r.FindByLogicalSession(anonStub(2)); got != nil {
 		t.Fatal("a connection that named no identity MATCHED a claim-holding session at hello time, " +
 			"before any attach — the caller unregisters that stub and transfers its claims, so this " +
 			"is topic theft with no attach call and no user confirmation anywhere in the path")
@@ -128,7 +122,7 @@ func TestFindByLogicalSession_StillFindsARealReconnect(t *testing.T) {
 		t.Fatal("setup: the live session could not claim the route")
 	}
 
-	if got := r.FindByLogicalSession("claude", 4242, "/home/x/proj"); got != live {
+	if got := r.FindByLogicalSession(&Stub{CLI: "claude", PID: 4242, CWD: "/home/x/proj"}); got != live {
 		t.Fatal("a real reconnect was not found at hello time, so it cannot transfer its claims and " +
 			"the user's session loses its topic on every broker restart")
 	}

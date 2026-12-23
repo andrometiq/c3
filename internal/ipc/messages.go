@@ -331,7 +331,18 @@ type HelloMsg struct {
 	// compatibility window; `c3 update` can therefore be diagnosed without
 	// allowing an unknown dialect to mutate claims or queues.
 	ProtocolVersion int `json:"protocol_version,omitempty"`
+
+	// Thread names the session within the process, for an adapter that serves
+	// several sessions from one PID and holds one connection for each. It is part
+	// of the session's identity, and an empty thread never equals a named one. A
+	// broker that predates it takes all threads of a process for one session, so
+	// such an adapter offers CapabilityThreads and stops when it is not accepted.
+	Thread string `json:"thread,omitempty"`
 }
+
+// CapabilityThreads is the hello capability of a broker that keeps the threads
+// of one process apart.
+const CapabilityThreads = "threads:1"
 
 // RecoverSessionReq is the adapter → broker request to re-attach a resumed
 // session to its last topic, keyed on the STABLE session id (the transcript /
@@ -410,9 +421,19 @@ type HelloAckMsg struct {
 
 // Holder identifies a claim holder for diagnostic responses.
 type Holder struct {
-	CLI string `json:"cli"`
-	PID int    `json:"pid"`
-	CWD string `json:"cwd"`
+	CLI    string `json:"cli"`
+	PID    int    `json:"pid"`
+	CWD    string `json:"cwd"`
+	Thread string `json:"thread,omitempty"`
+}
+
+// Label names the holder in one line: "claude pid 42".
+func (h Holder) Label() string {
+	label := fmt.Sprintf("%s pid %d", h.CLI, h.PID)
+	if h.Thread != "" {
+		label += " thread " + h.Thread
+	}
+	return label
 }
 
 // Mapping is the wire-shape mirror of mappings.Mapping (avoiding a circular
@@ -496,6 +517,7 @@ type ClaimEntry struct {
 	HolderCLI          string    `json:"holder_cli"`
 	HolderPID          int       `json:"holder_pid"`
 	HolderCWD          string    `json:"holder_cwd,omitempty"`
+	HolderThread       string    `json:"holder_thread,omitempty"`
 	ConnID             uint64    `json:"conn_id"`
 	Connected          bool      `json:"connected"`
 	// IsOutput marks the holder's outbound-default route. It is additive and
@@ -967,6 +989,7 @@ type SessionEntry struct {
 	CLI                string    `json:"cli"`
 	PID                int       `json:"pid"`
 	CWD                string    `json:"cwd"`
+	Thread             string    `json:"thread,omitempty"`
 	ConnID             uint64    `json:"conn_id"`
 	// AttachedTo is the human-formatted topic label — "<name> (<group>)"
 	// for a regular topic, "dm" for a DM route, "topic-<id>" when the

@@ -34,7 +34,7 @@ func runTopics() error {
 		if tp.RouteKind == "dm" {
 			row := fmt.Sprintf("  • %s (chat %d, no topic)", tp.Name, tp.ChatID)
 			if tp.ClaimedBy != nil {
-				row += fmt.Sprintf(" — held by %s pid %d", tp.ClaimedBy.CLI, tp.ClaimedBy.PID)
+				row += " — held by " + tp.ClaimedBy.Label()
 			} else {
 				row += " — free"
 			}
@@ -48,8 +48,7 @@ func runTopics() error {
 		row := fmt.Sprintf("  • %s/%s (chat %d, thread %d)",
 			grp, tp.Name, tp.ChatID, tp.TopicID)
 		if tp.ClaimedBy != nil {
-			row += fmt.Sprintf(" — held by %s pid %d",
-				tp.ClaimedBy.CLI, tp.ClaimedBy.PID)
+			row += " — held by " + tp.ClaimedBy.Label()
 		} else {
 			row += " — free"
 		}

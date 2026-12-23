@@ -268,7 +268,7 @@ func (r *permRegistry) takeOwned(requestID string, stub *Stub, outcome string) (
 	if !ok {
 		return nil, permTakeMiss
 	}
-	if p.owner == nil || stub == nil || (p.owner != stub && !sameLogicalSession(p.owner, stub) && !sameUpgradeSession(p.owner, stub)) {
+	if p.owner == nil || stub == nil || (p.owner != stub && !isSameSession(p.owner, stub)) {
 		return p, permTakeRefused
 	}
 	if p.settled {
@@ -322,7 +322,7 @@ func permStubIdentity(stub *Stub) string {
 	if stub == nil {
 		return "<none>"
 	}
-	return fmt.Sprintf("%s/pid=%d/cwd=%q/conn=%d", stub.CLI, stub.PID, stub.CWD, stub.ConnID)
+	return fmt.Sprintf("%s/cwd=%q/conn=%d", stub.identity(), stub.CWD, stub.ConnID)
 }
 
 // permKeyboard builds the Allow/Deny inline keyboard for a relayed permission
@@ -574,7 +574,7 @@ func (b *Broker) registerPerm(p *pendingPerm) bool {
 // connection (StubRegistry.Register) and a same-stub reattach bumps ConnID in
 // place, so the pointer is the strongest session identity the broker has and it
 // never compares two unknown identities equal. It falls back to the LOGICAL
-// session (CLI+PID+CWD, sameLogicalSession) because a routine adapter reconnect
+// session (CLI+PID+thread+CWD, sameLogicalSession) because a routine adapter reconnect
 // registers a FRESH stub and transfers the claim to it — that is the same
 // session and must still be answered.
 //
@@ -601,7 +601,7 @@ func (b *Broker) ownerRecipient(owner *Stub, route RouteKey) (*Stub, bool) {
 	if !claimed || holder == nil {
 		return nil, false
 	}
-	if holder == owner || sameLogicalSession(holder, owner) || sameUpgradeSession(owner, holder) {
+	if holder == owner || isSameSession(owner, holder) {
 		// The HOLDER, not the recorded owner: after a routine adapter reconnect the
 		// same logical session is a fresh stub with the live conn, and the recorded
 		// owner's conn is dead. They are the same session — deliver to the live one.
