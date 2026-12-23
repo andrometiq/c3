@@ -3134,8 +3134,9 @@
   async function sendBig(part, { file: source, url }, text, ref, isCommand) {
     if (url) URL.revokeObjectURL(url);
     const lefts = [...bigFiles.values()].filter((left) => left.state === "left" && isSameFile(left, { path: source.name, size: source.size }));
-    text ||= lefts.find((left) => left.text)?.text ?? "";
-    if (logById.has(lefts[0]?.ref)) ref ||= lefts[0].ref;
+    const old = text ? null : lefts.find((left) => left.text) ?? lefts[0]; // its reply mark goes with its words, never with newer ones
+    text ||= old?.text ?? "";
+    if (logById.has(old?.ref)) ref ||= old.ref;
     for (const left of lefts) if (left.text && left.text !== text) putTextBack(effectiveVoicePart(left), left.text); // newer words went in its place
     const id = uploader.newId();
     const big = { key: BIG_KEY + id, part, wasPagePart: pageParts.has(part), source, path: source.name, size: source.size, text, ref, isCommand,
@@ -3262,6 +3263,7 @@
     if (big.state === "lost") return "connection lost, trying again";
     if (big.state === "paused") return "waiting for you to sign in";
     if (big.state === "busy") return "too many messages this minute, trying again";
+    if (big.state === "preparing") return "getting ready";
     if (big.state !== "sending") return big.state === "received" ? "sending… 100%" : "sending…";
     const sent = uploader.sentOf(big), speed = big.speedOf(sent);
     return [`sending… ${Math.min(99, Math.floor(100 * sent / big.size))}%`, speed > 0 && `${uploader.size(speed)}/s`,

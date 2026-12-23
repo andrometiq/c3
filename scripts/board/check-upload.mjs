@@ -647,6 +647,24 @@ try {
     return [timesArrived("Refused once.bin") === 1 || Boolean(await arrived("Refused once.bin")), `sent again, × on the refused row -> "${end}"`];
   });
 
+  await step("× one refused", async () => {
+    const tab = await chatTab();
+    await tab.sheet(true);
+    network.rate = 3 * MIB;
+    await tab.pick(makeFile("One.bin", 16 * MIB), makeFile("Two.bin", 16 * MIB));
+    await tab.until(`${rowOf("One.bin", "sending")} && ${rowOf("Two.bin", "sending")}`, "both to go");
+    await sleep(2500);
+    const refusal = await refuseOne(tab, ({ method }) => method === "PATCH", "Fetch.fulfillRequest", { responseCode: 507, responseHeaders: [{ name: "Upload-Error", value: "no_space" }] });
+    await tab.until(`${rowOf("One.bin", "failed")} || ${rowOf("Two.bin", "failed")}`, "the refusal");
+    await refusal.stop();
+    const out = await tab.evaluate(`Boolean(${rowOf("One.bin", "failed")})`) ? "One.bin" : "Two.bin", kept = out === "One.bin" ? "Two.bin" : "One.bin";
+    const foot = await tab.evaluate(`${rowOf(out)}.querySelector(".state").textContent`);
+    await tab.evaluate(`${rowOf(out)}.querySelector(".remove").click()`);
+    network.rate = 0;
+    const { files, missing } = await arrived(kept);
+    return [missing === 0, `${out} "${foot}" taken out while ${kept} goes on -> the session got ${files.map((file) => file.name)}, missing ${missing}`];
+  });
+
   await step("chat label", async () => {
     const tab = await chatTab();
     await tab.sheet(true);
@@ -682,7 +700,7 @@ try {
   });
 
   await sleep(500);
-  report(deliveries().length === 24 && errors.length === 0, "once", `${deliveries().length} deliveries for 24 finished selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
+  report(deliveries().length === 25 && errors.length === 0, "once", `${deliveries().length} deliveries for 25 finished selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
 } catch (error) {
   report(false, "run", String(error.stack ?? error));
 } finally {

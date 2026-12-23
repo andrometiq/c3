@@ -145,6 +145,17 @@ try {
     await evaluate(`(() => { for (const row of document.querySelectorAll("#chat-lines .msg.big")) row.querySelector(".drop").toggleAttribute("data-press", row.textContent.includes(${JSON.stringify(words)})); return true; })()`);
     await click("#chat-lines .msg.big .drop[data-press]");
   }
+  /** Swipes the line with these words to the right: the next message answers it. */
+  async function swipe(words) {
+    await until(() => evaluate(`[...document.querySelectorAll("#chat-lines .msg")].some((row) => row.textContent.includes(${JSON.stringify(words)}))`), "the line to swipe");
+    await sleep(700); // the sheet comes to rest
+    const { x, y } = await evaluate(`(() => { const row = [...document.querySelectorAll("#chat-lines .msg")].find((each) => each.textContent.includes(${JSON.stringify(words)}));
+      row.scrollIntoView({ block: "center" }); const box = row.getBoundingClientRect(); return { x: box.x + 20, y: box.y + box.height / 2 }; })()`);
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (const moved of [12, 24, 36, 48, 60]) { await send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + moved, y }] }); await sleep(30); }
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await until(async () => (await text("chat-reply-text")).includes(words), "the reply bar");
+  }
   const stored = () => fs.readdirSync(work, { recursive: true }).filter((name) => /uploads\/files\/up-/.test(name));
   /** Answers the page's requests to pattern by answer(request): how to fail or fulfil it, or nothing to let it through. */
   async function intercept(pattern, answer) {
@@ -303,7 +314,7 @@ try {
     await click("#chat-send");
     await until(async () => (await fileActs("Twice.mp4")).length === 2 && !(await bigRows()).length, "both acts", 120000);
     const captions = (await fileActs("Twice.mp4")).map((act) => act.text ?? "");
-    return [captions.join("|") === "only once said|" && await notes() === 0, `one file twice in a tray -> 2 acts, captions ${JSON.stringify(captions)}`];
+    return [captions.toSorted().join("|") === "|only once said" && await notes() === 0, `one file twice in a tray -> 2 acts, captions ${JSON.stringify(captions)}`];
   });
 
   await step("unheard", async () => {
@@ -456,6 +467,61 @@ try {
     return [notice.includes("Left A.mp4") && notice.includes("Left B.mp4") && act.text === "newer words" && box === "older words", `"${notice}"; the first again with "${act.text}" puts "${box}" back in the box`];
   });
 
+  await step("reply mark", async () => { // goes with the words it was made for, never with newer ones
+    await load("1");
+    await type("A line to answer.");
+    await click("#chat-send");
+    const line = await until(async () => (await log()).find((entry) => entry.text === "A line to answer."), "the line");
+    const refs = [];
+    for (const [name, words] of [["Marked.mp4", ""], ["Marked 2.mp4", "newer words"]]) {
+      await load("1");
+      await swipe("A line to answer.");
+      const file = makeFile(name, 24 * MIB);
+      network.rate = 3 * MIB;
+      await type("marked words");
+      await pick(file);
+      await click("#chat-send");
+      await untilRow((row) => percent(row) >= 8, "some to go");
+      await load("1");
+      await untilRow((row) => row.foot.startsWith("Not finished"), "the row of what was cut off");
+      network.rate = 0;
+      if (words) await type(words);
+      await pick(file);
+      await click("#chat-send");
+      const { act } = await delivered(name);
+      refs.push([act.text, act.ref ?? 0]);
+      await evaluate(`document.getElementById("chat-text").value = "", true`);
+    }
+    return [JSON.stringify(refs) === JSON.stringify([["marked words", line.id], ["newer words", 0]]), `picked again after a reload -> ${JSON.stringify(refs)}, the line is msg ${line.id}`];
+  });
+
+  await step("× registering", async () => { // C3 has heard of it, but its answer comes late
+    await load("1");
+    const before = stored().length;
+    let late = "", asked = 0;
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/files", requestStage: "Response" }] });
+    const stop = browser.onEvent(({ method, params, sessionId }) => {
+      if (method !== "Fetch.requestPaused" || sessionId !== session) return;
+      if (asked++ === 0) late = params.requestId; else send("Fetch.continueRequest", { requestId: params.requestId }).catch(() => {});
+    });
+    const file = makeFile("Late.mp4", 21 * MIB);
+    await pick(file);
+    await click("#chat-send");
+    await until(async () => late, "C3 to hear of it");
+    await drop("Late.mp4");
+    await pick(file);
+    await click("#chat-send");
+    const waiting = await untilRow((row) => row.name.includes("Late.mp4"), "the row of the second pick");
+    await sleep(1000);
+    const askedMeanwhile = asked;
+    await send("Fetch.continueRequest", { requestId: late });
+    const { isIntact } = await delivered("Late.mp4");
+    stop();
+    await send("Fetch.disable");
+    await until(async () => stored().length === before, "C3 to hold nothing of it");
+    return [askedMeanwhile === 1 && waiting.foot === "getting ready" && isIntact && (await fileActs("Late.mp4")).length === 1 && await notes() === 0, `× before C3 answered, picked again: "${waiting.foot}", then once and intact ${isIntact}`];
+  });
+
   await step("plain HTTP", async () => { // neither locks nor hashes
     const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(Navigator.prototype, "locks", { get() {} }); Object.defineProperty(Crypto.prototype, "subtle", { get() {} });` });
     await load("1");
@@ -473,6 +539,7 @@ try {
     await until(async () => stored().length === before + 1, "C3 to drop the old half");
     network.rate = 0;
     const { isIntact } = await delivered("Plain.mp4");
+    await until(async () => stored().length === before, "C3 to hold nothing of it");
     await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     return [left.foot === "Not finished. Choose the same file again to send it." && isIntact, `"${left.foot}"; it starts over, and C3 drops the old half; intact ${isIntact}`];
   });

@@ -108,7 +108,7 @@ a { color: var(--accent); font-weight: 650; }
   function removeFile(file) {
     file.row.remove();
     if (files.includes(file)) files.splice(files.indexOf(file), 1);
-    uploader.remove(file);
+    uploader.remove(file, file.state === 'failed' && isUnderWay(file)); // the same file sent again has the same id
   }
 
   // ---- one selection ----
