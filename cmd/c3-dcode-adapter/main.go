@@ -491,10 +491,10 @@ func (a *adapter) handleInbound(ctx context.Context, msg *ipc.InboundMsg) {
 	text := a.originTag(&msg.Inbound) + renderInjectedPrompt(msg)
 	if err := a.injectPrompt(ctx, text); err != nil {
 		// Landing NOT confirmed → do NOT ack. The message stays queued as
-		// backlog (recoverable via fetch_queue). Log the full content so it is
-		// not invisible (Claude adapter D4 rule).
+		// backlog (recoverable via fetch_queue). Log the content so it is not
+		// invisible.
 		log.Printf("inject FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — CONTENT: %s",
-			kind, msg.Inbound.MessageID, err, inboundContentSummary(&msg.Inbound))
+			kind, msg.Inbound.MessageID, err, adaptercore.InboundContentSummary(&msg.Inbound))
 		return
 	}
 	log.Printf("injected kind=%s message_id=%d covered=%d pending=%d",
@@ -1532,32 +1532,6 @@ func renderInjectedPrompt(msg *ipc.InboundMsg) string {
 		b.WriteString(fmt.Sprintf("\n(%d pending — call `fetch_queue`)", msg.Pending))
 	}
 	return b.String()
-}
-
-// inboundContentSummary renders a one-line, content-bearing summary for the
-// inject-FAIL log path — the message is otherwise lost from view, so content
-// (not just metadata) is logged for recoverability (Claude adapter D4 rule).
-func inboundContentSummary(in *c3types.Inbound) string {
-	var parts []string
-	switch {
-	case in.Sender.Username != "":
-		parts = append(parts, "from=@"+in.Sender.Username)
-	case in.Sender.UserID != 0:
-		parts = append(parts, fmt.Sprintf("from=uid=%d", in.Sender.UserID))
-	}
-	if in.Text != "" {
-		parts = append(parts, fmt.Sprintf("text=%q", in.Text))
-	}
-	for _, att := range in.Attachments {
-		parts = append(parts, fmt.Sprintf("attach=%s/%d", att.Kind, att.Size))
-	}
-	if in.IsEvent() {
-		parts = append(parts, fmt.Sprintf("event=%s", in.Kind))
-	}
-	if len(parts) == 0 {
-		return "(no content)"
-	}
-	return strings.Join(parts, " ")
 }
 
 func toolErrorResult(msg string) *mcp.CallToolResult {

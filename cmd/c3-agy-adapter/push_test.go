@@ -846,3 +846,13 @@ func TestPushControl_StatusAndStartupRaceWarning(t *testing.T) {
 		t.Fatalf("register after PreInvocation = %+v, want OK=true PreInvSeen=true Warning empty", regResp2)
 	}
 }
+
+// The log keeps what was in a dropped message, but never a whole paste.
+func TestDroppedPushIsLoggedInPart(t *testing.T) {
+	logs := captureProtoLog(t)
+	a := &adapter{pushCh: make(chan pushRequest)} // nobody reads it: full
+	a.enqueueInboundPush(nil, ipc.InboundMsg{Inbound: c3types.Inbound{MessageID: 7, Text: strings.Repeat("x", 5000)}})
+	if n := strings.Count(logs.String(), "x"); n < 100 || n > 300 {
+		t.Fatalf("log keeps %d of 5000 characters: %s", n, logs)
+	}
+}

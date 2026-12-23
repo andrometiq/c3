@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -502,5 +504,19 @@ func TestAnotherWindowsOnlySocketIsRefused(t *testing.T) {
 	}
 	if own := listen(os.Getppid()); resolveEventSocketPath() != own {
 		t.Fatalf("bound %q, want the parent's socket %q", resolveEventSocketPath(), own)
+	}
+}
+
+// The log keeps what was in a message that did not land, but never a whole paste.
+func TestFailedInjectIsLoggedInPart(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	a := newAdapter()
+	a.eventPath = filepath.Join(t.TempDir(), "nobody-listens.sock")
+	a.handleInbound(context.Background(), &ipc.InboundMsg{Inbound: c3types.Inbound{MessageID: 7, Text: strings.Repeat("x", 5000)}})
+	if n := strings.Count(logs.String(), "x"); n < 100 || n > 300 {
+		t.Fatalf("log keeps %d of 5000 characters: %s", n, logs.String())
 	}
 }

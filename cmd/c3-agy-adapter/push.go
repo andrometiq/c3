@@ -764,7 +764,7 @@ func (a *adapter) enqueueInboundPush(conn *ipc.Conn, msg ipc.InboundMsg) {
 		// dropped line in the broker's FIFO durable queue.
 		a.pushBlocked.Store(true)
 		log.Printf("agy: push queue full — dropped kind=%s message_id=%d (stays queued for fetch_queue) CONTENT: %s",
-			inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, inboundContentSummary(&msg.Inbound))
+			inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, adaptercore.InboundContentSummary(&msg.Inbound))
 	}
 }
 
@@ -1130,7 +1130,7 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 		a.recordLiveReceiptOutcome("", receiptObservation{}, false)
 		a.pushBlocked.Store(true)
 		log.Printf("agy: push FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — CONTENT: %s",
-			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, err, inboundContentSummary(&req.msg.Inbound))
+			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, err, adaptercore.InboundContentSummary(&req.msg.Inbound))
 		return
 	}
 
@@ -1139,7 +1139,7 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 	if !shown {
 		a.pushBlocked.Store(true)
 		log.Printf("agy: push NOT SHOWN kind=%s message_id=%d: the hook wrote it but agy recorded no such step — NOT acked, stays queued — CONTENT: %s",
-			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, inboundContentSummary(&req.msg.Inbound))
+			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, adaptercore.InboundContentSummary(&req.msg.Inbound))
 		return
 	}
 	log.Printf("agy: pushed kind=%s message_id=%d covered=%d pending=%d conv=%s via=%s receipt=%s",
@@ -1308,29 +1308,6 @@ func renderPushedInbound(msg *ipc.InboundMsg) string {
 		fmt.Fprintf(&b, "\n(%d pending — call `fetch_queue`)", msg.Pending)
 	}
 	return b.String()
-}
-
-func inboundContentSummary(in *c3types.Inbound) string {
-	var parts []string
-	switch {
-	case in.Sender.Username != "":
-		parts = append(parts, "from=@"+in.Sender.Username)
-	case in.Sender.UserID != 0:
-		parts = append(parts, fmt.Sprintf("from=uid=%d", in.Sender.UserID))
-	}
-	if in.Text != "" {
-		parts = append(parts, fmt.Sprintf("text=%q", in.Text))
-	}
-	for _, att := range in.Attachments {
-		parts = append(parts, fmt.Sprintf("attach=%s/%d", att.Kind, att.Size))
-	}
-	if in.IsEvent() {
-		parts = append(parts, fmt.Sprintf("event=%s", in.Kind))
-	}
-	if len(parts) == 0 {
-		return "(no content)"
-	}
-	return strings.Join(parts, " ")
 }
 
 // ---------------------------------------------------------------------------
