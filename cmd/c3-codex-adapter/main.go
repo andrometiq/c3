@@ -36,8 +36,8 @@
 //	                            source of this session's identity (recover.go)
 //	C3_CODEX_THREAD_ID          optional operator pin: names this session's Codex
 //	                            thread for BOTH the forwarder and session
-//	                            recovery, and is the escape hatch when the
-//	                            app-server's loaded-thread list is ambiguous
+//	                            recovery, and is the escape hatch when Codex
+//	                            can't say which thread runs this adapter
 //	C3_CODEX_ALLOW_MANUAL_FORWARD  debug bypass for split-brain guard
 //
 // MCP wire layer: github.com/modelcontextprotocol/go-sdk (v1.6.0+).
@@ -1269,12 +1269,18 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 	}
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    adapterName,
-		Version: adapterVersion,
+		Version: markedVersion, // how the adapter recognises its own thread (recover.go)
 	}, opts)
 
 	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			a.dispatched.Store(true)
+			if recovered := a.learnThreadID(req); recovered != nil {
+				select {
+				case <-recovered:
+				case <-ctx.Done():
+				}
+			}
 			return next(ctx, method, req)
 		}
 	})

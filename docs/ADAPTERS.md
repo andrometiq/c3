@@ -1187,10 +1187,14 @@ The visible TUI talks to the app-server over WebSocket; the app-server runs MCP 
 
 If you write a new adapter, check how your CLI handles MCP servers under any equivalent "remote/embedded" mode before assuming the TUI is where MCP lives. Get this wrong and you'll have an adapter that runs in the foreground but has none of the environment it needs.
 
-Recovery pins the thread once. If startup resolution fails, explicit attach is
-allowed with a pull-only notice; live delivery refuses to rediscover a recipient.
-A restart with `C3_CODEX_THREAD_ID`, or successful resolution on broker reconnect,
-can establish the pin. Per-route origin tags are captured when input is enqueued.
+Codex runs one adapter process per thread. Recovery pins the thread once, and only
+when Codex itself names this process: the thread's adapter shows the random mark
+from this process's MCP `version`, or a tool call carries the thread in
+`_meta.threadId`. A list with one loaded thread is not a name. A tool call that
+arrives after the 60-second startup search gave up starts recovery again; Codex
+before 0.159 is never asked, so there only the tool call or `C3_CODEX_THREAD_ID`
+counts. Without an identity, explicit attach is allowed with a pull-only notice,
+and live delivery refuses to look for a recipient. Per-route origin tags are captured when input is enqueued.
 
 Detach forgets released routes in both the visible route set and reconnect
 replay. A targeted detach preserves the remaining routes and output and updates

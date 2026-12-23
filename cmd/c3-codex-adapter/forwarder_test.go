@@ -38,8 +38,6 @@ func TestForwardInboundToCodexAppServerQueuesInput(t *testing.T) {
 			method, _ := msg["method"].(string)
 			result := map[string]any{}
 			switch method {
-			case "thread/loaded/list":
-				result["data"] = []string{"thread-1"}
 			case "thread/queue/add":
 				result["queuedSubmission"] = map[string]any{"id": "q-1", "clientUserMessageId": msg["params"].(map[string]any)["clientUserMessageId"]}
 			default:
@@ -62,9 +60,10 @@ func TestForwardInboundToCodexAppServerQueuesInput(t *testing.T) {
 	}
 
 	err := forwardInboundToCodexAppServer(context.Background(), &msg, codexForwardConfig{
-		WSURL:   wsURL,
-		CWD:     "/home/user/projects",
-		Timeout: time.Second,
+		WSURL:    wsURL,
+		ThreadID: "thread-1",
+		CWD:      "/home/user/projects",
+		Timeout:  time.Second,
 	})
 	if err != nil {
 		t.Fatalf("forward failed: %v", err)
@@ -76,7 +75,7 @@ func TestForwardInboundToCodexAppServerQueuesInput(t *testing.T) {
 			methods = append(methods, method)
 		}
 	}
-	wantMethods := []string{"initialize", "initialized", "thread/loaded/list", "thread/queue/add"}
+	wantMethods := []string{"initialize", "initialized", "thread/queue/add"}
 	if len(methods) != len(wantMethods) {
 		t.Fatalf("methods = %#v, want %#v", methods, wantMethods)
 	}
@@ -193,53 +192,12 @@ func TestHandleInboundForwarderOriginRouteTags(t *testing.T) {
 	}
 }
 
-func TestForwardInboundToCodexAppServerRefusesAmbiguousCWD(t *testing.T) {
-	var threadListParams map[string]any
-	upgrader := websocket.Upgrader{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Errorf("upgrade: %v", err)
-			return
-		}
-		defer c.Close()
-		for {
-			var msg map[string]any
-			if err := c.ReadJSON(&msg); err != nil {
-				return
-			}
-			id, hasID := msg["id"]
-			if !hasID {
-				continue
-			}
-			method, _ := msg["method"].(string)
-			result := map[string]any{"queuedSubmission": map[string]any{"id": "q-1", "clientUserMessageId": msg["params"].(map[string]any)["clientUserMessageId"]}}
-			switch method {
-			case "thread/loaded/list":
-				result = map[string]any{"data": []string{"thread-old", "thread-new"}}
-			case "thread/list":
-				threadListParams = msg["params"].(map[string]any)
-				result = map[string]any{"data": []map[string]any{{"id": "thread-new"}}}
-			}
-			if err := c.WriteJSON(map[string]any{"id": id, "result": result}); err != nil {
-				return
-			}
-		}
-	}))
-	defer server.Close()
-
-	wsURL := "ws" + server.URL[len("http"):]
-	err := forwardInboundToCodexAppServer(context.Background(), &c3types.Inbound{
-		Channel: "telegram",
-		ChatID:  12345678,
-		Sender:  c3types.Sender{Username: "alice"},
-		Text:    "hi",
-	}, codexForwardConfig{WSURL: wsURL, CWD: "/home/user/projects/c3", Timeout: time.Second})
-	if !errors.Is(err, errCodexThreadAmbiguous) {
-		t.Fatalf("ambiguous loaded threads must fail closed: %v", err)
-	}
-	if threadListParams != nil {
-		t.Fatal("cwd must not be used to guess a thread")
+// One loaded thread is not a name: the message goes nowhere, not to that thread.
+func TestForwardWithoutAKnownThreadIsRefused(t *testing.T) {
+	err := forwardInboundToCodexAppServer(context.Background(), &c3types.Inbound{Text: "hi"},
+		codexForwardConfig{WSURL: startFakeCodexAppServer(t), CWD: "/home/user/projects/c3", Timeout: time.Second})
+	if !errors.Is(err, errCodexIdentityUnpinned) {
+		t.Fatalf("a message with no known thread was not refused: %v", err)
 	}
 }
 

@@ -53,6 +53,9 @@ func forwardInboundToCodexAppServerWithPrefix(ctx context.Context, in *c3types.I
 	if cfg.WSURL == "" {
 		return errCodexForwardNoWS
 	}
+	if cfg.ThreadID == "" {
+		return errCodexIdentityUnpinned
+	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 15 * time.Second
 	}
@@ -71,27 +74,17 @@ func forwardInboundToCodexAppServerWithPrefix(ctx context.Context, in *c3types.I
 		return err
 	}
 
-	threadID := cfg.ThreadID
-	if threadID == "" {
-		threadID, err = client.discoverThread(ctx, cfg.CWD)
-		if err != nil {
-			return err
-		}
-	}
-	if threadID == "" {
-		return fmt.Errorf("no loaded Codex thread found")
-	}
 	// Acceptance is the acknowledgement boundary, not conversation receipt.
 	queued, err := client.request(ctx, "thread/queue/add", map[string]any{
-		"threadId":            threadID,
-		"clientUserMessageId": codexInboundMessageID(threadID, in),
+		"threadId":            cfg.ThreadID,
+		"clientUserMessageId": codexInboundMessageID(cfg.ThreadID, in),
 		"input":               []map[string]any{{"type": "text", "text": prefix + formatInboundTurnText(in), "text_elements": []any{}}},
 	})
 	if err == nil {
 		if submission, ok := queued["queuedSubmission"].(map[string]any); ok {
 			if id, ok := submission["id"].(string); ok && id != "" {
 				// Require the response to identify our queued input.
-				if submission["clientUserMessageId"] != codexInboundMessageID(threadID, in) {
+				if submission["clientUserMessageId"] != codexInboundMessageID(cfg.ThreadID, in) {
 					return errors.New("Codex queue returned a different client message identity")
 				}
 				return nil
@@ -197,25 +190,6 @@ func codexInitializeParams() map[string]any {
 			},
 		},
 	}
-}
-
-func (c *codexWSClient) discoverThread(ctx context.Context, cwd string) (string, error) {
-	loadedResp, err := c.request(ctx, "thread/loaded/list", map[string]any{"limit": 20})
-	if err != nil {
-		return "", err
-	}
-	loaded, err := loadedThreadIDs(loadedResp["data"])
-	if err != nil {
-		return "", err
-	}
-	if len(loaded) == 0 {
-		return "", nil
-	}
-	if len(loaded) == 1 {
-		return loaded[0], nil
-	}
-
-	return "", fmt.Errorf("%w: pin C3_CODEX_THREAD_ID; cwd %q does not identify a conversation", errCodexThreadAmbiguous, cwd)
 }
 
 func (c *codexWSClient) request(ctx context.Context, method string, params map[string]any) (map[string]any, error) {

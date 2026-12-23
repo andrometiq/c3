@@ -15,12 +15,13 @@ package main
 //
 // The identity used here is Codex's own: the THREAD id. It is a UUIDv7 that
 // names the rollout file the conversation lives in, so it survives `codex
-// resume` across days, and the app-server the adapter already speaks to reports
-// which thread is loaded. Two rules govern its use:
+// resume` across days. Two rules govern its use:
 //
-//	(a) An unknown identity must never match another unknown identity. If the
-//	    thread cannot be determined UNAMBIGUOUSLY, this file recovers NOTHING
-//	    and says so in the log. There is no "best guess" branch.
+//	(a) The adapter never picks a thread; it recognises itself. Codex runs one
+//	    adapter process per thread, so a thread is ours only when Codex says so:
+//	    the thread's adapter shows this process's mark, or a tool call Codex
+//	    sent to this process names it. A list with one entry is not a name.
+//	    Until then this file recovers NOTHING and says so in the log.
 //	(b) Identity is settled before anything that depends on it is answered —
 //	    toolAttach waits on identitySettled before it sends an attach.
 //
@@ -30,15 +31,20 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -51,13 +57,21 @@ const (
 
 	// recoverIdentityTimeout bounds ONE app-server round trip while resolving the
 	// thread id. Deliberately short: the app-server is a loopback process this
-	// session's own launcher started moments ago, so a slow answer means
-	// something is wrong — and an attach blocks on this resolution (rule (b)),
-	// so it must not be able to hang a tool call.
+	// session's own launcher started, and a slow answer is asked for again.
 	recoverIdentityTimeout = 3 * time.Second
 )
 
+// markedVersion is the version this process announces over MCP. Its random mark
+// tells apart the adapters one app-server runs; it is no secret and grants
+// nothing.
+var markedVersion = adapterVersion + "+" + rand.Text()[:16]
+
 var (
+	// recoverResolveBudget is how long the adapter keeps asking which thread is
+	// its own. A tool call settles it sooner, or later. A var so tests can
+	// shorten it.
+	recoverResolveBudget = 60 * time.Second
+
 	// recoverSettleTimeout is the bare-attach patience budget. An explicit
 	// attach may keep waiting for the already-bounded recovery attempt; a bare
 	// attach refuses at this point because its answer depends on identity.
@@ -71,13 +85,12 @@ var (
 	// supported way to run — it just cannot have a session identity.
 	errCodexNoAppServer = errors.New("no Codex app-server configured (C3_CODEX_APP_SERVER_WS unset) — run Codex through the c3 launcher for session recovery")
 
-	// errCodexNoLoadedThread: the app-server has no thread loaded yet. Nothing to
-	// be identified as.
-	errCodexNoLoadedThread = errors.New("the Codex app-server has no loaded thread yet")
+	// errCodexThreadNotFound: no loaded thread runs this process, so far.
+	errCodexThreadNotFound = errors.New("no loaded Codex thread says it runs this adapter")
 
-	// errCodexThreadAmbiguous: more than one loaded thread and nothing tells us
-	// which one is ours. Rule (a) — fail closed.
-	errCodexThreadAmbiguous = errors.New("the Codex app-server has more than one loaded thread and nothing identifies this adapter's own")
+	// errCodexTooOld: this Codex ignores serverName in mcpServerStatus/list, so
+	// asking could start every configured MCP server again.
+	errCodexTooOld = errors.New("this Codex can't say which adapter a thread runs (that needs 0.159 or later)")
 
 	// errCodexLoadedListUnreadable: the loaded-thread list contained an entry
 	// that is not a thread id the app-server named (a null, an object, a number,
@@ -89,21 +102,13 @@ var (
 // resolveCodexThreadID answers "which Codex thread is this adapter's session?"
 // and returns an error rather than a guess whenever it cannot.
 //
-// Source of truth is the app-server's `thread/loaded/list`, which is the set of
-// threads live on THIS session's app-server. Since a launcher never adopts a
-// running app-server (cmd/codex — every launch gets its own port), that set is
-// the session's own thread, plus any transient sub-agent threads Codex has
-// spawned under it. Verified against a live app-server: a session with one
-// conversation reports exactly one id, and the id matches the rollout filename
-// under the Codex home, so it is stable across a resume.
-//
-// Recovery and delivery both refuse ambiguous loaded-thread lists. Delivery
-// subsequently uses this cached identity, so another loaded thread cannot
-// redirect an existing claim. Never infer a conversation from its cwd.
+// It asks the app-server which loaded thread runs this process. Codex starts the
+// adapter before it lists the thread, and before it has read the adapter's
+// version, so "none yet" is the usual first answer: it asks again until ctx ends.
 //
 // C3_CODEX_THREAD_ID (already the forwarder's pin) is honoured first: an
 // operator naming the thread is a KNOWN identity, not a guess, and it is the
-// escape hatch when the loaded list is genuinely ambiguous. A blank or
+// escape hatch when Codex can't name the thread. A blank or
 // whitespace-only value names nothing and is treated as unset — otherwise every
 // session that exported it the same empty way would share one identity, which is
 // the very thing rule (a) forbids.
@@ -117,6 +122,31 @@ func resolveCodexThreadID(ctx context.Context, cfg codexForwardConfig) (string, 
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = recoverIdentityTimeout
 	}
+	for wait := 100 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+		id, err := askForOwnThread(ctx, cfg)
+		var gone *net.OpError
+		switch {
+		case ctx.Err() != nil:
+			return "", errCodexThreadNotFound
+		case id != "", errors.Is(err, errCodexTooOld), errors.Is(err, errCodexLoadedListUnreadable),
+			errors.As(err, &gone) && gone.Op == "dial":
+			return id, err
+		case err != nil:
+			log.Printf("recover-session: asking Codex again: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return "", errCodexThreadNotFound
+		case <-time.After(wait):
+		}
+	}
+}
+
+// askForOwnThread asks once which loaded thread runs an adapter with this
+// process's mark; "" means none does yet. It dials each time, because one answer
+// that comes too late (another thread's adapter still starting) ends a
+// connection's use.
+func askForOwnThread(ctx context.Context, cfg codexForwardConfig) (string, error) {
 	dialer := websocket.Dialer{HandshakeTimeout: cfg.Timeout}
 	conn, _, err := dialer.DialContext(ctx, cfg.WSURL, nil)
 	if err != nil {
@@ -124,14 +154,18 @@ func resolveCodexThreadID(ctx context.Context, cfg codexForwardConfig) (string, 
 	}
 	defer conn.Close()
 
-	client := &codexWSClient{conn: conn, timeout: cfg.Timeout}
-	if _, err := client.request(ctx, "initialize", codexInitializeParams()); err != nil {
+	c := &codexWSClient{conn: conn, timeout: cfg.Timeout}
+	hello, err := c.request(ctx, "initialize", codexInitializeParams())
+	if err != nil {
 		return "", err
 	}
-	if err := client.notify("initialized", nil); err != nil {
+	if !codexNamesThreadAdapters(hello["userAgent"]) {
+		return "", errCodexTooOld
+	}
+	if err := c.notify("initialized", nil); err != nil {
 		return "", err
 	}
-	resp, err := client.request(ctx, "thread/loaded/list", map[string]any{"limit": 20})
+	resp, err := c.request(ctx, "thread/loaded/list", map[string]any{})
 	if err != nil {
 		return "", err
 	}
@@ -139,14 +173,43 @@ func resolveCodexThreadID(ctx context.Context, cfg codexForwardConfig) (string, 
 	if err != nil {
 		return "", err
 	}
-	switch len(loaded) {
-	case 1:
-		return loaded[0], nil
-	case 0:
-		return "", errCodexNoLoadedThread
-	default:
-		return "", fmt.Errorf("%w (loaded: %s)", errCodexThreadAmbiguous, strings.Join(loaded, ", "))
+	for _, id := range loaded {
+		resp, err := c.request(ctx, "mcpServerStatus/list", map[string]any{
+			"threadId": id, "serverName": adapterName, "detail": "toolsAndAuthOnly",
+		})
+		var refused *codexRPCError
+		if errors.As(err, &refused) {
+			continue // unloaded since it was listed
+		}
+		if err != nil {
+			return "", err
+		}
+		servers, _ := resp["data"].([]any)
+		for _, server := range servers {
+			status, _ := server.(map[string]any)
+			info, _ := status["serverInfo"].(map[string]any)
+			if status["name"] == adapterName && info["version"] == markedVersion {
+				return id, nil
+			}
+		}
 	}
+	return "", nil
+}
+
+var codexUserAgentVersion = regexp.MustCompile(`^[^/]*/(\d+)\.(\d+)\.`)
+
+// codexNamesThreadAdapters reports whether the Codex behind this `initialize`
+// userAgent honours serverName in mcpServerStatus/list. An unreadable version
+// counts as too old.
+func codexNamesThreadAdapters(userAgent any) bool {
+	text, _ := userAgent.(string)
+	version := codexUserAgentVersion.FindStringSubmatch(text)
+	if version == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(version[1])
+	minor, _ := strconv.Atoi(version[2])
+	return major > 0 || minor >= 159
 }
 
 // loadedThreadIDs reads the identity candidates out of a `thread/loaded/list`
@@ -195,6 +258,7 @@ func loadedThreadIDs(data any) ([]string, error) {
 type sessionRecoverEpoch struct {
 	conn    *ipc.Conn
 	gate    chan struct{}
+	parent  context.Context // ctx's parent, for a later attempt on the same conn
 	ctx     context.Context
 	cancel  context.CancelFunc
 	started bool // guarded by adapter.rcmu
@@ -203,6 +267,11 @@ type sessionRecoverEpoch struct {
 
 func (e *sessionRecoverEpoch) settle() {
 	e.settled.Do(func() { close(e.gate) })
+}
+
+func newSessionRecoverEpoch(parent context.Context, conn *ipc.Conn) *sessionRecoverEpoch {
+	ctx, cancel := context.WithCancel(parent)
+	return &sessionRecoverEpoch{conn: conn, gate: make(chan struct{}), parent: parent, ctx: ctx, cancel: cancel}
 }
 
 // prepareSessionRecoverForConn creates the open recovery epoch for conn. The
@@ -217,10 +286,7 @@ func (a *adapter) prepareSessionRecoverForConn(ctx context.Context, conn *ipc.Co
 		a.rcmu.Unlock()
 		return current
 	}
-	epochCtx, cancel := context.WithCancel(ctx)
-	epoch := &sessionRecoverEpoch{
-		conn: conn, gate: make(chan struct{}), ctx: epochCtx, cancel: cancel,
-	}
+	epoch := newSessionRecoverEpoch(ctx, conn)
 	old := a.recoverEpoch
 	a.recoverEpoch = epoch
 	a.rcmu.Unlock()
@@ -295,21 +361,71 @@ func (a *adapter) startSessionRecover(epoch *sessionRecoverEpoch) {
 	cfg := codexForwardConfigFromEnv()
 	cfg.Timeout = recoverIdentityTimeout
 	sid, err := a.stableSessionID(epoch.ctx, cfg)
-	if err != nil {
-		// Loud, and specific about the consequence: this is the branch where C3
-		// chooses to do nothing rather than bind a topic it is not sure of.
-		log.Printf("recover-session: NOT recovering — %v. This Codex session starts UNATTACHED; call `attach` to choose a topic (or set C3_CODEX_THREAD_ID to name this session's thread). C3 never guesses: an identity it cannot determine must not match another session's.", err)
-		return
-	}
-	// Resolution can outlive a broker connection. Do not let a superseded
-	// goroutine install a response waiter or write on behalf of the new epoch.
+	// Resolution can outlive a broker connection, or be overtaken by a tool call.
+	// Do not let a superseded goroutine install a response waiter or write on
+	// behalf of the new epoch.
 	a.rcmu.Lock()
 	current := a.recoverEpoch == epoch
 	a.rcmu.Unlock()
 	if !current {
 		return
 	}
+	if err != nil {
+		// Loud, and specific about the consequence: this is the branch where C3
+		// chooses to do nothing rather than bind a topic it is not sure of.
+		log.Printf("recover-session: NOT recovering — %v. This Codex session stays UNATTACHED until a C3 tool call names its thread (or set C3_CODEX_THREAD_ID). C3 never guesses: an identity it cannot determine must not match another session's.", err)
+		return
+	}
 	a.fireRecover(epoch.ctx, epoch.conn, sid, cfg.CWD)
+}
+
+// learnThreadID takes the thread id Codex stamps on every tool call: the exact
+// thread, with no question asked. When it is the first answer, recovery starts
+// over on this connection, whether the startup question is still open or has
+// ended without one, and the returned gate opens once the topic is back.
+func (a *adapter) learnThreadID(req mcp.Request) <-chan struct{} {
+	call, ok := req.(*mcp.CallToolRequest)
+	if !ok || codexForwardConfigFromEnv().ThreadID != "" {
+		return nil
+	}
+	id, _ := call.Params.Meta["threadId"].(string)
+	if !codexThreadUUID.MatchString(id) {
+		return nil
+	}
+	// rcmu is held from learning the id to replacing the epoch, so the replaced
+	// one can't see the id and still think it is current.
+	a.rcmu.Lock()
+	defer a.rcmu.Unlock()
+	if !a.adoptThreadID(id) {
+		return nil
+	}
+	log.Printf("recover-session: thread=%s named by a tool call", id)
+	old := a.recoverEpoch
+	if old == nil || !old.started {
+		return nil // the connection's own recovery is still to start, and will use the id
+	}
+	epoch := newSessionRecoverEpoch(old.parent, old.conn)
+	epoch.started = true
+	a.recoverEpoch = epoch
+	old.cancel()
+	old.settle()
+	go a.startSessionRecover(epoch)
+	return epoch.gate
+}
+
+// adoptThreadID records this session's thread and reports whether it was the
+// first answer. A later one never replaces it.
+func (a *adapter) adoptThreadID(id string) bool {
+	a.tidmu.Lock()
+	first := a.threadID == ""
+	if first {
+		a.threadID = id
+	}
+	a.tidmu.Unlock()
+	if first && codexForwardingAllowed() {
+		go a.publishCodexRenderRoute()
+	}
+	return first
 }
 
 // stableSessionID returns this session's Codex thread id, resolving it from the
@@ -323,25 +439,16 @@ func (a *adapter) stableSessionID(ctx context.Context, cfg codexForwardConfig) (
 	if cached != "" {
 		return cached, nil
 	}
-	// Whole-resolution budget: dial + initialize + list, each already capped at
-	// cfg.Timeout. An attach waits on this, so it is bounded rather than trusting
-	// the per-call deadlines to compose.
-	ictx, cancel := context.WithTimeout(ctx, 3*recoverIdentityTimeout)
+	ictx, cancel := context.WithTimeout(ctx, recoverResolveBudget)
 	defer cancel()
 	id, err := resolveCodexThreadID(ictx, cfg)
 	if err != nil {
 		return "", err
 	}
+	a.adoptThreadID(id)
 	a.tidmu.Lock()
-	if a.threadID == "" {
-		a.threadID = id
-	}
-	id = a.threadID
-	a.tidmu.Unlock()
-	if codexForwardingAllowed() {
-		go a.publishCodexRenderRoute()
-	}
-	return id, nil
+	defer a.tidmu.Unlock()
+	return a.threadID, nil
 }
 
 // Delivery uses the same identity already registered with the broker. A second

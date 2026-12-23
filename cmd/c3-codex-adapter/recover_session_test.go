@@ -5,14 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -30,45 +27,23 @@ import (
 // the ambiguity refusal, the response dispatch, the attach gate) fails one of
 // them.
 
-// fakeCodexAppServer stands up an app-server that reports `loaded` from
-// thread/loaded/list. When gate is non-nil the answer is withheld until gate is
-// closed, which lets a test hold this session's identity unresolved on purpose.
+// fakeCodexAppServer reports `loaded` from every thread/loaded/list. A lone
+// thread runs this adapter; of several, none does. When gate is non-nil the
+// answer is withheld until gate is closed, which lets a test hold this session's
+// identity unresolved on purpose.
 //
 // loaded is []any, not []string, so a test can report what a real app-server
 // could actually put on the wire — a null, an object — and not just the
 // well-formed case the adapter hopes for.
 func fakeCodexAppServer(t *testing.T, gate <-chan struct{}, loaded []any) string {
 	t.Helper()
-	upgrader := websocket.Upgrader{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
+	server := &scriptedAppServer{lists: [][]any{loaded}, gate: gate}
+	if len(loaded) == 1 {
+		if own, ok := loaded[0].(string); ok {
+			server.adapters = map[string]string{own: markedVersion}
 		}
-		defer c.Close()
-		for {
-			var msg map[string]any
-			if err := c.ReadJSON(&msg); err != nil {
-				return
-			}
-			id, hasID := msg["id"]
-			if !hasID {
-				continue
-			}
-			result := map[string]any{"ok": true}
-			if method, _ := msg["method"].(string); method == "thread/loaded/list" {
-				if gate != nil {
-					<-gate
-				}
-				result = map[string]any{"data": loaded}
-			}
-			if err := c.WriteJSON(map[string]any{"id": id, "result": result}); err != nil {
-				return
-			}
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return "ws" + srv.URL[len("http"):]
+	}
+	return server.start(t)
 }
 
 // recoverTestAdapter wires an adapter to a fake app-server and a piped broker,
@@ -179,10 +154,9 @@ func TestSessionRecover_RegistersThisSessionsCodexThreadID(t *testing.T) {
 
 // RULE (a). Codex runs one adapter per THREAD — including transient sub-agent
 // threads — so an adapter can find several threads loaded on its app-server with
-// nothing marking which one it was spawned for. Picking one (the forwarder's
-// delivery-path fallback does exactly that: forwarder.go discoverThread returns
-// loaded[0]) would bind this session to another session's topic and drain its
-// queue. The only safe answer is to recover nothing.
+// none of them showing this adapter's mark (yet). Picking one would bind this
+// session to another session's topic and drain its queue. The only safe answer
+// is to recover nothing.
 func TestSessionRecover_RefusesToGuessWhenSeveralThreadsAreLoaded(t *testing.T) {
 	ws := fakeCodexAppServer(t, nil, []any{"thread-a", "thread-b"})
 	a, broker, ctx := recoverTestAdapter(t, ws)
@@ -321,7 +295,7 @@ func TestLoadedThreadIDs_AGarbledListIsReportedAsGarbledNotAsEmpty(t *testing.T)
 // share it.
 func TestResolveCodexThreadID_ABlankOperatorPinIsNotAnIdentity(t *testing.T) {
 	ws := fakeCodexAppServer(t, nil, []any{"thread-a", "thread-b"})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
 	got, err := resolveCodexThreadID(ctx, codexForwardConfig{WSURL: ws, ThreadID: "   ", Timeout: 3 * time.Second})

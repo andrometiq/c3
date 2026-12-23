@@ -25,13 +25,24 @@ Restart the adapter after upgrading an unsupported app-server.
 
 ## Identity, acknowledgement, and recovery
 
-Startup recovery resolves and caches the conversation identity. Multiple loaded
-threads are refused; cwd is not a recipient selector. An explicit
-`C3_CODEX_THREAD_ID` supplies the pin. If startup resolution fails, explicit
-attachment remains possible, but live delivery stays pull-only until identity
-is pinned. Attach and failure notices explain this. Restart with an explicit pin,
-or let a later broker reconnect retry startup resolution. Delivery itself never
-rediscovers an unpinned conversation for each message.
+Codex runs one adapter process per conversation (thread), and the adapter never
+picks a thread: it recognises itself. It announces a random mark in its MCP
+version and asks the app-server, for up to 60 seconds, which loaded thread runs
+the adapter with that mark (`mcpServerStatus/list`). Neither the only loaded
+thread nor the cwd is an answer. Every tool call also carries its exact thread
+(`_meta.threadId`), so the first one settles the identity whether that search is
+still running or has given up, and recovery runs before the call itself. The
+identity is then cached for the life of the process.
+
+So a conversation gets its topic back however it was resumed: `codex resume` at
+once, `/resume` inside Codex at its first C3 tool call, because Codex starts a
+second conversation's adapter only then. A topic stays with its conversation on
+`/new`; it does not follow the window.
+
+Codex before 0.159 can't say which adapter a thread runs. There only a tool call
+or an explicit `C3_CODEX_THREAD_ID` names the thread. The pin always wins. Until
+the identity is known, live delivery stays pull-only, and attach and failure
+notices say so. Delivery never looks for a conversation itself.
 
 WebSocket delivery requires a nonempty queued submission ID and a matching
 returned client message identity. Retry identity depends on recipient

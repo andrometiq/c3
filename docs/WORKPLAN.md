@@ -96,13 +96,20 @@ after it.
 
 - Branch `board/sheet-guard-wip`: superseded by the finished sheet-button guard
   (`scripts/board/check-sheet.mjs`); delete it.
-- Codex resume delivery: on a resumed Codex TUI, `resolveCodexThreadID`
-  (`cmd/c3-codex-adapter/recover.go`) can't tell the short-lived empty startup thread from the
-  resumed one, so it caches the wrong thread id or treats the two as ambiguous and falls back to
-  pull-only. A September branch fixed it by asking `thread/read` and filtering by history, but as
-  written it broke brand-new sessions (a fresh thread with no turns never qualifies, so the 9 s
-  budget runs out). Rebuild it against current Codex resume behaviour, with a test for a fresh
-  session and one for a resumed one.
+- ~~A resumed Codex conversation often doesn't get its topic back~~: fixed. Codex starts the adapter
+  before it lists the thread, so the one question at startup lost that race about half the time, and
+  after `/resume`, `/new` or `/fork` inside Codex the old thread stays loaded, so "exactly one loaded
+  thread" never held (there is no empty startup thread any more). The adapter now recognises its own
+  thread (`docs/CODEX-NATIVE-QUEUE.md`). Left, all in the launcher (`cmd/codex`):
+  - `codex resume` with `-s`, `-a` or `--dangerously-bypass-approvals-and-sandbox` doesn't start: Codex
+    refuses permission flags on a remote resume. Say so plainly.
+  - C3's own tools ask for approval in the terminal, once per tool.
+  - The app-server listens on loopback without a token.
+  - `migrate-nfs-db` is missing from the pass-through commands, and `-a`, `--env` and
+    `--local-provider` from the options that take a value.
+  - After `/new`, the refusal for a topic the old conversation still holds should say that it may be
+    in the same Codex window.
+  - Not checked: a resume with a real account.
 - The Grok cross-CLI rig (September) and a narrower guest-DM branch (November) were dropped; the
   guest work is item 0 now.
 - ~~Antigravity started from inside another Antigravity's shell inherits that session's
