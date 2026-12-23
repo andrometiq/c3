@@ -94,6 +94,9 @@ type boardLogEntry struct {
 	// went back to it. It is only here: an older broker, which reads a log line
 	// with fields it doesn't know, refuses a board.json with one.
 	BackTo int64 `json:"back_to,omitempty"`
+	// Told is the version of the owner's return that an act's line told the
+	// session of (putBackLine), so a page answering the act may replace it.
+	Told int64 `json:"told,omitempty"`
 	// A voice act's part of a longer recording (0 for a whole one), whether
 	// more parts follow it, and the shell's id for the recording, if any.
 	// C3's voice_ended line carries the part it ended after as Segment.
@@ -174,6 +177,9 @@ func loadBoard(directory, name string, logger stateLogger) (*boardState, error) 
 	}
 	if err := board.finishPublish(directory); err != nil {
 		logger.Logf("board: %q starts at page %d: %v", name, board.record.Rev, err)
+	}
+	if board.putBack != nil && board.putBack.rev != board.record.Rev {
+		board.putBack = nil // an older broker published over it unlogged, or its file is gone
 	}
 	return board, nil
 }

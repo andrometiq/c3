@@ -281,7 +281,7 @@ func TestBoardAttachBindsTheBoardToTheCallingSession(t *testing.T) {
 	for _, want := range []string{board.Link, `reply channel="board:plan"`, "[board plan · <part> · msg N]", "Approved your message M", "never their word for a push", testStarterHTML,
 		"and no text, only a short caption saying what changed (it names that version in the page's history): a reply with text and a file splits, and reply_to rides only the first part",
 		`reply_to set to the approve line's own id, the N in its "[board plan · <part> · msg N]" header, not the M it approves`,
-		`"[board plan] The owner put the page back to version V (now version W)…" under a line is C3's`} {
+		`"[board plan] The owner put the page back to version V (as version W)…" under a line is C3's`} {
 		if !strings.Contains(attached.Notice, want) {
 			t.Errorf("attach notice lacks %q:\n%s", want, attached.Notice)
 		}
@@ -1471,7 +1471,7 @@ func TestVoiceRevisionInboundPreservesBoardPencilContext(t *testing.T) {
 // C3's note about a page the owner put back stays on a spoken line's transcript
 // row, which is still known as one.
 func TestVoiceRevisionKeepsTheNoteAboutAPagePutBack(t *testing.T) {
-	line := "[board site · 1 · msg 7] Voice note:\n[board site] " + channel.BoardPutBackPrefix + "4 (now version 9). Your file is out of date."
+	line := "[board site · 1 · msg 7] Voice note:\n[board site] " + channel.BoardPutBackPrefix + "4 (as version 9). Unless your file already starts from version 9 or a later one, copy …"
 	source := c3types.Inbound{Channel: channel.BoardChannelName, ChatID: 1, MessageID: 7, Text: line + "\n" + voicePendingText("voice-file-1")}
 	revision := voiceRevisionInbound(source, 7, "[Transcribed voice]: and now?")
 	if want := line + "\n[transcript update for voice message 7]\n[Transcribed voice]: and now?"; revision.Text != want {

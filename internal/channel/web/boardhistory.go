@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,7 +75,7 @@ func (board *boardState) ownWords(act boardLogEntry) string {
 // held.
 func (b *boardChannel) publishLocked(board *boardState, page []byte, entry boardLogEntry) (boardLogEntry, error) {
 	record := board.record
-	record.Rev++
+	record.Rev = max(record.Rev, board.lastRev) + 1 // the record can be behind the log (finishPublish failed)
 	record.Title = pageTitle(page, board.name)
 	entry.Dir, entry.Op, entry.Rev, entry.ID = "out", "page", record.Rev, board.nextID()
 	directory := filepath.Join(b.directory, board.name)
@@ -92,7 +93,8 @@ func (b *boardChannel) publishLocked(board *boardState, page []byte, entry board
 }
 
 // boardHistoryView is GET /board/<name>/history: the current version's number
-// and every version whose page is still stored, newest first.
+// and every version whose page is still stored, newest first. One no log line
+// names has only its number and its file's time.
 type boardHistoryView struct {
 	Rev      int64          `json:"rev"`
 	Versions []boardVersion `json:"versions"`
@@ -113,14 +115,23 @@ func (b *boardChannel) history(name string) (boardHistoryView, error) {
 	if err != nil {
 		return view, err
 	}
-	stored := make(map[string]bool, len(files))
+	stored := make(map[int64]fs.DirEntry, len(files))
 	for _, file := range files {
-		stored[file.Name()] = true
+		if rev, err := strconv.ParseInt(strings.TrimSuffix(file.Name(), ".html"), 10, 64); err == nil {
+			stored[rev] = file
+		}
 	}
 	view.Versions = slices.DeleteFunc(view.Versions, func(version boardVersion) bool {
-		return !stored[filepath.Base(boardRevisionPath(directory, version.Rev))]
+		isStored := stored[version.Rev] != nil
+		delete(stored, version.Rev)
+		return !isStored
 	})
-	slices.Reverse(view.Versions)
+	for rev, file := range stored {
+		if info, err := file.Info(); err == nil && rev <= view.Rev { // one above was never published
+			view.Versions = append(view.Versions, boardVersion{Rev: rev, At: info.ModTime().UTC()})
+		}
+	}
+	slices.SortFunc(view.Versions, func(a, b boardVersion) int { return cmp.Compare(b.Rev, a.Rev) })
 	return view, nil
 }
 
@@ -138,41 +149,46 @@ func (c *Channel) handleBoardHistory(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(view)
 }
 
-// boardPutBack is the owner's return to version backTo, made page rev by log
-// line id. The session's own file is out of date until it hears of it: on the
-// owner's next line (isNoted), or by the refusal of a page it sent unaware
-// (isRefused, forgotten at a restart, so at worst it is refused once more).
+// boardPutBack is the owner's return to version backTo, made page rev. Until a
+// page replaces it, each line of the owner's tells the session, whose own file
+// may be out of date (putBackLine), and a page that answers none of those lines
+// is refused once (isRefused, forgotten at a restart).
 type boardPutBack struct {
-	id, rev, backTo    int64
-	isNoted, isRefused bool
+	rev, backTo int64
+	isRefused   bool
 }
 
-// putBackNote tells the session of the return and what to do. b.mu held.
+// putBackNote tells the session of the return and what to do, in words that
+// stay true read late or twice. b.mu held.
 func (b *boardChannel) putBackNote(board *boardState) string {
-	return fmt.Sprintf("%s%d (now version %d). Your file is out of date: copy %s over it before you change anything.", channel.BoardPutBackPrefix,
-		board.putBack.backTo, board.putBack.rev, boardRevisionPath(filepath.Join(b.directory, board.name), board.putBack.rev))
+	back := board.putBack
+	return fmt.Sprintf("%s%d (as version %d). Unless your file already starts from version %d or a later one, copy %s over it before you change anything.",
+		channel.BoardPutBackPrefix, back.backTo, back.rev, back.rev, boardRevisionPath(filepath.Join(b.directory, board.name), back.rev))
 }
 
-// putBackLine is that note as the last line of the owner's next act, or "". It
-// opens as only C3's lines may (couldForgeBoardLine), so no text sent on the
+// putBackLine is that note as the last line of an act of the owner's, and the
+// return it tells of, for the act's log line; "" and 0 with no return to tell.
+// It opens as only C3's lines may (couldForgeBoardLine), so no text sent on the
 // board passes for it, and the broker keeps it on a voice note's transcript
 // row. b.mu held.
-func (b *boardChannel) putBackLine(board *boardState) string {
-	if board.putBack == nil || board.putBack.isNoted || board.putBack.isRefused {
-		return ""
+func (b *boardChannel) putBackLine(board *boardState) (string, int64) {
+	if board.putBack == nil {
+		return "", 0
 	}
-	return "\n[board " + board.name + "] " + b.putBackNote(board)
+	return "\n[board " + board.name + "] " + b.putBackNote(board), board.putBack.rev
 }
 
 // refuseUnaware refuses, once, a page that would silently undo the owner's
-// return: one that answers no line newer than it. b.mu held.
+// return: one answering no line that told of it. b.mu held.
 func (b *boardChannel) refuseUnaware(board *boardState, replyTo int64) error {
-	if board.putBack == nil || board.putBack.isRefused || replyTo > board.putBack.id {
+	if board.putBack == nil || board.putBack.isRefused {
+		return nil
+	}
+	if answered, _ := board.entry(replyTo); answered.Told == board.putBack.rev {
 		return nil
 	}
 	board.putBack.isRefused = true
-	return fmt.Errorf("board: page not taken. %s Then make your change again, if the owner still wants it, and send the file; "+
-		"if yours already starts from that version, send it as it is. C3 takes the next page you send", b.putBackNote(board))
+	return fmt.Errorf("board: page not taken. %s Then make your change again, if the owner still wants it, and send the page again", b.putBackNote(board))
 }
 
 // restore puts version rev back on top as a new version, for the viewer named

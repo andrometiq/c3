@@ -114,16 +114,17 @@ The owner can put any stored version of the page back (`POST /board/<name>/resto
 the next version, logged as an ordinary `page` line with `back_to`, so every open tab updates as for any
 page and going back again is the undo. Nothing is erased, and what was said, approved or tapped stays in
 the log. Only C3's shell and the owner's sign-in can do it, never the page. The session is told without a
-turn of its own, on the owner's next line:
+turn of its own, on each line of the owner's until a page replaces the return (a line the page's script
+sent tells nothing):
 
 ```text
 [board plan · 1.5 · msg 434] make it blue
-[board plan] The owner put the page back to version 4 (now version 9). Your file is out of date: copy …/pages/9.html over it before you change anything.
+[board plan] The owner put the page back to version 4 (as version 9). Unless your file already starts from version 9 or a later one, copy …/pages/9.html over it before you change anything.
 ```
 
-A page the session sent before it could know (its `reply_to` is no line newer than the return) is
-refused once, as the `reply` call's error with the same words; the next page is taken, whatever it
-answers. After a broker restart it can be refused once more.
+A page is taken over the return when its `reply_to` is one of those lines. Any other is refused once, as
+the `reply` call's error with the same words, since the session may not know; sent again, it is taken.
+After a broker restart it can be refused once more.
 
 ## Boards for service clients
 
@@ -157,7 +158,7 @@ it must take the page the error names as its new start, or send its page again t
 | `GET /board/<name>` | the shell: the page's frame filling the window, C3's status circle over its top-right corner, and C3's chat sheet when a part's chat is open |
 | `GET /board/<name>/state` | title, rev, frame capability, viewer, live, holder, waiting, closed, last 500 log entries |
 | `GET /board/<name>/page?cap=…` | the page with the SDK inlined; `&rev=N&raw=1` gives a stored revision as `text/plain`; a `rev=N` answer is `private, no-cache` with an ETag (it hashes the page's bytes, the inlined one's the SDK's too, so an upgrade shows at once and a recreated board never matches an old copy) |
-| `GET /board/<name>/history` | `{rev, versions}`: every page version whose file is stored, newest first, past the 500 log entries. A version has `rev`, `at`, the start of the agent's `caption`, the `reply_to` it answered and, when the owner went back, the version it copies as `back_to`. One that answered an act on the board also has the act's `op`, `part`, `from_page` and the start of its `words` (for an approval, the approved button's label) |
+| `GET /board/<name>/history` | `{rev, versions}`: every page version whose file is stored, newest first, past the 500 log entries. One whose log line is missing or unreadable has only `rev` and its file's time as `at`. Any other has `rev`, `at`, the start of the agent's `caption`, the `reply_to` it answered and, when the owner went back, the version it copies as `back_to`. One that answered an act on the board also has the act's `op`, `part`, `from_page` and the start of its `words` (for an approval, the approved button's label) |
 | `POST /board/<name>/restore` | `{rev, from}`: the owner goes [back](#going-back) to version `rev` while looking at version `from`, the current one (same origin, an open board, counted with the owner's acts); 200 `{rev}`, the new version's number (a retry: the same), 404 when `rev` is not stored, 409 `conflict` when the page changed since |
 | `GET /board/<name>/events` | SSE `message`, `edit`, `reaction`, `action`, `page`, `status`, `notice`, and `media` (`{id, mime}`: a Magic Pencil crop was stored for entry `id`); `id:` is the log seq, `Last-Event-ID` replays after it |
 | `POST /board/<name>/act` | `{client_id, op, …}`, op `comment`, `approve`, `tap`, `react` or `pencil` (a [selection](#magic-link-and-the-magic-pencil)); or a voice act (below); 202 `{id}` |
@@ -555,7 +556,7 @@ can still be heard.
 directories 0700, files 0600: `capability.key` (the cap key) and per board `board.json` (number,
 owner, title, rev, closed), `pages/<rev>.html` (every version, none is ever deleted; `rev` picks the served one) and
 `log.jsonl` (append-only: seq, at, dir, id, op, part, text, ref, reply_to, from, for voice
-segment, has_more, recording, status, for a page rev and back_to, for a file name, mime, size, and for a pencil act selection), and
+segment, has_more, recording, status, for a page rev and back_to, for an act whose line told of a return told, for a file name, mime, size, and for a pencil act selection), and
 `media-index.json` (entry id to the picture `/media/<id>` serves: a pencil crop or an image the owner sent; an entry
 goes when its file is pruned or its line leaves the kept log, and the index decides `has_media`). Held
 actions sit in the broker's queue. Files the owner sends, and pencil crops, are `board-files/<id>` under the web state directory (the id from their
@@ -565,7 +566,9 @@ holds the id. The upload streams into a temporary file there, which is renamed i
 chat's: `voice/` under the web state directory, the newest 200 kept for both. Spoken replies' audio
 is kept in memory only; **Read replies aloud** and the read marks are the browser's, in the shell origin's storage. An unreadable `board.json` stops the board channel from starting.
 A page is published by its log line, written after its file and before `board.json`: a start that finds a
-logged version `board.json` doesn't name yet finishes it.
+logged version `board.json` doesn't name yet finishes it. An older release keeps only the last five: after a
+rollback to v0.5.2 or before, each page it sends deletes the version five back, for good, and it doesn't
+know of returns. If `board.json` was behind the log, it also writes its next page over the logged one.
 
 ## The authenticated HTTPS front
 

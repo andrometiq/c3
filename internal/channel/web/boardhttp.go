@@ -1155,6 +1155,7 @@ var (
 // boardInbound is acceptInbound's route for one board: its own records (never
 // persisted with web's), id counter, C3-drawn line and log.
 func (c *Channel) boardInbound(host channel.Host, name string, number int64, act boardAct) inboundRoute {
+	var told int64 // the return the line told of, for its log line
 	return inboundRoute{
 		host: host, channel: channel.BoardChannelName, chatID: number,
 		records: c.boardClientMessages, persist: func(string) {},
@@ -1165,7 +1166,14 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 		},
 		line: func(inbound *c3types.Inbound) {
 			inbound.Text = boardLine(name, act, inbound.MessageID)
-			_ = c.board.withBoard(number, func(board *boardState) error { inbound.Text += c.board.putBackLine(board); return nil })
+			if !act.FromPage {
+				_ = c.board.withBoard(number, func(board *boardState) error {
+					var note string
+					note, told = c.board.putBackLine(board)
+					inbound.Text += note
+					return nil
+				})
+			}
 			if act.Ref > 0 {
 				inbound.ReplyTo = &c3types.ReplyContext{MessageID: act.Ref}
 			}
@@ -1190,7 +1198,7 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 		echo: func(inbound *c3types.Inbound, _ string) {
 			entry := boardLogEntry{Dir: "in", ID: inbound.MessageID, Op: act.Op, Part: act.Part, Text: act.logText(), Ref: act.Ref, From: inbound.Sender.Username,
 				Segment: act.Segment, HasMore: act.HasMore, Recording: act.Recording, Status: act.Unsent, FromPage: act.FromPage,
-				Name: act.Name, MIME: act.MIME, Size: act.Size}
+				Name: act.Name, MIME: act.MIME, Size: act.Size, Told: told}
 			hasRasterMedia := act.Op == "file" && act.FileID != "" && isBoardRasterImageMIME(act.SniffedMIME)
 			if hasRasterMedia {
 				entry.HasMedia = true

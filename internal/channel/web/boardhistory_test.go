@@ -207,8 +207,8 @@ func commentText(t *testing.T, c *Channel, host *fakeBoardHost, cookie *http.Coo
 }
 
 func putBackText(c *Channel, backTo, rev int64) string {
-	return fmt.Sprintf("The owner put the page back to version %d (now version %d). Your file is out of date: copy %s over it before you change anything.",
-		backTo, rev, boardRevisionPath(filepath.Join(c.board.directory, "plan"), rev))
+	return fmt.Sprintf("The owner put the page back to version %d (as version %d). Unless your file already starts from version %d or a later one, copy %s over it before you change anything.",
+		backTo, rev, rev, boardRevisionPath(filepath.Join(c.board.directory, "plan"), rev))
 }
 
 // Going back puts the old page on top as a new version, for every open tab, and
@@ -316,31 +316,108 @@ func TestGoingBackIsRefused(t *testing.T) {
 	}
 }
 
-// The owner's first line after going back tells the session, once, on a line
-// the owner's and the page's text can't fake.
-func TestTheOwnersNextLineTellsOfTheReturn(t *testing.T) {
-	c, host, cookie, _ := newRestoreTest(t)
-	if _, line := commentText(t, c, host, cookie, "before"); strings.Contains(line, "put the page back") {
-		t.Fatalf("line before any return %q", line)
+// Every line of the owner's after going back tells the session until a page
+// replaces the return, whichever line reaches it first, also after a restart,
+// and in words the owner's and the page's text can't fake.
+func TestEveryLineTellsOfTheReturnUntilAPageReplacesIt(t *testing.T) {
+	c, host, cookie, plan := newRestoreTest(t)
+	expect := func(what, line string, isTold bool) {
+		t.Helper()
+		if strings.HasSuffix(line, "\n[board plan] "+putBackText(c, 1, 4)) != isTold || strings.Contains(line, "put the page back") != isTold {
+			t.Fatalf("%s: line %q, want it to tell of the return: %v", what, line, isTold)
+		}
 	}
+	_, line := commentText(t, c, host, cookie, "before")
+	expect("before the return", line, false)
 	restored(t, c, cookie, 1, 3)
-	// A selection is only logged, so it tells the session nothing yet.
-	pencil := acceptedID(t, postAct(c, cookie, "plan", pencilBody("pen", "2", freeformSelection)))
-	id := acceptedID(t, postAct(c, cookie, "plan", `{"client_id":"cmd","op":"comment","part":"2","text":"make it blue","ref":`+itoa(pencil)+`}`))
+	voice := postVoice(c, cookie, "plan", nil, map[string]string{"X-Client-Id": "voice", "X-Board-Part": "1", "X-Voice-Segment": "1", "X-Voice-Unsent": "refused"})
+	acceptedID(t, voice)
 	emitted := host.emittedSnapshot()
-	lines := strings.Split(emitted[len(emitted)-1].Text, "\n")
-	if want := "[board plan] " + putBackText(c, 1, 4); len(lines) != 3 || lines[2] != want {
-		t.Fatalf("line %d after the return:\n%q\nwant its last line %q", id, lines, want)
-	}
-	if !couldForgeBoardLine(lines[2]) {
+	expect("a voice note", emitted[len(emitted)-1].Text, true)
+	pencil := acceptedID(t, postAct(c, cookie, "plan", pencilBody("pen", "2", freeformSelection)))
+	acceptedID(t, postAct(c, cookie, "plan", `{"client_id":"cmd","op":"comment","part":"2","text":"make it blue","ref":`+itoa(pencil)+`}`))
+	emitted = host.emittedSnapshot()
+	expect("a pencil command", emitted[len(emitted)-1].Text, true)
+	if lines := strings.Split(emitted[len(emitted)-1].Text, "\n"); !couldForgeBoardLine(lines[len(lines)-1]) {
 		t.Fatal("the owner's or the page's text could carry this line")
 	}
-	if _, line := commentText(t, c, host, cookie, "second"); strings.Contains(line, "put the page back") {
-		t.Fatalf("the session is told twice: %q", line)
+	c = startBoardChannelWithLogin(t, host, cookie)
+	comment, line := commentText(t, c, host, cookie, "after")
+	expect("after a restart", line, true)
+
+	// The comment can reach the session before the voice note, which waits for
+	// its transcript: the page that answers it is taken on the comment's word.
+	if err := trySendPage(t, c, plan.Number, "<title>New</title>", comment); err != nil {
+		t.Fatal(err)
 	}
-	if _, line := commentText(t, startBoardChannelWithLogin(t, host, cookie), host, cookie, "third"); strings.Contains(line, "put the page back") {
-		t.Fatalf("the session is told again after a restart: %q", line)
+	_, line = commentText(t, c, host, cookie, "replaced")
+	expect("once a page replaced the return", line, false)
+}
+
+// The page's script speaks for no one: its act neither tells the session of the
+// return nor lets a page over it, and the owner's next line still tells.
+func TestThePagesActTellsNothingOfTheReturn(t *testing.T) {
+	c, host, cookie, plan := newRestoreTest(t)
+	restored(t, c, cookie, 1, 3)
+	tap := acceptedID(t, postAct(c, cookie, "plan", `{"client_id":"tap","op":"tap","part":"1","value":"b","from_page":true}`))
+	if line := host.emittedSnapshot()[0].Text; strings.Contains(line, "put the page back") {
+		t.Fatalf("the page's own tap tells of the return: %q", line)
 	}
+	if _, line := commentText(t, c, host, cookie, "own"); !strings.Contains(line, putBackText(c, 1, 4)) {
+		t.Fatalf("the owner's line after the page's tap: %q", line)
+	}
+	if err := trySendPage(t, c, plan.Number, "<title>Stale</title>", tap); err == nil {
+		t.Fatal("a page answering the page's own tap was taken over the return")
+	}
+}
+
+// A page is taken when the line it answers told of the return it replaces,
+// whatever the order of their ids and also after a restart; a line from before
+// it, or one that told of an earlier return, doesn't count.
+func TestAPageIsTakenOnTheWordOfTheLineItAnswers(t *testing.T) {
+	t.Run("a return while a voice note uploads", func(t *testing.T) {
+		gate := t.TempDir()
+		fakeFFmpeg(t, gate)
+		c, host, cookie, plan := newRestoreTest(t)
+		responses := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			responses <- postVoice(c, cookie, "plan", []byte("audio"), map[string]string{"X-Client-Id": "voice", "X-Board-Part": "1"})
+		}()
+		waitFor(t, func() bool { _, err := os.Stat(filepath.Join(gate, "started")); return err == nil })
+		restored(t, c, cookie, 1, 3)
+		if err := os.WriteFile(filepath.Join(gate, "release"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		voice := acceptedID(t, <-responses)
+		if line := host.emittedSnapshot()[0].Text; !strings.Contains(line, putBackText(c, 1, 4)) {
+			t.Fatalf("voice line %q", line)
+		}
+		c = startBoardChannelWithLogin(t, host, cookie)
+		if err := trySendPage(t, c, plan.Number, "<title>New</title>", voice); err != nil {
+			t.Fatalf("a page answering the voice note that told of the return: %v", err)
+		}
+	})
+	t.Run("a second return", func(t *testing.T) {
+		c, host, cookie, plan := newRestoreTest(t)
+		before, _ := commentText(t, c, host, cookie, "before")
+		restored(t, c, cookie, 1, 3)
+		first, _ := commentText(t, c, host, cookie, "first")
+		restored(t, c, cookie, 2, 4)
+		second, line := commentText(t, c, host, cookie, "second")
+		if !strings.Contains(line, putBackText(c, 2, 5)) {
+			t.Fatalf("line after the second return %q", line)
+		}
+		for _, line := range []int64{before, first} {
+			c = startBoardChannelWithLogin(t, host, cookie)
+			if err := trySendPage(t, c, plan.Number, "<title>Stale</title>", line); err == nil || !strings.Contains(err.Error(), putBackText(c, 2, 5)) {
+				t.Fatalf("a page answering line %d, which told nothing of the second return: %v", line, err)
+			}
+		}
+		c = startBoardChannelWithLogin(t, host, cookie)
+		if err := trySendPage(t, c, plan.Number, "<title>New</title>", second); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // The line ending a recording whose parts stopped is one the session answers
@@ -360,48 +437,34 @@ func TestTheLineEndingARecordingTellsOfTheReturn(t *testing.T) {
 }
 
 // A page the session sent before it could know of the return is refused once,
-// with what to do; the next is taken, whatever it answers.
+// with what to do; the one sent after that is taken, whatever it answers. A line
+// queued before the refusal and read after it says when to leave the file be.
 func TestAPageUnawareOfTheReturnIsRefusedOnce(t *testing.T) {
 	c, host, cookie, plan := newRestoreTest(t)
 	asked, _ := commentText(t, c, host, cookie, "a")
 	restored(t, c, cookie, 1, 3)
+	queued, note := commentText(t, c, host, cookie, "b")
 	err := trySendPage(t, c, plan.Number, "<title>Stale</title>", asked)
-	if err == nil || !strings.Contains(err.Error(), putBackText(c, 1, 4)) || !strings.Contains(err.Error(), "C3 takes the next page you send") {
+	if err == nil || !strings.Contains(err.Error(), putBackText(c, 1, 4)) || !strings.Contains(err.Error(), "send the page again") {
 		t.Fatalf("a page over the return: %v, want it refused with what to do", err)
 	}
 	if state := boardStateOf(t, c, cookie, "plan"); state.Rev != 4 || state.Title != "V1" {
 		t.Fatalf("the refused page changed the board: %d %q", state.Rev, state.Title)
 	}
-	// The session knows now: a note would have it drop what it is changing.
-	if _, line := commentText(t, c, host, cookie, "b"); strings.Contains(line, "put the page back") {
-		t.Fatalf("told again after the refusal: %q", line)
-	}
-	if err := trySendPage(t, c, plan.Number, "<title>Mine</title>", asked); err != nil {
+	sendBoardText(t, c, plan.Number, asked, "on it") // a text is never refused
+	if err := trySendPage(t, c, plan.Number, "<title>V1 plus a</title>", asked); err != nil {
 		t.Fatalf("the page after the refusal: %v", err)
 	}
-	if err := trySendPage(t, c, plan.Number, "<title>Next</title>", 0); err != nil {
+	if !strings.Contains(note, "Unless your file already starts from version 4 or a later one, copy ") {
+		t.Fatalf("the queued line %q would have the session drop its change", note)
+	}
+	if err := trySendPage(t, c, plan.Number, "<title>V1 plus a and b</title>", queued); err != nil {
 		t.Fatalf("a page once the return is replaced: %v", err)
 	}
 	// Another return is another refusal.
 	restored(t, c, cookie, 1, 6)
 	if err := trySendPage(t, c, plan.Number, "<title>Stale</title>", 0); err == nil {
 		t.Fatal("a page over a second return was taken")
-	}
-}
-
-// A page answering a line sent after the return is taken at once: that line, or
-// one before it, told the session. Text answers are never refused.
-func TestAPageAnsweringALineAfterTheReturnIsTaken(t *testing.T) {
-	c, host, cookie, plan := newRestoreTest(t)
-	restored(t, c, cookie, 1, 3)
-	sendBoardText(t, c, plan.Number, 1, "on it")
-	commentText(t, c, host, cookie, "a")
-	later, _ := commentText(t, c, host, cookie, "b")
-	if err := trySendPage(t, c, plan.Number, "<title>New</title>", later); err != nil {
-		t.Fatalf("a page answering line %d: %v", later, err)
-	}
-	if state := boardStateOf(t, c, cookie, "plan"); state.Rev != 5 || state.Title != "New" {
-		t.Fatalf("page %d %q", state.Rev, state.Title)
 	}
 }
 
@@ -460,5 +523,140 @@ func TestAnOlderBrokerStillReadsABoardThatWentBack(t *testing.T) {
 	}
 	if len(fields) != 0 {
 		t.Fatalf("board.json has fields an older broker refuses: %v", fields)
+	}
+}
+
+func versionNumbers(view boardHistoryView) string {
+	var numbers []int64
+	for _, version := range view.Versions {
+		numbers = append(numbers, version.Rev)
+	}
+	return fmt.Sprint(numbers)
+}
+
+// changeLogLine rewrites the line of page rev in plan's log; "" drops it.
+func changeLogLine(t *testing.T, c *Channel, rev int64, replacement string) {
+	t.Helper()
+	path := filepath.Join(c.board.directory, "plan", boardLogName)
+	var lines []string
+	for _, line := range strings.SplitAfter(readFile(t, path), "\n") {
+		if strings.Contains(line, fmt.Sprintf(`"rev":%d`, rev)) {
+			line = replacement
+		}
+		lines = append(lines, line)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A stored page no log line names (an older broker died before logging it, or
+// its line is damaged) is still a version: listed by its number and its file's
+// time, never overwritten. A file above the current version was never published.
+func TestAStoredPageNoLineNamesIsStillListed(t *testing.T) {
+	for name, test := range map[string]struct {
+		rev  int64
+		line string
+	}{
+		"board.json ahead of the log": {3, ""},
+		"an unreadable line mid-log":  {2, "{\"seq\":2,\"at\":\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, host, cookie, plan := newRestoreTest(t)
+			changeLogLine(t, c, test.rev, test.line)
+			directory := filepath.Join(c.board.directory, "plan")
+			if err := storeBoardRevision(directory, 4, []byte("never published")); err != nil {
+				t.Fatal(err)
+			}
+			c = startBoardChannelWithLogin(t, host, cookie)
+			view := boardHistoryOf(t, c, cookie)
+			if view.Rev != 3 || versionNumbers(view) != "[3 2 1]" {
+				t.Fatalf("history at %d: %s, want 3 2 1", view.Rev, versionNumbers(view))
+			}
+			info, err := os.Stat(boardRevisionPath(directory, test.rev))
+			if err != nil {
+				t.Fatal(err)
+			}
+			unnamed := view.Versions[3-test.rev]
+			if !unnamed.At.Equal(info.ModTime()) {
+				t.Fatalf("version %d at %v, want its file's time %v", test.rev, unnamed.At, info.ModTime())
+			}
+			unnamed.At = time.Time{}
+			if unnamed != (boardVersion{Rev: test.rev}) {
+				t.Fatalf("version %+v, want its number and time only", unnamed)
+			}
+			sendPage(t, c, plan.Number, "<title>V4</title>", 0)
+			if view := boardHistoryOf(t, c, cookie); versionNumbers(view) != "[4 3 2 1]" {
+				t.Fatalf("history after the next page %s", versionNumbers(view))
+			}
+			if page, err := c.board.revision("plan", itoa(test.rev)); err != nil || string(page) != "<title>V"+itoa(test.rev)+"</title>" {
+				t.Fatalf("version %d now reads %q, %v", test.rev, page, err)
+			}
+		})
+	}
+}
+
+// A page published over the return by an older broker that never logged it
+// replaced the return: nothing is told or refused over it.
+func TestAReturnUnderAnUnloggedPageIsOver(t *testing.T) {
+	c, host, cookie, plan := newRestoreTest(t)
+	restored(t, c, cookie, 1, 3)
+	told, _ := commentText(t, c, host, cookie, "a")
+	sendPage(t, c, plan.Number, "<title>Replaced</title>", told)
+	changeLogLine(t, c, 5, "")
+	c = startBoardChannelWithLogin(t, host, cookie)
+	if _, line := commentText(t, c, host, cookie, "b"); strings.Contains(line, "put the page back") {
+		t.Fatalf("line under version 5 tells of version 4: %q", line)
+	}
+	if err := trySendPage(t, c, plan.Number, "<title>Next</title>", 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With board.json behind the log and its newest page unreadable, the board
+// starts at the page board.json names, and the next page still takes a number
+// no published page has.
+func TestTheNextPageNeverTakesAPublishedPagesNumber(t *testing.T) {
+	c, host, cookie, plan := newRestoreTest(t)
+	directory := filepath.Join(c.board.directory, "plan")
+	record := filepath.Join(directory, boardRecordName)
+	before := readFile(t, record)
+	sendPage(t, c, plan.Number, "<title>V4</title>", 0)
+	restored(t, c, cookie, 1, 4)
+	if err := os.WriteFile(record, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(boardRevisionPath(directory, 5)); err != nil {
+		t.Fatal(err)
+	}
+	c = startBoardChannelWithLogin(t, host, cookie)
+	if state := boardStateOf(t, c, cookie, "plan"); state.Rev != 3 {
+		t.Fatalf("starts at %d, want 3", state.Rev)
+	}
+	if err := trySendPage(t, c, plan.Number, "<title>V6</title>", 0); err != nil { // the return never came to be
+		t.Fatal(err)
+	}
+	if page, err := c.board.revision("plan", "4"); err != nil || string(page) != "<title>V4</title>" {
+		t.Fatalf("version 4 now reads %q, %v", page, err)
+	}
+	if view := boardHistoryOf(t, c, cookie); view.Rev != 6 || versionNumbers(view) != "[6 4 3 2 1]" {
+		t.Fatalf("history at %d: %s", view.Rev, versionNumbers(view))
+	}
+}
+
+// An older broker, back after board.json fell behind, gives a logged number to
+// another page: the history has the number once, for the page now stored.
+func TestAReusedNumberIsListedOnce(t *testing.T) {
+	c, host, cookie, _ := newRestoreTest(t)
+	directory := filepath.Join(c.board.directory, "plan")
+	if err := storeBoardRevision(directory, 3, []byte("<title>Other</title>")); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendBoardLog(directory, boardLogEntry{Seq: 9, At: time.Now(), Dir: "out", ID: 9, Op: "page", Text: "Other", Rev: 3}); err != nil {
+		t.Fatal(err)
+	}
+	c = startBoardChannelWithLogin(t, host, cookie)
+	if view := boardHistoryOf(t, c, cookie); versionNumbers(view) != "[3 2 1]" || view.Versions[0].Caption != "Other" {
+		t.Fatalf("history %+v, want 3 once, as the later page", view.Versions)
 	}
 }

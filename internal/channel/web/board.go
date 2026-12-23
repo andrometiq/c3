@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -76,8 +77,9 @@ type boardState struct {
 
 	isWaitingRechecked bool // a later read of the waiting count is scheduled
 
-	versions []boardVersion // every page line ever logged, oldest first
-	putBack  *boardPutBack  // set while the newest page line is the owner's return
+	versions []boardVersion // every page logged, oldest line first, each number once
+	lastRev  int64          // the highest number of them
+	putBack  *boardPutBack  // set while the current page is the owner's return
 
 	// pageActs counts, as acts does, the acts the page's script sent: a script
 	// that loops never spends the owner's own rate.
@@ -738,9 +740,11 @@ func (b *boardChannel) endRecording(number int64, key string, recording *boardRe
 		if board.record.Closed {
 			return b.appendLocked(board, entry)
 		}
+		var note string
+		note, entry.Told = b.putBackLine(board)
 		inbound = &c3types.Inbound{Channel: channel.BoardChannelName, ChatID: number, MessageID: entry.ID, Timestamp: b.web.now(),
 			Sender: c3types.Sender{UserID: b.web.operatorID, Username: recording.from}, ConvKind: c3types.ConvKindDM, Kind: c3types.InboundMessage,
-			V: c3types.InboundRecordVersion, Text: fmt.Sprintf("[board %s · %s · msg %d] %s", board.name, recording.part, entry.ID, entry.Text) + b.putBackLine(board)}
+			V: c3types.InboundRecordVersion, Text: fmt.Sprintf("[board %s · %s · msg %d] %s", board.name, recording.part, entry.ID, entry.Text) + note}
 		return nil
 	})
 	if host, _ := b.boardHost(); err == nil && inbound != nil && host != nil {
@@ -762,13 +766,14 @@ func (board *boardState) remember(entry boardLogEntry) {
 		entry.HasMedia, entry.MediaMIME = ok, ref.MIME
 	}
 	if entry.Op == "page" {
-		board.versions = append(board.versions, board.version(entry))
+		if entry.Rev <= board.lastRev { // an older broker gave the number out again; the file is this page's now
+			board.versions = slices.DeleteFunc(board.versions, func(version boardVersion) bool { return version.Rev == entry.Rev })
+		}
+		board.versions, board.lastRev = append(board.versions, board.version(entry)), max(board.lastRev, entry.Rev)
 		board.putBack = nil
 		if entry.BackTo > 0 {
-			board.putBack = &boardPutBack{id: entry.ID, rev: entry.Rev, backTo: entry.BackTo}
+			board.putBack = &boardPutBack{rev: entry.Rev, backTo: entry.BackTo}
 		}
-	} else if back := board.putBack; back != nil && entry.Dir == "in" && entry.Op != "pencil" && entry.ID > back.id {
-		back.isNoted = true // its line carried putBackLine; a pencil act is only logged
 	}
 	board.lastSeq = entry.Seq
 	board.lastID = max(board.lastID, entry.ID)

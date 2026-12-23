@@ -11,8 +11,8 @@ rulings and rationale, never private operational details.
 replaces D043's last five, and its diff history. The version list is read from
 the board's log, so it says what each version answered. Going back to a version
 copies it on top as a new one, and only the owner can. What was said and
-approved never goes back. The session hears of it on the owner's next line, and
-a page it sent before it could know is refused once.
+approved never goes back. Each line of the owner's tells the session until a page
+replaces the return, and a page that answers none of those lines is refused once.
 
 **Why:** what a diff history was wanted for is that nothing is lost and any
 version can be seen. Whole files give that at about 100 KB a page, survive a
