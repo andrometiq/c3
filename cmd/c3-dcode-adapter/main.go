@@ -169,7 +169,9 @@ func setupAdapterLog() (string, error) {
 // runtimeDir: XDG_RUNTIME_DIR if an existing dir, then /run/user/$UID,
 // then /tmp/c3-$UID) and the owning TUI pid found by walking /proc
 // ancestors. Returns "" when no ancestor's socket exists — the adapter then
-// runs pull-only.
+// runs pull-only. dcode opens its socket before it starts its MCP servers, so
+// any other socket, even the only live one, is another window's: a message sent
+// there would be typed into that window and acknowledged.
 func resolveEventSocketPath() string {
 	if p := strings.TrimSpace(os.Getenv("C3_DCODE_EVENT_SOCK")); p != "" {
 		if fi, err := os.Stat(p); err == nil && fi.Mode()&os.ModeSocket != 0 {
@@ -186,42 +188,6 @@ func resolveEventSocketPath() string {
 		if fi, err := os.Stat(p); err == nil && fi.Mode()&os.ModeSocket != 0 {
 			return p
 		}
-	}
-	// Parallel-session fallback: exactly one event socket in the directory
-	// and it belongs to a live process — bind it. Ambiguity refuses (""),
-	// matching the Grok adapter's fail-closed session resolution: injecting
-	// into the wrong TUI would ack away a durable queue line that was never
-	// seen by the user.
-	if p := uniqueLiveEventSocket(dir); p != "" {
-		log.Printf("dcode: event socket bound by unique-live-socket fallback: %s", p)
-		return p
-	}
-	return ""
-}
-
-// uniqueLiveEventSocket scans dir for live-owned events-<pid>.sock entries
-// and returns the single live candidate, or "" when there are zero or
-// several (refusal is fail-safe: the message stays in the durable queue).
-func uniqueLiveEventSocket(dir string) string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return ""
-	}
-	var candidates []string
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, "events-") || !strings.HasSuffix(name, ".sock") {
-			continue
-		}
-		pidStr := strings.TrimSuffix(strings.TrimPrefix(name, "events-"), ".sock")
-		pid, err := strconv.Atoi(pidStr)
-		if err != nil || pid <= 0 || !processAlive(pid) {
-			continue
-		}
-		candidates = append(candidates, filepath.Join(dir, name))
-	}
-	if len(candidates) == 1 {
-		return candidates[0]
 	}
 	return ""
 }
@@ -243,14 +209,6 @@ func dcodeRuntimeDir() (string, error) {
 		return canonical, nil
 	}
 	return "", fmt.Errorf("no runtime directory (XDG_RUNTIME_DIR unset and %s missing)", canonical)
-}
-
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid)) // a zombie keeps /proc/<pid>
-	return err == nil && !osutil.IsZombie(pid)
 }
 
 func ancestorPIDs(start int) []int {

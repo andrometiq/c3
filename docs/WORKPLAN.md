@@ -154,8 +154,11 @@ after it.
   - Antigravity: the owner alias names a process, not a conversation, for up to 12 h, so an adapter
     restarted under the same agy (MCP restart) while agy holds no presence lock adopts the previous
     conversation until the next learn; skip the alias when agy's fds were readable and held no lock.
-  - `cmd/c3-dcode-adapter` (`uniqueLiveEventSocket`) still falls back to "the only live socket", the
-    flaw fixed for Antigravity's push socket.
+  - ~~`cmd/c3-dcode-adapter` falls back to "the only live socket"~~, always another window's: fixed,
+    only a parent process's socket counts.
+  - Grok has the same flaw: `cmd/c3-grok-adapter/leader.go` takes the only session in the folder, then
+    the only live one, for recovery and live push. In leader mode the parent process proves nothing,
+    so find out first how Grok can name the session; removing the guess alone turns live push off.
   - Antigravity as PID 1 (a container's entrypoint): the push listener admits nobody and discovery
     skips pid 1, so live push is off there (documented in ADAPTERS.md); admit it if containers matter.
   - Antigravity tests: `TestReparentedAdapterTrustsNoOwner` passes with the reparent guard removed

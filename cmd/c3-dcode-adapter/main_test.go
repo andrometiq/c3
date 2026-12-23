@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -505,42 +506,35 @@ func TestMCPServerNameAndTools(t *testing.T) {
 	}
 }
 
-// uniqueLiveEventSocket must refuse to bind when more than one live event
-// socket exists — injecting into the wrong TUI would ack away a queue line
-// that TUI never saw — and must ignore dead-process leftovers.
-func TestResolveEventSocketAmbiguityRefuses(t *testing.T) {
-	dir := t.TempDir()
-	// One live-owned socket (ours) + one dead-pid leftover.
-	p1 := filepath.Join(dir, fmt.Sprintf("events-%d.sock", os.Getpid()))
-	p2 := filepath.Join(dir, "events-999999.sock")
-	for _, p := range []string{p1, p2} {
-		l, err := net.Listen("unix", p)
+// A message sent to another window's socket is typed into that window and
+// acknowledged, so its being the only one there doesn't make it ours.
+func TestAnotherWindowsOnlySocketIsRefused(t *testing.T) {
+	runtime := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	t.Setenv("C3_DCODE_EVENT_SOCK", "")
+	if err := os.Mkdir(filepath.Join(runtime, "deepagents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listen := func(pid int) string {
+		path := filepath.Join(runtime, "deepagents", fmt.Sprintf("events-%d.sock", pid))
+		l, err := net.Listen("unix", path)
 		if err != nil {
-			t.Fatalf("listen %s: %v", p, err)
+			t.Fatal(err)
 		}
-		defer l.Close()
+		t.Cleanup(func() { _ = l.Close() })
+		return path
 	}
-	if got := uniqueLiveEventSocket(dir); got != p1 {
-		t.Fatalf("uniqueLiveEventSocket = %q, want unique live socket %q", got, p1)
+	otherWindow := exec.Command("sleep", "60")
+	if err := otherWindow.Start(); err != nil {
+		t.Skipf("cannot start another process: %v", err)
 	}
+	t.Cleanup(func() { _ = otherWindow.Process.Kill(); _ = otherWindow.Wait() })
 
-	// A second LIVE owner → ambiguity must refuse.
-	proc, err := os.StartProcess("/bin/sleep", []string{"/bin/sleep", "10"}, &os.ProcAttr{})
-	if err != nil {
-		t.Skipf("cannot spawn helper process: %v", err)
+	listen(otherWindow.Process.Pid)
+	if got := resolveEventSocketPath(); got != "" {
+		t.Fatalf("bound another window's socket %q", got)
 	}
-	defer func() {
-		_ = proc.Kill()
-		_, _ = proc.Wait()
-	}()
-	p3 := filepath.Join(dir, fmt.Sprintf("events-%d.sock", proc.Pid))
-	l3, err := net.Listen("unix", p3)
-	if err != nil {
-		t.Fatalf("listen third: %v", err)
-	}
-	defer l3.Close()
-
-	if got := uniqueLiveEventSocket(dir); got != "" {
-		t.Fatalf("ambiguous live sockets resolved to %q — must refuse", got)
+	if own := listen(os.Getppid()); resolveEventSocketPath() != own {
+		t.Fatalf("bound %q, want the parent's socket %q", resolveEventSocketPath(), own)
 	}
 }
