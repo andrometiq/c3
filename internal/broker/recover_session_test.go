@@ -26,12 +26,9 @@ func recoverViaPeer(t *testing.T, b *Broker, cwd, stableID string) (*ipc.Conn, f
 	if err := peer.WriteJSON(ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: stableID, CWD: cwd}); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := peer.ReadFrame()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A waiting message may be delivered before the answer to the resume.
 	var resp ipc.RecoverSessionResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := json.Unmarshal(readOp(t, peer, ipc.OpRecoverSessionResult), &resp); err != nil {
 		t.Fatal(err)
 	}
 	return peer, done, resp

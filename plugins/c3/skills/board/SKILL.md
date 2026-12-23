@@ -93,6 +93,27 @@ The page API (C3 inlines it as the page's first script, as `window.c3`):
   already has a play button on each answer. `c3.keep(value)` (JSON, at most 64 KiB) returns
   as `ready.kept` after a frame reload (not after the owner reloads the browser tab).
 
+### Options, screens and a canvas
+
+Two tested pages are in `samples/` in this skill's own folder (its base directory). Read the one that
+fits and write yours from it: `samples/options.html` for options to choose between, `samples/screens.html`
+for the screens of a flow, with a canvas to zoom.
+
+- On a phone show one option or screen at a time at full width: side by side is for a wide screen.
+- Options: A, B, C switch in place at the same scroll, so the difference shows. **Choose** calls
+  `c3.chat` with `choices: ["Keep A", …]`. Never take the choice with a button that calls `c3.tap`: it
+  arrives marked as the page's, not the owner's word. Then keep the chosen one and remove the rest.
+- Give each option and screen its own part address. On `c3.on("reveal")` bring out the one that part
+  is in and return `true`, or an unread reply points at something hidden.
+- States of one screen (loading, empty, error) are not options: a small switch labelled as a demo
+  control, and no Choose.
+- Screens: a sideways swipe is enough for most flows. Add the canvas only when the map itself is the
+  point (many screens with arrows, a system drawing). It opens with everything in view.
+- On the canvas: `touch-action: none` there only, never on the page; a drag's closing click must not
+  open a chat; the zoom goes on an element outside the parts; keep the view with `c3.keep`. Leave page
+  around it: while the Magic Pencil is out two fingers scroll the page, so the owner zooms first, then draws.
+- C3's circle covers the page's top right 44 px and its toolbar the last 70 px: keep both clear.
+
 ## 3. Publish and share
 
 - Send the page: `reply channel="board:<name>" text="" media=[{kind: "file", path: "<absolute

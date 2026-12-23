@@ -186,7 +186,7 @@ alone (`go test ./internal/broker -run '^Name$' -count=5`) before suspecting the
   Save its output to a file and grep for `FAIL`: the output is long.
 - Board and web chat browser checks run the real Go routes against headless Chromium with a fake
   microphone, nobody in the loop: `node scripts/board/check-voice.mjs .`,
-  `node scripts/board/check-speak.mjs .`, `node scripts/board/check-webchat.mjs .`, `node scripts/board/check-pencil.mjs .`, `node scripts/board/check-live.mjs .`, `node scripts/board/check-magic-link.mjs .`, `node scripts/board/check-upload.mjs .` from the repository
+  `node scripts/board/check-speak.mjs .`, `node scripts/board/check-webchat.mjs .`, `node scripts/board/check-pencil.mjs .`, `node scripts/board/check-live.mjs .`, `node scripts/board/check-magic-link.mjs .`, `node scripts/board/check-upload.mjs .`, `node scripts/board/check-samples.mjs .` from the repository
   root (Node 20+, Chromium or `$CHROMIUM`, ffmpeg). Add `--shots <dir>` for screenshots. They start
   `TestBoardBrowserHarness` / `TestWebChatBrowserHarness` / `TestUploadBrowserHarness`, which serve the routes with a fake agent.
 - Building in a git worktree: `GOFLAGS=-buildvcs=false` (the build stamps VCS data and fails in some

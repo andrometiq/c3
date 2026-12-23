@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Booking a repair</title>
+<!--
+  Sample: the screens of a flow. They open one by one, swiped sideways, which is enough for most flows.
+  "Map" lays the same screens out with arrows on a canvas to pan and zoom. Keep it only when how the screens connect is
+  the point; otherwise remove the view buttons, the "map" styles and the second script.
+  The buttons drawn inside a screen are plain spans: a tap on a real button would go to it and open no chat.
+-->
+<style>
+  :root { --ink: #1f2328; --muted: #59636e; --paper: #fff; --card: #f6f8fa; --line: #d1d9e0; --accent: #0b57d0; --on-accent: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #e6edf3; --muted: #9da7b1; --paper: #0d1117; --card: #151b23; --line: #3d444d; --accent: #8ab4f8; --on-accent: #0d1117; } }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1300px; margin: 0 auto; padding: 16px 16px 90px; } /* C3's toolbar floats over the last 70px */
+  h1 { margin: 0 44px 4px 0; font-size: 24px; line-height: 1.25; } /* and its circle over the top right corner */
+  h2 { margin: 0 0 8px; font-size: 19px; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  button { min-width: 48px; min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font: inherit; cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--paper); font-weight: 600; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+
+  /* One by one */
+  .stage { overflow-x: auto; scroll-snap-type: x mandatory; }
+  .world { display: flex; gap: 16px; width: max-content; padding: 4px; }
+  .screen { width: 290px; scroll-snap-align: center; }
+  .arrow, .zoom { display: none; }
+
+  /* Map: the canvas takes every finger that lands on it, so it leaves page around it to scroll by */
+  .stage.is-map { height: 60vh; overflow: clip; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; border: 1px solid var(--line); border-radius: 14px; }
+  .is-map .world { display: grid; grid-template-areas: "problem right day" ". . down" "booked left check"; gap: 12px 20px; padding: 24px; transform-origin: 0 0; }
+  .is-map .arrow { display: grid; place-items: center; font-size: 56px; line-height: 1; }
+  .is-map h2 { font-size: 30px; }
+  .is-map [data-talk] { display: none; } /* too small to hit on a map: a tap on the screen does the same */
+  #map[aria-pressed="true"] ~ .zoom { display: block; }
+
+  .phone { box-sizing: border-box; min-height: 330px; margin-bottom: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 24px; background: var(--card); }
+  .field, .go { display: block; margin-top: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+  .go { border-color: var(--accent); background: var(--accent); color: var(--on-accent); text-align: center; font-weight: 600; }
+
+  .demo { display: flex; flex-wrap: wrap; gap: 0 20px; margin: 16px 0 0; padding: 4px 14px; border: 1px dashed var(--muted); border-radius: 10px; }
+  .demo label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+  .demo input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+  .if-full, body:has(#full:checked) .if-free { display: none; }
+  body:has(#full:checked) .if-full { display: block; }
+</style>
+</head>
+<body>
+<main>
+  <header data-c3-part="flow">
+    <h1>Booking a repair</h1>
+    <p>Four screens, in the order a customer meets them. Tap one to talk about it.</p>
+  </header>
+
+  <div class="bar" role="group" aria-label="View">
+    <button type="button" id="one-by-one" aria-pressed="true">One by one</button>
+    <button type="button" id="map" aria-pressed="false">Map</button>
+    <div class="zoom">
+      <button type="button" id="further" aria-label="Zoom out">−</button>
+      <button type="button" id="closer" aria-label="Zoom in">+</button>
+      <button type="button" id="all">See all</button>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="world">
+      <section class="screen" data-c3-part="screen:problem" style="grid-area: problem">
+        <h2>1. The problem</h2>
+        <div class="phone">
+          <b>What needs fixing?</b>
+          <span class="field">Washing machine</span>
+          <span class="field">It leaks when it spins</span>
+          <span class="field">Add a photo</span>
+          <span class="go">Next</span>
+        </div>
+        <button type="button" data-talk>Talk about 1</button>
+      </section>
+      <span class="arrow" style="grid-area: right" aria-hidden="true">→</span>
+      <section class="screen" data-c3-part="screen:day" style="grid-area: day">
+        <h2>2. The day</h2>
+        <div class="phone">
+          <b>When can we come?</b>
+          <div class="if-free">
+            <span class="field">Tuesday morning</span>
+            <span class="field">Tuesday afternoon</span>
+            <span class="field">Friday morning</span>
+            <span class="go">Next</span>
+          </div>
+          <div class="if-full">
+            <p>Nothing is free in the next two weeks.</p>
+            <span class="go">Tell me when a day opens</span>
+          </div>
+        </div>
+        <button type="button" data-talk>Talk about 2</button>
+      </section>
+      <span class="arrow" style="grid-area: down" aria-hidden="true">↓</span>
+      <section class="screen" data-c3-part="screen:check" style="grid-area: check">
+        <h2>3. The check</h2>
+        <div class="phone">
+          <b>Is this right?</b>
+          <span class="field">Washing machine, leaks</span>
+          <span class="field">Tuesday morning</span>
+          <span class="field">Visit fee 40, repair extra</span>
+          <span class="go">Book it</span>
+        </div>
+        <button type="button" data-talk>Talk about 3</button>
+      </section>
+      <span class="arrow" style="grid-area: left" aria-hidden="true">←</span>
+      <section class="screen" data-c3-part="screen:booked" style="grid-area: booked">
+        <h2>4. Booked</h2>
+        <div class="phone">
+          <b>See you on Tuesday</b>
+          <p>We come between 8 and 12, and call half an hour before.</p>
+          <span class="field">Change the day</span>
+          <span class="field">Cancel the visit</span>
+        </div>
+        <button type="button" data-talk>Talk about 4</button>
+      </section>
+    </div>
+  </div>
+
+  <fieldset class="demo">
+    <legend>Demo control: screen 2 when</legend>
+    <label><input type="radio" name="day" id="free" checked> days are free</label>
+    <label><input type="radio" name="day" id="full"> nothing is free</label>
+  </fieldset>
+</main>
+
+<script>
+const screenAt = (part) => document.querySelector(`.screen[data-c3-part="${CSS.escape(part)}"]`);
+let bringOut = (screen) => screen.scrollIntoView({ block: "nearest", inline: "center" });
+
+document.addEventListener("click", (event) => {
+  const screen = event.target.closest("[data-talk]")?.closest(".screen"); // the keyboard's way to what a tap on a screen does
+  if (screen) c3.chat(screen.dataset.c3Part, { title: screen.querySelector("h2").textContent });
+});
+document.addEventListener("change", () => bringOut(screenAt("screen:day")));
+
+// The owner opened an unread reply: bring out the screen it is about, which may be off to the side.
+c3.on("reveal", ({ part }) => {
+  if (!screenAt(part)) return false;
+  bringOut(screenAt(part));
+  return true;
+});
+</script>
+
+<script>
+// The map. The zoom sits on .world, outside the parts, so a changed screen is swapped in without moving the view.
+const stage = document.querySelector(".stage");
+const world = document.querySelector(".world");
+const swipeTo = bringOut;
+const fingers = new Map(); // pointer id -> where it is on the stage
+let view = null; // {x, y, zoom} on the map, null one by one
+let travelled = 0; // how far this press has moved
+
+function setView(next) {
+  view = next;
+  stage.classList.toggle("is-map", view !== null);
+  world.style.transform = view ? `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` : "";
+  document.getElementById("map").setAttribute("aria-pressed", view !== null);
+  document.getElementById("one-by-one").setAttribute("aria-pressed", view === null);
+}
+function seeAll() {
+  setView({ x: 0, y: 0, zoom: 1 }); // laid out as the map first, to measure it
+  const zoom = Math.min(stage.clientWidth / world.offsetWidth, stage.clientHeight / world.offsetHeight);
+  setView({ x: (stage.clientWidth - world.offsetWidth * zoom) / 2, y: (stage.clientHeight - world.offsetHeight * zoom) / 2, zoom });
+}
+/** Zooms by factor and leaves what is at x, y where it is. */
+function zoomAt(x, y, factor) {
+  const zoom = Math.min(3, Math.max(0.15, view.zoom * factor));
+  setView({ x: x - (x - view.x) * zoom / view.zoom, y: y - (y - view.y) * zoom / view.zoom, zoom });
+}
+const zoomMiddle = (factor) => zoomAt(stage.clientWidth / 2, stage.clientHeight / 2, factor);
+const keepView = () => c3.keep(view); // back after a reload of the page, as when you change a script
+
+const presses = {
+  "map": seeAll, "all": seeAll, "one-by-one": () => setView(null), "closer": () => zoomMiddle(1.4), "further": () => zoomMiddle(1 / 1.4),
+};
+for (const [id, press] of Object.entries(presses)) document.getElementById(id).addEventListener("click", () => { press(); keepView(); });
+
+const spotOf = (event) => {
+  const box = stage.getBoundingClientRect();
+  return { x: event.clientX - box.x, y: event.clientY - box.y };
+};
+stage.addEventListener("pointerdown", (event) => {
+  if (!view) return;
+  if (!fingers.size) travelled = 0;
+  fingers.set(event.pointerId, spotOf(event));
+});
+addEventListener("pointermove", (event) => {
+  const from = fingers.get(event.pointerId);
+  if (!from) return;
+  const to = spotOf(event);
+  const other = [...fingers].find(([id]) => id !== event.pointerId)?.[1];
+  fingers.set(event.pointerId, to);
+  travelled += Math.hypot(to.x - from.x, to.y - from.y);
+  if (other) {
+    const apart = (spot) => Math.hypot(spot.x - other.x, spot.y - other.y) || 1;
+    zoomAt((to.x + other.x) / 2, (to.y + other.y) / 2, apart(to) / apart(from));
+  } else {
+    setView({ ...view, x: view.x + to.x - from.x, y: view.y + to.y - from.y });
+  }
+});
+for (const type of ["pointerup", "pointercancel"]) addEventListener(type, (event) => { if (fingers.delete(event.pointerId)) keepView(); });
+stage.addEventListener("wheel", (event) => {
+  if (!view) return;
+  event.preventDefault();
+  const { x, y } = spotOf(event);
+  zoomAt(x, y, Math.exp(-event.deltaY / 300));
+  keepView();
+}, { passive: false });
+stage.addEventListener("click", (event) => { if (view && travelled > 8) event.preventDefault(); }); // a drag's end is no tap: c3.threads() skips it
+
+bringOut = (screen) => {
+  if (!view) return swipeTo(screen);
+  seeAll();
+  stage.scrollIntoView({ block: "nearest" });
+};
+c3.ready.then(({ kept }) => { if (kept) setView(kept); });
+</script>
+<script>c3.threads();</script>
+</body>
+</html>

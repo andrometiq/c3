@@ -100,15 +100,14 @@ the agent in.
   - **Partial updates:** the agent sends only the changed piece (a part's new content, a patch)
     instead of the whole page, so heavy pages (images, video) don't make every change a full
     resend and a full compare in the browser.
-  - **A zoomable canvas and slideshow** for screens: pinch or wheel zoom, pan, and step through
-    screens one by one.
   - **Annotation:** circling a region is built (the Magic Pencil, D047). Still to come: tapping an
     exact spot, and a cropped image of the region for the agent.
   - **Point states beyond decided:** open, closed, deferred (and others the agent names), shown on
     the point and in the list.
-  - **Sample representations** the board skill can point to: a scroll-through list of points
-    (each with its illustration and its own discussion), playable screens and flows for
-    non-technical readers, and the narrated diagram for architecture and workflows.
+  - **More sample pages** in the board skill, beside options and screens with a zoomable canvas (D049):
+    a scroll-through list of points (each with its illustration and its own discussion), and the narrated
+    diagram for architecture and workflows. If agents still get options wrong with the samples, a small
+    `c3.options()` helper comes next.
 - **Collaborative boards:** a few teammates on one board, each signed in as themselves: who is present,
   every message named by its author, points opened and resolved together, and the owner deciding who may type.
 - **Sign-in for any C3 user, for boards and the web chat** (the gate for taking them out of preview; v0.5.0

@@ -263,6 +263,17 @@ func TestBoardRulesNameTheCropAsPageData(t *testing.T) {
 	}
 }
 
+// An agent that never loads the board skill still learns to take a choice in
+// the owner's own name, and one that has the skill's samples to start from them.
+func TestBoardRulesSayHowToOfferOptions(t *testing.T) {
+	notice := boardAttachNotice(channel.Board{Name: "plan", Link: "https://example.test/board/plan"}, false, "")
+	for _, want := range []string{"take the owner's pick through c3.chat's choices, never a button that calls c3.tap", "if your board skill has a samples folder, copy from it"} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("board rules lack %q:\n%s", want, notice)
+		}
+	}
+}
+
 func TestBoardAttachBindsTheBoardToTheCallingSession(t *testing.T) {
 	b, telegram, _, boards := newBoardBroker(t)
 	peer, stub, _ := connectSession(t, b, 101, boardCWD, boardSession)

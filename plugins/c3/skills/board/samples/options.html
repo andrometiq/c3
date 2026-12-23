@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Three ways to list the day</title>
+<!--
+  Sample: options the owner chooses between. On a phone one shows at a time and A, B, C swap it in place, at the same
+  scroll; on a wide screen they stand side by side.
+  Each option is its own part. A new idea gets the next letter and address (option:d), never an old one.
+  Once the owner has chosen, keep that section and remove the others, the bar and the header's data-choose.
+-->
+<style>
+  :root { --ink: #1f2328; --muted: #59636e; --paper: #fff; --card: #f6f8fa; --line: #d1d9e0; --accent: #0b57d0; --on-accent: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #e6edf3; --muted: #9da7b1; --paper: #0d1117; --card: #151b23; --line: #3d444d; --accent: #8ab4f8; --on-accent: #0d1117; } }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1160px; margin: 0 auto; padding: 16px 16px 90px; } /* C3's toolbar floats over the last 70px */
+  h1 { margin: 0 44px 4px 0; font-size: 24px; line-height: 1.25; } /* and its circle over the top right corner */
+  h2 { margin: 0 0 4px; font-size: 19px; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  button { min-width: 48px; min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font: inherit; cursor: pointer; }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--paper); font-weight: 600; }
+  .main-button { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+
+  .bar { position: sticky; top: 0; z-index: 1; display: flex; gap: 8px; padding: 10px 44px 10px 0; background: var(--paper); }
+  .options { display: grid; gap: 16px; }
+  .option { box-sizing: border-box; padding: 14px; border: 1px solid var(--line); border-radius: 14px; scroll-margin-top: 70px; }
+  @media (max-width: 899px) {
+    .option { grid-area: 1 / 1; } /* all in one place, so swapping never moves the scroll */
+    .option.is-away { visibility: hidden; }
+  }
+  @media (min-width: 900px) {
+    .options { grid-template-columns: repeat(3, 1fr); }
+    .bar [data-show] { display: none; }
+  }
+
+  .design { margin: 12px 0; padding: 14px; border-radius: 12px; background: var(--card); }
+  .design h3 { margin: 12px 0 0; font-size: 16px; }
+  .design h3:first-child { margin-top: 0; }
+  .visit { padding: 8px 0; border-top: 1px solid var(--line); }
+  .next { margin-bottom: 12px; padding: 14px; border: 2px solid var(--accent); border-radius: 10px; background: var(--paper); font-size: 19px; }
+</style>
+</head>
+<body>
+<main>
+  <header data-c3-part="choice" data-choose>
+    <h1>How should the day's visits be listed?</h1>
+    <p>The same four visits, listed three ways. I would take C: on the road, only the next stop matters.</p>
+    <p class="muted">Tap a design to talk about it.</p>
+  </header>
+
+  <div class="bar" role="group" aria-label="Options">
+    <button type="button" data-show="option:a" aria-pressed="true">A</button>
+    <button type="button" data-show="option:b" aria-pressed="false">B</button>
+    <button type="button" data-show="option:c" aria-pressed="false">C</button>
+    <button type="button" class="main-button" data-choose>Choose</button>
+  </div>
+
+  <div class="options">
+    <section class="option" data-c3-part="option:a">
+      <h2>A. By time</h2>
+      <p class="muted">Shows the whole day at a glance. Hides that two visits are on one street.</p>
+      <div class="design">
+        <h3>Today</h3>
+        <div class="visit"><b>9:00</b> 12 Mill Lane<br>Boiler check</div>
+        <div class="visit"><b>10:30</b> 4 Station Road<br>Leaking tap</div>
+        <div class="visit"><b>13:00</b> 31 Park Street<br>New radiator</div>
+        <div class="visit"><b>15:15</b> 8 Mill Lane<br>Boiler check</div>
+      </div>
+      <button type="button" data-talk>Talk about A</button>
+    </section>
+
+    <section class="option" data-c3-part="option:b">
+      <h2>B. By street</h2>
+      <p class="muted">Shows which visits to join up. The times are out of order.</p>
+      <div class="design">
+        <h3>Mill Lane</h3>
+        <div class="visit"><b>9:00</b> No. 12, boiler check</div>
+        <div class="visit"><b>15:15</b> No. 8, boiler check</div>
+        <h3>Park Street</h3>
+        <div class="visit"><b>13:00</b> No. 31, new radiator</div>
+        <h3>Station Road</h3>
+        <div class="visit"><b>10:30</b> No. 4, leaking tap</div>
+      </div>
+      <button type="button" data-talk>Talk about B</button>
+    </section>
+
+    <section class="option" data-c3-part="option:c">
+      <h2>C. Next one first</h2>
+      <p class="muted">Can be read at arm's length. The rest of the day is small.</p>
+      <div class="design">
+        <div class="next"><b>Next: 10:30</b><br>4 Station Road<br>Leaking tap</div>
+        <h3>Later</h3>
+        <div class="visit"><b>13:00</b> 31 Park Street</div>
+        <div class="visit"><b>15:15</b> 8 Mill Lane</div>
+      </div>
+      <button type="button" data-talk>Talk about C</button>
+    </section>
+  </div>
+</main>
+<script>
+const optionAt = (part) => document.querySelector(`.option[data-c3-part="${CSS.escape(part)}"]`);
+let shown = "option:a";
+
+function show(part) {
+  const option = optionAt(part) ?? document.querySelector(".option");
+  shown = option.dataset.c3Part;
+  for (const other of document.querySelectorAll(".option")) other.classList.toggle("is-away", other !== option);
+  for (const tab of document.querySelectorAll("[data-show]")) tab.setAttribute("aria-pressed", tab.dataset.show === shown);
+}
+
+document.addEventListener("click", (event) => {
+  const tab = event.target.closest("[data-show]");
+  const talk = event.target.closest("[data-talk]"); // the keyboard's way to what a tap on the design does
+  if (tab) {
+    show(tab.dataset.show);
+    c3.keep(shown);
+  } else if (talk) {
+    const option = talk.closest(".option");
+    c3.chat(option.dataset.c3Part, { title: option.querySelector("h2").textContent });
+  } else if (event.target.closest("[data-choose]")) {
+    event.preventDefault(); // c3.threads() then leaves this tap alone
+    // Through C3's sheet the answer is the owner's word. A button here that calls c3.tap would arrive as the page's.
+    c3.chat("choice", { title: "Which one?", ask: "Pick one, or say what to mix.", choices: ["Keep A", "Keep B", "Keep C"] });
+  }
+});
+
+// The owner opened an unread reply: bring out the option it is about, which may be hidden.
+c3.on("reveal", ({ part }) => {
+  if (!optionAt(part)) return false;
+  show(part);
+  optionAt(part).scrollIntoView({ block: "start" });
+  return true;
+});
+
+show(shown);
+c3.ready.then(({ kept }) => show(kept ?? shown)); // the option on screen before a changed page reloaded
+new MutationObserver(() => show(shown)).observe(document.querySelector(".options"), { childList: true }); // you added or removed one
+c3.threads();
+</script>
+</body>
+</html>

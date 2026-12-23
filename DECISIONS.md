@@ -3,6 +3,21 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D049: Options and canvases are the page's, taught by samples
+
+**Date:** 2026-12-23
+
+**Decision:** C3 gets no feature for options to choose between or for a zoomable
+canvas of screens. The board skill has a short section and two tested sample
+pages that agents write theirs from, and the attach result says that a choice is
+taken through `c3.chat`'s quick answers.
+
+**Why:** tried in the real shell at phone size, a page can already do all of it
+in a few dozen lines: pan and pinch in the sandboxed frame, tell a drag from a
+tap, keep the view while one screen changes, and take the choice as the owner's
+own tap. A C3 feature would fix a form, against D045, and the shell would have
+to learn what an option is.
+
 ## D048: Every version of a board's page is kept, whole, and the owner can go back
 
 **Date:** 2026-12-23

@@ -11,6 +11,10 @@ skill (`plugins/c3/skills/board/SKILL.md`) and from each board's attach result.
 losing track of many points at once. A board succeeds only if they understand and can work things
 out with the least effort; the page's form is the agent's choice for each piece of work. C3 supplies
 the layer under any form: per-part threads, voice notes, approvals, and redrawing only what changed.
+The skill's `samples/` folder has two pages agents write from: options the owner chooses between, and the
+screens of a flow with a canvas to pan and zoom. Both are plain page code on the page API, with no part of
+C3 behind them; `scripts/board/check-samples.mjs` runs them in the real shell. The Claude Code plugin ships
+them; other CLIs learn the main rule (a choice goes through `c3.chat`) from the attach result.
 
 ## Routes and ownership
 
