@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
-var ownUID = os.Getuid()
+var ownUID, overflowUID = os.Getuid(), "/proc/sys/kernel/overflowuid"
 
 // checkPeer lets a connection through only if the kernel says its other end belongs to this user. Another
 // user could hold T3's port while T3 is down. Until a program accepts it, a socket is nobody's, so wait.
@@ -22,10 +24,27 @@ func checkPeer(ctx context.Context, connection net.Conn) error {
 	for end := time.Now().Add(2 * time.Second); !known && ctx.Err() == nil && time.Now().Before(end); uid, known = socketOwner(far, near) {
 		pause(ctx, 20*time.Millisecond)
 	}
-	if !known || uid != ownUID {
+	unmapped, err := os.ReadFile(overflowUID) // stands for every user that C3's user namespace doesn't have
+	if !known || uid != ownUID || err != nil || strconv.Itoa(uid) == strings.TrimSpace(string(unmapped)) {
 		return errStranger
 	}
 	return nil
+}
+
+// lockFolder waits until no other process holds the folder. A lock ends with its process.
+func lockFolder(ctx context.Context, folder string) (*os.File, error) {
+	file, err := os.Open(folder)
+	if err != nil {
+		return nil, err
+	}
+	for end := time.Now().Add(lockLimit); ; pause(ctx, 50*time.Millisecond) {
+		if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || ctx.Err() != nil || time.Now().After(end) {
+			return nil, errors.Join(ctx.Err(), err, file.Close())
+		}
+	}
 }
 
 // socketOwner finds the uid of the TCP socket on this machine with these two addresses.

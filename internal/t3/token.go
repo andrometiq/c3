@@ -12,11 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
+	"slices"
 	"time"
 )
 
 const renewBefore = 7 * 24 * time.Hour // of a key's 30 days
+var lockLimit = 2 * time.Minute        // how long C3 waits for another process that changes the key
 
 var (
 	// ErrKeyRefused doesn't say which: T3 answers both alike. C3 makes no new key by itself.
@@ -67,7 +68,7 @@ func parseKey(data []byte) (Key, error) {
 }
 
 // Keys keeps C3's one key to T3 in a file only the owner can read. T3's own command makes and revokes
-// it. One process at a time may change it.
+// it. A lock on the folder lets one process at a time change it.
 type Keys struct {
 	Path    string // token.json; nothing in its folder is for others
 	Server  Server
@@ -78,133 +79,195 @@ type Keys struct {
 func (k *Keys) Load() (Key, error) {
 	for _, path := range []string{filepath.Dir(k.Path), k.Path} {
 		info, err := os.Lstat(path)
-		if err == nil && runtime.GOOS != "windows" && (info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 != 0) {
+		if err == nil && (info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 != 0) {
 			return Key{}, fmt.Errorf("t3: %s is open to others (%v), so C3 won't use its key; make a new one", path, info.Mode())
 		}
 	}
-	return k.read()
+	return readKey(k.Path)
 }
 
-func (k *Keys) read() (Key, error) {
-	data, err := os.ReadFile(k.Path)
+func readKey(path string) (Key, error) {
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		err = ErrNoKey
+		return Key{}, ErrNoKey
 	}
+	key, unreadable := parseKey(data)
+	if err != nil || unreadable != nil {
+		return Key{}, fmt.Errorf(`t3: %s can't be read, so a key in it may still work: "t3 auth session list" shows it as C3, "t3 auth session revoke" ends it`, path)
+	}
+	return key, nil
+}
+
+// readAll takes along a key that a crash left in the temporary file. A key can come beside an error.
+func (k *Keys) readAll() (Key, error) {
+	key, err := readKey(k.Path)
+	switch left, leftError := readKey(k.Path + ".tmp"); {
+	case errors.Is(leftError, ErrNoKey):
+	case errors.Is(err, ErrNoKey):
+		return left, leftError
+	case leftError != nil:
+		err = errors.Join(err, leftError)
+	case left.SessionID != key.SessionID && !slices.Contains(key.Replaced, left.SessionID):
+		key.Replaced = append(key.Replaced, left.SessionID)
+	}
+	return key, err
+}
+
+// locked does work while no other process changes the key. Each step of the work has a time limit of its own.
+func (k *Keys) locked(ctx context.Context, work func() error) error {
+	folder := filepath.Dir(k.Path)
+	if err := errors.Join(os.MkdirAll(folder, 0o700), os.Chmod(folder, 0o700)); err != nil {
+		return err
+	}
+	lock, err := lockFolder(ctx, folder)
 	if err != nil {
-		return Key{}, err
+		return fmt.Errorf("t3: C3 can't have %s to itself and waits %v at most, so nothing was changed; if another C3 process is changing the key, try again: %w", folder, lockLimit, err)
 	}
-	return parseKey(data)
+	defer lock.Close() // unlocks
+	return work()
 }
 
 // save fails only while the old file still stands: after the rename nothing can.
 func (k *Keys) save(key Key) error {
 	folder, temporary := filepath.Dir(k.Path), k.Path+".tmp"
-	data, err := json.Marshal(storedKey{key.Token.secret(), key.SessionID, key.ExpiresAt, key.Replaced})
-	if err = errors.Join(err, os.MkdirAll(folder, 0o700), os.Chmod(folder, 0o700)); err != nil {
-		return err
-	}
-	_ = os.Remove(temporary) // left by a crash
+	data, _ := json.Marshal(storedKey{key.Token.secret(), key.SessionID, key.ExpiresAt, key.Replaced})
+	_ = os.Remove(temporary) // left by a crash; readAll took its key along
 	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(temporary)
 	_, err = file.Write(data)
-	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
-		return err
+	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
+		err = os.Rename(temporary, k.Path)
 	}
-	if err := os.Rename(temporary, k.Path); err != nil {
-		return err
-	}
-	if opened, err := os.Open(folder); err == nil { // the old key is revoked next, so make sure of the new one
-		_, _ = opened.Sync(), opened.Close()
-	}
-	return nil
+	opened, _ := os.Open(folder)
+	_, _ = opened.Sync(), opened.Close() // the old key is revoked next, so make sure of the new one
+	return err
 }
 
-// Issue gives C3 a new key on the owner's word, whatever became of the one before, which is revoked.
+// Issue gives C3 a new key on the owner's word, whatever became of the one before, which is revoked. When
+// only that fails, the error comes beside a stored new key.
 func (k *Keys) Issue(ctx context.Context) error {
-	old, _ := k.read()
-	key, err := k.replace(ctx, old)
-	if err == nil {
-		_, err = k.revokeReplaced(ctx, key)
-	}
-	return err
+	return k.locked(ctx, func() error {
+		old, readError := k.readAll()
+		if errors.Is(readError, ErrNoKey) {
+			readError = nil
+		}
+		_, err := k.replace(ctx, old)
+		return errors.Join(err, readError)
+	})
 }
 
-// Revoke gives the key back; ErrNoKey if there is none. The file stays until T3 has agreed, so a failure
-// can be tried again.
+// Revoke gives the key back; ErrNoKey if there is none. The file stays until none of its keys works any
+// more, so a failure can be tried again.
 func (k *Keys) Revoke(ctx context.Context) error {
-	key, err := k.read()
-	if err == nil {
-		err = k.revoke(ctx, append(key.Replaced, key.SessionID)...)
-	}
-	if err == nil {
-		err = os.Remove(k.Path)
-	}
-	return err
+	return k.locked(ctx, func() error {
+		key, readError := k.readAll()
+		if key.SessionID == "" {
+			return readError
+		}
+		key, err := k.revokeReplaced(ctx, key) // first, as isGone needs a key that works
+		if err = errors.Join(err, k.revoke(ctx, key)); err == nil {
+			err = errors.Join(os.RemoveAll(k.Path+".tmp"), os.RemoveAll(k.Path))
+		}
+		return errors.Join(readError, err)
+	})
 }
 
-// renew replaces a key near its end. It returns the key to use from now on, which can be a new one even
-// beside an error. Only a key T3 still accepts is replaced: a revoked one must stay revoked.
-func (k *Keys) renew(ctx context.Context, key Key) (Key, error) {
-	if time.Until(key.ExpiresAt) < renewBefore {
-		if err := k.Server.checkKey(ctx, key.Token); err != nil {
-			return key, err
+// renew replaces a key near its end, but only one T3 still accepts: a revoked key must stay revoked. It
+// returns the key to use from now on. That can be a new one even beside an error, and it is what another
+// process stored meanwhile, or none.
+func (k *Keys) renew(ctx context.Context, used Key) (key Key, err error) {
+	key = used
+	err = k.locked(ctx, func() (err error) {
+		var readError error
+		if key, readError = k.readAll(); key.SessionID != used.SessionID {
+			return readError
 		}
-		fresh, err := k.replace(ctx, key)
-		if err != nil {
-			return key, err
+		if time.Until(key.ExpiresAt) < renewBefore {
+			if err = k.Server.checkKey(ctx, key.Token); err == nil {
+				key, err = k.replace(ctx, key)
+			}
+		} else {
+			key, err = k.revokeReplaced(ctx, key)
 		}
-		key = fresh
-	}
-	return k.revokeReplaced(ctx, key)
+		return errors.Join(readError, err)
+	})
+	return key, err
 }
 
-// replace makes a key, sees that T3 accepts it, and stores it. If that fails, the old one stays in use
-// and the new one is revoked.
+// replace makes a key, sees that T3 accepts it, stores it, and revokes the old one. If the new one can't be
+// stored, it is revoked instead, and the old one stays in use.
 func (k *Keys) replace(ctx context.Context, old Key) (Key, error) {
 	ctx = context.WithoutCancel(ctx) // being told to stop must not leave a key nobody knows of
 	answer, err := k.run(ctx, "issue", "--scope", scopes[0], "--scope", scopes[1], "--ttl", "30d", "--label", "C3", "--json")
 	if err != nil {
-		return Key{}, err
+		return old, err
 	}
 	key, err := parseKey(answer)
 	if err != nil {
-		return Key{}, fmt.Errorf(`%w: the new key, which "t3 auth session list" shows as C3`, err)
+		return old, fmt.Errorf(`%w: the new key, which "t3 auth session list" shows as C3`, err)
 	}
 	if key.Replaced = old.Replaced; old.SessionID != "" {
 		key.Replaced = append(key.Replaced, old.SessionID)
 	}
-	if err = k.Server.checkKey(ctx, key.Token); err == nil {
+	if err = k.Server.checkKey(ctx, key.Token); err == nil && time.Until(key.ExpiresAt) < renewBefore {
+		err = errors.New("T3 lets it run out too soon to be renewed in time")
+	}
+	if err == nil {
 		err = k.save(key)
 	}
 	if err != nil {
 		// Not wrapped: T3 refusing the new key says nothing about the old one.
-		return Key{}, errors.Join(fmt.Errorf("t3: the new key was not stored: %v", err), k.revoke(ctx, key.SessionID))
+		return old, errors.Join(fmt.Errorf("t3: the new key was not stored: %v", err), k.revoke(ctx, key))
 	}
-	return key, nil
+	return k.revokeReplaced(ctx, key)
 }
 
-// revokeReplaced leaves the sessions in the file when it fails, for the next check to try again.
+// revokeReplaced leaves the sessions it isn't sure of in the file, for the next check to try again.
 func (k *Keys) revokeReplaced(ctx context.Context, key Key) (Key, error) {
-	if len(key.Replaced) == 0 {
-		return key, nil
-	}
-	if err := k.revoke(ctx, key.Replaced...); err != nil {
-		return key, err
-	}
-	key.Replaced = nil
-	return key, k.save(key)
-}
-
-func (k *Keys) revoke(ctx context.Context, sessions ...string) error {
-	for _, session := range sessions {
-		if _, err := k.run(ctx, "revoke", session); err != nil {
-			return err
+	var kept []string
+	var failures []error
+	for _, old := range key.Replaced {
+		if err := k.end(ctx, old); err != nil && !k.isGone(ctx, old, key) {
+			kept, failures = append(kept, old), append(failures, err)
 		}
 	}
-	return nil
+	if len(kept) < len(key.Replaced) {
+		key.Replaced = kept
+		failures = append(failures, k.save(key))
+	}
+	return key, errors.Join(failures...)
+}
+
+// isGone: T3's command finds no such session, and is known to look into the T3 that C3 is connected to,
+// because the key in use is active in both. T3 doesn't tell a revoked session from one it never had.
+func (k *Keys) isGone(ctx context.Context, old string, key Key) bool {
+	active, err := k.run(ctx, "list", "--json")
+	has := func(session string) bool { return bytes.Contains(active, []byte(`"`+session+`"`)) }
+	return err == nil && has(key.SessionID) && !has(old) && k.Server.checkKey(ctx, key.Token) == nil
+}
+
+// revoke ends a key and asks T3 itself whether that worked. If T3 can't say, its command's word must do.
+func (k *Keys) revoke(ctx context.Context, key Key) error {
+	err := k.end(ctx, key.SessionID)
+	switch answer := k.Server.checkKey(ctx, key.Token); {
+	case errors.Is(answer, ErrKeyRefused):
+		return nil
+	case answer == nil || errors.Is(answer, errRights):
+		return errors.Join(errors.New("t3: T3 still accepts the key"), err)
+	}
+	return err
+}
+
+// end revokes a session. T3's command also succeeds when it finds none, which is an error here.
+func (k *Keys) end(ctx context.Context, session string) error {
+	answer, err := k.run(ctx, "revoke", session)
+	if bytes.Contains(answer, []byte("Revoked session "+session)) {
+		return nil
+	}
+	return errors.Join(err, fmt.Errorf(`t3: a key of C3 may still work; run "t3 auth session revoke %s" with the T3CODE_HOME that T3 runs with`, session))
 }
 
 // run calls "t3 auth session". The key comes back through a pipe; what T3 prints never goes into an error.

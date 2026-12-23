@@ -2,10 +2,12 @@ package t3
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -92,5 +94,23 @@ func TestTheOwnerIsFoundOverIPv4AndIPv6(t *testing.T) {
 		}
 		_ = connection.Close()
 		_ = (<-accepted).Close()
+	}
+}
+
+// In a user namespace every user it doesn't have shows as one uid. If that is C3's own, it proves nothing.
+func TestTheUidOfUnmappedUsersCountsAsAStranger(t *testing.T) {
+	usual := overflowUID
+	t.Cleanup(func() { overflowUID = usual })
+	for name, content := range map[string]string{"C3 runs as that uid": fmt.Sprintln(ownUID), "unreadable": ""} {
+		overflowUID = filepath.Join(t.TempDir(), "overflowuid")
+		if content != "" {
+			if err := os.WriteFile(overflowUID, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fake := newFakeT3(t)
+		if err := fake.keys.Server.checkKey(t.Context(), Token{func() string { return secret }}); !errors.Is(err, errStranger) || fake.asked() != 0 {
+			t.Errorf("%s: %v after %d requests", name, err, fake.asked())
+		}
 	}
 }

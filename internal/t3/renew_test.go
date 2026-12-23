@@ -110,7 +110,7 @@ func TestAFailedRevokeIsTriedAgain(t *testing.T) {
 	eventually(t, "the old key revoked", func() bool { return fake.isRevoked(1) })
 	eventually(t, "nothing left to revoke", func() bool { return len(stored(t, fake.keys).Replaced) == 0 })
 	eventually(t, "a connection", client.isConnected)
-	if commands := fake.commandNames(); !slices.Equal(commands, []string{"issue", "issue", "revoke 1", "revoke 1", "revoke 1", "revoke 1"}) {
+	if commands := fake.commandNames(); !slices.Equal(commands, []string{"issue", "issue", "revoke 1", "list", "revoke 1", "list", "revoke 1", "list", "revoke 1"}) {
 		t.Errorf("T3's command did %v", commands)
 	}
 }
@@ -277,6 +277,9 @@ func TestNoErrorCarriesTheKey(t *testing.T) {
 				t.Fatal("no error")
 			}
 			requireNoKey(t, err, errors.Unwrap(err))
+			if name == "more scopes" && !errors.Is(err, errRights) {
+				t.Errorf("ended with %v", err)
+			}
 			_, off := client.Offers()
 			requireNoKey(t, off)
 			if name != "another protocol" && !strings.HasPrefix(name, "/ws") {

@@ -28,6 +28,7 @@ var scopes = []string{"orchestration:operate", "orchestration:read"}
 
 var (
 	errUnreadable = errors.New("t3: T3 sent something C3 can't read")
+	errRights     = errors.New("t3: the key doesn't have exactly the rights C3 asks for")
 	errStranger   = errors.New("t3: the program at T3's address isn't known to be this user's, so C3 sent it nothing")
 )
 
@@ -164,8 +165,8 @@ func (s Server) address(scheme, path string) (string, error) {
 // checkKey asks T3 whether it accepts the key, and that it lets C3 do what it needs and no more.
 func (s Server) checkKey(ctx context.Context, token Token) error {
 	var session struct {
-		Authenticated bool
-		Scopes        []string
+		Authenticated       bool
+		Scopes, Permissions []string
 	}
 	if err := s.get(ctx, "/api/auth/session", token, &session); err != nil {
 		return err
@@ -173,8 +174,11 @@ func (s Server) checkKey(ctx context.Context, token Token) error {
 	if !session.Authenticated {
 		return ErrKeyRefused
 	}
+	if session.Permissions != nil { // all of them; Scopes leaves out those that old clients don't know
+		session.Scopes = session.Permissions
+	}
 	if slices.Sort(session.Scopes); !slices.Equal(session.Scopes, scopes) {
-		return errors.New("t3: the key doesn't have exactly the scopes C3 asks for")
+		return errRights
 	}
 	return nil
 }
