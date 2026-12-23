@@ -82,6 +82,13 @@ for stage in "$@"; do
 	test)
 		echo "==> test"
 		go test ./...
+
+		# These build a program of the module. Go doesn't know that they depend on
+		# it, so their stored result would hide a failure.
+		echo "==> test again, not from stored results: tests that build a program"
+		go test -count=1 \
+			-run '^(TestBuildIdentityEmbedding|TestInstallClaudeShim_SelfTest|TestShim_EndToEnd_ExecsRealClaudeWithInjectedFlag)$' \
+			./internal/buildidentity ./cmd/c3-broker ./cmd/claude-shim
 		;;
 	cross)
 		echo "==> cross-compile release targets"

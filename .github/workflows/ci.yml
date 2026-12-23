@@ -17,8 +17,8 @@ permissions:
   contents: read
 
 env:
-  # A full run skips nothing: no job is spared because it passed before, no
-  # stored Go test result counts, and the race detector is on.
+  # A full run skips nothing: no job is spared because it passed before, and
+  # the race detector is on.
   FULL_RUN: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
 # The commands are the stages of scripts/ci.sh, which the commit hook and
@@ -62,9 +62,12 @@ jobs:
       - name: Check
         run: ./scripts/ci.sh check
 
+      # The restored cache saves compiling, never a test run: Go stores a
+      # result by the inputs it knows of, and some tests have others. The race
+      # detector makes the broker's tests too slow for Go's 10 minutes.
       - name: Test
         env:
-          GOFLAGS: ${{ env.FULL_RUN == 'true' && '-race -count=1' || '' }}
+          GOFLAGS: ${{ env.FULL_RUN == 'true' && '-race -count=1 -timeout=30m' || '-count=1' }}
         run: ./scripts/ci.sh test
 
       - name: Save the Go cache
@@ -111,9 +114,10 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   # A slow job whose files rarely change is skipped only when it already passed
-  # on exactly these files. Only a pass saves the entry looked up here, so a red
-  # job stays red on every later push until its files are fixed. A lost entry
-  # costs one more run. List every file the job reads.
+  # on exactly these files. Only a pass saves the entry looked up here, so files
+  # that never passed stay red on every later push. Files that passed once and
+  # fail in a full run don't: watch the weekly run. A lost entry costs one more
+  # run. List every file the job reads.
   python:
     runs-on: ubuntu-latest
     steps:

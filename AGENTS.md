@@ -57,9 +57,9 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
   never shows that anything was published.
 - The tagged commit needs a full CI run first, or the release workflow stops before building:
   `gh workflow run ci.yml --ref <branch whose newest commit is the one to tag>`, then wait for green.
-  A full run skips nothing, uses no stored test results and has the race detector on; the weekly run
-  does the same but doesn't count for a release. If the tag went first, start the run, then re-run
-  the release job.
+  A full run skips nothing and has the race detector on; the weekly run does the same but doesn't
+  count for a release. If only a known flaky test failed, use "Re-run failed jobs" on that run. If the
+  tag went first, start the run, then re-run the release job.
 - Every release has notes, and the annotated tag message is where they live. The notes file is
   line 1 `vX.Y.Z — <one-line summary>` (shown by `git tag -n`; the release page title stays the
   bare tag), line 2 blank, then the user-facing note, which the release page shows exactly as
