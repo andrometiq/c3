@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -303,11 +304,14 @@ func (b *Broker) refuseRestartPermission(stub *Stub, id string) {
 	b.renderRestartNotice(restartNotice{kind: "permission", id: id, route: route, text: restartPermRefused})
 }
 
-func (b *Broker) askRegistrationError() string {
-	if b.prompts.draining.Load() {
+func (b *Broker) askRegistrationError(askID string) string {
+	switch {
+	case b.prompts.draining.Load():
 		return restartAskRefused
+	case b.Asks.has(askID):
+		return "ask id collision — retry"
 	}
-	return "ask id collision — retry"
+	return fmt.Sprintf("this session already has %d questions waiting — settle one first", maxWaitingPerSession)
 }
 func (r *askRegistry) deletePending(p *pendingAsk) (removed bool) {
 	r.mu.Lock()

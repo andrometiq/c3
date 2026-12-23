@@ -14,9 +14,12 @@ import (
 
 // Prompts that wait (ipc.PermissionReq.Waits, ipc.AskRegisterReq.Waits): the
 // host behind them has no time limit, so neither the reaper nor the size cap
-// ends one. A tap doesn't either: the card says "Sent", and only the adapter's
+// ends one. A session has a limit of its own instead. A tap doesn't either: the card says "Sent", and only the adapter's
 // settle says what came of it. A restart of C3 ends it, and so does its session
 // leaving the chat.
+
+// maxWaitingPerSession holds for approvals and for questions, each.
+const maxWaitingPerSession = 50
 
 const (
 	waitingClosedText   = "⌛ Closed. If this is still open, a new card follows."
@@ -64,6 +67,32 @@ func (r *askRegistry) waitingLocked() []*pendingAsk {
 		}
 	}
 	return out
+}
+
+// countWaitingLocked counts the waiting prompts, all and the owner's. The
+// caller holds r.mu.
+func (r *permRegistry) countWaitingLocked(owner *Stub) (all, own int) {
+	for _, p := range r.m {
+		if p.waits {
+			all++
+			if isOwner(p.owner, owner) {
+				own++
+			}
+		}
+	}
+	return all, own
+}
+
+func (r *askRegistry) countWaitingLocked(owner *Stub) (all, own int) {
+	for _, p := range r.m {
+		if p.waits {
+			all++
+			if isOwner(p.owner, owner) {
+				own++
+			}
+		}
+	}
+	return all, own
 }
 
 // isOrphaned reports whether the session a prompt was asked for no longer holds

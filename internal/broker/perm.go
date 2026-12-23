@@ -145,7 +145,8 @@ func newPermRegistry() *permRegistry {
 // requestID is already registered, so the caller can fail fast rather than
 // clobber a live perm. At maxPendingPerms it first evicts the OLDEST entry and
 // returns it as `evicted` so the caller can best-effort clear its keyboard.
-// A waiting prompt is never evicted; a registry full of them refuses.
+// A waiting prompt is never evicted and takes no room from the others; it is
+// refused when its session has maxWaitingPerSession of them.
 func (r *permRegistry) register(p *pendingPerm) (evicted *pendingPerm, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -161,11 +162,12 @@ func (r *permRegistry) register(p *pendingPerm) (evicted *pendingPerm, ok bool) 
 	if p.held == (RouteKey{}) {
 		p.held = p.route
 	}
-	if len(r.m) >= maxPendingPerms {
+	all, own := r.countWaitingLocked(p.owner)
+	if p.waits && own >= maxWaitingPerSession {
+		return nil, false
+	}
+	if !p.waits && len(r.m)-all >= maxPendingPerms {
 		evicted = r.evictOldestLocked()
-		if evicted == nil {
-			return nil, false
-		}
 	}
 	r.m[p.requestID] = p
 	return evicted, true

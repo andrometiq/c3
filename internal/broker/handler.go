@@ -910,7 +910,7 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 	if !b.registerAsk(p) {
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{
 			Op: ipc.OpAskRegistered, AskID: req.AskID, OK: false,
-			Err: b.askRegistrationError(),
+			Err: b.askRegistrationError(req.AskID),
 		})
 		return
 	}
@@ -1036,7 +1036,11 @@ func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
 			b.refuseRestartPermission(stub, req.RequestID)
 			return
 		}
-		log.Printf("perm DROP id=%s: request id collision or registry full", req.RequestID)
+		if b.Perms.has(req.RequestID) {
+			log.Printf("perm DROP id=%s: request id collision", req.RequestID)
+		} else {
+			log.Printf("perm DROP id=%s: %s already has %d approvals waiting, no card was sent", req.RequestID, stub.identity(), maxWaitingPerSession)
+		}
 		return
 	}
 

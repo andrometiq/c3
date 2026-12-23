@@ -475,6 +475,8 @@ The Claude adapter observes complete `tool_result` records appended after the pe
 
 A `permission_request` is closed after 30 minutes and an `ask` after 11. For a host that waits as long as it takes, send `"waits":true` in `permission_request` or `ask_register`. Such a prompt has no time limit and stays open while your connection is down. It is closed when your session leaves the chat (detached, taken over, process gone), and by a restart of C3, which does not wait for it.
 
+A session can have 50 approvals and 50 questions waiting. One more question is answered with an error. One more approval gets no card, and since `permission_request` has no reply **your adapter must count**: hold it back until one of the 50 is settled.
+
 A tap settles nothing. The verdict or answer is pushed to you as usual and the card says “Sent”; when your connection is down the card keeps its buttons and the tapper is told that nothing was sent. **You report how every waiting prompt ended**, tapped or not:
 
 ```json

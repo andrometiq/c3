@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -47,7 +48,7 @@ func lastEdit(t *testing.T, fc *permFakeChannel) c3types.EditArgs {
 	return edits[len(edits)-1]
 }
 
-func TestWaitingPrompts_OutliveTheTimeLimitsAndTheCap(t *testing.T) {
+func TestWaitingPrompts_OutliveTheTimeLimits(t *testing.T) {
 	b, fc, stub, frames := waitingSession(t)
 	postWaitingPerm(t, b, stub)
 	postWaitingAsk(t, b, stub, frames, "")
@@ -71,24 +72,68 @@ func TestWaitingPrompts_OutliveTheTimeLimitsAndTheCap(t *testing.T) {
 	if got := len(fc.editCallsSnapshot()); got != 2 {
 		t.Fatalf("%d cards were edited, want the 2 expired ones", got)
 	}
+}
 
-	perms := newPermRegistry()
-	asks := newAskRegistry()
-	for i := range maxPendingPerms {
-		perms.register(&pendingPerm{requestID: formatInt64(int64(i)), waiting: waiting{waits: i != 7}})
-		asks.register(&pendingAsk{askID: formatInt64(int64(i)), waiting: waiting{waits: i != 7}})
+func TestWaitingPrompts_AreLimitedForTheirSessionAlone(t *testing.T) {
+	b, _, stub, frames := waitingSession(t)
+	sibling, conn := bindingSession(t, b, RouteKey{Channel: "telegram", ChatID: -100}, "t3", os.Getpid(), "/work")
+	sibling.Thread = "another"
+	siblingFrames := restartFrames(t, conn)
+	// post sends one approval and one question, and returns the question's error.
+	post := func(stub *Stub, frames <-chan []byte, id, waits string) string {
+		t.Helper()
+		b.handlePermissionRequest(nil, stub, []byte(`{"request_id":"`+id+`","tool_name":"Bash","waits":`+waits+`}`))
+		b.handleAskRegister(stub.ConnValue().(*ipc.Conn), stub, []byte(`{"ask_id":"`+id+`","question":"Which?","options":["A"],"waits":`+waits+`}`))
+		var reply ipc.AskRegisteredMsg
+		if err := json.Unmarshal(restartFrame(t, frames), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if b.Perms.has(id) != reply.OK {
+			t.Fatalf("%s: the approval is open: %v, the question: %+v", id, b.Perms.has(id), reply)
+		}
+		return reply.Err
 	}
-	if evicted, ok := perms.register(&pendingPerm{requestID: "one more", waiting: waiting{waits: true}}); !ok || evicted == nil || evicted.requestID != "7" {
-		t.Errorf("a full registry evicted %+v (ok=%v), want the only prompt that does not wait", evicted, ok)
+	for i := range maxWaitingPerSession {
+		if err := post(stub, frames, "mine-"+formatInt64(int64(i)), "true"); err != "" {
+			t.Fatalf("prompt %d was refused: %s", i, err)
+		}
 	}
-	if evicted, ok := asks.register(&pendingAsk{askID: "one more", waiting: waiting{waits: true}}); !ok || evicted == nil || evicted.askID != "7" {
-		t.Errorf("a full registry evicted %+v (ok=%v), want the only ask that does not wait", evicted, ok)
+	if err := post(stub, frames, "too many", "true"); !strings.Contains(err, "50 questions") {
+		t.Fatalf("one prompt too many was answered with %q", err)
 	}
-	if _, ok := perms.register(&pendingPerm{requestID: "too many"}); ok {
-		t.Error("a registry full of waiting prompts grew")
+	if err := post(stub, frames, "mine-0", "true"); err != "" {
+		t.Errorf("a prompt posted again under its id was refused: %s", err)
 	}
-	if _, ok := asks.register(&pendingAsk{askID: "too many"}); ok {
-		t.Error("a registry full of waiting asks grew")
+	if err := post(stub, frames, "ordinary", "false"); err != "" {
+		t.Errorf("a prompt that does not wait was refused: %s", err)
+	}
+	if err := post(sibling, siblingFrames, "theirs", "true"); err != "" {
+		t.Errorf("another session was shut out: %s", err)
+	}
+	b.handlePermissionSettled(nil, stub, []byte(`{"request_id":"mine-1","outcome":"allow"}`))
+	b.handleAskSettled(stub, []byte(`{"ask_id":"mine-1","outcome":"accepted"}`))
+	if err := post(stub, frames, "next", "true"); err != "" {
+		t.Errorf("after one was settled the next was refused: %s", err)
+	}
+}
+
+func TestWaitingPrompts_LeaveTheCapToTheOthers(t *testing.T) {
+	perms, asks := newPermRegistry(), newAskRegistry()
+	longAgo := time.Now().Add(-24 * time.Hour)
+	for i := range 2 * maxPendingPerms {
+		id, waits := formatInt64(int64(i)), i%2 == 0
+		owner := &Stub{CLI: "t3", PID: i + 1}
+		evictedPerm, isPerm := perms.register(&pendingPerm{requestID: id, owner: owner, createdAt: longAgo.Add(time.Duration(i)), waiting: waiting{waits: waits}})
+		evictedAsk, isAsk := asks.register(&pendingAsk{askID: id, owner: owner, createdAt: longAgo.Add(time.Duration(i)), waiting: waiting{waits: waits}})
+		if !isPerm || !isAsk || evictedPerm != nil || evictedAsk != nil {
+			t.Fatalf("prompt %d: evicted %v and %v, taken %v and %v", i, evictedPerm, evictedAsk, isPerm, isAsk)
+		}
+	}
+	if evicted, ok := perms.register(&pendingPerm{requestID: "one more"}); !ok || evicted == nil || evicted.requestID != "1" {
+		t.Errorf("a full registry evicted %+v (ok=%v), want the oldest approval that does not wait", evicted, ok)
+	}
+	if evicted, ok := asks.register(&pendingAsk{askID: "one more"}); !ok || evicted == nil || evicted.askID != "1" {
+		t.Errorf("a full registry evicted %+v (ok=%v), want the oldest question that does not wait", evicted, ok)
 	}
 }
 

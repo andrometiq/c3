@@ -21,9 +21,9 @@ import (
 // A guest chat is a guest's private chat or a group paired with --guests. Of
 // C3's own lines it shows only guestConnectedText, guestHeldText and what
 // answers a message there: the transcript of a voice note, or that it failed,
-// guestWaitText, and how a waiting question ended. The rest (prompts, notices, the answers to commands) goes
-// to the owner's private chat, because it carries commands, folders and other
-// projects.
+// guestWaitText, and how a waiting question ended. The rest (prompts, notices,
+// the answers to commands) goes to the owner's private chat, because it carries
+// commands, folders and other projects.
 
 const (
 	guestConnectedText = "Connected."

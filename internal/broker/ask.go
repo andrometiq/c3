@@ -107,7 +107,8 @@ func newAskRegistry() *askRegistry {
 // evicts the OLDEST entry (smallest createdAt) and returns it as `evicted` so the
 // caller can best-effort clear its now-orphaned keyboard (the clear needs a
 // channel edit, which the registry has no handle on — see Broker.registerAsk).
-// A waiting ask is never evicted; a registry full of them refuses.
+// A waiting ask is never evicted and takes no room from the others; it is
+// refused when its session has maxWaitingPerSession of them.
 func (r *askRegistry) register(p *pendingAsk) (evicted *pendingAsk, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -120,17 +121,19 @@ func (r *askRegistry) register(p *pendingAsk) (evicted *pendingAsk, ok bool) {
 	if p.createdAt.IsZero() {
 		p.createdAt = time.Now()
 	}
-	if len(r.m) >= maxPendingAsks {
-		if evicted = r.evictOldestLocked(); evicted == nil {
-			return nil, false
-		}
+	all, own := r.countWaitingLocked(p.owner)
+	if p.waits && own >= maxWaitingPerSession {
+		return nil, false
+	}
+	if !p.waits && len(r.m)-all >= maxPendingAsks {
+		evicted = r.evictOldestLocked()
 	}
 	r.m[p.askID] = p
 	return evicted, true
 }
 
 // evictOldestLocked removes and returns the entry with the smallest createdAt,
-// or nil when only waiting ones are left. Caller holds r.mu.
+// waiting ones aside. Caller holds r.mu.
 func (r *askRegistry) evictOldestLocked() *pendingAsk {
 	var oldest *pendingAsk
 	for _, p := range r.m {
