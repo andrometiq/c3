@@ -126,6 +126,7 @@ func TestBoardMirrorToTelegram_OffByDefault(t *testing.T) {
 	}
 
 	host := NewBrokerHost(b, channel.BoardChannelName)
+	waitUntil(t, "the greeting on Telegram", func() bool { return len(tg.sendRepliesSnapshot()) == 1 }) // sent after the attach is answered
 	beforeCount := len(tg.sendRepliesSnapshot())
 
 	// Typed comment: delivered to session on board route, NOT echoed to Telegram.
