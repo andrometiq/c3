@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/Andrometiq/c3/internal/channel"
 )
@@ -66,10 +65,21 @@ func (c *Channel) writeUploadError(w http.ResponseWriter, err error) {
 
 func (c *Channel) writeUploadBodyError(w http.ResponseWriter, err error) {
 	refusal := errUploadInvalid
-	if errors.As(err, new(*http.MaxBytesError)) {
+	switch {
+	case errors.As(err, new(*http.MaxBytesError)):
 		refusal = errUploadTooMany
+	case errors.As(err, new(uploadReadError)):
+		refusal = errUploadCut
 	}
 	c.writeUploadError(w, refusal)
+}
+
+// decodeUploadJSON reads a list of files, which may take as long as it keeps
+// coming.
+func decodeUploadJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	writer := &uploadWriter{setReadDeadline: http.NewResponseController(w).SetReadDeadline}
+	r.Body = io.NopCloser(&uploadPieceReader{r.Body, writer})
+	return decodeJSONLimit(w, r, target, uploadRegisterLimit)
 }
 
 func writeUploadJSON(w http.ResponseWriter, answer any) {
@@ -108,12 +118,11 @@ func (c *Channel) handleUploadRegister(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadStall))
 	var body struct {
 		Selection string         `json:"selection"`
 		Files     []uploadWanted `json:"files"`
 	}
-	if err := decodeJSONLimit(w, r, &body, uploadRegisterLimit); err != nil {
+	if err := decodeUploadJSON(w, r, &body); err != nil {
 		c.writeUploadBodyError(w, err)
 		return
 	}
@@ -171,7 +180,7 @@ func (c *Channel) handleUploadPiece(w http.ResponseWriter, r *http.Request) {
 		case errors.As(err, new(*http.MaxBytesError)):
 			return &uploadRefusal{http.StatusRequestEntityTooLarge, "too_big"}
 		case errors.As(err, new(uploadReadError)):
-			return &uploadRefusal{http.StatusRequestTimeout, "cut"} // nobody is likely to read this
+			return errUploadCut // nobody is likely to read this
 		case c.uploads.checkDisk(file) != nil:
 			return errUploadDiskFull
 		}
@@ -216,7 +225,7 @@ func (c *Channel) handleUploadDone(w http.ResponseWriter, r *http.Request) {
 		Selection string   `json:"selection"`
 		Files     []string `json:"files"`
 	}
-	if err := decodeJSONLimit(w, r, &body, uploadRegisterLimit); err != nil {
+	if err := decodeUploadJSON(w, r, &body); err != nil {
 		c.writeUploadBodyError(w, err)
 		return
 	}

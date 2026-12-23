@@ -384,8 +384,9 @@ is a loopback address, which only this host can open, and the tool says so.
 
 **The page** shows live speed, time left and a bar per file. It carries on by
 itself after a lost connection, a change of network, or a sign-out once the owner
-is signed in again. After a reload, choosing the same files again resumes them (on plain
-HTTP other than localhost browsers offer no hash, so there they start over). It must stay open in the
+is signed in again. After a reload, choosing the unfinished files again resumes them, and one delivery
+brings them with those that had already arrived (on plain HTTP other than localhost browsers offer no
+hash, so there they start over). It must stay open in the
 foreground: phone browsers stop a page in the background.
 
 **What arrives.** One selection is one delivery: the bot posts "Received 3 files

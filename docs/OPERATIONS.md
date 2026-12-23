@@ -103,9 +103,9 @@ failed cells with `--cell`.
 ## Upload links
 
 `upload <id> for <route>: not delivered yet` in the broker log means a selection arrived but its line could not be posted
-or queued; C3 tries again every minute and after a restart, and never posts or queues it twice. `uploads are off` means
-`uploads/state.json` could not be opened: repair or move it aside, then restart. Moving it aside removes the files it named.
-Details and limits: [WEB.md](WEB.md#upload-links).
+or queued; C3 tries again every minute and after a restart. It never queues it twice, but may
+post the line again when Telegram's answer was lost. `uploads are off` means `uploads/state.json` could not be opened:
+repair or move it aside, then restart. Moving it aside removes the files it named. Details and limits: [WEB.md](WEB.md#upload-links).
 
 ## Telegram rendering facts
 

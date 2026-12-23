@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -138,21 +139,26 @@ func TestSynthesizeDeadlineKillsProcessTree(t *testing.T) {
 	handler := writeHandler(t, `
 import os, subprocess, time
 open(os.environ['C3_TEST_STARTED'], 'w').close()
-subprocess.Popen(['sh', '-c', 'sleep 2; touch "$C3_TEST_SENTINEL"'])
+subprocess.Popen(['sh', '-c', 'sleep "$C3_TEST_SLEEP"; touch "$C3_TEST_SENTINEL"'])
 time.sleep(30)
 `)
 	t.Setenv("C3_TEST_STARTED", started)
 	t.Setenv("C3_TEST_SENTINEL", sentinel)
-	begin := time.Now()
-	_, err := Synthesize(context.Background(), Config{Enabled: true, HandlerPath: handler, Timeout: 1}, c3types.SpeechRequest{Text: "x"})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v, want deadline exceeded", err)
-	}
-	if _, err := os.Stat(started); err != nil {
-		t.Fatalf("handler did not start: %v", err)
-	}
-	if delay := time.Until(begin.Add(3 * time.Second)); delay > 0 {
-		time.Sleep(delay)
+	// On a busy machine the handler may not even start before its deadline, and
+	// then there is no process tree to kill: give it longer.
+	for timeout := 1; ; timeout *= 2 {
+		t.Setenv("C3_TEST_SLEEP", strconv.Itoa(timeout+1))
+		begin := time.Now()
+		_, err := Synthesize(context.Background(), Config{Enabled: true, HandlerPath: handler, Timeout: timeout}, c3types.SpeechRequest{Text: "x"})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want deadline exceeded", err)
+		}
+		if _, err := os.Stat(started); err == nil {
+			time.Sleep(time.Until(begin.Add(time.Duration(2*timeout+1) * time.Second)))
+			break
+		} else if timeout >= 8 {
+			t.Fatalf("handler did not start: %v", err)
+		}
 	}
 	if _, err := os.Stat(sentinel); err == nil {
 		t.Fatal("handler grandchild survived the deadline")

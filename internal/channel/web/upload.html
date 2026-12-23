@@ -106,6 +106,7 @@ a { color: var(--accent); font-weight: 650; }
   const files = []; // what the total counts: everything picked since nothing was under way
   const queue = []; // registered files no worker has yet
   const selections = [];
+  let interrupted = ''; // the selection a reload of this tab cut off; the next pick goes on with it
   let workers = 0;
   let pieceLimit = 4 * MIB; // halved for good when a proxy says 413
   let pieceSize = MIB; // a few seconds' worth: a proxy that buffers loses all of a cut piece, and a silent one shows sooner
@@ -142,7 +143,12 @@ a { color: var(--accent); font-weight: 650; }
     for (const piece of [...pieces]) if (isNetworkNew || Date.now() - piece.progressAt > 3000) piece.abort();
   }
   addEventListener('online', () => wake(true));
-  navigator.connection?.addEventListener?.('change', () => wake(true));
+  let networkType = navigator.connection?.type;
+  navigator.connection?.addEventListener?.('change', () => { // also fires when only the estimated speed moves
+    const isNetworkNew = navigator.connection.type !== networkType;
+    networkType = navigator.connection.type;
+    wake(isNetworkNew);
+  });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake(false); holdScreen(); } });
 
   function untilWoken(ms) {
@@ -294,6 +300,11 @@ a { color: var(--accent); font-weight: 650; }
     return [...new Uint8Array(await crypto.subtle.digest('SHA-256', ends))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
   }
 
+  // Whether another selection still sends this same file: C3 has one copy of it, which only one of the two may write.
+  const isUnderWay = (file) => files.some((other) => other.selection !== file.selection && other.selection.state !== 'done'
+    && !['failed', 'removed'].includes(other.state) && other.path === file.path && other.source.size === file.source.size
+    && other.fingerprint === file.fingerprint);
+
   const isBusy = () => selections.some((selection) => selection.state !== 'done');
 
   // picked is [{source: File, path}].
@@ -305,7 +316,8 @@ a { color: var(--accent); font-weight: 650; }
       return;
     }
     if (!isBusy()) files.length = 0;
-    const selection = { id: newId(), files: [], removals: [], state: 'preparing' };
+    const selection = { id: interrupted || newId(), files: [], removals: [], state: 'preparing' };
+    interrupted = '';
     selections.push(selection);
     selection.files = picked.map(({ source, path }) => ({ source, path, selection, state: 'preparing', offset: 0, inFlight: 0 }));
     files.push(...selection.files);
@@ -313,7 +325,11 @@ a { color: var(--accent); font-weight: 650; }
     drawTotal();
     for (const file of selection.files) {
       if (stops(file)) continue;
-      try { file.fingerprint = await fingerprint(file.source); } catch { setState(file, 'failed', 'unreadable'); }
+      try { file.fingerprint = await fingerprint(file.source); } catch { setState(file, 'failed', 'unreadable'); continue; }
+      if (!stops(file) && isUnderWay(file)) {
+        removeFile(file);
+        showNote(`Already being sent: ${file.path}.`);
+      }
     }
     const ready = selection.files.filter((file) => !stops(file));
     try {
@@ -440,17 +456,17 @@ a { color: var(--accent); font-weight: 650; }
     const isPaused = active.some((file) => file.state === 'paused');
     const isLost = isPaused || active.some((file) => file.state === 'lost') && !active.some((file) => file.state === 'sending');
     const isPreparing = active.length > 0 && active.every((file) => file.state === 'preparing');
-    const isUnderWay = isBusy();
+    const isSending = isBusy();
     const count = (n) => `${n} file${n === 1 ? '' : 's'}`;
 
     byId('total').hidden = !files.length;
     let [tone, headline] = ['', `Sending ${count(counted.length)}`];
     if (isLost) [tone, headline] = ['warn', isPaused ? 'Sign in to carry on' : 'Connection lost, trying again'];
     else if (isPreparing) headline = 'Getting ready';
-    else if (!active.length && isUnderWay) headline = 'Finishing';
-    else if (!isUnderWay && received.length && failed.length) [tone, headline] = ['warn', `${count(received.length)} received, ${failed.length} not sent`];
-    else if (!isUnderWay && received.length) [tone, headline] = ['good', 'Received. You can close this page.'];
-    else if (!isUnderWay) [tone, headline] = ['danger', 'Nothing was sent'];
+    else if (!active.length && isSending) headline = 'Finishing';
+    else if (!isSending && received.length && failed.length) [tone, headline] = ['warn', `${count(received.length)} received, ${failed.length} not sent`];
+    else if (!isSending && received.length) [tone, headline] = ['good', 'Received. You can close this page.'];
+    else if (!isSending) [tone, headline] = ['danger', 'Nothing was sent'];
     byId('total-card').dataset.tone = tone;
     if (byId('headline').textContent !== headline) byId('headline').textContent = headline;
 
@@ -466,13 +482,20 @@ a { color: var(--accent); font-weight: 650; }
     byId('detail').textContent = active.length
       ? `${size(sent)} of ${size(total)}${counted.length > 1 ? ` · ${received.length} of ${counted.length} files received` : ''}${isLost ? '. Nothing sent so far is lost.' : ''}`
       : received.length ? `${count(received.length)}, ${size(total)}` : '';
-    remember(isUnderWay ? active : []);
+    remember(isSending ? active : []);
   }
   setInterval(() => { if (isBusy()) drawTotal(); }, 500);
 
-  // A reload loses the picked files, not what C3 has of them: remember what to ask for. Storage may be off.
+  // A reload loses the picked files, not what C3 has of them: remember what to ask for, and in this tab the selection, so
+  // that what C3 already received is delivered with the rest. Storage may be off.
   let remembered = '';
+  let rememberedId = '';
   function remember(unfinished) {
+    const selectionId = selections.find((selection) => selection.state !== 'done')?.id ?? '';
+    if (selectionId !== rememberedId) {
+      rememberedId = selectionId;
+      try { if (selectionId) sessionStorage.setItem(`c3-upload:${LINK}`, selectionId); else sessionStorage.removeItem(`c3-upload:${LINK}`); } catch {}
+    }
     const names = JSON.stringify(unfinished.slice(0, 3).map((file) => file.path).concat(unfinished.length > 3 ? [`${unfinished.length - 3} more`] : []));
     if (names === remembered) return;
     remembered = names;
@@ -481,6 +504,9 @@ a { color: var(--accent); font-weight: 650; }
   try {
     const names = JSON.parse(localStorage.getItem(`c3-upload:${LINK}`) || '[]');
     if (names.length) showNote(`Not finished yet: ${names.join(', ')}. Choose the same again and it carries on from where it stopped.`);
+    const selection = sessionStorage.getItem(`c3-upload:${LINK}`) || '';
+    if (names.length) interrupted = selection;
+    else if (selection) persist(() => ask('POST', '/done', { selection, files: [] })).catch(() => {}); // all received, only this was cut off
   } catch {}
 
   let screenLock;

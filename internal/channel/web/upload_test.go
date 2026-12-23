@@ -2,6 +2,7 @@ package web
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -598,6 +601,68 @@ func TestUploadRoomIsCheckedUpFront(t *testing.T) {
 	u.refuseRegister(http.StatusBadRequest, "invalid", uploadWanted{Path: "a", Size: 1, Fingerprint: "x"})
 }
 
+// A folder needs its size again for its zip, from when it is accepted until it
+// is packed, whatever else comes meanwhile.
+func TestUploadKeepsRoomForAZipStillToCome(t *testing.T) {
+	u := newUploadTest(t, false)
+	content := testContent(3 << 20)
+	folder := u.register(1, want("trip/a.bin", content))[0].ID
+	u.free.Store(uploadDiskFloor + 5<<20) // less than the folder's 3 MB twice
+	u.refuseRegister(http.StatusInsufficientStorage, "no_space", want("later.bin", testContent(1000)))
+	u.free.Store(uploadDiskFloor + 6<<20 + 1000)
+	other := u.register(2, want("later.bin", testContent(1000)))[0].ID
+	u.upload(folder, content)
+	u.done(1, folder)
+	u.free.Store(uploadDiskFloor + 3<<20 + 1000)
+	u.refuseRegister(http.StatusInsufficientStorage, "no_space", want("big.bin", testContent(1000)))
+
+	u.free.Store(uploadDiskFloor + 3<<20 - 1)
+	u.nothingToDeliver()
+	if entries, _ := os.ReadDir(filepath.Join(u.c.uploads.directory, uploadFilesName)); len(entries) != 1 || !strings.Contains(u.host.logText(), "not packed yet") {
+		t.Fatalf("a zip was begun without room for it: %v", entries)
+	}
+	u.free.Store(uploadDiskFloor + 3<<20)
+	if delivery := u.deliver(); delivery.Files[0].Name != "trip.zip" {
+		t.Fatalf("delivered %+v", delivery)
+	}
+	u.register(3, want("big.bin", testContent(1000))) // its room is free again
+	u.offsetOf(other)
+}
+
+// A list of files may take long on a weak network, and one that was cut is sent
+// again, not refused.
+func TestUploadSlowOrCutListIsNoRefusal(t *testing.T) {
+	u := newUploadTest(t, false)
+	for _, path := range []string{"/files", "/done"} {
+		connection, err := net.Dial("tcp", u.server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(connection, "POST %s HTTP/1.1\r\nHost: x\r\nOrigin: %s\r\nCookie: %s\r\nContent-Length: 500\r\n\r\n{\"selection\":", u.link+path, u.server.URL, u.cookie)
+		_ = connection.(*net.TCPConn).CloseWrite()
+		response, err := http.ReadResponse(bufio.NewReader(connection), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.expect(response, "", http.StatusRequestTimeout, "cut")
+		_ = connection.Close()
+	}
+
+	writer := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	r := httptest.NewRequest("POST", "/", iotest.OneByteReader(strings.NewReader(`{"a": 1}`)))
+	var body struct{ A int }
+	if err := decodeUploadJSON(writer, r, &body); err != nil || body.A != 1 || writer.count < 8 {
+		t.Fatalf("%+v/%v; the deadline moved %d times for 8 reads", body, err, writer.count)
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	count int
+}
+
+func (r *deadlineRecorder) SetReadDeadline(time.Time) error { r.count++; return nil }
+
 func TestUploadStopsWhenTheDiskFillsAndGoesOnAfter(t *testing.T) {
 	u := newUploadTest(t, false)
 	content := testContent(1000)
@@ -844,6 +909,22 @@ func TestUploadRemove(t *testing.T) {
 }
 
 // Stop must not wait for an upload under way, and its bytes stay.
+func TestUploadRemoveThatCouldNotBeSavedCanBeRepeated(t *testing.T) {
+	u := newUploadTest(t, false)
+	id := u.register(1, want("a.bin", testContent(1000)))[0].ID
+	u.upload(id, testContent(1000))
+	directory := u.c.uploads.directory
+	u.c.uploads.directory = filepath.Join(directory, "missing") // state.json can't be written there
+	response, answer := u.send("DELETE", u.link+"/files/"+id, nil)
+	u.expect(response, answer, http.StatusInternalServerError, "unavailable")
+	u.c.uploads.directory = directory
+	response, answer = u.send("DELETE", u.link+"/files/"+id, nil)
+	u.expect(response, answer, http.StatusNoContent, "")
+	if _, err := os.Stat(u.c.uploads.filePath(id)); !os.IsNotExist(err) {
+		t.Fatal("the removed file's bytes stayed")
+	}
+}
+
 func TestUploadStopEndsOpenPieces(t *testing.T) {
 	u := newUploadTest(t, false)
 	content := testContent(1000)

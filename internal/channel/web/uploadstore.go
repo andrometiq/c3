@@ -64,6 +64,7 @@ var (
 	errUploadTooBig     = &uploadRefusal{http.StatusRequestEntityTooLarge, "too_big_in_all"}
 	errUploadStoreFull  = &uploadRefusal{http.StatusInsufficientStorage, "store_full"}
 	errUploadDiskFull   = &uploadRefusal{http.StatusInsufficientStorage, "no_space"}
+	errUploadCut        = &uploadRefusal{http.StatusRequestTimeout, "cut"}
 	errUploadsStopped   = &uploadRefusal{http.StatusServiceUnavailable, "offline"}
 )
 
@@ -368,7 +369,7 @@ func (s *uploadStore) register(linkID, selectionID string, sender c3types.Sender
 	if len(files) == 0 {
 		return tickets, nil
 	}
-	if err := s.checkRoomLocked(files, isTaken, remaining, total); err != nil {
+	if err := s.checkRoomLocked(selection, files, isTaken, remaining, total); err != nil {
 		return nil, err
 	}
 
@@ -410,31 +411,35 @@ func keepUploadFiles(files []*uploadFile, isKept func(*uploadFile) bool) []*uplo
 
 // checkRoomLocked refuses a selection that can't fit, before a byte of it comes:
 // in C3's own total, for which fetched files give way, and on the disk, where a
-// selection that becomes a zip needs its size twice. Other uploads under way
-// count with what they still need.
-func (s *uploadStore) checkRoomLocked(files []*uploadFile, isTaken map[*uploadFile]bool, remaining, total int64) error {
+// selection that becomes a zip needs its size twice until it is packed. Other
+// uploads count with what they still need. selection is the one files join, if
+// it exists already.
+func (s *uploadStore) checkRoomLocked(selection *uploadSelection, files []*uploadFile, isTaken map[*uploadFile]bool, remaining, total int64) error {
 	if total > s.maxTotal {
 		return errUploadTooBig
 	}
+	var largestZip int64 // zips are packed one at a time, and each makes room for the next
 	for _, other := range s.state.Selections {
-		if other.Stage != uploadOpen || s.now().Sub(other.Progress) >= uploadIdleClose {
+		if other.Items != nil {
 			continue
 		}
-		for _, file := range other.Files {
-			if !isTaken[file] {
-				remaining += file.Size - file.received
-			}
+		isIdle := s.now().Sub(other.Progress) >= uploadIdleClose
+		kept := keepUploadFiles(other.Files, func(file *uploadFile) bool { return !isTaken[file] && (!isIdle || file.isComplete()) })
+		for _, file := range kept {
+			remaining += file.Size - file.received
 		}
+		if other == selection {
+			files = append(kept, files...)
+			continue
+		}
+		largestZip = max(largestZip, zipBytes(kept))
 	}
-	onDisk := remaining
-	if isZipUpload(files) {
-		onDisk += total
-	}
+	largestZip = max(largestZip, zipBytes(files))
 	free, err := s.diskFree(s.directory)
 	if err != nil {
 		return err
 	}
-	if free-uploadDiskFloor < onDisk {
+	if free-uploadDiskFloor < remaining+largestZip {
 		return errUploadDiskFull
 	}
 	if !s.makeRoomLocked(remaining) {
@@ -562,8 +567,10 @@ func (s *uploadStore) remove(linkID string, file *uploadFile) error {
 	if selection.Stage != uploadOpen {
 		return errUploadClosed
 	}
-	selection.Files = keepUploadFiles(selection.Files, func(other *uploadFile) bool { return other != file })
+	before := selection.Files
+	selection.Files = keepUploadFiles(before, func(other *uploadFile) bool { return other != file })
 	if err := s.saveLocked(); err != nil {
+		selection.Files = before // or its bytes would stay with no record of them
 		return err
 	}
 	return removeIfPresent(s.filePath(file.ID))

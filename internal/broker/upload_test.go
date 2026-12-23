@@ -333,6 +333,19 @@ func TestUploadConsumedBeforeItWasMarkedIsNotDeliveredTwice(t *testing.T) {
 	}
 }
 
+// Everything fetched, then a restart before that was noted.
+func TestUploadWithNothingLeftToFetchSaysNothing(t *testing.T) {
+	isolateUploadState(t)
+	b, telegram := uploadBroker(t, "")
+	defer b.Shutdown()
+	keeper := newFakeUploads(uploadTopicRoute())
+	keeper.stage, keeper.delivery.MessageID, keeper.delivery.Files = "announced", 900, nil
+	b.sweepUploads(keeper)
+	if rows := queuedRows(t, b, uploadTopic); len(rows) != 0 || keeper.stage != "delivered" || len(telegram.sendRepliesSnapshot()) != 0 {
+		t.Fatalf("%d rows, stage %q", len(rows), keeper.stage)
+	}
+}
+
 func TestUploadWithoutADurableQueueWaits(t *testing.T) {
 	isolateUploadState(t)
 	b, telegram := uploadBroker(t, "")

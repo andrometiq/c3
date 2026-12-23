@@ -154,6 +154,17 @@ func isZipUpload(files []*uploadFile) bool {
 	return false
 }
 
+// zipBytes is the room a selection's zip takes, 0 when it becomes none.
+func zipBytes(files []*uploadFile) (total int64) {
+	if !isZipUpload(files) {
+		return 0
+	}
+	for _, file := range files {
+		total += file.Size
+	}
+	return total
+}
+
 // pack settles what the session gets for a closed selection: its files, or one
 // zip of them. The bytes are copied without the lock: a closed selection's files
 // don't change, and only the broker's one sweeper packs.
@@ -192,6 +203,13 @@ func (s *uploadStore) pack(id string) error {
 }
 
 func (s *uploadStore) packZip(files []*uploadFile) (*uploadItem, error) {
+	free, err := s.diskFree(s.directory)
+	if err != nil {
+		return nil, err
+	}
+	if free-uploadDiskFloor < zipBytes(files) {
+		return nil, errUploadDiskFull
+	}
 	hexID, err := randomHexID()
 	if err != nil {
 		return nil, err

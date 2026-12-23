@@ -43,7 +43,7 @@ const origin = `http://127.0.0.1:${proxy.address().port}`;
 const info = path.join(work, "harness.json");
 const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestUploadBrowserHarness$", "-count=1"], {
   cwd: checkout, stdio: "ignore",
-  env: { ...process.env, GOFLAGS: "-buildvcs=false", C3_UPLOAD_HARNESS: info, C3_UPLOAD_HARNESS_ORIGIN: origin, C3_UPLOAD_HARNESS_SECONDS: "300" },
+  env: { ...process.env, GOFLAGS: "-buildvcs=false", C3_UPLOAD_HARNESS: info, C3_UPLOAD_HARNESS_ORIGIN: origin, C3_UPLOAD_HARNESS_SECONDS: "400" },
 });
 for (let waited = 0; !fs.existsSync(info); waited += 200) {
   if (waited > 180000) throw new Error("the harness did not start");
@@ -174,11 +174,12 @@ try {
   delivery = await delivered(3);
   report(isIntact(delivery) && noticed < 25000, "stall", `noticed after ${noticed} ms without any event; intact`);
 
-  // A reload in the middle: the page asks for the same file and goes on from where it was.
+  // A reload in the middle, two of three files received: the page asks for the third, goes on from where it was, and the
+  // session gets all three together.
   network.rate = 8 * MIB;
   const reloadFile = makeFile("Reloaded.bin", 24 * MIB);
-  await pick("#files-input", [reloadFile]);
-  await untilView((now) => /[4-9]\d%/.test(newest(now).text), "the fourth file under way");
+  await pick("#files-input", [reloadFile, makeFile("First.jpg", 1000), makeFile("Second.jpg", 2000)]);
+  await untilView((now) => /[4-9]\d%/.test(newest(now).text) && now.rows.slice(1).every((row) => row.state === "received"), "two files received and one under way");
   await send("Page.reload");
   await until(() => evaluate(`document.readyState === "complete" && !document.querySelector("#files li")`).catch(() => false), "the reloaded page");
   const after = await untilView((now) => now.note, "the note after the reload");
@@ -189,7 +190,7 @@ try {
   network.rate = 0;
   await untilView(isAllReceived, "the reloaded file");
   delivery = await delivered(4);
-  report(percent(resumed) >= 25 && isIntact(delivery) && after.note.includes("Reloaded.bin"), "reload", `"${after.note}" went on at ${percent(resumed)}%; intact`);
+  report(percent(resumed) >= 25 && isIntact(delivery) && delivery.files.length === 3 && delivery.missing === 0 && after.note.startsWith("Not finished yet: Reloaded.bin."), "reload", `"${after.note}" went on at ${percent(resumed)}%; ${delivery.files.length} files in one delivery, intact`);
 
   // Several files at once, one of them empty, one removed on the way.
   network.rate = 3 * MIB;
@@ -241,6 +242,25 @@ try {
   delivery = await delivered(9);
   report(isIntact(delivery) && out.headline === "Sign in to carry on" && !back.signIn, "signed out", `"${out.headline}", then all received; intact`);
 
+  // The same file picked again while it is being sent, and the browser reporting only a new estimate of the speed.
+  network.rate = 4 * MIB;
+  const twice = makeFile("Picked twice.bin", 12 * MIB);
+  await pick("#files-input", [twice]);
+  await untilView((now) => /[1-9]\d%/.test(newest(now).text), "the file under way");
+  await pick("#files-input", [twice]);
+  const again = await untilView((now) => now.note, "the note on the second pick");
+  const isCalm = await evaluate(`(async () => {
+    for (let i = 0; i < 10; i++) {
+      navigator.connection.dispatchEvent(new Event("change"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (document.getElementById("headline").textContent.startsWith("Connection lost")) return false;
+    }
+    return true; })()`);
+  network.rate = 0;
+  await untilView(isAllReceived, "the file picked twice");
+  delivery = await delivered(10);
+  report(isIntact(delivery) && delivery.files.length === 1 && again.rows.filter((row) => row.name === "Picked twice.bin").length === 1 && isCalm, "twice", `"${again.note}"; one row, one delivery, ${isCalm ? "no" : "a FALSE"} lost connection on a new speed estimate`);
+
   // Too big for the harness's 30 MB limit, and an expired link: plain words.
   await pick("#files-input", [makeFile("Too big.bin", 31 * MIB)]);
   const refused = await untilView((now) => newest(now).state === "failed", "the refusal");
@@ -252,7 +272,7 @@ try {
   report(/over the limit of 31(\.\d)? MB/.test(newest(refused).text) && wide <= 390, "refused", `"${newest(refused).text}"; an unknown link says it has expired; no sideways scrolling`);
 
   await sleep(500);
-  report(deliveries().length === 9 && errors.length === 0, "once", `${deliveries().length} deliveries for 9 selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
+  report(deliveries().length === 10 && errors.length === 0, "once", `${deliveries().length} deliveries for 10 selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
 } catch (error) {
   report(false, "run", String(error.stack ?? error));
 } finally {

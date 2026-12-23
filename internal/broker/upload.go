@@ -143,6 +143,9 @@ func (b *Broker) sendUploadNotice(delivery channel.UploadDelivery, text string) 
 // deliverUpload announces a selection on its route once, then puts it in the
 // route's queue. Each step is recorded, so a restart in between carries on.
 func (b *Broker) deliverUpload(keeper channel.UploadKeeper, delivery channel.UploadDelivery) error {
+	if len(delivery.Files) == 0 { // the session fetched them all, and C3 stopped before it could note that
+		return keeper.FinishUpload(delivery.ID)
+	}
 	inbound := uploadInbound(delivery)
 	if b.Gate(inbound) != GateAllow {
 		log.Printf("upload %s for %s: the route no longer admits its sender; files removed", delivery.ID, routeKeyStr(uploadRouteKey(delivery)))
