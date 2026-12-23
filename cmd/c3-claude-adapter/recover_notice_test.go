@@ -38,50 +38,6 @@ func TestRenderRecoverNotice_SurfacesBacklogPreview(t *testing.T) {
 	}
 }
 
-// TestResolvedAttachReq_BareSubstitutesResolvedIdentity pins §3d1 + item C: a
-// BARE attach that the broker resolves (idempotent already-attached, or
-// own-recover) is remembered as its RESOLVED identity, so a replay landing on a
-// FRESH broker (self-update/rebuild restart) re-binds the same topic EXPLICITLY
-// instead of regressing to a picker and silently dropping the claim. A topic
-// resolution remembers {TopicID, Group} — NOT {Name, Group}, which a fresh broker
-// can't re-claim across groups (attachByName's default-group step-1 + same-group
-// exclusion drops the claim). A DM resolution (no topic) remembers {Target:"dm"} —
-// never a "dm" name, which the broker would treat as a topic lookup.
-func TestResolvedAttachReq_BareSubstitutesResolvedIdentity(t *testing.T) {
-	isolateAdapterTest(t)
-	bare := ipc.AttachReq{Op: ipc.OpAttach, CWD: "/proj"}
-
-	tid := int64(281)
-	got := resolvedAttachReq(bare, ipc.AttachedMsg{OK: true, Name: "c3", Group: "work", ChatID: -200, TopicID: &tid})
-	if got.TopicID == nil || *got.TopicID != 281 || got.Group != "work" || got.ChatID != -200 || got.Name != "" || got.Target != "" || got.CWD != "/proj" {
-		t.Fatalf("bare→topic remembered %+v, want {TopicID:281 Group:work ChatID:-200 CWD:/proj} (id-addressed w/ chat cross-check, no Name)", got)
-	}
-
-	got = resolvedAttachReq(bare, ipc.AttachedMsg{OK: true, Name: "dm", TopicID: nil})
-	if got.Target != "dm" || got.Name != "" || got.TopicID != nil {
-		t.Fatalf("bare→DM remembered %+v, want {Target:dm}", got)
-	}
-}
-
-// TestResolvedAttachReq_ExplicitRememberedVerbatim proves an explicit request is
-// remembered as-is, and that a later idempotent BARE OK cannot clobber it with a
-// bare request: the bare OK resolves back to the SAME identity (id-addressed), so
-// the remembered request keeps pointing at the live route.
-func TestResolvedAttachReq_ExplicitRememberedVerbatim(t *testing.T) {
-	isolateAdapterTest(t)
-	explicit := ipc.AttachReq{Op: ipc.OpAttach, CWD: "/proj", Name: "feature-x", Group: "work"}
-	if got := resolvedAttachReq(explicit, ipc.AttachedMsg{OK: true, Name: "feature-x", Group: "work"}); got != explicit {
-		t.Fatalf("explicit request must be remembered verbatim: got %+v", got)
-	}
-
-	tid := int64(412)
-	bare := ipc.AttachReq{Op: ipc.OpAttach, CWD: "/proj"}
-	got := resolvedAttachReq(bare, ipc.AttachedMsg{OK: true, Name: "feature-x", Group: "work", ChatID: -200, TopicID: &tid})
-	if got.TopicID == nil || *got.TopicID != 412 || got.Group != "work" || got.ChatID != -200 {
-		t.Fatalf("idempotent bare OK must re-remember the id-addressed identity (with chat cross-check), not a bare req: got %+v", got)
-	}
-}
-
 // TestTakePendingRecoverNotice covers the deferred-CLI-notice logic (task #47):
 // the notice must emit at most once, and — with the pendingRecoverTTL drop
 // REMOVED — it must persist until the first take however long it waited (the

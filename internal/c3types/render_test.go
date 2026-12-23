@@ -36,7 +36,7 @@ func TestRenderQueuedInbound_CompactFormat(t *testing.T) {
 		t.Fatalf("want a text line + one compact meta line; got %q", got)
 	}
 	// Kept, compact metadata.
-	for _, want := range []string{"from=@user", "message_id=42", "reply_to=100", "reply_to_user=@other", "attachment=photo", "file_id=PHOTO1"} {
+	for _, want := range []string{"from=@user", "message_id=42", "reply_to=100", "reply_to_user=@other", `reply_to_text="prior"`, "attachment=photo", "file_id=PHOTO1"} {
 		if !strings.Contains(lines[1], want) {
 			t.Errorf("meta line missing %q; got %q", want, lines[1])
 		}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -58,7 +59,7 @@ func (a *adapter) fetchReceiptAccepted() bool {
 func (a *adapter) toolAttemptFetch(ctx context.Context, req *mcp.CallToolRequest, fq ipc.FetchQueueReq) (*mcp.CallToolResult, error) {
 	conn := a.currentConn()
 	if conn == nil {
-		return toolErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
+		return adaptercore.ErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
 	}
 	var observer *deliveryFetchObserver
 	if fq.Ack {
@@ -66,12 +67,12 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, req *mcp.CallToolRequest
 		path := a.livePath()
 		offset, readable := transcriptOffset(path)
 		if id == "" || !readable {
-			return toolErrorResult("fetch receipt observation unavailable; retry or use ack:false to peek"), nil
+			return adaptercore.ErrorResult("fetch receipt observation unavailable; retry or use ack:false to peek"), nil
 		}
 		a.liveMu.Lock()
 		if len(a.deliveryFetchObservers)+a.deliveryFetchPreparing >= maxLiveReadbacks {
 			a.liveMu.Unlock()
-			return toolErrorResult("fetch receipt observation limit reached; retry later"), nil
+			return adaptercore.ErrorResult("fetch receipt observation limit reached; retry later"), nil
 		}
 		a.deliveryFetchPreparing++
 		a.liveMu.Unlock()
@@ -85,27 +86,27 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, req *mcp.CallToolRequest
 	a.fqmu.Unlock()
 	defer func() { a.fqmu.Lock(); delete(a.fqPending, fq.ID); a.fqmu.Unlock() }()
 	if err := conn.WriteJSONContext(ctx, fq); err != nil {
-		return toolErrorResult("fetch broker write failed"), nil
+		return adaptercore.ErrorResult("fetch broker write failed"), nil
 	}
 	select {
 	case <-ctx.Done():
-		return toolErrorResult("canceled"), nil
+		return adaptercore.ErrorResult("canceled"), nil
 	case <-time.After(60 * time.Second):
-		return toolErrorResult("fetch_queue timeout"), nil
+		return adaptercore.ErrorResult("fetch_queue timeout"), nil
 	case resp := <-ch:
 		if resp.Err != "" {
-			return toolErrorResult(resp.Err), nil
+			return adaptercore.ErrorResult(resp.Err), nil
 		}
-		text := a.renderFetchedMessages(resp.Messages, resp.Remaining, a.currentTopicName())
+		text := adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.currentTopicName(), a.originTag)
 		if observer != nil && len(resp.Messages) > 0 {
 			if resp.LeaseToken == "" || len(resp.Members) != len(resp.Messages) || !fetchReceiptTrailerMatches(resp.ReceiptTrailer, resp.LeaseToken, resp.Members) {
-				return toolErrorResult("fetch receipt trailer invalid; rows remain queued until reservation expiry"), nil
+				return adaptercore.ErrorResult("fetch receipt trailer invalid; rows remain queued until reservation expiry"), nil
 			}
 			observer.token, observer.members = resp.LeaseToken, slices.Clone(resp.Members)
 			a.liveMu.Lock()
 			if conn != a.currentConn() || !a.deliveryFetchAccepted {
 				a.liveMu.Unlock()
-				return toolErrorResult("broker reconnected during fetch; retry"), nil
+				return adaptercore.ErrorResult("broker reconnected during fetch; retry"), nil
 			}
 			if a.deliveryFetchObservers == nil {
 				a.deliveryFetchObservers = map[string]*deliveryFetchObserver{}
@@ -114,7 +115,7 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, req *mcp.CallToolRequest
 			a.liveMu.Unlock()
 			text += "\n\n" + resp.ReceiptTrailer
 		}
-		return toolTextResult(text), nil
+		return adaptercore.TextResult(text), nil
 	}
 }
 
@@ -158,7 +159,7 @@ func fetchReceiptTrailerMatches(text, token string, expected []ipc.FetchReceiptM
 }
 
 func (a *adapter) renderDeliveryBacklog(count int, items []ipc.QueuedItem, route string) string {
-	text := renderBacklogSummary(count, items, route)
+	text := adaptercore.RenderBacklogSummary(count, items, route)
 	if a.fetchReceiptAccepted() {
 		if count == 0 {
 			return "0 message(s) fetchable now."

@@ -46,6 +46,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -530,7 +531,7 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 			return
 		}
 		// Remember the recovered route ADDRESSED BY IDENTITY ({topic_id, group}
-		// or {target:"dm"}), never by name — see rememberedIdentityReq — so a
+		// or {target:"dm"}), never by name — see RememberedIdentityReq — so a
 		// later broker restart replays a claim that actually re-binds.
 		a.amu.Lock()
 		if a.releaseVersion != releaseVersion {
@@ -538,7 +539,7 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 			return // a detach superseded this recovery's route snapshot
 		}
 		if resp.Channel != channel.BoardChannelName { // a topic-less board would replay as a DM attach
-			a.rememberAttachLocked(rememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
+			a.rememberAttachLocked(adaptercore.RememberedIdentityReq(cwd, resp.ChatID, resp.TopicID, resp.Group))
 		}
 		// Route state becomes visible only AFTER the replay identity above is
 		// remembered (same goroutine): once the session can name its topic, a
@@ -689,7 +690,7 @@ func renderCodexRecoverNotice(resp ipc.RecoverSessionResp) string {
 		return ""
 	}
 	notice := fmt.Sprintf("c3: resumed — re-attached to topic %q. Telegram messages for it arrive here again.", resp.Name)
-	if summary := renderBacklogSummary(resp.QueuedCount, resp.QueuedSummary, resp.Name); summary != "" {
+	if summary := adaptercore.RenderBacklogSummary(resp.QueuedCount, resp.QueuedSummary, resp.Name); summary != "" {
 		notice += "\n\n" + summary
 	}
 	return notice

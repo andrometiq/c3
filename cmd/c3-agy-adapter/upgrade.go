@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -348,7 +349,7 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 	}
 
 	a.amu.Lock()
-	routes, output, lastAttach, attachStableID, guidance := cloneRouteRefs(a.routes), a.outputRoute, a.lastAttach, a.lastAttachStableID, a.initGuidanceChannel
+	routes, output, lastAttach, attachStableID, guidance := adaptercore.CloneRouteRefs(a.routes), a.outputRoute, a.lastAttach, a.lastAttachStableID, a.initGuidanceChannel
 	a.amu.Unlock()
 	a.deliveryMu.Lock()
 	receipts := a.receiptDiagnostics

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -146,7 +147,7 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 		if fq.Ack {
 			a.pushBlocked.Store(false)
 		}
-		text := a.renderFetchedMessages(resp.Messages, resp.Remaining, a.currentTopicName())
+		text := adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.currentTopicName(), a.originTag)
 		if observer != nil && len(resp.Messages) > 0 {
 			if resp.LeaseToken == "" || len(resp.Members) != len(resp.Messages) || !ipc.FetchReceiptTrailerMatches(resp.ReceiptTrailer, resp.LeaseToken, resp.Members) {
 				return toolErrorResult("fetch receipt trailer invalid; rows remain queued until reservation expiry"), nil
@@ -165,7 +166,7 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 			a.deliveryMu.Unlock()
 			text += "\n\n" + resp.ReceiptTrailer
 		}
-		return toolTextResult(text), nil
+		return adaptercore.TextResult(text), nil
 	}
 }
 
@@ -287,7 +288,7 @@ func scanAgyFetchReceipt(path string, offset int64, discarding *bool, token stri
 }
 
 func (a *adapter) renderDeliveryBacklog(count int, items []ipc.QueuedItem, route string) string {
-	text := renderBacklogSummary(count, items, route)
+	text := adaptercore.RenderBacklogSummary(count, items, route)
 	if a.fetchReceiptAccepted() {
 		if count == 0 {
 			return "0 message(s) fetchable now."

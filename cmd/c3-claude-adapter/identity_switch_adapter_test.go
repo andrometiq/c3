@@ -14,6 +14,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	c3broker "github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
@@ -418,7 +419,7 @@ func TestRecoverBroker_OrdinaryRestartReplayKeepsClaimWithoutResumeNotice(t *tes
 				wantBrokerID = entry.StableSessionID
 			}
 			topicA := int64(281)
-			a.rememberAttachForIdentity(rememberedIdentityReq("/projects/a", -100, &topicA, "main"), stamp)
+			a.rememberAttachForIdentity(adaptercore.RememberedIdentityReq("/projects/a", -100, &topicA, "main"), stamp)
 			setTestOutputRoute(a, "topic-a")
 
 			if !a.recoverBroker(ctx) {
@@ -480,7 +481,7 @@ func TestRecoverBroker_AttachBeforeIdentityReplayAndReregisters(t *testing.T) {
 	})
 
 	topicA := int64(281)
-	a.rememberAttachForIdentity(rememberedIdentityReq("/projects/a", -100, &topicA, "main"), "")
+	a.rememberAttachForIdentity(adaptercore.RememberedIdentityReq("/projects/a", -100, &topicA, "main"), "")
 	setTestOutputRoute(a, "topic-a")
 	writeIdentityHandoff(t, "spawn", "conversation-a", 10)
 	establishSettledIdentity(a, sessionhandoff.Entry{
@@ -538,7 +539,7 @@ func TestRecoverBroker_IdentitySwitchSkipsStaleReplayAndPreservesAttachments(t *
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
 	topicA := int64(281)
-	a.rememberAttach(rememberedIdentityReq("/projects/a", -100, &topicA, "main"))
+	a.rememberAttach(adaptercore.RememberedIdentityReq("/projects/a", -100, &topicA, "main"))
 	setTestOutputRoute(a, "topic-a")
 
 	if !a.recoverBroker(ctx) {
@@ -596,7 +597,7 @@ func TestRecoverBroker_UnsettledTimeoutDoesNotReplayPreviousConversation(t *test
 	}
 
 	topicA := int64(281)
-	a.rememberAttach(rememberedIdentityReq("/projects/a", -100, &topicA, "main"))
+	a.rememberAttach(adaptercore.RememberedIdentityReq("/projects/a", -100, &topicA, "main"))
 	setTestOutputRoute(a, "topic-a")
 	a.amu.Lock()
 	stamp := a.lastAttachStableID

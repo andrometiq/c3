@@ -63,6 +63,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/capability"
@@ -180,13 +181,6 @@ func (a *adapter) idleStartupWatchdog(ctx context.Context, cancel context.Cancel
 	}
 }
 
-type routeKey struct {
-	channel  string
-	chatID   int64
-	topicID  int64
-	hasTopic bool
-}
-
 type adapter struct {
 	// transport wraps the stdio transport to expose Notify for the
 	// `notifications/message` log frame the SDK's Log API would normally
@@ -241,7 +235,7 @@ type adapter struct {
 	attachedTopic string
 	routes        []ipc.RouteRef
 	outputRoute   *ipc.RouteRef
-	routeNames    map[routeKey]string
+	routeNames    map[adaptercore.RouteKey]string
 
 	// dispatched is set the first time the SDK routes a method through the
 	// receiving middleware — i.e. Codex has sent at least one MCP frame.
@@ -307,7 +301,7 @@ type codexForwardReq struct {
 
 type codexForwardState struct {
 	ids      []string
-	route    routeKey
+	route    adaptercore.RouteKey
 	obsolete bool
 }
 
@@ -647,32 +641,6 @@ func (a *adapter) rememberAttachLocked(req ipc.AttachReq) {
 	a.lastAttach = &cp
 }
 
-func routeKeyFor(channel string, chatID int64, topicID *int64) routeKey {
-	key := routeKey{channel: channel, chatID: chatID}
-	if topicID != nil {
-		key.topicID = *topicID
-		key.hasTopic = true
-	}
-	return key
-}
-
-func cloneRouteRef(route ipc.RouteRef) ipc.RouteRef {
-	copy := route
-	if route.TopicID != nil {
-		topicID := *route.TopicID
-		copy.TopicID = &topicID
-	}
-	return copy
-}
-
-func cloneRouteRefs(routes []ipc.RouteRef) []ipc.RouteRef {
-	cloned := make([]ipc.RouteRef, 0, len(routes))
-	for _, route := range routes {
-		cloned = append(cloned, cloneRouteRef(route))
-	}
-	return cloned
-}
-
 func (a *adapter) setRouteState(routes []ipc.RouteRef, output *ipc.RouteRef) {
 	a.amu.Lock()
 	defer a.amu.Unlock()
@@ -680,15 +648,15 @@ func (a *adapter) setRouteState(routes []ipc.RouteRef, output *ipc.RouteRef) {
 }
 
 func (a *adapter) setRouteStateLocked(routes []ipc.RouteRef, output *ipc.RouteRef) {
-	a.routes = cloneRouteRefs(routes)
-	a.routeNames = make(map[routeKey]string, len(routes))
+	a.routes = adaptercore.CloneRouteRefs(routes)
+	a.routeNames = make(map[adaptercore.RouteKey]string, len(routes))
 	for _, route := range routes {
-		a.routeNames[routeKeyFor(route.Channel, route.ChatID, route.TopicID)] = route.Name
+		a.routeNames[adaptercore.RouteKeyFor(route.Channel, route.ChatID, route.TopicID)] = route.Name
 	}
 	a.outputRoute = nil
 	a.attachedTopic = ""
 	if output != nil {
-		copy := cloneRouteRef(*output)
+		copy := adaptercore.CloneRouteRef(*output)
 		a.outputRoute = &copy
 		a.attachedTopic = ipc.FormatRouteRef(copy)
 	}
@@ -696,7 +664,7 @@ func (a *adapter) setRouteStateLocked(routes []ipc.RouteRef, output *ipc.RouteRe
 
 func (a *adapter) setOutputRouteState(output *ipc.RouteRef) {
 	a.amu.Lock()
-	routes := cloneRouteRefs(a.routes)
+	routes := adaptercore.CloneRouteRefs(a.routes)
 	a.amu.Unlock()
 	a.setRouteState(routes, output)
 }
@@ -723,7 +691,7 @@ func (a *adapter) originTagLocked(in *c3types.Inbound) string {
 		channel = "unknown"
 	}
 	if channel == "telegram" {
-		if name := a.routeNames[routeKeyFor(in.Channel, in.ChatID, in.TopicID)]; name != "" {
+		if name := a.routeNames[adaptercore.RouteKeyFor(in.Channel, in.ChatID, in.TopicID)]; name != "" {
 			return "[telegram · " + name + "] "
 		}
 	}
@@ -736,50 +704,6 @@ func (a *adapter) currentTopicName() string {
 	a.amu.Lock()
 	defer a.amu.Unlock()
 	return a.attachedTopic
-}
-
-// isBareAttachReq reports whether an attach request carried no explicit target
-// (no Expr, Target, Name, TopicID, or Create). Mirrors the Claude adapter.
-func isBareAttachReq(req ipc.AttachReq) bool {
-	return req.Expr == "" && req.Target == "" && req.Name == "" && req.TopicID == nil && !req.Create
-}
-
-// rememberedIdentityReq builds the AttachReq to REMEMBER for a route that
-// resolved to a concrete identity, addressing a topic by its stable id + group
-// (NOT by name + group). A name+non-default-group replay can't re-claim across
-// groups: attachByName's step-1 searches only the default group, and its
-// otherGroupHits step excludes same-group hits — so the create proposal is
-// discarded and the claim silently dropped; a registry-missing topic also
-// synthesizes an unreplayable "topic-N" name. attachByTopicID(topic_id, group)
-// re-claims cleanly across groups. A DM has no topic → replay by target. chatID is
-// an OPTIONAL cross-check (ipc.AttachReq.ChatID) so a replay whose group resolves
-// to a different chat than the topic lived in is refused fail-closed rather than
-// binding a same-id thread in the wrong chat. Parity with the Claude adapter
-// (items C + id-addressed cross-check).
-func rememberedIdentityReq(cwd string, chatID int64, topicID *int64, group string) ipc.AttachReq {
-	req := ipc.AttachReq{Op: ipc.OpAttach, CWD: cwd}
-	if topicID == nil {
-		req.Target = "dm"
-		return req
-	}
-	tid := *topicID
-	req.TopicID = &tid
-	req.Group = group
-	req.ChatID = chatID
-	return req
-}
-
-// resolvedAttachReq picks the request to REMEMBER for reconnect replay (§3d1) —
-// an explicit request verbatim, a BARE-resolved one as its RESOLVED identity
-// ({TopicID, Group} for a topic, {Target:"dm"} for the DM) so a fresh-broker
-// replay re-binds explicitly instead of regressing to a picker. Parity with the
-// Claude adapter; DORMANT here because a Codex bare attach never returns OK
-// post-Phase-1 (it always yields a picker), but wired for symmetry.
-func resolvedAttachReq(req ipc.AttachReq, attached ipc.AttachedMsg) ipc.AttachReq {
-	if !isBareAttachReq(req) {
-		return req
-	}
-	return rememberedIdentityReq(req.CWD, attached.ChatID, attached.TopicID, attached.Group)
 }
 
 // replayLastAttach re-sends the saved attach request to the (just-reconnected)
@@ -801,7 +725,7 @@ func (a *adapter) replayLastAttach() {
 	if len(a.routes) > 0 {
 		requests = nil
 		for _, route := range a.routes {
-			if route.Channel == channel.BoardChannelName || (a.outputRoute != nil && routeKeyFor(route.Channel, route.ChatID, route.TopicID) == routeKeyFor(a.outputRoute.Channel, a.outputRoute.ChatID, a.outputRoute.TopicID)) {
+			if route.Channel == channel.BoardChannelName || (a.outputRoute != nil && adaptercore.RouteKeyFor(route.Channel, route.ChatID, route.TopicID) == adaptercore.RouteKeyFor(a.outputRoute.Channel, a.outputRoute.ChatID, a.outputRoute.TopicID)) {
 				continue
 			}
 			requests = append(requests, rememberedRouteReq(a.lastAttach.CWD, route))
@@ -824,7 +748,7 @@ func (a *adapter) replayLastAttach() {
 }
 
 func rememberedRouteReq(cwd string, route ipc.RouteRef) ipc.AttachReq {
-	req := rememberedIdentityReq(cwd, route.ChatID, route.TopicID, route.Group)
+	req := adaptercore.RememberedIdentityReq(cwd, route.ChatID, route.TopicID, route.Group)
 	req.Channel = route.Channel
 	if route.Channel == "web" {
 		req.Target = "web"
@@ -919,8 +843,8 @@ func (a *adapter) handleInbound(raw []byte) {
 	// A broker frame already in transit can arrive after release. Check and
 	// register its delivery under the same lock as detach's invalidation.
 	a.amu.Lock()
-	key := routeKeyFor(msg.Inbound.Channel, msg.Inbound.ChatID, msg.Inbound.TopicID)
-	if _, held := a.routeNames[key]; a.releaseVersion > 0 && key.channel != "" && !held {
+	key := adaptercore.RouteKeyFor(msg.Inbound.Channel, msg.Inbound.ChatID, msg.Inbound.TopicID)
+	if _, held := a.routeNames[key]; a.releaseVersion > 0 && key.Channel != "" && !held {
 		a.amu.Unlock()
 		return
 	}
@@ -969,7 +893,7 @@ func (a *adapter) nudgeFetchQueue(msg ipc.InboundMsg) {
 		if route != "" {
 			notice += fmt.Sprintf(" for topic %q", route)
 		}
-		notice += " — call `fetch_queue` to read it. " + pendingNudge(pendingCount, route)
+		notice += " — call `fetch_queue` to read it. " + adaptercore.PendingNudge(pendingCount, route)
 		if err := a.transport.Notify(context.Background(), "notifications/message", map[string]any{
 			"data": notice,
 		}); err != nil {
@@ -985,50 +909,9 @@ func (a *adapter) nudgeFetchQueue(msg ipc.InboundMsg) {
 			}
 			log.Printf("notify FAIL chan=%s chat=%d thread=%s msg=%d: %v — content durably queued; call fetch_queue. %s",
 				msg.Inbound.Channel, msg.Inbound.ChatID, thread, msg.Inbound.MessageID, err,
-				inboundContentSummary(&msg.Inbound))
+				adaptercore.InboundContentSummary(&msg.Inbound))
 		}
 	}
-}
-
-// inboundContentSummary renders a one-line, content-bearing summary of an
-// inbound for the notify-FAIL log path (D4). It includes content (sender,
-// text, attachment summary) so a dropped notify is recoverable from
-// adapter.log. Mirrors the Claude adapter's helper of the same name.
-func inboundContentSummary(in *c3types.Inbound) string {
-	var parts []string
-	switch {
-	case in.Sender.Username != "":
-		parts = append(parts, "from=@"+in.Sender.Username)
-	case in.Sender.UserID != 0:
-		parts = append(parts, fmt.Sprintf("from=uid=%d", in.Sender.UserID))
-	}
-	if in.Text != "" {
-		parts = append(parts, fmt.Sprintf("text=%q", capRunes(in.Text, 200)))
-	}
-	if in.ReplyTo != nil {
-		parts = append(parts, fmt.Sprintf("reply_to=%d", in.ReplyTo.MessageID))
-	}
-	for _, att := range in.Attachments {
-		parts = append(parts, fmt.Sprintf("attach=%s/%d", att.Kind, att.Size))
-	}
-	if in.IsEvent() {
-		parts = append(parts, fmt.Sprintf("event=%s", in.Kind))
-	}
-	if len(parts) == 0 {
-		return "(no content)"
-	}
-	return strings.Join(parts, " ")
-}
-
-// capRunes truncates s to at most n runes (rune-safe), appending an ellipsis
-// when it trims — matches the broker's 200-char content-log cap so a multi-KB
-// paste can't dump in full into adapter.log on a notify-fail.
-func capRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
 }
 
 func codexForwardingAllowed() bool {
@@ -1530,23 +1413,8 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 	}
 }
 
-// decodeArgs unmarshals raw tool arguments into a generic map.
-func decodeArgs(raw json.RawMessage) (map[string]any, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return map[string]any{}, nil
-	}
-	var args map[string]any
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return nil, err
-	}
-	if args == nil {
-		args = map[string]any{}
-	}
-	return args, nil
-}
-
 func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := decodeArgs(req.Params.Arguments)
+	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
@@ -1592,12 +1460,12 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	// first so the gate can distinguish a bare own-route question from an
 	// explicit target. Cancellation and a bare settle timeout both return before
 	// any attach frame is registered or written.
-	conn, err := a.awaitIdentitySettled(ctx, isBareAttachReq(attachReq))
+	conn, err := a.awaitIdentitySettled(ctx, adaptercore.IsBareAttachReq(attachReq))
 	if err != nil {
 		if errors.Is(err, errIdentityStillResolving) {
-			return toolErrorResult(err.Error()), nil
+			return adaptercore.ErrorResult(err.Error()), nil
 		}
-		return toolErrorResult("canceled"), nil
+		return adaptercore.ErrorResult("canceled"), nil
 	}
 
 	ch := make(chan ipc.ToolResultMsg, 1)
@@ -1609,17 +1477,17 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 		a.pmu.Lock()
 		delete(a.pending, "attached")
 		a.pmu.Unlock()
-		return toolErrorResult("broker reconnecting — retry attach in a moment"), nil
+		return adaptercore.ErrorResult("broker reconnecting — retry attach in a moment"), nil
 	}
 	if err := conn.WriteJSON(attachReq); err != nil {
 		a.pmu.Lock()
 		delete(a.pending, "attached")
 		a.pmu.Unlock()
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
 	select {
 	case <-ctx.Done():
-		return toolErrorResult("canceled"), nil
+		return adaptercore.ErrorResult("canceled"), nil
 	case res := <-ch:
 		attached, _ := res.Result["_attached"].(ipc.AttachedMsg)
 		// A board is never remembered for replay or shown as the title: recovery restores it.
@@ -1629,7 +1497,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 			// bare-resolved attach is remembered as its resolved identity so a
 			// fresh-broker replay re-binds explicitly. Parity with the Claude
 			// adapter's toolAttach.
-			a.rememberAttach(resolvedAttachReq(attachReq, attached))
+			a.rememberAttach(adaptercore.ResolvedAttachReq(attachReq, attached))
 			// Side-effect surface: OSC-0 title-bar escape to stderr
 			// for the currently-attached topic. Closes TODO #19(a).
 			// Cross-CLI parity with the Claude adapter; same gates
@@ -1652,10 +1520,10 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 		// has held inbound, tell the agent to call fetch_queue. Handles the
 		// broker's degraded count-only case (QueuedCount>0 with empty
 		// QueuedSummary) gracefully. Parity with the Claude adapter.
-		if summary := renderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name); summary != "" {
+		if summary := adaptercore.RenderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name); summary != "" {
 			text += "\n\n" + summary
 		}
-		return toolTextResult(text), nil
+		return adaptercore.TextResult(text), nil
 	}
 }
 
@@ -1665,7 +1533,7 @@ func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	args := map[string]any{}
 	if req != nil {
 		var err error
-		args, err = decodeArgs(req.Params.Arguments)
+		args, err = adaptercore.DecodeArgs(req.Params.Arguments)
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
@@ -1673,10 +1541,10 @@ func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	target, _ := args["target"].(string)
 	conn := a.currentConn()
 	if conn == nil {
-		return toolErrorResult("broker not connected"), nil
+		return adaptercore.ErrorResult("broker not connected"), nil
 	}
 	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
-		return toolErrorResult("detach refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
+		return adaptercore.ErrorResult("detach refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
 	}
 	releaseReq := ipc.ReleaseReq{Op: ipc.OpRelease, Target: target}
 	if target != "" {
@@ -1688,51 +1556,51 @@ func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 			a.pmu.Lock()
 			delete(a.pending, "release_result")
 			a.pmu.Unlock()
-			return toolErrorResult("broker write: " + err.Error()), nil
+			return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 		}
 		res, waitErr := mcptools.WaitRouteResult(ctx, a.routeResultTimeout, ch, func() bool {
 			return a.abandonPendingRouteResult("release_result", ch)
 		})
 		if waitErr != nil {
 			if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
-				return toolErrorResult(waitErr.Error()), nil
+				return adaptercore.ErrorResult(waitErr.Error()), nil
 			}
-			return toolErrorResult("canceled"), nil
+			return adaptercore.ErrorResult("canceled"), nil
 		}
 		if res.Error != nil {
-			return toolErrorResult(res.Error.Message), nil
+			return adaptercore.ErrorResult(res.Error.Message), nil
 		}
 		resp, _ := res.Result["_release"].(ipc.ReleaseResp)
 		if resp.Err != "" {
-			return toolErrorResult(resp.Err), nil
+			return adaptercore.ErrorResult(resp.Err), nil
 		}
-		return toolTextResult(ipc.FormatRelease(target, resp)), nil
+		return adaptercore.TextResult(ipc.FormatRelease(target, resp)), nil
 	}
 	a.amu.Lock()
 	if err := conn.WriteJSON(releaseReq); err != nil {
 		a.amu.Unlock()
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
 	a.applyReleaseLocked(nil, nil)
 	a.amu.Unlock()
 	// Restore the terminal-emulator's default title — see the EmitAttach
 	// call-site comment in toolAttach for context.
 	termtitle.Clear()
-	return toolTextResult("detached"), nil
+	return adaptercore.TextResult("detached"), nil
 }
 
 func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := decodeArgs(req.Params.Arguments)
+	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	target, _ := args["target"].(string)
 	conn := a.currentConn()
 	if conn == nil {
-		return toolErrorResult("broker not connected"), nil
+		return adaptercore.ErrorResult("broker not connected"), nil
 	}
 	if !ipc.ProtocolStateChangesCompatible(int(a.brokerVersion.Load())) {
-		return toolErrorResult("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
+		return adaptercore.ErrorResult("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
 	}
 	ch := make(chan ipc.ToolResultMsg, 1)
 	a.pmu.Lock()
@@ -1742,25 +1610,25 @@ func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (
 		a.pmu.Lock()
 		delete(a.pending, "set_output_route_result")
 		a.pmu.Unlock()
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
 	res, waitErr := mcptools.WaitRouteResult(ctx, a.routeResultTimeout, ch, func() bool {
 		return a.abandonPendingRouteResult("set_output_route_result", ch)
 	})
 	if waitErr != nil {
 		if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
-			return toolErrorResult(waitErr.Error()), nil
+			return adaptercore.ErrorResult(waitErr.Error()), nil
 		}
-		return toolErrorResult("canceled"), nil
+		return adaptercore.ErrorResult("canceled"), nil
 	}
 	if res.Error != nil {
-		return toolErrorResult(res.Error.Message), nil
+		return adaptercore.ErrorResult(res.Error.Message), nil
 	}
 	resp, _ := res.Result["_set_output"].(ipc.SetOutputRouteResp)
 	if resp.Err != "" {
-		return toolErrorResult(resp.Err), nil
+		return adaptercore.ErrorResult(resp.Err), nil
 	}
-	return toolTextResult(ipc.FormatSetOutputRoute(resp)), nil
+	return adaptercore.TextResult(ipc.FormatSetOutputRoute(resp)), nil
 }
 
 func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1773,42 +1641,25 @@ func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.
 		a.pmu.Lock()
 		delete(a.pending, "topics_list")
 		a.pmu.Unlock()
-		return toolErrorResult("broker reconnecting — retry topics in a moment"), nil
+		return adaptercore.ErrorResult("broker reconnecting — retry topics in a moment"), nil
 	}
 	if err := conn.WriteJSON(ipc.ListTopicsReq{Op: ipc.OpListTopics}); err != nil {
 		a.pmu.Lock()
 		delete(a.pending, "topics_list")
 		a.pmu.Unlock()
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
 	select {
 	case <-ctx.Done():
-		return toolErrorResult("canceled"), nil
+		return adaptercore.ErrorResult("canceled"), nil
 	case res := <-ch:
 		list, _ := res.Result["_topics_list"].(ipc.TopicsListMsg)
-		return toolTextResult(ipc.FormatTopics(&list)), nil
+		return adaptercore.TextResult(ipc.FormatTopics(&list)), nil
 	}
 }
 
-// toolFetchQueue forwards a fetch_queue pull to the broker and renders the
-// returned messages. The agent sees full content; the broker advanced the
-// cursor (ack=true) before replying. The in-memory ring is RETIRED — the
-// durable broker queue is the single source of truth (parity with the Claude
-// adapter's toolFetchQueue).
-//
-// parseFetchLimit normalizes the `limit` tool argument into (limit, all). The
-// agent may pass "all" (drain everything), a JSON number, OR a numeric STRING
-// like "5" (some MCP clients serialize an integer field as a string) — the last
-// case previously matched neither the "all" nor the float64 arm and silently fell
-// back to the default 3. A parseable numeric string is honored and clamped to
-// [1,50]; "all" sets All; anything unparseable (or absent) yields the spec
-// default of 3. Pure + unit-tested.
-func parseFetchLimit(v any) (limit int, all bool) {
-	return mcptools.ParseFetchLimit(v)
-}
-
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := decodeArgs(req.Params.Arguments)
+	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
@@ -1819,13 +1670,13 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 	if v, ok := args["ack"].(bool); ok {
 		fq.Ack = v
 	}
-	fq.Limit, fq.All = parseFetchLimit(args["limit"])
+	fq.Limit, fq.All = mcptools.ParseFetchLimit(args["limit"])
 
 	if fq.Ack {
 		a.deliveryMu.Lock()
 		defer a.deliveryMu.Unlock()
 		if ctx.Err() != nil {
-			return toolErrorResult("canceled"), nil
+			return adaptercore.ErrorResult("canceled"), nil
 		}
 	}
 
@@ -1846,29 +1697,29 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 
 	conn := a.currentConn()
 	if conn == nil {
-		return toolErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
+		return adaptercore.ErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
 	}
 	if err := conn.WriteJSON(fq); err != nil {
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
 	select {
 	case <-ctx.Done():
 		if !fq.Ack {
-			return toolErrorResult("canceled"), nil
+			return adaptercore.ErrorResult("canceled"), nil
 		}
 		a.stopUncertainFetch(fq.Ack)
-		return toolErrorResult("canceled; live delivery paused until restart because fetch outcome is unknown"), nil
+		return adaptercore.ErrorResult("canceled; live delivery paused until restart because fetch outcome is unknown"), nil
 	case <-time.After(120 * time.Second):
 		if !fq.Ack {
-			return toolErrorResult("fetch_queue timeout"), nil
+			return adaptercore.ErrorResult("fetch_queue timeout"), nil
 		}
 		a.stopUncertainFetch(fq.Ack)
-		return toolErrorResult("fetch_queue timeout; live delivery paused until restart because fetch outcome is unknown"), nil
+		return adaptercore.ErrorResult("fetch_queue timeout; live delivery paused until restart because fetch outcome is unknown"), nil
 	case resp := <-ch:
 		if resp.Err != "" {
-			return toolErrorResult(resp.Err), nil
+			return adaptercore.ErrorResult(resp.Err), nil
 		}
-		return toolTextResult(a.renderFetchedMessages(resp.Messages, resp.Remaining, a.currentTopicName())), nil
+		return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.currentTopicName(), a.originTag)), nil
 	}
 }
 
@@ -1885,13 +1736,13 @@ func (a *adapter) stopUncertainFetch(ack bool) {
 
 // toolRetranscribe forwards a retranscribe request and returns the transcript.
 func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := decodeArgs(req.Params.Arguments)
+	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	fileID, _ := args["file_id"].(string)
 	if fileID == "" {
-		return toolErrorResult("retranscribe: file_id is required"), nil
+		return adaptercore.ErrorResult("retranscribe: file_id is required"), nil
 	}
 	rt := ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: strconv.FormatUint(a.nextID.Add(1), 10), FileID: fileID}
 	if v, ok := args["message_id"].(float64); ok {
@@ -1905,21 +1756,21 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 
 	conn := a.currentConn()
 	if conn == nil {
-		return toolErrorResult("broker reconnecting — retry retranscribe in a moment"), nil
+		return adaptercore.ErrorResult("broker reconnecting — retry retranscribe in a moment"), nil
 	}
 	if err := conn.WriteJSON(rt); err != nil {
-		return toolErrorResult("broker write: " + err.Error()), nil
+		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 	}
 	select {
 	case <-ctx.Done():
-		return toolErrorResult("canceled"), nil
+		return adaptercore.ErrorResult("canceled"), nil
 	case <-time.After(120 * time.Second):
-		return toolErrorResult("retranscribe timeout"), nil
+		return adaptercore.ErrorResult("retranscribe timeout"), nil
 	case resp := <-ch:
 		if resp.Err != "" {
-			return toolErrorResult(resp.Err), nil
+			return adaptercore.ErrorResult(resp.Err), nil
 		}
-		return toolTextResult(resp.Text), nil
+		return adaptercore.TextResult(resp.Text), nil
 	}
 }
 
@@ -1995,124 +1846,27 @@ func (a *adapter) dispatchRetranscribeResult(raw []byte) {
 	}
 }
 
-// renderBacklogSummary renders the on-attach backlog notification text. Empty
-// string when nothing is queued. Instructs the agent to call fetch_queue.
-//
-// The broker may report count>0 with an EMPTY items slice (it degrades to
-// count-only when Peek fails) — this still renders the count line + fetch_queue
-// hint so the agent knows to drain, just without per-item previews. Byte-
-// identical to the Claude adapter's renderBacklogSummary (Go has no cross-
-// main-package sharing).
-func renderBacklogSummary(count int, items []ipc.QueuedItem, route string) string {
-	if count <= 0 {
-		return ""
-	}
-	var sb strings.Builder
-	if route != "" {
-		fmt.Fprintf(&sb, "📨 %d message(s) for topic %q were held while no session was attached. Call `fetch_queue` (limit:3 or \"all\") to retrieve them.", count, route)
-	} else {
-		fmt.Fprintf(&sb, "📨 %d message(s) were held while no session was attached. Call `fetch_queue` (limit:3 or \"all\") to retrieve them.", count)
-	}
-	for _, it := range items {
-		preview := it.Preview
-		if preview == "" {
-			preview = "(" + it.Kind + ")"
-		}
-		fmt.Fprintf(&sb, "\n  • [%d] %s %s: %s", it.MessageID, it.Sender, it.Kind, preview)
-	}
-	if count > len(items) {
-		fmt.Fprintf(&sb, "\n  …and %d more", count-len(items))
-	}
-	return sb.String()
-}
-
-// pendingNudge returns a "(N pending for topic "X" — call fetch_queue)" suffix, or
-// "" when nothing is pending. Naming the topic (spec §5) makes a stale/wrong
-// advertisement human-distinguishable; route=="" falls back to the name-less form.
-// Byte-identical to the Claude adapter's pendingNudge.
-func pendingNudge(n int, route string) string {
-	if n <= 0 {
-		return ""
-	}
-	if route != "" {
-		return fmt.Sprintf("(%d pending for topic %q — call `fetch_queue`)", n, route)
-	}
-	return fmt.Sprintf("(%d pending — call `fetch_queue`)", n)
-}
-
-// renderFetchedMessages turns pulled inbound into agent-readable text, one block
-// per message with full content + each attachment's file_id/mime/size/name so
-// the agent can act on backlog voice/media (download_attachment / retranscribe).
-// Byte-identical to the Claude adapter's renderFetchedMessages.
-func renderFetchedMessages(msgs []c3types.Inbound, remaining int, route string) string {
-	if len(msgs) == 0 {
-		return "c3 queue is empty"
-	}
-	blocks := make([]string, 0, len(msgs))
-	for i := range msgs {
-		blocks = append(blocks, renderQueuedInbound(&msgs[i]))
-	}
-	out := strings.Join(blocks, "\n\n")
-	// #55 (2026-07-24): the per-message attachment block is trimmed to kind +
-	// file_id; the "how to open it" instruction is shown ONCE per batch.
-	if c3types.InboundsHaveAttachment(msgs) {
-		out = c3types.AttachmentFetchHint + "\n\n" + out
-	}
-	if remaining > 0 {
-		out += "\n\n" + pendingNudge(remaining, route)
-	}
-	return out
-}
-
-func (a *adapter) renderFetchedMessages(msgs []c3types.Inbound, remaining int, route string) string {
-	if len(msgs) == 0 {
-		return renderFetchedMessages(msgs, remaining, route)
-	}
-	blocks := make([]string, 0, len(msgs))
-	for i := range msgs {
-		blocks = append(blocks, a.originTag(&msgs[i])+renderQueuedInbound(&msgs[i]))
-	}
-	out := strings.Join(blocks, "\n\n")
-	if c3types.InboundsHaveAttachment(msgs) {
-		out = c3types.AttachmentFetchHint + "\n\n" + out
-	}
-	if remaining > 0 {
-		out += "\n\n" + pendingNudge(remaining, route)
-	}
-	return out
-}
-
-// renderQueuedInbound renders one queued message for fetch_queue output in the
-// trimmed form approved 2026-07-24 (task #55): bare message text, then a compact
-// metadata line (sender, message_id, reply context, kind+file_id attachment
-// reference — enough for download_attachment/retranscribe, spec Component 4/6c).
-// The shared c3types renderer keeps this byte-identical across every adapter and
-// the codex live-forward turn (formatInboundTurnText delegates to the same fn).
-func renderQueuedInbound(in *c3types.Inbound) string {
-	return c3types.RenderQueuedInbound(in)
-}
-
 func (a *adapter) toolCodexForward(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := decodeArgs(req.Params.Arguments)
+	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	if !codexForwardingAllowed() {
-		return toolErrorResult(
+		return adaptercore.ErrorResult(
 			"codex_forward refused: requires C3_CODEX_REMOTE_BRIDGE=1 (set by the codex launcher) or C3_CODEX_ALLOW_MANUAL_FORWARD=1 (debug). Split-brain guard."), nil
 	}
 	cfg := a.codexForwardConfig()
 	if ws, _ := args["app_server_ws"].(string); ws != "" && ws != cfg.WSURL {
-		return toolErrorResult("requested endpoint differs from the configured session; restart with the intended C3 configuration"), nil
+		return adaptercore.ErrorResult("requested endpoint differs from the configured session; restart with the intended C3 configuration"), nil
 	}
 	if thread, _ := args["thread_id"].(string); thread != "" && thread != cfg.ThreadID {
-		return toolErrorResult("requested thread differs from this adapter's pinned conversation"), nil
+		return adaptercore.ErrorResult("requested thread differs from this adapter's pinned conversation"), nil
 	}
 	transport := "websocket"
 	if cfg.QueueBin != "" {
 		transport = "native queue"
 	} else if cfg.WSURL == "" {
-		return toolErrorResult("no delivery endpoint configured"), nil
+		return adaptercore.ErrorResult("no delivery endpoint configured"), nil
 	}
 	a.deliveryStateMu.Lock()
 	if a.queueUnsupported {
@@ -2125,12 +1879,12 @@ func (a *adapter) toolCodexForward(_ context.Context, req *mcp.CallToolRequest) 
 	if cfg.ThreadID == "" {
 		transport = "pull-only (conversation identity unresolved)"
 	}
-	return toolTextResult(fmt.Sprintf("C3 delivery: %s; thread=%s; topic=%s; recovery_notice_sent=%t", transport, cfg.ThreadID, a.currentTopicName(), a.recoveryNoticeSent.Load())), nil
+	return adaptercore.TextResult(fmt.Sprintf("C3 delivery: %s; thread=%s; topic=%s; recovery_notice_sent=%t", transport, cfg.ThreadID, a.currentTopicName(), a.recoveryNoticeSent.Load())), nil
 }
 
 func (a *adapter) toolForward(name string) mcp.ToolHandler {
 	return func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		args, err := decodeArgs(req.Params.Arguments)
+		args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 		if err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
@@ -2146,13 +1900,13 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 			a.pmu.Lock()
 			delete(a.pending, id)
 			a.pmu.Unlock()
-			return toolErrorResult("broker reconnecting — retry tool call in a moment"), nil
+			return adaptercore.ErrorResult("broker reconnecting — retry tool call in a moment"), nil
 		}
 		if err := conn.WriteJSON(tcReq); err != nil {
 			a.pmu.Lock()
 			delete(a.pending, id)
 			a.pmu.Unlock()
-			return toolErrorResult("broker write: " + err.Error()), nil
+			return adaptercore.ErrorResult("broker write: " + err.Error()), nil
 		}
 
 		select {
@@ -2160,52 +1914,12 @@ func (a *adapter) toolForward(name string) mcp.ToolHandler {
 			a.pmu.Lock()
 			delete(a.pending, id)
 			a.pmu.Unlock()
-			return toolErrorResult("tool timeout"), nil
+			return adaptercore.ErrorResult("tool timeout"), nil
 		case res := <-ch:
 			if res.Error != nil {
-				return toolErrorResult(res.Error.Message), nil
+				return adaptercore.ErrorResult(res.Error.Message), nil
 			}
-			return toolResultFromMap(res.Result), nil
+			return adaptercore.ResultFromMap(res.Result), nil
 		}
 	}
-}
-
-func toolTextResult(text string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.TextContent{Text: text}},
-	}
-}
-
-func toolErrorResult(msg string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		IsError: true,
-		Content: []mcp.Content{&mcp.TextContent{Text: msg}},
-	}
-}
-
-func toolResultFromMap(result map[string]any) *mcp.CallToolResult {
-	if result == nil {
-		return toolTextResult("")
-	}
-	if contentRaw, ok := result["content"]; ok {
-		if items, ok := contentRaw.([]any); ok {
-			var blocks []mcp.Content
-			for _, item := range items {
-				m, ok := item.(map[string]any)
-				if !ok {
-					continue
-				}
-				text, _ := m["text"].(string)
-				blocks = append(blocks, &mcp.TextContent{Text: text})
-			}
-			if len(blocks) > 0 {
-				return &mcp.CallToolResult{Content: blocks}
-			}
-		}
-	}
-	enc, err := json.Marshal(result)
-	if err != nil {
-		return toolErrorResult("marshal result: " + err.Error())
-	}
-	return toolTextResult(string(enc))
 }

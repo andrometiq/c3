@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
@@ -114,7 +115,7 @@ func TestOriginTagPresentMultiRoute(t *testing.T) {
 	if got := a.originTag(&c3types.Inbound{Channel: "web", ChatID: 42}); got != "[web] " {
 		t.Fatalf("web origin tag=%q", got)
 	}
-	rendered := a.renderFetchedMessages([]c3types.Inbound{{Channel: "web", ChatID: 42, Text: "hello"}}, 0, "web")
+	rendered := adaptercore.RenderFetchedMessages([]c3types.Inbound{{Channel: "web", ChatID: 42, Text: "hello"}}, 0, "web", a.originTag)
 	if !strings.HasPrefix(rendered, "[web] hello") {
 		t.Fatalf("fetched origin tag missing: %q", rendered)
 	}

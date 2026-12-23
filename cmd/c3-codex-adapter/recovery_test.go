@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -54,27 +52,6 @@ func TestRecoverBroker_CtxCancelStopsLoop(t *testing.T) {
 // silently binds a cwd-inferred topic name at startup — it attaches explicitly,
 // and a bare attach surfaces a picker. rememberAttach/replayLastAttach stay for
 // the `attach`-tool → broker-restart replay path (covered below).
-
-// TestResolvedAttachReq_Parity pins the §3d1 + item C substitution on the Codex
-// side (DORMANT — a Codex bare attach never returns OK post-Phase-1 — but wired
-// for symmetry): an explicit request is remembered verbatim, a bare resolution
-// substitutes the resolved identity id-addressed ({TopicID,Group} for a topic,
-// {Target:"dm"} for the DM) — never {Name,Group}, which a fresh broker can't
-// re-claim across groups.
-func TestResolvedAttachReq_Parity(t *testing.T) {
-	explicit := ipc.AttachReq{Op: ipc.OpAttach, CWD: "/p", Name: "c3"}
-	if got := resolvedAttachReq(explicit, ipc.AttachedMsg{OK: true, Name: "c3"}); got != explicit {
-		t.Fatalf("explicit must be verbatim: %+v", got)
-	}
-	tid := int64(281)
-	bare := ipc.AttachReq{Op: ipc.OpAttach, CWD: "/p"}
-	if got := resolvedAttachReq(bare, ipc.AttachedMsg{OK: true, Name: "c3", Group: "g", ChatID: -99, TopicID: &tid}); got.TopicID == nil || *got.TopicID != 281 || got.Group != "g" || got.ChatID != -99 || got.Name != "" || got.Target != "" {
-		t.Fatalf("bare→topic: %+v (want id-addressed {TopicID:281 Group:g ChatID:-99})", got)
-	}
-	if got := resolvedAttachReq(bare, ipc.AttachedMsg{OK: true, Name: "dm"}); got.Target != "dm" || got.Name != "" {
-		t.Fatalf("bare→DM: %+v", got)
-	}
-}
 
 // TestRememberAttach_SanitizesSteal (item D): parity with the Claude adapter — a
 // one-shot user-confirmed steal must be cleared in the remembered copy so a
@@ -164,32 +141,6 @@ func TestReplayLastAttach_NoopWhenNeverAttached(t *testing.T) {
 		t.Fatal("replayLastAttach must be a no-op when nothing was ever attached")
 	case <-time.After(200 * time.Millisecond):
 		// good — nothing written
-	}
-}
-
-// TestInboundContentSummary_CapturesContent guards D4 (adapter-ipc-4) for the
-// Codex adapter: the notify-FAIL log summary must include actual content so a
-// dropped notify is recoverable from adapter.log. Mirrors the Claude adapter's
-// test of the same name.
-func TestInboundContentSummary_CapturesContent(t *testing.T) {
-	in := &c3types.Inbound{
-		Channel:   "telegram",
-		ChatID:    -100,
-		MessageID: 7,
-		Text:      "must not be lost",
-		Sender:    c3types.Sender{Username: "alice", UserID: 42},
-		Attachments: []c3types.Attachment{
-			{Kind: "document", Size: 1234},
-		},
-	}
-	got := inboundContentSummary(in)
-	for _, want := range []string{"from=@alice", `text="must not be lost"`, "attach=document/1234"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("summary missing %q; got %q", want, got)
-		}
-	}
-	if got := inboundContentSummary(&c3types.Inbound{}); got != "(no content)" {
-		t.Errorf("empty inbound summary: want (no content); got %q", got)
 	}
 }
 

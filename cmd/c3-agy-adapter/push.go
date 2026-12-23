@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/proctree"
@@ -1291,8 +1292,8 @@ func renderPushedInbound(msg *ipc.InboundMsg) string {
 		chLabel = ch
 	}
 	if msg.Inbound.IsEvent() {
-		b.WriteString("[C3 " + chLabel + "] " + renderEventContent(&msg.Inbound))
-		if meta := eventMetaLine(&msg.Inbound); meta != "" {
+		b.WriteString("[C3 " + chLabel + "] " + adaptercore.RenderEventContent(&msg.Inbound))
+		if meta := adaptercore.EventMetaLine(&msg.Inbound); meta != "" {
 			b.WriteString("\n" + meta)
 		}
 	} else {
@@ -1307,72 +1308,6 @@ func renderPushedInbound(msg *ipc.InboundMsg) string {
 		fmt.Fprintf(&b, "\n(%d pending — call `fetch_queue`)", msg.Pending)
 	}
 	return b.String()
-}
-
-func renderEventContent(in *c3types.Inbound) string {
-	ev := in.Event
-	switch {
-	case ev != nil && ev.PollResult != nil:
-		pr := ev.PollResult
-		var b strings.Builder
-		fmt.Fprintf(&b, "Poll results: %q — %d vote", pr.Question, pr.TotalVoters)
-		if pr.TotalVoters != 1 {
-			b.WriteString("s")
-		}
-		parts := make([]string, 0, len(pr.Options))
-		for _, o := range pr.Options {
-			parts = append(parts, fmt.Sprintf("%s:%d", o.Text, o.VoterCount))
-		}
-		if len(parts) > 0 {
-			b.WriteString(" — ")
-			b.WriteString(strings.Join(parts, " "))
-		}
-		if pr.IsClosed {
-			b.WriteString(" (closed)")
-		}
-		return b.String()
-	case ev != nil && ev.Reaction != nil:
-		r := ev.Reaction
-		var b strings.Builder
-		fmt.Fprintf(&b, "%s reacted on message %d", eventSenderLabel(r.Actor), r.MessageID)
-		if len(r.Added) > 0 {
-			fmt.Fprintf(&b, " — added %s", strings.Join(r.Added, " "))
-		}
-		if len(r.Removed) > 0 {
-			fmt.Fprintf(&b, " — removed %s", strings.Join(r.Removed, " "))
-		}
-		return b.String()
-	case ev != nil && ev.Callback != nil:
-		cb := ev.Callback
-		return fmt.Sprintf("%s pressed a button (data=%q) on message %d", eventSenderLabel(cb.Actor), cb.Data, cb.MessageID)
-	default:
-		return fmt.Sprintf("(%s event)", in.Kind)
-	}
-}
-
-func eventSenderLabel(s c3types.Sender) string {
-	if s.Username != "" {
-		return "@" + s.Username
-	}
-	if s.UserID != 0 {
-		return "user " + strconv.FormatInt(s.UserID, 10)
-	}
-	return "someone"
-}
-
-func eventMetaLine(in *c3types.Inbound) string {
-	var meta []string
-	switch {
-	case in.Sender.Username != "":
-		meta = append(meta, "from=@"+in.Sender.Username)
-	case in.Sender.UserID != 0:
-		meta = append(meta, fmt.Sprintf("from=uid=%d", in.Sender.UserID))
-	}
-	if in.MessageID != 0 {
-		meta = append(meta, fmt.Sprintf("message_id=%d", in.MessageID))
-	}
-	meta = append(meta, "event="+string(in.Kind))
-	return strings.Join(meta, " ")
 }
 
 func inboundContentSummary(in *c3types.Inbound) string {

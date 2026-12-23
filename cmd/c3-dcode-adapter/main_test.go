@@ -111,40 +111,6 @@ func (f *fakeEventTUI) payload(t *testing.T, i int) string {
 
 // --- tests -----------------------------------------------------------------
 
-// parseFetchLimit must clamp to [1,50], honor "all" (any case) and numeric
-// strings, and NEVER return a negative limit — the broker worker treats n<0
-// as the consume-ALL sentinel, so a stray -1 would destructively drain the
-// durable queue. (Parity with every built-in adapter's test.)
-func TestParseFetchLimit(t *testing.T) {
-	cases := []struct {
-		name      string
-		in        any
-		wantLimit int
-		wantAll   bool
-	}{
-		{"all lowercase", "all", 0, true},
-		{"all uppercase", "ALL", 0, true},
-		{"string number 5", "5", 5, false},
-		{"string negative clamps to 1", "-1", 1, false},
-		{"json negative falls back to default", float64(-1), 3, false},
-		{"json 1000 clamps to 50", float64(1000), 50, false},
-		{"unparseable falls back to default 3", "abc", 3, false},
-		{"absent falls back to default 3", nil, 3, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			gotLimit, gotAll := parseFetchLimit(tc.in)
-			if gotLimit != tc.wantLimit || gotAll != tc.wantAll {
-				t.Fatalf("parseFetchLimit(%#v) = (%d, %v), want (%d, %v)",
-					tc.in, gotLimit, gotAll, tc.wantLimit, tc.wantAll)
-			}
-			if gotLimit < 0 {
-				t.Fatalf("parseFetchLimit(%#v) returned NEGATIVE limit %d", tc.in, gotLimit)
-			}
-		})
-	}
-}
-
 // The hello frame must carry cannot_render_channels=true exactly when there
 // is no live event socket — getting this inverted loses every message (the
 // broker would ack pushes the host never rendered).

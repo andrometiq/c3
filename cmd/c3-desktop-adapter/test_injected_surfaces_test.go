@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"strings"
@@ -20,8 +21,8 @@ func TestInjectedMarkerSingleRouteFetchAndPreview(t *testing.T) {
 		for _, got := range []string{
 			renderQueuedInbound(&in),
 			renderFetchedMessages([]c3types.Inbound{in}, 0, ""),
-			a.renderFetchedMessages([]c3types.Inbound{in}, 0, ""),
-			renderBacklogSummary(1, []ipc.QueuedItem{{Preview: c3types.WithTestInjectionMarker(&in, "sample")}}, ""),
+			adaptercore.RenderFetchedMessages([]c3types.Inbound{in}, 0, "", a.originTag),
+			adaptercore.RenderBacklogSummary(1, []ipc.QueuedItem{{Preview: c3types.WithTestInjectionMarker(&in, "sample")}}, ""),
 		} {
 			if strings.Contains(got, c3types.TestInjectedMarker) != synthetic {
 				t.Fatalf("synthetic=%v render=%q", synthetic, got)

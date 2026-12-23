@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -322,9 +323,9 @@ func (a *adapter) handleDeliveryState(raw []byte) {
 	}
 	a.deliveryMu.Lock()
 	if a.deliveryRoutes == nil {
-		a.deliveryRoutes = map[routeKey]ipc.RenderRoute{}
+		a.deliveryRoutes = map[adaptercore.RouteKey]ipc.RenderRoute{}
 	}
-	a.deliveryRoutes[routeKeyFor(msg.Channel, msg.ChatID, msg.TopicID)] = msg.RenderRoute
+	a.deliveryRoutes[adaptercore.RouteKeyFor(msg.Channel, msg.ChatID, msg.TopicID)] = msg.RenderRoute
 	a.renderRoute = msg.RenderRoute
 	a.deliveryMu.Unlock()
 }

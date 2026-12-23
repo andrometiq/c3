@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -25,7 +26,7 @@ var askAnswerTimeout = 600 * time.Second
 var askRegisterTimeout = 30 * time.Second
 
 func (a *adapter) toolAsk(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := decodeArgs(req.Params.Arguments)
+	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
@@ -101,12 +102,12 @@ func (a *adapter) toolAsk(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	case <-ctx.Done():
 		return toolErrorResult("canceled"), nil
 	case <-time.After(askAnswerTimeout):
-		return toolTextResult(renderAskAnswer(ipc.AskAnswer{TimedOut: true})), nil
+		return adaptercore.TextResult(renderAskAnswer(ipc.AskAnswer{TimedOut: true})), nil
 	case res := <-resCh:
 		if res.Err != "" {
 			return toolErrorResult("ask: " + res.Err), nil
 		}
-		return toolTextResult(renderAskAnswer(res.Answer)), nil
+		return adaptercore.TextResult(renderAskAnswer(res.Answer)), nil
 	}
 }
 

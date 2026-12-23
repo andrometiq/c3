@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -25,9 +26,9 @@ const maxLiveReadbacks = 64
 func (a *adapter) liveRoute() ipc.RenderRoute {
 	if a.deliveryAccepted.Load() {
 		a.amu.Lock()
-		var key routeKey
+		var key adaptercore.RouteKey
 		if a.outputRoute != nil {
-			key = routeKeyFor(a.outputRoute.Channel, a.outputRoute.ChatID, a.outputRoute.TopicID)
+			key = adaptercore.RouteKeyFor(a.outputRoute.Channel, a.outputRoute.ChatID, a.outputRoute.TopicID)
 		}
 		a.amu.Unlock()
 		a.liveMu.Lock()

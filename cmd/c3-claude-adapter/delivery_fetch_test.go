@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -242,7 +243,7 @@ func TestFetchLegacyBrokerKeepsResponse(t *testing.T) {
 	raw, _ = json.Marshal(resp)
 	a.dispatchFetchQueueResult(raw)
 	r := <-result
-	if got := r.Content[0].(*mcp.TextContent).Text; got != a.renderFetchedMessages(resp.Messages, 0, "") {
+	if got := r.Content[0].(*mcp.TextContent).Text; got != adaptercore.RenderFetchedMessages(resp.Messages, 0, "", a.originTag) {
 		t.Fatal(got)
 	}
 	if len(a.deliveryFetchObservers) != 0 {

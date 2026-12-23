@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -223,7 +224,7 @@ func TestDesktopRecoversAfterBrokerRestart(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		a.amu.Lock()
-		_, holdsBoard := a.routeNames[routeKeyFor(boardTestBoard.Channel, boardTestBoard.ChatID, nil)]
+		_, holdsBoard := a.routeNames[adaptercore.RouteKeyFor(boardTestBoard.Channel, boardTestBoard.ChatID, nil)]
 		a.amu.Unlock()
 		if holdsBoard {
 			return

@@ -1,0 +1,188 @@
+// Package adaptertest checks an adapter's wiring: its real tools and its real broker reader, against a scripted broker.
+package adaptertest
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/ipc"
+)
+
+var (
+	topicID = int64(281)
+	topic   = ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3", Group: "main"}
+	web     = ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
+)
+
+// RunSession attaches, adds a route, replies, fetches and detaches through the adapter's MCP server. start hands the
+// adapter its broker connection and starts its reader, which must stop when ctx ends.
+func RunSession(t *testing.T, server *mcp.Server, start func(ctx context.Context, conn *ipc.Conn)) {
+	t.Helper()
+	t.Setenv("PATH", t.TempDir()) // no broker to start after the connection ends
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	adapterSide, brokerSide := net.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	requests := make(chan json.RawMessage, 16)
+	answering := make(chan struct{})
+	go func() { defer close(answering); answer(ipc.NewConn(brokerSide), requests) }()
+	t.Cleanup(func() { cancel(); _ = adapterSide.Close(); _ = brokerSide.Close(); <-answering })
+	start(ctx, ipc.NewConn(adapterSide))
+
+	call := connect(t, ctx, server)
+	expect := func(text string, want ...string) {
+		t.Helper()
+		for _, part := range want {
+			if !strings.Contains(text, part) {
+				t.Fatalf("tool answer lacks %q:\n%s", part, text)
+			}
+		}
+	}
+	sent := func(into any) {
+		t.Helper()
+		select {
+		case raw := <-requests:
+			if err := json.Unmarshal(raw, into); err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("the broker received nothing")
+		}
+	}
+
+	expect(call("attach", map[string]any{"expr": "c3"}), "c3", "1 message(s) for topic \"c3\"")
+	var attach ipc.AttachReq
+	if sent(&attach); attach.Op != ipc.OpAttach || attach.Expr != "c3" {
+		t.Fatalf("attach request=%+v", attach)
+	}
+	expect(call("attach", map[string]any{"expr": "web", "add": true}), "web")
+	if sent(&attach); !attach.Add {
+		t.Fatalf("second attach request=%+v, want add", attach)
+	}
+
+	if text := call("reply", map[string]any{"text": "hello", "channel": "web"}); text != "sent" {
+		t.Fatalf("reply answer=%q, want the broker's text", text)
+	}
+	var tool ipc.ToolCallReq
+	if sent(&tool); tool.Name != "reply" || tool.Args["channel"] != "web" {
+		t.Fatalf("tool request=%+v", tool)
+	}
+
+	// -1 is the broker's own "drain everything"; an agent may only ask for that as "all".
+	expect(call("fetch_queue", map[string]any{"limit": -1}), "[web] from the web", "[telegram · c3] from the topic", "2 pending")
+	var fetch ipc.FetchQueueReq
+	if sent(&fetch); fetch.Limit != 3 || fetch.All {
+		t.Fatalf("fetch request=%+v, want the default limit", fetch)
+	}
+
+	expect(call("detach", map[string]any{"target": "web"}), "web")
+	var release ipc.ReleaseReq
+	if sent(&release); release.Op != ipc.OpRelease || release.Target != "web" {
+		t.Fatalf("release request=%+v", release)
+	}
+	if text := call("fetch_queue", nil); strings.Contains(text, "[telegram · c3]") {
+		t.Fatalf("one held route still tags messages with their origin:\n%s", text)
+	}
+	sent(&fetch)
+	call("detach", nil)
+	release = ipc.ReleaseReq{}
+	if sent(&release); release.Op != ipc.OpRelease || release.Target != "" {
+		t.Fatalf("bare release request=%+v", release)
+	}
+}
+
+// connect returns a function that calls one tool and returns its text, failing the test on a tool error.
+func connect(t *testing.T, ctx context.Context, server *mcp.Server) func(name string, args map[string]any) string {
+	t.Helper()
+	clientSide, serverSide := mcp.NewInMemoryTransports()
+	go func() { _ = server.Run(ctx, serverSide) }()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, clientSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return func(name string, args map[string]any) string {
+		t.Helper()
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var texts []string
+		for _, block := range result.Content {
+			if text, ok := block.(*mcp.TextContent); ok {
+				texts = append(texts, text.Text)
+			}
+		}
+		text := strings.Join(texts, "\n")
+		if result.IsError {
+			t.Fatalf("%s failed: %s", name, text)
+		}
+		return text
+	}
+}
+
+// answer plays the broker and passes on each tool's request; a session's identity recovery finds nothing.
+func answer(conn *ipc.Conn, requests chan<- json.RawMessage) {
+	for {
+		raw, err := conn.ReadFrame()
+		if err != nil {
+			return
+		}
+		var reply any
+		switch op, _ := ipc.PeekOp(raw); op {
+		case ipc.OpRecoverSession:
+			_ = conn.WriteJSON(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult})
+			continue
+		case ipc.OpAttach:
+			var req ipc.AttachReq
+			_ = json.Unmarshal(raw, &req)
+			reply = attached(req.Add)
+		case ipc.OpToolCall:
+			var req ipc.ToolCallReq
+			_ = json.Unmarshal(raw, &req)
+			reply = ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: req.ID, Result: map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": "sent"}},
+			}}
+		case ipc.OpFetchQueue:
+			var req ipc.FetchQueueReq
+			_ = json.Unmarshal(raw, &req)
+			reply = ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: req.ID, Remaining: 2, Messages: []c3types.Inbound{
+				{Channel: web.Channel, ChatID: web.ChatID, MessageID: 1, Text: "from the web"},
+				{Channel: topic.Channel, ChatID: topic.ChatID, TopicID: topic.TopicID, MessageID: 2, Text: "from the topic"},
+			}}
+		case ipc.OpRelease:
+			var req ipc.ReleaseReq
+			_ = json.Unmarshal(raw, &req)
+			if req.Target != "" {
+				reply = ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true, Routes: []ipc.RouteRef{topic}, Output: &topic}
+			}
+		default:
+			continue
+		}
+		requests <- append(json.RawMessage(nil), raw...)
+		if reply != nil {
+			_ = conn.WriteJSON(reply)
+		}
+	}
+}
+
+func attached(added bool) ipc.AttachedMsg {
+	msg := ipc.AttachedMsg{
+		Op: ipc.OpAttached, OK: true, Channel: topic.Channel, ChatID: topic.ChatID, TopicID: topic.TopicID, Name: topic.Name, Group: topic.Group,
+		Routes: []ipc.RouteRef{topic}, Output: &topic, QueuedCount: 1,
+		QueuedSummary: []ipc.QueuedItem{{MessageID: 1, Sender: "@owner", Kind: "text", Preview: "held"}},
+	}
+	if added {
+		msg = ipc.AttachedMsg{
+			Op: ipc.OpAttached, OK: true, Channel: web.Channel, ChatID: web.ChatID, Name: web.Name,
+			Routes: []ipc.RouteRef{topic, web}, Output: &web,
+		}
+	}
+	return msg
+}
