@@ -1023,6 +1023,16 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 			return false
 		}
 	}
+	if replay && b.isTakenFrom(stub, key) {
+		log.Printf("attach: REFUSED replay of %s for %s: another session took it", b.routeLabel(key), stub.identity())
+		if conn != nil {
+			_ = conn.WriteJSON(ipc.AttachedMsg{
+				Op: ipc.OpAttached, OK: false,
+				Err: fmt.Sprintf("%s was taken by another session; attach it again to get it back", b.routeLabel(key)),
+			})
+		}
+		return false
+	}
 	// Determine whether to fire the on-attach welcome message. Two
 	// suppression conditions:
 	//   1. The adapter marked this attach as a replay (broker bounce or
@@ -1072,6 +1082,9 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 				}
 				go b.sendSystemEventTo(evicted, event)
 			}
+			if !isSameSession(evicted, stub) {
+				b.forgetTakenRoute(evicted, key, newOutput)
+			}
 		}
 	}
 	holder, ok := b.Routes.Claim(key, stub)
@@ -1116,11 +1129,46 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 	// Ordered after the claim succeeds: a refused claim (live collision) leaves the
 	// barrier standing, because nothing about the user's detach was reversed.
 	stub.SetExplicitlyDetached(false)
+	if b.isTakenFrom(stub, key) { // it is asked for anew
+		b.mutateMappings(func(mf *mappings.MappingsFile) {
+			mf.TakenRoutes = slices.DeleteFunc(mf.TakenRoutes, func(t mappings.TakenRoute) bool { return isTaken(t, stub, key) })
+		})
+		_ = b.SaveMappings()
+	}
 	b.rearmDelivery(stub)
 	if isFresh && !isBoardRoute(key) {
 		go b.sendWelcome(stub, key, label)
 	}
 	return true
+}
+
+// forgetTakenRoute makes sure that a session whose route was taken does not get
+// it back by itself after a restart of C3, before the one that took it: not from
+// its record, and not by the attach its adapter replays.
+func (b *Broker) forgetTakenRoute(evicted *Stub, key RouteKey, newOutput *RouteKey) {
+	if sid := evicted.StableSessionIDValue(); newOutput != nil {
+		b.dropStoredRoute(evicted.sessionFamily(), sid, key, newOutput)
+	} else {
+		b.tombstoneSessionAttachment(evicted.sessionFamily(), sid)
+	}
+	ref := b.routeRefForKey(key)
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.TakenRoutes = slices.DeleteFunc(mf.TakenRoutes, func(t mappings.TakenRoute) bool {
+			return !isPIDAlive(t.PID) || isTaken(t, evicted, key)
+		})
+		if completeIdentity(evicted.CLI, evicted.PID) {
+			mf.TakenRoutes = append(mf.TakenRoutes, mappings.TakenRoute{CLI: evicted.CLI, PID: evicted.PID, Thread: evicted.Thread, Route: ref})
+		}
+	})
+	_ = b.SaveMappings()
+}
+
+func (b *Broker) isTakenFrom(stub *Stub, key RouteKey) bool {
+	return slices.ContainsFunc(b.Mappings().TakenRoutes, func(t mappings.TakenRoute) bool { return isTaken(t, stub, key) })
+}
+
+func isTaken(t mappings.TakenRoute, stub *Stub, key RouteKey) bool {
+	return stub.identity().matches(sessionIdentity{t.CLI, t.PID, t.Thread}) && routeKeyFromRef(t.Route) == key
 }
 
 // sendWelcome posts a one-shot friendly confirmation to the channel after a

@@ -233,7 +233,7 @@ The only way a session claims a route. See the attach parser and proposal flow i
 | `name`? / `target`? / `topic_id`? / `group`? / `channel`? | string / string / int64 / string / string | structured alternative to `expr`. `target` is `"dm"`. |
 | `create`? | bool | confirm a creation proposal. |
 | `steal`? | bool | evict a live holder. Only ever set after the user confirms a `force_steal` proposal — never silently. |
-| `replay`? | bool | set true when re-sending after a reconnect. Suppresses the on-attach welcome message so a broker bounce doesn't look like a user action. |
+| `replay`? | bool | set true when re-sending after a reconnect. Suppresses the on-attach welcome message so a broker bounce doesn't look like a user action. Refused for a route that another session took from yours; an attach without it gets the route again once it is free. |
 | `chat_id`? | int64 | optional cross-check for an id-addressed replay: the broker refuses if the named group resolves to a different chat. Only meaningful alongside `topic_id`. Zero = no check. |
 | `confirm`? | object | prior proposal, echoed back. Plumbed for forward-compat. |
 | `policy_rejected`? | bool | hint set by the agent on a re-invoke after the host CLI's policy layer rejected a prior attach. The broker short-circuits to `status: "policy_rejected"`. The broker never infers this. |

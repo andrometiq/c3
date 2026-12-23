@@ -105,6 +105,10 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 			out.SessionAttachmentsByCLI[cli] = cloned
 		}
 	}
+	for _, taken := range mf.TakenRoutes {
+		taken.Route = *cloneRouteRef(&taken.Route)
+		out.TakenRoutes = append(out.TakenRoutes, taken)
+	}
 	return out
 }
 

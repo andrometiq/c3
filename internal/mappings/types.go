@@ -29,6 +29,10 @@ type MappingsFile struct {
 	// are not globally unique: Claude, Codex, Grok, and future CLIs may issue the
 	// same opaque string for unrelated conversations.
 	SessionAttachmentsByCLI map[string]map[string]SessionAttachment `json:"session_attachments_by_cli,omitempty"`
+	// TakenRoutes lists the routes another session took from a process that still
+	// runs. Its adapter asks for them again when C3 restarts and must not get
+	// them that way.
+	TakenRoutes []TakenRoute `json:"taken_routes,omitempty"`
 	// AutoAttachOnResume gates whether a resumed session is automatically
 	// re-attached to its last topic (broker.handleRecoverSession). nil/absent ⇒
 	// ENABLED (the redesign default: a resume re-claims the session's OWN route,
@@ -338,6 +342,14 @@ type RouteRef struct {
 	TopicID *int64 `json:"topic_id,omitempty"`
 	Name    string `json:"name,omitempty"`
 	Group   string `json:"group,omitempty"`
+}
+
+// TakenRoute is a route and the session that lost it.
+type TakenRoute struct {
+	CLI    string   `json:"cli"`
+	PID    int      `json:"pid"`
+	Thread string   `json:"thread,omitempty"`
+	Route  RouteRef `json:"route"`
 }
 
 // SessionAttachment records the routes a CLI session was attached to,
