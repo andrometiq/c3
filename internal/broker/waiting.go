@@ -193,15 +193,17 @@ func (p *pendingPerm) settledText(msg ipc.PermissionSettledMsg, at time.Time) st
 }
 
 // tapWaiting applies a tap to a waiting question. answer is what to send; nil
-// when a choice of several was only switched, or nothing changed.
-func (r *askRegistry) tapWaiting(askID string, route RouteKey, action askAction, idx int) (p *pendingAsk, answer *ipc.AskAnswer) {
+// when a choice of several was only switched, or nothing changed. messageID is
+// where the button was: a question posted again has a new card.
+func (r *askRegistry) tapWaiting(askID string, route RouteKey, messageID int64, action askAction, idx int) (p *pendingAsk, answer *ipc.AskAnswer) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p = r.m[askID]
 	if p == nil || !p.waits || p.route != route || r.drain != nil && r.drain.sealed.Load() {
 		return nil, nil
 	}
-	if p.sent != "" || p.messageID == 0 || action == askActionIndex && idx >= len(p.options) {
+	isOldCard := messageID != 0 && messageID != p.messageID
+	if isOldCard || p.sent != "" || p.messageID == 0 || action == askActionIndex && idx >= len(p.options) {
 		return p, nil
 	}
 	switch {

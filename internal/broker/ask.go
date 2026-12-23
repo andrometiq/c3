@@ -428,7 +428,7 @@ func (b *Broker) resolveAsk(route RouteKey, cb *c3types.CallbackEvent) bool {
 	if !bound {
 		return false
 	}
-	if p, answer := b.Asks.tapWaiting(askID, route, action, idx); p != nil {
+	if p, answer := b.Asks.tapWaiting(askID, route, cb.MessageID, action, idx); p != nil {
 		b.resolveWaitingAsk(route, recipient, p, answer)
 		return true
 	}

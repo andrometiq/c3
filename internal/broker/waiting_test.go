@@ -478,6 +478,24 @@ func TestWaitingQuestion_SaysSentUntilItsAdapterSettlesIt(t *testing.T) {
 	}
 }
 
+func TestWaitingQuestion_ATapOnItsOldCardDoesNotAnswerTheNewOne(t *testing.T) {
+	b, _, stub, frames := waitingSession(t)
+	postWaitingAsk(t, b, stub, frames, `,"multi":true`)
+	for _, tc := range []struct {
+		action askAction
+		idx    int
+	}{{askActionIndex, 1}, {askActionDone, 0}, {askActionSkip, 0}} {
+		// resolveAsk has compared the message by now; a new card may be out since.
+		p, answer := b.Asks.tapWaiting("ask", waitingRoute, 70, tc.action, tc.idx)
+		if p == nil || answer != nil || p.sent != "" || p.selected[tc.idx] {
+			t.Errorf("a tap on message 70 changed the card in message 71: answer %+v, %+v", answer, p)
+		}
+	}
+	if !tapWaitingAsk(b, "ask:ask:1") || !b.Asks.m["ask"].selected[1] {
+		t.Error("the card's own button does nothing")
+	}
+}
+
 func TestWaitingQuestion_ATapWhileItsAdapterIsAwayKeepsTheButtons(t *testing.T) {
 	b, fc, stub, frames := waitingSession(t)
 	postWaitingAsk(t, b, stub, frames, "")
