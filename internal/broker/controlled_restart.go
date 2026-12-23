@@ -322,14 +322,18 @@ func (r *askRegistry) deletePending(p *pendingAsk) (removed bool) {
 	}
 	return removed
 }
-func (r *permRegistry) deletePending(p *pendingPerm) (removed bool) {
+
+// deletePending also says whether the card is out; if not, publish closes it.
+func (r *permRegistry) deletePending(p *pendingPerm) (removed, hasCard bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if removed = r.m[p.requestID] == p; removed {
-		p.closed = p.closingText()
+		if p.closed == "" { // else it was settled just now
+			p.closed = p.closingText()
+		}
 		delete(r.m, p.requestID)
 	}
-	return removed
+	return removed, p.messageID != 0
 }
 
 // publish records the card's message. isSettled: the question was settled while
@@ -347,13 +351,15 @@ func (r *askRegistry) publish(p *pendingAsk, id int64) (isPublished, isSettled b
 	return true, isSettled
 }
 
+// publish records the card's message. It returns a prompt that was settled or
+// closed while its card was on the way, so that the card gets its last body.
 func (r *permRegistry) publish(p *pendingPerm, id int64) (*pendingPerm, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if p.cancelled.Load() {
 		return nil, false
 	}
-	if p.settled {
+	if p.settled || p.waits && p.closed != "" {
 		p.messageID = id
 		if r.m[p.requestID] == p {
 			delete(r.m, p.requestID)

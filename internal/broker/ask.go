@@ -617,11 +617,13 @@ func (b *Broker) editKeyboardMessage(route RouteKey, messageID int64, text strin
 // a failed edit must not block an answer that was already delivered. A non-nil
 // EMPTY buttons slice clears the inline keyboard (see EditMessage); a non-empty
 // slice re-renders it (multi-select toggle).
-func (b *Broker) editAskMessage(route RouteKey, askID string, messageID int64, text string, buttons [][]c3types.Button) {
-	if found, err := b.editKeyboardMessage(route, messageID, text, buttons, ""); found && err != nil {
+func (b *Broker) editAskMessage(route RouteKey, askID string, messageID int64, text string, buttons [][]c3types.Button) (isEdited bool) {
+	found, err := b.editKeyboardMessage(route, messageID, text, buttons, "")
+	if found && err != nil {
 		log.Printf("ask edit FAIL chan=%s chat=%d topic=%s ask=%s msg=%d: %v",
 			route.Channel, route.ChatID, TopicKeyStr(route), askID, messageID, err)
 	}
+	return err == nil
 }
 
 // registerAsk registers p in the ask registry and, when the size cap forces an

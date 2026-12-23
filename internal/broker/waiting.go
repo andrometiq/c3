@@ -3,6 +3,7 @@ package broker
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ type waiting struct {
 	sent   string     // the tap that was passed on, as the card names it
 	closed string     // the card's last body, once it is settled or closed
 	editMu sync.Mutex // orders the edits of the card; taken before the registry lock
+	shown  string     // a question's card as it was last edited; under editMu
 }
 
 // body is the card's text so far.
@@ -108,13 +110,24 @@ func (b *Broker) isOrphaned(owner *Stub, held RouteKey) bool {
 // host still has open after its process was replaced, or after its connection
 // dropped with a verdict on it.
 func (b *Broker) closeOrphanedPerms(next *pendingPerm) {
+	var waiting []*pendingPerm
 	b.Perms.mu.Lock()
-	waiting := b.Perms.waitingLocked()
+	for _, p := range b.Perms.m {
+		if p.waits && !p.settled { // also one whose card is still on the way
+			waiting = append(waiting, p)
+		}
+	}
 	b.Perms.mu.Unlock()
 	for _, p := range waiting {
 		isAgain := next != nil && p.requestID == next.requestID && isOwner(p.owner, next.owner)
-		if (isAgain || b.isOrphaned(p.owner, p.held)) && b.Perms.deletePending(p) {
+		if !isAgain && !b.isOrphaned(p.owner, p.held) {
+			continue
+		}
+		isClosed, hasCard := b.Perms.deletePending(p)
+		if isClosed {
 			log.Printf("perm CLOSED route=%s id=%s again=%v", routeKeyStr(p.route), p.requestID, isAgain)
+		}
+		if isClosed && hasCard {
 			b.closePermCard(p)
 		}
 	}
@@ -244,8 +257,9 @@ func (b *Broker) resolveWaitingAsk(route RouteKey, recipient *Stub, p *pendingAs
 		buttons = [][]c3types.Button{}
 	}
 	b.Asks.mu.Unlock()
-	if isOpen {
-		b.editAskMessage(p.route, p.askID, p.messageID, text, buttons)
+	// Telegram refuses an edit that changes nothing, and counts it.
+	if card := fmt.Sprint(text, buttons); isOpen && card != p.shown && b.editAskMessage(p.route, p.askID, p.messageID, text, buttons) {
+		p.shown = card
 	}
 }
 

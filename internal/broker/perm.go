@@ -459,10 +459,14 @@ func (b *Broker) resolvePerm(route RouteKey, cb *c3types.CallbackEvent) bool {
 		return b.sendWaitingVerdict(route, cb, p, recipient, behavior)
 	}
 	if !ok {
-		b.Perms.deletePending(p) // a waiting prompt is still registered
 		log.Printf("perm STALE-OWNER chan=%s chat=%d topic=%s id=%s tool=%s actor=%d: route changed hands since the prompt was relayed — verdict NOT delivered",
 			route.Channel, route.ChatID, TopicKeyStr(route), requestID, p.toolName, cb.Actor.UserID)
 		b.answerPermCallback(route, cb.CallbackID, permAnswerOwnerChangedText, true)
+		// A waiting prompt is still registered, unless it was settled meanwhile:
+		// then its card has its last text already.
+		if isOpen, _ := b.Perms.deletePending(p); p.waits && !isOpen {
+			return false
+		}
 		b.editPermMessage(route, requestID, p.messageID, permExpiredText(p.toolName, p.preview, time.Now()), [][]c3types.Button{})
 		return false
 	}

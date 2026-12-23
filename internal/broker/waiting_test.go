@@ -529,3 +529,69 @@ func TestWaitingPrompts_SettledWhileTheirCardIsOnItsWay(t *testing.T) {
 		t.Fatalf("the question's card says %q", card.Text)
 	}
 }
+
+func TestWaitingApproval_ATapAfterItsSessionLeft(t *testing.T) {
+	for name, tc := range map[string]struct {
+		settle bool
+		want   string
+	}{"closes it": {false, "Expired"}, "leaves the ending its adapter reported": {true, "Denied in T3"}} {
+		t.Run(name, func(t *testing.T) {
+			b, fc, stub, frames := waitingSession(t)
+			postWaitingPerm(t, b, stub)
+			b.Routes.ForceReleaseKey(waitingRoute)
+			if tc.settle {
+				fc.onAnswer = func() { b.handlePermissionSettled(nil, stub, []byte(`{"request_id":"req","outcome":"deny"}`)) }
+			}
+			if tapWaitingPerm(b, "perm:allow:req") {
+				t.Fatal("the tap approved it")
+			}
+			assertNoRestartFrame(t, frames)
+			if card := lastEdit(t, fc); !strings.Contains(card.Text, tc.want) || len(card.Buttons) != 0 || b.Perms.has("req") {
+				t.Fatalf("the card says %q with buttons %v", card.Text, card.Buttons)
+			}
+		})
+	}
+}
+
+func TestWaitingApproval_AskedAgainWhileItsFirstCardIsOnItsWay(t *testing.T) {
+	b, fc, stub, _ := waitingSession(t)
+	fc.onSendReply = func() {
+		stub.MarkDisconnected()
+		stub.PID = 1 << 30
+		fc.replyReturnID = 72
+		next, _ := bindingSession(t, b, waitingRoute, "t3", os.Getpid(), "/work")
+		postWaitingPerm(t, b, next)
+		fc.replyReturnID = 71
+	}
+	b.handlePermissionRequest(nil, stub, []byte(`{"request_id":"req","tool_name":"Bash","preview":"make","waits":true}`))
+	if p := b.Perms.m["req"]; p == nil || p.messageID != 72 || p.owner.PID != os.Getpid() {
+		t.Fatalf("the open approval is %+v, want the new process's in message 72", p)
+	}
+	if edits := fc.editCallsSnapshot(); len(edits) != 1 || edits[0].MessageID != 71 || !strings.Contains(edits[0].Text, "a new card follows") || len(edits[0].Buttons) != 0 {
+		t.Fatalf("the edits are %+v, want the old card closed", edits)
+	}
+}
+
+func TestWaitingQuestion_ATapThatChangesNothingEditsNothing(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	postWaitingAsk(t, b, stub, frames, `,"multi":true`)
+	edits := func(want int, after string) {
+		t.Helper()
+		if got := len(fc.editCallsSnapshot()); got != want {
+			t.Errorf("%d edits after %s, want %d", got, after, want)
+		}
+	}
+	b.resolveAsk(waitingRoute, &c3types.CallbackEvent{Data: "ask:ask:9", MessageID: 71})
+	edits(0, "a tap on no option")
+	tapWaitingAsk(b, "ask:ask:0")
+	edits(1, "a choice")
+	conn := stub.ConnValue()
+	stub.MarkDisconnected()
+	tapWaitingAsk(b, "ask:ask:done")
+	tapWaitingAsk(b, "ask:ask:done")
+	edits(2, "two taps while the adapter is away")
+	stub.Reattach(conn, stub.ConnID)
+	tapWaitingAsk(b, "ask:ask:done")
+	tapWaitingAsk(b, "ask:ask:done")
+	edits(3, "a double tap")
+}

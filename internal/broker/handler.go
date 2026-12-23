@@ -909,6 +909,7 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 		owner: stub, waiting: waiting{waits: req.Waits}, inGuestChat: b.isGuestChat(route),
 	}
 	if p.waits {
+		p.shown = fmt.Sprint(p.question, askKeyboardFor(p))
 		b.closeOrphanedAsks(p)
 	}
 	if !b.registerAsk(p) {
