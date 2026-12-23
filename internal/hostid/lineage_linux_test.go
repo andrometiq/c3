@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/hostid"
 )
@@ -21,6 +22,12 @@ func TestLineageOfARealProcess(t *testing.T) {
 	}
 	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
 	after, _ := proc.Uptime()
+	// Start returns while the kernel still puts the program in place.
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if value, _ := proc.Variable(child.Process.Pid, "T3CODE_THREAD_ID"); value != "" {
+			break
+		}
+	}
 	lineage, err := proc.Lineage(child.Process.Pid)
 	if err != nil || len(lineage) < 2 || lineage[0].Name != "sleep" || lineage[1].PID != os.Getpid() || !proc.IsUnchanged(lineage) {
 		t.Fatalf("lineage = %+v (%v)", lineage, err)

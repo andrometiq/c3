@@ -134,11 +134,16 @@ func sheet(capabilities c3types.Capabilities, hasTools bool) string {
 func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error {
 	for _, batch := range batches(messages) {
 		var keys []string
+		var isLoose bool
 		m.locked(func() {
+			isLoose = m.IsLoose
 			batch = slices.DeleteFunc(batch, func(in c3types.Inbound) bool {
 				return !slices.ContainsFunc(keysOf(&in), func(key string) bool { return !slices.Contains(m.Handed, key) })
 			})
 		})
+		if isLoose {
+			return errApart
+		}
 		if len(batch) == 0 {
 			continue
 		}
@@ -146,6 +151,9 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 			keys = append(keys, keysOf(&batch[i])...)
 		}
 		send := handover{ID: digest(strings.Join(keys, "\n")), Keys: keys}
+		if slices.ContainsFunc(batch, isFromGuest) {
+			send.ID = guestMark + send.ID
+		}
 		word, rest := commandOf(&batch[0])
 		send.IsRaw = word != ""
 		var err error
@@ -276,13 +284,14 @@ func (m *member) chooseModel(ctx context.Context) {
 var (
 	errGone  = errors.New("the thread is archived or deleted")
 	errOther = errors.New("this T3 lacks what C3 needs to deliver")
+	errApart = errors.New("the thread has no topic any more")
 )
 
 // dispatch sends messages to the agent: raw as it is, or else each in a block of its own.
 func (m *member) dispatch(ctx context.Context, send handover, messages []c3types.Inbound, raw string) error {
-	var thread t3.Thread
+	thread := m.known()
 	var isFresh, needsSheet bool
-	m.locked(func() { thread, isFresh, needsSheet = m.view.thread, m.IsFresh, m.NeedsSheet })
+	m.locked(func() { isFresh, needsSheet = m.IsFresh, m.NeedsSheet })
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {
 		return errGone
 	}
@@ -326,8 +335,20 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 		payload["deliveryIntent"] = "auto" // T3 puts it into the turn at work, if there is one
 	}
 	// Before T3 has it: the turn at work can end while T3 takes this in.
-	if err := m.change(func() { m.Trying, m.Replied, m.isChanged = &send, "", true }); err != nil {
+	var isLoose bool
+	if err := m.change(func() {
+		if isLoose = m.IsLoose; isLoose { // files take a while
+			return
+		}
+		m.Trying, m.Replied, m.isChanged = &send, "", true
+		if strings.HasPrefix(send.ID, guestMark) { // it may go into the turn at work
+			m.hasGuest[m.currentRun()] = true
+		}
+	}); err != nil {
 		return err
+	}
+	if isLoose {
+		return errApart
 	}
 	if err := m.server.Call(ctx, "orchestration.dispatchCommand", payload, nil); err != nil {
 		return err
@@ -335,13 +356,24 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	return m.change(m.landed)
 }
 
+func isFromGuest(in c3types.Inbound) bool {
+	return in.Sender.Guest != "" || slices.ContainsFunc(in.Merged, func(source c3types.MergedSource) bool { return source.Sender.Guest != "" })
+}
+
+func (m *member) known() (thread t3.Thread) {
+	m.locked(func() { thread = m.view.thread })
+	return thread
+}
+
+const nowAutoText = "This thread had full access. C3 set it to Auto, so risky steps are asked first; how much it asks depends on the agent."
+
 // askBeforeActing takes full access from a thread that a chat steers.
 func (m *member) askBeforeActing(ctx context.Context, thread t3.Thread, send handover) error {
 	if thread.RuntimeMode != "full-access" {
 		return nil
 	}
 	err := m.order(ctx, handover{ID: send.ID + ":auto"}, "the change to Auto", "thread.runtime-mode.set", map[string]any{"runtimeMode": "auto"},
-		"This thread had full access. C3 set it to Auto, so risky steps are asked first; how much it asks depends on the agent.")
+		nowAutoText)
 	if err == nil { // T3's own word on it can come after the next message
 		m.locked(func() { m.view.thread.RuntimeMode = "auto" })
 	}

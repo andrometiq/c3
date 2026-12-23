@@ -39,7 +39,11 @@ func (c *Client) Upload(ctx context.Context, name, mimeType string, data []byte)
 		return file, err
 	}
 	file.ID = place.AttachmentID
-	address, err := c.keys.Server.address("http", place.RelativeURL)
+	conn, err := c.connected()
+	if err != nil {
+		return file, err
+	}
+	address, err := conn.server.address("http", place.RelativeURL)
 	if err != nil {
 		return file, err
 	}
@@ -60,19 +64,53 @@ func (c *Client) Upload(ctx context.Context, name, mimeType string, data []byte)
 	return file, nil
 }
 
+// Shell is what T3's own list shows.
+type Shell struct {
+	Projects []Project
+	Threads  []ThreadShell
+}
+
+type Project struct {
+	ID, WorkspaceRoot     string
+	DefaultModelSelection *Model
+	ArchivedAt, DeletedAt string
+}
+
+type Model struct {
+	InstanceID string `json:"instanceId"`
+	Model      string `json:"model"`
+}
+
+type ThreadShell struct {
+	ID, ProjectID, Title, WorktreePath string
+	ModelSelection                     Model
+	LatestUserMessageAt, CreatedAt     string // in a form that sorts by time
+	Lineage                            struct {
+		RelationshipToParent   string
+		SideChat, WorkflowStep bool
+	}
+}
+
+// Shell reads T3's list, without the threads that are done for long.
+func (c *Client) Shell(ctx context.Context) (shell Shell, err error) {
+	conn, err := c.connected()
+	if err == nil {
+		err = conn.server.get(ctx, "/api/orchestration/shell?omitOlderSettled=1&omitIdleSubagents=1", conn.token, &shell)
+	}
+	return shell, err
+}
+
 // Folder is where a thread's agent works: its own copy of the project, or the project itself.
 func (c *Client) Folder(ctx context.Context, thread Thread) (string, error) {
 	if thread.WorktreePath != "" {
 		return thread.WorktreePath, nil
 	}
-	key, err := c.keys.Load()
+	conn, err := c.connected()
 	if err != nil {
 		return "", err
 	}
-	var known struct {
-		Projects []struct{ ID, WorkspaceRoot string }
-	}
-	if err := c.keys.Server.get(ctx, "/api/projects", key.Token, &known); err != nil {
+	var known struct{ Projects []Project }
+	if err := conn.server.get(ctx, "/api/projects", conn.token, &known); err != nil {
 		return "", err
 	}
 	for _, project := range known.Projects {
@@ -81,4 +119,13 @@ func (c *Client) Folder(ctx context.Context, thread Thread) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("t3: T3 doesn't list the project of thread %s", thread.ID)
+}
+
+// ProcessAmong returns the one of pids that is the T3 this client is connected to.
+func (c *Client) ProcessAmong(ctx context.Context, pids []int) (int, error) {
+	conn, err := c.connected()
+	if err != nil {
+		return 0, err
+	}
+	return conn.server.ProcessAmong(ctx, pids)
 }

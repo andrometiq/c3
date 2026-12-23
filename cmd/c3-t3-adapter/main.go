@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
@@ -28,38 +30,37 @@ func execute(arguments []string) error {
 	if len(arguments) > 0 {
 		name, arguments = arguments[0], arguments[1:]
 	}
-	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	command := flags.String("t3", "t3", "T3's command")
 	switch name {
 	case "run":
-		address := flags.String("server", "http://127.0.0.1:3773", "the address of T3's server")
-		if err := flags.Parse(arguments); err != nil {
-			return err
-		}
-		folder, err := stateFolder()
+		setup, err := t3.LoadSetup()
 		if err != nil {
 			return err
 		}
-		return serve(ctx, folder, &t3.Keys{Path: filepath.Join(folder, "token.json"), Server: t3.Server(*address), Command: *command})
+		if setup == nil {
+			return errors.New("T3 support is off; `c3-broker t3 on` turns it on")
+		}
+		keys, err := setup.Keys()
+		if err != nil {
+			return err
+		}
+		return serve(ctx, filepath.Dir(keys.Path), keys)
+	case "mcp":
+		startBroker()
+		if err := runEntry(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
+			return err
+		}
+		return nil
 	case "check":
-		broker := flags.String("broker", "c3-broker", "C3's broker")
+		var parts labParts
+		flags := flag.NewFlagSet(name, flag.ContinueOnError)
+		flags.StringVar(&parts.t3Command, "t3", "t3", "T3's command")
+		flags.StringVar(&parts.brokerCommand, "broker", "c3-broker", "C3's broker")
+		flags.StringVar(&parts.codex, "codex", "", "the path of Codex, for its step")
+		flags.StringVar(&parts.plugin, "plugin", "", "the folder of C3's plugin for Claude Code, which T3 must skip")
 		if err := flags.Parse(arguments); err != nil {
 			return err
 		}
-		return check(ctx, *command, *broker)
+		return check(ctx, parts)
 	}
-	return errors.New("usage: c3-t3-adapter run [-t3 command] [-server address] | check [-t3 command] [-broker command]")
-}
-
-// stateFolder is where C3 keeps what it knows about T3.
-func stateFolder() (string, error) {
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		state = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(state, "c3", "t3"), nil
+	return errors.New("usage: c3-t3-adapter run | mcp | check")
 }

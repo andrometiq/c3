@@ -9,6 +9,10 @@ import (
 	"path/filepath"
 )
 
+// ToolServer is C3's name on T3's list of MCP servers, and so a part of its tools' names. T3 skips the agents'
+// own servers by name, so it must not be a name that C3 has in an agent's own settings.
+const ToolServer = "c3_t3"
+
 // Setup is what `c3-broker t3 on` found. It stays until `c3-broker t3 off` has undone all of it.
 type Setup struct {
 	Home    string // T3's folder

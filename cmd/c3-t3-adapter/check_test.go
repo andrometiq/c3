@@ -19,8 +19,13 @@ func TestLiveT3(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}
+	plugin, err := filepath.Abs("../../plugins/c3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, _ := exec.LookPath("codex")
 	command := exec.Command(filepath.Join(folder, "c3-t3-adapter"), "check", "-t3", cmp.Or(os.Getenv("C3_T3_COMMAND"), "t3"),
-		"-broker", cmp.Or(os.Getenv("C3_T3_BROKER"), filepath.Join(folder, "c3-broker")))
+		"-broker", cmp.Or(os.Getenv("C3_T3_BROKER"), filepath.Join(folder, "c3-broker")), "-codex", codex, "-plugin", plugin)
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	if err := command.Run(); err != nil {
 		t.Fatal(err)

@@ -28,34 +28,38 @@ const (
 	stepLimit  = 3 * time.Minute
 )
 
-// lab is a T3, a broker and an adapter of their own, with a stand-in for Telegram. Two threads work in one
-// folder, each with its topic, and the owner's T3 and broker are never touched.
+// lab is a T3 and a C3 of their own, with a stand-in for Telegram. Two threads of Claude work in one folder,
+// and one of Codex; each gets the topic with its number. The owner's T3 and broker are never touched.
 type lab struct {
-	ctx                      context.Context
-	folder, address          string // the address is T3's
-	t3Command, brokerCommand string
-	bot                      *standin.Bot
-	client                   *t3.Client
-	threads                  [2]string
-	expected                 map[int64][]string // what each topic must have got by now
-	t3, broker, adapter      *program
+	labParts
+	ctx             context.Context
+	folder, address string // the address is T3's
+	bot             *standin.Bot
+	client          *t3.Client
+	threads         [3]string
+	expected        map[int64][]string // what each topic must have got by now
+	t3, broker      *program
 
 	mu    sync.Mutex
 	views map[string]*view
+	calls map[string]string // thread -> its last call of a C3 tool that T3 showed as going on
 }
+
+// labParts are what a lab is made of. Without codex its step is left out; plugin is C3's folder for Claude Code.
+type labParts struct{ t3Command, brokerCommand, codex, plugin string }
 
 // check plays the flows of C3's T3 support as chat traffic, with the agent that the installed T3 runs for
 // Claude and this machine's login to it. What it did stays on disk if a step fails.
-func check(ctx context.Context, t3Command, brokerCommand string) (err error) {
+func check(ctx context.Context, parts labParts) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	folder, err := os.MkdirTemp("", "c3-t3-")
 	if err != nil {
 		return err
 	}
-	l := &lab{ctx: ctx, folder: folder, t3Command: t3Command, brokerCommand: brokerCommand, expected: map[int64][]string{}, views: map[string]*view{}}
+	l := &lab{labParts: parts, ctx: ctx, folder: folder, calls: map[string]string{}, expected: map[int64][]string{}, views: map[string]*view{}}
 	defer func() {
-		for _, p := range []*program{l.adapter, l.broker, l.t3} {
+		for _, p := range []*program{l.broker, l.t3} {
 			err = errors.Join(err, p.stop())
 		}
 		if err == nil {
@@ -71,8 +75,12 @@ func check(ctx context.Context, t3Command, brokerCommand string) (err error) {
 		name string
 		play func() error
 	}{
+		{"/t3, and the agent's own attach", l.checkConnect},
 		{"two threads in one folder answer their own topics", l.checkAnswers},
 		{"what is typed in T3 stays in T3", l.checkDesk},
+		{"a question with buttons", l.checkAsk},
+		{"/t3 makes a thread in another folder", l.checkNewThread},
+		{"Codex proves its thread", l.checkCodex},
 		{"a file goes along", l.checkFile},
 		{"/new starts with an empty context", l.checkNew},
 		{"/stop ends a turn", l.checkStop},
@@ -84,6 +92,7 @@ func check(ctx context.Context, t3Command, brokerCommand string) (err error) {
 		{"the broker restarts", l.checkBrokerRestart},
 		{"T3 restarts during a turn", l.checkT3Restart},
 		{"a deleted thread says so", l.checkDeleted},
+		{"T3 support goes off", l.checkOff},
 	} {
 		start := time.Now()
 		if err := errors.Join(step.play(), l.checkTopics()); err != nil {
@@ -94,18 +103,81 @@ func check(ctx context.Context, t3Command, brokerCommand string) (err error) {
 	return nil
 }
 
+func (l *lab) checkConnect() error {
+	if err := l.pick(1, "check 1"); err != nil {
+		return err
+	}
+	if err := l.typeIn(2, "Call C3's attach tool with expr set to: topic2"); err != nil {
+		return err
+	}
+	return l.expect(2, "👋 Hi! Attached")
+}
+
+// pick sends /t3 in a topic, taps a button and waits until one more thread is connected.
+func (l *lab) pick(topic int64, button string) error {
+	before := len(l.states().connected())
+	l.bot.Says(topic, "/t3")
+	if err := l.expect(topic, "Which T3 thread should this chat be connected to?"); err != nil {
+		return err
+	}
+	if err := l.bot.Taps(topic, button); err != nil {
+		return err
+	}
+	return errors.Join(l.expect(topic, "👋 Hi! Attached"), l.waitFor("the thread is connected", func() bool { return len(l.states().connected()) > before }))
+}
+
 func (l *lab) checkAnswers() error {
 	l.bot.Says(1, "Reply with exactly: ONE")
 	l.bot.Says(2, "Reply with exactly: TWO")
-	return errors.Join(l.expect(1, "ONE"), l.expect(2, "TWO"))
+	return errors.Join(l.expect(1, "ONE"), l.expect(2, "TWO"), l.checkCall(1, "mcp__c3_t3__reply toolu_"), l.checkCall(2, "mcp__c3_t3__reply toolu_"))
 }
 
-func (l *lab) checkDesk() error {
-	before := l.runs(1)
-	if err := l.dispatch(1, "message.dispatch", map[string]any{"messageId": "check:desk", "text": "Reply with exactly: DESK", "attachments": []string{}, "dispatchMode": map[string]string{"type": "queue_after_active"}}); err != nil {
+// checkCall tells whether a topic's agent answered through C3's tool, and whether T3 showed the call while it
+// went on: for agents that don't name their thread that is the proof of who calls.
+func (l *lab) checkCall(topic int64, want string) error {
+	return l.waitFor("T3 shows the running call "+want, func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return strings.HasPrefix(l.calls[l.threads[topic-1]], want)
+	})
+}
+
+func (l *lab) checkAsk() error {
+	l.bot.Says(1, "Ask me with C3's ask tool whether I want tea or coffee, with the options Tea and Coffee. Then reply with exactly the one word that I picked.")
+	if err := l.expect(1, ""); err != nil {
 		return err
 	}
-	return l.waitFor("the turn ends", func() bool { return l.runs(1) > before && l.atWork(1) == "" })
+	return errors.Join(l.bot.Taps(1, "Tea"), l.expect(1, "Tea"))
+}
+
+func (l *lab) checkNewThread() error {
+	if err := l.pick(4, "New thread in other"); err != nil {
+		return err
+	}
+	l.bot.Says(4, "Reply with exactly the name of the folder that you work in, without its path.")
+	return l.expect(4, "other")
+}
+
+func (l *lab) checkCodex() error {
+	if l.codex == "" {
+		return nil
+	}
+	if err := l.pick(3, "check 3"); err != nil {
+		return err
+	}
+	l.bot.Says(3, "CALL HERALD")
+	return errors.Join(l.expect(3, "HERALD"), l.checkCall(3, "c3_t3.reply call_"))
+}
+
+func (l *lab) checkDesk() error { return l.typeIn(1, "Reply with exactly: DESK") }
+
+// typeIn sends a message as T3's own window does and waits for the end of the turn.
+func (l *lab) typeIn(topic int64, text string) error {
+	before := l.runs(topic)
+	if err := l.dispatch(topic, "message.dispatch", map[string]any{"messageId": fmt.Sprint("check:", time.Now().UnixNano()), "text": text, "attachments": []string{}, "dispatchMode": map[string]string{"type": "queue_after_active"}}); err != nil {
+		return err
+	}
+	return l.waitFor("the turn ends", func() bool { return l.runs(topic) > before && l.atWork(topic) == "" })
 }
 
 func (l *lab) checkFile() error {
@@ -165,27 +237,59 @@ func (l *lab) checkAdapterRestart() error {
 	if err := l.startSleep(1, 10, "AWAKE"); err != nil {
 		return err
 	}
-	if err := l.adapter.stop(); err != nil {
+	pid, err := l.adapterPID()
+	if err != nil {
 		return err
+	}
+	if process, err := os.FindProcess(pid); err != nil || process.Kill() != nil {
+		return errors.New("the adapter couldn't be killed")
 	}
 	l.bot.Says(2, "Reply with exactly: WAITED")
-	if err := l.waitFor("the turn ends", func() bool { return l.atWork(1) == "" }); err != nil {
-		return err
-	}
-	return errors.Join(l.startAdapter(), l.expect(1, "AWAKE"), l.expect(2, "WAITED"))
+	return errors.Join(l.expect(1, "AWAKE"), l.expect(2, "WAITED"))
 }
 
 func (l *lab) checkBrokerRestart() error {
+	if err := l.startSleep(1, 5, "MISSED"); err != nil {
+		return err
+	}
+	pid, err := l.adapterPID()
+	if err != nil {
+		return err
+	}
 	if err := l.broker.stop(); err != nil {
 		return err
 	}
-	select {
-	case <-l.adapter.ended: // systemd starts it again
-	case <-time.After(stepLimit):
+	if isRunning(pid) {
 		return errors.New("the adapter goes on without a broker")
 	}
 	l.bot.Says(2, "Reply with exactly: KEPT")
-	return errors.Join(l.startBroker(), l.startAdapter(), l.expect(2, "KEPT"))
+	if err := l.waitFor("the turn ends", func() bool { return l.atWork(1) == "" }); err != nil {
+		return err
+	}
+	if err := errors.Join(l.startBroker(), l.expect(1, ""), l.expect(2, "KEPT")); err != nil {
+		return err
+	}
+	texts := l.bot.Texts(1) // the agent found C3's tool gone, and may say so in the answer that it wrote instead
+	if last := texts[len(texts)-1]; !strings.Contains(last, "MISSED") {
+		return fmt.Errorf("the topic got %q", last)
+	}
+	return nil
+}
+
+func isRunning(pid int) bool {
+	process, err := os.FindProcess(pid)
+	return err == nil && process.Signal(syscall.Signal(0)) == nil
+}
+
+// adapterPID asks C3 for the process that its broker keeps running.
+func (l *lab) adapterPID() (pid int, err error) {
+	err = l.waitFor("the adapter runs", func() bool {
+		status, _ := l.c3("t3", "status")
+		_, after, _ := strings.Cut(status, "Adapter: running, pid ")
+		_, err := fmt.Sscan(after, &pid)
+		return err == nil
+	})
+	return pid, err
 }
 
 func (l *lab) checkT3Restart() error {
@@ -202,6 +306,24 @@ func (l *lab) checkT3Restart() error {
 
 func (l *lab) checkDeleted() error {
 	return errors.Join(l.dispatch(2, "thread.delete", nil), l.expect(2, "This T3 thread was deleted."))
+}
+
+func (l *lab) checkOff() error {
+	pid, err := l.adapterPID()
+	if err != nil {
+		return err
+	}
+	if output, err := l.c3("t3", "off"); err != nil {
+		return fmt.Errorf("%w: %s", err, output)
+	}
+	settings, err := os.ReadFile(l.path("t3", "userdata", "settings.json"))
+	if err != nil {
+		return err
+	}
+	if strings.Contains(string(settings), t3.ToolServer) || isRunning(pid) {
+		return errors.New("something of C3 is left")
+	}
+	return nil
 }
 
 // startSleep has the agent of a topic run a command that takes a while, and waits until it does.
@@ -235,12 +357,24 @@ func (l *lab) expect(topic int64, text string) error {
 // checkTopics fails if a topic got more than what was expected.
 func (l *lab) checkTopics() error {
 	time.Sleep(2 * time.Second)
-	for _, topic := range []int64{1, 2} {
+	if started, err := os.ReadFile(l.path("direct")); err == nil {
+		return fmt.Errorf("T3 let an agent start its own C3: %s", started)
+	}
+	for _, topic := range []int64{1, 2, 3, 4} {
 		if texts := l.bot.Texts(topic); len(texts) != len(l.expected[topic]) {
 			return fmt.Errorf("topic %d got %q", topic, texts)
 		}
 	}
 	return nil
+}
+
+// states is what the adapter has on disk.
+func (l *lab) states() *store {
+	states, err := openStore(l.path("state", "c3", "t3"))
+	if err != nil { // never: the file is replaced in one step
+		panic(err)
+	}
+	return states
 }
 
 func (l *lab) waitFor(what string, holds func() bool) error {
@@ -294,11 +428,14 @@ func (l *lab) dispatch(topic int64, kind string, fields map[string]any) error {
 }
 
 func (l *lab) setUp() error {
-	work, t3Folder, state := l.path("work"), l.path("t3"), l.path("state", "c3", "t3")
-	for _, folder := range []string{work, filepath.Join(t3Folder, "userdata"), state, l.path("home"), l.path("config", "c3"), l.path("run")} {
+	t3Folder := l.path("t3")
+	for _, folder := range []string{l.path("work"), l.path("other"), l.path("codex"), l.path("bin"), filepath.Join(t3Folder, "userdata"), l.path("home"), l.path("config", "c3"), l.path("run")} {
 		if err := os.MkdirAll(folder, 0o700); err != nil {
 			return err
 		}
+	}
+	if err := l.setUpCommands(); err != nil {
+		return err
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0") // for a port that is free
 	if err != nil {
@@ -308,10 +445,20 @@ func (l *lab) setUp() error {
 	_ = listener.Close()
 	l.address = "http://127.0.0.1:" + port
 
-	// Only Claude, without the user's plugins and hooks: C3's own would go to the owner's broker.
-	providers := map[string]any{"claudeAgent": map[string]any{"driver": "claudeAgent", "enabled": true, "config": map[string]string{"launchArgs": "--setting-sources project,local"}}}
+	// Claude has none of the user's plugins and hooks, but C3's own if there is a folder for it.
+	arguments := "--setting-sources project,local"
+	if l.plugin != "" {
+		arguments += " --plugin-dir " + l.plugin
+	}
+	providers := map[string]any{"claudeAgent": map[string]any{"driver": "claudeAgent", "enabled": true, "config": map[string]string{"launchArgs": arguments}}}
 	for _, other := range []string{"codex", "cursor", "grok", "antigravity", "opencode", "kiro", "pi"} {
 		providers[other] = map[string]any{"driver": other, "enabled": false}
+	}
+	if l.codex != "" {
+		providers["codex"] = map[string]any{"driver": "codex", "enabled": true, "config": map[string]string{"binaryPath": l.codex, "homePath": l.path("codex")}}
+		if err := l.setUpCodex(); err != nil {
+			return err
+		}
 	}
 	if err := writeJSON(filepath.Join(t3Folder, "userdata", "settings.json"), map[string]any{"providerInstances": providers}); err != nil {
 		return err
@@ -319,42 +466,71 @@ func (l *lab) setUp() error {
 	if err := l.startT3(); err != nil {
 		return err
 	}
-	if err := os.Setenv("T3CODE_HOME", t3Folder); err != nil { // T3's command for keys looks there
+	if output, err := l.c3("t3", "on"); err != nil {
+		return fmt.Errorf("%w: %s", err, output)
+	}
+	if err := os.Setenv("XDG_STATE_HOME", l.path("state")); err != nil {
 		return err
 	}
-	keys := &t3.Keys{Path: filepath.Join(state, "token.json"), Server: t3.Server(l.address), Command: l.t3Command}
-	if err := keys.Issue(l.ctx); err != nil {
+	setup, err := t3.LoadSetup()
+	if err != nil {
+		return err
+	}
+	keys, err := setup.Keys()
+	if err != nil {
 		return err
 	}
 	l.client = t3.NewClient(keys, func(error) {})
 	go func() { _ = l.client.Run(l.ctx) }()
-	if err := l.makeThreads(work); err != nil {
+	if err := l.makeThreads(l.path("work")); err != nil {
 		return err
 	}
 
 	if l.bot, err = standin.Start(l.ctx, l.path("bot.log"), checkChat, checkOwner); err != nil {
 		return err
 	}
-	topics, sessions, states := []any{}, map[string]any{}, map[string]*threadState{}
-	for i, thread := range l.threads {
-		route := map[string]any{"channel": "telegram", "chat_id": checkChat, "topic_id": i + 1, "name": fmt.Sprint("topic", i+1), "group": "lab"}
-		topics = append(topics, map[string]any{"chat_id": checkChat, "topic_id": i + 1, "name": route["name"], "group": "lab"})
-		session := map[string]any{"cwd": work, "last_attached_at": time.Now(), "routes": []any{route}, "output": route}
-		for name, value := range route {
-			session[name] = value
-		}
-		sessions[thread], states[thread] = session, &threadState{Folder: work, NeedsSheet: true}
+	topics := []any{}
+	for i := 1; i <= 4; i++ {
+		topics = append(topics, map[string]any{"chat_id": checkChat, "topic_id": i, "name": fmt.Sprint("topic", i), "group": "lab"})
 	}
 	config := map[string]any{
 		"schema_version": 1,
 		"channels": map[string]any{"telegram": map[string]any{"bot_token": "1000:check", "api_base_url": l.bot.Address, "default_group": "lab",
 			"groups": map[string]any{"lab": map[string]any{"chat_id": checkChat, "title": "lab"}}, "dm_chat_id": checkOwner, "master_user_id": checkOwner, "topics": topics}},
-		"mappings":                   map[string]any{},
-		"plugins":                    map[string]any{"stt": map[string]bool{"enabled": false}},
-		"allowlist":                  map[string]any{"users": []int{checkOwner}, "groups": []int{checkChat}},
-		"session_attachments_by_cli": map[string]any{"t3#thread": sessions},
+		"mappings":  map[string]any{l.path("other"): map[string]any{"channel": "telegram", "chat_id": checkChat, "topic_id": 4, "name": "topic4", "group": "lab", "last_attached_at": time.Now()}},
+		"plugins":   map[string]any{"stt": map[string]bool{"enabled": false}},
+		"allowlist": map[string]any{"users": []int{checkOwner}, "groups": []int{checkChat}},
 	}
-	return errors.Join(writeJSON(l.path("config", "c3", "mappings.json"), config), writeJSON(filepath.Join(state, "threads.json"), states), l.startBroker(), l.startAdapter())
+	if err := errors.Join(writeJSON(l.path("config", "c3", "mappings.json"), config), l.startBroker()); err != nil {
+		return err
+	}
+	return l.waitFor("the adapter is ready", func() bool { _, err := os.Stat(l.path("run", "c3", "t3.sock")); return err == nil })
+}
+
+// setUpCommands gives the lab its own PATH, with this C3 first. The adapters that agents have without T3
+// only leave a sign that they were started.
+func (l *lab) setUpCommands() error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	for name, command := range map[string]string{"t3": l.t3Command, "c3-broker": l.brokerCommand, "c3-t3-adapter": self} {
+		if command, err = exec.LookPath(command); err == nil {
+			command, err = filepath.Abs(command)
+		}
+		if err == nil {
+			err = os.Symlink(command, l.path("bin", name))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"c3-claude-adapter", "c3-codex-adapter"} {
+		if err := os.WriteFile(l.path("bin", name), []byte("#!/bin/sh\necho $0 >> "+l.path("direct")+"\n"), 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // makeThreads starts two threads in one folder and follows them.
@@ -368,9 +544,16 @@ func (l *lab) makeThreads(work string) error {
 		return cmp.Or(err, waited)
 	}
 	for i := range l.threads {
+		model := map[string]string{"instanceId": "claudeAgent", "model": checkModel}
+		if i == 2 {
+			model = map[string]string{"instanceId": "codex", "model": "stand-in"}
+			if l.codex == "" {
+				break
+			}
+		}
 		var made struct{ ThreadID string }
 		if err := l.client.Call(l.ctx, "orchestration.launchThread", map[string]any{"commandId": fmt.Sprint("check:thread:", i), "creationSource": "web", "projectId": "check-project",
-			"title": fmt.Sprint("check ", i+1), "modelSelection": map[string]string{"instanceId": "claudeAgent", "model": checkModel}, "runtimeMode": "auto", "interactionMode": "default",
+			"title": fmt.Sprint("check ", i+1), "modelSelection": model, "runtimeMode": "auto", "interactionMode": "default",
 			"workspaceStrategy": map[string]string{"type": "root"}}, &made); err != nil {
 			return err
 		}
@@ -390,6 +573,9 @@ func (l *lab) follow(thread string) {
 			after = max(after, update.Sequence)
 			for _, event := range update.Events {
 				l.views[thread].put(event.Record)
+				if item, isItem := event.Record.(*t3.TurnItem); isItem && item.Status == "running" && strings.Contains(item.ToolName, t3.ToolServer) {
+					l.calls[thread] = item.ToolName + " " + item.NativeItemRef.NativeID
+				}
 			}
 			return nil
 		})
@@ -412,7 +598,7 @@ func writeJSON(path string, value any) error {
 func (l *lab) startT3() (err error) {
 	// T3 gets the real home, where Claude's login is, but nothing else of this environment.
 	port := l.address[strings.LastIndex(l.address, ":")+1:]
-	l.t3, err = l.start("t3", os.Getenv("HOME"), l.t3Command, "serve", "--host", "127.0.0.1", "--port", port, "--no-browser", "--base-dir", l.path("t3"))
+	l.t3, err = l.start("t3", os.Getenv("HOME"), "t3", "serve", "--host", "127.0.0.1", "--port", port, "--no-browser", "--base-dir", l.path("t3"))
 	if err != nil {
 		return err
 	}
@@ -422,12 +608,13 @@ func (l *lab) startT3() (err error) {
 			return false
 		}
 		_ = answer.Body.Close()
-		return answer.StatusCode == http.StatusOK
+		_, err = os.Stat(l.path("t3", "userdata", "server-runtime.json")) // C3 finds T3 by it
+		return answer.StatusCode == http.StatusOK && err == nil
 	})
 }
 
 func (l *lab) startBroker() (err error) {
-	l.broker, err = l.start("broker", l.path("home"), l.brokerCommand)
+	l.broker, err = l.start("broker", l.path("home"), "c3-broker")
 	if err != nil {
 		return err
 	}
@@ -440,12 +627,18 @@ func (l *lab) startBroker() (err error) {
 	})
 }
 
-func (l *lab) startAdapter() error {
-	self, err := os.Executable()
-	if err == nil {
-		l.adapter, err = l.start("adapter", l.path("home"), self, "run", "-server", l.address, "-t3", l.t3Command)
-	}
-	return err
+// c3 runs one of C3's commands for the owner.
+func (l *lab) c3(arguments ...string) (string, error) {
+	output, err := l.command(l.path("home"), "c3-broker", arguments...).CombinedOutput()
+	return string(output), err
+}
+
+func (l *lab) command(home, name string, arguments ...string) *exec.Cmd {
+	command := exec.Command(l.path("bin", name), arguments...)
+	command.Dir = l.path("work")
+	command.Env = []string{"HOME=" + home, "USER=" + os.Getenv("USER"), "PATH=" + l.path("bin") + ":" + os.Getenv("PATH"), "SHELL=/bin/sh", "LANG=C.UTF-8", "TERM=dumb", "T3CODE_HOME=" + l.path("t3"),
+		"XDG_CONFIG_HOME=" + l.path("config"), "XDG_STATE_HOME=" + l.path("state"), "XDG_DATA_HOME=" + l.path("data"), "XDG_CACHE_HOME=" + l.path("cache"), "XDG_RUNTIME_DIR=" + l.path("run")}
+	return command
 }
 
 // program is one that check started.
@@ -460,10 +653,8 @@ func (l *lab) start(name, home, path string, arguments ...string) (*program, err
 		return nil, err
 	}
 	defer log.Close()
-	command := exec.Command(path, arguments...)
-	command.Stdout, command.Stderr, command.Dir = log, log, l.path("work")
-	command.Env = []string{"HOME=" + home, "USER=" + os.Getenv("USER"), "PATH=" + os.Getenv("PATH"), "SHELL=/bin/sh", "LANG=C.UTF-8", "TERM=dumb", "T3CODE_HOME=" + l.path("t3"),
-		"XDG_CONFIG_HOME=" + l.path("config"), "XDG_STATE_HOME=" + l.path("state"), "XDG_DATA_HOME=" + l.path("data"), "XDG_CACHE_HOME=" + l.path("cache"), "XDG_RUNTIME_DIR=" + l.path("run")}
+	command := l.command(home, path, arguments...)
+	command.Stdout, command.Stderr = log, log
 	if err := command.Start(); err != nil {
 		return nil, err
 	}

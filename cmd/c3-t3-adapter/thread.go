@@ -16,6 +16,7 @@ import (
 
 const (
 	messagePrefix = "c3:msg:"       // of the ids C3 gives its messages in T3
+	guestMark     = "guest:"        // follows it when a guest wrote one of them
 	answerPrefix  = "async-answer:" // T3's, of an answer that came after a restart
 	compact       = "/compact"
 
@@ -32,11 +33,12 @@ type view struct {
 	items    map[string]t3.TurnItem
 	tasks    map[string][]t3.Task // by provider thread
 	hasChat  map[string]bool      // the runs that a chat message went into
+	hasGuest map[string]bool      // and those that a guest's went into
 }
 
 func newView() view {
 	return view{runs: map[string]t3.Run{}, messages: map[string]t3.Message{}, requests: map[string]t3.Request{},
-		items: map[string]t3.TurnItem{}, tasks: map[string][]t3.Task{}, hasChat: map[string]bool{}}
+		items: map[string]t3.TurnItem{}, tasks: map[string][]t3.Task{}, hasChat: map[string]bool{}, hasGuest: map[string]bool{}}
 }
 
 func (v *view) put(record any) {
@@ -49,6 +51,9 @@ func (v *view) put(record any) {
 		v.messages[r.ID] = *r
 		if strings.HasPrefix(r.ID, messagePrefix) {
 			v.hasChat[r.RunID] = true
+		}
+		if strings.HasPrefix(r.ID, messagePrefix+guestMark) {
+			v.hasGuest[r.RunID] = true
 		}
 	case *t3.Request:
 		v.requests[r.ID] = *r
@@ -153,10 +158,11 @@ func (c *conversation) wasAnsweredInChat(run string) bool {
 	})
 }
 
-// isPersonal says whether a person started a run, and not an agent, a schedule or T3.
+// isPersonal says whether an operator started a run, in the chat or in T3, and not an agent, a schedule or T3.
+// One that a guest's message went into is the guest's: his words may be behind anything the agent does in it.
 func (c *conversation) isPersonal(run string) bool {
 	message, isKnown := c.messages[c.runs[run].UserMessageID]
-	return isKnown && message.CreatedBy == "user" && message.ScheduledTaskID == ""
+	return isKnown && message.CreatedBy == "user" && message.ScheduledTaskID == "" && !c.hasGuest[run]
 }
 
 // currentRun is the run at work, or the last one.

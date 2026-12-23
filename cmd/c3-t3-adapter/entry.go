@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/peercred"
+	"github.com/Andrometiq/c3/internal/spawn"
+	"github.com/Andrometiq/c3/internal/t3"
 )
 
 // The two ends of the socket between mcp, which T3 starts for each agent, and run. A connection carries one
@@ -143,6 +146,18 @@ func exchange(ctx context.Context, request toolCall) (answer toolAnswer, isSent 
 	}
 	err = json.NewDecoder(connection).Decode(&answer)
 	return answer, true, err
+}
+
+// startBroker starts C3's broker if it isn't running, for after a reboot nothing else may; the broker then
+// starts run. T3 waits for this program, so it doesn't wait for them.
+func startBroker() {
+	if conn, err := dialBroker(); err == nil {
+		_ = conn.Close()
+	} else if t3.IsOn() {
+		if err := spawn.Detached(exec.Command("c3-broker")); err != nil {
+			log.Printf("mcp: C3's broker didn't start: %v", err)
+		}
+	}
 }
 
 // runEntry is `c3-t3-adapter mcp`: the MCP server that T3 gives each agent. It passes the calls on to run and

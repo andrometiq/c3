@@ -1,0 +1,94 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+)
+
+// setUpCodex gives the real Codex a home of its own and a stand-in for its model, so that it needs no login.
+// It has C3's direct adapter in its settings too.
+func (l *lab) setUpCodex() error {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: http.HandlerFunc(actAsModel)}
+	context.AfterFunc(l.ctx, func() { _ = server.Close() })
+	go func() { _ = server.Serve(listener) }()
+	config := fmt.Sprintf(`model = "stand-in"
+model_provider = "check"
+[model_providers.check]
+name = "check"
+base_url = "http://%s/v1"
+wire_api = "responses"
+requires_openai_auth = false
+[mcp_servers.c3_codex]
+command = "%s"
+`, listener.Addr(), l.path("bin", "c3-codex-adapter"))
+	return os.WriteFile(l.path("codex", "config.toml"), []byte(config), 0o600)
+}
+
+type modelInput struct {
+	Role    string
+	Content []struct{ Text string }
+	Output  any
+}
+
+type modelTool struct {
+	Name  string
+	Tools []modelTool
+}
+
+// actAsModel is a model that knows one thing: "CALL <words>" makes it call C3's reply with those words.
+func actAsModel(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"stand-in","object":"model"}],"models":[]}`))
+		return
+	}
+	var request struct {
+		Input []json.RawMessage
+		Tools []modelTool
+	}
+	_ = json.NewDecoder(r.Body).Decode(&request)
+	var last modelInput
+	if len(request.Input) > 0 {
+		_ = json.Unmarshal(request.Input[len(request.Input)-1], &last)
+	}
+	words := ""
+	for _, part := range last.Content {
+		if _, after, isCall := strings.Cut(part.Text, "CALL "); isCall && last.Role == "user" {
+			words, _, _ = strings.Cut(after, "\n")
+		}
+	}
+	id := fmt.Sprint(len(request.Input)) // grows with the conversation
+	item := map[string]any{"type": "message", "role": "assistant", "id": "msg_" + id, "content": []any{map[string]string{"type": "output_text", "text": fmt.Sprint("the tool said: ", last.Output)}}}
+	if words != "" {
+		arguments, _ := json.Marshal(map[string]string{"text": words})
+		item = map[string]any{"type": "function_call", "id": "fc_" + id, "call_id": "call_" + id, "arguments": string(arguments)}
+		for _, group := range append(request.Tools, modelTool{Tools: request.Tools}) {
+			for _, tool := range group.Tools {
+				if strings.HasSuffix(tool.Name, "reply") {
+					item["name"] = tool.Name
+					if group.Name != "" {
+						item["namespace"] = group.Name
+					}
+				}
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	usage := map[string]int{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+	for _, event := range []map[string]any{
+		{"type": "response.created", "response": map[string]any{"id": "resp_" + id}},
+		{"type": "response.output_item.done", "output_index": 0, "item": item},
+		{"type": "response.completed", "response": map[string]any{"id": "resp_" + id, "usage": usage}},
+	} {
+		data, _ := json.Marshal(event)
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event["type"], data)
+	}
+}

@@ -236,6 +236,8 @@ Linux only for now. With T3 running, `c3-broker t3 on` once on the computer turn
 
 Agents that run already get the tools at their next start.
 
+After a reboot, C3 starts with the first agent that starts, in T3 or elsewhere. Until then messages wait at Telegram.
+
 Send `/t3` in a topic to connect it. The card shows T3's recent threads, and "New thread" if C3 knows the topic's folder. If a session has the topic, the card names it, and your pick takes the topic over. A card is good for one tap and ten minutes, and a new `/t3` replaces it. In a group everybody can read the card with the threads' titles; only operators can pick. For a [guest chat](#a-group-for-guests) it comes to your private chat.
 
 `c3-broker t3 off` stops the adapter, revokes the key and takes C3's entries out of T3's settings, also if you changed other settings since. If a step fails, for example because T3 isn't running, it says which; run it again afterwards. `c3-broker t3 status` shows the state of all three.

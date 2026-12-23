@@ -38,16 +38,18 @@ type agentThread interface {
 	Conn() *ipc.Conn // the session's connection, nil while it isn't usable
 	BrokerProtocol() int
 	Folder() string
-	// Turn says what the run going on now is: a chat turn, and started, directly or not, by a person. Both are
-	// false when that isn't known.
-	Turn() (isChat, isByPerson bool)
-	// HasToolCall waits until T3 shows a tool item of this thread whose nativeItemRef is callID, or ctx ends.
-	HasToolCall(ctx context.Context, callID string) bool
+	// Turn says what the run going on now is: a chat turn, and an operator's, so started by what one wrote in the
+	// chat or in T3, with no word of a guest's in it. Both are false when that isn't known.
+	Turn() (isChat, isByOperator bool)
+	// HasToolCall waits until T3 shows that this thread's agent is calling C3's tool right now under callID, or ctx ends.
+	HasToolCall(ctx context.Context, callID, tool string) bool
 	// Replied records that C3 accepted a reply, on disk before it returns.
 	Replied() error
 	// Attached does what connecting the thread takes (its mode, the first block's sheet) and returns what the
 	// agent should tell the user about it. The session holds the topic already.
 	Attached(ctx context.Context, attached ipc.AttachedMsg) string
+	// Detached forgets what was meant for the topic.
+	Detached()
 }
 
 const (
@@ -60,12 +62,12 @@ const (
 const chatRules = `Answer a message in a <channel source="c3"> block with the reply tool: it came from the user's chat, where they can't see what you write here. Then end your turn with one short status line. Answer any other message here, without the tool: it was typed in T3. If the tool is refused or missing, write your whole answer here as your last message, and C3 passes it on.`
 
 const (
-	unprovenText = "Nothing was done: C3 can't prove which T3 thread this call comes from (%v). Don't try again. Write your answer here as your last message: if this thread is connected to a chat, C3 passes it on."
-	unreadText   = "Nothing was done: C3 can't see this thread in T3 right now (%v). Write your answer here as your last message."
-	apartText    = "Nothing was done: this T3 thread isn't connected to a chat. Write your answer here. If the user wants it connected, they name the topic and you call attach."
-	deskText     = "Nothing was sent: this message was typed in T3, so answer it here. Only if the user asked you to send something to the chat, call reply again with asked_to_send: true."
-	agentRunText = "Nothing was done: only a run that a person started may connect a thread to a chat. Report back here instead."
-	oneTopicText = "Nothing was done: a T3 thread can be connected to one Telegram topic. The web chat, boards and a second topic (add, or a + in front) don't work in T3 yet."
+	unprovenText    = "Nothing was done: C3 can't prove which T3 thread this call comes from (%v). Don't try again. Write your answer here as your last message: if this thread is connected to a chat, C3 passes it on."
+	unreadText      = "Nothing was done: C3 can't see this thread in T3 right now (%v). Write your answer here as your last message."
+	apartText       = "Nothing was done: this T3 thread isn't connected to a chat. Write your answer here. If the user wants it connected, they name the topic and you call attach."
+	deskText        = "Nothing was sent: this message was typed in T3, so answer it here. Only if the user asked you to send something to the chat, call reply again with asked_to_send: true."
+	notOperatorText = "Nothing was done: only the user can connect this thread to a chat or disconnect it, by asking for it themselves in T3 or in the chat. A guest's message, a schedule or another agent can't."
+	oneTopicText    = "Nothing was done: a T3 thread can be connected to one Telegram topic. The web chat, boards and a second topic (add, or a + in front) don't work in T3 yet."
 )
 
 // tools answers C3's tools for the agents in T3.
@@ -147,7 +149,7 @@ func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, r
 		return adaptercore.ErrorResult(fmt.Sprintf(unreadText, err))
 	}
 	if !caller.isAgentsOwn {
-		if err := proveCall(ctx, thread, request.CallID); err != nil {
+		if err := proveCall(ctx, thread, request.CallID, request.Tool); err != nil {
 			log.Printf("tools: refused %s: %v", request.Tool, err)
 			return adaptercore.ErrorResult(fmt.Sprintf(unprovenText, err))
 		}
@@ -156,13 +158,13 @@ func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, r
 }
 
 // proveCall is the second proof for an agent whose own process names no thread: T3 lists this very call in the thread.
-func proveCall(ctx context.Context, thread agentThread, callID string) error {
+func proveCall(ctx context.Context, thread agentThread, callID, tool string) error {
 	if callID == "" {
 		return errors.New("the agent doesn't say which of its calls this is")
 	}
 	ctx, cancel := context.WithTimeout(ctx, callProofLimit)
 	defer cancel()
-	if !thread.HasToolCall(ctx, callID) {
+	if !thread.HasToolCall(ctx, callID, tool) {
 		return errors.New("T3 doesn't show this call in the thread that it names")
 	}
 	return nil
@@ -170,11 +172,11 @@ func proveCall(ctx context.Context, thread agentThread, callID string) error {
 
 func (t *tools) run(ctx context.Context, thread agentThread, tool string, args map[string]any) *mcp.CallToolResult {
 	session := thread.Session()
-	isChatTurn, isByPerson := thread.Turn()
+	isChatTurn, isByOperator := thread.Turn()
+	if !isByOperator && (tool == "attach" || tool == "detach") {
+		return adaptercore.ErrorResult(notOperatorText)
+	}
 	if tool == "attach" {
-		if !isByPerson {
-			return adaptercore.ErrorResult(agentRunText)
-		}
 		return attach(ctx, thread, args)
 	}
 	if session.CurrentTopicName() == "" {
@@ -199,7 +201,11 @@ func (t *tools) run(ctx context.Context, thread agentThread, tool string, args m
 	case "react", "edit_message", "poll", "stop_poll", "download_attachment", "upload_link":
 		return session.CallTool(ctx, thread.Conn(), tool, args)
 	case "detach":
-		return session.Detach(ctx, thread.Conn(), thread.BrokerProtocol(), "", func() error { return session.ReleaseAll(thread.Conn(), nil) })
+		result := session.Detach(ctx, thread.Conn(), thread.BrokerProtocol(), "", func() error { return session.ReleaseAll(thread.Conn(), nil) })
+		if !result.IsError {
+			thread.Detached()
+		}
+		return result
 	}
 	return adaptercore.ErrorResult("C3 has no tool " + tool + " in T3.")
 }

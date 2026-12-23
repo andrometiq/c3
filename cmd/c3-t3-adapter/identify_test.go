@@ -142,7 +142,7 @@ func TestACallWithoutTheAgentsWordNeedsT3s(t *testing.T) {
 	thread := newTestThread(t, "thread-1")
 	thread.calls = []string{"call_1"}
 	for id, isProven := range map[string]bool{"call_1": true, "call_2": false, "": false} {
-		if err := proveCall(context.Background(), thread, id); (err == nil) != isProven {
+		if err := proveCall(context.Background(), thread, id, "reply"); (err == nil) != isProven {
 			t.Errorf("call %q: %v", id, err)
 		}
 	}

@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -18,10 +16,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
-	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
-	"github.com/Andrometiq/c3/internal/spawn"
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
@@ -38,6 +34,8 @@ type server interface {
 	Offers() (version string, off map[t3.Feature]string)
 	Upload(ctx context.Context, name, mimeType string, data []byte) (t3.Attachment, error)
 	Folder(ctx context.Context, thread t3.Thread) (string, error)
+	Shell(ctx context.Context) (t3.Shell, error)
+	ProcessAmong(ctx context.Context, pids []int) (int, error)
 }
 
 // runner serves every thread that is connected to a chat.
@@ -79,13 +77,15 @@ type member struct {
 	hasTools      atomic.Bool // C3's tools are known to work in this thread
 	isBehind      atomic.Bool // the broker's queue holds messages that weren't pushed
 	isStuck       bool        // some of them wait for a voice note's words
+	protocol      int         // the broker's
 	caps          atomic.Pointer[c3types.Capabilities]
 
-	pushed   []ipc.InboundMsg // not handed over yet; under the store's lock
-	isKnown  bool             // T3 has told what the thread holds
-	blocked  *t3.CallError    // why it doesn't
-	hasWork  chan struct{}    // a message to T3, or a change that may let one through
-	hasWords chan struct{}    // something in the outbox
+	pushed    []ipc.InboundMsg // not handed over yet; under the store's lock
+	isKnown   bool             // T3 has told what the thread holds
+	isClaimed bool             // the broker has said which topic it has, if any
+	blocked   *t3.CallError    // why it doesn't
+	hasWork   chan struct{}    // a message to T3, or a change that may let one through
+	hasWords  chan struct{}    // something in the outbox
 }
 
 func wake(signal chan struct{}) {
@@ -200,23 +200,12 @@ const threadCapability = "threads:1"
 
 // connectThread makes the thread's broker connection and takes back the topic it had.
 func (m *member) connectThread() error {
-	path, err := broker.SocketPath()
-	if err != nil {
-		return err
-	}
-	connection, err := net.Dial("unix", path)
-	for try := 0; err != nil && try < 50; try++ {
-		if try == 0 {
-			_ = spawn.Detached(exec.Command("c3-broker"))
-		}
-		time.Sleep(200 * time.Millisecond)
-		connection, err = net.Dial("unix", path)
-	}
+	conn, err := dialBroker()
 	if err != nil {
 		return err
 	}
 	session := adaptercore.NewSession("t3")
-	m.session, m.conn = &session, ipc.NewConn(connection)
+	m.session, m.conn = &session, conn
 	context.AfterFunc(m.ctx, func() { _ = m.conn.Close() })
 	hello := struct {
 		ipc.HelloMsg
@@ -232,6 +221,7 @@ func (m *member) connectThread() error {
 		return errors.New("t3: the running broker can't keep T3's threads apart; restart it with this version of C3")
 	}
 	m.caps.Store(ack.Capabilities)
+	m.protocol = ack.ProtocolVersion
 	if err := m.claim(); err != nil {
 		return err
 	}
@@ -250,7 +240,7 @@ func (m *member) read(answer any) error {
 // claim has the broker give back the thread's topic, and remember it for longer.
 func (m *member) claim() error {
 	var isLoose bool
-	if m.locked(func() { isLoose = m.IsLoose }); isLoose {
+	if m.locked(func() { isLoose, m.isClaimed = m.IsLoose, m.IsLoose }); isLoose {
 		return nil
 	}
 	return m.conn.WriteJSON(ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: m.id, CWD: m.Folder})
@@ -261,8 +251,8 @@ func (m *member) listen() {
 	for {
 		raw, err := m.conn.ReadFrame()
 		if err != nil {
-			m.session.WakePendingWithErr("the broker is gone")
-			m.session.WakeAsks("the broker is gone")
+			m.session.WakePendingWithErr(cutOffText)
+			m.session.WakeAsks(cutOffText)
 			if m.ctx.Err() != nil {
 				return
 			}
@@ -296,6 +286,7 @@ func (m *member) listen() {
 			case !recovered.Recovered && m.topic() == "":
 				m.giveUp()
 			}
+			m.locked(func() { m.isClaimed = true })
 		case ipc.OpAttached:
 			m.session.DispatchAttached(raw, func(attached ipc.AttachedMsg, _ bool) {
 				m.session.SetRouteState(adaptercore.AttachedRoutes(attached))
@@ -304,6 +295,7 @@ func (m *member) listen() {
 				}
 				_ = m.change(func() { m.NeedsSheet, m.IsLoose, m.isChanged = true, false, true })
 				m.isBehind.Store(true)
+				_ = m.claim() // the broker remembers a topic under the id that this brings
 				wake(m.hasWork)
 			})
 		case ipc.OpToolResult:
@@ -337,7 +329,8 @@ func (m *member) listen() {
 // brings one back.
 func (m *member) giveUp() {
 	m.session.SetRouteState(nil, nil)
-	_ = m.change(func() { m.IsLoose, m.isChanged = true, true })
+	m.isBehind.Store(false)
+	_ = m.change(func() { m.pushed, m.IsLoose, m.isChanged = nil, true, true }) // the broker keeps what it pushed
 }
 
 // disconnect ends C3's part in a thread that is no more. Without the release the broker would hold its topic
@@ -466,7 +459,11 @@ func (m *member) finish(push *ipc.InboundMsg) {
 	if push.Covered > 0 {
 		_ = m.conn.WriteJSON(ipc.InboundDeliveredMsg{Op: ipc.OpInboundDelivered, UpdateID: push.Inbound.MessageID, OK: true, Count: push.Covered, DeliveryToken: push.DeliveryToken})
 	}
-	m.locked(func() { m.pushed = m.pushed[1:] })
+	m.locked(func() {
+		if len(m.pushed) > 0 && &m.pushed[0] == push { // else the topic went in the meantime
+			m.pushed = m.pushed[1:]
+		}
+	})
 	if m.isStuck { // the push may be the words that others waited for
 		m.isBehind.Store(true)
 	}
@@ -478,6 +475,7 @@ func (m *member) hold(err error) {
 	var refused *t3.CallError
 	_ = m.change(func() {
 		switch {
+		case errors.Is(err, errApart): // the broker still has it
 		case errors.Is(err, errGone) && m.view.thread.DeletedAt != "": // said already
 		case errors.Is(err, errGone):
 			m.tell("held", "archived", "This T3 thread is archived. `/t3` picks another.")
@@ -608,6 +606,11 @@ func (r *runner) heard(err error) {
 
 // serve looks after the connected threads until ctx ends, or the broker goes, or something is wrong with C3's files.
 func serve(ctx context.Context, folder string, keys *t3.Keys) error {
+	listener, err := listenForTools() // fails if another run is at work
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	store, err := openStore(folder)
 	if err != nil {
 		return err
@@ -638,6 +641,14 @@ func serve(ctx context.Context, folder string, keys *t3.Keys) error {
 			}
 		}
 	}()
+	r.working.Go(func() {
+		if err := serveTools(ctx, listener, r); ctx.Err() == nil {
+			r.fail(err)
+		}
+	})
+	if err := r.takeRequests(); err != nil {
+		return err
+	}
 	for _, id := range store.connected() {
 		if _, err := r.connect(id); errors.Is(err, errLongID) {
 			log.Printf("%v", err)
@@ -663,36 +674,7 @@ func serve(ctx context.Context, folder string, keys *t3.Keys) error {
 	}
 }
 
-// turnNow says whom the run at work answers, and whether a person started it.
-func (m *member) turnNow() (whose turn, isPersonal bool) {
-	m.locked(func() { run := m.currentRun(); whose, isPersonal = m.turnOf(run), m.isPersonal(run) })
-	return whose, isPersonal
-}
-
-// replied notes that the agent answered the chat itself. The agent may hear of its success only after this.
-func (m *member) replied() error {
-	return m.change(func() { m.Replied, m.isChanged = m.currentRun(), true })
-}
-
 // answered notes that the chat answered a question, which counts as a new message from it.
 func (m *member) answered(request string) error {
 	return m.change(func() { remember(&m.Answers, request); m.Replied, m.isChanged = "", true })
-}
-
-// hasToolCall says whether the agent of this thread made a call, by the agent's own id of it. T3 can tell a
-// moment later than the call itself.
-func (m *member) hasToolCall(ctx context.Context, id string) bool {
-	for end := time.Now().Add(3 * time.Second); id != ""; {
-		isFound := false
-		m.locked(func() {
-			for _, item := range m.items {
-				isFound = isFound || item.NativeItemRef.NativeID == id
-			}
-		})
-		if isFound || time.Now().After(end) || ctx.Err() != nil {
-			return isFound
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	return false
 }

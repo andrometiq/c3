@@ -233,6 +233,7 @@ func (s Server) get(ctx context.Context, path string, token Token, answer any) e
 		return err
 	}
 	request.Header = token.header()
+	request.Header.Set("X-T3-Orchestration-Protocol", fmt.Sprint(protocolVersion))
 	response, err := httpClient.Do(request)
 	if err != nil {
 		return err
@@ -241,7 +242,7 @@ func (s Server) get(ctx context.Context, path string, token Token, answer any) e
 	if response.StatusCode != http.StatusOK {
 		return refusal(response)
 	}
-	if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(answer) != nil {
+	if json.NewDecoder(io.LimitReader(response.Body, 32<<20)).Decode(answer) != nil {
 		return errUnreadable
 	}
 	return nil

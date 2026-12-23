@@ -21,9 +21,7 @@ import (
 
 const (
 	t3Usage = "usage: c3-broker t3 on | off | status"
-	// t3Entry is C3's name on T3's list of MCP servers. T3 skips the agents' own servers by name, so it must
-	// not be a name that C3 has in an agent's own settings.
-	t3Entry = "c3_t3"
+	t3Entry = t3.ToolServer
 
 	t3ServersKey = "mcpServers"
 	t3SkippedKey = "disabledAgentMcpServers"

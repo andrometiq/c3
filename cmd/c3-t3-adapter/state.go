@@ -14,7 +14,7 @@ import (
 // threadState is what C3 must still know about a connected thread after a restart. T3 has the rest.
 type threadState struct {
 	Folder   string // where the agent works; to the broker a part of who this is, so it never changes
-	IsLoose  bool   // it lost its topic, and C3 doesn't ask for it again
+	IsLoose  bool   // it has no topic, or lost it, and C3 doesn't ask for one
 	Sequence int64  // of the last event that changed something here
 
 	LastRun int64               // the highest ordinal of a run seen
@@ -72,7 +72,7 @@ func openStore(folder string) (*store, error) {
 func (s *store) thread(id string) *threadState {
 	state := s.threads[id]
 	if state == nil {
-		state = &threadState{NeedsSheet: true}
+		state = &threadState{NeedsSheet: true, IsLoose: true}
 		s.threads[id] = state
 	}
 	if state.Open == nil {

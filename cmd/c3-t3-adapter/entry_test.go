@@ -17,6 +17,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/hostid/proctest"
+	"github.com/Andrometiq/c3/internal/t3"
 )
 
 // The tests start their own binary as `c3-t3-adapter mcp`, for its real pid.
@@ -204,4 +205,32 @@ func TestOnlyOneRunHasTheSocket(t *testing.T) {
 	first.(*net.UnixListener).SetUnlinkOnClose(false) // as after a crash
 	_ = first.Close()
 	listenOrFail(t)
+}
+
+func TestAnAgentsStartBringsTheBrokerBack(t *testing.T) {
+	for name, test := range map[string]struct{ isOn, isRunning, want bool }{
+		"T3 support is on": {true, false, true}, "it is off": {false, false, false}, "the broker runs": {true, true, false}} {
+		t.Run(name, func(t *testing.T) {
+			newRuntimeFolder(t)
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			if test.isRunning {
+				newFakeBroker(t)
+			}
+			commands := t.TempDir()
+			if err := os.WriteFile(filepath.Join(commands, "c3-broker"), []byte("#!/bin/sh\necho > "+commands+"/started\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", commands+":/usr/bin:/bin")
+			if err := t3.SetOn(test.isOn); err != nil {
+				t.Fatal(err)
+			}
+			startBroker()
+			isStarted := func() bool { _, err := os.Stat(filepath.Join(commands, "started")); return err == nil }
+			if test.want {
+				eventually(t, "the broker's start", isStarted)
+			} else if settle(); isStarted() {
+				t.Error("it was started")
+			}
+		})
+	}
 }

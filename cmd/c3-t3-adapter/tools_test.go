@@ -43,13 +43,15 @@ func (h *testHost) Thread(_ context.Context, id string) (agentThread, error) {
 
 // testThread is a thread in a chat turn of a person, connected to the topic "c3", with a broker that accepts everything.
 type testThread struct {
-	id                 string
-	session            adaptercore.Session
-	conn               *ipc.Conn
-	isChat, isByPerson bool
-	calls              []string
-	refusal            string // the broker's answer to every tool
-	onTool             func() // when a tool reached the broker, before its answer
+	id                   string
+	session              adaptercore.Session
+	conn                 *ipc.Conn
+	isChat, isByOperator bool
+	calls                []string
+	refusal              string // the broker's answer to every tool
+	onTool               func() // when a tool reached the broker, before its answer
+
+	isDetached bool
 
 	mu      sync.Mutex
 	got     []json.RawMessage // what the broker received
@@ -60,7 +62,7 @@ func newTestThread(t *testing.T, id string) *testThread {
 	t.Helper()
 	near, far := net.Pipe()
 	t.Cleanup(func() { _ = near.Close(); _ = far.Close() })
-	thread := &testThread{id: id, session: adaptercore.NewSession("test"), conn: ipc.NewConn(near), isChat: true, isByPerson: true}
+	thread := &testThread{id: id, session: adaptercore.NewSession("test"), conn: ipc.NewConn(near), isChat: true, isByOperator: true}
 	topicID := int64(7)
 	topic := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3", Group: "main"}
 	thread.session.SetRouteState([]ipc.RouteRef{topic}, &topic)
@@ -98,15 +100,16 @@ func newTestThread(t *testing.T, id string) *testThread {
 	return thread
 }
 
-func (t *testThread) Session() *adaptercore.Session   { return &t.session }
-func (t *testThread) Conn() *ipc.Conn                 { return t.conn }
-func (t *testThread) BrokerProtocol() int             { return ipc.ProtocolVersion }
-func (t *testThread) Folder() string                  { return "/work" }
-func (t *testThread) Turn() (isChat, isByPerson bool) { return t.isChat, t.isByPerson }
-func (t *testThread) HasToolCall(_ context.Context, id string) bool {
+func (t *testThread) Session() *adaptercore.Session     { return &t.session }
+func (t *testThread) Conn() *ipc.Conn                   { return t.conn }
+func (t *testThread) BrokerProtocol() int               { return ipc.ProtocolVersion }
+func (t *testThread) Folder() string                    { return "/work" }
+func (t *testThread) Turn() (isChat, isByOperator bool) { return t.isChat, t.isByOperator }
+func (t *testThread) HasToolCall(_ context.Context, id, _ string) bool {
 	return slices.Contains(t.calls, id)
 }
 func (t *testThread) Attached(context.Context, ipc.AttachedMsg) string { return "Now in Auto." }
+func (t *testThread) Detached()                                        { t.isDetached = true }
 func (t *testThread) Replied() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -215,7 +218,7 @@ func TestAttachConnectsTheThreadToOneTopic(t *testing.T) {
 	if last := thread.session.LastAttach; last == nil || last.Expr != "c3" {
 		t.Fatalf("remembered %+v, want the topic for a reconnect", last)
 	}
-	if text, failed := runTool(context.Background(), thread, "detach", nil); failed || thread.session.CurrentTopicName() != "" {
+	if text, failed := runTool(context.Background(), thread, "detach", nil); failed || thread.session.CurrentTopicName() != "" || !thread.isDetached {
 		t.Fatalf("detach = %q", text)
 	}
 }
@@ -227,9 +230,20 @@ func TestAttachRefusals(t *testing.T) {
 			t.Errorf("attach %v = %q", args, text)
 		}
 	}
-	thread.isByPerson = false
-	if text, failed := runTool(context.Background(), thread, "attach", map[string]any{"expr": "c3"}); !failed || text != agentRunText {
+	thread.isByOperator = false
+	if text, failed := runTool(context.Background(), thread, "attach", map[string]any{"expr": "c3"}); !failed || text != notOperatorText {
 		t.Errorf("attach in another agent's run = %q", text)
+	}
+	if got, _ := thread.seen(); len(got) != 0 {
+		t.Fatalf("the broker received %s", got)
+	}
+}
+
+func TestOnlyAnOperatorsRunDisconnectsAThread(t *testing.T) {
+	thread := newTestThread(t, "a")
+	thread.isByOperator = false
+	if text, failed := runTool(context.Background(), thread, "detach", nil); !failed || text != notOperatorText || thread.isDetached {
+		t.Errorf("detach = %q", text)
 	}
 	if got, _ := thread.seen(); len(got) != 0 {
 		t.Fatalf("the broker received %s", got)

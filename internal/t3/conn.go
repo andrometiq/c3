@@ -131,12 +131,19 @@ func (c *Client) current() (*conn, error) {
 	return c.conn, c.stopped
 }
 
+func (c *Client) connected() (*conn, error) {
+	if conn, _ := c.current(); conn != nil {
+		return conn, nil
+	}
+	return nil, ErrDown
+}
+
 // Call sends one request and reads the answer into result, if that isn't nil. ErrDown: not sent. *CallError:
 // refused. After any other error the outcome is unknown; T3 drops a repeat of a commandId, so send a command again.
 func (c *Client) Call(ctx context.Context, method string, payload, result any) error {
-	conn, _ := c.current()
-	if conn == nil {
-		return ErrDown
+	conn, err := c.connected()
+	if err != nil {
+		return err
 	}
 	answer, err := conn.call(ctx, method, payload)
 	if err == nil && result != nil && json.Unmarshal(answer, result) != nil {
@@ -183,6 +190,7 @@ func (c *Client) Follow(ctx context.Context, thread string, after int64, handle 
 
 // conn is one WebSocket carrying T3's request and answer frames, several requests at once.
 type conn struct {
+	server  Server
 	socket  *websocket.Conn
 	token   Token
 	ctx     context.Context // ends with the connection
@@ -221,7 +229,7 @@ func (s Server) dial(ctx context.Context, token Token, silenceLimit time.Duratio
 	if err != nil {
 		return nil, err
 	}
-	c := &conn{socket: socket, token: token, waiting: map[string]chan frame{}}
+	c := &conn{server: s, socket: socket, token: token, waiting: map[string]chan frame{}}
 	c.ctx, c.cancel = context.WithCancel(ctx)
 	context.AfterFunc(c.ctx, func() { _ = socket.Close() })
 	go c.read(silenceLimit)

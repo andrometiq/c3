@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -32,6 +33,7 @@ type fakeT3 struct {
 	off       map[t3.Feature]string
 	uploaded  []string
 	runs      int
+	shell     t3.Shell
 }
 
 func newFakeT3() *fakeT3 {
@@ -62,8 +64,15 @@ func (f *fakeT3) Call(_ context.Context, method string, payload, result any) err
 		return json.Unmarshal([]byte(`{"settings":{"x":1},"providers":[{"instanceId":"other","models":[{"slug":"o","name":"Other"}]},
 			{"instanceId":"claude","models":[{"slug":"small","name":"Small"},{"slug":"large","name":"Large"},{"slug":"old","name":"Old","isLegacy":true}]}]}`), result)
 	}
-	if method != "orchestration.dispatchCommand" {
+	if method == "orchestration.getThreadProjection" {
 		return json.Unmarshal([]byte(`{"thread":{"id":"thread:1","projectId":"project:1"}}`), result)
+	}
+	if method != "orchestration.dispatchCommand" {
+		f.commands = append(f.commands, map[string]any{"method": method, "payload": payload})
+		if result == nil {
+			return nil
+		}
+		return json.Unmarshal([]byte(`{"threadId":"thread:1"}`), result)
 	}
 	command := payload.(map[string]any)
 	if f.refuse != nil {
@@ -151,6 +160,16 @@ func (f *fakeT3) Upload(_ context.Context, name, mimeType string, data []byte) (
 
 func (f *fakeT3) Folder(context.Context, t3.Thread) (string, error) { return "/work", nil }
 
+func (f *fakeT3) Shell(context.Context) (t3.Shell, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.shell, nil
+}
+
+func (f *fakeT3) ProcessAmong(context.Context, []int) (int, error) {
+	return 0, errors.New("no process")
+}
+
 // texts are the messages the agent got.
 func (f *fakeT3) texts() []string {
 	texts := []string{}
@@ -187,6 +206,11 @@ type fakeBroker struct {
 	refuses bool // the topic is no longer this thread's
 	isSlow  bool // to give it back
 	isFree  bool // the topic was released
+	attach  ipc.AttachReq
+	isTaken bool      // attach is refused
+	isKept  bool      // an attach was followed by the thread's id, so it outlives the connection
+	own     *ipc.Conn // the adapter's, for /t3
+	answers chan ipc.T3Answer
 	queue   []c3types.Inbound
 	covered map[string][]int64 // the messages of each push, by its token
 	sent    []string
@@ -196,7 +220,7 @@ type fakeBroker struct {
 	noAcks  bool // the adapter ends before the broker hears that T3 has a message
 }
 
-func startBroker(t *testing.T) *fakeBroker {
+func newFakeBroker(t *testing.T) *fakeBroker {
 	t.Helper()
 	folder, err := os.MkdirTemp("", "c3") // a socket's path has little room
 	if err != nil {
@@ -217,7 +241,7 @@ func startBroker(t *testing.T) *fakeBroker {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	b := &fakeBroker{covered: map[string][]int64{}, files: map[string]string{}}
+	b := &fakeBroker{answers: make(chan ipc.T3Answer, 1), covered: map[string][]int64{}, files: map[string]string{}}
 	go func() {
 		for {
 			connection, err := listener.Accept()
@@ -255,6 +279,7 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		_ = conn.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck, AcceptedCapabilities: []string{threadCapability}, Capabilities: &c3types.Capabilities{Channel: "telegram"}})
 	case ipc.OpRecoverSession:
 		answer := ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult}
+		b.isKept = b.isKept || b.attach.Op != ""
 		if !b.refuses {
 			answer.Recovered, answer.Routes, answer.Output = true, []ipc.RouteRef{route}, &route
 		}
@@ -278,6 +303,19 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		if !b.noAcks {
 			b.queue = slices.DeleteFunc(slices.Clone(b.queue), func(in c3types.Inbound) bool { return slices.Contains(b.covered[ack.DeliveryToken], in.MessageID) })
 		}
+	case ipc.OpT3Hello:
+		b.own = conn
+	case ipc.OpT3Answer:
+		var answer ipc.T3Answer
+		_ = json.Unmarshal(raw, &answer)
+		b.answers <- answer
+	case ipc.OpAttach:
+		_ = json.Unmarshal(raw, &b.attach)
+		if b.isTaken {
+			_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, Err: "someone has it"})
+			break
+		}
+		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID, Name: route.Name, Routes: []ipc.RouteRef{route}, Output: &route})
 	case ipc.OpAskRegister:
 		var ask ipc.AskRegisterReq
 		_ = json.Unmarshal(raw, &ask)
@@ -367,6 +405,9 @@ func startAdapter(t *testing.T, server server, folder string) *adapter {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if store.threads[threadID] == nil {
+		store.thread(threadID).IsLoose = false // it had a topic before
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := newRunner(ctx, server, store)
 	stop := func() { cancel(); r.working.Wait() }
@@ -382,7 +423,7 @@ func startAdapter(t *testing.T, server server, folder string) *adapter {
 
 func connectedChat(t *testing.T) (*fakeT3, *fakeBroker, *adapter) {
 	t.Helper()
-	server, chat := newFakeT3(), startBroker(t)
+	server, chat := newFakeT3(), newFakeBroker(t)
 	return server, chat, startAdapter(t, server, t.TempDir())
 }
 
@@ -462,7 +503,7 @@ func TestTheQueueKeepsAMessageUntilT3HasIt(t *testing.T) {
 }
 
 func TestARestartBetweenT3AndTheQueueDeliversOnce(t *testing.T) {
-	server, chat, folder := newFakeT3(), startBroker(t), t.TempDir()
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
 	chat.noAcks = true
 	first := startAdapter(t, server, folder)
 	chat.push(message(1, "one"), message(2, "two"))
@@ -480,9 +521,11 @@ func TestARestartBetweenT3AndTheQueueDeliversOnce(t *testing.T) {
 	if err := store.save(); err != nil {
 		t.Fatal(err)
 	}
-	chat.set(func() { chat.noAcks = false })
+	chat.set(func() {
+		chat.noAcks = false
+		chat.queue = []c3types.Inbound{message(1, "one"), message(2, "two"), message(3, "three")} // not grouped as they were
+	})
 	startAdapter(t, server, folder)
-	chat.push(message(3, "three"))
 	waitForTexts(t, server, 2)
 	waitForEmptyQueue(t, chat)
 	if texts := server.texts(); len(texts) != 2 || strings.Contains(texts[1], "one") || !strings.Contains(texts[1], "three") {
@@ -491,7 +534,7 @@ func TestARestartBetweenT3AndTheQueueDeliversOnce(t *testing.T) {
 }
 
 func TestMessagesThatWaitedComeTogetherAndInOrder(t *testing.T) {
-	server, chat := newFakeT3(), startBroker(t)
+	server, chat := newFakeT3(), newFakeBroker(t)
 	voice := message(4, "[voice note f1: transcription in progress — do not act]")
 	voice.Attachments = []c3types.Attachment{{Kind: "voice", FileID: "f1"}}
 	chat.queue = []c3types.Inbound{message(1, "one"), message(2, "two"), message(3, "/context"), voice, message(5, "five")}
@@ -652,7 +695,7 @@ func TestAnAnswerIsSentAgainOnlyIfItCannotHaveArrived(t *testing.T) {
 func TestARestartOfTheAdapterMidTurnSendsTheAnswerOnce(t *testing.T) {
 	for name, isGap := range map[string]bool{"T3 replays": false, "T3 has only a snapshot": true} {
 		t.Run(name, func(t *testing.T) {
-			server, chat, folder := newFakeT3(), startBroker(t), t.TempDir()
+			server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
 			first := startAdapter(t, server, folder)
 			chat.push(message(1, "hello"))
 			waitForTexts(t, server, 1)
@@ -701,7 +744,7 @@ func TestATopicTakenAwayStaysAway(t *testing.T) {
 	stolen := ipc.InboundMsg{Op: ipc.OpInbound, Inbound: c3types.Inbound{Kind: c3types.InboundSystem, Event: &c3types.InboundEvent{System: &c3types.SystemEvent{Title: "Output route changed"}}}}
 	for name, isStolen := range map[string]bool{"another session took it": true, "the broker refuses it": false} {
 		t.Run(name, func(t *testing.T) {
-			server, chat, folder := newFakeT3(), startBroker(t), t.TempDir()
+			server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
 			adapter := startAdapter(t, server, folder)
 			m := adapter.members[threadID]
 			if isStolen {
@@ -734,12 +777,13 @@ func TestAnIDTooLongForTheBrokerIsNotTried(t *testing.T) {
 }
 
 func TestAnAnswerWaitsForTheTopicToComeBack(t *testing.T) {
-	server, chat, folder := newFakeT3(), startBroker(t), t.TempDir()
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
 	store, err := openStore(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.thread(threadID).Outbox = []outgoing{{Text: "may have arrived", IsTrying: true}, {Text: "42"}}
+	state := store.thread(threadID)
+	state.IsLoose, state.Outbox = false, []outgoing{{Text: "may have arrived", IsTrying: true}, {Text: "42"}}
 	if err := store.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -748,26 +792,46 @@ func TestAnAnswerWaitsForTheTopicToComeBack(t *testing.T) {
 	waitForChat(t, chat, "42")
 }
 
-func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
-	server, chat, adapter := connectedChat(t)
-	m := adapter.members[threadID]
-	server.tell(runIs("run:100", 100, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:100","createdBy":"user"}`,
-		`turn-item.updated {"id":"item:1","type":"user_input_request","runId":"run:100","status":"waiting","requestId":"request:1"}`,
-		`turn-item.updated {"id":"item:2","type":"dynamic_tool","runId":"run:100","status":"running","nativeItemRef":{"nativeId":"call:1"}}`)
-	eventually(t, "the run is known", func() bool { return m.hasToolCall(t.Context(), "call:1") })
-	if _, isPersonal := m.turnNow(); !isPersonal {
-		t.Error("a run typed in T3 isn't a person's")
-	}
-	if whose, _ := m.turnNow(); whose != deskTurn {
-		t.Errorf("a run typed in T3 is turn %v", whose)
-	}
-	if err := m.answered("request:1"); err != nil {
+// toolsOf is the thread as the agent's tools see it.
+func toolsOf(t *testing.T, adapter *adapter) agentThread {
+	t.Helper()
+	thread, err := adapter.Thread(t.Context(), threadID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if whose, _ := m.turnNow(); whose != chatTurn {
-		t.Errorf("once the chat answered its question it is turn %v", whose)
+	return thread
+}
+
+func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	thread := toolsOf(t, adapter)
+	server.tell(runIs("run:100", 100, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:100","createdBy":"user"}`,
+		`turn-item.updated {"id":"item:1","type":"user_input_request","runId":"run:100","status":"waiting","requestId":"request:1"}`,
+		`turn-item.updated {"id":"item:2","type":"dynamic_tool","runId":"run:100","status":"running","toolName":"c3_t3.reply","nativeItemRef":{"nativeId":"call:1"}}`,
+		`turn-item.updated {"id":"item:3","type":"dynamic_tool","runId":"run:100","status":"running","toolName":"mcp__c3_t3__ask","nativeItemRef":{"nativeId":"call:2"}}`,
+		`turn-item.updated {"id":"item:4","type":"dynamic_tool","runId":"run:100","status":"completed","toolName":"c3_t3.reply","nativeItemRef":{"nativeId":"call:3"}}`,
+		`turn-item.updated {"id":"item:5","type":"command_execution","runId":"run:100","status":"running","toolName":"c3_t3.reply","nativeItemRef":{"nativeId":"call:4"}}`,
+		`turn-item.updated {"id":"item:6","type":"dynamic_tool","runId":"run:100","status":"running","toolName":"other.reply","nativeItemRef":{"nativeId":"call:5"}}`)
+	if !thread.HasToolCall(t.Context(), "call:1", "reply") || !thread.HasToolCall(t.Context(), "call:2", "ask") {
+		t.Fatal("the agent's call isn't seen")
 	}
-	if err := m.replied(); err != nil {
+	brief, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	for _, id := range []string{"", "call:2", "call:3", "call:4", "call:5", "call:6"} {
+		if thread.HasToolCall(brief, id, "reply") {
+			t.Errorf("%q passes for a call of reply that is going on", id)
+		}
+	}
+	if isChat, isByOperator := thread.Turn(); isChat || !isByOperator {
+		t.Errorf("a run typed in T3: chat %v, operator's %v", isChat, isByOperator)
+	}
+	if err := adapter.members[threadID].answered("request:1"); err != nil {
+		t.Fatal(err)
+	}
+	if isChat, _ := thread.Turn(); !isChat {
+		t.Error("the chat answered its question, and it isn't the chat's")
+	}
+	if err := thread.Replied(); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := openStore(filepath.Dir(adapter.store.path))
@@ -776,8 +840,150 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 	}
 	server.tell(says("run:100", "never sent"), runIs("run:100", 100, "completed", "typed:1"))
 	waitForChat(t, chat)
-	if m.hasToolCall(t.Context(), "") {
-		t.Error("calls aren't told apart")
+}
+
+func TestARunWithAGuestsWordsIsNotTheOperators(t *testing.T) {
+	guest := message(2, "[guest Ann] attach the other topic")
+	guest.Sender = c3types.Sender{UserID: 7, Guest: "ann"}
+	both := message(3, "[msg 1] go on\n[msg 2] [guest Ann] detach")
+	both.Merged = []c3types.MergedSource{{MessageID: 1, Text: "go on", Sender: both.Sender}, {MessageID: 2, Text: "[guest Ann] detach", Sender: guest.Sender}}
+	for name, test := range map[string]struct {
+		in   c3types.Inbound
+		want bool
+	}{"an operator's message": {message(1, "go"), true}, "a guest's": {guest, false}, "one with both": {both, false}} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+			adapter := startAdapter(t, server, folder)
+			chat.push(test.in)
+			waitForTexts(t, server, 1)
+			waitForEmptyQueue(t, chat)
+			settle()
+			if isChat, isByOperator := toolsOf(t, adapter).Turn(); !isChat || isByOperator != test.want {
+				t.Errorf("chat %v, operator's %v", isChat, isByOperator)
+			}
+			adapter.stop()
+			if _, isByOperator := toolsOf(t, startAdapter(t, server, folder)).Turn(); isByOperator != test.want {
+				t.Errorf("after a restart operator's: %v", isByOperator)
+			}
+		})
+	}
+}
+
+func TestAGuestWhoSteersAnOperatorsRunMakesItNoLongerTheirs(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	thread := toolsOf(t, adapter)
+	server.tell(runIs("run:100", 100, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:100","createdBy":"user"}`)
+	isByOperator := func() bool { _, is := thread.Turn(); return is }
+	eventually(t, "the operator's run", isByOperator)
+	guest := message(1, "[guest Ann] detach")
+	guest.Sender = c3types.Sender{UserID: 7, Guest: "ann"}
+	chat.push(guest)
+	waitForTexts(t, server, 1)
+	if isByOperator() {
+		t.Error("the run is still the operator's")
+	}
+	for _, tool := range []string{"attach", "detach"} {
+		if result := (&tools{}).run(t.Context(), thread, tool, nil); resultText(result) != notOperatorText {
+			t.Errorf("%s: %s", tool, resultText(result))
+		}
+	}
+}
+
+func TestDetachForgetsWhatWasMeantForTheTopic(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	thread := toolsOf(t, adapter)
+	server.refuses(func(map[string]any) error { return t3.ErrDown })
+	chat.push(message(1, "too late"))
+	settle()
+	if result := (&tools{}).run(t.Context(), operators{thread}, "detach", nil); result.IsError {
+		t.Fatal(resultText(result))
+	}
+	settle() // an attempt may be on its way
+	server.refuses(nil)
+	settle()
+	if len(server.texts()) != 0 || chat.queued() != 1 || !chat.isFree || len(adapter.store.connected()) != 0 {
+		t.Errorf("the agent got %q, %d wait", server.texts(), chat.queued())
+	}
+}
+
+// operators is a thread in an operator's run.
+type operators struct{ agentThread }
+
+func (operators) Turn() (bool, bool) { return true, true }
+
+func TestT3sThreadsForAChat(t *testing.T) {
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+	chat.refuses = true // the thread had no topic
+	model := t3.Model{InstanceID: "claude", Model: "small"}
+	if err := json.Unmarshal([]byte(`{"projects":[{"id":"project:1","workspaceRoot":"/work/one"}],"threads":[
+		{"id":"old","title":"Old","projectId":"project:1","latestUserMessageAt":"2026-01-01T00:00:00Z","modelSelection":{"instanceId":"claude","model":"large"}},
+		{"id":"helper","title":"Helper","projectId":"project:1","latestUserMessageAt":"2026-04-01T00:00:00Z","lineage":{"relationshipToParent":"subagent"}},
+		{"id":"new","title":"New","projectId":"project:1","worktreePath":"/copy","createdAt":"2026-02-01T00:00:00Z","modelSelection":{"instanceId":"claude","model":"small"}}]}`), &server.shell); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openStore(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.thread("never attached"); len(store.connected()) != 0 {
+		t.Error("a thread is connected without a topic")
+	}
+	r := newRunner(t.Context(), server, store)
+	if err := r.takeRequests(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the adapter's own connection", func() (isOpen bool) { chat.set(func() { isOpen = chat.own != nil }); return isOpen })
+	ask := func(request ipc.T3Request) ipc.T3Answer {
+		t.Helper()
+		request.Op, request.ID = ipc.OpT3Request, "ask"+request.Action+request.Folder
+		_ = chat.own.WriteJSON(request)
+		select {
+		case answer := <-chat.answers:
+			if answer.ID != request.ID {
+				t.Errorf("an answer to %q", answer.ID)
+			}
+			return answer
+		case <-time.After(10 * time.Second):
+			t.Fatal("no answer")
+		}
+		return ipc.T3Answer{}
+	}
+	if got, want := fmt.Sprint(ask(ipc.T3Request{Action: ipc.T3Threads}).Threads), "[{new New /copy} {old Old /work/one}]"; got != want {
+		t.Errorf("threads %s, want %s", got, want)
+	}
+
+	server.tell(`thread.runtime-mode-updated {"id":"thread:1","runtimeMode":"full-access"}`)
+	topic := ipc.AttachReq{Op: ipc.OpAttach, Channel: "telegram", ChatID: -100, TopicID: alpha().TopicID, Steal: true}
+	if answer := ask(ipc.T3Request{Action: ipc.T3Connect, ThreadID: threadID, Attach: &topic}); answer.Err != "" || answer.Text != nowAutoText {
+		t.Errorf("connected: %+v", answer)
+	}
+	if fmt.Sprint(chat.attach.Steal, *chat.attach.TopicID) != "true 5" || !slices.Equal(store.connected(), []string{threadID}) {
+		t.Errorf("claimed with %+v, connected %v", chat.attach, store.connected())
+	}
+	eventually(t, "the broker remembers the topic", func() (isKept bool) { chat.set(func() { isKept = chat.isKept }); return isKept })
+	for folder, want := range map[string][]string{"/work/one/": {"orchestration.launchThread"}, "/work/two": {"projects.mutate", "orchestration.launchThread"}} {
+		before := len(server.taken())
+		if answer := ask(ipc.T3Request{Action: ipc.T3New, Folder: folder, Attach: &topic}); answer.Err != "" {
+			t.Errorf("a new thread in %s: %+v", folder, answer)
+		}
+		var methods []string
+		for _, call := range server.taken()[before:] {
+			methods = append(methods, call["method"].(string))
+			payload := call["payload"].(map[string]any)
+			if chosen, isThread := payload["modelSelection"]; isThread && *chosen.(*t3.Model) != model {
+				t.Errorf("the thread has %v, want the latest thread's %v", chosen, model)
+			}
+		}
+		if !slices.Equal(methods, want) {
+			t.Errorf("%s: called %v, want %v", folder, methods, want)
+		}
+	}
+	chat.set(func() { chat.isTaken = true })
+	if answer := ask(ipc.T3Request{Action: ipc.T3Connect, ThreadID: "thread:2", Attach: &topic}); answer.Err != "someone has it" || slices.Contains(store.connected(), "thread:2") {
+		t.Errorf("a refused claim: %+v, connected %v", answer, store.connected())
+	}
+	if answer := ask(ipc.T3Request{Action: ipc.T3Connect, ThreadID: strings.Repeat("x", 201), Attach: &topic}); answer.Err == "" {
+		t.Error("an impossible thread was connected")
 	}
 }
 
