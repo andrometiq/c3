@@ -186,6 +186,8 @@ The broker rejects only *malformed JSON*. It does not reject an incomplete ident
 
 - Offer the capability `threads:1` and check that `hello_ack.accepted_capabilities` echoes it. A broker that does not echo it ignores the field and takes all your connections for **one** session, so stop there.
 - `recover_session` accepts only the connection's own thread as `stable_session_id`; any other id is answered with `err`. The records of threads are kept apart from those of connections that name none.
+- Keep one `cwd` for each thread as long as your process lives. It is part of the identity: with another one the thread is refused its own topic and can't settle its own cards.
+- When a thread ends, send `release` before you close its connection. Your process lives on, so without it the topic stays taken and the thread's waiting cards stay open.
 - A pid or a folder cannot say which thread is meant, so "you are here" (`list_sessions`) and `ping_this_session` never pick a connection that names a thread.
 - `holder`, `claimed_by` and `list_sessions` rows carry `thread`, and `list_claims` rows `holder_thread`, when there is one.
 
@@ -415,7 +417,7 @@ The broker takes one of these branches, silently:
 
 An empty `err` with `recovered:false` is therefore an ordinary non-recovery outcome, not a transport failure.
 
-`err` is set only on a malformed request or an empty id. `queued_summary` rows have the same `{message_id, sender?, kind?, unix?, preview?}` shape as `attached`.
+`err` is set only on a malformed request, an empty id, or, on a connection that names a thread, an id that is not that thread. `queued_summary` rows have the same `{message_id, sender?, kind?, unix?, preview?}` shape as `attached`.
 
 On a successful recover, surface it to the agent along with the held backlog count. Note the broker *also* posts a one-shot confirmation to the recovered topic, because a CLI-side notice emitted in the resume idle gap can be dropped by the host.
 
@@ -490,7 +492,17 @@ A tap settles nothing. The verdict or answer is pushed to you as usual and the c
 
 `ask_settled` gets no reply and is owner-bound like `permission_settled`: an unknown id, or another session's, changes nothing.
 
-The broker keeps no prompt on disk. When your process was replaced, C3 restarted, or your connection dropped, post again what your host still lists as pending, under the same id if you like; the old card is closed first. A `request_id` ends up in a button, so keep it under 50 bytes. An `ask_result` with `err` says that the card is gone, not that the question was answered.
+The broker keeps no prompt on disk, and you are not told when it closes cards because your session left the chat. So after every connect and every new attach:
+
+- Settle the prompts that ended meanwhile.
+- Post again what your host still lists as pending, **under the same id**: the old card is closed first. If you must use a new id, settle the old one yourself. After a crash of C3 the old card is unknown: its buttons stay, and a tap says that the prompt is no longer active.
+
+About ids and texts:
+
+- A `request_id` and an `ask_id` must differ across all your connections. An approval whose id another session has open is dropped without a word.
+- Never use an id again for another command. The broker doesn't compare commands, so a tap meant for the first would approve the second.
+- A `request_id` ends up in a button, so keep it under 50 bytes. Keep the card's text well under Telegram's 4096 characters: near the limit it can't be edited any more, and above it no card comes.
+- An `ask_result` with `err` says that the card is gone, not that the question was answered.
 
 #### `retranscribe` → `retranscribe_result`
 
@@ -1358,7 +1370,8 @@ produces an exec hint.
 C3-controlled restarts (`c3-broker restart`, update/upgrade bounces, and
 configuration bounces) pause new questions, permission relays and live pushes.
 The running broker keeps IPC and channels available for up to 60 seconds so
-already-open prompts can be answered. Ordinary inbound remains queued under its
+already-open prompts can be answered; [prompts that wait](#prompts-that-wait) get
+no such time and are closed as soon as nothing else is open. Ordinary inbound remains queued under its
 existing storage contract, and existing delivery receipts still settle.
 At the cap, C3 removes unanswered prompts from its local registries, clears their
 keyboards and attempts a plain cancellation notice on each original route.
@@ -1398,5 +1411,5 @@ contracts. Ordinary stale-button and native-ID-reuse gaps also remain unchanged.
 The administrative exchange is `{"op":"broker_restart"}` followed by
 `{"op":"broker_restart_reply","ok":true}` (or `ok:false` and `err`). Only a
 compatible `c3-broker-cli` connection may request it. No interactive wire field,
-capability negotiation or acknowledgement was added. Existing tokenless
+capability negotiation or acknowledgement belongs to it. Existing tokenless
 `ask_result.err` carries `C3 is restarting; this request was cancelled — ask again.`
