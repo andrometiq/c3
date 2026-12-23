@@ -44,7 +44,7 @@ const origin = `http://127.0.0.1:${proxy.address().port}`;
 const info = path.join(work, "harness.json");
 const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestUploadBrowserHarness$", "-count=1"], {
   cwd: checkout, stdio: "ignore",
-  env: { ...process.env, GOFLAGS: "-buildvcs=false", C3_UPLOAD_HARNESS: info, C3_UPLOAD_HARNESS_ORIGIN: origin, C3_UPLOAD_HARNESS_SECONDS: "400" },
+  env: { ...process.env, GOFLAGS: "-buildvcs=false", C3_UPLOAD_HARNESS: info, C3_UPLOAD_HARNESS_ORIGIN: origin, C3_UPLOAD_HARNESS_SECONDS: "560" },
 });
 for (let waited = 0; !fs.existsSync(info); waited += 200) {
   if (waited > 180000) throw new Error("the harness did not start");
@@ -79,11 +79,12 @@ try {
   let asked = 0;
   browser.onEvent(({ method, sessionId }) => { if (method === "Page.javascriptDialogOpening" && sessionId === page) { asked++; send("Page.handleJavaScriptDialog", { accept: !isStaying }).catch(() => {}); } });
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  async function evaluate(expression) {
-    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  async function evaluateOn(sessionId, expression) {
+    const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
     if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
     return result.result.value;
   }
+  const evaluate = (expression) => evaluateOn(page, expression);
   const view = () => evaluate(`({ headline: document.getElementById("headline").textContent, speed: document.getElementById("speed").textContent,
     left: document.getElementById("left").textContent, detail: document.getElementById("detail").textContent,
     note: document.getElementById("unfinished").hidden ? "" : document.getElementById("unfinished").textContent, signIn: !document.getElementById("sign-in").hidden,
@@ -396,8 +397,219 @@ try {
   await until(async () => await attach() === "📎", "📎 at rest again");
   report(/over the limit/.test(inSheet), "chat no", `"${inSheet}", ⚠️ on 📎 until it was opened`);
 
+  // The chat again, in tabs of their own: what a reload, a closed tab or a second tab makes of files under way.
+  await send("Page.navigate", { url: `${origin}/login` });
+  let tabs = [];
+  async function chatTab(isPlainHTTP = false) {
+    const id = await browser.newPage();
+    const tab = { id, asked: 0, send: (method, params = {}) => browser.send(method, params, id), evaluate: (expression) => evaluateOn(id, expression) };
+    tabs.push(tab);
+    for (const domain of ["Page", "Runtime", "DOM"]) await tab.send(`${domain}.enable`);
+    browser.onEvent(({ method, sessionId }) => { if (method === "Page.javascriptDialogOpening" && sessionId === id) { tab.asked++; tab.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}); } });
+    await tab.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    tab.until = (expression, what, ms) => until(() => tab.evaluate(expression).catch(() => false), what, ms);
+    const isLoaded = `!window.isBefore && document.readyState === "complete" && !document.getElementById("connection").textContent.startsWith("reconnecting")`;
+    tab.reload = async () => { await tab.evaluate("window.isBefore = true"); await tab.send("Page.reload"); await tab.until(isLoaded, "the reloaded chat"); };
+    tab.close = async () => { tabs = tabs.filter((each) => each !== tab); await tab.send("Page.close").catch(() => {}); await sleep(500); };
+    tab.sheet = async (isOpen) => {
+      await tab.evaluate(`document.getElementById("${isOpen ? "attach" : "upload-close"}").click()`);
+      if (isOpen) await tab.until(`!document.getElementById("upload-frame").hidden && ${chat}.readyState === "complete"`, "the upload page in the sheet");
+    };
+    tab.attach = () => tab.evaluate(`document.getElementById("attach").textContent`);
+    tab.note = () => tab.evaluate(`${chat}.getElementById("unfinished").hidden ? "" : ${chat}.getElementById("unfinished").textContent`);
+    tab.pick = async (...paths) => {
+      const { result } = await tab.send("Runtime.evaluate", { expression: `${chat}.getElementById("files-input")` });
+      await tab.send("DOM.setFileInputFiles", { objectId: result.objectId, files: paths });
+    };
+    tab.isPast = (least) => tab.until(`parseInt(document.getElementById("attach").textContent, 10) >= ${least}`, `${least}% on 📎`);
+    if (isPlainHTTP) await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(Navigator.prototype, "locks", { value: undefined }); Object.defineProperty(Crypto.prototype, "subtle", { value: undefined });` });
+    await tab.send("Page.navigate", { url: `${origin}/` });
+    await tab.until(isLoaded, "the chat");
+    return tab;
+  }
+  const settle = () => sleep(2500); // longer than a page waits for another's lock
+  const arrived = (name) => until(() => deliveries().find((each) => each.files.some((file) => file.name === name)), `the delivery of ${name}`);
+  const timesArrived = (name) => deliveries().flatMap((each) => each.files).filter((file) => file.name === name).length;
+  async function step(name, run) {
+    try {
+      const [isPass, detail] = await run();
+      report(isPass, name, detail);
+    } catch (error) { report(false, name, String(error.message)); }
+    Object.assign(network, { rate: 0, isDown: false, isDoneLost: false });
+    for (const tab of [...tabs]) await tab.close();
+    await evaluate(`localStorage.clear()`);
+  }
+
+  await step("chat left", async () => {
+    const tab = await chatTab();
+    const file = makeFile("Left behind.bin", 12 * MIB);
+    await tab.sheet(true);
+    network.rate = 4 * MIB;
+    await tab.pick(file);
+    await tab.sheet(false);
+    await tab.isPast(25);
+    await tab.reload();
+    await tab.until(`document.getElementById("attach").textContent === "⚠️"`, "⚠️ on 📎 with no tap", 8000);
+    await tab.sheet(true);
+    const note = await tab.note();
+    await tab.sheet(false);
+    await tab.until(`document.getElementById("attach").textContent === "📎"`, "📎 at rest once it was seen", 3000);
+    await tab.pick(file);
+    await tab.until(`parseInt(document.getElementById("attach").textContent, 10) > 0`, "it to go on");
+    const wentOnAt = parseInt(await tab.attach(), 10);
+    network.rate = 0;
+    return [isIntact(await arrived("Left behind.bin")) && note.startsWith("Not finished yet: Left behind.bin.") && wentOnAt >= 20,
+      `⚠️ after the reload, "${note}"; went on at ${wentOnAt}%; intact`];
+  });
+
+  await step("chat word", async () => {
+    const tab = await chatTab();
+    await tab.sheet(true);
+    network.isDoneLost = true;
+    await tab.pick(makeFile("Chat's last word.jpg", 3000));
+    await tab.until(`${chat}.getElementById("headline").textContent === "Finishing"`, "the last word on its way");
+    await sleep(500);
+    const early = timesArrived("Chat's last word.jpg");
+    network.isDoneLost = false;
+    await tab.reload();
+    const isWhole = isIntact(await arrived("Chat's last word.jpg"));
+    await settle();
+    const mark = await tab.attach();
+    return [early === 0 && isWhole && mark === "📎", `said again after a reload with no tap; ${mark}; intact`];
+  });
+
+  await step("two tabs", async () => {
+    const [one, other] = [await chatTab(), await chatTab()];
+    const file = makeFile("Alone.bin", 12 * MIB);
+    await one.sheet(true);
+    network.rate = 4 * MIB;
+    await one.pick(file);
+    await one.isPast(25);
+    await one.reload();
+    network.rate = 0;
+    await sleep(1000);
+    await other.reload();
+    await other.sheet(true);
+    await settle();
+    const offered = await other.note();
+    await other.pick(makeFile("Small.txt", 300));
+    await arrived("Small.txt");
+    await settle();
+    await one.sheet(true);
+    const notes = [await one.note()];
+    await one.reload();
+    await one.sheet(true);
+    await settle();
+    notes.push(await one.note());
+    await one.pick(file);
+    const isWhole = isIntact(await arrived("Alone.bin"));
+    return [isWhole && offered === "" && notes.every((note) => note.startsWith("Not finished yet: Alone.bin.")),
+      `the other tab was offered "${offered}"; after it sent its own file the first still said ${JSON.stringify(notes)}; intact`];
+  });
+
+  await step("live tab", async () => {
+    const [one, other] = [await chatTab(), await chatTab()];
+    const file = makeFile("Both tabs.bin", 16 * MIB);
+    await one.sheet(true);
+    network.rate = 2 * MIB;
+    await one.pick(file);
+    await one.isPast(10);
+    await other.reload();
+    await other.sheet(true);
+    await settle();
+    const offered = [await other.note(), await other.attach()].join(" ").trim();
+    await one.close();
+    network.rate = 0;
+    const next = await Promise.all([chatTab(), chatTab()]);
+    await settle();
+    const marks = await Promise.all(next.map((tab) => tab.attach()));
+    const heir = next[marks.indexOf("⚠️")];
+    if (!heir) return [false, `the other tab was offered "${offered}"; once the first was closed, two new ones showed ${marks.join(" ")}`];
+    await heir.pick(file);
+    const isWhole = isIntact(await arrived("Both tabs.bin"));
+    await sleep(500);
+    return [isWhole && offered === "📎" && marks.toSorted().join() === ["⚠️", "📎"].toSorted().join() && timesArrived("Both tabs.bin") === 1,
+      `the other tab showed "${offered}"; once the first was closed, two new ones showed ${marks.join(" ")}; delivered once, intact`];
+  });
+
+  // Plain HTTP: neither locks nor hashes. The tab that was reloaded knows, another doesn't, and the file starts over.
+  await step("no locks", async () => {
+    const tab = await chatTab(true);
+    const file = makeFile("Plain.bin", 12 * MIB);
+    await tab.sheet(true);
+    network.rate = 1 * MIB;
+    await tab.pick(file);
+    await tab.isPast(10);
+    const other = await chatTab(true);
+    await other.sheet(true);
+    await settle();
+    const offered = await other.note();
+    await tab.reload();
+    await tab.until(`document.getElementById("attach").textContent === "⚠️"`, "⚠️ on 📎 with no tap", 8000);
+    network.rate = 0;
+    await tab.pick(file);
+    const delivery = await arrived("Plain.bin");
+    await settle();
+    const left = await tab.evaluate(`Object.keys(sessionStorage).filter((key) => key.startsWith("c3-upload:")).length`);
+    return [isIntact(delivery) && offered === "" && left === 0, `⚠️ after the reload in the same tab, "${offered}" in another; ${delivery.files.length} file, ${delivery.missing} missing; intact`];
+  });
+
+  await step("chat box", async () => {
+    const tab = await chatTab();
+    await tab.evaluate(`document.getElementById("drive-chat").click()`);
+    const sizes = JSON.parse(await tab.evaluate(`JSON.stringify(["text", "attach", "mic", "send"].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().width)))`));
+    await tab.evaluate(`document.getElementById("attach").textContent = "100%"`);
+    const isCutOff = await tab.evaluate(`document.getElementById("attach").scrollWidth > document.getElementById("attach").clientWidth`);
+    return [sizes[0] >= 180 && sizes.slice(1).every((width) => width >= 44) && !isCutOff, `on a 390 px screen the message box is ${sizes[0]} px wide, the buttons ${sizes.slice(1).join(", ")}${isCutOff ? "; 100% DOESN'T FIT" : ""}`];
+  });
+
+  await step("chat keys", async () => {
+    const tab = await chatTab();
+    await tab.send("Page.bringToFront");
+    await tab.evaluate(`document.getElementById("drive-chat").click()`);
+    await tab.sheet(true);
+    await tab.evaluate(`document.getElementById("upload-close").focus()`);
+    for (const type of ["keyDown", "keyUp"]) await tab.send("Input.dispatchKeyEvent", { type, key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
+    const isChat = await tab.evaluate(`document.getElementById("view-chat").getAttribute("aria-hidden") === "false"`);
+    return [isChat, `the left arrow with the sheet open ${isChat ? "left the chat where it was" : "SWITCHED the view behind it"}`];
+  });
+
+  await step("chat label", async () => {
+    const tab = await chatTab();
+    await tab.sheet(true);
+    network.rate = 4 * MIB;
+    await tab.pick(makeFile("Labelled.bin", 12 * MIB));
+    await tab.isPast(10);
+    const label = `document.getElementById("attach").getAttribute("aria-label")`;
+    const sending = await tab.evaluate(label);
+    network.isDown = true;
+    network.cut();
+    await tab.until(`document.getElementById("attach").dataset.tone === "warn"`, "the lost connection on 📎");
+    const lost = await tab.evaluate(label);
+    network.isDown = false;
+    network.rate = 0;
+    await arrived("Labelled.bin");
+    return [/^Sending 1 file, \d+%$/.test(sending) && /^Connection lost, trying again, \d+%$/.test(lost), `"${sending}", then "${lost}"`];
+  });
+
+  // Last, for it ends the sign-in.
+  await step("chat out", async () => {
+    const tab = await chatTab();
+    await tab.send("Page.bringToFront");
+    await tab.sheet(true);
+    network.rate = 2 * MIB;
+    await tab.pick(makeFile("Stopped.bin", 12 * MIB));
+    await tab.isPast(5);
+    const at = await tab.evaluate(`(() => { const box = document.getElementById("upload-frame").getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.bottom - 5 }; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await tab.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 }); // the browser asks only after a touch
+    await tab.sheet(false);
+    await tab.evaluate(`document.getElementById("logout").click()`);
+    await tab.until(`location.pathname === "/login"`, "the sign-in page");
+    return [tab.asked === 1, `signing out while sending asked ${tab.asked} time${tab.asked === 1 ? "" : "s"}`];
+  });
+
   await sleep(500);
-  report(deliveries().length === 14 && errors.length === 0, "once", `${deliveries().length} deliveries for 14 selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
+  report(deliveries().length === 21 && errors.length === 0, "once", `${deliveries().length} deliveries for 21 finished selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
 } catch (error) {
   report(false, "run", String(error.stack ?? error));
 } finally {

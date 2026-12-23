@@ -200,7 +200,9 @@
       #stop-audio::before { content: '■'; font-size: .82rem; }
       #replay-audio::before { content: '↻'; font-size: 1.1rem; }
       form { gap: .45rem; }
-      #mic, #send { min-width: 3.8rem; padding-inline: .65rem; }
+      #attach { width: 2.75rem; font-size: .9rem; }
+      #mic { min-width: 2.75rem; padding-inline: .3rem; }
+      #send { min-width: 3.3rem; padding-inline: .4rem; }
     }
     @media (max-height: 650px) {
       #drive-last-reply { -webkit-line-clamp: 2; margin-top: .45rem; }
@@ -844,10 +846,23 @@
   let uploadPath = '';
   let uploadPercent = null; // null while nothing is being sent
 
-  async function openUploadSheet() {
+  function openUploadSheet() {
     uploadSheet.showModal();
     if (uploadPercent !== null) return;
     showUploadStatus('Opening…');
+    loadUploadPage();
+  }
+
+  // A page that is gone left something unfinished: the upload page, still hidden, finishes it or says so on 📎.
+  function resumeUploads() {
+    if (!uploadFrame.hidden) return;
+    try {
+      const store = navigator.locks ? localStorage : sessionStorage; // as upload.html has it
+      if (Object.keys(store).some(key => key.startsWith('c3-upload:'))) loadUploadPage();
+    } catch (_) {}
+  }
+
+  async function loadUploadPage() {
     try {
       const response = await fetch('/upload', {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(15000)});
       if (!response.ok) {
@@ -876,16 +891,16 @@
   });
 
   window.addEventListener('message', event => {
-    if (event.origin !== location.origin || event.source !== uploadFrame.contentWindow) return;
-    showUploadState(event.data.percent, event.data.tone);
+    if (event.origin !== location.origin || !event.source || event.source !== uploadFrame.contentWindow) return;
+    showUploadState(event.data.percent, event.data.tone, event.data.headline);
   });
 
-  function showUploadState(percent, tone) {
+  function showUploadState(percent, tone, headline) {
     const isUnsent = percent === null && (tone === 'warn' || tone === 'danger');
     uploadPercent = percent;
     attachButton.dataset.tone = tone;
     attachButton.textContent = isUnsent ? '⚠️' : percent === null ? '📎' : percent + '%';
-    attachButton.setAttribute('aria-label', isUnsent ? 'Some files were not sent' : percent === null ? 'Send files' : 'Sending files, ' + percent + '%');
+    attachButton.setAttribute('aria-label', isUnsent ? 'Some files were not sent' : percent === null ? 'Send files' : headline + ', ' + percent + '%');
   }
 
   function renderDriveConnection() {
@@ -3379,6 +3394,7 @@
       } else {
         scheduleFreshHistoryFinish();
       }
+      resumeUploads();
     };
     events.onerror = () => {
       const closed = events.readyState === EventSource.CLOSED;
@@ -3857,6 +3873,7 @@
   });
 
   document.addEventListener('keydown', event => {
+    if (uploadSheet.open) return;
     if (event.key === 'Escape' && !documentViewer.hidden) {
       event.preventDefault();
       closeDocumentViewer();
@@ -3913,7 +3930,10 @@
     if (hasUnsentWork() && !window.confirm('You have an unsent voice note. Leave and lose it?')) return;
     if (uploadPercent !== null && !window.confirm('Files are still being sent. Leave and stop them?')) return;
     const response = await fetch('/logout', {method: 'POST'});
-    if (response.ok || response.status === 401) location.assign('/login');
+    if (!response.ok && response.status !== 401) return;
+    uploadPercent = null; // asked already
+    uploadFrame.remove(); // it would ask as well
+    location.assign('/login');
   });
   window.addEventListener('beforeunload', event => {
     if (!hasUnsentWork() && uploadPercent === null) return;

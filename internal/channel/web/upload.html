@@ -107,7 +107,7 @@ a { color: var(--accent); font-weight: 650; }
   const files = []; // what the total counts: everything picked since nothing was under way
   const queue = []; // registered files no worker has yet
   const selections = [];
-  let interrupted = []; // the selections a reload of this tab cut off; the next pick goes on with the first
+  let interrupted = []; // the selections a page that is gone left to this one, with files to be picked again
   let workers = 0;
   let pieceLimit = 4 * MIB; // halved for good when a proxy says 413
   let pieceSize = MIB; // a few seconds' worth: a proxy that buffers loses all of a cut piece, and a silent one shows sooner
@@ -292,8 +292,8 @@ a { color: var(--accent); font-weight: 650; }
 
   // ---- one selection ----
 
-  // isInterrupted: C3 may have files of it that this page doesn't know.
-  const newSelection = (id = newId(), isInterrupted = false) => ({ id, isInterrupted, files: [], removals: [], state: 'preparing' });
+  // isInterrupted: C3 may have files of it that this page doesn't know. names: its unfinished files that weren't picked again.
+  const newSelection = (id = newId(), isInterrupted = false) => ({ id, isInterrupted, names: [], files: [], removals: [], state: 'preparing' });
 
   // The same file picked again after a reload is known by its path, size and this hash of its ends. Not by its time:
   // phones give a new one with every pick. Without a secure page there is no hash, and so no resuming after a reload.
@@ -320,12 +320,15 @@ a { color: var(--accent); font-weight: 650; }
       return;
     }
     if (!isBusy()) files.length = 0;
-    const [selection, ...others] = interrupted.length ? interrupted : [newSelection()];
-    interrupted = [];
-    selections.push(selection, ...others);
+    const selection = newSelection();
+    selections.push(selection);
     selection.files = picked.map(({ source, path }) => ({ source, path, selection, state: 'preparing', offset: 0, inFlight: 0 }));
     files.push(...selection.files);
     byId('files').prepend(...selection.files.map(newRow)); // the newest on top, where they are seen
+    drawTotal();
+    await adopted;
+    const ended = goOnWith(selection, picked);
+    if (!selection.isOwned) await own(selection).catch(() => {});
     drawTotal();
     for (const file of selection.files) {
       if (stops(file)) continue;
@@ -343,7 +346,7 @@ a { color: var(--accent); font-weight: 650; }
             return await ask('POST', '/files', { selection: selection.id,
               files: ready.map(({ path, source, fingerprint }) => ({ path, size: source.size, fingerprint })) }, failures);
           } catch (error) {
-            if (error.code === 'closed') { selection.id = newId(); throw new Error('again'); }
+            if (error.code === 'closed') { await renew(selection); throw new Error('again'); }
             throw error;
           }
         }, (isSignedOut) => ready.forEach((file) => setState(file, isSignedOut ? 'paused' : 'lost')));
@@ -362,11 +365,31 @@ a { color: var(--accent); font-weight: 650; }
     } catch (error) {
       ready.forEach((file) => setState(file, 'failed', error.code));
     }
-    for (const each of [selection, ...others]) { // the others only now: this one has taken over what goes on from them
+    for (const each of [selection, ...ended]) { // the ended ones only now: this one has taken over what goes on from them
       each.state = 'sending';
       finishSelection(each);
     }
     startWorkers();
+  }
+
+  // A pick goes on with the first interrupted selection it has a file of. Returns the others it leaves nothing to wait for.
+  function goOnWith(selection, picked) {
+    const paths = new Set(picked.map(({ path }) => path));
+    const ended = [];
+    interrupted = interrupted.filter((each) => {
+      const names = each.names.filter((name) => !paths.has(name));
+      if (names.length === each.names.length) return true;
+      each.names = names;
+      if (!selection.isInterrupted) {
+        Object.assign(selection, { id: each.id, isInterrupted: true, isOwned: true, names });
+        return false;
+      }
+      if (!names.length) ended.push(each);
+      return names.length > 0;
+    });
+    selections.push(...ended);
+    if (interrupted.length) showInterrupted();
+    return ended;
   }
 
   // Tells C3 the selection is complete, once: that is what delivers it.
@@ -391,6 +414,12 @@ a { color: var(--accent); font-weight: 650; }
   function showNote(text) {
     byId('unfinished').textContent = text;
     byId('unfinished').hidden = false;
+  }
+
+  function showInterrupted() {
+    const names = interrupted.flatMap((selection) => selection.names);
+    const more = names.length > 3 ? [`${names.length - 3} more`] : [];
+    showNote(`Not finished yet: ${[...names.slice(0, 3), ...more].join(', ')}. Choose the same again and it carries on from where it stopped.`);
   }
 
   function size(bytes) {
@@ -488,37 +517,71 @@ a { color: var(--accent); font-weight: 650; }
     byId('detail').textContent = active.length
       ? `${size(sent)} of ${size(total)}${counted.length > 1 ? ` · ${received.length} of ${counted.length} files received` : ''}${isLost ? '. Nothing sent so far is lost.' : ''}`
       : received.length ? `${count(received.length)}, ${size(total)}` : '';
-    remember(isSending ? active : []);
-    if (isInChat) parent.postMessage({ percent: isSending ? Math.floor(100 * fraction) : null, tone: files.length ? tone : '' }, location.origin);
+    [...selections, ...interrupted].forEach(remember);
+    if (isInChat) parent.postMessage({ percent: isSending && files.length ? Math.floor(100 * fraction) : null,
+      tone: files.length ? tone : interrupted.length ? 'warn' : '', headline }, location.origin);
   }
   setInterval(() => { if (isBusy()) drawTotal(); }, 500);
 
-  // A reload loses the picked files, not what C3 has of them: remember what to ask for, and in this tab the selections,
-  // so that what C3 already received is delivered with the rest. Storage may be off.
-  let remembered = '';
-  let rememberedIds = '';
-  function remember(unfinished) {
-    const ids = JSON.stringify(selections.filter((selection) => selection.state !== 'done').map((selection) => selection.id));
-    if (ids !== rememberedIds) {
-      rememberedIds = ids;
-      try { sessionStorage.setItem(`c3-upload:${LINK}`, ids); } catch {}
-    }
-    const names = JSON.stringify(unfinished.slice(0, 3).map((file) => file.path).concat(unfinished.length > 3 ? [`${unfinished.length - 3} more`] : []));
-    if (names === remembered) return;
-    remembered = names;
-    try { if (unfinished.length) localStorage.setItem(`c3-upload:${LINK}`, names); else localStorage.removeItem(`c3-upload:${LINK}`); } catch {}
+  // A reload loses the picked files, not what C3 has of them: each selection has an entry with the names to ask for, none
+  // when only the last word is missing. Every tab of the chat has the same link, so the page that has a selection holds
+  // its lock while it lives, and only that page touches the entry. One whose page is gone goes to the next page that
+  // opens. Without locks (plain HTTP) the entries stay in their tab. The chat looks for them too (page.html).
+  const KEY = `c3-upload:${LINK}:`;
+  const KEPT_MS = 24 * 3600 * 1000; // as long as C3 keeps an unfinished file
+  let store = null; // may be off
+  try { store = navigator.locks ? localStorage : sessionStorage; } catch {}
+
+  function own(selection, signal) {
+    return new Promise((resolve, reject) => {
+      const hold = () => { selection.isOwned = true; resolve(); return new Promise(() => {}); };
+      if (navigator.locks) navigator.locks.request(KEY + selection.id, { signal }, hold).catch(reject); else hold();
+    });
   }
-  try {
-    const names = JSON.parse(localStorage.getItem(`c3-upload:${LINK}`) || '[]');
-    if (names.length) showNote(`Not finished yet: ${names.join(', ')}. Choose the same again and it carries on from where it stopped.`);
-    const cutOff = JSON.parse(sessionStorage.getItem(`c3-upload:${LINK}`) || '[]').map((id) => newSelection(id, true));
-    if (names.length) interrupted = cutOff;
-    else for (const selection of cutOff) { // all received, only the last word was cut off
+
+  function remember(selection) {
+    if (!selection.isOwned) return;
+    const names = [...selection.names, ...selection.files.filter((file) => !stops(file)).map((file) => file.path)];
+    const entry = selection.state === 'done' ? '' : JSON.stringify(names);
+    if (entry === selection.entry) return;
+    selection.entry = entry;
+    try { if (entry) store.setItem(KEY + selection.id, JSON.stringify({ names, at: Date.now() })); else store.removeItem(KEY + selection.id); } catch {}
+  }
+
+  // C3 closed the selection meanwhile: the same files under a new id.
+  async function renew(selection) {
+    try { store.removeItem(KEY + selection.id); } catch {}
+    Object.assign(selection, { id: newId(), isOwned: false, entry: '' });
+    await own(selection).catch(() => {});
+    remember(selection);
+  }
+
+  async function adopt(key) {
+    const selection = newSelection(key.slice(KEY.length), true);
+    try {
+      await own(selection, AbortSignal.timeout(2000)); // after a reload the page before may let go a moment later
+      selection.names = JSON.parse(store.getItem(key)).names;
+    } catch { return; } // another page has it, or finished it just now
+    if (selection.names.length) {
+      interrupted.push(selection);
+      showInterrupted();
+    } else { // all received, only the last word was cut off
       selections.push(selection);
       selection.state = 'sending';
       finishSelection(selection);
     }
-  } catch {}
+    drawTotal();
+  }
+
+  function leftBehind() {
+    try {
+      const keys = Object.keys(store).filter((key) => key.startsWith('c3-upload:'));
+      const isOld = (key) => !(Date.now() - JSON.parse(store.getItem(key)).at < KEPT_MS);
+      keys.filter(isOld).forEach((key) => store.removeItem(key));
+      return keys.filter((key) => key.startsWith(KEY) && store.getItem(key));
+    } catch { return []; }
+  }
+  const adopted = Promise.all(leftBehind().map(adopt));
 
   let screenLock;
   async function holdScreen() {

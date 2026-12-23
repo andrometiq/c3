@@ -386,15 +386,25 @@ is a loopback address, which only this host can open, and the tool says so.
 
 **The page** shows live speed, time left and a bar per file. It carries on by
 itself after a lost connection, a change of network, or a sign-out once the owner
-is signed in again. After a reload, choosing the unfinished files again resumes them, and one delivery
-brings them with those that had already arrived (on plain HTTP other than localhost browsers offer no
-hash, so there they start over). It must stay open in the
-foreground: phone browsers stop a page in the background.
+is signed in again. It must stay open in the foreground: phone browsers stop a
+page in the background.
+
+**After a reload, or once its tab was closed,** the next page opened on the link in
+that browser names the unfinished files. Choosing them again resumes them, and one
+delivery brings them with those that had already arrived; if all had arrived, it is
+delivered without a tap. What a page still open is sending is not offered to
+another, and only one page is offered what was left. This needs a secure page
+(HTTPS or localhost). On plain HTTP browsers offer neither locks nor hashes: only
+the same tab names the files after a reload, a closed tab's are not mentioned
+again, and unfinished files start over. Those already received still arrive, after
+30 minutes at the latest.
 
 **In the web chat** the 📎 left of the message box opens the same page in a sheet
 over the chat (`POST /upload` answers with the chat's own link, the same one while
 it lives). Closing the sheet only hides it: sending goes on, 📎 shows how far, and
-leaving the chat asks first. A ⚠️ in its place says a file was refused.
+leaving the chat asks first. A ⚠️ in its place, until the sheet is opened, says a
+file was refused, or that files a reload or a closed tab cut off have to be chosen
+again. The chat looks for those when it starts, without a tap.
 
 **What arrives.** One selection is one delivery: the bot posts "Received 3 files
 (1.2 GB)" on the route (in the web chat the files show as the owner's own message,

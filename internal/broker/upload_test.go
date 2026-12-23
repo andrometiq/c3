@@ -338,7 +338,13 @@ func TestUploadOnTheWebChatIsNoReply(t *testing.T) {
 		}
 		registerTestChannel(b, keeper)
 		b.sweepUploads(keeper)
-		if replies := len(keeper.sendRepliesSnapshot()) + len(telegram.sendRepliesSnapshot()); keeper.stage != "delivered" || replies != 0 || keeper.announced != test.text {
+		replies := 0 // of the upload: with no session on the route, the notice that its message is held is one too
+		for _, reply := range append(keeper.sendRepliesSnapshot(), telegram.sendRepliesSnapshot()...) {
+			if strings.HasPrefix(reply.Text, "📎") {
+				replies++
+			}
+		}
+		if keeper.stage != "delivered" || replies != 0 || keeper.announced != test.text {
 			t.Errorf("stage %q, %d replies, announced %q, want %q", keeper.stage, replies, keeper.announced, test.text)
 		}
 	}
