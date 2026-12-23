@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -12,15 +14,14 @@ import (
 )
 
 var (
-	embeddedTTSExecutablePath = os.Executable
-	embeddedTTSUserHomeDir    = os.UserHomeDir
-	embeddedTTSInstall        = func(dest string, source fs.FS) error {
-		return updater.InstallTTSBundleFS(dest, source)
-	}
+	embeddedTTSExecutablePath       = os.Executable
+	embeddedTTSUserHomeDir          = os.UserHomeDir
+	embeddedTTSRuntime        fs.FS = ttsassets.Runtime
 )
 
-// ensureEmbeddedReleaseTTS materializes the embedded runtime for release
-// builds when neither an executable-adjacent nor user-data bundle is complete.
+// ensureEmbeddedReleaseTTS materializes or refreshes the embedded runtime for
+// release builds when no executable-adjacent bundle is present and the
+// user-data bundle is missing or differs from this binary's shipped files.
 func ensureEmbeddedReleaseTTS() (bool, error) {
 	if version.IsDev() {
 		return false, nil
@@ -44,11 +45,35 @@ func ensureEmbeddedReleaseTTS() (bool, error) {
 		return false, fmt.Errorf("resolve home for embedded TTS repair: %w", err)
 	}
 	dest := filepath.Join(home, ".local", "share", "c3")
-	if updater.ValidateTTSBundle(filepath.Join(dest, "plugins", "c3", "tts")) == nil {
+	bundleDir := filepath.Join(dest, "plugins", "c3", "tts")
+	// A source checkout has its own files there, and git keeps them current.
+	_, gitErr := os.Stat(filepath.Join(dest, ".git"))
+	if updater.ValidateTTSBundle(bundleDir) == nil && (gitErr == nil || embeddedTTSMatches(bundleDir, embeddedTTSRuntime)) {
 		return false, nil
 	}
-	if err := embeddedTTSInstall(dest, ttsassets.Runtime); err != nil {
+	previous, err := updater.InstallTTSBundleFS(dest, embeddedTTSRuntime)
+	if err != nil {
 		return false, err
 	}
+	if previous != "" {
+		log.Printf("c3-broker: replaced text-to-speech files that differ from this release; the old ones are in %s", previous)
+	}
 	return true, nil
+}
+
+func embeddedTTSMatches(bundleDir string, src fs.FS) bool {
+	return fs.WalkDir(src, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		want, err := fs.ReadFile(src, name)
+		if err != nil {
+			return err
+		}
+		got, err := os.ReadFile(filepath.Join(bundleDir, filepath.FromSlash(name)))
+		if err == nil && !bytes.Equal(got, want) {
+			err = fmt.Errorf("%s differs", name)
+		}
+		return err
+	}) == nil
 }

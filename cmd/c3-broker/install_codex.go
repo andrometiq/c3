@@ -10,6 +10,11 @@ import (
 	"github.com/Andrometiq/c3/internal/codexlauncher"
 )
 
+var (
+	installCodexExecutablePath = os.Executable
+	installCodexIsC3           = codexlauncher.IsC3
+)
+
 func runInstallCodexShim(args []string) error {
 	fs := flag.NewFlagSet("install-codex-shim", flag.ContinueOnError)
 	force := fs.Bool("force", false, "replace a target even if it is a regular file rather than a symlink")
@@ -21,13 +26,13 @@ func runInstallCodexShim(args []string) error {
 	if err != nil {
 		return err
 	}
-	exe, err := os.Executable()
+	exe, err := installCodexExecutablePath()
 	if err != nil {
 		return err
 	}
-	launcher := filepath.Join(filepath.Dir(exe), "codex")
+	launcher := siblingLauncherPath(exe, "codex", installCodexIsC3)
 	staged := filepath.Join(home, ".local", "libexec", "c3", "codex")
-	if err := ensureCodexLauncher(launcher, staged, *force, codexlauncher.IsC3); err != nil {
+	if err := ensureCodexLauncher(launcher, staged, *force, installCodexIsC3); err != nil {
 		return err
 	}
 	installed, err := installCodexShims(home, launcher, *force)

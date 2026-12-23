@@ -208,3 +208,20 @@ func TestRegisterDisabledDoesNotRegister(t *testing.T) {
 		t.Fatalf("registered = %d", host.registered)
 	}
 }
+
+func TestInspectDefaultsAndOverrides(t *testing.T) {
+	h := Inspect(nil)
+	if !h.Enabled || h.HandlerPath != "" || h.Detail == "" {
+		t.Fatalf("Inspect(nil) = %+v, want enabled=true and discovery detail", h)
+	}
+
+	disabled := Inspect(map[string]any{"enabled": false})
+	if disabled.Enabled || !strings.Contains(disabled.Detail, "enabled=false") {
+		t.Fatalf("Inspect(disabled) = %+v", disabled)
+	}
+
+	explicit := Inspect(map[string]any{"handler_path": "/opt/tts-handler.py"})
+	if !explicit.Enabled || explicit.HandlerPath != "/opt/tts-handler.py" || explicit.Detail != "" {
+		t.Fatalf("Inspect(explicit) = %+v", explicit)
+	}
+}

@@ -534,6 +534,7 @@ Everything C3 reads or writes lives in one of these paths. There is **no** pre-c
 |---|---|---|
 | `~/.config/c3/mappings.json` | Bot token, channel config, cwd→topic mappings, plugin config | broker (config) |
 | `~/.config/c3/mappings.json.bak` | One-generation backup, written before each rewrite | broker |
+| `~/.config/c3/mappings.json.invalid` | A `mappings.json` that did not parse or validate, kept when the broker saved over it | broker |
 | `~/.claude/stt.env` | API keys for STT providers (`OPENROUTER_API_KEY`, `SONIOX_API_KEY`, `ELEVENLABS_API_KEY`, `SARVAM_API_KEY`); read by the bundled handler. Optional — skip if STT is disabled or you've pointed `plugins.stt.handler_path` at a custom script that loads keys differently. | user (manual, one-time setup) |
 | `$XDG_RUNTIME_DIR/c3-broker.pid` | Singleton flock + pid | broker |
 | `$XDG_RUNTIME_DIR/c3.sock` | Adapter ↔ broker socket | broker |

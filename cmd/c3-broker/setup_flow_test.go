@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/plugin/builtins/stt"
 )
 
 // TestStartBackgroundInstall_DelegatesToRunFn confirms the goroutine
@@ -1070,5 +1073,35 @@ func TestFallbackGroupName(t *testing.T) {
 	}
 	if got := fallbackGroupName("  "); got != "main" {
 		t.Errorf("fallbackGroupName(blank) = %q, want main", got)
+	}
+}
+
+func TestPromptSTTSetup_ChangesOnlyItsKeysInALinkedFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs links and file modes")
+	}
+	t.Setenv("HOME", t.TempDir())
+	envPath := stt.EnvPath()
+	if err := os.MkdirAll(filepath.Dir(envPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "stt.env")
+	if err := os.WriteFile(target, []byte("# mine\nOPENROUTER_API_KEY=old\nSONIOX_API_KEY=s\nC3_STT_CHAIN=a,b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, envPath); err != nil {
+		t.Fatal(err)
+	}
+
+	written, err := promptSTTSetup(bufio.NewReader(strings.NewReader("y\nnew\nadded\n")))
+	if err != nil || !written {
+		t.Fatalf("promptSTTSetup: written=%v err=%v", written, err)
+	}
+	want := "# mine\nOPENROUTER_API_KEY=new\nSONIOX_API_KEY=s\nC3_STT_CHAIN=a,b\nSARVAM_API_KEY=added\n"
+	if got, err := os.ReadFile(target); err != nil || string(got) != want {
+		t.Fatalf("linked stt.env = %q, %v; want %q", got, err, want)
+	}
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("stt.env mode = %v, %v; want 0600", info.Mode(), err)
 	}
 }

@@ -68,9 +68,7 @@ Two things to know about that file:
 
 - Values in `stt.env` **override** the broker's own environment, so this line
   wins over an exported `C3_STT_CHAIN`.
-- `c3-broker setup stt` **rewrites `stt.env` wholesale**, so re-running the
-  interactive setup will drop a hand-added `C3_STT_CHAIN` line. Re-add it, or
-  keep the chain in the broker's environment instead.
+- `c3-broker setup stt` sets only the keys you type and keeps every other line.
 
 The shipped order is the 2026-07-26 model survey's ranking for
 Indian-English + Tamil code-switched dictation, taken from **published

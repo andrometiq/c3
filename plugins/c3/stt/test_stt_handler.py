@@ -550,5 +550,50 @@ class TestIPv4First(unittest.TestCase):
         self.assertEqual(s.getaddrinfo("h", 443), [v6])
 
 
+class TestLoadEnvAndWindowsLocalCopy(unittest.TestCase):
+    def setUp(self):
+        self.handler = load_handler()
+        self.tmp = tempfile.mkdtemp(prefix="c3-stt-env-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_load_env_strips_matching_quotes(self):
+        env_path = os.path.join(self.tmp, "stt.env")
+        with open(env_path, "w", encoding="utf-8") as f:
+            f.write('OPENROUTER_API_KEY="sk-double"\n')
+            f.write("SARVAM_API_KEY='sk-single'\n")
+            f.write("ELEVENLABS_API_KEY=  sk-plain  \n")
+        got = self.handler.load_env(env_path)
+        self.assertEqual(got["OPENROUTER_API_KEY"], "sk-double")
+        self.assertEqual(got["SARVAM_API_KEY"], "sk-single")
+        self.assertEqual(got["ELEVENLABS_API_KEY"], "sk-plain")
+
+    def test_copy_local_file_without_o_nofollow(self):
+        from unittest import mock
+
+        src = os.path.join(self.tmp, "in.oga")
+        dst = os.path.join(self.tmp, "inbox", "out.oga")
+        link = os.path.join(self.tmp, "link.oga")
+        with open(src, "wb") as f:
+            f.write(b"OggS-win-audio")
+        os.symlink(src, link)
+
+        # Simulate Windows Python where os.O_NOFOLLOW does not exist.
+        real_os = self.handler.os
+        class WindowsLikeOS:
+            def __getattr__(self, name):
+                if name == "O_NOFOLLOW":
+                    raise AttributeError("module 'os' has no attribute 'O_NOFOLLOW'")
+                return getattr(real_os, name)
+
+        with mock.patch.object(self.handler, "os", WindowsLikeOS()):
+            self.handler.copy_local_file(src, dst)
+            with open(dst, "rb") as f:
+                self.assertEqual(f.read(), b"OggS-win-audio")
+            with self.assertRaises(OSError):
+                self.handler.copy_local_file(link, os.path.join(self.tmp, "inbox", "bad.oga"))
+
+
 if __name__ == "__main__":
     unittest.main()

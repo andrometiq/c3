@@ -24,9 +24,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
+	"github.com/Andrometiq/c3/internal/osutil"
 	"github.com/Andrometiq/c3/internal/shimconfig"
 )
 
@@ -203,6 +205,10 @@ func findDevChannelsFlag(args []string) (flagIdx, valStart, valEnd int, attached
 // claude install path. Falls back to a glob of NVM versions only as a
 // last-ditch (parallels findRealCodex).
 func findRealClaude(self string) (string, error) {
+	return findRealClaudeForOS(self, runtime.GOOS)
+}
+
+func findRealClaudeForOS(self, goos string) (string, error) {
 	if explicit := os.Getenv("C3_CLAUDE_REAL"); explicit != "" {
 		return explicit, nil
 	}
@@ -219,7 +225,7 @@ func findRealClaude(self string) (string, error) {
 	// config issues. See TODO.md #17.
 	if cfgPath, err := shimconfig.Path(); err == nil {
 		if candidate, ok := shimconfig.Load(cfgPath); ok {
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			if info, err := os.Stat(candidate); err == nil && osutil.IsExecutable(info, goos) {
 				resolved, err := filepath.EvalSymlinks(candidate)
 				if err == nil && resolved != selfAbs {
 					return candidate, nil
@@ -228,14 +234,18 @@ func findRealClaude(self string) (string, error) {
 		}
 	}
 
+	binName := "claude"
+	if goos == "windows" {
+		binName = "claude.exe"
+	}
 	pathParts := filepath.SplitList(os.Getenv("PATH"))
 	for _, dir := range pathParts {
 		if dir == "" {
 			continue
 		}
-		candidate := filepath.Join(dir, "claude")
+		candidate := filepath.Join(dir, binName)
 		info, err := os.Stat(candidate)
-		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+		if err != nil || !osutil.IsExecutable(info, goos) {
 			continue
 		}
 		resolved, err := filepath.EvalSymlinks(candidate)

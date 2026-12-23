@@ -3,6 +3,7 @@ package updater
 import (
 	"archive/tar"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -17,29 +18,49 @@ import (
 const maxBinaryBytes = 200 << 20
 
 const (
-	sttBundleRelativePath = "plugins/c3/stt"
-	maxSTTBundleBytes     = 50 << 20
-	ttsBundleRelativePath = "plugins/c3/tts"
-	maxTTSBundleBytes     = 50 << 20
+	sttBundleRelativePath  = "plugins/c3/stt"
+	ttsBundleRelativePath  = "plugins/c3/tts"
+	grokPluginRelativePath = "plugins/c3-grok"
+	maxBundleBytes         = 50 << 20
 )
 
-var requiredSTTBundleFiles = []string{
-	"stt-handler.py",
-	filepath.Join("stt-pkg", "stt.py"),
-	filepath.Join("stt-pkg", "vocabulary.txt"),
-	filepath.Join("stt-pkg", "providers", "gemini-3-flash-openrouter.py"),
-	filepath.Join("stt-pkg", "providers", "soniox-stt-async-v5.py"),
-	filepath.Join("stt-pkg", "providers", "elevenlabs-scribe-v2.py"),
-	filepath.Join("stt-pkg", "providers", "sarvam-saaras-v3.py"),
+// bundle is a folder of runtime files that is installed as a whole.
+type bundle struct {
+	name      string
+	path      string // below the install folder
+	providers string // below path; users add *.py files here
+	keepAs    string // keep the folder it replaces under this name, beside it
+	required  []string
 }
 
-var requiredTTSBundleFiles = []string{
-	"tts-handler.py",
-	filepath.Join("tts-pkg", "tts.py"),
-	filepath.Join("tts-pkg", "providers", "__init__.py"),
-	filepath.Join("tts-pkg", "providers", "openrouter-gemini-tts.py"),
-	filepath.Join("tts-pkg", "providers", "sarvam-bulbul-v3.py"),
-	filepath.Join("tts-pkg", "providers", "elevenlabs-flash-v25.py"),
+var sttBundle = bundle{
+	name:      "STT",
+	path:      sttBundleRelativePath,
+	providers: "stt-pkg/providers",
+	required: []string{
+		"stt-handler.py",
+		"stt-pkg/stt.py",
+		"stt-pkg/vocabulary.txt",
+		"stt-pkg/providers/gemini-3-flash-openrouter.py",
+		"stt-pkg/providers/soniox-stt-async-v5.py",
+		"stt-pkg/providers/elevenlabs-scribe-v2.py",
+		"stt-pkg/providers/sarvam-saaras-v3.py",
+	},
+}
+
+var ttsBundle = bundle{
+	name:      "TTS",
+	path:      ttsBundleRelativePath,
+	providers: "tts-pkg/providers",
+	keepAs:    "tts.previous",
+	required: []string{
+		"tts-handler.py",
+		"tts-pkg/tts.py",
+		"tts-pkg/providers/__init__.py",
+		"tts-pkg/providers/openrouter-gemini-tts.py",
+		"tts-pkg/providers/sarvam-bulbul-v3.py",
+		"tts-pkg/providers/elevenlabs-flash-v25.py",
+	},
 }
 
 // ExecutableDir returns the directory the currently-running executable lives in,
@@ -144,326 +165,162 @@ func installStagedBinaries(staged map[string]string) error {
 // these checks still refuse a malformed extracted layout or a symlinked install
 // target that could redirect the copy outside the binary directory.
 func InstallSTTBundle(destDir, srcDir string) error {
-	if err := ValidateSTTBundle(srcDir); err != nil {
-		return fmt.Errorf("install STT bundle: %w", err)
-	}
-	if err := ensureRealDir(destDir); err != nil {
-		return fmt.Errorf("install STT bundle: %w", err)
-	}
-	if err := dirWritable(destDir); err != nil {
-		return err
-	}
-	parent := filepath.Join(destDir, "plugins", "c3")
-	if err := ensureRealDir(filepath.Join(destDir, "plugins")); err != nil {
-		return fmt.Errorf("install STT bundle: %w", err)
-	}
-	if err := ensureRealDir(parent); err != nil {
-		return fmt.Errorf("install STT bundle: %w", err)
-	}
-
-	stage, err := os.MkdirTemp(parent, ".c3-stt-stage-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
-	stagedBundle := filepath.Join(stage, "stt")
-	if err := copySTTBundle(srcDir, stagedBundle); err != nil {
-		return fmt.Errorf("install STT bundle: stage: %w", err)
-	}
-
-	dest := filepath.Join(parent, "stt")
-	backup := ""
-	if info, err := os.Lstat(dest); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("install STT bundle: destination %s is not a real directory", dest)
-		}
-		if err := preserveCustomSTTProviders(dest, stagedBundle); err != nil {
-			return fmt.Errorf("install STT bundle: preserve custom providers: %w", err)
-		}
-		backup, err = os.MkdirTemp(parent, ".c3-stt-backup-")
-		if err != nil {
-			return err
-		}
-		if err := os.Remove(backup); err != nil {
-			return err
-		}
-		if err := os.Rename(dest, backup); err != nil {
-			return err
-		}
-		defer os.RemoveAll(backup)
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.Rename(stagedBundle, dest); err != nil {
-		if backup != "" {
-			_ = os.Rename(backup, dest)
-		}
-		return err
-	}
-	return nil
+	return InstallSTTBundleFS(destDir, os.DirFS(srcDir))
 }
 
-// InstallSTTBundleFS installs an STT runtime supplied as an fs.FS through the
-// same validation, custom-provider preservation, symlink defenses, and atomic
-// replacement path as InstallSTTBundle. Release c3-broker builds use this to
-// repair the binary-only layout produced by the v0.1.0-rc1 updater.
+// InstallSTTBundleFS is InstallSTTBundle for the runtime embedded in release
+// builds, which repairs the binary-only layout of the v0.1.0-rc1 updater.
 func InstallSTTBundleFS(destDir string, src fs.FS) error {
-	if src == nil {
-		return fmt.Errorf("install STT bundle: nil source filesystem")
-	}
-	materialized, err := os.MkdirTemp("", "c3-embedded-stt-")
-	if err != nil {
-		return fmt.Errorf("install STT bundle: materialize: %w", err)
-	}
-	defer os.RemoveAll(materialized)
-
-	var copied int64
-	err = fs.WalkDir(src, ".", func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if path == "." {
-			return nil
-		}
-		if !fs.ValidPath(path) {
-			return fmt.Errorf("invalid embedded path %q", path)
-		}
-		dest := filepath.Join(materialized, filepath.FromSlash(path))
-		if entry.IsDir() {
-			return os.MkdirAll(dest, 0o755)
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("refusing non-regular embedded file %s", path)
-		}
-		if copied+info.Size() > maxSTTBundleBytes {
-			return fmt.Errorf("embedded STT bundle exceeds %d-byte cap", int64(maxSTTBundleBytes))
-		}
-		in, err := src.Open(path)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			_ = in.Close()
-			return err
-		}
-		out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if err != nil {
-			_ = in.Close()
-			return err
-		}
-		n, copyErr := io.Copy(out, io.LimitReader(in, maxSTTBundleBytes-copied+1))
-		closeInErr := in.Close()
-		closeOutErr := out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeInErr != nil {
-			return closeInErr
-		}
-		if closeOutErr != nil {
-			return closeOutErr
-		}
-		copied += n
-		if copied > maxSTTBundleBytes {
-			return fmt.Errorf("embedded STT bundle exceeds %d-byte cap", int64(maxSTTBundleBytes))
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("install STT bundle: materialize: %w", err)
-	}
-	return InstallSTTBundle(destDir, materialized)
+	_, err := sttBundle.install(destDir, src)
+	return err
 }
 
-// InstallTTSBundle atomically replaces the Python TTS runtime while refusing
-// symlinked destination roots and preserving operator-added providers.
-func InstallTTSBundle(destDir, srcDir string) error {
-	if err := ValidateTTSBundle(srcDir); err != nil {
-		return fmt.Errorf("install TTS bundle: %w", err)
+// InstallTTSBundleFS atomically replaces the Python TTS bundle. The user may
+// have changed the files it replaces: that folder is kept, and previous is
+// where ("" if there was none).
+func InstallTTSBundleFS(destDir string, src fs.FS) (previous string, err error) {
+	return ttsBundle.install(destDir, src)
+}
+
+var renameFn = os.Rename
+
+func (b bundle) install(destDir string, src fs.FS) (previous string, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("install %s bundle: %w", b.name, err)
+		}
+	}()
+	if err := b.validate(src); err != nil {
+		return "", err
 	}
-	if err := ensureRealDir(destDir); err != nil {
-		return fmt.Errorf("install TTS bundle: %w", err)
-	}
-	if err := dirWritable(destDir); err != nil {
-		return err
-	}
-	parent := filepath.Join(destDir, "plugins", "c3")
-	if err := ensureRealDir(filepath.Join(destDir, "plugins")); err != nil {
-		return fmt.Errorf("install TTS bundle: %w", err)
-	}
-	if err := ensureRealDir(parent); err != nil {
-		return fmt.Errorf("install TTS bundle: %w", err)
+	dest := filepath.Join(destDir, filepath.FromSlash(b.path))
+	parent := filepath.Dir(dest)
+	for _, dir := range []string{destDir, filepath.Dir(parent), parent} {
+		if err := ensureRealDir(dir); err != nil {
+			return "", err
+		}
 	}
 
-	stage, err := os.MkdirTemp(parent, ".c3-tts-stage-")
+	stage, err := os.MkdirTemp(parent, ".c3-stage-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(stage)
+	staged := filepath.Join(stage, "bundle")
+	if err := copyBundle(src, staged); err != nil {
+		return "", err
+	}
+
+	backup := filepath.Join(parent, ".c3-"+filepath.Base(dest)+"-backup")
+	if b.keepAs != "" {
+		backup = filepath.Join(parent, b.keepAs)
+	}
+	old := dest
+	info, err := os.Lstat(dest)
+	switch {
+	case os.IsNotExist(err):
+		old = backup // left by an install that was cut short
+	case err != nil:
+		return "", err
+	case !info.IsDir():
+		return "", fmt.Errorf("destination %s is not a real directory", dest)
+	}
+	if err := copyUserProviders(filepath.Join(old, b.providers), filepath.Join(staged, b.providers)); err != nil {
+		return "", fmt.Errorf("preserve custom providers: %w", err)
+	}
+	if old == backup {
+		return "", renameFn(staged, dest)
+	}
+
+	// After an update with sudo the backup can belong to root. A folder that
+	// can't be removed is moved aside, and a later update that can removes it.
+	leftovers, _ := filepath.Glob(filepath.Join(parent, ".c3-stage-*-old"))
+	for _, dir := range leftovers {
+		_ = os.RemoveAll(dir)
+	}
+	if os.RemoveAll(backup) != nil {
+		if err := renameFn(backup, stage+"-old"); err != nil {
+			return "", err
+		}
+	}
+	if err := renameFn(dest, backup); err != nil {
+		return "", err
+	}
+	if err := renameFn(staged, dest); err != nil {
+		if backErr := renameFn(backup, dest); backErr != nil {
+			return "", fmt.Errorf("%w; the old files are in %s: %v", err, backup, backErr)
+		}
+		return "", err
+	}
+	if b.keepAs != "" {
+		return backup, nil
+	}
+	_ = os.RemoveAll(backup)
+	return "", nil
+}
+
+// refreshGrokPlugin renews the files of an installed Grok plugin one by one:
+// the user's own files stay, and the folder is never missing.
+func refreshGrokPlugin(destDir, srcDir string) error {
+	dest := filepath.Join(destDir, grokPluginRelativePath)
+	for _, dir := range []string{dest, srcDir} {
+		if _, err := os.Lstat(dir); os.IsNotExist(err) {
+			return nil
+		}
+	}
+	if err := ensureRealDir(dest); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(dest), ".c3-stage-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	stagedBundle := filepath.Join(stage, "tts")
-	if err := copyTTSBundle(srcDir, stagedBundle); err != nil {
-		return fmt.Errorf("install TTS bundle: stage: %w", err)
+	if err := copyBundle(os.DirFS(srcDir), stage); err != nil {
+		return err
 	}
-
-	dest := filepath.Join(parent, "tts")
-	backup := ""
-	if info, err := os.Lstat(dest); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("install TTS bundle: destination %s is not a real directory", dest)
-		}
-		if err := preserveCustomTTSProviders(dest, stagedBundle); err != nil {
-			return fmt.Errorf("install TTS bundle: preserve custom providers: %w", err)
-		}
-		backup, err = os.MkdirTemp(parent, ".c3-tts-backup-")
+	return fs.WalkDir(os.DirFS(stage), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if err := os.Remove(backup); err != nil {
-			return err
-		}
-		if err := os.Rename(dest, backup); err != nil {
-			return err
-		}
-		defer os.RemoveAll(backup)
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.Rename(stagedBundle, dest); err != nil {
-		if backup != "" {
-			_ = os.Rename(backup, dest)
-		}
-		return err
-	}
-	return nil
-}
-
-// InstallTTSBundleFS materializes an embedded TTS filesystem and sends it
-// through the same validated atomic installer as a release-directory bundle.
-func InstallTTSBundleFS(destDir string, src fs.FS) error {
-	if src == nil {
-		return fmt.Errorf("install TTS bundle: nil source filesystem")
-	}
-	materialized, err := os.MkdirTemp("", "c3-embedded-tts-")
-	if err != nil {
-		return fmt.Errorf("install TTS bundle: materialize: %w", err)
-	}
-	defer os.RemoveAll(materialized)
-
-	var copied int64
-	err = fs.WalkDir(src, ".", func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if path == "." {
-			return nil
-		}
-		if !fs.ValidPath(path) {
-			return fmt.Errorf("invalid embedded path %q", path)
-		}
-		dest := filepath.Join(materialized, filepath.FromSlash(path))
 		if entry.IsDir() {
-			return os.MkdirAll(dest, 0o755)
+			return ensureRealDir(filepath.Join(dest, name))
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("refusing non-regular embedded file %s", path)
-		}
-		if copied+info.Size() > maxTTSBundleBytes {
-			return fmt.Errorf("embedded TTS bundle exceeds %d-byte cap", int64(maxTTSBundleBytes))
-		}
-		in, err := src.Open(path)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			_ = in.Close()
-			return err
-		}
-		out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if err != nil {
-			_ = in.Close()
-			return err
-		}
-		n, copyErr := io.Copy(out, io.LimitReader(in, maxTTSBundleBytes-copied+1))
-		closeInErr := in.Close()
-		closeOutErr := out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeInErr != nil {
-			return closeInErr
-		}
-		if closeOutErr != nil {
-			return closeOutErr
-		}
-		copied += n
-		if copied > maxTTSBundleBytes {
-			return fmt.Errorf("embedded TTS bundle exceeds %d-byte cap", int64(maxTTSBundleBytes))
-		}
-		return nil
+		return os.Rename(filepath.Join(stage, name), filepath.Join(dest, name))
 	})
-	if err != nil {
-		return fmt.Errorf("install TTS bundle: materialize: %w", err)
-	}
-	return InstallTTSBundle(destDir, materialized)
 }
 
-// preserveCustomSTTProviders carries the documented drop-in provider seam
-// across an update. Shipped provider names in the new bundle win; any other
-// regular *.py file is user extension state, not stale release data.
-func preserveCustomSTTProviders(oldBundle, stagedBundle string) error {
-	oldDir := filepath.Join(oldBundle, "stt-pkg", "providers")
-	entries, err := os.ReadDir(oldDir)
+// copyBundle copies the regular files of src and refuses anything else.
+func copyBundle(src fs.FS, dest string) error {
+	left := int64(maxBundleBytes)
+	return fs.WalkDir(src, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dest, filepath.FromSlash(name))
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		n, err := copyRegularFile(src, name, entry, target, left)
+		left -= n
+		return err
+	})
+}
+
+// copyUserProviders carries the providers that the user added over to the new
+// bundle. A name that the new bundle ships is the release's.
+func copyUserProviders(oldDir, newDir string) error {
+	old := os.DirFS(oldDir)
+	entries, err := fs.ReadDir(old, ".")
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	newDir := filepath.Join(stagedBundle, "stt-pkg", "providers")
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".py") {
 			continue
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing symlink %s", filepath.Join(oldDir, entry.Name()))
-		}
-		target := filepath.Join(newDir, entry.Name())
-		if _, err := os.Lstat(target); err == nil {
-			continue // the verified release owns this provider name
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-		if err := copyBoundedRegularFile(filepath.Join(oldDir, entry.Name()), target, maxSTTBundleBytes); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func preserveCustomTTSProviders(oldBundle, stagedBundle string) error {
-	oldDir := filepath.Join(oldBundle, "tts-pkg", "providers")
-	entries, err := os.ReadDir(oldDir)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	newDir := filepath.Join(stagedBundle, "tts-pkg", "providers")
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".py") {
-			continue
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing symlink %s", filepath.Join(oldDir, entry.Name()))
 		}
 		target := filepath.Join(newDir, entry.Name())
 		if _, err := os.Lstat(target); err == nil {
@@ -471,45 +328,39 @@ func preserveCustomTTSProviders(oldBundle, stagedBundle string) error {
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		if err := copyBoundedRegularFile(filepath.Join(oldDir, entry.Name()), target, maxTTSBundleBytes); err != nil {
+		if _, err := copyRegularFile(old, entry.Name(), entry, target, maxBundleBytes); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func copyBoundedRegularFile(src, dest string, limit int64) error {
-	info, err := os.Stat(src)
+func copyRegularFile(src fs.FS, name string, entry fs.DirEntry, target string, limit int64) (int64, error) {
+	info, err := entry.Info()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("refusing non-regular file %s", src)
+		return 0, fmt.Errorf("refusing non-regular file %s", name)
 	}
-	in, err := os.Open(src)
+	in, err := src.Open(name)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	// Embedded files are read-only; an installed one must stay writable.
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()|0o200)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	n, copyErr := io.Copy(out, io.LimitReader(in, limit+1))
-	closeErr := out.Close()
-	if copyErr != nil {
-		_ = os.Remove(dest)
-		return copyErr
+	n, err := io.Copy(out, io.LimitReader(in, limit+1))
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
 	}
-	if closeErr != nil {
-		_ = os.Remove(dest)
-		return closeErr
+	if err == nil && n > limit {
+		err = fmt.Errorf("%s takes the bundle over %d bytes", name, int64(maxBundleBytes))
 	}
-	if n > limit {
-		_ = os.Remove(dest)
-		return fmt.Errorf("%s exceeds %d-byte cap", src, limit)
-	}
-	return nil
+	return n, err
 }
 
 func ensureRealDir(path string) error {
@@ -529,158 +380,25 @@ func ensureRealDir(path string) error {
 // ValidateSTTBundle verifies that dir contains the complete runnable release
 // asset set. Callers use it before treating a discovered bundle as
 // authoritative; a lone handler with a missing runner/provider is not usable.
-func ValidateSTTBundle(dir string) error {
-	for _, name := range requiredSTTBundleFiles {
-		path := filepath.Join(dir, name)
-		info, err := os.Stat(path)
-		if err != nil {
-			return fmt.Errorf("missing %s: %w", name, err)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("%s is not a regular file", path)
-		}
-		if info.Size() == 0 {
-			return fmt.Errorf("%s is empty", path)
-		}
-	}
-	return nil
-}
+func ValidateSTTBundle(dir string) error { return sttBundle.validate(os.DirFS(dir)) }
 
 // ValidateTTSBundle verifies the complete runnable TTS release asset set.
-func ValidateTTSBundle(dir string) error {
-	for _, name := range requiredTTSBundleFiles {
-		path := filepath.Join(dir, name)
-		info, err := os.Stat(path)
+func ValidateTTSBundle(dir string) error { return ttsBundle.validate(os.DirFS(dir)) }
+
+func (b bundle) validate(src fs.FS) error {
+	if src == nil {
+		return errors.New("nil source filesystem")
+	}
+	for _, name := range b.required {
+		info, err := fs.Stat(src, name)
 		if err != nil {
 			return fmt.Errorf("missing %s: %w", name, err)
 		}
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("%s is not a regular file", path)
+			return fmt.Errorf("%s is not a regular file", name)
 		}
 		if info.Size() == 0 {
-			return fmt.Errorf("%s is empty", path)
-		}
-	}
-	return nil
-}
-
-func copySTTBundle(src, dest string) error {
-	var copied int64
-	return copySTTBundleFiles(src, dest, &copied)
-}
-
-func copySTTBundleFiles(src, dest string, copied *int64) error {
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing symlink %s", filepath.Join(src, entry.Name()))
-		}
-		srcPath := filepath.Join(src, entry.Name())
-		destPath := filepath.Join(dest, entry.Name())
-		if entry.IsDir() {
-			if err := copySTTBundleFiles(srcPath, destPath, copied); err != nil {
-				return err
-			}
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("refusing non-regular file %s", srcPath)
-		}
-		in, err := os.Open(srcPath)
-		if err != nil {
-			return err
-		}
-		out, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
-		if err != nil {
-			_ = in.Close()
-			return err
-		}
-		n, copyErr := io.Copy(out, io.LimitReader(in, maxSTTBundleBytes-*copied+1))
-		closeInErr := in.Close()
-		closeOutErr := out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeInErr != nil {
-			return closeInErr
-		}
-		if closeOutErr != nil {
-			return closeOutErr
-		}
-		*copied += n
-		if *copied > maxSTTBundleBytes {
-			return fmt.Errorf("STT bundle exceeds %d-byte cap", int64(maxSTTBundleBytes))
-		}
-	}
-	return nil
-}
-
-func copyTTSBundle(src, dest string) error {
-	var copied int64
-	return copyTTSBundleFiles(src, dest, &copied)
-}
-
-func copyTTSBundleFiles(src, dest string, copied *int64) error {
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing symlink %s", filepath.Join(src, entry.Name()))
-		}
-		srcPath := filepath.Join(src, entry.Name())
-		destPath := filepath.Join(dest, entry.Name())
-		if entry.IsDir() {
-			if err := copyTTSBundleFiles(srcPath, destPath, copied); err != nil {
-				return err
-			}
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("refusing non-regular file %s", srcPath)
-		}
-		in, err := os.Open(srcPath)
-		if err != nil {
-			return err
-		}
-		out, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
-		if err != nil {
-			_ = in.Close()
-			return err
-		}
-		n, copyErr := io.Copy(out, io.LimitReader(in, maxTTSBundleBytes-*copied+1))
-		closeInErr := in.Close()
-		closeOutErr := out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeInErr != nil {
-			return closeInErr
-		}
-		if closeOutErr != nil {
-			return closeOutErr
-		}
-		*copied += n
-		if *copied > maxTTSBundleBytes {
-			return fmt.Errorf("TTS bundle exceeds %d-byte cap", int64(maxTTSBundleBytes))
+			return fmt.Errorf("%s is empty", name)
 		}
 	}
 	return nil
@@ -714,6 +432,11 @@ func stageBinary(destDir, src string) (string, error) {
 		return "", err
 	}
 	if err := tmp.Chmod(0o755); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		return "", err

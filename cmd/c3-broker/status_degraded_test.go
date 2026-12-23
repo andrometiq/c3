@@ -174,3 +174,49 @@ func TestStatusNamesTheAddressTheWebChatWaitsFor(t *testing.T) {
 		}
 	}
 }
+
+func TestRunStatus_ListsBuiltInTTSByDefault(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cfgDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	mfPath := filepath.Join(cfgDir, "c3", "mappings.json")
+	if err := os.MkdirAll(filepath.Dir(mfPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mfPath, []byte(`{"schema_version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldHealth, oldClaims, oldSessions := statusFetchHealth, statusFetchClaims, statusFetchSessions
+	statusFetchHealth = func() (*ipc.HealthListMsg, error) { return &ipc.HealthListMsg{}, nil }
+	statusFetchClaims = func() (*ipc.ClaimsListMsg, error) { return &ipc.ClaimsListMsg{}, nil }
+	statusFetchSessions = func() ([]ipc.SessionEntry, error) { return nil, nil }
+	t.Cleanup(func() {
+		statusFetchHealth, statusFetchClaims, statusFetchSessions = oldHealth, oldClaims, oldSessions
+	})
+
+	out := captureStdout(t, func() {
+		if err := runStatus(); err != nil {
+			t.Errorf("runStatus: %v", err)
+		}
+	})
+	if !strings.Contains(out, "- stt        enabled=true") {
+		t.Fatalf("expected built-in stt in status output:\n%s", out)
+	}
+	if !strings.Contains(out, "- tts        enabled=true") {
+		t.Fatalf("default status omitted built-in tts plugin:\n%s", out)
+	}
+
+	if err := os.WriteFile(mfPath, []byte(`{"schema_version":1,"plugins":{"tts":{"enabled":false}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = captureStdout(t, func() {
+		if err := runStatus(); err != nil {
+			t.Errorf("runStatus: %v", err)
+		}
+	})
+	if !strings.Contains(out, "- tts        enabled=false") {
+		t.Fatalf("disabled tts not reported:\n%s", out)
+	}
+}

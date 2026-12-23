@@ -5,6 +5,7 @@ package tts
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -44,6 +45,35 @@ type Config struct {
 }
 
 var ttsExecutablePath = os.Executable
+
+// Health is the effective state of the TTS plugin derived from config.
+type Health struct {
+	Enabled     bool
+	HandlerPath string
+	Detail      string
+}
+
+// Inspect reports Health for a raw plugins.tts config bag from mappings.json,
+// applying the same defaults as LoadConfig without repeating broker-process
+// handler discovery.
+func Inspect(raw map[string]any) Health {
+	cfg := Config{Enabled: true, Timeout: defaultTimeoutSeconds}
+	if len(raw) > 0 {
+		if data, err := json.Marshal(raw); err == nil {
+			_ = json.Unmarshal(data, &cfg)
+		}
+	}
+	h := Health{Enabled: cfg.Enabled, HandlerPath: cfg.HandlerPath}
+	switch {
+	case !cfg.Enabled:
+		h.Detail = "off — plugins.tts.enabled=false; spoken replies are disabled"
+	case cfg.HandlerPath == "":
+		h.Detail = "handler path not configured — the broker resolves Claude's plugin root, C3_SRC_DIR, " +
+			"the release bundle beside its executable, user-data fallback, and documented source checkouts in order. " +
+			"broker.log records the resolved path at startup; set plugins.tts.handler_path to remove the ambiguity"
+	}
+	return h
+}
 
 // LoadConfig reads the plugin stanza and applies all runtime defaults and caps.
 func LoadConfig(host plugin.Host) (Config, error) {

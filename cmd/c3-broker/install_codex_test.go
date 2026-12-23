@@ -287,3 +287,54 @@ func TestCodexAliasSurvivesReplacingCodex(t *testing.T) {
 		})
 	}
 }
+
+func TestRunInstallCodexShim_ResolvesSymlinkedBroker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinked broker test uses POSIX symlinks")
+	}
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	t.Setenv("HOME", home)
+
+	realDir := filepath.Join(dir, "release")
+	linkDir := filepath.Join(dir, "pathbin")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realBroker := filepath.Join(realDir, "c3-broker")
+	if err := os.WriteFile(realBroker, []byte("broker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Put the real codex launcher next to the real c3-broker.
+	launcher := filepath.Join(realDir, "codex")
+	if err := os.WriteFile(launcher, []byte("C3 LAUNCHER"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	brokerLink := filepath.Join(linkDir, "c3-broker")
+	if err := os.Symlink(realBroker, brokerLink); err != nil {
+		t.Fatal(err)
+	}
+
+	oldExe, oldIsC3 := installCodexExecutablePath, installCodexIsC3
+	installCodexExecutablePath = func() (string, error) { return brokerLink, nil }
+	installCodexIsC3 = launcherBodyIsC3
+	t.Cleanup(func() {
+		installCodexExecutablePath = oldExe
+		installCodexIsC3 = oldIsC3
+	})
+
+	if err := runInstallCodexShim(nil); err != nil {
+		t.Fatalf("runInstallCodexShim via symlinked broker: %v", err)
+	}
+	got, err := os.Readlink(filepath.Join(home, ".local", "bin", "codex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.EvalSymlinks(launcher)
+	if got != want {
+		t.Fatalf("codex shim target = %q, want %q", got, want)
+	}
+}

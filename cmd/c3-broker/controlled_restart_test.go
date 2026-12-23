@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -397,4 +398,129 @@ func TestControlledRestartSignalDisarmsControlledWatchdog(t *testing.T) {
 		t.Fatal("controlled watchdog remained armed after OS signal")
 	case <-time.After(50 * time.Millisecond):
 	}
+}
+
+func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T) {
+	wait := controlledRestartSocketWait
+	controlledRestartSocketWait = 100 * time.Millisecond
+	t.Cleanup(func() { controlledRestartSocketWait = wait })
+
+	t.Run("stale socket with free singleton lock counts as no broker", func(t *testing.T) {
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		sockPath, err := broker.SocketPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.(*net.UnixListener).SetUnlinkOnClose(false)
+		_ = ln.Close()
+		pidPath, err := broker.PidFilePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pidPath, []byte("999999\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		stopped, note := stopBrokerForControlledRestart()
+		if stopped || note != "" {
+			t.Fatalf("stale socket with free lock: stopped=%v note=%q; want false, \"\"", stopped, note)
+		}
+		if got, err := os.ReadFile(pidPath); err != nil || string(got) != "999999\n" {
+			t.Fatalf("free-lock probe mutated stale pid file: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("stale socket with held singleton lock refuses restart", func(t *testing.T) {
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		sockPath, err := broker.SocketPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.(*net.UnixListener).SetUnlinkOnClose(false)
+		_ = ln.Close()
+
+		pidPath, err := broker.PidFilePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock, err := broker.AcquireSingleton(pidPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Release()
+
+		stopped, note := stopBrokerForControlledRestart()
+		if stopped || note == "" {
+			t.Fatalf("stale socket with held lock: stopped=%v note=%q; want false and error note", stopped, note)
+		}
+	})
+
+	t.Run("missing socket with held singleton lock refuses restart", func(t *testing.T) {
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		pidPath, err := broker.PidFilePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock, err := broker.AcquireSingleton(pidPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Release()
+
+		stopped, note := stopBrokerForControlledRestart()
+		if stopped || note == "" {
+			t.Fatalf("missing socket with held lock: stopped=%v note=%q; want false and error note", stopped, note)
+		}
+
+		// A child of a killed broker holds the lock, which a starting broker
+		// holds with an empty file.
+		for pid, free := range map[string]bool{"1073741824\n": true, "": false} {
+			if err := os.WriteFile(pidPath, []byte(pid), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := singletonLockFree(pidPath); got != free && runtime.GOOS != "windows" {
+				t.Fatalf("held lock, pid file %q: free=%v, want %v", pid, got, free)
+			}
+		}
+
+		// The broker that was ending is gone while restart still looks.
+		controlledRestartSocketWait = 5 * time.Second
+		time.AfterFunc(100*time.Millisecond, lock.Release)
+		if stopped, note := stopBrokerForControlledRestart(); stopped || note != "" {
+			t.Fatalf("broker ended meanwhile: stopped=%v note=%q; want false, \"\"", stopped, note)
+		}
+	})
+
+	t.Run("non-refused dial error with free lock still refuses restart", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("unix socket permissions required")
+		}
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		sockPath, err := broker.SocketPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		if err := os.Chmod(sockPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(sockPath, 0o600) })
+
+		stopped, note := stopBrokerForControlledRestart()
+		if stopped || note == "" {
+			t.Fatalf("EACCES with free lock: stopped=%v note=%q; want false and error note", stopped, note)
+		}
+	})
 }

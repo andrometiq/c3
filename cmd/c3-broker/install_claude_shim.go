@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/osutil"
 	"github.com/Andrometiq/c3/internal/shimconfig"
+	"github.com/Andrometiq/c3/internal/updater"
 )
 
 // shimSentinel is a byte sequence embedded in the claude-shim binary that
@@ -27,6 +30,8 @@ import (
 // prints — so it survives a `go build -trimpath -ldflags=-s` strip.
 const shimSentinel = "c3 claude-shim"
 
+var installClaudeShimExecutablePath = os.Executable
+
 func runInstallClaudeShim(args []string) error {
 	fs := flag.NewFlagSet("install-claude-shim", flag.ContinueOnError)
 	force := fs.Bool("force", false, "overwrite an existing claude binary even if it isn't a C3 shim")
@@ -39,18 +44,21 @@ func runInstallClaudeShim(args []string) error {
 	if err != nil {
 		return err
 	}
-	exe, err := os.Executable()
+	exe, err := installClaudeShimExecutablePath()
 	if err != nil {
 		return err
 	}
-	launcher := filepath.Join(filepath.Dir(exe), "claude-shim")
+	launcher := siblingLauncherPath(exe, updater.BinaryFileName("claude-shim"), func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	})
 	if _, err := os.Stat(launcher); err != nil {
 		return fmt.Errorf("claude-shim launcher not found next to c3-broker at %s; run `/c3:build` or install `./cmd/c3-broker ./cmd/claude-shim` first", launcher)
 	}
 
 	installPath := *target
 	if installPath == "" {
-		installPath = filepath.Join(home, ".local", "bin", "claude")
+		installPath = defaultClaudeShimPath(home)
 	}
 
 	if err := installClaudeShim(installPath, launcher, *force); err != nil {
@@ -109,7 +117,7 @@ func installClaudeShim(installPath, launcher string, force bool) error {
 				// MINOR m6 (2026-05-19).
 				return testClaudeShim(installPath)
 			}
-			if rinfo, sErr := os.Stat(resolved); sErr == nil && !rinfo.IsDir() && rinfo.Mode()&0o111 != 0 {
+			if rinfo, sErr := os.Stat(resolved); sErr == nil && osutil.IsExecutable(rinfo, runtime.GOOS) {
 				if cfgPath, pErr := shimconfig.Path(); pErr == nil {
 					// Best-effort: a write failure here must not
 					// block the install. The shim falls back to
@@ -237,7 +245,7 @@ func runUninstallClaudeShim(args []string) error {
 	}
 	installPath := *target
 	if installPath == "" {
-		installPath = filepath.Join(home, ".local", "bin", "claude")
+		installPath = defaultClaudeShimPath(home)
 	}
 
 	removed, err := uninstallClaudeShim(installPath, *force)
@@ -254,7 +262,9 @@ func runUninstallClaudeShim(args []string) error {
 
 // uninstallClaudeShim is idempotent:
 //   - Missing path → returns (false, nil).
-//   - Symlink → assume prior shim install; remove unconditionally.
+//   - Symlink whose resolved target contains shimSentinel (or, if dangling,
+//     whose target basename is claude-shim / claude-shim.exe) → remove.
+//   - Any other symlink without force → refuse.
 //   - Regular file with shim sentinel → remove.
 //   - Regular file without sentinel and not force → refuse.
 //   - force=true → remove regardless.
@@ -267,6 +277,9 @@ func uninstallClaudeShim(installPath string, force bool) (bool, error) {
 		return false, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || force {
+		if !force && !isClaudeShimSymlink(installPath) {
+			return false, fmt.Errorf("refusing to remove non-shim symlink at %s; pass --force to override", installPath)
+		}
 		if err := os.Remove(installPath); err != nil {
 			return false, err
 		}
@@ -283,6 +296,36 @@ func uninstallClaudeShim(installPath string, force bool) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func isClaudeShimSymlink(linkPath string) bool {
+	if resolved, err := filepath.EvalSymlinks(linkPath); err == nil {
+		isShim, err := fileContainsSentinel(resolved, shimSentinel)
+		return err == nil && isShim
+	}
+	target, err := os.Readlink(linkPath)
+	base := filepath.Base(target)
+	return err == nil && (base == "claude-shim" || base == "claude-shim.exe")
+}
+
+// siblingLauncherPath finds the launcher beside exe. A package manager may link
+// c3-broker alone into the PATH: then it is beside the file the link leads to.
+// The path beside the link comes first, because it survives an upgrade.
+func siblingLauncherPath(exe, name string, isLauncher func(string) bool) string {
+	beside := filepath.Join(filepath.Dir(exe), name)
+	if isLauncher(beside) {
+		return beside
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		if path := filepath.Join(filepath.Dir(resolved), name); isLauncher(path) {
+			return path
+		}
+	}
+	return beside
+}
+
+func defaultClaudeShimPath(home string) string {
+	return filepath.Join(home, ".local", "bin", updater.BinaryFileName("claude"))
 }
 
 // fileContainsSentinel returns true iff the file contains the given byte

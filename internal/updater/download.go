@@ -26,7 +26,10 @@ const (
 // happily follow an https→http downgrade redirect, quietly voiding the
 // https-only invariant. The download is checksum-gated regardless, so this is
 // defense-in-depth, but it makes the stated guarantee actually hold.
-func httpsOnlyRedirect(req *http.Request, _ []*http.Request) error {
+func httpsOnlyRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after %d redirects", len(via))
+	}
 	if req.URL.Scheme != "https" {
 		return fmt.Errorf("refusing redirect to non-https url %q", req.URL.String())
 	}

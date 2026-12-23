@@ -333,20 +333,9 @@ description: Reload ~/.config/c3/mappings.json in the running C3 broker without 
 
 # Reload C3 Config
 
-Run this command via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled):
+Run ` + "`c3-broker reload-config`" + ` via ` + "`run_command`" + ` (pass ` + "`BypassSandbox: true`" + ` only if sandbox is enabled) and display the output verbatim.
 
-` + "```sh" + `
-CAPS="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/c3-broker.caps"
-if ! pgrep -x c3-broker >/dev/null; then
-  echo "no running broker; mappings.json will load when one starts"
-elif [ ! -f "$CAPS" ] || ! grep -q "^sighup-reload$" "$CAPS"; then
-  echo "REFUSED: running broker does not advertise sighup-reload; restart broker safely after checking c3-broker sessions"
-else
-  pkill -HUP -x c3-broker && echo "SIGHUP sent — broker will re-read mappings.json"
-fi
-` + "```" + `
-
-Display the output verbatim. Note that bot token changes or new broker binaries require a broker restart instead of reload.
+Note that bot token changes or new broker binaries require a broker restart instead of reload.
 `,
 	},
 	{

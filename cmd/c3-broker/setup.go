@@ -1893,22 +1893,45 @@ func promptSTTSetup(r *bufio.Reader) (bool, error) {
 		return false, nil
 	}
 
-	var sb strings.Builder
-	sb.WriteString("# c3 STT API keys — written by `c3-broker setup`.\n")
-	sb.WriteString("# Add more providers (e.g. ELEVENLABS_API_KEY) by hand if needed.\n")
+	old, err := os.ReadFile(envPath)
+	if err != nil && !os.IsNotExist(err) {
+		return false, fmt.Errorf("read %s: %w", envPath, err)
+	}
+	text := string(old)
+	if text == "" {
+		text = "# c3 STT API keys — written by `c3-broker setup`.\n" +
+			"# Add more providers (e.g. ELEVENLABS_API_KEY) by hand if needed.\n"
+	}
 	if openrouter != "" {
-		sb.WriteString("OPENROUTER_API_KEY=" + openrouter + "\n")
+		text = setEnvKey(text, "OPENROUTER_API_KEY", openrouter)
 	}
 	if sarvam != "" {
-		sb.WriteString("SARVAM_API_KEY=" + sarvam + "\n")
+		text = setEnvKey(text, "SARVAM_API_KEY", sarvam)
 	}
 
-	if err := os.WriteFile(envPath, []byte(sb.String()), 0o600); err != nil {
+	if err := osutil.WriteFileAtomic(envPath, []byte(text), 0o600); err != nil {
 		return false, fmt.Errorf("write %s: %w", envPath, err)
 	}
 	fmt.Printf("✓ wrote %s (mode 0600)\n", envPath)
 	fmt.Println(sttNotes)
 	return true, nil
+}
+
+// setEnvKey sets key in the text of an env file and leaves the other lines alone.
+func setEnvKey(text, key, value string) string {
+	lines, found := strings.Split(text, "\n"), false
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), key+"=") {
+			lines[i], found = key+"="+value, true
+		}
+	}
+	if found {
+		return strings.Join(lines, "\n")
+	}
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	return text + key + "=" + value + "\n"
 }
 
 // installClaudeShimFn is the package-level indirection through which

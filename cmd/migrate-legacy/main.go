@@ -52,20 +52,38 @@ func migrate(envPath, cfgPath, outPath string) error {
 	if err != nil {
 		return fmt.Errorf("read legacy config: %w", err)
 	}
+	if cfg.DMChatID <= 0 {
+		return fmt.Errorf("dm_chat_id missing or invalid in %s (must be a positive Telegram user id)", cfgPath)
+	}
+	if cfg.GroupChatID > 0 {
+		return fmt.Errorf("group_chat_id invalid in %s (got %d; Telegram group ids are negative)", cfgPath, cfg.GroupChatID)
+	}
+
+	tg := mappings.ChannelConfig{
+		BotToken:     token,
+		DMChatID:     cfg.DMChatID,
+		MasterUserID: cfg.DMChatID,
+	}
+	if cfg.GroupChatID < 0 {
+		tg.DefaultGroup = "main"
+		tg.Groups = map[string]mappings.GroupConfig{
+			"main": {ChatID: cfg.GroupChatID, Title: "(migrated)"},
+		}
+	}
 
 	mf := &mappings.MappingsFile{
 		SchemaVersion: 1,
 		Channels: map[string]mappings.ChannelConfig{
-			"telegram": {
-				BotToken:     token,
-				DefaultGroup: "main",
-				Groups: map[string]mappings.GroupConfig{
-					"main": {ChatID: cfg.GroupChatID, Title: "(migrated)"},
-				},
-				DMChatID: cfg.DMChatID,
-			},
+			"telegram": tg,
 		},
 		Mappings: map[string]mappings.Mapping{},
+	}
+	mf.AddAllowedUser(cfg.DMChatID)
+	if cfg.GroupChatID < 0 {
+		mf.AddAllowedGroup(cfg.GroupChatID)
+	}
+	if err := mf.Validate(); err != nil {
+		return fmt.Errorf("validate mappings: %w", err)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(outPath), 0700); err != nil {
@@ -83,9 +101,13 @@ func readEnvKey(path, key string) (string, error) {
 	sc := bufio.NewScanner(f)
 	prefix := key + "="
 	for sc.Scan() {
-		line := sc.Text()
+		line := strings.TrimSpace(sc.Text())
 		if strings.HasPrefix(line, prefix) {
-			return strings.TrimSpace(line[len(prefix):]), nil
+			val := strings.TrimSpace(line[len(prefix):])
+			if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+				val = val[1 : len(val)-1]
+			}
+			return val, nil
 		}
 	}
 	return "", sc.Err()

@@ -304,6 +304,12 @@ func main() {
 				os.Exit(exitConfig)
 			}
 			return
+		case "reload-config":
+			if err := runReloadConfig(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker reload-config: %v\n", err)
+				os.Exit(exitFailure)
+			}
+			return
 		case "restart":
 			if err := bounceUpgradeBroker(); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -361,6 +367,9 @@ Usage:
                         ~/.config/c3/mappings.json (mode 0600).
   c3-broker status      Read-only health check (broker, socket, mappings,
                         channels, plugins, live claims).
+  c3-broker reload-config
+                        Send SIGHUP to the running broker so it re-reads
+                        mappings.json without restarting sessions.
   c3-broker topics      List known topics + claim state (queries the
                         running broker via the unix socket).
   c3-broker web link    Mint a fresh web login link and send it through

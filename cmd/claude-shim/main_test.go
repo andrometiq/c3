@@ -390,6 +390,62 @@ func TestFindRealClaude_ErrorsWhenNoneFound(t *testing.T) {
 	}
 }
 
+func TestFindRealClaude_WindowsExeAndNoExecBits(t *testing.T) {
+	t.Run("PATH walk finds claude.exe without POSIX exec bits", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+		t.Setenv("C3_CLAUDE_REAL", "")
+
+		realDir := filepath.Join(dir, "real")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realExe := filepath.Join(realDir, "claude.exe")
+		if err := os.WriteFile(realExe, []byte("MZ"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", realDir)
+
+		got, err := findRealClaudeForOS(filepath.Join(dir, "shim", "claude.exe"), "windows")
+		if err != nil {
+			t.Fatalf("findRealClaudeForOS(windows): %v", err)
+		}
+		if got != realExe {
+			t.Fatalf("got %q, want %q", got, realExe)
+		}
+	})
+
+	t.Run("config path accepts claude.exe without POSIX exec bits", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+		t.Setenv("C3_CLAUDE_REAL", "")
+		t.Setenv("PATH", "")
+
+		realExe := filepath.Join(dir, "real", "claude.exe")
+		if err := os.MkdirAll(filepath.Dir(realExe), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(realExe, []byte("MZ"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath, err := shimconfig.Path()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := shimconfig.Save(cfgPath, realExe); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := findRealClaudeForOS(filepath.Join(dir, "shim", "claude.exe"), "windows")
+		if err != nil {
+			t.Fatalf("findRealClaudeForOS(windows) via config: %v", err)
+		}
+		if got != realExe {
+			t.Fatalf("got %q, want %q", got, realExe)
+		}
+	})
+}
+
 // TestShim_EndToEnd_ExecsRealClaudeWithInjectedFlag builds the shim, points
 // PATH at a fake real-claude that records its argv, and runs the shim. The
 // fake binary writes argv to a file we then read back. Verifies the

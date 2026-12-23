@@ -311,8 +311,8 @@ func TestUninstallClaudeShim_MissingPath_NoOp(t *testing.T) {
 
 func TestUninstallClaudeShim_RemovesSymlink(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "launcher")
-	if err := os.WriteFile(target, []byte("x"), 0o755); err != nil {
+	target := filepath.Join(dir, "claude-shim")
+	if err := os.WriteFile(target, []byte("binary "+shimSentinel+" body"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	installPath := filepath.Join(dir, "claude")
@@ -329,6 +329,66 @@ func TestUninstallClaudeShim_RemovesSymlink(t *testing.T) {
 	if _, err := os.Lstat(installPath); !os.IsNotExist(err) {
 		t.Fatalf("file still present: %v", err)
 	}
+}
+
+func TestUninstallClaudeShim_RefusesNonShimSymlink(t *testing.T) {
+	t.Run("real claude symlink refused without force", func(t *testing.T) {
+		dir := t.TempDir()
+		realClaude := filepath.Join(dir, "versions", "2.1.0", "claude")
+		if err := os.MkdirAll(filepath.Dir(realClaude), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(realClaude, []byte("real claude binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		installPath := filepath.Join(dir, "claude")
+		if err := os.Symlink(realClaude, installPath); err != nil {
+			t.Fatal(err)
+		}
+
+		removed, err := uninstallClaudeShim(installPath, false)
+		if err == nil || removed {
+			t.Fatalf("non-shim symlink must be refused: removed=%v err=%v", removed, err)
+		}
+		if _, err := os.Lstat(installPath); err != nil {
+			t.Fatalf("symlink vanished despite refusal: %v", err)
+		}
+
+		// --force removes it.
+		removed, err = uninstallClaudeShim(installPath, true)
+		if err != nil || !removed {
+			t.Fatalf("--force failed: removed=%v err=%v", removed, err)
+		}
+	})
+
+	t.Run("dangling non-shim symlink refused without force", func(t *testing.T) {
+		dir := t.TempDir()
+		installPath := filepath.Join(dir, "claude")
+		if err := os.Symlink(filepath.Join(dir, "versions", "2.1.0", "claude"), installPath); err != nil {
+			t.Fatal(err)
+		}
+		removed, err := uninstallClaudeShim(installPath, false)
+		if err == nil || removed {
+			t.Fatalf("dangling non-shim symlink must be refused: removed=%v err=%v", removed, err)
+		}
+		if _, err := os.Lstat(installPath); err != nil {
+			t.Fatalf("dangling symlink vanished despite refusal: %v", err)
+		}
+	})
+
+	t.Run("dangling claude-shim symlink removed without force", func(t *testing.T) {
+		for _, base := range []string{"claude-shim", "claude-shim.exe"} {
+			dir := t.TempDir()
+			installPath := filepath.Join(dir, "claude")
+			if err := os.Symlink(filepath.Join(dir, "missing", base), installPath); err != nil {
+				t.Fatal(err)
+			}
+			removed, err := uninstallClaudeShim(installPath, false)
+			if err != nil || !removed {
+				t.Fatalf("dangling %s symlink: removed=%v err=%v", base, removed, err)
+			}
+		}
+	})
 }
 
 func TestUninstallClaudeShim_RefusesNonShimFile(t *testing.T) {
@@ -530,5 +590,62 @@ func TestInstallClaudeShim_RefusesDirectory(t *testing.T) {
 	}
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		t.Fatalf("directory was modified: %v, %v", info, err)
+	}
+}
+
+func TestRunInstallClaudeShim_ResolvesSymlinkedBroker(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+
+	realDir := filepath.Join(dir, "release")
+	linkDir := filepath.Join(dir, "pathbin")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realBroker := filepath.Join(realDir, "c3-broker")
+	if err := os.WriteFile(realBroker, []byte("broker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(realDir, "claude-shim")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\n# "+shimSentinel+"\necho 'Usage: claude daemon [options]'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	brokerLink := filepath.Join(linkDir, "c3-broker")
+	if err := os.Symlink(realBroker, brokerLink); err != nil {
+		t.Fatal(err)
+	}
+
+	oldExe := installClaudeShimExecutablePath
+	installClaudeShimExecutablePath = func() (string, error) { return brokerLink, nil }
+	t.Cleanup(func() { installClaudeShimExecutablePath = oldExe })
+
+	installPath := defaultClaudeShimPath(dir)
+	launcherLink := filepath.Join(linkDir, "claude-shim")
+	for _, want := range []string{launcher, launcherLink} {
+		if err := runInstallClaudeShim(nil); err != nil {
+			t.Fatalf("runInstallClaudeShim via symlinked broker: %v", err)
+		}
+		if got, err := os.Readlink(installPath); err != nil || got != want {
+			t.Fatalf("symlink target = %q, %v; want %q", got, err, want)
+		}
+		if err := runUninstallClaudeShim(nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(installPath); !os.IsNotExist(err) {
+			t.Fatalf("uninstall left what install put at its default path: %v", err)
+		}
+		// Second round: the launcher is linked beside the broker's link too.
+		if want == launcher {
+			if err := os.Symlink(launcher, launcherLink); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

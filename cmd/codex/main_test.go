@@ -3,8 +3,11 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -168,6 +171,49 @@ func TestChooseAppServerURLFallsForwardWhenDefaultOccupied(t *testing.T) {
 	got := chooseAppServerURL(defaultURL)
 	if got == defaultURL {
 		t.Fatalf("chooseAppServerURL reused occupied default %s", defaultURL)
+	}
+}
+
+func TestCodexLauncher_PreservesChildExitCodeAndStderr(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "codex")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build codex: %v\n%s", err, out)
+	}
+
+	realCodex := filepath.Join(dir, "real-codex")
+	if err := os.WriteFile(realCodex, []byte("#!/bin/sh\necho 'real stderr' >&2\nexit 42\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(bin, "--help")
+	cmd.Env = append(os.Environ(), "C3_CODEX_REAL="+realCodex)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("expected *exec.ExitError, got %v", err)
+	}
+	if exitErr.ExitCode() != 42 {
+		t.Fatalf("exit code = %d, want 42 (stderr=%q)", exitErr.ExitCode(), stderr.String())
+	}
+	if stderr.String() != "real stderr\n" {
+		t.Fatalf("stderr = %q, want %q (wrapper corrupted stderr)", stderr.String(), "real stderr\n")
+	}
+
+	// Genuine launcher error (real codex missing) still prints prefix and exits 1.
+	missingCmd := exec.Command(bin, "--help")
+	missingCmd.Env = []string{"HOME=" + dir, "PATH=" + dir, "C3_CODEX_REAL="}
+	var missingStderr bytes.Buffer
+	missingCmd.Stderr = &missingStderr
+	err = missingCmd.Run()
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("missing codex: err=%v, want exit code 1", err)
+	}
+	if !contains(missingStderr.String(), "c3 codex launcher:") {
+		t.Fatalf("missing codex stderr = %q, want launcher error prefix", missingStderr.String())
 	}
 }
 

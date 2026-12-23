@@ -3,6 +3,7 @@ package mappings
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -155,6 +156,130 @@ func TestWrite_BackupOnRewrite(t *testing.T) {
 	info, _ := os.Stat(bak)
 	if info.Mode().Perm() != 0600 {
 		t.Errorf(".bak mode = %o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestWrite_PreservesGoodBakWhenPrimaryCorruptOrInvalid(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		primary string
+	}{
+		{"malformed_json", `{"schema_version": 1`},
+		{"invalid_schema", `{"schema_version": 2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "mappings.json")
+			bak := path + ".bak"
+			goodBak := `{"schema_version":1,"channels":{"telegram":{"bot_token":"last-good"}}}`
+			if err := os.WriteFile(path, []byte(tc.primary), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(bak, []byte(goodBak), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			mf := &MappingsFile{SchemaVersion: 1, Channels: map[string]ChannelConfig{"telegram": {BotToken: "recovered"}}}
+			if err := Write(path, mf); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			bakBody, err := os.ReadFile(bak)
+			if err != nil {
+				t.Fatalf("read .bak: %v", err)
+			}
+			if string(bakBody) != goodBak {
+				t.Fatalf(".bak was overwritten with bad primary: got %q, want %q", bakBody, goodBak)
+			}
+			if kept, err := os.ReadFile(path + ".invalid"); err != nil || string(kept) != tc.primary {
+				t.Fatalf("bad primary not kept: got %q, %v", kept, err)
+			}
+		})
+	}
+}
+
+func TestWrite_RefusesToReplaceAFileItCannotRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs file modes")
+	}
+	path := filepath.Join(t.TempDir(), "mappings.json")
+	if err := os.WriteFile(path, []byte(`{"schema_version":1}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(path, &MappingsFile{SchemaVersion: 1}); err == nil {
+		t.Fatal("an unreadable config was replaced")
+	}
+}
+
+func TestWrite_KeepsALink(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "dotfile.json")
+	if err := os.WriteFile(target, []byte(`{"schema_version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "mappings.json")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skip(err)
+	}
+	if err := Write(path, &MappingsFile{SchemaVersion: 1, Channels: map[string]ChannelConfig{"telegram": {BotToken: "new"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Read(target); err != nil || got.Channels["telegram"].BotToken != "new" {
+		t.Fatalf("the linked file was not written: %+v, %v", got, err)
+	}
+}
+
+func TestWrite_BakTightensPermissionsAndIsAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mappings.json")
+	bak := path + ".bak"
+
+	mf1 := &MappingsFile{SchemaVersion: 1, Channels: map[string]ChannelConfig{"telegram": {BotToken: "first"}}}
+	if err := Write(path, mf1); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-existing .bak with loose permissions must be replaced at 0600.
+	if err := os.WriteFile(bak, []byte(`{"schema_version":1}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bak, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	mf2 := &MappingsFile{SchemaVersion: 1, Channels: map[string]ChannelConfig{"telegram": {BotToken: "second"}}}
+	if err := Write(path, mf2); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(bak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf(".bak mode = %o, want 0600", info.Mode().Perm())
+	}
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return
+	}
+	// If a temp file cannot be created in dir, Write must fail without
+	// truncating or overwriting the existing .bak in place.
+	beforeBak, err := os.ReadFile(bak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+
+	mf3 := &MappingsFile{SchemaVersion: 1, Channels: map[string]ChannelConfig{"telegram": {BotToken: "third"}}}
+	if err := Write(path, mf3); err == nil {
+		t.Fatal("Write in read-only directory unexpectedly succeeded")
+	}
+	afterBak, err := os.ReadFile(bak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBak) != string(beforeBak) {
+		t.Fatalf(".bak was modified in place when Write failed: got %q, want %q", afterBak, beforeBak)
 	}
 }
 

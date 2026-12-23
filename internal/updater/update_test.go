@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -48,6 +49,9 @@ func updateTestServerFixture(t *testing.T, tag string, prerelease bool, corruptC
 	entries[filepath.Join(sttBundleRelativePath, "stt-pkg", "stt.py")] = []byte("# new runner\n")
 	if missingSTT != "" {
 		delete(entries, filepath.Join(sttBundleRelativePath, missingSTT))
+	}
+	for _, name := range []string{".mcp.json", "plugin.json", "README.md", filepath.Join("hooks", "hooks.json")} {
+		entries[filepath.Join("plugins", "c3-grok", name)] = []byte("NEW-grok-" + filepath.Base(name) + "-" + tag)
 	}
 	tarBytes := makeTarGz(t, "", tarballDir(tarball), entries)
 
@@ -364,4 +368,138 @@ func trustingClient(t *testing.T) *http.Client {
 	// downloadClientFn was rewired by updateTestServer to return the TLS server's
 	// trusting client; reuse it for the API check too.
 	return downloadClientFn()
+}
+
+func TestUpdate_OneAtATimeInAFolder(t *testing.T) {
+	updateTestServer(t, "v9.9.9", false, false)
+	dest := t.TempDir()
+	seedOldBinaries(t, dest)
+	update := func(current string) (*Result, error) {
+		return Update(context.Background(), Options{
+			CurrentVersion: current, Client: trustingClient(t), DestDir: dest, WorkDir: t.TempDir(),
+		})
+	}
+	unlock, err := lockUpdateDir(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := update("v1.0.0"); err == nil || res.Installed {
+		t.Fatalf("second update ran: res=%+v err=%v", res, err)
+	}
+	if _, err := update("v9.9.9"); err != nil {
+		t.Fatalf("\"already up to date\" needed the lock: %v", err)
+	}
+	if files, err := os.ReadDir(dest); err != nil || len(files) != len(BinaryNames) {
+		t.Fatalf("the lock left something behind: %v, %v", files, err)
+	}
+	unlock()
+	if res, err := update("v1.0.0"); err != nil || !res.Installed {
+		t.Fatalf("update after the lock was released: res=%+v err=%v", res, err)
+	}
+}
+
+func TestUpdate_RefreshesGrokPluginWhenPresent(t *testing.T) {
+	updateTestServer(t, "v9.9.9", false, false)
+
+	t.Run("absent grok plugin is not created", func(t *testing.T) {
+		dest := t.TempDir()
+		seedOldBinaries(t, dest)
+		res, err := Update(context.Background(), Options{
+			CurrentVersion: "v1.0.0",
+			Client:         trustingClient(t),
+			DestDir:        dest,
+			WorkDir:        t.TempDir(),
+		})
+		if err != nil || !res.Installed {
+			t.Fatalf("update: res=%+v err=%v", res, err)
+		}
+		if _, err := os.Lstat(filepath.Join(dest, "plugins", "c3-grok")); !os.IsNotExist(err) {
+			t.Fatalf("update created absent plugins/c3-grok: %v", err)
+		}
+	})
+
+	t.Run("present grok plugin is refreshed", func(t *testing.T) {
+		dest := t.TempDir()
+		seedOldBinaries(t, dest)
+		grokDir := filepath.Join(dest, "plugins", "c3-grok")
+		if err := os.MkdirAll(filepath.Join(grokDir, "hooks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"plugin.json", "own.json"} {
+			writeFile(t, grokDir, name, []byte("OLD-grok"))
+		}
+		res, err := Update(context.Background(), Options{
+			CurrentVersion: "v1.0.0",
+			Client:         trustingClient(t),
+			DestDir:        dest,
+			WorkDir:        t.TempDir(),
+		})
+		if err != nil || !res.Installed {
+			t.Fatalf("update: res=%+v err=%v", res, err)
+		}
+		for rel, want := range map[string]string{
+			"plugin.json":                        "NEW-grok-plugin.json-v9.9.9",
+			".mcp.json":                          "NEW-grok-.mcp.json-v9.9.9",
+			"README.md":                          "NEW-grok-README.md-v9.9.9",
+			"own.json":                           "OLD-grok",
+			filepath.Join("hooks", "hooks.json"): "NEW-grok-hooks.json-v9.9.9",
+		} {
+			got, err := os.ReadFile(filepath.Join(grokDir, rel))
+			if err != nil || string(got) != want {
+				t.Fatalf("grok %s = %q (err=%v), want %q", rel, got, err, want)
+			}
+		}
+	})
+
+	t.Run("symlinked grok plugin is left alone", func(t *testing.T) {
+		dest := t.TempDir()
+		seedOldBinaries(t, dest)
+		outside := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dest, "plugins"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dest, "plugins", "c3-grok")); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Update(context.Background(), Options{
+			CurrentVersion: "v1.0.0",
+			Client:         trustingClient(t),
+			DestDir:        dest,
+			WorkDir:        t.TempDir(),
+		})
+		if err != nil || !res.Installed {
+			t.Fatalf("a linked plugin stopped the update: res=%+v err=%v", res, err)
+		}
+		if files, err := os.ReadDir(outside); err != nil || len(files) != 0 {
+			t.Fatalf("wrote through the link: %v, %v", files, err)
+		}
+	})
+}
+
+func TestHTTPSOnlyRedirectLimitsHops(t *testing.T) {
+	var hops atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hops.Add(1) <= 12 {
+			http.Redirect(w, r, "/loop", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	client := ts.Client()
+	client.CheckRedirect = httpsOnlyRedirect
+	resp, err := client.Get(ts.URL + "/loop")
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatalf("redirect loop was not stopped after 10 hops (followed %d requests)", hops.Load())
+	}
+	if !strings.Contains(err.Error(), "10 redirects") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := hops.Load(); got != 10 {
+		t.Fatalf("followed %d requests, want 10", got)
+	}
 }

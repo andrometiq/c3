@@ -89,3 +89,33 @@ func TestPluginCommandsHaveNoBareBangLines(t *testing.T) {
 		}
 	}
 }
+
+func TestReloadConfigCommandsUseBrokerSubcommand(t *testing.T) {
+	frontmatter, body := commandFile(t, "reload-config.md")
+	if !hasLine(frontmatter, "allowed-tools: Bash(c3-broker reload-config)") {
+		t.Errorf("reload-config.md: frontmatter does not allow Bash(c3-broker reload-config)")
+	}
+	if !strings.Contains(body, "c3-broker reload-config") {
+		t.Errorf("reload-config.md: does not invoke c3-broker reload-config")
+	}
+	if strings.Contains(body, "/run/user/") {
+		t.Errorf("reload-config.md: still hardcodes /run/user/ path")
+	}
+
+	foundAgy := false
+	for _, skill := range agyPluginSkills {
+		if skill.Name != "c3-reload-config" {
+			continue
+		}
+		foundAgy = true
+		if !strings.Contains(skill.Content, "c3-broker reload-config") {
+			t.Errorf("agy skill c3-reload-config: does not invoke c3-broker reload-config")
+		}
+		if strings.Contains(skill.Content, "/run/user/") {
+			t.Errorf("agy skill c3-reload-config: still hardcodes /run/user/ path")
+		}
+	}
+	if !foundAgy {
+		t.Fatal("agy skill c3-reload-config not found")
+	}
+}

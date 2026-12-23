@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -102,6 +103,19 @@ func updateForOS(ctx context.Context, opts Options, goos string) (*Result, error
 	}
 	res.UpdateAvailable = true
 
+	dest := opts.DestDir
+	if dest == "" {
+		dest, err = ExecutableDir()
+		if err != nil {
+			return res, err
+		}
+	}
+	unlock, err := lockUpdateDir(dest)
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
+
 	// Resolve the asset for THIS platform and its checksum source.
 	tarball := TarballName(rel.TagName)
 	tarURL := rel.AssetURL(tarball)
@@ -173,15 +187,6 @@ func updateForOS(ctx context.Context, opts Options, goos string) (*Result, error
 	if err := ValidateSTTBundle(bundlePath); err != nil {
 		return res, fmt.Errorf("release tarball has invalid STT bundle: %w", err)
 	}
-
-	// Resolve the install target and swap.
-	dest := opts.DestDir
-	if dest == "" {
-		dest, err = ExecutableDir()
-		if err != nil {
-			return res, err
-		}
-	}
 	codexName := BinaryFileName("codex")
 	if !codexlauncher.IsC3(filepath.Join(dest, codexName)) {
 		delete(srcPaths, codexName)
@@ -193,6 +198,10 @@ func updateForOS(ctx context.Context, opts Options, goos string) (*Result, error
 	defer cleanupStagedBinaries(stagedBinaries)
 	if err := InstallSTTBundle(dest, bundlePath); err != nil {
 		return res, err
+	}
+	// The Grok plugin is optional: it never stops an update.
+	if err := refreshGrokPlugin(dest, filepath.Join(pkgDir, grokPluginRelativePath)); err != nil {
+		log.Printf("update: the Grok plugin was not refreshed: %v", err)
 	}
 	if err := installStagedBinaries(stagedBinaries); err != nil {
 		return res, err

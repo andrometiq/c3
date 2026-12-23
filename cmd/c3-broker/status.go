@@ -132,13 +132,14 @@ func runStatus() error {
 		if h.Detail != "" {
 			fmt.Fprintf(&b, "               %s\n", h.Detail)
 		}
-		if raw, ok := mf.Plugins[tts.Name]; ok {
-			enabled, isSet := raw["enabled"].(bool)
-			fmt.Fprintf(&b, "  - %-10s enabled=%v", tts.Name, !isSet || enabled)
-			if handler, _ := raw["handler_path"].(string); handler != "" {
-				fmt.Fprintf(&b, " handler=%s", handler)
-			}
-			fmt.Fprintln(&b)
+		th := tts.Inspect(mf.Plugins[tts.Name])
+		fmt.Fprintf(&b, "  - %-10s enabled=%v", tts.Name, th.Enabled)
+		if th.HandlerPath != "" {
+			fmt.Fprintf(&b, " handler=%s", th.HandlerPath)
+		}
+		fmt.Fprintln(&b)
+		if th.Detail != "" {
+			fmt.Fprintf(&b, "               %s\n", th.Detail)
 		}
 		// Anything else under plugins.* is a config bag for a plugin that is not
 		// compiled in — say so rather than implying it does something.

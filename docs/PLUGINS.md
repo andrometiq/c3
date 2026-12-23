@@ -406,9 +406,8 @@ include your provider without editing shipped code:
 C3_STT_CHAIN=my-engine,gemini-3-flash-openrouter,sarvam-saaras-v3
 ```
 
-An explicit `--chain` still wins for standalone runs. Interactive setup may
-rewrite `~/.claude/stt.env`; re-add a hand-written `C3_STT_CHAIN` line afterward
-or provide it through the service/process environment.
+An explicit `--chain` still wins for standalone runs. Interactive setup keeps
+hand-written lines in `~/.claude/stt.env`.
 
 Full provider how-to, including the bundled providers as reference adaptations: [`plugins/c3/stt/stt-pkg/README.md`](../plugins/c3/stt/stt-pkg/README.md).
 

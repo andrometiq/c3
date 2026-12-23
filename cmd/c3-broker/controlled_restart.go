@@ -27,6 +27,10 @@ const unsupportedControlledRestart = "The running broker does not support contro
 
 var stopBrokerForControlledRestartFn = stopBrokerForControlledRestart
 
+// controlledRestartSocketWait is how long a broker that holds the lock may take
+// to open its socket or to end.
+var controlledRestartSocketWait = 5 * time.Second
+
 func requestControlledRestart(c net.Conn, deadline time.Time) error {
 	defer c.Close()
 	if err := c.SetDeadline(deadline); err != nil {
@@ -82,19 +86,25 @@ func stopBrokerForControlledRestart() (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	c, err := net.DialTimeout("unix", path, time.Until(started.Add(controlledRestartExchangeTimeout)))
-	if err != nil {
-		// Only a missing socket establishes that there is no broker to stop.
-		if errors.Is(err, os.ErrNotExist) {
-			return false, ""
-		}
-		return false, fmt.Sprintf("controlled restart connection failed: %v", err)
-	}
 	pidPath, err := broker.PidFilePath()
 	if err != nil {
-		c.Close()
 		return false, err.Error()
 	}
+	c, err := net.DialTimeout("unix", path, controlledRestartExchangeTimeout)
+	for err != nil {
+		// Nobody answers. A free lock means that no broker lives; a held one,
+		// that a broker is starting or ending, so look again for a while.
+		noAnswer := errors.Is(err, os.ErrNotExist) || isConnRefused(err)
+		if noAnswer && singletonLockFree(pidPath) {
+			return false, ""
+		}
+		if !noAnswer || time.Since(started) > controlledRestartSocketWait {
+			return false, fmt.Sprintf("controlled restart connection failed: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		c, err = net.DialTimeout("unix", path, controlledRestartExchangeTimeout)
+	}
+	started = time.Now()
 	data, err := os.ReadFile(pidPath)
 	if err != nil {
 		c.Close()

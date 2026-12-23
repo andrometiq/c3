@@ -61,6 +61,16 @@ var codexSubcommands = map[string]bool{
 
 func main() {
 	if err := run(os.Args[1:], os.Args[0]); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if code := exitErr.ExitCode(); code >= 0 {
+				os.Exit(code)
+			}
+			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				os.Exit(128 + int(status.Signal()))
+			}
+			os.Exit(1)
+		}
 		fmt.Fprintf(os.Stderr, "c3 codex launcher: %v\n", err)
 		os.Exit(1)
 	}

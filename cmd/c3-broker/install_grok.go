@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 var grokExecutablePath = os.Executable
@@ -47,7 +49,7 @@ func runInstallGrok(args []string) error {
 		if fi, statErr := os.Stat(cfgPath); statErr == nil {
 			mode = fi.Mode().Perm()
 		}
-		if err := writeFileAtomic(cfgPath, []byte(text), mode); err != nil {
+		if err := osutil.WriteFileAtomic(cfgPath, []byte(text), mode); err != nil {
 			return err
 		}
 		fmt.Printf("updated %s\n", cfgPath)
@@ -398,49 +400,6 @@ func addToInlineArray(line, elem string) (string, bool) {
 		return line[:open+1] + quoted + line[closeB:], true
 	}
 	return line[:closeB] + ", " + quoted + line[closeB:], true
-}
-
-// writeFileAtomic writes data to path via a same-directory temp file + rename so
-// a crash, SIGKILL, or ENOSPC mid-write can never truncate the existing file.
-// Mirrors the repo convention in internal/mappings.Write.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".config.*.tmp")
-	if err != nil {
-		return fmt.Errorf("create tempfile: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpPath) }
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("write tempfile: %w", err)
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("chmod tempfile: %w", err)
-	}
-	// fsync data before the rename so a power loss can't leave a zero-byte config.
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("fsync tempfile: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return fmt.Errorf("close tempfile: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		cleanup()
-		return fmt.Errorf("rename %s -> %s: %w", tmpPath, path, err)
-	}
-	// fsync the parent dir so the rename itself is durable.
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
 }
 
 func lookPath(file string) (string, error) {

@@ -110,7 +110,10 @@ def load_env(path):
                 line = line.strip()
                 m = line.split('=', 1)
                 if len(m) == 2 and m[0].isidentifier():
-                    env[m[0]] = m[1]
+                    val = m[1].strip()
+                    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                        val = val[1:-1]
+                    env[m[0]] = val
     except Exception:
         pass
     return env
@@ -247,7 +250,11 @@ def copy_local_file(source_path, dest_path):
     tmp_path = f'{dest_path}.{os.getpid()}-{secrets.token_hex(8)}.part'
     source_fd = -1
     try:
-        source_fd = os.open(source_path, os.O_RDONLY | os.O_NOFOLLOW)
+        no_follow = getattr(os, 'O_NOFOLLOW', 0)
+        if no_follow == 0 and os.path.islink(source_path):
+            raise OSError('local audio must not be a symlink')
+        flags = os.O_RDONLY | no_follow | getattr(os, 'O_BINARY', 0)
+        source_fd = os.open(source_path, flags)
         if not stat.S_ISREG(os.fstat(source_fd).st_mode):
             raise OSError('local audio is not a regular file')
         with os.fdopen(source_fd, 'rb') as source:

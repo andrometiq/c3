@@ -12,11 +12,8 @@ Practical knowledge from running and developing C3 day to day that the other doc
   else only as a [guest](USAGE.md#guests), who can write messages in a paired group and nothing more, at
   most 20 a minute with their edits; everyone else is dropped. The fix is an
   `"allowlist": {"users": [<owner user id>], "groups": [<group chat id>]}` entry, then a hot reload
-  with SIGHUP (`/c3:reload-config`, or `pkill -HUP -x c3-broker`), but only when
-  `$XDG_RUNTIME_DIR/c3-broker.caps` lists `sighup-reload` (older brokers treat SIGHUP as terminate).
-  A bad edit is rejected and the old config kept.
-- **`c3-broker reload-config` is not a subcommand,** though `cmd/c3-broker/main.go`'s header comment
-  lists it. Reload is the slash command or SIGHUP.
+  with `c3-broker reload-config` (or `/c3:reload-config`). It sends SIGHUP only to a broker that
+  supports it; an older one would end. A bad edit is rejected and the old config kept.
 - **"Missing" message ids are usually not drops.** Forum-topic message ids are chat-global (other
   topics and service messages use them up). Check `broker.log` (one `inbound update=<uid> msg=<id>
   thread=<t> kind=<k>` line per update; contiguous update ids mean nothing was missed) and the
