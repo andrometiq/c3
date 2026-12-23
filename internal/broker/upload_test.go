@@ -574,7 +574,13 @@ func TestTooLargeAnswersOfferAnUploadLink(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "call upload_link") || !errors.Is(err, channel.ErrAttachmentTooLarge) {
 		t.Fatalf("a document over the limit: %v", err)
 	}
-	if text := voiceTooBigAgentText(err, 0); !strings.Contains(text, "call upload_link") {
-		t.Fatalf("a voice note over the limit: %s", text)
+	voice := voiceTooBigAgentText(err, 0)
+	if !strings.Contains(voice, "call upload_link") {
+		t.Fatalf("a voice note over the limit: %s", voice)
+	}
+	for _, text := range []string{err.Error(), voice} { // an adapter from before the tool has no upload_link
+		if !strings.Contains(text, "restart this session") {
+			t.Errorf("a session without the tool is left with nothing to do: %s", text)
+		}
 	}
 }

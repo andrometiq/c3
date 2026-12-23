@@ -155,8 +155,9 @@ func sizeSuffix(statedSize int64) string {
 	return fmt.Sprintf(" (%s / %d bytes, as stated on the incoming message)", mbString(statedSize), statedSize)
 }
 
-// uploadLinkOffer tells the agent the way around the bot server's size limit.
-const uploadLinkOffer = "call upload_link and send the user the link it returns; there they can send the SAME file at full size."
+// uploadLinkOffer tells the agent the way around the bot server's size limit. The
+// tool list is the adapter's, which may have started before C3 had the tool.
+const uploadLinkOffer = "call upload_link and send the user the link it returns; there they can send the SAME file at full size. (No upload_link tool here? Ask the user to restart this session.)"
 
 // voiceTooBigAgentText is the AGENT-facing marker for a voice note the bot
 // server refuses to hand over. It shares no wording with sttFailureText: that
