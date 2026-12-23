@@ -656,6 +656,7 @@ func runDaemon() (err error) {
 		return fmt.Errorf("listen on socket: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "c3-broker: listening on %s (pid %d)\n", sockPath, os.Getpid())
+	br.RestartT3Adapter() // it connects to the socket
 
 	reload := func(_ os.Signal) {
 		// Config reload — re-read mappings.json from disk and swap
@@ -678,7 +679,7 @@ func runDaemon() (err error) {
 	}
 	// Both paths share one teardown; signal preemption never runs it twice.
 	var teardownOnce sync.Once
-	teardown := func() { teardownOnce.Do(func() { srv.Stop(); br.Shutdown() }) }
+	teardown := func() { teardownOnce.Do(func() { br.StopT3Adapter(); srv.Stop(); br.Shutdown() }) }
 	for {
 		sig := nextRestartEvent(sigC, intent.events, reload)
 		if sig == nil {

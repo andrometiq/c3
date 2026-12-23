@@ -1168,9 +1168,13 @@ func (w *RouteWorker) flushEvent(ctx context.Context, ev *c3types.Inbound) {
 		// SUPPRESS it, whether or not it resolved: a non-operator / unknown / expired /
 		// route-mismatched tap must not be surfaced as a raw callback event into the
 		// session (it's already auto-acked by the channel regardless).
-		// Auto-mode approval cards and the owner's cards: same rule.
+		// Auto-mode approval cards, the owner's cards and /t3's: same rule.
 		if strings.HasPrefix(cb.Data, ownerCardPrefix) {
 			w.broker.resolveOwnerCard(w.key, cb)
+			return
+		}
+		if strings.HasPrefix(cb.Data, t3CardPrefix) {
+			w.broker.resolveT3Card(w.key, cb)
 			return
 		}
 		if strings.HasPrefix(cb.Data, autoCallbackPrefix) {

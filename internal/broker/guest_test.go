@@ -112,7 +112,7 @@ func TestGuestTypingAPairingCodeStaysAGuest(t *testing.T) {
 func TestGuestCommandsAreSilentAndStayFromTheAgent(t *testing.T) {
 	b, ch := guestBroker(t)
 	host := NewBrokerHost(b, "telegram")
-	for _, text := range []string{"/status", "/queue", "/queue c3", "/drain c3 all", "/later", " /later@bot now"} {
+	for _, text := range []string{"/status", "/queue", "/queue c3", "/drain c3 all", "/t3", "/later", " /later@bot now"} {
 		for _, sender := range []int64{guestTestAsha, guestTestMember, 0} {
 			if reply, isHandled := host.HandleCommand(messageFrom(guestTestGroup, sender, 1, text)); !isHandled || reply != "" {
 				t.Errorf("%q from %d = (%q, %v), want silence", text, sender, reply, isHandled)

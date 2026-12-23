@@ -621,6 +621,10 @@ const autoTapDataPrefix = "c3:auto:"
 // guest.go), whose resolveOwnerCard answers the tap itself.
 const ownerTapDataPrefix = "c3:guest:"
 
+// t3TapDataPrefix mirrors the broker's t3CardPrefix (internal/broker/t3.go), whose resolveT3Card answers the
+// tap itself.
+const t3TapDataPrefix = "c3:t3:"
+
 // askTapDataPrefix mirrors the broker's askCallbackPrefix (internal/broker/
 // ask.go): the callback_data namespace of `ask`-tool keyboards ("ask:<id>:<idx>").
 // The ask flow OWNS these keyboards — single-select clears them on resolve,
@@ -702,7 +706,7 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 		}
 		return
 	}
-	permTap := strings.HasPrefix(cq.Data, permTapDataPrefix) || strings.HasPrefix(cq.Data, autoTapDataPrefix) || strings.HasPrefix(cq.Data, ownerTapDataPrefix)
+	permTap := strings.HasPrefix(cq.Data, permTapDataPrefix) || strings.HasPrefix(cq.Data, autoTapDataPrefix) || strings.HasPrefix(cq.Data, ownerTapDataPrefix) || strings.HasPrefix(cq.Data, t3TapDataPrefix)
 	msg := resolveCallbackMessage(cq.Message)
 	if msg == nil {
 		// Inaccessible message (deleted / too old) — no chat to route to.

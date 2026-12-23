@@ -50,6 +50,10 @@ func (b *Broker) HandleConn(nc net.Conn) {
 		b.handleAutoClient(conn, raw)
 		return
 	}
+	if err == nil && op == ipc.OpT3Hello {
+		b.serveT3Adapter(conn, raw)
+		return
+	}
 	if err != nil || op != ipc.OpHello {
 		_ = conn.WriteJSON(ipc.ErrorMsg{Op: ipc.OpError, Err: "expected hello first"})
 		return
@@ -326,6 +330,8 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.handlePairModeStart(conn, raw)
 		case ipc.OpGuest:
 			b.handleGuest(conn, raw)
+		case ipc.OpT3Adapter:
+			b.handleT3Adapter(conn, raw)
 		case ipc.OpPingThisSession:
 			b.handlePingThisSession(conn, raw)
 		case ipc.OpListSessions:

@@ -125,6 +125,7 @@ type Broker struct {
 
 	guestLimit  guestLimiter
 	ownerCards  ownerCards
+	t3          t3Adapter
 	fileSenders fileSenders
 
 	// boardMirrors serializes outbound board→Telegram mirror jobs in FIFO order
