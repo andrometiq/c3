@@ -415,10 +415,29 @@ func (s *uploadStore) register(linkID, selectionID string, sender c3types.Sender
 			delete(s.state.Selections, id)
 		}
 	}
+	// Without a hash (plain HTTP) a file picked again starts over: what came of it before a reload is not a missing file.
+	isJoining := map[uploadWanted]bool{}
+	for _, file := range files {
+		isJoining[uploadWanted{Path: file.Path, Size: file.Size}] = true
+	}
+	var replaced []*uploadFile
+	selection.Files = keepUploadFiles(selection.Files, func(file *uploadFile) bool {
+		if file.isComplete() || s.writers[file.ID] != nil || !isJoining[uploadWanted{Path: file.Path, Size: file.Size}] {
+			return true
+		}
+		replaced = append(replaced, file)
+		return false
+	})
 	selection.Files = append(selection.Files, files...)
 	selection.Sender = sender
 	selection.Progress = s.now()
-	return tickets, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	for _, file := range replaced {
+		_ = removeIfPresent(s.filePath(file.ID))
+	}
+	return tickets, nil
 }
 
 func keepUploadFiles(files []*uploadFile, isKept func(*uploadFile) bool) []*uploadFile {

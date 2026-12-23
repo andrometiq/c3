@@ -561,6 +561,7 @@ a { color: var(--accent); font-weight: 650; }
     try {
       await own(selection, AbortSignal.timeout(2000)); // after a reload the page before may let go a moment later
       selection.names = JSON.parse(store.getItem(key)).names;
+      selection.entry = JSON.stringify(selection.names); // as it is stored: taking it over doesn't restart its 24 hours
     } catch { return; } // another page has it, or finished it just now
     if (selection.names.length) {
       interrupted.push(selection);

@@ -532,6 +532,29 @@ try {
       `the other tab showed "${offered}"; once the first was closed, two new ones showed ${marks.join(" ")}; delivered once, intact`];
   });
 
+  // A file given up on is named for a day, not for as long as the chat is opened every day.
+  await step("chat 24 h", async () => {
+    const tab = await chatTab();
+    await tab.sheet(true);
+    network.rate = 1 * MIB;
+    await tab.pick(makeFile("Given up.bin", 12 * MIB));
+    await tab.isPast(10);
+    await tab.reload();
+    const isMarked = () => tab.until(`document.getElementById("attach").textContent === "⚠️"`, "⚠️ on 📎", 8000);
+    await isMarked();
+    const age = (hours) => tab.evaluate(`(() => { const key = Object.keys(localStorage).find((key) => key.startsWith("c3-upload:")), entry = JSON.parse(localStorage.getItem(key));
+      if (${hours}) { entry.at -= ${hours} * 3600e3; localStorage.setItem(key, JSON.stringify(entry)); } return (Date.now() - entry.at) / 3600e3; })()`);
+    await age(23);
+    await tab.reload();
+    await isMarked();
+    const kept = await age(0);
+    await age(2);
+    await tab.reload();
+    await settle();
+    const mark = await tab.attach();
+    return [kept > 22.9 && mark === "📎", `after 23 h and a reload the note is ${kept.toFixed(1)} h old; after 25 h 📎 shows ${mark}`];
+  });
+
   // Plain HTTP: neither locks nor hashes. The tab that was reloaded knows, another doesn't, and the file starts over.
   await step("no locks", async () => {
     const tab = await chatTab(true);
@@ -551,7 +574,7 @@ try {
     const delivery = await arrived("Plain.bin");
     await settle();
     const left = await tab.evaluate(`Object.keys(sessionStorage).filter((key) => key.startsWith("c3-upload:")).length`);
-    return [isIntact(delivery) && offered === "" && left === 0, `⚠️ after the reload in the same tab, "${offered}" in another; ${delivery.files.length} file, ${delivery.missing} missing; intact`];
+    return [isIntact(delivery) && offered === "" && left === 0 && delivery.missing === 0, `⚠️ after the reload in the same tab, "${offered}" in another; ${delivery.files.length} file, ${delivery.missing} missing; intact`];
   });
 
   await step("chat box", async () => {

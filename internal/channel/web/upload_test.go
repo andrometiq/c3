@@ -433,6 +433,27 @@ func TestUploadRepeatedRegisterAnswersTheSame(t *testing.T) {
 	}
 }
 
+// On plain HTTP the page has no hash of a file's bytes, so the same file picked again after a reload looks new.
+func TestUploadFileStartedOverIsNotMissing(t *testing.T) {
+	u := newUploadTest(t, false)
+	content := testContent(2000)
+	cutOff := u.register(1, want("a.bin", content), want("b.bin", content))
+	u.piece(cutOff[0].ID, 0, content[:1200])
+	again := want("a.bin", content)
+	again.Fingerprint = want("", []byte("another")).Fingerprint
+	ticket := u.register(1, again)[0]
+	if ticket.ID == cutOff[0].ID || ticket.Offset != 0 {
+		t.Fatalf("picked again: %+v", ticket)
+	}
+	if _, err := os.Stat(u.c.uploads.filePath(cutOff[0].ID)); !os.IsNotExist(err) {
+		t.Fatalf("the cut-off bytes are still there: %v", err)
+	}
+	u.upload(ticket.ID, content)
+	if received, missing := u.done(1, ticket.ID); received != 1 || missing != 1 { // b.bin
+		t.Fatalf("%d received, %d missing, want 1 and 1", received, missing)
+	}
+}
+
 func TestUploadIdleSelectionDeliversWhatCameAndStaysResumable(t *testing.T) {
 	u := newUploadTest(t, false)
 	first, second := testContent(1000), testContent(2000)
