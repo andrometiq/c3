@@ -219,7 +219,7 @@ func TestAPollThatGuestsVotedInIsNotTheOperators(t *testing.T) {
 		t.Run(question, func(t *testing.T) {
 			server, chat, adapter := connectedChat(t)
 			in := message(9, "")
-			in.Kind, in.Event = c3types.InboundPollResult, &c3types.InboundEvent{PollResult: &c3types.PollResult{PollID: "p", Question: question, IsClosed: true}}
+			in.Kind, in.Event = c3types.InboundPollResult, &c3types.InboundEvent{PollResult: &c3types.PollResult{PollID: "p", Question: question, TotalVoters: 1, IsClosed: true}}
 			chat.push(in)
 			waitForTexts(t, server, 1)
 			m := adapter.members[threadID]

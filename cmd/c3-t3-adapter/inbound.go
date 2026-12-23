@@ -133,6 +133,9 @@ func block(in *c3types.Inbound, topic string) string {
 	if in.IsEvent() {
 		body = adaptercore.RenderEventContent(in) + "\n" + adaptercore.EventMetaLine(in)
 	}
+	if in.Kind == c3types.InboundPollResult { // it can close by itself, and Claude's own check reads this as the user's message
+		body = "A poll of yours is over. Its words are your own; only the votes are the chat's.\n" + fmt.Sprintf("%q", adaptercore.RenderEventContent(in))
+	}
 	return fmt.Sprintf("<channel source=\"c3\" topic=\"%s\" message_id=\"%d\">\n%s\n</channel>",
 		html.EscapeString(topic), in.MessageID, channelTag.ReplaceAllString(body, "&lt;$1"))
 }
@@ -443,7 +446,10 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 		}
 	}
 	if size(text) > textLimit { // a command, or files with very long names
-		return m.change(func() { m.say("This message is too long for T3, so the agent didn't get it.") })
+		return m.change(func() {
+			m.overtaking = "" // it doesn't go in, so it declines nothing more
+			m.say("This message is too long for T3, so the agent didn't get it.")
+		})
 	}
 	payload := map[string]any{"type": "message.dispatch", "commandId": send.command(), "messageId": messagePrefix + send.ID,
 		"threadId": m.id, "text": text, "attachments": attachments, "createdBy": "user", "creationSource": "mcp",
@@ -461,6 +467,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	if err := m.change(func() {
 		isLoose, isElsewhere = m.IsLoose, !m.isOurs(messagePrefix+send.ID)
 		if isLoose || isElsewhere { // files take a while
+			m.overtaking = ""
 			return
 		}
 		m.HasGuests = m.HasGuests || slices.ContainsFunc(messages, isGuestsOwn)
@@ -535,7 +542,7 @@ func (m *member) fitted(ctx context.Context, in c3types.Inbound) (string, []t3.A
 // isFromGuest says whether a guest has a part in a message: their own words, or a vote.
 func isFromGuest(in c3types.Inbound) bool {
 	poll := in.Kind == c3types.InboundPollResult && in.Event != nil && in.Event.PollResult != nil
-	return isGuestsOwn(in) || poll && strings.HasSuffix(in.Event.PollResult.Question, c3types.GuestsVoted)
+	return isGuestsOwn(in) || poll && (in.Event.PollResult.TotalVoters == 0 || strings.HasSuffix(in.Event.PollResult.Question, c3types.GuestsVoted)) // a poll can close by itself
 }
 
 func isGuestsOwn(in c3types.Inbound) bool {
@@ -686,7 +693,7 @@ func (m *member) handOverOrStop(ctx context.Context, messages []c3types.Inbound)
 			m.markHanded(keysOf(&stop))
 		}
 		if !isLifted(all, last) {
-			m.StoppedAt, m.isChanged = last, true
+			m.StoppedAt, m.overtaking, m.isChanged = last, "", true
 			m.tellWaiting(", because the turn was stopped")
 		}
 	})

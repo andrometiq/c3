@@ -896,6 +896,11 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 
+	if req.NotForGuests && b.isGuestChat(route) {
+		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: "this is a chat with guests", IsGuestChat: true})
+		return
+	}
+
 	// Register BEFORE the send so a human who taps before the sendMessage
 	// round-trip returns still finds a live ask to resolve. Phase 2 carries the
 	// multi / allow_skip flags + per-option selection state (sized to the option
@@ -968,7 +973,7 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 // nil route / channel error / send failure is logged and dropped with NO error
 // reply (CC simply keeps waiting in its TUI). The operator's tap later pushes an
 // OpPermissionVerdict (resolvePerm, worker.go).
-func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
+func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte) {
 	var req ipc.PermissionReq
 	if err := json.Unmarshal(raw, &req); err != nil {
 		log.Printf("perm: malformed permission_request: %v", err)
@@ -1087,6 +1092,9 @@ func (b *Broker) handlePermissionRequest(_ *ipc.Conn, stub *Stub, raw []byte) {
 		// Send failed — drop the pending so a never-shown keyboard can't be resolved.
 		b.Perms.deletePending(p)
 		log.Printf("perm DROP id=%s: send failed: %v", req.RequestID, err)
+		if req.Waits && conn != nil { // its host waits as long as it takes, so the adapter asks again
+			_ = conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: req.RequestID, Behavior: ipc.PermissionUnsent})
+		}
 		return
 	}
 	if p.cancelled.Load() {

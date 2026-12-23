@@ -1,0 +1,81 @@
+package broker
+
+import (
+	"encoding/json"
+	"errors"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Andrometiq/c3/internal/ipc"
+)
+
+// Nobody but the adapter can post an approval again, so it has to hear that the card isn't out. A question's does.
+func TestAnApprovalThatCannotBeSentIsTold(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	fc.sendReplyErr = errors.New("telegram: SendMessage: connection setup to 1.2.3.4 failed: refused")
+	b.handlePermissionRequest(stub.ConnValue().(*ipc.Conn), stub, []byte(`{"op":"permission_request","request_id":"req","tool_name":"Bash","preview":"make","waits":true}`))
+	if b.Perms.has("req") {
+		t.Fatal("the approval is registered")
+	}
+	select {
+	case raw := <-frames:
+		if !strings.Contains(string(raw), ipc.PermissionUnsent) {
+			t.Errorf("it hears %s", raw)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Error("the card was dropped and the adapter hears nothing")
+	}
+}
+
+// A paired group becomes a guest group while a session has it (`pair group <id> --guests`, and the owner's tap).
+func TestAQuestionNotForGuestsStaysOutOfAGroupThatBecameAGuestGroup(t *testing.T) {
+	b, ch := guestBroker(t)
+	client, server := net.Pipe()
+	t.Cleanup(func() { client.Close(); server.Close() })
+	heard := make(chan []byte, 8)
+	go func() {
+		conn := ipc.NewConn(client)
+		for {
+			raw, err := conn.ReadFrame()
+			if err != nil {
+				return
+			}
+			heard <- append([]byte{}, raw...)
+		}
+	}()
+	key := MakeRouteKey("telegram", guestTestGroup, ptrI64Val(281))
+	stub := &Stub{CLI: "t3", PID: 1, CWD: "/work", ConnID: 1, Conn: ipc.NewConn(server)}
+	b.Routes.Claim(key, stub)
+	stub.AddRoute(key)
+	askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "group", ChatID: guestTestGroup})
+	tapCard(t, b, ch, 0, guestTestOwner)
+	if !b.Mappings().IsGuestGroup(guestTestGroup) {
+		t.Fatal("no guest group")
+	}
+	before := len(ch.sendRepliesSnapshot())
+	b.handleAskRegister(ipc.NewConn(server), stub, []byte(`{"ask_id":"a","question":"Raise the price to?","options":["95,000"],"waits":true,"not_for_guests":true}`))
+	if sent := ch.sendRepliesSnapshot()[before:]; len(sent) > 0 {
+		t.Errorf("the guests read %q", sent[0].Text)
+	}
+	var answer struct {
+		OK          bool `json:"ok"`
+		IsGuestChat bool `json:"is_guest_chat"`
+	}
+	if err := json.Unmarshal(<-heard, &answer); err != nil || answer.OK || !answer.IsGuestChat {
+		t.Errorf("the adapter hears %+v (%v)", answer, err)
+	}
+}
+
+func TestAPromptWritesOutWhatTheChatWouldNotShow(t *testing.T) {
+	for command, want := range map[string]string{
+		"./check\u0333.sh\n\tls": "./check⟦U+0333⟧.sh\n\tls",
+		"a\u200bb\u202ec\x1b":    "a⟦U+200B⟧b⟦U+202E⟧c⟦U+001B⟧",
+		"echo வணக்கம் ⚠️":        "echo வணக்கம் ⚠️",
+	} {
+		if got := permPromptText("Bash", command); got != "🔐 Permission: Bash\n\n"+want {
+			t.Errorf("%+q is shown as %+q", command, got)
+		}
+	}
+}

@@ -32,7 +32,11 @@ broker's socket itself.
 A message goes into the turn at work, as it does when typed into T3, but a
 guest's waits for a turn of its own: it must not steer the owner's work or
 receive its answer. For the same reason nothing that began in one chat follows a
-thread to the next, and what somebody types in T3 is not answered to guests.
+thread to the next, except an approval or question that is still open, and what
+somebody types in T3 is not answered to guests.
+
+A yes counts only for the text on the card that was tapped, and nothing written
+before a question is its answer: both would be a word that nobody gave.
 
 ## D050: Everybody but the operators is a guest, and guests can only write
 

@@ -54,6 +54,7 @@ type (
 	// Request is what an agent waits for: an approval or an answer.
 	Request struct {
 		ID, Kind, Status, Decision string
+		CreatedAt                  string
 		ResponseCapability         struct {
 			Type, Reason     string // Reason: why it is not_resumable
 			SupportsFeedback bool

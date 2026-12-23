@@ -70,7 +70,7 @@ func (s served) Folder() (folder string) {
 func (s served) Turn() (isChat, isByOperator bool) {
 	s.m.locked(func() {
 		run := s.m.currentRun()
-		isChat, isByOperator = s.m.turnOf(run) != deskTurn, s.m.isPersonal(run)
+		isChat, isByOperator = s.m.turnOf(run) != deskTurn && !s.m.isPrivate(run), s.m.isPersonal(run)
 	})
 	return isChat, isByOperator
 }

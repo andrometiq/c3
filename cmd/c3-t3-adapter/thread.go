@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	messagePrefix = "c3:msg:"       // of the ids C3 gives its messages in T3
-	guestMark     = "guest:"        // follows it when a guest wrote one of them
-	answerPrefix  = "async-answer:" // T3's, of an answer that came after a restart
-	compact       = "/compact"
+	messagePrefix  = "c3:msg:"            // of the ids C3 gives its messages in T3
+	guestMark      = "guest:"             // follows it when a guest wrote one of them
+	answerPrefix   = "async-answer:"      // T3's, of an answer that came after a restart
+	feedbackPrefix = "approval-feedback:" // T3's, of what was said with a decline, at T3 or by C3
+	compact        = "/compact"
 
 	retryPatience  = 2 * time.Minute // how long T3 may try to reach the model before the chat is told
 	resumePatience = time.Minute     // and take to go on with a run that its restart cut off
@@ -193,7 +194,8 @@ func (c *conversation) holds(run string, isKind func(t3.Message) bool, seen map[
 
 // isTyped says whether somebody wrote a message in T3 itself.
 func isTyped(message t3.Message) bool {
-	return message.CreatedBy == "user" && !strings.HasPrefix(message.ID, messagePrefix) && !strings.HasPrefix(message.ID, answerPrefix)
+	return message.CreatedBy == "user" && !strings.HasPrefix(message.ID, messagePrefix) && !strings.HasPrefix(message.ID, answerPrefix) &&
+		!(strings.HasPrefix(message.ID, feedbackPrefix) && (message.Text == whyDenied || message.Text == whyOvertaken))
 }
 
 // isForeign says whether a message came from a chat that the thread had before.

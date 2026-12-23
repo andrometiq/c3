@@ -449,6 +449,10 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 	case ipc.OpAskRegister:
 		var ask ipc.AskRegisterReq
 		_ = json.Unmarshal(raw, &ask)
+		if ask.NotForGuests && b.isGuests {
+			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, IsGuestChat: true})
+			break
+		}
 		b.sent = append(b.sent, ask.Question+" "+fmt.Sprint(ask.Options))
 		if ask.Waits {
 			b.cards = append(b.cards, ask.AskID)
@@ -752,7 +756,8 @@ func TestSlashCommands(t *testing.T) {
 }
 
 func TestAnEmptyContextStartsWithTheNextMessageOnly(t *testing.T) {
-	server, chat, _ := connectedChat(t)
+	server, chat, adapter := connectedChat(t)
+	m := adapter.members[threadID]
 	chat.push(message(1, "/clear"))
 	waitForChat(t, chat, "Your next message starts with an empty context.")
 	for i, want := range []any{true, nil} {
@@ -761,6 +766,7 @@ func TestAnEmptyContextStartsWithTheNextMessageOnly(t *testing.T) {
 		if command := server.last(); command["freshContext"] != want || (command["deliveryIntent"] == nil) != (want == true) {
 			t.Errorf("message %d: %v", i+1, command)
 		}
+		eventually(t, "its turn", func() (isThere bool) { m.locked(func() { isThere = m.currentRun() != "" }); return isThere })
 	}
 }
 

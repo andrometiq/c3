@@ -226,6 +226,9 @@ type AskRegisterReq struct {
 
 	// Waits: see PermissionReq.Waits.
 	Waits bool `json:"waits,omitempty"`
+
+	// NotForGuests has a guest chat refuse the question, with IsGuestChat in the answer.
+	NotForGuests bool `json:"not_for_guests,omitempty"`
 }
 
 // AskSettledMsg is the adapter → broker report of how a question ended.
@@ -245,11 +248,12 @@ type AskSettledMsg struct {
 // keyboard, channel/send error) carried in Err so the tool call bails fast
 // instead of blocking the full answer timeout.
 type AskRegisteredMsg struct {
-	Op        Op     `json:"op"` // = OpAskRegistered
-	AskID     string `json:"ask_id"`
-	OK        bool   `json:"ok"`
-	Err       string `json:"err,omitempty"`
-	MessageID int64  `json:"message_id,omitempty"`
+	Op          Op     `json:"op"` // = OpAskRegistered
+	AskID       string `json:"ask_id"`
+	OK          bool   `json:"ok"`
+	Err         string `json:"err,omitempty"`
+	MessageID   int64  `json:"message_id,omitempty"`
+	IsGuestChat bool   `json:"is_guest_chat,omitempty"` // refused for AskRegisterReq.NotForGuests
 }
 
 // AskResultMsg is the broker → adapter UNSOLICITED push of a human's answer to a
@@ -305,6 +309,9 @@ type PermissionSettledMsg struct {
 	Outcome   string `json:"outcome"`
 	Reason    string `json:"reason,omitempty"`
 }
+
+// PermissionUnsent stands in a verdict's place when the card of a prompt that waits couldn't be sent.
+const PermissionUnsent = "unsent"
 
 // PermissionVerdictMsg is the broker → adapter UNSOLICITED push of a human's
 // Allow/Deny verdict for a previously-relayed permission_request. Behavior is the

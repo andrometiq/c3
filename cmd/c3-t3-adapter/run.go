@@ -366,7 +366,7 @@ func (m *member) noteChat(output *ipc.RouteRef) {
 	}
 	_ = m.change(func() {
 		if chat := ipc.RouteID(output.Channel, output.ChatID, output.TopicID); chat != m.Chat {
-			m.pushed, m.posted = nil, nil
+			m.pushed, m.posted, m.overtaking = nil, nil, ""
 			m.arrived(chat)
 		}
 	})
@@ -377,7 +377,7 @@ func (m *member) noteChat(output *ipc.RouteRef) {
 func (m *member) giveUp() {
 	m.session.SetRouteState(nil, nil)
 	m.caught.Store(m.asked.Load())
-	_ = m.change(func() { m.pushed, m.posted, m.IsLoose, m.isChanged = nil, nil, true, true }) // the broker keeps what it pushed, and closes the cards
+	_ = m.change(func() { m.pushed, m.posted, m.overtaking, m.IsLoose, m.isChanged = nil, nil, "", true, true }) // the broker keeps what it pushed, and closes the cards
 }
 
 // disconnect ends C3's part in a thread that is no more. Without the release the broker would hold its topic
@@ -448,6 +448,7 @@ func (m *member) take(update t3.Update) error {
 			return
 		}
 		m.isMuted = off[t3.Forwarding] != ""
+		m.noteEarlier(update)
 		m.apply(update, time.Now())
 		if m.isMuted {
 			m.tell("forwarding", version, "T3 is now "+version+", and this C3 can't tell which answers are for this chat. Read them in T3.")
@@ -465,6 +466,21 @@ func (m *member) take(update t3.Update) error {
 	wake(m.hasWork)
 	wake(m.hasNews)
 	return err
+}
+
+// noteEarlier notes what waits as a question comes: it was written before, so it is no answer to it.
+func (m *member) noteEarlier(update t3.Update) {
+	for _, event := range update.Events {
+		request, isRequest := event.Record.(*t3.Request)
+		if update.Snapshot || !isRequest || request.Kind != "user_input" || request.Status != "pending" || m.requests[request.ID].ID != "" {
+			continue
+		}
+		for _, push := range m.pushed {
+			for _, key := range keysOf(&push.Inbound) {
+				remember(&m.earlier, key)
+			}
+		}
+	}
 }
 
 func (m *member) noteDeleted() {

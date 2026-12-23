@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -661,6 +662,22 @@ func (b *Broker) sweepExpiredPerms() {
 	}
 }
 
+// visible writes out what a chat wouldn't show, so that a prompt never seems to name another command or file.
+// U+0333, U+033F and U+030A are marks that Telegram takes out of every text.
+func visible(text string) string {
+	var out strings.Builder
+	for _, r := range text {
+		isLost := strings.ContainsRune("\u0333\u033f\u030a\u2800", r) || unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point) ||
+			unicode.IsControl(r) && r != '\n' && r != '\t'
+		if isLost {
+			fmt.Fprintf(&out, "⟦U+%04X⟧", r)
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
+}
+
 // permPromptText renders the relayed prompt body: "🔐 Permission: <tool>" plus an
 // optional truncated input preview on its own line. Never carries a secret body —
 // the preview is the harness's already-truncated input_preview / description.
@@ -669,7 +686,7 @@ func permPromptText(tool, preview string) string {
 	if strings.TrimSpace(preview) == "" {
 		return head
 	}
-	return head + "\n\n" + preview
+	return head + "\n\n" + visible(preview)
 }
 
 // permOutcomeText renders the short per-tap toast answered back to the tapper's

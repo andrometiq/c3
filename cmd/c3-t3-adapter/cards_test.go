@@ -603,6 +603,44 @@ func TestAMessageWhileAnApprovalIsOpen(t *testing.T) {
 	}
 }
 
+// T3 may tell more of a command after the tap: the yes was for what the card showed.
+func TestATapCountsOnlyForWhatItsCardShowed(t *testing.T) {
+	server, chat, _ := chatting(t)
+	server.tell(asksFor("a", 10, "one")...)
+	expect(t, server, chat, []string{"run this command: one"}, []string{})
+	isNew := func() bool { return slices.Contains(chat.received(), "run this command: one; and two") }
+	server.before(func(isRepeat bool) error {
+		if !isRepeat {
+			server.add(asksFor("a", 10, "one; and two")...)
+		}
+		if !isNew() {
+			return t3.ErrDown // so it is given again
+		}
+		return nil
+	})
+	chat.tapOn(1, "allow")
+	eventually(t, "a card for the new text", isNew)
+	settle()
+	if got := server.answers(); len(got) != 0 {
+		t.Fatalf("T3 got %q for a command that no card showed at the tap", got)
+	}
+	chat.tapOn(2, "allow")
+	eventually(t, "the yes for the new text", func() bool { return slices.Equal(server.answers(), []string{"a accept"}) })
+}
+
+func TestAWrittenAnswerToTheFirstQuestionIsNotTheLast(t *testing.T) {
+	server, chat, _ := chatting(t)
+	server.tell(asks("a", 10, "["+color+","+name+"]")...)
+	expect(t, server, chat, []string{askedColor}, []string{})
+	chat.push(message(2, "teal"))
+	expect(t, server, chat, []string{askedColor, askedName}, []string{})
+	chat.push(message(3, "Heron"))
+	eventually(t, "both answers", func() bool { return len(server.answers()) == 1 })
+	if got := server.answers()[0]; !strings.Contains(got, "teal") || !strings.Contains(got, "Heron") {
+		t.Errorf("T3 got %q", got)
+	}
+}
+
 func TestCommandsThatDeclineNothing(t *testing.T) {
 	server, chat, _ := chatting(t)
 	server.tell(asksFor("a", 10, "one")...)
