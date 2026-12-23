@@ -125,11 +125,12 @@ func TestThreads_OfOneProcessKeepTheirTopicsApart(t *testing.T) {
 	}
 
 	// Each thread's reconnect takes back its own topic only.
+	before, _ := b.Routes.Holder(featureX)
 	connectThread(t, b, "two")
 	if got := holderThread(t, b, c3); got != "one" {
 		t.Fatalf("thread two's reconnect took thread one's topic: held by %q", got)
 	}
-	if holder, _ := b.Routes.Holder(featureX); holder.Thread != "two" || !holder.IsConnected() {
+	if holder, _ := b.Routes.Holder(featureX); holder == before || holder.Thread != "two" || !holder.IsConnected() {
 		t.Fatalf("thread two's reconnect did not take back its own topic: %+v", holder)
 	}
 	// A confirmed steal moves the topic between threads.

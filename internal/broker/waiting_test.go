@@ -595,3 +595,142 @@ func TestWaitingQuestion_ATapThatChangesNothingEditsNothing(t *testing.T) {
 	tapWaitingAsk(b, "ask:ask:done")
 	edits(3, "a double tap")
 }
+
+func TestWaitingPrompts_LeaveARestartItsTimeForTheOthers(t *testing.T) {
+	b, _, stub, _ := waitingSession(t)
+	postWaitingPerm(t, b, stub)
+	b.registerPerm(&pendingPerm{requestID: "ordinary", route: waitingRoute, owner: stub, messageID: 5})
+	begun := b.BeginControlledRestart()
+	ticks, done := make(chan time.Time), make(chan struct{})
+	go func() {
+		b.drainRequestsUntil(begun.Add(RestartPromptGrace), func() time.Time { return begun }, ticks)
+		close(done)
+	}()
+	for range 3 {
+		select {
+		case ticks <- begun:
+		case <-done:
+			t.Fatal("the waiting approval cut the ordinary one short")
+		}
+	}
+	if !b.Perms.has("req") || !b.Perms.has("ordinary") {
+		t.Fatal("an approval was closed before its time")
+	}
+	b.handlePermissionSettled(nil, stub, []byte(`{"request_id":"ordinary","outcome":"allow"}`))
+	select {
+	case ticks <- begun:
+		<-done
+	case <-done:
+	}
+	if b.Perms.has("req") {
+		t.Fatal("the restart left the waiting approval open")
+	}
+}
+
+func TestWaitingPrompts_TheirLastTextIsTheLastEdit(t *testing.T) {
+	for name, tc := range map[string]struct{ tap, settle func(b *Broker, stub *Stub) }{
+		"approval": {
+			func(b *Broker, _ *Stub) { tapWaitingPerm(b, "perm:allow:req") },
+			func(b *Broker, stub *Stub) {
+				b.handlePermissionSettled(nil, stub, []byte(`{"request_id":"req","outcome":"answered"}`))
+			},
+		},
+		"question": {
+			func(b *Broker, _ *Stub) { tapWaitingAsk(b, "ask:ask:0") },
+			func(b *Broker, stub *Stub) { b.handleAskSettled(stub, []byte(`{"ask_id":"ask","outcome":"answered"}`)) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, fc, stub, frames := waitingSession(t)
+			postWaitingPerm(t, b, stub)
+			postWaitingAsk(t, b, stub, frames, "")
+			settled := make(chan struct{})
+			fc.onEdit = func() { // "Sent" is on its way when the settle comes
+				go func() {
+					tc.settle(b, stub)
+					close(settled)
+				}()
+				select {
+				case <-settled:
+				case <-time.After(100 * time.Millisecond): // it waits for this edit
+				}
+			}
+			tc.tap(b, stub)
+			<-settled
+			if edits := fc.editCallsSnapshot(); len(edits) != 2 || !strings.Contains(edits[0].Text, "Sent") || !strings.Contains(edits[1].Text, "Answered in T3") {
+				t.Fatalf("the edits are %+v", edits)
+			}
+		})
+	}
+}
+
+func TestWaitingQuestion_AFastSettleIsNotOverwrittenBySent(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	postWaitingAsk(t, b, stub, frames, "")
+	p := b.Asks.m["ask"]
+	p.editMu.Lock() // holds up the edit that says "Sent"
+	tapped, settled := make(chan struct{}), make(chan struct{})
+	go func() {
+		tapWaitingAsk(b, "ask:ask:0")
+		close(tapped)
+	}()
+	restartFrame(t, frames)
+	go func() {
+		b.handleAskSettled(stub, []byte(`{"ask_id":"ask","outcome":"accepted"}`))
+		close(settled)
+	}()
+	eventually(t, func() bool { return !b.Asks.has("ask") })
+	p.editMu.Unlock()
+	<-tapped
+	<-settled
+	if edits := fc.editCallsSnapshot(); len(edits) != 1 || !strings.HasSuffix(edits[0].Text, "✅ A") {
+		t.Fatalf("the edits are %+v, want only the last text", edits)
+	}
+}
+
+func TestWaitingQuestion_AskedAgainAfterItsAnswerWasLost(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	postWaitingAsk(t, b, stub, frames, "")
+	tapWaitingAsk(b, "ask:ask:0")
+	restartFrame(t, frames)
+	postWaitingAsk(t, b, stub, frames, "")
+	if card := lastEdit(t, fc); !strings.Contains(card.Text, "Sent: A") || !strings.Contains(card.Text, "a new card follows") || len(card.Buttons) != 0 {
+		t.Fatalf("the old card says %q", card.Text)
+	}
+	tapWaitingAsk(b, "ask:ask:1")
+	if raw := string(restartFrame(t, frames)); !strings.Contains(raw, `"selected":["B"]`) {
+		t.Fatalf("the new card's tap sent %s", raw)
+	}
+}
+
+func TestWaitingQuestion_ATapBeforeItsCardIsKnownDoesNotCount(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	fc.onSendReply = func() {
+		tapWaitingAsk(b, "ask:ask:0")
+		b.resolveAsk(waitingRoute, &c3types.CallbackEvent{Data: "ask:ask:0"}) // from a channel that names no message
+	}
+	postWaitingAsk(t, b, stub, frames, "") // and its reply is the first frame
+	if p := b.Asks.m["ask"]; p == nil || p.sent != "" || len(fc.editCallsSnapshot()) != 0 {
+		t.Fatalf("the tap counted: %+v", p)
+	}
+}
+
+func TestWaitingQuestion_IsSettledOverItsConnection(t *testing.T) {
+	b, fc := restartBroker(t, nil)
+	peer := connectThread(t, b, "one")
+	recoverThread(t, peer, "one")
+	if got := attachThread(t, peer, ipc.AttachReq{Name: "c3"}); !got.OK {
+		t.Fatalf("attach: %+v", got)
+	}
+	if err := peer.WriteJSON(ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: "ask", Question: "Which?", Options: []string{"A"}, Waits: true}); err != nil {
+		t.Fatal(err)
+	}
+	readOp(t, peer, ipc.OpAskRegistered)
+	if err := peer.WriteJSON(ipc.AskSettledMsg{Op: ipc.OpAskSettled, AskID: "ask", Outcome: "chat"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return len(fc.editCallsSnapshot()) == 1 })
+	if card := lastEdit(t, fc); !strings.Contains(card.Text, "Answered by a message") || b.Asks.has("ask") {
+		t.Fatalf("the card says %q", card.Text)
+	}
+}

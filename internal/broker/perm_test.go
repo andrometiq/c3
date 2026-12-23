@@ -42,6 +42,7 @@ type permFakeChannel struct {
 	onCapabilities func()
 	onSendReply    func()
 	onAnswer       func()
+	onEdit         func() // before the edit reaches the card
 }
 
 func (f *permFakeChannel) Capabilities() c3types.Capabilities {
@@ -61,6 +62,14 @@ func (f *permFakeChannel) AnswerCallback(callbackID, text string, showAlert bool
 	defer f.ansMu.Unlock()
 	f.answers = append(f.answers, answeredCallback{callbackID, text, showAlert})
 	return nil
+}
+
+func (f *permFakeChannel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error) {
+	if hook := f.onEdit; hook != nil {
+		f.onEdit = nil
+		hook()
+	}
+	return f.fakeChannel.EditMessage(args)
 }
 
 func (f *permFakeChannel) SendReply(args c3types.ReplyArgs) (int64, error) {
