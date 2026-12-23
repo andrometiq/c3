@@ -581,6 +581,10 @@ func TestADrainPreviewOfAGuestsMessageHasNoTag(t *testing.T) {
 	if err != nil || !strings.Contains(res.FirstPreview, "&lt;b>hi") {
 		t.Fatalf("preview = %q, %v", res.FirstPreview, err)
 	}
+	moved := b.markGuest(drainPeekAll(t, b, drainDst())[0]) // in another chat it is the guest's still
+	if !strings.HasPrefix(moved.Text, benMark+"> ") || strings.Contains(moved.Text, "<b>") {
+		t.Errorf("moved to another topic it reads %q", moved.Text)
+	}
 }
 
 func TestAGuestsTooBigMessageLeavesNothingOfItsText(t *testing.T) {

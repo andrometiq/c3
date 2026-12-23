@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
@@ -220,16 +221,21 @@ func (f *fileSenders) record(in *c3types.Inbound) {
 // unknownFileSender stands for whoever sent a file C3 has forgotten.
 var unknownFileSender = c3types.Sender{Guest: "unknown"}
 
-// fileSender is who sent a file, for a transcript made again on key's route.
-// Where only operators write, a forgotten sender is nobody, as for C3's lines.
-func (b *Broker) fileSender(key RouteKey, fileID string) c3types.Sender {
+// fileSender is who sent a file, for a transcript made again. The route it is
+// made on says nothing: a guest's note from a group can be asked for from the
+// owner's chat. Only the form of the id tells the web chat's and the boards'
+// files, which operators alone send.
+func (b *Broker) fileSender(fileID string) c3types.Sender {
 	b.fileSenders.mu.Lock()
 	sender, isKnown := b.fileSenders.byID[fileID]
 	b.fileSenders.mu.Unlock()
-	if !isKnown && key.Channel == "telegram" && !b.Mappings().IsUserAllowed(key.ChatID) {
-		return unknownFileSender
+	if isKnown {
+		return sender
 	}
-	return sender
+	if isOperators, _ := b.mintedAttachment(RouteKey{Channel: channel.BoardChannelName}, fileID); isOperators { // takes the web chat's ids too
+		return c3types.Sender{}
+	}
+	return unknownFileSender
 }
 
 // markTranscript is markGuest for the bare transcript of a file.

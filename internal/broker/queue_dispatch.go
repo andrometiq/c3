@@ -344,7 +344,7 @@ func (b *Broker) handleRetranscribe(conn *ipc.Conn, stub *Stub, raw []byte) {
 	att := c3types.Attachment{Kind: "voice", FileID: req.FileID}
 	in := c3types.Inbound{
 		Channel: chanName, ChatID: chatID, TopicID: topicID, MessageID: req.MessageID,
-		Sender:      b.fileSender(manualRoute, req.FileID),
+		Sender:      b.fileSender(req.FileID),
 		Attachments: []c3types.Attachment{att}, Timestamp: time.Now(),
 	}
 	hook := make(chan voiceScheduleResult, 1)
