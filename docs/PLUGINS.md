@@ -354,7 +354,7 @@ provider.
 | returns a non-empty string | strips it, prints it to stdout, exits 0. Done — later providers don't run. |
 | returns `None` or an empty/whitespace string | logs the attempt to stderr, retries per `--retries` (default 1 retry), then moves to the next provider in the chain. |
 | raises | same as empty: logged with the exception type, retried, then falls through. |
-| every provider exhausted | nothing on stdout, exit 1 — the Go shim surfaces `[STT FAILED: empty]`. |
+| every provider exhausted | nothing on stdout, exit 1 — the Go shim surfaces `[STT FAILED: error — see …]`. |
 
 Nothing you write may go to **stdout** except by returning it; stdout is the transcript channel. Use stderr for diagnostics.
 

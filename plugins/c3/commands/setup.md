@@ -14,7 +14,7 @@ printf %s 'THE_TOKEN' | c3-broker setup token
 
 It validates the token via getMe and writes it to `~/.config/c3/mappings.json` (mode 0600). Tell the user the bot's @username it reports.
 
-**Step 2 — pair the user's account (discovers their user id — no id hunting).** Generate a fresh random 4-digit code — run `shuf -i 1000-9999 -n 1` (or equivalent); never invent, reuse, or copy an example code — and tell the user: open a DM with @<bot username>, press START, and send exactly that code. Then run, passing the generated code via `--code` (it blocks until the code arrives — give the command a timeout at least as long as `--timeout-sec`):
+**Step 2 — pair the user's account (discovers their user id — no id hunting).** Generate a fresh random 4-digit code — run `shuf -i 1000-9999 -n 1` (or any other way to pick four random digits; macOS has no `shuf`); never invent, reuse, or copy an example code — and tell the user: open a DM with @<bot username>, press START, and send exactly that code. Then run, passing the generated code via `--code` (it blocks until the code arrives — give the command a timeout at least as long as `--timeout-sec`):
 
 ```
 c3-broker setup pair dm --code <GENERATED_CODE> --timeout-sec 240

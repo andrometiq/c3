@@ -351,7 +351,7 @@ Walk the user through C3 setup one step at a time, skipping steps already comple
 
 1. **Inspect current state:** Run ` + "`c3-broker status`" + ` to see what is already configured.
 2. **Bot token (if missing):** Guide user through @BotFather (` + "`/newbot`" + ` + ` + "`/setprivacy`" + ` → Disable), then pipe the pasted token via stdin: ` + "`printf %s 'TOKEN' | c3-broker setup token`" + `.
-3. **Pair DM (if missing):** Generate a fresh random 4-digit code (` + "`shuf -i 1000-9999 -n 1`" + `), tell the user to send it to the bot in DM, and run ` + "`c3-broker setup pair dm --code <CODE> --timeout-sec 240`" + `.
+3. **Pair DM (if missing):** Generate a fresh random 4-digit code (` + "`shuf -i 1000-9999 -n 1`" + `, or any other way to pick four random digits), tell the user to send it to the bot in DM, and run ` + "`c3-broker setup pair dm --code <CODE> --timeout-sec 240`" + `.
 4. **Pair group with Topics (if missing):** Confirm Topics are enabled and bot is admin (Manage Topics, Send/Delete/Pin Messages), generate a fresh 4-digit code, have the user send it in the group from the account paired in step 3, as themselves, not as an anonymous admin, and run ` + "`c3-broker setup pair group --code <CODE> --name main --timeout-sec 240`" + `.
 5. **Voice transcription (optional):** Ask if they want STT keys configured (OpenRouter, Soniox, ElevenLabs, or Sarvam) and configure via ` + "`c3-broker`" + ` docs if desired.
 6. **Verify & attach:** Run ` + "`c3-broker install-agy`" + `, attach a topic via ` + "`/c3-attach`" + `, and run ` + "`c3-agy-adapter register`" + `.

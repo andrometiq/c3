@@ -205,7 +205,8 @@ Two things worth knowing up front, because they're easy to miss:
   coding CLI that holds tool access on your machine. Message content is trusted about as far
   as you trust the group. Approving a *tool call* is stricter — only a DM-paired operator's
   tap counts — but sending messages into the agent's context is group-wide. Pair a group
-  you'd hand a shell to.
+  you'd hand a shell to. People who are not operators are guests: C3 marks their messages as an
+  outside person's, and they can't give commands or approvals ([Guests](docs/USAGE.md#guests)).
 - **Your bot token is a password.** It lives in `~/.config/c3/mappings.json` (mode 0600) on
   your machine. Anyone holding it can read every message in that group and post as the bot.
 

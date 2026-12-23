@@ -119,39 +119,36 @@ C3 ships twelve Go binaries:
 verify it, and install the binaries plus their `plugins/c3/stt` and
 `plugins/c3-grok` runtime assets into a directory on your `PATH`. There is
 **no version to edit** — `releases/latest/download/` always resolves to the
-newest published release:
+newest published release.
+
+`SHA256SUMS` names every tarball of the release, so the block takes the file name
+from it, and checks only the one for your platform. If there is none, or the
+checksum is wrong, it installs nothing and says `STOP`. Copy the whole block: the
+programs alone are not enough, because Desktop, Grok, Antigravity and systemd
+need the `plugins` files beside them. The Codex launcher goes to
+`~/.local/libexec/c3`, off your `PATH`, for Step 5.
 
 ```bash
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=amd64; [ "$ARCH" = aarch64 ] && ARCH=arm64
 base="https://github.com/Andrometiq/c3/releases/latest/download"
-
-# SHA256SUMS has a fixed filename, so it downloads straight off `latest`. It
-# also lists every tarball in that release — which is where the versioned
-# tarball filename comes from. Nothing here needs editing at release time.
 curl -fsSL -O "$base/SHA256SUMS"
 pkg=$(grep -o "c3_[^ ]*_${OS}_${ARCH}\.tar\.gz" SHA256SUMS | head -1); pkg=${pkg%.tar.gz}
-[ -n "$pkg" ] || echo "STOP: no ${OS}/${ARCH} tarball in the latest release — build from source instead."
 curl -fsSL -O "$base/${pkg}.tar.gz"
-
-# Verify ONLY the tarball you downloaded. SHA256SUMS lists every platform, so
-# checking the whole file would report the five you don't have as failures.
 grep " ${pkg}.tar.gz$" SHA256SUMS > SHA256SUMS.this
-sha256sum -c SHA256SUMS.this || shasum -a 256 -c SHA256SUMS.this
-
-# The tarball unpacks into a ${pkg}/ directory — install the core binaries,
-# their runtime STT/Grok assets, and stage the optional Codex launcher off PATH
-# for Step 5. Do not copy only the binaries: Desktop, Grok, Antigravity, and
-# systemd do not receive Claude Code's plugin-root environment.
-tar xzf "${pkg}.tar.gz"
-mkdir -p ~/.local/bin/plugins/c3/stt ~/.local/bin/plugins/c3-grok ~/.local/libexec/c3
-for b in c3-broker c3-claude-adapter c3-codex-adapter c3-grok-adapter \
-         c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-t3-adapter c3-desktop-adapter claude-shim migrate-legacy; do
-  install -m 0755 "${pkg}/${b}" ~/.local/bin/
-done
-cp -R "${pkg}/plugins/c3/stt/." ~/.local/bin/plugins/c3/stt/
-cp -R "${pkg}/plugins/c3-grok/." ~/.local/bin/plugins/c3-grok/
-install -m 0755 "${pkg}/codex" ~/.local/libexec/c3/codex
+if [ -n "$pkg" ] && { sha256sum -c SHA256SUMS.this || shasum -a 256 -c SHA256SUMS.this; }; then
+  tar xzf "${pkg}.tar.gz"
+  mkdir -p ~/.local/bin/plugins/c3/stt ~/.local/bin/plugins/c3-grok ~/.local/libexec/c3
+  for b in c3-broker c3-claude-adapter c3-codex-adapter c3-grok-adapter \
+           c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-t3-adapter c3-desktop-adapter claude-shim migrate-legacy; do
+    install -m 0755 "${pkg}/${b}" ~/.local/bin/
+  done
+  cp -R "${pkg}/plugins/c3/stt/." ~/.local/bin/plugins/c3/stt/
+  cp -R "${pkg}/plugins/c3-grok/." ~/.local/bin/plugins/c3-grok/
+  install -m 0755 "${pkg}/codex" ~/.local/libexec/c3/codex
+else
+  echo "STOP: no tarball for ${OS}/${ARCH}, or its checksum does not match. Nothing was installed."
+fi
 ```
 
 **If the first `curl` 404s, there is no published release to install** — either
@@ -384,9 +381,9 @@ step 4) in some project directory:
 attach
 ```
 
-The agent should respond with a proposal: "I'd create a topic '<dirname>' in group 'main'. Confirm?"
+The agent shows a list of topics; the first line offers to create one for this folder. Pick it.
 
-Confirm. The topic appears in your Telegram supergroup. Send a message into it from your phone. It should appear in the CLI as a `<channel>` block. Reply via the agent's `reply` tool. The reply lands in the topic.
+The topic appears in your Telegram supergroup. Send a message into it from your phone. It should appear in the CLI as a `<channel>` block. Reply via the agent's `reply` tool. The reply lands in the topic.
 
 If voice messages are working: send a voice note from your phone. After a couple of seconds it should arrive in the CLI as `[Transcribed voice]: <text>`. STT can take 1-3 seconds depending on length.
 
@@ -509,36 +506,47 @@ For the Codex side, re-run `c3-broker install-codex-shim` after updating the bin
 
 ## Uninstalling
 
+In Claude Code, run `/plugin uninstall c3@c3`. Then close your C3 sessions; the rest is for a shell.
+
+**1. Undo what you turned on.** Run only the lines you need: the first if you installed the `claude` wrapper (Step 4.5), the second if you turned T3 Code on (it revokes C3's key to T3).
+
+```bash
+c3-broker uninstall-claude-shim
+c3-broker t3 off
 ```
-/plugin uninstall c3@c3                          # removes the plugin from Claude Code
-c3-broker uninstall-claude-shim                 # only if you installed the optional wrapper; see Step 4.5
-c3-broker t3 off                                 # only if you turned T3 support on; revokes C3's key to T3
-pkill c3-broker                                  # stop the daemon
-rm ~/.local/bin/codex 2>/dev/null                # restore your real codex (if you'd installed the shim)
-rm ~/.local/libexec/c3/codex 2>/dev/null         # remove the off-PATH staged launcher
-find ~/.nvm/versions/node -name codex -type l -delete 2>/dev/null   # remove NVM-side symlinks (CAUTION: only if they pointed at the C3 launcher)
-for d in "$XDG_RUNTIME_DIR" "/run/user/$UID" "/tmp/c3-$UID"; do [ -d "$d" ] && rm -f "$d/c3.sock" "$d/c3-broker.pid" "$d/c3-broker.caps"; done   # broker scratch files
-rm -f "/tmp/c3-codex-app-server-$UID.json"       # codex launcher scratch (per-uid path)
-rm -rf ~/.config/c3                              # CONFIG; remove only if you don't want to keep mappings/topics
-# binaries — remove them from wherever you installed them. The prebuilt path
-# (Step 2) puts them in ~/.local/bin; `go install` puts them in $GOBIN, which is
-# UNSET by default and then falls back to $(go env GOPATH)/bin.
+
+If you ran `c3-broker install-codex-shim`, `codex` in `~/.local/bin` and in every nvm version starts C3's launcher. These lines remove it there. `find` deletes every `codex` link under nvm, so check first that they do point at the launcher. If `codex` is gone afterwards, install Codex again.
+
+```bash
+rm -f ~/.local/bin/codex ~/.local/bin/c3-codex
+find ~/.nvm/versions/node -name codex -type l -delete
+```
+
+**2. Stop the broker and remove the programs.** Step 2 put them in `~/.local/bin`, with their files in `plugins/` there and the Codex launcher in `~/.local/libexec/c3`; `go install` puts them in `$GOBIN`, or in `$(go env GOPATH)/bin` when that is unset. The block looks in both. It leaves a `codex` in the Go folder alone: delete that yourself if it is C3's launcher.
+
+```bash
+pkill c3-broker
+for d in "$XDG_RUNTIME_DIR" "/run/user/$UID" "/tmp/c3-$UID"; do [ -d "$d" ] && rm -f "$d/c3.sock" "$d/c3-broker.pid" "$d/c3-broker.caps"; done
+find /tmp/ -maxdepth 1 -name "c3-codex-app-server-$UID-*" -delete
 bindir="$(go env GOBIN)"; [ -n "$bindir" ] || bindir="$(go env GOPATH)/bin"
 for d in "$HOME/.local/bin" "$bindir"; do
   [ -d "$d" ] || continue
   rm -f "$d"/c3-broker "$d"/c3-claude-adapter "$d"/c3-codex-adapter \
         "$d"/c3-grok-adapter "$d"/c3-agy-adapter "$d"/c3-cursor-adapter "$d"/c3-dcode-adapter "$d"/c3-t3-adapter "$d"/c3-desktop-adapter \
         "$d"/claude-shim "$d"/migrate-legacy
-  # "$d"/codex is C3's launcher shim shadowing your real codex — the line above
-  # already restores it for ~/.local/bin; delete it here only if you installed
-  # the shim into $bindir as well.
 done
+rm -f ~/.local/libexec/c3/codex ~/.local/libexec/c3/codex-launcher
+rm -rf ~/.local/bin/plugins/c3 ~/.local/bin/plugins/c3-grok
 ```
 
-Optionally also remove the source clone (`rm -rf ~/.local/share/c3` or
-wherever you cloned in step 1).
+**3. Your data.** Nothing above touches it. Keep it if you may install C3 again; what you delete is gone for good:
 
-The `~/.config/c3/mappings.json` lives outside both plugins; uninstalling the plugins doesn't touch it. Decide separately whether to keep it (you might reinstall later).
+- `rm -rf ~/.config/c3`: the bot token, who is paired, your topics and which folder uses which.
+- `rm -rf ~/.local/state/c3`: messages no session has read yet, web sign-ins and the web chat, boards, files sent through upload links, and the logs.
+- `rm -rf ~/.cache/c3`: attachments that sessions downloaded.
+- `rm -f ~/.claude/stt.env ~/.claude/tts.env`: the API keys for voice. Make sure you have them elsewhere, or revoke them at the provider.
+- `rm -rf ~/.claude/channels/telegram/inbox`: recordings of your last voice notes. Leave it if another Telegram plugin of Claude Code uses that folder too.
+- `rm -rf ~/.local/share/c3`: the source clone, if you made one there, with any changes of yours, or the voice files C3 put there itself.
 
 ## Troubleshooting first-install issues
 

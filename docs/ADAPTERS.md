@@ -231,9 +231,9 @@ The only way a session claims a route. See the attach parser and proposal flow i
 | field | type | notes |
 |---|---|---|
 | `cwd`? | string | resolved-absolute. |
-| `expr`? | string | freeform: the raw user-supplied string, parsed broker-side. `""` = bare attach (own-session resume / picker; never a silent cwd claim); `"dm"` = the DM; `"web"` / `"telegram"` = channel selector; `"+<selector>"` (including `"+board:<name>"`) = add route and make it output; `"<int>"` = topic id; `"create <name>"` or `"-y <name>"` = create; anything else = a name. Lets a slash-command wrapper be a one-liner. |
+| `expr`? | string | freeform: the raw user-supplied string, parsed broker-side. `""` = bare attach (own-session resume / picker; never a silent cwd claim); `"dm"` = the DM; `"web"` / `"telegram"` = channel selector; `"+<selector>"` = add the route and make it output; `"+board:<name>"` = add a board, which becomes output only when nothing else is held; `"<int>"` = topic id; `"create <name>"` or `"-y <name>"` = create; anything else = a name. Lets a slash-command wrapper be a one-liner. |
 | `name`? / `target`? / `topic_id`? / `group`? / `channel`? | string / string / int64 / string / string | structured alternative to `expr`. `target` is `"dm"`. |
-| `add`? | bool | keep existing held routes and make the newly claimed route output. Absent or false switches and releases other routes. |
+| `add`? | bool | keep the held routes and make the new one output (a board only when nothing else is held). Absent or false switches: every other route but the boards is released. |
 | `create`? | bool | confirm a creation proposal. |
 | `steal`? | bool | evict a live holder. Only ever set after the user confirms a `force_steal` proposal — never silently. |
 | `replay`? | bool | set true when re-sending after a reconnect. Suppresses the on-attach welcome message so a broker bounce doesn't look like a user action. Refused for a route that another session took from yours; an attach without it gets the route again once it is free. |

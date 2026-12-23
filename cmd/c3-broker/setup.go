@@ -1863,7 +1863,7 @@ func promptSTTSetup(r *bufio.Reader) (bool, error) {
 	fmt.Print("Set up STT? [Y/n]: ")
 	yes := readBoolDefault(r, true)
 	if !yes {
-		fmt.Println("Skipping STT setup. Voice messages will surface as `[STT FAILED: empty]` until you add at least one provider key.")
+		fmt.Println("Skipping STT setup. Voice messages will surface as `[STT FAILED: ...]` until you add at least one provider key.")
 		return false, nil
 	}
 

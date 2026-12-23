@@ -32,9 +32,12 @@ You also need a configured `~/.config/c3/mappings.json` (bot token, allowlist). 
 
 ### Option A — the installer (recommended)
 
-Quit any running C3 broker/CLI session first. The installer takes the broker's
-singleton lock while it updates `mappings.json`, so a live broker cannot save a
-route/session change over the handler path it just recorded.
+Setup left the broker running, and this command refuses while it runs. Close open
+C3 sessions and stop it first: `pkill -x c3-broker` on Linux and macOS,
+`taskkill /IM c3-broker.exe /F` on Windows. Claude Desktop starts it again.
+(The installer takes the broker's singleton lock while it updates
+`mappings.json`, so a live broker cannot save a route/session change over the
+handler path it just recorded.)
 
 ```
 c3-broker install-desktop

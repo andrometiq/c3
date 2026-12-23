@@ -147,6 +147,18 @@ func TestSearchEndsWhenTheAppServerIsGone(t *testing.T) {
 	}
 }
 
+// A busy machine can be too slow to answer the dial: that is not a Codex that is
+// gone, so the search goes on until its own time is up.
+func TestDialTimeoutDoesNotEndTheSearch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	server := &scriptedAppServer{lists: [][]any{{ownThread}}, adapters: map[string]string{ownThread: markedVersion}}
+	got, err := resolveCodexThreadID(ctx, codexForwardConfig{WSURL: server.start(t), Timeout: time.Nanosecond}) // no dial is that fast
+	if got != "" || !errors.Is(err, errCodexThreadNotFound) || ctx.Err() == nil {
+		t.Fatalf("named thread %q, %v, context %v", got, err, ctx.Err())
+	}
+}
+
 // Before 0.159 Codex ignores serverName, so the question could start every
 // configured MCP server again: such a Codex must never be asked.
 func TestCodexTooOldToNameAnAdapterIsNotAsked(t *testing.T) {

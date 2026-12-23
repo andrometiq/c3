@@ -775,8 +775,8 @@ func TestPersistMapping_RefinesToProjectSubdirectory(t *testing.T) {
 	// default mappings.
 	root := t.TempDir()
 	c3 := filepath.Join(root, "c3")
-	sthapati := filepath.Join(root, "sthapati")
-	for _, d := range []string{c3, sthapati} {
+	garden := filepath.Join(root, "garden")
+	for _, d := range []string{c3, garden} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -790,14 +790,14 @@ func TestPersistMapping_RefinesToProjectSubdirectory(t *testing.T) {
 	// First attach: c3.
 	stub := &Stub{CLI: "claude", PID: 1, CWD: root}
 	b.persistMapping(stub, "telegram", -100, 914, "c3", "main")
-	// Second attach: sthapati (same launch root).
-	b.persistMapping(stub, "telegram", -100, 207, "sthapati", "main")
+	// Second attach: garden (same launch root).
+	b.persistMapping(stub, "telegram", -100, 207, "garden", "main")
 
 	if got, ok := b.Mappings().LookupByCwd(c3); !ok || got.TopicID != 914 {
 		t.Errorf("expected %s → topic 914, got %+v (ok=%v)", c3, got, ok)
 	}
-	if got, ok := b.Mappings().LookupByCwd(sthapati); !ok || got.TopicID != 207 {
-		t.Errorf("expected %s → topic 207, got %+v (ok=%v)", sthapati, got, ok)
+	if got, ok := b.Mappings().LookupByCwd(garden); !ok || got.TopicID != 207 {
+		t.Errorf("expected %s → topic 207, got %+v (ok=%v)", garden, got, ok)
 	}
 	if _, ok := b.Mappings().LookupByCwd(root); ok {
 		t.Errorf("expected NO mapping at launch root %s, but one was persisted (silent-rebind bug back?)", root)

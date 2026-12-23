@@ -244,3 +244,24 @@ func TestRenderPromotionSchedulesLatestNotice(t *testing.T) {
 		t.Fatalf("promotion notice: %+v", replies)
 	}
 }
+
+// A worker that is ending refuses the notice's recount until it is gone and the
+// next one takes its place. The message is held all the same, so the notice waits.
+func TestHeldNoticeOutlastsAnEndingWorker(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	fc := &fakeChannel{}
+	b := brokerWithChannel(t, mfWithTelegram(), fc)
+	defer b.Shutdown()
+	ending := &RouteWorker{key: MakeRouteKey("telegram", -100, nil), broker: b, stopped: true, done: make(chan struct{})}
+	b.Workers.mu.Lock()
+	b.Workers.workers[ending.key] = ending
+	b.Workers.mu.Unlock()
+	negotiatedAppend(t, ending, 1, "hello")
+
+	b.evaluateNotices(ending.key, true)
+	time.Sleep(100 * time.Millisecond) // the notice meets the ending worker
+	close(ending.done)
+	if replies := waitNoticeReplies(t, fc, 1); !strings.Contains(replies[0].Text, "Held —") {
+		t.Fatalf("replies = %+v", replies)
+	}
+}

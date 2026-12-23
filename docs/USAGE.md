@@ -371,7 +371,7 @@ If Claude Code blocks the retry without firing `PermissionDenied`, C3 can't see 
 
 ## Guests
 
-Who may do what is read from `mappings.json` for every message:
+Who may do what is in `mappings.json`. The broker reads it when it starts and on `/c3:reload-config`:
 
 - **Operators** are the user ids on `allowlist.users`, you among them. They can do everything.
 - **Guests** are everybody else who writes in a paired group, and the people named under `guests`. They can write messages, voice notes and files, and nothing more. Commands get silence, a tap is answered "Only the owner can answer this", and reactions are dropped. Pairing never makes a guest an operator.
@@ -410,18 +410,18 @@ If you lose your Telegram account, nobody can answer those cards. Edit `mappings
 
 ## Editing mappings.json by hand
 
-Nothing stops you. Mode 600, JSON, atomically rewritten by the broker — but if you `vim` it while the broker is running and save, the broker's next read will pick up the change. Common edits:
+You can, but the running broker doesn't notice. Run `/c3:reload-config` (or `c3-broker reload-config`) right after you save: until then the old settings count, also for somebody you took off `allowlist.users`, and the next attach writes them over your edit. Common edits:
 
 - Rename a topic locally (without renaming on Telegram). Changes the `name` field; routing keeps working because `topic_id` is the source of truth.
 - Migrate a mapping to a new cwd (e.g. you renamed a project directory). Move the entry's key.
-- Add a group. Insert under `channels.telegram.groups`; reload the broker (or restart your next session).
+- Add a group. Insert it under `channels.telegram.groups`.
 - Remove a stale mapping. Just delete the cwd's entry.
 
-If you bork the file structurally (invalid JSON), the broker refuses to start and prints the parse error. Restore from your backup or fix the syntax.
+If the file is not valid, a reload keeps the old settings and says so only in `broker.log`; `c3-broker validate` shows the error. A broker that starts on such a file uses `mappings.json.bak`, the version before, and warns in the log. Without a usable backup it doesn't start.
 
 ## Deleting a topic
 
-C3 doesn't auto-delete. From your phone (Telegram), long-press the topic in the group's topic list and pick "Delete topic". Then in `mappings.json`, remove the topic from `channels.telegram.topics` and any cwd mappings that pointed at it. Or run the broker's cleanup tool if it exists by the time you read this.
+C3 doesn't auto-delete. From your phone (Telegram), long-press the topic in the group's topic list and pick "Delete topic". Then in `mappings.json`, remove the topic from `channels.telegram.topics` and any cwd mappings that pointed at it, and run `/c3:reload-config`. Or run the broker's cleanup tool if it exists by the time you read this.
 
 ## When things go wrong
 

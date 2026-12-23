@@ -16,10 +16,10 @@ broker-liveness the status line reads.
 ```bash
 mkdir -p ~/.config/systemd/user
 cp docs/systemd/c3-broker.service ~/.config/systemd/user/
-# If your GOBIN isn't ~/go/bin, edit ExecStart= first (go env GOBIN GOPATH).
+# If your GOBIN is not ~/go/bin, edit ExecStart= first (go env GOBIN GOPATH).
 systemctl --user daemon-reload
 systemctl --user enable --now c3-broker.service
-# Survive logout (so the broker runs even when you're not logged in):
+# Survive logout (so the broker runs even when you are not logged in):
 loginctl enable-linger "$USER"
 ```
 

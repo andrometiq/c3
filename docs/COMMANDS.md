@@ -22,19 +22,19 @@ support.
 | `build`         | core `go install` package set (shell) | pure shell | Rebuild C3's eleven core binaries; the PATH-shadowing Codex launcher remains opt-in. |
 | `update`        | `c3-broker update [--check]` (CLI) | pure shell    | Checks the latest GitHub release, verifies checksums, replaces the binaries, refreshes an installed Antigravity plugin, and bounces the running broker. |
 | `setup`         | `c3-broker setup …` (CLI)         | agent-guided / interactive | Configure C3. Primary path: the `/c3:setup` slash command drives the phased subcommands one step at a time — `setup token` (validate via getMe + record), `setup pair dm` / `setup pair group` (code-based id discovery: a 4-digit code sent in Telegram discovers the user id / group chat id — no id hunting; once there are operators, `setup pair dm` takes nobody new; a group's code counts only from an operator), `setup stt`, `setup finish` (host integrations + broker restart). Bare `c3-broker setup` is the full interactive TTY flow (fallback for a plain terminal). Writes mappings.json (mode 0600). |
-| `reload-config` | `c3-broker reload-config` (CLI)    | pure shell    | Signal the broker to re-read mappings.json. Non-disruptive — no process restart, in-memory pointer swap, live claims preserved. For binary updates, restart Claude Code instead. |
+| `reload-config` | `c3-broker reload-config` (CLI)    | pure shell    | Signal the broker to re-read mappings.json. Non-disruptive — no process restart, in-memory pointer swap, live claims preserved. For binary updates, run `c3-broker restart`. |
 | `pair`          | `c3-broker pair …` (CLI)          | pure shell    | Arm a Telegram pairing window. A 4-digit code sent from Telegram allowlists the DM `user_id` (`pair dm`) or a group `chat_id` (`pair group <chat_id>`). Only the first operator, who becomes the owner, gets a code from `pair dm`. After that it asks the owner on Telegram, and the code shows on that card, because it makes a full operator. A group's code counts only from an operator, sent as yourself, not as an anonymous admin, so the private chat is paired first. `pair group <chat_id> --guests` makes a [guest group](USAGE.md#a-group-for-guests); for a group that is paired already it asks the owner on Telegram instead of giving a code. |
 | `guest`         | `c3-broker guest …` (CLI)         | pure shell    | People who may write to a session and nothing more: `guest add <name>` (asks the owner on Telegram; the code then shows on that card), `guest list`, `guest remove <name or chat_id>`. See [Guests](USAGE.md#guests). |
 | `t3`            | `c3-broker t3 on\|off\|status` (CLI) | pure shell | Linux only. `on` lets chat topics connect to threads of T3 Code: C3 gets a 30-day key to your T3, and T3's settings get C3's tools. `off` revokes the key and takes C3's entries out again. `status` shows the adapter, T3 and the key. See [T3 Code](USAGE.md#t3-code). |
 | `ping`          | `c3-broker ping` (CLI)            | pure shell    | Send a one-shot "this is me" message to the attached topic, identifying which CLI session currently owns it. Run in each candidate tab to find the owner before force-stealing. |
 | `sessions`      | `c3-broker sessions` (CLI)        | pure shell    | List every live session the broker tracks — CWD, all held routes (output first), and a "you are here" marker for the calling terminal. |
-| `attach`        | `attach(expr=…, add=…)` (MCP tool) | LLM dispatch | Attach this session to a Telegram DM/topic or web. A bare target switches; `+X` / `add=true` keeps prior routes and makes X output. |
+| `attach`        | `attach(expr=…, add=…)` (MCP tool) | LLM dispatch | Attach this session to a Telegram DM/topic or web. A bare target switches (boards stay held); `+X` / `add=true` keeps prior routes and makes X output, unless X is a board and another route is held. |
 | `on-the-go`     | `attach(expr="+web")` + output-mode protocol | LLM dispatch | Add web while keeping the Telegram topic held, make web output, and announce Drive mode plus the laptop permission/`ask` boundary. Claude command: `/c3:on-the-go`. |
 | `off-the-go`    | `detach(target="web")` + output-mode protocol | LLM dispatch | Release only web; the still-held Telegram route becomes output, then announce Telegram mode. Claude command: `/c3:off-the-go`. |
 | `output`        | `output(target=…)` (MCP tool)     | LLM dispatch  | Make one currently held route the output route without changing the held set. Claude command: `/c3:output`. |
 | `detach`        | `detach(target=…)` (MCP tool)     | LLM dispatch  | Bare releases ALL held routes; optional `target` releases one held channel/topic route. |
 | `fetch-queue`   | `fetch_queue(limit=…, channel=…)` (MCP tool) + `fetch-queue` (MCP prompt on Desktop/Cursor) | LLM dispatch / prompt inject | Drain held inbound across this session's routes (output first), or select one held route with `channel`; optional count fetches the oldest N. Claude: `/c3:fetch-queue` and short alias `/c3:fetch`. Desktop: `/fetch-queue` MCP prompt. Cursor: MCP prompt `fetch-queue` plus `~/.cursor/commands/{fetch,c3-fetch}.md` from `install-cursor`. dcode: `/skill:c3-fetch` user skill from `install-dcode`. |
-| `release`       | `c3-broker release <cwd>` (CLI)   | pure shell    | **Stubbed in v1** — intended to drop a route claim by cwd without restarting the broker; returns 'not yet implemented' today; workaround is `/exit` the holding session. |
+| `release`       | `c3-broker release <cwd>` (CLI)   | pure shell    | **Stubbed in v1** — intended to drop a route claim by cwd without restarting the broker; today it only prints what to do instead, for example `/exit` the holding session. |
 
 ## MCP tools (agent-invoked)
 
@@ -64,7 +64,7 @@ Typed directly in Telegram, not agent tools. The channel intercepts them
 broker answers directly — a bot command is never queued or routed to an
 agent. All of them are for **operators** (user ids on `allowlist.users`) only:
 any text from a [guest](USAGE.md#guests) that starts with `/`, a command C3
-doesn't know included, gets silence and doesn't reach the agent. Registered via `setMyCommands` so they autocomplete in Telegram's `/`
+doesn't know included, gets silence and doesn't reach the agent. All but `/t3` are registered via `setMyCommands` so they autocomplete in Telegram's `/`
 menu (menu hint only). Commands inside media captions are **not** intercepted
 (the attachment would be swallowed); command-in-caption is unsupported in v0.1.
 
@@ -87,7 +87,7 @@ Grammar (shared by `<q>`, `<src>`, `<t>`):
   pending) · `N-M` / `N..M` / `N to M` (inclusive ordinals, **1 = oldest**; an
   explicit range past the queue rejects with the actual count).
 - **Target split**: the target is everything after the *last unquoted* ` to `.
-  When the whole tail already reads as a complete selector (`/drain genie 6 to
+  When the whole tail already reads as a complete selector (`/drain shop 6 to
   10`), it is the **range** and the target defaults — combine a range with a
   target as `6-10 to <t>`.
 - **Scoping**: typed in a group, names and serials resolve only within that
@@ -126,7 +126,8 @@ through this expr. An existing topic whose name starts `board:` still attaches b
 `+web` / `+c3` add that route to the held set and make it output. The
 structured equivalent is `add=true`. Without `+` or `add=true`, an explicit
 target keeps the established SWITCH behavior: the new route is claimed and
-the session's other routes are released.
+the session's other routes are released, except boards. A board added with
+`+board:<name>` becomes output only when nothing else is held.
 
 Because the two exact tokens are selectors, a Telegram topic literally named
 `web` or `telegram` must be selected with the structured `name="web"` /

@@ -70,44 +70,40 @@ Windows-specific steps and caveats.)
 
 **Prebuilt (default — Linux / macOS).** Download, verify, and install into
 `~/.local/bin`. **No version is hardcoded** — `releases/latest/download/`
-always resolves to the newest published release, so this block cannot go stale:
+always resolves to the newest published release, so this block cannot go stale.
+
+`SHA256SUMS` names every tarball of the release, so the block takes the file name
+from it, and checks only the one for this platform. If it prints `STOP`, there is
+no tarball for this platform or its checksum is wrong, and nothing was installed:
+for a missing tarball use the from-source path below, for a wrong checksum tell
+the user and don't install that file by hand.
+
+`codex` is deliberately not installed on `PATH`. It is C3's Codex *launcher*, and
+there it would shadow the user's real `codex` (this guide puts `~/.local/bin`
+first on `PATH`), also for someone who never asked for Codex support. §5 installs
+it, and only if the user wants Codex integration.
 
 ```bash
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=amd64; [ "$ARCH" = aarch64 ] && ARCH=arm64
 base="https://github.com/Andrometiq/c3/releases/latest/download"
-
-# SHA256SUMS has a fixed filename, so it downloads straight off `latest`. It
-# also lists every tarball in that release — which is where the versioned
-# tarball filename comes from. Nothing here needs editing at release time.
 curl -fsSL -O "$base/SHA256SUMS"
 pkg=$(grep -o "c3_[^ ]*_${OS}_${ARCH}\.tar\.gz" SHA256SUMS | head -1); pkg=${pkg%.tar.gz}
-# If pkg is empty there is no tarball for this platform: STOP HERE, skip the rest
-# of this block, and use the from-source path below instead.
-[ -n "$pkg" ] || echo "STOP: no ${OS}/${ARCH} tarball in the latest release — use the from-source path below."
 curl -fsSL -O "$base/${pkg}.tar.gz"
-
-# Verify ONLY the tarball you downloaded. SHA256SUMS lists every platform, so
-# checking the whole file would report the five you don't have as failures.
 grep " ${pkg}.tar.gz$" SHA256SUMS > SHA256SUMS.this
-sha256sum -c SHA256SUMS.this || shasum -a 256 -c SHA256SUMS.this
-
-# The tarball unpacks into a ${pkg}/ directory — install the core binaries and
-# their STT/Grok runtime assets. Stage the optional Codex launcher OFF PATH for
-# §5.
-# NOTE: `codex` is deliberately NOT installed here. It is C3's Codex *launcher*,
-# and installing it onto PATH would SHADOW the user's real `codex` (this guide
-# puts ~/.local/bin FIRST on PATH) for someone who never asked for Codex support.
-# §5 installs it, and only if the user wants Codex integration.
-tar xzf "${pkg}.tar.gz"
-mkdir -p ~/.local/bin/plugins/c3/stt ~/.local/bin/plugins/c3-grok ~/.local/libexec/c3
-for b in c3-broker c3-claude-adapter c3-codex-adapter c3-grok-adapter \
-         c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-t3-adapter c3-desktop-adapter claude-shim migrate-legacy; do
-  install -m 0755 "${pkg}/${b}" ~/.local/bin/
-done
-cp -R "${pkg}/plugins/c3/stt/." ~/.local/bin/plugins/c3/stt/
-cp -R "${pkg}/plugins/c3-grok/." ~/.local/bin/plugins/c3-grok/
-install -m 0755 "${pkg}/codex" ~/.local/libexec/c3/codex
+if [ -n "$pkg" ] && { sha256sum -c SHA256SUMS.this || shasum -a 256 -c SHA256SUMS.this; }; then
+  tar xzf "${pkg}.tar.gz"
+  mkdir -p ~/.local/bin/plugins/c3/stt ~/.local/bin/plugins/c3-grok ~/.local/libexec/c3
+  for b in c3-broker c3-claude-adapter c3-codex-adapter c3-grok-adapter \
+           c3-agy-adapter c3-cursor-adapter c3-dcode-adapter c3-t3-adapter c3-desktop-adapter claude-shim migrate-legacy; do
+    install -m 0755 "${pkg}/${b}" ~/.local/bin/
+  done
+  cp -R "${pkg}/plugins/c3/stt/." ~/.local/bin/plugins/c3/stt/
+  cp -R "${pkg}/plugins/c3-grok/." ~/.local/bin/plugins/c3-grok/
+  install -m 0755 "${pkg}/codex" ~/.local/libexec/c3/codex
+else
+  echo "STOP: no tarball for ${OS}/${ARCH}, or its checksum does not match. Nothing was installed."
+fi
 ```
 
 The staged `~/.local/libexec/c3/codex` is not on `PATH`; it cannot shadow the
@@ -343,8 +339,8 @@ be running yet — that's fine; the next CLI session will spawn it.
 > **On Windows, inbound is poll-only regardless of the flag** — pull it with
 > `/c3:fetch-queue` (§7).
 >
-> Then in any project directory, run `/c3:attach` and confirm the proposal —
-> the broker will create a Telegram topic named after that directory.
+> Then in any project directory, run `/c3:attach`. The agent shows a list of
+> topics; the first line offers to create one for this folder. Pick it.
 >
 > Useful slash commands going forward:
 >   `/c3:attach`         — claim a Telegram topic for this session
@@ -371,6 +367,10 @@ dev-channels flag and **no** `settings.json` channel opt-in here (those are
 Claude Code-only). Full detail and caveats: **[`docs/DESKTOP.md`](docs/DESKTOP.md).**
 
 #### 3B.1 Register the adapter with Claude Desktop
+
+Setup left the broker running, and this command refuses while it runs. Close open
+C3 sessions and stop it first: `pkill -x c3-broker` on Linux and macOS,
+`taskkill /IM c3-broker.exe /F` on Windows. Claude Desktop starts it again.
 
 ```bash
 c3-broker install-desktop
@@ -407,8 +407,8 @@ In a Desktop chat:
 3. Ask it to `reply` / `react` to respond.
 
 Tool calls surface as a local **Allow / Always allow** approval in the Desktop
-GUI. There is **no** Telegram permission relay on Desktop (that's Claude
-Code-only).
+GUI. There is **no** Telegram permission relay on Desktop (that is for Claude
+Code and opt-in Antigravity CLI).
 
 #### 3B.4 CoWork tab
 
@@ -448,7 +448,7 @@ must build that staged copy first. Then let the guarded installer materialize it
 next to `c3-broker` and wire the PATH/NVM shims:
 
 ```bash
-# Source only; skip when §1's prebuilt path already staged this file.
+# Source only; skip when the prebuilt path in §1 already staged this file.
 if [ ! -x "$HOME/.local/libexec/c3/codex" ]; then
   mkdir -p "$HOME/.local/libexec/c3"
   (cd "$HOME/.local/share/c3" &&
@@ -583,9 +583,11 @@ loginctl enable-linger "$USER"   # keep it running across logout
 It coexists with adapter auto-spawn (the broker is a flock singleton). See
 `docs/systemd/README.md` for details and uninstall.
 
-**STT caveat:** a systemd-supervised broker has no `$CLAUDE_PLUGIN_ROOT`, so set
-`plugins.stt.handler_path` in `~/.config/c3/mappings.json` to your cloned repo's
-`plugins/c3/stt/stt-handler.py` or voice notes wait untranscribed until a handler is found. (STT
+**STT under systemd:** the broker has no `$CLAUDE_PLUGIN_ROOT` there. It finds the
+transcriber by itself beside its own program (`plugins/c3/stt`, as §1's prebuilt
+install puts it) or in a checkout at `~/.local/share/c3` or `~/src/c3`. Only if it
+lies elsewhere, set `plugins.stt.handler_path` in `~/.config/c3/mappings.json` to
+its `stt-handler.py`; until one is found, voice notes wait untranscribed. (STT
 needs only system `python3` + ffmpeg (`ffprobe`); no Python packages, no venv.)
 Details in `docs/systemd/README.md`.
 
@@ -614,7 +616,7 @@ Apply these instead of the Linux-only steps referenced above:
   "beta" means here. To build them yourself instead, install **Go ≥1.25** (the
   portable zip needs no admin), then `git clone https://github.com/Andrometiq/c3`
   (or `git pull` if you already have it) into a durable dir and run §1's same
-  ten-package `go install` command.
+  eleven-package `go install` command.
 - **§1 PATH — edit the *User* PATH; there is no shell rc.** Two safe ways:
 
   **GUI (recommended).** Start → search "Edit environment variables for your
@@ -674,7 +676,7 @@ Apply these instead of the Linux-only steps referenced above:
   Windows: replacing some live `.exe` files can leave a mixed-version install.
   Fully quit C3 / Claude Desktop / the coding CLI, then re-extract the newer
   release tarball over the installed binaries. A source install can instead use
-  `git pull` → §1's ten-package `go install`, followed by a full restart.
+  `git pull` → §1's eleven-package `go install`, followed by a full restart.
 - **Skip §6 (systemd).** There is no systemd on Windows; the default on-demand
   broker spawn is what you get.
 - **No auto-mode approval.** Telegram approval of auto-mode denials

@@ -423,10 +423,10 @@ type drainParse struct {
 //	<source> <all | first N | N | N-M | N..M | N to M> [to <target>]
 //
 // The selector is parsed GREEDILY first: if every token after the source forms
-// a complete selector (`/drain genie 6 to 10`), it IS the selector and the
+// a complete selector (`/drain shop 6 to 10`), it IS the selector and the
 // target defaults — the trailing ` to ` split applies only when the whole tail
-// is not a selector (`/drain genie 6 to 10 to redtruck`, `/drain notes all to
-// redtruck`). This keeps the SoT's spoken form "do 6 to 10" a range instead of
+// is not a selector (`/drain shop 6 to 10 to garden`, `/drain notes all to
+// garden`). This keeps the SoT's spoken form "do 6 to 10" a range instead of
 // misreading "10" as a serial target; combining a range with a target is
 // always expressible (`6-10 to <t>`). The split point is the LAST unquoted
 // "to" token, so quoted names containing " to " never split.

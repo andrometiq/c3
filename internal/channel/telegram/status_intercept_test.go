@@ -53,7 +53,7 @@ func TestBrokerCommand_EmptyReply_SkipsSendAndDoesNotRoute(t *testing.T) {
 		cmdFn:    func(*c3types.Inbound) (string, bool) { return "", true }, // silent drop / async
 	}
 	c := makeChannel(h)
-	c.dispatchMessage(1, textMsg("/drain genie all", 42), false, nil) // no recover: a send would panic
+	c.dispatchMessage(1, textMsg("/drain shop all", 42), false, nil) // no recover: a send would panic
 	if got := h.emitCount(); got != 0 {
 		t.Errorf("silently-handled /drain must not be routed: Emit called %d times, want 0", got)
 	}
@@ -74,7 +74,7 @@ func TestBrokerCommand_CaptionWithAttachment_NotIntercepted(t *testing.T) {
 		Chat:      gotgbot.Chat{Id: 42},
 		Date:      1715151931,
 		Voice:     &gotgbot.Voice{FileId: "f-1", Duration: 3},
-		Caption:   "/drain genie all",
+		Caption:   "/drain shop all",
 	}
 	c.dispatchMessage(2, msg, false, nil)
 	if h.handleCommandCalled() {
@@ -90,7 +90,7 @@ func TestBrokerCommand_CaptionWithAttachment_NotIntercepted(t *testing.T) {
 func TestBrokerCommand_StrangerDrain_DiesAtGate(t *testing.T) {
 	h := &fakeHost{decision: channel.GateInboundDrop}
 	c := makeChannel(h)
-	c.dispatchMessage(3, textMsg("/drain genie all", 99), false, nil) // no recover: a send would panic
+	c.dispatchMessage(3, textMsg("/drain shop all", 99), false, nil) // no recover: a send would panic
 	if h.handleCommandCalled() {
 		t.Error("a stranger's /drain must never reach HandleCommand (gate-first)")
 	}

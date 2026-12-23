@@ -47,7 +47,7 @@ func drainDst() RouteKey {
 
 // drainSpec builds the resolved spec the command layer would hand Drain.
 func drainSpec(sel ...DrainSelector) DrainSpec {
-	spec := DrainSpec{Source: drainSrc(), Target: drainDst(), SourceName: "genie", TargetName: "redtruck"}
+	spec := DrainSpec{Source: drainSrc(), Target: drainDst(), SourceName: "shop", TargetName: "garden"}
 	if len(sel) > 0 {
 		spec.Selector = sel[0]
 	}
@@ -226,7 +226,7 @@ func TestDrain_AllToUnattachedTarget_NoticeToTargetTopic(t *testing.T) {
 	if !strings.Contains(res.FirstPreview, "one") {
 		t.Errorf("FirstPreview = %q, want the oldest moved line", res.FirstPreview)
 	}
-	if res.SourceName != "genie" || res.TargetName != "redtruck" {
+	if res.SourceName != "shop" || res.TargetName != "garden" {
 		t.Errorf("resolved names not echoed: %+v", res)
 	}
 	if got := drainPeekAll(t, b, drainSrc()); len(got) != 0 {
@@ -248,7 +248,7 @@ func TestDrain_AllToUnattachedTarget_NoticeToTargetTopic(t *testing.T) {
 		if rp.ChatID != -200 || rp.TopicID == nil || *rp.TopicID != 412 {
 			t.Errorf("drain-notice posted to %d/%v, want the TARGET topic -200/412", rp.ChatID, rp.TopicID)
 		}
-		if !strings.Contains(rp.Text, "3 drained in from «genie»") || !strings.Contains(rp.Text, "3 total queued") || !strings.Contains(rp.Text, "fetch_queue") {
+		if !strings.Contains(rp.Text, "3 drained in from «shop»") || !strings.Contains(rp.Text, "3 total queued") || !strings.Contains(rp.Text, "fetch_queue") {
 			t.Errorf("drain-notice text wrong: %q", rp.Text)
 		}
 	}
@@ -271,7 +271,7 @@ func TestDrain_PendingVoiceCopyNamesSourceLandingRoute(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("drained pending voice rows=%+v err=%v", rows, err)
 	}
-	if !strings.Contains(rows[0].Inbound.Text, "transcript will land on the source route «genie»") {
+	if !strings.Contains(rows[0].Inbound.Text, "transcript will land on the source route «shop»") {
 		t.Fatalf("drained copy still implies its placeholder will resolve in place: %q", rows[0].Inbound.Text)
 	}
 	if len(rows[0].VoicePending) != 0 {
@@ -304,7 +304,7 @@ func TestDrain_RewritesRoutingAndStampsProvenance(t *testing.T) {
 	if m.DrainedFrom != "telegram__-100__281" {
 		t.Fatalf("DrainedFrom = %q, want the canonical numeric source key telegram__-100__281 (B6)", m.DrainedFrom)
 	}
-	if !strings.HasPrefix(m.Text, "↩︎ from «genie» · @alice · ") {
+	if !strings.HasPrefix(m.Text, "↩︎ from «shop» · @alice · ") {
 		t.Fatalf("banner missing/wrong (must use ORIGINAL sender): %q", m.Text)
 	}
 	if n := strings.Count(m.Text, "↩︎ from «"); n != 1 {
@@ -389,7 +389,7 @@ func TestDrain_AttachedTargetNudge_NoUserLinePush(t *testing.T) {
 		t.Fatalf("system payload missing: %s", raw)
 	}
 	msg := push.Inbound.Event.System.Message
-	if !strings.Contains(msg, "2 message(s) drained in from «genie»") ||
+	if !strings.Contains(msg, "2 message(s) drained in from «shop»") ||
 		!strings.Contains(msg, "fetch_queue") || !strings.Contains(msg, "4 total queued") {
 		t.Errorf("nudge text wrong: %q", msg)
 	}
@@ -766,7 +766,7 @@ func TestDrain_ConcurrentSecondDrainOnSameSource_Rejected(t *testing.T) {
 	if !errors.As(second, &inProg) {
 		t.Fatalf("mid-flight second drain must reject with DrainInProgressError, got %v", second)
 	}
-	if inProg.Source != "genie" {
+	if inProg.Source != "shop" {
 		t.Errorf("error must name the busy source: %+v", inProg)
 	}
 	// Lock released after the first drain: the next attempt reaches the (now
@@ -830,7 +830,7 @@ func TestDrain_EmptySource_TypedError(t *testing.T) {
 	if !errors.As(err, &empty) {
 		t.Fatalf("want EmptySourceError, got %v", err)
 	}
-	if empty.Source != "genie" {
+	if empty.Source != "shop" {
 		t.Errorf("error must name the source: %+v", empty)
 	}
 	if n := len(fc.sendRepliesSnapshot()); n != 0 {

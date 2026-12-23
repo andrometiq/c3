@@ -84,8 +84,10 @@ failed cells with `--cell`.
 ## Speech to text
 
 - The chain runs on bare `python3` plus ffmpeg (`plugins/c3/stt/stt-pkg/stt.py`), with keys loaded
-  from an env file it names; no venv or PyPI packages. A broker under systemd needs
-  `plugins.stt.handler_path` in `mappings.json` (there is no `$CLAUDE_PLUGIN_ROOT` there).
+  from an env file it names; no venv or PyPI packages. A broker under systemd has no
+  `$CLAUDE_PLUGIN_ROOT`; it finds the handler beside its own program (prebuilt install) or in a
+  checkout at `~/.local/share/c3` or `~/src/c3`, and needs `plugins.stt.handler_path` in
+  `mappings.json` only for any other place.
 - LLM speech-to-text invents fluent transcripts from silent audio whatever the prompt says. The guard
   is the ffmpeg energy gate before any provider (`C3_STT_SILENCE_MAX_DB`, default -50 dB; silence is
   about -91 dB, speech -30 to -3 dB). Quiet but real speech can still be embellished.
