@@ -1294,7 +1294,7 @@ func TestDriveViewPageRules(t *testing.T) {
 		"window.addEventListener('pagehide'",
 		"function preserveVoiceWorkOnHide()",
 		"preserveUnreleasedRecordingAsDraft(false);",
-		"if (hasUnsentWork() && !window.confirm('You have an unsent voice note. Leave and lose it?')) return;",
+		"if (hasUnsentWork() && !window.confirm('A voice note or a file is not sent yet. Leave and lose it?')) return;",
 		"database.createObjectStore(DRIVE_DRAFT_STORE_NAME, {keyPath: 'slot'});",
 		"database.addEventListener('versionchange', () => database.close());",
 		"transaction.objectStore(DRIVE_DRAFT_STORE_NAME).put({",

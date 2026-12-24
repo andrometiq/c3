@@ -44,7 +44,7 @@ behind an authenticated HTTPS front, [Sign-in flow](#through-an-authenticated-ht
 and `upload` ([Upload links](#upload-links)) are legal in the web stanza. `c3-broker status` prints `enabled`, `listen`,
 `public_url` and `tls`, and the live CA fingerprint when TLS is on; it does not
 print `front`. With `listen` on every interface (`0.0.0.0` or `[::]`) a
-page opened at one of this host's addresses can't sign in or send (403): put
+page opened at one of this host's network addresses can't sign in or send (403): put
 that one address in `listen`, or the HTTPS origin a proxy serves C3 at in
 `public_url`.
 

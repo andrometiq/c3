@@ -40,17 +40,10 @@ func (mf *MappingsFile) Owner() (userID int64, isKnown bool) {
 	return userID, userID != 0 && mf.IsUserAllowed(userID)
 }
 
-// IsGroupAllowed reports whether chatID is in the group-cleared set.
+// IsGroupAllowed reports whether chatID is in the group-cleared set, as an
+// ordinary group or a guest group.
 func (mf *MappingsFile) IsGroupAllowed(chatID int64) bool {
-	if mf == nil || mf.Allowlist == nil {
-		return false
-	}
-	for _, g := range mf.Allowlist.Groups {
-		if g == chatID {
-			return true
-		}
-	}
-	return false
+	return mf != nil && mf.Allowlist != nil && (slices.Contains(mf.Allowlist.Groups, chatID) || slices.Contains(mf.Allowlist.GuestGroups, chatID))
 }
 
 // AddAllowedUser appends userID to the allowlist if not already present.
@@ -68,30 +61,34 @@ func (mf *MappingsFile) AddAllowedUser(userID int64) {
 }
 
 // AddAllowedGroup appends chatID to the allowlist if not already present.
-// Idempotent. Allocates mf.Allowlist if nil.
+// Idempotent. Allocates mf.Allowlist if nil. One that is or was a guest group
+// comes in as a guest group.
 func (mf *MappingsFile) AddAllowedGroup(chatID int64) {
-	if mf.Allowlist == nil {
-		mf.Allowlist = &Allowlist{}
-	}
-	for _, g := range mf.Allowlist.Groups {
-		if g == chatID {
-			return
+	if mf.IsGuestGroup(chatID) {
+		mf.AddGuestGroup(chatID)
+	} else if !mf.IsGroupAllowed(chatID) {
+		if mf.Allowlist == nil {
+			mf.Allowlist = &Allowlist{}
 		}
+		mf.Allowlist.Groups = append(mf.Allowlist.Groups, chatID)
 	}
-	mf.Allowlist.Groups = append(mf.Allowlist.Groups, chatID)
 }
 
-// IsGuestGroup reports whether chatID was paired with --guests. It says
+// IsGuestGroup reports whether chatID was ever paired with --guests. It says
 // nothing about whether the group is let in: that is IsGroupAllowed.
 func (mf *MappingsFile) IsGuestGroup(chatID int64) bool {
-	return mf != nil && mf.Allowlist != nil && slices.Contains(mf.Allowlist.GuestGroups, chatID)
+	return mf != nil && mf.Allowlist != nil && (slices.Contains(mf.Allowlist.GuestGroups, chatID) || slices.Contains(mf.Allowlist.RemovedGuestGroups, chatID))
 }
 
 // AddGuestGroup lets the group in, as a guest group.
 func (mf *MappingsFile) AddGuestGroup(chatID int64) {
-	mf.AddAllowedGroup(chatID)
-	if !mf.IsGuestGroup(chatID) {
-		mf.Allowlist.GuestGroups = append(mf.Allowlist.GuestGroups, chatID)
+	if mf.Allowlist == nil {
+		mf.Allowlist = &Allowlist{}
+	}
+	list := mf.Allowlist
+	list.Groups, list.RemovedGuestGroups = without(list.Groups, chatID), without(list.RemovedGuestGroups, chatID)
+	if !slices.Contains(list.GuestGroups, chatID) {
+		list.GuestGroups = append(list.GuestGroups, chatID)
 	}
 }
 
@@ -101,6 +98,15 @@ func (mf *MappingsFile) RemoveAllowedGroup(chatID int64) bool {
 	if !mf.IsGroupAllowed(chatID) {
 		return false
 	}
-	mf.Allowlist.Groups = slices.DeleteFunc(mf.Allowlist.Groups, func(id int64) bool { return id == chatID })
+	list := mf.Allowlist
+	if slices.Contains(list.GuestGroups, chatID) {
+		list.RemovedGuestGroups = append(without(list.RemovedGuestGroups, chatID), chatID)
+	}
+	list.Groups, list.GuestGroups = without(list.Groups, chatID), without(list.GuestGroups, chatID)
 	return true
+}
+
+// without returns a list of its own, so that whoever ranges over the old one sees all of it.
+func without(ids []int64, id int64) []int64 {
+	return slices.DeleteFunc(slices.Clone(ids), func(other int64) bool { return other == id })
 }

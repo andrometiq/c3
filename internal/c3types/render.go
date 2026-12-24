@@ -2,6 +2,7 @@ package c3types
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -301,7 +302,11 @@ func RenderQueuedInbound(in *Inbound) string {
 	if len(in.Merged) > 0 {
 		meta = append(meta, fmt.Sprintf("merged=%d", len(in.Merged)))
 	} else if in.ForwardOrigin != nil {
-		meta = append(meta, "fwd:"+lineSafeName(in.ForwardOrigin.Name))
+		name := lineSafeName(in.ForwardOrigin.Name)
+		if strings.ContainsAny(name, `="[]`) { // it would read as fields of C3's
+			name = strconv.Quote(name)
+		}
+		meta = append(meta, "fwd:"+name)
 	}
 	if in.IsEvent() {
 		meta = append(meta, "event="+string(in.Kind))

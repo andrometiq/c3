@@ -232,8 +232,11 @@ type Allowlist struct {
 	Users  []int64 `json:"users,omitempty"`
 	Groups []int64 `json:"groups,omitempty"`
 	// GuestGroups are the groups paired with --guests: C3 posts no prompts or
-	// notices of its own there. Only Groups admits a group.
+	// notices of its own there. They aren't on Groups: a C3 from before guests,
+	// which knows only that list, would take them for ordinary groups.
 	GuestGroups []int64 `json:"guest_groups,omitempty"`
+	// RemovedGuestGroups were guest groups and are shut out now.
+	RemovedGuestGroups []int64 `json:"removed_guest_groups,omitempty"`
 }
 
 // ChannelConfig holds typed per-channel state for the in-tree transports.

@@ -78,6 +78,7 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 			al.Groups = append([]int64(nil), mf.Allowlist.Groups...)
 		}
 		al.GuestGroups = slices.Clone(mf.Allowlist.GuestGroups)
+		al.RemovedGuestGroups = slices.Clone(mf.Allowlist.RemovedGuestGroups)
 		out.Allowlist = &al
 	}
 	out.Guests = maps.Clone(mf.Guests)

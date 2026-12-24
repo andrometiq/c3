@@ -504,11 +504,23 @@
           restoredCount += await restoreVoice(rec);
           return;
         }
-        // Another tab is sending it: once that tab is done or closed, show the note here if it is still unsent.
-        withVoiceLock(rec.key, () => restoreVoice(rec)).then(showRestored);
+        restoreLater(rec);
       });
     }
     showRestored(restoredCount);
+  }
+
+  /** Another tab is sending the note: once that tab is done or closed, shows it here if it is still unsent. It looks
+   *  again instead of queueing for the lock, which a tab that the phone put to sleep would then keep. */
+  async function restoreLater(rec) {
+    for (let isOver = false; !isOver;) {
+      await sleep(2000);
+      await tryVoiceLock(rec.key, async (hasLock) => {
+        if (!hasLock) return;
+        isOver = true;
+        showRestored(await restoreVoice(rec));
+      });
+    }
   }
 
   /** Puts a stored note back in this tab as not sent, under its lock; how many that was (0 when it has gone out since). */
@@ -1335,7 +1347,8 @@
       Boolean(state?.log?.some((entry) => entry.op === "voice" && entry.recording === voice.recordingId))
       || [...uploads.values()].some((other) => other.recordingId === voice.recordingId)
     );
-    if (voice.segment > 0 && (voice.segment > 1 || hasSibling) && voice.error !== "selection" && !state?.closed) {
+    const isIn = Boolean(state?.log?.some((entry) => entry.op === "voice" && entry.recording === voice.recordingId && entry.segment === voice.segment)); // from another tab
+    if (voice.segment > 0 && !isIn && (voice.segment > 1 || hasSibling) && voice.error !== "selection" && !state?.closed) {
       beforeClosing(sendUnsent({
         part: effectiveVoicePart(voice),
         segment: voice.segment,

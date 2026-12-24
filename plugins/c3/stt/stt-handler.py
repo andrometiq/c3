@@ -222,7 +222,7 @@ def download_file(token, file_id, dest_path, tg_fn=None):
     url = f'{API_BASE}/file/bot{token}/{file_path}'
     req = urllib.request.Request(url)
     with urllib.request.urlopen(req, timeout=30) as r:
-        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        os.makedirs(os.path.dirname(dest_path), mode=0o700, exist_ok=True)
         # Atomic write: the STT budget can SIGKILL this process mid-download, and a
         # truncated .oga left at dest_path would be served as complete by the
         # broker's cache-first download_attachment (P1-4). Write to a temp sibling,
@@ -246,7 +246,7 @@ def download_file(token, file_id, dest_path, tg_fn=None):
 
 def copy_local_file(source_path, dest_path):
     """Atomically copy channel-owned local audio into the STT inbox."""
-    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    os.makedirs(os.path.dirname(dest_path), mode=0o700, exist_ok=True)
     tmp_path = f'{dest_path}.{os.getpid()}-{secrets.token_hex(8)}.part'
     source_fd = -1
     try:

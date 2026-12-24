@@ -33,6 +33,9 @@ func dispatchTool(ch channel.Channel, key RouteKey, tool string, args map[string
 	if derr := rejectDestinationOverride(key, args); derr != nil {
 		return nil, derr
 	}
+	if err := refuseKeys(args); err != nil {
+		return nil, err
+	}
 	switch tool {
 	case "reply":
 		return dispatchReply(ch, key, args)

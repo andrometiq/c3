@@ -680,6 +680,10 @@ func ensureSTTDefaultDirs(host plugin.Host) {
 			host.Logf("stt: failed to pre-create %s: %v (handler will retry at import)", d, err)
 		}
 	}
+	// The recordings are for the owner only, also where the home folder is open.
+	if err := os.Chmod(filepath.Join(home, ".claude", "channels", "telegram", "inbox"), 0o700); err != nil {
+		host.Logf("stt: other users of this computer may read the voice inbox: %v", err)
+	}
 }
 
 const sttHandlerRelativePath = "plugins/c3/stt/stt-handler.py"

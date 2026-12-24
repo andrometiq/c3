@@ -860,7 +860,7 @@ func applyGroupPair(mf *mappings.MappingsFile, name string, chatID int64, title 
 // entries — the default-deny inbound gate then drops everything while setup
 // reports the steps as done. applyDMPair/applyGroupPair only append missing
 // entries, so this never clobbers an intact config. A guest group is left alone:
-// `guest remove` takes it off allowlist.groups and keeps the rest.
+// `guest remove` moves it to allowlist.removed_guest_groups.
 func repairAllowlist(mf *mappings.MappingsFile) bool {
 	cc := mf.Channels[telegramChannelName]
 	repaired := false

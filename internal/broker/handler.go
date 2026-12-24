@@ -901,6 +901,11 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 
+	if err := refuseKeys(req.Question, req.Options); err != nil {
+		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: err.Error()})
+		return
+	}
+
 	// Register BEFORE the send so a human who taps before the sendMessage
 	// round-trip returns still finds a live ask to resolve. Phase 2 carries the
 	// multi / allow_skip flags + per-option selection state (sized to the option

@@ -406,7 +406,7 @@ func (b *Broker) removeGuest(which string) (string, error) {
 			delete(mf.Guests, existing)
 			key, isFound = existing, true
 			var groups []string
-			for _, chatID := range mf.AllowlistOrEmpty().Groups {
+			for _, chatID := range slices.Concat(mf.AllowlistOrEmpty().Groups, mf.AllowlistOrEmpty().GuestGroups) {
 				groups = append(groups, b.groupName(chatID))
 			}
 			if len(groups) > 0 {

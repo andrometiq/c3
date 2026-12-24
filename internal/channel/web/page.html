@@ -2058,7 +2058,8 @@
         if (response.status === 401) reason = 'sign in again';
       }
       if (response.status >= 500) {
-        if (!keepAsDraft(pending)) throw new Error('retry');
+        const stored = await readStoredDriveDraft().catch(() => null); // all tabs share one place for a draft
+        if (stored && stored.clientID !== pending.clientID || !keepAsDraft(pending)) throw new Error('retry');
         reason += '; saved as draft';
       }
       failVoiceUpload(pending, reason);
@@ -4014,7 +4015,7 @@
   }
 
   logoutButton.addEventListener('click', async () => {
-    if (hasUnsentWork() && !window.confirm('You have an unsent voice note. Leave and lose it?')) return;
+    if (hasUnsentWork() && !window.confirm('A voice note or a file is not sent yet. Leave and lose it?')) return;
     if (uploadPercent !== null && !window.confirm('Files are still being sent. Leave and stop them?')) return;
     if (!hasUnsentWork() && await keepsUnsent() &&
       !window.confirm('This browser still keeps a voice note or a file that was not sent. Log out and lose it?')) return;

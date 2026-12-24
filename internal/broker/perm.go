@@ -682,7 +682,7 @@ func visible(text string) string {
 // optional truncated input preview on its own line. Never carries a secret body —
 // the preview is the harness's already-truncated input_preview / description.
 func permPromptText(tool, preview string) string {
-	head := "🔐 Permission: " + tool
+	head := "🔐 Permission: " + visible(tool)
 	if strings.TrimSpace(preview) == "" {
 		return head
 	}

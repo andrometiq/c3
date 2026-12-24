@@ -125,8 +125,6 @@ func size(text string) int { return len(utf16.Encode([]rune(text))) }
 // weight is what a chat message adds to one for T3, with room for a word on each of its files. (T3 takes 100 of them.)
 func weight(in *c3types.Inbound) int { return size(block(in, "")) + 1000*(1+len(in.Attachments)) }
 
-var channelTag = regexp.MustCompile(`(?i)<(\s*/?\s*channel)`)
-
 // block is a chat message as the agent reads it. Nothing in it can end it early or open another.
 func block(in *c3types.Inbound, topic string) string {
 	body := c3types.RenderQueuedInbound(in)
@@ -137,7 +135,7 @@ func block(in *c3types.Inbound, topic string) string {
 		body = "A poll of yours is over. Its words are your own; only the votes are the chat's.\n" + fmt.Sprintf("%q", adaptercore.RenderEventContent(in))
 	}
 	return fmt.Sprintf("<channel source=\"c3\" topic=\"%s\" message_id=\"%d\">\n%s\n</channel>",
-		html.EscapeString(topic), in.MessageID, channelTag.ReplaceAllString(body, "&lt;$1"))
+		html.EscapeString(topic), in.MessageID, c3types.InBlock(body))
 }
 
 // sheet tells the agent what this chat can show, and what it can't do itself without C3's tools.

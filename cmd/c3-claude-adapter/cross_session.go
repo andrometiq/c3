@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/c3types"
+
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -156,8 +158,9 @@ func (t *crossSessionTransport) Send(ctx context.Context, content string, sessio
 }
 
 // Mirror the host's channel block: source plus every channel metadata attribute,
-// followed by the unchanged plain-text body. Metadata is XML-escaped; the body
-// is intentionally not XML (it may contain code or arbitrary user text).
+// followed by the plain-text body. Metadata is XML-escaped; the body is
+// intentionally not XML (it may contain code or arbitrary user text), but no
+// text in it, such as a forwarded one, can end the block or open another.
 func crossSessionChannelBlock(frame map[string]any) (string, error) {
 	content, ok := frame["content"].(string)
 	if !ok {
@@ -183,6 +186,6 @@ func crossSessionChannelBlock(frame map[string]any) (string, error) {
 		_ = xml.EscapeText(&b, []byte(value))
 		b.WriteByte('"')
 	}
-	b.WriteString(">\n" + content + "\n</channel>")
+	b.WriteString(">\n" + c3types.InBlock(content) + "\n</channel>")
 	return b.String(), nil
 }

@@ -25,8 +25,9 @@ import (
 // number, no topic) on the web listener. It shares web's operator, logins and
 // front, never web's stream, replay or message ids.
 type boardChannel struct {
-	web    *Channel
-	assets fs.FS // board.html, board.js, board-sdk.js, board-starter.html
+	refusals refusalLog
+	web      *Channel
+	assets   fs.FS // board.html, board.js, board-sdk.js, board-starter.html
 
 	mu         sync.Mutex
 	host       channel.Host // nil until Start

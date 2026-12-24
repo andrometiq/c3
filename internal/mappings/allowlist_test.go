@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -142,5 +143,29 @@ func TestAllowlist_CloneDeepCopies(t *testing.T) {
 	}
 	if !clone.IsGroupAllowed(-2) {
 		t.Errorf("clone lost original group -2")
+	}
+}
+
+// A C3 from before guests knows allowlist.groups only, lets in who is on it, and drops the rest as it saves.
+func TestAnOlderC3DoesNotLetAGuestGroupIn(t *testing.T) {
+	mf := &MappingsFile{}
+	mf.AddAllowedGroup(-1)
+	mf.AddAllowedGroup(-2)
+	mf.AddGuestGroup(-2) // was an ordinary one
+	mf.AddGuestGroup(-3)
+	if list := mf.Allowlist; !slices.Equal(list.Groups, []int64{-1}) || !mf.IsGroupAllowed(-3) || !mf.IsGuestGroup(-2) {
+		t.Errorf("%+v", list)
+	}
+	if mf.AddAllowedGroup(-3); slices.Contains(mf.Allowlist.Groups, -3) {
+		t.Error("pairing a guest group the ordinary way made it an ordinary one")
+	}
+	if !mf.RemoveAllowedGroup(-3) || mf.IsGroupAllowed(-3) || mf.RemoveAllowedGroup(-3) {
+		t.Errorf("removed: %+v", mf.Allowlist)
+	}
+	if clone := mf.Clone(); !clone.IsGuestGroup(-3) || clone.IsGroupAllowed(-3) {
+		t.Errorf("a copy: %+v", clone.Allowlist)
+	}
+	if mf.AddAllowedGroup(-3); !mf.IsGuestGroup(-3) || !mf.IsGroupAllowed(-3) || len(mf.Allowlist.RemovedGuestGroups) != 0 {
+		t.Errorf("paired anew: %+v", mf.Allowlist)
 	}
 }

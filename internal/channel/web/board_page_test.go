@@ -1516,7 +1516,7 @@ func runVoiceTabs(t *testing.T, cases string) map[string]any {
 	if dbStart < 0 || dbEnd < 0 || upStart < 0 || upEnd < 0 {
 		t.Fatal("could not locate voice DB or upload functions in board.js")
 	}
-	voiceSrc := shell[dbStart:dbEnd] + "\n" + shell[upStart:upEnd]
+	voiceSrc := shell[dbStart:dbEnd] + "\n" + shell[upStart:upEnd] + "\n" + functionBody(t, shell, "function discardVoice(") + "\n  }\n"
 
 	script := `
 // Shared IndexedDB + Web Locks across two simulated tabs on the same board.
@@ -1609,13 +1609,15 @@ function makeTab(postVoiceImpl, locks = sharedLocks) {
   const drawUnsent = () => {};
   const drawChat = () => {};
   const notify = (msg) => notices.push(msg);
+  const sleep = () => new Promise((resolve) => { setTimeout(resolve, 5); });
   const beforeClosing = (p) => p;
+  const sendUnsent = (part, kind) => postVoiceImpl(part, kind);
   const tellVoice = (v) => { uploads.set(v.key, { ...v, durable: Boolean(v.durable || uploads.get(v.key)?.durable) }); };
   const postVoice = (...args) => postVoiceImpl(...args);
 
 ` + voiceSrc + `
 
-  return { upload, resendVoice, restoreStoredVoices, uploads, notices };
+  return { upload, resendVoice, restoreStoredVoices, uploads, notices, state, discardVoice };
 }
 
 const recorded = () => ({ part: "1", wasPagePart: true, blob: new Blob(["audio"], { type: "audio/webm" }), mimeType: "audio/webm" });
@@ -1716,6 +1718,42 @@ func TestBoardVoiceResendKeepsTheOnlyCopyWithNode(t *testing.T) {
 	for name, taps := range want {
 		if got[name] != taps {
 			t.Errorf("%s copy: %v, want %s", name, got[name], taps)
+		}
+	}
+}
+
+// A tab that waits for another's note must not queue for its lock: the phone may put it to sleep there. And a part that
+// another tab sent is no refused one when it is discarded here.
+func TestBoardVoiceOfAnotherTabWithNode(t *testing.T) {
+	got := runVoiceTabs(t, `
+(async () => {
+  let queued = 0;
+  const locks = { request(name, options, work) { if (typeof options === "function" || !options.ifAvailable) queued++; return sharedLocks.request(name, options, work); } };
+  sharedDB.set("v", { key: "v", board: "plan", part: "1", blob: new Blob(["x"]), status: "sending" });
+  heldLocks.add("c3-board-voice:plan:v");
+  const tab = makeTab(async () => ({ id: 1 }), locks);
+  await tab.restoreStoredVoices();
+  await new Promise((r) => setTimeout(r, 50));
+  const out = { queued, hidden: tab.uploads.size };
+  heldLocks.clear();
+  await new Promise((r) => setTimeout(r, 50));
+  out.shown = tab.uploads.size;
+
+  for (const segment of [2, 3]) {
+    const posted = [];
+    const other = makeTab(async (headers) => { posted.push(headers); return { id: 1 }; });
+    other.state.log = [{ op: "voice", recording: "r", segment: 1 }, { op: "voice", recording: "r", segment: 2 }];
+    other.uploads.set("p", { key: "p", part: "1", status: "not_sent", segment, recordingId: "r" });
+    other.discardVoice("p");
+    await new Promise((r) => setTimeout(r, 20));
+    out["told" + segment] = posted.length;
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+`)
+	for name, value := range map[string]any{"queued": 0.0, "hidden": 0.0, "shown": 1.0, "told2": 0.0, "told3": 1.0} {
+		if got[name] != value {
+			t.Errorf("%s: %v, want %v", name, got[name], value)
 		}
 	}
 }

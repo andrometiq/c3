@@ -121,6 +121,7 @@ func (c *Channel) handleFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", name))
 	w.Header().Set("Content-Security-Policy", documentContentSecurityPolicy)
+	w.Header().Set("Connection-Allowlist", "()") // as for a board's page
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.ServeContent(w, r, name, info.ModTime(), file)
 }

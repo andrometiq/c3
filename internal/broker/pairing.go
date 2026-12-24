@@ -575,7 +575,7 @@ func (b *Broker) acceptDMPair(userID int64, code string) {
 }
 
 // acceptGroupPair finalizes an already-consumed group pairing match: adds the
-// chat_id to allowlist.Groups, and to GuestGroups if it was paired with
+// chat_id to allowlist.Groups, or to GuestGroups if it was paired with
 // --guests, and persists.
 func (b *Broker) acceptGroupPair(chatID int64, isGuests bool, code string) {
 	b.mutateMappings(func(mf *mappings.MappingsFile) {
@@ -604,7 +604,7 @@ func (b *Broker) AutoStartDMPairingIfEmpty() string {
 	if len(mf.AllowlistOrEmpty().Users) > 0 {
 		return ""
 	}
-	if len(mf.AllowlistOrEmpty().Groups) > 0 {
+	if list := mf.AllowlistOrEmpty(); len(list.Groups)+len(list.GuestGroups) > 0 {
 		log.Print(noOperatorText)
 	}
 	code, err := b.Pairing.StartDM()

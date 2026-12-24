@@ -568,7 +568,8 @@ const startHandsFreeUploadDeadline = () => {}, finishVoiceUpload = () => {}, voi
 const resetReplyTracking = () => {}, setState = () => {}, localNotice = () => {}, sendUnsentPart = () => { refusedParts += 1; };
 const setDelivery = (row, text) => { row.delivery = text; };
 const keepDriveDraft = (draft) => { driveDraft = draft; };
-let driveDraft = null, retries = 0, refusedParts = 0, status = 500;
+let driveDraft = null, retries = 0, refusedParts = 0, status = 500, stored = null;
+const readStoredDriveDraft = async () => stored;
 globalThis.fetch = async () => ({ status, json: async () => ({ error: "voice upload unavailable" }) });
 ` + src + `
 const send = async (id, place) => {
@@ -582,12 +583,16 @@ const send = async (id, place) => {
   const result = { whole: await send("a"), second: await send("b") };
   driveDraft = null;
   result.part = await send("c", { segment: 1, has_more: true });
+  stored = draft("another tab's");
+  result.elsewhere = await send("e");
+  stored = null;
   status = 422;
   result.refused = await send("d");
   const want = {
     whole: ["not sent — voice upload unavailable; saved as draft", 0, 0, draft("a")],
     second: ["not delivered — retrying", 1, 0, draft("a")], // the slot holds one note
     part: ["not delivered — retrying", 1, 0, null],
+    elsewhere: ["not delivered — retrying", 1, 0, null], // all tabs share the slot
     refused: ["not sent — voice upload unavailable", 0, 0, null], // the note's own fault: another try can't help
   };
   require("node:assert").deepStrictEqual(result, want);

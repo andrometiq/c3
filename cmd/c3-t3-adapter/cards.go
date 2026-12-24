@@ -221,7 +221,7 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 			m.once(item.ID, secretText)
 		case item.ToolNonExecutionKind == "automode-blocked" && off[t3.Blocked] == "" && m.isBlockOpen(item, now):
 			command := shellCommand(item)
-			if command == "" || !m.fits(command) || channelTag.MatchString(command) {
+			if command == "" || !m.fits(command) || c3types.InBlock(command) != command {
 				m.once(item.ID, blockedText)
 				continue
 			}
