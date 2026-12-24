@@ -87,6 +87,7 @@ it, and only if the user wants Codex integration.
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=amd64; [ "$ARCH" = aarch64 ] && ARCH=arm64
 base="https://github.com/Andrometiq/c3/releases/latest/download"
+rm -f SHA256SUMS # one from an earlier download would install that release
 curl -fsSL -O "$base/SHA256SUMS"
 pkg=$(grep -o "c3_[^ ]*_${OS}_${ARCH}\.tar\.gz" SHA256SUMS | head -1); pkg=${pkg%.tar.gz}
 curl -fsSL -O "$base/${pkg}.tar.gz"

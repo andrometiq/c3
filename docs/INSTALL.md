@@ -132,6 +132,7 @@ need the `plugins` files beside them. The Codex launcher goes to
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=amd64; [ "$ARCH" = aarch64 ] && ARCH=arm64
 base="https://github.com/Andrometiq/c3/releases/latest/download"
+rm -f SHA256SUMS # one from an earlier download would install that release
 curl -fsSL -O "$base/SHA256SUMS"
 pkg=$(grep -o "c3_[^ ]*_${OS}_${ARCH}\.tar\.gz" SHA256SUMS | head -1); pkg=${pkg%.tar.gz}
 curl -fsSL -O "$base/${pkg}.tar.gz"
@@ -511,12 +512,15 @@ For the Codex side, re-run `c3-broker install-codex-shim` after updating the bin
 
 In Claude Code, run `/plugin uninstall c3@c3`. Then close your C3 sessions; the rest is for a shell.
 
-**1. Undo what you turned on.** Run only the lines you need: the first if you installed the `claude` wrapper (Step 4.5), the second if you turned T3 Code on (it revokes C3's key to T3).
+**1. Undo what you turned on.** Run only the lines you need: the first if you installed the `claude` wrapper (Step 4.5), the second if you turned T3 Code on (it revokes C3's key to T3), the third if systemd supervises the broker (it would start it again).
 
 ```bash
 c3-broker uninstall-claude-shim
 c3-broker t3 off
+systemctl --user disable --now c3-broker.service && rm -f ~/.config/systemd/user/c3-broker.service
 ```
+
+If you set C3 up in another agent (Codex, Grok Build, Antigravity, Cursor, Deep Agents, Claude Desktop), take its `c3` entry out of that agent's settings; its section in the top-level `INSTALL.md` names the file.
 
 If you ran `c3-broker install-codex-shim`, `codex` in `~/.local/bin` and in every nvm version starts C3's launcher. These lines remove it there. `find` deletes every `codex` link under nvm, so check first that they do point at the launcher. If `codex` is gone afterwards, install Codex again.
 
