@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"bytes"
 	"context"
 	"log"
 	"strings"
@@ -226,7 +225,7 @@ func TestDispatchReply_DestinationIsAlwaysTheClaimedRoute(t *testing.T) {
 // without this line the broker log cannot show, after an incident, where an
 // agent's send actually went — while the inbound side is fully audited.
 func TestDispatchTool_LogsOutboundDestination(t *testing.T) {
-	var buf bytes.Buffer
+	var buf protoLogBuf
 	oldOut, oldFlags := log.Writer(), log.Flags()
 	log.SetOutput(&buf)
 	log.SetFlags(0)

@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log"
@@ -225,7 +224,7 @@ func TestPerformAutoUpdate_RefreshesAgyPlugin(t *testing.T) {
 			return errors.New("boom install-agy")
 		}
 
-		var logBuf bytes.Buffer
+		var logBuf protoLogBuf
 		origOut := log.Writer()
 		log.SetOutput(&logBuf)
 		t.Cleanup(func() { log.SetOutput(origOut) })

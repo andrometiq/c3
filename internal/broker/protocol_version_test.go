@@ -17,9 +17,8 @@ import (
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
-// protoLogBuf is a goroutine-safe log sink. HandleConn runs in its own
-// goroutine and keeps logging (conn-drop, etc.) while the test reads, so the
-// plain bytes.Buffer used by captureLog would race here.
+// protoLogBuf is a goroutine-safe log sink. The broker's goroutines (HandleConn,
+// notices) keep logging while a test reads, so a plain bytes.Buffer would race.
 type protoLogBuf struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -35,6 +34,12 @@ func (b *protoLogBuf) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func (b *protoLogBuf) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
 }
 
 // captureProtoLog redirects the default logger to a goroutine-safe buffer for

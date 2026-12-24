@@ -488,7 +488,7 @@ func TestUploadNobodyCanBeToldOfStaysAndIsTriedLessAndLess(t *testing.T) {
 			registerTestChannel(b, topic)
 			keeper := newFakeUploads(uploadTopicRoute())
 			prepare(keeper)
-			var logged bytes.Buffer
+			var logged protoLogBuf
 			previous := log.Writer()
 			log.SetOutput(&logged)
 			defer log.SetOutput(previous)

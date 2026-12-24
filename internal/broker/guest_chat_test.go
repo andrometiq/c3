@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -314,7 +313,7 @@ func TestAnOwnerWithoutAnEntryIsToldHeCountsAsAnOutsider(t *testing.T) {
 	notice := func(chatID int64) string {
 		return b.withRouteSet(stub, ipc.AttachedMsg{OK: true, Channel: "telegram", ChatID: chatID}).Notice
 	}
-	var logged bytes.Buffer
+	var logged protoLogBuf
 	defer log.SetOutput(log.Writer())
 	log.SetOutput(&logged)
 	if b.AutoStartDMPairingIfEmpty(); notice(guestTestGroup) != "" || strings.Contains(logged.String(), noOperatorText) {

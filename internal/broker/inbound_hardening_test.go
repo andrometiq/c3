@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"bytes"
 	"context"
 	"log"
 	"os"
@@ -17,7 +16,7 @@ import (
 // returns everything written. Mirrors the pattern in dispatch_test.go.
 func captureLog(t *testing.T, fn func()) string {
 	t.Helper()
-	var buf bytes.Buffer
+	var buf protoLogBuf
 	oldOut := log.Writer()
 	oldFlags := log.Flags()
 	log.SetOutput(&buf)

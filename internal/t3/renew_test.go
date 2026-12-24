@@ -383,6 +383,7 @@ func TestNoErrorCarriesTheKey(t *testing.T) {
 			}
 		}
 	})
+	log.SetOutput(os.Stderr) // a client that still winds down must not write while logged is read
 	if strings.Contains(logged.String(), secret) {
 		t.Errorf("logged: %s", logged.String())
 	}

@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"bytes"
 	"context"
 	"log"
 	"path/filepath"
@@ -299,7 +298,7 @@ func TestDispatchReply_MediaArgSplitsIntoParts(t *testing.T) {
 // produce a media-send line.
 func TestSendParts_MediaPathAuditLogged(t *testing.T) {
 	newSecretHome(t).write("work/secret.pdf")
-	var buf bytes.Buffer
+	var buf protoLogBuf
 	oldOut := log.Writer()
 	oldFlags := log.Flags()
 	log.SetOutput(&buf)

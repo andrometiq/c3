@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -112,7 +111,7 @@ func TestResolveTerminalHandoff(t *testing.T) {
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
 		writeIdentityHandoff(t, "stable-self", "stable-self", 10)
 
-		var buf bytes.Buffer
+		var buf safeBuffer
 		orig := log.Writer()
 		log.SetOutput(&buf)
 		defer log.SetOutput(orig)
@@ -121,8 +120,8 @@ func TestResolveTerminalHandoff(t *testing.T) {
 		if !ok || got.StableSessionID != "stable-self" || got.UnixNano != 10 {
 			t.Fatalf("self-referential handoff not returned as terminal: ok=%v entry=%+v", ok, got)
 		}
-		if strings.Contains(buf.String(), "cycle") {
-			t.Errorf("self-referential handoff logged a spurious cycle warning: %q", buf.String())
+		if logged := string(buf.Bytes()); strings.Contains(logged, "cycle") {
+			t.Errorf("self-referential handoff logged a spurious cycle warning: %q", logged)
 		}
 	})
 }
