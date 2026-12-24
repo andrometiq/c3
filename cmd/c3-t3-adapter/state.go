@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 )
 
 // threadState is what C3 must still know about a connected thread after a restart. T3 has the rest.
@@ -28,7 +29,9 @@ type threadState struct {
 	Answers []string            // the requests answered in chat, newest last
 	Outbox  []outgoing          // not sent to chat yet
 
-	Given map[string]map[string]any // the chat's answers to requests still open, by question
+	Given      map[string]map[string]any // the chat's answers to requests still open, by question
+	AnsweredAt map[string]time.Time      // when a request's last answer came, and with it its next question
+	ChatSince  time.Time                 // when the owner last connected it, and with that what was open came to the chat
 
 	Handed    []string          // the chat messages T3 has, newest last
 	Trying    *handover         // one that T3 may or may not have

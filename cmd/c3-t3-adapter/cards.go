@@ -29,7 +29,7 @@ const (
 	archivedText = "This T3 thread is archived. `/t3` picks another."
 	secretText   = "The agent asks for a secret. Enter it in T3, never here."
 
-	passedText = "The agent has a question open. Your last message isn't taken as the answer; it goes in after that. To answer, tap an option or write again."
+	passedText = "” isn't taken as the answer to the agent's open question, as it was written before that came; it goes in afterwards. To answer, tap an option or write again."
 
 	whyDenied    = "The user tapped Deny in chat"
 	whyOvertaken = "The user wrote a message in the chat instead of approving this"
@@ -67,7 +67,6 @@ type cards struct {
 	overtaking string               // the last chat message, by T3's id for it
 	refusal    []string             // the keys of the one that T3 refused last
 	earlier    []string             // and of those that are known to be no answer
-	answeredAt map[string]time.Time // when a request's last answer came, and with it its next question
 	unsent     map[string]int       // how often a card couldn't be sent
 }
 
@@ -79,7 +78,7 @@ const (
 )
 
 func newCards() cards {
-	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, isRefused: map[string]bool{}, unsent: map[string]int{}, answeredAt: map[string]time.Time{}}
+	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, isRefused: map[string]bool{}, unsent: map[string]int{}}
 }
 
 // watchCards keeps the chat's cards as T3 has it, until the thread goes.
@@ -145,6 +144,7 @@ func (m *member) showCards() {
 		for id := range m.Given {
 			if request, isKnown := m.requests[id]; isKnown && request.Status != "pending" && m.calls[id] != underWay {
 				delete(m.Given, id)
+				delete(m.AnsweredAt, id)
 				m.isChanged = true
 			}
 		}
@@ -535,7 +535,10 @@ func (m *member) noteAnswer(asked card, answer any) {
 	if m.Given[asked.about()] == nil {
 		m.Given[asked.about()] = map[string]any{}
 	}
-	m.Given[asked.about()][asked.id], m.answeredAt[asked.about()], m.isChanged = answer, time.Now(), true
+	if m.AnsweredAt == nil {
+		m.AnsweredAt = map[string]time.Time{}
+	}
+	m.Given[asked.about()][asked.id], m.AnsweredAt[asked.about()], m.isChanged = answer, time.Now(), true
 }
 
 // takeAnswers looks for the answer to an open question among all the messages that wait, so that none is stuck
@@ -574,18 +577,20 @@ func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.
 			isForOther = true
 			return
 		}
-		askedAt, _ := time.Parse(time.RFC3339, m.requests[asked.about()].CreatedAt)
-		if last := m.answeredAt[asked.about()]; last.After(askedAt) {
-			askedAt = last
+		cameAt, _ := time.Parse(time.RFC3339, m.requests[asked.about()].CreatedAt)
+		for _, later := range []time.Time{m.AnsweredAt[asked.about()], m.ChatSince} { // the question before it, or another chat
+			if later.After(cameAt) {
+				cameAt = later
+			}
 		}
 		if m.Trying != nil && slices.Contains(m.Trying.Keys, keys[0]) || slices.Contains(m.refusal, keys[0]) || slices.Contains(m.earlier, keys[0]) { // the chat knows that it waits
 			isForOther = true
 			return
 		}
-		isForOther = m.IsFresh || slices.ContainsFunc(batch, func(in c3types.Inbound) bool { return isBefore(in.Timestamp, askedAt) })
+		isForOther = m.IsFresh || slices.ContainsFunc(batch, func(in c3types.Inbound) bool { return isBefore(in.Timestamp, cameAt) })
 		if isForOther {
 			remember(&m.earlier, keys[0]) // it is told once
-			m.say(passedText)
+			m.say("“" + beginning(batch[0].Text) + passedText)
 		}
 	})
 	switch {
@@ -623,10 +628,22 @@ func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.
 	return isAnswer, err
 }
 
-// isBefore says whether a message was written before a question came. The two clocks may differ a little, and Telegram
-// counts whole seconds.
-func isBefore(written, asked time.Time) bool {
-	return !written.IsZero() && written.Before(asked.Add(-3*time.Second))
+// beginning is enough of a message to know it by.
+func beginning(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" {
+		return "Your message"
+	}
+	if runes := []rune(text); len(runes) > 40 {
+		return strings.TrimSpace(string(runes[:40])) + "…"
+	}
+	return text
+}
+
+// isBefore says whether a message was written before a question came to the chat. Telegram counts whole seconds. There is
+// no allowance for clocks that differ: nobody answers within a second or two, and a tap always counts.
+func isBefore(written, cameAt time.Time) bool {
+	return !written.IsZero() && written.Before(cameAt.Truncate(time.Second))
 }
 
 // decide gives T3 what the chat decided on a card.

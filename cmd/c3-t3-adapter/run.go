@@ -316,7 +316,7 @@ func (m *member) listen() {
 					m.caps.Store(attached.Capabilities)
 				}
 				_ = m.change(func() {
-					m.Notice, m.NeedsSheet, m.IsLoose, m.posted, m.isChanged = attached.Notice, true, false, nil, true
+					m.Notice, m.NeedsSheet, m.IsLoose, m.posted, m.ChatSince, m.isChanged = attached.Notice, true, false, nil, time.Now(), true
 				})
 				m.asked.Add(1)
 				_ = m.claim() // the broker remembers a topic under the id that this brings
@@ -366,7 +366,7 @@ func (m *member) noteChat(output *ipc.RouteRef) {
 	}
 	_ = m.change(func() {
 		if chat := ipc.RouteID(output.Channel, output.ChatID, output.TopicID); chat != m.Chat {
-			m.pushed, m.posted, m.overtaking = nil, nil, ""
+			m.pushed, m.posted, m.overtaking, m.unsent = nil, nil, "", map[string]int{}
 			m.arrived(chat)
 		}
 	})
@@ -666,10 +666,11 @@ func (m *member) sendNext() (isMore bool, err error) {
 	if next.IsNotice {
 		tool = "notice"
 	}
+	if next.IsShared {
+		arguments["for_guests"] = next.ForGuests
+	}
 	if next.IsShared && next.IsAsking {
 		arguments["not_for_guests"] = true
-	} else if next.IsShared {
-		arguments["for_guests"] = next.ForGuests
 	}
 	if chat != "" { // the broker may have moved the thread already
 		arguments["only_route"] = chat
