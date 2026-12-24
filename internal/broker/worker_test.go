@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,17 +16,23 @@ import (
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
-// TestMain isolates the durable queue to a throwaway dir for the whole broker
-// test package, so any test that drives a message through the delivery pipeline
-// (flushInbounds/Emit/forwardOrFallback now persist to disk) never writes to the
-// user's real ~/.local/state/c3/queue. Individual tests may still override with
-// t.Setenv("C3_QUEUE_DIR", t.TempDir()) for a fresh per-test dir.
+// TestMain gives the whole package a throwaway home and queue. A test that sets
+// folders of its own with t.Setenv needs this too: the broker saves in the
+// background, and a save that comes after the test's end finds what is set
+// here. Without it, that was the user's real mappings.json.
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "c3-broker-queue-test")
+	dir, err := os.MkdirTemp("", "c3-broker-test")
 	if err != nil {
 		panic(err)
 	}
-	_ = os.Setenv("C3_QUEUE_DIR", dir)
+	for name, folder := range map[string]string{
+		"HOME": "home", "XDG_CONFIG_HOME": "home/.config", "XDG_STATE_HOME": "home/.local/state",
+		"XDG_CACHE_HOME": "home/.cache", "XDG_DATA_HOME": "home/.local/share", "C3_QUEUE_DIR": "queue",
+	} {
+		if err := os.Setenv(name, filepath.Join(dir, folder)); err != nil {
+			panic(err)
+		}
+	}
 	var divergences atomic.Int64
 	attemptShadowDivergence = func() { divergences.Add(1) }
 	code := m.Run()

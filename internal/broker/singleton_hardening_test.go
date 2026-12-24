@@ -110,6 +110,7 @@ func TestStateRoot_AgreesWithAndWithoutXDG(t *testing.T) {
 	// Empty means "unset" to stateRoot's `x != ""` check, and t.Setenv restores
 	// whatever the developer's environment had.
 	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
 	withoutXDG := stateRoot()
 	withoutXDGCache := cacheRoot()
 
