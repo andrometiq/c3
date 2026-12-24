@@ -66,7 +66,8 @@ type cards struct {
 	isRefused  map[string]bool      // the questions that the broker couldn't post
 	overtaking string               // the last chat message, by T3's id for it
 	refusal    []string             // the keys of the one that T3 refused last
-	earlier    []string             // and of those that waited as a question came
+	earlier    []string             // and of those that are known to be no answer
+	answeredAt map[string]time.Time // when a request's last answer came, and with it its next question
 	unsent     map[string]int       // how often a card couldn't be sent
 }
 
@@ -78,7 +79,7 @@ const (
 )
 
 func newCards() cards {
-	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, isRefused: map[string]bool{}, unsent: map[string]int{}}
+	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, isRefused: map[string]bool{}, unsent: map[string]int{}, answeredAt: map[string]time.Time{}}
 }
 
 // watchCards keeps the chat's cards as T3 has it, until the thread goes.
@@ -121,7 +122,7 @@ func (m *member) showCards() {
 		})
 		for _, c := range wanted {
 			isPosted := slices.ContainsFunc(m.posted, func(old card) bool { return c.id == old.id })
-			if !isPosted && !c.isDone && !c.isPlain && count[c.isQuestion()] < mostCards {
+			if !isPosted && !c.isDone && !c.isPlain && m.unsent[c.id] < mostTries && count[c.isQuestion()] < mostCards {
 				m.posted = append(m.posted, c)
 				frames = append(frames, c.frame())
 				count[c.isQuestion()]++
@@ -363,7 +364,7 @@ func (m *member) questions(item t3.TurnItem) (asked []card) {
 			}
 			if !m.isClosed(c.id) { // the agent's words, so guests may read them as they may its answers
 				m.close(c.id)
-				m.Outbox = append(m.Outbox, outgoing{Text: text + "\n\nYour next message here is the answer.", IsShared: c.isShared})
+				m.Outbox = append(m.Outbox, outgoing{Text: text + "\n\nYour next message here is the answer.", IsShared: c.isShared, IsAsking: true})
 			}
 		}
 		break
@@ -482,7 +483,7 @@ func (m *member) takeCardFrame(raw []byte) {
 						return false
 					}
 					if m.unsent[c.id]++; m.unsent[c.id] == mostTries {
-						m.once(c.about(), "The agent waits for an answer, but its card can't be sent. Give it in T3.")
+						m.say("An approval is open, but its card can't be sent. Give it in T3, or write here to decline it.")
 					}
 					return true
 				})
@@ -527,14 +528,14 @@ func valueOf(question t3.Question, answer string) string {
 	return answer
 }
 
-func (c *conversation) noteAnswer(asked card, answer any) {
-	if c.Given == nil {
-		c.Given = map[string]map[string]any{}
+func (m *member) noteAnswer(asked card, answer any) {
+	if m.Given == nil {
+		m.Given = map[string]map[string]any{}
 	}
-	if c.Given[asked.about()] == nil {
-		c.Given[asked.about()] = map[string]any{}
+	if m.Given[asked.about()] == nil {
+		m.Given[asked.about()] = map[string]any{}
 	}
-	c.Given[asked.about()][asked.id], c.isChanged = answer, true
+	m.Given[asked.about()][asked.id], m.answeredAt[asked.about()], m.isChanged = answer, time.Now(), true
 }
 
 // takeAnswers looks for the answer to an open question among all the messages that wait, so that none is stuck
@@ -573,14 +574,18 @@ func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.
 			isForOther = true
 			return
 		}
-		askedAt := m.requests[asked.about()].CreatedAt
-		if m.Trying != nil && slices.Contains(m.Trying.Keys, keys[0]) || slices.Contains(m.refusal, keys[0]) { // the chat knows that it waits
+		askedAt, _ := time.Parse(time.RFC3339, m.requests[asked.about()].CreatedAt)
+		if last := m.answeredAt[asked.about()]; last.After(askedAt) {
+			askedAt = last
+		}
+		if m.Trying != nil && slices.Contains(m.Trying.Keys, keys[0]) || slices.Contains(m.refusal, keys[0]) || slices.Contains(m.earlier, keys[0]) { // the chat knows that it waits
 			isForOther = true
 			return
 		}
-		isForOther = m.IsFresh || slices.Contains(m.earlier, keys[0]) || slices.ContainsFunc(batch, func(in c3types.Inbound) bool { return isBefore(in.Timestamp, askedAt) })
+		isForOther = m.IsFresh || slices.ContainsFunc(batch, func(in c3types.Inbound) bool { return isBefore(in.Timestamp, askedAt) })
 		if isForOther {
-			m.tell("passed", asked.id, passedText)
+			remember(&m.earlier, keys[0]) // it is told once
+			m.say(passedText)
 		}
 	})
 	switch {
@@ -620,9 +625,8 @@ func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.
 
 // isBefore says whether a message was written before a question came. The two clocks may differ a little, and Telegram
 // counts whole seconds.
-func isBefore(written time.Time, askedAt string) bool {
-	asked, err := time.Parse(time.RFC3339, askedAt)
-	return err == nil && !written.IsZero() && written.Before(asked.Add(-3*time.Second))
+func isBefore(written, asked time.Time) bool {
+	return !written.IsZero() && written.Before(asked.Add(-3*time.Second))
 }
 
 // decide gives T3 what the chat decided on a card.

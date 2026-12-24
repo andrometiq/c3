@@ -663,12 +663,12 @@ func (b *Broker) sweepExpiredPerms() {
 }
 
 // visible writes out what a chat wouldn't show, so that a prompt never seems to name another command or file. The
-// mark that makes a symbol a colored one stays, right after a symbol.
+// mark that colors a pictogram stays, right after one; + $ | ~ and the like are none.
 func visible(text string) string {
 	var out strings.Builder
 	var last rune
 	for _, r := range text {
-		if c3types.IsUnseen(r) && (r != '\ufe0f' || !unicode.IsSymbol(last)) {
+		if c3types.IsUnseen(r) && (r != '\ufe0f' || !unicode.Is(unicode.So, last)) {
 			fmt.Fprintf(&out, "⟦U+%04X⟧", r)
 		} else {
 			out.WriteRune(r)

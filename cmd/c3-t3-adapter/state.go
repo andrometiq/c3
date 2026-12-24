@@ -57,6 +57,7 @@ type outgoing struct {
 	IsNotice  bool // C3's own line; where guests read the chat, the owner gets it instead
 	IsShared  bool // an answer that may be meant for somebody at T3; guests get ForGuests instead, or nothing
 	ForGuests string
+	IsAsking  bool // a question; when guests aren't to read it, the owner hears that it waits in T3
 	IsTrying  bool // it may have been sent
 	Doubts    int  // for the line that says so: how often this may have been sent itself
 }

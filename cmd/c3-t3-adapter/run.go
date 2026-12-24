@@ -666,7 +666,9 @@ func (m *member) sendNext() (isMore bool, err error) {
 	if next.IsNotice {
 		tool = "notice"
 	}
-	if next.IsShared {
+	if next.IsShared && next.IsAsking {
+		arguments["not_for_guests"] = true
+	} else if next.IsShared {
 		arguments["for_guests"] = next.ForGuests
 	}
 	if chat != "" { // the broker may have moved the thread already
@@ -691,6 +693,9 @@ func (m *member) sendNext() (isMore bool, err error) {
 		case neverArrived(reason):
 			m.Outbox[0].IsTrying, err = false, errors.New(reason)
 			return
+		case next.IsAsking && strings.HasPrefix(reason, "nothing was sent: guests"): // since the attach
+			m.HasGuests = true
+			wake(m.hasNews) // for the owner's line
 		case strings.HasPrefix(reason, "nothing was sent") && next.Images != nil: // C3's broker can't open one
 			next.Text, next.Images, next.IsTrying = strings.TrimSpace(next.Text+"\n"+imageLost), nil, false
 			m.Outbox[0] = next
