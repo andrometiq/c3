@@ -151,6 +151,7 @@ func (c *conversation) arrived(chat string) {
 	}
 	if c.Chat != "" {
 		c.Outbox, c.Pending, c.Trying, c.Answers, c.Given, c.StoppedAt, c.HasGuests = nil, "", nil, nil, nil, 0, false
+		c.CameAt = nil
 		c.Said = slices.DeleteFunc(c.Said, func(key string) bool { return strings.HasPrefix(key, "card:") }) // it is asked again here
 		for _, about := range []string{"held", "waiting", "resume", "away"} {
 			delete(c.Told, about)

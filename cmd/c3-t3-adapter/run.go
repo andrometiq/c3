@@ -316,7 +316,8 @@ func (m *member) listen() {
 					m.caps.Store(attached.Capabilities)
 				}
 				_ = m.change(func() {
-					m.Notice, m.NeedsSheet, m.IsLoose, m.posted, m.ChatSince, m.isChanged = attached.Notice, true, false, nil, time.Now(), true
+					m.Notice, m.NeedsSheet, m.IsLoose, m.posted = attached.Notice, true, false, nil
+					m.askAgain()
 				})
 				m.asked.Add(1)
 				_ = m.claim() // the broker remembers a topic under the id that this brings
@@ -691,6 +692,9 @@ func (m *member) sendNext() (isMore bool, err error) {
 		m.isChanged = true
 		switch {
 		case !result.IsError:
+			if next.Asks != "" {
+				m.came(next.Asks)
+			}
 		case neverArrived(reason):
 			m.Outbox[0].IsTrying, err = false, errors.New(reason)
 			return

@@ -29,9 +29,8 @@ type threadState struct {
 	Answers []string            // the requests answered in chat, newest last
 	Outbox  []outgoing          // not sent to chat yet
 
-	Given      map[string]map[string]any // the chat's answers to requests still open, by question
-	AnsweredAt map[string]time.Time      // when a request's last answer came, and with it its next question
-	ChatSince  time.Time                 // when the owner last connected it, and with that what was open came to the chat
+	Given  map[string]map[string]any // the chat's answers to requests still open, by question
+	CameAt map[string]time.Time      // when each open question came to the chat, by request and card
 
 	Handed    []string          // the chat messages T3 has, newest last
 	Trying    *handover         // one that T3 may or may not have
@@ -60,9 +59,10 @@ type outgoing struct {
 	IsNotice  bool // C3's own line; where guests read the chat, the owner gets it instead
 	IsShared  bool // an answer that may be meant for somebody at T3; guests get ForGuests instead, or nothing
 	ForGuests string
-	IsAsking  bool // a question; when guests aren't to read it, the owner hears that it waits in T3
-	IsTrying  bool // it may have been sent
-	Doubts    int  // for the line that says so: how often this may have been sent itself
+	IsAsking  bool   // a question; when guests aren't to read it, the owner hears that it waits in T3
+	Asks      string // which one, for CameAt
+	IsTrying  bool   // it may have been sent
+	Doubts    int    // for the line that says so: how often this may have been sent itself
 }
 
 // store keeps the state of every connected thread in one file. Its lock guards the states themselves too.

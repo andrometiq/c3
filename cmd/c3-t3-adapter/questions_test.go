@@ -27,6 +27,11 @@ func writtenAt(id int64, text string, at time.Time) (in c3types.Inbound) {
 	return in
 }
 
+// writtenNext is written after what the chat shows now: nobody answers within the same second.
+func writtenNext(id int64, text string) c3types.Inbound {
+	return writtenAt(id, text, time.Now().Add(time.Second))
+}
+
 // heldForFullAccess is a thread with full access at work, whose chat has written something that waits in C3.
 func heldForFullAccess(t *testing.T) (*fakeT3, *fakeBroker) {
 	t.Helper()
@@ -56,7 +61,7 @@ func TestAnAnswerThatWasTakenIsNotCalledPassedOver(t *testing.T) {
 	server, chat := heldForFullAccess(t)
 	server.tell(askedAt(asks("a", 10, "["+backup+","+remove+"]"), time.Now(), "run:100")...)
 	eventually(t, "the card", func() bool { return len(chat.received()) >= 2 })
-	chat.push(writtenAt(2, "yes", time.Now()))
+	chat.push(writtenNext(2, "yes"))
 	eventually(t, "the second card", func() bool { return strings.Contains(strings.Join(chat.received(), ""), "Delete the old") })
 	settle()
 	settle()
@@ -155,7 +160,7 @@ func TestWhatWasWrittenBeforeTheSecondQuestionIsNoAnswerToIt(t *testing.T) {
 	asked := time.Now().Add(-time.Minute)
 	server.tell(askedAt(asks("a", 10, "["+backup+","+remove+"]"), asked, "run:1")...)
 	eventually(t, "the first card", func() bool { return len(chat.received()) == 1 })
-	chat.push(writtenAt(2, "yes", asked.Add(40*time.Second)))
+	chat.push(writtenNext(2, "yes"))
 	eventually(t, "the second card", func() bool { return len(chat.received()) == 2 })
 	chat.push(writtenAt(3, "yes, please do that", asked.Add(45*time.Second)))
 	waitForEmptyQueue(t, chat)
@@ -174,7 +179,7 @@ func TestTwoMessagesThatWaitedAnswerOneQuestion(t *testing.T) {
 	eventually(t, "the first card", func() bool { return len(chat.received()) == 1 })
 	server.goes(true)
 	settle()
-	chat.push(writtenAt(2, "yes", asked.Add(20*time.Second)))
+	chat.push(writtenNext(2, "yes"))
 	chat.push(writtenAt(3, "and then the invoice page", asked.Add(40*time.Second)))
 	settle()
 	server.goes(false)
@@ -214,7 +219,7 @@ func TestTwoVoiceNotesAFewSecondsApart(t *testing.T) {
 	server, chat, _ := chatting(t)
 	server.tell(askedAt(asks("a", 10, "["+backup+","+remove+"]"), time.Now().Add(-time.Minute), "run:1")...)
 	eventually(t, "the first card", func() bool { return len(chat.received()) == 1 })
-	chat.push(writtenAt(2, "yes", time.Now().Add(-6*time.Second)))
+	chat.push(writtenNext(2, "yes"))
 	eventually(t, "the second card", func() bool { return len(chat.received()) == 2 })
 	chat.push(writtenAt(3, "yes, please do that", time.Now().Add(-2*time.Second)))
 	waitForEmptyQueue(t, chat)
@@ -253,7 +258,7 @@ func TestARestartInTheMiddleOfAForm(t *testing.T) {
 	asked := time.Now().Add(-time.Minute)
 	server.tell(askedAt(asks("a", 10, "["+backup+","+remove+"]"), asked, "run:1")...)
 	eventually(t, "the first card", func() bool { return len(chat.received()) == 1 })
-	chat.push(writtenAt(2, "yes", asked.Add(20*time.Second)))
+	chat.push(writtenNext(2, "yes"))
 	eventually(t, "the second card", func() bool { return len(chat.received()) == 2 })
 	adapter.stop()
 	chat.set(func() {
@@ -306,7 +311,7 @@ func TestAMoveInTheMiddleOfAForm(t *testing.T) {
 	server, chat, adapter := chatting(t)
 	server.tell(askedAt(asks("a", 10, "["+backup+","+remove+"]"), time.Now().Add(-time.Minute), "run:1")...)
 	eventually(t, "the card", func() bool { return len(chat.received()) == 1 })
-	chat.push(writtenAt(2, "yes", time.Now().Add(-30*time.Second)))
+	chat.push(writtenNext(2, "yes"))
 	eventually(t, "the second card", func() bool { return len(chat.received()) == 2 })
 	moveTo(t, chat, adapter)
 	eventually(t, "the first card again", func() bool { return len(chat.received()) == 3 })
@@ -352,7 +357,7 @@ func TestALateVoiceNoteAfterATypedAnswer(t *testing.T) {
 	asked := time.Now().Add(-10 * time.Second)
 	server.tell(askedAt(asks("a", 10, "["+backup+","+remove+"]"), asked, "run:1")...)
 	eventually(t, "the first card", func() bool { return len(chat.received()) == 1 })
-	chat.push(writtenAt(3, "yes", time.Now()))
+	chat.push(writtenNext(3, "yes"))
 	eventually(t, "the second card", func() bool { return len(chat.received()) == 2 })
 	chat.push(writtenAt(2, "after that, the invoice page", asked.Add(-5*time.Second)))
 	waitForEmptyQueue(t, chat)
@@ -371,7 +376,7 @@ func TestAFormOfThree(t *testing.T) {
 	server, chat, _ := chatting(t)
 	server.tell(askedAt(asks("a", 10, "["+backup+","+remove+","+third+"]"), time.Now().Add(-time.Minute), "run:1")...)
 	eventually(t, "card 1", func() bool { return len(chat.received()) == 1 })
-	chat.push(writtenAt(2, "yes", time.Now().Add(-30*time.Second)))
+	chat.push(writtenNext(2, "yes"))
 	eventually(t, "card 2", func() bool { return len(chat.received()) == 2 })
 	chat.push(writtenAt(3, "late one", time.Now().Add(-20*time.Second)))
 	waitForEmptyQueue(t, chat)
@@ -466,5 +471,105 @@ func TestAMessageFromTwoSecondsBeforeAQuestionIsNoAnswer(t *testing.T) {
 	settle()
 	if got := server.answers(); len(got) > 0 {
 		t.Errorf("T3 got %q", got)
+	}
+}
+
+// C3 was away as the agent asked. The owner wrote in the topic, which shows no question.
+func TestWhatWasWrittenWhileC3WasAwayIsNoAnswer(t *testing.T) {
+	server, chat := newFakeT3(), newFakeBroker(t)
+	folder := t.TempDir()
+	first := startAdapter(t, server, folder)
+	server.waitsForAnswers()
+	chat.push(message(1, "work"))
+	waitForTexts(t, server, 1)
+	waitForEmptyQueue(t, chat)
+	first.stop()
+	server.tell(askedAt(asks("a", 10, "["+remove+"]"), time.Now().Add(-10*time.Minute), "run:1")...)
+	startAdapter(t, server, folder)
+	// the broker pushes what waited in the queue, as it does after a hello
+	eventually(t, "connected", func() bool { return len(chat.received()) >= 1 })
+	chat.push(writtenAt(2, "yes, go on with the invoice page", time.Now().Add(-5*time.Minute)))
+	waitForEmptyQueue(t, chat)
+	settle()
+	settle()
+	if got := server.answers(); len(got) > 0 {
+		t.Errorf("written 5 minutes before the card came, and T3 got %q", got)
+	}
+}
+
+// The card waits in the broker (Telegram's limit for a group, or no network), and the owner writes meanwhile.
+func TestWhatWasWrittenBeforeTheCardIsOutIsNoAnswer(t *testing.T) {
+	server, chat, _ := chatting(t)
+	chat.set(func() { chat.isMute = true }) // the card isn't out yet
+	server.tell(askedAt(asks("a", 10, "["+remove+"]"), time.Now().Add(-8*time.Second), "run:1")...)
+	time.Sleep(300 * time.Millisecond)
+	chat.set(func() { chat.isMute = false })
+	chat.push(writtenAt(2, "yes, go on with the invoice page", time.Now().Add(-3*time.Second)))
+	settle()
+	settle()
+	settle()
+	if got := server.answers(); len(got) > 0 {
+		t.Errorf("the chat never showed the question, and T3 got %q", got)
+	}
+}
+
+// waitForCame waits until the adapter knows that its question is in the chat; a person takes longer to answer.
+func waitForCame(t *testing.T, adapter *adapter) {
+	t.Helper()
+	m := adapter.members[threadID]
+	eventually(t, "the question is known to be there", func() (isThere bool) {
+		m.locked(func() { isThere = len(m.CameAt) > 0 })
+		return isThere
+	})
+}
+
+// The question is in the chat, C3 restarts, and the owner answers meanwhile.
+func TestAnAnswerWrittenWhileC3RestartsCounts(t *testing.T) {
+	for name, options := range map[string]string{"a card": "[" + remove + "]", "a plain question": `[{"id":"q","question":"Delete the old database?"}]`} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+			adapter := startAdapter(t, server, folder)
+			server.waitsForAnswers()
+			chat.push(message(1, "work"))
+			waitForTexts(t, server, 1)
+			server.tell(asks("a", 10, options)...)
+			eventually(t, "the question", func() bool { return len(chat.received()) == 1 })
+			waitForCame(t, adapter)
+			adapter.stop()
+			answer := writtenNext(2, "yes")
+			time.Sleep(2100 * time.Millisecond)
+			startAdapter(t, server, folder)
+			chat.push(answer)
+			eventually(t, "the answer", func() bool { return len(server.answers()) == 1 })
+		})
+	}
+}
+
+// Connected anew to the same chat: a question without buttons is asked again there, and can be answered in writing.
+func TestAPlainQuestionInAChatThatIsConnectedAgain(t *testing.T) {
+	server, chat, adapter := chatting(t)
+	server.tell(asks("a", 10, `[{"id":"q","question":"Delete the old database?"}]`)...)
+	eventually(t, "the question", func() bool { return len(chat.received()) == 1 })
+	waitForCame(t, adapter)
+	if _, err := adapter.attach(t.Context(), threadID, &ipc.AttachReq{Op: ipc.OpAttach}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the question again", func() bool { return len(chat.received()) == 2 })
+	waitForCame(t, adapter)
+	chat.push(writtenNext(2, "yes"))
+	eventually(t, "the answer", func() bool { return len(server.answers()) == 1 })
+}
+
+// The same second says nothing about which came first.
+func TestAMessageFromTheSecondOfTheQuestionIsNoAnswer(t *testing.T) {
+	cameAt := time.Date(2026, 1, 2, 3, 4, 5, 700e6, time.UTC)
+	for written, want := range map[time.Time]bool{
+		cameAt.Truncate(time.Second):                        false,
+		cameAt.Truncate(time.Second).Add(time.Second):       true,
+		cameAt.Truncate(time.Second).Add(-10 * time.Second): false,
+	} {
+		if got := isAfter(written, cameAt); got != want {
+			t.Errorf("written at %s, the question came at %s: %v", written, cameAt, got)
+		}
 	}
 }

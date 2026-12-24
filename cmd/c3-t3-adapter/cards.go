@@ -51,6 +51,9 @@ type card struct {
 // about is what a card decides. Two of its cards never count both.
 func (c *card) about() string { return cmp.Or(c.item.RequestID, c.item.ID) }
 
+// inChat names a question in CameAt.
+func (c *card) inChat() string { return c.about() + " " + c.id }
+
 func (c *card) isQuestion() bool { return c.item.Type == "user_input_request" }
 
 // cards is what the chat was asked. All but showing is under the store's lock.
@@ -144,7 +147,13 @@ func (m *member) showCards() {
 		for id := range m.Given {
 			if request, isKnown := m.requests[id]; isKnown && request.Status != "pending" && m.calls[id] != underWay {
 				delete(m.Given, id)
-				delete(m.AnsweredAt, id)
+				m.isChanged = true
+			}
+		}
+		for id := range m.CameAt {
+			about, _, _ := strings.Cut(id, " ")
+			if request, isKnown := m.requests[about]; isKnown && request.Status != "pending" {
+				delete(m.CameAt, id)
 				m.isChanged = true
 			}
 		}
@@ -364,7 +373,7 @@ func (m *member) questions(item t3.TurnItem) (asked []card) {
 			}
 			if !m.isClosed(c.id) { // the agent's words, so guests may read them as they may its answers
 				m.close(c.id)
-				m.Outbox = append(m.Outbox, outgoing{Text: text + "\n\nYour next message here is the answer.", IsShared: c.isShared, IsAsking: true})
+				m.Outbox = append(m.Outbox, outgoing{Text: text + "\n\nYour next message here is the answer.", IsShared: c.isShared, IsAsking: true, Asks: c.inChat()})
 			}
 		}
 		break
@@ -490,7 +499,13 @@ func (m *member) takeCardFrame(raw []byte) {
 			})
 		}
 	case ipc.OpAskRegistered:
-		if !frame.OK {
+		if frame.OK {
+			_ = m.change(func() {
+				if at := slices.IndexFunc(m.posted, func(c card) bool { return c.id == frame.AskID }); at >= 0 {
+					m.came(m.posted[at].inChat())
+				}
+			})
+		} else {
 			m.locked(func() {
 				m.posted = slices.DeleteFunc(m.posted, func(c card) bool {
 					m.isRefused[frame.AskID] = m.isRefused[frame.AskID] || c.id == frame.AskID && !frame.IsGuestChat
@@ -535,10 +550,26 @@ func (m *member) noteAnswer(asked card, answer any) {
 	if m.Given[asked.about()] == nil {
 		m.Given[asked.about()] = map[string]any{}
 	}
-	if m.AnsweredAt == nil {
-		m.AnsweredAt = map[string]time.Time{}
+	m.Given[asked.about()][asked.id], m.isChanged = answer, true
+}
+
+// came notes when a question is in the chat, as the broker says. One that comes again after a restart was there before.
+func (m *member) came(id string) {
+	if m.CameAt == nil {
+		m.CameAt = map[string]time.Time{}
 	}
-	m.Given[asked.about()][asked.id], m.AnsweredAt[asked.about()], m.isChanged = answer, time.Now(), true
+	if m.CameAt[id].IsZero() {
+		m.CameAt[id], m.isChanged = time.Now(), true
+	}
+}
+
+// askAgain lets every open question come to the chat anew: what waited there from before must not answer one.
+func (c *conversation) askAgain() {
+	for id := range c.CameAt {
+		_, asked, _ := strings.Cut(id, " ")
+		c.Said = slices.DeleteFunc(c.Said, func(key string) bool { return key == "card:"+asked })
+	}
+	c.CameAt, c.isChanged = nil, true
 }
 
 // takeAnswers looks for the answer to an open question among all the messages that wait, so that none is stuck
@@ -577,17 +608,12 @@ func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.
 			isForOther = true
 			return
 		}
-		cameAt, _ := time.Parse(time.RFC3339, m.requests[asked.about()].CreatedAt)
-		for _, later := range []time.Time{m.AnsweredAt[asked.about()], m.ChatSince} { // the question before it, or another chat
-			if later.After(cameAt) {
-				cameAt = later
-			}
-		}
+		cameAt, isThere := m.CameAt[asked.inChat()]
 		if m.Trying != nil && slices.Contains(m.Trying.Keys, keys[0]) || slices.Contains(m.refusal, keys[0]) || slices.Contains(m.earlier, keys[0]) { // the chat knows that it waits
 			isForOther = true
 			return
 		}
-		isForOther = m.IsFresh || slices.ContainsFunc(batch, func(in c3types.Inbound) bool { return isBefore(in.Timestamp, cameAt) })
+		isForOther = !isThere || m.IsFresh || slices.ContainsFunc(batch, func(in c3types.Inbound) bool { return !isAfter(in.Timestamp, cameAt) })
 		if isForOther {
 			remember(&m.earlier, keys[0]) // it is told once
 			m.say("“" + beginning(batch[0].Text) + passedText)
@@ -640,10 +666,10 @@ func beginning(text string) string {
 	return text
 }
 
-// isBefore says whether a message was written before a question came to the chat. Telegram counts whole seconds. There is
-// no allowance for clocks that differ: nobody answers within a second or two, and a tap always counts.
-func isBefore(written, cameAt time.Time) bool {
-	return !written.IsZero() && written.Before(cameAt.Truncate(time.Second))
+// isAfter says whether a message was written after a question came to the chat. Telegram counts whole seconds, and
+// nobody answers within the same one. There is no allowance for clocks that differ: a tap always counts.
+func isAfter(written, cameAt time.Time) bool {
+	return written.IsZero() || written.Truncate(time.Second).After(cameAt)
 }
 
 // decide gives T3 what the chat decided on a card.
