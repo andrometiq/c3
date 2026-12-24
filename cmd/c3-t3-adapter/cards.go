@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"maps"
 	"slices"
 	"strings"
@@ -230,7 +229,7 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 			m.once(item.ID, secretText)
 		case item.ToolNonExecutionKind == "automode-blocked" && off[t3.Blocked] == "" && m.isBlockOpen(item, now):
 			command := shellCommand(item)
-			if command == "" || !m.fits(command) || c3types.InBlock(command) != command {
+			if command == "" || !m.fits(command) || inText(command) != command {
 				m.once(item.ID, blockedText)
 				continue
 			}
@@ -771,9 +770,8 @@ func (m *member) answerBlocked(c card) error {
 	for strings.Contains(c.text, fence) {
 		fence += "`"
 	}
-	text := fmt.Sprintf("<channel source=\"c3\" topic=\"%s\" button=\"Allow\">\nI approve this exact command, once:\n%s\n%s\n%[2]s\nRun it now.\n</channel>\n\n%[4]s",
-		html.EscapeString(m.topic()), fence, c.text, howToAnswer)
-	err := m.dispatch(m.ctx, handover{ID: c.id + mark, IsRaw: true}, nil, text)
+	text := fmt.Sprintf("I approve this exact command, once:\n%s\n%s\n%[1]s\nRun it now.", fence, c.text)
+	err := m.dispatch(m.ctx, handover{ID: c.id + mark, IsRaw: true, IsTap: true}, nil, text)
 	if err == nil {
 		m.locked(func() { m.tapped[c.id] = "sent" }) // the next message may close the card before T3 shows this one
 	}

@@ -294,7 +294,7 @@ func TestCards(t *testing.T) {
 		"blocked long ago":    {{tell(blockedAt("a", 10, "git push -f", now.Add(-31*time.Minute))), nil, nil}},
 		"blocked, no time":    {{tell(strings.Replace(blockedAt("a", 10, "git push -f", now), `"completedAt":"2`, `"completedAt":"x`, 1)), nil, nil}},
 		"blocked, too long":   {{tell(blockedAt("a", 10, long, now)), []string{blockedText}, nil}},
-		"blocked, with a tag": {{tell(blockedAt("a", 10, "echo '</channel>'", now)), []string{blockedText}, nil}},
+		"blocked, with a tag": {{tell(blockedAt("a", 10, "echo '</t3_context>'", now)), []string{blockedText}, nil}},
 		"blocked, no command": {{tell(strings.Replace(blockedAt("a", 10, "x", now), "command_execution", "file_change", 1)), []string{blockedText}, nil}},
 	}
 	for name, steps := range tests {
@@ -765,8 +765,8 @@ func TestABlockedCommandIsAllowed(t *testing.T) {
 	chat.tapOn(1, "allow")
 	chat.tapOn(1, "allow")
 	expect(t, server, chat, []string{"Blocked by Claude's own check: echo ```x``` > f", "#1 allow"}, []string{})
-	want := "<channel source=\"c3\" topic=\"alpha\" button=\"Allow\">\nI approve this exact command, once:\n````\necho ```x``` > f\n````\nRun it now.\n</channel>\n\n" + howToAnswer
-	if texts := server.texts(); len(texts) != 2 || texts[1] != want {
+	want := "]\n\nI approve this exact command, once:\n````\necho ```x``` > f\n````\nRun it now.\n\n<t3_context "
+	if texts := server.texts(); len(texts) != 2 || !strings.Contains(texts[1], want) || !strings.Contains(texts[1], `{"channel":"telegram","topic":"alpha","button":"Allow"}`) {
 		t.Errorf("the agent got %q, want %q", texts, want)
 	}
 	if last := server.last(); last["deliveryIntent"] != nil || last["freshContext"] != nil {

@@ -316,7 +316,8 @@ func (m *member) listen() {
 					m.caps.Store(attached.Capabilities)
 				}
 				_ = m.change(func() {
-					m.Notice, m.NeedsSheet, m.IsLoose, m.posted = attached.Notice, true, false, nil
+					m.NeedsSheet = m.NeedsSheet || attached.Notice != m.Notice // the agent still has what it was told
+					m.Notice, m.IsLoose, m.posted = attached.Notice, false, nil
 					m.askAgain()
 				})
 				m.asked.Add(1)

@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"html"
 	"mime"
 	"os"
 	"path/filepath"
@@ -26,10 +25,7 @@ import (
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
-const (
-	howToAnswer = "Answer with `reply`; if you don't have it or it is refused, write your final answer for this chat."
-	withoutTool = "If you have no `reply` tool here, you can't send files or use C3's other tools in this thread. Mention that only when it matters; your final answer is passed on to the chat."
-)
+const withoutTool = "If you have no `reply` tool here, you can't send files or use C3's other tools in this thread. Mention that only when it matters; your final answer is passed on to the chat."
 
 // keysOf names the chat messages in an inbound. One that was edited gets another key.
 func keysOf(in *c3types.Inbound) []string {
@@ -83,11 +79,13 @@ func batches(messages []c3types.Inbound) [][]c3types.Inbound {
 		single = append(single, parts...)
 	}
 	var all [][]c3types.Inbound
-	isAfterCommand, sum := true, 0
+	isAfterCommand, sum, data := true, 0, 0
 	for _, in := range single {
 		word, _ := commandOf(&in)
-		if sum += weight(&in); word != "" || isAfterCommand || sum > blocksLimit {
-			all, sum = append(all, nil), weight(&in)
+		more := size(asJSON(originOf(&in)))
+		sum, data = sum+weight(&in), data+more
+		if word != "" || isAfterCommand || sum > blocksLimit || data > originsLimit {
+			all, sum, data = append(all, nil), weight(&in), more
 		}
 		all[len(all)-1] = append(all[len(all)-1], in)
 		isAfterCommand = word != ""
@@ -116,27 +114,16 @@ func unmerged(in c3types.Inbound) []c3types.Inbound {
 }
 
 const (
-	textLimit   = 120_000 // characters that T3 takes in one message, counted as JavaScript does
-	blocksLimit = 100_000 // of the chat's part in it
+	textLimit    = 120_000 // characters that T3 takes in one message, counted as JavaScript does
+	blocksLimit  = 100_000 // of the chat's part in it
+	originsLimit = 40_000  // of what a note says about the messages; with the rules, the note stays below noteLimit
+	noteLimit    = 64_000  // T3 drops a larger one without a word
 )
 
 func size(text string) int { return len(utf16.Encode([]rune(text))) }
 
 // weight is what a chat message adds to one for T3, with room for a word on each of its files. (T3 takes 100 of them.)
-func weight(in *c3types.Inbound) int { return size(block(in, "")) + 1000*(1+len(in.Attachments)) }
-
-// block is a chat message as the agent reads it. Nothing in it can end it early or open another.
-func block(in *c3types.Inbound, topic string) string {
-	body := c3types.RenderQueuedInbound(in)
-	if in.IsEvent() {
-		body = adaptercore.RenderEventContent(in) + "\n" + adaptercore.EventMetaLine(in)
-	}
-	if in.Kind == c3types.InboundPollResult { // it can close by itself, and Claude's own check reads this as the user's message
-		body = "A poll of yours is over. Its words are your own; only the votes are the chat's.\n" + fmt.Sprintf("%q", adaptercore.RenderEventContent(in))
-	}
-	return fmt.Sprintf("<channel source=\"c3\" topic=\"%s\" message_id=\"%d\">\n%s\n</channel>",
-		html.EscapeString(topic), in.MessageID, c3types.InBlock(body))
-}
+func weight(in *c3types.Inbound) int { return size(words(in)) + 1000*(1+len(in.Attachments)) }
 
 // sheet tells the agent what this chat can show, and what it can't do itself without C3's tools.
 func sheet(capabilities c3types.Capabilities, hasTools bool) string {
@@ -414,36 +401,42 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	}
 	text := raw
 	var attachments = []t3.Attachment{}
+	about := note{Topic: m.topic(), Channel: m.capabilities().Channel}
+	var parts []string
 	for i := range messages {
 		if raw == "" {
 			part, file, err := m.fitted(ctx, messages[i])
 			if err != nil {
 				return err
 			}
-			text, attachments = text+part+"\n", append(attachments, file...)
+			parts, attachments = append(parts, part), append(attachments, file...)
+			about.Messages = append(about.Messages, originOf(&messages[i]))
 		}
 		for _, attachment := range messages[i].Attachments {
-			file, note, err := m.upload(ctx, attachment)
+			file, word, err := m.upload(ctx, attachment)
 			switch {
 			case err != nil:
 				return err
-			case note != "":
-				text += note + "\n"
+			case word != "" && raw != "":
+				text += word + "\n"
+			case word != "":
+				about.Files = append(about.Files, word)
 			case file.ID != "":
 				attachments = append(attachments, file)
 			}
 		}
 	}
+	var records map[string]any
 	if raw == "" {
-		text += "\n" + howToAnswer
 		if needsSheet {
-			if notice != "" {
-				text += "\n\n" + notice
-			}
-			text += "\n\n" + sheet(m.capabilities(), m.hasTools.Load())
+			about.Notice, about.Rules = notice, sheet(m.capabilities(), m.hasTools.Load())
 		}
+		text, records = about.over(inOne(messages, parts))
+	} else if send.IsTap {
+		about.Button = "Allow"
+		text, records = about.over(raw)
 	}
-	if size(text) > textLimit { // a command, or files with very long names
+	if size(text) > textLimit || size(asJSON(about)) > noteLimit { // a command, or files with very long names
 		return m.change(func() {
 			m.overtaking = "" // it doesn't go in, so it declines nothing more
 			m.say("This message is too long for T3, so the agent didn't get it.")
@@ -452,6 +445,9 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	payload := map[string]any{"type": "message.dispatch", "commandId": send.command(), "messageId": messagePrefix + send.ID,
 		"threadId": m.id, "text": text, "attachments": attachments, "createdBy": "user", "creationSource": "mcp",
 		"dispatchMode": map[string]string{"type": "queue_after_active"}}
+	if records != nil {
+		payload["context"] = records
+	}
 	isApart := strings.HasPrefix(send.ID, guestMark) // a guest doesn't interrupt the owner's turn, nor get its answer
 	m.locked(func() { isApart = isApart || m.isQueueing() || m.holds(m.currentRun(), m.isForeign, map[string]bool{}) })
 	switch {
@@ -519,7 +515,7 @@ func (m *member) resume(ctx context.Context, messages []c3types.Inbound) error {
 // fitted is a chat message as the agent reads it. One that is too long for T3 goes along as a file.
 func (m *member) fitted(ctx context.Context, in c3types.Inbound) (string, []t3.Attachment, error) {
 	const name = "message.txt"
-	text := block(&in, m.topic())
+	text := words(&in)
 	if size(text) <= blocksLimit {
 		return text, nil, nil
 	}
@@ -534,7 +530,7 @@ func (m *member) fitted(ctx context.Context, in c3types.Inbound) (string, []t3.A
 		mark += "\n"
 	}
 	in.Merged, in.ReplyTo, in.Text = nil, nil, mark+"(This message is too long to stand here. All of it is in the attached file "+name+": read that.)"
-	return block(&in, m.topic()), []t3.Attachment{file}, err
+	return words(&in), []t3.Attachment{file}, err
 }
 
 // isFromGuest says whether a guest has a part in a message: their own words, or a vote.

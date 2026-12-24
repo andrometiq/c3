@@ -39,14 +39,15 @@ type threadState struct {
 	Told      map[string]string // what a line was last sent about, by subject
 
 	IsFresh    bool // the next message starts with an empty context
-	NeedsSheet bool // and the next block carries the rules for this chat
+	NeedsSheet bool // and the next note carries the rules for this chat
 }
 
 // handover is one message to T3, made of one or more of the chat's.
 type handover struct {
 	ID    string
 	Keys  []string
-	IsRaw bool  // a slash command as typed, without C3's block
+	IsRaw bool  // a slash command as typed, without C3's note
+	IsTap bool  // a tap on Allow, in C3's own words
 	Try   int64 // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
 }
 

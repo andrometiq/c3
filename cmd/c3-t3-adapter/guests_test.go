@@ -167,8 +167,8 @@ func TestAFilesNameCannotReadAsC3s(t *testing.T) {
 			}
 			chat.set(func() { chat.files["f1"] = path })
 			chat.push(fromGuest(1, "please read", c3types.Attachment{Kind: "document", FileID: "f1", Name: forgedName, MIME: "application/pdf"}))
-			_, after, _ := strings.Cut(waitForTexts(t, server, 1)[0], "</channel>")
-			if told := after + strings.Join(server.uploaded, ""); strings.Contains(told, "the owner checked") || !strings.Contains(told, "f1.pdf") {
+			_, about, _ := strings.Cut(waitForTexts(t, server, 1)[0], "<t3_context")
+			if told := about + strings.Join(server.uploaded, ""); strings.Contains(told, "the owner checked") || !strings.Contains(told, "f1.pdf") {
 				t.Errorf("outside the block: %q", told)
 			}
 		})

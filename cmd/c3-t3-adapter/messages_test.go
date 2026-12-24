@@ -102,12 +102,17 @@ func TestWhatT3HoldsBackIsToldAndGoesFirst(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			words := []string{"first", "second"}
-			server, chat, _ := connectedChat(t)
+			server, chat, adapter := connectedChat(t)
 			server.set(func() { server.hasQueue = true })
 			chat.push(message(1, "first"))
 			waitForQueue(t, server, words, "first running")
 			chat.push(message(2, "/new second"))
 			waitForQueue(t, server, words, "first running", "second queued")
+			m := adapter.members[threadID]
+			eventually(t, "the adapter knows both turns", func() (isSo bool) { // else a /stop doesn't know which one it stops
+				m.locked(func() { isSo = m.runs["run:1"].Status == "running" && m.runs["run:2"].Status == "queued" })
+				return isSo
+			})
 			test.cause(server, chat)
 			waitForChat(t, chat, test.lines...) // and nothing starts by itself
 			if stand := server.queue("second"); !slices.Equal(stand, []string{"second held"}) {

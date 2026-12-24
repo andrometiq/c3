@@ -37,6 +37,14 @@ func TestAChatWithGuestsIsAnnounced(t *testing.T) {
 		t.Errorf("without guests the card says %q", card)
 	}
 	chat.push(message(4, "just us"))
+	defer func() { // the same chat again: the agent still has the rules
+		waitForEmptyQueue(t, chat)
+		connect("")
+		chat.push(message(5, "and now?"))
+		if text := waitForTexts(t, server, 5)[4]; strings.Contains(text, "CHANNEL CAPABILITIES") {
+			t.Errorf("the rules came again: %q", text)
+		}
+	}()
 	if text := waitForTexts(t, server, 4)[3]; strings.Contains(text, notice) || !strings.Contains(text, "CHANNEL CAPABILITIES") {
 		t.Errorf("without guests the agent reads %q", text)
 	}
