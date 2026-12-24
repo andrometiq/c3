@@ -949,7 +949,10 @@ func (b *Broker) createAndClaim(conn *ipc.Conn, stub *Stub, chanName, gName stri
 		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: false, Err: err.Error()})
 		return
 	}
-	topicID, err := ch.CreateTopic(chatID, name)
+	var topicID int64
+	if err = refuseKeys(name); err == nil {
+		topicID, err = ch.CreateTopic(chatID, name)
+	}
 	if err != nil {
 		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: false,
 			Err: fmt.Sprintf("create topic %q: %v", name, err)})

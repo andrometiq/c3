@@ -123,7 +123,8 @@ To install a *specific* older release instead, replace `latest/download` with
 to that tag's tarball name by hand. That form is an example only; the pinned
 tag is not kept current in this guide, so prefer the `latest` block above. A
 release from before guests forgets guest groups; pair them with `--guests` again
-afterwards.
+afterwards, before you run `c3-broker setup finish`, which would let them in as
+ordinary groups.
 
 **From source (fallback, and the path contributors use).** Requires Go ≥1.25
 — run `go version`; if it's missing or older than 1.25, tell the user to

@@ -1650,22 +1650,26 @@ type refusalLog struct {
 
 const refusalsAMinute = 20
 
-func (l *refusalLog) allow(now time.Time) bool {
+func (l *refusalLog) allow(now time.Time) (isLogged, isLast bool) {
 	l.Lock()
 	defer l.Unlock()
 	if now.Sub(l.since) >= time.Minute {
 		l.since, l.lines = now, 0
 	}
 	l.lines++
-	return l.lines <= refusalsAMinute
+	return l.lines <= refusalsAMinute, l.lines == refusalsAMinute
 }
 
 func (c *Channel) logBoardActRefusal(boardName, op, part string, status int, code, reason string) {
 	if c == nil || c.board == nil {
 		return
 	}
-	if !c.board.refusals.allow(time.Now()) {
+	isLogged, isLast := c.board.refusals.allow(time.Now())
+	if !isLogged {
 		return
+	}
+	if isLast {
+		defer c.board.logf("board: more refusals in this minute are not logged")
 	}
 	c.board.logf("board: act refused board=%q op=%q part=%q status=%d code=%q reason=%q",
 		sanitizeBoardLogValue(boardName), sanitizeBoardLogValue(op), sanitizeBoardLogValue(part), status, sanitizeBoardLogValue(code), sanitizeBoardLogValue(reason))

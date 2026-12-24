@@ -370,8 +370,8 @@ func (b *Broker) listGuests() string {
 	for _, key := range slices.Sorted(maps.Keys(mf.Guests)) {
 		lines = append(lines, fmt.Sprintf("%s: %s, Telegram id %d", key, mf.Guests[key].Name, mf.Guests[key].TelegramUserID))
 	}
-	for _, chatID := range mf.AllowlistOrEmpty().GuestGroups {
-		if mf.IsGroupAllowed(chatID) {
+	for _, chatID := range letIn(mf) {
+		if mf.IsGuestGroup(chatID) {
 			lines = append(lines, fmt.Sprintf("%d: guest group %s", chatID, b.groupName(chatID)))
 		}
 	}
@@ -406,15 +406,15 @@ func (b *Broker) removeGuest(which string) (string, error) {
 			delete(mf.Guests, existing)
 			key, isFound = existing, true
 			var groups []string
-			for _, chatID := range slices.Concat(mf.AllowlistOrEmpty().Groups, mf.AllowlistOrEmpty().GuestGroups) {
+			for _, chatID := range letIn(mf) {
 				groups = append(groups, b.groupName(chatID))
 			}
 			if len(groups) > 0 {
 				more = " Where they are in a paired group (" + strings.Join(groups, ", ") + ") they can still write, now without a name. To stop that, take them out of the group in Telegram."
 			}
 		}
-		for _, chatID := range mf.AllowlistOrEmpty().GuestGroups {
-			if formatInt64(chatID) == key && mf.RemoveAllowedGroup(chatID) {
+		for _, chatID := range letIn(mf) {
+			if formatInt64(chatID) == key && mf.IsGuestGroup(chatID) && mf.RemoveAllowedGroup(chatID) {
 				isFound = true
 				more = " C3 no longer reads that group."
 			}
@@ -508,3 +508,11 @@ func aboutHTML(about string) string {
 
 // noOperatorText is for whoever runs C3 with nobody on allowlist.users.
 const noOperatorText = "Nobody is on allowlist.users in mappings.json, so C3 takes everybody in a paired group for an outsider, the owner too: no commands, taps or approvals. `c3-broker pair` puts you on it."
+
+// letIn is every group on either list, each once.
+func letIn(mf *mappings.MappingsFile) []int64 {
+	list := mf.AllowlistOrEmpty()
+	groups := slices.Concat(list.Groups, list.GuestGroups)
+	slices.Sort(groups)
+	return slices.Compact(groups)
+}

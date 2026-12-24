@@ -160,7 +160,8 @@ deliberately skips pre-releases). Nothing is broken; build from source instead
 `.../releases/download/v0.1.0` — and name `pkg` by hand; that pinned form is an
 example, not a path this guide keeps current. A release from before guests knows
 no guest groups: it doesn't read them, and its next save forgets them, so pair
-them with `--guests` again after you come back.
+them with `--guests` again after you come back. Until then don't run
+`c3-broker setup finish`, there or here: it lets them in as ordinary groups.
 
 Confirm the install dir (`~/.local/bin` here) is on your `PATH`. (**Windows:** a
 prebuilt tarball *is* published — its binaries carry the `.exe` suffix — but

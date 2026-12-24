@@ -17,7 +17,7 @@ var errKeyInText = errors.New("nothing was sent: it holds one of C3's own keys, 
 
 var (
 	tokenInJSON = regexp.MustCompile(`(?i)"(?:bot_)?token"\s*:\s*"([^"\s]{16,})"`)
-	keyInEnv    = regexp.MustCompile(`(?m)^\s*(?:export\s+)?\w*(?:KEY|TOKEN|SECRET)\w*\s*=\s*["']?([^\s"'#]{16,})`)
+	keyInEnv    = regexp.MustCompile(`(?m)^\s*(?:export\s+)?\w*(?:KEY|TOKEN|SECRET)\s*=\s*["']?([^\s"'#]{16,})`)
 )
 
 // refuseKeys refuses a call that holds one of C3's keys as it is written in C3's files: the bot token, the key to T3

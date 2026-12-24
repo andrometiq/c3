@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -830,5 +831,58 @@ func TestAReloadThatBringsAnOperatorEndsTheOpenCode(t *testing.T) {
 	b.SetMappings(b.Mappings()) // a reload for another reason
 	if b.Gate(messageFrom(602, 602, 2, approved)); !b.Mappings().IsUserAllowed(602) {
 		t.Error("a reload took away the code the owner approved")
+	}
+}
+
+// Every way a guest group can stand in the config, and what each reader makes of it.
+func TestEachFormOfAGuestGroup(t *testing.T) {
+	const g = guestTestGroup
+	for name, c := range map[string]struct {
+		groups, guests, removed []int64
+		in, isGuest, listed     bool
+	}{
+		"guest":                            {nil, []int64{g}, nil, true, true, true},
+		"on both lists":                    {[]int64{g}, []int64{g}, nil, true, true, true},
+		"removed":                          {nil, nil, []int64{g}, false, true, false},
+		"guest and removed":                {nil, []int64{g}, []int64{g}, true, true, true},
+		"all three":                        {[]int64{g}, []int64{g}, []int64{g}, true, true, true},
+		"ordinary":                         {[]int64{g}, nil, nil, true, false, false},
+		"by hand: ordinary, still removed": {[]int64{g}, nil, []int64{g}, true, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _ := guestBroker(t)
+			b.mutateMappings(func(mf *mappings.MappingsFile) {
+				mf.Allowlist.Groups, mf.Allowlist.GuestGroups, mf.Allowlist.RemovedGuestGroups = c.groups, c.guests, c.removed
+			})
+			key := MakeRouteKey("telegram", g, nil)
+			in := b.Gate(messageFrom(g, guestTestMember, 5, "hi")) == GateAllow
+			if in != c.in {
+				t.Errorf("let in %v, want %v", in, c.in)
+			}
+			if got := b.isGuestChat(key); got != c.isGuest {
+				t.Errorf("guest chat %v, want %v", got, c.isGuest)
+			}
+			if got := strings.Contains(b.listGuests(), fmt.Sprint(g)); got != c.listed {
+				t.Errorf("on `guest list` %v, want %v: %s", got, c.listed, b.listGuests())
+			}
+			if !c.isGuest {
+				return
+			}
+			_, err := b.removeGuest(fmt.Sprint(g))
+			if (err == nil) != c.in {
+				t.Errorf("`guest remove`: %v", err)
+			}
+			if b.Gate(messageFrom(g, guestTestMember, 6, "hi")) == GateAllow {
+				t.Errorf("still let in after `guest remove`")
+			}
+			mf, err := mappings.Read(os.Getenv("XDG_CONFIG_HOME") + "/c3/mappings.json")
+			if c.in && err == nil && (mf.IsGroupAllowed(g) || !mf.IsGuestGroup(g)) {
+				t.Errorf("on disk: %+v", mf.Allowlist)
+			}
+			b.acceptGroupPair(g, false, "")
+			if !b.isGuestChat(key) || !b.Mappings().IsGroupAllowed(g) {
+				t.Errorf("paired anew: %+v", b.Mappings().Allowlist)
+			}
+		})
 	}
 }

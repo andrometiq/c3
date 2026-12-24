@@ -105,3 +105,58 @@ func TestAnAskDoesNotShowC3sKeys(t *testing.T) {
 		})
 	}
 }
+
+const madeUpToken = "1234567890:AAmadeUpTokenForThisTestOnly0123456"
+
+func withKeys(t *testing.T, speech string) secretHome {
+	h := newSecretHome(t)
+	if err := os.WriteFile(h.write("config/c3/mappings.json"), []byte(`{"schema_version":1,"channels":{"telegram":{"bot_token":"`+madeUpToken+`"}},"mappings":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.write("speech/in.env"), []byte(speech), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// Values beside the keys that an honest message may hold.
+func TestHonestTextsBesideTheKeysGoOut(t *testing.T) {
+	for name, c := range map[string]struct{ line, text string }{
+		"a path":            {"MY_ENGINE_KEY_FILE=/home/me/engine/key.json", "I wrote /home/me/engine/key.json"},
+		"a word list":       {"MY_ENGINE_KEYTERMS=Lighthouse,Harbour,Compass", "Terms: Lighthouse,Harbour,Compass"},
+		"a comment":         {"# OPENROUTER_API_KEY=sk-or-your-key-goes-here", "sk-or-your-key-goes-here"},
+		"short":             {"X_KEY=abc", "abc"},
+		"the bot's id":      {"", "The bot is 1234567890"},
+		"a chain":           {"C3_STT_CHAIN=sarvam-saaras-v3,elevenlabs-scribe-v2", "sarvam-saaras-v3,elevenlabs-scribe-v2"},
+		"the variable only": {"OPENROUTER_API_KEY=", "OPENROUTER_API_KEY= is empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withKeys(t, c.line+"\n")
+			ch := &textKeyChannel{}
+			if _, err := dispatchTool(ch, RouteKey{Channel: "telegram", ChatID: -100}, "reply", map[string]any{"text": c.text}); err != nil {
+				t.Errorf("refused: %v", err)
+			}
+		})
+	}
+}
+
+// attach doesn't go through dispatchTool.
+func TestATopicIsNotNamedWithAKey(t *testing.T) {
+	b, ch := guestBroker(t)
+	withKeys(t, "")
+	agent, broker := net.Pipe()
+	t.Cleanup(func() { _ = agent.Close(); _ = broker.Close() })
+	stub := b.Stubs.Register("claude", 4242, "/work", ipc.NewConn(broker))
+	go func() {
+		buf := make([]byte, 1<<16)
+		for {
+			if _, err := agent.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	b.createAndClaim(ipc.NewConn(broker), stub, "telegram", "main", guestTestGroup, madeUpToken, "/work", false, false, false)
+	if len(ch.createCalls) != 0 {
+		t.Errorf("a topic named with the bot token was made")
+	}
+}

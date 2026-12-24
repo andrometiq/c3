@@ -11,9 +11,11 @@ import (
 type loggingBoardHost struct {
 	*fakeBoardHost
 	lines, bytes int
+	last         string
 }
 
 func (h *loggingBoardHost) Logf(format string, args ...any) {
+	h.last = format
 	h.lines++
 	h.bytes += len(format)
 	for _, arg := range args {
@@ -40,7 +42,10 @@ func TestAStrangerCantFillTheLog(t *testing.T) {
 			t.Fatalf("answer %d", w.Code)
 		}
 	}
-	if logged.lines > 2*refusalsAMinute || logged.lines == 0 {
+	if logged.lines > 2*(refusalsAMinute+1) || logged.lines == 0 {
 		t.Errorf("%d requests of a stranger wrote %d lines, %d KB, in %v", requests, logged.lines, logged.bytes>>10, time.Since(started).Round(time.Millisecond))
+	}
+	if !strings.Contains(logged.last, "not logged") && logged.lines > refusalsAMinute {
+		t.Errorf("nothing says that lines are missing; the last is %q", logged.last)
 	}
 }
