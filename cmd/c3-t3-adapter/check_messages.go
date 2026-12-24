@@ -88,7 +88,7 @@ func (l *lab) checkFullAccess() error {
 	if err := errors.Join(l.write(5, "Run `sleep 40; echo over` with the Bash tool, in the foreground, and when it ended reply with exactly: DESK"), l.waitForCommand(5)); err != nil {
 		return err
 	}
-	if err := l.pick(5, "check 5"); err != nil {
+	if err := l.pick(5, "Continue a thread", "check 5"); err != nil {
 		return err
 	}
 	l.bot.Says(5, "Reply with exactly: GUARDED")

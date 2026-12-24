@@ -238,7 +238,12 @@ Agents that run already get the tools at their next start.
 
 After a reboot, C3 starts with the first agent that starts, in T3 or elsewhere. Until then messages wait at Telegram.
 
-Send `/t3` in a topic to connect it. The card shows T3's recent threads, and "New thread" if C3 knows the topic's folder. If a session has the topic, the card names it, and your pick takes the topic over. A card is good for one tap and ten minutes, and a new `/t3` replaces it. In a group everybody can read the card with the threads' titles; only operators can pick. For a [guest chat](#a-group-for-guests) it comes to your private chat.
+Send `/t3` in a topic to connect it. The card has two buttons:
+
+- **➕ Start a new thread** in the topic's folder. If C3 doesn't know that folder, it asks which of T3's project folders to use.
+- **💬 Continue a thread** lists T3's eight most recent threads with folder, last use, and the chat that has them now.
+
+If something has the topic already, the card says so, and your pick takes the topic over. The thread that had it stays in T3. A card is good for one pick and ten minutes, and a new `/t3` replaces it. In a group everybody can read the card, with the threads' titles and folders; only operators can tap. For a [guest chat](#a-group-for-guests) it comes to your private chat.
 
 A message goes into the turn at work, or starts one. `/stop` ends the turn, and what still waited in T3 stays there until you write again; then it goes first. The same holds after a turn that failed and after a restart of T3, and C3 says so once. While a thread has full access, nothing from the chat goes in: C3 first sets it to Auto, which T3 may allow only when the turn is over.
 

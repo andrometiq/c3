@@ -153,7 +153,16 @@ func brokerWithChannel(t *testing.T, mf *mappings.MappingsFile, fc *fakeChannel)
 func peerPair(t *testing.T, b *Broker) (*ipc.Conn, func()) {
 	t.Helper()
 	a, brokerSide := net.Pipe()
-	go b.HandleConn(brokerSide)
+	ended := make(chan struct{})
+	go func() { defer close(ended); b.HandleConn(brokerSide) }()
+	t.Cleanup(func() { // the broker saves its settings on this goroutine: never into the folders of the next test
+		_ = a.Close()
+		select {
+		case <-ended:
+		case <-time.After(10 * time.Second):
+			t.Error("the broker still works on a connection that ended")
+		}
+	})
 	return ipc.NewConn(a), func() { _ = a.Close() }
 }
 

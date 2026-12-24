@@ -1201,7 +1201,7 @@ func TestT3sThreadsForAChat(t *testing.T) {
 	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
 	chat.refuses = true // the thread had no topic
 	model := t3.Model{InstanceID: "claude", Model: "small"}
-	if err := json.Unmarshal([]byte(`{"projects":[{"id":"project:1","workspaceRoot":"/work/one"}],"threads":[
+	if err := json.Unmarshal([]byte(`{"projects":[{"id":"project:0","workspaceRoot":"/work/gone","archivedAt":"2026-01-01T00:00:00Z"},{"id":"project:2","workspaceRoot":"/work/unused"},{"id":"project:1","workspaceRoot":"/work/one"}],"threads":[
 		{"id":"old","title":"Old","projectId":"project:1","latestUserMessageAt":"2026-01-01T00:00:00Z","modelSelection":{"instanceId":"claude","model":"large"}},
 		{"id":"helper","title":"Helper","projectId":"project:1","latestUserMessageAt":"2026-04-01T00:00:00Z","lineage":{"relationshipToParent":"subagent"}},
 		{"id":"new","title":"New","projectId":"project:1","worktreePath":"/copy","createdAt":"2026-02-01T00:00:00Z","modelSelection":{"instanceId":"claude","model":"small"}}]}`), &server.shell); err != nil {
@@ -1234,8 +1234,9 @@ func TestT3sThreadsForAChat(t *testing.T) {
 		}
 		return ipc.T3Answer{}
 	}
-	if got, want := fmt.Sprint(ask(ipc.T3Request{Action: ipc.T3Threads}).Threads), "[{new New /copy} {old Old /work/one}]"; got != want {
-		t.Errorf("threads %s, want %s", got, want)
+	list := ask(ipc.T3Request{Action: ipc.T3Threads})
+	if got, want := fmt.Sprint(list.Threads, list.Folders), "[{new New /copy 2026-02-01T00:00:00Z} {old Old /work/one 2026-01-01T00:00:00Z}] [/work/one /work/unused]"; got != want {
+		t.Errorf("got %s, want %s", got, want)
 	}
 
 	server.tell(`thread.runtime-mode-updated {"id":"thread:1","runtimeMode":"full-access"}`)

@@ -3,10 +3,13 @@ package broker
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,9 +29,13 @@ func t3Broker(t *testing.T) (*Broker, *fakeChannel) {
 		t.Fatal(err)
 	}
 	b, ch := guestBroker(t)
+	shop := filepath.Join(t.TempDir(), "shop")
+	if err := os.Mkdir(shop, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	b.mutateMappings(func(mf *mappings.MappingsFile) {
 		mf.UpsertMapping("/work/older", mappings.Mapping{Channel: "telegram", ChatID: guestTestGroup, TopicID: 281, LastAttachedAt: time.Unix(1, 0)})
-		mf.UpsertMapping("/work/shop", mappings.Mapping{Channel: "telegram", ChatID: guestTestGroup, TopicID: 281, LastAttachedAt: time.Unix(2, 0)})
+		mf.UpsertMapping(shop, mappings.Mapping{Channel: "telegram", ChatID: guestTestGroup, TopicID: 281, LastAttachedAt: time.Unix(2, 0)})
 	})
 	return b, ch
 }
@@ -83,9 +90,24 @@ func sendT3(t *testing.T, b *Broker, ch *fakeChannel) c3types.ReplyArgs {
 	return answer
 }
 
-func tapT3(b *Broker, card c3types.ReplyArgs, button int, userID, messageID int64) {
+// t3Choice is what a button of the card sends, also one of another view.
+func t3Choice(card c3types.ReplyArgs, choice string) string {
+	data := card.Buttons[0][0].Data
+	return data[:strings.LastIndex(data, ":")+1] + choice
+}
+
+func tapT3(b *Broker, card c3types.ReplyArgs, choice string, userID, messageID int64) {
 	b.resolveT3Card(MakeRouteKey("telegram", card.ChatID, card.TopicID),
-		&c3types.CallbackEvent{CallbackID: "cb", MessageID: messageID, Actor: c3types.Sender{UserID: userID}, Data: card.Buttons[button][0].Data})
+		&c3types.CallbackEvent{CallbackID: "cb", MessageID: messageID, Actor: c3types.Sender{UserID: userID}, Data: t3Choice(card, choice)})
+}
+
+// t3Labels are a card's buttons, each with what it sends.
+func t3Labels(rows [][]c3types.Button) string {
+	var labels []string
+	for _, row := range rows {
+		labels = append(labels, row[0].Text+" ="+row[0].Data[strings.LastIndex(row[0].Data, ":")+1:])
+	}
+	return strings.Join(labels, "|")
 }
 
 func lastEdit(ch *fakeChannel) string {
@@ -107,21 +129,18 @@ func TestT3ShowsThreadsAndConnectsThePick(t *testing.T) {
 	requests := make(chan ipc.T3Request, 10)
 	standInRun(t, b, func(req ipc.T3Request) ipc.T3Answer { requests <- req; return twoT3Threads(req) })
 	card := sendT3(t, b, ch)
-	if list := <-requests; list.Action != ipc.T3Threads || list.Folder != "/work/shop" {
+	if list := <-requests; list.Action != ipc.T3Threads || list.Folder != b.folderOf(t3TestTopic) {
 		t.Errorf("asked for %+v", list)
 	}
-	var labels []string
-	for _, row := range card.Buttons {
-		labels = append(labels, row[0].Text)
-	}
-	if got := strings.Join(labels, "|"); got != "Fix the login · shop|Untitled|➕ New thread in shop" {
+	if got := t3Labels(card.Buttons); got != "➕ Start a new thread in shop =in0|💬 Continue a thread =threads" {
 		t.Errorf("buttons: %s", got)
 	}
 	if card.ChatID != guestTestGroup || card.TopicID == nil || *card.TopicID != 281 {
 		t.Errorf("the card is in %d, %v", card.ChatID, card.TopicID)
 	}
 
-	tapT3(b, card, 1, guestTestOwner, 900)
+	tapT3(b, card, "threads", guestTestOwner, 900)
+	tapT3(b, card, "1", guestTestOwner, 900)
 	pick := <-requests
 	if pick.Action != ipc.T3Connect || pick.ThreadID != "thread:2" || pick.Attach == nil {
 		t.Fatalf("asked for %+v", pick)
@@ -132,7 +151,7 @@ func TestT3ShowsThreadsAndConnectsThePick(t *testing.T) {
 
 	// The thread's own connection sends the attach as it came, and has the topic.
 	thread, _ := peerPair(t, b)
-	if err := thread.WriteJSON(ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", PID: os.Getpid(), CWD: "/work/shop"}); err != nil {
+	if err := thread.WriteJSON(ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", PID: os.Getpid(), CWD: b.folderOf(t3TestTopic)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := thread.ReadFrame(); err != nil {
@@ -152,12 +171,204 @@ func TestT3ShowsThreadsAndConnectsThePick(t *testing.T) {
 
 	card = sendT3(t, b, ch)
 	<-requests
-	if !strings.Contains(card.Text, "T3 Code has it now") {
+	if !strings.Contains(card.Text, "A T3 thread has it now. It stays in T3, but leaves this chat.") {
 		t.Errorf("the next card doesn't say who has the topic: %s", card.Text)
 	}
-	tapT3(b, card, 2, guestTestOwner, 900)
-	if pick := <-requests; pick.Action != ipc.T3New || pick.Folder != "/work/shop" || pick.ThreadID != "" {
+	tapT3(b, card, "in0", guestTestOwner, 900)
+	if pick := <-requests; pick.Action != ipc.T3New || filepath.Base(pick.Folder) != "shop" || pick.ThreadID != "" {
 		t.Errorf("a new thread: asked for %+v", pick)
+	}
+}
+
+func TestTheT3CardTellsThreadsAndFoldersApart(t *testing.T) {
+	b, ch := t3Broker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.Mappings = nil }) // C3 knows no folder for the topic
+	ago := func(age time.Duration) string {
+		return time.Now().Add(-age - 5*time.Second).UTC().Format(time.RFC3339Nano)
+	}
+	list := ipc.T3Answer{Folders: []string{"/work/shop", "/work/site"}, Threads: []ipc.T3Thread{
+		{ID: "here", Title: "New conversation", Folder: "/work/shop", UsedAt: ago(5 * time.Minute)},
+		{ID: "there", Title: "General Conversation", Folder: "/work/shop", UsedAt: ago(3 * time.Hour)},
+		{ID: "free", Title: "General Conversation", Folder: "/work/site", UsedAt: ago(50 * time.Hour)}}}
+	picks := make(chan ipc.T3Request, 10)
+	standInRun(t, b, func(req ipc.T3Request) ipc.T3Answer {
+		if req.Action != ipc.T3Threads {
+			picks <- req
+			return ipc.T3Answer{}
+		}
+		return list
+	})
+	other := t3TestTopic
+	other.TopicID++
+	b.Routes.Claim(t3TestTopic, &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 71, Thread: "here"})
+	b.Routes.Claim(other, &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 72, Thread: "there"})
+	card := sendT3(t, b, ch)
+	if want := "Connect this chat to T3 Code.\n\nNow it has “New conversation · shop”. That thread stays in T3, but leaves this chat."; card.Text != want {
+		t.Errorf("the card says %q", card.Text)
+	}
+	const start = "➕ Start a new thread =folders|💬 Continue a thread =threads"
+	if got := t3Labels(card.Buttons); got != start {
+		t.Errorf("buttons: %s", got)
+	}
+	for _, view := range []struct{ choice, text, buttons string }{
+		{"threads", fmt.Sprintf("Which thread should go on here?\n\n1. New conversation · shop · 5 min ago · connected here now\n2. General Conversation · shop · 3 h ago · now in “topic-%d”\n"+
+			"3. General Conversation · site · 2 days ago\n\nA thread from another chat leaves that one.", other.TopicID),
+			"1. New conversation =0|2. General Conversation =1|3. General Conversation =2|‹ Back =start"},
+		{"start", card.Text, start},
+		{"folders", "In which folder should the new thread start?\n\n1. shop\n2. site", "1. shop =in0|2. site =in1|‹ Back =start"},
+	} {
+		tapT3(b, card, view.choice, guestTestOwner, 900)
+		edits := ch.editCallsSnapshot()
+		if shown := edits[len(edits)-1]; shown.Text != view.text || t3Labels(shown.Buttons) != view.buttons {
+			t.Errorf("%s shows %q with %s", view.choice, shown.Text, t3Labels(shown.Buttons))
+		}
+	}
+	for _, choice := range []string{"new", "", "3", "in2", "-1"} { // the card never offered these
+		tapT3(b, card, choice, guestTestOwner, 900)
+	}
+	if edits := len(ch.editCallsSnapshot()); edits != 3 || len(picks) != 0 {
+		t.Errorf("%d edits, %d picks before a choice", edits, len(picks))
+	}
+	tapT3(b, card, "in1", guestTestOwner, 900)
+	if pick := <-picks; pick.Action != ipc.T3New || pick.Folder != "/work/site" {
+		t.Errorf("asked for %+v", pick)
+	}
+
+	list = ipc.T3Answer{Threads: list.Threads}
+	if said := sendT3(t, b, ch); !strings.Contains(said.Text, "T3 has no open project") || t3Labels(said.Buttons) != "💬 Continue a thread =threads" {
+		t.Errorf("without projects: %q with %s", said.Text, t3Labels(said.Buttons))
+	}
+	list = ipc.T3Answer{Folders: []string{"/work/shop"}}
+	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "➕ Start a new thread in shop =in0" {
+		t.Errorf("without threads: %s", got)
+	}
+	list = ipc.T3Answer{}
+	if said := sendT3(t, b, ch); !strings.Contains(said.Text, "no projects yet") || said.Buttons != nil {
+		t.Errorf("with nothing in T3: %+v", said)
+	}
+}
+
+// view taps a choice of a card and returns what the card then shows.
+func view(b *Broker, ch *fakeChannel, card c3types.ReplyArgs, choice string) string {
+	tapT3(b, card, choice, guestTestOwner, 900)
+	return lastEdit(ch)
+}
+
+// Everybody in a group reads the card.
+func TestAGroupsT3CardKeepsOtherChatsAndPathsToItself(t *testing.T) {
+	b, ch := t3Broker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.Mappings = nil })
+	folders := []string{"/home/ann/acme/site", "/home/ann/shop/site", "/x/ann/shop/site"}
+	for i := range t3CardFolders {
+		folders = append(folders, fmt.Sprint("/work/", i))
+	}
+	standInRun(t, b, func(ipc.T3Request) ipc.T3Answer {
+		return ipc.T3Answer{Folders: folders, Threads: []ipc.T3Thread{{ID: "there", Title: "Plan"}}}
+	})
+	topic := int64(5)
+	elsewhere := MakeRouteKey("telegram", guestTestGroup-1, &topic)
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.UpsertTopic("telegram", mappings.Topic{ChatID: elsewhere.ChatID, TopicID: topic, Name: "client-x"})
+	})
+	b.Routes.Claim(elsewhere, &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 73, Thread: "there"})
+	card := sendT3(t, b, ch)
+	if got := view(b, ch, card, "threads"); !strings.Contains(got, "1. Plan · now in another chat\n") || strings.Contains(got, "client-x") {
+		t.Errorf("the group reads %q", got)
+	}
+	if got := view(b, ch, card, "folders"); !strings.Contains(got, "1. acme/site\n2. home/ann/shop/site\n3. x/ann/shop/site\n4. 0\n") || strings.Contains(got, " /") || !strings.Contains(got, "T3 has more projects") {
+		t.Errorf("the group reads %q", got)
+	}
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(guestTestGroup) })
+	card = sendT3(t, b, ch) // to the owner
+	if got := view(b, ch, card, "threads"); !strings.Contains(got, "go on in that chat?") || !strings.Contains(got, "now in “client-x”") {
+		t.Errorf("the owner reads %q", got)
+	}
+}
+
+func TestAFolderThatIsGoneIsNoPlaceForAThread(t *testing.T) {
+	b, ch := t3Broker(t)
+	standInRun(t, b, func(ipc.T3Request) ipc.T3Answer { return ipc.T3Answer{Folders: []string{"/work/a", "/work/b"}} })
+	if err := os.Remove(b.folderOf(t3TestTopic)); err != nil {
+		t.Fatal(err)
+	}
+	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "➕ Start a new thread =folders" {
+		t.Errorf("buttons: %s", got)
+	}
+}
+
+// slowChannel holds one edit until it is let go.
+type slowChannel struct {
+	fakeChannel
+	began, letGo chan struct{}
+	once         sync.Once
+}
+
+func (c *slowChannel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error) {
+	c.once.Do(func() { close(c.began); <-c.letGo })
+	return c.fakeChannel.EditMessage(args)
+}
+
+// Telegram can take many seconds for an edit. A pick waits for it, or the view would cover the pick's result;
+// other cards don't.
+func TestASlowEditHoldsUpOnlyItsOwnT3Card(t *testing.T) {
+	b, _ := t3Broker(t)
+	ch := &slowChannel{fakeChannel: fakeChannel{caps: &c3types.Capabilities{Channel: "telegram", EditMessages: true, InlineKeyboards: true}, replyReturnID: 900}, began: make(chan struct{}), letGo: make(chan struct{})}
+	b.chMu.Lock()
+	b.channels["telegram"] = &channelRegistration{Channel: ch}
+	b.chMu.Unlock()
+	var picks atomic.Int32
+	standInRun(t, b, func(req ipc.T3Request) ipc.T3Answer {
+		if req.Action != ipc.T3Threads {
+			picks.Add(1)
+		}
+		return twoT3Threads(req)
+	})
+	card := sendT3(t, b, &ch.fakeChannel)
+	go tapT3(b, card, "threads", guestTestOwner, 900)
+	<-ch.began
+	picked := make(chan struct{})
+	go func() { tapT3(b, card, "0", guestTestOwner, 900); close(picked) }()
+	free := make(chan struct{})
+	go func() { b.t3CardOf("another"); close(free) }()
+	select {
+	case <-free:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a card waits for another card's edit")
+	}
+	select {
+	case <-picked:
+		t.Error("the pick went ahead of the edit")
+	case <-time.After(50 * time.Millisecond):
+	}
+	again := make(chan struct{})
+	go func() { tapT3(b, card, "1", guestTestOwner, 900); close(again) }()
+	time.Sleep(20 * time.Millisecond) // it waits too
+	close(ch.letGo)
+	<-picked
+	<-again
+	waitUntil(t, "the result", func() bool { return strings.HasPrefix(lastEdit(&ch.fakeChannel), "✅") })
+	time.Sleep(50 * time.Millisecond)
+	if picks.Load() != 1 {
+		t.Errorf("%d picks of one card went through", picks.Load())
+	}
+}
+
+// Two cards can be on their way at once; the one that was asked for last stays.
+func TestAnOlderT3CardThatComesLateDoesNotReplaceANewer(t *testing.T) {
+	b, ch := t3Broker(t)
+	standInRun(t, b, twoT3Threads)
+	card := sendT3(t, b, ch)
+	id, _, _ := strings.Cut(strings.TrimPrefix(card.Buttons[0][0].Data, t3CardPrefix), ":")
+	newer := b.t3CardOf(id)
+	newer.mu.Lock()
+	defer newer.mu.Unlock()
+	b.t3.cardsMu.Lock()
+	newer.number = b.t3.made + 2
+	b.t3.cardsMu.Unlock()
+	sendT3(t, b, ch)
+	time.Sleep(20 * time.Millisecond)
+	if b.t3CardOf(id) != newer {
+		t.Error("the newer card is gone")
 	}
 }
 
@@ -177,7 +388,7 @@ func TestAStaleT3ChoiceDoesNothing(t *testing.T) {
 	})
 	tap := func(card c3types.ReplyArgs, userID, messageID int64, want string) {
 		t.Helper()
-		tapT3(b, card, 0, userID, messageID)
+		tapT3(b, card, "0", userID, messageID)
 		if answers := answering.answersSnapshot(); answers[len(answers)-1].Text != want {
 			t.Errorf("the tap was answered with %q, want %q", answers[len(answers)-1].Text, want)
 		}
@@ -218,7 +429,7 @@ func TestT3CardOfAGuestChatGoesToTheOwner(t *testing.T) {
 	if card.ChatID != guestTestOwner || card.TopicID != nil || !strings.HasPrefix(card.Text, "Session in guest group ") {
 		t.Fatalf("the card is in %d: %s", card.ChatID, card.Text)
 	}
-	tapT3(b, card, 0, guestTestOwner, 900)
+	tapT3(b, card, "0", guestTestOwner, 900)
 	waitUntil(t, "the result", func() bool { return strings.Contains(lastEdit(ch), "✅ Connected to") })
 	for _, edit := range ch.editCallsSnapshot() {
 		if edit.ChatID != guestTestOwner {
@@ -240,7 +451,7 @@ func TestT3SaysWhyItCannot(t *testing.T) {
 		return refusal
 	})
 	refusal.Err = "that thread was deleted"
-	tapT3(b, sendT3(t, b, ch), 0, guestTestOwner, 900)
+	tapT3(b, sendT3(t, b, ch), "0", guestTestOwner, 900)
 	waitUntil(t, "the refusal", func() bool {
 		return lastEdit(ch) == "❌ Not connected to “Fix the login · shop”: that thread was deleted"
 	})
@@ -264,7 +475,7 @@ func TestATapOnTheT3CardGoesThroughTheChatsWorker(t *testing.T) {
 	card := sendT3(t, b, ch)
 	owner := c3types.Sender{UserID: guestTestOwner}
 	in := &c3types.Inbound{Channel: "telegram", ChatID: card.ChatID, TopicID: card.TopicID, MessageID: 900, Sender: owner, Timestamp: time.Now(), Kind: c3types.InboundCallback,
-		Event: &c3types.InboundEvent{Callback: &c3types.CallbackEvent{CallbackID: "cb", MessageID: 900, Actor: owner, Data: card.Buttons[0][0].Data}}}
+		Event: &c3types.InboundEvent{Callback: &c3types.CallbackEvent{CallbackID: "cb", MessageID: 900, Actor: owner, Data: t3Choice(card, "0")}}}
 	if host := NewBrokerHost(b, "telegram"); host.GateInbound(in) != channel.GateInboundAllow || !host.Emit(in) {
 		t.Fatal("the tap was not let in")
 	}
@@ -310,14 +521,14 @@ func TestT3SaysWhomItTookTheChatFromIfTheCardDidNot(t *testing.T) {
 	if !strings.Contains(card.Text, "Claude Code has it now") {
 		t.Errorf("the card: %s", card.Text)
 	}
-	tapT3(b, card, 0, guestTestOwner, 900)
+	tapT3(b, card, "0", guestTestOwner, 900)
 	waitUntil(t, "the first result", func() bool { return strings.HasPrefix(lastEdit(ch), "✅") })
 	if strings.Contains(lastEdit(ch), "taken from") {
 		t.Errorf("it repeats the card: %s", lastEdit(ch))
 	}
 
 	comesLater = "codex"
-	tapT3(b, sendT3(t, b, ch), 0, guestTestOwner, 900)
+	tapT3(b, sendT3(t, b, ch), "0", guestTestOwner, 900)
 	waitUntil(t, "the second result", func() bool {
 		return strings.HasSuffix(lastEdit(ch), "This chat was taken from Codex, which got it after your tap.")
 	})
@@ -344,7 +555,7 @@ func TestT3DoesNotSayNotConnectedWhenItCannotKnow(t *testing.T) {
 				}
 				return twoT3Threads(req)
 			})
-			tapT3(b, sendT3(t, b, ch), 0, guestTestOwner, 900)
+			tapT3(b, sendT3(t, b, ch), "0", guestTestOwner, 900)
 			waitUntil(t, "the result", func() bool {
 				return strings.HasSuffix(lastEdit(ch), "C3 doesn't know whether it worked; look at the topic or send /t3 again.")
 			})
@@ -374,7 +585,7 @@ func TestAnOlderConnectionOfTheT3AdapterEndsAlone(t *testing.T) {
 		return twoT3Threads(req)
 	})
 	waitUntil(t, "the newer connection", func() bool { return current() != first })
-	if said := sendT3(t, b, ch); len(said.Buttons) != 3 || current() == nil {
+	if said := sendT3(t, b, ch); len(said.Buttons) != 2 || current() == nil {
 		t.Errorf("said %s", said.Text)
 	}
 }

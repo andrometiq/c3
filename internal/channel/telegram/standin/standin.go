@@ -91,6 +91,13 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(method, "edit"):
 		id, _ := strconv.Atoi(fields["message_id"])
 		result = b.message(0, id)
+		for _, topic := range b.sent {
+			for _, sent := range topic {
+				if sent["id"] == fields["message_id"] {
+					sent["reply_markup"] = fields["reply_markup"]
+				}
+			}
+		}
 	}
 	if method != "getUpdates" {
 		_ = b.log.Encode(map[string]any{"at": time.Now(), "method": method, "fields": fields})

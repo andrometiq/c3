@@ -75,7 +75,7 @@ func (r *runner) takeRequests() error {
 func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.T3Answer, err error) {
 	switch request.Action {
 	case ipc.T3Threads:
-		answer.Threads, err = r.recentThreads(ctx)
+		answer.Threads, answer.Folders, err = r.recentThreads(ctx)
 	case ipc.T3Connect:
 		answer.Text, err = r.attach(ctx, request.ThreadID, request.Attach)
 	case ipc.T3New:
@@ -110,21 +110,32 @@ func (r *runner) listed(ctx context.Context) (t3.Shell, error) {
 	return shell, err
 }
 
-func (r *runner) recentThreads(ctx context.Context) ([]ipc.T3Thread, error) {
+// recentThreads returns the threads and the folders of the open projects, each the last used first.
+func (r *runner) recentThreads(ctx context.Context) (threads []ipc.T3Thread, folders []string, err error) {
 	shell, err := r.listed(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	folders := map[string]string{}
+	roots, used := map[string]string{}, map[string]string{}
 	for _, project := range shell.Projects {
-		folders[project.ID] = project.WorkspaceRoot
+		roots[project.ID] = project.WorkspaceRoot
 	}
-	threads := []ipc.T3Thread{}
-	for _, thread := range shell.Threads[:min(len(shell.Threads), listedThreads)] {
-		threads = append(threads, ipc.T3Thread{ID: thread.ID, Title: thread.Title, Folder: cmp.Or(thread.WorktreePath, folders[thread.ProjectID])})
+	for i, thread := range shell.Threads {
+		used[thread.ProjectID] = cmp.Or(used[thread.ProjectID], lastUsed(thread))
+		if i < listedThreads {
+			threads = append(threads, ipc.T3Thread{ID: thread.ID, Title: thread.Title, Folder: cmp.Or(thread.WorktreePath, roots[thread.ProjectID]), UsedAt: lastUsed(thread)})
+		}
 	}
-	return threads, nil
+	slices.SortStableFunc(shell.Projects, func(a, b t3.Project) int { return cmp.Compare(used[b.ID], used[a.ID]) })
+	for _, project := range shell.Projects {
+		if isOpen(project) && project.WorkspaceRoot != "" {
+			folders = append(folders, project.WorkspaceRoot)
+		}
+	}
+	return threads, folders, nil
 }
+
+func isOpen(project t3.Project) bool { return project.DeletedAt == "" && project.ArchivedAt == "" }
 
 // attach connects a thread to the chat that an operator chose.
 func (r *runner) attach(ctx context.Context, id string, request *ipc.AttachReq) (string, error) {
@@ -157,7 +168,7 @@ func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (string, 
 	}
 	folder := filepath.Clean(request.Folder)
 	place := slices.IndexFunc(shell.Projects, func(project t3.Project) bool {
-		return filepath.Clean(project.WorkspaceRoot) == folder && project.DeletedAt == "" && project.ArchivedAt == ""
+		return filepath.Clean(project.WorkspaceRoot) == folder && isOpen(project)
 	})
 	project := "c3:project:" + request.ID
 	var model *t3.Model

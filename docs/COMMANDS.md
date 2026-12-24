@@ -74,7 +74,7 @@ menu (menu hint only). Commands inside media captions are **not** intercepted
 | `/queue` | Index of non-empty pooled queues: `[serial] name · pending · oldest · newest`. **Metadata only — no message content, no kind counts.** In a group it lists only that group's queues; in the DM it lists everything. |
 | `/queue <q> [start]` | One queue's messages: oldest-first ordinals, kind icon + preview + sender + age, 25 per page (`/queue <q> 26` pages on). |
 | `/drain <src> <sel> [to <t>]` | Move the selected pending messages from `<src>` into `<t>` (default: the topic the command was typed in). Loss-free: fsync'd copy into the target **before** the atomic remove from the source; removed lines are also snapshotted to `.trash/` (90-day retention). The reply echoes the resolved names, the ordinal window, a first-message preview, and the target's new total. |
-| `/t3` | In a topic, or in your private chat with the bot: a card with T3 Code's recent threads and "New thread". The pick is connected to that chat, and takes it over from the session that has it. Needs `c3-broker t3 on`. See [T3 Code](USAGE.md#t3-code). |
+| `/t3` | In a topic, or in your private chat with the bot: a card to start a new T3 Code thread there or continue one. Your pick takes the chat over from the session that has it. Needs `c3-broker t3 on`. See [T3 Code](USAGE.md#t3-code). |
 
 Grammar (shared by `<q>`, `<src>`, `<t>`):
 

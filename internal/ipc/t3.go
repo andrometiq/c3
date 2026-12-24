@@ -39,14 +39,16 @@ type T3Answer struct {
 	Op      Op         `json:"op"` // = OpT3Answer
 	ID      string     `json:"id"`
 	Threads []T3Thread `json:"threads,omitempty"`
-	Text    string     `json:"text,omitempty"` // for the operator, such as what mode the thread is in now
-	Err     string     `json:"err,omitempty"`  // for the operator
+	Folders []string   `json:"folders,omitempty"` // of T3's projects, the last used first
+	Text    string     `json:"text,omitempty"`    // for the operator, such as what mode the thread is in now
+	Err     string     `json:"err,omitempty"`     // for the operator
 }
 
 type T3Thread struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
 	Folder string `json:"folder,omitempty"`
+	UsedAt string `json:"used_at,omitempty"` // RFC 3339
 }
 
 // T3AdapterReq asks the broker for the state of c3-t3-adapter. With Restart it first ends the one that runs

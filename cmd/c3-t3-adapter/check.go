@@ -114,7 +114,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 }
 
 func (l *lab) checkConnect() error {
-	if err := l.pick(1, "check 1"); err != nil {
+	if err := l.pick(1, "Continue a thread", "check 1"); err != nil {
 		return err
 	}
 	if err := l.typeIn(2, "Call C3's attach tool with expr set to: topic2"); err != nil {
@@ -123,15 +123,18 @@ func (l *lab) checkConnect() error {
 	return l.expect(2, "👋 Hi! Attached")
 }
 
-// pick sends /t3 in a topic, taps a button and waits until one more thread is connected.
-func (l *lab) pick(topic int64, button string) error {
+// pick sends /t3 in a topic, taps the buttons and waits until one more thread is connected.
+func (l *lab) pick(topic int64, buttons ...string) error {
 	before := len(l.states().connected())
 	l.bot.Says(topic, "/t3")
-	if err := l.expect(topic, "Which T3 thread should this chat be connected to?"); err != nil {
+	if err := l.expect(topic, "Connect this chat to T3 Code."); err != nil {
 		return err
 	}
-	if err := l.bot.Taps(topic, button); err != nil {
-		return err
+	for _, button := range buttons {
+		var err error
+		if l.waitFor("the button "+button, func() bool { err = l.bot.Taps(topic, button); return err == nil }) != nil {
+			return err
+		}
 	}
 	return errors.Join(l.expect(topic, "👋 Hi! Attached"), l.waitFor("the thread is connected", func() bool { return len(l.states().connected()) > before }))
 }
@@ -178,7 +181,7 @@ func (l *lab) checkAsk() error {
 }
 
 func (l *lab) checkNewThread() error {
-	if err := l.pick(4, "New thread in other"); err != nil {
+	if err := l.pick(4, "Start a new thread in other"); err != nil {
 		return err
 	}
 	l.bot.Says(4, "Reply with exactly the name of the folder that you work in, without its path.")
@@ -189,7 +192,7 @@ func (l *lab) checkCodex() error {
 	if l.codex == "" {
 		return nil
 	}
-	if err := l.pick(3, "check 3"); err != nil {
+	if err := l.pick(3, "Continue a thread", "check 3"); err != nil {
 		return err
 	}
 	l.bot.Says(3, "CALL HERALD")
