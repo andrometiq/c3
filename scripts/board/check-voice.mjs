@@ -1043,6 +1043,8 @@ try {
     && pageGeneral === "invalid" && stillGeneral === "General" && pageSwitch === "switched" && switched === "1 First part", "general",
     `Talk to the agent -> "${general.title}" (${general.placeholder}); log ${JSON.stringify(generalLine && { part: generalLine.part, text: generalLine.text })}; `
     + `the page opening "general" itself -> ${pageGeneral}; the page switching it to part 1 -> ${pageSwitch}, sheet on "${switched}"`);
+  // Its last answer may have come as its chat was shut: it is unread until this one has shown for a second.
+  await until(async () => (await ui()).badge === "", "part 1's last answer to count as read");
   await press("Escape");
 
   // Unread: a reply on a part whose chat is shut badges the circle; the panel lists it; a tap reveals the part and opens

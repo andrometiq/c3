@@ -51,6 +51,7 @@ func (l *lab) checkCards() error {
 	if err := l.sees("Or write your own answer here."); err != nil {
 		return err
 	}
+	time.Sleep(2 * time.Second) // as a person would: what comes in the second of the question is no answer
 	l.bot.Says(1, "Cocoa")
 	return errors.Join(l.sees("💬 Answered by a message here"), l.sees("Cocoa"), l.setMode("auto"), l.catchUp())
 }
