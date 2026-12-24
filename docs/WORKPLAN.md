@@ -4,27 +4,24 @@ What to do next, in order. `ROADMAP.md` holds the longer-term features and `DECI
 rulings; this file is the near-term plan for whoever picks the work up. Keep it current: strike an
 item when it lands and add the commit.
 
-## Where things stand (2026-12-14)
+## Where things stand (2026-12-24)
 
-- The last release is `v0.5.2` (2026-12-14): full Antigravity CLI parity with Claude Code (conversation
-  isolation, unattended `agy_relay` + Telegram/crisp defaults, `agy-resume` interactive picker and MCP
-  readiness gate, `agy-title` live topic + subagent/task indicators, zero-token quota alerts, receipt
-  drift & reconnect hardening, auto-update plugin refresh), Magic Link UX/crop rendering polish with
-  confirmed-route Telegram mirroring, and unified board failure/recording/signed-out hardening.
-  Anything on `master` after it is unreleased (`git rev-list --count v0.5.2..master`).
+- The last release is `v0.6.0` (2026-12-24): T3 Code threads in Telegram, guests, upload links and the web
+  chat's 📎, every version of a board's page kept, and the fixes of a full release audit.
+  Anything on `master` after it is unreleased (`git rev-list --count v0.6.0..master`).
 - The big feature of v0.5.0 is **live boards** (`docs/BOARD.md`): an agent-written HTML page served
   by the web channel, with a chat per part that C3 draws itself (typing, voice notes, files, replies to
   a message, read-aloud), proposals the owner approves in one tap, and parts redrawn in place. Boards
   are reached from a phone through an authenticated HTTPS front (`docs/BOARD.md`, "The authenticated
   HTTPS front").
 - The web chat (`docs/WEB.md`) shares the board's voice and speech plumbing.
-- **Upload links**, the web chat's 📎 (`docs/WEB.md`, "Upload links") and big files on a board are built and unreleased. Left: a check on real
+- **Upload links**, the web chat's 📎 (`docs/WEB.md`, "Upload links") and big files on a board came with v0.6.0. Left: a check on real
   phones (Chrome on Android, Safari on iPhone: a change of network, a locked screen, a folder, the chat's sheet closed
   while sending, a phone's video on a board).
 
 ## 0. Guest access (the owner's priority)
 
-Built and unreleased (`DECISIONS.md` D050, `docs/USAGE.md` "Guests"): operators and guests with
+Came with v0.6.0 (`DECISIONS.md` D050, `docs/USAGE.md` "Guests"): operators and guests with
 default deny, a mark on every guest's message, guests by name, and groups for guests whose prompts and
 notices go to the owner's private chat. Left:
 - A session can't attach to a guest's private chat yet; what they write there waits.
