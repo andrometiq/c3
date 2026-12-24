@@ -222,9 +222,23 @@ func newForwardTestAdapter(t *testing.T, sock string) (*adapter, *ipc.Conn) {
 			sockPath:  sock,
 		},
 	}
-	go a.grokForwardLoop()
+	// The loop ends with its test: left running, it reads the time limits that the next test changes.
+	ctx, cancel := context.WithCancel(context.Background())
+	a.runCtx = ctx
+	done := make(chan struct{})
+	go func() { defer close(done); a.grokForwardLoop() }()
 	peerSide, brokerSide := net.Pipe()
-	t.Cleanup(func() { _ = peerSide.Close(); _ = brokerSide.Close() })
+	t.Cleanup(func() {
+		cancel()
+		_ = peerSide.Close()
+		_ = brokerSide.Close()
+		close(a.forwardCh)
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("the forward loop still runs")
+		}
+	})
 	a.ConnMu.Lock()
 	a.Conn = ipc.NewConn(brokerSide)
 	a.ConnMu.Unlock()
