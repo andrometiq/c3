@@ -16,7 +16,7 @@ Practical knowledge from running and developing C3 day to day that the other doc
   supports it; an older one would end. A bad edit is rejected and the old config kept.
 - **"Missing" message ids are usually not drops.** Forum-topic message ids are chat-global (other
   topics and service messages use them up). Check `broker.log` (one `inbound update=<uid> msg=<id>
-  thread=<t> kind=<k>` line per update; contiguous update ids mean nothing was missed) and the
+  chat=<c> thread=<t> kind=<k> edited=<v>` line per update; contiguous update ids mean nothing was missed) and the
   per-topic queue JSONL under `~/.local/state/c3/queue/` (`.trash/` is retention) before calling it a
   loss. Bursts arrive merged; the merge keeps each source id (`merged_message_ids`).
 - **A Claude Code session started without the dev-channels flag** (forked or background sessions):
@@ -29,7 +29,9 @@ Practical knowledge from running and developing C3 day to day that the other doc
 - **A broker that stops answering:** try `c3-broker restart` first. Only for a broker that no longer
   answers its socket, `pkill -x c3-broker` as a last resort; an adapter respawns it and queue files
   persist, but it skips the controlled drain (open Allow/Deny or ask prompts are dropped, not
-  cancelled with a notice).
+  cancelled with a notice). If `c3-broker service on` is enabled (Linux systemd / macOS launchd),
+  the service restarts a stopped broker after 2 s, so run `c3-broker service off` first when you
+  want it to stay down.
 
 ## Telegram offline while the internet works
 
@@ -56,14 +58,14 @@ also deadlocked held voice notes).
 - Claude Code ≥ 2.1.245 exports the stable (resumed) session id as `CLAUDE_CODE_SESSION_ID`; older
   versions exported a per-spawn id. The handoff keys (instance, stable id, owner PID, `internal/hostid`)
   exist because of this.
-- Broker log timestamps are UTC.
+- Broker log timestamps are local time.
 
 ## Tests on a busy machine
 
 - Keep the Go cache off a small tmpfs (`GOCACHE=$HOME/.cache/...`): a full `/tmp` makes every later
   command fail quietly.
-- The pre-commit hook runs the format check, build, vet for four platforms and all Go tests; it is not
-  cheap. `make ci` adds the six release cross-builds. On a loaded machine run full suites with
+- The pre-commit hook runs the format check, build, vet for four platforms, and Go, speech, and
+  live-matrix unit tests; it is not cheap. `make ci` adds the six release cross-builds. On a loaded machine run full suites with
   `go test -p 2 ./...`, one heavy job at a time.
 - Known flaky tests and how to treat them: `docs/WORKPLAN.md`, "Known flaky tests".
 - When an AI agent runs Codex lanes in this repository, launch them with
@@ -95,7 +97,7 @@ no account.
 
 - The chain runs on bare `python3` plus ffmpeg (`plugins/c3/stt/stt-pkg/stt.py`), with keys loaded
   from an env file it names; no venv or PyPI packages. A broker under systemd has no
-  `$CLAUDE_PLUGIN_ROOT`; it finds the handler beside its own program (prebuilt install) or in a
+  `$CLAUDE_PLUGIN_ROOT`; it checks `$C3_SRC_DIR`, beside its own program (prebuilt install), or a
   checkout at `~/.local/share/c3` or `~/src/c3`, and needs `plugins.stt.handler_path` in
   `mappings.json` only for any other place.
 - LLM speech-to-text invents fluent transcripts from silent audio whatever the prompt says. The guard

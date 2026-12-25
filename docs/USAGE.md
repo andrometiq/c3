@@ -15,7 +15,7 @@ C3 is a Telegram (today; more channels later) multiplexer for Claude Code, Codex
 
 Three things to internalize:
 
-- **One broker per machine.** It's a long-lived background daemon that owns the bot token, polls Telegram, and routes messages. You never start it manually — your first CLI session of the day does that for you.
+- **One broker per machine.** It's a long-lived background daemon that owns the bot token, polls Telegram, and routes messages. By default your first CLI session of the day starts it; to start C3 automatically when you log in after a restart (Linux systemd or macOS launchd), run `c3-broker service on` ([Step 5C](INSTALL.md#step-5c-optional-start-c3-together-with-the-computer)).
 - **A session remembers its own topic — it never guesses.** The first time you `attach` in a session you pick a topic (or create one); C3 records that choice against the session. When that session is resumed later, a bare `attach` silently re-attaches its **own** last topic. A brand-new session with no prior choice gets a friendly picker — it never binds a topic you didn't choose. Your cwd only *seeds* the picker's suggestions (the current project's topic ranks first); it is never a silent claim.
 - **One claim per topic.** Two sessions can't hold the same topic at once. The second session sees who's holding it and stays unattached. Useful: you can park Claude Code on the topic and open Codex elsewhere; one project, one Telegram chat, no double-replies.
 
@@ -200,7 +200,7 @@ The trash lives beside the queue, at `$XDG_STATE_HOME/c3/queue/.trash/` (fallbac
 
   > **These are NOT valid queue records — never feed one back into a live queue.** Read the file by hand to see what the fragment was. Concatenating it into `<base>.jsonl` (as the step-3 recipe below does for a *retired* `.jsonl`) would inject an unparseable line into a healthy queue, which the store would then have to quarantine all over again.
 
-**Recovering a drained batch (broker STOPPED).** The store is single-owner via the route workers, so an external `mv` against a live broker races the writer. Stop the broker first (`pkill c3-broker` from a separate terminal), do the moves, then let the next CLI session spawn a fresh broker — `RecoverOnStartup` re-indexes the restored route, and you `fetch_queue` it from the session attached to that topic.
+**Recovering a drained batch (broker STOPPED).** The store is single-owner via the route workers, so an external `mv` against a live broker races the writer. Stop the broker first (`c3-broker service off` if the service is on, then `pkill c3-broker` from a separate terminal), do the moves, then let the next CLI session spawn a fresh broker (or re-enable the service) — `RecoverOnStartup` re-indexes the restored route, and you `fetch_queue` it from the session attached to that topic.
 
 1. `ls "$XDG_STATE_HOME/c3/queue/.trash/"` (or `~/.local/state/c3/queue/.trash/`) and find the pair for the route; note the `<stamp>`.
 2. **No live `<base>.jsonl`** (nothing new arrived since the drain): `mv` both files back to `<base>.jsonl` and `<base>.cur`. Restoring the `.cur` replays **only the final drained batch** (`lines[cursor:]`). Omit the `.cur` to replay **everything** in the file (over-delivery, never loss).
@@ -257,12 +257,12 @@ Recovery ids are scoped by CLI family. If two hosts happen to issue the same opa
 Linux only for now. With T3 running, `c3-broker t3 on` once on the computer turns it on. It checks that the T3 it found is yours, and then:
 
 - makes a key to T3 that lasts 30 days, which C3 renews before it runs out. With it C3 can read T3's threads, and start and steer the agents in them. The key is in `~/.local/state/c3/t3/`, which only you can read;
-- adds C3's tools for the agents to T3's `settings.json`, as the MCP server `c3_t3`, and has T3 skip C3's own entries in Claude Code and Codex, so that no agent has C3 twice. In other agents that T3 starts, C3's own entry comes up without tools. Other settings stay as they are, and a copy from before is in the same folder. If the file has comments or spare commas, C3 changes nothing and says so;
+- adds C3's tools for the agents to T3's `settings.json`, as the MCP server `c3_t3`, and has T3 skip C3's own entries in Claude Code and Codex, so that no agent has C3 twice. In other agents that T3 starts, C3's own entry comes up without tools. Other settings stay as they are, and a copy from before is saved as `settings-before.json` in `~/.local/state/c3/t3/`. If the file has comments or spare commas, C3 changes nothing and says so;
 - has the broker keep `c3-t3-adapter` running. If it keeps stopping, C3 tells you once in your private chat.
 
 Agents that run already get the tools at their next start.
 
-After a reboot, C3 starts with the first agent that starts, in T3 or elsewhere. Until then messages wait at Telegram.
+After a reboot, C3 starts with the first agent that starts, in T3 or elsewhere, and messages wait at Telegram until then; run `c3-broker service on` to start C3 when you log in instead.
 
 Send `/t3` in a topic to connect it. The card has these buttons:
 
@@ -273,9 +273,9 @@ Send `/t3` in a topic to connect it. The card has these buttons:
 
 If something has the topic already, the card says so, and your pick takes the topic over. The thread that had it stays in T3. A card is good for one pick and ten minutes, and a new `/t3` replaces it. In a group everybody can read the card, with the threads' titles and folders; only operators can tap. For a [guest chat](#a-group-for-guests) it comes to your private chat.
 
-A new thread gets its name in T3 from your first message, unless a guest's message or a command for the agent came before it. To choose it yourself, or to rename a thread later, send `/t3 name Invoice fixes` in its topic. T3 keeps a name that you gave.
+A new thread gets its name in T3 from your first message, unless a guest's message or a command for the agent came before it. To choose it yourself, or to rename a thread later, send `/t3 name Invoice fixes` (or `/t3 rename Invoice fixes`, up to 100 characters) in its topic. T3 keeps a name that you gave.
 
-In T3's own window a message from the chat shows its words under a small "Telegram" label. Who sent it and when, its number, what it replies to and its files go to the agent as data that T3 keeps out of the text. The rules for the chat go along once, and again after `/new`. A new agent gets them too. If you start a fresh session in T3's window, send `/new` in the chat to have them sent again. In T3's web window the label's tooltip says "This context is no longer available", because T3 doesn't know C3's kind of data; the agent has it all the same.
+In T3's own window a message from the chat shows its words under a small "Telegram" label. Who sent it and when, its number, what it replies to and its files go to the agent as data that T3 keeps out of the text. The rules for the chat go along once, and again after `/new` (or `/clear`). A new agent gets them too. If you start a fresh session in T3's window, send `/new` in the chat to have them sent again. In T3's web window the label's tooltip says "This context is no longer available", because T3 doesn't know C3's kind of data; the agent has it all the same.
 
 `/model` lists the models of the thread's agent, and **Another agent…** for the others that T3 has ready. `/model` with a name from the list sets that model at once. The thread's settings, such as the effort, stay as they are where the new model has them, except a mode of the agent's own, which could skip approvals; C3 says which went back to the default. T3 changes the agent only between turns, and [hands the new one](https://github.com/pingdotgg/t3code/blob/main/docs/user/portable-handoffs.md) a selection of the conversation.
 
@@ -285,7 +285,7 @@ A message goes into the turn at work, or starts one. `/stop` ends the turn, and 
 
 If a thread has full access when a message from the chat comes, C3 first sets it to Auto, which T3 may allow only when the turn is over, and what Claude runs in the background too. For agents from T3's ACP registry T3 approves everything on Auto too, so C3 sets those threads to Supervised. The line that says so has a button **Keep full access**, for the owner alone. After your tap, the next message that finds the thread idle brings back what it had, and C3 leaves it so. The agent then asks nobody first, whichever operator writes. That holds for this thread in this chat, until you change the mode in T3, connect the thread to another chat, or a guest writes.
 
-To stop the question in a whole group, or in your private chat with the bot, tap **🔓 Keep full access in this whole group** on the card of `/t3`; in the private chat the button says **in this chat**. C3 then leaves full access where a thread has it, but gives it to none. **🔒 Ask about full access again** takes that back. Only the owner can tap either, and a guest chat has neither. C3 never gives a guest's message to a thread with full access. If one waits in T3 and you raise the mode in T3 yourself, it does run with full access. The first thing that a guest writes in such a group also takes the group off the list, and you get a line about it.
+To stop the question in a whole group, or in your private chat with the bot, tap **🔓 Keep full access in this whole group** on the card of `/t3` (which adds the chat's id to `t3.trusted_chats` in `mappings.json`); in the private chat the button says **in this chat**. C3 then leaves full access where a thread has it, but gives it to none. **🔒 Ask about full access again** takes that back. Only the owner can tap either, and a guest chat has neither. C3 never gives a guest's message to a thread with full access. If one waits in T3 and you raise the mode in T3 yourself, it does run with full access. The first thing that a guest writes, taps, or reacts to in such a group also takes the group off `t3.trusted_chats`, and you get a line about it.
 
 A guest's message never goes into a turn at work; it gets the next one. If you type in T3 into a turn that has a message from a chat with guests, the answer stays in T3, and the chat reads "The answer to this stayed at the computer." That holds for a question of such a turn too: you get a line about it in your private chat. When you connect a thread to another topic, nothing that began in the old one goes to the new one, except what the agent still waits for: it is asked again there.
 
@@ -347,7 +347,7 @@ Add the block to `~/.config/c3/mappings.json`, then run `/c3:reload-config`:
 | `wait_seconds` | `300` | 30–300 | The whole hook transaction: attachment upload, card send and the wait for a tap. A slow send leaves less time to tap. The hook's own 320-second bound also applies, and the broker stops 5 s before it. |
 | `grant_ttl_seconds` | `120` | 30–120 | How long an armed grant stays usable. |
 | `max_pending` | `5` | at least 1 | Undecided cards per route. Beyond it, a denial gets no card and is logged. |
-| `agy_relay` | `false` | — | Opt Antigravity CLI's `PreToolUse` hook into Telegram cards for `BypassSandbox` commands and outside-workspace reads/writes/edits, auto-approve C3's own MCP tools, and redirect local `ask_question` calls to C3's `ask` tool while attached to Telegram. Off by default so Antigravity's own Auto Mode and allowlist run first (Claude Code's `PermissionDenied` relay is unaffected). |
+| `agy_relay` | `false` | — | With `enabled: true`, opt Antigravity CLI's `PreToolUse` hook into Telegram cards for `BypassSandbox` commands and outside-workspace reads/writes/edits, auto-approve C3's own MCP tools, and redirect local `ask_question` calls to C3's `ask` tool while attached to Telegram. Off by default so Antigravity's own Auto Mode and allowlist run first (Claude Code's `PermissionDenied` relay is unaffected). |
 | `agy_allow_commands` | `[]` | simple prefixes | With `agy_relay: true`, simple command prefixes (e.g. `["c3-broker status", "git status"]`) auto-approved immediately for Telegram-attached Antigravity sessions. Any shell metacharacter, env assignment prefix, or daemon flag fails closed to a Telegram card. |
 | `agy_allow_read_roots` | `[]` | absolute / `~/` dirs | With `agy_relay: true`, directory roots outside the active workspace from which `read_file` auto-approves immediately for Telegram-attached Antigravity sessions. Symlinks are resolved; `/` is refused. |
 | `on_timeout` | `"deny"` | `"deny"` \| `"ask"` | For pre-execution hooks (`agy_relay: true`), whether a timed-out card denies cleanly or falls back to the local CLI prompt. |
@@ -479,7 +479,7 @@ C3 doesn't auto-delete. From your phone (Telegram), long-press the topic in the 
 - **`attach` says the topic is held** — `topics` lists who. If it's a stale claim (the holder crashed), the broker now sweeps dead-pid holders on dispatch (2026-05-14 fix); just retry `attach`. If that doesn't free it, quit Claude Code and relaunch — the new session's broker auto-spawn starts clean. `c3-broker restart` bounces the broker; adapters reconnect automatically, but pending broker calls can be canceled. For mappings.json edits, `/c3:reload-config` is non-disruptive.
 - **Voice transcription is wrong or failed** — never re-record. The original audio is saved; the CLI can `download_attachment` to re-listen, or `retranscribe` to re-run STT (e.g. once a flaky provider recovers). On an outright STT failure the agent sees a self-documenting message telling it exactly how to recover. The STT plugin's confidence isn't surfaced in v1; treat the transcript as a hint when accuracy matters.
 - **Typing indicator** — the broker now auto-pulses a typing indicator on a route while the agent is working, once that session has replied at least once in the topic (the signal you're in an active Telegram conversation). It stops when the agent sends its reply, or after a safety timeout. A brand-new topic shows no typing until the agent's first reply, and CLI-mode sessions (that never reply to Telegram) never pulse it. A T3 thread shows it from the first message on, exactly while a turn from the chat runs, and not while the agent waits for your answer.
-- **`codex` doesn't seem to be using C3** — check `which codex` returns the C3 launcher (`$GOBIN/codex` after install). Long-running shells hash; open a new terminal or `hash -r`. The launcher logs to `/tmp/c3-codex-supervisor.log` — `tail` it during a `codex` invocation to see what it thinks it's doing.
+- **`codex` doesn't seem to be using C3** — check `which codex` returns the C3 launcher (`~/.local/bin/codex` on prebuilt install, or `$GOBIN/codex` from source). Long-running shells hash; open a new terminal or `hash -r`. Each launcher writes an app-server log to `${XDG_RUNTIME_DIR:-/run/user/$UID}/c3-codex-app-server-$UID-<port>.log` (fallback `/tmp/c3-$UID/...`) — `tail` it during a `codex` invocation to see what it thinks it's doing.
 - **`reply` says to attach first** — your adapter lost local state but the broker may still hold your claim. Try `attach` again with the same target; the adapter recovers from the broker's claim (both Claude and Codex adapters do this). If that fails, `topics` shows who's holding what; `c3-broker status` from a separate shell tells you the same with more detail.
 - **An auto-mode denial produced no approval card** — check that `auto_mode_approval.enabled` is `true` and that you ran `/c3:reload-config`, then look for `auto-approval no-card` in `broker.log`: its `cause` says why (an unknown reason, no Telegram route, `max_pending` reached, …). If there's no line at all, the hooks didn't reach the broker. The usual causes are plugin hooks or binaries older than this feature, Windows, or a running broker that predates the binary. See [Auto-mode approval](DEBUGGING.md#auto-mode-approval).
 - **Claude Code still asks before reading an attachment** — the plugin (`/plugin`) and the binaries (`/c3:update`) must both be current and the broker running. Only the session that called `download_attachment` (and its sub-agents) is allowed, for the exact path it returned, and only while its adapter stays connected on that conversation, so after a broker restart, a reconnect or a `/clear` call `download_attachment` again (served from the cache). A voice note served from the STT inbox always asks. A broker started with a different `XDG_CACHE_HOME` than Claude Code's, or Windows, where the hook can't verify the broker, leaves the prompt in place.
@@ -493,12 +493,12 @@ c3-broker status              # one-shot summary of everything below
 ls -la "${XDG_RUNTIME_DIR:-/run/user/$UID}/c3.sock"     # broker socket (fallback /tmp/c3-$UID/c3.sock); 0o600
 cat "${XDG_RUNTIME_DIR:-/run/user/$UID}/c3-broker.pid"  # broker pid (fallback /tmp/c3-$UID/c3-broker.pid)
 tail ~/.local/state/c3/broker.log     # broker activity (XDG_STATE_HOME, or default)
-tail ~/.local/state/c3/adapter.log    # adapter MCP frames
-tail /tmp/c3-codex-supervisor.log     # last codex launcher invocation (if Codex installed)
+tail ~/.local/state/c3/adapter.log    # adapter MCP frames (dcode uses dcode-adapter.log)
+tail "${XDG_RUNTIME_DIR:-/run/user/$UID}"/c3-codex-app-server-$UID-*.log   # Codex app-server logs (same fallback)
 cat "${XDG_RUNTIME_DIR:-/run/user/$UID}"/c3-codex-app-server-$UID-*.json  # running Codex app-servers (cwd, adapter path; same fallback)
 ```
 
-If the socket is missing or the pid file points at a nonexistent process, the next CLI session will spawn a fresh broker. If something looks corrupted, `pkill c3-broker; for d in "$XDG_RUNTIME_DIR" "/run/user/$UID" "/tmp/c3-$UID"; do [ -d "$d" ] && rm -f "$d/c3.sock" "$d/c3-broker.pid" "$d/c3-broker.caps"; done` resets the world — do this from a separate terminal, not from inside Claude Code (broker death + adapter recycle = double pain). Operational subcommands: `c3-broker status` prints liveness, `c3-broker topics` lists topics and live claim state, `c3-broker validate` parses mappings.json. After editing `~/.config/c3/mappings.json` by hand, `/c3:reload-config` sends SIGHUP to the running broker so it re-reads the file in-place (live claims preserved, no process churn).
+If the socket is missing or the pid file points at a nonexistent process, the next CLI session will spawn a fresh broker. If something looks corrupted, run `c3-broker service off` if the service is on, then `pkill c3-broker; for d in "$XDG_RUNTIME_DIR" "/run/user/$UID" "/tmp/c3-$UID"; do [ -d "$d" ] && rm -f "$d/c3.sock" "$d/c3-broker.pid" "$d/c3-broker.caps"; done` resets the world — do this from a separate terminal, not from inside Claude Code (broker death + adapter recycle = double pain). Operational subcommands: `c3-broker status` prints liveness, `c3-broker topics` lists topics and live claim state, `c3-broker validate` parses mappings.json. After editing `~/.config/c3/mappings.json` by hand, `/c3:reload-config` sends SIGHUP to the running broker so it re-reads the file in-place (live claims preserved, no process churn).
 
 ## Updating C3
 
@@ -518,7 +518,7 @@ your platform, verifies it against the release's `SHA256SUMS`, and validates all
 twelve shipped binaries plus the complete, non-empty STT handler, runner,
 vocabulary, and provider layout. It replaces the eleven core binaries and
 bundled STT runtime in place, renews C3's own files for Antigravity, Codex,
-Cursor and dcode where they are installed, and refreshes `codex` only if that destination is
+Cursor, and dcode where they are installed (plus the Grok plugin beside the binaries when present), and refreshes `codex` only if that destination is
 already a verified C3 launcher; an absent or unrelated `codex` is never created
 or overwritten. Nothing is replaced before the whole download and runtime
 layout are verified and every binary is staged on its destination filesystem;
@@ -598,8 +598,8 @@ binary), the new broker comes up on its own and sessions reattach — no manual
 step. If C3 starts with the computer (`c3-broker service on`), it comes up without
 an open session too.
 
-C3 updates its own **binaries and bundled STT runtime**, and renews its files
-for Antigravity, Codex, Cursor and dcode where they are installed. The Claude Code plugin files
+C3 updates its own **binaries and bundled STT runtime**, renews its files
+for Antigravity, Codex, Cursor, and dcode where they are installed, and refreshes the Grok plugin beside the binaries when present. The Claude Code plugin files
 (slash commands and hooks) update through Claude Code's marketplace — run
 `/plugin` and update the c3 marketplace when it offers a newer version.
 

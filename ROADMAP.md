@@ -20,7 +20,9 @@ an item is built. Rulings are in [`DECISIONS.md`](DECISIONS.md).
   without an agent or tokens, across its own restarts. An event goes to the topic: to the human only, with a button that
   passes it on, or to the agent too. A command runs only after the owner's tap on exactly that command. One rate limit
   with growing gaps covers all watches, and one command lists and stops them.
-- **Work at set times,** such as a report every morning. Not decided; T3 Code has a clock of its own for this.
+- **Work at set times,** such as a report every morning (decided, not built). C3 will have watches (a script, a file, or
+  a time, without an agent), and work for an agent at a set time will use T3 Code's own clock; both show in one list in
+  the chat, with a new task confirmed on a card.
 
 ## Questions and approvals
 
@@ -61,7 +63,8 @@ Boards serve understanding, not a format (D045).
 - Boards for agents that have no C3 tools, handing a board to a new conversation, one list of boards across computers.
 - **A phone-first redesign of the web chat** as one page: driving view, composer, history, notices. Settle the taste
   with the owner before building.
-- In the web chat: questions, polls and photos; PDFs and pictures from the agent. Approving there isn't decided.
+- In the web chat: questions, polls and photos; PDFs and pictures from the agent; and approving tool calls (decided, not
+  built: Allow and Deny also in the signed-in web chat, never inside a board's page).
 
 ## Voice
 
@@ -97,8 +100,8 @@ Boards serve understanding, not a format (D045).
   would do for an adapter that pulls; what is missing is proof that a message arrived.
   [Pulse](https://github.com/tanmoysrt/pulse) (Apache-2.0) drives OpenCode that way; credit it if code is reused.
 - The phone side of other session managers (Claude Squad, CCManager, Conductor).
-- Live messages for Antigravity outside Linux, for dcode on macOS and for Codex on Windows. Claude Desktop and the
-  Cursor CLI only pull, by their hosts' design.
+- Live messages for Antigravity on Windows (Linux and macOS work; `/resume` re-attach before a turn stays Linux-only),
+  for dcode on macOS and for Codex on Windows. Claude Desktop and the Cursor CLI only pull, by their hosts' design.
 
 ## Packaging and platform
 

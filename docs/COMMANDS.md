@@ -19,8 +19,8 @@ support.
 | `topics`        | `c3-broker topics` (CLI)          | pure shell    | List every topic in mappings.json + which session (if any) currently claims it.                                       |
 | `web link`      | `c3-broker web link` (CLI)         | pure shell    | Ask the running broker to mint a fresh web login link and deliver it through the configured Telegram operator DM. The token is not printed on the local IPC response. |
 | `web ca`        | `c3-broker web ca` (CLI)           | pure shell    | Send the web channel's public private-CA certificate and SHA-256 fingerprint to the configured Telegram operator DM. No private key leaves the broker state directory. |
-| `build`         | core `go install` package set (shell) | pure shell | Rebuild C3's eleven core binaries; the PATH-shadowing Codex launcher remains opt-in. |
-| `update`        | `c3-broker update [--check]` (CLI) | pure shell    | Checks the latest GitHub release, verifies checksums, replaces the binaries, renews C3's own files for Antigravity, Codex, Cursor and dcode where installed, and bounces the running broker. |
+| `build`         | `make install && c3-broker restart` (shell) | pure shell | Rebuild C3's eleven core binaries with build identity stamped and bounce the broker; plain `go install` stamps `dev`, and the PATH-shadowing Codex launcher remains opt-in. |
+| `update`        | `c3-broker update [--check]` (CLI) | pure shell    | Checks the latest GitHub release, verifies checksums, replaces the binaries and STT bundle, renews C3's own files for Antigravity, Codex, Cursor, and dcode (plus the Grok plugin beside the binaries when present), and bounces the running broker. |
 | `setup`         | `c3-broker setup …` (CLI)         | agent-guided / interactive | Configure C3. Primary path: the `/c3:setup` slash command drives the phased subcommands one step at a time — `setup token` (validate via getMe + record), `setup pair dm` / `setup pair group` (code-based id discovery: a 4-digit code sent in Telegram discovers the user id / group chat id — no id hunting; once there are operators, `setup pair dm` takes nobody new; a group's code counts only from an operator), `setup stt`, `setup finish` (host integrations + broker restart). Bare `c3-broker setup` is the full interactive TTY flow (fallback for a plain terminal). Writes mappings.json (mode 0600). |
 | `reload-config` | `c3-broker reload-config` (CLI)    | pure shell    | Signal the broker to re-read mappings.json. Non-disruptive — no process restart, in-memory pointer swap, live claims preserved. For binary updates, run `c3-broker restart`. |
 | `pair`          | `c3-broker pair …` (CLI)          | pure shell    | Arm a Telegram pairing window. A 4-digit code sent from Telegram allowlists the DM `user_id` (`pair dm`) or a group `chat_id` (`pair group <chat_id>`). Only the first operator, who becomes the owner, gets a code from `pair dm`. After that it asks the owner on Telegram, and the code shows on that card, because it makes a full operator. A group's code counts only from an operator, sent as yourself, not as an anonymous admin, so the private chat is paired first. `pair group <chat_id> --guests` makes a [guest group](USAGE.md#a-group-for-guests); for a group that is paired already it asks the owner on Telegram instead of giving a code. |
@@ -53,9 +53,9 @@ Beyond `attach` / `detach` / `topics`, the adapters expose a set of message and 
 | `fetch_queue`        |   ✓    |   ✓   |  ✓   |   ✓   | Drain all held routes output-first, or one held route via `channel` (`limit` / `"all"`; `ack` peek vs consume). |
 | `retranscribe`       |   ✓    |   ✓   |  ✓   |   ✓   | Re-run saved audio through the durable STT scheduler; resolve a pending row or append a transcript-update row. |
 | `ask`                |   ✓    |   —   |  —   |   —   | Blocking human question (single/multi-select + Skip) via an inline keyboard.  |
-| `codex_forward`      |   —    |   ✓   |  —   |   —   | Env-gated debug tool: forward a payload into the Codex app-server (diagnostics). |
+| `codex_forward`      |   —    |   ✓   |  —   |   —   | Env-gated read-only diagnostic tool: reports the configured Codex delivery transport, pinned thread, and topic. |
 
-Codex is at parity on the message/queue and route-management tools and lacks only `ask`. Grok matches that set; live inbound inject requires leader mode (`[cli] use_leader = true`) — see [`GROK-INJECT.md`](GROK-INJECT.md). dcode matches that message/queue set and has the same route-management tools; live inbound needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch (else pull-only). Telegram permission relay is available on Claude Code and (opt-in via `auto_mode_approval.agy_relay`) on Antigravity CLI.
+Codex is at parity on the message/queue and route-management tools and lacks only `ask`. Grok matches that set; live inbound inject requires leader mode (`[cli] use_leader = true`) — see [`GROK-INJECT.md`](GROK-INJECT.md). dcode matches that message/queue set and has the same route-management tools; live inbound needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch (else pull-only). Antigravity CLI (`c3-agy-adapter`) has all 14 tools matching Claude Code including `ask`; Cursor (`c3-cursor-adapter`) exposes the 13 non-`ask` tools (pull-only); Claude Desktop (`c3-desktop-adapter`) exposes 16 tools (adds `observe`, `open_inbox`, and panel-only `take_handed`); and T3 Code (`c3-t3-adapter`) exposes 11 tools (omits `output`, `topics`, and `fetch_queue`). Telegram permission relay is available on Claude Code, T3 Code (Claude Code and Codex shell commands), and Antigravity CLI (opt-in via `auto_mode_approval.enabled: true` and `agy_relay: true`).
 
 ## Telegram bot commands (human-typed, broker-owned)
 
@@ -76,15 +76,22 @@ sends Telegram the menu only when it differs, within a minute of a change, and l
 | `/queue` | Index of non-empty pooled queues: `[serial] name · pending · oldest · newest`. **Metadata only — no message content, no kind counts.** In a group it lists only that group's queues; in the DM it lists everything. |
 | `/queue <q> [start]` | One queue's messages: oldest-first ordinals, kind icon + preview + sender + age, 25 per page (`/queue <q> 26` pages on). |
 | `/drain <src> <sel> [to <t>]` | Move the selected pending messages from `<src>` into `<t>` (default: the topic the command was typed in). Loss-free: fsync'd copy into the target **before** the atomic remove from the source; removed lines are also snapshotted to `.trash/` (90-day retention). The reply echoes the resolved names, the ordinal window, a first-message preview, and the target's new total. |
-| `/t3` | In a topic, or in your private chat with the bot: a card to start a new T3 Code thread there or continue one, and to switch the news of other threads on and off. The owner can also let T3 threads keep full access in the whole chat. Your pick takes the chat over from the session that has it. `/t3 name <name>` renames the thread that the chat has. Needs `c3-broker t3 on`. See [T3 Code](USAGE.md#t3-code). |
+| `/t3` | In a topic, or in your private chat with the bot: a card to start a new T3 Code thread there or continue one, and to switch the news of other threads on and off. The owner can also let T3 threads keep full access in the whole chat (stored in `t3.trusted_chats` in `mappings.json`). Your pick takes the chat over from the session that has it. `/t3 name <name>` (or `/t3 rename <name>`, up to 100 characters) renames the thread that the chat has. Needs `c3-broker t3 on`. See [T3 Code](USAGE.md#t3-code). |
+| `/effort [level]` | In a T3 thread: shows how much the thread's model thinks and the levels it has, or sets one at once (e.g. `/effort high`). Reaches any non-T3 session as typed. |
+| `/model [name]` | In a T3 thread: lists the agent's models (and other ready agents), or sets a named model at once. Reaches any non-T3 session as typed. |
+| `/stop` | In a T3 thread: stops the running turn. Reaches any non-T3 session as typed. |
+| `/new` (or `/clear`) | In a T3 thread: starts a fresh session. Reaches any non-T3 session as typed. |
+| `/compact` | In a T3 thread: compacts context (Claude Code and Codex; other agents receive it as typed). Reaches any non-T3 session as typed. |
 
 Grammar (shared by `<q>`, `<src>`, `<t>`):
 
 - **Reference forms**: a topic **name** (case-insensitive; quote it if it has
   spaces: `"my project"`), a **serial** from the latest `/queue` (a bare
   integer is *always* a serial), `name:<n>` for a topic literally named with
-  digits, or `dm` for the DM route (requires `dm_chat_id`; from a group, `dm`
-  is target-only — its content is operator-private).
+  digits, `general` for a group's General/topicless route (only from inside
+  that group; rejected from DM), or `dm` for the DM route (requires
+  `dm_chat_id`; from a group, `dm` is target-only — its content is
+  operator-private).
 - **Selectors**: `all` · `first N` · `N` (= `first N`; clamps to what's
   pending) · `N-M` / `N..M` / `N to M` (inclusive ordinals, **1 = oldest**; an
   explicit range past the queue rejects with the actual count).
@@ -117,7 +124,7 @@ once").
 | `"+board:<name>"`                  | make or re-hold that live board (prefix in any case), always added ([BOARD.md](BOARD.md)); `/c3:magic-link <name> [file]` does this and publishes a page as a Magic Link |
 | `"<int>"`                          | `topic_id = <int>`                           |
 | `"create <name>"`                  | `name = <name>, create = true`               |
-| `"-y <name>"` / `"yes <name>"`     | `name = <name>, create = true`               |
+| `"-y <name>"` / `"--yes <name>"` / `"yes <name>"` | `name = <name>, create = true` |
 | `"<other string>"`                 | `name = <string>`                            |
 
 Whitespace is trimmed. Unparsable input falls through to `name`.
@@ -237,13 +244,18 @@ rest of the surface is the MCP tools plus `c3-broker` subcommands, as on Codex.
 | `topics`        | `/c3:topics` + `topics` MCP tool                | `topics` MCP tool · `c3-broker topics`  | `/skill:c3-topics` + `topics` MCP tool       |
 | `web link`      | `c3-broker web link` (shell)                    | `c3-broker web link` (shell)            | `c3-broker web link` (shell)                 |
 | `web ca`        | `c3-broker web ca` (shell)                      | `c3-broker web ca` (shell)              | `c3-broker web ca` (shell)                   |
-| `build`         | `/c3:build` (`commands/build.md`)               | core `go install` package set (shell)   | core `go install` package set (shell)        |
+| `build`         | `/c3:build` (`commands/build.md`)               | `make install && c3-broker restart`     | `make install && c3-broker restart`          |
+| `update`        | `/c3:update` (`commands/update.md`)             | `c3-broker update` (shell)              | `c3-broker update` (shell)                   |
 | `setup`         | `/c3:setup` (`commands/setup.md`)               | `c3-broker setup` (TTY)                 | `c3-broker setup` (TTY)                      |
 | `reload-config` | `/c3:reload-config`                             | `c3-broker reload-config` (shell)       | `c3-broker reload-config` (shell)            |
 | `pair`          | `/c3:pair` (`commands/pair.md`)                 | `c3-broker pair …` (shell)              | `c3-broker pair …` (shell)                   |
+| `guest`         | `c3-broker guest …` (shell)                     | `c3-broker guest …` (shell)             | `c3-broker guest …` (shell)                  |
+| `t3`            | `c3-broker t3 …` (shell)                        | `c3-broker t3 …` (shell)                | `c3-broker t3 …` (shell)                     |
+| `service`       | `c3-broker service …` (shell)                   | `c3-broker service …` (shell)           | `c3-broker service …` (shell)                |
 | `ping`          | `/c3:ping` (`commands/ping.md`)                 | `c3-broker ping` (shell)                | `c3-broker ping` (shell)                     |
 | `sessions`      | `/c3:sessions` (`commands/sessions.md`)         | `c3-broker sessions` (shell)            | `c3-broker sessions` (shell)                 |
 | `attach`        | `/c3:attach` + `attach` MCP tool                | `attach` MCP tool                       | `/skill:c3-attach` + `attach` MCP tool       |
+| `magic-link`    | `/c3:magic-link` (`commands/magic-link.md`)     | `attach(expr="+board:<name>")`          | `attach(expr="+board:<name>")`               |
 | `on-the-go`     | `/c3:on-the-go` + `attach` MCP tool             | trigger phrase + `attach` MCP tool      | —                                            |
 | `off-the-go`    | `/c3:off-the-go` + `detach` MCP tool            | trigger phrase + `detach` MCP tool      | —                                            |
 | `detach`        | `/c3:detach` + `detach` MCP tool                | `detach` MCP tool                       | `detach` MCP tool                            |

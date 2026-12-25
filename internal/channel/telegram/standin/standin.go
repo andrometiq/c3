@@ -89,7 +89,7 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case method == "getMyCommands":
 		result = append([]any{}, b.menu...)
 	case method == "getFile":
-		result = map[string]any{"file_id": fields["file_id"], "file_unique_id": "1", "file_size": len(b.file), "file_path": "documents/file"}
+		result = map[string]any{"file_id": fields["file_id"], "file_unique_id": fields["file_id"], "file_size": len(b.file), "file_path": "documents/file"}
 	case method == "sendChatAction":
 		topic, _ := strconv.ParseInt(fields["message_thread_id"], 10, 64)
 		b.typed[topic]++

@@ -148,8 +148,8 @@ also asks the running broker to mint and DM a link; it never prints the secret.
 ### Through an authenticated HTTPS front
 
 With `front` set and its `from` on another host (not loopback and not one of
-this host's own addresses, read from the host's interfaces when the web channel
-starts), one sign-in covers the web chat and boards: the front signs the owner
+this host's own addresses, checked against the host's interfaces on every
+request), one sign-in covers the web chat and boards: the front signs the owner
 in and C3 asks for nothing more. `attach web` then sends no Telegram login link
 and its result names the front's origin; the Telegram link above, from
 `c3-broker web link` or the login page's fresh link, still opens the web chat
@@ -168,7 +168,7 @@ rules for a request whose `Host` is the front's when it serves the chat (how the
   `/healthz` are 404, so the front can't mint, spend or end a C3 login.
 - Off the front nothing changes: the identity header never counts, and a request
   from the front's address under another `Host` gets 404 (unless `from` is
-  loopback).
+  loopback or another of this host's own addresses).
 - The front viewer's chat state (client ids, streams, the spoken-replies
   preference) is keyed by `front:<operator>`, which no cookie hashes to, and is
   never written to disk: every browser through the front shares one
@@ -216,7 +216,7 @@ locks. C3 asks an active recorder to stop and save its assembled blob as an
 IndexedDB draft on page hide, but browser termination can still outrun that
 asynchronous recorder and database work.
 
-## Security model (T1–T20)
+## Security model (T1–T21)
 
 1. The send body contains only `text` and `client_id`. C3 rejects extra JSON and
    stamps channel, route, operator, message kind, version, and time itself before
@@ -566,7 +566,8 @@ that is active or starting,
 every optimistic row still in the upload/retry map, an in-memory draft not yet
 confirmed durable, and an IndexedDB write in flight. Thinking or speaking alone
 does not count once the server has accepted the note. Browser navigation and
-close use the native `beforeunload` prompt, and logout uses an explicit
+close use the native `beforeunload` prompt (also while a file upload is in
+progress), and logout uses an explicit
 confirmation; switching between Chat and Drive does not leave the document and
 does not prompt. Logout also deletes what this browser still keeps unsent, and
 asks first: the draft, the boards' recordings and the notes of unfinished
@@ -687,9 +688,11 @@ requires a config update and restart so the leaf SANs can be reissued, but does
 not require reinstalling the CA.
 
 Other current limits: there is one web conversation per operator. Inbound
-supports text, voice notes, and file or folder uploads via 📎 or upload links,
-while agent outbound media on web chat is limited to HTML documents (no photos,
-polls, reactions, buttons, or remote permission verdicts). A CLI session can
+supports text (up to 16,000 characters), voice notes (split every 5 minutes),
+and file or folder uploads via 📎 or upload links. Agent outbound supports
+rich text, edits, typing, spoken replies, and one HTML document (up to 5 MiB)
+per reply, and does not support `ask`, photos, polls, reactions, buttons, or
+remote Allow/Deny verdicts. A CLI session can
 hold Telegram, web, and board routes at the same time, with one output route.
 Synthesized audio is intentionally transient rather than conversation history.
 Two open tabs sharing one browser session both receive the live audio event and

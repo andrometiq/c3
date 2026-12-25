@@ -178,6 +178,15 @@ func (b *Broker) openPrompt(holder *Stub, lastSeen time.Time) (what string, sinc
 		}
 	}
 	b.Perms.mu.Unlock()
+	b.auto.mu.Lock()
+	now := time.Now()
+	for _, approval := range b.auto.byKey {
+		if isOwner(approval.owner, holder) && approval.state == autoPending && (approval.deadline.IsZero() || now.Before(approval.deadline)) &&
+			approval.createdAt.After(lastSeen) && approval.createdAt.After(since) {
+			what, since = "waiting for your approval", approval.createdAt
+		}
+	}
+	b.auto.mu.Unlock()
 	b.Asks.mu.Lock()
 	defer b.Asks.mu.Unlock()
 	for _, question := range b.Asks.m {

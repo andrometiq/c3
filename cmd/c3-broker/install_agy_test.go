@@ -169,6 +169,35 @@ func TestInstallAgyIntoHome_WritesValidConfigPlugin(t *testing.T) {
 	}
 }
 
+func TestInstallAgyPluginVersionMatchesClaudePlugin(t *testing.T) {
+	home := t.TempDir()
+	if err := installAgyIntoHomeWithOptions(home, false); err != nil {
+		t.Fatalf("installAgyIntoHomeWithOptions err = %v", err)
+	}
+	readVersion := func(path string) string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var doc struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		if doc.Version == "" {
+			t.Fatalf("%s has empty version", path)
+		}
+		return doc.Version
+	}
+	want := readVersion(filepath.Join("..", "..", "plugins", "c3", ".claude-plugin", "plugin.json"))
+	got := readVersion(filepath.Join(home, ".gemini", "config", "plugins", "c3", "plugin.json"))
+	if got != want {
+		t.Fatalf("install-agy plugin.json version = %q, want %q (from plugins/c3/.claude-plugin/plugin.json)", got, want)
+	}
+}
+
 func TestConfigureAgyTitleSetting_PreservesExistingAndFailsSafe(t *testing.T) {
 	// 1. Existing settings without "title": preserves other keys and adds "title".
 	t.Run("preserves existing keys and adds title", func(t *testing.T) {

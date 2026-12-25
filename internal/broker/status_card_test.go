@@ -376,6 +376,44 @@ func TestStatusOfADirectSession(t *testing.T) {
 	}
 }
 
+func TestStatusOfAnAutoModeApproval(t *testing.T) {
+	f := newAutoFixture(t)
+	t.Cleanup(f.b.Shutdown)
+	f.owner.CWD = t.TempDir()
+	received := ago(2 * time.Minute)
+	hash, err := ipc.ToolInputHash(f.req.ToolInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, isNew, refusal := f.b.openAutoRequest(f.req, hash, &autoWaiter{}, received)
+	if r == nil || !isNew {
+		t.Fatalf("request not opened: %s", refusal)
+	}
+	// Another session's, already-answered, or expired requests do not count.
+	dummy := func(owner *Stub, state autoState, deadline time.Time) *autoRequest {
+		return &autoRequest{owner: owner, state: state, createdAt: time.Now(), deadline: deadline, changed: make(chan struct{}), cancel: func() {}}
+	}
+	f.b.auto.mu.Lock()
+	f.b.auto.byKey[autoKey{inputHash: "other"}] = dummy(&Stub{CLI: "claude", PID: 1}, autoPending, time.Now().Add(time.Minute))
+	f.b.auto.byKey[autoKey{inputHash: "approved"}] = dummy(f.owner, autoApproved, time.Now().Add(time.Minute))
+	f.b.auto.byKey[autoKey{inputHash: "armed"}] = dummy(f.owner, autoArmed, time.Now().Add(time.Minute))
+	f.b.auto.byKey[autoKey{inputHash: "expired"}] = dummy(f.owner, autoPending, ago(time.Second))
+	f.b.auto.mu.Unlock()
+
+	if text := layoutStatus(f.b.statusCardFor(f.route), false); !strings.Contains(text, "### 🔔 Waiting for your approval · 2m\n") {
+		t.Errorf("with an open auto card:\n%s", text)
+	}
+	if what, _ := f.b.openPrompt(f.owner, time.Now()); what != "" {
+		t.Errorf("answered at the computer, and still %q", what)
+	}
+	f.b.auto.mu.Lock()
+	r.state = autoApproved
+	f.b.auto.mu.Unlock()
+	if what, _ := f.b.openPrompt(f.owner, time.Time{}); what != "" {
+		t.Errorf("after approval tapped, still %q", what)
+	}
+}
+
 func TestStatusBarsAtTheirEdges(t *testing.T) {
 	want := "```\n…Code Weekly █████░  90%!\n…ude Code 5h █████░  89%\nBelow        ░░░░░░   0%\nAbove        ██████ 130%!\n```"
 	if got := drawGauges([]gauge{{Name: "Claude Code Weekly", Percent: 89.6}, {Name: "Claude Code 5h", Percent: 89.4}, {Name: "Below", Percent: -5}, {Name: "Above", Percent: 130}}); got != want {

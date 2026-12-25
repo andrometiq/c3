@@ -61,8 +61,9 @@ func installDcodeAt(deepagentsDir string) error {
 		fmt.Printf("broker:  %s\n", p)
 	}
 
-	fmt.Println("\nLive inbound (recommended; Linux only — the adapter binds the TUI's")
-	fmt.Println("event socket via a /proc ancestor walk, which macOS does not have):")
+	fmt.Println("\nLive inbound (recommended; Linux only — the adapter looks up the TUI's")
+	fmt.Println("event socket in $XDG_RUNTIME_DIR (which dcode strips) or /run/user/$UID,")
+	fmt.Println("which macOS does not have):")
 	fmt.Println("  DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1 dcode")
 	fmt.Println("The adapter finds the TUI's events-<pid>.sock automatically and Telegram")
 	fmt.Println("messages arrive in the conversation as [Telegram] user turns.")

@@ -11,13 +11,13 @@ topic answers there. Claude Code on one project, Codex on the next, no app switc
 ## Why C3
 
 - **One inbox for every agent.** Claude Code, Codex, Cursor, Grok Build, Antigravity, dcode,
-  Claude Desktop. Attach any of them to a project topic; you message the project, not the vendor.
+  Claude Desktop, and T3 Code. Attach any of them to a project topic; you message the project, not the vendor.
 - **The sessions are the ones already in your terminal.** C3 is a bridge, not a runtime. No
   hosted copy of your repo, no second agent, no subscription. Your bot token, your queue, your
   hardware.
-- **Approve tool calls from your phone.** With Claude Code, the topic shows the literal command
-  and an Allow/Deny keyboard. A tap from an allowlisted operator authorizes it; anyone else's
-  tap is ignored.
+- **Approve tool calls from your phone.** With Claude Code, T3 Code (Claude Code and Codex shell
+  commands), and opt-in Antigravity CLI, the topic shows the literal command and an Allow/Deny
+  keyboard. A tap from an allowlisted operator authorizes it; anyone else's tap is ignored.
 - **Voice in.** Send a voice note; the session receives the transcript as a native turn.
 - **Nothing gets lost.** Messages are held durably until delivered or fetched, within
   the queue's documented limits (1,000 messages / 90 days).
@@ -26,9 +26,9 @@ topic answers there. Claude Code on one project, Codex on the next, no app switc
 Go, MIT, Linux and macOS (Windows in beta).
 
 ```text
-Telegram topic "api" ─┐
-                       ├─⇄ c3-broker ⇄ attached CLI session
-Web chat (operator) ───┘        │
+Telegram topic "api" ──┐
+Web chat (operator) ───┼─⇄ c3-broker ⇄ attached CLI session or T3 thread
+Live board (page) ─────┘        │
                          no session attached?
                                 │
                                 ▼
@@ -108,10 +108,10 @@ An adapter is a small MCP server that connects one host CLI to the broker. Eight
 | `c3-codex-adapter` | Codex | queued input on supported Codex; pull-only if unsupported | 14 | Queue-acceptance ack, not transcript receipt. Adds `codex_forward`; no `ask` or permission relay. Launcher → app-server → adapter → TUI; opt-in [native queue](docs/CODEX-NATIVE-QUEUE.md) also supported. |
 | `c3-desktop-adapter` | Claude Desktop | pull only | 16 | Adds `observe` and `open_inbox`, plus an inbox panel (with `take_handed`, a tool that only the panel sees). You ask Claude to check; it calls `fetch_queue`. |
 | `c3-grok-adapter` | Grok Build | live push, needs leader mode | 13 | Requires `[cli] use_leader = true` in Grok's config. Without it, pull only. |
-| `c3-agy-adapter` | Antigravity CLI | live push via `agentapi` + `PreInvocation` `userMessage` hook (broker-negotiated `live_channel` + `fetch_receipt`); pull-only before `register` | 14 | Full Claude Code parity: `ask`, visible TUI user messages (including mid-turn fallback), resilient `agy agentapi` fallback across self-updates, transcript-confirmed `fetch_receipt` with drift detection, `PreToolUse` attachment auto-read, silent `c3-agy-adapter register` auto-approve, opt-in Telegram permission relay (`auto_mode_approval.agy_relay: true`, off by default so Antigravity's native Auto Mode runs first), zero-drop self-exec adapter upgrade, headless `-p` guard, parent-workspace `CWD` + `proctree` `sessions`/`ping` matching, `c3-broker agy-resume` interactive picker & auto-arm, `c3-broker agy-title` terminal tab topic & state/subagent/task indicators, zero-token quota alerts to Telegram, Telegram + crisp mode defaults, 18 bundled skills (`board` + all C3 slash commands), eager hot tools, and session auto-reattach, including a conversation reopened with `/resume`, `-c` or `-r` (Linux). Install: `c3-broker install-agy`. |
+| `c3-agy-adapter` | Antigravity CLI | live push via `agentapi` + `PreInvocation` `userMessage` hook (broker-negotiated `live_channel` + `fetch_receipt`); pull-only before `register` | 14 | Full Claude Code parity: `ask`, visible TUI user messages (including mid-turn fallback), resilient `agy agentapi` fallback across self-updates, transcript-confirmed `fetch_receipt` with drift detection, `PreToolUse` attachment auto-read, silent `c3-agy-adapter register` auto-approve, opt-in Telegram permission relay (`auto_mode_approval.enabled: true` and `agy_relay: true`, off by default so Antigravity's native Auto Mode runs first), zero-drop self-exec adapter upgrade, headless `-p` guard, parent-workspace `CWD` + `proctree` `sessions`/`ping` matching, `c3-broker agy-resume` interactive picker & auto-arm, `c3-broker agy-title` terminal tab topic & state/subagent/task indicators, zero-token quota alerts to Telegram, Telegram + crisp mode defaults, 18 bundled skills (`board` + all C3 slash commands), eager hot tools, and session auto-reattach, including a conversation reopened with `/resume`, `-c` or `-r` (Linux). Install: `c3-broker install-agy`. |
 | `c3-cursor-adapter` | Cursor Agent CLI | pull only | 13 | Stock interactive TUI. No idle-wake / channel push on Cursor — use `fetch_queue`. Install: `c3-broker install-cursor`. |
 | `c3-dcode-adapter` | dcode (deepagents-code) | live push via the external-event socket; pull only without it | 13 | `{"kind":"prompt"}` events land as literal user turns. Needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch, else `fetch_queue`. Slash commands `/skill:c3-{attach,fetch,topics}`. Install: `c3-broker install-dcode`. |
-| `c3-t3-adapter` | [T3 Code](docs/USAGE.md#t3-code) (Linux) | into the thread, through T3's own API | 11 | One process for all threads, whatever agent runs in them. `/t3` in a topic picks a thread. Approvals and questions come as cards. Turn it on with `c3-broker t3 on`. |
+| `c3-t3-adapter` | [T3 Code](docs/USAGE.md#t3-code) (Linux) | into the thread, through T3's own API | 11 | One process for all threads, whatever agent runs in them. `/t3` in a topic picks a thread, `/model` and `/effort` steer it, and approvals and questions come as cards. Turn it on with `c3-broker t3 on`. |
 
 Claude Code is the adapter the others are measured against — everything else trades something
 away, and the Inbound column is where you'll feel it. Claude Code uses the C3
@@ -122,18 +122,20 @@ install-codex-shim`, `install-desktop`, `install-grok`,
 
 ## Channels
 
-Telegram is the channel. A private web chat also lives in the broker as an opt-in preview: setup never enables it, and it needs a manual `channels.web` entry plus a trusted private CA on your devices.
+Telegram is the channel. A private web chat also lives in the broker as an opt-in preview: setup never enables it, and it needs a manual `channels.web` entry (loopback, tailnet private-CA HTTPS or Tailscale Serve, or behind an authenticated HTTPS front via `channels.web.front`).
 
 | Channel | Status | Carries |
 |---|---|---|
 | Telegram | shipping | Markdown, quote-replies, six media kinds, edits, reactions, polls, inline buttons |
-| Web | preview, opt-in | Private-CA HTTPS on the tailnet; rich text, typing, edits, held/system notices, and optional spoken replies in on-the-go mode; magic-link login through the Telegram operator DM; live boards and Magic Link pages ([`docs/BOARD.md`](docs/BOARD.md)) |
+| Web | preview, opt-in | Private HTTPS (tailnet CA, Tailscale Serve, or authenticated front); text (up to 16,000 characters), voice notes in (split every 5 minutes), file/folder uploads, one HTML document out per reply (up to 5 MiB), typing, edits, spoken replies, Drive view, and live boards / Magic Links ([`docs/BOARD.md`](docs/BOARD.md)) |
 
 A CLI session can hold Telegram, web, and board routes at the same time, with
 one output route. Use `attach +web` (or `/c3:on-the-go`) to add web while
 keeping your Telegram topic held, and `detach web` (or `/c3:off-the-go`) to
-return output to Telegram. The web surface is private-first and intentionally
-drive-only in phase 1; permission prompts remain at the laptop. See
+return output to Telegram. The web chat gives the operator one conversation
+with text, voice notes, uploads, HTML documents, and spoken replies, and has no
+Allow/Deny buttons, `ask`, polls, reactions, inline buttons, or non-HTML
+outbound media (permission prompts and `ask` stay at the laptop). See
 [`docs/WEB.md`](docs/WEB.md) and [`docs/CHANNELS.md`](docs/CHANNELS.md).
 
 ## Bundled plugins
@@ -230,7 +232,8 @@ The playbook asks which host you're installing for and sets up the matching path
 a Telegram bot token and send two short pairing codes; setup discovers your user id and the
 group's chat id without an id hunt. Codex integration is a deliberate opt-in step, because
 C3's launcher is *also* named `codex` and takes the real command's place on `PATH`. Grok and
-Antigravity and Cursor and dcode are set up after the base install with `c3-broker install-grok` / `install-agy` / `install-cursor` / `install-dcode`.
+Antigravity and Cursor and dcode are set up after the base install with `c3-broker install-grok` / `install-agy` / `install-cursor` / `install-dcode`, and T3 Code (Linux) with `c3-broker t3 on`.
+To start C3 automatically when you log in after a restart (Linux systemd or macOS launchd), run `c3-broker service on`.
 
 See [`INSTALL.md`](INSTALL.md) for the agent-driven playbook and
 [`docs/INSTALL.md`](docs/INSTALL.md) for the human walkthrough.
@@ -309,7 +312,7 @@ preempt a controlled drain and use ordinary shutdown. OS termination and crashes
 the existing behavior. Older brokers reject the new restart request visibly.
 See [Updating C3](docs/USAGE.md#updating-c3) for the full boundary.
 
-`c3-broker update` also renews C3's own files for Antigravity, Codex, Cursor and dcode where they are installed. Updating
+`c3-broker update` also renews C3's own files for Antigravity, Codex, Cursor, and dcode where they are installed, and refreshes the Grok plugin beside the binaries when present. Updating
 from v0.5.2 or older, whose updater did less, run `c3-broker refresh-hosts` once afterwards.
 
 ## Releases
@@ -353,20 +356,21 @@ overlap. If you only need one of them, one of the above is probably the easier i
 ## Architecture
 
 ```text
-   Telegram Bot API
-          │
-   ┌──────┴───────┐
-   │  c3-broker   │   one poller, routing + claims, durable queue,
-   │  (Go)        │   plugin host, local IPC socket
-   └──────┬───────┘
-          │  local Unix socket
-   ┌──────┼────────┬─────────┬─────────┬─────────┬─────────┐
-   ▼      ▼        ▼         ▼         ▼         ▼         ▼
- claude  codex  desktop    grok       agy      cursor    dcode
- adapter adapter adapter  adapter   adapter   adapter   adapter
-   │      │        │         │         │         │         │
-   ▼      ▼        ▼         ▼         ▼         ▼         ▼
- CLI     TUI    Desktop     TUI       CLI       CLI       CLI
+      Telegram Bot API                 Browser (web chat, boards)
+             │                                     │
+             └─────────────────┬───────────────────┘
+                        ┌──────┴───────┐
+                        │  c3-broker   │   poller, web + boards, routing,
+                        │  (Go)        │   durable queue, plugins, IPC
+                        └──────┬───────┘
+                               │  local Unix socket
+   ┌───────┬───────┬───────┬───┴───┬───────┬───────┬───────┐
+   ▼       ▼       ▼       ▼       ▼       ▼       ▼       ▼
+claude   codex  desktop  grok     agy   cursor   dcode     t3
+adapter adapter adapter adapter adapter adapter adapter adapter
+   │       │       │       │       │       │       │       │
+   ▼       ▼       ▼       ▼       ▼       ▼       ▼       ▼
+  CLI     TUI   Desktop   TUI     CLI     CLI     CLI   T3 Code
 ```
 
 **Broker.** One long-running Go process owns the Telegram poller, web listener, per-route
@@ -376,12 +380,13 @@ a local Unix socket. A singleton lock stops two brokers polling one token on the
 **Adapters.** Thin MCP stdio servers connecting each host process to the broker. They expose
 only the capabilities that host can actually support, and reconnect after a broker bounce.
 Codex's live path adds its launcher and app-server because the app-server — not the TUI —
-owns MCP startup.
+owns MCP startup. T3 Code uses one broker-managed adapter (`c3-t3-adapter`) for all threads
+over T3's API.
 
 **Channels.** Telegram plus the private web chat (rich text, voice notes in, spoken replies out, live boards, installable as an app), behind one internal transport interface.
 
-**Plugins.** Built-in Go plugins subscribe to broker hooks. The shipped STT plugin drives a
-bundled Python provider chain; external loadable plugins remain roadmap work.
+**Plugins.** Built-in Go plugins subscribe to broker hooks. The shipped STT and TTS plugins
+drive bundled Python provider chains; external loadable plugins remain roadmap work.
 
 **Config.** `~/.config/c3/mappings.json`, written mode 0600 with an atomic rewrite and one
 backup. It contains the bot token — treat it like a password.

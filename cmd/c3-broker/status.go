@@ -261,7 +261,7 @@ func runStatus() error {
 }
 
 // runValidate parses + validates the mappings file at args[0] (or default
-// path). Exits 0 on valid, 1 on invalid.
+// path). Exits 0 on valid, 65 (EX_DATAERR) on invalid.
 func runValidate(args []string) error {
 	path := ""
 	if len(args) > 0 {

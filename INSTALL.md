@@ -140,16 +140,24 @@ build:
 ```bash
 # idempotent: pull if already cloned, else clone fresh
 [ -d ~/.local/share/c3/.git ] && git -C ~/.local/share/c3 pull || git clone https://github.com/Andrometiq/c3 ~/.local/share/c3
+cd ~/.local/share/c3 && make install
+```
+
+`make install` installs the eleven core binaries to `$GOBIN` (default
+`$(go env GOPATH)/bin`) with the build identity stamped. Without `make` (for
+example on Windows), plain `go install` installs the same eleven packages
+(stamping `dev`):
+
+```bash
 cd ~/.local/share/c3 && go install \
   ./cmd/c3-broker ./cmd/c3-claude-adapter ./cmd/c3-codex-adapter \
   ./cmd/c3-grok-adapter ./cmd/c3-agy-adapter ./cmd/c3-cursor-adapter ./cmd/c3-dcode-adapter ./cmd/c3-t3-adapter ./cmd/c3-desktop-adapter \
   ./cmd/claude-shim ./cmd/migrate-legacy
 ```
 
-Go installs to `$GOBIN` (default `$(go env GOPATH)/bin`). (If the user already
-added the c3 marketplace from a GitHub URL rather than a local clone, that
-plugin cache carries only the plugin subtree, not the Go source — use the clone
-above, or the prebuilt tarball.)
+(If the user already added the c3 marketplace from a GitHub URL rather than a
+local clone, that plugin cache carries only the plugin subtree, not the Go
+source — use the clone above, or the prebuilt tarball.)
 
 ### Verify the binaries are installed
 
@@ -375,7 +383,8 @@ Claude Code-only). Full detail and caveats: **[`docs/DESKTOP.md`](docs/DESKTOP.m
 #### 3B.1 Register the adapter with Claude Desktop
 
 Setup left the broker running, and this command refuses while it runs. Close open
-C3 sessions and stop it first: `pkill -x c3-broker` on Linux and macOS,
+C3 sessions and stop it first (run `c3-broker service off` if the background
+service is on): `pkill -x c3-broker` on Linux and macOS,
 `taskkill /IM c3-broker.exe /F` on Windows. Claude Desktop starts it again.
 
 ```bash
@@ -518,11 +527,13 @@ c3-broker install-agy
 
 Writes a `c3` plugin into `~/.gemini/config/plugins/c3/` (`plugin.json`, `mcp_config.json`,
 `hooks.json`, `rules/AGENTS.md` and 18 skills, `board` among them) pointing at `c3-agy-adapter`,
-then prints the next steps: `agy plugin validate ~/.gemini/config/plugins/c3`, start `agy`, and
-`/c3-attach <topic>` in the session. Inbound arrives live once the agent has run
-`c3-agy-adapter register` (once per `agy` process; the plugin's rules tell it to); until then it
-is pull-only through `fetch_queue`. `c3-broker update` refreshes the plugin; after updating
-from v0.5.2 or older, run `c3-broker refresh-hosts` once.
+and sets `"title"` in `~/.gemini/antigravity-cli/settings.json` to `c3-broker agy-title` if unset
+(pass `--no-title` to skip, or `--revert-title` to remove it). Then it prints the next steps:
+`agy plugin validate ~/.gemini/config/plugins/c3`, start `agy`, and `/c3-attach <topic>` in the
+session. Inbound arrives live once the agent has run `c3-agy-adapter register` (once per `agy`
+process; the plugin's rules tell it to); until then it is pull-only through `fetch_queue`.
+`c3-broker update` refreshes the plugin; after updating from v0.5.2 or older, run
+`c3-broker refresh-hosts` once.
 
 **Cursor Agent CLI:**
 
@@ -550,8 +561,8 @@ layer, so user skills are its slash-command surface). Live inbound needs the TUI
 with `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1`; the adapter then injects Telegram messages
 into the conversation as literal user turns over dcode's external-event socket. Without the
 flag inbound is **poll-only** — `fetch_queue` or `/skill:c3-fetch`. **Linux only for live
-push**: the adapter finds the TUI's event socket by walking `/proc` ancestors, so on macOS
-(without `/proc`) it stays pull-only even with the flag set.
+push**: the adapter looks up the TUI's event socket in the user runtime dir (`$XDG_RUNTIME_DIR`,
+which dcode strips, or `/run/user/$UID`), so on macOS it stays pull-only even with the flag set.
 
 **T3 Code (Linux only):** with T3 running:
 

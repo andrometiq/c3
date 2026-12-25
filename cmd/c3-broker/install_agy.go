@@ -69,7 +69,7 @@ func installAgyIntoHomeWithOptions(home string, configureTitle bool) error {
 	pluginJSON := `{
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "c3",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "C3 — command every coding agent you run, from one chat. Multiplexes sessions onto one Telegram bot."
 }
 `

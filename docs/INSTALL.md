@@ -205,7 +205,7 @@ Completed steps are skipped on re-runs.
 
 **Token validation.** Before writing the file, `/c3:setup` calls Telegram's `getMe` with the token. If it 401s (bad token) or times out (no network), the command refuses to write `mappings.json` and prints the actual Telegram error. Re-run `/c3:setup` after fixing the token. This avoids the failure mode where a typo in the token gets silently saved and surfaces only on the next inbound poll.
 
-It writes `~/.config/c3/mappings.json` at mode 600 with this skeleton:
+It writes `~/.config/c3/mappings.json` at mode 600 with this shape (`debounce_ms` defaults to 1500 and `stt` is enabled by default):
 
 ```json
 {
@@ -216,13 +216,14 @@ It writes `~/.config/c3/mappings.json` at mode 600 with this skeleton:
       "default_group": "main",
       "groups": {"main": {"chat_id": -1001234567890, "title": "My C3 Group"}},
       "dm_chat_id": 12345678,
-      "master_user_id": 12345678,
-      "topics": [],
-      "debounce_ms": 1500
+      "master_user_id": 12345678
     }
   },
   "mappings": {},
-  "plugins": {"stt": {"enabled": true}}
+  "allowlist": {
+    "users": [12345678],
+    "groups": [-1001234567890]
+  }
 }
 ```
 
@@ -354,7 +355,9 @@ manual edit rather than writing a half-configured file. Without leader mode the 
 works, but inbound is pull-only. See [`GROK-INJECT.md`](GROK-INJECT.md).
 
 `install-agy` writes a `c3` plugin into `~/.gemini/config/plugins/c3/` (MCP config, hooks,
-rules and 18 skills) pointing at `c3-agy-adapter`. Inbound arrives live once the agent has run
+rules and 18 skills) pointing at `c3-agy-adapter`, and sets `"title"` in
+`~/.gemini/antigravity-cli/settings.json` to `c3-broker agy-title` if unset (pass `--no-title`
+to skip, or `--revert-title` to remove it). Inbound arrives live once the agent has run
 `c3-agy-adapter register`, once per `agy` process; until then it is pull-only through
 `fetch_queue`. A conversation reopened with `/resume` re-attaches to its topic (Linux). See
 [`ADAPTERS.md`](ADAPTERS.md), "Antigravity resume". `c3-broker update` refreshes the plugin;
@@ -372,7 +375,9 @@ user skills (`~/.deepagents/agent/skills/` — dcode has no plugin command layer
 are its slash-command surface). Live inbound needs the TUI launched with
 `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1`; the adapter then injects Telegram messages into the
 conversation as literal user turns over dcode's external-event socket. Without the flag inbound
-is **poll-only** — `fetch_queue` or `/skill:c3-fetch`. **Linux only for live push**: the adapter finds the TUI's event socket by walking `/proc` ancestors, so on macOS (without `/proc`) it stays pull-only even with the flag set.
+is **poll-only** — `fetch_queue` or `/skill:c3-fetch`. **Linux only for live push**: the adapter
+looks up the TUI's event socket in the user runtime dir (`$XDG_RUNTIME_DIR`, which dcode strips,
+or `/run/user/$UID`), so on macOS it stays pull-only even with the flag set.
 
 **T3 Code (Linux only):** with T3 running, `c3-broker t3 on` gives C3 a 30-day key to it and adds
 C3's tools to T3's settings; `c3-broker t3 off` undoes both. See [T3 Code](USAGE.md#t3-code).
@@ -423,8 +428,9 @@ dev-channels flag / `claude-shim` (Step 4.5) — and instead register the adapte
 with Claude Desktop:
 
 ```bash
-# Quit any running C3 broker/CLI session first; the installer refuses to race
-# live mappings.json route/session writes.
+# Quit any running C3 broker/CLI session first (run `c3-broker service off` if
+# the background service is on); the installer refuses to race live
+# mappings.json route/session writes.
 c3-broker install-desktop
 ```
 

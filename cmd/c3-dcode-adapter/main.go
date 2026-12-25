@@ -11,9 +11,9 @@
 //     events; {"kind":"prompt"} enters the conversation as literal user text
 //     (never parsed as a slash/shell command — mode "normal", detect_mode
 //     false), and the {"ok":true} reply line is the landing confirmation.
-//     The adapter finds the socket by walking /proc ancestors of its own pid
-//     (dcode spawns MCP servers with a sanitized env, so XDG_RUNTIME_DIR is
-//     NOT inherited and the pid walk is the reliable bind).
+//     The adapter looks up the socket in c3dir.UserRuntime()
+//     ($XDG_RUNTIME_DIR, which dcode strips from MCP servers' sanitized env,
+//     or /run/user/$UID) for an ancestor pid via PlatformProcReaders().Ancestors.
 //  2. PULL-ONLY fallback: no event socket (flag off) → hello carries
 //     cannot_render_channels=true and inbound waits in the durable queue for
 //     the fetch_queue tool, like the other pull-only adapters.
@@ -80,7 +80,7 @@ func run() error {
 	if a.eventPath != "" {
 		log.Printf("dcode: event socket found at %s — live push enabled", a.eventPath)
 	} else {
-		log.Printf("dcode: no event socket (launch dcode with DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1 for live push; requires /proc, i.e. Linux) — pull-only via fetch_queue")
+		log.Printf("dcode: no event socket (launch dcode with DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1 for live push; looks in $XDG_RUNTIME_DIR (stripped by dcode) or /run/user/$UID, so Linux only) — pull-only via fetch_queue")
 	}
 
 	if err := a.Greet(a.hello); err != nil {

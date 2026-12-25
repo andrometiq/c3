@@ -113,6 +113,7 @@ type autoRequest struct {
 	state        autoState
 	cancelDetail string
 	changed      chan struct{} // closed and replaced on every state change
+	createdAt    time.Time
 
 	// deadline ends the hook transaction (§5.4: queueing, upload, card send,
 	// wait and handoff). ctx expires with it and is cancelled at any terminal
@@ -364,6 +365,7 @@ func (b *Broker) openAutoRequest(req ipc.AutoDeniedReq, inputHash string, waiter
 		about:           about,
 		state:           autoPending,
 		changed:         make(chan struct{}),
+		createdAt:       received,
 		deadline:        deadline,
 		ctx:             ctx,
 		cancel:          cancel,
