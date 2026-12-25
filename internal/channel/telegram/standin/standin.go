@@ -28,6 +28,7 @@ type Bot struct {
 	last    int // id given to a message or an update
 	sent    map[int64][]map[string]string
 	file    string // what the last file sent holds
+	menu    []any  // the commands
 }
 
 // Start serves on loopback until ctx ends, and writes every call down in a file.
@@ -48,9 +49,8 @@ func Start(ctx context.Context, logPath string, chat, owner int64) (*Bot, error)
 }
 
 func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	fields := map[string]string{}
+	fields, raw := map[string]string{}, map[string]any{}
 	if strings.Contains(r.Header.Get("Content-Type"), "json") {
-		raw := map[string]any{}
 		_ = json.NewDecoder(r.Body).Decode(&raw)
 		for name, value := range raw {
 			fields[name] = fmt.Sprint(value)
@@ -79,6 +79,10 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result = append([]map[string]any{}, b.updates...)
 	case method == "getMe":
 		result = map[string]any{"id": 1000, "is_bot": true, "first_name": "check", "username": "check_bot"}
+	case method == "setMyCommands":
+		b.menu, _ = raw["commands"].([]any)
+	case method == "getMyCommands":
+		result = append([]any{}, b.menu...)
 	case method == "getFile":
 		result = map[string]any{"file_id": fields["file_id"], "file_unique_id": "1", "file_size": len(b.file), "file_path": "documents/file"}
 	case method == "sendChatAction":
@@ -121,6 +125,13 @@ func (b *Bot) Texts(topic int64) []string {
 		}
 	}
 	return texts
+}
+
+// HasCommand says whether the bot's menu offers a command.
+func (b *Bot) HasCommand(name string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.menu, func(command any) bool { return command.(map[string]any)["command"] == name })
 }
 
 // Says has the owner write to a topic.

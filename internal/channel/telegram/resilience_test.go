@@ -171,7 +171,7 @@ func TestTimeoutFor_GetUpdatesIncludesLongPollBudget(t *testing.T) {
 }
 
 func TestTimeoutFor_ControlCalls10s(t *testing.T) {
-	for _, m := range []string{"getMe", "deleteWebhook", "setMyCommands", "setWebhook", "logOut", "close"} {
+	for _, m := range []string{"getMe", "deleteWebhook", "getMyCommands", "setMyCommands", "setWebhook", "logOut", "close"} {
 		if got := timeoutFor(m, 25); got != 10*time.Second {
 			t.Errorf("%s = %v, want 10s", m, got)
 		}

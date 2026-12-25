@@ -373,6 +373,9 @@ func (l *lab) checkDeleted() error {
 }
 
 func (l *lab) checkOff() error {
+	if !l.bot.HasCommand("status") || !l.bot.HasCommand("t3") {
+		return errors.New("the bot's menu lacks C3's commands")
+	}
 	pid, err := l.adapterPID()
 	if err != nil {
 		return err

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/t3"
 )
 
 // longPollTimeoutSeconds is the server-side hold for getUpdates. Telegram
@@ -455,23 +457,7 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 	// "/" menu (A8: menu hint only — the poll intercept needs no registration).
 	// Best-effort: a failure here never blocks Start (the commands still work
 	// when typed; only the menu hint is missing).
-	go func() {
-		// Pass nil opts, NOT &SetMyCommandsOpts{}. gotgbot's SetMyCommands does
-		// `v["scope"] = opts.Scope` unconditionally whenever opts != nil, so an
-		// empty opts sends scope=null — which Telegram rejects with "can't parse
-		// BotCommandScope: BotCommandScope must be an Object". nil opts omits the
-		// scope param entirely, so Telegram applies the default scope (what we want).
-		if _, err := c.bot.SetMyCommands(
-			[]gotgbot.BotCommand{
-				{Command: "status", Description: "Show C3 broker + queue status"},
-				{Command: "queue", Description: "List pooled queues · /queue <name> peeks one (operator)"},
-				{Command: "drain", Description: "Move queued messages to a topic (operator)"},
-			},
-			nil,
-		); err != nil {
-			c.logf("telegram: setMyCommands(/status,/queue,/drain) failed (non-fatal): %v", err)
-		}
-	}()
+	go c.superviseLoop("keepMenu", superviseRestartBackoff, c.keepMenu)
 
 	// The fetch-health machine seeds its lastSuccess to now on construction
 	// (see newFetchHealth), so the first ~90s after start don't spuriously
@@ -491,6 +477,65 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 	go c.superviseLoop("silenceWatchdog", superviseRestartBackoff, c.silenceWatchdog)
 	go c.superviseLoop("heartbeat", superviseRestartBackoff, c.heartbeat)
 	return nil
+}
+
+// menu is what Telegram offers behind "/". Commands that only a T3 thread has say so: in other topics they reach
+// the session as typed.
+func menu(hasT3 bool) []gotgbot.BotCommand {
+	commands := []gotgbot.BotCommand{
+		{Command: "status", Description: "Show C3 broker + queue status"},
+		{Command: "queue", Description: "List pooled queues · /queue <name> peeks one (operator)"},
+		{Command: "drain", Description: "Move queued messages to a topic (operator)"},
+	}
+	if !hasT3 {
+		return commands
+	}
+	return append([]gotgbot.BotCommand{
+		{Command: "t3", Description: "Connect a T3 thread · /t3 name <name> renames it"},
+		{Command: "stop", Description: "T3 thread: stop the agent's turn"},
+		{Command: "new", Description: "T3 thread: start with an empty context"},
+		{Command: "model", Description: "T3 thread: change the model or the agent"},
+		{Command: "compact", Description: "T3 thread: shorten the context (Claude Code, Codex)"},
+	}, commands...)
+}
+
+var (
+	menuTick  = time.Minute    // between looks at whether the menu should be another one, which take no request
+	menuCheck = 24 * time.Hour // between looks at what Telegram has, which somebody else can change
+)
+
+// keepMenu keeps Telegram's menu as it should be. It asks Telegram only at the start, after a change and once a
+// day, and sends the menu only if Telegram has another. While that fails, it tries again at every tick.
+func (c *Channel) keepMenu() {
+	var sent []gotgbot.BotCommand
+	var checked time.Time
+	isFailing := false
+	for {
+		if want := menu(t3.IsOn()); !slices.Equal(sent, want) || time.Since(checked) > menuCheck {
+			err := c.syncMenu(want)
+			if err == nil {
+				sent, checked = want, time.Now()
+			} else if !isFailing && c.ctx.Err() == nil {
+				c.logf("telegram: the / menu is not up to date (C3 keeps trying): %v", err)
+			}
+			isFailing = err != nil
+		}
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-time.After(menuTick):
+		}
+	}
+}
+
+func (c *Channel) syncMenu(want []gotgbot.BotCommand) error {
+	scope := gotgbot.BotCommandScopeDefault{} // never left out: gotgbot then sends null, which Telegram refuses
+	has, err := c.bot.GetMyCommandsWithContext(c.ctx, &gotgbot.GetMyCommandsOpts{Scope: scope, RequestOpts: c.requestOptsFor("getMyCommands")})
+	if err != nil || slices.Equal(has, want) {
+		return err
+	}
+	_, err = c.bot.SetMyCommandsWithContext(c.ctx, want, &gotgbot.SetMyCommandsOpts{Scope: scope, RequestOpts: c.requestOptsFor("setMyCommands")})
+	return err
 }
 
 // seamStageLocked appends update_id to the FIFO of in-flight update_ids awaiting

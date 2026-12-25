@@ -149,7 +149,7 @@ func timeoutFor(method string, longPollSeconds int) time.Duration {
 		// flush the response. 30s slack covers high-latency networks. The
 		// 2026-05-09 fix used 10s slack and still hit occasional timeouts.
 		return time.Duration(longPollSeconds)*time.Second + 30*time.Second
-	case "getMe", "deleteWebhook", "setMyCommands", "setWebhook", "logOut", "close":
+	case "getMe", "deleteWebhook", "getMyCommands", "setMyCommands", "setWebhook", "logOut", "close":
 		return 10 * time.Second
 	case "getFile":
 		return 30 * time.Second
