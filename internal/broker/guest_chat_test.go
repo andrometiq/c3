@@ -814,24 +814,6 @@ func TestAttachResultOfAGuestChatNamesTheGuests(t *testing.T) {
 	}
 }
 
-func TestBoardLinesAreNotMirroredToAGuestChat(t *testing.T) {
-	b, _ := guestBroker(t)
-	board, group := RouteKey{Channel: "board", ChatID: 5}, MakeRouteKey("telegram", guestTestGroup, nil)
-	stub, _ := liveHolderFrames(t, b, group)
-	b.Routes.Claim(board, stub)
-	for _, key := range []RouteKey{board, group} {
-		stub.AddRoute(key)
-		stub.MarkRouteConfirmed(key)
-	}
-	if _, ok := b.boardMirrorTelegramRoute(board); !ok {
-		t.Fatal("an ordinary group gets no mirror; the test shows nothing")
-	}
-	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(guestTestGroup) })
-	if key, ok := b.boardMirrorTelegramRoute(board); ok {
-		t.Fatalf("the owner's board lines go to %+v", key)
-	}
-}
-
 func mustDefaultPath(t *testing.T) string {
 	t.Helper()
 	path, err := mappings.DefaultPath()

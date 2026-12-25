@@ -58,10 +58,7 @@ type MappingsFile struct {
 	// Absent ⇒ disabled. Read it through AutoModeApprovalSettings, which
 	// applies the defaults and limits.
 	AutoModeApproval *AutoModeApprovalConfig `json:"auto_mode_approval,omitempty"`
-	// Board configures broker-wide behavior for live boards. Absent ⇒ defaults
-	// (e.g. Telegram mirroring disabled).
-	Board *BoardConfig `json:"board,omitempty"`
-	T3    T3Config     `json:"t3,omitzero"`
+	T3               T3Config                `json:"t3,omitzero"`
 }
 
 type T3Config struct {
@@ -72,21 +69,6 @@ type T3Config struct {
 	// owner lets T3 threads keep full access. Only their tap on /t3's card adds
 	// one, and a guest's message there takes it off.
 	TrustedChats []int64 `json:"trusted_chats,omitempty"`
-}
-
-// BoardConfig holds broker-wide settings for live boards.
-type BoardConfig struct {
-	// TelegramMirror gates out-of-band mirroring of confirmed owner board
-	// comments, voice transcripts, and Magic Pencil crops to the holding
-	// session's confirmed Telegram route. Absent or false ⇒ disabled (default).
-	TelegramMirror bool `json:"telegram_mirror,omitempty"`
-}
-
-// BoardTelegramMirrorEnabled reports whether board-to-Telegram mirroring is
-// explicitly opted in. A nil file or absent block/field ⇒ false (off by
-// default). Reloadable via SIGHUP / /c3:reload-config like other mappings.
-func (mf *MappingsFile) BoardTelegramMirrorEnabled() bool {
-	return mf != nil && mf.Board != nil && mf.Board.TelegramMirror
 }
 
 // AutoModeApprovalConfig is the auto_mode_approval block. A zero or absent

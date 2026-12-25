@@ -382,14 +382,6 @@ saw, never the owner's words. Any other attachment is the owner's. The thread sh
 (with the visible caption "Drawn by the page", which stays when a tap enlarges it) only once C3 has stored it, and the reply bar drops it when its
 upload fails, so the owner never sees a crop the agent didn't get with the command.
 
-**Telegram mirror.** Off by default. Opt in by setting `"board": {"telegram_mirror": true}` in
-`~/.config/c3/mappings.json` (reloadable via `/c3:reload-config` or `SIGHUP`). When opted in and a session holds both
-a confirmed board route and a confirmed Telegram route, C3 mirrors confirmed owner board comments, voice transcripts,
-and Magic Pencil crops out-of-band to that Telegram route in FIFO order (human-plain text/caption only — never
-coordinates, selectors, page quotes, `from_page` acts, or broker STT diagnostics; voice transcript revisions mirror text
-only without re-uploading the crop). Failure to upload a photo falls back cleanly to a document and then plain text so
-board delivery is never blocked.
-
 **Live update and narration.** The agent changes the page and sends it again answering the command.
 The SDK swaps changed parts in place as before, and now patches a change outside parts into the live
 document too: it compares the previous and the new stored text and moves only what the agent changed

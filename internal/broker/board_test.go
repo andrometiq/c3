@@ -1499,17 +1499,13 @@ func TestVoiceRevisionInboundPreservesBoardPencilContext(t *testing.T) {
 	}
 }
 
-// C3's note about a page the owner put back stays on a spoken line's transcript
-// row, which is still known as one.
+// C3's note about a page the owner put back stays on a spoken line's transcript row.
 func TestVoiceRevisionKeepsTheNoteAboutAPagePutBack(t *testing.T) {
 	line := "[board site · 1 · msg 7] Voice note:\n[board site] " + channel.BoardPutBackPrefix + "4 (as version 9). Unless your file already starts from version 9 or a later one, copy …"
 	source := c3types.Inbound{Channel: channel.BoardChannelName, ChatID: 1, MessageID: 7, Text: line + "\n" + voicePendingText("voice-file-1")}
 	revision := voiceRevisionInbound(source, 7, "[Transcribed voice]: and now?")
 	if want := line + "\n[transcript update for voice message 7]\n[Transcribed voice]: and now?"; revision.Text != want {
 		t.Fatalf("revision text=\n%s\nwant:\n%s", revision.Text, want)
-	}
-	if !isBoardTranscriptRevision(revision) {
-		t.Fatal("the revision is taken for a new line, so its photo would be mirrored twice")
 	}
 }
 

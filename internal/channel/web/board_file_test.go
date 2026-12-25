@@ -214,9 +214,6 @@ func TestASentFileKeepsTheOwnersExtension(t *testing.T) {
 		if err != nil || filepath.Ext(path) != file.want || string(copied) != file.body {
 			t.Errorf("%q: DownloadAttachment = %q, %v holding %q; want a %s", file.name, path, err, copied, file.want)
 		}
-		if _, err := restarted.board.LocalAttachmentPath(fileIDs[i]); err != nil {
-			t.Errorf("%q: LocalAttachmentPath: %v", file.name, err)
-		}
 	}
 }
 

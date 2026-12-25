@@ -283,6 +283,40 @@ func TestWrite_BakTightensPermissionsAndIsAtomic(t *testing.T) {
 	}
 }
 
+func TestReadWrite_IgnoresRemovedBoardMirrorKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mappings.json")
+	contents := `{"schema_version":1,"channels":{"telegram":{"bot_token":"tok"}},"mappings":{},"board":{"telegram_mirror":true}}`
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	mf, usedBak, err := ReadWithBak(path)
+	if err != nil || usedBak {
+		t.Fatalf("ReadWithBak = %v, usedBak=%v, want valid primary", err, usedBak)
+	}
+	if mf.Channels["telegram"].BotToken != "tok" {
+		t.Fatalf("BotToken = %q, want tok", mf.Channels["telegram"].BotToken)
+	}
+
+	if err := Write(path, mf); err != nil {
+		t.Fatalf("Write after Read: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(string(raw), `"board"`) {
+		t.Errorf("rewritten file kept unknown board key: %s", raw)
+	}
+	if _, err := os.Stat(path + ".bak"); err != nil {
+		t.Errorf("expected previous valid file backed up to .bak: %v", err)
+	}
+	if got, err := Read(path); err != nil || got.Validate() != nil || got.Channels["telegram"].BotToken != "tok" {
+		t.Fatalf("re-reading rewritten file: mf=%+v err=%v", got, err)
+	}
+}
+
 func contains(haystack, needle string) bool {
 	for i := 0; i+len(needle) <= len(haystack); i++ {
 		if haystack[i:i+len(needle)] == needle {
