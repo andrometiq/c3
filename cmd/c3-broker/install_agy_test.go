@@ -549,32 +549,3 @@ func TestRunSessionHook_AntigravityIgnoresSubagentAndForeignPeer(t *testing.T) {
 		t.Fatal("foreign peer SessionStart wrote stable handoff from another agy process")
 	}
 }
-
-func TestRefreshInstalledAgyPluginInvokesUpdatedBinary(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	orig := runInstalledBrokerInstallAgyFn
-	t.Cleanup(func() { runInstalledBrokerInstallAgyFn = orig })
-
-	var called []string
-	runInstalledBrokerInstallAgyFn = func(path string) error {
-		called = append(called, path)
-		return nil
-	}
-
-	// No plugin.json installed yet -> must be a no-op.
-	refreshInstalledAgyPlugin("/tmp/new-c3-broker")
-	if len(called) != 0 {
-		t.Fatalf("expected no refresh when plugin is absent, got %v", called)
-	}
-
-	// Once plugin.json exists -> must invoke the newly installed binary path.
-	if err := installAgyIntoHome(home); err != nil {
-		t.Fatalf("installAgyIntoHome: %v", err)
-	}
-	refreshInstalledAgyPlugin("/tmp/new-c3-broker")
-	if len(called) != 1 || called[0] != "/tmp/new-c3-broker" {
-		t.Fatalf("expected refresh to exec /tmp/new-c3-broker, got %v", called)
-	}
-}

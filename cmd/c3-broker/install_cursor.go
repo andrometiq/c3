@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -99,8 +100,7 @@ func installCursorAt(cursorDir, home string) error {
 // commands — a leading "---" shows up as the menu description ("---"). Lead
 // with a `#` title + one-line summary instead (same idea as Cursor's own
 // command examples). Kept in lockstep with plugins/c3/commands/fetch.md.
-var cursorFetchCommandMarkdown = strings.TrimSpace(`
-# Drain C3 Telegram queue
+var cursorFetchCommandMarkdown = cursorFetchCommandTitle + strings.TrimSpace(`
 
 Drain held inbound for this session — bare = all; optional N = oldest N.
 
@@ -115,6 +115,11 @@ Pull the held inbound Telegram messages for this session's attached C3 topic.
 $ARGUMENTS
 `) + "\n"
 
+// cursorFetchCommandTitle tells C3's own commands from the user's: it has to stay.
+const cursorFetchCommandTitle = "# Drain C3 Telegram queue\n\n"
+
+var cursorFetchCommands = []string{"fetch.md", "c3-fetch.md"}
+
 // installCursorFetchCommands writes fetch.md and c3-fetch.md under commandsDir
 // so Cursor Agent CLI / IDE list /fetch and /c3-fetch. Idempotent overwrite —
 // the text is owned by C3 install, not the user.
@@ -122,7 +127,7 @@ func installCursorFetchCommands(commandsDir string) error {
 	if err := os.MkdirAll(commandsDir, 0700); err != nil {
 		return err
 	}
-	for _, name := range []string{"fetch.md", "c3-fetch.md"} {
+	for _, name := range cursorFetchCommands {
 		path := filepath.Join(commandsDir, name)
 		if err := os.WriteFile(path, []byte(cursorFetchCommandMarkdown), 0644); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
@@ -169,80 +174,24 @@ func disableClaudePluginC3InProjects(projectsDir string) int {
 }
 
 func mergeMCPDisabled(path string, ids []string) error {
-	var list []string
-	data, err := os.ReadFile(path)
-	switch {
-	case err == nil:
+	return changeSettings(path, func(data []byte) ([]byte, error) {
+		var list []string
 		if len(data) > 0 {
 			if err := json.Unmarshal(data, &list); err != nil {
-				return fmt.Errorf("parse: %w", err)
+				return nil, fmt.Errorf("parse: %w", err)
 			}
 		}
-	case os.IsNotExist(err):
-		// create fresh
-	default:
-		return err
-	}
-	have := map[string]bool{}
-	for _, id := range list {
-		have[id] = true
-	}
-	changed := false
-	for _, id := range ids {
-		if !have[id] {
-			list = append(list, id)
-			have[id] = true
-			changed = true
-		}
-	}
-	if !changed && err == nil {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	out, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	out = append(out, '\n')
-	return os.WriteFile(path, out, 0644)
-}
-
-// mergeCursorMCP writes mcpServers.c3.command = c3-cursor-adapter into path,
-// creating a minimal file when absent and preserving other servers / keys.
-func mergeCursorMCP(path string) error {
-	root := map[string]any{}
-	data, err := os.ReadFile(path)
-	switch {
-	case err == nil:
-		if len(data) > 0 {
-			if err := json.Unmarshal(data, &root); err != nil {
-				return fmt.Errorf("parse %s: %w (fix JSON or move the file aside)", path, err)
+		have := len(list)
+		for _, id := range ids {
+			if !slices.Contains(list, id) {
+				list = append(list, id)
 			}
 		}
-	case os.IsNotExist(err):
-		// fresh file
-	default:
-		return fmt.Errorf("read %s: %w", path, err)
-	}
-
-	servers, _ := root["mcpServers"].(map[string]any)
-	if servers == nil {
-		servers = map[string]any{}
-		root["mcpServers"] = servers
-	}
-	servers["c3"] = map[string]any{
-		"command": "c3-cursor-adapter",
-	}
-
-	out, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
-	}
-	out = append(out, '\n')
-	if err := os.WriteFile(path, out, 0644); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return nil
+		if len(list) == have {
+			return data, nil
+		}
+		return encodeSettings(list)
+	})
 }
+
+func mergeCursorMCP(path string) error { return mergeMCPServer(path, "c3-cursor-adapter") }

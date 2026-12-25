@@ -305,8 +305,8 @@ preempt a controlled drain and use ordinary shutdown. OS termination and crashes
 the existing behavior. Older brokers reject the new restart request visibly.
 See [Updating C3](docs/USAGE.md#updating-c3) for the full boundary.
 
-`c3-broker update` also rewrites an installed Antigravity plugin from the new release. Updating
-from v0.4.2 or older, whose updater did not, run `c3-broker install-agy` once afterwards.
+`c3-broker update` also renews C3's own files for Antigravity, Codex, Cursor and dcode where they are installed. Updating
+from v0.5.2 or older, whose updater did less, run `c3-broker refresh-hosts` once afterwards.
 
 ## Releases
 

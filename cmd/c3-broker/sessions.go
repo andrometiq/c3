@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -24,27 +23,11 @@ import (
 func runSessions(_ []string) error {
 	cwd, _ := os.Getwd()
 	pid := proctree.BestEffortCallerPID()
-
-	conn, err := dialBroker()
+	sessions, err := fetchSessions(ipc.ListSessionsReq{PID: pid, CWD: cwd})
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-
-	if err := conn.WriteJSON(ipc.ListSessionsReq{
-		Op: ipc.OpListSessions, PID: pid, CWD: cwd,
-	}); err != nil {
-		return fmt.Errorf("write list_sessions: %w", err)
-	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		return fmt.Errorf("read list_sessions_reply: %w", err)
-	}
-	var resp ipc.ListSessionsReplyMsg
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return fmt.Errorf("parse list_sessions_reply: %w", err)
-	}
-	fmt.Print(renderSessionsTable(resp.Sessions))
+	fmt.Print(renderSessionsTable(sessions))
 	return nil
 }
 

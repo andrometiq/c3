@@ -105,40 +105,15 @@ func ensureCodexMCPRegistration() (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	existing, err := os.ReadFile(configPath)
-	if err != nil && !os.IsNotExist(err) {
-		return configPath, false, fmt.Errorf("read %s: %w", configPath, err)
-	}
-	if containsCodexC3Section(string(existing)) {
-		return configPath, false, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
-		return configPath, false, fmt.Errorf("mkdir %s: %w", filepath.Dir(configPath), err)
-	}
-
-	// Append-only — never rewrite existing config. We prefix with a blank
-	// line so we don't accidentally extend a trailing TOML table.
-	block := codexC3MCPBlock()
-	var toWrite string
-	if len(existing) == 0 {
-		toWrite = block
-	} else if strings.HasSuffix(string(existing), "\n\n") {
-		toWrite = block
-	} else if strings.HasSuffix(string(existing), "\n") {
-		toWrite = "\n" + block
-	} else {
-		toWrite = "\n\n" + block
-	}
-
-	f, err := os.OpenFile(configPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return configPath, false, fmt.Errorf("open %s: %w", configPath, err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(toWrite); err != nil {
-		return configPath, false, fmt.Errorf("write %s: %w", configPath, err)
-	}
-	return configPath, true, nil
+	didWrite := false
+	err = changeSettings(configPath, func(existing []byte) ([]byte, error) {
+		if didWrite = !containsCodexC3Section(string(existing)); !didWrite {
+			return existing, nil
+		}
+		// Only added to the end, after a blank line so that it doesn't extend the last table.
+		return []byte(appendCodexAgentsMdBlock(string(existing), codexC3MCPBlock())), nil
+	})
+	return configPath, didWrite && err == nil, err
 }
 
 // codexConfigPath returns $CODEX_HOME/config.toml (or ~/.codex/config.toml
@@ -250,35 +225,16 @@ func ensureCodexAgentsMd() (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return path, false, fmt.Errorf("mkdir %s: %w", filepath.Dir(path), err)
-	}
-
-	body := codexAgentsMdBlock()
-	existing, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return path, false, fmt.Errorf("read %s: %w", path, err)
-	}
-
-	var next string
-	if len(existing) == 0 {
-		next = body
-	} else {
-		replaced, found := replaceCodexAgentsMdBlock(string(existing), body)
-		if found {
-			next = replaced
-		} else {
-			next = appendCodexAgentsMdBlock(string(existing), body)
+	didWrite := false
+	err = changeSettings(path, func(existing []byte) ([]byte, error) {
+		next, found := replaceCodexAgentsMdBlock(string(existing), codexAgentsMdBlock())
+		if !found {
+			next = appendCodexAgentsMdBlock(string(existing), codexAgentsMdBlock())
 		}
-	}
-
-	if string(existing) == next {
-		return path, false, nil
-	}
-	if err := os.WriteFile(path, []byte(next), 0o600); err != nil {
-		return path, false, fmt.Errorf("write %s: %w", path, err)
-	}
-	return path, true, nil
+		didWrite = next != string(existing)
+		return []byte(next), nil
+	})
+	return path, didWrite && err == nil, err
 }
 
 // codexAgentsMdPath returns $CODEX_HOME/AGENTS.md (or ~/.codex/AGENTS.md
@@ -322,9 +278,8 @@ func codexAgentsMdBlock() string {
 // the marker lines (a user editing the file might indent the markers
 // inside a list item).
 //
-// We match on the first occurrence of each marker — if a user
-// duplicated the markers we leave the second pair alone. Belt-and-
-// suspenders: in practice nobody hand-duplicates HTML comments.
+// The block is the first complete pair. A start marker before it that lost
+// its end stays, with the user's text behind it.
 func replaceCodexAgentsMdBlock(existing, newBlock string) (string, bool) {
 	startIdx := strings.Index(existing, agentsMdBlockStart)
 	if startIdx < 0 {
@@ -338,7 +293,9 @@ func replaceCodexAgentsMdBlock(existing, newBlock string) (string, bool) {
 		// is loud and recoverable; silent overwrite is not.)
 		return existing, false
 	}
-	endIdx += startIdx + len(agentsMdBlockEnd)
+	endIdx += startIdx
+	startIdx = strings.LastIndex(existing[:endIdx], agentsMdBlockStart)
+	endIdx += len(agentsMdBlockEnd)
 	return existing[:startIdx] + newBlock + existing[endIdx:], true
 }
 

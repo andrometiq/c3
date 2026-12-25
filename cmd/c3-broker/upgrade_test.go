@@ -25,7 +25,7 @@ func TestUpgradeBuildAndUpdatePaths(t *testing.T) {
 		"../../plugins/c3/commands/build.md":  {"make install && c3-broker restart"},
 		"../../plugins/c3/commands/update.md": {"Run `c3-broker update` with Bash", "allowed-tools: Bash(c3-broker update)", "bounces the broker"},
 		"update.go":                           {"bounceUpgradeBroker()"},
-		"setup.go":                            {"sourceBuildFlags(ctx, srcDir)", "restartBrokerForNewConfig()"},
+		"setup.go":                            {"sourceBuildFlags(ctx, srcDir)", "restartBrokerForNewConfig(config.saveAgain)", "restartBrokerForNewConfig(nil)"},
 		"../../Makefile":                      {"git describe --always --dirty", buildidentity.Symbol, "VERSION_LDFLAGS :=", "go install -ldflags \"$(VERSION_LDFLAGS)\""},
 		"../../scripts/package.sh":            {"describe --always --dirty", buildidentity.Symbol},
 	} {

@@ -322,6 +322,12 @@ func main() {
 				os.Exit(exitFailure)
 			}
 			return
+		case "refresh-hosts":
+			if err := refreshHosts(); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker refresh-hosts: %v\n", err)
+				os.Exit(exitFailure)
+			}
+			return
 		case "version", "--version", "-v":
 			if err := runVersion(); err != nil {
 				fmt.Fprintf(os.Stderr, "c3-broker version: %v\n", err)
@@ -489,8 +495,12 @@ Usage:
                         stage and replace the eleven core binaries in place (and
                         refresh a verified, already-installed C3 Codex launcher).
                         --check only reports current vs latest without
-                        installing. A successful install refreshes an installed
-                        Antigravity plugin and bounces the running broker.
+                        installing. A successful install runs refresh-hosts
+                        and bounces the running broker.
+  c3-broker refresh-hosts
+                        Internal: write C3's own files anew for the agents
+                        that have them (Antigravity plugin, Codex rules,
+                        Cursor commands, dcode skills). Run by an update.
   c3-broker version     Print this binary's build version ("dev" if unversioned).
   c3-broker --help      This text.
 `

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -49,31 +48,18 @@ func runPair(args []string) error {
 		}
 	}
 
-	conn, err := dialBroker()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	if err := conn.WriteJSON(ipc.PairModeStartReq{
+	resp, err := askToSend[ipc.PairModeReplyMsg](ipc.PairModeStartReq{
 		Op:     ipc.OpPairModeStart,
 		Target: target,
 		ChatID: chatID,
-	}); err != nil {
-		return fmt.Errorf("write pair_mode_start: %w", err)
-	}
-	raw, err := conn.ReadFrame()
+	}, ipc.OpPairModeReply)
 	if err != nil {
-		return fmt.Errorf("read pair_mode_reply: %w", err)
-	}
-	var resp ipc.PairModeReplyMsg
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return fmt.Errorf("parse pair_mode_reply: %w", err)
+		return err
 	}
 	if !resp.OK {
 		return fmt.Errorf("broker refused: %s", resp.Err)
 	}
-	fmt.Println(pairText(resp))
+	fmt.Println(pairText(*resp))
 	return nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -570,5 +571,100 @@ func TestSetupDoesNotPairAKnownOwnerAgain(t *testing.T) {
 	got := readTestMappings(t)
 	if cc := got.Channels[telegramChannelName]; stops != 0 || cc.DMChatID != 42 || cc.MasterUserID != 42 || got.IsUserAllowed(777) {
 		t.Fatalf("waited %d times; %+v", stops, cc)
+	}
+}
+
+// changeTestMappings is another command or the broker, which changes the file while setup waits for the user.
+func changeTestMappings(t *testing.T, change func(*mappings.MappingsFile)) {
+	t.Helper()
+	mf := readTestMappings(t)
+	change(mf)
+	writeTestMappings(t, mf)
+}
+
+func TestSetupKeepsWhatChangedWhileItAsked(t *testing.T) {
+	sandboxSetupEnv(t)
+	mf := pairedWithOwner(t)
+	mf.Guests = map[string]mappings.Guest{"a": {Name: "A"}, "b": {Name: "B"}, "c": {Name: "C"}}
+	writeTestMappings(t, mf)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { // asked about the token
+		changeTestMappings(t, func(mf *mappings.MappingsFile) { delete(mf.Guests, "a") })
+		fmt.Fprint(w, `{"ok":true,"result":{"username":"test_bot"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("C3_TELEGRAM_API_URL", srv.URL)
+	stopBrokerFn = func() (bool, string) { // a broker saves what it has in mind when it ends
+		changeTestMappings(t, func(mf *mappings.MappingsFile) {
+			delete(mf.Guests, "b")
+			applyBotToken(mf, "123:TESTTOKEN")
+		})
+		return true, ""
+	}
+	restart := stopBrokerForControlledRestartFn
+	t.Cleanup(func() { stopBrokerForControlledRestartFn = restart })
+	stopBrokerForControlledRestartFn = func() (bool, string) {
+		changeTestMappings(t, func(mf *mappings.MappingsFile) {
+			delete(mf.Guests, "c")
+			applyBotToken(mf, "123:TESTTOKEN")
+		})
+		return true, ""
+	}
+	answers := filepath.Join(t.TempDir(), "answers")
+	// Continue, install, a new token, five steps, the group's id and name.
+	if err := os.WriteFile(answers, []byte("y\ny\n456:NEW\n-300\nmain\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input, err := os.Open(answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin := os.Stdin
+	os.Stdin = input
+	t.Cleanup(func() { os.Stdin = stdin; _ = input.Close() })
+	if err := runSetupInteractive(); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestMappings(t)
+	if len(got.Guests) != 0 {
+		t.Errorf("removed guests came back: %v", got.Guests)
+	}
+	if token := got.Channels[telegramChannelName].BotToken; token != "456:NEW" || !got.IsGroupAllowed(-300) {
+		t.Errorf("setup's own changes are gone: token %s, %+v", token, got.Allowlist)
+	}
+}
+
+func TestSetupPairKeepsWhatChangedWhileItWaited(t *testing.T) {
+	sandboxSetupEnv(t)
+	mf := pairedWithOwner(t)
+	mf.Guests = map[string]mappings.Guest{"a": {Name: "A"}}
+	writeTestMappings(t, mf)
+	serveCodeIn(t, -300, "4242", 42)
+	stopBrokerFn = func() (bool, string) {
+		changeTestMappings(t, func(mf *mappings.MappingsFile) { mf.Guests = nil; applyBotToken(mf, "") })
+		return true, ""
+	}
+	if err := runSetupPair([]string{"group", "--code", "4242", "--timeout-sec", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestMappings(t)
+	if len(got.Guests) != 0 || !got.IsGroupAllowed(-300) || got.Channels[telegramChannelName].BotToken != "123:TESTTOKEN" {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A file that broke while setup asked holds more than setup knows.
+func TestSetupDoesNotReplaceAFileThatBrokeMeanwhile(t *testing.T) {
+	sandboxSetupEnv(t)
+	path := writeTestMappings(t, pairedWithOwner(t))
+	config, err := openSetupConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = config.decide(func(mf *mappings.MappingsFile) error { applyBotToken(mf, "x"); return nil })
+	if data, _ := os.ReadFile(path); err == nil || string(data) != "{broken" {
+		t.Errorf("%v; the file holds %s", err, data)
 	}
 }

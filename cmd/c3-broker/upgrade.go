@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -40,20 +39,4 @@ func upgradeBuildLabel(s ipc.SessionEntry) string {
 	}
 	return build
 }
-func fetchUpgradeSessions() ([]ipc.SessionEntry, error) {
-	conn, err := dialBroker()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	if err = conn.WriteJSON(ipc.ListSessionsReq{Op: ipc.OpListSessions}); err != nil {
-		return nil, err
-	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		return nil, err
-	}
-	var reply ipc.ListSessionsReplyMsg
-	err = json.Unmarshal(raw, &reply)
-	return reply.Sessions, err
-}
+func fetchUpgradeSessions() ([]ipc.SessionEntry, error) { return fetchSessions(ipc.ListSessionsReq{}) }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/proctree"
@@ -289,21 +291,56 @@ func resumeBacklogHintText(cli, stableID string) string {
 	if !ok || !sa.Recoverable(time.Now(), broker.SessionAttachmentTTL) {
 		return ""
 	}
-	store, err := queue.NewStore(queue.QueueDir())
-	if err != nil {
-		return ""
+	routes := sa.Routes
+	if len(routes) == 0 {
+		routes = []mappings.RouteRef{{Channel: sa.Channel, ChatID: sa.ChatID, TopicID: sa.TopicID, Name: sa.Name}}
 	}
-	n, _ := store.Pending(queue.RouteKey{Channel: sa.Channel, ChatID: sa.ChatID, TopicID: sa.TopicID})
-	if n <= 0 {
-		return ""
+	total, held := 0, []string(nil)
+	for i, n := range countQueued(routes) {
+		if n > 0 {
+			total += n
+			held = append(held, fmt.Sprintf("%d in %s", n, routeText(routes[i])))
+		}
 	}
-	name := sa.Name
-	if name == "" {
-		name = "the last topic"
+	if total == 0 {
+		return ""
 	}
 	noun := "message"
-	if n > 1 {
+	if total > 1 {
 		noun = "messages"
 	}
-	return fmt.Sprintf("C3: this resumed session re-attaches to Telegram topic %q — %d held %s waiting in the durable queue. At the start of your first reply, call fetch_queue to surface them to the user before proceeding.", name, n, noun)
+	return fmt.Sprintf("C3: %d held %s waiting in the durable queue for this resumed session (%s). At the start of your first reply, call fetch_queue to surface them to the user before proceeding.", total, noun, strings.Join(held, ", "))
+}
+
+func routeText(route mappings.RouteRef) string {
+	switch {
+	case route.Channel == "web":
+		return "the web chat"
+	case route.Channel == channel.BoardChannelName:
+		return cmp.Or(route.Name, "a board")
+	case route.TopicID == nil && route.ChatID < 0:
+		return "the group chat"
+	case route.TopicID == nil:
+		return "the private chat"
+	case route.Name == "":
+		return "the last topic"
+	}
+	return fmt.Sprintf("the Telegram topic %q", route.Name)
+}
+
+// countQueued tells how many messages wait for each of routes. It makes no queue folder.
+func countQueued(routes []mappings.RouteRef) []int {
+	counts := make([]int, len(routes))
+	folder := queue.QueueDir()
+	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
+		return counts
+	}
+	store, err := queue.NewStore(folder)
+	if err != nil {
+		return counts
+	}
+	for i, route := range routes {
+		counts[i], _ = store.Pending(queue.RouteKey{Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID})
+	}
+	return counts
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -35,26 +34,13 @@ func runPing(_ []string) error {
 		return fmt.Errorf("getwd: %w", err)
 	}
 	pid := proctree.BestEffortCallerPID()
-	conn, err := dialBroker()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	if err := conn.WriteJSON(ipc.PingThisSessionReq{
+	resp, err := askToSend[ipc.PingThisSessionReplyMsg](ipc.PingThisSessionReq{
 		Op:  ipc.OpPingThisSession,
 		PID: pid,
 		CWD: cwd,
-	}); err != nil {
-		return fmt.Errorf("write ping_this_session: %w", err)
-	}
-	raw, err := conn.ReadFrame()
+	}, ipc.OpPingThisSessionReply)
 	if err != nil {
-		return fmt.Errorf("read ping_this_session_reply: %w", err)
-	}
-	var resp ipc.PingThisSessionReplyMsg
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return fmt.Errorf("parse ping_this_session_reply: %w", err)
+		return err
 	}
 	if !resp.OK {
 		return fmt.Errorf("%s", resp.Err)

@@ -431,6 +431,15 @@ func TestReplaceCodexAgentsMdBlock_CorruptBlockNotReplaced(t *testing.T) {
 	}
 }
 
+// After an end marker got lost, setup added a second block; what stands between them is the user's.
+func TestReplaceCodexAgentsMdBlock_KeepsTheTextAfterALostEnd(t *testing.T) {
+	before := agentsMdBlockStart + "\nhalf a block\n\nMY OWN RULES\n\n"
+	got, ok := replaceCodexAgentsMdBlock(before+agentsMdBlockStart+"\nold\n"+agentsMdBlockEnd+"\nmine too\n", codexAgentsMdBlock())
+	if want := before + codexAgentsMdBlock() + "\nmine too\n"; !ok || got != want {
+		t.Errorf("it is now\n%s", got)
+	}
+}
+
 // codexAgentsMdPath sanity — respects CODEX_HOME, falls back to ~/.codex.
 func TestCodexAgentsMdPath_RespectsCODEX_HOME(t *testing.T) {
 	t.Setenv("CODEX_HOME", "/custom/codex")

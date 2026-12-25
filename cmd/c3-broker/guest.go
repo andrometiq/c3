@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -34,22 +33,10 @@ func parseGuest(args []string) (ipc.GuestReq, error) {
 }
 
 func askGuest(req ipc.GuestReq) error {
-	conn, err := dialBroker()
+	req.Op = ipc.OpGuest
+	reply, err := askToSend[ipc.GuestReply](req, ipc.OpGuestReply)
 	if err != nil {
 		return err
-	}
-	defer conn.Close()
-	req.Op = ipc.OpGuest
-	if err := conn.WriteJSON(req); err != nil {
-		return fmt.Errorf("write guest: %w", err)
-	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		return fmt.Errorf("read guest_reply: %w", err)
-	}
-	var reply ipc.GuestReply
-	if err := json.Unmarshal(raw, &reply); err != nil {
-		return fmt.Errorf("parse guest_reply: %w", err)
 	}
 	if reply.Err != "" {
 		return errors.New(reply.Err)

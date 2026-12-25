@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 var grokExecutablePath = os.Executable
@@ -30,28 +28,18 @@ func runInstallGrok(args []string) error {
 		return err
 	}
 
-	raw, err := os.ReadFile(cfgPath)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	text := string(raw)
-	text, changed, err := patchGrokConfig(text)
+	changed := false
+	err = changeSettings(cfgPath, func(data []byte) (text []byte, err error) {
+		var patched string
+		patched, changed, err = patchGrokConfig(string(data))
+		return []byte(patched), err
+	})
 	if err != nil {
 		// Fail loudly with the manual edit rather than writing a config that is
 		// invalid TOML or that silently leaves leader mode off.
-		fmt.Fprintf(os.Stderr, "install-grok: cannot safely update %s:\n  %v\n", cfgPath, err)
-		return err
+		return fmt.Errorf("cannot safely update %w", err)
 	}
 	if changed {
-		// Preserve the existing file's mode; only a freshly created config gets
-		// 0o644 (a fresh config carries no secrets).
-		mode := os.FileMode(0o644)
-		if fi, statErr := os.Stat(cfgPath); statErr == nil {
-			mode = fi.Mode().Perm()
-		}
-		if err := osutil.WriteFileAtomic(cfgPath, []byte(text), mode); err != nil {
-			return err
-		}
 		fmt.Printf("updated %s\n", cfgPath)
 	} else {
 		fmt.Printf("already configured: %s\n", cfgPath)

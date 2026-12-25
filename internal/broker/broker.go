@@ -179,9 +179,9 @@ type Broker struct {
 	latestVersion   string
 
 	// Test seams for background auto_update (nil in production).
-	autoUpdateFn           func(ctx context.Context, opts updater.Options) (*updater.Result, error)
-	autoUpdateSelfExeFn    func() string
-	autoUpdateInstallAgyFn func(ctx context.Context, brokerPath string) error
+	autoUpdateFn             func(ctx context.Context, opts updater.Options) (*updater.Result, error)
+	autoUpdateSelfExeFn      func() string
+	autoUpdateRefreshHostsFn func(ctx context.Context, brokerPath string) error
 }
 
 const defaultWorkerIdle = 60 * time.Second

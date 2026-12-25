@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -159,41 +158,4 @@ func installDcodeSkills(skillsDir string) error {
 	return nil
 }
 
-// mergeDcodeMCP writes mcpServers.c3.command = c3-dcode-adapter into path,
-// creating a minimal file when absent and preserving other servers / keys.
-// Mirrors mergeCursorMCP's shape discipline.
-func mergeDcodeMCP(path string) error {
-	root := map[string]any{}
-	data, err := os.ReadFile(path)
-	switch {
-	case err == nil:
-		if len(data) > 0 {
-			if err := json.Unmarshal(data, &root); err != nil {
-				return fmt.Errorf("parse %s: %w (fix JSON or move the file aside)", path, err)
-			}
-		}
-	case os.IsNotExist(err):
-		// fresh file
-	default:
-		return fmt.Errorf("read %s: %w", path, err)
-	}
-
-	servers, _ := root["mcpServers"].(map[string]any)
-	if servers == nil {
-		servers = map[string]any{}
-		root["mcpServers"] = servers
-	}
-	servers["c3"] = map[string]any{
-		"command": "c3-dcode-adapter",
-	}
-
-	out, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
-	}
-	out = append(out, '\n')
-	if err := os.WriteFile(path, out, 0600); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return nil
-}
+func mergeDcodeMCP(path string) error { return mergeMCPServer(path, "c3-dcode-adapter") }

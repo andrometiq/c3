@@ -59,7 +59,7 @@ func TestControlledRestartEntryPoints(t *testing.T) {
 		stopBrokerForControlledRestartFn = func() (bool, string) { calls = append(calls, "stop"); return true, "" }
 		ensureBrokerUpFn = func() { calls = append(calls, "start") }
 		if config {
-			restartBrokerForNewConfig()
+			restartBrokerForNewConfig(nil)
 		} else if err := bounceUpgradeBroker(); err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +100,7 @@ func TestUpgradeBounceRefusesSuccessorWhileOldBrokerStillLives(t *testing.T) {
 	if err := bounceUpgradeBroker(); err == nil {
 		t.Fatal("timeout hidden")
 	}
-	restartBrokerForNewConfig()
+	restartBrokerForNewConfig(nil)
 	if starts != 0 {
 		t.Fatal("successor started")
 	}

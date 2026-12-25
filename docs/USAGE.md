@@ -505,8 +505,8 @@ update` from any shell. It queries the latest release, downloads the tarball for
 your platform, verifies it against the release's `SHA256SUMS`, and validates all
 twelve shipped binaries plus the complete, non-empty STT handler, runner,
 vocabulary, and provider layout. It replaces the eleven core binaries and
-bundled STT runtime in place, refreshes an installed Antigravity plugin
-(`~/.gemini/config/plugins/c3`) in place, and refreshes `codex` only if that destination is
+bundled STT runtime in place, renews C3's own files for Antigravity, Codex,
+Cursor and dcode where they are installed, and refreshes `codex` only if that destination is
 already a verified C3 launcher; an absent or unrelated `codex` is never created
 or overwritten. Nothing is replaced before the whole download and runtime
 layout are verified and every binary is staged on its destination filesystem;
@@ -586,8 +586,8 @@ binary), the new broker comes up on its own and sessions reattach — no manual
 step. Under **systemd** (`Restart=always`, see `docs/systemd/`) the unit restarts
 it; without systemd the next adapter reconnect spawns it.
 
-C3 updates its own **binaries and bundled STT runtime**, and refreshes an
-installed Antigravity plugin in place. The Claude Code plugin files
+C3 updates its own **binaries and bundled STT runtime**, and renews its files
+for Antigravity, Codex, Cursor and dcode where they are installed. The Claude Code plugin files
 (slash commands and hooks) update through Claude Code's marketplace — run
 `/plugin` and update the c3 marketplace when it offers a newer version.
 

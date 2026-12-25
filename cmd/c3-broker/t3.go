@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -121,8 +122,8 @@ func t3On(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	// First without writing, so that nothing has changed yet if the file can't be used.
-	original, _, err := readT3Settings(setup.SettingsPath())
-	if err != nil {
+	original, _, err := readSettings(setup.SettingsPath())
+	if err = cmp.Or(err, checkWritable(setup.SettingsPath())); err != nil {
 		return err
 	}
 	if _, err := addC3ToT3(original, setup.Adapter); err != nil {
@@ -157,7 +158,7 @@ func t3On(ctx context.Context, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "C3 %s, but: %v\n\n", which, err)
 	}
-	err = changeT3Settings(setup.SettingsPath(), func(data []byte) ([]byte, error) { return addC3ToT3(data, setup.Adapter) })
+	err = changeSettings(setup.SettingsPath(), func(data []byte) ([]byte, error) { return addC3ToT3(data, setup.Adapter) })
 	if err == nil {
 		err = t3.SetOn(true)
 	}
@@ -292,7 +293,7 @@ func t3Status(ctx context.Context, out io.Writer) error {
 
 // t3SettingsState looks whether C3's entries are still there: T3 can overwrite them with what it had in mind.
 func t3SettingsState(path string) string {
-	data, _, err := readT3Settings(path)
+	data, _, err := readSettings(path)
 	if err != nil {
 		return err.Error()
 	}
@@ -324,11 +325,11 @@ func restoreT3Settings(path string) error {
 	if err != nil {
 		return err
 	}
-	before, _, err := readT3Settings(copied)
+	before, _, err := readSettings(copied)
 	if err != nil {
 		return err
 	}
-	return changeT3Settings(path, func(data []byte) ([]byte, error) { return removeC3FromT3(data, before) })
+	return changeSettings(path, func(data []byte) ([]byte, error) { return removeC3FromT3(data, before) })
 }
 
 func forgetT3Setup() error {
@@ -340,83 +341,19 @@ func forgetT3Setup() error {
 	return errors.Join(none.Save(), os.RemoveAll(copied))
 }
 
-var t3BrokerLimit = 10 * time.Second
-
 // askAboutT3Adapter returns the broker's words about the adapter. A broker that hangs must not keep `off` from
 // revoking the key.
 func askAboutT3Adapter(isRestart bool) string {
-	answer := make(chan string, 1)
-	go func() { answer <- askBrokerAboutT3Adapter(isRestart) }()
-	select {
-	case state := <-answer:
-		return state
-	case <-time.After(t3BrokerLimit):
-		return fmt.Sprintf("unknown, C3's broker didn't answer within %v", t3BrokerLimit)
-	}
-}
-
-func askBrokerAboutT3Adapter(isRestart bool) string {
-	conn, err := dialBroker()
-	if err != nil {
+	reply, err := ask[ipc.T3AdapterReply](ipc.T3AdapterReq{Op: ipc.OpT3Adapter, Restart: isRestart}, ipc.OpT3AdapterReply, brokerAnswerLimit)
+	switch {
+	case errors.Is(err, errNoBroker):
 		return "not running, as C3's broker isn't; the broker starts it"
-	}
-	defer conn.Close()
-	var reply ipc.T3AdapterReply
-	if err = conn.WriteJSON(ipc.T3AdapterReq{Op: ipc.OpT3Adapter, Restart: isRestart}); err == nil {
-		var raw []byte
-		if raw, err = conn.ReadFrame(); err == nil {
-			err = json.Unmarshal(raw, &reply)
-		}
-	}
-	if err != nil || reply.Op != ipc.OpT3AdapterReply {
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return fmt.Sprintf("unknown, C3's broker didn't answer within %v", brokerAnswerLimit)
+	case err != nil:
 		return "unknown to the running broker, which is older than this command; `c3-broker restart` starts the new one"
 	}
 	return reply.State
-}
-
-var errT3Saved = errors.New("T3 saved its settings meanwhile")
-
-// changeT3Settings lets change make the new content from the current one (nil: there is no file). T3 can save
-// its settings at any time too, so the content is looked at again right before the new file takes its place.
-func changeT3Settings(path string, change func([]byte) ([]byte, error)) error {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
-	}
-	for range 5 {
-		data, mode, err := readT3Settings(path)
-		if err != nil {
-			return err
-		}
-		changed, err := change(data)
-		if err != nil || bytes.Equal(changed, data) {
-			return err
-		}
-		err = t3.ReplaceFile(path, changed, mode, func() error {
-			if now, _, err := readT3Settings(path); err != nil || !bytes.Equal(now, data) {
-				return errT3Saved
-			}
-			return nil
-		})
-		if !errors.Is(err, errT3Saved) {
-			return err
-		}
-	}
-	return fmt.Errorf("%s keeps changing", path)
-}
-
-func readT3Settings(path string) ([]byte, os.FileMode, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0o600, nil
-	}
-	if err != nil {
-		return nil, 0, err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, 0, err
-	}
-	return data, info.Mode().Perm(), nil
 }
 
 // t3Settings is T3's settings file with only the two settings C3 changes taken apart.
@@ -440,18 +377,9 @@ func parseT3Settings(data []byte) (*t3Settings, error) {
 }
 
 func (s *t3Settings) put(key string, value any) error {
-	raw, err := encodeT3Settings(value)
+	raw, err := encodeSettings(value)
 	s.all[key] = raw
 	return err
-}
-
-func encodeT3Settings(value any) ([]byte, error) {
-	var out bytes.Buffer
-	encoder := json.NewEncoder(&out)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	err := encoder.Encode(value)
-	return out.Bytes(), err
 }
 
 func addC3ToT3(data []byte, adapter string) ([]byte, error) {
@@ -459,7 +387,7 @@ func addC3ToT3(data []byte, adapter string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	entry, err := encodeT3Settings(map[string]any{"transport": map[string]any{
+	entry, err := encodeSettings(map[string]any{"transport": map[string]any{
 		"type": "stdio", "command": adapter, "args": []string{"mcp"}, "env": t3EntryEnvironment()}})
 	if err != nil {
 		return nil, err
@@ -476,7 +404,7 @@ func addC3ToT3(data []byte, adapter string) ([]byte, error) {
 	if err := errors.Join(settings.put(t3ServersKey, settings.servers), settings.put(t3SkippedKey, settings.skipped)); err != nil {
 		return nil, err
 	}
-	return encodeT3Settings(settings.all)
+	return encodeSettings(settings.all)
 }
 
 // t3EntryEnvironment names C3's folders where this shell has others than the usual ones: an agent such as
@@ -520,5 +448,5 @@ func removeC3FromT3(data, copied []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return encodeT3Settings(settings.all)
+	return encodeSettings(settings.all)
 }

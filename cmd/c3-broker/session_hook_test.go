@@ -142,6 +142,46 @@ func TestRunSessionHook_ResumeBacklogHint(t *testing.T) {
 	}
 }
 
+// A session can hold several routes, and fetch_queue hands over what waits in all of them.
+func TestTheResumeNoteCountsEveryHeldRoute(t *testing.T) {
+	setupResumeBacklogEnv(t, "s1", false, 1) // one in the topic
+	topic := mappings.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &resumeBacklogTopicID, Name: "myproject"}
+	web := mappings.RouteRef{Channel: "web", ChatID: 1, Name: "web"}
+	board := mappings.RouteRef{Channel: "board", ChatID: 7, Name: "board:plan"}
+	mf := &mappings.MappingsFile{SchemaVersion: 1}
+	mf.UpsertSessionAttachment("claude", "s1", mappings.SessionAttachment{
+		Channel: "web", ChatID: 1, Name: "web", LastAttachedAt: time.Now().UTC(),
+		Routes: []mappings.RouteRef{topic, web, board}, Output: &web,
+	})
+	path, err := mappings.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMappingsFile(path, mf); err != nil {
+		t.Fatal(err)
+	}
+	if got := resumeBacklogHintText("claude", "s1"); !strings.Contains(got, `1 in the Telegram topic "myproject"`) || strings.Contains(got, "web") {
+		t.Errorf("only the topic has one: %q", got)
+	}
+	store, err := queue.NewStore(queue.QueueDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []mappings.RouteRef{web, web, board} {
+		if err := store.Append(queue.RouteKey{Channel: ref.Channel, ChatID: ref.ChatID}, &c3types.Inbound{
+			Channel: ref.Channel, ChatID: ref.ChatID, Text: "held", Timestamp: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := resumeBacklogHintText("claude", "s1")
+	for _, want := range []string{"4 held messages", `1 in the Telegram topic "myproject"`, "2 in the web chat", "1 in board:plan", "fetch_queue"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q isn't in %q", want, got)
+		}
+	}
+}
+
 // TestRunSessionHook_ResumeUnreadableMappingsSilent: a mappings.json that exists
 // but is unparseable must make the hint no-op silently (mappings.Read errors),
 // while the handoff itself is still written — the hint is best-effort and never

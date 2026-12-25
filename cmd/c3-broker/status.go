@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -67,7 +68,7 @@ func runStatus() error {
 	}
 	fmt.Fprintf(&b, "  socket:    %s", sockPath)
 	if _, err := os.Stat(sockPath); err == nil {
-		c, dialErr := net.Dial("unix", sockPath)
+		c, dialErr := net.DialTimeout("unix", sockPath, 2*time.Second)
 		if dialErr == nil {
 			fmt.Fprintln(&b, "  ✓ reachable")
 			_ = c.Close()
@@ -98,6 +99,11 @@ func runStatus() error {
 	}
 
 	healthList, healthErr := statusFetchHealth()
+	fetchClaims, fetchSessions := statusFetchClaims, statusFetchSessions
+	if errors.Is(healthErr, os.ErrDeadlineExceeded) { // it hangs; don't wait for it twice more
+		fetchClaims = func() (*ipc.ClaimsListMsg, error) { return nil, healthErr }
+		fetchSessions = func() ([]ipc.SessionEntry, error) { return nil, healthErr }
+	}
 
 	// Channels (config-only since this is read-only against a running daemon).
 	if mf != nil {
@@ -172,7 +178,7 @@ func runStatus() error {
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "Channel health:")
 	if healthErr != nil {
-		fmt.Fprintf(&b, "  (broker unreachable: %v)\n", healthErr)
+		fmt.Fprintf(&b, "  (no answer from the broker: %v)\n", healthErr)
 	} else {
 		if healthList.QueueDegraded {
 			fmt.Fprintln(&b, "  ⚠ durable queue: DISABLED — inbound is held at Telegram and replayed when the broker restarts with a working queue; anything delivered live in the meantime will arrive again")
@@ -205,8 +211,8 @@ func runStatus() error {
 	// note that fact instead of the old apologetic placeholder.
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "Live claims:")
-	if claimsList, err := statusFetchClaims(); err != nil {
-		fmt.Fprintf(&b, "  (broker unreachable: %v)\n", err)
+	if claimsList, err := fetchClaims(); err != nil {
+		fmt.Fprintf(&b, "  (no answer from the broker: %v)\n", err)
 	} else if len(claimsList.Claims) == 0 {
 		fmt.Fprintln(&b, "  (no claims)")
 	} else {
@@ -240,7 +246,7 @@ func runStatus() error {
 		}
 	}
 
-	if sessions, err := statusFetchSessions(); err == nil {
+	if sessions, err := fetchSessions(); err == nil {
 		fmt.Fprintln(&b)
 		b.WriteString(renderSessionsTable(sessions))
 		for _, session := range sessions {

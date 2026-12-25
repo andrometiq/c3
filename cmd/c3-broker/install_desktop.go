@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,50 +71,14 @@ func runInstallDesktop(args []string) error {
 		adapterPath = adapterResolved
 	}
 
-	// Load-or-create the config, then MERGE — never clobber.
-	cfg := map[string]any{}
-	raw, rerr := os.ReadFile(cfgPath)
-	switch {
-	case rerr == nil:
-		if len(strings.TrimSpace(string(raw))) > 0 {
-			if jerr := json.Unmarshal(raw, &cfg); jerr != nil {
-				// Present but unparseable — protect the user's config; do NOT
-				// overwrite it.
-				return fmt.Errorf("existing Claude Desktop config is not valid JSON:\n  %s\n  (%v)\n"+
-					"Refusing to overwrite it. Fix or remove the file, then re-run `c3-broker install-desktop`.", cfgPath, jerr)
-			}
-		}
-	case os.IsNotExist(rerr):
-		// Fresh install — create the parent dir; cfg stays an empty map.
-		if mkErr := os.MkdirAll(filepath.Dir(cfgPath), 0o755); mkErr != nil {
-			return fmt.Errorf("create config dir %s: %w", filepath.Dir(cfgPath), mkErr)
-		}
-	default:
-		return fmt.Errorf("read %s: %w", cfgPath, rerr)
+	// First without writing, so that nothing has changed yet if the file can't be used.
+	existing, _, err := readSettings(cfgPath)
+	if err = cmp.Or(err, checkWritable(cfgPath)); err != nil {
+		return err
 	}
-
-	// Ensure an mcpServers object exists, preserving every other server. A null
-	// mcpServers (valid JSON) is treated as "no servers" rather than an error.
-	var servers map[string]any
-	if existing, ok := cfg["mcpServers"]; ok && existing != nil {
-		servers, ok = existing.(map[string]any)
-		if !ok {
-			return fmt.Errorf("existing %s has a non-object \"mcpServers\" value; refusing to modify it.\n"+
-				"Fix the file, then re-run `c3-broker install-desktop`.", cfgPath)
-		}
-	} else {
-		servers = map[string]any{}
+	if _, err := putMCPServer(existing, adapterPath); err != nil {
+		return fmt.Errorf("%s: %w", cfgPath, err)
 	}
-	servers["c3"] = map[string]any{"command": adapterPath}
-	cfg["mcpServers"] = servers
-
-	// json.MarshalIndent escapes backslashes in the (Windows) command path, so
-	// the on-disk value is double-backslash-safe.
-	out, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal config: %w", err)
-	}
-	out = append(out, '\n')
 	sttInstall, err := prepareSTTHandlerInstall()
 	if err != nil {
 		return err
@@ -130,20 +94,8 @@ func runInstallDesktop(args []string) error {
 	if err := sttInstall.commit(); err != nil {
 		return err
 	}
-	// Preserve the existing file's mode (never widen a secrets-bearing 0600
-	// config); default 0644 for a fresh file. Write to a temp sibling then rename
-	// so a crash/disk-full mid-write can't truncate the config we work to protect.
-	mode := os.FileMode(0o644)
-	if fi, statErr := os.Stat(cfgPath); statErr == nil {
-		mode = fi.Mode().Perm()
-	}
-	tmp := cfgPath + ".c3tmp"
-	if err := os.WriteFile(tmp, out, mode); err != nil {
-		return fmt.Errorf("write %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, cfgPath); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("write %s: %w", cfgPath, err)
+	if err := mergeMCPServer(cfgPath, adapterPath); err != nil {
+		return err
 	}
 	if sttInstall.handler != "" {
 		fmt.Printf("Recorded bundled STT handler:\n  %s\n\n", sttInstall.handler)

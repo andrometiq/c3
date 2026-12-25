@@ -27,9 +27,9 @@ const (
 	updateCheckTimeout = 25 * time.Second
 	// updateInstallTimeout bounds a full self-update (download + verify + swap).
 	updateInstallTimeout = 12 * time.Minute
-	// updateInstallAgyTimeout bounds the post-swap `c3-broker install-agy`
-	// plugin refresh so a slow or broken hook never stalls broker restart.
-	updateInstallAgyTimeout = 30 * time.Second
+	// updateRefreshHostsTimeout bounds the post-swap `c3-broker refresh-hosts`
+	// so a slow or broken refresh never stalls broker restart.
+	updateRefreshHostsTimeout = 30 * time.Second
 )
 
 // setUpdateAvailable records that a newer stable release exists. Idempotent —
@@ -153,7 +153,7 @@ func (b *Broker) performAutoUpdate(requestShutdown func()) {
 		return
 	}
 
-	b.refreshInstalledAgyPlugin(brokerPath)
+	b.refreshHosts(brokerPath)
 
 	// Binaries swapped on disk. The running process still holds the OLD inode
 	// (safe on Linux — see updater.ExecutableDir). Announce loudly, notify once,
@@ -187,48 +187,25 @@ func resolvedSelfExecutable() string {
 	return exe
 }
 
-// refreshInstalledAgyPlugin refreshes ~/.gemini/config/plugins/c3 in place
-// only when the Antigravity plugin is already installed, invoking the newly
-// installed c3-broker binary so the updated plugin assets are written before
-// the broker restarts. Non-fatal: any error is logged and restart proceeds.
-func (b *Broker) refreshInstalledAgyPlugin(brokerPath string) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return
-	}
-	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "plugins", "c3", "plugin.json")); err != nil {
-		return
-	}
-	if brokerPath == "" {
-		brokerPath, _ = exec.LookPath("c3-broker")
-	}
-	if brokerPath == "" {
-		log.Printf("update: failed to refresh Antigravity C3 plugin (non-fatal): could not locate updated c3-broker binary")
-		return
-	}
-	ctx, cancel := context.WithTimeout(b.ctx, updateInstallAgyTimeout)
+// refreshHosts lets the updated broker on disk write C3's files for the agents
+// before the restart, as only it has the new ones. Non-fatal: an error is logged
+// and the restart proceeds.
+func (b *Broker) refreshHosts(brokerPath string) {
+	ctx, cancel := context.WithTimeout(b.ctx, updateRefreshHostsTimeout)
 	defer cancel()
-	installFn := b.autoUpdateInstallAgyFn
-	if installFn == nil {
-		installFn = runInstalledBrokerInstallAgy
+	refresh := b.autoUpdateRefreshHostsFn
+	if refresh == nil {
+		refresh = runRefreshHosts
 	}
-	if err := installFn(ctx, brokerPath); err != nil {
-		log.Printf("update: failed to refresh Antigravity C3 plugin (non-fatal): %v", err)
-		return
+	if err := refresh(ctx, brokerPath); err != nil {
+		log.Printf("update: C3's commands and rules for the agents may still be the old ones (non-fatal): %v", err)
 	}
-	log.Printf("update: refreshed Antigravity C3 plugin via %s", brokerPath)
 }
 
-func runInstalledBrokerInstallAgy(ctx context.Context, brokerPath string) error {
-	// Pass --no-title so automatic plugin refreshes never re-enable agy-title
-	// after an operator explicitly opted out via --revert-title or --no-title.
-	cmd := exec.CommandContext(ctx, brokerPath, "install-agy", "--no-title")
-	out, err := cmd.CombinedOutput()
+func runRefreshHosts(ctx context.Context, brokerPath string) error {
+	out, err := exec.CommandContext(ctx, brokerPath, "refresh-hosts").CombinedOutput()
 	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return fmt.Errorf("%w: %s", err, msg)
-		}
-		return err
+		return fmt.Errorf("%s refresh-hosts: %w: %s", brokerPath, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

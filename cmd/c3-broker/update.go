@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -93,7 +95,7 @@ func runUpdate(args []string) error {
 		fmt.Printf("c3 is already up to date (running %s; latest %s).\n", cur, res.LatestVersion)
 		return nil
 	}
-	refreshInstalledAgyPlugin(brokerPath)
+	refreshHostsWith(brokerPath)
 	if err := bounceUpgradeBroker(); err != nil {
 		return err
 	}
@@ -115,53 +117,55 @@ func resolvedSelfExecutable() string {
 	return exe
 }
 
-// runInstalledBrokerInstallAgyFn is a test seam for invoking the newly updated
-// on-disk c3-broker binary so plugin assets come from the new release, not the
-// pre-update process image.
-var runInstalledBrokerInstallAgyFn = func(brokerPath string) error {
+// refreshHostsWith lets the updated broker on disk write C3's files for the agents, as only it has the new ones.
+func refreshHostsWith(brokerPath string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	// Pass --no-title so automatic plugin refreshes never re-enable agy-title
-	// after an operator explicitly opted out via --revert-title or --no-title.
-	cmd := exec.CommandContext(ctx, brokerPath, "install-agy", "--no-title")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return fmt.Errorf("%w: %s", err, msg)
-		}
-		return err
+	if out, err := exec.CommandContext(ctx, brokerPath, "refresh-hosts").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: C3's commands and rules for your agents may still be the old ones (%s refresh-hosts: %v): %s\n", brokerPath, err, bytes.TrimSpace(out))
 	}
-	return nil
 }
 
-// refreshInstalledAgyPlugin refreshes ~/.gemini/config/plugins/c3 in place
-// only when the Antigravity plugin is already installed, invoking the newly
-// installed c3-broker binary so the updated plugin assets are written.
-func refreshInstalledAgyPlugin(brokerPath string) {
+// refreshHosts is `c3-broker refresh-hosts`, which an update runs. It writes C3's own files anew for each agent
+// that has them, and adds C3 to none: it may have been taken out by hand.
+func refreshHosts() error {
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return
+	if err != nil {
+		return err
 	}
-	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "plugins", "c3", "plugin.json")); err != nil {
-		return
+	var failed []error
+	has := func(path ...string) bool {
+		_, err := os.Stat(filepath.Join(path...))
+		return err == nil
 	}
-	if brokerPath == "" {
-		brokerPath, _ = exec.LookPath("c3-broker")
+	if has(home, ".gemini", "config", "plugins", "c3", "plugin.json") {
+		// Without the tab title, which the user may have turned off.
+		failed = append(failed, installAgyIntoHomeWithOptions(home, false))
 	}
-	if brokerPath == "" {
-		fmt.Fprintf(os.Stderr, "warning: failed to refresh Antigravity C3 plugin: could not locate updated c3-broker binary\n")
-		return
+	for _, name := range cursorFetchCommands {
+		path := filepath.Join(home, ".cursor", "commands", name)
+		if old, err := os.ReadFile(path); err == nil && bytes.HasPrefix(old, []byte(cursorFetchCommandTitle)) {
+			failed = append(failed, os.WriteFile(path, []byte(cursorFetchCommandMarkdown), 0o644))
+		}
 	}
-	if err := runInstalledBrokerInstallAgyFn(brokerPath); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: failed to refresh Antigravity C3 plugin: %v\n", err)
+	if skills := filepath.Join(home, ".deepagents", "agent", "skills"); has(skills, "c3-attach", "SKILL.md") {
+		failed = append(failed, installDcodeSkills(skills))
 	}
+	if path, err := codexAgentsMdPath(); err == nil {
+		old, _ := os.ReadFile(path)
+		if _, isThere := replaceCodexAgentsMdBlock(string(old), ""); isThere {
+			_, _, err := ensureCodexAgentsMd()
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // printPostInstall tells the user what happened and what to do next after a
 // successful binary swap and broker bounce.
 func printPostInstall(newVersion string) {
 	fmt.Printf("C3 binaries updated to %s. The broker bounce triggers adapter upgrade hints. Compatible open Claude and Antigravity sessions upgrade themselves; older or incompatible adapters show a notice to run /mcp and reconnect c3.\n", newVersion)
-	fmt.Println("Claude plugin slash commands and hooks update separately through /plugin; an existing Antigravity plugin is refreshed in place.")
+	fmt.Println("Claude plugin slash commands and hooks update separately through /plugin; C3's files for Antigravity, Codex, Cursor and dcode are renewed in place where they were installed.")
 }
 
 // runningBrokerPID returns the pid of a live broker from the pid file, or 0 if

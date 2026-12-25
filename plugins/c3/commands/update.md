@@ -5,7 +5,7 @@ disable-model-invocation: true
 ---
 
 Run `c3-broker update` with Bash, using the longest timeout the Bash tool allows (a download can take minutes), then display its output verbatim. A successful update replaces the core binaries and
-bundled STT runtime, refreshes an installed Antigravity plugin, then
+bundled STT runtime, renews C3's own files for the other installed agents, then
 bounces the broker. That bounce triggers upgrade hints on each adapter's reconnect.
 Compatible Claude and Antigravity adapters self-exec after draining
 outstanding work; older or incompatible adapters show a notice to run `/mcp` and

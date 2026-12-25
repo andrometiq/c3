@@ -80,7 +80,7 @@ func TestRunDaemon_AnswersWithItsChannelsUp(t *testing.T) {
 	go func() {
 		var conn *ipc.Conn
 		for conn == nil && t.Context().Err() == nil {
-			conn, _ = dialBroker()
+			conn, _ = dialBroker(time.Minute)
 		}
 		if conn == nil {
 			return

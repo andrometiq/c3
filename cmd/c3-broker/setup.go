@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -167,15 +168,16 @@ func runSetupInteractive() error {
 
 	r := bufio.NewReader(os.Stdin)
 
-	mf, existed, loadErr := loadOrInitMappings(mfPath)
+	config, loadErr := openSetupConfig(mfPath)
+	existed := config.existed
 	if loadErr != nil {
 		// Present but unreadable. Setup is the tool that fixes config, so
 		// start from a fresh skeleton rather than dead-ending — but say so.
 		fmt.Fprintf(os.Stderr, "warning: existing %s is unreadable (%v) — starting from a fresh config\n", mfPath, loadErr)
-		mf = skeletonMappings()
+		config.startOver()
 		existed = false
 	}
-	progress := deriveProgress(mf, stt.EnvPath())
+	progress := deriveProgress(config.mf, stt.EnvPath())
 
 	if existed {
 		fmt.Printf("Existing config found at %s.\n", mfPath)
@@ -207,15 +209,14 @@ func runSetupInteractive() error {
 	if err != nil {
 		return err
 	}
-	applyBotToken(mf, token)
-	if owner, isKnown := mf.Owner(); isKnown && progress.DMChatID == 0 { // nobody to pair: only the id is missing
-		if err := applyDMPair(mf, owner); err != nil {
+	if err := config.decide(func(mf *mappings.MappingsFile) error { applyBotToken(mf, token); return nil }); err != nil {
+		return err
+	}
+	if owner, isKnown := config.mf.Owner(); isKnown && progress.DMChatID == 0 { // nobody to pair: only the id is missing
+		if err := config.decide(func(mf *mappings.MappingsFile) error { return applyDMPair(mf, owner) }); err != nil {
 			return err
 		}
 		progress.DMChatID = owner
-	}
-	if err := writeMappingsFile(mfPath, mf); err != nil {
-		return err
 	}
 
 	// Kick off the core-binary `go install`. The opt-in cmd/codex launcher is
@@ -274,10 +275,7 @@ func runSetupInteractive() error {
 		if err != nil {
 			return err
 		}
-		if err := applyDMPair(mf, userID); err != nil {
-			return err
-		}
-		if err := writeMappingsFile(mfPath, mf); err != nil {
+		if err := config.decide(func(mf *mappings.MappingsFile) error { return applyDMPair(mf, userID) }); err != nil {
 			return err
 		}
 		fmt.Printf("✓ paired — your Telegram user id is %d (recorded + allowlisted)\n", userID)
@@ -287,13 +285,10 @@ func runSetupInteractive() error {
 		// default-deny gate then drops all inbound while setup reports
 		// "already paired". Re-apply the pair mutations idempotently (they
 		// only append what's missing).
-		if repairAllowlist(mf) {
-			if err := writeMappingsFile(mfPath, mf); err != nil {
-				return err
-			}
-			fmt.Println("✓ repaired missing owner or allowlist entries for the configured DM/group (legacy config)")
+		if err := config.repair(); err != nil {
+			return err
 		}
-		if text := lostAccountText(mf); text != "" {
+		if text := lostAccountText(config.mf); text != "" {
 			fmt.Fprintln(os.Stderr, text)
 		} else {
 			fmt.Printf("✓ DM already paired: Telegram user id %d\n", progress.DMChatID)
@@ -301,26 +296,25 @@ func runSetupInteractive() error {
 	}
 
 	if needGroup {
-		if err := errIfNoOperator(mf); err != nil {
+		if err := errIfNoOperator(config.mf); err != nil {
 			return err
 		}
 		walkBotGroupChecklist(r)
-		capture, err := pairGroupInteractive(r, token, mf.IsUserAllowed)
+		capture, err := pairGroupInteractive(r, token, config.mf.IsUserAllowed)
 		if err != nil {
 			return err
 		}
 		name := promptGroupName(r, capture.ChatTitle)
-		applyGroupPair(mf, name, capture.ChatID, capture.ChatTitle)
-		if err := writeMappingsFile(mfPath, mf); err != nil {
+		if err := config.decide(func(mf *mappings.MappingsFile) error {
+			applyGroupPair(mf, name, capture.ChatID, capture.ChatTitle)
+			return nil
+		}); err != nil {
 			return err
 		}
 		fmt.Printf("✓ paired — group %q has chat_id %d (recorded + allowlisted)\n", name, capture.ChatID)
 	} else {
-		if repairAllowlist(mf) {
-			if err := writeMappingsFile(mfPath, mf); err != nil {
-				return err
-			}
-			fmt.Println("✓ repaired missing owner or allowlist entries for the configured DM/group (legacy config)")
+		if err := config.repair(); err != nil {
+			return err
 		}
 		fmt.Printf("✓ group already configured: %q (chat_id %d)\n", progress.GroupName, progress.GroupChatID)
 	}
@@ -378,7 +372,7 @@ func runSetupInteractive() error {
 	// SIGHUP is NOT enough after a token change — the telegram channel is
 	// initialized at broker start (see /c3:reload-config), so stop + respawn.
 	fmt.Println()
-	if err := restartBrokerForNewConfig(); err != nil {
+	if err := restartBrokerForNewConfig(config.saveAgain); err != nil {
 		return err
 	}
 
@@ -455,10 +449,11 @@ func runSetupPair(args []string) error {
 	if err != nil {
 		return err
 	}
-	mf, _, err := loadOrInitMappings(mfPath)
+	config, err := openSetupConfig(mfPath)
 	if err != nil {
 		return fmt.Errorf("existing %s is unreadable: %w — fix or delete it, then re-run", mfPath, err)
 	}
+	mf := config.mf
 	token := mf.Channels[telegramChannelName].BotToken
 	if token == "" && *directID == 0 {
 		return errors.New("no bot token configured yet — run `c3-broker setup token` first")
@@ -477,10 +472,7 @@ func runSetupPair(args []string) error {
 			if *directID <= 0 {
 				return fmt.Errorf("--id %d: a Telegram user id is a positive integer", *directID)
 			}
-			if err := applyDMPair(mf, *directID); err != nil {
-				return err
-			}
-			if err := writeMappingsFile(mfPath, mf); err != nil {
+			if err := config.decide(func(mf *mappings.MappingsFile) error { return applyDMPair(mf, *directID) }); err != nil {
 				return err
 			}
 			fmt.Printf("✓ recorded user id %d (manual entry) + allowlisted for DM\n", *directID)
@@ -492,8 +484,7 @@ func runSetupPair(args []string) error {
 			if gname == "" {
 				gname = "main"
 			}
-			applyGroupPair(mf, gname, *directID, "")
-			if err := writeMappingsFile(mfPath, mf); err != nil {
+			if err := config.decide(func(mf *mappings.MappingsFile) error { applyGroupPair(mf, gname, *directID, ""); return nil }); err != nil {
 				return err
 			}
 			fmt.Printf("✓ recorded group %q chat_id %d (manual entry) + allowlisted\n", gname, *directID)
@@ -552,10 +543,10 @@ func runSetupPair(args []string) error {
 		if err != nil {
 			return fmt.Errorf("%w — re-run for a fresh code, or record the id directly with `c3-broker setup pair dm --id <user_id>`", err)
 		}
-		if err := applyDMPair(mf, capture.UserID); err != nil {
-			return err
-		}
-		if err := writeMappingsFile(mfPath, mf); err != nil {
+		if err := config.decide(func(mf *mappings.MappingsFile) error {
+			applyBotToken(mf, token) // the pairing proved it, and a broker that ended meanwhile may have saved an older one
+			return applyDMPair(mf, capture.UserID)
+		}); err != nil {
 			return err
 		}
 		fmt.Printf("✓ paired — Telegram user id %d recorded + allowlisted for DM\n", capture.UserID)
@@ -572,8 +563,11 @@ func runSetupPair(args []string) error {
 		if gname == "" {
 			gname = fallbackGroupName(capture.ChatTitle)
 		}
-		applyGroupPair(mf, gname, capture.ChatID, capture.ChatTitle)
-		if err := writeMappingsFile(mfPath, mf); err != nil {
+		if err := config.decide(func(mf *mappings.MappingsFile) error {
+			applyBotToken(mf, token)
+			applyGroupPair(mf, gname, capture.ChatID, capture.ChatTitle)
+			return nil
+		}); err != nil {
 			return err
 		}
 		fmt.Printf("✓ paired — group %q has chat_id %d (recorded + allowlisted)\n", gname, capture.ChatID)
@@ -653,7 +647,7 @@ func runSetupFinish(args []string) error {
 	}
 
 	fmt.Println()
-	if err := restartBrokerForNewConfig(); err != nil {
+	if err := restartBrokerForNewConfig(nil); err != nil {
 		return err
 	}
 
@@ -746,6 +740,73 @@ func loadOrInitMappings(path string) (*mappings.MappingsFile, bool, error) {
 		mf.Mappings = map[string]mappings.Mapping{}
 	}
 	return mf, true, nil
+}
+
+// setupConfig is mappings.json as setup changes it. While setup waits for the
+// user, the broker and other commands save the file too, and a broker saves the
+// whole of what it has in mind. So each save reads the file anew and makes only
+// setup's own changes, all of them so far.
+type setupConfig struct {
+	path     string
+	mf       *mappings.MappingsFile // as last read or saved
+	existed  bool
+	isBroken bool // the file can't be read, and the first save replaces it
+	changes  []func(*mappings.MappingsFile) error
+}
+
+func openSetupConfig(path string) (*setupConfig, error) {
+	mf, existed, err := loadOrInitMappings(path)
+	return &setupConfig{path: path, mf: mf, existed: existed}, err
+}
+
+func (c *setupConfig) startOver() { c.mf, c.isBroken = skeletonMappings(), true }
+
+// decide saves change, and keeps it for every later save.
+func (c *setupConfig) decide(change func(*mappings.MappingsFile) error) error {
+	c.changes = append(c.changes, change)
+	err := c.save(true, nil)
+	if err != nil {
+		c.changes = c.changes[:len(c.changes)-1]
+	}
+	return err
+}
+
+func (c *setupConfig) repair() error {
+	isRepaired := false
+	err := c.save(false, func(mf *mappings.MappingsFile) { isRepaired = repairAllowlist(mf) })
+	if err == nil && isRepaired {
+		fmt.Println("✓ repaired missing owner or allowlist entries for the configured DM/group (legacy config)")
+	}
+	return err
+}
+
+// saveAgain puts back what a broker saved over since.
+func (c *setupConfig) saveAgain() error { return c.save(false, nil) }
+
+func (c *setupConfig) save(isAlways bool, once func(*mappings.MappingsFile)) error {
+	mf, _, err := loadOrInitMappings(c.path)
+	if err != nil && !c.isBroken {
+		return fmt.Errorf("%s can't be read any more, so setup left it alone: %w", c.path, err)
+	} else if err != nil {
+		mf = skeletonMappings()
+	}
+	before := mf.Clone()
+	for _, change := range c.changes {
+		if err := change(mf); err != nil {
+			return err
+		}
+	}
+	if once != nil {
+		once(mf)
+	}
+	if isAlways || !reflect.DeepEqual(before, mf) {
+		if err := writeMappingsFile(c.path, mf); err != nil {
+			return err
+		}
+		c.isBroken = false
+	}
+	c.mf = mf
+	return nil
 }
 
 // setupProgress records which setup steps are already satisfied by the
@@ -1481,14 +1542,21 @@ func ensureBrokerUp() {
 // ensure one is up) so the config setup just wrote is what's actually
 // live. A SIGHUP reload is NOT sufficient after a token change — the
 // telegram channel is initialized at broker start.
-func restartBrokerForNewConfig() error {
+//
+// saveAgain, if any, runs in between: the old broker may have saved over what
+// setup wrote.
+func restartBrokerForNewConfig(saveAgain func() error) error {
 	if stopped, note := stopBrokerForControlledRestartFn(); stopped {
 		fmt.Println("Restarting the C3 broker with the new config...")
 	} else if note != "" {
 		return fmt.Errorf("configuration restart: %s", note)
 	}
+	var err error
+	if saveAgain != nil {
+		err = saveAgain()
+	}
 	ensureBrokerUpFn()
-	return nil
+	return err
 }
 
 // ---------------------------------------------------------------------------

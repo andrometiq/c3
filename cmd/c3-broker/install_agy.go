@@ -230,46 +230,18 @@ func isC3AgyTitleRaw(raw json.RawMessage) bool {
 	return json.Unmarshal(trimmed, &cur) == nil && cur.Type == "command" && strings.TrimSpace(cur.Command) == agyTitleCommand
 }
 
-func writeSettingsAtomic(settingsDir, settingsPath string, doc map[string]json.RawMessage, fileMode os.FileMode) error {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(doc); err != nil {
-		return fmt.Errorf("encode json: %w", err)
-	}
-	out := buf.Bytes()
-
-	tmp, err := os.CreateTemp(settingsDir, ".settings.json.*")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpPath) }
-	if _, err := tmp.Write(out); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("sync temp file: %w", err)
-	}
-	if err := tmp.Chmod(fileMode); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, settingsPath); err != nil {
-		cleanup()
-		return fmt.Errorf("replace %s: %w", settingsPath, err)
-	}
-	return nil
+// changeAgyTitle sets the title in Antigravity's settings, or takes it out (nil).
+func changeAgyTitle(settingsPath string, title json.RawMessage) error {
+	return changeSettings(settingsPath, func(data []byte) ([]byte, error) {
+		doc, err := parseSettings(data)
+		if err != nil {
+			return nil, err
+		}
+		if doc["title"] = title; title == nil {
+			delete(doc, "title")
+		}
+		return encodeSettings(doc)
+	})
 }
 
 // configureAgyTitleSetting sets `"title": {"type": "command", "command": "c3-broker agy-title"}`
@@ -279,7 +251,6 @@ func writeSettingsAtomic(settingsDir, settingsPath string, doc map[string]json.R
 func configureAgyTitleSetting(home string) (status, warning string) {
 	settingsDir := filepath.Join(home, ".gemini", "antigravity-cli")
 	settingsPath := filepath.Join(settingsDir, "settings.json")
-	fileMode := os.FileMode(0o600)
 	doc := make(map[string]json.RawMessage)
 
 	fi, statErr := os.Lstat(settingsPath)
@@ -290,9 +261,6 @@ func configureAgyTitleSetting(home string) (status, warning string) {
 		}
 		if !fi.Mode().IsRegular() {
 			return "", fmt.Sprintf("skipped auto-configuring title (%s is not a regular file)", settingsPath)
-		}
-		if perm := fi.Mode().Perm(); perm != 0 {
-			fileMode = perm
 		}
 		raw, err := os.ReadFile(settingsPath)
 		if err != nil {
@@ -320,8 +288,7 @@ func configureAgyTitleSetting(home string) (status, warning string) {
 		return "", fmt.Sprintf("skipped auto-configuring title (stat %s: %v)", settingsPath, statErr)
 	}
 
-	doc["title"] = json.RawMessage(`{"type":"command","command":"` + agyTitleCommand + `"}`)
-	if err := writeSettingsAtomic(settingsDir, settingsPath, doc, fileMode); err != nil {
+	if err := changeAgyTitle(settingsPath, json.RawMessage(`{"type":"command","command":"`+agyTitleCommand+`"}`)); err != nil {
 		return "", fmt.Sprintf("skipped auto-configuring title (%v)", err)
 	}
 	return "configured in ~/.gemini/antigravity-cli/settings.json (c3-broker agy-title)", ""
@@ -347,10 +314,6 @@ func revertAgyTitleSetting(home string) (status, warning string) {
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Sprintf("skipped reverting title (%s is not a regular file)", settingsPath)
 	}
-	fileMode := fi.Mode().Perm()
-	if fileMode == 0 {
-		fileMode = 0o600
-	}
 	raw, err := os.ReadFile(settingsPath)
 	if err != nil {
 		return "", fmt.Sprintf("skipped reverting title (read %s: %v)", settingsPath, err)
@@ -369,8 +332,7 @@ func revertAgyTitleSetting(home string) (status, warning string) {
 	if !isC3AgyTitleRaw(existing) {
 		return "kept existing custom title (not C3's agy-title)", ""
 	}
-	delete(doc, "title")
-	if err := writeSettingsAtomic(settingsDir, settingsPath, doc, fileMode); err != nil {
+	if err := changeAgyTitle(settingsPath, nil); err != nil {
 		return "", fmt.Sprintf("skipped reverting title (%v)", err)
 	}
 	return "reverted C3 agy-title from ~/.gemini/antigravity-cli/settings.json", ""

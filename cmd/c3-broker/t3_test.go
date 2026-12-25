@@ -471,7 +471,7 @@ func TestWhatT3SavesMeanwhileIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	tries := 0
-	err := changeT3Settings(path, func(data []byte) ([]byte, error) {
+	err := changeSettings(path, func(data []byte) ([]byte, error) {
 		if tries++; tries == 1 {
 			if err := os.WriteFile(path, []byte(`{"a":2}`), 0o600); err != nil {
 				t.Fatal(err)
@@ -503,6 +503,7 @@ func standInBroker(t *testing.T, answer func(ipc.T3AdapterReq) string) {
 				return
 			}
 			if answer == nil {
+				t.Cleanup(func() { _ = accepted.Close() }) // held until then, or the garbage collector closes it
 				continue
 			}
 			conn := ipc.NewConn(accepted)
@@ -532,9 +533,7 @@ func TestTheT3KeyIsRevokedAfterTheAdapterStopped(t *testing.T) {
 
 func TestABrokerThatHangsKeepsNoT3Key(t *testing.T) {
 	stand, _ := turnedOnT3(t)
-	usual := t3BrokerLimit
-	t.Cleanup(func() { t3BrokerLimit = usual })
-	t3BrokerLimit = 50 * time.Millisecond
+	shortBrokerLimits(t)
 	standInBroker(t, nil)
 	var out bytes.Buffer
 	if err := t3Off(t.Context(), &out); err != nil || len(stand.working()) != 0 || !strings.Contains(out.String(), "didn't answer") {

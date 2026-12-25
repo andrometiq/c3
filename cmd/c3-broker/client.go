@@ -14,6 +14,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -23,106 +24,104 @@ import (
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
+// How long a command waits for the broker: for what it knows by itself, and for what it first sends to a chat.
+var (
+	brokerAnswerLimit = 10 * time.Second
+	brokerSendLimit   = 60 * time.Second
+)
+
+var errNoBroker = errors.New("is the broker running?")
+
 // dialBroker opens a transient connection to the broker socket and
-// completes the hello handshake. Returns the wrapped Conn the caller
-// reads/writes. On error, the broker is unreachable (not running, socket
-// missing, etc.).
-func dialBroker() (*ipc.Conn, error) {
+// completes the hello handshake. The connection ends after limit.
+func dialBroker(limit time.Duration) (*ipc.Conn, error) {
 	sockPath, err := broker.SocketPath()
 	if err != nil {
 		return nil, fmt.Errorf("resolve broker socket: %w", err)
 	}
-	c, err := net.DialTimeout("unix", sockPath, 2*time.Second)
+	c, err := net.DialTimeout("unix", sockPath, min(limit, 2*time.Second))
 	if err != nil {
-		return nil, fmt.Errorf("dial %s: %w (is the broker running?)", sockPath, err)
+		return nil, fmt.Errorf("dial %s: %w (%w)", sockPath, err, errNoBroker)
 	}
+	_ = c.SetDeadline(time.Now().Add(limit))
 	conn := ipc.NewConn(c)
 	cwd, _ := os.Getwd()
-	if err := conn.WriteJSON(ipc.HelloMsg{
-		Op:  ipc.OpHello,
-		CLI: "c3-broker-cli",
-		PID: os.Getpid(),
-		CWD: cwd,
-	}); err != nil {
+	hello := ipc.HelloMsg{Op: ipc.OpHello, CLI: "c3-broker-cli", PID: os.Getpid(), CWD: cwd}
+	if err := exchange(conn, hello, ipc.OpHelloAck, &ipc.HelloAckMsg{}); err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("hello write: %w", err)
-	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("hello-ack read: %w", err)
-	}
-	op, err := ipc.PeekOp(raw)
-	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("hello-ack parse: %w", err)
-	}
-	if op != ipc.OpHelloAck {
-		_ = conn.Close()
-		return nil, fmt.Errorf("hello-ack unexpected op: %s", op)
+		return nil, fmt.Errorf("hello: %w", err)
 	}
 	return conn, nil
 }
 
-// fetchTopicsList connects, sends OpListTopics, reads the response, closes.
+// exchange sends request and reads until the answer comes: what the broker tells every session can come first.
+func exchange(conn *ipc.Conn, request any, want ipc.Op, reply any) error {
+	if err := conn.WriteJSON(request); err != nil {
+		return err
+	}
+	for {
+		raw, err := conn.ReadFrame()
+		if err != nil {
+			return err
+		}
+		op, err := ipc.PeekOp(raw)
+		if err != nil {
+			return err
+		}
+		switch op {
+		case want:
+			return json.Unmarshal(raw, reply)
+		case ipc.OpError:
+			var refused ipc.ErrorMsg
+			_ = json.Unmarshal(raw, &refused)
+			return fmt.Errorf("the running broker says: %s (if it is older than this command, `c3-broker restart` starts the new one)", refused.Err)
+		}
+	}
+}
+
+// ask asks the running broker one thing, and gives up after limit.
+func ask[Reply any](request any, want ipc.Op, limit time.Duration) (*Reply, error) {
+	reply := new(Reply)
+	conn, err := dialBroker(limit)
+	if err == nil {
+		defer conn.Close()
+		err = exchange(conn, request, want, reply)
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		err = fmt.Errorf("C3's broker runs but didn't answer within %v: %w. Its log is %s", limit, err, broker.LogPath())
+	}
+	if err != nil {
+		return nil, err
+	}
+	return reply, nil
+}
+
+// askToSend is ask for what the broker may still do after the limit.
+func askToSend[Reply any](request any, want ipc.Op) (*Reply, error) {
+	reply, err := ask[Reply](request, want, brokerSendLimit)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		err = fmt.Errorf("%w. It may still do what you asked, so look in the chat before you try again", err)
+	}
+	return reply, err
+}
+
 func fetchTopicsList() (*ipc.TopicsListMsg, error) {
-	conn, err := dialBroker()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	if err := conn.WriteJSON(ipc.ListTopicsReq{Op: ipc.OpListTopics}); err != nil {
-		return nil, fmt.Errorf("write list_topics: %w", err)
-	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		return nil, fmt.Errorf("read topics_list: %w", err)
-	}
-	var msg ipc.TopicsListMsg
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		return nil, fmt.Errorf("parse topics_list: %w", err)
-	}
-	return &msg, nil
+	return ask[ipc.TopicsListMsg](ipc.ListTopicsReq{Op: ipc.OpListTopics}, ipc.OpTopicsList, brokerAnswerLimit)
 }
 
-// fetchClaimsList connects, sends OpListClaims, reads the response, closes.
 func fetchClaimsList() (*ipc.ClaimsListMsg, error) {
-	conn, err := dialBroker()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	if err := conn.WriteJSON(ipc.ListClaimsReq{Op: ipc.OpListClaims}); err != nil {
-		return nil, fmt.Errorf("write list_claims: %w", err)
-	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		return nil, fmt.Errorf("read claims_list: %w", err)
-	}
-	var msg ipc.ClaimsListMsg
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		return nil, fmt.Errorf("parse claims_list: %w", err)
-	}
-	return &msg, nil
+	return ask[ipc.ClaimsListMsg](ipc.ListClaimsReq{Op: ipc.OpListClaims}, ipc.OpClaimsList, brokerAnswerLimit)
 }
 
-// fetchHealthList connects, sends OpListHealth, reads the response, closes.
 func fetchHealthList() (*ipc.HealthListMsg, error) {
-	conn, err := dialBroker()
+	return ask[ipc.HealthListMsg](ipc.ListHealthReq{Op: ipc.OpListHealth}, ipc.OpHealthList, brokerAnswerLimit)
+}
+
+func fetchSessions(request ipc.ListSessionsReq) ([]ipc.SessionEntry, error) {
+	request.Op = ipc.OpListSessions
+	reply, err := ask[ipc.ListSessionsReplyMsg](request, ipc.OpListSessionsReply, brokerAnswerLimit)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
-	if err := conn.WriteJSON(ipc.ListHealthReq{Op: ipc.OpListHealth}); err != nil {
-		return nil, fmt.Errorf("write list_health: %w", err)
-	}
-	raw, err := conn.ReadFrame()
-	if err != nil {
-		return nil, fmt.Errorf("read health_list: %w", err)
-	}
-	var msg ipc.HealthListMsg
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		return nil, fmt.Errorf("parse health_list: %w", err)
-	}
-	return &msg, nil
+	return reply.Sessions, nil
 }

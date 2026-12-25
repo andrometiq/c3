@@ -19,7 +19,6 @@ import (
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
-	"github.com/Andrometiq/c3/internal/queue"
 	"golang.org/x/term"
 )
 
@@ -603,25 +602,9 @@ func countAgyResumeQueued(e agyResumeEntry) int {
 	if len(routes) == 0 && e.Channel != "" && e.Channel != "board" && e.ChatID != 0 {
 		routes = []mappings.RouteRef{{Channel: e.Channel, ChatID: e.ChatID, TopicID: e.TopicID}}
 	}
-	if len(routes) == 0 {
-		return 0
-	}
-	qdir := queue.QueueDir()
-	if fi, err := os.Stat(qdir); err != nil || !fi.IsDir() {
-		return 0
-	}
-	store, err := queue.NewStore(qdir)
-	if err != nil {
-		return 0
-	}
 	total := 0
-	for _, r := range routes {
-		if r.Channel == "" || r.Channel == "board" || r.ChatID == 0 {
-			continue
-		}
-		if n, _ := store.Pending(queue.RouteKey{Channel: r.Channel, ChatID: r.ChatID, TopicID: r.TopicID}); n > 0 {
-			total += n
-		}
+	for _, n := range countQueued(routes) {
+		total += n
 	}
 	return total
 }

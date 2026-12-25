@@ -520,7 +520,7 @@ then prints the next steps: `agy plugin validate ~/.gemini/config/plugins/c3`, s
 `/c3-attach <topic>` in the session. Inbound arrives live once the agent has run
 `c3-agy-adapter register` (once per `agy` process; the plugin's rules tell it to); until then it
 is pull-only through `fetch_queue`. `c3-broker update` refreshes the plugin; after updating
-from v0.4.2 or older, run `c3-broker install-agy` once.
+from v0.5.2 or older, run `c3-broker refresh-hosts` once.
 
 **Cursor Agent CLI:**
 

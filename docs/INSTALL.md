@@ -357,7 +357,7 @@ rules and 18 skills) pointing at `c3-agy-adapter`. Inbound arrives live once the
 `c3-agy-adapter register`, once per `agy` process; until then it is pull-only through
 `fetch_queue`. A conversation reopened with `/resume` re-attaches to its topic (Linux). See
 [`ADAPTERS.md`](ADAPTERS.md), "Antigravity resume". `c3-broker update` refreshes the plugin;
-after updating from v0.4.2 or older, run `c3-broker install-agy` once.
+after updating from v0.5.2 or older, run `c3-broker refresh-hosts` once.
 
 `install-cursor` merges `mcpServers.c3` → `c3-cursor-adapter` into `~/.cursor/mcp.json`.
 Cursor's stock interactive TUI has no idle-wake / channel push, so inbound is **poll-only** —
