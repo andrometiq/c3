@@ -52,6 +52,42 @@ func waitForQueue(t *testing.T, server *fakeT3, words []string, want ...string) 
 	eventually(t, strings.Join(want, ", "), func() bool { return slices.Equal(server.queue(words...), want) })
 }
 
+// Somebody can have changed the mode in T3 since C3 last heard of the thread.
+func TestAMessageWaitsUntilC3KnowsTheThreadAsItIs(t *testing.T) {
+	server, chat, adapter := chatting(t)
+	server.goes(true, fullAccess)
+	m := adapter.members[threadID]
+	eventually(t, "C3 hears nothing of the thread", func() (isAway bool) { m.locked(func() { isAway = !m.isCurrent }); return isAway })
+	before := len(server.kinds())
+	chat.push(fromGuest(2, "rm -r build"))
+	settle()
+	settle()
+	if kinds := server.kinds()[before:]; len(kinds) > 0 {
+		t.Errorf("T3 took %q", kinds)
+	}
+	server.goes(false)
+	waitForTexts(t, server, 2)
+	if kinds := server.kinds()[before:]; !slices.Equal(kinds, []string{"thread.runtime-mode.set", "message.dispatch"}) {
+		t.Errorf("then T3 took %q", kinds)
+	}
+}
+
+func TestAMessageForAThreadThatT3StopsShowingIsKept(t *testing.T) {
+	for _, lacksRight := range []bool{false, true} {
+		server, chat, _ := chatting(t)
+		server.set(func() { server.unopened = &t3.CallError{Reason: "No.", LacksRight: lacksRight} })
+		settle()
+		chat.push(message(2, "two"))
+		waitForChat(t, chat, "T3 can't open this thread: No. C3 tries again.")
+		if len(server.texts()) != 1 || chat.queued() != 1 {
+			t.Errorf("the agent has %q, %d wait", server.texts(), chat.queued())
+		}
+		server.set(func() { server.unopened = nil })
+		waitForTexts(t, server, 2)
+		waitForEmptyQueue(t, chat)
+	}
+}
+
 func TestNoMessageRunsWithFullAccess(t *testing.T) {
 	chat, server := newFakeBroker(t), newFakeT3()
 	tries := make(chan struct{}, 1000)
@@ -362,12 +398,13 @@ func TestLongMessages(t *testing.T) {
 func TestALostAnswerWhileMoreComesDeliversOnce(t *testing.T) {
 	server, chat := newFakeT3(), newFakeBroker(t)
 	chat.queue = []c3types.Inbound{message(1, "pay the invoice"), message(2, "two")}
-	isLost := false
+	isLost, shown := false, 0
+	server.refuse = func(map[string]any) error { shown = len(server.events); return nil }
 	server.after = func(command map[string]any) error {
 		if isLost || command["type"] != "message.dispatch" {
 			return nil
 		}
-		isLost, server.isDown = true, true // so it can't be seen in the thread either
+		isLost, server.events = true, server.events[:shown] // so it can't be seen in the thread either
 		chat.push(message(3, "three"))
 		return t3.ErrLost
 	}

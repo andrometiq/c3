@@ -44,6 +44,7 @@ type fakeT3 struct {
 	refusals  map[string]string                  // by command id: T3 answers a repeat with the old one
 	after     func(command map[string]any) error // it took the command, and this is what C3 hears
 	isGone    bool                               // the thread was deleted
+	unopened  *t3.CallError                      // why it doesn't open the thread
 	fileLimit int
 	hasQueue  bool        // it steers, queues and holds messages as T3 does; else each runs at once
 	turns     []*fakeTurn // of a T3 with a queue
@@ -251,8 +252,11 @@ func (f *fakeT3) answer(text string) {
 func (f *fakeT3) Follow(ctx context.Context, _ string, after int64, handle func(t3.Update) error) error {
 	for isLive := false; ; {
 		f.mu.Lock()
-		events, changed, forgotten, isDown, isGone := slices.Clone(f.events), f.changed, f.forgotten, f.isDown, f.isGone
+		events, changed, forgotten, isDown, isGone, unopened := slices.Clone(f.events), f.changed, f.forgotten, f.isDown, f.isGone, f.unopened
 		f.mu.Unlock()
+		if unopened != nil {
+			return unopened
+		}
 		if isGone {
 			return &t3.CallError{Reason: "Failed to load orchestration V2 thread " + threadID, HasNoThread: true}
 		}
@@ -1139,7 +1143,7 @@ func TestAntigravitysLastMessageComesAfterAFileToo(t *testing.T) {
 
 // Files take a while, and what was checked before them must still hold after.
 func TestAThreadThatChangesDuringAnUploadIsCheckedAgain(t *testing.T) {
-	for name, change := range map[string]string{"mode": fullAccess, "agent": inT3("auto", "reg")} {
+	for name, change := range map[string]string{"mode": fullAccess, "agent": inT3("auto", "reg"), "mode, unheard": fullAccess} {
 		t.Run(name, func(t *testing.T) {
 			server, chat, adapter := connectedChat(t)
 			m := adapter.members[threadID]
@@ -1154,6 +1158,12 @@ func TestAThreadThatChangesDuringAnUploadIsCheckedAgain(t *testing.T) {
 				server.providers = `{"instanceId":"claude","driver":"claudeAgent"},{"instanceId":"reg","driver":"acpRegistry"}`
 				server.onUpload = func() {
 					once.Do(func() {
+						if name == "mode, unheard" {
+							server.goes(true, change)
+							eventually(t, "C3 hears nothing of the thread", func() (isAway bool) { m.locked(func() { isAway = !m.isCurrent }); return isAway })
+							time.AfterFunc(100*time.Millisecond, func() { server.goes(false) })
+							return
+						}
 						server.tell(change)
 						eventually(t, "the change is known", func() bool {
 							return m.known().RuntimeMode != before.RuntimeMode || asJSON(m.known().ModelSelection) != asJSON(before.ModelSelection)

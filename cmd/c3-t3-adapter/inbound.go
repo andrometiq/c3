@@ -596,8 +596,9 @@ var (
 // dispatch sends messages to the agent: raw as it is, or else each in a block of its own.
 func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound, raw string) error {
 	thread := m.known()
-	var isFresh, needsSheet, hasQuestion bool
+	var isCurrent, isFresh, needsSheet, hasQuestion bool
 	var notice, route string
+	var blocked *t3.CallError
 	m.locked(func() {
 		agent := m.view.thread.ModelSelection.InstanceID
 		if agent != "" && chat.Agent != agent { // it knows nothing of this chat, or that isn't known
@@ -607,6 +608,7 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 			chat.NeedsSheet, chat.Agent, m.isChanged = true, "", true
 		}
 		send.Agent = cmp.Or(send.Agent, agent)
+		isCurrent, blocked = m.isCurrent, m.blocked
 		isFresh, needsSheet, hasQuestion, notice, route = m.IsFresh, chat.NeedsSheet, m.hasQuestion(), chat.Notice, chat.Route
 	})
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {
@@ -614,6 +616,12 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	}
 	if _, off := m.server.Offers(); off[t3.Delivery] != "" {
 		return errOther
+	}
+	switch { // the thread may have got full access that C3 hasn't heard of
+	case !isCurrent && blocked != nil:
+		return &t3.CallError{Method: blocked.Method, Request: blocked.Request, Reason: blocked.Reason} // the message isn't refused, so it is kept
+	case !isCurrent:
+		return t3.ErrDown
 	}
 	driver, err := m.driver(ctx, thread.ModelSelection.InstanceID)
 	if err != nil {
@@ -699,7 +707,7 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	// Before T3 has it: the turn at work can end while T3 takes this in.
 	var isLoose, isElsewhere, isOther bool
 	if err := m.change(func() {
-		isLoose, isElsewhere, isOther = m.IsLoose, !chat.isOurs(messagePrefix+send.ID), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode
+		isLoose, isElsewhere, isOther = m.IsLoose, !chat.isOurs(messagePrefix+send.ID), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode || !m.isCurrent
 		if isLoose || isElsewhere || isOther { // files take a while
 			m.overtaking = ""
 			return

@@ -456,7 +456,11 @@ func TestBoardPageNeedsItsOwnCapability(t *testing.T) {
 	if raw.Code != http.StatusOK || raw.Body.String() != "<!doctype html><p>rev 1</p>" || raw.Header().Get("Content-Type") != "text/plain; charset=utf-8" || raw.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("raw rev 1=%d %q %v", raw.Code, raw.Body.String(), raw.Header())
 	}
-	for _, query := range []string{"", "cap=", "cap=" + otherCapability, "cap=" + capability[:len(capability)-2] + "AA", "raw=1", "cap=" + otherCapability + "&raw=1"} {
+	almost := "A" + capability[1:]
+	if almost == capability {
+		almost = "B" + capability[1:]
+	}
+	for _, query := range []string{"", "cap=", "cap=" + otherCapability, "cap=" + almost, "raw=1", "cap=" + otherCapability + "&raw=1"} {
 		if w := getPage(c, query); w.Code != http.StatusForbidden {
 			t.Fatalf("GET page?%s=%d, want 403", query, w.Code)
 		}

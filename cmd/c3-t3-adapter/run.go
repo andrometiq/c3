@@ -634,7 +634,7 @@ func (m *member) hold(err error) {
 			m.tell(chat, "held", "archived", archivedText)
 		case errors.Is(err, errOther):
 			m.tell(chat, "held", version, "T3 is now "+version+", which this C3 doesn't know yet. Your messages are kept.")
-		case errors.As(err, &refused) && !m.isKnown:
+		case errors.As(err, &refused) && m.blocked != nil:
 			m.tell(chat, "held", refused.Reason, "T3 can't open this thread: "+refused.Reason+" C3 tries again.")
 		case errors.As(err, &refused):
 			m.tell(chat, "held", refused.Reason, "T3 doesn't take your message: "+refused.Reason+" C3 keeps it and tries again.")
