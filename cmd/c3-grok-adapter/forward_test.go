@@ -209,7 +209,7 @@ func (l *fakeGrokLeader) serveConn(conn net.Conn) {
 // a net.Pipe broker conn whose far side the test reads (the broker's view of
 // the adapter's delivered-ack writes). Constructed directly (not via
 // newAdapter) so the session id / cwd don't depend on env or
-// active_sessions.json. transport stays nil — latchForwardBlocked latches but
+// active_sessions.json. transport stays nil — noteForwardFailure notes it but
 // skips the nudge, exactly like the codex adapter's tests.
 func newForwardTestAdapter(t *testing.T, sock string) (*adapter, *ipc.Conn) {
 	t.Helper()
@@ -393,98 +393,24 @@ func TestGrokForward_ZeroCovered_NoAck(t *testing.T) {
 	}
 }
 
-// (b) part 1: a failed inject must NOT ack — the durable queue keeps the
-// message for fetch_queue recovery — and must latch forwardBlocked so no later
-// count-off-head ack consumes the undelivered head.
-func TestGrokForward_FailedInject_NoAck_LatchesBlocked(t *testing.T) {
+// (b) A failed inject must NOT ack — the durable queue keeps the message for
+// fetch_queue recovery. A later one that is shown must be acked all the same: the
+// broker removes exactly what that push covered, and unacked it would come twice.
+func TestGrokForward_AcksWhatIsShownAfterAFailedInject(t *testing.T) {
 	l := startFakeGrokLeader(t, 1, "forced inject failure") // non-transient → fails fast
 	a, peer := newForwardTestAdapter(t, l.sock)
 
-	a.handleInbound(inboundRaw(t, ipc.InboundMsg{
-		Op: ipc.OpInbound, Covered: 1,
-		Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 9, Text: "will fail"},
-	}))
-
-	if ack, got := readDeliveredAck(t, peer, time.Second); got {
-		t.Fatalf("a failed inject must NOT ack (got %+v) — content must stay queued", ack)
+	for id, text := range []string{"older", "newer"} {
+		a.handleInbound(inboundRaw(t, ipc.InboundMsg{
+			Op: ipc.OpInbound, Covered: 1,
+			Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: int64(id + 1), Text: text},
+		}))
 	}
-	if !a.forwardBlocked.Load() {
-		t.Fatal("a failed inject must latch forwardBlocked so a later ack can't consume the undelivered head")
+	if ack, got := readDeliveredAck(t, peer, 5*time.Second); !got || !ack.OK || ack.UpdateID != 2 || ack.Count != 1 {
+		t.Fatalf("first ack = %+v (%v), want one for the newer message and none for the older", ack, got)
 	}
-}
-
-// M2 regression (codex parity): an OLDER message whose inject FAILS followed by
-// a NEWER message whose inject SUCCEEDS must not produce an ack for the newer
-// one — the broker's consume is count-off-HEAD, so acking the newer message
-// would Consume the OLDER (undelivered) message off the head → silent loss.
-func TestGrokForward_OlderFailLaterSuccess_DoesNotAck(t *testing.T) {
-	l := startFakeGrokLeader(t, 1, "forced inject failure")
-	a, peer := newForwardTestAdapter(t, l.sock)
-
-	a.handleInbound(inboundRaw(t, ipc.InboundMsg{
-		Op: ipc.OpInbound, Covered: 1,
-		Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 1, Text: "older"},
-	}))
-	a.handleInbound(inboundRaw(t, ipc.InboundMsg{
-		Op: ipc.OpInbound, Covered: 1,
-		Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 2, Text: "newer"},
-	}))
-
-	// Wait until the newer message actually landed live, so the only reason for
-	// no ack is the latch.
-	if text := waitServed(t, l, 5*time.Second); !strings.HasPrefix(text, "newer") {
-		t.Fatalf("expected the newer message to be served, got %q", text)
-	}
-	if ack, got := readDeliveredAck(t, peer, 500*time.Millisecond); got {
-		t.Fatalf("no ack may be sent while the older (head) message is undelivered — got %+v", ack)
-	}
-}
-
-// (b) part 2 — the incident fix: ack suppression must NOT latch for the process
-// lifetime. After the agent re-syncs the queue head with a FULL
-// fetch_queue(ack=true) drain (clearForwardBlocked), a subsequent successful
-// inject must ack again. Under the old permanent latch, every message after one
-// hiccup stayed queued and re-delivered wholesale to the next session.
-func TestGrokForward_UnlatchAfterFullDrain_AcksResume(t *testing.T) {
-	l := startFakeGrokLeader(t, 1, "forced inject failure")
-	a, peer := newForwardTestAdapter(t, l.sock)
-	acks := startAckReader(peer)
-
-	a.handleInbound(inboundRaw(t, ipc.InboundMsg{
-		Op: ipc.OpInbound, Covered: 1,
-		Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 1, Text: "older"},
-	}))
-	a.handleInbound(inboundRaw(t, ipc.InboundMsg{
-		Op: ipc.OpInbound, Covered: 1,
-		Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 2, Text: "newer"},
-	}))
-	if text := waitServed(t, l, 5*time.Second); !strings.HasPrefix(text, "newer") {
-		t.Fatalf("expected the newer message to be served, got %q", text)
-	}
-	select {
-	case ack := <-acks:
-		t.Fatalf("latched: no ack expected yet, got %+v", ack)
-	case <-time.After(500 * time.Millisecond):
-	}
-
-	// The agent drains the durable queue completely (fetch_queue ack=true,
-	// Remaining==0) — the head is re-synced, acks may resume.
-	a.clearForwardBlocked()
-	if a.forwardBlocked.Load() {
-		t.Fatal("clearForwardBlocked must release the latch after a full drain")
-	}
-
-	a.handleInbound(inboundRaw(t, ipc.InboundMsg{
-		Op: ipc.OpInbound, Covered: 1,
-		Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 3, Text: "after drain"},
-	}))
-	select {
-	case ack := <-acks:
-		if !ack.OK || ack.UpdateID != 3 || ack.Count != 1 {
-			t.Fatalf("ack = %+v, want {OK:true UpdateID:3 Count:1}", ack)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("after a full-drain un-latch, a successful inject must ack again — permanent suppression is the double-delivery bug (task #43)")
+	if !a.recoveryNoticeSent.Load() {
+		t.Fatal("the failed inject was not noted")
 	}
 }
 
@@ -574,25 +500,9 @@ func TestFormatEventTurnText_Kinds(t *testing.T) {
 	}
 }
 
-// clearForwardBlocked must release the latch AND bump the epoch so reqs still
-// sitting in forwardCh from the latched era are invalidated (their lines were
-// consumed + delivered by the very drain that cleared the latch).
-func TestClearForwardBlocked_UnlatchesAndBumpsEpoch(t *testing.T) {
-	a := &adapter{forwardCh: make(chan grokForwardReq, 1)}
-	a.forwardBlocked.Store(true)
-	before := a.forwardEpoch.Load()
-	a.clearForwardBlocked()
-	if a.forwardBlocked.Load() {
-		t.Fatal("clearForwardBlocked must release the latch")
-	}
-	if a.forwardEpoch.Load() != before+1 {
-		t.Fatal("clearForwardBlocked must bump forwardEpoch to invalidate pre-drain reqs")
-	}
-}
-
-// Wiring: a full toolFetchQueue ack-drain (Ack=true, Remaining==0) must clear
-// the latch; a peek (ack=false) consumes nothing and must NOT.
-func TestToolFetchQueue_FullDrainClearsLatch_PeekDoesNot(t *testing.T) {
+// Only a fetch_queue that empties the queue (ack=true, Remaining==0) makes the
+// waiting injects stale and the next failure worth a notice; a peek must not.
+func TestToolFetchQueue_OnlyAFullDrainCounts(t *testing.T) {
 	a, peer := newForwardTestAdapter(t, filepath.Join(t.TempDir(), "missing.sock"))
 
 	serveOne := func(remaining int) {
@@ -618,26 +528,18 @@ func TestToolFetchQueue_FullDrainClearsLatch_PeekDoesNot(t *testing.T) {
 		}
 	}
 
-	// Peek (ack=false) with an empty queue: must NOT clear the latch.
-	a.forwardBlocked.Store(true)
+	a.recoveryNoticeSent.Store(true)
 	go serveOne(0)
 	call(map[string]any{"limit": "all", "ack": false})
-	if !a.forwardBlocked.Load() {
-		t.Fatal("a peek (ack=false) consumes nothing and must not clear forwardBlocked")
-	}
-
-	// Partial drain (Remaining>0): the gap may still be queued — stay latched.
 	go serveOne(4)
 	call(map[string]any{"limit": float64(3)})
-	if !a.forwardBlocked.Load() {
-		t.Fatal("a partial drain (Remaining>0) must not clear forwardBlocked")
+	if !a.recoveryNoticeSent.Load() || a.forwardEpoch.Load() != 0 {
+		t.Fatal("a peek or a partial drain counted as a full one")
 	}
-
-	// Full drain (ack=true default, Remaining==0): head re-synced — un-latch.
 	go serveOne(0)
 	call(map[string]any{"limit": "all"})
-	if a.forwardBlocked.Load() {
-		t.Fatal("a full ack=true drain (Remaining==0) must clear forwardBlocked so live acks resume")
+	if a.recoveryNoticeSent.Load() || a.forwardEpoch.Load() != 1 {
+		t.Fatal("a full drain did not count")
 	}
 }
 
@@ -756,5 +658,68 @@ func TestRefireRecoverOnReconnect_ResetsGuardAndRefires(t *testing.T) {
 
 	if !a.CurrentEpoch().Asked.Load() {
 		t.Fatal("the refire must re-arm the once-per-connection guard")
+	}
+}
+
+// A message waits for Grok's turn to end, and in the queue. A fetch that is canceled
+// before its answer comes must leave it to the live push alone.
+func TestCanceledFetchDoesNotRepeatALiveMessage(t *testing.T) {
+	oldBase, oldMax := injectRetryBaseWait, injectRetryMaxWait
+	injectRetryBaseWait, injectRetryMaxWait = 300*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { injectRetryBaseWait, injectRetryMaxWait = oldBase, oldMax })
+	l := startFakeGrokLeader(t, 2, "turn in flight")
+	a, peer := newForwardTestAdapter(t, l.sock)
+	topic := ipc.RouteRef{Channel: "telegram", ChatID: -100, Name: "c3"}
+	a.SetRouteState([]ipc.RouteRef{topic}, &topic)
+	message := c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 1, Text: "please deploy"}
+	queue, members := []c3types.Inbound{message}, []ipc.FetchReceiptMember{{RecordID: "1"}}
+	asked, answerNow, delivered := make(chan struct{}, 2), make(chan struct{}), make(chan struct{})
+	go func() {
+		for {
+			raw, err := peer.ReadFrame()
+			if err != nil {
+				return
+			}
+			switch op, _ := ipc.PeekOp(raw); op {
+			case ipc.OpInboundDelivered, ipc.OpFetchTake:
+				queue, members = nil, nil
+				if op == ipc.OpInboundDelivered {
+					close(delivered)
+				}
+			case ipc.OpFetchQueue:
+				var req ipc.FetchQueueReq
+				_ = json.Unmarshal(raw, &req)
+				answer, _ := json.Marshal(ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: req.ID, Messages: queue, Members: members})
+				asked <- struct{}{}
+				<-answerNow
+				a.DispatchFetchQueueResult(answer)
+			}
+		}
+	}()
+	fetch := func(ctx context.Context) string {
+		result, err := a.toolFetchQueue(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{}`)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Content[0].(*mcp.TextContent).Text
+	}
+
+	a.handleInbound(inboundRaw(t, ipc.InboundMsg{Op: ipc.OpInbound, Covered: 1, Inbound: message}))
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-asked; cancel() }()
+	if text := fetch(ctx); !strings.Contains(text, "nothing was taken") {
+		t.Fatalf("canceled fetch says %q", text)
+	}
+	close(answerNow)
+	if live := waitServed(t, l, 5*time.Second); !strings.Contains(live, message.Text) {
+		t.Fatalf("shown live: %q", live)
+	}
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the live message was not confirmed")
+	}
+	if text := fetch(context.Background()); strings.Contains(text, message.Text) {
+		t.Fatalf("the message came live and with the next fetch:\n%s", text)
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mcptools"
 )
 
 func brokerPipe(t *testing.T) (conn, broker *ipc.Conn) {
@@ -289,21 +292,7 @@ func TestRouteChangeThatCannotBeWrittenGivesUp(t *testing.T) {
 func TestCallerReplacedByALaterOneIsTold(t *testing.T) {
 	s := attachedSession()
 	conn, broker := brokerPipe(t)
-	detach := func(target string) <-chan *mcp.CallToolResult {
-		done := start(func() *mcp.CallToolResult {
-			return s.Detach(context.Background(), conn, ipc.ProtocolVersion, target, nil)
-		})
-		read(t, broker, &ipc.ReleaseReq{})
-		return done
-	}
-	first := detach("web")
-	second := detach("c3")
-	requireResult(t, first, true, "superseded by a later call")
-	answer := ipc.ReleaseResp{OK: true, Routes: []ipc.RouteRef{testTopic}, Output: &testTopic}
-	s.DispatchReleaseResult(frame(t, answer), nil)
-	requireResult(t, second, false, ipc.FormatRelease("c3", answer))
-
-	first = attach(t, context.Background(), s, conn, broker, "one")
+	first := attach(t, context.Background(), s, conn, broker, "one")
 	attach(t, context.Background(), s, conn, broker, "two")
 	requireResult(t, first, true, "attach: superseded by a later call")
 }
@@ -439,4 +428,271 @@ func TestFailedDetachKeepsTheRoutes(t *testing.T) {
 	if len(s.Routes) != 2 || s.LastAttach == nil {
 		t.Fatalf("routes=%+v replay=%+v, want both kept", s.Routes, s.LastAttach)
 	}
+}
+
+type fetched struct {
+	resp ipc.FetchQueueResp
+	err  error
+}
+
+// fetch starts a fetch and returns the request that the broker got.
+func fetch(t *testing.T, ctx context.Context, s *Session, conn, broker *ipc.Conn, fq ipc.FetchQueueReq) (ipc.FetchQueueReq, <-chan fetched) {
+	t.Helper()
+	done := make(chan fetched, 1)
+	go func() {
+		resp, err := s.Fetch(ctx, conn, fq)
+		done <- fetched{resp, err}
+	}()
+	var req ipc.FetchQueueReq
+	read(t, broker, &req)
+	return req, done
+}
+
+func requireFetched(t *testing.T, done <-chan fetched, remaining int, texts ...string) {
+	t.Helper()
+	got := <-done
+	var have []string
+	for _, in := range got.resp.Messages {
+		have = append(have, in.Text)
+	}
+	if got.err != nil || !reflect.DeepEqual(have, texts) || got.resp.Remaining != remaining {
+		t.Fatalf("fetched %q, %d remaining (%v), want %q and %d", have, got.resp.Remaining, got.err, texts, remaining)
+	}
+}
+
+func queued(route ipc.RouteRef, text string) c3types.Inbound {
+	return c3types.Inbound{Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID, Text: text}
+}
+
+// canceledUnseen is canceled, but a select took another case.
+type canceledUnseen struct{ context.Context }
+
+func (canceledUnseen) Err() error { return context.Canceled }
+
+func TestFetchTakesWhatItsCallerGot(t *testing.T) {
+	one, two := queued(testTopic, "one"), queued(testWeb, "two")
+	members := []ipc.FetchReceiptMember{{RecordID: "1", Revision: "a"}, {RecordID: "2", Revision: "b"}}
+	all, now := ipc.FetchQueueReq{Ack: true, All: true, Channel: "web"}, context.Background()
+	setup := func(t *testing.T) (*Session, *ipc.Conn, *ipc.Conn, func(ipc.FetchQueueReq, ipc.FetchQueueResp)) {
+		s := attachedSession()
+		conn, broker := brokerPipe(t)
+		return s, conn, broker, func(req ipc.FetchQueueReq, resp ipc.FetchQueueResp) {
+			resp.ID = req.ID
+			s.DispatchFetchQueueResult(frame(t, resp))
+		}
+	}
+
+	t.Run("handed over", func(t *testing.T) {
+		s, conn, broker, answer := setup(t)
+		var ids []string
+		s.OnTaken = func(recordIDs []string, remaining int) { ids = append(recordIDs, strconv.Itoa(remaining)) }
+		req, done := fetch(t, now, s, conn, broker, all)
+		if req.Ack || !req.Identities || !req.All || req.Channel != "web" {
+			t.Fatalf("request = %+v, want a look with identities", req)
+		}
+		// A second call at once waits: until the take is sent it would get the same messages.
+		second := make(chan fetched, 1)
+		go func() {
+			resp, err := s.Fetch(now, conn, all)
+			second <- fetched{resp, err}
+		}()
+		time.Sleep(10 * time.Millisecond)
+		answer(req, ipc.FetchQueueResp{Messages: []c3types.Inbound{one, two}, Members: members, Remaining: 3})
+		var take ipc.FetchTakeMsg
+		if read(t, broker, &take); take.Op != ipc.OpFetchTake || !slices.Equal(take.Members, members) {
+			t.Fatalf("take = %+v, want exactly %+v", take, members)
+		}
+		requireFetched(t, done, 3, "one", "two")
+		if !slices.Equal(ids, []string{"1", "2", "3"}) {
+			t.Fatalf("told %v, want the taken ids and what remains", ids)
+		}
+		read(t, broker, &req)
+		answer(req, ipc.FetchQueueResp{})
+		requireFetched(t, second, 0)
+	})
+
+	for name, end := range map[string]string{"canceled": "canceled", "timed out": "fetch_queue timeout"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, conn, broker, answer := setup(t)
+				ctx, cancel := context.WithCancel(now)
+				defer cancel()
+				left, done := fetch(t, ctx, s, conn, broker, all)
+				if end == "canceled" {
+					cancel()
+				}
+				if got := <-done; got.err == nil || got.err.Error() != end+" — nothing was taken from the queue" {
+					t.Fatalf("err = %v, want %q and that nothing was taken", got.err, end)
+				}
+				answer(left, ipc.FetchQueueResp{Messages: []c3types.Inbound{one}, Members: members[:1]})
+				// The next frame is the next fetch: no take came before it.
+				req, done := fetch(t, now, s, conn, broker, all)
+				if req.Op != ipc.OpFetchQueue {
+					t.Fatalf("frame = %+v, want the next fetch", req)
+				}
+				answer(req, ipc.FetchQueueResp{Err: "no route claimed"})
+				if got := <-done; got.err == nil || got.err.Error() != "no route claimed" {
+					t.Fatalf("err = %v, want the broker's", got.err)
+				}
+			})
+		})
+	}
+
+	t.Run("canceled as the answer came", func(t *testing.T) {
+		s, conn, broker, answer := setup(t)
+		req, done := fetch(t, canceledUnseen{now}, s, conn, broker, all)
+		answer(req, ipc.FetchQueueResp{Messages: []c3types.Inbound{one}, Members: members[:1]})
+		if got := <-done; got.err == nil || got.err.Error() != "canceled — nothing was taken from the queue" {
+			t.Fatalf("err = %v, want that nothing was taken", got.err)
+		}
+	})
+
+	// It knows no identities, and takes what it returns.
+	t.Run("older broker", func(t *testing.T) {
+		s, conn, broker, answer := setup(t)
+		req, done := fetch(t, now, s, conn, broker, all)
+		answer(req, ipc.FetchQueueResp{Messages: []c3types.Inbound{one}})
+		req = ipc.FetchQueueReq{}
+		if read(t, broker, &req); !req.Ack || req.Identities || !req.All || req.Channel != "web" {
+			t.Fatalf("request = %+v, want the caller's own", req)
+		}
+		answer(req, ipc.FetchQueueResp{Messages: []c3types.Inbound{one, two}, Remaining: 1})
+		requireFetched(t, done, 1, "one", "two")
+
+		ctx, cancel := context.WithCancel(now)
+		req, done = fetch(t, ctx, s, conn, broker, all)
+		answer(req, ipc.FetchQueueResp{Messages: []c3types.Inbound{one}})
+		read(t, broker, &req)
+		cancel()
+		if got := <-done; !errors.Is(got.err, ErrMaybeTaken) {
+			t.Fatalf("err = %v, want that messages may be gone", got.err)
+		}
+	})
+}
+
+func TestTopicsCutOffByAReconnectSaysSo(t *testing.T) {
+	s := attachedSession()
+	conn, broker := brokerPipe(t)
+	done := start(func() *mcp.CallToolResult { return s.Topics(context.Background(), conn) })
+	read(t, broker, &ipc.ListTopicsReq{})
+	s.WakePendingWithErr("broker reconnect — request canceled")
+	requireResult(t, done, true, "broker reconnect — request canceled")
+}
+
+func TestCallsAtOnceGetEachItsOwnAnswer(t *testing.T) {
+	s := attachedSession()
+	s.BrokerVersion.Store(ipc.ProtocolVersion)
+	conn, broker := brokerPipe(t)
+	for range 2 {
+		list := func() *mcp.CallToolResult { return s.Topics(context.Background(), conn) }
+		first, second := start(list), start(list)
+		for range 2 {
+			read(t, broker, &ipc.ListTopicsReq{})
+			s.DispatchTopicsList(frame(t, ipc.TopicsListMsg{}))
+		}
+		for _, done := range []<-chan *mcp.CallToolResult{first, second} {
+			requireResult(t, done, false, ipc.FormatTopics(&ipc.TopicsListMsg{}))
+		}
+	}
+
+	routes := map[string]ipc.RouteRef{"c3": testTopic, "web": testWeb}
+	output := func(ctx context.Context, target string) <-chan *mcp.CallToolResult {
+		return start(func() *mcp.CallToolResult { return s.SetOutput(ctx, conn, target) })
+	}
+	answer := func(target string) string {
+		route := routes[target]
+		resp := ipc.SetOutputRouteResp{OK: true, Output: &route}
+		s.DispatchSetOutputRouteResult(frame(t, resp))
+		return ipc.FormatSetOutputRoute(resp)
+	}
+	calls := map[string]<-chan *mcp.CallToolResult{}
+	for target := range routes {
+		calls[target] = output(context.Background(), target)
+	}
+	for range calls {
+		var req ipc.SetOutputRouteReq
+		read(t, broker, &req)
+		requireResult(t, calls[req.Target], false, answer(req.Target))
+	}
+
+	// Two routes given up at once.
+	release := func(target string) <-chan *mcp.CallToolResult {
+		return start(func() *mcp.CallToolResult { return s.releaseRoute(context.Background(), conn, target) })
+	}
+	calls = map[string]<-chan *mcp.CallToolResult{"c3": release("c3"), "web": release("web")}
+	for range calls {
+		var req ipc.ReleaseReq
+		read(t, broker, &req)
+		resp := ipc.ReleaseResp{OK: true, Routes: []ipc.RouteRef{testTopic, testWeb}}
+		s.DispatchReleaseResult(frame(t, resp), nil)
+		requireResult(t, calls[req.Target], false, ipc.FormatRelease(req.Target, resp))
+	}
+
+	// The answer to a canceled call is not the next one's.
+	ctx, cancel := context.WithCancel(context.Background())
+	canceled := output(ctx, "c3")
+	read(t, broker, &ipc.SetOutputRouteReq{})
+	cancel()
+	requireResult(t, canceled, true, "canceled")
+	next := output(context.Background(), "web")
+	answer("c3")
+	read(t, broker, &ipc.SetOutputRouteReq{})
+	requireResult(t, next, false, answer("web"))
+	if s.CurrentTopicName() != ipc.FormatRouteRef(testWeb) {
+		t.Fatalf("output = %q, want the web", s.CurrentTopicName())
+	}
+}
+
+func TestAnswerAfterTheLimitIsNotTheNextCallers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := attachedSession()
+		s.BrokerVersion.Store(ipc.ProtocolVersion)
+		s.RouteResultTimeout = time.Second
+		conn, broker := brokerPipe(t)
+		output := func(target string) <-chan *mcp.CallToolResult {
+			return start(func() *mcp.CallToolResult { return s.SetOutput(context.Background(), conn, target) })
+		}
+		first := output("c3")
+		read(t, broker, &ipc.SetOutputRouteReq{})
+		requireResult(t, first, true, mcptools.ErrRouteResultTimeout.Error())
+		next := output("web")
+		synctest.Wait()
+		s.DispatchSetOutputRouteResult(frame(t, ipc.SetOutputRouteResp{OK: true, Output: &testTopic}))
+		var req ipc.SetOutputRouteReq
+		if read(t, broker, &req); req.Target != "web" {
+			t.Fatalf("request = %+v, want the second one", req)
+		}
+		answer := ipc.SetOutputRouteResp{OK: true, Output: &testWeb}
+		s.DispatchSetOutputRouteResult(frame(t, answer))
+		requireResult(t, next, false, ipc.FormatSetOutputRoute(answer))
+	})
+}
+
+// The broker still answers what was asked before the detach.
+func TestAnswerFromBeforeADetachIsNotTheNextCallers(t *testing.T) {
+	s := attachedSession()
+	s.BrokerVersion.Store(ipc.ProtocolVersion)
+	conn, broker := brokerPipe(t)
+	output := func(ctx context.Context, target string) <-chan *mcp.CallToolResult {
+		done := start(func() *mcp.CallToolResult { return s.SetOutput(ctx, conn, target) })
+		read(t, broker, &ipc.SetOutputRouteReq{})
+		return done
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	first := output(ctx, "web")
+	cancel()
+	requireResult(t, first, true, "canceled")
+	detached := start(func() *mcp.CallToolResult {
+		return s.Detach(context.Background(), conn, ipc.ProtocolVersion, "", func() error { return s.ReleaseAll(conn, nil) })
+	})
+	read(t, broker, &ipc.ReleaseReq{})
+	requireResult(t, detached, false, "detached successfully")
+
+	second := output(context.Background(), "c3")
+	s.DispatchSetOutputRouteResult(frame(t, ipc.SetOutputRouteResp{OK: true, Output: &testWeb}))
+	if s.OutputRoute != nil {
+		t.Fatalf("output=%+v after a detach, want none", s.OutputRoute)
+	}
+	s.DispatchSetOutputRouteResult(frame(t, ipc.SetOutputRouteResp{Err: "no such held route"}))
+	requireResult(t, second, true, "no such held route")
 }

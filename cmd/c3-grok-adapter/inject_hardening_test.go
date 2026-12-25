@@ -562,8 +562,8 @@ func TestDrainPending_DeadlinePassedBeforeCtxDone(t *testing.T) {
 // transient error would otherwise retry FOREVER and wedge grokForwardLoop —
 // the SINGLE serial forward consumer — head-of-line-blocking ALL durable
 // Telegram delivery until adapter shutdown. The injectMaxTotalWait backstop
-// must make the loop RETURN the transient error (grokForwardLoop then latches
-// forwardBlocked; recoverable via fetch_queue) instead of hanging.
+// must make the loop RETURN the transient error (grokForwardLoop then notes
+// it; recoverable via fetch_queue) instead of hanging.
 func TestInjectWithRetry_BackstopBailsOnNeverClearingTransient(t *testing.T) {
 	oldBase, oldMax := injectRetryBaseWait, injectRetryMaxWait
 	oldBackstop := injectMaxTotalWait
@@ -587,7 +587,7 @@ func TestInjectWithRetry_BackstopBailsOnNeverClearingTransient(t *testing.T) {
 		t.Fatal("a never-clearing transient error must not report success")
 	}
 	if !isTransientInjectErr(err) || !strings.Contains(err.Error(), "turn in flight") {
-		t.Fatalf("must return the transient error itself (caller latches forwardBlocked), got %v", err)
+		t.Fatalf("must return the transient error itself (the caller notes it), got %v", err)
 	}
 	if elapsed >= 2*time.Second {
 		t.Fatalf("injectWithRetry returned after %v — the backstop must bound the retry loop, not hang", elapsed)

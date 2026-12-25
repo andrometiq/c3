@@ -166,7 +166,7 @@ func TestServerInfoAndTools(t *testing.T) {
 	wantTools := []string{
 		"attach", "detach", "output", "topics", "fetch_queue", "observe", "retranscribe",
 		"reply", "react", "edit_message", "poll", "stop_poll", "download_attachment",
-		"upload_link", "open_inbox",
+		"upload_link", "open_inbox", "take_handed",
 	}
 	for _, name := range wantTools {
 		if !got[name] {
@@ -198,6 +198,9 @@ func TestServerInfoAndTools(t *testing.T) {
 
 	var openInbox *mcp.Tool
 	for _, tool := range listResult.Tools {
+		if isForModel := containsStr(uiVisibility(tool), "model"); tool.Name == "take_handed" && isForModel {
+			t.Error("the model sees take_handed, which is the panel's")
+		}
 		if tool.Name == "open_inbox" {
 			openInbox = tool
 		}

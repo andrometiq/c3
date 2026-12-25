@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"runtime"
-	"strconv"
-	"strings"
 
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/peercred"
@@ -54,26 +51,4 @@ func agyRuntimeDir() (string, error) {
 // sockets: this user's, mode 0700, not a symlink.
 func privateSocketDir(dir string) (string, error) {
 	return broker.ValidateOrCreatePrivateDir(dir)
-}
-
-func ancestorPIDs(start int) []int {
-	out := make([]int, 0, 8)
-	pid := start
-	for i := 0; i < 32 && pid > 1; i++ {
-		out = append(out, pid)
-		ppid, err := parentPID(pid)
-		if err != nil || ppid <= 0 || ppid == pid {
-			break
-		}
-		pid = ppid
-	}
-	return out
-}
-
-func parentPID(pid int) (int, error) {
-	out, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return 0, err
-	}
-	return strconv.Atoi(strings.TrimSpace(string(out)))
 }

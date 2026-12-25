@@ -323,6 +323,8 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.handleWebCA(conn)
 		case ipc.OpFetchQueue:
 			b.handleFetchQueue(conn, stub, raw)
+		case ipc.OpFetchTake:
+			b.handleFetchTake(stub, raw)
 		case ipc.OpObserve:
 			b.handleObserve(conn, stub, raw)
 		case ipc.OpRetranscribe:

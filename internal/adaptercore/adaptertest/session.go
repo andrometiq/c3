@@ -33,8 +33,9 @@ func RunSession(t *testing.T, server *mcp.Server, s *adaptercore.Session, start 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	requests := make(chan json.RawMessage, 16)
 	answering := make(chan struct{})
-	go func() { defer close(answering); answer(ipc.NewConn(brokerSide), requests) }()
-	t.Cleanup(func() { cancel(); _ = adapterSide.Close(); _ = brokerSide.Close(); <-answering })
+	late := make(chan struct{})
+	go func() { defer close(answering); answer(ipc.NewConn(brokerSide), requests, late) }()
+	t.Cleanup(func() { cancel(); _ = adapterSide.Close(); _ = brokerSide.Close(); close(late); <-answering })
 	conn := ipc.NewConn(adapterSide)
 	s.PublishConn(conn)
 	s.OpenConn(conn)
@@ -109,6 +110,34 @@ func RunSession(t *testing.T, server *mcp.Server, s *adaptercore.Session, start 
 		t.Fatalf("fetch request=%+v, want the default limit", fetch)
 	}
 
+	var take ipc.FetchTakeMsg
+	if sent(&take); take.Op != ipc.OpFetchTake || len(take.Members) != 2 || take.Members[1] != (ipc.FetchReceiptMember{RecordID: "row 2", Revision: "as shown"}) {
+		t.Fatalf("take=%+v, want exactly the two messages that were shown", take)
+	}
+
+	// A call that is canceled before the messages came leaves them in the queue.
+	callCtx, cancelCall := context.WithCancel(ctx)
+	go func() {
+		_, _ = client.CallTool(callCtx, &mcp.CallToolParams{Name: "fetch_queue", Arguments: map[string]any{"limit": answeredLate}})
+	}()
+	sent(&fetch)
+	cancelCall()
+	for waiting := 1; waiting > 0; time.Sleep(time.Millisecond) {
+		if ctx.Err() != nil {
+			t.Fatal("the canceled fetch still waits")
+		}
+		s.FetchMu.Lock()
+		waiting = len(s.Fetches)
+		s.FetchMu.Unlock()
+	}
+	late <- struct{}{}
+	call("fetch_queue", nil)
+	var next ipc.FetchQueueReq
+	if sent(&next); next.Op != ipc.OpFetchQueue || next.Ack || !next.Identities {
+		t.Fatalf("after a canceled fetch came %+v, want the next fetch and no take", next)
+	}
+	sent(&take)
+
 	expect(call("detach", map[string]any{"target": "web"}), "web")
 	var release ipc.ReleaseReq
 	if sent(&release); release.Op != ipc.OpRelease || release.Target != "web" {
@@ -118,6 +147,7 @@ func RunSession(t *testing.T, server *mcp.Server, s *adaptercore.Session, start 
 		t.Fatalf("one held route still tags messages with their origin:\n%s", text)
 	}
 	sent(&fetch)
+	sent(&take)
 
 	s.BrokerVersion.Store(int64(ipc.CompatibleProtocolMax + 1))
 	if text, failed := callTool(t, ctx, client, "detach", nil); !failed || !strings.Contains(text, "compatibility window") {
@@ -181,8 +211,11 @@ func callTool(t *testing.T, ctx context.Context, client *mcp.ClientSession, name
 	return strings.Join(texts, "\n"), result.IsError
 }
 
+// answeredLate is the limit of a fetch that the broker answers only once it may.
+const answeredLate = 7
+
 // answer plays the broker and passes on each tool's request; a session's identity recovery finds nothing.
-func answer(conn *ipc.Conn, requests chan<- json.RawMessage) {
+func answer(conn *ipc.Conn, requests chan<- json.RawMessage, late <-chan struct{}) {
 	for {
 		raw, err := conn.ReadFrame()
 		if err != nil {
@@ -216,7 +249,14 @@ func answer(conn *ipc.Conn, requests chan<- json.RawMessage) {
 			reply = ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: req.ID, Remaining: 2, Messages: []c3types.Inbound{
 				{Channel: web.Channel, ChatID: web.ChatID, MessageID: 1, Text: "from the web"},
 				{Channel: topic.Channel, ChatID: topic.ChatID, TopicID: topic.TopicID, MessageID: 2, Text: "from the topic"},
-			}}
+			}, Members: []ipc.FetchReceiptMember{{RecordID: "row 1", Revision: "as shown"}, {RecordID: "row 2", Revision: "as shown"}}}
+			if req.Limit == answeredLate {
+				requests <- append(json.RawMessage(nil), raw...)
+				<-late
+				_ = conn.WriteJSON(reply)
+				continue
+			}
+		case ipc.OpFetchTake:
 		case ipc.OpRelease:
 			var req ipc.ReleaseReq
 			_ = json.Unmarshal(raw, &req)

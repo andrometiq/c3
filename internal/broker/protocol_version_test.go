@@ -205,20 +205,26 @@ func TestProtocolMismatch_RefusesDestructiveAndOwnershipChangingOps(t *testing.T
 		t.Fatalf("safe fetch_queue(ack=false) was not served on mismatched connection: %+v", peek)
 	}
 
-	// Destructive fetch is refused before the worker can consume.
-	if err := peer.WriteJSON(ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: "drain", Limit: 1, Ack: true}); err != nil {
-		t.Fatal(err)
-	}
-	raw, err = peer.ReadFrame()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var drain ipc.FetchQueueResp
-	if err := json.Unmarshal(raw, &drain); err != nil {
-		t.Fatal(err)
-	}
-	if drain.Err == "" {
-		t.Fatalf("fetch_queue(ack=true) executed under incompatible protocol v%d", peerVersion)
+	// Destructive fetch is refused before the worker can consume, in one step or in two.
+	for _, req := range []any{
+		ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: "drain", Limit: 1, Ack: true},
+		ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: "look", Limit: 1, Identities: true},
+		ipc.FetchTakeMsg{Op: ipc.OpFetchTake, Members: []ipc.FetchReceiptMember{{RecordID: "row"}}},
+	} {
+		if err := peer.WriteJSON(req); err != nil {
+			t.Fatal(err)
+		}
+		raw, err = peer.ReadFrame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var drain ipc.FetchQueueResp
+		if err := json.Unmarshal(raw, &drain); err != nil {
+			t.Fatal(err)
+		}
+		if drain.Err == "" {
+			t.Fatalf("%+v executed under incompatible protocol v%d", req, peerVersion)
+		}
 	}
 	if n, _ := b.Queue.Pending(qrk); n != 1 {
 		t.Fatalf("incompatible destructive fetch consumed the queue; pending=%d, want 1", n)

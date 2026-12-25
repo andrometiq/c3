@@ -14,12 +14,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/proctree"
 )
@@ -680,7 +682,6 @@ func (a *adapter) applyPushRegistration(ctx context.Context, req pushRegisterReq
 		agentAPIExe:    exe,
 	}
 	a.pushMu.Unlock()
-	a.pushBlocked.Store(false)
 	a.registerNudgePending.Store(false)
 	if switched {
 		a.beginConversationSwitch(convID)
@@ -760,9 +761,6 @@ func (a *adapter) enqueueInboundPush(conn *ipc.Conn, msg ipc.InboundMsg) {
 	select {
 	case a.pushCh <- pushRequest{conn: conn, msg: msg}:
 	default:
-		// Queue saturated: latch blocked so later messages cannot ack past this
-		// dropped line in the broker's FIFO durable queue.
-		a.pushBlocked.Store(true)
 		log.Printf("agy: push queue full — dropped kind=%s message_id=%d (stays queued for fetch_queue) CONTENT: %s",
 			inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, adaptercore.InboundContentSummary(&msg.Inbound))
 	}
@@ -774,9 +772,39 @@ func (a *adapter) pushLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case req := <-a.pushCh:
+			if a.wasTaken(req.msg.RecordIDs) {
+				log.Printf("agy: push skipped message_id=%d: fetch_queue took it", req.msg.Inbound.MessageID)
+				continue
+			}
 			a.deliverPushRequest(ctx, req)
 		}
 	}
+}
+
+// onTaken keeps the messages that a fetch takes from being pushed as well.
+func (a *adapter) onTaken(recordIDs []string, _ int) {
+	a.takenMu.Lock()
+	defer a.takenMu.Unlock()
+	if len(a.pushCh) == 0 {
+		return
+	}
+	if a.taken == nil {
+		a.taken = map[string]bool{}
+	}
+	for _, id := range recordIDs {
+		a.taken[id] = true
+	}
+}
+
+// wasTaken reports whether a fetch took any of a push's messages; the others stay queued.
+func (a *adapter) wasTaken(recordIDs []string) bool {
+	a.takenMu.Lock()
+	defer a.takenMu.Unlock()
+	taken := slices.ContainsFunc(recordIDs, func(id string) bool { return a.taken[id] })
+	if len(a.pushCh) == 0 {
+		a.taken = nil
+	}
+	return taken
 }
 
 // discardForeignPushEndpoint clears a.push if its lsAddress is positively
@@ -1124,7 +1152,6 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 	via, err := a.deliverTextWithHook(ctx, ep, text, req.msg.Inbound.MessageID, uiPopWaitTimeout)
 	if err != nil {
 		a.recordLiveReceiptOutcome("", receiptObservation{}, false)
-		a.pushBlocked.Store(true)
 		log.Printf("agy: push FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — CONTENT: %s",
 			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, err, adaptercore.InboundContentSummary(&req.msg.Inbound))
 		return
@@ -1133,7 +1160,6 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 	receiptStatus, shown, obs, expired := observeReceiptOutcome(ctx, via, tpath, preOffset, hadTranscript, marker, hookReceiptWait, &a.liveScanMu)
 	a.recordLiveReceiptOutcome(via, obs, expired)
 	if !shown {
-		a.pushBlocked.Store(true)
 		log.Printf("agy: push NOT SHOWN kind=%s message_id=%d: the hook wrote it but agy recorded no such step — NOT acked, stays queued — CONTENT: %s",
 			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, adaptercore.InboundContentSummary(&req.msg.Inbound))
 		return
@@ -1142,11 +1168,6 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 		inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, req.msg.Covered, req.msg.Pending, ep.conversationID, via, receiptStatus)
 
 	if req.msg.Inbound.IsEvent() || req.msg.Covered < 1 {
-		return
-	}
-	if a.pushBlocked.Load() {
-		log.Printf("agy: push ack suppressed (queue blocked by earlier failure) message_id=%d — call fetch_queue to clear",
-			req.msg.Inbound.MessageID)
 		return
 	}
 	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
@@ -1386,7 +1407,7 @@ func discoverPushSocketForRegister() (string, int, error) {
 	}
 	// Only this process's own agy (an ancestor) names the socket to use. Never
 	// pick another live socket: it belongs to another agy session.
-	for _, pid := range ancestorPIDs(os.Getpid()) {
+	for _, pid := range hostid.PlatformProcReaders().Ancestors(os.Getpid()) {
 		cand := filepath.Join(dir, fmt.Sprintf("agy-push-%d.sock", pid))
 		if _, err := os.Lstat(cand); err != nil {
 			continue

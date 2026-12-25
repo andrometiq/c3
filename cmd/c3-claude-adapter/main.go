@@ -1467,69 +1467,12 @@ func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	target, _ := args["target"].(string)
-	conn := a.CurrentConn()
-	if conn == nil {
-		return adaptercore.ErrorResult("broker not connected"), nil
-	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
-		return adaptercore.ErrorResult("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
-	}
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["set_output_route_result"] = ch
-	a.PendingMu.Unlock()
-	if err := conn.WriteJSON(ipc.SetOutputRouteReq{Op: ipc.OpSetOutputRoute, Target: target}); err != nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "set_output_route_result")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-	res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
-		return a.AbandonPending("set_output_route_result", ch)
-	})
-	if waitErr != nil {
-		if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
-			return adaptercore.ErrorResult(waitErr.Error()), nil
-		}
-		return adaptercore.ErrorResult("canceled"), nil
-	}
-	if res.Error != nil {
-		return adaptercore.ErrorResult(res.Error.Message), nil
-	}
-	resp, _ := res.Result["_set_output"].(ipc.SetOutputRouteResp)
-	if resp.Err != "" {
-		return adaptercore.ErrorResult(resp.Err), nil
-	}
-	return adaptercore.TextResult(ipc.FormatSetOutputRoute(resp)), nil
+	return a.SetOutput(ctx, a.CurrentConn(), target), nil
 }
 
 // toolTopics implements the `topics` tool.
 func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["topics_list"] = ch
-	a.PendingMu.Unlock()
-
-	conn := a.CurrentConn()
-	if conn == nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "topics_list")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker reconnecting — retry topics in a moment"), nil
-	}
-	if err := conn.WriteJSON(ipc.ListTopicsReq{Op: ipc.OpListTopics}); err != nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "topics_list")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-	select {
-	case <-ctx.Done():
-		return adaptercore.ErrorResult("canceled"), nil
-	case res := <-ch:
-		list, _ := res.Result["_topics_list"].(ipc.TopicsListMsg)
-		return adaptercore.TextResult(ipc.FormatTopics(&list)), nil
-	}
+	return a.Topics(ctx, a.CurrentConn()), nil
 }
 
 // toolForward returns a ToolHandler that forwards the named tool call to
@@ -1572,31 +1515,11 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 	if a.fetchReceiptAccepted() {
 		return a.toolAttemptFetch(ctx, req, fq)
 	}
-
-	ch := make(chan ipc.FetchQueueResp, 1)
-	a.FetchMu.Lock()
-	a.Fetches[fq.ID] = ch
-	a.FetchMu.Unlock()
-	defer func() { a.FetchMu.Lock(); delete(a.Fetches, fq.ID); a.FetchMu.Unlock() }()
-
-	conn := a.CurrentConn()
-	if conn == nil {
-		return adaptercore.ErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
+	resp, err := a.Fetch(ctx, a.CurrentConn(), fq)
+	if err != nil {
+		return adaptercore.ErrorResult(err.Error()), nil
 	}
-	if err := conn.WriteJSONContext(ctx, fq); err != nil {
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-	select {
-	case <-ctx.Done():
-		return adaptercore.ErrorResult("canceled"), nil
-	case <-time.After(120 * time.Second):
-		return adaptercore.ErrorResult("fetch_queue timeout"), nil
-	case resp := <-ch:
-		if resp.Err != "" {
-			return adaptercore.ErrorResult(resp.Err), nil
-		}
-		return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
-	}
+	return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
 }
 
 // toolRetranscribe forwards a retranscribe request and returns the transcript.

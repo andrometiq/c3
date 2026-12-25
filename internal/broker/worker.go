@@ -112,6 +112,9 @@ type FetchJob struct {
 	All   bool
 	Ack   bool
 	Mode  string
+	// Identities and Take: see fetch_take.go.
+	Identities bool
+	Take       []ipc.FetchReceiptMember
 	// Owner is the session authorized to consume this route. It is set by
 	// fetch_queue; internal read-only fetches leave it nil. The worker re-checks
 	// the authoritative holder and per-route confirmation immediately around the
@@ -1898,11 +1901,11 @@ const oversizeNoticeText = "⚠️ [C3] This message could not be delivered: its
 func oversizeNotice(in c3types.Inbound, encoded int, retainedAt string, movedAside bool) c3types.Inbound {
 	where := "The original is still queued; this notice does not contain its content."
 	if movedAside {
-		where = "It has been moved out of the queue so the messages behind it could be delivered."
+		where = "It leaves the queue together with this notice (a peek leaves both), so that the messages behind it can be delivered."
 		if retainedAt != "" {
-			where += fmt.Sprintf(" The full original is retained under %s for %d days.", retainedAt, int(queue.TrashTTL/(24*time.Hour)))
+			where += fmt.Sprintf(" The full original is then retained under %s for %d days.", retainedAt, int(queue.TrashTTL/(24*time.Hour)))
 		} else {
-			where += " Queue retention is DISABLED on this broker, so no copy was kept."
+			where += " Queue retention is DISABLED on this broker, so no copy is kept then."
 		}
 	}
 	att := ""
@@ -1987,6 +1990,10 @@ func (w *RouteWorker) notifyOversizeSetAside(n int) {
 }
 
 func (w *RouteWorker) handleFetch(ctx context.Context, job *FetchJob) {
+	if job != nil && job.Take != nil {
+		w.handleFetchTake(job)
+		return
+	}
 	if job == nil || job.ResultCh == nil {
 		return
 	}
@@ -2018,6 +2025,10 @@ func (w *RouteWorker) handleFetch(ctx context.Context, job *FetchJob) {
 	}
 	if !job.Ack && job.Owner.intakeMetadataActive() {
 		w.handleIntakePeek(job)
+		return
+	}
+	if !job.Ack && job.Identities && !job.Owner.acceptsDeliveryMode("fetch_receipt") {
+		job.ResultCh <- w.fetchWithIdentities(job)
 		return
 	}
 	qrk := queueRouteKey(w.key)

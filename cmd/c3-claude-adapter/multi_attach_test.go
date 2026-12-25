@@ -244,19 +244,17 @@ func TestOutputToolSilentBrokerTimesOut(t *testing.T) {
 	if err := <-requestRead; err != nil {
 		t.Fatalf("broker did not receive set_output_route request: %v", err)
 	}
-	a.PendingMu.Lock()
-	_, leaked := a.Pending["set_output_route_result"]
-	a.PendingMu.Unlock()
-	if leaked {
-		t.Fatal("set_output_route_result pending entry leaked after timeout")
+	if a.OutputRoute == nil || a.OutputRoute.Channel != "web" {
+		t.Fatalf("timeout changed output state: %+v", a.OutputRoute)
 	}
+	// The broker did switch: a late answer is followed.
 	lateRaw, err := json.Marshal(ipc.SetOutputRouteResp{Op: ipc.OpSetOutputRouteResult, OK: true, Output: &telegram})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.DispatchSetOutputRouteResult(lateRaw)
-	if a.OutputRoute == nil || a.OutputRoute.Channel != "web" {
-		t.Fatalf("timeout or late result changed output state: %+v", a.OutputRoute)
+	if a.OutputRoute == nil || a.OutputRoute.Channel != "telegram" {
+		t.Fatalf("late result left output state at %+v", a.OutputRoute)
 	}
 }
 

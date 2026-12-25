@@ -68,9 +68,20 @@ type Session struct {
 	PendingMu sync.Mutex
 	Pending   map[string]chan ipc.ToolResultMsg
 
+	// turns lets one request at a time out for an answer that names no request, by
+	// its op: with two on their way, each caller could get the other's answer. A
+	// fetch that takes has one too: a second would get the same messages.
+	turns map[string]chan struct{}
+	// void counts, by the same op, the answers still to come from before every route
+	// was released: they are nobody's, and what they say of the routes is over.
+	void map[string]int
+
 	// FetchMu guards Fetches: the callers waiting for fetched messages, by id.
 	FetchMu sync.Mutex
 	Fetches map[string]chan ipc.FetchQueueResp
+	// OnTaken, if set, is told the record ids that a fetch takes and how many
+	// messages wait after them, before its caller gets the messages.
+	OnTaken func(recordIDs []string, remaining int)
 
 	// RetranscribeMu guards Retranscribes: the callers waiting for a transcript, by id.
 	RetranscribeMu sync.Mutex
@@ -109,6 +120,8 @@ func NewSession(name string) Session {
 	return Session{
 		Name:             name,
 		Pending:          map[string]chan ipc.ToolResultMsg{},
+		turns:            map[string]chan struct{}{},
+		void:             map[string]int{},
 		Fetches:          map[string]chan ipc.FetchQueueResp{},
 		Retranscribes:    map[string]chan ipc.RetranscribeResp{},
 		AskRegistrations: map[string]chan ipc.AskRegisteredMsg{},
@@ -235,6 +248,31 @@ func (s *Session) takePending(key string) (chan ipc.ToolResultMsg, bool) {
 	return ch, ok
 }
 
+// voidPending takes the caller waiting for key, whose answer is then nobody's.
+func (s *Session) voidPending(key string) (chan ipc.ToolResultMsg, bool) {
+	s.PendingMu.Lock()
+	defer s.PendingMu.Unlock()
+	ch, ok := s.Pending[key]
+	if ok {
+		delete(s.Pending, key)
+		s.void[key]++
+	}
+	return ch, ok
+}
+
+// takeAnswered returns the caller that the next answer for key is for, if any.
+func (s *Session) takeAnswered(key string) (chan ipc.ToolResultMsg, bool) {
+	s.PendingMu.Lock()
+	defer s.PendingMu.Unlock()
+	if s.void[key] > 0 {
+		s.void[key]--
+		return nil, false
+	}
+	ch, ok := s.Pending[key]
+	delete(s.Pending, key)
+	return ch, ok
+}
+
 // AbandonPending removes the caller's own entry and reports whether it won the
 // race with the answer; one that won is in ch, or on its way there. A caller that
 // expect replaced has its answer too.
@@ -258,7 +296,7 @@ func (s *Session) FailPendingRouteResults(message string) {
 		message = "broker error"
 	}
 	for _, op := range []ipc.Op{ipc.OpReleaseResult, ipc.OpSetOutputRouteResult} {
-		if ch, ok := s.takePending(string(op)); ok {
+		if ch, ok := s.takeAnswered(string(op)); ok {
 			ch <- ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Code: -32000, Message: message}}
 		}
 	}
@@ -278,6 +316,7 @@ func (s *Session) WakePendingWithErr(msg string) {
 	s.PendingMu.Lock()
 	pending := s.Pending
 	s.Pending = map[string]chan ipc.ToolResultMsg{}
+	clear(s.void)
 	s.PendingMu.Unlock()
 	if ch, ok := pending["attached"]; ok {
 		delete(pending, "attached")
@@ -370,7 +409,7 @@ func (s *Session) DispatchReleaseResult(raw []byte, holdLocked func(ipc.ReleaseR
 	}
 	s.RouteMu.Lock()
 	defer s.RouteMu.Unlock()
-	ch, ok := s.takePending("release_result")
+	ch, ok := s.takeAnswered("release_result")
 	if !ok {
 		return
 	}
@@ -387,7 +426,7 @@ func (s *Session) DispatchReleaseResult(raw []byte, holdLocked func(ipc.ReleaseR
 }
 
 // DispatchSetOutputRouteResult hands the answer to a changed output route to
-// its caller. An answer that came too late changes nothing.
+// its caller. One that comes after its caller left still says where replies go.
 func (s *Session) DispatchSetOutputRouteResult(raw []byte) {
 	var resp ipc.SetOutputRouteResp
 	if err := json.Unmarshal(raw, &resp); err != nil {
@@ -395,7 +434,7 @@ func (s *Session) DispatchSetOutputRouteResult(raw []byte) {
 	}
 	s.RouteMu.Lock()
 	defer s.RouteMu.Unlock()
-	ch, ok := s.takePending("set_output_route_result")
+	ch, ok := s.takeAnswered("set_output_route_result")
 	if !ok {
 		return
 	}

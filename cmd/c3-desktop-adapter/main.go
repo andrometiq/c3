@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -210,6 +211,12 @@ type adapter struct {
 
 	obmu      sync.Mutex
 	obPending map[string]chan ipc.ObserveResp
+
+	// The text of the last peek, and what it showed: the panel hands that text to
+	// Claude and then has those messages taken (takeHanded).
+	peekMu   sync.Mutex
+	peekText string
+	peeked   ipc.FetchQueueResp
 
 	runCtx context.Context
 
@@ -476,29 +483,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 }
 
 func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["topics_list"] = ch
-	a.PendingMu.Unlock()
-	defer func() {
-		a.PendingMu.Lock()
-		delete(a.Pending, "topics_list")
-		a.PendingMu.Unlock()
-	}()
-	conn := a.CurrentConn()
-	if conn == nil {
-		return a.ToolError("broker reconnecting — retry topics in a moment"), nil
-	}
-	if err := conn.WriteJSON(ipc.ListTopicsReq{Op: ipc.OpListTopics}); err != nil {
-		return a.ToolError("broker write: " + err.Error()), nil
-	}
-	select {
-	case <-ctx.Done():
-		return a.ToolError("canceled"), nil
-	case res := <-ch:
-		list, _ := res.Result["_topics_list"].(ipc.TopicsListMsg)
-		return adaptercore.TextResult(ipc.FormatTopics(&list)), nil
-	}
+	return a.Topics(ctx, a.CurrentConn()), nil
 }
 
 func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -527,40 +512,7 @@ func (a *adapter) toolSetOutput(ctx context.Context, call *mcp.CallToolRequest) 
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	target, _ := args["target"].(string)
-	conn := a.CurrentConn()
-	if conn == nil {
-		return a.ToolError("broker reconnecting — retry output in a moment"), nil
-	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
-		return a.ToolError("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
-	}
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["set_output_route_result"] = ch
-	a.PendingMu.Unlock()
-	if err := conn.WriteJSON(ipc.SetOutputRouteReq{Op: ipc.OpSetOutputRoute, Target: target}); err != nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "set_output_route_result")
-		a.PendingMu.Unlock()
-		return a.ToolError("broker write: " + err.Error()), nil
-	}
-	res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
-		return a.AbandonPending("set_output_route_result", ch)
-	})
-	if waitErr != nil {
-		if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
-			return a.ToolError(waitErr.Error()), nil
-		}
-		return a.ToolError("canceled"), nil
-	}
-	if res.Error != nil {
-		return a.ToolError(res.Error.Message), nil
-	}
-	resp, _ := res.Result["_set_output"].(ipc.SetOutputRouteResp)
-	if resp.Err != "" {
-		return a.ToolError(resp.Err), nil
-	}
-	return adaptercore.TextResult(ipc.FormatSetOutputRoute(resp)), nil
+	return a.SetOutput(ctx, a.CurrentConn(), target), nil
 }
 
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -588,46 +540,24 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 // isErr distinguishes a broker/transport failure (surface as an error) from a
 // successful fetch (which may legitimately be "queue is empty").
 func (a *adapter) doFetchQueue(ctx context.Context, ack bool, limit int, all bool, channel string) (text string, isErr bool) {
-	fq := ipc.FetchQueueReq{
-		Op:      ipc.OpFetchQueue,
-		ID:      strconv.FormatUint(a.NextID.Add(1), 10),
-		Channel: channel,
-		Ack:     ack,
-		Limit:   limit,
-		All:     all,
+	resp, err := a.Fetch(ctx, a.CurrentConn(), ipc.FetchQueueReq{Channel: channel, Ack: ack, Limit: limit, All: all, Identities: !ack})
+	if err != nil {
+		return err.Error(), true
 	}
-
-	ch := make(chan ipc.FetchQueueResp, 1)
-	a.FetchMu.Lock()
-	a.Fetches[fq.ID] = ch
-	a.FetchMu.Unlock()
-	defer func() { a.FetchMu.Lock(); delete(a.Fetches, fq.ID); a.FetchMu.Unlock() }()
-
-	conn := a.CurrentConn()
-	if conn == nil {
-		return "broker reconnecting — retry in a moment", true
+	// Disambiguate "attached, nothing queued" from "not attached to
+	// anything": the broker returns an empty queue for BOTH, so a bare
+	// "queue is empty" misleads. When this session holds no topic, say so
+	// and point at attach.
+	if len(resp.Messages) == 0 && a.CurrentTopicName() == "" {
+		return "⟦c3 not-attached⟧ This session isn't attached to any topic, so there's nowhere to look — an empty result here means \"not attached\", not \"no new mail\". Call `attach` (no args) to pick a topic this session used before.", false
 	}
-	if err := conn.WriteJSON(fq); err != nil {
-		return "broker write: " + err.Error(), true
+	text = adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)
+	if !ack {
+		a.peekMu.Lock()
+		a.peekText, a.peeked = text, resp
+		a.peekMu.Unlock()
 	}
-	select {
-	case <-ctx.Done():
-		return "canceled", true
-	case <-time.After(120 * time.Second):
-		return "fetch_queue timeout", true
-	case resp := <-ch:
-		if resp.Err != "" {
-			return resp.Err, true
-		}
-		// Disambiguate "attached, nothing queued" from "not attached to
-		// anything": the broker returns an empty queue for BOTH, so a bare
-		// "queue is empty" misleads. When this session holds no topic, say so
-		// and point at attach.
-		if len(resp.Messages) == 0 && a.CurrentTopicName() == "" {
-			return "⟦c3 not-attached⟧ This session isn't attached to any topic, so there's nowhere to look — an empty result here means \"not attached\", not \"no new mail\". Call `attach` (no args) to pick a topic this session used before.", false
-		}
-		return adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag), false
-	}
+	return text, false
 }
 
 // toolObserve peeks a topic's inbox READ-ONLY without claiming it — the panel's
@@ -859,6 +789,19 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 				Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}},
 			},
 			handler: a.toolFetchQueue,
+		},
+		{
+			tool: &mcp.Tool{
+				Name:        "take_handed",
+				Description: "For the C3 Inbox panel: take from the queue the messages it just handed to Claude.",
+				InputSchema: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"text": map[string]any{"type": "string"}},
+					"required":   []string{"text"},
+				},
+				Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"app"}}}, // the model must not see it
+			},
+			handler: a.toolTakeHanded,
 		},
 		{
 			tool: &mcp.Tool{
@@ -1134,6 +1077,57 @@ func renderQueuedInbound(in *c3types.Inbound) string {
 	return b.String()
 }
 
+func (a *adapter) toolTakeHanded(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
+	if err != nil {
+		return nil, fmt.Errorf("invalid params: %w", err)
+	}
+	text, _ := args["text"].(string)
+	changed, err := a.takeHanded(ctx, text)
+	switch {
+	case err != nil:
+		return a.ToolError(err.Error()), nil
+	case changed > 0:
+		return adaptercore.TextResult(fmt.Sprintf("%d of the handed messages changed meanwhile (a voice note got its words, say): not taken as handed, shown again as now.", changed)), nil
+	}
+	return adaptercore.TextResult(""), nil
+}
+
+// takeHanded takes exactly the messages of the last peek, once its text was handed
+// to Claude, and returns how many stay because they changed since.
+func (a *adapter) takeHanded(ctx context.Context, text string) (changed int, err error) {
+	a.peekMu.Lock()
+	shown, isLast := a.peeked, a.peekText == text
+	a.peekMu.Unlock()
+	if !isLast || len(shown.Messages) == 0 {
+		return 0, errors.New("the queue was read again since, so nothing was taken")
+	}
+	conn := a.CurrentConn()
+	if len(shown.Members) == 0 { // it could only take by count, and so what came since
+		return 0, errors.New("the running broker is older than this adapter, so nothing was taken; restart it")
+	}
+	if err := a.Take(conn, shown.Members); err != nil {
+		return 0, err
+	}
+	// Nothing answers a take, but the next look comes after it.
+	now, err := a.Fetch(ctx, conn, ipc.FetchQueueReq{All: true, Identities: true})
+	if err != nil {
+		return 0, fmt.Errorf("can't tell whether they were taken: %w", err)
+	}
+	stayed := 0
+	for _, member := range now.Members {
+		if slices.Contains(shown.Members, member) {
+			stayed++
+		} else if slices.ContainsFunc(shown.Members, func(was ipc.FetchReceiptMember) bool { return was.RecordID == member.RecordID }) {
+			changed++
+		}
+	}
+	if stayed > 0 {
+		return changed, fmt.Errorf("%d of the %d handed messages stayed", stayed+changed, len(shown.Members))
+	}
+	return changed, nil
+}
+
 // --- MCP Apps: minimal "C3 Inbox" inline panel -----------------------------
 //
 // SEP-1865 (MCP Apps, spec 2026-01-26 in modelcontextprotocol/ext-apps). The
@@ -1195,11 +1189,12 @@ func (a *adapter) toolOpenInbox(_ context.Context, _ *mcp.CallToolRequest) (*mcp
 //   - tools/call { name:"attach", arguments:{name[,steal|create]} } ONLY on an
 //     explicit "Take over" — the sole action that claims/steals; the mode follows
 //     the observed owner state (apps.mdx:399-401 gates app-callable tools).
-//   - tools/call { name:"fetch_queue", arguments:{ack:false→peek, ack:true→drain} }
-//     for "Hand to Claude" / Auto — owner-only (a non-owner can't consume), so
-//     these appear only once Desktop owns the topic.
+//   - tools/call { name:"fetch_queue", arguments:{ack:false} } to peek, then
+//     { name:"take_handed" } for what that showed, for "Hand to Claude" / Auto —
+//     owner-only (a non-owner can't consume), so these appear only once Desktop
+//     owns the topic.
 //   - ui/message { role:"user", content:[{type:"text", text}] } to hand the
-//     drained messages to Claude and start a turn (apps.mdx:998-1034; the host
+//     peeked messages to Claude and start a turn (apps.mdx:998-1034; the host
 //     MAY prompt for consent). content is a ContentBlock ARRAY per SEP-1865
 //     (spec.types.ts McpUiMessageRequest) — Claude Desktop rejects the
 //     single-object shape as invalid params, and its result may carry isError
@@ -1536,7 +1531,8 @@ const inboxHTML = `<!DOCTYPE html>
 
   // handToClaude hands the waiting messages to Claude (ui/message) and only THEN
   // consumes them. Ordering is deliberate and load-bearing: PEEK (ack:false, no
-  // consume) → ui/message → DRAIN (ack:true) only after the host accepts. A failed
+  // consume) → ui/message → TAKE exactly what was handed, only after the host
+  // accepts; what came meanwhile stays queued. A failed
   // hand therefore never drops messages from the durable queue — they stay queued
   // and re-appear on the next peek (C3's whole contract is a no-loss queue).
   //
@@ -1574,8 +1570,19 @@ const inboxHTML = `<!DOCTYPE html>
         if (result && result.isError) { handFailed(isAuto, "host busy (a draft may be waiting — press Enter to send it)"); return; }
         autoFailStreak = 0;
         elStatus.textContent = "📤 handed to Claude — press Enter in the composer to send · " + new Date().toLocaleTimeString();
-        // Accepted → consume so it won't re-hand or re-show. Best-effort.
-        return request("tools/call", { name: "fetch_queue", arguments: { ack: true } }).then(function () {}, function () {});
+        // Accepted → consume so it won't re-hand or re-show. While that fails, Auto
+        // would hand the same messages over in every cycle.
+        return request("tools/call", { name: "take_handed", arguments: { text: text } }).then(function (result) {
+          var left = extractText(result);
+          if (result && result.isError) { throw new Error(left); }
+          elAttachHint.textContent = left;
+          elAttachHint.hidden = !left;
+        }).catch(function (err) {
+          elAuto.checked = false;
+          updateControls();
+          elAttachHint.textContent = "Handed to Claude, but still in the queue (" + (err && err.message ? err.message : "error") + "). Handing again repeats these messages; Auto-forward is off.";
+          elAttachHint.hidden = false;
+        });
       }, function (err) {
         // Rejected/failed → leave queued; back off Auto (don't disarm). The reject
         // reason is surfaced so a genuine problem isn't mute (2026-07-17).

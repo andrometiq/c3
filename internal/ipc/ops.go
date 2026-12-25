@@ -33,6 +33,7 @@ const (
 	OpGuest           Op = "guest"
 	OpListSessions    Op = "list_sessions"
 	OpFetchQueue      Op = "fetch_queue"
+	OpFetchTake       Op = "fetch_take"
 	// OpObserve asks the broker to PEEK a topic's durable queue READ-ONLY,
 	// resolving the topic by name/target/topic_id WITHOUT claiming it and
 	// WITHOUT mutating any route. It is the no-loss-safe, no-steal counterpart

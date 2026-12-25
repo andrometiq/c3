@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strconv"
-	"strings"
+	"slices"
 
 	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/peercred"
 )
 
@@ -68,9 +68,10 @@ func verifyPushServer(conn net.Conn, owner int) error {
 	if pid <= 1 {
 		return fmt.Errorf("listener pid %d unknown", pid)
 	}
-	ppid, err := parentPID(pid)
-	if err != nil {
-		return fmt.Errorf("listener pid %d: %w", pid, err)
+	readers := hostid.PlatformProcReaders()
+	ppid, ok := readers.PPID(pid)
+	if !ok {
+		return fmt.Errorf("listener pid %d: its parent can't be read", pid)
 	}
 	if owner > 0 {
 		if ppid != owner {
@@ -78,10 +79,8 @@ func verifyPushServer(conn net.Conn, owner int) error {
 		}
 		return nil
 	}
-	for _, ancestor := range ancestorPIDs(os.Getpid()) {
-		if ancestor == ppid {
-			return nil
-		}
+	if slices.Contains(readers.Ancestors(os.Getpid()), ppid) {
+		return nil
 	}
 	return fmt.Errorf("listener pid %d was not started by an ancestor of this process (its parent is %d)", pid, ppid)
 }
@@ -128,20 +127,10 @@ func peerInOwnAgy(pid int) error {
 	return nil
 }
 
-// processDescendsFrom walks pid's parents (procfs) looking for ancestor. An
+// processDescendsFrom walks pid's parents looking for ancestor. An
 // unreadable link ends the walk with false: unknown ancestry is never trusted.
 func processDescendsFrom(pid, ancestor int) bool {
-	for i := 0; i < 64 && pid > 1; i++ {
-		ppid, err := parentPID(pid)
-		if err != nil || ppid <= 0 || ppid == pid {
-			return false
-		}
-		if ppid == ancestor {
-			return true
-		}
-		pid = ppid
-	}
-	return false
+	return pid != ancestor && slices.Contains(hostid.PlatformProcReaders().Ancestors(pid), ancestor)
 }
 
 func agyRuntimeDir() (string, error) {
@@ -163,35 +152,4 @@ func agyRuntimeDir() (string, error) {
 // sockets: this user's, mode 0700, not a symlink.
 func privateSocketDir(dir string) (string, error) {
 	return broker.ValidateOrCreatePrivateDir(dir)
-}
-
-func ancestorPIDs(start int) []int {
-	out := make([]int, 0, 8)
-	pid := start
-	for i := 0; i < 32 && pid > 1; i++ {
-		out = append(out, pid)
-		ppid, err := parentPID(pid)
-		if err != nil || ppid <= 0 || ppid == pid {
-			break
-		}
-		pid = ppid
-	}
-	return out
-}
-
-func parentPID(pid int) (int, error) {
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, err
-	}
-	s := string(b)
-	rparen := strings.LastIndex(s, ")")
-	if rparen < 0 || rparen+2 >= len(s) {
-		return 0, fmt.Errorf("parse /proc/%d/stat", pid)
-	}
-	fields := strings.Fields(s[rparen+2:])
-	if len(fields) < 2 {
-		return 0, fmt.Errorf("short /proc/%d/stat", pid)
-	}
-	return strconv.Atoi(fields[1])
 }

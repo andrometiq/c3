@@ -226,7 +226,7 @@ Grok’s leader model is **one shared agent process** + N TUI clients:
 | **Clean leave** | Exits (including signals) keep the claim so the session can resume; the broker's conn-drop + PID-liveness reaping handles dead holders. Only the explicit `detach` tool sends `OpRelease`. (An earlier OpRelease-on-exit tombstoned the session attachment and broke resume — removed.) |
 | **Host setup** | `c3-broker install-grok` → `use_leader=true` + pin `c3-grok-adapter` + print plugin steps. |
 | **SessionStart hook** | Grok-aware `session-hook` (`C3_GROK_SESSION_ID` primary / `GROK_SESSION_ID` fallback / sessionId camelCase). |
-| **Queue ack** | Ack only on a landing confirm bound to the prompted session whose `user_message_chunk` echoes a prefix of our injected text. Post-write silence/timeouts classify as UNCERTAIN: never acked, never blind-retried — the line stays in the durable queue (double-delivery over loss). A failed inject latches acks off until a full `fetch_queue` drain (`Remaining==0`) re-syncs the head. |
+| **Queue ack** | Ack only on a landing confirm bound to the prompted session whose `user_message_chunk` echoes a prefix of our injected text. Post-write silence/timeouts classify as UNCERTAIN: never acked, never blind-retried — the line stays in the durable queue (double-delivery over loss). A failed inject is not acked and stays queued for `fetch_queue`; a later message that lands is acked. |
 | **Mid-turn follow-up** | Drain the previous turn's ACP result, then `session/prompt` so a Telegram message sent while Grok is working becomes the next user turn. Do not wrap that drain in the 120s landing timer. Busy JSON-RPC errors retry until idle. |
 
 ## Still worth a soak test

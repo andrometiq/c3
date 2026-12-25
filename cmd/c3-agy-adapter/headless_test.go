@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -116,45 +115,4 @@ func TestHeadlessAgyGuard(t *testing.T) {
 			t.Fatal("expected C3_ALLOW_HEADLESS_ATTACH=1 to disable guard")
 		}
 	})
-}
-
-func TestAncestorCommandLinesWithReaders(t *testing.T) {
-	type proc struct {
-		ppid int
-		args []string
-	}
-	tree := map[int]proc{
-		500: {ppid: 400, args: []string{"c3-agy-adapter"}},
-		400: {ppid: 300, args: []string{"/bin/sh", "-c", "c3-agy-adapter"}},
-		300: {ppid: 200, args: []string{"/usr/local/bin/agy", "-p", "task"}},
-		200: {ppid: 100, args: []string{"zsh"}},
-		100: {ppid: 90, args: []string{"tmux"}},
-		90:  {ppid: 1, args: []string{"beyond-4-hops"}},
-	}
-	readers := hostid.ProcReaders{
-		PPID: func(pid int) (int, bool) {
-			p, ok := tree[pid]
-			return p.ppid, ok
-		},
-		Cmdline: func(pid int) ([]string, bool) {
-			p, ok := tree[pid]
-			return p.args, ok
-		},
-	}
-	got := ancestorCommandLinesWithReaders(500, readers)
-	if len(got) != 4 {
-		t.Fatalf("expected 4 bounded ancestors, got %d (%v)", len(got), got)
-	}
-	if got[0][0] != "/bin/sh" || got[1][0] != "/usr/local/bin/agy" || got[3][0] != "tmux" {
-		t.Fatalf("unexpected ancestor order: %v", got)
-	}
-
-	// Cycle guard stops cleanly.
-	cyclic := hostid.ProcReaders{
-		PPID:    func(pid int) (int, bool) { return 20, true },
-		Cmdline: func(int) ([]string, bool) { return []string{"sh"}, true },
-	}
-	if lines := ancestorCommandLinesWithReaders(10, cyclic); len(lines) != 1 {
-		t.Fatalf("expected cycle guard to stop at 1, got %d", len(lines))
-	}
 }

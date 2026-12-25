@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -265,5 +266,46 @@ func TestFormatWindowsProcessKey(t *testing.T) {
 	}
 	if k, ok := formatWindowsProcessKey(4321, 0, 0); ok {
 		t.Fatalf("zero creation time got windows key %q", k)
+	}
+}
+
+func TestAncestors(t *testing.T) {
+	tree := syntheticReaders(map[int]syntheticProc{
+		500: {[]string{"c3-cursor-adapter"}, 400},
+		400: {[]string{"/bin/sh", "-c", "c3-cursor-adapter"}, 300},
+		300: {[]string{"/usr/local/bin/cursor-agent", "--print", "task"}, 200},
+		200: {nil, 100},
+		100: {[]string{"tmux"}, 90},
+		90:  {[]string{"the fifth parent"}, 1},
+		70:  {[]string{"an orphan"}, 60},
+		20:  {[]string{"sh"}, 30},
+		30:  {[]string{"sh"}, 20},
+	})
+	for _, test := range []struct {
+		pid      int
+		want     []int
+		commands []string
+	}{
+		{500, []int{500, 400, 300, 200, 100, 90}, []string{"/bin/sh", "/usr/local/bin/cursor-agent", "tmux"}},
+		{70, []int{70, 60}, nil}, // 60 can't be read
+		{20, []int{20, 30}, []string{"sh"}},
+		{1, nil, nil},
+	} {
+		if got := tree.Ancestors(test.pid); !slices.Equal(got, test.want) {
+			t.Errorf("ancestors of %d = %v, want %v", test.pid, got, test.want)
+		}
+		var commands []string
+		for _, arguments := range tree.ParentCommandLines(test.pid) {
+			commands = append(commands, arguments[0])
+		}
+		if !slices.Equal(commands, test.commands) {
+			t.Errorf("parents of %d run %q, want %q", test.pid, commands, test.commands)
+		}
+	}
+}
+
+func TestAncestorsOfThisProcess(t *testing.T) {
+	if got := PlatformProcReaders().Ancestors(os.Getpid()); len(got) < 2 || got[0] != os.Getpid() || got[1] != os.Getppid() {
+		t.Fatalf("ancestors = %v, want this process %d and its parent %d first", got, os.Getpid(), os.Getppid())
 	}
 }

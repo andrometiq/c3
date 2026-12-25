@@ -50,13 +50,13 @@ func refuseIncompatibleStateChange(conn *ipc.Conn, stub *Stub, op ipc.Op, raw []
 		return true
 	case ipc.OpFetchQueue:
 		var req ipc.FetchQueueReq
-		if json.Unmarshal(raw, &req) != nil || !req.Ack {
+		if json.Unmarshal(raw, &req) != nil || !req.Ack && !req.Identities {
 			return false
 		}
 		refuse()
 		_ = conn.WriteJSON(ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: req.ID, Err: reason})
 		return true
-	case ipc.OpInboundDelivered, ipc.OpAttemptResult, ipc.OpFetchConfirm:
+	case ipc.OpInboundDelivered, ipc.OpAttemptResult, ipc.OpFetchConfirm, ipc.OpFetchTake:
 		refuse()
 		_ = conn.WriteJSON(ipc.ErrorMsg{Op: ipc.OpError, Err: reason})
 		return true

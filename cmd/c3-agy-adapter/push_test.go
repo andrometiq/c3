@@ -169,7 +169,7 @@ func TestDeliverPushRequest_AcksHumanMessageAndSkipsEventAck(t *testing.T) {
 	}
 }
 
-func TestDeliverPushRequest_FailureLatchesBlockUntilCleared(t *testing.T) {
+func TestDeliverPushRequest_AcksWhatIsShownAfterAFailure(t *testing.T) {
 	aSide, bSide := net.Pipe()
 	defer aSide.Close()
 	defer bSide.Close()
@@ -198,7 +198,7 @@ func TestDeliverPushRequest_FailureLatchesBlockUntilCleared(t *testing.T) {
 		}
 	}()
 
-	// Older fails → latches pushBlocked, no ack.
+	// Older fails → no ack.
 	a.deliverPushRequest(context.Background(), pushRequest{
 		conn: adapterConn,
 		msg: ipc.InboundMsg{
@@ -206,11 +206,8 @@ func TestDeliverPushRequest_FailureLatchesBlockUntilCleared(t *testing.T) {
 			Inbound: c3types.Inbound{MessageID: 1, Text: "older"},
 		},
 	})
-	if !a.pushBlocked.Load() {
-		t.Fatal("expected pushBlocked to be latched after failure")
-	}
 
-	// Newer succeeds while blocked → MUST NOT ack past the failed older message.
+	// Newer succeeds → acked, or it would come again with the older one.
 	a.deliverPushRequest(context.Background(), pushRequest{
 		conn: adapterConn,
 		msg: ipc.InboundMsg{
@@ -221,8 +218,12 @@ func TestDeliverPushRequest_FailureLatchesBlockUntilCleared(t *testing.T) {
 
 	select {
 	case raw := <-ackReceived:
-		t.Fatalf("unexpected ack while pushBlocked was latched: %s", raw)
-	case <-time.After(150 * time.Millisecond):
+		var ack ipc.InboundDeliveredMsg
+		if err := json.Unmarshal(raw, &ack); err != nil || !ack.OK || ack.UpdateID != 2 || ack.DeliveryToken != "t2" {
+			t.Fatalf("first ack = %s (%v), want one for the newer message and none for the older", raw, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the message that was shown got no ack")
 	}
 }
 
@@ -855,5 +856,30 @@ func TestDroppedPushIsLoggedInPart(t *testing.T) {
 	a.enqueueInboundPush(nil, ipc.InboundMsg{Inbound: c3types.Inbound{MessageID: 7, Text: strings.Repeat("x", 5000)}})
 	if n := strings.Count(logs.String(), "x"); n < 100 || n > 300 {
 		t.Fatalf("log keeps %d of 5000 characters: %s", n, logs)
+	}
+}
+
+// A push that still waits for its turn when a fetch takes its message is not shown too.
+func TestFetchedMessageIsNotPushedToo(t *testing.T) {
+	a := newAdapter()
+	a.push = pushEndpoint{lsAddress: "127.0.0.1:46323", csrfToken: "tok", conversationID: "conv"}
+	shown := make(chan string, 2)
+	a.pushFn = func(_ context.Context, _ pushEndpoint, text string) error { shown <- text; return nil }
+	for _, id := range []string{"fetched", "still queued"} {
+		a.enqueueInboundPush(nil, ipc.InboundMsg{RecordIDs: []string{id}, Inbound: c3types.Inbound{Text: id}})
+	}
+	if a.OnTaken != nil {
+		a.OnTaken([]string{"fetched"}, 1)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.pushLoop(ctx)
+	select {
+	case text := <-shown:
+		if !strings.Contains(text, "still queued") {
+			t.Fatalf("pushed %q, which the fetch took", text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the message that no fetch took was not pushed")
 	}
 }

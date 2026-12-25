@@ -94,8 +94,20 @@ type FetchQueueReq struct {
 	Limit   int    `json:"limit,omitempty"`
 	All     bool   `json:"all,omitempty"`
 	Ack     bool   `json:"ack"`
+	// Identities (with Ack=false) asks for Members beside Messages, so that the
+	// caller can then take exactly those with a FetchTakeMsg. A broker that doesn't
+	// know the field sends none.
+	Identities bool `json:"identities,omitempty"`
 	// Raw preserves legacy unknown-field decoding, including non-boolean values.
 	Lease json.RawMessage `json:"lease,omitempty"`
+}
+
+// FetchTakeMsg takes messages from the queue that a fetch with Identities brought.
+// It gets no answer. Of the routes that the session holds, the broker removes the
+// rows that are still as they were; a row that changed since stays queued.
+type FetchTakeMsg struct {
+	Op      Op                   `json:"op"` // = OpFetchTake
+	Members []FetchReceiptMember `json:"members"`
 }
 
 // FetchQueueResp is the broker → adapter response to FetchQueueReq. Messages

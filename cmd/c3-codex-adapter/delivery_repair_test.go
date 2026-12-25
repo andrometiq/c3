@@ -105,17 +105,7 @@ func enqueueRecord(a *adapter, channel string, id int64, text string, records ..
 }
 
 func dispatchConsumed(a *adapter, ids []string, remaining int) {
-	ch := make(chan ipc.FetchQueueResp, 1)
-	a.FetchMu.Lock()
-	a.Fetches["fetch"] = ch
-	a.fqAck["fetch"] = true
-	a.FetchMu.Unlock()
-	resp := ipc.FetchQueueResp{ID: "fetch", Remaining: remaining}
-	for _, id := range ids {
-		resp.Messages = append(resp.Messages, c3types.Inbound{ConsumedRecordID: id})
-	}
-	raw, _ := json.Marshal(resp)
-	a.onFetched(raw)
+	a.OnTaken(ids, remaining)
 }
 
 func TestQueueAcceptanceControlsBrokerAck(t *testing.T) {
@@ -334,8 +324,8 @@ func TestDestructiveFetchWaitsForInflightDelivery(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("fetch never started")
 	}
-	raw, _ := json.Marshal(ipc.FetchQueueResp{ID: fq.ID, Messages: []c3types.Inbound{{ConsumedRecordID: "row", Text: "inflight"}}})
-	a.onFetched(raw)
+	raw, _ := json.Marshal(ipc.FetchQueueResp{ID: fq.ID, Messages: []c3types.Inbound{{Text: "inflight"}}, Members: []ipc.FetchReceiptMember{{RecordID: "row"}}})
+	a.DispatchFetchQueueResult(raw)
 	select {
 	case <-done:
 	case <-ctx.Done():
@@ -427,7 +417,18 @@ func TestFailedResolutionAttachExplainsPullOnly(t *testing.T) {
 	}
 }
 
-func TestCanceledDestructiveFetchPausesLiveDelivery(t *testing.T) {
+func TestCanceledFetchLeavesLiveDeliveryOn(t *testing.T) {
+	a, peer := adapterWithBrokerConn(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _, _ = peer.ReadFrame(); cancel() }()
+	r, _ := a.toolFetchQueue(ctx, newAttachReq(t, map[string]any{}))
+	if text := attachResultText(t, r); !strings.Contains(text, "nothing was taken") || a.deliveryUncertain {
+		t.Fatalf("canceled fetch says %q, live delivery stopped=%v; its messages are still queued", text, a.deliveryUncertain)
+	}
+}
+
+// A broker from before identities takes the messages before it answers.
+func TestCanceledFetchFromAnOlderBrokerPausesLiveDelivery(t *testing.T) {
 	var calls atomic.Int32
 	ws := controlledQueue(t, func(c *websocket.Conn, req map[string]any, _ string) { calls.Add(1); acceptQueued(c, req) })
 	t.Setenv("C3_CODEX_REMOTE_BRIDGE", "1")
@@ -438,6 +439,13 @@ func TestCanceledDestructiveFetchPausesLiveDelivery(t *testing.T) {
 	defer cancel()
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() { r, _ := a.toolFetchQueue(ctx, newAttachReq(t, map[string]any{})); done <- r }()
+	raw, err := peer.ReadFrame()
+	var fq ipc.FetchQueueReq
+	if err != nil || json.Unmarshal(raw, &fq) != nil {
+		t.Fatalf("%s: %v", raw, err)
+	}
+	raw, _ = json.Marshal(ipc.FetchQueueResp{ID: fq.ID, Messages: []c3types.Inbound{{Text: "held"}}})
+	a.DispatchFetchQueueResult(raw)
 	if _, err := peer.ReadFrame(); err != nil {
 		t.Fatal(err)
 	}

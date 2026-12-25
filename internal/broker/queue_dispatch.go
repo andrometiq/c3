@@ -220,8 +220,8 @@ func (b *Broker) fetchSelectedRoutes(stub *Stub, req ipc.FetchQueueReq, routes [
 		// Remaining count nor this response's frame order is a drain boundary.
 		resp.Messages = append(resp.Messages, res.Messages...)
 		resp.intakeMessages = append(resp.intakeMessages, res.intakeMessages...)
+		resp.Members = append(resp.Members, res.Members...)
 		if group != nil {
-			resp.Members = append(resp.Members, res.Members...)
 			if len(resp.Members) > 0 {
 				resp.LeaseToken = group.token
 				resp.ReceiptTrailer = ipc.FetchReceiptTrailer(group.token, resp.Members)
@@ -243,7 +243,7 @@ func (b *Broker) fetchSelectedRoutes(stub *Stub, req ipc.FetchQueueReq, routes [
 		}
 	}
 	if authorizedRoutes == 0 && resp.Err == "" {
-		if req.Ack {
+		if req.Ack || req.Identities {
 			resp.Err = "fetch_queue(ack=true) refused: no selected route is still held and confirmed by an explicit claim"
 		} else {
 			resp.Err = "fetch_queue refused: no selected route is still held by this session"
@@ -264,7 +264,7 @@ func (b *Broker) fetchHeldRoute(stub *Stub, route RouteKey, req ipc.FetchQueueRe
 	}
 	job := Job{Kind: JobFetch, Fetch: &FetchJob{
 		ReceiptGroup: group,
-		Limit:        limit, All: req.All, Ack: req.Ack, Mode: req.Mode,
+		Limit:        limit, All: req.All, Ack: req.Ack, Mode: req.Mode, Identities: req.Identities,
 		RespID: req.ID, FrameReserve: frameReserve,
 		Owner: stub, Lease: lease, ResultCh: resultCh,
 	}}

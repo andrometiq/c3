@@ -59,7 +59,7 @@ func TestCodexPullOnlyTransitionsReachBroker(t *testing.T) {
 				t.Setenv("C3_CODEX_APP_SERVER_WS", ws)
 				enqueueRecord(a, "telegram", 1, "held", "row")
 			case "fetch outcome unknown; restart required":
-				a.stopUncertainFetch(true)
+				a.stopUncertainFetch()
 			case "conversation identity unresolved":
 				t.Setenv("C3_CODEX_THREAD_ID", "")
 				enqueueRecord(a, "telegram", 1, "held", "row")
@@ -216,7 +216,7 @@ func TestCodexPullOnlyTransitionDuringHelloIsNotLost(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("hello missing")
 	}
-	a.stopUncertainFetch(true)
+	a.stopUncertainFetch()
 	select {
 	case raw := <-frames:
 		t.Fatalf("route update overtook hello ack: %s", raw)

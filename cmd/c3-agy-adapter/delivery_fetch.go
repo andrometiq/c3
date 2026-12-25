@@ -144,9 +144,6 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 		if resp.Err != "" {
 			return a.ToolError(resp.Err), nil
 		}
-		if fq.Ack {
-			a.pushBlocked.Store(false)
-		}
 		text := adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)
 		if observer != nil && len(resp.Messages) > 0 {
 			if resp.LeaseToken == "" || len(resp.Members) != len(resp.Messages) || !ipc.FetchReceiptTrailerMatches(resp.ReceiptTrailer, resp.LeaseToken, resp.Members) {

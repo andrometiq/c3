@@ -6,9 +6,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 func verifyPeerSameUser(_ net.Conn) error {
@@ -44,34 +41,4 @@ func privateSocketDir(dir string) (string, error) {
 		return "", err
 	}
 	return dir, nil
-}
-
-// ancestorPIDs lists start and its parents from one process snapshot, so the
-// hook (agy → shell → c3-agy-adapter) finds its own agy's socket.
-func ancestorPIDs(start int) []int {
-	parents := map[uint32]uint32{}
-	if snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0); err == nil {
-		var entry windows.ProcessEntry32
-		entry.Size = uint32(unsafe.Sizeof(entry))
-		for err = windows.Process32First(snap, &entry); err == nil; err = windows.Process32Next(snap, &entry) {
-			parents[entry.ProcessID] = entry.ParentProcessID
-		}
-		_ = windows.CloseHandle(snap)
-	}
-	out := []int{start}
-	pid := uint32(start)
-	for i := 0; i < 32; i++ {
-		ppid, ok := parents[pid]
-		if !ok || ppid == 0 || ppid == pid {
-			break
-		}
-		out = append(out, int(ppid))
-		pid = ppid
-	}
-	if len(out) == 1 {
-		if ppid := os.Getppid(); ppid > 1 && ppid != start {
-			out = append(out, ppid)
-		}
-	}
-	return out
 }

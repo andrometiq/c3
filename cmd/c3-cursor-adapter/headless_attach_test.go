@@ -9,6 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
+	"github.com/Andrometiq/c3/internal/hostid"
 )
 
 func setCursorAncestorCommandLines(t *testing.T, commandLines [][]string) {
@@ -130,6 +131,22 @@ func TestToolAttachAllowedOutsideGuard(t *testing.T) {
 			a, broker := newRecoveryAdapter(t)
 			callAttachAndAnswer(t, a, broker)
 		})
+	}
+}
+
+// The guard finds a headless run by its parents on macOS too.
+func TestHeadlessCursorRunDetectionOnMacOS(t *testing.T) {
+	commandLines := map[int]string{
+		20: "/bin/sh\x00-c\x00c3-cursor-adapter\x00",
+		30: "/usr/local/bin/cursor-agent\x00--print\x00review\x00",
+	}
+	parents := map[int]int{10: 20, 20: 30, 30: 1}
+	mac := hostid.DarwinProcReaders(func(pid int) ([]byte, error) { // as sysctl kern.procargs2 gives them
+		return []byte("\x03\x00\x00\x00/executable\x00\x00" + commandLines[pid] + "HOME=/\x00"), nil
+	}, func(pid int) (int, error) { return parents[pid], nil })
+	setCursorAncestorCommandLines(t, mac.ParentCommandLines(10))
+	if headless, commandLine := headlessCursorRun(); !headless || !strings.Contains(commandLine, "--print") {
+		t.Fatalf("headlessCursorRun() = (%v, %q), want the headless parent", headless, commandLine)
 	}
 }
 

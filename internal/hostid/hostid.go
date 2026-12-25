@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -17,6 +18,36 @@ type ProcReaders struct {
 	PPID    func(int) (int, bool)
 	// ReadFile defaults to os.ReadFile; tests supply synthetic stat and boot data.
 	ReadFile func(string) ([]byte, error)
+}
+
+// Ancestors returns pid and its parents, nearest first, without pid 1. It ends at a
+// process that can't be read.
+func (r ProcReaders) Ancestors(pid int) []int {
+	var ancestors []int
+	for pid > 1 && len(ancestors) < 64 && !slices.Contains(ancestors, pid) {
+		ancestors = append(ancestors, pid)
+		parent, ok := r.PPID(pid)
+		if !ok {
+			break
+		}
+		pid = parent
+	}
+	return ancestors
+}
+
+// ParentCommandLines returns the arguments of pid's four nearest parents, nearest
+// first, without those that can't be read.
+func (r ProcReaders) ParentCommandLines(pid int) [][]string {
+	var commandLines [][]string
+	for depth, ancestor := range r.Ancestors(pid) {
+		if depth == 0 || depth > 4 {
+			continue
+		}
+		if arguments, ok := r.Cmdline(ancestor); ok && len(arguments) > 0 && arguments[0] != "" {
+			commandLines = append(commandLines, arguments)
+		}
+	}
+	return commandLines
 }
 
 // OwningClaudePID preserves the immediate-parent fallback for socket-validated inboxes.

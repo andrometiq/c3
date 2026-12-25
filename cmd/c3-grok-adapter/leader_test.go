@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -238,13 +237,5 @@ func TestFormatInboundTurnText_DelegatesMergedRender(t *testing.T) {
 	got := formatInboundTurnText(&in)
 	if !strings.HasPrefix(got, wantShared+"\n\n"+c3TrailerSentinel) {
 		t.Fatalf("Grok live render did not delegate to shared renderer:\n got: %q\nwant prefix: %q", got, wantShared)
-	}
-}
-
-func TestAncestorPIDs_IncludesSelf(t *testing.T) {
-	self := os.Getpid()
-	m := ancestorPIDs(self)
-	if !m[self] {
-		t.Fatalf("expected pid %d in ancestors: %v", self, m)
 	}
 }

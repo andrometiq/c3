@@ -3,6 +3,8 @@ package adaptercore
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"strconv"
 	"time"
 
@@ -76,6 +78,208 @@ func (s *Session) Retranscribe(ctx context.Context, conn *ipc.Conn, fileID strin
 		}
 		return TextResult(resp.Text)
 	}
+}
+
+// ErrMaybeTaken is in the error of a fetch that got no answer from a broker that
+// takes messages from its queue before it answers.
+var ErrMaybeTaken = errors.New("the running broker is older than this adapter and may have taken messages that never arrived; restart it")
+
+// Fetch asks for queued messages. With Ack it then takes them from the queue,
+// once they are here and their caller still is: until then they stay queued. Those
+// that changed meanwhile, as a voice note that got its words, stay too.
+func (s *Session) Fetch(ctx context.Context, conn *ipc.Conn, fq ipc.FetchQueueReq) (ipc.FetchQueueResp, error) {
+	if !fq.Ack {
+		resp, _, err := s.ask(ctx, conn, fq)
+		return resp, err
+	}
+	turn := s.turn("fetch_queue")
+	select {
+	case turn <- struct{}{}:
+		defer func() { <-turn }()
+	case <-ctx.Done():
+		return ipc.FetchQueueResp{}, errors.New("canceled")
+	}
+	look := fq
+	look.Ack, look.Identities = false, true
+	resp, answered, err := s.ask(ctx, conn, look)
+	if err != nil {
+		if !answered {
+			err = fmt.Errorf("%w — nothing was taken from the queue", err)
+		}
+		return resp, err
+	}
+	isOlderBroker := len(resp.Members) != len(resp.Messages)
+	if isOlderBroker {
+		if resp, answered, err = s.ask(ctx, conn, fq); err != nil {
+			if !answered {
+				err = fmt.Errorf("%w — %w", err, ErrMaybeTaken)
+			}
+			return resp, err
+		}
+	} else if ctx.Err() != nil {
+		return ipc.FetchQueueResp{}, errors.New("canceled — nothing was taken from the queue")
+	}
+	if s.OnTaken != nil {
+		var ids []string
+		for _, member := range resp.Members {
+			ids = append(ids, member.RecordID)
+		}
+		for _, in := range resp.Messages {
+			if in.ConsumedRecordID != "" { // from an older broker
+				ids = append(ids, in.ConsumedRecordID)
+			}
+		}
+		s.OnTaken(ids, resp.Remaining)
+	}
+	if err := s.Take(conn, resp.Members); err != nil {
+		log.Printf("%s: %d fetched message(s) stay queued and come again: %v", s.Name, len(resp.Members), err)
+	}
+	return resp, nil
+}
+
+// Take takes exactly these messages from the queue, as they were when a fetch with
+// Identities brought them. Nothing answers it.
+func (s *Session) Take(conn *ipc.Conn, members []ipc.FetchReceiptMember) error {
+	if len(members) == 0 {
+		return nil
+	}
+	if conn == nil {
+		return errors.New("broker reconnecting")
+	}
+	return conn.WriteJSON(ipc.FetchTakeMsg{Op: ipc.OpFetchTake, Members: members})
+}
+
+// ask sends one fetch and reports whether the broker answered it.
+func (s *Session) ask(ctx context.Context, conn *ipc.Conn, fq ipc.FetchQueueReq) (resp ipc.FetchQueueResp, answered bool, err error) {
+	if conn == nil {
+		return resp, false, errors.New("broker reconnecting — retry fetch_queue in a moment")
+	}
+	fq.Op, fq.ID = ipc.OpFetchQueue, strconv.FormatUint(s.NextID.Add(1), 10)
+	ch := make(chan ipc.FetchQueueResp, 1)
+	s.FetchMu.Lock()
+	s.Fetches[fq.ID] = ch
+	s.FetchMu.Unlock()
+	defer func() { s.FetchMu.Lock(); delete(s.Fetches, fq.ID); s.FetchMu.Unlock() }()
+	// A canceled call must not wait for a broker that doesn't read.
+	unsent := make(chan error, 1)
+	go func() {
+		if err := conn.WriteJSON(fq); err != nil {
+			unsent <- err
+		}
+	}()
+	select {
+	case err := <-unsent:
+		return resp, false, fmt.Errorf("broker write: %w", err)
+	case <-ctx.Done():
+		return resp, false, errors.New("canceled")
+	case <-time.After(callTimeout):
+		return resp, false, errors.New("fetch_queue timeout")
+	case resp = <-ch:
+		if resp.Err != "" {
+			return ipc.FetchQueueResp{}, true, errors.New(resp.Err)
+		}
+		return resp, true, nil
+	}
+}
+
+// Topics lists the topics.
+func (s *Session) Topics(ctx context.Context, conn *ipc.Conn) *mcp.CallToolResult {
+	if conn == nil {
+		return s.ToolError("broker reconnecting — retry topics in a moment")
+	}
+	res, err := s.inTurn(ctx, conn, "topics_list", ipc.ListTopicsReq{Op: ipc.OpListTopics}, callTimeout, errors.New("topics timeout"))
+	if err != nil {
+		return s.ToolError(err.Error())
+	}
+	list, _ := res.Result["_topics_list"].(ipc.TopicsListMsg)
+	return TextResult(ipc.FormatTopics(&list))
+}
+
+// SetOutput makes the held route that target names the one for replies.
+func (s *Session) SetOutput(ctx context.Context, conn *ipc.Conn, target string) *mcp.CallToolResult {
+	if conn == nil {
+		return s.ToolError("broker reconnecting — retry output in a moment")
+	}
+	if !ipc.ProtocolStateChangesCompatible(int(s.BrokerVersion.Load())) {
+		return s.ToolError("output refused: broker protocol is outside the state-change compatibility window; restart the CLI")
+	}
+	res, err := s.inTurn(ctx, conn, "set_output_route_result", ipc.SetOutputRouteReq{Op: ipc.OpSetOutputRoute, Target: target}, s.routeResultLimit(), mcptools.ErrRouteResultTimeout)
+	if err != nil {
+		return s.ToolError(err.Error())
+	}
+	resp, _ := res.Result["_set_output"].(ipc.SetOutputRouteResp)
+	if resp.Err != "" {
+		return s.ToolError(resp.Err)
+	}
+	return TextResult(ipc.FormatSetOutputRoute(resp))
+}
+
+// inTurn sends req once no other request waits for key, the op of an answer that
+// names no request, and returns its answer. A caller that leaves, canceled or
+// after limit, leaves its turn open until the answer has come or the connection
+// is lost: the answer must not go to the next caller.
+func (s *Session) inTurn(ctx context.Context, conn *ipc.Conn, key string, req any, limit time.Duration, late error) (ipc.ToolResultMsg, error) {
+	turn, over := s.turn(key), time.After(limit)
+	select {
+	case turn <- struct{}{}:
+	case <-ctx.Done():
+		return ipc.ToolResultMsg{}, errors.New("canceled")
+	case <-over:
+		return ipc.ToolResultMsg{}, late
+	}
+	ch := s.expect(key)
+	if err := conn.WriteJSON(req); err != nil {
+		s.AbandonPending(key, ch)
+		<-turn
+		return ipc.ToolResultMsg{}, fmt.Errorf("broker write: %w", err)
+	}
+	answered := make(chan ipc.ToolResultMsg, 1)
+	go func() {
+		answered <- <-ch
+		<-turn
+	}()
+	var msg ipc.ToolResultMsg
+	select {
+	case msg = <-answered:
+	case <-ctx.Done():
+		if s.waits(key, ch) {
+			return msg, errors.New("canceled")
+		}
+		msg = <-answered
+	case <-over:
+		if s.waits(key, ch) {
+			return msg, late
+		}
+		msg = <-answered
+	}
+	if msg.Error != nil {
+		return msg, errors.New(msg.Error.Message)
+	}
+	return msg, nil
+}
+
+// waits reports whether the answer for key is not even on its way to ch.
+func (s *Session) waits(key string, ch chan ipc.ToolResultMsg) bool {
+	s.PendingMu.Lock()
+	defer s.PendingMu.Unlock()
+	return s.Pending[key] == ch
+}
+
+func (s *Session) routeResultLimit() time.Duration {
+	if s.RouteResultTimeout > 0 {
+		return s.RouteResultTimeout
+	}
+	return mcptools.RouteResultTimeout
+}
+
+// turn returns what the requests for key take in turn.
+func (s *Session) turn(key string) chan struct{} {
+	s.PendingMu.Lock()
+	defer s.PendingMu.Unlock()
+	if s.turns[key] == nil {
+		s.turns[key] = make(chan struct{}, 1)
+	}
+	return s.turns[key]
 }
 
 // callTimeout bounds the wait for the broker's answer to a tool, an attach included.
@@ -173,9 +377,13 @@ func (s *Session) ReleaseAll(conn *ipc.Conn, alsoLocked func()) error {
 	for _, asked := range s.recoveries {
 		asked.void = true
 	}
-	for _, key := range []string{"attached", "release_result", "set_output_route_result"} {
-		if ch, ok := s.takePending(key); ok {
-			ch <- ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Code: -32000, Message: "every route was released before the answer came"}}
+	released := ipc.ToolResultMsg{Error: &ipc.ErrorPayload{Code: -32000, Message: "every route was released before the answer came"}}
+	if ch, ok := s.takePending("attached"); ok {
+		ch <- released
+	}
+	for _, key := range []string{"release_result", "set_output_route_result"} {
+		if ch, ok := s.voidPending(key); ok {
+			ch <- released
 		}
 	}
 	if alsoLocked != nil {
@@ -187,22 +395,9 @@ func (s *Session) ReleaseAll(conn *ipc.Conn, alsoLocked func()) error {
 }
 
 func (s *Session) releaseRoute(ctx context.Context, conn *ipc.Conn, target string) *mcp.CallToolResult {
-	const key = "release_result"
-	ch := s.expect(key)
-	if err := conn.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease, Target: target}); err != nil {
-		s.AbandonPending(key, ch)
-		return s.ToolError("broker write: " + err.Error())
-	}
-	res, err := mcptools.WaitRouteResult(ctx, s.RouteResultTimeout, ch, func() bool {
-		return s.AbandonPending(key, ch)
-	})
-	switch {
-	case errors.Is(err, mcptools.ErrRouteResultTimeout):
+	res, err := s.inTurn(ctx, conn, "release_result", ipc.ReleaseReq{Op: ipc.OpRelease, Target: target}, s.routeResultLimit(), mcptools.ErrRouteResultTimeout)
+	if err != nil {
 		return s.ToolError(err.Error())
-	case err != nil:
-		return s.ToolError("canceled")
-	case res.Error != nil:
-		return s.ToolError(res.Error.Message)
 	}
 	resp, _ := res.Result["_release"].(ipc.ReleaseResp)
 	if resp.Err != "" {

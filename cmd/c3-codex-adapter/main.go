@@ -52,6 +52,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -186,8 +187,6 @@ type adapter struct {
 	// emit but with our own shape (no level filtering).
 	transport *logNotifyTransport
 
-	fqAck map[string]bool // the fetches that also take what they return; guarded by FetchMu
-
 	// initGuidanceChannel is the channel whose capability guidance was rendered
 	// into the MCP initialize instructions. It stays fixed even when a later
 	// attach refreshes HelloAck.Capabilities; toolAttach uses it to avoid
@@ -256,9 +255,9 @@ type codexForwardState struct {
 func newAdapter() *adapter {
 	a := &adapter{
 		Session:   adaptercore.NewSession("codex"),
-		fqAck:     map[string]bool{},
 		forwardCh: make(chan codexForwardReq, 256),
 	}
+	a.OnTaken = a.onTaken
 	// Preserve submission order without suppressing unrelated delivery acks.
 	go a.codexForwardLoop()
 	return a
@@ -295,7 +294,7 @@ func (a *adapter) brokerReader(ctx context.Context) {
 		case ipc.OpReleaseResult:
 			a.onReleased(raw)
 		case ipc.OpFetchQueueResult:
-			a.onFetched(raw)
+			a.DispatchFetchQueueResult(raw)
 		default:
 			return false
 		}
@@ -903,67 +902,11 @@ func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	target, _ := args["target"].(string)
-	conn := a.CurrentConn()
-	if conn == nil {
-		return adaptercore.ErrorResult("broker not connected"), nil
-	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
-		return adaptercore.ErrorResult("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
-	}
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["set_output_route_result"] = ch
-	a.PendingMu.Unlock()
-	if err := conn.WriteJSON(ipc.SetOutputRouteReq{Op: ipc.OpSetOutputRoute, Target: target}); err != nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "set_output_route_result")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-	res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
-		return a.AbandonPending("set_output_route_result", ch)
-	})
-	if waitErr != nil {
-		if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
-			return adaptercore.ErrorResult(waitErr.Error()), nil
-		}
-		return adaptercore.ErrorResult("canceled"), nil
-	}
-	if res.Error != nil {
-		return adaptercore.ErrorResult(res.Error.Message), nil
-	}
-	resp, _ := res.Result["_set_output"].(ipc.SetOutputRouteResp)
-	if resp.Err != "" {
-		return adaptercore.ErrorResult(resp.Err), nil
-	}
-	return adaptercore.TextResult(ipc.FormatSetOutputRoute(resp)), nil
+	return a.SetOutput(ctx, a.CurrentConn(), target), nil
 }
 
 func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["topics_list"] = ch
-	a.PendingMu.Unlock()
-	conn := a.CurrentConn()
-	if conn == nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "topics_list")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker reconnecting — retry topics in a moment"), nil
-	}
-	if err := conn.WriteJSON(ipc.ListTopicsReq{Op: ipc.OpListTopics}); err != nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "topics_list")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-	select {
-	case <-ctx.Done():
-		return adaptercore.ErrorResult("canceled"), nil
-	case res := <-ch:
-		list, _ := res.Result["_topics_list"].(ipc.TopicsListMsg)
-		return adaptercore.TextResult(ipc.FormatTopics(&list)), nil
-	}
+	return a.Topics(ctx, a.CurrentConn()), nil
 }
 
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -971,7 +914,7 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
-	fq := ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: strconv.FormatUint(a.NextID.Add(1), 10), Ack: true}
+	fq := ipc.FetchQueueReq{Ack: true}
 	if v, ok := args["channel"].(string); ok {
 		fq.Channel = v
 	}
@@ -988,53 +931,18 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 		}
 	}
 
-	ch := make(chan ipc.FetchQueueResp, 1)
-	a.FetchMu.Lock()
-	a.Fetches[fq.ID] = ch
-	if a.fqAck == nil {
-		a.fqAck = make(map[string]bool)
+	resp, err := a.Fetch(ctx, a.CurrentConn(), fq)
+	if errors.Is(err, adaptercore.ErrMaybeTaken) {
+		a.stopUncertainFetch()
+		return adaptercore.ErrorResult(err.Error() + "; live delivery paused until restart because fetch outcome is unknown"), nil
 	}
-	a.fqAck[fq.ID] = fq.Ack
-	a.FetchMu.Unlock()
-	defer func() {
-		a.FetchMu.Lock()
-		delete(a.Fetches, fq.ID)
-		delete(a.fqAck, fq.ID)
-		a.FetchMu.Unlock()
-	}()
-
-	conn := a.CurrentConn()
-	if conn == nil {
-		return adaptercore.ErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
+	if err != nil {
+		return adaptercore.ErrorResult(err.Error()), nil
 	}
-	if err := conn.WriteJSON(fq); err != nil {
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-	select {
-	case <-ctx.Done():
-		if !fq.Ack {
-			return adaptercore.ErrorResult("canceled"), nil
-		}
-		a.stopUncertainFetch(fq.Ack)
-		return adaptercore.ErrorResult("canceled; live delivery paused until restart because fetch outcome is unknown"), nil
-	case <-time.After(120 * time.Second):
-		if !fq.Ack {
-			return adaptercore.ErrorResult("fetch_queue timeout"), nil
-		}
-		a.stopUncertainFetch(fq.Ack)
-		return adaptercore.ErrorResult("fetch_queue timeout; live delivery paused until restart because fetch outcome is unknown"), nil
-	case resp := <-ch:
-		if resp.Err != "" {
-			return adaptercore.ErrorResult(resp.Err), nil
-		}
-		return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
-	}
+	return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
 }
 
-func (a *adapter) stopUncertainFetch(ack bool) {
-	if !ack {
-		return
-	}
+func (a *adapter) stopUncertainFetch() {
 	a.deliveryStateMu.Lock()
 	defer a.deliveryStateMu.Unlock()
 	a.deliveryUncertain = true
@@ -1082,57 +990,33 @@ func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest
 	}
 }
 
-// onFetched routes a broker FetchQueueResp back to the waiting
-// toolFetchQueue call by request ID.
-func (a *adapter) onFetched(raw []byte) {
-	var resp ipc.FetchQueueResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return
-	}
-	a.FetchMu.Lock()
-	ch, ok := a.Fetches[resp.ID]
-	ack := a.fqAck[resp.ID]
-	if ok {
-		delete(a.Fetches, resp.ID)
-		delete(a.fqAck, resp.ID)
-	}
-	a.FetchMu.Unlock()
-	if ok {
-		if ack {
-			a.deliveryStateMu.Lock()
-			consumed := make(map[string]bool)
-			for _, in := range resp.Messages {
-				if in.ConsumedRecordID != "" {
-					consumed[in.ConsumedRecordID] = true
-				}
+// onTaken keeps the messages that a fetch takes from being submitted as well.
+func (a *adapter) onTaken(recordIDs []string, remaining int) {
+	a.deliveryStateMu.Lock()
+	defer a.deliveryStateMu.Unlock()
+	mixed := false
+	for state := range a.forwards {
+		n := 0
+		for _, id := range state.ids {
+			if slices.Contains(recordIDs, id) {
+				n++
 			}
-			mixed := false
-			for state := range a.forwards {
-				n := 0
-				for _, id := range state.ids {
-					if consumed[id] {
-						n++
-					}
-				}
-				if n > 0 {
-					state.obsolete = true
-				}
-				if n > 0 && n < len(state.ids) {
-					mixed = true
-				}
-			}
-			// A plugin-processed merged payload cannot safely be split here.
-			// Keep its surviving durable sources for pull instead of resubmitting
-			// the already fetched portion.
-			if mixed {
-				a.latchForwardBlocked("part of a merged batch was fetched; fetch_queue to read the remaining sources")
-			}
-			if resp.Err == "" && resp.Remaining == 0 {
-				a.clearForwardBlocked()
-			}
-			a.deliveryStateMu.Unlock()
 		}
-		ch <- resp
+		if n > 0 {
+			state.obsolete = true
+		}
+		if n > 0 && n < len(state.ids) {
+			mixed = true
+		}
+	}
+	// A plugin-processed merged payload cannot safely be split here.
+	// Keep its surviving durable sources for pull instead of resubmitting
+	// the already fetched portion.
+	if mixed {
+		a.latchForwardBlocked("part of a merged batch was fetched; fetch_queue to read the remaining sources")
+	}
+	if remaining == 0 {
+		a.clearForwardBlocked()
 	}
 }
 

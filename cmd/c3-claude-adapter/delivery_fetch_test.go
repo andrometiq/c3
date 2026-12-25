@@ -233,15 +233,18 @@ func TestFetchLegacyBrokerKeepsResponse(t *testing.T) {
 		r, _ := a.toolFetchQueue(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{}`)}})
 		result <- r
 	}()
-	raw := nextLiveFrame(t, frames)
-	var req ipc.FetchQueueReq
-	json.Unmarshal(raw, &req)
-	if len(req.Lease) != 0 || !req.Ack {
-		t.Fatal(string(raw))
+	resp := ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, Messages: []c3types.Inbound{{Text: "held"}}}
+	for _, ack := range []bool{false, true} { // it ignores the wish for identities
+		raw := nextLiveFrame(t, frames)
+		var req ipc.FetchQueueReq
+		json.Unmarshal(raw, &req)
+		if len(req.Lease) != 0 || req.Ack != ack || req.Identities == ack {
+			t.Fatal(string(raw))
+		}
+		resp.ID = req.ID
+		raw, _ = json.Marshal(resp)
+		a.DispatchFetchQueueResult(raw)
 	}
-	resp := ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: req.ID, Messages: []c3types.Inbound{{Text: "held"}}}
-	raw, _ = json.Marshal(resp)
-	a.DispatchFetchQueueResult(raw)
 	r := <-result
 	if got := r.Content[0].(*mcp.TextContent).Text; got != adaptercore.RenderFetchedMessages(resp.Messages, 0, "", a.OriginTag) {
 		t.Fatal(got)

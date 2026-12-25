@@ -9,32 +9,10 @@ import (
 
 const headlessAttachDisabledMessage = "attach is disabled for a non-interactive agy run (-p / --print / --prompt); set C3_ALLOW_HEADLESS_ATTACH=1 to allow"
 
-// agyAncestorCommandLines is replaceable in tests. Production reads at most
-// four parents via hostid.PlatformProcReaders (procfs on Linux, sysctl on
-// macOS); unreadable process ancestry yields no ancestors.
+// agyAncestorCommandLines is replaceable in tests. Where the parents can't be read
+// there are none.
 var agyAncestorCommandLines = func() [][]string {
-	return ancestorCommandLinesWithReaders(os.Getpid(), hostid.PlatformProcReaders())
-}
-
-func ancestorCommandLinesWithReaders(startPID int, readers hostid.ProcReaders) [][]string {
-	if startPID <= 1 || readers.PPID == nil || readers.Cmdline == nil {
-		return nil
-	}
-	var commandLines [][]string
-	processID := startPID
-	seen := map[int]bool{processID: true}
-	for depth := 0; depth < 4; depth++ {
-		parentPID, ok := readers.PPID(processID)
-		if !ok || parentPID <= 1 || seen[parentPID] {
-			break
-		}
-		seen[parentPID] = true
-		if arguments, ok := readers.Cmdline(parentPID); ok && len(arguments) > 0 && arguments[0] != "" {
-			commandLines = append(commandLines, arguments)
-		}
-		processID = parentPID
-	}
-	return commandLines
+	return hostid.PlatformProcReaders().ParentCommandLines(os.Getpid())
 }
 
 // isAgyPrintFlag reports whether argument selects agy's print (headless) mode

@@ -21,6 +21,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/osutil"
 )
 
@@ -171,10 +173,10 @@ func resolveGrokSessionIDForCWD(cwd string) string {
 		// exact "this adapter belongs to that session" signal. Under leader
 		// mode the adapter is usually spawned by the leader, not the TUI, so
 		// this often misses — then we refuse rather than guess.
-		ancestors := ancestorPIDs(os.Getpid())
+		ancestors := hostid.PlatformProcReaders().Ancestors(os.Getpid())
 		var own []activeSession
 		for _, s := range candidates {
-			if s.PID > 0 && ancestors[s.PID] {
+			if s.PID > 0 && slices.Contains(ancestors, s.PID) {
 				own = append(own, s)
 			}
 		}
@@ -213,9 +215,8 @@ func processAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	// Linux: /proc/<pid> is the reliable existence check; a zombie keeps it.
-	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
-	return err == nil && !osutil.IsZombie(pid)
+	_, exists := hostid.PlatformProcReaders().PPID(pid) // of a zombie too
+	return exists && !osutil.IsZombie(pid)
 }
 
 type activeSession struct {
@@ -226,12 +227,12 @@ type activeSession struct {
 
 func sessionIDFromActiveSessions(selfPID int) string {
 	sessions := readActiveSessions()
-	ancestors := ancestorPIDs(selfPID)
+	ancestors := hostid.PlatformProcReaders().Ancestors(selfPID)
 	for _, s := range sessions {
 		if s.SessionID == "" || s.PID == 0 {
 			continue
 		}
-		if ancestors[s.PID] {
+		if slices.Contains(ancestors, s.PID) {
 			return s.SessionID
 		}
 	}
@@ -254,40 +255,6 @@ func sessionIDFromActiveSessions(selfPID int) string {
 		return only
 	}
 	return ""
-}
-
-func ancestorPIDs(start int) map[int]bool {
-	out := map[int]bool{}
-	pid := start
-	for i := 0; i < 32 && pid > 1; i++ {
-		out[pid] = true
-		ppid, err := parentPID(pid)
-		if err != nil || ppid <= 0 || ppid == pid {
-			break
-		}
-		pid = ppid
-	}
-	return out
-}
-
-func parentPID(pid int) (int, error) {
-	// Linux /proc/<pid>/stat: field 4 is ppid.
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, err
-	}
-	// Format: pid (comm) state ppid ...
-	s := string(b)
-	rparen := strings.LastIndex(s, ")")
-	if rparen < 0 || rparen+2 >= len(s) {
-		return 0, fmt.Errorf("parse stat")
-	}
-	fields := strings.Fields(s[rparen+2:])
-	if len(fields) < 2 {
-		return 0, fmt.Errorf("stat fields")
-	}
-	// fields[0]=state, fields[1]=ppid
-	return strconv.Atoi(fields[1])
 }
 
 // ensure returns nil when the client is connected, initialized, and bound to a

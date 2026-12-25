@@ -60,7 +60,7 @@ func run() error {
 	// Persistent adapter log at $XDG_STATE_HOME/c3/adapter.log. The Grok MCP
 	// host owns (and may discard) our stderr, and several failure-path
 	// contracts below promise adapter.log recoverability (the broker-down
-	// advisory body, the forwardBlocked nudge-fail line) — this tee is what
+	// advisory body, the recovery nudge-fail line) — this tee is what
 	// makes those hold. Same content policy as the broker (DEBUGGING.md):
 	// metadata only on success, content on failure. Mirrors the Claude
 	// adapter's setupAdapterLog.
@@ -198,33 +198,17 @@ type adapter struct {
 	dispatched atomic.Bool
 
 	// forwardCh feeds the SINGLE serial Grok-forward goroutine (grokForwardLoop,
-	// started in newAdapter). Enqueueing here instead of spawning a goroutine per
-	// inbound is the M2 loss fix: the broker's OpInboundDelivered consume is
-	// count-off-HEAD (worker.go handleConsume → Queue.Consume(n); MessageID only
-	// logged), so an ack is only safe when acks arrive in queue order, head-first,
-	// and never while an earlier message is undelivered. Serial processing gives
-	// in-order; the forwardBlocked latch gives never-ack-past-a-gap.
+	// started in newAdapter), so messages reach the TUI in queue order.
 	forwardCh chan grokForwardReq
 
-	// forwardBlocked latches true the instant an undelivered gap opens at/near the
-	// queue head — a leader inject FAILURE in grokForwardLoop OR a forwardCh
-	// buffer-full DROP in handleInbound. While set, the loop stops acking so no
-	// later count-off-head ack can Consume an undelivered head message. It is NOT
-	// process-lifetime: a full fetch_queue(ack=true) drain (Remaining==0) re-syncs
-	// the queue head and clearForwardBlocked re-arms per-message acking. The old
-	// never-cleared latch froze acks forever after ONE inject hiccup, so every
-	// later live-handled message stayed queued and re-delivered to the next
-	// session (2026-07-10 double-delivery incident, task #43).
-	forwardBlocked atomic.Bool
+	// recoveryNoticeSent holds back further notices that a message could not be
+	// shown, until fetch_queue has emptied the queue.
+	recoveryNoticeSent atomic.Bool
 
-	// forwardEpoch is bumped by clearForwardBlocked on every full-drain re-sync.
-	// Each grokForwardReq captures the epoch at ENQUEUE time (handleInbound); the
-	// loop skips — no inject, no ack — any non-event req from an older epoch: its
-	// durable queue line was already consumed AND delivered to the agent by the
-	// very fetch_queue drain that bumped the epoch, so re-injecting would
-	// duplicate content and acking would Consume a NEWER post-drain line off the
-	// head (silent loss). The loop re-checks the epoch at ACK time too, closing
-	// the window where a drain completes while an inject is in flight.
+	// forwardEpoch is bumped by noteQueueDrained whenever fetch_queue empties the
+	// queue. Each grokForwardReq captures the epoch at ENQUEUE time (handleInbound);
+	// the loop skips any non-event req from an older epoch: that drain delivered its
+	// content to the agent, so injecting it would duplicate it.
 	forwardEpoch atomic.Uint64
 
 	// leader is the long-lived Grok leader ACP client used for live inject.
@@ -239,10 +223,7 @@ type adapter struct {
 // conn is captured at ENQUEUE time (handleInbound) — not resolved at completion —
 // so a broker reconnect+reattach during the up-to-15s forward can't make the ack
 // land on a route this stub no longer holds (M2 hazard b). epoch is likewise
-// captured at enqueue time; a full-drain re-sync (clearForwardBlocked) bumps the
-// adapter's forwardEpoch, marking every earlier req stale — its queue line was
-// consumed + delivered by that drain, so the loop must neither re-inject nor ack
-// it (see forwardEpoch).
+// captured at enqueue time (see forwardEpoch).
 type grokForwardReq struct {
 	inbound   c3types.Inbound
 	originTag string
@@ -328,8 +309,8 @@ func (a *adapter) handleInbound(raw []byte) {
 	select {
 	case a.forwardCh <- req:
 	default:
-		log.Printf("grok inject queue full — skipping live inject for inbound id=%d; latching forwardBlocked (fetch_queue recovery)", msg.Inbound.MessageID)
-		a.latchForwardBlocked("inject queue full")
+		log.Printf("grok inject queue full — skipping live inject for inbound id=%d (fetch_queue recovery)", msg.Inbound.MessageID)
+		a.noteForwardFailure("inject queue full")
 	}
 }
 
@@ -349,12 +330,8 @@ const eventInjectBudget = 10 * time.Second
 // Mid-turn: Inject drains the previous turn first, then session/prompt so a
 // Telegram follow-up becomes the NEXT user message after the agent is free.
 // A definite busy JSON-RPC error (TUI-originated turn we did not start) retries
-// until the session is idle. The forwardBlocked latch fires only after a
-// non-retryable failure, and holds until a full fetch_queue(ack=true) drain
-// re-syncs the queue head (clearForwardBlocked) — NOT for the process lifetime,
-// which froze acks forever after one hiccup (task #43).
-//
-// M2: count-off-HEAD acks require serial, head-first delivery and never-ack-past-gap.
+// until the session is idle. A message that fails stays queued; the ack of a later
+// one can't touch it, because the broker removes exactly what the acked push covered.
 func (a *adapter) grokForwardLoop() {
 	for req := range a.forwardCh {
 		// Events (poll_result/reaction/callback/system) are not durable queue
@@ -379,11 +356,8 @@ func (a *adapter) grokForwardLoop() {
 		}
 
 		if req.epoch != a.forwardEpoch.Load() {
-			// Enqueued before a full-drain re-sync (clearForwardBlocked): the
-			// fetch_queue drain already consumed this message's queue line AND
-			// delivered its content to the agent. Re-injecting would duplicate
-			// the content into the TUI; acking would Consume a NEWER post-drain
-			// line off the head (silent loss). Skip entirely — held-not-lost.
+			// Enqueued before fetch_queue emptied the queue: that drain delivered
+			// its content to the agent. Injecting it would duplicate it.
 			log.Printf("grok forward skip inbound id=%d: stale epoch (queue re-synced by fetch_queue drain)", req.inbound.MessageID)
 			continue
 		}
@@ -401,19 +375,11 @@ func (a *adapter) grokForwardLoop() {
 			} else {
 				log.Printf("grok leader inject failed for inbound id=%d after retries: %v", req.inbound.MessageID, err)
 			}
-			a.latchForwardBlocked("leader inject failed: " + err.Error())
+			a.noteForwardFailure("leader inject failed: " + err.Error())
 			continue // DO NOT ack — durable queue keeps the message
 		}
-		if a.forwardBlocked.Load() || req.epoch != a.forwardEpoch.Load() {
-			// Delivered live, but either an earlier gap is still undelivered
-			// (forwardBlocked) or a full drain re-synced the head while this
-			// inject was in flight (epoch re-check) — an ack now would Consume
-			// a line this inject did not deliver. Skip: the message stays
-			// queued / was already drained — a benign duplicate, never loss.
-			continue
-		}
-		// Success AND head-synced: safe to ack so the broker Consumes exactly
-		// the lines this push covered. Count echoes Covered VERBATIM — no 0→1
+		// Success: ack, so that the broker consumes exactly the lines this push
+		// covered. Count echoes Covered VERBATIM — no 0→1
 		// bump: the broker forwards Count as-is and drops Count<1 precisely so
 		// a covers-nothing ack can never consume a real backlog line the push
 		// didn't deliver (queue_dispatch.go C1). A zero-covered push therefore
@@ -483,8 +449,8 @@ var (
 // injectMaxTotalWait bounds the WHOLE mid-turn retry wait so a stuck or misclassified transient error
 //
 //	can't wedge the single serial consumer forever. Generous — longer than any realistic Grok turn — so
-//	a genuine long turn still lands; on exceed we return the error, and grokForwardLoop latches
-//	forwardBlocked (recoverable via fetch_queue), never an infinite loop. Var so tests can shorten it.
+//	a genuine long turn still lands; on exceed we return the error, and grokForwardLoop
+//	notes it (recoverable via fetch_queue), never an infinite loop. Var so tests can shorten it.
 var injectMaxTotalWait = 10 * time.Minute
 
 // injectWithRetry retries session/prompt when Grok is mid-turn. Transient
@@ -567,25 +533,14 @@ func isTransientInjectErr(err error) bool {
 	return false
 }
 
-// latchForwardBlocked marks the Grok forward path blocked when an undelivered
-// gap opens at the queue head — either a forward FAILURE (grokForwardLoop) or a
-// forwardCh buffer-full DROP (handleInbound). It is idempotent and
-// concurrency-safe: both callers race through CompareAndSwap, and only the
-// goroutine that wins the false→true transition proceeds. While latched,
-// grokForwardLoop stops acking so no later count-off-head ack consumes the
-// undelivered head message (the loss vector this closes). The latch holds until
-// a full fetch_queue(ack=true) drain re-syncs the queue head — the exact action
-// the nudge below prompts — at which point clearForwardBlocked re-arms acking.
-//
-// On the transition it fires exactly ONE fetch_queue recovery nudge so the agent
-// drains the durable backlog even in bridge mode — where the steady-state nudge in
-// handleInbound is intentionally suppressed (it would race the forward's ack). This
-// restores the "fetch_queue as source of truth" fallback the design assumes without
-// waiting for a session restart. The nudge is best-effort; the content is durably
-// queued regardless, so a Notify failure is logged, not fatal.
-func (a *adapter) latchForwardBlocked(reason string) {
-	if !a.forwardBlocked.CompareAndSwap(false, true) {
-		return // already latched this session — the one-shot nudge already fired
+// noteForwardFailure tells the agent, once until the queue has been drained, that
+// a message could not be shown — a forward FAILURE (grokForwardLoop) or a forwardCh
+// buffer-full DROP (handleInbound) — and waits for fetch_queue. The notice is
+// best-effort; the content is durably queued regardless, so a Notify failure is
+// logged, not fatal.
+func (a *adapter) noteForwardFailure(reason string) {
+	if !a.recoveryNoticeSent.CompareAndSwap(false, true) {
+		return
 	}
 	if a.transport == nil {
 		return
@@ -598,34 +553,16 @@ func (a *adapter) latchForwardBlocked(reason string) {
 	if err := a.transport.Notify(context.Background(), "notifications/message", map[string]any{
 		"data": "c3: live Telegram inject interrupted (" + reason + ") — call `fetch_queue` to read " + target + ". C3 Grok requires leader mode (`[cli] use_leader = true`).",
 	}); err != nil {
-		log.Printf("grok forwardBlocked recovery nudge FAIL (%s): %v — content durably queued; call fetch_queue to drain", reason, err)
+		log.Printf("grok recovery nudge FAIL (%s): %v — content durably queued; call fetch_queue to drain", reason, err)
 	}
 }
 
-// clearForwardBlocked re-arms per-message acking after the durable queue has
-// been FULLY re-synced: a fetch_queue(ack=true) that left Remaining==0 consumed
-// every queued line and delivered its content to the agent, so no undelivered
-// gap can sit at/near the head anymore. This is the un-latch half of
-// latchForwardBlocked — without it, ONE inject failure froze acking for the
-// process lifetime, so every later message the session handled live stayed
-// queued and re-delivered wholesale to the next session that claimed the topic
-// (the 2026-07-10 double-delivery incident, task #43).
-//
-// The epoch bump invalidates reqs still sitting in forwardCh from before the
-// drain: their lines were consumed + delivered by that very drain, so the loop
-// must neither re-inject them (duplicate) nor ack them (the ack would Consume a
-// NEWER post-drain line off the head — loss). Bump-then-clear ordering matters:
-// an enqueue or in-flight inject racing the two writes degrades to
-// held-as-backlog (skipped / unacked), never to an over-consume.
-//
-// Called on EVERY full ack-drain, latched or not — the epoch bump also narrows
-// the pre-existing fetch-vs-forward race where a drain lands while a healthy
-// forward is mid-inject.
-func (a *adapter) clearForwardBlocked() {
+// noteQueueDrained follows a fetch_queue(ack=true) that left nothing queued: what
+// still waits in forwardCh has reached the agent by it, and the next failure is
+// worth a notice again.
+func (a *adapter) noteQueueDrained() {
 	a.forwardEpoch.Add(1)
-	if a.forwardBlocked.CompareAndSwap(true, false) {
-		log.Printf("grok forwardBlocked cleared: durable queue fully drained (fetch_queue ack=true, remaining=0) — live inject acks re-enabled")
-	}
+	a.recoveryNoticeSent.Store(false)
 }
 
 // ─── MCP server wiring (modelcontextprotocol/go-sdk) ────────────────────────
@@ -908,30 +845,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 }
 
 func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["topics_list"] = ch
-	a.PendingMu.Unlock()
-	conn := a.CurrentConn()
-	if conn == nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "topics_list")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker reconnecting — retry topics in a moment"), nil
-	}
-	if err := conn.WriteJSON(ipc.ListTopicsReq{Op: ipc.OpListTopics}); err != nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "topics_list")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-	select {
-	case <-ctx.Done():
-		return adaptercore.ErrorResult("canceled"), nil
-	case res := <-ch:
-		list, _ := res.Result["_topics_list"].(ipc.TopicsListMsg)
-		return adaptercore.TextResult(ipc.FormatTopics(&list)), nil
-	}
+	return a.Topics(ctx, a.CurrentConn()), nil
 }
 
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -939,7 +853,7 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
-	fq := ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: strconv.FormatUint(a.NextID.Add(1), 10), Ack: true}
+	fq := ipc.FetchQueueReq{Ack: true}
 	if v, ok := args["channel"].(string); ok {
 		fq.Channel = v
 	}
@@ -947,38 +861,14 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 		fq.Ack = v
 	}
 	fq.Limit, fq.All = mcptools.ParseFetchLimit(args["limit"])
-
-	ch := make(chan ipc.FetchQueueResp, 1)
-	a.FetchMu.Lock()
-	a.Fetches[fq.ID] = ch
-	a.FetchMu.Unlock()
-	defer func() { a.FetchMu.Lock(); delete(a.Fetches, fq.ID); a.FetchMu.Unlock() }()
-
-	conn := a.CurrentConn()
-	if conn == nil {
-		return adaptercore.ErrorResult("broker reconnecting — retry fetch_queue in a moment"), nil
+	resp, err := a.Fetch(ctx, a.CurrentConn(), fq)
+	if err != nil {
+		return adaptercore.ErrorResult(err.Error()), nil
 	}
-	if err := conn.WriteJSON(fq); err != nil {
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
+	if fq.Ack && resp.Remaining == 0 {
+		a.noteQueueDrained()
 	}
-	select {
-	case <-ctx.Done():
-		return adaptercore.ErrorResult("canceled"), nil
-	case <-time.After(120 * time.Second):
-		return adaptercore.ErrorResult("fetch_queue timeout"), nil
-	case resp := <-ch:
-		if resp.Err != "" {
-			return adaptercore.ErrorResult(resp.Err), nil
-		}
-		// A FULL ack-drain (Remaining==0) re-syncs the durable queue head:
-		// everything queued was just consumed and returned to the agent, so the
-		// forwardBlocked undelivered-gap latch can be safely released and
-		// per-message live-inject acks resume (see clearForwardBlocked).
-		if fq.Ack && resp.Remaining == 0 {
-			a.clearForwardBlocked()
-		}
-		return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
-	}
+	return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
 }
 
 // toolRetranscribe forwards a retranscribe request and returns the transcript.
@@ -1041,46 +931,13 @@ func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*m
 	}), nil
 }
 
-func (a *adapter) toolSetOutput(ctx context.Context, call *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(call.Params.Arguments)
+func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
 	target, _ := args["target"].(string)
-	conn := a.CurrentConn()
-	if conn == nil {
-		return adaptercore.ErrorResult("broker reconnecting — retry output in a moment"), nil
-	}
-	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
-		return adaptercore.ErrorResult("output refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
-	}
-	ch := make(chan ipc.ToolResultMsg, 1)
-	a.PendingMu.Lock()
-	a.Pending["set_output_route_result"] = ch
-	a.PendingMu.Unlock()
-	if err := conn.WriteJSON(ipc.SetOutputRouteReq{Op: ipc.OpSetOutputRoute, Target: target}); err != nil {
-		a.PendingMu.Lock()
-		delete(a.Pending, "set_output_route_result")
-		a.PendingMu.Unlock()
-		return adaptercore.ErrorResult("broker write: " + err.Error()), nil
-	}
-	res, waitErr := mcptools.WaitRouteResult(ctx, a.RouteResultTimeout, ch, func() bool {
-		return a.AbandonPending("set_output_route_result", ch)
-	})
-	if waitErr != nil {
-		if errors.Is(waitErr, mcptools.ErrRouteResultTimeout) {
-			return adaptercore.ErrorResult(waitErr.Error()), nil
-		}
-		return adaptercore.ErrorResult("canceled"), nil
-	}
-	if res.Error != nil {
-		return adaptercore.ErrorResult(res.Error.Message), nil
-	}
-	resp, _ := res.Result["_set_output"].(ipc.SetOutputRouteResp)
-	if resp.Err != "" {
-		return adaptercore.ErrorResult(resp.Err), nil
-	}
-	return adaptercore.TextResult(ipc.FormatSetOutputRoute(resp)), nil
+	return a.SetOutput(ctx, a.CurrentConn(), target), nil
 }
 
 func (a *adapter) toolForward(name string) mcp.ToolHandler {
