@@ -31,8 +31,8 @@ func TestHandleCommand_StatusInTopic(t *testing.T) {
 		t.Errorf("in-topic status = %q, want '1 queued'", reply)
 	}
 	replies := fc.sendRepliesSnapshot()
-	if len(replies) == 0 || replies[len(replies)-1].Markup != c3types.MarkupNone {
-		t.Fatalf("in-topic /status Markup = %q, want %q", replies[len(replies)-1].Markup, c3types.MarkupNone)
+	if len(replies) == 0 || replies[len(replies)-1].Markup != c3types.MarkupMarkdown {
+		t.Fatalf("in-topic /status Markup = %q, want %q", replies[len(replies)-1].Markup, c3types.MarkupMarkdown)
 	}
 }
 
@@ -57,8 +57,8 @@ func TestHandleCommand_GlobalInDM(t *testing.T) {
 		t.Errorf("global status = %q, want 'Broker up'", reply)
 	}
 	replies := fc.sendRepliesSnapshot()
-	if len(replies) == 0 || replies[len(replies)-1].Markup != c3types.MarkupNone {
-		t.Fatalf("global /status Markup = %q, want %q", replies[len(replies)-1].Markup, c3types.MarkupNone)
+	if len(replies) == 0 || replies[len(replies)-1].Markup != c3types.MarkupMarkdown {
+		t.Fatalf("global /status Markup = %q, want %q", replies[len(replies)-1].Markup, c3types.MarkupMarkdown)
 	}
 }
 
@@ -137,4 +137,11 @@ func TestHandleCommand_NonStatusNotHandled(t *testing.T) {
 	if _, handled := host.HandleCommand(&c3types.Inbound{Channel: "telegram", Text: "hello"}); handled {
 		t.Error("non-command text must not be handled")
 	}
+}
+
+// statusForTopic is the line of a topic without the rest of the card.
+func (b *Broker) statusForTopic(channelName string, chatID int64, topicID *int64) string {
+	key := MakeRouteKey(channelName, chatID, topicID)
+	b.releaseDeadHolder(key)
+	return b.topicStatusLine(key, b.queuedCount(key), b.chatDeliveryStatus(key))
 }

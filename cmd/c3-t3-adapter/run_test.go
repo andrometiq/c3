@@ -45,6 +45,9 @@ type fakeT3 struct {
 	fileLimit int
 	hasQueue  bool        // it steers, queues and holds messages as T3 does; else each runs at once
 	turns     []*fakeTurn // of a T3 with a queue
+
+	projection string        // of the thread, for /status
+	slowness   time.Duration // of the settings
 }
 
 // fakeTurn is a run of a T3 with a queue.
@@ -82,7 +85,14 @@ func (f *fakeT3) add(events ...string) {
 	f.changed = make(chan struct{})
 }
 
-func (f *fakeT3) Call(_ context.Context, method string, payload, result any) error {
+func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) error {
+	if method == "server.getConfig" {
+		select {
+		case <-time.After(f.slowness):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if method == "server.getConfig" {
@@ -93,6 +103,9 @@ func (f *fakeT3) Call(_ context.Context, method string, payload, result any) err
 			{"instanceId":"claude","models":[{"slug":"small","name":"Small"},{"slug":"large","name":"Large"},{"slug":"old","name":"Old","isLegacy":true}]}]}`), result)
 	}
 	if method == "orchestration.getThreadProjection" {
+		if f.projection != "" {
+			return json.Unmarshal([]byte(f.projection), result)
+		}
 		return json.Unmarshal([]byte(`{"thread":{"id":"thread:1","projectId":"project:1"}}`), result)
 	}
 	if method != "orchestration.dispatchCommand" {

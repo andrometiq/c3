@@ -1,0 +1,253 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/t3"
+)
+
+// statusWithin is how long T3 has. The broker waits for a little longer (agentWithin).
+const statusWithin = 1100 * time.Millisecond
+
+// claudeReserve is what Claude Code keeps free below its context window: it compacts at the window less this much.
+const claudeReserve = 33_000
+
+// agentNames are those of T3's drivers. An instance that has a name of its own goes by that.
+var agentNames = map[string]string{"claudeAgent": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "cursor": "Cursor", "grok": "Grok", "opencode": "OpenCode"}
+
+// statusProjection is what /status reads of T3's projection of a thread. Each list is decoded by itself, so that one
+// that T3 changes loses its own line and nothing else.
+type statusProjection struct {
+	Thread, Runs, Subagents, ProviderSessions, ProviderThreads, ProviderTurns, RuntimeRequests json.RawMessage
+}
+
+type statusThread struct {
+	Title, RuntimeMode, WorktreePath, ActiveProviderThreadID string
+	ModelSelection                                           t3.Model
+	LinkedPullRequest                                        statusPullRequest
+	PullRequests                                             []statusPullRequest
+}
+
+type statusPullRequest struct {
+	Number   int
+	Source   string
+	Snapshot struct{ State string }
+}
+
+type statusRun struct{ Status, RequestedAt, StartedAt, CompletedAt string }
+
+type statusSubagent struct {
+	ID, Origin, ChildThreadID, Title, Model, Status, StartedAt string
+	Parked                                                     bool
+	NativeTaskRef                                              struct{ NativeID string }
+}
+
+type statusTask struct {
+	TaskID, NativeItemID, ItemID, ChildThreadID, Description, Command string
+	NeedsUserAction                                                   bool
+}
+
+type statusTokens struct {
+	UsedTokens, MaxTokens, AutoCompactThreshold float64
+	PromptCacheExpiresAt, UpdatedAt             string
+	Cost                                        struct {
+		Amount   float64
+		Currency string
+	}
+}
+
+type statusProviderThread struct {
+	ID, Driver, ProviderSessionID string
+	ContextUsage                  statusTokens
+	PendingBackgroundTasks        []statusTask
+}
+
+// statusProvider has fields that only /status reads. In provider, one that T3 changes would stop /model and new threads.
+type statusProvider struct {
+	provider
+	Version, InstalledVersion string
+	UsageLimits               struct {
+		CheckedAt string
+		Windows   []struct {
+			window
+			ModelIDs    []string // it is for these only
+			UsedPercent *float64 // nil: not known
+		}
+	}
+}
+
+// lenient decodes as much as it can: a field that has another type now stays empty. isWhole is false then, and also
+// when there is nothing to decode.
+func lenient[T any](raw json.RawMessage) (value T, isWhole bool) {
+	err := json.Unmarshal(raw, &value)
+	return value, err == nil && string(raw) != "null"
+}
+
+func at(text string) time.Time {
+	when, _ := time.Parse(time.RFC3339, text)
+	return when
+}
+
+// status only reads, and only what it needs: the biggest lists of a thread stay in T3. Nothing here touches what C3
+// knows of T3's contract, so an unknown answer costs a line of the card and never the delivery of messages.
+func (r *runner) status(ctx context.Context, id string) (*ipc.AgentStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, statusWithin)
+	defer cancel()
+	config := make(chan []statusProvider, 1)
+	r.working.Go(func() {
+		var known struct{ Providers []statusProvider }
+		_ = r.server.Call(ctx, "server.getConfig", map[string]any{}, &known) // a field that T3 changed leaves the others
+		config <- known.Providers
+	})
+	var raw json.RawMessage
+	err := r.server.Call(ctx, "orchestration.getThreadProjection", map[string]any{"threadId": id,
+		"fields": []string{"runs", "subagents", "providerSessions", "providerThreads", "providerTurns", "runtimeRequests"}}, &raw)
+	if err != nil {
+		return nil, err
+	}
+	projection, _ := lenient[statusProjection](raw)
+	status := statusOf(projection, <-config) // the call ends with ctx
+	status.T3Version, _ = r.server.Offers()
+	return status, nil
+}
+
+func statusOf(projection statusProjection, providers []statusProvider) *ipc.AgentStatus {
+	thread, _ := lenient[statusThread](projection.Thread)
+	runs, _ := lenient[[]statusRun](projection.Runs)
+	requests, _ := lenient[[]struct {
+		Kind, Status, CreatedAt string
+		ResponseCapability      struct{ Type string }
+	}](projection.RuntimeRequests)
+	sessions, _ := lenient[[]struct{ ID, Cwd string }](projection.ProviderSessions)
+	providerThreads, areTasksKnown := lenient[[]statusProviderThread](projection.ProviderThreads)
+	turns, _ := lenient[[]struct {
+		ProviderThreadID string
+		TokenUsage       statusTokens
+	}](projection.ProviderTurns)
+	subagents, areSubagentsKnown := lenient[[]statusSubagent](projection.Subagents)
+
+	chosen := thread.ModelSelection
+	var active statusProviderThread
+	for _, one := range providerThreads {
+		if one.ID == thread.ActiveProviderThreadID {
+			active = one
+		}
+	}
+	var agent statusProvider
+	for _, one := range providers {
+		if one.InstanceID == chosen.InstanceID {
+			agent = one
+		}
+	}
+	driver := cmp.Or(agent.Driver, active.Driver)
+	status := &ipc.AgentStatus{Title: thread.Title, Agent: cmp.Or(agent.DisplayName, agentNames[driver], chosen.InstanceID), Model: chosen.Model,
+		Mode: thread.RuntimeMode, Folder: thread.WorktreePath, Version: cmp.Or(agent.InstalledVersion, agent.Version)}
+	for _, one := range agent.Models {
+		if one.Slug == chosen.Model {
+			status.Model = cmp.Or(one.Name, one.Slug)
+		}
+	}
+	for _, option := range chosen.Options { // each agent names it another way
+		if name := strings.ToLower(option.ID); strings.Contains(name, "effort") || strings.Contains(name, "thought") {
+			status.Effort, _ = option.Value.(string)
+		}
+	}
+	for _, session := range sessions {
+		if status.Folder == "" && session.ID == active.ProviderSessionID {
+			status.Folder = session.Cwd
+		}
+	}
+
+	atWork := []string{"preparing", "starting", "running", "waiting"}
+	for _, run := range slices.Backward(runs) {
+		if slices.Contains(atWork, run.Status) {
+			status.State, status.Since = "working", at(cmp.Or(run.StartedAt, run.RequestedAt))
+			break
+		}
+		if run.Status != "queued" && status.State == "" {
+			status.State, status.Since = "idle", at(run.CompletedAt)
+		}
+	}
+	for _, request := range requests {
+		if request.Status != "pending" || request.ResponseCapability.Type == "not_resumable" || status.NeedsUser {
+			continue
+		}
+		status.State, status.Since, status.NeedsUser = "waiting for your approval", at(request.CreatedAt), true
+		if request.Kind == "user_input" {
+			status.State = "waiting for your answer"
+		}
+	}
+
+	for _, request := range append([]statusPullRequest{thread.LinkedPullRequest}, thread.PullRequests...) {
+		if request.Number > 0 && request.Source != "stack-dismissed" && status.PullRequest == "" {
+			status.PullRequest = strings.TrimSpace(fmt.Sprintf("#%d %s", request.Number, request.Snapshot.State))
+		}
+	}
+
+	tokens := active.ContextUsage
+	for _, turn := range turns {
+		if turn.ProviderThreadID == active.ID && turn.TokenUsage.UsedTokens > 0 && turn.TokenUsage.UpdatedAt >= tokens.UpdatedAt {
+			tokens = turn.TokenUsage
+		}
+	}
+	status.ContextUsed, status.ContextSize, status.CacheUntil = int64(tokens.UsedTokens), int64(tokens.MaxTokens), at(tokens.PromptCacheExpiresAt)
+	if driver == "claudeAgent" {
+		// T3 gives the model's largest window as maxTokens. Claude Code may work with a smaller one, and that shows only
+		// in the size it compacts at, if T3 has it.
+		status.ContextSize = 0
+		if tokens.AutoCompactThreshold > 0 {
+			status.ContextSize = int64(tokens.AutoCompactThreshold) + claudeReserve
+		}
+	}
+	if cost := active.ContextUsage.Cost; cost.Amount > 0 {
+		status.Cost = strings.TrimSpace(fmt.Sprintf("%.2f %s", cost.Amount, cost.Currency))
+	}
+
+	status.LimitsAt = at(agent.UsageLimits.CheckedAt)
+	for _, window := range agent.UsageLimits.Windows {
+		if window.UsedPercent != nil && (len(window.ModelIDs) == 0 || slices.Contains(window.ModelIDs, chosen.Model)) {
+			status.Limits = append(status.Limits, ipc.UsageLimit{Label: window.Label, Percent: *window.UsedPercent, ResetsAt: at(window.ResetsAt)})
+		}
+	}
+
+	var tasks []statusTask
+	for _, one := range providerThreads { // the agent before a switch may have left some, but its session is gone
+		if one.ID == active.ID || active.ProviderSessionID != "" && one.ProviderSessionID == active.ProviderSessionID {
+			tasks = append(tasks, one.PendingBackgroundTasks...)
+		}
+	}
+	status.Work, status.IsWorkKnown = workOf(subagents, tasks), areTasksKnown && areSubagentsKnown && (active.ID != "" || len(providerThreads) == 0)
+	return status
+}
+
+// workOf lists what runs, each once: a native subagent can be among the background tasks too.
+func workOf(subagents []statusSubagent, tasks []statusTask) (work []ipc.AgentWork) {
+	for _, one := range subagents {
+		isWaiting := one.Status == "idle" && one.Parked
+		if !isWaiting && !slices.Contains([]string{"pending", "running", "waiting"}, one.Status) {
+			continue
+		}
+		entry := ipc.AgentWork{Title: cmp.Or(one.Title, "a subagent"), Model: one.Model, Since: at(one.StartedAt), InT3: one.Origin == "app_owned"}
+		ids := []string{one.ID, one.NativeTaskRef.NativeID, one.ChildThreadID}
+		tasks = slices.DeleteFunc(slices.Clone(tasks), func(task statusTask) bool {
+			isSame := slices.ContainsFunc([]string{task.TaskID, task.NativeItemID, task.ItemID, task.ChildThreadID}, func(id string) bool { return id != "" && slices.Contains(ids, id) })
+			entry.NeedsUser = entry.NeedsUser || isSame && task.NeedsUserAction
+			return isSame
+		})
+		work = append(work, entry)
+	}
+	for i, task := range tasks {
+		if task.TaskID != "" && slices.ContainsFunc(tasks[:i], func(earlier statusTask) bool { return earlier.TaskID == task.TaskID }) {
+			continue
+		}
+		work = append(work, ipc.AgentWork{Title: cmp.Or(task.Description, ipc.ProgramOf(task.Command), "a background task"), NeedsUser: task.NeedsUserAction})
+	}
+	return work
+}

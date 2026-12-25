@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/queue"
 )
 
 // HandleCommand handles broker-owned Telegram bot commands: "/status",
@@ -77,16 +79,10 @@ func (h *BrokerHost) runCommand(in *c3types.Inbound, cmd, rest string) (string, 
 			Channel: in.Channel,
 			ChatID:  in.ChatID,
 			TopicID: topicPointer(MakeRouteKey(in.Channel, in.ChatID, in.TopicID)),
-			Markup:  c3types.MarkupNone,
 		}
 		go func() {
 			defer recoverGoroutine("broker.statusCommand")
-			if args.TopicID != nil {
-				args.Text = h.broker.statusForTopic(args.Channel, args.ChatID, args.TopicID)
-			} else {
-				args.Text = h.broker.statusGlobal()
-			}
-			if _, err := h.broker.sendNotice(args); err != nil {
+			if err := h.broker.sendStatus(args); err != nil {
 				log.Printf("status reply failed: %v", err)
 			}
 		}()
@@ -102,46 +98,28 @@ func (h *BrokerHost) runCommand(in *c3types.Inbound, cmd, rest string) (string, 
 	return "", false
 }
 
-// statusForTopic renders the per-topic status line.
-//
-// Counts use the same surviving queued identities as Held.
-func (b *Broker) statusForTopic(channelName string, chatID int64, topicID *int64) string {
-	key := MakeRouteKey(channelName, chatID, topicID)
-	name := b.topicDisplayName(channelName, chatID, topicID)
-	pending, oldest := 0, time.Time{}
-	if b.Queue != nil {
-		st, err := b.statusSnapshot(key)
-		if err == nil {
-			pending = st.Pending
-			if st.OldestUnix > 0 {
-				oldest = time.Unix(st.OldestUnix, 0)
-			}
-		} else {
-			pending = -1
-		}
-
+// releaseDeadHolder lets go of a session whose adapter is gone (disconnected AND
+// its PID is no longer in the OS process table). Verify liveness at READ time and
+// reap the stale claim on the spot so the status we print is honest instead of
+// trusting a cached map entry that only gets swept lazily on the next inbound.
+// Release is connID-guarded, so a live re-claim landing between Holder and here
+// is never clobbered.
+func (b *Broker) releaseDeadHolder(key RouteKey) {
+	if h, held := b.Routes.Holder(key); held && !h.IsAlive() {
+		b.attempts.release(h, "holder_death", time.Now())
+		b.Routes.Release(key, h.ConnID)
+		b.notifyHolderDeath(key, h)
 	}
+}
+
+// topicStatusLine is what /status sends of a topic where no agent is attached that can be asked (status_card.go sends
+// more). A count or a delivery status that is empty is left out. Counts use the same surviving queued identities as Held.
+func (b *Broker) topicStatusLine(key RouteKey, count, delivery string) string {
 	attached := "nothing attached"
 	if h, held := b.Routes.Holder(key); held {
-		if h.IsAlive() {
-			attached = surfaceLabel(h.CLI) + " attached · build " + sessionBuild(h) + " · " + b.chatDeliveryStatus(key)
-		} else {
-			// Dead reference: the holder's adapter is gone (disconnected AND its
-			// PID is no longer in the OS process table). Verify liveness at READ
-			// time and reap the stale claim on the spot so the status we print is
-			// honest instead of trusting a cached map entry that only gets swept
-			// lazily on the next inbound. Release is connID-guarded, so a live
-			// re-claim landing between Holder and here is never clobbered.
-			b.attempts.release(h, "holder_death", time.Now())
-			b.Routes.Release(key, h.ConnID)
-			b.notifyHolderDeath(key, h)
-		}
+		attached = joined(surfaceLabel(h.CLI)+" attached", "build "+sessionBuild(h), delivery)
 	}
-	count := fmt.Sprintf("%d queued%s", pending, oldestSuffix(oldest))
-	if pending < 0 {
-		count = "queue count unavailable"
-	}
-	line := fmt.Sprintf("📊 %s · %s · %s · broker up", name, count, attached)
+	line := "📊 " + joined(b.topicDisplayName(key.Channel, key.ChatID, topicPointer(key)), count, attached, "broker up")
 	// Degraded mode: "0 queued · broker up" reads as healthy when it actually
 	// means nothing CAN be queued. The held-notice already tells the operator to
 	// "Send /status to check" — this is what they must find when they do. Own
@@ -150,6 +128,18 @@ func (b *Broker) statusForTopic(channelName string, chatID int64, topicID *int64
 		line += "\n" + queueDegradedStatusLine
 	}
 	return line
+}
+
+// queuedCount renders "2 queued (oldest 2h)".
+func (b *Broker) queuedCount(key RouteKey) string {
+	if b.Queue == nil {
+		return "0 queued"
+	}
+	st, err := b.statusSnapshot(key)
+	if err != nil {
+		return "queue count unavailable"
+	}
+	return fmt.Sprintf("%d queued%s", st.Pending, oldestSuffix(time.Unix(st.OldestUnix, 0)))
 }
 
 // queueDegradedStatusLine is the ⚠️ line both /status renderings add while the
@@ -175,11 +165,22 @@ func (b *Broker) statusGlobal() string {
 			pending int
 			oldest  int64
 		}
-		rows := make([]row, 0, len(all))
+		// Each topic's worker counts, and one may be busy for long.
+		ctx, stop := context.WithTimeout(context.Background(), queueWithin)
+		defer stop()
+		counts := make(map[queue.RouteKey]<-chan *queue.Status, len(all))
 		for k := range all {
-			key := MakeRouteKey(k.Channel, k.ChatID, k.TopicID)
-			st, err := b.statusSnapshot(key)
-			if err != nil {
+			counts[k] = started("broker.status.queue", func() *queue.Status {
+				if st, err := b.statusSnapshot(MakeRouteKey(k.Channel, k.ChatID, k.TopicID)); err == nil {
+					return &st
+				}
+				return nil
+			})
+		}
+		rows := make([]row, 0, len(all))
+		for k, count := range counts {
+			st := inTime(ctx, count)
+			if st == nil {
 				rows = append(rows, row{b.topicDisplayName(k.Channel, k.ChatID, k.TopicID), -1, 0})
 				continue
 			}

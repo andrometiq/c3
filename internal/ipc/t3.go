@@ -22,6 +22,7 @@ const (
 	T3Connect = "connect" // connect ThreadID to a chat
 	T3New     = "new"     // make a thread in Folder and connect it
 	T3Name    = "name"    // give ThreadID the name Title
+	T3Status  = "status"  // tell what ThreadID is doing, for /status
 )
 
 // T3Request asks for one of the actions above. Several can be open at once.
@@ -44,6 +45,8 @@ type T3Answer struct {
 	Folders []string   `json:"folders,omitempty"` // of T3's projects, the last used first
 	Text    string     `json:"text,omitempty"`    // for the operator, such as what mode the thread is in now
 	Err     string     `json:"err,omitempty"`     // for the operator
+
+	Status *AgentStatus `json:"status,omitempty"`
 
 	IsUnsure bool `json:"is_unsure,omitempty"` // T3 may have done it in spite of Err
 }

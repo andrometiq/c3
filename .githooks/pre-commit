@@ -22,4 +22,7 @@ if [ -n "$untracked" ]; then
 fi
 
 git diff --cached --check
+
+# Git names this repository to its hooks. A test that runs git in a folder of its own would write here instead.
+unset $(git rev-parse --local-env-vars)
 exec ./scripts/ci.sh

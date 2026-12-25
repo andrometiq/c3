@@ -384,3 +384,25 @@ func (r *htmlRefuser) RequestWithContext(ctx context.Context, token, method stri
 	r.text, _ = params["text"].(string)
 	return r.captureBotClient.RequestWithContext(ctx, token, method, params, opts)
 }
+
+// An ordinary message has no parts that fold, and shows their tags as they are.
+func TestARefusedMessageShowsNoFoldTags(t *testing.T) {
+	const text = "Done.\n\n<details><summary>All the checks</summary>\n\nfine\n\n</details>\n\n<details>\n<summary>More</summary>\n\nalso fine\n</details>\n\n<details open>\n<summary>Open</summary>\nseen\n</details>\n\n```html\n<details>\n<summary>Code</summary>\n</details>\n```\n\n" + sampleTable
+	client := &richRefuser{err: &gotgbot.TelegramError{Code: 400, Description: "Bad Request: can't parse"}}
+	c := &Channel{host: &fakeHost{}, bot: &gotgbot.Bot{Token: "test", BotClient: client}, ctx: t.Context(), rate: newRateLimiter(), endpoints: []string{""}}
+	if _, err := c.SendReply(c3types.ReplyArgs{ChatID: 42, Text: text}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 7, Text: text}); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.sent) != 2 {
+		t.Fatalf("sent %q", client.sent)
+	}
+	for _, sent := range client.sent {
+		if strings.Count(sent, "details") != 2 || strings.Count(sent, "summary") != 2 || !strings.Contains(sent, "&lt;details&gt;\n&lt;summary&gt;Code&lt;/summary&gt;\n&lt;/details&gt;") ||
+			!strings.Contains(sent, "<b>All the checks</b>") || !strings.Contains(sent, "<b>More</b>") || !strings.Contains(sent, "<b>Open</b>") {
+			t.Errorf("sent %q", sent)
+		}
+	}
+}

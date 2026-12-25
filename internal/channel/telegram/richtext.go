@@ -228,3 +228,26 @@ func entities(text string) string {
 	}
 	return b.String()
 }
+
+var (
+	foldSummary = regexp.MustCompile(`^(?:<details\b[^>]*>\s*)?<summary\b[^>]*>(.*)</summary>\s*$`)
+	foldTag     = regexp.MustCompile(`^</?details\b[^>]*>\s*`)
+)
+
+// unfolded is the text for an ordinary message, which has no parts that fold.
+func unfolded(text string) string {
+	lines := strings.Split(text, "\n")
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		if end, _ := codeBlock(lines, i); end > i {
+			out = append(out, lines[i:end+1]...)
+			i = end
+			continue
+		}
+		line := foldTag.ReplaceAllString(foldSummary.ReplaceAllString(lines[i], "**$1**"), "")
+		if line != "" || lines[i] == "" {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}

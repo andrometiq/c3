@@ -92,7 +92,7 @@ How it works:
 Without a local queue, inbound is held at Telegram for replay when the broker restarts with a working queue; anything delivered live in the meantime will arrive again. C3 reports this on each operator surface:
 
 - **At startup** — a warning to your Telegram DM, plus a system advisory to any live CLI session.
-- **On `/status`** — a `⚠️ ... durable queue is DISABLED` line on both the per-topic and the global summary, so the reassuring `0 queued · broker up` can never stand alone.
+- **On `/status`** — a `⚠️ ... durable queue is DISABLED` line in a topic and in the global summary, so a reassuring `0 queued` can never stand alone.
 - **In `c3-broker status`** — the same persistent `durable queue: DISABLED` warning appears in the one-shot shell summary for as long as this broker is running without its queue.
 - **On every hold** — the auto-reply becomes *"⚠️ Held at Telegram — local queue unavailable."* instead of *"📨 Held — nothing lost."* It is deliberately on the slower 5-minute-per-topic cooldown independently of the ordinary Held episode: the warning is the same sentence every time, and repeating it through a burst is how an alert gets ignored.
 - **In `broker.log`** — the `durable inbound hold DISABLED for this run` line at startup, then a `HELD AT TELEGRAM — durable queue disabled` line for each message without a live handoff, carrying the sender and the text (truncated to 200 characters).
@@ -114,20 +114,46 @@ STT failures are usually a transient or down provider, not lost audio. When tran
 
 `retranscribe(file_id)` joins the same bounded, durable scheduler as automatic transcription and still returns the fresh transcript synchronously. Pass the optional `message_id`: if that message has a pending voice row, the scheduler resolves it in place; if the row was already consumed, is already final, or is absent, C3 appends an explicit `[transcript update for voice message …]` row. A caller timeout or disconnect does not cancel the durable resolve or its delivery. Both tools go to the held route whose channel gave out the `file_id`, whichever route is the output. A note that was sent on a board is transcribed for the agent only: no transcript-update row or readback. Both tools refuse a file or note from a board or web chat the session no longer holds, and say how to attach it again. The original attachment remains available, so a failed transcription does not require re-recording.
 
-### Checking queue depth — `/status` in Telegram
+### What is going on — `/status` in Telegram
 
-Type `/status` directly into a Telegram chat (it autocompletes in the `/` menu) to see queue depth and attach state. This is a *Telegram bot command*, distinct from the `/c3:status` CLI slash command — the broker answers it directly and never routes it to an agent.
+Type `/status` directly into a Telegram chat (it autocompletes in the `/` menu). This is a *Telegram bot command*, distinct from the `/c3:status` CLI slash command: the broker answers it directly and never routes it to an agent. It costs no turn and no tokens, and it answers within about two seconds while the agent works.
 
-- **In a topic** → that topic's status, e.g. `📊 general · 0 queued · nothing attached · broker up`.
-- **In DM or General** → a global summary across all routes (empty queues omitted), e.g. with no queued messages or sessions:
+- **In a topic with an agent** → whether it works, is idle or waits for you, and for how long; its folder, git branch and number of changed files; how full the context, the usage limits, the disk, the memory and the processor are, with what fills up first (🔴 from 90%, 🟡 from 70% for the context and the limits); and the subagents and background commands that run. Folded at the end: agent, title, model, mode, queue, delivery, the exact numbers and the versions of C3, T3 and the agent.
+- **In a topic without one** → that topic's status, e.g. `📊 general · 0 queued · nothing attached · broker up`, and the computer.
+- **In DM or General** → a global summary across all routes (empty queues omitted), and the computer. With no queued messages or sessions the summary is:
   ```
   📊 Broker up (pid 12345).
   0 attached · 0 idle
   ```
 
-Both `/status` and `c3-broker status` show the attached session build and each
+Whatever can't be read, or not in time, is left out. It is never shown as zero. What each agent can tell:
+
+| | T3 thread | Claude Code | Codex | Antigravity |
+|---|---|---|---|---|
+| Works, since when | yes | yes, on Linux | yes, on Linux | yes, on Linux |
+| Idle, since when | yes | yes | yes | yes |
+| Waits for you | yes | when C3 asked you | when C3 asked you | when C3 asked you |
+| Title | yes | yes | no | no |
+| Model | yes | yes | yes | yes |
+| Effort and mode | yes | yes | yes | no |
+| Context used | if the agent tells T3 | yes | yes | yes |
+| Size of the context window | yes, for Claude only if T3 has it | no | yes | no |
+| Usage limits | if T3 has them | no | yes | no |
+| Running | yes | yes, on Linux | no | commands, on Linux |
+| The agent's version | yes | yes | sometimes | no |
+
+A session without T3 isn't asked anything: C3 reads the end of the record that the agent keeps of its conversation. For
+Claude Code the size of the window is shown only when it is certain, because T3 knows the model's largest window and
+Claude Code may work with a smaller one. Any other agent shows its folder, the git branch and the computer. Memory,
+processor, load and battery need Linux; the disk also shows on macOS.
+
+Titles and descriptions are shortened, and what looks like a key or a password is hidden. In a guest chat the answer
+goes to you in private. Changed files are counted without the filters that a repository names, such as Git LFS, because
+`/status` starts no program for them, and without its submodules.
+
+Both `/status` and `c3-broker status` show the attached session's C3 build and each
 route's state. Queued counts use the same exclusions as Held, including in the
-global summary. Telegram status reads wait for the route worker to finish any queue rewrite;
+global summary. Telegram status reads wait up to a second for the route worker to finish any queue rewrite;
 the reply arrives asynchronously so polling can continue. “Oldest” is the minimum
 timestamp among waiting rows, including older drain imports at the tail.
 Negotiated route history says `was inbox, confirmed <age>` after
@@ -249,7 +275,7 @@ A new thread gets its name in T3 from your first message, unless a guest's messa
 
 In T3's own window a message from the chat shows its words under a small "Telegram" label. Who sent it and when, its number, what it replies to and its files go to the agent as data that T3 keeps out of the text. The rules for the chat go along once, and again after `/new`. A new agent gets them too. If you start a fresh session in T3's window, send `/new` in the chat to have them sent again. In T3's web window the label's tooltip says "This context is no longer available", because T3 doesn't know C3's kind of data; the agent has it all the same.
 
-`/model` lists the models of the thread's agent, and **Another agent…** for the others that T3 has ready. `/model` with a name from the list sets that model at once. The thread's settings, such as the effort, stay as they are where the new model has them; C3 says which went back to the default. T3 changes the agent only between turns, and [hands the new one](https://github.com/pingdotgg/t3code/blob/main/docs/user/portable-handoffs.md) a selection of the conversation.
+`/model` lists the models of the thread's agent, and **Another agent…** for the others that T3 has ready. `/model` with a name from the list sets that model at once. The thread's settings, such as the effort, stay as they are where the new model has them, except a mode of the agent's own, which could skip approvals; C3 says which went back to the default. T3 changes the agent only between turns, and [hands the new one](https://github.com/pingdotgg/t3code/blob/main/docs/user/portable-handoffs.md) a selection of the conversation.
 
 A message goes into the turn at work, or starts one. `/stop` ends the turn, and what still waited in T3 stays there until you write again; then it goes first. The same holds after a turn that failed and after a restart of T3, and C3 says so once. While a thread has full access, nothing from the chat goes in: C3 first sets it to Auto, which T3 may allow only when the turn is over. For agents from T3's ACP registry T3 approves everything on Auto too, so C3 sets those threads to Supervised.
 

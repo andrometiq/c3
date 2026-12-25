@@ -94,7 +94,11 @@ func (b *Broker) sendNotice(args c3types.ReplyArgs) (int64, error) {
 			return 0, nil
 		}
 		args.ChatID, args.TopicID, args.ReplyTo = owner.ChatID, nil, nil
-		args.Text = "About " + b.guestChatName(key) + ":\n" + args.Text
+		about := b.guestChatName(key)
+		if args.Markup == c3types.MarkupMarkdown { // a guest may have named the topic
+			about = inText(about)
+		}
+		args.Text = "About " + about + ":\n" + args.Text
 	}
 	ch, err := b.Channel(args.Channel)
 	if err != nil {

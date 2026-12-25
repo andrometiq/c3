@@ -93,6 +93,8 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 		if answer.IsUnsure = errors.Is(err, t3.ErrLost); answer.IsUnsure {
 			err = errors.New("The connection to T3 ended before it answered")
 		}
+	case ipc.T3Status:
+		answer.Status, err = r.status(ctx, request.ThreadID)
 	default:
 		err = errors.New("C3's adapter for T3 is older than its broker; run `c3-broker restart`")
 	}

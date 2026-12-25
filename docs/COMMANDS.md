@@ -72,7 +72,7 @@ sends Telegram the menu only when it differs, within a minute of a change, and l
 
 | Command | What it does |
 |---|---|
-| `/status` | In a topic: that topic's queue depth + attach state. In DM/General: broker-wide summary. |
+| `/status` | In a topic: what its agent is doing (working, idle or waiting, folder and branch, context and usage limits, what runs), how full the computer is, the queue and versions. In DM/General: broker-wide summary and the computer. Costs no turn; what can't be read is left out. See [`/status`](USAGE.md#what-is-going-on--status-in-telegram). |
 | `/queue` | Index of non-empty pooled queues: `[serial] name · pending · oldest · newest`. **Metadata only — no message content, no kind counts.** In a group it lists only that group's queues; in the DM it lists everything. |
 | `/queue <q> [start]` | One queue's messages: oldest-first ordinals, kind icon + preview + sender + age, 25 per page (`/queue <q> 26` pages on). |
 | `/drain <src> <sel> [to <t>]` | Move the selected pending messages from `<src>` into `<t>` (default: the topic the command was typed in). Loss-free: fsync'd copy into the target **before** the atomic remove from the source; removed lines are also snapshotted to `.trash/` (90-day retention). The reply echoes the resolved names, the ordinal window, a first-message preview, and the target's new total. |

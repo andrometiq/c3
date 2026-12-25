@@ -638,3 +638,21 @@ func TestCallWithoutAResultSaysThatItWentThrough(t *testing.T) {
 		t.Errorf("ended with %v", err)
 	}
 }
+
+// /status asks for lists that nothing else reads. A T3 that changed them must not lose its messages for that.
+func TestACallLeavesTheContractAlone(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	fake.serves(func(s *socket, id, _ string, _ map[string]any) {
+		s.exit(id, `{"_tag":"Success","value":{"thread":7,"subagents":"none","runtimeRequests":{}}}`)
+	})
+	client := fake.run()
+	eventually(t, "the connection", client.isConnected)
+	var raw json.RawMessage
+	if err := client.Call(t.Context(), "orchestration.getThreadProjection", map[string]any{"threadId": "thread:1", "fields": []string{"subagents"}}, &raw); err != nil || !strings.Contains(string(raw), `"subagents":"none"`) {
+		t.Fatalf("got %s, %v", raw, err)
+	}
+	if _, off := client.Offers(); len(off) != 0 {
+		t.Errorf("off now: %v", off)
+	}
+}

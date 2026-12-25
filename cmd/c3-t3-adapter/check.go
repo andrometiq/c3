@@ -79,6 +79,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"/t3, and the agent's own attach", l.checkConnect},
 		{"two threads in one folder answer their own topics", l.checkAnswers},
 		{"what is typed in T3 stays in T3", l.checkDesk},
+		{"/status shows the thread", l.checkStatus},
 		{"a question with buttons", l.checkAsk},
 		{"cards for what T3 asks", l.checkCards},
 		{"/t3 makes a thread in another folder", l.checkNewThread},
@@ -170,6 +171,21 @@ func (l *lab) checkCall(topic int64, want string, isGivenID bool) error {
 		defer l.mu.Unlock()
 		return strings.HasPrefix(l.calls[l.threads[topic-1]], want)
 	})
+}
+
+func (l *lab) checkStatus() error {
+	l.bot.Says(1, "/status")
+	if err := l.expect(1, "### "); err != nil {
+		return err
+	}
+	texts := l.bot.Texts(1)
+	card := texts[len(texts)-1]
+	for _, part := range []string{"Idle", "| Agent | Claude through T3 |", "| Title | check 1 |", "| Model | ", "| Context | ", "| T3 | ", "<details>"} {
+		if !strings.Contains(card, part) {
+			return fmt.Errorf("/status is without %q:\n%s", part, card)
+		}
+	}
+	return nil
 }
 
 func (l *lab) checkAsk() error {

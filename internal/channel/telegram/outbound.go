@@ -88,6 +88,7 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 			return 0, c.scrubToken(err)
 		}
 		c.logf("telegram: sendRichMessage rejected, sending it another way: %v", err)
+		args.Text = unfolded(args.Text)
 		if len(utf16.Encode([]rune(args.Text))) > maxMessageRunesSource {
 			return c.sendInParts(args)
 		}
@@ -314,6 +315,7 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 			return nil, c.scrubToken(err)
 		}
 		c.logf("telegram: rich edit rejected, sending it another way: %v", err)
+		args.Text = unfolded(args.Text)
 	}
 
 	convertMd := args.Markup == c3types.MarkupMarkdown || args.Markup == ""

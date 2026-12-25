@@ -61,6 +61,10 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fields[name] = values[0]
 		}
 	}
+	var rich struct{ Markdown string }
+	if json.Unmarshal([]byte(fields["rich_message"]), &rich) == nil { // like a list, it comes as text
+		fields["text"] = rich.Markdown
+	}
 	method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	if method == "getUpdates" {
 		time.Sleep(100 * time.Millisecond)

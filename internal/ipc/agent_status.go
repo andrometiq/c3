@@ -1,0 +1,72 @@
+package ipc
+
+import (
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// AgentStatus is what an agent tells of itself for /status: a T3 thread through C3's adapter, any other session through
+// the files that its agent keeps. What isn't known is empty, and the card leaves it out.
+type AgentStatus struct {
+	Title  string `json:"title,omitempty"`
+	Agent  string `json:"agent,omitempty"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	Mode   string `json:"mode,omitempty"` // the agent's own word for it
+
+	Version   string `json:"version,omitempty"` // of the agent
+	T3Version string `json:"t3_version,omitempty"`
+
+	State     string    `json:"state,omitempty"` // "working", "idle" or what it waits for
+	Since     time.Time `json:"since,omitzero"`
+	NeedsUser bool      `json:"needs_user,omitempty"`
+
+	Folder      string `json:"folder,omitempty"`
+	PullRequest string `json:"pull_request,omitempty"`
+
+	ContextUsed int64     `json:"context_used,omitempty"` // tokens
+	ContextSize int64     `json:"context_size,omitempty"`
+	CacheUntil  time.Time `json:"cache_until,omitzero"` // the prompt cache
+	Cost        string    `json:"cost,omitempty"`
+
+	Limits   []UsageLimit `json:"limits,omitempty"`
+	LimitsAt time.Time    `json:"limits_at,omitzero"` // when they were true
+
+	Work        []AgentWork `json:"work,omitempty"`
+	IsWorkKnown bool        `json:"is_work_known,omitempty"` // Work is all there is, so an empty one means that nothing runs
+}
+
+type UsageLimit struct {
+	Label    string    `json:"label"`
+	Percent  float64   `json:"percent"`
+	ResetsAt time.Time `json:"resets_at,omitzero"`
+}
+
+// AgentWork is a subagent or a command that runs beside the conversation.
+type AgentWork struct {
+	Title     string    `json:"title"`
+	Model     string    `json:"model,omitempty"`
+	Since     time.Time `json:"since,omitzero"`
+	InT3      bool      `json:"in_t3,omitempty"` // T3 runs it, not the agent
+	NeedsUser bool      `json:"needs_user,omitempty"`
+}
+
+// intoFolder matches what only goes to a folder before the command itself.
+var intoFolder = regexp.MustCompile(`^(?:\s*cd[ \t]+(?:"[^"\\$` + "`" + `]*"|'[^']*'|[^\s"'\\$;&|` + "`" + `]+)[ \t]*(?:&&|;|\n))+`)
+
+// ProgramOf names the program of a command line, for a command that nobody described: the rest can hold anything. It is
+// empty where a setting before the program may hold a space, for the next word can be a part of a password.
+func ProgramOf(command string) string {
+	for _, word := range strings.Fields(command[len(intoFolder.FindString(command)):]) {
+		if name, _, isSetting := strings.Cut(word, "="); isSetting && !strings.ContainsAny(name, `/"'`) {
+			if strings.ContainsAny(word, "\"'`\\") || strings.Contains(word, "$(") {
+				return ""
+			}
+			continue
+		}
+		return filepath.Base(strings.Trim(word, `"'();&|`)) + " …"
+	}
+	return ""
+}
