@@ -83,9 +83,9 @@ type Session struct {
 	// messages wait after them, before its caller gets the messages.
 	OnTaken func(recordIDs []string, remaining int)
 
-	// RetranscribeMu guards Retranscribes: the callers waiting for a transcript, by id.
-	RetranscribeMu sync.Mutex
-	Retranscribes  map[string]chan ipc.RetranscribeResp
+	// retranscribeMu guards retranscribes: the callers waiting for a transcript, by id.
+	retranscribeMu sync.Mutex
+	retranscribes  map[string]chan ipc.RetranscribeResp
 
 	// AskMu guards the open questions by ask id: AskRegistrations the callers told
 	// whether a question is shown, AskAnswers those waiting for the owner's tap.
@@ -96,6 +96,10 @@ type Session struct {
 	// ErrorPrefix leads the text of a failed call, for a host whose agent sees
 	// the text but not the result's error flag. Set before the session starts.
 	ErrorPrefix string
+
+	// TranscriptLead leads the words of a voice note transcribed again. Set before
+	// the session starts.
+	TranscriptLead string
 
 	// RouteResultTimeout bounds the wait for a changed route set; zero is
 	// mcptools.RouteResultTimeout. Set before the session starts (tests).
@@ -123,7 +127,7 @@ func NewSession(name string) Session {
 		turns:            map[string]chan struct{}{},
 		void:             map[string]int{},
 		Fetches:          map[string]chan ipc.FetchQueueResp{},
-		Retranscribes:    map[string]chan ipc.RetranscribeResp{},
+		retranscribes:    map[string]chan ipc.RetranscribeResp{},
 		AskRegistrations: map[string]chan ipc.AskRegisteredMsg{},
 		AskAnswers:       map[string]chan ipc.AskResultMsg{},
 	}
@@ -475,10 +479,10 @@ func (s *Session) DispatchRetranscribeResult(raw []byte) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return
 	}
-	s.RetranscribeMu.Lock()
-	ch, ok := s.Retranscribes[resp.ID]
-	delete(s.Retranscribes, resp.ID)
-	s.RetranscribeMu.Unlock()
+	s.retranscribeMu.Lock()
+	ch, ok := s.retranscribes[resp.ID]
+	delete(s.retranscribes, resp.ID)
+	s.retranscribeMu.Unlock()
 	if ok {
 		ch <- resp
 	}

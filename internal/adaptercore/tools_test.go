@@ -81,7 +81,7 @@ func TestToolsWithoutTheBrokerAskForARetry(t *testing.T) {
 	ctx := context.Background()
 	for name, tool := range map[string]func() *mcp.CallToolResult{
 		"reply":        func() *mcp.CallToolResult { return s.CallTool(ctx, nil, "reply", nil) },
-		"retranscribe": func() *mcp.CallToolResult { return s.Retranscribe(ctx, nil, "voice") },
+		"retranscribe": func() *mcp.CallToolResult { return s.Retranscribe(ctx, nil, "voice", 0) },
 		"attach":       func() *mcp.CallToolResult { _, failed := s.Attach(ctx, nil, ipc.AttachReq{}, nil); return failed },
 		"detach":       func() *mcp.CallToolResult { return s.Detach(ctx, nil, ipc.ProtocolVersion, "", nil) },
 		"ask": func() *mcp.CallToolResult {
@@ -98,7 +98,7 @@ func TestToolsWithoutTheBrokerAskForARetry(t *testing.T) {
 func TestRetranscribe(t *testing.T) {
 	s := NewSession("test")
 	conn, broker := brokerPipe(t)
-	requireResult(t, start(func() *mcp.CallToolResult { return s.Retranscribe(context.Background(), conn, "") }), true, "retranscribe: file_id is required")
+	requireResult(t, start(func() *mcp.CallToolResult { return s.Retranscribe(context.Background(), conn, "", 0) }), true, "retranscribe: file_id is required")
 	for _, answer := range []struct {
 		result ipc.RetranscribeResp
 		failed bool
@@ -107,7 +107,7 @@ func TestRetranscribe(t *testing.T) {
 		{ipc.RetranscribeResp{Text: "hello"}, false, "hello"},
 		{ipc.RetranscribeResp{Err: "no STT plugin registered"}, true, "no STT plugin registered"},
 	} {
-		done := start(func() *mcp.CallToolResult { return s.Retranscribe(context.Background(), conn, "voice") })
+		done := start(func() *mcp.CallToolResult { return s.Retranscribe(context.Background(), conn, "voice", 0) })
 		var req ipc.RetranscribeReq
 		if read(t, broker, &req); req.Op != ipc.OpRetranscribe || req.FileID != "voice" || req.MessageID != 0 {
 			t.Fatalf("request=%+v", req)
@@ -116,8 +116,8 @@ func TestRetranscribe(t *testing.T) {
 		s.DispatchRetranscribeResult(frame(t, answer.result))
 		requireResult(t, done, answer.failed, answer.want)
 	}
-	if len(s.Retranscribes) != 0 {
-		t.Errorf("callers left waiting: %v", s.Retranscribes)
+	if len(s.retranscribes) != 0 {
+		t.Errorf("callers left waiting: %v", s.retranscribes)
 	}
 }
 
@@ -401,7 +401,7 @@ func TestDetachReleasesEveryRoute(t *testing.T) {
 	s := attachedSession()
 	conn, broker := brokerPipe(t)
 	done := start(func() *mcp.CallToolResult {
-		return s.Detach(context.Background(), conn, ipc.ProtocolVersion, "", func() error { return s.ReleaseAll(conn, nil) })
+		return s.Detach(context.Background(), conn, ipc.ProtocolVersion, "", nil)
 	})
 	var req ipc.ReleaseReq
 	if read(t, broker, &req); req.Op != ipc.OpRelease || req.Target != "" {
@@ -417,12 +417,11 @@ func TestDetachReleasesEveryRoute(t *testing.T) {
 func TestFailedDetachKeepsTheRoutes(t *testing.T) {
 	s := attachedSession()
 	conn, broker := brokerPipe(t)
-	releaseAll := func() error { return s.ReleaseAll(conn, nil) }
-	if result := s.Detach(context.Background(), conn, ipc.CompatibleProtocolMax+1, "", releaseAll); !result.IsError {
+	if result := s.Detach(context.Background(), conn, ipc.CompatibleProtocolMax+1, "", nil); !result.IsError {
 		t.Fatalf("result=%+v, want a refusal at an incompatible broker", result)
 	}
 	_ = broker.Close()
-	if result := s.Detach(context.Background(), conn, ipc.ProtocolVersion, "", releaseAll); !result.IsError {
+	if result := s.Detach(context.Background(), conn, ipc.ProtocolVersion, "", nil); !result.IsError {
 		t.Fatalf("result=%+v, want the write error", result)
 	}
 	if len(s.Routes) != 2 || s.LastAttach == nil {
@@ -683,7 +682,7 @@ func TestAnswerFromBeforeADetachIsNotTheNextCallers(t *testing.T) {
 	cancel()
 	requireResult(t, first, true, "canceled")
 	detached := start(func() *mcp.CallToolResult {
-		return s.Detach(context.Background(), conn, ipc.ProtocolVersion, "", func() error { return s.ReleaseAll(conn, nil) })
+		return s.Detach(context.Background(), conn, ipc.ProtocolVersion, "", nil)
 	})
 	read(t, broker, &ipc.ReleaseReq{})
 	requireResult(t, detached, false, "detached successfully")

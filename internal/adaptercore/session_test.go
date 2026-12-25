@@ -165,7 +165,7 @@ func TestBrokerErrorFailsOnlyRouteChanges(t *testing.T) {
 func TestTranscriptReachesItsCaller(t *testing.T) {
 	s := NewSession("test")
 	caller, other := make(chan ipc.RetranscribeResp, 1), make(chan ipc.RetranscribeResp, 1)
-	s.Retranscribes["7"], s.Retranscribes["8"] = caller, other
+	s.retranscribes["7"], s.retranscribes["8"] = caller, other
 	s.DispatchRetranscribeResult(frame(t, ipc.RetranscribeResp{ID: "7", Text: "hello"}))
 	if len(caller) != 1 || len(other) != 0 || (<-caller).Text != "hello" {
 		t.Fatal("the transcript did not reach the caller that asked for it, and only that one")

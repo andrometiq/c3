@@ -309,7 +309,7 @@ func TestBrokerHelloGate_GenericToolCannotWriteBeforeAck(t *testing.T) {
 	}
 	preHelloDone := make(chan callResult, 1)
 	go func() {
-		result, err := a.toolForward("reply")(context.Background(), req)
+		result, err := a.ForwardTool("reply")(context.Background(), req)
 		preHelloDone <- callResult{result: result, err: err}
 	}()
 	select {
@@ -336,7 +336,7 @@ func TestBrokerHelloGate_GenericToolCannotWriteBeforeAck(t *testing.T) {
 	a.OpenConn(conn)
 	done := make(chan struct{})
 	go func() {
-		_, _ = a.toolForward("reply")(context.Background(), req)
+		_, _ = a.ForwardTool("reply")(context.Background(), req)
 		close(done)
 	}()
 	var tc ipc.ToolCallReq

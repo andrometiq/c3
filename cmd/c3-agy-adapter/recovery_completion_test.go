@@ -440,7 +440,7 @@ func TestToolForwardCannotWriteBeforeHelloAck(t *testing.T) {
 	req := newRecoveryAttachReq(t, map[string]any{"text": "hello"})
 	preCtx, preCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer preCancel()
-	result, err := a.toolForward("reply")(preCtx, req)
+	result, err := a.ForwardTool("reply")(preCtx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestToolForwardCannotWriteBeforeHelloAck(t *testing.T) {
 	callDone := make(chan struct{})
 	go func() {
 		defer close(callDone)
-		_, _ = a.toolForward("reply")(ctx, req)
+		_, _ = a.ForwardTool("reply")(ctx, req)
 	}()
 	if op, ok := broker.nextOp(t, time.Second); !ok || op != ipc.OpToolCall {
 		t.Fatalf("ordinary tool did not write after HelloAck (op=%q ok=%v)", op, ok)
@@ -498,7 +498,7 @@ func TestDownloadAttachment_WaitsForIdentityToSettle(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = a.toolForward("download_attachment")(ctx, req)
+		_, _ = a.toolDownload(ctx, req)
 	}()
 	if op, ok := broker.nextOp(t, 500*time.Millisecond); ok {
 		t.Fatalf("a %q frame reached the broker while the recovery was still in flight", op)

@@ -352,7 +352,7 @@ func TestToolDetach_EmitsClearTitle(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := a.toolDetach(ctx, nil); err != nil {
+	if _, err := a.toolDetach(ctx, multiRouteToolRequest(t, "detach", nil)); err != nil {
 		t.Fatalf("toolDetach: %v", err)
 	}
 

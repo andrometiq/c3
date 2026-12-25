@@ -24,6 +24,11 @@ func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, a.brokerReader)
 }
 
+func TestToolsAnswerWordForWord(t *testing.T) {
+	a := sessionAdapter(t)
+	adaptertest.RunTools(t, a.buildMCPServer(), &a.Session, a.brokerReader, "Error: ", "re-transcribed: Fresh transcript: ")
+}
+
 // startSession connects an adapter as run does.
 func startSession(t *testing.T) func(ctx context.Context) (*mcp.Server, *adaptercore.Session) {
 	a := sessionAdapter(t)

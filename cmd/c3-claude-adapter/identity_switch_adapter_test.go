@@ -942,7 +942,7 @@ func TestDownloadAttachment_DuringAPendingSwitchIsRecordedUnderTheNewConversatio
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = a.toolForward("download_attachment")(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: args}})
+		_, _ = a.toolDownload(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: args}})
 	}()
 
 	if req := nextIdentitySwitchRecover(t, broker); req.StableSessionID != "conversation-b" {

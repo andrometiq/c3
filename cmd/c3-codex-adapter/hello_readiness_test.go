@@ -35,7 +35,7 @@ func TestToolForward_ProductionConnUnavailableUntilHelloAck(t *testing.T) {
 	}
 	preHelloDone := make(chan callResult, 1)
 	go func() {
-		result, err := a.toolForward("reply")(context.Background(), req)
+		result, err := a.ForwardTool("reply")(context.Background(), req)
 		preHelloDone <- callResult{result: result, err: err}
 	}()
 	select {
@@ -107,7 +107,7 @@ func TestToolForward_ProductionConnUnavailableUntilHelloAck(t *testing.T) {
 
 	callDone := make(chan *mcp.CallToolResult, 1)
 	go func() {
-		result, _ := a.toolForward("reply")(context.Background(), req)
+		result, _ := a.ForwardTool("reply")(context.Background(), req)
 		callDone <- result
 	}()
 	raw, ok = peer.next(t, time.Second)

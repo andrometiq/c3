@@ -3,12 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -83,66 +81,5 @@ func TestMultiRouteToolSchemas(t *testing.T) {
 	}
 	if _, ok := schemas["send_typing"]; ok {
 		t.Fatal("send_typing must remain absent")
-	}
-}
-
-func TestOutputToolSetsRoute(t *testing.T) {
-	left, right := net.Pipe()
-	defer left.Close()
-	defer right.Close()
-	a := newAdapter()
-	a.Conn = ipc.NewConn(left)
-	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
-	peer := ipc.NewConn(right)
-	topicID := int64(281)
-	telegram := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3"}
-	web := ipc.RouteRef{Channel: "web", ChatID: 42, Name: "web"}
-	a.SetRouteState([]ipc.RouteRef{telegram, web}, &web)
-
-	type outcome struct {
-		result *mcp.CallToolResult
-		err    error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		result, err := a.toolSetOutput(context.Background(), multiRouteToolRequest(t, "output", map[string]any{"target": "telegram"}))
-		done <- outcome{result: result, err: err}
-	}()
-	raw, err := peer.ReadFrame()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var req ipc.SetOutputRouteReq
-	if err := json.Unmarshal(raw, &req); err != nil {
-		t.Fatal(err)
-	}
-	if req.Op != ipc.OpSetOutputRoute || req.Target != "telegram" {
-		t.Fatalf("set-output request=%+v", req)
-	}
-	respRaw, _ := json.Marshal(ipc.SetOutputRouteResp{Op: ipc.OpSetOutputRouteResult, OK: true, Output: &telegram})
-	a.DispatchSetOutputRouteResult(respRaw)
-	got := <-done
-	if got.err != nil || got.result.IsError || multiRouteResultText(t, got.result) != "output route → c3" {
-		t.Fatalf("output result=%+v err=%v", got.result, got.err)
-	}
-	if a.OutputRoute == nil || a.OutputRoute.Channel != "telegram" {
-		t.Fatalf("output state=%+v", a.OutputRoute)
-	}
-
-	go func() {
-		result, err := a.toolSetOutput(context.Background(), multiRouteToolRequest(t, "output", map[string]any{"target": "web"}))
-		done <- outcome{result: result, err: err}
-	}()
-	if _, err := peer.ReadFrame(); err != nil {
-		t.Fatal(err)
-	}
-	errRaw, _ := json.Marshal(ipc.SetOutputRouteResp{Op: ipc.OpSetOutputRouteResult, Err: "selected route is not held"})
-	a.DispatchSetOutputRouteResult(errRaw)
-	got = <-done
-	if got.err != nil || !got.result.IsError || !strings.Contains(multiRouteResultText(t, got.result), "selected route is not held") {
-		t.Fatalf("output error result=%+v err=%v", got.result, got.err)
-	}
-	if a.OutputRoute == nil || a.OutputRoute.Channel != "telegram" {
-		t.Fatalf("error changed output state=%+v", a.OutputRoute)
 	}
 }

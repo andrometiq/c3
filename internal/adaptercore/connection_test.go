@@ -336,7 +336,7 @@ func TestReaderHandsEveryAnswerToWhoeverWaits(t *testing.T) {
 	s, conn, broker := openSession(t)
 	go s.ReadBroker(t.Context(), func(*ipc.Conn, ipc.Op, []byte) bool { return false }, func(context.Context) bool { return false })
 	fetched, transcript := make(chan ipc.FetchQueueResp, 1), make(chan ipc.RetranscribeResp, 1)
-	s.Fetches["1"], s.Retranscribes["1"] = fetched, transcript
+	s.Fetches["1"], s.retranscribes["1"] = fetched, transcript
 	question, registered, answered := s.expectAsk()
 	for _, step := range []struct {
 		frame any

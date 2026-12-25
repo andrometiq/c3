@@ -159,7 +159,7 @@ func TestDetachRestoresTerminalTitle(t *testing.T) {
 	a := newAdapter()
 	boardTestBroker(t, a, ipc.RecoverSessionResp{})
 	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
-	if result, err := a.toolDetach(context.Background(), nil); err != nil || result.IsError {
+	if result, err := a.DetachTool(nil)(context.Background(), multiRouteToolRequest(t, "detach", nil)); err != nil || result.IsError {
 		t.Fatalf("detach result=%+v err=%v", result, err)
 	}
 	if title.Len() == 0 {

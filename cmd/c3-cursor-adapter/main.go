@@ -146,6 +146,7 @@ func newAdapter() *adapter {
 		Session: adaptercore.NewSession("cursor"),
 	}
 	a.ErrorPrefix = "Error: "
+	a.TranscriptLead = "re-transcribed: Fresh transcript: "
 	return a
 }
 
@@ -404,16 +405,6 @@ func (a *adapter) buildInstructions() string {
 	return mode.FormatRule + "\n\n" + head + " A headless run must not attach unless the operator explicitly allowed it." + mode.Combined(a.Capabilities())
 }
 
-func (a *adapter) toolForward(name string) mcp.ToolHandler {
-	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-		if err != nil {
-			return nil, fmt.Errorf("invalid params: %w", err)
-		}
-		return a.CallTool(ctx, a.CurrentConn(), name, args), nil
-	}
-}
-
 func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if os.Getenv("C3_ALLOW_HEADLESS_ATTACH") != "1" {
 		if headless, commandLine := headlessCursorRun(); headless {
@@ -465,39 +456,6 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	return adaptercore.TextResult(adaptercore.AttachText(attached, "", backlog, a.initGuidanceChannel)), nil
 }
 
-func (a *adapter) toolTopics(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return a.Topics(ctx, a.CurrentConn()), nil
-}
-
-func (a *adapter) toolDetach(ctx context.Context, call *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args := map[string]any{}
-	if call != nil {
-		var err error
-		args, err = adaptercore.DecodeArgs(call.Params.Arguments)
-		if err != nil {
-			return nil, fmt.Errorf("invalid params: %w", err)
-		}
-	}
-	target, _ := args["target"].(string)
-	conn := a.CurrentConn()
-	return a.Detach(ctx, conn, int(a.BrokerVersion.Load()), target, func() error {
-		if err := a.ReleaseAll(conn, nil); err != nil {
-			return err
-		}
-		termtitle.Clear()
-		return nil
-	}), nil
-}
-
-func (a *adapter) toolSetOutput(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
-	target, _ := args["target"].(string)
-	return a.SetOutput(ctx, a.CurrentConn(), target), nil
-}
-
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
 	if err != nil {
@@ -529,45 +487,6 @@ func (a *adapter) doFetchQueue(ctx context.Context, ack bool, limit int, all boo
 		return "⟦c3 not-attached⟧ This session isn't attached to any topic, so there's nowhere to look — an empty result here means \"not attached\", not \"no new mail\". Call `attach` (no args) to pick a topic this session used before.", false
 	}
 	return adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag), false
-}
-
-func (a *adapter) toolRetranscribe(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
-	fileID, _ := args["file_id"].(string)
-	if fileID == "" {
-		return a.ToolError("retranscribe: file_id is required"), nil
-	}
-	rt := ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: strconv.FormatUint(a.NextID.Add(1), 10), FileID: fileID}
-	if v, ok := args["message_id"].(float64); ok {
-		rt.MessageID = int64(v)
-	}
-	ch := make(chan ipc.RetranscribeResp, 1)
-	a.RetranscribeMu.Lock()
-	a.Retranscribes[rt.ID] = ch
-	a.RetranscribeMu.Unlock()
-	defer func() { a.RetranscribeMu.Lock(); delete(a.Retranscribes, rt.ID); a.RetranscribeMu.Unlock() }()
-
-	conn := a.CurrentConn()
-	if conn == nil {
-		return a.ToolError("broker reconnecting — retry retranscribe in a moment"), nil
-	}
-	if err := conn.WriteJSON(rt); err != nil {
-		return a.ToolError("broker write: " + err.Error()), nil
-	}
-	select {
-	case <-ctx.Done():
-		return a.ToolError("canceled"), nil
-	case <-time.After(120 * time.Second):
-		return a.ToolError("retranscribe timeout"), nil
-	case resp := <-ch:
-		if resp.Err != "" {
-			return a.ToolError(resp.Err), nil
-		}
-		return adaptercore.TextResult("re-transcribed: Fresh transcript: " + resp.Text), nil
-	}
 }
 
 func (a *adapter) registerTools(srv *mcp.Server) {
@@ -603,7 +522,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 				Description: "List known Telegram topics + claim state.",
 				InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 			},
-			handler: a.toolTopics,
+			handler: a.TopicsTool(),
 		},
 		{
 			tool: &mcp.Tool{
@@ -633,7 +552,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 					"required": []string{"file_id"},
 				},
 			},
-			handler: a.toolRetranscribe,
+			handler: a.RetranscribeTool(),
 		},
 		{
 			tool: &mcp.Tool{
@@ -651,7 +570,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 					"required": []string{"text"},
 				},
 			},
-			handler: a.toolForward("reply"),
+			handler: a.ForwardTool("reply"),
 		},
 		{
 			tool: &mcp.Tool{
@@ -667,7 +586,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 					"required": []string{"message_id", "emoji"},
 				},
 			},
-			handler: a.toolForward("react"),
+			handler: a.ForwardTool("react"),
 		},
 		{
 			tool: &mcp.Tool{
@@ -683,7 +602,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 					"required": []string{"message_id", "text"},
 				},
 			},
-			handler: a.toolForward("edit_message"),
+			handler: a.ForwardTool("edit_message"),
 		},
 		{
 			tool: &mcp.Tool{
@@ -691,7 +610,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 				Description: "Send a Telegram poll to the attached topic. Provide a `question` and 2+ `options`. `anonymous` (default true) and `multiple` (default false) tune the poll.",
 				InputSchema: mcptools.PollToolSchema(),
 			},
-			handler: a.toolForward("poll"),
+			handler: a.ForwardTool("poll"),
 		},
 		{
 			tool: &mcp.Tool{
@@ -699,7 +618,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 				Description: "Force-close a poll you sent and read its final tally (counts per option and total voters). Pass the `message_id` returned when you sent the poll. This host is pull-only, so poll-close results are queued as text messages for `fetch_queue`. Use stop_poll to close an open poll early and read the tally now.",
 				InputSchema: mcptools.StopPollToolSchema(),
 			},
-			handler: a.toolForward("stop_poll"),
+			handler: a.ForwardTool("stop_poll"),
 		},
 		{
 			tool: &mcp.Tool{
@@ -713,7 +632,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 					"required": []string{"file_id"},
 				},
 			},
-			handler: a.toolForward("download_attachment"),
+			handler: a.ForwardTool("download_attachment"),
 		},
 		{
 			tool: &mcp.Tool{
@@ -721,7 +640,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 				Description: mcptools.UploadLinkDescription,
 				InputSchema: mcptools.UploadLinkToolSchema(),
 			},
-			handler: a.toolForward("upload_link"),
+			handler: a.ForwardTool("upload_link"),
 		},
 		{
 			tool: &mcp.Tool{
@@ -731,7 +650,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 					"target": map[string]any{"type": "string"},
 				}},
 			},
-			handler: a.toolDetach,
+			handler: a.DetachTool(nil),
 		},
 		{
 			tool: &mcp.Tool{
@@ -739,7 +658,7 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 				Description: "Set which HELD route your `reply` tool sends to (your output route). Only a route you currently hold can become the output route.",
 				InputSchema: mcptools.OutputToolSchema(),
 			},
-			handler: a.toolSetOutput,
+			handler: a.OutputTool(),
 		},
 	}
 	for _, t := range tools {

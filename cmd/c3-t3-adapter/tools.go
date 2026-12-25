@@ -238,9 +238,9 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 		return session.CallTool(ctx, thread.Conn(), tool, args)
 	case "retranscribe":
 		fileID, _ := args["file_id"].(string)
-		return session.Retranscribe(ctx, thread.Conn(), fileID)
+		return session.Retranscribe(ctx, thread.Conn(), fileID, 0)
 	case "detach":
-		result := session.Detach(ctx, thread.Conn(), thread.BrokerProtocol(), "", func() error { return session.ReleaseAll(thread.Conn(), nil) })
+		result := session.Detach(ctx, thread.Conn(), thread.BrokerProtocol(), "", nil)
 		if !result.IsError {
 			thread.Detached()
 		}

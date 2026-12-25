@@ -51,8 +51,9 @@ func (s *Session) CallTool(ctx context.Context, conn *ipc.Conn, name string, arg
 	}
 }
 
-// Retranscribe has the broker transcribe a voice note again, and returns the new words. They go to the caller only.
-func (s *Session) Retranscribe(ctx context.Context, conn *ipc.Conn, fileID string) *mcp.CallToolResult {
+// Retranscribe has the broker transcribe a voice note again, and returns the new words. They also replace the text of the
+// queued message messageID; with 0 they go to the caller only.
+func (s *Session) Retranscribe(ctx context.Context, conn *ipc.Conn, fileID string, messageID int64) *mcp.CallToolResult {
 	if fileID == "" {
 		return s.ToolError("retranscribe: file_id is required")
 	}
@@ -60,11 +61,11 @@ func (s *Session) Retranscribe(ctx context.Context, conn *ipc.Conn, fileID strin
 		return s.ToolError("broker reconnecting — retry retranscribe in a moment")
 	}
 	id, ch := strconv.FormatUint(s.NextID.Add(1), 10), make(chan ipc.RetranscribeResp, 1)
-	s.RetranscribeMu.Lock()
-	s.Retranscribes[id] = ch
-	s.RetranscribeMu.Unlock()
-	defer func() { s.RetranscribeMu.Lock(); delete(s.Retranscribes, id); s.RetranscribeMu.Unlock() }()
-	if err := conn.WriteJSON(ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: id, FileID: fileID}); err != nil {
+	s.retranscribeMu.Lock()
+	s.retranscribes[id] = ch
+	s.retranscribeMu.Unlock()
+	defer func() { s.retranscribeMu.Lock(); delete(s.retranscribes, id); s.retranscribeMu.Unlock() }()
+	if err := conn.WriteJSON(ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: id, FileID: fileID, MessageID: messageID}); err != nil {
 		return s.ToolError("broker write: " + err.Error())
 	}
 	select {
@@ -76,7 +77,7 @@ func (s *Session) Retranscribe(ctx context.Context, conn *ipc.Conn, fileID strin
 		if resp.Err != "" {
 			return s.ToolError(resp.Err)
 		}
-		return TextResult(resp.Text)
+		return TextResult(s.TranscriptLead + resp.Text)
 	}
 }
 
@@ -343,9 +344,8 @@ func AttachText(attached ipc.AttachedMsg, note, backlog, told string) string {
 }
 
 // Detach releases the held route that target names, or every route when target
-// is empty: releaseAll then writes the release and forgets the routes, which
-// each host does in its own way (ReleaseAll is the common part).
-func (s *Session) Detach(ctx context.Context, conn *ipc.Conn, brokerProtocol int, target string, releaseAll func() error) *mcp.CallToolResult {
+// is empty; alsoLocked is then that of ReleaseAll.
+func (s *Session) Detach(ctx context.Context, conn *ipc.Conn, brokerProtocol int, target string, alsoLocked func()) *mcp.CallToolResult {
 	if conn == nil {
 		return s.ToolError("broker reconnecting — retry detach in a moment")
 	}
@@ -355,7 +355,7 @@ func (s *Session) Detach(ctx context.Context, conn *ipc.Conn, brokerProtocol int
 	if target != "" {
 		return s.releaseRoute(ctx, conn, target)
 	}
-	if err := releaseAll(); err != nil {
+	if err := s.ReleaseAll(conn, alsoLocked); err != nil {
 		return s.ToolError("broker write: " + err.Error())
 	}
 	return TextResult("detached successfully")
