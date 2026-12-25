@@ -101,6 +101,13 @@ type Capabilities struct {
 	// Channel-neutral: how a table is detected, capped, and sent lives in the
 	// channel implementation.
 	RichTables bool `json:"RichTables"`
+	// MaxRichChars, MaxRichBlocks and MaxRichColumns are what one rich message
+	// holds: characters, blocks (each line of text or table row counts as one)
+	// and columns of a table. 0 characters: a message with a table is split like
+	// any other.
+	MaxRichChars   int `json:"MaxRichChars"`
+	MaxRichBlocks  int `json:"MaxRichBlocks"`
+	MaxRichColumns int `json:"MaxRichColumns"`
 
 	// Inbound describes inbound-direction capabilities.
 	Inbound InboundCaps `json:"Inbound"`

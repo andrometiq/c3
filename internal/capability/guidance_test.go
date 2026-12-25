@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/channel/telegram"
 	"github.com/Andrometiq/c3/internal/channel/web"
 )
 
@@ -67,7 +66,7 @@ func TestGuidanceFor_PositiveLines(t *testing.T) {
 	assertContainsAll(t, g, []string{
 		"CHANNEL CAPABILITIES (telegram):",
 		"Formatting, exactly so (⏎ = new line): **bold**   > quote.",
-		"splits into several messages",
+		"A reply over ~4096 chars splits.",
 		// Media: the load-bearing file-vs-photo distinction.
 		`kind="file" sends the ORIGINAL bytes`,
 		`kind="photo" a COMPRESSED preview`,
@@ -143,8 +142,5 @@ func TestManifestAdvertisesFile(t *testing.T) {
 func TestSpokenRepliesManifests(t *testing.T) {
 	if !web.New().Capabilities().SpokenReplies {
 		t.Error("web manifest SpokenReplies=false; want true")
-	}
-	if telegram.New().Capabilities().SpokenReplies {
-		t.Error("telegram manifest SpokenReplies=true; want false")
 	}
 }

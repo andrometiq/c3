@@ -338,8 +338,11 @@ func (b *boardChannel) SendReply(args c3types.ReplyArgs) (int64, error) {
 		if _, isLogged := board.entry(entry.ReplyTo); args.ReplyTo != nil && !isLogged {
 			entry.Part = boardGeneralPart // an answer to a line that left the log would show in no thread
 		}
+		if err := b.appendLocked(board, entry); err != nil {
+			return err
+		}
 		id = entry.ID
-		return b.appendLocked(board, entry)
+		return nil
 	})
 	return id, err
 }
@@ -361,10 +364,13 @@ func (b *boardChannel) sendPage(args c3types.ReplyArgs) (int64, error) {
 		}
 		return err
 	})
-	if err == nil && len(warnings) != 0 {
+	if err != nil {
+		return 0, err
+	}
+	if len(warnings) != 0 {
 		b.logf("board: page %d lint (stored anyway): %v", entry.Rev, warnings)
 	}
-	return entry.ID, err
+	return entry.ID, nil
 }
 
 func (b *boardChannel) SendTyping(chatID int64, threadID *int64) error {

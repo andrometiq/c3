@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 )
@@ -34,72 +33,6 @@ import (
 // is true (live-verified 2026-06-17), so detected GFM tables send as native rich
 // tables. See SendReply for the routing branch and the monospace fallback (used
 // for over-cap tables, a typed 400 rejection, and servers without the method).
-
-// richTableEligible reports whether a reply should be sent as a native rich
-// message (sendRichMessage) instead of the existing monospace path. It is a PURE
-// decision (no network, no channel state) so it can be unit-tested directly.
-//
-// All of these must hold:
-//   - rich tables are enabled (richTablesEnabled is true);
-//   - the markup intent is markdown (empty/zero value is the markdown default) —
-//     a native pass-through (MarkupNative) or plain (MarkupNone) reply is left on
-//     the existing path;
-//   - the whole reply is within the rich-message char budget (≤ maxRichChars);
-//   - the text contains at least one detected GFM pipe table (detectTable);
-//   - EVERY detected table is within the rich-table caps (≤ maxRichColumns
-//     columns, ≤ maxRichBlocks rows). A table over a cap falls back to the
-//     monospace renderer for the whole message — native rendering of an
-//     over-cap table would be rejected by Telegram (400), so we never attempt it.
-func richTableEligible(enabled bool, markup c3types.Markup, text string) bool {
-	if !enabled {
-		return false
-	}
-	// Empty/zero-value Markup is the MARKDOWN DEFAULT (mirrors SendReply).
-	if !(markup == c3types.MarkupMarkdown || markup == "") {
-		return false
-	}
-	// A reply over the rich-message char budget would be rejected (400); leave it
-	// on the existing path (which chunks before conversion).
-	if len(text) > maxRichChars {
-		return false
-	}
-	lines := strings.Split(text, "\n")
-	sawTable := false
-	for i := 0; i < len(lines); {
-		rows, end, ok := detectTable(lines, i)
-		if !ok {
-			i++
-			continue
-		}
-		sawTable = true
-		if !richTableWithinCaps(rows) {
-			return false
-		}
-		i = end
-	}
-	return sawTable
-}
-
-// richTableWithinCaps reports whether a single detected table's parsed rows fit
-// the Bot API 10.1 rich-table caps owned by this package: at most maxRichColumns
-// columns (the header fixes the column count) and at most maxRichBlocks rows
-// (table rows count as rich blocks). Caps live here so no raw limit number leaks
-// to core (R7).
-func richTableWithinCaps(rows [][]string) bool {
-	if len(rows) == 0 {
-		return false
-	}
-	if len(rows) > maxRichBlocks {
-		return false
-	}
-	cols := 0
-	for _, r := range rows {
-		if len(r) > cols {
-			cols = len(r)
-		}
-	}
-	return cols <= maxRichColumns
-}
 
 // buildRichParams builds the sendRichMessage request params for the markdown
 // dialect. It is PURE (no network) so the param shape is unit-testable. The
@@ -205,9 +138,7 @@ func buildRichHTMLParams(chatID int64, html string, topicID, replyTo *int64) map
 // and returns the new message_id. It is the SIBLING of sendRich used by the
 // voice-readback LONG band (readback.go): IDENTICAL rate.Wait →
 // RequestWithContext("sendRichMessage") → recordOutboundErr/Success machinery,
-// only the dialect differs (html vs markdown). sendRich (the GFM-table path) and
-// richTableEligible are intentionally left byte-identical — this is an additive
-// sibling, not a change to the table route.
+// only the dialect differs (html vs markdown).
 func (c *Channel) sendRichHTML(chatID int64, html string, topicID, replyTo *int64) (int64, error) {
 	if c.bot == nil {
 		return 0, errors.New("telegram: channel not started")

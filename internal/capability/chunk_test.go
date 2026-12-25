@@ -117,7 +117,7 @@ func TestChunkMarkdown_TableNotBisected(t *testing.T) {
 }
 
 func TestChunkMarkdown_WideTableStillRendered(t *testing.T) {
-	// A wide/over-limit table is atomic + over-limit => it is hard-split (with an
+	// A table whose header alone is over the limit is hard-split (with an
 	// Alteration) rather than dropped. The point of Q-TABLE-1 is RENDER-ANYWAY:
 	// the content survives in the parts; it is never silently discarded.
 	limit := 30
@@ -307,5 +307,26 @@ func TestChunkMarkdown_RepacksShortLines(t *testing.T) {
 	}
 	if !repacked {
 		t.Errorf("expected at least one part to repack multiple lines; parts=%q", parts)
+	}
+}
+
+func TestATableIsSplitBetweenItsRows(t *testing.T) {
+	header := "| Name | Text |\n|---|---|"
+	long := "| a | " + strings.Repeat("long ", 30) + "|"
+	for name, rows := range map[string][]string{
+		"many rows":              {"| a | one |", "| b | two |", "| c | three |", "| d | four |", "| e | five |"},
+		"a row that is too long": {long, "| b | two |"},
+		"such a row at the end":  {"| b | two |", long},
+	} {
+		parts, _ := chunkMarkdown(header+"\n"+strings.Join(rows, "\n"), 60)
+		partsWithinLimit(t, parts, 60)
+		if !strings.HasPrefix(parts[0], header) {
+			t.Errorf("%s: the header is missing: %q", name, parts)
+		}
+		for _, row := range rows {
+			if n := strings.Count(strings.Join(parts, ""), row); n != 1 {
+				t.Errorf("%s: row %.20q is there %d times: %q", name, row, n, parts)
+			}
+		}
 	}
 }

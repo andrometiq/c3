@@ -29,9 +29,9 @@ func TestGateGivesNoHTMLNoteForARichMessage(t *testing.T) {
 	caps := telegramLikeCaps()
 	out := c3types.Outbound{Text: "<b>x</b>\n\n| a | b |\n|---|---|\n| 1 | 2 |", Markup: c3types.MarkupMarkdown}
 	for _, isRich := range []bool{true, false} {
-		caps.RichMessages = isRich
+		caps.RichTables, caps.MaxRichChars, caps.MaxRichBlocks, caps.MaxRichColumns = isRich, 1000, 100, 20
 		if _, notes, _, _ := Gate(caps, out); (len(notes) == 0) != isRich {
-			t.Errorf("RichMessages=%t: notes = %q", isRich, notes)
+			t.Errorf("rich=%t: notes = %q", isRich, notes)
 		}
 	}
 }

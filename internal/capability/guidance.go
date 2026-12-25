@@ -34,7 +34,11 @@ func GuidanceFor(c c3types.Capabilities) string {
 			b.WriteString("- Formatting: standard markdown.\n")
 		}
 		if c.MaxMessageRunes > 0 {
-			fmt.Fprintf(&b, "  Over ~%d chars a reply splits into several messages.\n", c.MaxMessageRunes)
+			withTable := ""
+			if c.RichTables && c.MaxRichChars > 0 {
+				withTable = fmt.Sprintf(" (~%d with a table)", c.MaxRichChars)
+			}
+			fmt.Fprintf(&b, "  A reply over ~%d chars%s splits.\n", c.MaxMessageRunes, withTable)
 		}
 	} else {
 		b.WriteString("- Formatting: NONE — write PLAIN text only; markdown and HTML show as typed.\n")

@@ -12,10 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel"
 )
 
@@ -70,7 +72,7 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 	// not resent.
 	// sendRichMessage does not carry reply_markup or link_preview_options, so
 	// replies with inline keyboards or disabled previews use sendMessage.
-	if len(args.Buttons) == 0 && !args.DisableLinkPreview && richTableEligible(richTablesEnabled, args.Markup, args.Text) {
+	if capability.FitsRich(c.Capabilities(), args) {
 		id, err := c.sendRich(args)
 		if err == nil {
 			return id, nil
@@ -80,7 +82,10 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 			c.feedOutboundFailure(err, "SendReply rich send error")
 			return 0, c.scrubToken(err)
 		}
-		c.logf("telegram: sendRichMessage rejected, falling back to monospace path: %v", err)
+		c.logf("telegram: sendRichMessage rejected, sending it another way: %v", err)
+		if len(utf16.Encode([]rune(args.Text))) > maxMessageRunesSource {
+			return c.sendInParts(args)
+		}
 	}
 
 	// Empty/zero-value Markup is the MARKDOWN DEFAULT (see doc comment).
@@ -124,12 +129,13 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
 	}
 	msg, err := c.bot.SendMessage(args.ChatID, text, opts)
-	if err != nil && convertMd && isParseEntityError(err) {
+	if err != nil && convertMd && (isParseEntityError(err) || isTooLong(err)) {
 		// Plaintext fallback (per the predecessor bot's bot/delivery.send.ts pattern). Our
 		// markdown converter occasionally produces malformed HTML for
 		// pathological input; re-send the ORIGINAL text as plain text rather
 		// than dropping the message.
-		c.logf("telegram: HTML parse error, retrying as plaintext: %v", err)
+		// And a table drawn with spaces can be longer than its source.
+		c.logf("telegram: HTML refused, retrying as plaintext: %v", err)
 		plainOpts := *opts
 		plainOpts.ParseMode = ""
 		msg, err = c.bot.SendMessage(args.ChatID, args.Text, &plainOpts)
@@ -145,6 +151,28 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 	}
 	c.recordOutboundSuccess()
 	return msg.MessageId, nil
+}
+
+// sendInParts sends a text that Telegram refused as one rich message as the gate
+// would have split it without that. The id is the first part's, also with an
+// error when that part has arrived.
+func (c *Channel) sendInParts(args c3types.ReplyArgs) (first int64, err error) {
+	caps := c.Capabilities()
+	caps.MaxRichChars = 0
+	parts, _, _, err := capability.Gate(caps, args)
+	if err != nil {
+		return 0, err
+	}
+	for i, part := range parts {
+		id, err := c.SendReply(part)
+		if err != nil {
+			return first, fmt.Errorf("sent %d of %d parts: %w", i, len(parts), err)
+		}
+		if i == 0 {
+			first = id
+		}
+	}
+	return first, nil
 }
 
 // isParseEntityError returns whether a SendMessage error indicates Telegram
@@ -163,6 +191,16 @@ func isParseEntityError(err error) bool {
 		strings.Contains(s, "parse entities") ||
 		strings.Contains(s, "find end of the entity") ||
 		strings.Contains(s, "Bad Request: can't parse")
+}
+
+// isTooLong reports that Telegram refused a message for its length.
+func isTooLong(err error) bool {
+	var tg *gotgbot.TelegramError
+	if !errors.As(err, &tg) || tg.Code != 400 {
+		return false
+	}
+	said := strings.ToLower(tg.Description)
+	return strings.Contains(said, "message is too long") || strings.Contains(said, "message_too_long") // the second for edits
 }
 
 // buildInlineKeyboard converts the channel-neutral [][]c3types.Button (rows of
@@ -300,7 +338,7 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 		return nil, fmt.Errorf("telegram: rate-wait: %w", err)
 	}
 	_, _, err := c.bot.EditMessageText(text, opts)
-	if err != nil && convertMd && isParseEntityError(err) {
+	if err != nil && convertMd && (isParseEntityError(err) || isTooLong(err)) {
 		c.logf("telegram: HTML parse error on edit, retrying as plaintext: %v", err)
 		plainOpts := *opts
 		plainOpts.ParseMode = ""

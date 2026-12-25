@@ -179,16 +179,23 @@ func splitBlocks(src string) []block {
 
 // splitBlock splits a single over-limit block into <=limit pieces. An atomic
 // block (fenced code / blockquote) cannot be subdivided safely, so it is
-// hard-split with a recorded Alteration. An ordinary block is split on line
+// hard-split with a recorded Alteration; a table is split between its rows. An ordinary block is split on line
 // boundaries, then (for an over-limit single line) on link-aware word
 // boundaries, then hard-split as a last resort.
 func splitBlock(blk block, limit int) ([]string, []c3types.Alteration) {
+	if lines := strings.Split(blk.text, "\n"); blk.atomic && isTable(lines) && utf16Len(lines[0]+"\n"+lines[1]) < limit {
+		pieces := splitTable(lines, limit)
+		return pieces, []c3types.Alteration{{
+			Kind:   "table_split",
+			Detail: fmt.Sprintf("a table exceeded the message limit and was split between rows into %d pieces, each with its header", len(pieces)),
+		}}
+	}
 	if blk.atomic {
 		pieces, n := hardSplit(blk.text, limit)
 		kind := "fenced code block"
 		if isBlockquoteLine(firstLine(blk.text)) {
 			kind = "blockquote"
-		} else if _, ok := tableRunEnd(strings.Split(blk.text, "\n"), 0); ok {
+		} else if isTable(strings.Split(blk.text, "\n")) {
 			kind = "table"
 		}
 		return pieces, []c3types.Alteration{{
@@ -490,6 +497,12 @@ func tableRunEnd(lines []string, i int) (end int, ok bool) {
 		j++
 	}
 	return j, true
+}
+
+// isTable reports whether lines begin with a table.
+func isTable(lines []string) bool {
+	_, ok := tableRunEnd(lines, 0)
+	return ok
 }
 
 // isTableDelimiterLine reports whether line is a GFM table delimiter row: a run

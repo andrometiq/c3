@@ -88,6 +88,9 @@ func TestCapabilities_GoldenManifest(t *testing.T) {
 	if caps.Inbound.MaxDownloadBytes != 0 {
 		t.Errorf("Inbound.MaxDownloadBytes = %d; want 0 (undeclared — C3 holds no size limit and the server is the authority)", caps.Inbound.MaxDownloadBytes)
 	}
+	if caps.SpokenReplies {
+		t.Error("SpokenReplies = true; want false")
+	}
 	if !caps.Inbound.DeliversRichMessages {
 		t.Error("Inbound.DeliversRichMessages = false; want true (Bot API 10.1 rich-message inbound decode)")
 	}

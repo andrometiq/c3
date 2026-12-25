@@ -55,13 +55,12 @@ const (
 	maxButtonsPerRow = 8
 
 	// Rich-message limits (Bot API 10.1, sendRichMessage). These are Telegram Bot
-	// API facts and live in this package only (the no-leak rule R7) — no raw rich
-	// limit number reaches core. Verified against the live "Rich Message Limits"
+	// API facts and live in this package only (the no-leak rule R7); the gate reads
+	// them from the manifest. Verified against the live "Rich Message Limits"
 	// section (2026-06-17): a rich message allows ≤32768 UTF-8 chars and ≤500
 	// blocks (a table's ROWS count as blocks; cells do not), and a table allows
-	// ≤20 columns. richTableEligible (sendrich.go) enforces the per-table caps so
-	// an over-cap table falls back to the monospace renderer instead of earning a
-	// Telegram 400.
+	// ≤20 columns. capability.FitsRich checks them, so a message over a limit goes
+	// out in pieces instead of earning a Telegram 400.
 	maxRichBlocks  = 500
 	maxRichColumns = 20
 	maxRichChars   = 32768
@@ -116,8 +115,11 @@ func (c *Channel) Capabilities() c3types.Capabilities {
 		// follows richTablesEnabled, now ENABLED (live-verified on Android
 		// 2026-06-17), so the agent is told tables render natively; the monospace
 		// <pre> path stays as the error/old-client fallback.
-		RichMessages: true,
-		RichTables:   richTablesEnabled,
+		RichMessages:   true,
+		RichTables:     richTablesEnabled,
+		MaxRichChars:   maxRichChars,
+		MaxRichBlocks:  maxRichBlocks,
+		MaxRichColumns: maxRichColumns,
 		Inbound: c3types.InboundCaps{
 			// C3 declares NO download ceiling, and does not enforce one. The
 			// 20 MiB number is a fact about api.telegram.org today, not about

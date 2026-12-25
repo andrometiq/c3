@@ -2,12 +2,19 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"html"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
+	"golang.org/x/time/rate"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/capability"
 )
 
 // A normal 3-column GFM table with an alignment delimiter row and inline styling
@@ -32,55 +39,151 @@ func wideTable() string {
 		"| " + strings.Join(row, " | ") + " |"
 }
 
-// TestRichTableEligible_Routing covers the routing decision: a table on a
-// markdown reply with the switch ON is rich-eligible; the same with the switch
-// OFF is not; a non-table reply is never rich-eligible; and a table wider than
-// the column cap falls back even when the switch is ON.
-func TestRichTableEligible_Routing(t *testing.T) {
+func TestWhatGoesOutAsOneRichMessage(t *testing.T) {
+	rows := func(n int) string { return "| a | b |\n| --- | --- |" + strings.Repeat("\n| x | y |", n) }
 	cases := []struct {
-		name    string
-		enabled bool
-		markup  c3types.Markup
-		text    string
-		want    bool
+		name   string
+		markup c3types.Markup
+		text   string
+		want   bool
 	}{
-		{"table + switch ON → rich", true, c3types.MarkupMarkdown, sampleTable, true},
-		{"table + empty-markup (default) ON → rich", true, "", sampleTable, true},
-		{"table + switch OFF → monospace", false, c3types.MarkupMarkdown, sampleTable, false},
-		{"non-table reply → not rich", true, c3types.MarkupMarkdown, "just some prose, no table", false},
-		{"table wider than col cap → fallback even when ON", true, c3types.MarkupMarkdown, wideTable(), false},
-		{"native markup intent → not rich", true, c3types.MarkupNative, sampleTable, false},
-		{"plain markup intent → not rich", true, c3types.MarkupNone, sampleTable, false},
-		{"prose with a stray pipe but no delimiter → not rich", true, c3types.MarkupMarkdown, "a | b is not a table", false},
+		{"table", c3types.MarkupMarkdown, sampleTable, true},
+		{"table, default markup", "", sampleTable, true},
+		{"no table", c3types.MarkupMarkdown, "just some prose, no table", false},
+		{"too many columns", c3types.MarkupMarkdown, wideTable(), false},
+		{"native markup", c3types.MarkupNative, sampleTable, false},
+		{"plain text", c3types.MarkupNone, sampleTable, false},
+		{"a pipe in prose", c3types.MarkupMarkdown, "a | b is not a table", false},
+		{"a table after a one-line code block", c3types.MarkupMarkdown, "```go test```\n\n" + sampleTable, true},
+		{"as many rows as fit", "", rows(maxRichBlocks - 2), true},
+		{"one row too many", "", rows(maxRichBlocks - 1), false},
+		{"too many rows in several tables", "", rows(200) + "\n\n" + rows(200) + "\n\n" + rows(200), false},
+		{"too long", "", sampleTable + "\n" + strings.Repeat("x", maxRichChars), false},
+		{"long in another script", "", sampleTable + "\n" + strings.Repeat("த", maxRichChars/2), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := richTableEligible(tc.enabled, tc.markup, tc.text); got != tc.want {
-				t.Errorf("richTableEligible(%v, %q, ...) = %v; want %v", tc.enabled, tc.markup, got, tc.want)
+			if got := capability.FitsRich(New().Capabilities(), c3types.Outbound{Markup: tc.markup, Text: tc.text}); got != tc.want {
+				t.Errorf("one rich message = %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
-// TestRichTableEligible_OverRowCap proves the row cap (maxRichBlocks) is enforced
-// so a table with too many rows falls back even when the switch is ON.
-func TestRichTableEligible_OverRowCap(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("| a | b |\n| --- | --- |\n")
-	for i := 0; i <= maxRichBlocks; i++ { // header + delimiter + (maxRichBlocks+1) body rows
-		b.WriteString("| x | y |\n")
+// richRefuser answers sendRichMessage with an error when the text is longer
+// than takes, and keeps what was sent.
+type richRefuser struct {
+	captureBotClient
+	err   error
+	takes int
+	sent  []string // method + " " + text
+
+	breaksAfter int // so many messages, if not 0
+}
+
+var tags = regexp.MustCompile("<[^>]*>")
+
+func (r *richRefuser) RequestWithContext(ctx context.Context, token, method string, params map[string]any, opts *gotgbot.RequestOpts) (json.RawMessage, error) {
+	text, _ := params["text"].(string)
+	if rich, ok := params["rich_message"].(map[string]any); ok {
+		text = rich["markdown"].(string)
+		if r.err != nil && len(text) > r.takes {
+			return nil, r.err
+		}
 	}
-	if richTableEligible(true, c3types.MarkupMarkdown, b.String()) {
-		t.Error("a table over the row cap must NOT be rich-eligible (should fall back to monospace)")
+	if method == "sendMessage" {
+		shown := html.UnescapeString(tags.ReplaceAllString(text, ""))
+		if len(utf16.Encode([]rune(shown))) > maxMessageRunes {
+			return nil, &gotgbot.TelegramError{Code: 400, Description: "Bad Request: message is too long"}
+		}
+		if r.breaksAfter > 0 && len(r.sent) == r.breaksAfter {
+			return nil, &gotgbot.TelegramError{Code: 429, Description: "Too Many Requests"}
+		}
+	}
+	r.sent = append(r.sent, method+" "+text)
+	return r.captureBotClient.RequestWithContext(ctx, token, method, params, opts)
+}
+
+func TestALongReplyWithTablesIsOneMessage(t *testing.T) {
+	var b strings.Builder
+	for table := range 3 {
+		fmt.Fprintf(&b, "## Part %d\n\n| Name | Size |\n|---|---|\n", table)
+		for row := range 100 {
+			fmt.Fprintf(&b, "| tool_%d_%03d_%s | %d |\n", table, row, strings.Repeat("name", row%30), row)
+		}
+		b.WriteString("\n")
+	}
+	text := strings.TrimSpace(b.String())
+	refused := func(code int) error { return &gotgbot.TelegramError{Code: code, Description: "no"} }
+	for _, tc := range []struct {
+		name    string
+		err     error
+		takes   int
+		buttons bool
+		want    string // "one", "several" or "error"
+	}{
+		{name: "taken", want: "one"},
+		{name: "refused for its length", err: refused(400), takes: maxMessageRunesSource, want: "several"},
+		{name: "refused always", err: refused(400), want: "several"},
+		{name: "server without rich messages", err: refused(404), want: "several"},
+		{name: "server error", err: refused(502), want: "error"},
+		{name: "timeout", err: context.DeadlineExceeded, want: "error"},
+		{name: "with buttons", buttons: true, want: "several"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &richRefuser{err: tc.err, takes: tc.takes}
+			c := &Channel{host: &fakeHost{}, bot: &gotgbot.Bot{Token: "test", BotClient: client}, ctx: t.Context(), rate: newRateLimiter(), endpoints: []string{""}}
+			c.rate.perChat[42] = rate.NewLimiter(rate.Inf, 1)
+			out := c3types.Outbound{ChatID: 42, Text: text, Markup: c3types.MarkupMarkdown}
+			if tc.buttons {
+				out.Buttons = [][]c3types.Button{{{Text: "Yes", Data: "yes"}}}
+			}
+			parts, _, _, err := capability.Gate(c.Capabilities(), out)
+			if err != nil || !tc.buttons && len(parts) != 1 {
+				t.Fatalf("the gate made %d parts, err %v", len(parts), err)
+			}
+			for _, part := range parts {
+				if _, err = c.SendReply(part); err != nil {
+					break
+				}
+			}
+			switch all := strings.Join(client.sent, "\n"); tc.want {
+			case "one":
+				if err != nil || len(client.sent) != 1 || client.sent[0] != "sendRichMessage "+text {
+					t.Errorf("err %v, %d messages", err, len(client.sent))
+				}
+			case "error":
+				if err == nil || len(client.sent) != 0 {
+					t.Errorf("err %v, %d messages: it may have been posted already, so nothing is sent again", err, len(client.sent))
+				}
+			case "several":
+				if err != nil || len(client.sent) < 2 {
+					t.Fatalf("err %v, %d messages", err, len(client.sent))
+				}
+				for table := range 3 {
+					for row := range 100 {
+						if n := strings.Count(all, fmt.Sprintf("tool_%d_%03d_", table, row)); n != 1 {
+							t.Errorf("row %d of table %d was sent %d times", row, table, n)
+						}
+					}
+				}
+				for _, sent := range client.sent {
+					if first := strings.Index(sent, "tool_"); first >= 0 && !strings.Contains(sent[:first], "Name") {
+						t.Errorf("a piece of a table has no header: %.80q", sent)
+					}
+				}
+			}
+		})
 	}
 }
 
-// TestRichTableEligible_OverCharBudget proves an over-budget reply is left on the
-// existing (chunking) path.
-func TestRichTableEligible_OverCharBudget(t *testing.T) {
-	huge := sampleTable + "\n" + strings.Repeat("x", maxRichChars)
-	if richTableEligible(true, c3types.MarkupMarkdown, huge) {
-		t.Error("a reply over the rich-message char budget must NOT be rich-eligible")
+func TestAFallbackThatBreaksOffHasTheFirstPartsID(t *testing.T) {
+	client := &richRefuser{err: &gotgbot.TelegramError{Code: 400, Description: "no"}, breaksAfter: 1}
+	c := &Channel{host: &fakeHost{}, bot: &gotgbot.Bot{Token: "test", BotClient: client}, ctx: t.Context(), rate: newRateLimiter(), endpoints: []string{""}}
+	c.rate.perChat[42] = rate.NewLimiter(rate.Inf, 1)
+	id, err := c.SendReply(c3types.Outbound{ChatID: 42, Text: sampleTable + "\n\n" + strings.Repeat("word ", 2000)})
+	if err == nil || id == 0 {
+		t.Errorf("id %d, err %v: the broker must see that something has arrived", id, err)
 	}
 }
 
@@ -207,4 +310,31 @@ func TestSendReply_TableWithButtonsOrNoPreviewSkipsRich(t *testing.T) {
 			t.Fatalf("method = %q; want sendRichMessage", client.method)
 		}
 	})
+}
+
+// Telegram names an edit that is too long in another way than a new message.
+func TestAnEditThatIsTooLongAsHTMLGoesOutAsText(t *testing.T) {
+	for _, said := range []string{"Bad Request: message is too long", "Bad Request: MESSAGE_TOO_LONG"} {
+		client := &htmlRefuser{err: &gotgbot.TelegramError{Code: 400, Description: said}}
+		c := &Channel{host: &fakeHost{}, bot: &gotgbot.Bot{Token: "test", BotClient: client}, ctx: t.Context(), rate: newRateLimiter(), endpoints: []string{""}}
+		c.rate.perChat[42] = rate.NewLimiter(rate.Inf, 1)
+		if _, err := c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 7, Text: "**done**", Markup: c3types.MarkupMarkdown}); err != nil || client.text != "**done**" {
+			t.Errorf("%s: %q arrived, %v", said, client.text, err)
+		}
+	}
+}
+
+// htmlRefuser takes a message only as plain text.
+type htmlRefuser struct {
+	captureBotClient
+	err  error
+	text string
+}
+
+func (r *htmlRefuser) RequestWithContext(ctx context.Context, token, method string, params map[string]any, opts *gotgbot.RequestOpts) (json.RawMessage, error) {
+	if params["parse_mode"] == "HTML" {
+		return nil, r.err
+	}
+	r.text, _ = params["text"].(string)
+	return r.captureBotClient.RequestWithContext(ctx, token, method, params, opts)
 }

@@ -31,14 +31,3 @@ func HTMLTagsNote(text string) string {
 	}
 	return ""
 }
-
-// hasTable reports whether text holds a GFM table.
-func hasTable(text string) bool {
-	lines := strings.Split(text, "\n")
-	for i := range lines {
-		if _, ok := tableRunEnd(lines, i); ok {
-			return true
-		}
-	}
-	return false
-}

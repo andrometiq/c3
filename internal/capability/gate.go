@@ -118,10 +118,15 @@ func Gate(c c3types.Capabilities, out c3types.Outbound) (parts []c3types.Outboun
 		markup = c3types.MarkupNone
 	}
 
+	// --- One rich message, or split like any other text -------------------
+	whole := out
+	whole.Markup, whole.Buttons = markup, buttons
+	isRich := FitsRich(c, whole)
+
 	// --- HTML tags in markdown (the text goes out as typed) ---------------
 	if markup == c3types.MarkupMarkdown {
 		written := out.Text
-		if c.RichMessages && hasTable(out.Text) {
+		if isRich {
 			written = "" // sent as a rich message, which renders HTML tags
 		}
 		for _, item := range out.Media {
@@ -150,7 +155,7 @@ func Gate(c c3types.Capabilities, out c3types.Outbound) (parts []c3types.Outboun
 		limit = c.MaxMessageRunesSource
 	}
 	var textParts []string
-	if limit <= 0 || utf16Len(out.Text) <= limit {
+	if limit <= 0 || utf16Len(out.Text) <= limit || isRich {
 		textParts = []string{out.Text}
 	} else {
 		var chunkAlts []c3types.Alteration

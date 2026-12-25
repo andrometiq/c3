@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"log"
 	"path/filepath"
 	"strconv"
@@ -336,6 +337,25 @@ func TestSendParts_MediaPathAuditLogged(t *testing.T) {
 	// Exactly one media-send line (the file item only).
 	if n := strings.Count(out, "media-send"); n != 1 {
 		t.Errorf("expected exactly 1 media-send line (the Path item); got %d; log was:\n%s", n, out)
+	}
+}
+
+// piecesChannel stands for one that sent the first piece of a part and then failed.
+type piecesChannel struct {
+	mediaReplyChannel
+	id int64
+}
+
+func (c *piecesChannel) SendReply(c3types.ReplyArgs) (int64, error) {
+	return c.id, errors.New("Too Many Requests")
+}
+
+func TestSendPartsTellsWhetherAnythingArrived(t *testing.T) {
+	for id, want := range map[int64]string{0: "send failed: Too Many Requests", 7: "partial send: Too Many Requests"} {
+		_, err := dispatchReply(&piecesChannel{id: id}, RouteKey{Channel: "telegram", ChatID: -100}, map[string]any{"text": "hello"})
+		if err == nil || err.Error() != want {
+			t.Errorf("first id %d: %v, want %s", id, err, want)
+		}
 	}
 }
 

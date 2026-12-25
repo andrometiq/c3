@@ -135,8 +135,11 @@ func sendParts(ch channel.Channel, key RouteKey, parts []c3types.Outbound, notes
 			firstID = id
 		}
 		if err != nil {
-			if i == 0 {
+			if i == 0 && id == 0 {
 				return nil, fmt.Errorf("send failed: %w", err)
+			}
+			if i == 0 { // the channel sent this part in pieces
+				return nil, fmt.Errorf("partial send: %w", err)
 			}
 			// Some parts already landed: tell the agent precisely how far we got.
 			return nil, fmt.Errorf("partial send: sent %d of %d; part %d failed: %w",
