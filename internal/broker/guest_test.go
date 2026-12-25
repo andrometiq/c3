@@ -608,3 +608,84 @@ func TestAGuestsTooBigMessageLeavesNothingOfItsText(t *testing.T) {
 		}
 	}
 }
+
+// Several saves at once: the older config must not be the one that stays on disk,
+// or a removed guest is let in again after a restart.
+func TestARemovedGuestStaysRemovedWhenSavesMeet(t *testing.T) {
+	b, _ := guestBroker(t)
+	path, err := mappings.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := range 30 {
+		b.mutateMappings(func(mf *mappings.MappingsFile) {
+			mf.Guests = map[string]mappings.Guest{"asha": {Name: "Asha", TelegramUserID: guestTestAsha}}
+		})
+		others := make(chan error)
+		for range 4 {
+			go func() { others <- b.SaveMappings() }()
+		}
+		time.Sleep(time.Duration(round) * 100 * time.Microsecond) // meet them at another point each time
+		if _, err := b.removeGuest("asha"); err != nil {
+			t.Fatal(err)
+		}
+		for range 4 {
+			if err := <-others; err != nil {
+				t.Fatal(err)
+			}
+		}
+		saved, err := mappings.Read(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved.Guests) != 0 {
+			t.Fatalf("round %d: the removed guest is back on disk", round)
+		}
+	}
+}
+
+// A reload that meets a removal must not bring the guest back, in memory or on
+// disk, whichever of the two comes first.
+func TestARemovedGuestStaysRemovedWhenAReloadMeetsIt(t *testing.T) {
+	b, _ := guestBroker(t)
+	path, err := mappings.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := range 60 {
+		b.mutateMappings(func(mf *mappings.MappingsFile) {
+			mf.Guests = map[string]mappings.Guest{"asha": {Name: "Asha", TelegramUserID: guestTestAsha}}
+		})
+		if err := b.SaveMappings(); err != nil {
+			t.Fatal(err)
+		}
+		reloads := make(chan error)
+		for range 4 {
+			go func() {
+				for range 10 {
+					if _, err := b.ReloadMappings(path); err != nil {
+						reloads <- err
+						return
+					}
+				}
+				reloads <- nil
+			}()
+		}
+		time.Sleep(time.Duration(round) * 20 * time.Microsecond) // meet them at another point each time
+		if _, err := b.removeGuest("asha"); err != nil {
+			t.Fatal(err)
+		}
+		for range 4 {
+			if err := <-reloads; err != nil {
+				t.Fatal(err)
+			}
+		}
+		saved, err := mappings.Read(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved.Guests) != 0 || len(b.Mappings().Guests) != 0 {
+			t.Fatalf("round %d: the removed guest is back: on disk %v, in memory %v", round, saved.Guests, b.Mappings().Guests)
+		}
+	}
+}

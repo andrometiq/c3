@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -90,7 +89,6 @@ func (w *RouteWorker) handleAttemptFetch(ctx context.Context, job *FetchJob) {
 			if !job.All && job.Limit >= 0 {
 				limit = min(limit, job.Limit)
 			}
-			var members []attemptMember
 			active := job.Owner.intakeMetadataActive()
 			fits := func(messages []c3types.Inbound, metadata []intakeFetchMessage, receipts []ipc.FetchReceiptMember, reserve int) bool {
 				if active {
@@ -107,36 +105,51 @@ func (w *RouteWorker) handleAttemptFetch(ctx context.Context, job *FetchJob) {
 				encoded, err := json.Marshal(attemptFetchResponse(job.RespID, job.ReceiptGroup.token, messages, receipts, len(rows)))
 				return err == nil && len(encoded)+reserve+1 <= ipc.MaxFrameSize
 			}
+			var messages []c3types.Inbound
+			var metadata []intakeFetchMessage
+			var receipts []ipc.FetchReceiptMember
+			size := 0
 			for _, row := range rows[:limit] {
+				if size > ipc.MaxFrameSize {
+					break
+				}
 				member := ipc.FetchReceiptMember{RecordID: row.RecordID, Revision: rowRevision(row)}
 				in := w.broker.markGuest(row.Inbound)
-				var metadata []intakeFetchMessage
+				var meta []intakeFetchMessage
 				if active {
-					metadata = []intakeFetchMessage{intakeMessage(row)}
-					metadata[0].Inbound = in
+					meta = []intakeFetchMessage{intakeMessage(row)}
+					meta[0].Inbound = in
 				}
-				if !fits([]c3types.Inbound{in}, metadata, []ipc.FetchReceiptMember{member}, 0) {
+				if !fits([]c3types.Inbound{in}, meta, []ipc.FetchReceiptMember{member}, 0) {
 					if result.Err != nil {
 						return
 					}
 					// The original stays durable until this replacement is receipted.
 					in = oversizeNotice(in, encodedSize(in), "", false)
 					if active {
-						metadata[0].Inbound = in
-						if !fits([]c3types.Inbound{in}, metadata, []ipc.FetchReceiptMember{member}, 0) {
+						meta[0].Inbound = in
+						if !fits([]c3types.Inbound{in}, meta, []ipc.FetchReceiptMember{member}, 0) {
+							if len(messages) > 0 {
+								break // what stands before it still goes out
+							}
 							result.Err = fmt.Errorf("fetch_queue: intake head exceeds frame size; row remains queued")
 							return
 						}
 					}
 				}
-				messages := append(slices.Clone(result.Messages), in)
-				metadata = append(slices.Clone(result.intakeMessages), metadata...)
-				receipts := append(slices.Clone(result.Members), member)
-				if !fits(messages, metadata, receipts, job.FrameReserve) {
-					break
-				}
-				result.Messages, result.Members = messages, receipts
-				result.intakeMessages = metadata
+				messages, metadata, receipts = append(messages, in), append(metadata, meta...), append(receipts, member)
+				size += encodedSize(in)
+			}
+			prefix := func(n int) ([]c3types.Inbound, []intakeFetchMessage, []ipc.FetchReceiptMember) {
+				return messages[:n], metadata[:min(n, len(metadata))], receipts[:n]
+			}
+			fit := fittingPrefix(len(messages), func(n int) bool {
+				m, meta, r := prefix(n)
+				return fits(m, meta, r, job.FrameReserve)
+			})
+			result.Messages, result.intakeMessages, result.Members = prefix(fit)
+			var members []attemptMember
+			for _, member := range result.Members {
 				members = append(members, attemptMember{ID: member.RecordID, Revision: member.Revision})
 			}
 			if len(result.Messages) == len(rows) {

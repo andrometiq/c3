@@ -40,6 +40,7 @@ telegram: inbound update=12345 msg=914 chat=-1001234567890 thread=914 kind=text 
 telegram: suppress phantom edit update=12346 msg=914 chat=-1001... thread=914 kind=voice — deliverable content unchanged (reaction-triggered edited_message); not re-dispatched
 emit SATURATED chan=telegram chat=-1001... topic=914 msg=914: worker queue full after 2s — HOLDING the offset so Telegram redelivers (not dropped)
 delivered chan=telegram chat=-1001... topic=914 msg=914 to cli=claude pid=1234 conn=2
+queued chan=telegram chat=-1001... topic=914 msg=914: no session holds this topic
 deliver FAIL chan=telegram chat=-1001... topic=914 msg=914 to cli=claude pid=1234: write: broken pipe
 drop chan=telegram chat=-1001... topic=- msg=915: no claim, fallback in cooldown
 fallback chan=telegram chat=-1001... topic=- msg=916: no claim, sent fallback reply
@@ -67,6 +68,7 @@ and the log is the last place to find it.
 | Path | Content logged? |
 |---|---|
 | `delivered chan=… to cli=…` | **No** — message reached a CLI, content lives there. |
+| `queued … : <why>` | **No** — the message waits in the durable queue, and the line says for what. Not a loss. |
 | `deliver HELD … cannot render` | **No** — the session can't render inbound (e.g. launched without the dev-channels flag); the message is held in the durable queue, recover with `fetch_queue`. Not a loss. |
 | `deliver FAIL …` (write error to adapter) | **Yes** — `from=@user(uid=N) text="…" attach=kind/size`. |
 | `drop … no claim, fallback in cooldown` | **Yes** — bot didn't even reply, message is fully lost. |
@@ -102,7 +104,7 @@ What to look for, in order:
    or the bot isn't a member of the chat. Check
    `pgrep -af c3-broker` is alive; check `ss -tnp | grep c3-broker` for
    the TLS connection to `149.154.166.x:443`.
-2. **`telegram: inbound …` but no `delivered` / `drop` / `fallback` line
+2. **`telegram: inbound …` but no `delivered` / `queued` / `drop` / `fallback` line
    within ~2 seconds.** Worker pool is wedged, or the route worker's
    debounce isn't flushing. Worker's `defaultDebounceWindow` is 1.5s.
 3. **`drop … no claim, fallback in cooldown`.** No adapter has claimed

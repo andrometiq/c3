@@ -826,7 +826,7 @@ path. `delivery_report` reports eligibility facts only when they change
 semantically, including when the owning socket appears or disappears; it cannot
 change accepted modes or receipt milestones.
 
-Each route has one selected FIFO batch, bounded against the complete IPC frame.
+Each route has one selected FIFO batch of at most 50 messages, bounded against the complete IPC frame.
 A cycle tries channel then inbox, each eligible transport at most once over
 that selected batch's surviving revisions. New arrivals wait for the next batch.
 Every fallback reserves a new token and deadline. A late channel receipt cannot

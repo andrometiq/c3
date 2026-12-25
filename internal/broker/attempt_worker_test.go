@@ -245,3 +245,123 @@ func TestNegotiatedHeldRecountsAfterScheduling(t *testing.T) {
 	}
 	t.Fatal("failed attempt never produced a recounted Held notice")
 }
+
+// While a message waits for its receipt, the tick leaves the queue file alone:
+// what changes there behind the worker's back goes unseen. The retry on the
+// next transport, the message that came meanwhile and a new holder still get
+// their turn at once.
+func TestTheTickReadsNoQueueAndMissesNothing(t *testing.T) {
+	clearFetchTestEnvironment(t)
+	b := brokerWithChannel(t, fastDebounceTelegram(), &fakeChannel{})
+	t.Cleanup(b.Shutdown)
+	key := MakeRouteKey("telegram", -100, nil)
+	s, frames := negotiatedHolder(t, b, key, 1)
+	enableInbox(s, true)
+	outcome := func(f ipc.DeliverMsg) string { return b.attempts.lookup(f.Token, time.Now())[0].Outcome }
+
+	b.Workers.Submit(key, Job{Kind: JobInbound, Inbound: inboundOn(-100, nil, 1, "gone")})
+	gone := nextDeliver(t, frames)
+	time.Sleep(200 * time.Millisecond) // the writer's own pass is over
+	rows, err := b.Queue.PeekTracked(queueRouteKey(key), -1)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	if _, err := b.Queue.RemoveRecordIDs(queueRouteKey(key), []string{rows[0].RecordID}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if got := outcome(gone); got != "open" {
+		t.Fatalf("the tick read the queue: attempt %s", got)
+	}
+
+	b.Workers.Submit(key, Job{Kind: JobInbound, Inbound: inboundOn(-100, nil, 2, "second")})
+	second := nextDeliver(t, frames) // the row of the first is gone, and this job looked
+	b.Workers.Submit(key, Job{Kind: JobInbound, Inbound: inboundOn(-100, nil, 3, "third")})
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if n, _ := b.Queue.Pending(queueRouteKey(key)); n == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the third message was not stored")
+		}
+	}
+	(&RouteWorker{key: key, broker: b}).updateAttempt(second.Token, func(a *attemptRecord) { a.Deadline = time.Now() })
+	retry := nextDeliver(t, frames)
+	if retry.Transport == second.Transport || retry.Inbound.MessageID != 2 {
+		t.Fatalf("after the time was up: %+v", retry)
+	}
+	raw, _ := json.Marshal(ipc.AttemptResultMsg{Op: ipc.OpAttemptResult, Token: retry.Token, Outcome: "confirmed"})
+	b.handleAttemptResult(s, raw)
+	third := nextDeliver(t, frames)
+	if third.Inbound.MessageID != 3 {
+		t.Fatalf("after the receipt: %+v", third)
+	}
+
+	b.Routes.Release(key, s.ConnID)
+	_, nextFrames := negotiatedHolder(t, b, key, 2)
+	if again := nextDeliver(t, nextFrames); again.Inbound.MessageID != 3 {
+		t.Fatalf("the new holder got %+v", again)
+	}
+}
+
+func TestFittingPrefixTriesFewTimes(t *testing.T) {
+	for _, fitting := range []int{0, 1, 2, 499, 999, 1000} {
+		tries := 0
+		if got := fittingPrefix(1000, func(n int) bool { tries++; return n <= fitting }); got != fitting || tries > 10 {
+			t.Errorf("%d fit: got %d in %d tries", fitting, got, tries)
+		}
+	}
+}
+
+// A long backlog goes out in parts, in order. The agent that ends between two of
+// them leaves the unconfirmed part and the rest to the next one.
+func TestALongBacklogArrivesInParts(t *testing.T) {
+	clearFetchTestEnvironment(t)
+	b := brokerWithChannel(t, fastDebounceTelegram(), &fakeChannel{})
+	t.Cleanup(b.Shutdown)
+	key := MakeRouteKey("telegram", -100, nil)
+	for id := int64(1); id <= 120; id++ {
+		negotiatedAppend(t, &RouteWorker{key: key, broker: b}, id, "waiting")
+	}
+	want := func(frames <-chan ipc.DeliverMsg, from, to int64) ipc.DeliverMsg {
+		t.Helper()
+		f := nextDeliver(t, frames)
+		if len(f.Inbound.Merged) != int(to-from+1) {
+			t.Fatalf("%d messages in one push, want %d to %d", len(f.Inbound.Merged), from, to)
+		}
+		for i, source := range f.Inbound.Merged {
+			if source.MessageID != from+int64(i) {
+				t.Fatalf("place %d holds message %d, want %d", i, source.MessageID, from+int64(i))
+			}
+		}
+		return f
+	}
+	confirm := func(s *Stub, f ipc.DeliverMsg) {
+		raw, _ := json.Marshal(ipc.AttemptResultMsg{Op: ipc.OpAttemptResult, Token: f.Token, Outcome: "confirmed"})
+		b.handleAttemptResult(s, raw)
+	}
+	first, frames := negotiatedHolder(t, b, key, 1)
+	b.wakeDelivery(key)
+	confirm(first, want(frames, 1, 50))
+	unconfirmed := want(frames, 51, 100)
+	b.Routes.Release(key, first.ConnID)
+	next, nextFrames := negotiatedHolder(t, b, key, 2)
+	again := want(nextFrames, 51, 100)
+	confirm(first, unconfirmed) // too late: the part is the next agent's now
+	confirm(next, again)
+	confirm(next, want(nextFrames, 101, 120))
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		n, _ := b.Queue.Pending(queueRouteKey(key))
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d messages are still queued", n)
+		}
+	}
+	select {
+	case f := <-nextFrames:
+		t.Fatalf("a push too many: %+v", f)
+	case <-time.After(300 * time.Millisecond):
+	}
+}

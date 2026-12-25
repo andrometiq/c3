@@ -190,6 +190,17 @@ func splitBlock(blk block, limit int) ([]string, []c3types.Alteration) {
 			Detail: fmt.Sprintf("a table exceeded the message limit and was split between rows into %d pieces, each with its header", len(pieces)),
 		}}
 	}
+	if fence, ok := fenceToken(firstLine(blk.text)); blk.atomic && ok {
+		lines := strings.Split(blk.text, "\n")
+		// "```the build is broken" without an end is text: as a repeated opener its words would be lost.
+		isText := !isFenceClose(lines[len(lines)-1], fence) && len(strings.Fields(strings.TrimPrefix(strings.TrimSpace(lines[0]), fence))) > 1
+		if pieces := splitFence(lines, fence, limit); pieces != nil && !isText {
+			return pieces, []c3types.Alteration{{
+				Kind:   "fence_split",
+				Detail: fmt.Sprintf("a fenced code block exceeded the message limit and was split between lines into %d pieces, each with its fence", len(pieces)),
+			}}
+		}
+	}
 	if blk.atomic {
 		pieces, n := hardSplit(blk.text, limit)
 		kind := "fenced code block"
@@ -220,6 +231,40 @@ func splitBlock(blk block, limit int) ([]string, []c3types.Alteration) {
 	// newlines (so a long paragraph re-coalesces into fewer parts).
 	packed := repack(pieces, "\n", limit)
 	return packed, alts
+}
+
+// splitFence splits a fenced block between its lines and repeats the fence, so
+// that each piece is a code block of its own. A line that doesn't fit alone is
+// cut. nil when the fence itself leaves no room.
+func splitFence(lines []string, fence string, limit int) (pieces []string) {
+	opener, body := lines[0], lines[1:]
+	if len(body) > 0 && isFenceClose(body[len(body)-1], fence) {
+		body = body[:len(body)-1]
+	}
+	room := limit - utf16Len(opener) - utf16Len(fence) - 2 // the line ends around the code
+	if room < 2 {                                          // a rune can take two units
+		return nil
+	}
+	var code []string
+	size := 0
+	flush := func() {
+		if len(code) > 0 {
+			pieces = append(pieces, opener+"\n"+strings.Join(code, "\n")+"\n"+fence)
+		}
+		code, size = nil, 0
+	}
+	for _, line := range body {
+		cut, _ := hardSplit(line, room)
+		for _, part := range cut {
+			if size+utf16Len(part) > room {
+				flush()
+			}
+			code = append(code, part)
+			size += utf16Len(part) + 1
+		}
+	}
+	flush()
+	return pieces
 }
 
 // splitLine splits a single line that exceeds limit on word boundaries, never
@@ -434,22 +479,27 @@ func runeUTF16Width(r rune) int {
 
 // --- small line classifiers (kept local so this package stays pure) ---------
 
-// fenceToken returns the fence token (``` or ~~~) if line opens a fenced code
-// block.
+// fenceToken returns the fence (three or more ` or ~) if line opens a fenced
+// code block.
 func fenceToken(line string) (string, bool) {
 	t := strings.TrimLeft(line, " ")
 	for _, f := range []string{"```", "~~~"} {
 		if strings.HasPrefix(t, f) {
-			return f, true
+			rest := strings.TrimLeft(t, f[:1])
+			if f == "```" && strings.Contains(rest, "`") {
+				return "", false // code within a line, as in ```npm test``` passes
+			}
+			return t[:len(t)-len(rest)], true
 		}
 	}
 	return "", false
 }
 
-// isFenceClose reports whether line closes a fence opened with token fence.
+// isFenceClose reports whether line closes a fence opened with token fence:
+// nothing but the same character, at least as many.
 func isFenceClose(line, fence string) bool {
 	t := strings.TrimSpace(line)
-	return t == fence || (strings.HasPrefix(t, fence) && strings.TrimSpace(t[len(fence):]) == "")
+	return strings.HasPrefix(t, fence) && strings.Trim(t, fence[:1]) == ""
 }
 
 // isBlockquoteLine reports whether line is part of a blockquote run.

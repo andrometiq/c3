@@ -213,7 +213,18 @@ func (w *RouteWorker) retireAttemptToken(token string) {
 	})
 }
 func (w *RouteWorker) tickAttempt(ctx context.Context) {
-	for _, a := range w.openAttempts() {
+	w.settleAttempts()
+	w.scheduleAttempt(ctx, false)
+}
+
+// settleAttempts ends what is over: the holder went, the time is up, or the
+// receipt is there. It reports whether the scheduler has something to do. While
+// every attempt stays open it hasn't: whatever else lets a message start comes
+// as a job. The scheduler reads the whole queue file, so the 100 ms tick must
+// not call it for nothing.
+func (w *RouteWorker) settleAttempts() bool {
+	open := w.openAttempts()
+	for _, a := range open {
 		s, _ := w.broker.Routes.Holder(w.key)
 		if a.Transport != "fetch" && s != a.Holder.Stub && s != nil && s.delivery == a.Holder.Stub.delivery && !s.deliveryRefused.Load() && time.Now().Before(a.Deadline) {
 			continue
@@ -226,7 +237,7 @@ func (w *RouteWorker) tickAttempt(ctx context.Context) {
 			w.finishAttempt(a.Token, "expired", "deadline")
 		}
 	}
-	w.scheduleAttempt(ctx, false)
+	return len(open) == 0 || len(w.openAttempts()) < len(open)
 }
 func (w *RouteWorker) adoptAttempt(job *attemptAdoptJob) {
 	defer close(job.Done)

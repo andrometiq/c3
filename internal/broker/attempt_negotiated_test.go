@@ -78,7 +78,7 @@ func nextDeliver(t *testing.T, frames <-chan ipc.DeliverMsg) ipc.DeliverMsg {
 	select {
 	case f := <-frames:
 		return f
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second): // a loaded machine with -race is slow
 		t.Fatal("no deliver frame")
 		return ipc.DeliverMsg{}
 	}

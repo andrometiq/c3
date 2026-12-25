@@ -261,6 +261,22 @@ func (b *Broker) mutateMappings(fn func(*mappings.MappingsFile)) {
 	b.mappings.Store(next)
 }
 
+// mutateAndSaveMappings is mutateMappings plus SaveMappings in one step, for a
+// change that a reload of the file between the two must not undo. Nothing is
+// saved when fn returns false.
+func (b *Broker) mutateAndSaveMappings(fn func(*mappings.MappingsFile) bool) error {
+	path, pathErr := mappings.DefaultPath()
+	b.mutationMu.Lock()
+	defer b.mutationMu.Unlock()
+	next := b.Mappings().Clone()
+	isChanged := fn(next)
+	b.mappings.Store(next)
+	if !isChanged || pathErr != nil {
+		return pathErr
+	}
+	return mappings.Write(path, next)
+}
+
 // BuiltinPlugin describes one compiled-in plugin: a Name (used for log
 // lines and to scope mappings.json:plugins.<name>) and a Register
 // function the broker invokes with the plugin Host at startup.
@@ -435,7 +451,8 @@ func (b *Broker) Shutdown() {
 //     StopWithin cancels the per-route worker contexts; any in-flight
 //     dispatchOutbound returns from its channel call (or drops out of the
 //     queue) before the channel is torn down. A worker that can't cancel in
-//     time is abandoned after grace (loss-free — the durable queue redelivers).
+//     time is abandoned after grace; what it had not stored yet from the web
+//     chat or a board is lost, and the log says how many messages.
 //  3. Stop each channel — by now the worker pool isn't issuing fresh
 //     Telegram calls, so Channel.Stop() can drain whatever's already
 //     in flight (HTTP requests, polling goroutine) without racing new
@@ -451,7 +468,7 @@ func (b *Broker) Shutdown() {
 func (b *Broker) ShutdownWithin(grace time.Duration) {
 	b.Voice.StopWithin(grace)
 	if !b.Workers.StopWithin(grace) {
-		log.Printf("broker: worker pool did not drain within %s — proceeding with shutdown (leaked workers exit with the process; durable queue keeps this loss-free)", grace)
+		log.Printf("broker: worker pool did not drain within %s — proceeding with shutdown (leaked workers exit with the process; what is in the durable queue stays, and Telegram sends the rest of its messages again; %d of the web chat and boards not stored yet)", grace, b.Workers.unstored())
 	}
 	b.boardMirrors.StopWithin(grace)
 	b.chMu.Lock()
@@ -461,6 +478,9 @@ func (b *Broker) ShutdownWithin(grace time.Duration) {
 		}
 	}
 	b.chMu.Unlock()
+	if n := b.Workers.unstored(); n > 0 { // counted last: the workers go on storing until the process ends
+		log.Printf("broker: LOST at shutdown: %d message(s) of the web chat and boards were accepted but not stored in time", n)
+	}
 	b.cancel()
 }
 
@@ -510,6 +530,26 @@ func (b *Broker) lastHealthSnapshot() map[string]c3types.HealthEvent {
 //     a full broker restart.
 func (b *Broker) SetMappings(mf *mappings.MappingsFile) {
 	b.mutationMu.Lock()
+	b.swapMappingsAndUnlock(mf)
+}
+
+// ReloadMappings reads mappings.json and swaps it in, like SetMappings. Read
+// under the lock: a guest removed since the reading would come back.
+func (b *Broker) ReloadMappings(path string) (*mappings.MappingsFile, error) {
+	b.mutationMu.Lock()
+	mf, err := mappings.Read(path)
+	if err == nil {
+		err = mf.Validate()
+	}
+	if err != nil {
+		b.mutationMu.Unlock()
+		return nil, err
+	}
+	b.swapMappingsAndUnlock(mf)
+	return mf, nil
+}
+
+func (b *Broker) swapMappingsAndUnlock(mf *mappings.MappingsFile) {
 	hadOperators := len(b.Mappings().AllowlistOrEmpty().Users) > 0
 	// Swapped under the auto-approval lock: a request is created only while that
 	// lock is held and the feature reads enabled, so none can slip in after a

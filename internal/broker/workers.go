@@ -202,7 +202,8 @@ func (p *WorkerPool) Stop() {
 // worker is stuck in a call that doesn't observe ctx cancel (e.g. an outbound
 // send bounded only by its own HTTP timeout, or a readback echo); the caller is
 // expected to be on a hard-exit path where the leaked goroutine dies with the
-// process, and the durable queue makes an abrupt exit loss-free.
+// process. What is in the durable queue or comes from Telegram survives that;
+// unstored counts the rest.
 func (p *WorkerPool) StopWithin(timeout time.Duration) bool {
 	p.mu.Lock()
 	p.stopped = true
@@ -213,6 +214,20 @@ func (p *WorkerPool) StopWithin(timeout time.Duration) bool {
 		return true
 	}
 	return waitGroupTimeout(&p.wg, timeout)
+}
+
+// unstored counts the accepted messages of the web chat and boards that no
+// worker has stored yet. Nobody sends them again.
+func (p *WorkerPool) unstored() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, w := range p.workers {
+		if w.resender() == "" {
+			n += int(w.unstored.Load())
+		}
+	}
+	return n
 }
 
 // waitGroupTimeout waits for wg up to timeout, returning true if it completed and

@@ -1225,3 +1225,104 @@ func TestFlushInbounds_EchoChainWorkerShutdown(t *testing.T) {
 		t.Fatal("echo1 did not finish after release — goroutine leaked")
 	}
 }
+
+// The web chat has no second copy of a message it accepted: an orderly stop
+// writes down what the workers hadn't started.
+func TestAStopKeepsAcceptedWebMessages(t *testing.T) {
+	for _, channelName := range []string{"web", channel.BoardChannelName} {
+		for range 10 {
+			t.Setenv("C3_QUEUE_DIR", t.TempDir())
+			b := newTestBroker(t, &mappings.MappingsFile{SchemaVersion: 1})
+			key := MakeRouteKey(channelName, 42, nil)
+			for id := int64(1); id <= 5; id++ {
+				in := inboundOn(42, nil, id, "hello")
+				in.Channel = channelName
+				if id == 5 {
+					in.Attachments = []c3types.Attachment{{Kind: "voice", FileID: "v"}}
+				}
+				if !NewBrokerHost(b, channelName).Emit(in) {
+					t.Fatal("not accepted")
+				}
+			}
+			if out := captureLog(t, b.Shutdown); strings.Contains(out, "LOST") {
+				t.Fatalf("stored in time, but logged as lost:\n%s", out)
+			}
+			rows, err := b.Queue.PeekTracked(queueRouteKey(key), -1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 5 {
+				t.Fatalf("%s: %d of 5 accepted messages are on disk after the stop", channelName, len(rows))
+			}
+			for i, row := range rows {
+				if row.Inbound.MessageID != int64(i+1) || (len(row.VoicePending) > 0) != (i == 4) {
+					t.Fatalf("%s: row %d is %+v", channelName, i, row)
+				}
+			}
+		}
+	}
+}
+
+// Past the time limit the log says how many messages nobody has any more.
+func TestAStopThatRunsOutOfTimeCountsTheLostMessages(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	b := newTestBroker(t, &mappings.MappingsFile{SchemaVersion: 1})
+	isStuck, goOn := make(chan struct{}, 2), make(chan struct{})
+	for _, channelName := range []string{"web", "telegram"} {
+		b.SetPersistedCallback(channelName, func(in *c3types.Inbound) {
+			if in.MessageID == 2 {
+				isStuck <- struct{}{}
+				<-goOn
+			}
+		})
+		for id := int64(1); id <= 5; id++ {
+			in := inboundOn(42, nil, id, "hello")
+			in.Channel = channelName
+			if !b.Workers.Submit(MakeRouteKey(channelName, 42, nil), Job{Kind: JobInbound, Inbound: in}) {
+				t.Fatal("not accepted")
+			}
+		}
+	}
+	<-isStuck
+	<-isStuck
+	out := captureLog(t, func() { b.ShutdownWithin(50 * time.Millisecond) })
+	if !strings.Contains(out, "LOST at shutdown: 3 message(s)") || strings.Contains(out, "loss-free") {
+		t.Errorf("three web messages were not stored, Telegram sends its own again; got:\n%s", out)
+	}
+	close(goOn)
+	b.Workers.Stop()
+	if n := b.Workers.unstored(); n != 0 {
+		t.Errorf("%d messages still count as not stored", n)
+	}
+}
+
+func TestAWaitingMessageLeavesOneLogLineWithTheReason(t *testing.T) {
+	b, w, s, frames, ctx := negotiatedFixture(t)
+	send := func(id int64) string {
+		return captureLog(t, func() {
+			w.flushOccurrences(ctx, []inboundOccurrence{occurrence(inboundOn(-100, nil, id, "secret words"), nil)})
+		})
+	}
+	expect := func(id int64, reason string) {
+		t.Helper()
+		out := send(id)
+		if want := fmt.Sprintf("queued chan=telegram chat=-100 topic=- msg=%d: %s", id, reason); strings.Count(out, "queued chan=") != 1 || !strings.Contains(out, want) {
+			t.Errorf("want one line %q, got:\n%s", want, out)
+		}
+		if strings.Contains(out, "secret words") {
+			t.Errorf("the line carries content:\n%s", out)
+		}
+	}
+	if out := send(1); strings.Contains(out, "queued chan=") {
+		t.Errorf("a message on its way is logged as waiting:\n%s", out)
+	}
+	first := nextDeliver(t, frames)
+	expect(2, "the session hasn't confirmed an earlier message yet")
+	w.finishAttempt(first.Token, "failed", "test")
+	s.delivery.mu.Lock()
+	s.delivery.route(w.key).Exhausted = time.Now()
+	s.delivery.mu.Unlock()
+	expect(3, "no receipt on channel or inbox")
+	b.Routes.Release(w.key, s.ConnID)
+	expect(4, "no session holds this topic")
+}

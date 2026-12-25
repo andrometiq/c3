@@ -77,20 +77,24 @@ func (b *Broker) prepareUpgrade(hello ipc.HelloMsg, stub *Stub, ack *ipc.HelloAc
 func (b *Broker) sendUpgradeNotice(stub *Stub, build string) {
 	key := stub.identity().String() + ":" + stub.CWD
 	b.upgrades.mu.Lock()
-	defer b.upgrades.mu.Unlock()
 	b.upgrades.loadNotices()
-	if b.upgrades.notices[key] == build {
+	isSent := b.upgrades.notices[key] == build
+	b.upgrades.notices[key] = build // before the sending: a session can have two connections
+	b.upgrades.mu.Unlock()
+	if isSent {
 		return
 	}
-	if b.sendSystemEventTo(stub, &c3types.SystemEvent{Source: "c3-broker", Title: "C3 adapter update", Message: fmt.Sprintf("C3 was updated to %s. This session still runs the previous adapter: run /mcp and reconnect c3 (or restart the session) to switch.", build)}) {
-		if b.upgrades.notices == nil {
-			b.upgrades.notices = map[string]string{}
-		}
-		b.upgrades.notices[key] = build
-		if err := b.upgrades.saveNotices(); err != nil {
-			log.Printf("upgrade notice persistence: %v", err)
-		}
+	// Outside the lock: a session that doesn't read must not hold up the others.
+	isSent = b.sendSystemEventTo(stub, &c3types.SystemEvent{Source: "c3-broker", Title: "C3 adapter update", Message: fmt.Sprintf("C3 was updated to %s. This session still runs the previous adapter: run /mcp and reconnect c3 (or restart the session) to switch.", build)})
+	b.upgrades.mu.Lock()
+	defer b.upgrades.mu.Unlock()
+	if isSent {
 		log.Printf("upgrade fallback notice sent conn=%d", stub.ConnID)
+	} else if b.upgrades.notices[key] == build {
+		delete(b.upgrades.notices, key)
+	}
+	if err := b.upgrades.saveNotices(); err != nil { // after a failure too: another notice may have saved the mark
+		log.Printf("upgrade notice persistence: %v", err)
 	}
 }
 func (b *Broker) upgradeStale(s *Stub) bool {

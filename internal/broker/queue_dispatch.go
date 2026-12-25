@@ -10,7 +10,7 @@ import (
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
-// retranscribeTimeout bounds how long the synchronous MCP handler waits on its
+// retranscribeTimeout bounds how long a retranscribe caller waits on its
 // VoiceScheduler result hook. Timing out or losing the caller never cancels the
 // enrichment lease: its one durable resolve still lands and delivers. It remains
 // above the scheduler/STT outer deadline so a healthy long note returns directly.
@@ -283,10 +283,13 @@ func (b *Broker) fetchHeldRoute(stub *Stub, route RouteKey, req ipc.FetchQueueRe
 	}
 }
 
+// maxRetranscribes bounds how many answers one session can wait for at once.
+const maxRetranscribes = 8
+
 // handleRetranscribe joins or creates the same scheduler lease as automatic
-// enrichment. Its wire contract stays synchronous, but caller timeout/death is
-// irrelevant to the durable resolve: the hook is only a view of work owned by
-// VoiceScheduler, never ownership of that work.
+// enrichment. The answer follows when the transcript is there; caller
+// timeout/death is irrelevant to the durable resolve: the hook is only a view of
+// work owned by VoiceScheduler, never ownership of that work.
 func (b *Broker) handleRetranscribe(conn *ipc.Conn, stub *Stub, raw []byte) {
 	var req ipc.RetranscribeReq
 	if err := json.Unmarshal(raw, &req); err != nil {
@@ -350,30 +353,44 @@ func (b *Broker) handleRetranscribe(conn *ipc.Conn, stub *Stub, raw []byte) {
 		_ = conn.WriteJSON(resp)
 		return
 	}
+	if stub.retranscribes.Add(1) > maxRetranscribes {
+		stub.retranscribes.Add(-1)
+		resp.Err = fmt.Sprintf("retranscribe: %d are already running for this session; wait for one to finish", maxRetranscribes)
+		_ = conn.WriteJSON(resp)
+		return
+	}
 	if err := b.Voice.ScheduleManual(manualRoute, "", in, att, transcriptOnly, hook); err != nil {
+		stub.retranscribes.Add(-1)
 		resp.Err = "retranscribe: " + err.Error()
 		_ = conn.WriteJSON(resp)
 		return
 	}
 
-	timer := time.NewTimer(retranscribeTimeout)
-	defer timer.Stop()
-	select {
-	case result := <-hook:
-		if result.Err != nil {
-			resp.Err = "retranscribe: " + result.Err.Error()
-			log.Printf("retranscribe chan=%s file_id=%s msg=%d ok=false: %v", chanName, req.FileID, req.MessageID, result.Err)
-		} else {
-			resp.Text = b.markTranscript(in.Sender, result.Transcript)
-			log.Printf("retranscribe chan=%s file_id=%s msg=%d ok=true", chanName, req.FileID, req.MessageID)
+	// Waited for beside the read loop: it can take minutes, and the session's
+	// receipts and approvals come over the same connection.
+	timeout := retranscribeTimeout
+	go func() {
+		defer recoverGoroutine("retranscribe")
+		defer stub.retranscribes.Add(-1)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case result := <-hook:
+			if result.Err != nil {
+				resp.Err = "retranscribe: " + result.Err.Error()
+				log.Printf("retranscribe chan=%s file_id=%s msg=%d ok=false: %v", chanName, req.FileID, req.MessageID, result.Err)
+			} else {
+				resp.Text = b.markTranscript(in.Sender, result.Transcript)
+				log.Printf("retranscribe chan=%s file_id=%s msg=%d ok=true", chanName, req.FileID, req.MessageID)
+			}
+		case <-timer.C:
+			resp.Err = fmt.Sprintf("retranscribe: timed out after %s waiting for transcription; durable enrichment continues", timeout)
+			log.Printf("retranscribe chan=%s file_id=%s msg=%d: caller wait expired after %s — durable enrichment continues", chanName, req.FileID, req.MessageID, timeout)
 		}
-	case <-timer.C:
-		resp.Err = fmt.Sprintf("retranscribe: timed out after %s waiting for transcription; durable enrichment continues", retranscribeTimeout)
-		log.Printf("retranscribe chan=%s file_id=%s msg=%d: caller wait expired after %s — durable enrichment continues", chanName, req.FileID, req.MessageID, retranscribeTimeout)
-	}
-	if err := conn.WriteJSON(resp); err != nil {
-		log.Printf("retranscribe chan=%s file_id=%s msg=%d: response not sent: %v — durable enrichment is unaffected", chanName, req.FileID, req.MessageID, err)
-	}
+		if err := conn.WriteJSON(resp); err != nil {
+			log.Printf("retranscribe chan=%s file_id=%s msg=%d: response not sent: %v — durable enrichment is unaffected", chanName, req.FileID, req.MessageID, err)
+		}
+	}()
 }
 
 // handleInboundDelivered consumes the queued message(s) covered by a live push

@@ -704,16 +704,11 @@ func runDaemon() (err error) {
 		// sends this. Replaces the old /c3:restart-broker bounce
 		// (which killed the adapter as a side effect — see
 		// 2026-05-14 RESUME notes).
-		newMF, err := mappings.Read(mfPath)
+		newMF, err := br.ReloadMappings(mfPath)
 		if err != nil {
 			log.Printf("SIGHUP: reload %s failed: %v — keeping existing config", mfPath, err)
 			return
 		}
-		if err := newMF.Validate(); err != nil {
-			log.Printf("SIGHUP: validate %s failed: %v — keeping existing config", mfPath, err)
-			return
-		}
-		br.SetMappings(newMF)
 		log.Printf("SIGHUP: reloaded mappings from %s (channels=%d, mappings=%d, plugins=%d)",
 			mfPath, len(newMF.Channels), len(newMF.Mappings), len(newMF.Plugins))
 	}
@@ -741,16 +736,16 @@ func runDaemon() (err error) {
 	// the whole sequence: if it hasn't finished within shutdownWatchdog, force
 	// exit(0).
 	//
-	// A forced exit is SAFE and loss-free BY DESIGN: the durable inbound queue
-	// persists every accepted message, and the Telegram offset watermark only
-	// advances past a durably-stored update — so an abrupt exit re-delivers at
-	// most the in-flight tail on the next start (dedup bounds it). That is the
-	// same property that has always made `kill -9` the documented recovery. A
-	// bounded forced exit is therefore strictly better than a wedged drain, which
+	// A forced exit is safe: the durable inbound queue stays, and the Telegram
+	// offset watermark only advances past a durably-stored update, so an abrupt
+	// exit re-delivers at most the in-flight tail on the next start (dedup bounds
+	// it). Only a message of the web chat or a board that is accepted and not yet
+	// stored is lost; Shutdown logs how many. A
+	// bounded forced exit is therefore better than a wedged drain, which
 	// keeps the singleton flock and strands auto-update (the freshly installed
 	// binary cannot start while the old process holds the lock).
 	if !runShutdown(teardown, shutdownWatchdog) {
-		log.Printf("c3-broker: graceful shutdown did not complete within %s — forcing exit(0). Loss-free by design: the durable queue + offset watermark redeliver the in-flight tail on restart (same guarantee as kill -9).", shutdownWatchdog)
+		log.Printf("c3-broker: graceful shutdown did not complete within %s — forcing exit(0). What is in the durable queue stays, and Telegram sends the rest of its messages again; a line above says if messages of the web chat or boards were not stored yet.", shutdownWatchdog)
 		os.Exit(exitOK)
 	}
 	return nil

@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -208,18 +209,71 @@ func TestChunkMarkdown_SingleLongLinkHardSplit(t *testing.T) {
 	}
 }
 
-func TestChunkMarkdown_SingleLongFencedBlockHardSplit(t *testing.T) {
-	limit := 40
-	// A single fenced code block longer than the limit: atomic + over-limit =>
-	// hard-split with an Alteration.
-	code := "```\n" + strings.Repeat("line of code text\n", 10) + "```"
-	parts, alts := chunkMarkdown(code, limit)
-	partsWithinLimit(t, parts, limit)
-	if len(parts) < 2 {
-		t.Fatalf("expected the over-limit fenced block to split into >1 part; got %d", len(parts))
+// A sentence after three backticks that never end is text and not a language.
+func TestChunkMarkdown_WordsAfterAnUnclosedFenceStay(t *testing.T) {
+	src := "```the build is broken, look\n" + strings.Repeat("some words\n", 20)
+	parts, _ := chunkMarkdown(src, 60)
+	if joined := strings.Join(parts, ""); strings.Count(joined, "```") != 1 || strings.Count(joined, "some words") != 20 {
+		t.Errorf("parts %q", parts)
 	}
-	if !hasHardSplit(alts) {
-		t.Errorf("expected a hard_split Alteration for an over-limit fenced block; alts=%+v", alts)
+	parts, _ = chunkMarkdown("```go\n"+strings.Repeat("some words\n", 20), 60)
+	for _, part := range parts { // code that its writer didn't close
+		if !strings.HasPrefix(part, "```go\n") || !strings.HasSuffix(part, "\n```") {
+			t.Errorf("no fence of its own: %q", part)
+		}
+	}
+}
+
+// Each piece of a long code block is a block of its own, split between lines,
+// and what follows the block stays outside it.
+func TestChunkMarkdown_LongFencedBlockKeepsItsFence(t *testing.T) {
+	const limit = 60
+	for _, tc := range []struct{ opener, closer string }{{"```go", "```"}, {"~~~", "~~~"}, {"````md", "````"}} {
+		body := []string{""}
+		if tc.closer == "````" {
+			body = append(body, "```", "a block in the block", "```")
+		}
+		for i := range 20 {
+			body = append(body, fmt.Sprintf("line %d of the code", i), "")
+		}
+		parts, alts := chunkMarkdown(tc.opener+"\n"+strings.Join(body, "\n")+"\n"+tc.closer+"\n\nafter **it**", limit)
+		partsWithinLimit(t, parts, limit)
+		if hasHardSplit(alts) || len(alts) != 1 {
+			t.Errorf("%s: alterations %+v", tc.opener, alts)
+		}
+		var got []string
+		for i, part := range parts {
+			if i == len(parts)-1 {
+				var isAfter bool
+				if part, isAfter = strings.CutSuffix(part, "after **it**"); !isAfter {
+					t.Fatalf("%s: the text after the block is gone: %q", tc.opener, part)
+				}
+				if part = strings.TrimSuffix(part, "\n\n"); part == "" {
+					continue
+				}
+			}
+			code, isOpen := strings.CutPrefix(part, tc.opener+"\n")
+			code, isClosed := strings.CutSuffix(code, "\n"+tc.closer)
+			if !isOpen || !isClosed {
+				t.Fatalf("%s: part %d has no fence of its own: %q", tc.opener, i, part)
+			}
+			got = append(got, code)
+		}
+		if strings.Join(got, "\n") != strings.Join(body, "\n") {
+			t.Errorf("%s: the code changed:\n%s", tc.opener, strings.Join(got, "\n"))
+		}
+	}
+
+	// One line longer than a part is cut, still inside a fence.
+	line := strings.Repeat("😀x", 60)
+	parts, _ := chunkMarkdown("```\n"+line+"\n```", limit)
+	partsWithinLimit(t, parts, limit)
+	joined := ""
+	for _, part := range parts {
+		joined += strings.TrimSuffix(strings.TrimPrefix(part, "```\n"), "\n```")
+	}
+	if len(parts) < 2 || joined != line {
+		t.Errorf("a long line did not survive: %q", parts)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,9 +63,13 @@ func TestForwardOrFallback_RenderIncapableHolder_HeldNotPushed(t *testing.T) {
 
 	in := &c3types.Inbound{
 		Channel: "telegram", ChatID: -1001234567890, TopicID: &tid,
-		MessageID: 1, Text: "hi", Timestamp: time.Now(),
+		MessageID: 1, Text: "secret words", Timestamp: time.Now(),
+		Attachments: []c3types.Attachment{{Kind: "voice", FileID: "v", Name: "secret name"}},
 	}
-	w.forwardOrFallback(context.Background(), in, 1)
+	out := captureLog(t, func() { w.forwardOrFallback(context.Background(), in, 1) })
+	if !strings.Contains(out, "deliver HELD") || !strings.Contains(out, "msg=1:") || !strings.Contains(out, "kind=voice len=12") || strings.Contains(out, "secret") {
+		t.Errorf("a held message is logged by id, kind and length only, got:\n%s", out)
+	}
 
 	// Claim preserved — the session still holds the route for outbound.
 	if _, held := b.Routes.Holder(key); !held {

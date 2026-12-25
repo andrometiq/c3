@@ -11,6 +11,7 @@ type inboundOccurrence struct {
 	*c3types.Inbound
 	source           *intake.Source
 	attachmentsState intake.AttachmentsState
+	isCounted        bool // in the worker's unstored
 }
 
 func occurrence(in *c3types.Inbound, source *intake.Source, states ...intake.AttachmentsState) inboundOccurrence {
@@ -26,6 +27,12 @@ func occurrence(in *c3types.Inbound, source *intake.Source, states ...intake.Att
 		state = states[0].Clone()
 	}
 	return inboundOccurrence{Inbound: &cp, source: source.Clone(), attachmentsState: state}
+}
+
+func (w *RouteWorker) noteStored(item inboundOccurrence) {
+	if item.isCounted {
+		w.unstored.Add(-1)
+	}
 }
 
 func unsourcedInbounds(batch []*c3types.Inbound) []inboundOccurrence {

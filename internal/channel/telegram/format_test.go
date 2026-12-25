@@ -1,6 +1,13 @@
 package telegram
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/capability"
+)
 
 func TestMdToTelegramHTML(t *testing.T) {
 	cases := []struct {
@@ -244,6 +251,39 @@ func TestNoSameTypeNesting(t *testing.T) {
 			t.Run(wname+":"+m, func(t *testing.T) {
 				assertNoSameTypeNesting(t, in, mdToTelegramHTML(in))
 			})
+		}
+	}
+}
+
+// Code between three backticks within a line opens no block: every word of a
+// long reply arrives, once.
+func TestALineWithInlineTripleBackticksKeepsItsWords(t *testing.T) {
+	var lines []string
+	for i := range 400 {
+		lines = append(lines, fmt.Sprintf("Sentence %03d of the report.", i))
+	}
+	report := strings.Join(lines, "\n")
+	caps := New().Capabilities()
+	caps.MaxRichChars = 0 // as when Telegram refuses the rich message
+	for name, text := range map[string]string{
+		"no block":    "```npm test``` passes on both machines.\n" + report,
+		"block after": "```npm test``` passes on both machines.\n```\nmake\n```\n" + report,
+	} {
+		parts, _, _, err := capability.Gate(caps, c3types.Outbound{Text: text, Markup: c3types.MarkupMarkdown})
+		if err != nil || len(parts) < 2 {
+			t.Fatalf("%s: %d parts, err %v", name, len(parts), err)
+		}
+		sent := ""
+		for _, part := range parts {
+			sent += mdToTelegramHTML(part.Text) + "\n"
+		}
+		for _, want := range append(lines, "npm test", "passes on both machines.") {
+			if n := strings.Count(sent, want); n != 1 {
+				t.Errorf("%s: %q arrives %d times", name, want, n)
+			}
+		}
+		if strings.Contains(sent, "<pre>") != (name == "block after") {
+			t.Errorf("%s: code blocks in\n%.300s", name, sent)
 		}
 	}
 }

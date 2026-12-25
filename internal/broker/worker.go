@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -246,6 +247,8 @@ type RouteWorker struct {
 	done    chan struct{}
 	mu      sync.Mutex
 	stopped bool
+	// unstored counts the accepted messages that aren't in the queue file yet.
+	unstored atomic.Int32
 
 	// Typing relay state (P5 / spec R3). The ticker re-pulses SendTyping for
 	// the route while the agent works a turn. It is ONLY ever touched from the
@@ -496,7 +499,9 @@ func (w *RouteWorker) run(ctx context.Context) {
 			// flushDeb resets idle AFTER the (possibly long) flush — see its body.
 			flushDeb()
 		case <-w.attemptC:
-			w.tickAttempt(ctx)
+			if w.settleAttempts() {
+				w.scheduleAttempt(ctx, false)
+			}
 		case <-w.attemptRetry:
 			w.tickAttempt(ctx)
 		case result := <-w.attemptWritten:
@@ -546,7 +551,7 @@ func (w *RouteWorker) run(ctx context.Context) {
 					w.flushEvent(ctx, job.Inbound)
 					continue
 				}
-				debBuf = append(debBuf, occurrence(job.Inbound, job.source, job.attachmentsState))
+				debBuf = append(debBuf, accepted(job))
 				maxMsgs := w.debounceMaxMessages()
 				if len(debBuf) >= maxMsgs {
 					flushDeb()
@@ -768,7 +773,7 @@ func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences [
 		// replays are never live-pushed, nor failed appends that come again.
 		persistedBatch := make([]*c3types.Inbound, 0, len(deliveryBatch))
 		qrk := queueRouteKey(w.key)
-		for _, in := range batch {
+		for i, in := range batch {
 			// Dedup the at-least-once REPLAY a crash-mid-consume can produce
 			// (spec: "dedupe by message_id"). alreadySeen is PURE (it does not
 			// record), so a failed Append below never poisons the dedup set (C2).
@@ -794,12 +799,14 @@ func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences [
 				// recorded msgToUpdate before Emit). markPersisted resolves that
 				// update_id → MarkDone so the contiguous-prefix offset advances over
 				// the redelivery instead of wedging ALL inbound permanently.
+				w.noteStored(occurrences[i])
 				w.markPersisted(in)
 				continue
 			}
 			plan, hasVoicePlan := voicePlans[in]
 			isPendingVoice := hasVoicePlan && len(plan.pending) > 0
 			recordID, err := w.broker.Queue.AppendTrackedIntake(qrk, in, sources[in], states[in], plan.pending...)
+			w.noteStored(occurrences[i]) // or it failed, which has its own log line
 			if err != nil {
 				if convertedEvent {
 					w.noteEventStorageFailure(err)
@@ -1348,11 +1355,16 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		w.eventDispatchTestHook("before_holder")
 	}
 	holder, claimed := w.broker.Routes.Holder(w.key)
+	waitReason := "no session holds this topic" // "" once a line has said it
 	if w.broker.prompts.draining.Load() {
 		holder, claimed = nil, false
+		waitReason = "C3 is about to restart"
 	}
 	if holder.negotiated() && !in.IsEvent() {
 		w.scheduleAttempt(ctx, true)
+		if len(coveredIDs) > 0 {
+			w.logAttemptWait(holder, in.MessageID, coveredIDs[len(coveredIDs)-1])
+		}
 		return
 	}
 
@@ -1370,6 +1382,7 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		w.broker.Routes.Release(w.key, holder.ConnID)
 		// Restore any earlier unconfirmed deliveries from this dead holder.
 		w.flushPendingAckFor(holder, "The session exited")
+		waitReason = ""
 		claimed = false
 		holder = nil
 	}
@@ -1392,9 +1405,10 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 	// still work). Dispatch converts events before reaching this path when
 	// their holder cannot render a direct push.
 	if claimed && !in.IsEvent() && !holder.tryRenderPush() {
-		log.Printf("deliver HELD chan=%s chat=%d topic=%s msg=%d: holder cli=%s pid=%d cannot render channel push — queuing for fetch_queue — %s",
+		log.Printf("deliver HELD chan=%s chat=%d topic=%s msg=%d: holder cli=%s pid=%d cannot render channel push — queuing for fetch_queue — kind=%s len=%d",
 			w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID,
-			holder.CLI, holder.PID, fallbackSummary(in))
+			holder.CLI, holder.PID, messageKind(in), len(in.Text))
+		waitReason = ""
 		claimed = false
 		holder = nil
 	}
@@ -1419,9 +1433,10 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 			if in.IsEvent() && w.convertEvent(ctx, in) {
 				return
 			}
-			log.Printf("deliver BOUNCE chan=%s chat=%d topic=%s msg=%d: holder cli=%s pid=%d alive but disconnected — falling back so user can resend — %s",
+			log.Printf("deliver BOUNCE chan=%s chat=%d topic=%s msg=%d: holder cli=%s pid=%d alive but disconnected — falling back so user can resend — kind=%s len=%d",
 				w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID,
-				holder.CLI, holder.PID, fallbackSummary(in))
+				holder.CLI, holder.PID, messageKind(in), len(in.Text))
+			waitReason = ""
 			claimed = false
 			holder = nil
 		}
@@ -1586,6 +1601,7 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 				if _, err := w.broker.Queue.AppendTrackedIntake(queueRouteKey(w.key), source.Inbound, source.source, source.attachmentsState); err != nil {
 					w.markPersistFailed(source.Inbound)
 					w.notePersistFailure(w.resender())
+					waitReason = "" // it isn't queued
 				} else {
 					w.markPersisted(source.Inbound)
 					if w.dedup != nil {
@@ -1597,6 +1613,9 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 	}
 	// Ordinary Held is evaluated only after the delivery path has finished.
 	if w.broker.Queue != nil {
+		if waitReason != "" {
+			w.logWait(in.MessageID, waitReason)
+		}
 		return
 	}
 	// Degraded mode keeps its exceptional warning and five-minute cooldown.
@@ -1609,6 +1628,36 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 	}
 	log.Printf("hold chan=%s chat=%d topic=%s msg=%d: %s, nothing stored — %s", w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, degradedHoldLogPhrase, fallbackSummary(in))
 
+}
+
+func (w *RouteWorker) logWait(messageID int64, reason string) {
+	log.Printf("queued chan=%s chat=%d topic=%s msg=%d: %s", w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), messageID, reason)
+}
+
+// logAttemptWait says why the row the scheduler was just asked about isn't on
+// its way to the session.
+func (w *RouteWorker) logAttemptWait(holder *Stub, messageID int64, recordID string) {
+	reason := "the session hasn't confirmed an earlier message yet"
+	if a := w.liveAttempt(); a == nil {
+		if reason = holder.RenderRouteFor(w.key).Reason; reason == "" {
+			reason = "the session isn't ready for it yet"
+		}
+	} else if slices.Contains(memberIDs(a.Members), recordID) {
+		return
+	}
+	w.logWait(messageID, reason)
+}
+
+// messageKind names what a message holds, for a log line without its content.
+func messageKind(in *c3types.Inbound) string {
+	if len(in.Attachments) == 0 {
+		return "text"
+	}
+	kinds := make([]string, len(in.Attachments))
+	for i, att := range in.Attachments {
+		kinds[i] = att.Kind
+	}
+	return strings.Join(kinds, ",")
 }
 
 // fallbackSummary returns a one-liner of message content for use in
@@ -3065,12 +3114,26 @@ func (w *RouteWorker) Submit(job Job) bool {
 	if w.stopped {
 		return false
 	}
+	isMessage := job.Kind == JobInbound && job.Inbound != nil && !job.Inbound.IsEvent()
+	if isMessage {
+		w.unstored.Add(1) // before the worker can store it
+	}
 	select {
 	case w.queue <- job:
 		return true
 	default:
+		if isMessage {
+			w.unstored.Add(-1)
+		}
 		return false
 	}
+}
+
+// accepted is the occurrence of a message that Submit counted.
+func accepted(job Job) inboundOccurrence {
+	item := occurrence(job.Inbound, job.source, job.attachmentsState)
+	item.isCounted = true
+	return item
 }
 
 // endIdle stops the worker, unless a job came at the very moment its idle time was over. That job would be
@@ -3106,10 +3169,23 @@ func (w *RouteWorker) endIdle() bool {
 // next poll (~1s) to a fresh worker. Run OFF w.mu because the broker persist-failed
 // callback takes the channel + dedup locks, and coupling the worker lock to that
 // path is needless (the drain already made stopped-vs-Submit atomic).
+//
+// The web chat and boards don't send a message again, so what they left is
+// stored here, the way the run loop would have.
 func (w *RouteWorker) shutdown() {
 	dropped := w.drainOnShutdown()
-	for _, in := range dropped {
-		w.markPersistFailed(in)
+	if w.broker != nil && w.resender() == "" {
+		if len(dropped) > 0 {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			w.flushOccurrences(ctx, dropped)
+			w.disarmTyping()
+			w.disableAttemptTimer()
+		}
+		return
+	}
+	for _, item := range dropped {
+		w.markPersistFailed(item.Inbound)
 	}
 }
 
@@ -3125,19 +3201,19 @@ func (w *RouteWorker) shutdown() {
 //
 // Loss-freedom (W1 Watch-out #4): the drain MUST NOT mark any inbound update_id done,
 // consume any queue line, or advance any Telegram offset. It only replies errors to
-// ResultCh-bearing jobs and collects JobInbound for the caller's markPersistFailed
-// recovery (which holds the offset, never acks). JobConsume / JobRelease carry no
-// ResultCh and are dropped silently — they remain durable backlog / are release
-// signals. Events carry no persistence and are not collected. Never fake-ack.
+// ResultCh-bearing jobs and collects JobInbound for the caller's recovery (which
+// holds the offset, or stores what nobody sends again). JobConsume / JobRelease
+// carry no ResultCh and are dropped silently — they remain durable backlog / are
+// release signals. Events carry no persistence and are not collected. Never fake-ack.
 //
 // Idempotent: setting w.stopped when already set is a no-op, but the drain ALWAYS
 // runs — a job can slip into the queue between Stop()'s set and run()'s exit (or a
 // direct shutdown() call after Stop), and that job must still be drained.
-func (w *RouteWorker) drainOnShutdown() []*c3types.Inbound {
+func (w *RouteWorker) drainOnShutdown() []inboundOccurrence {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.stopped = true
-	var dropped []*c3types.Inbound
+	var dropped []inboundOccurrence
 	for {
 		select {
 		case job := <-w.queue:
@@ -3151,12 +3227,11 @@ func (w *RouteWorker) drainOnShutdown() []*c3types.Inbound {
 			// COLLECTED (not dropped) so shutdown() recovers it — see that method.
 			switch job.Kind {
 			case JobInbound:
-				// An un-started inbound: recover ordinary messages via
-				// markPersistFailed (offset held, dedup forgotten, redelivery
-				// re-dispatches). Events are never persisted (no seam; offset already
-				// marked done in dispatchUpdate), so they need no recovery.
+				// An un-started inbound: shutdown() recovers ordinary messages.
+				// Events are never persisted (no seam; offset already marked done
+				// in dispatchUpdate), so they need no recovery.
 				if job.Inbound != nil && !job.Inbound.IsEvent() {
-					dropped = append(dropped, job.Inbound)
+					dropped = append(dropped, accepted(job))
 				}
 			case JobFetch:
 				if job.Fetch != nil && job.Fetch.ResultCh != nil {

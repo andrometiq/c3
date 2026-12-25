@@ -405,7 +405,7 @@ func (b *Broker) removeGuest(which string) (string, error) {
 	key := strings.Join(strings.Fields(which), "-")
 	isFound := b.Pairing.ClearGuest(strings.ToLower(key)) // a code already given out
 	more := ""
-	b.mutateMappings(func(mf *mappings.MappingsFile) {
+	err := b.mutateAndSaveMappings(func(mf *mappings.MappingsFile) bool {
 		if existing, ok := guestKey(mf, key); ok {
 			delete(mf.Guests, existing)
 			key, isFound = existing, true
@@ -423,11 +423,12 @@ func (b *Broker) removeGuest(which string) (string, error) {
 				more = " C3 no longer reads that group."
 			}
 		}
+		return isFound
 	})
 	if !isFound {
 		return "", fmt.Errorf("no guest or guest group %q; see `c3-broker guest list`", which)
 	}
-	if err := b.SaveMappings(); err != nil {
+	if err != nil {
 		return "", fmt.Errorf("removed until C3 restarts, but mappings.json could not be saved: %w", err)
 	}
 	return "Removed " + key + "." + more, nil

@@ -135,3 +135,30 @@ func TestSingletonRelease_ClearsPidWithoutUnlinkingInode(t *testing.T) {
 		t.Fatalf("pid file after Release = %q; want empty so status/stop/restart see broker stopped", string(data))
 	}
 }
+
+func TestTheLockHoldsAcrossARestart(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "broker.pid")
+	for range 300 {
+		first, err := AcquireSingleton(pidFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := make(chan *SingletonLock)
+		go func() {
+			for {
+				if second, err := AcquireSingleton(pidFile); err == nil {
+					next <- second
+					return
+				}
+			}
+		}()
+		first.Release()
+		second := <-next
+		// One try: AcquireSingleton would wait out its retries in every round.
+		if third, err := lockPidFile(pidFile); err == nil {
+			_ = syscall.Close(third)
+			t.Fatal("a third took the lock from the second")
+		}
+		second.Release()
+	}
+}

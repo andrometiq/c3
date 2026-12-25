@@ -7,12 +7,17 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/queue"
 )
+
+// maxPushMessages bounds one push, so that a long backlog reaches the agent in
+// parts it can work through. The next part goes when this one is confirmed.
+const maxPushMessages = 50
 
 type attemptResultJob struct {
 	Owner *Stub
@@ -103,6 +108,13 @@ func (w *RouteWorker) startAttemptWriter(ctx context.Context) {
 		}
 	}()
 }
+
+// fittingPrefix returns how many of n rows go in one frame. It halves instead of
+// adding row by row, since each try encodes the whole frame; callers offer little
+// more than a frame's worth.
+func fittingPrefix(n int, fits func(int) bool) int {
+	return sort.Search(n, func(i int) bool { return !fits(i + 1) })
+}
 func minTime(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a
@@ -192,38 +204,39 @@ func (w *RouteWorker) scheduleAttempt(ctx context.Context, inbound bool) {
 	d.slot = token
 	d.mu.Unlock()
 	var batch []*c3types.Inbound
-	var members []attemptMember
-	frame := ipc.DeliverMsg{Op: ipc.OpDeliver, Token: token, Transport: transport, DeadlineMS: 15000}
-	for _, row := range eligible {
-		in := row.Inbound
-		if len(batch) > 0 && (w.broker.isFromGuest(&in) || w.broker.isFromGuest(batch[0])) {
+	for i, size := 0, 0; i < min(len(eligible), maxPushMessages) && size <= ipc.MaxFrameSize; i++ {
+		in := &eligible[i].Inbound
+		if len(batch) > 0 && (w.broker.isFromGuest(in) || w.broker.isFromGuest(batch[0])) {
 			break // a guest's message travels alone; the rest goes in the next attempt
 		}
-		candidate := append(slices.Clone(batch), &in)
-		frame.Inbound = w.broker.markGuest(*mergeBatch(candidate))
-		data, e := json.Marshal(frame)
-		if e != nil || len(data)+1 > ipc.MaxFrameSize {
-			if len(batch) == 0 && e == nil {
-				notice := oversizeNotice(in, len(data), "", false)
-				batch = []*c3types.Inbound{&notice}
-				members = []attemptMember{{ID: row.RecordID, Revision: rowRevision(row)}}
-			}
-			break
-		}
-		batch = candidate
-		members = append(members, attemptMember{ID: row.RecordID, Revision: rowRevision(row)})
+		batch = append(batch, in)
+		size += encodedSize(*in)
 	}
+	frame := ipc.DeliverMsg{Op: ipc.OpDeliver, Token: token, Transport: transport, DeadlineMS: 15000}
+	fits := func(batch []*c3types.Inbound) (int, bool) {
+		frame.Inbound = w.broker.markGuest(*mergeBatch(batch))
+		data, err := json.Marshal(frame)
+		return len(data), err == nil && len(data)+1 <= ipc.MaxFrameSize
+	}
+	batch = batch[:fittingPrefix(len(batch), func(n int) bool { _, ok := fits(batch[:n]); return ok })]
 	if len(batch) == 0 {
+		if size, _ := fits([]*c3types.Inbound{&eligible[0].Inbound}); size > 0 {
+			notice := oversizeNotice(eligible[0].Inbound, size, "", false)
+			batch = []*c3types.Inbound{&notice}
+		}
+	}
+	isReady := false
+	if len(batch) > 0 {
+		_, isReady = fits(batch) // also leaves the batch in frame
+	}
+	if !isReady {
 		w.releaseAttemptSlot(s, token)
 		w.exhaustAttempt(s, "")
 		return
 	}
-	frame.Inbound = w.broker.markGuest(*mergeBatch(batch))
-	encoded, encodeErr := json.Marshal(frame)
-	if encodeErr != nil || len(encoded)+1 > ipc.MaxFrameSize {
-		w.releaseAttemptSlot(s, token)
-		w.exhaustAttempt(s, "")
-		return
+	members := make([]attemptMember, len(batch))
+	for i, row := range eligible[:len(batch)] {
+		members[i] = attemptMember{ID: row.RecordID, Revision: rowRevision(row)}
 	}
 	d.mu.Lock()
 	state.CycleToken = token

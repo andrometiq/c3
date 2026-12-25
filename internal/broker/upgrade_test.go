@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -513,4 +514,84 @@ func TestUpgradeReconnect_FailClosedGuards(t *testing.T) {
 			t.Fatalf("Routes.Claim transfer failed: ok=%v got=%+v", ok, got)
 		}
 	})
+}
+
+// A session that doesn't read holds up its own notice only.
+func TestAnUpgradeNoticeWaitsForNoOtherSession(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	b := newUpgradeTestBroker(t)
+	stuckPeer, stuck := net.Pipe()
+	defer stuckPeer.Close()
+	stuckConn := &writeSignal{Conn: stuck, writing: make(chan struct{})}
+	stuckDone := make(chan struct{})
+	go func() {
+		defer close(stuckDone)
+		b.sendUpgradeNotice(&Stub{CLI: "claude", PID: 41, CWD: "/stuck", ConnID: 1, Conn: ipc.NewConn(stuckConn)}, "new")
+	}()
+	<-stuckConn.writing
+
+	peer, side := net.Pipe()
+	defer peer.Close()
+	go b.sendUpgradeNotice(&Stub{CLI: "claude", PID: 42, CWD: "/other", ConnID: 2, Conn: ipc.NewConn(side)}, "new")
+	_ = peer.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := ipc.NewConn(peer).ReadFrame(); err != nil {
+		t.Fatalf("the other session got no notice: %v", err)
+	}
+	_ = stuckPeer.Close()
+	<-stuckDone
+}
+
+// Two connections of one session get one notice between them, and a notice that
+// didn't go out is sent on the next occasion, after a broker restart too.
+func TestTwoConnectionsOfASessionGetOneUpgradeNotice(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	b := newUpgradeTestBroker(t)
+	stub := func(conn net.Conn, id uint64) *Stub {
+		return &Stub{CLI: "claude", PID: 41, CWD: "/project", ConnID: id, Conn: ipc.NewConn(conn)}
+	}
+	firstPeer, first := net.Pipe()
+	firstConn := &writeSignal{Conn: first, writing: make(chan struct{})}
+	firstDone := make(chan struct{})
+	go func() { defer close(firstDone); b.sendUpgradeNotice(stub(firstConn, 1), "new") }()
+	<-firstConn.writing
+
+	secondPeer, second := net.Pipe()
+	defer secondPeer.Close()
+	secondConn := &writeSignal{Conn: second, writing: make(chan struct{})}
+	secondDone := make(chan struct{})
+	go func() { defer close(secondDone); b.sendUpgradeNotice(stub(secondConn, 2), "new") }()
+	select {
+	case <-secondDone:
+	case <-secondConn.writing:
+		t.Error("the second connection gets the notice too")
+	}
+	_ = secondPeer.Close()
+	<-secondDone
+	b.upgrades.mu.Lock()
+	err := b.upgrades.saveNotices() // as another session's notice does meanwhile
+	b.upgrades.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = firstPeer.Close() // the notice didn't arrive
+	<-firstDone
+
+	peer, side := net.Pipe()
+	defer peer.Close()
+	go newUpgradeTestBroker(t).sendUpgradeNotice(stub(side, 3), "new")
+	_ = peer.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := ipc.NewConn(peer).ReadFrame(); err != nil {
+		t.Fatalf("no notice after the failed one: %v", err)
+	}
+}
+
+type writeSignal struct {
+	net.Conn
+	once    sync.Once
+	writing chan struct{}
+}
+
+func (c *writeSignal) Write(p []byte) (int, error) {
+	c.once.Do(func() { close(c.writing) })
+	return c.Conn.Write(p)
 }

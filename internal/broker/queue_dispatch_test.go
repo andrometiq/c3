@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -718,4 +719,71 @@ func readRetranscribeResp(t *testing.T, c *ipc.Conn) ipc.RetranscribeResp {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// A transcription can take minutes. The session's other requests come over the
+// same connection and are answered meanwhile.
+func TestARunningRetranscribeLeavesTheConnectionFree(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
+	defer b.Shutdown()
+	release := make(chan struct{})
+	b.Plugins.OnVoiceReceived(func(ctx context.Context, _ c3types.VoicePayload) (string, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return "the transcript", ctx.Err()
+	})
+	agent, _ := peerPair(t, b)
+	send := func(message any) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := agent.WriteJSONContext(ctx, message); err != nil {
+			t.Fatalf("the broker doesn't read: %v", err)
+		}
+	}
+	send(ipc.HelloMsg{Op: ipc.OpHello, CLI: "claude", PID: os.Getpid(), CWD: "/work"})
+	nextWireOp(t, agent, ipc.OpHelloAck)
+
+	answers := make(chan []byte, 20)
+	go func() {
+		defer close(answers)
+		for {
+			raw, err := agent.ReadFrame()
+			if err != nil {
+				return
+			}
+			answers <- raw
+		}
+	}()
+	next := func(op ipc.Op, what string) []byte {
+		t.Helper()
+		select {
+		case raw := <-answers:
+			if got, _ := ipc.PeekOp(raw); got != op {
+				t.Fatalf("%s: got %s", what, raw)
+			}
+			return raw
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: no answer", what)
+			return nil
+		}
+	}
+	for i := range maxRetranscribes {
+		send(ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: strconv.Itoa(i), FileID: "v" + strconv.Itoa(i)})
+	}
+	send(ipc.ListTopicsReq{Op: ipc.OpListTopics})
+	next(ipc.OpTopicsList, "while transcriptions run")
+	send(ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: "more", FileID: "more"})
+	if raw := next(ipc.OpRetranscribeResult, "one too many"); !strings.Contains(string(raw), "already running") {
+		t.Fatalf("one too many: %s", raw)
+	}
+	close(release)
+	for range maxRetranscribes {
+		if raw := next(ipc.OpRetranscribeResult, "after the transcription"); !strings.Contains(string(raw), "the transcript") {
+			t.Fatalf("answer: %s", raw)
+		}
+	}
 }

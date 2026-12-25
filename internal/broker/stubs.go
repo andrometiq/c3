@@ -31,6 +31,7 @@ type Stub struct {
 	eventPushFactsActive atomic.Bool
 	deliveryPrevious     *Stub
 	deliveryRefused      atomic.Bool
+	retranscribes        atomic.Int32 // answers still awaited; see maxRetranscribes
 	delivery             *negotiatedSession
 	claimGenerations     map[RouteKey]uint64
 	claimSequence        uint64

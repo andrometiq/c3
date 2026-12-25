@@ -1873,11 +1873,16 @@ func resolveAttachCWD(launchCWD, topicName string) string {
 // SaveMappings writes the in-memory MappingsFile to its on-disk path. Called
 // after any state mutation. Best-effort — failures are logged but don't fail
 // the attach (the in-memory state is what the broker uses to route).
+//
+// The snapshot is taken and written under one lock: of two saves at once, the
+// older one must not end up on disk.
 func (b *Broker) SaveMappings() error {
 	path, err := mappings.DefaultPath()
 	if err != nil {
 		return err
 	}
+	b.mutationMu.Lock()
+	defer b.mutationMu.Unlock()
 	return mappings.Write(path, b.Mappings())
 }
 

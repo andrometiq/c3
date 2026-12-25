@@ -174,6 +174,9 @@ func openFence(line string) (fence, lang string, ok bool) {
 	t := strings.TrimLeft(line, " ")
 	for _, f := range []string{"```", "~~~"} {
 		if strings.HasPrefix(t, f) {
+			if f == "```" && strings.Contains(strings.TrimLeft(t, "`"), "`") {
+				return "", "", false // code within a line, as in ```npm test``` passes
+			}
 			info := strings.TrimSpace(t[len(f):])
 			// An info string with no internal whitespace is a language hint;
 			// anything with spaces is ignored (not a valid single lang token).
