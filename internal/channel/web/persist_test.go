@@ -208,6 +208,7 @@ func TestANoticeIsToldByItsKindNotItsText(t *testing.T) {
 	first := startPersistentChannel(t, persistentHost(), nil)
 	cookie := loginCookie(t, first)
 	stream, cancel, done := startSSE(first, cookie, "", "")
+	waitFor(t, func() bool { return streamCount(first) == 1 })
 	replies := []string{"⚠️ The deploy failed. Shall I roll back?", "📨 Held up at the review.", "⏸ Permission is what I need from you."}
 	for _, text := range replies {
 		if _, err := first.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: text}); err != nil {
@@ -256,6 +257,7 @@ func TestAReplyThatCannotBeSavedIsNotSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	stream, cancel, done := startSSE(c, cookie, "", "")
+	waitFor(t, func() bool { return streamCount(c) == 1 })
 	log := filepath.Join(c.stateDirectory, "replay.jsonl")
 	if err := errors.Join(os.Rename(log, log+".away"), os.Mkdir(log, 0o700)); err != nil {
 		t.Fatal(err)

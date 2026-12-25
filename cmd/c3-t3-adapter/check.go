@@ -190,7 +190,7 @@ func (l *lab) checkStatus() error {
 	}
 	texts := l.bot.Texts(1)
 	card := texts[len(texts)-1]
-	for _, part := range []string{"Idle", "| Agent | Claude through T3 |", "| Title | check 1 |", "| Model | ", "| Context | ", "| T3 | ", "<details>"} {
+	for _, part := range []string{"⚪ Idle · ", "📁 work", "Disk", "Claude through T3 · ", "Title: check 1", "Context: ", " · T3 ", "<details>"} {
 		if !strings.Contains(card, part) {
 			return fmt.Errorf("/status is without %q:\n%s", part, card)
 		}
