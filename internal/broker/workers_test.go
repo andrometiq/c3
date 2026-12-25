@@ -267,3 +267,14 @@ func TestWorkerPool_SubmitWait_ContextCancelUnblocks(t *testing.T) {
 		t.Fatal("SubmitWait did not unblock on context cancel")
 	}
 }
+
+func TestAnIdleWorkerTakesAJobThatCameAtTheLastMoment(t *testing.T) {
+	w := &RouteWorker{queue: make(chan Job, 1)}
+	if !w.Submit(Job{Kind: JobInbound}) || w.endIdle() {
+		t.Fatal("it ends with a job in its queue")
+	}
+	<-w.queue
+	if !w.endIdle() || w.Submit(Job{Kind: JobInbound}) {
+		t.Error("it takes a job after its end")
+	}
+}

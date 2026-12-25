@@ -487,6 +487,10 @@ func (w *RouteWorker) run(ctx context.Context) {
 				resetIdle()
 				continue
 			}
+			if !w.endIdle() {
+				resetIdle()
+				continue
+			}
 			return
 		case <-debC:
 			// flushDeb resets idle AFTER the (possibly long) flush — see its body.
@@ -3067,6 +3071,18 @@ func (w *RouteWorker) Submit(job Job) bool {
 	default:
 		return false
 	}
+}
+
+// endIdle stops the worker, unless a job came at the very moment its idle time was over. That job would be
+// dropped, and only Telegram sends a message again.
+func (w *RouteWorker) endIdle() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.queue) > 0 {
+		return false
+	}
+	w.stopped = true
+	return true
 }
 
 // shutdown runs as a defer from run() on EVERY exit path. It drains the queue

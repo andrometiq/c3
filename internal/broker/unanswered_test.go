@@ -63,7 +63,9 @@ func (s *quietSession) connect() {
 // receive has the session take message id, which leaves the queue with that.
 func (s *quietSession) receive(id int64) {
 	s.t.Helper()
-	s.b.Workers.Submit(s.key, Job{Kind: JobInbound, Inbound: inboundOn(s.key.ChatID, nil, id, "hello")})
+	for !s.b.Workers.Submit(s.key, Job{Kind: JobInbound, Inbound: inboundOn(s.key.ChatID, nil, id, "hello")}) {
+		time.Sleep(time.Millisecond) // the idle worker is just ending
+	}
 	var push ipc.InboundMsg
 	if err := json.Unmarshal(readOp(s.t, s.peer, ipc.OpInbound), &push); err != nil {
 		s.t.Fatal(err)
