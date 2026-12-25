@@ -70,8 +70,13 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 	// sent: 400 (format) or 404 (a self-hosted Bot API server without the
 	// method). Any other failure may have posted the message, so it is returned,
 	// not resent.
-	// sendRichMessage does not carry reply_markup or link_preview_options, so
-	// replies with inline keyboards or disabled previews use sendMessage.
+	// A long reply takes the same way without a table, to stay one message.
+	// sendRichMessage has no link_preview_options, so replies with disabled
+	// previews use sendMessage.
+	markup, err := buildInlineKeyboard(args.Buttons)
+	if err != nil {
+		return 0, err
+	}
 	if capability.FitsRich(c.Capabilities(), args) {
 		id, err := c.sendRich(args)
 		if err == nil {
@@ -118,10 +123,6 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 	// specific limits (callback_data 1-64 bytes, max rows/buttons-per-row). A
 	// limit breach is a clear error (no send), not a silent drop.
 	if len(args.Buttons) > 0 {
-		markup, err := buildInlineKeyboard(args.Buttons)
-		if err != nil {
-			return 0, err
-		}
 		opts.ReplyMarkup = markup
 	}
 	opts.RequestOpts = c.requestOptsFor("sendMessage")
@@ -300,6 +301,19 @@ func (c *Channel) SendTyping(chatID int64, threadID *int64) error {
 func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error) {
 	if c.bot == nil {
 		return nil, errors.New("telegram: channel not started")
+	}
+
+	// What SendReply would send as a rich message stays one when it is edited.
+	if capability.FitsRich(c.Capabilities(), c3types.Outbound{Text: args.Text, Markup: args.Markup}) {
+		err := c.editRich(args)
+		if err == nil {
+			return &c3types.EditResult{MessageID: args.MessageID}, nil
+		}
+		var tg *gotgbot.TelegramError
+		if !errors.As(err, &tg) || (tg.Code != 400 && tg.Code != 404) || strings.Contains(tg.Description, "not modified") {
+			return nil, c.scrubToken(err)
+		}
+		c.logf("telegram: rich edit rejected, sending it another way: %v", err)
 	}
 
 	convertMd := args.Markup == c3types.MarkupMarkdown || args.Markup == ""

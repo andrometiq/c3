@@ -70,27 +70,25 @@ func buildRichParams(chatID int64, md string, topicID, replyTo *int64) map[strin
 // recordOutboundErr/recordOutboundSuccess, with the per-method timeout from
 // requestOptsFor.
 //
-// The reply text is sent UNCHANGED as GFM markdown (rich_message.markdown);
-// Telegram converts the pipe table(s) into native RichBlockTable(s). On a typed
-// 400 or 404 the caller (SendReply) falls back to the existing monospace path;
+// The reply text goes as GFM markdown (rich_message.markdown, see
+// toRichMarkdown); Telegram converts the pipe table(s) into native
+// RichBlockTable(s). On a typed 400 or 404 the caller (SendReply) falls back to the existing monospace path;
 // any other error may have posted the message, so it is returned.
 func (c *Channel) sendRich(args c3types.ReplyArgs) (int64, error) {
 	if c.bot == nil {
 		return 0, errors.New("telegram: channel not started")
 	}
-	params := buildRichParams(args.ChatID, args.Text, args.TopicID, args.ReplyTo)
-	if err := c.rate.Wait(c.ctx, args.ChatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
+	params := buildRichParams(args.ChatID, toRichMarkdown(args.Text), args.TopicID, args.ReplyTo)
+	if len(args.Buttons) > 0 {
+		markup, err := buildInlineKeyboard(args.Buttons)
+		if err != nil {
+			return 0, err
+		}
+		params["reply_markup"] = markup
 	}
-	raw, err := c.bot.RequestWithContext(
-		c.ctx,
-		"sendRichMessage",
-		params,
-		c.requestOptsFor("sendRichMessage"),
-	)
+	raw, err := c.requestRich("sendRichMessage", args.ChatID, params)
 	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		return 0, fmt.Errorf("telegram: sendRichMessage: %w", err)
+		return 0, err
 	}
 	var res struct {
 		MessageId int64 `json:"message_id"`
@@ -103,6 +101,36 @@ func (c *Channel) sendRich(args c3types.ReplyArgs) (int64, error) {
 	}
 	c.recordOutboundSuccess()
 	return res.MessageId, nil
+}
+
+// editRich changes a message to a rich one, as sendRich would send it.
+func (c *Channel) editRich(args c3types.EditArgs) error {
+	params := buildRichParams(args.ChatID, toRichMarkdown(args.Text), nil, nil)
+	params["message_id"] = args.MessageID
+	if len(args.Buttons) > 0 {
+		markup, err := buildInlineKeyboard(args.Buttons)
+		if err != nil {
+			return err
+		}
+		params["reply_markup"] = markup
+	}
+	_, err := c.requestRich("editMessageText", args.ChatID, params)
+	if err == nil {
+		c.recordOutboundSuccess()
+	}
+	return err
+}
+
+func (c *Channel) requestRich(method string, chatID int64, params map[string]any) (json.RawMessage, error) {
+	if err := c.rate.Wait(c.ctx, chatID); err != nil {
+		return nil, fmt.Errorf("telegram: rate-wait: %w", err)
+	}
+	raw, err := c.bot.RequestWithContext(c.ctx, method, params, c.requestOptsFor(method))
+	if err != nil {
+		c.recordOutboundErr(chatID, err)
+		return nil, fmt.Errorf("telegram: %s: %w", method, err)
+	}
+	return raw, nil
 }
 
 // buildRichHTMLParams builds the sendRichMessage request params for the HTML

@@ -51,6 +51,8 @@ func TestWhatGoesOutAsOneRichMessage(t *testing.T) {
 		{"table, default markup", "", sampleTable, true},
 		{"no table", c3types.MarkupMarkdown, "just some prose, no table", false},
 		{"too many columns", c3types.MarkupMarkdown, wideTable(), false},
+		{"long, without a table", "", strings.Repeat("some words\n\n", 400), true},
+		{"long, as plain text", c3types.MarkupNone, strings.Repeat("some words\n\n", 400), false},
 		{"native markup", c3types.MarkupNative, sampleTable, false},
 		{"plain text", c3types.MarkupNone, sampleTable, false},
 		{"a pipe in prose", c3types.MarkupMarkdown, "a | b is not a table", false},
@@ -104,6 +106,52 @@ func (r *richRefuser) RequestWithContext(ctx context.Context, token, method stri
 	return r.captureBotClient.RequestWithContext(ctx, token, method, params, opts)
 }
 
+func TestAnEditKeepsARichMessageRich(t *testing.T) {
+	long := strings.Repeat("some words\n\n", 400)
+	for name, test := range map[string]struct {
+		text   string
+		refuse error
+		isRich bool
+		isErr  bool
+	}{
+		"table":        {text: sampleTable, isRich: true},
+		"long":         {text: long, isRich: true},
+		"short":        {text: "words"},
+		"refused":      {text: sampleTable, refuse: &gotgbot.TelegramError{Code: 400, Description: "Bad Request: can't parse"}},
+		"not modified": {text: sampleTable, refuse: &gotgbot.TelegramError{Code: 400, Description: "Bad Request: message is not modified"}, isErr: true},
+		"maybe done":   {text: sampleTable, refuse: context.DeadlineExceeded, isErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &richRefuser{err: test.refuse}
+			c := &Channel{host: &fakeHost{}, bot: &gotgbot.Bot{Token: "test", BotClient: client}, ctx: t.Context(), rate: newRateLimiter(), endpoints: []string{""}}
+			_, err := c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 7, Text: test.text, Buttons: [][]c3types.Button{{{Text: "Yes", Data: "yes"}}}})
+			if test.isErr {
+				if err == nil || len(client.sent) != 0 {
+					t.Fatalf("err %v, sent %q", err, client.sent)
+				}
+				return
+			}
+			_, isRich := client.params["rich_message"]
+			if err != nil || client.method != "editMessageText" || isRich != test.isRich || client.params["message_id"] != int64(7) || client.params["reply_markup"] == nil {
+				t.Errorf("err %v, %s with %v", err, client.method, client.params)
+			}
+		})
+	}
+}
+
+func TestABadKeyboardIsNoFailureOfTelegram(t *testing.T) {
+	client := &richRefuser{}
+	c := &Channel{host: &fakeHost{}, bot: &gotgbot.Bot{Token: "test", BotClient: client}, ctx: t.Context(), rate: newRateLimiter(), endpoints: []string{""}, reach: newReachability()}
+	for range 6 {
+		if _, err := c.SendReply(c3types.ReplyArgs{ChatID: 42, Text: sampleTable, Buttons: [][]c3types.Button{{{Text: "Yes", Data: strings.Repeat("x", 65)}}}}); err == nil {
+			t.Fatal("no error")
+		}
+	}
+	if len(client.sent) != 0 || c.reach.isDown() {
+		t.Errorf("sent %q, down %v", client.sent, c.reach.isDown())
+	}
+}
+
 func TestALongReplyWithTablesIsOneMessage(t *testing.T) {
 	var b strings.Builder
 	for table := range 3 {
@@ -128,7 +176,8 @@ func TestALongReplyWithTablesIsOneMessage(t *testing.T) {
 		{name: "server without rich messages", err: refused(404), want: "several"},
 		{name: "server error", err: refused(502), want: "error"},
 		{name: "timeout", err: context.DeadlineExceeded, want: "error"},
-		{name: "with buttons", buttons: true, want: "several"},
+		{name: "with buttons", buttons: true, want: "one"},
+		{name: "refused with buttons", err: refused(400), buttons: true, want: "several"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &richRefuser{err: tc.err, takes: tc.takes}
@@ -139,7 +188,7 @@ func TestALongReplyWithTablesIsOneMessage(t *testing.T) {
 				out.Buttons = [][]c3types.Button{{{Text: "Yes", Data: "yes"}}}
 			}
 			parts, _, _, err := capability.Gate(c.Capabilities(), out)
-			if err != nil || !tc.buttons && len(parts) != 1 {
+			if err != nil || len(parts) != 1 {
 				t.Fatalf("the gate made %d parts, err %v", len(parts), err)
 			}
 			for _, part := range parts {
@@ -149,7 +198,7 @@ func TestALongReplyWithTablesIsOneMessage(t *testing.T) {
 			}
 			switch all := strings.Join(client.sent, "\n"); tc.want {
 			case "one":
-				if err != nil || len(client.sent) != 1 || client.sent[0] != "sendRichMessage "+text {
+				if err != nil || len(client.sent) != 1 || client.sent[0] != "sendRichMessage "+toRichMarkdown(text) || strings.Count(client.sent[0], "tool_") != 300 {
 					t.Errorf("err %v, %d messages", err, len(client.sent))
 				}
 			case "error":
@@ -250,7 +299,7 @@ func TestRichTablesEnabled_On(t *testing.T) {
 	}
 }
 
-func TestSendReply_TableWithButtonsOrNoPreviewSkipsRich(t *testing.T) {
+func TestSendReply_TableWithButtonsOrNoPreview(t *testing.T) {
 	newChan := func(client *captureBotClient) *Channel {
 		return &Channel{
 			bot:       &gotgbot.Bot{Token: "test", BotClient: client},
@@ -260,7 +309,7 @@ func TestSendReply_TableWithButtonsOrNoPreviewSkipsRich(t *testing.T) {
 		}
 	}
 
-	t.Run("buttons fall back to sendMessage", func(t *testing.T) {
+	t.Run("buttons go under the rich message", func(t *testing.T) {
 		client := &captureBotClient{}
 		c := newChan(client)
 		_, err := c.SendReply(c3types.ReplyArgs{
@@ -271,11 +320,8 @@ func TestSendReply_TableWithButtonsOrNoPreviewSkipsRich(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SendReply: %v", err)
 		}
-		if client.method != "sendMessage" {
-			t.Fatalf("method = %q; want sendMessage so inline buttons are kept", client.method)
-		}
-		if client.params["reply_markup"] == nil {
-			t.Fatalf("reply_markup missing from sendMessage params")
+		if client.method != "sendRichMessage" || client.params["reply_markup"] == nil {
+			t.Fatalf("%s with the keyboard %v", client.method, client.params["reply_markup"])
 		}
 	})
 

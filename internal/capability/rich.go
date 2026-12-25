@@ -1,18 +1,19 @@
 package capability
 
 import (
+	"cmp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 )
 
-// FitsRich reports whether a message goes out whole as one rich message with
-// native tables. The gate and the channel both ask it, so that the gate splits
-// only what the channel can't send whole. A rich message has no buttons and
-// can't turn its link preview off.
+// FitsRich reports whether a message goes out as one rich message: it has a
+// table or is too long for an ordinary one. The gate and the channel both ask
+// it, so that the gate splits only what the channel can't send whole. A rich
+// message can't turn its link preview off.
 func FitsRich(c c3types.Capabilities, out c3types.Outbound) bool {
-	if !c.RichTables || (out.Markup != c3types.MarkupMarkdown && out.Markup != "") || len(out.Buttons) > 0 || out.DisableLinkPreview {
+	if !c.RichTables || (out.Markup != c3types.MarkupMarkdown && out.Markup != "") || out.DisableLinkPreview {
 		return false
 	}
 	if utf8.RuneCountInString(out.Text) > c.MaxRichChars {
@@ -31,7 +32,8 @@ func FitsRich(c c3types.Capabilities, out c3types.Outbound) bool {
 			return false
 		}
 	}
-	return hasTable && blocks <= c.MaxRichBlocks
+	isLong := utf16Len(out.Text) > cmp.Or(c.MaxMessageRunesSource, c.MaxMessageRunes)
+	return (hasTable || isLong) && blocks <= c.MaxRichBlocks
 }
 
 // splitTable splits a table between its rows and gives each piece the header.
