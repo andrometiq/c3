@@ -60,7 +60,7 @@ Boards serve understanding, not a format (D045).
   and the agent redraws only that part.
 - **Two screens for one discussion:** the whole picture on the laptop, touch and voice on the phone.
 - **An Approve that C3 draws** and the page can't press.
-- Boards for agents that have no C3 tools, handing a board to a new conversation, one list of boards across computers.
+- Boards for agents that have no C3 tools, one list of boards across computers.
 - **A phone-first redesign of the web chat** as one page: driving view, composer, history, notices. Settle the taste
   with the owner before building.
 - In the web chat: questions, polls and photos; PDFs and pictures from the agent; and approving tool calls (decided, not
@@ -95,6 +95,7 @@ Boards serve understanding, not a format (D045).
 ## Agents and hosts
 
 - T3 Code on macOS and Windows, and the threads of several computers in one place.
+  T3 Code support works on Linux only so far (`internal/t3/system_other.go`).
 - Without T3 Code: an adapter for OpenCode, or one for any agent that speaks the Agent Client Protocol. T3 runs those
   agents already, so they only pay off for people without it. OpenCode's local HTTP API (`/session`, `/permission`)
   would do for an adapter that pulls; what is missing is proof that a message arrived.

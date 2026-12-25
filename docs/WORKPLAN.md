@@ -7,41 +7,34 @@ lands; git history keeps the rest.
 
 - The last release is `v0.5.2`. **`v0.6.0` is not released yet:** the maintainer tags it when the T3 steps below are
   done, so when a T3 Code thread can do what C3 offers in Claude Code and Antigravity.
-- Already on `master` for it: T3 Code threads in Telegram (D051), `/status`, guests (D050), upload links, starting with
-  the computer, every version of a board's page kept (D048), and the fixes of a release audit.
-- Being built, on a branch: full access per T3 thread. C3 asks the owner once per thread whether to keep it, except in
-  groups the owner trusts. Today C3 lowers such a thread.
-- `plugins/c3/.claude-plugin/plugin.json` says 0.6.0 since before the release, so the release needs a higher version.
-  At the release, take the remark about v0.6.0 out of README, INSTALL and `plugins/c3/commands/setup.md`.
+- Already on `master` for it: T3 Code threads in Telegram (D051), full access per T3 thread (D052), Claude tool
+  approvals and attachment auto-reads in T3 (D053), handing a board over to another session (D042 amended), `/status`,
+  guests (D050), upload links, starting with the computer, every version of a board's page kept (D048), and the fixes of
+  a release audit.
+- At the release, take the remark about v0.6.0 out of README, INSTALL and `plugins/c3/commands/setup.md`
+  (`plugins/c3/.claude-plugin/plugin.json` is already at `0.6.1`).
 - Boards stay a preview until any user can open them from a phone (`ROADMAP.md`, "Boards and the web chat").
 
 ## Next: small fixes that wait for nothing
 
-- **Wrong times:** the Claude adapter writes local time with a `Z` for everything but Telegram's own messages
-  (`buildClaudeChannelFrame`, `cmd/c3-claude-adapter/main.go`).
 - **Store first, then accept:** the web chat says "sent" before a message is on disk (`docs/CHANNELS.md`, "`Emit`
   acceptance versus durability").
 - After a cancelled fetch in Claude Code or Antigravity the next one says "queue is empty"; the messages come a minute
   later. In Grok, a fetch that takes only a part can make messages show twice, and one that leaves nothing can leave
   them queued.
-- A resume that brings the web chat back as output gives the agent no format rules for it.
-- `retranscribe` gives up after 120 s in the adapters, the broker after 750 s, so a slow one looks failed. A send that
-  Telegram didn't confirm in time reads "send failed", and the retry doubles the message.
 - A question card whose last edit fails keeps its buttons.
 - A tap on an unknown permission id reads "already answered or expired" (`permAnswerGoneText`); say "no longer active".
-- When a resumed session's topic is held by another session, nothing says why it wasn't attached. A bare `attach` in an
-  attached session should say how to switch.
+- A bare `attach` in an attached session should say how to switch.
 - A replayed attach to the private chat may end at the `disambiguate_dm` question, and one outside the default group may
   miss its topic. Test it with a topic named "dm".
-- `check-webchat.mjs` uses `harnessInfo`, which is defined nowhere, and more browser checks fail on the hosted runner.
-  The job may fail without failing the run; take `continue-on-error` out once they pass there.
-- Documents behind the code: the list in `DEBUGGING.md` of what isn't logged yet, `DECISIONS.md` D051 (the adapter does
-  treat some agents differently), `docs/USAGE.md` on the start after a reboot, and README's drawing, which lacks the T3
-  adapter.
+- Browser checks still have `continue-on-error: true` on the hosted runner (`.github/workflows/ci.yml`); take
+  `continue-on-error` out once they pass there.
+- Documents behind the code: `DECISIONS.md` D051 (the adapter does treat some agents differently) and `docs/USAGE.md` on
+  the start after a reboot.
 
 ## The T3 steps
 
-What moving a session into T3 needs comes first: steps 2, 3 and 4 are built side by side, the others follow in
+What moving a session into T3 needs comes first: steps 2 and 3 are built side by side, the others follow in
 this order. A step with new power over an agent (approvals, full access, agents ringing each other) gets a review of
 its trust side. Two rules hold for all: more power only by an owner's tap, never by a guest's message or an agent's
 call; and every new call to T3 gets a step in `c3-t3-adapter check`.
@@ -53,25 +46,21 @@ call; and every new call to T3 gets a step in `c3-t3-adapter check`.
 2. **More than one chat per thread, then boards and Magic Links, then the web chat with voice.** Most of what T3 threads
    lack hangs on this. The state is already split into thread and chat (`cmd/c3-t3-adapter/state.go`). The chat that
    asked gets the answer, unless the owner switched the output by word; the strictest chat decides what may go in.
-3. **Approve more from the chat.** One kind of card for every approval, with the full text or no Allow: Claude's file
-   edits and other tools, with its permission hook as witness; long commands as a file. Files that C3 fetched open
-   without a question. Not possible: Codex's file changes, whose content nobody sees before the yes, and
-   Antigravity's tools, whose input T3 cuts.
-4. **Waiting messages.** See, take back or push in what waits in T3. Threads that sleep, so that a message only waits
+3. **Waiting messages.** See, take back or push in what waits in T3. Threads that sleep, so that a message only waits
    until the owner wakes the thread: the design is open, and "store first" comes before it.
-5. **Settings of a thread.** After `/model`, `/effort` and full access: the permission mode, the agent's other options,
+4. **Settings of a thread.** After `/model`, `/effort` and full access: the permission mode, the agent's other options,
    a restart of the agent, and a word when it runs with old C3 tools. T3 refuses a change of mode while something runs;
    the button has to say so.
-6. **Find and start threads.** Agent, model, mode and worktree for a new thread, the first thread of a fresh T3, a new
+5. **Find and start threads.** Agent, model, mode and worktree for a new thread, the first thread of a fresh T3, a new
    topic with it, one session from the terminal (T3 brings in a whole project), search, archive and bring back, letting
    go of a topic from `/t3`, the agent's own commands in a list.
-7. **Small tools,** beside any other step: `topics`, `output` and `fetch_queue`, the output modes, crisp mode and
+6. **Small tools,** beside any other step: `topics`, `output` and `fetch_queue`, the output modes, crisp mode and
    dictation in parts, `/c3:ping` and `/c3:sessions` for threads, files over 50 MB.
-8. **See the work.** What the agent does in one message, what it writes between steps, work at the desk, plan mode and
+7. **See the work.** What the agent does in one message, what it writes between steps, work at the desk, plan mode and
    to-dos; then changed files, undo and fork; then compacting by itself and a cap on cost.
-9. **Time, and agents among themselves:** `ROADMAP.md`, "Agents and watches".
-10. **C3's tools for Cursor, Grok Build and OpenCode.** T3 has to name the thread that calls; its makers have changed
-    that for Grok Build and OpenCode in the versions after 0.1.17. Test both, then correct the table in `docs/USAGE.md`.
+8. **Time, and agents among themselves:** `ROADMAP.md`, "Agents and watches".
+9. **C3's tools for Cursor, Grok Build and OpenCode.** T3 has to name the thread that calls; its makers have changed
+   that for Grok Build and OpenCode in the versions after 0.1.17. Test both, then correct the table in `docs/USAGE.md`.
 
 ## Clean-up
 
@@ -80,7 +69,7 @@ same code, and the rest in a round of its own at the end:
 
 - one way for each thing (writing a file safely, C3's own messages into the queue, button prefixes, the table of hosts),
   and big files split by subject;
-- out goes what nobody calls: plug-in hooks without a call site, dead settings, tests copied between adapters;
+- out goes what nobody calls: records of the time before v0.1.0, tests copied between adapters;
 - T3 threads move to the negotiated delivery, then the other adapters, then the old path goes;
 - before a third channel: one contract and one conformance test for channels, and T3 out of the Telegram package;
 - a weekly test run on macOS and Windows.

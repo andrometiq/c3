@@ -25,8 +25,8 @@ Telegram API).
 
 | Source | Path | Notes |
 |---|---|---|
-| Broker | `$XDG_STATE_HOME/c3/broker.log` (default `~/.local/state/c3/broker.log`) | Tee'd to stderr while a tty exists. Persistent. Override with `C3_LOG_FILE=...`. |
-| Adapter (`c3-claude-adapter`) | The CLI's stderr — captured by Claude Code's plugin mechanism | Not persistent; restart the session to clear. The broker log is the durable signal. |
+| Broker | `$XDG_STATE_HOME/c3/broker.log` (default `~/.local/state/c3/broker.log`) | Also written to stderr. Persistent. Override with `C3_LOG_FILE=...`. |
+| Adapters (`c3-claude-adapter`, `c3-agy-adapter`, `c3-cursor-adapter`, `c3-desktop-adapter`, `c3-grok-adapter`) | `$XDG_STATE_HOME/c3/adapter.log` (default `~/.local/state/c3/adapter.log`) | Persistent (`c3-dcode-adapter` writes `dcode-adapter.log` in the same folder; `c3-codex-adapter` and `c3-t3-adapter` write to stderr). |
 
 The broker log is **always read first.** Adapter stderr is opportunistic.
 
@@ -37,25 +37,27 @@ Field order is stable so you can grep / awk.
 
 ```
 telegram: inbound update=12345 msg=914 chat=-1001234567890 thread=914 kind=text edited=false
-telegram: suppress phantom edit update=12346 msg=914 chat=-1001... thread=914 kind=voice — deliverable content unchanged (reaction-triggered edited_message); not re-dispatched
+telegram: GATE drop update=12346 msg=915 chat=-1001... thread=- sender=999 kind=text
+telegram: suppress phantom edit update=12347 msg=914 chat=-1001... thread=914 kind=voice — deliverable content unchanged since the last dispatch; not re-dispatched
 emit SATURATED chan=telegram chat=-1001... topic=914 msg=914: worker queue full after 2s — HOLDING the offset so Telegram redelivers (not dropped)
+delivered chan=telegram topic=914 msg=914 to cli=claude conn=2 transport=channel token=TOKEN
 delivered chan=telegram chat=-1001... topic=914 msg=914 to cli=claude pid=1234 conn=2
 queued chan=telegram chat=-1001... topic=914 msg=914: no session holds this topic
 deliver FAIL chan=telegram chat=-1001... topic=914 msg=914 to cli=claude pid=1234: write: broken pipe — kind=text len=12
-drop chan=telegram chat=-1001... topic=- msg=915: no claim, fallback in cooldown
-fallback chan=telegram chat=-1001... topic=- msg=916: no claim, sent fallback reply
-fallback FAIL ... : send: telegram: 400 Bad Request: chat not found
+hold chan=telegram chat=-1001... topic=- msg=916: HELD AT TELEGRAM — durable queue disabled, nothing stored — kind=text len=12
+drop chan=telegram chat=-1001... topic=- msg=917: no claim, event not bounced as fallback (kind=reaction)
 ```
 
 Field meanings:
 
-- `chan` — channel name (always `telegram` in v1).
+- `chan` — channel name (`telegram`, `web`, `board`, or `test-inject` in scratch mode).
 - `chat` — `chat_id` (negative for groups, positive for DMs).
 - `topic` / `thread` — `message_thread_id`. `-` means no topic (DM or
   non-forum group).
 - `msg` — `message_id`.
 - `cli` / `pid` / `conn` — which adapter received the inbound. `conn` is
   the broker's monotonic adapter conn id (bumped on each (re)connect).
+- `transport` / `token` — negotiated delivery fields (see [`docs/DEBUGGING.md`](docs/DEBUGGING.md#delivery-notices-and-operator-logs)). Legacy connections log `chat=…` and `pid=…` instead.
 
 ## Content policy
 
@@ -85,130 +87,65 @@ tail -F ~/.local/state/c3/broker.log &
 
 What to look for, in order:
 
-1. **No `telegram: inbound …` line.** Polling didn't see the message, or
-   `convertInbound` returned nil. Possible causes: bot token revoked,
-   network timeout, message is a service event (forum_topic_created etc.),
-   or the bot isn't a member of the chat. Check
-   `pgrep -af c3-broker` is alive; check `ss -tnp | grep c3-broker` for
-   the TLS connection to `149.154.166.x:443`.
-2. **`telegram: inbound …` but no `delivered` / `queued` / `drop` / `fallback` line
-   within ~2 seconds.** Worker pool is wedged, or the route worker's
-   debounce isn't flushing. Worker's `defaultDebounceWindow` is 1.5s.
-3. **`drop … no claim, fallback in cooldown`.** No adapter has claimed
-   the route, AND a fallback was sent in the last 5 minutes. The
-   adapter that should own this route either crashed, or never called
-   `attach`, or attached to a *different* `chat_id`/`topic_id`. Run
-   `c3-broker status` and compare `chat_id`/`topic_id` from the log line
-   against the mappings file's `topics` and `dm_chat_id`.
-4. **`fallback … sent fallback reply`.** Same as above but the cooldown
-   was clear, so Telegram now shows a "no agent attached" message in the
-   chat. Same fix path.
-5. **`delivered chan=… to cli=claude pid=…`.** Broker did its job. Bug is
-   adapter-side or Claude Code side. Move to the next section.
+1. **No `telegram: inbound …` line.** First check for an earlier Telegram line for the same `msg=…`:
+   - `telegram: GATE drop …` — sender or chat is not allowed by `allowlist` / `guests`.
+   - `telegram: skip … (unsupported service)` — service event (such as `forum_topic_created`) with no user content.
+   - `telegram: suppress phantom edit …` — unchanged edit or reaction-triggered edit.
+   - `telegram: command reply sent …` or `telegram: command handled silently …` — handled as a broker command (`/status`, `/queue`, `/drain`, or a guest's `/…`) rather than routed to a session.
+   If none appear, polling didn't see the message or `convertInbound` returned nil. Check `pgrep -af c3-broker`, look for `telegram: auth breaker TRIPPED` (401 / revoked bot token) or `HEALTH chan=telegram state=DOWN`, verify the bot is in the chat, and check `ss -tnp | grep c3-broker` for the TLS connection.
+2. **`emit SATURATED …` or `queue append FAIL …`.** The route worker queue was full after 2s, or writing to the durable queue failed. C3 holds the Telegram offset so Telegram redelivers rather than dropping the message.
+3. **`telegram: inbound …` but no `delivered` / `queued` / `deliver …` / `hold` / `drop` line within ~2 seconds.** Worker pool is wedged, debounce hasn't flushed (`defaultDebounceWindow` is 1.5s), or a voice note is waiting for transcription (stored in the queue until STT finishes).
+4. **`queued …: no session holds this topic` (or `deliver STALE …`, `deliver HELD …`, `deliver BOUNCE …`, `deliver FAIL …`).**
+   - No live holder can receive a push right now (no claim, holder PID dead, holder cannot render pushes, holder disconnected, or socket write failed). With a healthy queue, the message stays on disk and Telegram gets one quoted `📨 Held — nothing lost. …` notice per backlog episode. Run `c3-broker status` and compare `chat_id`/`topic_id` from the log against `mappings.json` (`topics` and `dm_chat_id`), then attach and drain with `fetch_queue`.
+   - **`hold …: HELD AT TELEGRAM — durable queue disabled, nothing stored`.** The local queue failed to open at startup; fix the queue directory and restart the broker (Telegram retains updates up to ~24 hours / ~100 waiting).
+   - **`drop …: no claim, event not bounced as fallback`.** A reaction or callback arrived with no attached session and was dropped (poll results still queue as messages).
+5. **`delivered chan=… to cli=…`.** Broker wrote the frame to the adapter. On negotiated routes, look next for `attempt confirmed …` and `attempt retired …` (see [`docs/DEBUGGING.md`](docs/DEBUGGING.md#delivery-notices-and-operator-logs)). If Claude Code didn't show the message, move to the next section.
 
 ### "Broker says delivered but Claude Code doesn't show the message"
 
 Read the **Live route** line in `attach`, `c3-broker status` / `/c3:status`,
-or Telegram `/status`:
+or Telegram `/status`.
 
-- `channel`: live pushes are eligible; each durable message still needs a
-  transcript receipt before it is consumed.
-- `probing (channels flag present, awaiting confirmation)`: the host has
-  `--channels plugin:c3@c3`; C3 is waiting for its first channel receipt.
-- `probing (cross-session awaiting confirmation; …)`: the channel is unavailable;
-  C3 is testing the session's inherited messaging inbox with its first human push.
-- `cross-session (reason; permission relay unavailable)`: a peer user turn was
-  receipt-confirmed through that inbox. Telegram Allow/Deny and native
-  `AskUserQuestion` answers are unavailable; slash commands arrive as text.
-  C3's own `ask` and `reply` tools still work.
-- `queue-only (reason)`: inbound remains on disk for `fetch_queue`. Outbound
-  tools still work. This is a route status, not a request to resend messages.
+Negotiated connections (current Claude Code and Antigravity adapters) report
+`waiting`, `live: channel, confirmed <age>`, `live: inbox, confirmed <age>`, or
+`pull-only (<reason>)`. See [`docs/DEBUGGING.md`](docs/DEBUGGING.md#inbound-delivery)
+for those states, attempt logs (`attempt reserved`, `attempt confirmed`,
+`attempt retired`, `attempt exhausted`), and host receipt shape drift.
 
-The MCP preamble reports `Permission relay: available/unavailable` separately.
-A transcript being unavailable need not disable an already registered permission
-channel. An unproven host channel cannot be assumed to relay permissions.
+Older or unnegotiated Claude connections report the legacy states instead:
+`channel`, `probing (channels flag present, awaiting confirmation)`,
+`probing (cross-session awaiting confirmation; …)`,
+`cross-session (reason; permission relay unavailable)`, or `queue-only (reason)`.
+On `inbox` / `cross-session`, Telegram Allow/Deny and native `AskUserQuestion`
+answers are unavailable and slash commands arrive as text; C3's own `ask` and
+`reply` tools still work. The MCP preamble reports `Permission relay: available/unavailable`
+separately.
 
-Previously, the detector used `/proc` everywhere and treated uncertainty as
-capable. macOS has no `/proc`, so even flagless hosts were reported capable.
-The adapter acknowledged successful stdout writes while Claude silently dropped
-unregistered channel notifications, consuming the only durable copy. Detection
-now fails closed and macOS reads native process ancestry. Only the nearest
-Claude host's flags count; an outer flagged session cannot qualify a nested one.
+Common Claude-side reasons:
 
-Host identification accepts `claude`, the npm `@anthropic-ai/claude-code/cli.js`
-script, and native argv[0] paths directly under `claude/versions/`. This includes
-resolved versioned binaries launched by the C3 shim or a background supervisor.
-A bare version number is not a host. The native layout is assumed to be the same
-on macOS (offline installer documentation was unavailable).
-`no Claude Code host identified in the process tree` means the walk completed
-without a match; `process tree truncated` and `process tree unreadable` mean it
-could not complete. An identified versioned binary without a qualifying flag
-reports `no dev-channels flag on host`.
+- `no Claude Code host identified in the process tree` — host detection walked the
+  process tree without finding `claude`, `@anthropic-ai/claude-code/cli.js`, or a
+  native binary directly under `claude/versions/`. Detection fails closed and
+  checks only the nearest Claude host (an outer flagged session cannot qualify a
+  nested one).
+- `process tree truncated` / `process tree unreadable` — ancestry could not be read.
+- `no dev-channels flag on host` — nearest Claude host lacks `--dangerously-load-development-channels` / `--channels` for `c3`.
+- `session transcript unavailable` — SessionStart handoff did not resolve a readable regular transcript.
+- `live push not confirmed` / `cross-session push not confirmed` — legacy delivery
+  received no matching transcript receipt within 15 seconds; the durable copy stays queued.
+- `cross-session outbound frame exceeds IPC cap` — peer inbox frame exceeded the 4 MiB cap before auth and stayed queued.
 
-`live push not confirmed` means no matching complete user channel record was
-observed within 15 seconds. No acknowledgement is sent; the durable copy stays
-available. If the inherited inbox is eligible, C3 first attempts one cross-session
-fallback with the same delivery token and a new `c3_attempt="cross-session:<n>"`
-marker. Native attempts carry `c3_attempt="channel:<n>"`; receipts cannot cross
-those attempt boundaries. `cross-session push not confirmed` means
-that attempt failed its socket exchange or transcript confirmation; a coalesced
-held notice reports it, and subsequent messages are held without further pushes.
-Explicit attach or reconnect retries channel eligibility first, then fallback.
-`session transcript unavailable`
-means the SessionStart handoff did not resolve a readable regular transcript.
+See [`docs/ADAPTERS.md`](docs/ADAPTERS.md#claude-host-transports-and-versioned-fixtures)
+for owning-session inbox validation (`SO_PEERCRED` / `LOCAL_PEERPID`), verified
+Claude 2.1.263/2.1.266 receipt record shapes, and complete-record observation.
 
-Readback requires `type=user`, `message.role=user`, and channel content bearing
-`c3_delivery_id`; an enqueue-only `queue-operation` is insufficient. Partial
-JSONL writes are retried. If Claude changes that record shape, C3 falls back to
-queue-only. A record arriving after the window may produce a duplicate on fetch;
-check the existing conversation before repeating work. The broker's `delivered`
-log records its socket write, not host confirmation; durable consumption is
-controlled by the later receipt.
-
-The cross-session endpoint and token are captured from the adapter's own
-environment at startup. Do not dump tokens, process environments, or socket
-frames into logs. Owning-session delivery requires the exact resolved path
-`<runtime>/cc-socks/<hostpid>.sock`, a user-owned 0700 runtime directory, and a
-user-owned socket. The existing argv/parent readers identify the nearest Claude
-ancestor; if none is identified, only the immediate parent is eligible.
-Unreadable or uncertain ancestry disables fallback.
-
-Before auth is written, the **connected fd** is checked with `fstat`, and kernel
-peer credentials must report that same host PID and C3's own UID. Linux uses
-`SO_PEERCRED`; macOS uses `LOCAL_PEERPID` and `LOCAL_PEERCRED`. This prevents a
-substituted pathname from redirecting credentials. No peer-PID facility means
-no fallback. The user frame also supplies `session_id` when the owning stable
-UUID is known from the SessionStart handoff/registered identity. Generic errors
-distinguish path/ownership/peer failures without exposing credentials. Attach
-revalidates the captured endpoint; changed credentials need an adapter restart.
-Outbound JSON frames (newline included) over the 4 MiB IPC cap are refused
-before auth, logged as `cross-session outbound frame exceeds IPC cap`, and held
-in the durable queue. C3 does not alter host accept/hold/refuse policy.
-
-Peer transcript shape is **VERIFIED on Claude Code 2.1.263**; the sanitized
-capture is `cmd/c3-claude-adapter/testdata/claude-2.1.263-peer.jsonl`. A receipt
-requires a complete `type:user`, `message.role:user`, `isMeta:true` record and an
-`origin` object with both `kind:peer` and `from:c3`. String content or its first
-text block must start with the exact host line
-`Another Claude session sent a message:\n`, immediately followed by our complete
-`<channel source="plugin:c3:c3" …>` block carrying the exact `c3_delivery_id` and
-`c3_attempt`. Trailing host guidance after `</channel>` is allowed. The captured
-record includes `origin.verifiedPeerPid`, `origin.verifiedPeerProcStart`,
-`promptSource:system`, and `userType:external`; these are not required for a
-receipt. Bare blocks, guessed prefixes, quoted text, XML comments, attributes,
-multiple wrappers, and later content blocks are rejected.
-
-Set `C3_DEBUG=1` in the environment inherited by the adapter at startup (restart
-the adapter to apply it). This enables the existing Go `slog` debug bridge into
-the adapter's normal logger. Look for `cross-session receipt candidate rejected`
-and `prefix_redacted` in `$XDG_STATE_HOME/c3/adapter.log` (default
-`~/.local/state/c3/adapter.log`); the same output goes to adapter stderr.
-The preview is capped at 120 characters, with words, values, delivery tokens,
-and attempts masked and only framing punctuation/spacing retained. Tokens and
-raw transcript prose are never logged. Use that framing preview to diagnose
-allowlist drift during an authorized live test. Socket EOF alone never confirms
-delivery; failed receipts leave rows available in `fetch_queue`, with possible
-duplicates after a late injection.
+To inspect rejected cross-session receipt candidates, set `C3_DEBUG=1` in the
+adapter's startup environment (restart the session to apply). Look for
+`cross-session receipt candidate rejected` and `prefix_redacted` in
+`$XDG_STATE_HOME/c3/adapter.log` (default `~/.local/state/c3/adapter.log`).
+The preview is capped at 120 characters with words, values, delivery tokens, and
+attempts masked so only framing punctuation and spacing appear; tokens and raw
+transcript prose are never logged.
 
 Messages are held durably until delivered or fetched, within the queue's documented per-route limits (1,000 messages / 90 days); retention cleanup may permanently remove evicted records.
 
@@ -226,16 +163,16 @@ parse error (`c3-broker validate`); socket dir not writable.
 
 Telegram gives `409 Conflict` when two `getUpdates` calls hit the same bot
 token. **The poll loop now self-heals from this** — it no longer exits. On a
-409 it logs `409 CONFLICT (consec=N) … backing off … retrying`, backs off with
+409 it logs `telegram: 409 CONFLICT (consec=N) … backing off … retrying`, backs off with
 an escalating delay (5s → 60s), and keeps retrying; the first successful poll
 recovers automatically with no kill/restart.
 
 Most 409s are transient: after a client-side long-poll timeout (flaky network/
 proxy, e.g. a laptop waking up) the next `getUpdates` races Telegram's still-open
 prior poll. These clear within seconds on their own — `consec` stays low and no
-`FETCH DOWN` alert fires.
+`HEALTH chan=telegram state=DOWN` alert fires.
 
-A *persistent* 409 (rising `consec`, a `FETCH DOWN` alert) means a genuine
+A *persistent* 409 (rising `consec`, a `HEALTH chan=telegram state=DOWN` alert) means a genuine
 second poller is really holding the token — another machine, or a leftover
 Python POC broker. The Go broker keeps retrying + alerting until it goes away.
 To end it now, find and kill the other poller:
@@ -246,31 +183,28 @@ pgrep -af 'c3-broker|broker.py'
 
 If the Python POC broker is still running, kill it. The Go broker will resume
 on its next poll automatically — you do NOT need to restart `c3-broker`.
-See `INSTALL.md` step 2. (The broker singleton flock prevents a second *local*
+(The broker singleton flock prevents a second *local*
 `c3-broker`, so a persistent conflict is almost always an off-box poller.)
 
 ## Conventions for future log lines
 
 - One line per **delivery outcome**, not per stage. Stages are debug noise.
-- Lead with the verb: `delivered`, `drop`, `deliver FAIL`, `fallback`,
-  `fallback FAIL`, `emit SATURATED`. Greppable.
+- Lead with the verb: `delivered`, `queued`, `deliver FAIL`, `deliver HELD`,
+  `deliver BOUNCE`, `deliver STALE`, `drop`, `hold`, `emit SATURATED`. Greppable.
 - Always include `chan=… chat=… topic=… msg=…` in that order.
 - Failures get a trailing `: <reason>`. Successes don't.
 - Never log message content. Never log usernames. See content policy above.
 
 ## Things that should be logged but aren't yet
 
-- Outbound tool calls (`reply` / `react` / `edit_message` / `send_typing` /
-  `download_attachment`) — currently silent. Add when an outbound bug
-  surfaces and you actually need them. The log line should include the
-  same `chan/chat/topic` fields plus `tool=reply` and the resulting
-  Telegram `message_id` on success / error string on failure.
-- Plugin-pipeline drops — when an `OnInbound` hook returns nil and the
-  message is intentionally dropped, log `pipeline DROP chan=… msg=…
-  by=<plugin>`. Currently silent (intentional drops look identical to
-  bugs).
-- Adapter (re)connect events with conn id and prior conn id — useful when
-  a session loses its claim and you want to know why.
+- Plugin-pipeline drops — when an `OnInbound` hook returns `drop=true` and the
+  message is intentionally dropped (`internal/broker/plugin_host.go`), nothing
+  is logged yet (intentional drops look identical to bugs).
+
+Outbound tool calls (`outbound-dispatch chan=… chat=… topic=… tool=… ok=…` in
+`internal/broker/dispatch.go`) and adapter connect/reconnect/disconnect events
+(`hello: NEW …`, `hello: RECONNECT … old-conn=… new-conn=…`, `conn-drop: …` in
+`internal/broker/handler.go`) are now logged.
 
 ## Telegram resilience parity (prior-art reference)
 
@@ -341,23 +275,23 @@ The broker logs explicit failure lines now (no more silent empty transcripts).
 | `stt: msg=N timeout after 5m0s (timeout=5m0s, file_size=...)`  | Hit the broker's file-size-scaled subprocess deadline: base 300s, scaling up to a 720s cap. Long voice notes + slow downloads are the usual culprit. |
 | `stt: msg=N error after Ns (...): exit status 1 \| stderr-tail=...` | Python handler errored. stderr-tail (last 240 chars) shows the cause.                 |
 | `stt: msg=N empty transcript after Ns (no provider returned text)` | All providers returned empty. Token expired? Provider down?                        |
-| `stt: token read failed for msg=N: ...`                         | mappings.json missing or `bot_token` empty.                                            |
+| `stt: local audio unavailable for channel=… msg=N …`            | Channel had no readable local audio file for this note. Marker = `local_audio_unavailable`. |
 | `stt: msg=N handler missing at "<path>"`                        | Handler script went missing between the broker's readiness check and this call. Marker = `handler_missing`. |
 | `stt: handler "<path>" missing at startup (...); voice notes wait and retry until a handler is available` | Startup-time notice that the script is absent. The plugin still registers. While no handler is found, the broker downloads nothing and parks each voice note (`voice scheduler: parked ...`); restoring or installing the script makes the NEXT retry transcribe — no broker restart needed. An unconfigured `handler_path` is re-discovered on each retry. |
 
 When transcription fails, the inbound text becomes `[STT FAILED: <reason>]`
+(with recovery instructions to call `download_attachment` or `retranscribe`)
 instead of the silent `(voice message)` placeholder — the receiver
-knows to ask the user to resend. Two safety nets layer here:
+knows to retry or ask the user to resend. Two safety nets layer here:
 
-1. **Plugin-level marker** — STT plugin returns `[STT FAILED: <reason>]` on
-   any failure mode it can name (handler_missing, token_unavailable,
-   timeout, killed, error, empty).
-2. **Broker-side defense-in-depth** — if the OnVoiceReceived chain produces
-   no transcript AT ALL (e.g. STT plugin disabled, no plugin registered,
-   future channel/plugin layout where voice arrives unrouted), the worker
-   substitutes `[STT FAILED: no_transcript_plugin]` before forwarding to
-   the adapter. The silent `(voice message)` placeholder is no longer
-   reachable for voice attachments going through the broker pipeline.
+1. **Plugin-level marker** — STT plugin returns `[STT FAILED: <reason> — see <log path>]` on
+   any failure mode it can name (`handler_missing`, `local_audio_unavailable`,
+   `timeout`, `killed`, `error`, `empty`).
+2. **Broker-side defense-in-depth** — if the `OnVoiceReceived` chain produces
+   no transcript at all (e.g. STT plugin disabled or no plugin registered), the
+   worker substitutes `[STT FAILED: no_transcript]` with recovery instructions
+   before forwarding to the adapter. The silent `(voice message)` placeholder is
+   no longer reachable for voice attachments going through the broker pipeline.
 
 Tunables in mappings.json:
 - `plugins.stt.timeout_seconds` — broker's base hard deadline (default 300s), scaling with file size up to a 720s cap.
@@ -392,7 +326,7 @@ periodically ping each adapter asking "is a human still driving
 you?" — intentional (out of scope).
 Adding heartbeats for an edge case adds plumbing and false-positive
 risk that outweighs the papercut. The PID-liveness check
-(`stubs.go::isPIDAlive`) only releases when the OS process is
+(`stubs.go::IsAlive` / `pidalive_*.go::isPIDAlive`) only releases when the OS process is
 actually gone; an idle-but-alive tab keeps its claim by design.
 
 **Workaround.**
@@ -403,7 +337,8 @@ actually gone; an idle-but-alive tab keeps its claim by design.
    before granting the new claim — see
    `internal/broker/attach.go::tryClaim` (`steal=true` branch).
 2. Alternatively kill the abandoned `claude` PID from another shell.
-   The next inbound to that route triggers fallback / re-route after
+   The next inbound to that route releases the stale claim (`deliver STALE`)
+   and queues the message (`queued …` + Held notice) after
    the broker's PID-liveness defense-in-depth check
    (`internal/broker/handler.go` conn-drop defer + worker dispatch
    check).
@@ -513,7 +448,7 @@ agent can give the user the right next-step.
 
 ## Persistent state files
 
-Everything C3 reads or writes lives in one of these paths. There is **no** pre-c3 / legacy path that's still active; if you see files under `~/.claude/channels/telegram/` they are leftovers from the Python POC and not used by the Go broker.
+Everything C3 reads or writes lives in one of these paths, plus the bundled STT handler's default inbox/log under `~/.claude/channels/telegram/` (`inbox/` and `stt-handler.log`). Any other files under `~/.claude/channels/telegram/` are leftovers from the Python POC and not used by the Go broker.
 
 | File | Purpose | Owner |
 |---|---|---|

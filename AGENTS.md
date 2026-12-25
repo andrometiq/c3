@@ -101,7 +101,7 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
   `docs/DEBUGGING.md` — delivery-attempt internals for the broker's legacy and negotiated paths.
 - `docs/TESTING-LIVE-MATRIX.md` — live host checks and the pre-release rule (Claude matrix, T3, Codex).
 - `docs/` — deeper design: `CHANNELS.md`, `ADAPTERS.md`, `PLUGINS.md`, `COMMANDS.md`, `USAGE.md`,
-  `DESKTOP.md`, `INSTALL.md`, `CODEX-NATIVE-QUEUE.md`; `GROK-INJECT.md` is an early feasibility note.
+  `DESKTOP.md`, `INSTALL.md`, `CODEX-NATIVE-QUEUE.md`, `GROK-INJECT.md` (Grok leader inject protocol).
   Root `INSTALL.md` is the agent's install playbook; `docs/INSTALL.md` the human walkthrough.
 
 ## Launching Claude Code with C3

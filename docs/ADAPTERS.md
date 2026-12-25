@@ -12,14 +12,22 @@ Adapters are not channels. Channels move bytes between users and the broker over
 
 ---
 
-## Read this first: the seam is the wire, not a Go package
+## Read this first: in-tree helpers vs the wire contract
 
-**Every package in this repository lives under `internal/`.** There is no public Go package, and there is no adapter-client library to import. Concretely:
+**Every package in this repository lives under `internal/`.** For an adapter built **inside this repository** at `cmd/c3-<cli>-adapter/`, start from `internal/adaptercore` and test with `internal/adaptercore/adaptertest`:
 
-- A third-party **Go** module **cannot** import `github.com/Andrometiq/c3/internal/ipc` or `github.com/Andrometiq/c3/internal/broker`. Go's internal-import rule forbids it. If you want to reuse those types you must **fork this repository** and build your adapter inside the tree at `cmd/<cli>-adapter/`.
+- Embed `adaptercore.Session` (`adaptercore.NewSession("<cli>")`), open the persistent log with `adaptercore.OpenLog`, and stand down under T3 with `hostid.StandsDownForT3()` and `adaptercore.StandDown()`.
+- `Session` handles socket-path resolution, auto-spawning `c3-broker`, `hello`/`hello_ack` (`Greet`/`Hello`), the demux reader and backoff reconnect (`ReadBroker`/`Reconnect`/`KeepReconnecting`), route tracking and attach replay, `recover_session` gating (`Recover`/`AwaitIdentity`/`RenderRecoverNotice`), standard tool registration (`Tools`/`AttachTool`/`ServeTools`), `fetch_queue` (`FetchText`/`FetchPrompt`), `ask`, and `retranscribe`.
+- `NotifyTransport` sends MCP log/system notifications (`Show`, `ShowSystem`, `ShowBrokerDown`) and `HostHeard` runs the startup idle watchdog (`CancelIfSilent`).
+- That leaves a pull-only in-tree adapter such as `cmd/c3-cursor-adapter` at ~280 lines of host glue (`hello`, `buildInstructions`, `toolAttach` / headless guard, `trySessionRecover`, and inbound handling).
+- `internal/adaptercore/adaptertest` provides shared tests: `RunServed`, `RunSession`, and `RunTools` against a scripted pipe broker; `RunRestart`, `RunWebRestart`, and `RunConversationRestart` against a **real in-process broker** on a temporary socket; plus schema, instructions-limit, T3 stand-down, and recovery helpers.
+
+For an adapter built **outside this repository**, there is no public Go package or adapter-client library to import:
+
+- A third-party **Go** module **cannot** import `github.com/Andrometiq/c3/internal/ipc`, `internal/adaptercore`, or `internal/broker`. Go's internal-import rule forbids it.
 - An adapter in **any other language** (Rust, TypeScript, Python…) reimplements the wire from this document. That is a fully supported path — the socket is a plain newline-JSON unix socket with no Go-specific framing.
 
-`internal/ipc/messages.go` and `internal/ipc/ops.go` are the **reference** for the shapes below, not a dependency you can take. This document is written to be sufficient on its own: you should not have to read Go source to ship a correct adapter. If you do, that is a bug in this document — please report it.
+`internal/ipc/messages.go` and `internal/ipc/ops.go` are the **reference** for the shapes below, not an external dependency. This document is written to be sufficient on its own: you should not have to read Go source to ship a correct adapter. If you do, that is a bug in this document — please report it.
 
 ---
 
@@ -1319,13 +1327,26 @@ behavior, uncertain-response duplicates, and recovery limits.
 
 ## Distribution
 
-A built-in adapter binary lives at `cmd/<cli>-adapter/main.go` and is installed alongside the broker. The Claude Code plugin's `.mcp.json` points at `c3-claude-adapter` by name; Codex's `mcp_servers.c3_codex.command` points at `c3-codex-adapter`.
+A built-in adapter binary lives at `cmd/c3-<cli>-adapter/main.go` and is installed alongside the broker. The Claude Code plugin's `.mcp.json` points at `c3-claude-adapter` by name; Codex's `mcp_servers.c3_codex.command` points at `c3-codex-adapter`.
 
 If your target CLI has a plugin marketplace, ship the adapter as a thin manifest referencing the binary. If it doesn't, document the manual MCP server registration steps in your adapter's `SETUP.md`.
 
-**Budget for real work.** The built-in adapters are, whole-package and excluding tests: Claude Code ~3.0k LOC, Codex ~2.4k, Grok Build ~3.1k, Claude Desktop ~2.4k, Antigravity ~1.4k, Cursor ~1.7k, dcode ~1.6k — each reimplementing the handshake, attach, tool forwarding, reconnect, delivery acknowledgement, and host-specific inbound translation. This is the hardest of C3's three extension seams.
+**Budget for real work.** Inside this repository, `internal/adaptercore` already handles the handshake, attach, tool forwarding, reconnect, and standard MCP tools, so a pull-only or simple-push adapter stays small. Excluding tests, the built-in packages are: Cursor ~280 LOC (`cmd/c3-cursor-adapter`), dcode ~425, Claude Desktop ~1.4k, Codex ~1.6k, Grok Build ~1.6k, Claude Code ~5.6k, Antigravity ~6.2k, and T3 Code ~8.2k (multi-thread daemon). The larger adapters are dominated by host-specific live push, receipt observation, UI, or upgrade plumbing. An out-of-tree adapter in another language implements the wire protocol below itself.
 
 ## Adding a new adapter — checklist
+
+For an **in-tree Go adapter** built on `internal/adaptercore`, `adaptercore.Session` already implements the wire transport, framing, demux reader, unknown-op logging, protocol-version checks, JSON casing, reconnect/replay, and standard tool wiring. Focus on:
+
+- [ ] Embed `adaptercore.Session`, open the log (`adaptercore.OpenLog`), and stand down under T3 (`hostid.StandsDownForT3()` + `adaptercore.StandDown()`)
+- [ ] `hello` sets `cli`, `pid`, `cwd`, and `cannot_render_channels: true` if your host has no live push
+- [ ] `serverInfo.name` equals the MCP server key your CLI registers, **not** the binary name
+- [ ] `instructions` starts with `mode.FormatRule`, folds in `hello_ack.capabilities`, and stays within `mode.MaxInstructionsRunes`
+- [ ] Inbound translation + delivery ack (or negotiated `delivery` / `attempt_result`) if your host supports live push; otherwise log/handle system events and rely on `fetch_queue`
+- [ ] `recover_session` wired via `Session.Recover` / `AwaitIdentity` if your host exposes a stable session ID, plus any host guards (such as headless-run detection)
+- [ ] Marketplace manifest or `SETUP.md` / `c3-broker install-<cli>` support
+- [ ] Shared `internal/adaptercore/adaptertest` suites wired (`RunServed`, `RunSession`, `RunTools`, `RunRestart`, `RunWebRestart`, `RunConversationRestart`, `RunMultiRouteToolSchemas`, `RunInstructionsLimit`, `StandsDownInsideT3`)
+
+For an **out-of-tree / non-Go adapter** implementing the wire directly, also cover:
 
 - [ ] Socket path resolved with all three probes (`XDG_RUNTIME_DIR` **with existence check** → `/run/user/$UID` → `/tmp/c3-$UID/`), plus the Windows branch if you target it
 - [ ] Newline-JSON framing with the 4 MiB cap, `\r\n` tolerance, trailing-frame-on-EOF, and serialised writes
@@ -1333,24 +1354,19 @@ If your target CLI has a plugin marketplace, ship the adapter as a thin manifest
 - [ ] **A `default` arm that logs unknown ops and continues** — never fatal, never silent
 - [ ] Protocol mismatch keeps the connection live but handles state-change refusals: `attach`, `release`, `fetch_queue(ack=true)`, `fetch_queue(identities=true)`, `fetch_take`, `inbound_delivered`, and `recover_session`; safe peeks remain usable
 - [ ] Per-type JSON casing: `snake_case` envelope, **PascalCase** nested payloads
-- [ ] `hello` first on every connection, with `cannot_render_channels` set correctly for your host
-- [ ] `serverInfo.name` equals the MCP server key your CLI registers, **not** the binary name
-- [ ] Adapter-owned `serverInfo` / `instructions` / tool list; `instructions` folds in `hello_ack.capabilities`
 - [ ] `attach` and `topics` implemented adapter-locally with the right user-facing wording; `detach`/`ask`/`fetch_queue`/`retranscribe` on their dedicated ops, not `tool_call`
-- [ ] Inbound translation matches what the host renders
 - [ ] **Legacy `inbound_delivered` sent after the supported receipt milestone** — echo `delivery_token` unchanged when present, `update_id` = `MessageID`, `count` = `covered`, never for a non-empty `Kind`, never on render failure; preserve same-`MessageID` occurrences in delivery order
 - [ ] If offering `delivery`, wait for broker acceptance, confirm the supported set, then execute only broker-selected transports and report `attempt_result`
 - [ ] Reconnect with backoff → `hello` → replay last attach with `replay: true` → re-fire `recover_session`; wake pending calls with an error
-- [ ] `recover_session` sent once per **connection**, post-hello, with the **stable** session id — then re-sent after every reconnect, or resume deliberately skipped
 - [ ] `ask_result` and `permission_verdict` handled if you expose `ask` / permission relay; `permission_settled` sent when that host exposes a reliable local-resolution signal
-- [ ] Marketplace manifest authored if the CLI has one; `SETUP.md` if it doesn't
-- [ ] Tests (see below)
+- [ ] Wire and broker tests (see below)
 
 ## Testing
 
-**There is no mock broker.** A previous version of this document promised a `broker.MockServer(t)` helper; it has never existed. Do not look for it.
+For **in-tree Go adapters**, start with `internal/adaptercore/adaptertest` (see `cmd/c3-cursor-adapter/session_test.go` for a complete ~60-line example):
 
-What actually works:
+- **Real in-process broker:** `RunRestart`, `RunWebRestart`, and `RunConversationRestart` start a real `broker.Broker` + `broker.Server` on a temporary Unix socket with isolated temp state, attach routes, queue messages, and restart the broker mid-session.
+- **Scripted pipe broker and golden MCP surface:** `RunSession`, `RunTools`, `RunServed` (comparing against `testdata/served.txt`), `RunMultiRouteToolSchemas`, `RunInstructionsLimit`, `StandsDownInsideT3`, and `NewPipeBroker` / `RunAttachWaitsForIdentity` / `RunBareAttachTimeoutRefuses` exercise the adapter's real MCP server and broker reader without spawning external binaries.
 
 The in-process broker fixtures inject installed-adapter lookup before serving
 connections and pin PATH to OS utilities. This avoids reading a machine-installed
@@ -1359,8 +1375,10 @@ private temporary directories are allowed; ambient host endpoints are not.
 Corpus sidecars verify receipt predicates directly. Poll offsets, truncation and
 oversize discard are verified separately by the shared-reader regression tests.
 
+For **out-of-tree adapters**, there is still no public `broker.MockServer(t)` package to import outside this repository. What works there:
+
 - **Hand-roll a fake broker.** Listen on a temporary unix socket, accept one connection, assert on the `hello` frame, and write scripted responses. That is the whole harness — the protocol is newline-JSON and the handshake is one round trip. Drive your adapter through handshake → attach → tool call → inbound → ack → reconnect against it.
-- **Mock the host-CLI side** with a stdin/stdout pipe pair and assert on the JSON-RPC traffic. The Claude and Codex adapters both have tests demonstrating this pattern.
+- **Mock the host-CLI side** with a stdin/stdout pipe pair and assert on the JSON-RPC traffic.
 - **Test against a real broker** for anything involving the durable queue. Queue consumption, `covered`/`pending` arithmetic, and the never-ack backlog behaviour are the things a fake broker will not catch, and they are exactly the things that corrupt user data when wrong.
 - **Write at least one asymmetric wire test.** A marshal-then-unmarshal round trip is invariant under a key rename by construction and will bless the exact change that breaks compatibility. Assert against key names written as literals, and against a byte-for-byte captured frame. This repo does that for its payload types and it is the only kind of test that can fail on a rename.
 

@@ -1,5 +1,10 @@
 # Debugging
 
+> For log locations, missing-message triage, 409 conflicts, STT failures, and
+> persistent state files, start with the root [`DEBUGGING.md`](../DEBUGGING.md).
+> This paper covers broker delivery-attempt internals, receipt drift, test
+> injection, adapter upgrades, controlled restarts, and auto-mode approvals.
+
 ## Legacy attempt diagnostics
 
 For legacy connections the broker keeps a memory-only shadow of tracked delivery
