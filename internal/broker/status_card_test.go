@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -42,13 +43,13 @@ func TestStatusLayout(t *testing.T) {
 - ⚠️ No trash
 
 CODE
-Context ███░░░░░  34%  (137k/400k)
-Weekly  ██████░░  71%  (3h ago)
-5h      ███████░  93%! (3h ago)
-Disk    ██████░░  74%  (120 GB free)
-Disk /  ████████  95%! (2.5 GB free)
-Memory  █████░░░  56%  (7 GB free)
-CPU     ██░░░░░░  26%  (2.1 9.0 12)
+Context ██░░░░  34%  137k/400k
+Weekly  ████░░  71%  3h ago
+5h      ██████  93%! 3h ago
+Disk    ████░░  74%  120 GB free
+Disk /  ██████  95%! 2.5 GB free
+Memory  ███░░░  56%  7 GB free
+CPU     ██░░░░  26%  2.1 9.0 12
 CODE
 
 🔔 **Needs you** · **Deploy?** · Claude
@@ -353,8 +354,11 @@ func TestStatusOfADirectSession(t *testing.T) {
 	if err := sessionhandoff.Write("session-1", sessionhandoff.Entry{StableSessionID: "session-1", TranscriptPath: path, UnixNano: 1}); err != nil {
 		t.Fatal(err)
 	}
+	id := buildidentity.ID
+	t.Cleanup(func() { buildidentity.ID = id })
+	buildidentity.ID = "v0.5.2-163-gabcdef12"
 	sent := saysT3(t, b, ch, "/status")
-	for _, want := range []string{"\n- Title: Fix the invoices\n", " · claude-x · high · asks first (Auto)\n", "`/work/shop`", "\n- Context: 137k used\n"} {
+	for _, want := range []string{"More · C3 v0.5.2-163", "\n- Build: v0.5.2-163-gabcdef12\n", "\n- Title: Fix the invoices\n", " · claude-x · high · asks first (Auto)\n", "`/work/shop`", "\n- Context: 137k used\n"} {
 		if !strings.Contains(sent.Text, want) {
 			t.Errorf("%q isn't in\n%s", want, sent.Text)
 		}
@@ -373,7 +377,7 @@ func TestStatusOfADirectSession(t *testing.T) {
 }
 
 func TestStatusBarsAtTheirEdges(t *testing.T) {
-	want := "```\n…Code Weekly ███████░  90%!\n…ude Code 5h ███████░  89%\nBelow        ░░░░░░░░   0%\nAbove        ████████ 130%!\n```"
+	want := "```\n…Code Weekly █████░  90%!\n…ude Code 5h █████░  89%\nBelow        ░░░░░░   0%\nAbove        ██████ 130%!\n```"
 	if got := drawGauges([]gauge{{Name: "Claude Code Weekly", Percent: 89.6}, {Name: "Claude Code 5h", Percent: 89.4}, {Name: "Below", Percent: -5}, {Name: "Above", Percent: 130}}); got != want {
 		t.Errorf("the bars are\n%s", got)
 	}

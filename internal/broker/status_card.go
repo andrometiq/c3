@@ -61,6 +61,9 @@ func (b *Broker) statusCardFor(key RouteKey) statusCard {
 	defer cancel()
 	computer := started("broker.status.machine", machine.Read)
 	card, folder := statusCard{C3: version.Current(), C3Build: buildidentity.Current(), C3Since: brokerSince}, ""
+	if version.IsDev() {
+		card.C3, _, _ = strings.Cut(card.C3Build, "-g") // built from source: the last tag and the commits since
+	}
 	if !key.HasTopic {
 		card.Line = b.statusGlobal()
 	} else {
@@ -296,9 +299,10 @@ func shortLoad(load float64) string {
 	return fmt.Sprintf("%.0f", load)
 }
 
-// drawGauges draws a bar for each. A line fits a phone; "!" marks what is nearly full.
+// drawGauges draws a bar for each; "!" marks what is nearly full. A line fits a phone, where the blocks are wider
+// than letters and a button for copying covers the end of the first line.
 func drawGauges(all []gauge) string {
-	const cells, longestName = 8, 12
+	const cells, longestName = 6, 12
 	names, width := make([]string, len(all)), 0
 	for i, one := range all {
 		name := []rune(unlikeIn.Replace(one.Name))
@@ -316,10 +320,7 @@ func drawGauges(all []gauge) string {
 			mark = "!"
 		}
 		line := fmt.Sprintf("%-*s %s%s %3.0f%%%s ", width, names[i], strings.Repeat("█", filled), strings.Repeat("░", cells-filled), percent, mark)
-		if one.Beside != "" {
-			line += "(" + one.Beside + ")"
-		}
-		lines = append(lines, strings.TrimRight(line, " "))
+		lines = append(lines, strings.TrimRight(line+one.Beside, " "))
 	}
 	if lines == nil {
 		return ""
