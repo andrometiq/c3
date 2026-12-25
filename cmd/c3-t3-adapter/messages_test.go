@@ -74,9 +74,10 @@ func TestAMessageWaitsUntilC3KnowsTheThreadAsItIs(t *testing.T) {
 
 func TestAMessageForAThreadThatT3StopsShowingIsKept(t *testing.T) {
 	for _, lacksRight := range []bool{false, true} {
-		server, chat, _ := chatting(t)
+		server, chat, adapter := chatting(t)
 		server.set(func() { server.unopened = &t3.CallError{Reason: "No.", LacksRight: lacksRight} })
-		settle()
+		m := adapter.members[threadID]
+		eventually(t, "C3 knows that T3 refuses", func() (isBlocked bool) { m.locked(func() { isBlocked = m.blocked != nil }); return isBlocked })
 		chat.push(message(2, "two"))
 		waitForChat(t, chat, "T3 can't open this thread: No. C3 tries again.")
 		if len(server.texts()) != 1 || chat.queued() != 1 {
