@@ -90,7 +90,7 @@ func TestClassifyAgyQuotaError_ResilientAndFalsePositiveSafe(t *testing.T) {
 
 	for _, tc := range positives {
 		t.Run("match/"+tc.name, func(t *testing.T) {
-			alert, ok := classifyAgyQuotaError(tc.line)
+			alert, ok := classifyAgyQuotaErrorWithContext(tc.line, false)
 			if !ok {
 				t.Fatalf("expected match for %q", tc.line)
 			}
@@ -143,7 +143,7 @@ func TestClassifyAgyQuotaError_ResilientAndFalsePositiveSafe(t *testing.T) {
 
 	for _, tc := range negatives {
 		t.Run("ignore/"+tc.name, func(t *testing.T) {
-			if alert, ok := classifyAgyQuotaError(tc.line); ok {
+			if alert, ok := classifyAgyQuotaErrorWithContext(tc.line, false); ok {
 				t.Fatalf("unexpected false positive %+v for %q", alert, tc.line)
 			}
 		})

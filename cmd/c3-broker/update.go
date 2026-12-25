@@ -8,12 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/c3dir"
-	"github.com/Andrometiq/c3/internal/osutil"
 	"github.com/Andrometiq/c3/internal/updater"
 	"github.com/Andrometiq/c3/internal/version"
 )
@@ -166,27 +162,6 @@ func refreshHosts() error {
 func printPostInstall(newVersion string) {
 	fmt.Printf("C3 binaries updated to %s. The broker bounce triggers adapter upgrade hints. Compatible open Claude and Antigravity sessions upgrade themselves; older or incompatible adapters show a notice to run /mcp and reconnect c3.\n", newVersion)
 	fmt.Println("Claude plugin slash commands and hooks update separately through /plugin; C3's files for Antigravity, Codex, Cursor and dcode are renewed in place where they were installed.")
-}
-
-// runningBrokerPID returns the pid of a live broker from the pid file, or 0 if
-// none is running. Best-effort: a parse error or dead pid ⇒ 0.
-func runningBrokerPID() int {
-	pidFile, err := c3dir.PidFilePath()
-	if err != nil {
-		return 0
-	}
-	data, err := os.ReadFile(pidFile)
-	if err != nil {
-		return 0
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return 0
-	}
-	if !osutil.ProcessSignalable(pid) {
-		return 0 // not alive (ESRCH) or not ours (EPERM treated as not-actionable)
-	}
-	return pid
 }
 
 // runVersion prints this binary's build version.

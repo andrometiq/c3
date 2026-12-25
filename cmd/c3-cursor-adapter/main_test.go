@@ -9,24 +9,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// textBlocks extracts the Text of every *mcp.TextContent in a CallToolResult,
-// so the assertions below don't depend on block ordering helpers.
-func textBlocks(t *testing.T, res *mcp.CallToolResult) []string {
-	t.Helper()
-	if res == nil {
-		t.Fatal("nil CallToolResult")
-	}
-	var out []string
-	for _, c := range res.Content {
-		tc, ok := c.(*mcp.TextContent)
-		if !ok {
-			t.Fatalf("content block is %T, want *mcp.TextContent", c)
-		}
-		out = append(out, tc.Text)
-	}
-	return out
-}
-
 // TestStopPollDescriptionHonesty checks that stop_poll matches pull-only
 // behavior: poll-close events are not pushed here and instead queue as text
 // messages for fetch_queue, while stop_poll closes an open poll early.

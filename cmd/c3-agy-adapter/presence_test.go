@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -93,10 +94,14 @@ func TestPresenceConversationID(t *testing.T) {
 	}
 }
 
+type lateLearnBroker struct {
+	*adaptertest.PipeBroker
+}
+
 // newLateLearnAdapter is an adapter that started with no conversation id (agy
 // before /resume), past startup, on a ready broker connection whose frames the
-// returned recoveryBroker reads.
-func newLateLearnAdapter(t *testing.T) (*adapter, *recoveryBroker, context.CancelFunc) {
+// returned lateLearnBroker reads.
+func newLateLearnAdapter(t *testing.T) (*adapter, *lateLearnBroker, context.CancelFunc) {
 	t.Helper()
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
 	t.Setenv("C3_AGY_CWD", t.TempDir())
@@ -116,17 +121,7 @@ func newLateLearnAdapter(t *testing.T) (*adapter, *recoveryBroker, context.Cance
 	a.PublishConn(conn)
 	commitHello(a, conn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 
-	b := &recoveryBroker{frames: make(chan []byte, 8)}
-	peer := ipc.NewConn(brokerSide)
-	go func() {
-		for {
-			raw, err := peer.ReadFrame()
-			if err != nil {
-				return
-			}
-			b.frames <- raw
-		}
-	}()
+	b := &lateLearnBroker{adaptertest.NewPipeBrokerPeer(ipc.NewConn(brokerSide))}
 
 	a.trySessionRecover(ctx) // no id yet: skipped, exactly as after `agy`
 	a.learnRecoverArmed.Store(true)
@@ -134,10 +129,10 @@ func newLateLearnAdapter(t *testing.T) (*adapter, *recoveryBroker, context.Cance
 }
 
 // nextRecover returns the stable id of the next recover_session frame.
-func (b *recoveryBroker) nextRecover(t *testing.T, d time.Duration) (string, bool) {
+func (b *lateLearnBroker) nextRecover(t *testing.T, d time.Duration) (string, bool) {
 	t.Helper()
 	select {
-	case raw := <-b.frames:
+	case raw := <-b.Frames:
 		var req ipc.RecoverSessionReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			t.Fatalf("unparseable frame %s: %v", raw, err)
@@ -234,7 +229,7 @@ func TestPresenceWatchLoopFollowsResume(t *testing.T) {
 	if !ok || sid != "conv-p" {
 		t.Fatalf("recover_session for the open conversation = (%q, %v), want conv-p", sid, ok)
 	}
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 
 	fakeProc(t, procRoot, os.Getppid(), presenceDir+"conv-q.lock")
 	sid, ok = b.nextRecover(t, 2*time.Second)
@@ -350,7 +345,7 @@ func TestConversationSwitchDropsTheRegisterNudge(t *testing.T) {
 	if _, ok := b.nextRecover(t, time.Second); !ok {
 		t.Fatal("no recovery for conv-a")
 	}
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 	a.registerNudgePending.Store(true) // recovered in conv-a, no turn yet
 
 	a.updateConversationMeta("conv-b", "") // /resume to conv-b

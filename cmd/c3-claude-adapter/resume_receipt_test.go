@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -313,7 +314,7 @@ func TestResumedSessionReconnectKeepsResumedIdentity(t *testing.T) {
 	t.Cleanup(cancel)
 	a.runCtx = ctx
 
-	broker := newRecoveryBroker(t, a)
+	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	resumedB := sessionhandoff.Entry{StableSessionID: "B", TranscriptPath: current, Source: "resume", UnixNano: 20}
 	establishSettledIdentity(a, resumedB)
 	a.stampAttach(ipc.AttachReq{Op: ipc.OpAttach, Name: "topic-b"})
@@ -325,7 +326,7 @@ func TestResumedSessionReconnectKeepsResumedIdentity(t *testing.T) {
 	deadline := time.After(2 * time.Second)
 	for !(gotAttach && gotRecover) {
 		select {
-		case raw := <-broker.frames:
+		case raw := <-broker.Frames:
 			op, _ := ipc.PeekOp(raw)
 			switch op {
 			case ipc.OpAttach:
@@ -362,11 +363,11 @@ func TestResumedSessionFirstActivityRecoversResumedIdentity(t *testing.T) {
 	t.Cleanup(cancel)
 	a.runCtx = ctx
 
-	broker := newRecoveryBroker(t, a)
+	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	a.recheckRecoverOnFirstActivity(ctx)
 
 	select {
-	case raw := <-broker.frames:
+	case raw := <-broker.Frames:
 		var req ipc.RecoverSessionReq
 		if err := json.Unmarshal(raw, &req); err != nil || req.Op != ipc.OpRecoverSession || req.StableSessionID != "B" {
 			t.Fatalf("first-activity recover = %+v (err=%v), want StableSessionID=\"B\"", req, err)

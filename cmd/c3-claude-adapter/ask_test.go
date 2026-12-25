@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -29,18 +30,6 @@ func mustMarshal(t *testing.T, v any) []byte {
 		t.Fatalf("marshal: %v", err)
 	}
 	return raw
-}
-
-func resultText(t *testing.T, res *mcp.CallToolResult) string {
-	t.Helper()
-	if res == nil || len(res.Content) == 0 {
-		t.Fatal("empty tool result")
-	}
-	tc, ok := res.Content[0].(*mcp.TextContent)
-	if !ok {
-		t.Fatalf("content[0] is %T, want *mcp.TextContent", res.Content[0])
-	}
-	return tc.Text
 }
 
 // The owner may take minutes to answer; only the broker's own word that the
@@ -67,7 +56,7 @@ func TestAskWaitsItsOwnTimeForTheAnswer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	result, err := a.toolAsk(ctx, askRequest(t, "Which?", []string{"A"}))
-	if err != nil || result.IsError || !strings.Contains(resultText(t, result), "timed out") {
+	if err != nil || result.IsError || !strings.Contains(adaptertest.ResultText(t, result), "timed out") {
 		t.Fatalf("result=%+v err=%v, want the notice that nobody answered", result, err)
 	}
 }

@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 var (
@@ -17,31 +18,6 @@ var (
 	boardTestTopic   = ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &boardTestTopicID, Name: "c3", Group: "main"}
 	boardTestBoard   = ipc.RouteRef{Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan"}
 )
-
-func boardAttachTurn(t *testing.T, a *adapter, args map[string]any, resp ipc.AttachedMsg) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	done := make(chan string, 1)
-	go func() {
-		result, _ := a.toolAttach(ctx, newAttachReq(t, args))
-		text := ""
-		if result != nil && len(result.Content) == 1 {
-			if content, ok := result.Content[0].(*mcp.TextContent); ok {
-				text = content.Text
-			}
-		}
-		done <- text
-	}()
-	drivePendingAttached(t, a, resp)
-	select {
-	case text := <-done:
-		return text
-	case <-ctx.Done():
-		t.Fatal("toolAttach did not return")
-	}
-	return ""
-}
 
 // collectedConn wires a to a pipe whose frames the returned func drains.
 func collectedConn(t *testing.T, a *adapter) func() []ipc.AttachReq {
@@ -79,18 +55,19 @@ func collectedConn(t *testing.T, a *adapter) func() []ipc.AttachReq {
 }
 
 func TestBoardAttachIsNeverRememberedForReplay(t *testing.T) {
-	title := titleScope(t)
-	a := newAdapterWithDummyConn(t)
-	boardAttachTurn(t, a, map[string]any{"expr": "c3"}, ipc.AttachedMsg{
+	title := adaptertest.CaptureTitle(t)
+	a := newAdapter()
+	adaptertest.AttachDummyConn(t, &a.Session)
+	adaptertest.CallAttachSync(t, &a.Session, a.toolAttach, map[string]any{"expr": "c3"}, ipc.AttachedMsg{
 		Op: ipc.OpAttached, OK: true, Channel: "telegram", ChatID: -100, TopicID: &boardTestTopicID, Name: "c3",
 		Routes: []ipc.RouteRef{boardTestTopic}, Output: &boardTestTopic,
-	})
+	}, nil)
 	titled := title.String()
 	for _, args := range []map[string]any{{"expr": "+board:plan"}, {}} {
-		boardAttachTurn(t, a, args, ipc.AttachedMsg{
+		adaptertest.CallAttachSync(t, &a.Session, a.toolAttach, args, ipc.AttachedMsg{
 			Op: ipc.OpAttached, OK: true, Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan",
 			Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestBoard,
-		})
+		}, nil)
 	}
 	a.RouteMu.Lock()
 	remembered := a.LastAttach
@@ -133,33 +110,8 @@ func TestBoardAttachIsNeverRememberedForReplay(t *testing.T) {
 }
 
 func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
-	a := newAdapter()
-	adapterSide, brokerSide := net.Pipe()
-	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	conn := ipc.NewConn(adapterSide)
-	a.ConnMu.Lock()
-	a.Conn = conn
-	a.ConnMu.Unlock()
-	peer := ipc.NewConn(brokerSide)
-
-	done := make(chan struct{})
-	go func() {
-		a.fireRecover(context.Background(), conn, "thread-board", "/projects/c3")
-		close(done)
-	}()
-	if _, err := peer.ReadFrame(); err != nil {
-		t.Fatalf("read recover request: %v", err)
-	}
-	resp, _ := json.Marshal(ipc.RecoverSessionResp{
-		Op: ipc.OpRecoverSessionResult, Recovered: true, Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan",
-		Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestBoard,
+	adaptertest.RunRecoveredBoardOutput(t, func() (*adaptercore.Session, func(context.Context)) {
+		a := newAdapter()
+		return &a.Session, func(ctx context.Context) { a.fireRecover(ctx, a.CurrentConn(), "thread-board", "/projects/c3") }
 	})
-	a.DispatchRecovered(resp)
-	<-done
-	a.RouteMu.Lock()
-	remembered, routes := a.LastAttach, len(a.Routes)
-	a.RouteMu.Unlock()
-	if remembered != nil || routes != 2 {
-		t.Fatalf("remembered=%+v routes=%d, want nothing remembered and both routes held", remembered, routes)
-	}
 }

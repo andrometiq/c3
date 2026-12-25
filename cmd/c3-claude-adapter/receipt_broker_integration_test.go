@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -141,7 +142,7 @@ func TestReceiptBrokerLifecycle(t *testing.T) {
 				if variant == "failed attach" {
 					name = "missing-topic"
 				}
-				request := newAttachReq(t, map[string]any{"channel": "telegram", "name": name, "group": "main"})
+				request := adaptertest.ToolRequest(t, "attach", map[string]any{"channel": "telegram", "name": name, "group": "main"})
 				attachDone := make(chan *mcp.CallToolResult, 1)
 				go func() { result, _ := a.toolAttach(ctx, request); attachDone <- result }()
 				result := read(ipc.OpAttached)

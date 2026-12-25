@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -150,13 +151,13 @@ func TestOwnerHandoffLateAppearance(t *testing.T) {
 
 // The same watch -> fireRecover -> broker response path used at startup, with
 // synthetic IPC. No owner-resolution flags or stable identity are seeded here.
-func recoverOwnerFixture(t *testing.T, a *adapter) *recoveryBroker {
+func recoverOwnerFixture(t *testing.T, a *adapter) *adaptertest.PipeBroker {
 	t.Helper()
 	entry, ok := a.watchForHandoff(context.Background(), "A", time.Millisecond, 0)
 	if !ok {
 		t.Fatal("no startup handoff")
 	}
-	broker := newRecoveryBroker(t, a)
+	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	done := make(chan recoverOutcome, 1)
@@ -166,7 +167,7 @@ func recoverOwnerFixture(t *testing.T, a *adapter) *recoveryBroker {
 	if req.StableSessionID != entry.StableSessionID {
 		t.Fatalf("recover=%+v", req)
 	}
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 	select {
 	case outcome := <-done:
 		if !outcome.registered {
@@ -248,7 +249,7 @@ func TestOwnerHandoffToolsCallRefresh(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if text := multiRouteResultText(t, got); text != compact.TranscriptPath+":0" {
+			if text := adaptertest.ResultText(t, got); text != compact.TranscriptPath+":0" {
 				t.Fatalf("compact tools/call used stale transcript/offset: %s", text)
 			}
 			current, ok := a.currentStableIdentity()
@@ -281,14 +282,14 @@ func TestOwnerHandoffToolsCallRefresh(t *testing.T) {
 			if req.StableSessionID != "C" {
 				t.Fatalf("clear recovered wrong session: %+v", req)
 			}
-			answerRecover(t, a)
+			adaptertest.AnswerRecover(t, &a.Session)
 			want := cleared
 			select {
 			case result := <-done:
 				if result.err != nil {
 					t.Fatal(result.err)
 				}
-				if text := multiRouteResultText(t, result.result); text != want.TranscriptPath+":0" {
+				if text := adaptertest.ResultText(t, result.result); text != want.TranscriptPath+":0" {
 					t.Fatalf("clear tools/call transcript=%s, want %s", text, want.TranscriptPath)
 				}
 			case <-ctx.Done():

@@ -40,11 +40,11 @@ func TestTranscriptScanner_Over4MiBLineSkippedWithoutError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !checkTranscriptReceipt(path, 0, "message_id=4201") {
-		t.Fatal("checkTranscriptReceipt failed to match record after >4 MiB line")
+	if status, shown, _, _ := observeReceiptOutcome(context.Background(), viaPreInvocation, path, 0, true, "message_id=4201", 0, nil); !shown || status != "transcript" {
+		t.Fatalf("observeReceiptOutcome (single scan) failed to match record after >4 MiB line: (%q, %v)", status, shown)
 	}
-	if !waitTranscriptReceipt(context.Background(), path, 0, "message_id=4201", 200*time.Millisecond) {
-		t.Fatal("waitTranscriptReceipt failed to match record after >4 MiB line")
+	if status, shown, _, _ := observeReceiptOutcome(context.Background(), viaPreInvocation, path, 0, true, "message_id=4201", 200*time.Millisecond, nil); !shown || status != "transcript" {
+		t.Fatalf("observeReceiptOutcome (poll) failed to match record after >4 MiB line: (%q, %v)", status, shown)
 	}
 }
 

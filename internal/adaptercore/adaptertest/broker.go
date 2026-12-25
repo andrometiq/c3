@@ -131,6 +131,23 @@ func sameRoutes(held, want []broker.RouteKey) bool {
 	return len(held) == len(want)
 }
 
+// StartSession returns the start callback for RunRestart, RunWebRestart, and
+// RunConversationRestart: it connects s, runs hello, starts read, and returns
+// the built MCP server and s.
+func StartSession(t *testing.T, s *adaptercore.Session, hello func() error, read func(context.Context), build func() *mcp.Server) func(context.Context) (*mcp.Server, *adaptercore.Session) {
+	t.Helper()
+	return func(ctx context.Context) (*mcp.Server, *adaptercore.Session) {
+		if err := s.Connect(); err != nil {
+			t.Fatal(err)
+		}
+		if err := hello(); err != nil {
+			t.Fatal(err)
+		}
+		go read(ctx)
+		return build(), s
+	}
+}
+
 // RunWebRestart attaches a session to the web chat alone and restarts the broker. start connects the adapter and starts its reader.
 func RunWebRestart(t *testing.T, start func(ctx context.Context) (*mcp.Server, *adaptercore.Session)) {
 	t.Helper()

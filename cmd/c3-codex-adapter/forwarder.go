@@ -42,10 +42,6 @@ type codexWSClient struct {
 	timeout time.Duration
 }
 
-func forwardInboundToCodexAppServer(ctx context.Context, in *c3types.Inbound, cfg codexForwardConfig) error {
-	return forwardInboundToCodexAppServerWithPrefix(ctx, in, "", cfg)
-}
-
 func forwardInboundToCodexAppServerWithPrefix(ctx context.Context, in *c3types.Inbound, prefix string, cfg codexForwardConfig) error {
 	if cfg.QueueBin != "" {
 		return forwardInboundToCodexQueueWithPrefix(ctx, in, prefix, cfg)
@@ -145,10 +141,6 @@ var codexThreadUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-f
 // resuming a second app-server thread. Explicit executable and UUID pins are
 // required: never infer a recipient from cwd, a session name, or loaded[0].
 // A successful acknowledgement confirms queue acceptance, not transcript receipt.
-func forwardInboundToCodexQueue(ctx context.Context, in *c3types.Inbound, cfg codexForwardConfig) error {
-	return forwardInboundToCodexQueueWithPrefix(ctx, in, "", cfg)
-}
-
 func forwardInboundToCodexQueueWithPrefix(ctx context.Context, in *c3types.Inbound, prefix string, cfg codexForwardConfig) error {
 	if !filepath.IsAbs(cfg.QueueBin) || !codexThreadUUID.MatchString(cfg.ThreadID) {
 		return errors.New("codex queue requires an absolute C3_CODEX_QUEUE_BIN and explicit C3_CODEX_THREAD_ID UUID")
@@ -271,18 +263,6 @@ func formatInboundTurnText(in *c3types.Inbound) string {
 		return fmt.Sprintf("C3 %s event: %s", in.Kind, payload)
 	}
 	return c3types.RenderQueuedInbound(in)
-}
-
-func stringSlice(v any) []string {
-	items, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		out = append(out, fmt.Sprint(item))
-	}
-	return out
 }
 
 func numericID(v any) (int, bool) {

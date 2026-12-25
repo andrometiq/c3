@@ -6,17 +6,23 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/capability"
+	"github.com/Andrometiq/c3/internal/channel/telegram"
+	webchannel "github.com/Andrometiq/c3/internal/channel/web"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/termtitle"
 )
 
@@ -132,7 +138,7 @@ func RunTools(t *testing.T, build func() *mcp.Server, s *adaptercore.Session, st
 	t.Helper()
 	t.Setenv("PATH", t.TempDir()) // no broker to start after the connection ends
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	title := captureTitle(t)
+	title := CaptureTitle(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	s.HelloAck.Capabilities = &c3types.Capabilities{Channel: "telegram"} // the instructions describe this one
 	client := connect(t, ctx, build())
@@ -261,14 +267,128 @@ func RunTools(t *testing.T, build func() *mcp.Server, s *adaptercore.Session, st
 	}
 }
 
-// captureTitle collects what the adapter writes to the terminal's title.
-func captureTitle(t *testing.T) *bytes.Buffer {
+// CaptureTitle collects what the adapter writes to the terminal's title.
+func CaptureTitle(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	t.Setenv("C3_NO_TERMINAL_TITLE", "")
 	title := &bytes.Buffer{}
 	writer, isTTY := termtitle.SetWriter(title), termtitle.SetIsTTY(func() bool { return true })
 	t.Cleanup(func() { termtitle.SetWriter(writer); termtitle.SetIsTTY(isTTY) })
 	return title
+}
+
+// ToolRequest builds a CallToolRequest whose Arguments are the JSON encoding of args.
+func ToolRequest(t *testing.T, name string, args map[string]any) *mcp.CallToolRequest {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
+	return &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: raw}}
+}
+
+// ResultText returns the text of result's first *mcp.TextContent block.
+func ResultText(t *testing.T, result *mcp.CallToolResult) string {
+	t.Helper()
+	if result == nil || len(result.Content) == 0 {
+		t.Fatalf("empty tool result: %+v", result)
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("tool content type=%T, want *mcp.TextContent", result.Content[0])
+	}
+	return text.Text
+}
+
+// TextBlocks extracts the Text of every *mcp.TextContent in res.
+func TextBlocks(t *testing.T, res *mcp.CallToolResult) []string {
+	t.Helper()
+	if res == nil {
+		t.Fatal("nil CallToolResult")
+	}
+	var out []string
+	for _, c := range res.Content {
+		tc, ok := c.(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("content block is %T, want *mcp.TextContent", c)
+		}
+		out = append(out, tc.Text)
+	}
+	return out
+}
+
+// RunMultiRouteToolSchemas checks that tools/list exposes the multi-route
+// properties, keeps the reply formatting nudge, and leaves send_typing absent.
+func RunMultiRouteToolSchemas(t *testing.T, server *mcp.Server) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session := connect(t, ctx, server)
+	list, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	schemas := map[string]string{}
+	descriptions := map[string]string{}
+	for _, tool := range list.Tools {
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		schemas[tool.Name] = string(raw)
+		descriptions[tool.Name] = tool.Description
+	}
+	if _, ok := schemas["output"]; !ok {
+		t.Fatal("tools/list missing output")
+	}
+	for tool, property := range map[string]string{
+		"attach": "add", "detach": "target", "output": "target",
+		"reply": "channel", "react": "channel", "edit_message": "channel",
+		"fetch_queue": "channel",
+	} {
+		schema, ok := schemas[tool]
+		if !ok {
+			t.Errorf("tools/list missing %s", tool)
+			continue
+		}
+		if !strings.Contains(schema, "\""+property+"\"") {
+			t.Errorf("%s schema missing %q: %s", tool, property, schema)
+		}
+	}
+	if !strings.Contains(descriptions["reply"], "whenever it makes the reply easier to read") {
+		t.Errorf("reply description lost formatting nudge: %q", descriptions["reply"])
+	}
+	if _, ok := schemas["send_typing"]; ok {
+		t.Fatal("send_typing must remain absent")
+	}
+}
+
+// RunInstructionsLimit checks that build produces instructions leading with
+// mode.FormatRule and fitting within mode.MaxInstructionsRunes across all
+// hello-ack shapes, in a 100-character working directory.
+func RunInstructionsLimit(t *testing.T, build func(ipc.HelloAckMsg) string) {
+	t.Helper()
+	folder := filepath.Join(t.TempDir(), strings.Repeat("d", 100))
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(folder)
+	telegramCaps, webCaps := telegram.New().Capabilities(), webchannel.New().Capabilities()
+	for name, ack := range map[string]ipc.HelloAckMsg{
+		"connected":     {Capabilities: &telegramCaps},
+		"no config":     {Capabilities: &telegramCaps, NoConfig: true},
+		"no mapping":    {Capabilities: &telegramCaps, NoMapping: true},
+		"web, no topic": {Capabilities: &webCaps, NoMapping: true},
+	} {
+		out := build(ack)
+		if !strings.HasPrefix(out, mode.FormatRule) {
+			t.Errorf("%s: instructions start with %.80q; want the format rule", name, out)
+		}
+		if length := utf8.RuneCountInString(out); length > mode.MaxInstructionsRunes {
+			t.Errorf("%s: instructions are %d characters; want at most %d", name, length, mode.MaxInstructionsRunes)
+		}
+	}
 }
 
 func decode(t *testing.T, object string) (fields map[string]any) {

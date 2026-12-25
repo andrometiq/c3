@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -308,7 +309,7 @@ func TestRecoverBroker_ToolAttachAndLateLearnWaitBehindReplayEpoch(t *testing.T)
 	// Start a concurrent toolAttach while replayLastAttachOn is blocked writing.
 	attachDone := make(chan *mcp.CallToolResult, 1)
 	go func() {
-		res, err := a.toolAttach(ctx, newRecoveryAttachReq(t, map[string]any{"name": "manual-topic"}))
+		res, err := a.toolAttach(ctx, adaptertest.ToolRequest(t, "attach", map[string]any{"name": "manual-topic"}))
 		if err != nil {
 			t.Errorf("toolAttach err: %v", err)
 			return
@@ -643,7 +644,7 @@ func TestRecoverBroker_PostReplaySwitchOrdersOldRecoverBeforeNew(t *testing.T) {
 		}
 		attachDone := make(chan error, 1)
 		go func() {
-			_, err := a.toolAttach(ctx, newRecoveryAttachReq(t, map[string]any{"name": "topic-b"}))
+			_, err := a.toolAttach(ctx, adaptertest.ToolRequest(t, "attach", map[string]any{"name": "topic-b"}))
 			attachDone <- err
 		}()
 		time.Sleep(25 * time.Millisecond)

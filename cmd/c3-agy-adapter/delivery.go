@@ -66,15 +66,11 @@ func (a *adapter) deliveryFacts() ipc.DeliveryLive {
 	}
 }
 
-// deliveryOffer constructs the v1 negotiated delivery offer sent in OpHello.
+// deliveryOfferFor constructs the v1 negotiated delivery offer sent in OpHello.
 // Offering Receipts="transcript" and Fetch="consume" allows the broker to
 // activate channel-mode delivery on the very first connection (showing
 // pull_only until `c3-agy-adapter register` sends OpDeliveryReport flipping
 // Channel.Eligible to true without needing a socket drop).
-func (a *adapter) deliveryOffer() json.RawMessage {
-	return a.deliveryOfferFor(a.deliveryFacts(), a.deliveryFetchEligible())
-}
-
 func (a *adapter) deliveryOfferFor(live ipc.DeliveryLive, fetchEligible bool) json.RawMessage {
 	live.Channel.EventPushRenders = false
 	fetchMode := "consume"
@@ -477,8 +473,8 @@ func (a *adapter) executeDeliver(ctx context.Context, msg ipc.DeliverMsg) {
 // step never comes.
 var hookReceiptWait = 5 * time.Second
 
-// receiptOutcome decides whether a delivery counts as shown, and names the
-// evidence.
+// observeReceiptOutcome decides whether a delivery counts as shown, names the
+// evidence, and returns the transcript scan diagnostics.
 //
 // Via the hook: the hook's "ui_shown" word (deliverTextWithHook returns only
 // after it) proves it wrote the step to its stdout, which is what lets a hook
@@ -493,11 +489,6 @@ var hookReceiptWait = 5 * time.Second
 // later, past the broker's 15-second attempt, and failing it would make the
 // broker deliver again a message the conversation already has. A record that
 // lands in time is logged as the stronger evidence.
-func receiptOutcome(ctx context.Context, via, tpath string, preOffset int64, hadTranscript bool, marker string, maxWait time.Duration) (string, bool) {
-	status, shown, _, _ := observeReceiptOutcome(ctx, via, tpath, preOffset, hadTranscript, marker, maxWait, nil)
-	return status, shown
-}
-
 func observeReceiptOutcome(ctx context.Context, via, tpath string, preOffset int64, hadTranscript bool, marker string, maxWait time.Duration, scanMu *sync.Mutex) (string, bool, receiptObservation, bool) {
 	obs := receiptObservation{size: preOffset}
 	status := receiptEvidence(via)

@@ -118,43 +118,21 @@ func TestShouldBypassNonInteractiveCommands(t *testing.T) {
 	}
 }
 
-func TestInferTopicNameUsesNearestClaudeMDWithSharedRootGuard(t *testing.T) {
-	root := t.TempDir()
-	shared := filepath.Join(root, "projects")
-	project := filepath.Join(shared, "widget")
-	if err := os.MkdirAll(project, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(shared, "CLAUDE.md"), []byte("# root\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := inferTopicName(shared, shared); got != "" {
-		t.Fatalf("shared root topic = %q, want empty", got)
-	}
-	if got := inferTopicName(project, shared); got != "" {
-		t.Fatalf("project without its own CLAUDE.md under shared root = %q, want empty", got)
-	}
-	if err := os.WriteFile(filepath.Join(project, "CLAUDE.md"), []byte("# project\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := inferTopicName(project, shared); got != "widget" {
-		t.Fatalf("project topic = %q, want widget", got)
-	}
-}
-
 func TestMCPConfigArgsPointAtGoCodexAdapter(t *testing.T) {
-	args := mcpConfigArgs("/usr/local/bin/c3-codex-adapter", "ws://127.0.0.1:8766", "/tmp/work", "dm")
+	args := mcpConfigArgs("/usr/local/bin/c3-codex-adapter", "ws://127.0.0.1:8766", "/tmp/work")
 	joined := "\n" + joinArgs(args) + "\n"
 	for _, want := range []string{
 		`mcp_servers.c3_codex.command="/usr/local/bin/c3-codex-adapter"`,
 		`mcp_servers.c3_codex.env.C3_CODEX_APP_SERVER_WS="ws://127.0.0.1:8766"`,
 		`mcp_servers.c3_codex.env.C3_CODEX_CWD="/tmp/work"`,
 		`mcp_servers.c3_codex.env.C3_CODEX_REMOTE_BRIDGE="1"`,
-		`mcp_servers.c3_codex.env.C3_ATTACH_NAME="dm"`,
 	} {
 		if !contains(joined, want) {
 			t.Fatalf("mcp args missing %s in:\n%s", want, joined)
 		}
+	}
+	if contains(joined, "C3_ATTACH_NAME") {
+		t.Fatalf("mcp args should not pass vestigial C3_ATTACH_NAME:\n%s", joined)
 	}
 	if contains(joined, "codex_stub.py") || contains(joined, "python3") {
 		t.Fatalf("mcp args should not reference Python MVP stub:\n%s", joined)

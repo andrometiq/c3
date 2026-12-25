@@ -5,7 +5,6 @@
 //	c3-broker status      — read-only health check
 //	c3-broker web link    — mint a web login link and deliver it by Telegram DM
 //	c3-broker validate    — parse + validate mappings.json
-//	c3-broker release CWD — drop the claim on a route bound to CWD
 //	c3-broker reload-config — re-read mappings.json without dropping live claims (running broker only)
 //	c3-broker install-codex-shim — install Codex launcher symlinks
 //	c3-broker install-claude-shim — install Claude Code launcher wrapper
@@ -209,12 +208,6 @@ func main() {
 				os.Exit(exitDataErr)
 			}
 			return
-		case "release":
-			if err := runRelease(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "c3-broker release: %v\n", err)
-				os.Exit(exitFailure)
-			}
-			return
 		case "install-codex-shim":
 			if err := runInstallCodexShim(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "c3-broker install-codex-shim: %v\n", err)
@@ -394,9 +387,6 @@ Usage:
   c3-broker validate [path]
                         Parse + validate mappings.json. Defaults to default
                         path. Exits 0 on valid, 65 on invalid.
-  c3-broker release <cwd>
-                        Stubbed in v1. Prints how to free a held route and
-                        exits 0.
   c3-broker install-codex-shim [--force]
                         Symlink the Go Codex launcher into ~/.local/bin and
                         Node-manager bin directories.

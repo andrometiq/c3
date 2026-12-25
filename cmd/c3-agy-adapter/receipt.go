@@ -80,18 +80,6 @@ func matchTranscriptReceipt(line []byte, marker string) (string, bool) {
 	return rec.Type, true
 }
 
-// checkTranscriptReceipt scans path starting at offset for a SYSTEM_MESSAGE or
-// USER_INPUT step whose content contains marker.
-func checkTranscriptReceipt(path string, offset int64, marker string) bool {
-	if path == "" || marker == "" {
-		return false
-	}
-	var obs receiptObservation
-	var discarding bool
-	obs.scan(path, offset, marker, &discarding)
-	return obs.record != ""
-}
-
 // containsMarker reports whether content contains marker; a message_id
 // marker must end there, so message_id=2 is not found in message_id=20.
 func containsMarker(content, marker string) bool {
@@ -109,33 +97,6 @@ func containsMarker(content, marker string) bool {
 		}
 		from += i + 1
 	}
-}
-
-// waitTranscriptReceipt polls path from offset for up to budget looking for
-// marker. Returns true when confirmed in transcript.jsonl.
-func waitTranscriptReceipt(ctx context.Context, path string, offset int64, marker string, budget time.Duration) bool {
-	if path == "" || marker == "" {
-		return false
-	}
-	obs := receiptObservation{size: offset}
-	discarding := false
-	offset = obs.scan(path, offset, marker, &discarding)
-	if obs.record != "" {
-		return true
-	}
-	deadline := time.Now().Add(budget)
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(40 * time.Millisecond):
-		}
-		offset = obs.scan(path, offset, marker, &discarding)
-		if obs.record != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // receiptMarker returns a stable substring present in rendered pushed inbound

@@ -124,14 +124,6 @@ func execAgyCommand(dir string, env []string, name string, args ...string) error
 	return cmd.Run()
 }
 
-func runAgyResumeIO(args []string, stdout, stderr io.Writer, runner agyExecFn) error {
-	return runAgyResumeFull(args, nil, false, stdout, stderr, runner)
-}
-
-func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, stderr io.Writer, runner agyExecFn) error {
-	return runAgyResumeWithOps(args, stdin, interactive, stdout, stderr, agyResumeOps{execCmd: runner})
-}
-
 func runAgyResumeWithOps(args []string, stdin io.Reader, interactive bool, stdout, stderr io.Writer, ops agyResumeOps) error {
 	fs := flag.NewFlagSet("agy-resume", flag.ContinueOnError)
 	fs.SetOutput(stderr)

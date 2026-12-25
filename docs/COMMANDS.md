@@ -35,7 +35,6 @@ support.
 | `output`        | `output(target=…)` (MCP tool)     | LLM dispatch  | Make one currently held route the output route without changing the held set. Claude command: `/c3:output`. |
 | `detach`        | `detach(target=…)` (MCP tool)     | LLM dispatch  | Bare releases ALL held routes; optional `target` releases one held channel/topic route. |
 | `fetch-queue`   | `fetch_queue(limit=…, channel=…)` (MCP tool) + `fetch-queue` (MCP prompt on Desktop/Cursor) | LLM dispatch / prompt inject | Drain held inbound across this session's routes (output first), or select one held route with `channel`; optional count fetches the oldest N. Claude: `/c3:fetch-queue` and short alias `/c3:fetch`. Desktop: `/fetch-queue` MCP prompt. Cursor: MCP prompt `fetch-queue` plus `~/.cursor/commands/{fetch,c3-fetch}.md` from `install-cursor`. dcode: `/skill:c3-fetch` user skill from `install-dcode`. |
-| `release`       | `c3-broker release <cwd>` (CLI)   | pure shell    | **Stubbed in v1** — intended to drop a route claim by cwd without restarting the broker; today it only prints what to do instead, for example `/exit` the holding session. |
 
 ## MCP tools (agent-invoked)
 

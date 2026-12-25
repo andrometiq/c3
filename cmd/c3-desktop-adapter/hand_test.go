@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -91,7 +92,7 @@ func TestHandedMessagesAreExactlyTheShownOnes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return multiRouteResultText(t, result), result.IsError
+				return adaptertest.ResultText(t, result), result.IsError
 			}
 
 			shown, _ := call(a.toolFetchQueue, map[string]any{"ack": false})

@@ -3,10 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
@@ -20,38 +21,14 @@ var (
 
 func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 	isolateAdapterTest(t)
-	a := newAdapter()
-	adapterSide, brokerSide := net.Pipe()
-	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.ConnMu.Lock()
-	a.Conn = ipc.NewConn(adapterSide)
-	a.ConnMu.Unlock()
-	peer := ipc.NewConn(brokerSide)
-
-	done := make(chan recoverOutcome, 1)
-	go func() {
-		done <- a.fireRecover(context.Background(), sessionhandoff.Entry{StableSessionID: "stable-board", CWD: "/projects/c3"})
-	}()
-	if _, err := peer.ReadFrame(); err != nil {
-		t.Fatalf("read recover request: %v", err)
-	}
-	resp, _ := json.Marshal(ipc.RecoverSessionResp{
-		Op: ipc.OpRecoverSessionResult, Recovered: true, Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan",
-		Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestBoard,
+	adaptertest.RunRecoveredBoardOutput(t, func() (*adaptercore.Session, func(context.Context)) {
+		a := newAdapter()
+		return &a.Session, func(ctx context.Context) {
+			if outcome := a.fireRecover(ctx, sessionhandoff.Entry{StableSessionID: "stable-board", CWD: "/projects/c3"}); !outcome.recovered {
+				t.Fatalf("recover outcome=%+v, want recovered", outcome)
+			}
+		}
 	})
-	a.DispatchRecovered(resp)
-	if outcome := <-done; !outcome.recovered {
-		t.Fatalf("recover outcome=%+v, want recovered", outcome)
-	}
-	a.RouteMu.Lock()
-	remembered, routes := a.LastAttach, len(a.Routes)
-	a.RouteMu.Unlock()
-	if remembered != nil {
-		t.Fatalf("a recovered board output was remembered as %+v (a fresh broker would get a DM attach)", remembered)
-	}
-	if routes != 2 {
-		t.Fatalf("routes after recovery=%d, want the topic and the board", routes)
-	}
 }
 
 // After a broker restart the adapter replays only its topic; the broker
@@ -61,7 +38,7 @@ func TestQuietBoardReclaimUpdatesTheHeldSet(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
 	a.holdRoutes([]ipc.RouteRef{boardTestTopic}, &boardTestTopic)
-	broker := newRecoveryBroker(t, a)
+	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	register := func(resp []byte) {
 		t.Helper()
 		a.recoverFired.Store(false)
@@ -69,7 +46,7 @@ func TestQuietBoardReclaimUpdatesTheHeldSet(t *testing.T) {
 		go func() {
 			done <- a.fireRecover(context.Background(), sessionhandoff.Entry{StableSessionID: "stable-board", CWD: "/projects/c3"})
 		}()
-		if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
+		if op, ok := broker.NextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
 			t.Fatalf("no recovery was asked for (op=%q ok=%v)", op, ok)
 		}
 		a.DispatchRecovered(resp)

@@ -68,7 +68,7 @@ func TestModernCodexQueuesWithoutStartingCompetingTurn(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			err := forwardInboundToCodexAppServer(context.Background(), &c3types.Inbound{MessageID: 8, Text: "hello"}, codexForwardConfig{WSURL: "ws" + strings.TrimPrefix(s.URL, "http"), ThreadID: "pinned-thread", Timeout: time.Second})
+			err := forwardInboundToCodexAppServerWithPrefix(context.Background(), &c3types.Inbound{MessageID: 8, Text: "hello"}, "", codexForwardConfig{WSURL: "ws" + strings.TrimPrefix(s.URL, "http"), ThreadID: "pinned-thread", Timeout: time.Second})
 			wantSuccess := mode == "accepted"
 			if (err == nil) != wantSuccess {
 				t.Fatalf("result %v for %s", err, mode)

@@ -173,7 +173,7 @@ func TestQueueUnsupportedIdlessAndUncertainErrors(t *testing.T) {
 				}
 				_ = c.WriteMessage(websocket.TextMessage, []byte(tc.frame))
 			})
-			err := forwardInboundToCodexAppServer(context.Background(), &c3types.Inbound{Text: "held"}, codexForwardConfig{WSURL: ws, ThreadID: "pinned", Timeout: 40 * time.Millisecond})
+			err := forwardInboundToCodexAppServerWithPrefix(context.Background(), &c3types.Inbound{Text: "held"}, "", codexForwardConfig{WSURL: ws, ThreadID: "pinned", Timeout: 40 * time.Millisecond})
 			if err == nil || errors.Is(err, errCodexQueueUnsupported) != tc.unsupported {
 				t.Fatalf("error=%v, unsupported=%v", err, tc.unsupported)
 			}
@@ -308,7 +308,7 @@ func TestDestructiveFetchWaitsForInflightDelivery(t *testing.T) {
 	done := make(chan *mcp.CallToolResult, 1)
 	fetch := adaptertest.Tool(t, a.buildMCPServer(), "fetch_queue")
 	go func() {
-		r, _ := fetch(ctx, newAttachReq(t, map[string]any{"channel": "telegram", "limit": "all"}))
+		r, _ := fetch(ctx, adaptertest.ToolRequest(t, "fetch_queue", map[string]any{"channel": "telegram", "limit": "all"}))
 		done <- r
 	}()
 	select {
@@ -397,8 +397,8 @@ func TestUnsupportedQueueHoldsMessagesAndReportsPullOnly(t *testing.T) {
 	expectNoAck(t, acks)
 	enqueueRecord(a, "telegram", 2, "second", "b")
 	expectNoAck(t, acks)
-	result, err := a.toolCodexForward(context.Background(), newAttachReq(t, map[string]any{}))
-	if err != nil || !strings.Contains(attachResultText(t, result), "pull-only (thread/queue/add unsupported)") {
+	result, err := a.toolCodexForward(context.Background(), adaptertest.ToolRequest(t, "codex_forward", map[string]any{}))
+	if err != nil || !strings.Contains(adaptertest.ResultText(t, result), "pull-only (thread/queue/add unsupported)") {
 		t.Fatalf("missing pull-only diagnostics: %+v %v", result, err)
 	}
 	if calls.Load() != 1 {
@@ -409,12 +409,13 @@ func TestUnsupportedQueueHoldsMessagesAndReportsPullOnly(t *testing.T) {
 func TestFailedResolutionAttachExplainsPullOnly(t *testing.T) {
 	t.Setenv("C3_CODEX_REMOTE_BRIDGE", "1")
 	t.Setenv("C3_CODEX_THREAD_ID", "")
-	a := newAdapterWithDummyConn(t)
+	a := newAdapter()
+	adaptertest.AttachDummyConn(t, &a.Session)
 	if _, err := a.stableSessionID(context.Background(), codexForwardConfig{}); err == nil {
 		t.Fatal("expected failed resolution")
 	}
-	result := callToolAttachSync(t, a, ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "project"})
-	if got := attachResultText(t, result); !strings.Contains(got, "identity unresolved; pull-only") {
+	result := adaptertest.CallAttachSync(t, &a.Session, a.toolAttach, map[string]any{"name": "foo"}, ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "project"}, nil)
+	if got := adaptertest.ResultText(t, result); !strings.Contains(got, "identity unresolved; pull-only") {
 		t.Fatalf("attach omitted identity limitation: %s", got)
 	}
 
@@ -422,8 +423,10 @@ func TestFailedResolutionAttachExplainsPullOnly(t *testing.T) {
 	for _, name := range []string{"C3_CODEX_QUEUE_BIN", "C3_CODEX_REMOTE_BRIDGE", "C3_CODEX_ALLOW_MANUAL_FORWARD"} {
 		t.Setenv(name, "")
 	}
-	result = callToolAttachSync(t, newAdapterWithDummyConn(t), ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "project"})
-	if got := attachResultText(t, result); strings.Contains(got, "pull-only") {
+	b := newAdapter()
+	adaptertest.AttachDummyConn(t, &b.Session)
+	result = adaptertest.CallAttachSync(t, &b.Session, b.toolAttach, map[string]any{"name": "foo"}, ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "project"}, nil)
+	if got := adaptertest.ResultText(t, result); strings.Contains(got, "pull-only") {
 		t.Fatalf("attach names a limitation that isn't there: %s", got)
 	}
 }
@@ -432,8 +435,8 @@ func TestCanceledFetchLeavesLiveDeliveryOn(t *testing.T) {
 	a, peer := adapterWithBrokerConn(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { _, _ = peer.ReadFrame(); cancel() }()
-	r, _ := a.toolFetchQueue(ctx, newAttachReq(t, map[string]any{}))
-	if text := attachResultText(t, r); !strings.Contains(text, "nothing was taken") || a.deliveryUncertain {
+	r, _ := a.toolFetchQueue(ctx, adaptertest.ToolRequest(t, "fetch_queue", map[string]any{}))
+	if text := adaptertest.ResultText(t, r); !strings.Contains(text, "nothing was taken") || a.deliveryUncertain {
 		t.Fatalf("canceled fetch says %q, live delivery stopped=%v; its messages are still queued", text, a.deliveryUncertain)
 	}
 }
@@ -449,7 +452,10 @@ func TestCanceledFetchFromAnOlderBrokerPausesLiveDelivery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan *mcp.CallToolResult, 1)
-	go func() { r, _ := a.toolFetchQueue(ctx, newAttachReq(t, map[string]any{})); done <- r }()
+	go func() {
+		r, _ := a.toolFetchQueue(ctx, adaptertest.ToolRequest(t, "fetch_queue", map[string]any{}))
+		done <- r
+	}()
 	raw, err := peer.ReadFrame()
 	var fq ipc.FetchQueueReq
 	if err != nil || json.Unmarshal(raw, &fq) != nil {
@@ -463,7 +469,7 @@ func TestCanceledFetchFromAnOlderBrokerPausesLiveDelivery(t *testing.T) {
 	cancel()
 	select {
 	case r := <-done:
-		if !strings.Contains(attachResultText(t, r), "outcome is unknown") {
+		if !strings.Contains(adaptertest.ResultText(t, r), "outcome is unknown") {
 			t.Fatal("missing unknown-outcome notice")
 		}
 	case <-time.After(time.Second):

@@ -47,7 +47,9 @@ func TestIdentityWait_ReconnectChasesCurrentEpoch(t *testing.T) {
 		done <- result{conn: conn, err: err}
 	}()
 
-	a.reopenIdentity() // opens the new gate before the new conn is published
+	if _, ok := a.reopenIdentityForSwitch(); !ok { // opens the new gate before the new conn is published
+		t.Fatal("reopenIdentityForSwitch refused")
+	}
 	a.ConnMu.Lock()
 	a.Conn = newConn
 	a.ConnMu.Unlock()
@@ -77,7 +79,9 @@ func TestIdentityRecovery_OldCompletionCannotSettleNewGate(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
 	oldGate := a.identityGate()
-	a.reopenIdentity()
+	if _, ok := a.reopenIdentityForSwitch(); !ok {
+		t.Fatal("reopenIdentityForSwitch refused")
+	}
 	newGate := a.identityGate()
 
 	a.settleIdentity(oldGate)
@@ -266,7 +270,7 @@ func TestIdentitySwitch_CannotClearReconnectPreparedWhileWaitingForRecoveryLock(
 	case <-time.After(time.Second):
 		t.Fatal("identity switch did not return after the recovery lock was released")
 	}
-	if !a.identityReconnectPending() {
+	if _, _, ready := a.identityRecoverySnapshot(); ready {
 		t.Fatal("identity switch cleared the reconnect pre-Hello guard")
 	}
 	if a.identityGate() != preparedGate {

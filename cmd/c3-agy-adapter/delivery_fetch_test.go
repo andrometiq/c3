@@ -122,7 +122,7 @@ func TestFetchReceipt_TranscriptFullConfirmationAndPartialLineSafety(t *testing.
 	if err != nil {
 		t.Fatalf("fetch_queue err = %v", err)
 	}
-	blocks := textBlocks(t, res)
+	blocks := adaptertest.TextBlocks(t, res)
 	if len(blocks) != 1 || !strings.Contains(blocks[0], "leased hello") || !strings.Contains(blocks[0], trailer) {
 		t.Fatalf("expected fetched text + receipt trailer, got %v", blocks)
 	}

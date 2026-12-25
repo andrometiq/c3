@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -30,7 +31,7 @@ func TestHeadlessAgyGuard(t *testing.T) {
 		if !res.IsError {
 			t.Fatal("expected headless toolAttach refusal to set IsError=true")
 		}
-		blocks := textBlocks(t, res)
+		blocks := adaptertest.TextBlocks(t, res)
 		if len(blocks) != 1 || !strings.Contains(blocks[0], "headless") && !strings.Contains(blocks[0], "non-interactive") {
 			t.Fatalf("expected headless refusal, got %v", blocks)
 		}

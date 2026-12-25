@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -19,61 +20,13 @@ var (
 	boardTestBoard   = ipc.RouteRef{Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan"}
 )
 
-// boardTestBroker wires a to a pipe whose broker end answers every recover
-// request with resp and drains everything else.
-func boardTestBroker(t *testing.T, a *adapter, resp ipc.RecoverSessionResp) {
-	t.Helper()
-	adapterSide, brokerSide := net.Pipe()
-	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.ConnMu.Lock()
-	a.Conn = ipc.NewConn(adapterSide)
-	a.ConnMu.Unlock()
-	resp.Op = ipc.OpRecoverSessionResult
-	answer, _ := json.Marshal(resp)
-	go func() {
-		peer := ipc.NewConn(brokerSide)
-		for {
-			raw, err := peer.ReadFrame()
-			if err != nil {
-				return
-			}
-			if op, _ := ipc.PeekOp(raw); op == ipc.OpRecoverSession {
-				a.DispatchRecovered(answer)
-			}
-		}
-	}()
-}
-
 func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 	t.Setenv("C3_DESKTOP_SESSION", "desktop-board-session")
 	t.Setenv("C3_DESKTOP_CWD", t.TempDir())
-	for _, test := range []struct {
-		name         string
-		output       ipc.RouteRef
-		wantReplayed bool
-	}{
-		{name: "a topic output is remembered", output: boardTestTopic, wantReplayed: true},
-		{name: "a board output is not", output: boardTestBoard},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			a := newAdapter()
-			boardTestBroker(t, a, ipc.RecoverSessionResp{
-				Recovered: true, Channel: test.output.Channel, ChatID: test.output.ChatID, TopicID: test.output.TopicID,
-				Name: test.output.Name, Group: test.output.Group,
-				Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &test.output,
-			})
-			a.fireRecover(context.Background(), "session-board", "/projects/c3")
-			a.RouteMu.Lock()
-			remembered, routes := a.LastAttach, len(a.Routes)
-			a.RouteMu.Unlock()
-			if isReplayed := remembered != nil; isReplayed != test.wantReplayed || routes != 2 {
-				t.Fatalf("remembered=%+v routes=%d, want replayed=%v with both routes held", remembered, routes, test.wantReplayed)
-			}
-			if remembered != nil && (remembered.TopicID == nil || *remembered.TopicID != boardTestTopicID) {
-				t.Fatalf("remembered=%+v, want the topic by id", remembered)
-			}
-		})
-	}
+	adaptertest.RunRecoveredBoardOutput(t, func() (*adaptercore.Session, func(context.Context)) {
+		a := newAdapter()
+		return &a.Session, func(ctx context.Context) { a.fireRecover(ctx, "session-board", "/projects/c3") }
+	})
 }
 
 // The broker restarts under a Desktop session that already attached once: the

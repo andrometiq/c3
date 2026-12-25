@@ -33,7 +33,7 @@ printf 'Queued message test-id for thread %s.\n' "$3"
 	t.Setenv("C3_QUEUE_TEST_ARGS", argsPath)
 	in := &c3types.Inbound{Text: "literal $(touch NEVER_EXECUTE) `echo x`\nsecond line", MessageID: 42}
 	cfg := codexForwardConfig{QueueBin: bin, ThreadID: nativeQueueTestThread, CWD: dir}
-	if err := forwardInboundToCodexAppServer(context.Background(), in, cfg); err != nil {
+	if err := forwardInboundToCodexAppServerWithPrefix(context.Background(), in, "", cfg); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(argsPath)
@@ -51,12 +51,12 @@ printf 'Queued message test-id for thread %s.\n' "$3"
 
 func TestNativeQueueRefusesAmbiguousIdentity(t *testing.T) {
 	for _, id := range []string{"", "project", " ", "--last"} {
-		err := forwardInboundToCodexQueue(context.Background(), &c3types.Inbound{}, codexForwardConfig{QueueBin: "/does/not/exist", ThreadID: id})
+		err := forwardInboundToCodexQueueWithPrefix(context.Background(), &c3types.Inbound{}, "", codexForwardConfig{QueueBin: "/does/not/exist", ThreadID: id})
 		if err == nil || !strings.Contains(err.Error(), "explicit") {
 			t.Fatalf("identity %q was not refused before invocation: %v", id, err)
 		}
 	}
-	if err := forwardInboundToCodexQueue(context.Background(), &c3types.Inbound{}, codexForwardConfig{QueueBin: "codex", ThreadID: nativeQueueTestThread}); err == nil {
+	if err := forwardInboundToCodexQueueWithPrefix(context.Background(), &c3types.Inbound{}, "", codexForwardConfig{QueueBin: "codex", ThreadID: nativeQueueTestThread}); err == nil {
 		t.Fatal("relative executable must not be accepted")
 	}
 }
@@ -70,7 +70,7 @@ func TestNativeQueueRequiresConfirmedAcceptance(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := codexForwardConfig{QueueBin: nativeQueueExecutable(t, body), ThreadID: nativeQueueTestThread, Timeout: 100 * time.Millisecond}
-			if err := forwardInboundToCodexAppServer(context.Background(), &c3types.Inbound{Text: "hi"}, cfg); err == nil {
+			if err := forwardInboundToCodexAppServerWithPrefix(context.Background(), &c3types.Inbound{Text: "hi"}, "", cfg); err == nil {
 				t.Fatal("failed/unconfirmed delivery must not permit broker acknowledgement")
 			}
 		})

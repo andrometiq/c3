@@ -59,7 +59,7 @@ func TestForwardInboundToCodexAppServerQueuesInput(t *testing.T) {
 		Text:      "[Transcribed voice]: Hello my testing 1 2 3",
 	}
 
-	err := forwardInboundToCodexAppServer(context.Background(), &msg, codexForwardConfig{
+	err := forwardInboundToCodexAppServerWithPrefix(context.Background(), &msg, "", codexForwardConfig{
 		WSURL:    wsURL,
 		ThreadID: "thread-1",
 		CWD:      "/home/user/projects",
@@ -194,7 +194,7 @@ func TestHandleInboundForwarderOriginRouteTags(t *testing.T) {
 
 // One loaded thread is not a name: the message goes nowhere, not to that thread.
 func TestForwardWithoutAKnownThreadIsRefused(t *testing.T) {
-	err := forwardInboundToCodexAppServer(context.Background(), &c3types.Inbound{Text: "hi"},
+	err := forwardInboundToCodexAppServerWithPrefix(context.Background(), &c3types.Inbound{Text: "hi"}, "",
 		codexForwardConfig{WSURL: startFakeCodexAppServer(t), CWD: "/home/user/projects/c3", Timeout: time.Second})
 	if !errors.Is(err, errCodexIdentityUnpinned) {
 		t.Fatalf("a message with no known thread was not refused: %v", err)

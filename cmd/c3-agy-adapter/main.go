@@ -706,10 +706,6 @@ func renderAgyRecoverNotice(resp ipc.RecoverSessionResp, pushArmed bool) string 
 	return adaptercore.RenderRecoverNotice(resp, "C3: auto-attached to %q (resumed session).", tail)
 }
 
-func (a *adapter) setPendingRecoverNotice(text string) {
-	a.setPendingRecoverNoticeForConvEpoch(text, a.convEpoch.Load())
-}
-
 func (a *adapter) setPendingRecoverNoticeForConvEpoch(text string, convEpoch uint64) {
 	if text == "" {
 		return
@@ -752,14 +748,6 @@ func (a *adapter) takePendingRecoverNotice() (string, bool) {
 		return "", false
 	}
 	return notice.text, true
-}
-
-func (a *adapter) dropPendingRecoverNoticeOnEpochChange() {
-	a.pnmu.Lock()
-	if a.pendingRecoverNotice.text != "" && a.pendingRecoverNotice.convEpoch != a.convEpoch.Load() {
-		a.pendingRecoverNotice = recoverNotice{}
-	}
-	a.pnmu.Unlock()
 }
 
 func renderAgyResumeReattachFrame(name string, n int, pushArmed bool) string {
@@ -849,6 +837,39 @@ func (a *adapter) adoptReconnectedConversation(cid, tpath string) {
 	a.pushMu.Unlock()
 }
 
+// clearSwitchedConversationLocked checks under RouteMu whether the live
+// conversation differs from prevConv or lastAttachStableID. On a switch it
+// clears route state and returns a finish callback to run right after
+// RouteMu.Unlock() for the remaining post-unlock clearing steps.
+func (a *adapter) clearSwitchedConversationLocked(reason, presenceCID, handoffCID, handoffTP string) (liveCID, stamp string, finish func()) {
+	prevConv := a.knownConversationID()
+	liveCID, liveTP := presenceCID, ""
+	if liveCID == "" {
+		liveCID = prevConv
+	}
+	if liveCID == "" {
+		liveCID, liveTP = handoffCID, handoffTP
+	}
+	stamp = a.lastAttachStableID
+	stampMismatch := liveCID != "" && stamp != "" && stamp != liveCID
+	convSwitched := liveCID != "" && prevConv != "" && prevConv != liveCID
+	if !stampMismatch && !convSwitched {
+		return liveCID, stamp, nil
+	}
+	log.Printf("recover-session: %s (stamp=%q prev=%q live=%q)", reason, stamp, prevConv, liveCID)
+	a.LastAttach = nil
+	a.lastAttachStableID = ""
+	a.ClearRouteStateLocked()
+	return liveCID, stamp, func() {
+		a.registerNudgePending.Store(false)
+		a.resetReceiptDiagnostics()
+		a.clearFetchObserversForSwitch()
+		a.adoptReconnectedConversation(liveCID, liveTP)
+		a.pruneStaleUIQueuesForSwitch(liveCID)
+		a.advanceConvEpoch()
+	}
+}
+
 // reconcileDisconnectedConversation detects if Antigravity switched
 // conversations while the broker was disconnected (via parent presence lock or
 // handoff) and clears stale attach, route, transcript, and receipt-drift state
@@ -860,32 +881,15 @@ func (a *adapter) reconcileDisconnectedConversation() string {
 		handoffCID, handoffTP = readOwnerHandoffConversationID(startupParentPID)
 	}
 	a.RouteMu.Lock()
-	prevConv := a.knownConversationID()
-	liveCID, liveTP := presenceCID, ""
-	if liveCID == "" {
-		liveCID = prevConv
-	}
-	if liveCID == "" {
-		liveCID, liveTP = handoffCID, handoffTP
-	}
-	stamp := a.lastAttachStableID
-	stampMismatch := liveCID != "" && stamp != "" && stamp != liveCID
-	convSwitched := liveCID != "" && prevConv != "" && prevConv != liveCID
-	if stampMismatch || convSwitched {
-		log.Printf("recover-session: disconnected conversation switch reconciled before hello (stamp=%q prev=%q live=%q)", stamp, prevConv, liveCID)
-		a.LastAttach = nil
-		a.lastAttachStableID = ""
-		a.ClearRouteStateLocked()
-		a.RouteMu.Unlock()
-		a.registerNudgePending.Store(false)
-		a.resetReceiptDiagnostics()
-		a.clearFetchObserversForSwitch()
-		a.adoptReconnectedConversation(liveCID, liveTP)
-		a.pruneStaleUIQueuesForSwitch(liveCID)
-		a.advanceConvEpoch()
+	liveCID, _, finish := a.clearSwitchedConversationLocked(
+		"disconnected conversation switch reconciled before hello",
+		presenceCID, handoffCID, handoffTP,
+	)
+	a.RouteMu.Unlock()
+	if finish != nil {
+		finish()
 		return liveCID
 	}
-	a.RouteMu.Unlock()
 	return ""
 }
 
@@ -909,29 +913,13 @@ func (a *adapter) replayLastAttachOn(conn *ipc.Conn) (replayedFor, switchedTo st
 	}
 
 	a.RouteMu.Lock()
-	prevConv := a.knownConversationID()
-	liveCID, liveTP := presenceCID, ""
-	if liveCID == "" {
-		liveCID = prevConv
-	}
-	if liveCID == "" {
-		liveCID, liveTP = handoffCID, handoffTP
-	}
-	stamp := a.lastAttachStableID
-	stampMismatch := liveCID != "" && stamp != "" && stamp != liveCID
-	convSwitched := liveCID != "" && prevConv != "" && prevConv != liveCID
-	if stampMismatch || convSwitched {
-		log.Printf("recover-session: skipped attach replay (stamp=%q prev=%q live=%q)", stamp, prevConv, liveCID)
-		a.LastAttach = nil
-		a.lastAttachStableID = ""
-		a.ClearRouteStateLocked()
+	liveCID, stamp, finish := a.clearSwitchedConversationLocked(
+		"skipped attach replay",
+		presenceCID, handoffCID, handoffTP,
+	)
+	if finish != nil {
 		a.RouteMu.Unlock()
-		a.registerNudgePending.Store(false)
-		a.resetReceiptDiagnostics()
-		a.clearFetchObserversForSwitch()
-		a.adoptReconnectedConversation(liveCID, liveTP)
-		a.pruneStaleUIQueuesForSwitch(liveCID)
-		a.advanceConvEpoch()
+		finish()
 		return "", liveCID
 	}
 	if cwd := adapterCWD(); a.LastAttach != nil && cwd != "" {

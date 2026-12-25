@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -247,6 +248,22 @@ func TestPluginHooksExitZeroSilently(t *testing.T) {
 	agyCmd.Stdout = &agyOut
 	if err := agyCmd.Run(); err != nil || agyOut.String() != autohook.AgyPassThroughOutput {
 		t.Fatalf("agy-future-hook: err=%v stdout=%q, want %q", err, agyOut.String(), autohook.AgyPassThroughOutput)
+	}
+
+	// Removed/unknown non-hook subcommands must report a clear error and exitUsage.
+	for _, unknown := range []string{"release", "no-such-command"} {
+		badCmd := exec.Command(filepath.Join(binDir, "c3-broker"), unknown)
+		badCmd.Env = []string{"PATH=" + binDir, "HOME=" + home, "XDG_RUNTIME_DIR=" + home, "XDG_CONFIG_HOME=" + home}
+		var stderr bytes.Buffer
+		badCmd.Stderr = &stderr
+		err := badCmd.Run()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != exitUsage {
+			t.Fatalf("c3-broker %s: err=%v, want exit code %d", unknown, err, exitUsage)
+		}
+		if want := "c3-broker: unknown subcommand \"" + unknown + "\""; !strings.Contains(stderr.String(), want) {
+			t.Fatalf("c3-broker %s stderr = %q, want %q", unknown, stderr.String(), want)
+		}
 	}
 }
 

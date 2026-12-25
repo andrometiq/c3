@@ -32,7 +32,7 @@ func detachRoutes(t *testing.T, a *adapter, peer *brokerPeer, target string, res
 	detach := adaptertest.Tool(t, a.buildMCPServer(), "detach")
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() {
-		result, err := detach(ctx, multiRouteToolRequest(t, "detach", map[string]any{"target": target}))
+		result, err := detach(ctx, adaptertest.ToolRequest(t, "detach", map[string]any{"target": target}))
 		if err != nil {
 			t.Error(err)
 		}
@@ -71,7 +71,7 @@ func TestDetachReconnectForgetsReleasedRoutes(t *testing.T) {
 		{name: "keep-topic", target: "web", remaining: []ipc.RouteRef{topic}, output: &topic},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			title := titleScope(t)
+			title := adaptertest.CaptureTitle(t)
 			t.Setenv("C3_CODEX_REMOTE_BRIDGE", "1")
 			t.Setenv("C3_CODEX_APP_SERVER_WS", "ws://127.0.0.1:1")
 			a := newAdapter()
@@ -136,9 +136,9 @@ func TestDetachReconnectForgetsReleasedRoutes(t *testing.T) {
 				t.Errorf("topic=%q want %q", got, want)
 			}
 			instructions := a.buildInstructions()
-			status, _ := a.toolCodexForward(context.Background(), multiRouteToolRequest(t, "codex_forward", nil))
+			status, _ := a.toolCodexForward(context.Background(), adaptertest.ToolRequest(t, "codex_forward", nil))
 			if tc.output == nil || tc.output.Channel == "web" {
-				if strings.Contains(instructions, topic.Name) || strings.Contains(multiRouteResultText(t, status), topic.Name) {
+				if strings.Contains(instructions, topic.Name) || strings.Contains(adaptertest.ResultText(t, status), topic.Name) {
 					t.Error("released topic advertised")
 				}
 			}

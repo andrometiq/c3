@@ -12,38 +12,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
-
-// readDeliveredAck reads one frame off the broker-side conn within a deadline and
-// returns the parsed InboundDeliveredMsg + whether a frame arrived. Used by the
-// C1 ack-guard test. A nil/closed read or timeout means "no ack was sent".
-func readDeliveredAck(t *testing.T, c *ipc.Conn, within time.Duration) (ipc.InboundDeliveredMsg, bool) {
-	t.Helper()
-	type res struct {
-		raw []byte
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		raw, err := c.ReadFrame()
-		ch <- res{raw, err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return ipc.InboundDeliveredMsg{}, false
-		}
-		var m ipc.InboundDeliveredMsg
-		if err := json.Unmarshal(r.raw, &m); err != nil {
-			t.Fatalf("unmarshal delivered ack: %v", err)
-		}
-		return m, true
-	case <-time.After(within):
-		return ipc.InboundDeliveredMsg{}, false
-	}
-}
 
 // adapterWithConn wires an adapter with a working notifyTx (so handleInbound's
 // Notify succeeds and proceeds to the ack step) and a broker-side conn whose peer
@@ -90,7 +62,7 @@ func TestHandleInbound_TextPushSendsDeliveredAck(t *testing.T) {
 	a.handleInbound(context.Background(), raw)
 	appendChannelReceipt(t, a.livePath(), "broker-a-7")
 
-	ack, got := readDeliveredAck(t, peer, time.Second)
+	ack, got := adaptertest.ReadDeliveredAck(t, peer, time.Second)
 	if !got {
 		t.Fatal("a text push must send an OpInboundDelivered ack so the broker consumes the queued copy")
 	}
@@ -120,7 +92,7 @@ func TestHandleInbound_EventPushSkipsDeliveredAck(t *testing.T) {
 	raw, _ := json.Marshal(event)
 	go a.handleInbound(context.Background(), raw)
 
-	if _, got := readDeliveredAck(t, peer, 300*time.Millisecond); got {
+	if _, got := adaptertest.ReadDeliveredAck(t, peer, 300*time.Millisecond); got {
 		t.Fatal("an event push must NOT send a delivered-ack (events are never queued; an ack would over-consume real backlog)")
 	}
 }

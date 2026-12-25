@@ -193,9 +193,6 @@ func TestRunStatus_DeadOrReleasedPidReportsNotRunning(t *testing.T) {
 		}
 		lock.Release()
 
-		if pid := runningBrokerPID(); pid != 0 {
-			t.Fatalf("runningBrokerPID() after Release = %d; want 0", pid)
-		}
 		var statusErr error
 		out := captureStdout(t, func() { statusErr = runStatus() })
 		if statusErr != nil {
@@ -214,9 +211,6 @@ func TestRunStatus_DeadOrReleasedPidReportsNotRunning(t *testing.T) {
 		dead := cmd.Process.Pid
 		if err := os.WriteFile(pidFile, []byte(strconv.Itoa(dead)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
-		}
-		if pid := runningBrokerPID(); pid != 0 {
-			t.Fatalf("runningBrokerPID() on dead pid %d = %d; want 0", dead, pid)
 		}
 		var statusErr error
 		out := captureStdout(t, func() { statusErr = runStatus() })

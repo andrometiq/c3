@@ -11,39 +11,10 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
-
-// readDeliveredAck reads one frame off the broker-side conn within a deadline and
-// returns the parsed InboundDeliveredMsg + whether a frame arrived. A nil/closed
-// read or timeout means "no ack was sent". Mirrors the Claude adapter's helper of
-// the same name (cmd/c3-claude-adapter/inbound_ack_test.go).
-func readDeliveredAck(t *testing.T, c *ipc.Conn, within time.Duration) (ipc.InboundDeliveredMsg, bool) {
-	t.Helper()
-	type res struct {
-		raw []byte
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		raw, err := c.ReadFrame()
-		ch <- res{raw, err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return ipc.InboundDeliveredMsg{}, false
-		}
-		var m ipc.InboundDeliveredMsg
-		if err := json.Unmarshal(r.raw, &m); err != nil {
-			t.Fatalf("unmarshal delivered ack: %v", err)
-		}
-		return m, true
-	case <-time.After(within):
-		return ipc.InboundDeliveredMsg{}, false
-	}
-}
 
 // adapterWithBrokerConn wires an adapter with a broker-side conn whose peer the
 // test reads (the broker's view of the adapter's delivered-ack writes). The Codex
@@ -182,7 +153,7 @@ func TestCodexForward_OlderFailLaterSuccess_AcksOnlySuccess(t *testing.T) {
 		t.Fatal("the newer message's forward never completed a turn/start")
 	}
 
-	if ack, got := readDeliveredAck(t, peer, 3*time.Second); !got || ack.UpdateID != 2 || !ack.OK {
+	if ack, got := adaptertest.ReadDeliveredAck(t, peer, 3*time.Second); !got || ack.UpdateID != 2 || !ack.OK {
 		t.Fatalf("later success must ack its own token despite older failure: %+v, %v", ack, got)
 	}
 }
@@ -209,11 +180,11 @@ func TestCodexForward_AllSuccess_AcksInOrder(t *testing.T) {
 		a.handleInbound(rawSecond)
 	}()
 
-	ack1, got1 := readDeliveredAck(t, peer, 3*time.Second)
+	ack1, got1 := adaptertest.ReadDeliveredAck(t, peer, 3*time.Second)
 	if !got1 {
 		t.Fatal("first successful forward must ack")
 	}
-	ack2, got2 := readDeliveredAck(t, peer, 3*time.Second)
+	ack2, got2 := adaptertest.ReadDeliveredAck(t, peer, 3*time.Second)
 	if !got2 {
 		t.Fatal("second successful forward must ack")
 	}
@@ -247,7 +218,7 @@ func TestHandleInbound_Codex_ForwardSuccessSendsDeliveredAck(t *testing.T) {
 	raw, _ := json.Marshal(msg)
 	a.handleInbound(raw)
 
-	ack, got := readDeliveredAck(t, peer, 2*time.Second)
+	ack, got := adaptertest.ReadDeliveredAck(t, peer, 2*time.Second)
 	if !got {
 		t.Fatal("a successful live forward must send an OpInboundDelivered ack so the broker consumes the queued copy")
 	}
@@ -276,7 +247,7 @@ func TestHandleInbound_Codex_ForwardFailureDoesNotAck(t *testing.T) {
 	raw, _ := json.Marshal(msg)
 	a.handleInbound(raw)
 
-	if _, got := readDeliveredAck(t, peer, 500*time.Millisecond); got {
+	if _, got := adaptertest.ReadDeliveredAck(t, peer, 500*time.Millisecond); got {
 		t.Fatal("a failed forward must NOT ack (content must stay queued for fetch_queue recovery)")
 	}
 }
@@ -299,7 +270,7 @@ func TestHandleInbound_Codex_ForwardingDisabled_NoAck(t *testing.T) {
 	raw, _ := json.Marshal(msg)
 	a.handleInbound(raw)
 
-	if _, got := readDeliveredAck(t, peer, 300*time.Millisecond); got {
+	if _, got := adaptertest.ReadDeliveredAck(t, peer, 300*time.Millisecond); got {
 		t.Fatal("forwarding disabled (notify-only) must NOT ack; fetch_queue stays the source of truth")
 	}
 }
@@ -326,7 +297,7 @@ func TestHandleInbound_Codex_ForwardingEnabledButNoWSURL_NoAck(t *testing.T) {
 	raw, _ := json.Marshal(msg)
 	a.handleInbound(raw)
 
-	if _, got := readDeliveredAck(t, peer, 500*time.Millisecond); got {
+	if _, got := adaptertest.ReadDeliveredAck(t, peer, 500*time.Millisecond); got {
 		t.Fatal("forwarding enabled but no WS URL: the forward delivered nothing — must NOT ack (content must stay queued, loss-freedom)")
 	}
 }

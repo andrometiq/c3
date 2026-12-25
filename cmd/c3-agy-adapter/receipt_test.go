@@ -29,7 +29,7 @@ func TestCheckTranscriptReceipt_MatchesSystemAndUserStepsAfterOffset(t *testing.
 	}
 
 	// Marker in earlier PLANNER_RESPONSE before offset must NOT match.
-	if checkTranscriptReceipt(path, off, "message_id=20103") {
+	if _, shown, _, _ := observeReceiptOutcome(context.Background(), viaPreInvocation, path, off, true, "message_id=20103", 0, nil); shown {
 		t.Fatal("should not match content before offset")
 	}
 
@@ -44,8 +44,8 @@ func TestCheckTranscriptReceipt_MatchesSystemAndUserStepsAfterOffset(t *testing.
 	}
 	_ = f.Close()
 
-	if !waitTranscriptReceipt(context.Background(), path, off, "message_id=20103", 200*time.Millisecond) {
-		t.Fatal("expected SYSTEM_MESSAGE receipt after offset to match")
+	if status, shown, _, _ := observeReceiptOutcome(context.Background(), viaPreInvocation, path, off, true, "message_id=20103", 200*time.Millisecond, nil); !shown || status != "transcript" {
+		t.Fatalf("expected SYSTEM_MESSAGE receipt after offset to match, got (%q, %v)", status, shown)
 	}
 
 	// Also confirm USER_INPUT step (from PreInvocation userMessage) matches.
@@ -60,8 +60,8 @@ func TestCheckTranscriptReceipt_MatchesSystemAndUserStepsAfterOffset(t *testing.
 	}
 	_ = f2.Close()
 
-	if !checkTranscriptReceipt(path, off2, "message_id=20104") {
-		t.Fatal("expected USER_INPUT receipt after offset to match")
+	if status, shown, _, _ := observeReceiptOutcome(context.Background(), viaPreInvocation, path, off2, true, "message_id=20104", 0, nil); !shown || status != "transcript" {
+		t.Fatalf("expected USER_INPUT receipt after offset to match, got (%q, %v)", status, shown)
 	}
 }
 
@@ -147,14 +147,14 @@ func TestReceiptOutcomeWithNoTimeLeftStillReadsTheRecord(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if status, shown := receiptOutcome(context.Background(), viaPreInvocation, path, 0, true, "message_id=777", 0); shown || status != "hook" {
+	if status, shown, _, _ := observeReceiptOutcome(context.Background(), viaPreInvocation, path, 0, true, "message_id=777", 0, nil); shown || status != "hook" {
 		t.Fatalf("no record, no time: (%q, %v), want (hook, false)", status, shown)
 	}
 	line := `{"step_index":0,"source":"SYSTEM_SDK","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n[C3 Telegram] Hi\nfrom=@alice message_id=777\n</USER_REQUEST>"}` + "\n"
 	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if status, shown := receiptOutcome(context.Background(), viaPreInvocation, path, 0, true, "message_id=777", 0); !shown || status != "transcript" {
+	if status, shown, _, _ := observeReceiptOutcome(context.Background(), viaPreInvocation, path, 0, true, "message_id=777", 0, nil); !shown || status != "transcript" {
 		t.Fatalf("record there, no time: (%q, %v), want (transcript, true)", status, shown)
 	}
 }

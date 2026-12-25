@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,38 +20,14 @@ import (
 
 const recoveryTestSID = "conv-recovery"
 
-// recoveryBroker drains every frame the adapter writes, so a test can assert
-// both that a frame ARRIVES and — the half that matters here — that one does NOT.
-type recoveryBroker struct {
-	frames chan []byte
-}
-
 // newRecoveryAdapter builds an adapter wired to a broker pipe whose frames the
-// returned recoveryBroker reads, with a deterministic conversation id.
-func newRecoveryAdapter(t *testing.T) (*adapter, *recoveryBroker) {
+// returned PipeBroker reads, with a deterministic conversation id.
+func newRecoveryAdapter(t *testing.T) (*adapter, *adaptertest.PipeBroker) {
 	t.Helper()
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", recoveryTestSID)
 	t.Setenv("C3_AGY_CWD", t.TempDir())
 	a := newAdapter()
-
-	adapterSide, brokerSide := net.Pipe()
-	t.Cleanup(func() { _ = adapterSide.Close(); _ = brokerSide.Close() })
-	a.ConnMu.Lock()
-	a.Conn = ipc.NewConn(adapterSide)
-	a.ConnMu.Unlock()
-
-	b := &recoveryBroker{frames: make(chan []byte, 8)}
-	peer := ipc.NewConn(brokerSide)
-	go func() {
-		for {
-			raw, err := peer.ReadFrame()
-			if err != nil {
-				return
-			}
-			b.frames <- raw
-		}
-	}()
-	return a, b
+	return a, adaptertest.NewPipeBroker(t, &a.Session)
 }
 
 // recoverAndLeave asks for a recovery and gives up on it before the answer.
@@ -63,7 +38,7 @@ func recoverAndLeave(t *testing.T, stableID string, prepare func(*adapter)) *ada
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { a.fireRecover(ctx, stableID, "/work"); close(done) }()
-	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
+	if op, ok := broker.NextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("no recovery was asked for (op=%q ok=%v)", op, ok)
 	}
 	cancel()
@@ -71,108 +46,9 @@ func recoverAndLeave(t *testing.T, stableID string, prepare func(*adapter)) *ada
 	return a
 }
 
-// nextOp returns the op of the next frame, or ("", false) if none arrives in d.
-func (b *recoveryBroker) nextOp(t *testing.T, d time.Duration) (ipc.Op, bool) {
-	t.Helper()
-	select {
-	case raw := <-b.frames:
-		op, err := ipc.PeekOp(raw)
-		if err != nil {
-			t.Fatalf("unparseable frame %s: %v", raw, err)
-		}
-		return op, true
-	case <-time.After(d):
-		return "", false
-	}
-}
-
-// answerRecover feeds the broker's RecoverSessionResp back the way brokerReader
-// would, unblocking the in-flight fireRecover.
-func answerRecover(t *testing.T, a *adapter) {
-	t.Helper()
-	raw, err := json.Marshal(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Recovered: false})
-	if err != nil {
-		t.Fatalf("marshal recover resp: %v", err)
-	}
-	a.DispatchRecovered(raw)
-}
-
-// newRecoveryAttachReq builds the attach tool call.
-func newRecoveryAttachReq(t *testing.T, args map[string]any) *mcp.CallToolRequest {
-	t.Helper()
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatalf("marshal args: %v", err)
-	}
-	return &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "attach", Arguments: raw}}
-}
-
-// driveAttached answers the adapter's pending attach so toolAttach unwinds.
-func driveAttached(t *testing.T, a *adapter) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		a.PendingMu.Lock()
-		ch, ok := a.Pending["attached"]
-		if ok {
-			delete(a.Pending, "attached")
-			a.PendingMu.Unlock()
-			ch <- ipc.ToolResultMsg{Result: map[string]any{
-				"_attached": ipc.AttachedMsg{Op: ipc.OpAttached, OK: false, Err: "test"},
-			}}
-			return
-		}
-		a.PendingMu.Unlock()
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatal("pending['attached'] never registered")
-}
-
-// An attach must not be answered while this session is still finding out who it
-// is. The recovery may be about to silently re-claim this session's OWN topic;
-// an attach that overtakes it is answered by a broker that has not yet learned
-// the stable session id.
 func TestToolAttach_IsNotAnsweredBeforeThisSessionsIdentityIsSettled(t *testing.T) {
 	a, broker := newRecoveryAdapter(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// Drive the REAL startup path: trySessionRecover reads the conversation id
-	// and fires. The recovery reaches the broker but is NOT answered, so this
-	// session still does not know who it is.
-	a.trySessionRecover(ctx)
-	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
-		t.Fatalf("recovery never reached the broker (op=%q ok=%v), so this test cannot prove anything", op, ok)
-	}
-
-	// Build the request on the test goroutine — the helper can call t.Fatalf.
-	attachReq := newRecoveryAttachReq(t, map[string]any{"name": "some-topic"})
-	attachDone := make(chan struct{})
-	go func() {
-		defer close(attachDone)
-		_, _ = a.toolAttach(ctx, attachReq)
-	}()
-
-	if op, ok := broker.nextOp(t, 500*time.Millisecond); ok {
-		t.Fatalf("a %q frame reached the broker while the session recovery was still in flight: the attach was "+
-			"answered before this session knew its identity, so the broker answers it from no stable session id "+
-			"(the picker) while the recovery re-claims this session's own topic behind it", op)
-	}
-
-	answerRecover(t, a) // identity settled — the attach may go out now
-	op, ok := broker.nextOp(t, 5*time.Second)
-	if !ok {
-		t.Fatal("the attach never went out after identity settled — the identity gate is a deadlock, not an ordering")
-	}
-	if op != ipc.OpAttach {
-		t.Fatalf("frame op = %q, want %q", op, ipc.OpAttach)
-	}
-	driveAttached(t, a)
-	select {
-	case <-attachDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("toolAttach never returned after its response arrived")
-	}
+	adaptertest.RunAttachWaitsForIdentity(t, &a.Session, broker, a.trySessionRecover, a.toolAttach, nil)
 }
 
 // THE STUCK STATE. fireRecover can take the once-per-connection guard and then
@@ -206,11 +82,11 @@ func TestFireRecover_ASendThatNeverHappenedMustNotWedgeTheSession(t *testing.T) 
 	a.Conn = live
 	a.ConnMu.Unlock()
 	go a.fireRecover(ctx, recoveryTestSID, t.TempDir())
-	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
+	if op, ok := broker.NextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("the retry never reached the broker (op=%q ok=%v): this session can never be registered, so "+
 			"every attach from here on is answered with no identity", op, ok)
 	}
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 }
 
 // A recovery that fails must still ANSWER the identity question. "This session
@@ -242,34 +118,9 @@ func TestFireRecover_SettlesIdentityEvenWhenItCannotSend(t *testing.T) {
 	}
 }
 
-func unresolvedIdentityAdapter(t *testing.T) (*adapter, *recoveryBroker) {
-	t.Helper()
-	a, broker := newRecoveryAdapter(t)
-	a.RecoverStarted.Store(true)
-	a.CurrentEpoch().Asked.Store(true)
-	return a, broker
-}
-
 func TestToolAttach_BareIdentityTimeoutRefusesWithoutBrokerWrite(t *testing.T) {
-	a, broker := unresolvedIdentityAdapter(t)
-	a.RecoverTimeout = 16 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
-
-	result, err := a.toolAttach(ctx, newRecoveryAttachReq(t, map[string]any{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if op, ok := broker.nextOp(t, 100*time.Millisecond); ok {
-		t.Fatalf("a bare unsettled attach wrote a %q broker frame", op)
-	}
-	if !result.IsError || len(result.Content) == 0 {
-		t.Fatalf("bare unsettled attach did not return a retryable error: %+v", result)
-	}
-	text, ok := result.Content[0].(*mcp.TextContent)
-	if !ok || !strings.Contains(text.Text, "identity still resolving; retry attach") {
-		t.Fatalf("bare unsettled attach error did not name the remedy: %+v", result.Content)
-	}
+	a, broker := newRecoveryAdapter(t)
+	adaptertest.RunBareAttachTimeoutRefuses(t, &a.Session, broker, a.toolAttach)
 }
 
 func TestReconnectRecoveryRearmsIdentitySettlement(t *testing.T) {
@@ -370,21 +221,14 @@ func TestReconnectRecoveryCannotClaimBeforeHelloAck(t *testing.T) {
 	a.PublishConn(ipc.NewConn(adapterSide))
 	epoch := a.CurrentEpoch()
 
-	broker := &recoveryBroker{frames: make(chan []byte, 1)}
-	peer := ipc.NewConn(brokerSide)
-	go func() {
-		raw, err := peer.ReadFrame()
-		if err == nil {
-			broker.frames <- raw
-		}
-	}()
+	broker := adaptertest.NewPipeBrokerPeer(ipc.NewConn(brokerSide))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a.RecoverStarted.Store(true)
 	a.fireRecover(ctx, recoveryTestSID, t.TempDir())
 
-	if op, ok := broker.nextOp(t, 100*time.Millisecond); ok {
+	if op, ok := broker.NextOp(t, 100*time.Millisecond); ok {
 		t.Fatalf("reconnect recovery wrote %q before HelloAck", op)
 	}
 	if epoch.Asked.Load() {
@@ -398,10 +242,10 @@ func TestReconnectRecoveryCannotClaimBeforeHelloAck(t *testing.T) {
 
 	a.OpenConn(a.RawConn()) // models a validated HelloAck
 	go a.fireRecover(ctx, recoveryTestSID, t.TempDir())
-	if op, ok := broker.nextOp(t, time.Second); !ok || op != ipc.OpRecoverSession {
+	if op, ok := broker.NextOp(t, time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("post-Hello recovery did not register (op=%q ok=%v)", op, ok)
 	}
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 	select {
 	case <-epoch.Gate:
 	case <-time.After(time.Second):
@@ -428,17 +272,8 @@ func TestToolForwardCannotWriteBeforeHelloAck(t *testing.T) {
 		t.Fatalf("first frame = %q (err=%v), want Hello", op, err)
 	}
 
-	broker := &recoveryBroker{frames: make(chan []byte, 2)}
-	go func() {
-		for {
-			raw, err := peer.ReadFrame()
-			if err != nil {
-				return
-			}
-			broker.frames <- raw
-		}
-	}()
-	req := newRecoveryAttachReq(t, map[string]any{"text": "hello"})
+	broker := adaptertest.NewPipeBrokerPeer(peer)
+	req := adaptertest.ToolRequest(t, "reply", map[string]any{"text": "hello"})
 	preCtx, preCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer preCancel()
 	result, err := a.ForwardTool("reply")(preCtx, req)
@@ -448,7 +283,7 @@ func TestToolForwardCannotWriteBeforeHelloAck(t *testing.T) {
 	if !result.IsError {
 		t.Fatalf("pre-Hello tool call returned success: %+v", result)
 	}
-	if op, ok := broker.nextOp(t, 100*time.Millisecond); ok {
+	if op, ok := broker.NextOp(t, 100*time.Millisecond); ok {
 		t.Fatalf("ordinary tool wrote %q before HelloAck", op)
 	}
 
@@ -472,7 +307,7 @@ func TestToolForwardCannotWriteBeforeHelloAck(t *testing.T) {
 		defer close(callDone)
 		_, _ = a.ForwardTool("reply")(ctx, req)
 	}()
-	if op, ok := broker.nextOp(t, time.Second); !ok || op != ipc.OpToolCall {
+	if op, ok := broker.NextOp(t, time.Second); !ok || op != ipc.OpToolCall {
 		t.Fatalf("ordinary tool did not write after HelloAck (op=%q ok=%v)", op, ok)
 	}
 	cancel()
@@ -491,7 +326,7 @@ func TestDownloadAttachment_WaitsForIdentityToSettle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	a.trySessionRecover(ctx)
-	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
+	if op, ok := broker.NextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("recovery never reached the broker (op=%q ok=%v)", op, ok)
 	}
 
@@ -502,12 +337,12 @@ func TestDownloadAttachment_WaitsForIdentityToSettle(t *testing.T) {
 		defer close(done)
 		_, _ = download(ctx, req)
 	}()
-	if op, ok := broker.nextOp(t, 500*time.Millisecond); ok {
+	if op, ok := broker.NextOp(t, 500*time.Millisecond); ok {
 		t.Fatalf("a %q frame reached the broker while the recovery was still in flight", op)
 	}
 
-	answerRecover(t, a)
-	raw := <-broker.frames
+	adaptertest.AnswerRecover(t, &a.Session)
+	raw := <-broker.Frames
 	var call ipc.ToolCallReq
 	if err := json.Unmarshal(raw, &call); err != nil || call.Op != ipc.OpToolCall || call.Name != "download_attachment" {
 		t.Fatalf("frame after settling = %s (%v), want the download_attachment tool_call", raw, err)

@@ -98,21 +98,13 @@ func run(args []string, self string) error {
 		return err
 	}
 	cwd = effectiveLauncherCWD(args, cwd)
-	sharedRoot := os.Getenv("C3_CODEX_SHARED_ROOT")
-	topic := inferTopicName(cwd, sharedRoot)
-	if override, ok := os.LookupEnv("C3_ATTACH_NAME"); ok {
-		topic = override
-	}
-	if override, ok := os.LookupEnv("C3_CODEX_TOPIC"); ok {
-		topic = override
-	}
 
 	requestedWS := os.Getenv("C3_CODEX_APP_SERVER_WS")
 	if requestedWS == "" {
 		requestedWS = defaultWSURL
 	}
 	appServer, err := startAppServerTrackedWithSignals(
-		realCodex, adapterPath, requestedWS, cwd, topic, signals,
+		realCodex, adapterPath, requestedWS, cwd, signals,
 	)
 	if err != nil {
 		return err
@@ -122,7 +114,7 @@ func run(args []string, self string) error {
 
 	argv := []string{realCodex}
 	argv = append(argv, requiredFeatureArgs(args)...)
-	argv = append(argv, mcpConfigArgs(adapterPath, wsURL, cwd, topic)...)
+	argv = append(argv, mcpConfigArgs(adapterPath, wsURL, cwd)...)
 	argv = append(argv, "--remote", wsURL)
 	if !hasCWDArg(args) {
 		argv = append(argv, "-C", cwd)
@@ -130,9 +122,6 @@ func run(args []string, self string) error {
 	argv = append(argv, args...)
 	env := os.Environ()
 	env = append(env, "C3_CODEX_APP_SERVER_WS="+wsURL, "C3_CODEX_REMOTE_BRIDGE=1", "C3_CODEX_CWD="+cwd)
-	if topic != "" {
-		env = append(env, "C3_ATTACH_NAME="+topic)
-	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -231,40 +220,8 @@ func firstNonOption(args []string) string {
 	return ""
 }
 
-func inferTopicName(cwd, sharedRoot string) string {
-	cwdAbs, _ := filepath.Abs(cwd)
-	sharedAbs, _ := filepath.Abs(sharedRoot)
-	for dir := cwdAbs; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "CLAUDE.md")); err == nil {
-			if samePath(dir, sharedAbs) {
-				return ""
-			}
-			return filepath.Base(dir)
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-	}
-	if underPath(cwdAbs, sharedAbs) {
-		return ""
-	}
-	return filepath.Base(cwdAbs)
-}
-
-func samePath(a, b string) bool {
-	aa, _ := filepath.Abs(a)
-	bb, _ := filepath.Abs(b)
-	return aa == bb
-}
-
-func underPath(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func mcpConfigArgs(adapterPath, wsURL, cwd, topic string) []string {
-	args := []string{
+func mcpConfigArgs(adapterPath, wsURL, cwd string) []string {
+	return []string{
 		"-c", "mcp_servers.c3_codex.command=" + tomlString(adapterPath),
 		"-c", "mcp_servers.c3_codex.args=[]",
 		"-c", "mcp_servers.c3_codex.env.C3_CODEX_APP_SERVER_WS=" + tomlString(wsURL),
@@ -272,10 +229,6 @@ func mcpConfigArgs(adapterPath, wsURL, cwd, topic string) []string {
 		"-c", `mcp_servers.c3_codex.env.C3_CODEX_REMOTE_BRIDGE="1"`,
 		"-c", "mcp_servers.c3_codex.enabled=true",
 	}
-	if topic != "" {
-		args = append(args, "-c", "mcp_servers.c3_codex.env.C3_ATTACH_NAME="+tomlString(topic))
-	}
-	return args
 }
 
 func tomlString(s string) string {
@@ -385,17 +338,8 @@ func (h *appServerHandle) Stop() {
 	}
 }
 
-func ensureAppServer(realCodex, adapterPath, wsURL, cwd, topic string) error {
-	_, err := launchAppServer(realCodex, adapterPath, wsURL, cwd, topic)
-	return err
-}
-
-func launchAppServer(realCodex, adapterPath, wsURL, cwd, topic string) (*appServerHandle, error) {
-	return launchAppServerWithSignals(realCodex, adapterPath, wsURL, cwd, topic, nil)
-}
-
 func launchAppServerWithSignals(
-	realCodex, adapterPath, wsURL, cwd, topic string,
+	realCodex, adapterPath, wsURL, cwd string,
 	signals <-chan os.Signal,
 ) (*appServerHandle, error) {
 	select {
@@ -439,7 +383,7 @@ func launchAppServerWithSignals(
 	}
 	argv := []string{realCodex}
 	argv = append(argv, requiredFeatureArgs(nil)...)
-	argv = append(argv, mcpConfigArgs(adapterPath, wsURL, cwd, topic)...)
+	argv = append(argv, mcpConfigArgs(adapterPath, wsURL, cwd)...)
 	argv = append(argv, "app-server", "--listen", wsURL)
 	logFile, err := os.OpenFile(appServerLogPath(port), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil || logFile == nil {
@@ -499,7 +443,7 @@ func launchAppServerWithSignals(
 		default:
 		}
 		if tcpReachable(host, port, 500*time.Millisecond) {
-			writeAppServerMeta(wsURL, cwd, topic, adapterPath, cmd.Process.Pid)
+			writeAppServerMeta(wsURL, cwd, adapterPath, cmd.Process.Pid)
 			return &appServerHandle{URL: wsURL, PID: cmd.Process.Pid, done: exited}, nil
 		}
 		select {
@@ -531,25 +475,13 @@ func killAppServerProcessGroup(pid int) error {
 // by adopting the winner — and startAppServer is what retries it.
 var errAppServerLostPortRace = errors.New("app-server port lost to a concurrent launcher")
 
-// startAppServer picks a port and launches an app-server on it, retrying on a
-// fresh port when it loses a startup race. Each retry re-runs chooseAppServerURL,
-// which obtains another kernel-assigned port on the normal path (or walks past a
-// busy explicit override), so a retry never adopts the winner. Returns the URL
-// actually used, which is what the Codex TUI must be pointed at.
-func startAppServer(realCodex, adapterPath, requestedWS, cwd, topic string) (string, error) {
-	h, err := startAppServerTracked(realCodex, adapterPath, requestedWS, cwd, topic)
-	if err != nil {
-		return "", err
-	}
-	return h.URL, nil
-}
-
-func startAppServerTracked(realCodex, adapterPath, requestedWS, cwd, topic string) (*appServerHandle, error) {
-	return startAppServerTrackedWithSignals(realCodex, adapterPath, requestedWS, cwd, topic, nil)
-}
-
+// startAppServerTrackedWithSignals picks a port and launches an app-server on it,
+// retrying on a fresh port when it loses a startup race. Each retry re-runs
+// chooseAppServerURL, which obtains another kernel-assigned port on the normal
+// path (or walks past a busy explicit override), so a retry never adopts the
+// winner. Returns the handle whose URL is what the Codex TUI must be pointed at.
 func startAppServerTrackedWithSignals(
-	realCodex, adapterPath, requestedWS, cwd, topic string,
+	realCodex, adapterPath, requestedWS, cwd string,
 	signals <-chan os.Signal,
 ) (*appServerHandle, error) {
 	lock, err := acquireAppServerLaunchLock()
@@ -563,7 +495,7 @@ func startAppServerTrackedWithSignals(
 		wsURL := chooseAppServerURL(requestedWS)
 		var handle *appServerHandle
 		if handle, err = launchAppServerWithSignals(
-			realCodex, adapterPath, wsURL, cwd, topic, signals,
+			realCodex, adapterPath, wsURL, cwd, signals,
 		); err == nil {
 			return handle, nil
 		}
@@ -739,7 +671,7 @@ func appServerPortOwnerWithReader(wsURL string, readFile func(string) ([]byte, e
 	return fmt.Sprintf(" by a C3 app-server (pid %d)", meta.PID)
 }
 
-func writeAppServerMeta(wsURL, cwd, topic, adapterPath string, pid int) {
+func writeAppServerMeta(wsURL, cwd, adapterPath string, pid int) {
 	_, port, err := parseWSURL(wsURL)
 	if err != nil {
 		return
@@ -749,7 +681,6 @@ func writeAppServerMeta(wsURL, cwd, topic, adapterPath string, pid int) {
 		"pid":    pid,
 		"signature": map[string]string{
 			"cwd":     cwd,
-			"topic":   topic,
 			"adapter": adapterPath,
 		},
 	}

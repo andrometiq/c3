@@ -17,8 +17,8 @@ import (
 
 func TestInstallAgyIntoHome_WritesValidConfigPlugin(t *testing.T) {
 	home := t.TempDir()
-	if err := installAgyIntoHome(home); err != nil {
-		t.Fatalf("installAgyIntoHome err = %v", err)
+	if err := installAgyIntoHomeWithOptions(home, true); err != nil {
+		t.Fatalf("installAgyIntoHomeWithOptions err = %v", err)
 	}
 	dir := filepath.Join(home, ".gemini", "config", "plugins", "c3")
 

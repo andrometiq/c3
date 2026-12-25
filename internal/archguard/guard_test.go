@@ -311,8 +311,8 @@ var importers = map[string][]string{
 	// Only for tests, which this rule doesn't look at.
 	"internal/adaptercore/adaptertest": {},
 	"internal/queue":                   {"cmd/c3-broker", "internal/broker", "internal/adaptercore/adaptertest"},
-	"internal/channel/telegram":        {"cmd/c3-broker", "cmd/migrate-legacy"},
-	"internal/channel/web":             {"cmd/c3-broker"},
+	"internal/channel/telegram":        {"cmd/c3-broker", "cmd/migrate-legacy", "internal/adaptercore/adaptertest"},
+	"internal/channel/web":             {"cmd/c3-broker", "internal/adaptercore/adaptertest"},
 	// One host's code. The broker and the Telegram channel should not need it; no
 	// other channel or shared package may start to.
 	"internal/t3": {"cmd/c3-broker", "cmd/c3-t3-adapter", "internal/broker", "internal/channel/telegram"},

@@ -203,13 +203,14 @@ func TestToolCallSettlesTheThreadAndRecoversItsTopic(t *testing.T) {
 				ws = tc.server.start(t)
 			}
 			a, broker, ctx := recoverTestAdapter(t, ws)
+			epoch := a.prepareSessionRecoverForConn(ctx, a.CurrentConn())
 			go a.brokerReader(ctx)
 			if raw, ok := broker.next(t, 300*time.Millisecond); ok {
 				t.Fatalf("an identity was claimed before anything named the thread: %s", raw)
 			}
 			if tc.settled {
 				select {
-				case <-a.identityGate():
+				case <-epoch.gate:
 				case <-time.After(5 * time.Second):
 					t.Fatal("the startup question never ended")
 				}
@@ -260,9 +261,10 @@ func TestToolCallSettlesTheThreadAndRecoversItsTopic(t *testing.T) {
 // a second call doesn't overtake the recovery.
 func TestToolCallsWaitForTheRecoveryOrAreStopped(t *testing.T) {
 	a, broker, ctx := recoverTestAdapter(t, "")
+	epoch := a.prepareSessionRecoverForConn(ctx, a.CurrentConn())
 	go a.brokerReader(ctx)
 	select {
-	case <-a.identityGate():
+	case <-epoch.gate:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the startup question never ended")
 	}

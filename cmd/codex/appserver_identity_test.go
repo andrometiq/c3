@@ -80,7 +80,7 @@ func deadPID(t *testing.T) int {
 
 // seedMeta writes an app-server record for port as if a launcher had started
 // one, and removes it when the test ends.
-func seedMeta(t *testing.T, port int, cwd, topic, adapter string, pid int) string {
+func seedMeta(t *testing.T, port int, cwd, adapter string, pid int) string {
 	t.Helper()
 	wsURL := "ws://127.0.0.1:" + strconv.Itoa(port)
 	data, _ := json.MarshalIndent(map[string]any{
@@ -88,7 +88,6 @@ func seedMeta(t *testing.T, port int, cwd, topic, adapter string, pid int) strin
 		"pid":    pid,
 		"signature": map[string]string{
 			"cwd":     cwd,
-			"topic":   topic,
 			"adapter": adapter,
 		},
 	}, "", "  ")
@@ -101,26 +100,24 @@ func seedMeta(t *testing.T, port int, cwd, topic, adapter string, pid int) strin
 }
 
 // THE REGRESSION TEST for the class. A second launch whose recorded signature
-// matches this one EXACTLY — same cwd, same non-empty topic, same adapter, and a
+// matches this one EXACTLY — same cwd, same adapter, and a
 // process that really is alive — must still not be adopted.
 //
 // This is the case the first fix let through: two Codex sessions launched from
-// any subdirectory of a project both infer that project's name, so every field
-// is equal and the liveness check passes. Equal descriptions are not proof of
-// one session.
+// the same project directory match field for field and the liveness check
+// passes. Equal descriptions are not proof of one session.
 func TestEnsureAppServer_SameSignatureIsStillNotMe(t *testing.T) {
 	const (
 		cwd     = "/home/example/workspace/proj/internal"
-		topic   = "proj"
 		adapter = "/usr/local/bin/c3-codex-adapter"
 	)
 	port, closeFn := listeningPort(t)
 	defer closeFn()
 	// os.Getpid() is unambiguously alive, so liveness cannot be what refuses
 	// here — only the never-adopt rule can.
-	wsURL := seedMeta(t, port, cwd, topic, adapter, os.Getpid())
+	wsURL := seedMeta(t, port, cwd, adapter, os.Getpid())
 
-	err := ensureAppServer("/usr/bin/codex", adapter, wsURL, cwd, topic)
+	_, err := launchAppServerWithSignals("/usr/bin/codex", adapter, wsURL, cwd, nil)
 	if err == nil {
 		t.Fatal("a second launch adopted a running app-server whose signature merely MATCHED its own. " +
 			"Two sessions launched the same way always match, so this is the 2026-07-26 incident again, " +
@@ -140,9 +137,9 @@ func TestEnsureAppServer_RefusalNamesTheHolderAndTheWayOut(t *testing.T) {
 	)
 	port, closeFn := listeningPort(t)
 	defer closeFn()
-	wsURL := seedMeta(t, port, cwd, "proj", adapter, os.Getpid())
+	wsURL := seedMeta(t, port, cwd, adapter, os.Getpid())
 
-	err := ensureAppServer("/usr/bin/codex", adapter, wsURL, cwd, "proj")
+	_, err := launchAppServerWithSignals("/usr/bin/codex", adapter, wsURL, cwd, nil)
 	if err == nil {
 		t.Fatal("expected a refusal on a busy port")
 	}
@@ -166,7 +163,7 @@ func TestEnsureAppServer_ForeignProcessOnPortIsRefused(t *testing.T) {
 	wsURL := "ws://127.0.0.1:" + strconv.Itoa(port)
 	// Deliberately no seedMeta: nothing on disk describes this listener.
 
-	err := ensureAppServer("/usr/bin/codex", "/usr/local/bin/c3-codex-adapter", wsURL, "/tmp/x", "x")
+	_, err := launchAppServerWithSignals("/usr/bin/codex", "/usr/local/bin/c3-codex-adapter", wsURL, "/tmp/x", nil)
 	if err == nil {
 		t.Fatal("an unidentified process holding the port was adopted as this session's app-server")
 	}
@@ -181,7 +178,7 @@ func TestChooseAppServerURL_BusyPortAlwaysMovesOn(t *testing.T) {
 	occupied, closeFn := listeningPort(t)
 	defer closeFn()
 	requested := "ws://127.0.0.1:" + strconv.Itoa(occupied)
-	seedMeta(t, occupied, "/home/example/workspace/proj", "proj",
+	seedMeta(t, occupied, "/home/example/workspace/proj",
 		"/usr/local/bin/c3-codex-adapter", os.Getpid())
 
 	got := chooseAppServerURL(requested)
@@ -220,8 +217,8 @@ func TestAppServerMeta_IsPerPortAndNamesItsOwnHolder(t *testing.T) {
 			appServerMetaPath(portA))
 	}
 
-	wsA := seedMeta(t, portA, "/home/example/workspace/a", "a", adapter, os.Getpid())
-	wsB := seedMeta(t, portB, "/home/example/workspace/b", "b", adapter, deadPID(t))
+	wsA := seedMeta(t, portA, "/home/example/workspace/a", adapter, os.Getpid())
+	wsB := seedMeta(t, portB, "/home/example/workspace/b", adapter, deadPID(t))
 
 	ownerA := appServerPortOwner(wsA)
 	if !strings.Contains(ownerA, "/home/example/workspace/a") ||

@@ -174,7 +174,7 @@ func TestRunShutdown_WedgedPermissionSettlement(t *testing.T) {
 	b.BeginControlledRestart()
 	finished := make(chan struct{})
 	start := time.Now()
-	clean := runShutdown(func() { shutdownControlledBroker(b, func() { c.Close(); <-handled }); close(finished) }, 50*time.Millisecond)
+	clean := runShutdown(func() { b.DrainRequests(); c.Close(); <-handled; b.Shutdown(); close(finished) }, 50*time.Millisecond)
 	close(block)
 	if clean || time.Since(start) > time.Second {
 		t.Fatal("wedged settlement bypassed the watchdog exit decision")

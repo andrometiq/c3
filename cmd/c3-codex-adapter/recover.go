@@ -7,11 +7,11 @@ package main
 // itself was last attached to. Codex could not, because it had no stable
 // identity to send: its adapter's whole environment is
 // {C3_CODEX_APP_SERVER_WS, C3_CODEX_CWD, C3_CODEX_REMOTE_BRIDGE} and none of
-// those names a conversation. The launcher's cwd-inferred C3_ATTACH_NAME is NOT
-// that identity and must never become it — it is a DESCRIPTION of how a session
-// was started, so two sessions launched alike share it forever, which is exactly
-// the mis-bind the 2026-07-10 redesign deleted (a cwd guess once bound the wrong
-// topic and drained its queue).
+// those names a conversation. A cwd-inferred topic is NOT an identity and must
+// never become one — it is a DESCRIPTION of how a session was started, so two
+// sessions launched alike share it forever, which is exactly the mis-bind the
+// 2026-07-10 redesign deleted (a cwd guess once bound the wrong topic and
+// drained its queue).
 //
 // The identity used here is Codex's own: the THREAD id. It is a UUIDv7 that
 // names the rollout file the conversation lives in, so it survives `codex
@@ -208,9 +208,8 @@ func codexNamesThreadAdapters(userAgent any) bool {
 // loadedThreadIDs reads the identity candidates out of a `thread/loaded/list`
 // response, accepting ONLY entries the app-server actually named as a string.
 //
-// Deliberately NOT forwarder.go's stringSlice, whose fmt.Sprint renders whatever
-// it is handed: a JSON null becomes the literal id "<nil>" and an object becomes
-// "map[]". Those are non-empty, so neither this file's empty-id guard nor the
+// Deliberately NOT fmt.Sprint on arbitrary JSON values: a JSON null becomes the
+// literal id "<nil>" and an object becomes "map[]". Those are non-empty, so neither this file's empty-id guard nor the
 // broker's (internal/broker/handler.go — an empty stable id records nothing)
 // rejects them, and they are the SAME string in every session that hits the same
 // malformed entry. That turns "I could not read this thread's id" into an
@@ -332,15 +331,6 @@ func (a *adapter) ensureSessionRecoverForConn(ctx context.Context, conn *ipc.Con
 	epoch.started = true
 	a.rcmu.Unlock()
 	go a.startSessionRecover(epoch)
-}
-
-// recoverStarted reports whether the current prepared epoch has been kicked off.
-// Production attach gating starts at preparation; this narrower predicate is
-// retained for tests that need to synchronize with the recovery goroutine.
-func (a *adapter) recoverStarted() bool {
-	a.rcmu.Lock()
-	defer a.rcmu.Unlock()
-	return a.recoverEpoch != nil && a.recoverEpoch.started
 }
 
 // startSessionRecover resolves this session's identity and, if it can, asks the
@@ -488,18 +478,6 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 	}
 }
 
-func (a *adapter) identityGate() chan struct{} {
-	a.rcmu.Lock()
-	defer a.rcmu.Unlock()
-	if a.recoverEpoch == nil {
-		epochCtx, cancel := context.WithCancel(context.Background())
-		a.recoverEpoch = &sessionRecoverEpoch{
-			gate: make(chan struct{}), ctx: epochCtx, cancel: cancel,
-		}
-	}
-	return a.recoverEpoch.gate
-}
-
 func (a *adapter) currentSessionRecoverEpoch() *sessionRecoverEpoch {
 	a.rcmu.Lock()
 	defer a.rcmu.Unlock()
@@ -510,22 +488,6 @@ func (a *adapter) currentSessionRecoverSnapshot() (*sessionRecoverEpoch, *ipc.Co
 	a.rcmu.Lock()
 	defer a.rcmu.Unlock()
 	return a.recoverEpoch, a.CurrentConn()
-}
-
-// markIdentitySettled releases anything waiting on the current broker
-// connection's recovery registration.
-func (a *adapter) markIdentitySettled() {
-	a.rcmu.Lock()
-	epoch := a.recoverEpoch
-	if epoch == nil {
-		epochCtx, cancel := context.WithCancel(context.Background())
-		epoch = &sessionRecoverEpoch{
-			gate: make(chan struct{}), ctx: epochCtx, cancel: cancel,
-		}
-		a.recoverEpoch = epoch
-	}
-	a.rcmu.Unlock()
-	epoch.settle()
 }
 
 // awaitIdentitySettled blocks until this session's identity question has been

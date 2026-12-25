@@ -10,6 +10,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/hostid"
+	"github.com/Andrometiq/c3/internal/ipc"
 )
 
 func setCursorAncestorCommandLines(t *testing.T, commandLines [][]string) {
@@ -19,21 +20,21 @@ func setCursorAncestorCommandLines(t *testing.T, commandLines [][]string) {
 	t.Cleanup(func() { cursorAncestorCommandLines = previous })
 }
 
-func callAttachAndAnswer(t *testing.T, a *adapter, broker *recoveryBroker) {
+func callAttachAndAnswer(t *testing.T, a *adapter, broker *adaptertest.PipeBroker) {
 	t.Helper()
 	t.Setenv("CURSOR_CONVERSATION_ID", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	request := newRecoveryAttachReq(t, map[string]any{"name": "review-topic"})
+	request := adaptertest.ToolRequest(t, "attach", map[string]any{"name": "review-topic"})
 	go func() {
 		_, err := a.toolAttach(ctx, request)
 		done <- err
 	}()
-	if op, ok := broker.nextOp(t, time.Second); !ok || op != "attach" {
+	if op, ok := broker.NextOp(t, time.Second); !ok || op != "attach" {
 		t.Fatalf("attach did not proceed (op=%q ok=%v)", op, ok)
 	}
-	driveAttached(t, a)
+	adaptertest.DrivePendingAttached(t, &a.Session, ipc.AttachedMsg{Op: ipc.OpAttached, OK: false, Err: "test"}, nil)
 	select {
 	case err := <-done:
 		if err != nil {
@@ -83,7 +84,7 @@ func TestToolAttachRefusesHeadlessCursorRunWithoutBrokerFrame(t *testing.T) {
 	a, broker := newRecoveryAdapter(t)
 	t.Setenv("CURSOR_CONVERSATION_ID", "")
 
-	result, err := a.toolAttach(context.Background(), newRecoveryAttachReq(t, map[string]any{
+	result, err := a.toolAttach(context.Background(), adaptertest.ToolRequest(t, "attach", map[string]any{
 		"expr":     "create review-topic",
 		"name":     "review-topic",
 		"topic_id": float64(17),
@@ -97,11 +98,11 @@ func TestToolAttachRefusesHeadlessCursorRunWithoutBrokerFrame(t *testing.T) {
 	if !result.IsError {
 		t.Fatalf("headless attach result IsError=false: %+v", result)
 	}
-	text := textBlocks(t, result)
+	text := adaptertest.TextBlocks(t, result)
 	if len(text) != 1 || text[0] != headlessAttachDisabledMessage {
 		t.Fatalf("headless attach text = %#v, want exact %q", text, headlessAttachDisabledMessage)
 	}
-	if op, ok := broker.nextOp(t, 150*time.Millisecond); ok {
+	if op, ok := broker.NextOp(t, 150*time.Millisecond); ok {
 		t.Fatalf("headless attach wrote broker frame %q", op)
 	}
 	logText := strings.TrimSpace(sink.String())
@@ -158,7 +159,7 @@ func TestRecoverAutoAttachSkippedForHeadlessCursorRun(t *testing.T) {
 
 	a.trySessionRecover(context.Background())
 	sink.WaitFor(t, "recover-session: "+headlessAttachDisabledMessage)
-	if op, ok := broker.nextOp(t, 150*time.Millisecond); ok {
+	if op, ok := broker.NextOp(t, 150*time.Millisecond); ok {
 		t.Fatalf("headless recovery wrote broker frame %q", op)
 	}
 	select {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -73,7 +74,7 @@ func TestForeignPeerInsideSameAgyCannotHijackIdentityOrPush(t *testing.T) {
 	if !ok || sid != "conv-owner" {
 		t.Fatalf("initial recover = (%q, %v), want conv-owner", sid, ok)
 	}
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 	topic := int64(7001)
 	route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "owner-topic"}
 	a.SetRouteState([]ipc.RouteRef{route}, &route)
@@ -185,12 +186,12 @@ func TestMCPMiddlewareRefusesForeignPeerToolCallAndAllowsOwnerSubagent(t *testin
 	if !foreignRes.IsError {
 		t.Fatalf("foreign peer tool call must return IsError=true, got %+v", foreignRes)
 	}
-	if got := strings.Join(textBlocks(t, foreignRes), "\n"); !strings.Contains(got, "refused") || !strings.Contains(got, "conv-peer") {
+	if got := strings.Join(adaptertest.TextBlocks(t, foreignRes), "\n"); !strings.Contains(got, "refused") || !strings.Contains(got, "conv-peer") {
 		t.Fatalf("foreign refusal text = %q, want clear refusal naming conv-peer", got)
 	}
 	// Neither OpRecoverSession nor OpToolCall should have reached the broker.
 	select {
-	case raw := <-b.frames:
+	case raw := <-b.Frames:
 		t.Fatalf("foreign peer tool call sent frame to broker: %s", raw)
 	case <-time.After(120 * time.Millisecond):
 	}
@@ -213,7 +214,7 @@ func TestMCPMiddlewareRefusesForeignPeerToolCallAndAllowsOwnerSubagent(t *testin
 		})
 	}()
 	select {
-	case raw := <-b.frames:
+	case raw := <-b.Frames:
 		if op, _ := ipc.PeekOp(raw); op != ipc.OpListTopics {
 			t.Fatalf("subagent call sent op %q, want %q", op, ipc.OpListTopics)
 		}

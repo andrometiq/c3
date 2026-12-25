@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -308,6 +309,12 @@ func TestResolveCodexThreadID_ABlankOperatorPinIsNotAnIdentity(t *testing.T) {
 // stay quiet rather than invent an id — and, critically, must still settle the
 // identity question so `attach` is not blocked behind a resolution that will
 // never come.
+func recoverStarted(a *adapter) bool {
+	a.rcmu.Lock()
+	defer a.rcmu.Unlock()
+	return a.recoverEpoch != nil && a.recoverEpoch.started
+}
+
 func TestSessionRecover_WithoutAnAppServerStaysQuietAndStillSettles(t *testing.T) {
 	a, broker, ctx := recoverTestAdapter(t, "")
 	t.Setenv("C3_CODEX_APP_SERVER_WS", "")
@@ -315,13 +322,13 @@ func TestSessionRecover_WithoutAnAppServerStaysQuietAndStillSettles(t *testing.T
 	go a.brokerReader(ctx)
 
 	deadline := time.Now().Add(2 * time.Second)
-	for !a.recoverStarted() && time.Now().Before(deadline) {
+	for !recoverStarted(a) && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if !a.recoverStarted() {
+	if !recoverStarted(a) {
 		t.Fatal("brokerReader never started session recovery")
 	}
-	gate := a.identityGate()
+	gate := a.currentSessionRecoverEpoch().gate
 	if raw, ok := broker.next(t, 1*time.Second); ok {
 		t.Fatalf("an adapter with no app-server still asserted an identity (%s)", raw)
 	}
@@ -397,17 +404,17 @@ func TestToolAttach_WaitsUntilThisSessionsIdentityIsSettled(t *testing.T) {
 	go a.brokerReader(ctx)
 	// Let brokerReader start the (now-blocked) resolution before the attach.
 	deadline := time.Now().Add(2 * time.Second)
-	for !a.recoverStarted() && time.Now().Before(deadline) {
+	for !recoverStarted(a) && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if !a.recoverStarted() {
+	if !recoverStarted(a) {
 		t.Fatal("brokerReader never started session recovery")
 	}
 
 	attachDone := make(chan struct{})
 	go func() {
 		defer close(attachDone)
-		_, _ = a.toolAttach(ctx, newAttachReq(t, map[string]any{"name": "other-topic"}))
+		_, _ = a.toolAttach(ctx, adaptertest.ToolRequest(t, "attach", map[string]any{"name": "other-topic"}))
 	}()
 
 	if raw, ok := broker.next(t, 500*time.Millisecond); ok {
@@ -458,7 +465,7 @@ func TestToolAttach_CanceledIdentityWaitWritesNoAttach(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := a.toolAttach(ctx, newAttachReq(t, map[string]any{"name": "other-topic"}))
+	result, err := a.toolAttach(ctx, adaptertest.ToolRequest(t, "attach", map[string]any{"name": "other-topic"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +485,7 @@ func TestToolAttach_BareIdentityTimeoutRefusesWithoutBrokerWrite(t *testing.T) {
 	a, broker, _ := unresolvedRecoverTestAdapter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	result, err := a.toolAttach(ctx, newAttachReq(t, map[string]any{}))
+	result, err := a.toolAttach(ctx, adaptertest.ToolRequest(t, "attach", map[string]any{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,14 +509,14 @@ func TestToolAttach_ExplicitTargetWaitsPastBareBudgetUntilIdentitySettles(t *tes
 	a, broker, ctx := unresolvedRecoverTestAdapter(t)
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() {
-		result, _ := a.toolAttach(ctx, newAttachReq(t, map[string]any{"name": "other-topic"}))
+		result, _ := a.toolAttach(ctx, adaptertest.ToolRequest(t, "attach", map[string]any{"name": "other-topic"}))
 		done <- result
 	}()
 
 	if raw, ok := broker.next(t, 100*time.Millisecond); ok {
 		t.Fatalf("an explicit attach overtook unsettled identity after the bare budget: %s", raw)
 	}
-	a.markIdentitySettled()
+	a.currentSessionRecoverEpoch().settle()
 	raw, ok := broker.next(t, 2*time.Second)
 	if !ok || frameOp(t, raw) != ipc.OpAttach {
 		t.Fatalf("explicit attach was not released after identity settled: %s", raw)
@@ -613,23 +620,27 @@ func TestRenderCodexRecoverNotice_NamesTheTopicAndTheHeldBacklog(t *testing.T) {
 
 func TestReconnectRecoveryRearmsIdentitySettlement(t *testing.T) {
 	a := newAdapter()
-	old := a.identityGate()
-	a.markIdentitySettled()
+	old1, old2 := net.Pipe()
+	defer old1.Close()
+	defer old2.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	oldEpoch := a.prepareSessionRecoverForConn(ctx, ipc.NewConn(old1))
+	oldEpoch.settle()
+	old := oldEpoch.gate
 	a.tidmu.Lock()
 	a.threadID = "thread-reconnect"
 	a.tidmu.Unlock()
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	requestSeen := make(chan struct{})
 	go func() {
 		_, _ = ipc.NewConn(c2).ReadFrame()
 		close(requestSeen)
 	}()
 	a.ensureSessionRecoverForConn(ctx, ipc.NewConn(c1))
-	current := a.identityGate()
+	current := a.currentSessionRecoverEpoch().gate
 	if old == current {
 		t.Fatal("reconnect recovery reused the permanently closed identity gate")
 	}
@@ -781,7 +792,7 @@ func TestPreparedConnectionBlocksAttachBeforeRecoveryStarts(t *testing.T) {
 	epoch := a.prepareSessionRecoverForConn(ctx, conn)
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() {
-		result, _ := a.toolAttach(ctx, newAttachReq(t, map[string]any{"name": "other-topic"}))
+		result, _ := a.toolAttach(ctx, adaptertest.ToolRequest(t, "attach", map[string]any{"name": "other-topic"}))
 		done <- result
 	}()
 

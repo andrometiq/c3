@@ -44,16 +44,7 @@ func TestToolsAnswerWordForWord(t *testing.T) {
 // startSession connects an adapter as run does.
 func startSession(t *testing.T) func(ctx context.Context) (*mcp.Server, *adaptercore.Session) {
 	a := sessionAdapter(t)
-	return func(ctx context.Context) (*mcp.Server, *adaptercore.Session) {
-		if err := a.Connect(); err != nil {
-			t.Fatal(err)
-		}
-		if err := a.hello(); err != nil {
-			t.Fatal(err)
-		}
-		go a.brokerReader(ctx)
-		return a.buildMCPServer(), &a.Session
-	}
+	return adaptertest.StartSession(t, &a.Session, a.hello, a.brokerReader, a.buildMCPServer)
 }
 
 func TestBrokerRestartKeepsRoutesAndMessages(t *testing.T) {

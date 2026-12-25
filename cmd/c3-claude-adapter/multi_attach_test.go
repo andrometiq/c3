@@ -4,88 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func multiRouteToolRequest(t *testing.T, name string, args map[string]any) *mcp.CallToolRequest {
-	t.Helper()
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: raw}}
-}
-
-func multiRouteResultText(t *testing.T, result *mcp.CallToolResult) string {
-	t.Helper()
-	if result == nil || len(result.Content) == 0 {
-		t.Fatalf("empty tool result: %+v", result)
-	}
-	text, ok := result.Content[0].(*mcp.TextContent)
-	if !ok {
-		t.Fatalf("tool content type=%T, want *mcp.TextContent", result.Content[0])
-	}
-	return text.Text
-}
-
 func TestMultiRouteToolSchemas(t *testing.T) {
 	isolateAdapterTest(t)
-	a := newAdapter()
-	srv := a.buildMCPServer()
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	go func() { _ = srv.Run(ctx, serverTransport) }()
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
-	session, err := client.Connect(ctx, clientTransport, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
-	list, err := session.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	schemas := map[string]string{}
-	descriptions := map[string]string{}
-	for _, tool := range list.Tools {
-		raw, err := json.Marshal(tool.InputSchema)
-		if err != nil {
-			t.Fatal(err)
-		}
-		schemas[tool.Name] = string(raw)
-		descriptions[tool.Name] = tool.Description
-	}
-	if _, ok := schemas["output"]; !ok {
-		t.Fatal("tools/list missing output")
-	}
-	for tool, property := range map[string]string{
-		"attach": "add", "detach": "target", "output": "target",
-		"reply": "channel", "react": "channel", "edit_message": "channel",
-		"fetch_queue": "channel",
-	} {
-		schema, ok := schemas[tool]
-		if !ok {
-			t.Errorf("tools/list missing %s", tool)
-			continue
-		}
-		if !strings.Contains(schema, "\""+property+"\"") {
-			t.Errorf("%s schema missing %q: %s", tool, property, schema)
-		}
-	}
-	if !strings.Contains(descriptions["reply"], "whenever it makes the reply easier to read") {
-		t.Errorf("reply description lost formatting nudge: %q", descriptions["reply"])
-	}
-	if _, ok := schemas["send_typing"]; ok {
-		t.Fatal("send_typing must remain absent")
-	}
+	adaptertest.RunMultiRouteToolSchemas(t, newAdapter().buildMCPServer())
 }
 
 func TestOutputToolBrokerErrorFailsPendingWait(t *testing.T) {
@@ -114,7 +44,7 @@ func TestOutputToolBrokerErrorFailsPendingWait(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		result, err := a.OutputTool()(context.Background(), multiRouteToolRequest(t, "output", map[string]any{"target": "telegram"}))
+		result, err := a.OutputTool()(context.Background(), adaptertest.ToolRequest(t, "output", map[string]any{"target": "telegram"}))
 		done <- outcome{result: result, err: err}
 	}()
 	if _, err := peer.ReadFrame(); err != nil {
@@ -130,7 +60,7 @@ func TestOutputToolBrokerErrorFailsPendingWait(t *testing.T) {
 		if got.err != nil || got.result == nil || !got.result.IsError {
 			t.Fatalf("output OpError result=%+v err=%v", got.result, got.err)
 		}
-		if text := multiRouteResultText(t, got.result); text != brokerErr {
+		if text := adaptertest.ResultText(t, got.result); text != brokerErr {
 			t.Fatalf("output OpError text=%q, want %q", text, brokerErr)
 		}
 	case <-time.After(time.Second):
@@ -169,11 +99,11 @@ func TestOutputToolSilentBrokerTimesOut(t *testing.T) {
 	}()
 
 	started := time.Now()
-	result, err := a.OutputTool()(context.Background(), multiRouteToolRequest(t, "output", map[string]any{"target": "telegram"}))
+	result, err := a.OutputTool()(context.Background(), adaptertest.ToolRequest(t, "output", map[string]any{"target": "telegram"}))
 	if err != nil || result == nil || !result.IsError {
 		t.Fatalf("silent-broker output result=%+v err=%v", result, err)
 	}
-	if text := multiRouteResultText(t, result); text != mcptools.ErrRouteResultTimeout.Error() {
+	if text := adaptertest.ResultText(t, result); text != mcptools.ErrRouteResultTimeout.Error() {
 		t.Fatalf("silent-broker output text=%q, want %q", text, mcptools.ErrRouteResultTimeout.Error())
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
@@ -206,7 +136,7 @@ func TestFetchQueueChannelSelectorIsForwarded(t *testing.T) {
 	peer := ipc.NewConn(right)
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() {
-		result, _ := a.toolFetchQueue(context.Background(), multiRouteToolRequest(t, "fetch_queue", map[string]any{
+		result, _ := a.toolFetchQueue(context.Background(), adaptertest.ToolRequest(t, "fetch_queue", map[string]any{
 			"channel": "web", "ack": false,
 		}))
 		done <- result

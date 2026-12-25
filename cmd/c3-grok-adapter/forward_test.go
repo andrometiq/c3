@@ -21,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -271,37 +272,6 @@ func startAckReader(c *ipc.Conn) <-chan ipc.InboundDeliveredMsg {
 	return ch
 }
 
-// readDeliveredAck reads one frame off the broker-side conn within a deadline
-// and returns the parsed InboundDeliveredMsg + whether a frame arrived. A
-// nil/closed read or timeout means "no ack was sent". Mirrors the codex
-// adapter's helper of the same name. Safe only when it is the LAST read a test
-// performs on the conn (see startAckReader for the mixed case).
-func readDeliveredAck(t *testing.T, c *ipc.Conn, within time.Duration) (ipc.InboundDeliveredMsg, bool) {
-	t.Helper()
-	type res struct {
-		raw []byte
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		raw, err := c.ReadFrame()
-		ch <- res{raw, err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return ipc.InboundDeliveredMsg{}, false
-		}
-		var m ipc.InboundDeliveredMsg
-		if err := json.Unmarshal(r.raw, &m); err != nil {
-			t.Fatalf("unmarshal delivered ack: %v", err)
-		}
-		return m, true
-	case <-time.After(within):
-		return ipc.InboundDeliveredMsg{}, false
-	}
-}
-
 func inboundRaw(t *testing.T, msg ipc.InboundMsg) []byte {
 	t.Helper()
 	raw, err := json.Marshal(msg)
@@ -335,7 +305,7 @@ func TestGrokForward_InjectSuccess_AcksCovered(t *testing.T) {
 		Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: 7, Text: "hi from phone"},
 	}))
 
-	ack, got := readDeliveredAck(t, peer, 3*time.Second)
+	ack, got := adaptertest.ReadDeliveredAck(t, peer, 3*time.Second)
 	if !got {
 		t.Fatal("a successful live inject must send an OpInboundDelivered ack so the broker consumes the queued copy")
 	}
@@ -389,7 +359,7 @@ func TestGrokForward_ZeroCovered_NoAck(t *testing.T) {
 	}))
 
 	waitServed(t, l, 3*time.Second) // delivered live — absence of ack below isn't slowness
-	if ack, got := readDeliveredAck(t, peer, 500*time.Millisecond); got {
+	if ack, got := adaptertest.ReadDeliveredAck(t, peer, 500*time.Millisecond); got {
 		t.Fatalf("zero-covered push must not ack (got %+v): a bumped Count=1 would over-consume real backlog", ack)
 	}
 }
@@ -407,7 +377,7 @@ func TestGrokForward_AcksWhatIsShownAfterAFailedInject(t *testing.T) {
 			Inbound: c3types.Inbound{Channel: "telegram", ChatID: -100, MessageID: int64(id + 1), Text: text},
 		}))
 	}
-	if ack, got := readDeliveredAck(t, peer, 5*time.Second); !got || !ack.OK || ack.UpdateID != 2 || ack.Count != 1 {
+	if ack, got := adaptertest.ReadDeliveredAck(t, peer, 5*time.Second); !got || !ack.OK || ack.UpdateID != 2 || ack.Count != 1 {
 		t.Fatalf("first ack = %+v (%v), want one for the newer message and none for the older", ack, got)
 	}
 	if !a.recoveryNoticeSent.Load() {
@@ -443,7 +413,7 @@ func TestGrokForward_EventInbound_RendersEventContent(t *testing.T) {
 	if !strings.Contains(text, `@maintainer pressed a button (data="approve") on message 42`) {
 		t.Fatalf("event content missing actor/data/message: %q", text)
 	}
-	if ack, got := readDeliveredAck(t, peer, 500*time.Millisecond); got {
+	if ack, got := adaptertest.ReadDeliveredAck(t, peer, 500*time.Millisecond); got {
 		t.Fatalf("events cover zero stored lines and must never ack a consume, got %+v", ack)
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"testing"
@@ -49,9 +50,9 @@ func TestAskToolReturnsControlledRestartError(t *testing.T) {
 	select {
 	case res := <-resultCh:
 		if !res.IsError {
-			t.Fatalf("unexpected tool error: %q", resultText(t, res))
+			t.Fatalf("unexpected tool error: %q", adaptertest.ResultText(t, res))
 		}
-		if got := resultText(t, res); got != "ask: C3 is restarting; this request was cancelled — ask again." {
+		if got := adaptertest.ResultText(t, res); got != "ask: C3 is restarting; this request was cancelled — ask again." {
 			t.Fatalf("unexpected cancellation result: %q", got)
 		}
 	case <-time.After(2 * time.Second):

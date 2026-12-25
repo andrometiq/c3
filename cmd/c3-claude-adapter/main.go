@@ -1782,12 +1782,6 @@ func (a *adapter) identityEpochUnbound() bool {
 	}
 }
 
-func (a *adapter) identityReconnectPending() bool {
-	a.idmu.Lock()
-	defer a.idmu.Unlock()
-	return a.identityReconnect
-}
-
 func (a *adapter) activateIdentityReconnect() {
 	a.idmu.Lock()
 	a.identityReconnect = false
@@ -1820,43 +1814,22 @@ func (a *adapter) identityEpoch() uint64 {
 	return a.idEpoch
 }
 
-// reopenIdentity starts a new unsettled epoch for an in-app conversation
-// switch. Closing the superseded gate wakes old waiters so they can chase the
+// reopenIdentityForSwitch atomically starts a new unsettled epoch for an in-app
+// conversation switch, refusing to replace an epoch prepared by broker
+// reconnect. Closing the superseded gate wakes old waiters so they chase the
 // replacement instead of hanging on an epoch nobody will finish.
-func (a *adapter) reopenIdentity() uint64 {
-	a.idmu.Lock()
-	defer a.idmu.Unlock()
-	return a.reopenIdentityLocked()
-}
-
-// reopenIdentityForSwitch atomically refuses to replace an epoch prepared by
-// broker reconnect. The caller's earlier reconnect check is only advisory: a
-// reconnect can start while the switch goroutine waits for recoverMu.
 func (a *adapter) reopenIdentityForSwitch() (uint64, bool) {
 	a.idmu.Lock()
 	defer a.idmu.Unlock()
 	if a.identityReconnect {
 		return a.idEpoch, false
 	}
-	return a.reopenIdentityLocked(), true
-}
-
-func (a *adapter) reopenIdentityLocked() uint64 {
 	a.closeIdentityGateLocked()
 	a.idEpoch++
 	a.identitySettled = make(chan struct{})
 	a.identityConn = nil
 	a.identityReconnect = false
-	return a.idEpoch
-}
-
-// markIdentitySettled answers the CURRENT identity epoch. Idempotent within the
-// epoch; a later switch swaps in a fresh channel before its recovery starts.
-func (a *adapter) markIdentitySettled() {
-	gate, _, ready := a.identityRecoverySnapshot()
-	if ready {
-		a.settleIdentity(gate)
-	}
+	return a.idEpoch, true
 }
 
 func (a *adapter) settleIdentity(gate chan struct{}) {
@@ -2020,8 +1993,8 @@ func (a *adapter) takePendingRecoverNotice() (string, bool) {
 }
 
 // dropPendingRecoverNoticeOnEpochChange clears the previous conversation's
-// deferred banner immediately after reopenIdentity. takePendingRecoverNotice
-// performs and logs the epoch rejection.
+// deferred banner immediately after reopenIdentityForSwitch.
+// takePendingRecoverNotice performs and logs the epoch rejection.
 func (a *adapter) dropPendingRecoverNoticeOnEpochChange() {
 	_, _ = a.takePendingRecoverNotice()
 }

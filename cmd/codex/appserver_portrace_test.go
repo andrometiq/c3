@@ -70,7 +70,7 @@ func TestEnsureAppServer_LosingThePortRaceIsNotAdoption(t *testing.T) {
 		time.Sleep(10 * time.Second) // hold it for the duration of the call
 	}()
 
-	err := ensureAppServer(fake, filepath.Join(dir, "adapter"), wsURL, dir, "some-topic")
+	_, err := launchAppServerWithSignals(fake, filepath.Join(dir, "adapter"), wsURL, dir, nil)
 	if err == nil {
 		t.Fatalf("ensureAppServer ADOPTED an app-server it did not start: our child exited without "+
 			"binding %s, another process holds that port, and this session was handed it anyway — "+
@@ -99,7 +99,7 @@ func TestEnsureAppServer_ChildDeathWithNoListenerIsNotARace(t *testing.T) {
 	port := freePort(t)
 	wsURL := fmt.Sprintf("ws://127.0.0.1:%d", port)
 
-	err := ensureAppServer(fake, filepath.Join(dir, "adapter"), wsURL, dir, "some-topic")
+	_, err := launchAppServerWithSignals(fake, filepath.Join(dir, "adapter"), wsURL, dir, nil)
 	if err == nil {
 		t.Fatal("a child that exited without ever listening was reported as a successful start")
 	}
@@ -122,8 +122,8 @@ func TestEnsureAppServer_ChildExitReapsItsHelperProcessGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := freePort(t)
-	err := ensureAppServer(fake, filepath.Join(dir, "adapter"),
-		fmt.Sprintf("ws://127.0.0.1:%d", port), dir, "some-topic")
+	_, err := launchAppServerWithSignals(fake, filepath.Join(dir, "adapter"),
+		fmt.Sprintf("ws://127.0.0.1:%d", port), dir, nil)
 	if err == nil {
 		t.Fatal("child exit unexpectedly reported success")
 	}
@@ -192,11 +192,12 @@ func TestStartAppServer_MovesToAnotherPortAfterLosingOne(t *testing.T) {
 		<-rivalDone
 	}()
 
-	got, err := startAppServer(os.Args[0], filepath.Join(dir, "adapter"), defaultWSURL, dir, "some-topic")
+	handle, err := startAppServerTrackedWithSignals(os.Args[0], filepath.Join(dir, "adapter"), defaultWSURL, dir, nil)
 	if err != nil {
-		t.Fatalf("startAppServer gave up after losing ONE port race — losing a race should cost a "+
+		t.Fatalf("startAppServerTrackedWithSignals gave up after losing ONE port race — losing a race should cost a "+
 			"port, not the session: %v", err)
 	}
+	got := handle.URL
 	contended, err := os.ReadFile(lost)
 	if err != nil {
 		t.Fatalf("setup: the first app-server never lost its race, so the retry never ran: %v", err)

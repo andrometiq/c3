@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -22,6 +23,14 @@ import (
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/queue"
 )
+
+func runAgyResumeIO(args []string, stdout, stderr io.Writer, runner agyExecFn) error {
+	return runAgyResumeFull(args, nil, false, stdout, stderr, runner)
+}
+
+func runAgyResumeFull(args []string, stdin io.Reader, interactive bool, stdout, stderr io.Writer, runner agyExecFn) error {
+	return runAgyResumeWithOps(args, stdin, interactive, stdout, stderr, agyResumeOps{execCmd: runner})
+}
 
 // TestAgyResumeTmuxTypesTheStartupPrompt runs the real tmux, on a private
 // socket, with a stand-in agy that echoes what is typed: the startup prompt

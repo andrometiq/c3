@@ -82,7 +82,11 @@ func TestStartAppServer_InterprocessFlockCoversChildReadiness(t *testing.T) {
 	beforeAppServerLaunchFlock = func() { close(attempted) }
 	t.Cleanup(func() { beforeAppServerLaunchFlock = nil })
 	go func() {
-		url, err := startAppServer(os.Args[0], adapterPath, defaultWSURL, cwd, "topic")
+		h, err := startAppServerTrackedWithSignals(os.Args[0], adapterPath, defaultWSURL, cwd, nil)
+		url := ""
+		if h != nil {
+			url = h.URL
+		}
 		result <- struct {
 			url string
 			err error

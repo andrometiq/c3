@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -375,7 +376,7 @@ func TestPendingRecoverNotice_DeferredLiveRepeekAndFallback(t *testing.T) {
 		if txt, ok := a.takePendingRecoverNotice(); ok || txt != "" {
 			t.Fatalf("empty take = (%q, %v)", txt, ok)
 		}
-		a.setPendingRecoverNotice("stored-1")
+		a.setPendingRecoverNoticeForConvEpoch("stored-1", a.convEpoch.Load())
 		if txt, ok := a.takePendingRecoverNotice(); !ok || txt != "stored-1" {
 			t.Fatalf("first take = (%q, %v)", txt, ok)
 		}
@@ -386,11 +387,10 @@ func TestPendingRecoverNotice_DeferredLiveRepeekAndFallback(t *testing.T) {
 		// Notice survives a same-conversation broker reconnect (Epoch
 		// changes, conversation epoch does NOT — e.g. fetch-upgrade re-hello
 		// between startup recovery and Turn 1).
-		a.setPendingRecoverNotice("survives-reconnect")
+		a.setPendingRecoverNoticeForConvEpoch("survives-reconnect", a.convEpoch.Load())
 		conn := a.RawConn()
 		a.PublishConn(conn)
 		a.OpenConn(conn)
-		a.dropPendingRecoverNoticeOnEpochChange()
 		if txt, ok := a.takePendingRecoverNotice(); !ok || txt != "survives-reconnect" {
 			t.Fatalf("same-conversation reconnect dropped recover notice: (%q, %v)", txt, ok)
 		}
@@ -460,7 +460,7 @@ func TestPendingRecoverNotice_DeferredLiveRepeekAndFallback(t *testing.T) {
 		tid := int64(55)
 		route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "dev"}
 		a.SetRouteState([]ipc.RouteRef{route}, &route)
-		a.setPendingRecoverNotice("stale-at-recover")
+		a.setPendingRecoverNoticeForConvEpoch("stale-at-recover", a.convEpoch.Load())
 		a.flushPendingRecoverNotice()
 
 		writes := rec.snapshot()
@@ -475,7 +475,7 @@ func TestPendingRecoverNotice_DeferredLiveRepeekAndFallback(t *testing.T) {
 		// 2. Unattached (e.g. after conversation switch): must skip peek and preserve stored text!
 		a.SetRouteState(nil, nil)
 		unattachedText := renderIdentitySwitchUnattachedNotice("dev", true)
-		a.setPendingRecoverNotice(unattachedText)
+		a.setPendingRecoverNoticeForConvEpoch(unattachedText, a.convEpoch.Load())
 		a.flushPendingRecoverNotice()
 
 		peekMu.Lock()
@@ -541,7 +541,7 @@ func TestConversationSwitch_DefersUnattachedNoticeReleasedAndUnknown(t *testing.
 			route := ipc.RouteRef{Channel: "telegram", ChatID: -100, TopicID: &tid, Name: "old-topic"}
 			a.SetRouteState([]ipc.RouteRef{route}, &route)
 			// Pre-existing notice for old-conv must be dropped on switch.
-			a.setPendingRecoverNotice("old-conv-stale-banner")
+			a.setPendingRecoverNoticeForConvEpoch("old-conv-stale-banner", a.convEpoch.Load())
 			go a.brokerReader(ctx)
 
 			go func() {
@@ -623,7 +623,7 @@ func TestDispatchAttached_RefreshesCapabilitiesAndToolAttachDedupesGuidance(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	text1 := textBlocks(t, res1)[0]
+	text1 := adaptertest.TextBlocks(t, res1)[0]
 	if strings.Contains(text1, "CHANNEL CAPABILITIES (telegram)") {
 		t.Fatalf("toolAttach duplicated init channel guidance:\n%s", text1)
 	}
@@ -635,7 +635,7 @@ func TestDispatchAttached_RefreshesCapabilitiesAndToolAttachDedupesGuidance(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	text2 := textBlocks(t, res2)[0]
+	text2 := adaptertest.TextBlocks(t, res2)[0]
 	if !strings.Contains(text2, "CHANNEL CAPABILITIES (web)") {
 		t.Fatalf("toolAttach omitted guidance for switched channel:\n%s", text2)
 	}

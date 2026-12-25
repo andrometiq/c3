@@ -135,15 +135,11 @@ func isIgnoredGlogHeader(line, low string) bool {
 	return false
 }
 
-// classifyAgyQuotaError detects user-blocking Antigravity model quota / rate
+// classifyAgyQuotaErrorWithContext detects user-blocking Antigravity model quota / rate
 // limit errors from a CLI log line without relying on a single prose template.
 // Protocol-level signals (ResourceExhausted / HTTP 429) match regardless of
 // human-facing wording changes, while non-blocking info/prompt/telemetry lines
 // are excluded to prevent false alerts.
-func classifyAgyQuotaError(line string) (quotaAlert, bool) {
-	return classifyAgyQuotaErrorWithContext(line, false)
-}
-
 func classifyAgyQuotaErrorWithContext(line string, inheritedErrCtx bool) (quotaAlert, bool) {
 	line = strings.TrimSpace(strings.TrimRight(line, "\r"))
 	if line == "" {

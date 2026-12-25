@@ -59,10 +59,6 @@ func runInstallAgyIntoHome(args []string, home string) error {
 	return installAgyIntoHomeWithOptions(home, !*noTitle)
 }
 
-func installAgyIntoHome(home string) error {
-	return installAgyIntoHomeWithOptions(home, true)
-}
-
 func installAgyIntoHomeWithOptions(home string, configureTitle bool) error {
 	pluginsDir := filepath.Join(home, ".gemini", "config", "plugins", "c3")
 	if err := os.MkdirAll(pluginsDir, 0700); err != nil {

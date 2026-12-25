@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/osutil"
@@ -133,12 +132,6 @@ func waitBrokerExit(pid int, deadline time.Time, alive func(int) bool) bool {
 		time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
 	}
 	return true
-}
-
-func shutdownControlledBroker(b *broker.Broker, stop func()) {
-	b.DrainRequests()
-	stop()
-	b.Shutdown()
 }
 
 // The timer is armed by intent, independently of startup and event dispatch.

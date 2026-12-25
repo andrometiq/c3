@@ -159,13 +159,15 @@ func establishSettledIdentity(a *adapter, entry sessionhandoff.Entry) {
 	a.RecoverStarted.Store(true)
 	a.recoverFired.Store(true)
 	a.setCurrentStableIdentity(entry)
-	a.markIdentitySettled()
+	if gate, _, ready := a.identityRecoverySnapshot(); ready {
+		a.settleIdentity(gate)
+	}
 }
 
-func nextIdentitySwitchRecover(t *testing.T, broker *recoveryBroker) ipc.RecoverSessionReq {
+func nextIdentitySwitchRecover(t *testing.T, broker *adaptertest.PipeBroker) ipc.RecoverSessionReq {
 	t.Helper()
 	select {
-	case raw := <-broker.frames:
+	case raw := <-broker.Frames:
 		op, err := ipc.PeekOp(raw)
 		if err != nil {
 			t.Fatalf("switch emitted an unparseable broker frame: %v", err)
@@ -572,7 +574,7 @@ func TestRecoverBroker_UnsettledTimeoutDoesNotReplayPreviousConversation(t *test
 	a := newAdapter()
 	a.runCtx = ctx
 	a.RecoverTimeout = 25 * time.Millisecond
-	stalledBroker := newRecoveryBroker(t, a)
+	stalledBroker := adaptertest.NewPipeBroker(t, &a.Session)
 	a.RecoverStarted.Store(true)
 	outcomeCh := make(chan recoverOutcome, 1)
 	go func() {
@@ -580,7 +582,7 @@ func TestRecoverBroker_UnsettledTimeoutDoesNotReplayPreviousConversation(t *test
 			StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 		})
 	}()
-	if op, ok := stalledBroker.nextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
+	if op, ok := stalledBroker.NextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("T13 precondition: timeout recovery never reached the broker: op=%q ok=%v", op, ok)
 	}
 	select {
@@ -731,14 +733,14 @@ func TestReconnectSameIdentity_ResetsRecoverFiredAndReregisters(t *testing.T) {
 			if _, found := a.reconnectTerminalHandoff(); found != tt.writeHandoff {
 				t.Fatalf("N14 precondition: terminal handoff found=%v, want %v", found, tt.writeHandoff)
 			}
-			broker := newRecoveryBroker(t, a)
+			broker := adaptertest.NewPipeBroker(t, &a.Session)
 			establishSettledIdentity(a, sessionhandoff.Entry{
 				StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 			})
 
 			a.recoverAfterReplay(ctx, a.replayLastAttach())
 			select {
-			case raw := <-broker.frames:
+			case raw := <-broker.Frames:
 				var req ipc.RecoverSessionReq
 				if err := json.Unmarshal(raw, &req); err != nil || req.Op != ipc.OpRecoverSession || req.StableSessionID != "conversation-a" {
 					t.Fatalf("same-identity reconnect sent the wrong re-registration frame: req=%+v err=%v", req, err)
@@ -746,7 +748,7 @@ func TestReconnectSameIdentity_ResetsRecoverFiredAndReregisters(t *testing.T) {
 			case <-time.After(500 * time.Millisecond):
 				t.Fatal("same-identity reconnect did not reset recoverFired; the fresh broker never received this session's stable identity")
 			}
-			answerRecover(t, a)
+			adaptertest.AnswerRecover(t, &a.Session)
 		})
 	}
 }
@@ -761,7 +763,7 @@ func TestReconnectRefire_ReresolvesBeforeAsyncDispatch(t *testing.T) {
 	t.Cleanup(cancel)
 	a := newAdapter()
 	a.runCtx = ctx
-	broker := newRecoveryBroker(t, a)
+	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	establishSettledIdentity(a, sessionhandoff.Entry{
 		StableSessionID: "conversation-b", CWD: "/projects/b", UnixNano: 20,
 	})
@@ -772,7 +774,7 @@ func TestReconnectRefire_ReresolvesBeforeAsyncDispatch(t *testing.T) {
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
 	select {
-	case raw := <-broker.frames:
+	case raw := <-broker.Frames:
 		var req ipc.RecoverSessionReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			t.Fatalf("decode reconnect re-registration: %v", err)
@@ -783,7 +785,7 @@ func TestReconnectRefire_ReresolvesBeforeAsyncDispatch(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("async reconnect refire did not re-register the latest terminal identity")
 	}
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 }
 
 func TestReconnectSupersededSwitchFallsBackToReregistration(t *testing.T) {
@@ -796,7 +798,7 @@ func TestReconnectSupersededSwitchFallsBackToReregistration(t *testing.T) {
 	t.Cleanup(cancel)
 	a := newAdapter()
 	a.runCtx = ctx
-	broker := newRecoveryBroker(t, a)
+	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	establishSettledIdentity(a, sessionhandoff.Entry{
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
@@ -814,7 +816,7 @@ func TestReconnectSupersededSwitchFallsBackToReregistration(t *testing.T) {
 	a.recoverMu.Unlock()
 
 	select {
-	case raw := <-broker.frames:
+	case raw := <-broker.Frames:
 		var req ipc.RecoverSessionReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			t.Fatalf("decode superseded-switch fallback registration: %v", err)
@@ -825,7 +827,7 @@ func TestReconnectSupersededSwitchFallsBackToReregistration(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("superseded reconnect switch performed neither replay nor re-registration; the fresh broker never learned conversation-b")
 	}
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 }
 
 // T9: the process-lifetime watch detects a later hook, opens a fresh identity
@@ -839,7 +841,7 @@ func TestSwitchWatch_ReopensGateAndRefires(t *testing.T) {
 	defer cancel()
 	a := newAdapter()
 	a.runCtx = ctx
-	broker := newRecoveryBroker(t, a)
+	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	establishSettledIdentity(a, sessionhandoff.Entry{
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
@@ -864,7 +866,7 @@ func TestSwitchWatch_ReopensGateAndRefires(t *testing.T) {
 	default:
 	}
 
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 	waitForIdentityGate(t, newGate, "identity switch recovery finished but the reopened gate never settled")
 	current, ok := a.currentStableIdentity()
 	if !ok || current.StableSessionID != "conversation-b" {
@@ -884,14 +886,14 @@ func TestToolsCall_SwitchCheckRunsBeforeIdentityGate(t *testing.T) {
 	defer cancel()
 	a := newAdapter()
 	a.runCtx = ctx
-	broker := newRecoveryBroker(t, a)
+	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	establishSettledIdentity(a, sessionhandoff.Entry{
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
 	setTestOutputRoute(a, "old-topic")
 
 	attachDone := make(chan struct{})
-	attachReq := newAttachReq(t, map[string]any{"name": "new-topic"})
+	attachReq := adaptertest.ToolRequest(t, "attach", map[string]any{"name": "new-topic"})
 	go func() {
 		defer close(attachDone)
 		_, _ = a.toolAttach(ctx, attachReq)
@@ -902,17 +904,17 @@ func TestToolsCall_SwitchCheckRunsBeforeIdentityGate(t *testing.T) {
 		t.Fatalf("attach-triggered switch recovered %q, want conversation-b", req.StableSessionID)
 	}
 	select {
-	case raw := <-broker.frames:
+	case raw := <-broker.Frames:
 		op, _ := ipc.PeekOp(raw)
 		t.Fatalf("attach reached the broker as %q before switch recovery settled; the switch check ran after the identity gate", op)
 	case <-time.After(250 * time.Millisecond):
 	}
 
-	answerRecover(t, a)
-	if op, ok := broker.nextOp(t, 5*time.Second); !ok || op != ipc.OpAttach {
+	adaptertest.AnswerRecover(t, &a.Session)
+	if op, ok := broker.NextOp(t, 5*time.Second); !ok || op != ipc.OpAttach {
 		t.Fatalf("attach did not dispatch after the new identity settled: op=%q ok=%v", op, ok)
 	}
-	drivePendingAttached(t, a, ipc.AttachedMsg{Op: ipc.OpAttached, OK: false, Err: "test"})
+	adaptertest.DrivePendingAttached(t, &a.Session, ipc.AttachedMsg{Op: ipc.OpAttached, OK: false, Err: "test"}, a.onAttached)
 	select {
 	case <-attachDone:
 	case <-time.After(5 * time.Second):
@@ -933,7 +935,7 @@ func TestDownloadAttachment_DuringAPendingSwitchIsRecordedUnderTheNewConversatio
 	defer cancel()
 	a := newAdapter()
 	a.runCtx = ctx
-	broker := newRecoveryBroker(t, a)
+	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	establishSettledIdentity(a, sessionhandoff.Entry{
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
@@ -951,14 +953,14 @@ func TestDownloadAttachment_DuringAPendingSwitchIsRecordedUnderTheNewConversatio
 		t.Fatalf("switch recovered %q, want conversation-b", req.StableSessionID)
 	}
 	select {
-	case raw := <-broker.frames:
+	case raw := <-broker.Frames:
 		op, _ := ipc.PeekOp(raw)
 		t.Fatalf("%q reached the broker before the new conversation's recover was answered", op)
 	case <-time.After(250 * time.Millisecond):
 	}
-	answerRecover(t, a)
+	adaptertest.AnswerRecover(t, &a.Session)
 	select {
-	case raw := <-broker.frames:
+	case raw := <-broker.Frames:
 		var call ipc.ToolCallReq
 		if err := json.Unmarshal(raw, &call); err != nil || call.Op != ipc.OpToolCall || call.Name != "download_attachment" {
 			t.Fatalf("after the switch settled the broker got %s, want the download", raw)
@@ -984,7 +986,9 @@ func TestPendingRecoverNotice_DroppedOnEpochChange(t *testing.T) {
 		a := newAdapter()
 		a.setPendingRecoverNotice(`📨 Re-attached to "old-topic"`)
 		oldEpoch := a.identityEpoch()
-		a.reopenIdentity()
+		if _, ok := a.reopenIdentityForSwitch(); !ok {
+			t.Fatal("reopenIdentityForSwitch refused")
+		}
 
 		if text, ok := a.takePendingRecoverNotice(); ok {
 			t.Fatalf("stale recover notice crossed an identity epoch and would render in the new conversation: %q", text)
@@ -1002,7 +1006,7 @@ func TestPendingRecoverNotice_DroppedOnEpochChange(t *testing.T) {
 		defer cancel()
 		a := newAdapter()
 		a.runCtx = ctx
-		broker := newRecoveryBroker(t, a)
+		broker := adaptertest.NewPipeBroker(t, &a.Session)
 		establishSettledIdentity(a, sessionhandoff.Entry{
 			StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 		})
@@ -1016,7 +1020,7 @@ func TestPendingRecoverNotice_DroppedOnEpochChange(t *testing.T) {
 			t.Fatalf("notice test recovered %q, want conversation-b", req.StableSessionID)
 		}
 		newGate := a.identityGate()
-		answerRecover(t, a)
+		adaptertest.AnswerRecover(t, &a.Session)
 		waitForIdentityGate(t, newGate, "unattached switch did not settle its identity epoch")
 
 		text, ok := a.takePendingRecoverNotice()

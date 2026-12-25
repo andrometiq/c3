@@ -41,7 +41,7 @@ func TestToolsAnswerWordForWord(t *testing.T) {
 func TestDetachForgetsTheConversationOfTheAttach(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
-	newRecoveryBroker(t, a)
+	adaptertest.NewPipeBroker(t, &a.Session)
 	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
 	a.lastAttachStableID = "conversation"
 	result, err := adaptertest.Tool(t, a.buildMCPServer(), "detach")(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{}})
@@ -54,16 +54,7 @@ func TestDetachForgetsTheConversationOfTheAttach(t *testing.T) {
 func startSession(t *testing.T) func(ctx context.Context) (*mcp.Server, *adaptercore.Session) {
 	t.Helper()
 	a := newAdapter()
-	return func(ctx context.Context) (*mcp.Server, *adaptercore.Session) {
-		if err := a.Connect(); err != nil {
-			t.Fatal(err)
-		}
-		if err := a.hello(); err != nil {
-			t.Fatal(err)
-		}
-		go a.brokerReader(ctx)
-		return a.buildMCPServer(), &a.Session
-	}
+	return adaptertest.StartSession(t, &a.Session, a.hello, a.brokerReader, a.buildMCPServer)
 }
 
 func TestBrokerRestartKeepsRoutesAndMessages(t *testing.T) {

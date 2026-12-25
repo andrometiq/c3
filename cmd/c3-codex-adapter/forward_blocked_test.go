@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -47,7 +48,7 @@ func TestHandleInbound_Codex_ForwardBufferFullDrop_LatchesBlocked(t *testing.T) 
 	if !a.recoveryNoticeSent.Load() {
 		t.Fatal("a buffer-full forward drop must surface held-message recovery")
 	}
-	if _, got := readDeliveredAck(t, peer, 300*time.Millisecond); got {
+	if _, got := adaptertest.ReadDeliveredAck(t, peer, 300*time.Millisecond); got {
 		t.Fatal("the drop path itself must not send an ack")
 	}
 }

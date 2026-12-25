@@ -32,7 +32,7 @@ func TestAppServerFilesArePrivateAndGoWithTheServer(t *testing.T) {
 	t.Setenv(fakeAppServerEnv, "1")
 	port := freePort(t)
 	wsURL := "ws://127.0.0.1:" + strconv.Itoa(port)
-	server, err := launchAppServer(os.Args[0], "/usr/local/bin/c3-codex-adapter", wsURL, dir, "x")
+	server, err := launchAppServerWithSignals(os.Args[0], "/usr/local/bin/c3-codex-adapter", wsURL, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestTheLogOfACrashedAppServerStays(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", dir)
 	t.Setenv(fakeAppServerEnv, "1")
 	port := freePort(t)
-	server, err := launchAppServer(os.Args[0], "/usr/local/bin/c3-codex-adapter", "ws://127.0.0.1:"+strconv.Itoa(port), dir, "x")
+	server, err := launchAppServerWithSignals(os.Args[0], "/usr/local/bin/c3-codex-adapter", "ws://127.0.0.1:"+strconv.Itoa(port), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +118,8 @@ func TestEnsureAppServer_OpensThePerPortLog(t *testing.T) {
 	_ = os.Remove(path)
 	t.Cleanup(func() { _ = os.Remove(path) })
 
-	err := ensureAppServer("/nonexistent/codex-binary", "/usr/local/bin/c3-codex-adapter",
-		"ws://127.0.0.1:"+strconv.Itoa(port), "/tmp/x", "x")
+	_, err := launchAppServerWithSignals("/nonexistent/codex-binary", "/usr/local/bin/c3-codex-adapter",
+		"ws://127.0.0.1:"+strconv.Itoa(port), "/tmp/x", nil)
 	if err == nil {
 		t.Fatal("spawning a nonexistent binary should have failed; this test relies on that")
 	}

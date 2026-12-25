@@ -27,9 +27,6 @@
 //
 // Spec §4.4.5 env contract from launcher → adapter:
 //
-//	C3_ATTACH_NAME              topic name inferred from cwd (vestigial — the
-//	                            adapter no longer auto-attaches; bare attach
-//	                            shows a picker)
 //	C3_CODEX_REMOTE_BRIDGE      "1" iff launcher started us; gates forwarding
 //	C3_CODEX_CWD                absolute cwd; used for thread/list filtering
 //	C3_CODEX_APP_SERVER_WS      ws://host:port of the Codex app-server; also the
@@ -100,12 +97,9 @@ func run() error {
 	a.ensureSessionRecoverForConn(ctx, a.CurrentConn())
 
 	// No startup auto-attach: a FRESH Codex session starts UNATTACHED and
-	// attaches explicitly (a bare attach shows a picker). The old cwd-inferred
-	// C3_ATTACH_NAME auto-attach was a silent cwd-guess bind — the exact
-	// mis-target class this redesign closes (spec §2). The launcher still sets
-	// C3_ATTACH_NAME, but the adapter no longer consumes it (vestigial), and it
-	// must never be revived: a cwd describes how a session was STARTED, so two
-	// sessions started alike share it forever.
+	// attaches explicitly (a bare attach shows a picker). Never infer a topic
+	// from cwd: a cwd describes how a session was STARTED, so two sessions
+	// started alike share it forever.
 	//
 	// A RESUMED conversation is a different case and does re-attach silently —
 	// but only to the topic that conversation itself last held, keyed on its own
