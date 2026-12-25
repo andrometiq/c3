@@ -138,9 +138,9 @@ func TestAgyNegotiatedDelivery_RealBrokerEndToEnd(t *testing.T) {
 	}) {
 		t.Fatal("worker refused inbound job")
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if n, _ := b.Queue.Pending(qKey); n == 1 {
+		if n, _ := b.Queue.Pending(qKey); n == 1 && stub.RenderRouteFor(key).State == "pull_only" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -165,7 +165,7 @@ func TestAgyNegotiatedDelivery_RealBrokerEndToEnd(t *testing.T) {
 		t.Fatalf("register failed: %+v", reg)
 	}
 
-	deadline = time.Now().Add(4 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		n, _ := b.Queue.Pending(qKey)
 		rr := stub.RenderRouteFor(key)

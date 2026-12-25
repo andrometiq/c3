@@ -493,6 +493,11 @@ func TestInstallClaudeShim_SelfTest(t *testing.T) {
 		{name: "timeout", daemon: "while :; do :; done", wantError: "deadline exceeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "timeout" {
+				old := claudeShimSelfTestTimeout
+				claudeShimSelfTestTimeout = 200 * time.Millisecond
+				t.Cleanup(func() { claudeShimSelfTestTimeout = old })
+			}
 			dir := t.TempDir()
 			t.Setenv("HOME", dir)
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))

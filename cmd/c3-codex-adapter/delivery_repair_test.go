@@ -393,9 +393,25 @@ func TestUnsupportedQueueHoldsMessagesAndReportsPullOnly(t *testing.T) {
 	t.Setenv("C3_CODEX_APP_SERVER_WS", ws)
 	a, peer := adapterWithBrokerConn(t)
 	acks := ackFrames(t, peer)
+	waitForwardsDrained := func(wantUnsupported bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			a.deliveryStateMu.Lock()
+			drained := len(a.forwards) == 0 && (!wantUnsupported || a.queueUnsupported)
+			a.deliveryStateMu.Unlock()
+			if drained {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("codex forward loop did not finish")
+	}
 	enqueueRecord(a, "telegram", 1, "first", "a")
+	waitForwardsDrained(true)
 	expectNoAck(t, acks)
 	enqueueRecord(a, "telegram", 2, "second", "b")
+	waitForwardsDrained(true)
 	expectNoAck(t, acks)
 	result, err := a.toolCodexForward(context.Background(), adaptertest.ToolRequest(t, "codex_forward", map[string]any{}))
 	if err != nil || !strings.Contains(adaptertest.ResultText(t, result), "pull-only (thread/queue/add unsupported)") {

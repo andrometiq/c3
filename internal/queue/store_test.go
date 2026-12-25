@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -124,13 +125,33 @@ func TestRecoverOnStartup_FullyConsumedPairDeleted(t *testing.T) {
 	}
 }
 
+// seedMessages writes n plain messages to rk in one atomic rewrite using the
+// store's own storedInbound format and JSONL writer, avoiding 2*n fsyncs.
+func seedMessages(t *testing.T, s *Store, rk RouteKey, n int) {
+	t.Helper()
+	lines := make([]storedInbound, n)
+	now := time.Now()
+	for i := range lines {
+		in := c3types.Inbound{
+			V:         c3types.InboundRecordVersion,
+			Channel:   "telegram",
+			ChatID:    -100,
+			MessageID: int64(i + 1),
+			Text:      "m",
+			Timestamp: now,
+		}
+		lines[i] = storedInbound{Inbound: in, RecordID: rand.Text()}
+	}
+	if err := s.rewrite(rk, lines); err != nil {
+		t.Fatalf("seed %d messages: %v", n, err)
+	}
+	s.refreshIndex(rk)
+}
+
 func TestEvictOverCap_DropsOldestAndAdjustsCursor(t *testing.T) {
 	s := newStore(t)
 	rk := RouteKey{Channel: "telegram", ChatID: -100}
-	// Append cap+5 messages.
-	for i := int64(1); i <= MaxMessages+5; i++ {
-		_ = s.Append(rk, msg(i, "m"))
-	}
+	seedMessages(t, s, rk, MaxMessages+5)
 	aged, overCount, err := s.EvictOverCap(rk)
 	dropped := aged + overCount
 	if err != nil {
@@ -152,11 +173,7 @@ func TestEvictOverCap_DropsOldestAndAdjustsCursor(t *testing.T) {
 func TestEvictOverCap_RewriteFailureCannotHidePendingBehindOldCursor(t *testing.T) {
 	s := newStore(t)
 	rk := RouteKey{Channel: "telegram", ChatID: -100}
-	for i := int64(1); i <= MaxMessages+1; i++ {
-		if err := s.Append(rk, msg(i, "m")); err != nil {
-			t.Fatalf("append %d: %v", i, err)
-		}
-	}
+	seedMessages(t, s, rk, MaxMessages+1)
 	if got, err := s.Consume(rk, 900); err != nil || len(got) != 900 {
 		t.Fatalf("consume 900 = %d, %v", len(got), err)
 	}

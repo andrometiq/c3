@@ -284,9 +284,11 @@ func TestNoticeRecordedRowSurvivesAttemptHistoryEviction(t *testing.T) {
 				if n, err := b.noticePending(w.key, s); n != 0 || err != nil {
 					t.Fatal("receipt not excluded before pressure", n, err)
 				}
-				limit := attemptRouteCap
+				b.attempts.routeCap = 4
+				b.attempts.globalCap = 8
+				limit := b.attempts.routeCap
 				if global {
-					limit = attemptGlobalCap
+					limit = b.attempts.globalCap
 				}
 				for i := 0; i < limit; i++ {
 					key := w.key

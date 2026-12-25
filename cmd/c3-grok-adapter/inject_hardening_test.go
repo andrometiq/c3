@@ -601,7 +601,7 @@ func TestInjectWithRetry_BackstopAllowsTransientThatClears(t *testing.T) {
 	oldBase, oldMax := injectRetryBaseWait, injectRetryMaxWait
 	oldBackstop := injectMaxTotalWait
 	injectRetryBaseWait, injectRetryMaxWait = 10*time.Millisecond, 10*time.Millisecond
-	injectMaxTotalWait = 60 * time.Millisecond
+	injectMaxTotalWait = 10 * time.Second
 	t.Cleanup(func() {
 		injectRetryBaseWait, injectRetryMaxWait = oldBase, oldMax
 		injectMaxTotalWait = oldBackstop

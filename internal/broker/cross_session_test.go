@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -36,10 +35,7 @@ func TestCrossSessionRouteNoticeStatusAndReceipt(t *testing.T) {
 		t.Fatal("confirmed cross-session cannot deliver")
 	}
 	want := "Live delivery available"
-	deadline := time.Now().Add(time.Second)
-	for len(fc.sendRepliesSnapshot()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	settleNotice(t, b, key)
 	if replies := fc.sendRepliesSnapshot(); len(replies) != 0 {
 		t.Fatalf("route notice: %+v", replies)
 	}
@@ -74,10 +70,8 @@ func TestCrossSessionRouteNoticeStatusAndReceipt(t *testing.T) {
 	b.HeldNotices.mu.Unlock()
 	update(ipc.RenderQueueOnly, "cross-session push not confirmed")
 	update(ipc.RenderQueueOnly, "cross-session push not confirmed")
-	deadline = time.Now().Add(time.Second)
-	for len(fc.sendRepliesSnapshot()) < 1 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	waitNoticeReplies(t, fc, 1)
+	settleNotice(t, b, key)
 	replies := fc.sendRepliesSnapshot()
 	if len(replies) != 1 || !strings.Contains(replies[0].Text, "Held — nothing lost") || strings.Contains(replies[0].Text, "Live route:") {
 		t.Fatalf("held notice: %+v", replies)

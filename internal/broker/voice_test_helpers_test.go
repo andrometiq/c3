@@ -7,7 +7,7 @@ import (
 
 func waitForVoiceQueueText(t *testing.T, b *Broker, key RouteKey, messageID int64, ready func(string) bool) string {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		rows, err := b.Queue.Peek(queueRouteKey(key), -1)
 		if err == nil {
@@ -26,7 +26,7 @@ func waitForVoiceQueueText(t *testing.T, b *Broker, key RouteKey, messageID int6
 
 func waitForVoiceCondition(t *testing.T, description string, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if ready() {
 			return

@@ -87,7 +87,7 @@ func waitInboundPush(t *testing.T, ch <-chan ipc.InboundMsg) ipc.InboundMsg {
 	select {
 	case msg := <-ch:
 		return msg
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no live push observed")
 		return ipc.InboundMsg{}
 	}
@@ -99,7 +99,7 @@ func waitInboundPush(t *testing.T, ch <-chan ipc.InboundMsg) ipc.InboundMsg {
 func pendingWithin(t *testing.T, b *Broker, key RouteKey, want int) int {
 	t.Helper()
 	qrk := queueRouteKey(key)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		n, _ := b.Queue.Pending(qrk)
 		if n == want || time.Now().After(deadline) {

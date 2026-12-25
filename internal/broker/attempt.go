@@ -15,9 +15,16 @@ import (
 // consists entirely of active entries, the new observation is discarded. This
 // never rejects a delivery. Expiry is lazy, using monotonic time.Time values.
 const (
-	attemptRouteCap  = 128
-	attemptGlobalCap = 4 * 1024
+	attemptRouteCap        = 128
+	attemptGlobalCap       = 4 * 1024
+	attemptChannelDeadline = 15 * time.Second
 )
+
+// WithAttemptChannelDeadline overrides the channel attempt observation
+// deadline; zero keeps the default.
+func WithAttemptChannelDeadline(d time.Duration) Option {
+	return func(b *Broker) { b.attempts.channelDeadline = d }
+}
 
 type attemptHolder struct {
 	Stub      *Stub
@@ -60,10 +67,13 @@ type attemptKey struct {
 // All transitions take their clock and inputs from their caller. No method
 // consults routing, coverage, recovery, or queue state to choose an action.
 type attemptTable struct {
-	mu      sync.Mutex
-	entries map[attemptKey]*attemptRecord
-	order   []attemptKey
-	logf    func(string) // isolated diagnostic sink for unit tests
+	mu              sync.Mutex
+	entries         map[attemptKey]*attemptRecord
+	order           []attemptKey
+	logf            func(string)  // isolated diagnostic sink for unit tests
+	routeCap        int           // zero selects attemptRouteCap
+	globalCap       int           // zero selects attemptGlobalCap
+	channelDeadline time.Duration // zero selects attemptChannelDeadline
 }
 
 // Set once by TestMain before any broker runs; observes every default table.
@@ -119,10 +129,18 @@ func (t *attemptTable) open(a attemptRecord, now time.Time) {
 			count++
 		}
 	}
-	for count >= attemptRouteCap || len(t.entries) >= attemptGlobalCap {
+	routeCap := t.routeCap
+	if routeCap <= 0 {
+		routeCap = attemptRouteCap
+	}
+	globalCap := t.globalCap
+	if globalCap <= 0 {
+		globalCap = attemptGlobalCap
+	}
+	for count >= routeCap || len(t.entries) >= globalCap {
 		victim := -1
 		for i, key := range t.order {
-			if t.entries[key].Outcome != "open" && (count < attemptRouteCap || key.route == a.Route) {
+			if t.entries[key].Outcome != "open" && (count < routeCap || key.route == a.Route) {
 				victim = i
 				break
 			}
@@ -141,14 +159,18 @@ func (t *attemptTable) open(a attemptRecord, now time.Time) {
 		t.entries = make(map[attemptKey]*attemptRecord)
 	}
 	a.Started, a.Outcome = now, "open"
+	channelDeadline := t.channelDeadline
+	if channelDeadline <= 0 {
+		channelDeadline = attemptChannelDeadline
+	}
 	switch a.Transport {
 	case "channel":
-		a.Deadline = now.Add(15 * time.Second)
+		a.Deadline = now.Add(channelDeadline)
 	case "fetch":
 		a.Deadline = now.Add(60 * time.Second)
 	case "inbox":
 		if a.Negotiated {
-			a.Deadline = now.Add(15 * time.Second)
+			a.Deadline = now.Add(channelDeadline)
 		}
 	case "unknown": // no observable deadline for these in phase 1
 	default:

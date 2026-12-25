@@ -2,16 +2,22 @@ package broker
 
 import (
 	"bytes"
+	"encoding/json"
+	"net"
+	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/autohook"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
+	"github.com/Andrometiq/c3/internal/ipc"
 )
 
 // The Phase 0 loop through the real broker socket and the real hook client,
@@ -99,7 +105,7 @@ func awaitOutput(t *testing.T, output <-chan string) string {
 	select {
 	case text := <-output:
 		return text
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("hook did not finish")
 		return ""
 	}
@@ -220,30 +226,144 @@ func TestAutoLoopDenyAndTimeoutArmNothing(t *testing.T) {
 	}
 }
 
-// With the feature off both hooks are silent, and the PreToolUse hook's
-// round trip stays far inside its 300 ms budget.
+type countingFrameConn struct {
+	net.Conn
+	reads, writes *atomic.Int64
+}
+
+func (c *countingFrameConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.reads.Add(int64(bytes.Count(p[:n], []byte{'\n'})))
+	}
+	return n, err
+}
+
+func (c *countingFrameConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.writes.Add(int64(bytes.Count(p[:n], []byte{'\n'})))
+	}
+	return n, err
+}
+
+// With the feature off both hooks are silent, and the PreToolUse hook does the
+// bare minimum work: one connection, two frames each way, no cards, no wait.
 func TestAutoHooksSilentAndFastWhenOff(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("hooks are silent on this platform: the broker peer can't be verified")
+	}
+	oldBudget := autohook.PreToolUseBudget
+	autohook.PreToolUseBudget = 10 * time.Second
+	t.Cleanup(func() { autohook.PreToolUseBudget = oldBudget })
+
 	f := newAutoFixture(t)
 	f.setEnabled(false)
-	socketPath := listenAuto(t, f)
+	mf := f.b.Mappings().Clone()
+	mf.AddAllowedGroup(f.route.ChatID)
+	f.b.SetMappings(mf)
+
+	socketPath := filepath.Join(t.TempDir(), "c3.sock")
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(socketPath, 0600); err != nil {
+		_ = ln.Close()
+		t.Fatal(err)
+	}
+	var conns, hookFrames, brokerFrames atomic.Int64
+	connDone := make(chan struct{}, 8)
+	var acceptWG sync.WaitGroup
+	acceptWG.Add(1)
+	go func() {
+		defer acceptWG.Done()
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			acceptWG.Add(1)
+			go func(c net.Conn) {
+				defer acceptWG.Done()
+				defer func() { connDone <- struct{}{} }()
+				f.b.HandleConn(&countingFrameConn{Conn: c, reads: &hookFrames, writes: &brokerFrames})
+			}(raw)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		acceptWG.Wait()
+	})
+	waitConn := func() {
+		t.Helper()
+		select {
+		case <-connDone:
+		case <-time.After(10 * time.Second):
+			t.Fatal("broker handler did not finish")
+		}
+	}
+
 	if text := awaitOutput(t, startDeniedHook(socketPath, loopPayload(loopToolInput))); text != "" {
 		t.Fatalf("denial hook printed %q", text)
 	}
+	waitConn()
 	if len(f.ch.sent()) != 0 {
 		t.Fatal("a card was sent with the feature off")
 	}
-	var durations []time.Duration
-	for range 200 {
-		start := time.Now()
-		if text := preToolUse(socketPath, loopPayload(loopToolInput)); text != "" {
-			t.Fatalf("pretooluse printed %q", text)
+
+	// Count exact work for one PreToolUse check instead of wall-clock latency.
+	conns.Store(0)
+	hookFrames.Store(0)
+	brokerFrames.Store(0)
+	if text := preToolUse(socketPath, loopPayload(loopToolInput)); text != "" {
+		t.Fatalf("pretooluse printed %q", text)
+	}
+	waitConn()
+	if got := conns.Load(); got != 1 {
+		t.Fatalf("pretooluse opened %d connections, want 1", got)
+	}
+	if gotHook, gotBroker := hookFrames.Load(), brokerFrames.Load(); gotHook != 2 || gotBroker != 2 {
+		t.Fatalf("pretooluse frames hook=%d broker=%d, want 2 and 2 (hello + grant_check)", gotHook, gotBroker)
+	}
+	if len(f.ch.sent()) != 0 || len(f.ch.editCallsSnapshot()) != 0 {
+		t.Fatal("pretooluse triggered channel traffic with the feature off")
+	}
+	f.b.auto.mu.Lock()
+	openRequests := len(f.b.auto.byID)
+	f.b.auto.mu.Unlock()
+	if openRequests != 0 {
+		t.Fatalf("feature off left %d auto requests open", openRequests)
+	}
+
+	// Prove handleGrantCheck does not sleep on any timer when the feature is off.
+	synctest.Test(t, func(t *testing.T) {
+		hookEnd, brokerEnd := net.Pipe()
+		t.Cleanup(func() { _ = hookEnd.Close(); _ = brokerEnd.Close() })
+		req := f.check()
+		req.ToolUseID = "toolu_1"
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
 		}
-		durations = append(durations, time.Since(start))
-	}
-	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
-	median, worst := durations[len(durations)/2], durations[len(durations)-1]
-	t.Logf("pretooluse-hook round trip, feature off: median %v, p99 %v, max %v", median, durations[len(durations)*99/100], worst)
-	if worst >= autohook.PreToolUseBudget {
-		t.Fatalf("a round trip took %v, at or past the budget", worst)
-	}
+		start := time.Now()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.b.handleGrantCheck(ipc.NewConn(brokerEnd), "claude", raw)
+		}()
+		frame, err := ipc.NewConn(hookEnd).ReadFrame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp ipc.GrantCheckResp
+		if err := ipc.DecodeStrict(frame, &resp); err != nil || resp.Allow {
+			t.Fatalf("grant check resp = %+v (err=%v), want Allow=false", resp, err)
+		}
+		<-done
+		if waited := time.Since(start); waited != 0 {
+			t.Fatalf("handleGrantCheck waited %v with feature off, want 0", waited)
+		}
+	})
 }

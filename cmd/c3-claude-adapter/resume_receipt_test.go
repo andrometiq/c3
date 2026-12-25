@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
@@ -359,20 +360,23 @@ func TestResumedSessionReconnectKeepsResumedIdentity(t *testing.T) {
 func TestResumedSessionFirstActivityRecoversResumedIdentity(t *testing.T) {
 	isolateAdapterTest(t)
 	a, _, _, _ := resumedSession(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	a.runCtx = ctx
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		a.runCtx = ctx
 
-	broker := adaptertest.NewPipeBroker(t, &a.Session)
-	a.recheckRecoverOnFirstActivity(ctx)
+		broker := adaptertest.NewPipeBroker(t, &a.Session)
+		a.recheckRecoverOnFirstActivity(ctx)
+		synctest.Wait()
 
-	select {
-	case raw := <-broker.Frames:
-		var req ipc.RecoverSessionReq
-		if err := json.Unmarshal(raw, &req); err != nil || req.Op != ipc.OpRecoverSession || req.StableSessionID != "B" {
-			t.Fatalf("first-activity recover = %+v (err=%v), want StableSessionID=\"B\"", req, err)
+		select {
+		case raw := <-broker.Frames:
+			var req ipc.RecoverSessionReq
+			if err := json.Unmarshal(raw, &req); err != nil || req.Op != ipc.OpRecoverSession || req.StableSessionID != "B" {
+				t.Fatalf("first-activity recover = %+v (err=%v), want StableSessionID=\"B\"", req, err)
+			}
+		default:
+			t.Fatal("missing first-activity recover frame")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for first-activity recover")
-	}
+	})
 }

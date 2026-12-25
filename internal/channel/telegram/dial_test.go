@@ -17,12 +17,12 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -62,8 +62,8 @@ var testCerts = sync.OnceValue(func() testPKI {
 	caTemplate := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "c3 test root"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
+		NotBefore:             time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:              time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
 		IsCA:                  true,
 		KeyUsage:              x509.KeyUsageCertSign,
 		BasicConstraintsValid: true,
@@ -81,8 +81,8 @@ var testCerts = sync.OnceValue(func() testPKI {
 			SerialNumber: big.NewInt(serial),
 			Subject:      pkix.Name{CommonName: name},
 			DNSNames:     []string{name},
-			NotBefore:    time.Now().Add(-time.Hour),
-			NotAfter:     time.Now().Add(time.Hour),
+			NotBefore:    time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC),
+			NotAfter:     time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
 			KeyUsage:     x509.KeyUsageDigitalSignature,
 			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		}
@@ -114,8 +114,91 @@ const (
 	modeRedirect                   // TLS, answer 307
 )
 
+// pipeListener hands in-memory net.Pipe pairs to fakeServer so tests run under
+// testing/synctest's deterministic clock instead of racing real TCP sockets.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+// bufferedPipe is net.Pipe with a small write buffer in each direction so a
+// TLS peer rejecting a certificate can send its alert while the server is still
+// flushing the rest of the handshake flight.
+func bufferedPipe() (net.Conn, net.Conn) {
+	a, aPeer := net.Pipe()
+	b, bPeer := net.Pipe()
+	pump := func(dst, src net.Conn) {
+		ch := make(chan []byte, 16)
+		done := make(chan struct{})
+		go func() {
+			defer close(ch)
+			buf := make([]byte, 32*1024)
+			for {
+				n, err := src.Read(buf)
+				if n > 0 {
+					cp := append([]byte(nil), buf[:n]...)
+					select {
+					case ch <- cp:
+					case <-done:
+						return
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		for chunk := range ch {
+			if _, err := dst.Write(chunk); err != nil {
+				break
+			}
+		}
+		close(done)
+		_ = dst.Close()
+		_ = src.Close()
+	}
+	go pump(bPeer, aPeer)
+	go pump(aPeer, bPeer)
+	return a, b
+}
+
+func (l *pipeListener) dial(ctx context.Context) (net.Conn, error) {
+	client, server := bufferedPipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.closed:
+		client.Close()
+		server.Close()
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	case <-ctx.Done():
+		client.Close()
+		server.Close()
+		return nil, ctx.Err()
+	}
+}
+
 type fakeServer struct {
-	ln         net.Listener
+	ln         *pipeListener
 	cert       tls.Certificate
 	mode       atomic.Int32
 	redirectTo string
@@ -129,10 +212,7 @@ type fakeServer struct {
 
 func newFakeServer(t *testing.T, cert tls.Certificate, mode serverMode) *fakeServer {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := newPipeListener()
 	s := &fakeServer{ln: ln, cert: cert}
 	s.mode.Store(int32(mode))
 	s.wg.Add(1)
@@ -175,7 +255,9 @@ func (s *fakeServer) handle(conn net.Conn) {
 		io.Copy(io.Discard, conn)
 		return
 	}
-	tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{s.cert}})
+	// SessionTicketsDisabled keeps TLS 1.3 from writing post-handshake tickets
+	// onto an unbuffered net.Pipe when dial-only tests never read from the conn.
+	tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{s.cert}, SessionTicketsDisabled: true})
 	if err := tc.Handshake(); err != nil {
 		io.Copy(io.Discard, conn)
 		return
@@ -204,21 +286,21 @@ func (s *fakeServer) handle(conn net.Conn) {
 
 func (s *fakeServer) open() int32 { return s.accepts.Load() - s.closed.Load() }
 
-// --- fake network: candidate IPs routed to loopback listeners ---
+// --- fake network: candidate IPs routed to in-memory fake servers ---
 
 type fakeNet struct {
 	mu        sync.Mutex
-	routes    map[netip.Addr]string
+	routes    map[netip.Addr]*fakeServer
 	blackhole map[netip.Addr]bool
 	latency   map[netip.Addr]time.Duration
 	dialed    []netip.Addr
 }
 
 func newFakeNet() *fakeNet {
-	return &fakeNet{routes: map[netip.Addr]string{}, blackhole: map[netip.Addr]bool{}, latency: map[netip.Addr]time.Duration{}}
+	return &fakeNet{routes: map[netip.Addr]*fakeServer{}, blackhole: map[netip.Addr]bool{}, latency: map[netip.Addr]time.Duration{}}
 }
 
-func (f *fakeNet) route(ip netip.Addr, s *fakeServer) { f.routes[ip] = s.ln.Addr().String() }
+func (f *fakeNet) route(ip netip.Addr, s *fakeServer) { f.routes[ip] = s }
 
 func (f *fakeNet) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	ap, err := netip.ParseAddrPort(addr)
@@ -238,13 +320,14 @@ func (f *fakeNet) dial(ctx context.Context, network, addr string) (net.Conn, err
 	if !routed {
 		return nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 	}
-	select {
-	case <-time.After(latency):
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if latency > 0 {
+		select {
+		case <-time.After(latency):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, target)
+	return target.ln.dial(ctx)
 }
 
 func (f *fakeNet) dialedAddrs() []netip.Addr {
@@ -334,141 +417,155 @@ func (d *setupDialer) preferredFor(host string) netip.Addr {
 	return d.preferred[host]
 }
 
-func waitGoroutines(t *testing.T, baseline int) {
-	t.Helper()
-	if !waitUntil(3*time.Second, func() bool { return runtime.NumGoroutine() <= baseline }) {
-		t.Fatalf("goroutines = %d, baseline %d", runtime.NumGoroutine(), baseline)
+func waitRace(d time.Duration, cond func() bool) bool {
+	synctest.Wait()
+	if cond() {
+		return true
 	}
+	return waitUntil(d, cond)
 }
 
 // 1
 func TestSetupRaceStallThenGood(t *testing.T) {
-	stall := newFakeServer(t, testCerts().good, modeStallTLS)
-	good := newFakeServer(t, testCerts().good, modeServe)
-	fn := newFakeNet()
-	fn.route(v6a, stall)
-	fn.route(v4a, good)
-	logs := &logSink{}
-	d := newTestDialer(fn, logs, v6a, v4a)
-	client := &http.Client{Transport: testTransport(t, d, true)}
+	synctest.Test(t, func(t *testing.T) {
+		stall := newFakeServer(t, testCerts().good, modeStallTLS)
+		good := newFakeServer(t, testCerts().good, modeServe)
+		fn := newFakeNet()
+		fn.route(v6a, stall)
+		fn.route(v4a, good)
+		logs := &logSink{}
+		d := newTestDialer(fn, logs, v6a, v4a)
+		client := &http.Client{Transport: testTransport(t, d, true)}
 
-	begin := time.Now()
-	getOK(t, client)
-	if took := time.Since(begin); took < testStagger || took > testStagger+500*time.Millisecond {
-		t.Fatalf("first request took %v, want about the stagger (%v)", took, testStagger)
-	}
-	if !waitUntil(time.Second, func() bool { return stall.accepts.Load() == 1 && stall.open() == 0 }) {
-		t.Fatalf("stalled socket not closed: accepts=%d open=%d", stall.accepts.Load(), stall.open())
-	}
+		begin := time.Now()
+		getOK(t, client)
+		if took := time.Since(begin); took != testStagger {
+			t.Fatalf("first request took %v, want %v", took, testStagger)
+		}
+		if !waitRace(time.Second, func() bool { return stall.accepts.Load() == 1 && stall.open() == 0 }) {
+			t.Fatalf("stalled socket not closed: accepts=%d open=%d", stall.accepts.Load(), stall.open())
+		}
 
-	begin = time.Now()
-	getOK(t, client)
-	if took := time.Since(begin); took >= testStagger {
-		t.Fatalf("second request took %v; the learned address should be dialed first", took)
-	}
-	if got := stall.accepts.Load(); got != 1 {
-		t.Fatalf("stalled listener accepts = %d after the second request, want 1", got)
-	}
-	if got := good.accepts.Load(); got != 2 {
-		t.Fatalf("good listener accepts = %d, want 2 fresh connections", got)
-	}
-	lines := logs.all()
-	if len(lines) != 1 || !strings.Contains(lines[0], "now preferring ipv4 [192.0.2.1]") || !strings.Contains(lines[0], "via ipv6 [2001:db8::1]") {
-		t.Fatalf("log lines = %q", lines)
-	}
+		begin = time.Now()
+		getOK(t, client)
+		if took := time.Since(begin); took != 0 {
+			t.Fatalf("second request took %v; the learned address should be dialed first", took)
+		}
+		if got, want := fn.dialedAddrs(), []netip.Addr{v6a, v4a, v4a}; !equalAddrs(got, want) {
+			t.Fatalf("dialed %v, want %v", got, want)
+		}
+		if got := stall.accepts.Load(); got != 1 {
+			t.Fatalf("stalled listener accepts = %d after the second request, want 1", got)
+		}
+		if got := good.accepts.Load(); got != 2 {
+			t.Fatalf("good listener accepts = %d, want 2 fresh connections", got)
+		}
+		lines := logs.all()
+		if len(lines) != 1 || !strings.Contains(lines[0], "now preferring ipv4 [192.0.2.1]") || !strings.Contains(lines[0], "via ipv6 [2001:db8::1]") {
+			t.Fatalf("log lines = %q", lines)
+		}
+	})
 }
 
 // 2
 func TestSetupRaceHealthyFirstAddress(t *testing.T) {
-	first := newFakeServer(t, testCerts().good, modeServe)
-	other := newFakeServer(t, testCerts().good, modeServe)
-	fn := newFakeNet()
-	fn.route(v6a, first)
-	fn.route(v4a, other)
-	logs := &logSink{}
-	d := newTestDialer(fn, logs, v6a, v4a)
+	synctest.Test(t, func(t *testing.T) {
+		first := newFakeServer(t, testCerts().good, modeServe)
+		other := newFakeServer(t, testCerts().good, modeServe)
+		fn := newFakeNet()
+		fn.route(v6a, first)
+		fn.route(v4a, other)
+		logs := &logSink{}
+		d := newTestDialer(fn, logs, v6a, v4a)
 
-	conn, err := dialTest(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
-	time.Sleep(testStagger + 50*time.Millisecond)
-	if got := fn.dialedAddrs(); len(got) != 1 || got[0] != v6a {
-		t.Fatalf("dialed %v, want only %v", got, v6a)
-	}
-	if other.accepts.Load() != 0 {
-		t.Fatal("second listener was contacted")
-	}
-	if lines := logs.all(); len(lines) != 0 {
-		t.Fatalf("unexpected log: %q", lines)
-	}
-	if d.preferredFor(testHost) != v6a {
-		t.Fatalf("preferred = %v", d.preferredFor(testHost))
-	}
+		conn, err := dialTest(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		time.Sleep(testStagger + 50*time.Millisecond)
+		if got := fn.dialedAddrs(); len(got) != 1 || got[0] != v6a {
+			t.Fatalf("dialed %v, want only %v", got, v6a)
+		}
+		if other.accepts.Load() != 0 {
+			t.Fatal("second listener was contacted")
+		}
+		if lines := logs.all(); len(lines) != 0 {
+			t.Fatalf("unexpected log: %q", lines)
+		}
+		if d.preferredFor(testHost) != v6a {
+			t.Fatalf("preferred = %v", d.preferredFor(testHost))
+		}
+	})
 }
 
 // 3
 func TestSetupRaceFirstRefusedStartsNextImmediately(t *testing.T) {
-	good := newFakeServer(t, testCerts().good, modeServe)
-	fn := newFakeNet() // v6a unrouted: connection refused
-	fn.route(v4a, good)
-	d := newTestDialer(fn, &logSink{}, v6a, v4a)
+	synctest.Test(t, func(t *testing.T) {
+		good := newFakeServer(t, testCerts().good, modeServe)
+		fn := newFakeNet() // v6a unrouted: connection refused
+		fn.route(v4a, good)
+		d := newTestDialer(fn, &logSink{}, v6a, v4a)
 
-	begin := time.Now()
-	conn, err := dialTest(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
-	if took := time.Since(begin); took >= testStagger/2 {
-		t.Fatalf("took %v; a refused first address must not wait for the stagger", took)
-	}
+		begin := time.Now()
+		conn, err := dialTest(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		if took := time.Since(begin); took != 0 {
+			t.Fatalf("took %v; a refused first address must not wait for the stagger", took)
+		}
+		if got, want := fn.dialedAddrs(), []netip.Addr{v6a, v4a}; !equalAddrs(got, want) {
+			t.Fatalf("dialed %v, want %v", got, want)
+		}
+	})
 }
 
 // 4
 func TestSetupRaceAllStallReturnsSetupError(t *testing.T) {
-	stallA := newFakeServer(t, testCerts().good, modeStallTLS)
-	stallB := newFakeServer(t, testCerts().good, modeStallTLS)
-	fn := newFakeNet()
-	fn.route(v6a, stallA)
-	fn.route(v4a, stallB)
-	d := newTestDialer(fn, &logSink{}, v6a, v4a)
-	bot := testBot(testTransport(t, d, false), 5*time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		stallA := newFakeServer(t, testCerts().good, modeStallTLS)
+		stallB := newFakeServer(t, testCerts().good, modeStallTLS)
+		fn := newFakeNet()
+		fn.route(v6a, stallA)
+		fn.route(v4a, stallB)
+		d := newTestDialer(fn, &logSink{}, v6a, v4a)
+		bot := testBot(testTransport(t, d, false), 5*time.Second)
 
-	begin := time.Now()
-	_, err := bot.GetMeWithContext(context.Background(), nil)
-	took := time.Since(begin)
-	if took < testBudget-50*time.Millisecond || took > testBudget+500*time.Millisecond {
-		t.Fatalf("failed after %v, want about the race budget %v", took, testBudget)
-	}
-	var se *setupError
-	if !errors.As(err, &se) || !isSetupError(err) {
-		t.Fatalf("err = %v, want a *setupError", err)
-	}
-	msg := se.Error()
-	for _, want := range []string{testHost + ":443", "timed out", "ipv6 [2001:db8::1]", "ipv4 [192.0.2.1]"} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("setup error %q lacks %q", msg, want)
+		begin := time.Now()
+		_, err := bot.GetMeWithContext(context.Background(), nil)
+		if took := time.Since(begin); took != testBudget {
+			t.Fatalf("failed after %v, want the race budget %v", took, testBudget)
 		}
-	}
-	for _, banned := range []string{testToken, "/bot", "getMe"} {
-		if strings.Contains(msg, banned) {
-			t.Fatalf("setup error %q contains %q", msg, banned)
+		var se *setupError
+		if !errors.As(err, &se) || !isSetupError(err) {
+			t.Fatalf("err = %v, want a *setupError", err)
 		}
-	}
-	if !definitelyNotSent(err) {
-		t.Fatal("a setup error must count as definitely not sent")
-	}
-	if class, _ := classifyError(err); class != errClassTransient {
-		t.Fatalf("class = %v, want transient", class)
-	}
-	if strings.Contains(err.Error(), testToken) {
-		t.Fatal("wrapped error leaks the token")
-	}
-	if !waitUntil(time.Second, func() bool { return stallA.open() == 0 && stallB.open() == 0 }) {
-		t.Fatal("stalled sockets left open")
-	}
+		msg := se.Error()
+		for _, want := range []string{testHost + ":443", "timed out", "ipv6 [2001:db8::1]", "ipv4 [192.0.2.1]"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("setup error %q lacks %q", msg, want)
+			}
+		}
+		for _, banned := range []string{testToken, "/bot", "getMe"} {
+			if strings.Contains(msg, banned) {
+				t.Fatalf("setup error %q contains %q", msg, banned)
+			}
+		}
+		if !definitelyNotSent(err) {
+			t.Fatal("a setup error must count as definitely not sent")
+		}
+		if class, _ := classifyError(err); class != errClassTransient {
+			t.Fatalf("class = %v, want transient", class)
+		}
+		if strings.Contains(err.Error(), testToken) {
+			t.Fatal("wrapped error leaks the token")
+		}
+		if !waitRace(time.Second, func() bool { return stallA.open() == 0 && stallB.open() == 0 }) {
+			t.Fatal("stalled sockets left open")
+		}
+	})
 }
 
 // 5
@@ -478,89 +575,95 @@ func TestSetupRaceVerifiesCertificatesAgainstHost(t *testing.T) {
 		"trusted CA, wrong host": testCerts().wrongHost,
 	} {
 		t.Run(name+"/bad first, good second", func(t *testing.T) {
-			badServer := newFakeServer(t, bad, modeServe)
-			good := newFakeServer(t, testCerts().good, modeServe)
-			fn := newFakeNet()
-			fn.route(v6a, badServer)
-			fn.route(v4a, good)
-			d := newTestDialer(fn, &logSink{}, v6a, v4a)
+			synctest.Test(t, func(t *testing.T) {
+				badServer := newFakeServer(t, bad, modeServe)
+				good := newFakeServer(t, testCerts().good, modeServe)
+				fn := newFakeNet()
+				fn.route(v6a, badServer)
+				fn.route(v4a, good)
+				d := newTestDialer(fn, &logSink{}, v6a, v4a)
 
-			conn, err := dialTest(d)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			if state := conn.(*tls.Conn).ConnectionState(); state.PeerCertificates[0].Subject.CommonName != testHost {
-				t.Fatalf("connected to %q", state.PeerCertificates[0].Subject.CommonName)
-			}
-			if !waitUntil(time.Second, func() bool { return good.handshakes.Load() == 1 }) || d.preferredFor(testHost) != v4a {
-				t.Fatalf("good handshakes = %d preferred = %v", good.handshakes.Load(), d.preferredFor(testHost))
-			}
-			if !waitUntil(time.Second, func() bool { return badServer.accepts.Load() == 1 && badServer.open() == 0 }) {
-				t.Fatal("socket with the bad certificate was not closed")
-			}
-			if badServer.handshakes.Load() != 0 || badServer.requests.Load() != 0 {
-				t.Fatal("bad-certificate server completed a handshake or got a request")
-			}
+				conn, err := dialTest(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if state := conn.(*tls.Conn).ConnectionState(); state.PeerCertificates[0].Subject.CommonName != testHost {
+					t.Fatalf("connected to %q", state.PeerCertificates[0].Subject.CommonName)
+				}
+				if !waitRace(time.Second, func() bool { return good.handshakes.Load() == 1 }) || d.preferredFor(testHost) != v4a {
+					t.Fatalf("good handshakes = %d preferred = %v", good.handshakes.Load(), d.preferredFor(testHost))
+				}
+				if !waitRace(time.Second, func() bool { return badServer.accepts.Load() == 1 && badServer.open() == 0 }) {
+					t.Fatal("socket with the bad certificate was not closed")
+				}
+				if badServer.handshakes.Load() != 0 || badServer.requests.Load() != 0 {
+					t.Fatal("bad-certificate server completed a handshake or got a request")
+				}
+			})
 		})
 		t.Run(name+"/all bad", func(t *testing.T) {
-			badA := newFakeServer(t, bad, modeServe)
-			badB := newFakeServer(t, bad, modeServe)
-			fn := newFakeNet()
-			fn.route(v6a, badA)
-			fn.route(v4a, badB)
-			d := newTestDialer(fn, &logSink{}, v6a, v4a)
+			synctest.Test(t, func(t *testing.T) {
+				badA := newFakeServer(t, bad, modeServe)
+				badB := newFakeServer(t, bad, modeServe)
+				fn := newFakeNet()
+				fn.route(v6a, badA)
+				fn.route(v4a, badB)
+				d := newTestDialer(fn, &logSink{}, v6a, v4a)
 
-			conn, err := dialTest(d)
-			if conn != nil || !isSetupError(err) || !strings.Contains(err.Error(), "certificate") {
-				t.Fatalf("conn = %v err = %v, want no conn and a certificate setup error", conn, err)
-			}
-			client := &http.Client{Transport: testTransport(t, d, false)}
-			if _, err := client.Get("https://" + testHost + "/"); err == nil || !isSetupError(err) {
-				t.Fatalf("request err = %v, want a setup error", err)
-			}
-			if !waitUntil(time.Second, func() bool { return badA.open() == 0 && badB.open() == 0 }) {
-				t.Fatal("sockets left open")
-			}
-			for _, s := range []*fakeServer{badA, badB} {
-				if s.accepts.Load() != 2 || s.handshakes.Load() != 0 || s.requests.Load() != 0 {
-					t.Fatalf("accepts=%d handshakes=%d requests=%d", s.accepts.Load(), s.handshakes.Load(), s.requests.Load())
+				conn, err := dialTest(d)
+				if conn != nil || !isSetupError(err) || !strings.Contains(err.Error(), "certificate") {
+					t.Fatalf("conn = %v err = %v, want no conn and a certificate setup error", conn, err)
 				}
-			}
+				client := &http.Client{Transport: testTransport(t, d, false)}
+				if _, err := client.Get("https://" + testHost + "/"); err == nil || !isSetupError(err) {
+					t.Fatalf("request err = %v, want a setup error", err)
+				}
+				if !waitRace(time.Second, func() bool { return badA.open() == 0 && badB.open() == 0 }) {
+					t.Fatal("sockets left open")
+				}
+				for _, s := range []*fakeServer{badA, badB} {
+					if s.accepts.Load() != 2 || s.handshakes.Load() != 0 || s.requests.Load() != 0 {
+						t.Fatalf("accepts=%d handshakes=%d requests=%d", s.accepts.Load(), s.handshakes.Load(), s.requests.Load())
+					}
+				}
+			})
 		})
 	}
 }
 
 // 6
 func TestSetupRaceSimultaneousWinnersReturnOne(t *testing.T) {
-	a := newFakeServer(t, testCerts().good, modeServe)
-	b := newFakeServer(t, testCerts().good, modeServe)
-	fn := newFakeNet()
-	fn.route(v6a, a)
-	fn.route(v4a, b)
-	d := newTestDialer(fn, &logSink{}, v6a, v4a)
-	d.stagger = 0
-	// Neither attempt reports until both handshakes have completed, so the
-	// winner is chosen with a second finished connection already in hand.
-	var both sync.WaitGroup
-	both.Add(2)
-	d.afterHandshake = func() {
-		both.Done()
-		both.Wait()
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a := newFakeServer(t, testCerts().good, modeServe)
+		b := newFakeServer(t, testCerts().good, modeServe)
+		fn := newFakeNet()
+		fn.route(v6a, a)
+		fn.route(v4a, b)
+		d := newTestDialer(fn, &logSink{}, v6a, v4a)
+		d.stagger = 0
+		// Neither attempt reports until both handshakes have completed, so the
+		// winner is chosen with a second finished connection already in hand.
+		var both sync.WaitGroup
+		both.Add(2)
+		d.afterHandshake = func() {
+			both.Done()
+			both.Wait()
+		}
 
-	conn, err := dialTest(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !waitUntil(time.Second, func() bool { return a.handshakes.Load()+b.handshakes.Load() == 2 && a.open()+b.open() == 1 }) {
-		t.Fatalf("handshakes=%d open=%d, want 2 completed and only the winner open",
-			a.handshakes.Load()+b.handshakes.Load(), a.open()+b.open())
-	}
-	conn.Close()
-	if !waitUntil(time.Second, func() bool { return a.open()+b.open() == 0 }) {
-		t.Fatal("winner not closed")
-	}
+		conn, err := dialTest(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !waitRace(time.Second, func() bool { return a.handshakes.Load()+b.handshakes.Load() == 2 && a.open()+b.open() == 1 }) {
+			t.Fatalf("handshakes=%d open=%d, want 2 completed and only the winner open",
+				a.handshakes.Load()+b.handshakes.Load(), a.open()+b.open())
+		}
+		conn.Close()
+		if !waitRace(time.Second, func() bool { return a.open()+b.open() == 0 }) {
+			t.Fatal("winner not closed")
+		}
+	})
 }
 
 func TestDrainAttemptsClosesLateWinners(t *testing.T) {
@@ -577,185 +680,193 @@ func TestDrainAttemptsClosesLateWinners(t *testing.T) {
 
 // 7
 func TestSetupRaceStalledResolverReturnsResolverError(t *testing.T) {
-	fn := newFakeNet()
-	d := newTestDialer(fn, &logSink{}, v4a)
-	resolverErr := &net.DNSError{Err: "server misbehaving", Name: testHost, IsTimeout: true}
-	d.lookupNetIP = func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
-		<-ctx.Done()
-		return nil, resolverErr
-	}
+	synctest.Test(t, func(t *testing.T) {
+		fn := newFakeNet()
+		d := newTestDialer(fn, &logSink{}, v4a)
+		resolverErr := &net.DNSError{Err: "server misbehaving", Name: testHost, IsTimeout: true}
+		d.lookupNetIP = func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+			<-ctx.Done()
+			return nil, resolverErr
+		}
 
-	begin := time.Now()
-	_, err := dialTest(d)
-	took := time.Since(begin)
-	if resolveBudget := testBudget - testReserve; took < resolveBudget-20*time.Millisecond || took > resolveBudget+200*time.Millisecond {
-		t.Fatalf("returned after %v, want about %v", took, resolveBudget)
-	}
-	if err != resolverErr || isSetupError(err) {
-		t.Fatalf("err = %v, want the resolver's error unchanged", err)
-	}
-	if len(fn.dialedAddrs()) != 0 {
-		t.Fatal("dialed without an address")
-	}
+		begin := time.Now()
+		_, err := dialTest(d)
+		if resolveBudget := testBudget - testReserve; time.Since(begin) != resolveBudget {
+			t.Fatalf("returned after %v, want %v", time.Since(begin), resolveBudget)
+		}
+		if err != resolverErr || isSetupError(err) {
+			t.Fatalf("err = %v, want the resolver's error unchanged", err)
+		}
+		if len(fn.dialedAddrs()) != 0 {
+			t.Fatal("dialed without an address")
+		}
+	})
 }
 
 // 8
 func TestSetupRaceSlowDNSStillGivesAlternateTheReserve(t *testing.T) {
-	good := newFakeServer(t, testCerts().good, modeServe)
-	fn := newFakeNet()
-	fn.blackhole[v6a] = true
-	fn.route(v4a, good)
-	fn.latency[v4a] = 150 * time.Millisecond // started at the stagger it would miss the deadline
-	d := newTestDialer(fn, &logSink{}, v6a, v4a)
-	d.lookupNetIP = lookupAfter(testBudget-testReserve-50*time.Millisecond, v6a, v4a)
+	synctest.Test(t, func(t *testing.T) {
+		good := newFakeServer(t, testCerts().good, modeServe)
+		fn := newFakeNet()
+		fn.blackhole[v6a] = true
+		fn.route(v4a, good)
+		fn.latency[v4a] = 150 * time.Millisecond // started at the stagger it would miss the deadline
+		d := newTestDialer(fn, &logSink{}, v6a, v4a)
+		d.lookupNetIP = lookupAfter(testBudget-testReserve-50*time.Millisecond, v6a, v4a)
 
-	conn, err := dialTest(d)
-	if err != nil {
-		t.Fatalf("err = %v, want success via the alternate", err)
-	}
-	conn.Close()
-	if d.preferredFor(testHost) != v4a {
-		t.Fatalf("preferred = %v, want %v", d.preferredFor(testHost), v4a)
-	}
+		conn, err := dialTest(d)
+		if err != nil {
+			t.Fatalf("err = %v, want success via the alternate", err)
+		}
+		conn.Close()
+		if d.preferredFor(testHost) != v4a {
+			t.Fatalf("preferred = %v, want %v", d.preferredFor(testHost), v4a)
+		}
+	})
 }
 
 // 9
 func TestSetupRaceWorkingLateCandidate(t *testing.T) {
-	good := newFakeServer(t, testCerts().good, modeServe)
-	spare := newFakeServer(t, testCerts().good, modeServe)
-	fn := newFakeNet()
-	fn.blackhole[v4a], fn.blackhole[v4b], fn.blackhole[v4c] = true, true, true
-	fn.route(v4d, good)
-	fn.route(v4e, spare)
-	d := newTestDialer(fn, &logSink{}, v4a, v4b, v4c, v4d, v4e)
-	d.stagger = 400 * time.Millisecond // starts at 0, 400, then the 3rd and 4th together at deadline-reserve
+	synctest.Test(t, func(t *testing.T) {
+		good := newFakeServer(t, testCerts().good, modeServe)
+		spare := newFakeServer(t, testCerts().good, modeServe)
+		fn := newFakeNet()
+		fn.blackhole[v4a], fn.blackhole[v4b], fn.blackhole[v4c] = true, true, true
+		fn.route(v4d, good)
+		fn.route(v4e, spare)
+		d := newTestDialer(fn, &logSink{}, v4a, v4b, v4c, v4d, v4e)
+		d.stagger = 400 * time.Millisecond // starts at 0, 400, then the 3rd and 4th together at deadline-reserve
 
-	begin := time.Now()
-	conn, err := dialTest(d)
-	if err != nil {
-		t.Fatalf("err = %v, want success via the 4th candidate", err)
-	}
-	conn.Close()
-	if took := time.Since(begin); took >= testBudget {
-		t.Fatalf("took %v, past the race budget", took)
-	}
-	for _, a := range fn.dialedAddrs() {
-		if a == v4e {
-			t.Fatal("5th resolved address was dialed")
+		begin := time.Now()
+		conn, err := dialTest(d)
+		if err != nil {
+			t.Fatalf("err = %v, want success via the 4th candidate", err)
 		}
-	}
-	if spare.accepts.Load() != 0 || d.preferredFor(testHost) != v4d {
-		t.Fatalf("spare accepts = %d preferred = %v", spare.accepts.Load(), d.preferredFor(testHost))
-	}
+		conn.Close()
+		if took := time.Since(begin); took != testBudget-testReserve {
+			t.Fatalf("took %v, want %v", took, testBudget-testReserve)
+		}
+		for _, a := range fn.dialedAddrs() {
+			if a == v4e {
+				t.Fatal("5th resolved address was dialed")
+			}
+		}
+		if spare.accepts.Load() != 0 || d.preferredFor(testHost) != v4d {
+			t.Fatalf("spare accepts = %d preferred = %v", spare.accepts.Load(), d.preferredFor(testHost))
+		}
+	})
 }
 
 // 10
 func TestSetupRaceManyStallingCandidates(t *testing.T) {
-	fn := newFakeNet()
-	addrs := []netip.Addr{v4a, v4b, v4c, v4d, v4e, v4f}
-	var servers []*fakeServer
-	for _, a := range addrs {
-		s := newFakeServer(t, testCerts().good, modeStallTLS)
-		fn.route(a, s)
-		servers = append(servers, s)
-	}
-	d := newTestDialer(fn, &logSink{}, addrs...)
-	baseline := runtime.NumGoroutine()
-
-	begin := time.Now()
-	conn, err := dialTest(d)
-	took := time.Since(begin)
-	if conn != nil || !isSetupError(err) {
-		t.Fatalf("conn = %v err = %v, want a setup error", conn, err)
-	}
-	if took < testBudget-50*time.Millisecond || took > testBudget+500*time.Millisecond {
-		t.Fatalf("failed after %v, want about %v", took, testBudget)
-	}
-	if got := len(fn.dialedAddrs()); got != maxCandidates {
-		t.Fatalf("dialed %d addresses, want %d", got, maxCandidates)
-	}
-	if !waitUntil(time.Second, func() bool {
-		for _, s := range servers {
-			if s.open() != 0 {
-				return false
-			}
+	synctest.Test(t, func(t *testing.T) {
+		fn := newFakeNet()
+		addrs := []netip.Addr{v4a, v4b, v4c, v4d, v4e, v4f}
+		var servers []*fakeServer
+		for _, a := range addrs {
+			s := newFakeServer(t, testCerts().good, modeStallTLS)
+			fn.route(a, s)
+			servers = append(servers, s)
 		}
-		return true
-	}) {
-		t.Fatal("sockets left open")
-	}
-	waitGoroutines(t, baseline)
+		d := newTestDialer(fn, &logSink{}, addrs...)
+
+		begin := time.Now()
+		conn, err := dialTest(d)
+		if conn != nil || !isSetupError(err) {
+			t.Fatalf("conn = %v err = %v, want a setup error", conn, err)
+		}
+		if took := time.Since(begin); took != testBudget {
+			t.Fatalf("failed after %v, want %v", took, testBudget)
+		}
+		if got := len(fn.dialedAddrs()); got != maxCandidates {
+			t.Fatalf("dialed %d addresses, want %d", got, maxCandidates)
+		}
+		if !waitRace(time.Second, func() bool {
+			for _, s := range servers {
+				if s.open() != 0 {
+					return false
+				}
+			}
+			return true
+		}) {
+			t.Fatal("sockets left open")
+		}
+	})
 }
 
 // 11
 func TestSetupRaceCancelledRequest(t *testing.T) {
 	t.Run("all stall", func(t *testing.T) {
-		stallA := newFakeServer(t, testCerts().good, modeStallTLS)
-		stallB := newFakeServer(t, testCerts().good, modeStallTLS)
-		fn := newFakeNet()
-		fn.route(v6a, stallA)
-		fn.route(v4a, stallB)
-		d := newTestDialer(fn, &logSink{}, v6a, v4a)
-		client := &http.Client{Transport: testTransport(t, d, false)}
-		baseline := runtime.NumGoroutine()
+		synctest.Test(t, func(t *testing.T) {
+			stallA := newFakeServer(t, testCerts().good, modeStallTLS)
+			stallB := newFakeServer(t, testCerts().good, modeStallTLS)
+			fn := newFakeNet()
+			fn.route(v6a, stallA)
+			fn.route(v4a, stallB)
+			d := newTestDialer(fn, &logSink{}, v6a, v4a)
+			client := &http.Client{Transport: testTransport(t, d, false)}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+testHost+"/", nil)
-		begin := time.Now()
-		_, err := client.Do(req)
-		if !errors.Is(err, context.DeadlineExceeded) || time.Since(begin) > 300*time.Millisecond {
-			t.Fatalf("err = %v after %v, want the caller's deadline promptly", err, time.Since(begin))
-		}
-		if !waitUntil(testBudget+500*time.Millisecond, func() bool { return stallA.open() == 0 && stallB.open() == 0 }) {
-			t.Fatal("detached dial left sockets open past the race budget")
-		}
-		waitGoroutines(t, baseline)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+testHost+"/", nil)
+			begin := time.Now()
+			_, err := client.Do(req)
+			if !errors.Is(err, context.DeadlineExceeded) || time.Since(begin) != 100*time.Millisecond {
+				t.Fatalf("err = %v after %v, want the caller's 100ms deadline", err, time.Since(begin))
+			}
+			if !waitRace(testBudget+500*time.Millisecond, func() bool { return stallA.open() == 0 && stallB.open() == 0 }) {
+				t.Fatal("detached dial left sockets open past the race budget")
+			}
+		})
 	})
 	t.Run("late success is pooled", func(t *testing.T) {
-		stall := newFakeServer(t, testCerts().good, modeStallTLS)
-		good := newFakeServer(t, testCerts().good, modeServe)
-		fn := newFakeNet()
-		fn.route(v6a, stall)
-		fn.route(v4a, good)
-		d := newTestDialer(fn, &logSink{}, v6a, v4a)
-		tr := testTransport(t, d, false)
-		client := &http.Client{Transport: tr}
+		synctest.Test(t, func(t *testing.T) {
+			stall := newFakeServer(t, testCerts().good, modeStallTLS)
+			good := newFakeServer(t, testCerts().good, modeServe)
+			fn := newFakeNet()
+			fn.route(v6a, stall)
+			fn.route(v4a, good)
+			d := newTestDialer(fn, &logSink{}, v6a, v4a)
+			tr := testTransport(t, d, false)
+			client := &http.Client{Transport: tr}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+testHost+"/", nil)
-		if _, err := client.Do(req); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("err = %v, want the caller's deadline", err)
-		}
-		if !waitUntil(testBudget, func() bool { return good.handshakes.Load() == 1 && stall.open() == 0 }) {
-			t.Fatalf("late dial: good handshakes = %d stalled open = %d", good.handshakes.Load(), stall.open())
-		}
-		if good.open() != 1 {
-			t.Fatalf("good open = %d, want the one pooled connection", good.open())
-		}
-		tr.CloseIdleConnections()
-		if !waitUntil(time.Second, func() bool { return good.open() == 0 }) {
-			t.Fatal("the late connection was not in the idle pool")
-		}
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+testHost+"/", nil)
+			if _, err := client.Do(req); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want the caller's deadline", err)
+			}
+			if !waitRace(testBudget, func() bool { return good.handshakes.Load() == 1 && stall.open() == 0 }) {
+				t.Fatalf("late dial: good handshakes = %d stalled open = %d", good.handshakes.Load(), stall.open())
+			}
+			if good.open() != 1 {
+				t.Fatalf("good open = %d, want the one pooled connection", good.open())
+			}
+			tr.CloseIdleConnections()
+			if !waitRace(time.Second, func() bool { return good.open() == 0 }) {
+				t.Fatal("the late connection was not in the idle pool")
+			}
+		})
 	})
 }
 
 // 12
 func TestSetupRaceNoReplayAfterRequestSent(t *testing.T) {
-	silent := newFakeServer(t, testCerts().good, modeSilent)
-	fn := newFakeNet()
-	fn.route(v4a, silent)
-	d := newTestDialer(fn, &logSink{}, v4a)
-	bot := testBot(testTransport(t, d, false), 500*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		silent := newFakeServer(t, testCerts().good, modeSilent)
+		fn := newFakeNet()
+		fn.route(v4a, silent)
+		d := newTestDialer(fn, &logSink{}, v4a)
+		bot := testBot(testTransport(t, d, false), 500*time.Millisecond)
 
-	_, err := bot.GetMeWithContext(context.Background(), nil)
-	if err == nil || isSetupError(err) {
-		t.Fatalf("err = %v, want a non-setup failure", err)
-	}
-	if silent.accepts.Load() != 1 || silent.requests.Load() != 1 {
-		t.Fatalf("accepts = %d requests = %d, want 1 and 1", silent.accepts.Load(), silent.requests.Load())
-	}
+		_, err := bot.GetMeWithContext(context.Background(), nil)
+		if err == nil || isSetupError(err) {
+			t.Fatalf("err = %v, want a non-setup failure", err)
+		}
+		if silent.accepts.Load() != 1 || silent.requests.Load() != 1 {
+			t.Fatalf("accepts = %d requests = %d, want 1 and 1", silent.accepts.Load(), silent.requests.Load())
+		}
+	})
 }
 
 // 13
@@ -811,32 +922,34 @@ func TestRaceInstalledOnlyWithoutProxy(t *testing.T) {
 
 // 15
 func TestSetupRaceLearnedPreferenceMovesWhenItStalls(t *testing.T) {
-	a := newFakeServer(t, testCerts().good, modeServe)
-	b := newFakeServer(t, testCerts().good, modeServe)
-	fn := newFakeNet()
-	fn.route(v6a, a)
-	fn.route(v4a, b)
-	logs := &logSink{}
-	d := newTestDialer(fn, logs, v6a, v4a)
-	client := &http.Client{Transport: testTransport(t, d, true)}
+	synctest.Test(t, func(t *testing.T) {
+		a := newFakeServer(t, testCerts().good, modeServe)
+		b := newFakeServer(t, testCerts().good, modeServe)
+		fn := newFakeNet()
+		fn.route(v6a, a)
+		fn.route(v4a, b)
+		logs := &logSink{}
+		d := newTestDialer(fn, logs, v6a, v4a)
+		client := &http.Client{Transport: testTransport(t, d, true)}
 
-	getOK(t, client)
-	if d.preferredFor(testHost) != v6a {
-		t.Fatalf("preferred = %v, want %v", d.preferredFor(testHost), v6a)
-	}
-	a.mode.Store(int32(modeStallTLS))
-	getOK(t, client)
-	if d.preferredFor(testHost) != v4a {
-		t.Fatalf("preferred = %v, want %v after the learned address stalled", d.preferredFor(testHost), v4a)
-	}
-	before := len(fn.dialedAddrs())
-	getOK(t, client)
-	if dialed := fn.dialedAddrs()[before:]; len(dialed) != 1 || dialed[0] != v4a {
-		t.Fatalf("third request dialed %v, want only %v", dialed, v4a)
-	}
-	if lines := logs.all(); len(lines) != 1 || !strings.Contains(lines[0], "now preferring ipv4 [192.0.2.1]") {
-		t.Fatalf("log lines = %q", lines)
-	}
+		getOK(t, client)
+		if d.preferredFor(testHost) != v6a {
+			t.Fatalf("preferred = %v, want %v", d.preferredFor(testHost), v6a)
+		}
+		a.mode.Store(int32(modeStallTLS))
+		getOK(t, client)
+		if d.preferredFor(testHost) != v4a {
+			t.Fatalf("preferred = %v, want %v after the learned address stalled", d.preferredFor(testHost), v4a)
+		}
+		before := len(fn.dialedAddrs())
+		getOK(t, client)
+		if dialed := fn.dialedAddrs()[before:]; len(dialed) != 1 || dialed[0] != v4a {
+			t.Fatalf("third request dialed %v, want only %v", dialed, v4a)
+		}
+		if lines := logs.all(); len(lines) != 1 || !strings.Contains(lines[0], "now preferring ipv4 [192.0.2.1]") {
+			t.Fatalf("log lines = %q", lines)
+		}
+	})
 }
 
 // 16
@@ -895,77 +1008,84 @@ func equalAddrs(a, b []netip.Addr) bool {
 
 // 17
 func TestSetupRaceSharedByMainAndProbeTransports(t *testing.T) {
-	a := newFakeServer(t, testCerts().good, modeServe)
-	b := newFakeServer(t, testCerts().good, modeStallTLS)
-	fn := newFakeNet()
-	fn.route(v6a, a)
-	fn.route(v4a, b)
-	logs := &logSink{}
-	d := newTestDialer(fn, logs, v6a, v4a)
-	d.stagger = 10 * time.Millisecond
-	mainTransport := testTransport(t, d, false)
-	probe := mainTransport.Clone()
-	probe.DisableKeepAlives = true
-	t.Cleanup(probe.CloseIdleConnections)
+	synctest.Test(t, func(t *testing.T) {
+		a := newFakeServer(t, testCerts().good, modeServe)
+		b := newFakeServer(t, testCerts().good, modeStallTLS)
+		fn := newFakeNet()
+		fn.route(v6a, a)
+		fn.route(v4a, b)
+		logs := &logSink{}
+		d := newTestDialer(fn, logs, v6a, v4a)
+		d.stagger = 10 * time.Millisecond
+		mainTransport := testTransport(t, d, false)
+		probe := mainTransport.Clone()
+		probe.DisableKeepAlives = true
+		t.Cleanup(probe.CloseIdleConnections)
 
-	// At most one address stalls at a time, and an address starts stalling only
-	// a gap (well over the stagger) after the other resumed serving, so every
-	// request always has one address that serves for its whole race.
-	const gap = 80 * time.Millisecond
-	stop := make(chan struct{})
-	flipped := make(chan struct{})
-	go func() {
-		defer close(flipped)
-		serving, stalling := a, b
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(gap):
-			}
-			stalling.mode.Store(int32(modeServe))
-			time.Sleep(gap)
-			serving.mode.Store(int32(modeStallTLS))
-			serving, stalling = stalling, serving
-		}
-	}()
-	runUntil := time.Now().Add(8 * gap)
-
-	var wg sync.WaitGroup
-	var errsMu sync.Mutex
-	var errs []error
-	for i := 0; i < 4; i++ {
-		tr := http.RoundTripper(mainTransport)
-		if i%2 == 1 {
-			tr = probe
-		}
-		wg.Add(1)
+		// At most one address stalls at a time, and an address starts stalling only
+		// a gap (well over the stagger) after the other resumed serving, so every
+		// request always has one address that serves for its whole race.
+		const gap = 80 * time.Millisecond
+		stop := make(chan struct{})
+		flipped := make(chan struct{})
 		go func() {
-			defer wg.Done()
-			client := &http.Client{Transport: tr}
-			for time.Now().Before(runUntil) {
-				resp, err := client.Get("https://" + testHost + "/")
-				if err != nil {
-					errsMu.Lock()
-					errs = append(errs, err)
-					errsMu.Unlock()
-					continue
+			defer close(flipped)
+			serving, stalling := a, b
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(gap):
 				}
-				io.Copy(io.Discard, resp.Body)
-				resp.Body.Close()
+				stalling.mode.Store(int32(modeServe))
+				select {
+				case <-stop:
+					return
+				case <-time.After(gap):
+				}
+				serving.mode.Store(int32(modeStallTLS))
+				serving, stalling = stalling, serving
 			}
 		}()
-	}
-	wg.Wait()
-	close(stop)
-	<-flipped
-	for _, err := range errs {
-		t.Errorf("request failed: %v", err)
-	}
-	if len(logs.all()) == 0 {
-		t.Fatal("the preferred address never flipped; the test exercised nothing")
-	}
-	if p := d.preferredFor(testHost); p != v6a && p != v4a {
-		t.Fatalf("preferred = %v, want one of the winners", p)
-	}
+		runUntil := time.Now().Add(8 * gap)
+
+		var wg sync.WaitGroup
+		var errsMu sync.Mutex
+		var errs []error
+		for i := 0; i < 4; i++ {
+			tr := http.RoundTripper(mainTransport)
+			if i%2 == 1 {
+				tr = probe
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				client := &http.Client{Transport: tr}
+				for time.Now().Before(runUntil) {
+					resp, err := client.Get("https://" + testHost + "/")
+					if err != nil {
+						errsMu.Lock()
+						errs = append(errs, err)
+						errsMu.Unlock()
+					} else {
+						io.Copy(io.Discard, resp.Body)
+						resp.Body.Close()
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+		}
+		wg.Wait()
+		close(stop)
+		<-flipped
+		for _, err := range errs {
+			t.Errorf("request failed: %v", err)
+		}
+		if len(logs.all()) == 0 {
+			t.Fatal("the preferred address never flipped; the test exercised nothing")
+		}
+		if p := d.preferredFor(testHost); p != v6a && p != v4a {
+			t.Fatalf("preferred = %v, want one of the winners", p)
+		}
+	})
 }

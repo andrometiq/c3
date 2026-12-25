@@ -192,6 +192,10 @@ func installClaudeShim(installPath, launcher string, force bool) error {
 	return nil
 }
 
+// claudeShimSelfTestTimeout bounds each probe in testClaudeShim. Var so tests
+// can shorten the timeout subtest without waiting five real seconds.
+var claudeShimSelfTestTimeout = 5 * time.Second
+
 // testClaudeShim exercises the installed path, including real-Claude resolution.
 // Daemon help may exit nonzero when agent view is disabled; that notice still
 // proves dispatch reached the daemon command. --version must always exit zero.
@@ -202,7 +206,7 @@ func testClaudeShim(installPath string) error {
 		return err
 	}
 	for _, args := range [][]string{{"daemon", "--help"}, {"--version"}} {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), claudeShimSelfTestTimeout)
 		cmd := exec.CommandContext(ctx, installPath, args...)
 		cmd.WaitDelay = time.Second // bound inherited output pipes as well
 		out, err := cmd.CombinedOutput()

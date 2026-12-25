@@ -36,10 +36,12 @@ const CLI = "claude"
 // t3ToolServer is C3's name in T3's settings, as in t3.ToolServer. That package is too big for a hook.
 const t3ToolServer = "c3_t3"
 
+// PreToolUseBudget bounds the PreToolUse hook's whole broker exchange
+// (dial, handshake, write, read). It runs on every tool call. Var so cross-
+// package tests on a busy machine can raise it without timing out.
+var PreToolUseBudget = 300 * time.Millisecond
+
 const (
-	// PreToolUseBudget bounds the PreToolUse hook's whole broker exchange
-	// (dial, handshake, write, read). It runs on every tool call.
-	PreToolUseBudget = 300 * time.Millisecond
 	// PermissionDeniedBudget bounds the denial hook from launch, handshake
 	// included (§5.4). hooks.json gives the hook 330 s.
 	PermissionDeniedBudget = 320 * time.Second

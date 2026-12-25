@@ -531,6 +531,7 @@ func TestAttachWebReleasesTelegramAndTelegramInboundIsHeld(t *testing.T) {
 }
 
 func TestWebHeldCopyAndKeyboardlessPermissionNotice(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	if got := heldReplyText("web", 3); got != "📨 Held — nothing lost. 3 messages queued. Send /status to check." {
 		t.Fatalf("web held copy = %q", got)
 	}

@@ -29,7 +29,7 @@ func TestReviewQuotedReceiptConsumesDurableRow(t *testing.T) {
 }
 
 // This runs the real legacy adapter fallback and broker ack handler together.
-// The 16s channel window deliberately outlives the broker's 15s observation.
+// The channel window deliberately outlives the broker's observation deadline.
 func TestLegacyChannelTimeoutInboxSameTokenRetires(t *testing.T) {
 	isolateAdapterTest(t)
 	crossSessionBrokerLifecycle(t, "channel-timeout")
@@ -40,7 +40,12 @@ func crossSessionBrokerLifecycle(t *testing.T, variant string) {
 	for _, name := range []string{"C3_QUEUE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"} {
 		t.Setenv(name, t.TempDir())
 	}
-	b := newTestBroker(t, reconnectSwitchMappings())
+	const obsDeadline = 150 * time.Millisecond
+	var brokerOpts []broker.Option
+	if variant == "channel-timeout" {
+		brokerOpts = append(brokerOpts, broker.WithAttemptChannelDeadline(obsDeadline))
+	}
+	b := newTestBroker(t, reconnectSwitchMappings(), brokerOpts...)
 	defer b.Shutdown()
 	if err := b.RegisterChannel(&reconnectSwitchChannel{}); err != nil {
 		t.Fatal(err)
@@ -83,7 +88,7 @@ func crossSessionBrokerLifecycle(t *testing.T, variant string) {
 	var channelOutput safeBuffer
 	if variant == "channel-timeout" {
 		a.initialRenderRoute = ipc.RenderRoute{State: ipc.RenderCapable}
-		a.liveTimeout = 16 * time.Second
+		a.liveTimeout = 300 * time.Millisecond
 		a.notifyTx = newNotifyTransport(&mcp.IOTransport{Reader: nopCloseReader{strings.NewReader("")}, Writer: nopCloseWriter{&channelOutput}})
 		if _, err := a.notifyTx.Connect(context.Background()); err != nil {
 			t.Fatal(err)
@@ -134,7 +139,7 @@ func crossSessionBrokerLifecycle(t *testing.T, variant string) {
 			if push.Err != nil {
 				t.Fatal(push.Err)
 			}
-			if time.Since(started) < 15*time.Second {
+			if time.Since(started) < obsDeadline {
 				t.Fatal("fallback did not outlive broker observation")
 			}
 			var notification struct {

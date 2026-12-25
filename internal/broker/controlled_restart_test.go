@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -365,7 +366,7 @@ func restartWait(t *testing.T, ch <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-ch:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("barrier timed out")
 	}
 }
@@ -612,19 +613,26 @@ func (c *restartWedgedChannel) EditMessage(a c3types.EditArgs) (*c3types.EditRes
 func TestControlledRestartCancellationNoticeFailureIsBounded(t *testing.T) {
 	clearFetchTestEnvironment(t)
 	b, fc := restartBroker(t, nil)
-	c := &restartWedgedChannel{permFakeChannel: fc, release: make(chan struct{}), entered: make(chan struct{})}
-	b.chMu.Lock()
-	b.channels[c.Name()] = &channelRegistration{Channel: c}
-	b.chMu.Unlock()
-	b.Asks.register(&pendingAsk{askID: "q", route: drainSrc(), question: "Pick", messageID: 71})
-	b.BeginControlledRestart()
-	start := time.Now()
-	b.cancelRestartPromptsWithin(20 * time.Millisecond)
-	if time.Since(start) > time.Second || b.Asks.has("q") {
-		t.Fatal("notification wedge held cancellation")
-	}
-	restartWait(t, c.entered)
-	close(c.release)
+	synctest.Test(t, func(t *testing.T) {
+		c := &restartWedgedChannel{permFakeChannel: fc, release: make(chan struct{}), entered: make(chan struct{})}
+		b.chMu.Lock()
+		b.channels[c.Name()] = &channelRegistration{Channel: c}
+		b.chMu.Unlock()
+		b.Asks.register(&pendingAsk{askID: "q", route: drainSrc(), question: "Pick", messageID: 71})
+		b.BeginControlledRestart()
+		start := time.Now()
+		b.cancelRestartPromptsWithin(20 * time.Millisecond)
+		if time.Since(start) != 20*time.Millisecond || b.Asks.has("q") {
+			t.Fatalf("notification wedge held cancellation (took %v, still registered=%v)", time.Since(start), b.Asks.has("q"))
+		}
+		select {
+		case <-c.entered:
+		default:
+			t.Fatal("wedged edit was not entered before timeout")
+		}
+		close(c.release)
+		synctest.Wait()
+	})
 }
 
 func TestControlledRestartAdministrativeReplyPrecedesTeardown(t *testing.T) {

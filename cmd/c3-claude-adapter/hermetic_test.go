@@ -53,11 +53,12 @@ func isolateAdapterTest(t *testing.T) {
 
 // Always construct in-process brokers here, before exposing them to a reader.
 // No lookup or build inspection of a machine-installed binary is permitted.
-func newTestBroker(t *testing.T, mf *mappings.MappingsFile) *broker.Broker {
+func newTestBroker(t *testing.T, mf *mappings.MappingsFile, opts ...broker.Option) *broker.Broker {
 	t.Helper()
-	return broker.New(mf, broker.WithInstalledAdapterLookup(func() (buildidentity.Installed, error) {
+	all := append([]broker.Option{broker.WithInstalledAdapterLookup(func() (buildidentity.Installed, error) {
 		return buildidentity.Installed{}, nil
-	}))
+	})}, opts...)
+	return broker.New(mf, all...)
 }
 
 func TestAdapterEnvironmentIsolation(t *testing.T) {

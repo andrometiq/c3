@@ -491,11 +491,7 @@ func TestRetire_CurFirstCrashOrdering(t *testing.T) {
 func TestSnapshotDropped_EvictSnapshot(t *testing.T) {
 	s := newStore(t)
 	rk := RouteKey{Channel: "telegram", ChatID: -100}
-	for i := int64(1); i <= MaxMessages+3; i++ {
-		if err := s.Append(rk, msg(i, "m")); err != nil {
-			t.Fatal(err)
-		}
-	}
+	seedMessages(t, s, rk, MaxMessages+3)
 	aged, overCount, err := s.EvictOverCap(rk)
 	dropped := aged + overCount
 	if err != nil {

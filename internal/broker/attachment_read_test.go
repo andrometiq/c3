@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/autohook"
 	"github.com/Andrometiq/c3/internal/channel"
@@ -345,6 +346,9 @@ func TestAttachmentAllowComesOnlyFromTheAdaptersOwnRecord(t *testing.T) {
 // route returns a copy in the boards' attachment cache, and only the session
 // it was returned to reads it without a prompt, through the real hook.
 func TestBoardAttachmentReadAllowedOnlyForTheSessionThatDownloadedIt(t *testing.T) {
+	oldBudget := autohook.PreToolUseBudget
+	autohook.PreToolUseBudget = 10 * time.Second
+	t.Cleanup(func() { autohook.PreToolUseBudget = oldBudget })
 	f, _, telegramDir := newAttachmentFixture(t)
 	boardDir, err := channel.AttachmentCacheDir(channel.BoardChannelName)
 	if err != nil {

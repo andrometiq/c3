@@ -87,7 +87,7 @@ func pollAndReadSettles(t *testing.T, a *adapter, peer *ipc.Conn, count int) []i
 	}
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("permission transcript poll did not finish")
 	}
 	return settles

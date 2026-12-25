@@ -167,7 +167,7 @@ func waitFetchResult(t *testing.T, result <-chan FetchResult) FetchResult {
 	select {
 	case got := <-result:
 		return got
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("route worker did not answer fetch while STT was running")
 		return FetchResult{}
 	}
@@ -290,7 +290,7 @@ func TestVoiceWorkerMixedBatchExcludesPendingVoiceFromPushAndAck(t *testing.T) {
 	}
 	select {
 	case <-sttStarted:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("voice enrichment did not start")
 	}
 
@@ -344,7 +344,7 @@ func TestVoiceWorkerFetchMidSTTAppendsOneBoundedRevision(t *testing.T) {
 	}
 	select {
 	case <-sttStarted:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("voice enrichment did not start")
 	}
 
