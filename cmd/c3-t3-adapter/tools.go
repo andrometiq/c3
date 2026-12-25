@@ -38,6 +38,8 @@ type agentThread interface {
 	Conn() *ipc.Conn // the session's connection, nil while it isn't usable
 	BrokerProtocol() int
 	Folder() string
+	// Route names the chat that Turn and IsShared speak of (ipc.RouteID).
+	Route() string
 	// Turn says what the run going on now is: a chat turn, and an operator's, so started by what one wrote in the
 	// chat or in T3, with no word of a guest's in it. Both are false when that isn't known.
 	Turn() (isChat, isByOperator bool)
@@ -199,7 +201,7 @@ func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, r
 }
 
 func run(ctx context.Context, thread agentThread, tool string, args map[string]any) *mcp.CallToolResult {
-	session := thread.Session()
+	session, route := thread.Session(), thread.Route() // before Turn: the thread can get another chat at any time
 	isChatTurn, isByOperator := thread.Turn()
 	if !isByOperator && (tool == "attach" || tool == "detach") {
 		return adaptercore.ErrorResult(notOperatorText)
@@ -214,11 +216,14 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 	if chatTools[tool] && !isChatTurn && !isAsked {
 		return adaptercore.ErrorResult(fmt.Sprintf(deskText, tool))
 	}
+	if args == nil {
+		args = map[string]any{}
+	}
 	if chatTools[tool] && !isAsked && thread.IsShared() {
-		if args == nil {
-			args = map[string]any{}
-		}
 		args["not_for_guests"] = true // the broker knows whether the chat has guests by now
+	}
+	if !readTools[tool] {
+		args["only_route"] = route // and whether it is still this one
 	}
 	delete(args, "asked_to_send")
 	switch tool {
@@ -240,11 +245,13 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 		fileID, _ := args["file_id"].(string)
 		return session.Retranscribe(ctx, thread.Conn(), fileID, 0)
 	case "detach":
-		result := session.Detach(ctx, thread.Conn(), thread.BrokerProtocol(), "", nil)
-		if !result.IsError {
-			thread.Detached()
+		// Only this chat: the owner may just have given the thread another. Once the broker has let go, Detached has to follow.
+		result := session.Detach(context.WithoutCancel(ctx), thread.Conn(), thread.BrokerProtocol(), route, nil)
+		if result.IsError {
+			return result
 		}
-		return result
+		thread.Detached()
+		return adaptercore.TextResult("detached successfully")
 	}
 	return adaptercore.ErrorResult("C3 has no tool " + tool + " in T3.")
 }

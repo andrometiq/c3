@@ -70,7 +70,8 @@ func commandOf(in *c3types.Inbound) (word, rest string) {
 	return found[1], strings.TrimSpace(text[len(found[0]):])
 }
 
-// batches splits messages into what goes to T3 together: a command alone, others with their neighbours.
+// batches splits messages into what goes to T3 together: a command alone, others with their neighbours. What guests
+// wrote stays apart from the operators': one message for T3 counts as a guest's as soon as a guest has a part in it.
 func batches(messages []c3types.Inbound) [][]c3types.Inbound {
 	var single []c3types.Inbound
 	for _, in := range messages {
@@ -82,11 +83,11 @@ func batches(messages []c3types.Inbound) [][]c3types.Inbound {
 	}
 	var all [][]c3types.Inbound
 	isAfterCommand, sum, data := true, 0, 0
-	for _, in := range single {
+	for i, in := range single {
 		word, _ := commandOf(&in)
 		more := size(asJSON(originOf(&in)))
 		sum, data = sum+weight(&in), data+more
-		if word != "" || isAfterCommand || sum > blocksLimit || data > originsLimit {
+		if word != "" || isAfterCommand || isFromGuest(in) != isFromGuest(single[i-1]) || sum > blocksLimit || data > originsLimit {
 			all, sum, data = append(all, nil), weight(&in), more
 		}
 		all[len(all)-1] = append(all[len(all)-1], in)
@@ -307,10 +308,12 @@ func (m *member) command(ctx context.Context, chat *chatState, send handover, in
 		in.Text, send.IsRaw = rest, false
 		return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, "")
 	case "model":
-		m.working.Go(func() { m.chooseModel(ctx, chat, rest) })
+		moves := m.movesNow()
+		m.working.Go(func() { m.chooseModel(ctx, chat, moves, rest) })
 		return nil
 	case "effort":
-		m.working.Go(func() { m.chooseEffort(ctx, chat, rest) })
+		moves := m.movesNow()
+		m.working.Go(func() { m.chooseEffort(ctx, chat, moves, rest) })
 		return nil
 	}
 	return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, strings.TrimSpace("/"+word+" "+rest))
@@ -532,8 +535,14 @@ func (p provider) models() (names []any, slugs map[string]string) {
 	return names, slugs
 }
 
+// movesNow says how often the thread got another chat, for what has to stop when it gets one more.
+func (m *member) movesNow() (moves int) {
+	m.locked(func() { moves = m.moves })
+	return moves
+}
+
 // choose returns the name that the owner sent, whole or as its id, or else the one they tap. It is "" if nobody does.
-func (m *member) choose(ctx context.Context, chat *chatState, question string, names []any, ids map[string]string, wanted, unknown string) string {
+func (m *member) choose(ctx context.Context, chat *chatState, moves int, command, question string, names []any, ids map[string]string, wanted, unknown string) string {
 	named := ""
 	for name, id := range ids {
 		if strings.EqualFold(id, wanted) {
@@ -549,19 +558,40 @@ func (m *member) choose(ctx context.Context, chat *chatState, question string, n
 	if wanted != "" {
 		question = unknown + " " + question
 	}
-	answer := m.session.Ask(ctx, m.conn, map[string]any{"question": question, "options": names}, askShownWithin, askAnsweredWithin)
-	text := resultText(answer)
-	if answer.IsError {
-		m.change(func() { m.say(chat, "The buttons can't be shown: "+text) })
+	var route string
+	hasLeft := false // the chat that wanted this
+	if m.locked(func() { route, hasLeft = chat.Route, m.moves != moves }); hasLeft {
+		return ""
 	}
-	if answer.IsError || !slices.Contains(names, any(text)) {
+	answer := m.session.Ask(ctx, m.conn, map[string]any{"question": question, "options": names, "only_route": route, "not_for_guests": true}, askShownWithin, askAnsweredWithin)
+	text := resultText(answer)
+	m.change(func() {
+		switch hasLeft = m.moves != moves; {
+		case hasLeft || !answer.IsError:
+		case strings.Contains(text, "nothing was sent: guests"):
+			var known []string // what can be sent with the command
+			for _, name := range names {
+				if ids[name.(string)] != "" {
+					known = append(known, name.(string))
+				}
+			}
+			do := "Choose it in T3."
+			if len(known) > 0 {
+				do = "Send `/" + command + "` there with one of these names: " + strings.Join(known, ", ") + "."
+			}
+			m.say(chat, "Guests read that chat, so it gets no buttons. "+do)
+		default:
+			m.say(chat, "The buttons can't be shown: "+text)
+		}
+	})
+	if hasLeft || answer.IsError || !slices.Contains(names, any(text)) {
 		return ""
 	}
 	return text
 }
 
 // chooseModel gives the thread the model that the owner named, or lets them tap one, or another agent and its model.
-func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string) {
+func (m *member) chooseModel(ctx context.Context, chat *chatState, moves int, wanted string) {
 	providers, err := m.providers(ctx)
 	if err != nil {
 		m.change(func() { m.say(chat, "T3 didn't say which models it has. Try again.") })
@@ -598,16 +628,16 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 			break
 		}
 	}
-	name := m.choose(ctx, chat, "Which model for this thread? Now: "+current, names, slugs, wanted, "This agent has no model of that name.")
+	name := m.choose(ctx, chat, moves, "model", "Which model for this thread? Now: "+current, names, slugs, wanted, "This agent has no model of that name.")
 	done := name
 	if name == otherAgent {
-		agent := m.choose(ctx, chat, "Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it.", agents, nil, "", "")
+		agent := m.choose(ctx, chat, moves, "model", "Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it.", agents, nil, "", "")
 		if agent == "" {
 			return
 		}
 		chosen = others[agent]
 		names, slugs = chosen.models()
-		name = m.choose(ctx, chat, "Which model of "+agent+"?", names, nil, "", "")
+		name = m.choose(ctx, chat, moves, "model", "Which model of "+agent+"?", names, nil, "", "")
 		done = name + " (" + agent + ")"
 	}
 	if name == "" {
@@ -615,6 +645,9 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 	}
 	m.choosing.Lock()
 	defer m.choosing.Unlock()
+	if m.movesNow() != moves {
+		return
+	}
 	last := m.known().ModelSelection
 	if last.InstanceID != now.InstanceID { // the question was open for a while
 		m.change(func() { m.say(chat, "This thread changed its agent meanwhile, so its model stays. Send /model again.") })
@@ -628,12 +661,24 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 		mayGo := func(s setting) bool { return target.InstanceID == last.InstanceID && s.Role != "mode" } // a mode can skip approvals
 		target.Options, lost = fitting(providers, last, target, mayGo)                                    // T3 replaces the whole choice
 	}
-	m.useModel(ctx, chat, target, "model", strings.TrimSpace("This thread now uses "+done+". "+backToDefault(lost)))
+	isReady, isLowered := true, false
+	m.settling.Lock() // or a mode for the former agent comes in between
+	if target.InstanceID != last.InstanceID {
+		isReady, isLowered = m.lowerFor(ctx, chat, chosen.Driver)
+	}
+	isDone := isReady && m.useModel(ctx, chat, target, "model", strings.TrimSpace("This thread now uses "+done+". "+backToDefault(lost)))
+	m.settling.Unlock()
+	switch {
+	case isLowered && isDone:
+		_, _, _ = m.settleAccess(ctx, nil, false) // says so, with the button; else the next message does
+	case isLowered:
+		m.change(func() { m.say(chat, "C3 had set this thread to Supervised for that agent, and it still is.") })
+	}
 }
 
 // chooseEffort sets how much the thread's model thinks, to what the owner named or taps. Claude Code goes by it at once,
 // other agents at the latest from the next turn that a message starts.
-func (m *member) chooseEffort(ctx context.Context, chat *chatState, wanted string) {
+func (m *member) chooseEffort(ctx context.Context, chat *chatState, moves int, wanted string) {
 	providers, err := m.providers(ctx)
 	if err != nil {
 		m.change(func() { m.say(chat, "T3 didn't say which levels this model has. Try again.") })
@@ -657,12 +702,15 @@ func (m *member) chooseEffort(ctx context.Context, chat *chatState, wanted strin
 		m.change(func() { m.say(chat, "T3 lists no effort levels for this model.") })
 		return
 	}
-	name := m.choose(ctx, chat, "Which effort for this thread? Now: "+effort.name(effort.used(now.Options)), names, ids, wanted, "This model has no effort of that name.")
+	name := m.choose(ctx, chat, moves, "effort", "Which effort for this thread? Now: "+effort.name(effort.used(now.Options)), names, ids, wanted, "This model has no effort of that name.")
 	if name == "" {
 		return
 	}
 	m.choosing.Lock()
 	defer m.choosing.Unlock()
+	if m.movesNow() != moves {
+		return
+	}
 	target := m.known().ModelSelection
 	if target.InstanceID != now.InstanceID || target.Model != now.Model {
 		m.change(func() {
@@ -675,8 +723,8 @@ func (m *member) chooseEffort(ctx context.Context, chat *chatState, wanted strin
 	m.useModel(ctx, chat, target, "effort", "The effort is now "+name+". It counts at the latest from the next turn that a message starts.")
 }
 
-// useModel has T3 take a choice. what is the part of it that is new.
-func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model, what, done string) {
+// useModel has T3 take a choice, and says whether it did. what is the part of it that is new.
+func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model, what, done string) bool {
 	err := m.give(ctx, map[string]any{"type": "thread.model-selection.set", "commandId": "c3:cmd:" + rand.Text(), "threadId": m.id,
 		"modelSelection": target})
 	var refused *t3.CallError
@@ -693,6 +741,7 @@ func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model,
 			m.say(chat, done)
 		}
 	})
+	return err == nil
 }
 
 var (
@@ -701,6 +750,7 @@ var (
 	errApart     = errors.New("the thread has no topic any more")
 	errElsewhere = errors.New("the message came from a chat that the thread had before")
 	errFull      = errors.New("the thread has full access and T3 doesn't take it away now")
+	errOldBroker = errors.New("the broker's queue: it is from an older C3; restart it")
 	errHeld      = errors.New("the chat stopped the thread, and hasn't written since")
 )
 
@@ -912,6 +962,9 @@ func (m *member) known() (thread t3.Thread) {
 	return thread
 }
 
+// unlisted is the kind of an agent that T3 doesn't list, so that C3 can't tell how much it asks.
+const unlisted = "unlisted"
+
 // driver is the kind of one of T3's agents. It stays the same for an instance.
 func (r *runner) driver(ctx context.Context, instance string) (string, error) {
 	r.mu.Lock()
@@ -929,7 +982,10 @@ func (r *runner) driver(ctx context.Context, instance string) (string, error) {
 	for _, p := range providers {
 		r.drivers[p.InstanceID] = p.Driver
 	}
-	return r.drivers[instance], nil
+	if kind, isKnown = r.drivers[instance]; !isKnown {
+		return unlisted, nil
+	}
+	return kind, nil
 }
 
 // upload passes a file from the chat on to T3. A note stands in for one that can't be.
@@ -986,10 +1042,11 @@ func (m *member) takeWaiting(ctx context.Context) (isMore bool, err error) {
 	if m.locked(func() { isLoose = m.IsLoose }); isLoose {
 		return false, nil
 	}
-	waiting, err := m.fetch(ctx, 50, false)
+	all, members, err := m.fetch(ctx, 1000) // what stops or lifts the first ones can stand far behind
 	if err != nil {
 		return false, err
 	}
+	waiting := all[:min(len(all), 50)]
 	ready := slices.IndexFunc(waiting, isUnheard)
 	if m.isStuck = ready >= 0; ready < 0 {
 		ready = len(waiting)
@@ -997,23 +1054,38 @@ func (m *member) takeWaiting(ctx context.Context) (isMore bool, err error) {
 	if ready == 0 {
 		return false, nil
 	}
-	if err := m.handOverOrStop(ctx, waiting[:ready]); err != nil {
+	if err := m.handOverOrStop(ctx, waiting[:ready], all); err != nil {
 		return false, err
 	}
-	taken, err := m.fetch(ctx, ready, true)
-	if err != nil {
+	var again []*ipc.InboundMsg // the broker pushed these as well, and Handed forgets them before a long queue is through
+	m.locked(func() {
+		for _, push := range m.pushed {
+			if allOf(keysOf(&push.Inbound), func(key string) bool { return slices.Contains(m.Handed, key) }) {
+				again = append(again, push)
+			}
+		}
+	})
+	for _, push := range again {
+		m.finish(push)
+	}
+	last := m.took
+	m.took = members[:ready] // no others: the queue can have changed in between
+	if err := m.session.Take(m.conn, m.took); err != nil {
 		return false, err
 	}
-	return true, m.handOver(ctx, taken) // the same ones, unless the queue changed in between
+	if slices.ContainsFunc(m.took, func(member ipc.FetchReceiptMember) bool { return slices.Contains(last, member) }) {
+		return false, errors.New("the broker's queue still has what was taken") // it can't write, and answers no take
+	}
+	return true, nil
 }
 
 // handOverOrStop is handOver, but a /stop doesn't wait behind a message that T3 doesn't take. After it, what came
-// before stays where it is until the chat writes again.
-func (m *member) handOverOrStop(ctx context.Context, messages []c3types.Inbound) error {
+// before stays where it is until the chat writes again. queue is all that is known to wait, messages among it.
+func (m *member) handOverOrStop(ctx context.Context, messages, queue []c3types.Inbound) error {
 	var all []c3types.Inbound // that wait, one by one
 	look := func() {
 		all = nil
-		for _, in := range messages {
+		for _, in := range queue {
 			all = append(all, unmerged(in)...)
 		}
 		for _, push := range m.pushed {
@@ -1081,22 +1153,26 @@ func isUnheard(in c3types.Inbound) bool {
 	})
 }
 
-func (m *member) fetch(ctx context.Context, limit int, isTaking bool) ([]c3types.Inbound, error) {
+// fetch looks at what waits in the broker's queue, and takes nothing.
+func (m *member) fetch(ctx context.Context, limit int) ([]c3types.Inbound, []ipc.FetchReceiptMember, error) {
 	id := fmt.Sprint(m.session.NextID.Add(1))
 	answers := make(chan ipc.FetchQueueResp, 1)
 	m.session.FetchMu.Lock()
 	m.session.Fetches[id] = answers
 	m.session.FetchMu.Unlock()
-	if err := m.conn.WriteJSON(ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: id, Limit: limit, Ack: isTaking}); err != nil {
-		return nil, err
+	if err := m.conn.WriteJSON(ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: id, Limit: limit, Identities: true}); err != nil {
+		return nil, nil, err
 	}
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	case answer := <-answers:
-		if answer.Err != "" {
-			return nil, errors.New("the broker's queue: " + answer.Err)
+		switch {
+		case answer.Err != "":
+			return nil, nil, errors.New("the broker's queue: " + answer.Err)
+		case len(answer.Members) != len(answer.Messages):
+			return nil, nil, errOldBroker
 		}
-		return answer.Messages, nil
+		return answer.Messages, answer.Members, nil
 	}
 }

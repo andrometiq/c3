@@ -22,7 +22,10 @@ const (
 	keptText          = "OK. When this work is done, your next message brings full access back. The agent then asks nobody first, whichever operator writes here. To stop this question for good here, send /t3."
 )
 
-// access is what C3 did to a thread's mode in the chat that it has, and what the owner said to that.
+// access is what C3 did to a thread's mode in the chat that it has, and what the owner said to that. lower alone sets
+// Mode and Low, and Mode stays what the thread had before C3 took anything. Only the owner's tap begins a yes. It goes
+// between wanted and kept as C3 takes the mode and gives it back, and it ends with a guest, a move, a chat that may not
+// have it, or a change in T3 by somebody else (isChangedInT3); a call that T3 refuses ends nothing.
 type access struct {
 	Mode  string // that the thread had
 	Low   string // that C3 gives it instead
@@ -30,13 +33,14 @@ type access struct {
 	Stage string // of the owner's yes; empty without one
 
 	IsUntold  bool   // C3 is taking Mode away, and no chat has heard of it yet
+	IsShown   bool   // T3 has shown Low since
 	IsInDoubt bool   // C3 tried to bring Mode back, and can't tell whether T3 did
 	Later     string // a message that T3 took after that: once T3 shows it, the mode that it shows is the one it has
 }
 
 const (
 	accessWanted = "wanted" // the owner tapped, and Mode isn't back yet
-	accessKept   = "kept"   // it is back
+	accessKept   = "kept"   // it is back; when C3 takes it away once more, the yes is accessWanted again
 )
 
 func (a *access) line() string {
@@ -79,10 +83,7 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 	if err != nil {
 		return "", "", err
 	}
-	low := "auto"
-	if kind == "acpRegistry" { // for these T3 answers every request itself with yes, on Auto too
-		low = "approval-required"
-	}
+	low := lowFor(kind)
 	isRisky := func(mode string) bool { return mode == fullMode || mode == "auto" && low != "auto" }
 	hasGuest := slices.ContainsFunc(messages, isFromGuest)
 	if mode, err := m.endDoubt(ctx, hasGuest, func(mode string) string {
@@ -102,9 +103,9 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 		if a := m.Access; a != nil {
 			switch isDue = a.IsUntold && mode == a.Low && mode == low; { // Low can be from another agent
 			case isDue: // only T3's answer to that was lost
-			case mode != a.Mode && (mode != a.Low || a.Stage == accessKept): // somebody changed it in T3, and that counts
+			case m.isChangedInT3(mode):
 				m.Access, m.isChanged = nil, true
-			case mode == a.Mode && a.Stage == accessWanted:
+			case mode == a.Mode && a.Stage == accessWanted && !a.IsUntold: // else T3 may have lowered it, and not shown that yet
 				a.Stage, m.isChanged = accessKept, true
 			}
 		}
@@ -115,7 +116,7 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 	}); err != nil {
 		return "", "", err
 	}
-	mayRaise := isDispatch && known.Stage == accessWanted && isIdle && !isGuestWaiting
+	mayRaise := isDispatch && known.Stage == accessWanted && mode != known.Mode && isIdle && !isGuestWaiting
 	if !isRisky(mode) && !mayRaise && !isDue {
 		return mode, "", nil
 	}
@@ -138,34 +139,94 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 			}
 		})
 	}
-	next := access{Mode: mode, Low: low, IsUntold: true}
-	if err := m.change(func() {
-		if m.Access != nil { // the yes can have ended while the broker was asked
-			next.Stage = m.Access.Stage
-		}
-		m.Access, m.isChanged = &next, true
-	}); err != nil {
-		return "", "", err
-	}
-	err = m.setMode(ctx, low)
-	var refused *t3.CallError
-	if errors.As(err, &refused) { // so C3 did nothing, and what comes next in T3 is somebody else's
-		if err := m.change(func() {
-			known.Stage = m.Access.Stage // the yes can have ended meanwhile
-			if m.Access, m.isChanged = &known, true; known.Stage == "" {
-				m.endYes()
-			}
-		}); err != nil {
-			return "", "", err
-		}
-	}
+	err = m.lower(ctx, mode, low)
 	switch {
 	case isRefusal(err): // T3 may do so while the agent works
 		return "", "", errFull
 	case err != nil:
 		return "", "", err
 	}
-	return low, next.line(), m.tellLow(route, word)
+	return low, (&access{Low: low}).line(), m.tellLow(route, word)
+}
+
+// lowFor is the mode in which a kind of agent asks before risky steps.
+func lowFor(driver string) string {
+	if driver == "acpRegistry" || driver == unlisted { // for these T3 answers every request itself with yes, on Auto too
+		return "approval-required"
+	}
+	return "auto"
+}
+
+// lower takes a thread's mode away, which the chat still has to hear. The owner's question or yes goes on, and is about
+// what the thread had before C3 took anything.
+func (m *member) lower(ctx context.Context, mode, low string) error {
+	var was access
+	if err := m.change(func() {
+		if m.Access != nil {
+			was = *m.Access
+		}
+		if m.Access == nil || m.isChangedInT3(mode) || mode == was.Mode && was.Stage == "" { // or somebody gave it back in T3
+			m.Access = &access{Mode: mode, IsInDoubt: was.IsInDoubt, Later: was.Later} // T3 can still tell of a raise after this
+		}
+		a := m.Access
+		if a.Low, a.IsUntold, a.IsShown, m.isChanged = low, true, false, true; a.Stage == accessKept {
+			a.Stage = accessWanted // it has to come back
+		}
+	}); err != nil {
+		return err
+	}
+	err := m.setMode(ctx, low)
+	if errors.As(err, new(*t3.CallError)) { // so C3 did nothing, and what comes next in T3 is somebody else's
+		return cmp.Or(m.change(func() {
+			a := m.Access
+			if a.Mode, a.Low, a.IsUntold, a.IsShown, m.isChanged = was.Mode, was.Low, was.IsUntold, was.IsShown, true; a.Stage != "" && was.Stage == accessKept {
+				a.Stage = accessKept
+			}
+			if a.Stage == "" && a.Card == "" { // nothing was open, or a guest has ended it meanwhile
+				m.endYes()
+			}
+		}), err)
+	}
+	return err
+}
+
+// isChangedInT3 says whether somebody gave the thread its mode in T3 after C3 had set one. That counts, and ends the
+// owner's yes. While C3 can't tell whether it lowered Auto, Auto is no sign of that.
+func (c *conversation) isChangedInT3(mode string) bool {
+	a := c.Access
+	return mode != a.Mode && (a.Stage == accessKept || mode != a.Low && !(a.IsUntold && !a.IsShown && mode == "auto"))
+}
+
+// lowerFor makes a thread ready for another agent, and says whether it is, and whether that took another mode. One on
+// Auto could do anything with an agent that asks nothing there, and C3 gives that to no thread by itself, not even where
+// the owner lets threads keep it. settleAccess tells the chat. The caller holds settling until T3 has the agent too.
+func (m *member) lowerFor(ctx context.Context, chat *chatState, driver string) (isReady, isLowered bool) {
+	low := lowFor(driver)
+	var mode string
+	var isBusy bool
+	var err error
+	m.locked(func() {
+		if mode, isBusy = m.view.thread.RuntimeMode, m.latest(isAtWork) != ""; !m.isCurrent {
+			err = t3.ErrDown // somebody can have changed the mode
+		}
+	})
+	if low == "auto" || err == nil && mode != "auto" {
+		return true, false
+	}
+	if err == nil && !isBusy { // else T3 may take the mode alone
+		err = m.lower(ctx, mode, low)
+	}
+	if err == nil && !isBusy {
+		return true, true
+	}
+	_ = m.change(func() {
+		if err == nil || isRefusal(err) {
+			m.say(chat, "T3 changes the agent only between turns, so send /model again when this one is over, or /stop first.")
+		} else {
+			m.say(chat, "T3 can't be reached, so this thread keeps its agent. Look there which mode it has.")
+		}
+	})
+	return false, false
 }
 
 func isRefusal(err error) bool {
@@ -194,7 +255,8 @@ func (m *member) endDoubt(ctx context.Context, hasGuest bool, safe func(mode str
 	}); err != nil || !isInDoubt {
 		return "", err
 	}
-	switch err := m.setMode(ctx, safe(mode)); {
+	low := safe(mode)
+	switch err := m.setMode(ctx, low); {
 	case isRefusal(err) && isYes && slices.Contains([]string{ipc.FullAccessKeep, ipc.FullAccessAsk}, m.brokerOnAccess(ctx, route)):
 		return mode, nil // it holds up nothing that the owner wants to run freely
 	case isRefusal(err):
@@ -202,7 +264,10 @@ func (m *member) endDoubt(ctx context.Context, hasGuest bool, safe func(mode str
 	case err != nil:
 		return "", err
 	}
-	return "", m.change(m.noDoubt)
+	return "", m.change(func() {
+		m.Access.Low = low // the agent can be another by now, and this change is C3's own
+		m.noDoubt()
+	})
 }
 
 func (c *conversation) noDoubt() {
@@ -227,7 +292,6 @@ func (m *member) tellLow(route, word string) error {
 			m.Access = nil
 			m.say(chat, a.line())
 		case a.Stage != "": // the yes stands, and brings the mode back when it can
-			a.Stage = accessWanted
 			m.say(chat, a.line())
 		default: // the button comes only once this broker has given a clear answer (offers.go)
 			a.Card = rand.Text()
@@ -259,7 +323,7 @@ func (m *member) raise(ctx context.Context, high, low string) (mode, said string
 	}
 	if err := m.change(func() {
 		if hasLeft = m.Access.Stage == ""; !hasLeft { // else the doubt stays, and has the mode lowered again
-			m.Access.Stage, m.Access.IsInDoubt, m.isChanged = accessKept, false, true
+			m.Access.Stage, m.Access.IsInDoubt, m.Access.IsUntold, m.isChanged = accessKept, false, false, true
 		}
 	}); err != nil || hasLeft {
 		return "", "", cmp.Or(err, t3.ErrDown)

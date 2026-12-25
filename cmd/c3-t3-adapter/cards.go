@@ -33,6 +33,7 @@ const (
 
 	blockedText  = "Claude's own check blocked something that can't be allowed here. See T3."
 	archivedText = "This T3 thread is archived. `/t3` picks another."
+	keyText      = "This call holds one of C3's own keys, so it isn't shown here. Look in T3, and answer there, or write here to decline it."
 	secretText   = "The agent asks for a secret. Enter it in T3, never here."
 
 	passedText = "” isn't taken as the answer to the agent's open question, as it was written before that came; it goes in afterwards. To answer, tap an option or write again."
@@ -157,7 +158,7 @@ func (m *member) showCards() {
 					chat.Outbox[0].isCard = true
 				}
 				chat.posted = append(chat.posted, c)
-				frames = append(frames, c.frame())
+				frames = append(frames, c.frame(chat.Route))
 				count[c.isQuestion()]++
 			}
 			isDecided := m.tapped[c.id] != ""
@@ -197,9 +198,11 @@ func (m *member) showCards() {
 	}
 }
 
-func (c *card) frame() any {
+// frame asks for a card. A question goes to this route alone: the broker may have moved the thread already, and there
+// others can read it.
+func (c *card) frame(route string) any {
 	if c.button != "" {
-		return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: []string{c.button}, Waits: true, NotForGuests: true, OwnerOnly: c.button == keepButton}
+		return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: []string{c.button}, Waits: true, NotForGuests: true, OwnerOnly: c.button == keepButton, OnlyRoute: route}
 	}
 	if !c.isQuestion() {
 		title := "run this command"
@@ -212,7 +215,7 @@ func (c *card) frame() any {
 	for _, option := range c.question.Options {
 		labels = append(labels, option.Label)
 	}
-	return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: labels, Multi: c.question.MultiSelect, Waits: true, NotForGuests: c.isShared}
+	return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: labels, Multi: c.question.MultiSelect, Waits: true, NotForGuests: c.isShared, OnlyRoute: route}
 }
 
 // shown ends a long command with a line of C3's own, right above the buttons: a phone shows only the end of a card, and
@@ -577,7 +580,8 @@ func (m *member) takeCardFrame(raw []byte) {
 		OK        bool
 		Answer    ipc.AskAnswer
 
-		IsGuestChat bool `json:"is_guest_chat"`
+		IsGuestChat bool   `json:"is_guest_chat"`
+		OnlyRoute   string `json:"only_route"`
 	}
 	if json.Unmarshal(raw, &frame) != nil {
 		return
@@ -587,6 +591,8 @@ func (m *member) takeCardFrame(raw []byte) {
 		switch frame.Behavior {
 		case "allow", "deny":
 			m.tap(frame.RequestID, func(_ *chatState, c card) { m.tapped[c.id] = frame.Behavior })
+		case ipc.PermissionRefused:
+			_ = m.change(func() { m.noteSecret(m.chat(), frame.RequestID) })
 		case ipc.PermissionUnsent: // the next look posts it again, for a few minutes
 			_ = m.change(func() {
 				chat := m.chat()
@@ -614,6 +620,15 @@ func (m *member) takeCardFrame(raw []byte) {
 				}
 				return
 			}
+			if frame.OnlyRoute != "" { // the thread has another chat; a later look asks there, once C3 has heard of it
+				if frame.OnlyRoute == chat.Route {
+					chat.posted = slices.DeleteFunc(chat.posted, func(c card) bool { return c.id == frame.AskID })
+					if isLine {
+						chat.Outbox[0].isCard = false
+					}
+				}
+				return
+			}
 			if isLine { // it goes without the button
 				m.close(frame.AskID)
 				chat.Outbox[0].Offer, chat.Outbox[0].isCard = "", false
@@ -628,7 +643,7 @@ func (m *member) takeCardFrame(raw []byte) {
 			})
 			chat.HasGuests, m.isChanged = chat.HasGuests || frame.IsGuestChat, true // the chat became one after the attach
 		})
-		if !frame.OK {
+		if !frame.OK && frame.OnlyRoute == "" {
 			wake(m.hasNews)
 		}
 	case ipc.OpAskResult:
@@ -653,6 +668,21 @@ func (m *member) takeCardFrame(raw []byte) {
 			}
 		})
 	}
+}
+
+// noteSecret tells a chat in words of something whose card would show one of C3's own keys. It isn't tried again.
+func (m *member) noteSecret(chat *chatState, id string) {
+	at := slices.IndexFunc(chat.posted, func(c card) bool { return c.id == id })
+	if at < 0 {
+		return
+	}
+	text := keyText
+	if item := chat.posted[at].item; item.Type == "command_execution" {
+		text = blockedText
+		m.close(item.ID)
+	}
+	chat.posted, chat.unsent[id] = slices.Delete(chat.posted, at, at+1), mostTries
+	m.once(chat, id, outgoing{Text: text, IsNotice: true})
 }
 
 // valueOf is what T3 takes for one of a question's options, or for anything else that was written.
@@ -927,7 +957,11 @@ func (m *member) makeWay(ctx context.Context, chat *chatState, send handover, me
 		return nil
 	}
 	var open []t3.Request
+	isElsewhere := false
 	if err := m.change(func() {
+		if isElsewhere = !chat.isOurs(messagePrefix + send.ID); isElsewhere { // it says nothing about what the next chat is asked
+			return
+		}
 		for _, item := range m.items {
 			if item.ToolNonExecutionKind == "automode-blocked" && m.isBlockOpen(chat, item, time.Now()) {
 				m.close(item.ID)
@@ -938,16 +972,20 @@ func (m *member) makeWay(ctx context.Context, chat *chatState, send handover, me
 		for _, request := range open {
 			m.calls[request.ID] = underWay
 		}
-	}); err != nil {
-		return err
+	}); err != nil || isElsewhere {
+		return cmp.Or(err, errElsewhere)
 	}
-	for _, request := range open {
+	for i, request := range open {
 		err := m.decline(ctx, request)
-		var refused *t3.CallError
-		m.locked(func() { m.calls[request.ID] = taken })
-		if err != nil && !errors.As(err, &refused) {
+		if err != nil && !errors.As(err, new(*t3.CallError)) { // T3 may have heard nothing, so these can still be decided
+			m.locked(func() {
+				for _, left := range open[i:] {
+					delete(m.calls, left.ID)
+				}
+			})
 			return err
 		}
+		m.locked(func() { m.calls[request.ID] = taken })
 	}
 	wake(m.hasNews)
 	return nil

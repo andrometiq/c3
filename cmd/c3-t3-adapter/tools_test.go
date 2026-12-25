@@ -93,6 +93,9 @@ func newTestThread(t *testing.T, id string) *testThread {
 				answer, _ := json.Marshal(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3", Group: "main",
 					Routes: []ipc.RouteRef{topic}, Output: &topic})
 				thread.session.DispatchAttached(answer, nil)
+			case ipc.OpRelease:
+				answer, _ := json.Marshal(ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true})
+				thread.session.DispatchReleaseResult(answer, nil)
 			case ipc.OpAskRegister:
 				if onTool != nil {
 					onTool()
@@ -125,10 +128,18 @@ func newTestThread(t *testing.T, id string) *testThread {
 	return thread
 }
 
-func (t *testThread) Session() *adaptercore.Session     { return &t.session }
-func (t *testThread) Conn() *ipc.Conn                   { return t.conn }
-func (t *testThread) BrokerProtocol() int               { return ipc.ProtocolVersion }
-func (t *testThread) Folder() string                    { return "/work" }
+func (t *testThread) Session() *adaptercore.Session { return &t.session }
+func (t *testThread) Conn() *ipc.Conn               { return t.conn }
+func (t *testThread) BrokerProtocol() int           { return ipc.ProtocolVersion }
+func (t *testThread) Folder() string                { return "/work" }
+func (t *testThread) Route() string {
+	t.session.RouteMu.Lock()
+	defer t.session.RouteMu.Unlock()
+	if t.session.OutputRoute == nil {
+		return ""
+	}
+	return routeID(*t.session.OutputRoute)
+}
 func (t *testThread) Turn() (isChat, isByOperator bool) { return t.isChat, t.isByOperator }
 func (t *testThread) IsShared() bool                    { return false }
 func (t *testThread) IsRunning(context.Context) bool    { return !t.isIdle }

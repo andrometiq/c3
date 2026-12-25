@@ -245,6 +245,9 @@ type AskRegisterReq struct {
 	// OwnerOnly has the owner's tap count alone, not another operator's. Without a known owner it is refused. A broker
 	// from before this field lets any operator answer.
 	OwnerOnly bool `json:"owner_only,omitempty"`
+
+	// OnlyRoute has the question refused once the session has another chat, as only_route does for a tool call.
+	OnlyRoute string `json:"only_route,omitempty"`
 }
 
 // ToolFullAccess is C3's own question, by a tool call without arguments, whether a T3 thread keeps full access in the
@@ -281,6 +284,7 @@ type AskRegisteredMsg struct {
 	Err         string `json:"err,omitempty"`
 	MessageID   int64  `json:"message_id,omitempty"`
 	IsGuestChat bool   `json:"is_guest_chat,omitempty"` // refused for AskRegisterReq.NotForGuests
+	OnlyRoute   string `json:"only_route,omitempty"`    // refused for AskRegisterReq.OnlyRoute, which was this
 }
 
 // AskResultMsg is the broker → adapter UNSOLICITED push of a human's answer to a
@@ -342,6 +346,9 @@ type PermissionSettledMsg struct {
 
 // PermissionUnsent stands in a verdict's place when the card of a prompt that waits couldn't be sent.
 const PermissionUnsent = "unsent"
+
+// PermissionRefused is the same for a card that is never sent, because it would show one of C3's own keys.
+const PermissionRefused = "refused"
 
 // PermissionVerdictMsg is the broker → adapter UNSOLICITED push of a human's
 // Allow/Deny verdict for a previously-relayed permission_request. Behavior is the

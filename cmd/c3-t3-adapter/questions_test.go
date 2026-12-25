@@ -138,6 +138,28 @@ func TestAMessageDeclinesAnApprovalWhoseCardWasGivenUp(t *testing.T) {
 	}
 }
 
+// The broker shows no call that holds one of C3's own keys.
+func TestACardThatWouldShowAKeyIsToldInWords(t *testing.T) {
+	refused := func(chat *fakeBroker) {
+		chat.set(func() {
+			_ = chat.conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: chat.cards[0], Behavior: ipc.PermissionRefused})
+		})
+	}
+	server, chat, _ := chatting(t)
+	server.tell(asksFor("a", 10, "curl")...)
+	expect(t, server, chat, []string{"run this command: curl"}, []string{})
+	refused(chat)
+	expect(t, server, chat, []string{"run this command: curl", keyText}, []string{})
+	chat.push(message(2, "leave it"))
+	expect(t, server, chat, []string{"run this command: curl", keyText}, []string{"a decline" + wroteInstead})
+
+	server, chat, _ = chatting(t)
+	server.tell(blockedAt("a", 10, "curl", time.Now()))
+	expect(t, server, chat, []string{"Blocked by Claude's own check: curl"}, []string{})
+	refused(chat)
+	expect(t, server, chat, []string{"Blocked by Claude's own check: curl", blockedText}, []string{})
+}
+
 // As TestAQuestionFromTheDeskStaysThere, "made a guest group later", with a question that has no options.
 func TestAPlainQuestionThatGuestsMustNotReadIsToldToTheOwner(t *testing.T) {
 	server, chat, _ := connectedChat(t)
@@ -419,6 +441,66 @@ func TestALateVoiceNoteAfterATypedAnswer(t *testing.T) {
 	}
 	if got := strings.Join(chat.received()[2:], "\n"); !strings.Contains(got, "“after that, the invoice page"+passedText) {
 		t.Errorf("the line doesn't say which message: %q", got)
+	}
+}
+
+// The broker has moved the thread, and its word on that is still on its way.
+func TestACardIsNotPostedInAChatThatC3HasNotHeardOf(t *testing.T) {
+	server, chat, adapter := chatting(t)
+	m, topic := adapter.members[threadID], int64(9)
+	other := ipc.RouteRef{Channel: "telegram", ChatID: -200, TopicID: &topic, Name: "other"}
+	chat.set(func() { chat.moved = &other })
+	server.tell(asks("a", 10, "["+color+"]")...)
+	time.Sleep(100 * time.Millisecond)
+	if got := chat.received(); len(got) != 0 {
+		t.Errorf("the new chat has %q", got)
+	}
+	m.setRoute([]ipc.RouteRef{other}, &other)
+	expect(t, server, chat, []string{askedColor}, []string{})
+	offer := card{id: "a", button: goOnButton}
+	if frame := offer.frame("telegram/1").(ipc.AskRegisterReq); frame.OnlyRoute != "telegram/1" {
+		t.Error("an offer can go to any chat")
+	}
+}
+
+func TestAMessageFromTheFormerChatDeclinesNothing(t *testing.T) {
+	server, chat, adapter := chatting(t)
+	server.tell(asksFor("a", 10, "one")...)
+	expect(t, server, chat, []string{"run this command: one"}, []string{})
+	m := adapter.members[threadID]
+	err := m.makeWay(t.Context(), m.chat(), handover{ID: "x" + chatMark("telegram/-300")}, []c3types.Inbound{message(2, "wait")})
+	settle()
+	if got := server.answers(); err != errElsewhere || len(got) != 0 {
+		t.Errorf("%v; T3 has %q", err, got)
+	}
+}
+
+// The message that would have declined them stays behind in the former chat.
+func TestApprovalsThatAMessageDidNotReachAreOpenInTheNextChat(t *testing.T) {
+	server, chat, adapter := chatting(t)
+	server.tell(append(asksFor("a", 10, "one"), asksFor("b", 12, "two")...)...)
+	expect(t, server, chat, []string{"run this command: one", "run this command: two"}, []string{})
+	tried := make(chan struct{}, 1000)
+	isDown := true
+	server.before(func(bool) error {
+		if isDown {
+			tried <- struct{}{}
+			return t3.ErrDown
+		}
+		return nil
+	})
+	chat.push(message(2, "wait"))
+	<-tried
+	chat.set(func() { chat.sent, chat.cards = nil, nil })
+	moveTo(t, chat, adapter)
+	eventually(t, "the cards in the new chat", func() bool { return len(chat.received()) == 2 })
+	settle()
+	server.set(func() { isDown = false })
+	chat.tapOn(1, "allow")
+	chat.tapOn(2, "allow")
+	eventually(t, "both answers", func() bool { return len(server.answers()) == 2 })
+	if got := server.answers(); !slices.Contains(got, "a accept") || !slices.Contains(got, "b accept") {
+		t.Errorf("T3 has %q", got)
 	}
 }
 

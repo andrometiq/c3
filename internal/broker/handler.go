@@ -910,6 +910,10 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 
+	if req.OnlyRoute != "" && req.OnlyRoute != ipc.RouteID(route.Channel, route.ChatID, topicPointer(route)) {
+		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: errOtherChat.Error(), OnlyRoute: req.OnlyRoute})
+		return
+	}
 	if req.NotForGuests && b.isGuestChat(route) {
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: errNotForGuests.Error(), IsGuestChat: true})
 		return
@@ -1016,6 +1020,10 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 	if len(routes) == 0 {
 		// No claim to surface on, and no blocking tool to error — drop + log.
 		log.Printf("perm DROP id=%s tool=%s: no route claimed", req.RequestID, req.ToolName)
+		return
+	}
+	if refuseKeys(req.ToolName, req.Preview, stub.CWD) != nil {
+		b.refuseKeyPermission(conn, routes, req)
 		return
 	}
 	var route *RouteKey
@@ -1142,6 +1150,24 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 	}
 	log.Printf("perm REGISTERED chan=%s chat=%d topic=%s id=%s tool=%s msg=%d",
 		route.Channel, route.ChatID, TopicKeyStr(*route), req.RequestID, req.ToolName, msgID)
+}
+
+// refuseKeyPermission sends no card for a call that holds one of C3's own keys. The host still asks; one that waits
+// hears why no card came, and for any other the chat is told where to answer.
+func (b *Broker) refuseKeyPermission(conn *ipc.Conn, routes []RouteKey, req ipc.PermissionReq) {
+	log.Printf("perm DROP id=%s: the call holds one of C3's own keys", req.RequestID)
+	if req.Waits {
+		if conn != nil {
+			_ = conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: req.RequestID, Behavior: ipc.PermissionRefused})
+		}
+		return
+	}
+	req.ToolName, req.Preview = "one call", "it holds one of C3's own keys, so it isn't shown here"
+	for _, route := range permissionNoticeRoutes(routes) {
+		if chat, _, ok := b.promptChat(route); ok {
+			b.sendPermissionNotice(chat, req)
+		}
+	}
 }
 
 func (b *Broker) sendPermissionNotice(route RouteKey, req ipc.PermissionReq) {

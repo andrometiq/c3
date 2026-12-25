@@ -67,6 +67,11 @@ func (s served) Folder() (folder string) {
 	return folder
 }
 
+func (s served) Route() (route string) {
+	s.m.locked(func() { route = s.m.chat().Route })
+	return route
+}
+
 func (s served) Turn() (isChat, isByOperator bool) {
 	s.m.locked(func() {
 		chat, run := s.m.chat(), s.m.currentRun()

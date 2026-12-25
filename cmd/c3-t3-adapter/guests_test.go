@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -105,6 +106,78 @@ func TestAGuestSetsNothing(t *testing.T) {
 		waitForTexts(t, server, 1)
 		if waitForChat(t, chat); slices.Contains(server.kinds(), "thread.model-selection.set") {
 			t.Errorf("%s from a guest: T3 took %q", text, server.kinds())
+		}
+	}
+}
+
+// `pair group <id> --guests` promises such a chat no prompts of C3's.
+func TestNoButtonsForASettingWhereGuestsRead(t *testing.T) {
+	for text, want := range map[string]string{
+		"/model":  "Guests read that chat, so it gets no buttons. Send `/model` there with one of these names: Small, Large.",
+		"/effort": "Guests read that chat, so it gets no buttons. Send `/effort` there with one of these names: Low, High, Extra High.",
+	} {
+		_, chat, _ := chatWithEffort(t, levels, `[]`)
+		chat.set(func() { chat.isGuests = true })
+		chat.push(message(1, text))
+		eventually(t, "the owner is told", func() bool { return len(ownersOf(chat)) > 0 })
+		if got := ownersOf(chat); !slices.Equal(got, []string{want}) {
+			t.Errorf("the owner got %q", got)
+		}
+		waitForChat(t, chat)
+	}
+}
+
+func TestAQuestionInStepsStaysInItsChat(t *testing.T) {
+	_, chat, adapter := connectedChat(t)
+	m := adapter.members[threadID]
+	ask := func(moves int) {
+		m.choose(t.Context(), m.chat(), moves, "model", "Which agent?", []any{"Reg"}, nil, "", "")
+	}
+	ask(m.movesNow() - 1) // it moved since the step before
+	if got := chat.received(); len(got) != 0 {
+		t.Errorf("the new chat has %q", got)
+	}
+	chat.set(func() { chat.isGuests = true })
+	ask(m.movesNow())
+	eventually(t, "the owner is told", func() bool { return len(ownersOf(chat)) > 0 })
+	if got := ownersOf(chat)[0]; got != "Guests read that chat, so it gets no buttons. Choose it in T3." {
+		t.Errorf("the owner got %q", got)
+	}
+}
+
+func TestATapInTheFormerChatSetsNothing(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	m, topic := adapter.members[threadID], int64(9)
+	other := ipc.RouteRef{Channel: "telegram", ChatID: -200, TopicID: &topic, Name: "other"}
+	chat.set(func() {
+		chat.tap = "Large"
+		chat.beforeTap = func() { m.setRoute([]ipc.RouteRef{other}, &other); chat.moved = &other }
+	})
+	chat.push(message(1, "/model"))
+	eventually(t, "the question", func() bool { return len(chat.received()) == 1 })
+	settle()
+	settle()
+	if got := chat.received(); len(got) != 1 || len(server.taken()) != 0 {
+		t.Errorf("the chats have %q, T3 took %v", got, server.taken())
+	}
+}
+
+// The thread got another chat while T3 was asked for its models. That one isn't asked for the name either.
+func TestANameFromTheFormerChatSetsNothing(t *testing.T) {
+	for _, text := range []string{"/model Large", "/effort high", "/model", "/effort"} {
+		server, chat, adapter := chatWithEffort(t, levels, `[]`)
+		m, topic := adapter.members[threadID], int64(9)
+		other := ipc.RouteRef{Channel: "telegram", ChatID: -200, TopicID: &topic, Name: "other"}
+		server.set(func() { server.slowness = 500 * time.Millisecond })
+		m.choosing.Lock()
+		chat.push(message(1, text))
+		waitForEmptyQueue(t, chat)
+		chat.set(func() { chat.moved = &other })
+		m.setRoute([]ipc.RouteRef{other}, &other)
+		m.choosing.Unlock()
+		time.Sleep(700 * time.Millisecond)
+		if got := chat.received(); len(got) != 0 || slices.Contains(server.kinds(), "thread.model-selection.set") {
+			t.Errorf("%s: the chats have %q, T3 took %q", text, got, server.kinds())
 		}
 	}
 }
@@ -216,6 +289,42 @@ func TestAGuestsCaptionHoldsNothingUp(t *testing.T) {
 	if texts := strings.Join(server.texts(), ""); !strings.Contains(texts, "the owner's words") || strings.Contains(texts, "later") {
 		t.Errorf("the agent got %q", texts)
 	}
+}
+
+// In one message for T3 they would all count as a guest's: the owner's would answer nothing and steer no turn.
+func TestWhatWaitedIsSplitByWhoseWordsItIs(t *testing.T) {
+	server, chat := newFakeT3(), newFakeBroker(t)
+	server.hasQueue = true
+	chat.queue = []c3types.Inbound{message(1, "one"), fromGuest(2, "two"), fromGuest(3, "three"), message(4, "four")}
+	startAdapter(t, server, t.TempDir())
+	for i, text := range waitForTexts(t, server, 3) {
+		words, command := [][]string{{"one"}, {"two", "three"}, {"four"}}[i], server.taken()[i]
+		for _, word := range []string{"one", "two", "three", "four"} {
+			if strings.Contains(text, word+"\n") != slices.Contains(words, word) {
+				t.Errorf("message %d is %q, want %q", i+1, text, words)
+			}
+		}
+		if isGuest := i == 1; isGuests(command["messageId"].(string)) != isGuest || (command["deliveryIntent"] == nil) != isGuest {
+			t.Errorf("message %d went in as %v", i+1, command)
+		}
+	}
+	waitForQueue(t, server, []string{"one", "two", "four"}, "one running", "two queued")
+}
+
+// A guest's word may be behind anything that is done in a turn, whoever else wrote into it.
+func TestTheOwnerInAGuestsTurnMakesItNotTheirOwn(t *testing.T) {
+	a := withMode(t, "codex", fullMode)
+	a.kept()
+	a.guestSays("hello")
+	a.says("hurry")
+	a.settled()
+	if last := a.server.last(); last["deliveryIntent"] != "auto" {
+		t.Errorf("T3 got %v", last)
+	}
+	if isChat, isByOperator := toolsOf(t, a.adapter).Turn(); !isChat || isByOperator {
+		t.Errorf("the chat's: %v, an operator's: %v", isChat, isByOperator)
+	}
+	a.took("auto", "first", "full-access", "second", "auto", "hello", "hurry")
 }
 
 func TestARenamedGuestIsHeardOnce(t *testing.T) {

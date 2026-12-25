@@ -70,20 +70,6 @@ func (v *view) put(record any) {
 	}
 }
 
-// taskRuns are the runs that started the background tasks still pending.
-func (v *view) taskRuns() []string {
-	runs := []string{}
-	for _, agent := range v.agents {
-		for _, task := range agent.PendingBackgroundTasks {
-			run := cmp.Or(task.RunID, v.items[task.ItemID].RunID)
-			if run != "" && !slices.Contains(runs, run) {
-				runs = append(runs, run)
-			}
-		}
-	}
-	return runs
-}
-
 // turn says who a run answers.
 type turn int
 
@@ -125,6 +111,28 @@ func newConversation(state *threadState) *conversation {
 		chat.isRefused, chat.unsent = map[string]bool{}, map[string]int{}
 	}
 	return &conversation{view: newView(), threadState: state, startedBy: maps.Clone(state.Open), retrying: map[string]time.Time{}, cutOff: map[string]time.Time{}}
+}
+
+// taskRuns are the runs that started the background tasks still pending. After a restart the view already has what
+// became of them later, so it doesn't count here.
+func (c *conversation) taskRuns() []string {
+	runs := []string{}
+	for _, tasks := range c.TasksOf {
+		for _, task := range tasks {
+			run := cmp.Or(task.RunID, c.items[task.ItemID].RunID)
+			if run != "" && !slices.Contains(runs, run) {
+				runs = append(runs, run)
+			}
+		}
+	}
+	return runs
+}
+
+// notePending notes an agent's background tasks as T3 tells of them.
+func (c *conversation) notePending(agent t3.ProviderThread) {
+	if tasks := agent.PendingBackgroundTasks; !slices.Equal(tasks, c.TasksOf[agent.ID]) {
+		c.TasksOf[agent.ID], c.isChanged = tasks, true
+	}
 }
 
 // turnOf follows a run that T3 started back to the ones a person started. A turn of another chat is no chat turn.
@@ -316,7 +324,13 @@ func (c *conversation) isTooLate(message, run string) bool {
 func (c *conversation) apply(update t3.Update, now time.Time) {
 	chat, isFirst := c.chat(), c.Sequence == 0
 	if update.Snapshot {
-		c.view = newView()
+		c.view, c.TasksOf = newView(), nil
+	}
+	if c.TasksOf == nil {
+		c.TasksOf, c.isChanged = map[string][]t3.Task{}, true
+		for _, agent := range c.agents {
+			c.notePending(agent)
+		}
 	}
 	var runs []t3.Run
 	var items []t3.TurnItem
@@ -328,6 +342,11 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 		switch record := event.Record.(type) {
 		case *t3.Thread:
 			c.threadWords++
+			if a := c.Access; a != nil && a.IsUntold && !a.IsShown && record.RuntimeMode == a.Low {
+				a.IsShown, c.isChanged = true, true
+			}
+		case *t3.ProviderThread:
+			c.notePending(*record)
 		case *t3.Run:
 			runs = append(runs, *record)
 		case *t3.TurnItem:

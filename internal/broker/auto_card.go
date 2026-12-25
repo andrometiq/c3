@@ -56,6 +56,12 @@ var autoCardStatus = map[autoState]string{
 // sends no card and cancels the request (fail closed).
 func (b *Broker) sendAutoCard(r *autoRequest, toolInput json.RawMessage, reason string) {
 	defer recoverGoroutine("autoCard")
+	var input any
+	_ = json.Unmarshal(toolInput, &input) // JSON can write a key in another way
+	if err := refuseKeys(input, string(toolInput), reason, r.key.ToolName, r.key.CWD, r.about); err != nil {
+		b.failAutoCard(r, "key", err)
+		return
+	}
 	card, err := renderAutoCard(autoCardFields{
 		cli:        r.key.CLI,
 		about:      r.about,

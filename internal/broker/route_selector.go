@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -88,9 +89,9 @@ func recordedBoardsNotHeld(attachment mappings.SessionAttachment, stub *Stub) (u
 
 // resolveHeldRoute is the trust boundary for caller-supplied route selectors.
 // A selector may name a held channel, a held Telegram topic or a held board
-// (board:<name>, which never matches a topic). Exactly one held route must
-// match; unknown and ambiguous values fail closed and never fall back to the
-// output route.
+// (board:<name>, which never matches a topic), or be the route's id
+// (ipc.RouteID). Exactly one held route must match; unknown and ambiguous
+// values fail closed and never fall back to the output route.
 func (b *Broker) resolveHeldRoute(stub *Stub, selector string) (RouteKey, error) {
 	selector = strings.TrimSpace(selector)
 	if selector == "" {
@@ -102,7 +103,7 @@ func (b *Broker) resolveHeldRoute(stub *Stub, selector string) (RouteKey, error)
 	var matches []RouteKey
 	isBoard := isBoardSelector(selector)
 	for _, route := range stub.Routes() {
-		matched := strings.EqualFold(route.Channel, selector)
+		matched := strings.EqualFold(route.Channel, selector) || selector == ipc.RouteID(route.Channel, route.ChatID, topicPointer(route))
 		if !matched && (route.Channel == "telegram" && !isBoard || isBoardRoute(route)) {
 			ref := b.routeRefForKey(route)
 			matched = ref.Name != "" && strings.EqualFold(ref.Name, selector)
@@ -119,6 +120,8 @@ func (b *Broker) resolveHeldRoute(stub *Stub, selector string) (RouteKey, error)
 	}
 	return matches[0], nil
 }
+
+var errOtherChat = errors.New("nothing was sent: this session has another chat now")
 
 // resolveToolRoute validates and removes the dormant `channel` selector before
 // channel dispatch. Raw chat_id/topic_id remain in args so the existing
@@ -151,7 +154,7 @@ func (b *Broker) resolveToolRoute(stub *Stub, args map[string]any) (RouteKey, ma
 		return RouteKey{}, nil, fmt.Errorf("selected route is no longer held by this session")
 	}
 	if only, has := args["only_route"]; has && only != ipc.RouteID(route.Channel, route.ChatID, topicPointer(route)) {
-		return RouteKey{}, nil, fmt.Errorf("nothing was sent: this session has another chat now")
+		return RouteKey{}, nil, errOtherChat
 	}
 	forwarded := make(map[string]any, len(args))
 	for key, value := range args {

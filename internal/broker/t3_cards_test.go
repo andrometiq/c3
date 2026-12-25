@@ -68,6 +68,19 @@ func TestAQuestionNotForGuestsStaysOutOfAGroupThatBecameAGuestGroup(t *testing.T
 	}
 }
 
+// The adapter asks before it has heard that its session was moved.
+func TestAQuestionForAnotherChatIsNotAsked(t *testing.T) {
+	b, fc, stub, frames := waitingSession(t)
+	for route, isAsked := range map[string]bool{ipc.RouteID("telegram", 43, nil): false, ipc.RouteID("telegram", 42, nil): true} {
+		before := len(fc.sendRepliesSnapshot())
+		b.handleAskRegister(stub.ConnValue().(*ipc.Conn), stub, []byte(`{"ask_id":"a","question":"Which?","options":["A"],"only_route":"`+route+`"}`))
+		raw := string(restartFrame(t, frames))
+		if sent := len(fc.sendRepliesSnapshot()) - before; sent == 1 != isAsked || strings.Contains(raw, `"ok":true`) != isAsked || strings.Contains(raw, `"only_route":"`+route) == isAsked {
+			t.Errorf("only in %s: %d sent, the adapter hears %s", route, sent, raw)
+		}
+	}
+}
+
 func TestAPromptWritesOutWhatTheChatWouldNotShow(t *testing.T) {
 	for command, want := range map[string]string{
 		"./check\u0333.sh\n\tls":              "./check⟦U+0333⟧.sh\n\tls",

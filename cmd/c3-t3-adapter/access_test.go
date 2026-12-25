@@ -1087,6 +1087,242 @@ func TestARegistryAgentGetsBackWhatItHad(t *testing.T) {
 	}
 }
 
+// C3 gives a thread to such an agent only on a mode that asks, also where the owner lets threads keep what they have.
+func TestARegistryAgentIsGivenNoThreadOnAuto(t *testing.T) {
+	const agents = `{"instanceId":"claude","driver":"codex","models":[{"slug":"small","name":"Small"}]},{"instanceId":"reg","displayName":"Reg","driver":"acpRegistry","enabled":true,"status":"ready","models":[{"slug":"m","name":"Big"}]}`
+	const now = "This thread now uses Big (Reg)."
+	switches := func(a *accessTest, id int64) {
+		a.server.set(func() { a.server.providers = agents })
+		a.chat.set(func() { a.chat.sent, a.chat.taps = nil, []string{otherAgent, "Reg", "Big"} })
+		a.chat.push(message(id, "/model"))
+	}
+	t.Run("in a trusted chat", func(t *testing.T) {
+		a := withMode(t, "codex", "auto")
+		a.chat.set(func() { a.chat.access = ipc.FullAccessKeep })
+		switches(a, 100)
+		eventually(t, "the switch and the button", func() bool {
+			got := a.chat.received()
+			return slices.Contains(got, now) && slices.Contains(got, nowSupervisedText+asksOwner)
+		})
+		a.took("approval-required", "thread.model-selection.set")
+	})
+	t.Run("from one such agent to another", func(t *testing.T) {
+		a := withMode(t, "acpRegistry", "auto")
+		a.says("first")
+		a.tap(1)
+		a.endTurn()
+		a.says("second")
+		a.endTurn()
+		switches(a, 100)
+		eventually(t, "the switch", func() bool { return slices.Contains(a.chat.received(), now) })
+		a.says("third")
+		a.took("approval-required", "first", "auto", "second", "approval-required", "thread.model-selection.set", "auto", "third")
+	})
+	t.Run("while T3 may have raised the mode", func(t *testing.T) {
+		a := withMode(t, "codex", "auto")
+		m := a.member()
+		_ = m.change(func() {
+			m.Access, m.isChanged = &access{Mode: fullMode, Low: "auto", Stage: accessWanted, IsInDoubt: true, Later: "c3:msg:later"}, true
+		})
+		a.server.refuses(func(command map[string]any) error {
+			if command["runtimeMode"] != nil {
+				return t3.ErrDown
+			}
+			return nil
+		})
+		m.lowerFor(t.Context(), m.chat(), "acpRegistry")
+		m.locked(func() {
+			if m.Access == nil || !m.Access.IsInDoubt || m.Access.Later == "" || m.Access.Mode != fullMode || m.Access.Stage != accessWanted {
+				t.Errorf("C3 forgot that: %+v", m.Access)
+			}
+		})
+	})
+	t.Run("while C3 doesn't know the mode", func(t *testing.T) {
+		a := withMode(t, "codex", "approval-required")
+		m := a.member()
+		m.locked(func() { m.isCurrent = false })
+		if isReady, _ := m.lowerFor(t.Context(), m.chat(), "acpRegistry"); isReady {
+			t.Error("it can be on Auto by now")
+		}
+	})
+	t.Run("while C3 lowers full access", func(t *testing.T) {
+		a := withMode(t, "codex", fullMode)
+		m, isDone := a.member(), make(chan struct{})
+		a.server.set(func() {
+			a.server.onDispatch = func(command map[string]any) {
+				if command["type"] == "thread.model-selection.set" {
+					go func() { defer close(isDone); _, _, _ = m.settleAccess(t.Context(), nil, false) }()
+					time.Sleep(100 * time.Millisecond)
+				}
+			}
+		})
+		switches(a, 100)
+		eventually(t, "the switch", func() bool { return slices.Contains(a.chat.received(), now) })
+		<-isDone
+		if got := m.known().RuntimeMode; got != "approval-required" {
+			t.Errorf("it is on %s", got)
+		}
+	})
+	t.Run("one that T3 doesn't list", func(t *testing.T) {
+		a := withMode(t, "codex", "auto")
+		a.server.set(func() { a.server.providers = `{"instanceId":"other","driver":"codex"}` })
+		a.says("first")
+		a.took("approval-required", "first")
+	})
+	t.Run("T3 refuses it", func(t *testing.T) {
+		a := withMode(t, "codex", "auto")
+		a.server.refuses(func(command map[string]any) error {
+			if command["type"] == "thread.model-selection.set" {
+				return &t3.CallError{Reason: "No."}
+			}
+			return nil
+		})
+		switches(a, 100)
+		eventually(t, "a word on the mode", func() bool {
+			return slices.Contains(a.chat.received(), "C3 had set this thread to Supervised for that agent, and it still is.")
+		})
+	})
+	refusesModel := func(a *accessTest) {
+		a.server.refuses(func(command map[string]any) error {
+			if command["type"] == "thread.model-selection.set" {
+				return &t3.CallError{Reason: "No."}
+			}
+			return nil
+		})
+	}
+	const still = "C3 had set this thread to Supervised for that agent, and it still is."
+	t.Run("the yes to full access outlives a refused switch", func(t *testing.T) {
+		a := withMode(t, "codex", fullMode)
+		a.says("first")
+		a.tap(1)
+		a.endTurn()
+		refusesModel(a)
+		switches(a, 100)
+		eventually(t, "a word on the mode", func() bool { return slices.Contains(a.chat.received(), still) })
+		a.says("second")
+		a.endTurn()
+		a.says("third")
+		a.began("second", fullMode)
+		a.began("third", fullMode)
+		if got := a.member().known().RuntimeMode; got != fullMode || a.stage() != accessKept {
+			t.Errorf("it is on %s, and the yes is %q", got, a.stage())
+		}
+	})
+	t.Run("Auto that the owner sets in T3 after a refused switch ends the yes to full access", func(t *testing.T) {
+		a := withMode(t, "codex", fullMode)
+		a.says("first")
+		a.tap(1)
+		a.endTurn()
+		refusesModel(a)
+		switches(a, 100)
+		eventually(t, "a word on the mode", func() bool { return slices.Contains(a.chat.received(), still) })
+		a.inT3("auto")
+		a.says("second")
+		a.began("second", "auto")
+		a.took("auto", "first", "approval-required", "second")
+	})
+	t.Run("the yes outlives a raise whose answer is lost", func(t *testing.T) {
+		a := withMode(t, "acpRegistry", fullMode) // the agent before asked on Auto
+		m := a.member()
+		_ = m.change(func() {
+			m.Access, m.isChanged = &access{Mode: fullMode, Low: "auto", Stage: accessWanted, IsInDoubt: true}, true
+		})
+		a.says("first")
+		a.took("approval-required", fullMode, "first")
+		a.began("first", fullMode)
+	})
+	t.Run("the yes to Auto outlives a refused switch", func(t *testing.T) {
+		a := withMode(t, "codex", "auto")
+		m := a.member()
+		_ = m.change(func() { // from the time with such an agent
+			m.Access, m.isChanged = &access{Mode: "auto", Low: "approval-required", Stage: accessKept}, true
+		})
+		refusesModel(a)
+		switches(a, 100)
+		eventually(t, "a word on the mode", func() bool { return slices.Contains(a.chat.received(), still) })
+		a.says("first")
+		a.began("first", "auto")
+		if a.stage() != accessKept {
+			t.Errorf("the yes is %q", a.stage())
+		}
+	})
+	t.Run("the yes to Auto outlives a lowering whose answer is lost", func(t *testing.T) {
+		a := withMode(t, "codex", "auto")
+		m := a.member()
+		_ = m.change(func() {
+			m.Access, m.isChanged = &access{Mode: "auto", Low: "approval-required", Stage: accessKept}, true
+		})
+		a.server.refuses(func(command map[string]any) error {
+			if command["runtimeMode"] == "approval-required" {
+				return t3.ErrLost
+			}
+			return nil
+		})
+		m.settling.Lock()
+		m.lowerFor(t.Context(), m.chat(), "acpRegistry")
+		m.settling.Unlock()
+		a.says("first") // before T3 shows it
+		a.endTurn()
+		a.inT3("approval-required")
+		a.says("second")
+		a.began("second", "auto")
+	})
+	t.Run("the question outlives a refused change of the mode", func(t *testing.T) {
+		a := withMode(t, "codex", fullMode)
+		a.says("first")
+		a.asked(1)
+		a.endTurn()
+		a.on("approval-required", true, func() error { return &t3.CallError{Reason: "No."} })
+		m := a.member()
+		m.settling.Lock()
+		isReady, _ := m.lowerFor(t.Context(), m.chat(), "acpRegistry")
+		m.settling.Unlock()
+		if isReady || a.stage() != "asked" {
+			t.Errorf("ready %v, and the question is %q", isReady, a.stage())
+		}
+		a.tap(1)
+		a.says("second")
+		a.took("auto", "first", fullMode, "second")
+	})
+	t.Run("what the owner wants to keep comes back", func(t *testing.T) {
+		a := withMode(t, "codex", fullMode)
+		a.says("first")
+		a.tap(1)
+		a.endTurn()
+		switches(a, 100)
+		eventually(t, "the switch", func() bool { return slices.Contains(a.chat.received(), now) })
+		a.says("second")
+		a.took("auto", "first", "approval-required", "thread.model-selection.set", fullMode, "second")
+	})
+	t.Run("not during a turn", func(t *testing.T) {
+		a := withMode(t, "codex", "auto")
+		a.says("first")
+		switches(a, 100)
+		eventually(t, "a word on it", func() bool {
+			return slices.Contains(a.chat.received(), "T3 changes the agent only between turns, so send /model again when this one is over, or /stop first.")
+		})
+		a.took("first")
+	})
+	t.Run("a new thread", func(t *testing.T) {
+		a := withMode(t, "acpRegistry", "approval-required")
+		a.server.set(func() {
+			a.server.shell = t3.Shell{Projects: []t3.Project{{ID: "p", WorkspaceRoot: "/work/one", DefaultModelSelection: &t3.Model{InstanceID: "claude", Model: "small"}}}}
+		})
+		topic := ipc.AttachReq{Op: ipc.OpAttach, Channel: "telegram", ChatID: -100, TopicID: alpha().TopicID}
+		answer, err := a.adapter.answer(t.Context(), ipc.T3Request{ID: "1", Action: ipc.T3New, Folder: "/work/one", Attach: &topic})
+		if err != nil || answer.Text != nowSupervisedText {
+			t.Fatalf("the card says %q, %v", answer.Text, err)
+		}
+		if mode := a.server.last()["payload"].(map[string]any)["runtimeMode"]; mode != "approval-required" {
+			t.Errorf("it begins on %v", mode)
+		}
+		waitForChat(t, a.chat, nowSupervisedText+asksOwner)
+		a.tap(1)
+		a.says("first")
+		a.began("first", "auto")
+	})
+}
+
 func TestFullAccessAfterARestart(t *testing.T) {
 	t.Run("the question is open", func(t *testing.T) {
 		a := withMode(t, "codex", "full-access")

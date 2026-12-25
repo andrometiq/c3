@@ -312,7 +312,10 @@ func TestDetachTargetRespondsWithRemainingSet(t *testing.T) {
 	claimConfirmed(t, b, stub, webKey)
 	stub.SetOutputRoute(webKey)
 
-	resp, emptied := targetedReleaseForTest(t, b, stub, "web")
+	if resp, _ := targetedReleaseForTest(t, b, stub, "telegram/-100/282"); resp.OK || len(stub.Routes()) != 2 {
+		t.Fatalf("a topic that isn't held: %+v", resp)
+	}
+	resp, emptied := targetedReleaseForTest(t, b, stub, ipc.RouteID("web", 42, nil))
 	if emptied || !resp.OK || resp.Op != ipc.OpReleaseResult {
 		t.Fatalf("target detach result=%+v emptied=%v", resp, emptied)
 	}

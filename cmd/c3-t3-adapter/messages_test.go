@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -413,6 +414,104 @@ func TestALostAnswerWhileMoreComesDeliversOnce(t *testing.T) {
 	waitForEmptyQueue(t, chat)
 	if texts := strings.Join(waitForTexts(t, server, 2), ""); strings.Count(texts, "pay the invoice") != 1 || strings.Count(texts, "three") != 1 {
 		t.Errorf("the agent got %q", texts)
+	}
+}
+
+// A message can leave the broker's queue while T3 takes it in, by /drain or when the queue is full.
+func TestAMessageThatMovesUpInTheQueueIsKept(t *testing.T) {
+	server, chat := newFakeT3(), newFakeBroker(t)
+	chat.queue = []c3types.Inbound{message(1, "one")}
+	server.after = func(map[string]any) error {
+		chat.set(func() { chat.queue = []c3types.Inbound{message(2, "two")} })
+		server.after, server.refuse = nil, func(map[string]any) error { return t3.ErrDown }
+		return nil
+	}
+	newAdapter(t, server, t.TempDir())
+	waitForTexts(t, server, 1)
+	settle()
+	if chat.queued() != 1 {
+		t.Error("the broker's queue let go of a message that T3 doesn't have")
+	}
+	server.refuses(nil)
+	if texts := waitForTexts(t, server, 2); !strings.Contains(texts[1], "two") {
+		t.Errorf("the agent got %q", texts)
+	}
+	waitForEmptyQueue(t, chat)
+}
+
+func TestABrokerThatNamesNoMessagesIsToldAboutOnce(t *testing.T) {
+	server, chat := newFakeT3(), newFakeBroker(t)
+	chat.queue, chat.isOld = []c3types.Inbound{message(1, "one")}, true
+	newAdapter(t, server, t.TempDir())
+	const told = "C3's broker is older than its adapter for T3, so your messages wait. Run `c3-broker restart`."
+	waitForChat(t, chat, told)
+	settle()
+	settle()
+	waitForChat(t, chat, told)
+}
+
+// C3 starts again after a /stop with a long queue. What was written after it is not among the first 50.
+func TestAWordFarBehindAStopLetsAllGo(t *testing.T) {
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+	for id := range int64(60) {
+		chat.queue = append(chat.queue, message(id+1, fmt.Sprintf("word%d.", id+1)))
+	}
+	store, err := openStore(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := store.thread(threadID)
+	state.IsLoose, state.chat().Route, state.chat().StoppedAt = false, routeID(alpha()), 55
+	if err := store.save(); err != nil {
+		t.Fatal(err)
+	}
+	newAdapter(t, server, folder)
+	waitForEmptyQueue(t, chat)
+	texts := strings.Join(server.texts(), "")
+	for id := range 60 {
+		if word := fmt.Sprintf("word%d.", id+1); strings.Count(texts, word) != 1 {
+			t.Fatalf("%s came %d times", word, strings.Count(texts, word))
+		}
+	}
+}
+
+// Its disk is full, say. C3 hears nothing of that, and must not ask without a pause.
+func TestABrokerThatCannotTakeIsLeftInPeace(t *testing.T) {
+	server, chat := newFakeT3(), newFakeBroker(t)
+	chat.queue, chat.isFull = []c3types.Inbound{message(1, "one")}, true
+	m := newAdapter(t, server, t.TempDir()).members[threadID]
+	begun, takes := time.Now(), 0
+	eventually(t, "it tries again", func() bool { chat.set(func() { takes = chat.takes }); return takes > 1 })
+	time.Sleep(300 * time.Millisecond)
+	chat.set(func() { takes, chat.isFull = chat.takes, false })
+	if most := int(time.Since(begun)/m.delay) + 5; takes > most {
+		t.Errorf("%d takes, want at most %d", takes, most)
+	}
+	waitForEmptyQueue(t, chat)
+	if texts := server.texts(); len(texts) != 1 {
+		t.Errorf("the agent got %q", texts)
+	}
+}
+
+// As when C3 starts long before T3. C3 remembers only the last 200 that it handed over.
+func TestALongQueueThatWasPushedAsWellComesOnce(t *testing.T) {
+	server, chat := newFakeT3(), newFakeBroker(t)
+	server.isDown = true
+	m := newAdapter(t, server, t.TempDir()).members[threadID]
+	eventually(t, "the topic is back", func() bool { return m.topic() == "alpha" })
+	const count = 260
+	for id := range int64(count) {
+		chat.push(message(id+1, fmt.Sprintf("word%d.", id+1)))
+	}
+	eventually(t, "all are pushed", func() (areAll bool) { m.locked(func() { areAll = len(m.pushed) == count }); return areAll })
+	server.set(func() { server.isDown = false })
+	waitForEmptyQueue(t, chat)
+	eventually(t, "nothing waits", func() (isDone bool) { m.locked(func() { isDone = len(m.pushed) == 0 }); return isDone })
+	texts := strings.Join(server.texts(), "")
+	for id := range count {
+		if word := fmt.Sprintf("word%d.", id+1); strings.Count(texts, word) != 1 {
+			t.Fatalf("%s came %d times", word, strings.Count(texts, word))
+		}
 	}
 }
 

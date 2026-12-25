@@ -434,6 +434,9 @@ type fakeBroker struct {
 	noAcks    bool          // the adapter ends before the broker hears that T3 has a message
 	canType   bool
 	typed     int
+	isFull    bool // it can write nothing, so no take works
+	takes     int
+	isOld     bool // it doesn't say which messages it gives
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -514,7 +517,15 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		}
 		_ = conn.WriteJSON(answer)
 	case ipc.OpRelease:
-		b.isFree = true
+		var release ipc.ReleaseReq
+		_ = json.Unmarshal(raw, &release)
+		answer := ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true}
+		if release.Target != "" && release.Target != routeID(route) {
+			answer = ipc.ReleaseResp{Op: ipc.OpReleaseResult, Err: "not held by this session"}
+		}
+		if b.isFree = b.isFree || answer.OK; release.Target != "" {
+			_ = conn.WriteJSON(answer)
+		}
 	case ipc.OpFetchQueue:
 		var ask ipc.FetchQueueReq
 		_ = json.Unmarshal(raw, &ask)
@@ -522,7 +533,20 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		if ask.Ack {
 			b.queue = b.queue[len(found):]
 		}
-		_ = conn.WriteJSON(ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: ask.ID, Messages: found, Remaining: len(b.queue)})
+		answer := ipc.FetchQueueResp{Op: ipc.OpFetchQueueResult, ID: ask.ID, Messages: found, Remaining: len(b.queue)}
+		if ask.Identities && !b.isOld {
+			for _, in := range found {
+				answer.Members = append(answer.Members, identityOf(in))
+			}
+		}
+		_ = conn.WriteJSON(answer)
+	case ipc.OpFetchTake:
+		if b.takes++; b.isFull {
+			break
+		}
+		var take ipc.FetchTakeMsg
+		_ = json.Unmarshal(raw, &take)
+		b.queue = slices.DeleteFunc(slices.Clone(b.queue), func(in c3types.Inbound) bool { return slices.Contains(take.Members, identityOf(in)) })
 	case ipc.OpInboundDelivered:
 		var ack ipc.InboundDeliveredMsg
 		_ = json.Unmarshal(raw, &ack)
@@ -552,8 +576,12 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 	case ipc.OpAskRegister:
 		var ask ipc.AskRegisterReq
 		_ = json.Unmarshal(raw, &ask)
+		if ask.OnlyRoute != "" && ask.OnlyRoute != routeID(route) {
+			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, Err: "nothing was sent: this session has another chat now", OnlyRoute: ask.OnlyRoute})
+			break
+		}
 		if ask.NotForGuests && b.isGuests {
-			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, IsGuestChat: true})
+			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, Err: "nothing was sent: guests read this chat", IsGuestChat: true})
 			break
 		}
 		b.sent = append(b.sent, ask.Question+" "+fmt.Sprint(ask.Options))
@@ -638,6 +666,10 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 		return
 	}
 	_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Result: map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}})
+}
+
+func identityOf(in c3types.Inbound) ipc.FetchReceiptMember {
+	return ipc.FetchReceiptMember{RecordID: fmt.Sprint(in.MessageID), Revision: in.Text}
 }
 
 func routeID(route ipc.RouteRef) string {
@@ -1409,7 +1441,7 @@ func TestEffortAndModelAtOnce(t *testing.T) {
 	server.set(func() {
 		server.onDispatch = func(command map[string]any) {
 			if command["modelSelection"].(t3.Model).Model == "large" {
-				m.working.Go(func() { m.chooseEffort(m.ctx, m.chat(), "low") })
+				m.working.Go(func() { m.chooseEffort(m.ctx, m.chat(), m.movesNow(), "low") })
 				settle()
 			}
 		}
@@ -1666,6 +1698,25 @@ func toolsOf(t *testing.T, adapter *adapter) agentThread {
 		t.Fatal(err)
 	}
 	return thread
+}
+
+// The broker has moved the thread, and its word on that is still on its way: this turn's words aren't for the new chat.
+func TestTheAgentsWordsStayOutOfTheNextChat(t *testing.T) {
+	_, chat, adapter := chatting(t)
+	thread, other := toolsOf(t, adapter), int64(9)
+	eventually(t, "a turn of the chat", func() bool { isChat, _ := thread.Turn(); return isChat })
+	chat.set(func() { chat.moved = &ipc.RouteRef{Channel: "telegram", ChatID: -200, TopicID: &other, Name: "other"} })
+	message := map[string]any{"message_id": 1, "text": "x", "emoji": "👍"}
+	question := map[string]any{"question": "Which?", "options": []any{"A"}, "text": ""}
+	for tool, args := range map[string]map[string]any{"reply": message, "edit_message": message, "react": message, "stop_poll": message, "poll": question, "ask": question} {
+		if result := run(t.Context(), thread, tool, args); !result.IsError || !strings.Contains(resultText(result), "another chat now") {
+			t.Errorf("%s: %q", tool, resultText(result))
+		}
+	}
+	if result := run(t.Context(), operators{thread}, "detach", nil); !result.IsError || chat.isFree {
+		t.Errorf("detach: %q", resultText(result))
+	}
+	waitForChat(t, chat)
 }
 
 func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
@@ -1953,7 +2004,7 @@ func TestT3sThreadsForAChat(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 
-	server.tell(`thread.runtime-mode-updated {"id":"thread:1","runtimeMode":"full-access"}`)
+	server.tell(`thread.runtime-mode-updated {"id":"thread:1","runtimeMode":"full-access","modelSelection":{"instanceId":"claude","model":"small"}}`)
 	topic := ipc.AttachReq{Op: ipc.OpAttach, Channel: "telegram", ChatID: -100, TopicID: alpha().TopicID, Steal: true}
 	if answer := ask(ipc.T3Request{Action: ipc.T3Connect, ThreadID: threadID, Attach: &topic}); answer.Err != "" || answer.Text != nowAutoText {
 		t.Errorf("connected: %+v", answer)

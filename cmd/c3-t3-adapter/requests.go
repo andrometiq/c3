@@ -226,14 +226,27 @@ func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (thread, 
 		chosen.Options, lost = fitting(providers, chosen, chosen, func(s setting) bool { return s.Role != "mode" }) // one can skip approvals
 		said = backToDefault(lost)
 	}
+	driver, err := r.driver(ctx, chosen.InstanceID)
+	if err != nil {
+		return "", "", err
+	}
 	if place < 0 {
 		if err := r.server.Call(ctx, "projects.mutate", map[string]any{"type": "project.create", "commandId": "c3:cmd:project:" + request.ID, "projectId": project,
 			"title": filepath.Base(folder), "workspaceRoot": folder}, nil); err != nil {
 			return "", "", err
 		}
 	}
+	low := lowFor(driver)
 	var made struct{ ThreadID string }
 	err = r.server.Call(ctx, "orchestration.launchThread", map[string]any{"commandId": "c3:cmd:thread:" + request.ID, "creationSource": "mcp", "projectId": project,
-		"title": unnamed, "modelSelection": chosen, "runtimeMode": "auto", "interactionMode": "default", "workspaceStrategy": map[string]string{"type": "root"}}, &made)
-	return made.ThreadID, said, err
+		"title": unnamed, "modelSelection": chosen, "runtimeMode": low, "interactionMode": "default", "workspaceStrategy": map[string]string{"type": "root"}}, &made)
+	if err != nil || low == "auto" {
+		return made.ThreadID, said, err
+	}
+	m, err := r.connect(made.ThreadID)
+	if err != nil {
+		return made.ThreadID, said, err
+	}
+	// Other agents begin on Auto. The attach tells the chat why this one doesn't, and offers the owner to change that.
+	return made.ThreadID, said, m.change(func() { m.Access, m.isChanged = &access{Mode: "auto", Low: low, IsUntold: true}, true })
 }

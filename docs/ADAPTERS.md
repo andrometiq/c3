@@ -271,7 +271,7 @@ The only way a session claims a route. See the attach parser and proposal flow i
 {"op":"release_result","ok":true,"routes":[…],"output":{…}}
 ```
 
-Bare `{"op":"release"}` drops all held routes, sends **no response**, and *tombstones* the session attachment, so a later resume of the same session deliberately stays unattached. Targeted `{"op":"release","target":"<route>"}` (`"web"`, `"telegram"`, `"board:<name>"`, or a held Telegram topic name) releases only that held route and returns **`release_result`** (`ok`, remaining `routes`, current `output`, or `err`); it tombstones recovery only if no routes remain. A process exit is not a release — do not send this on shutdown unless the user actually asked to detach; the broker handles conn-drop separately and preserving that distinction is what makes resume work.
+Bare `{"op":"release"}` drops all held routes, sends **no response**, and *tombstones* the session attachment, so a later resume of the same session deliberately stays unattached. Targeted `{"op":"release","target":"<route>"}` (`"web"`, `"telegram"`, `"board:<name>"`, a held Telegram topic name, or `<channel>/<chat_id>/<topic_id>`) releases only that held route and returns **`release_result`** (`ok`, remaining `routes`, current `output`, or `err`); it tombstones recovery only if no routes remain. A process exit is not a release — do not send this on shutdown unless the user actually asked to detach; the broker handles conn-drop separately and preserving that distinction is what makes resume work.
 
 #### `list_topics` → `topics_list`
 
@@ -295,7 +295,7 @@ Bare `{"op":"release"}` drops all held routes, sends **no response**, and *tombs
 
 **Only eight tool names route through `tool_call`:** `reply`, `react`, `edit_message`, `send_typing`, `poll`, `stop_poll`, `download_attachment`, `upload_link`. Anything else returns `error.message = "unknown tool \"<name>\""`. Everything else your CLI exposes is adapter-local and hits a dedicated op — see [Adapter-local tools](#adapter-local-tools-vs-forwarded-tools).
 
-C3's own adapter for T3 Code also sends the name `notice` (a line of C3's: like `reply`, but the owner gets it where the chat is for guests) and two more args: `only_route` (the call is refused once the session has another chat) and `for_guests` (what a guest chat gets instead of `text`; empty means nothing). They are not for agents.
+C3's own adapter for T3 Code also sends the name `notice` (a line of C3's: like `reply`, but the owner gets it where the chat is for guests) and two more args: `only_route` (the call is refused once the session has another chat; `ask_register` takes it too) and `for_guests` (what a guest chat gets instead of `text`; empty means nothing). They are not for agents.
 
 A `tool_call` before any attach returns `error.message = "tool_call before attach: no route claimed"`. A stalled route worker returns a clean timeout error rather than wedging your read loop.
 
@@ -507,7 +507,7 @@ The Claude adapter observes complete `tool_result` records appended after the pe
 
 *Provisional; known to a broker that accepts `threads:1`.*
 
-A `permission_request` is closed after 30 minutes and an `ask` after 11. For a host that waits as long as it takes, send `"waits":true` in `permission_request` or `ask_register`. Such a prompt has no time limit and stays open while your connection is down. It is closed when your session leaves the chat (detached, taken over, process gone), and by a restart of C3, which does not wait for it. If the card of such a `permission_request` can't be sent, you get a `permission_verdict` whose `behavior` is `"unsent"`: send the request again after a while. With `"message_declines":true` the open card says that a message in the chat counts as Deny; declining it is up to you. An `ask_register` with `"not_for_guests":true` is refused in a chat with guests, and `ask_registered` then says `"is_guest_chat":true`. The same argument in a `reply`, `poll` or `edit_message` has the call refused there.
+A `permission_request` is closed after 30 minutes and an `ask` after 11. For a host that waits as long as it takes, send `"waits":true` in `permission_request` or `ask_register`. Such a prompt has no time limit and stays open while your connection is down. It is closed when your session leaves the chat (detached, taken over, process gone), and by a restart of C3, which does not wait for it. If the card of such a `permission_request` can't be sent, you get a `permission_verdict` whose `behavior` is `"unsent"`: send the request again after a while. `"refused"` means that the call holds one of C3's own keys: don't send it again, tell your user where to answer. With `"message_declines":true` the open card says that a message in the chat counts as Deny; declining it is up to you. An `ask_register` with `"not_for_guests":true` is refused in a chat with guests, and `ask_registered` then says `"is_guest_chat":true`. One refused for its `only_route` gets that back. The same argument in a `reply`, `poll` or `edit_message` has the call refused there.
 
 A session can have 50 approvals and 50 questions waiting. One more question is answered with an error. One more approval gets no card, and since `permission_request` has no reply **your adapter must count**: hold it back until one of the 50 is settled.
 

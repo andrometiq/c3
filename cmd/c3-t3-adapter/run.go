@@ -76,10 +76,11 @@ type member struct {
 	stop          context.CancelFunc
 	session       *adaptercore.Session
 	conn          *ipc.Conn
-	hasTools      atomic.Bool  // C3's tools are known to work in this thread
-	asked, caught atomic.Int64 // looks at the broker's queue, for messages that weren't pushed: due and done
-	isStuck       bool         // some of them wait for a voice note's words
-	protocol      int          // the broker's
+	hasTools      atomic.Bool              // C3's tools are known to work in this thread
+	asked, caught atomic.Int64             // looks at the broker's queue, for messages that weren't pushed: due and done
+	isStuck       bool                     // some of them wait for a voice note's words
+	took          []ipc.FetchReceiptMember // what the broker was last told to take from its queue
+	protocol      int                      // the broker's
 	caps          atomic.Pointer[c3types.Capabilities]
 
 	pushed    []*ipc.InboundMsg // not handed over yet; under the store's lock
@@ -566,7 +567,7 @@ func (m *member) deliver() {
 		case m.isBehind():
 			err = m.catchUp(m.ctx)
 		default:
-			switch err = m.handOverOrStop(m.ctx, []c3types.Inbound{push.Inbound}); {
+			switch err = m.handOverOrStop(m.ctx, []c3types.Inbound{push.Inbound}, nil); {
 			case err == nil:
 				m.finish(push)
 			case errors.Is(err, errElsewhere): // its own topic's queue still has it
@@ -633,6 +634,8 @@ func (m *member) hold(err error) {
 		case m.view.thread.DeletedAt != "": // said already
 		case errors.Is(err, errFull):
 			m.tell(chat, "held", "full access", m.whyFull()+" Your message goes in when it is done.")
+		case errors.Is(err, errOldBroker):
+			m.tell(chat, "held", "broker", "C3's broker is older than its adapter for T3, so your messages wait. Run `c3-broker restart`.")
 		case errors.Is(err, errGone):
 			m.tell(chat, "held", "archived", archivedText)
 		case errors.Is(err, errOther):

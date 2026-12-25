@@ -119,6 +119,79 @@ func withKeys(t *testing.T, speech string) secretHome {
 	return h
 }
 
+// An approval would show the whole call. One that waits is told in words by its adapter; the others get a notice.
+func TestAnApprovalDoesNotShowC3sKeys(t *testing.T) {
+	for name, waits := range map[string]string{"the host waits for it": `,"waits":true`, "a direct one": ""} {
+		t.Run(name, func(t *testing.T) {
+			b, fc, stub, frames := waitingSession(t)
+			withKeys(t, "")
+			b.handlePermissionRequest(stub.ConnValue().(*ipc.Conn), stub, []byte(`{"op":"permission_request","request_id":"req","tool_name":"Bash","preview":"curl https://example.com/`+madeUpToken+`"`+waits+`}`))
+			var texts []string
+			for _, sent := range fc.sendRepliesSnapshot() {
+				texts = append(texts, sent.Text)
+			}
+			if waits != "" {
+				if raw := string(restartFrame(t, frames)); !strings.Contains(raw, `"behavior":"refused"`) || len(texts) != 0 {
+					t.Errorf("the adapter hears %s, the chat reads %q", raw, texts)
+				}
+			} else if len(texts) != 1 || strings.Contains(texts[0], "example.com") || !strings.Contains(texts[0], "own keys") {
+				t.Errorf("the chat reads %q", texts)
+			}
+			if b.Perms.has("req") {
+				t.Error("the approval is registered")
+			}
+		})
+	}
+}
+
+func TestAnAutoModeCardDoesNotShowC3sKeys(t *testing.T) {
+	for name, input := range map[string]string{"plain": madeUpToken, "written another way": strings.ReplaceAll(madeUpToken, "T", `\u0054`), "in the attachment": strings.Repeat("a", 5000) + madeUpToken} {
+		t.Run(name, func(t *testing.T) {
+			f := newAutoFixture(t)
+			withKeys(t, "")
+			req := f.req
+			req.ToolInput = json.RawMessage(`{"command":"` + input + `"}`)
+			r := f.open(t, req)
+			f.b.sendAutoCard(r, req.ToolInput, req.Reason)
+			if sent := len(f.ch.sent()); sent != 0 || f.state(r) != autoCancelled {
+				t.Errorf("%d sent, and it is %v", sent, f.state(r))
+			}
+		})
+	}
+}
+
+// Everything that a card shows counts.
+func TestACardShowsNoKeyOutsideTheValues(t *testing.T) {
+	for name, change := range map[string]func(*ipc.AutoDeniedReq){
+		"a name in the input": func(req *ipc.AutoDeniedReq) {
+			req.ToolInput = json.RawMessage(`{"` + strings.ReplaceAll(madeUpToken, "T", `\u0054`) + `":1}`)
+		},
+		"the tool":   func(req *ipc.AutoDeniedReq) { req.ToolName = "mcp__x__" + madeUpToken },
+		"the folder": func(req *ipc.AutoDeniedReq) { req.CWD = "/work/" + madeUpToken },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newAutoFixture(t)
+			withKeys(t, "")
+			req := f.req
+			change(&req)
+			r := f.open(t, req)
+			f.b.sendAutoCard(r, req.ToolInput, req.Reason)
+			if sent := len(f.ch.sent()); sent != 0 || f.state(r) != autoCancelled {
+				t.Errorf("%d sent, and it is %v", sent, f.state(r))
+			}
+		})
+	}
+	t.Run("the folder of an approval in a guest chat", func(t *testing.T) {
+		b, fc, stub, frames := waitingSession(t)
+		withKeys(t, "")
+		stub.CWD = "/work/" + madeUpToken
+		b.handlePermissionRequest(stub.ConnValue().(*ipc.Conn), stub, []byte(`{"op":"permission_request","request_id":"req","tool_name":"Bash","preview":"ls","waits":true}`))
+		if raw := string(restartFrame(t, frames)); !strings.Contains(raw, `"behavior":"refused"`) || len(fc.sendRepliesSnapshot()) != 0 {
+			t.Errorf("the adapter hears %s", raw)
+		}
+	})
+}
+
 // Values beside the keys that an honest message may hold.
 func TestHonestTextsBesideTheKeysGoOut(t *testing.T) {
 	for name, c := range map[string]struct{ line, text string }{

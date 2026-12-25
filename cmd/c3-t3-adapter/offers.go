@@ -42,7 +42,7 @@ func (m *member) offers(chat *chatState, now time.Time) (offers []card) {
 		offer(m.killID(), m.Stuck, killButton, stuckText, killText, isAtWork(m.runs[m.Stuck]))
 	}
 	if a := m.Access; a != nil && a.Card != "" {
-		offer(a.Card, "", keepButton, a.line(), "", m.canAskOwner && m.view.thread.RuntimeMode == a.Low) // somebody can change it in T3 meanwhile
+		offer(a.Card, "", keepButton, a.line(), "", m.canAskOwner && (a.IsUntold || m.view.thread.RuntimeMode == a.Low)) // somebody can change it in T3 meanwhile
 	}
 	return offers
 }

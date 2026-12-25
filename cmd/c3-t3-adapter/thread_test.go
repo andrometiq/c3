@@ -298,9 +298,10 @@ func TestARestartOfC3LosesAndRepeatsNoAnswer(t *testing.T) {
 					saved, _ = json.Marshal(first.threadState)
 				}
 			}
-			for _, isGap := range []bool{false, true} { // T3 replays what came after, or has only the whole
+			late, _ := json.Marshal(first.threadState)         // something else, such as a line that went out, can have it saved at any event
+			for i, isGap := range []bool{false, true, false} { // T3 replays what came after, or has only the whole
 				state := &threadState{}
-				if err := json.Unmarshal(saved, state); err != nil {
+				if err := json.Unmarshal([][]byte{saved, saved, late}[i], state); err != nil {
 					t.Fatal(err)
 				}
 				after, second := state.Sequence, newConversation(state)
@@ -323,6 +324,29 @@ func TestARestartOfC3LosesAndRepeatsNoAnswer(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// C3 was away as both ended. T3 tells of the second agent first, and of the first one's turn before its task.
+func TestTheTasksOfTwoAgentsAfterARestart(t *testing.T) {
+	const has = `provider-thread.updated {"id":%q,"pendingBackgroundTasks":[%s]}`
+	task := func(id, run string) string { return fmt.Sprintf(`{"taskId":%q,"runId":%q}`, id, run) }
+	first := connected()
+	play(t, first, made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`,
+		fmt.Sprintf(has, "p1", task("t1", "run:1")), fmt.Sprintf(has, "p2", task("t2", "run:0"))))
+	saved, _ := json.Marshal(first.threadState)
+	state := &threadState{}
+	if err := json.Unmarshal(saved, state); err != nil {
+		t.Fatal(err)
+	}
+	second := newConversation(state)
+	later := made(fmt.Sprintf(has, "p2", ""), runIs("run:1", 1, "completed", "c3:msg:1"), runIs("run:2", 2, "running", "notice:1"), fmt.Sprintf(has, "p1", ""))
+	for _, change := range append(made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`), later...) {
+		second.put(change.update(t).Events[0].Record)
+	}
+	play(t, second, later)
+	if got := sent(second); len(got) != 0 || !slices.Equal(second.Open["run:2"], []string{"run:1"}) {
+		t.Errorf("sent %q; the next run began with the tasks of %q", got, second.Open["run:2"])
 	}
 }
 

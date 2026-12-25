@@ -45,8 +45,8 @@ func holds(value any, key string) bool {
 			}
 		}
 	case map[string]any:
-		for _, item := range value {
-			if holds(item, key) {
+		for name, item := range value {
+			if strings.Contains(name, key) || holds(item, key) {
 				return true
 			}
 		}

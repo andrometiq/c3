@@ -14,6 +14,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/t3"
 )
 
 // threadState is what C3 must still know about a connected thread after a restart. T3 has the rest.
@@ -25,6 +26,8 @@ type threadState struct {
 	LastRun int64               // the highest ordinal of a run seen
 	Open    map[string][]string // the runs not finished yet, each with the runs whose background tasks were pending as it began
 	Closed  []string            // the requests and blocked commands that can't be decided in chat any more, newest last
+
+	TasksOf map[string][]t3.Task // the background tasks pending at Sequence, by agent; null from an older C3
 
 	Handed []string  // the chat messages T3 has, newest last; each key names its chat too
 	Trying *handover // one that T3 may or may not have

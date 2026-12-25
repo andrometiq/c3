@@ -119,6 +119,11 @@ func argStringList(v any) []string {
 	return out
 }
 
+func argString(args map[string]any, key string) string {
+	s, _ := args[key].(string)
+	return s
+}
+
 func argBool(args map[string]any, key string) bool {
 	b, _ := args[key].(bool)
 	return b
