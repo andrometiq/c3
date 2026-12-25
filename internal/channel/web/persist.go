@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3dir"
+	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 const (
@@ -441,7 +442,7 @@ func (c *Channel) saveSessions() error {
 		return fmt.Errorf("web: marshal sessions state: %w", err)
 	}
 	data = append(data, '\n')
-	if err := writeAtomic(filepath.Join(c.stateDirectory, sessionsFile), data); err != nil {
+	if err := osutil.WriteFileAtomicNoFollow(filepath.Join(c.stateDirectory, sessionsFile), data, 0o600); err != nil {
 		return err
 	}
 	c.authMu.Lock()
@@ -534,36 +535,7 @@ func (c *Channel) rewriteReplay(path string, events []streamEvent) error {
 		data = append(data, line...)
 		data = append(data, '\n')
 	}
-	return writeAtomic(path, data)
-}
-
-func writeAtomic(path string, data []byte) error {
-	directory := filepath.Dir(path)
-	temporary, err := os.CreateTemp(directory, "."+filepath.Base(path)+"-*.tmp")
-	if err != nil {
-		return err
-	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(0600); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if _, err := temporary.Write(data); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return err
-	}
-	return syncDirectory(directory)
+	return osutil.WriteFileAtomicNoFollow(path, data, 0o600)
 }
 
 // syncDirectory fsyncs a directory so a renamed entry is durable; Windows

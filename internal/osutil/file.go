@@ -10,10 +10,16 @@ import (
 // WriteFileAtomic replaces path through a temporary file and a rename, so a
 // crash or a full disk leaves the old file or the new one, never half of it.
 // If path is a link, the file it points to is replaced and the link stays.
-func WriteFileAtomic(path string, data []byte, mode os.FileMode) (err error) {
+func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if target, err := filepath.EvalSymlinks(path); err == nil {
 		path = target
 	}
+	return WriteFileAtomicNoFollow(path, data, mode)
+}
+
+// WriteFileAtomicNoFollow is WriteFileAtomic without following a link at path:
+// the link itself is replaced and its target is untouched.
+func WriteFileAtomicNoFollow(path string, data []byte, mode os.FileMode) (err error) {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
 	if err != nil {

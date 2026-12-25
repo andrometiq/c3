@@ -3,6 +3,7 @@ package telegram
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -119,4 +120,119 @@ func TestOffsetStore_PerChannelKeyedSeparately(t *testing.T) {
 	if got != 200 {
 		t.Errorf("web offset = %d, want 200", got)
 	}
+}
+
+func TestOffsetStore_SaveSafetyPromises(t *testing.T) {
+	t.Run("overwrites wider mode with 0600 and leaves no temp file", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		s, err := newOffsetStore("telegram")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.path, []byte(`{"highest_completed_update_id":1}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(s.path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Save(77); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+		if got, err := s.Load(); err != nil || got != 77 {
+			t.Fatalf("Load = %d, %v; want 77", got, err)
+		}
+		if runtime.GOOS != "windows" {
+			info, err := os.Lstat(s.path)
+			if err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatalf("mode = %v, %v; want 0600", info, err)
+			}
+		}
+		if entries, err := os.ReadDir(filepath.Dir(s.path)); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(s.path) {
+			t.Fatalf("leftover files: %v, %v", entries, err)
+		}
+	})
+
+	t.Run("replaces symlink without modifying target", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		s, err := newOffsetStore("telegram")
+		if err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "outside.txt")
+		if err := os.WriteFile(outside, []byte("untouched"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, s.path); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if err := s.Save(99); err != nil {
+			t.Fatalf("Save over symlink: %v", err)
+		}
+		info, err := os.Lstat(s.path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("symlink was not replaced: %v, %v", info, err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+		}
+		if got, err := s.Load(); err != nil || got != 99 {
+			t.Fatalf("Load = %d, %v; want 99", got, err)
+		}
+		if data, err := os.ReadFile(outside); err != nil || string(data) != "untouched" {
+			t.Fatalf("symlink target modified: %q, %v", data, err)
+		}
+		if entries, err := os.ReadDir(filepath.Dir(s.path)); err != nil || len(entries) != 1 {
+			t.Fatalf("leftover files: %v, %v", entries, err)
+		}
+	})
+
+	t.Run("keeps old content and leaves no temp file when folder is unwritable", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("read-only folder permissions are not enforced here")
+		}
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		s, err := newOffsetStore("telegram")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Save(55); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(s.path)
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		if err := s.Save(88); err == nil {
+			t.Fatal("Save succeeded in read-only folder")
+		}
+		if got, err := s.Load(); err != nil || got != 55 {
+			t.Fatalf("old offset lost: got %d, %v; want 55", got, err)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(s.path) {
+			t.Fatalf("leftover files: %v, %v", entries, err)
+		}
+	})
+
+	t.Run("leaves no temp file after rename failure", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		s, err := newOffsetStore("telegram")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(s.path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(s.path, "keep"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Save(123); err == nil {
+			t.Fatal("Save onto directory succeeded")
+		}
+		if entries, err := os.ReadDir(filepath.Dir(s.path)); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(s.path) {
+			t.Fatalf("temp file left behind: %v, %v", entries, err)
+		}
+	})
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 // Files sent through upload links live under <web state dir>/uploads:
@@ -241,7 +242,7 @@ func (s *uploadStore) filePath(id string) string {
 func (s *uploadStore) saveLocked() error {
 	data, err := json.Marshal(s.state)
 	if err == nil && !bytes.Equal(data, s.saved) {
-		err = writeAtomic(filepath.Join(s.directory, uploadStateName), data)
+		err = osutil.WriteFileAtomicNoFollow(filepath.Join(s.directory, uploadStateName), data, 0o600)
 	}
 	if err != nil {
 		return fmt.Errorf("save uploads: %w", err)

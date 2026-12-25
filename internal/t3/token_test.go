@@ -698,3 +698,126 @@ func TestAnotherT3SaysNothingAboutTheKey(t *testing.T) {
 		t.Errorf("where it was made: %v", err)
 	}
 }
+
+func TestSaveSafetyPromises(t *testing.T) {
+	makeKey := func(id int) Key {
+		return Key{
+			Token:         Token{func() string { return token(id) }},
+			SessionID:     sessionID(id),
+			EnvironmentID: "env-1",
+			ExpiresAt:     time.Now().Add(30 * day).UTC().Truncate(time.Second),
+		}
+	}
+
+	t.Run("overwrites wider mode with 0600 and leaves no temp file", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "t3")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		keys := &Keys{Path: filepath.Join(dir, "token.json")}
+		if err := os.WriteFile(keys.Path, []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(keys.Path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := keys.save(makeKey(1)); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		if got := stored(t, keys); got.SessionID != sessionID(1) {
+			t.Fatalf("stored %v, want %s", got, sessionID(1))
+		}
+		if runtime.GOOS != "windows" {
+			info, err := os.Lstat(keys.Path)
+			if err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatalf("mode = %v, %v; want 0600", info, err)
+			}
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != "token.json" {
+			t.Fatalf("leftover files: %v, %v", entries, err)
+		}
+	})
+
+	t.Run("replaces symlink without modifying target", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "t3")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "outside.txt")
+		if err := os.WriteFile(outside, []byte("untouched"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		keys := &Keys{Path: filepath.Join(dir, "token.json")}
+		if err := os.Symlink(outside, keys.Path); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if err := keys.save(makeKey(2)); err != nil {
+			t.Fatalf("save over symlink: %v", err)
+		}
+		info, err := os.Lstat(keys.Path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("symlink was not replaced: %v, %v", info, err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+		}
+		if got := stored(t, keys); got.SessionID != sessionID(2) {
+			t.Fatalf("stored %v, want %s", got, sessionID(2))
+		}
+		if data, err := os.ReadFile(outside); err != nil || string(data) != "untouched" {
+			t.Fatalf("symlink target modified: %q, %v", data, err)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != "token.json" {
+			t.Fatalf("leftover files: %v, %v", entries, err)
+		}
+	})
+
+	t.Run("keeps old content and leaves no temp file when folder is unwritable", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("read-only folder permissions are not enforced here")
+		}
+		dir := filepath.Join(t.TempDir(), "t3")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		keys := &Keys{Path: filepath.Join(dir, "token.json")}
+		if err := keys.save(makeKey(1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		if err := keys.save(makeKey(2)); err == nil {
+			t.Fatal("save succeeded in read-only folder")
+		}
+		if got := stored(t, keys); got.SessionID != sessionID(1) {
+			t.Fatalf("old key lost: got %v, want %s", got, sessionID(1))
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != "token.json" {
+			t.Fatalf("leftover files: %v, %v", entries, err)
+		}
+	})
+
+	t.Run("leaves no temp file after rename failure", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "t3")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		keys := &Keys{Path: filepath.Join(dir, "token.json")}
+		if err := os.Mkdir(keys.Path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(keys.Path, "keep"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := keys.save(makeKey(1)); err == nil {
+			t.Fatal("save onto directory succeeded")
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != "token.json" {
+			t.Fatalf("temp file left behind: %v, %v", entries, err)
+		}
+	})
+}

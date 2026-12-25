@@ -30,7 +30,8 @@ func secretFiles() ([]string, error) {
 		path := filepath.Join(state, name)
 		files = append(files, path)
 		for _, pattern := range []string{
-			"." + filepath.Base(path) + "-*", // a write that a crash cut off (writeAtomic, prepareCertificateFile)
+			"." + filepath.Base(path) + "-*",     // a write that a crash cut off (prepareCertificateFile)
+			"." + filepath.Base(path) + ".*.tmp", // a write that a crash cut off (osutil)
 			filepath.Base(path) + corruptMark + "*",
 		} {
 			copies, err := fs.Glob(os.DirFS(filepath.Dir(path)), pattern)

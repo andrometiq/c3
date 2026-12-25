@@ -21,6 +21,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
+	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 // Board storage lives under <web state dir>/boards: <name>/board.json, every
@@ -238,7 +239,7 @@ func saveBoardMediaIndex(directory string, index map[int64]boardMediaRef) error 
 	if err != nil {
 		return err
 	}
-	if err := writeAtomic(filepath.Join(directory, boardMediaIndexName), append(data, '\n')); err != nil {
+	if err := osutil.WriteFileAtomicNoFollow(filepath.Join(directory, boardMediaIndexName), append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("board: save %s: %w", boardMediaIndexName, err)
 	}
 	return nil
@@ -311,7 +312,7 @@ func saveBoardRecord(directory string, record boardRecord) error {
 	if err != nil {
 		return err
 	}
-	if err := writeAtomic(filepath.Join(directory, boardRecordName), append(data, '\n')); err != nil {
+	if err := osutil.WriteFileAtomicNoFollow(filepath.Join(directory, boardRecordName), append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("board: save %s: %w", boardRecordName, err)
 	}
 	return nil
@@ -373,7 +374,7 @@ func boardRevisionPath(directory string, rev int64) string {
 // limit on what a board keeps would belong here, and the history already lists
 // only the versions whose file exists.
 func storeBoardRevision(directory string, rev int64, page []byte) error {
-	if err := writeAtomic(boardRevisionPath(directory, rev), page); err != nil {
+	if err := osutil.WriteFileAtomicNoFollow(boardRevisionPath(directory, rev), page, 0o600); err != nil {
 		return fmt.Errorf("board: store revision %d: %w", rev, err)
 	}
 	return nil
@@ -550,7 +551,7 @@ func loadOrCreateBoardKey(path string) ([]byte, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	if err := writeAtomic(path, key); err != nil {
+	if err := osutil.WriteFileAtomicNoFollow(path, key, 0o600); err != nil {
 		return nil, fmt.Errorf("board: save %s: %w", boardKeyName, err)
 	}
 	return key, nil

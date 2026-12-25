@@ -134,24 +134,5 @@ func (u *upgradeRegistry) saveNotices() error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".upgrade-notices-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	if _, err = file.Write(data); err != nil {
-		file.Close()
-		return err
-	}
-	if err = file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err = file.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(file.Name(), path); err != nil {
-		return err
-	}
-	return osutil.SyncDir(filepath.Dir(path))
+	return osutil.WriteFileAtomicNoFollow(path, data, 0o600)
 }

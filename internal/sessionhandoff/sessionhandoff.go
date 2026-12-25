@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3dir"
+	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 // Entry is the SessionStart-hook → adapter handoff payload.
@@ -79,25 +80,8 @@ func Write(instanceID string, e Entry) error {
 	if err != nil {
 		return fmt.Errorf("sessionhandoff: marshal: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, instanceID+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("sessionhandoff: temp: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op after a successful rename
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sessionhandoff: chmod: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+	if err := osutil.WriteFileAtomicNoFollow(path, data, 0o600); err != nil {
 		return fmt.Errorf("sessionhandoff: write: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("sessionhandoff: close: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("sessionhandoff: rename: %w", err)
 	}
 	return nil
 }

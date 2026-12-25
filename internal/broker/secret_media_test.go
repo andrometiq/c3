@@ -125,7 +125,9 @@ func TestReplyRefusesC3sOwnSecrets(t *testing.T) {
 		"the prototype's bot token":   h.write(".claude/channels/telegram/.env"),
 		"web: upload links":           h.write("state/c3/web/uploads/state.json"),
 		"web: cut-off sessions":       h.write("state/c3/web/.sessions.json-123.tmp"),
+		"web: cut-off sessions tmp":   h.write("state/c3/web/.sessions.json.123.tmp"),
 		"web: a cut-off board key":    h.write("state/c3/web/boards/.capability.key-123.tmp"),
+		"web: cut-off board key tmp":  h.write("state/c3/web/boards/.capability.key.123.tmp"),
 		"web: a hard link to the key": hardLink(h.write("state/c3/web/boards/capability.key"), "work/x.pdf"),
 	} {
 		t.Run(name, func(t *testing.T) {
