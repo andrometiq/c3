@@ -1276,7 +1276,7 @@ func TestDriveViewPageRules(t *testing.T) {
 		"window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));",
 		"if (!hapticsEnabled) return;",
 		"if (navigator.vibrate) navigator.vibrate(pattern);",
-		"String(data.text || '').startsWith('⏸ Permission')",
+		"data.notice === 'permission'",
 		"'permission-held': {earcon: 'leaving', vibe: [50, 80, 50], speak: 'Permission held', safety: true}",
 		"connected: {earcon: 'reconnect', vibe: [15, 40, 15], speak: 'Connected', safety: false}",
 		"if (noticeShouldSpeak(notice, voiceEnabled, driveMuted)) speakLocalNotice(notice.speak);",

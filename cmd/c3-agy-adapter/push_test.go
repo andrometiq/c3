@@ -849,13 +849,12 @@ func TestPushControl_StatusAndStartupRaceWarning(t *testing.T) {
 	}
 }
 
-// The log keeps what was in a dropped message, but never a whole paste.
-func TestDroppedPushIsLoggedInPart(t *testing.T) {
+func TestDroppedPushIsLoggedWithoutItsWords(t *testing.T) {
 	logs := adaptertest.CaptureLog(t)
 	a := &adapter{pushCh: make(chan pushRequest)} // nobody reads it: full
-	a.enqueueInboundPush(nil, ipc.InboundMsg{Inbound: c3types.Inbound{MessageID: 7, Text: strings.Repeat("x", 5000)}})
-	if n := strings.Count(logs.String(), "x"); n < 100 || n > 300 {
-		t.Fatalf("log keeps %d of 5000 characters: %s", n, logs)
+	a.enqueueInboundPush(nil, ipc.InboundMsg{Inbound: c3types.Inbound{MessageID: 7, Text: "my secret"}})
+	if got := logs.String(); !strings.Contains(got, "len=9") || strings.Contains(got, "my secret") {
+		t.Fatalf("the log is %s", got)
 	}
 }
 

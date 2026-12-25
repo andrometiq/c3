@@ -369,7 +369,7 @@ func (b *Broker) announceQueueDegraded(ch channel.Channel) {
 		log.Printf("queue: degraded-mode notice not sent on channel %q — no operator DM configured", ch.Name())
 		return
 	}
-	if _, err := ch.SendReply(c3types.ReplyArgs{Channel: ch.Name(), ChatID: cc.DMChatID, Text: "⚠️ " + msg}); err != nil {
+	if _, err := ch.SendReply(c3types.ReplyArgs{Channel: ch.Name(), ChatID: cc.DMChatID, Text: "⚠️ " + msg, Notice: c3types.NoticeWarning}); err != nil {
 		log.Printf("queue: degraded-mode notice to %s DM failed: %v", ch.Name(), err)
 	}
 }

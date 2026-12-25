@@ -401,6 +401,23 @@ func (m *buttonChannel) sentSnapshot() []c3types.ReplyArgs {
 // TestDispatchReply_ButtonsArgParsed asserts the `buttons` 2-D array arg is
 // parsed into Outbound.Buttons and (on a keyboard-supporting channel) ridden onto
 // the first SendReply part.
+// Only the broker marks a line as C3's notice, which the web chat and boards
+// don't keep; whatever a session sends goes out as a message.
+func TestDispatchReply_IsNeverANotice(t *testing.T) {
+	ch := &fakeChannel{}
+	for _, text := range []string{"⚠️ The deploy failed.", "📨 Held up.", "⏸ Permission?"} {
+		args := map[string]any{"text": text, "Notice": "held", "notice": "held"}
+		if _, err := dispatchTool(ch, RouteKey{Channel: "telegram", ChatID: 42}, "reply", args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, reply := range ch.sendRepliesSnapshot() {
+		if reply.Notice != "" {
+			t.Errorf("%q went out as a notice (%s)", reply.Text, reply.Notice)
+		}
+	}
+}
+
 func TestDispatchReply_ButtonsArgParsed(t *testing.T) {
 	ch := &buttonChannel{}
 	key := RouteKey{Channel: "telegram", ChatID: -100}

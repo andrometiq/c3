@@ -90,7 +90,7 @@ func (b *Broker) sendNotice(args c3types.ReplyArgs) (int64, error) {
 	if key := MakeRouteKey(args.Channel, args.ChatID, args.TopicID); b.isGuestChat(key) {
 		owner, ok := b.ownerChat()
 		if !ok {
-			log.Printf("notice for guest chat %s not sent, no owner to tell (master_user_id): %q", routeKeyStr(key), args.Text)
+			log.Printf("notice for guest chat %s not sent, no owner to tell (master_user_id): len=%d", routeKeyStr(key), len(args.Text))
 			return 0, nil
 		}
 		args.ChatID, args.TopicID, args.ReplyTo = owner.ChatID, nil, nil
@@ -176,6 +176,7 @@ const ownerCardPrefix = "c3:guest:"
 // give. Any local process can run the command behind it, so nothing changes
 // before his tap.
 type ownerCard struct {
+	about     string // for the log, instead of the text
 	text      string
 	chat      RouteKey
 	messageID int64
@@ -197,7 +198,7 @@ var errNoOwner = errors.New("C3 doesn't know who the owner is: channels.telegram
 
 var errNoOperator = errors.New("C3 has no operator yet, and a group's code counts only from one. Pair your private chat with the bot first: `c3-broker pair dm`")
 
-func (b *Broker) postOwnerCard(text string, allow func() string) error {
+func (b *Broker) postOwnerCard(about, text string, allow func() string) error {
 	chat, ok := b.ownerChat()
 	if !ok {
 		return errNoOwner
@@ -225,7 +226,7 @@ func (b *Broker) postOwnerCard(text string, allow func() string) error {
 	if b.ownerCards.m == nil {
 		b.ownerCards.m = map[string]*ownerCard{}
 	}
-	b.ownerCards.m[id] = &ownerCard{text: text, chat: chat, messageID: messageID, expireAt: now.Add(PairTTL), allow: allow}
+	b.ownerCards.m[id] = &ownerCard{about: about, text: text, chat: chat, messageID: messageID, expireAt: now.Add(PairTTL), allow: allow}
 	return nil
 }
 
@@ -251,7 +252,7 @@ func (b *Broker) resolveOwnerCard(chat RouteKey, tap *c3types.CallbackEvent) {
 	if verb == "allow" {
 		answer, outcome = "✅ Allowed", "✅ "+card.allow()
 	}
-	log.Printf("owner card: %s by the owner: %q", verb, card.text)
+	log.Printf("owner card: %s by the owner: %s", verb, card.about)
 	b.answerPermCallback(chat, tap.CallbackID, answer, false)
 	if _, err := b.editKeyboardMessage(chat, card.messageID, card.text+"\n\n"+outcome, [][]c3types.Button{}, c3types.MarkupNone); err != nil {
 		log.Printf("owner card edit: %v", err)
@@ -300,7 +301,7 @@ func (b *Broker) askToAddGuest(name string) (string, error) {
 	if err := isTaken(); err != nil {
 		return "", err
 	}
-	err := b.postOwnerCard("👤 Let "+name+" write to this bot as a guest?\n\n"+
+	err := b.postOwnerCard("guest "+key, "👤 Let "+name+" write to this bot as a guest?\n\n"+
 		"Sessions read a guest's messages with a mark. A guest can't approve anything or use C3's commands.", func() string {
 		if err := isTaken(); err != nil { // by the code of another card
 			return "Nothing to do: " + err.Error()
@@ -320,7 +321,7 @@ func (b *Broker) askToAddGuest(name string) (string, error) {
 
 // askToPairOperator asks before a code that makes a full operator.
 func (b *Broker) askToPairOperator() (string, error) {
-	err := b.postOwnerCard("🔑 Let somebody else be an operator?\n\n"+
+	err := b.postOwnerCard("another operator", "🔑 Let somebody else be an operator?\n\n"+
 		"An operator has your rights: they approve what any session may do, and use C3's commands. "+
 		"A guest with a name stays a guest until you run `c3-broker guest remove <name>`.", func() string {
 		code, err := b.Pairing.StartDM()
@@ -357,7 +358,7 @@ func (b *Broker) askForGuestGroup(chatID int64) (string, error) {
 		return "Group " + name + " is a guest group already.", nil
 	}
 	// Paired already, so there is no code to wait for.
-	err := b.postOwnerCard("👥 Make group "+name+" a guest group?\n\n"+
+	err := b.postOwnerCard("guest group "+formatInt64(chatID), "👥 Make group "+name+" a guest group?\n\n"+
 		"Everyone in it but the operators can write to its sessions as a guest. Permission prompts and C3's notices for it then come here, not to the group.", func() string {
 		b.acceptGroupPair(chatID, true, "")
 		return "Allowed. It is a guest group now."

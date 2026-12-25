@@ -226,12 +226,13 @@ func wireGoldens() []wireGolden {
 				// name-based audit misses it and why it is pinned explicitly.
 				ReplyTo: ptrInt64(41),
 				Buttons: [][]Button{{{Text: "ok", Data: "d"}}},
+				Notice:  NoticeHeld,
 			},
 			keys: []string{
 				"Channel", "ChatID", "TopicID", "Text", "Markup", "Media",
-				"Poll", "DisableLinkPreview", "ReplyTo", "Buttons",
+				"Poll", "DisableLinkPreview", "ReplyTo", "Buttons", "Notice",
 			},
-			omitEmpty: []string{"DisableLinkPreview", "Buttons"},
+			omitEmpty: []string{"DisableLinkPreview", "Buttons", "Notice"},
 		},
 		{
 			// Data and URL are both omitempty and are mutually exclusive in real

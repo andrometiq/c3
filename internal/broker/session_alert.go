@@ -62,6 +62,7 @@ func (b *Broker) handleSessionAlert(stub *Stub, raw []byte) {
 			Text:               msg,
 			Markup:             c3types.MarkupNone,
 			DisableLinkPreview: true,
+			Notice:             c3types.NoticeWarning,
 		}); sendErr != nil {
 			log.Printf("session-alert: send failed route=%s cli=%s pid=%d kind=%s: %v",
 				routeKeyStr(key), stub.CLI, stub.PID, kind, sendErr)

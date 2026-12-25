@@ -815,8 +815,8 @@ func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences [
 					w.noteEventStorageFailure(err)
 					continue
 				}
-				log.Printf("queue append FAIL chan=%s chat=%d topic=%s msg=%d: %v — resender=%q — %s",
-					w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, err, resender, fallbackSummary(in))
+				log.Printf("queue append FAIL chan=%s chat=%d topic=%s msg=%d: %v — resender=%q — kind=%s len=%d",
+					w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, err, resender, messageKind(in), len(in.Text))
 				// C2: do NOT record the id as seen — the Append failed, so a later
 				// Telegram redelivery of this same message_id must be allowed to
 				// persist (not dedup-suppressed and lost). markPersisted is
@@ -1521,9 +1521,9 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		if err != nil {
 			w.broker.attempts.write(deliveryToken, w.key, err, time.Now())
 			if w.broker.Queue == nil {
-				log.Printf("deliver FAIL chan=%s chat=%d topic=%s msg=%d to cli=%s pid=%d: %v — %s, nothing stored — %s",
+				log.Printf("deliver FAIL chan=%s chat=%d topic=%s msg=%d to cli=%s pid=%d: %v — %s, nothing stored — kind=%s len=%d",
 					w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID,
-					holder.CLI, holder.PID, err, degradedHoldLogPhrase, fallbackSummary(in))
+					holder.CLI, holder.PID, err, degradedHoldLogPhrase, messageKind(in), len(in.Text))
 				// The source update stays at Telegram without a local durable
 				// copy. Explain replay on the same route, cooldown-gated like
 				// the no-claim degraded path.
@@ -1531,16 +1531,16 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 					(w.broker.Fallbacks == nil || w.broker.Fallbacks.ShouldSend(w.key)) {
 					if _, sendErr := w.broker.sendNotice(c3types.ReplyArgs{
 						Channel: in.Channel, ChatID: in.ChatID, TopicID: in.TopicID,
-						Text: heldDegradedText(),
+						Text: heldDegradedText(), Notice: c3types.NoticeWarning,
 					}); sendErr != nil {
 						log.Printf("deliver degraded-warning FAIL chan=%s chat=%d topic=%s msg=%d: %v",
 							w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, sendErr)
 					}
 				}
 			} else {
-				log.Printf("deliver FAIL chan=%s chat=%d topic=%s msg=%d to cli=%s pid=%d: %v — %s",
+				log.Printf("deliver FAIL chan=%s chat=%d topic=%s msg=%d to cli=%s pid=%d: %v — kind=%s len=%d",
 					w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID,
-					holder.CLI, holder.PID, err, fallbackSummary(in))
+					holder.CLI, holder.PID, err, messageKind(in), len(in.Text))
 			}
 			return
 		}
@@ -1623,12 +1623,12 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 	// Degraded mode keeps its exceptional warning and five-minute cooldown.
 	if _, err := w.broker.Channel(in.Channel); err == nil &&
 		(w.broker.Fallbacks == nil || w.broker.Fallbacks.ShouldSend(w.key)) {
-		_, err = w.broker.sendNotice(c3types.ReplyArgs{Channel: in.Channel, ChatID: in.ChatID, TopicID: in.TopicID, Text: heldDegradedText()})
+		_, err = w.broker.sendNotice(c3types.ReplyArgs{Channel: in.Channel, ChatID: in.ChatID, TopicID: in.TopicID, Text: heldDegradedText(), Notice: c3types.NoticeWarning})
 		if err != nil {
 			log.Printf("hold degraded notice failed: %v", err)
 		}
 	}
-	log.Printf("hold chan=%s chat=%d topic=%s msg=%d: %s, nothing stored — %s", w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, degradedHoldLogPhrase, fallbackSummary(in))
+	log.Printf("hold chan=%s chat=%d topic=%s msg=%d: %s, nothing stored — kind=%s len=%d", w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, degradedHoldLogPhrase, messageKind(in), len(in.Text))
 
 }
 
@@ -1660,40 +1660,6 @@ func messageKind(in *c3types.Inbound) string {
 		kinds[i] = att.Kind
 	}
 	return strings.Join(kinds, ",")
-}
-
-// fallbackSummary returns a one-liner of message content for use in
-// failure-path log lines. Content is truncated (text 200 chars) and
-// quote-escaped. ONLY call this on paths where the message was NOT
-// delivered to a CLI — successful delivery never logs content.
-func fallbackSummary(in *c3types.Inbound) string {
-	var parts []string
-	switch {
-	case in.Sender.Username != "" && in.Sender.UserID != 0:
-		parts = append(parts, fmt.Sprintf("from=@%s(uid=%d)", in.Sender.Username, in.Sender.UserID))
-	case in.Sender.Username != "":
-		parts = append(parts, fmt.Sprintf("from=@%s", in.Sender.Username))
-	case in.Sender.UserID != 0:
-		parts = append(parts, fmt.Sprintf("from=uid=%d", in.Sender.UserID))
-	}
-	if in.Text != "" {
-		text := in.Text
-		const maxText = 200
-		if len(text) > maxText {
-			text = text[:maxText] + "…"
-		}
-		parts = append(parts, fmt.Sprintf("text=%q", text))
-	}
-	if in.ReplyTo != nil {
-		parts = append(parts, fmt.Sprintf("reply_to=%d", in.ReplyTo.MessageID))
-	}
-	for _, att := range in.Attachments {
-		parts = append(parts, fmt.Sprintf("attach=%s/%d", att.Kind, att.Size))
-	}
-	if len(parts) == 0 {
-		return "(no content)"
-	}
-	return strings.Join(parts, " ")
 }
 
 // covEffective normalizes a covered-line count to >=1 (a live push always covers
@@ -1760,7 +1726,7 @@ func (w *RouteWorker) noteStorageFailure(text string) {
 	}
 	_, _ = w.broker.sendNotice(c3types.ReplyArgs{
 		Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicPointer(w.key),
-		Text: text,
+		Text: text, Notice: c3types.NoticeWarning,
 	})
 }
 
@@ -1782,7 +1748,8 @@ func (w *RouteWorker) evictIfOverCap(qrk queue.RouteKey) {
 	remaining, countErr := w.broker.noticePending(w.key, nil)
 	_, _ = w.broker.sendNotice(c3types.ReplyArgs{
 		Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicPointer(w.key),
-		Text: evictionNotice(aged, overCount, remaining, countErr, w.broker.Queue.RetentionDir() != ""),
+		Text:   evictionNotice(aged, overCount, remaining, countErr, w.broker.Queue.RetentionDir() != ""),
+		Notice: c3types.NoticeWarning,
 	})
 }
 
@@ -1985,6 +1952,7 @@ func (w *RouteWorker) notifyOversizeSetAside(n int) {
 		Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicPointer(w.key),
 		Text: fmt.Sprintf("⚠️ %d message(s) were too large to deliver to the session (over the %d MiB transport limit) and were moved out of the queue so the rest could be delivered — %s. Please resend them in smaller parts.",
 			n, ipc.MaxFrameSize/(1024*1024), retained),
+		Notice: c3types.NoticeWarning,
 	})
 }
 
@@ -3051,6 +3019,7 @@ func (w *RouteWorker) flushPendingAckFor(dead *Stub, reason string) {
 		ChatID:  w.key.ChatID,
 		TopicID: topicPointer(w.key),
 		Text:    unprocessedNoticeText(requeued, reason),
+		Notice:  c3types.NoticeWarning,
 	}
 	if _, serr := w.broker.sendNotice(args); serr != nil {
 		log.Printf("pendingAck flush chan=%s chat=%d topic=%s: send notice failed: %v",

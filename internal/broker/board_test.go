@@ -1253,8 +1253,8 @@ func TestQuestionsNeverReachABoard(t *testing.T) {
 }
 
 // TestBrokerTextsNeverLandInABoardsLog: a text the broker sends a session's
-// routes goes to its first non-board route; a board gets at most a strip-only
-// text (isStatusText's prefixes), which never reaches its log or page.
+// routes goes to its first non-board route; a board gets at most a notice, which
+// never reaches its log or page.
 func TestBrokerTextsNeverLandInABoardsLog(t *testing.T) {
 	stripOnly := func(t *testing.T, boards *fakeBoardChannel, want int) {
 		t.Helper()
@@ -1263,7 +1263,7 @@ func TestBrokerTextsNeverLandInABoardsLog(t *testing.T) {
 			t.Fatalf("board texts=%+v, want %d", replies, want)
 		}
 		for _, reply := range replies {
-			if !strings.HasPrefix(reply.Text, "⏸ Permission") && !strings.HasPrefix(reply.Text, "⚠️") {
+			if reply.Notice == "" {
 				t.Fatalf("board text %q would be a log line", reply.Text)
 			}
 		}

@@ -63,6 +63,9 @@ func TestFlushPendingAck_RequeuesAndNotifies(t *testing.T) {
 	if len(replies) != 1 {
 		t.Fatalf("flush must post exactly one notice; got %d", len(replies))
 	}
+	if replies[0].Notice != c3types.NoticeWarning {
+		t.Errorf("the notice's kind = %q", replies[0].Notice)
+	}
 	if txt := replies[0].Text; !strings.Contains(txt, "queue") || !strings.Contains(txt, "exited") {
 		t.Errorf("notice must tell the operator the session exited and messages are re-queued; got %q", txt)
 	}

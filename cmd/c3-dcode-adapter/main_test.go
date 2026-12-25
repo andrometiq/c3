@@ -516,16 +516,15 @@ func TestAnotherWindowsOnlySocketIsRefused(t *testing.T) {
 	}
 }
 
-// The log keeps what was in a message that did not land, but never a whole paste.
-func TestFailedInjectIsLoggedInPart(t *testing.T) {
+func TestFailedInjectIsLoggedWithoutItsWords(t *testing.T) {
 	var logs bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	a := newAdapter()
 	a.eventPath = filepath.Join(t.TempDir(), "nobody-listens.sock")
-	a.handleInbound(context.Background(), &ipc.InboundMsg{Inbound: c3types.Inbound{MessageID: 7, Text: strings.Repeat("x", 5000)}})
-	if n := strings.Count(logs.String(), "x"); n < 100 || n > 300 {
-		t.Fatalf("log keeps %d of 5000 characters: %s", n, logs.String())
+	a.handleInbound(context.Background(), &ipc.InboundMsg{Inbound: c3types.Inbound{MessageID: 7, Text: "my secret"}})
+	if got := logs.String(); !strings.Contains(got, "len=9") || strings.Contains(got, "my secret") {
+		t.Fatalf("the log is %s", got)
 	}
 }

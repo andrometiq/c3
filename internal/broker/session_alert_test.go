@@ -107,6 +107,9 @@ func TestHandleSessionAlert_RoutesRateLimitsAndSkipsBoards(t *testing.T) {
 		if !strings.Contains(got.Text, "resets in 42m") {
 			t.Fatalf("unexpected alert text: %q", got.Text)
 		}
+		if got.Notice != c3types.NoticeWarning {
+			t.Fatalf("a session alert's notice kind = %q", got.Notice)
+		}
 		if !got.DisableLinkPreview {
 			t.Fatal("expected DisableLinkPreview on session alert")
 		}

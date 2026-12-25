@@ -313,7 +313,10 @@ the last 200 sequenced conversation events: agent replies and edits plus
 accepted operator-message echoes. If its `Last-Event-ID` is older than that
 ring, the page says **history may be incomplete**. Reply ids and SSE sequence
 ids remain monotonic across broker restarts. Typing and status notices are live
-only and are not replayed. Route presence is also live-only; the server sends a
+only and are not replayed. The broker marks a notice with its kind (`held`,
+`permission` or `warning`), so a reply is kept whatever it starts with. A reply,
+document or edit is shown only once it is saved: when it can't be, the agent gets
+an error, no page has it, and it can be sent again. Route presence is also live-only; the server sends a
 current `presence` frame next to `prefs` whenever a stream opens.
 
 On a fresh page, Chat reconciles those replayed messages, own rows, and edits

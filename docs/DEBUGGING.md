@@ -165,7 +165,8 @@ burst within debounce; `--photo` supplies attachment metadata, and `--voice`
 uses a deterministic local transcription hook through the real voice scheduler.
 There is no media download. All synthetic rows have `TestInjected=true`, channel
 frames have `c3_test_injected="true"`, and the channel namespace is `test-inject`.
-Replies, Held notices, edits, and voice echoes go to `TEST SINK` log lines.
+Replies, notices and edits go to `TEST SINK` log lines: C3's own notices in full,
+anything else as its kind and length.
 No injected route resolves to Telegram. Treat log contents as local test data.
 
 The full specification and [Acceptance for a release](TESTING-LIVE-MATRIX.md#acceptance-for-a-release)

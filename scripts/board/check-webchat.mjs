@@ -225,6 +225,28 @@ try {
   const differing = reloaded.filter((row, index) => row !== live[index]);
   report(reloaded.length === live.length && differing.length === 0, "reload", `${reloaded.length} voice rows after reload, ${differing.length} differ${differing.length ? `: ${differing.join(" ")}` : ""}`);
 
+  // A notice of C3's is one by its kind: a reply that begins like one is the agent's, stays after a reload and changes
+  // nothing on the page; a permission notice puts Drive on hold, whatever its words.
+  const statusTexts = () => evaluate(`[...document.querySelectorAll(".message.status .body")].map((body) => body.textContent)`);
+  const chip = () => evaluate(`document.getElementById("drive-chip").className`);
+  const lookalikes = ["⚠️ The deploy failed.", "📨 Held up at the review.", "⏸ Permission is what I need."];
+  fs.writeFileSync(harnessInfo.control, lookalikes.map((text) => `reply ${text}\n`).join(""));
+  await until(async () => (await agentTexts()).includes(lookalikes[2]), "the replies that look like notices");
+  const chipAfterReplies = await chip();
+  fs.writeFileSync(harnessInfo.control, "notice held Two messages wait.\nnotice permission A prompt waits.\n");
+  await until(async () => (await statusTexts()).length >= 2, "the two notices");
+  const noticed = await statusTexts();
+  const chipAfterNotices = await chip();
+  await evaluate("window.isBeforeReload = true");
+  await send("Page.reload", {});
+  await until(async () => !(await evaluate("Boolean(window.isBeforeReload)")) && (await agentTexts()).includes(lookalikes[2]), "the replies after a reload");
+  const keptReplies = (await agentTexts()).slice(-3);
+  const keptNotices = await statusTexts();
+  report(chipAfterReplies === "" && noticed.join("|") === "Two messages wait.|A prompt waits." && chipAfterNotices === "held"
+    && keptReplies.join("|") === lookalikes.join("|") && keptNotices.length === 0, "notices",
+    `Drive "${chipAfterReplies}" after three replies that look like notices, "${chipAfterNotices}" after ${JSON.stringify(noticed)}; after a reload: ${JSON.stringify(keptReplies)}, ${keptNotices.length} notices`);
+  await until(() => evaluate(`document.getElementById("connection").textContent.includes("harness-agent")`), "the presence after the reload");
+
   // Logout: kept for C3's own login, hidden for a viewer the front signed in (POST /logout doesn't exist there).
   const ownLogout = await control("logout");
   const front = await openPage();

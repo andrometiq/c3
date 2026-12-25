@@ -543,7 +543,7 @@ func TestWebHeldCopyAndKeyboardlessPermissionNotice(t *testing.T) {
 	}, 0)
 	waitNoticeReplies(t, webChannel, 1)
 	replies := webChannel.sendRepliesSnapshot()
-	if len(replies) != 1 || replies[0].Text != heldReplyText("web", 1) {
+	if len(replies) != 1 || replies[0].Text != heldReplyText("web", 1) || replies[0].Notice != c3types.NoticeHeld {
 		t.Fatalf("unclaimed web route notice = %+v", replies)
 	}
 
@@ -556,7 +556,7 @@ func TestWebHeldCopyAndKeyboardlessPermissionNotice(t *testing.T) {
 		Op: ipc.OpPermissionRequest, RequestID: "perm-web", ToolName: "Bash", Preview: "go test ./...",
 	}))
 	replies = webChannel.sendRepliesSnapshot()
-	if len(replies) != 2 || replies[1].Text != "⏸ Permission needed at the laptop: Bash — go test ./..." || replies[1].Buttons != nil {
+	if len(replies) != 2 || replies[1].Text != "⏸ Permission needed at the laptop: Bash — go test ./..." || replies[1].Buttons != nil || replies[1].Notice != c3types.NoticePermission {
 		t.Fatalf("keyboardless permission notice = %+v", replies)
 	}
 	b.Perms.mu.Lock()

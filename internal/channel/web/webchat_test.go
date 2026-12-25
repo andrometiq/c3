@@ -396,7 +396,8 @@ func (host *webChatHarnessHost) answer(inbound *c3types.Inbound, hasVoice, isNoS
 // is served on 127.0.0.1; the authenticated front on this host's first
 // non-loopback address, which the harness treats as the front's.
 // C3_WEBCHAT_HARNESS_PART_MS shortens the page's part length. A "no-speech"
-// line in the control file makes the next voice note one STT heard nothing in.
+// line in the control file makes the next voice note one STT heard nothing in;
+// "reply <text>" and "notice <kind> <text>" send that line to the page.
 func TestWebChatBrowserHarness(t *testing.T) {
 	infoPath := os.Getenv("C3_WEBCHAT_HARNESS")
 	if infoPath == "" {
@@ -453,6 +454,17 @@ func TestWebChatBrowserHarness(t *testing.T) {
 			host.mu.Lock()
 			host.isNoSpeech = host.isNoSpeech || strings.Contains(string(commands), "no-speech")
 			host.mu.Unlock()
+			for _, line := range strings.Split(string(commands), "\n") {
+				verb, rest, _ := strings.Cut(line, " ")
+				args := c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: rest}
+				if verb == "notice" {
+					kind, text, _ := strings.Cut(rest, " ")
+					args.Notice, args.Text = c3types.NoticeKind(kind), text
+				}
+				if verb == "reply" || verb == "notice" {
+					_, _ = c.SendReply(args)
+				}
+			}
 		}
 	}
 }

@@ -367,7 +367,21 @@ type Outbound struct {
 	// wire markup. No channel-specific limit (e.g. callback-data byte ceiling)
 	// is encoded here — those are enforced in the channel implementation.
 	Buttons [][]Button `json:"Buttons,omitempty"`
+
+	// Notice marks a line of C3's own that only says how things stand now. Only
+	// the broker sets it, never from a tool call: the web chat and boards show a
+	// notice without keeping it, so a session's reply must never carry one.
+	Notice NoticeKind `json:"Notice,omitempty"`
 }
+
+// NoticeKind says what a notice of C3's is about. Empty means a message.
+type NoticeKind string
+
+const (
+	NoticeHeld       NoticeKind = "held"       // messages wait in the queue
+	NoticePermission NoticeKind = "permission" // a prompt waits at the laptop
+	NoticeWarning    NoticeKind = "warning"    // something went wrong or is about to change
+)
 
 // Button is one channel-neutral inline-keyboard button. Text is the visible
 // label. EXACTLY ONE of Data or URL is set:

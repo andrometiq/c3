@@ -95,7 +95,7 @@ Without a local queue, inbound is held at Telegram for replay when the broker re
 - **On `/status`** — a `⚠️ ... durable queue is DISABLED` line in a topic and in the global summary, so a reassuring `0 queued` can never stand alone.
 - **In `c3-broker status`** — the same persistent `durable queue: DISABLED` warning appears in the one-shot shell summary for as long as this broker is running without its queue.
 - **On every hold** — the auto-reply becomes *"⚠️ Held at Telegram — local queue unavailable."* instead of *"📨 Held — nothing lost."* It is deliberately on the slower 5-minute-per-topic cooldown independently of the ordinary Held episode: the warning is the same sentence every time, and repeating it through a burst is how an alert gets ignored.
-- **In `broker.log`** — the `durable inbound hold DISABLED for this run` line at startup, then a `HELD AT TELEGRAM — durable queue disabled` line for each message without a live handoff, carrying the sender and the text (truncated to 200 characters).
+- **In `broker.log`** — the `durable inbound hold DISABLED for this run` line at startup, then a `HELD AT TELEGRAM — durable queue disabled` line for each message without a live handoff, carrying what kind of message it is and its length, never its words.
 
 The fix is to make the queue directory (`$XDG_STATE_HOME/c3/queue/`, fallback `~/.local/state/c3/queue/`) writable and restart the broker, within Telegram's 24-hour update retention. Live delivery continues best-effort; replay after restart includes messages already delivered live.
 

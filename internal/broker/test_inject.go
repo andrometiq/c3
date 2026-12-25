@@ -119,6 +119,10 @@ type testVoice struct {
 	text  string
 	delay time.Duration
 }
+
+// sinkText stands in the log for the words of a reply.
+func sinkText(text string) string { return fmt.Sprintf("kind=text len=%d", len(text)) }
+
 type testInjectChannel struct {
 	seq    atomic.Int64
 	mu     sync.Mutex
@@ -130,12 +134,16 @@ func (*testInjectChannel) Start(context.Context, channel.Host) error { return ni
 func (*testInjectChannel) Stop() error                               { return nil }
 func (*testInjectChannel) Capabilities() c3types.Capabilities        { return c3types.Capabilities{} }
 func (ch *testInjectChannel) SendReply(a c3types.ReplyArgs) (int64, error) {
-	log.Printf("TEST SINK reply topic=%s text=%q", TopicPtrStr(a.TopicID), a.Text)
+	text := sinkText(a.Text)
+	if a.Notice != "" { // C3's own words, which the live matrix reads
+		text = a.Text
+	}
+	log.Printf("TEST SINK reply topic=%s text=%q", TopicPtrStr(a.TopicID), text)
 	return ch.seq.Add(1), nil
 }
 func (*testInjectChannel) SendTyping(int64, *int64) error { return nil }
 func (*testInjectChannel) EditMessage(a c3types.EditArgs) (*c3types.EditResult, error) {
-	log.Printf("TEST SINK edit text=%q", a.Text)
+	log.Printf("TEST SINK edit text=%q", sinkText(a.Text))
 	return &c3types.EditResult{}, nil
 }
 func (*testInjectChannel) React(c3types.ReactArgs) error { return nil }

@@ -301,10 +301,9 @@ func (a *adapter) handleInbound(ctx context.Context, msg *ipc.InboundMsg) {
 	text := a.OriginTag(&msg.Inbound) + renderInjectedPrompt(msg)
 	if err := a.injectPrompt(ctx, text); err != nil {
 		// Landing NOT confirmed → do NOT ack. The message stays queued as
-		// backlog (recoverable via fetch_queue). Log the content so it is not
-		// invisible.
-		log.Printf("inject FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — CONTENT: %s",
-			kind, msg.Inbound.MessageID, err, adaptercore.InboundContentSummary(&msg.Inbound))
+		// backlog (recoverable via fetch_queue).
+		log.Printf("inject FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — %s",
+			kind, msg.Inbound.MessageID, err, adaptercore.InboundSummary(&msg.Inbound))
 		return
 	}
 	log.Printf("injected kind=%s message_id=%d covered=%d pending=%d",

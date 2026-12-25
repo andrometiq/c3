@@ -59,7 +59,7 @@ func TestEvictIfOverCap_LogsAndNotifies(t *testing.T) {
 	replies := fc.sendRepliesSnapshot()
 	found := false
 	for _, r := range replies {
-		if strings.Contains(r.Text, "expired after 90 days") && strings.Contains(r.Text, "1 message(s) remain held") && !strings.Contains(r.Text, "queue full") {
+		if r.Notice == c3types.NoticeWarning && strings.Contains(r.Text, "expired after 90 days") && strings.Contains(r.Text, "1 message(s) remain held") && !strings.Contains(r.Text, "queue full") {
 			found = true
 		}
 	}
@@ -100,8 +100,11 @@ func TestFlushInbounds_AppendFailSendsNotice(t *testing.T) {
 	b.Queue = brokenStore
 	b.HeldNotices.reserveHeld(key) // Ordinary suppression must not hide storage failure.
 
-	in := &c3types.Inbound{Channel: "telegram", ChatID: -100, TopicID: &tid, MessageID: 77, Text: "hi", Timestamp: time.Now()}
-	w.flushInbounds(context.Background(), []*c3types.Inbound{in})
+	in := &c3types.Inbound{Channel: "telegram", ChatID: -100, TopicID: &tid, MessageID: 77, Text: "secret words", Timestamp: time.Now()}
+	logged := captureLog(t, func() { w.flushInbounds(context.Background(), []*c3types.Inbound{in}) })
+	if !strings.Contains(logged, "queue append FAIL") || !strings.Contains(logged, "kind=text len=12") || strings.Contains(logged, "secret words") {
+		t.Fatalf("log = %q, want the failure with the message's kind and length, not its words", logged)
+	}
 
 	if len(persisted) != 0 {
 		t.Fatalf("a failed Append must NOT advance the offset (markPersisted); persisted=%v", persisted)
@@ -109,7 +112,7 @@ func TestFlushInbounds_AppendFailSendsNotice(t *testing.T) {
 	replies := fc.sendRepliesSnapshot()
 	found := false
 	for _, r := range replies {
-		if strings.Contains(r.Text, "Could not persist") {
+		if strings.Contains(r.Text, "Could not persist") && r.Notice == c3types.NoticeWarning {
 			found = true
 		}
 	}

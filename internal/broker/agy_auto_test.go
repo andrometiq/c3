@@ -742,7 +742,7 @@ func TestAutoApproval_WebAndBoardOnlyAdvisory(t *testing.T) {
 		if len(replies) != 1 {
 			t.Fatalf("web replies = %+v, want 1", replies)
 		}
-		if replies[0].Text != "⏸ Permission needed at the laptop: run_command" || replies[0].Markup != c3types.MarkupNone || len(replies[0].Buttons) != 0 {
+		if replies[0].Text != "⏸ Permission needed at the laptop: run_command" || replies[0].Notice != c3types.NoticePermission || replies[0].Markup != c3types.MarkupNone || len(replies[0].Buttons) != 0 {
 			t.Fatalf("unexpected web advisory: %+v", replies[0])
 		}
 		if len(boardCh.sendRepliesSnapshot()) != 0 || len(f.ch.sent()) != 0 {

@@ -431,7 +431,7 @@ func (a *adapter) nudgeFetchQueue(msg ipc.InboundMsg) {
 			// D4 (adapter-ipc-4): the broker already DURABLY QUEUED this inbound
 			// before pushing it to us, so the content is never lost — it stays in
 			// the queue until fetch_queue(ack=true) consumes it. The nudge is
-			// best-effort; a notify failure is logged (with a content summary) so a
+			// best-effort; a notify failure is logged (without its words) so a
 			// delivery problem is visible and recoverable from adapter.log, and the
 			// agent can still call fetch_queue to drain the durable copy.
 			thread := "-"
@@ -440,7 +440,7 @@ func (a *adapter) nudgeFetchQueue(msg ipc.InboundMsg) {
 			}
 			log.Printf("notify FAIL chan=%s chat=%d thread=%s msg=%d: %v — content durably queued; call fetch_queue. %s",
 				msg.Inbound.Channel, msg.Inbound.ChatID, thread, msg.Inbound.MessageID, err,
-				adaptercore.InboundContentSummary(&msg.Inbound))
+				adaptercore.InboundSummary(&msg.Inbound))
 		}
 	}
 }

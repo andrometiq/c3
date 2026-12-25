@@ -639,7 +639,7 @@ func (host *harnessHost) Emit(inbound *c3types.Inbound, _ ...*intake.Source) boo
 		held := len(host.ended[copy.ChatID])
 		host.mu.Unlock()
 		host.setHeld(copy.ChatID, held)
-		go host.c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: copy.ChatID, Text: fmt.Sprintf("📨 Held — nothing lost. %d queued.", held)})
+		go host.c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: copy.ChatID, Text: fmt.Sprintf("📨 Held — nothing lost. %d queued.", held), Notice: c3types.NoticeHeld})
 		return true
 	}
 	host.mu.Unlock()

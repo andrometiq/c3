@@ -41,7 +41,7 @@ telegram: suppress phantom edit update=12346 msg=914 chat=-1001... thread=914 ki
 emit SATURATED chan=telegram chat=-1001... topic=914 msg=914: worker queue full after 2s — HOLDING the offset so Telegram redelivers (not dropped)
 delivered chan=telegram chat=-1001... topic=914 msg=914 to cli=claude pid=1234 conn=2
 queued chan=telegram chat=-1001... topic=914 msg=914: no session holds this topic
-deliver FAIL chan=telegram chat=-1001... topic=914 msg=914 to cli=claude pid=1234: write: broken pipe
+deliver FAIL chan=telegram chat=-1001... topic=914 msg=914 to cli=claude pid=1234: write: broken pipe — kind=text len=12
 drop chan=telegram chat=-1001... topic=- msg=915: no claim, fallback in cooldown
 fallback chan=telegram chat=-1001... topic=- msg=916: no claim, sent fallback reply
 fallback FAIL ... : send: telegram: 400 Bad Request: chat not found
@@ -59,33 +59,20 @@ Field meanings:
 
 ## Content policy
 
-The rule (set 2026-05-09): **never log content on a successful delivery,
-always log content on a failure.** A message that reached a CLI doesn't
-need to be in our log — it's already in the receiving session's
-context. A message that didn't reach anyone is at risk of being lost,
-and the log is the last place to find it.
+The rule: **the log never holds a message's words**, on a failure either. A line
+names the message (chan, chat, topic, msg), what it holds and how long it is.
 
-| Path | Content logged? |
+| Path | What the log says of the message |
 |---|---|
-| `delivered chan=… to cli=…` | **No** — message reached a CLI, content lives there. |
-| `queued … : <why>` | **No** — the message waits in the durable queue, and the line says for what. Not a loss. |
-| `deliver HELD … cannot render` | **No** — the session can't render inbound (e.g. launched without the dev-channels flag); the message is held in the durable queue, recover with `fetch_queue`. Not a loss. |
-| `deliver FAIL …` (write error to adapter) | **Yes** — `from=@user(uid=N) text="…" attach=kind/size`. |
-| `drop … no claim, fallback in cooldown` | **Yes** — bot didn't even reply, message is fully lost. |
-| `fallback … sent fallback reply` | **Yes** — user got a boilerplate, but no CLI processed the original. |
-| `fallback FAIL …` | **Yes** — couldn't even send the boilerplate. |
-| `telegram: skip update=… (unsupported service)` | **No** — these are forum_topic_created / new_chat_members type events with no useful content. |
-| `perm settled …` / `perm settled DEFERRED …` / `perm settled REFUSED …` | **No** — a CLI-local resolution cleared the keyboard, is waiting for the in-flight message id, or was rejected as a non-owner. These lines carry ids and session metadata, never the prompt preview. |
-| `auto-approval …` (auto-mode approval lifecycle, refusals and `no-card`) | **No, never**, not even on failure. These lines carry the request id, route, tool name, input hash, tapping user id and cause. This feature's rule overrides the failure rule above; see [`docs/DEBUGGING.md`](docs/DEBUGGING.md#auto-mode-approval). |
+| `delivered chan=… to cli=…` | Nothing more: it reached a CLI. |
+| `queued … : <why>` | Nothing more: it waits in the durable queue, and the line says for what. |
+| `deliver HELD …`, `deliver BOUNCE …`, `deliver FAIL …`, `queue append FAIL …`, `hold … nothing stored` | `kind=text len=12`, or the kinds of its attachments (`kind=voice len=0`). |
+| `telegram: skip update=… (unsupported service)` | Nothing: these are forum_topic_created / new_chat_members type events with no useful content. |
+| `perm settled …` / `perm settled DEFERRED …` / `perm settled REFUSED …` | Nothing: a CLI-local resolution cleared the keyboard, is waiting for the in-flight message id, or was rejected as a non-owner. These lines carry ids and session metadata, never the prompt preview. |
+| `auto-approval …` (auto-mode approval lifecycle, refusals and `no-card`) | These lines carry the request id, route, tool name, input hash, tapping user id and cause. See [`docs/DEBUGGING.md`](docs/DEBUGGING.md#auto-mode-approval). |
 
-Specifics:
-
-- Text is truncated at 200 chars (with `…` suffix) and quote-escaped.
-- Sender as `@username(uid=N)` if both present, else just one or the
-  other. No user content beyond the text itself.
-- Attachments as `kind/size` only (e.g. `attach=voice/12345`). Never the
-  file content; `file_id` is a Telegram-side opaque token, not content.
-- See `fallbackSummary` in `internal/broker/worker.go`.
+When a message was lost and only its log line is left, that line says which one to
+ask for again.
 
 ## Common diagnostic flows
 

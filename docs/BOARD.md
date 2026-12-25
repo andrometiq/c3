@@ -105,9 +105,9 @@ The session sends text (shown in the part its `reply_to` answers, or on `general
 reactions, and pages: one regular `.html`/`.htm` file of at most 5 MiB per reply, stored as the
 next revision. Buttons, polls and other media are not taken. C3 lints a page for storage,
 `fetch(`/XHR, outside `src`/`href` URLs, forms and `target="_blank"`, warns the viewer and the
-broker log, and stores it anyway. Text is shown as typed (the channel declares no rich text). A
-reply without `reply_to` starting `📨 Held`, `⏸ Permission` or `⚠️` is only a notice in the shell; an
-answer carrying `reply_to` is always logged. The page reaches C3 only through the `window.c3` API, inlined as its first script.
+broker log, and stores it anyway. Text is shown as typed (the channel declares no rich text). What
+the session sends is always logged, whatever it starts with; the broker marks its own notices (messages
+held, a prompt at the laptop, a warning) with a kind, and those show only in the shell. The page reaches C3 only through the `window.c3` API, inlined as its first script.
 An agent sends a page with `text=""`: a reply with text and a file splits, and `reply_to` rides
 only the first part. After an approve, its `reply_to` is the approve line's own id (413 above),
 not the approved message's (418).

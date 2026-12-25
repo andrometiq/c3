@@ -152,10 +152,8 @@ func SenderLabel(s c3types.Sender) string {
 	return "someone"
 }
 
-// InboundContentSummary renders a one-line, content-bearing summary of a message
-// for the log, so one that could not be shown can still be read there. The text
-// is capped as in the broker's log: a large paste must not land in it in full.
-func InboundContentSummary(in *c3types.Inbound) string {
+// InboundSummary says for the log what a message holds, never its words.
+func InboundSummary(in *c3types.Inbound) string {
 	var parts []string
 	switch {
 	case in.Sender.Username != "":
@@ -164,7 +162,7 @@ func InboundContentSummary(in *c3types.Inbound) string {
 		parts = append(parts, fmt.Sprintf("from=uid=%d", in.Sender.UserID))
 	}
 	if in.Text != "" {
-		parts = append(parts, fmt.Sprintf("text=%q", capRunes(in.Text, 200)))
+		parts = append(parts, fmt.Sprintf("len=%d", len(in.Text)))
 	}
 	if in.ReplyTo != nil {
 		parts = append(parts, fmt.Sprintf("reply_to=%d", in.ReplyTo.MessageID))
@@ -179,15 +177,6 @@ func InboundContentSummary(in *c3types.Inbound) string {
 		return "(no content)"
 	}
 	return strings.Join(parts, " ")
-}
-
-// capRunes cuts s to at most n runes, marking the cut with an ellipsis.
-func capRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
 }
 
 // ShowNotice has the host show a notice of our own as a log line. Our log only gets

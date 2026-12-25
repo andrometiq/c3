@@ -506,13 +506,24 @@ func (c *Channel) appendReplay(event streamEvent) error {
 		}
 	}
 	c.replayLineCount++
-	if c.replayLineCount > replayCompactLineLimit {
-		if err := c.rewriteReplay(path, c.replay); err != nil {
-			return fmt.Errorf("web: compact replay state: %w", err)
-		}
-		c.replayLineCount = len(c.replay)
-	}
 	return nil
+}
+
+// compactReplay cuts a grown replay.jsonl down to the ring. A failure loses
+// nothing: the longer file stays, and the next event tries again. replayMu held.
+func (c *Channel) compactReplay() {
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+	if !c.stateReady || c.replayLineCount <= replayCompactLineLimit {
+		return
+	}
+	if err := c.rewriteReplay(filepath.Join(c.stateDirectory, "replay.jsonl"), c.replay); err != nil {
+		if c.host != nil {
+			c.host.Logf("web: compact replay state: %v", err)
+		}
+		return
+	}
+	c.replayLineCount = len(c.replay)
 }
 
 func (c *Channel) rewriteReplay(path string, events []streamEvent) error {

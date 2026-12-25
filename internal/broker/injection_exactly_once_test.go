@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -24,6 +25,22 @@ func (b *matrixLogBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 func (b *matrixLogBuffer) text() string { b.mu.Lock(); defer b.mu.Unlock(); return b.Buffer.String() }
+
+// The live matrix reads C3's own notices in the log; the words of a session's
+// reply don't belong there.
+func TestTheTestSinkLogsNoticesButNoReplies(t *testing.T) {
+	sink := &testInjectChannel{}
+	logged := captureLog(t, func() {
+		_, _ = sink.SendReply(c3types.ReplyArgs{Text: heldReplyText(TestInjectChannel, 2), Notice: c3types.NoticeHeld})
+		_, _ = sink.SendReply(c3types.ReplyArgs{Text: "secret words"})
+		_, _ = sink.SendReply(c3types.ReplyArgs{Text: "⏸ Permission", Notice: c3types.NoticePermission})
+		_, _ = sink.EditMessage(c3types.EditArgs{Text: "secret words"})
+	})
+	if !strings.Contains(logged, `TEST SINK reply topic=- text="📨 Held — nothing lost. 2 messages queued.`) ||
+		!strings.Contains(logged, `text="⏸ Permission"`) || !strings.Contains(logged, `TEST SINK reply topic=- text="kind=text len=12"`) || !strings.Contains(logged, `TEST SINK edit text="kind=text len=12"`) || strings.Contains(logged, "secret words") {
+		t.Fatalf("log = %q", logged)
+	}
+}
 
 // A fake host accepts the wire write while its foreground tool is still
 // running, and deliberately withholds the transcript receipt. Both wire

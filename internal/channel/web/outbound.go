@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +38,9 @@ type streamPayload struct {
 	HasMore     bool   `json:"has_more,omitempty"`
 	Unsent      string `json:"unsent,omitempty"`
 	VoiceStatus string `json:"voice_status,omitempty"`
+	// Notice is a status event's kind; a page of an older version goes by the
+	// first characters of the text.
+	Notice c3types.NoticeKind `json:"notice,omitempty"`
 	// IsFrontViewer tells the page it was signed in by the authenticated
 	// front, which signs the operator out too: C3's logout isn't there.
 	IsFrontViewer bool `json:"front_viewer,omitempty"`
@@ -82,12 +84,15 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 	if args.ReplyTo != nil && *args.ReplyTo > 0 {
 		payload.ReplyTo = *args.ReplyTo
 	}
-	event := streamEvent{kind: "message", payload: payload}
-	if isStatusText(args.Text) {
-		event.kind = "status"
+	if args.Notice != "" {
+		payload.Notice = args.Notice
+		c.publish(streamEvent{kind: "status", payload: payload})
+		return messageID, nil
 	}
-	c.publish(event)
-	if event.kind == "message" && c.hasVoiceSession() {
+	if err := c.publishSaved(streamEvent{kind: "message", payload: payload}); err != nil {
+		return 0, err
+	}
+	if c.hasVoiceSession() {
 		c.enqueueSpeech(speechJob{messageID: messageID, text: args.Text})
 	}
 	return messageID, nil
@@ -124,7 +129,9 @@ func (c *Channel) sendDocument(args c3types.ReplyArgs) (int64, error) {
 	if args.ReplyTo != nil && *args.ReplyTo > 0 {
 		payload.ReplyTo = *args.ReplyTo
 	}
-	c.publish(streamEvent{kind: "message", payload: payload})
+	if err := c.publishSaved(streamEvent{kind: "message", payload: payload}); err != nil {
+		return 0, err
+	}
 	return messageID, nil
 }
 
@@ -146,10 +153,12 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 	if len(args.Buttons) != 0 {
 		return nil, fmt.Errorf("%w: buttons", errUnsupported)
 	}
-	c.publish(streamEvent{
+	if err := c.publishSaved(streamEvent{
 		kind:    "edit",
 		payload: streamPayload{MessageID: args.MessageID, Text: args.Text, Timestamp: streamTimestamp(c.now())},
-	})
+	}); err != nil {
+		return nil, err
+	}
 	return &c3types.EditResult{MessageID: args.MessageID}, nil
 }
 
@@ -188,10 +197,6 @@ func (c *Channel) checkDestination(channelName string, chatID int64, topicID *in
 	return nil
 }
 
-func isStatusText(text string) bool {
-	return strings.HasPrefix(text, "📨 Held") || strings.HasPrefix(text, "⏸ Permission") || strings.HasPrefix(text, "⚠️")
-}
-
 func streamTimestamp(value time.Time) *time.Time { return &value }
 
 func (c *Channel) nextReplyMessageID() int64 {
@@ -203,26 +208,49 @@ func (c *Channel) nextReplyMessageID() int64 {
 	return messageID
 }
 
+// publish shows an event on the open pages. What the operator sent and what C3
+// says about it shows even when it can't be saved: the session has it already.
 func (c *Channel) publish(event streamEvent) {
 	if event.kind == "message" || event.kind == "own" || event.kind == "edit" {
-		c.replayMu.Lock()
-		c.idMu.Lock()
-		c.nextEventID++
-		event.sequence = c.nextEventID
-		c.idMu.Unlock()
-		c.persistSessions("event-id advance")
-		c.replay = append(c.replay, event)
-		if len(c.replay) > replayLimit {
-			c.replay = append([]streamEvent(nil), c.replay[len(c.replay)-replayLimit:]...)
-		}
-		if err := c.appendReplay(event); err != nil && c.host != nil {
-			c.host.Logf("web: persist replay event %d: %v", event.sequence, err)
-		}
-		c.broadcastLocked(event)
-		c.replayMu.Unlock()
+		_ = c.publishKept(event, true)
 		return
 	}
 	c.broadcast(event)
+}
+
+// publishSaved publishes what a session sends, but only once it is saved. On an
+// error no page has it, so the session can send it again and it shows once.
+func (c *Channel) publishSaved(event streamEvent) error {
+	if err := c.publishKept(event, false); err != nil {
+		return fmt.Errorf("web: not saved, so no page shows it: %w", err)
+	}
+	return nil
+}
+
+func (c *Channel) publishKept(event streamEvent, isShownUnsaved bool) error {
+	c.replayMu.Lock()
+	defer c.replayMu.Unlock()
+	c.idMu.Lock()
+	c.nextEventID++
+	event.sequence = c.nextEventID
+	c.idMu.Unlock()
+	c.persistSessions("event-id advance")
+	err := c.appendReplay(event)
+	if err != nil {
+		if c.host != nil {
+			c.host.Logf("web: persist replay event %d: %v", event.sequence, err)
+		}
+		if !isShownUnsaved {
+			return err
+		}
+	}
+	c.replay = append(c.replay, event)
+	if len(c.replay) > replayLimit {
+		c.replay = append([]streamEvent(nil), c.replay[len(c.replay)-replayLimit:]...)
+	}
+	c.compactReplay()
+	c.broadcastLocked(event)
+	return err
 }
 
 // replayMu must be held so an SSE connect cannot fall into the gap between a

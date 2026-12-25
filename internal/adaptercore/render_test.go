@@ -93,23 +93,18 @@ func TestRenderFetchedMessages_ExposesAttachmentFileID(t *testing.T) {
 	}
 }
 
-// A message that could not be shown must be readable in the log.
-func TestInboundContentSummary_CapturesContent(t *testing.T) {
-	got := InboundContentSummary(&c3types.Inbound{
-		Channel: "telegram", ChatID: -100, MessageID: 7, Text: "must not be lost",
+func TestInboundSummaryHoldsNoWords(t *testing.T) {
+	got := InboundSummary(&c3types.Inbound{
+		Channel: "telegram", ChatID: -100, MessageID: 7, Text: "my secret",
 		Sender:      c3types.Sender{Username: "alice", UserID: 42},
 		ReplyTo:     &c3types.ReplyContext{MessageID: 6},
 		Attachments: []c3types.Attachment{{Kind: "document", Size: 1234}},
 	})
-	requireText(t, got, "from=@alice", `text="must not be lost"`, "reply_to=6", "attach=document/1234")
-	if got := InboundContentSummary(&c3types.Inbound{}); got != "(no content)" {
-		t.Errorf("empty inbound summary = %q, want (no content)", got)
+	requireText(t, got, "from=@alice", "len=9", "reply_to=6", "attach=document/1234")
+	if strings.Contains(got, "my secret") {
+		t.Errorf("the log gets %s", got)
 	}
-}
-
-func TestInboundContentSummary_CapsText(t *testing.T) {
-	got := InboundContentSummary(&c3types.Inbound{Text: strings.Repeat("அ", 5000)})
-	if n := strings.Count(got, "அ"); n != 200 || !strings.Contains(got, "…") {
-		t.Errorf("summary keeps %d of 5000 characters, want 200 and an ellipsis", n)
+	if got := InboundSummary(&c3types.Inbound{}); got != "(no content)" {
+		t.Errorf("empty inbound summary = %q, want (no content)", got)
 	}
 }

@@ -3510,14 +3510,14 @@
     events.addEventListener('status', event => {
       const data = JSON.parse(event.data);
       addMessage('status', data);
-      if (String(data.text || '').startsWith('📨 Held')) {
+      if (data.notice === 'held') {
         if (!presenceKnown) {
           const announce = !detached;
           detached = true;
           setConnection('no session attached', 'detached');
           if (announce) localNotice('no-session');
         }
-      } else if (String(data.text || '').startsWith('⏸ Permission')) {
+      } else if (data.notice === 'permission') {
         const announce = !permissionHeld;
         permissionHeld = true;
         renderDrive();

@@ -438,6 +438,9 @@ func TestAPageThatCannotBeLoggedChangesNothing(t *testing.T) {
 		Media: []c3types.MediaItem{{Kind: c3types.MediaFile, Path: writePageFile(t, "page.html", "<p>lost</p>")}}}); err == nil {
 		t.Fatal("a page whose log line failed was accepted")
 	}
+	if id, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "lost words"}); err == nil || id != 0 {
+		t.Fatalf("a text whose log line failed was reported as sent: id=%d err=%v", id, err)
+	}
 	if page, err := c.board.revision("plan", ""); err != nil || string(page) != "<p>one</p>" {
 		t.Fatalf("page after the failure: %q, %v", page, err)
 	}
@@ -756,7 +759,7 @@ func TestWaitingCountComesFromTheQueue(t *testing.T) {
 		t.Fatalf("state after holder change %+v", state)
 	}
 	host.setHeld(plan.Number, 1)
-	if _, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "📨 Held — nothing lost. 1 message queued."}); err != nil {
+	if _, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "📨 Held — nothing lost. 1 message queued.", Notice: c3types.NoticeHeld}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { _, body := stream.snapshot(); return strings.Contains(body, `"waiting":1`) })
@@ -765,9 +768,8 @@ func TestWaitingCountComesFromTheQueue(t *testing.T) {
 	}
 }
 
-// TestAnAnswerIsAlwaysLogged: a text that answers a message is the session's
-// answer in its thread, whatever it starts with; only a text that answers
-// nothing may be a strip-only status text.
+// TestAnAnswerIsAlwaysLogged: the session's text is logged whatever it starts
+// with, in the thread it answers or in none; only a notice of C3's isn't.
 func TestAnAnswerIsAlwaysLogged(t *testing.T) {
 	c, _, cookie := newBoardTest(t)
 	plan := createBoard(t, c, "plan")
@@ -785,9 +787,22 @@ func TestAnAnswerIsAlwaysLogged(t *testing.T) {
 	if err != nil || id == 0 || last.ID != id || last.Op != "message" || last.Text != answer || last.ReplyTo != accepted.ID || last.Part != "1" {
 		t.Fatalf("answer id=%d err=%v, last log entry %+v, want the answer logged on part 1", id, err, last)
 	}
-	if id, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "⚠️ C3 is restarting."}); err != nil || id != 0 || len(boardLog(t, c, "plan")) != len(log) {
-		t.Fatalf("a status text answering nothing: id=%d err=%v, log grew to %d", id, err, len(boardLog(t, c, "plan")))
+	for _, text := range []string{answer, "📨 Held up at the review.", "⏸ Permission is what I need."} {
+		id, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: text})
+		log = boardLog(t, c, "plan")
+		if last := log[len(log)-1]; err != nil || id == 0 || last.ID != id || last.Text != text {
+			t.Fatalf("%q answering nothing: id=%d err=%v, last log entry %+v, want it logged", text, id, err, last)
+		}
 	}
+	stream, stop := startBoardSSE(t, c, cookie, "plan", "")
+	defer stop()
+	if id, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "C3 is restarting.", Notice: c3types.NoticeWarning}); err != nil || id != 0 || len(boardLog(t, c, "plan")) != len(log) {
+		t.Fatalf("a notice of C3's: id=%d err=%v, log grew to %d", id, err, len(boardLog(t, c, "plan")))
+	}
+	waitFor(t, func() bool {
+		_, body := stream.snapshot()
+		return strings.Contains(body, "event: notice") && strings.Contains(body, "C3 is restarting.")
+	})
 }
 
 // TestBoardTextIsPlain: boards show text as typed, so the gate downgrades

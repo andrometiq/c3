@@ -23,7 +23,7 @@ import (
 var _ channel.BoardHost = (*BrokerHost)(nil)
 
 // boardPermissionNotice is all a boards-only session's boards learn of a prompt:
-// no tool preview, and its ⏸ Permission prefix keeps it a shell notice.
+// no tool preview. It goes out as a notice, so it stays in the shell.
 const boardPermissionNotice = "⏸ Permission prompt waiting at the laptop."
 
 const boardAttachShapeRefusal = "a board attaches only as " + channel.BoardAttachPrefix + "<name>"

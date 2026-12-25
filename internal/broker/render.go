@@ -176,7 +176,7 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		}
 		b.notices.mu.Unlock()
 		args := c3types.ReplyArgs{Channel: key.Channel, ChatID: key.ChatID,
-			TopicID: topicPointer(key), ReplyTo: heldReplySource(key, rows), Text: heldReplyText(key.Channel, len(rows))}
+			TopicID: topicPointer(key), ReplyTo: heldReplySource(key, rows), Text: heldReplyText(key.Channel, len(rows)), Notice: c3types.NoticeHeld}
 		if isForGuests {
 			args.Text = guestHeldText
 			err = b.sendInGuestChat(args)

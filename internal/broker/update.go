@@ -246,15 +246,16 @@ func (b *Broker) notifyAttachedTopics(text string) {
 			t := e.Key.TopicID
 			topicID = &t
 		}
-		routeText := text
+		var notice c3types.NoticeKind
 		if isBoardRoute(e.Key) {
-			routeText = "⚠️ " + text // a shell notice only: never a line in the board's log
+			notice = c3types.NoticeWarning // in the shell only: never a line in the board's log
 		}
 		if _, err := b.sendNotice(c3types.ReplyArgs{
 			Channel: e.Key.Channel,
 			ChatID:  e.Key.ChatID,
 			TopicID: topicID,
-			Text:    routeText,
+			Text:    text,
+			Notice:  notice,
 		}); err != nil {
 			log.Printf("update-notify: send to %s failed: %v", routeKeyStr(e.Key), err)
 		}

@@ -682,6 +682,9 @@ func TestGuestChatNoticesGoToTheOwner(t *testing.T) {
 		hasOwner, isConnectedSaid := false, false
 		for _, reply := range ch.sendRepliesSnapshot()[before:] {
 			hasOwner = hasOwner || reply.ChatID == guestTestOwner && strings.Contains(reply.Text, "guest group main › c3")
+			if isWarning := name == "session alert" || name == "storage" || name == "oversize"; isWarning != (reply.Notice == c3types.NoticeWarning) {
+				t.Errorf("%s: the notice's kind = %q", name, reply.Notice)
+			}
 			if reply.ChatID != guestTestOwner && reply.Text != guestConnectedText {
 				t.Errorf("%s: a guest chat was told %q", name, reply.Text)
 			}
@@ -693,6 +696,31 @@ func TestGuestChatNoticesGoToTheOwner(t *testing.T) {
 		if isConnectedSaid != (name == "welcome" || name == "recovered") {
 			t.Errorf("%s: the guest chat read \"Connected.\": %v", name, isConnectedSaid)
 		}
+	}
+}
+
+func TestAGuestChatsUntoldNoticeLogsNoWords(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	b.mutateMappings(forgetOwner)
+	logged := captureLog(t, func() {
+		if _, err := b.sendNotice(c3types.ReplyArgs{Channel: "telegram", ChatID: guestTestGroup, TopicID: ptrI64Val(281), Text: "secret words"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(ch.sendRepliesSnapshot()) != 0 || !strings.Contains(logged, "no owner to tell") || !strings.Contains(logged, "len=12") || strings.Contains(logged, "secret words") {
+		t.Fatalf("sent %+v, log = %q", ch.sendRepliesSnapshot(), logged)
+	}
+}
+
+// The log says what the owner answered to, not what the card said.
+func TestAnOwnersAnswerIsLoggedWithoutTheCardsWords(t *testing.T) {
+	b, ch := guestChatBroker(t)
+	if reply := askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "add", Name: "Mary Ann"}); reply.Err != "" {
+		t.Fatal(reply.Err)
+	}
+	logged := captureLog(t, func() { tapCard(t, b, ch, 0, guestTestOwner) })
+	if !strings.Contains(logged, "owner card: allow by the owner: guest mary-ann") || strings.Contains(logged, "write to this bot") {
+		t.Fatalf("log = %q", logged)
 	}
 }
 

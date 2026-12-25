@@ -761,8 +761,8 @@ func (a *adapter) enqueueInboundPush(conn *ipc.Conn, msg ipc.InboundMsg) {
 	select {
 	case a.pushCh <- pushRequest{conn: conn, msg: msg}:
 	default:
-		log.Printf("agy: push queue full — dropped kind=%s message_id=%d (stays queued for fetch_queue) CONTENT: %s",
-			inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, adaptercore.InboundContentSummary(&msg.Inbound))
+		log.Printf("agy: push queue full — dropped kind=%s message_id=%d (stays queued for fetch_queue) %s",
+			inboundKindLabel(&msg.Inbound), msg.Inbound.MessageID, adaptercore.InboundSummary(&msg.Inbound))
 	}
 }
 
@@ -1152,16 +1152,16 @@ func (a *adapter) deliverPushRequest(ctx context.Context, req pushRequest) {
 	via, err := a.deliverTextWithHook(ctx, ep, text, req.msg.Inbound.MessageID, uiPopWaitTimeout)
 	if err != nil {
 		a.recordLiveReceiptOutcome("", receiptObservation{}, false)
-		log.Printf("agy: push FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — CONTENT: %s",
-			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, err, adaptercore.InboundContentSummary(&req.msg.Inbound))
+		log.Printf("agy: push FAIL kind=%s message_id=%d: %v — NOT acked, stays queued — %s",
+			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, err, adaptercore.InboundSummary(&req.msg.Inbound))
 		return
 	}
 
 	receiptStatus, shown, obs, expired := observeReceiptOutcome(ctx, via, tpath, preOffset, hadTranscript, marker, hookReceiptWait, &a.liveScanMu)
 	a.recordLiveReceiptOutcome(via, obs, expired)
 	if !shown {
-		log.Printf("agy: push NOT SHOWN kind=%s message_id=%d: the hook wrote it but agy recorded no such step — NOT acked, stays queued — CONTENT: %s",
-			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, adaptercore.InboundContentSummary(&req.msg.Inbound))
+		log.Printf("agy: push NOT SHOWN kind=%s message_id=%d: the hook wrote it but agy recorded no such step — NOT acked, stays queued — %s",
+			inboundKindLabel(&req.msg.Inbound), req.msg.Inbound.MessageID, adaptercore.InboundSummary(&req.msg.Inbound))
 		return
 	}
 	log.Printf("agy: pushed kind=%s message_id=%d covered=%d pending=%d conv=%s via=%s receipt=%s",

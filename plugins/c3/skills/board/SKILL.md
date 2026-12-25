@@ -145,8 +145,8 @@ starts with its own `[msg N]`.
   result notes that boards take no rich text; that is expected). One part
   per answer; answer each line of a merged turn separately, each with its own N. Stay under
   16,000 characters: a longer reply splits and only its first part keeps `reply_to`.
-- A board message without `reply_to` that starts with `⚠️`, `📨 Held` or `⏸ Permission` shows
-  only as a notice under the board's status circle. Answers carry `reply_to`, so they always show in their thread.
+- C3's own notices (messages held, a prompt at the laptop) show under the board's status circle and
+  aren't kept. What you send is always kept, whatever it starts with.
 - Propose a change in words, ending the message with a last line `[apply: <short label>]` (1 to 24
   characters, for example `[apply: Rename it]`): C3 hides that line and shows one button with the
   label, which approves your message. Only your latest message in a chat keeps its button. Plain

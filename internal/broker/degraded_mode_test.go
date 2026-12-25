@@ -101,6 +101,43 @@ func TestDegradedMode_HeldNoticeWarnsInsteadOfSayingNothingLost(t *testing.T) {
 	}
 }
 
+// A message C3 can't store leaves its kind and length in the log, not its words.
+func TestDegradedMode_HoldLogsNoWords(t *testing.T) {
+	fc := &fakeChannel{}
+	b := degradedBrokerWithChannel(t, fc)
+	defer b.Shutdown()
+	w := unclaimedWorker(t, b, RouteKey{Channel: "telegram", ChatID: -100})
+	message := heldInbound(5)
+	message[0].Text = "secret words"
+	logged := captureLog(t, func() { w.flushInbounds(context.Background(), message) })
+	if !strings.Contains(logged, "nothing stored — kind=text len=12") || strings.Contains(logged, "secret words") {
+		t.Fatalf("log = %q", logged)
+	}
+	waitNoticeReplies(t, fc, 1)
+	if got := fc.sendRepliesSnapshot(); got[0].Notice != c3types.NoticeWarning {
+		t.Fatalf("the notice's kind = %q", got[0].Notice)
+	}
+}
+
+func TestALiveWriteFailureLogsNoWords(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	b := brokerWithChannel(t, mfWithTelegram(), &fakeChannel{})
+	defer b.Shutdown()
+	key := RouteKey{Channel: "telegram", ChatID: -100}
+	adapterEnd, brokerEnd := net.Pipe()
+	stub := &Stub{CLI: "claude", PID: os.Getpid(), ConnID: 1}
+	stub.Reattach(ipc.NewConn(brokerEnd), 1)
+	b.Routes.Claim(key, stub)
+	_ = adapterEnd.Close()
+	w := unclaimedWorker(t, b, key)
+	message := heldInbound(78)
+	message[0].Text = "secret words"
+	logged := captureLog(t, func() { w.flushInbounds(context.Background(), message) })
+	if !strings.Contains(logged, "deliver FAIL") || !strings.Contains(logged, "kind=text len=12") || strings.Contains(logged, "secret words") {
+		t.Fatalf("log = %q", logged)
+	}
+}
+
 func TestDegradedMode_LiveWriteFailureWarnsAboutReplay(t *testing.T) {
 	fc := &fakeChannel{}
 	b := degradedBrokerWithChannel(t, fc)
@@ -116,12 +153,17 @@ func TestDegradedMode_LiveWriteFailureWarnsAboutReplay(t *testing.T) {
 
 	w := newRouteWorker(context.Background(), key, time.Hour, b)
 	defer w.Stop()
-	w.flushInbounds(context.Background(), heldInbound(77))
+	message := heldInbound(77)
+	message[0].Text = "secret words"
+	logged := captureLog(t, func() { w.flushInbounds(context.Background(), message) })
 
 	waitNoticeReplies(t, fc, 1)
 	replies := fc.sendRepliesSnapshot()
-	if len(replies) != 1 || !strings.Contains(replies[0].Text, queueDisabledWarning) {
+	if len(replies) != 1 || !strings.Contains(replies[0].Text, queueDisabledWarning) || replies[0].Notice != c3types.NoticeWarning {
 		t.Fatalf("live write failure with no durable queue produced no operator-visible replay warning: %+v", replies)
+	}
+	if !strings.Contains(logged, "deliver FAIL") || !strings.Contains(logged, "nothing stored — kind=text len=12") || strings.Contains(logged, "secret words") {
+		t.Fatalf("log = %q, want the failure with the message's kind and length, not its words", logged)
 	}
 }
 
@@ -245,6 +287,9 @@ func TestRegisterChannel_AnnouncesDegradedQueueAtStartup(t *testing.T) {
 	replies := fc.sendRepliesSnapshot()
 	if len(replies) != 1 {
 		t.Fatalf("startup sent %d Telegram notices, want exactly 1 to the operator's DM: the human who has to fix the queue directory is not at a CLI", len(replies))
+	}
+	if replies[0].Notice != c3types.NoticeWarning {
+		t.Fatalf("the notice's kind = %q", replies[0].Notice)
 	}
 	if replies[0].ChatID != 42 { // mfWithTelegram's dm_chat_id
 		t.Fatalf("degraded-mode notice went to chat %d, want the operator DM (42) — a startup warning fanned across project topics is one people mute", replies[0].ChatID)

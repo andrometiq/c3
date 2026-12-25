@@ -284,6 +284,7 @@ func (b *Broker) sendAutoPermissionNotice(route RouteKey, toolName string) {
 		TopicID: routeTopicID(route),
 		Text:    text,
 		Markup:  c3types.MarkupNone,
+		Notice:  c3types.NoticePermission,
 	}); err != nil {
 		log.Printf("auto-approval notice: channel %s send failed: %v", route.Channel, err)
 		return

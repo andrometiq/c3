@@ -1145,7 +1145,7 @@ func (b *Broker) sendPermissionNotice(route RouteKey, req ipc.PermissionReq) {
 	}
 	if _, err := ch.SendReply(c3types.ReplyArgs{
 		Channel: route.Channel, ChatID: route.ChatID, TopicID: topicID,
-		Text: text, Markup: c3types.MarkupNone,
+		Text: text, Markup: c3types.MarkupNone, Notice: c3types.NoticePermission,
 	}); err != nil {
 		log.Printf("perm NOTICE id=%s: channel %s send failed: %v", req.RequestID, route.Channel, err)
 		return

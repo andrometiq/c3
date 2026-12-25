@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -178,7 +179,7 @@ func TestReplayReloadsAttachment(t *testing.T) {
 func TestStatusOnlyReplyIDSurvivesRestart(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	first := startPersistentChannel(t, persistentHost(), nil)
-	statusID, err := first.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "📨 Held — nothing lost."})
+	statusID, err := first.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "📨 Held — nothing lost.", Notice: c3types.NoticeHeld})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +198,100 @@ func TestStatusOnlyReplyIDSurvivesRestart(t *testing.T) {
 	}
 	if replyID <= statusID {
 		t.Fatalf("reply id after status-only restart=%d, want >%d", replyID, statusID)
+	}
+}
+
+// Only its kind makes a line one of C3's notices. A reply that begins like one
+// is kept, and a notice isn't, whatever its first characters are.
+func TestANoticeIsToldByItsKindNotItsText(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	first := startPersistentChannel(t, persistentHost(), nil)
+	cookie := loginCookie(t, first)
+	stream, cancel, done := startSSE(first, cookie, "", "")
+	replies := []string{"⚠️ The deploy failed. Shall I roll back?", "📨 Held up at the review.", "⏸ Permission is what I need from you."}
+	for _, text := range replies {
+		if _, err := first.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range []c3types.NoticeKind{c3types.NoticeHeld, c3types.NoticePermission, c3types.NoticeWarning} {
+		if _, err := first.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "plain " + string(kind), Notice: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, func() bool { _, body := stream.snapshot(); return strings.Contains(body, `"text":"plain warning"`) })
+	_, body := stream.snapshot()
+	if strings.Count(body, "event: message") != 3 || strings.Count(body, "event: status") != 3 ||
+		!strings.Contains(body, `"notice":"held"`) || !strings.Contains(body, `"notice":"permission"`) || !strings.Contains(body, `"notice":"warning"`) {
+		t.Fatalf("want three messages and three notices with their kind: %q", body)
+	}
+	cancel()
+	<-done
+	if err := first.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	second := startPersistentChannel(t, persistentHost(), nil)
+	defer second.Stop()
+	var kept []string
+	for _, event := range second.replay {
+		kept = append(kept, event.payload.Text)
+	}
+	if !slices.Equal(kept, replies) {
+		t.Fatalf("kept after a restart: %q, want %q", kept, replies)
+	}
+}
+
+// A reply that can't be saved is an error for the session and shows on no page,
+// so sending it again can't make two. The operator's own words still show.
+func TestAReplyThatCannotBeSavedIsNotSent(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := startPersistentChannel(t, persistentHost(), nil)
+	cookie := loginCookie(t, c)
+	document := writeDocumentSource(t, t.TempDir(), "plan.html", "<!doctype html><p>plan</p>")
+	reply := func(text string) (int64, error) {
+		return c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: text})
+	}
+	first, err := reply("first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, cancel, done := startSSE(c, cookie, "", "")
+	log := filepath.Join(c.stateDirectory, "replay.jsonl")
+	if err := errors.Join(os.Rename(log, log+".away"), os.Mkdir(log, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := reply("again"); err == nil || id != 0 {
+		t.Fatalf("an unsaved reply was reported as sent: id=%d err=%v", id, err)
+	}
+	if id, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Media: []c3types.MediaItem{{Kind: c3types.MediaFile, Path: document}}}); err == nil || id != 0 {
+		t.Fatalf("an unsaved document was reported as sent: id=%d err=%v", id, err)
+	}
+	if _, err := c.EditMessage(c3types.EditArgs{Channel: Name, ChatID: 42, MessageID: first, Text: "lost edit"}); err == nil {
+		t.Fatal("an unsaved edit was reported as done")
+	}
+	if sent := persistentSend(c, cookie, `{"text":"my own words","client_id":"own"}`); sent.Code != http.StatusAccepted {
+		t.Fatalf("send=%d %s", sent.Code, sent.Body.String())
+	}
+	if err := errors.Join(os.Remove(log), os.Rename(log+".away", log)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reply("again"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { _, body := stream.snapshot(); return strings.Contains(body, `"text":"again"`) })
+	_, body := stream.snapshot()
+	if strings.Count(body, `"text":"again"`) != 1 || strings.Contains(body, "lost edit") || strings.Contains(body, "plan.html") || !strings.Contains(body, "my own words") {
+		t.Fatalf("the page saw %q, want the second try once, the operator's words, and nothing else that wasn't saved", body)
+	}
+	cancel()
+	<-done
+	if err := c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := startPersistentChannel(t, persistentHost(), nil)
+	defer restarted.Stop()
+	if len(restarted.replay) != 2 || restarted.replay[0].payload.Text != "first" || restarted.replay[1].payload.Text != "again" {
+		t.Fatalf("after a restart: %+v", restarted.replay)
 	}
 }
 
