@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -85,7 +86,7 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 		var tg *gotgbot.TelegramError
 		if !errors.As(err, &tg) || (tg.Code != 400 && tg.Code != 404) {
 			c.feedOutboundFailure(err, "SendReply rich send error")
-			return 0, c.scrubToken(err)
+			return 0, c.scrubToken(uncertainSendErr(c.ctx, "message", err))
 		}
 		c.logf("telegram: sendRichMessage rejected, sending it another way: %v", err)
 		args.Text = unfolded(args.Text)
@@ -140,7 +141,7 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 			plainOpts.ParseMode = ""
 			msg, err = c.bot.SendMessage(args.ChatID, args.Text, &plainOpts)
 		}
-		return msg, err
+		return msg, uncertainSendErr(c.ctx, "message", err)
 	})
 }
 
@@ -317,6 +318,149 @@ func (c *Channel) sendTyping(chatID int64, threadID *int64) error {
 	}))
 }
 
+const (
+	defaultCardEditRetryDelay = 5 * time.Second
+	maxPendingCardEditRetries = 32
+)
+
+type cardRetry struct {
+	cancel context.CancelFunc
+}
+
+// isNoAnswerInTime reports whether a Bot API call timed out after request bytes
+// may have reached Telegram (excluding connection-setup, dial, and DNS errors,
+// typed Telegram responses, and cancelled contexts).
+func isNoAnswerInTime(ctx context.Context, err error) bool {
+	if err == nil || (ctx != nil && ctx.Err() != nil) || isSetupError(err) {
+		return false
+	}
+	var tg *gotgbot.TelegramError
+	var dnsErr *net.DNSError
+	var opErr *net.OpError
+	if errors.As(err, &tg) || errors.As(err, &dnsErr) || (errors.As(err, &opErr) && opErr.Op == "dial") {
+		return false
+	}
+	var timeout interface{ Timeout() bool }
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
+}
+
+// uncertainSendErr wraps a no-answer-in-time error on replies, edits, and files
+// so the caller knows arrival is uncertain and should check the chat instead of
+// resending a duplicate.
+func uncertainSendErr(ctx context.Context, what string, err error) error {
+	if !isNoAnswerInTime(ctx, err) {
+		return err
+	}
+	return fmt.Errorf("no answer from Telegram in time — it is not known whether the %s arrived; look in the chat before sending again: %w", what, err)
+}
+
+func isMessageNotModified(err error) bool {
+	var tg *gotgbot.TelegramError
+	return errors.As(err, &tg) && tg.Code == 400 && strings.Contains(tg.Description, "not modified")
+}
+
+func (c *Channel) cardEditRetryWait(err error) (time.Duration, bool) {
+	if err == nil || c.ctx == nil || c.ctx.Err() != nil {
+		return 0, false
+	}
+	delay := c.cardEditRetryDelay
+	if delay <= 0 {
+		delay = defaultCardEditRetryDelay
+	}
+	class, retryAfter := classifyError(err)
+	switch class {
+	case errClassTransient:
+		return delay, true
+	case errClassRateLimited:
+		wait := delay
+		if retryAfter > 0 {
+			if ra := time.Duration(retryAfter) * time.Second; ra > wait {
+				wait = ra
+			}
+		}
+		if wait > time.Minute {
+			wait = time.Minute
+		}
+		return wait, true
+	default:
+		return 0, false
+	}
+}
+
+func (c *Channel) cancelCardEditRetry(chatID, messageID int64) {
+	key := seamKey{chatID: chatID, msgID: messageID}
+	c.cardRetryMu.Lock()
+	if entry, ok := c.cardRetries[key]; ok {
+		entry.cancel()
+		delete(c.cardRetries, key)
+	}
+	c.cardRetryMu.Unlock()
+}
+
+func (c *Channel) scheduleCardEditRetry(args c3types.EditArgs, wait time.Duration) {
+	if c.ctx == nil || c.ctx.Err() != nil {
+		return
+	}
+	key := seamKey{chatID: args.ChatID, msgID: args.MessageID}
+	c.cardRetryMu.Lock()
+	if c.cardRetryStopped {
+		c.cardRetryMu.Unlock()
+		return
+	}
+	if c.cardRetries == nil {
+		c.cardRetries = map[seamKey]*cardRetry{}
+	}
+	if prev, ok := c.cardRetries[key]; ok {
+		prev.cancel()
+		delete(c.cardRetries, key)
+	}
+	if len(c.cardRetries) >= maxPendingCardEditRetries {
+		c.cardRetryMu.Unlock()
+		return
+	}
+	retryCtx, cancel := context.WithCancel(c.ctx)
+	entry := &cardRetry{cancel: cancel}
+	c.cardRetries[key] = entry
+	c.cardRetryWG.Add(1)
+	c.cardRetryMu.Unlock()
+
+	retryArgs := args
+	go func() {
+		defer c.cardRetryWG.Done()
+		defer func() {
+			cancel()
+			c.cardRetryMu.Lock()
+			if c.cardRetries[key] == entry {
+				delete(c.cardRetries, key)
+			}
+			c.cardRetryMu.Unlock()
+		}()
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-retryCtx.Done():
+			return
+		case <-timer.C:
+		}
+		if _, err := c.editMessageOnce(retryCtx, retryArgs); err != nil && retryCtx.Err() == nil && !isMessageNotModified(err) {
+			if c.host != nil {
+				c.logf("telegram: card edit retry failed chat=%d msg=%d: %v", retryArgs.ChatID, retryArgs.MessageID, err)
+			}
+		}
+	}()
+}
+
+func (c *Channel) stopCardEditRetries() {
+	c.cardRetryMu.Lock()
+	c.cardRetryStopped = true
+	for key, entry := range c.cardRetries {
+		entry.cancel()
+		delete(c.cardRetries, key)
+	}
+	c.cardRetryMu.Unlock()
+	c.cardRetryWG.Wait()
+}
+
 // EditMessage edits a previously-sent message's text. Used by the
 // edit_progress tool (spec §7.2) and by the broker's placeholder lifecycle.
 //
@@ -336,17 +480,35 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 	if c.bot == nil {
 		return nil, errors.New("telegram: channel not started")
 	}
+	c.cancelCardEditRetry(args.ChatID, args.MessageID)
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := c.editMessageOnce(ctx, args)
+	if err != nil && args.Buttons != nil && len(args.Buttons) == 0 {
+		// Approval and question cards clear their buttons with a non-nil empty slice.
+		// Keep returning err so the caller logs the failure, and try once more later.
+		if wait, ok := c.cardEditRetryWait(err); ok {
+			c.scheduleCardEditRetry(args, wait)
+		}
+	}
+	return res, err
+}
 
+func (c *Channel) editMessageOnce(ctx context.Context, args c3types.EditArgs) (*c3types.EditResult, error) {
 	// What SendReply would send as a rich message stays one when it is edited.
 	if capability.FitsRich(c.Capabilities(), c3types.Outbound{Text: args.Text, Markup: args.Markup}) {
-		err := c.editRich(args)
+		err := c.editRich(ctx, args)
 		if err == nil {
 			return &c3types.EditResult{MessageID: args.MessageID}, nil
 		}
 		var tg *gotgbot.TelegramError
 		if !errors.As(err, &tg) || (tg.Code != 400 && tg.Code != 404) || strings.Contains(tg.Description, "not modified") {
-			c.feedOutboundFailure(err, "rich edit failed")
-			return nil, c.scrubToken(err)
+			if ctx.Err() == nil {
+				c.feedOutboundFailure(err, "rich edit failed")
+			}
+			return nil, c.scrubToken(uncertainSendErr(ctx, "message edit", err))
 		}
 		c.logf("telegram: rich edit rejected, sending it another way: %v", err)
 		args.Text = unfolded(args.Text)
@@ -384,15 +546,15 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 		// treats as "remove the keyboard".
 		opts.ReplyMarkup = *markup
 	}
-	if err := c.send(c.ctx, args.ChatID, "EditMessageText", func() error {
-		_, _, err := c.bot.EditMessageText(text, opts)
+	if err := c.send(ctx, args.ChatID, "EditMessageText", func() error {
+		_, _, err := c.bot.EditMessageTextWithContext(ctx, text, opts)
 		if err != nil && convertMd && (isParseEntityError(err) || isTooLong(err)) {
 			c.logf("telegram: HTML parse error on edit, retrying as plaintext: %v", err)
 			plainOpts := *opts
 			plainOpts.ParseMode = ""
-			_, _, err = c.bot.EditMessageText(args.Text, &plainOpts)
+			_, _, err = c.bot.EditMessageTextWithContext(ctx, args.Text, &plainOpts)
 		}
-		return err
+		return uncertainSendErr(ctx, "message edit", err)
 	}); err != nil {
 		return nil, err
 	}

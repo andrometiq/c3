@@ -825,3 +825,54 @@ func TestChannelFrame_DiscreteForwardedGolden(t *testing.T) {
 		t.Fatalf("forward provenance changed fields beyond forwarded_from:\n forwarded: %#v\nplain: %#v", forwardedFrame, plainFrame)
 	}
 }
+
+func TestChannelFrame_ConvertsLocalTimestampToUTC(t *testing.T) {
+	isolateAdapterTest(t)
+	ist := time.FixedZone("IST", 5*3600+30*60)
+	localTime := time.Date(2026, 8, 16, 15, 41, 12, 0, ist) // 10:11:12Z
+	want := "2026-08-16T10:11:12.000Z"
+
+	msgFrame := buildClaudeChannelFrame(&c3types.Inbound{
+		ChatID: -100, MessageID: 1, Text: "hi", Timestamp: localTime,
+	})
+	if got := msgFrame["meta"].(map[string]any)["ts"]; got != want {
+		t.Fatalf("message ts = %q, want %q", got, want)
+	}
+
+	evFrame := buildClaudeChannelFrame(&c3types.Inbound{
+		ChatID: -100, Kind: c3types.InboundSystem, Timestamp: localTime,
+		Event: &c3types.InboundEvent{System: &c3types.SystemEvent{Source: "c3", Level: "info", Title: "Notice", Message: "ok"}},
+	})
+	if got := evFrame["meta"].(map[string]any)["ts"]; got != want {
+		t.Fatalf("event ts = %q, want %q", got, want)
+	}
+}
+
+func TestNotifySystem_SetsNonZeroUTCTimestamp(t *testing.T) {
+	isolateAdapterTest(t)
+	var out bytes.Buffer
+	a := newAdapter()
+	a.notifyTx = newNotifyTransport(&mcp.IOTransport{
+		Reader: nopCloseReader{strings.NewReader("")},
+		Writer: nopCloseWriter{&out},
+	})
+	if _, err := a.notifyTx.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().UTC().Truncate(time.Millisecond)
+	a.notifySystem("info", "Test", "hello")
+	after := time.Now().UTC().Add(time.Millisecond)
+
+	var frame struct {
+		Params struct {
+			Meta map[string]string `json:"meta"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &frame); err != nil {
+		t.Fatalf("decode notify frame %q: %v", out.String(), err)
+	}
+	ts, err := time.Parse("2006-01-02T15:04:05.000Z", frame.Params.Meta["ts"])
+	if err != nil || ts.Before(before) || ts.After(after) {
+		t.Fatalf("notifySystem ts = %q (parsed=%v, err=%v), want UTC within [%v, %v]", frame.Params.Meta["ts"], ts, err, before, after)
+	}
+}

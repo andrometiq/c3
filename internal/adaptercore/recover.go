@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -155,7 +156,11 @@ func (s *Session) Recover(ctx context.Context, epoch *Epoch, stableID, cwd strin
 	case err != nil:
 		log.Printf("%s: recover-session: %v", s.Name, err)
 	case !resp.Recovered:
-		log.Printf("%s: recover-session: session=%s registered (no prior attachment to re-claim)", s.Name, stableID)
+		if resp.Notice != "" {
+			log.Printf("%s: recover-session: session=%s not re-attached: %s", s.Name, stableID, resp.Notice)
+		} else {
+			log.Printf("%s: recover-session: session=%s registered (no prior attachment to re-claim)", s.Name, stableID)
+		}
 	default:
 		log.Printf("%s: recover-session: auto-attached to %q (queued=%d)", s.Name, resp.Name, resp.QueuedCount)
 		return resp, true
@@ -214,28 +219,52 @@ func (s *Session) waitForGate(ctx context.Context, bare bool, gate <-chan struct
 	}
 }
 
+// RecoverGuidance returns the output channel's guidance when a resumed session
+// recovers a route on a channel other than told (the channel its instructions
+// describe), reusing capability.AttachGuidance so there is no second copy.
+func RecoverGuidance(told string, resp ipc.RecoverSessionResp) string {
+	return capability.AttachGuidance(told, resp.ChannelCaps[resp.Channel])
+}
+
+// RenderRecoverNotice renders the recovery notice for s, adding channel
+// guidance when the recovered output route is on a channel other than
+// s.InstructionsChannel (the way AttachText does on a fresh attach).
+func (s *Session) RenderRecoverNotice(resp ipc.RecoverSessionResp, lead, tail string) string {
+	text := RenderRecoverNotice(resp, lead, tail)
+	if resp.Name != "" {
+		text += RecoverGuidance(s.InstructionsChannel, resp)
+	}
+	return text
+}
+
 // RenderRecoverNotice tells an agent which topic its session holds again: lead,
 // the host's word for how that came about, and either what waits there or tail.
+// When recovery was skipped for a known reason, it returns that reason.
 func RenderRecoverNotice(resp ipc.RecoverSessionResp, lead, tail string) string {
 	if resp.Name == "" {
-		return ""
+		return resp.Notice
 	}
 	text := fmt.Sprintf(lead, resp.Name)
 	if resp.QueuedCount <= 0 {
-		return text + " " + tail
-	}
-	noun := "messages"
-	if resp.QueuedCount == 1 {
-		noun = "message"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s ~%d %s held — call fetch_queue (limit:\"all\") to drain:", text, resp.QueuedCount, noun)
-	for _, item := range resp.QueuedSummary {
-		preview := item.Preview
-		if preview == "" {
-			preview = "(" + item.Kind + ")"
+		text += " " + tail
+	} else {
+		noun := "messages"
+		if resp.QueuedCount == 1 {
+			noun = "message"
 		}
-		fmt.Fprintf(&b, "\n  • [%d] %s %s: %s", item.MessageID, item.Sender, item.Kind, preview)
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s ~%d %s held — call fetch_queue (limit:\"all\") to drain:", text, resp.QueuedCount, noun)
+		for _, item := range resp.QueuedSummary {
+			preview := item.Preview
+			if preview == "" {
+				preview = "(" + item.Kind + ")"
+			}
+			fmt.Fprintf(&b, "\n  • [%d] %s %s: %s", item.MessageID, item.Sender, item.Kind, preview)
+		}
+		text = b.String()
 	}
-	return b.String()
+	if resp.Notice != "" {
+		text += "\n" + resp.Notice
+	}
+	return text
 }

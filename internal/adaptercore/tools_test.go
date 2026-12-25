@@ -121,6 +121,34 @@ func TestRetranscribe(t *testing.T) {
 	}
 }
 
+func TestRetranscribeWaitsPastCallTimeoutAndBoundsHang(t *testing.T) {
+	t.Run("slow transcription past 120s succeeds", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := NewSession("test")
+			conn, broker := brokerPipe(t)
+			done := start(func() *mcp.CallToolResult { return s.Retranscribe(context.Background(), conn, "voice", 0) })
+			var req ipc.RetranscribeReq
+			read(t, broker, &req)
+			time.Sleep(750 * time.Second)
+			s.DispatchRetranscribeResult(frame(t, ipc.RetranscribeResp{ID: req.ID, Text: "late words"}))
+			requireResult(t, done, false, "late words")
+		})
+	})
+	t.Run("hanging broker still times out", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := NewSession("test")
+			conn, broker := brokerPipe(t)
+			began := time.Now()
+			done := start(func() *mcp.CallToolResult { return s.Retranscribe(context.Background(), conn, "voice", 0) })
+			read(t, broker, &ipc.RetranscribeReq{})
+			result := <-done
+			if text := strings.Join(resultTexts(t, result), "\n"); text != "retranscribe timeout" || time.Since(began) != retranscribeTimeout {
+				t.Fatalf("result=%q after %v, want retranscribe timeout after %v", text, time.Since(began), retranscribeTimeout)
+			}
+		})
+	})
+}
+
 func TestCallTool(t *testing.T) {
 	s := NewSession("test")
 	conn, broker := brokerPipe(t)

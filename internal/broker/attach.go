@@ -212,7 +212,8 @@ func (b *Broker) attachBare(conn *ipc.Conn, stub *Stub, chanName, cwd, group str
 			Status:  ipc.AttachStatusOK,
 			Channel: cur.Channel, ChatID: cur.ChatID, TopicID: topicID,
 			Name: name, Group: groupName,
-			Capabilities: b.capsForChannel(cur.Channel),
+			Capabilities:    b.capsForChannel(cur.Channel),
+			AlreadyAttached: true,
 		}))
 		return
 	}
@@ -645,6 +646,7 @@ func (b *Broker) attachWeb(conn *ipc.Conn, stub *Stub, steal, replay, add bool) 
 		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: false, Err: "attach web: " + err.Error()})
 		return
 	}
+	already := isAlreadyHoldingUnchanged(stub, key, add)
 	if !b.tryClaim(conn, stub, key, "web", steal, replay, add) {
 		return
 	}
@@ -662,8 +664,9 @@ func (b *Broker) attachWeb(conn *ipc.Conn, stub *Stub, steal, replay, add bool) 
 	_ = conn.WriteJSON(b.withRouteSet(stub, b.withBacklog(key, ipc.AttachedMsg{
 		Op: ipc.OpAttached, OK: true, Status: ipc.AttachStatusOK,
 		Channel: "web", ChatID: key.ChatID, Name: "web",
-		Capabilities: b.capsForChannel("web"),
-		Notice:       notice,
+		Capabilities:    b.capsForChannel("web"),
+		Notice:          notice,
+		AlreadyAttached: already,
 	})))
 }
 
@@ -728,6 +731,7 @@ func (b *Broker) attachDM(conn *ipc.Conn, stub *Stub, chanName string, steal, re
 	}
 
 	key := MakeRouteKey(chanName, cc.DMChatID, nil)
+	already := isAlreadyHoldingUnchanged(stub, key, add)
 	if !b.tryClaim(conn, stub, key, "DM", steal, replay, add) {
 		return
 	}
@@ -737,13 +741,14 @@ func (b *Broker) attachDM(conn *ipc.Conn, stub *Stub, chanName string, steal, re
 	// session attachment only, keyed on the session id (nil TopicID = DM).
 	b.recordSessionAttachment(stub)
 	_ = conn.WriteJSON(b.withRouteSet(stub, b.withBacklog(key, ipc.AttachedMsg{
-		Op:           ipc.OpAttached,
-		OK:           true,
-		Status:       ipc.AttachStatusOK,
-		Channel:      chanName,
-		ChatID:       cc.DMChatID,
-		Name:         "dm",
-		Capabilities: b.capsForChannel(chanName),
+		Op:              ipc.OpAttached,
+		OK:              true,
+		Status:          ipc.AttachStatusOK,
+		Channel:         chanName,
+		ChatID:          cc.DMChatID,
+		Name:            "dm",
+		Capabilities:    b.capsForChannel(chanName),
+		AlreadyAttached: already,
 	})))
 }
 
@@ -821,6 +826,7 @@ func (b *Broker) attachByTopicID(conn *ipc.Conn, stub *Stub, chanName string, ch
 
 	tid := topicID
 	key := MakeRouteKey(chanName, gCfg.ChatID, &tid)
+	already := isAlreadyHoldingUnchanged(stub, key, add)
 	if !b.tryClaim(conn, stub, key, fmt.Sprintf("topic %d", topicID), steal, replay, add) {
 		return
 	}
@@ -828,15 +834,16 @@ func (b *Broker) attachByTopicID(conn *ipc.Conn, stub *Stub, chanName string, ch
 	b.persistMapping(stub, chanName, gCfg.ChatID, topicID, tp.Name, gName)
 
 	_ = conn.WriteJSON(b.withRouteSet(stub, b.withBacklog(key, ipc.AttachedMsg{
-		Op:           ipc.OpAttached,
-		OK:           true,
-		Status:       ipc.AttachStatusOK,
-		Channel:      chanName,
-		ChatID:       gCfg.ChatID,
-		TopicID:      &tid,
-		Name:         tp.Name,
-		Group:        gName,
-		Capabilities: b.capsForChannel(chanName),
+		Op:              ipc.OpAttached,
+		OK:              true,
+		Status:          ipc.AttachStatusOK,
+		Channel:         chanName,
+		ChatID:          gCfg.ChatID,
+		TopicID:         &tid,
+		Name:            tp.Name,
+		Group:           gName,
+		Capabilities:    b.capsForChannel(chanName),
+		AlreadyAttached: already,
 	})))
 }
 
@@ -883,6 +890,7 @@ func (b *Broker) attachByName(conn *ipc.Conn, stub *Stub, chanName, name, cwd, g
 		// In the default group already — silent claim.
 		tid := tp.TopicID
 		key := MakeRouteKey(chanName, tp.ChatID, &tid)
+		already := isAlreadyHoldingUnchanged(stub, key, add)
 		if !b.tryClaim(conn, stub, key, tp.Name, steal, replay, add) {
 			return
 		}
@@ -892,7 +900,8 @@ func (b *Broker) attachByName(conn *ipc.Conn, stub *Stub, chanName, name, cwd, g
 			Status:  ipc.AttachStatusOK,
 			Channel: chanName, ChatID: tp.ChatID, TopicID: &tid,
 			Name: tp.Name, Group: tp.Group,
-			Capabilities: b.capsForChannel(chanName),
+			Capabilities:    b.capsForChannel(chanName),
+			AlreadyAttached: already,
 		})))
 		return
 	}
@@ -1563,6 +1572,27 @@ func (b *Broker) dropStoredRoute(cli, id string, key RouteKey, newOutput *RouteK
 	return changed
 }
 
+// isAlreadyHoldingUnchanged reports whether stub already holds key as its
+// output route and claiming it with add would neither release another route nor
+// change the output route.
+func isAlreadyHoldingUnchanged(stub *Stub, key RouteKey, add bool) bool {
+	if stub == nil || !stub.HasRoute(key) {
+		return false
+	}
+	cur := stub.OutputRoute()
+	if cur == nil || *cur != key {
+		return false
+	}
+	if !add {
+		for _, held := range stub.Routes() {
+			if held != key && !isBoardRoute(held) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // recoverSession attempts to re-claim the route set the stub's STABLE session
 // last held. Returns the restored output key, its held-backlog count, and ok.
 // No-op (ok=false) when: no stable id, no/expired/tombstoned attachment, the
@@ -1577,6 +1607,43 @@ func (b *Broker) dropStoredRoute(cli, id string, key RouteKey, newOutput *RouteK
 // broker-bounce / reconnect-driven recover ops doesn't rewrite mappings.json
 // (with its .bak + fsyncs) every time.
 func (b *Broker) recoverSession(stub *Stub) (RouteKey, int, []ipc.QueuedItem, bool) {
+	key, cnt, preview, _, ok := b.recoverSessionWithReason(stub)
+	return key, cnt, preview, ok
+}
+
+func savedRouteLabel(sa mappings.SessionAttachment) string {
+	if sa.Name != "" {
+		return sa.Name
+	}
+	if sa.Output != nil && sa.Output.Name != "" {
+		return sa.Output.Name
+	}
+	if len(sa.Routes) > 0 && sa.Routes[0].Name != "" {
+		return sa.Routes[0].Name
+	}
+	return ""
+}
+
+func formatRecoverSkipSentence(label, why string) string {
+	if label != "" {
+		return fmt.Sprintf("Previous topic %q was not re-attached because %s.", label, why)
+	}
+	return fmt.Sprintf("Previous topic was not re-attached because %s.", why)
+}
+
+func (b *Broker) recoverDisabledReason(stub *Stub, sid string) string {
+	sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), sid)
+	if !ok || sa.Detached {
+		return ""
+	}
+	label := savedRouteLabel(sa)
+	if !sa.Recoverable(time.Now(), SessionAttachmentTTL) {
+		return formatRecoverSkipSentence(label, "its saved record is too old")
+	}
+	return formatRecoverSkipSentence(label, "auto-attach on resume is off")
+}
+
+func (b *Broker) recoverSessionWithReason(stub *Stub) (RouteKey, int, []ipc.QueuedItem, string, bool) {
 	if stub.ExplicitlyDetached() {
 		// The user explicitly detached this connection: no recovery may undo that.
 		// The barrier lives HERE, at the single claim site, because that is where
@@ -1589,34 +1656,43 @@ func (b *Broker) recoverSession(stub *Stub) (RouteKey, int, []ipc.QueuedItem, bo
 		// routeConfirmed — a future refactor that moves the tombstone write must not
 		// be able to silently re-open "detach undone by late recovery". Cleared by
 		// tryClaim, so an explicit re-attach is honored (only recovery is blocked).
-		return RouteKey{}, 0, nil, false
+		return RouteKey{}, 0, nil, "", false
 	}
 	sid := stub.StableSessionIDValue()
 	if sid == "" {
-		return RouteKey{}, 0, nil, false
+		return RouteKey{}, 0, nil, "", false
 	}
 	sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), sid)
-	if !ok || !sa.Recoverable(time.Now(), SessionAttachmentTTL) {
-		return RouteKey{}, 0, nil, false
+	if !ok || sa.Detached {
+		return RouteKey{}, 0, nil, "", false
+	}
+	if !sa.Recoverable(time.Now(), SessionAttachmentTTL) {
+		label := savedRouteLabel(sa)
+		log.Printf("recover: SKIPPED session=%s route=%q (record expired)", sid, label)
+		return RouteKey{}, 0, nil, formatRecoverSkipSentence(label, "its saved record is too old"), false
 	}
 	refs := routeRefsFromSessionAttachment(sa)
+	storedOutput := routeKeyFromSessionAttachment(sa)
 	claimedKeys := make([]RouteKey, 0, len(refs))
+	var skipReason string
 	for _, ref := range refs {
-		if key := routeKeyFromRef(ref); b.claimRecordedRoute(stub, sid, key, ref.Name) {
+		key := routeKeyFromRef(ref)
+		if claimed, reason := b.claimRecordedRouteWithReason(stub, sid, key, ref.Name); claimed {
 			claimedKeys = append(claimedKeys, key)
+		} else if reason != "" && (skipReason == "" || key == storedOutput) {
+			skipReason = reason
 		}
 	}
 	if len(claimedKeys) == 0 {
-		return RouteKey{}, 0, nil, false
+		return RouteKey{}, 0, nil, skipReason, false
 	}
-	storedOutput := routeKeyFromSessionAttachment(sa)
 	if !stub.SetOutputRoute(storedOutput) {
 		stub.SetOutputRoute(claimedKeys[len(claimedKeys)-1])
 	}
 	output := stub.OutputRoute()
 	if output == nil {
 		log.Printf("recover: SKIPPED session=%s — all recovered routes were released before output selection completed", sid)
-		return RouteKey{}, 0, nil, false
+		return RouteKey{}, 0, nil, "", false
 	}
 	key := *output
 	b.enqueueOutputRoleChange(stub, nil, &key)
@@ -1637,32 +1713,41 @@ func (b *Broker) recoverSession(stub *Stub) (RouteKey, int, []ipc.QueuedItem, bo
 		_ = b.SaveMappings()
 	}
 	log.Printf("recover: session=%s cli=%s pid=%d → %d route(s), output=%q (queued=%d)", sid, stub.CLI, stub.PID, len(claimedKeys), b.routeLabel(key), cnt)
-	return key, cnt, preview, true
+	return key, cnt, preview, skipReason, true
 }
 
 // claimRecordedRoute claims one route from sid's record for stub, the way
 // recovery does: a board only when this session may hold it, and never a route
 // another live session holds. It reports whether the route is now held.
 func (b *Broker) claimRecordedRoute(stub *Stub, sid string, key RouteKey, name string) bool {
+	ok, _ := b.claimRecordedRouteWithReason(stub, sid, key, name)
+	return ok
+}
+
+func (b *Broker) claimRecordedRouteWithReason(stub *Stub, sid string, key RouteKey, name string) (bool, string) {
+	label := name
+	if label == "" {
+		label = b.routeLabel(key)
+	}
 	if isBoardRoute(key) {
 		b.boardOwnership.Lock()
 		defer b.boardOwnership.Unlock()
 		if !b.isBoardClaimableBy(key.ChatID, stub) {
 			log.Printf("recover: SKIPPED session=%s route=%q (board closed, gone or not this session's)", sid, name)
-			return false
+			return false, fmt.Sprintf("Previous route %q was not re-attached because it is closed, gone or another session's now.", label)
 		}
 	}
-	if _, held := b.heldByDifferentLiveSession(key, stub); held {
+	if holder, held := b.heldByDifferentLiveSession(key, stub); held {
 		log.Printf("recover: SKIPPED session=%s route=%q (held by another live session)", sid, name)
-		return false
+		return false, formatRecoverSkipSentence(label, "another live session ("+holderOf(holder).Label()+") holds it")
 	}
 	if _, claimed := b.Routes.Claim(key, stub); !claimed {
 		log.Printf("recover: claim FAILED session=%s route=%q", sid, name)
-		return false
+		return false, ""
 	}
 	stub.AddRoute(key)
 	stub.MarkRouteConfirmed(key)
-	return true
+	return true, ""
 }
 
 // reclaimRecordedBoards recovers the recorded boards a replay left out (see

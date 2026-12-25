@@ -135,6 +135,7 @@ func run() error {
 
 type recoverNotice struct {
 	text      string
+	guidance  string
 	convEpoch uint64
 }
 
@@ -535,15 +536,21 @@ func (a *adapter) fireRecoverOnEpoch(ctx context.Context, epoch *adaptercore.Epo
 	case err != nil:
 		log.Printf("recover-session: %v", err)
 	case !resp.Recovered:
-		log.Printf("recover-session: session=%s registered (no prior attachment to re-claim)", stableID)
+		if resp.Notice != "" {
+			log.Printf("recover-session: session=%s not re-attached: %s", stableID, resp.Notice)
+			a.setPendingRecoverNoticeForConvEpoch(resp.Notice, startConvEpoch)
+		} else {
+			log.Printf("recover-session: session=%s registered (no prior attachment to re-claim)", stableID)
+		}
 	default:
 		if cur := a.knownConversationID(); cur != "" && cur != stableID {
 			log.Printf("recover-session: ignoring recovered route for superseded session=%s (active=%s)", stableID, cur)
 			return
 		}
 		log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
+		guidance := adaptercore.RecoverGuidance(a.InstructionsChannel, resp)
 		if text := renderAgyRecoverNotice(resp, a.pushArmed()); text != "" {
-			a.setPendingRecoverNoticeForConvEpoch(text, startConvEpoch)
+			a.setPendingRecoverNoticeWithGuidance(text+guidance, guidance, startConvEpoch)
 		}
 		a.pushRecoverNotice(resp)
 	}
@@ -672,12 +679,17 @@ func (a *adapter) onConversationSwitch(newConvID, oldTopic string, epoch *adapte
 	}
 	if resp.Recovered {
 		log.Printf("agy: switched conversation=%s -> auto-attached to %q (queued=%d)", newConvID, resp.Name, resp.QueuedCount)
+		guidance := adaptercore.RecoverGuidance(a.InstructionsChannel, resp)
 		if text := renderAgyRecoverNotice(resp, a.pushArmed()); text != "" {
-			a.setPendingRecoverNoticeForConvEpoch(text, convEpoch)
+			a.setPendingRecoverNoticeWithGuidance(text+guidance, guidance, convEpoch)
 		}
 		a.pushRecoverNotice(resp)
 	} else {
-		a.setPendingRecoverNoticeForConvEpoch(renderIdentitySwitchUnattachedNotice(oldTopic, true), convEpoch)
+		notice := renderIdentitySwitchUnattachedNotice(oldTopic, true)
+		if resp.Notice != "" {
+			notice += " " + resp.Notice
+		}
+		a.setPendingRecoverNoticeForConvEpoch(notice, convEpoch)
 		log.Printf("agy: switched conversation=%s registered (no prior attachment)", newConvID)
 	}
 }
@@ -707,12 +719,16 @@ func renderAgyRecoverNotice(resp ipc.RecoverSessionResp, pushArmed bool) string 
 }
 
 func (a *adapter) setPendingRecoverNoticeForConvEpoch(text string, convEpoch uint64) {
+	a.setPendingRecoverNoticeWithGuidance(text, "", convEpoch)
+}
+
+func (a *adapter) setPendingRecoverNoticeWithGuidance(text, guidance string, convEpoch uint64) {
 	if text == "" {
 		return
 	}
 	a.pnmu.Lock()
 	if convEpoch == a.convEpoch.Load() {
-		a.pendingRecoverNotice = recoverNotice{text: text, convEpoch: convEpoch}
+		a.pendingRecoverNotice = recoverNotice{text: text, guidance: guidance, convEpoch: convEpoch}
 	}
 	a.pnmu.Unlock()
 }
@@ -736,18 +752,23 @@ func (a *adapter) advanceConvEpoch() uint64 {
 // returns ("", false). A notice from a previous conversation is dropped so
 // text from an old conversation never renders into a new one.
 func (a *adapter) takePendingRecoverNotice() (string, bool) {
+	notice, ok := a.takePendingRecoverNoticeEntry()
+	return notice.text, ok
+}
+
+func (a *adapter) takePendingRecoverNoticeEntry() (recoverNotice, bool) {
 	a.pnmu.Lock()
 	notice := a.pendingRecoverNotice
 	a.pendingRecoverNotice = recoverNotice{}
 	a.pnmu.Unlock()
 	if notice.text == "" {
-		return "", false
+		return recoverNotice{}, false
 	}
 	if notice.convEpoch != a.convEpoch.Load() {
 		log.Printf("recover-session: dropped stale pending recover notice from previous conversation epoch")
-		return "", false
+		return recoverNotice{}, false
 	}
-	return notice.text, true
+	return notice, true
 }
 
 func renderAgyResumeReattachFrame(name string, n int, pushArmed bool) string {
@@ -770,18 +791,18 @@ func renderAgyResumeReattachFrame(name string, n int, pushArmed bool) string {
 // unattached conversation switch) it skips the re-peek and preserves the stored
 // notice verbatim.
 func (a *adapter) flushPendingRecoverNotice() {
-	stored, ok := a.takePendingRecoverNotice()
+	stored, ok := a.takePendingRecoverNoticeEntry()
 	if !ok {
 		return
 	}
 	name := a.CurrentTopicName()
 	if name != "" {
 		if n, ok := a.PeekPendingCount(a.CurrentConn(), livePeekTimeout); ok {
-			a.transport.Show("recovery", "info", renderAgyResumeReattachFrame(name, n, a.pushArmed()))
+			a.transport.Show("recovery", "info", renderAgyResumeReattachFrame(name, n, a.pushArmed())+stored.guidance)
 			return
 		}
 	}
-	a.transport.Show("recovery", "info", stored)
+	a.transport.Show("recovery", "info", stored.text)
 }
 
 // stampAttachLocked stores the last successful attach request for

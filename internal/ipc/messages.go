@@ -460,7 +460,11 @@ type RecoverSessionResp struct {
 	Output *RouteRef  `json:"output,omitempty"`
 	// ChannelCaps: see AttachedMsg.ChannelCaps.
 	ChannelCaps map[string]*c3types.Capabilities `json:"channel_caps,omitempty"`
-	Err         string                           `json:"err,omitempty"`
+	// Notice carries a short reason when a remembered route was not re-attached
+	// on resume (another live session holds it, board closed or given away, record too old,
+	// or auto-attach is off). Additive + omitempty.
+	Notice string `json:"notice,omitempty"`
+	Err    string `json:"err,omitempty"`
 }
 
 // HelloAckMsg is the broker's response to HelloMsg.
@@ -857,6 +861,10 @@ type AttachedMsg struct {
 
 	// Notice is additive post-attach guidance for a channel-specific next step.
 	Notice string `json:"notice,omitempty"`
+
+	// AlreadyAttached reports that the session already held this route as its
+	// output route and nothing changed. Additive + omitempty.
+	AlreadyAttached bool `json:"already_attached,omitempty"`
 
 	// Routes and Output describe the complete held set after this attach while
 	// the legacy fields above continue to describe the route just claimed.

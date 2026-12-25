@@ -1,7 +1,6 @@
 package telegram
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"html"
@@ -19,7 +18,7 @@ import (
 )
 
 // errSlowUpload replaces the bare deadline error of a local file's upload.
-var errSlowUpload = errors.New("the upload was not finished within the time limit: the file may be too big for this connection; look in the chat before sending it again")
+var errSlowUpload = errors.New("the upload was not finished within the time limit — it is not known whether the file arrived (it may be too big for this connection); look in the chat before sending it again")
 
 var sniffedMediaExtensions = map[string]string{
 	"image/png":       ".png",
@@ -254,15 +253,17 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		return 0, fmt.Errorf("telegram: unsupported media kind %q", string(item.Kind))
 	}
 
-	if fh != nil {
-		upload := send
-		send = func() (*gotgbot.Message, error) {
-			msg, err := upload()
-			if errors.Is(err, context.DeadlineExceeded) && !isSetupError(err) {
+	upload := send
+	send = func() (*gotgbot.Message, error) {
+		msg, err := upload()
+		if isNoAnswerInTime(c.ctx, err) {
+			if fh != nil {
 				err = errSlowUpload
+			} else {
+				err = uncertainSendErr(c.ctx, "message", err)
 			}
-			return msg, err
 		}
+		return msg, err
 	}
 	return c.post(c.ctx, args, "send "+string(item.Kind), send)
 }

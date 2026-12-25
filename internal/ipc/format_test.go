@@ -20,6 +20,14 @@ func TestFormatAttached_OKWithTopic(t *testing.T) {
 			t.Errorf("FormatAttached(ok+topic) missing %q in %q", w, got)
 		}
 	}
+	if strings.Contains(got, "already attached") {
+		t.Errorf("fresh attach must not say already attached: %q", got)
+	}
+	already := *msg
+	already.AlreadyAttached = true
+	if got := FormatAttached(&already); !strings.HasPrefix(got, `already attached to "my-feature"`) {
+		t.Errorf("FormatAttached(already) = %q, want prefix %q", got, `already attached to "my-feature"`)
+	}
 }
 
 // TestFormatAttached_OKDM verifies the OK-DM shape (no TopicID).

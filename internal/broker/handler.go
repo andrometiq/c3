@@ -644,7 +644,8 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		// from the current mappings snapshot, so a SIGHUP config reload flips it
 		// without a restart. One line per resumed session (recover fires once).
 		log.Printf("recover: auto-attach-on-resume DISABLED by config — session=%s not re-attached (remove \"auto_attach_on_resume\": false from mappings.json to re-enable)", req.StableSessionID)
-	} else if key, cnt, preview, ok := b.recoverSession(stub); ok {
+		resp.Notice = b.recoverDisabledReason(stub, req.StableSessionID)
+	} else if key, cnt, preview, notice, ok := b.recoverSessionWithReason(stub); ok {
 		resp.Recovered = true
 		resp.Channel = key.Channel
 		resp.ChatID = key.ChatID
@@ -658,9 +659,9 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		// BUG #2); the authoritative live count is fetch_queue's Remaining.
 		resp.QueuedCount = cnt
 		resp.QueuedSummary = preview
-		// Name/Group: prefer the recorded attachment, fall back to the topic
-		// registry. DM (no topic) reports name "dm".
-		if sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), req.StableSessionID); ok {
+		// Name/Group: prefer the recorded attachment when the same output route
+		// came back; fall back to the topic registry or non-topic name.
+		if sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), req.StableSessionID); ok && key == routeKeyFromSessionAttachment(sa) {
 			resp.Name = sa.Name
 			resp.Group = sa.Group
 		}
@@ -674,6 +675,7 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 				resp.Name = b.nonTopicRouteName(key)
 			}
 		}
+		resp.Notice = notice
 		// Guaranteed-visible confirmation: post a one-shot Telegram note to the
 		// recovered topic. The adapter's CLI notice can be dropped by Claude Code
 		// when it fires in the resume idle gap (2026-06-24), so the Telegram
@@ -683,6 +685,8 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		if !isBoardRoute(key) && stub.Thread == "" {
 			go b.sendRecoverWelcome(stub, key, resp.Name, cnt)
 		}
+	} else if notice != "" {
+		resp.Notice = notice
 	}
 	// The full set in every case, also when nothing was recovered: the adapter
 	// takes it for what the session holds.

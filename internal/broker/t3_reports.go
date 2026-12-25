@@ -79,7 +79,7 @@ func (c *t3Calls) ids(thread string, key autoKey, now time.Time) (ids []string) 
 
 // noteT3Call remembers a call of a thread that is connected.
 func (b *Broker) noteT3Call(req ipc.GrantCheckReq) {
-	if req.CLI != "claude" || req.ToolUseID == "" || req.SessionID == "" || req.ToolName == "" || req.InputHash == "" ||
+	if req.CLI != "claude" || req.ToolUseID == "" || req.SessionID == "" || req.ToolName == "" || req.InputHash == "" || req.CWD == "" ||
 		len(req.ToolUseID)+len(req.SessionID)+len(req.AgentID)+len(req.CWD)+len(req.ToolName)+len(req.InputHash) > mostT3Bytes {
 		return
 	}

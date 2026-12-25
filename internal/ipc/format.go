@@ -23,7 +23,11 @@ import (
 // `docs/plans/2026-05-19-audit-triage.md`).
 func FormatAttached(a *AttachedMsg) string {
 	if a.OK {
-		s := fmt.Sprintf("attached to %q", a.Name)
+		verb := "attached to"
+		if a.AlreadyAttached {
+			verb = "already attached to"
+		}
+		s := fmt.Sprintf("%s %q", verb, a.Name)
 		if a.Channel == "web" {
 			s += " (on-the-go chat)"
 		} else if a.Channel == channel.BoardChannelName {

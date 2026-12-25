@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -620,4 +621,118 @@ func TestSendRecoverWelcome_LiveEditUsesFreshQueueDepth(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for fresh-queue recover welcome edit")
+}
+
+func TestHandleRecoverSession_WebOutputCarriesWebCapabilities(t *testing.T) {
+	t.Setenv("C3_QUEUE_DIR", t.TempDir())
+	b, _, _ := brokerWithWeb(t, nil)
+	defer b.Shutdown()
+	b.Mappings().UpsertSessionAttachment("claude", "web-resume", recoverableMultiAttachment())
+
+	_, done, resp := recoverViaPeer(t, b, "/proj", "web-resume")
+	defer done()
+
+	if !resp.Recovered || resp.Channel != "web" {
+		t.Fatalf("resp = %+v, want recovered web output", resp)
+	}
+	if want := b.capsForChannel("web"); want == nil || !reflect.DeepEqual(resp.ChannelCaps["web"], want) {
+		t.Fatalf("resp.ChannelCaps = %+v, want web: %+v", resp.ChannelCaps, want)
+	}
+}
+
+func TestHandleRecoverSession_ReportsKnownSkipReasonsWithoutTelegramNotice(t *testing.T) {
+	t.Run("held by another live session", func(t *testing.T) {
+		mf := mfWithTelegram()
+		seedSessionAttachment(mf, "sess-1", time.Now().UTC(), false)
+		ch := &fakeChannel{}
+		b := brokerWithChannel(t, mf, ch)
+		defer b.Shutdown()
+
+		tid := int64(281)
+		holder := b.Stubs.Register("claude", 9999, "/other", struct{}{})
+		if _, ok := b.Routes.Claim(MakeRouteKey("telegram", -100, &tid), holder); !ok {
+			t.Fatal("precondition: claim failed")
+		}
+
+		_, done, resp := recoverViaPeer(t, b, "/work", "sess-1")
+		defer done()
+		if resp.Recovered || !strings.Contains(resp.Notice, "another live session") || !strings.Contains(resp.Notice, "claude pid 9999") {
+			t.Fatalf("resp = %+v, want non-recovered with live-holder reason", resp)
+		}
+		if got := ch.sendRepliesSnapshot(); len(got) != 0 {
+			t.Fatalf("expected no Telegram message, got %+v", got)
+		}
+	})
+
+	t.Run("a topic that C3 doesn't list is still taken", func(t *testing.T) {
+		mf := mfWithTelegram()
+		missing := int64(99999)
+		mf.UpsertSessionAttachment("claude", "sess-gone", mappings.SessionAttachment{
+			Channel: "telegram", ChatID: -100, TopicID: &missing, Name: "unlisted-topic", Group: "main",
+			LastAttachedAt: time.Now().UTC(),
+		})
+		ch := &fakeChannel{}
+		b := brokerWithChannel(t, mf, ch)
+		defer b.Shutdown()
+
+		_, done, resp := recoverViaPeer(t, b, "/work", "sess-gone")
+		defer done()
+		if !resp.Recovered || resp.Notice != "" {
+			t.Fatalf("resp = %+v, want it recovered without a notice", resp)
+		}
+	})
+
+	t.Run("record is too old", func(t *testing.T) {
+		mf := mfWithTelegram()
+		seedSessionAttachment(mf, "sess-old", time.Now().UTC().Add(-40*24*time.Hour), false)
+		ch := &fakeChannel{}
+		b := brokerWithChannel(t, mf, ch)
+		defer b.Shutdown()
+
+		_, done, resp := recoverViaPeer(t, b, "/work", "sess-old")
+		defer done()
+		if resp.Recovered || !strings.Contains(resp.Notice, "too old") {
+			t.Fatalf("resp = %+v, want non-recovered with expired-record reason", resp)
+		}
+		if got := ch.sendRepliesSnapshot(); len(got) != 0 {
+			t.Fatalf("expected no Telegram message, got %+v", got)
+		}
+	})
+
+	t.Run("auto-attach is off", func(t *testing.T) {
+		mf := mfWithTelegram()
+		mf.AutoAttachOnResume = boolPtr(false)
+		seedSessionAttachment(mf, "sess-off", time.Now().UTC(), false)
+		ch := &fakeChannel{}
+		b := brokerWithChannel(t, mf, ch)
+		defer b.Shutdown()
+
+		_, done, resp := recoverViaPeer(t, b, "/work", "sess-off")
+		defer done()
+		if resp.Recovered || !strings.Contains(resp.Notice, "auto-attach on resume is off") {
+			t.Fatalf("resp = %+v, want non-recovered with auto-attach-off reason", resp)
+		}
+		if got := ch.sendRepliesSnapshot(); len(got) != 0 {
+			t.Fatalf("expected no Telegram message, got %+v", got)
+		}
+	})
+
+	t.Run("missing or tombstoned stays quiet", func(t *testing.T) {
+		mf := mfWithTelegram()
+		mf.AutoAttachOnResume = boolPtr(false)
+		seedSessionAttachment(mf, "sess-detached", time.Now().UTC(), true)
+		b := brokerWithChannel(t, mf, &fakeChannel{})
+		defer b.Shutdown()
+
+		_, done1, resp1 := recoverViaPeer(t, b, "/work", "brand-new")
+		done1()
+		if resp1.Recovered || resp1.Notice != "" {
+			t.Fatalf("brand-new session should stay quiet, got %+v", resp1)
+		}
+		_, done2, resp2 := recoverViaPeer(t, b, "/work", "sess-detached")
+		defer done2()
+		if resp2.Recovered || resp2.Notice != "" {
+			t.Fatalf("tombstoned session should stay quiet, got %+v", resp2)
+		}
+	})
 }

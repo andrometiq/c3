@@ -346,3 +346,59 @@ func TestAttach_CreateProposal_RoundTripWithName(t *testing.T) {
 		t.Fatalf("re-invoke with name+create should create+claim; got %+v", created)
 	}
 }
+
+func TestAttach_AlreadyHeldSetsAlreadyAttached(t *testing.T) {
+	mf := mfWithTelegram()
+	b := brokerWithChannel(t, mf, &fakeChannel{})
+	defer b.Shutdown()
+
+	peer, done := peerPair(t, b)
+	defer done()
+	helloAck(t, peer, "/proj")
+
+	sendAttach := func(req ipc.AttachReq) ipc.AttachedMsg {
+		req.Op = ipc.OpAttach
+		if err := peer.WriteJSON(req); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := peer.ReadFrame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ack ipc.AttachedMsg
+		if err := json.Unmarshal(raw, &ack); err != nil {
+			t.Fatal(err)
+		}
+		return ack
+	}
+
+	first := sendAttach(ipc.AttachReq{Name: "c3", CWD: "/proj"})
+	if !first.OK || first.AlreadyAttached {
+		t.Fatalf("initial attach = %+v, want OK with AlreadyAttached=false", first)
+	}
+
+	// Re-attaching the same topic by name, topic_id, or bare attach must report AlreadyAttached.
+	againName := sendAttach(ipc.AttachReq{Name: "c3", CWD: "/proj"})
+	if !againName.OK || !againName.AlreadyAttached {
+		t.Fatalf("re-attach by name = %+v, want AlreadyAttached=true", againName)
+	}
+	tid := int64(281)
+	againID := sendAttach(ipc.AttachReq{TopicID: &tid, Group: "main", CWD: "/proj"})
+	if !againID.OK || !againID.AlreadyAttached {
+		t.Fatalf("re-attach by topic_id = %+v, want AlreadyAttached=true", againID)
+	}
+	againBare := sendAttach(ipc.AttachReq{CWD: "/proj"})
+	if !againBare.OK || !againBare.AlreadyAttached {
+		t.Fatalf("bare attach while already holding = %+v, want AlreadyAttached=true", againBare)
+	}
+
+	// Switching to DM is a real change, then re-attaching DM reports AlreadyAttached.
+	dmFirst := sendAttach(ipc.AttachReq{Target: "dm", CWD: "/proj"})
+	if !dmFirst.OK || dmFirst.AlreadyAttached {
+		t.Fatalf("switch to dm = %+v, want AlreadyAttached=false", dmFirst)
+	}
+	dmAgain := sendAttach(ipc.AttachReq{Target: "dm", CWD: "/proj"})
+	if !dmAgain.OK || !dmAgain.AlreadyAttached {
+		t.Fatalf("re-attach dm = %+v, want AlreadyAttached=true", dmAgain)
+	}
+}

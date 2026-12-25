@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 
-	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -78,9 +77,10 @@ func (a *adapter) fireRecover(ctx context.Context, stableID, cwd string) {
 		}
 		a.leader.mu.Unlock()
 	}
-	if resp, ok := a.Recover(ctx, epoch, stableID, cwd); ok {
-		a.transport.Show("recovery", "info", adaptercore.RenderRecoverNotice(resp, "C3: auto-attached to %q (resumed session).",
-			"Live Telegram inject is active."))
+	resp, _ := a.Recover(ctx, epoch, stableID, cwd)
+	if notice := a.RenderRecoverNotice(resp, "C3: auto-attached to %q (resumed session).",
+		"Live Telegram inject is active."); notice != "" {
+		a.transport.Show("recovery", "info", notice)
 	}
 }
 

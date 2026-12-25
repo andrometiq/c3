@@ -255,6 +255,7 @@ The only way a session claims a route. See the attach parser and proposal flow i
 | `routes`? / `output`? | array / object | complete held route set (`[]RouteRef`) and current output route (`*RouteRef`) after this attach. |
 | `link`? | string | board URL, set only on a successful board attach. |
 | `notice`? | string | post-attach guidance for a channel-specific next step. |
+| `already_attached`? | bool | `true` when this session already held the target as its output route and nothing changed. |
 | `delivery_route`? | object | current delivery route state (`RenderRoute`). |
 | `queued_count`? / `queued_summary`? | int / array | held backlog on the claimed route. Summary rows are `{message_id, sender?, kind?, unix?, preview?}` — previews are truncated, never full bodies. Render them and tell the agent to drain the rest with `fetch_queue`. |
 | `cwd`? / `holder`? | string / object | set only on `cwd_default_collision`. |
@@ -441,7 +442,7 @@ Semantics that are not obvious:
 The broker takes one of these branches, silently:
 
 - **Stub already attached** → it records the current routes under the stable id for a future resume. No re-claim; `recovered` stays `false`.
-- **Explicit detach/tombstone, auto-attach disabled, expired or missing record, invalid route, or route held by another live session** → no claim and `recovered:false`.
+- **Explicit detach/tombstone, auto-attach disabled, expired or missing record, missing board, or route held by another live session** → no claim and `recovered:false`; when the broker knows why a saved route was skipped (another live session holds it, board is gone, record too old, or auto-attach disabled), `notice` carries one short sentence for the adapter to show.
 - **Eligible remembered route is free (or already belongs to this logical session)** → claim it and return `recovered:true`.
 
 An empty `err` with `recovered:false` is therefore an ordinary non-recovery outcome, not a transport failure.

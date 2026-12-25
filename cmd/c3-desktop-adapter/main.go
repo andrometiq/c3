@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -237,9 +236,10 @@ func (a *adapter) dispatchObserveResult(raw []byte) {
 
 func (a *adapter) fireRecover(ctx context.Context, stableID, cwd string) {
 	a.RecoverStarted.Store(true)
-	if resp, ok := a.Recover(ctx, a.CurrentEpoch(), stableID, cwd); ok {
-		a.transport.Show("recovery", "info", adaptercore.RenderRecoverNotice(resp, "C3: re-attached to %q (session continuity).",
-			"Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them."))
+	resp, _ := a.Recover(ctx, a.CurrentEpoch(), stableID, cwd)
+	if notice := a.RenderRecoverNotice(resp, "C3: re-attached to %q (session continuity).",
+		"Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them."); notice != "" {
+		a.transport.Show("recovery", "info", notice)
 	}
 }
 
@@ -263,7 +263,7 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: adapterName, Version: adapterVersion}, opts)
 	srv.AddReceivingMiddleware(a.dispatched.Middleware)
 	a.registerTools(srv)
-	srv.AddPrompt(adaptercore.FetchPrompt("Claude", a.fetchQueue, math.MaxInt, "Read these and respond or act as needed — use the `reply` tool to answer on Telegram."))
+	srv.AddPrompt(adaptercore.FetchPrompt("Claude", a.fetchQueue, 50, "Read these and respond or act as needed — use the `reply` tool to answer on Telegram."))
 	a.registerInboxApp(srv)
 	return srv
 }

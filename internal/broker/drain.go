@@ -462,23 +462,17 @@ func (b *Broker) drainAdvisory(spec DrainSpec, res *DrainResult) {
 				Message: fmt.Sprintf("↩︎ %d message(s) drained in from «%s» — run fetch_queue to pull them (%d total queued)",
 					landed, res.SourceName, res.TargetPending),
 			}
-			in := c3types.Inbound{
-				Channel: sysev.Source,
-				Kind:    c3types.InboundSystem,
-				Event:   &c3types.InboundEvent{System: sysev},
-				// No ChatID/Sender/Text — broker-originated, not a routed user
-				// message (mirrors broadcastSystemEvent). Covered stays the zero
-				// value, so the event can never consume backlog (A4).
-			}
-			if err := conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: in}); err == nil {
+			// Send through sendSystemEventTo so all broker system advisories share
+			// one frame shape and timestamp (and zero Covered, so backlog is never
+			// consumed by a nudge).
+			if b.sendSystemEventTo(holder, sysev) {
 				res.NudgeSent = true
 				log.Printf("drain nudge dst=%s delivered to cli=%s pid=%d conn=%d (%d drained in)",
 					res.TargetKey, holder.CLI, holder.PID, holder.ConnID, landed)
 				return
-			} else {
-				log.Printf("drain nudge dst=%s write to cli=%s pid=%d conn=%d failed: %v — falling back to topic notice",
-					res.TargetKey, holder.CLI, holder.PID, holder.ConnID, err)
 			}
+			log.Printf("drain nudge dst=%s write to cli=%s pid=%d conn=%d failed — falling back to topic notice",
+				res.TargetKey, holder.CLI, holder.PID, holder.ConnID)
 		}
 	}
 	var topicID *int64

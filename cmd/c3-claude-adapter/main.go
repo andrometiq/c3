@@ -143,8 +143,9 @@ func run() error {
 }
 
 type recoverNotice struct {
-	text  string
-	epoch uint64
+	text     string
+	guidance string
+	epoch    uint64
 }
 
 type recoverOutcome struct {
@@ -152,6 +153,7 @@ type recoverOutcome struct {
 	registered bool
 	recovered  bool
 	processed  bool
+	notice     string
 }
 
 type adapter struct {
@@ -443,9 +445,10 @@ func (a *adapter) notifySystem(level, title, text string) {
 		return
 	}
 	frame := buildClaudeChannelFrame(&c3types.Inbound{
-		Channel: "c3",
-		Kind:    c3types.InboundSystem,
-		Event:   &c3types.InboundEvent{System: &c3types.SystemEvent{Source: "c3", Level: level, Title: title, Message: text}},
+		Channel:   "c3",
+		Kind:      c3types.InboundSystem,
+		Timestamp: time.Now().UTC(),
+		Event:     &c3types.InboundEvent{System: &c3types.SystemEvent{Source: "c3", Level: level, Title: title, Message: text}},
 	})
 	if err := a.notifyTx.Notify(context.Background(), "notifications/claude/channel", frame); err != nil {
 		// Never the text: a recovery's quotes waiting messages.
@@ -710,7 +713,7 @@ func buildClaudeChannelFrame(in *c3types.Inbound) map[string]any {
 	if in.IsEvent() {
 		content, evMeta := buildEventFrame(in)
 		evMeta["chat_id"] = strconv.FormatInt(in.ChatID, 10)
-		evMeta["ts"] = in.Timestamp.Format("2006-01-02T15:04:05.000Z")
+		evMeta["ts"] = in.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z")
 		if in.MessageID != 0 {
 			evMeta["message_id"] = strconv.FormatInt(in.MessageID, 10)
 		}
@@ -731,7 +734,7 @@ func buildClaudeChannelFrame(in *c3types.Inbound) map[string]any {
 		// as a number due to gotgbot's Long type, but the contract is string.
 		// fakechat (the reference impl) sends "web" — clearly a string.
 		"chat_id": strconv.FormatInt(in.ChatID, 10),
-		"ts":      in.Timestamp.Format("2006-01-02T15:04:05.000Z"),
+		"ts":      in.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z"),
 	}
 	if in.TestInjected {
 		meta["c3_test_injected"] = "true"
@@ -1514,7 +1517,11 @@ func (a *adapter) beginIdentitySwitchMode(ctx context.Context, expectedCurrent s
 		}
 		outcome := a.fireRecoverLocked(fireCtx, terminal, conn)
 		if !outcome.recovered {
-			a.setPendingRecoverNotice(renderIdentitySwitchUnattachedNotice(oldTopic, outcome.processed))
+			notice := renderIdentitySwitchUnattachedNotice(oldTopic, outcome.processed)
+			if outcome.notice != "" {
+				notice += " " + outcome.notice
+			}
+			a.setPendingRecoverNotice(notice)
 		}
 		if outcome.attempted {
 			a.settleIdentity(gate)
@@ -1665,17 +1672,22 @@ func (a *adapter) fireRecoverLocked(ctx context.Context, entry sessionhandoff.En
 	outcome.processed = true
 	a.setCurrentStableIdentity(entry)
 	outcome.registered = true
+	outcome.notice = resp.Notice
 	if !resp.Recovered {
+		if resp.Notice != "" {
+			a.setPendingRecoverNotice(resp.Notice)
+		}
 		return outcome // already attached, or nothing recoverable — stay quiet.
 	}
 	outcome.recovered = true
 	log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
+	guidance := adaptercore.RecoverGuidance(a.InstructionsChannel, resp)
 	if text := renderRecoverNotice(resp); text != "" {
 		// Defer rather than emit now: this may run in the resume idle gap,
 		// where Claude Code drops channel frames. The middleware flushes it
 		// on the first tools/call. (The broker's Telegram recover-welcome is
 		// the guaranteed signal; this is the best-effort CLI echo.)
-		a.setPendingRecoverNotice(text)
+		a.setPendingRecoverNoticeWithGuidance(text+guidance, guidance)
 	}
 	return outcome
 }
@@ -1929,8 +1941,9 @@ func (a *adapter) toolAsk(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 func renderRecoverNotice(resp ipc.RecoverSessionResp) string {
 	name := resp.Name
 	if name == "" {
-		return ""
+		return resp.Notice
 	}
+	var out string
 	if resp.QueuedCount > 0 {
 		noun := "message"
 		if resp.QueuedCount > 1 {
@@ -1949,9 +1962,14 @@ func renderRecoverNotice(resp ipc.RecoverSessionResp) string {
 		if resp.QueuedCount > len(resp.QueuedSummary) {
 			fmt.Fprintf(&sb, "\n  …and %d more", resp.QueuedCount-len(resp.QueuedSummary))
 		}
-		return sb.String()
+		out = sb.String()
+	} else {
+		out = fmt.Sprintf("📨 Auto-attached to %q (resumed session). Inbound messages render here as `<channel>` blocks.", name)
 	}
-	return fmt.Sprintf("📨 Auto-attached to %q (resumed session). Inbound messages render here as `<channel>` blocks.", name)
+	if resp.Notice != "" {
+		out += "\n" + resp.Notice
+	}
+	return out
 }
 
 func (a *adapter) emitRecoverNotice(text string) {
@@ -1962,9 +1980,13 @@ func (a *adapter) emitRecoverNotice(text string) {
 // fallback text) to be flushed on the first active turn (see the
 // adapter.pendingRecoverNotice doc).
 func (a *adapter) setPendingRecoverNotice(text string) {
+	a.setPendingRecoverNoticeWithGuidance(text, "")
+}
+
+func (a *adapter) setPendingRecoverNoticeWithGuidance(text, guidance string) {
 	epoch := a.identityEpoch()
 	a.pnmu.Lock()
-	a.pendingRecoverNotice = recoverNotice{text: text, epoch: epoch}
+	a.pendingRecoverNotice = recoverNotice{text: text, guidance: guidance, epoch: epoch}
 	a.pnmu.Unlock()
 }
 
@@ -1977,19 +1999,24 @@ func (a *adapter) setPendingRecoverNotice(text string) {
 // Split out from flush so the once-only logic is unit-testable without a live
 // notify transport.
 func (a *adapter) takePendingRecoverNotice() (string, bool) {
+	notice, ok := a.takePendingRecoverNoticeEntry()
+	return notice.text, ok
+}
+
+func (a *adapter) takePendingRecoverNoticeEntry() (recoverNotice, bool) {
 	a.pnmu.Lock()
 	notice := a.pendingRecoverNotice
 	a.pendingRecoverNotice = recoverNotice{}
 	a.pnmu.Unlock()
 	if notice.text == "" {
-		return "", false
+		return recoverNotice{}, false
 	}
 	currentEpoch := a.identityEpoch()
 	if notice.epoch != currentEpoch {
 		log.Printf("recover-session: dropped stale pending recover notice from identity epoch %d (current epoch %d)", notice.epoch, currentEpoch)
-		return "", false
+		return recoverNotice{}, false
 	}
-	return notice.text, true
+	return notice, true
 }
 
 // dropPendingRecoverNoticeOnEpochChange clears the previous conversation's
@@ -2021,18 +2048,18 @@ func renderResumeReattachFrame(name string, n int) string {
 // never blocks the tools/call beyond livePeekTimeout. Called from the receiving
 // middleware; self-clears so it only emits once.
 func (a *adapter) flushPendingRecoverNotice() {
-	stored, ok := a.takePendingRecoverNotice()
+	stored, ok := a.takePendingRecoverNoticeEntry()
 	if !ok {
 		return
 	}
 	name := a.CurrentTopicName()
 	if name != "" {
 		if n, ok := a.PeekPendingCount(a.CurrentConn(), livePeekTimeout); ok {
-			a.emitRecoverNotice(renderResumeReattachFrame(name, n))
+			a.emitRecoverNotice(renderResumeReattachFrame(name, n) + stored.guidance)
 			return
 		}
 	}
-	a.emitRecoverNotice(stored)
+	a.emitRecoverNotice(stored.text)
 }
 
 // handlePermissionRequest is the receive interceptor's callback (notify_transport

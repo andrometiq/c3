@@ -243,6 +243,15 @@ type Channel struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// Bounded one-shot retries for failed approval/question card final edits
+	// (empty non-nil Buttons). Stopped and awaited in Stop so no goroutine
+	// outlives the channel.
+	cardEditRetryDelay time.Duration // zero -> defaultCardEditRetryDelay; test seam
+	cardRetryMu        sync.Mutex
+	cardRetries        map[seamKey]*cardRetry
+	cardRetryWG        sync.WaitGroup
+	cardRetryStopped   bool
 }
 
 // newBotTransport builds the transport shared by Bot API calls and downloads.
@@ -925,6 +934,7 @@ func (c *Channel) Stop() error {
 	if c.cancel != nil {
 		c.cancel()
 	}
+	c.stopCardEditRetries()
 	if c.pollDone == nil {
 		return nil
 	}

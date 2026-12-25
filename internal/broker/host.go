@@ -135,6 +135,9 @@ func (h *BrokerHost) Emit(in *c3types.Inbound, sources ...*intake.Source) bool {
 		return false
 	}
 	cp := cloneVoiceInbound(*in)
+	if cp.Kind == c3types.InboundSystem && cp.Timestamp.IsZero() {
+		cp.Timestamp = time.Now().UTC()
+	}
 	key := MakeRouteKey(in.Channel, in.ChatID, in.TopicID)
 	if !h.broker.Workers.SubmitWait(key, Job{Kind: JobInbound, Inbound: &cp, source: intake.Optional(sources)}) {
 		log.Printf("emit SATURATED chan=%s chat=%d topic=%s msg=%d: worker queue full after %s — HOLDING the offset so Telegram redelivers (not dropped)",
@@ -261,9 +264,10 @@ func (b *Broker) sendSystemEventTo(stub *Stub, sysev *c3types.SystemEvent) bool 
 		return false
 	}
 	in := c3types.Inbound{
-		Channel: sysev.Source,
-		Kind:    c3types.InboundSystem,
-		Event:   &c3types.InboundEvent{System: sysev},
+		Channel:   sysev.Source,
+		Kind:      c3types.InboundSystem,
+		Timestamp: time.Now().UTC(),
+		Event:     &c3types.InboundEvent{System: sysev},
 	}
 	if err := conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: in}); err != nil {
 		log.Printf("system-event: write to cli=%s pid=%d conn=%d failed: %v", stub.CLI, stub.PID, stub.ConnID, err)

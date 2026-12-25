@@ -92,7 +92,7 @@ Tool calls surface as a local **Allow / Always allow** approval in the Desktop G
 C3 also exposes an MCP **prompt** named `fetch-queue`, which Claude Desktop surfaces as a **slash command**. Type `/fetch-queue` (it may appear namespaced under the `c3` server in the `/` menu) and the queue is pulled and dropped straight into the chat — no "please check my messages" sentence, and no tool-call reasoning turn to trigger the fetch. It's the one-keystroke version of the `fetch_queue` tool. (Kebab-case matches Claude's slash-command convention and keeps it distinct from the underscore `fetch_queue` *tool*.)
 
 - **Default** drains the whole queue for the attached topic (consumes it, like `fetch_queue`).
-- `limit=N` pulls the N oldest instead of everything.
+- `limit=N` pulls the N oldest (capped at 50) instead of everything.
 - `ack=false` **peeks** without consuming — the messages stay queued.
 
 It still needs an **attached** topic (run `attach` first); unattached, it reports "no route claimed". This is a *reduced-ceremony pull*, not live push — Desktop still can't surface a message on its own. (If a future test shows Desktop calling `prompts/get` more than once per invocation, the consuming default would need to become peek — verify on first use.)

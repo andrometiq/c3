@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -318,5 +319,41 @@ func TestRecoverNotice(t *testing.T) {
 	requireText(t, got, `attached to "c3". ~2 messages held`, "fetch_queue", "[1] @a text: hi", "[2] @b photo: (photo)")
 	if one := RenderRecoverNotice(ipc.RecoverSessionResp{Name: "c3", QueuedCount: 1}, lead, tail); !strings.Contains(one, "~1 message held") {
 		t.Errorf("notice=%q", one)
+	}
+	// Item 9: when recovery was skipped for a known reason, surface that sentence.
+	const skip = `Previous topic "c3" was not re-attached because auto-attach on resume is off.`
+	if got := RenderRecoverNotice(ipc.RecoverSessionResp{Notice: skip}, lead, tail); got != skip {
+		t.Errorf("skip notice=%q, want %q", got, skip)
+	}
+}
+
+func TestSessionRenderRecoverNotice_IncludesWebTextRules(t *testing.T) {
+	webCaps := &c3types.Capabilities{
+		Channel: "web", RichText: true,
+		Formats: []string{"**bold**", "`code`", "---"},
+	}
+	tgCaps := &c3types.Capabilities{Channel: "telegram", RichText: true}
+	s := NewSession("test")
+	s.InstructionsChannel = "telegram"
+
+	webNotice := s.RenderRecoverNotice(ipc.RecoverSessionResp{
+		Recovered: true, Channel: "web", Name: "web", ChannelCaps: map[string]*c3types.Capabilities{"web": webCaps},
+	}, "C3: auto-attached to %q (resumed session).", "Ready.")
+	wantGuidance := AttachText(ipc.AttachedMsg{OK: true, Channel: "web", Name: "web", Capabilities: webCaps}, "", "", "telegram")
+	// Extract the exact CHANNEL CAPABILITIES block AttachText emits so we prove
+	// there is no drift or second copy.
+	idx := strings.Index(wantGuidance, "CHANNEL CAPABILITIES (web):")
+	if idx < 0 {
+		t.Fatalf("AttachText did not emit web guidance: %q", wantGuidance)
+	}
+	if !strings.Contains(webNotice, wantGuidance[idx:]) {
+		t.Fatalf("web resume notice missing web guidance:\n got: %q\nwant substring: %q", webNotice, wantGuidance[idx:])
+	}
+
+	tgNotice := s.RenderRecoverNotice(ipc.RecoverSessionResp{
+		Recovered: true, Channel: "telegram", Name: "c3", ChannelCaps: map[string]*c3types.Capabilities{"telegram": tgCaps},
+	}, "C3: auto-attached to %q (resumed session).", "Ready.")
+	if strings.Contains(tgNotice, "CHANNEL CAPABILITIES") {
+		t.Fatalf("telegram resume must not repeat instructions channel guidance: %q", tgNotice)
 	}
 }

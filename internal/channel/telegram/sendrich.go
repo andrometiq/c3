@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,7 +92,7 @@ func (c *Channel) sendRich(args c3types.ReplyArgs) (int64, error) {
 }
 
 // editRich changes a message to a rich one, as sendRich would send it.
-func (c *Channel) editRich(args c3types.EditArgs) error {
+func (c *Channel) editRich(ctx context.Context, args c3types.EditArgs) error {
 	params := buildRichParams(args.ChatID, toRichMarkdown(args.Text), nil, nil)
 	params["message_id"] = args.MessageID
 	if len(args.Buttons) > 0 {
@@ -101,17 +102,21 @@ func (c *Channel) editRich(args c3types.EditArgs) error {
 		}
 		params["reply_markup"] = markup
 	}
-	_, err := c.requestRich("editMessageText", args.ChatID, params)
+	_, err := c.requestRichWithContext(ctx, "editMessageText", args.ChatID, params)
 	return err
 }
 
 // requestRich returns the id of the message that it sent.
 func (c *Channel) requestRich(method string, chatID int64, params map[string]any) (int64, error) {
+	return c.requestRichWithContext(c.ctx, method, chatID, params)
+}
+
+func (c *Channel) requestRichWithContext(ctx context.Context, method string, chatID int64, params map[string]any) (int64, error) {
 	var res struct {
 		MessageId int64 `json:"message_id"`
 	}
-	err := c.call(c.ctx, chatID, method, func() error {
-		raw, err := c.bot.RequestWithContext(c.ctx, method, params, c.requestOptsFor(method))
+	err := c.call(ctx, chatID, method, func() error {
+		raw, err := c.bot.RequestWithContext(ctx, method, params, c.requestOptsFor(method))
 		if err != nil {
 			return err
 		}

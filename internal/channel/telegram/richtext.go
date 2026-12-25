@@ -37,6 +37,9 @@ var (
 // under their heading.
 func toRichMarkdown(text string) string {
 	isLong := len(utf16.Encode([]rune(text))) > maxMessageRunesSource
+	if !capability.FoldsClose(text) {
+		text = unfolded(text) // or its tags would show
+	}
 	lines := strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n", "\x00", "").Replace(text), "\n")
 	var out []string
 	block := func(lines ...string) { // with an empty line before and after, so that nothing around it takes a part in it
@@ -236,7 +239,7 @@ var (
 	foldTag     = regexp.MustCompile(`^</?details\b[^>]*>\s*`)
 )
 
-// unfolded is the text for an ordinary message, which has no parts that fold.
+// unfolded is the text without parts that fold: for an ordinary message, or when a fold is not closed.
 func unfolded(text string) string {
 	lines := strings.Split(text, "\n")
 	var out []string

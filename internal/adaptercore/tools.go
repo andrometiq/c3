@@ -71,7 +71,7 @@ func (s *Session) Retranscribe(ctx context.Context, conn *ipc.Conn, fileID strin
 	select {
 	case <-ctx.Done():
 		return s.noAnswer("canceled")
-	case <-time.After(callTimeout):
+	case <-time.After(retranscribeTimeout):
 		return s.noAnswer("retranscribe timeout")
 	case resp := <-ch:
 		if resp.Err != "" {
@@ -285,6 +285,10 @@ func (s *Session) turn(key string) chan struct{} {
 
 // callTimeout bounds the wait for the broker's answer to a tool, an attach included.
 const callTimeout = 120 * time.Second
+
+// retranscribeTimeout bounds the wait for retranscribe: above the broker's 750 s
+// transcription wait so slow chains finish, while a hanging broker still times out.
+const retranscribeTimeout = 780 * time.Second
 
 // Attach sends req and waits for the answer: the attached frame, which may
 // itself refuse, or the result of a call that got none. remember stores the attach

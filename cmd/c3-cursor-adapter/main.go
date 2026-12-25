@@ -216,9 +216,10 @@ func (a *adapter) fireRecover(ctx context.Context, stableID, cwd string) {
 			return
 		}
 	}
-	if resp, ok := a.Recover(ctx, epoch, stableID, cwd); ok {
-		a.transport.Show("recovery", "info", adaptercore.RenderRecoverNotice(resp, "C3: auto-attached to %q (resumed session).",
-			"Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them."))
+	resp, _ := a.Recover(ctx, epoch, stableID, cwd)
+	if notice := a.RenderRecoverNotice(resp, "C3: auto-attached to %q (resumed session).",
+		"Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them."); notice != "" {
+		a.transport.Show("recovery", "info", notice)
 	}
 }
 

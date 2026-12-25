@@ -468,13 +468,19 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 		// Still worth having sent: the broker has now bound this stable id to
 		// the stub, so the NEXT attach is recorded and a later resume has
 		// something to recover.
-		log.Printf("recover-session: thread=%s registered (no prior attachment to re-claim)", stableID)
+		if resp.Notice != "" {
+			log.Printf("recover-session: thread=%s not re-attached: %s", stableID, resp.Notice)
+			a.transport.Show("recovery", "info", resp.Notice)
+		} else {
+			log.Printf("recover-session: thread=%s registered (no prior attachment to re-claim)", stableID)
+		}
 	default:
 		log.Printf("recover-session: auto-attached to %q (queued=%d)", resp.Name, resp.QueuedCount)
+		notice := renderCodexRecoverNotice(resp) + adaptercore.RecoverGuidance(a.InstructionsChannel, resp)
 		if resp.QueuedCount > 0 {
-			a.forwardStatusNotice(renderCodexRecoverNotice(resp))
+			a.forwardStatusNotice(notice)
 		}
-		a.transport.Show("recovery", "info", renderCodexRecoverNotice(resp))
+		a.transport.Show("recovery", "info", notice)
 	}
 }
 
@@ -556,11 +562,14 @@ func (a *adapter) awaitIdentityEpoch(ctx context.Context, bare bool, epoch *sess
 // the backlog held on it.
 func renderCodexRecoverNotice(resp ipc.RecoverSessionResp) string {
 	if resp.Name == "" {
-		return ""
+		return resp.Notice
 	}
 	notice := fmt.Sprintf("c3: resumed — re-attached to topic %q. Telegram messages for it arrive here again.", resp.Name)
 	if summary := adaptercore.RenderBacklogSummary(resp.QueuedCount, resp.QueuedSummary, resp.Name); summary != "" {
 		notice += "\n\n" + summary
+	}
+	if resp.Notice != "" {
+		notice += "\n" + resp.Notice
 	}
 	return notice
 }

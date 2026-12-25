@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
@@ -191,6 +192,7 @@ func (a *adapter) pushRecoverNotice(resp ipc.RecoverSessionResp) {
 	if text == "" {
 		return
 	}
+	text += adaptercore.RecoverGuidance(a.InstructionsChannel, resp)
 	ep, ok := a.pushSnapshot()
 	if !ok {
 		return

@@ -37,8 +37,8 @@ func FitsRich(c c3types.Capabilities, out c3types.Outbound) bool {
 	return (hasTable || hasFold || isLong) && blocks <= c.MaxRichBlocks
 }
 
-// FoldsClose reports whether every fold of text is closed. If not, its tags are
-// sent as typed.
+// FoldsClose reports whether every fold of text is closed. If not, the text is
+// sent without folds.
 func FoldsClose(text string) bool {
 	return strings.Count(text, "<details") == strings.Count(text, "</details>")
 }

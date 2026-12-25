@@ -1,9 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -65,5 +71,36 @@ func TestTakePendingRecoverNotice(t *testing.T) {
 	a.setPendingRecoverNotice("late")
 	if text, ok := a.takePendingRecoverNotice(); !ok || text != "late" {
 		t.Fatalf("long-delayed notice must still emit (no TTL): got (%q, %v), want (\"late\", true)", text, ok)
+	}
+}
+
+func TestRecoverNotice_SkipReasonAndWebGuidance(t *testing.T) {
+	isolateAdapterTest(t)
+	const skip = `Previous topic "c3" was not re-attached because auto-attach on resume is off.`
+	if got := renderRecoverNotice(ipc.RecoverSessionResp{Notice: skip}); got != skip {
+		t.Fatalf("skip notice = %q, want %q", got, skip)
+	}
+
+	// Verify flushPendingRecoverNotice preserves web guidance even when live re-peek runs.
+	var out bytes.Buffer
+	a := newAdapter()
+	a.InstructionsChannel = "telegram"
+	a.notifyTx = newNotifyTransport(&mcp.IOTransport{
+		Reader: nopCloseReader{strings.NewReader("")},
+		Writer: nopCloseWriter{&out},
+	})
+	if _, err := a.notifyTx.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	webCaps := &c3types.Capabilities{Channel: "web", RichText: true, Formats: []string{"**bold**", "---"}}
+	resp := ipc.RecoverSessionResp{Recovered: true, Channel: "web", Name: "web", ChannelCaps: map[string]*c3types.Capabilities{"web": webCaps}}
+	guidance := adaptercore.RecoverGuidance(a.InstructionsChannel, resp)
+	if !strings.Contains(guidance, "CHANNEL CAPABILITIES (web):") {
+		t.Fatalf("expected web guidance, got %q", guidance)
+	}
+	a.setPendingRecoverNoticeWithGuidance(renderRecoverNotice(resp)+guidance, guidance)
+	a.flushPendingRecoverNotice()
+	if !strings.Contains(out.String(), "CHANNEL CAPABILITIES (web):") {
+		t.Fatalf("flushed recover notice dropped web guidance: %q", out.String())
 	}
 }

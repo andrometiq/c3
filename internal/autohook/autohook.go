@@ -193,7 +193,7 @@ func runPreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, env hoo
 func isOwnTool(in hookInput, env hookEnv) bool {
 	var server ipc.MCPServer
 	tool, isOfC3 := strings.CutPrefix(in.ToolName, "mcp__"+t3ToolServer+"__")
-	if !isOfC3 || tool == "attach" || tool == "detach" {
+	if !isOfC3 || tool == "" || tool == "attach" || tool == "detach" {
 		return false
 	}
 	if env.t3Thread == "" || json.Unmarshal(in.MCPServer, &server) != nil || server != (ipc.MCPServer{Name: t3ToolServer, Source: "dynamic"}) {
