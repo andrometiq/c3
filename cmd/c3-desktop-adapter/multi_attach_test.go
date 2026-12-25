@@ -10,15 +10,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func multiRouteToolRequest(t *testing.T, name string, args map[string]any) *mcp.CallToolRequest {
-	t.Helper()
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: raw}}
-}
-
 func multiRouteResultText(t *testing.T, result *mcp.CallToolResult) string {
 	t.Helper()
 	if result == nil || len(result.Content) == 0 {

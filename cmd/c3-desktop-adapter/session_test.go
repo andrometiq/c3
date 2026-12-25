@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,7 +26,11 @@ func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 
 func TestToolsAnswerWordForWord(t *testing.T) {
 	a := sessionAdapter(t)
-	adaptertest.RunTools(t, a.buildMCPServer(), &a.Session, a.brokerReader, "Error: ", "re-transcribed: Fresh transcript: ")
+	adaptertest.RunTools(t, a.buildMCPServer, &a.Session, a.brokerReader, adaptertest.Words{
+		Error: "Error: ", Transcript: "re-transcribed: Fresh transcript: ", CWD: os.Getenv("C3_DESKTOP_CWD"),
+		Detached: adaptertest.NotAttached, MostLimit: "999", Peeks: `,"identities":true`,
+		Advice: "Read these and respond or act as needed — use the `reply` tool to answer on Telegram.",
+	})
 }
 
 // startSession connects an adapter as run does.

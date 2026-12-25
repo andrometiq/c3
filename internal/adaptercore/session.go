@@ -101,6 +101,15 @@ type Session struct {
 	// the session starts.
 	TranscriptLead string
 
+	// InstructionsChannel is the channel whose guidance the agent has from the
+	// instructions: an attach that stays on it doesn't repeat the guidance. Set
+	// before the session starts.
+	InstructionsChannel string
+
+	// SaysNotAttached has a fetch without messages say so when no topic is
+	// attached. Set before the session starts.
+	SaysNotAttached bool
+
 	// RouteResultTimeout bounds the wait for a changed route set; zero is
 	// mcptools.RouteResultTimeout. Set before the session starts (tests).
 	RouteResultTimeout time.Duration

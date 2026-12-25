@@ -415,6 +415,15 @@ func TestFailedResolutionAttachExplainsPullOnly(t *testing.T) {
 	if got := attachResultText(t, result); !strings.Contains(got, "identity unresolved; pull-only") {
 		t.Fatalf("attach omitted identity limitation: %s", got)
 	}
+
+	// A session that never forwards has no limitation to explain.
+	for _, name := range []string{"C3_CODEX_QUEUE_BIN", "C3_CODEX_REMOTE_BRIDGE", "C3_CODEX_ALLOW_MANUAL_FORWARD"} {
+		t.Setenv(name, "")
+	}
+	result = callToolAttachSync(t, newAdapterWithDummyConn(t), ipc.AttachedMsg{OK: true, Channel: "telegram", Name: "project"})
+	if got := attachResultText(t, result); strings.Contains(got, "pull-only") {
+		t.Fatalf("attach names a limitation that isn't there: %s", got)
+	}
 }
 
 func TestCanceledFetchLeavesLiveDeliveryOn(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mcptools"
 )
 
 // DecodeArgs decodes a tool call's arguments. Absent and null arguments are an
@@ -42,6 +43,17 @@ func ParseAttachArgs(args map[string]any, cwd string) ipc.AttachReq {
 		req.TopicID = &id
 	}
 	return req
+}
+
+// ParseFetchArgs reads the fetch_queue tool's arguments. A fetch takes what it brings unless told not to.
+func ParseFetchArgs(args map[string]any) ipc.FetchQueueReq {
+	fq := ipc.FetchQueueReq{Ack: true}
+	fq.Channel, _ = args["channel"].(string)
+	if ack, ok := args["ack"].(bool); ok {
+		fq.Ack = ack
+	}
+	fq.Limit, fq.All = mcptools.ParseFetchLimit(args["limit"])
+	return fq
 }
 
 // IsBareAttachReq reports whether an attach request names no target (no Expr,

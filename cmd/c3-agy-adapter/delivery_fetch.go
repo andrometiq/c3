@@ -3,16 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/ipc"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const maxAgyFetchObservers = 64
@@ -93,22 +94,22 @@ func (a *adapter) pendingFetchObserverCount() int {
 	return n
 }
 
-func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*mcp.CallToolResult, error) {
+func (a *adapter) attemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (string, error) {
 	conn := a.CurrentConn()
 	if conn == nil {
-		return a.ToolError("broker reconnecting — retry fetch_queue in a moment"), nil
+		return "", errors.New("broker reconnecting — retry fetch_queue in a moment")
 	}
 	var observer *agyFetchObserver
 	if fq.Ack {
 		path := a.fetchTranscriptPath()
 		offset, readable := transcriptFileSize(path)
 		if !readable {
-			return a.ToolError("fetch receipt observation unavailable; retry or use ack:false to peek"), nil
+			return "", errors.New("fetch receipt observation unavailable; retry or use ack:false to peek")
 		}
 		a.deliveryMu.Lock()
 		if len(a.deliveryFetchObservers)+a.deliveryFetchPreparing >= maxAgyFetchObservers {
 			a.deliveryMu.Unlock()
-			return a.ToolError("fetch receipt observation limit reached; retry later"), nil
+			return "", errors.New("fetch receipt observation limit reached; retry later")
 		}
 		a.deliveryFetchPreparing++
 		a.deliveryMu.Unlock()
@@ -126,6 +127,7 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 		fq.Lease = json.RawMessage("true")
 	}
 
+	fq.Op, fq.ID = ipc.OpFetchQueue, strconv.FormatUint(a.NextID.Add(1), 10)
 	ch := make(chan ipc.FetchQueueResp, 1)
 	a.FetchMu.Lock()
 	a.Fetches[fq.ID] = ch
@@ -133,28 +135,28 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 	defer func() { a.FetchMu.Lock(); delete(a.Fetches, fq.ID); a.FetchMu.Unlock() }()
 
 	if err := conn.WriteJSONContext(ctx, fq); err != nil {
-		return a.ToolError("fetch broker write failed"), nil
+		return "", errors.New("fetch broker write failed")
 	}
 	select {
 	case <-ctx.Done():
-		return a.ToolError("canceled"), nil
+		return "", errors.New("canceled")
 	case <-time.After(60 * time.Second):
-		return a.ToolError("fetch_queue timeout"), nil
+		return "", errors.New("fetch_queue timeout")
 	case resp := <-ch:
 		if resp.Err != "" {
-			return a.ToolError(resp.Err), nil
+			return "", errors.New(resp.Err)
 		}
 		text := adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)
 		if observer != nil && len(resp.Messages) > 0 {
 			if resp.LeaseToken == "" || len(resp.Members) != len(resp.Messages) || !ipc.FetchReceiptTrailerMatches(resp.ReceiptTrailer, resp.LeaseToken, resp.Members) {
-				return a.ToolError("fetch receipt trailer invalid; rows remain queued until reservation expiry"), nil
+				return "", errors.New("fetch receipt trailer invalid; rows remain queued until reservation expiry")
 			}
 			observer.token = resp.LeaseToken
 			observer.members = slices.Clone(resp.Members)
 			a.deliveryMu.Lock()
 			if conn != a.CurrentConn() || !a.deliveryFetchAccepted {
 				a.deliveryMu.Unlock()
-				return a.ToolError("broker reconnected during fetch; retry"), nil
+				return "", errors.New("broker reconnected during fetch; retry")
 			}
 			if a.deliveryFetchObservers == nil {
 				a.deliveryFetchObservers = map[string]*agyFetchObserver{}
@@ -163,7 +165,7 @@ func (a *adapter) toolAttemptFetch(ctx context.Context, fq ipc.FetchQueueReq) (*
 			a.deliveryMu.Unlock()
 			text += "\n\n" + resp.ReceiptTrailer
 		}
-		return adaptercore.TextResult(text), nil
+		return text, nil
 	}
 }
 

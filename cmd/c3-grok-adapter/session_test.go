@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -27,7 +28,10 @@ func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 
 func TestToolsAnswerWordForWord(t *testing.T) {
 	a := sessionAdapter(t)
-	adaptertest.RunTools(t, a.buildMCPServer(), &a.Session, a.brokerReader, "", "")
+	adaptertest.RunTools(t, a.buildMCPServer, &a.Session, a.brokerReader, adaptertest.Words{CWD: os.Getenv("C3_GROK_CWD")})
+	if a.forwardEpoch.Load() == 0 {
+		t.Error("fetches that emptied the queue did not count")
+	}
 }
 
 // startSession connects an adapter as run does.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -26,7 +27,10 @@ func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 
 func TestToolsAnswerWordForWord(t *testing.T) {
 	a := sessionAdapter(t)
-	adaptertest.RunTools(t, a.buildMCPServer(), &a.Session, a.brokerReader, "", "")
+	t.Setenv("C3_CODEX_ALLOW_MANUAL_FORWARD", "1")
+	adaptertest.RunTools(t, a.buildMCPServer, &a.Session, a.brokerReader, adaptertest.Words{
+		CWD: os.Getenv("C3_CODEX_CWD"), Note: "\n\n" + errCodexIdentityUnpinned.Error(),
+	})
 }
 
 // startSession connects an adapter as run does.

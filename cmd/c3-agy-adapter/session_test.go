@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -26,7 +27,10 @@ func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 
 func TestToolsAnswerWordForWord(t *testing.T) {
 	a := sessionAdapter(t)
-	adaptertest.RunTools(t, a.buildMCPServer(), &a.Session, a.brokerReader, "Error: ", "re-transcribed: Fresh transcript: ")
+	adaptertest.RunTools(t, a.buildMCPServer, &a.Session, a.brokerReader, adaptertest.Words{
+		Error: "Error: ", Transcript: "re-transcribed: Fresh transcript: ", CWD: os.Getenv("C3_AGY_CWD"),
+		Last: "\n\nLive push is not armed yet for this session. Run `c3-agy-adapter register` once (with BypassSandbox=true only if sandbox is enabled) to enable automatic inbound delivery.",
+	})
 }
 
 // startSession connects an adapter as run does.

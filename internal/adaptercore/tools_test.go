@@ -333,6 +333,26 @@ func TestAttachText(t *testing.T) {
 	}
 }
 
+// An attach whose wait for the identity ends without one is not sent.
+func TestAttachWithoutAnIdentityIsNotSent(t *testing.T) {
+	s := NewSession("test")
+	s.ErrorPrefix = "Error: "
+	for err, want := range map[error]string{
+		context.Canceled:         "Error: canceled",
+		context.DeadlineExceeded: "Error: canceled",
+		ErrIdentityUnsettled:     "Error: " + ErrIdentityUnsettled.Error(),
+	} {
+		settle := func(bool) (*ipc.Conn, error) { return nil, err }
+		result, failed := s.AttachTool("/work", settle, nil)(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{}})
+		if failed != nil {
+			t.Fatal(failed)
+		}
+		if text := result.Content[0].(*mcp.TextContent).Text; !result.IsError || text != want {
+			t.Errorf("%v: %q (error %v), want %q", err, text, result.IsError, want)
+		}
+	}
+}
+
 // The answer can come while the caller gives up; it is the answer all the same.
 func TestDetachAnswerThatBeatsTheEndOfTheWaitCounts(t *testing.T) {
 	s := attachedSession()

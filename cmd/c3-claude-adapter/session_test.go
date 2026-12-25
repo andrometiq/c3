@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
 	"testing"
 	"testing/synctest"
 
@@ -23,7 +24,11 @@ func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 func TestToolsAnswerWordForWord(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
-	adaptertest.RunTools(t, a.buildMCPServer(), &a.Session, a.brokerReader, "", "")
+	cwd, _ := os.Getwd()
+	adaptertest.RunTools(t, a.buildMCPServer, &a.Session, a.brokerReader, adaptertest.Words{
+		CWD:  cwd,
+		Note: "\n\nLive route: queue-only (host not detected). Permission relay: unavailable. Use fetch_queue to retrieve held messages.\n\n",
+	})
 }
 
 // startSession connects an adapter as run does.

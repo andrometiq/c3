@@ -4,12 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -44,30 +41,6 @@ func boardAttachTurn(t *testing.T, a *adapter, args map[string]any, resp ipc.Att
 		t.Fatal("toolAttach did not return")
 	}
 	return ""
-}
-
-// TestBoardAttachRepeatsNoChannelGuidance: a board attach carries the output
-// channel's manifest, whose guidance the agent already has.
-func TestBoardAttachRepeatsNoChannelGuidance(t *testing.T) {
-	titleScope(t)
-	a := newAdapterWithDummyConn(t)
-	telegram := c3types.Capabilities{Channel: "telegram", RichText: true, InlineKeyboards: true}
-	a.initGuidanceChannel = telegram.Channel
-	guidance := capability.GuidanceFor(telegram)
-	board := boardAttachTurn(t, a, map[string]any{"expr": "+board:plan"}, ipc.AttachedMsg{
-		Op: ipc.OpAttached, OK: true, Channel: channel.BoardChannelName, ChatID: 1, Name: "board:plan", Capabilities: &telegram,
-		Routes: []ipc.RouteRef{boardTestTopic, boardTestBoard}, Output: &boardTestTopic,
-	})
-	if board == "" || strings.Contains(board, guidance) {
-		t.Fatalf("board attach result repeats the output channel's guidance:\n%s", board)
-	}
-	web := c3types.Capabilities{Channel: "web", RichText: true}
-	switched := boardAttachTurn(t, a, map[string]any{"expr": "web"}, ipc.AttachedMsg{
-		Op: ipc.OpAttached, OK: true, Channel: "web", ChatID: 42, Name: "web", Capabilities: &web,
-	})
-	if !strings.Contains(switched, capability.GuidanceFor(web)) {
-		t.Fatalf("a switch to another channel lacks its guidance:\n%s", switched)
-	}
 }
 
 // collectedConn wires a to a pipe whose frames the returned func drains.

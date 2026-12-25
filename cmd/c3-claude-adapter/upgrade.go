@@ -96,7 +96,7 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 	a.holdRoutes(state.Routes, state.Output)
 	a.LastAttach, a.lastAttachStableID = state.Attach, state.AttachStableID
 	a.currentStableID, a.currentHandoffEntry = state.StableID, state.Handoff
-	a.initGuidanceChannel = state.Guidance
+	a.InstructionsChannel = state.Guidance
 	a.receiptDiagnostics = state.Receipts
 	if a.receiptDiagnostics.HostVersion == "" && state.MCP.InitializeParams.ClientInfo != nil {
 		a.receiptDiagnostics.HostVersion = ipc.ReceiptHostVersion(state.MCP.InitializeParams.ClientInfo.Version)
@@ -238,7 +238,7 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 		u.disabled.Store(true)
 		return "installed binary or MCP contract changed"
 	}
-	state := upgradeResumeState{Receipts: a.receiptDiagnostics, Contract: upgradeContract(), MCP: u.wire.state, Routes: a.Routes, Output: a.OutputRoute, Attach: a.LastAttach, AttachStableID: a.lastAttachStableID, Guidance: a.initGuidanceChannel}
+	state := upgradeResumeState{Receipts: a.receiptDiagnostics, Contract: upgradeContract(), MCP: u.wire.state, Routes: a.Routes, Output: a.OutputRoute, Attach: a.LastAttach, AttachStableID: a.lastAttachStableID, Guidance: a.InstructionsChannel}
 	a.idmu.Lock()
 	state.StableID, state.Handoff = a.currentStableID, a.currentHandoffEntry
 	a.idmu.Unlock()

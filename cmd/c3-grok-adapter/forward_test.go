@@ -222,6 +222,7 @@ func newForwardTestAdapter(t *testing.T, sock string) (*adapter, *ipc.Conn) {
 			sockPath:  sock,
 		},
 	}
+	a.OnTaken = a.onTaken
 	// The loop ends with its test: left running, it reads the time limits that the next test changes.
 	ctx, cancel := context.WithCancel(context.Background())
 	a.runCtx = ctx

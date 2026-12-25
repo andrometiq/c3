@@ -10,27 +10,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func multiRouteToolRequest(t *testing.T, name string, args map[string]any) *mcp.CallToolRequest {
-	t.Helper()
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: raw}}
-}
-
-func multiRouteResultText(t *testing.T, result *mcp.CallToolResult) string {
-	t.Helper()
-	if result == nil || len(result.Content) == 0 {
-		t.Fatalf("empty tool result: %+v", result)
-	}
-	text, ok := result.Content[0].(*mcp.TextContent)
-	if !ok {
-		t.Fatalf("tool content type=%T, want *mcp.TextContent", result.Content[0])
-	}
-	return text.Text
-}
-
 func TestMultiRouteToolSchemas(t *testing.T) {
 	a := newAdapter()
 	srv := a.buildMCPServer()

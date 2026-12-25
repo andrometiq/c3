@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -41,12 +42,10 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/osutil"
-	"github.com/Andrometiq/c3/internal/termtitle"
 )
 
 const (
@@ -201,8 +200,6 @@ func sessionID() string {
 type adapter struct {
 	adaptercore.Session
 
-	initGuidanceChannel string // the channel whose guidance the instructions carry
-
 	transport *logNotifyTransport
 
 	obmu      sync.Mutex
@@ -226,6 +223,7 @@ func newAdapter() *adapter {
 	}
 	a.ErrorPrefix = "Error: "
 	a.TranscriptLead = "re-transcribed: Fresh transcript: "
+	a.SaysNotAttached = true
 	return a
 }
 
@@ -386,44 +384,11 @@ func (a *adapter) registerPrompts(srv *mcp.Server) {
 			{Name: "limit", Description: "How many oldest messages to pull: a number, or \"all\" (default)."},
 			{Name: "ack", Description: "\"false\" to peek without consuming (leaves them queued). Default \"true\" — drain."},
 		},
-	}, a.promptFetchQueue)
-}
-
-// promptFetchQueue backs the `/fetch-queue` slash command. It defaults to draining
-// the whole queue (a slash command is an explicit "show me what's waiting"); `limit`
-// narrows it and `ack=false` peeks. The queued messages are returned as a user-role
-// prompt message so the client injects them for the model to read and act on.
-func (a *adapter) promptFetchQueue(ctx context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-	limit, all := 0, true // default: drain all
-	ack := true
-	if req != nil && req.Params != nil {
-		if v, ok := req.Params.Arguments["limit"]; ok {
-			limit, all = parseFetchLimitStr(v)
-		}
-		if v, ok := req.Params.Arguments["ack"]; ok {
-			v = strings.TrimSpace(v)
-			ack = !(strings.EqualFold(v, "false") || v == "0" || strings.EqualFold(v, "no"))
-		}
-	}
-
-	body, _ := a.doFetchQueue(ctx, ack, limit, all, "")
-	text := "📨 C3 queue (via /fetch-queue):\n\n" + body
-	if ack {
-		text += "\n\nRead these and respond or act as needed — use the `reply` tool to answer on Telegram."
-	} else {
-		text += "\n\n(peeked — still queued; run without ack=false to consume.)"
-	}
-
-	return &mcp.GetPromptResult{
-		Description: "C3 queued Telegram messages",
-		Messages: []*mcp.PromptMessage{
-			{Role: "user", Content: &mcp.TextContent{Text: text}},
-		},
-	}, nil
+	}, adaptercore.FetchPrompt(a.fetchQueue, math.MaxInt, "Read these and respond or act as needed — use the `reply` tool to answer on Telegram."))
 }
 
 func (a *adapter) buildInstructions() string {
-	a.initGuidanceChannel = a.Capabilities().Channel
+	a.InstructionsChannel = a.Capabilities().Channel
 	var head string
 	switch {
 	case a.HelloAck.NoConfig:
@@ -438,80 +403,36 @@ func (a *adapter) buildInstructions() string {
 }
 
 func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
 	cwd := desktopCWD()
-	attachReq := adaptercore.ParseAttachArgs(args, cwd)
-
-	// Register the stable session id before attach so the broker binds this
-	// session → route for attach/claim continuity. sessionID() is always
-	// non-empty; fireRecover asks once per broker connection, and the one that a
-	// reconnect started may still be under way.
-	a.fireRecover(ctx, sessionID(), cwd)
-	conn, err := a.AwaitIdentity(ctx, adaptercore.IsBareAttachReq(attachReq))
-	if err != nil {
-		if errors.Is(err, adaptercore.ErrIdentityUnsettled) {
-			return a.ToolError(err.Error()), nil
-		}
-		return a.ToolError("canceled"), nil
-	}
-	attached, failed := a.Attach(ctx, conn, attachReq, nil)
-	if failed != nil {
-		return failed, nil
-	}
-	// A board is never shown as the title.
-	if attached.OK && attached.Channel != channel.BoardChannelName {
-		termtitle.EmitAttach(&attached)
-	}
-	backlog := adaptercore.RenderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name)
-	return adaptercore.TextResult(adaptercore.AttachText(attached, "", backlog, a.initGuidanceChannel)), nil
+	return a.AttachTool(cwd, func(bare bool) (*ipc.Conn, error) {
+		// Register the stable session id before attach so the broker binds this
+		// session → route for attach/claim continuity. sessionID() is always
+		// non-empty; fireRecover asks once per broker connection, and the one that a
+		// reconnect started may still be under way.
+		a.fireRecover(ctx, sessionID(), cwd)
+		return a.AwaitIdentity(ctx, bare)
+	}, nil)(ctx, req)
 }
 
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
-	ack := true
-	if v, ok := args["ack"].(bool); ok {
-		ack = v
-	}
-	limit, all := mcptools.ParseFetchLimit(args["limit"])
-	channel, _ := args["channel"].(string)
-
-	text, isErr := a.doFetchQueue(ctx, ack, limit, all, channel)
-	if isErr {
-		return a.ToolError(text), nil
-	}
-	return adaptercore.TextResult(text), nil
+	return a.FetchTool(a.fetchQueue)(ctx, req)
 }
 
-// doFetchQueue runs one fetch_queue broker round-trip and returns the rendered
-// text. Shared by the `fetch_queue` TOOL (an LLM-driven call) and the `fetch-queue`
-// PROMPT (a user-driven slash command) so both consume the queue identically.
-// isErr distinguishes a broker/transport failure (surface as an error) from a
-// successful fetch (which may legitimately be "queue is empty").
-func (a *adapter) doFetchQueue(ctx context.Context, ack bool, limit int, all bool, channel string) (text string, isErr bool) {
-	resp, err := a.Fetch(ctx, a.CurrentConn(), ipc.FetchQueueReq{Channel: channel, Ack: ack, Limit: limit, All: all, Identities: !ack})
+// fetchQueue keeps what a fetch shows without taking it: the panel takes exactly
+// that once it has handed it to the chat.
+func (a *adapter) fetchQueue(ctx context.Context, fq ipc.FetchQueueReq) (string, error) {
+	fq.Identities = !fq.Ack
+	resp, err := a.Fetch(ctx, a.CurrentConn(), fq)
 	if err != nil {
-		return err.Error(), true
+		return "", err
 	}
-	// Disambiguate "attached, nothing queued" from "not attached to
-	// anything": the broker returns an empty queue for BOTH, so a bare
-	// "queue is empty" misleads. When this session holds no topic, say so
-	// and point at attach.
-	if len(resp.Messages) == 0 && a.CurrentTopicName() == "" {
-		return "⟦c3 not-attached⟧ This session isn't attached to any topic, so there's nowhere to look — an empty result here means \"not attached\", not \"no new mail\". Call `attach` (no args) to pick a topic this session used before.", false
-	}
-	text = adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)
-	if !ack {
+	text := a.FetchedText(resp)
+	if !fq.Ack && (len(resp.Messages) > 0 || a.CurrentTopicName() != "") {
 		a.peekMu.Lock()
 		a.peekText, a.peeked = text, resp
 		a.peekMu.Unlock()
 	}
-	return text, false
+	return text, nil
 }
 
 // toolObserve peeks a topic's inbox READ-ONLY without claiming it — the panel's
@@ -894,21 +815,6 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 	for _, t := range tools {
 		srv.AddTool(t.tool, t.handler)
 	}
-}
-
-// parseFetchLimitStr parses the `limit` argument of the fetch-queue PROMPT, whose
-// arguments arrive as strings (MCP prompt args are always strings). Empty or
-// "all" ⇒ drain everything (the slash-command default); a positive integer ⇒ that
-// many oldest; anything else falls back to draining all.
-func parseFetchLimitStr(s string) (limit int, all bool) {
-	s = strings.TrimSpace(s)
-	if s == "" || strings.EqualFold(s, "all") {
-		return 0, true
-	}
-	if n, err := strconv.Atoi(s); err == nil && n > 0 {
-		return n, false
-	}
-	return 0, true
 }
 
 func renderFetchedMessages(msgs []c3types.Inbound, remaining int, route string) string {

@@ -9,30 +9,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestParseFetchLimitStr(t *testing.T) {
-	cases := []struct {
-		in        string
-		wantLimit int
-		wantAll   bool
-	}{
-		{"", 0, true},
-		{"all", 0, true},
-		{"ALL", 0, true},
-		{"5", 5, false},
-		{" 3 ", 3, false},
-		{"999", 50, false},
-		{"0", 0, true},
-		{"nope", 0, true},
-	}
-	for _, c := range cases {
-		gotL, gotA := parseFetchLimitStr(c.in)
-		if gotL != c.wantLimit || gotA != c.wantAll {
-			t.Errorf("parseFetchLimitStr(%q) = (%d,%v), want (%d,%v)",
-				c.in, gotL, gotA, c.wantLimit, c.wantAll)
-		}
-	}
-}
-
 // textBlocks extracts the Text of every *mcp.TextContent in a CallToolResult,
 // so the assertions below don't depend on block ordering helpers.
 func textBlocks(t *testing.T, res *mcp.CallToolResult) []string {

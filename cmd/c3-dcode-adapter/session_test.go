@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -24,7 +25,13 @@ func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 
 func TestToolsAnswerWordForWord(t *testing.T) {
 	a := sessionAdapter(t)
-	adaptertest.RunTools(t, a.buildMCPServer(), &a.Session, a.brokerReader, "Error: ", "re-transcribed: Fresh transcript: ")
+	adaptertest.RunTools(t, a.buildMCPServer, &a.Session, a.brokerReader, adaptertest.Words{
+		Error: "Error: ", Transcript: "re-transcribed: Fresh transcript: ", CWD: os.Getenv("C3_DCODE_CWD"),
+		Refuses: map[string]string{
+			"attach":      "attach refused: broker protocol is outside the state-change compatibility window; restart the CLI",
+			"fetch_queue": "fetch_queue refused: broker protocol is outside the state-change compatibility window; restart the CLI (peek with ack=false still works)",
+		},
+	})
 }
 
 // startSession connects an adapter as run does.

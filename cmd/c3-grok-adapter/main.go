@@ -32,13 +32,11 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/osutil"
-	"github.com/Andrometiq/c3/internal/termtitle"
 )
 
 const (
@@ -182,8 +180,6 @@ func (a *adapter) idleStartupWatchdog(ctx context.Context, cancel context.Cancel
 type adapter struct {
 	adaptercore.Session
 
-	initGuidanceChannel string // the channel whose guidance the instructions carry
-
 	// transport wraps the stdio transport to expose Notify for the
 	// `notifications/message` log frame the SDK's Log API would normally
 	// emit but with our own shape (no level filtering).
@@ -201,7 +197,7 @@ type adapter struct {
 	// shown, until fetch_queue has emptied the queue.
 	recoveryNoticeSent atomic.Bool
 
-	// forwardEpoch is bumped by noteQueueDrained whenever fetch_queue empties the
+	// forwardEpoch is bumped by onTaken whenever fetch_queue empties the
 	// queue. Each grokForwardReq captures the epoch at ENQUEUE time (handleInbound);
 	// the loop skips any non-event req from an older epoch: that drain delivered its
 	// content to the agent, so injecting it would duplicate it.
@@ -243,6 +239,7 @@ func newAdapter() *adapter {
 			sockPath:  leaderSocketPath(),
 		},
 	}
+	a.OnTaken = a.onTaken
 	// Single serial inject consumer — order-preserving acks (M2).
 	go a.grokForwardLoop()
 	return a
@@ -553,12 +550,14 @@ func (a *adapter) noteForwardFailure(reason string) {
 	}
 }
 
-// noteQueueDrained follows a fetch_queue(ack=true) that left nothing queued: what
-// still waits in forwardCh has reached the agent by it, and the next failure is
-// worth a notice again.
-func (a *adapter) noteQueueDrained() {
-	a.forwardEpoch.Add(1)
-	a.recoveryNoticeSent.Store(false)
+// onTaken follows a fetch_queue(ack=true). If it left nothing queued, what still
+// waits in forwardCh has reached the agent by it, and the next failure is worth a
+// notice again.
+func (a *adapter) onTaken(_ []string, remaining int) {
+	if remaining == 0 {
+		a.forwardEpoch.Add(1)
+		a.recoveryNoticeSent.Store(false)
+	}
 }
 
 // ─── MCP server wiring (modelcontextprotocol/go-sdk) ────────────────────────
@@ -591,7 +590,7 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 }
 
 func (a *adapter) buildInstructions() string {
-	a.initGuidanceChannel = a.Capabilities().Channel
+	a.InstructionsChannel = a.Capabilities().Channel
 	leaderNote := "\n\nGrok C3 REQUIRES leader mode for live Telegram inject: set `[cli] use_leader = true` in ~/.grok/config.toml (or launch with `--leader`). Without a leader socket, inbound messages stay in the durable queue — call `fetch_queue` to drain them."
 	sid := resolveGrokSessionID()
 	if sid != "" {
@@ -802,63 +801,18 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 }
 
 func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
 	cwd := os.Getenv("C3_GROK_CWD")
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	// Bind stable session id before attach so broker records session attachment
-	// for silent resume, and inject targets the right Grok session.
-	a.bindSessionIDForAttach(cwd)
-	attachReq := adaptercore.ParseAttachArgs(args, cwd)
-	conn, err := a.ensureStableSessionRegistered(ctx, adaptercore.IsBareAttachReq(attachReq))
-	if err != nil {
-		if errors.Is(err, adaptercore.ErrIdentityUnsettled) {
-			return adaptercore.ErrorResult(err.Error()), nil
-		}
-		return adaptercore.ErrorResult("canceled"), nil
-	}
-
-	attached, failed := a.Attach(ctx, conn, attachReq, nil)
-	if failed != nil {
-		return failed, nil
-	}
-	// A board is never shown as the title.
-	if attached.OK && attached.Channel != channel.BoardChannelName {
-		// Track the resolved topic name for the fetch_queue nudges (§5).
-		// Side-effect surface: OSC-0 title-bar escape to stderr
-		// for the currently-attached topic, so the terminal tab
-		// names the topic this session is bound to.
-		// Cross-CLI parity with the Claude adapter; same gates
-		// (tty + C3_NO_TERMINAL_TITLE). See internal/termtitle.
-		termtitle.EmitAttach(&attached)
-	}
-	backlog := adaptercore.RenderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name)
-	return adaptercore.TextResult(adaptercore.AttachText(attached, "", backlog, a.initGuidanceChannel)), nil
+	return a.AttachTool(cwd, func(bare bool) (*ipc.Conn, error) {
+		// Bind stable session id before attach so broker records session attachment
+		// for silent resume, and inject targets the right Grok session.
+		a.bindSessionIDForAttach(cwd)
+		return a.ensureStableSessionRegistered(ctx, bare)
+	}, nil)(ctx, req)
 }
 
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
-	fq := ipc.FetchQueueReq{Ack: true}
-	if v, ok := args["channel"].(string); ok {
-		fq.Channel = v
-	}
-	if v, ok := args["ack"].(bool); ok {
-		fq.Ack = v
-	}
-	fq.Limit, fq.All = mcptools.ParseFetchLimit(args["limit"])
-	resp, err := a.Fetch(ctx, a.CurrentConn(), fq)
-	if err != nil {
-		return adaptercore.ErrorResult(err.Error()), nil
-	}
-	if fq.Ack && resp.Remaining == 0 {
-		a.noteQueueDrained()
-	}
-	return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
+	return a.FetchTool(a.FetchText)(ctx, req)
 }

@@ -146,7 +146,7 @@ func TestUpgradeResumeRoundTrip_RegisterNudgePendingAndGuidance(t *testing.T) {
 			},
 		}
 		a.convID = "conv-nudge-1"
-		a.initGuidanceChannel = guidance
+		a.InstructionsChannel = guidance
 		if armed {
 			a.push = pushEndpoint{
 				lsAddress:      "127.0.0.1:46323",
@@ -189,10 +189,10 @@ func TestUpgradeResumeRoundTrip_RegisterNudgePendingAndGuidance(t *testing.T) {
 	}
 	_ = resumed.buildMCPServer()
 	resumed.RouteMu.Lock()
-	gotGuidance := resumed.initGuidanceChannel
+	gotGuidance := resumed.InstructionsChannel
 	resumed.RouteMu.Unlock()
 	if gotGuidance != "telegram" {
-		t.Fatalf("initGuidanceChannel after buildMCPServer = %q, want telegram", gotGuidance)
+		t.Fatalf("InstructionsChannel after buildMCPServer = %q, want telegram", gotGuidance)
 	}
 
 	// Armed + nudge pending -> cleared because live push is already armed.

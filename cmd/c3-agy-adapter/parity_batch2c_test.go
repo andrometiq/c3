@@ -577,7 +577,7 @@ func TestDispatchAttached_RefreshesCapabilitiesAndToolAttachDedupesGuidance(t *t
 		ProtocolVersion: ipc.ProtocolVersion,
 		Capabilities:    &c3types.Capabilities{Channel: "telegram", RichText: true},
 	})
-	_ = a.buildInstructions() // records initGuidanceChannel = "telegram"
+	_ = a.buildInstructions() // records InstructionsChannel = "telegram"
 	go a.brokerReader(ctx)
 
 	webCaps := &c3types.Capabilities{Channel: "web", RichText: true}
@@ -595,7 +595,7 @@ func TestDispatchAttached_RefreshesCapabilitiesAndToolAttachDedupesGuidance(t *t
 		}
 	}()
 
-	// 1. Same channel as initGuidanceChannel ("telegram"): guidance must NOT repeat.
+	// 1. Same channel as InstructionsChannel ("telegram"): guidance must NOT repeat.
 	res1, err := a.toolAttach(ctx, &mcp.CallToolRequest{
 		Params: &mcp.CallToolParamsRaw{Arguments: []byte(`{"name":"dev"}`)},
 	})
@@ -638,10 +638,10 @@ func TestInstructionsAndAskToolDescriptionSafetyParity(t *testing.T) {
 		}
 	}
 	a.RouteMu.Lock()
-	initCh := a.initGuidanceChannel
+	initCh := a.InstructionsChannel
 	a.RouteMu.Unlock()
 	if initCh != "telegram" {
-		t.Fatalf("initGuidanceChannel = %q, want telegram", initCh)
+		t.Fatalf("InstructionsChannel = %q, want telegram", initCh)
 	}
 
 	srv := a.buildMCPServer()

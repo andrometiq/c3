@@ -23,7 +23,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,13 +35,11 @@ import (
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/osutil"
-	"github.com/Andrometiq/c3/internal/termtitle"
 )
 
 const (
@@ -205,8 +202,7 @@ type adapter struct {
 	learnRecoverArmed atomic.Bool
 	runCtx            context.Context
 
-	lastAttachStableID  string // the conversation LastAttach was made in; guarded by RouteMu
-	initGuidanceChannel string
+	lastAttachStableID string // the conversation LastAttach was made in; guarded by RouteMu
 
 	pnmu                 sync.Mutex
 	pendingRecoverNotice recoverNotice
@@ -1124,9 +1120,7 @@ const attachmentReadNote = "\n\nAttachments: `download_attachment` with the file
 
 func (a *adapter) buildInstructions() string {
 	caps := a.Capabilities()
-	a.RouteMu.Lock()
-	a.initGuidanceChannel = caps.Channel
-	a.RouteMu.Unlock()
+	a.InstructionsChannel = caps.Channel
 
 	var head string
 	switch {
@@ -1182,10 +1176,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	}
 	conn, err := a.AwaitIdentity(ctx, adaptercore.IsBareAttachReq(attachReq))
 	if err != nil {
-		if errors.Is(err, adaptercore.ErrIdentityUnsettled) {
-			return a.ToolError(err.Error()), nil
-		}
-		return a.ToolError("canceled"), nil
+		return a.Unsettled(err), nil
 	}
 	attachStableID, _ := a.resolveReconnectConversationID()
 	if attachStableID == "" {
@@ -1195,20 +1186,13 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	// Use the connection that answered the epoch we just waited on. Reading the
 	// latest connection here would let an old waiter adopt a freshly reconnected
 	// broker before that broker learned this session's stable identity.
-	attached, failed := a.Attach(ctx, conn, attachReq, func(attached ipc.AttachedMsg) {
+	attached, failed := a.AttachTitled(ctx, conn, attachReq, func(attached ipc.AttachedMsg) {
 		a.stampAttachLocked(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
 	})
 	if failed != nil {
 		return failed, nil
 	}
-	// A board is never shown as the title.
-	if attached.OK && attached.Channel != channel.BoardChannelName {
-		termtitle.EmitAttach(&attached)
-	}
-	a.RouteMu.Lock()
-	instructionsChannel := a.initGuidanceChannel
-	a.RouteMu.Unlock()
-	text := adaptercore.AttachText(attached, "", a.renderDeliveryBacklog(attached.QueuedCount, attached.QueuedSummary, attached.Name), instructionsChannel)
+	text := adaptercore.AttachText(attached, "", a.renderDeliveryBacklog(attached.QueuedCount, attached.QueuedSummary, attached.Name), a.InstructionsChannel)
 	if attached.OK {
 		if a.pushArmed() {
 			text += "\n\nLive push active: incoming messages will arrive automatically."
@@ -1228,26 +1212,12 @@ func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 }
 
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
-	fq := ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: strconv.FormatUint(a.NextID.Add(1), 10), Ack: true}
-	if v, ok := args["channel"].(string); ok {
-		fq.Channel = v
-	}
-	if v, ok := args["ack"].(bool); ok {
-		fq.Ack = v
-	}
-	fq.Limit, fq.All = mcptools.ParseFetchLimit(args["limit"])
-	if a.fetchReceiptAccepted() {
-		return a.toolAttemptFetch(ctx, fq)
-	}
-	resp, err := a.Fetch(ctx, a.CurrentConn(), fq)
-	if err != nil {
-		return a.ToolError(err.Error()), nil
-	}
-	return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
+	return a.FetchTool(func(ctx context.Context, fq ipc.FetchQueueReq) (string, error) {
+		if a.fetchReceiptAccepted() {
+			return a.attemptFetch(ctx, fq)
+		}
+		return a.FetchText(ctx, fq)
+	})(ctx, req)
 }
 
 func (a *adapter) registerTools(srv *mcp.Server) {

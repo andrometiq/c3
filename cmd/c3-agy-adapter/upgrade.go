@@ -150,9 +150,7 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 		a.lastAttachStableID = state.AttachStableID
 		a.RouteMu.Unlock()
 	}
-	a.RouteMu.Lock()
-	a.initGuidanceChannel = state.Guidance
-	a.RouteMu.Unlock()
+	a.InstructionsChannel = state.Guidance
 	receipts := state.Receipts
 	if receipts.HostVersion == "" && state.MCP.InitializeParams.ClientInfo != nil {
 		receipts.HostVersion = ipc.ReceiptHostVersion(state.MCP.InitializeParams.ClientInfo.Version)
@@ -346,7 +344,7 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 	}
 
 	a.RouteMu.Lock()
-	routes, output, lastAttach, attachStableID, guidance := adaptercore.CloneRouteRefs(a.Routes), a.OutputRoute, a.LastAttach, a.lastAttachStableID, a.initGuidanceChannel
+	routes, output, lastAttach, attachStableID, guidance := adaptercore.CloneRouteRefs(a.Routes), a.OutputRoute, a.LastAttach, a.lastAttachStableID, a.InstructionsChannel
 	a.RouteMu.Unlock()
 	a.deliveryMu.Lock()
 	receipts := a.receiptDiagnostics

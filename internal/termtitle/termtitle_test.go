@@ -69,6 +69,29 @@ func TestFormatTitle_EmptyName(t *testing.T) {
 	}
 }
 
+// EmitAttach and Clear ask for the terminal and the switch themselves.
+func TestTheTitleNeedsATerminalAndCanBeSwitchedOff(t *testing.T) {
+	var buf bytes.Buffer
+	isTTY := false
+	writer, probe := SetWriter(&buf), SetIsTTY(func() bool { return isTTY })
+	t.Cleanup(func() { SetWriter(writer); SetIsTTY(probe) })
+	msg := &ipc.AttachedMsg{OK: true, Name: "foo"}
+	t.Setenv("C3_NO_TERMINAL_TITLE", "")
+	EmitAttach(msg)
+	Clear()
+	isTTY = true
+	t.Setenv("C3_NO_TERMINAL_TITLE", "1")
+	EmitAttach(msg)
+	Clear()
+	if buf.Len() > 0 {
+		t.Errorf("wrote %q without a terminal, or switched off", buf.String())
+	}
+	t.Setenv("C3_NO_TERMINAL_TITLE", "")
+	if EmitAttach(msg); buf.Len() == 0 {
+		t.Error("wrote nothing to a terminal")
+	}
+}
+
 // EmitTo tests — controlled writer + tty + suppress flags ───────────────────
 
 func TestEmitTo_EmitsEscape_WhenTTY(t *testing.T) {

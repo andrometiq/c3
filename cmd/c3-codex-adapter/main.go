@@ -187,12 +187,6 @@ type adapter struct {
 	// emit but with our own shape (no level filtering).
 	transport *logNotifyTransport
 
-	// initGuidanceChannel is the channel whose capability guidance was rendered
-	// into the MCP initialize instructions. It stays fixed even when a later
-	// attach refreshes HelloAck.Capabilities; toolAttach uses it to avoid
-	// repeating guidance the agent already holds.
-	initGuidanceChannel string
-
 	// releaseVersion prevents an in-flight recovery from undoing a detach.
 	releaseVersion uint64 // guarded by RouteMu
 
@@ -607,7 +601,7 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 
 func (a *adapter) buildInstructions() string {
 	caps := a.Capabilities()
-	a.initGuidanceChannel = caps.Channel
+	a.InstructionsChannel = caps.Channel
 
 	var head string
 	switch {
@@ -833,45 +827,18 @@ func (a *adapter) registerTools(srv *mcp.Server) {
 }
 
 func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
 	cwd := os.Getenv("C3_CODEX_CWD")
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	attachReq := adaptercore.ParseAttachArgs(args, cwd)
-	// Identity before anything that depends on it (recover.go rule (b)). Decode
-	// first so the gate can distinguish a bare own-route question from an
-	// explicit target. Cancellation and a bare settle timeout both return before
-	// any attach frame is registered or written.
-	conn, err := a.awaitIdentitySettled(ctx, adaptercore.IsBareAttachReq(attachReq))
-	if err != nil {
-		if errors.Is(err, adaptercore.ErrIdentityUnsettled) {
-			return adaptercore.ErrorResult(err.Error()), nil
+	return a.AttachTool(cwd, func(bare bool) (*ipc.Conn, error) {
+		return a.awaitIdentitySettled(ctx, bare)
+	}, func() string {
+		if codexForwardingAllowed() && a.codexForwardConfig().ThreadID == "" {
+			return errCodexIdentityUnpinned.Error()
 		}
-		return adaptercore.ErrorResult("canceled"), nil
-	}
-
-	attached, failed := a.Attach(ctx, conn, attachReq, nil)
-	if failed != nil {
-		return failed, nil
-	}
-	// A board is never shown as the title.
-	if attached.OK && attached.Channel != channel.BoardChannelName {
-		// Side-effect surface: OSC-0 title-bar escape to stderr
-		// for the currently-attached topic. Closes TODO #19(a).
-		// Cross-CLI parity with the Claude adapter; same gates
-		// (tty + C3_NO_TERMINAL_TITLE). See internal/termtitle.
-		termtitle.EmitAttach(&attached)
-	}
-	note := ""
-	if attached.OK && codexForwardingAllowed() && a.codexForwardConfig().ThreadID == "" {
-		note = errCodexIdentityUnpinned.Error()
-	}
-	backlog := adaptercore.RenderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name)
-	return adaptercore.TextResult(adaptercore.AttachText(attached, note, backlog, a.initGuidanceChannel)), nil
+		return ""
+	})(ctx, req)
 }
 
 // toolDetach is the detach tool.
@@ -880,36 +847,24 @@ func (a *adapter) toolDetach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 }
 
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
-	fq := ipc.FetchQueueReq{Ack: true}
-	if v, ok := args["channel"].(string); ok {
-		fq.Channel = v
-	}
-	if v, ok := args["ack"].(bool); ok {
-		fq.Ack = v
-	}
-	fq.Limit, fq.All = mcptools.ParseFetchLimit(args["limit"])
+	return a.FetchTool(a.fetchQueue)(ctx, req)
+}
 
+// fetchQueue keeps live delivery out while a fetch takes messages.
+func (a *adapter) fetchQueue(ctx context.Context, fq ipc.FetchQueueReq) (string, error) {
 	if fq.Ack {
 		a.deliveryMu.Lock()
 		defer a.deliveryMu.Unlock()
 		if ctx.Err() != nil {
-			return adaptercore.ErrorResult("canceled"), nil
+			return "", errors.New("canceled")
 		}
 	}
-
-	resp, err := a.Fetch(ctx, a.CurrentConn(), fq)
+	text, err := a.FetchText(ctx, fq)
 	if errors.Is(err, adaptercore.ErrMaybeTaken) {
 		a.stopUncertainFetch()
-		return adaptercore.ErrorResult(err.Error() + "; live delivery paused until restart because fetch outcome is unknown"), nil
+		return "", fmt.Errorf("%w; live delivery paused until restart because fetch outcome is unknown", err)
 	}
-	if err != nil {
-		return adaptercore.ErrorResult(err.Error()), nil
-	}
-	return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
+	return text, err
 }
 
 func (a *adapter) stopUncertainFetch() {

@@ -47,13 +47,11 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/osutil"
-	"github.com/Andrometiq/c3/internal/termtitle"
 )
 
 const (
@@ -193,8 +191,6 @@ func resolveEventSocketPath() string {
 
 type adapter struct {
 	adaptercore.Session
-
-	initGuidanceChannel string // the channel whose guidance the instructions carry
 
 	transport *logNotifyTransport
 
@@ -434,7 +430,7 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 }
 
 func (a *adapter) buildInstructions() string {
-	a.initGuidanceChannel = a.Capabilities().Channel
+	a.InstructionsChannel = a.Capabilities().Channel
 	var head string
 	switch {
 	case a.HelloAck.NoConfig:
@@ -452,51 +448,23 @@ func (a *adapter) buildInstructions() string {
 }
 
 func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
-	cwd := adapterCWD()
-	if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
-		return a.ToolError("attach refused: broker protocol is outside the state-change compatibility window; restart the CLI"), nil
-	}
-	attachReq := adaptercore.ParseAttachArgs(args, cwd)
-
-	attached, failed := a.Attach(ctx, a.CurrentConn(), attachReq, nil)
-	if failed != nil {
-		return failed, nil
-	}
-	// A board is never shown as the title.
-	if attached.OK && attached.Channel != channel.BoardChannelName {
-		termtitle.EmitAttach(&attached)
-	}
-	backlog := adaptercore.RenderBacklogSummary(attached.QueuedCount, attached.QueuedSummary, attached.Name)
-	return adaptercore.TextResult(adaptercore.AttachText(attached, "", backlog, a.initGuidanceChannel)), nil
+	return a.AttachTool(adapterCWD(), func(bool) (*ipc.Conn, error) {
+		if !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
+			return nil, errors.New("attach refused: broker protocol is outside the state-change compatibility window; restart the CLI")
+		}
+		return a.CurrentConn(), nil
+	}, nil)(ctx, req)
 }
 
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
-	fq := ipc.FetchQueueReq{Ack: true}
-	if v, ok := args["channel"].(string); ok {
-		fq.Channel = v
-	}
-	if v, ok := args["ack"].(bool); ok {
-		fq.Ack = v
-	}
-	// fetch_queue(ack=true) is destructive: refuse locally outside the
-	// broker's compatibility window rather than round-tripping a refusal.
-	if fq.Ack && !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
-		return a.ToolError("fetch_queue refused: broker protocol is outside the state-change compatibility window; restart the CLI (peek with ack=false still works)"), nil
-	}
-	fq.Limit, fq.All = mcptools.ParseFetchLimit(args["limit"])
-	resp, err := a.Fetch(ctx, a.CurrentConn(), fq)
-	if err != nil {
-		return a.ToolError(err.Error()), nil
-	}
-	return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
+	return a.FetchTool(func(ctx context.Context, fq ipc.FetchQueueReq) (string, error) {
+		// fetch_queue(ack=true) is destructive: refuse locally outside the
+		// broker's compatibility window rather than round-tripping a refusal.
+		if fq.Ack && !ipc.ProtocolStateChangesCompatible(int(a.BrokerVersion.Load())) {
+			return "", errors.New("fetch_queue refused: broker protocol is outside the state-change compatibility window; restart the CLI (peek with ack=false still works)")
+		}
+		return a.FetchText(ctx, fq)
+	})(ctx, req)
 }
 
 // stopPollModeNote tailors the stop_poll description to the inbound mode.

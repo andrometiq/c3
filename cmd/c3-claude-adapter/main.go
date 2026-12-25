@@ -58,14 +58,12 @@ import (
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/osutil"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
-	"github.com/Andrometiq/c3/internal/termtitle"
 )
 
 // idleStartupTimeout bounds how long the adapter waits for Claude Code to
@@ -351,12 +349,6 @@ type adapter struct {
 	crossSession       *crossSessionTransport // immutable startup credentials
 	crossSessionReason string                 // generic startup validation failure
 	liveCrossSession   bool                   // liveMu: selected for probing/live, sticky on failure
-
-	// initGuidanceChannel is the channel whose capability guidance was rendered
-	// into the MCP initialize instructions. It stays fixed even when a later
-	// attach refreshes HelloAck.Capabilities; toolAttach uses it to avoid
-	// repeating guidance the agent already holds.
-	initGuidanceChannel string
 
 	// lastAttachStableID attributes LastAttach to the conversation under which
 	// it was made. Empty means no stable identity could be established at attach
@@ -1147,7 +1139,7 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 // single source of truth shared with the Codex adapter.
 func (a *adapter) buildInstructions() string {
 	caps := a.Capabilities()
-	a.initGuidanceChannel = caps.Channel
+	a.InstructionsChannel = caps.Channel
 
 	var head string
 	switch {
@@ -1391,10 +1383,7 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	a.checkForIdentitySwitch(ctx)
 	identityConn, waitErr := a.connAfterIdentitySettled(ctx)
 	if waitErr != nil {
-		if errors.Is(waitErr, errIdentityStillResolving) {
-			return adaptercore.ErrorResult(waitErr.Error()), nil
-		}
-		return adaptercore.ErrorResult("canceled"), nil
+		return a.Unsettled(waitErr), nil
 	}
 	attachStableID := ""
 	if current, settled := a.currentStableIdentity(); settled {
@@ -1411,26 +1400,14 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 
 	// §3d1: remember the RESOLVED identity for a bare attach so a
 	// post-broker-restart replay re-binds the same topic explicitly.
-	attached, failed := a.Attach(ctx, identityConn, attachReq, func(attached ipc.AttachedMsg) {
+	attached, failed := a.AttachTitled(ctx, identityConn, attachReq, func(attached ipc.AttachedMsg) {
 		a.stampAttachLocked(adaptercore.ResolvedAttachReq(attachReq, attached), attachStableID)
 	})
 	if failed != nil {
 		return failed, nil
 	}
-	// A board is never shown as the title.
-	if attached.OK && attached.Channel != channel.BoardChannelName {
-		// Side-effect surface: write OSC-0 title-bar escape to
-		// stderr so the user's terminal-emulator title reflects
-		// the currently-attached topic. Closes TODO #19(a).
-		// Gated on tty + C3_NO_TERMINAL_TITLE — see
-		// internal/termtitle for the contract. Failure paths
-		// (NeedsConfirmation, Status=no_topics_configured,
-		// Status=policy_rejected, Err-set) never reach this
-		// branch because they leave OK=false.
-		termtitle.EmitAttach(&attached)
-	}
 	backlog := a.renderDeliveryBacklog(attached.QueuedCount, attached.QueuedSummary, attached.Name)
-	return adaptercore.TextResult(adaptercore.AttachText(attached, a.liveRoutePreamble(), backlog, a.initGuidanceChannel)), nil
+	return adaptercore.TextResult(adaptercore.AttachText(attached, a.liveRoutePreamble(), backlog, a.InstructionsChannel)), nil
 }
 
 // toolDetach is the detach tool.
@@ -1449,30 +1426,15 @@ func (a *adapter) toolDownload(ctx context.Context, req *mcp.CallToolRequest) (*
 	return a.ForwardTool("download_attachment")(ctx, req)
 }
 
-// toolFetchQueue forwards a fetch_queue pull to the broker and renders the
-// returned messages. The agent sees full content; the broker advanced the
-// cursor (ack=true) before replying.
+// toolFetchQueue is the fetch_queue tool. A broker that waits for the receipt of
+// fetched messages gets one from the transcript.
 func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, err := adaptercore.DecodeArgs(req.Params.Arguments)
-	if err != nil {
-		return nil, fmt.Errorf("invalid params: %w", err)
-	}
-	fq := ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: strconv.FormatUint(a.NextID.Add(1), 10), Ack: true}
-	if v, ok := args["channel"].(string); ok {
-		fq.Channel = v
-	}
-	if v, ok := args["ack"].(bool); ok {
-		fq.Ack = v
-	}
-	fq.Limit, fq.All = mcptools.ParseFetchLimit(args["limit"])
-	if a.fetchReceiptAccepted() {
-		return a.toolAttemptFetch(ctx, req, fq)
-	}
-	resp, err := a.Fetch(ctx, a.CurrentConn(), fq)
-	if err != nil {
-		return adaptercore.ErrorResult(err.Error()), nil
-	}
-	return adaptercore.TextResult(adaptercore.RenderFetchedMessages(resp.Messages, resp.Remaining, a.CurrentTopicName(), a.OriginTag)), nil
+	return a.FetchTool(func(ctx context.Context, fq ipc.FetchQueueReq) (string, error) {
+		if a.fetchReceiptAccepted() {
+			return a.attemptFetch(ctx, req, fq)
+		}
+		return a.FetchText(ctx, fq)
+	})(ctx, req)
 }
 
 // recoverSessionParams tune the post-hello handoff rendezvous. The SessionStart
