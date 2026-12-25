@@ -310,6 +310,12 @@ func main() {
 				os.Exit(exitFailure)
 			}
 			return
+		case "service":
+			if err := runService(os.Args[2:], os.Stdout); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker service: %v\n", err)
+				os.Exit(exitFailure)
+			}
+			return
 		case "restart":
 			if err := bounceUpgradeBroker(); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -497,6 +503,10 @@ Usage:
                         --check only reports current vs latest without
                         installing. A successful install runs refresh-hosts
                         and bounces the running broker.
+  c3-broker service on|off|status
+                        Start C3 together with the computer: a systemd user
+                        unit on Linux, a launchd agent on macOS. (The service
+                        itself starts "c3-broker service run".)
   c3-broker refresh-hosts
                         Internal: write C3's own files anew for the agents
                         that have them (Antigravity plugin, Codex rules,

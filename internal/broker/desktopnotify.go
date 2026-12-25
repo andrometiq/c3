@@ -25,9 +25,9 @@ type healthNotifier interface {
 // (health.json) is the always-on backstop. A notify failure is logged once and
 // NEVER blocks or crashes the broker.
 //
-// Environment snapshot: the broker is manually launched (not a systemd unit),
-// so the launching shell carries DISPLAY / WAYLAND_DISPLAY /
-// DBUS_SESSION_BUS_ADDRESS / XDG_RUNTIME_DIR. We snapshot them at broker start
+// Environment snapshot: a broker launched from a shell (not by the service)
+// carries DISPLAY / WAYLAND_DISPLAY / DBUS_SESSION_BUS_ADDRESS /
+// XDG_RUNTIME_DIR. We snapshot them at broker start
 // and reuse them for every exec so a later environment change in the broker
 // process can't break the popup. If DBUS_SESSION_BUS_ADDRESS is empty we
 // synthesize the well-known per-user bus path (unix:path=$XDG_RUNTIME_DIR/bus).

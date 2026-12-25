@@ -37,9 +37,8 @@ one-command add-ons layered on the same binaries and config — §5B.)
 ### Platform support
 
 > **Linux is the primary, fully-supported platform** — live inbound, prebuilt
-> binaries, optional systemd supervision.
-> **macOS** is supported — prebuilt binaries; use `launchd` where the Linux
-> steps say `systemd`.
+> binaries.
+> **macOS** is supported — prebuilt binaries.
 > **Windows (Claude Desktop + the bundled Claude Code) is _beta_.**
 > The install works and the known Windows-specific bugs are fixed, and prebuilt
 > Windows tarballs **are** published — but: inbound is **poll-only** (pull with
@@ -47,7 +46,7 @@ one-command add-ons layered on the same binaries and config — §5B.)
 > without a clean-room CI pass, and **`c3-broker update` refuses to self-update
 > on Windows** (a running `.exe` cannot be replaced in place — quit C3 and
 > re-extract the tarball instead). All Windows specifics are collected in
-> **§7 — apply those deltas instead of the Linux-only steps** (skip systemd and
+> **§7 — apply those deltas instead of the Linux-only steps** (skip §6 and
 > the shell-rc `PATH` edit; use `.exe` binaries and the User-scope `PATH` edit
 > in §7).
 
@@ -561,39 +560,26 @@ Gives C3 a 30-day key to the user's T3 and adds C3's tools to T3's settings, so 
 it prints what it changed. `c3-broker t3 off` undoes it. The user connects a topic with `/t3` in
 Telegram. See `docs/USAGE.md`, "T3 Code".
 
-## 6. (Optional, Linux only) Supervise the broker with systemd
+## 6. (Optional) Start C3 together with the computer
 
-> **macOS / Windows:** there is no `systemd`/`systemctl` — skip this step. On
-> macOS the default on-demand spawn works fine (write a `launchd` LaunchAgent
-> for always-on supervision); on Windows see §7.
-
-By default the broker is spawned on demand by the first adapter and stays up as
-a singleton. If you want it auto-restarted even when **no CLI session is open**
-(so a crash can't leave inbound silently dead until your next launch), enable the
-opt-in `systemd --user` unit:
+By default the first agent session starts the broker, so until then nobody reads the chat. Ask the
+user, and only on an explicit yes run:
 
 ```bash
-mkdir -p ~/.config/systemd/user
-# from a clone:  cp docs/systemd/c3-broker.service ~/.config/systemd/user/
-# prebuilt (no clone):
-curl -fsSL -o ~/.config/systemd/user/c3-broker.service \
-  https://raw.githubusercontent.com/Andrometiq/c3/master/docs/systemd/c3-broker.service
-# Edit ExecStart= to your c3-broker path (e.g. ~/.local/bin/c3-broker) before enabling.
-systemctl --user daemon-reload
-systemctl --user enable --now c3-broker.service
-loginctl enable-linger "$USER"   # keep it running across logout
+c3-broker service on     # `service status` shows it, `service off` takes it out
 ```
 
-It coexists with adapter auto-spawn (the broker is a flock singleton). See
-`docs/systemd/README.md` for details and uninstall.
+It works on Linux (systemd) and macOS (launchd), not on Windows yet. If it prints a
+`loginctl enable-linger` line, hand that command to the user: without it C3 starts only at the login.
+Relay the names it lists as set in the shell only; speech keys among them belong in `~/.claude/stt.env`.
+Details: `docs/INSTALL.md`, Step 5C.
 
-**STT under systemd:** the broker has no `$CLAUDE_PLUGIN_ROOT` there. It finds the
+**STT in the service:** the broker has no `$CLAUDE_PLUGIN_ROOT` there. It finds the
 transcriber by itself beside its own program (`plugins/c3/stt`, as §1's prebuilt
 install puts it) or in a checkout at `~/.local/share/c3` or `~/src/c3`. Only if it
 lies elsewhere, set `plugins.stt.handler_path` in `~/.config/c3/mappings.json` to
 its `stt-handler.py`; until one is found, voice notes wait untranscribed. (STT
 needs only system `python3` + ffmpeg (`ffprobe`); no Python packages, no venv.)
-Details in `docs/systemd/README.md`.
 
 ---
 
@@ -681,8 +667,8 @@ Apply these instead of the Linux-only steps referenced above:
   Fully quit C3 / Claude Desktop / the coding CLI, then re-extract the newer
   release tarball over the installed binaries. A source install can instead use
   `git pull` → §1's eleven-package `go install`, followed by a full restart.
-- **Skip §6 (systemd).** There is no systemd on Windows; the default on-demand
-  broker spawn is what you get.
+- **Skip §6.** C3 can't start with the computer on Windows yet; the first agent
+  session starts the broker.
 - **No auto-mode approval.** Telegram approval of auto-mode denials
   (`auto_mode_approval` in `mappings.json`) is unsupported on Windows: its hooks
   never grant there. Leave it off.

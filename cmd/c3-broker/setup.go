@@ -368,12 +368,25 @@ func runSetupInteractive() error {
 		sttHint(host)
 	}
 
+	isServiceWanted := false
+	if path, err := serviceFilePath(); err == nil {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			fmt.Print("Start C3 together with this computer? Otherwise the first agent session starts it, and until then nobody reads your chat; you can choose it later with 'c3-broker service on'. [y/N]: ")
+			isServiceWanted = readBoolDefault(r, false)
+		}
+	}
+
 	// Bounce the broker so the freshly-written config is what's live.
 	// SIGHUP is NOT enough after a token change — the telegram channel is
 	// initialized at broker start (see /c3:reload-config), so stop + respawn.
 	fmt.Println()
 	if err := restartBrokerForNewConfig(config.saveAgain); err != nil {
 		return err
+	}
+	if isServiceWanted {
+		if err := runService([]string{"on"}, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: C3 doesn't start with the computer yet: %v\n", err)
+		}
 	}
 
 	fmt.Println()
@@ -414,6 +427,11 @@ func runSetupToken(args []string) error {
 	applyBotToken(mf, token)
 	if err := writeMappingsFile(mfPath, mf); err != nil {
 		return err
+	}
+	if brokerReachable() { // else its next save puts the old token back
+		if err := reloadConfig(io.Discard); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: the running broker may put the old token back: %v\n", err)
+		}
 	}
 	fmt.Printf("✓ token valid; bot is @%s\n", username)
 	fmt.Printf("✓ wrote %s (mode 0600)\n", mfPath)
@@ -647,7 +665,13 @@ func runSetupFinish(args []string) error {
 	}
 
 	fmt.Println()
-	if err := restartBrokerForNewConfig(nil); err != nil {
+	// The ending broker may save the token that it knows over the one from `setup token`.
+	config := &setupConfig{path: mfPath, changes: []func(*mappings.MappingsFile) error{func(mf *mappings.MappingsFile) error {
+		applyBotToken(mf, progress.Token)
+		repairAllowlist(mf)
+		return nil
+	}}}
+	if err := restartBrokerForNewConfig(config.saveAgain); err != nil {
 		return err
 	}
 

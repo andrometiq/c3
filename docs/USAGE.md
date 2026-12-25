@@ -170,7 +170,7 @@ between topics. Only operators get an answer to any of these. Full grammar:
 
 - Per-route cap: **1000 messages OR 90 days**, whichever comes first. Age expiry says `⚠️ 1 message(s) expired after 90 days (recoverable from trash for 90 days); 1 message(s) remain held.` Count overflow says `⚠️ queue full — dropped 1 oldest; 1000 message(s) remain held.` Both causes are listed when both apply. If trash retention is unavailable, the notice says so; no recovery is promised.
 - Per-record cap: **1 MiB encoded JSON**. The queue retains the full original in `.trash/` first, then stores a truncated record with an in-band marker so the route can continue rather than redelivering the same unwriteable record forever. If retention is disabled, the marker says that the removed text was not kept.
-- **24-hour Telegram bound (outside C3's control).** Telegram itself keeps undelivered updates for at most 24 hours. C3 can only queue what it has actually received, so a gap longer than 24 hours with **no broker polling anywhere** loses messages at Telegram's level before C3 ever sees them. Keeping a broker polling (the opt-in `systemd --user` unit helps) is the only guard against that window.
+- **24-hour Telegram bound (outside C3's control).** Telegram itself keeps undelivered updates for at most 24 hours. C3 can only queue what it has actually received, so a gap longer than 24 hours with **no broker polling anywhere** loses messages at Telegram's level before C3 ever sees them. Keeping a broker polling (`c3-broker service on` helps) is the only guard against that window.
 
 ### Safe draining — named nudges and the confirmed-route guard
 
@@ -583,8 +583,8 @@ check finds one, then posts a one-time `c3 updated to vX — broker restarting, 
 exits cleanly. Because adapters already survive a broker bounce (exponential-
 backoff reconnect + replay-last-attach, and a reconnect auto-spawns the broker
 binary), the new broker comes up on its own and sessions reattach — no manual
-step. Under **systemd** (`Restart=always`, see `docs/systemd/`) the unit restarts
-it; without systemd the next adapter reconnect spawns it.
+step. If C3 starts with the computer (`c3-broker service on`), it comes up without
+an open session too.
 
 C3 updates its own **binaries and bundled STT runtime**, and renews its files
 for Antigravity, Codex, Cursor and dcode where they are installed. The Claude Code plugin files

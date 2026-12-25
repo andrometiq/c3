@@ -17,6 +17,7 @@ For the Claude Code path below (default paths shown; C3 respects XDG overrides):
 - **Voice keys (optional):** `setup stt` writes `~/.claude/stt.env` (0600), creating its parent directory if needed. Restore your previous file or remove the added keys to undo.
 - **Claude settings:** Step 4 merges `channelsEnabled: true` and the C3 entry in `allowedChannelPlugins` into `~/.claude/settings.json`; the Go setup command does not edit these keys. Remove the C3 entry and restore the previous `channelsEnabled` value to undo, preserving other plugins' settings.
 - **Launcher symlink (optional, default off):** only an explicit yes or `setup finish --claude-shim` creates/replaces `~/.local/bin/claude` → `claude-shim`, and may save the previous executable target in `~/.config/c3/claude-shim.json`. Undo with `c3-broker uninstall-claude-shim`; restore a previous Claude link if needed, then remove the shim config (Step 4.5).
+- **Start with the computer (optional, default off):** only an explicit yes or `c3-broker service on` writes the service of Step 5C. Undo with `c3-broker service off`.
 - **Broker runtime:** setup restarts the broker with the new config. It creates runtime socket/PID/capability files and state under `~/.local/state/c3` (including queue and Telegram offsets). Uninstall the host plugin and stop the broker before deleting C3 runtime/state files; deleting the queue discards held messages. See Uninstalling below.
 
 ## Choose your environment and platform
@@ -35,12 +36,12 @@ CLI**, **Cursor Agent CLI**, and **dcode** (deepagents-code) are supported too �
 binaries, same config, one extra command each (Step 5B).
 
 **Platform support.** **Linux is primary and fully supported.** **macOS** is
-supported (prebuilt binaries; `launchd` instead of systemd). **Windows (Claude
+supported (prebuilt binaries). **Windows (Claude
 Desktop + the bundled Claude Code) is beta** — it works and the known
 Windows bugs are fixed, and the release does publish prebuilt Windows tarballs,
 but inbound is poll-only (`/c3:fetch-queue`) and the Windows binaries are
 cross-compiled without a clean-room CI pass. Windows-specific deltas are collected in the **Windows
-(beta)** section below; skip the Linux-only steps (systemd, shell-rc `PATH`)
+(beta)** section below; skip the steps that don't apply (Step 5C, shell-rc `PATH`)
 there.
 
 The steps below are the **Claude Code (CLI)** path. For **Claude Desktop /
@@ -376,6 +377,26 @@ is **poll-only** — `fetch_queue` or `/skill:c3-fetch`. **Linux only for live p
 **T3 Code (Linux only):** with T3 running, `c3-broker t3 on` gives C3 a 30-day key to it and adds
 C3's tools to T3's settings; `c3-broker t3 off` undoes both. See [T3 Code](USAGE.md#t3-code).
 
+## Step 5C (optional): Start C3 together with the computer
+
+Without this, the first agent session starts C3's broker, and until then nobody reads your chat. To start it with the computer, on Linux and macOS (not on Windows yet):
+
+```bash
+c3-broker service on       # `status` shows it, `off` takes it out again
+```
+
+On Linux this writes a systemd user unit, `~/.config/systemd/user/c3-broker.service`; on macOS a launchd agent, `~/Library/LaunchAgents/com.andrometiq.c3-broker.plist`. Both start when you log in. For a Linux machine where nobody logs in, run `loginctl enable-linger` once; the command reminds you.
+
+There is always one broker. If a session's broker already runs, the service waits and takes over when that one ends. With the service on:
+
+- `c3-broker restart` works as before. The new broker belongs to the command, and the service stands by.
+- An update restarts the broker as before; the service or an open session starts the new version, whichever comes first.
+- If the broker crashes, it is back after a few seconds, also with no session open. One that fails ten times within a minute is left alone on Linux; the next session or `c3-broker service on` tries again.
+
+The service knows the `PATH` of the shell where you ran `service on`, and your XDG folders if you set them. Run it again when they change. Other variables of your shell, such as speech keys or a proxy, are not written into it; the command names those that you have set. Speech keys belong in `~/.claude/stt.env`. If you run C3 from a clone that isn't in the usual place, speech in the service also needs `plugins.stt.handler_path` (top-level `INSTALL.md` §6). The rest can go into `systemctl --user edit c3-broker` on Linux.
+
+A unit that you once copied from `docs/systemd` is replaced, and kept beside the new one as `c3-broker.service.old1`. One that you changed yourself is left alone, and the command says so.
+
 ## Step 6: Verify
 
 In a fresh Claude Code session (started with the dev-channels flag from
@@ -485,8 +506,7 @@ these deltas instead of the Linux-only steps above:
   Windows (replacing a live `.exe` can leave a mixed-version install). Fully quit C3 / Claude
   Desktop / the CLI, then either re-extract the newer release tarball over the installed
   binaries (prebuilt install) or `git pull` → `/c3:build` (source install), and restart.
-- **No systemd** — the default on-demand broker spawn is what you get
-  (systemd supervision is Linux-only — see the top-level `INSTALL.md` §6).
+- **No start with the computer yet** (Step 5C) — the first agent session starts the broker.
 - **No auto-mode approval** — Telegram approval of auto-mode denials is unsupported on
   Windows. Its hooks never grant there, so auto-mode denials stand as Claude Code made them.
 
@@ -512,12 +532,12 @@ For the Codex side, re-run `c3-broker install-codex-shim` after updating the bin
 
 In Claude Code, run `/plugin uninstall c3@c3`. Then close your C3 sessions; the rest is for a shell.
 
-**1. Undo what you turned on.** Run only the lines you need: the first if you installed the `claude` wrapper (Step 4.5), the second if you turned T3 Code on (it revokes C3's key to T3), the third if systemd supervises the broker (it would start it again).
+**1. Undo what you turned on.** Run only the lines you need: the first if you installed the `claude` wrapper (Step 4.5), the second if you turned T3 Code on (it revokes C3's key to T3), the third if C3 starts with the computer (it would start the broker again).
 
 ```bash
 c3-broker uninstall-claude-shim
 c3-broker t3 off
-systemctl --user disable --now c3-broker.service && rm -f ~/.config/systemd/user/c3-broker.service
+c3-broker service off
 ```
 
 If you set C3 up in another agent (Codex, Grok Build, Antigravity, Cursor, Deep Agents, Claude Desktop), take its `c3` entry out of that agent's settings; its section in the top-level `INSTALL.md` names the file.

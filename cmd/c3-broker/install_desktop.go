@@ -158,7 +158,7 @@ func acquireDesktopInstallLock() (func(), error) {
 	lock, err := broker.AcquireSingleton(pidFile)
 	if err != nil {
 		return nil, fmt.Errorf(
-			"broker is running; quit active C3 CLI/Desktop sessions before install-desktop updates mappings, then retry: %w",
+			"broker is running; quit active C3 CLI/Desktop sessions (and run `c3-broker service off` if C3 starts with the computer) before install-desktop updates mappings, then retry: %w",
 			err)
 	}
 	return lock.Release, nil
