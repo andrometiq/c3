@@ -9,16 +9,8 @@
 // Usage: check-live.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { Browser } from "./cdp.mjs";
-
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-live-check-"));
-const results = [];
-const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
+import { report, runInBrowser, sleep, work } from "./harness.mjs";
 
 /** One revision of the page: its title, the JSON part's number, the template's text, a script marker, whether the
  *  script handles c3.on("update"), and the heading of a part with a chat. */
@@ -54,49 +46,15 @@ const file = (fields) => {
   return target;
 };
 
-const info = path.join(work, "harness.json");
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
-  cwd: checkout, stdio: "ignore", env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "180", C3_BOARD_HARNESS_PAGE: file({}) },
-});
-for (let waited = 0; !fs.existsSync(info); waited += 200) {
-  if (waited > 120000) throw new Error("the harness did not start");
-  await sleep(200);
-}
-const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
-const browser = Browser.launch({ width: 390, height: 844 });
-const errors = [];
-try {
-  const session = await browser.newPage();
-  let frameSession = null;
-  browser.onEvent(({ method, params, sessionId }) => {
-    if (method === "Runtime.exceptionThrown" && (sessionId === session || sessionId === frameSession)) errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-    if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") {
-      frameSession = params.sessionId;
-      browser.send("Runtime.enable", {}, frameSession).catch(() => {});
-    }
-  });
-  const send = (method, params) => browser.send(method, params, session);
-  for (const domain of ["Page", "Runtime", "Network"]) await send(`${domain}.enable`);
-  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
-  await send("Network.setCookie", { ...cookies[0], url });
+await runInBrowser({ seconds: 300, settings: { PAGE: file({}) } }, async (check) => {
+  const { boards, control, send, inShell, inFrame, until, shot } = check;
   await send("Page.navigate", { url: boards.plan });
-  const inFrame = async (expression) => {
-    const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, frameSession);
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-    return result.result.value;
-  };
-  const until = async (check, what, ms = 15000) => {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) if (await Promise.resolve().then(check).catch(() => false)) return;
-    throw new Error(`timed out waiting for ${what}`);
-  };
   const look = () => inFrame(`({ boot: window.__boot, title: document.getElementById("title").textContent, view: document.getElementById("view").textContent,
     scroll: Math.round(scrollY), field: document.getElementById("field").value, focused: document.activeElement?.id ?? "", updates: window.__updates ?? 0,
     template: document.getElementById("tpl").content.textContent })`);
   const publish = (fields) => fs.appendFileSync(control, `page plan ${file(fields)}\n`);
-  const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); fs.writeFileSync(path.join(shots, name), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64")); } };
 
   await until(() => inFrame(`Boolean(window.__boot) && document.getElementById("view").textContent === "n=1"`), "the page");
-  const inShell = (expression) => browser.send("Runtime.evaluate", { expression, returnByValue: true }, session);
   await inShell(`document.getElementById("page").focus()`); // keyboard focus into the frame, as a tap gives it
   await inFrame(`document.getElementById("field").focus(); true`);
   await send("Input.insertText", { text: "typed by the owner" });
@@ -150,7 +108,7 @@ try {
     `the JSON part changed, no update handler -> view "${data.view}", frame ${data.boot !== unhandled.boot ? "reloaded" : "KEPT"}`);
 
   // The page opens a part's chat; the session renames that part: the open sheet's title follows.
-  const sheet = async () => (await inShell(`({ shown: !document.getElementById("chat").hidden, title: document.getElementById("chat-title").textContent })`)).result.value;
+  const sheet = async () => inShell(`({ shown: !document.getElementById("chat").hidden, title: document.getElementById("chat-title").textContent })`);
   await inFrame(`c3.chat("notes"), true`);
   await until(async () => (await sheet()).shown, "the part's sheet");
   const titled = await sheet();
@@ -161,14 +119,4 @@ try {
   report(titled.title === "Notes" && retitled.shown && retitled.title === "Notes, renamed", "retitle",
     `the sheet open on part "notes" titled "${titled.title}"; the session renamed the part -> the sheet ${retitled.shown ? "open" : "shut"}, titled "${retitled.title}"`);
   await shot("live.png");
-  report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
-} catch (error) {
-  report(false, "run", error.stack ?? String(error));
-} finally {
-  await browser.close();
-  harness.kill();
-  fs.rmSync(work, { recursive: true, force: true });
-}
-const failed = results.filter((isPass) => !isPass).length;
-console.log(failed ? `${failed} FAILED` : `all ${results.length} passed`);
-process.exit(failed ? 1 : 0);
+});

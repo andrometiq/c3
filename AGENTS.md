@@ -29,7 +29,7 @@ and `docs/` for the architecture.
 - Full gate, before a push: `make ci` (`scripts/ci.sh check test cross`)
 - Install the pre-commit hook once per clone: `make hooks`. It checks the exact staged tree with
   `scripts/ci.sh check test`: format, build, vet (also for Windows, macOS and linux/arm64) and the Go
-  tests, but not the six release cross-builds, which `make ci` and hosted CI run.
+  and speech tests (Python 3), but not the six release cross-builds, which `make ci` and hosted CI run.
 - Python suites of the live matrix: `scripts/ci.sh python` (minutes). Neither the hook nor `make ci`
   runs them; hosted CI does, unless they already passed on the same files.
 
@@ -39,10 +39,9 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
   load (`docs/WORKPLAN.md`, "Known flaky tests"); rerun such a test alone before blaming a change.
 - In a git worktree, build with `GOFLAGS=-buildvcs=false`.
 - Boards and the web chat have browser checks against the real routes, with a fake microphone and
-  nobody in the loop: `node scripts/board/check-voice.mjs .` (also `check-speak.mjs`,
-  `check-webchat.mjs`, `check-pencil.mjs`, `check-live.mjs`, `check-magic-link.mjs`, `check-magic-tools.mjs`,
-  `check-sheet.mjs`, `check-upload.mjs`, `check-bigfile.mjs`, `check-samples.mjs` for the board skill's sample pages). Run them
-  after any change under `internal/channel/web/`.
+  nobody in the loop: `scripts/ci.sh browser` runs all of `scripts/board/check-*.mjs`, one is
+  `node scripts/board/check-voice.mjs .`. Run them after any change under `internal/channel/web/`; the
+  hook doesn't, hosted CI does.
 
 - Install with `make install` (or `/c3:build`): it stamps the build identity; a plain `go install`
   stamps `dev`.

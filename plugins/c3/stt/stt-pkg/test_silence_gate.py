@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Hermetic unit tests for stt.py's energy/silence gate.
 
-Runnable as:  python3 test_silence_gate.py
-Exits 0 when all checks pass, non-zero on the first failing group.
-
 Dependency-light on purpose (matches the repo style): plain `assert`s, stdlib
-only, NO pytest. Covers ONLY the pure, decision-making helpers — it never runs
+only. Covers ONLY the pure, decision-making helpers — it never runs
 ffmpeg and never touches audio or the network. The subprocess wrapper
 (_measure_max_volume_db) is intentionally NOT exercised here for that reason.
 """
 import os
 import sys
+import unittest
+
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
 
 # Import the module under test from the same directory. stt.py guards main()
 # behind `if __name__ == "__main__"`, so importing it has no side effects.
@@ -188,30 +188,7 @@ def test_end_to_end_decision():
     print("PASS test_end_to_end_decision")
 
 
-def main():
-    tests = [
-        test_parse_max_volume_db,
-        test_parse_n_samples,
-        test_resolve_measured_db,
-        test_is_effectively_silent,
-        test_resolve_silence_threshold_db,
-        test_end_to_end_decision,
-    ]
-    failed = 0
-    for t in tests:
-        try:
-            t()
-        except AssertionError as e:
-            failed += 1
-            print(f"FAIL {t.__name__}: {e}", file=sys.stderr)
-        except Exception as e:
-            failed += 1
-            print(f"ERROR {t.__name__}: {type(e).__name__}: {e}", file=sys.stderr)
-    if failed:
-        print(f"\n{failed} test(s) failed", file=sys.stderr)
-        sys.exit(1)
-    print(f"\nAll {len(tests)} test groups passed")
-
+load_tests = own_home.function_tests(__name__)
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

@@ -220,10 +220,7 @@ stderr is the trace.
 
 ## Tests
 
-```bash
-python3 -m pytest test_chain_config.py test_sarvam_prompt.py test_gemini_safety_fallback.py -q
-python3 test_silence_gate.py     # stdlib-only, runs standalone
-```
+`scripts/ci.sh test` runs them all; `plugins/c3/own_home.py` says how to run one.
 
 `test_chain_config.py` covers chain resolution, the availability hook, and the
 ordering/fallback behaviour with fake providers — no network, no keys.

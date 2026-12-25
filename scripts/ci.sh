@@ -6,12 +6,14 @@
 #
 #   check   gofmt, build and vet, then vet for windows, darwin and linux/arm64:
 #           a file that can't compile there fails here, without a cross-build
-#   test    the Go tests
+#   test    the Go tests, and the Python tests of the speech handlers
 #   cross   build all six release targets
 #   python  the live-matrix Python suites (minutes long)
+#   browser the board and web chat checks in Chromium (minutes long). Without a
+#           browser they are skipped, and fail in CI
 #
 # No stage means `check test`, which is what the commit hook runs. `make ci`,
-# the gate before a push, adds `cross`. Hosted CI runs all four stages, `python`
+# the gate before a push, adds `cross`. Hosted CI runs all five stages, `python`
 # only when its files have not passed before (.github/workflows/ci.yml).
 set -eu
 
@@ -20,10 +22,10 @@ set -eu
 needs_go=false
 for stage in "$@"; do
 	case $stage in
-	check | test | cross) needs_go=true ;;
+	check | test | cross | browser) needs_go=true ;;
 	python) ;;
 	*)
-		echo "scripts/ci.sh: unknown stage '$stage' (stages: check test cross python)" >&2
+		echo "scripts/ci.sh: unknown stage '$stage' (stages: check test cross python browser)" >&2
 		exit 2
 		;;
 	esac
@@ -89,6 +91,13 @@ for stage in "$@"; do
 		go test -count=1 \
 			-run '^(TestBuildIdentityEmbedding|TestInstallClaudeShim_SelfTest|TestShim_EndToEnd_ExecsRealClaudeWithInjectedFlag)$' \
 			./internal/buildidentity ./cmd/c3-broker ./cmd/claude-shim
+
+		echo "==> speech tests (python)"
+		for file in $(find plugins/c3 -name 'test_*.py' | sort); do
+			echo "  -> $file"
+			grep -q '^import own_home' "$file" || { echo "it must import own_home, or it runs in your own home" >&2; exit 1; }
+			PYTHONPATH=plugins/c3 python3 "$file" --quiet
+		done
 		;;
 	cross)
 		echo "==> cross-compile release targets"
@@ -107,6 +116,20 @@ for stage in "$@"; do
 	python)
 		echo "==> python live-matrix suites"
 		python3 -m unittest discover -s scripts/live-matrix -p 'test_*.py'
+		;;
+	browser)
+		trap 'exit 130' INT TERM # a stopped check ends in order, as one that failed does
+		failed=
+		for file in scripts/board/check-*.mjs; do
+			echo "==> $file"
+			node "$file" && continue
+			echo "==> once more: some steps are timed, and a busy machine can miss them"
+			node "$file" || failed="$failed $file"
+		done
+		if [ -n "$failed" ]; then
+			echo "These browser checks failed:$failed" >&2
+			exit 1
+		fi
 		;;
 	esac
 done

@@ -7,57 +7,12 @@
 // Usage: check-webchat.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { spawn } from "node:child_process";
-import { Browser } from "./cdp.mjs";
-import { findChromium } from "./chromium.mjs";
+import { report, runInBrowser, sleep } from "./harness.mjs";
 
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-webchat-check-"));
-const results = [];
-const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
-
-const info = path.join(work, "harness.json");
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestWebChatBrowserHarness$", "-count=1"], {
-  cwd: checkout, stdio: "ignore",
-  env: { ...process.env, GOFLAGS: "-buildvcs=false", C3_WEBCHAT_HARNESS: info, C3_WEBCHAT_HARNESS_SECONDS: "300", C3_WEBCHAT_HARNESS_PART_MS: "2500" },
-});
-for (let waited = 0; !fs.existsSync(info); waited += 200) {
-  if (waited > 180000) throw new Error("the harness did not start");
-  await sleep(200);
-}
-await sleep(200);
-const harnessInfo = JSON.parse(fs.readFileSync(info, "utf8"));
-const inbounds = () => (fs.existsSync(harnessInfo.inbounds) ? fs.readFileSync(harnessInfo.inbounds, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
-
-const wrapper = path.join(work, "chromium");
-fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(findChromium())} --use-fake-device-for-media-stream --use-fake-ui-for-media-stream "$@"\n`, { mode: 0o755 });
-process.env.CHROMIUM = wrapper;
-const browser = Browser.launch({ width: 390, height: 844 });
-const errors = [];
-try {
-  async function openPage() {
-    const session = await browser.newPage();
-    for (const domain of ["Page", "Runtime", "Network"]) await browser.send(`${domain}.enable`, {}, session);
-    await browser.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, session);
-    return session;
-  }
-  browser.onEvent(({ method, params }) => {
-    if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-  });
-  const own = await openPage();
-  const send = (method, params, session = own) => browser.send(method, params, session);
-  async function evaluate(expression, session = own) {
-    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, session);
-    if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
-    return result.result.value;
-  }
-  async function until(check, what, ms = 15000) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await check().catch(() => false)) return true;
-    throw new Error(`timed out waiting for ${what}`);
-  }
+await runInBrowser({ kind: "WebChat", seconds: 420, settings: { PART_MS: "2500" }, flags: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] }, async (check) => {
+  const { browser, session: own, newPage, send, evaluate, until, center, received: inbounds, shot } = check;
+  const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
+  await send("Emulation.setDeviceMetricsOverride", PHONE);
   async function mouse(type, { x, y }, session = own) {
     await send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 }, session);
   }
@@ -66,8 +21,6 @@ try {
     await mouse("mouseReleased", point);
     await sleep(100);
   }
-  const center = (selector, session = own) => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`, session);
-  const shot = async (name, session = own) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); fs.writeFileSync(path.join(shots, name), Buffer.from((await send("Page.captureScreenshot", { format: "png" }, session)).data, "base64")); } };
   const control = (id, session = own) => evaluate(`(() => { const node = document.getElementById(${JSON.stringify(id)}); return { hidden: node.hidden, shown: node.checkVisibility() }; })()`, session);
   // Every voice row the page draws, oldest first: its label, what it says under it, its state and its joins.
   const voiceRows = () => evaluate(`[...document.querySelectorAll(".message.mine")].filter((row) => row.querySelector(".voice-label")).map((row) => ({
@@ -93,8 +46,8 @@ try {
     return true;
   })()`);
 
-  await send("Network.setCookie", { ...harnessInfo.cookie, url: harnessInfo.url });
-  await send("Page.navigate", { url: `${harnessInfo.url}/` });
+  await send("Network.setCookie", { ...check.cookie, url: check.url });
+  await send("Page.navigate", { url: `${check.url}/` });
   await until(() => evaluate(`document.getElementById("connection").textContent.includes("harness-agent")`), "the session's presence");
   await until(async () => !(await control("logout")).hidden, "C3's own login to show Logout", 5000).catch(() => {});
 
@@ -125,7 +78,7 @@ try {
     `states ${shortStates.join(" > ")}; row "${short.label}" / "${short.text}" (${short.isFresh ? "faded in" : "no fade"}, ${short.delivery}); session read ${JSON.stringify(shortInbound?.text)} + audio`);
 
   // No speech heard: C3's status on the note, not "couldn't transcribe".
-  fs.writeFileSync(harnessInfo.control, "no-speech\n");
+  fs.writeFileSync(check.control, "no-speech\n");
   await sleep(300);
   await click(await center("#mic"));
   await until(async () => (await mic()).pressed === "true", "recording a quiet note");
@@ -249,9 +202,11 @@ try {
 
   // Logout: kept for C3's own login, hidden for a viewer the front signed in (POST /logout doesn't exist there).
   const ownLogout = await control("logout");
-  const front = await openPage();
-  await browser.send("Network.setExtraHTTPHeaders", { headers: { [harnessInfo.front_header]: harnessInfo.front_identity } }, front);
-  await browser.send("Page.navigate", { url: `${harnessInfo.front_url}/` }, front);
+  const front = await newPage();
+  await send("Network.enable", {}, front);
+  await send("Emulation.setDeviceMetricsOverride", PHONE, front);
+  await browser.send("Network.setExtraHTTPHeaders", { headers: { [check.front_header]: check.front_identity } }, front);
+  await browser.send("Page.navigate", { url: `${check.front_url}/` }, front);
   await until(() => evaluate(`document.getElementById("connection").textContent.includes("harness-agent")`, front), "the front viewer's presence");
   await evaluate(`document.getElementById("drive-chat").click(), true`, front);
   await sleep(400);
@@ -290,16 +245,4 @@ try {
   const keptLast = await evaluate(kept);
   report(asked.length === 2 && /not sent/.test(asked[0]) && refusedPath === "/" && /c3-board-voice .*c3-upload:/.test(keptThen) && !/c3-board-voice|c3-upload|c3-drive-draft/.test(keptLast), "forget",
     `asked ${asked.length} times (${JSON.stringify(asked[0])}); after No: ${refusedPath}, keeps "${keptThen}"; after Yes: keeps "${keptLast}"`);
-
-  report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no page exceptions");
-} catch (error) {
-  report(false, "run", `${error.stack ?? error}\n  session read since start: ${JSON.stringify(inbounds().map((inbound) => inbound.text).slice(-6))}`);
-} finally {
-  await browser.close();
-  fs.rmSync(info, { force: true });
-  await new Promise((resolve) => { harness.once("exit", resolve); setTimeout(() => { harness.kill(); resolve(); }, 5000); });
-  fs.rmSync(work, { recursive: true, force: true });
-}
-const failed = results.filter((isPass) => !isPass).length;
-console.log(`${results.length - failed}/${results.length} passed`);
-process.exit(failed ? 1 : 0);
+});

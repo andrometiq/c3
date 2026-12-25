@@ -6,20 +6,13 @@
 // login link, draw a freeform selection, type the command, see the page change live and the narration).
 // Usage: check-magic-link.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import net from "node:net";
 import { spawn, execFileSync } from "node:child_process";
 import { Browser } from "./cdp.mjs";
-import { findChromium } from "./chromium.mjs";
+import { checkout, openPage, report, reportErrors, results, run, sleep, work } from "./harness.mjs";
 
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
-process.env.CHROMIUM = findChromium();
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-magic-link-check-"));
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const results = [];
-const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
 const freePort = () => new Promise((resolve) => { const server = net.createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
 
 const dirs = Object.fromEntries(["home", "config", "state", "cache", "bin", "project"].map((name) => [name, path.join(work, name)]));
@@ -36,7 +29,7 @@ const ownProcesses = () => fs.readdirSync("/proc").filter((name) => /^\d+$/.test
     return [{ pid: Number(name), name: fs.readFileSync(`/proc/${name}/comm`, "utf8").trim() }];
   } catch { return []; } // gone meanwhile
 });
-execFileSync("go", ["build", "-o", dirs.bin, "./cmd/c3-broker", "./cmd/c3-claude-adapter"], { cwd: checkout, stdio: "inherit", env: { ...process.env, GOFLAGS: "-buildvcs=false" } });
+execFileSync("go", ["build", "-o", dirs.bin, "./cmd/c3-broker", "./cmd/c3-claude-adapter"], { cwd: checkout, stdio: "inherit", timeout: 300000, env: { ...process.env, GOFLAGS: "-buildvcs=false" } });
 
 // The fake Telegram: getMe, empty getUpdates, and every send recorded.
 const sent = [];
@@ -76,7 +69,7 @@ fs.writeFileSync(path.join(dirs.config, "c3", "mappings.json"), JSON.stringify({
 }, null, 2), { mode: 0o600 });
 const env = { PATH: `${dirs.bin}:${process.env.PATH}`, HOME: dirs.home, XDG_CONFIG_HOME: dirs.config, XDG_STATE_HOME: dirs.state, XDG_CACHE_HOME: dirs.cache,
   XDG_RUNTIME_DIR: dirs.runtime, C3_TELEGRAM_API_URL: `http://127.0.0.1:${telegram.address().port}`, LANG: "C.UTF-8" };
-execFileSync(path.join(dirs.bin, "c3-broker"), ["validate"], { env, stdio: "inherit" });
+execFileSync(path.join(dirs.bin, "c3-broker"), ["validate"], { env, stdio: "inherit", timeout: 30000 });
 let broker = null;
 let adapter = null;
 let browser = null;
@@ -88,14 +81,12 @@ const stop = async (child) => {
   if (!await waitExit(child, 8000)) { child.kill("SIGKILL"); await waitExit(child, 2000); }
 };
 
-// Teardown, at the end and on a signal. The adapter goes first, by the end of its stdin and a wait for its exit: asked
+// Teardown, however the check ends. The adapter goes first, by the end of its stdin and a wait for its exit: asked
 // to stop by a signal, or left with its broker gone, it dials again and spawns a broker of its own. Then the broker.
 // Then whatever still runs with the test's HOME is found in /proc and stopped (never a pid read from a file, which may
 // be stale), and the check fails if anything is left, or if a c3-broker other than the script's own child ran: the
 // adapter spawned one (detached, setsid) and it won the broker's lock, so the race below is back.
-let tearingDown = null;
-const teardown = () => (tearingDown ??= (async () => {
-  await browser?.close().catch(() => {});
+const teardown = async () => {
   if (adapter && !hasExited(adapter)) {
     adapter.stdin.end();
     if (!await waitExit(adapter, 8000)) await stop(adapter);
@@ -111,20 +102,13 @@ const teardown = () => (tearingDown ??= (async () => {
   if (left.length) await sleep(500);
   const survivors = ownProcesses();
   report(survivors.length === 0 && strays.length === 0, "cleanup", `stopped by the /proc scan: ${JSON.stringify(stopped)}; left after it: ${JSON.stringify(survivors)}; a c3-broker other than the script's own child: ${JSON.stringify(strays)}`);
+  await browser?.close().catch(() => {}); // last: one cut off as it started may only now have its browser
   fs.rmSync(dirs.runtime, { recursive: true, force: true });
   if (results.some((isPass) => !isPass)) { // the broker's last words, before its directory goes
     const log = path.join(dirs.state, "c3", "broker.log");
     if (fs.existsSync(log)) console.log(fs.readFileSync(log, "utf8").trim().split("\n").slice(-20).join("\n"));
   }
-  fs.rmSync(work, { recursive: true, force: true });
-})());
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.once(signal, async () => {
-    report(false, "signal", `${signal} before the end: torn down early`);
-    await teardown();
-    process.exit(1);
-  });
-}
+};
 
 const pending = new Map();
 const notifications = [];
@@ -153,7 +137,7 @@ const tool = async (name, args) => {
 };
 const inboundTexts = () => notifications.filter((note) => note.method === "notifications/claude/channel").map((note) => note.params.content);
 
-try {
+await run(300, async () => {
   const brokerLog = fs.openSync(path.join(work, "broker.out"), "w");
   broker = spawn(path.join(dirs.bin, "c3-broker"), [], { env, stdio: ["ignore", brokerLog, brokerLog] });
   // The broker's socket before the adapter: an adapter whose first dial fails spawns a broker of its own, detached
@@ -204,34 +188,11 @@ section{margin:24px 72px;padding:16px;border:1px solid #d1d9e0;border-radius:10p
   const login = sent.map((entry) => String(entry.params.text ?? entry.params.raw ?? "")).join("\n").match(/https?:\/\/\S+/)?.[0];
   report(Boolean(login), "login", `login link delivered by the fake Telegram DM: ${Boolean(login)}`);
   browser = Browser.launch({ width: 390, height: 844 });
-  const session = await browser.newPage();
-  let frameSession = null;
-  const errors = [];
-  browser.onEvent(({ method, params, sessionId }) => {
-    if (method === "Runtime.exceptionThrown" && (sessionId === session || sessionId === frameSession)) errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-    if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe" && sessionId === session) {
-      frameSession = params.sessionId;
-      browser.send("Runtime.enable", {}, frameSession).catch(() => {});
-    }
-  });
-  const send = (method, params) => browser.send(method, params, session);
-  for (const domain of ["Page", "Runtime"]) await send(`${domain}.enable`);
-  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+  const { errors, send, evaluate, inFrame, until, shot } = await openPage(browser);
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  const evaluate = async (expression, sessionId = session) => {
-    const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-    return result.result.value;
-  };
-  const inFrame = (expression) => evaluate(expression, frameSession);
-  const until = async (check, what, ms = 15000) => {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) if (await Promise.resolve().then(check).catch(() => false)) return;
-    throw new Error(`timed out waiting for ${what}`);
-  };
   const mouse = (type, x, y, buttons = 0) => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? (buttons ? "left" : "none") : "left", buttons, clickCount: 1 });
   const center = (selector) => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
   const click = async (selector) => { const [x, y] = await center(selector); await mouse("mousePressed", x, y, 1); await mouse("mouseReleased", x, y); await sleep(200); };
-  const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await sleep(300); fs.writeFileSync(path.join(shots, name), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64")); } };
 
   await send("Page.navigate", { url: login });
   await sleep(1500);
@@ -284,12 +245,5 @@ section{margin:24px 72px;padding:16px;border:1px solid #d1d9e0;border-radius:10p
   await until(() => evaluate(`document.getElementById("narration-text").textContent === "I changed the title to greet the visitor."`), "the narration");
   await shot("e2e-2-changed.png");
   report(await inFrame("window.__boot") === boot, "live", `title changed in place, frame ${await inFrame("window.__boot") === boot ? "not reloaded" : "RELOADED"}; narration shown`);
-  report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors");
-} catch (error) {
-  report(false, "run", error.stack ?? String(error));
-} finally {
-  await teardown();
-}
-const failed = results.filter((isPass) => !isPass).length;
-console.log(failed ? `${failed} FAILED` : `all ${results.length} passed`);
-process.exit(failed ? 1 : 0);
+  reportErrors(errors);
+}, teardown);

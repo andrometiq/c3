@@ -12,14 +12,14 @@ blank. The fallback request never carries it.
 
 Stdlib only, no network: urllib.request.urlopen is replaced with a fake that
 records each request's payload and replays canned OpenRouter responses.
-
-Runnable as:  python3 test_gemini_safety_fallback.py   (or under pytest)
 """
 import importlib.util
 import io
 import json
 import os
-import sys
+import unittest
+
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
 
 PROVIDER_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -197,13 +197,7 @@ def test_http_error_says_why():
     print("PASS test_http_error_says_why")
 
 
+load_tests = own_home.function_tests(__name__)
+
 if __name__ == "__main__":
-    failed = 0
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-            except Exception as e:
-                failed += 1
-                print(f"FAIL {name}: {type(e).__name__}: {e}")
-    sys.exit(1 if failed else 0)
+    unittest.main()

@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
+
 PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 HANDLER_PATH = os.path.join(os.path.dirname(PKG_DIR), "tts-handler.py")
 

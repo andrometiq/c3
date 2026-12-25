@@ -2,6 +2,8 @@ import os
 import sys
 import unittest
 
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 

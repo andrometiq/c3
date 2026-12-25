@@ -8,15 +8,16 @@ HTTP 400 ("All keywords must be at most 50 characters") on every request.
 
 Stdlib only, no network: urllib.request.urlopen is replaced with a fake that
 captures the request body.
-
-Runnable as:  python3 test_scribe_keyterms.py   (or under pytest)
 """
 import importlib.util
 import io
 import json
 import os
 import re
+import unittest
 import urllib.request
+
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
 
 PROVIDER_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -94,8 +95,7 @@ def test_no_keyterms_field_without_vocabulary():
     assert _field_values(body, "model_id") == [mod.MODEL_ID]
 
 
+load_tests = own_home.function_tests(__name__)
+
 if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)
+    unittest.main()

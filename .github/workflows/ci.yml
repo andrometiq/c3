@@ -113,6 +113,40 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  # The runner brings its own browser; without one the checks fail. A failure is
+  # shown and doesn't fail the run, which a release needs green: take
+  # continue-on-error out once these have passed here for a while.
+  browser:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Tools the checks use
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+
+      - name: Restore the go job's cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-go-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-go-${{ hashFiles('go.sum') }}-
+
+      - name: Browser checks
+        timeout-minutes: 60 # not on the job: that would cancel it, which isn't a failure to continue on
+        run: ./scripts/ci.sh browser
+
   # A slow job whose files rarely change is skipped only when it already passed
   # on exactly these files. Only a pass saves the entry looked up here, so files
   # that never passed stay red on every later push. Files that passed once and

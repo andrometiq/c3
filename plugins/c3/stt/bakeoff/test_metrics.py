@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Tests for the bake-off scoring functions and the harness's pure logic.
 
-Run with:  python3 -m pytest plugins/c3/stt/bakeoff/test_metrics.py -q
 Hermetic — no network, no API keys, no audio, no ffprobe.
 """
+import math
 import os
+import pathlib
 import sys
+import tempfile
+import unittest
 
-import pytest
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -50,7 +53,7 @@ def test_wer_perfect_and_total():
 
 
 def test_wer_counts_one_substitution_in_four_words():
-    assert metrics.wer("run the kubectl command", "run the cube control command") == pytest.approx(0.5)
+    assert math.isclose(metrics.wer("run the kubectl command", "run the cube control command"), 0.5)
 
 
 def test_wer_is_none_without_a_reference():
@@ -84,7 +87,7 @@ def test_vocabulary_recall_against_a_reference():
     assert score["expected"] == 2          # tmux is not in the reference
     assert score["hits"] == 1              # kubectl survived
     assert score["missed_terms"] == ["Ed25519"]
-    assert score["recall"] == pytest.approx(0.5)
+    assert math.isclose(score["recall"], 0.5)
     assert score["confusions"] == 1        # "ED 25519" is a known-wrong spelling
     assert score["confused_terms"] == ["ED 25519"]
 
@@ -144,7 +147,7 @@ def test_pure_english_has_no_non_latin():
 # ── cost ─────────────────────────────────────────────────────────────────────
 
 def test_cost_scales_with_duration():
-    assert metrics.cost_usd(120, 0.0043) == pytest.approx(0.0086)
+    assert math.isclose(metrics.cost_usd(120, 0.0043), 0.0086)
 
 
 def test_cost_is_unknown_not_zero_when_price_or_duration_is_missing():
@@ -188,6 +191,14 @@ class _FakeProvider:
         return self._text
 
 
+def _with_folder(test):
+    def run():
+        with tempfile.TemporaryDirectory() as folder:
+            test(pathlib.Path(folder))
+    return run
+
+
+@_with_folder
 def test_transcribe_one_returns_text_and_applies_vocabulary(tmp_path):
     audio = tmp_path / "a.ogg"
     audio.write_bytes(b"\x00\x01")
@@ -198,6 +209,7 @@ def test_transcribe_one_returns_text_and_applies_vocabulary(tmp_path):
     assert mod.vocab_calls == 1
 
 
+@_with_folder
 def test_transcribe_one_reports_an_exception_instead_of_raising(tmp_path):
     audio = tmp_path / "a.ogg"
     audio.write_bytes(b"\x00")
@@ -206,6 +218,7 @@ def test_transcribe_one_reports_an_exception_instead_of_raising(tmp_path):
     assert text is None and "RuntimeError: boom" in error
 
 
+@_with_folder
 def test_transcribe_one_treats_empty_output_as_an_error(tmp_path):
     audio = tmp_path / "a.ogg"
     audio.write_bytes(b"\x00")
@@ -214,12 +227,14 @@ def test_transcribe_one_treats_empty_output_as_an_error(tmp_path):
     assert text is None and error == "empty result"
 
 
+@_with_folder
 def test_transcribe_one_survives_unreadable_audio(tmp_path):
     text, _, error = run_bakeoff.transcribe_one(
         _FakeProvider(text="x"), str(tmp_path / "missing.ogg"), {"terms": []})
     assert text is None and "cannot read audio" in error
 
 
+@_with_folder
 def test_find_audio_picks_audio_only_and_honours_limit(tmp_path):
     for name in ("b.ogg", "a.oga", "notes.txt", "c.mp3"):
         (tmp_path / name).write_bytes(b"x")
@@ -228,10 +243,12 @@ def test_find_audio_picks_audio_only_and_honours_limit(tmp_path):
     assert len(run_bakeoff.find_audio(str(tmp_path), limit=2)) == 2
 
 
+@_with_folder
 def test_find_audio_on_a_missing_directory_returns_empty(tmp_path):
     assert run_bakeoff.find_audio(str(tmp_path / "nope")) == []
 
 
+@_with_folder
 def test_find_reference_prefers_refs_dir_then_sidecars(tmp_path):
     audio_dir, refs_dir = tmp_path / "audio", tmp_path / "refs"
     audio_dir.mkdir(), refs_dir.mkdir()
@@ -250,6 +267,7 @@ def test_find_reference_prefers_refs_dir_then_sidecars(tmp_path):
     assert run_bakeoff.find_reference(str(audio), str(refs_dir)) == "from refs dir"
 
 
+@_with_folder
 def test_find_reference_ignores_an_empty_file(tmp_path):
     audio = tmp_path / "note.ogg"
     audio.write_bytes(b"x")
@@ -270,11 +288,11 @@ def test_summarize_aggregates_and_keeps_unknowns_unknown():
     ]
     (s,) = run_bakeoff.summarize(results, [("p", _FakeProvider())])
     assert (s["files"], s["ok"], s["errors"]) == (2, 1, 1)
-    assert s["wer"] == pytest.approx(0.2)          # the failed file isn't averaged in
-    assert s["vocab_recall"] == pytest.approx(0.75)
+    assert math.isclose(s["wer"], 0.2)          # the failed file isn't averaged in
+    assert math.isclose(s["vocab_recall"], 0.75)
     assert s["confusions"] == 1 and s["non_latin"] == 2 and s["lang_tags"] == 1
     assert s["cost_per_minute"] == 0.01
-    assert s["total_cost"] == pytest.approx(0.02)
+    assert math.isclose(s["total_cost"], 0.02)
 
 
 def test_summarize_reports_none_when_nothing_scored():
@@ -331,3 +349,9 @@ def test_select_providers_reports_every_installed_provider():
     for expected in ("gemini-3-flash-openrouter", "soniox-stt-async-v5",
                      "elevenlabs-scribe-v2", "sarvam-saaras-v3"):
         assert expected in names
+
+
+load_tests = own_home.function_tests(__name__)
+
+if __name__ == "__main__":
+    unittest.main()

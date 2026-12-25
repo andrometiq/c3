@@ -7,9 +7,6 @@ contract exactly (a wrong URL or field name silently breaks long-voice STT).
 
 We monkeypatch urllib.request.urlopen to a fake that records every request
 and replays canned Sarvam responses, then assert the full call sequence.
-
-Run with: python3 -m unittest plugins/c3/stt/test_sarvam_batch.py
-(from the repo root).
 """
 import importlib.util
 import json
@@ -17,6 +14,8 @@ import os
 import tempfile
 import unittest
 import urllib.request
+
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROVIDER_PATH = os.path.join(

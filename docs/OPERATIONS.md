@@ -120,7 +120,8 @@ prefer lists. A reaction on a message (C3's own `react` included) makes Telegram
 ## Before a push
 
 - `make ci` green: the hook alone doesn't cross-build the release targets. After a change to
-  `scripts/live-matrix/` or `cmd/c3-claude-adapter/testdata/`, `scripts/ci.sh python` too.
+  `scripts/live-matrix/` or `cmd/c3-claude-adapter/testdata/`, `scripts/ci.sh python` too; after
+  one under `internal/channel/web/`, `scripts/ci.sh browser`.
 - After a change to `cmd/c3-codex-adapter`, or a new Codex release: `C3_LIVE_CODEX=1 go test -count=1 -run TestInstalledCodex
   ./cmd/c3-codex-adapter`. It runs the installed Codex in a scratch home with a stand-in model, no account.
 - A secrets scan over the push (for example `gitleaks git --log-opts=origin/master..HEAD`).

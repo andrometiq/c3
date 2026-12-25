@@ -105,9 +105,7 @@ tree if you want to archive a run.
 
 ## Tests
 
-```bash
-python3 -m pytest test_metrics.py -q
-```
+`scripts/ci.sh test` runs them; `plugins/c3/own_home.py` says how to run one file.
 
 Hermetic: no network, no keys, no audio. Covers the scoring functions
 (WER/CER, vocabulary scoring, code-switch reporting, cost) and the harness's

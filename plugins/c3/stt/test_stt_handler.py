@@ -1,8 +1,5 @@
 """Regression tests for stt-handler.py.
 
-Run with: python3 -m unittest plugins.c3.stt.test_stt_handler -v
-(from the repo root).
-
 2026-06-30: the Telegram transcript "readback" echo moved OUT of this handler
 and INTO the Go broker/channel (internal/channel/telegram/readback.go +
 internal/broker/worker.go). The handler now does ONLY download + whisper +
@@ -18,19 +15,10 @@ import tempfile
 import threading
 import unittest
 
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 HANDLER_PATH = os.path.join(HERE, "stt-handler.py")
-
-# The handler opens its log and inbox when it loads: no test may touch the user's
-# own, nor read their keys.
-_OWN_DIR = tempfile.mkdtemp(prefix="c3-stt-own-")
-os.environ["STT_LOG_FILE"] = os.path.join(_OWN_DIR, "stt.log")
-os.environ["STT_INBOX_DIR"] = os.path.join(_OWN_DIR, "inbox")
-os.environ["STT_ENV_FILE"] = os.path.join(_OWN_DIR, "stt.env")
-
-
-def tearDownModule():
-    shutil.rmtree(_OWN_DIR, ignore_errors=True)
 
 
 def load_handler():

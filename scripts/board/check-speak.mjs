@@ -8,72 +8,24 @@
 // Usage: check-speak.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { spawn, execFileSync } from "node:child_process";
-import { Browser } from "./cdp.mjs";
-import { findChromium } from "./chromium.mjs";
-
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-speak-check-"));
-const results = [];
-const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
+import { execFileSync } from "node:child_process";
+import { report, runInBrowser, sleep, work } from "./harness.mjs";
 
 const tone = path.join(work, "tone.mp3");
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2.5", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "32k", tone]);
-const info = path.join(work, "harness.json");
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
-  cwd: checkout, stdio: "ignore", env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "240", C3_BOARD_HARNESS_SPEECH: tone },
-});
-for (let waited = 0; !fs.existsSync(info); waited += 200) {
-  if (waited > 120000) throw new Error("the harness did not start");
-  await sleep(200);
-}
-const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
-
-const wrapper = path.join(work, "chromium");
-fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(findChromium())} --autoplay-policy=document-user-activation-required --use-fake-device-for-media-stream --use-fake-ui-for-media-stream "$@"\n`, { mode: 0o755 });
-process.env.CHROMIUM = wrapper;
-const browser = Browser.launch({ width: 390, height: 844 });
-const errors = [];
-try {
-  const session = await browser.newPage();
-  let frameSession = null;
-  browser.onEvent(({ method, params, sessionId }) => {
-    if (sessionId !== session && sessionId !== frameSession) return;
-    if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-    if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") {
-      frameSession = params.sessionId;
-      browser.send("Runtime.enable", {}, frameSession).catch(() => {});
-    }
-  });
-  const send = (method, params) => browser.send(method, params, session);
-  for (const domain of ["Page", "Runtime", "Network"]) await send(`${domain}.enable`);
-  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+await runInBrowser({ seconds: 300, settings: { SPEECH: tone },
+  flags: ["--autoplay-policy=document-user-activation-required", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] }, async (check) => {
+  const { boards, control, browser, session, send, inShell, inFrame, until, center, log, shot } = check;
   // window.__micDelayMs holds the mic's opening back, as a phone's permission prompt does.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const media = navigator.mediaDevices; if (!media) return; const open = media.getUserMedia.bind(media);
     media.getUserMedia = (constraints) => new Promise((resolve) => setTimeout(resolve, window.__micDelayMs ?? 0)).then(() => open(constraints)); })();` });
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await send("Network.setCookie", { ...cookies[0], url });
 
-  async function evaluate(expression, sessionId = session) {
-    const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
-    return result.result.value;
-  }
-  const inShell = (expression) => evaluate(expression);
-  const inFrame = (expression) => evaluate(expression, frameSession);
-  async function until(check, what, ms = 10000) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await check().catch(() => false)) return true;
-    throw new Error(`timed out waiting for ${what}`);
-  }
   async function click({ x, y }) {
     for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
     await sleep(100);
   }
-  const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); fs.writeFileSync(path.join(shots, name), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64")); } };
-  const center = (selector) => inShell(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
   const frameTop = () => inShell(`(() => { const r = document.getElementById("page").getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
   /** A spot in the frame, in the shell's coordinates. */
   async function inFrameAt(expression) {
@@ -86,7 +38,6 @@ try {
   // The button's state, as the glyph it once showed (CSS draws a triangle, a spinner or two bars).
   const playLabel = (id) => inShell(`({ "Play spoken reply": "▶", "Preparing spoken reply": "…", "Stop spoken reply": "⏸" })[${playButton(id)}?.ariaLabel] ?? null`);
   const shellAt = (expression) => inShell(`(() => { const r = (${expression}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
-  const log = () => inShell(`fetch(location.pathname + "/state").then((r) => r.json()).then((s) => s.log)`);
   const speeches = () => inFrame("window.__speech");
   const statesOf = async (id) => (await speeches()).filter((event) => event.id === id).map((event) => event.state + (event.error ? `:${event.error}` : ""));
   const player = () => inShell(`(() => { const p = document.getElementById("player"); return { paused: p.paused, src: p.currentSrc.replace(location.origin, ""), time: p.currentTime }; })()`);
@@ -106,7 +57,7 @@ try {
   await send("Page.navigate", { url: boards.plan });
   await until(() => inShell("document.readyState === 'complete'"), "the shell");
   await inShell(`localStorage.setItem("c3.board.readAloud", "on"), true`);
-  frameSession = null;
+  check.frame = null;
   await send("Page.reload", {});
   await until(() => inFrame("Boolean(window.c3) && document.querySelector('[data-c3-part]') !== null"), "the page in its frame");
   await inFrame("window.__speech = [], c3.on('speech', (event) => window.__speech.push(event)), true");
@@ -280,7 +231,7 @@ try {
 
   // A fresh load (no tap yet) with the setting on. The page's own c3.speak is blocked first: the page hears it, the owner
   // isn't told. A new reply C3 reads aloud then is blocked too, and that the owner is told.
-  frameSession = null;
+  check.frame = null;
   await send("Page.reload", {});
   await until(() => inFrame("Boolean(window.c3) && document.querySelector('[data-c3-part]') !== null"), "the page after a reload");
   await inFrame("window.__speech = [], c3.on('speech', (event) => window.__speech.push(event)), true");
@@ -297,7 +248,7 @@ try {
 
   // A fresh load (no tap yet) with the setting on: the reply waits for a tap, and a tap on the circle, the shell's own
   // control (what a phone that ignores a tap in the frame needs), plays it.
-  frameSession = null;
+  check.frame = null;
   await send("Page.reload", {});
   await until(() => inFrame("Boolean(window.c3) && document.querySelector('[data-c3-part]') !== null"), "the page after a reload");
   await inFrame("window.__speech = [], c3.on('speech', (event) => window.__speech.push(event)), true");
@@ -340,15 +291,4 @@ try {
   const quoteAfter = await quoteOver();
   report(ownerLine > 0 && Boolean(quoteBefore) && quoteBefore !== "Edited first line." && quoteAfter === "Edited first line.", "quote",
     `the owner's line ${ownerLine} quotes reply ${quotedReply.answer}: "${quoteBefore}"; the agent edits it -> "${quoteAfter}"`);
-  report(errors.length === 0, "errors", `${errors.length} errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
-} catch (error) {
-  report(false, "run", error.message);
-} finally {
-  await browser.close();
-  fs.rmSync(info, { force: true });
-  harness.kill();
-  fs.rmSync(work, { recursive: true, force: true });
-}
-const failed = results.filter((isPass) => !isPass).length;
-console.log(failed ? `${failed} check(s) failed` : `${results.length} checks passed`);
-process.exit(failed ? 1 : 0);
+});

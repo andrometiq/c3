@@ -15,17 +15,9 @@
 // Usage: check-voice.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { spawn, execFileSync } from "node:child_process";
-import { Browser } from "./cdp.mjs";
-import { findChromium } from "./chromium.mjs";
-
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-voice-check-"));
-const results = [];
-const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
+import { execFileSync } from "node:child_process";
+import { checkout, report, runInBrowser, sleep, work } from "./harness.mjs";
 
 // Assets: the checkout's own, with a short part length.
 const web = path.join(checkout, "internal/channel/web");
@@ -38,22 +30,8 @@ fs.writeFileSync(path.join(assets, "board.js"), shellSource.replace("segmentMs: 
 
 const tone = path.join(work, "tone.mp3");
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "32k", tone]);
-const info = path.join(work, "harness.json");
-const inboundsPath = path.join(work, "inbounds.jsonl");
 const downloadsDir = path.join(work, "downloads");
 fs.mkdirSync(downloadsDir);
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
-  cwd: checkout, stdio: "ignore",
-  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "360", C3_BOARD_HARNESS_ASSETS: assets, C3_BOARD_HARNESS_SPEECH: tone, C3_BOARD_HARNESS_INBOUNDS: inboundsPath },
-});
-const receivedInbounds = () => (fs.existsSync(inboundsPath) ? fs.readFileSync(inboundsPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
-for (let waited = 0; !fs.existsSync(info); waited += 200) {
-  if (waited > 120000) throw new Error("the harness did not start");
-  await sleep(200);
-}
-const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
-
-const wrapper = path.join(work, "chromium");
 // The fake mic plays this file on a loop from each capture's start: 0.4 s of nothing at all, as a mic sends while it warms
 // up, then faint room noise with 1 s of loud speech-like sound in it (a voiced tone with syllable-rate swells, from 1.5 s),
 // so the wave and the ring can be checked without anyone talking.
@@ -62,23 +40,9 @@ execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
   "aevalsrc=exprs='if(lt(t,0.4),0,0.012*(random(0)-0.5)+if(between(t,1.5,2.5),(0.45*sin(2*PI*180*t)+0.15*sin(2*PI*540*t))*(0.6+0.4*sin(2*PI*4*t)),0))':s=48000:d=4",
   "-ac", "1", "-c:a", "pcm_s16le", speech]);
 // --disable-audio-output: sound goes to a stand-in that takes 16 streams, so a check can use them all up.
-fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(findChromium())} --disable-audio-output --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture=${speech} "$@"\n`, { mode: 0o755 });
-process.env.CHROMIUM = wrapper;
-const browser = Browser.launch({ width: 390, height: 844 });
-const errors = [];
-try {
-  const session = await browser.newPage();
-  let frameSession = null;
-  browser.onEvent(({ method, params, sessionId }) => {
-    if (sessionId !== session && sessionId !== frameSession) return;
-    if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-    if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") {
-      frameSession = params.sessionId;
-      browser.send("Runtime.enable", {}, frameSession).catch(() => {});
-    }
-  });
-  const send = (method, params) => browser.send(method, params, session);
-  for (const domain of ["Page", "Runtime", "Network"]) await send(`${domain}.enable`);
+await runInBrowser({ seconds: 720, settings: { ASSETS: assets, SPEECH: tone },
+  flags: ["--disable-audio-output", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${speech}`] }, async (check) => {
+  const { url, boards, control, browser, session, send, inShell, inFrame, until, center, log, received, shot } = check;
   await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadsDir }).catch(() => {});
   // Keep what the shell opens to hear the owner: each AudioContext, mic track and track reader, so a check can see what is
   // left open. __readDelayMs holds a reader's first read back.
@@ -96,29 +60,15 @@ try {
         reader.read = () => held.then(read).then((result) => { if (!result.done) entry.reads += 1; return result; });
         return reader; };
       return stream; } }; })()` });
-  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await send("Network.setCookie", { ...cookies[0], url });
   // Narration is on by default; this check plays replies only from their play buttons, so it starts with it off.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.setItem("c3.board.readAloud", "off"); } catch { /* the sandboxed frame */ }` });
   await send("Page.navigate", { url: boards.plan });
 
-  async function evaluate(expression, sessionId = session) {
-    const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
-    return result.result.value;
-  }
-  const inShell = (expression) => evaluate(expression);
-  const inFrame = (expression) => evaluate(expression, frameSession);
-  async function until(check, what, ms = 10000) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await check().catch(() => false)) return true;
-    throw new Error(`timed out waiting for ${what}`);
-  }
   async function click({ x, y }) {
     for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
     await sleep(100);
   }
-  const center = (selector) => inShell(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
   const frameTop = () => inShell(`(() => { const r = document.getElementById("page").getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
   /** The middle of an element in the frame, in the shell's coordinates. */
   async function inFrameAt(selector) {
@@ -141,8 +91,6 @@ try {
   /** Mic tracks and track readers still open, and how many readers there have been. */
   const listening = () => inShell(`({ mics: __mics.filter((track) => track.readyState === "live").length, readers: __readers.filter((reader) => reader.isOpen).length, made: __readers.length })`);
   const isRecording = async () => { const now = await ui(); return now.pressed === "true" && /^\d+:\d\d$/.test(now.clock); };
-  const log = () => inShell(`fetch(location.pathname + "/state").then((r) => r.json()).then((s) => s.log)`);
-  const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await sleep(250); fs.writeFileSync(path.join(shots, name), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64")); } };
   const isInside = (inner, outer) => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
   const isApart = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
   const round = (box) => box && Object.fromEntries(Object.entries(box).map(([key, value]) => [key, typeof value === "number" ? Math.round(value) : value]));
@@ -1261,7 +1209,7 @@ try {
       browser.send("Fetch.continueRequest", { requestId: params.requestId }, session).catch(() => {});
     });
     await send("Fetch.enable", { patterns: [{ urlPattern: "*/board/plan/act", requestStage: "Request" }] });
-    const inboundsBefore = receivedInbounds().length;
+    const inboundsBefore = received().length;
     const voicesBefore = (await voiceActs()).length;
     await settled();
     await click(await center("#chat-mic"));
@@ -1284,7 +1232,7 @@ try {
     await sleep(250);
     stopFault();
     await send("Fetch.disable");
-    const newInbounds = receivedInbounds().slice(inboundsBefore).filter((entry) => entry.Text.includes("Voice note:"));
+    const newInbounds = received().slice(inboundsBefore).filter((entry) => entry.Text.includes("Voice note:"));
     const ok = rowState.resend && rowState.download
       && !rowState.text.includes("C3 refused it")
       && rowState.text.toLowerCase().includes(tc.wantReason)
@@ -1324,7 +1272,7 @@ try {
     stopReloadFault();
     await send("Fetch.disable");
 
-    const inboundsBeforeReload = receivedInbounds().length;
+    const inboundsBeforeReload = received().length;
     const voicesBeforeReload = (await voiceActs()).length;
     await inShell("window.__beforeReload = true");
     await send("Page.addScriptToEvaluateOnNewDocument", { source: "delete window.MediaStreamTrackProcessor" }); // for "noreader" below
@@ -1341,7 +1289,7 @@ try {
     await until(async () => (await voiceActs()).length === voicesBeforeReload + 1, "post-reload resent voice act", 10000);
     await until(() => inShell(`!document.querySelector(".voice-resend") && document.getElementById("unsent").hidden`), "unsent cleared after post-reload Resend", 8000);
     await sleep(250);
-    const reloadInbounds = receivedInbounds().slice(inboundsBeforeReload).filter((entry) => entry.Text.includes("Voice note:"));
+    const reloadInbounds = received().slice(inboundsBeforeReload).filter((entry) => entry.Text.includes("Voice note:"));
     report(Boolean(reloadDl) && reloadInbounds.length === 1, "reloaddb",
       `tab reload with unsent voice note -> restored in panel & thread, downloaded ${reloadDl}, resent once (${reloadInbounds.length} session inbound)`);
   }
@@ -1478,15 +1426,4 @@ try {
   const wholeParts = closedParts.slice(1).map((_, index) => `${index + 1}+`); // two, when a busy machine taps late
   report(wholeParts.length > 0 && describe(closedParts) === [...wholeParts, `${closedParts.length} cancelled`].join(", ") && closed.notice === "The board is read-only now: the recording stopped." && !closed.mic && !closed.recorder && closed.placeholder === "This board is read-only.", "readonly",
     `a part out, then Make read-only -> voice acts ${describe(closedParts)} before it closed; notice "${closed.notice}", mic ${closed.mic ? "shown" : "gone"}, box "${closed.placeholder}"`);
-  report(errors.length === 0, "errors", `${errors.length} errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
-} catch (error) {
-  report(false, "run", error.message);
-} finally {
-  await browser.close();
-  fs.rmSync(info, { force: true });
-  harness.kill();
-  fs.rmSync(work, { recursive: true, force: true });
-}
-const failed = results.filter((isPass) => !isPass).length;
-console.log(failed ? `${failed} check(s) failed` : `${results.length} checks passed`);
-process.exit(failed ? 1 : 0);
+});

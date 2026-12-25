@@ -2,13 +2,14 @@
 """Tests for the ordered provider chain: where the order comes from, when a
 provider is skipped, and how fallback behaves.
 
-Run with:  python3 -m pytest plugins/c3/stt/stt-pkg/test_chain_config.py -q
 Hermetic — no network, no API keys, no audio. Providers are fakes.
 """
 import os
 import sys
+import unittest
+from unittest import mock
 
-import pytest
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -16,10 +17,8 @@ sys.path.insert(0, HERE)
 import stt  # noqa: E402  — main() is __main__-guarded, so importing is inert
 
 
-@pytest.fixture(autouse=True)
-def _clear_chain_env(monkeypatch):
-    """Every test starts with no $C3_STT_CHAIN, whatever the shell had."""
-    monkeypatch.delenv("C3_STT_CHAIN", raising=False)
+def _env_chain(value):
+    return mock.patch.dict(os.environ, C3_STT_CHAIN=value)
 
 
 # ── where the order is configured ────────────────────────────────────────────
@@ -39,18 +38,18 @@ def test_default_chain_is_the_survey_order_top_three_then_the_incumbent():
     ]
 
 
-def test_env_overrides_the_default(monkeypatch):
-    monkeypatch.setenv("C3_STT_CHAIN", "elevenlabs-scribe-v2,sarvam-saaras-v3")
+@_env_chain("elevenlabs-scribe-v2,sarvam-saaras-v3")
+def test_env_overrides_the_default():
     assert stt._resolve_chain() == ["elevenlabs-scribe-v2", "sarvam-saaras-v3"]
 
 
-def test_cli_overrides_the_env(monkeypatch):
-    monkeypatch.setenv("C3_STT_CHAIN", "sarvam-saaras-v3")
+@_env_chain("sarvam-saaras-v3")
+def test_cli_overrides_the_env():
     assert stt._resolve_chain("soniox-stt-async-v5") == ["soniox-stt-async-v5"]
 
 
-def test_blank_values_fall_through_to_the_next_source(monkeypatch):
-    monkeypatch.setenv("C3_STT_CHAIN", "   ")
+@_env_chain("   ")
+def test_blank_values_fall_through_to_the_next_source():
     assert stt._resolve_chain("") == stt.DEFAULT_CHAIN.split(",")
 
 
@@ -230,3 +229,9 @@ def test_every_shipped_provider_satisfies_the_contract():
         hook = getattr(mod, "available", None)
         if hook is not None:
             assert isinstance(hook(), str), f"{name}.available() must return a string"
+
+
+load_tests = own_home.function_tests(__name__)
+
+if __name__ == "__main__":
+    unittest.main()

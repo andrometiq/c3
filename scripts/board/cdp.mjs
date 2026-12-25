@@ -20,18 +20,18 @@ export class Browser {
   #exitError = null;
 
   /** Starts headless Chromium with a fresh profile. */
-  static launch({ width, height }) {
-    return new Browser({ width, height });
+  static launch(options) {
+    return new Browser(options);
   }
 
-  constructor({ width, height }) {
-    this.#profile = fs.mkdtempSync(path.join(os.tmpdir(), "mindmeld-animation-chromium-"));
+  constructor({ width, height, flags = [] }) {
+    this.#profile = fs.mkdtempSync(path.join(os.tmpdir(), "c3-check-chromium-"));
     const args = [
       "--headless=new", "--remote-debugging-pipe", "--no-sandbox", "--disable-gpu", "--disable-crash-reporter",
       "--disable-breakpad", "--disable-dev-shm-usage", "--hide-scrollbars", "--mute-audio", "--no-first-run",
       "--no-default-browser-check", "--disable-extensions", "--disable-background-timer-throttling",
       "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
-      `--window-size=${width},${height}`, "--force-device-scale-factor=1", `--user-data-dir=${this.#profile}`,
+      `--window-size=${width},${height}`, "--force-device-scale-factor=1", `--user-data-dir=${this.#profile}`, ...flags,
     ];
     this.#child = spawn(findChromium(), args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
     this.#child.stderr.setEncoding("utf8");
@@ -41,14 +41,13 @@ export class Browser {
     });
     this.#child.stdio[4].on("data", (chunk) => this.#receive(chunk));
     this.#child.stdio[3].on("error", () => {}); // a dead browser surfaces through the exit handler
-    this.#child.on("exit", (code, signal) => {
-      this.#exitError = new Error(`Chromium exited (${signal ?? `code ${code}`}): ${this.#stderr.slice(-5).join(" | ")}`);
+    const end = (reason) => {
+      this.#exitError = new Error(reason);
       for (const { reject } of this.#pending.values()) reject(this.#exitError);
       this.#pending.clear();
-    });
-    this.#child.on("error", (error) => {
-      this.#exitError = new Error(`cannot start Chromium: ${error.message}`);
-    });
+    };
+    this.#child.on("exit", (code, signal) => end(`Chromium exited (${signal ?? `code ${code}`}): ${this.#stderr.slice(-5).join(" | ")}`));
+    this.#child.on("error", (error) => end(`cannot start Chromium: ${error.message}`));
   }
 
   #receive(chunk) {
@@ -115,6 +114,6 @@ export class Browser {
       await exited;
       clearTimeout(timer);
     }
-    fs.rmSync(this.#profile, { recursive: true, force: true });
+    fs.rmSync(this.#profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }

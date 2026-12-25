@@ -7,19 +7,9 @@
 // Usage: check-samples.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { Browser } from "./cdp.mjs";
+import { checkout, report, runInBrowser, sleep, work } from "./harness.mjs";
 
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-samples-check-"));
-const results = [];
-function report(isPass, name, detail) {
-  results.push(isPass);
-  console.log(`${isPass ? "PASS" : "FAIL"} ${name}: ${detail}`);
-}
 const PHONE = { width: 390, height: 844 }, WIDE = { width: 1280, height: 800 };
 const samplePath = (name) => path.resolve(checkout, "plugins/c3/skills/board/samples", `${name}.html`);
 const pages = { options: fs.readFileSync(samplePath("options"), "utf8"), screens: fs.readFileSync(samplePath("screens"), "utf8") };
@@ -38,19 +28,8 @@ for (const [name, page] of Object.entries(pages)) {
   report(!broken.length, `${name}-rules`, broken.length ? `has ${broken.join(", ")}` : `${addresses.length} parts, nothing the frame refuses`);
 }
 
-const info = path.join(work, "harness.json");
-const inbounds = path.join(work, "inbounds.jsonl");
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
-  cwd: checkout, stdio: "ignore",
-  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "300", C3_BOARD_HARNESS_PAGE: samplePath("options"), C3_BOARD_HARNESS_INBOUNDS: inbounds },
-});
-let browser = null;
-try {
-  for (let waited = 0; !fs.existsSync(info); waited += 200) {
-    if (waited > 240000 || harness.exitCode !== null) throw new Error("the harness did not start");
-    await sleep(200);
-  }
-  const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
+await runInBrowser({ seconds: 420, settings: { PAGE: samplePath("options") } }, async (check) => {
+  const { boards, control, session, send, inShell, inFrame, until, log, received, shot } = check;
   /** The agent sends text as the board's next page. */
   const publish = (board, name, text) => {
     const file = path.join(work, `${name}.html`);
@@ -58,34 +37,8 @@ try {
     fs.writeFileSync(`${control}.new`, `page ${board} ${file}\n`);
     fs.renameSync(`${control}.new`, control);
   };
-  browser = Browser.launch(PHONE);
-  const session = await browser.newPage();
-  const errors = [];
-  let frameSession = null;
-  browser.onEvent(({ method, params, sessionId }) => {
-    if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-    if (method === "Target.attachedToTarget" && sessionId === session && params.targetInfo.type === "iframe") {
-      frameSession = params.sessionId;
-      browser.send("Runtime.enable", {}, frameSession).catch(() => {});
-    }
-  });
-  const send = (method, params, target = session) => browser.send(method, params, target);
-  for (const domain of ["Page", "Runtime", "Network"]) await send(`${domain}.enable`);
-  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
-  await send("Network.setCookie", { ...cookies[0], url });
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.setItem("c3.board.readAloud", "off"); } catch { /* the sandboxed frame */ }` });
 
-  async function evaluate(expression, target) {
-    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, target);
-    if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
-    return result.result.value;
-  }
-  const inShell = (expression) => evaluate(expression, session);
-  const inFrame = (expression) => evaluate(expression, frameSession);
-  async function until(check, what, ms = 10000) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await Promise.resolve().then(check).catch(() => false)) return;
-    throw new Error(`timed out waiting for ${what}`);
-  }
   const isWithin = async (check, ms) => until(check, "", ms).then(() => true, () => false);
   const boxIn = (where, selector) => where(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
   const middle = ({ x, y, width, height }) => [x + width / 2, y + height / 2];
@@ -110,18 +63,12 @@ try {
   const isChatOpen = () => inShell(`!document.getElementById("chat").hidden`);
   const chatTitle = () => inShell(`document.getElementById("chat-title").textContent`);
   const closeChat = async () => { await inFrame("c3.chat(null).then(() => true, () => true)"); await until(async () => !(await isChatOpen()), "the chat to shut"); await sleep(300); };
-  const log = () => inShell(`fetch(location.pathname + "/state").then((r) => r.json()).then((state) => state.log)`);
-  const linesReceived = () => (fs.existsSync(inbounds) ? fs.readFileSync(inbounds, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line).Text) : []);
-  const shot = async (name) => {
-    if (!shots) return;
-    fs.mkdirSync(shots, { recursive: true });
-    fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
-  };
+  const linesReceived = () => received().map((line) => line.Text);
   const setLook = async (size, scheme) => {
     const isPhone = size.width === PHONE.width;
     await send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: isPhone ? 2 : 1, mobile: isPhone });
     await send("Emulation.setTouchEmulationEnabled", { enabled: isPhone, maxTouchPoints: 5 });
-    for (const target of [session, frameSession].filter(Boolean)) await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] }, target);
+    for (const target of [session, check.frame].filter(Boolean)) await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] }, target);
     await sleep(300);
   };
   const open = async (board, title) => {
@@ -179,7 +126,7 @@ try {
     for (const [size, sizeName] of [[WIDE, "wide"], [PHONE, "phone"]]) for (const scheme of ["dark", "light"]) {
       await setLook(size, scheme);
       wrong.push(...(await inFrame(LOOK)).map((line) => `${sizeName} ${scheme}: ${line}`));
-      await shot(`${name}-${sizeName}-${scheme}`);
+      await shot(`${name}-${sizeName}-${scheme}.png`);
     }
     report(!wrong.length, `${name}-look`, wrong.length ? wrong.join("; ") : "readable, tappable and plain at 390 and 1280 px, light and dark");
   };
@@ -201,7 +148,7 @@ try {
     `B took A's place: ${before.shown} -> ${after.shown}, scroll ${before.scroll} -> ${after.scroll}, chat open ${await isChatOpen()}`);
 
   await setLook(PHONE, "light");
-  await shot("options-b");
+  await shot("options-b.png");
 
   const optionSheet = await openUnread("option:c");
   const title = await boxIn(inFrame, `[data-c3-part="option:c"] h2`);
@@ -221,7 +168,7 @@ try {
   await tap(await frameSpot(`button[data-choose]`));
   await until(isChatOpen, "the question");
   await sleep(800); // past the sheet's settle time
-  await shot("options-choose");
+  await shot("options-choose.png");
   const answers = await inShell(`[...document.querySelectorAll("#chat-choices button")].map((button) => button.textContent)`);
   await press("#chat-choices button:nth-child(2)");
   await until(() => linesReceived().some((line) => line.includes("Keep B")), "the choice to reach the session");
@@ -299,7 +246,7 @@ try {
   const day = await boxIn(inFrame, `[data-c3-part="screen:day"]`);
   report(day.x >= 0 && day.x + day.width <= PHONE.width && await inFrame(`document.querySelector(".if-full").checkVisibility() && !document.querySelector(".if-free").checkVisibility()`), "state",
     `the demo control -> screen 2 comes into view (x ${Math.round(day.x)}) with nothing free`);
-  await shot("screens-state");
+  await shot("screens-state.png");
   await tap(await frameSpot("#free"));
 
   await tap(await frameSpot("#map"));
@@ -310,7 +257,7 @@ try {
   for (const [size, sizeName] of [[WIDE, "wide"], [PHONE, "phone"]]) {
     await setLook(size, "dark");
     await inFrame(`document.getElementById("all").click(), true`);
-    await shot(`screens-map-${sizeName}`);
+    await shot(`screens-map-${sizeName}.png`);
   }
   await setLook(PHONE, "light");
   report(fitted.isAll && fitted.title >= 13 && stage.height < PHONE.height * 0.7, "map", `opens with all four screens in view, titles ${fitted.title.toFixed(1)}px, ${Math.round(stage.height)}px of ${PHONE.height} high`);
@@ -346,7 +293,7 @@ try {
   const mapSheet = await openUnread("screen:booked");
   const booked = await boxIn(inFrame, `[data-c3-part="screen:booked"]`);
   const canvas = await boxIn(inFrame, ".stage");
-  await shot("screens-map-reveal");
+  await shot("screens-map-reveal.png");
   report(booked.y >= Math.max(0, canvas.y) && booked.y + booked.height <= mapSheet && booked.x >= 0 && booked.x + booked.width <= PHONE.width, "mapreveal",
     `the owner opened an unread reply on screen 4 -> it lies from ${Math.round(booked.y)} to ${Math.round(booked.y + booked.height)}, the sheet from ${Math.round(mapSheet)}`);
   await closeChat();
@@ -384,16 +331,4 @@ try {
   await swipe([[330, first.y + 200]], [[250, first.y + 200]], [[150, first.y + 200]], [[60, first.y + 200]]);
   await sleep(700);
   report((await boxIn(inFrame, `[data-c3-part="screen:problem"]`)).x < first.x - 100 && await zoomNow() === 1 && !(await isChatOpen()), "swipe", `one by one again, a swipe moves screen 1 from x ${Math.round(first.x)} to ${Math.round((await boxIn(inFrame, `[data-c3-part="screen:problem"]`)).x)}`);
-
-  report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the samples");
-} catch (error) {
-  report(false, "run", error.stack ?? String(error));
-} finally {
-  await browser?.close();
-  fs.rmSync(info, { force: true });
-  harness.kill();
-  fs.rmSync(work, { recursive: true, force: true });
-}
-const failed = results.filter((isPass) => !isPass).length;
-console.log(failed ? `${failed} check(s) failed` : `${results.length} checks passed`);
-process.exit(failed ? 1 : 0);
+});

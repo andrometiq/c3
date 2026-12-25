@@ -8,17 +8,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { Browser } from "./cdp.mjs";
+import { report, runInBrowser, shots, sleep, work } from "./harness.mjs";
 
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
 const MIB = 1 << 20;
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-bigfile-check-"));
-const results = [];
-const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
 
 // The network between the browser and C3: rate limits what the browser sends (bytes a second, 0: not at all), and it can
 // be down.
@@ -40,21 +33,6 @@ await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${proxy.address().port}`;
 function cut() { network.isDown = true; for (const { browser, c3 } of [...network.links]) { browser.destroy(); c3.destroy(); } }
 
-const info = path.join(work, "harness.json");
-const inboundsPath = path.join(work, "inbounds.jsonl");
-// GOTMPDIR too: Go puts a test's folder there when it is set, and "stop" and "left ×" look for C3's files under work.
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1", "-timeout=20m"], {
-  cwd: checkout, stdio: "ignore", env: { ...process.env, TMPDIR: work, GOTMPDIR: work, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "900", C3_BOARD_HARNESS_INBOUNDS: inboundsPath, C3_BOARD_HARNESS_ORIGIN: origin },
-});
-for (let waited = 0; !fs.existsSync(info); waited += 200) {
-  if (waited > 180000) throw new Error("the harness did not start");
-  await sleep(200);
-}
-const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
-network.port = Number(new URL(url).port);
-const board = origin + new URL(boards.plan).pathname;
-const inbounds = () => (fs.existsSync(inboundsPath) ? fs.readFileSync(inboundsPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
-
 const sums = {};
 function makeFile(name, bytes) {
   const file = path.join(work, name), content = crypto.randomBytes(bytes);
@@ -63,33 +41,18 @@ function makeFile(name, bytes) {
   return file;
 }
 
-const browser = Browser.launch({ width: 390, height: 844 });
-const errors = [];
-try {
-  const session = await browser.newPage();
-  let frameSession = null, asked = 0;
-  const send = (method, params) => browser.send(method, params, session);
-  browser.onEvent(({ method, params, sessionId }) => {
-    if (method === "Runtime.exceptionThrown" && (sessionId === session || sessionId === frameSession)) errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+await runInBrowser({ seconds: 900, settings: { ORIGIN: origin } }, async (check) => {
+  const { url, cookies, boards, control, browser, session, send, evaluate, inFrame, log, received: inbounds } = check;
+  network.port = Number(new URL(url).port);
+  const board = origin + new URL(boards.plan).pathname;
+  let asked = 0;
+  browser.onEvent(({ method, sessionId }) => {
     if (method === "Page.javascriptDialogOpening" && sessionId === session) { asked++; send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}); }
-    if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") {
-      frameSession = params.sessionId;
-      browser.send("Runtime.enable", {}, frameSession).catch(() => {});
-    }
   });
-  for (const domain of ["Page", "Runtime", "Network", "DOM"]) await send(`${domain}.enable`);
-  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-  await send("Network.setCookie", { ...cookies[0], url: origin });
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.setItem("c3.board.readAloud", "off"); } catch { /* the sandboxed frame */ }` });
 
-  async function evaluate(expression, sessionId = session) {
-    const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
-    return result.result.value;
-  }
-  const inFrame = (expression) => evaluate(expression, frameSession);
   const text = (id) => evaluate(`(() => { const e = document.getElementById(${JSON.stringify(id)}); return e.hidden || !e.checkVisibility() ? "" : e.value ?? e.textContent; })()`);
   /** The rows of big files in the open sheet: name line, words, foot, and whether × shows. */
   const bigRows = () => evaluate(`[...document.querySelectorAll("#chat-lines .msg.big")].map((row) => ({ name: row.querySelector(".label").textContent, text: row.querySelector(".body")?.textContent ?? "",
@@ -105,7 +68,6 @@ try {
     for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
     await sleep(100);
   }
-  const log = () => evaluate(`fetch(location.pathname + "/state").then((r) => r.json()).then((s) => s.log)`);
   const fileActs = async (name) => (await log()).filter((entry) => entry.op === "file" && entry.name === name);
   /** The act of name once a session has fetched it: {act, inbound, isIntact}. */
   const delivered = (name) => until(async () => {
@@ -613,16 +575,4 @@ try {
     await until(async () => stored().length === before, "C3 to drop it");
     return [row.foot === "Not sent: the board is read-only." && await text("chat-text") === "for a board that closes", `"${row.foot}"; × put "${await text("chat-text")}" back, nothing left at C3`];
   });
-  report(errors.length === 0, "errors", `${errors.length} errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
-} catch (error) {
-  report(false, "run", error.stack);
-} finally {
-  await browser.close();
-  proxy.close();
-  fs.rmSync(info, { force: true });
-  harness.kill();
-  await sleep(500);
-  fs.rmSync(work, { recursive: true, force: true });
-}
-console.log(`${results.filter(Boolean).length}/${results.length} passed`);
-process.exit(results.every(Boolean) ? 0 : 1);
+});

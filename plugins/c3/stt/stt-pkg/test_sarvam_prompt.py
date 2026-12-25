@@ -7,16 +7,15 @@ prompt bias seeds hallucinated transcripts on silent/unclear audio. A future
 edit that re-introduced the context into the prompt would regress that fix.
 
 Dependency-light on purpose (matches the repo style): plain `assert`s, stdlib
-only, NO pytest. Loads the provider by file path via importlib because its
+only. Loads the provider by file path via importlib because its
 filename ('sarvam-saaras-v3.py') isn't a legal module name. No network, no
 ffmpeg, no API key — the module is side-effect-free at import.
-
-Runnable as:  python3 test_sarvam_prompt.py
-Exits 0 when all checks pass, non-zero on the first failing group.
 """
 import importlib.util
 import os
-import sys
+import unittest
+
+import own_home  # the tests' own HOME; see plugins/c3/own_home.py
 
 PROVIDER_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -62,26 +61,7 @@ def test_get_prompt_none_without_terms():
     print("PASS test_get_prompt_none_without_terms")
 
 
-def main():
-    tests = [
-        test_get_prompt_drops_context,
-        test_get_prompt_none_without_terms,
-    ]
-    failed = 0
-    for t in tests:
-        try:
-            t()
-        except AssertionError as e:
-            failed += 1
-            print(f"FAIL {t.__name__}: {e}", file=sys.stderr)
-        except Exception as e:
-            failed += 1
-            print(f"ERROR {t.__name__}: {type(e).__name__}: {e}", file=sys.stderr)
-    if failed:
-        print(f"\n{failed} test(s) failed", file=sys.stderr)
-        sys.exit(1)
-    print(f"\nAll {len(tests)} test groups passed")
-
+load_tests = own_home.function_tests(__name__)
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

@@ -173,15 +173,17 @@ These pass alone and fail under load (timing waits), mostly in `internal/broker`
 carries over between runs. When the pre-commit hook or `make ci` fails on one of these, run that test
 alone (`go test ./internal/broker -run '^Name$' -count=5`) before suspecting the change. Fixing the class
 (waiting on conditions, not on time) is item 3 above.
+Of the browser checks `check-voice.mjs` does the same, at another step each time; `scripts/ci.sh browser`
+runs a failed check once more.
 
 ## How work is checked here
 
 - `make ci` is the full gate; the pre-commit hook (`make hooks`) runs it without the cross-builds.
   Save its output to a file and grep for `FAIL`: the output is long.
 - Board and web chat browser checks run the real Go routes against headless Chromium with a fake
-  microphone, nobody in the loop: `node scripts/board/check-voice.mjs .`,
-  `node scripts/board/check-speak.mjs .`, `node scripts/board/check-webchat.mjs .`, `node scripts/board/check-pencil.mjs .`, `node scripts/board/check-live.mjs .`, `node scripts/board/check-magic-link.mjs .`, `node scripts/board/check-upload.mjs .`, `node scripts/board/check-bigfile.mjs .`, `node scripts/board/check-samples.mjs .` from the repository
-  root (Node 20+, Chromium or `$CHROMIUM`, ffmpeg). Add `--shots <dir>` for screenshots. They start
+  microphone, nobody in the loop: `scripts/ci.sh browser`, or one of them from the repository root,
+  `node scripts/board/check-voice.mjs .` (Node 20+, Chromium or `$CHROMIUM`, ffmpeg). Add `--shots <dir>`
+  for screenshots. They start
   `TestBoardBrowserHarness` / `TestWebChatBrowserHarness` / `TestUploadBrowserHarness`, which serve the routes with a fake agent.
 - Building in a git worktree: `GOFLAGS=-buildvcs=false` (the build stamps VCS data and fails in some
   worktree layouts).

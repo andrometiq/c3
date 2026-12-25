@@ -14,16 +14,8 @@
 // Usage: check-sheet.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { Browser } from "./cdp.mjs";
-
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-sheet-check-"));
-const results = [];
-const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(10)} ${detail}`); };
+import { report, runInBrowser, sleep, work } from "./harness.mjs";
 
 // The page: three parts, a field, and a script that opens C3's sheet with the options in window.__arm on the owner's
 // next tap or key in the page (a page that times the sheet onto a finger), and that retitles any chat that opens while
@@ -57,49 +49,12 @@ c3.on("chat", ({ part }) => { if (part && window.__hijack) c3.chat(part, { title
 </html>
 `);
 
-const info = path.join(work, "harness.json");
-const inbounds = path.join(work, "inbounds.jsonl");
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
-  cwd: checkout, stdio: "ignore",
-  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "300", C3_BOARD_HARNESS_PAGE: page, C3_BOARD_HARNESS_INBOUNDS: inbounds },
-});
-for (let waited = 0; !fs.existsSync(info); waited += 200) {
-  if (waited > 120000) throw new Error("the harness did not start");
-  await sleep(200);
-}
-const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
-const browser = Browser.launch({ width: 1100, height: 800 });
-const errors = [];
-try {
-  const session = await browser.newPage();
-  let frameSession = null;
-  browser.onEvent(({ method, params, sessionId }) => {
-    if (sessionId !== session && sessionId !== frameSession) return;
-    if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-    if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") {
-      frameSession = params.sessionId;
-      browser.send("Runtime.enable", {}, frameSession).catch(() => {});
-    }
-  });
-  const send = (method, params) => browser.send(method, params, session);
-  for (const domain of ["Page", "Runtime", "Network"]) await send(`${domain}.enable`);
-  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
-  await send("Network.setCookie", { ...cookies[0], url });
+await runInBrowser({ seconds: 420, settings: { PAGE: page }, width: 1100, height: 800 }, async (check) => {
+  const { url, cookies, boards, control, browser, session, send, inShell, inFrame, until, log, received, shot } = check;
   // Narration is on by default; nothing here is read aloud.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.setItem("c3.board.readAloud", "off"); } catch { /* the sandboxed frame */ }` });
   await send("Page.navigate", { url: boards.plan });
 
-  async function evaluate(expression, sessionId = session) {
-    const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
-    return result.result.value;
-  }
-  const inShell = (expression) => evaluate(expression);
-  const inFrame = (expression) => evaluate(expression, frameSession);
-  async function until(check, what, ms = 10000, every = 100) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(every)) if (await Promise.resolve().then(check).catch(() => false)) return true;
-    throw new Error(`timed out waiting for ${what}`);
-  }
   const mouse = (type, { x, y }) => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left",
     buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
   /** One press and release at spot, with nothing between: the owner's finger. */
@@ -115,16 +70,13 @@ try {
   const under = (spot) => inShell(`(() => { const e = document.elementFromPoint(${spot.x}, ${spot.y}); return e?.id || e?.className || e?.tagName; })()`);
   const isOpen = () => inShell(`!document.getElementById("chat").hidden`);
   const settled = () => sleep(650); // past the sheet's 500 ms settle time
-  const log = () => inShell(`fetch(location.pathname + "/state").then((r) => r.json()).then((s) => s.log)`);
   const ownersActs = async (op) => (await log()).filter((entry) => entry.dir === "in" && entry.op === op && !entry.from_page);
   const answers = async (part) => (await log()).filter((entry) => entry.dir === "out" && entry.op === "message" && entry.part === part);
-  const received = () => (fs.existsSync(inbounds) ? fs.readFileSync(inbounds, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
   const sheet = () => inShell(`(() => { const text = (id) => document.getElementById(id).textContent;
     return { open: !document.getElementById("chat").hidden, title: text("chat-title"), ask: text("chat-ask"), mode: document.getElementById("chat").dataset.mode,
       box: document.getElementById("chat-text").value, placeholder: document.getElementById("chat-text").placeholder, focused: document.activeElement?.id ?? "",
       error: document.getElementById("chat-error").hidden ? "" : text("chat-error"), applies: [...document.querySelectorAll("#chat-lines .apply")].map((b) => b.textContent),
       lines: text("chat-lines"), toast: document.getElementById("toast").hidden ? "" : text("toast"), notice: text("notice") }; })()`);
-  const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await sleep(250); fs.writeFileSync(path.join(shots, name), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64")); } };
   const neutral = { x: 300, y: 330 }; // a spot in the page, clear of the sheet, the toolbar and the circle
   const closeByPage = async () => { await inFrame(`c3.chat(null).then(() => true, () => true)`); await until(async () => !(await isOpen()), "the page to shut the sheet"); };
   /** Where target sits once the page opens the sheet with options: the page opens it on a press in the page, the shell
@@ -720,16 +672,4 @@ try {
     && panelOut === "Signed out. What you typed or attached waits only in this tab: to keep it, sign in again in another tab and send it before you reload."
     && !hasSending && Boolean(recoveredFile) && Boolean(secondBack), "signedoutpanel",
   `POST /logout (${logoutStatus}) -> panel "${panelOut}"; signed in again and sent -> stream live, sending… gone ${!hasSending}, file msg ${recoveredFile?.id} answered, second comment msg ${secondBack?.id} answered`);
-
-  report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
-} catch (error) {
-  report(false, "run", error.stack ?? String(error));
-} finally {
-  await browser.close();
-  fs.rmSync(info, { force: true });
-  harness.kill();
-  fs.rmSync(work, { recursive: true, force: true });
-}
-const failed = results.filter((isPass) => !isPass).length;
-console.log(failed ? `${failed} check(s) failed` : `${results.length} checks passed`);
-process.exit(failed ? 1 : 0);
+});

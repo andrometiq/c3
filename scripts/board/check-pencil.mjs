@@ -42,17 +42,9 @@
 // Usage: check-pencil.mjs <c3 checkout> [--shots <dir>]. Prints PASS/FAIL per check; exit 1 on any FAIL.
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { spawn, execFileSync } from "node:child_process";
-import { Browser } from "./cdp.mjs";
-import { findChromium } from "./chromium.mjs";
-
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-pencil-check-"));
-const results = [];
-const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(10)} ${detail}`); };
+import { execFileSync } from "node:child_process";
+import { report, runInBrowser, sleep, work } from "./harness.mjs";
 
 // A plain page: no parts, a script that marks when it booted and draws content of its own.
 const page = path.join(work, "page.html");
@@ -81,43 +73,13 @@ fs.writeFileSync(page, `<!doctype html>
 
 const tone = path.join(work, "tone.mp3");
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "32k", tone]);
-const info = path.join(work, "harness.json");
-const inbounds = path.join(work, "inbounds.jsonl");
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestBoardBrowserHarness$", "-count=1"], {
-  cwd: checkout, stdio: "ignore",
-  env: { ...process.env, C3_BOARD_HARNESS: info, C3_BOARD_HARNESS_SECONDS: "900", C3_BOARD_HARNESS_PAGE: page, C3_BOARD_HARNESS_SPEECH: tone,
-    C3_BOARD_HARNESS_INBOUNDS: inbounds },
-});
-for (let waited = 0; !fs.existsSync(info); waited += 200) {
-  if (waited > 120000) throw new Error("the harness did not start");
-  await sleep(200);
-}
-const { url, cookies, boards, control } = JSON.parse(fs.readFileSync(info, "utf8"));
-
 const speech = path.join(work, "speech.wav");
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
   "aevalsrc=exprs='if(between(t,0.2,1.2),0.45*sin(2*PI*180*t),0)':s=48000:d=2", "-ac", "1", "-c:a", "pcm_s16le", speech]);
-const wrapper = path.join(work, "chromium");
-fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(findChromium())} --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture=${speech} "$@"\n`, { mode: 0o755 });
-process.env.CHROMIUM = wrapper;
-const browser = Browser.launch({ width: 390, height: 844 });
-const errors = [];
-try {
-  const session = await browser.newPage();
-  let frameSession = null;
-  browser.onEvent(({ method, params, sessionId }) => {
-    if (sessionId !== session && sessionId !== frameSession) return;
-    if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-    if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") {
-      frameSession = params.sessionId;
-      browser.send("Runtime.enable", {}, frameSession).catch(() => {});
-    }
-  });
-  const send = (method, params) => browser.send(method, params, session);
-  for (const domain of ["Page", "Runtime", "Network"]) await send(`${domain}.enable`);
-  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+await runInBrowser({ seconds: 1500, settings: { PAGE: page, SPEECH: tone }, flags: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${speech}`] }, async (check) => {
+  const { boards, control, browser, session, errors, send, inShell, inFrame, until, center, log, received, shot } = check;
+  await send("Network.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await send("Network.setCookie", { ...cookies[0], url });
   // A clock the check can move on, in the shell only: window.__jump(ms) runs at once each shell timer due within the next
   // ms, as if that much time had passed, so a case needs no real 45 s wait for the narration card's fade. Until a case
   // calls it, nothing changes: timers run on time, and performance.now() and the presses' times stay real.
@@ -132,21 +94,10 @@ try {
   })();` });
   await send("Page.navigate", { url: boards.plan });
 
-  async function evaluate(expression, sessionId = session) {
-    const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
-    return result.result.value;
-  }
-  const inShell = (expression) => evaluate(expression);
-  const inFrame = (expression) => evaluate(expression, frameSession);
   /** Moves the shell's clock on by ms (the shim above): what was due meanwhile runs now. */
   const jump = (ms) => inShell(`(window.__jump(${ms}), true)`);
   /** The card's play button is idle: nothing of its answer loads or plays (C3's read-aloud of it holds its fade). */
   const isPlayIdle = () => inShell(`document.getElementById("narration-play").classList.contains("idle")`);
-  async function until(check, what, ms = 10000) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await Promise.resolve().then(check).catch(() => false)) return true;
-    throw new Error(`timed out waiting for ${what}`);
-  }
   const mouse = (type, x, y, buttons = 0) => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? (buttons ? "left" : "none") : "left", buttons, clickCount: 1 });
   async function click({ x, y }) {
     await mouse("mousePressed", x, y, 1);
@@ -160,7 +111,6 @@ try {
     await mouse("mouseReleased", ...points.at(-1));
     await sleep(150);
   }
-  const center = (selector) => inShell(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
   /** Hovers the last Reply button a press reaches on a row matching rowSelector (and, if given, with that label), and
    *  clicks it; the spot, or null. */
   async function pickReplyOn(rowSelector, label = "") {
@@ -182,10 +132,7 @@ try {
   const frameBox = (selector) => inFrame(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
   const shown = (id) => inShell(`(() => { const e = document.getElementById(${JSON.stringify(id)}); return Boolean(e && !e.hidden && e.checkVisibility()); })()`);
   const text = (id) => inShell(`document.getElementById(${JSON.stringify(id)}).textContent`);
-  const log = () => inShell(`fetch(location.pathname + "/state").then((r) => r.json()).then((s) => s.log)`);
-  const received = () => (fs.existsSync(inbounds) ? fs.readFileSync(inbounds, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
   const selectionOf = (line) => JSON.parse(line.split("\n").find((row) => row.startsWith("Magic Pencil selection (msg ")).replace(/^Magic Pencil selection \(msg \d+; [^)]*\): /, ""));
-  const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await sleep(250); fs.writeFileSync(path.join(shots, name), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64")); } };
 
   await until(() => inFrame("Boolean(window.c3) && Boolean(window.__boot)"), "the page in its frame");
   await until(() => shown("pencil"), "the pencil");
@@ -2631,16 +2578,4 @@ try {
   stopSigningOut();
   report(signedOut.isShown && signedOut.mode === "offline", "signedout",
     `C3 refused the tab ("${signedOut.panel}"), then the page opened a part's chat (sheet ${signedOut.isShown ? "shown" : "not shown"}) -> circle ${signedOut.mode}`);
-
-  report(errors.length === 0, "errors", errors.length ? errors.join(" | ") : "no script errors in the shell or the page");
-} catch (error) {
-  report(false, "run", error.stack ?? String(error));
-} finally {
-  await browser.close();
-  fs.rmSync(info, { force: true });
-  harness.kill();
-  fs.rmSync(work, { recursive: true, force: true });
-}
-const failed = results.filter((isPass) => !isPass).length;
-console.log(failed ? `${failed} FAILED` : `all ${results.length} passed`);
-process.exit(failed ? 1 : 0);
+});

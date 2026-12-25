@@ -6,17 +6,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { Browser } from "./cdp.mjs";
+import { report, runInBrowser, shots, sleep, work } from "./harness.mjs";
 
-const [checkout = process.cwd(), , shots = ""] = process.argv.slice(2);
 const MIB = 1 << 20;
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "c3-upload-check-"));
-const results = [];
-const report = (isPass, name, detail) => { results.push(isPass); console.log(`${isPass ? "PASS" : "FAIL"}  ${name.padEnd(9)} ${detail}`); };
 
 // The network: bytes from the browser pass at `rate` a second (0: at once), are swallowed on every connection open when
 // `silence` is called, and are cut off by `cut`. `isDown` refuses new connections. `isDoneLost` swallows every /done.
@@ -41,20 +34,6 @@ const proxy = net.createServer((browser) => {
 await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${proxy.address().port}`;
 
-const info = path.join(work, "harness.json");
-const harness = spawn("go", ["test", "./internal/channel/web/", "-run", "^TestUploadBrowserHarness$", "-count=1", "-timeout=20m"], {
-  cwd: checkout, stdio: "ignore",
-  env: { ...process.env, GOFLAGS: "-buildvcs=false", C3_UPLOAD_HARNESS: info, C3_UPLOAD_HARNESS_ORIGIN: origin, C3_UPLOAD_HARNESS_SECONDS: "800" },
-});
-for (let waited = 0; !fs.existsSync(info); waited += 200) {
-  if (waited > 180000) throw new Error("the harness did not start");
-  await sleep(200);
-}
-const harnessInfo = JSON.parse(fs.readFileSync(info, "utf8"));
-network.port = harnessInfo.port;
-// Every selection the session was given: {files: [{name, size, sha256, entries}], received, missing}.
-const deliveries = () => (fs.existsSync(harnessInfo.deliveries) ? fs.readFileSync(harnessInfo.deliveries, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
-
 const sent = {}; // path -> SHA-256
 function makeFile(name, bytes) {
   const file = path.join(work, name);
@@ -65,26 +44,16 @@ function makeFile(name, bytes) {
   return file;
 }
 
-const browser = Browser.launch({ width: 390, height: 844 });
-const errors = [];
-try {
-  browser.onEvent(({ method, params }) => {
-    if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-  });
-  const page = await browser.newPage();
-  const send = (method, params = {}) => browser.send(method, params, page);
-  for (const domain of ["Page", "Runtime", "DOM"]) await send(`${domain}.enable`);
+await runInBrowser({ kind: "Upload", seconds: 900, settings: { ORIGIN: origin } }, async (check) => {
+  const { browser, session: page, errors, send, evaluate } = check;
+  network.port = check.port;
+  // Every selection the session was given: {files: [{name, size, sha256, entries}], received, missing}.
+  const deliveries = () => (fs.existsSync(check.deliveries) ? fs.readFileSync(check.deliveries, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
   // A reload with an upload under way asks first; the owner says yes, or no while `isStaying`.
   let isStaying = false;
   let asked = 0;
   browser.onEvent(({ method, sessionId }) => { if (method === "Page.javascriptDialogOpening" && sessionId === page) { asked++; send("Page.handleJavaScriptDialog", { accept: !isStaying }).catch(() => {}); } });
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  async function evaluateOn(sessionId, expression) {
-    const result = await browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (result.exceptionDetails) throw new Error(`threw: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
-    return result.result.value;
-  }
-  const evaluate = (expression) => evaluateOn(page, expression);
   const view = () => evaluate(`({ headline: document.getElementById("headline").textContent, speed: document.getElementById("speed").textContent,
     left: document.getElementById("left").textContent, detail: document.getElementById("detail").textContent,
     note: document.getElementById("unfinished").hidden ? "" : document.getElementById("unfinished").textContent, signIn: !document.getElementById("sign-in").hidden,
@@ -110,7 +79,7 @@ try {
     await send("DOM.setFileInputFiles", { nodeId, files: paths });
   }
   async function open() {
-    await send("Page.navigate", { url: origin + harnessInfo.link });
+    await send("Page.navigate", { url: origin + check.link });
     await until(() => evaluate(`document.readyState === "complete" && Boolean(document.getElementById("pick"))`).catch(() => false), "the page");
   }
   const delivered = (count) => until(async () => deliveries().length >= count && deliveries()[count - 1], `delivery ${count}`);
@@ -121,11 +90,11 @@ try {
   await open().catch(() => {});
   await until(() => evaluate(`location.pathname === "/login"`), "the sign-in page");
   const remembered = await evaluate(`localStorage.getItem("c3-login-next")`);
-  await send("Page.navigate", { url: `${origin}/auth#${harnessInfo.token}` });
+  await send("Page.navigate", { url: `${origin}/auth#${check.token}` });
   await until(() => evaluate(`Boolean(document.getElementById("continue"))`), "the Continue button");
   await evaluate(`document.getElementById("continue").click(), true`);
   await until(() => evaluate(`Boolean(document.getElementById("choose-files"))`).catch(() => false), "the return to the upload page");
-  report(remembered === harnessInfo.link && await evaluate("location.pathname") === harnessInfo.link, "sign-in", `returned to the link after signing in`);
+  report(remembered === check.link && await evaluate("location.pathname") === check.link, "sign-in", `returned to the link after signing in`);
   await sleep(200);
   await shot("empty");
 
@@ -224,8 +193,8 @@ try {
   report(delivery.files[0].entries?.map((entry) => entry.name).sort().join() === "Dropped/inner/note.txt,Loose.txt" && isIntact(delivery), "drop", `${delivery.files[0].name}: ${delivery.files[0].entries?.map((entry) => entry.name).join(", ")}`);
 
   // A small body limit on a proxy: the pieces get smaller until they pass.
-  fs.writeFileSync(harnessInfo.control, "limit\n");
-  await until(async () => !fs.existsSync(harnessInfo.control), "the limit");
+  fs.writeFileSync(check.control, "limit\n");
+  await until(async () => !fs.existsSync(check.control), "the limit");
   await pick("#files-input", [makeFile("Behind a proxy.bin", 5 * MIB)]);
   delivery = await delivered(8);
   report(isIntact(delivery), "proxy", "5 MiB through a proxy that takes 1 MB at a time");
@@ -402,7 +371,7 @@ try {
   let tabs = [];
   async function chatTab(isPlainHTTP = false) {
     const id = await browser.newPage();
-    const tab = { id, asked: 0, send: (method, params = {}) => browser.send(method, params, id), evaluate: (expression) => evaluateOn(id, expression) };
+    const tab = { id, asked: 0, send: (method, params = {}) => browser.send(method, params, id), evaluate: (expression) => evaluate(expression, id) };
     tabs.push(tab);
     for (const domain of ["Page", "Runtime", "DOM"]) await tab.send(`${domain}.enable`);
     browser.onEvent(({ method, sessionId }) => { if (method === "Page.javascriptDialogOpening" && sessionId === id) { tab.asked++; tab.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}); } });
@@ -701,16 +670,4 @@ try {
 
   await sleep(500);
   report(deliveries().length === 25 && errors.length === 0, "once", `${deliveries().length} deliveries for 25 finished selections; ${errors.length ? errors.join(" | ") : "no page exceptions"}`);
-} catch (error) {
-  report(false, "run", String(error.stack ?? error));
-} finally {
-  await browser.close();
-  proxy.close();
-  network.cut();
-  fs.rmSync(info, { force: true });
-  await new Promise((resolve) => { harness.once("exit", resolve); setTimeout(() => { harness.kill(); resolve(); }, 5000); });
-  fs.rmSync(work, { recursive: true, force: true });
-}
-const failed = results.filter((isPass) => !isPass).length;
-console.log(`${results.length - failed}/${results.length} passed`);
-process.exit(failed ? 1 : 0);
+});
