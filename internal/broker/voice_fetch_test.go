@@ -437,8 +437,8 @@ func TestVoiceFetch_STTFailureTextFollowsTheRetainedCopy(t *testing.T) {
 	}
 }
 
-// Whatever the outcome (transcript, STT failure, legacy fetch marker, fetch
-// refusal), no attempt file survives: 20 arrivals leave zero files.
+// Whatever the outcome (transcript, STT failure, empty STT, fetch refusal), no
+// attempt file survives: 20 arrivals leave zero files.
 func TestVoiceFetch_RepeatedArrivalsLeaveNoFiles(t *testing.T) {
 	g := newGateChannel(0, nil)
 	g.answer = func(fileID string) (int64, error) {
@@ -454,7 +454,7 @@ func TestVoiceFetch_RepeatedArrivalsLeaveNoFiles(t *testing.T) {
 		case strings.HasSuffix(p.FileID, "-1"):
 			return "[STT FAILED: error — see /tmp/broker.log]"
 		case strings.HasSuffix(p.FileID, "-2"):
-			return "[STT FETCH FAILED: getFile failed (error_code=400): Bad Request: wrong file]"
+			return ""
 		}
 		return "words"
 	}}).register(b)

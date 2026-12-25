@@ -8,37 +8,34 @@
 //
 // The handler's contract:
 //
-//	stdin (line 1):  <bot_token>\n
-//	argv:            python3 stt-handler.py <chat_id> <reply_msg_id> <file_id> [<message_thread_id>]
+//	argv:  python3 stt-handler.py <chat_id> <reply_msg_id> <file_id> [<message_thread_id>]
+//	env:   C3_STT_LOCAL_FILE=<path>, STT_AUDIO_RETENTION=<n>, C3_STT_DEADLINE_SECONDS=<n>
 //
-// The bot token is supplied on stdin (not argv) so it doesn't appear in
-// `ps`/`/proc/<pid>/cmdline`/audit logs. Addresses code-review-2026-05-15
-// MAJOR #1 (cli.md §1.10).
+// The broker fetches remote audio itself (FetchVoice) or the shim copies
+// channel-retained local audio (LocalAudioProvider) into an attempt-owned temp
+// file before invoking the handler. The argv layout is kept so older and newer
+// brokers and handlers interoperate.
 //
-// On success: prints transcript to stdout (and may also echo back to Telegram
-// itself — that's POC-side behavior we don't override). On failure: empty
-// stdout. The Go shim returns the trimmed stdout as the transcript.
+// On success: prints transcript to stdout. On failure: empty stdout and
+// non-zero exit. The Go shim returns the trimmed stdout as the transcript.
 package stt
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/plugin"
+	"github.com/Andrometiq/c3/internal/plugin/builtins/pyhandler"
 	"github.com/Andrometiq/c3/internal/updater"
 )
 
@@ -185,10 +182,7 @@ func Register(host plugin.Host) error {
 		host.Logf("stt: plugin disabled via mappings.json:plugins.stt.enabled=false")
 		return nil
 	}
-	isHandlerConfigured := cfg.HandlerPath != ""
-	if !isHandlerConfigured {
-		cfg.HandlerPath = defaultHandlerPath()
-	}
+	configuredPath := cfg.HandlerPath
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultTimeoutSeconds
 	}
@@ -199,7 +193,7 @@ func Register(host plugin.Host) error {
 	if cfg.AudioRetention == 0 {
 		cfg.AudioRetention = defaultAudioRetention
 	}
-	// Handler existence is checked PER-CALL (handlerResolver) rather than
+	// Handler existence is checked PER-CALL (pyhandler.Resolver) rather than
 	// once at startup. Two reasons:
 	//   1. A missing handler at startup used to silently disable transcription,
 	//      so voice messages reached the agent as a bare "(voice message)"
@@ -208,11 +202,16 @@ func Register(host plugin.Host) error {
 	//      next voice attempt transcribes — no broker restart required.
 	// The same check is the readiness hook: while it fails, the broker fetches
 	// nothing and retries the note later. We still log once at startup.
-	if _, err := os.Stat(cfg.HandlerPath); err != nil {
+	handlerPath := pyhandler.Resolver(configuredPath, handlerSpec())
+	if initial := handlerPath(); initial == "" {
+		_, err := os.Stat(configuredPath)
+		if err == nil {
+			err = fmt.Errorf("is a directory")
+		}
 		host.Logf("stt: handler %q missing at startup (%v); voice notes wait and retry until a handler is available",
-			cfg.HandlerPath, err)
+			configuredPath, err)
 	} else {
-		host.Logf("stt: registered with handler=%s timeout=%ds", cfg.HandlerPath, cfg.Timeout)
+		host.Logf("stt: registered with handler=%s timeout=%ds", initial, cfg.Timeout)
 	}
 
 	// Log which interpreter we'll run the handler under. STT needs only the
@@ -230,31 +229,21 @@ func Register(host plugin.Host) error {
 	// authoritative for handler-side paths.
 	ensureSTTDefaultDirs(host)
 
-	handlerPath := handlerResolver(cfg.HandlerPath, isHandlerConfigured)
 	host.OnVoiceReady(func() bool { return handlerPath() != "" })
 	host.OnVoiceReceived(func(ctx context.Context, p c3types.VoicePayload) (string, error) {
 		c := cfg // per call: the registration config stays immutable
 		c.HandlerPath = handlerPath()
 		if c.HandlerPath == "" {
-			host.Logf("stt: msg=%d handler missing at %q", p.MessageID, cfg.HandlerPath)
+			host.Logf("stt: msg=%d handler missing at %q", p.MessageID, configuredPath)
 			return sttFailureMarker("handler_missing"), nil
 		}
 		// The broker fetched the audio into an attempt-owned file it removes
-		// after this call: the handler needs no token and no network.
+		// after this call. Channels without FetchVoice (web, boards) supply
+		// their retained local file via LocalAudioProvider.
 		if p.LocalPath != "" {
-			return runHandler(ctx, host, c, "", "", false, p.LocalPath, p)
+			return runHandler(ctx, host, c, p.LocalPath, p)
 		}
-		if p.Channel != "telegram" {
-			return runLocalAudio(ctx, host, c, p)
-		}
-		// Legacy: a Telegram channel that cannot fetch voice itself. The
-		// handler performs its own getFile, so it needs the token.
-		token, apiBaseURL, answered, err := readTelegramConn(host)
-		if err != nil {
-			host.Logf("stt: token read failed for msg=%d: %v", p.MessageID, err)
-			return sttFailureMarker("token_unavailable"), nil
-		}
-		return runHandler(ctx, host, c, token, apiBaseURL, answered, "", p)
+		return runLocalAudio(ctx, host, c, p)
 	})
 	return nil
 }
@@ -281,30 +270,7 @@ func runLocalAudio(ctx context.Context, host plugin.Host, cfg Config, p c3types.
 		return sttFailureMarker("local_audio_unavailable"), nil
 	}
 	defer os.Remove(owned)
-	return runHandler(ctx, host, cfg, "", "", false, owned, p)
-}
-
-// handlerResolver returns the handler path to run now, or "" when there is
-// none. A configured path counts only while it exists. An unconfigured one is
-// re-discovered whenever the last answer is gone, so a handler installed after
-// startup is used on the next attempt without a restart.
-func handlerResolver(initial string, isConfigured bool) func() string {
-	var mu sync.Mutex
-	current := initial
-	return func() string {
-		mu.Lock()
-		defer mu.Unlock()
-		if current != "" {
-			if _, err := os.Stat(current); err == nil {
-				return current
-			}
-		}
-		if isConfigured {
-			return ""
-		}
-		current = defaultHandlerPath()
-		return current
-	}
+	return runHandler(ctx, host, cfg, owned, p)
 }
 
 // sttFailureMarker is the stand-in transcript text the broker forwards when
@@ -319,98 +285,6 @@ func handlerResolver(initial string, isConfigured bool) func() string {
 // "(see <path>)" hint in human-readable form.
 func sttFailureMarker(reason string) string {
 	return "[STT FAILED: " + reason + " — see " + sttLogHintPath() + "]"
-}
-
-// FetchFailedPrefix marks a transcript stand-in that is NOT a transcription
-// failure: the handler never got the audio, because the bot server refused or
-// could not serve the fetch. The broker recognizes this prefix and reports the
-// server's own words instead of the "audio is saved and recoverable" recovery
-// text, which is false on every clause when nothing was ever downloaded (the
-// 2026-07-27 incident, and Codex review 2 finding 1 — the same opacity returning
-// through the handler's own getFile).
-const FetchFailedPrefix = "[STT FETCH FAILED: "
-
-// fetchErrorMarker is the handler's structured fetch-error line prefix. It must
-// appear at the START of a line, and the rest of that line is the cause as a
-// JSON string (see stt-handler.py emit_fetch_error).
-//
-// The protocol is structured, not prose, because the payload is a SERVER
-// description — text C3 does not author and cannot constrain. An unanchored
-// search for a human-readable delimiter could be made to match inside the
-// description itself (parsing then lands on whitespace and the specific refusal
-// silently becomes a generic "[STT FAILED: error]"), an embedded newline
-// truncated the "verbatim" cause, and any non-fetch diagnostic containing the
-// delimiter could masquerade as a fetch failure. JSON encoding removes all three
-// at once: newlines become escapes, so a description can neither fabricate a
-// line nor end one early. (Codex review 3, finding 1.)
-const fetchErrorMarker = "C3-STT-FETCH-ERROR-v1 "
-
-// sttFetchFailureMarker carries the handler's actual fetch error upward verbatim.
-func sttFetchFailureMarker(detail string) string {
-	return FetchFailedPrefix + detail + "]"
-}
-
-// fetchNonceEnvVar carries this invocation's shared secret to the handler.
-const fetchNonceEnvVar = "C3_STT_FETCH_NONCE"
-
-// fetchReport is the handler's structured fetch-error payload.
-type fetchReport struct {
-	Nonce string `json:"nonce"`
-	Cause string `json:"cause"`
-}
-
-// newFetchNonce mints the per-invocation secret that gives a fetch report its
-// PROVENANCE. Crypto-random and never reused, so it cannot be predicted by
-// anything that produced its bytes before this run started. On Go >=1.25,
-// rand.Read either fills the buffer or terminates the process irrecoverably;
-// there is no nonce-less runtime branch.
-func newFetchNonce() string {
-	var b [16]byte
-	fillFetchNonce(b[:])
-	return hex.EncodeToString(b[:])
-}
-
-func fillFetchNonce(b []byte) {
-	rand.Read(b)
-}
-
-// fetchFailureDetail returns the handler's reported fetch cause from its stderr,
-// or "" when the failure was not an authenticated fetch failure. It scans the
-// WHOLE stderr (not the logged tail), matches ONLY whole lines BEGINNING with
-// the marker, and accepts a line only when its nonce is THIS run's.
-//
-// The nonce is the load-bearing check, and structure alone was not enough:
-// stderr is a SHARED stream. On the handler's stderr logging fallback a raw
-// server description is written unencoded, and provider stderr — which can embed
-// a server-controlled HTTP body — is copied through it. Either can contain a
-// newline followed by a perfectly well-formed marker line, and the later line
-// would win. A server can author a marker; it cannot author a secret it has
-// never seen (C3 review 4, R1).
-//
-// The last authenticated line wins: the handler emits at most one per run, and a
-// later report is the more recent truth.
-func fetchFailureDetail(stderr, nonce string) string {
-	if nonce == "" {
-		return "" // no secret to check against: nothing here can be authenticated
-	}
-	out := ""
-	for _, line := range strings.Split(stderr, "\n") {
-		rest, ok := strings.CutPrefix(line, fetchErrorMarker)
-		if !ok {
-			continue // not a marker line: anchored at line start, never mid-line
-		}
-		var rep fetchReport
-		if err := json.Unmarshal([]byte(strings.TrimRight(rest, "\r")), &rep); err != nil {
-			continue // not our encoding; refuse to guess at its meaning
-		}
-		if rep.Nonce != nonce {
-			continue // well-formed but unauthenticated — someone else's words
-		}
-		if cause := strings.TrimSpace(rep.Cause); cause != "" {
-			out = cause
-		}
-	}
-	return out
 }
 
 // sttLogHintPath returns the broker log path to surface in the failure
@@ -429,11 +303,10 @@ func sttLogHintPath() string {
 	return filepath.Join(state, "broker.log")
 }
 
-func runHandler(ctx context.Context, host plugin.Host, cfg Config, token, apiBaseURL string, apiBaseAnswered bool, localAudioPath string, p c3types.VoicePayload) (string, error) {
-	// argv: <chat_id> <msg_id> <file_id> [<thread_id>]
-	// token is fed via stdin (see package doc).
+func runHandler(ctx context.Context, host plugin.Host, cfg Config, localAudioPath string, p c3types.VoicePayload) (string, error) {
+	// argv: <chat_id> <msg_id> <file_id> <thread_id|""> (kept for contract
+	// compatibility between older and newer brokers and handlers).
 	args := []string{
-		cfg.HandlerPath,
 		strconv.FormatInt(p.ChatID, 10),
 		strconv.FormatInt(p.MessageID, 10),
 		p.FileID,
@@ -445,63 +318,24 @@ func runHandler(ctx context.Context, host plugin.Host, cfg Config, token, apiBas
 	}
 
 	timeout := sttTimeoutForSize(cfg.Timeout, p.Size)
-	tctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	start := time.Now()
-	cmd := exec.CommandContext(tctx, pythonExe(cfg), args...)
-	cmd.Stdin = strings.NewReader(token + "\n")
-	// Route the handler's getFile + voice-file download through the same
-	// Bot-API base the broker uses (the reverse proxy, when configured).
-	// Direct api.telegram.org is IP-blocked in some networks (e.g. India),
-	// which times out the download even with the proxy live. Empty =>
-	// handler defaults to api.telegram.org.
-	// Rolling-window audio retention: the handler keeps the newest N .oga in its
-	// inbox and prunes older ones after each transcription (recent audio stays
-	// available for retranscribe/testing). N is passed from config.
-	// One fresh secret per invocation. Go >=1.25's rand.Read either fills it or
-	// terminates the process; the handler never receives an empty nonce.
-	nonce := newFetchNonce()
-	cmd.Env = handlerEnv(apiBaseURL, apiBaseAnswered, nonce, cfg.AudioRetention, int(timeout.Seconds()))
-	if localAudioPath != "" {
-		cmd.Env = append(cmd.Env, localAudioEnvVar+"="+localAudioPath)
-	}
-
-	// I-7: kill the whole process group on the ctx deadline, not just the direct
-	// child. Setpgid makes stt-handler.py the leader of its OWN process group, so
-	// the custom Cancel can SIGKILL the negative PID — reaping the Python
-	// grandchild (subprocess.run stt.py), ffprobe, and any in-flight provider HTTP
-	// together with the handler. Without this, exec.CommandContext's default
-	// cancel (Process.Kill → SIGKILL to the direct child only) orphans those
-	// grandchildren to init, wasting paid API spend after the deadline.
-	// (Precedent: internal/spawn sets Setsid for an analogous detach reason.)
-	cmd.SysProcAttr = sttSysProcAttr()
-	cmd.Cancel = func() error {
-		// exec only invokes Cancel after a successful Start, so Process is
-		// non-nil here; guard anyway to match defensive conventions. On unix
-		// sttKillTree signals the whole process group started by Setpgid; on
-		// Windows it best-effort kills the direct child (see kill_*.go).
-		return sttKillTree(cmd)
-	}
-	// I-7 backstop: the deadline only TRIGGERS the kill — it can't unblock a
-	// cmd.Wait() that's stuck on an inherited stdout pipe held open by a surviving
-	// child. WaitDelay bounds that: after Cancel fires, Wait force-closes the I/O
-	// and returns within WaitDelay instead of hanging the serial worker. Today the
-	// grandchild uses capture_output (no inherited pipe) so this is latent, but it
-	// keeps the 300s/330s deadlines real if a future edit changes that.
-	cmd.WaitDelay = 5 * time.Second
-
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err, ctxErr := pyhandler.Run(ctx, pyhandler.Options{
+		Python:  cfg.Python,
+		Handler: cfg.HandlerPath,
+		Args:    args,
+		Env:     handlerEnv(localAudioPath, cfg.AudioRetention, int(timeout.Seconds())),
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+		Timeout: timeout,
+	})
 	elapsed := time.Since(start)
 
 	if err != nil {
 		// Distinguish timeout from other errors — the caller (and the user)
 		// benefit from knowing which.
 		reason := "error"
-		if tctx.Err() == context.DeadlineExceeded {
+		if ctxErr == context.DeadlineExceeded {
 			reason = "timeout"
 		} else if strings.Contains(err.Error(), "signal: killed") {
 			reason = "killed"
@@ -515,14 +349,6 @@ func runHandler(ctx context.Context, host plugin.Host, cfg Config, token, apiBas
 		host.Logf("stt: msg=%d %s after %v (timeout=%v, file_size=%d): %v | stderr-tail=%q",
 			p.MessageID, reason, elapsed.Round(time.Millisecond), timeout,
 			p.Size, err, string(serr))
-		// A FETCH failure is not a transcription failure. Reducing it to
-		// "[STT FAILED: error]" is what let the server's specific answer reach
-		// the agent as a generic "transcription failed / try again", so the
-		// cause travels upward intact instead.
-		if detail := fetchFailureDetail(stderr.String(), nonce); detail != "" {
-			host.Logf("stt: msg=%d fetch failed before transcription: %s", p.MessageID, detail)
-			return sttFetchFailureMarker(detail), nil
-		}
 		return sttFailureMarker(reason), nil
 	}
 
@@ -537,81 +363,11 @@ func runHandler(ctx context.Context, host plugin.Host, cfg Config, token, apiBas
 	return transcript, nil
 }
 
-// pythonExe resolves the interpreter the STT handler runs under:
-//  1. cfg.Python (mappings.json:plugins.stt.python), if set;
-//  2. bare "python3" (PATH).
-//
-// STT needs only the standard library now (the Sarvam batch path was ported to
-// native urllib), so the system python3 is sufficient — no venv required.
-func pythonExe(cfg Config) string {
-	if cfg.Python != "" {
-		return cfg.Python
-	}
-	return "python3"
-}
+func pythonExe(cfg Config) string { return pyhandler.Python(cfg.Python) }
 
-// apiBaseURLer is the OPTIONAL channel capability that reports which Bot-API
-// host the channel is talking to RIGHT NOW.
-type apiBaseURLer interface{ APIBaseURL() string }
-
-// readTelegramConn pulls the bot token and the Bot-API base URL the handler must
-// use. The plugin doesn't store its own copy.
-//
-// The base comes from the LIVE channel when it can answer, not from
-// mappings.json. The handler performs its own getFile, and the broker has just
-// performed one of its own during preflight; reading the static primary
-// api_base_url made those two calls able to address different hosts — it ignores
-// C3_TELEGRAM_API_URL, ignores the api_base_urls failover list, and ignores any
-// failover advance the poll loop has already made. A preflight that succeeded on
-// the active endpoint would then be followed by a fetch against a stale one, and
-// the resulting failure looked like a transcription problem (Codex review 2,
-// finding 1). The channel has already folded env + failover into its answer, so
-// its answer is the only correct one; "" legitimately means api.telegram.org.
-//
-// The mappings/env path stays as the fallback for a channel that cannot answer
-// (a transport without the accessor, or a unit harness with no channel wired).
-// answered reports whether the LIVE channel gave an authoritative endpoint. It
-// is separate from the value because "" is a real answer — api.telegram.org —
-// and must not be mistaken for "nothing to say". Everything downstream has to
-// honor that distinction or the answer dies at the first boundary that treats
-// empty as unset (Codex review 3, finding 3).
-func readTelegramConn(host plugin.Host) (token, apiBaseURL string, answered bool, err error) {
-	var cc struct {
-		BotToken   string `json:"bot_token"`
-		APIBaseURL string `json:"api_base_url"`
-	}
-	if err := host.ChannelConfig("telegram", &cc); err != nil {
-		return "", "", false, fmt.Errorf("stt: read telegram channel config: %w", err)
-	}
-	if cc.BotToken == "" {
-		return "", "", false, fmt.Errorf("stt: bot_token is empty in mappings.json:channels.telegram")
-	}
-	if ch, cerr := host.Channel("telegram"); cerr == nil {
-		if live, ok := ch.(apiBaseURLer); ok {
-			return cc.BotToken, live.APIBaseURL(), true, nil
-		}
-	}
-	base := os.Getenv("C3_TELEGRAM_API_URL")
-	if base == "" {
-		base = cc.APIBaseURL
-	}
-	return cc.BotToken, base, false, nil
-}
-
-// handlerEnv builds the subprocess environment.
-//
-// When the channel ANSWERED, its answer is FORCED onto the child: the inherited
-// C3_TELEGRAM_API_URL is stripped first, and re-set only for a non-empty base.
-// An answer of "" therefore means "use api.telegram.org" and the variable is
-// absent, which is the only way Python reads a default — setting it to the empty
-// string would build "/bot<token>/getFile" against no host at all. Without the
-// strip, a broker started with C3_TELEGRAM_API_URL pointing at a proxy kept
-// sending the handler there even after the channel had failed over to the
-// official endpoint and the preflight had succeeded on it.
-//
-// When the channel could NOT answer, the environment is inherited untouched —
-// that is the pre-existing behavior for a transport with no live accessor.
-func handlerEnv(base string, answered bool, nonce string, retention int, deadlineSecs int) []string {
+// handlerEnv builds the subprocess environment. Any inherited C3_STT_LOCAL_FILE
+// is stripped so the process environment cannot substitute an arbitrary file.
+func handlerEnv(localAudioPath string, retention int, deadlineSecs int) []string {
 	env := os.Environ()
 	kept := env[:0]
 	for _, kv := range env {
@@ -619,40 +375,17 @@ func handlerEnv(base string, answered bool, nonce string, retention int, deadlin
 			kept = append(kept, kv)
 		}
 	}
-	env = kept
-	// A base is installed whenever we HAVE one — whether the live channel gave
-	// it or readTelegramConn resolved it from env/mappings. Gating the install on
-	// `answered` dropped the configured api_base_url for any transport without a
-	// live accessor, silently sending the handler to api.telegram.org instead of
-	// the operator's proxy (C3 review 4, R2).
-	//
-	// The strip is what makes an ANSWER of "" mean api.telegram.org: Python reads
-	// its default only when the variable is ABSENT, and it also keeps a stale
-	// inherited value from sitting beside the new one where libc, not us, picks
-	// the winner. No base and no answer ⇒ inherit untouched.
-	if answered || base != "" {
-		kept := env[:0]
-		for _, kv := range env {
-			if !strings.HasPrefix(kv, apiURLEnvVar+"=") {
-				kept = append(kept, kv)
-			}
-		}
-		env = kept
-		if base != "" {
-			env = append(env, apiURLEnvVar+"="+base)
-		}
-	}
-	return append(env,
-		fetchNonceEnvVar+"="+nonce,
+	env = append(kept,
 		"STT_AUDIO_RETENTION="+strconv.Itoa(retention),
 		sttDeadlineEnvVar+"="+strconv.Itoa(deadlineSecs))
+	if localAudioPath != "" {
+		env = append(env, localAudioEnvVar+"="+localAudioPath)
+	}
+	return env
 }
 
-// apiURLEnvVar is the variable stt-handler.py reads its Bot-API base from.
-const apiURLEnvVar = "C3_TELEGRAM_API_URL"
-
-// localAudioEnvVar tells the bundled handler to copy a channel-owned local OGG
-// file instead of calling Telegram getFile.
+// localAudioEnvVar tells the handler which attempt-owned local audio file to
+// transcribe.
 const localAudioEnvVar = "C3_STT_LOCAL_FILE"
 
 // ensureSTTDefaultDirs creates the default handler-side log and inbox
@@ -687,52 +420,15 @@ const sttHandlerRelativePath = "plugins/c3/stt/stt-handler.py"
 
 var sttExecutablePath = os.Executable
 
+func handlerSpec() pyhandler.Spec {
+	return pyhandler.Spec{
+		Name:           Name,
+		Script:         "stt-handler.py",
+		ValidateBundle: updater.ValidateSTTBundle,
+		Executable:     func() (string, error) { return sttExecutablePath() },
+	}
+}
+
 // defaultHandlerPath finds the bundled handler when mappings.json did not
-// explicitly name one. Claude Code's plugin root is authoritative when it
-// contains the handler. Other hosts do not receive that environment, so source
-// installs fall back to C3_SRC_DIR, the bundle next to a release binary, the
-// documented local-marketplace checkout, and then ~/src/c3. install-desktop
-// records the resolved path in mappings.json, which is preferred by Register
-// and therefore remains stable for Desktop, Antigravity, Grok, and systemd
-// brokers regardless of their working directory.
-func defaultHandlerPath() string {
-	if root := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_ROOT")); root != "" {
-		if path := existingHandlerPath(filepath.Join(root, "stt", "stt-handler.py")); path != "" {
-			return path
-		}
-	}
-	if root := strings.TrimSpace(os.Getenv("C3_SRC_DIR")); root != "" {
-		if path := existingHandlerPath(filepath.Join(root, sttHandlerRelativePath)); path != "" {
-			return path
-		}
-	}
-	if exe, err := sttExecutablePath(); err == nil {
-		if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
-			exe = resolved
-		}
-		if path := existingReleaseHandlerPath(filepath.Join(filepath.Dir(exe), sttHandlerRelativePath)); path != "" {
-			return path
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if path := existingReleaseHandlerPath(filepath.Join(home, ".local", "share", "c3", sttHandlerRelativePath)); path != "" {
-			return path
-		}
-		return existingHandlerPath(filepath.Join(home, "src", "c3", sttHandlerRelativePath))
-	}
-	return ""
-}
-
-func existingReleaseHandlerPath(path string) string {
-	if err := updater.ValidateSTTBundle(filepath.Dir(path)); err != nil {
-		return ""
-	}
-	return existingHandlerPath(path)
-}
-
-func existingHandlerPath(path string) string {
-	if info, err := os.Stat(path); err == nil && !info.IsDir() {
-		return path
-	}
-	return ""
-}
+// explicitly name one.
+func defaultHandlerPath() string { return pyhandler.Find(handlerSpec()) }

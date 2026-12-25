@@ -106,24 +106,6 @@ func (h *PluginHost) Config(name string, target any) error {
 	return nil
 }
 
-func (h *PluginHost) ChannelConfig(name string, target any) error {
-	if h.broker == nil || h.broker.Mappings() == nil {
-		return fmt.Errorf("plugin host: no mappings")
-	}
-	cc, ok := h.broker.Mappings().Channels[name]
-	if !ok {
-		return fmt.Errorf("plugin host: channel %q not in mappings", name)
-	}
-	data, err := json.Marshal(cc)
-	if err != nil {
-		return fmt.Errorf("plugin host: marshal channel config: %w", err)
-	}
-	if err := json.Unmarshal(data, target); err != nil {
-		return fmt.Errorf("plugin host: unmarshal channel config: %w", err)
-	}
-	return nil
-}
-
 func (h *PluginHost) State(name string) plugin.StateDir {
 	return &xdgStateDir{base: filepath.Join(stateRoot(), name)}
 }

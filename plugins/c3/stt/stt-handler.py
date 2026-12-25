@@ -1,43 +1,28 @@
 #!/usr/bin/env python3
-"""Voice STT handler for the Telegram channel.
+"""Voice STT handler for C3.
 
 Called by the Go-side STT plugin (internal/plugin/builtins/stt/stt.go) for
 every incoming voice message:
 
-    stdin (line 1):  <bot_token>\\n
-    argv:            python3 stt-handler.py <chat_id> <reply_msg_id> <file_id> [<message_thread_id>]
+    argv:  python3 stt-handler.py <chat_id> <reply_msg_id> <file_id> [<message_thread_id>]
+    env:   C3_STT_LOCAL_FILE=<path>
 
-The bot token is supplied on stdin — never via argv — so it doesn't appear
-in `ps` / `/proc/<pid>/cmdline` / audit logs (addresses code-review
-2026-05-15 MAJOR #1, cli.md §1.10). The Go shim writes `<token>\\n` to our
-stdin before invoking us.
+The broker fetches remote audio itself (or copies channel-retained local audio)
+into an attempt-owned file passed via C3_STT_LOCAL_FILE. The positional argv
+layout is kept so older and newer brokers and handlers interoperate.
 
-The optional <message_thread_id> is the forum topic the voice was sent in;
-it is still accepted in argv for contract compatibility, but the handler no
-longer sends anything to Telegram itself.
-
-On success: prints the transcript to stdout (the Go shim reads it and the Go
-broker/channel renders the readback echo back to Telegram — see
-internal/channel/telegram/readback.go).
-On failure: prints nothing + exits non-zero (the Go shim sees empty stdout,
-surfaces an [STT FAILED] marker to the agent, and the broker sends the human
-"couldn't transcribe" notice — see internal/broker/worker.go echoReadback).
-
-This handler now does ONLY download + whisper + print-to-stdout; all Telegram
-sending lives in Go (the "don't reinvent the wheel" move). The Go↔Python
-contract is unchanged: token on stdin line 1, transcript on stdout, argv
-<chat_id> <reply_msg_id> <file_id> [<message_thread_id>].
+On success: prints the transcript to stdout (the Go broker/channel renders the
+readback echo).
+On failure: prints nothing and exits non-zero (the Go shim returns an
+[STT FAILED] marker and the broker notifies the sender).
 """
 import sys
 import os
-import json
 import time
-import urllib.request
 import importlib.util
 import logging
 import secrets
 import shutil
-import socket
 import stat
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -110,12 +95,6 @@ except Exception:
     # File handler couldn't be opened (read-only FS, perms, race, etc.).
     # Fall back to stderr — the broker pipes our stderr into broker.log,
     # so logs still land somewhere the operator can find.
-    #
-    # BELT (C3 review 4, R1): on this fallback our log records share the stream
-    # the shim parses for fetch reports, and a record can carry server-controlled
-    # text. So every record is forced onto ONE line with a non-marker prefix — it
-    # can neither begin with the marker nor smuggle a newline that starts a new
-    # line with it. The nonce is the actual guarantee; this removes the chance.
     _stderr_handler = logging.StreamHandler(sys.stderr)
     _stderr_handler.setFormatter(_SingleLineFormatter(
         '[stt-handler] ' + _LOG_FORMAT, datefmt=_LOG_DATEFMT))
@@ -139,131 +118,7 @@ def load_env(path):
         pass
     return env
 
-# ── Telegram API helpers ───────────────────────────────────────────────────────
-
-# Bot-API base URL. Defaults to Telegram direct, but honors C3_TELEGRAM_API_URL
-# (injected by the Go STT shim from mappings.json:channels.telegram.api_base_url
-# or the env of the same name). This routes BOTH the getFile call and the voice
-# file download through the same reverse proxy the broker uses — direct
-# api.telegram.org is IP-blocked in some networks (e.g. India), which made the
-# download time out (`<urlopen error timed out>`) even though the proxy was live.
-API_BASE = os.environ.get('C3_TELEGRAM_API_URL', 'https://api.telegram.org').rstrip('/')
-
-# Try IPv4 addresses before IPv6 ones. On networks where the IPv6 route to the
-# Bot API opens but the TLS handshake then stalls (seen 2026-09-30: IPv4 handshake
-# <1s, IPv6 timing out every time), Python's resolver order put IPv6 first and
-# every getFile timed out, so voice notes sat parked in the retry loop. The
-# stable sort keeps the resolver's order within each family, and
-# socket.create_connection still falls through to the next address when a
-# connect fails, so an IPv6-only host keeps working. Installed from main() only:
-# this process talks to nothing but the Bot API (STT providers run in a
-# subprocess), and importing the module (tests) must not patch socket.
-_system_getaddrinfo = socket.getaddrinfo
-
-
-def _ipv4_first_getaddrinfo(*args, **kwargs):
-    infos = _system_getaddrinfo(*args, **kwargs)
-    return sorted(infos, key=lambda info: info[0] != socket.AF_INET)
-
-
-def install_ipv4_first():
-    socket.getaddrinfo = _ipv4_first_getaddrinfo
-
-
-def tg(token, method, **params):
-    url = f'{API_BASE}/bot{token}/{method}'
-    data = json.dumps(params).encode()
-    req = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return json.loads(r.read())
-
-# ── Fetch-error protocol (C3 review 3, finding 1) ─────────────────────────────
-#
-# The Go shim has to tell the broker EXACTLY why a fetch failed, and the broker
-# refuses to render a specific server refusal as a generic "transcription
-# failed". A human-readable stderr line cannot carry that: a server description
-# is attacker-influenced text that can contain the delimiter, embedded newlines,
-# or both — enough to fabricate a line, truncate itself, or make a non-fetch
-# diagnostic look like a fetch failure.
-#
-# So the cause travels as ONE structured line: a unique marker ANCHORED AT LINE
-# START, then the cause JSON-encoded. JSON escapes newlines, so the payload can
-# never span lines or end early no matter what the server said. Nothing else is
-# printed to stderr for a fetch failure — the readable form goes to the handler's
-# own log — so there is no unencoded copy to inject through.
-FETCH_ERROR_MARKER = 'C3-STT-FETCH-ERROR-v1 '
-
-
-# The shim generates a fresh random nonce per invocation and passes it here. It
-# is what makes a report PROVENANT rather than merely well-formed: stderr is a
-# shared stream that also carries server descriptions (via the logging fallback)
-# and provider HTTP bodies (copied from the STT subprocess), so a marker line
-# alone proves nothing — a server can put one inside its own error text. It
-# cannot put THIS run's nonce there, having never seen it.
-FETCH_ERROR_NONCE = os.environ.get('C3_STT_FETCH_NONCE', '')
-
-
-def emit_fetch_error(cause):
-    """Report a fetch failure to the Go shim. Called FIRST on any fetch error,
-    before anything else that could raise, so a later crash cannot swallow it."""
-    try:
-        payload = json.dumps({'nonce': FETCH_ERROR_NONCE, 'cause': str(cause)})
-    except Exception:
-        payload = json.dumps({'nonce': FETCH_ERROR_NONCE, 'cause': 'unprintable fetch error'})
-    # Leading newline guarantees the marker starts a line even if earlier output
-    # left the stream mid-line; the shim matches only at line start.
-    sys.stderr.write('\n' + FETCH_ERROR_MARKER + payload + '\n')
-    sys.stderr.flush()
-
-
-class PermanentDownloadError(Exception):
-    """A getFile/download failure that retrying cannot fix.
-
-    Telegram returns {ok:false, description, error_code} for permanent
-    conditions — an expired/invalid file_id, or the bot server refusing the
-    file as too big. The server's own description is what gets reported; this
-    code states no size limit of its own. Re-running getFile would fail
-    identically, so the download loop treats this as terminal and does NOT
-    burn the remaining retries (I-9)."""
-    pass
-
-
-def download_file(token, file_id, dest_path, tg_fn=None):
-    tg_fn = tg_fn or tg
-    result = tg_fn(token, 'getFile', file_id=file_id)
-    # I-9: a getFile error comes back as {ok:false, description, error_code}
-    # (NOT as an exception). Without this guard, dereferencing result['result']
-    # raises a cryptic KeyError that the caller's generic `except Exception`
-    # swallows and then retries 3× uselessly on a guaranteed-permanent failure.
-    if not result.get('ok'):
-        desc = result.get('description', '<no description>')
-        code = result.get('error_code')
-        raise PermanentDownloadError(f'getFile failed (error_code={code}): {desc}')
-    file_path = result['result']['file_path']
-    url = f'{API_BASE}/file/bot{token}/{file_path}'
-    req = urllib.request.Request(url)
-    with urllib.request.urlopen(req, timeout=30) as r:
-        os.makedirs(os.path.dirname(dest_path), mode=0o700, exist_ok=True)
-        # Atomic write: the STT budget can SIGKILL this process mid-download, and a
-        # truncated .oga left at dest_path would be served as complete by the
-        # broker's cache-first download_attachment (P1-4). Write to a temp sibling,
-        # then os.replace (atomic on the same filesystem), so dest_path only ever
-        # appears once it is whole. Match on the final "-<file_id>.oga" name, never
-        # the ".part" temp, so a partial is never picked up.
-        # Each invocation owns a nonce-named sibling. A fixed `<final>.part`
-        # lets concurrent auto/manual attempts overwrite or delete one another's
-        # in-flight bytes; ownership must be encoded in the filename itself.
-        tmp_path = f'{dest_path}.{os.getpid()}-{secrets.token_hex(8)}.part'
-        try:
-            with open(tmp_path, 'wb') as f:
-                f.write(r.read())
-            os.replace(tmp_path, dest_path)
-        finally:
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-
+# ── Local audio copy ──────────────────────────────────────────────────────────
 
 def copy_local_file(source_path, dest_path):
     """Atomically copy channel-owned local audio into the STT inbox."""
@@ -347,10 +202,6 @@ def run_stt(audio_path, extra_env, timeout=270):
     if result.returncode != 0 or not transcript:
         stderr_out = result.stderr.strip()
         logging.error(f'STT failed (rc={result.returncode}): {stderr_out}')
-        # The provider's stderr can embed a server-controlled HTTP body. The
-        # unescaped copy above goes to OUR log file; the copy that shares the
-        # shim's stream is flattened onto one prefixed line so it cannot begin a
-        # line with the fetch marker (C3 review 4, R1 route b).
         print('[stt-provider] ' + _one_line(stderr_out), file=sys.stderr)
         return None
     return transcript
@@ -433,139 +284,70 @@ def find_cached_audio(file_id):
 def main():
     if len(sys.argv) < 4:
         sys.exit(1)
-    install_ipv4_first()
 
-    # Bot token is supplied on stdin (line 1) — never via argv — so it
-    # doesn't appear in /proc/<pid>/cmdline, ps, or audit logs. The Go
-    # shim writes "<token>\n" to our stdin before calling Run() (see
-    # internal/plugin/builtins/stt/stt.go runHandler).
-    token = sys.stdin.readline().rstrip('\n')
     local_file = os.environ.get('C3_STT_LOCAL_FILE', '')
-    if local_file:
-        try:
-            local_mode = os.lstat(local_file).st_mode
-        except OSError:
-            local_mode = 0
-        if not stat.S_ISREG(local_mode):
-            logging.error('stt-handler: C3_STT_LOCAL_FILE is not a regular file')
-            sys.exit(1)
-    if not token and not local_file:
-        logging.error('stt-handler: empty token on stdin (expected <token>\\n as line 1)')
+    if not local_file:
+        logging.error('stt-handler: C3_STT_LOCAL_FILE is not set')
+        sys.exit(1)
+    try:
+        local_mode = os.lstat(local_file).st_mode
+    except OSError:
+        local_mode = 0
+    if not stat.S_ISREG(local_mode):
+        logging.error('stt-handler: C3_STT_LOCAL_FILE is not a regular file')
+        sys.exit(1)
+    if os.path.getsize(local_file) <= 0:
+        logging.error('stt-handler: C3_STT_LOCAL_FILE is empty')
         sys.exit(1)
 
-    chat_id    = sys.argv[1]
-    msg_id     = int(sys.argv[2])
-    file_id    = sys.argv[3]
-    thread_raw = sys.argv[4] if len(sys.argv) > 4 else ''
-    thread_id  = int(thread_raw) if thread_raw else None
+    msg_id  = int(sys.argv[2])
+    file_id = sys.argv[3]
 
-    # Download audio
     audio_path = os.path.join(INBOX_DIR, f'{int(time.time()*1000)}-{file_id}.oga')
     logging.info(f'Processing voice msg_id={msg_id} file_id={file_id}')
-    dl_start = time.time()
-    # Cache-first (F11): if this exact file_id is already on disk (retranscribe, or a
-    # network-recovery retry after the live attempt downloaded it), reuse it instead of
-    # re-fetching — so recovery works even while the network is still flaky, and the
-    # broker's "download_attachment/retranscribe reuse it instantly" notice is true.
-    cached = find_cached_audio(file_id)
-    if local_file:
-        # The caller owns this file for the whole run, so transcribe IT: an inbox
-        # copy can be pruned by a concurrent handler. The inbox copy is retention
-        # only, and failing to make one does not fail the transcription.
-        if os.path.getsize(local_file) <= 0:
-            logging.error('stt-handler: C3_STT_LOCAL_FILE is empty')
-            sys.exit(1)
-        if not cached:
-            try:
-                copy_local_file(local_file, audio_path)
-                logging.info(f'Retained local audio as {audio_path}')
-            except Exception as e:
-                logging.warning(f'Local audio retention copy failed: {e}')
-        audio_path = local_file
-        logging.info(f'Transcribing local audio {audio_path}')
-    elif cached:
-        audio_path = cached
-        logging.info(f'Reusing cached audio {audio_path} (skipping download)')
-    else:
-        for attempt in range(1, 4):
-            try:
-                download_file(token, file_id, audio_path)
-                fsize = os.path.getsize(audio_path)
-                logging.info(f'Downloaded audio to {audio_path} ({fsize} bytes) [attempt {attempt}]')
-                if fsize > 0:
-                    break
-                logging.warning(f'Downloaded file is 0 bytes [attempt {attempt}], retrying after 2s...')
-                time.sleep(2)
-            except PermanentDownloadError as e:
-                # I-9: non-retryable (expired/invalid file_id, >20MB getFile limit).
-                # Exit WITHOUT burning the remaining retries on a guaranteed-permanent
-                # failure. The Go shim sees empty stdout → [STT FAILED] marker, and the
-                # broker sends the human "couldn't transcribe" notice.
-                emit_fetch_error(e)
-                logging.error(f'Download permanently failed (non-retryable): {e}')
-                sys.exit(1)
-            except Exception as e:
-                logging.warning(f'Download failed [attempt {attempt}]: {e}')
-                if attempt == 3:
-                    emit_fetch_error(e)
-                    logging.error(f'Download failed after 3 attempts: {e}')
-                    sys.exit(1)
-                time.sleep(2)
-        else:
-            emit_fetch_error('the download produced 0 bytes after 3 attempts')
-            logging.error('Download produced 0 bytes after 3 attempts')
-            sys.exit(1)
+    start = time.time()
+    # The caller owns this file for the whole run, so transcribe IT: an inbox
+    # copy can be pruned by a concurrent handler. The inbox copy is retention
+    # only, and failing to make one does not fail the transcription.
+    if not find_cached_audio(file_id):
+        try:
+            copy_local_file(local_file, audio_path)
+            logging.info(f'Retained local audio as {audio_path}')
+        except Exception as e:
+            logging.warning(f'Local audio retention copy failed: {e}')
+    audio_path = local_file
+    logging.info(f'Transcribing local audio {audio_path}')
 
-    # Everything past a successful download runs under a finally that always
-    # removes the cached .oga (I-10). The file has been written and is about to
-    # be read by run_stt; cleanup happens after that on BOTH the success and the
-    # failure-after-download (transcription failed / SystemExit) paths.
     try:
         # Load API keys
         keys = load_env(ENV_FILE)
 
         # Budget the transcription against the broker's ACTUAL SIGKILL deadline
         # (C3_STT_DEADLINE_SECONDS, size-scaled by the Go shim), not a hardcoded 270.
-        # The subprocess budget MUST stay strictly below the Go SIGKILL: subtract the
-        # download already spent and a margin. Do NOT floor it back UP above the real
-        # remaining budget — that started a subprocess Go then killed mid-provider
-        # (P1-3 / Codex review 1, F7). If too little is left, fail gracefully now (empty
-        # stdout → [STT FAILED] → the broker notifies the human; a transient-network
-        # download that ate the budget is parked for retry on recovery, P0-2). Falls
-        # back to 300 when the var is absent (an older shim).
-        dl_elapsed = time.time() - dl_start
+        # Keep the subprocess budget strictly below the Go SIGKILL with a margin.
+        elapsed = time.time() - start
         deadline = int(os.environ.get('C3_STT_DEADLINE_SECONDS', '300'))
         MARGIN = 30
-        stt_timeout = deadline - int(dl_elapsed) - MARGIN
+        stt_timeout = deadline - int(elapsed) - MARGIN
         if stt_timeout < 30:
-            logging.error(f'Download took {dl_elapsed:.1f}s of a {deadline}s deadline; '
+            logging.error(f'Setup took {elapsed:.1f}s of a {deadline}s deadline; '
                           f'only {stt_timeout + MARGIN}s of budget left — too little to '
                           f'transcribe before the broker SIGKILL, failing gracefully')
             sys.exit(1)
-        logging.info(f'Download took {dl_elapsed:.1f}s; deadline={deadline}s; STT subprocess budget={stt_timeout}s')
+        logging.info(f'deadline={deadline}s; STT subprocess budget={stt_timeout}s')
 
         # Transcribe
         transcript = run_stt(audio_path, keys, timeout=stt_timeout)
         if not transcript:
-            # The I-2 timeout path also lands here (run_stt -> None). Exit
-            # non-zero: the Go shim sees empty stdout → [STT FAILED] marker → the
-            # broker sends the human "couldn't transcribe" notice. Telegram
-            # sending is no longer this handler's job.
             logging.error(f'STT returned no transcript for {audio_path}')
             sys.exit(1)
         logging.info(f'Transcript ({len(transcript)} chars)')  # never its words
 
-        # Print transcript to stdout for the Go-side STT shim to read. The Go
-        # broker/channel renders the Telegram readback echo from this transcript
-        # (internal/channel/telegram/readback.go) — the handler sends nothing.
         print(transcript)
     finally:
-        # Rolling-window audio cleanup (replaces the old delete-immediately, per
-        # the maintainer's call): keep the newest N .oga in the inbox so recent
-        # audio stays available for retranscribe/testing, while disk stays bounded.
-        # N from STT_AUDIO_RETENTION (Go shim -> mappings.json:plugins.stt.
-        # audio_retention; default 500). Runs on success AND failure-after-download
-        # (SystemExit / any exception). Safe — recovery re-fetches from Telegram.
+        # Rolling-window audio cleanup: keep the newest N .oga in the inbox so
+        # recent audio stays available for retranscribe/testing while bounding
+        # disk use. Runs on success and failure alike.
         try:
             _keep_n = int(os.environ.get('STT_AUDIO_RETENTION', '500'))
         except ValueError:

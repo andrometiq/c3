@@ -44,7 +44,6 @@ func (h *fakeHost) Config(name string, target any) error {
 	}
 	return nil
 }
-func (h *fakeHost) ChannelConfig(string, any) error         { return nil }
 func (h *fakeHost) State(string) plugin.StateDir            { return nil }
 func (h *fakeHost) CacheDir(string) string                  { return "" }
 func (h *fakeHost) Channel(string) (channel.Channel, error) { return nil, errors.New("none") }
@@ -223,5 +222,38 @@ func TestInspectDefaultsAndOverrides(t *testing.T) {
 	explicit := Inspect(map[string]any{"handler_path": "/opt/tts-handler.py"})
 	if !explicit.Enabled || explicit.HandlerPath != "/opt/tts-handler.py" || explicit.Detail != "" {
 		t.Fatalf("Inspect(explicit) = %+v", explicit)
+	}
+}
+
+func TestRegisterRediscoversUnconfiguredHandlerAfterStartup(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available")
+	}
+	src := t.TempDir()
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+	t.Setenv("C3_SRC_DIR", src)
+	t.Setenv("HOME", t.TempDir())
+	previous := ttsExecutablePath
+	ttsExecutablePath = func() (string, error) { return filepath.Join(t.TempDir(), "c3-broker"), nil }
+	t.Cleanup(func() { ttsExecutablePath = previous })
+
+	host := &fakeHost{cfg: &Config{Enabled: true, Timeout: 5}}
+	if err := Register(host); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.synthesizer(context.Background(), c3types.SpeechRequest{Text: "hi"}); err == nil || !strings.Contains(err.Error(), "no handler found") {
+		t.Fatalf("before install: err=%v, want no handler found", err)
+	}
+
+	handler := filepath.Join(src, "plugins", "c3", "tts", "tts-handler.py")
+	if err := os.MkdirAll(filepath.Dir(handler), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(handler, []byte("import sys\nsys.stdout.buffer.write(b'ID3found')\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res, err := host.synthesizer(context.Background(), c3types.SpeechRequest{Text: "hi"})
+	if err != nil || string(res.Audio) != "ID3found" {
+		t.Fatalf("after install: res=%#v err=%v", res, err)
 	}
 }

@@ -11,10 +11,9 @@ import (
 
 // Host is the broker-supplied interface that plugins receive at Register
 // time. Plugins subscribe to hooks via the On* methods, register MCP
-// tools via RegisterTools, read config from mappings.json via Config /
-// ChannelConfig, and persist state via State / CacheDir. The Done
-// channel closes when the broker is shutting down so plugin goroutines
-// can exit cleanly.
+// tools via RegisterTools, read config from mappings.json via Config, and
+// persist state via State / CacheDir. The Done channel closes when the broker
+// is shutting down so plugin goroutines can exit cleanly.
 type Host interface {
 	OnInbound(fn func(ctx context.Context, msg *c3types.Inbound) (*c3types.Inbound, bool /*drop*/))
 	OnVoiceReceived(fn func(ctx context.Context, payload c3types.VoicePayload) (string, error))
@@ -27,8 +26,7 @@ type Host interface {
 	RegisterSynthesizer(fn func(ctx context.Context, req c3types.SpeechRequest) (c3types.SpeechResult, error))
 	RegisterTools(fn func(*ToolRegistry))
 
-	Config(name string, target any) error        // mappings.json:plugins.<name>
-	ChannelConfig(name string, target any) error // mappings.json:channels.<name>
+	Config(name string, target any) error // mappings.json:plugins.<name>
 	State(name string) StateDir
 	CacheDir(name string) string
 

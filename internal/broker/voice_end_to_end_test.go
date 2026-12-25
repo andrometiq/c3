@@ -3,12 +3,14 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
@@ -63,10 +65,13 @@ func TestVoiceEndToEndUpEdgeRetriesParkedVoiceOnce(t *testing.T) {
 	b.Voice.jitter = func(d time.Duration) time.Duration { return d }
 
 	var attempts atomic.Int64
-	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
+	g.answer = func(string) (int64, error) {
 		if attempts.Add(1) == 1 {
-			return "[STT FETCH FAILED: network is unreachable]", nil
+			return 0, &channel.AttachmentTransientError{Err: errors.New("network is unreachable")}
 		}
+		return 100, nil
+	}
+	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
 		return "recovered words", nil
 	})
 	route, in, _ := schedulerVoice(8302, "voice-health")
@@ -105,15 +110,14 @@ func TestVoiceEndToEndRestartReparksPendingOutageRow(t *testing.T) {
 	b1 := newTestBroker(t, mf)
 	t.Cleanup(b1.Shutdown)
 	setFastVoiceDebounce(b1)
-	g1 := newGateChannel(100, nil)
+	g1 := newGateChannel(0, &channel.AttachmentTransientError{Err: errors.New("network is unreachable")})
 	registerGateChannel(b1, g1)
 	b1.Voice.retryBase = time.Hour
 	b1.Voice.retryCap = time.Hour
 	b1.Voice.jitter = func(d time.Duration) time.Duration { return d }
-	var firstAttempts atomic.Int64
 	b1.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
-		firstAttempts.Add(1)
-		return "[STT FETCH FAILED: network is unreachable]", nil
+		t.Error("STT should not run when fetch fails")
+		return "", nil
 	})
 	route, in, _ := schedulerVoice(8401, "voice-restart-outage")
 	if !b1.Workers.Submit(route, Job{Kind: JobInbound, Inbound: &in}) {
@@ -123,7 +127,7 @@ func TestVoiceEndToEndRestartReparksPendingOutageRow(t *testing.T) {
 		rows := b1.Queue.PendingVoiceRows(queueRouteKey(route))
 		key := voiceScheduleKey{route: route, messageID: in.MessageID, fileID: "voice-restart-outage"}
 		state, _, ok := schedulerEntrySnapshot(b1.Voice, key)
-		return len(rows) == 1 && firstAttempts.Load() == 1 && ok && state == voiceWaiting
+		return len(rows) == 1 && g1.calls.Load() == 1 && ok && state == voiceWaiting
 	})
 	b1.Shutdown()
 

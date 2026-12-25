@@ -1150,15 +1150,6 @@ func (s *VoiceScheduler) transcribe(ctx context.Context, attempt voiceAttempt) v
 	sttCtx, cancel := context.WithTimeout(ctx, sttFlushTimeout)
 	raw := s.broker.Plugins.FireOnVoiceReceived(sttCtx, payload)
 	cancel()
-	if detail, ok := sttFetchFailure(raw); ok {
-		if isNetworkTransient(detail) {
-			return voiceAttemptResult{transient: true, detail: detail}
-		}
-		agent, notice := fetchFailureTexts(errors.New(detail), att.Size)
-		return voiceAttemptResult{
-			segmentText: agent, notice: notice, detail: detail,
-		}
-	}
 	if raw == "" || isSTTFailureMarker(raw) {
 		reason := sttFailureReason(raw)
 		// The handler's retained copy, looked up now: it decides whether the
@@ -1190,37 +1181,4 @@ func (s *VoiceScheduler) sttPrefix(channel string) string {
 
 func voicePendingText(fileID string) string {
 	return fmt.Sprintf("[voice note %s: transcription in progress — do not act; the transcript will arrive automatically (auto-retried if the network is down); retranscribe only if this message later reports failure]", fileID)
-}
-
-// isNetworkTransient reports whether a fetch-error string looks like a TRANSIENT
-// network condition worth auto-retrying once connectivity returns. FAIL-CLOSED
-// allowlist: only recognized-transient signatures return true, so a permanent
-// failure (bad/expired file_id, too-big, a provider error) is never retry-looped.
-// Applied ONLY to the legacy handler's own fetch failures ([STT FETCH FAILED:),
-// never to provider/transcription failures; a broker fetch is classified by the
-// channel's typed error instead.
-func isNetworkTransient(s string) bool {
-	l := strings.ToLower(s)
-	for _, sig := range []string{
-		"network is unreachable",
-		"temporary failure in name resolution",
-		"name or service not known",
-		"nodename nor servname provided",
-		"no such host",
-		"no route to host",
-		"connection refused",
-		"connection reset",
-		"timed out",
-		"timeout",
-		"dial tcp",
-		"bad gateway",
-		"service unavailable",
-		"gateway timeout",
-		"temporarily unavailable",
-	} {
-		if strings.Contains(l, sig) {
-			return true
-		}
-	}
-	return false
 }

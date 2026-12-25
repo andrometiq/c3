@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
@@ -60,24 +59,6 @@ func voiceFetchRefusal(ctx context.Context, fetcher voiceFetcher, att c3types.At
 		return "", 0, &voiceAttemptResult{transient: true, retryAfter: transient.After, detail: agent}
 	}
 	return "", 0, &voiceAttemptResult{segmentText: agent, notice: human, detail: agent}
-}
-
-// sttFetchFailedPrefix mirrors stt.FetchFailedPrefix. It is duplicated rather
-// than imported for the same reason isSTTFailureMarker is: the broker does not
-// depend on the STT builtin, so the marker vocabulary crosses that boundary as a
-// string. Keep the two in step.
-const sttFetchFailedPrefix = "[STT FETCH FAILED: "
-
-// sttFetchFailure reports the handler's own fetch error when a transcript
-// stand-in carries one. Only a handler given no local file fetches (a channel
-// without voiceFetcher); when that fetch is what failed, its concrete cause must
-// survive into the scheduler's terminal recovery text.
-func sttFetchFailure(transcript string) (string, bool) {
-	detail, ok := strings.CutPrefix(transcript, sttFetchFailedPrefix)
-	if !ok {
-		return "", false
-	}
-	return strings.TrimSuffix(detail, "]"), true
 }
 
 // voiceAttachments returns every voice attachment on in, in arrival order.

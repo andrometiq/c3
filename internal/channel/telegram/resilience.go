@@ -1,14 +1,11 @@
 package telegram
 
 import (
-	"context"
 	"errors"
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -77,9 +74,6 @@ func classifyError(err error) (errClass, int) {
 	}
 	// Non-TelegramError: usually network / context-deadline / dns. All
 	// transient by default — better to retry an unknown than to crash.
-	if isTransientNetworkError(err) {
-		return errClassTransient, 0
-	}
 	return errClassTransient, 0
 }
 
@@ -95,44 +89,6 @@ func definitelyNotSent(err error) bool {
 	}
 	var tg *gotgbot.TelegramError
 	return errors.As(err, &tg) && tg.Code >= 400 && tg.Code < 500
-}
-
-// isTransientNetworkError matches the kinds of errors gotgbot+net/http surface
-// when the wire is flaky. Inspired by the predecessor bot's
-// FALLBACK_RETRY_ERROR_CODES (`extensions/telegram/src/fetch.ts`).
-func isTransientNetworkError(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, context.Canceled) {
-		return true
-	}
-	if errors.Is(err, syscall.ETIMEDOUT) ||
-		errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.ENETUNREACH) ||
-		errors.Is(err, syscall.EHOSTUNREACH) ||
-		errors.Is(err, syscall.EPIPE) {
-		return true
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-	s := err.Error()
-	for _, needle := range []string{
-		"connection refused",
-		"connection reset",
-		"no such host",
-		"i/o timeout",
-		"broken pipe",
-		"EOF",
-		"server closed",
-		"use of closed network connection",
-	} {
-		if strings.Contains(s, needle) {
-			return true
-		}
-	}
-	return false
 }
 
 // timeoutFor picks the per-method HTTP timeout. Long-poll gets the budget for

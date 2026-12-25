@@ -518,33 +518,6 @@ func TestSTTFailureText_NamesItsOwnAttachment(t *testing.T) {
 	}
 }
 
-// ── Codex review 2, finding 1 — the handler's own fetch failure ───────────────
-//
-// A permanent handler fetch refusal is not a provider failure: no audio was
-// fetched, so neither surface may promise a saved/recoverable file.
-func TestFlushInbounds_HandlerFetchFailure_UsesFetchRefusalTextWithCause(t *testing.T) {
-	g := newGateChannel(1000, nil) // preflight SUCCEEDS; the handler's fetch is what fails
-	b := gateBroker(t, g)
-	defer b.Shutdown()
-	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
-		return "[STT FETCH FAILED: getFile failed (error_code=400): Bad Request: file is too big]", nil
-	})
-
-	in := voiceInbound(7105, incidentVoiceBytes)
-	flushVoice(t, b, in)
-
-	if !strings.Contains(in.Text, "Bad Request: file is too big") {
-		t.Fatalf("the handler's fetch failure lost the server's actual error on the way up; got %q", in.Text)
-	}
-	if !strings.Contains(in.Text, voiceFetchFailedOpening) {
-		t.Fatalf("permanent handler fetch failures must use the download-failure contract; got %q", in.Text)
-	}
-	if strings.Contains(in.Text, "saved and recoverable") {
-		t.Fatalf("permanent handler fetch failure falsely promises saved/recoverable audio; got %q", in.Text)
-	}
-	g.waitReplyContaining(t, "Bad Request: file is too big")
-}
-
 // A single message can transcribe one voice and have another refused. The human
 // must hear BOTH — the readback for what worked and the notice for what did not.
 // They used to be either/or, so a mixed message told the human only half of it.
@@ -691,28 +664,7 @@ func TestFlushInbounds_IdenticalRefusalCauses_AreNotRepeated(t *testing.T) {
 
 // ── Codex review 3, finding 4 — retranscribe ─────────────────────────────────
 
-// A fetch marker is a FAILURE. It used to be handed back as Text (and written
-// into the queued message) as though it were a transcript.
-func TestHandleRetranscribe_HandlerFetchFailure_IsAnErrorNotATranscript(t *testing.T) {
-	t.Setenv("C3_QUEUE_DIR", t.TempDir())
-	pc := &probeChannel{fakeChannel: &fakeChannel{}, size: 100}
-	b := brokerWithProbe(t, pc)
-	defer b.Shutdown()
-	b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) {
-		return "[STT FETCH FAILED: getFile failed (error_code=400): Bad Request: file is too big]", nil
-	})
-
-	resp := retranscribeOn(t, b, "V1")
-
-	if resp.Text != "" {
-		t.Fatalf("a control marker was returned as a transcript: %q — the agent would treat it as the user's words, and it would be written into the queued message", resp.Text)
-	}
-	if !strings.Contains(resp.Err, "Bad Request: file is too big") {
-		t.Fatalf("retranscribe must report the fetch cause the server gave; got %q", resp.Err)
-	}
-}
-
-// …and so is an ordinary STT failure marker.
+// An ordinary STT failure marker is a failure, not a transcript.
 func TestHandleRetranscribe_STTFailureMarker_IsAnErrorNotATranscript(t *testing.T) {
 	t.Setenv("C3_QUEUE_DIR", t.TempDir())
 	pc := &probeChannel{fakeChannel: &fakeChannel{}, size: 100}

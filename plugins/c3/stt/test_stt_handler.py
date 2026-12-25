@@ -12,7 +12,6 @@ import os
 import shutil
 import sys
 import tempfile
-import threading
 import unittest
 
 import own_home  # the tests' own HOME; see plugins/c3/own_home.py
@@ -26,105 +25,6 @@ def load_handler():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-
-
-class TestDownloadFileOkFalse(unittest.TestCase):
-    """I-9: a getFile {ok:false} envelope (expired/invalid file_id, or the Bot
-    API 20MB getFile limit -> 'file is too big') must NOT KeyError. It must be
-    raised as a PermanentDownloadError so the download loop treats it as
-    terminal instead of burning the 3 retries on a guaranteed failure."""
-
-    def setUp(self):
-        self.handler = load_handler()
-
-    def test_ok_false_raises_permanent_not_keyerror(self):
-        calls = []
-
-        def fake_tg(_token, method, **params):
-            calls.append((method, params))
-            return {"ok": False, "description": "file is too big", "error_code": 400}
-
-        with self.assertRaises(self.handler.PermanentDownloadError) as ctx:
-            self.handler.download_file(
-                "tok", "BADFID",
-                "/nonexistent/should-not-be-written.oga",
-                tg_fn=fake_tg,
-            )
-        # surfaces the real reason ...
-        self.assertIn("file is too big", str(ctx.exception))
-        self.assertIn("400", str(ctx.exception))
-        # ... and stops at getFile: no download attempt, no extra getFile calls.
-        # (Non-retry on the permanent failure is enforced by main()'s loop, which
-        # has a dedicated `except PermanentDownloadError` terminal branch.)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], "getFile")
-
-    def test_ok_false_is_not_keyerror(self):
-        def fake_tg(_token, method, **params):
-            return {"ok": False, "description": "invalid file_id"}
-
-        try:
-            self.handler.download_file("tok", "X", "/x.oga", tg_fn=fake_tg)
-        except self.handler.PermanentDownloadError:
-            pass
-        except KeyError:
-            self.fail("download_file raised the pre-fix cryptic KeyError('result')")
-
-    def test_concurrent_downloads_own_distinct_temp_files(self):
-        """Concurrent auto/manual attempts may share a final cache path, but
-        neither may overwrite or clean up the other's in-flight temp file."""
-        from unittest import mock
-
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return False
-
-            def read(self):
-                return b"OggS-concurrent"
-
-        def fake_tg(_token, _method, **_params):
-            return {"ok": True, "result": {"file_path": "voice/file.oga"}}
-
-        with tempfile.TemporaryDirectory(prefix="c3-stt-download-") as tmp:
-            final = os.path.join(tmp, "123-FID.oga")
-            original_replace = os.replace
-            replace_barrier = threading.Barrier(2)
-            sources = []
-            sources_lock = threading.Lock()
-
-            def synchronized_replace(src, dst):
-                with sources_lock:
-                    sources.append(src)
-                replace_barrier.wait(timeout=2)
-                original_replace(src, dst)
-
-            failures = []
-
-            def run_download():
-                try:
-                    self.handler.download_file("tok", "FID", final, tg_fn=fake_tg)
-                except BaseException as exc:
-                    failures.append(exc)
-
-            with mock.patch.object(self.handler.urllib.request, "urlopen", return_value=Response()), \
-                 mock.patch.object(self.handler.os, "replace", side_effect=synchronized_replace):
-                threads = [threading.Thread(target=run_download) for _ in range(2)]
-                for thread in threads:
-                    thread.start()
-                for thread in threads:
-                    thread.join(timeout=3)
-
-            self.assertEqual(failures, [])
-            self.assertEqual(len(sources), 2)
-            self.assertEqual(len(set(sources)), 2, "each attempt must own a unique temp")
-            for source in sources:
-                self.assertTrue(source.startswith(final + "."))
-                self.assertTrue(source.endswith(".part"))
-                self.assertFalse(os.path.exists(source), "attempt must clean only its own temp")
-            self.assertTrue(os.path.exists(final))
 
 
 class TestRunSttFailureReturnsNone(unittest.TestCase):
@@ -155,38 +55,6 @@ class TestRunSttFailureReturnsNone(unittest.TestCase):
             self.assertIsNone(self.handler.run_stt("/tmp/nope.oga", {}, timeout=5))
 
 
-class TestMainDownloadTerminalFailureExits(unittest.TestCase):
-    """A non-retryable download failure (PermanentDownloadError) must exit
-    non-zero WITHOUT burning the remaining retries. The human "couldn't
-    transcribe" notice is now the Go broker's job (worker.go echoReadback): the
-    handler just logs + exits, the Go shim sees empty stdout → [STT FAILED]
-    marker, and the broker sends the notice."""
-
-    def setUp(self):
-        self.handler = load_handler()
-
-    def test_permanent_download_failure_exits_nonzero_first_attempt(self):
-        from unittest import mock
-        import io
-
-        download_calls = []
-
-        def fake_download(*a, **k):
-            download_calls.append((a, k))
-            raise self.handler.PermanentDownloadError("file is too big")
-
-        with mock.patch.object(self.handler, "download_file", fake_download), \
-             mock.patch.object(sys, "argv",
-                               ["stt-handler.py", "-100", "4711", "FID", "914"]), \
-             mock.patch.object(sys, "stdin", io.StringIO("bottoken\n")):
-            with self.assertRaises(SystemExit) as ctx:
-                self.handler.main()
-
-        self.assertEqual(ctx.exception.code, 1)
-        # Exited on the FIRST attempt — the permanent failure didn't retry.
-        self.assertEqual(len(download_calls), 1)
-
-
 class TestMainLocalAudio(unittest.TestCase):
     def setUp(self):
         self.handler = load_handler()
@@ -199,7 +67,7 @@ class TestMainLocalAudio(unittest.TestCase):
         self.handler.INBOX_DIR = self._saved_inbox
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_local_file_is_copied_and_telegram_download_is_skipped(self):
+    def test_local_file_is_copied_and_transcribed(self):
         from unittest import mock
         import io
 
@@ -207,24 +75,38 @@ class TestMainLocalAudio(unittest.TestCase):
         with open(source, "wb") as file:
             file.write(b"OggS-local-audio")
 
-        download = mock.Mock(side_effect=AssertionError("download_file must not run"))
+        stdout = io.StringIO()
         with mock.patch.dict(os.environ, {"C3_STT_LOCAL_FILE": source}, clear=False), \
-             mock.patch.object(self.handler, "download_file", download), \
              mock.patch.object(self.handler, "run_stt", return_value="local transcript"), \
              mock.patch.object(sys, "argv", ["stt-handler.py", "42", "9", "LOCALID", ""]), \
-             mock.patch.object(sys, "stdin", io.StringIO("\n")):
+             mock.patch.object(sys, "stdout", stdout):
             self.handler.main()
 
-        download.assert_not_called()
+        self.assertEqual(stdout.getvalue().strip(), "local transcript")
         copied = [name for name in os.listdir(self.handler.INBOX_DIR)
                   if name.endswith("-LOCALID.oga")]
         self.assertEqual(len(copied), 1)
         with open(os.path.join(self.handler.INBOX_DIR, copied[0]), "rb") as file:
             self.assertEqual(file.read(), b"OggS-local-audio")
 
+    def test_missing_local_file_exits_nonzero(self):
+        from unittest import mock
+        import io
+
+        stdout = io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k != "C3_STT_LOCAL_FILE"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(sys, "argv", ["stt-handler.py", "42", "9", "LOCALID", ""]), \
+             mock.patch.object(sys, "stdout", stdout):
+            with self.assertRaises(SystemExit) as ctx:
+                self.handler.main()
+
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+
     def _run_local(self, source, extra_patches=()):
-        """Run main() with C3_STT_LOCAL_FILE=source, providers stubbed and the
-        network patched to fail the test. Returns the path run_stt received."""
+        """Run main() with C3_STT_LOCAL_FILE=source and providers stubbed.
+        Returns the path and bytes run_stt received."""
         from unittest import mock
         import contextlib
         import io
@@ -236,19 +118,15 @@ class TestMainLocalAudio(unittest.TestCase):
                 seen.append((audio_path, audio.read()))
             return "local transcript"
 
-        network = mock.Mock(side_effect=AssertionError("urlopen must not run with a local file"))
         stdout = io.StringIO()
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.dict(os.environ, {"C3_STT_LOCAL_FILE": source}, clear=False))
-            stack.enter_context(mock.patch.object(self.handler.urllib.request, "urlopen", network))
             stack.enter_context(mock.patch.object(self.handler, "run_stt", fake_run_stt))
             stack.enter_context(mock.patch.object(sys, "argv", ["stt-handler.py", "42", "9", "LOCALID", ""]))
-            stack.enter_context(mock.patch.object(sys, "stdin", io.StringIO("\n")))
             stack.enter_context(mock.patch.object(sys, "stdout", stdout))
             for patch in extra_patches:
                 stack.enter_context(patch)
             self.handler.main()
-        network.assert_not_called()
         self.assertEqual(stdout.getvalue().strip(), "local transcript")
         self.assertEqual(len(seen), 1)
         return seen[0]
@@ -426,37 +304,28 @@ class TestPruneInbox(unittest.TestCase):
         self.assertTrue(os.path.exists(fresh), "boundary-age in-flight temp must be kept")
 
     def test_main_success_flow_keeps_oga_under_default_retention(self):
-        """End-to-end-ish: a full main() download+transcribe+print flow now KEEPS
-        the cached .oga (rolling window — one file is well within the default 500),
-        replacing the old delete-immediately. download_file is faked to actually
-        write a file at the path main() chose (in our temp INBOX_DIR), so we can
-        assert it survives after main() returns. The Telegram echo is no longer in
-        Python, so nothing is mocked for it."""
+        """End-to-end-ish: a full main() local-audio transcribe+print flow KEEPS
+        the retained .oga in INBOX_DIR under the default rolling window (500)."""
         from unittest import mock
         import io
 
-        created = {}
-
-        def fake_download(_token, _file_id, dest_path, **_k):
-            os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-            with open(dest_path, "wb") as f:
+        with tempfile.TemporaryDirectory(prefix="c3-stt-src-") as src_dir:
+            source = os.path.join(src_dir, "attempt.oga")
+            with open(source, "wb") as f:
                 f.write(b"OggS-fake-audio")
-            created["path"] = dest_path
 
-        with mock.patch.dict(os.environ):
-            os.environ.pop("STT_AUDIO_RETENTION", None)  # force the default 500
-            with mock.patch.object(self.handler, "download_file", fake_download), \
-                 mock.patch.object(self.handler, "run_stt", lambda *a, **k: "hello world"), \
-                 mock.patch.object(sys, "argv",
-                                   ["stt-handler.py", "-100", "4711", "FID", "914"]), \
-                 mock.patch.object(sys, "stdin", io.StringIO("bottoken\n")):
-                self.handler.main()
+            stdout = io.StringIO()
+            with mock.patch.dict(os.environ, {"C3_STT_LOCAL_FILE": source}, clear=False):
+                os.environ.pop("STT_AUDIO_RETENTION", None)  # force the default 500
+                with mock.patch.object(self.handler, "run_stt", lambda *a, **k: "hello world"), \
+                     mock.patch.object(sys, "argv",
+                                       ["stt-handler.py", "-100", "4711", "FID", "914"]), \
+                     mock.patch.object(sys, "stdout", stdout):
+                    self.handler.main()
 
-        self.assertIn("path", created)
-        self.assertTrue(
-            os.path.exists(created["path"]),
-            "cached .oga should be KEPT after a successful transcribe (rolling window)",
-        )
+        retained = [f for f in os.listdir(self.tmp) if f.endswith("-FID.oga")]
+        self.assertEqual(len(retained), 1,
+                         "retained .oga should be KEPT after a successful transcribe (rolling window)")
 
 
 class TestImportCreatesParentDirs(unittest.TestCase):
@@ -512,41 +381,6 @@ class TestImportCreatesParentDirs(unittest.TestCase):
             os.path.isdir(self.inbox_path),
             "INBOX_DIR should be mkdir'd at import time",
         )
-
-
-class TestIPv4First(unittest.TestCase):
-    """A stalled IPv6 path to the Bot API must not make every fetch time out:
-    the handler resolves IPv4 addresses first, keeps IPv6 as the fallback, and
-    only patches socket when main() installs it (never on import)."""
-
-    def setUp(self):
-        import socket
-        self.socket = socket
-        self.saved = socket.getaddrinfo
-        self.handler = load_handler()
-
-    def tearDown(self):
-        self.socket.getaddrinfo = self.saved
-
-    def test_import_does_not_patch_socket(self):
-        self.assertIs(self.socket.getaddrinfo, self.saved)
-
-    def test_ipv4_sorted_first_order_kept_within_family(self):
-        s = self.socket
-        v6a = (s.AF_INET6, s.SOCK_STREAM, 6, "", ("2001:db8::1", 443, 0, 0))
-        v6b = (s.AF_INET6, s.SOCK_STREAM, 6, "", ("2001:db8::2", 443, 0, 0))
-        v4a = (s.AF_INET, s.SOCK_STREAM, 6, "", ("192.0.2.1", 443))
-        v4b = (s.AF_INET, s.SOCK_STREAM, 6, "", ("192.0.2.2", 443))
-        self.handler._system_getaddrinfo = lambda *a, **k: [v6a, v4a, v6b, v4b]
-        self.handler.install_ipv4_first()
-        self.assertEqual(s.getaddrinfo("api.telegram.org", 443), [v4a, v4b, v6a, v6b])
-
-    def test_ipv6_only_host_still_resolves(self):
-        s = self.socket
-        v6 = (s.AF_INET6, s.SOCK_STREAM, 6, "", ("2001:db8::1", 443, 0, 0))
-        self.handler._system_getaddrinfo = lambda *a, **k: [v6]
-        self.handler.install_ipv4_first()
-        self.assertEqual(s.getaddrinfo("h", 443), [v6])
 
 
 class TestLoadEnvAndWindowsLocalCopy(unittest.TestCase):

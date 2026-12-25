@@ -361,21 +361,6 @@ func (c *Channel) pollLoop() {
 					backoff = maxBackoff
 				}
 				continue
-			default:
-				// Unclassified is treated as transient (see classifyError) —
-				// drive the health machine the same way, INCLUDING the failover
-				// counter (an unreachable host can surface as an unclassified
-				// network error).
-				c.logf("telegram: GetUpdates unclassified error (treating as transient, backoff %v): %v", backoff, err)
-				c.reportHealth(c.health.RecordFailure("unclassified (treated as transient)"))
-				consecTransient++
-				c.maybeFailover(&consecTransient)
-				select {
-				case <-c.ctx.Done():
-					return
-				case <-time.After(backoff):
-				}
-				continue
 			}
 		}
 		// Success — clear auth breaker, reset transient backoff, and record a

@@ -17,11 +17,10 @@ import (
 )
 
 // fakeHost is a minimal plugin.Host capturing the OnVoiceReceived callback
-// and routing Config / ChannelConfig from in-memory maps. Enough surface for
-// the stt plugin's startup + per-call paths.
+// and routing Config from in-memory values. Enough surface for the stt
+// plugin's startup + per-call paths.
 type fakeHost struct {
 	cfg           Config
-	channelCfg    map[string]any
 	voiceCallback func(ctx context.Context, p c3types.VoicePayload) (string, error)
 	voiceReady    func() bool
 	cacheDir      string
@@ -70,21 +69,6 @@ func (h *fakeHost) Config(name string, target any) error {
 	return nil
 }
 
-func (h *fakeHost) ChannelConfig(name string, target any) error {
-	cc, ok := h.channelCfg[name]
-	if !ok {
-		return nil
-	}
-	// Mirror the real host: JSON round-trip into whatever struct the caller
-	// passes, so adding fields to the read struct (e.g. api_base_url) doesn't
-	// break this mock the way an exact type-assertion did.
-	b, err := json.Marshal(cc)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, target)
-}
-
 func (h *fakeHost) State(name string) plugin.StateDir { return nil }
 func (h *fakeHost) CacheDir(name string) string       { return filepath.Join(h.cacheDir, name) }
 func (h *fakeHost) Channel(name string) (channel.Channel, error) {
@@ -104,9 +88,6 @@ func TestRegister_HandlerMissingAtStartup_StillRegistersCallback(t *testing.T) {
 			Enabled:     true,
 			HandlerPath: "/nonexistent/path/stt-handler.py",
 			Timeout:     30,
-		},
-		channelCfg: map[string]any{
-			"telegram": map[string]string{"bot_token": "tok"},
 		},
 	}
 	if err := Register(h); err != nil {
@@ -128,6 +109,10 @@ func TestRegister_HandlerMissingAtStartup_StillRegistersCallback(t *testing.T) {
 func TestRegister_HandlerAppearsAfterStartup_NextCallTranscribes(t *testing.T) {
 	tmp := t.TempDir()
 	handler := filepath.Join(tmp, "stt-handler.py")
+	audio := filepath.Join(tmp, "voice.oga")
+	if err := os.WriteFile(audio, []byte("OggS"), 0o600); err != nil {
+		t.Fatalf("write audio: %v", err)
+	}
 
 	h := &fakeHost{
 		cfg: Config{
@@ -135,16 +120,13 @@ func TestRegister_HandlerAppearsAfterStartup_NextCallTranscribes(t *testing.T) {
 			HandlerPath: handler,
 			Timeout:     5,
 		},
-		channelCfg: map[string]any{
-			"telegram": map[string]string{"bot_token": "tok"},
-		},
 	}
 	if err := Register(h); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 
 	// First call: handler missing → marker.
-	t1, _ := h.voiceCallback(context.Background(), c3types.VoicePayload{Channel: "telegram", MessageID: 1})
+	t1, _ := h.voiceCallback(context.Background(), c3types.VoicePayload{Channel: "telegram", MessageID: 1, LocalPath: audio})
 	if !strings.Contains(t1, "handler_missing") {
 		t.Errorf("first call before handler appears: %q, want handler_missing marker", t1)
 	}
@@ -156,27 +138,28 @@ func TestRegister_HandlerAppearsAfterStartup_NextCallTranscribes(t *testing.T) {
 	}
 
 	// Second call should now run the handler — no broker restart needed.
-	t2, _ := h.voiceCallback(context.Background(), c3types.VoicePayload{Channel: "telegram", MessageID: 2})
+	t2, _ := h.voiceCallback(context.Background(), c3types.VoicePayload{Channel: "telegram", MessageID: 2, LocalPath: audio})
 	if !strings.Contains(t2, "recovered transcript") {
 		t.Errorf("after handler restored: %q, want 'recovered transcript' — graceful recovery without restart", t2)
 	}
 }
 
 // pathAndStdinHandler is a handler that reports what it was given: the local
-// file env var, the file's bytes, and stdin line 1. If C3_TEST_PRUNE is set it
-// deletes that path first, as a concurrent prune would.
+// file env var, the file's bytes, argv, and stdin line 1. If C3_TEST_PRUNE is
+// set it deletes that path first, as a concurrent prune would.
 const pathAndStdinHandler = `import json, os, sys
 prune = os.environ.get("C3_TEST_PRUNE")
 if prune:
     os.remove(prune)
 path = os.environ.get("C3_STT_LOCAL_FILE")
-print(json.dumps({"path": path, "audio": open(path).read(), "stdin": sys.stdin.readline()}))
+print(json.dumps({"path": path, "audio": open(path).read(), "stdin": sys.stdin.readline(), "argv": sys.argv[1:]}))
 `
 
 type handlerSaw struct {
-	Path  string `json:"path"`
-	Audio string `json:"audio"`
-	Stdin string `json:"stdin"`
+	Path  string   `json:"path"`
+	Audio string   `json:"audio"`
+	Stdin string   `json:"stdin"`
+	Argv  []string `json:"argv"`
 }
 
 func registerPathAndStdinHandler(t *testing.T, host *fakeHost) {
@@ -228,8 +211,8 @@ func TestRegister_LocalAudioGetsAnOwnedCopyThatSurvivesAPrune(t *testing.T) {
 	if filepath.Dir(saw.Path) != ownedDir || !strings.HasPrefix(filepath.Base(saw.Path), channel.TempPrefix+"voice-") || !strings.HasSuffix(saw.Path, ".oga") {
 		t.Fatalf("handler got %q; want an owned .c3tmp-voice-*.oga copy in %s", saw.Path, ownedDir)
 	}
-	if saw.Audio != "OggS-local" || saw.Stdin != "\n" {
-		t.Fatalf("handler saw audio/stdin=%q/%q, want the retained bytes and an empty token line", saw.Audio, saw.Stdin)
+	if saw.Audio != "OggS-local" || saw.Stdin != "" {
+		t.Fatalf("handler saw audio/stdin=%q/%q, want the retained bytes and empty stdin", saw.Audio, saw.Stdin)
 	}
 	if _, err := os.Stat(saw.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("owned copy outlived the run: %v", err)
@@ -239,20 +222,25 @@ func TestRegister_LocalAudioGetsAnOwnedCopyThatSurvivesAPrune(t *testing.T) {
 	}
 }
 
-// A broker-fetched attempt file is handed to the handler as-is, with no token:
-// the handler never fetches.
+// A broker-fetched attempt file is handed to the handler as-is, with no stdin
+// token, keeping the positional argv contract for older/newer compatibility.
 func TestRegister_LocalPathReachesTheHandlerWithoutToken(t *testing.T) {
 	audioPath := filepath.Join(t.TempDir(), ".c3tmp-voice-1.oga")
 	if err := os.WriteFile(audioPath, []byte("OggS-fetched"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host := &fakeHost{channelCfg: map[string]any{"telegram": map[string]string{"bot_token": "tok"}}}
+	host := &fakeHost{}
 	registerPathAndStdinHandler(t, host)
+	topicID := int64(99)
 
-	saw := callHandler(t, host, c3types.VoicePayload{Channel: "telegram", ChatID: 42, MessageID: 7, FileID: "F", LocalPath: audioPath})
+	saw := callHandler(t, host, c3types.VoicePayload{Channel: "telegram", ChatID: 42, TopicID: &topicID, MessageID: 7, FileID: "F", LocalPath: audioPath})
 
-	if saw.Path != audioPath || saw.Audio != "OggS-fetched" || saw.Stdin != "\n" {
-		t.Fatalf("handler saw path/audio/stdin=%q/%q/%q, want %q, its bytes, and no token", saw.Path, saw.Audio, saw.Stdin, audioPath)
+	if saw.Path != audioPath || saw.Audio != "OggS-fetched" || saw.Stdin != "" {
+		t.Fatalf("handler saw path/audio/stdin=%q/%q/%q, want %q, its bytes, and empty stdin", saw.Path, saw.Audio, saw.Stdin, audioPath)
+	}
+	wantArgv := []string{"42", "7", "F", "99"}
+	if strings.Join(saw.Argv, ",") != strings.Join(wantArgv, ",") {
+		t.Fatalf("handler saw argv=%v, want %v", saw.Argv, wantArgv)
 	}
 }
 
@@ -325,14 +313,15 @@ func TestRunHandler_DeadlineKillsGrandchild(t *testing.T) {
 	t.Setenv("C3_TEST_STARTED", started)
 	t.Setenv("C3_TEST_SENTINEL", sentinel)
 
+	audio := filepath.Join(tmp, "voice.oga")
+	if err := os.WriteFile(audio, []byte("OggS"), 0o600); err != nil {
+		t.Fatalf("write audio: %v", err)
+	}
 	h := &fakeHost{
 		cfg: Config{
 			Enabled:     true,
 			HandlerPath: handler,
 			Timeout:     1, // ctx deadline at ~1s → fires the group-kill Cancel
-		},
-		channelCfg: map[string]any{
-			"telegram": map[string]string{"bot_token": "tok"},
 		},
 	}
 	if err := Register(h); err != nil {
@@ -342,7 +331,7 @@ func TestRunHandler_DeadlineKillsGrandchild(t *testing.T) {
 	start := time.Now()
 	// Returns once the deadline kills the handler (group-killed; WaitDelay
 	// backstops any inherited-pipe hang). We only care about the side effect.
-	_, _ = h.voiceCallback(context.Background(), c3types.VoicePayload{Channel: "telegram", MessageID: 1})
+	_, _ = h.voiceCallback(context.Background(), c3types.VoicePayload{Channel: "telegram", MessageID: 1, LocalPath: audio})
 
 	// Sanity: the handler actually ran (else the test would pass vacuously).
 	if _, err := os.Stat(started); err != nil {

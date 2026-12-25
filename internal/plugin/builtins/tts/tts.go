@@ -11,7 +11,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/plugin"
+	"github.com/Andrometiq/c3/internal/plugin/builtins/pyhandler"
 	"github.com/Andrometiq/c3/internal/updater"
 )
 
@@ -31,7 +31,6 @@ const (
 	maxAudioBytes         = 25 << 20
 	deadlineEnvVar        = "C3_TTS_DEADLINE_SECONDS"
 	chainEnvVar           = "C3_TTS_CHAIN"
-	ttsHandlerRelative    = "plugins/c3/tts/tts-handler.py"
 )
 
 // Config is mappings.json:plugins.tts.
@@ -84,37 +83,54 @@ func LoadConfig(host plugin.Host) (Config, error) {
 	return normalizeConfig(cfg), nil
 }
 
+func clampTimeout(timeout int) int {
+	if timeout <= 0 {
+		return defaultTimeoutSeconds
+	}
+	if timeout > maxTimeoutSeconds {
+		return maxTimeoutSeconds
+	}
+	return timeout
+}
+
 func normalizeConfig(cfg Config) Config {
 	if cfg.HandlerPath == "" {
 		cfg.HandlerPath = defaultHandlerPath()
 	}
-	if cfg.Timeout <= 0 {
-		cfg.Timeout = defaultTimeoutSeconds
-	}
-	if cfg.Timeout > maxTimeoutSeconds {
-		cfg.Timeout = maxTimeoutSeconds
-	}
+	cfg.Timeout = clampTimeout(cfg.Timeout)
 	return cfg
 }
 
 // Register installs exactly one synthesizer unless the plugin is disabled.
 func Register(host plugin.Host) error {
-	cfg, err := LoadConfig(host)
-	if err != nil {
-		return err
+	cfg := Config{Enabled: true, Timeout: defaultTimeoutSeconds}
+	if err := host.Config(Name, &cfg); err != nil {
+		return fmt.Errorf("tts: read config: %w", err)
 	}
 	if !cfg.Enabled {
 		host.Logf("tts: plugin disabled via mappings.json:plugins.tts.enabled=false")
 		return nil
 	}
-	if _, err := os.Stat(cfg.HandlerPath); err != nil {
-		host.Logf("tts: handler %s missing at startup (%v); synthesis will fail until it is restored", cfg.HandlerPath, err)
+	cfg.Timeout = clampTimeout(cfg.Timeout)
+	configuredPath := cfg.HandlerPath
+	handlerPath := pyhandler.Resolver(configuredPath, handlerSpec())
+	if initial := handlerPath(); initial == "" {
+		_, err := os.Stat(configuredPath)
+		if err == nil {
+			err = fmt.Errorf("is a directory")
+		}
+		host.Logf("tts: handler %s missing at startup (%v); synthesis will fail until it is restored", configuredPath, err)
 	} else {
-		host.Logf("tts: registered with handler=%s timeout=%ds", cfg.HandlerPath, cfg.Timeout)
+		host.Logf("tts: registered with handler=%s timeout=%ds", initial, cfg.Timeout)
 	}
 	host.Logf("tts: python=%s", pythonExe(cfg))
 	host.RegisterSynthesizer(func(ctx context.Context, req c3types.SpeechRequest) (c3types.SpeechResult, error) {
-		return synthesize(ctx, cfg, req, host.Logf)
+		c := cfg
+		c.HandlerPath = handlerPath()
+		if c.HandlerPath == "" {
+			c.HandlerPath = configuredPath
+		}
+		return synthesize(ctx, c, req, host.Logf)
 	})
 	return nil
 }
@@ -143,35 +159,34 @@ func synthesize(ctx context.Context, cfg Config, req c3types.SpeechRequest, logf
 	}
 
 	timeout := timeoutForText(cfg.Timeout, req.Text)
-	tctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	args := []string{cfg.HandlerPath}
+	var args []string
 	if language := strings.TrimSpace(req.Language); language != "" {
 		args = append(args, "--language", language)
 	} else if language := strings.TrimSpace(cfg.Language); language != "" {
 		args = append(args, "--language", language)
 	}
-	cmd := exec.CommandContext(tctx, pythonExe(cfg), args...)
-	cmd.Stdin = strings.NewReader(req.Text)
-	cmd.Env = handlerEnv(cfg, int(timeout.Seconds()))
-	cmd.SysProcAttr = ttsSysProcAttr()
-	cmd.Cancel = func() error { return ttsKillTree(cmd) }
-	cmd.WaitDelay = 5 * time.Second
 
 	stdout := &limitedBuffer{limit: maxAudioBytes}
 	stderr := &lineRecorder{logf: func(line string) { logf("tts: %s", line) }}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
 	started := time.Now()
-	err := cmd.Run()
+	err, ctxErr := pyhandler.Run(ctx, pyhandler.Options{
+		Python:  cfg.Python,
+		Handler: cfg.HandlerPath,
+		Args:    args,
+		Env:     handlerEnv(cfg, int(timeout.Seconds())),
+		Stdin:   strings.NewReader(req.Text),
+		Stdout:  stdout,
+		Stderr:  stderr,
+		Timeout: timeout,
+	})
 	stderr.flush()
 	elapsed := time.Since(started).Round(time.Millisecond)
 
 	if errors.Is(err, errAudioLimit) || stdout.exceeded || stdout.Len() >= maxAudioBytes {
 		return c3types.SpeechResult{}, fmt.Errorf("tts: handler stdout exceeds %d bytes", maxAudioBytes)
 	}
-	if tctx.Err() != nil {
-		return c3types.SpeechResult{}, fmt.Errorf("tts: handler timed out after %s: %w", elapsed, tctx.Err())
+	if ctxErr != nil {
+		return c3types.SpeechResult{}, fmt.Errorf("tts: handler timed out after %s: %w", elapsed, ctxErr)
 	}
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -196,21 +211,20 @@ func Check(ctx context.Context, cfg Config) ([]byte, error) {
 	if cfg.HandlerPath == "" {
 		return nil, fmt.Errorf("tts: no handler found")
 	}
-	timeout := time.Duration(cfg.Timeout) * time.Second
-	tctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(tctx, pythonExe(cfg), cfg.HandlerPath, "--check")
-	cmd.Env = handlerEnv(cfg, cfg.Timeout)
-	cmd.SysProcAttr = ttsSysProcAttr()
-	cmd.Cancel = func() error { return ttsKillTree(cmd) }
-	cmd.WaitDelay = 5 * time.Second
 	stdout := &limitedBuffer{limit: 1 << 20}
 	var stderr bytes.Buffer
-	cmd.Stdout = stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if tctx.Err() != nil {
-			return nil, fmt.Errorf("tts check: %w", tctx.Err())
+	err, ctxErr := pyhandler.Run(ctx, pyhandler.Options{
+		Python:  cfg.Python,
+		Handler: cfg.HandlerPath,
+		Args:    []string{"--check"},
+		Env:     handlerEnv(cfg, cfg.Timeout),
+		Stdout:  stdout,
+		Stderr:  &stderr,
+		Timeout: time.Duration(cfg.Timeout) * time.Second,
+	})
+	if err != nil {
+		if ctxErr != nil {
+			return nil, fmt.Errorf("tts check: %w", ctxErr)
 		}
 		return nil, handlerError(err, lastLine(stderr.String()))
 	}
@@ -228,12 +242,7 @@ func timeoutForText(base int, text string) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-func pythonExe(cfg Config) string {
-	if value := strings.TrimSpace(cfg.Python); value != "" {
-		return value
-	}
-	return "python3"
-}
+func pythonExe(cfg Config) string { return pyhandler.Python(cfg.Python) }
 
 func handlerEnv(cfg Config, deadlineSeconds int) []string {
 	env := withoutEnv(os.Environ(), deadlineEnvVar)
@@ -361,44 +370,13 @@ func (w *lineRecorder) flush() {
 
 func (w *lineRecorder) lastLine() string { return w.last }
 
-func defaultHandlerPath() string {
-	if root := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_ROOT")); root != "" {
-		if path := existingHandlerPath(filepath.Join(root, "tts", "tts-handler.py")); path != "" {
-			return path
-		}
+func handlerSpec() pyhandler.Spec {
+	return pyhandler.Spec{
+		Name:           Name,
+		Script:         "tts-handler.py",
+		ValidateBundle: updater.ValidateTTSBundle,
+		Executable:     func() (string, error) { return ttsExecutablePath() },
 	}
-	if root := strings.TrimSpace(os.Getenv("C3_SRC_DIR")); root != "" {
-		if path := existingHandlerPath(filepath.Join(root, ttsHandlerRelative)); path != "" {
-			return path
-		}
-	}
-	if executable, err := ttsExecutablePath(); err == nil {
-		if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
-			executable = resolved
-		}
-		if path := existingReleaseHandlerPath(filepath.Join(filepath.Dir(executable), ttsHandlerRelative)); path != "" {
-			return path
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if path := existingReleaseHandlerPath(filepath.Join(home, ".local", "share", "c3", ttsHandlerRelative)); path != "" {
-			return path
-		}
-		return existingHandlerPath(filepath.Join(home, "src", "c3", ttsHandlerRelative))
-	}
-	return ""
 }
 
-func existingReleaseHandlerPath(path string) string {
-	if err := updater.ValidateTTSBundle(filepath.Dir(path)); err != nil {
-		return ""
-	}
-	return existingHandlerPath(path)
-}
-
-func existingHandlerPath(path string) string {
-	if info, err := os.Stat(path); err == nil && !info.IsDir() {
-		return path
-	}
-	return ""
-}
+func defaultHandlerPath() string { return pyhandler.Find(handlerSpec()) }

@@ -175,7 +175,7 @@ There is no metrics API on `plugin.Host` in v0.1.0.
 
 ## Testing
 
-There is no mock host shipped with the module. Write a small `fakeHost` implementing `plugin.Host` in your plugin's test package and capture the callbacks you care about — that's the pattern the STT tests use, and `internal/plugin/builtins/stt/stt_test.go:21` is a complete, working example to copy (it stubs all five subscription methods, routes `Config`/`ChannelConfig` from in-memory maps, and stashes the `OnVoiceReceived` callback so tests can invoke it directly).
+There is no mock host shipped with the module. Write a small `fakeHost` implementing `plugin.Host` in your plugin's test package and capture the callbacks you care about — that's the pattern the STT tests use, and `internal/plugin/builtins/stt/stt_test.go:21` is a complete, working example to copy (it stubs all five subscription methods, routes `Config` from in-memory values, and stashes the `OnVoiceReceived` callback so tests can invoke it directly).
 
 ## STT as a worked example
 
@@ -189,37 +189,30 @@ Two pieces ship together:
 The shim invokes the handler as:
 
 ```
-stdin (line 1):  <bot_token>\n | \n for local audio
 argv:            <python> <handler_path> <chat_id> <reply_msg_id> <file_id> <message_thread_id|"">
-env:             C3_TELEGRAM_API_URL=<base url>   (only when a proxy base is configured)
-                 C3_STT_FETCH_NONCE=<nonce>       (per-invocation shared secret for authenticated fetch-error reports)
-                 C3_STT_LOCAL_FILE=<path>         (local audio: every Telegram voice note, and local-audio channels)
+env:             C3_STT_LOCAL_FILE=<path>         (attempt-owned local audio file)
                  STT_AUDIO_RETENTION=<n>
                  C3_STT_DEADLINE_SECONDS=<n>      (scaled Go subprocess deadline in seconds)
 ```
 
-**The bot token is on stdin, not argv** — deliberately, so it never appears in `ps`, `/proc/<pid>/cmdline`, or audit logs. A handler that reads a token from `sys.argv` is both broken (every index is shifted by one) and a credential leak. Read line 1 of stdin.
-
-**Local audio is the normal path.** The broker fetches every Telegram voice
-note itself, over the channel's own connection, into a fresh attempt-owned
-`.c3tmp-voice-*.oga` file, passes it as `C3_STT_LOCAL_FILE` with an empty first
-stdin line, and deletes it when the attempt ends. For a channel implementing
-`channel.LocalAudioProvider` (web), the shim resolves the channel-minted
-`file_id` and copies that retained file into its own `.c3tmp-voice-*.oga` under
-the plugin cache dir, removed when the run ends, because the channel may prune
-the retained file at any time. Either way the handler receives a file nothing
-else deletes during the run. The bundled handler requires a regular file and
-transcribes **that path**; it also copies it into the inbox as
-`<millis>-<file_id>.oga` for retention when no copy exists there (a failed
-retention copy is a warning, not a failure). It never calls `getFile` when
-`C3_STT_LOCAL_FILE` is set. The shim strips an inherited `C3_STT_LOCAL_FILE`, so
-the process environment cannot substitute an arbitrary local file. Orphaned
+**Local audio is the only input.** The broker fetches every Telegram voice note
+itself, over the channel's own connection, into a fresh attempt-owned
+`.c3tmp-voice-*.oga` file, passes it as `C3_STT_LOCAL_FILE`, and deletes it
+when the attempt ends. For a channel implementing `channel.LocalAudioProvider`
+(web, boards), the shim resolves the channel-minted `file_id` and copies that
+retained file into its own `.c3tmp-voice-*.oga` under the plugin cache dir,
+removed when the run ends, because the channel may prune the retained file at
+any time. Either way the handler receives a file nothing else deletes during
+the run, and no bot token or stdin is passed. The bundled handler requires
+`C3_STT_LOCAL_FILE` to be a non-empty regular file and transcribes **that
+path**; it also copies it into the inbox as `<millis>-<file_id>.oga` for
+retention when no copy exists there (a failed retention copy is a warning, not
+a failure). The shim strips an inherited `C3_STT_LOCAL_FILE`, so the process
+environment cannot substitute an arbitrary local file. The positional `argv`
+layout is kept so older and newer brokers and handlers interoperate. Orphaned
 `.c3tmp-` files older than an hour are swept before new ones are created.
 
-The handler's own download (token on stdin, `getFile`, then the file) remains
-only for a Telegram channel that cannot fetch voice itself.
-
-Two more things a handler must tolerate: `C3_TELEGRAM_API_URL` should be honoured for `getFile` and the audio download, because direct `api.telegram.org` is blocked on some networks and ignoring it will simply time out; and on the deadline the shim SIGKILLs the handler's **entire process group**, so any grandchildren it spawned die with it.
+On the deadline the shim SIGKILLs the handler's **entire process group**, so any grandchildren it spawned die with it.
 
 The handler path resolves in exactly this order: `mappings.json:plugins.stt.handler_path` if set; `${CLAUDE_PLUGIN_ROOT}/stt/stt-handler.py`; `$C3_SRC_DIR/plugins/c3/stt/stt-handler.py`; `plugins/c3/stt/stt-handler.py` beside the resolved broker executable; the documented `~/.local/share/c3` checkout; then `~/src/c3`. Every automatic candidate must exist. `install-desktop` records the resolved path so Desktop and other non-plugin hosts remain independent of cwd; a missing bundle is an install error, not a silent `handler_missing`.
 
@@ -229,9 +222,8 @@ Self-update replaces the shipped handler/runner/provider set but preserves regul
 
 Failures are never silent. A transcription-stage failure returns, *as the
 transcript*, `[STT FAILED: <reason> — see <broker log path>]`, with `<reason>`
-one of `handler_missing`, `token_unavailable`, `local_audio_unavailable`,
-`timeout`, `killed`, `error`, `empty`. If a legacy handler cannot fetch the
-audio itself, it instead returns `[STT FETCH FAILED: <server cause>]`.
+one of `handler_missing`, `local_audio_unavailable`, `timeout`, `killed`,
+`error`, `empty`.
 
 When the broker fetches, the channel's typed error decides: network and
 deadline failures, server 5xx and 429 are transient and park the note for

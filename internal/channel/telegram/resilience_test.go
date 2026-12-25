@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -114,48 +113,6 @@ func TestErrClass_StringRoundTrip(t *testing.T) {
 		if c.String() != want {
 			t.Errorf("%d.String() = %q, want %q", c, c.String(), want)
 		}
-	}
-}
-
-// ─── isTransientNetworkError ────────────────────────────────────────────────
-
-type fakeNetTimeoutErr struct{}
-
-func (fakeNetTimeoutErr) Error() string   { return "fake timeout" }
-func (fakeNetTimeoutErr) Timeout() bool   { return true }
-func (fakeNetTimeoutErr) Temporary() bool { return false }
-
-func TestIsTransientNetworkError_RecognizesContextCancel(t *testing.T) {
-	if !isTransientNetworkError(context.Canceled) {
-		t.Error("context.Canceled should be transient")
-	}
-}
-
-func TestIsTransientNetworkError_RecognizesNetErrorTimeout(t *testing.T) {
-	var err net.Error = fakeNetTimeoutErr{}
-	if !isTransientNetworkError(err) {
-		t.Error("net.Error with Timeout()=true should be transient")
-	}
-}
-
-func TestIsTransientNetworkError_RecognizesByMessageSubstring(t *testing.T) {
-	for _, msg := range []string{
-		"dial tcp: connection refused",
-		"read tcp: connection reset by peer",
-		"lookup api.telegram.org: no such host",
-		"context deadline exceeded (Client.Timeout: i/o timeout)",
-		"http: server closed idle connection",
-		"write: broken pipe",
-	} {
-		if !isTransientNetworkError(errors.New(msg)) {
-			t.Errorf("substring match should be transient: %q", msg)
-		}
-	}
-}
-
-func TestIsTransientNetworkError_GenericErrorFalse(t *testing.T) {
-	if isTransientNetworkError(errors.New("something else entirely")) {
-		t.Error("generic error should not match transient")
 	}
 }
 
