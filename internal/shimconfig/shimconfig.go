@@ -6,7 +6,7 @@
 // The file records the real-claude path that was at
 // ~/.local/bin/claude before `c3-broker install-claude-shim` took
 // the symlink over, so the shim runtime can still find the real
-// binary after the symlink no longer points at it. See TODO.md #17.
+// binary after the symlink no longer points at it.
 package shimconfig
 
 import (

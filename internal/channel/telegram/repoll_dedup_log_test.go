@@ -19,7 +19,7 @@ func (h *fakeHost) countLogsContaining(sub string) int {
 }
 
 // TestLogDedupSkip_InFlightRefetch_ThrottledToOncePerFrontier locks the
-// re-poll/dedup-skip noise fix (ROADMAP live regression 2026-06-27).
+// re-poll/dedup-skip noise fix (live regression, 2026-06-27).
 //
 // The persisted-offset tracker holds the getUpdates offset at Committed()+1 for
 // loss-freedom, so Telegram re-draws any un-persisted frontier update on EVERY

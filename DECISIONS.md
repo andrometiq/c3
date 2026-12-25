@@ -143,7 +143,7 @@ started with the C3 plugin) stays working as the fallback.
 **Why:** the maintainer runs Claude threads through T3; without an adapter
 those threads load C3's plugin but get no live messages, and boards can't
 reach them. Keeping the direct path means nothing breaks while the adapter is
-young. Not built yet; `docs/WORKPLAN.md` item 3.
+young. Built since: D051.
 
 ## D045: Boards serve understanding, not a format
 
@@ -844,7 +844,9 @@ Tailscale Serve, `tailscale cert`, and tsnet were preferred when the tailnet
 control server issues certificates, but cannot establish HTTPS on tailnets
 without that issuance. A self-signed leaf plus a browser interstitial does not
 produce the trusted secure context required by media capture, Wake Lock, and
-service workers. Public tunnels violate the private-first boundary, while ACME
+service workers. Public tunnels violate the private-first boundary (a tunnel
+that is off by default and opened by the owner's tap is planned since:
+`ROADMAP.md`), while ACME
 DNS-01 introduces DNS credentials and renewal machinery. A stable local CA won
 because it keeps reach private, needs one explicit trust installation per
 phone, and lets the broker reissue address-correct leaves without changing the

@@ -1,193 +1,155 @@
 # Work plan
 
-What to do next, in order. `ROADMAP.md` holds the longer-term features and `DECISIONS.md` the
-rulings; this file is the near-term plan for whoever picks the work up. Keep it current: strike an
-item when it lands and add the commit.
+What to do next, in order. `ROADMAP.md` holds what comes later and `DECISIONS.md` the rulings. Take an item out when it
+lands; git history keeps the rest.
 
-## Where things stand (2026-12-24)
+## Where things stand
 
-- The last release is `v0.6.0` (2026-12-24): T3 Code threads in Telegram, guests, upload links and the web
-  chat's 📎, every version of a board's page kept, and the fixes of a full release audit.
-  Anything on `master` after it is unreleased (`git rev-list --count v0.6.0..master`).
-- The big feature of v0.5.0 is **live boards** (`docs/BOARD.md`): an agent-written HTML page served
-  by the web channel, with a chat per part that C3 draws itself (typing, voice notes, files, replies to
-  a message, read-aloud), proposals the owner approves in one tap, and parts redrawn in place. Boards
-  are reached from a phone through an authenticated HTTPS front (`docs/BOARD.md`, "The authenticated
-  HTTPS front").
-- The web chat (`docs/WEB.md`) shares the board's voice and speech plumbing.
-- **Upload links**, the web chat's 📎 (`docs/WEB.md`, "Upload links") and big files on a board came with v0.6.0. Left: a check on real
-  phones (Chrome on Android, Safari on iPhone: a change of network, a locked screen, a folder, the chat's sheet closed
-  while sending, a phone's video on a board).
+- The last release is `v0.5.2`. **`v0.6.0` is not released yet:** the maintainer tags it when the T3 steps below are
+  done, so when a T3 Code thread can do what C3 offers in Claude Code and Antigravity.
+- Already on `master` for it: T3 Code threads in Telegram (D051), `/status`, guests (D050), upload links, starting with
+  the computer, every version of a board's page kept (D048), and the fixes of a release audit.
+- Being built, on a branch: full access per T3 thread. C3 asks the owner once per thread whether to keep it, except in
+  groups the owner trusts. Today C3 lowers such a thread.
+- `plugins/c3/.claude-plugin/plugin.json` says 0.6.0 since before the release, so the release needs a higher version.
+  At the release, take the remark about v0.6.0 out of README, INSTALL and `plugins/c3/commands/setup.md`.
+- Boards stay a preview until any user can open them from a phone (`ROADMAP.md`, "Boards and the web chat").
 
-## 0. Guest access (the owner's priority)
+## Next: small fixes that wait for nothing
 
-Came with v0.6.0 (`DECISIONS.md` D050, `docs/USAGE.md` "Guests"): operators and guests with
-default deny, a mark on every guest's message, guests by name, and groups for guests whose prompts and
-notices go to the owner's private chat. Left:
-- A session can't attach to a guest's private chat yet; what they write there waits.
-- A check with real accounts on Telegram, and with each harness reading a guest's message.
+- **Wrong times:** the Claude adapter writes local time with a `Z` for everything but Telegram's own messages
+  (`buildClaudeChannelFrame`, `cmd/c3-claude-adapter/main.go`).
+- **Store first, then accept:** the web chat says "sent" before a message is on disk (`docs/CHANNELS.md`, "`Emit`
+  acceptance versus durability").
+- After a cancelled fetch in Claude Code or Antigravity the next one says "queue is empty"; the messages come a minute
+  later. In Grok, a fetch that takes only a part can make messages show twice, and one that leaves nothing can leave
+  them queued.
+- A resume that brings the web chat back as output gives the agent no format rules for it.
+- `retranscribe` gives up after 120 s in the adapters, the broker after 750 s, so a slow one looks failed. A send that
+  Telegram didn't confirm in time reads "send failed", and the retry doubles the message.
+- A question card whose last edit fails keeps its buttons.
+- A tap on an unknown permission id reads "already answered or expired" (`permAnswerGoneText`); say "no longer active".
+- When a resumed session's topic is held by another session, nothing says why it wasn't attached. A bare `attach` in an
+  attached session should say how to switch.
+- A replayed attach to the private chat may end at the `disambiguate_dm` question, and one outside the default group may
+  miss its topic. Test it with a topic named "dm".
+- `check-webchat.mjs` uses `harnessInfo`, which is defined nowhere, and more browser checks fail on the hosted runner.
+  The job may fail without failing the run; take `continue-on-error` out once they pass there.
+- Documents behind the code: the list in `DEBUGGING.md` of what isn't logged yet, `DECISIONS.md` D051 (the adapter does
+  treat some agents differently), `docs/USAGE.md` on the start after a reboot, and README's drawing, which lacks the T3
+  adapter.
 
-## 1. Ship boards as a release
+## The T3 steps
 
-The gaps between what runs today and a release, roughly in order:
+What moving a session into T3 needs comes first: steps 2, 3 and 4 are built side by side, the others follow in
+this order. A step with new power over an agent (approvals, full access, agents ringing each other) gets a review of
+its trust side. Two rules hold for all: more power only by an owner's tap, never by a guest's message or an agent's
+call; and every new call to T3 gets a step in `c3-t3-adapter check`.
 
-1. **Recording wave on Android Chrome: fixed in code, open until a real Android phone confirms it.** The wave
-   stayed flat on at least one phone while the recording was fine: Chrome suspends an `AudioContext` whose speaker
-   stream fails and then ignores `resume()`; the likely trigger is the switch to call mode as the mic opens. The
-   shell now reads the level from the mic's track where the browser lets a page do that (Chromium), with no
-   `AudioContext`; Safari and Firefox still use one (`trackMeter` and `contextMeter` in
-   `internal/channel/web/board.js`). `scripts/board/check-voice.mjs` reproduces the failure on a desktop
-   ("nospeaker"). To close this: record about 5 s on an Android phone (quiet, talk, quiet), send it, and read the
-   broker's log line `board: "<name>" voice meter …`. `meter=track` with `lit` above 0 and bars on the screen is
-   the pass; `blocks=0` means the browser gave no audio; `zero` equal to `frames` means the mic sent silence.
-2. **Flaky broker tests** (below). Each one costs a pre-commit rerun.
-3. **Docs and release notes:** README's board section, `docs/BOARD.md` read through once against the
-   code, release notes per `AGENTS.md`, and the `plugins/c3/.claude-plugin/plugin.json` version bump.
-4. **Sign-in for anyone else.** A board is reachable on the owner's tailnet or through their own
-   authenticated front. Boards leave preview once any user can open them from a phone: their own
-   front, or a C3-issued link over a tunnel. Never a public, unauthenticated listener. `ROADMAP.md`
-   has the gate. (v0.5.0 shipped boards as an opt-in preview without it, on the maintainer's call.)
-5. **Small UX items** found in daily use:
-   - Read marks are per browser (shell-origin storage; a first visit counts everything as read).
-     Server-side marks per viewer would follow the owner across devices.
-   - ~~A reply target that leaves the 500-entry log while a recording is running.~~ — fixed (`384fd16`):
-     `giveBack` parks replies in a WeakMap until recording finishes and drops/retries stale plain reply
-     refs when a 500-line flood evicts the target.
-   - A press on the mic or any chat sheet button inside its 500 ms settle window is dropped with no
-     feedback.
-   - ~~Some file types get the extension their bytes show (a `.docx` arrives as `.zip`).~~ — fixed
-     (`8316e91`): the owner's own extension is kept.
-6. **Validation:** use boards for real work on a few projects, and give the release one independent
-   end-to-end review before tagging.
+1. **Left of what is built.** An answer that C3 passes on isn't a real reply to its message and can't be edited. On
+   Supervised, C3's own tools wait for a yes in T3. Asking something back counts as Deny. One helper of a thread can't
+   be stopped alone. `auto_attach_on_resume: false` costs T3 threads their topic. The self-check doesn't run by itself
+   for a new T3 version.
+2. **More than one chat per thread, then boards and Magic Links, then the web chat with voice.** Most of what T3 threads
+   lack hangs on this. The state is already split into thread and chat (`cmd/c3-t3-adapter/state.go`). The chat that
+   asked gets the answer, unless the owner switched the output by word; the strictest chat decides what may go in.
+3. **Approve more from the chat.** One kind of card for every approval, with the full text or no Allow: Claude's file
+   edits and other tools, with its permission hook as witness; long commands as a file. Files that C3 fetched open
+   without a question. Not possible: Codex's file changes, whose content nobody sees before the yes, and
+   Antigravity's tools, whose input T3 cuts.
+4. **Waiting messages.** See, take back or push in what waits in T3. Threads that sleep, so that a message only waits
+   until the owner wakes the thread: the design is open, and "store first" comes before it.
+5. **Settings of a thread.** After `/model`, `/effort` and full access: the permission mode, the agent's other options,
+   a restart of the agent, and a word when it runs with old C3 tools. T3 refuses a change of mode while something runs;
+   the button has to say so.
+6. **Find and start threads.** Agent, model, mode and worktree for a new thread, the first thread of a fresh T3, a new
+   topic with it, one session from the terminal (T3 brings in a whole project), search, archive and bring back, letting
+   go of a topic from `/t3`, the agent's own commands in a list.
+7. **Small tools,** beside any other step: `topics`, `output` and `fetch_queue`, the output modes, crisp mode and
+   dictation in parts, `/c3:ping` and `/c3:sessions` for threads, files over 50 MB.
+8. **See the work.** What the agent does in one message, what it writes between steps, work at the desk, plan mode and
+   to-dos; then changed files, undo and fork; then compacting by itself and a cap on cost.
+9. **Time, and agents among themselves:** `ROADMAP.md`, "Agents and watches".
+10. **C3's tools for Cursor, Grok Build and OpenCode.** T3 has to name the thread that calls; its makers have changed
+    that for Grok Build and OpenCode in the versions after 0.1.17. Test both, then correct the table in `docs/USAGE.md`.
 
-## 2. Board features after the release
+## Clean-up
 
-- Others watching a board, and (if the owner allows) typing. The frame leaks in
-  `docs/BOARD.md` are closed in Chrome 152 and later; Safari and Firefox still have them.
-- A C3-drawn Approve that the page can't press.
-- Boards for CLIs whose host turns C3's tools off (including the T3 adapter below).
-- Handing a board to a new conversation.
-- Reply options for agents: today harnesses send buttons; research where polls and rich text fit
-  and put it in the MCP instructions.
+An audit of the whole code found it fit to build on. What is left of its list goes with the feature that touches the
+same code, and the rest in a round of its own at the end:
 
-## 3. T3 Code adapter
+- one way for each thing (writing a file safely, C3's own messages into the queue, button prefixes, the table of hosts),
+  and big files split by subject;
+- out goes what nobody calls: plug-in hooks without a call site, dead settings, tests copied between adapters;
+- T3 threads move to the negotiated delivery, then the other adapters, then the old path goes;
+- before a third channel: one contract and one conformance test for channels, and T3 out of the Telegram package;
+- a weekly test run on macOS and Windows, and a live-matrix rule that can be met: `docs/TESTING-LIVE-MATRIX.md` asks for
+  126 PASS, and the best run had 91.
 
-A first-class adapter for T3 Code sessions is ruled to live in this repository (`DECISIONS.md` D046). T3 Code becomes the main path,
-and the direct CLI path stays working as the fallback. Nothing is built yet; the design starts from
-how T3 hosts a Claude thread and how its approval prompts reach the owner. Boards for T3 threads come
-after it.
+## Known leftovers
 
-## 4. Unfinished work and leftovers
+**Boards** (`internal/channel/web/board.js` unless named)
+- The recording wave stayed flat on an Android phone; the level now comes from the mic's track (`trackMeter`). To close
+  it, record 5 s on a real phone and read the broker's line `voice meter …`: `meter=track` with `lit` above 0 passes,
+  `blocks=0` means no audio from the browser, `zero` equal to `frames` silence from the mic.
+- Read marks are kept per browser, not per viewer. A press inside a sheet's 500 ms settle time is dropped silently.
+- Boards that a restart keeps in the record without claiming them drop out at the next record write
+  (`internal/broker/handler.go`, the quiet path). A skipped board output still names that board in the answer, and an
+  attach made before the session's id arrives leaves the boards out of the record.
+- A sheet that the page opens moves the focus to its title, so Tab, Tab, Enter meant for the page can pick a quick
+  answer. Leaving the focus in the frame stops Escape from reaching the shell.
+- A busy page can hold a keyboard click past the settle time. The "agent is typing" row moves the buttons by 22 px, at a
+  moment that the page can predict.
+- A quote line of only control, private-use or unassigned characters is blank to the broker and shown by the shell.
+- A pencil selection carries the page version current on arrival, not the one drawn on. The toolbar mic tapped while
+  "Finding what you marked…" shows may record without the selection. A 20 MB recording has the voice note's 95 s limit.
+- Web chat: when the first part of a long voice note arrives late, a reload swaps the parts.
 
-- Branch `board/sheet-guard-wip`: superseded by the finished sheet-button guard
-  (`scripts/board/check-sheet.mjs`); delete it.
-- ~~A resumed Codex conversation often doesn't get its topic back~~: fixed. Codex starts the adapter
-  before it lists the thread, so the one question at startup lost that race about half the time, and
-  after `/resume`, `/new` or `/fork` inside Codex the old thread stays loaded, so "exactly one loaded
-  thread" never held (there is no empty startup thread any more). The adapter now recognises its own
-  thread (`docs/CODEX-NATIVE-QUEUE.md`). Left, all in the launcher (`cmd/codex`):
-  - `codex resume` with `-s`, `-a` or `--dangerously-bypass-approvals-and-sandbox` doesn't start: Codex
-    refuses permission flags on a remote resume. Say so plainly.
-  - C3's own tools ask for approval in the terminal, once per tool.
-  - The app-server listens on loopback without a token.
-  - `migrate-nfs-db` is missing from the pass-through commands, and `-a`, `--env` and
-    `--local-provider` from the options that take a value.
-  - After `/new`, the refusal for a topic the old conversation still holds should say that it may be
-    in the same Codex window.
-  - Not checked: a resume with a real account.
-- The Grok cross-CLI rig (September) and a narrower guest-DM branch (November) were dropped; the
-  guest work is item 0 now.
-- ~~Antigravity started from inside another Antigravity's shell inherits that session's
-  `ANTIGRAVITY_*` variables~~ — fixed (`e58f36b`): adapter, hooks, and push endpoint isolate to the
-  parent `agy` process's conversation.
-- ~~The Antigravity adapter reports its plugin folder as its working directory~~ — fixed (`6c3c23c`,
-  `7810ee9`): reads parent `agy` workspace `cwd` on Linux and transfers claims across self-exec
-  upgrades when `cwd` changes.
-- ~~An Antigravity recovery answer is applied without checking that its conversation is still the
-  open one~~ — fixed (`1b5a125`): monotonic `convEpoch` tags recovery requests and drops stale answers
-  when the conversation switches before the broker responds.
-- Left from the v0.5.0 release audit (none blocks the release):
-  - ~~A failed board voice note can't be recovered as C3 says, and with a board as output a Telegram
-    file id goes to the board~~ — fixed: `download_attachment` and `retranscribe` go to the held
-    route whose channel gave out the id (`attachmentRoute`, `internal/broker/handler.go`).
-  - Boards a restart keeps in the record without claiming them (auto-attach off, or not claimable
-    then) drop out at the next record write: a second `recover_session` with the same id turns
-    {topic, board} into {topic} (`internal/broker/handler.go`, the quiet path).
-  - The Claude adapter replays one attach, so a session holding a topic and the web chat, attached
-    separately, still takes the switch path and posts "Resumed" after every broker restart.
-  - After a restart's quiet board re-claim, a recovered board output that was skipped still names
-    that board in `resp.Name`; an explicit attach made before the session's id arrives records only
-    what is held, so its boards drop out of the record.
-  - Board shell: a sheet the page opens still moves the focus to the shell (its title), so after the
-    settle time Tab, Tab, Enter meant for a page form can pick the first quick answer. Leaving the
-    focus in the frame instead stops Escape from reaching the shell; it needs another way to shut.
-  - Board shell: a quote line of only control, private-use or unassigned characters is blank to the
-    broker but shown by the shell (harmless: shown, not hidden). The Codex and Antigravity adapters'
-    branch for a restart's reported route set has no test.
-  - Board shell: a keyboard click on a sheet button and Enter in its box are still judged when the
-    shell gets round to them, so a page sharing the shell's thread (phones) could hold it busy past
-    the settle time; taps are timed by their input time since v0.5.0. The "agent is typing" row
-    moves the quick answers and Close 22 px with no settle, and the page can predict its 10 s hide.
-  - Board shell: the toolbar mic tapped while "Finding what you marked…" shows records for `general`
-    without the selection; long recordings are matched by an `X-Voice-Recording` id the shell never
-    sends (empty ids match); a 20 MB file gets the voice note's 95 s deadline; a pencil selection is
-    stamped with the revision current on arrival, not the one drawn on.
-  - Antigravity: live push passes the message text in `agentapi`'s argv, readable by other local
-    users in `/proc/<pid>/cmdline` while it runs; after a self-exec upgrade the CSRF token stays in
-    `/proc/<pid>/environ` (`C3_MCP_RESUME_STATE`) for the life of the adapter.
-  - Antigravity: the owner alias names a process, not a conversation, for up to 12 h, so an adapter
-    restarted under the same agy (MCP restart) while agy holds no presence lock adopts the previous
-    conversation until the next learn; skip the alias when agy's fds were readable and held no lock.
-  - ~~`cmd/c3-dcode-adapter` falls back to "the only live socket"~~, always another window's: fixed,
-    only a parent process's socket counts.
-  - Grok has the same flaw: `cmd/c3-grok-adapter/leader.go` takes the only session in the folder, then
-    the only live one, for recovery and live push. In leader mode the parent process proves nothing,
-    so find out first how Grok can name the session; removing the guess alone turns live push off.
-  - Antigravity as PID 1 (a container's entrypoint): the push listener admits nobody and discovery
-    skips pid 1, so live push is off there (documented in ADAPTERS.md); admit it if containers matter.
-  - Antigravity tests: `TestReparentedAdapterTrustsNoOwner` passes with the reparent guard removed
-    (its owner is no ancestor anyway), and nothing pins the `it.claim != nil` check in `push.go`.
-  - Antigravity delivery: ~~a wake error drops "already shown"~~ (fixed in `6c3c23c`); time a
-    message waits in `deliverCh` is not taken from its work budget.
+**Codex** (the launcher, `cmd/codex`)
+- `codex resume` with `-s`, `-a` or `--dangerously-bypass-approvals-and-sandbox` doesn't start, because Codex refuses
+  permission flags on a remote resume. Say so plainly.
+- C3's own tools ask for approval in the terminal, once per tool. The app-server listens on loopback without a token.
+- `migrate-nfs-db` is missing from the pass-through commands; `-a`, `--env` and `--local-provider` from the options
+  that take a value. After `/new`, a refused topic may be held in the same window; say that too.
 
-## Claude Desktop adapter: open probes
+**Antigravity**
+- Live push passes the message text in `agentapi`'s argv, readable by other local users while it runs. After a self-exec
+  upgrade the CSRF token stays in the adapter's environment.
+- The owner alias names a process, not a conversation, for up to 12 h: an adapter restarted under the same `agy` can
+  adopt the previous conversation. Skip the alias when agy's files were readable and held no lock.
+- The time a message waits in `deliverCh` isn't taken from its work budget. As PID 1, live push is off.
+- `TestReparentedAdapterTrustsNoOwner` passes without its guard; nothing pins the `it.claim != nil` check in `push.go`.
 
-Beyond the real-Windows checklist in `docs/DESKTOP.md`:
-- A Windows node needs its own bot token (a second broker on one token gets 409).
-- When the Code tab rejects `ui/message` because the composer holds a draft, is it an RPC error or
-  `isError` on the result, and can it raise a consent dialog? A short DevTools capture would let the
-  panel tell "composer busy" from a real decline.
-- `ui/request-display-mode {mode: "pip"}` is unverified on the Linux beta.
-- The panel takes a topic name only, so it can't watch the DM route.
-- If Desktop ever calls `prompts/get` more than once per `/fetch-queue`, the consuming default would
-  drop messages; switch it to peek if that is seen on a device.
+**Grok:** `cmd/c3-grok-adapter/leader.go` takes the only session in the folder, then the only live one. Find out first
+how Grok can name the session; removing the guess alone turns live push off.
+
+**Claude Code** outside Linux: a topic doesn't follow a switch of conversation inside the app (`internal/hostid`).
+
+**Claude Desktop,** besides the checklist in `docs/DESKTOP.md`:
+- When the Code tab rejects `ui/message` over a draft in the composer, is that an RPC error or `isError`? A DevTools
+  capture would let the panel tell "busy" from a no.
+- `ui/request-display-mode {mode: "pip"}` is untested on the Linux beta, and the panel can't watch the private chat.
+- If Desktop calls `prompts/get` more than once per `/fetch-queue`, the consuming default would drop messages.
+- A second computer needs its own bot token: two brokers on one token get 409.
+
+**Never tried with the real thing:** upload links on phones (change of network, locked screen, a folder), the phone
+checklist in `docs/WEB.md`, guests with real accounts and each agent, a Codex resume with a real account, a watched
+`claude --resume`, agents in T3 other than Claude Code, `c3-broker service on` on macOS.
+
+**Branches on GitHub that nobody continues:** `board/sheet-guard-wip` (the guard is finished,
+`scripts/board/check-sheet.mjs`), `develop` and `feat/magic-link-ux-perf`. Look at what they hold before deleting them.
 
 ## Known flaky tests
 
-These pass alone and fail under load (timing waits), mostly in `internal/broker`:
-`TestNegotiatedWorkerDeadlineHeldOnceAndLiveness`, `TestControlledRestartCapRacesAnswerExactlyOnce`,
-`TestVoiceFetch_HandlerUnavailableParksUntilRestored`, `TestHandleObserve_ReservesItsLargerEnvelope`,
-`TestInjectedMidTurnExactlyOnce`, and under `-race`
-`TestSourceSchedulerRestartTargetsKeepOwnOccurrenceInReplacement`.
-`TestWebHeldCopyAndKeyboardlessPermissionNotice` (`internal/broker/web_plumbing_test.go`) fails under `-count>1` because state
-carries over between runs. When the pre-commit hook or `make ci` fails on one of these, run that test
-alone (`go test ./internal/broker -run '^Name$' -count=5`) before suspecting the change. Fixing the class
-(waiting on conditions, not on time) is item 3 above.
-Of the browser checks `check-voice.mjs` does the same, at another step each time; `scripts/ci.sh browser`
-runs a failed check once more.
+These pass alone and fail under load (timing waits), all in `internal/broker` unless named:
+`TestControlledRestartCapRacesAnswerExactlyOnce`, `TestVoiceFetch_HandlerUnavailableParksUntilRestored`,
+`TestHandleObserve_ReservesItsLargerEnvelope`, `TestAnAnswerFromTheFormerChatIsNotTheNextOnes` (`cmd/c3-t3-adapter`),
+and under `-race` `TestSourceSchedulerRestartTargetsKeepOwnOccurrenceInReplacement`.
+`TestWebHeldCopyAndKeyboardlessPermissionNotice` fails under `-count>1`, because state carries over between runs.
 
-## How work is checked here
+When the hook or `make ci` fails on one of these, run it alone before you suspect the change:
+`go test ./internal/broker -run '^Name$' -count=5`. The cure for the class is to wait for a condition, not for a time.
+Of the browser checks `check-voice.mjs` does the same, at another step each time; `scripts/ci.sh browser` runs a failed
+check once more.
 
-- `make ci` is the full gate; the pre-commit hook (`make hooks`) runs it without the cross-builds.
-  Save its output to a file and grep for `FAIL`: the output is long.
-- Board and web chat browser checks run the real Go routes against headless Chromium with a fake
-  microphone, nobody in the loop: `scripts/ci.sh browser`, or one of them from the repository root,
-  `node scripts/board/check-voice.mjs .` (Node 20+, Chromium or `$CHROMIUM`, ffmpeg). Add `--shots <dir>`
-  for screenshots. They start
-  `TestBoardBrowserHarness` / `TestWebChatBrowserHarness` / `TestUploadBrowserHarness`, which serve the routes with a fake agent.
-- Building in a git worktree: `GOFLAGS=-buildvcs=false` (the build stamps VCS data and fails in some
-  worktree layouts).
-- Deploy a local build with `make install && c3-broker restart`; the restart bounces every attached
-  session for a few seconds, so ask the maintainer first.
-- The live cross-CLI matrix (`docs/TESTING-LIVE-MATRIX.md`) takes hours and starts real CLI sessions;
-  run single cells, and leave full runs to the maintainer's own terminal.
+The browser checks need Node 20 or newer, Chromium (or `$CHROMIUM`) and ffmpeg; `--shots <dir>` saves screenshots.

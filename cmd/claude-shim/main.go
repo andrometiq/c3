@@ -3,7 +3,7 @@
 // launches before exec'ing the real claude binary. Known Claude subcommands
 // pass through untouched, so the flag cannot interfere with command dispatch.
 //
-// Idempotency contract (load-bearing — see TODO #17, 2026-05-18):
+// Idempotency contract (load-bearing):
 //
 //  1. Flag absent in argv → prepend the `=`-attached flag with `plugin:c3@c3`,
 //     so a positional prompt cannot be consumed as another plugin tag.
@@ -222,7 +222,7 @@ func findRealClaudeForOS(self, goos string) (string, error) {
 	// install-claude-shim` when it takes over a user-curated symlink
 	// at ~/.local/bin/claude. Corrupt/missing/invalid config silently
 	// falls through to the PATH walk — shim never hard-fails on
-	// config issues. See TODO.md #17.
+	// config issues.
 	if cfgPath, err := shimconfig.Path(); err == nil {
 		if candidate, ok := shimconfig.Load(cfgPath); ok {
 			if info, err := os.Stat(candidate); err == nil && osutil.IsExecutable(info, goos) {

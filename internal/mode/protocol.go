@@ -1,7 +1,7 @@
 // Package mode is the single source of truth for the per-session protocol
 // text that c3 surfaces to any agent driving the adapter.
 //
-// the maintainer's standing principle (2026-05-18, TODO #20): anything duplicated
+// the maintainer's standing principle (2026-05-18): anything duplicated
 // between Claude and Codex adapters / install paths (protocol text, install
 // instructions, restart commands, tool descriptions, setup-time effects)
 // must have ONE source of truth. Implementation surface can differ

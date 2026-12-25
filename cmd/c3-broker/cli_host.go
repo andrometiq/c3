@@ -254,7 +254,7 @@ func codexAgentsMdPath() (string, error) {
 // codexAgentsMdBlock returns the full delimited markdown block we
 // install into AGENTS.md. The body is sourced from internal/mode so
 // the Claude MCP-initialize path and the Codex AGENTS.md path quote
-// identical protocol text (TODO #20 single-source-of-truth audit).
+// identical protocol text.
 //
 // The format rule comes first, as in every adapter's instructions;
 // mode.Combined() opens with the blank line that separates the two.

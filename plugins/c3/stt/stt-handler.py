@@ -48,7 +48,7 @@ ENV_FILE   = os.environ.get('STT_ENV_FILE',  os.path.expanduser('~/.claude/stt.e
 INBOX_DIR  = os.environ.get('STT_INBOX_DIR', os.path.expanduser('~/.claude/channels/telegram/inbox'))
 LOG_FILE   = os.environ.get('STT_LOG_FILE',  os.path.expanduser('~/.claude/channels/telegram/stt-handler.log'))
 
-# TODO #12 (2026-05-16): on a fresh install ~/.claude/channels/telegram/
+# On a fresh install ~/.claude/channels/telegram/
 # doesn't exist, and logging.basicConfig(filename=...) does NOT create
 # parent dirs — import would FileNotFoundError before any provider code
 # ran, and the broker only surfaced "[STT FAILED: error]" (byte-identical

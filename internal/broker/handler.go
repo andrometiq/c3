@@ -1349,8 +1349,8 @@ func (b *Broker) handlePairModeStart(conn *ipc.Conn, raw []byte) {
 }
 
 // handlePingThisSession dispatches a one-shot "this is me" reply on
-// behalf of the slash command `/c3:ping` (TODO #19(b)). The calling
-// client is the transient `c3-broker ping` subcommand, NOT the user's
+// behalf of the slash command `/c3:ping`. The calling client is the
+// transient `c3-broker ping` subcommand, NOT the user's
 // adapter — so we match the user's actual session by CWD against the
 // live stub registry. The matched stub's claimed route is the target.
 //
@@ -1577,7 +1577,7 @@ func pingText(stub *Stub, label string) string {
 }
 
 // handleListSessions returns a snapshot of every live adapter stub
-// for the `/c3:sessions` slash command (TODO #19e, 2026-05-19). The
+// for the `/c3:sessions` slash command. The
 // transient client itself — CLI=="c3-broker-cli", set by dialBroker —
 // is filtered out so the caller doesn't see itself listed. Entries
 // are ordered descending by ConnID (most-recently-registered first)

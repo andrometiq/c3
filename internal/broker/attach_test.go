@@ -602,7 +602,7 @@ func TestAttach_AlreadyClaimed_ReturnsHolderError(t *testing.T) {
 var _ = filepath.Join
 var _ = time.Now
 
-// ─── welcome-message-on-attach tests (TODO.md pre-release UX bug #1) ───────
+// ─── welcome-message-on-attach tests ───────
 
 func TestWelcomeText_HomeShortened(t *testing.T) {
 	home, _ := os.UserHomeDir()
@@ -720,7 +720,7 @@ func TestTryClaim_SameLogicalSessionReclaimSuppressesWelcome(t *testing.T) {
 	}
 }
 
-// ─── cwd resolution + conflict guard (TODO.md pre-release UX bugs #2/#3) ───
+// ─── cwd resolution + conflict guard ───
 
 func TestResolveAttachCWD_EmptyLaunchReturnsEmpty(t *testing.T) {
 	if got := resolveAttachCWD("", "anything"); got != "" {
@@ -1091,7 +1091,7 @@ func TestTryClaim_SuccessfulSwitchReleasesOld(t *testing.T) {
 // separate transient client (mimicking `c3-broker ping`) connects with
 // the SAME cwd and issues PingThisSessionReq. The broker must locate
 // the attached stub by CWD and dispatch one SendReply on its claimed
-// route. TODO #19(b).
+// route.
 func TestPing_SendsReplyToAttachedRoute(t *testing.T) {
 	mf := mfWithTelegram()
 	fc := &fakeChannel{}

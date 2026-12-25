@@ -4,6 +4,10 @@ Every vendor's remote mode gives you one agent, in that vendor's app. C3 gives y
 them in one Telegram group: a forum topic per project, and whichever CLI is attached to the
 topic answers there. Claude Code on one project, Codex on the next, no app switch.
 
+> This page describes v0.6.0, which isn't released yet. The released v0.5.2 has no T3 Code support, no guests, no upload
+> links, and no `c3-broker service` or `refresh-hosts`: read [its own README](https://github.com/Andrometiq/c3/blob/v0.5.2/README.md),
+> or build from source.
+
 ## Why C3
 
 - **One inbox for every agent.** Claude Code, Codex, Cursor, Grok Build, Antigravity, dcode,
@@ -107,7 +111,7 @@ An adapter is a small MCP server that connects one host CLI to the broker. Eight
 | `c3-agy-adapter` | Antigravity CLI | live push via `agentapi` + `PreInvocation` `userMessage` hook (broker-negotiated `live_channel` + `fetch_receipt`); pull-only before `register` | 14 | Full Claude Code parity: `ask`, visible TUI user messages (including mid-turn fallback), resilient `agy agentapi` fallback across self-updates, transcript-confirmed `fetch_receipt` with drift detection, `PreToolUse` attachment auto-read, silent `c3-agy-adapter register` auto-approve, opt-in Telegram permission relay (`auto_mode_approval.agy_relay: true`, off by default so Antigravity's native Auto Mode runs first), zero-drop self-exec adapter upgrade, headless `-p` guard, parent-workspace `CWD` + `proctree` `sessions`/`ping` matching, `c3-broker agy-resume` interactive picker & auto-arm, `c3-broker agy-title` terminal tab topic & state/subagent/task indicators, zero-token quota alerts to Telegram, Telegram + crisp mode defaults, 18 bundled skills (`board` + all C3 slash commands), eager hot tools, and session auto-reattach, including a conversation reopened with `/resume`, `-c` or `-r` (Linux). Install: `c3-broker install-agy`. |
 | `c3-cursor-adapter` | Cursor Agent CLI | pull only | 13 | Stock interactive TUI. No idle-wake / channel push on Cursor — use `fetch_queue`. Install: `c3-broker install-cursor`. |
 | `c3-dcode-adapter` | dcode (deepagents-code) | live push via the external-event socket; pull only without it | 13 | `{"kind":"prompt"}` events land as literal user turns. Needs `DEEPAGENTS_CODE_EXTERNAL_EVENT_SOCKET=1` at TUI launch, else `fetch_queue`. Slash commands `/skill:c3-{attach,fetch,topics}`. Install: `c3-broker install-dcode`. |
-| `c3-t3-adapter` | [T3 Code](docs/USAGE.md#t3-code) (Linux) | into the thread, through T3's own API | 10 | One process for all threads, whatever agent runs in them. `/t3` in a topic picks a thread. Approvals and questions come as cards. Turn it on with `c3-broker t3 on`. |
+| `c3-t3-adapter` | [T3 Code](docs/USAGE.md#t3-code) (Linux) | into the thread, through T3's own API | 11 | One process for all threads, whatever agent runs in them. `/t3` in a topic picks a thread. Approvals and questions come as cards. Turn it on with `c3-broker t3 on`. |
 
 Claude Code is the adapter the others are measured against — everything else trades something
 away, and the Inbound column is where you'll feel it. Claude Code uses the C3

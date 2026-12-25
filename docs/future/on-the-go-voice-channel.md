@@ -1,6 +1,6 @@
 # C3 — On-the-Go / Voice-Channel (future design capture)
 
-**Status:** FUTURE — captured 2026-07-24 from an extended voice brief. Not scheduled, nothing frozen. This is the elaboration of the roadmap line *"Web-chat and voice-mode channels via the `Channel` interface"* (and touches *"Stream the agent's reasoning to the channel"*, *"Be the phone surface for session managers"*, inter-agent messaging, and a possible VoIP transport). A clean-up/design pass is expected before implementation; this file exists so a future agent can be pointed straight at it.
+**Status:** FUTURE — captured 2026-07-24 from an extended voice brief. The web channel with magic-link sign-in, push-to-talk and spoken replies is built since ([`docs/WEB.md`](../WEB.md)). The live voice, phone calls and the native app are not; [`ROADMAP.md`](../../ROADMAP.md), "Voice" and "Telegram and other channels", lists them. They need a design pass first.
 
 ## Why (the problem)
 
@@ -49,10 +49,10 @@ The agent is **not aware** anything is happening. A live voice service **hosted 
 - **Async agent-aware TTS** — when the *thinking* must stay in the full model: you're issuing real work by voice and want the model's full intelligence, just delivered as speech.
 - **Live bidirectional** — when you want low-latency conversational *awareness/control* of what sessions are doing, with the heavy thinking still happening inside the underlying agents (the narrator doesn't think).
 
-## Relationship to the existing roadmap
+## Relationship to the roadmap
 
-- **Elaborates:** *More channels → Web-chat and voice-mode channels via the `Channel` interface.*
-- **Touches:** *Reach → Stream the agent's reasoning to the channel* (the live narrator reads session state); *Be the phone surface for session managers*; *Inter-agent messaging*; and a possible **VoIP transport** under *Other transports the interface already admits.*
+- **Elaborates:** *Voice* in [`ROADMAP.md`](../../ROADMAP.md).
+- **Touches:** *Agents and watches*; a third channel, here a **VoIP transport**, under *Telegram and other channels*; and in [`docs/WORKPLAN.md`](../WORKPLAN.md) the T3 step *See the work* (the live narrator reads session state).
 
 ## Open questions (for the design pass, not now)
 

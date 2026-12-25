@@ -1,6 +1,6 @@
 // Package broker — pairing state machine.
 //
-// TODO #1 (locked 2026-05-18): the broker enforces a default-deny posture
+// The broker enforces a default-deny posture
 // for inbound traffic. Only messages from an allowlisted user_id (DM) or
 // allowlisted chat_id (group) reach the worker pool. To bootstrap an
 // empty allowlist, the broker enters pairing mode — generates a

@@ -1194,9 +1194,8 @@ func isTaken(t mappings.TakenRoute, stub *Stub, key RouteKey) bool {
 // Suppressed for re-claims by the same logical session (see tryClaim's
 // isFresh check) so adapter reconnects don't spam the topic.
 //
-// Pre-release UX bug #1 (TODO.md, 2026-05-13): without this, `attach`
-// returned silence on success — the user had to send a probe message to
-// confirm the route worked.
+// Without this, `attach` returned silence on success — the user had to send
+// a probe message to confirm the route worked.
 func (b *Broker) sendWelcome(stub *Stub, key RouteKey, label string) {
 	if b == nil {
 		return
@@ -1420,17 +1419,14 @@ func recoverWelcomeTextForCLI(cli, name string, queued int, live bool) string {
 // SaveMappings is called at the end of any attach that mutates state to flush
 // to disk atomically.
 //
-// Cwd resolution (TODO.md pre-release UX bug #2, 2026-05-14): if the user
-// launched Claude in a parent directory and attached to a topic whose name
-// matches a subdirectory, persist that subdirectory as the mapped cwd —
-// not the launch root. Without this, every topic attached from the same
+// Cwd resolution: if the user launched Claude in a parent directory and
+// attached to a topic whose name matches a subdirectory, persist that
+// subdirectory as the mapped cwd — not the launch root. Without this, every topic attached from the same
 // parent directory ends up clobbering the same `parent → topic` entry,
 // turning every fresh attach into a silent rebind of the parent's default.
 //
-// Rebind guard (TODO.md pre-release UX bug #3, hardened 2026-05-14 per
-// the maintainer's "should be rejected" directive): if the resolved cwd already
-// maps to a *different* topic, the broker refuses to overwrite the
-// saved default. The live claim still proceeds — the user has the
+// Rebind guard: if the resolved cwd already maps to a *different* topic, the
+// broker refuses to overwrite the saved default. The live claim still proceeds — the user has the
 // session they wanted — but the default-for-next-launch stays put.
 // To actually change the default, the user edits
 // `~/.config/c3/mappings.json` directly. Loud log line so the rejection

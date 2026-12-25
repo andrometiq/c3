@@ -18,7 +18,7 @@ import (
 //
 //	c3-broker sessions
 //
-// The matching slash command is /c3:sessions (TODO #19e, 2026-05-19).
+// The matching slash command is /c3:sessions.
 // Mirrors `c3-broker ping` (cmd/c3-broker/ping.go).
 func runSessions(_ []string) error {
 	cwd, _ := os.Getwd()

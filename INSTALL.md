@@ -9,6 +9,9 @@
 > The agent does everything below. You'll only be asked for your Telegram
 > bot token and two short pairing codes during setup — no id hunting.
 
+> This file describes v0.6.0, which isn't released yet. With the released v0.5.2, skip T3 Code and §6, and
+> `c3-broker refresh-hosts`: it doesn't know them. A build from source has everything.
+
 > **For Claude Code (or any) agent reading this:** you are installing C3 for
 > the user. **Start at §0 — ask which environment and platform they want,
 > then follow only the sections that apply** (the routing table says which).

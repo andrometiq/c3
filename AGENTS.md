@@ -14,7 +14,7 @@ and `docs/` for the architecture.
 
 1. `README.md` — what C3 is and the architecture.
 2. `docs/WORKPLAN.md` — what to do next, in order, with known bugs and flaky tests.
-   Unfinished work lives on branches, not on `master`; WORKPLAN section 4 lists it.
+   Unfinished work lives on branches, not on `master`.
 3. `ROADMAP.md` — future and not-yet-built work.
 4. `DECISIONS.md` — decisions taken and their rationale.
 5. If you keep a local, gitignored `WORKLOG.md`: `sed -n 1,12p WORKLOG.md; grep '^## ' WORKLOG.md | tail -5`,
@@ -104,7 +104,6 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
 - `docs/` — deeper design: `CHANNELS.md`, `ADAPTERS.md`, `PLUGINS.md`, `COMMANDS.md`, `USAGE.md`,
   `DESKTOP.md`, `INSTALL.md`, `CODEX-NATIVE-QUEUE.md`; `GROK-INJECT.md` is an early feasibility note.
   Root `INSTALL.md` is the agent's install playbook; `docs/INSTALL.md` the human walkthrough.
-- `TODO.md` — the v0.1 release record (closed; code comments still cite its item numbers)
 
 ## Launching Claude Code with C3
 

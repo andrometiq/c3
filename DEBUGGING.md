@@ -275,15 +275,11 @@ See `INSTALL.md` step 2. (The broker singleton flock prevents a second *local*
 ## Telegram resilience parity (prior-art reference)
 
 A prior TypeScript Telegram bot (grammy-based, `extensions/telegram/`) had
-more production hardening than we currently do — explicit 429 `retry_after`
-honoring, 401 circuit-breaker, error classification (transient vs
-permanent), persisted update-id watermark for crash safety, per-method
-timeout policy, etc.
-
-The actionable punch list (researched 2026-05-09) lives in
-[`TODO.md`](TODO.md) under **"Telegram resilience — prior-art parity"**.
-Not done yet; pick from there in priority order when adding more
-hardening to `internal/channel/telegram/`.
+more production hardening than C3 at first. C3 has the same now — explicit
+429 `retry_after` honoring, 401 circuit-breaker, error classification
+(transient vs permanent), persisted update-id watermark for crash safety,
+per-method timeouts: `poll.go` and `resilience.go` in
+`internal/channel/telegram/`.
 
 ## The channel-allowlist gate (THE 2026-05-09 silent-drop bug)
 

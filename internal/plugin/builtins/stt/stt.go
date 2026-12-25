@@ -219,7 +219,7 @@ func Register(host plugin.Host) error {
 	// standard library + ffmpeg/ffprobe — no Python packages, no venv.
 	host.Logf("stt: python=%s", pythonExe(cfg))
 
-	// TODO #12 (2026-05-16): belt-and-suspenders for the fresh-install STT
+	// Belt-and-suspenders for the fresh-install STT
 	// crash. The Python handler also mkdir's these on its own at import
 	// time (see plugins/c3/stt/stt-handler.py), but doing it here too means
 	// even if the user is running an older bundled handler, the broker

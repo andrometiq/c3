@@ -385,7 +385,7 @@ func containsJSONField(j, k string) bool {
 	return false
 }
 
-// ─── /c3:sessions wire shape (TODO #19e, 2026-05-19) ──────────────────────
+// ─── /c3:sessions wire shape ──────────────────────
 
 func TestListSessionsReq_Roundtrip(t *testing.T) {
 	in := ListSessionsReq{Op: OpListSessions, PID: 12345, CWD: "/home/u/proj"}

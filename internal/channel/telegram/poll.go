@@ -1076,8 +1076,8 @@ func (c *Channel) markUpdateDone(updateID int64) {
 // EVERY poll re-draws any update whose durable persist is still in flight (a slow
 // voice → STT can hold the frontier for up to sttFlushTimeout), and the dedup map
 // skips each redraw. That is expected — NOT a "recent duplicate" — so logging it
-// every ~1s (pollIdleBackoff) is misleading spam (the ROADMAP re-poll/dedup-skip
-// live regression, 2026-06-27). An in-flight re-fetch (id still > Committed()) is
+// every ~1s (pollIdleBackoff) is misleading spam (a live regression,
+// 2026-06-27). An in-flight re-fetch (id still > Committed()) is
 // therefore logged at most ONCE per distinct frontier id: enough to make a
 // genuinely wedged (never-marked-done) update visible without flooding the log,
 // while a normal STT window logs a single line and goes quiet. A GENUINE
@@ -1120,7 +1120,7 @@ func topicOf(msg *gotgbot.Message) *int64 {
 // dispatchMessage converts and emits one message. Logs metadata only —
 // see DEBUGGING.md for the content policy.
 //
-// Default-deny gate (TODO #1, locked 2026-05-18): every inbound runs
+// Default-deny gate: every inbound runs
 // through host.GateInbound BEFORE host.Emit. Non-allowlisted senders
 // see their messages silently dropped (no broker worker invoked, no
 // log of the body — strangers see a dead bot). The only exception is
@@ -1199,8 +1199,7 @@ func (c *Channel) dispatchMessage(updateID int64, msg *gotgbot.Message, edited b
 	case channel.GateInboundDrop:
 		// Silent drop. Do NOT log content; metadata only — surface enough
 		// to debug a misconfigured allowlist via broker.log without
-		// echoing message text or sender handle. See default-deny posture
-		// in TODO #1.
+		// echoing message text or sender handle.
 		c.host.Logf("telegram: GATE drop update=%d msg=%d chat=%d thread=%d sender=%d kind=%s",
 			updateID, msg.MessageId, msg.Chat.Id, msg.MessageThreadId, in.Sender.UserID, kind)
 		// Dropped — never persisted; unblock the offset over this update.

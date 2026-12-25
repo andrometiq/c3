@@ -2,8 +2,7 @@
 // writer (defaults to os.Stderr) so the terminal-emulator title-bar reflects
 // the currently-attached C3 topic.
 //
-// Closes TODO #19(a). Surface decision (locked 2026-05-18,
-// MORNING-REVIEW-2026-05-19.md): an ANSI escape from the adapter, NOT a
+// Surface decision (2026-05-18): an ANSI escape from the adapter, NOT a
 // Claude-Code statusline plugin. Reasons:
 //
 //  1. Works for both Claude Code and Codex with one code path — the maintainer's

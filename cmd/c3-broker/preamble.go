@@ -17,8 +17,6 @@ import (
 //  2. Verify TestRenderPreamble_ApprovedMode_OmitsMarker passes —
 //     i.e. no stray "DRAFT" or "pending maintainer review" string
 //     survives in preambleBody.
-//  3. Update RESUME.md / TODO.md if either references the DRAFT
-//     state.
 //
 // Why this is a const rather than a CI grep: c3 is a maintainer-led
 // project, not a multi-contributor codebase. The forcing function is

@@ -706,7 +706,7 @@ func runDaemon() (err error) {
 	)
 	srv.Serve()
 
-	// Default-deny posture (TODO #1): if no users are allowlisted yet,
+	// Default-deny posture: if no users are allowlisted yet,
 	// auto-arm DM pairing so the operator can register their account
 	// without manually editing mappings.json. The code is logged to
 	// broker.log and echoed on stderr so the human sees it on a fresh

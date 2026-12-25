@@ -460,7 +460,7 @@ class TestPruneInbox(unittest.TestCase):
 
 
 class TestImportCreatesParentDirs(unittest.TestCase):
-    """TODO #12 (2026-05-16): on a fresh install
+    """On a fresh install
     ~/.claude/channels/telegram/ doesn't exist; logging.basicConfig(
     filename=...) does not create parent dirs, so import crashed with
     FileNotFoundError and the broker only surfaced [STT FAILED: error].
