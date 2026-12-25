@@ -1,10 +1,11 @@
 // Package autohook is the client side of auto-mode approval: the Claude Code
 // PreToolUse and PermissionDenied hooks (`c3-broker pretooluse-hook` and
-// `c3-broker permission-denied-hook`). Each runs as a short-lived process,
+// `c3-broker permission-denied-hook`), and of what T3's cards show: the
+// PermissionRequest hook (`c3-broker permission-request-hook`). Each runs as a short-lived process,
 // reads the hook payload on stdin, makes one op on a transient broker
 // connection and prints a decision only when the broker grants one. The
 // broker also allows a Read of an attachment download_attachment returned to
-// the same session.
+// the same session. In T3 Code, the hook itself allows C3's own tools.
 //
 // Every failure is silent: no output and exit 0, which leaves Claude Code's
 // normal permission flow (or the denial) in place. The hooks never print
@@ -19,6 +20,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/channel"
@@ -31,6 +33,9 @@ import (
 // these hooks are Claude Code's.
 const CLI = "claude"
 
+// t3ToolServer is C3's name in T3's settings, as in t3.ToolServer. That package is too big for a hook.
+const t3ToolServer = "c3_t3"
+
 const (
 	// PreToolUseBudget bounds the PreToolUse hook's whole broker exchange
 	// (dial, handshake, write, read). It runs on every tool call.
@@ -38,6 +43,9 @@ const (
 	// PermissionDeniedBudget bounds the denial hook from launch, handshake
 	// included (§5.4). hooks.json gives the hook 330 s.
 	PermissionDeniedBudget = 320 * time.Second
+	// PermissionRequestBudget bounds the report of a question. Claude Code
+	// asks without waiting for it.
+	PermissionRequestBudget = 2 * time.Second
 )
 
 // The only outputs the hooks can print. They are constants so no input can
@@ -47,6 +55,8 @@ const (
 		`"permissionDecisionReason":"C3: approved once on Telegram"}}` + "\n"
 	attachmentReadOutput = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",` +
 		`"permissionDecisionReason":"C3: attachment this session downloaded"}}` + "\n"
+	ownToolOutput = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",` +
+		`"permissionDecisionReason":"C3's own tool in this T3 thread"}}` + "\n"
 	retryOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionDenied","retry":true}}` + "\n"
 )
 
@@ -60,6 +70,9 @@ type hookInput struct {
 	ToolUseID string          `json:"tool_use_id"`
 	ToolInput json.RawMessage `json:"tool_input"`
 	Reason    string          `json:"reason"`
+
+	PermissionMode string          `json:"permission_mode"`
+	MCPServer      json.RawMessage `json:"mcp_server"` // raw: an unknown form must not cost the grant check
 }
 
 func (in hookInput) callContext() ipc.AutoCallContext {
@@ -73,6 +86,7 @@ type hookEnv struct {
 	verifyPeer     func(net.Conn) error
 	attachmentDirs []string      // the attachment caches a Read's file is checked against
 	ownerPresence  func() string // parent agy's active presence conversation id (Linux)
+	t3Thread       string        // the thread of T3 Code that this agent works for; "" outside T3
 }
 
 // AgyOwnerPresenceTestHook overrides parent Antigravity presence-lock lookup in
@@ -91,13 +105,24 @@ func defaultEnv(budget time.Duration) hookEnv {
 		now:           time.Now,
 		verifyPeer:    peercred.VerifySameUser,
 		ownerPresence: ownerPresence,
+		t3Thread:      t3Thread(),
 	}
 }
 
-// RunPreToolUse prints the allow decision only when, within PreToolUseBudget,
-// the broker consumed an armed grant for this exact call or allowed a Read of
-// a file in one of attachmentDirs that this session downloaded. Any other
-// outcome, a panic included, prints nothing.
+// t3Thread is the thread's id as T3 gives it to its agents. A terminal in T3 has the variable too, so that alone
+// doesn't count.
+func t3Thread() string {
+	if os.Getenv("CLAUDE_CODE_ENTRYPOINT") != "t3-code" {
+		return ""
+	}
+	return os.Getenv("T3CODE_THREAD_ID")
+}
+
+// RunPreToolUse prints the allow decision only for one of C3's own tools in T3
+// (isOwnTool), or when, within PreToolUseBudget, the broker consumed an armed
+// grant for this exact call or allowed a Read of a file in one of
+// attachmentDirs that this session downloaded. Any other outcome, a panic
+// included, prints nothing.
 func RunPreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, attachmentDirs ...string) {
 	defer func() { _ = recover() }()
 	env := defaultEnv(PreToolUseBudget)
@@ -116,6 +141,10 @@ func runPreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, env hoo
 	if err != nil {
 		return
 	}
+	if isOwnTool(in, env) {
+		_, _ = io.WriteString(stdout, ownToolOutput)
+		return
+	}
 	conn, err := dialHook(socketPath, deadline, env)
 	if err != nil {
 		return
@@ -123,7 +152,7 @@ func runPreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, env hoo
 	defer conn.close()
 	attachmentPath := attachmentReadPath(in, env.attachmentDirs)
 	request := ipc.GrantCheckReq{Op: ipc.OpGrantCheck, AutoCallContext: in.callContext(), ToolUseID: in.ToolUseID,
-		InputHash: inputHash, AttachmentPath: attachmentPath}
+		InputHash: inputHash, AttachmentPath: attachmentPath, T3Thread: env.t3Thread}
 	if conn.WriteJSONContext(conn.ctx, request) != nil {
 		return
 	}
@@ -150,6 +179,39 @@ func runPreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, env hoo
 	// Tell the broker the allow reached Claude Code, so a denial of this same
 	// call reads as a veto. Best effort: it changes nothing printed.
 	conn.writeBestEffort(ipc.GrantDeliveredMsg{Op: ipc.OpGrantDelivered, ToolUseID: in.ToolUseID})
+}
+
+// isOwnTool says whether a call is of a tool that C3 itself gives a thread in T3, and needs no question. Such a tool
+// reaches the thread's own chat only, and the broker and T3's adapter keep the limits of guests. Attach and detach
+// change which chat that is, and with asked_to_send the agent says that the user wants something in a chat which they
+// don't write from: there the question is the only check of the user's word.
+//
+// The source tells C3's server from one of the same name that a project or an agent's file defines: only a host's says
+// "dynamic". The modes are the two in which Claude would ask. In Auto a yes from here would skip Claude's own check too,
+// in dontAsk it would let through what is refused, and in Plan Claude asks all the same. A file still asks: nobody else
+// would see that it leaves for the chat, where guests may be.
+func isOwnTool(in hookInput, env hookEnv) bool {
+	var server ipc.MCPServer
+	tool, isOfC3 := strings.CutPrefix(in.ToolName, "mcp__"+t3ToolServer+"__")
+	if !isOfC3 || tool == "attach" || tool == "detach" {
+		return false
+	}
+	if env.t3Thread == "" || json.Unmarshal(in.MCPServer, &server) != nil || server != (ipc.MCPServer{Name: t3ToolServer, Source: "dynamic"}) {
+		return false
+	}
+	if in.PermissionMode != "default" && in.PermissionMode != "acceptEdits" {
+		return false
+	}
+	var input map[string]json.RawMessage
+	if json.Unmarshal(in.ToolInput, &input) != nil || input == nil {
+		return false
+	}
+	for key := range input {
+		if strings.EqualFold(key, "media") || strings.EqualFold(key, "asked_to_send") {
+			return false
+		}
+	}
+	return true
 }
 
 // attachmentReadPath is the resolved file of a Read whose file_path is itself
@@ -239,6 +301,39 @@ func runPermissionDenied(stdin io.Reader, stdout io.Writer, socketPath string, e
 			return
 		}
 	}
+}
+
+// RunPermissionRequest reports to the broker what Claude Code in T3 asks
+// permission for, so that the chat's card can show all of it. It prints nothing
+// in any case: only T3 answers the question.
+func RunPermissionRequest(stdin io.Reader, _ io.Writer, socketPath string) {
+	defer func() { _ = recover() }()
+	runPermissionRequest(stdin, socketPath, defaultEnv(PermissionRequestBudget))
+}
+
+func runPermissionRequest(stdin io.Reader, socketPath string, env hookEnv) {
+	if env.t3Thread == "" {
+		return
+	}
+	deadline := env.now().Add(env.budget)
+	in, ok := readHookInput(stdin, deadline)
+	if !ok || in.ToolName == "AskUserQuestion" || in.ToolName == "ExitPlanMode" { // T3 has all of these itself
+		return
+	}
+	report := ipc.AskReportReq{Op: ipc.OpAskReport, AutoCallContext: in.callContext(), T3Thread: env.t3Thread, ToolInput: in.ToolInput}
+	if json.Unmarshal(in.MCPServer, &report.MCPServer) != nil {
+		report.MCPServer = nil
+	}
+	// As it is sent, because "<" takes six characters there.
+	if frame, err := json.Marshal(report); err != nil || len(frame) > ipc.MaxAskReport {
+		return
+	}
+	conn, err := dialHook(socketPath, deadline, env)
+	if err != nil {
+		return
+	}
+	defer conn.close()
+	_ = conn.WriteJSONContext(conn.ctx, report)
 }
 
 // readHookInput strictly decodes the hook payload, capped at the IPC frame

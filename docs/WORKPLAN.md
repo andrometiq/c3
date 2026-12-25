@@ -47,8 +47,8 @@ its trust side. Two rules hold for all: more power only by an owner's tap, never
 call; and every new call to T3 gets a step in `c3-t3-adapter check`.
 
 1. **Left of what is built.** An answer that C3 passes on isn't a real reply to its message and can't be edited. On
-   Supervised, C3's own tools wait for a yes in T3. Asking something back counts as Deny. One helper of a thread can't
-   be stopped alone. `auto_attach_on_resume: false` costs T3 threads their topic. The self-check doesn't run by itself
+   Supervised, C3's own tools wait for a yes in T3 with every agent but Claude Code. Asking something back counts as
+   Deny. One helper of a thread can't be stopped alone. `auto_attach_on_resume: false` costs T3 threads their topic. The self-check doesn't run by itself
    for a new T3 version.
 2. **More than one chat per thread, then boards and Magic Links, then the web chat with voice.** Most of what T3 threads
    lack hangs on this. The state is already split into thread and chat (`cmd/c3-t3-adapter/state.go`). The chat that

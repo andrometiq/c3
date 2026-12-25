@@ -503,8 +503,9 @@ func (b *Broker) refreshAutoRoute(route RouteKey) {
 	}
 }
 
-// sweepAuto records lapses nothing else has noticed yet. Run by the reaper.
+// sweepAuto records lapses nothing else has noticed yet, and forgets old calls. Run by the reaper.
 func (b *Broker) sweepAuto() {
+	b.t3.calls.sweep(time.Now())
 	b.auto.mu.Lock()
 	defer b.auto.mu.Unlock()
 	for _, r := range b.auto.byKey {

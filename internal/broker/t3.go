@@ -33,6 +33,8 @@ type t3Adapter struct {
 	waiting map[string]chan ipc.T3Answer
 	taken   map[RouteKey]*Stub // who lost a chat that /t3 is connecting now; nil: nobody so far
 
+	calls t3Calls
+
 	cardsMu sync.Mutex // never held over a call to Telegram
 	cards   map[string]*t3Card
 	made    int // cards so far

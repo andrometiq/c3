@@ -142,6 +142,8 @@ var hookCommands = map[string]func(){
 		autohook.RunAgyPreToolUse(os.Stdin, os.Stdout, socketPath, telegramDir, boardDir, uploadDir)
 	},
 	"permission-denied-hook": func() { runAutoHook(autohook.RunPermissionDenied) },
+	// What Claude Code in T3 asks for, on its way to the thread's card.
+	"permission-request-hook": func() { runAutoHook(autohook.RunPermissionRequest) },
 }
 
 func runAutoHook(run func(stdin io.Reader, stdout io.Writer, socketPath string)) {
@@ -467,7 +469,9 @@ Usage:
                         tool call the broker holds an armed auto-mode
                         approval for (consuming it), and a Read of a Telegram,
                         board, or upload attachment download_attachment
-                        returned to the same session. Otherwise prints
+                        returned to the same session, and in T3 Code C3's own
+                        tools, except to send a file, to change the chat
+                        or to write where the user didn't. Otherwise prints
                         nothing; always exits 0.
   c3-broker agy-pretooluse-hook
                         Internal: the Antigravity CLI PreToolUse hook. Auto-approves
@@ -484,6 +488,10 @@ Usage:
                         Allow/Deny card, and prints retry:true only after an
                         operator's Allow is armed. Otherwise prints nothing;
                         always exits 0.
+  c3-broker permission-request-hook
+                        Internal: the c3 plugin's PermissionRequest hook. In
+                        T3 Code, tells the broker what Claude Code asks
+                        permission for. Never prints anything; always exits 0.
   c3-broker restart     Bounce the running broker with a controlled restart so
                         adapters reconnect and pick up an updated build.
   c3-broker update [--check]

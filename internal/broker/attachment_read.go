@@ -9,6 +9,9 @@ import (
 // oldest is dropped first.
 const maxStubAttachments = 512
 
+// t3Threads is the family (sessionFamily) of T3's stubs, whose session id is the thread's.
+const t3Threads = "t3#thread"
+
 // stubAttachment is one recorded download: the conversation it was returned
 // to (the stub's stable session id then) and the resolved path.
 type stubAttachment struct {
@@ -62,17 +65,19 @@ func isAttachmentReadTool(cli, toolName string) bool {
 // connection does not inherit it, and switching back restores it. The hook's
 // path counts only when that record holds it and it still resolves, to itself,
 // to a regular file in the recorded channel's attachment cache.
+//
+// In T3 the thread's stub fetched the file, so the record is there, under the
+// thread's id; without C3's T3 adapter the plugin's own did, under the session's. A project's settings can give its hooks another thread's id, but
+// then the agent still has to know that id and the file's exact path, and gets no
+// more than what C3 fetched from a chat.
 func (b *Broker) isSessionAttachment(req ipc.GrantCheckReq) bool {
 	if req.AttachmentPath == "" || !isAttachmentReadTool(req.CLI, req.ToolName) || req.SessionID == "" {
 		return false
 	}
-	stub := b.sessionAdapter(req.CLI, req.SessionID)
-	if stub == nil {
-		return false
+	channelName, isKnown := b.fetchedBy(req.CLI, req.SessionID, req.AttachmentPath)
+	if !isKnown && req.CLI == "claude" && req.T3Thread != "" {
+		channelName, isKnown = b.fetchedBy(t3Threads, req.T3Thread, req.AttachmentPath)
 	}
-	stub.stubMu.Lock()
-	channelName, isKnown := stub.attachments[stubAttachment{sessionID: req.SessionID, path: req.AttachmentPath}]
-	stub.stubMu.Unlock()
 	if !isKnown {
 		return false
 	}
@@ -82,4 +87,16 @@ func (b *Broker) isSessionAttachment(req ipc.GrantCheckReq) bool {
 	}
 	path, ok := channel.ResolveAttachment(dir, req.AttachmentPath)
 	return ok && path == req.AttachmentPath
+}
+
+// fetchedBy returns the channel from which a session's adapter fetched the file at path.
+func (b *Broker) fetchedBy(family, sessionID, path string) (channelName string, isKnown bool) {
+	stub := b.sessionAdapter(family, sessionID)
+	if stub == nil {
+		return "", false
+	}
+	stub.stubMu.Lock()
+	defer stub.stubMu.Unlock()
+	channelName, isKnown = stub.attachments[stubAttachment{sessionID: sessionID, path: path}]
+	return channelName, isKnown
 }

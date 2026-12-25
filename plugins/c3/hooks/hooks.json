@@ -1,5 +1,5 @@
 {
-  "description": "C3 hooks — SessionStart records the stable --resume session id (c3-broker session-hook) so a resumed session auto-attaches to its last Telegram topic. PreToolUse asks the broker about a Read of a file in C3's Telegram, board or upload attachment folder (~/.cache/c3/telegram/attachments, ~/.cache/c3/board/attachments, ~/.cache/c3/upload/attachments) and allows it when download_attachment returned that file to the same session, so attachments open without a prompt; permissions.deny rules still apply. PermissionDenied and PreToolUse also carry Telegram approval of auto-mode denials, which stays silent unless auto_mode_approval is enabled.",
+  "description": "C3 hooks — SessionStart records the stable --resume session id (c3-broker session-hook) so a resumed session auto-attaches to its last Telegram topic. PreToolUse asks the broker about a Read of a file in C3's Telegram, board or upload attachment folder (~/.cache/c3/telegram/attachments, ~/.cache/c3/board/attachments, ~/.cache/c3/upload/attachments) and allows it when download_attachment returned that file to the same session, so attachments open without a prompt; permissions.deny rules still apply. In T3 Code it also allows C3's own tools where Claude Code would ask, except to send a file. PermissionRequest tells the broker, in T3 Code only, what Claude Code asks permission for; it never answers. PermissionDenied and PreToolUse also carry Telegram approval of auto-mode denials, which stays silent unless auto_mode_approval is enabled.",
   "hooks": {
     "SessionStart": [
       {
@@ -19,6 +19,18 @@
           {
             "type": "command",
             "command": "c3-broker pretooluse-hook || exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "c3-broker permission-request-hook || exit 0",
             "timeout": 5
           }
         ]

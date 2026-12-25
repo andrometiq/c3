@@ -48,11 +48,11 @@ func hookCommandsByEvent(t *testing.T) map[string][]string {
 }
 
 // Every registered hook names a subcommand this binary handles, and every
-// PreToolUse hook is guarded so a failing or older binary can't block a tool
-// call (Claude Code treats PreToolUse exit 2 as a block).
+// PreToolUse and PermissionRequest hook is guarded so a failing or older binary
+// can't block a tool call (Claude Code treats exit 2 of these as a no).
 func TestPluginHooksContract(t *testing.T) {
 	commands := hookCommandsByEvent(t)
-	if len(commands["PreToolUse"]) == 0 || len(commands["PermissionDenied"]) == 0 {
+	if len(commands["PreToolUse"]) == 0 || len(commands["PermissionDenied"]) == 0 || len(commands["PermissionRequest"]) == 0 {
 		t.Fatalf("approval hooks not registered: %v", commands)
 	}
 	for event, list := range commands {
@@ -61,8 +61,8 @@ func TestPluginHooksContract(t *testing.T) {
 			if len(fields) < 2 || fields[0] != "c3-broker" || hookCommands[fields[1]] == nil {
 				t.Fatalf("%s hook %q does not name a handled subcommand", event, command)
 			}
-			if event == "PreToolUse" && !strings.HasSuffix(command, " || exit 0") {
-				t.Fatalf("PreToolUse hook %q lacks the '|| exit 0' guard", command)
+			if (event == "PreToolUse" || event == "PermissionRequest") && !strings.HasSuffix(command, " || exit 0") {
+				t.Fatalf("%s hook %q lacks the '|| exit 0' guard", event, command)
 			}
 		}
 	}

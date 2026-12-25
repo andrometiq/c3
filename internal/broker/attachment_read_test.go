@@ -453,3 +453,42 @@ func TestDownloadAttachmentFindsTheFileOnAnotherHeldRoute(t *testing.T) {
 		t.Fatalf("an id no other channel mints: error %v, telegram asked %d time(s); want the output route", unowned.Error, telegramAsked)
 	}
 }
+
+// In T3 the thread's own connection fetched the file, and Claude's hook names the thread beside its session: the file
+// opens for that thread, and for no other thread or session.
+func TestAttachmentOfAT3ThreadOpensForThatThreadOnly(t *testing.T) {
+	f, downloads, dir := newAttachmentFixture(t)
+	photo, _ := writeAttachment(t, dir, "AQADunique_photo.jpg")
+	thread := f.b.Stubs.Register("t3", 4343, "/workspace", struct{}{})
+	thread.Thread = "one"
+	thread.SetStableSessionID("one")
+	claimConfirmed(t, f.b, thread, RouteKey{Channel: "telegram", ChatID: -100, HasTopic: true, TopicID: 99})
+	download(t, f, thread, downloads, photo)
+	download(t, f, f.owner, downloads, photo) // a session outside T3 has it too
+	socketPath := listenAuto(t, f)
+	read := func(entrypoint, thread, sessionID string) bool {
+		t.Helper()
+		t.Setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+		t.Setenv("T3CODE_THREAD_ID", thread)
+		input, _ := json.Marshal(map[string]string{"file_path": photo})
+		var out bytes.Buffer
+		autohook.RunPreToolUse(strings.NewReader(`{"session_id":"`+sessionID+`","cwd":"/workspace","tool_name":"Read",`+
+			`"tool_use_id":"toolu_r","tool_input":`+string(input)+`}`), &out, socketPath, dir)
+		return out.Len() > 0
+	}
+	if !read("t3-code", "one", "claude-in-t3") {
+		t.Error("the thread that fetched the file may not open it")
+	}
+	if !read("t3-code", "two", "session-fixture") {
+		t.Error("without C3's T3 adapter, the session that fetched the file may not open it")
+	}
+	if read("t3-code", "two", "claude-in-t3") {
+		t.Error("another thread may open it")
+	}
+	if read("cli", "one", "one") {
+		t.Error("a session outside T3 may open it")
+	}
+	if read("t3-code", "session-fixture", "claude-in-t3") {
+		t.Error("a session outside T3 counts as a thread")
+	}
+}

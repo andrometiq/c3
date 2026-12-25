@@ -45,6 +45,8 @@ func (b *Broker) handleAutoClient(conn *ipc.Conn, helloFrame []byte) {
 		b.handleAutoDenied(conn, hello.CLI, raw)
 	case ipc.OpGrantCheck:
 		b.handleGrantCheck(conn, hello.CLI, raw)
+	case ipc.OpAskReport:
+		b.handleAskReport(hello.CLI, raw)
 	}
 }
 
@@ -317,6 +319,9 @@ func writeAutoDecision(conn *ipc.Conn, deadline time.Time, decision ipc.AutoDeci
 func (b *Broker) handleGrantCheck(conn *ipc.Conn, helloCLI string, raw []byte) {
 	var req ipc.GrantCheckReq
 	isValid := ipc.DecodeStrict(raw, &req) == nil && req.CLI == helloCLI
+	if isValid {
+		b.noteT3Call(req) // before the answer: Claude Code may ask as soon as it has that
+	}
 	isAllowed := isValid && b.consumeAutoGrant(req)
 	ctx, cancel := context.WithTimeout(b.ctx, grantCheckTimeout)
 	defer cancel()

@@ -72,6 +72,11 @@ const (
 	OpGrantCheck       Op = "grant_check"
 	OpGrantCheckResult Op = "grant_check_result"
 	OpGrantDelivered   Op = "grant_delivered"
+	// In T3 Code, OpAskReport is the hook's word on what Claude Code asks for,
+	// on a hook connection and without an answer. OpAskReported passes it on to
+	// the thread's adapter, with the ids of the calls that it is about.
+	OpAskReport   Op = "ask_report"
+	OpAskReported Op = "ask_reported"
 	// OpPermissionSettled reports that a previously-relayed Claude Code
 	// permission prompt was resolved in the CLI. Carries NO route — the broker
 	// owner-checks it against the requesting stub. Fire-and-forget: it only clears

@@ -1095,7 +1095,7 @@ func PeekOp(raw []byte) (Op, error) {
 
 // HookHelloMsg opens a transient hook connection (OpHookHello). The broker
 // never registers such a connection as an adapter or lets it claim a route; it
-// serves exactly one auto-mode approval op (auto_denied or grant_check). It is
+// serves exactly one op (auto_denied, grant_check or ask_report). It is
 // a distinct first frame, not a hello, so a broker that predates it answers
 // "expected hello first" and registers nothing.
 type HookHelloMsg struct {
@@ -1115,6 +1115,13 @@ type AutoCallContext struct {
 	AgentID   string `json:"agent_id,omitempty"`
 	CWD       string `json:"cwd"`
 	ToolName  string `json:"tool_name"`
+}
+
+// MCPServer is the server of a tool as Claude Code names it to its hooks. Source says who added it: "dynamic" for the
+// host, "project" for the folder's own settings, "agent" for an agent's file.
+type MCPServer struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
 }
 
 // AutoDeniedReq reports an auto-mode classifier denial. ToolInput is the raw
@@ -1179,14 +1186,16 @@ type AutoAckMsg struct {
 // set only on a Read whose file_path is itself a regular file (not a link)
 // directly in the hook's configured attachment cache dir: the resolved path,
 // which the broker allows when download_attachment returned it to this
-// session (it re-checks the path itself). A broker that predates the field
-// ignores it and allows nothing for it.
+// session (it re-checks the path itself). T3Thread is set only where T3 Code
+// runs the agent: the thread's id there, which T3's stubs go by. A broker that
+// predates a field ignores it and allows nothing for it.
 type GrantCheckReq struct {
 	Op Op `json:"op"` // = OpGrantCheck
 	AutoCallContext
 	ToolUseID      string `json:"tool_use_id,omitempty"`
 	InputHash      string `json:"input_hash"`
 	AttachmentPath string `json:"attachment_path,omitempty"`
+	T3Thread       string `json:"t3_thread,omitempty"`
 }
 
 // GrantCheckResp answers a GrantCheckReq. Allow is true for a grant this
@@ -1205,6 +1214,32 @@ type GrantCheckResp struct {
 type GrantDeliveredMsg struct {
 	Op        Op     `json:"op"` // = OpGrantDelivered
 	ToolUseID string `json:"tool_use_id"`
+}
+
+// MaxAskReport bounds an ask_report frame as it is sent, so that what is made
+// of it stays far below MaxFrameSize. Nobody reads more on a phone.
+const MaxAskReport = 1 << 20
+
+// AskReportReq tells what Claude Code in T3 Code asks permission for: the call
+// as it would run, after other hooks changed it. Claude Code doesn't say its id
+// here, so the broker finds that by the grant_check of the same call.
+type AskReportReq struct {
+	Op Op `json:"op"` // = OpAskReport
+	AutoCallContext
+	T3Thread  string          `json:"t3_thread"`
+	ToolInput json.RawMessage `json:"tool_input"`
+	MCPServer *MCPServer      `json:"mcp_server,omitempty"`
+}
+
+// AskReportedMsg is a report on its way to the adapter of its thread. Several
+// ids are those of calls that are the same in everything.
+type AskReportedMsg struct {
+	Op         Op              `json:"op"` // = OpAskReported
+	ToolUseIDs []string        `json:"tool_use_ids"`
+	ToolName   string          `json:"tool_name"`
+	CWD        string          `json:"cwd"`
+	ToolInput  json.RawMessage `json:"tool_input"`
+	MCPServer  *MCPServer      `json:"mcp_server,omitempty"`
 }
 
 // SessionAlertMsg notifies the human on the stub's attached non-board route

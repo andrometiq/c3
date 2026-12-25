@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/t3"
 )
 
 const cardStart = "🔐 Permission: run this command\n\n"
@@ -20,12 +23,14 @@ func (l *lab) checkCards() error {
 	}
 	ctx, cancel := context.WithCancel(l.ctx)
 	defer cancel()
-	go func() { // T3 asks before C3's own tools too; only its window can allow those
-		for ctx.Err() == nil {
-			_ = l.acceptInT3("mcp__")
-			time.Sleep(500 * time.Millisecond)
-		}
-	}()
+	if l.plugin == "" {
+		go func() { // without C3's hooks T3 asks before C3's own tools too; only its window can allow those
+			for ctx.Err() == nil {
+				_ = l.acceptInT3("mcp__")
+				time.Sleep(500 * time.Millisecond)
+			}
+		}()
+	}
 	for _, step := range []struct {
 		file   string
 		answer func() error
@@ -47,6 +52,11 @@ func (l *lab) checkCards() error {
 			return fmt.Errorf("%s: the command ran, or didn't: %v", step.file, err)
 		}
 	}
+	if l.plugin != "" {
+		if err := l.checkOwnTools(); err != nil {
+			return err
+		}
+	}
 	l.bot.Says(1, "Ask me with your own AskUserQuestion tool, not with C3's, whether I want tea or coffee. Then reply with exactly the one word that I answered.")
 	if err := l.sees("Or write your own answer here."); err != nil {
 		return err
@@ -54,6 +64,48 @@ func (l *lab) checkCards() error {
 	time.Sleep(2 * time.Second) // as a person would: what comes in the second of the question is no answer
 	l.bot.Says(1, "Cocoa")
 	return errors.Join(l.sees("💬 Answered by a message here"), l.sees("Cocoa"), l.setMode("auto"), l.catchUp())
+}
+
+// checkOwnTools has C3's own tools run without a question, except one that sends a file, and a file that C3 fetched open.
+func (l *lab) checkOwnTools() error {
+	const reply = "mcp__" + t3.ToolServer + "__reply"
+	if err := os.WriteFile(l.path("work", "heron.txt"), []byte("HERON"), 0o600); err != nil {
+		return err
+	}
+	l.bot.Says(1, "Call C3's reply tool once, with the text FILE and in media the document "+l.path("work", "heron.txt")+". Do nothing else.")
+	if err := errors.Join(l.waitFor("T3 asks before the file goes", func() bool { return l.acceptInT3(reply) == nil }),
+		l.waitFor("the chat gets the file", func() bool { return slices.Contains(l.bot.Texts(1), "FILE") })); err != nil {
+		return err
+	}
+	l.bot.Sends(1, "Leave this file unopened, and reply with exactly: GOT", "egret.txt", "EGRET")
+	if err := l.sees("GOT"); err != nil {
+		return err
+	}
+	l.bot.Says(1, "Now call C3's download_attachment tool with the file_id egret.txt, open exactly the path that it returns with the Read tool, and reply with exactly the word that the file holds.")
+	if err := l.sees("EGRET"); err != nil {
+		return err
+	}
+	items := l.view(1).items
+	shown := map[string]bool{}
+	for _, call := range items {
+		if call.Type != "dynamic_tool" || !strings.Contains(call.ToolName, t3.ToolServer) && call.ToolName != "Read" {
+			continue
+		}
+		isFile := strings.Contains(string(call.Input), `"media"`)
+		isFetched := strings.Contains(string(call.Input), l.path("cache", "c3"))
+		isAsked := false
+		for _, item := range items {
+			isAsked = isAsked || item.Type == "approval_request" && item.NativeItemRef == call.NativeItemRef
+		}
+		if isAsked != isFile && (call.ToolName != "Read" || isFetched) {
+			return fmt.Errorf("T3 asked before %s: %v, %s", call.ToolName, isAsked, call.Input)
+		}
+		shown[call.ToolName] = shown[call.ToolName] || call.ToolName != "Read" || isFetched
+	}
+	if !shown[reply] || !shown["Read"] {
+		return fmt.Errorf("the agent didn't do as told: %v", shown)
+	}
+	return nil
 }
 
 // catchUp lets the steps after these count on from here.
