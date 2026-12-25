@@ -159,7 +159,7 @@ func titleOf(in *c3types.Inbound) string {
 	}
 	title := strings.TrimPrefix(strings.Join(strings.Fields(words(&bare)), " "), "[Transcribed voice]: ")
 	isSeen := strings.ContainsFunc(title, func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) })
-	if !isSeen || strings.HasPrefix(title, "⚠️ [voice transcription failed") { // T3 refuses a message with an empty one
+	if !isSeen || strings.HasPrefix(strings.TrimPrefix(title, "⚠️ "), "[voice ") { // T3 refuses a message with an empty one
 		return unnamed
 	}
 	if runes := []rune(title); len(runes) > 60 {

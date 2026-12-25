@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
@@ -227,7 +228,7 @@ func (m *member) connectThread() error {
 	hello := struct {
 		ipc.HelloMsg
 		Thread string `json:"thread"`
-	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability},
+	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability},
 		RenderState: ipc.RenderCapable, ProtocolVersion: ipc.ProtocolVersion}, m.id}
 	var ack ipc.HelloAckMsg
 	if err := errors.Join(m.conn.WriteJSON(hello), m.read(&ack)); err != nil {

@@ -38,8 +38,9 @@ type threadState struct {
 	StoppedAt int64             // the /stop that went ahead of waiting messages; they wait for one that came after it
 	Told      map[string]string // what a line was last sent about, by subject
 
-	IsFresh    bool // the next message starts with an empty context
-	NeedsSheet bool // and the next note carries the rules for this chat
+	IsFresh    bool   // the next message starts with an empty context
+	NeedsSheet bool   // and the next note carries the rules for this chat
+	Agent      string // who has the rules, as T3 names its set-ups of agents
 }
 
 // handover is one message to T3, made of one or more of the chat's.

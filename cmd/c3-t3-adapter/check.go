@@ -198,7 +198,7 @@ func (l *lab) checkNewThread() error {
 		return err
 	}
 	l.bot.Says(4, "/t3 name Invoice  fixes")
-	if err := errors.Join(l.expect(4, "now called “Invoice fixes”"), l.waitFor("the new name", titled("Invoice fixes"))); err != nil {
+	if err := errors.Join(l.expect(4, "✅ This chat's thread is now called “Invoice fixes”"), l.waitFor("the new name", titled("Invoice fixes"))); err != nil {
 		return err
 	}
 	l.bot.Says(4, "Reply with exactly: STILL")
@@ -262,7 +262,20 @@ func (l *lab) checkModels() error {
 	if err := l.bot.Taps(1, "Haiku"); err != nil {
 		return err
 	}
-	return l.expect(1, "This thread now uses")
+	if err := l.expect(1, "This thread now uses"); err != nil || l.codex == "" {
+		return err
+	}
+	l.bot.Says(3, "/model") // from Codex to Claude
+	for _, step := range [][2]string{{"Which model for this thread?", otherAgent}, {"Which agent should go on", "Claude"}, {"Which model of Claude", "Haiku"}} {
+		if err := errors.Join(l.expect(3, step[0]), l.bot.Taps(3, step[1])); err != nil {
+			return err
+		}
+	}
+	if err := l.expect(3, "This thread now uses"); err != nil {
+		return err
+	}
+	l.bot.Says(3, "Reply with exactly: SWITCHED")
+	return errors.Join(l.expect(3, "SWITCHED"), l.checkCall(3, "mcp__c3_t3__reply toolu_", true))
 }
 
 func (l *lab) checkBackground() error {

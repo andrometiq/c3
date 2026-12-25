@@ -88,6 +88,7 @@ func TestTheFirstMessageNamesTheThread(t *testing.T) {
 		{photo, "(photo message)"},
 		{message(1, " \n"), unnamed}, {message(1, "\ufeff"), unnamed}, // T3 refuses an empty one
 		{message(1, "⚠️ [voice transcription failed: error] The audio is saved"), unnamed},
+		{message(1, "[voice too big: 30 MB]"), unnamed},
 		{c3types.Inbound{Kind: c3types.InboundCallback, Event: &c3types.InboundEvent{Callback: &c3types.CallbackEvent{Data: "x"}}}, unnamed},
 	} {
 		if got := titleOf(&test.in); got != test.want {

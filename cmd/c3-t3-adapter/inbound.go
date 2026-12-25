@@ -242,7 +242,9 @@ func (c *conversation) markHanded(keys []string) {
 // landed notes that T3 has a message.
 func (c *conversation) landed(send handover) {
 	c.markHanded(send.Keys)
-	c.NeedsSheet = c.NeedsSheet && send.IsRaw
+	if !send.IsRaw {
+		c.NeedsSheet, c.Agent = false, c.thread.ModelSelection.InstanceID
+	}
 	c.IsFresh, c.isChanged = false, true
 	c.settled(send)
 }
@@ -316,55 +318,125 @@ func (m *member) give(ctx context.Context, payload map[string]any) error {
 	return refused
 }
 
-// chooseModel lets the owner tap another model for the thread.
-func (m *member) chooseModel(ctx context.Context) {
-	var config struct { // T3 answers with its settings too; they are left where they are
-		Providers []struct {
-			InstanceID string
-			Models     []struct {
-				Slug, Name string
-				IsLegacy   bool
-			}
+// provider is an agent as T3 is set up to run it, with its models.
+type provider struct {
+	InstanceID, Driver, DisplayName, Status, Availability string
+	Enabled, Installed, ModelsRetained                    bool
+	Auth                                                  struct{ Status string }
+	Models                                                []struct {
+		Slug, Name string
+		IsLegacy   bool
+	}
+}
+
+// isReady says whether T3's own window offers it. (T3 also keeps the models of one whose last check only failed.)
+func (p provider) isReady() bool {
+	return p.Enabled && p.Availability != "unavailable" && (p.Status == "ready" || p.ModelsRetained ||
+		p.Status == "warning" && p.Installed && p.Auth.Status == "authenticated")
+}
+
+const (
+	otherAgent   = "Another agent…"
+	listedModels = 50 // the most buttons under one question
+)
+
+// models are what a provider offers by name, in its order, and their slugs.
+func (p provider) models() (names []any, slugs map[string]string) {
+	slugs = map[string]string{}
+	for _, model := range p.Models {
+		if !model.IsLegacy && slugs[model.Name] == "" && len(names) < listedModels {
+			slugs[model.Name] = model.Slug
+			names = append(names, model.Name)
 		}
 	}
+	return names, slugs
+}
+
+// chooseModel lets the owner tap another model for the thread, or another agent and its model.
+func (m *member) chooseModel(ctx context.Context) {
+	var config struct{ Providers []provider } // T3 answers with its settings too; they are left where they are
 	if err := m.server.Call(ctx, "server.getConfig", map[string]any{}, &config); err != nil {
 		m.change(func() { m.say("T3 didn't say which models it has. Try again.") })
 		return
 	}
-	var instance, current string
-	m.locked(func() {
-		instance, current = m.view.thread.ModelSelection.InstanceID, m.view.thread.ModelSelection.Model
-	})
-	slugs, names := map[string]string{}, []any{}
-	for _, provider := range config.Providers {
-		for _, model := range provider.Models {
-			if provider.InstanceID != instance || model.IsLegacy || slugs[model.Name] != "" {
-				continue
+	now := m.known().ModelSelection
+	var chosen provider
+	others, agents := map[string]provider{}, []any{}
+	for _, p := range config.Providers {
+		names, _ := p.models()
+		label := cmp.Or(p.DisplayName, p.Driver, p.InstanceID)
+		switch {
+		case p.InstanceID == now.InstanceID:
+			chosen = p
+		case p.isReady() && len(names) > 0:
+			if _, isTaken := others[label]; isTaken { // two accounts of one agent
+				label += " (" + p.InstanceID + ")"
 			}
-			slugs[model.Name] = model.Slug
-			names = append(names, model.Name)
-			if model.Slug == current {
-				current = model.Name
-			}
+			others[label], agents = p, append(agents, label)
 		}
+	}
+	names, slugs := chosen.models()
+	if len(agents) > 0 {
+		names = append(names, otherAgent)
 	}
 	if len(names) == 0 {
 		m.change(func() { m.say("T3 lists no models for this thread.") })
 		return
 	}
-	answer := m.session.Ask(ctx, m.conn, map[string]any{"question": "Which model for this thread? Now: " + current, "options": names}, askShownWithin, askAnsweredWithin)
-	name := resultText(answer)
-	if answer.IsError {
-		m.change(func() { m.say("The models can't be shown: " + name) })
+	ask := func(question string, options []any) (string, bool) {
+		answer := m.session.Ask(ctx, m.conn, map[string]any{"question": question, "options": options}, askShownWithin, askAnsweredWithin)
+		text := resultText(answer)
+		if answer.IsError {
+			m.change(func() { m.say("The models can't be shown: " + text) })
+			return "", false
+		}
+		return text, slices.Contains(options, any(text)) // else nobody tapped
+	}
+	current := now.Model
+	for _, model := range chosen.Models {
+		if model.Slug == current {
+			current = model.Name
+			break
+		}
+	}
+	name, isTapped := ask("Which model for this thread? Now: "+current, names)
+	if !isTapped {
 		return
 	}
-	if slugs[name] == "" { // nobody tapped
-		return
+	done := name
+	if name == otherAgent {
+		agent, isTapped := ask("Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it.", agents)
+		if !isTapped {
+			return
+		}
+		chosen = others[agent]
+		names, slugs = chosen.models()
+		if name, isTapped = ask("Which model of "+agent+"?", names); !isTapped {
+			return
+		}
+		done = name + " (" + agent + ")"
 	}
-	selection := map[string]any{"modelSelection": map[string]string{"instanceId": instance, "model": slugs[name]}}
-	if err := m.order(ctx, handover{ID: rand.Text()}, "the model", "thread.model-selection.set", selection, "This thread now uses "+name+"."); err != nil {
-		m.change(func() { m.say("T3 can't be reached; the model stays.") })
-	}
+	target := t3.Model{InstanceID: chosen.InstanceID, Model: slugs[name]}
+	m.useModel(ctx, target, done)
+}
+
+func (m *member) useModel(ctx context.Context, target t3.Model, name string) {
+	err := m.give(ctx, map[string]any{"type": "thread.model-selection.set", "commandId": "c3:cmd:" + rand.Text(), "threadId": m.id,
+		"modelSelection": map[string]string{"instanceId": target.InstanceID, "model": target.Model}})
+	var refused *t3.CallError
+	m.change(func() {
+		switch {
+		case errors.As(err, &refused) && isAtWork(m.runs[m.currentRun()]):
+			m.say("T3 changes the agent only between turns. Send /model again when this one is over, or /stop first.")
+		case refused != nil:
+			m.say("T3 refused the model: " + refused.Reason)
+		case err != nil:
+			m.say("T3 can't be reached; look there whether the model changed.")
+		default:
+			m.view.thread.ModelSelection.InstanceID, m.view.thread.ModelSelection.Model = target.InstanceID, target.Model // T3's own word on it can come after the next message
+			m.say("This thread now uses " + name + ".")
+		}
+	})
 }
 
 var (
@@ -382,6 +454,10 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	var isFresh, needsSheet, hasQuestion bool
 	var notice string
 	m.locked(func() {
+		if agent := m.view.thread.ModelSelection.InstanceID; m.Agent != "" && agent != "" && m.Agent != agent {
+			m.NeedsSheet, m.Agent, m.isChanged = true, "", true // the new one knows nothing of this chat
+			m.hasTools.Store(false)
+		}
 		isFresh, needsSheet, hasQuestion, notice = m.IsFresh, m.NeedsSheet, m.hasQuestion(), m.Notice
 	})
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {

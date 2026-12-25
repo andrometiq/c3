@@ -26,6 +26,7 @@ const threadID = "thread:1"
 
 // fakeT3 is a T3 with one thread, whose agent does what the test says.
 type fakeT3 struct {
+	providers string // what it lists, if not the usual
 	mu        sync.Mutex
 	events    []change
 	forgotten int64 // it has only a snapshot of what came up to here
@@ -84,6 +85,9 @@ func (f *fakeT3) Call(_ context.Context, method string, payload, result any) err
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if method == "server.getConfig" {
+		if f.providers != "" {
+			return json.Unmarshal([]byte(`{"providers":[`+f.providers+`]}`), result)
+		}
 		return json.Unmarshal([]byte(`{"settings":{"x":1},"providers":[{"instanceId":"other","models":[{"slug":"o","name":"Other"}]},
 			{"instanceId":"claude","models":[{"slug":"small","name":"Small"},{"slug":"large","name":"Large"},{"slug":"old","name":"Old","isLegacy":true}]}]}`), result)
 	}
@@ -351,6 +355,7 @@ type fakeBroker struct {
 	isMute   bool   // it answers nobody
 	files    map[string]string
 	tap      string
+	taps     []string      // one per question, before tap
 	moved    *ipc.RouteRef // the topic that the thread has now, if not alpha
 	isGuests bool          // guests read the topic
 	owners   []string      // what the owner got instead
@@ -480,7 +485,11 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			break
 		}
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, OK: true})
-		_ = conn.WriteJSON(ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: ask.AskID, Answer: ipc.AskAnswer{Selected: []string{b.tap}}})
+		tap := b.tap
+		if len(b.taps) > 0 {
+			tap, b.taps = b.taps[0], b.taps[1:]
+		}
+		_ = conn.WriteJSON(ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: ask.AskID, Answer: ipc.AskAnswer{Selected: []string{tap}}})
 	case ipc.OpPermissionRequest, ipc.OpPermissionSettled, ipc.OpAskSettled:
 		b.takeCard(raw)
 	case ipc.OpToolCall:
@@ -775,6 +784,66 @@ func TestSlashCommands(t *testing.T) {
 	}
 	if fresh := server.texts()[2]; !strings.Contains(fresh, "start over") || !strings.Contains(fresh, "CHANNEL CAPABILITIES") || strings.Contains(fresh, "/new") {
 		t.Errorf("after /new the agent got %q", fresh)
+	}
+}
+
+func TestAnotherAgentGoesOnWithTheThread(t *testing.T) {
+	server, chat, _ := connectedChat(t)
+	server.set(func() {
+		server.providers = `{"instanceId":"claude","displayName":"Claude","enabled":true,"status":"ready","models":[{"slug":"small","name":"Small"}]},
+			{"instanceId":"agy","displayName":"Antigravity","enabled":true,"status":"ready","models":[{"slug":"g4","name":"Neon"},{"slug":"g3","name":"Argon"}]},
+			{"instanceId":"agy2","displayName":"Antigravity","enabled":true,"installed":true,"status":"warning","auth":{"status":"authenticated"},"models":[{"slug":"g4","name":"Neon"}]},
+			{"instanceId":"off","displayName":"Off","status":"ready","models":[{"slug":"x","name":"X"}]},
+			{"instanceId":"out","displayName":"Signed out","enabled":true,"installed":true,"status":"warning","auth":{"status":"unauthenticated"},"models":[{"slug":"x","name":"X"}]},
+			{"instanceId":"gone","displayName":"Gone","enabled":true,"status":"ready","availability":"unavailable","models":[{"slug":"x","name":"X"}]},
+			{"instanceId":"empty","displayName":"Empty","enabled":true,"status":"ready"}`
+	})
+	hasRules := func(text string) bool { return strings.Contains(text, "CHANNEL CAPABILITIES") }
+	chat.push(message(1, "one"))
+	waitForTexts(t, server, 1)
+	chat.push(message(2, "two"))
+	if texts := waitForTexts(t, server, 2); !hasRules(texts[0]) || hasRules(texts[1]) {
+		t.Fatalf("the rules don't come once: %q", texts)
+	}
+
+	const model, agent = "Which model for this thread? Now: Small [Small Another agent…]",
+		"Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it. [Antigravity Antigravity (agy2)]"
+	chat.set(func() { chat.taps = []string{otherAgent, "Antigravity", "Neon"} })
+	chat.push(message(3, "/model"))
+	lines := []string{model, agent, "Which model of Antigravity? [Neon Argon]", "This thread now uses Neon (Antigravity)."}
+	waitForChat(t, chat, lines...)
+	if got := fmt.Sprint(server.last()["type"], server.last()["modelSelection"]); got != "thread.model-selection.set map[instanceId:agy model:g4]" && got != "thread.model-selection.setmap[instanceId:agy model:g4]" {
+		t.Errorf("T3 got %s", got)
+	}
+	for i, isNew := range []bool{true, false} { // T3 hasn't told of the change yet
+		chat.push(message(int64(4+i), "on"))
+		if texts := waitForTexts(t, server, 3+i); hasRules(texts[2+i]) != isNew {
+			t.Errorf("message %d to the new agent: %q", i+1, texts[2+i])
+		}
+	}
+	server.tell(`thread.provider-switched {"id":"thread:1","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`) // in T3's window
+	settle()
+	chat.push(message(6, "back"))
+	if texts := waitForTexts(t, server, 5); !hasRules(texts[4]) {
+		t.Errorf("after a change in T3 the agent gets %q", texts[4])
+	}
+
+	server.refuses(func(command map[string]any) error {
+		if command["type"] != "thread.model-selection.set" {
+			return nil
+		}
+		return &t3.CallError{Reason: "Thread thread:1 has an active turn."}
+	})
+	server.tell(runIs("run:100", 100, "running", "typed:1"))
+	settle()
+	chat.set(func() { chat.taps = []string{otherAgent, "Antigravity (agy2)", "Neon"} })
+	chat.push(message(7, "/model"))
+	lines = append(lines, model, agent, "Which model of Antigravity (agy2)? [Neon]", "T3 changes the agent only between turns. Send /model again when this one is over, or /stop first.")
+	waitForChat(t, chat, lines...)
+	server.refuses(nil)
+	chat.push(message(8, "still you"))
+	if texts := waitForTexts(t, server, 6); hasRules(texts[5]) {
+		t.Errorf("the same agent gets the rules again: %q", texts[5])
 	}
 }
 
