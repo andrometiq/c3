@@ -75,6 +75,7 @@ type (
 		Input                          json.RawMessage                   // a command's is a string, a tool's its arguments
 		NativeItemRef                  struct{ NativeID, Driver string } // Driver: which kind of agent
 
+		Monitor                                bool // a command that goes on watching; only ACP agents have it here
 		CompletedAt                            string
 		RequestID, RequestKind, Prompt, Reason string
 		SecretStatus                           string

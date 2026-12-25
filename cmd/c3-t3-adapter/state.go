@@ -41,6 +41,7 @@ type threadState struct {
 	IsFresh    bool   // the next message starts with an empty context
 	NeedsSheet bool   // and the next note carries the rules for this chat
 	Agent      string // who has the rules, as T3 names its set-ups of agents
+	FullRun    string // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
 }
 
 // handover is one message to T3, made of one or more of the chat's.

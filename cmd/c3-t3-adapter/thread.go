@@ -260,8 +260,12 @@ func (c *conversation) latest(isWanted func(t3.Run) bool) string {
 
 // isReplied says whether the agent answered the last chat message of a run itself, in this run or before a
 // restart or a usage limit cut it. A message that came later but went into another run changes nothing. A
-// reply before background work ended doesn't count: that result is still news.
+// reply before background work ended doesn't count: that result is still news. Nor does one from Antigravity, which
+// is told to use C3's tool only for files and to write its answer as its last message.
 func (c *conversation) isReplied(run string) bool {
+	if c.agents[c.runs[run].ProviderThreadID].Driver == "antigravity" {
+		return false
+	}
 	for seen := map[string]bool{}; run != "" && !seen[run]; run = continued(c.runs[run]) {
 		if c.messages[c.Pending].RunID == run && !c.isTooLate(c.Pending, run) {
 			return false
@@ -327,6 +331,9 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 		}
 	}
 	c.noteHeld(now)
+	if run := c.latest(isAtWork); c.thread.RuntimeMode == "full-access" && run != "" && run != c.FullRun {
+		c.FullRun, c.isChanged = run, true
+	}
 	if update.Sequence > 0 {
 		c.Sequence = update.Sequence
 	}

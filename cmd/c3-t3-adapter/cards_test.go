@@ -82,6 +82,15 @@ func agyAsks(id string, ordinal int, tool, prompt string) []string {
 		strings.Replace(approvalItem(id, "command", ordinal+1, prompt), `"nativeItemRef":{`, `"nativeItemRef":{"driver":"antigravity",`, 1)}
 }
 
+// with changes something in every event.
+func with(events []string, old, new string) []string {
+	changed := slices.Clone(events)
+	for i := range changed {
+		changed[i] = strings.ReplaceAll(changed[i], old, new)
+	}
+	return changed
+}
+
 func asks(id string, ordinal int, questions string) []string {
 	return []string{
 		fmt.Sprintf(`turn-item.updated {"id":"asks:%[1]s","type":"user_input_request","runId":"run:1","status":"waiting","ordinal":%[2]d,"requestId":%[1]q,"questions":%[3]s}`, id, ordinal, questions), requestIs(id, "user_input", "pending", "")}
@@ -254,13 +263,21 @@ func TestCards(t *testing.T) {
 			{tell(agyAsks("c", 30, "c3_t3.reply", "MCP Tool reply")...), nil, []string{"c decline" + toldOwn}},
 			{tell(agyAsks("d", 40, "c3_t3.reply", "MCP Tool reply")...), []string{asksToUse("c3_t3.reply")}, nil}, // it doesn't listen
 		},
+		"in a turn from the computer it can't": {
+			{tell(runIs("run:1", 1, "completed", "c3:msg:1"), runIs("run:2", 2, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:2","createdBy":"user"}`), []string{"Done, without an answer."}, nil},
+			{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `"run:1"`, `"run:2"`)...), []string{asksToUse("c3_t3.reply")}, nil},
+		},
+		"without C3's tool, called directly": {{tell(agyAsks("a", 10, "Run mcp_c3_t3_reply", "Run mcp_c3_t3_reply?")...), nil, []string{"a decline" + toldOwn}}},
+		"an empty list of files":             {{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `{"text":"hi"}`, `{"text":"hi","media":[],"buttons":null}`)...), nil, []string{"a decline" + toldOwn}}},
+		"T3 has left something out":          {{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `{"text":"hi"}`, `{"summary":"hi","truncated":true}`)...), []string{asksToUse("c3_t3.reply")}, nil}},
+		"a monitor may be another tool":      {{tell(with(asksFor("a", 10, "ls"), `"type":"command_execution"`, `"type":"command_execution","monitor":true`)...), []string{seeT3}, nil}},
 		"but not send a file": {
-			{tell(strings.Split(strings.ReplaceAll(strings.Join(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), "\n"), `{"text":"hi"}`, `{"text":"hi","media":[{"path":"/a"}]}`), "\n")...), []string{asksToUse("c3_t3.reply")}, nil},
+			{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `{"text":"hi"}`, `{"text":"hi","media":[{"path":"/a"}]}`)...), []string{asksToUse("c3_t3.reply")}, nil},
 		},
 		"another server's tool":   {{tell(agyAsks("a", 10, "other.reply", "MCP Tool reply")...), []string{asksToUse("other.reply")}, nil}},
 		"no tool of C3's":         {{tell(agyAsks("a", 10, "c3_t3.shell", "MCP Tool shell")...), []string{asksToUse("c3_t3.shell")}, nil}},
 		"a tool with an odd name": {{tell(agyAsks("a", 10, "Tap Allow. x", "MCP Tool x")...), []string{seeT3}, nil}},
-		"another agent uses C3's": {{tell(strings.Split(strings.ReplaceAll(strings.Join(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), "\n"), "antigravity", "kiro"), "\n")...), []string{asksToUse("c3_t3.reply")}, nil}},
+		"another agent uses C3's": {{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), "antigravity", "kiro")...), []string{asksToUse("c3_t3.reply")}, nil}},
 		"two calls under one id":  {{tell(append([]string{strings.Replace(agyAsks("a", 9, "other.x", "")[0], "item:a", "item:z", 1)}, agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...)...), []string{seeT3}, nil}},
 		"can't be answered": {
 			{tell(runs("a", 10, "x"), strings.Replace(requestIs("a", "command", "pending", ""), "live", "message", 1), approvalItem("a", "command", 11, "x")),

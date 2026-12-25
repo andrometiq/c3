@@ -80,7 +80,7 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case method == "getMe":
 		result = map[string]any{"id": 1000, "is_bot": true, "first_name": "check", "username": "check_bot"}
 	case method == "setMyCommands":
-		b.menu, _ = raw["commands"].([]any)
+		_ = json.Unmarshal([]byte(fields["commands"]), &b.menu) // gotgbot sends lists as text
 	case method == "getMyCommands":
 		result = append([]any{}, b.menu...)
 	case method == "getFile":

@@ -566,7 +566,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	}
 	isApart := strings.HasPrefix(send.ID, guestMark) // a guest doesn't interrupt the owner's turn, nor get its answer
 	m.locked(func() {
-		isApart = isApart || m.fullRun != "" && m.fullRun == m.latest(isAtWork) || m.isQueueing() || m.holds(m.currentRun(), m.isForeign, map[string]bool{})
+		isApart = isApart || m.FullRun != "" && m.FullRun == m.latest(isAtWork) || m.isQueueing() || m.holds(m.currentRun(), m.isForeign, map[string]bool{})
 	})
 	switch {
 	case isFresh:
@@ -720,7 +720,7 @@ func (m *member) askBeforeActing(ctx context.Context, thread t3.Thread) (said st
 		return "", err
 	}
 	return said, m.change(func() {
-		m.fullRun = m.latest(isAtWork)
+		m.FullRun, m.isChanged = m.latest(isAtWork), true
 		m.view.thread.RuntimeMode = mode // T3's own word on it can come after the next message
 		m.say(said)
 	})

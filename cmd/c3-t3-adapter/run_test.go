@@ -975,6 +975,28 @@ func TestAntigravityIsToldToAnswerWithoutTheTool(t *testing.T) {
 	}
 }
 
+// It uses the tool for a file and says the rest as its last message.
+func TestAntigravitysLastMessageComesAfterAFileToo(t *testing.T) {
+	for driver, want := range map[string][]string{"antigravity": {"It says 42."}, "claudeAgent": nil} {
+		server, chat, adapter := connectedChat(t)
+		server.waitsForAnswers()
+		chat.push(message(1, "send me the report"))
+		waitForTexts(t, server, 1)
+		id := server.last()["messageId"].(string)
+		run := func(status string) string {
+			return fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":%q,"userMessageId":%q,"providerThreadId":"p"}`, status, id)
+		}
+		server.tell(`provider-thread.updated {"id":"p","driver":"`+driver+`"}`, run("running"))
+		settle()
+		if err := toolsOf(t, adapter).Replying()(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(says("run:1", "It says 42."), run("completed"))
+		settle()
+		waitForChat(t, chat, want...)
+	}
+}
+
 // Files take a while, and what was checked before them must still hold after.
 func TestAThreadThatChangesDuringAnUploadIsCheckedAgain(t *testing.T) {
 	for name, change := range map[string]string{"mode": fullAccess, "agent": inT3("auto", "reg")} {
@@ -1012,10 +1034,20 @@ func TestAThreadThatChangesDuringAnUploadIsCheckedAgain(t *testing.T) {
 
 // T3 takes the access from Antigravity's thread at once, but its turn at work goes on with it.
 func TestNoMessageJoinsATurnThatBeganWithFullAccess(t *testing.T) {
+	for _, isInT3 := range []bool{false, true} {
+		checkATurnWithFullAccess(t, isInT3)
+	}
+}
+
+func checkATurnWithFullAccess(t *testing.T, isInT3 bool) {
 	server, chat, adapter := connectedChat(t)
 	server.tell(fullAccess, runIs("run:100", 100, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:100","createdBy":"user"}`)
 	waitForThread(t, adapter, "full access", func(thread t3.Thread) bool { return thread.RuntimeMode == "full-access" })
 	settle()
+	if isInT3 { // somebody changes it there
+		server.tell(inT3("auto", "claude"))
+		settle()
+	}
 	chat.push(message(1, "one"))
 	waitForTexts(t, server, 1)
 	chat.push(message(2, "two"))

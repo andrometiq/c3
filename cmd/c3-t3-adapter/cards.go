@@ -316,23 +316,31 @@ func shellCommand(item t3.TurnItem) (command string) {
 }
 
 // isShellCommand says whether an approval is certain to be for the shell command it names, and names all of it.
-// T3 gives other tools the same kind, with no more than a title, so the command itself must be there too.
+// T3 gives other tools the same kind, with no more than a title, so the command itself must be there too. What T3
+// takes for a monitor may be another tool, given one command to show and another to run.
 func (m *member) isShellCommand(item t3.TurnItem, request t3.Request) bool {
-	command := shellCommand(m.behind(item, "command_execution"))
-	return item.RequestKind == "command" && request.Kind == "command" && isApproval(request) && command != "" &&
+	behind := m.behind(item, "command_execution")
+	command := shellCommand(behind)
+	return !behind.Monitor && item.RequestKind == "command" && request.Kind == "command" && isApproval(request) && command != "" &&
 		(item.Prompt == command || strings.HasPrefix(item.Prompt, command+"\n")) // Codex adds where it runs
 }
 
 // canDoWithout says whether Antigravity asks for a tool of C3's whose words it can as well write as its last message,
-// which C3 passes on. T3 asks before every MCP tool of Antigravity's, and C3 must not say yes itself: T3 takes the
+// which C3 passes on in a turn of the chat. T3 asks before every MCP tool of Antigravity's, and C3 must not say yes itself: T3 takes the
 // tool's name and the request's text from what the tool is given, so another server's tool can look like C3's.
 func (c *conversation) canDoWithout(approval t3.TurnItem) bool {
 	tool := c.behind(approval, "dynamic_tool")
-	name, isOurs := strings.CutPrefix(tool.ToolName, t3.ToolServer+".")
-	var input struct{ Media, Buttons json.RawMessage }
-	_ = json.Unmarshal(tool.Input, &input)
+	name, isOurs := strings.CutPrefix(tool.ToolName, t3.ToolServer+".") // or by its title, when agy calls it directly
+	if !isOurs {
+		name, isOurs = strings.CutPrefix(strings.TrimSuffix(tool.ToolName, "?"), "Run mcp_"+t3.ToolServer+"_")
+	}
+	var input struct {
+		Media, Buttons []json.RawMessage
+		Truncated      any // T3 has left out what it was given
+	}
+	isRead := json.Unmarshal(tool.Input, &input) == nil
 	return approval.NativeItemRef.Driver == "antigravity" && isOurs && slices.Contains([]string{"reply", "ask", "poll", "react", "edit_message"}, name) &&
-		input.Media == nil && input.Buttons == nil
+		isRead && len(input.Media)+len(input.Buttons) == 0 && input.Truncated == nil && c.turnOf(approval.RunID) == chatTurn
 }
 
 // behind is the command or tool that an approval is for, as the agent's own turn shows it.
