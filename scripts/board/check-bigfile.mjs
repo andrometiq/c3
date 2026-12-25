@@ -41,7 +41,7 @@ function makeFile(name, bytes) {
   return file;
 }
 
-await runInBrowser({ seconds: 900, settings: { ORIGIN: origin } }, async (check) => {
+await runInBrowser({ seconds: 900, settings: { ORIGIN: origin }, scale: 2 }, async (check) => {
   const { url, cookies, boards, control, browser, session, send, evaluate, inFrame, log, received: inbounds } = check;
   network.port = Number(new URL(url).port);
   const board = origin + new URL(boards.plan).pathname;
@@ -49,7 +49,7 @@ await runInBrowser({ seconds: 900, settings: { ORIGIN: origin } }, async (check)
   browser.onEvent(({ method, sessionId }) => {
     if (method === "Page.javascriptDialogOpening" && sessionId === session) { asked++; send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}); }
   });
-  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
   await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.setItem("c3.board.readAloud", "off"); } catch { /* the sandboxed frame */ }` });
 

@@ -28,7 +28,7 @@ for (const [name, page] of Object.entries(pages)) {
   report(!broken.length, `${name}-rules`, broken.length ? `has ${broken.join(", ")}` : `${addresses.length} parts, nothing the frame refuses`);
 }
 
-await runInBrowser({ seconds: 420, settings: { PAGE: samplePath("options") } }, async (check) => {
+await runInBrowser({ seconds: 420, settings: { PAGE: samplePath("options") }, scale: 2 }, async (check) => {
   const { boards, control, session, send, inShell, inFrame, until, log, received, shot } = check;
   /** The agent sends text as the board's next page. */
   const publish = (board, name, text) => {
@@ -66,7 +66,7 @@ await runInBrowser({ seconds: 420, settings: { PAGE: samplePath("options") } }, 
   const linesReceived = () => received().map((line) => line.Text);
   const setLook = async (size, scheme) => {
     const isPhone = size.width === PHONE.width;
-    await send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: isPhone ? 2 : 1, mobile: isPhone });
+    await send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 0, mobile: isPhone });
     await send("Emulation.setTouchEmulationEnabled", { enabled: isPhone, maxTouchPoints: 5 });
     for (const target of [session, check.frame].filter(Boolean)) await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] }, target);
     await sleep(300);

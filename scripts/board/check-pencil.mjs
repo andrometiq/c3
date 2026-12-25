@@ -76,10 +76,10 @@ execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:
 const speech = path.join(work, "speech.wav");
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
   "aevalsrc=exprs='if(between(t,0.2,1.2),0.45*sin(2*PI*180*t),0)':s=48000:d=2", "-ac", "1", "-c:a", "pcm_s16le", speech]);
-await runInBrowser({ seconds: 1500, settings: { PAGE: page, SPEECH: tone }, flags: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${speech}`] }, async (check) => {
+await runInBrowser({ seconds: 1500, settings: { PAGE: page, SPEECH: tone }, scale: 2, flags: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${speech}`] }, async (check) => {
   const { boards, control, browser, session, errors, send, inShell, inFrame, until, center, log, received, shot } = check;
   await send("Network.enable");
-  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
   // A clock the check can move on, in the shell only: window.__jump(ms) runs at once each shell timer due within the next
   // ms, as if that much time had passed, so a case needs no real 45 s wait for the narration card's fade. Until a case
   // calls it, nothing changes: timers run on time, and performance.now() and the presses' times stay real.

@@ -44,7 +44,7 @@ function makeFile(name, bytes) {
   return file;
 }
 
-await runInBrowser({ kind: "Upload", seconds: 900, settings: { ORIGIN: origin } }, async (check) => {
+await runInBrowser({ kind: "Upload", seconds: 900, settings: { ORIGIN: origin }, scale: 2 }, async (check) => {
   const { browser, session: page, errors, send, evaluate } = check;
   network.port = check.port;
   // Every selection the session was given: {files: [{name, size, sha256, entries}], received, missing}.
@@ -53,7 +53,7 @@ await runInBrowser({ kind: "Upload", seconds: 900, settings: { ORIGIN: origin } 
   let isStaying = false;
   let asked = 0;
   browser.onEvent(({ method, sessionId }) => { if (method === "Page.javascriptDialogOpening" && sessionId === page) { asked++; send("Page.handleJavaScriptDialog", { accept: !isStaying }).catch(() => {}); } });
-  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
   const view = () => evaluate(`({ headline: document.getElementById("headline").textContent, speed: document.getElementById("speed").textContent,
     left: document.getElementById("left").textContent, detail: document.getElementById("detail").textContent,
     note: document.getElementById("unfinished").hidden ? "" : document.getElementById("unfinished").textContent, signIn: !document.getElementById("sign-in").hidden,
@@ -375,7 +375,7 @@ await runInBrowser({ kind: "Upload", seconds: 900, settings: { ORIGIN: origin } 
     tabs.push(tab);
     for (const domain of ["Page", "Runtime", "DOM"]) await tab.send(`${domain}.enable`);
     browser.onEvent(({ method, sessionId }) => { if (method === "Page.javascriptDialogOpening" && sessionId === id) { tab.asked++; tab.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}); } });
-    await tab.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await tab.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
     tab.until = (expression, what, ms) => until(() => tab.evaluate(expression).catch(() => false), what, ms);
     const isLoaded = `!window.isBefore && document.readyState === "complete" && !document.getElementById("connection").textContent.startsWith("reconnecting")`;
     tab.reload = async () => { await tab.evaluate("window.isBefore = true"); await tab.send("Page.reload"); await tab.until(isLoaded, "the reloaded chat"); };

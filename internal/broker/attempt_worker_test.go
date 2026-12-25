@@ -299,6 +299,7 @@ func TestTheTickReadsNoQueueAndMissesNothing(t *testing.T) {
 
 	b.Routes.Release(key, s.ConnID)
 	_, nextFrames := negotiatedHolder(t, b, key, 2)
+	b.wakeDelivery(key) // as an attach does; a tick between the two finds no holder
 	if again := nextDeliver(t, nextFrames); again.Inbound.MessageID != 3 {
 		t.Fatalf("the new holder got %+v", again)
 	}
@@ -346,6 +347,7 @@ func TestALongBacklogArrivesInParts(t *testing.T) {
 	unconfirmed := want(frames, 51, 100)
 	b.Routes.Release(key, first.ConnID)
 	next, nextFrames := negotiatedHolder(t, b, key, 2)
+	b.wakeDelivery(key)
 	again := want(nextFrames, 51, 100)
 	confirm(first, unconfirmed) // too late: the part is the next agent's now
 	confirm(next, again)

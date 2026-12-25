@@ -71,7 +71,7 @@ const VOICE_STUB = `(() => { window.__spoken = []; window.__clicks = 0; addEvent
 let blockSpeak = false;
 let touchMisses = 0;
 const speakAsks = [];
-await runInBrowser({ seconds: 600, settings: { PAGE: page, SPEECH: tone }, width: 1280, height: 900,
+await runInBrowser({ seconds: 600, settings: { PAGE: page, SPEECH: tone }, width: 1280, height: 900, scale: 2,
   flags: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${speech}`, "--autoplay-policy=user-gesture-required"] }, async (check) => {
   const { boards, browser, session, send, inShell, inFrame, until, received, shot } = check;
   let chooser = null;
@@ -139,7 +139,7 @@ await runInBrowser({ seconds: 600, settings: { PAGE: page, SPEECH: tone }, width
   const near = (a, b, slack = 1.5) => ["x", "y", "width", "height"].every((side) => Math.abs(a[side] - b[side]) <= slack);
   async function open(width, height, isPhone) {
     isTouch = isPhone;
-    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: isPhone ? 3 : 1, mobile: isPhone });
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: isPhone });
     await send("Emulation.setTouchEmulationEnabled", { enabled: isPhone, maxTouchPoints: 5 });
     check.frame = null;
     await send("Page.navigate", { url: boards.plan });
@@ -170,7 +170,8 @@ await runInBrowser({ seconds: 600, settings: { PAGE: page, SPEECH: tone }, width
     }
     await until(() => shown("chat"), `the command bar after the ${kind}`);
     await until(async () => (await picks()).length > 0, "the boxes over what was found");
-    await sleep(700); // their entrance (a small scale) is over
+    await until(() => inShell(`document.getElementById("chat-reply-thumb").checkVisibility()`), "the drawing in the command bar"); // its buttons wait again from here
+    await sleep(700); // their entrance (a small scale) is over, and so is the buttons' wait
     const found = await picks();
     const isExact = found.length === boxes.length && boxes.every((box) => found.some((pick) => near(pick, box)));
     const mode = await inShell(`document.getElementById("chat").dataset.mode`);

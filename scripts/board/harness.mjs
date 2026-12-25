@@ -87,9 +87,10 @@ export const reportErrors = (errors) => report(errors.length === 0, "errors", er
 
 /**
  * Runs body against Test<kind>BrowserHarness and a browser. settings are the harness's C3_<KIND>_HARNESS_* variables,
- * flags the browser's. body gets the page (openPage) and what the harness wrote: url, boards, control ...
+ * width, height, scale and flags the browser's. body gets the page (openPage) and what the harness wrote: url, boards,
+ * control ...
  */
-export async function runInBrowser({ kind = "Board", seconds, settings = {}, flags = [], width = 390, height = 844 }, body) {
+export async function runInBrowser({ kind = "Board", seconds, settings = {}, flags = [], width = 390, height = 844, scale }, body) {
   const prefix = `C3_${kind.toUpperCase()}_HARNESS`, info = path.join(work, "harness.json"), inbounds = `${info}.inbounds`;
   // GOTMPDIR too: Go puts a test's folder there when it is set, and what a check leaves must go with its work folder.
   const env = { ...process.env, TMPDIR: work, GOTMPDIR: work, [prefix]: info };
@@ -101,7 +102,7 @@ export async function runInBrowser({ kind = "Board", seconds, settings = {}, fla
     for (; !fs.existsSync(info); await sleep(200)) if (harness.exitCode !== null) throw new Error("the harness did not start");
     await sleep(200); // the file is there before its text is
     const served = JSON.parse(fs.readFileSync(info, "utf8"));
-    browser = Browser.launch({ width, height, flags });
+    browser = Browser.launch({ width, height, scale, flags });
     const page = Object.assign(await openPage(browser, inbounds), served);
     if (kind === "Board") await page.send("Network.setCookie", { ...served.cookies[0], url: served.url });
     await body(page);

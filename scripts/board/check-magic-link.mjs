@@ -187,9 +187,9 @@ section{margin:24px 72px;padding:16px;border:1px solid #d1d9e0;border-radius:10p
   if (linked.status !== 0) throw new Error(`web link: ${linked.output}`);
   const login = sent.map((entry) => String(entry.params.text ?? entry.params.raw ?? "")).join("\n").match(/https?:\/\/\S+/)?.[0];
   report(Boolean(login), "login", `login link delivered by the fake Telegram DM: ${Boolean(login)}`);
-  browser = Browser.launch({ width: 390, height: 844 });
+  browser = Browser.launch({ width: 390, height: 844, scale: 2 });
   const { errors, send, evaluate, inFrame, until, shot } = await openPage(browser);
-  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
   const mouse = (type, x, y, buttons = 0) => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? (buttons ? "left" : "none") : "left", buttons, clickCount: 1 });
   const center = (selector) => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
   const click = async (selector) => { const [x, y] = await center(selector); await mouse("mousePressed", x, y, 1); await mouse("mouseReleased", x, y); await sleep(200); };

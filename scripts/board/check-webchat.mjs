@@ -9,9 +9,9 @@
 import fs from "node:fs";
 import { report, runInBrowser, sleep } from "./harness.mjs";
 
-await runInBrowser({ kind: "WebChat", seconds: 420, settings: { PART_MS: "2500" }, flags: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] }, async (check) => {
+await runInBrowser({ kind: "WebChat", seconds: 420, settings: { PART_MS: "2500" }, scale: 2, flags: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] }, async (check) => {
   const { browser, session: own, newPage, send, evaluate, until, center, received: inbounds, shot } = check;
-  const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
+  const PHONE = { width: 390, height: 844, deviceScaleFactor: 0, mobile: true };
   await send("Emulation.setDeviceMetricsOverride", PHONE);
   async function mouse(type, { x, y }, session = own) {
     await send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 }, session);
@@ -183,10 +183,10 @@ await runInBrowser({ kind: "WebChat", seconds: 420, settings: { PART_MS: "2500" 
   const statusTexts = () => evaluate(`[...document.querySelectorAll(".message.status .body")].map((body) => body.textContent)`);
   const chip = () => evaluate(`document.getElementById("drive-chip").className`);
   const lookalikes = ["⚠️ The deploy failed.", "📨 Held up at the review.", "⏸ Permission is what I need."];
-  fs.writeFileSync(harnessInfo.control, lookalikes.map((text) => `reply ${text}\n`).join(""));
+  fs.writeFileSync(check.control, lookalikes.map((text) => `reply ${text}\n`).join(""));
   await until(async () => (await agentTexts()).includes(lookalikes[2]), "the replies that look like notices");
   const chipAfterReplies = await chip();
-  fs.writeFileSync(harnessInfo.control, "notice held Two messages wait.\nnotice permission A prompt waits.\n");
+  fs.writeFileSync(check.control, "notice held Two messages wait.\nnotice permission A prompt waits.\n");
   await until(async () => (await statusTexts()).length >= 2, "the two notices");
   const noticed = await statusTexts();
   const chipAfterNotices = await chip();

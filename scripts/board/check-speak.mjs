@@ -14,13 +14,13 @@ import { report, runInBrowser, sleep, work } from "./harness.mjs";
 
 const tone = path.join(work, "tone.mp3");
 execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2.5", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "32k", tone]);
-await runInBrowser({ seconds: 300, settings: { SPEECH: tone },
+await runInBrowser({ seconds: 300, settings: { SPEECH: tone }, scale: 2,
   flags: ["--autoplay-policy=document-user-activation-required", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] }, async (check) => {
   const { boards, control, browser, session, send, inShell, inFrame, until, center, log, shot } = check;
   // window.__micDelayMs holds the mic's opening back, as a phone's permission prompt does.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const media = navigator.mediaDevices; if (!media) return; const open = media.getUserMedia.bind(media);
     media.getUserMedia = (constraints) => new Promise((resolve) => setTimeout(resolve, window.__micDelayMs ?? 0)).then(() => open(constraints)); })();` });
-  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
 
   async function click({ x, y }) {
     for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });

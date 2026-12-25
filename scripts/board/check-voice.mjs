@@ -40,7 +40,7 @@ execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
   "aevalsrc=exprs='if(lt(t,0.4),0,0.012*(random(0)-0.5)+if(between(t,1.5,2.5),(0.45*sin(2*PI*180*t)+0.15*sin(2*PI*540*t))*(0.6+0.4*sin(2*PI*4*t)),0))':s=48000:d=4",
   "-ac", "1", "-c:a", "pcm_s16le", speech]);
 // --disable-audio-output: sound goes to a stand-in that takes 16 streams, so a check can use them all up.
-await runInBrowser({ seconds: 720, settings: { ASSETS: assets, SPEECH: tone },
+await runInBrowser({ seconds: 720, settings: { ASSETS: assets, SPEECH: tone }, scale: 2,
   flags: ["--disable-audio-output", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${speech}`] }, async (check) => {
   const { url, boards, control, browser, session, send, inShell, inFrame, until, center, log, received, shot } = check;
   await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadsDir }).catch(() => {});
@@ -60,7 +60,7 @@ await runInBrowser({ seconds: 720, settings: { ASSETS: assets, SPEECH: tone },
         reader.read = () => held.then(read).then((result) => { if (!result.done) entry.reads += 1; return result; });
         return reader; };
       return stream; } }; })()` });
-  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
   // Narration is on by default; this check plays replies only from their play buttons, so it starts with it off.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.setItem("c3.board.readAloud", "off"); } catch { /* the sandboxed frame */ }` });
   await send("Page.navigate", { url: boards.plan });
@@ -582,19 +582,19 @@ await runInBrowser({ seconds: 720, settings: { ASSETS: assets, SPEECH: tone },
   const trayShut = await trayFit();
   await shot("chat-tray.png");
   await inShell(`document.getElementById("chat-text").focus(), true`);
-  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 500, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 500, deviceScaleFactor: 0, mobile: true });
   await sleep(400);
   const trayOpen = await trayFit();
   await shot("chat-tray-keyboard.png");
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
   await shot("chat-tray-keyboard-dark.png");
   await send("Emulation.setEmulatedMedia", { features: [] });
-  await send("Emulation.setDeviceMetricsOverride", { width: 844, height: 200, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 844, height: 200, deviceScaleFactor: 0, mobile: true });
   await sleep(400);
   const sideways = await inShell(`(() => { const send = document.getElementById("chat-send").getBoundingClientRect(), box = document.getElementById("chat-text").getBoundingClientRect();
     return { send: Math.round(send.bottom), box: Math.round(box.bottom), isOnScreen: send.top >= 0 && send.bottom <= innerHeight && box.top >= 0 && box.bottom <= innerHeight }; })()`);
   await shot("chat-tray-sideways.png");
-  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
   await sleep(400);
   const trayBack = await trayFit();
   report(trayShut.isFull && trayShut.isWhole && trayOpen.isWhole && sideways.isOnScreen && trayBack.isWhole, "tray",
@@ -776,7 +776,7 @@ await runInBrowser({ seconds: 720, settings: { ASSETS: assets, SPEECH: tone },
 
   // On a mouse a message shows a Reply button while hovered; a voice note sent with the bar answers that message. (The
   // button is hidden only on a coarse pointer, which touch emulation gave the steps above.)
-  await send("Emulation.setDeviceMetricsOverride", { width: 1024, height: 844, deviceScaleFactor: 1, mobile: false });
+  await send("Emulation.setDeviceMetricsOverride", { width: 1024, height: 844, deviceScaleFactor: 0, mobile: false });
   await sleep(400);
   const fileBox = await inShell(`(() => { const row = [...document.querySelectorAll("#chat-lines .msg.mine")].find((r) => r.querySelector(".label")?.textContent.startsWith("📎"));
     row.scrollIntoView({ block: "center" }); const r = row.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, hidden: getComputedStyle(row.querySelector(".reply")).opacity }; })()`);
@@ -942,7 +942,7 @@ await runInBrowser({ seconds: 720, settings: { ASSETS: assets, SPEECH: tone },
   `reply "${floodPick}" left the log mid-recording -> voice ref ${floodVoice.ref}, toasts ${JSON.stringify(floodToasts)}; `
     + `multi-part cancel after flood -> ${describe(cancelFloodParts)}`);
   await until(async () => (await answers("1")).some((entry) => entry.reply_to === cancelFloodParts.at(-1).id), "the answer to the cancelled line", 15000);
-  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
   await sleep(1200); // the answers are read: the chat is open on them
   await inFrame(`c3.chat("2"), true`); // back to the short thread the steps below start from
   await until(async () => (await ui()).title === "Second part", "part 2's chat again");
