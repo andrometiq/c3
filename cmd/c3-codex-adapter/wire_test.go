@@ -9,6 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 )
 
@@ -43,7 +44,7 @@ func TestServerInfoName(t *testing.T) {
 	}
 
 	clientT, serverT := mcp.NewInMemoryTransports()
-	a.transport = newLogNotifyTransport(serverT)
+	a.transport = adaptercore.NewNotifyTransport(serverT, 0)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -163,7 +164,7 @@ func TestCodexAttachTool_AcceptsPolicyRejectedArg(t *testing.T) {
 	}
 
 	clientT, serverT := mcp.NewInMemoryTransports()
-	a.transport = newLogNotifyTransport(serverT)
+	a.transport = adaptercore.NewNotifyTransport(serverT, 0)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -199,50 +200,5 @@ func TestCodexAttachTool_AcceptsPolicyRejectedArg(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"policy_rejected"`) {
 		t.Errorf("attach input schema missing 'policy_rejected' property; schema=%s", raw)
-	}
-}
-
-// TestLogNotifyTransport_DisconnectClearsConn — analogous to the Claude
-// adapter test (TestNotifyTransport_DisconnectClearsConn). Calling
-// Disconnect after Connect+Notify clears the captured Connection so
-// the next Notify returns the "connection not yet established"
-// sentinel. Closes report MINOR m2 (2026-05-19).
-func TestLogNotifyTransport_DisconnectClearsConn(t *testing.T) {
-	clientT, serverT := mcp.NewInMemoryTransports()
-	tx := newLogNotifyTransport(serverT)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	if _, err := tx.Connect(ctx); err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	// Drain the in-memory transport on the client side so writes don't
-	// block — we don't actually care about the bytes, just that Notify
-	// returns nil on the first call.
-	go func() {
-		clientConn, err := clientT.Connect(ctx)
-		if err != nil {
-			return
-		}
-		for {
-			if _, err := clientConn.Read(ctx); err != nil {
-				return
-			}
-		}
-	}()
-
-	if err := tx.Notify(ctx, "notifications/message", map[string]string{"k": "v"}); err != nil {
-		t.Fatalf("first Notify: %v", err)
-	}
-
-	tx.Disconnect()
-
-	err := tx.Notify(ctx, "notifications/message", map[string]string{"k": "v"})
-	if err == nil {
-		t.Fatal("Notify after Disconnect: want error, got nil")
-	}
-	if !strings.Contains(err.Error(), "not yet established") {
-		t.Errorf("Notify after Disconnect: want 'not yet established' sentinel, got %v", err)
 	}
 }

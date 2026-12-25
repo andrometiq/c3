@@ -23,29 +23,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"math"
 	"os"
-	"os/signal"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
-	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
-	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
-	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 const (
@@ -53,8 +45,6 @@ const (
 	// (claude_desktop_config.json mcpServers.c3).
 	adapterName    = "c3"
 	adapterVersion = "0.1.0"
-
-	idleStartupTimeout = 60 * time.Second // mirror cmd/c3-claude-adapter behavior
 )
 
 // MCP Apps (SEP-1865, modelcontextprotocol/ext-apps spec 2026-01-26) wiring for
@@ -75,74 +65,30 @@ func main() {
 
 func run() error {
 	// Persistent adapter log at $XDG_STATE_HOME/c3/adapter.log.
-	if path, err := setupAdapterLog(); err == nil {
-		fmt.Fprintf(os.Stderr, "c3-desktop-adapter: log file %s\n", path)
-	}
+	adaptercore.OpenLog("c3-desktop-adapter", "adapter.log", " cli=desktop")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	a := newAdapter()
 	a.runCtx = ctx
-	installSignalHandlers(cancel)
+	adaptercore.CancelOnSignal(cancel)
 
-	if err := a.Connect(); err != nil {
-		log.Printf("adapter: exit pid=%d reason=connect-broker err=%v", os.Getpid(), err)
-		return fmt.Errorf("connect broker: %w", err)
-	}
-	if err := a.hello(); err != nil {
-		log.Printf("adapter: exit pid=%d reason=hello err=%v", os.Getpid(), err)
-		return fmt.Errorf("hello: %w", err)
+	if err := a.Greet(a.hello); err != nil {
+		return err
 	}
 
 	srv := a.buildMCPServer()
-	a.transport = newLogNotifyTransport(&mcp.StdioTransport{})
+	a.transport = adaptercore.NewNotifyTransport(&mcp.StdioTransport{}, 0)
 
 	go a.brokerReader(ctx)
-	go a.idleStartupWatchdog(ctx, cancel)
+	go a.dispatched.CancelIfSilent(ctx, cancel, "host")
 	// No auto-attach: Claude Desktop provides no per-conversation id and no
 	// session-start hook, so there is nothing to key an on-resume recovery on.
 	// Attachment is explicit-only (the user calls the `attach` tool); the stable
 	// session id is registered lazily at that first attach — see toolAttach.
 
-	err := srv.Run(ctx, a.transport)
-	switch {
-	case err == nil:
-		log.Printf("adapter: exit pid=%d reason=stdin-eof (clean)", os.Getpid())
-		return nil
-	case errors.Is(err, context.Canceled) || errors.Is(err, io.EOF):
-		log.Printf("adapter: exit pid=%d reason=context-canceled-or-eof (signal or idle-startup) (clean)", os.Getpid())
-		return nil
-	default:
-		log.Printf("adapter: exit pid=%d reason=mcp-error err=%v", os.Getpid(), err)
-		return err
-	}
-}
-
-func installSignalHandlers(cancel context.CancelFunc) {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, append([]os.Signal{syscall.SIGTERM, syscall.SIGINT}, osutil.ReloadSignals()...)...)
-	go func() {
-		sig := <-ch
-		log.Printf("adapter: received signal=%v pid=%d", sig, os.Getpid())
-		cancel()
-	}()
-}
-
-func setupAdapterLog() (string, error) {
-	dir, _ := c3dir.State()
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "adapter.log")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		return "", err
-	}
-	log.SetOutput(io.MultiWriter(f, os.Stderr))
-	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
-	log.Printf("adapter: started pid=%d cli=desktop", os.Getpid())
-	return path, nil
+	return adaptercore.Ended(srv.Run(ctx, a.transport))
 }
 
 // desktopCWD resolves the cwd sent in hello and used for the picker seed. Claude
@@ -200,7 +146,7 @@ func sessionID() string {
 type adapter struct {
 	adaptercore.Session
 
-	transport *logNotifyTransport
+	transport *adaptercore.NotifyTransport
 
 	obmu      sync.Mutex
 	obPending map[string]chan ipc.ObserveResp
@@ -213,7 +159,7 @@ type adapter struct {
 
 	runCtx context.Context
 
-	dispatched atomic.Bool
+	dispatched adaptercore.HostHeard
 }
 
 func newAdapter() *adapter {
@@ -249,7 +195,7 @@ func (a *adapter) brokerReader(ctx context.Context) {
 			return true
 		}
 		if msg.Inbound.Kind == c3types.InboundSystem {
-			a.handleSystemInbound(&msg.Inbound)
+			a.transport.ShowSystem(&msg.Inbound)
 		} else {
 			// Pull-only host: the broker still pushes synthesized channel
 			// EVENTS (poll_result/reaction/callback) live to a claimed
@@ -261,19 +207,9 @@ func (a *adapter) brokerReader(ctx context.Context) {
 	}, a.recoverBroker)
 }
 
-func (a *adapter) handleSystemInbound(in *c3types.Inbound) {
-	if in.Event == nil || in.Event.System == nil {
-		return
-	}
-	sys := in.Event.System
-	body := fmt.Sprintf("⚠️ [%s] %s: %s", sys.Level, sys.Title, sys.Message)
-	a.notify("system", "warning", body)
-	log.Printf("system inbound: %s", body)
-}
-
 func (a *adapter) recoverBroker(ctx context.Context) bool {
 	reconnect := func() error { return a.Reconnect(a.hello) }
-	if !a.KeepReconnecting(ctx, reconnect, a.warnBrokerDown) {
+	if !a.KeepReconnecting(ctx, reconnect, a.transport.ShowBrokerDown) {
 		return false
 	}
 	// The per-process id outlives the broker: register it again after the replay so
@@ -283,16 +219,6 @@ func (a *adapter) recoverBroker(ctx context.Context) bool {
 		go a.fireRecover(ctx, sessionID(), desktopCWD())
 	}
 	return true
-}
-
-func (a *adapter) notify(kind, level, text string) {
-	if a.transport != nil {
-		adaptercore.ShowNotice(a.transport.Notify, kind, level, text)
-	}
-}
-
-func (a *adapter) warnBrokerDown(text string) {
-	a.notify("broker-down", "warning", "⚠️ SYSTEM: "+text)
 }
 
 func (a *adapter) dispatchObserveResult(raw []byte) {
@@ -312,23 +238,8 @@ func (a *adapter) dispatchObserveResult(raw []byte) {
 func (a *adapter) fireRecover(ctx context.Context, stableID, cwd string) {
 	a.RecoverStarted.Store(true)
 	if resp, ok := a.Recover(ctx, a.CurrentEpoch(), stableID, cwd); ok {
-		a.notify("recovery", "info", adaptercore.RenderRecoverNotice(resp, "C3: re-attached to %q (session continuity).",
+		a.transport.Show("recovery", "info", adaptercore.RenderRecoverNotice(resp, "C3: re-attached to %q (session continuity).",
 			"Inbound Telegram messages are held in C3's durable queue; call `fetch_queue` to read them."))
-	}
-}
-
-func (a *adapter) idleStartupWatchdog(ctx context.Context, cancel context.CancelFunc) {
-	timer := time.NewTimer(idleStartupTimeout)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return
-	case <-timer.C:
-		if !a.dispatched.Load() {
-			log.Printf("adapter: idle-startup timeout pid=%d (no MCP frame in %v) — exiting so host can respawn",
-				os.Getpid(), idleStartupTimeout)
-			cancel()
-		}
 	}
 }
 
@@ -349,42 +260,12 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 	opts.Capabilities.AddExtension(uiExtensionID, map[string]any{
 		"mimeTypes": []string{uiResourceMIME},
 	})
-	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    adapterName,
-		Version: adapterVersion,
-	}, opts)
-
-	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			a.dispatched.Store(true)
-			return next(ctx, method, req)
-		}
-	})
-
+	srv := mcp.NewServer(&mcp.Implementation{Name: adapterName, Version: adapterVersion}, opts)
+	srv.AddReceivingMiddleware(a.dispatched.Middleware)
 	a.registerTools(srv)
-	a.registerPrompts(srv)
+	srv.AddPrompt(adaptercore.FetchPrompt("Claude", a.fetchQueue, math.MaxInt, "Read these and respond or act as needed — use the `reply` tool to answer on Telegram."))
 	a.registerInboxApp(srv)
 	return srv
-}
-
-// registerPrompts declares C3's MCP prompts. Claude Desktop surfaces MCP prompts
-// as slash commands, so `fetch-queue` gives the user a one-keystroke `/fetch-queue`
-// that pulls the durable queue in a single deterministic step — no "please check my
-// messages" sentence and no tool-call reasoning turn to trigger the fetch. The
-// returned message is injected by the client for the model to read/act on.
-// Registering a prompt auto-advertises the server `prompts` capability. The name is
-// kebab-case (Claude's slash-command convention, e.g. /add-dir) and deliberately
-// distinct from the underscore `fetch_queue` TOOL so the two don't collide.
-func (a *adapter) registerPrompts(srv *mcp.Server) {
-	srv.AddPrompt(&mcp.Prompt{
-		Name:        "fetch-queue",
-		Title:       "Fetch C3 queue",
-		Description: "Pull inbound Telegram messages held in C3's durable queue for the attached topic and drop them straight into the chat — a one-keystroke alternative to asking Claude to call fetch_queue. Drains everything by default; pass limit=N for the N oldest, or ack=false to peek without consuming.",
-		Arguments: []*mcp.PromptArgument{
-			{Name: "limit", Description: "How many oldest messages to pull: a number, or \"all\" (default)."},
-			{Name: "ack", Description: "\"false\" to peek without consuming (leaves them queued). Default \"true\" — drain."},
-		},
-	}, adaptercore.FetchPrompt(a.fetchQueue, math.MaxInt, "Read these and respond or act as needed — use the `reply` tool to answer on Telegram."))
 }
 
 func (a *adapter) buildInstructions() string {
@@ -561,260 +442,63 @@ func sanitizeToken(s string) string {
 }
 
 func (a *adapter) registerTools(srv *mcp.Server) {
-	caps := a.Capabilities()
-	tools := []struct {
-		tool    *mcp.Tool
-		handler mcp.ToolHandler
-	}{
-		{
-			tool: &mcp.Tool{
-				Name:        "attach",
-				Description: "Attach this session to a Telegram topic. Empty = show a picker of suggested topics for the user to choose (never guess). Prefix a target with `+` (e.g. expr `+web`, `+c3`) to ADD it to your held routes and make it the output route, instead of switching (the default). Structured: `add=true`. `target='dm'` for DM. `name='X'` for a topic name. `topic_id=N` to claim a known thread. `create=true` to confirm creation. `steal=true` only after user-confirmed force_steal. Expr `+board:<name>` makes or re-holds a live board that only this session can hold; the result gives its link and the rules for answering on it. A board doesn't become the output while you hold another route.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"expr":            map[string]any{"type": "string"},
-						"target":          map[string]any{"type": "string"},
-						"name":            map[string]any{"type": "string"},
-						"topic_id":        map[string]any{"type": "integer"},
-						"group":           map[string]any{"type": "string"},
-						"create":          map[string]any{"type": "boolean"},
-						"steal":           map[string]any{"type": "boolean"},
-						"add":             map[string]any{"type": "boolean"},
-						"policy_rejected": map[string]any{"type": "boolean"},
-					},
-				},
-				// App-callable so the C3 Inbox panel can attach in-panel via the
-				// host bridge (a host MUST reject tools/call from an app for tools
-				// whose visibility omits "app" — apps.mdx:399-401). No resourceUri:
-				// attach renders as text, it is not itself a panel.
-				Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}},
-			},
-			handler: a.toolAttach,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "topics",
-				Description: "List known Telegram topics + claim state.",
-				InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-				// App-callable groundwork: the panel marks topics visible now so a
-				// later increment can list topics in-panel. `topics` returns formatted
-				// text (not structured data), so this version renders no topic buttons.
-				Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}},
-			},
-			handler: a.TopicsTool(),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "fetch_queue",
-				Description: "Retrieve inbound Telegram messages held in the durable queue for the attached topic (messages that arrived while no session was attached, or that a live push didn't confirm). `limit` is how many oldest messages to pull (default 3; or pass the string \"all\" to drain everything). `ack` (default true) consumes them (advances the cursor); ack=false peeks without consuming. Drain all at once for bulk catch-up, or pull in small batches (default 3) to process carefully one group at a time. Returns full content (text/transcript, sender, attachments with file_id) plus how many remain.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"limit":   map[string]any{"description": "integer (default 3, max 50) or the string \"all\""},
-						"ack":     map[string]any{"type": "boolean", "default": true},
-						"channel": mcptools.ChannelSelectorProp(),
-					},
-				},
-				// Make fetch_queue callable by the MCP App panel. A host MUST reject
-				// tools/call from an app for tools whose visibility omits "app"
-				// (apps.mdx:399-401). The default is ["model","app"] (apps.mdx:397),
-				// but we set it explicitly to de-risk hosts that don't apply the
-				// default. No resourceUri here — fetch_queue renders as text, not a
-				// panel; only open_inbox carries a resourceUri.
-				Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}},
-			},
-			handler: a.toolFetchQueue,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "take_handed",
-				Description: "For the C3 Inbox panel: take from the queue the messages it just handed to Claude.",
-				InputSchema: map[string]any{
-					"type":       "object",
-					"properties": map[string]any{"text": map[string]any{"type": "string"}},
-					"required":   []string{"text"},
-				},
-				Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"app"}}}, // the model must not see it
-			},
-			handler: a.toolTakeHanded,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "observe",
-				Description: "Peek a topic's live inbox READ-ONLY, WITHOUT claiming it (never steals). Returns the messages waiting in C3's durable queue plus who currently owns the topic. Use this to WATCH a topic another session (e.g. a Claude Code CLI in Telegram mode) is holding — it keeps its claim and keeps replying while you see the same inbox. To actually receive/reply/consume, use `attach` to take the topic over. Select the topic with `name`, `target=\"dm\"`, or `topic_id`.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"name":     map[string]any{"type": "string"},
-						"target":   map[string]any{"type": "string"},
-						"topic_id": map[string]any{"type": "integer"},
-						"group":    map[string]any{"type": "string"},
-						"limit":    map[string]any{"description": "integer window, or the string \"all\"; absent shows everything waiting"},
-					},
-				},
-				// App-callable so the C3 Inbox panel can peek in-panel without owning
-				// the topic (a host MUST reject tools/call from an app for tools whose
-				// visibility omits "app" — apps.mdx:399-401). No resourceUri: observe
-				// renders as text, it is not itself a panel.
-				Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}},
-			},
-			handler: a.toolObserve,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "open_inbox",
-				Description: "Open the C3 Inbox, an inline panel for Telegram messages held in C3's queue. No attached topic is required. Watch peeks any topic read-only via observe; Take over claims it and enables Hand/Auto, which drain via fetch_queue.",
-				InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-				// Link this tool to its UI resource so a host that supports MCP Apps
-				// fetches and renders the panel when the tool is called (apps.mdx:363,
-				// 388). Nested `ui.resourceUri` is the current form (src/app-bridge.ts:
-				// 125-133); the flat `ui/resourceUri` is the deprecated fallback some
-				// hosts still read (examples/qr-server/server.py:104). visibility
-				// ["model","app"] keeps it callable by both the model and the app.
-				Meta: mcp.Meta{
-					"ui": map[string]any{
-						"resourceUri": uiInboxURI,
-						"visibility":  []string{"model", "app"},
-					},
-					"ui/resourceUri": uiInboxURI,
-				},
-			},
-			handler: a.toolOpenInbox,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "retranscribe",
-				Description: "Re-run speech-to-text on a voice message by file_id (downloading the audio if not cached) and return the fresh transcript. Use this after a '[voice transcription failed]' message once the STT provider is healthy again — the audio is saved, so the user never has to resend. Optional `message_id` refreshes the stored transcript when that message is still queued.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"file_id":    map[string]any{"type": "string"},
-						"message_id": map[string]any{"type": "integer"},
-					},
-					"required": []string{"file_id"},
-				},
-			},
-			handler: a.RetranscribeTool(),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "reply",
-				Description: "Send a Telegram reply to the currently-attached topic. Reply text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. Use what the channel's formatting list allows (CHANNEL CAPABILITIES, or the last attach result) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"text":     mcptools.MarkdownTextProp(),
-						"reply_to": map[string]any{"type": "integer"},
-						"media":    mcptools.ReplyMediaSchema(caps),
-						"buttons":  mcptools.ReplyButtonsSchema(),
-						"channel":  mcptools.ChannelSelectorProp(),
-					},
-					"required": []string{"text"},
-				},
-				// App-callable so the C3 Inbox panel's reply composer can send in-panel
-				// via the host bridge (a host MUST reject tools/call from an app for
-				// tools whose visibility omits "app" — apps.mdx:399-401). The default is
-				// ["model","app"] (apps.mdx:397), but we set it explicitly to de-risk
-				// hosts that don't apply the default. Outbound reply is broker-forwarded
-				// and NOT subject to the pull-only inbound limitation, so the panel calls
-				// it directly. No resourceUri: reply renders as text, not a panel.
-				Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}},
-			},
-			handler: a.ForwardTool("reply"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "react",
-				Description: "Set a single-emoji reaction on a Telegram message. To react to a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"message_id": map[string]any{"type": "integer"},
-						"emoji":      map[string]any{"type": "string"},
-						"channel":    mcptools.ChannelSelectorProp(),
-					},
-					"required": []string{"message_id", "emoji"},
-				},
-			},
-			handler: a.ForwardTool("react"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "edit_message",
-				Description: "Edit a previously-sent Telegram message. The new text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"message_id": map[string]any{"type": "integer"},
-						"text":       mcptools.MarkdownTextProp(),
-						"channel":    mcptools.ChannelSelectorProp(),
-					},
-					"required": []string{"message_id", "text"},
-				},
-			},
-			handler: a.ForwardTool("edit_message"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "poll",
-				Description: "Send a Telegram poll to the attached topic. Provide a `question` and 2+ `options`. `anonymous` (default true) and `multiple` (default false) tune the poll.",
-				InputSchema: mcptools.PollToolSchema(),
-			},
-			handler: a.ForwardTool("poll"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "stop_poll",
-				Description: "Force-close a poll you sent and read its final tally (counts per option and total voters). Pass the `message_id` returned when you sent the poll. This host is pull-only, so poll-close results are queued as text messages for `fetch_queue`. Use stop_poll to close an open poll early and read the tally now.",
-				InputSchema: mcptools.StopPollToolSchema(),
-			},
-			handler: a.ForwardTool("stop_poll"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "download_attachment",
-				Description: "Download a Telegram, board, or upload file; returns path.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"file_id": map[string]any{"type": "string"},
-					},
-					"required": []string{"file_id"},
-				},
-			},
-			handler: a.ForwardTool("download_attachment"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "upload_link",
-				Description: mcptools.UploadLinkDescription,
-				InputSchema: mcptools.UploadLinkToolSchema(),
-			},
-			handler: a.ForwardTool("upload_link"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "detach",
-				Description: "Bare releases all held routes. `target=<web|telegram|board:<name>|topic-name>` releases only that held route; if it was output, output falls back to the most recently added remaining route.",
-				InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-					"target": map[string]any{"type": "string"},
-				}},
-			},
-			handler: a.DetachTool(nil),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "output",
-				Description: "Set which HELD route your `reply` tool sends to (your output route). Only a route you currently hold can become the output route.",
-				InputSchema: mcptools.OutputToolSchema(),
-			},
-			handler: a.OutputTool(),
-		},
+	tools := a.Tools(a.toolAttach)
+	tools["attach"].Reword(
+		"silently re-attach this session's own topic, or (first time) show a picker.",
+		"show a picker of suggested topics for the user to choose (never guess).")
+	tools["stop_poll"].Description = adaptercore.StopPollPullOnlyDescription
+	tools["fetch_queue"].Handler = a.toolFetchQueue
+	// The C3 Inbox panel calls these as well. A host MUST reject a panel's call of a
+	// tool whose visibility omits "app" (apps.mdx:399-401). The default is
+	// ["model","app"] (apps.mdx:397), but not every host may apply it.
+	forPanel := mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}}
+	for _, name := range []string{"attach", "topics", "fetch_queue", "reply"} {
+		tools[name].Meta = forPanel
 	}
-	for _, t := range tools {
-		srv.AddTool(t.tool, t.handler)
-	}
+	adaptercore.ServeTools(srv, tools)
+	srv.AddTool(&mcp.Tool{
+		Name:        "take_handed",
+		Description: "For the C3 Inbox panel: take from the queue the messages it just handed to Claude.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"text": map[string]any{"type": "string"}},
+			"required":   []string{"text"},
+		},
+		Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"app"}}}, // the model must not see it
+	}, a.toolTakeHanded)
+	srv.AddTool(&mcp.Tool{
+		Name:        "observe",
+		Description: "Peek a topic's live inbox READ-ONLY, WITHOUT claiming it (never steals). Returns the messages waiting in C3's durable queue plus who currently owns the topic. Use this to WATCH a topic another session (e.g. a Claude Code CLI in Telegram mode) is holding — it keeps its claim and keeps replying while you see the same inbox. To actually receive/reply/consume, use `attach` to take the topic over. Select the topic with `name`, `target=\"dm\"`, or `topic_id`.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name":     map[string]any{"type": "string"},
+				"target":   map[string]any{"type": "string"},
+				"topic_id": map[string]any{"type": "integer"},
+				"group":    map[string]any{"type": "string"},
+				"limit":    map[string]any{"description": "integer window, or the string \"all\"; absent shows everything waiting"},
+			},
+		},
+		Meta: forPanel,
+	}, a.toolObserve)
+	srv.AddTool(&mcp.Tool{
+		Name:        "open_inbox",
+		Description: "Open the C3 Inbox, an inline panel for Telegram messages held in C3's queue. No attached topic is required. Watch peeks any topic read-only via observe; Take over claims it and enables Hand/Auto, which drain via fetch_queue.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		// Link this tool to its UI resource so a host that supports MCP Apps
+		// fetches and renders the panel when the tool is called (apps.mdx:363,
+		// 388). Nested `ui.resourceUri` is the current form (src/app-bridge.ts:
+		// 125-133); the flat `ui/resourceUri` is the deprecated fallback some
+		// hosts still read (examples/qr-server/server.py:104). visibility
+		// ["model","app"] keeps it callable by both the model and the app.
+		Meta: mcp.Meta{
+			"ui": map[string]any{
+				"resourceUri": uiInboxURI,
+				"visibility":  []string{"model", "app"},
+			},
+			"ui/resourceUri": uiInboxURI,
+		},
+	}, a.toolOpenInbox)
 }
 
 func renderFetchedMessages(msgs []c3types.Inbound, remaining int, route string) string {

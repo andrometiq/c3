@@ -521,11 +521,11 @@ func TestToolFetchQueue_OnlyAFullDrainCounts(t *testing.T) {
 	call := func(args map[string]any) {
 		t.Helper()
 		raw, _ := json.Marshal(args)
-		res, err := a.toolFetchQueue(context.Background(), &mcp.CallToolRequest{
+		res, err := a.FetchTool(a.FetchText)(context.Background(), &mcp.CallToolRequest{
 			Params: &mcp.CallToolParamsRaw{Arguments: raw},
 		})
 		if err != nil || res.IsError {
-			t.Fatalf("toolFetchQueue: err=%v res=%+v", err, res)
+			t.Fatalf("fetch_queue: err=%v res=%+v", err, res)
 		}
 	}
 
@@ -698,7 +698,7 @@ func TestCanceledFetchDoesNotRepeatALiveMessage(t *testing.T) {
 		}
 	}()
 	fetch := func(ctx context.Context) string {
-		result, err := a.toolFetchQueue(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{}`)}})
+		result, err := a.FetchTool(a.FetchText)(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{}`)}})
 		if err != nil {
 			t.Fatal(err)
 		}

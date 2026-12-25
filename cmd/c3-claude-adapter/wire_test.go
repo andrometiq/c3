@@ -503,41 +503,6 @@ func TestChannelFrame_PollResultEvent(t *testing.T) {
 // truth for the formatter, single source of truth for its tests. The
 // adapter call-sites just call ipc.FormatAttached / ipc.FormatTopics.
 
-// TestNotifyTransport_DisconnectClearsConn exercises the preventative
-// Disconnect() method documented in notify_transport.go: after a
-// successful Connect+Notify, calling Disconnect must clear the stored
-// Connection so the NEXT Notify returns the "connection not yet
-// established" sentinel error rather than silently writing to a stale
-// reference. Closes report MINOR m2 (2026-05-19).
-func TestNotifyTransport_DisconnectClearsConn(t *testing.T) {
-	isolateAdapterTest(t)
-	var buf safeBuffer
-	tx := newNotifyTransport(&mcp.IOTransport{
-		Reader: nopCloseReader{strings.NewReader("")},
-		Writer: nopCloseWriter{&buf},
-	})
-	if _, err := tx.Connect(context.Background()); err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	// First Notify works.
-	if err := tx.Notify(context.Background(), "test/method", map[string]string{"k": "v"}); err != nil {
-		t.Fatalf("first Notify: %v", err)
-	}
-
-	// After Disconnect, the wrapper's stored conn is cleared.
-	tx.Disconnect()
-
-	// Subsequent Notify returns the sentinel error (caller must Connect
-	// again before writing).
-	err := tx.Notify(context.Background(), "test/method", map[string]string{"k": "v"})
-	if err == nil {
-		t.Fatal("Notify after Disconnect: want error, got nil")
-	}
-	if !strings.Contains(err.Error(), "not yet established") {
-		t.Errorf("Notify after Disconnect: want 'not yet established' sentinel, got %v", err)
-	}
-}
-
 // TestChannelFrame_MultipleAttachments asserts that an inbound carrying several
 // attachments (album / media-group, or a rich message with several media blocks)
 // surfaces EVERY attachment to the agent: the first on the canonical unsuffixed

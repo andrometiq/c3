@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -86,10 +87,16 @@ func TestFetchReceiptToolObservationAndReconnect(t *testing.T) {
 				request.Params.Arguments = json.RawMessage(`{"ack":false}`)
 			}
 			results := make(chan *mcp.CallToolResult, 1)
-			go func() { r, _ := a.toolFetchQueue(ctx, request); results <- r }()
+			fetch := adaptertest.Tool(t, a.buildMCPServer(), "fetch_queue")
+			go func() { r, _ := fetch(ctx, request); results <- r }()
 			if event == "missing-id" {
-				if r := <-results; !r.IsError {
-					t.Fatal("reservation without host correlation")
+				select {
+				case raw := <-frames:
+					t.Fatal("missing id sent fetch", string(raw))
+				case r := <-results:
+					if !r.IsError {
+						t.Fatal("reservation without host correlation")
+					}
 				}
 				select {
 				case raw := <-frames:

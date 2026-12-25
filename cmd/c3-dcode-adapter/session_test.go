@@ -18,6 +18,13 @@ func sessionAdapter(t *testing.T) *adapter {
 	return newAdapter()
 }
 
+func TestServesTheSameWords(t *testing.T) {
+	a := sessionAdapter(t)
+	t.Setenv("C3_DCODE_CWD", "/work")
+	adaptertest.RunServed(t, a.buildMCPServer, &a.HelloAck, &a.dispatched,
+		adaptertest.Variant{Name: "live", Set: func() { a.eventPath = "/run/events.sock" }})
+}
+
 func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 	a := sessionAdapter(t)
 	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, a.brokerReader)

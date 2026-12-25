@@ -147,11 +147,21 @@ func (s *Session) FetchedText(resp ipc.FetchQueueResp) string {
 	return RenderFetchedMessages(resp.Messages, resp.Remaining, topic, s.OriginTag)
 }
 
-// FetchPrompt is the `fetch-queue` prompt: all that is queued, or as many of the
-// oldest as its limit says, mostLimit at the most. advice follows messages that
-// were taken.
-func FetchPrompt(fetch FetchFunc, mostLimit int, advice string) mcp.PromptHandler {
-	return func(ctx context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+// FetchPrompt is the `fetch-queue` prompt, which a host shows as a slash command:
+// all that is queued, or as many of the oldest as its limit says, mostLimit at the
+// most. agent is what the host's user calls the agent, and advice follows messages
+// that were taken. The name isn't the tool's, `fetch_queue`, so the two don't collide.
+func FetchPrompt(agent string, fetch FetchFunc, mostLimit int, advice string) (*mcp.Prompt, mcp.PromptHandler) {
+	prompt := &mcp.Prompt{
+		Name:        "fetch-queue",
+		Title:       "Fetch C3 queue",
+		Description: "Pull inbound Telegram messages held in C3's durable queue for the attached topic and drop them straight into the chat — a one-keystroke alternative to asking " + agent + " to call fetch_queue. Drains everything by default; pass limit=N for the N oldest, or ack=false to peek without consuming.",
+		Arguments: []*mcp.PromptArgument{
+			{Name: "limit", Description: "How many oldest messages to pull: a number, or \"all\" (default)."},
+			{Name: "ack", Description: "\"false\" to peek without consuming (leaves them queued). Default \"true\" — drain."},
+		},
+	}
+	return prompt, func(ctx context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 		fq, end := ipc.FetchQueueReq{Ack: true, All: true}, advice
 		if n, err := strconv.Atoi(strings.TrimSpace(req.Params.Arguments["limit"])); err == nil && n > 0 {
 			fq.All, fq.Limit = false, min(n, mostLimit)

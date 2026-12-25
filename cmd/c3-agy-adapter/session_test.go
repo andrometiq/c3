@@ -20,6 +20,13 @@ func sessionAdapter(t *testing.T) *adapter {
 	return newAdapter()
 }
 
+func TestServesTheSameWords(t *testing.T) {
+	a := sessionAdapter(t)
+	t.Setenv("C3_AGY_CWD", "/work")
+	adaptertest.RunServed(t, a.buildMCPServer, &a.HelloAck, &a.dispatched,
+		adaptertest.Variant{Name: "resumed", Set: func() { a.upgrade.resumed = true }})
+}
+
 func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 	a := sessionAdapter(t)
 	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, a.brokerReader)
@@ -31,6 +38,16 @@ func TestToolsAnswerWordForWord(t *testing.T) {
 		Error: "Error: ", Transcript: "re-transcribed: Fresh transcript: ", CWD: os.Getenv("C3_AGY_CWD"),
 		Last: "\n\nLive push is not armed yet for this session. Run `c3-agy-adapter register` once (with BypassSandbox=true only if sandbox is enabled) to enable automatic inbound delivery.",
 	})
+}
+
+func TestDetachForgetsTheConversationOfTheAttach(t *testing.T) {
+	a, _ := newRecoveryAdapter(t)
+	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
+	a.lastAttachStableID = "conversation"
+	result, err := adaptertest.Tool(t, a.buildMCPServer(), "detach")(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{}})
+	if err != nil || result.IsError || a.lastAttachStableID != "" {
+		t.Errorf("detach: %+v, %v; the attach was of %q", result, err, a.lastAttachStableID)
+	}
 }
 
 // startSession connects an adapter as run does.

@@ -17,11 +17,21 @@ import (
 type safeBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
+	err error // what a write fails with
+}
+
+func (b *safeBuffer) fail(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.err = err
 }
 
 func (b *safeBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.err != nil {
+		return 0, b.err
+	}
 	return b.buf.Write(p)
 }
 

@@ -79,7 +79,7 @@ func (a *adapter) fireRecover(ctx context.Context, stableID, cwd string) {
 		a.leader.mu.Unlock()
 	}
 	if resp, ok := a.Recover(ctx, epoch, stableID, cwd); ok {
-		a.notify("recovery", "info", adaptercore.RenderRecoverNotice(resp, "C3: auto-attached to %q (resumed session).",
+		a.transport.Show("recovery", "info", adaptercore.RenderRecoverNotice(resp, "C3: auto-attached to %q (resumed session).",
 			"Live Telegram inject is active."))
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -115,11 +116,11 @@ func TestFetchReceipt_TranscriptFullConfirmationAndPartialLineSafety(t *testing.
 		t.Fatal("timed out waiting for pin0 report")
 	}
 
-	res, err := a.toolFetchQueue(ctx, &mcp.CallToolRequest{
+	res, err := adaptertest.Tool(t, a.buildMCPServer(), "fetch_queue")(ctx, &mcp.CallToolRequest{
 		Params: &mcp.CallToolParamsRaw{Arguments: []byte(`{"limit":3,"ack":true}`)},
 	})
 	if err != nil {
-		t.Fatalf("toolFetchQueue err = %v", err)
+		t.Fatalf("fetch_queue err = %v", err)
 	}
 	blocks := textBlocks(t, res)
 	if len(blocks) != 1 || !strings.Contains(blocks[0], "leased hello") || !strings.Contains(blocks[0], trailer) {

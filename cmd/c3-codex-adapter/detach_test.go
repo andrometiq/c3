@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/gorilla/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,9 +29,10 @@ func detachRoutes(t *testing.T, a *adapter, peer *brokerPeer, target string, res
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	detach := adaptertest.Tool(t, a.buildMCPServer(), "detach")
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() {
-		result, err := a.toolDetach(ctx, multiRouteToolRequest(t, "detach", map[string]any{"target": target}))
+		result, err := detach(ctx, multiRouteToolRequest(t, "detach", map[string]any{"target": target}))
 		if err != nil {
 			t.Error(err)
 		}

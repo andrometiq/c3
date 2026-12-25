@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	c3broker "github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
@@ -937,12 +938,13 @@ func TestDownloadAttachment_DuringAPendingSwitchIsRecordedUnderTheNewConversatio
 		StableSessionID: "conversation-a", CWD: "/projects/a", UnixNano: 10,
 	})
 
-	a.checkForIdentitySwitch(ctx) // what the tools/call middleware runs first
 	args, _ := json.Marshal(map[string]any{"file_id": "F"})
+	a.recoverRechecked.Store(true) // a later call; the first one waits for any tool
+	download := adaptertest.Tool(t, a.buildMCPServer(), "download_attachment")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = a.toolDownload(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: args}})
+		_, _ = download(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: args}})
 	}()
 
 	if req := nextIdentitySwitchRecover(t, broker); req.StableSessionID != "conversation-b" {

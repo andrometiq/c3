@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -495,10 +496,11 @@ func TestDownloadAttachment_WaitsForIdentityToSettle(t *testing.T) {
 	}
 
 	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "download_attachment", Arguments: []byte(`{"file_id":"f1"}`)}}
+	download := adaptertest.Tool(t, a.buildMCPServer(), "download_attachment")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = a.toolDownload(ctx, req)
+		_, _ = download(ctx, req)
 	}()
 	if op, ok := broker.nextOp(t, 500*time.Millisecond); ok {
 		t.Fatalf("a %q frame reached the broker while the recovery was still in flight", op)

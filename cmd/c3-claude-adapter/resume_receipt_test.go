@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -188,7 +189,7 @@ func TestResumedSessionDeliversEachMemberOnce(t *testing.T) {
 
 	// An unconfirmed live push leaves its rows queued; fetch_queue ack then
 	// retires them, so the next push carries only the new arrival.
-	a.notifyTx.Disconnect()
+	output.fail(io.ErrClosedPipe)
 	inbound(3)
 	inbound(4)
 	peek := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{"limit":"all","ack":false}`)}}
@@ -215,9 +216,7 @@ func TestResumedSessionDeliversEachMemberOnce(t *testing.T) {
 	}
 	appendHostRecord(t, current, fetchTranscriptResult("tool-fetch", text, false))
 	retired("fetch ack receipt did not retire the rows")
-	if _, err := a.notifyTx.Connect(ctx); err != nil {
-		t.Fatal(err)
-	}
+	output.fail(nil)
 	inbound(5)
 	third := nextPush(2)
 	if third.messageID != "5" || third.merged != "" {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/buildidentity"
@@ -60,10 +61,30 @@ func (t *batch2cMCPTransport) Connect(context.Context) (mcp.Connection, error) {
 	return t.conn, nil
 }
 
+// unreadConn is a host that doesn't read.
+type unreadConn struct{ mcp.Connection }
+
+func (unreadConn) Write(ctx context.Context, _ jsonrpc.Message) error { <-ctx.Done(); return ctx.Err() }
+
+func TestNotifyGivesUpOnAHostThatDoesNotRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := newNotifyTransport(&batch2cMCPTransport{conn: unreadConn{}})
+		if _, err := transport.Connect(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		start := time.Now()
+		if err := transport.Notify(ctx, "notifications/message", nil); err == nil || time.Since(start) != 15*time.Second {
+			t.Errorf("%v after %v, want an error after 15 s", err, time.Since(start))
+		}
+	})
+}
+
 func TestUpgradeNotice_HeldUntilMCPInitializedAndRetriedOnNotifyError(t *testing.T) {
 	a := newAdapter()
 	rec := &recordingMCPConn{}
-	a.transport = newLogNotifyTransport(&batch2cMCPTransport{conn: rec})
+	a.transport = newNotifyTransport(&batch2cMCPTransport{conn: rec})
 	if _, err := a.transport.Connect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +297,7 @@ func TestDeliveryReadinessGate_GatedUntilMCPInitialized(t *testing.T) {
 	// 2. notifications/initialized unlocks readiness, publishes DeliveryReport,
 	//    and flushes the held upgrade notice.
 	clientT, serverT := mcp.NewInMemoryTransports()
-	a.transport = newLogNotifyTransport(serverT)
+	a.transport = newNotifyTransport(serverT)
 	srv := a.buildMCPServer()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -403,7 +424,7 @@ func TestPendingRecoverNotice_DeferredLiveRepeekAndFallback(t *testing.T) {
 		a.PublishConn(aConn)
 		commitHello(a, aConn, ipc.HelloAckMsg{Op: ipc.OpHelloAck, ProtocolVersion: ipc.ProtocolVersion})
 		rec := &recordingMCPConn{}
-		a.transport = newLogNotifyTransport(&batch2cMCPTransport{conn: rec})
+		a.transport = newNotifyTransport(&batch2cMCPTransport{conn: rec})
 		if _, err := a.transport.Connect(ctx); err != nil {
 			t.Fatal(err)
 		}

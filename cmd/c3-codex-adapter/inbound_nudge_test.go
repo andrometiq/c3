@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -49,10 +50,10 @@ func adapterWithCaptureTransport(t *testing.T) (*adapter, *safeBuffer) {
 	t.Helper()
 	a := newAdapter()
 	buf := &safeBuffer{}
-	tx := newLogNotifyTransport(&mcp.IOTransport{
+	tx := adaptercore.NewNotifyTransport(&mcp.IOTransport{
 		Reader: nopCloseReader{strings.NewReader("")},
 		Writer: nopCloseWriter{buf},
-	})
+	}, 0)
 	if _, err := tx.Connect(context.Background()); err != nil {
 		t.Fatalf("transport Connect: %v", err)
 	}

@@ -16,27 +16,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
-	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
-	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
-	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
-	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 const (
@@ -44,8 +37,6 @@ const (
 	// (.mcp.json / config.toml mcp_servers.c3).
 	adapterName    = "c3"
 	adapterVersion = "0.1.0"
-
-	idleStartupTimeout = 60 * time.Second // mirror cmd/c3-claude-adapter behavior
 )
 
 func main() {
@@ -60,12 +51,8 @@ func run() error {
 	// host owns (and may discard) our stderr, and several failure-path
 	// contracts below promise adapter.log recoverability (the broker-down
 	// advisory body, the recovery nudge-fail line) — this tee is what
-	// makes those hold. Same content policy as the broker (DEBUGGING.md):
-	// metadata only on success, content on failure. Mirrors the Claude
-	// adapter's setupAdapterLog.
-	if path, err := setupAdapterLog(); err == nil {
-		fmt.Fprintf(os.Stderr, "c3-grok-adapter: log file %s\n", path)
-	}
+	// makes those hold.
+	adaptercore.OpenLog("c3-grok-adapter", "adapter.log", " cli=grok")
 	if hostid.StandsDownForT3() {
 		return adaptercore.StandDown()
 	}
@@ -75,22 +62,17 @@ func run() error {
 
 	a := newAdapter()
 	a.runCtx = ctx
-	installSignalHandlers(cancel)
+	adaptercore.CancelOnSignal(cancel)
 
-	if err := a.Connect(); err != nil {
-		log.Printf("adapter: exit pid=%d reason=connect-broker err=%v", os.Getpid(), err)
-		return fmt.Errorf("connect broker: %w", err)
-	}
-	if err := a.hello(); err != nil {
-		log.Printf("adapter: exit pid=%d reason=hello err=%v", os.Getpid(), err)
-		return fmt.Errorf("hello: %w", err)
+	if err := a.Greet(a.hello); err != nil {
+		return err
 	}
 
 	srv := a.buildMCPServer()
-	a.transport = newLogNotifyTransport(&mcp.StdioTransport{})
+	a.transport = adaptercore.NewNotifyTransport(&mcp.StdioTransport{}, 0)
 
 	go a.brokerReader(ctx)
-	go a.idleStartupWatchdog(ctx, cancel)
+	go a.dispatched.CancelIfSilent(ctx, cancel, "Grok")
 	// Resume auto-attach: register stable session id + re-claim last topic.
 	// Prepare synchronously so the MCP server cannot expose attach while
 	// RecoverStarted still says there is no identity question.
@@ -111,70 +93,7 @@ func run() error {
 	if a.leader != nil {
 		a.leader.Close()
 	}
-	switch {
-	case err == nil:
-		log.Printf("adapter: exit pid=%d reason=stdin-eof (clean)", os.Getpid())
-		return nil
-	case errors.Is(err, context.Canceled) || errors.Is(err, io.EOF):
-		log.Printf("adapter: exit pid=%d reason=context-canceled-or-eof (signal or idle-startup) (clean)", os.Getpid())
-		return nil
-	default:
-		log.Printf("adapter: exit pid=%d reason=mcp-error err=%v", os.Getpid(), err)
-		return err
-	}
-}
-
-// installSignalHandlers cancels ctx on SIGTERM/SIGINT/SIGHUP so run() logs the
-// exit reason (Claude-adapter parity). It deliberately does NOT send OpRelease:
-// a signal is a process exit, not a user detach — see the comment in run().
-// The broker's conn-drop + PID-liveness path reaps this holder's claims.
-func installSignalHandlers(cancel context.CancelFunc) {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, append([]os.Signal{syscall.SIGTERM, syscall.SIGINT}, osutil.ReloadSignals()...)...)
-	go func() {
-		sig := <-ch
-		log.Printf("adapter: received signal=%v pid=%d", sig, os.Getpid())
-		cancel()
-	}()
-}
-
-// setupAdapterLog opens $XDG_STATE_HOME/c3/adapter.log (append, 0600) and tees
-// stdlib log there + stderr. Same file as the Claude adapter (one shared
-// adapter log); the started line carries cli=grok so interleaved lines stay
-// attributable.
-func setupAdapterLog() (string, error) {
-	dir, _ := c3dir.State()
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "adapter.log")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		return "", err
-	}
-	log.SetOutput(io.MultiWriter(f, os.Stderr))
-	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
-	log.Printf("adapter: started pid=%d cli=grok", os.Getpid())
-	return path, nil
-}
-
-// idleStartupWatchdog cancels ctx if Grok never sends an MCP frame within
-// idleStartupTimeout. Grok's MCP host may abandon a spawned adapter
-// without driving stdin (similar to Claude Code on `--resume`); the
-// watchdog lets us exit cleanly rather than hold a broker conn forever.
-func (a *adapter) idleStartupWatchdog(ctx context.Context, cancel context.CancelFunc) {
-	timer := time.NewTimer(idleStartupTimeout)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return
-	case <-timer.C:
-		if !a.dispatched.Load() {
-			log.Printf("adapter: idle-startup timeout pid=%d (no MCP frame in %v) — exiting so Grok can respawn",
-				os.Getpid(), idleStartupTimeout)
-			cancel()
-		}
-	}
+	return adaptercore.Ended(err)
 }
 
 type adapter struct {
@@ -183,11 +102,11 @@ type adapter struct {
 	// transport wraps the stdio transport to expose Notify for the
 	// `notifications/message` log frame the SDK's Log API would normally
 	// emit but with our own shape (no level filtering).
-	transport *logNotifyTransport
+	transport *adaptercore.NotifyTransport
 
 	// dispatched is set the first time the SDK routes a method through the
 	// receiving middleware — i.e. Grok has sent at least one MCP frame.
-	dispatched atomic.Bool
+	dispatched adaptercore.HostHeard
 
 	// forwardCh feeds the SINGLE serial Grok-forward goroutine (grokForwardLoop,
 	// started in newAdapter), so messages reach the TUI in queue order.
@@ -270,21 +189,11 @@ func (a *adapter) brokerReader(ctx context.Context) {
 
 func (a *adapter) recoverBroker(ctx context.Context) bool {
 	reconnect := func() error { return a.Reconnect(a.hello) }
-	if !a.KeepReconnecting(ctx, reconnect, a.warnBrokerDown) {
+	if !a.KeepReconnecting(ctx, reconnect, a.transport.ShowBrokerDown) {
 		return false
 	}
 	a.refireRecoverOnReconnect(ctx)
 	return true
-}
-
-func (a *adapter) notify(kind, level, text string) {
-	if a.transport != nil {
-		adaptercore.ShowNotice(a.transport.Notify, kind, level, text)
-	}
-}
-
-func (a *adapter) warnBrokerDown(text string) {
-	a.notify("broker-down", "warning", "⚠️ SYSTEM: "+text)
 }
 
 // handleInbound enqueues the inbound for serial leader inject (session/prompt).
@@ -566,25 +475,11 @@ func (a *adapter) onTaken(_ []string, remaining int) {
 // initialize fields, registers all tools, and installs the receiving
 // middleware that disarms the idle-startup watchdog on first frame.
 func (a *adapter) buildMCPServer() *mcp.Server {
-	opts := &mcp.ServerOptions{
+	srv := mcp.NewServer(&mcp.Implementation{Name: adapterName, Version: adapterVersion}, &mcp.ServerOptions{
 		Instructions: a.buildInstructions(),
-		Capabilities: &mcp.ServerCapabilities{
-			Tools:   &mcp.ToolCapabilities{ListChanged: false},
-			Logging: &mcp.LoggingCapabilities{},
-		},
-	}
-	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    adapterName,
-		Version: adapterVersion,
-	}, opts)
-
-	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			a.dispatched.Store(true)
-			return next(ctx, method, req)
-		}
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}, Logging: &mcp.LoggingCapabilities{}},
 	})
-
+	srv.AddReceivingMiddleware(a.dispatched.Middleware)
 	a.registerTools(srv)
 	return srv
 }
@@ -601,203 +496,21 @@ func (a *adapter) buildInstructions() string {
 	var head string
 	switch {
 	case a.HelloAck.NoConfig:
-		head = "C3 not yet configured. Run `c3-broker setup` from a shell to provide your Telegram bot token, DM chat id, and at least one group chat id, then restart this Grok session."
+		head = adaptercore.NotSetUp("Grok")
 	case a.HelloAck.NoMapping:
 		cwd := os.Getenv("C3_GROK_CWD")
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
-		head = fmt.Sprintf("No saved C3 topic for this session (cwd %q). Call `attach` with no argument for a picker: list it for the user (never guess), then `attach` with the chosen `topic_id` or `name`. Or `attach(name=\"<name>\")`.", cwd)
+		head = adaptercore.NoSavedTopic(cwd)
 	default:
 		head = "C3 connected. Use `attach` to claim a Telegram topic, `reply` to send to Telegram. Live inbound is injected as a normal user turn via the Grok leader (session/prompt). Use `fetch_queue` only for backlog recovery."
 	}
 	return mode.FormatRule + "\n\n" + head + leaderNote + mode.Combined(a.Capabilities())
 }
 
-// registerTools adds all adapter tools to srv (user-facing tools + the
-// `grok_forward` debug tool).
 func (a *adapter) registerTools(srv *mcp.Server) {
-	caps := a.Capabilities()
-	tools := []struct {
-		tool    *mcp.Tool
-		handler mcp.ToolHandler
-	}{
-		{
-			tool: &mcp.Tool{
-				Name:        "attach",
-				Description: "Attach this session to a Telegram topic. Empty = silently re-attach this session's own topic, or (first time) show a picker. Prefix a target with `+` (e.g. expr `+web`, `+c3`) to ADD it to your held routes and make it the output route, instead of switching (the default). Structured: `add=true`. `target='dm'` for DM. `name='X'` for a topic name. `topic_id=N` to claim a known thread. `create=true` to confirm creation. `steal=true` only after user-confirmed force_steal. Expr `+board:<name>` makes or re-holds a live board that only this session can hold; the result gives its link and the rules for answering on it. A board doesn't become the output while you hold another route.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"expr":            map[string]any{"type": "string"},
-						"target":          map[string]any{"type": "string"},
-						"name":            map[string]any{"type": "string"},
-						"topic_id":        map[string]any{"type": "integer"},
-						"group":           map[string]any{"type": "string"},
-						"create":          map[string]any{"type": "boolean"},
-						"steal":           map[string]any{"type": "boolean"},
-						"add":             map[string]any{"type": "boolean"},
-						"policy_rejected": map[string]any{"type": "boolean"},
-					},
-				},
-			},
-			handler: a.toolAttach,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "topics",
-				Description: "List known Telegram topics + claim state.",
-				InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-			},
-			handler: a.TopicsTool(),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "fetch_queue",
-				Description: "Retrieve inbound Telegram messages held in the durable queue for the attached topic (messages that arrived while no session was attached, or that a live push didn't confirm). `limit` is how many oldest messages to pull (default 3; or pass the string \"all\" to drain everything). `ack` (default true) consumes them (advances the cursor); ack=false peeks without consuming. Drain all at once for bulk catch-up, or pull in small batches (default 3) to process carefully one group at a time. Returns full content (text/transcript, sender, attachments with file_id) plus how many remain.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"limit":   map[string]any{"description": "integer (default 3, max 50) or the string \"all\""},
-						"ack":     map[string]any{"type": "boolean", "default": true},
-						"channel": mcptools.ChannelSelectorProp(),
-					},
-				},
-			},
-			handler: a.toolFetchQueue,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "retranscribe",
-				Description: "Re-run speech-to-text on a voice message by file_id (downloading the audio if not cached) and return the fresh transcript. Use this after a '[voice transcription failed]' message once the STT provider is healthy again — the audio is saved, so the user never has to resend. Optional `message_id` refreshes the stored transcript when that message is still queued.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"file_id":    map[string]any{"type": "string"},
-						"message_id": map[string]any{"type": "integer"},
-					},
-					"required": []string{"file_id"},
-				},
-			},
-			handler: a.RetranscribeTool(),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "reply",
-				Description: "Send a Telegram reply to the currently-attached topic. Reply text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. Use what the channel's formatting list allows (CHANNEL CAPABILITIES, or the last attach result) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"text":     mcptools.MarkdownTextProp(),
-						"reply_to": map[string]any{"type": "integer"},
-						"media":    mcptools.ReplyMediaSchema(caps),
-						"buttons":  mcptools.ReplyButtonsSchema(),
-						"channel":  mcptools.ChannelSelectorProp(),
-					},
-					"required": []string{"text"},
-				},
-			},
-			handler: a.ForwardTool("reply"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "react",
-				Description: "Set a single-emoji reaction on a Telegram message. To react to a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"message_id": map[string]any{"type": "integer"},
-						"emoji":      map[string]any{"type": "string"},
-						"channel":    mcptools.ChannelSelectorProp(),
-					},
-					"required": []string{"message_id", "emoji"},
-				},
-			},
-			handler: a.ForwardTool("react"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "edit_message",
-				Description: "Edit a previously-sent Telegram message. The new text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"message_id": map[string]any{"type": "integer"},
-						"text":       mcptools.MarkdownTextProp(),
-						"channel":    mcptools.ChannelSelectorProp(),
-					},
-					"required": []string{"message_id", "text"},
-				},
-			},
-			handler: a.ForwardTool("edit_message"),
-		},
-		// NOTE: `send_typing` is intentionally NOT registered as an agent tool
-		// (P5 / spec R3). The typing indicator is relayed PROGRAMMATICALLY by
-		// the broker's per-route RouteWorker (a ticker armed on inbound delivery
-		// once the session is in Telegram mode), never by an LLM tool call. The
-		// broker dispatch still HANDLES a `send_typing` op (legacy-in-flight
-		// callers + the validate_topic piggyback) and the channel keeps its
-		// SendTyping method — only the agent-facing tool is gone.
-		{
-			tool: &mcp.Tool{
-				Name:        "poll",
-				Description: "Send a Telegram poll to the attached topic. Provide a `question` and 2+ `options`. `anonymous` (default true) and `multiple` (default false) tune the poll.",
-				InputSchema: mcptools.PollToolSchema(),
-			},
-			handler: a.ForwardTool("poll"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "stop_poll",
-				Description: "Force-close a poll you sent and read its final aggregate tally (counts per option + total voters). Pass the `message_id` returned when you sent the poll. Aggregate results also arrive automatically as a message when a poll closes; stop_poll is the deterministic early read.",
-				InputSchema: mcptools.StopPollToolSchema(),
-			},
-			handler: a.ForwardTool("stop_poll"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "download_attachment",
-				Description: "Download a Telegram, board, or upload file; returns path.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"file_id": map[string]any{"type": "string"},
-					},
-					"required": []string{"file_id"},
-				},
-			},
-			handler: a.ForwardTool("download_attachment"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "upload_link",
-				Description: mcptools.UploadLinkDescription,
-				InputSchema: mcptools.UploadLinkToolSchema(),
-			},
-			handler: a.ForwardTool("upload_link"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "detach",
-				Description: "Bare releases all held routes. `target=<web|telegram|board:<name>|topic-name>` releases only that held route; if it was output, output falls back to the most recently added remaining route.",
-				InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-					"target": map[string]any{"type": "string"},
-				}},
-			},
-			handler: a.DetachTool(nil),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "output",
-				Description: "Set which HELD route your `reply` tool sends to (your output route). Only a route you currently hold can become the output route.",
-				InputSchema: mcptools.OutputToolSchema(),
-			},
-			handler: a.OutputTool(),
-		},
-	}
-	for _, t := range tools {
-		srv.AddTool(t.tool, t.handler)
-	}
+	adaptercore.ServeTools(srv, a.Tools(a.toolAttach))
 }
 
 func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -811,8 +524,4 @@ func (a *adapter) toolAttach(ctx context.Context, req *mcp.CallToolRequest) (*mc
 		a.bindSessionIDForAttach(cwd)
 		return a.ensureStableSessionRegistered(ctx, bare)
 	}, nil)(ctx, req)
-}
-
-func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return a.FetchTool(a.FetchText)(ctx, req)
 }

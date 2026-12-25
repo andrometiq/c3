@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -40,6 +41,11 @@ func TestMain(m *testing.M) {
 		log.SetOutput(file)
 		main()
 		return
+	}
+	for _, variable := range os.Environ() { // C3's launcher sets some for the session that runs the tests
+		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "C3_CODEX_") {
+			_ = os.Unsetenv(name)
+		}
 	}
 	os.Exit(m.Run())
 }

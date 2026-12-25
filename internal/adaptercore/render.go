@@ -1,9 +1,7 @@
 package adaptercore
 
 import (
-	"context"
 	"fmt"
-	"log"
 	"strconv"
 	"strings"
 
@@ -177,19 +175,4 @@ func InboundSummary(in *c3types.Inbound) string {
 		return "(no content)"
 	}
 	return strings.Join(parts, " ")
-}
-
-// ShowNotice has the host show a notice of our own as a log line. Our log only gets
-// the kind of one that can't be shown: a recovery's text quotes waiting messages.
-func ShowNotice(send func(ctx context.Context, method string, params any) error, kind, level, text string) {
-	if text == "" {
-		return
-	}
-	if err := send(context.Background(), "notifications/message", map[string]any{
-		"level":  level,
-		"logger": "c3",
-		"data":   text,
-	}); err != nil {
-		log.Printf("%s notice could not be shown: %v", kind, err)
-	}
 }

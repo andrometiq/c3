@@ -484,7 +484,7 @@ func (a *adapter) fireRecover(ctx context.Context, conn *ipc.Conn, stableID, cwd
 		if resp.QueuedCount > 0 {
 			a.forwardStatusNotice(renderCodexRecoverNotice(resp))
 		}
-		a.notify("recovery", "info", renderCodexRecoverNotice(resp))
+		a.transport.Show("recovery", "info", renderCodexRecoverNotice(resp))
 	}
 }
 

@@ -15,6 +15,13 @@ import (
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
+func TestServesTheSameWords(t *testing.T) {
+	isolateAdapterTest(t)
+	a := newAdapter()
+	adaptertest.RunServed(t, a.buildMCPServer, &a.HelloAck, &a.dispatched,
+		adaptertest.Variant{Name: "resumed", Set: func() { a.upgrade.resumed = true }})
+}
+
 func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 	isolateAdapterTest(t)
 	a := newAdapter()
@@ -29,6 +36,18 @@ func TestToolsAnswerWordForWord(t *testing.T) {
 		CWD:  cwd,
 		Note: "\n\nLive route: queue-only (host not detected). Permission relay: unavailable. Use fetch_queue to retrieve held messages.\n\n",
 	})
+}
+
+func TestDetachForgetsTheConversationOfTheAttach(t *testing.T) {
+	isolateAdapterTest(t)
+	a := newAdapter()
+	newRecoveryBroker(t, a)
+	a.BrokerVersion.Store(int64(ipc.ProtocolVersion))
+	a.lastAttachStableID = "conversation"
+	result, err := adaptertest.Tool(t, a.buildMCPServer(), "detach")(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{}})
+	if err != nil || result.IsError || a.lastAttachStableID != "" {
+		t.Errorf("detach: %+v, %v; the attach was of %q", result, err, a.lastAttachStableID)
+	}
 }
 
 // startSession connects an adapter as run does.

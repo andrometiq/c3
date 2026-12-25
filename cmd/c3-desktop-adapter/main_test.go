@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -109,7 +110,7 @@ func TestServerInfoAndTools(t *testing.T) {
 	}
 
 	clientT, serverT := mcp.NewInMemoryTransports()
-	a.transport = newLogNotifyTransport(serverT)
+	a.transport = adaptercore.NewNotifyTransport(serverT, 0)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

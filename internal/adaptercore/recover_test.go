@@ -320,23 +320,3 @@ func TestRecoverNotice(t *testing.T) {
 		t.Errorf("notice=%q", one)
 	}
 }
-
-func TestNoticeThatCannotBeShownKeepsMessagesOutOfTheLog(t *testing.T) {
-	notice := RenderRecoverNotice(ipc.RecoverSessionResp{Name: "c3", QueuedCount: 1, QueuedSummary: []ipc.QueuedItem{
-		{MessageID: 1, Sender: "@a", Kind: "text", Preview: "a private word"},
-	}}, "attached to %q.", "Read them.")
-	var shown map[string]any
-	out := logged(t, func() {
-		ShowNotice(func(_ context.Context, method string, params any) error {
-			shown, _ = params.(map[string]any)
-			return errors.New("no host for " + method)
-		}, "recovery", "info", notice)
-	})
-	if shown["data"] != notice || shown["level"] != "info" {
-		t.Errorf("sent %v, want the notice", shown)
-	}
-	requireText(t, out, "recovery notice", "no host for notifications/message")
-	if strings.Contains(out, "private") || strings.Contains(out, "@a") {
-		t.Errorf("the log quotes a waiting message: %s", out)
-	}
-}

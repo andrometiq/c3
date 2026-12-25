@@ -21,6 +21,13 @@ func sessionAdapter(t *testing.T) *adapter {
 	return newAdapter()
 }
 
+func TestServesTheSameWords(t *testing.T) {
+	a := sessionAdapter(t)
+	t.Setenv("C3_GROK_CWD", "/work")
+	adaptertest.RunServed(t, a.buildMCPServer, &a.HelloAck, &a.dispatched,
+		adaptertest.Variant{Name: "in a conversation", Set: func() { t.Setenv("GROK_SESSION_ID", "conversation") }})
+}
+
 func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 	a := sessionAdapter(t)
 	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, a.brokerReader)

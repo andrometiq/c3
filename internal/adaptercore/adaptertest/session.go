@@ -178,12 +178,30 @@ func connect(t *testing.T, ctx context.Context, server *mcp.Server) *mcp.ClientS
 	t.Helper()
 	clientSide, serverSide := mcp.NewInMemoryTransports()
 	go func() { _ = server.Run(ctx, serverSide) }()
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, clientSide, nil)
+	host := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	host.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(t.Context(), cancel)() // Close waits for open calls, and a failed test leaves some
+			return next(ctx, method, req)
+		}
+	})
+	client, err := host.Connect(ctx, clientSide, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+// Tool answers calls as the tool of that name does that server serves.
+func Tool(t *testing.T, server *mcp.Server, name string) mcp.ToolHandler {
+	t.Helper()
+	client := connect(t, t.Context(), server)
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return client.CallTool(ctx, &mcp.CallToolParams{Meta: req.Params.Meta, Name: name, Arguments: req.Params.Arguments})
+	}
 }
 
 func hasTool(t *testing.T, ctx context.Context, client *mcp.ClientSession, name string) bool {

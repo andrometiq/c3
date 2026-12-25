@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -40,7 +41,7 @@ func TestNegotiatedInboxBrokerAdapterLifecycle(t *testing.T) {
 			client, server := net.Pipe()
 			t.Cleanup(func() { client.Close() })
 			go b.HandleConn(server)
-			a, _, _ := liveFixture(t, ipc.RenderCapable)
+			a, output, _ := liveFixture(t, ipc.RenderCapable)
 			a.deliveryHostInitialized.Store(true)
 			a.Conn = ipc.NewConn(client)
 			a.initialRenderRoute = ipc.RenderRoute{State: ipc.RenderQueueOnly, Reason: "no dev-channels flag on host"}
@@ -104,7 +105,7 @@ func TestNegotiatedInboxBrokerAdapterLifecycle(t *testing.T) {
 				tokens = append(tokens, f.Token)
 				if f.Transport == "channel" {
 					// Fail an established notify connection without changing readiness.
-					a.notifyTx.Disconnect()
+					output.fail(io.ErrClosedPipe)
 				}
 				a.handleDeliver(ctx, raw)
 				if f.Transport == "inbox" {

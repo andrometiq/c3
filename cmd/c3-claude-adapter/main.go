@@ -38,43 +38,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"log/slog"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/buildidentity"
-	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
-	"github.com/Andrometiq/c3/internal/osutil"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
 )
-
-// idleStartupTimeout bounds how long the adapter waits for Claude Code to
-// send its first MCP frame (initialize). If Claude Code spawns the adapter
-// but then abandons it without driving stdin — observed during `--resume`
-// flows where CC respawns MCP servers and the prior process is orphaned
-// alive — the adapter exits cleanly after this window rather than living
-// as a zombie holding a broker conn. 60s is well past the millisecond-scale
-// MCP handshake budget; any real Claude Code session is past initialize
-// long before this fires.
-const idleStartupTimeout = 60 * time.Second
 
 const (
 	// adapterName MUST match the .mcp.json key so Claude Code's channel
@@ -105,18 +90,15 @@ func run() error {
 	// Persistent adapter log at $XDG_STATE_HOME/c3/adapter.log. Adapter stderr
 	// is socket-paired to Claude Code's plugin host and inaccessible from
 	// outside; the file is the durable signal for "did the adapter send the
-	// notification, and what did it look like." Same content policy as the
-	// broker (DEBUGGING.md): metadata only on success, content on failure.
-	if path, err := setupAdapterLog(); err == nil {
-		fmt.Fprintf(os.Stderr, "c3-claude-adapter: log file %s\n", path)
-	}
+	// notification, and what did it look like."
+	adaptercore.OpenLog("c3-claude-adapter", "adapter.log", "")
 	if hostid.StandsDownForT3() {
 		return adaptercore.StandDown()
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	installSignalHandlers(cancel)
+	adaptercore.CancelOnSignal(cancel)
 
 	a.runCtx = ctx
 	transport, err := upgradeStdio(a)
@@ -139,13 +121,8 @@ func run() error {
 	a.deliveryHostRoute = hostRenderRoute
 	a.crossSession, a.crossSessionReason = startupCrossSessionTransport()
 	a.renderRoute = a.initialRenderRoute
-	if err := a.Connect(); err != nil {
-		log.Printf("adapter: exit pid=%d reason=connect-broker err=%v", os.Getpid(), err)
-		return fmt.Errorf("connect broker: %w", err)
-	}
-	if err := a.hello(); err != nil {
-		log.Printf("adapter: exit pid=%d reason=hello err=%v", os.Getpid(), err)
-		return fmt.Errorf("hello: %w", err)
+	if err := a.Greet(a.hello); err != nil {
+		return err
 	}
 
 	server := a.buildMCPServer()
@@ -159,77 +136,10 @@ func run() error {
 	go a.brokerReader(ctx)
 	go a.recoverSessionOnResume(ctx)
 	if !a.upgrade.resumed {
-		go a.idleStartupWatchdog(ctx, cancel)
+		go a.dispatched.CancelIfSilent(ctx, cancel, "Claude Code")
 	}
 
-	err = a.runMCP(ctx, server, resumeOptions)
-	switch {
-	case err == nil:
-		log.Printf("adapter: exit pid=%d reason=stdin-eof (clean)", os.Getpid())
-		return nil
-	case errors.Is(err, context.Canceled) || errors.Is(err, io.EOF):
-		log.Printf("adapter: exit pid=%d reason=context-canceled-or-eof (signal or idle-startup) (clean)", os.Getpid())
-		return nil
-	default:
-		log.Printf("adapter: exit pid=%d reason=mcp-error err=%v", os.Getpid(), err)
-		return err
-	}
-}
-
-// installSignalHandlers cancels ctx on SIGTERM/SIGINT/SIGHUP. Without this,
-// Go's default behavior is to terminate immediately, leaving no log line
-// explaining why the adapter died. We need that breadcrumb to diagnose
-// "MCP server disconnected" incidents — was it a signal from Claude Code,
-// stdin EOF, or an internal error? Cancellation propagates through the
-// MCP server loop so its Run() returns and main() logs the exit reason.
-func installSignalHandlers(cancel context.CancelFunc) {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, append([]os.Signal{syscall.SIGTERM, syscall.SIGINT}, osutil.ReloadSignals()...)...)
-	go func() {
-		sig := <-ch
-		log.Printf("adapter: received signal=%v pid=%d", sig, os.Getpid())
-		cancel()
-	}()
-}
-
-// idleStartupWatchdog cancels ctx if Claude Code never sends an MCP frame
-// within idleStartupTimeout. This handles the observed `--resume` failure
-// mode where CC spawns an adapter, the adapter completes broker handshake,
-// but CC never sends `initialize` (presumed: CC orphans the spawn during
-// session resume teardown). Without this, the adapter sits reading stdin
-// forever, holding a broker conn, and the user sees the plugin as
-// "disconnected" until they manually `/mcp` reconnect.
-func (a *adapter) idleStartupWatchdog(ctx context.Context, cancel context.CancelFunc) {
-	timer := time.NewTimer(idleStartupTimeout)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return
-	case <-timer.C:
-		if !a.dispatched.Load() {
-			log.Printf("adapter: idle-startup timeout pid=%d (no MCP frame in %v) — exiting so Claude Code can respawn",
-				os.Getpid(), idleStartupTimeout)
-			cancel()
-		}
-	}
-}
-
-// setupAdapterLog opens $XDG_STATE_HOME/c3/adapter.log (append) and tees
-// stdlib log there + stderr.
-func setupAdapterLog() (string, error) {
-	dir, _ := c3dir.State()
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "adapter.log")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		return "", err
-	}
-	log.SetOutput(io.MultiWriter(f, os.Stderr))
-	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
-	log.Printf("adapter: started pid=%d", os.Getpid())
-	return path, nil
+	return adaptercore.Ended(a.runMCP(ctx, server, resumeOptions))
 }
 
 type recoverNotice struct {
@@ -362,7 +272,7 @@ type adapter struct {
 	// uses this to distinguish "live session" from "orphaned spawn that
 	// Claude Code never drove". The receiving-middleware in buildMCPServer
 	// flips this on first call.
-	dispatched atomic.Bool
+	dispatched adaptercore.HostHeard
 
 	// pendingRecoverNotice holds the auto-attach-on-resume CLI notice until the
 	// session is active. recoverSessionOnResume sets it instead of emitting at
@@ -1042,7 +952,7 @@ func (a *adapter) onReleased(raw []byte) {
 
 // buildMCPServer constructs the SDK-backed MCP server, wires the
 // `instructions` / `experimental.claude/channel` initialize-response
-// fields, registers all 8 tool handlers, and installs a receiving
+// fields, registers the tools, and installs a receiving
 // middleware that flips the idle-startup watchdog disarm flag on the
 // first incoming MCP frame.
 //
@@ -1126,8 +1036,6 @@ func (a *adapter) buildMCPServer() *mcp.Server {
 		}
 	})
 
-	// Register the 8 tools. Schemas are passed as map[string]any (SDK
-	// accepts any value that JSON-marshals to a valid object schema).
 	a.registerTools(srv)
 	return srv
 }
@@ -1176,199 +1084,21 @@ const permissionContractNote = "\n\nPermission relay: where available, prompts s
 // PreToolUse hook allows a session's Read of a file it downloaded.
 const attachmentReadNote = "\n\nAttachments: `download_attachment` with the file_id, then `Read` the exact path it returns (images render). The c3 plugin pre-approves that Read for this session and its subagents; if it still asks, download once more, then tell the user it needs their approval."
 
-// registerTools adds all adapter tools to srv. Each tool uses the SDK's
-// raw ToolHandler (json.RawMessage args) so the schemas remain pure
-// map[string]any — no struct-tag reflection. This matches the
-// pre-migration hand-rolled wire shape.
 func (a *adapter) registerTools(srv *mcp.Server) {
-	caps := a.Capabilities()
-	tools := []struct {
-		tool    *mcp.Tool
-		handler mcp.ToolHandler
-	}{
-		{
-			tool: &mcp.Tool{
-				Name:        "attach",
-				Description: "Attach this session to a route (Telegram topic, DM, web, or +board:<name>). Pass `expr` (empty=re-attach this session's own topic or show a picker, 'dm'=DM, '<int>'=topic id, 'create <name>' or '-y <name>'=create, '<other>'=name) or structured args (`target='dm'`, `name`, `topic_id`, `group`, `create=true`, `steal=true` after confirmed force_steal). Prefix with `+` (e.g. `+web`, `+c3`) or pass `add=true` to add a route and make it output instead of switching. Expr `+board:<name>` makes or re-holds a live board for this session only; the result gives its link and rules. A board doesn't become the output while you hold another route.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"expr":     map[string]any{"type": "string"},
-						"target":   map[string]any{"type": "string"},
-						"name":     map[string]any{"type": "string"},
-						"topic_id": map[string]any{"type": "integer"},
-						"group":    map[string]any{"type": "string"},
-						"create":   map[string]any{"type": "boolean"},
-						"steal":    map[string]any{"type": "boolean"},
-						"add":      map[string]any{"type": "boolean"},
-					},
-				},
-			},
-			handler: a.toolAttach,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "detach",
-				Description: "Bare releases all held routes. `target=<web|telegram|board:<name>|topic-name>` releases only that held route; if it was output, output falls back to the most recently added remaining route.",
-				InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-					"target": map[string]any{"type": "string"},
-				}},
-			},
-			handler: a.toolDetach,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "output",
-				Description: "Set which HELD route your `reply` tool sends to (your output route). Only a route you currently hold can become the output route.",
-				InputSchema: mcptools.OutputToolSchema(),
-			},
-			handler: a.OutputTool(),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "topics",
-				Description: "List known Telegram topics across all groups, with claim state.",
-				InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-			},
-			handler: a.TopicsTool(),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "reply",
-				Description: "Send a Telegram reply to the currently-attached topic. Reply text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. Use what the channel's formatting list allows (CHANNEL CAPABILITIES, or the last attach result) whenever it makes the reply easier to read; keep one-line answers plain. Attach media via the `media` array: kind=\"file\" delivers the ORIGINAL bytes (PDFs, logs); kind=\"photo\" is a COMPRESSED in-chat preview; also video/audio/voice/animation. Each item is sent as its own message after the text.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"text":     mcptools.MarkdownTextProp(),
-						"reply_to": map[string]any{"type": "integer"},
-						"media":    mcptools.ReplyMediaSchema(caps),
-						"buttons":  mcptools.ReplyButtonsSchema(),
-						"channel":  mcptools.ChannelSelectorProp(),
-					},
-					"required": []string{"text"},
-				},
-			},
-			handler: a.ForwardTool("reply"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "react",
-				Description: "Set a single-emoji reaction on a Telegram message. To react to a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"message_id": map[string]any{"type": "integer"},
-						"emoji":      map[string]any{"type": "string"},
-						"channel":    mcptools.ChannelSelectorProp(),
-					},
-					"required": []string{"message_id", "emoji"},
-				},
-			},
-			handler: a.ForwardTool("react"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "edit_message",
-				Description: "Edit a previously-sent Telegram message. The new text is MARKDOWN (**bold**): never write HTML tags such as <b>, users see them as raw text. To edit a message you sent with a `channel` override, pass the SAME `channel` — message ids are per-route.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"message_id": map[string]any{"type": "integer"},
-						"text":       mcptools.MarkdownTextProp(),
-						"channel":    mcptools.ChannelSelectorProp(),
-					},
-					"required": []string{"message_id", "text"},
-				},
-			},
-			handler: a.ForwardTool("edit_message"),
-		},
-		// NOTE: `send_typing` is intentionally NOT registered as an agent tool
-		// (P5 / spec R3). The typing indicator is relayed PROGRAMMATICALLY by
-		// the broker's per-route RouteWorker (a ticker armed on inbound delivery
-		// once the session is in Telegram mode), never by an LLM tool call. The
-		// broker dispatch still HANDLES a `send_typing` op (legacy-in-flight
-		// callers + the validate_topic piggyback) and the channel keeps its
-		// SendTyping method — only the agent-facing tool is gone.
-		{
-			tool: &mcp.Tool{
-				Name:        "poll",
-				Description: "Send a Telegram poll to the attached topic. Provide a `question` and 2+ `options`. `anonymous` (default true) and `multiple` (default false) tune the poll.",
-				InputSchema: mcptools.PollToolSchema(),
-			},
-			handler: a.ForwardTool("poll"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "ask",
-				Description: "Ask the human a question with choices and BLOCK until they answer. Provide `question` plus a non-empty `options` array; C3 shows the options as Telegram buttons and waits — the chosen option string is returned as this tool's result, so your turn proceeds deterministically with the answer in hand. Use this (NOT the host's AskUserQuestion, NOT a fire-and-forget `reply` with buttons) whenever you need the human to pick before you continue. `multi` allows several; times out after ~10 minutes (returns a timeout notice you can recover from). Note: an answer here is informational input to you — it does NOT authorize actions your harness blocks in auto-accept mode's safety review (e.g. high-severity persistence or ~/.claude self-modification); those still need a terminal confirmation, so don't retry expecting a tap to clear such a block.",
-				InputSchema: mcptools.AskToolSchema(),
-			},
-			handler: a.toolAsk,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "stop_poll",
-				Description: "Force-close a poll you sent and read its final aggregate tally (counts per option + total voters). Pass the `message_id` returned when you sent the poll. Aggregate results also arrive automatically as a <channel> event when a poll closes; stop_poll is the deterministic early read.",
-				InputSchema: mcptools.StopPollToolSchema(),
-			},
-			handler: a.ForwardTool("stop_poll"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "download_attachment",
-				Description: "Download a Telegram, board, or upload file; returns path.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"file_id": map[string]any{"type": "string"},
-					},
-					"required": []string{"file_id"},
-				},
-			},
-			handler: a.toolDownload,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "upload_link",
-				Description: mcptools.UploadLinkDescription,
-				InputSchema: mcptools.UploadLinkToolSchema(),
-			},
-			handler: a.ForwardTool("upload_link"),
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "fetch_queue",
-				Description: "Retrieve inbound Telegram messages held in the durable queue for the attached topic (messages that arrived while no session was attached, or that a live push didn't confirm). `limit` is how many oldest messages to pull (default 3; or pass the string \"all\" to drain everything). `ack` (default true) consumes them (advances the cursor); ack=false peeks without consuming. Drain all at once for bulk catch-up, or pull in small batches (default 3) to process carefully one group at a time. Returns full content (text/transcript, sender, attachments with file_id) plus how many remain.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"limit":   map[string]any{"description": "integer (default 3, max 50) or the string \"all\""},
-						"ack":     map[string]any{"type": "boolean", "default": true},
-						"channel": mcptools.ChannelSelectorProp(),
-					},
-				},
-			},
-			handler: a.toolFetchQueue,
-		},
-		{
-			tool: &mcp.Tool{
-				Name:        "retranscribe",
-				Description: "Re-run speech-to-text on a voice message by file_id (downloading the audio if not cached) and return the fresh transcript. Use this after a '[voice transcription failed]' message once the STT provider is healthy again — the audio is saved, so the user never has to resend. Optional `message_id` refreshes the stored transcript when that message is still queued.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"file_id":    map[string]any{"type": "string"},
-						"message_id": map[string]any{"type": "integer"},
-					},
-					"required": []string{"file_id"},
-				},
-			},
-			handler: a.RetranscribeTool(),
-		},
-	}
-	for _, t := range tools {
-		srv.AddTool(t.tool, t.handler)
-	}
+	tools := a.Tools(a.toolAttach)
+	tools["attach"].Description = adaptercore.AttachRouteDescription
+	delete(tools["attach"].InputSchema.(map[string]any)["properties"].(map[string]any), "policy_rejected")
+	tools["detach"].Handler = a.toolDetach
+	tools["topics"].Description = "List known Telegram topics across all groups, with claim state."
+	tools["stop_poll"].Description = "Force-close a poll you sent and read its final aggregate tally (counts per option + total voters). Pass the `message_id` returned when you sent the poll. Aggregate results also arrive automatically as a <channel> event when a poll closes; stop_poll is the deterministic early read."
+	tools["download_attachment"].Handler = a.toolDownload
+	tools["fetch_queue"].Handler = a.toolFetchQueue
+	adaptercore.ServeTools(srv, tools)
+	srv.AddTool(&mcp.Tool{
+		Name:        "ask",
+		Description: "Ask the human a question with choices and BLOCK until they answer. Provide `question` plus a non-empty `options` array; C3 shows the options as Telegram buttons and waits — the chosen option string is returned as this tool's result, so your turn proceeds deterministically with the answer in hand. Use this (NOT the host's AskUserQuestion, NOT a fire-and-forget `reply` with buttons) whenever you need the human to pick before you continue. `multi` allows several; times out after ~10 minutes (returns a timeout notice you can recover from). Note: an answer here is informational input to you — it does NOT authorize actions your harness blocks in auto-accept mode's safety review (e.g. high-severity persistence or ~/.claude self-modification); those still need a terminal confirmation, so don't retry expecting a tap to clear such a block.",
+		InputSchema: mcptools.AskToolSchema(),
+	}, a.toolAsk)
 }
 
 // toolAttach implements the `attach` tool: send AttachReq to the broker

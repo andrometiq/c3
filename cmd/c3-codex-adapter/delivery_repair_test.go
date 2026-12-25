@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/gorilla/websocket"
@@ -305,8 +306,9 @@ func TestDestructiveFetchWaitsForInflightDelivery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	done := make(chan *mcp.CallToolResult, 1)
+	fetch := adaptertest.Tool(t, a.buildMCPServer(), "fetch_queue")
 	go func() {
-		r, _ := a.toolFetchQueue(ctx, newAttachReq(t, map[string]any{"channel": "telegram", "limit": "all"}))
+		r, _ := fetch(ctx, newAttachReq(t, map[string]any{"channel": "telegram", "limit": "all"}))
 		done <- r
 	}()
 	select {

@@ -19,6 +19,11 @@ func sessionAdapter(t *testing.T) *adapter {
 	return newAdapter()
 }
 
+func TestServesTheSameWords(t *testing.T) {
+	a := sessionAdapter(t)
+	adaptertest.RunServed(t, a.buildMCPServer, &a.HelloAck, &a.dispatched)
+}
+
 func TestToolsReachBrokerAndReturnItsAnswers(t *testing.T) {
 	a := sessionAdapter(t)
 	adaptertest.RunSession(t, a.buildMCPServer(), &a.Session, a.brokerReader)
