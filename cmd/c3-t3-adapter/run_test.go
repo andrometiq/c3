@@ -336,33 +336,34 @@ func (f *fakeT3) refuses(refuse func(map[string]any) error) {
 
 // fakeBroker keeps one topic's queue and what was sent to it. It outlives the adapter's connections.
 type fakeBroker struct {
-	mu       sync.Mutex
-	conn     *ipc.Conn
-	hello    map[string]any
-	refuses  bool // the topic is no longer this thread's
-	isSlow   bool // to give it back
-	isFree   bool // the topic was released
-	attach   ipc.AttachReq
-	isTaken  bool      // attach is refused
-	isKept   bool      // an attach was followed by the thread's id, so it outlives the connection
-	own      *ipc.Conn // the adapter's, for /t3
-	answers  chan ipc.T3Answer
-	queue    []c3types.Inbound
-	covered  map[string][]int64 // the messages of each push, by its token
-	sent     []string
-	fail     string // why the next reply fails
-	fails    int    // and how many after it
-	isMute   bool   // it answers nobody
-	files    map[string]string
-	tap      string
-	taps     []string      // one per question, before tap
-	moved    *ipc.RouteRef // the topic that the thread has now, if not alpha
-	isGuests bool          // guests read the topic
-	owners   []string      // what the owner got instead
-	notice   string        // what it says of a chat as it is attached
-	cards    []string      // the ids of the cards, in order
-	isPicky  bool          // it can't show a question
-	noAcks   bool          // the adapter ends before the broker hears that T3 has a message
+	mu        sync.Mutex
+	conn      *ipc.Conn
+	hello     map[string]any
+	refuses   bool // the topic is no longer this thread's
+	isSlow    bool // to give it back
+	isFree    bool // the topic was released
+	attach    ipc.AttachReq
+	isTaken   bool      // attach is refused
+	isKept    bool      // an attach was followed by the thread's id, so it outlives the connection
+	own       *ipc.Conn // the adapter's, for /t3
+	answers   chan ipc.T3Answer
+	queue     []c3types.Inbound
+	covered   map[string][]int64 // the messages of each push, by its token
+	sent      []string
+	fail      string // why the next reply fails
+	fails     int    // and how many after it
+	isMute    bool   // it answers nobody
+	files     map[string]string
+	tap       string
+	taps      []string      // one per question, before tap
+	beforeTap func()        // what happens while a question is open
+	moved     *ipc.RouteRef // the topic that the thread has now, if not alpha
+	isGuests  bool          // guests read the topic
+	owners    []string      // what the owner got instead
+	notice    string        // what it says of a chat as it is attached
+	cards     []string      // the ids of the cards, in order
+	isPicky   bool          // it can't show a question
+	noAcks    bool          // the adapter ends before the broker hears that T3 has a message
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -486,6 +487,9 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		}
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, OK: true})
 		tap := b.tap
+		if b.beforeTap != nil {
+			b.beforeTap()
+		}
 		if len(b.taps) > 0 {
 			tap, b.taps = b.taps[0], b.taps[1:]
 		}
@@ -788,7 +792,7 @@ func TestSlashCommands(t *testing.T) {
 }
 
 func TestAnotherAgentGoesOnWithTheThread(t *testing.T) {
-	server, chat, _ := connectedChat(t)
+	server, chat, adapter := connectedChat(t)
 	server.set(func() {
 		server.providers = `{"instanceId":"claude","displayName":"Claude","enabled":true,"status":"ready","models":[{"slug":"small","name":"Small"}]},
 			{"instanceId":"agy","displayName":"Antigravity","enabled":true,"status":"ready","models":[{"slug":"g4","name":"Neon"},{"slug":"g3","name":"Argon"}]},
@@ -808,6 +812,7 @@ func TestAnotherAgentGoesOnWithTheThread(t *testing.T) {
 
 	const model, agent = "Which model for this thread? Now: Small [Small Another agent…]",
 		"Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it. [Antigravity Antigravity (agy2)]"
+	adapter.members[threadID].hasTools.Store(true) // the first agent used them; of the next one that isn't known
 	chat.set(func() { chat.taps = []string{otherAgent, "Antigravity", "Neon"} })
 	chat.push(message(3, "/model"))
 	lines := []string{model, agent, "Which model of Antigravity? [Neon Argon]", "This thread now uses Neon (Antigravity)."}
@@ -817,7 +822,7 @@ func TestAnotherAgentGoesOnWithTheThread(t *testing.T) {
 	}
 	for i, isNew := range []bool{true, false} { // T3 hasn't told of the change yet
 		chat.push(message(int64(4+i), "on"))
-		if texts := waitForTexts(t, server, 3+i); hasRules(texts[2+i]) != isNew {
+		if texts := waitForTexts(t, server, 3+i); hasRules(texts[2+i]) != isNew || strings.Contains(texts[2+i], withoutTool) != isNew {
 			t.Errorf("message %d to the new agent: %q", i+1, texts[2+i])
 		}
 	}
@@ -838,12 +843,145 @@ func TestAnotherAgentGoesOnWithTheThread(t *testing.T) {
 	settle()
 	chat.set(func() { chat.taps = []string{otherAgent, "Antigravity (agy2)", "Neon"} })
 	chat.push(message(7, "/model"))
-	lines = append(lines, model, agent, "Which model of Antigravity (agy2)? [Neon]", "T3 changes the agent only between turns. Send /model again when this one is over, or /stop first.")
+	lines = append(lines, model, agent, "Which model of Antigravity (agy2)? [Neon]", "T3 refused: Thread thread:1 has an active turn. It changes the agent only between turns, so send /model again when this one is over, or /stop first.")
 	waitForChat(t, chat, lines...)
 	server.refuses(nil)
 	chat.push(message(8, "still you"))
 	if texts := waitForTexts(t, server, 6); hasRules(texts[5]) {
 		t.Errorf("the same agent gets the rules again: %q", texts[5])
+	}
+}
+
+func inT3(mode, instance string) string {
+	return fmt.Sprintf(`thread.updated {"id":"thread:1","runtimeMode":%q,"modelSelection":{"instanceId":%q,"model":"m"}}`, mode, instance)
+}
+
+// The new agent has the rules for the chat however the switch falls together with a message.
+func TestANewAgentNeverMissesTheRules(t *testing.T) {
+	hasRules := func(text string) bool { return strings.Contains(text, "CHANNEL CAPABILITIES") }
+	// restarted has a second adapter go on where a first one ended, with its state edited.
+	restarted := func(t *testing.T, edit func(server *fakeT3, chat *fakeBroker, state *threadState)) (*fakeT3, *fakeBroker) {
+		server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+		first := startAdapter(t, server, folder)
+		chat.push(message(1, "one"))
+		waitForTexts(t, server, 1)
+		waitForEmptyQueue(t, chat)
+		first.stop()
+		store, err := openStore(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(server, chat, store.thread(threadID))
+		if err := store.save(); err != nil {
+			t.Fatal(err)
+		}
+		startAdapter(t, server, folder)
+		return server, chat
+	}
+	t.Run("C3 was older and didn't note the agent", func(t *testing.T) {
+		server, chat := restarted(t, func(server *fakeT3, _ *fakeBroker, state *threadState) {
+			state.Agent = ""
+			server.tell(inT3("auto", "other"))
+		})
+		chat.push(message(2, "two"))
+		if texts := waitForTexts(t, server, 2); !hasRules(texts[1]) {
+			t.Errorf("it gets %q", texts[1])
+		}
+	})
+	t.Run("C3 was away and unsure of its last message", func(t *testing.T) {
+		server, chat := restarted(t, func(server *fakeT3, chat *fakeBroker, state *threadState) {
+			state.Trying = &handover{ID: strings.TrimPrefix(server.last()["messageId"].(string), messagePrefix), Keys: state.Handed, Agent: state.Agent}
+			state.Handed, state.Agent, state.NeedsSheet = nil, "", true
+			chat.set(func() { chat.queue = []c3types.Inbound{message(1, "one")} })
+			server.tell(inT3("auto", "other"))
+		})
+		waitForEmptyQueue(t, chat)
+		chat.push(message(2, "two"))
+		if texts := waitForTexts(t, server, 2); !hasRules(texts[1]) {
+			t.Errorf("it gets %q", texts[1])
+		}
+	})
+	t.Run("T3 took the message for the former one", func(t *testing.T) {
+		server, chat, _ := connectedChat(t)
+		server.set(func() {
+			server.after = func(command map[string]any) error {
+				if command["type"] == "message.dispatch" && server.runs == 1 {
+					server.add(inT3("auto", "other"))
+					server.after = nil
+					return errors.New("the line broke")
+				}
+				return nil
+			}
+		})
+		chat.push(message(1, "one"))
+		waitForTexts(t, server, 1)
+		waitForEmptyQueue(t, chat)
+		chat.push(message(2, "two"))
+		if texts := waitForTexts(t, server, 2); !hasRules(texts[1]) {
+			t.Errorf("it gets %q", texts[1])
+		}
+	})
+}
+
+// T3 answers every request of these agents with yes on Auto, as with full access.
+func TestAnAgentThatAsksNothingOnAutoIsSupervised(t *testing.T) {
+	const registry = `{"instanceId":"claude","driver":"claudeAgent"},{"instanceId":"reg","driver":"acpRegistry"}`
+	for _, mode := range []string{"auto", "full-access"} {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() { server.providers = registry })
+		server.tell(inT3(mode, "reg"))
+		waitForThread(t, adapter, mode, func(thread t3.Thread) bool {
+			return thread.RuntimeMode == mode && thread.ModelSelection.InstanceID == "reg"
+		})
+		chat.push(message(1, "one"), message(2, "two"))
+		waitForEmptyQueue(t, chat)
+		waitForChat(t, chat, nowSupervisedText)
+		if kinds := server.kinds(); kinds[0] != "thread.runtime-mode.set" || slices.Contains(kinds[1:], "thread.runtime-mode.set") {
+			t.Errorf("on %s T3 took %q", mode, kinds)
+		}
+	}
+	server, chat, adapter := connectedChat(t)
+	server.set(func() { server.providers = registry })
+	for i, mode := range []string{"approval-required", "auto-accept-edits"} { // these ask, whoever the agent is
+		server.tell(inT3(mode, "reg"))
+		waitForThread(t, adapter, mode, func(thread t3.Thread) bool { return thread.RuntimeMode == mode })
+		chat.push(message(int64(i+1), "go"))
+		waitForTexts(t, server, i+1)
+	}
+	if slices.Contains(server.kinds(), "thread.runtime-mode.set") {
+		t.Errorf("T3 took %q", server.kinds())
+	}
+}
+
+func TestAQuestionAboutModelsIsVoidOnceTheAgentChanged(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	chat.set(func() { chat.taps = []string{"Large"} })
+	m := adapter.members[threadID]
+	chat.set(func() {
+		chat.beforeTap = func() {
+			server.tell(inT3("auto", "other"))
+			eventually(t, "the change is known", func() bool { return m.known().ModelSelection.InstanceID == "other" })
+		}
+	})
+	chat.push(message(1, "/model"))
+	waitForChat(t, chat, "Which model for this thread? Now: Small [Small Large]", "This thread changed its agent meanwhile, so its model stays. Send /model again.")
+	if slices.Contains(server.kinds(), "thread.model-selection.set") {
+		t.Errorf("T3 took %q", server.kinds())
+	}
+}
+
+func TestWhichAgentsAreOffered(t *testing.T) {
+	for config, want := range map[string]bool{
+		`{"enabled":true,"status":"ready"}`:                       true,
+		`{"enabled":true,"status":"error","modelsRetained":true}`: true,
+		`{"enabled":true,"status":"error"}`:                       false,
+		`{"enabled":true,"status":"warning","modelsRetained":true,"subProviders":[{"name":"a","unavailableReason":"signed out"}],"models":[{"subProvider":"a"}]}`: false,
+		`{"enabled":true,"status":"warning","subProviders":[{"name":"a","unavailableReason":"signed out"},{"name":"b"}],"models":[{"subProvider":"b"}]}`:          true,
+	} {
+		var p provider
+		if err := json.Unmarshal([]byte(config), &p); err != nil || p.isReady() != want {
+			t.Errorf("%s: %v, %v", config, p.isReady(), err)
+		}
 	}
 }
 

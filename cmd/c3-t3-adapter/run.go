@@ -52,11 +52,12 @@ type runner struct {
 
 	mu      sync.Mutex
 	members map[string]*member
-	trouble func(*member) // tells a chat what is wrong with T3 as a whole; nil: nothing
+	drivers map[string]string // the kind of each of T3's agents, by its instance
+	trouble func(*member)     // tells a chat what is wrong with T3 as a whole; nil: nothing
 }
 
 func newRunner(ctx context.Context, server server, store *store) *runner {
-	return &runner{server: server, store: store, ctx: ctx, failed: make(chan error, 1), delay: time.Second, limit: 10 * time.Second, members: map[string]*member{}}
+	return &runner{server: server, store: store, ctx: ctx, failed: make(chan error, 1), delay: time.Second, limit: 10 * time.Second, members: map[string]*member{}, drivers: map[string]string{}}
 }
 
 func (r *runner) fail(err error) {
@@ -590,8 +591,10 @@ func (m *member) hold(err error) {
 		switch {
 		case errors.Is(err, errApart), errors.Is(err, errElsewhere), errors.Is(err, errHeld): // the broker still has it
 		case m.view.thread.DeletedAt != "": // said already
-		case errors.Is(err, errFull):
+		case errors.Is(err, errFull) && m.view.thread.RuntimeMode == "full-access":
 			m.tell("held", "full access", "This thread has full access, and T3 doesn't change that while it works. Your message goes in when it is done.")
+		case errors.Is(err, errFull):
+			m.tell("held", "full access", "With this agent T3 approves everything on Auto, and doesn't change that while it works. Your message goes in when it is done.")
 		case errors.Is(err, errGone):
 			m.tell("held", "archived", archivedText)
 		case errors.Is(err, errOther):

@@ -47,9 +47,10 @@ type threadState struct {
 type handover struct {
 	ID    string
 	Keys  []string
-	IsRaw bool  // a slash command as typed, without C3's note
-	IsTap bool  // a tap on Allow, in C3's own words
-	Try   int64 // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
+	IsRaw bool   // a slash command as typed, without C3's note
+	IsTap bool   // a tap on Allow, in C3's own words
+	Agent string // whom it was written for: only that one has the rules then
+	Try   int64  // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
 }
 
 func (h handover) command() string { return fmt.Sprintf("c3:cmd:%s:%d", h.ID, h.Try) }

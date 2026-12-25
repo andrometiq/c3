@@ -72,8 +72,8 @@ type (
 		Ordinal                                         int64
 
 		ToolName, ToolNonExecutionKind string
-		Input                          json.RawMessage // a command's is a string, a tool's its arguments
-		NativeItemRef                  struct{ NativeID string }
+		Input                          json.RawMessage                   // a command's is a string, a tool's its arguments
+		NativeItemRef                  struct{ NativeID, Driver string } // Driver: which kind of agent
 
 		CompletedAt                            string
 		RequestID, RequestKind, Prompt, Reason string

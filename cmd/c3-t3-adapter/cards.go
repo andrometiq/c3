@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ const (
 	mostTries    = 30               // to send a card: some minutes
 	longestCard  = 3000             // in UTF-16 units; Telegram takes 4096, with the broker's own lines
 	blockedCards = 30 * time.Minute // how long a blocked command can be allowed
+	tellWithin   = 5                // seconds in which T3 tells all of a request; after that it gets no card
 
 	blockedText  = "Claude's own check blocked something that can't be allowed here. See T3."
 	archivedText = "This T3 thread is archived. `/t3` picks another."
@@ -33,6 +35,9 @@ const (
 	whyDenied    = "The user tapped Deny in chat"
 	whyOvertaken = "The user wrote a message in the chat instead of approving this"
 )
+
+// toolName is one that can stand in C3's own words.
+var toolName = regexp.MustCompile(`^[\w.:-]{1,80}$`)
 
 var endKnownWithin = 2 * time.Second // when T3 refuses an answer because the request is over, it says so
 
@@ -45,6 +50,7 @@ type card struct {
 	isPlain  bool // a question that buttons can't answer: a message of its own, not a card
 	isDone   bool // the chat has decided it; T3 hasn't said yet what came of that
 	isShared bool // a question that may be meant for somebody else than the chat; guests don't get it
+	isOwn    bool // an approval for one of C3's own tools, named in text: C3 gives it, and says so
 }
 
 // about is what a card decides. Two of its cards never count both.
@@ -122,6 +128,13 @@ func (m *member) showCards() {
 			return isOver
 		})
 		for _, c := range wanted {
+			if c.isOwn {
+				if m.calls[c.about()] == 0 {
+					m.calls[c.about()] = underWay
+					m.working.Go(func() { m.allowOwn(c) })
+				}
+				continue
+			}
 			isPosted := slices.ContainsFunc(m.posted, func(old card) bool { return c.id == old.id })
 			if !isPosted && !c.isDone && !c.isPlain && m.unsent[c.id] < mostTries && count[c.isQuestion()] < mostCards {
 				m.posted = append(m.posted, c)
@@ -204,7 +217,7 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 			m.tell(string(lost.feature), version, "T3 is now "+version+", and this C3 can't "+lost.what)
 		}
 	}
-	hasCard := map[string]bool{}
+	hasCard, tools := map[string]bool{}, map[string]string{}
 	var items []t3.TurnItem // a long thread has thousands of others
 	for _, item := range m.items {
 		if item.RequestID != "" || item.Type == "secret_request" || item.ToolNonExecutionKind != "" {
@@ -216,7 +229,11 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 		request := m.requests[item.RequestID]
 		isOpen := request.Status == "pending" && off[t3.Approvals] == "" && !m.isClosed(request.ID)
 		switch {
+		case item.Type == "approval_request" && isOpen && m.isOwnTool(item) && isApproval(request):
+			hasCard[request.ID] = true
+			wanted = append(wanted, card{id: m.cardID(request.ID, "own"), item: item, isOwn: true, text: strings.TrimPrefix(m.behind(item, "dynamic_tool").ToolName, t3.ToolServer+".")})
 		case item.Type == "approval_request" && isOpen:
+			tools[request.ID] = m.behind(item, "dynamic_tool").ToolName
 			if hasCard[request.ID] = m.isShellCommand(item, request) && m.fits(item.Prompt); hasCard[request.ID] {
 				id := m.cardID(request.ID, item.Prompt)
 				isDone := m.tapped[id] != "" || m.isOvertaken(item)
@@ -241,9 +258,13 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 		isMissing := request.Status == "pending" && !hasCard[id] && off[t3.Approvals] == "" && (request.Kind != "user_input" || off[t3.Questions] == "")
 		if isMissing && m.since[id].IsZero() {
 			m.since[id] = now
+			time.AfterFunc(tellWithin*m.delay, func() { wake(m.hasNews) })
 		}
-		if isMissing && now.Sub(m.since[id]) >= 10*m.delay && m.calls[id] == 0 && !m.isClosed(id) {
+		if isMissing && now.Sub(m.since[id]) >= tellWithin*m.delay && m.calls[id] == 0 && !m.isClosed(id) {
 			text := "The agent waits for an answer that can't be given here. Give it in T3"
+			if toolName.MatchString(tools[id]) { // T3 can leave out parts of what a tool is given and not say so
+				text = "The agent asks to use " + tools[id] + ". Look in T3 what for, and answer there"
+			}
 			if isApproval(request) {
 				text += ", or write here to decline it"
 			}
@@ -293,15 +314,25 @@ func shellCommand(item t3.TurnItem) (command string) {
 // isShellCommand says whether an approval is certain to be for the shell command it names, and names all of it.
 // T3 gives other tools the same kind, with no more than a title, so the command itself must be there too.
 func (m *member) isShellCommand(item t3.TurnItem, request t3.Request) bool {
-	command := shellCommand(m.commandBehind(item))
+	command := shellCommand(m.behind(item, "command_execution"))
 	return item.RequestKind == "command" && request.Kind == "command" && isApproval(request) && command != "" &&
 		(item.Prompt == command || strings.HasPrefix(item.Prompt, command+"\n")) // Codex adds where it runs
 }
 
-// commandBehind is the command that an approval is for, as the agent's own turn shows it.
-func (c *conversation) commandBehind(approval t3.TurnItem) (found t3.TurnItem) {
+// isOwnTool says whether Antigravity asks for one of C3's own tools in a mode where Claude doesn't ask for them. T3
+// says yes to its own tools by the same marks there, as C3's hook does for Antigravity outside T3.
+func (c *conversation) isOwnTool(approval t3.TurnItem) bool {
+	if approval.NativeItemRef.Driver != "antigravity" || !slices.Contains([]string{"auto", "auto-accept-edits"}, c.thread.RuntimeMode) {
+		return false
+	}
+	name, isOurs := strings.CutPrefix(c.behind(approval, "dynamic_tool").ToolName, t3.ToolServer+".")
+	return isOurs && slices.Contains(ownTools, name) && strings.TrimSuffix(approval.Prompt, "?") == "MCP Tool "+name
+}
+
+// behind is the command or tool that an approval is for, as the agent's own turn shows it.
+func (c *conversation) behind(approval t3.TurnItem, kind string) (found t3.TurnItem) {
 	for _, item := range c.items {
-		if item.Type == "command_execution" && item.RunID == approval.RunID && item.NativeItemRef.NativeID == approval.NativeItemRef.NativeID && item.NativeItemRef.NativeID != "" {
+		if item.Type == kind && item.RunID == approval.RunID && item.NativeItemRef.NativeID == approval.NativeItemRef.NativeID && item.NativeItemRef.NativeID != "" {
 			if found.ID != "" {
 				return t3.TurnItem{}
 			}
@@ -702,6 +733,15 @@ func (m *member) decide(c card) {
 	m.noteCall(c.about(), err)
 }
 
+// allowOwn says yes to one of C3's own tools, and tells the chat.
+func (m *member) allowOwn(c card) {
+	err := m.respond(m.ctx, c.about(), "own", map[string]any{"decision": "accept"})
+	if err == nil {
+		_ = m.change(func() { m.once("own:"+c.about(), "✅ OK'd for you: C3's "+c.text) })
+	}
+	m.noteCall(c.about(), err)
+}
+
 func (m *member) respond(ctx context.Context, request, mark string, answer map[string]any) error {
 	payload := map[string]any{"type": "runtime-request.respond", "commandId": "c3:cmd:" + m.cardID(request, mark), "threadId": m.id, "requestId": request}
 	maps.Copy(payload, answer)
@@ -827,7 +867,7 @@ func (m *member) overtaken() (open []t3.Request) {
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(m.requests)) {
-		if request := m.requests[id]; isApproval(request) && !m.isClosed(id) && m.tapped[m.cardID(id, approvals[id].Prompt)] == "" && m.isOvertaken(approvals[id]) {
+		if request := m.requests[id]; isApproval(request) && !m.isClosed(id) && m.tapped[m.cardID(id, approvals[id].Prompt)] == "" && !m.isOwnTool(approvals[id]) && m.isOvertaken(approvals[id]) {
 			open = append(open, request)
 		}
 	}
@@ -842,7 +882,7 @@ func (m *member) isOvertaken(approval t3.TurnItem) bool {
 	if m.overtaking == "" || isThere && message.RunID != approval.RunID {
 		return false
 	}
-	begun := cmp.Or(m.commandBehind(approval).Ordinal, approval.Ordinal)
+	begun := cmp.Or(m.behind(approval, "command_execution").Ordinal, m.behind(approval, "dynamic_tool").Ordinal, approval.Ordinal)
 	for _, item := range m.items {
 		if item.Type == "user_message" && item.MessageID == m.overtaking {
 			return begun < item.Ordinal

@@ -205,7 +205,7 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 		m.locked(func() {
 			send.Try = m.Refused
 			if m.Trying != nil && len(m.Trying.Keys) == len(keys) && allOf(keys, func(key string) bool { return slices.Contains(m.Trying.Keys, key) }) {
-				send.ID, send.Try = m.Trying.ID, m.Trying.Try
+				send.ID, send.Try, send.Agent = m.Trying.ID, m.Trying.Try, m.Trying.Agent
 			}
 		})
 		var err error
@@ -243,7 +243,7 @@ func (c *conversation) markHanded(keys []string) {
 func (c *conversation) landed(send handover) {
 	c.markHanded(send.Keys)
 	if !send.IsRaw {
-		c.NeedsSheet, c.Agent = false, c.thread.ModelSelection.InstanceID
+		c.NeedsSheet, c.Agent = false, send.Agent
 	}
 	c.IsFresh, c.isChanged = false, true
 	c.settled(send)
@@ -323,16 +323,32 @@ type provider struct {
 	InstanceID, Driver, DisplayName, Status, Availability string
 	Enabled, Installed, ModelsRetained                    bool
 	Auth                                                  struct{ Status string }
-	Models                                                []struct {
-		Slug, Name string
-		IsLegacy   bool
-	}
+	Models                                                []model
+	SubProviders                                          []struct{ Name, UnavailableReason string } // of an agent with models of several makers
+}
+
+type model struct {
+	Slug, Name, SubProvider string
+	IsLegacy                bool
 }
 
 // isReady says whether T3's own window offers it. (T3 also keeps the models of one whose last check only failed.)
 func (p provider) isReady() bool {
-	return p.Enabled && p.Availability != "unavailable" && (p.Status == "ready" || p.ModelsRetained ||
-		p.Status == "warning" && p.Installed && p.Auth.Status == "authenticated")
+	isWarned := p.Status == "warning"
+	switch {
+	case !p.Enabled || p.Availability == "unavailable":
+		return false
+	case p.Status == "ready":
+		return true
+	case p.SubProviders != nil:
+		for _, sub := range p.SubProviders {
+			if isWarned && sub.UnavailableReason == "" && slices.ContainsFunc(p.Models, func(model model) bool { return model.SubProvider == sub.Name }) {
+				return true
+			}
+		}
+		return false
+	}
+	return p.ModelsRetained || isWarned && p.Installed && p.Auth.Status == "authenticated"
 }
 
 const (
@@ -416,6 +432,10 @@ func (m *member) chooseModel(ctx context.Context) {
 		}
 		done = name + " (" + agent + ")"
 	}
+	if m.known().ModelSelection.InstanceID != now.InstanceID { // the question was open for a while
+		m.change(func() { m.say("This thread changed its agent meanwhile, so its model stays. Send /model again.") })
+		return
+	}
 	target := t3.Model{InstanceID: chosen.InstanceID, Model: slugs[name]}
 	m.useModel(ctx, target, done)
 }
@@ -426,8 +446,8 @@ func (m *member) useModel(ctx context.Context, target t3.Model, name string) {
 	var refused *t3.CallError
 	m.change(func() {
 		switch {
-		case errors.As(err, &refused) && isAtWork(m.runs[m.currentRun()]):
-			m.say("T3 changes the agent only between turns. Send /model again when this one is over, or /stop first.")
+		case errors.As(err, &refused) && target.InstanceID != m.view.thread.ModelSelection.InstanceID && isAtWork(m.runs[m.currentRun()]):
+			m.say("T3 refused: " + refused.Reason + " It changes the agent only between turns, so send /model again when this one is over, or /stop first.")
 		case refused != nil:
 			m.say("T3 refused the model: " + refused.Reason)
 		case err != nil:
@@ -454,10 +474,14 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	var isFresh, needsSheet, hasQuestion bool
 	var notice string
 	m.locked(func() {
-		if agent := m.view.thread.ModelSelection.InstanceID; m.Agent != "" && agent != "" && m.Agent != agent {
-			m.NeedsSheet, m.Agent, m.isChanged = true, "", true // the new one knows nothing of this chat
-			m.hasTools.Store(false)
+		agent := m.view.thread.ModelSelection.InstanceID
+		if agent != "" && m.Agent != agent { // it knows nothing of this chat, or that isn't known
+			if m.Agent != "" {
+				m.hasTools.Store(false)
+			}
+			m.NeedsSheet, m.Agent, m.isChanged = true, "", true
 		}
+		send.Agent = cmp.Or(send.Agent, agent)
 		isFresh, needsSheet, hasQuestion, notice = m.IsFresh, m.NeedsSheet, m.hasQuestion(), m.Notice
 	})
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {
@@ -466,7 +490,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	if _, off := m.server.Offers(); off[t3.Delivery] != "" {
 		return errOther
 	}
-	if err := m.askBeforeActing(ctx, thread); err != nil {
+	if _, err := m.askBeforeActing(ctx, thread); err != nil {
 		return err
 	}
 	if err := m.resume(ctx, messages); err != nil {
@@ -627,25 +651,60 @@ func (m *member) known() (thread t3.Thread) {
 	return thread
 }
 
-const nowAutoText = "This thread had full access. C3 set it to Auto, so risky steps are asked first; how much it asks depends on the agent."
+const (
+	nowAutoText       = "This thread had full access. C3 set it to Auto, so risky steps are asked first; how much it asks depends on the agent."
+	nowSupervisedText = "With this agent T3 approves everything on Auto, as with full access. C3 set the thread to Supervised, so it asks first."
+)
 
-// askBeforeActing takes full access from a thread that a chat steers. T3 may refuse while the agent works.
-func (m *member) askBeforeActing(ctx context.Context, thread t3.Thread) error {
-	if thread.RuntimeMode != "full-access" {
-		return nil
+// driver is the kind of one of T3's agents. It stays the same for an instance.
+func (r *runner) driver(ctx context.Context, instance string) (string, error) {
+	r.mu.Lock()
+	kind, isKnown := r.drivers[instance]
+	r.mu.Unlock()
+	if isKnown {
+		return kind, nil
 	}
-	err := m.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.runtime-mode.set", "commandId": "c3:cmd:" + rand.Text(),
-		"threadId": m.id, "runtimeMode": "auto"}, nil)
+	var config struct{ Providers []provider }
+	if err := r.server.Call(ctx, "server.getConfig", map[string]any{}, &config); err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range config.Providers {
+		r.drivers[p.InstanceID] = p.Driver
+	}
+	return r.drivers[instance], nil
+}
+
+// askBeforeActing sees to it that the agent of a thread that a chat steers asks before risky steps, and returns what
+// it told the chat of that. T3 may refuse while the agent works.
+func (m *member) askBeforeActing(ctx context.Context, thread t3.Thread) (said string, err error) {
+	if thread.RuntimeMode != "full-access" && thread.RuntimeMode != "auto" {
+		return "", nil
+	}
+	kind, err := m.driver(ctx, thread.ModelSelection.InstanceID)
+	if err != nil {
+		return "", err
+	}
+	mode, said := "auto", nowAutoText
+	if kind == "acpRegistry" { // for these T3 answers every request itself with yes, on Auto too
+		mode, said = "approval-required", nowSupervisedText
+	}
+	if thread.RuntimeMode == mode {
+		return "", nil
+	}
+	err = m.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.runtime-mode.set", "commandId": "c3:cmd:" + rand.Text(),
+		"threadId": m.id, "runtimeMode": mode}, nil)
 	var refused *t3.CallError
 	if errors.As(err, &refused) {
-		return errFull
+		return "", errFull
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	return m.change(func() {
-		m.view.thread.RuntimeMode = "auto" // T3's own word on it can come after the next message
-		m.say(nowAutoText)
+	return said, m.change(func() {
+		m.view.thread.RuntimeMode = mode // T3's own word on it can come after the next message
+		m.say(said)
 	})
 }
 

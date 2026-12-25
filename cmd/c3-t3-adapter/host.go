@@ -138,14 +138,11 @@ func (s served) Replying() func() error {
 
 func (s served) Attached(ctx context.Context, _ ipc.AttachedMsg) string {
 	thread := s.m.known()
-	err := s.m.askBeforeActing(ctx, thread)
-	switch {
-	case thread.RuntimeMode != "full-access":
-		return ""
-	case err != nil:
-		return "This thread has full access, and T3 doesn't change that while it works. C3 sets it to Auto before the first message from the chat goes in."
+	said, err := s.m.askBeforeActing(ctx, thread)
+	if err != nil && thread.RuntimeMode == "full-access" {
+		return "This thread has full access, and T3 doesn't change that while it works. C3 takes it away before the first message from the chat goes in."
 	}
-	return nowAutoText
+	return said
 }
 
 func (s served) Detached() { s.m.giveUp() }

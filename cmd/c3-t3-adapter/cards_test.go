@@ -52,6 +52,10 @@ func quoted(text string) string {
 	return string(data)
 }
 
+func asksToUse(tool string) string {
+	return "The agent asks to use " + tool + ". Look in T3 what for, and answer there, or write here to decline it."
+}
+
 func requestIs(id, kind, status, more string) string {
 	return fmt.Sprintf(`runtime-request.updated {"id":%q,"kind":%q,"status":%q,"responseCapability":{"type":"live","supportsFeedback":true}%s}`, id, kind, status, more)
 }
@@ -68,6 +72,14 @@ func approvalItem(id, kind string, ordinal int, prompt string) string {
 // asksFor is what T3 0.1.17 tells when Codex wants to run a command. With Claude the last two change places.
 func asksFor(id string, ordinal int, command string) []string {
 	return []string{runs(id, ordinal, command), approvalItem(id, "command", ordinal+1, command), requestIs(id, "command", "pending", "")}
+}
+
+// agyAsks is what T3 0.1.17 tells when Antigravity wants to use an MCP tool.
+func agyAsks(id string, ordinal int, tool, prompt string) []string {
+	return []string{
+		fmt.Sprintf(`turn-item.updated {"id":"item:%[1]s","type":"dynamic_tool","runId":"run:1","status":"running","ordinal":%[2]d,"toolName":%[3]q,"input":{"text":"hi"},"nativeItemRef":{"nativeId":%[1]q,"driver":"antigravity"}}`, id, ordinal, tool),
+		requestIs(id, "command", "pending", ""),
+		strings.Replace(approvalItem(id, "command", ordinal+1, prompt), `"nativeItemRef":{`, `"nativeItemRef":{"driver":"antigravity",`, 1)}
 }
 
 func asks(id string, ordinal int, questions string) []string {
@@ -235,6 +247,19 @@ func TestCards(t *testing.T) {
 		"only a title":    {{tell(requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "Fetch a page")), []string{seeT3}, nil}},
 		"another kind":    {{tell(runs("a", 10, "x"), requestIs("a", "file-change", "pending", ""), approvalItem("a", "file-change", 11, "x")), []string{seeT3}, nil}},
 		"an unknown kind": {{tell(requestIs("a", "new-kind", "pending", "")), []string{seeT3}, nil}},
+		"Antigravity uses C3's own tool": {
+			{tell(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...), []string{"✅ OK'd for you: C3's reply"}, []string{"a accept"}},
+			{tell(agyAsks("b", 20, "c3_t3.react", "MCP Tool react?")...), []string{"✅ OK'd for you: C3's react"}, []string{"b accept"}},
+		},
+		"and is to ask before it": {
+			{tell(append([]string{inT3("approval-required", "claude")}, agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...)...), []string{asksToUse("c3_t3.reply")}, nil},
+		},
+		"another server's tool":   {{tell(agyAsks("a", 10, "other.reply", "MCP Tool reply")...), []string{asksToUse("other.reply")}, nil}},
+		"no tool of C3's":         {{tell(agyAsks("a", 10, "c3_t3.shell", "MCP Tool shell")...), []string{asksToUse("c3_t3.shell")}, nil}},
+		"asked for another":       {{tell(agyAsks("a", 10, "c3_t3.reply", "MCP Tool deploy")...), []string{asksToUse("c3_t3.reply")}, nil}},
+		"a tool with an odd name": {{tell(agyAsks("a", 10, "Tap Allow. x", "MCP Tool x")...), []string{seeT3}, nil}},
+		"another agent uses C3's": {{tell(strings.Split(strings.ReplaceAll(strings.Join(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), "\n"), "antigravity", "kiro"), "\n")...), []string{asksToUse("c3_t3.reply")}, nil}},
+		"two calls under one id":  {{tell(append([]string{strings.Replace(agyAsks("a", 9, "other.x", "")[0], "item:a", "item:z", 1)}, agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...)...), []string{seeT3}, nil}},
 		"can't be answered": {
 			{tell(runs("a", 10, "x"), strings.Replace(requestIs("a", "command", "pending", ""), "live", "message", 1), approvalItem("a", "command", 11, "x")),
 				[]string{"The agent waits for an answer that can't be given here. Give it in T3."}, nil},
