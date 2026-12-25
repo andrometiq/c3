@@ -567,7 +567,7 @@ func (b *Broker) showT3Card(card *t3Card, view func(id string) (string, [][]c3ty
 	b.t3.made++
 	card.number, b.t3.cards[id] = b.t3.made, card
 	b.t3.cardsMu.Unlock()
-	card.messageID, err = ch.SendReply(c3types.ReplyArgs{Channel: chat.Channel, ChatID: chat.ChatID, TopicID: topicPointer(chat), Text: text, Markup: c3types.MarkupNone, Buttons: buttons})
+	card.messageID, err = sendPrompt(ch, c3types.ReplyArgs{Channel: chat.Channel, ChatID: chat.ChatID, TopicID: topicPointer(chat), Text: text, Markup: c3types.MarkupNone, Buttons: buttons})
 	b.t3.cardsMu.Lock()
 	defer b.t3.cardsMu.Unlock()
 	if err != nil {

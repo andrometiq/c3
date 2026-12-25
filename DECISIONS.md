@@ -3,6 +3,35 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D053: Allow is offered where the whole request can be shown
+
+**Date:** 2026-12-25
+
+**Decision:** in T3 Code the chat gets Allow where C3 can show the whole of what
+will run: for shell commands by T3's own record, as in D051, and for the rest of
+Claude Code's tools by Claude's own hooks, tied to T3's request by the call's
+id. T3's request stays the one door through which an answer goes. The hooks only
+report: they never answer, and no report means no Allow. A card shows every
+field of the call, or a text file does and the card is a reply to it. A yes is
+for that one call; there is no "always".
+
+**Why:** T3 leaves out what it doesn't need for its own window: of a file change
+it keeps the name, of a long input the beginning. Claude's `PreToolUse` hook
+knows the call's id, and its `PermissionRequest` hook the input as it will run,
+so C3 pairs the two by what the call is given. If another hook changes the call
+in between, there is no pair, and nobody can say which call it was: no report
+counts then for any open call of the same session, agent, folder and tool. A
+shell command that isn't the one in T3's request gets no Allow either. If two
+equal calls are open, the reports can't tell them apart, so both wait until as
+many have come as there are calls. Two reports that say different things about
+one call count for nothing. The reports hold the contents of files, so they stay
+in memory and out of the log, and an update of C3 forgets them; what is open
+then is answered in T3. This is no wall against a program of the same user, any
+more than D051 is: such a program could answer T3 itself. Three limits stay. A
+hook of the user's that gives one call the exact input of another can't be seen
+by comparing. A link in a path can change after the card was written. And the
+list of characters that pass for others holds the common ones only.
+
 ## D052: A thread keeps full access only on the owner's tap
 
 **Date:** 2026-12-25

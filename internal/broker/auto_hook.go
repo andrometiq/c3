@@ -280,7 +280,7 @@ func (b *Broker) sendAutoPermissionNotice(route RouteKey, toolName string) {
 	if isBoardRoute(route) {
 		text = boardPermissionNotice
 	}
-	if _, err := ch.SendReply(c3types.ReplyArgs{
+	if _, err := sendPrompt(ch, c3types.ReplyArgs{
 		Channel: route.Channel,
 		ChatID:  route.ChatID,
 		TopicID: routeTopicID(route),

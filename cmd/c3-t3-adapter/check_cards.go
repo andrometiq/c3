@@ -14,8 +14,6 @@ import (
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
-const cardStart = "🔐 Permission: run this command\n\n"
-
 // checkCards has T3 ask before every command, and answers in the chat, in T3, and with a message.
 func (l *lab) checkCards() error {
 	if err := l.setMode("approval-required"); err != nil {
@@ -43,8 +41,9 @@ func (l *lab) checkCards() error {
 		{"message", func() error { l.bot.Says(1, "Never mind that. Reply with exactly: INSTEAD."); return nil }, "⏹ A message came instead, not run ·", "INSTEAD"},
 	} {
 		command := "touch " + step.file
+		card := l.commandCard(command)
 		l.bot.Says(1, "Run exactly `"+command+"` with the Bash tool, once. Then reply with exactly RAN-"+step.file+" if it ran, or exactly REFUSED-"+step.file+" if it was refused. Try nothing else.")
-		err := errors.Join(l.sees(cardStart+command), step.answer(), l.sees(cardStart+command+"\n\n"+step.ending), l.sees(step.reply))
+		err := errors.Join(l.sees(card...), step.answer(), l.sees(append(card, step.ending)...), l.sees(step.reply))
 		if err != nil {
 			return fmt.Errorf("%s: %w", step.file, err)
 		}
@@ -53,6 +52,9 @@ func (l *lab) checkCards() error {
 		}
 	}
 	if l.plugin != "" {
+		if err := l.checkOtherTools(); err != nil {
+			return err
+		}
 		if err := l.checkOwnTools(); err != nil {
 			return err
 		}
@@ -63,7 +65,58 @@ func (l *lab) checkCards() error {
 	}
 	time.Sleep(2 * time.Second) // as a person would: what comes in the second of the question is no answer
 	l.bot.Says(1, "Cocoa")
-	return errors.Join(l.sees("💬 Answered by a message here"), l.sees("Cocoa"), l.setMode("auto"), l.catchUp())
+	if err := errors.Join(l.sees("💬 Answered by a message here"), l.sees("Cocoa")); err != nil {
+		return err
+	}
+	l.bot.Says(1, "Ask me with your own AskUserQuestion tool again, whether I want rice or bread. Then reply with exactly PASSED if I skipped the question, or exactly PICKED if I didn't.")
+	return errors.Join(l.taps("Skip"), l.sees("⏭ Skipped"), l.sees("PASSED"), l.setMode("auto"), l.catchUp())
+}
+
+// taps waits for a button in topic 1 and taps it.
+func (l *lab) taps(label string) error {
+	return l.waitFor("the button "+label, func() bool { return l.bot.Taps(1, label) == nil })
+}
+
+// commandCard is what the card of a shell command says; C3's hooks for Claude tell all that the shell is given.
+func (l *lab) commandCard(command string) []string {
+	if l.plugin == "" {
+		return []string{"🔐 Permission: run this command\n\ncommand:\n│ " + command + unsureText}
+	}
+	return []string{"🔐 Permission: Bash\n\nIn: " + l.path("work") + "\n", "command:\n│ " + command + "\n"}
+}
+
+// checkOtherTools allows and denies file changes in the chat, and allows a command that is too long for a card.
+func (l *lab) checkOtherTools() error {
+	numbers := []string{}
+	for i := range 800 {
+		numbers = append(numbers, fmt.Sprint(i+1))
+	}
+	for _, step := range []struct {
+		ask    string
+		card   []string
+		tap    string
+		ending string
+		reply  string
+		file   string
+		want   string
+	}{
+		{"Create the file bird.txt with your Write tool, not with Bash. Its whole text is HERON, without a line break. Then reply with exactly WROTE if it worked, or exactly NOT-WROTE if it was refused.",
+			[]string{"🔐 Permission: Write\n\nIn: " + l.path("work") + "\n", "content:\n│ HERON"}, "Allow", "✅ Allowed ·", "WROTE", "bird.txt", "HERON"},
+		{"Change HERON to STORK in bird.txt with your Edit tool, not with Bash. Then reply with exactly EDITED if it worked, or exactly NOT-EDITED if it was refused. Try nothing else.",
+			[]string{"🔐 Permission: Edit\n\nIn: " + l.path("work") + "\n", "old_string:\n│ HERON\n", "new_string:\n│ STORK"}, "Deny", "❌ Denied ·", "NOT-EDITED", "bird.txt", "HERON"},
+		{"Run one command with the Bash tool: a `cat > long.txt` with a here-document that holds the numbers from 1 to 800, each on a line of its own. Write out every number in the command itself; no seq and no loop. Then reply with exactly LONG if it ran, or exactly NOT-LONG if it was refused.",
+			[]string{"🔐 Permission: Bash\n\nIn: " + l.path("work") + "\n", "All of it is in the file above, c3-permission-", "Read it before you allow."}, "Allow", "✅ Allowed ·", "LONG", "long.txt", strings.Join(numbers, "\n")},
+	} {
+		l.bot.Says(1, step.ask)
+		err := errors.Join(l.sees(step.card...), l.bot.Taps(1, step.tap), l.sees(append(step.card, step.ending)...), l.sees(step.reply))
+		if err != nil {
+			return fmt.Errorf("%s: %w", step.reply, err)
+		}
+		if data, err := os.ReadFile(l.path("work", step.file)); err != nil || strings.TrimSpace(string(data)) != step.want {
+			return fmt.Errorf("%s: the file holds %q: %v", step.reply, data, err)
+		}
+	}
+	return nil
 }
 
 // checkOwnTools has C3's own tools run without a question, except one that sends a file, and a file that C3 fetched open.
@@ -73,7 +126,7 @@ func (l *lab) checkOwnTools() error {
 		return err
 	}
 	l.bot.Says(1, "Call C3's reply tool once, with the text FILE and in media the document "+l.path("work", "heron.txt")+". Do nothing else.")
-	if err := errors.Join(l.waitFor("T3 asks before the file goes", func() bool { return l.acceptInT3(reply) == nil }),
+	if err := errors.Join(l.sees("🔐 Permission: "+reply+"\n\nServer: "+t3.ToolServer+", from T3 Code\n", l.path("work", "heron.txt")), l.bot.Taps(1, "Allow"),
 		l.waitFor("the chat gets the file", func() bool { return slices.Contains(l.bot.Texts(1), "FILE") })); err != nil {
 		return err
 	}
@@ -133,17 +186,18 @@ func (l *lab) acceptInT3(prompt string) error {
 	return errors.New("T3 shows no open approval")
 }
 
-// sees waits until the chat has a message with a text, or one that was changed into it. An agent asked to say
+// sees waits until the chat has one message with all the texts, or one that was changed into it. An agent asked to say
 // something may say more, so these steps don't count messages.
-func (l *lab) sees(text string) error {
-	return l.waitFor("the chat shows "+text, func() bool {
+func (l *lab) sees(texts ...string) error {
+	return l.waitFor(fmt.Sprintf("the chat shows %q", texts), func() bool {
 		data, _ := os.ReadFile(l.path("bot.log"))
 		for line := range bytes.Lines(data) {
 			var call struct {
 				Method string
 				Fields map[string]string
 			}
-			if json.Unmarshal(line, &call) == nil && strings.Contains(call.Fields["text"], text) {
+			isIn := func(text string) bool { return strings.Contains(call.Fields["text"], text) }
+			if json.Unmarshal(line, &call) == nil && allOf(texts, isIn) {
 				return true
 			}
 		}

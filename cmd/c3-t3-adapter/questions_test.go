@@ -378,19 +378,23 @@ func TestABlockedCommandToldInWordsStaysSo(t *testing.T) {
 	waitForChat(t, chat, blockedText)
 }
 
-// T3 refused what the former chat decided, and still waits. The next chat hears that too.
-func TestTheNextChatHearsOfWhatT3Refused(t *testing.T) {
+// T3 refused what the former chat decided, and still waits. The next chat decides anew: the old card said "not run".
+func TestTheNextChatDecidesWhatT3Refused(t *testing.T) {
 	server, chat, adapter := chatting(t)
 	server.tell(asksFor("a", 10, "git push")...)
 	eventually(t, "the card", func() bool { return len(chat.received()) == 1 })
 	server.before(func(bool) error { return &t3.CallError{Reason: "no"} })
 	chat.tapOn(1, "allow")
-	isTold := func(times int) func() bool {
-		return func() bool { return strings.Count(strings.Join(chat.received(), "\n"), "Give it in T3.") == times }
+	count := func(text string, times int) func() bool {
+		return func() bool { return strings.Count(strings.Join(chat.received(), "\n"), text) == times }
 	}
-	eventually(t, "it is told", isTold(1))
+	eventually(t, "it is told", count("Give it in T3.", 1))
 	moveTo(t, chat, adapter)
-	eventually(t, "the next chat is told", isTold(2))
+	eventually(t, "the next chat has the card", count("run this command: git push", 2))
+	settle()
+	if got := server.answers(); len(got) != 0 {
+		t.Errorf("T3 got the former chat's word again: %q", got)
+	}
 }
 
 // The old topic can't take the card, for example since it was deleted. The owner connects the thread to another one.

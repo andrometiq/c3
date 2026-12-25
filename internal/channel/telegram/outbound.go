@@ -498,7 +498,7 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 
 func (c *Channel) editMessageOnce(ctx context.Context, args c3types.EditArgs) (*c3types.EditResult, error) {
 	// What SendReply would send as a rich message stays one when it is edited.
-	if capability.FitsRich(c.Capabilities(), c3types.Outbound{Text: args.Text, Markup: args.Markup}) {
+	if capability.FitsRich(c.Capabilities(), c3types.Outbound{Text: args.Text, Markup: args.Markup, DisableLinkPreview: args.DisableLinkPreview}) {
 		err := c.editRich(ctx, args)
 		if err == nil {
 			return &c3types.EditResult{MessageID: args.MessageID}, nil
@@ -522,6 +522,9 @@ func (c *Channel) editMessageOnce(ctx context.Context, args c3types.EditArgs) (*
 		ChatId:      args.ChatID,
 		MessageId:   args.MessageID,
 		RequestOpts: c.requestOptsFor("editMessageText"),
+	}
+	if args.DisableLinkPreview {
+		opts.LinkPreviewOptions = &gotgbot.LinkPreviewOptions{IsDisabled: true}
 	}
 	if convertMd {
 		text = mdToTelegramHTML(text)

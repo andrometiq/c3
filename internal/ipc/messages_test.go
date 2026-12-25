@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -110,13 +111,14 @@ func TestErrorMsg_Roundtrip(t *testing.T) {
 }
 
 func TestPermissionMessages_Roundtrip(t *testing.T) {
-	request := PermissionReq{Op: OpPermissionRequest, RequestID: "abcde", ToolName: "Bash", Preview: "make test"}
+	request := PermissionReq{Op: OpPermissionRequest, RequestID: "abcde", ToolName: "Bash", Preview: "make test",
+		Input: json.RawMessage(`{"command":"make test"}`), Folder: "/work", MCPServer: &MCPServer{Name: "a", Source: "project"}}
 	requestRaw, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var requestOut PermissionReq
-	if err := json.Unmarshal(requestRaw, &requestOut); err != nil || requestOut != request {
+	if err := json.Unmarshal(requestRaw, &requestOut); err != nil || !reflect.DeepEqual(requestOut, request) {
 		t.Fatalf("permission request round-trip: got %+v err=%v", requestOut, err)
 	}
 

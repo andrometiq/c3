@@ -121,7 +121,7 @@ func withKeys(t *testing.T, speech string) secretHome {
 
 // An approval would show the whole call. One that waits is told in words by its adapter; the others get a notice.
 func TestAnApprovalDoesNotShowC3sKeys(t *testing.T) {
-	for name, waits := range map[string]string{"the host waits for it": `,"waits":true`, "a direct one": ""} {
+	for name, waits := range map[string]string{"the host waits for it": `,"waits":true`, "a direct one": "", "a direct one with its input": `,"input":{},"folder":"/tmp/` + madeUpToken + `"`} {
 		t.Run(name, func(t *testing.T) {
 			b, fc, stub, frames := waitingSession(t)
 			withKeys(t, "")
@@ -130,11 +130,11 @@ func TestAnApprovalDoesNotShowC3sKeys(t *testing.T) {
 			for _, sent := range fc.sendRepliesSnapshot() {
 				texts = append(texts, sent.Text)
 			}
-			if waits != "" {
+			if name == "the host waits for it" {
 				if raw := string(restartFrame(t, frames)); !strings.Contains(raw, `"behavior":"refused"`) || len(texts) != 0 {
 					t.Errorf("the adapter hears %s, the chat reads %q", raw, texts)
 				}
-			} else if len(texts) != 1 || strings.Contains(texts[0], "example.com") || !strings.Contains(texts[0], "own keys") {
+			} else if len(texts) != 1 || strings.Contains(texts[0], "example.com") || strings.Contains(texts[0], madeUpToken) || !strings.Contains(texts[0], "own keys") {
 				t.Errorf("the chat reads %q", texts)
 			}
 			if b.Perms.has("req") {

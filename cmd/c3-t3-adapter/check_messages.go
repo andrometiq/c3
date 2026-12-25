@@ -136,7 +136,7 @@ func (l *lab) checkKeep() error {
 		return command
 	}
 	command := run("asked")
-	if err := errors.Join(l.expect(5, nowAutoText), l.expect(5, cardStart+command), l.bot.Taps(5, keepButton), l.expect(5, keptText), mode(5, "auto")); err != nil {
+	if err := errors.Join(l.expect(5, nowAutoText), l.expect(5, l.commandCard(command)[0]), l.bot.Taps(5, keepButton), l.expect(5, keptText), mode(5, "auto")); err != nil {
 		return err
 	}
 	if _, err := os.Stat(l.path("asked")); err == nil {

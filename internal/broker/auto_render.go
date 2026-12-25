@@ -103,20 +103,20 @@ func renderAutoCard(fields autoCardFields) (autoCard, error) {
 	for _, field := range append(metadata, inputFields...) {
 		file.WriteString("\n" + field.label + "\n")
 		for _, line := range strings.Split(field.value, "\n") {
-			writeWrappedLine(&file, line)
+			writeWrappedLine(&file, autoValueLinePrefix, line, autoWrapRunes)
 		}
 	}
 	return autoCard{text: card, overflow: []byte(file.String())}, nil
 }
 
-// writeWrappedLine writes one value line of an overflow file, wrapped every
-// autoWrapRunes runes so nothing sits far off to the right in a viewer that
-// doesn't wrap. It never breaks inside a ⟦…⟧ escape.
-func writeWrappedLine(file *strings.Builder, line string) {
-	file.WriteString(autoValueLinePrefix)
+// writeWrappedLine writes one value line behind prefix. In an overflow file it
+// is wrapped every width runes, so nothing sits far off to the right in a viewer
+// that doesn't wrap. It never breaks inside a ⟦…⟧ escape.
+func writeWrappedLine(file *strings.Builder, prefix, line string, width int) {
+	file.WriteString(prefix)
 	count, isInEscape := 0, false
 	for _, r := range line {
-		if count >= autoWrapRunes && !isInEscape {
+		if count >= width && !isInEscape {
 			file.WriteString("\n" + autoWrapLinePrefix)
 			count = 0
 		}
@@ -132,41 +132,63 @@ func writeWrappedLine(file *strings.Builder, line string) {
 	file.WriteString("\n")
 }
 
-// autoInputFields lists tool_input's top-level fields in their original order,
-// labelled tool_input["<key>"]. A string shows as its text in double quotes; any
-// other value as compact JSON, which never starts with a quote, so the string
-// "false" and the boolean false can't look alike. A non-object input is one
-// field, "tool_input". Invalid JSON is refused up front: the token walk below
-// does not check the closing brace on every Go version (Go 1.25 reads "{" as
-// an empty object).
-func autoInputFields(raw json.RawMessage) ([]autoField, error) {
+// inputField is one of a tool input's top-level fields, as it came.
+type inputField struct {
+	key   string
+	value json.RawMessage
+}
+
+// inputFields lists a tool input's top-level fields in their original order. A
+// non-object input isn't one: isObject is false. Invalid JSON is refused up
+// front: the token walk below does not check the closing brace on every Go
+// version (Go 1.25 reads "{" as an empty object).
+func inputFields(raw json.RawMessage) (fields []inputField, isObject bool, err error) {
 	if !json.Valid(raw) {
-		return nil, errors.New("tool_input is not valid JSON")
+		return nil, false, errors.New("tool_input is not valid JSON")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, false, nil
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, true, err
+		}
+		field := inputField{}
+		field.key, _ = token.(string)
+		if err := decoder.Decode(&field.value); err != nil {
+			return nil, true, err
+		}
+		fields = append(fields, field)
+	}
+	return fields, true, nil
+}
+
+// autoInputFields are inputFields as an auto-mode card shows them, labelled
+// tool_input["<key>"]. A string shows as its text in double quotes; any other
+// value as compact JSON, which never starts with a quote, so the string "false"
+// and the boolean false can't look alike. A non-object input is one field,
+// "tool_input".
+func autoInputFields(raw json.RawMessage) ([]autoField, error) {
+	inputs, isObject, err := inputFields(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !isObject {
 		value, err := autoFieldValue(raw)
 		return []autoField{{"tool_input", value}}, err
 	}
 	var fields []autoField
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		key, _ := token.(string)
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
+	for _, input := range inputs {
 		// The key sits inside tool_input["…"], and any annotation goes after the
 		// closing bracket, so no literal key can render as an annotated label:
 		// a bare label always ends in "], an annotated one never does.
-		label := "tool_input[" + quoted(key, false) + "]"
-		if key == "description" || key == "toolSummary" {
+		label := "tool_input[" + quoted(input.key, false) + "]"
+		if input.key == "description" || input.key == "toolSummary" {
 			label += " (the model's own words)"
 		}
-		text, err := autoFieldValue(value)
+		text, err := autoFieldValue(input.value)
 		if err != nil {
 			return nil, err
 		}

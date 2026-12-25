@@ -588,6 +588,9 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		if ask.OwnerOnly {
 			b.sent[len(b.sent)-1] += forTheOwner
 		}
+		if ask.Waits && ask.AllowSkip {
+			b.sent[len(b.sent)-1] += " or Skip"
+		}
 		if ask.Waits {
 			b.cards = append(b.cards, ask.AskID)
 			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, OK: !b.isPicky})

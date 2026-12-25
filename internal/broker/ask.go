@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -600,6 +601,14 @@ func (b *Broker) deliverAskResult(route RouteKey, recipient *Stub, askID string,
 	return true
 }
 
+// sendPrompt sends an approval card, or a notice that one waits elsewhere. Neither it nor an edit of such a card shows a
+// preview of a link: Telegram would open the link of a call before anybody allowed the call, and put that page's words on
+// the card. A question is the agent's own message and keeps its previews and tables.
+func sendPrompt(ch channel.Channel, args c3types.ReplyArgs) (int64, error) {
+	args.DisableLinkPreview = true
+	return ch.SendReply(args)
+}
+
 // editKeyboardMessage edits a route's message text + inline keyboard via the
 // channel. A non-nil EMPTY buttons slice clears the keyboard (see EditMessage); a
 // non-empty slice re-renders it. found=false (err set) means the channel could not
@@ -623,6 +632,8 @@ func (b *Broker) editKeyboardMessage(route RouteKey, messageID int64, text strin
 		Text:      text,
 		Markup:    markup,
 		Buttons:   buttons,
+
+		DisableLinkPreview: markup != "", // only a question leaves the markup to the channel
 	})
 	return true, err
 }

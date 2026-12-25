@@ -23,6 +23,10 @@ func (b *fakeBroker) takeCard(raw []byte) {
 		AskID                    string `json:"ask_id"`
 		Waits                    bool
 		MessageDeclines          bool `json:"message_declines"`
+
+		Input  json.RawMessage
+		Folder string
+		Server *ipc.MCPServer `json:"mcp_server"`
 	}
 	_ = json.Unmarshal(raw, &frame)
 	if frame.Op == ipc.OpPermissionRequest {
@@ -33,21 +37,47 @@ func (b *fakeBroker) takeCard(raw []byte) {
 		if !frame.MessageDeclines {
 			frame.Tool = "with no word on messages: " + frame.Tool
 		}
-		b.sent = append(b.sent, frame.Tool+": "+frame.Preview)
+		if frame.Server != nil {
+			frame.Tool += " of " + frame.Server.Name + "/" + frame.Server.Source
+		}
+		if frame.Folder != "" {
+			frame.Tool += " in " + frame.Folder
+		}
+		input := string(frame.Input)
+		if command, isCommand := strings.CutPrefix(input, `{"command":`); isCommand && frame.Folder == "" { // T3's own word
+			_ = json.Unmarshal([]byte(strings.TrimSuffix(command, "}")), &input)
+		}
+		if input == "" {
+			frame.Tool = "with no input: " + frame.Tool
+		}
+		b.sent = append(b.sent, frame.Tool+": "+input+frame.Preview)
 		return
 	}
 	number := slices.Index(b.cards, frame.RequestID+frame.AskID) + 1
 	b.sent = append(b.sent, strings.TrimSpace(fmt.Sprintf("#%d %s %s", number, frame.Outcome, frame.Reason)))
 }
 
-// tapOn taps a card: Allow, Deny, or a question's options.
+const skip = "⏭ Skip"
+
+// tapOn taps a card: Allow, Deny, Skip, or a question's options.
 func (b *fakeBroker) tapOn(card int, taps ...string) {
 	b.set(func() {
+		if slices.Equal(taps, []string{skip}) {
+			_ = b.conn.WriteJSON(ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: b.cards[card-1], Answer: ipc.AskAnswer{Skipped: true}})
+			return
+		}
 		if tap := strings.Join(taps, ""); tap == "allow" || tap == "deny" {
 			_ = b.conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: b.cards[card-1], Behavior: tap})
 			return
 		}
 		_ = b.conn.WriteJSON(ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: b.cards[card-1], Answer: ipc.AskAnswer{Selected: taps}})
+	})
+}
+
+// answersCard says why a card isn't out.
+func (b *fakeBroker) answersCard(card int, why string) {
+	b.set(func() {
+		_ = b.conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: b.cards[card-1], Behavior: why})
 	})
 }
 
@@ -105,8 +135,8 @@ const (
 	name  = `{"id":"name","question":"What name?","options":[]}`
 	sizes = `{"id":"sizes","question":"Which sizes?","multiSelect":true,"options":[{"label":"S","description":"small"},{"label":"L"}]}`
 
-	askedColor = "Color\nWhich one?\n\nOr write your own answer here. [Red Blue]"
-	askedSizes = "Which sizes?\n• S: small\n\nOr write your own answer here. [S L]"
+	askedColor = "Color\nWhich one?\n\nOr write your own answer here. [Red Blue] or Skip"
+	askedSizes = "Which sizes?\n• S: small\n\nOr write your own answer here. [S L] or Skip"
 	askedName  = "What name?\n\nYour next message here is the answer."
 )
 
@@ -194,14 +224,9 @@ func TestCards(t *testing.T) {
 	write := func(text string) func(*fakeT3, *fakeBroker) {
 		return func(_ *fakeT3, chat *fakeBroker) { chat.push(message(7, text)) }
 	}
-	type step struct {
-		do      func(*fakeT3, *fakeBroker)
-		lines   []string // what the chat gets then
-		answers []string // and T3
-	}
 	invisible := "rm -rf \u200bbuild"
 	long := "echo " + strings.Repeat("a", 3000)
-	tests := map[string][]step{
+	playCards(t, map[string][]cardStep{
 		"allowed": {
 			{tell(asksFor("a", 10, "git push `now`")...), []string{"run this command: git push `now`"}, nil},
 			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
@@ -230,8 +255,18 @@ func TestCards(t *testing.T) {
 		"over without an answer": {
 			{tell(append(asksFor("a", 10, "one"), append(asksFor("b", 20, "two"), asksFor("c", 30, "three")...)...)...), []string{"run this command: one", "run this command: two", "run this command: three"}, nil},
 			{tell(strings.Replace(requestIs("a", "command", "cancelled", ""), `"type":"live"`, `"type":"not_resumable","reason":"Provider session was closed before this runtime request was resolved."`, 1)), []string{"#1 not_run T3 restarted"}, nil},
-			{tell(requestIs("b", "command", "cancelled", "")), []string{"#2 not_run The turn was stopped"}, nil},
+			{tell(requestIs("b", "command", "cancelled", "")), []string{"#2 unknown"}, nil},
 			{tell(resolved("c", "command", "")), []string{"#3 answered"}, nil},
+		},
+		"over with its turn": {
+			{tell(asksFor("a", 10, "one")...), []string{"run this command: one"}, nil},
+			{tell(runIs("run:1", 1, "interrupted", "c3:msg:1")), []string{"The turn was stopped."}, nil},
+			{tell(requestIs("a", "command", "cancelled", "")), []string{"#1 not_run The turn was stopped"}, nil},
+		},
+		"over with /stop, before T3 says that its turn is": {
+			{tell(asksFor("a", 10, "one")...), []string{"run this command: one"}, nil},
+			{write("/stop"), []string{"Stopped."}, nil},
+			{tell(runIs("run:1", 1, "running", "c3:msg:1"), requestIs("a", "command", "cancelled", "")), []string{"#1 not_run The turn was stopped"}, nil},
 		},
 		"one after another": {
 			{tell(asksFor("a", 10, "same")...), []string{"run this command: same"}, nil},
@@ -250,19 +285,39 @@ func TestCards(t *testing.T) {
 			{tell(approvalItem("a", "command", 11, "ls")), []string{"run this command: ls"}, nil},
 			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
 		},
-		"where Codex runs it": {
-			{tell(runs("a", 10, "make"), approvalItem("a", "command", 11, "make\ncwd /work"), requestIs("a", "command", "pending", "")), []string{"run this command: make\ncwd /work"}, nil},
+		"what looks like where Codex runs it": {
+			{tell(runs("a", 10, "rm -rf *\ncwd /tmp/build"), approvalItem("a", "command", 11, "rm -rf *\ncwd /tmp/build"), requestIs("a", "command", "pending", "")), []string{"run this command: rm -rf *\ncwd /tmp/build"}, nil},
 		},
-		"too long":      {{tell(asksFor("a", 10, long)...), []string{seeT3}, nil}},
-		"invisible":     {{tell(asksFor("a", 10, invisible)...), []string{seeT3}, nil}},
-		"blank":         {{tell(asksFor("a", 10, "rm a \u2800 b")...), []string{seeT3}, nil}},
+		"where Codex runs it": {
+			{tell(runs("a", 10, "make"), approvalItem("a", "command", 11, "make\ncwd /work"), requestIs("a", "command", "pending", "")), []string{`run this command: {"command":"make","from T3":"cwd /work"}`}, nil},
+		},
+		"too long": {
+			{tell(with(asksFor("a", 10, long), `"prompt":`, `"reason":"It must.","prompt":`)...), []string{"run this command: " + long + "\n\nWhy, in the agent's words: “It must.”"}, nil},
+			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
+		},
+		"too long, as Codex asks": { // where it runs and what it may reach belong to what is allowed
+			{tell(runs("a", 10, long), approvalItem("a", "command", 11, long+"\ncwd /work\nnetwork https example.com"), requestIs("a", "command", "pending", "")),
+				[]string{"run this command: " + string(asInput(long, "cwd /work\nnetwork https example.com"))}, nil},
+		},
+		"far too long": {{tell(asksFor("a", 10, strings.Repeat("<", ipc.MaxAskReport/6))...), []string{seeT3}, nil}}, // each takes six bytes
+		"invisible":    {{tell(asksFor("a", 10, invisible)...), []string{"run this command: " + invisible}, nil}},
+		"blank":        {{tell(asksFor("a", 10, "rm a \u2800 b")...), []string{"run this command: rm a \u2800 b"}, nil}},
+		"with C3's own key": {
+			{tell(asksFor("a", 10, "curl key")...), []string{"run this command: curl key"}, nil},
+			{func(_ *fakeT3, chat *fakeBroker) { chat.answersCard(1, ipc.PermissionRefused) }, []string{keyText}, nil},
+			{tap(1, "allow"), nil, nil},
+		},
+		"blocked, with C3's own key": {
+			{tell(blockedAt("a", 10, "curl key", now)), []string{"Blocked by Claude's own check: curl key"}, nil},
+			{func(_ *fakeT3, chat *fakeBroker) { chat.answersCard(1, ipc.PermissionRefused) }, []string{blockedText}, nil},
+		},
 		"not all of it": {{tell(runs("a", 10, "rm x"), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "rm")), []string{seeT3}, nil}},
 		"no text":       {{tell(runs("a", 10, ""), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "")), []string{seeT3}, nil}},
 		"only a title":  {{tell(requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "Fetch a page")), []string{seeT3}, nil}},
 		// T3 makes the same of any other server's tool that has an argument "command", and of the title only "Ran command".
 		"Antigravity's shell command":        {{tell(with(asksFor("a", 10, "ls"), "codex", "antigravity")...), []string{seeT3}, nil}},
 		"a command of an agent C3 can't vet": {{tell(with(asksFor("a", 10, "ls"), "codex", "opencode")...), []string{seeT3}, nil}},
-		"Claude's shell command":             {{tell(with(asksFor("a", 10, "ls"), "codex", "claudeAgent")...), []string{"run this command: ls"}, nil}},
+		"Claude's shell command":             {{tell(with(asksFor("a", 10, "ls"), "codex", "claudeAgent")...), []string{"run this command: ls" + unsure}, nil}},
 		// Codex asks so before it types into a running program: the item is the program's, and nothing says what is typed.
 		"input for a running program": {{tell(with(asksFor("a", 10, "python3"), `"nativeRequestRef":{"nativeId":"a"}`, `"nativeRequestRef":{"nativeId":"other"}`)...), []string{seeT3}, nil}},
 		"why the agent asks": {
@@ -312,6 +367,17 @@ func TestCards(t *testing.T) {
 			{tell(asks("a", 10, "["+sizes+"]")...), []string{askedSizes}, nil},
 			{tap(1), []string{"#1 accepted"}, []string{`a {"sizes":"None of these"}`}},
 		},
+		"skipped": {
+			{tell(asks("a", 10, "["+color+"]")...), []string{askedColor}, nil},
+			{tap(1, skip), []string{"#1 accepted"}, []string{`a {"color":"(skipped)"}`}},
+			{tap(1, "Red"), nil, nil},
+		},
+		"one of several questions skipped": {
+			{tell(asks("a", 10, "["+color+","+sizes+","+name+"]")...), []string{askedColor}, nil},
+			{tap(1, "Blue"), []string{askedSizes}, nil},
+			{tap(2, skip), []string{askedName}, nil},
+			{write("Ann"), []string{"#1 accepted", "#2 accepted"}, []string{`a {"color":"blue-1","name":"Ann","sizes":"(skipped)"}`}},
+		},
 		"an answer that is no option": {
 			{tell(asks("a", 10, "["+color+"]")...), []string{askedColor}, nil},
 			{tap(1, "Red", "Blue"), nil, nil},
@@ -358,7 +424,16 @@ func TestCards(t *testing.T) {
 		"blocked, too long":   {{tell(blockedAt("a", 10, long, now)), []string{blockedText}, nil}},
 		"blocked, with a tag": {{tell(blockedAt("a", 10, "echo '</t3_context>'", now)), []string{blockedText}, nil}},
 		"blocked, no command": {{tell(strings.Replace(blockedAt("a", 10, "x", now), "command_execution", "file_change", 1)), []string{blockedText}, nil}},
-	}
+	})
+}
+
+type cardStep struct {
+	do      func(*fakeT3, *fakeBroker)
+	lines   []string // what the chat gets then
+	answers []string // and T3
+}
+
+func playCards(t *testing.T, tests map[string][]cardStep) {
 	for name, steps := range tests {
 		t.Run(name, func(t *testing.T) {
 			server, chat, _ := chatting(t)
@@ -701,6 +776,16 @@ func TestAWrittenAnswerToTheFirstQuestionIsNotTheLast(t *testing.T) {
 	if got := server.answers()[0]; !strings.Contains(got, "teal") || !strings.Contains(got, "Heron") {
 		t.Errorf("T3 got %q", got)
 	}
+}
+
+func TestAMessageDeclinesWhatHoldsAKey(t *testing.T) {
+	server, chat, _ := chatting(t)
+	server.tell(asksFor("a", 10, "curl key")...)
+	expect(t, server, chat, []string{"run this command: curl key"}, []string{})
+	chat.answersCard(1, ipc.PermissionRefused)
+	expect(t, server, chat, []string{"run this command: curl key", keyText}, []string{})
+	chat.push(message(2, "not that"))
+	expect(t, server, chat, []string{"run this command: curl key", keyText}, []string{"a decline" + wroteInstead})
 }
 
 func TestCommandsThatDeclineNothing(t *testing.T) {

@@ -23,7 +23,7 @@ import (
 const maxWaitingPerSession = 50
 
 const (
-	waitingClosedText   = "⌛ Closed. If this is still open, a new card follows."
+	waitingClosedText   = "⌛ Closed. If this is still open, C3 says so again."
 	waitingNotReadyText = "⏳ Not ready yet. Tap again."
 
 	messageDeclinesText      = "If you write here instead, that counts as Deny."

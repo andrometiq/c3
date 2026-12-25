@@ -63,6 +63,8 @@ type Broker struct {
 	// only: a restart drops them all.
 	auto autoRegistry
 
+	permFiles permFiles // of cards that aren't out yet (perm_input.go)
+
 	// Perms is the registry of in-flight permission relays (Claude Code tool-use
 	// prompts surfaced as Allow/Deny keyboards). Fire-and-forget: registered before
 	// the keyboard is sent and resolved on the route worker goroutine when the

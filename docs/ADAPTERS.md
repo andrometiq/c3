@@ -509,6 +509,15 @@ The Claude adapter observes complete `tool_result` records appended after the pe
 
 A `permission_request` is closed after 30 minutes and an `ask` after 11. For a host that waits as long as it takes, send `"waits":true` in `permission_request` or `ask_register`. Such a prompt has no time limit and stays open while your connection is down. It is closed when your session leaves the chat (detached, taken over, process gone), and by a restart of C3, which does not wait for it. If the card of such a `permission_request` can't be sent, you get a `permission_verdict` whose `behavior` is `"unsent"`: send the request again after a while. `"refused"` means that the call holds one of C3's own keys: don't send it again, tell your user where to answer. With `"message_declines":true` the open card says that a message in the chat counts as Deny; declining it is up to you. An `ask_register` with `"not_for_guests":true` is refused in a chat with guests, and `ask_registered` then says `"is_guest_chat":true`. One refused for its `only_route` gets that back. The same argument in a `reply`, `poll` or `edit_message` has the call refused there.
 
+A `permission_request` that waits can bring the whole input of the call, and the broker then writes the card itself:
+
+```json
+{"op":"permission_request","request_id":"<id>","waits":true,"tool_name":"mcp__notes__save","preview":"<the reason, if there is one>",
+ "input":{"file_path":"/work/x","content":"…"},"folder":"/work","mcp_server":{"name":"notes","source":"project"}}
+```
+
+It shows every field of `input` by its name, writes out characters that can't be seen or that pass for others, and says in which `folder` the call runs and whose tool it is (`mcp_server`, both optional). If a path in `file_path`, `notebook_path`, `path`, `paths`, `source` or `destination` goes through a link, it says where that leads, or that it can't tell. What is too long for a card goes out as a text file, and the card is a reply to it. The file goes out once, also when you send the request again because its card failed. Keep the frame under 1 MB. In a chat without buttons the notice names only the tool and the folder. If a request that waits holds one of C3's own keys, no card comes, and the `permission_verdict` says `"refused"`: don't send it again; tell the user where to answer.
+
 A session can have 50 approvals and 50 questions waiting. One more question is answered with an error. One more approval gets no card, and since `permission_request` has no reply **your adapter must count**: hold it back until one of the 50 is settled.
 
 A tap settles nothing. The verdict or answer is pushed to you as usual and the card says “Sent”; when your connection is down the card keeps its buttons and the tapper is told that nothing was sent. **You report how every waiting prompt ended**, tapped or not:

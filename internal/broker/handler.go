@@ -1022,7 +1022,7 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 		log.Printf("perm DROP id=%s tool=%s: no route claimed", req.RequestID, req.ToolName)
 		return
 	}
-	if refuseKeys(req.ToolName, req.Preview, stub.CWD) != nil {
+	if refuseKeys(stub.CWD) != nil || refusePermKeys(req) != nil {
 		b.refuseKeyPermission(conn, routes, req)
 		return
 	}
@@ -1051,8 +1051,12 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 		return
 	}
 	*route = chat
+	lead := ""
 	if about != "" {
-		req.Preview = about + " · " + stub.CLI + " in " + stub.CWD + "\n\n" + req.Preview
+		lead = about + " · " + stub.CLI + " in " + stub.CWD + "\n\n"
+	}
+	if len(req.Input) == 0 {
+		req.Preview = lead + req.Preview
 	}
 	for _, candidate := range routes {
 		if candidate == held || isBoardRoute(candidate) {
@@ -1061,6 +1065,30 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 		candidateChannel, err := b.Channel(candidate.Channel)
 		if err == nil && !candidateChannel.Capabilities().InlineKeyboards {
 			b.sendPermissionNotice(candidate, req)
+		}
+	}
+
+	tail := ""
+	if req.MessageDeclines && *route == held {
+		tail += "\n\n" + messageDeclinesText
+	} else if req.MessageDeclines { // the card is in another chat than the session's
+		tail += "\n\n" + messageThereDeclinesText
+	}
+	// Fresh-install hardening (2026-06-30 live bug): with NO DM-paired operator
+	// the resolvePerm sender-gate refuses EVERY tap, so a bare Allow/Deny
+	// keyboard would be a trap. Say so on the prompt itself; the keyboard still
+	// renders because pairing and then re-tapping works (the pending perm lives
+	// permExpiryTTL).
+	if len(b.Mappings().AllowlistOrEmpty().Users) == 0 {
+		tail += "\n\n" + permNoOperatorHint
+	}
+	var file []byte
+	if len(req.Input) > 0 {
+		var err error
+		if file, err = writePermInput(&req, lead, tail); err != nil {
+			log.Printf("perm DROP id=%s: %v", req.RequestID, err)
+			answerPermRequest(conn, req, ipc.PermissionUnsent)
+			return
 		}
 	}
 
@@ -1094,25 +1122,11 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 		t := route.TopicID
 		topicID = &t
 	}
-	text := permPromptText(req.ToolName, req.Preview)
-	if req.MessageDeclines && *route == held {
-		text += "\n\n" + messageDeclinesText
-	} else if req.MessageDeclines { // the card is in another chat than the session's
-		text += "\n\n" + messageThereDeclinesText
-	}
-	// Fresh-install hardening (2026-06-30 live bug): with NO DM-paired operator
-	// the resolvePerm sender-gate refuses EVERY tap, so a bare Allow/Deny
-	// keyboard would be a trap. Say so on the prompt itself; the keyboard still
-	// renders because pairing and then re-tapping works (the pending perm lives
-	// permExpiryTTL).
-	if len(b.Mappings().AllowlistOrEmpty().Users) == 0 {
-		text += "\n\n" + permNoOperatorHint
-	}
-	msgID, err := ch.SendReply(c3types.ReplyArgs{
+	card := c3types.ReplyArgs{
 		Channel: route.Channel,
 		ChatID:  route.ChatID,
 		TopicID: topicID,
-		Text:    text,
+		Text:    permPromptText(req.ToolName, req.Preview) + tail,
 		// MarkupNone is load-bearing, not cosmetic. The body carries req.Preview —
 		// the literal command the agent wants to run — and the zero Markup value
 		// means MARKDOWN: the renderer turns *x* and _x_ into italics (eating the
@@ -1124,14 +1138,19 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 		// verbatim. (v0.1.0 release audit, 2026-07-25.)
 		Markup:  c3types.MarkupNone,
 		Buttons: permKeyboard(req.RequestID),
-	})
+	}
+	var msgID int64
+	var err error
+	if file == nil {
+		msgID, err = sendPrompt(ch, card)
+	} else {
+		msgID, err = b.sendPermWithFile(ch, card, req.RequestID, file)
+	}
 	if err != nil {
 		// Send failed — drop the pending so a never-shown keyboard can't be resolved.
 		b.Perms.deletePending(p)
 		log.Printf("perm DROP id=%s: send failed: %v", req.RequestID, err)
-		if req.Waits && conn != nil { // its host waits as long as it takes, so the adapter asks again
-			_ = conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: req.RequestID, Behavior: ipc.PermissionUnsent})
-		}
+		answerPermRequest(conn, req, ipc.PermissionUnsent)
 		return
 	}
 	if p.cancelled.Load() {
@@ -1157,16 +1176,23 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 func (b *Broker) refuseKeyPermission(conn *ipc.Conn, routes []RouteKey, req ipc.PermissionReq) {
 	log.Printf("perm DROP id=%s: the call holds one of C3's own keys", req.RequestID)
 	if req.Waits {
-		if conn != nil {
-			_ = conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: req.RequestID, Behavior: ipc.PermissionRefused})
-		}
+		answerPermRequest(conn, req, ipc.PermissionRefused)
 		return
 	}
+	req.Input = nil // the notice says no more than this
 	req.ToolName, req.Preview = "one call", "it holds one of C3's own keys, so it isn't shown here"
 	for _, route := range permissionNoticeRoutes(routes) {
 		if chat, _, ok := b.promptChat(route); ok {
 			b.sendPermissionNotice(chat, req)
 		}
+	}
+}
+
+// answerPermRequest tells the adapter of a prompt that waits why no card came: its host waits as long as it takes, so the
+// adapter asks again, or says it in words.
+func answerPermRequest(conn *ipc.Conn, req ipc.PermissionReq, why string) {
+	if req.Waits && conn != nil {
+		_ = conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: req.RequestID, Behavior: why})
 	}
 }
 
@@ -1182,10 +1208,16 @@ func (b *Broker) sendPermissionNotice(route RouteKey, req ipc.PermissionReq) {
 		topicID = &topic
 	}
 	text := fmt.Sprintf("⏸ Permission needed at the laptop: %s — %s", req.ToolName, req.Preview)
+	if len(req.Input) > 0 { // a chat that can't have the card doesn't get what is in the call either
+		text = "⏸ Permission needed at the laptop: " + req.ToolName
+		if req.Folder != "" {
+			text += " in " + req.Folder
+		}
+	}
 	if isBoardRoute(route) {
 		text = boardPermissionNotice
 	}
-	if _, err := ch.SendReply(c3types.ReplyArgs{
+	if _, err := sendPrompt(ch, c3types.ReplyArgs{
 		Channel: route.Channel, ChatID: route.ChatID, TopicID: topicID,
 		Text: text, Markup: c3types.MarkupNone, Notice: c3types.NoticePermission,
 	}); err != nil {

@@ -54,7 +54,7 @@ func report(thread string, call ipc.AutoCallContext, input string) []byte {
 	return raw
 }
 
-// firstOf gives the broker reports one after the other, and returns what the thread's adapter gets first.
+// firstOf gives the broker reports one after the other, and returns the first that the thread's adapter gets for a call.
 func (h t3Hooks) firstOf(reports ...[]byte) (got ipc.AskReportedMsg) {
 	h.t.Helper()
 	go func() {
@@ -62,6 +62,16 @@ func (h t3Hooks) firstOf(reports ...[]byte) (got ipc.AskReportedMsg) {
 			h.b.handleAskReport("claude", raw)
 		}
 	}()
+	for len(got.ToolUseIDs) == 0 { // one that only says what was changed
+		if got = h.next(); len(got.ToolInput) > 0 && string(got.ToolInput) != "null" && len(got.ToolUseIDs) == 0 {
+			h.t.Fatal("an input for nobody")
+		}
+	}
+	return got
+}
+
+func (h t3Hooks) next() (got ipc.AskReportedMsg) {
+	h.t.Helper()
 	if err := ipc.DecodeStrict(readOp(h.t, h.thread, ipc.OpAskReported), &got); err != nil {
 		h.t.Fatal(err)
 	}
@@ -145,8 +155,8 @@ func TestT3ReportsNeedTheSameCall(t *testing.T) {
 		h.b.handleAskReport("agy", report("one", writeCall(), input)) // says hello as another CLI
 		h.b.handleAskReport("claude", report("one", writeCall(), `{}`))
 	}()
-	if got := string(readOp(t, h.thread, ipc.OpAskReported)); strings.Contains(got, "toolu_1") {
-		t.Errorf("another hello's report was passed on: %s", got)
+	if got := h.next(); slices.Contains(got.ToolUseIDs, "toolu_1") {
+		t.Errorf("another hello's report was passed on: %+v", got)
 	}
 	if got := len(h.b.t3.calls.byThread); got != 1 {
 		t.Errorf("the calls of %d threads are kept, want those of the connected one", got)
@@ -172,27 +182,57 @@ func TestT3ReportsOfEqualCallsNameAll(t *testing.T) {
 	}
 }
 
+// Another hook makes Y of X and Z of Y, so what is said of the first call names the second one.
+func TestAReportThatFitsNoCallPutsTheOthersInDoubt(t *testing.T) {
+	h := newT3Hooks(t)
+	other := writeCall()
+	other.AgentID = "a"
+	h.before("one", writeCall(), "was Y", `{"a":"Y"}`)
+	h.before("one", writeCall(), "was X", `{"a":"X"}`)
+	h.before("one", other, "another agent's", `{"a":"X"}`)
+	go func() {
+		for _, input := range []string{`{"a":"SECRET-Z"}`, `{"a":"Y"}`} {
+			h.b.handleAskReport("claude", report("one", writeCall(), input))
+		}
+	}()
+	inDoubt := []string{"was Y", "was X"}
+	if got := h.next(); len(got.ToolUseIDs) != 0 || !slices.Equal(got.Changed, inDoubt) || strings.Contains(string(got.ToolInput), "SECRET") {
+		t.Errorf("the adapter gets %+v", got)
+	}
+	if got := h.next(); !slices.Equal(got.ToolUseIDs, []string{"was Y"}) || !slices.Equal(got.Changed, inDoubt) {
+		t.Errorf("then %+v", got)
+	}
+	h.before("one", writeCall(), "later", `{"a":"X"}`)
+	if got := h.firstOf(report("one", writeCall(), `{"a":"X"}`)); !slices.Equal(got.ToolUseIDs, []string{"was X", "later"}) || !slices.Equal(got.Changed, inDoubt) {
+		t.Errorf("for one that began later %+v", got)
+	}
+}
+
 func TestT3CallsAreForgotten(t *testing.T) {
 	var calls t3Calls
 	now := time.Now()
 	key := func(i int) autoKey { return autoKey{inputHash: fmt.Sprint(i)} }
-	if got := calls.ids("one", key(0), now); got != nil {
+	named := func(thread string, key autoKey, now time.Time) []string {
+		ids, _ := calls.ids(thread, key, now)
+		return ids
+	}
+	if got := named("one", key(0), now); got != nil {
 		t.Errorf("without a call: %v", got)
 	}
-	calls.add("two", t3Call{key(0), "of two", now})
+	calls.add("two", t3Call{key: key(0), id: "of two", at: now})
 	for i := range mostT3Calls + 1 {
-		calls.add("one", t3Call{key(i), fmt.Sprint(i), now.Add(time.Minute)})
+		calls.add("one", t3Call{key: key(i), id: fmt.Sprint(i), at: now.Add(time.Minute)})
 	}
-	if first, second := calls.ids("one", key(0), now), calls.ids("one", key(1), now); first != nil || len(second) != 1 {
+	if first, second := named("one", key(0), now), named("one", key(1), now); first != nil || len(second) != 1 {
 		t.Errorf("of one more than the most, it knows the first: %v, and the second: %v", first, second)
 	}
-	if got := calls.ids("two", key(0), now.Add(t3CallsLast-1)); len(got) != 1 {
+	if got := named("two", key(0), now.Add(t3CallsLast-1)); len(got) != 1 {
 		t.Errorf("a thread lost its call to another one's: %v", got)
 	}
-	if got := calls.ids("two", key(0), now.Add(t3CallsLast)); got != nil {
+	if got := named("two", key(0), now.Add(t3CallsLast)); got != nil {
 		t.Errorf("an old call is still known: %v", got)
 	}
-	calls.add("three", t3Call{key(0), "of three", now.Add(time.Hour)})
+	calls.add("three", t3Call{key: key(0), id: "of three", at: now.Add(time.Hour)})
 	if len(calls.byThread) != 1 {
 		t.Errorf("%d threads are kept, want 1", len(calls.byThread))
 	}

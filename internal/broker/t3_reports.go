@@ -30,6 +30,8 @@ type t3Call struct {
 	key autoKey
 	id  string // Claude Code's
 	at  time.Time
+
+	isChanged bool // maybe, by another hook
 }
 
 func (c *t3Calls) add(thread string, call t3Call) {
@@ -64,17 +66,27 @@ func (c *t3Calls) forgetOld(thread string, now time.Time) {
 	c.byThread[thread] = left
 }
 
-// ids are those of the calls with this key. Two at once can be the same.
-func (c *t3Calls) ids(thread string, key autoKey, now time.Time) (ids []string) {
+// ids are those of the calls with this key. Two at once can be the same. With none, another hook changed the input of a
+// call, and it can be any of those that are the same in all else: these are changed from then on.
+func (c *t3Calls) ids(thread string, key autoKey, now time.Time) (ids, changed []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.forgetOld(thread, now)
-	for _, call := range c.byThread[thread] {
+	calls := c.byThread[thread]
+	for _, call := range calls {
 		if call.key == key && !slices.Contains(ids, call.id) {
 			ids = append(ids, call.id)
 		}
 	}
-	return ids
+	for i, call := range calls {
+		if call.key.AutoCallContext != key.AutoCallContext {
+			continue
+		}
+		if calls[i].isChanged = call.isChanged || len(ids) == 0; calls[i].isChanged {
+			changed = append(changed, call.id)
+		}
+	}
+	return ids, changed
 }
 
 // noteT3Call remembers a call of a thread that is connected.
@@ -105,10 +117,13 @@ func (b *Broker) handleAskReport(helloCLI string, raw []byte) {
 		drop("its input is not strict JSON")
 		return
 	}
-	ids := b.t3.calls.ids(req.T3Thread, autoKey{AutoCallContext: req.AutoCallContext, inputHash: inputHash}, time.Now())
+	ids, changed := b.t3.calls.ids(req.T3Thread, autoKey{AutoCallContext: req.AutoCallContext, inputHash: inputHash}, time.Now())
 	if len(ids) == 0 {
 		drop("no such call")
-		return
+		if len(changed) == 0 {
+			return
+		}
+		req.ToolInput, req.MCPServer = nil, nil
 	}
 	var conn *ipc.Conn
 	if stub := b.sessionAdapter(t3Threads, req.T3Thread); stub != nil {
@@ -120,7 +135,7 @@ func (b *Broker) handleAskReport(helloCLI string, raw []byte) {
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, reportWithin) // a hanging adapter loses its connection
 	defer cancel()
-	if err := conn.WriteJSONContext(ctx, ipc.AskReportedMsg{Op: ipc.OpAskReported, ToolUseIDs: ids, ToolName: req.ToolName, CWD: req.CWD, ToolInput: req.ToolInput, MCPServer: req.MCPServer}); err != nil {
+	if err := conn.WriteJSONContext(ctx, ipc.AskReportedMsg{Op: ipc.OpAskReported, ToolUseIDs: ids, Changed: changed, ToolName: req.ToolName, CWD: req.CWD, ToolInput: req.ToolInput, MCPServer: req.MCPServer}); err != nil {
 		drop(err.Error())
 	}
 }

@@ -210,7 +210,7 @@ func TestWaitingPrompts_DoNotHoldUpARestart(t *testing.T) {
 		t.Fatalf("%d cards were edited, want 2", len(edits))
 	}
 	for _, edit := range edits {
-		if !strings.Contains(edit.Text, "a new card follows") || strings.Contains(edit.Text, "laptop") {
+		if !strings.Contains(edit.Text, "C3 says so again") || strings.Contains(edit.Text, "laptop") {
 			t.Errorf("the card says %q", edit.Text)
 		}
 	}
@@ -426,7 +426,7 @@ func TestWaitingApproval_AskedAgainAfterItsVerdictWasLost(t *testing.T) {
 	tapWaitingPerm(b, "perm:allow:req")
 	restartFrame(t, frames)
 	postWaitingPerm(t, b, stub)
-	if card := lastCardEdit(t, fc); !strings.Contains(card.Text, "Sent: Allow") || !strings.Contains(card.Text, "a new card follows") {
+	if card := lastCardEdit(t, fc); !strings.Contains(card.Text, "Sent: Allow") || !strings.Contains(card.Text, "C3 says so again") {
 		t.Fatalf("the old card says %q", card.Text)
 	}
 	noneSaysAllowed(t, fc)
@@ -597,7 +597,7 @@ func TestWaitingApproval_AskedAgainWhileItsFirstCardIsOnItsWay(t *testing.T) {
 	if p := b.Perms.m["req"]; p == nil || p.messageID != 72 || p.owner.PID != os.Getpid() {
 		t.Fatalf("the open approval is %+v, want the new process's in message 72", p)
 	}
-	if edits := fc.editCallsSnapshot(); len(edits) != 1 || edits[0].MessageID != 71 || !strings.Contains(edits[0].Text, "a new card follows") || len(edits[0].Buttons) != 0 {
+	if edits := fc.editCallsSnapshot(); len(edits) != 1 || edits[0].MessageID != 71 || !strings.Contains(edits[0].Text, "C3 says so again") || len(edits[0].Buttons) != 0 {
 		t.Fatalf("the edits are %+v, want the old card closed", edits)
 	}
 }
@@ -724,7 +724,7 @@ func TestWaitingQuestion_AskedAgainAfterItsAnswerWasLost(t *testing.T) {
 	tapWaitingAsk(b, "ask:ask:0")
 	restartFrame(t, frames)
 	postWaitingAsk(t, b, stub, frames, "")
-	if card := lastCardEdit(t, fc); !strings.Contains(card.Text, "Sent: A") || !strings.Contains(card.Text, "a new card follows") || len(card.Buttons) != 0 {
+	if card := lastCardEdit(t, fc); !strings.Contains(card.Text, "Sent: A") || !strings.Contains(card.Text, "C3 says so again") || len(card.Buttons) != 0 {
 		t.Fatalf("the old card says %q", card.Text)
 	}
 	tapWaitingAsk(b, "ask:ask:1")

@@ -239,7 +239,7 @@ func (b *Broker) postOwnerCard(about, text, asker string, allow func() string) e
 			return errAskedAlready
 		}
 	}
-	messageID, err := ch.SendReply(c3types.ReplyArgs{
+	messageID, err := sendPrompt(ch, c3types.ReplyArgs{
 		Channel: chat.Channel, ChatID: chat.ChatID, Text: text, Markup: c3types.MarkupNone,
 		Buttons: [][]c3types.Button{{{Text: "Allow", Data: ownerCardPrefix + "allow:" + id}}, {{Text: "No", Data: ownerCardPrefix + "no:" + id}}},
 	})

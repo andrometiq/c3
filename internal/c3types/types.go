@@ -431,6 +431,9 @@ type EditArgs struct {
 	//   - non-empty → set that keyboard.
 	// A channel without inline-keyboard support ignores this field.
 	Buttons [][]Button `json:"Buttons,omitempty"`
+
+	// DisableLinkPreview is as in Outbound: an edit without it brings the preview back.
+	DisableLinkPreview bool `json:"DisableLinkPreview,omitempty"`
 }
 
 // EditResult is returned from Channel.EditMessage. MessageID echoes

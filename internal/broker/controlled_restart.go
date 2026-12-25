@@ -277,7 +277,7 @@ func (b *Broker) renderRestartNoticeContext(ctx context.Context, n restartNotice
 	if ctx.Err() != nil {
 		return
 	}
-	if _, err := b.sendNotice(c3types.ReplyArgs{Channel: n.route.Channel, ChatID: n.route.ChatID, TopicID: topicPointer(n.route), Text: n.text, Markup: markup, Buttons: [][]c3types.Button{}, Notice: n.notice}); err != nil {
+	if _, err := b.sendNotice(c3types.ReplyArgs{Channel: n.route.Channel, ChatID: n.route.ChatID, TopicID: topicPointer(n.route), Text: n.text, Markup: markup, Buttons: [][]c3types.Button{}, Notice: n.notice, DisableLinkPreview: true}); err != nil {
 		log.Printf("controlled restart notification failed kind=%s id=%s route=%v: %v", n.kind, n.id, n.route, err)
 	}
 }

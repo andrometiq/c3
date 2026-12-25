@@ -92,6 +92,7 @@ type member struct {
 	awaySince time.Time         // messages wait and T3 isn't there
 	lastUsed  time.Time         // by its agent's tools, or for /t3
 	choosing  sync.Mutex        // the model and its settings, which T3 takes only together
+	reports   map[string]report // of the thread's calls, by their ids (witness.go); under the store's lock
 	cards
 }
 
@@ -361,6 +362,8 @@ func (m *member) listen() {
 			m.takeCardFrame(raw)
 		case ipc.OpPermissionVerdict:
 			m.takeCardFrame(raw)
+		case ipc.OpAskReported:
+			m.takeReport(raw)
 		case ipc.OpError:
 			var refused ipc.ErrorMsg
 			_ = json.Unmarshal(raw, &refused)

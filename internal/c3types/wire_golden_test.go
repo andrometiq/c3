@@ -247,10 +247,10 @@ func wireGoldens() []wireGolden {
 			name: "EditArgs",
 			value: EditArgs{
 				Channel: "telegram", ChatID: -1001, MessageID: 42, Text: "t",
-				Markup: MarkupMarkdown, Buttons: [][]Button{{{Text: "ok", Data: "d"}}},
+				Markup: MarkupMarkdown, Buttons: [][]Button{{{Text: "ok", Data: "d"}}}, DisableLinkPreview: true,
 			},
-			keys:      []string{"Channel", "ChatID", "MessageID", "Text", "Markup", "Buttons"},
-			omitEmpty: []string{"Buttons"},
+			keys:      []string{"Channel", "ChatID", "MessageID", "Text", "Markup", "Buttons", "DisableLinkPreview"},
+			omitEmpty: []string{"Buttons", "DisableLinkPreview"},
 		},
 		{
 			name:      "EditResult",

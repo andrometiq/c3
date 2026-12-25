@@ -142,7 +142,14 @@ func sheet(capabilities c3types.Capabilities, driver string, hasTools bool) stri
 	} else if !hasTools {
 		text = withoutTool + "\n\n" + text
 	}
-	runes := []rune(text)
+	may := "Permissions can only be given in T3."
+	switch driver { // "can": without C3's plugin, Claude's other tools get no card
+	case "claudeAgent":
+		may = "When you need permission, just make the call: commands, file changes, other tools and web fetches can reach the user's phone with Allow and Deny. Plans and secrets can only be answered in T3."
+	case "codex":
+		may = "Shell commands can reach the user's phone with Allow and Deny. File changes can only be approved in T3."
+	}
+	runes := []rune(may + "\n\n" + text)
 	return string(runes[:min(len(runes), mode.MaxInstructionsRunes)])
 }
 

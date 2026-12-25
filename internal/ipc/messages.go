@@ -330,6 +330,15 @@ type PermissionReq struct {
 	// MessageDeclines has the open card say that a message in the chat counts
 	// as Deny, for a host whose turn takes in no message while it waits.
 	MessageDeclines bool `json:"message_declines,omitempty"`
+
+	// Input is the whole input of the call, as it would run. The broker then
+	// writes the card itself: every field by its name, and in a file that the
+	// card replies to when that is too long. Folder and MCPServer say where the
+	// call runs and whose tool it is. Preview holds only what else there is to
+	// say, such as the agent's reason. For a prompt that Waits only.
+	Input     json.RawMessage `json:"input,omitempty"`
+	Folder    string          `json:"folder,omitempty"`
+	MCPServer *MCPServer      `json:"mcp_server,omitempty"`
 }
 
 // PermissionSettledMsg is the adapter → broker report that a relayed prompt
@@ -1259,10 +1268,12 @@ type AskReportReq struct {
 }
 
 // AskReportedMsg is a report on its way to the adapter of its thread. Several
-// ids are those of calls that are the same in everything.
+// ids are those of calls that are the same in everything. Changed are calls whose input another hook may have changed:
+// what any report says of them doesn't count. With no other ids, that is all the message says.
 type AskReportedMsg struct {
 	Op         Op              `json:"op"` // = OpAskReported
 	ToolUseIDs []string        `json:"tool_use_ids"`
+	Changed    []string        `json:"changed,omitempty"`
 	ToolName   string          `json:"tool_name"`
 	CWD        string          `json:"cwd"`
 	ToolInput  json.RawMessage `json:"tool_input"`
