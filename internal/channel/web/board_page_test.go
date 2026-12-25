@@ -1296,7 +1296,7 @@ func functionBody(t *testing.T, source, declaration string) string {
 // lengths and with its button. The agent's answers and the page's own lines
 // stay whole, as in the web chat.
 func TestTheOwnersLongLinesFoldAsInTheWebChat(t *testing.T) {
-	shell, webChat := readPage(t, "board.js"), readPage(t, "page.html")
+	shell, webChat := readPage(t, "board.js"), readPage(t, "web.js")
 	threshold := regexp.MustCompile(`const TRANSCRIPT_FOLD_THRESHOLD = (\d+);`).FindStringSubmatch(webChat)
 	line := regexp.MustCompile(`const TRANSCRIPT_FOLD_LINE_CHARS = (\d+);`).FindStringSubmatch(webChat)
 	if threshold == nil || line == nil || !strings.Contains(shell, "const FOLD = { thresholdChars: "+threshold[1]+", lineChars: "+line[1]+" };") {

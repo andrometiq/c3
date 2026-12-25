@@ -1,13 +1,19 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,9 +24,12 @@ import (
 func (c *Channel) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", c.handleIndex)
+	mux.HandleFunc("GET /web.js", c.handleWebScript)
 	mux.HandleFunc("GET /login", c.handleLogin)
+	mux.HandleFunc("GET /login.js", handleLoginScript)
 	mux.HandleFunc("POST /login/link", c.handleLoginLink)
 	mux.HandleFunc("GET /auth", c.handleAuthPage)
+	mux.HandleFunc("GET /auth.js", handleAuthScript)
 	mux.HandleFunc("POST /auth", c.handleAuth)
 	mux.HandleFunc("POST /logout", c.handleLogout)
 	mux.HandleFunc("GET /events", c.handleEvents)
@@ -51,6 +60,7 @@ func (c *Channel) routes() http.Handler {
 	mux.HandleFunc("POST /board/{name}/pencil/{id}/crop", c.handleBoardPencilCrop)
 	mux.HandleFunc("GET /board/{name}/media/{id}", c.handleBoardMedia)
 	mux.HandleFunc("POST /upload", c.handleUploadOpen)
+	mux.HandleFunc("GET /upload-page.js", c.handleUploadPageScript)
 	mux.HandleFunc("GET /upload/{link}", c.handleUploadPage)
 	mux.HandleFunc("POST /upload/{link}/files", c.handleUploadRegister)
 	mux.HandleFunc("HEAD /upload/{link}/files/{id}", c.handleUploadOffset)
@@ -167,6 +177,119 @@ func (c *Channel) handleCACertificate(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(certificate)
 }
 
+type embeddedFile struct {
+	raw      []byte
+	gzip     []byte // nil when already compressed or gzip is no smaller
+	etag     string // strong SHA-256 ETag of raw
+	gzipETag string // distinct strong ETag of gzip (RFC 9110 §8.8.3.3)
+}
+
+var (
+	embeddedFiles     map[string]embeddedFile
+	uploadExpiredPage embeddedFile
+)
+
+func init() {
+	entries, err := fs.ReadDir(pages, ".")
+	if err != nil {
+		return
+	}
+	embeddedFiles = make(map[string]embeddedFile, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		raw, err := pages.ReadFile(name)
+		if err != nil {
+			continue
+		}
+		embeddedFiles[name] = prepareEmbeddedFile(raw, shouldGzipEmbedded(name))
+	}
+	if upload, ok := embeddedFiles["upload.html"]; ok {
+		expired := bytes.Replace(upload.raw, []byte("<body>"), []byte("<body data-expired>"), 1)
+		uploadExpiredPage = prepareEmbeddedFile(expired, true)
+	}
+}
+
+func shouldGzipEmbedded(name string) bool {
+	if name == "board-starter.html" || name == "board-sdk.js" {
+		return false
+	}
+	switch filepath.Ext(name) {
+	case ".html", ".js", ".svg", ".webmanifest":
+		return true
+	default:
+		return false
+	}
+}
+
+func prepareEmbeddedFile(raw []byte, compress bool) embeddedFile {
+	sum := sha256.Sum256(raw)
+	file := embeddedFile{
+		raw:  raw,
+		etag: fmt.Sprintf(`"%x"`, sum[:16]),
+	}
+	if compress {
+		var buf bytes.Buffer
+		writer := gzip.NewWriter(&buf)
+		if _, err := writer.Write(raw); err == nil && writer.Close() == nil && buf.Len() < len(raw) {
+			file.gzip = buf.Bytes()
+			file.gzipETag = fmt.Sprintf(`"%x-gzip"`, sum[:16])
+		}
+	}
+	return file
+}
+
+func (f embeddedFile) selectBody(r *http.Request) (body []byte, etag string, isGzip bool) {
+	if len(f.gzip) > 0 && acceptsGzip(r) {
+		return f.gzip, f.gzipETag, true
+	}
+	return f.raw, f.etag, false
+}
+
+func isEmbeddedPages(assets fs.FS) bool {
+	embedded, ok := assets.(embed.FS)
+	return ok && embedded == pages
+}
+
+// acceptsGzip reports whether r accepts gzip content coding (RFC 9110 §12.5.3).
+func acceptsGzip(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, header := range r.Header.Values("Accept-Encoding") {
+		for _, item := range strings.Split(header, ",") {
+			coding, params, hasParams := strings.Cut(item, ";")
+			coding = strings.ToLower(strings.TrimSpace(coding))
+			if coding != "gzip" && coding != "x-gzip" {
+				continue
+			}
+			if !hasParams {
+				return true
+			}
+			q, ok := parseQuality(params)
+			return ok && q > 0
+		}
+	}
+	return false
+}
+
+func parseQuality(params string) (float64, bool) {
+	for _, param := range strings.Split(params, ";") {
+		key, value, ok := strings.Cut(param, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "q") {
+			continue
+		}
+		q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || !(q >= 0 && q <= 1) {
+			return 0, false
+		}
+		return q, true
+	}
+	return 1, true
+}
+
 func (c *Channel) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -176,71 +299,140 @@ func (c *Channel) handleIndex(w http.ResponseWriter, r *http.Request) {
 		refuseBoardPage(w, r, status)
 		return
 	}
-	c.servePage(w, "page.html")
+	c.servePage(w, r, "page.html")
 }
 
-func (c *Channel) handleLogin(w http.ResponseWriter, _ *http.Request) {
-	c.servePage(w, "login.html")
+func (c *Channel) handleWebScript(w http.ResponseWriter, r *http.Request) {
+	if _, status := c.boardViewer(r, false); status != 0 {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	serveCachedEmbedded(w, r, "web.js", "text/javascript")
 }
 
-func (c *Channel) handleAuthPage(w http.ResponseWriter, _ *http.Request) {
+func (c *Channel) handleUploadPageScript(w http.ResponseWriter, r *http.Request) {
+	if _, status := c.boardViewer(r, false); status != 0 {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	serveCachedEmbedded(w, r, "upload-page.js", "text/javascript")
+}
+
+func (c *Channel) handleLogin(w http.ResponseWriter, r *http.Request) {
+	c.servePage(w, r, "login.html")
+}
+
+func handleLoginScript(w http.ResponseWriter, r *http.Request) {
+	serveCachedEmbedded(w, r, "login.js", "text/javascript")
+}
+
+func (c *Channel) handleAuthPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	c.servePage(w, "auth.html")
+	c.servePage(w, r, "auth.html")
 }
 
-func (c *Channel) servePage(w http.ResponseWriter, name string) {
-	page, err := pages.ReadFile(name)
-	if err != nil {
+func handleAuthScript(w http.ResponseWriter, r *http.Request) {
+	serveCachedEmbedded(w, r, "auth.js", "text/javascript")
+}
+
+func (c *Channel) servePage(w http.ResponseWriter, r *http.Request, name string) {
+	file, ok := embeddedFiles[name]
+	if !ok {
 		http.Error(w, "page unavailable", http.StatusInternalServerError)
 		return
 	}
 	setPageHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(page)
+	writeEmbeddedBody(w, r, http.StatusOK, file)
 }
 
 func setPageHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	w.Header().Set("Permissions-Policy", "microphone=(self), camera=()")
 }
 
-func handleWebManifest(w http.ResponseWriter, _ *http.Request) {
-	serveEmbeddedAsset(w, "manifest.webmanifest", "application/manifest+json")
+func handleWebManifest(w http.ResponseWriter, r *http.Request) {
+	serveEmbeddedAsset(w, r, "manifest.webmanifest", "application/manifest+json")
 }
 
-func handleWebIcon(w http.ResponseWriter, _ *http.Request) {
-	serveEmbeddedAsset(w, "icon.svg", "image/svg+xml")
+func handleWebIcon(w http.ResponseWriter, r *http.Request) {
+	serveEmbeddedAsset(w, r, "icon.svg", "image/svg+xml")
 }
 
-func handleAppleTouchIcon(w http.ResponseWriter, _ *http.Request) {
-	serveEmbeddedAsset(w, "apple-touch-icon.png", "image/png")
+func handleAppleTouchIcon(w http.ResponseWriter, r *http.Request) {
+	serveEmbeddedAsset(w, r, "apple-touch-icon.png", "image/png")
 }
 
-func handleIcon192(w http.ResponseWriter, _ *http.Request) {
-	serveEmbeddedAsset(w, "icon-192.png", "image/png")
+func handleIcon192(w http.ResponseWriter, r *http.Request) {
+	serveEmbeddedAsset(w, r, "icon-192.png", "image/png")
 }
 
-func handleIcon512(w http.ResponseWriter, _ *http.Request) {
-	serveEmbeddedAsset(w, "icon-512.png", "image/png")
+func handleIcon512(w http.ResponseWriter, r *http.Request) {
+	serveEmbeddedAsset(w, r, "icon-512.png", "image/png")
 }
 
-func handleServiceWorker(w http.ResponseWriter, _ *http.Request) {
-	serveEmbeddedAsset(w, "sw.js", "text/javascript")
+func handleServiceWorker(w http.ResponseWriter, r *http.Request) {
+	serveEmbeddedAsset(w, r, "sw.js", "text/javascript")
 }
 
-func serveEmbeddedAsset(w http.ResponseWriter, name, contentType string) {
-	asset, err := pages.ReadFile(name)
-	if err != nil {
+func serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, name, contentType string) {
+	file, ok := embeddedFiles[name]
+	if !ok {
 		http.Error(w, "asset unavailable", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", contentType)
-	_, _ = w.Write(asset)
+	writeEmbeddedBody(w, r, http.StatusOK, file)
+}
+
+func serveCachedEmbedded(w http.ResponseWriter, r *http.Request, name, contentType string) {
+	file, ok := embeddedFiles[name]
+	if !ok {
+		http.Error(w, "asset unavailable", http.StatusInternalServerError)
+		return
+	}
+	body, etag, isGzip := file.selectBody(r)
+	if len(file.gzip) > 0 {
+		w.Header().Add("Vary", "Accept-Encoding")
+	}
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if isGzip {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+func writeEmbeddedBody(w http.ResponseWriter, r *http.Request, status int, file embeddedFile) {
+	body, _, isGzip := file.selectBody(r)
+	if len(file.gzip) > 0 {
+		w.Header().Add("Vary", "Accept-Encoding")
+	}
+	if isGzip {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(body)
 }
 
 func (c *Channel) handleAuth(w http.ResponseWriter, r *http.Request) {

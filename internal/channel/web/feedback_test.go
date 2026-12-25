@@ -13,14 +13,14 @@ func runFeedbackNode(t *testing.T, cases string, result any) {
 	if err != nil {
 		t.Skip("node is not on PATH; the executable Drive feedback test requires Node.js")
 	}
-	page, err := pages.ReadFile("page.html")
+	page, err := pages.ReadFile("web.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	helperPattern := regexp.MustCompile(`(?s)(const feedbackNotices = \{.*?\n  if \(globalThis\.C3FeedbackTestShim\) \{\n    globalThis\.c3FeedbackTest = \{[^\n]+\};\n  \})`)
 	match := helperPattern.FindSubmatch(page)
 	if len(match) != 2 {
-		t.Fatal("could not extract pure Drive feedback helpers from page.html")
+		t.Fatal("could not extract pure Drive feedback helpers from web.js")
 	}
 	const constants = `
 const DRIVE_LOCK_DISTANCE_PX = 60;

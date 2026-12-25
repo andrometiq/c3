@@ -1074,7 +1074,7 @@ func TestLoginLinkEndpointHourlyLimit(t *testing.T) {
 }
 
 func TestEmbeddedPagesAreSelfContainedAndUseTextContent(t *testing.T) {
-	for _, name := range []string{"page.html", "login.html", "auth.html", "upload.html"} {
+	for _, name := range []string{"page.html", "login.html", "auth.html", "upload.html", "web.js", "login.js", "auth.js", "upload-page.js"} {
 		contents, err := pages.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -1088,22 +1088,28 @@ func TestEmbeddedPagesAreSelfContainedAndUseTextContent(t *testing.T) {
 		if strings.Contains(text, "http://") || strings.Contains(text, "https://") {
 			t.Fatalf("%s contains an unsafe DOM sink or external resource", name)
 		}
-		if !strings.Contains(text, "textContent") {
+		if strings.HasSuffix(name, ".js") && !strings.Contains(text, "textContent") {
 			t.Fatalf("%s does not render copy with textContent", name)
 		}
 		if strings.Contains(text, "\t") {
-			t.Fatalf("%s inline JavaScript contains a tab", name)
+			t.Fatalf("%s contains a tab", name)
 		}
 	}
 	page, err := pages.ReadFile("page.html")
 	if err != nil {
 		t.Fatal(err)
 	}
+	script, err := pages.ReadFile("web.js")
+	if err != nil {
+		t.Fatal(err)
+	}
 	pageText := string(page)
+	scriptText := string(script)
+	combinedText := pageText + "\n" + scriptText
 	resourcePattern := regexp.MustCompile(`(?:href|src)="([^"]*)"`)
 	allowedResources := map[string]bool{
 		"": true, "/manifest.webmanifest": true, "/icon.svg": true,
-		"/apple-touch-icon.png": true, "/icon-192.png": true, "/icon-512.png": true, "/sw.js": true,
+		"/apple-touch-icon.png": true, "/icon-192.png": true, "/icon-512.png": true, "/sw.js": true, "/web.js": true,
 	}
 	for _, match := range resourcePattern.FindAllStringSubmatch(pageText, -1) {
 		if !allowedResources[match[1]] {
@@ -1111,8 +1117,8 @@ func TestEmbeddedPagesAreSelfContainedAndUseTextContent(t *testing.T) {
 		}
 	}
 	const allowlist = "const allowedSchemes = ['http:', 'https:', 'mailto:', 'tel:'];"
-	if !strings.Contains(pageText, allowlist) {
-		t.Fatal("page does not contain the exact safe link-scheme allowlist")
+	if !strings.Contains(scriptText, allowlist) {
+		t.Fatal("web.js does not contain the exact safe link-scheme allowlist")
 	}
 	for _, scheme := range []string{"javascript:", "data:", "vbscript:"} {
 		if strings.Contains(allowlist, scheme) {
@@ -1142,22 +1148,22 @@ func TestEmbeddedPagesAreSelfContainedAndUseTextContent(t *testing.T) {
 		"aria-label=\"Stop spoken reply\"", "aria-label=\"Replay last spoken reply\"",
 		"#stop-audio::before", "#replay-audio::before", "text-overflow: ellipsis",
 	} {
-		if !strings.Contains(pageText, marker) {
-			t.Fatalf("page is missing renderer/state marker %q", marker)
+		if !strings.Contains(combinedText, marker) {
+			t.Fatalf("page/web.js is missing renderer/state marker %q", marker)
 		}
 	}
 	for _, forbidden := range []string{"New tab", "window.open", `id="drive-live"`, `id="hands-free-toggle"`, `id="hands-free-state"`} {
-		if strings.Contains(pageText, forbidden) {
-			t.Fatalf("page contains removed or rejected control %q", forbidden)
+		if strings.Contains(combinedText, forbidden) {
+			t.Fatalf("page/web.js contains removed or rejected control %q", forbidden)
 		}
 	}
 	for _, stateName := range []string{"idle", "recording", "sending", "thinking", "speaking"} {
-		if !strings.Contains(pageText, "'"+stateName+"'") {
-			t.Fatalf("page is missing state %q", stateName)
+		if !strings.Contains(scriptText, "'"+stateName+"'") {
+			t.Fatalf("web.js is missing state %q", stateName)
 		}
 	}
-	if got := strings.Count(pageText, "markConnected();"); got != 3 {
-		t.Fatalf("page marks %d event kinds connected, want message/typing/edit only", got)
+	if got := strings.Count(scriptText, "markConnected();"); got != 3 {
+		t.Fatalf("web.js marks %d event kinds connected, want message/typing/edit only", got)
 	}
 }
 
@@ -1166,7 +1172,11 @@ func TestDriveViewPageRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(page)
+	script, err := pages.ReadFile("web.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(page) + "\n" + string(script)
 	for _, rule := range []string{
 		"const VIEW_EDGE_START_PX = 24;",
 		"const VIEW_SWIPE_DISTANCE_PX = 80;",
@@ -1294,7 +1304,7 @@ func TestDriveViewPageRules(t *testing.T) {
 }
 
 func TestFoldUpPageRules(t *testing.T) {
-	page, err := pages.ReadFile("page.html")
+	page, err := pages.ReadFile("web.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1397,7 +1407,7 @@ func TestDocumentHeadersDenyFraming(t *testing.T) {
 	if got := w.Header().Get("X-Frame-Options"); got != "DENY" {
 		t.Fatalf("X-Frame-Options=%q, want DENY", got)
 	}
-	const csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+	const csp = "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 	if got := w.Header().Get("Content-Security-Policy"); got != csp {
 		t.Fatalf("Content-Security-Policy=%q", got)
 	}
@@ -1409,7 +1419,7 @@ func TestDocumentHeadersDenyFraming(t *testing.T) {
 func TestParentPageCSPUnchanged(t *testing.T) {
 	w := httptest.NewRecorder()
 	setPageHeaders(w)
-	const csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+	const csp = "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 	if got := w.Header().Get("Content-Security-Policy"); got != csp {
 		t.Fatalf("parent Content-Security-Policy=%q", got)
 	}

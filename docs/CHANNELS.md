@@ -46,7 +46,7 @@ internal/
 │   └── web/
 │       ├── web.go, auth.go, handlers.go
 │       ├── inbound.go, outbound.go
-│       └── page.html, login.html, auth.html
+│       └── page.html, web.js, login.html, login.js, auth.html, auth.js
 ```
 
 There is no dynamic registry. `cmd/c3-broker/main.go` builds the configured,

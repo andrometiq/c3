@@ -40,10 +40,10 @@ func TestUploadPageNeedsASignInAndReturnsToTheLink(t *testing.T) {
 	if response, _ := ask("/upload/%2F%2Felsewhere.example.test"); response.Header.Get("Location") != "/login" {
 		t.Fatalf("a path that is no link returns to %q", response.Header.Get("Location"))
 	}
-	// Both sign-in pages follow only a path that is an upload link.
-	for _, name := range []string{"login.html", "auth.html"} {
-		page, err := pages.ReadFile(name)
-		if err != nil || !strings.Contains(string(page), `/^\/upload\/[0-9a-f]{32}$/`) {
+	// Both sign-in scripts follow only a path that is an upload link.
+	for _, name := range []string{"login.js", "auth.js"} {
+		script, err := pages.ReadFile(name)
+		if err != nil || !strings.Contains(string(script), `/^\/upload\/[0-9a-f]{32}$/`) {
 			t.Errorf("%s doesn't check where it returns to", name)
 		}
 	}

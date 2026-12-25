@@ -208,7 +208,7 @@ func New() *Channel {
 
 func (c *Channel) Name() string { return Name }
 
-// textFormats is the web chat's format sheet for agents: what page.html's
+// textFormats is the web chat's format sheet for agents: what web.js's
 // renderText shows. TestRenderTextWithNode fails for an entry it can't prove.
 var textFormats = []string{
 	"**bold**", "_italic_", "~~strike~~", "||spoiler||", "`code`", "```lang⏎code⏎```", "[text](url)", "## heading",

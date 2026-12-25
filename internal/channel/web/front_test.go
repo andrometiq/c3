@@ -66,7 +66,7 @@ func serve(c *Channel, r *http.Request) *httptest.ResponseRecorder {
 // every path, never a login page or the fresh-link endpoint.
 func TestFrontVouchedOperatorReachesEveryRouteAndAnyoneElseGetsOne403(t *testing.T) {
 	c, host, cookie := newFrontTest(t)
-	for _, path := range []string{"/", "/sw.js", "/manifest.webmanifest", "/board", "/board/plan", "/board/plan/state", "/board/assets/board.js", "/board/assets/upload.js"} {
+	for _, path := range []string{"/", "/web.js", "/upload-page.js", "/sw.js", "/manifest.webmanifest", "/board", "/board/plan", "/board/plan/state", "/board/assets/board.js", "/board/assets/upload.js"} {
 		if w := serve(c, frontRequest(http.MethodGet, path, "", frontAddress, frontOperator)); w.Code != http.StatusOK {
 			t.Fatalf("front operator GET %s=%d, want 200", path, w.Code)
 		}
@@ -93,7 +93,7 @@ func TestFrontVouchedOperatorReachesEveryRouteAndAnyoneElseGetsOne403(t *testing
 	}
 	for name, requester := range requesters {
 		for _, route := range []struct{ method, path string }{
-			{http.MethodGet, "/"}, {http.MethodGet, "/login"}, {http.MethodPost, "/login/link"}, {http.MethodGet, "/auth"},
+			{http.MethodGet, "/"}, {http.MethodGet, "/web.js"}, {http.MethodGet, "/upload-page.js"}, {http.MethodGet, "/login"}, {http.MethodGet, "/login.js"}, {http.MethodPost, "/login/link"}, {http.MethodGet, "/auth"}, {http.MethodGet, "/auth.js"},
 			{http.MethodPost, "/auth"}, {http.MethodPost, "/logout"}, {http.MethodPost, "/send"}, {http.MethodGet, "/events"},
 			{http.MethodPost, "/voice"}, {http.MethodPost, "/voice-note"}, {http.MethodGet, "/audio/unlock"},
 			{http.MethodGet, "/files/00112233445566778899aabbccddeeff"}, {http.MethodGet, "/healthz"}, {http.MethodGet, "/sw.js"},
@@ -591,6 +591,7 @@ func TestFrontWithALocalFromServesBoardsOnly(t *testing.T) {
 		ended, end := context.WithCancel(t.Context())
 		end() // a stream that opens returns at once instead of hanging the test
 		for _, route := range []struct{ method, path string }{
+			{http.MethodGet, "/web.js"}, {http.MethodGet, "/upload-page.js"}, {http.MethodGet, "/login.js"}, {http.MethodGet, "/auth.js"},
 			{http.MethodGet, "/events"}, {http.MethodPost, "/voice"}, {http.MethodGet, "/audio/unlock"},
 			{http.MethodGet, "/files/00112233445566778899aabbccddeeff"}, {http.MethodGet, "/login"}, {http.MethodGet, "/healthz"},
 		} {

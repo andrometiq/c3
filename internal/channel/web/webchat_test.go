@@ -79,13 +79,12 @@ func TestPrefsTellAFrontViewerItHasNoLogout(t *testing.T) {
 		}
 	}
 	page, _ := pages.ReadFile("page.html")
-	for _, rule := range []string{
-		`<button id="logout" type="button" hidden>logout</button>`,
-		"logoutButton.hidden = Boolean(data.front_viewer);",
-	} {
-		if !strings.Contains(string(page), rule) {
-			t.Errorf("page is missing logout rule %q", rule)
-		}
+	script, _ := pages.ReadFile("web.js")
+	if !strings.Contains(string(page), `<button id="logout" type="button" hidden>logout</button>`) {
+		t.Error(`page is missing logout button`)
+	}
+	if !strings.Contains(string(script), "logoutButton.hidden = Boolean(data.front_viewer);") {
+		t.Error(`web.js is missing logout visibility rule`)
 	}
 }
 
@@ -97,11 +96,11 @@ func TestVoiceRowShowsItsLiveStatusAndPlaceWithNode(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH; the executable voice-row test requires Node.js")
 	}
-	page, _ := pages.ReadFile("page.html")
+	page, _ := pages.ReadFile("web.js")
 	duration := regexp.MustCompile(`(?s)  function formatDuration\(seconds\) \{.*?\n  \}\n`).Find(page)
 	helpers := regexp.MustCompile(`(?s)  const VOICE_UNSENT_TEXT = .*?  function mergeVoiceData\(known, change\) \{.*?\n  \}\n`).Find(page)
 	if duration == nil || helpers == nil {
-		t.Fatal("could not extract the voice-row helpers from page.html")
+		t.Fatal("could not extract the voice-row helpers from web.js")
 	}
 	const cases = `
 process.stdout.write(JSON.stringify({
@@ -146,13 +145,13 @@ func TestReplayedReplyClearsDriveThinkingWithNode(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH")
 	}
-	page, err := pages.ReadFile("page.html")
+	page, err := pages.ReadFile("web.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	handlers := regexp.MustCompile(`(?s)  function answersAwaited\(data\) \{.*?  function refreshAudioWait\(\)`).Find(page)
 	if handlers == nil {
-		t.Fatal("could not extract handleDriveReply from page.html")
+		t.Fatal("could not extract handleDriveReply from web.js")
 	}
 	src := strings.TrimSuffix(string(handlers), "  function refreshAudioWait()") + functionBody(t, string(page), "function renderOwn(") + "\n  }\n"
 	script := `
@@ -218,13 +217,13 @@ func TestPushToTalkStopsWhenAudioTrackEndsWithNode(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH")
 	}
-	page, err := pages.ReadFile("page.html")
+	page, err := pages.ReadFile("web.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	block := regexp.MustCompile(`(?s)  function stopRecording\(discard, refuse, cancelNotice, saveAsDraft\) \{.*?  // sendRecordingPart sends`).Find(page)
 	if block == nil {
-		t.Fatal("could not extract stopRecording/startRecording from page.html")
+		t.Fatal("could not extract stopRecording/startRecording from web.js")
 	}
 	src := strings.TrimSuffix(string(block), "  // sendRecordingPart sends")
 	script := `
@@ -447,7 +446,7 @@ func TestWebChatBrowserHarness(t *testing.T) {
 	}
 }
 
-// shortenVoiceParts serves the page with its part length set to partMS (a
+// shortenVoiceParts serves web.js with its part length set to partMS (a
 // number of milliseconds), so the numbered-parts path runs in seconds; ""
 // serves it as is.
 func shortenVoiceParts(t *testing.T, handler http.Handler, partMS string) http.Handler {
@@ -458,25 +457,31 @@ func shortenVoiceParts(t *testing.T, handler http.Handler, partMS string) http.H
 		t.Fatalf("C3_WEBCHAT_HARNESS_PART_MS %q is not a number of milliseconds", partMS)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/" {
+		if r.Method != http.MethodGet || r.URL.Path != "/web.js" {
 			handler.ServeHTTP(w, r)
 			return
 		}
+		req := r.Clone(r.Context())
+		req.Header.Del("Accept-Encoding")
+		req.Header.Del("If-None-Match")
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, r)
-		page := recorder.Body.String()
+		handler.ServeHTTP(recorder, req)
+		script := recorder.Body.String()
 		if recorder.Code == http.StatusOK {
-			shortened := strings.Replace(page, "const VOICE_PART_MS = 5 * 60 * 1000;", "const VOICE_PART_MS = "+partMS+";", 1)
-			if shortened == page {
-				t.Error("page.html has no five-minute VOICE_PART_MS to shorten")
+			shortened := strings.Replace(script, "const VOICE_PART_MS = 5 * 60 * 1000;", "const VOICE_PART_MS = "+partMS+";", 1)
+			if shortened == script {
+				t.Error("web.js has no five-minute VOICE_PART_MS to shorten")
 			}
-			page = shortened
+			script = shortened
 		}
 		for name, values := range recorder.Header() {
+			if name == "Content-Length" || name == "Content-Encoding" || name == "Etag" {
+				continue
+			}
 			w.Header()[name] = values
 		}
 		w.WriteHeader(recorder.Code)
-		_, _ = io.WriteString(w, page)
+		_, _ = io.WriteString(w, script)
 	})
 }
 
@@ -501,7 +506,7 @@ func TestAnEarlyTranscriptEndsInItsNotesRowWithNode(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH")
 	}
-	page, err := pages.ReadFile("page.html")
+	page, err := pages.ReadFile("web.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +514,7 @@ func TestAnEarlyTranscriptEndsInItsNotesRowWithNode(t *testing.T) {
 	for _, name := range []string{"mergeVoiceData", "updateVoiceRow", "recordMessageID", "renderOwn"} {
 		function := regexp.MustCompile(`(?s)  function ` + name + `\(.*?\n  \}\n`).Find(page)
 		if function == nil {
-			t.Fatalf("could not extract %s from page.html", name)
+			t.Fatalf("could not extract %s from web.js", name)
 		}
 		src += string(function)
 	}
@@ -545,7 +550,7 @@ func TestVoiceNoteOutlivesAServerFaultWithNode(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH")
 	}
-	page := readPage(t, "page.html")
+	page := readPage(t, "web.js")
 	src := ""
 	for _, name := range []string{"function settleVoiceUpload(", "function keepAsDraft(", "function failVoiceUpload(", "async function deliverVoice("} {
 		src += functionBody(t, page, name) + "\n  }\n"
@@ -600,7 +605,7 @@ func TestLogoutAsksAboutAllItDeletesWithNode(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH")
 	}
-	page := readPage(t, "page.html")
+	page := readPage(t, "web.js")
 	src := ""
 	for _, name := range []string{"function uploadNotes(", "async function keepsUnsent(", "function forgetUnsent("} {
 		src += functionBody(t, page, name) + "\n  }\n"

@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -183,8 +182,8 @@ func (c *Channel) handleUploadPage(w http.ResponseWriter, r *http.Request) {
 		refuseBoardPage(w, r, status)
 		return
 	}
-	page, err := pages.ReadFile("upload.html")
-	if err != nil || c.uploads == nil {
+	file, ok := embeddedFiles["upload.html"]
+	if !ok || c.uploads == nil {
 		http.Error(w, "uploads are off", http.StatusServiceUnavailable)
 		return
 	}
@@ -192,15 +191,16 @@ func (c *Channel) handleUploadPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Content-Security-Policy", strings.Replace(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'", "frame-ancestors 'self'", 1))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	err = c.checkUploadPlace(r, link)
+	err := c.checkUploadPlace(r, link)
 	if err == nil {
 		err = c.uploads.useLink(link)
 	}
+	status := http.StatusOK
 	if err != nil {
-		page = bytes.Replace(page, []byte("<body>"), []byte("<body data-expired>"), 1)
-		w.WriteHeader(http.StatusGone)
+		file = uploadExpiredPage
+		status = http.StatusGone
 	}
-	_, _ = w.Write(page)
+	writeEmbeddedBody(w, r, status, file)
 }
 
 func (c *Channel) handleUploadRegister(w http.ResponseWriter, r *http.Request) {

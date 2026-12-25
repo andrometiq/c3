@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -172,7 +171,21 @@ func (c *Channel) handleBoardShell(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	shell, err := fs.ReadFile(c.board.assets, "board.html")
+	var (
+		file  embeddedFile
+		shell []byte
+		err   error
+	)
+	useEmbedded := isEmbeddedPages(c.board.assets)
+	if useEmbedded {
+		var ok bool
+		file, ok = embeddedFiles["board.html"]
+		if !ok {
+			err = fs.ErrNotExist
+		}
+	} else {
+		shell, err = fs.ReadFile(c.board.assets, "board.html")
+	}
 	if err != nil {
 		http.Error(w, "page unavailable", http.StatusInternalServerError)
 		return
@@ -182,6 +195,15 @@ func (c *Channel) handleBoardShell(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Permissions-Policy", boardShellPermissions)
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if useEmbedded {
+		writeEmbeddedBody(w, r, http.StatusOK, file)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(shell)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	_, _ = w.Write(shell)
 }
 
@@ -193,28 +215,15 @@ func refuseBoardPage(w http.ResponseWriter, r *http.Request, status int) {
 	http.Error(w, "forbidden", status)
 }
 
-var (
-	boardAssetTypes         = map[string]string{"board.js": "text/javascript", "upload.js": "text/javascript"}
-	embeddedAssetETagsOnce  sync.Once
-	embeddedAssetETagsCache map[string]string
-)
+var boardAssetTypes = map[string]string{"board.js": "text/javascript", "upload.js": "text/javascript"}
 
 // boardAssetETag is the tag for asset name, whose bytes are data. The shell's
 // own embedded assets (pages) are hashed once per process; any other asset
 // set (a harness's folder, another embed) is hashed as served.
 func boardAssetETag(assets fs.FS, name string, data []byte) string {
-	if embedded, isEmbedded := assets.(embed.FS); isEmbedded && embedded == pages {
-		embeddedAssetETagsOnce.Do(func() {
-			embeddedAssetETagsCache = make(map[string]string, len(boardAssetTypes))
-			for assetName := range boardAssetTypes {
-				if content, err := fs.ReadFile(pages, assetName); err == nil {
-					sum := sha256.Sum256(content)
-					embeddedAssetETagsCache[assetName] = fmt.Sprintf(`"%x"`, sum[:16])
-				}
-			}
-		})
-		if tag, ok := embeddedAssetETagsCache[name]; ok {
-			return tag
+	if isEmbeddedPages(assets) {
+		if file, ok := embeddedFiles[name]; ok {
+			return file.etag
 		}
 	}
 	sum := sha256.Sum256(data)
@@ -225,9 +234,10 @@ func etagMatches(header, etag string) bool {
 	if header == "" || etag == "" {
 		return false
 	}
+	want := strings.TrimPrefix(etag, "W/")
 	for _, part := range strings.Split(header, ",") {
 		tag := strings.TrimSpace(part)
-		if tag == "*" || tag == etag || strings.TrimPrefix(tag, "W/") == etag {
+		if tag == "*" || tag == etag || (want != "" && strings.TrimPrefix(tag, "W/") == want) {
 			return true
 		}
 	}
@@ -241,8 +251,16 @@ func (c *Channel) handleBoardAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimPrefix(r.URL.Path, channel.BoardAssetPathPrefix)
 	contentType, ok := boardAssetTypes[name]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if isEmbeddedPages(c.board.assets) {
+		serveCachedEmbedded(w, r, name, contentType)
+		return
+	}
 	asset, err := fs.ReadFile(c.board.assets, name)
-	if !ok || err != nil {
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -255,6 +273,11 @@ func (c *Channel) handleBoardAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(asset)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	_, _ = w.Write(asset)
 }
 

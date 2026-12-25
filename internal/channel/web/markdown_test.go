@@ -13,14 +13,14 @@ func TestRenderTextWithNode(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH; the executable browser Markdown renderer test requires Node.js")
 	}
-	page, err := pages.ReadFile("page.html")
+	page, err := pages.ReadFile("web.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	functionPattern := regexp.MustCompile(`(?s)(function renderText\(node, text\) \{.*\n  \})\n\n  function renderLiteral`)
 	match := functionPattern.FindSubmatch(page)
 	if len(match) != 2 {
-		t.Fatal("could not extract self-contained renderText function from page.html")
+		t.Fatal("could not extract self-contained renderText function from web.js")
 	}
 
 	const domShim = `
@@ -195,14 +195,14 @@ func TestPageDocumentCard(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH; the executable document-card test requires Node.js")
 	}
-	page, err := pages.ReadFile("page.html")
+	page, err := pages.ReadFile("web.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	functionPattern := regexp.MustCompile(`(?s)(function normaliseDocumentAttachment\(value\) \{.*\n  \})\n\n  function announceDocumentReceived`)
 	match := functionPattern.FindSubmatch(page)
 	if len(match) != 2 {
-		t.Fatal("could not extract document-card functions from page.html")
+		t.Fatal("could not extract document-card functions from web.js")
 	}
 
 	const harness = `
