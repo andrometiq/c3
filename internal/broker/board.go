@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,9 +18,9 @@ import (
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
-// A board is held only by the session that made it, on its own route
-// (board, number, no topic). The board channel (internal/channel/web) keeps
-// the boards; the broker owns who may hold one.
+// A board is held only by the session that made it, or that the owner gave it to,
+// on its own route (board, number, no topic). The board channel
+// (internal/channel/web) keeps the boards; the broker owns who may hold one.
 
 var _ channel.BoardHost = (*BrokerHost)(nil)
 
@@ -78,16 +80,21 @@ func isBoardOwner(owner channel.BoardOwner, stub *Stub) bool {
 	return owner.CLI != "" && owner.SessionID != "" && owner == caller
 }
 
-// boardClaimRefusal says why stub may not hold an existing board, or "". A
+var (
+	errBoardClosed   = errors.New("it was closed from its page and is read-only; start a new board under another name")
+	errBoardNotYours = errors.New("it belongs to another session")
+)
+
+// boardClaimRefusal says why stub may not hold an existing board, or nil. A
 // board without a stable owner id stays with the connection that holds it.
-func boardClaimRefusal(board channel.Board, stub *Stub) string {
+func boardClaimRefusal(board channel.Board, stub *Stub) error {
 	switch {
 	case board.IsClosed:
-		return "it was closed from its page and is read-only; start a new board under another name"
+		return errBoardClosed
 	case isBoardOwner(board.Owner, stub), stub.HasRoute(boardRouteKey(board.Number)):
-		return ""
+		return nil
 	}
-	return "it belongs to another session; only the session that made a board can hold it"
+	return errBoardNotYours
 }
 
 // isBoardClaimableBy is recovery's owner check.
@@ -97,12 +104,28 @@ func (b *Broker) isBoardClaimableBy(number int64, stub *Stub) bool {
 		return false
 	}
 	board, ok := keeper.BoardByNumber(number)
-	return ok && boardClaimRefusal(board, stub) == ""
+	return ok && boardClaimRefusal(board, stub) == nil
+}
+
+// claimBoard creates board name or finds it, and claims it for stub. The owner
+// check runs before the claim, so steal can never evict a board's owner. The
+// refusal is for the caller to write, when the lock is free again.
+func (b *Broker) claimBoard(stub *Stub, keeper channel.BoardKeeper, name string, steal, replay bool) (board channel.Board, isCreated bool, refusal *ipc.AttachedMsg, err error) {
+	b.boardOwnership.Lock()
+	defer b.boardOwnership.Unlock()
+	board, isCreated, err = keeper.CreateBoard(name, boardOwnerOf(stub))
+	if err == nil && !isCreated {
+		err = boardClaimRefusal(board, stub)
+	}
+	if err == nil {
+		refusal = b.claimRoute(stub, boardRouteKey(board.Number), channel.BoardSelectorPrefix+board.Name, steal, replay, true)
+	}
+	return board, isCreated, refusal, err
 }
 
 // attachBoard creates or claims board name for stub, always adding the route
-// and keeping the output unless the session holds nothing. The owner check
-// runs before tryClaim, so steal can never evict a board's owner.
+// and keeping the output unless the session holds nothing. Another session's
+// board it asks the owner for.
 func (b *Broker) attachBoard(conn *ipc.Conn, stub *Stub, name string, steal, replay bool) {
 	refuse := func(reason string) {
 		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: false,
@@ -117,22 +140,20 @@ func (b *Broker) attachBoard(conn *ipc.Conn, stub *Stub, name string, steal, rep
 		refuse(err.Error())
 		return
 	}
-	board, isCreated, err := keeper.CreateBoard(name, boardOwnerOf(stub))
+	board, isCreated, refusal, err := b.claimBoard(stub, keeper, name, steal, replay)
+	if errors.Is(err, errBoardNotYours) && !replay {
+		err = b.askForBoard(keeper, board, stub)
+	}
 	if err != nil {
 		refuse(err.Error())
 		return
 	}
-	if !isCreated {
-		if reason := boardClaimRefusal(board, stub); reason != "" {
-			refuse(reason)
-			return
-		}
+	if refusal != nil {
+		_ = conn.WriteJSON(*refusal)
+		return
 	}
 	key := boardRouteKey(board.Number)
 	selector := channel.BoardSelectorPrefix + board.Name
-	if !b.tryClaim(conn, stub, key, selector, steal, replay, true) {
-		return
-	}
 	b.recordSessionAttachment(stub)
 	starter := ""
 	if isCreated {
@@ -151,6 +172,150 @@ func (b *Broker) attachBoard(conn *ipc.Conn, stub *Stub, name string, steal, rep
 		Link:         board.Link,
 		Notice:       boardAttachNotice(board, stub.StableSessionIDValue() == "", starter),
 	})))
+}
+
+// askForBoard asks the owner to give another session's board to stub, and
+// returns what stub's agent hears meanwhile. A board that a live session holds
+// stays with it, whatever steal says. The card names both sessions from C3's
+// own records, never in the asker's words.
+func (b *Broker) askForBoard(keeper channel.BoardKeeper, board channel.Board, stub *Stub) error {
+	key, to := boardRouteKey(board.Number), boardOwnerOf(stub)
+	if to.CLI == "" || to.SessionID == "" {
+		return fmt.Errorf("%w, and this one has no stable id under which it could be given the board", errBoardNotYours)
+	}
+	if holder := b.otherLiveHolder(key, to); holder != nil {
+		return fmt.Errorf("%w, which holds it now (%s, cwd %s): detach it there first", errBoardNotYours, holderOf(holder).Label(), holder.CWD)
+	}
+	text := "📋 Give board " + board.Name + " to " + boardOwnerText(to)
+	for _, route := range stub.Routes() {
+		if route.Channel == "telegram" {
+			text += ", which holds " + cardName(pingTopicLabel(b, route), 60) + " in Telegram"
+		}
+	}
+	text += "?\n\nIt belongs to " + boardOwnerText(board.Owner) + ", which then loses it."
+	guests := b.guestChatsOf(to)
+	if len(guests) > 0 {
+		text += "\n\n⚠️ Guests read what that session answers in " + b.guestChatNames(guests) + "."
+	}
+	err := b.postOwnerCard("board "+board.Name, text, to.CLI+" "+to.SessionID, func() string {
+		return b.handOverBoard(keeper, board, stub, to, guests)
+	})
+	switch {
+	case errors.Is(err, errAskedAlready):
+		return fmt.Errorf("%w. C3 has asked the user already, in their private chat with the bot, to give it to this one, and they have not answered yet: tell them to tap Allow there, and attach it again once they did", errBoardNotYours)
+	case errors.Is(err, errAskedForAnother):
+		return fmt.Errorf("%w. C3 has asked the user, in their private chat with the bot, to give it to another session than this one, and they have not answered yet. To ask for this one, attach it again once they did, or 10 minutes after that card", errBoardNotYours)
+	case errors.Is(err, errRefusedLately):
+		return fmt.Errorf("%w. The user was asked to give it away and said No. C3 asks them again 10 minutes after that No at the earliest", errBoardNotYours)
+	case err != nil:
+		return fmt.Errorf("%w, and the user could not be asked to give it to this one: %w", errBoardNotYours, err)
+	}
+	return fmt.Errorf("%w. C3 has asked the user, in their private chat with the bot, to give it to this one: tell them to tap Allow there within 10 minutes, and attach it again once they tapped Allow. Until then nothing changes", errBoardNotYours)
+}
+
+// otherLiveHolder is the live session that holds a board and isn't the one named.
+// The process alone doesn't tell: one can go from session to session.
+func (b *Broker) otherLiveHolder(key RouteKey, session channel.BoardOwner) *Stub {
+	if holder, isHeld := b.Routes.Holder(key); isHeld && holder.IsAlive() && !isBoardOwner(session, holder) {
+		return holder
+	}
+	return nil
+}
+
+// boardOwnerText names a session on a card. The end of its id tells it from
+// another one of its kind in the same folder.
+func boardOwnerText(owner channel.BoardOwner) string {
+	kind, isThread := strings.CutSuffix(owner.CLI, "#thread")
+	kind = inText(seen(kind, 30))
+	if isThread {
+		kind += " thread"
+	} else {
+		kind += " session"
+	}
+	if id := []rune(seen(owner.SessionID, len(owner.SessionID))); len(id) > 8 {
+		kind += " …" + inText(string(id[len(id)-8:]))
+	} else if len(id) > 0 {
+		kind += " " + inText(string(id))
+	}
+	return "the " + kind + " in " + cardName(owner.CWD, 300)
+}
+
+// cardName quotes a name that others chose, so that it can't pass for the card's own words.
+func cardName(name string, most int) string { return inText(strconv.Quote(seen(name, most))) }
+
+// seen is the part of a name that a reader sees, on one line, with a mark where it was cut.
+func seen(name string, most int) string {
+	name = strings.Map(c3types.DropInvisibleRune, oneLine(name))
+	if runes := []rune(name); len(runes) > most {
+		name = string(runes[:most]) + "…"
+	}
+	return name
+}
+
+// guestChatsOf has the guest chats of a session: those that its connections hold,
+// and those that its record gives back to it.
+func (b *Broker) guestChatsOf(session channel.BoardOwner) []RouteKey {
+	var routes []RouteKey
+	for _, stub := range b.Stubs.Snapshot() {
+		if stub.IsConnected() && isBoardOwner(session, stub) {
+			routes = append(routes, stub.Routes()...)
+		}
+	}
+	if sa, ok := b.Mappings().LookupSessionAttachment(session.CLI, session.SessionID); ok && sa.Recoverable(time.Now(), SessionAttachmentTTL) {
+		for _, ref := range routeRefsFromSessionAttachment(sa) {
+			routes = append(routes, routeKeyFromRef(ref))
+		}
+	}
+	var guests []RouteKey
+	for _, route := range routes {
+		if b.isGuestChat(route) && !slices.Contains(guests, route) {
+			guests = append(guests, route)
+		}
+	}
+	return guests
+}
+
+func (b *Broker) guestChatNames(chats []RouteKey) string {
+	var names []string
+	for _, chat := range chats {
+		names = append(names, cardName(b.guestChatName(chat), 100))
+	}
+	return strings.Join(names, ", ")
+}
+
+// handOverBoard is the owner's Allow on askForBoard's card. Much can have changed
+// since it was posted, so it looks at all of it again. guests is what the card said.
+func (b *Broker) handOverBoard(keeper channel.BoardKeeper, board channel.Board, asker *Stub, to channel.BoardOwner, guests []RouteKey) string {
+	b.boardOwnership.Lock()
+	defer b.boardOwnership.Unlock()
+	var here *Stub // the asker's connection of now, which may be another process
+	for _, stub := range b.Stubs.Snapshot() {
+		if stub.IsConnected() && isBoardOwner(to, stub) && (here == nil || isSameSession(asker, stub)) {
+			here = stub
+		}
+	}
+	key, selector := boardRouteKey(board.Number), channel.BoardSelectorPrefix+board.Name
+	if holder := b.otherLiveHolder(key, to); holder != nil {
+		return "Allowed, but nothing changed: " + boardOwnerText(boardOwnerOf(holder)) + " holds it again. Detach it there and ask once more."
+	}
+	isOnCard := func(chat RouteKey) bool { return slices.Contains(guests, chat) }
+	if unnamed := slices.DeleteFunc(b.guestChatsOf(to), isOnCard); len(unnamed) > 0 {
+		return "Allowed, but nothing changed: since this card was sent, guests also read that session in " + b.guestChatNames(unnamed) + ". Ask once more."
+	}
+	if err := keeper.HandOverBoard(board.Number, board.Owner, to); err != nil {
+		return "Allowed, but nothing changed: " + err.Error()
+	}
+	if b.dropBoardFromIdleRecord(board.Owner, key) {
+		_ = b.SaveMappings()
+	}
+	log.Printf("board: %s (number %d) handed over by the owner: %s session %s → %s session %s", selector, board.Number, board.Owner.CLI, board.Owner.SessionID, to.CLI, to.SessionID)
+	if here == nil || !b.tryClaim(nil, here, key, selector, false, false, true) {
+		return "Allowed. It is that session's now. The session is not connected, so it has to attach " + selector + " again."
+	}
+	b.recordSessionAttachment(here)
+	go b.sendSystemEventTo(here, &c3types.SystemEvent{Source: key.Channel, Level: "info", Title: "Board handed over",
+		Message: "The user gave " + selector + " to this session. Attach +" + selector + " once more for its link and rules."})
+	return "Allowed. That session has it now."
 }
 
 // boardAttachNotice is the board's link, the agent's five answer rules and,
@@ -215,6 +380,8 @@ func (b *Broker) closeBoardRoute(number int64) error {
 	if err != nil {
 		return err
 	}
+	b.boardOwnership.Lock() // or a hand-over could claim it for its new owner after this
+	defer b.boardOwnership.Unlock()
 	board, ok := keeper.BoardByNumber(number)
 	if !ok {
 		return fmt.Errorf("no board %d", number)
@@ -245,9 +412,10 @@ func (b *Broker) closeBoardRoute(number int64) error {
 	return nil
 }
 
-// dropBoardFromIdleRecord drops a closed board from the record of an owner
-// that does not hold it, keeping the record's output and its tombstone: a
-// close never undoes a detach.
+// dropBoardFromIdleRecord drops a board that was closed or given away from the
+// record of an owner that does not hold it. If it was the output, the last
+// route left is, as for a session that is there. The tombstone stays: a close
+// never undoes a detach.
 func (b *Broker) dropBoardFromIdleRecord(owner channel.BoardOwner, key RouteKey) bool {
 	if owner.SessionID == "" {
 		return false
@@ -260,8 +428,13 @@ func (b *Broker) dropBoardFromIdleRecord(owner channel.BoardOwner, key RouteKey)
 			return
 		}
 		output := sa.Output
-		if output != nil && routeKeyFromRef(*output) == key {
+		if routeKeyFromSessionAttachment(sa) == key {
 			output = nil
+			for _, left := range routeRefsFromSessionAttachment(sa) {
+				if routeKeyFromRef(left) != key {
+					output = &left
+				}
+			}
 		}
 		isChanged = mf.DropSessionAttachmentRoute(owner.CLI, owner.SessionID, ref, output)
 		if isChanged && sa.Detached {

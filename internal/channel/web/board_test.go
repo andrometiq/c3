@@ -665,6 +665,45 @@ func TestBoardKeeperRules(t *testing.T) {
 	}
 }
 
+// A board changes its owner only from the one named, while it is open, and in
+// its file before anywhere else.
+func TestHandOverBoard(t *testing.T) {
+	c, host, _ := newBoardTest(t)
+	plan := createBoard(t, c, "plan")
+	next := channel.BoardOwner{CLI: "t3#thread", SessionID: "thread-1", CWD: "/work/other"}
+	ownerIn := func(c *Channel) channel.BoardOwner {
+		t.Helper()
+		board, ok := c.board.BoardByName("plan")
+		if !ok {
+			t.Fatal("no board plan")
+		}
+		return board.Owner
+	}
+
+	if err := c.board.HandOverBoard(plan.Number, next, testOwner); !errors.Is(err, errBoardOwner) || ownerIn(c) != testOwner {
+		t.Fatalf("handed over from somebody else: %v, owner %+v", err, ownerIn(c))
+	}
+	directory := c.board.directory
+	c.board.directory = filepath.Join(directory, "gone")
+	if err := c.board.HandOverBoard(plan.Number, testOwner, next); err == nil || ownerIn(c) != testOwner {
+		t.Fatalf("handed over without saving it: %v, owner %+v", err, ownerIn(c))
+	}
+	c.board.directory = directory
+	if err := c.board.HandOverBoard(plan.Number, testOwner, next); err != nil || ownerIn(c) != next {
+		t.Fatalf("handed over: %v, owner %+v", err, ownerIn(c))
+	}
+	if again := startBoardChannel(t, host); ownerIn(again) != next {
+		t.Fatalf("after a restart the owner is %+v", ownerIn(again))
+	}
+
+	if err := c.board.withBoardNamed("plan", func(board *boardState) error { board.record.Closed = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.board.HandOverBoard(plan.Number, next, testOwner); !errors.Is(err, errBoardClosed) || ownerIn(c) != next {
+		t.Fatalf("a closed board: %v, owner %+v", err, ownerIn(c))
+	}
+}
+
 // TestBoardSendsTakeOnlyBoardDestinations: every send the session makes
 // refuses a destination that is not a board route, as SendReply does.
 func TestBoardSendsTakeOnlyBoardDestinations(t *testing.T) {

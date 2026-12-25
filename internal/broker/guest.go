@@ -179,11 +179,13 @@ const ownerCardPrefix = "c3:guest:"
 // before his tap.
 type ownerCard struct {
 	about     string // for the log, instead of the text
+	asker     string // the session that asks for something only one can have
 	text      string
 	chat      RouteKey
 	messageID int64
 	expireAt  time.Time
 	allow     func() string // does it, and says what comes next on the card
+	isRefused bool          // by a No; kept for PairTTL from then, so that nobody asks again at once
 }
 
 type ownerCards struct {
@@ -200,7 +202,15 @@ var errNoOwner = errors.New("C3 doesn't know who the owner is: channels.telegram
 
 var errNoOperator = errors.New("C3 has no operator yet, and a group's code counts only from one. Pair your private chat with the bot first: `c3-broker pair dm`")
 
-func (b *Broker) postOwnerCard(about, text string, allow func() string) error {
+var (
+	errAskedAlready    = errors.New("a card asks for this already")
+	errAskedForAnother = errors.New("a card asks for this already, for another session")
+	errRefusedLately   = errors.New("the owner said No to this less than 10 minutes ago")
+)
+
+// postOwnerCard posts one card. With an asker it refuses while another about
+// the same is open, or was answered No less than PairTTL ago.
+func (b *Broker) postOwnerCard(about, text, asker string, allow func() string) error {
 	chat, ok := b.ownerChat()
 	if !ok {
 		return errNoOwner
@@ -218,6 +228,17 @@ func (b *Broker) postOwnerCard(about, text string, allow func() string) error {
 	defer b.ownerCards.mu.Unlock()
 	now := time.Now()
 	maps.DeleteFunc(b.ownerCards.m, func(_ string, card *ownerCard) bool { return now.After(card.expireAt) })
+	for _, card := range b.ownerCards.m {
+		switch {
+		case asker == "" || card.about != about:
+		case card.isRefused:
+			return errRefusedLately
+		case card.asker != asker:
+			return errAskedForAnother
+		default:
+			return errAskedAlready
+		}
+	}
 	messageID, err := ch.SendReply(c3types.ReplyArgs{
 		Channel: chat.Channel, ChatID: chat.ChatID, Text: text, Markup: c3types.MarkupNone,
 		Buttons: [][]c3types.Button{{{Text: "Allow", Data: ownerCardPrefix + "allow:" + id}}, {{Text: "No", Data: ownerCardPrefix + "no:" + id}}},
@@ -228,7 +249,7 @@ func (b *Broker) postOwnerCard(about, text string, allow func() string) error {
 	if b.ownerCards.m == nil {
 		b.ownerCards.m = map[string]*ownerCard{}
 	}
-	b.ownerCards.m[id] = &ownerCard{about: about, text: text, chat: chat, messageID: messageID, expireAt: now.Add(PairTTL), allow: allow}
+	b.ownerCards.m[id] = &ownerCard{about: about, asker: asker, text: text, chat: chat, messageID: messageID, expireAt: now.Add(PairTTL), allow: allow}
 	return nil
 }
 
@@ -243,12 +264,16 @@ func (b *Broker) resolveOwnerCard(chat RouteKey, tap *c3types.CallbackEvent) {
 	verb, id, _ := strings.Cut(strings.TrimPrefix(tap.Data, ownerCardPrefix), ":")
 	b.ownerCards.mu.Lock()
 	card := b.ownerCards.m[id]
-	if card == nil || time.Now().After(card.expireAt) || card.chat != chat || card.messageID != tap.MessageID || (verb != "allow" && verb != "no") {
+	if card == nil || card.isRefused || time.Now().After(card.expireAt) || card.chat != chat || card.messageID != tap.MessageID || (verb != "allow" && verb != "no") {
 		b.ownerCards.mu.Unlock()
 		b.answerPermCallback(chat, tap.CallbackID, cardAnswerGone, true)
 		return
 	}
-	delete(b.ownerCards.m, id)
+	if verb == "no" {
+		card.isRefused, card.expireAt = true, time.Now().Add(PairTTL)
+	} else {
+		delete(b.ownerCards.m, id)
+	}
 	b.ownerCards.mu.Unlock()
 	answer, outcome := "❌ No", "❌ Not allowed"
 	if verb == "allow" {
@@ -304,7 +329,7 @@ func (b *Broker) askToAddGuest(name string) (string, error) {
 		return "", err
 	}
 	err := b.postOwnerCard("guest "+key, "👤 Let "+name+" write to this bot as a guest?\n\n"+
-		"Sessions read a guest's messages with a mark. A guest can't approve anything or use C3's commands.", func() string {
+		"Sessions read a guest's messages with a mark. A guest can't approve anything or use C3's commands.", "", func() string {
 		if err := isTaken(); err != nil { // by the code of another card
 			return "Nothing to do: " + err.Error()
 		}
@@ -325,7 +350,7 @@ func (b *Broker) askToAddGuest(name string) (string, error) {
 func (b *Broker) askToPairOperator() (string, error) {
 	err := b.postOwnerCard("another operator", "🔑 Let somebody else be an operator?\n\n"+
 		"An operator has your rights: they approve what any session may do, and use C3's commands. "+
-		"A guest with a name stays a guest until you run `c3-broker guest remove <name>`.", func() string {
+		"A guest with a name stays a guest until you run `c3-broker guest remove <name>`.", "", func() string {
 		code, err := b.Pairing.StartDM()
 		if err != nil {
 			return "Allowed, but no code could be made: " + err.Error()
@@ -361,7 +386,7 @@ func (b *Broker) askForGuestGroup(chatID int64) (string, error) {
 	}
 	// Paired already, so there is no code to wait for.
 	err := b.postOwnerCard("guest group "+formatInt64(chatID), "👥 Make group "+name+" a guest group?\n\n"+
-		"Everyone in it but the operators can write to its sessions as a guest. Permission prompts and C3's notices for it then come here, not to the group.", func() string {
+		"Everyone in it but the operators can write to its sessions as a guest. Permission prompts and C3's notices for it then come here, not to the group.", "", func() string {
 		b.acceptGroupPair(chatID, true, "")
 		return "Allowed. It is a guest group now."
 	})

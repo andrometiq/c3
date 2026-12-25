@@ -106,6 +106,7 @@ type boardEvent struct {
 
 var (
 	errBoardClosed   = errors.New("board: the board is closed")
+	errBoardOwner    = errors.New("board: the board has another owner by now")
 	errNoBoard       = errors.New("board: no such board")
 	errBoardsStopped = errors.New("board: channel not started")
 	errNotVoice      = errors.New("board: message is no voice act on this board")
@@ -646,6 +647,21 @@ func (b *boardChannel) Boards() []channel.Board {
 	}
 	sort.Slice(boards, func(i, j int) bool { return boards[i].Number < boards[j].Number })
 	return boards
+}
+
+func (b *boardChannel) HandOverBoard(number int64, from, to channel.BoardOwner) error {
+	return b.withOpenBoard(number, func(board *boardState) error {
+		if board.record.Owner != from {
+			return errBoardOwner
+		}
+		record := board.record
+		record.Owner = to
+		if err := saveBoardRecord(filepath.Join(b.directory, board.name), record); err != nil {
+			return err
+		}
+		board.record = record
+		return nil
+	})
 }
 
 func (b *boardChannel) StarterHTML() (string, error) {

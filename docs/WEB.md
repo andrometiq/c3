@@ -375,8 +375,8 @@ disables the card rather than opening a broken viewer.
 A session can also publish a live board: one HTML page per board, served on
 this listener at `/board/<name>` under the same login, in the same sandboxed
 frame and CSP as documents. The owner comments on and approves the page part by
-part, and only the session that made a board can hold it
-(`attach +board:<name>`). Boards are their own routes and never touch the web
+part, and only the session that made a board, or that the owner gave it to, can
+hold it (`attach +board:<name>`). Boards are their own routes and never touch the web
 chat's stream, replay or message ids. The `front` key puts the web chat and
 boards behind one authenticated HTTPS front, the web chat only when the front
 runs on another host ([Sign-in flow](#through-an-authenticated-https-front)).

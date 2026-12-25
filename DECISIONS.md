@@ -254,6 +254,14 @@ never evicts its owner, and recovery restores it after a resume or a broker
 restart. One agent answering every board was rejected: each board is bound to
 the exact session that produced it.
 
+**Amended 2026-12-25:** The owner may give a board to another session, by his own
+tap on a card in his private chat and in no other way: not by name, folder or
+steal, and not by a session id that another program kept when it imported the
+session, because every program of the user can write such a file. The card names
+both sessions from the broker's records. At the tap the broker looks again: same
+owner, open, held by no live session, and no guests in the new session's chats that the
+card did not name.
+
 The agent's whole HTML file is resent as the single truth for every change. C3
 inlines its SDK into the page, which runs in a sandboxed frame inside C3's
 shell; the SDK swaps only the parts whose content changed and reloads the frame

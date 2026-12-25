@@ -123,10 +123,12 @@ type Broker struct {
 	sessionAlertMu   sync.Mutex
 	sessionAlertLast map[string]time.Time
 
-	guestLimit  guestLimiter
-	ownerCards  ownerCards
-	t3          t3Adapter
-	fileSenders fileSenders
+	guestLimit guestLimiter
+	ownerCards ownerCards
+	// boardOwnership is held from the look at a board's owner to the claim that rests on it.
+	boardOwnership sync.Mutex
+	t3             t3Adapter
+	fileSenders    fileSenders
 
 	// boardMirrors serializes outbound board→Telegram mirror jobs in FIFO order
 	// and drains them during ShutdownWithin before Channel.Stop().

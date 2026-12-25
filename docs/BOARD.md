@@ -26,8 +26,15 @@ them; other CLIs learn the main rule (a choice goes through `c3.chat`) from the 
 - A board is the route `(board, <number>, no topic)`, with its own worker and durable queue;
   numbers are never reused. A session may hold topics, the web chat and several boards. A board
   claim keeps the session's output route, unless the session held nothing.
-- Only the session that made a board holds it: CLI, stable session id and folder all equal;
-  anyone else is refused, `steal` included. Without a stable id it lasts only the connection.
+- Only the session that made a board holds it: CLI, stable session id and folder all equal (a T3
+  thread counts as itself in any folder); anyone else is refused, `steal` included. Without a
+  stable id it lasts only the connection.
+- You can give a board to another session. That session asks for it with `attach`; C3 then sends a
+  card to your private chat with the bot, which names both sessions by folder and the end of their
+  ids, and any chat of the new one where guests read. Nothing changes until you tap Allow, within 10 minutes, and
+  nobody else's tap counts. The page, its log and waiting actions move along, and the old session
+  can ask for the board back in the same way. While a live session holds the board there is no
+  card: detach it there first.
 - The session names the board as `channel="board:<name>"` on `reply`, `edit_message` and `react`,
   and lets go of it with `detach target=board:<name>`. `web` always means the web chat; a bare
   `board` with two boards held fails closed.

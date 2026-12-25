@@ -8,7 +8,8 @@ description: Use when the owner (the user) wants a live page they can open on a 
 A board is one HTML page this session writes and C3 serves at a link. The owner opens it on a
 phone or laptop, taps a part, types or talks in that part's chat (C3 draws it), reads your answer
 there and approves it.
-Only the session that made a board can hold it, and it stays with that session after a resume.
+Only the session that made a board, or that the owner gave it to, can hold it, and it stays with
+that session after a resume.
 
 Boards need C3's own tools (`attach`, `reply`). A CLI reached only through a host that turns
 C3's tools off can't hold a board yet. Background for people: `docs/BOARD.md` in the C3 repo.
@@ -29,8 +30,11 @@ comparison, a timeline or a before/after suits others. Short words, one point pe
    board beside the routes you hold and keeps your output route (if you hold nothing else, the
    board becomes it). The result gives the link, the rules and, for a new board only, the
    starter page.
-   - "belongs to another session": that name is another session's board. Pick another name, or
-     if the owner meant that board, tell them the session that made it must continue it.
+   - "belongs to another session": that name is another session's board. If the owner meant that
+     board, do as the answer says: C3 has asked them to give it to you, or it must be detached
+     first where it is held. If you only wanted a new board, pick another name, and tell the owner
+     to tap No on C3's card.
+   - "Board handed over": the owner gave you the board. Attach it once more for its link and rules.
    - "closed from its page": read-only for good. Ask the owner before starting another board.
 3. Write the page from the starter into one local file at a path you will find again (for
    example a notes or scratch folder of the project), and keep using that file.
@@ -266,8 +270,8 @@ that one waits at the laptop).
 
 - After a resume, keep using the same board; never start a new one to continue it. Call
   `attach expr="+board:<name>"` again if you're unsure you hold it: it is harmless when held and
-  re-holds it otherwise. It works only for the session that made the board (same CLI, same
-  session, same folder).
+  re-holds it otherwise. It works only for the board's own session (same CLI, same
+  session, same folder); for another one, C3 asks the owner first.
 - While the session is away, the owner's lines wait and arrive when it is back, like any other
   C3 input (with `fetch_queue` if your session reads C3 input that way).
 - Keep editing the same file. If it is gone, start from the highest-numbered `pages/<rev>.html`

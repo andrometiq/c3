@@ -311,6 +311,10 @@ With every agent, your messages reach the thread, its final answers come back, i
 - All this is tested with T3's standalone Linux program. With T3 from npm or as a desktop app, expect C3's tools in Claude Code and Codex only.
 - C3's tools act only for the thread that calls them. That stops mistakes, not a hostile program running as your own user.
 
+## Giving a live board to another session
+
+A live board stays with the session that made it. To go on with it in another one, for example in a T3 thread, let go of it where it is held (`detach target=board:<name>`, or end that session), then ask the new session to attach `+board:<name>`. C3 asks you in your private chat with the bot, and the card says which session would get the board and which one loses it. Tap Allow within 10 minutes and the new session has it, with its page, its log and what you wrote meanwhile. If you didn't ask for that, tap No: an agent may only have picked a name that is taken. More in [BOARD.md](BOARD.md#routes-and-ownership).
+
 ## Approving auto-mode denials from Telegram
 
 In auto mode, Claude Code's classifier allows or denies most tool calls without opening a prompt, so C3's permission relay (the Allow/Deny keyboard for Claude Code permission prompts) never sees them. With this feature on, a classifier denial posts an **Allow once / Deny** card to the session's Telegram topic, and Allow lets the model's next identical retry through, once. It is **off by default**, for Telegram routes on Linux and macOS (Claude Code classifier denials, plus opt-in Antigravity CLI pre-execution relay via `agy_relay`).

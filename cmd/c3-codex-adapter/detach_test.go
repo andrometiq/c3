@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/gorilla/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -149,6 +150,26 @@ func TestDetachReconnectForgetsReleasedRoutes(t *testing.T) {
 				t.Error("detach lost conversation pin")
 			}
 		})
+	}
+}
+
+// After a detach, a system event still arrives: the board that the user gave to
+// this session is one it doesn't know yet. A message of a route it let go doesn't.
+func TestADetachLetsSystemEventsThrough(t *testing.T) {
+	t.Setenv("C3_CODEX_REMOTE_BRIDGE", "1")
+	a := &adapter{forwardCh: make(chan codexForwardReq, 2)}
+	a.RouteMu.Lock()
+	a.applyReleaseLocked(nil, nil)
+	a.RouteMu.Unlock()
+	enqueueRecord(a, "telegram", 1, "late", "r1")
+	raw, _ := json.Marshal(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: c3types.Inbound{Channel: "board", Kind: c3types.InboundSystem,
+		Event: &c3types.InboundEvent{System: &c3types.SystemEvent{Source: "board", Level: "info", Title: "Board handed over"}}}})
+	a.handleInbound(raw)
+	if len(a.forwardCh) != 1 {
+		t.Fatalf("%d messages go to Codex, want the event alone", len(a.forwardCh))
+	}
+	if req := <-a.forwardCh; !req.inbound.IsEvent() {
+		t.Fatalf("Codex gets %+v", req.inbound)
 	}
 }
 

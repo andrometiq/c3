@@ -113,7 +113,8 @@ type PresenceNotifier interface {
 	SetRouteHolder(chatID int64, topicID *int64, holder *RouteHolder)
 }
 
-// BoardOwner is the one session that may claim a board. Stored with the board.
+// BoardOwner is the one session that may claim a board. Stored with the board,
+// and changed only by the owner's tap (HandOverBoard).
 type BoardOwner struct {
 	CLI       string `json:"cli"`
 	SessionID string `json:"session_id"` // stable session id
@@ -138,6 +139,8 @@ type BoardKeeper interface {
 	BoardByName(name string) (Board, bool)
 	BoardByNumber(number int64) (Board, bool)
 	Boards() []Board
+	// HandOverBoard makes to the owner of an open board, if it still is from's.
+	HandOverBoard(number int64, from, to BoardOwner) error
 	// StarterHTML is the embedded starter page a new board's attach result carries.
 	StarterHTML() (string, error)
 }

@@ -1022,30 +1022,34 @@ func (b *Broker) heldByDifferentLiveSession(key RouteKey, stub *Stub) (*Stub, bo
 // Force-release first, then claim. Only this path can evict a live PID's
 // claim; everything else returns force_steal proposal for confirmation.
 func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string, steal, replay, add bool) bool {
+	refusal := b.claimRoute(stub, key, label, steal, replay, add)
+	if refusal != nil && conn != nil {
+		_ = conn.WriteJSON(*refusal)
+	}
+	return refusal == nil
+}
+
+// claimRoute is tryClaim for a caller that holds a lock: a client that doesn't
+// read would block the write, so the refusal comes back instead. Nil: claimed.
+func (b *Broker) claimRoute(stub *Stub, key RouteKey, label string, steal, replay, add bool) (refusal *ipc.AttachedMsg) {
 	if add && !isBoardRoute(key) {
 		for _, held := range stub.Routes() {
 			if held.Channel != key.Channel || replay && held == key {
 				continue // a reconnect carries the claim over before its replay arrives
 			}
-			if conn != nil {
-				_ = conn.WriteJSON(ipc.AttachedMsg{
-					Op: ipc.OpAttached, OK: false,
-					Err: fmt.Sprintf("already holding %s; use attach <name> to switch or detach target=%s first",
-						b.routeLabel(held), held.Channel),
-				})
+			return &ipc.AttachedMsg{
+				Op: ipc.OpAttached, OK: false,
+				Err: fmt.Sprintf("already holding %s; use attach <name> to switch or detach target=%s first",
+					b.routeLabel(held), held.Channel),
 			}
-			return false
 		}
 	}
 	if replay && b.isTakenFrom(stub, key) {
 		log.Printf("attach: REFUSED replay of %s for %s: another session took it", b.routeLabel(key), stub.identity())
-		if conn != nil {
-			_ = conn.WriteJSON(ipc.AttachedMsg{
-				Op: ipc.OpAttached, OK: false,
-				Err: fmt.Sprintf("%s was taken by another session; attach it again to get it back", b.routeLabel(key)),
-			})
+		return &ipc.AttachedMsg{
+			Op: ipc.OpAttached, OK: false,
+			Err: fmt.Sprintf("%s was taken by another session; attach it again to get it back", b.routeLabel(key)),
 		}
-		return false
 	}
 	// Determine whether to fire the on-attach welcome message. Two
 	// suppression conditions:
@@ -1112,7 +1116,7 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 	}
 	holder, ok := b.Routes.Claim(key, stub)
 	if !ok {
-		_ = conn.WriteJSON(ipc.AttachedMsg{
+		return &ipc.AttachedMsg{
 			Op: ipc.OpAttached, OK: false,
 			NeedsConfirmation: true,
 			Proposal: &ipc.Proposal{
@@ -1123,8 +1127,7 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 			},
 			Err: fmt.Sprintf("attach %s: held by %s (cwd %s) — re-invoke with steal=true to force",
 				label, holderOf(holder).Label(), holder.CWD),
-		})
-		return false
+		}
 	}
 	oldOutput := stub.OutputRoute()
 	if !add {
@@ -1162,7 +1165,7 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 	if isFresh && !isBoardRoute(key) {
 		go b.sendWelcome(stub, key, label)
 	}
-	return true
+	return nil
 }
 
 // forgetTakenRoute makes sure that a session whose route was taken does not get
@@ -1641,9 +1644,13 @@ func (b *Broker) recoverSession(stub *Stub) (RouteKey, int, []ipc.QueuedItem, bo
 // recovery does: a board only when this session may hold it, and never a route
 // another live session holds. It reports whether the route is now held.
 func (b *Broker) claimRecordedRoute(stub *Stub, sid string, key RouteKey, name string) bool {
-	if isBoardRoute(key) && !b.isBoardClaimableBy(key.ChatID, stub) {
-		log.Printf("recover: SKIPPED session=%s route=%q (board closed, gone or not this session's)", sid, name)
-		return false
+	if isBoardRoute(key) {
+		b.boardOwnership.Lock()
+		defer b.boardOwnership.Unlock()
+		if !b.isBoardClaimableBy(key.ChatID, stub) {
+			log.Printf("recover: SKIPPED session=%s route=%q (board closed, gone or not this session's)", sid, name)
+			return false
+		}
 	}
 	if _, held := b.heldByDifferentLiveSession(key, stub); held {
 		log.Printf("recover: SKIPPED session=%s route=%q (held by another live session)", sid, name)

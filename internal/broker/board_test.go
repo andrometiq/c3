@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -25,6 +26,8 @@ type fakeBoardChannel struct {
 	// isKeyboardCapable makes the board declare InlineKeyboards, which the
 	// real one never does, so a test proves the broker skips boards itself.
 	isKeyboardCapable bool
+	// aroundHandOver, when set, runs right before and after a board changes hands.
+	aroundHandOver func(isDone bool)
 }
 
 var _ channel.BoardKeeper = (*fakeBoardChannel)(nil)
@@ -85,6 +88,21 @@ func (c *fakeBoardChannel) Boards() []channel.Board {
 	c.boardMu.Lock()
 	defer c.boardMu.Unlock()
 	return append([]channel.Board(nil), c.boards...)
+}
+
+func (c *fakeBoardChannel) HandOverBoard(number int64, from, to channel.BoardOwner) error {
+	if around := c.aroundHandOver; around != nil {
+		around(false)
+		defer around(true)
+	}
+	c.boardMu.Lock()
+	defer c.boardMu.Unlock()
+	board := &c.boards[number-1]
+	if board.IsClosed || board.Owner != from {
+		return errors.New("closed, or another owner's by now")
+	}
+	board.Owner = to
+	return nil
 }
 
 func (c *fakeBoardChannel) StarterHTML() (string, error) { return testStarterHTML, nil }

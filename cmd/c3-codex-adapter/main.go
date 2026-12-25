@@ -293,10 +293,11 @@ func (a *adapter) handleInbound(raw []byte) {
 	}
 
 	// A broker frame already in transit can arrive after release. Check and
-	// register its delivery under the same lock as detach's invalidation.
+	// register its delivery under the same lock as detach's invalidation. A
+	// system event names no held route, and may be news of one to attach.
 	a.RouteMu.Lock()
 	key := adaptercore.RouteKeyFor(msg.Inbound.Channel, msg.Inbound.ChatID, msg.Inbound.TopicID)
-	if _, held := a.RouteNames[key]; a.releaseVersion > 0 && key.Channel != "" && !held {
+	if _, held := a.RouteNames[key]; a.releaseVersion > 0 && key.Channel != "" && !held && msg.Inbound.Kind != c3types.InboundSystem {
 		a.RouteMu.Unlock()
 		return
 	}
