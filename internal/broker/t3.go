@@ -246,9 +246,9 @@ func (b *Broker) askT3(limit time.Duration, req ipc.T3Request) (ipc.T3Answer, er
 	}
 }
 
-// t3CardPrefix is the callback_data namespace of /t3's card. The telegram channel mirrors it (t3TapDataPrefix)
-// so that resolveT3Card answers the tap.
-const t3CardPrefix = "c3:t3:"
+// t3CardPrefix is the callback_data namespace of /t3's card, shared with the
+// telegram channel via internal/c3types.
+const t3CardPrefix = c3types.CallbackPrefixT3
 
 // What one view of the card shows at most.
 const (

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/Andrometiq/c3/internal/c3dir"
+	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 // ToolServer is C3's name on T3's list of MCP servers, and so a part of its tools' names. T3 skips the agents'
@@ -118,7 +119,10 @@ func ReplaceFile(path string, data []byte, mode os.FileMode, check func() error)
 	if err := check(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	return osutil.SyncDir(folder)
 }
 
 // Keys is C3's key to the T3 of this setup. While T3 isn't running, Server is empty.

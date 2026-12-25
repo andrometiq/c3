@@ -11,6 +11,7 @@ import (
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 type upgradeRegistry struct {
@@ -149,5 +150,8 @@ func (u *upgradeRegistry) saveNotices() error {
 	if err = file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err = os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	return osutil.SyncDir(filepath.Dir(path))
 }

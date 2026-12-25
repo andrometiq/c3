@@ -38,11 +38,15 @@ func Peer(conn net.Conn) (pid int, uid uint32, err error) {
 // VerifySameUser fails unless conn is a Unix socket whose peer runs as this
 // process's user.
 func VerifySameUser(conn net.Conn) error {
+	return verifySameUser(conn, uint32(os.Getuid()))
+}
+
+func verifySameUser(conn net.Conn, selfUID uint32) error {
 	_, uid, err := Peer(conn)
 	if err != nil {
 		return err
 	}
-	if uid != uint32(os.Getuid()) {
+	if uid != selfUID {
 		return errors.New("peercred: peer is not this user")
 	}
 	return nil

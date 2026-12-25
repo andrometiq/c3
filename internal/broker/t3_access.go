@@ -66,9 +66,10 @@ func (b *Broker) mayKeepFullAccess(chat RouteKey) bool {
 	return isKnown && chat.Channel == "telegram" && !b.isGuestChat(chat) && (chat.ChatID < 0 || chat.ChatID == owner)
 }
 
-// ownerAskPrefix is the callback_data namespace of questions for the owner alone. The telegram channel mirrors it
-// (ownerAskTapDataPrefix): it says "✅ Received" to a tap on any other question, before anybody checked who tapped.
-const ownerAskPrefix = c3InternalCallbackPrefix + askCallbackPrefix
+// ownerAskPrefix is the callback_data namespace of questions for the owner
+// alone, shared with the telegram channel via internal/c3types so taps defer
+// their ack until resolveOwnerAsk checks who tapped.
+const ownerAskPrefix = c3types.CallbackPrefixOwnerAsk
 
 const (
 	ownerOnlyText = "Only the owner of this C3 can do that."

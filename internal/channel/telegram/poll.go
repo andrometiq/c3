@@ -571,42 +571,38 @@ func (c *Channel) dispatchPollUpdate(updateID int64, poll *gotgbot.Poll) {
 	}, "poll_result")
 }
 
-// permTapDataPrefix mirrors the broker's permCallbackPrefix (internal/broker/
-// perm.go): the opaque callback_data namespace of relayed tool-use permission
-// keyboards ("perm:<verb>:<id>"). Taps in this namespace get a DEFERRED ack —
-// see dispatchCallback. Keep the two constants in lockstep.
-const permTapDataPrefix = "perm:"
+// Callback data prefixes shared with internal/broker via internal/c3types.
+const (
+	permTapDataPrefix     = c3types.CallbackPrefixPerm
+	autoTapDataPrefix     = c3types.CallbackPrefixAuto
+	ownerTapDataPrefix    = c3types.CallbackPrefixGuest
+	t3TapDataPrefix       = c3types.CallbackPrefixT3
+	ownerAskTapDataPrefix = c3types.CallbackPrefixOwnerAsk
+	askTapDataPrefix      = c3types.CallbackPrefixAsk
+)
 
-// autoTapDataPrefix mirrors the broker's autoCallbackPrefix (internal/broker/
-// auto.go): auto-mode approval cards ("c3:auto:<verb>:<id>"). Like perm taps,
-// their ack is deferred to the broker's resolver and their keyboard is never
-// collapsed here. Keep the two constants in lockstep.
-const autoTapDataPrefix = "c3:auto:"
+// IsDeferredCallback reports whether data belongs to a broker card whose tap
+// acknowledgement is deferred to the broker's resolver (so the channel neither
+// auto-acks nor collapses its keyboard).
+func IsDeferredCallback(data string) bool {
+	return strings.HasPrefix(data, permTapDataPrefix) ||
+		strings.HasPrefix(data, autoTapDataPrefix) ||
+		strings.HasPrefix(data, ownerTapDataPrefix) ||
+		strings.HasPrefix(data, t3TapDataPrefix) ||
+		strings.HasPrefix(data, ownerAskTapDataPrefix)
+}
 
-// ownerTapDataPrefix mirrors the broker's ownerCardPrefix (internal/broker/
-// guest.go), whose resolveOwnerCard answers the tap itself.
-const ownerTapDataPrefix = "c3:guest:"
-
-// t3TapDataPrefix mirrors the broker's t3CardPrefix (internal/broker/t3.go), whose resolveT3Card answers the
-// tap itself.
-const t3TapDataPrefix = "c3:t3:"
-
-// ownerAskTapDataPrefix mirrors the broker's ownerAskPrefix (internal/broker/t3_access.go), whose resolveOwnerAsk
-// answers the tap itself.
-const ownerAskTapDataPrefix = "c3:ask:"
-
-// askTapDataPrefix mirrors the broker's askCallbackPrefix (internal/broker/
-// ask.go): the callback_data namespace of `ask`-tool keyboards ("ask:<id>:<idx>").
-// The ask flow OWNS these keyboards — single-select clears them on resolve,
-// multi-select toggles them in place — so the generic post-tap collapse below
-// MUST skip them. Keep in lockstep with askCallbackPrefix.
-const askTapDataPrefix = "ask:"
+// IsBrokerCallback reports whether data belongs to a broker-owned keyboard
+// (deferred-ack cards or ask keyboards) that the channel must not collapse.
+func IsBrokerCallback(data string) bool {
+	return IsDeferredCallback(data) || strings.HasPrefix(data, askTapDataPrefix)
+}
 
 // callbackChosenData is the callback_data stamped on the single inert indicator
 // button a generic keyboard collapses to after a tap (see
 // collapseCallbackKeyboard). A tap on that indicator is a no-op: acked to clear
 // the spinner, never re-collapsed or surfaced as an event.
-const callbackChosenData = "c3:_chosen"
+const callbackChosenData = c3types.CallbackPrefixInternal + "_chosen"
 
 // Perm-tap feedback texts, delivered via answerCallbackQuery when the tap can
 // never reach the broker's resolver (which otherwise owns the deferred answer).
@@ -678,7 +674,7 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 		}
 		return
 	}
-	permTap := strings.HasPrefix(cq.Data, permTapDataPrefix) || strings.HasPrefix(cq.Data, autoTapDataPrefix) || strings.HasPrefix(cq.Data, ownerTapDataPrefix) || strings.HasPrefix(cq.Data, t3TapDataPrefix) || strings.HasPrefix(cq.Data, ownerAskTapDataPrefix)
+	permTap := IsDeferredCallback(cq.Data)
 	msg := resolveCallbackMessage(cq.Message)
 	if msg == nil {
 		// Inaccessible message (deleted / too old) — no chat to route to.
@@ -726,7 +722,7 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 	// the keyboard to a single inert "✓ <label>" so it can't be pressed again and
 	// the message permanently records the choice. SKIP "ask:" — the ask flow owns
 	// that keyboard (multi-select toggles it live); perm taps already returned above.
-	if !strings.HasPrefix(cq.Data, askTapDataPrefix) {
+	if !IsBrokerCallback(cq.Data) {
 		c.collapseCallbackKeyboard(updateID, msg, cq.Data)
 	}
 	c.emitGated(updateID, in, "callback")

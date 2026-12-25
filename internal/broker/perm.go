@@ -50,10 +50,9 @@ const (
 // ask parser's LAST-colon split (askCallbackPrefix, ask.go), where the VARIABLE
 // part is the suffix: applied here it would truncate any id containing a colon.
 //
-// The telegram channel mirrors this constant (permTapDataPrefix, internal/
-// channel/telegram/poll.go) to defer the callback ack of this namespace to
-// resolvePerm — keep the two in lockstep.
-const permCallbackPrefix = "perm:"
+// Shared with the telegram channel via internal/c3types so taps in this
+// namespace defer their callback ack to resolvePerm.
+const permCallbackPrefix = c3types.CallbackPrefixPerm
 
 // Per-tap outcome feedback for the refusal branches of resolvePerm, delivered
 // via answerPermCallback (the channel deferred the "perm:" ack to us, so each

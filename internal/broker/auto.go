@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -27,10 +28,9 @@ import (
 
 // autoCallbackPrefix is the callback_data namespace of approval cards:
 // "c3:auto:<allow|deny>:<request id>". It sits inside the reserved "c3:"
-// namespace, so an agent-authored button can never mint it (dispatch.go). The
-// telegram channel mirrors it (autoTapDataPrefix, poll.go) to defer the tap's
-// ack to resolveAutoTap; keep the two in lockstep.
-const autoCallbackPrefix = "c3:auto:"
+// namespace, so an agent-authored button can never mint it (dispatch.go), and
+// is shared with the telegram channel via internal/c3types.
+const autoCallbackPrefix = c3types.CallbackPrefixAuto
 
 // Hard-deny rules are not overridable by user intent, so C3 must not offer an override.
 var autoClassifierHardDenyRules = []string{"Data Exfiltration"}

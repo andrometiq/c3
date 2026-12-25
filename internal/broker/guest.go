@@ -170,9 +170,8 @@ func guestNames(mf *mappings.MappingsFile) []string {
 }
 
 // ownerCardPrefix is the callback_data namespace of a card that asks the owner
-// to give somebody access. The telegram channel mirrors it (ownerTapDataPrefix)
-// so that resolveOwnerCard answers the tap.
-const ownerCardPrefix = "c3:guest:"
+// to give somebody access, shared with the telegram channel via internal/c3types.
+const ownerCardPrefix = c3types.CallbackPrefixGuest
 
 // ownerCard asks the owner, in his private chat, for something only he can
 // give. Any local process can run the command behind it, so nothing changes

@@ -41,15 +41,15 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) (err error) {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("rename %s -> %s: %w", tmp.Name(), path, err)
 	}
-	if err := syncDir(dir); err != nil {
+	if err := SyncDir(dir); err != nil {
 		return fmt.Errorf("fsync parent dir of %s: %w", path, err)
 	}
 	return nil
 }
 
-// syncDir makes a rename in dir durable. Windows refuses to sync a folder and
+// SyncDir makes a rename in dir durable. Windows refuses to sync a folder and
 // leaves that to the file system.
-func syncDir(dir string) error {
+func SyncDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}

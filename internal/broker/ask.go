@@ -36,7 +36,7 @@ const (
 // "ask:<askID>:<optIdx>". The askID is 8-char base32 (no colon), so the LAST
 // colon always separates the option index — robust against any future askID
 // alphabet that the parser would otherwise mis-split.
-const askCallbackPrefix = "ask:"
+const askCallbackPrefix = c3types.CallbackPrefixAsk
 
 // pendingAsk is one registered, not-yet-answered `ask` awaiting a button tap. It
 // is registered BEFORE the question is sent (the fast-tap race: a human could

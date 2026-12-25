@@ -298,7 +298,7 @@ func mediaFromArgs(args map[string]any) []c3types.MediaItem {
 // (autoCallbackPrefix = "c3:auto:", resolved by resolveAutoTap). Agent data must
 // not land in it. Reserved as a whole namespace, not as single literals, so a
 // future C3-internal callback needs no second fix here.
-const c3InternalCallbackPrefix = "c3:"
+const c3InternalCallbackPrefix = c3types.CallbackPrefixInternal
 
 // reservedCallbackPrefixes are the callback_data namespaces C3 OWNS. The
 // inbound side routes a tap by prefix to a C3 resolver instead of to the agent —

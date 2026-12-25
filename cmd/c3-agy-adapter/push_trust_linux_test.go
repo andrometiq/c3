@@ -153,14 +153,37 @@ func TestProcessDescendsFrom(t *testing.T) {
 	}
 }
 
-// Once the adapter has been reparented (its agy exited) it admits nobody, and
-// it no longer reads the presence lock of the pid it started under, which may
-// already name another process.
+// Once the adapter has been reparented (its agy exited, moving it under pid 1
+// or a subreaper) it admits nobody, and it no longer reads the presence lock of
+// the pid it started under, which may already name another process.
 func TestReparentedAdapterTrustsNoOwner(t *testing.T) {
 	prevRoot := procRoot
 	procRoot = t.TempDir()
 	t.Cleanup(func() { procRoot = prevRoot })
-	const owner = 4242
+
+	// Use this process as the stand-in agy and a real child as the peer so
+	// ancestry genuinely passes before reparenting; otherwise peerInOwnAgy
+	// would reject on ancestry even if its reparenting guard were deleted.
+	owner := os.Getpid()
+	peer := startForeignProcess(t)
+
+	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			defer c.Close()
+			_, _ = c.Read(make([]byte, 1))
+		}
+	}()
+	conn, err := net.Dial("unix", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
 	fakeProc(t, procRoot, owner, presenceDir+"conv-r.lock")
 	prevStart, prevNow := startupParentPID, currentParentPID
 	t.Cleanup(func() { startupParentPID, currentParentPID = prevStart, prevNow })
@@ -170,12 +193,30 @@ func TestReparentedAdapterTrustsNoOwner(t *testing.T) {
 	if got := ownerPresenceConversationID(); got != "conv-r" {
 		t.Fatalf("under its agy: presence = %q, want conv-r", got)
 	}
-	currentParentPID = func() int { return 1 }
-	if got := ownerPresenceConversationID(); got != "" {
-		t.Fatalf("reparented: presence = %q, want empty", got)
+	if err := peerInOwnAgy(peer); err != nil {
+		t.Fatalf("under its agy: descendant peer refused: %v", err)
 	}
-	if err := peerInOwnAgy(os.Getpid()); err == nil {
-		t.Fatal("reparented adapter admitted a peer")
+	if err := verifyPeerSameUser(conn); err != nil {
+		t.Fatalf("under its agy: same-user peer refused: %v", err)
+	}
+
+	for _, newPPID := range []int{1, owner + 1} {
+		currentParentPID = func() int { return newPPID }
+		if got := ownerPresenceConversationID(); got != "" {
+			t.Fatalf("reparented to %d: presence = %q, want empty", newPPID, got)
+		}
+		if err := peerInOwnAgy(peer); err == nil {
+			t.Fatalf("reparented to %d: adapter admitted a descendant of its former owner", newPPID)
+		}
+		if err := verifyPeerSameUser(conn); err == nil {
+			t.Fatalf("reparented to %d: adapter admitted a same-user peer", newPPID)
+		}
+	}
+
+	startupParentPID = 1
+	currentParentPID = func() int { return 1 }
+	if err := verifyPeerSameUser(conn); err == nil {
+		t.Fatal("adapter started under pid 1 admitted a peer")
 	}
 }
 
