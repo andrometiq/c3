@@ -97,7 +97,7 @@ var frontClosedPaths = map[string]bool{"/login": true, "/login/link": true, "/au
 // chat, and the other closed paths are 404.
 func (c *Channel) admitFrontRequest(w http.ResponseWriter, r *http.Request) bool {
 	if !c.isFrontOperator(r) {
-		writeBoardError(w, http.StatusForbidden, "forbidden")
+		writeJSONError(w, http.StatusForbidden, "forbidden")
 		return false
 	}
 	cleaned := path.Clean(r.URL.Path)

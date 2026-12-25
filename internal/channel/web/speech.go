@@ -57,19 +57,19 @@ type cachedAudio struct {
 func (c *Channel) handleVoicePreference(w http.ResponseWriter, r *http.Request) {
 	c.postDeadline(w, r)
 	if !c.sameOrigin(r) {
-		writeSendError(w, http.StatusForbidden, "not allowed")
+		writeJSONError(w, http.StatusForbidden, "not allowed")
 		return
 	}
 	viewer, status := c.boardViewer(r, true)
 	if status != 0 {
-		writeSendError(w, status, "sign in again")
+		writeJSONError(w, status, "sign in again")
 		return
 	}
 	var body struct {
 		Enabled *bool `json:"enabled"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil || body.Enabled == nil {
-		writeSendError(w, http.StatusBadRequest, "invalid request")
+		writeJSONError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
 
@@ -77,7 +77,7 @@ func (c *Channel) handleVoicePreference(w http.ResponseWriter, r *http.Request) 
 	voiceFlag := c.voiceFlagLocked(viewer)
 	if voiceFlag == nil {
 		c.authMu.Unlock()
-		writeSendError(w, http.StatusUnauthorized, "sign in again")
+		writeJSONError(w, http.StatusUnauthorized, "sign in again")
 		return
 	}
 	previous := *voiceFlag
@@ -101,7 +101,7 @@ func (c *Channel) handleVoicePreference(w http.ResponseWriter, r *http.Request) 
 		if c.host != nil {
 			c.host.Logf("web: persist voice preference: %v", err)
 		}
-		writeSendError(w, http.StatusInternalServerError, "voice preference unavailable")
+		writeJSONError(w, http.StatusInternalServerError, "voice preference unavailable")
 		return
 	}
 	voice := *body.Enabled
@@ -277,18 +277,18 @@ func (c *Channel) runSpeech(job speechJob) {
 func (c *Channel) handleSpeak(w http.ResponseWriter, r *http.Request) {
 	c.postDeadline(w, r)
 	if !c.sameOrigin(r) {
-		writeSendError(w, http.StatusForbidden, "not allowed")
+		writeJSONError(w, http.StatusForbidden, "not allowed")
 		return
 	}
 	if _, status := c.boardViewer(r, true); status != 0 {
-		writeSendError(w, status, "sign in again")
+		writeJSONError(w, status, "sign in again")
 		return
 	}
 	var body struct {
 		MessageID int64 `json:"message_id"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil || body.MessageID <= 0 {
-		writeSendError(w, http.StatusBadRequest, "invalid request")
+		writeJSONError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
 	controller := http.NewResponseController(w)
@@ -307,9 +307,9 @@ func (c *Channel) handleSpeak(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Context().Err() != nil: // the viewer went away: no one to answer
 	case errors.Is(err, errSpeechBusy):
-		writeSendError(w, http.StatusServiceUnavailable, "speech busy")
+		writeJSONError(w, http.StatusServiceUnavailable, "speech busy")
 	case err != nil:
-		writeSendError(w, http.StatusServiceUnavailable, "speech unavailable")
+		writeJSONError(w, http.StatusServiceUnavailable, "speech unavailable")
 	default:
 		writeSpeakResult(w, body.MessageID, token)
 	}

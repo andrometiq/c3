@@ -227,7 +227,7 @@ func (b *boardChannel) restore(name, by string, rev, from int64) (current int64,
 func (c *Channel) handleBoardRestore(w http.ResponseWriter, r *http.Request) {
 	c.postDeadline(w, r)
 	if !c.sameOrigin(r) {
-		writeBoardError(w, http.StatusForbidden, "forbidden")
+		writeJSONError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	viewer, ok := c.boardRequest(w, r, true)
@@ -243,7 +243,7 @@ func (c *Channel) handleBoardRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target.Rev < 1 || target.From < 1 || target.From == target.Rev { // Rev is above From while board.json is behind the log
-		writeBoardError(w, http.StatusBadRequest, "invalid")
+		writeJSONError(w, http.StatusBadRequest, "invalid")
 		return
 	}
 	name := r.PathValue("name")

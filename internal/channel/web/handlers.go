@@ -494,12 +494,12 @@ func (c *Channel) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (c *Channel) handleSend(w http.ResponseWriter, r *http.Request) {
 	c.postDeadline(w, r)
 	if !c.sameOrigin(r) {
-		writeSendError(w, http.StatusForbidden, "not allowed")
+		writeJSONError(w, http.StatusForbidden, "not allowed")
 		return
 	}
 	viewer, status := c.boardViewer(r, true)
 	if status != 0 {
-		writeSendError(w, status, "sign in again")
+		writeJSONError(w, status, "sign in again")
 		return
 	}
 	var body struct {
@@ -509,28 +509,28 @@ func (c *Channel) handleSend(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(w, r, &body); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeSendError(w, http.StatusRequestEntityTooLarge, "message too long")
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "message too long")
 		} else {
-			writeSendError(w, http.StatusBadRequest, "invalid request")
+			writeJSONError(w, http.StatusBadRequest, "invalid request")
 		}
 		return
 	}
 	if !validSendText(body.Text) || body.ClientID == "" {
-		writeSendError(w, http.StatusBadRequest, "invalid request")
+		writeJSONError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
 	if utf8.RuneCountInString(body.Text) > maxMessageRunes {
-		writeSendError(w, http.StatusRequestEntityTooLarge, "message too long")
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "message too long")
 		return
 	}
 	key := clientMessageKey{sessionID: viewer.id, clientID: body.ClientID}
 	messageID, status, err := c.acceptInbound(c.webChatInbound(), key, viewer.sender, body.Text)
 	if errors.Is(err, errClientIDConflict) {
-		writeSendError(w, status, err.Error())
+		writeJSONError(w, status, err.Error())
 		return
 	}
 	if status == http.StatusForbidden {
-		writeSendError(w, status, "not allowed")
+		writeJSONError(w, status, "not allowed")
 		return
 	}
 	if status == http.StatusServiceUnavailable {
@@ -543,7 +543,7 @@ func (c *Channel) handleSend(w http.ResponseWriter, r *http.Request) {
 	}{MessageID: messageID})
 }
 
-func writeSendError(w http.ResponseWriter, status int, message string) {
+func writeJSONError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(struct {
@@ -598,6 +598,38 @@ func (c *Channel) handleEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication required", status)
 		return
 	}
+	client, replay, incomplete := c.connectStream(viewer.id, r.Header.Get("Last-Event-ID"))
+	defer c.removeStream(viewer.id, client)
+	if !c.isStillSignedIn(viewer) {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	c.authMu.Lock()
+	voiceFlag := c.voiceFlagLocked(viewer)
+	voice := voiceFlag != nil && *voiceFlag
+	c.authMu.Unlock()
+	initial := make([]streamEvent, 0, len(replay)+3)
+	initial = append(initial, prefsEvent(viewer, voice), c.presenceEvent(true))
+	if incomplete {
+		initial = append(initial, streamEvent{kind: "status", payload: streamPayload{Text: "history may be incomplete", Timestamp: streamTimestamp(c.now())}})
+	}
+	for _, event := range replay {
+		event.payload.Replay = true
+		initial = append(initial, event)
+	}
+	serveStream(c, w, r, initial, client.events, client.done, func(w io.Writer, event streamEvent) error {
+		data, err := marshalStreamEvent(event)
+		if err != nil {
+			return err
+		}
+		return writeSSE(w, event.sequence, event.kind, data)
+	})
+}
+
+// serveStream writes the SSE headers, replays initial events, and streams live
+// events with heartbeats until the stream closes, the client disconnects, or a
+// write fails.
+func serveStream[E any](c *Channel, w http.ResponseWriter, r *http.Request, replay []E, events <-chan E, done <-chan struct{}, write func(io.Writer, E) error) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unavailable", http.StatusInternalServerError)
@@ -607,29 +639,8 @@ func (c *Channel) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
-
-	client, replay, incomplete := c.connectStream(viewer.id, r.Header.Get("Last-Event-ID"))
-	defer c.removeStream(viewer.id, client)
-	if !c.isStillSignedIn(viewer) {
-		return
-	}
-	c.authMu.Lock()
-	voiceFlag := c.voiceFlagLocked(viewer)
-	voice := voiceFlag != nil && *voiceFlag
-	c.authMu.Unlock()
-	if err := writeSSE(w, prefsEvent(viewer, voice)); err != nil {
-		return
-	}
-	if err := writeSSE(w, c.presenceEvent(true)); err != nil {
-		return
-	}
-	if incomplete {
-		_ = writeSSE(w, streamEvent{kind: "status", payload: streamPayload{Text: "history may be incomplete", Timestamp: streamTimestamp(c.now())}})
-	}
 	for _, event := range replay {
-		event.payload.Replay = true
-		if err := writeSSE(w, event); err != nil {
+		if write(w, event) != nil {
 			return
 		}
 	}
@@ -638,37 +649,32 @@ func (c *Channel) handleEvents(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(c.heartbeatInterval)
 	defer heartbeat.Stop()
 	for {
+		var err error
 		select {
-		case event := <-client.events:
-			if err := writeSSE(w, event); err != nil {
-				return
-			}
-			flusher.Flush()
+		case event := <-events:
+			err = write(w, event)
 		case <-heartbeat.C:
 			c.endIdleSessions()
-			if _, err := io.WriteString(w, ":hb\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
-		case <-client.done:
+			_, err = io.WriteString(w, ":hb\n\n")
+		case <-done:
 			return
 		case <-r.Context().Done():
 			return
 		}
+		if err != nil {
+			return
+		}
+		flusher.Flush()
 	}
 }
 
-func writeSSE(w io.Writer, event streamEvent) error {
-	data, err := marshalStreamEvent(event)
-	if err != nil {
-		return err
-	}
-	if event.sequence > 0 {
-		if _, err := fmt.Fprintf(w, "id: %d\n", event.sequence); err != nil {
+func writeSSE(w io.Writer, id int64, kind string, data []byte) error {
+	if id > 0 {
+		if _, err := fmt.Fprintf(w, "id: %d\n", id); err != nil {
 			return err
 		}
 	}
-	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.kind, data)
+	_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
 	return err
 }
 

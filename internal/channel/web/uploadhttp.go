@@ -106,7 +106,7 @@ func (c *Channel) writeUploadError(w http.ResponseWriter, err error) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Upload-Error", refusal.code)
-	writeBoardError(w, refusal.status, refusal.code)
+	writeJSONError(w, refusal.status, refusal.code)
 }
 
 func (c *Channel) writeUploadBodyError(w http.ResponseWriter, err error) {

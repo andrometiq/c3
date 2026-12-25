@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -46,7 +50,8 @@ const (
 	// selection's own line (its thread row and reply quote) shows.
 	pencilSummaryRunes = 40
 	// pencilLinePrefix starts the line that carries a selection to the session.
-	pencilLinePrefix = "Magic Pencil selection"
+	pencilLinePrefix  = "Magic Pencil selection"
+	boardCropMaxBytes = 2 << 20
 )
 
 var (
@@ -405,4 +410,112 @@ func (c *Channel) logPencil(key clientMessageKey, content string, number int64, 
 	record.status = http.StatusAccepted
 	record.mu.Unlock()
 	return messageID, nil
+}
+
+// handleBoardPencilCrop stores the crop of a Magic Pencil selection on this
+// board (the page's own drawing of the marked area), indexes it in
+// media-index.json (never log.jsonl), and broadcasts an SSE media event to
+// viewers on the board. A selection takes one crop, and only before a command
+// answers it: the crop at /media/<id> never changes, and a command's line names
+// the crop it carried or none. The same bytes again (a retry) get the same 200.
+func (c *Channel) handleBoardPencilCrop(w http.ResponseWriter, r *http.Request) {
+	c.postDeadline(w, r)
+	if !c.sameOrigin(r) {
+		writeJSONError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if _, ok := c.boardRequest(w, r, true); !ok {
+		return
+	}
+	name := r.PathValue("name")
+	id, ok := parseBoardMediaID(r.PathValue("id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err := c.board.withBoardNamed(name, func(board *boardState) error {
+		if board.record.Closed {
+			return errBoardClosed
+		}
+		entry, found := board.entry(id)
+		if !found || entry.Op != "pencil" {
+			return errNoBoard
+		}
+		if _, hasCrop := board.media[id]; !hasCrop && board.isPencilAnswered(id) {
+			return errCropTaken
+		}
+		return nil
+	}); err != nil {
+		writeBoardStoreError(w, err)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, boardCropMaxBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid")
+		return
+	}
+	if len(body) > boardCropMaxBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "too_big")
+		return
+	}
+	if len(body) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid")
+		return
+	}
+	sniffed, _, _ := mime.ParseMediaType(http.DetectContentType(body))
+	ext, allowed := boardCropExtensions[sniffed]
+	if !allowed {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
+		return
+	}
+	temporary, fileID, _, size, err := c.receiveBoardFile(bytes.NewReader(body))
+	if err != nil {
+		c.board.logf("board: receive %q pencil %d crop: %v", name, id, err)
+		writeJSONError(w, http.StatusInternalServerError, "unavailable")
+		return
+	}
+	defer os.Remove(temporary)
+	if err := c.keepBoardFile(temporary, fileID); err != nil {
+		c.board.logf("board: keep %q pencil %d crop: %v", name, id, err)
+		writeJSONError(w, http.StatusInternalServerError, "unavailable")
+		return
+	}
+	ref := boardMediaRef{FileID: fileID, MIME: sniffed, Size: size, Name: "magic-pencil-crop" + ext}
+	if err := c.board.withBoardNamed(name, func(board *boardState) error {
+		if board.record.Closed {
+			return errBoardClosed
+		}
+		entry, found := board.entry(id)
+		if !found || entry.Op != "pencil" {
+			return errNoBoard
+		}
+		if stored, hasCrop := board.media[id]; hasCrop {
+			if stored.FileID != fileID {
+				return errCropTaken
+			}
+			return nil // the same crop again: its first answer was lost
+		}
+		if board.isPencilAnswered(id) {
+			return errCropTaken
+		}
+		board.media[id] = ref
+		if err := saveBoardMediaIndex(filepath.Join(c.board.directory, board.name), board.media); err != nil {
+			delete(board.media, id)
+			return err
+		}
+		for i := range board.log {
+			if board.log[i].ID == id && board.log[i].Op == "pencil" {
+				board.log[i].HasMedia = true
+				board.log[i].MediaMIME = sniffed
+			}
+		}
+		board.broadcast(jsonEvent("media", map[string]any{"id": id, "mime": sniffed}))
+		return nil
+	}); err != nil {
+		writeBoardStoreError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "mime": sniffed})
 }

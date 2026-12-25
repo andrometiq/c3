@@ -31,27 +31,27 @@ var errVoiceDecode = errors.New("could not decode audio")
 func (c *Channel) handleVoiceNote(w http.ResponseWriter, r *http.Request) {
 	extendVoiceDeadline(w)
 	if !c.sameOrigin(r) {
-		writeSendError(w, http.StatusForbidden, "not allowed")
+		writeJSONError(w, http.StatusForbidden, "not allowed")
 		return
 	}
 	viewer, status := c.boardViewer(r, true)
 	if status != 0 {
-		writeSendError(w, status, "sign in again")
+		writeJSONError(w, status, "sign in again")
 		return
 	}
 	clientID := strings.TrimSpace(r.Header.Get("X-Client-Id"))
 	if clientID == "" {
-		writeSendError(w, http.StatusBadRequest, "missing client id")
+		writeJSONError(w, http.StatusBadRequest, "missing client id")
 		return
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !strings.HasPrefix(strings.ToLower(mediaType), "audio/") {
-		writeSendError(w, http.StatusUnsupportedMediaType, "audio content type required")
+		writeJSONError(w, http.StatusUnsupportedMediaType, "audio content type required")
 		return
 	}
 	part, badReason := readVoicePart(r.Header)
 	if badReason != "" {
-		writeSendError(w, http.StatusBadRequest, "invalid voice part")
+		writeJSONError(w, http.StatusBadRequest, "invalid voice part")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, voiceBodyLimit)
@@ -59,40 +59,40 @@ func (c *Channel) handleVoiceNote(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeSendError(w, http.StatusRequestEntityTooLarge, "voice note too large")
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "voice note too large")
 		} else {
-			writeSendError(w, http.StatusBadRequest, "invalid voice note")
+			writeJSONError(w, http.StatusBadRequest, "invalid voice note")
 		}
 		return
 	}
 	if part.unsent != "" && len(body) != 0 {
-		writeSendError(w, http.StatusBadRequest, "invalid voice part")
+		writeJSONError(w, http.StatusBadRequest, "invalid voice part")
 		return
 	}
 
 	messageID, status, err := c.acceptVoiceInbound(r.Context(), viewer, clientID, mediaType, part, body)
 	switch {
 	case errors.Is(err, errClientIDConflict):
-		writeSendError(w, http.StatusConflict, err.Error())
+		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	case errors.Is(err, errVoiceDecode):
-		writeSendError(w, http.StatusUnprocessableEntity, errVoiceDecode.Error())
+		writeJSONError(w, http.StatusUnprocessableEntity, errVoiceDecode.Error())
 		return
 	case errors.Is(err, context.DeadlineExceeded):
 		if c.host != nil {
 			c.host.Logf("web: voice-note transcode timed out: %v", err)
 		}
 		w.Header().Set("Retry-After", "2")
-		writeSendError(w, http.StatusServiceUnavailable, "voice upload timed out")
+		writeJSONError(w, http.StatusServiceUnavailable, "voice upload timed out")
 		return
 	case err != nil:
 		if c.host != nil {
 			c.host.Logf("web: voice-note storage failed: %v", err)
 		}
-		writeSendError(w, http.StatusInternalServerError, "voice upload unavailable")
+		writeJSONError(w, http.StatusInternalServerError, "voice upload unavailable")
 		return
 	case status == http.StatusForbidden:
-		writeSendError(w, status, "not allowed")
+		writeJSONError(w, status, "not allowed")
 		return
 	}
 	if status == http.StatusServiceUnavailable {

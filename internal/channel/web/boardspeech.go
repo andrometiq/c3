@@ -25,7 +25,7 @@ var errNotAgentMessage = errors.New("board: id names no message of the session o
 func (c *Channel) handleBoardSpeak(w http.ResponseWriter, r *http.Request) {
 	c.postDeadline(w, r)
 	if !c.sameOrigin(r) {
-		writeBoardError(w, http.StatusForbidden, "forbidden")
+		writeJSONError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	if _, ok := c.boardRequest(w, r, true); !ok {
@@ -35,13 +35,13 @@ func (c *Channel) handleBoardSpeak(w http.ResponseWriter, r *http.Request) {
 		ID int64 `json:"id"`
 	}
 	if err := decodeJSONLimit(w, r, &body, boardSpeakBodyLimit); err != nil || body.ID <= 0 {
-		writeBoardError(w, http.StatusBadRequest, "invalid")
+		writeJSONError(w, http.StatusBadRequest, "invalid")
 		return
 	}
 	number, text, err := c.board.agentMessage(r.PathValue("name"), body.ID)
 	switch {
 	case errors.Is(err, errNotAgentMessage):
-		writeBoardError(w, http.StatusNotFound, "not_found")
+		writeJSONError(w, http.StatusNotFound, "not_found")
 		return
 	case err != nil:
 		writeBoardStoreError(w, err)
@@ -58,7 +58,7 @@ func (c *Channel) handleBoardSpeak(w http.ResponseWriter, r *http.Request) {
 	}
 	if retryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		writeBoardError(w, http.StatusTooManyRequests, "rate")
+		writeJSONError(w, http.StatusTooManyRequests, "rate")
 		return
 	}
 	controller := http.NewResponseController(w)
@@ -69,7 +69,7 @@ func (c *Channel) handleBoardSpeak(w http.ResponseWriter, r *http.Request) {
 	case r.Context().Err() != nil: // the shell went away: no one to answer
 	case err != nil:
 		c.board.logf("board: speak board %d message %d: %v", number, body.ID, err)
-		writeBoardError(w, http.StatusServiceUnavailable, "unavailable")
+		writeJSONError(w, http.StatusServiceUnavailable, "unavailable")
 	default:
 		writeBoardSpeech(w, token)
 	}
@@ -88,12 +88,12 @@ func (c *Channel) handleBoardAudio(w http.ResponseWriter, r *http.Request) {
 	}
 	board, ok := c.board.BoardByName(r.PathValue("name"))
 	if !ok {
-		writeBoardError(w, http.StatusNotFound, "not_found")
+		writeJSONError(w, http.StatusNotFound, "not_found")
 		return
 	}
 	audio, ok := c.audioForToken(board.Number, r.PathValue("token"))
 	if !ok {
-		writeBoardError(w, http.StatusNotFound, "not_found")
+		writeJSONError(w, http.StatusNotFound, "not_found")
 		return
 	}
 	serveMP3(w, r, audio.created, audio.audio)

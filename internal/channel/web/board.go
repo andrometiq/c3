@@ -555,20 +555,22 @@ func (b *boardChannel) SetRouteHolder(chatID int64, topicID *int64, holder *chan
 }
 
 // refreshWaiting reads the held count without the store lock (a BoardHost
-// call) and tells the board's viewers when it changed; while some wait for a
-// live session it reads it again after boardWaitingRecheck. Without a count (the
-// durable queue is off for this run) the waiting count keeps its last value.
-func (b *boardChannel) refreshWaiting(number int64) {
+// call), tells the board's viewers when it changed, and returns it; while some
+// wait for a live session it reads it again after boardWaitingRecheck. Without
+// a count (the durable queue is off for this run) the waiting count keeps its
+// last value and ok is false.
+func (b *boardChannel) refreshWaiting(number int64) (int, bool) {
 	_, extension := b.boardHost()
 	if extension == nil {
-		return
+		return 0, false
 	}
 	count, err := extension.HeldCount(number)
 	if err != nil {
 		b.heldCountFailure.Do(func() { b.logf("board: no held counts, waiting counts keep their last value: %v", err) })
-		return
+		return 0, false
 	}
 	b.applyWaiting(number, count)
+	return count, true
 }
 
 func (b *boardChannel) applyWaiting(number int64, count int) {

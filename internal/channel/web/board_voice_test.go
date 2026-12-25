@@ -920,3 +920,89 @@ func TestBoardSettledPartAcceptsVoiceAct(t *testing.T) {
 		t.Fatalf("emitted after settled voice = %+v, want exactly 1 voice inbound on point.positioning", after)
 	}
 }
+
+// Both /voice-note and /board/<name>/act check voice-part headers through
+// readVoicePart and return the same status and error code in every case.
+func TestVoicePartHeaderAnswersAcrossBothRoutes(t *testing.T) {
+	c, host, cookie := newBoardTest(t)
+	createBoard(t, c, "plan")
+	tests := []struct {
+		name        string
+		headers     map[string]string
+		body        []byte
+		wantStatus  int
+		wantChatErr string
+		wantBoard   string
+		wantReason  string
+	}{
+		{"segment zero", map[string]string{"X-Voice-Segment": "0"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_segment"},
+		{"segment leading zero", map[string]string{"X-Voice-Segment": "01"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_segment"},
+		{"segment negative", map[string]string{"X-Voice-Segment": "-1"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_segment"},
+		{"segment non-numeric", map[string]string{"X-Voice-Segment": "abc"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_segment"},
+		{"segment over max", map[string]string{"X-Voice-Segment": "1000"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_segment"},
+		{"more without segment", map[string]string{"X-Voice-More": "1"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_more"},
+		{"more not one", map[string]string{"X-Voice-Segment": "1", "X-Voice-More": "true"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_more"},
+		{"unsent without segment", map[string]string{"X-Voice-Unsent": "cancelled"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_unsent"},
+		{"cancelled with more", map[string]string{"X-Voice-Segment": "2", "X-Voice-More": "1", "X-Voice-Unsent": "cancelled"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_unsent"},
+		{"unknown unsent", map[string]string{"X-Voice-Segment": "2", "X-Voice-Unsent": "lost"}, nil, http.StatusBadRequest, "invalid voice part", "invalid", "bad_unsent"},
+		{"unsent with body", map[string]string{"X-Voice-Segment": "2", "X-Voice-Unsent": "refused"}, []byte("audio"), http.StatusBadRequest, "invalid voice part", "invalid", "unsent_nonempty_body"},
+		{"refused with more", map[string]string{"X-Voice-Segment": "2", "X-Voice-More": "1", "X-Voice-Unsent": "refused"}, nil, http.StatusAccepted, "", "", ""},
+		{"cancelled last", map[string]string{"X-Voice-Segment": "3", "X-Voice-Unsent": "cancelled"}, nil, http.StatusAccepted, "", "", ""},
+	}
+	errorCode := func(t *testing.T, body []byte) string {
+		t.Helper()
+		var payload struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("unmarshal %q: %v", body, err)
+		}
+		return payload.Error
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := voicePartRequest(c, cookie, tc.body, fmt.Sprintf("vp-chat-%d", i), tc.headers)
+			if chat.Code != tc.wantStatus {
+				t.Fatalf("/voice-note status=%d body=%q, want %d", chat.Code, chat.Body, tc.wantStatus)
+			}
+			if tc.wantChatErr != "" {
+				if got := errorCode(t, chat.Body.Bytes()); got != tc.wantChatErr {
+					t.Fatalf("/voice-note error=%q, want %q", got, tc.wantChatErr)
+				}
+			}
+
+			boardHeaders := map[string]string{"X-Client-Id": fmt.Sprintf("vp-board-%d", i), "X-Board-Part": "1"}
+			for k, v := range tc.headers {
+				boardHeaders[k] = v
+			}
+			host.mu.Lock()
+			beforeLogs := len(host.logs)
+			host.mu.Unlock()
+			board := postVoice(c, cookie, "plan", tc.body, boardHeaders)
+			if board.Code != tc.wantStatus {
+				t.Fatalf("/board/plan/act status=%d body=%q, want %d", board.Code, board.Body, tc.wantStatus)
+			}
+			if tc.wantBoard != "" {
+				if got := errorCode(t, board.Body.Bytes()); got != tc.wantBoard {
+					t.Fatalf("/board/plan/act error=%q, want %q", got, tc.wantBoard)
+				}
+			}
+			if tc.wantReason != "" {
+				host.mu.Lock()
+				lines := append([]string(nil), host.logs[beforeLogs:]...)
+				host.mu.Unlock()
+				want := fmt.Sprintf(`reason=%q`, tc.wantReason)
+				found := false
+				for _, line := range lines {
+					if strings.Contains(line, "board: act refused") && strings.Contains(line, want) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected refusal log with %s, got %q", want, lines)
+				}
+			}
+		})
+	}
+}
