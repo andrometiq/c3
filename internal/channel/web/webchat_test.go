@@ -89,18 +89,6 @@ func TestPrefsTellAFrontViewerItHasNoLogout(t *testing.T) {
 	}
 }
 
-// Live and Hands-free (voice-activity detection) are off until a streaming
-// voice model replaces them: their controls are hidden, their code kept.
-func TestLiveAndHandsFreeControlsAreHidden(t *testing.T) {
-	page, _ := pages.ReadFile("page.html")
-	for _, id := range []string{"drive-live", "hands-free-toggle", "hands-free-state"} {
-		tag := regexp.MustCompile(`<[a-z]+ id="` + id + `"[^>]*>`).FindString(string(page))
-		if !regexp.MustCompile(`\shidden[\s>]`).MatchString(tag) {
-			t.Errorf("control %s is shown: %s", id, tag)
-		}
-	}
-}
-
 // A voice row says "Transcribing…" once C3 has the note, then its transcript
 // or C3's status in its place; a part of a longer recording names its place;
 // a late "slow" never hides a final status.
@@ -153,7 +141,7 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-func TestReplayedReplyClearsDriveAndHandsFreeThinkingWithNode(t *testing.T) {
+func TestReplayedReplyClearsDriveThinkingWithNode(t *testing.T) {
 	nodePath, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not on PATH")
@@ -164,13 +152,12 @@ func TestReplayedReplyClearsDriveAndHandsFreeThinkingWithNode(t *testing.T) {
 	}
 	handlers := regexp.MustCompile(`(?s)  function answersAwaited\(data\) \{.*?  function refreshAudioWait\(\)`).Find(page)
 	if handlers == nil {
-		t.Fatal("could not extract handleHandsFreeReply and handleDriveReply from page.html")
+		t.Fatal("could not extract handleDriveReply from page.html")
 	}
 	src := strings.TrimSuffix(string(handlers), "  function refreshAudioWait()") + functionBody(t, string(page), "function renderOwn(") + "\n  }\n"
 	script := `
-const REPLY_TIMEOUT_MS = 90000;
-let handsFreeEnabled = false, state = 'thinking', awaitingMessageID = 0, activeReplyID = 0;
-let voiceEnabled = false, driveMuted = false, replyTimer = 123, lateAudioUntil = 0;
+let state = 'thinking', awaitingMessageID = 0, activeReplyID = 0;
+let voiceEnabled = false, driveMuted = false, replyTimer = 123;
 let clearedTimers = [], refreshed = 0, notices = [], resets = 0;
 const window = { clearTimeout(id) { clearedTimers.push(id); } };
 const normaliseDocumentAttachment = (a) => a || null;
@@ -184,39 +171,31 @@ const addMessage = () => {}, ownDelivery = () => '';
 ` + src + `
 
 // 1. Drive mode, muted/voice off, reply arrives as SSE replay after brief disconnect.
-handsFreeEnabled = false; state = 'thinking'; awaitingMessageID = 10; activeReplyID = 0; voiceEnabled = false; driveMuted = false; replyTimer = 1;
+state = 'thinking'; awaitingMessageID = 10; activeReplyID = 0; voiceEnabled = false; driveMuted = false; replyTimer = 1;
 handleDriveReply({ message_id: 11, reply_to: 10, text: 'done', replay: true });
 const driveState = state;
 
-// 2. Hands-free mode, muted, reply arrives as SSE replay after brief disconnect.
-handsFreeEnabled = true; state = 'thinking'; awaitingMessageID = 20; activeReplyID = 0; voiceEnabled = true; driveMuted = true; replyTimer = 2;
-handleHandsFreeReply({ message_id: 21, reply_to: 20, text: 'done', replay: true });
-const hfState = state;
-
-// 3. Drive mode, voice on, reply arrives as SSE replay -> sets activeReplyID and waits briefly for audio.
-handsFreeEnabled = false; state = 'thinking'; awaitingMessageID = 30; activeReplyID = 0; voiceEnabled = true; driveMuted = false; replyTimer = 3;
+// 2. Drive mode, voice on, reply arrives as SSE replay -> sets activeReplyID and waits briefly for audio.
+state = 'thinking'; awaitingMessageID = 30; activeReplyID = 0; voiceEnabled = true; driveMuted = false; replyTimer = 3;
 handleDriveReply({ message_id: 31, reply_to: 30, text: 'spoken', replay: true });
 const driveAudioReplyID = activeReplyID;
 
-// 4. Drive mode, document attachment arrives as SSE replay -> leaves thinking immediately.
-handsFreeEnabled = false; state = 'thinking'; awaitingMessageID = 40; activeReplyID = 0; voiceEnabled = true; driveMuted = false; replyTimer = 4;
+// 3. Drive mode, document attachment arrives as SSE replay -> leaves thinking immediately.
+state = 'thinking'; awaitingMessageID = 40; activeReplyID = 0; voiceEnabled = true; driveMuted = false; replyTimer = 4;
 handleDriveReply({ message_id: 41, reply_to: 40, attachment: { kind: 'file' }, replay: true });
 const driveDocState = state, driveRefreshed = refreshed;
 
-// 5. A reply that names no message, said before the question but missed while the stream was down, is no answer to it.
+// 4. A reply that names no message, said before the question but missed while the stream was down, is no answer to it.
 // One replayed after the question is.
-const waits = [];
-for (const [isHandsFree, handle] of [[false, handleDriveReply], [true, handleHandsFreeReply]]) {
-  ownMessageIDs.clear();
-  handsFreeEnabled = isHandsFree; state = 'thinking'; awaitingMessageID = 50; activeReplyID = 0; voiceEnabled = true; driveMuted = false;
-  handle({ message_id: 51, text: 'older', replay: true });
-  waits.push(activeReplyID);
-  renderOwn({ message_id: 50, replay: true });
-  handle({ message_id: 52, text: 'the answer', replay: true });
-  waits.push(activeReplyID);
-}
+ownMessageIDs.clear();
+state = 'thinking'; awaitingMessageID = 50; activeReplyID = 0; voiceEnabled = true; driveMuted = false;
+handleDriveReply({ message_id: 51, text: 'older', replay: true });
+const waitBeforeOwn = activeReplyID;
+renderOwn({ message_id: 50, replay: true });
+handleDriveReply({ message_id: 52, text: 'the answer', replay: true });
+const waitAfterOwn = activeReplyID;
 
-process.stdout.write(JSON.stringify({ driveState, hfState, driveAudioReplyID, refreshed: driveRefreshed, driveDocState, waits }));
+process.stdout.write(JSON.stringify({ driveState, driveAudioReplyID, refreshed: driveRefreshed, driveDocState, waits: [waitBeforeOwn, waitAfterOwn] }));
 `
 	output, err := exec.Command(nodePath, "-e", script).CombinedOutput()
 	if err != nil {
@@ -226,11 +205,11 @@ process.stdout.write(JSON.stringify({ driveState, hfState, driveAudioReplyID, re
 	if err := json.Unmarshal(output, &got); err != nil {
 		t.Fatalf("decode %s: %v", output, err)
 	}
-	if got["driveState"] != "idle" || got["hfState"] != "listening" || got["driveAudioReplyID"] != float64(31) || got["refreshed"] != float64(1) || got["driveDocState"] != "idle" {
+	if got["driveState"] != "idle" || got["driveAudioReplyID"] != float64(31) || got["refreshed"] != float64(1) || got["driveDocState"] != "idle" {
 		t.Fatalf("replayed replies left UI stuck in thinking: %v", got)
 	}
-	if fmt.Sprint(got["waits"]) != "[0 52 0 52]" {
-		t.Fatalf("active reply after the older line, then after the answer (Drive, Hands-free) = %v, want [0 52 0 52]", got["waits"])
+	if fmt.Sprint(got["waits"]) != "[0 52]" {
+		t.Fatalf("active reply after the older line, then after the answer = %v, want [0 52]", got["waits"])
 	}
 }
 
@@ -253,9 +232,8 @@ const VOICE_PART_MS = 300000;
 const MEDIA_RECORDER_TIMESLICE_MS = 250;
 let recording = null, recordingStarting = false;
 let preserveRecordingWhenStarted = '', drivePendingRecordingAction = '';
-let handsFreeEnabled = false, held = false, state = 'idle';
+let held = false, state = 'idle';
 const micButton = { disabled: false, textContent: '', setAttribute() {} };
-const handsFreeButton = { disabled: false };
 const setState = (s) => { state = s; };
 const setVoiceStatus = () => {};
 const setDriveLocked = () => {};
@@ -575,8 +553,8 @@ func TestVoiceNoteOutlivesAServerFaultWithNode(t *testing.T) {
 	script := `
 const window = { setTimeout: (work, ms) => { if (ms < 60000) retries += 1; }, clearTimeout() {} };
 const voiceUploads = new Set(), pendingRows = new Map(), micButton = { setAttribute() {} };
-const recording = null, recordingStarting = false, handsFreeEnabled = false;
-const startHandsFreeUploadDeadline = () => {}, finishVoiceUpload = () => {}, voicePartHeaders = () => ({});
+const recording = null, recordingStarting = false;
+const finishVoiceUpload = () => {}, voicePartHeaders = () => ({});
 const resetReplyTracking = () => {}, setState = () => {}, localNotice = () => {}, sendUnsentPart = () => { refusedParts += 1; };
 const setDelivery = (row, text) => { row.delivery = text; };
 const keepDriveDraft = (draft) => { driveDraft = draft; };

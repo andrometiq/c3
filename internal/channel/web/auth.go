@@ -42,7 +42,6 @@ func randomID() (string, error) {
 // MintLoginLink creates a single-use token for the configured operator. The
 // token is carried only in the URL fragment.
 func (c *Channel) MintLoginLink(userID int64) (string, error) {
-	c.ensureState()
 	if userID == 0 || userID != c.operatorID {
 		return "", errors.New("web: login links are available only for the configured operator")
 	}
@@ -80,7 +79,6 @@ func (c *Channel) HasLiveSession(userID int64) bool {
 // its streams. Each open stream calls it on its heartbeat: a page left open makes
 // no request that would find its own sign-in too old.
 func (c *Channel) endIdleSessions() {
-	c.ensureState()
 	now := c.now()
 	var expired []string
 	c.authMu.Lock()

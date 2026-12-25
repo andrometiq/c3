@@ -60,7 +60,6 @@ func (c *Channel) prepareTLS(listen string) (bool, error) {
 	if err := os.Chmod(directory, 0o700); err != nil {
 		return false, fmt.Errorf("secure certificate directory %s: %w", directory, err)
 	}
-	c.ensureState()
 	now := c.now()
 	caKey, caCertificate, caPEM, generated, err := loadOrCreateCA(directory, now)
 	if err != nil {
@@ -390,21 +389,6 @@ func certificateFingerprint(certificate *x509.Certificate) string {
 		parts = append(parts, hexadecimal[index:index+2])
 	}
 	return strings.Join(parts, ":")
-}
-
-func atomicWriteCertificateFile(path string, data []byte, mode os.FileMode) error {
-	temporaryPath, err := prepareCertificateFile(path, data, mode)
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		_ = os.Remove(temporaryPath)
-		return fmt.Errorf("replace certificate file %s: %w", path, err)
-	}
-	if err := syncDirectory(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("sync certificate directory: %w", err)
-	}
-	return nil
 }
 
 func atomicWriteCertificatePair(certificatePath string, certificate []byte, certificateMode os.FileMode, keyPath string, key []byte, keyMode os.FileMode) error {

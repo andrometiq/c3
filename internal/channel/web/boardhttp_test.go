@@ -693,7 +693,7 @@ func (host *harnessHost) answer(inbound *c3types.Inbound) {
 		_, _ = host.c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: inbound.ChatID, ReplyTo: &replyTo, Text: text})
 		return
 	}
-	page, err := host.c.board.revision(match[1], "")
+	page, _, err := host.c.board.revisionWithNumber(match[1], "")
 	marker := regexp.MustCompile(`data-c3-part="` + regexp.QuoteMeta(match[2]) + `"[^>]*>`)
 	if location := marker.FindIndex(page); err == nil && location != nil {
 		changed := string(page[:location[1]]) + fmt.Sprintf("✓ approved (msg %d) ", inbound.MessageID) + string(page[location[1]:])
@@ -735,7 +735,7 @@ func (host *harnessHost) answerPencil(name string, inbound *c3types.Inbound) {
 		host.t.Logf("harness: pencil selection %q: %v", encoded, err)
 		return
 	}
-	page, err := host.c.board.revision(name, "")
+	page, _, err := host.c.board.revisionWithNumber(name, "")
 	if err != nil {
 		host.t.Logf("harness: pencil page: %v", err)
 		return

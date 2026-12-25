@@ -383,13 +383,6 @@ func (c *Channel) handleBoardPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(page)
 }
 
-// revision returns the stored text of rev ("" for the current one), or a
-// placeholder before the first page.
-func (b *boardChannel) revision(name, rawRev string) ([]byte, error) {
-	data, _, err := b.revisionWithNumber(name, rawRev)
-	return data, err
-}
-
 func (b *boardChannel) revisionWithNumber(name, rawRev string) ([]byte, int64, error) {
 	var path, placeholder string
 	var resolvedRev int64
@@ -1009,17 +1002,12 @@ func replyRef(header http.Header) (int64, bool) {
 	return ref, err == nil && ref > 0 && strconv.FormatInt(ref, 10) == value
 }
 
-// voiceAct reads a voice act's fields from its headers: X-Client-Id,
+// parseVoiceAct reads a voice act's fields from its headers: X-Client-Id,
 // X-Board-Part (the part the shell recorded for) and, for a part of a longer
 // recording, X-Voice-Segment (1, 2, …) with X-Voice-More: 1 on all but the
 // last, the optional X-Voice-Recording (one id on all of a recording's
 // parts), X-Voice-Unsent (cancelled: the last part; refused: any) for a
 // part whose audio never reached C3, and the optional X-Reply-To.
-func voiceAct(header http.Header) (boardAct, bool) {
-	act, reason := parseVoiceAct(header)
-	return act, reason == ""
-}
-
 func parseVoiceAct(header http.Header) (boardAct, string) {
 	ref, isRefValid := replyRef(header)
 	if !isRefValid {
@@ -1036,26 +1024,11 @@ func parseVoiceAct(header http.Header) (boardAct, string) {
 	if len(act.Recording) > boardClientIDBytes || strings.ContainsFunc(act.Recording, func(r rune) bool { return r < '!' || r > '~' }) {
 		return boardAct{}, "bad_recording"
 	}
-	segment, more := header.Get("X-Voice-Segment"), header.Get("X-Voice-More")
-	if segment != "" {
-		number, err := strconv.Atoi(segment)
-		if err != nil || number < 1 || number > boardVoiceMaxSegment || strconv.Itoa(number) != segment {
-			return boardAct{}, "bad_segment"
-		}
-		act.Segment = number
+	part, badReason := readVoicePart(header)
+	if badReason != "" {
+		return boardAct{}, badReason
 	}
-	switch {
-	case more == "1" && act.Segment > 0:
-		act.HasMore = true
-	case more != "":
-		return boardAct{}, "bad_more"
-	}
-	act.Unsent = header.Get("X-Voice-Unsent")
-	isUnsentValid := act.Unsent == "" || act.Segment > 0 &&
-		(act.Unsent == voiceUnsentRefused || act.Unsent == voiceUnsentCancelled && !act.HasMore)
-	if !isUnsentValid {
-		return boardAct{}, "bad_unsent"
-	}
+	act.Segment, act.HasMore, act.Unsent = part.segment, part.hasMore, part.unsent
 	return act, ""
 }
 

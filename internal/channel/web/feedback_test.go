@@ -42,27 +42,27 @@ func TestFeedbackLookupWithNode(t *testing.T) {
 const api = globalThis.c3FeedbackTest;
 const expectedKinds = [
   'no-session', 'session-returned', 'permission-held', 'permission-returned',
-  'connected', 'disconnected', 'reconnected', 'live-on', 'live-off', 'muted',
+  'connected', 'disconnected', 'reconnected', 'muted',
   'unmuted', 'hold-start', 'locked', 'sending', 'sent', 'reply-ready',
-  'speaking-start', 'speaking-end', 'listening-start', 'speech-end', 'barge-in',
-  'reply-timeout', 'document', 'cancel-armed', 'send-cancelled',
+  'speaking-start', 'speaking-end', 'barge-in',
+  'reply-timeout', 'document', 'cancel-armed',
   'recording-cancelled', 'draft-saved', 'draft-found', 'send-refused', 'error'
 ];
 const kinds = api.feedbackKinds();
 const routine = [
   'disconnected', 'reconnected', 'hold-start', 'locked', 'sending', 'sent',
-  'reply-ready', 'speaking-start', 'speaking-end', 'listening-start',
-  'speech-end', 'barge-in', 'cancel-armed', 'error'
+  'reply-ready', 'speaking-start', 'speaking-end',
+  'barge-in', 'cancel-armed', 'error'
 ];
 const safety = [
-  'send-cancelled', 'recording-cancelled', 'no-session', 'session-returned',
+  'recording-cancelled', 'no-session', 'session-returned',
   'permission-held', 'permission-returned', 'send-refused', 'muted', 'unmuted',
   'draft-saved', 'draft-found', 'reply-timeout'
 ];
-const stateWords = ['connected', 'live-on', 'live-off', 'document'];
+const stateWords = ['connected', 'document'];
 const feltRepresentatives = [
   'hold-start', 'speaking-start', 'muted', 'locked', 'connected', 'sent',
-  'reply-ready', 'no-session', 'document', 'send-cancelled', 'send-refused', 'barge-in'
+  'reply-ready', 'no-session', 'document', 'recording-cancelled', 'send-refused', 'barge-in'
 ];
 const notices = kinds.map(kind => ({kind, notice: api.feedbackFor(kind)}));
 const feltPatterns = feltRepresentatives.map(kind => api.feedbackFor(kind).vibe);
@@ -186,14 +186,12 @@ func TestUnsentWorkWithNode(t *testing.T) {
 	const cases = `
 const has = globalThis.c3FeedbackTest.unsentWork;
 const empty = {
-  recording: false, recordingStarting: false, handsFree: false, liveSendBeat: false,
+  recording: false, recordingStarting: false,
   pendingCount: 0, undurableDraft: false, draftWriteInFlight: false
 };
 process.stdout.write(JSON.stringify({
   recording: has({...empty, recording: true}),
   starting: has({...empty, recordingStarting: true}),
-  handsFree: has({...empty, handsFree: true}),
-  liveSendBeat: has({...empty, liveSendBeat: true}),
   retry: has({...empty, pendingCount: 1}),
   undurableDraft: has({...empty, undurableDraft: true}),
   draftWrite: has({...empty, draftWriteInFlight: true}),
@@ -203,7 +201,7 @@ process.stdout.write(JSON.stringify({
 `
 	result := map[string]bool{}
 	runFeedbackNode(t, cases, &result)
-	for _, name := range []string{"recording", "starting", "handsFree", "liveSendBeat", "retry", "undurableDraft", "draftWrite"} {
+	for _, name := range []string{"recording", "starting", "retry", "undurableDraft", "draftWrite"} {
 		if !result[name] {
 			t.Errorf("%s did not count as unsent work", name)
 		}
@@ -211,29 +209,6 @@ process.stdout.write(JSON.stringify({
 	for _, name := range []string{"thinking", "speaking"} {
 		if result[name] {
 			t.Errorf("%s without pending work triggered leave guard", name)
-		}
-	}
-}
-
-func TestLiveBeatSurvivesHideWithNode(t *testing.T) {
-	const cases = `
-const action = globalThis.c3FeedbackTest.hideVoiceAction;
-process.stdout.write(JSON.stringify({
-  beat: action({liveSendBeat: true, handsFree: false}),
-  beatWins: action({liveSendBeat: true, handsFree: true}),
-  capture: action({liveSendBeat: false, handsFree: true}),
-  recording: action({liveSendBeat: false, handsFree: false})
-}));
-`
-	result := map[string]string{}
-	runFeedbackNode(t, cases, &result)
-	want := map[string]string{
-		"beat": "deliver-live-beat", "beatWins": "deliver-live-beat",
-		"capture": "finish-hands-free", "recording": "preserve-recording",
-	}
-	for name, expected := range want {
-		if result[name] != expected {
-			t.Errorf("%s hide action=%q, want %q", name, result[name], expected)
 		}
 	}
 }

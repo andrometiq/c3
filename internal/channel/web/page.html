@@ -23,7 +23,6 @@
     #view-drive.lamp-recording { --drive-colour: #b3261e; }
     #view-drive.lamp-wait { --drive-colour: #8a5a00; }
     #view-drive.lamp-speaking { --drive-colour: #1e6b3a; }
-    #view-drive.lamp-listening { --drive-colour: #1f4f8a; }
     #view-drive.lamp-detached { --drive-colour: #6e1414; }
     .drive-top, .drive-bottom { z-index: 1; display: grid; grid-template-columns: minmax(64px, 1fr) auto minmax(64px, 1fr); align-items: center; gap: .6rem; }
     .drive-control { min-width: 64px; min-height: 64px; border: 1px solid rgba(255,255,255,.48); border-radius: 1rem; padding: .35rem .55rem; background: rgba(0,0,0,.18); color: #fff; font: 700 16px/1.1 system-ui, sans-serif; }
@@ -46,8 +45,8 @@
     #drive-cancel[hidden] { display: none; }
     #drive-cancel.holding { animation: cancel-hold 700ms linear forwards; }
     @keyframes cancel-hold { to { box-shadow: inset 0 -64px 0 rgba(0,0,0,.42); } }
-    #view-drive.lamp-recording #drive-circle, #view-drive.lamp-listening #drive-circle { animation: drive-breathe 1.8s ease-in-out infinite; }
-    #view-drive.lamp-recording #drive-circle.drive-pressed, #view-drive.lamp-listening #drive-circle.drive-pressed { animation: none; transform: scale(.96); }
+    #view-drive.lamp-recording #drive-circle { animation: drive-breathe 1.8s ease-in-out infinite; }
+    #view-drive.lamp-recording #drive-circle.drive-pressed { animation: none; transform: scale(.96); }
     @keyframes drive-breathe { 50% { transform: scale(1.02); } }
     #drive-word { font: 700 clamp(36px, 9vw, 40px)/1 system-ui, sans-serif; letter-spacing: .02em; text-align: center; }
     #drive-hint { min-height: 1.3em; margin-top: .65rem; font: 500 16px/1.3 system-ui, sans-serif; }
@@ -64,9 +63,7 @@
     #drive-transcript { width: min(92vw, 42rem); min-height: 1.4rem; margin-top: .35rem; overflow: hidden; color: #fff; font: 400 16px/1.3 system-ui, sans-serif; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
     #drive-last-reply-block:has(#drive-last-reply:not(:empty)), #drive-transcript:not(:empty) { border-radius: .55rem; padding: .25rem .5rem; background: rgba(0,0,0,.18); }
     .drive-bottom { grid-template-columns: minmax(64px, 1fr) 1fr minmax(64px, 1fr); }
-    #drive-live { grid-column: 1; }
     #drive-replay { grid-column: 3; }
-    #drive-live[aria-pressed="true"] { background: #123d70; border-color: #fff; }
     #view-chat { visibility: hidden; overflow: hidden; background: #0b0d10; }
     #view-chat.history-ready { visibility: visible; }
     .chat-main { width: min(760px, 100%); height: 100dvh; margin: auto; display: grid; grid-template-rows: auto 1fr auto; }
@@ -76,11 +73,6 @@
     #connection.connected { color: #77d68c; }
     #connection.detached { color: #9fb3c8; }
     #connection.disconnected { color: #ff6b6b; text-decoration: underline; }
-    #hands-free-state { border: 1px solid #46515e; border-radius: 999px; padding: .22rem .55rem; color: #c5ced8; font-size: .76rem; white-space: nowrap; }
-    #hands-free-state.state-listening { border-color: #77d68c; color: #77d68c; }
-    #hands-free-state.state-recording { border-color: #ff6b6b; color: #ff9aa7; }
-    #hands-free-state.state-sending, #hands-free-state.state-thinking { border-color: #f2c94c; color: #f2c94c; }
-    #hands-free-state.state-speaking { border-color: #70b7ff; color: #70b7ff; }
     .header-control { min-width: 2.6rem; min-height: 2.6rem; border: 1px solid #46515e; border-radius: .55rem; padding: .3rem .5rem; background: #1a2027; color: #f4f6f8; font: inherit; flex: 0 0 auto; }
     .header-control:disabled { opacity: .45; }
     #logout { border: 0; padding: .25rem; background: transparent; color: #aeb8c4; text-decoration: underline; font: inherit; font-size: .82rem; flex: 0 0 auto; }
@@ -194,7 +186,6 @@
       header { flex-wrap: wrap; gap: .4rem; padding-inline: .65rem; }
       h1 { font-size: .95rem; }
       #connection { max-width: 8rem; font-size: .76rem; flex: 1 1 5.5rem; }
-      #hands-free-state { max-width: 6.8rem; overflow: hidden; text-overflow: ellipsis; }
       .header-control { min-width: 2.4rem; padding-inline: .35rem; font-size: .82rem; }
       #stop-audio, #replay-audio { font-size: 0; }
       #stop-audio::before { content: '■'; font-size: .82rem; }
@@ -210,8 +201,8 @@
     @media (prefers-reduced-motion: reduce) {
       #view-shell, #view-drive { transition: none; }
       #drive-lock-hint, .transcript-middle { transition: none; }
-      #drive-chip.held, #view-drive.lamp-recording #drive-circle, #view-drive.lamp-listening #drive-circle { animation: none; }
-      #drive-circle.drive-pressed, #view-drive.lamp-recording #drive-circle.drive-pressed, #view-drive.lamp-listening #drive-circle.drive-pressed { transform: none; }
+      #drive-chip.held, #view-drive.lamp-recording #drive-circle { animation: none; }
+      #drive-circle.drive-pressed, #view-drive.lamp-recording #drive-circle.drive-pressed { transform: none; }
       #drive-cancel.holding { animation: none; }
       #drive-cancel-zone { transition: none; }
       .voice-fresh { animation: none; }
@@ -247,7 +238,6 @@
       <div id="drive-transcript" aria-live="polite"></div>
     </div>
     <div class="drive-bottom">
-      <button id="drive-live" class="drive-control" type="button" aria-label="Hold to switch live mode" aria-pressed="false" hidden><span class="drive-icon">🎙</span>Live</button>
       <button id="drive-replay" class="drive-control" type="button" aria-label="Replay last spoken reply"><span class="drive-icon">⟲</span>Replay</button>
     </div>
   </section>
@@ -257,9 +247,7 @@
         <button id="chat-drive" class="header-control" type="button" aria-label="Open Drive view">Drive</button>
         <h1>C3 on-the-go chat</h1>
         <a id="connection" href="" role="status" aria-live="polite">reconnecting…</a>
-        <span id="hands-free-state" class="state-idle" hidden aria-live="polite">○ idle</span>
         <button id="voice-toggle" class="header-control" type="button" aria-label="Spoken replies" aria-pressed="false">🔇</button>
-        <button id="hands-free-toggle" class="header-control" type="button" aria-label="Hands-free" aria-pressed="false" hidden>🎙</button>
         <button id="stop-audio" class="header-control" type="button" aria-label="Stop spoken reply" hidden>Stop</button>
         <button id="replay-audio" class="header-control" type="button" aria-label="Replay last spoken reply" disabled>Replay</button>
         <button id="logout" type="button" hidden>logout</button>
@@ -330,59 +318,11 @@
 </div>
 <script>
 (() => {
-  // VAD samples the live microphone every 50 ms.
-  const VAD_SAMPLE_MS = 50;
-  // The AnalyserNode uses 1024 samples per time-domain block.
-  const VAD_FFT_SIZE = 1024;
-  // The idle noise floor follows ambient sound with a roughly three-second EMA.
-  const VAD_NOISE_ALPHA = 0.015;
-  // The adaptive noise floor starts at a conservative RMS value.
-  const VAD_INITIAL_FLOOR = 0.01;
-  // Speech must exceed 2.5 times the ambient floor to start.
-  const VAD_START_FLOOR_MULTIPLIER = 2.5;
-  // Speech start has a fixed RMS floor for quiet rooms.
-  const VAD_START_MIN_RMS = 0.012;
-  // Two consecutive positive blocks make the 100 ms start vote.
-  const VAD_START_SAMPLES = 2;
-  // Speech end uses 1.8 times the frozen ambient floor.
-  const VAD_END_FLOOR_MULTIPLIER = 1.8;
-  // Speech end has a fixed RMS floor for quiet rooms.
-  const VAD_END_MIN_RMS = 0.008;
-  // Nine hundred milliseconds below threshold ends an utterance.
-  const VAD_HANGOVER_MS = 900;
-  // Ambient-floor learning remains frozen for one second after hangover.
-  const VAD_FLOOR_FREEZE_MS = 1000;
-  // Speech shorter than 280 ms is discarded without a message.
-  const VAD_MIN_UTTERANCE_MS = 280;
-  // A hands-free utterance is capped at 60 seconds.
-  const VAD_MAX_UTTERANCE_MS = 60000;
-  // The recorder input is delayed by 300 ms to retain pre-roll.
-  const VAD_PRE_ROLL_SECONDS = 0.3;
-  // Recording continues for 300 ms after hangover completes.
-  const VAD_RECORDER_STOP_DELAY_MS = 300;
-  // Speech-band spectral flatness must stay below this noise rejection vote.
-  const VAD_MAX_FLATNESS = 0.45;
-  // VAD energy excludes frequencies below the speech band.
-  const VAD_LOW_HZ = 300;
-  // VAD energy excludes frequencies above the speech band.
-  const VAD_HIGH_HZ = 3400;
-  // Barge-in ignores the first 400 ms of synthesized playback.
-  const BARGE_IGNORE_MS = 400;
-  // Playback-floor sampling reacts quickly during the short calibration window.
-  const BARGE_FLOOR_ALPHA = 0.2;
-  // Barge-in energy must exceed eight times the sampled playback floor.
-  const BARGE_FLOOR_MULTIPLIER = 8;
-  // Barge-in has a high fixed RMS floor to reject loudspeaker leakage.
-  const BARGE_MIN_RMS = 0.07;
-  // Four hundred milliseconds over threshold confirms a barge-in.
-  const BARGE_REQUIRED_MS = 400;
-  // The first 200 ms after barge-in is muted from the captured audio.
-  const BARGE_DROP_MS = 200;
   // Earcons use a deliberately low gain.
   const EARCON_GAIN = 0.15;
-  // The listening-armed earcon is an 880 Hz tone.
+  // The armed earcon is an 880 Hz tone.
   const EARCON_ARM_HZ = 880;
-  // The listening-armed earcon lasts 80 ms.
+  // The armed earcon lasts 80 ms.
   const EARCON_ARM_MS = 80;
   // The captured earcon begins at 660 Hz.
   const EARCON_SEND_LOW_HZ = 660;
@@ -394,14 +334,10 @@
   const EARCON_ERROR_HZ = 220;
   // The error earcon lasts 150 ms.
   const EARCON_ERROR_MS = 150;
-  // VAD analysis pauses for 200 ms after every audible earcon finishes.
-  const EARCON_ANALYSIS_MUTE_MS = 200;
   // An accepted utterance waits at most 90 seconds for its own reply.
   const REPLY_TIMEOUT_MS = 90000;
   // A delivered reply waits ten seconds for synthesized audio.
   const REPLY_AUDIO_WAIT_MS = 10000;
-  // All hands-free upload attempts share one 60-second deadline.
-  const HANDS_FREE_UPLOAD_TIMEOUT_MS = 60000;
   // Periodic recorder data keeps most captured audio available before stop fires.
   const MEDIA_RECORDER_TIMESLICE_MS = 1000;
   // A long recording goes out as a numbered part every five minutes and records on.
@@ -414,7 +350,7 @@
   const VIEW_SWIPE_DISTANCE_PX = 80;
   // Thirty pixels of vertical drift cancels a view swipe.
   const GESTURE_VERTICAL_CANCEL_PX = 30;
-  // Movement below 30 px remains a hold dead zone and cancels the Live-button hold.
+  // Movement below 30 px remains a hold dead zone.
   const DRIVE_HOLD_CANCEL_PX = 30;
   // An upward 60 px slide locks a push-to-talk recording.
   const DRIVE_LOCK_DISTANCE_PX = 60;
@@ -424,10 +360,6 @@
   const DRIVE_CANCEL_CONFIRM_MS = 5000;
   // Holding the explicit locked-cancel target for 700 ms commits cancellation.
   const DRIVE_LOCKED_CANCEL_MS = 700;
-  // The Live target requires a 700 ms hold.
-  const DRIVE_LIVE_HOLD_MS = 700;
-  // Live VAD leaves a 1.2-second cancellable beat before upload.
-  const DRIVE_LIVE_SEND_DELAY_MS = 1200;
   // A synthetic circle click is ignored for 400 ms after release.
   const DRIVE_CLICK_GUARD_MS = 400;
   // View changes and lamp colours settle in 150 ms unless motion is reduced.
@@ -459,8 +391,6 @@
     connected: {earcon: 'reconnect', vibe: [15, 40, 15], speak: 'Connected', safety: false},
     disconnected: {earcon: 'leaving', vibe: [50, 80, 50], speak: '', safety: false},
     reconnected: {earcon: 'reconnect', vibe: [15, 40, 15], speak: '', safety: false},
-    'live-on': {earcon: 'entering', vibe: [20, 40, 20], speak: 'Live on', safety: false},
-    'live-off': {earcon: 'endspeak', vibe: [20, 40, 20], speak: 'Live off', safety: false},
     muted: {earcon: 'endspeak', vibe: 30, speak: 'Muted', safety: true},
     unmuted: {earcon: 'entering', vibe: 30, speak: 'Unmuted', safety: true},
     'hold-start': {earcon: '', vibe: 15, speak: '', safety: false},
@@ -470,13 +400,10 @@
     'reply-ready': {earcon: 'reply', vibe: [30, 60, 30], speak: '', safety: false},
     'speaking-start': {earcon: '', vibe: 20, speak: '', safety: false},
     'speaking-end': {earcon: 'endspeak', vibe: 15, speak: '', safety: false},
-    'listening-start': {earcon: 'armed', vibe: 15, speak: '', safety: false},
-    'speech-end': {earcon: 'sending', vibe: 20, speak: '', safety: false},
     'barge-in': {earcon: 'armed', vibe: [30, 30], speak: '', safety: false},
     'reply-timeout': {earcon: 'endspeak', vibe: [50, 80, 50], speak: 'No reply', safety: true},
     document: {earcon: 'document', vibe: [10, 30, 10, 30, 10], speak: 'Document received', safety: false},
     'cancel-armed': {earcon: '', vibe: 20, speak: '', safety: false},
-    'send-cancelled': {earcon: 'error', vibe: [60, 40, 60], speak: 'Send cancelled', safety: true},
     'recording-cancelled': {earcon: 'error', vibe: [60, 40, 60], speak: 'Cancelled', safety: true},
     'draft-saved': {earcon: 'accepted', vibe: [20, 30, 20], speak: 'Saved as draft', safety: true},
     'draft-found': {earcon: 'accepted', vibe: [20, 30, 20], speak: 'Unsent recording found', safety: true},
@@ -509,22 +436,16 @@
     return 'none';
   }
 
-  function unsentWork({recording, recordingStarting, handsFree, liveSendBeat, pendingCount, undurableDraft, draftWriteInFlight}) {
-    return Boolean(recording || recordingStarting || handsFree || liveSendBeat || pendingCount > 0 || undurableDraft || draftWriteInFlight);
+  function unsentWork({recording, recordingStarting, pendingCount, undurableDraft, draftWriteInFlight}) {
+    return Boolean(recording || recordingStarting || pendingCount > 0 || undurableDraft || draftWriteInFlight);
   }
 
   function draftDecision(milliseconds) {
     return milliseconds >= DRIVE_CANCEL_CONFIRM_MS ? 'draft' : 'discard';
   }
 
-  function hideVoiceAction({liveSendBeat, handsFree}) {
-    if (liveSendBeat) return 'deliver-live-beat';
-    if (handsFree) return 'finish-hands-free';
-    return 'preserve-recording';
-  }
-
   if (globalThis.C3FeedbackTestShim) {
-    globalThis.c3FeedbackTest = {feedbackFor, feedbackKinds, noticeShouldSpeak, cancelDecision, unsentWork, draftDecision, hideVoiceAction};
+    globalThis.c3FeedbackTest = {feedbackFor, feedbackKinds, noticeShouldSpeak, cancelDecision, unsentWork, draftDecision};
   }
 
   const messages = document.getElementById('messages');
@@ -540,8 +461,6 @@
   const micButton = document.getElementById('mic');
   const logoutButton = document.getElementById('logout');
   const voiceButton = document.getElementById('voice-toggle');
-  const handsFreeButton = document.getElementById('hands-free-toggle');
-  const handsFreeState = document.getElementById('hands-free-state');
   const stopAudioButton = document.getElementById('stop-audio');
   const replayAudioButton = document.getElementById('replay-audio');
   const viewShell = document.getElementById('view-shell');
@@ -557,7 +476,6 @@
   const driveMuteButton = document.getElementById('drive-mute');
   const driveChatButton = document.getElementById('drive-chat');
   const chatDriveButton = document.getElementById('chat-drive');
-  const driveLiveButton = document.getElementById('drive-live');
   const driveReplayButton = document.getElementById('drive-replay');
   const driveReplyPlayButton = document.getElementById('drive-reply-play');
   const driveLastReply = document.getElementById('drive-last-reply');
@@ -601,7 +519,6 @@
   let presenceKnown = false;
   let presence = {attached: false, cli: '', cwd: '', pid: 0, sessionID: '', since: ''};
   let lastPresenceSignature = '';
-  let handsFreeEnabled = false;
   let state = 'idle';
   let currentView = storedView();
   let driveMuted = storedDriveMuted();
@@ -617,7 +534,6 @@
   let lastTranscriptText = '';
   let lastTranscriptMessageID = 0;
   let driveTranscriptTimer;
-  let liveSendBeat;
   let drivePendingRecordingAction = '';
   let preserveRecordingWhenStarted = '';
   let driveLocked = false;
@@ -642,14 +558,7 @@
   let documentViewerReturnFocus = null;
   const announcedDocumentMessageIDs = new Set();
 
-  const stateLabels = {
-    idle: '○ idle',
-    listening: '◉ listening',
-    recording: '● recording',
-    sending: '↑ sending',
-    thinking: '… thinking',
-    speaking: '🔊 speaking'
-  };
+  const driveStates = new Set(['idle', 'recording', 'sending', 'thinking', 'speaking']);
 
   function storedView() {
     try {
@@ -931,17 +840,12 @@
       lamp = 'speaking';
       word = 'SPEAKING';
       hint = '';
-    } else if (handsFreeEnabled && state === 'listening') {
-      lamp = 'listening';
-      word = 'LIVE';
-      hint = 'listening';
     }
     driveView.className = 'view-panel lamp-' + lamp;
     driveWord.textContent = word;
     driveHint.textContent = hint;
     driveCircle.setAttribute('aria-label', driveLocked ? 'Send locked recording' : word === 'TALK' ? 'Hold to talk' : word.toLowerCase());
     driveCancelButton.hidden = !driveLocked;
-    driveLiveButton.setAttribute('aria-pressed', String(handsFreeEnabled));
     driveMuteButton.setAttribute('aria-pressed', String(driveMuted));
     driveMuteButton.setAttribute('aria-label', driveMuted ? 'Unmute spoken replies' : 'Mute spoken replies');
     driveMuteButton.firstElementChild.textContent = driveMuted ? '🔇' : '🔊';
@@ -1133,7 +1037,7 @@
     if (drive) {
       resetReplyTracking();
       awaitingClientID = draft.clientID;
-      setState('sending', true);
+      setState('sending');
       localNotice('sending');
     }
     deliverVoice({
@@ -1157,7 +1061,7 @@
         if (voiceEnabled) {
           if (await unlockAudio()) playNext();
         } else {
-          await changeVoicePreference(true, true);
+          await changeVoicePreference(true);
         }
       } catch (_) {
       } finally {
@@ -1176,7 +1080,7 @@
     if (remember !== false) storeValue(VIEW_STORAGE_KEY, next);
     if (next === 'drive') {
       input.blur();
-      if (currentAudio && !player.paused) enterHandsFreeSpeaking();
+      if (currentAudio && !player.paused) enterDriveSpeaking();
       if (!driveMuted) {
         if (audioUnlocked) activateDriveAudio();
         else driveAudioPending = true;
@@ -1195,17 +1099,11 @@
     renderDriveConnection();
   }
 
-  function setState(next, quiet) {
-    if (!stateLabels[next]) return;
-    const previous = state;
+  function setState(next) {
+    if (!driveStates.has(next)) return;
     state = next;
-    handsFreeState.textContent = stateLabels[state];
-    handsFreeState.className = 'state-' + state;
     renderConnection();
     renderDrive();
-    if (!handsFreeEnabled || previous === state || quiet) return;
-    if (state === 'listening') localNotice('listening-start');
-    if (state === 'sending') localNotice('speech-end');
   }
 
   function setConnection(text, className) {
@@ -1960,18 +1858,15 @@
 
   function finishVoiceUpload() {
     if (recording || recordingStarting || voiceUploads.size) return;
-    micButton.disabled = handsFreeEnabled;
+    micButton.disabled = false;
     micButton.setAttribute('aria-pressed', 'false');
     micButton.textContent = '🎤';
-    handsFreeButton.disabled = handsFreeStarting;
   }
 
   function settleVoiceUpload(pending) {
     if (pending.settled) return false;
     pending.settled = true;
     voiceUploads.delete(pending);
-    window.clearTimeout(pending.handsFreeDeadline);
-    pending.handsFreeDeadline = 0;
     return true;
   }
 
@@ -1985,7 +1880,7 @@
       mimeType: pending.mimeType,
       duration: Number(pending.row.voiceData.duration_seconds || 0),
       clientID: pending.clientID,
-      source: pending.drive || pending.handsFree ? 'drive' : 'chat'
+      source: pending.drive ? 'drive' : 'chat'
     };
     return true;
   }
@@ -1997,26 +1892,16 @@
     setDelivery(pending.row, 'not sent — ' + reason, 'failed');
     if (pending.place && pending.place.segment) sendUnsentPart(pending.place, 'refused', pending.row);
     finishVoiceUpload();
-    if (pending.handsFree) handsFreeUploadFailed(pending.clientID);
     if (pending.drive) {
       resetReplyTracking();
-      setState(handsFreeEnabled ? 'listening' : 'idle', true);
+      setState('idle');
       localNotice('error');
     }
-  }
-
-  function startHandsFreeUploadDeadline(pending) {
-    if (!pending.handsFree || pending.handsFreeDeadline) return;
-    pending.handsFreeDeadline = window.setTimeout(() => {
-      if (pending.controller) pending.controller.abort();
-      failVoiceUpload(pending, 'upload timed out');
-    }, HANDS_FREE_UPLOAD_TIMEOUT_MS);
   }
 
   async function deliverVoice(pending) {
     if (pending.settled) return;
     voiceUploads.add(pending);
-    startHandsFreeUploadDeadline(pending);
     setDelivery(pending.row, pending.attempt ? 'not delivered — retrying' : 'sending', pending.attempt ? 'retrying' : '');
     if (!recording && !recordingStarting) {
       micButton.disabled = true;
@@ -2025,7 +1910,7 @@
     }
     const controller = new AbortController();
     pending.controller = controller;
-    const attemptTimeout = pending.handsFree ? 0 : window.setTimeout(() => controller.abort(), 60000);
+    const attemptTimeout = window.setTimeout(() => controller.abort(), 60000);
     try {
       const response = await fetch('/voice-note', {
         method: 'POST',
@@ -2045,7 +1930,6 @@
         if (pending.fromDraft && (!driveDraft || driveDraft.clientID === pending.fromDraft.clientID)) {
           deleteStoredDriveDraft().catch(error => console.error('web: drive draft delete after send failed', error));
         }
-        if (pending.handsFree) handsFreeUploadAccepted(pending.clientID, messageID);
         if (pending.drive) driveUploadAccepted(pending.clientID, messageID);
         return;
       }
@@ -2114,8 +1998,6 @@
     return !isLoggedOut && unsentWork({
       recording: Boolean(recording && recording.recorder.state !== 'inactive'),
       recordingStarting,
-      handsFree: Boolean(handsFreeCapture),
-      liveSendBeat: Boolean(liveSendBeat),
       pendingCount: pendingRows.size,
       undurableDraft: Boolean(driveDraft && !driveDraftDurable),
       draftWriteInFlight: driveDraftWriteInFlight > 0
@@ -2168,7 +2050,6 @@
     recordingStarting = true;
     if (recordingSource === 'drive') setState('recording');
     micButton.disabled = true;
-    handsFreeButton.disabled = true;
     setVoiceStatus('');
     let stream;
     try {
@@ -2211,7 +2092,7 @@
       setVoiceStatus('microphone unavailable — check browser permission', 5000);
       drivePendingRecordingAction = '';
       preserveRecordingWhenStarted = '';
-      if (recordingSource === 'drive') setState(handsFreeEnabled ? 'listening' : 'idle', true);
+      if (recordingSource === 'drive') setState('idle');
       if (recordingSource === 'drive') setDriveLocked(false);
     }
   }
@@ -2295,7 +2176,7 @@
     if (capture.failed) {
       finishVoiceUpload();
       setVoiceStatus('microphone recording failed', 4000);
-      if (capture.source === 'drive') setState(handsFreeEnabled ? 'listening' : 'idle', true);
+      if (capture.source === 'drive') setState('idle');
       if (capture.source === 'drive') setDriveLocked(false);
       return;
     }
@@ -2303,7 +2184,7 @@
     if (capture.saveAsDraft) {
       finishVoiceUpload();
       if (capture.source === 'drive') {
-        setState(handsFreeEnabled ? 'listening' : 'idle', true);
+        setState('idle');
         setDriveTranscript('saved as draft');
       }
       const actualType = part.recorder.mimeType || (part.chunks[0] && part.chunks[0].type) || 'audio/webm';
@@ -2329,16 +2210,16 @@
       }
       finishVoiceUpload();
       if (capture.source === 'drive') {
-        setState(handsFreeEnabled ? 'listening' : 'idle', true);
+        setState('idle');
         setDriveTranscript(capture.discard ? 'cancelled' : 'send refused');
-        localNotice(capture.discard ? capture.cancelNotice || 'send-cancelled' : 'send-refused');
+        localNotice(capture.discard ? capture.cancelNotice || 'recording-cancelled' : 'send-refused');
       }
       return;
     }
     if (capture.segment === 1 && milliseconds < 400) {
       finishVoiceUpload();
       setVoiceStatus('too short', 3000);
-      if (capture.source === 'drive') setState(handsFreeEnabled ? 'listening' : 'idle', true);
+      if (capture.source === 'drive') setState('idle');
       return;
     }
     uploadRecordingPart(capture, part, false);
@@ -2361,7 +2242,6 @@
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
     micButton.hidden = true;
-    handsFreeButton.hidden = true;
     setVoiceStatus('Voice notes need the HTTPS link.');
   }
 
@@ -2426,30 +2306,11 @@
   let audioUnlocked = false;
   let unlockingAudio = false;
   let audioContext;
-  let microphoneStream;
-  let microphoneSource;
-  let analyser;
-  let recordingDelay;
-  let recordingGain;
-  let recordingDestination;
-  let vadTimeData;
-  let vadFrequencyData;
-  let vadTimer;
-  let noiseFloor = VAD_INITIAL_FLOOR;
-  let floorFrozenUntil = 0;
-  let startVotes = 0;
-  let handsFreeCapture;
-  let handsFreeStarting = false;
-  let analysisMutedUntil = 0;
-  let speakingStartedAt = 0;
-  let playbackFloor = VAD_INITIAL_FLOOR;
-  let bargeAboveMilliseconds = 0;
   let suppressPlaybackPauseUntil = 0;
   let awaitingClientID = '';
   let awaitingMessageID = 0;
   const ownMessageIDs = new Set(); // the operator's messages the stream has brought
   let activeReplyID = 0;
-  let lateAudioUntil = 0;
   let replyTimer;
   let audioWaitTimer;
   let wakeLockSentinel;
@@ -2458,12 +2319,6 @@
   function updateVoiceButton() {
     voiceButton.textContent = voiceEnabled ? '🔊' : '🔇';
     voiceButton.setAttribute('aria-pressed', String(voiceEnabled));
-    renderDrive();
-  }
-
-  function updateHandsFreeButton() {
-    handsFreeButton.textContent = handsFreeEnabled ? '🎙✓' : '🎙';
-    handsFreeButton.setAttribute('aria-pressed', String(handsFreeEnabled));
     renderDrive();
   }
 
@@ -2590,7 +2445,7 @@
 
   function resumeAudioContext() {
     if (!audioContext || audioContext.state !== 'suspended' || document.visibilityState !== 'visible') return;
-    if (!handsFreeEnabled && !voiceEnabled && state !== 'speaking') return;
+    if (!voiceEnabled && state !== 'speaking') return;
     audioContext.resume().catch(() => {});
   }
 
@@ -2622,323 +2477,11 @@
       oscillator.stop(ends);
       begins = ends + Number(gap || 0) / 1000;
     });
-    analysisMutedUntil = performance.now() + (begins - audioContext.currentTime) * 1000 + EARCON_ANALYSIS_MUTE_MS;
-  }
-
-  function connectMicrophoneGraph(stream) {
-    const context = createAudioContext();
-    microphoneSource = context.createMediaStreamSource(stream);
-    analyser = context.createAnalyser();
-    analyser.fftSize = VAD_FFT_SIZE;
-    analyser.smoothingTimeConstant = 0;
-    recordingDelay = context.createDelay(1);
-    recordingDelay.delayTime.value = VAD_PRE_ROLL_SECONDS;
-    recordingGain = context.createGain();
-    recordingDestination = context.createMediaStreamDestination();
-    microphoneSource.connect(analyser);
-    microphoneSource.connect(recordingDelay);
-    recordingDelay.connect(recordingGain);
-    recordingGain.connect(recordingDestination);
-    vadTimeData = new Float32Array(analyser.fftSize);
-    vadFrequencyData = new Float32Array(analyser.frequencyBinCount);
-  }
-
-  function releaseMicrophone() {
-    stopVAD();
-    if (microphoneSource) microphoneSource.disconnect();
-    if (recordingDelay) recordingDelay.disconnect();
-    if (recordingGain) recordingGain.disconnect();
-    if (microphoneStream) microphoneStream.getTracks().forEach(track => track.stop());
-    microphoneStream = null;
-    microphoneSource = null;
-    analyser = null;
-    recordingDelay = null;
-    recordingGain = null;
-    recordingDestination = null;
-    vadTimeData = null;
-    vadFrequencyData = null;
-  }
-
-  // Estimate speech-band RMS by weighting centered time-domain RMS with the
-  // square root of the 300–3400 Hz FFT-power fraction; thresholds stay in RMS units.
-  function estimateSpeechEnergy() {
-    analyser.getFloatTimeDomainData(vadTimeData);
-    let mean = 0;
-    for (const sample of vadTimeData) mean += sample;
-    mean /= vadTimeData.length;
-    let timePower = 0;
-    for (const sample of vadTimeData) {
-      const centered = sample - mean;
-      timePower += centered * centered;
-    }
-    const timeRMS = Math.sqrt(timePower / vadTimeData.length);
-
-    analyser.getFloatFrequencyData(vadFrequencyData);
-    const hertzPerBin = audioContext.sampleRate / analyser.fftSize;
-    const firstBin = Math.max(1, Math.ceil(VAD_LOW_HZ / hertzPerBin));
-    const lastBin = Math.min(vadFrequencyData.length - 1, Math.floor(VAD_HIGH_HZ / hertzPerBin));
-    let allPower = 0;
-    let bandPower = 0;
-    let bandLogPower = 0;
-    let bandBins = 0;
-    for (let index = 1; index < vadFrequencyData.length; index += 1) {
-      const decibels = vadFrequencyData[index];
-      const power = Number.isFinite(decibels) ? Math.pow(10, decibels / 10) : 0;
-      allPower += power;
-      if (index < firstBin || index > lastBin) continue;
-      bandPower += power;
-      bandLogPower += Math.log(Math.max(power, 1e-12));
-      bandBins += 1;
-    }
-    const bandRatio = allPower > 0 ? Math.sqrt(bandPower / allPower) : 0;
-    const arithmeticMean = bandBins ? bandPower / bandBins : 0;
-    const flatness = arithmeticMean > 0 ? Math.exp(bandLogPower / bandBins) / arithmeticMean : 1;
-    return {rms: timeRMS * bandRatio, flatness};
-  }
-
-  function startVAD() {
-    if (vadTimer || !handsFreeEnabled || !analyser || document.visibilityState === 'hidden') return;
-    vadTimer = window.setInterval(sampleVAD, VAD_SAMPLE_MS);
-  }
-
-  function stopVAD() {
-    window.clearInterval(vadTimer);
-    vadTimer = null;
-  }
-
-  function sampleVAD() {
-    if (!handsFreeEnabled || !analyser || performance.now() < analysisMutedUntil) return;
-    const now = performance.now();
-    const energy = estimateSpeechEnergy();
-    if (state === 'listening') {
-      const threshold = Math.max(noiseFloor * VAD_START_FLOOR_MULTIPLIER, VAD_START_MIN_RMS);
-      const isSpeech = energy.rms > threshold && energy.flatness < VAD_MAX_FLATNESS;
-      startVotes = isSpeech ? startVotes + 1 : 0;
-      if (startVotes >= VAD_START_SAMPLES) {
-        startVotes = 0;
-        startHandsFreeRecording(false);
-        return;
-      }
-      if (now >= floorFrozenUntil) {
-        noiseFloor += VAD_NOISE_ALPHA * (energy.rms - noiseFloor);
-      }
-      return;
-    }
-    if (state === 'recording' && handsFreeCapture && !handsFreeCapture.finishing) {
-      const threshold = Math.max(noiseFloor * VAD_END_FLOOR_MULTIPLIER, VAD_END_MIN_RMS);
-      if (energy.rms >= threshold) {
-        handsFreeCapture.belowSince = 0;
-        handsFreeCapture.lastSpeechAt = now;
-      } else if (!handsFreeCapture.belowSince) {
-        handsFreeCapture.belowSince = now;
-      } else if (now - handsFreeCapture.belowSince >= VAD_HANGOVER_MS) {
-        floorFrozenUntil = now + VAD_FLOOR_FREEZE_MS;
-        finishHandsFreeRecording(false, VAD_RECORDER_STOP_DELAY_MS);
-      }
-      if (now - handsFreeCapture.started >= VAD_MAX_UTTERANCE_MS) {
-        finishHandsFreeRecording(true, VAD_RECORDER_STOP_DELAY_MS);
-      }
-      return;
-    }
-    if (state !== 'speaking') return;
-    const speakingMilliseconds = now - speakingStartedAt;
-    if (speakingMilliseconds < BARGE_IGNORE_MS) {
-      playbackFloor += BARGE_FLOOR_ALPHA * (energy.rms - playbackFloor);
-      return;
-    }
-    const threshold = Math.max(playbackFloor * BARGE_FLOOR_MULTIPLIER, BARGE_MIN_RMS);
-    bargeAboveMilliseconds = energy.rms > threshold ? bargeAboveMilliseconds + VAD_SAMPLE_MS : 0;
-    if (bargeAboveMilliseconds >= BARGE_REQUIRED_MS) bargeIn();
-  }
-
-  function startHandsFreeRecording(isBargeIn) {
-    if (!handsFreeEnabled || handsFreeCapture || !recordingDestination) return;
-    let recorder;
-    try {
-      const mimeType = recorderMimeType();
-      recorder = mimeType ? new MediaRecorder(recordingDestination.stream, {mimeType}) : new MediaRecorder(recordingDestination.stream);
-    } catch (_) {
-      setState('listening', true);
-      localNotice('error');
-      setVoiceStatus('microphone recording failed', 4000);
-      return;
-    }
-    const started = performance.now();
-    const capture = {
-      recorder,
-      started,
-      speechStarted: started - (VAD_START_SAMPLES - 1) * VAD_SAMPLE_MS,
-      lastSpeechAt: started,
-      belowSince: 0,
-      chunks: [],
-      finishing: false,
-      forceUpload: false,
-      discard: false,
-      saveAsDraft: false,
-      cancelNotice: '',
-      failed: false,
-      unmuteTimer: 0,
-      stopTimer: 0
-    };
-    handsFreeCapture = capture;
-    recorder.addEventListener('dataavailable', event => {
-      if (event.data && event.data.size) capture.chunks.push(event.data);
-    });
-    recorder.addEventListener('error', () => {
-      capture.failed = true;
-      if (handsFreeCapture === capture) handsFreeCapture = null;
-      window.clearTimeout(capture.stopTimer);
-      window.clearTimeout(capture.unmuteTimer);
-      if (recordingGain) recordingGain.gain.value = 1;
-      setState(handsFreeEnabled ? 'listening' : 'idle', true);
-      localNotice('error');
-      setVoiceStatus('microphone recording failed', 4000);
-    }, {once: true});
-    recorder.addEventListener('stop', () => completeHandsFreeRecording(capture), {once: true});
-    if (isBargeIn) {
-      recordingGain.gain.value = 0;
-      capture.unmuteTimer = window.setTimeout(() => {
-        if (handsFreeCapture === capture && recordingGain) recordingGain.gain.value = 1;
-      }, BARGE_DROP_MS);
-    } else {
-      recordingGain.gain.value = 1;
-    }
-    try {
-      recorder.start(MEDIA_RECORDER_TIMESLICE_MS);
-    } catch (_) {
-      handsFreeCapture = null;
-      window.clearTimeout(capture.unmuteTimer);
-      recordingGain.gain.value = 1;
-      setState('listening', true);
-      localNotice('error');
-      setVoiceStatus('microphone recording failed', 4000);
-      return;
-    }
-    setState('recording');
-  }
-
-  function finishHandsFreeRecording(forceUpload, delay) {
-    const capture = handsFreeCapture;
-    if (!capture || capture.finishing || capture.recorder.state === 'inactive') return;
-    capture.finishing = true;
-    capture.forceUpload = forceUpload;
-    capture.stopTimer = window.setTimeout(() => {
-      if (capture.recorder.state !== 'inactive') capture.recorder.stop();
-    }, delay);
-  }
-
-  function completeHandsFreeRecording(capture) {
-    if (handsFreeCapture === capture) handsFreeCapture = null;
-    window.clearTimeout(capture.stopTimer);
-    window.clearTimeout(capture.unmuteTimer);
-    if (recordingGain) recordingGain.gain.value = 1;
-    if (capture.failed) return;
-    if (capture.saveAsDraft) {
-      const actualType = capture.recorder.mimeType || (capture.chunks[0] && capture.chunks[0].type) || 'audio/webm';
-      const blob = new Blob(capture.chunks, {type: actualType});
-      setState(handsFreeEnabled ? 'listening' : 'idle', true);
-      setDriveTranscript('saved as draft');
-      if (blob.size) {
-        keepDriveDraft({
-          blob,
-          mimeType: actualType,
-          duration: recordingMilliseconds(capture) / 1000,
-          clientID: clientID(),
-          source: 'drive'
-        }, capture.cancelNotice === 'draft-saved');
-      } else {
-        localNotice('error');
-      }
-      return;
-    }
-    if (capture.discard || !handsFreeEnabled) return;
-    const speechMilliseconds = Math.max(0, capture.lastSpeechAt - capture.speechStarted + VAD_SAMPLE_MS);
-    if (!capture.forceUpload && speechMilliseconds < VAD_MIN_UTTERANCE_MS) {
-      setState('listening', true);
-      return;
-    }
-    const actualType = capture.recorder.mimeType || (capture.chunks[0] && capture.chunks[0].type) || 'audio/webm';
-    const blob = new Blob(capture.chunks, {type: actualType});
-    if (!blob.size) {
-      setState('listening', true);
-      localNotice('error');
-      setVoiceStatus('microphone recording failed', 4000);
-      return;
-    }
-    beginLiveSendBeat(blob, actualType, (performance.now() - capture.started) / 1000);
-  }
-
-  function beginLiveSendBeat(blob, mimeType, duration) {
-    setState('sending');
-    const row = addMessage('mine', {
-      voice: true,
-      duration_seconds: duration,
-      timestamp: new Date().toISOString(),
-      isSending: true
-    }, 'sending', {forceScroll: true});
-    const id = clientID();
-    pendingRows.set(id, row);
-    liveSendBeat = {blob, mimeType, duration, clientID: id, row, timer: 0};
-    liveSendBeat.timer = window.setTimeout(() => deliverLiveSendBeat(id), DRIVE_LIVE_SEND_DELAY_MS);
-  }
-
-  function deliverLiveSendBeat(expectedClientID) {
-    const pending = liveSendBeat;
-    if (!pending || (expectedClientID && pending.clientID !== expectedClientID)) return false;
-    window.clearTimeout(pending.timer);
-    liveSendBeat = null;
-    resetReplyTracking();
-    awaitingClientID = pending.clientID;
-    deliverVoice({
-      blob: pending.blob,
-      mimeType: pending.mimeType,
-      clientID: pending.clientID,
-      row: pending.row,
-      attempt: 0,
-      handsFree: true
-    });
-    return true;
-  }
-
-  function cancelLiveSendBeat(announce) {
-    const pending = liveSendBeat;
-    if (!pending) return false;
-    window.clearTimeout(pending.timer);
-    liveSendBeat = null;
-    pendingRows.delete(pending.clientID);
-    resetReplyTracking();
-    setState(handsFreeEnabled ? 'listening' : 'idle', true);
-    if (draftDecision(pending.duration * 1000) === 'draft') {
-      setDelivery(pending.row, 'not sent — saved as draft', 'failed');
-      setDriveTranscript('saved as draft');
-      keepDriveDraft({
-        blob: pending.blob,
-        mimeType: pending.mimeType,
-        duration: pending.duration,
-        clientID: pending.clientID,
-        source: 'drive'
-      }, announce !== false);
-    } else {
-      setDelivery(pending.row, 'not sent — cancelled', 'failed');
-      setDriveTranscript('cancelled');
-      if (announce !== false) localNotice('send-cancelled');
-    }
-    return true;
   }
 
   function preserveVoiceWorkOnHide() {
     if (isLoggedOut) return;
-    const action = hideVoiceAction({
-      liveSendBeat: Boolean(liveSendBeat),
-      handsFree: Boolean(handsFreeCapture)
-    });
-    if (action === 'deliver-live-beat') {
-      deliverLiveSendBeat();
-    } else if (action === 'finish-hands-free') {
-      finishHandsFreeRecording(true, VAD_RECORDER_STOP_DELAY_MS);
-    } else {
-      preserveUnreleasedRecordingAsDraft(false);
-    }
+    preserveUnreleasedRecordingAsDraft(false);
   }
 
   function resetReplyTracking() {
@@ -2949,20 +2492,6 @@
     awaitingClientID = '';
     awaitingMessageID = 0;
     activeReplyID = 0;
-    lateAudioUntil = 0;
-  }
-
-  function handsFreeUploadAccepted(id, messageID) {
-    if (!handsFreeEnabled || id !== awaitingClientID || !messageID) return;
-    awaitingMessageID = messageID;
-    setState('thinking');
-    localNotice('sent');
-    replyTimer = window.setTimeout(() => {
-      if (!handsFreeEnabled || state !== 'thinking' || activeReplyID) return;
-      resetReplyTracking();
-      setState('listening');
-      localNotice('reply-timeout');
-    }, REPLY_TIMEOUT_MS);
   }
 
   function driveUploadAccepted(id, messageID) {
@@ -2973,16 +2502,9 @@
     replyTimer = window.setTimeout(() => {
       if (state !== 'thinking' || activeReplyID) return;
       resetReplyTracking();
-      setState(handsFreeEnabled ? 'listening' : 'idle');
+      setState('idle');
       localNotice('reply-timeout');
     }, REPLY_TIMEOUT_MS);
-  }
-
-  function handsFreeUploadFailed(id) {
-    if (!handsFreeEnabled || id !== awaitingClientID) return;
-    resetReplyTracking();
-    setState('listening', true);
-    localNotice('error');
   }
 
   // answersAwaited: the reply is to the awaited message, or names none. One of
@@ -2994,30 +2516,8 @@
     return !data.replay || ownMessageIDs.has(awaitingMessageID);
   }
 
-  function handleHandsFreeReply(data) {
-    if (!handsFreeEnabled || state !== 'thinking' || !awaitingMessageID || activeReplyID) return;
-    if (!answersAwaited(data)) return;
-    if (normaliseDocumentAttachment(data.attachment)) {
-      resetReplyTracking();
-      setState('listening');
-      return;
-    }
-    activeReplyID = Number(data.message_id || 0);
-    if (!activeReplyID) return;
-    localNotice('reply-ready');
-    window.clearTimeout(replyTimer);
-    replyTimer = null;
-    lateAudioUntil = Date.now() + REPLY_TIMEOUT_MS;
-    if (!voiceEnabled || driveMuted) {
-      resetReplyTracking();
-      setState('listening');
-      return;
-    }
-    refreshAudioWait();
-  }
-
   function handleDriveReply(data) {
-    if (handsFreeEnabled || state !== 'thinking' || !awaitingMessageID || activeReplyID) return;
+    if (state !== 'thinking' || !awaitingMessageID || activeReplyID) return;
     if (!answersAwaited(data)) return;
     if (normaliseDocumentAttachment(data.attachment)) {
       resetReplyTracking();
@@ -3029,7 +2529,6 @@
     localNotice('reply-ready');
     window.clearTimeout(replyTimer);
     replyTimer = null;
-    lateAudioUntil = Date.now() + REPLY_TIMEOUT_MS;
     if (!voiceEnabled || driveMuted) {
       resetReplyTracking();
       setState('idle');
@@ -3042,15 +2541,8 @@
     if (!activeReplyID || state !== 'thinking') return;
     window.clearTimeout(audioWaitTimer);
     audioWaitTimer = window.setTimeout(() => {
-      if (state === 'thinking') setState(handsFreeEnabled ? 'listening' : 'idle');
+      if (state === 'thinking') setState('idle');
     }, REPLY_AUDIO_WAIT_MS);
-  }
-
-  function acceptsHandsFreeAudio(item) {
-    const messageID = Number(item.message_id || 0);
-    if (ignoredAudioReplyIDs.includes(messageID)) return false;
-    if (!handsFreeEnabled) return true;
-    return messageID > 0 && messageID === activeReplyID && Date.now() <= lateAudioUntil;
   }
 
   function ignoreAudioReply(messageID) {
@@ -3089,94 +2581,6 @@
     return true;
   }
 
-  function bargeIn() {
-    if (!handsFreeEnabled || state !== 'speaking' || handsFreeCapture) return;
-    if (!interruptCurrentReply()) return;
-    startHandsFreeRecording(true);
-    localNotice('barge-in');
-  }
-
-  function handleMicrophoneLost() {
-    if (!handsFreeEnabled) return;
-    handsFreeEnabled = false;
-    updateHandsFreeButton();
-    resetReplyTracking();
-    if (handsFreeCapture && handsFreeCapture.recorder.state !== 'inactive') {
-      handsFreeCapture.discard = true;
-      handsFreeCapture.recorder.stop();
-    }
-    releaseMicrophone();
-    micButton.disabled = false;
-    setState('idle', true);
-    localNotice('error');
-    setVoiceStatus('microphone lost — tap hands-free to resume');
-    updateWakeLock();
-  }
-
-  async function enableHandsFree(keepMuted) {
-    if (handsFreeStarting || handsFreeEnabled) return;
-    handsFreeStarting = true;
-    handsFreeButton.disabled = true;
-    let stream;
-    try {
-      createAudioContext();
-      const contextReady = audioContext.resume();
-      const playbackReady = audioUnlocked ? Promise.resolve(true) : unlockAudio();
-      await contextReady;
-      if (!(await playbackReady)) throw new Error('audio unlock failed');
-      if (!voiceEnabled && !keepMuted && !(await changeVoicePreference(true))) throw new Error('voice preference failed');
-      stream = await navigator.mediaDevices.getUserMedia({audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true
-      }});
-      microphoneStream = stream;
-      connectMicrophoneGraph(stream);
-      stream.getAudioTracks().forEach(track => { track.onended = handleMicrophoneLost; });
-      noiseFloor = VAD_INITIAL_FLOOR;
-      floorFrozenUntil = performance.now();
-      handsFreeEnabled = true;
-      updateHandsFreeButton();
-      micButton.disabled = true;
-      setVoiceStatus('');
-      if (currentAudio || audioQueue.length) enterHandsFreeSpeaking();
-      else setState('listening');
-      startVAD();
-      updateWakeLock();
-    } catch (error) {
-      if (stream) stream.getTracks().forEach(track => track.stop());
-      microphoneStream = null;
-      releaseMicrophone();
-      handsFreeEnabled = false;
-      updateHandsFreeButton();
-      setState('idle', true);
-      localNotice('error');
-      const denied = error && (error.name === 'NotAllowedError' || error.name === 'SecurityError');
-      setVoiceStatus(denied ? 'Microphone permission denied — allow it in browser settings, then tap hands-free.' : 'Hands-free microphone unavailable — check browser permission.');
-    } finally {
-      handsFreeStarting = false;
-      handsFreeButton.disabled = false;
-    }
-  }
-
-  function disableHandsFree() {
-    if (!handsFreeEnabled && !handsFreeStarting) return;
-    cancelLiveSendBeat(false);
-    handsFreeEnabled = false;
-    updateHandsFreeButton();
-    resetReplyTracking();
-    if (handsFreeCapture && handsFreeCapture.recorder.state !== 'inactive') {
-      handsFreeCapture.discard = true;
-      handsFreeCapture.recorder.stop();
-    }
-    releaseMicrophone();
-    micButton.disabled = false;
-    stopPlayback();
-    setState('idle', true);
-    setVoiceStatus('');
-    updateWakeLock();
-  }
-
   function updateMediaMetadata(item) {
     if (!navigator.mediaSession || !window.MediaMetadata || !item) return;
     const row = rows.get(rowKey('agent', Number(item.message_id || 0)));
@@ -3200,8 +2604,7 @@
     clearPlayerSource();
     stopAudioButton.hidden = true;
     updateMessageAudioButtons();
-    if (handsFreeEnabled) setState('listening');
-    else if (currentView === 'drive' && state === 'speaking') setState('idle');
+    if (currentView === 'drive' && state === 'speaking') setState('idle');
     if (wasSpeaking) localNotice('speaking-end');
   }
 
@@ -3237,7 +2640,6 @@
       audioQueue.unshift(playing);
       currentAudio = null;
       audioUnlocked = false;
-      if (handsFreeEnabled) setState('listening', true);
       setVoiceStatus('Tap 🔊 to unlock spoken replies.');
       updateMessageAudioButtons();
     });
@@ -3283,7 +2685,7 @@
     }
   }
 
-  async function changeVoicePreference(enabled, keepHandsFree) {
+  async function changeVoicePreference(enabled) {
     if (enabled && !audioUnlocked && !(await unlockAudio())) return false;
     try {
       const response = await fetch('/voice', {
@@ -3295,7 +2697,6 @@
       voiceEnabled = enabled;
       updateVoiceButton();
       if (!enabled) {
-        if (handsFreeEnabled && !keepHandsFree) disableHandsFree();
         stopPlayback();
       } else {
         playNext();
@@ -3318,23 +2719,12 @@
     await changeVoicePreference(enabled);
   });
 
-  handsFreeButton.addEventListener('click', () => {
-    if (handsFreeEnabled) disableHandsFree();
-    else {
-      setDriveMuted(false);
-      enableHandsFree(false);
-    }
-  });
-
   stopAudioButton.addEventListener('click', stopPlayback);
   replayAudioButton.addEventListener('click', replayLast);
-  function enterHandsFreeSpeaking() {
+  function enterDriveSpeaking() {
     const wasSpeaking = state === 'speaking';
     window.clearTimeout(audioWaitTimer);
     audioWaitTimer = null;
-    speakingStartedAt = performance.now();
-    playbackFloor = noiseFloor;
-    bargeAboveMilliseconds = 0;
     setState('speaking');
     if (!wasSpeaking) localNotice('speaking-start');
   }
@@ -3343,16 +2733,13 @@
     if (unlockingAudio) return;
     stopAudioButton.hidden = false;
     updateMessageAudioButtons();
-    if (handsFreeEnabled || currentView === 'drive') enterHandsFreeSpeaking();
+    if (currentView === 'drive') enterDriveSpeaking();
   });
   player.addEventListener('pause', () => {
     if (unlockingAudio || performance.now() < suppressPlaybackPauseUntil) return;
     stopAudioButton.hidden = true;
     updateMessageAudioButtons();
-    if (handsFreeEnabled && state === 'speaking') {
-      setState('listening');
-      localNotice('speaking-end');
-    } else if (currentView === 'drive' && state === 'speaking') {
+    if (currentView === 'drive' && state === 'speaking') {
       setState('idle');
       localNotice('speaking-end');
     }
@@ -3367,9 +2754,6 @@
     updateMessageAudioButtons();
     if (audioQueue.length) {
       playNext();
-    } else if (handsFreeEnabled) {
-      setState('listening');
-      if (wasSpeaking) localNotice('speaking-end');
     } else if (currentView === 'drive') {
       setState('idle');
       if (wasSpeaking) localNotice('speaking-end');
@@ -3393,7 +2777,7 @@
   }
 
   function wantsWakeLock() {
-    return currentView === 'drive' || voiceEnabled || handsFreeEnabled;
+    return currentView === 'drive' || voiceEnabled;
   }
 
   async function requestWakeLock() {
@@ -3429,7 +2813,6 @@
       const reconnected = streamOpenedOnce;
       streamOpenedOnce = true;
       setConnection(detached ? 'no session attached — reconnected' : '● connected', detached ? 'detached' : 'connected');
-      if (handsFreeEnabled && awaitingMessageID && !activeReplyID && state === 'listening') setState('thinking');
       if (reconnected) {
         localNotice('reconnected');
         reconnectCatchUpPending = true;
@@ -3444,10 +2827,6 @@
       const firstClosedNotice = closed && connectionClass !== 'disconnected';
       setConnection(closed ? 'disconnected — reload to sign in' : 'reconnecting…', closed ? 'disconnected' : '');
       if (firstClosedNotice) localNotice('disconnected');
-      if (closed && handsFreeEnabled && state === 'thinking') {
-        resetReplyTracking();
-        setState('listening');
-      }
     };
     function markConnected() {
       if (presenceKnown) return;
@@ -3494,7 +2873,6 @@
       if (freshHistoryPending) finishFreshHistory();
       addMessage('agent', data);
       announceDocumentReceived(data);
-      handleHandsFreeReply(data);
       handleDriveReply(data);
       scheduleReconnectCatchUp();
     });
@@ -3529,7 +2907,6 @@
       typing.textContent = 'agent is typing…';
       window.clearTimeout(typingTimer);
       typingTimer = window.setTimeout(() => { typing.textContent = ''; }, 3500);
-      if (handsFreeEnabled && state === 'thinking' && activeReplyID) refreshAudioWait();
     });
     events.addEventListener('edit', event => {
       markConnected();
@@ -3565,7 +2942,6 @@
       voiceEnabled = Boolean(data.voice);
       updateVoiceButton();
       if (!voiceEnabled) {
-        if (handsFreeEnabled && !(currentView === 'drive' && driveMuted)) disableHandsFree();
         stopPlayback();
       }
       updateWakeLock();
@@ -3574,7 +2950,7 @@
     events.addEventListener('audio', event => {
       if (!voiceEnabled || (currentView === 'drive' && driveMuted)) return;
       const item = JSON.parse(event.data);
-      if (!acceptsHandsFreeAudio(item)) return;
+      if (ignoredAudioReplyIDs.includes(Number(item.message_id || 0))) return;
       if (queuedAudioForMessage(Number(item.message_id || 0))) return;
       item.queuedAt = Date.now();
       window.clearTimeout(audioWaitTimer);
@@ -3599,7 +2975,6 @@
   let driveHold;
   let lockedCancelHold;
   let lastDriveReleaseAt = -DRIVE_CLICK_GUARD_MS;
-  let liveHold;
   let edgeSwipe;
 
   driveView.addEventListener('pointerdown', event => {
@@ -3623,25 +2998,6 @@
     }
     if (recordingStarting) {
       drivePendingRecordingAction = 'cancel-locked';
-      return;
-    }
-    const capture = handsFreeCapture;
-    if (!capture || capture.recorder.state === 'inactive') return;
-    if (draftDecision(recordingMilliseconds(capture)) === 'draft') {
-      capture.saveAsDraft = true;
-      capture.cancelNotice = 'draft-saved';
-    } else {
-      capture.discard = true;
-    }
-    capture.finishing = true;
-    window.clearTimeout(capture.stopTimer);
-    window.clearTimeout(capture.unmuteTimer);
-    if (recordingGain) recordingGain.gain.value = 1;
-    capture.recorder.stop();
-    if (!capture.saveAsDraft) {
-      setState(handsFreeEnabled ? 'listening' : 'idle', true);
-      setDriveTranscript('cancelled');
-      localNotice(notice);
     }
   }
 
@@ -3662,33 +3018,19 @@
       capturePointer(driveCircle, event.pointerId);
       return;
     }
-    if (liveSendBeat) {
-      driveHold = {pointerID: event.pointerId, startX: event.clientX, startY: event.clientY, mode: 'cancelled-send', cancelArmed: false, locked: false, timer: 0};
-      driveCircle.classList.add('drive-pressed');
-      capturePointer(driveCircle, event.pointerId);
-      cancelLiveSendBeat(true);
-      return;
-    }
     if (!driveIsHeld() && (state === 'recording' || state === 'sending' || state === 'thinking')) return;
-    if (recording || recordingStarting || handsFreeCapture) return;
+    if (recording || recordingStarting) return;
     let mode = '';
     let holdNotice = 'hold-start';
     if (driveIsHeld()) {
       mode = 'ptt';
       startRecording('drive');
     } else if (state === 'speaking') {
-      if (handsFreeEnabled) {
-        mode = 'live';
-        bargeIn();
-        holdNotice = '';
-      } else if (interruptCurrentReply()) {
+      if (interruptCurrentReply()) {
         mode = 'ptt';
         startRecording('drive');
         holdNotice = 'barge-in';
       }
-    } else if (handsFreeEnabled && state === 'listening') {
-      mode = 'live';
-      startHandsFreeRecording(false);
     } else if (state === 'idle') {
       mode = 'ptt';
       startRecording('drive');
@@ -3750,7 +3092,7 @@
     const upward = -downward;
     const insideZone = pointInsideRect(event.clientX, event.clientY, hold.cancelZoneRect);
     const releaseDecision = cancelDecision({upward, downward, horizontal, armed: hold.cancelArmed, released: true, insideZone});
-    if (releaseDecision === 'cancel' && (hold.mode === 'ptt' || hold.mode === 'live')) {
+    if (releaseDecision === 'cancel' && hold.mode === 'ptt') {
       cancelDriveHoldRecording('recording-cancelled');
       return;
     }
@@ -3809,46 +3151,6 @@
   driveCancelButton.addEventListener('pointercancel', releaseLockedCancel);
   driveCancelButton.addEventListener('click', event => event.preventDefault());
 
-  driveLiveButton.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || !event.isPrimary || currentView !== 'drive' || liveHold || driveIsHeld()) return;
-    if (state === 'recording' || state === 'sending' || state === 'thinking' || state === 'speaking') return;
-    event.preventDefault();
-    liveHold = {pointerID: event.pointerId, startX: event.clientX, startY: event.clientY, fired: false, timer: 0};
-    capturePointer(driveLiveButton, event.pointerId);
-    liveHold.timer = window.setTimeout(async () => {
-      const hold = liveHold;
-      if (!hold) return;
-      hold.fired = true;
-      if (handsFreeEnabled) {
-        disableHandsFree();
-        localNotice('live-off');
-      } else {
-        await activateDriveAudio();
-        await enableHandsFree(driveMuted);
-        if (handsFreeEnabled) localNotice('live-on');
-      }
-    }, DRIVE_LIVE_HOLD_MS);
-  });
-
-  driveLiveButton.addEventListener('pointermove', event => {
-    if (!liveHold || liveHold.pointerID !== event.pointerId || liveHold.fired) return;
-    if (Math.hypot(event.clientX - liveHold.startX, event.clientY - liveHold.startY) <= DRIVE_HOLD_CANCEL_PX) return;
-    window.clearTimeout(liveHold.timer);
-    liveHold = null;
-  });
-
-  function releaseDriveLive(event) {
-    if (!liveHold || liveHold.pointerID !== event.pointerId) return;
-    const hold = liveHold;
-    liveHold = null;
-    window.clearTimeout(hold.timer);
-    if (!hold.fired) showDriveTranscriptNotice('hold to switch live', 2200);
-  }
-
-  driveLiveButton.addEventListener('pointerup', releaseDriveLive);
-  driveLiveButton.addEventListener('pointercancel', releaseDriveLive);
-  driveLiveButton.addEventListener('click', event => event.preventDefault());
-
   driveMuteButton.addEventListener('click', async () => {
     if (driveIsHeld() || state === 'recording') return;
     if (!driveMuted) {
@@ -3856,10 +3158,10 @@
       mutePlaybackNow();
       if (state === 'thinking') {
         resetReplyTracking();
-        setState(handsFreeEnabled ? 'listening' : 'idle', true);
+        setState('idle');
       }
       localNotice('muted');
-      await changeVoicePreference(false, true);
+      await changeVoicePreference(false);
     } else {
       setDriveMuted(false);
       await activateDriveAudio();
@@ -4038,11 +3340,9 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       preserveVoiceWorkOnHide();
-      stopVAD();
       return;
     }
     resumeAudioContext();
-    startVAD();
     requestWakeLock();
   });
   if (window.isSecureContext && 'serviceWorker' in navigator) {
@@ -4052,7 +3352,6 @@
   }
   if (window.visualViewport) window.visualViewport.addEventListener('resize', scrollBottom);
   input.addEventListener('focus', scrollBottom);
-  updateHandsFreeButton();
   updateReplayButtons();
   switchView(currentView, false);
   loadDriveDraft();

@@ -21,7 +21,7 @@ await runInBrowser({ kind: "WebChat", seconds: 420, settings: { PART_MS: "2500" 
     await mouse("mouseReleased", point);
     await sleep(100);
   }
-  const control = (id, session = own) => evaluate(`(() => { const node = document.getElementById(${JSON.stringify(id)}); return { hidden: node.hidden, shown: node.checkVisibility() }; })()`, session);
+  const control = (id, session = own) => evaluate(`(() => { const node = document.getElementById(${JSON.stringify(id)}); return node ? { hidden: node.hidden, shown: node.checkVisibility() } : { absent: true, hidden: true, shown: false }; })()`, session);
   // Every voice row the page draws, oldest first: its label, what it says under it, its state and its joins.
   const voiceRows = () => evaluate(`[...document.querySelectorAll(".message.mine")].filter((row) => row.querySelector(".voice-label")).map((row) => ({
     label: row.querySelector(".voice-label").textContent, state: row.querySelector(".body").dataset.voiceState,
@@ -51,12 +51,12 @@ await runInBrowser({ kind: "WebChat", seconds: 420, settings: { PART_MS: "2500" 
   await until(() => evaluate(`document.getElementById("connection").textContent.includes("harness-agent")`), "the session's presence");
   await until(async () => !(await control("logout")).hidden, "C3's own login to show Logout", 5000).catch(() => {});
 
-  // Live mode (Drive) and Hands-free (Chat) are off: hidden, while the rest of Drive and Chat stays.
+  // Old hands-free controls are removed, while the rest of Drive and Chat stays.
   const controls = { live: await control("drive-live"), handsFree: await control("hands-free-toggle"), pill: await control("hands-free-state"),
     replay: await control("drive-replay"), mic: await control("mic"), logout: await control("logout") };
   await shot("webchat-drive.png");
-  report(!controls.live.shown && !controls.handsFree.shown && !controls.pill.shown && controls.replay.shown && controls.mic.shown, "controls",
-    `Live ${controls.live.shown ? "shown" : "hidden"}, Hands-free ${controls.handsFree.shown ? "shown" : "hidden"}, its pill ${controls.pill.shown ? "shown" : "hidden"}; Replay ${controls.replay.shown ? "shown" : "hidden"}, mic ${controls.mic.shown ? "shown" : "hidden"}`);
+  report(controls.live.absent && controls.handsFree.absent && controls.pill.absent && controls.replay.shown && controls.mic.shown, "controls",
+    `Live ${controls.live.absent ? "absent" : "present"}, Hands-free ${controls.handsFree.absent ? "absent" : "present"}, its pill ${controls.pill.absent ? "absent" : "present"}; Replay ${controls.replay.shown ? "shown" : "hidden"}, mic ${controls.mic.shown ? "shown" : "hidden"}`);
 
   await evaluate(`document.getElementById("drive-chat").click(), true`);
   await until(() => evaluate(`document.getElementById("view-shell").classList.contains("show-chat")`), "the Chat view");
@@ -130,18 +130,21 @@ await runInBrowser({ kind: "WebChat", seconds: 420, settings: { PART_MS: "2500" 
   await mouse("mousePressed", cancelButton);
   await sleep(950);
   await mouse("mouseReleased", cancelButton);
-  await until(async () => inbounds().length >= beforeCancel + 2, "the cancelled line", 10000);
+  await until(async () => inbounds().slice(beforeCancel).some((inbound) => inbound.text.includes("the recording was cancelled")), "the cancelled line", 10000);
   const cancelLines = inbounds().slice(beforeCancel).map((inbound) => `${inbound.text}${inbound.voice ? " +audio" : ""}`);
   const driveLine = await evaluate(`document.getElementById("drive-transcript").textContent`);
   await evaluate(`document.getElementById("drive-chat").click(), true`);
   await until(async () => (await voiceRows()).at(-1)?.state === "unsent", "the cancelled part's row");
-  await until(async () => (await voiceRows()).at(-2)?.state === "heard", "part 1 heard");
+  await until(async () => (await voiceRows()).at(-2)?.state === "heard", "the part before it heard");
   const cancelRows = (await voiceRows()).slice(-2);
   const status = await evaluate(`document.getElementById("voice-status").textContent`);
   await sleep(400);
   await shot("webchat-cancelled.png");
-  report(cancelLines.join("|") === "Voice note (part 1; more follows): +audio|Voice note (part 2, the last): the recording was cancelled; this part was not sent."
-    && /part 1 · /.test(cancelRows[0].label) && cancelRows[1].label === "🎤 Voice note · part 2, the last" && cancelRows[1].text === "Cancelled, not sent." && cancelRows[1].delivery === "",
+  const sentParts = cancelLines.length - 1; // on a busy machine more than one is full before the press ends
+  const wantedLines = [...Array.from({ length: sentParts }, (_, i) => `Voice note (part ${i + 1}; more follows): +audio`),
+    `Voice note (part ${sentParts + 1}, the last): the recording was cancelled; this part was not sent.`];
+  report(sentParts >= 1 && cancelLines.join("|") === wantedLines.join("|")
+    && cancelRows[0].label.includes(`part ${sentParts} · `) && cancelRows[1].label === `🎤 Voice note · part ${sentParts + 1}, the last` && cancelRows[1].text === "Cancelled, not sent." && cancelRows[1].delivery === "",
     "cancel", `session read ${JSON.stringify(cancelLines)}; rows ${cancelRows.map((row) => `"${row.label}" ${row.state} "${row.text.slice(0, 40)}"`).join(", ")}; status "${status}"; Drive line "${driveLine}"`);
 
   // A part C3 refuses (the page's fetch answers 422 for part 2 once): its row says so, and the session still gets

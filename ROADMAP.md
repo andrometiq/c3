@@ -68,8 +68,7 @@ Boards serve understanding, not a format (D045).
 - **Shorter way from speech to agent:** measure each part first (download, transcription, delivery), then decide between
   another provider, a local one, and audio straight to the model. Tell the agent how sure the transcription is.
 - **A live voice** that says what the agents do and passes on what the owner says, over one topic or several, later as
-  a phone call or in the car: [design capture](docs/future/on-the-go-voice-channel.md). Hands-free listening is built
-  but hidden (`docs/WEB.md`, "Hands-free").
+  a phone call or in the car: [design capture](docs/future/on-the-go-voice-channel.md).
 - **A voice ID on every voice message.** It tells the agent whether this is the operator, or somebody heard before, and
   gives coarse traits such as pitch and pace: a soft check beside the allowlist.
   - Keep the lasting identity apart from the state of the moment (tired, ill, upset, noise), and report a change of

@@ -128,7 +128,7 @@ func TestHistoryReachesPastTheKeptLog(t *testing.T) {
 	if log := boardLog(t, c, "plan"); len(log) != channel.BoardLogHistoryEntries {
 		t.Fatalf("%d log lines in memory, want %d", len(log), channel.BoardLogHistoryEntries)
 	}
-	if page, err := c.board.revision("plan", "1"); err != nil || string(page) != "<p>1</p>" {
+	if page, _, err := c.board.revisionWithNumber("plan", "1"); err != nil || string(page) != "<p>1</p>" {
 		t.Fatalf("oldest version: %q, %v", page, err)
 	}
 }
@@ -224,7 +224,7 @@ func TestGoingBackPutsTheOldPageOnTop(t *testing.T) {
 	if state := boardStateOf(t, c, cookie, "plan"); state.Rev != 4 || state.Title != "V1" {
 		t.Fatalf("rev %d title %q, want 4 and the old page's title", state.Rev, state.Title)
 	}
-	if page, err := c.board.revision("plan", ""); err != nil || string(page) != "<title>V1</title>" {
+	if page, _, err := c.board.revisionWithNumber("plan", ""); err != nil || string(page) != "<title>V1</title>" {
 		t.Fatalf("page %q, %v", page, err)
 	}
 	log := boardLog(t, c, "plan")
@@ -591,7 +591,7 @@ func TestAStoredPageNoLineNamesIsStillListed(t *testing.T) {
 			if view := boardHistoryOf(t, c, cookie); versionNumbers(view) != "[4 3 2 1]" {
 				t.Fatalf("history after the next page %s", versionNumbers(view))
 			}
-			if page, err := c.board.revision("plan", itoa(test.rev)); err != nil || string(page) != "<title>V"+itoa(test.rev)+"</title>" {
+			if page, _, err := c.board.revisionWithNumber("plan", itoa(test.rev)); err != nil || string(page) != "<title>V"+itoa(test.rev)+"</title>" {
 				t.Fatalf("version %d now reads %q, %v", test.rev, page, err)
 			}
 		})
@@ -623,7 +623,7 @@ func TestTheNextPageNeverTakesAPublishedPagesNumber(t *testing.T) {
 	if err := trySendPage(t, c, plan.Number, "<title>V6</title>", 0); err != nil { // the return never came to be
 		t.Fatal(err)
 	}
-	if page, err := c.board.revision("plan", "4"); err != nil || string(page) != "<title>V4</title>" {
+	if page, _, err := c.board.revisionWithNumber("plan", "4"); err != nil || string(page) != "<title>V4</title>" {
 		t.Fatalf("version 4 now reads %q, %v", page, err)
 	}
 	if view := boardHistoryOf(t, c, cookie); view.Rev != 6 || versionNumbers(view) != "[6 4 3 2 1]" {
@@ -640,7 +640,7 @@ func TestGoingToAVersionAboveTheCurrentOne(t *testing.T) {
 			t.Fatalf("version 4 is back as %d, want 6", rev)
 		}
 	}
-	if page, err := c.board.revision("plan", "6"); err != nil || string(page) != "<title>V4</title>" {
+	if page, _, err := c.board.revisionWithNumber("plan", "6"); err != nil || string(page) != "<title>V4</title>" {
 		t.Fatalf("version 6 reads %q, %v", page, err)
 	}
 }

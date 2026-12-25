@@ -1,47 +1,21 @@
 package web
 
 import (
-	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-	"time"
 )
 
 var documentExtensions = []string{".html", ".htm"}
 
 func (c *Channel) filesDirectoryPath() (string, error) {
-	directory := c.stateDirectory
-	if directory == "" {
-		var err error
-		directory, err = stateDir()
-		if err != nil {
-			return "", err
-		}
-	}
-	return filepath.Join(directory, filesDirectoryName), nil
+	return c.stateSubdirectory(filesDirectoryName)
 }
 
 func (c *Channel) ensureFilesDirectory() (string, error) {
-	directory, err := c.filesDirectoryPath()
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return "", fmt.Errorf("web: create files directory: %w", err)
-	}
-	if err := os.Chmod(directory, 0o700); err != nil {
-		return "", fmt.Errorf("web: protect files directory: %w", err)
-	}
-	info, err := os.Lstat(directory)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("web: files directory is not a private directory")
-	}
-	return directory, nil
+	return c.ensurePrivateDirectory(filesDirectoryName)
 }
 
 func allowedDocumentExtension(name string) (string, bool) {
@@ -135,38 +109,7 @@ func (c *Channel) retainDocument(source io.Reader, extension string) (string, in
 }
 
 func (c *Channel) localFilePath(token string) (string, error) {
-	decoded, err := hex.DecodeString(token)
-	if err != nil || len(decoded) != 16 || hex.EncodeToString(decoded) != token {
-		return "", errors.New("web: invalid local file token")
-	}
-	directory, err := c.filesDirectoryPath()
-	if err != nil {
-		return "", err
-	}
-	directoryInfo, err := os.Lstat(directory)
-	if err != nil || !directoryInfo.IsDir() || directoryInfo.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("web: local files directory unavailable")
-	}
-
-	var found string
-	for _, extension := range documentExtensions {
-		path := filepath.Join(directory, token+extension)
-		if filepath.Dir(path) != filepath.Clean(directory) {
-			return "", errors.New("web: local file path escaped files directory")
-		}
-		info, statErr := os.Lstat(path)
-		if os.IsNotExist(statErr) {
-			continue
-		}
-		if statErr != nil || !info.Mode().IsRegular() || found != "" {
-			return "", errors.New("web: local file unavailable")
-		}
-		found = path
-	}
-	if found == "" {
-		return "", errors.New("web: local file unavailable")
-	}
-	return found, nil
+	return c.resolveMintedFilePath(filesDirectoryName, token, documentExtensions, true)
 }
 
 func (c *Channel) pruneFiles() {
@@ -174,43 +117,11 @@ func (c *Channel) pruneFiles() {
 	if err != nil {
 		return
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return
-	}
-	type retainedFile struct {
-		path     string
-		name     string
-		modified time.Time
-	}
-	files := make([]retainedFile, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		if _, ok := allowedDocumentExtension(entry.Name()); !ok {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		files = append(files, retainedFile{
-			path: filepath.Join(directory, entry.Name()), name: entry.Name(), modified: info.ModTime(),
-		})
-	}
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].modified.Equal(files[j].modified) {
-			return files[i].name > files[j].name
-		}
-		return files[i].modified.After(files[j].modified)
-	})
-	if filesRetention >= len(files) {
-		return
-	}
-	for _, file := range files[filesRetention:] {
-		if err := os.Remove(file.path); err != nil && c.host != nil {
-			c.host.Logf("web: prune retained document %s: %v", file.name, err)
-		}
-	}
+	c.lifecycleMu.Lock()
+	host := c.host
+	c.lifecycleMu.Unlock()
+	pruneDirectoryFiles(directory, "document", filesRetention, func(name string) bool {
+		_, ok := allowedDocumentExtension(name)
+		return ok
+	}, host)
 }

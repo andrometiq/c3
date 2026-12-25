@@ -413,7 +413,7 @@ func TestAPageWhoseRecordWasNeverSavedIsStillThePage(t *testing.T) {
 	}
 
 	restarted := startBoardChannel(t, host)
-	if page, err := restarted.board.revision("plan", ""); err != nil || string(page) != "<title>Two</title>" {
+	if page, _, err := restarted.board.revisionWithNumber("plan", ""); err != nil || string(page) != "<title>Two</title>" {
 		t.Fatalf("page after the restart: %q, %v, want the logged one", page, err)
 	}
 	if record := readFile(t, record); !strings.Contains(record, `"rev":2`) || !strings.Contains(record, `"title":"Two"`) {
@@ -441,7 +441,7 @@ func TestAPageThatCannotBeLoggedChangesNothing(t *testing.T) {
 	if id, err := c.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "lost words"}); err == nil || id != 0 {
 		t.Fatalf("a text whose log line failed was reported as sent: id=%d err=%v", id, err)
 	}
-	if page, err := c.board.revision("plan", ""); err != nil || string(page) != "<p>one</p>" {
+	if page, _, err := c.board.revisionWithNumber("plan", ""); err != nil || string(page) != "<p>one</p>" {
 		t.Fatalf("page after the failure: %q, %v", page, err)
 	}
 	if err := os.Remove(log); err != nil {
@@ -469,7 +469,7 @@ func TestLintWarnsButNeverRefuses(t *testing.T) {
 	risky := `<form action="/x"></form><a href="https://example.invalid" target="_blank">x</a><script>localStorage.x = 1; fetch("/y")</script>`
 	sendPage(t, c, plan.Number, risky, 0)
 	board, _ := c.board.BoardByName("plan")
-	served, err := c.board.revision(board.Name, "")
+	served, _, err := c.board.revisionWithNumber(board.Name, "")
 	if err != nil || string(served) != risky {
 		t.Fatalf("the warned page was not stored as the current page: %q/%v", served, err)
 	}
@@ -510,7 +510,7 @@ func TestBoardSurvivesBrokerRestart(t *testing.T) {
 	if log := boardLog(t, second, "plan"); len(log) != 2 || log[1].Rev != 1 {
 		t.Fatalf("restored log %+v, want the message and the page", log)
 	}
-	if page, err := second.board.revision("plan", ""); err != nil || string(page) != "<title>Plan</title><p>v1</p>" {
+	if page, _, err := second.board.revisionWithNumber("plan", ""); err != nil || string(page) != "<title>Plan</title><p>v1</p>" {
 		t.Fatalf("restored page %q/%v", page, err)
 	}
 	id, err := second.board.SendReply(c3types.ReplyArgs{Channel: channel.BoardChannelName, ChatID: plan.Number, Text: "after restart"})

@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -50,8 +49,8 @@ func (c *Channel) handleVoiceNote(w http.ResponseWriter, r *http.Request) {
 		writeSendError(w, http.StatusUnsupportedMediaType, "audio content type required")
 		return
 	}
-	part, isValid := readVoicePart(r.Header)
-	if !isValid {
+	part, badReason := readVoicePart(r.Header)
+	if badReason != "" {
 		writeSendError(w, http.StatusBadRequest, "invalid voice part")
 		return
 	}
@@ -121,15 +120,16 @@ type voicePart struct {
 }
 
 // readVoicePart reads a voice note's place in a longer recording from the
-// headers a board voice act uses (voiceAct): X-Voice-Segment (1, 2, …) with
-// X-Voice-More: 1 on all but the last, and X-Voice-Unsent (cancelled: the
-// last part; refused: any) for a part whose audio never reached C3.
-func readVoicePart(header http.Header) (voicePart, bool) {
+// headers a board voice act uses (parseVoiceAct): X-Voice-Segment (1, 2, …)
+// with X-Voice-More: 1 on all but the last, and X-Voice-Unsent (cancelled: the
+// last part; refused: any) for a part whose audio never reached C3. On failure
+// it returns the refusal reason code.
+func readVoicePart(header http.Header) (voicePart, string) {
 	var part voicePart
 	if segment := header.Get("X-Voice-Segment"); segment != "" {
 		number, err := strconv.Atoi(segment)
 		if err != nil || number < 1 || number > boardVoiceMaxSegment || strconv.Itoa(number) != segment {
-			return voicePart{}, false
+			return voicePart{}, "bad_segment"
 		}
 		part.segment = number
 	}
@@ -137,15 +137,15 @@ func readVoicePart(header http.Header) (voicePart, bool) {
 	case more == "1" && part.segment > 0:
 		part.hasMore = true
 	case more != "":
-		return voicePart{}, false
+		return voicePart{}, "bad_more"
 	}
 	part.unsent = header.Get("X-Voice-Unsent")
 	isUnsentValid := part.unsent == "" || part.segment > 0 &&
 		(part.unsent == voiceUnsentRefused || part.unsent == voiceUnsentCancelled && !part.hasMore)
 	if !isUnsentValid {
-		return voicePart{}, false
+		return voicePart{}, "bad_unsent"
 	}
-	return part, true
+	return part, ""
 }
 
 // line is what the session reads for a part before its transcript, as a
@@ -433,44 +433,7 @@ func randomHexID() (string, error) {
 	return hex.EncodeToString(value[:]), nil
 }
 
-func (c *Channel) voiceDirectoryPath() (string, error) { return c.stateSubdirectory("voice") }
-
-// stateSubdirectory is name under the web state directory. It is called under
-// a client record's lock (a voice note's file), so it must not take persistMu:
-// a session save holds that and then waits for each record. Background work
-// gets its directory from its caller.
-func (c *Channel) stateSubdirectory(name string) (string, error) {
-	directory := c.stateDirectory
-	if directory == "" {
-		var err error
-		directory, err = stateDir()
-		if err != nil {
-			return "", err
-		}
-	}
-	return filepath.Join(directory, name), nil
-}
-
 func (c *Channel) ensureVoiceDirectory() (string, error) { return c.ensurePrivateDirectory("voice") }
-
-// ensurePrivateDirectory makes name in the web state directory: 0700, no link.
-func (c *Channel) ensurePrivateDirectory(name string) (string, error) {
-	directory, err := c.stateSubdirectory(name)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(directory, 0o700); err != nil {
-		return "", err
-	}
-	info, err := os.Lstat(directory)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("web: %s directory is not a private directory", name)
-	}
-	return directory, nil
-}
 
 // LocalAudioPath resolves only retained OGG files minted by this channel.
 func (c *Channel) LocalAudioPath(fileID string) (string, error) {
@@ -481,147 +444,7 @@ func (c *Channel) localAudioPath(fileID string, requireFile bool) (string, error
 	return c.mintedFilePath("voice", fileID, ".oga", requireFile)
 }
 
-// mintedFilePath resolves a file C3 named by a 32-hex id (and its own
-// extension) in a state directory; with requireFile, a regular file there.
-func (c *Channel) mintedFilePath(directoryName, fileID, extension string, requireFile bool) (string, error) {
-	decoded, err := hex.DecodeString(fileID)
-	if err != nil || len(decoded) != 16 || hex.EncodeToString(decoded) != fileID {
-		return "", fmt.Errorf("web: invalid %s file id", directoryName)
-	}
-	directory, err := c.stateSubdirectory(directoryName)
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(directory, fileID+extension)
-	if filepath.Dir(path) != filepath.Clean(directory) {
-		return "", fmt.Errorf("web: %s path escaped its directory", directoryName)
-	}
-	if !requireFile {
-		return path, nil
-	}
-	directoryInfo, err := os.Lstat(directory)
-	if err != nil || !directoryInfo.IsDir() || directoryInfo.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("web: %s directory unavailable", directoryName)
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", fmt.Errorf("web: %s file unavailable", directoryName)
-	}
-	return path, nil
-}
-
 func (c *Channel) pruneVoiceFiles() { c.pruneStateFilesAsync("voice", ".oga") }
-
-// pruneStateFilesAsync triggers a debounced, non-blocking background prune for
-// directoryName so uploads never stall on directory scans or removals. At most
-// one prune runs per directory at a time, and at most once per pruneInterval;
-// one asked for meanwhile runs once after it, so a burst never leaves more than
-// the retention until the next upload.
-func (c *Channel) pruneStateFilesAsync(directoryName, extension string) {
-	keep := c.voiceRetention
-	if keep < 0 {
-		return
-	}
-	directory, err := c.stateSubdirectory(directoryName)
-	if err != nil {
-		return
-	}
-	c.lifecycleMu.Lock()
-	host := c.host
-	c.lifecycleMu.Unlock()
-	now := c.now()
-	c.pruneMu.Lock()
-	if c.pruneRunning == nil {
-		c.pruneRunning = make(map[string]bool)
-	}
-	if c.pruneLastAt == nil {
-		c.pruneLastAt = make(map[string]time.Time)
-	}
-	if c.pruneAgain == nil {
-		c.pruneAgain = make(map[string]bool)
-	}
-	if c.pruneTimers == nil {
-		c.pruneTimers = make(map[string]*time.Timer)
-	}
-	if c.pruneRunning[directoryName] {
-		c.pruneAgain[directoryName] = true // asked again once the running one is through
-		c.pruneMu.Unlock()
-		return
-	}
-	if last := c.pruneLastAt[directoryName]; c.pruneInterval > 0 && !last.IsZero() && now.Sub(last) < c.pruneInterval {
-		if c.pruneTimers[directoryName] == nil && !c.isStopping() {
-			c.pruneTimers[directoryName] = time.AfterFunc(c.pruneInterval-now.Sub(last), func() {
-				c.pruneMu.Lock()
-				delete(c.pruneTimers, directoryName)
-				c.pruneMu.Unlock()
-				c.pruneStateFilesAsync(directoryName, extension)
-			})
-		}
-		c.pruneMu.Unlock()
-		return
-	}
-	c.pruneRunning[directoryName] = true
-	c.pruneLastAt[directoryName] = now
-	c.pruneMu.Unlock()
-	done := func() {
-		c.pruneMu.Lock()
-		delete(c.pruneRunning, directoryName)
-		isAskedAgain := c.pruneAgain[directoryName]
-		delete(c.pruneAgain, directoryName)
-		c.pruneMu.Unlock()
-		if isAskedAgain {
-			c.pruneStateFilesAsync(directoryName, extension)
-		}
-	}
-	if !c.goBackground(func() {
-		defer done()
-		pruneDirectoryFiles(directory, directoryName, extension, keep, host)
-		if directoryName == boardFilesDirectory {
-			c.board.dropGoneMedia(directory) // a pruned crop or photo leaves the media index
-		}
-	}) {
-		done() // shutting down: a later upload prunes
-	}
-}
-
-func pruneDirectoryFiles(directory, directoryName, extension string, keep int, logger stateLogger) {
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return
-	}
-	type retainedFile struct {
-		path     string
-		name     string
-		modified time.Time
-	}
-	files := make([]retainedFile, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != extension {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		files = append(files, retainedFile{
-			path: filepath.Join(directory, entry.Name()), name: entry.Name(), modified: info.ModTime(),
-		})
-	}
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].modified.Equal(files[j].modified) {
-			return files[i].name > files[j].name
-		}
-		return files[i].modified.After(files[j].modified)
-	})
-	if keep >= len(files) {
-		return
-	}
-	for _, file := range files[keep:] {
-		if err := os.Remove(file.path); err != nil && logger != nil {
-			logger.Logf("web: prune retained %s %s: %v", directoryName, file.name, err)
-		}
-	}
-}
 
 var _ channel.VoiceStatusSender = (*Channel)(nil)
 

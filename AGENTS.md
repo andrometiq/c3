@@ -95,7 +95,7 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
 - `docs/OPERATIONS.md` — running and deploying a broker, inbound that goes missing, tests on a busy
   machine, the live matrix, speech to text, and the checklist before a push.
 - `docs/BOARD.md` — live boards: routes, the chat C3 draws, voice, trust, storage, the front.
-- `docs/WEB.md` — the web chat (and its voice: push-to-talk, hands-free, spoken replies).
+- `docs/WEB.md` — the web chat (and its voice: push-to-talk, spoken replies).
 - `plugins/c3/skills/board/SKILL.md` — what an agent is told about writing and answering a board.
 - `DEBUGGING.md` (root) — where to look when something goes wrong: logs, common flows, past bugs.
   `docs/DEBUGGING.md` — delivery-attempt internals for the broker's legacy and negotiated paths.

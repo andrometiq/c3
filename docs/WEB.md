@@ -204,7 +204,7 @@ purpose, so Chrome on Android can offer installation as well as a shortcut.
 The installed app has its own cookie jar. Open a fresh Telegram magic link
 inside the installed app and sign in there again; signing in in an ordinary
 browser tab does not authenticate the installed copy. While Drive is visible,
-or while Voice or Hands-free is on in Chat, C3 requests a screen wake lock and
+or while Voice is on in Chat, C3 requests a screen wake lock and
 re-acquires it after the page becomes visible or the browser releases it.
 Unsupported browsers simply continue without a wake lock.
 
@@ -459,14 +459,8 @@ page falls back to smaller, slower pieces, and turn request buffering off
 
 ## Drive view
 
-**Live and Hands-free are off for now.** Their voice-activity detection cut
-recordings off in the middle at noise and silences, so the page hides Drive's
-**Live** target and Chat's **Hands-free** button and its state pill; a later
-voice round replaces them with a streaming voice model. Their code stays, and
-the Live and Hands-free rows below describe it, not what the page offers.
-
 The signed-in page lands on **Drive**, a full-screen audio appliance layered over
-the same recorder, VAD, upload retry, playback queue, MediaSession, wake-lock,
+the same recorder, upload retry, playback queue, MediaSession, wake-lock,
 and earcon state used by Chat. **Chat** remains the complete conversation UI and
 keeps its composer, microphone, Voice, Stop, Replay, logout (C3's own login
 only), rows, safe Markdown rendering, and persistence behavior. The Drive
@@ -478,8 +472,8 @@ is remembered in guarded local storage; the first visit uses Drive. Panel and
 lamp transitions take 150 ms and are removed by reduced-motion preferences.
 
 Drive makes the whole canvas the state lamp: charcoal **TALK**, red **REC**,
-amber **WAIT**, green **SPEAKING**, blue **LIVE**, or deep-red **NO SESSION**.
-The word carries the state independently of colour. Only recording/listening
+amber **WAIT**, green **SPEAKING**, or deep-red **NO SESSION**.
+The word carries the state independently of colour. Only recording
 breathes, and reduced motion removes that and the press scale. The centre circle
 is only a hold-to-talk target; it has no idle tap or multi-tap command. During a
 push-to-talk hold, an **▲ lock** affordance appears above the circle and brightens
@@ -493,26 +487,20 @@ there does not cancel. Arming gives one 20 ms tick; disarming is visual-only.
 Movement under 30 px does nothing, and 30–59 px upward only previews the lock.
 The synthetic click after release is ignored for 400 ms.
 
-| State | Circle press | Circle release | Separate Cancel target | Mute | Live (700 ms hold) | Replay |
-| --- | --- | --- | --- | --- | --- | --- |
-| `idle` | Starts the existing push-to-talk recorder; the first use opens the browser microphone prompt. Slide up 60 px to lock or down 96 px into the release zone to arm cancel. | Uploads unless the hold locked or release occurs in the armed cancel zone. | Hidden. | Latches mute. | Enters Live. | Requests and replays the newest agent reply. |
-| `recording · held` | Keeps recording; up 60 px locks, while a down-dominant 96 px drag only arms cancel. | Sends normally; release in the armed zone commits guarded cancel. | Hidden. | Ignored. | Ignored. | Ignored. |
-| `recording · locked` | A tap is send-only; no circle gesture can cancel. | The locking hold's release keeps recording; a later circle release sends. | Hold the visible red **✕ Cancel** target for 700 ms. An early release aborts. | Ignored. | Ignored. | Ignored. |
-| `sending` / `thinking` | Ignored, except that a press during Live's 1.2-second send beat cancels that not-yet-started upload. | Ignored. | Hidden. | Latches mute and prevents the upcoming readout. | Ignored. | Ignored. |
-| `speaking` | Stops and marks this reply interrupted, drops its remaining audio, and starts push-to-talk; in Live it starts the existing VAD barge-in capture. Push-to-talk retains the lock and guarded down-cancel gestures. | Push-to-talk sends unless locked or deliberately cancelled; Live capture still ends through VAD. | Hidden unless the new recording locks. | Cuts this reply immediately. | Ignored. | Requests and restarts the newest reply. |
-| `live · listening` | Starts recording immediately. A down-dominant 96 px drag arms guarded cancel; sideways movement does nothing. | Does not normally end the recording; release in the armed zone cancels, otherwise VAD ends the utterance. | Hidden. | Latches mute without closing the live microphone. | Exits Live. | Requests and replays the newest reply. |
-| `held / no session` | Records like idle and permits the same lock and guarded cancel gestures so the driver's action is preserved locally. | Refuses an unlocked send, or keeps a locked recording until its send tap, then gives the fixed **send refused** notice. | Appears only after lock and uses the same 700 ms hold. | Ignored. | Ignored. | Ignored. |
+| State | Circle press | Circle release | Separate Cancel target | Mute | Replay |
+| --- | --- | --- | --- | --- | --- |
+| `idle` | Starts the existing push-to-talk recorder; the first use opens the browser microphone prompt. Slide up 60 px to lock or down 96 px into the release zone to arm cancel. | Uploads unless the hold locked or release occurs in the armed cancel zone. | Hidden. | Latches mute. | Requests and replays the newest agent reply. |
+| `recording · held` | Keeps recording; up 60 px locks, while a down-dominant 96 px drag only arms cancel. | Sends normally; release in the armed zone commits guarded cancel. | Hidden. | Ignored. | Ignored. |
+| `recording · locked` | A tap is send-only; no circle gesture can cancel. | The locking hold's release keeps recording; a later circle release sends. | Hold the visible red **✕ Cancel** target for 700 ms. An early release aborts. | Ignored. | Ignored. |
+| `sending` / `thinking` | Ignored. | Ignored. | Hidden. | Latches mute and prevents the upcoming readout. | Ignored. |
+| `speaking` | Stops and marks this reply interrupted, drops its remaining audio, and starts push-to-talk, retaining the lock and guarded down-cancel gestures. | Sends unless locked or deliberately cancelled. | Hidden unless the new recording locks. | Cuts this reply immediately. | Requests and restarts the newest reply. |
+| `held / no session` | Records like idle and permits the same lock and guarded cancel gestures so the driver's action is preserved locally. | Refuses an unlocked send, or keeps a locked recording until its send tap, then gives the fixed **send refused** notice. | Appears only after lock and uses the same 700 ms hold. | Ignored. | Ignored. |
 
-When Live VAD accepts an utterance, the sending earcon starts a 1.2-second beat
-before the upload. Pressing the circle during that beat cancels the pending
-upload and shows **cancelled** on the transcript line. A committed cancel under
-five seconds discards the clip. At five seconds or longer, including during the
-Live send beat, C3 keeps it as the one-slot draft and says **saved as draft**.
-If the document becomes hidden during the beat, C3 cancels the beat timer and
-starts that upload immediately. Push-to-talk has no delay.
-The Live corner target is deliberately hold-only; a short tap shows **hold to
-switch live**. A browser `pointercancel` is not treated as a deliberate cancel:
-an unlocked push-to-talk recording is stopped into the draft slot instead.
+A committed cancel under five seconds discards the clip. At five seconds or
+longer, C3 keeps it as the one-slot draft and says **saved as draft**.
+Push-to-talk has no send delay. A browser `pointercancel` is not treated as a
+deliberate cancel: an unlocked push-to-talk recording is stopped into the draft
+slot instead.
 
 All driver feedback goes through one notice table. Earcons use a 0.15 gain and
 a 5 ms attack: `armed` is 880 Hz; `sending` rises 660→880 Hz; `error` is 220 Hz;
@@ -529,31 +517,27 @@ routine 15/20 ms ticks, a 30 ms confirmation, rising `[20,40,20]`, accepted
 | 2 | Lock engaged / `locked` | `[20,40,20]` | `entering` | — |
 | 3 | Push-to-talk send / `sending` | `30` | `sending` | — |
 | 4 | Upload accepted / `sent` | `[20,30,20]` | `accepted` | — |
-| 5 | Send or recording discarded / `send-cancelled`, `recording-cancelled` | `[60,40,60]` | `error` | “Send cancelled” or “Cancelled” |
+| 5 | Recording discarded / `recording-cancelled` | `[60,40,60]` | `error` | “Cancelled” |
 | 5b | Long cancel retained / `draft-saved` | `[20,30,20]` | `accepted` | “Saved as draft” |
-| 6 | Live on / `live-on` | `[20,40,20]` | `entering` | “Live on” |
-| 7 | Live off / `live-off` | `[20,40,20]` | `endspeak` | “Live off” |
-| 8 | VAD listening / `listening-start` | `15` | `armed` | — |
-| 9 | VAD speech ended / `speech-end` | `20` | `sending` | — |
-| 10 | Transcript ready | folded into reply-ready | — | — |
-| 11 | Reply arrived / `reply-ready` | `[30,60,30]` | `reply` | — |
-| 12 | Reply starts speaking / `speaking-start` | `20` | — | — |
-| 13 | Reply finishes speaking / `speaking-end` | `15` | `endspeak` | — |
-| 14 | Barge-in / `barge-in` | `[30,30]` | `armed` | — |
-| 15 | No session / session returned | `[50,80,50]` / `[20,40,20]` | `leaving` / `entering` | “No session” / “Session” |
-| 16 | Disconnected / reconnected | `[50,80,50]` / `[15,40,15]` | `leaving` / `reconnect` | — |
-| 17 | Permission held / returned | `[50,80,50]` / `[20,40,20]` | `leaving` / `entering` | “Permission held” / “Permission returned” |
-| 18 | Document received / `document` | `[10,30,10,30,10]` | `document` | “Document received” |
-| 19 | Error / send refused | `[40,60,40,60,40]` | `error` | — / “Send refused” |
-| 20 | Mute / unmute | `30` | `endspeak` / `entering` | “Muted” / “Unmuted” |
+| 6 | Transcript ready | folded into reply-ready | — | — |
+| 7 | Reply arrived / `reply-ready` | `[30,60,30]` | `reply` | — |
+| 8 | Reply starts speaking / `speaking-start` | `20` | — | — |
+| 9 | Reply finishes speaking / `speaking-end` | `15` | `endspeak` | — |
+| 10 | Barge-in / `barge-in` | `[30,30]` | `armed` | — |
+| 11 | No session / session returned | `[50,80,50]` / `[20,40,20]` | `leaving` / `entering` | “No session” / “Session” |
+| 12 | Disconnected / reconnected | `[50,80,50]` / `[15,40,15]` | `leaving` / `reconnect` | — |
+| 13 | Permission held / returned | `[50,80,50]` / `[20,40,20]` | `leaving` / `entering` | “Permission held” / “Permission returned” |
+| 14 | Document received / `document` | `[10,30,10,30,10]` | `document` | “Document received” |
+| 15 | Error / send refused | `[40,60,40,60,40]` | `error` | — / “Send refused” |
+| 16 | Mute / unmute | `30` | `endspeak` / `entering` | “Muted” / “Unmuted” |
 
 Each notice carries its speech policy in the same table. The safety words
 `no-session`, `session-returned`, `permission-held`, `permission-returned`,
-`recording-cancelled`, `send-cancelled`, `draft-saved`, `draft-found`,
+`recording-cancelled`, `draft-saved`, `draft-found`,
 `send-refused`, `muted`, `unmuted`, and `reply-timeout` always speak, independent
-of mute. The remaining state words — **Connected**, **Live on**, **Live off**,
-and **Document received** — speak only while spoken replies are enabled and
-unmuted. Earcons and enabled haptics still fire in either case. **Haptics** in
+of mute. The remaining state words — **Connected** and **Document received** —
+speak only while spoken replies are enabled and unmuted. Earcons and enabled
+haptics still fire in either case. **Haptics** in
 the **Session & settings** sheet gates vibration only; it defaults on, and the
 Replay tick uses this same gate. Browsers without the Vibration API, notably
 iOS Safari, hide the switch and keep sound-only feedback.
@@ -575,10 +559,10 @@ circle is plain text preprocessed with the same Markdown, URL, emoji, and glyph
 stripping rules as the bundled TTS plugin; tapping its text opens Chat, while
 its small play button requests that reply's audio. The one-line
 voice-note label is replaced by its transcript edit. A screen wake lock is held
-for the whole time Drive is visible, even when Voice and Live are off.
+for the whole time Drive is visible, even when Voice is off.
 
 `hasUnsentWork()` is the page's single leave predicate. It covers a recorder
-that is active or starting, an active Live capture, Live's pending send beat,
+that is active or starting,
 every optimistic row still in the upload/retry map, an in-memory draft not yet
 confirmed durable, and an IndexedDB write in flight. Thinking or speaking alone
 does not count once the server has accepted the note. Browser navigation and
@@ -590,11 +574,9 @@ uploads (over plain HTTP only this tab's).
 
 On `visibilitychange` to hidden and `pagehide`, an unreleased Chat or Drive
 push-to-talk capture is stopped and assembled into one IndexedDB
-`c3-drive-draft` slot instead of being auto-sent. Live keeps its existing forced
-upload on hide, including immediate delivery of a blob already waiting in the
-send beat. Both push-to-talk and Live recorders request data every second so
-their chunk lists already hold most of the capture before the asynchronous
-`stop` event. The next load never auto-sends: Drive offers **Resend draft ·
+`c3-drive-draft` slot instead of being auto-sent. The push-to-talk recorder
+requests data every second so its chunk list already holds most of the capture
+before the asynchronous `stop` event. The next load never auto-sends: Drive offers **Resend draft ·
 Discard** and says **unsent recording found** once, while Chat shows the same
 choice in a small bar. Resend reuses the stored client id and normal upload retry
 path while retaining the slot through retries. Only a `202 Accepted` response
@@ -682,58 +664,7 @@ Chat shows their first two approximate lines and final line with a real
 reports `aria-expanded`, and uses a short height transition that is removed by
 the reduced-motion preference.
 
-## Hands-free
-
-Hands-free is off for now; its button is hidden (see [Drive view](#drive-view)).
-What follows describes the code the page keeps.
-
-The header's **🎙 Hands-free** button turns on Voice, unlocks playback in the
-same tap, asks for microphone permission once, and then holds that microphone
-open until Hands-free is turned off. A text-and-icon pill shows the complete
-turn loop: **listening → recording → sending → thinking → speaking →
-listening**. Turning Hands-free off stops capture and playback and releases the
-microphone. Moving the app to the background pauses voice detection; if that
-happens during a recording, the page finishes and uploads the utterance first.
-
-| State | Entry action | Exits |
-| --- | --- | --- |
-| `idle` | Hands-free is off and the microphone is released. | Enabling Hands-free opens the microphone and enters `listening`, or `speaking` if a reply is already playing or queued. |
-| `listening` | VAD follows the ambient floor and arms capture. Tracking for a recent reply is retained for its 90-second late-audio window. | Speech enters `recording`; matching late audio enters `speaking`; disabling enters `idle`; reconnecting with an unanswered inbound id returns to `thinking`. |
-| `recording` | A recorder captures the continuously delayed microphone stream. | Hangover, the 60-second cap, or hiding the page stops after 300 ms and enters `sending`; a short utterance returns to `listening`. |
-| `sending` | The captured blob uploads with its client id. All attempts share a 60-second deadline. | Acceptance records the inbound message id and enters `thinking`; failure or deadline expiry marks the bubble **not sent**, sounds the error cue, and enters `listening`. Push-to-talk uploads retain their normal retry policy. |
-| `thinking` | The 90-second reply cap runs. The first agent message with no `reply_to` or one matching the inbound id becomes the active reply; a different non-zero `reply_to` is ignored, and so is a message without one that a reconnect replays before the inbound message's own `own` event. Its 10-second audio wait is refreshed by typing. Transient SSE errors retain both ids; a reconnect restores this state while the inbound id is still awaited. | Audio for the active reply enters `speaking`; the audio wait, reply cap, or a closed SSE stream enters `listening`; disabling enters `idle`. `own`, `status`, `typing`, and unrelated message events do not select a reply. |
-| `speaking` | Reply audio plays while VAD calibrates for barge-in. | Playback completion enters `listening`; confirmed speech enters `recording`; disabling enters `idle`. |
-
-The dependency-free VAD samples the microphone every 50 ms. It removes each
-block's mean, then estimates speech-band RMS by scaling that time-domain RMS by
-the square root of the 300–3400 Hz fraction of FFT power. The thresholds
-therefore remain calibrated in time-domain RMS units while rumble and
-out-of-band hiss are suppressed. An adaptive ambient-noise floor is used.
-Speech starts after two samples above
-`max(noise × 2.5, 0.012)`, ends after 900 ms below
-`max(noise × 1.8, 0.008)`, discards speech shorter than 280 ms, and caps an
-utterance at 60 seconds. A continuously live 300 ms delay supplies pre-roll;
-the recorder continues for another 300 ms after the end hangover. These
-thresholds are tuned for a foregrounded phone in a cradle or on loudspeaker,
-not a pocket or a screen-off session.
-
-While a reply is speaking, VAD ignores its first 400 ms to sample a playback
-floor from the microphone alone, then requires 400 ms above
-`max(playback × 8, 0.07)` to barge in. Spoken replies stay on the browser's
-ordinary `<audio>` output and are deliberately not captured into the Web Audio
-graph: capturing a media element can silence it on WebKit/iOS. A successful
-barge-in stops and marks the reply **interrupted**, rejects later audio chunks
-for it, removes the first 200 ms of loudspeaker leakage from the next capture,
-and starts recording. Microphone-only playback-floor calibration is
-best-effort, especially on iOS, whose echo cancellation is weaker than
-Chromium's. The armed cue is a short 880 Hz tone; captured/sending uses two
-rising 660/880 Hz tones; errors use a low 220 Hz tone. Earcons are quiet, use a
-5 ms attack ramp, and mute VAD for 200 ms after each cue finishes.
-
-If road noise or loudspeaker leakage repeatedly starts capture at the wrong
-time, turn Hands-free off and use the push-to-talk microphone button. Loss of
-the microphone or denied permission is reported under the conversation; fix
-the browser permission and tap Hands-free again.
+## State and limits
 
 Web state lives in `$XDG_STATE_HOME/c3/web/`, or
 `~/.local/state/c3/web/` when `XDG_STATE_HOME` is unset. The directory is mode
@@ -786,21 +717,8 @@ play each spoken reply.
   play button, Stop, Replay, and lock-screen media controls. Drop SSE before an
   audio event, reconnect, and confirm only the newest unheard agent reply is
   requested through `/speak`.
-- While Hands-free is off, skip the next three Hands-free steps.
-- Enable Hands-free with one tap and complete a full
-  listening→recording→sending→thinking→speaking turn with the phone foregrounded
-  in a cradle. Verify the wake lock survives a visibility change and its own
-  release event.
-- Speak over TTS after its 400 ms calibration window; confirm playback is
-  marked **interrupted**, no later chunk for that reply plays, and the new
-  utterance keeps its opening word. Repeat on iOS and record any self-barge-in
-  caused by weaker echo cancellation.
-- Background the page while listening and confirm VAD pauses without releasing
-  the mic; background it while recording and confirm the finished clip uploads.
-  End the microphone track and confirm the loss message and idle state.
-- Hold `/voice-note` requests in a network failure. Confirm a Hands-free bubble
-  becomes **not sent**, sounds the error cue, and returns to listening 60 seconds
-  after its first attempt; confirm push-to-talk continues its existing retries.
+- Hold `/voice-note` requests in a network failure and confirm push-to-talk
+  retries with the same client id.
 - Trigger typing, an edit, a held notice, and a permission notice; verify their
   distinct page treatments and that permission still waits at the laptop.
 - Reconnect with an old Last-Event-ID and verify **history may be incomplete**.

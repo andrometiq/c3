@@ -338,25 +338,6 @@ func TestTLSPrepareRefusesMissingStateHome(t *testing.T) {
 	}
 }
 
-func TestAtomicWriteCertificateFile(t *testing.T) {
-	directory := t.TempDir()
-	path := filepath.Join(directory, "certificate.pem")
-	if err := atomicWriteCertificateFile(path, []byte("certificate\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	contents, err := os.ReadFile(path)
-	if err != nil || string(contents) != "certificate\n" {
-		t.Fatalf("atomic certificate contents=%q err=%v", contents, err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o644 {
-		t.Fatalf("atomic certificate mode=%v, want 0644", got)
-	}
-}
-
 func TestTLSLeafSANUsageValidityAndChain(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	config := Config{Listen: "100.100.10.20:8371", PublicURL: "https://100.100.10.20:8371", TLS: true}

@@ -166,9 +166,9 @@ func TestVoicePartsTellTheSessionWhetherMoreFollows(t *testing.T) {
 			t.Errorf("boardLine(%+v)=%q, want %q", test.act, got, test.want)
 		}
 	}
-	act, isValid := voiceAct(http.Header{"X-Client-Id": {"c"}, "X-Board-Part": {"2"}, "X-Voice-Segment": {"4"}, "X-Voice-More": {"1"}})
-	if !isValid || act.Segment != 4 || !act.HasMore {
-		t.Fatalf("voiceAct=%+v/%v, want part 4 with more", act, isValid)
+	act, badReason := parseVoiceAct(http.Header{"X-Client-Id": {"c"}, "X-Board-Part": {"2"}, "X-Voice-Segment": {"4"}, "X-Voice-More": {"1"}})
+	if badReason != "" || act.Segment != 4 || !act.HasMore {
+		t.Fatalf("parseVoiceAct=%+v/%q, want part 4 with more", act, badReason)
 	}
 }
 
@@ -424,7 +424,7 @@ func TestVoiceActOnABoardMadeReadOnlyDuringTranscodeIsRefused(t *testing.T) {
 	if len(host.emittedSnapshot()) != 0 || len(boardLog(t, c, "plan")) != 0 {
 		t.Fatal("a voice act for a read-only board reached the session or the log")
 	}
-	directory, err := c.voiceDirectoryPath()
+	directory, err := c.stateSubdirectory("voice")
 	if err != nil {
 		t.Fatal(err)
 	}

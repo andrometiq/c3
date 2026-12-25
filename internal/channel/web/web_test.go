@@ -1123,7 +1123,7 @@ func TestEmbeddedPagesAreSelfContainedAndUseTextContent(t *testing.T) {
 		`id="view-drive"`, `id="view-chat"`, `id="drive-circle"`, `id="drive-word"`, `id="drive-chip"`,
 		`id="presence-sheet"`, `role="dialog"`, `events.addEventListener('presence'`,
 		`id="doc-viewer"`, `className = 'doc-card'`, `frame.setAttribute('referrerpolicy', 'no-referrer')`,
-		`id="drive-mute"`, `id="drive-chat"`, `id="drive-live"`, `id="drive-replay"`,
+		`id="drive-mute"`, `id="drive-chat"`, `id="drive-replay"`,
 		`id="drive-last-reply"`, `id="drive-reply-play"`, `id="drive-transcript"`, `id="drive-lock-hint"`,
 		`id="drive-cancel"`, `id="drive-cancel-zone"`, `id="drive-draft-offer"`, `id="chat-draft-offer"`,
 		`id="haptics-toggle"`,
@@ -1133,14 +1133,10 @@ func TestEmbeddedPagesAreSelfContainedAndUseTextContent(t *testing.T) {
 		"setAttribute('aria-label', 'spoiler')", "console.error('web: markdown render failed'",
 		"let detached = false", "detached ? 'no session attached — reconnected'", "detached = false",
 		"navigator.mediaDevices", "MediaRecorder", "navigator.mediaSession", "/voice-note", "/speak", "/audio/",
-		"navigator.wakeLock", "navigator.serviceWorker.register('/sw.js')", "createAnalyser(",
-		"getFloatTimeDomainData", "createMediaStreamDestination", "createDelay(1)",
-		"aria-label=\"Hands-free\"", "aria-live=\"polite\">○ idle",
+		"navigator.wakeLock", "navigator.serviceWorker.register('/sw.js')",
 		"rel=\"manifest\" href=\"/manifest.webmanifest\"", "meta name=\"theme-color\" content=\"#0b0d10\"",
 		"meta name=\"mobile-web-app-capable\" content=\"yes\"", "rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\"",
 		"meta name=\"apple-mobile-web-app-capable\" content=\"yes\"", "width=device-width, initial-scale=1, viewport-fit=cover",
-		"const VAD_NOISE_ALPHA = 0.015;", "const VAD_HANGOVER_MS = 900;", "const VAD_MIN_UTTERANCE_MS = 280;",
-		"const VAD_PRE_ROLL_SECONDS = 0.3;", "const BARGE_FLOOR_MULTIPLIER = 8;", "const BARGE_REQUIRED_MS = 400;",
 		"data.replay", "data.reply_to", "sentinel.addEventListener('release'",
 		"Date.now() - Number(next.queuedAt || 0) < 2000", "item.queuedAt = Date.now()",
 		"aria-label=\"Stop spoken reply\"", "aria-label=\"Replay last spoken reply\"",
@@ -1150,72 +1146,18 @@ func TestEmbeddedPagesAreSelfContainedAndUseTextContent(t *testing.T) {
 			t.Fatalf("page is missing renderer/state marker %q", marker)
 		}
 	}
-	for _, forbidden := range []string{"New tab", "window.open"} {
+	for _, forbidden := range []string{"New tab", "window.open", `id="drive-live"`, `id="hands-free-toggle"`, `id="hands-free-state"`} {
 		if strings.Contains(pageText, forbidden) {
-			t.Fatalf("page contains rejected top-level document control %q", forbidden)
+			t.Fatalf("page contains removed or rejected control %q", forbidden)
 		}
 	}
-	for _, stateName := range []string{"idle", "listening", "recording", "sending", "thinking", "speaking"} {
-		if !strings.Contains(pageText, stateName+":") {
+	for _, stateName := range []string{"idle", "recording", "sending", "thinking", "speaking"} {
+		if !strings.Contains(pageText, "'"+stateName+"'") {
 			t.Fatalf("page is missing state %q", stateName)
 		}
 	}
 	if got := strings.Count(pageText, "markConnected();"); got != 3 {
 		t.Fatalf("page marks %d event kinds connected, want message/typing/edit only", got)
-	}
-}
-
-func TestHandsFreePageStateMachineRules(t *testing.T) {
-	page, err := pages.ReadFile("page.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(page)
-	for _, rule := range []string{
-		"if (!handsFreeEnabled || state !== 'thinking' || !awaitingMessageID || activeReplyID) return;",
-		"const replyTo = Number(data.reply_to || 0);",
-		"if (replyTo !== 0) return replyTo === awaitingMessageID;",
-		"if (handsFreeEnabled && awaitingMessageID && !activeReplyID && state === 'listening') setState('thinking');",
-		"if (closed && handsFreeEnabled && state === 'thinking') {\n        resetReplyTracking();\n        setState('listening');",
-		"if (currentAudio || audioQueue.length) enterHandsFreeSpeaking();",
-		"function enterHandsFreeSpeaking()",
-		"analysisMutedUntil = performance.now() + (begins - audioContext.currentTime) * 1000 + EARCON_ANALYSIS_MUTE_MS;",
-		"square root of the 300–3400 Hz FFT-power fraction",
-		"function estimateSpeechEnergy()",
-		"const HANDS_FREE_UPLOAD_TIMEOUT_MS = 60000;",
-		"startHandsFreeUploadDeadline(pending);",
-		"pending.handsFreeDeadline = window.setTimeout(() => {\n      if (pending.controller) pending.controller.abort();\n      failVoiceUpload(pending, 'upload timed out');\n    }, HANDS_FREE_UPLOAD_TIMEOUT_MS);",
-		"setDelivery(pending.row, 'not sent — ' + reason, 'failed');",
-		"setState('listening', true);\n    localNotice('error');",
-		"const EARCON_ATTACK_MS = 5;",
-		"gain.gain.setValueAtTime(0.0001, begins);",
-		"gain.gain.linearRampToValueAtTime(EARCON_GAIN, begins + EARCON_ATTACK_MS / 1000);",
-		"gain.gain.exponentialRampToValueAtTime(0.0001, ends);",
-	} {
-		if !strings.Contains(text, rule) {
-			t.Errorf("page is missing hands-free rule %q", rule)
-		}
-	}
-	if got := strings.Count(text, "handleHandsFreeReply("); got != 2 {
-		t.Errorf("handleHandsFreeReply appears %d times, want its definition and message-event call only", got)
-	}
-	if got := strings.Count(text, "enterHandsFreeSpeaking();"); got != 3 {
-		t.Errorf("enterHandsFreeSpeaking calls=%d, want hands-free enable, Drive-view entry, and player-play paths", got)
-	}
-	if strings.Contains(text, "finishHandsFreeRecording(true, 0)") {
-		t.Error("forced recording stop bypasses the delayed microphone tail")
-	}
-	if got := strings.Count(text, "finishHandsFreeRecording(true, VAD_RECORDER_STOP_DELAY_MS)"); got != 2 {
-		t.Errorf("delayed forced recording stops=%d, want 60-second cap plus shared hide preservation", got)
-	}
-	if got := strings.Count(text, "preserveVoiceWorkOnHide();"); got != 2 {
-		t.Errorf("hide preservation calls=%d, want visibilitychange and pagehide", got)
-	}
-	if got := strings.Count(text, "startHandsFreeUploadDeadline(pending);"); got != 1 {
-		t.Errorf("hands-free upload deadline starts=%d, want one shared deadline in deliverVoice", got)
-	}
-	if strings.Contains(text, "createMediaElementSource") {
-		t.Error("spoken reply media element is captured into Web Audio")
 	}
 }
 
@@ -1234,18 +1176,23 @@ func TestDriveViewPageRules(t *testing.T) {
 		"const DRIVE_CANCEL_ARM_PX = 96;",
 		"const DRIVE_CANCEL_CONFIRM_MS = 5000;",
 		"const DRIVE_LOCKED_CANCEL_MS = 700;",
-		"const DRIVE_LIVE_HOLD_MS = 700;",
-		"const DRIVE_LIVE_SEND_DELAY_MS = 1200;",
 		"const MEDIA_RECORDER_TIMESLICE_MS = 1000;",
 		"const DRIVE_CLICK_GUARD_MS = 400;",
 		"const VIEW_TRANSITION_MS = 150;",
 		"const HAPTICS_STORAGE_KEY = 'c3-haptics';",
+		"const EARCON_ATTACK_MS = 5;",
+		"gain.gain.setValueAtTime(0.0001, begins);",
+		"gain.gain.linearRampToValueAtTime(EARCON_GAIN, begins + EARCON_ATTACK_MS / 1000);",
+		"gain.gain.exponentialRampToValueAtTime(0.0001, ends);",
+		"const replyTo = Number(data.reply_to || 0);",
+		"if (replyTo !== 0) return replyTo === awaitingMessageID;",
+		"setDelivery(pending.row, 'not sent — ' + reason, 'failed');",
 		"transition: transform 150ms ease",
 		"transition: background-color 150ms linear",
 		"@media (prefers-reduced-motion: reduce)",
 		"width: clamp(220px, 64vmin, 340px)",
-		"#14181d", "#b3261e", "#8a5a00", "#1e6b3a", "#1f4f8a", "#6e1414",
-		"word = 'TALK'", "word = 'REC'", "word = 'WAIT'", "word = 'SPEAKING'", "word = 'LIVE'", "word = 'NO SESSION'",
+		"#14181d", "#b3261e", "#8a5a00", "#1e6b3a", "#6e1414",
+		"word = 'TALK'", "word = 'REC'", "word = 'WAIT'", "word = 'SPEAKING'", "word = 'NO SESSION'",
 		"localStorage.getItem(VIEW_STORAGE_KEY)",
 		"localStorage.setItem(key, value)",
 		"driveCircle.addEventListener('pointerdown'",
@@ -1257,16 +1204,11 @@ func TestDriveViewPageRules(t *testing.T) {
 		"const rect = driveCancelZone.getBoundingClientRect();",
 		"driveHold.cancelZoneRect = {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom};",
 		"const insideZone = pointInsideRect(event.clientX, event.clientY, hold.cancelZoneRect);",
-		"if (releaseDecision === 'cancel' && (hold.mode === 'ptt' || hold.mode === 'live')) {",
+		"if (releaseDecision === 'cancel' && hold.mode === 'ptt') {",
 		"}, DRIVE_LOCKED_CANCEL_MS);",
 		"hint = driveLocked ? '🔒 LOCKED' : '';",
 		"showDriveLockHint(upward >= DRIVE_HOLD_CANCEL_PX && upward >= horizontal);",
 		"cancelDriveHoldRecording('recording-cancelled');",
-		"cancelLiveSendBeat(true);",
-		"deliverLiveSendBeat(id), DRIVE_LIVE_SEND_DELAY_MS);",
-		"if (action === 'deliver-live-beat') {\n      deliverLiveSendBeat();",
-		"driveLiveButton.addEventListener('pointerdown'",
-		"showDriveTranscriptNotice('hold to switch live'",
 		"if (event.clientX <= VIEW_EDGE_START_PX)",
 		"if (Math.abs(event.clientY - edgeSwipe.startY) >= GESTURE_VERTICAL_CANCEL_PX)",
 		"if (swipe.edge === 'right' && distance <= -VIEW_SWIPE_DISTANCE_PX) switchView('chat');",
@@ -1303,11 +1245,11 @@ func TestDriveViewPageRules(t *testing.T) {
 		"deleteStoredDriveDraft().catch(error => console.error('web: drive draft delete after send failed', error));",
 		"fromDraft: draft",
 		"recorder.start(MEDIA_RECORDER_TIMESLICE_MS);",
-		"globalThis.c3FeedbackTest = {feedbackFor, feedbackKinds, noticeShouldSpeak, cancelDecision, unsentWork, draftDecision, hideVoiceAction};",
+		"globalThis.c3FeedbackTest = {feedbackFor, feedbackKinds, noticeShouldSpeak, cancelDecision, unsentWork, draftDecision};",
 		"vibrate(15);\n    replayLast();",
-		"return currentView === 'drive' || voiceEnabled || handsFreeEnabled;",
-		"await changeVoicePreference(false, true);",
-		"if (handsFreeEnabled || currentView === 'drive') enterHandsFreeSpeaking();",
+		"return currentView === 'drive' || voiceEnabled;",
+		"await changeVoicePreference(false);",
+		"if (currentView === 'drive') enterDriveSpeaking();",
 		"touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }",
 	} {
 		if !strings.Contains(text, rule) {
@@ -1319,6 +1261,15 @@ func TestDriveViewPageRules(t *testing.T) {
 			t.Errorf("page contains forbidden double-tap handler marker %q", forbidden)
 		}
 	}
+	if strings.Contains(text, "createMediaElementSource") {
+		t.Error("spoken reply media element is captured into Web Audio")
+	}
+	if got := strings.Count(text, "preserveVoiceWorkOnHide();"); got != 2 {
+		t.Errorf("hide preservation calls=%d, want visibilitychange and pagehide", got)
+	}
+	if got := strings.Count(text, "enterDriveSpeaking();"); got != 2 {
+		t.Errorf("enterDriveSpeaking calls=%d, want Drive-view entry and player-play paths", got)
+	}
 	if got := strings.Count(text, "driveCircle.addEventListener('click'"); got != 1 {
 		t.Errorf("Drive circle click guards=%d, want one post-release guard only", got)
 	}
@@ -1328,8 +1279,8 @@ func TestDriveViewPageRules(t *testing.T) {
 	if strings.Contains(text, "if (vertical < DRIVE_CANCEL_DISTANCE_PX && horizontal < DRIVE_CANCEL_DISTANCE_PX)") {
 		t.Error("Drive still contains the old symmetric movement-cancel rule")
 	}
-	if got := strings.Count(text, "recorder.start(MEDIA_RECORDER_TIMESLICE_MS);"); got != 2 {
-		t.Errorf("timesliced recorder starts=%d, want push-to-talk and hands-free", got)
+	if got := strings.Count(text, "recorder.start(MEDIA_RECORDER_TIMESLICE_MS);"); got != 1 {
+		t.Errorf("timesliced recorder starts=%d, want push-to-talk", got)
 	}
 	if got := strings.Count(text, "localNotice('cancel-armed');"); got != 2 {
 		t.Errorf("cancel-arm ticks=%d, want gesture arm and locked-cancel arm only", got)
@@ -1469,6 +1420,10 @@ func TestCapabilities(t *testing.T) {
 	if caps.Channel != Name || !caps.RichText || !caps.RichTables || caps.MaxMessageRunes != maxMessageRunes || caps.MaxMessageRunesSource != 0 || !caps.Typing || !caps.EditMessages || caps.InlineKeyboards || caps.Polls || caps.Reactions || len(caps.MediaKinds) != 1 || caps.MediaKinds[0] != c3types.MediaFile || !caps.OriginalFile || caps.MaxSendBytes != maxDocumentBytes {
 		t.Fatalf("capabilities=%+v", caps)
 	}
+}
+
+func (c *Channel) waitBackground() {
+	c.bgWg.Wait()
 }
 
 var _ io.Writer = (*streamRecorder)(nil)

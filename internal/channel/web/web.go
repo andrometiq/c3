@@ -232,7 +232,6 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 	if host == nil {
 		return errors.New("web: nil host")
 	}
-	c.ensureState()
 	c.bgMu.Lock()
 	c.bgStopping = false
 	c.bgMu.Unlock()
@@ -577,61 +576,6 @@ func (c *Channel) waitBackgroundUntil(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("web: background work still running at shutdown: %w", ctx.Err())
-	}
-}
-
-func (c *Channel) waitBackground() {
-	c.bgWg.Wait()
-}
-
-func (c *Channel) ensureState() {
-	if c.now == nil {
-		c.now = time.Now
-	}
-	if c.sleep == nil {
-		c.sleep = time.Sleep
-	}
-	if c.failedAttemptDelay == 0 {
-		c.failedAttemptDelay = 500 * time.Millisecond
-	}
-	if c.heartbeatInterval == 0 {
-		c.heartbeatInterval = 20 * time.Second
-	}
-	if c.tokens == nil {
-		c.tokens = make(map[string]loginToken)
-	}
-	if c.sessions == nil {
-		c.sessions = make(map[string]*session)
-	}
-	if c.failedAuth == nil {
-		c.failedAuth = make(map[string]time.Time)
-	}
-	if c.clientMessages == nil {
-		c.clientMessages = make(map[clientMessageKey]*clientMessage)
-	}
-	if c.boardClientMessages == nil {
-		c.boardClientMessages = make(map[clientMessageKey]*clientMessage)
-	}
-	if c.board == nil {
-		c.board = newBoardChannel(c)
-	}
-	if c.streams == nil {
-		c.streams = make(map[string]map[*streamClient]struct{})
-	}
-	if c.allowedOrigin == nil {
-		c.allowedOrigin = make(map[string]bool)
-	}
-	if c.listenFunc == nil {
-		c.listenFunc = net.Listen
-	}
-	if c.voiceRetention == 0 {
-		c.voiceRetention = defaultVoiceRetention
-	}
-	if c.audioCache == nil {
-		c.audioCache = make(map[string]cachedAudio)
-	}
-	if c.speechContext == nil {
-		c.speechContext, c.speechCancel = context.WithCancel(context.Background())
 	}
 }
 
