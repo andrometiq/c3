@@ -534,7 +534,7 @@ find ~/.nvm/versions/node -name codex -type l -delete
 ```bash
 pkill c3-broker
 for d in "$XDG_RUNTIME_DIR" "/run/user/$UID" "/tmp/c3-$UID"; do [ -d "$d" ] && rm -f "$d/c3.sock" "$d/c3-broker.pid" "$d/c3-broker.caps"; done
-find /tmp/ -maxdepth 1 -name "c3-codex-app-server-$UID-*" -delete
+for d in "$XDG_RUNTIME_DIR" "/run/user/$UID" "/tmp/c3-$UID" /tmp/; do [ -d "$d" ] && find "$d" -maxdepth 1 -name "c3-codex-app-server-$UID-*" -delete; done
 bindir="$(go env GOBIN)"; [ -n "$bindir" ] || bindir="$(go env GOPATH)/bin"
 for d in "$HOME/.local/bin" "$bindir"; do
   [ -d "$d" ] || continue

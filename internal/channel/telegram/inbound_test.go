@@ -8,6 +8,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 )
 
 func TestConvertInbound_TextMessage(t *testing.T) {
@@ -40,6 +41,7 @@ func TestConvertInbound_TopicMessage(t *testing.T) {
 	msg := &gotgbot.Message{
 		MessageId:       100,
 		MessageThreadId: 281,
+		IsTopicMessage:  true,
 		From:            &gotgbot.User{Id: 42},
 		Chat:            gotgbot.Chat{Id: -100},
 		Text:            "in topic",
@@ -239,6 +241,65 @@ func TestConvertInbound_CapturesMediaGroupAndForwardOrigins(t *testing.T) {
 			}
 			if !reflect.DeepEqual(in.ForwardOrigin, test.want) {
 				t.Fatalf("ForwardOrigin = %+v, want %+v", in.ForwardOrigin, test.want)
+			}
+		})
+	}
+}
+
+// A message without text or a file still says something. The updates are decoded
+// from Telegram's JSON, as the poll loop does.
+func TestDispatchMessage_ContentWithoutText(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fields string
+		want   string // "" = not passed on
+		edited bool
+	}{
+		"location":      {fields: `"location":{"latitude":12.9716,"longitude":-80.25}`, want: "[location] 12.971600, -80.250000"},
+		"live location": {fields: `"location":{"latitude":1,"longitude":2,"live_period":900}`, want: "[live location, as of this message] 1.000000, 2.000000"},
+		// Each move of a live location comes as an edit; one message must not wake the agent all day.
+		"live location moved": {fields: `"edit_date":1700000100,"location":{"latitude":3,"longitude":4,"live_period":900}`, edited: true},
+		"venue": {fields: `"location":{"latitude":1,"longitude":2},"venue":{"location":{"latitude":1,"longitude":2},"title":"Cafe","address":"1 Main St"}`,
+			want: "[place] Cafe, 1 Main St: 1.000000, 2.000000"},
+		"contact":       {fields: `"contact":{"phone_number":"+15550100","first_name":"Ada","last_name":"L"}`, want: "[contact] Ada L: +15550100"},
+		"short contact": {fields: `"contact":{"phone_number":"+15550100","first_name":"Ada"}`, want: "[contact] Ada: +15550100"},
+		"poll":          {fields: `"poll":{"id":"1","question":"Lunch?","options":[{"text":"Rice"},{"text":"Soup"}],"type":"regular"}`, want: "[poll] Lunch?\n- Rice\n- Soup"},
+		"checklist": {fields: `"checklist":{"title":"Trip","tasks":[{"id":1,"text":"Pack"},{"id":2,"text":"Book","completion_date":1700000000}]}`,
+			want: "[checklist] Trip\n- Pack\n- Book (done)"},
+		"dice": {fields: `"dice":{"emoji":"🎲","value":4}`, want: "[dice] 🎲 4"},
+		"text": {fields: `"text":"hi"`, want: "hi"},
+
+		"pinned":             {fields: `"pinned_message":{"message_id":3,"date":1700000000,"chat":{"id":7,"type":"private"},"text":"old"}`},
+		"pinned, old":        {fields: `"pinned_message":{"message_id":3,"date":0,"chat":{"id":7,"type":"private"}}`},
+		"video chat began":   {fields: `"video_chat_started":{}`},
+		"video chat ended":   {fields: `"video_chat_ended":{"duration":5}`},
+		"video chat planned": {fields: `"video_chat_scheduled":{"start_date":1700000000}`},
+		"video chat invite":  {fields: `"video_chat_participants_invited":{"users":[]}`},
+		"timer":              {fields: `"message_auto_delete_timer_changed":{"message_auto_delete_time":60}`},
+		"background":         {fields: `"chat_background_set":{"type":{"type":"chat_theme","theme_name":"x"}}`},
+		"boost":              {fields: `"boost_added":{"boost_count":1}`},
+		"write access":       {fields: `"write_access_allowed":{}`},
+		"group made":         {fields: `"group_chat_created":true`},
+		"group moved":        {fields: `"migrate_to_chat_id":-1001`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &fakeHost{decision: channel.GateInboundAllow}
+			c := makeChannel(h)
+			c.offTrk = newOffsetTracker(0)
+			c.offTrk.Register(5)
+			c.msgToUpdate = map[seamKey][]int64{}
+			var msg gotgbot.Message
+			if err := json.Unmarshal([]byte(`{"message_id":9,"date":1700000000,"from":{"id":7},"chat":{"id":7,"type":"private"},`+tc.fields+`}`), &msg); err != nil {
+				t.Fatal(err)
+			}
+			c.dispatchMessage(5, &msg, tc.edited, nil)
+			if tc.want == "" {
+				if h.emitCount() != 0 || c.offTrk.Committed() != 5 {
+					t.Fatalf("emitted %d, offset %d; want nothing passed on and the update done", h.emitCount(), c.offTrk.Committed())
+				}
+				return
+			}
+			if h.emitCount() != 1 || h.emitted[0].Text != tc.want {
+				t.Fatalf("emitted %d with %+v, want text %q", h.emitCount(), h.emitted, tc.want)
 			}
 		})
 	}

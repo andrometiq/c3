@@ -1,12 +1,15 @@
 package telegram
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf16"
 
@@ -14,6 +17,9 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 )
+
+// errSlowUpload replaces the bare deadline error of a local file's upload.
+var errSlowUpload = errors.New("the upload was not finished within the time limit: the file may be too big for this connection; look in the chat before sending it again")
 
 var sniffedMediaExtensions = map[string]string{
 	"image/png":       ".png",
@@ -62,6 +68,8 @@ func mediaUploadName(itemName, localPath string, fh *os.File) (string, error) {
 	}
 	return name, nil
 }
+
+var htmlTag = regexp.MustCompile(`<[^>]*>`)
 
 // captionUTF16Len counts a caption's length in UTF-16 code units — the unit
 // Telegram measures caption length in (an astral rune is a surrogate pair = 2
@@ -125,15 +133,12 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		src = gotgbot.InputFileByURL(item.URL)
 	}
 
-	// Caption: convert markdown→HTML the same way text replies do, then measure
-	// the CONVERTED caption — that is what Telegram actually receives and counts.
-	// Measuring the RAW caption would let a near-limit formatted caption balloon
-	// past 1024 once converted (e.g. `<a href="…">…</a>` is far longer than its
-	// markdown source) and Telegram would 400 with no fallback. We reject the
-	// converted over-limit caption here as a clean pre-send error instead. (v1:
-	// no gate trim+follow-up; a clear actionable rejection is the behavior.)
+	// Caption: convert markdown→HTML the same way text replies do. Telegram's
+	// limit is on what the reader sees: it counts after reading the tags. (v1: no
+	// gate trim+follow-up; a clear actionable rejection is the behavior.)
 	caption := item.Caption
 	captionText := caption
+	visible := caption
 	parseMode := ""
 	if caption != "" {
 		convertMd := args.Markup == c3types.MarkupMarkdown || args.Markup == ""
@@ -143,11 +148,12 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		}
 		if useHTML {
 			parseMode = "HTML"
+			visible = html.UnescapeString(htmlTag.ReplaceAllString(captionText, ""))
 		}
 	}
-	if captionUTF16Len(captionText) > maxCaptionRunes {
-		return 0, fmt.Errorf("telegram: formatted caption is %d chars, over the %d-char caption limit — shorten it or send the text as a separate message (markdown formatting expands the length Telegram counts)",
-			captionUTF16Len(captionText), maxCaptionRunes)
+	if n := captionUTF16Len(visible); n > maxCaptionRunes {
+		return 0, fmt.Errorf("telegram: caption is %d chars, over the %d-char caption limit — shorten it or send the text as a separate message",
+			n, maxCaptionRunes)
 	}
 
 	// Inline keyboard (P7). The gate rides any kept Buttons on the FIRST emitted
@@ -163,14 +169,7 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		markup = m
 	}
 
-	if err := c.rate.Wait(c.ctx, args.ChatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
-	}
-
-	var (
-		msg *gotgbot.Message
-		err error
-	)
+	var send func() (*gotgbot.Message, error)
 	switch item.Kind {
 	case c3types.MediaPhoto:
 		opts := &gotgbot.SendPhotoOpts{
@@ -184,7 +183,7 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		msg, err = c.bot.SendPhoto(args.ChatID, src, opts)
+		send = func() (*gotgbot.Message, error) { return c.bot.SendPhoto(args.ChatID, src, opts) }
 	case c3types.MediaFile:
 		opts := &gotgbot.SendDocumentOpts{
 			Caption:         captionText,
@@ -196,7 +195,7 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		msg, err = c.bot.SendDocument(args.ChatID, src, opts)
+		send = func() (*gotgbot.Message, error) { return c.bot.SendDocument(args.ChatID, src, opts) }
 	case c3types.MediaVideo:
 		opts := &gotgbot.SendVideoOpts{
 			Caption:    captionText,
@@ -213,7 +212,7 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		msg, err = c.bot.SendVideo(args.ChatID, src, opts)
+		send = func() (*gotgbot.Message, error) { return c.bot.SendVideo(args.ChatID, src, opts) }
 	case c3types.MediaAudio:
 		opts := &gotgbot.SendAudioOpts{
 			Caption:         captionText,
@@ -225,7 +224,7 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		msg, err = c.bot.SendAudio(args.ChatID, src, opts)
+		send = func() (*gotgbot.Message, error) { return c.bot.SendAudio(args.ChatID, src, opts) }
 	case c3types.MediaVoice:
 		opts := &gotgbot.SendVoiceOpts{
 			Caption:         captionText,
@@ -237,7 +236,7 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		msg, err = c.bot.SendVoice(args.ChatID, src, opts)
+		send = func() (*gotgbot.Message, error) { return c.bot.SendVoice(args.ChatID, src, opts) }
 	case c3types.MediaAnimation:
 		opts := &gotgbot.SendAnimationOpts{
 			Caption:         captionText,
@@ -250,17 +249,22 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		msg, err = c.bot.SendAnimation(args.ChatID, src, opts)
+		send = func() (*gotgbot.Message, error) { return c.bot.SendAnimation(args.ChatID, src, opts) }
 	default:
 		return 0, fmt.Errorf("telegram: unsupported media kind %q", string(item.Kind))
 	}
 
-	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		return 0, c.scrubTokenf("telegram: send %s: %w", string(item.Kind), err)
+	if fh != nil {
+		upload := send
+		send = func() (*gotgbot.Message, error) {
+			msg, err := upload()
+			if errors.Is(err, context.DeadlineExceeded) && !isSetupError(err) {
+				err = errSlowUpload
+			}
+			return msg, err
+		}
 	}
-	c.recordOutboundSuccess()
-	return msg.MessageId, nil
+	return c.post(c.ctx, args, "send "+string(item.Kind), send)
 }
 
 // threadID maps a *int64 TopicID into the int64 the gotgbot opts expect (0 = no

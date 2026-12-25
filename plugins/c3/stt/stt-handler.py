@@ -76,9 +76,30 @@ class _SingleLineFormatter(logging.Formatter):
         return _one_line(super().format(record))
 
 
+LOG_MAX_BYTES = 1 << 20
+
+
+def _prepare_log(path):
+    """Make the log the owner's alone, also one that is there already, and start a
+    new one when it is full. The full one is kept once, as '<name>.1'."""
+    path = os.path.realpath(path)
+    if os.path.isfile(path):
+        os.chmod(path, 0o600)
+        if os.path.getsize(path) > LOG_MAX_BYTES:
+            mine = f'{path}.{os.getpid()}'
+            try:
+                os.replace(path, mine)
+                # Another handler may have been faster: then this is its new log.
+                os.replace(mine, path + '.1' if os.path.getsize(mine) > LOG_MAX_BYTES else path)
+            except OSError:
+                pass  # on Windows, while another handler has it open: next time
+    os.close(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
+
+
 _LOG_FORMAT  = '%(asctime)s %(levelname)s %(message)s'
 _LOG_DATEFMT = '%Y-%m-%d %H:%M:%S'
 try:
+    _prepare_log(LOG_FILE)
     logging.basicConfig(
         filename=LOG_FILE,
         level=logging.DEBUG,
@@ -532,7 +553,7 @@ def main():
             # sending is no longer this handler's job.
             logging.error(f'STT returned no transcript for {audio_path}')
             sys.exit(1)
-        logging.info(f'Transcript ({len(transcript)} chars): {transcript[:80]}...')
+        logging.info(f'Transcript ({len(transcript)} chars)')  # never its words
 
         # Print transcript to stdout for the Go-side STT shim to read. The Go
         # broker/channel renders the Telegram readback echo from this transcript

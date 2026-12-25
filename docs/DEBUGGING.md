@@ -125,14 +125,15 @@ when three consecutive live attempts expire with zero recognized matching
 records while their transcript grew:
 
 ```text
-receipt shapes may have changed (host 2.1.266): run scripts/live-matrix/run.sh --collect-only --fixtures
+3 deliveries in a row were not confirmed by the agent program (version 2.1.266), which may have changed. Messages stay in the queue: tell the agent to call fetch_queue, and update C3 if there is a newer version
 ```
 
 `c3-broker status` includes the same hint for the affected session. It is a
 possible host-format change, not proof of one. A recognized live receipt, no
 transcript growth or a definitive failure breaks the expiry streak; fetch
 expiries do not count. The alarm does not change delivery or loosen receipt
-validation. Reconnect and compatible self-exec preserve diagnostics. Follow the
+validation. Reconnect and compatible self-exec preserve diagnostics. In a checkout,
+`scripts/live-matrix/run.sh --collect-only --fixtures` captures the new shapes. Follow the
 [release acceptance checklist](TESTING-LIVE-MATRIX.md#acceptance-for-a-release)
 and review captured fixtures before extending receipt shapes; collection is not
 an acceptance PASS.

@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
@@ -86,15 +85,14 @@ func (c *Channel) sendPoll(args c3types.ReplyArgs) (int64, error) {
 		opts.ReplyMarkup = markup
 	}
 
-	if err := c.rate.Wait(c.ctx, args.ChatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
-	}
-	msg, err := c.bot.SendPoll(args.ChatID, spec.Question, options, opts)
+	var msg *gotgbot.Message
+	id, err := c.post(c.ctx, args, "SendPoll", func() (_ *gotgbot.Message, err error) {
+		msg, err = c.bot.SendPoll(args.ChatID, spec.Question, options, opts)
+		return msg, err
+	})
 	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		return 0, c.scrubTokenf("telegram: SendPoll: %w", err)
+		return 0, err
 	}
-	c.recordOutboundSuccess()
 
 	// P4: retain the poll's routing + ownership so a later aggregate `poll`
 	// update (which carries only the poll id + tallies — no chat, no user) can be
@@ -110,9 +108,9 @@ func (c *Channel) sendPoll(args c3types.ReplyArgs) (int64, error) {
 		c.sentPolls.Put(msg.Poll.Id, &sentPoll{
 			ChatID:      args.ChatID,
 			TopicID:     args.TopicID,
-			MessageID:   msg.MessageId,
+			MessageID:   id,
 			OwnerUserID: owner,
 		})
 	}
-	return msg.MessageId, nil
+	return id, nil
 }

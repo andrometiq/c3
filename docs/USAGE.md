@@ -482,7 +482,7 @@ cat "${XDG_RUNTIME_DIR:-/run/user/$UID}/c3-broker.pid"  # broker pid (fallback /
 tail ~/.local/state/c3/broker.log     # broker activity (XDG_STATE_HOME, or default)
 tail ~/.local/state/c3/adapter.log    # adapter MCP frames
 tail /tmp/c3-codex-supervisor.log     # last codex launcher invocation (if Codex installed)
-cat /tmp/c3-codex-app-server-$UID.json  # current app-server signature (cwd, topic, adapter path)
+cat "${XDG_RUNTIME_DIR:-/run/user/$UID}"/c3-codex-app-server-$UID-*.json  # running Codex app-servers (cwd, topic, adapter path; same fallback)
 ```
 
 If the socket is missing or the pid file points at a nonexistent process, the next CLI session will spawn a fresh broker. If something looks corrupted, `pkill c3-broker; for d in "$XDG_RUNTIME_DIR" "/run/user/$UID" "/tmp/c3-$UID"; do [ -d "$d" ] && rm -f "$d/c3.sock" "$d/c3-broker.pid" "$d/c3-broker.caps"; done` resets the world — do this from a separate terminal, not from inside Claude Code (broker death + adapter recycle = double pain). Operational subcommands: `c3-broker status` prints liveness, `c3-broker topics` lists topics and live claim state, `c3-broker validate` parses mappings.json. After editing `~/.config/c3/mappings.json` by hand, `/c3:reload-config` sends SIGHUP to the running broker so it re-reads the file in-place (live claims preserved, no process churn). (`c3-broker release <cwd>` is wired but stubbed in v1 — roadmap.)

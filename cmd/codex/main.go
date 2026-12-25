@@ -3,7 +3,7 @@
 // codex is the C3 Codex launcher. It wraps interactive Codex sessions in a
 // local app-server so the C3 MCP adapter can forward Telegram inbound messages
 // into the visible Codex TUI. Unix-only; the Windows build gets a stub in
-// main_windows.go (the launcher manages a /tmp app-server keyed on the unix uid).
+// main_windows.go (the launcher manages an app-server keyed on the unix uid).
 package main
 
 import (
@@ -366,6 +366,12 @@ func (h *appServerHandle) Stop() {
 	if h == nil || h.PID <= 0 {
 		return
 	}
+	hasCrashed := false
+	select {
+	case <-h.done:
+		hasCrashed = true
+	default:
+	}
 	_ = killAppServerProcessGroup(h.PID)
 	if h.done != nil {
 		<-h.done
@@ -373,6 +379,9 @@ func (h *appServerHandle) Stop() {
 	_, port, err := parseWSURL(h.URL)
 	if err == nil {
 		_ = os.Remove(appServerMetaPath(port))
+		if !hasCrashed { // its log says why
+			_ = os.Remove(appServerLogPath(port))
+		}
 	}
 }
 
@@ -497,13 +506,14 @@ func launchAppServerWithSignals(
 		case sig := <-signals:
 			_ = killAppServerProcessGroup(cmd.Process.Pid)
 			<-exited
+			_ = os.Remove(appServerLogPath(port)) // after a failure it stays, to be read
 			return nil, fmt.Errorf("received %s while starting Codex app-server", sig)
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
 	_ = killAppServerProcessGroup(cmd.Process.Pid)
 	<-exited
-	return nil, fmt.Errorf("codex app-server did not become reachable at %s", wsURL)
+	return nil, fmt.Errorf("codex app-server did not become reachable at %s — see %s", wsURL, appServerLogPath(port))
 }
 
 func killAppServerProcessGroup(pid int) error {
@@ -662,7 +672,7 @@ func effectiveLauncherCWD(args []string, base string) string {
 // launch could not tell whose it was. One record per listener, or the record
 // describes only whichever listener started most recently.
 func appServerMetaPath(port int) string {
-	return fmt.Sprintf("/tmp/c3-codex-app-server-%d-%d.json", os.Getuid(), port)
+	return appServerFile(port, "json")
 }
 
 // appServerLogPath is per-UID and per-port for the same reason
@@ -673,7 +683,18 @@ func appServerMetaPath(port int) string {
 // 0600 file from making user B's open fail, which would splice B's app-server
 // output into B's terminal.
 func appServerLogPath(port int) string {
-	return fmt.Sprintf("/tmp/c3-codex-app-server-%d-%d.log", os.Getuid(), port)
+	return appServerFile(port, "log")
+}
+
+// appServerFile is in C3's runtime directory, like the launcher's lock: in /tmp
+// another user could guess the name and be there first. Without that directory
+// it is "", which opens nothing (and the lock has refused the launch already).
+func appServerFile(port int, extension string) string {
+	pidFile, err := broker.PidFilePath()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(pidFile), fmt.Sprintf("c3-codex-app-server-%d-%d.%s", os.Getuid(), port, extension))
 }
 
 // appServerPortOwner describes, for a human reading a refusal, what we know

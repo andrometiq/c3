@@ -297,6 +297,7 @@ func TestRun_SignalsReapAppServerTree(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			t.Setenv("XDG_RUNTIME_DIR", dir) // where the launcher's files are looked for below
 			pidFile := filepath.Join(dir, "fake-app-server-pids")
 			helperPIDFile := filepath.Join(dir, "fake-app-server-helper-pid")
 			listenAddrFile := filepath.Join(dir, "fake-app-server-listen-addr")
@@ -396,6 +397,9 @@ func TestRun_SignalsReapAppServerTree(t *testing.T) {
 			}
 			if _, err := os.Stat(appServerMetaPath(port)); !os.IsNotExist(err) {
 				t.Fatalf("app-server metadata survived launcher cleanup after %s: %v", tc.name, err)
+			}
+			if _, err := os.Stat(appServerLogPath(port)); !os.IsNotExist(err) {
+				t.Fatalf("app-server log survived launcher cleanup after %s: %v", tc.name, err)
 			}
 		})
 	}

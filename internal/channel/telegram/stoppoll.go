@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
@@ -25,17 +24,15 @@ func (c *Channel) StopPoll(chatID, messageID int64) (*c3types.PollResult, error)
 	if c.bot == nil {
 		return nil, errors.New("telegram: channel not started")
 	}
-	if err := c.rate.Wait(c.ctx, chatID); err != nil {
-		return nil, fmt.Errorf("telegram: rate-wait: %w", err)
+	var poll *gotgbot.Poll
+	if err := c.send(c.ctx, chatID, "StopPoll", func() (err error) {
+		poll, err = c.bot.StopPoll(chatID, messageID, &gotgbot.StopPollOpts{
+			RequestOpts: c.requestOptsFor("stopPoll"),
+		})
+		return err
+	}); err != nil {
+		return nil, err
 	}
-	poll, err := c.bot.StopPoll(chatID, messageID, &gotgbot.StopPollOpts{
-		RequestOpts: c.requestOptsFor("stopPoll"),
-	})
-	if err != nil {
-		c.recordOutboundErr(chatID, err)
-		return nil, c.scrubTokenf("telegram: StopPoll: %w", err)
-	}
-	c.recordOutboundSuccess()
 	if poll == nil {
 		return nil, errors.New("telegram: StopPoll returned a nil poll")
 	}

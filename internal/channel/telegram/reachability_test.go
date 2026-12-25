@@ -2,11 +2,18 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 )
@@ -489,5 +496,144 @@ func TestReach_RestStateConsistency_NoDivergence(t *testing.T) {
 	}
 	if !sotOK {
 		t.Fatalf("single-source-of-truth violated at rest: outboundDown=%v but out.down=%v (the two-lock divergence bug)", outDown, machDown)
+	}
+}
+
+// Whatever C3 sends, two failures in a row mean that Telegram can't be reached.
+func TestReach_EverySendCounts(t *testing.T) {
+	ctx := context.Background()
+	for name, send := range map[string]func(*Channel) error{
+		"reply": func(c *Channel) error { _, err := c.SendReply(c3types.ReplyArgs{ChatID: 42, Text: "x"}); return err },
+		"rich reply": func(c *Channel) error {
+			_, err := c.SendReply(c3types.ReplyArgs{ChatID: 42, Text: richTableText})
+			return err
+		},
+		"file": func(c *Channel) error {
+			_, err := c.SendReply(c3types.ReplyArgs{ChatID: 42, Media: []c3types.MediaItem{{Kind: c3types.MediaFile, URL: "https://example.com/a"}}})
+			return err
+		},
+		"poll": func(c *Channel) error {
+			_, err := c.SendReply(c3types.ReplyArgs{ChatID: 42, Poll: &c3types.PollSpec{Question: "Q", Options: []string{"a", "b"}}})
+			return err
+		},
+		"stop poll": func(c *Channel) error { _, err := c.StopPoll(42, 7); return err },
+		"edit": func(c *Channel) error {
+			_, err := c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 7, Text: "x"})
+			return err
+		},
+		"rich edit": func(c *Channel) error {
+			_, err := c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 7, Text: richTableText})
+			return err
+		},
+		"reaction": func(c *Channel) error { return c.React(c3types.ReactArgs{ChatID: 42, MessageID: 7, Emoji: "👍"}) },
+		"topic":    func(c *Channel) error { _, err := c.CreateTopic(42, "x"); return err },
+		"approval card": func(c *Channel) error {
+			_, err := c.SendApprovalCard(ctx, c3types.ReplyArgs{ChatID: 42, Text: "x"})
+			return err
+		},
+		"approval file": func(c *Channel) error {
+			_, err := c.SendApprovalDocument(ctx, c3types.ReplyArgs{ChatID: 42, Text: "x"}, "a.txt", []byte("x"))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code := http.StatusInternalServerError
+			c, _, _ := newSendChannel(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { replyTyped(w, code, "no") })
+			fails := func(wantFails int) {
+				t.Helper()
+				if err := send(c); err == nil {
+					t.Fatal("the send didn't fail")
+				}
+				if got := c.reach.out.consecFails; got != wantFails {
+					t.Fatalf("failures counted = %d, want %d", got, wantFails)
+				}
+			}
+			fails(1)
+			if c.reach.isDown() {
+				t.Fatal("DOWN after one failure")
+			}
+			fails(2)
+			if got := c.host.(*fakeHost).healthEvents(); !c.reach.isDown() || len(got) != 1 {
+				t.Fatalf("down=%v, notices=%d; want one notice of DOWN", c.reach.isDown(), len(got))
+			}
+			code = http.StatusForbidden // Telegram answered: the network is fine
+			fails(2)
+		})
+	}
+}
+
+// impatientClient ends a request after 50 ms, not 20 s.
+type impatientClient struct{ gotgbot.BotClient }
+
+func (c impatientClient) RequestWithContext(ctx context.Context, token, method string, params map[string]any, opts *gotgbot.RequestOpts) (json.RawMessage, error) {
+	short := *opts
+	short.Timeout = 50 * time.Millisecond
+	return c.BotClient.RequestWithContext(ctx, token, method, params, &short)
+}
+
+// A big file on a slow line runs into the time limit while Telegram is fine.
+func TestReach_ASlowUploadIsNoOutage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		item      c3types.MediaItem
+		wantFails int
+	}{
+		"local file": {c3types.MediaItem{Kind: c3types.MediaFile, Path: path}, 0},
+		"link":       {c3types.MediaItem{Kind: c3types.MediaFile, URL: "https://example.com/a"}, 2},
+	} {
+		c, _, _ := newSendChannel(t, func(_ http.ResponseWriter, r *http.Request, _ string, _ int) { <-r.Context().Done() })
+		c.bot.BotClient = impatientClient{c.bot.BotClient}
+		var err error
+		for range 2 {
+			if _, err = c.SendReply(c3types.ReplyArgs{ChatID: 42, Media: []c3types.MediaItem{tc.item}}); err == nil {
+				t.Fatal("the send didn't fail")
+			}
+		}
+		if got := c.reach.out.consecFails; got != tc.wantFails {
+			t.Errorf("%s: failures counted = %d, want %d", name, got, tc.wantFails)
+		}
+		if tc.wantFails == 0 && !strings.Contains(err.Error(), "upload was not finished") {
+			t.Errorf("%s: error = %q, want it to say what happened", name, err)
+		}
+	}
+}
+
+// An approval that ends while its card is being sent, or that has too little
+// time left for the queue, says nothing about the network. Nor does a typing
+// signal, which comes every few seconds: two of them are one short hiccup.
+func TestReach_WhatDoesNotCount(t *testing.T) {
+	asked := make(chan struct{}, 1)
+	c, ss, _ := newSendChannel(t, func(w http.ResponseWriter, r *http.Request, method string, _ int) {
+		if method == "sendChatAction" {
+			replyTyped(w, 500, "no")
+			return
+		}
+		asked <- struct{}{}
+		<-r.Context().Done()
+	})
+	for range 2 {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { <-asked; cancel() }()
+		if _, err := c.SendApprovalCard(ctx, c3types.ReplyArgs{ChatID: 42, Text: "x"}); err == nil {
+			t.Fatal("a cancelled card was sent")
+		}
+		if err := c.SendTyping(42, nil); err == nil {
+			t.Fatal("typing didn't fail")
+		}
+	}
+	for range 5 { // use up the chat's burst, so the next one would have to wait
+		c.rate.perChatLimiter(43).Allow()
+	}
+	before := len(ss.methods())
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := c.SendApprovalCard(ctx, c3types.ReplyArgs{ChatID: 43, Text: "x"}); err == nil || len(ss.methods()) != before {
+		t.Fatalf("err = %v, want a refusal by the rate wait", err)
+	}
+	if got := c.reach.out.consecFails; got != 0 {
+		t.Fatalf("failures counted = %d, want 0", got)
 	}
 }

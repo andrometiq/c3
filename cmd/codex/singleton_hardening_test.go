@@ -4,10 +4,71 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv(signalLauncherHelperEnv) != "" {
+		os.Exit(m.Run()) // a launcher that a test started, in that test's folder
+	}
+	// No test may leave files in the user's runtime folder, nor meet a real launcher's.
+	dir, err := os.MkdirTemp("", "c3-codex-test-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("XDG_RUNTIME_DIR", dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// In /tmp another user can guess the names and plant a link there first.
+func TestAppServerFilesArePrivateAndGoWithTheServer(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv(fakeAppServerEnv, "1")
+	port := freePort(t)
+	wsURL := "ws://127.0.0.1:" + strconv.Itoa(port)
+	server, err := launchAppServer(os.Args[0], "/usr/local/bin/c3-codex-adapter", wsURL, dir, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{appServerMetaPath(port), appServerLogPath(port)} {
+		if info, err := os.Stat(path); filepath.Dir(path) != dir || err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v, %v; want a 0600 file in C3's runtime folder %s", path, info, err, dir)
+		}
+	}
+	server.Stop()
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("left after the server ended: %v, %v", left, err)
+	}
+}
+
+// The log of an app-server that ended by itself says why.
+func TestTheLogOfACrashedAppServerStays(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv(fakeAppServerEnv, "1")
+	port := freePort(t)
+	server, err := launchAppServer(os.Args[0], "/usr/local/bin/c3-codex-adapter", "ws://127.0.0.1:"+strconv.Itoa(port), dir, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := killAppServerProcessGroup(server.PID); err != nil {
+		t.Fatal(err)
+	}
+	<-server.done
+	server.Stop()
+	if _, err := os.Stat(appServerLogPath(port)); err != nil {
+		t.Errorf("the log is gone: %v", err)
+	}
+	if _, err := os.Stat(appServerMetaPath(port)); !os.IsNotExist(err) {
+		t.Errorf("the record of the ended server: %v, want it gone", err)
+	}
+}
 
 // TestAppServerLog_IsPerPortAndPerUID mirrors
 // TestAppServerMeta_IsPerPortAndNamesItsOwnHolder for the LOG beside the meta

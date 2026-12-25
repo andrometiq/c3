@@ -17,7 +17,7 @@ func TestDispatchSourcePersistsRawOccurrenceAndEdit(t *testing.T) {
 	msg := textMsg("", 42)
 	msg.From = nil
 	msg.Caption = "raw caption"
-	msg.MessageThreadId = 7
+	msg.MessageThreadId, msg.IsTopicMessage = 7, true
 	msg.Photo = []gotgbot.PhotoSize{{FileId: "small", Width: 10, Height: 10, FileSize: 1}, {FileId: "selected", Width: 20, Height: 20, FileSize: 123}}
 	c.dispatchMessage(1001, msg, false, nil)
 	msg.Caption = "edited caption"

@@ -21,6 +21,17 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 HANDLER_PATH = os.path.join(HERE, "stt-handler.py")
 
+# The handler opens its log and inbox when it loads: no test may touch the user's
+# own, nor read their keys.
+_OWN_DIR = tempfile.mkdtemp(prefix="c3-stt-own-")
+os.environ["STT_LOG_FILE"] = os.path.join(_OWN_DIR, "stt.log")
+os.environ["STT_INBOX_DIR"] = os.path.join(_OWN_DIR, "inbox")
+os.environ["STT_ENV_FILE"] = os.path.join(_OWN_DIR, "stt.env")
+
+
+def tearDownModule():
+    shutil.rmtree(_OWN_DIR, ignore_errors=True)
+
 
 def load_handler():
     spec = importlib.util.spec_from_file_location("stt_handler", HANDLER_PATH)

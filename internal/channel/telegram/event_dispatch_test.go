@@ -3,6 +3,8 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -432,4 +434,140 @@ func contains(ss []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// Telegram's reaction update names a chat and a message but no topic. C3 finds
+// the topic by the message, which it took in or sent itself.
+func TestReactionGoesToTheTopicOfItsMessage(t *testing.T) {
+	const group, topic = int64(-100), int64(98)
+	c, _, _ := newSendChannel(t, func(w http.ResponseWriter, _ *http.Request, _ string, n int) {
+		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":0,"chat":{"id":-100,"type":"supergroup"},"poll":{"id":"p","question":"Q","type":"regular"}}}`, 1000+n)
+	})
+	h := c.host.(*fakeHost)
+	h.decision = channel.GateInboundAllow
+	c.sentPolls = newSentPollMap(4)
+	thread, chat := topic, gotgbot.Chat{Id: group, Type: "supergroup", IsForum: true}
+
+	messages := map[string]int64{"the user's message": 11}
+	c.dispatchMessage(1, &gotgbot.Message{MessageId: 11, MessageThreadId: topic, IsTopicMessage: true, Chat: chat, Text: "hi", Date: 1}, false, nil)
+	c.dispatchMessage(2, &gotgbot.Message{MessageId: 12, Chat: chat, Text: "in General", Date: 1}, false, nil)
+	h.emitted = nil
+	send := func(name string, id int64, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		messages[name] = id
+	}
+	args := c3types.ReplyArgs{ChatID: group, TopicID: &thread}
+	with := func(change func(*c3types.ReplyArgs)) c3types.ReplyArgs {
+		changed := args
+		change(&changed)
+		return changed
+	}
+	id, err := c.SendReply(with(func(a *c3types.ReplyArgs) { a.Text = "plain" }))
+	send("a reply", id, err)
+	id, err = c.SendReply(with(func(a *c3types.ReplyArgs) { a.Text = richTableText }))
+	send("a rich reply", id, err)
+	id, err = c.SendReply(with(func(a *c3types.ReplyArgs) {
+		a.Media = []c3types.MediaItem{{Kind: c3types.MediaPhoto, URL: "https://example.com/a.png"}}
+	}))
+	send("a photo", id, err)
+	id, err = c.SendReply(with(func(a *c3types.ReplyArgs) { a.Poll = &c3types.PollSpec{Question: "Q", Options: []string{"a", "b"}} }))
+	send("a poll", id, err)
+	id, err = c.SendReadback(c3types.ReadbackArgs{ChatID: group, TopicID: &thread, Transcript: "short note"})
+	send("a transcript", id, err)
+	id, err = c.SendApprovalCard(context.Background(), with(func(a *c3types.ReplyArgs) { a.Text = "card" }))
+	send("a card", id, err)
+	thread = 5 // the caller's variable is the caller's
+
+	react := func(on *Channel, chat gotgbot.Chat, messageID int64) *c3types.Inbound {
+		h.emitted, h.logs = nil, nil
+		on.dispatchReaction(9, &gotgbot.MessageReactionUpdated{Chat: chat, MessageId: messageID, User: &gotgbot.User{Id: 7},
+			NewReaction: []gotgbot.ReactionType{gotgbot.ReactionTypeEmoji{Emoji: "🔥"}}})
+		if len(h.emitted) == 0 {
+			return nil
+		}
+		return h.emitted[0]
+	}
+	for name, messageID := range messages {
+		if in := react(c, chat, messageID); in == nil || in.TopicID == nil || *in.TopicID != topic {
+			t.Errorf("reaction on %s (msg=%d) = %+v, want it in topic %d", name, messageID, in, topic)
+		}
+	}
+	if in := react(c, chat, 12); in == nil || in.TopicID != nil {
+		t.Errorf("reaction in General = %+v, want it there", in)
+	}
+
+	// Unknown: another chat's message with the same id, or any message after a restart.
+	other := gotgbot.Chat{Id: -200, Type: "supergroup", IsForum: true}
+	restarted := makeChannel(h)
+	for name, in := range map[string]*c3types.Inbound{
+		"another chat": react(c, other, 11), "a message from before the start": react(restarted, chat, 11)} {
+		if in != nil {
+			t.Errorf("reaction on %s was passed on to %+v, want nowhere", name, in)
+		}
+	}
+	if len(h.logs) != 1 || !strings.Contains(h.logs[0], "topic is not known") {
+		t.Errorf("log = %q, want one line that says why", h.logs)
+	}
+	// Without topics there is only one place it can go.
+	if in := react(restarted, gotgbot.Chat{Id: -300, Type: "supergroup"}, 11); in == nil || in.TopicID != nil {
+		t.Errorf("reaction in a group without topics = %+v, want it in the group", in)
+	}
+}
+
+// In a group without topics, a reply has the id of its thread where a topic's
+// message has the topic.
+func TestAReplyThreadIsNoTopic(t *testing.T) {
+	h := &fakeHost{decision: channel.GateInboundAllow}
+	c := makeChannel(h)
+	message := func(caption string) *gotgbot.Message {
+		return &gotgbot.Message{MessageId: 11, MessageThreadId: 5, Chat: gotgbot.Chat{Id: -100, Type: "supergroup"}, Caption: caption,
+			Photo: []gotgbot.PhotoSize{{FileId: "f"}}, Date: 1}
+	}
+	c.dispatchMessage(1, message("hi"), false, nil)
+	c.dispatchMessage(2, message("hello"), true, nil)
+	c.dispatchCallback(3, &gotgbot.CallbackQuery{Id: "cb", Data: "x", Message: message("")})
+	c.dispatchReaction(4, &gotgbot.MessageReactionUpdated{Chat: message("").Chat, MessageId: 11, User: &gotgbot.User{Id: 7},
+		NewReaction: []gotgbot.ReactionType{gotgbot.ReactionTypeEmoji{Emoji: "🔥"}}})
+	if len(h.emitted) != 4 || len(h.sources) < 2 {
+		t.Fatalf("passed on %d with %d sources, want 4 and at least 2", len(h.emitted), len(h.sources))
+	}
+	for i, name := range []string{"message", "edit", "callback", "reaction"} {
+		if topic := h.emitted[i].TopicID; topic != nil {
+			t.Errorf("the %s went to topic %d, want the group", name, *topic)
+		}
+	}
+	for _, source := range h.sources {
+		if source != nil && source.TopicID != nil {
+			t.Errorf("source kept with topic %d, want none", *source.TopicID)
+		}
+	}
+}
+
+// What a stranger sends must not push out the messages C3 took in.
+func TestOnlyAnAdmittedMessageIsRemembered(t *testing.T) {
+	for decision, want := range map[channel.GateInboundDecision]bool{
+		channel.GateInboundDrop: false, channel.GateInboundPairConsumed: false, channel.GateInboundAllow: true} {
+		c := makeChannel(&fakeHost{decision: decision})
+		c.dispatchMessage(1, textMsg("hi", 42), false, nil)
+		if _, isKnown := c.topics.lookup(42, textMsg("", 42).MessageId); isKnown != want {
+			t.Errorf("gate said %v: remembered = %v, want %v", decision, isKnown, want)
+		}
+	}
+}
+
+func TestMessageTopicsForgetsTheOldest(t *testing.T) {
+	var topics messageTopics
+	for id := int64(1); id <= messageTopicLimit+1; id++ {
+		topics.record(-100, id, nil)
+		topics.record(-100, id, nil) // an edit takes no second place
+	}
+	if _, isKnown := topics.lookup(-100, 1); isKnown {
+		t.Error("the oldest is still kept past the limit")
+	}
+	if _, isKnown := topics.lookup(-100, 2); !isKnown || len(topics.byMessage) != messageTopicLimit {
+		t.Errorf("kept %d, want the newest %d", len(topics.byMessage), messageTopicLimit)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -721,7 +722,7 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 	in := &c3types.Inbound{
 		Channel:   c.Name(),
 		ChatID:    msg.Chat.Id,
-		TopicID:   topicPtrFromThread(msg.MessageThreadId),
+		TopicID:   topicOf(msg),
 		MessageID: msg.MessageId,
 		Sender:    convertSender(&cq.From),
 		Timestamp: time.Now(),
@@ -895,6 +896,42 @@ func resolveCallbackMessage(m gotgbot.MaybeInaccessibleMessage) *gotgbot.Message
 	}
 }
 
+// messageTopicLimit is as many messages as editSuppressor keeps; well under 1 MB.
+const messageTopicLimit = 8192
+
+// messageTopics remembers in which topic (nil: none) the last messages are that
+// C3 took in or sent, because Telegram's reaction update doesn't say. It is kept
+// in memory only: after a restart, reactions to older messages have no topic.
+// The zero value is ready to use.
+type messageTopics struct {
+	mu        sync.Mutex
+	byMessage map[seamKey]*int64
+	oldest    []seamKey // ring of keys; next is the slot to reuse
+	next      int
+}
+
+func (m *messageTopics) record(chatID, messageID int64, topicID *int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.byMessage == nil {
+		m.byMessage, m.oldest = map[seamKey]*int64{}, make([]seamKey, messageTopicLimit)
+	}
+	key := seamKey{chatID: chatID, msgID: messageID}
+	if _, isKnown := m.byMessage[key]; !isKnown {
+		delete(m.byMessage, m.oldest[m.next])
+		m.oldest[m.next] = key
+		m.next = (m.next + 1) % messageTopicLimit
+	}
+	m.byMessage[key] = topicPtrFromThread(threadID(topicID)) // a copy
+}
+
+func (m *messageTopics) lookup(chatID, messageID int64) (topicID *int64, isKnown bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	topicID, isKnown = m.byMessage[seamKey{chatID: chatID, msgID: messageID}]
+	return topicPtrFromThread(threadID(topicID)), isKnown // a copy
+}
+
 // dispatchReaction converts a message_reaction update into a reaction
 // InboundEvent. Pass-1 C3: OldReaction/NewReaction are []ReactionType (an
 // interface over emoji / custom-emoji / paid). Added/Removed are the set-diff of
@@ -911,6 +948,12 @@ func (c *Channel) dispatchReaction(updateID int64, mr *gotgbot.MessageReactionUp
 		c.host.Logf("telegram: reaction update=%d no net change (skipped)", updateID)
 		return
 	}
+	topicID, isKnown := c.topics.lookup(mr.Chat.Id, mr.MessageId)
+	if !isKnown && mr.Chat.IsForum {
+		c.host.Logf("telegram: drop reaction update=%d chat=%d msg=%d: its topic is not known (the message is from before C3 started, or too old)",
+			updateID, mr.Chat.Id, mr.MessageId)
+		return
+	}
 	var actor c3types.Sender
 	if mr.User != nil {
 		actor = convertSender(mr.User)
@@ -918,6 +961,7 @@ func (c *Channel) dispatchReaction(updateID int64, mr *gotgbot.MessageReactionUp
 	in := &c3types.Inbound{
 		Channel:   c.Name(),
 		ChatID:    mr.Chat.Id,
+		TopicID:   topicID,
 		MessageID: mr.MessageId,
 		Sender:    actor,
 		Timestamp: time.Now(),
@@ -1118,6 +1162,15 @@ func topicPtrFromThread(threadID int64) *int64 {
 	return &t
 }
 
+// topicOf is the topic a message is in, nil for none and for General. A reply in
+// a group without topics has a message_thread_id too, but no is_topic_message.
+func topicOf(msg *gotgbot.Message) *int64 {
+	if !msg.IsTopicMessage {
+		return nil
+	}
+	return topicPtrFromThread(msg.MessageThreadId)
+}
+
 // dispatchMessage converts and emits one message. Logs metadata only —
 // see DEBUGGING.md for the content policy.
 //
@@ -1174,8 +1227,16 @@ func (c *Channel) dispatchMessage(updateID int64, msg *gotgbot.Message, edited b
 	// across an edit) and msg.EditDate is when the edit happened. Passing both
 	// lets the age rule measure the gap Telegram itself saw, instead of one
 	// that grows while C3 is offline (editsupp.go editAge).
-	if edited && c.editSupp != nil {
-		if why := c.editSupp.suppressReason(msg.Chat.Id, msg.MessageId, updateID, editFingerprint(in, msg), msg.Date, msg.EditDate); why != "" {
+	//
+	// A live location comes as an edit each time it moves, for up to days.
+	if edited {
+		why := ""
+		if msg.Location != nil {
+			why = "a live location moved"
+		} else if c.editSupp != nil {
+			why = c.editSupp.suppressReason(msg.Chat.Id, msg.MessageId, updateID, editFingerprint(in, msg), msg.Date, msg.EditDate)
+		}
+		if why != "" {
 			c.host.Logf("telegram: suppress phantom edit update=%d msg=%d chat=%d thread=%d kind=%s — %s; not re-dispatched",
 				updateID, msg.MessageId, msg.Chat.Id, msg.MessageThreadId, kind, why)
 			c.markUpdateDone(updateID)
@@ -1209,6 +1270,7 @@ func (c *Channel) dispatchMessage(updateID int64, msg *gotgbot.Message, edited b
 		c.markUpdateDone(updateID)
 		return
 	}
+	c.topics.record(in.ChatID, in.MessageID, in.TopicID)
 	// Gate ALLOWED. Broker-owned command intercept: every "/…" text goes to the
 	// broker first, which answers an operator's "/status", "/queue" and "/drain"
 	// and takes any command of a guest's in silence; neither is ever queued or

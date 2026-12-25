@@ -145,6 +145,9 @@ type Channel struct {
 	// attachmentRecords keeps emitted attachments' names for DownloadAttachment.
 	attachmentRecords attachmentRecords
 
+	// topics finds the topic of the message that a reaction is on.
+	topics messageTopics
+
 	// endpoints is the ordered, deduped list of Bot-API base URLs the channel
 	// may use. It is always non-empty: with no config it is [""], where "" means
 	// gotgbot's DefaultAPIURL (api.telegram.org) — byte-for-byte today's default
@@ -203,8 +206,8 @@ type Channel struct {
 	// place NotifyHealth is fired for this channel, so inbound-down and
 	// outbound-down for one root cause produce ONE notification, not two. The
 	// combiner owns the outbound machine (single lock, single source of truth —
-	// see reachability.go); outbound failures are fed by the SendReply text error
-	// path and the readback give-up and ambiguous hold, successes by the shared
+	// see reachability.go); outbound failures are fed by send, the rich paths and
+	// the readback give-up and ambiguous hold, successes by the shared
 	// success hook and the heartbeat probe — never by the per-attempt
 	// recordOutboundErr (see feedOutboundFailure).
 	reach *reachability
@@ -752,8 +755,8 @@ func (c *Channel) notifyInboundDirect(tr healthTransition) {
 // error, and a 429 rate-limit (a reachable server pushing back, mirroring
 // inbound's 429 handling) are NOT outbound-DOWN signals and are skipped. The
 // dialer's typed setup error is recorded as setup evidence, anything else as
-// send evidence. It is called once per failure event — the SendReply text error
-// path, the readback give-up and the readback ambiguous hold — NEVER inside the
+// send evidence. It is called once per failure event — by send, by the rich
+// paths, and by the readback give-up and ambiguous hold — NEVER inside the
 // shared per-attempt recordOutboundErr (CRITIQUE FOLD #2: that would multi-count
 // a single give-up's retries and defeat the downAfter debounce). The combiner
 // drives the machine + recompute atomically under r.mu, firing

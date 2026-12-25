@@ -127,31 +127,59 @@ func (c *Channel) SendReply(args c3types.ReplyArgs) (int64, error) {
 		opts.ReplyMarkup = markup
 	}
 	opts.RequestOpts = c.requestOptsFor("sendMessage")
-	if err := c.rate.Wait(c.ctx, args.ChatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
+	return c.post(c.ctx, args, "SendMessage", func() (*gotgbot.Message, error) {
+		msg, err := c.bot.SendMessage(args.ChatID, text, opts)
+		if err != nil && convertMd && (isParseEntityError(err) || isTooLong(err)) {
+			// Plaintext fallback (per the predecessor bot's bot/delivery.send.ts pattern). Our
+			// markdown converter occasionally produces malformed HTML for
+			// pathological input; re-send the ORIGINAL text as plain text rather
+			// than dropping the message.
+			// And a table drawn with spaces can be longer than its source.
+			c.logf("telegram: HTML refused, retrying as plaintext: %v", err)
+			plainOpts := *opts
+			plainOpts.ParseMode = ""
+			msg, err = c.bot.SendMessage(args.ChatID, args.Text, &plainOpts)
+		}
+		return msg, err
+	})
+}
+
+// call makes one Bot API call to a chat. Every send goes through here: it waits
+// for the chat's turn and hands Telegram's answer to the token breaker, the
+// pause and the health signal. Its error is raw, for a caller that must see what
+// kind it is; scrubToken it before it leaves the package.
+func (c *Channel) call(ctx context.Context, chatID int64, what string, do func() error) error {
+	if err := c.rate.Wait(ctx, chatID); err != nil {
+		return fmt.Errorf("telegram: rate-wait: %w", err)
 	}
-	msg, err := c.bot.SendMessage(args.ChatID, text, opts)
-	if err != nil && convertMd && (isParseEntityError(err) || isTooLong(err)) {
-		// Plaintext fallback (per the predecessor bot's bot/delivery.send.ts pattern). Our
-		// markdown converter occasionally produces malformed HTML for
-		// pathological input; re-send the ORIGINAL text as plain text rather
-		// than dropping the message.
-		// And a table drawn with spaces can be longer than its source.
-		c.logf("telegram: HTML refused, retrying as plaintext: %v", err)
-		plainOpts := *opts
-		plainOpts.ParseMode = ""
-		msg, err = c.bot.SendMessage(args.ChatID, args.Text, &plainOpts)
-	}
-	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		// Outbound-health feed site #1 (CRITIQUE FOLD #2): a single un-retried
-		// SendReply failure. feedOutboundFailure counts it ONLY if it is a genuine
-		// transient (not permanent / format / 429). This is NOT inside the shared
-		// recordOutboundErr, which fires per-attempt and would multi-count.
-		c.feedOutboundFailure(err, "SendReply transient send error")
-		return 0, c.scrubTokenf("telegram: SendMessage: %w", err)
+	if err := do(); err != nil {
+		c.recordOutboundErr(chatID, err)
+		return fmt.Errorf("telegram: %s: %w", what, err)
 	}
 	c.recordOutboundSuccess()
+	return nil
+}
+
+// send is call for whatever is not tried again: a failure counts as one sign
+// that Telegram can't be reached. Not when ctx ended meanwhile, which is the
+// caller's doing, nor for a slow upload, which says nothing about Telegram.
+func (c *Channel) send(ctx context.Context, chatID int64, what string, do func() error) error {
+	return c.scrubToken(c.call(ctx, chatID, what, func() error {
+		err := do()
+		if err != nil && ctx.Err() == nil && err != errSlowUpload {
+			c.feedOutboundFailure(err, what+" failed")
+		}
+		return err
+	}))
+}
+
+// post is send for a new message, and remembers its topic.
+func (c *Channel) post(ctx context.Context, args c3types.ReplyArgs, what string, do func() (*gotgbot.Message, error)) (int64, error) {
+	var msg *gotgbot.Message
+	if err := c.send(ctx, args.ChatID, what, func() (err error) { msg, err = do(); return err }); err != nil {
+		return 0, err
+	}
+	c.topics.record(args.ChatID, msg.MessageId, args.TopicID)
 	return msg.MessageId, nil
 }
 
@@ -273,15 +301,12 @@ func (c *Channel) SendTyping(chatID int64, threadID *int64) error {
 	if left := c.rate.pauseLeft(chatID); left > 0 {
 		return fmt.Errorf("telegram: rate-wait: %w", pausedError{left})
 	}
-	if err := c.rate.Wait(c.ctx, chatID); err != nil {
-		return fmt.Errorf("telegram: rate-wait: %w", err)
-	}
-	if _, err := c.bot.SendChatAction(chatID, "typing", opts); err != nil {
-		c.recordOutboundErr(chatID, err)
-		return c.scrubTokenf("telegram: SendChatAction: %w", err)
-	}
-	c.recordOutboundSuccess()
-	return nil
+	// call and not send: the signal comes again every few seconds, so one short
+	// hiccup would count twice and read as "Telegram is down".
+	return c.scrubToken(c.call(c.ctx, chatID, "SendChatAction", func() error {
+		_, err := c.bot.SendChatAction(chatID, "typing", opts)
+		return err
+	}))
 }
 
 // EditMessage edits a previously-sent message's text. Used by the
@@ -312,6 +337,7 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 		}
 		var tg *gotgbot.TelegramError
 		if !errors.As(err, &tg) || (tg.Code != 400 && tg.Code != 404) || strings.Contains(tg.Description, "not modified") {
+			c.feedOutboundFailure(err, "rich edit failed")
 			return nil, c.scrubToken(err)
 		}
 		c.logf("telegram: rich edit rejected, sending it another way: %v", err)
@@ -350,21 +376,18 @@ func (c *Channel) EditMessage(args c3types.EditArgs) (*c3types.EditResult, error
 		// treats as "remove the keyboard".
 		opts.ReplyMarkup = *markup
 	}
-	if err := c.rate.Wait(c.ctx, args.ChatID); err != nil {
-		return nil, fmt.Errorf("telegram: rate-wait: %w", err)
+	if err := c.send(c.ctx, args.ChatID, "EditMessageText", func() error {
+		_, _, err := c.bot.EditMessageText(text, opts)
+		if err != nil && convertMd && (isParseEntityError(err) || isTooLong(err)) {
+			c.logf("telegram: HTML parse error on edit, retrying as plaintext: %v", err)
+			plainOpts := *opts
+			plainOpts.ParseMode = ""
+			_, _, err = c.bot.EditMessageText(args.Text, &plainOpts)
+		}
+		return err
+	}); err != nil {
+		return nil, err
 	}
-	_, _, err := c.bot.EditMessageText(text, opts)
-	if err != nil && convertMd && (isParseEntityError(err) || isTooLong(err)) {
-		c.logf("telegram: HTML parse error on edit, retrying as plaintext: %v", err)
-		plainOpts := *opts
-		plainOpts.ParseMode = ""
-		_, _, err = c.bot.EditMessageText(args.Text, &plainOpts)
-	}
-	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		return nil, c.scrubTokenf("telegram: EditMessageText: %w", err)
-	}
-	c.recordOutboundSuccess()
 	return &c3types.EditResult{MessageID: args.MessageID}, nil
 }
 
@@ -401,31 +424,26 @@ func (c *Channel) React(args c3types.ReactArgs) error {
 		},
 		RequestOpts: c.requestOptsFor("setMessageReaction"),
 	}
-	if err := c.rate.Wait(c.ctx, args.ChatID); err != nil {
-		return fmt.Errorf("telegram: rate-wait: %w", err)
-	}
-	// Self-arm BEFORE the call (2026-07-27 incident, Issue B). C3's own reaction
-	// is the most common trigger for the phantom edited_message this suppressor
-	// exists for, and it is the one case where C3 knows the (chat, message_id)
-	// in advance — so it says so instead of waiting to recognize the echo from a
-	// baseline it may not have. Arming after the call would race the update.
-	var armGen uint64
-	if c.editSupp != nil {
-		armGen = c.editSupp.armReact(args.ChatID, args.MessageID)
-	}
-	if _, err := c.bot.SetMessageReaction(args.ChatID, args.MessageID, opts); err != nil {
-		// Telegram never applied the reaction, so no echo is coming. Withdraw
-		// the arm — left standing it would be spent on the next genuine edit
-		// within the window, dropping a real correction to pay for a reaction
-		// that never happened.
+	return c.send(c.ctx, args.ChatID, "SetMessageReaction", func() error {
+		// Self-arm BEFORE the call (2026-07-27 incident, Issue B). C3's own reaction
+		// is the most common trigger for the phantom edited_message this suppressor
+		// exists for, and it is the one case where C3 knows the (chat, message_id)
+		// in advance — so it says so instead of waiting to recognize the echo from a
+		// baseline it may not have. Arming after the call would race the update.
+		var armGen uint64
 		if c.editSupp != nil {
+			armGen = c.editSupp.armReact(args.ChatID, args.MessageID)
+		}
+		_, err := c.bot.SetMessageReaction(args.ChatID, args.MessageID, opts)
+		if err != nil && c.editSupp != nil {
+			// Telegram never applied the reaction, so no echo is coming. Withdraw
+			// the arm — left standing it would be spent on the next genuine edit
+			// within the window, dropping a real correction to pay for a reaction
+			// that never happened.
 			c.editSupp.disarmReact(args.ChatID, args.MessageID, armGen)
 		}
-		c.recordOutboundErr(args.ChatID, err)
-		return c.scrubTokenf("telegram: SetMessageReaction: %w", err)
-	}
-	c.recordOutboundSuccess()
-	return nil
+		return err
+	})
 }
 
 // getFileTooBigDesc is the description Telegram returns from getFile for a file
@@ -767,17 +785,15 @@ func (c *Channel) CreateTopic(chatID int64, name string) (int64, error) {
 	if c.bot == nil {
 		return 0, errors.New("telegram: channel not started")
 	}
-	if err := c.rate.Wait(c.ctx, chatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
+	var t *gotgbot.ForumTopic
+	if err := c.send(c.ctx, chatID, fmt.Sprintf("CreateForumTopic %q", name), func() (err error) {
+		t, err = c.bot.CreateForumTopic(chatID, name, &gotgbot.CreateForumTopicOpts{
+			RequestOpts: c.requestOptsFor("createForumTopic"),
+		})
+		return err
+	}); err != nil {
+		return 0, err
 	}
-	t, err := c.bot.CreateForumTopic(chatID, name, &gotgbot.CreateForumTopicOpts{
-		RequestOpts: c.requestOptsFor("createForumTopic"),
-	})
-	if err != nil {
-		c.recordOutboundErr(chatID, err)
-		return 0, c.scrubTokenf("telegram: CreateForumTopic %q: %w", name, err)
-	}
-	c.recordOutboundSuccess()
 	return t.MessageThreadId, nil
 }
 

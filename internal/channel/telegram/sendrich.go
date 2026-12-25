@@ -65,10 +65,7 @@ func buildRichParams(chatID int64, md string, topicID, replyTo *int64) map[strin
 }
 
 // sendRich sends ONE reply as a native rich message via sendRichMessage and
-// returns the new message_id. It reuses the SAME rate-limit + record-outbound
-// pattern as SendReply (outbound.go): rate.Wait → RequestWithContext →
-// recordOutboundErr/recordOutboundSuccess, with the per-method timeout from
-// requestOptsFor.
+// returns the new message_id.
 //
 // The reply text goes as GFM markdown (rich_message.markdown, see
 // toRichMarkdown); Telegram converts the pipe table(s) into native
@@ -86,21 +83,11 @@ func (c *Channel) sendRich(args c3types.ReplyArgs) (int64, error) {
 		}
 		params["reply_markup"] = markup
 	}
-	raw, err := c.requestRich("sendRichMessage", args.ChatID, params)
-	if err != nil {
-		return 0, err
+	id, err := c.requestRich("sendRichMessage", args.ChatID, params)
+	if err == nil {
+		c.topics.record(args.ChatID, id, args.TopicID)
 	}
-	var res struct {
-		MessageId int64 `json:"message_id"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		// A success response we can't decode is still an error for the caller's
-		// fallback — record it so the breaker doesn't see a false success.
-		c.recordOutboundErr(args.ChatID, err)
-		return 0, fmt.Errorf("telegram: sendRichMessage: decode result: %w", err)
-	}
-	c.recordOutboundSuccess()
-	return res.MessageId, nil
+	return id, err
 }
 
 // editRich changes a message to a rich one, as sendRich would send it.
@@ -115,22 +102,26 @@ func (c *Channel) editRich(args c3types.EditArgs) error {
 		params["reply_markup"] = markup
 	}
 	_, err := c.requestRich("editMessageText", args.ChatID, params)
-	if err == nil {
-		c.recordOutboundSuccess()
-	}
 	return err
 }
 
-func (c *Channel) requestRich(method string, chatID int64, params map[string]any) (json.RawMessage, error) {
-	if err := c.rate.Wait(c.ctx, chatID); err != nil {
-		return nil, fmt.Errorf("telegram: rate-wait: %w", err)
+// requestRich returns the id of the message that it sent.
+func (c *Channel) requestRich(method string, chatID int64, params map[string]any) (int64, error) {
+	var res struct {
+		MessageId int64 `json:"message_id"`
 	}
-	raw, err := c.bot.RequestWithContext(c.ctx, method, params, c.requestOptsFor(method))
-	if err != nil {
-		c.recordOutboundErr(chatID, err)
-		return nil, fmt.Errorf("telegram: %s: %w", method, err)
-	}
-	return raw, nil
+	err := c.call(c.ctx, chatID, method, func() error {
+		raw, err := c.bot.RequestWithContext(c.ctx, method, params, c.requestOptsFor(method))
+		if err != nil {
+			return err
+		}
+		// A new message whose id can't be read is an error. An edit needs no id.
+		if err := json.Unmarshal(raw, &res); err != nil && method == "sendRichMessage" {
+			return fmt.Errorf("decode result: %w", err)
+		}
+		return nil
+	})
+	return res.MessageId, err
 }
 
 // buildRichHTMLParams builds the sendRichMessage request params for the HTML
@@ -164,34 +155,11 @@ func buildRichHTMLParams(chatID int64, html string, topicID, replyTo *int64) map
 
 // sendRichHTML sends ONE rich message in the HTML dialect (rich_message.html)
 // and returns the new message_id. It is the SIBLING of sendRich used by the
-// voice-readback LONG band (readback.go): IDENTICAL rate.Wait →
-// RequestWithContext("sendRichMessage") → recordOutboundErr/Success machinery,
-// only the dialect differs (html vs markdown).
+// voice-readback LONG band (readback.go): only the dialect differs (html vs
+// markdown).
 func (c *Channel) sendRichHTML(chatID int64, html string, topicID, replyTo *int64) (int64, error) {
 	if c.bot == nil {
 		return 0, errors.New("telegram: channel not started")
 	}
-	params := buildRichHTMLParams(chatID, html, topicID, replyTo)
-	if err := c.rate.Wait(c.ctx, chatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
-	}
-	raw, err := c.bot.RequestWithContext(
-		c.ctx,
-		"sendRichMessage",
-		params,
-		c.requestOptsFor("sendRichMessage"),
-	)
-	if err != nil {
-		c.recordOutboundErr(chatID, err)
-		return 0, fmt.Errorf("telegram: sendRichMessage(html): %w", err)
-	}
-	var res struct {
-		MessageId int64 `json:"message_id"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		c.recordOutboundErr(chatID, err)
-		return 0, fmt.Errorf("telegram: sendRichMessage(html): decode result: %w", err)
-	}
-	c.recordOutboundSuccess()
-	return res.MessageId, nil
+	return c.requestRich("sendRichMessage", chatID, buildRichHTMLParams(chatID, html, topicID, replyTo))
 }

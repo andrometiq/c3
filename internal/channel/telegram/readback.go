@@ -458,6 +458,9 @@ func (c *Channel) SendReadbackWithHeld(args c3types.ReadbackArgs, heldCount int)
 		return 0, errors.New("telegram: channel not started")
 	}
 	id, err := c.retryReadbackSend(func() (int64, error) { return c.sendReadbackOnce(readbackArgs{args, heldCount}) })
+	if err == nil {
+		c.topics.record(args.ChatID, id, args.TopicID)
+	}
 	return id, c.scrubToken(err)
 }
 
@@ -575,9 +578,8 @@ func (c *Channel) sendReadbackOnce(args readbackArgs) (int64, error) {
 }
 
 // sendReadbackMessage sends a TINY/SHORT band payload via sendMessage, with the
-// SAME pattern as SendReply (outbound.go): rate.Wait, requestOptsFor, the
-// isParseEntityError plaintext fallback, recordOutboundErr/Success, and
-// MessageThreadId + ReplyParameters from TopicID/ReplyTo. htmlText is pre-formed
+// SAME pattern as SendReply (outbound.go): the isParseEntityError plaintext
+// fallback, and MessageThreadId + ReplyParameters from TopicID/ReplyTo. htmlText is pre-formed
 // HTML (parse_mode HTML); the parse-error fallback re-sends the raw transcript.
 func (c *Channel) sendReadbackMessage(args readbackArgs, htmlText string) (int64, error) {
 	opts := &gotgbot.SendMessageOpts{
@@ -586,30 +588,24 @@ func (c *Channel) sendReadbackMessage(args readbackArgs, htmlText string) (int64
 		MessageThreadId: threadID(args.TopicID),
 		ReplyParameters: replyParams(args.ReplyTo),
 	}
-	if err := c.rate.Wait(c.ctx, args.ChatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
-	}
-	msg, err := c.bot.SendMessage(args.ChatID, htmlText, opts)
-	if err != nil && isParseEntityError(err) {
-		// Mirror SendReply: a malformed-HTML readback retries as the plain
-		// transcript rather than dropping the message.
-		c.logf("telegram: readback HTML parse error, retrying as plaintext: %v", err)
-		plainOpts := *opts
-		plainOpts.ParseMode = ""
-		msg, err = c.bot.SendMessage(args.ChatID, args.Transcript+readbackHeldSuffix(args), &plainOpts)
-	}
-	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		return 0, fmt.Errorf("telegram: readback sendMessage: %w", err)
-	}
-	c.recordOutboundSuccess()
-	return msg.MessageId, nil
+	return c.postReadback(args, "sendMessage", func() (*gotgbot.Message, error) {
+		msg, err := c.bot.SendMessage(args.ChatID, htmlText, opts)
+		if err != nil && isParseEntityError(err) {
+			// Mirror SendReply: a malformed-HTML readback retries as the plain
+			// transcript rather than dropping the message.
+			c.logf("telegram: readback HTML parse error, retrying as plaintext: %v", err)
+			plainOpts := *opts
+			plainOpts.ParseMode = ""
+			msg, err = c.bot.SendMessage(args.ChatID, args.Transcript+readbackHeldSuffix(args), &plainOpts)
+		}
+		return msg, err
+	})
 }
 
 // sendReadbackDocument sends the full verbatim transcript as a .txt document (the
 // HUGE / fallback band), captioned with the summary preview. It reuses gotgbot's
 // SendDocument — the same call sendMedia rides, NOT raw HTTP — with the SAME
-// rate.Wait + recordOutbound + thread/reply pattern as the rest of the channel.
+// thread/reply pattern as the rest of the channel.
 // The temp file is removed after the send.
 func (c *Channel) sendReadbackDocument(args readbackArgs, captionHTML string) (int64, error) {
 	f, err := os.CreateTemp("", "c3-voice-transcript-*.txt")
@@ -638,16 +634,9 @@ func (c *Channel) sendReadbackDocument(args readbackArgs, captionHTML string) (i
 		MessageThreadId: threadID(args.TopicID),
 		ReplyParameters: replyParams(args.ReplyTo),
 	}
-	if err := c.rate.Wait(c.ctx, args.ChatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
-	}
-	msg, err := c.bot.SendDocument(args.ChatID, gotgbot.InputFileByReader("voice-transcript.txt", fh), opts)
-	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		return 0, fmt.Errorf("telegram: readback sendDocument: %w", err)
-	}
-	c.recordOutboundSuccess()
-	return msg.MessageId, nil
+	return c.postReadback(args, "sendDocument", func() (*gotgbot.Message, error) {
+		return c.bot.SendDocument(args.ChatID, gotgbot.InputFileByReader("voice-transcript.txt", fh), opts)
+	})
 }
 
 // sendReadbackNotice sends the short plain notice that is the last resort when
@@ -659,16 +648,19 @@ func (c *Channel) sendReadbackNotice(args readbackArgs) (int64, error) {
 		MessageThreadId: threadID(args.TopicID),
 		ReplyParameters: replyParams(args.ReplyTo),
 	}
-	if err := c.rate.Wait(c.ctx, args.ChatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
+	return c.postReadback(args, "notice", func() (*gotgbot.Message, error) {
+		return c.bot.SendMessage(args.ChatID,
+			"🎤 <b>Voice transcript</b> (too long to display; delivery failed — see logs)"+readbackHeldSuffix(args), opts)
+	})
+}
+
+// postReadback goes through call and not send: retryReadbackSend needs the raw
+// error, and counts a failure itself once it gives up.
+func (c *Channel) postReadback(args readbackArgs, what string, do func() (*gotgbot.Message, error)) (int64, error) {
+	var msg *gotgbot.Message
+	if err := c.call(c.ctx, args.ChatID, "readback "+what, func() (err error) { msg, err = do(); return err }); err != nil {
+		return 0, err
 	}
-	msg, err := c.bot.SendMessage(args.ChatID,
-		"🎤 <b>Voice transcript</b> (too long to display; delivery failed — see logs)"+readbackHeldSuffix(args), opts)
-	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		return 0, fmt.Errorf("telegram: readback notice: %w", err)
-	}
-	c.recordOutboundSuccess()
 	return msg.MessageId, nil
 }
 

@@ -14,9 +14,12 @@ func ReceiptHostVersion(version string) string {
 	return version
 }
 
+// ReceiptShapeHint is for users, in status and the log. What a maintainer does
+// about it is in docs/DEBUGGING.md.
 func ReceiptShapeHint(host string) string {
 	if host == "" {
 		return ""
 	}
-	return "receipt shapes may have changed (host " + ReceiptHostVersion(host) + "): run scripts/live-matrix/run.sh --collect-only --fixtures"
+	return "3 deliveries in a row were not confirmed by the agent program (version " + ReceiptHostVersion(host) +
+		"), which may have changed. Messages stay in the queue: tell the agent to call fetch_queue, and update C3 if there is a newer version"
 }

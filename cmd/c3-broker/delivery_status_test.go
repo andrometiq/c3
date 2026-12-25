@@ -75,7 +75,7 @@ func TestRunStatusReceiptShapeDrift(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	want := "receipt shapes may have changed (host 2.1.266): run scripts/live-matrix/run.sh --collect-only --fixtures"
+	want := "3 deliveries in a row were not confirmed by the agent program (version 2.1.266), which may have changed. Messages stay in the queue: tell the agent to call fetch_queue, and update C3 if there is a newer version"
 	if strings.Count(out, want) != 1 {
 		t.Fatal(out)
 	}
@@ -85,7 +85,7 @@ func TestRunStatusReceiptShapeDrift(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if strings.Contains(out, "receipt shapes") {
+	if strings.Contains(out, "not confirmed by") {
 		t.Fatal("healthy session alarmed")
 	}
 }

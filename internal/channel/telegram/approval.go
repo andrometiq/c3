@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
@@ -37,16 +36,9 @@ func (c *Channel) SendApprovalCard(ctx context.Context, args c3types.ReplyArgs) 
 		}
 		opts.ReplyMarkup = keyboard
 	}
-	if err := c.rate.Wait(ctx, args.ChatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
-	}
-	msg, err := c.bot.SendMessageWithContext(ctx, args.ChatID, args.Text, opts)
-	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		return 0, c.scrubTokenf("telegram: approval card: %w", err)
-	}
-	c.recordOutboundSuccess()
-	return msg.MessageId, nil
+	return c.post(ctx, args, "approval card", func() (*gotgbot.Message, error) {
+		return c.bot.SendMessageWithContext(ctx, args.ChatID, args.Text, opts)
+	})
 }
 
 // SendApprovalDocument uploads an approval card's overflow input as a
@@ -65,15 +57,8 @@ func (c *Channel) SendApprovalDocument(ctx context.Context, args c3types.ReplyAr
 		DisableContentTypeDetection: true,
 		RequestOpts:                 c.requestOptsFor("sendDocument"),
 	}
-	if err := c.rate.Wait(ctx, args.ChatID); err != nil {
-		return 0, fmt.Errorf("telegram: rate-wait: %w", err)
-	}
 	file := gotgbot.InputFileByReader(name, bytes.NewReader(content))
-	msg, err := c.bot.SendDocumentWithContext(ctx, args.ChatID, file, opts)
-	if err != nil {
-		c.recordOutboundErr(args.ChatID, err)
-		return 0, c.scrubTokenf("telegram: approval attachment: %w", err)
-	}
-	c.recordOutboundSuccess()
-	return msg.MessageId, nil
+	return c.post(ctx, args, "approval attachment", func() (*gotgbot.Message, error) {
+		return c.bot.SendDocumentWithContext(ctx, args.ChatID, file, opts)
+	})
 }

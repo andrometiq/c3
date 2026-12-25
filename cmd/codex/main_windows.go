@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-// The C3 Codex launcher is unix-only (it manages a /tmp-hosted app-server keyed
+// The C3 Codex launcher is unix-only (it manages an app-server keyed
 // on the unix uid). Windows is not a supported target for it; this stub lets the
 // module cross-compile while making the unsupported status explicit at runtime.
 func main() {

@@ -2,7 +2,9 @@ package telegram
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -36,10 +38,7 @@ func convertInbound(channel string, msg *gotgbot.Message, sttPrefix string, rich
 		MediaGroupID:  msg.MediaGroupId,
 		ForwardOrigin: convertForwardOrigin(msg.ForwardOrigin),
 		ConvKind:      convKindFromChat(msg.Chat),
-	}
-	if msg.MessageThreadId != 0 {
-		t := msg.MessageThreadId
-		in.TopicID = &t
+		TopicID:       topicOf(msg),
 	}
 	if msg.ReplyToMessage != nil {
 		in.ReplyTo = &c3types.ReplyContext{
@@ -139,9 +138,47 @@ func convertInbound(channel string, msg *gotgbot.Message, sttPrefix string, rich
 		}
 	default:
 		in.Text = msg.Text
+		if in.Text == "" {
+			in.Text = contentInWords(msg)
+		}
 	}
 
 	return in
+}
+
+// contentInWords says what a message holds that has neither text nor a file, or
+// "" for a kind C3 doesn't know.
+func contentInWords(msg *gotgbot.Message) string {
+	at := func(l gotgbot.Location) string { return fmt.Sprintf("%.6f, %.6f", l.Latitude, l.Longitude) }
+	switch {
+	case msg.Venue != nil: // first: a venue fills in Location too
+		return fmt.Sprintf("[place] %s, %s: %s", msg.Venue.Title, msg.Venue.Address, at(msg.Venue.Location))
+	case msg.Location != nil && msg.Location.LivePeriod != 0:
+		return "[live location, as of this message] " + at(*msg.Location)
+	case msg.Location != nil:
+		return "[location] " + at(*msg.Location)
+	case msg.Contact != nil:
+		name := strings.TrimSpace(msg.Contact.FirstName + " " + msg.Contact.LastName)
+		return fmt.Sprintf("[contact] %s: %s", name, msg.Contact.PhoneNumber)
+	case msg.Poll != nil:
+		text := "[poll] " + msg.Poll.Question
+		for _, option := range msg.Poll.Options {
+			text += "\n- " + option.Text
+		}
+		return text
+	case msg.Checklist != nil:
+		text := "[checklist] " + msg.Checklist.Title
+		for _, task := range msg.Checklist.Tasks {
+			text += "\n- " + task.Text
+			if task.CompletionDate != 0 {
+				text += " (done)"
+			}
+		}
+		return text
+	case msg.Dice != nil:
+		return fmt.Sprintf("[dice] %s %d", msg.Dice.Emoji, msg.Dice.Value)
+	}
+	return ""
 }
 
 // convertSender extracts a Sender from a gotgbot User pointer.
@@ -231,7 +268,14 @@ func isUnsupportedService(msg *gotgbot.Message) bool {
 	if msg.NewChatTitle != "" || msg.NewChatPhoto != nil || msg.DeleteChatPhoto {
 		return true
 	}
-	return false
+	if msg.PinnedMessage != nil || msg.MessageAutoDeleteTimerChanged != nil || msg.ChatBackgroundSet != nil ||
+		msg.BoostAdded != nil || msg.WriteAccessAllowed != nil {
+		return true
+	}
+	if msg.VideoChatScheduled != nil || msg.VideoChatStarted != nil || msg.VideoChatEnded != nil || msg.VideoChatParticipantsInvited != nil {
+		return true
+	}
+	return msg.GroupChatCreated || msg.SupergroupChatCreated || msg.MigrateToChatId != 0 || msg.MigrateFromChatId != 0
 }
 
 // formatChatID is a cheap helper for log lines.
@@ -240,11 +284,7 @@ func formatChatID(chatID int64) string { return strconv.FormatInt(chatID, 10) }
 // captureSource reads the admitted provider occurrence, before broker enrichment.
 func captureSource(channel string, updateID int64, msg *gotgbot.Message, attachments []c3types.Attachment) *intake.Source {
 	s := &intake.Source{Channel: channel, ChatID: msg.Chat.Id, MessageID: msg.MessageId,
-		UpdateID: updateID, Text: replyText(msg), Attachments: make([]intake.SourceAttachment, 0, len(attachments))}
-	if msg.MessageThreadId != 0 {
-		id := msg.MessageThreadId
-		s.TopicID = &id
-	}
+		TopicID: topicOf(msg), UpdateID: updateID, Text: replyText(msg), Attachments: make([]intake.SourceAttachment, 0, len(attachments))}
 	if msg.From != nil {
 		id := msg.From.Id
 		s.SenderID = &id
