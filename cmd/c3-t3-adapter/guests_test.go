@@ -127,7 +127,7 @@ func TestAMoveTakesNothingAlong(t *testing.T) {
 	topic := int64(9)
 	other := ipc.RouteRef{Channel: "telegram", ChatID: -200, TopicID: &topic, Name: "guests"}
 	chat.set(func() { chat.fail, chat.fails = "no route claimed", 1000 }) // the outbox can't be emptied
-	_ = m.change(func() { m.forward("still in the outbox") })
+	_ = m.change(func() { m.forward(m.chat(), "still in the outbox") })
 	eventually(t, "a try", func() (isTried bool) { chat.set(func() { isTried = chat.fails < 1000 }); return isTried })
 	var kept []c3types.Inbound
 	chat.set(func() { chat.moved, chat.fail, chat.fails, kept, chat.queue = &other, "", 0, chat.queue, nil })
@@ -235,7 +235,7 @@ func TestAPollThatGuestsVotedInIsNotTheOperators(t *testing.T) {
 func inGuestChat(chat *fakeBroker, adapter *adapter) {
 	chat.set(func() { chat.isGuests = true })
 	m := adapter.members[threadID]
-	_ = m.change(func() { m.Notice, m.isChanged = "This chat has guests.", true })
+	_ = m.change(func() { m.chat().Notice, m.isChanged = "This chat has guests.", true })
 }
 
 func ownersOf(chat *fakeBroker) (lines []string) {

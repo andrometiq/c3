@@ -69,14 +69,14 @@ func (s served) Folder() (folder string) {
 
 func (s served) Turn() (isChat, isByOperator bool) {
 	s.m.locked(func() {
-		run := s.m.currentRun()
-		isChat, isByOperator = s.m.turnOf(run) != deskTurn && !s.m.isPrivate(run), s.m.isPersonal(run)
+		chat, run := s.m.chat(), s.m.currentRun()
+		isChat, isByOperator = s.m.turnOf(chat, run) != deskTurn && !s.m.isPrivate(chat, run), s.m.isPersonal(run)
 	})
 	return isChat, isByOperator
 }
 
 func (s served) IsShared() (isShared bool) {
-	s.m.locked(func() { isShared = s.m.isShared(s.m.currentRun()) })
+	s.m.locked(func() { isShared = s.m.isShared(s.m.chat(), s.m.currentRun()) })
 	return isShared
 }
 
@@ -130,12 +130,13 @@ func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
 
 func (s served) Replying() func() error {
 	s.m.hasTools.Store(true)
+	var chat *chatState
 	var answered string
-	s.m.locked(func() { answered = s.m.Pending })
+	s.m.locked(func() { chat = s.m.chat(); answered = chat.Pending })
 	return func() error {
 		return s.m.change(func() {
-			if s.m.Replied, s.m.isChanged = s.m.currentRun(), true; s.m.Pending == answered {
-				s.m.Pending = ""
+			if chat.Replied, s.m.isChanged = s.m.currentRun(), true; chat.Pending == answered {
+				chat.Pending = ""
 			}
 		})
 	}

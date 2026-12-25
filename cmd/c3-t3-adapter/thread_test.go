@@ -114,7 +114,7 @@ func snapshotOf(t *testing.T, changes []change) t3.Update {
 
 func sent(c *conversation) []string {
 	texts := []string{}
-	for _, message := range c.Outbox {
+	for _, message := range c.chat().Outbox {
 		texts = append(texts, message.Text)
 	}
 	return texts
@@ -184,7 +184,7 @@ func TestAnswerOfAChatTurnGoesToTheChat(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := connected()
-			c.Answers = test.answers
+			c.chat().Answers = test.answers
 			play(t, c, test.events)
 			if got := sent(c); !startsWith(got, test.want) {
 				t.Errorf("sent %q, want %q", got, test.want)
@@ -272,7 +272,7 @@ func TestAReplyStandsForTheAnswerOfItsOwnRunOnly(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := connected()
-			c.Replied = test.replied
+			c.chat().Replied = test.replied
 			play(t, c, test.events)
 			if got := sent(c); !startsWith(got, test.want) {
 				t.Errorf("sent %q, want %q", got, test.want)
@@ -291,22 +291,19 @@ func TestARestartOfC3LosesAndRepeatsNoAnswer(t *testing.T) {
 			first := connected()
 			first.Sequence = 0
 			first.apply(t3.Update{Sequence: 1, Snapshot: true}, start)
-			saved := *first.threadState
+			saved, _ := json.Marshal(first.threadState)
 			for _, change := range events[:stop] {
 				first.isChanged = false
 				if first.apply(change.update(t), start); first.isChanged {
-					data, _ := json.Marshal(first.threadState)
-					saved = threadState{}
-					_ = json.Unmarshal(data, &saved)
+					saved, _ = json.Marshal(first.threadState)
 				}
 			}
 			for _, isGap := range []bool{false, true} { // T3 replays what came after, or has only the whole
-				state := saved
-				state.Open = map[string][]string{}
-				for run, tasks := range saved.Open {
-					state.Open[run] = tasks
+				state := &threadState{}
+				if err := json.Unmarshal(saved, state); err != nil {
+					t.Fatal(err)
 				}
-				second := newConversation(&state)
+				after, second := state.Sequence, newConversation(state)
 				for _, change := range events { // what the snapshot at the start shows
 					second.put(change.update(t).Events[0].Record)
 				}
@@ -314,7 +311,7 @@ func TestARestartOfC3LosesAndRepeatsNoAnswer(t *testing.T) {
 					second.apply(snapshotOf(t, events), start)
 				} else {
 					for _, change := range events {
-						if change.Sequence > saved.Sequence {
+						if change.Sequence > after {
 							second.apply(change.update(t), start)
 						}
 					}
@@ -401,9 +398,9 @@ func TestForwardedTextFitsTheChat(t *testing.T) {
 	} {
 		c := connected()
 		c.Folder = folder
-		c.forward(text)
-		if !reflect.DeepEqual(c.Outbox, []outgoing{want}) {
-			t.Errorf("%q became %+v", text, c.Outbox)
+		c.forward(c.chat(), text)
+		if !reflect.DeepEqual(c.chat().Outbox, []outgoing{want}) {
+			t.Errorf("%q became %+v", text, c.chat().Outbox)
 		}
 	}
 }
@@ -427,12 +424,12 @@ func TestStateSurvivesAndABrokenFileStopsTheStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first.thread("thread:1").Replied = "run:1"
+	first.thread("thread:1").chat().Replied = "run:1"
 	if err := first.save(); err != nil {
 		t.Fatal(err)
 	}
 	second, err := openStore(folder)
-	if err != nil || second.thread("thread:1").Replied != "run:1" {
+	if err != nil || second.thread("thread:1").chat().Replied != "run:1" {
 		t.Fatalf("read %+v, %v", second, err)
 	}
 	for path, want := range map[string]os.FileMode{folder: 0o700, second.path: 0o600} {
@@ -440,7 +437,7 @@ func TestStateSurvivesAndABrokenFileStopsTheStart(t *testing.T) {
 			t.Errorf("%s: %v, %v", path, info.Mode(), err)
 		}
 	}
-	for _, broken := range []string{"{", "null", `{"thread:1":null}`} {
+	for _, broken := range []string{"{", "null", `{"thread:1":null}`, `{"Version":2}`, `{"Version":2,"Threads":{"thread:1":null}}`, `{"Version":2,"Threads":{"thread:1":{}}}`, `{"Version":2,"Threads":{"thread:1":{"Chats":[{},{}]}}}`} {
 		if err := os.WriteFile(second.path, []byte(broken), 0o600); err != nil {
 			t.Fatal(err)
 		}

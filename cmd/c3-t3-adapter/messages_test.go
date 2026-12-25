@@ -405,8 +405,8 @@ func TestAMessageDuringAReplyIsNotAnsweredByIt(t *testing.T) {
 	}
 	m := adapter.members[threadID]
 	m.locked(func() {
-		if m.Pending != server.last()["messageId"] {
-			t.Errorf("%q waits for an answer", m.Pending)
+		if m.chat().Pending != server.last()["messageId"] {
+			t.Errorf("%q waits for an answer", m.chat().Pending)
 		}
 	})
 }

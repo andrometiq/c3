@@ -34,14 +34,14 @@ type view struct {
 	requests map[string]t3.Request
 	items    map[string]t3.TurnItem
 	agents   map[string]t3.ProviderThread
-	chats    map[string][]string // the chat messages that went into each run
+	fromChat map[string][]string // the chat messages that went into each run
 	hasGuest map[string]bool     // the runs that a guest's went into
 	removed  map[string]bool     // those that left T3's queue without a turn of their own
 }
 
 func newView() view {
 	return view{runs: map[string]t3.Run{}, messages: map[string]t3.Message{}, requests: map[string]t3.Request{},
-		items: map[string]t3.TurnItem{}, agents: map[string]t3.ProviderThread{}, chats: map[string][]string{}, hasGuest: map[string]bool{}, removed: map[string]bool{}}
+		items: map[string]t3.TurnItem{}, agents: map[string]t3.ProviderThread{}, fromChat: map[string][]string{}, hasGuest: map[string]bool{}, removed: map[string]bool{}}
 }
 
 func (v *view) put(record any) {
@@ -56,7 +56,7 @@ func (v *view) put(record any) {
 	case *t3.Message:
 		v.messages[r.ID] = *r
 		if strings.HasPrefix(r.ID, messagePrefix) {
-			v.chats[r.RunID] = append(v.chats[r.RunID], r.ID)
+			v.fromChat[r.RunID] = append(v.fromChat[r.RunID], r.ID)
 		}
 		if strings.HasPrefix(r.ID, messagePrefix+guestMark) {
 			v.hasGuest[r.RunID] = true
@@ -93,7 +93,7 @@ const (
 	mixedTurn             // background work of a desk turn and of a chat turn together
 )
 
-// conversation follows one thread and decides what goes to its chat. It does no input or output but to
+// conversation follows one thread and decides what goes to its chats. It does no input or output but to
 // look at the files of images.
 type conversation struct {
 	view
@@ -114,17 +114,22 @@ type conversation struct {
 }
 
 func newConversation(state *threadState) *conversation {
+	for _, chat := range state.Chats {
+		chat.isRefused, chat.unsent = map[string]bool{}, map[string]int{}
+	}
 	return &conversation{view: newView(), threadState: state, startedBy: maps.Clone(state.Open), retrying: map[string]time.Time{}, cutOff: map[string]time.Time{}}
 }
 
-// turnOf follows a run that T3 started back to the ones a person started.
-func (c *conversation) turnOf(run string) turn { return c.trace(run, map[string]bool{}) }
+// turnOf follows a run that T3 started back to the ones a person started. A turn of another chat is no chat turn.
+func (c *conversation) turnOf(chat *chatState, run string) turn {
+	return c.trace(chat, run, map[string]bool{})
+}
 
-func (c *conversation) trace(id string, seen map[string]bool) turn {
+func (c *conversation) trace(chat *chatState, id string, seen map[string]bool) turn {
 	run := c.runs[id]
 	request, isLateAnswer := strings.CutPrefix(run.UserMessageID, answerPrefix)
-	if c.hasChat(id) || c.isOurs(run.UserMessageID) || c.wasAnsweredInChat(id) ||
-		isLateAnswer && slices.Contains(c.Answers, request) {
+	if c.hasChat(chat, id) || chat.isOurs(run.UserMessageID) || c.wasAnsweredInChat(chat, id) ||
+		isLateAnswer && slices.Contains(chat.Answers, request) {
 		return chatTurn
 	}
 	if seen[id] {
@@ -133,7 +138,7 @@ func (c *conversation) trace(id string, seen map[string]bool) turn {
 	seen[id] = true
 	turns := map[turn]bool{}
 	for _, parent := range c.parents(run) {
-		turns[c.trace(parent, maps.Clone(seen))] = true
+		turns[c.trace(chat, parent, maps.Clone(seen))] = true
 	}
 	switch {
 	case turns[mixedTurn], turns[chatTurn] && turns[deskTurn]:
@@ -144,22 +149,22 @@ func (c *conversation) trace(id string, seen map[string]bool) turn {
 	return deskTurn
 }
 
-// arrived notes which chat the thread has now. What began for another one stays out of it: what waits to be sent is
-// dropped, and T3 keeps the answers to messages that carry the other chat's mark.
-func (c *conversation) arrived(chat string) {
-	if c.Chat == chat {
+// arrived notes that the thread's chat is another one now. What began for the former stays out of it: what waits to be
+// sent is dropped, and T3 keeps the answers to messages that carry the other chat's mark.
+func (c *conversation) arrived(chat *chatState, route string) {
+	if chat.Route == route {
 		return
 	}
-	if c.Chat != "" {
-		c.Outbox, c.Pending, c.Trying, c.Answers, c.Given, c.StoppedAt, c.HasGuests = nil, "", nil, nil, nil, 0, false
-		c.CameAt = nil
-		c.Said = slices.DeleteFunc(c.Said, func(key string) bool { return strings.HasPrefix(key, "card:") }) // it is asked again here
+	if chat.Route != "" {
+		chat.Outbox, chat.Pending, chat.Answers, chat.Given, chat.CameAt, chat.StoppedAt, chat.HasGuests = nil, "", nil, nil, nil, 0, false
+		chat.Said = slices.DeleteFunc(chat.Said, func(key string) bool { return strings.HasPrefix(key, cardMark) }) // it is asked again here
+		c.Trying, c.Closed = nil, nil
 		for _, about := range []string{"held", "waiting", "resume", "away"} {
-			delete(c.Told, about)
+			delete(chat.Told, about)
 		}
 		c.moves++
 	}
-	c.Chat, c.isChanged = chat, true
+	chat.Route, c.isChanged = route, true
 }
 
 // chatMark ends the id of each message from a chat, so that its answer goes to no other.
@@ -170,14 +175,14 @@ func chatMark(chat string) string {
 	return "." + digest(chat)[:8]
 }
 
-// isOurs says whether a message in T3 came from the chat that the thread has now.
-func (c *conversation) isOurs(message string) bool {
+// isOurs says whether a message in T3 came from this chat.
+func (chat *chatState) isOurs(message string) bool {
 	_, mark, isMarked := strings.Cut(message, ".")
-	return strings.HasPrefix(message, messagePrefix) && (!isMarked || c.Chat == "" || "."+mark == chatMark(c.Chat))
+	return strings.HasPrefix(message, messagePrefix) && (!isMarked || chat.Route == "" || "."+mark == chatMark(chat.Route))
 }
 
-func (c *conversation) hasChat(run string) bool {
-	return slices.ContainsFunc(c.chats[run], c.isOurs)
+func (c *conversation) hasChat(chat *chatState, run string) bool {
+	return slices.ContainsFunc(c.fromChat[run], chat.isOurs)
 }
 
 // holds says whether a run, or one that it goes on with, holds a message of a kind.
@@ -200,9 +205,9 @@ func isTyped(message t3.Message) bool {
 		!(strings.HasPrefix(message.ID, feedbackPrefix) && slices.Contains([]string{whyDenied, whyOvertaken, whyOwn}, message.Text))
 }
 
-// isForeign says whether a message came from a chat that the thread had before.
-func (c *conversation) isForeign(message t3.Message) bool {
-	return strings.HasPrefix(message.ID, messagePrefix) && !c.isOurs(message.ID)
+// isForeign says whether a message came from another chat, such as one that the thread had before.
+func (chat *chatState) isForeign(message t3.Message) bool {
+	return strings.HasPrefix(message.ID, messagePrefix) && !chat.isOurs(message.ID)
 }
 
 // parents are the runs that a run goes on with. One that a person started has none.
@@ -222,8 +227,8 @@ func continued(run t3.Run) string {
 }
 
 // wasAnsweredInChat says whether the chat answered a question of a run.
-func (c *conversation) wasAnsweredInChat(run string) bool {
-	return slices.ContainsFunc(c.Answers, func(request string) bool {
+func (c *conversation) wasAnsweredInChat(chat *chatState, run string) bool {
+	return slices.ContainsFunc(chat.Answers, func(request string) bool {
 		for _, item := range c.items {
 			if item.Type == "user_input_request" && item.RequestID == request && item.RunID == run {
 				return true
@@ -263,15 +268,15 @@ func (c *conversation) latest(isWanted func(t3.Run) bool) string {
 // restart or a usage limit cut it. A message that came later but went into another run changes nothing. A
 // reply before background work ended doesn't count: that result is still news. Nor does one from Antigravity, which
 // is told to use C3's tool only for files and to write its answer as its last message.
-func (c *conversation) isReplied(run string) bool {
+func (c *conversation) isReplied(chat *chatState, run string) bool {
 	if c.agents[c.runs[run].ProviderThreadID].Driver == "antigravity" {
 		return false
 	}
 	for seen := map[string]bool{}; run != "" && !seen[run]; run = continued(c.runs[run]) {
-		if c.messages[c.Pending].RunID == run && !c.isTooLate(c.Pending, run) {
+		if c.messages[chat.Pending].RunID == run && !c.isTooLate(chat.Pending, run) {
 			return false
 		}
-		if c.Replied == run {
+		if chat.Replied == run {
 			return true
 		}
 		seen[run] = true
@@ -300,7 +305,7 @@ func (c *conversation) isTooLate(message, run string) bool {
 
 // apply takes in what T3 tells. What happened before the thread was connected causes nothing.
 func (c *conversation) apply(update t3.Update, now time.Time) {
-	isFirst := c.Sequence == 0
+	chat, isFirst := c.chat(), c.Sequence == 0
 	if update.Snapshot {
 		c.view = newView()
 	}
@@ -323,15 +328,15 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 		c.begin(run, isFirst)
 	}
 	for _, item := range items {
-		c.follow(item, now)
+		c.follow(chat, item, now)
 	}
 	for _, run := range runs {
-		c.end(run)
+		c.end(chat, run)
 		if run.UserMessageID == c.queued {
 			c.queued = ""
 		}
 	}
-	c.noteHeld(now)
+	c.noteHeld(chat, now)
 	if run := c.latest(isAtWork); c.thread.RuntimeMode == "full-access" && run != "" && run != c.FullRun {
 		c.FullRun, c.isChanged = run, true
 	}
@@ -363,32 +368,32 @@ func isOver(run t3.Run) bool {
 }
 
 // end acts on the first word that a run is over; T3 repeats it.
-func (c *conversation) end(run t3.Run) {
+func (c *conversation) end(chat *chatState, run t3.Run) {
 	if _, isOpen := c.Open[run.ID]; !isOpen || !isOver(run) || run.Status == "cancelled" { // tick looks after the last
 		return
 	}
-	turn := c.turnOf(run.ID)
+	turn := c.turnOf(chat, run.ID)
 	delete(c.Open, run.ID)
 	delete(c.retrying, run.ID)
 	c.isChanged = true
 	switch {
 	case turn == deskTurn || c.isMuted:
 	case run.Status == "failed":
-		c.say("The turn failed: " + c.failure(run.ID))
+		c.say(chat, "The turn failed: "+c.failure(run.ID))
 	case run.Status == "interrupted" && run.ID != c.stopped:
-		c.say("The turn was stopped.")
+		c.say(chat, "The turn was stopped.")
 	case run.Status != "completed":
 	case turn == mixedTurn:
-		c.say("Something in the background finished; see T3.")
-	case !c.isReplied(run.ID):
+		c.say(chat, "Something in the background finished; see T3.")
+	case !c.isReplied(chat, run.ID):
 		if answer := c.lastAnswer(run.ID); answer != "" {
-			c.answer(run.ID, answer)
-		} else if (c.hasChat(run.ID) || continued(run) != "") && !c.hasSpoken(run.ID) && !slices.Contains(c.taskRuns(), run.ID) && !c.hasPlan(run.ID) {
-			c.say("Done, without an answer.")
+			c.answer(chat, run.ID, answer)
+		} else if (c.hasChat(chat, run.ID) || continued(run) != "") && !c.hasSpoken(chat, run.ID) && !slices.Contains(c.taskRuns(), run.ID) && !c.hasPlan(run.ID) {
+			c.say(chat, "Done, without an answer.")
 		}
 	}
 	if turn == chatTurn && !c.isMuted && run.Status == "completed" && c.hasPlan(run.ID) {
-		c.say(planText)
+		c.say(chat, planText)
 	}
 }
 
@@ -404,15 +409,15 @@ func (c *conversation) hasPlan(run string) bool {
 }
 
 // hasSpoken says whether something of a run is in the chat already.
-func (c *conversation) hasSpoken(run string) bool {
-	return c.Replied == run || slices.ContainsFunc(c.Said, func(item string) bool { return c.items[item].RunID == run })
+func (c *conversation) hasSpoken(chat *chatState, run string) bool {
+	return chat.Replied == run || slices.ContainsFunc(chat.Said, func(item string) bool { return c.items[item].RunID == run })
 }
 
 // isQueueing says whether a chat message waits in T3 for a turn of its own. What comes after it must not go into
 // the turn at work. A guest's holds up nobody else.
-func (c *conversation) isQueueing() bool {
+func (c *conversation) isQueueing(chat *chatState) bool {
 	for _, run := range c.runs {
-		if run.Status == "queued" && run.SteerWhenReadyRunID == "" && c.isOurs(run.UserMessageID) && !isGuests(run.UserMessageID) {
+		if run.Status == "queued" && run.SteerWhenReadyRunID == "" && chat.isOurs(run.UserMessageID) && !isGuests(run.UserMessageID) {
 			return true
 		}
 	}
@@ -442,15 +447,15 @@ func (c *conversation) held() (messages []string) {
 }
 
 // noteHeld tells the chat once that a message of its waits until the next one, and why.
-func (c *conversation) noteHeld(now time.Time) {
+func (c *conversation) noteHeld(chat *chatState, now time.Time) {
 	if c.isStopping { // "Stopped." comes first
 		return
 	}
-	if !slices.ContainsFunc(c.held(), c.isOurs) {
+	if !slices.ContainsFunc(c.held(), chat.isOurs) {
 		c.heldSince = time.Time{}
-		c.untell("resume")
-		if c.StoppedAt == 0 {
-			c.untell("waiting")
+		c.untell(chat, "resume")
+		if chat.StoppedAt == 0 {
+			c.untell(chat, "waiting")
 		}
 		return
 	}
@@ -469,11 +474,11 @@ func (c *conversation) noteHeld(now time.Time) {
 	case now.Sub(c.heldSince) < reasonPatience:
 		return
 	}
-	c.tellWaiting(why)
+	c.tellWaiting(chat, why)
 }
 
-func (c *conversation) tellWaiting(why string) {
-	c.tell("waiting", "held", "What was still waiting is held back"+why+". It goes first when you write again.")
+func (c *conversation) tellWaiting(chat *chatState, why string) {
+	c.tell(chat, "waiting", "held", "What was still waiting is held back"+why+". It goes first when you write again.")
 }
 
 func (c *conversation) lastAnswer(run string) string { return c.lastWords(run).Text }
@@ -523,8 +528,8 @@ func isLimit(item t3.TurnItem) bool {
 }
 
 // follow acts on what happens within a run.
-func (c *conversation) follow(item t3.TurnItem, now time.Time) {
-	if _, isOpen := c.Open[item.RunID]; !isOpen || slices.Contains(c.Said, item.ID) {
+func (c *conversation) follow(chat *chatState, item t3.TurnItem, now time.Time) {
+	if _, isOpen := c.Open[item.RunID]; !isOpen || slices.Contains(chat.Said, item.ID) {
 		return
 	}
 	isDone := item.Status == "completed"
@@ -535,31 +540,32 @@ func (c *conversation) follow(item t3.TurnItem, now time.Time) {
 		}
 	case item.Type == "error":
 		delete(c.retrying, item.RunID)
-	case !isDone || c.isMuted || c.turnOf(item.RunID) != chatTurn:
+	case !isDone || c.isMuted || c.turnOf(chat, item.RunID) != chatTurn:
 	case item.Type == "dynamic_tool" && strings.HasSuffix(item.ToolName, "send_to_user"):
 		var input struct{ Message string }
 		_ = json.Unmarshal(item.Input, &input)
-		remember(&c.Said, item.ID)
-		c.answer(item.RunID, input.Message)
-	case item.Type == "compaction" && c.isCompact(item.RunID):
-		remember(&c.Said, item.ID)
-		c.say("Compacted.")
+		remember(&chat.Said, item.ID)
+		c.answer(chat, item.RunID, input.Message)
+	case item.Type == "compaction" && c.isCompact(chat, item.RunID):
+		remember(&chat.Said, item.ID)
+		c.say(chat, "Compacted.")
 	}
 }
 
 // isCompact says whether the chat asked for a compaction with this run.
-func (c *conversation) isCompact(run string) bool {
+func (c *conversation) isCompact(chat *chatState, run string) bool {
 	message := c.messages[c.runs[run].UserMessageID]
-	return strings.EqualFold(message.Text, compact) && c.isOurs(message.ID)
+	return strings.EqualFold(message.Text, compact) && chat.isOurs(message.ID)
 }
 
 // tick looks for what should have happened by now.
 func (c *conversation) tick(now time.Time) {
-	c.noteHeld(now)
+	chat := c.chat()
+	c.noteHeld(chat, now)
 	for run, since := range c.retrying {
-		if key := "retry:" + run; now.Sub(since) >= retryPatience && !slices.Contains(c.Said, key) && c.turnOf(run) == chatTurn {
-			remember(&c.Said, key)
-			c.say("The model can't be reached; T3 keeps trying.")
+		if key := "retry:" + run; now.Sub(since) >= retryPatience && !slices.Contains(chat.Said, key) && c.turnOf(chat, run) == chatTurn {
+			remember(&chat.Said, key)
+			c.say(chat, "The model can't be reached; T3 keeps trying.")
 		}
 	}
 	for id := range c.Open {
@@ -583,10 +589,10 @@ func (c *conversation) tick(now time.Time) {
 		}
 		delete(c.Open, id)
 		c.isChanged = true
-		if isChat := c.turnOf(id) == chatTurn; isChat && c.removed[id] {
-			c.say("A message that was waiting was taken out of the queue in T3.")
+		if isChat := c.turnOf(chat, id) == chatTurn; isChat && c.removed[id] {
+			c.say(chat, "A message that was waiting was taken out of the queue in T3.")
 		} else if isChat {
-			c.say("T3 cut this turn off and didn't go on with it. Send your message again if you still need it.")
+			c.say(chat, "T3 cut this turn off and didn't go on with it. Send your message again if you still need it.")
 		}
 	}
 }
@@ -601,26 +607,26 @@ func (c *conversation) hasOpenRequest() bool {
 }
 
 // say puts a line of C3's own into the outbox. Where guests read the chat, the owner gets it instead.
-func (c *conversation) say(text string) {
-	c.Outbox = append(c.Outbox, outgoing{Text: text, IsNotice: true})
+func (c *conversation) say(chat *chatState, text string) {
+	chat.Outbox = append(chat.Outbox, outgoing{Text: text, IsNotice: true})
 	c.isChanged = true
 }
 
 // tell says something once, until what it is about changes.
-func (c *conversation) tell(about, what, text string) {
-	if c.Told[about] == what {
+func (c *conversation) tell(chat *chatState, about, what, text string) {
+	if chat.Told[about] == what {
 		return
 	}
-	c.Told[about], c.isChanged = what, true
+	chat.Told[about], c.isChanged = what, true
 	if text != "" {
-		c.say(text)
+		c.say(chat, text)
 	}
 }
 
 // untell lets tell say it again.
-func (c *conversation) untell(about string) {
-	if _, isTold := c.Told[about]; isTold {
-		delete(c.Told, about)
+func (c *conversation) untell(chat *chatState, about string) {
+	if _, isTold := chat.Told[about]; isTold {
+		delete(chat.Told, about)
 		c.isChanged = true
 	}
 }
@@ -634,33 +640,33 @@ const stayedText = "The answer to this stayed at the computer."
 
 // answer passes on what the agent wrote in a run. If somebody typed into that run in T3 it may be an answer to them,
 // so guests get one line instead; and so does everybody if it holds a message from another chat.
-func (c *conversation) answer(run, text string) {
-	isForeign := c.holds(run, c.isForeign, map[string]bool{})
+func (c *conversation) answer(chat *chatState, run, text string) {
+	isForeign := c.holds(run, chat.isForeign, map[string]bool{})
 	if !isForeign && !c.holds(run, isTyped, map[string]bool{}) {
-		c.forward(text)
+		c.forward(chat, text)
 		return
 	}
 	instead, key := stayedText, "stayed:"+run
-	if slices.Contains(c.Said, key) {
+	if slices.Contains(chat.Said, key) {
 		instead = ""
 	} else {
-		remember(&c.Said, key)
+		remember(&chat.Said, key)
 	}
-	before := len(c.Outbox)
+	before := len(chat.Outbox)
 	switch {
-	case !isForeign && !c.HasGuests:
-		if c.forward(text); len(c.Outbox) > before { // only the broker knows whether this is a chat for guests
-			c.Outbox[before].IsShared, c.Outbox[before].ForGuests = true, instead
+	case !isForeign && !chat.HasGuests:
+		if c.forward(chat, text); len(chat.Outbox) > before { // only the broker knows whether this is a chat for guests
+			chat.Outbox[before].IsShared, chat.Outbox[before].ForGuests = true, instead
 		}
 	case instead != "":
-		c.Outbox = append(c.Outbox, outgoing{Text: instead})
+		chat.Outbox = append(chat.Outbox, outgoing{Text: instead})
 	}
 	c.isChanged = true
 }
 
 // forward passes on what the agent wrote. T3's own links mean nothing in a chat, and of the files it
 // names only images inside the thread's folder go along.
-func (c *conversation) forward(text string) {
+func (c *conversation) forward(chat *chatState, text string) {
 	var images []string
 	text = localImage.ReplaceAllStringFunc(threadLink.ReplaceAllString(text, "$1"), func(link string) string {
 		path := localImage.FindStringSubmatch(link)[1]
@@ -673,7 +679,7 @@ func (c *conversation) forward(text string) {
 	if text = strings.TrimSpace(text); text == "" && images == nil {
 		return
 	}
-	c.Outbox = append(c.Outbox, outgoing{Text: text, Images: images})
+	chat.Outbox = append(chat.Outbox, outgoing{Text: text, Images: images})
 	c.isChanged = true
 }
 

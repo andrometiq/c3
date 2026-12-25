@@ -185,12 +185,19 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 	for _, batch := range m.inOrder(messages) {
 		var keys []string
 		var isLoose bool
-		var chat string
+		var chat *chatState
+		var mark string
 		m.locked(func() {
-			isLoose, chat = m.IsLoose, m.Chat
+			isLoose = m.IsLoose
 			batch = slices.DeleteFunc(batch, func(in c3types.Inbound) bool {
 				return !slices.ContainsFunc(keysOf(&in), func(key string) bool { return !slices.Contains(m.Handed, key) })
 			})
+			for i := range batch {
+				if chat = m.chatOf(&batch[i]); chat == nil {
+					return
+				}
+				mark = chatMark(chat.Route)
+			}
 		})
 		if isLoose {
 			return errApart
@@ -198,22 +205,20 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 		if len(batch) == 0 {
 			continue
 		}
-		if slices.ContainsFunc(batch, func(in c3types.Inbound) bool {
-			return isElsewhere(&in, chat)
-		}) {
+		if chat == nil {
 			return errElsewhere
 		}
 		for i := range batch {
 			keys = append(keys, keysOf(&batch[i])...)
 		}
-		send := handover{ID: digest(strings.Join(keys, "\n")) + chatMark(chat), Keys: keys}
+		send := handover{ID: digest(strings.Join(keys, "\n")) + mark, Keys: keys}
 		if slices.ContainsFunc(batch, isFromGuest) {
 			send.ID = guestMark + send.ID
 		}
 		word, rest := commandOf(&batch[0])
 		send.IsRaw = word != ""
 		m.locked(func() {
-			send.Try = m.Refused
+			send.Try = chat.Refused
 			if m.Trying != nil && len(m.Trying.Keys) == len(keys) && allOf(keys, func(key string) bool { return slices.Contains(m.Trying.Keys, key) }) {
 				send.ID, send.Try, send.Agent = m.Trying.ID, m.Trying.Try, m.Trying.Agent
 			}
@@ -221,15 +226,15 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 		var err error
 		var isAnswer bool
 		if send.IsRaw {
-			err = m.command(ctx, send, batch[0], word, rest)
-		} else if isAnswer, err = m.takeAnswer(ctx, keys, batch); err == nil && !isAnswer {
-			err = m.dispatch(ctx, send, batch, "")
+			err = m.command(ctx, chat, send, batch[0], word, rest)
+		} else if isAnswer, err = m.takeAnswer(ctx, chat, keys, batch); err == nil && !isAnswer {
+			err = m.dispatch(ctx, chat, send, batch, "")
 		}
 		var refused *t3.CallError
 		if errors.As(err, &refused) && refused.LacksRight { // kept, it would hold up all that follows
 			err = m.change(func() {
 				m.overtaking = ""
-				m.say("Your message was dropped, because C3 has no right to do that in T3: " + refused.Reason)
+				m.say(chat, "Your message was dropped, because C3 has no right to do that in T3: "+refused.Reason)
 			})
 		}
 		if err == nil {
@@ -240,11 +245,6 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 		}
 	}
 	return nil
-}
-
-// isElsewhere says whether a message came from another chat than the thread has now.
-func isElsewhere(in *c3types.Inbound, chat string) bool {
-	return chat != "" && in.DrainedFrom == "" && ipc.RouteID(in.Channel, in.ChatID, in.TopicID) != chat
 }
 
 func (c *conversation) markHanded(keys []string) {
@@ -259,8 +259,10 @@ func (c *conversation) markHanded(keys []string) {
 // landed notes that T3 has a message.
 func (c *conversation) landed(send handover) {
 	c.markHanded(send.Keys)
-	if !send.IsRaw {
-		c.NeedsSheet, c.Agent = false, send.Agent
+	for _, chat := range c.Chats {
+		if !send.IsRaw && chat.isOurs(messagePrefix+send.ID) {
+			chat.NeedsSheet, chat.Agent = false, send.Agent
+		}
 	}
 	c.IsFresh, c.isChanged = false, true
 	c.settled(send)
@@ -274,34 +276,39 @@ func (c *conversation) settled(send handover) {
 }
 
 // command does what a slash command asks of C3, and leaves any other to the agent.
-func (m *member) command(ctx context.Context, send handover, in c3types.Inbound, word, rest string) error {
+func (m *member) command(ctx context.Context, chat *chatState, send handover, in c3types.Inbound, word, rest string) error {
 	switch strings.ToLower(word) {
 	case "stop":
 		m.locked(func() { m.stopped, m.isStopping = m.currentRun(), true })
-		err := m.order(ctx, send, "/stop", "thread.stop", nil, "Stopped.")
-		m.change(func() { m.isStopping = false; m.noteHeld(time.Now()) })
+		err := m.order(ctx, chat, send, "/stop", "thread.stop", nil, "Stopped.")
+		m.change(func() { m.isStopping = false; m.noteHeld(chat, time.Now()) })
 		return err
 	case "new", "clear":
 		if _, off := m.server.Offers(); off[t3.FreshContext] != "" {
-			m.change(func() { m.say("This T3 can't empty the context; start a new thread there.") })
+			m.change(func() { m.say(chat, "This T3 can't empty the context; start a new thread there.") })
 			return nil
 		}
-		m.change(func() { m.IsFresh, m.NeedsSheet, m.isChanged = true, true, true })
+		m.change(func() {
+			m.IsFresh, m.isChanged = true, true
+			for _, chat := range m.Chats { // the rules go with the context
+				chat.NeedsSheet = true
+			}
+		})
 		if rest == "" && len(in.Attachments) == 0 {
-			m.change(func() { m.say("Your next message starts with an empty context.") })
+			m.change(func() { m.say(chat, "Your next message starts with an empty context.") })
 			return nil
 		}
 		in.Text, send.IsRaw = rest, false
-		return m.dispatch(ctx, send, []c3types.Inbound{in}, "")
+		return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, "")
 	case "model":
-		m.working.Go(func() { m.chooseModel(ctx, rest) })
+		m.working.Go(func() { m.chooseModel(ctx, chat, rest) })
 		return nil
 	}
-	return m.dispatch(ctx, send, []c3types.Inbound{in}, strings.TrimSpace("/"+word+" "+rest))
+	return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, strings.TrimSpace("/"+word+" "+rest))
 }
 
 // order has T3 do something to the thread, and says how that went.
-func (m *member) order(ctx context.Context, send handover, name, kind string, fields map[string]any, done string) error {
+func (m *member) order(ctx context.Context, chat *chatState, send handover, name, kind string, fields map[string]any, done string) error {
 	payload := map[string]any{"type": kind, "commandId": send.command(), "threadId": m.id}
 	for field, value := range fields {
 		payload[field] = value
@@ -314,7 +321,7 @@ func (m *member) order(ctx context.Context, send handover, name, kind string, fi
 	case err != nil:
 		return err
 	}
-	m.change(func() { m.say(done) })
+	m.change(func() { m.say(chat, done) })
 	return nil
 }
 
@@ -462,10 +469,10 @@ func (p provider) models() (names []any, slugs map[string]string) {
 }
 
 // chooseModel gives the thread the model that the owner named, or lets them tap one, or another agent and its model.
-func (m *member) chooseModel(ctx context.Context, wanted string) {
+func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string) {
 	providers, err := m.providers(ctx)
 	if err != nil {
-		m.change(func() { m.say("T3 didn't say which models it has. Try again.") })
+		m.change(func() { m.say(chat, "T3 didn't say which models it has. Try again.") })
 		return
 	}
 	now := m.known().ModelSelection
@@ -489,14 +496,14 @@ func (m *member) chooseModel(ctx context.Context, wanted string) {
 		names = append(names, otherAgent)
 	}
 	if len(names) == 0 {
-		m.change(func() { m.say("T3 lists no models for this thread.") })
+		m.change(func() { m.say(chat, "T3 lists no models for this thread.") })
 		return
 	}
 	ask := func(question string, options []any) (string, bool) {
 		answer := m.session.Ask(ctx, m.conn, map[string]any{"question": question, "options": options}, askShownWithin, askAnsweredWithin)
 		text := resultText(answer)
 		if answer.IsError {
-			m.change(func() { m.say("The models can't be shown: " + text) })
+			m.change(func() { m.say(chat, "The models can't be shown: "+text) })
 			return "", false
 		}
 		return text, slices.Contains(options, any(text)) // else nobody tapped
@@ -538,7 +545,7 @@ func (m *member) chooseModel(ctx context.Context, wanted string) {
 	}
 	last := m.known().ModelSelection
 	if last.InstanceID != now.InstanceID { // the question was open for a while
-		m.change(func() { m.say("This thread changed its agent meanwhile, so its model stays. Send /model again.") })
+		m.change(func() { m.say(chat, "This thread changed its agent meanwhile, so its model stays. Send /model again.") })
 		return
 	}
 	target := t3.Model{InstanceID: chosen.InstanceID, Model: slugs[name]}
@@ -549,24 +556,24 @@ func (m *member) chooseModel(ctx context.Context, wanted string) {
 		mayGo := func(s setting) bool { return target.InstanceID == last.InstanceID && s.Role != "mode" } // a mode can skip approvals
 		target.Options, lost = fitting(providers, last, target, mayGo)                                    // T3 replaces the whole choice
 	}
-	m.useModel(ctx, target, strings.TrimSpace("This thread now uses "+done+". "+backToDefault(lost)))
+	m.useModel(ctx, chat, target, strings.TrimSpace("This thread now uses "+done+". "+backToDefault(lost)))
 }
 
-func (m *member) useModel(ctx context.Context, target t3.Model, done string) {
+func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model, done string) {
 	err := m.give(ctx, map[string]any{"type": "thread.model-selection.set", "commandId": "c3:cmd:" + rand.Text(), "threadId": m.id,
 		"modelSelection": target})
 	var refused *t3.CallError
 	m.change(func() {
 		switch {
 		case errors.As(err, &refused) && target.InstanceID != m.view.thread.ModelSelection.InstanceID && isAtWork(m.runs[m.currentRun()]):
-			m.say("T3 refused: " + refused.Reason + " It changes the agent only between turns, so send /model again when this one is over, or /stop first.")
+			m.say(chat, "T3 refused: "+refused.Reason+" It changes the agent only between turns, so send /model again when this one is over, or /stop first.")
 		case refused != nil:
-			m.say("T3 refused the model: " + refused.Reason)
+			m.say(chat, "T3 refused the model: "+refused.Reason)
 		case err != nil:
-			m.say("T3 can't be reached; look there whether the model changed.")
+			m.say(chat, "T3 can't be reached; look there whether the model changed.")
 		default:
 			m.view.thread.ModelSelection = target // T3's own word on it can come after the next message
-			m.say(done)
+			m.say(chat, done)
 		}
 	})
 }
@@ -581,20 +588,20 @@ var (
 )
 
 // dispatch sends messages to the agent: raw as it is, or else each in a block of its own.
-func (m *member) dispatch(ctx context.Context, send handover, messages []c3types.Inbound, raw string) error {
+func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound, raw string) error {
 	thread := m.known()
 	var isFresh, needsSheet, hasQuestion bool
-	var notice string
+	var notice, route string
 	m.locked(func() {
 		agent := m.view.thread.ModelSelection.InstanceID
-		if agent != "" && m.Agent != agent { // it knows nothing of this chat, or that isn't known
-			if m.Agent != "" {
+		if agent != "" && chat.Agent != agent { // it knows nothing of this chat, or that isn't known
+			if chat.Agent != "" {
 				m.hasTools.Store(false)
 			}
-			m.NeedsSheet, m.Agent, m.isChanged = true, "", true
+			chat.NeedsSheet, chat.Agent, m.isChanged = true, "", true
 		}
 		send.Agent = cmp.Or(send.Agent, agent)
-		isFresh, needsSheet, hasQuestion, notice = m.IsFresh, m.NeedsSheet, m.hasQuestion(), m.Notice
+		isFresh, needsSheet, hasQuestion, notice, route = m.IsFresh, chat.NeedsSheet, m.hasQuestion(), chat.Notice, chat.Route
 	})
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {
 		return errGone
@@ -614,15 +621,16 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	if checked.ModelSelection.InstanceID != thread.ModelSelection.InstanceID || checked.RuntimeMode == "full-access" || said == "" && checked.RuntimeMode != thread.RuntimeMode {
 		return t3.ErrDown
 	}
-	if err := m.resume(ctx, messages); err != nil {
+	if err := m.resume(ctx, chat, messages); err != nil {
 		return err
 	}
-	if err := m.makeWay(ctx, send, messages); err != nil {
+	if err := m.makeWay(ctx, chat, send, messages); err != nil {
 		return err
 	}
 	text := raw
 	var attachments = []t3.Attachment{}
-	about := note{Topic: m.topic(), Channel: m.capabilities().Channel}
+	place := m.places()[route]
+	about := note{Topic: place.Name, Channel: place.Channel}
 	var parts []string
 	for i := range messages {
 		if raw == "" {
@@ -660,7 +668,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	if size(text) > textLimit || size(asJSON(about)) > noteLimit { // a command, or files with very long names
 		return m.change(func() {
 			m.overtaking = "" // it doesn't go in, so it declines nothing more
-			m.say("This message is too long for T3, so the agent didn't get it.")
+			m.say(chat, "This message is too long for T3, so the agent didn't get it.")
 		})
 	}
 	payload := map[string]any{"type": "message.dispatch", "commandId": send.command(), "messageId": messagePrefix + send.ID,
@@ -674,7 +682,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	}
 	isApart := strings.HasPrefix(send.ID, guestMark) // a guest doesn't interrupt the owner's turn, nor get its answer
 	m.locked(func() {
-		isApart = isApart || m.FullRun != "" && m.FullRun == m.latest(isAtWork) || m.isQueueing() || m.holds(m.currentRun(), m.isForeign, map[string]bool{})
+		isApart = isApart || m.FullRun != "" && m.FullRun == m.latest(isAtWork) || m.isQueueing(chat) || m.holds(m.currentRun(), chat.isForeign, map[string]bool{})
 	})
 	switch {
 	case isFresh:
@@ -685,13 +693,13 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	// Before T3 has it: the turn at work can end while T3 takes this in.
 	var isLoose, isElsewhere, isOther bool
 	if err := m.change(func() {
-		isLoose, isElsewhere, isOther = m.IsLoose, !m.isOurs(messagePrefix+send.ID), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode
+		isLoose, isElsewhere, isOther = m.IsLoose, !chat.isOurs(messagePrefix+send.ID), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode
 		if isLoose || isElsewhere || isOther { // files take a while
 			m.overtaking = ""
 			return
 		}
-		m.HasGuests = m.HasGuests || slices.ContainsFunc(messages, isGuestsOwn)
-		if m.Pending, m.isChanged = messagePrefix+send.ID, true; send.Keys != nil {
+		chat.HasGuests = chat.HasGuests || slices.ContainsFunc(messages, isGuestsOwn)
+		if chat.Pending, m.isChanged = messagePrefix+send.ID, true; send.Keys != nil {
 			m.Trying = &send
 		}
 	}); err != nil {
@@ -711,7 +719,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 		switch {
 		case errors.As(err, &refused):
 			m.settled(send)
-			m.Refused, m.refusal, m.isChanged = m.Refused+1, send.Keys, true
+			chat.Refused, m.refusal, m.isChanged = chat.Refused+1, send.Keys, true
 		case err == nil:
 			m.landed(send)
 			if payload["deliveryIntent"] == nil && !isGuests(messagePrefix+send.ID) && !m.hasRunOf(messagePrefix+send.ID) {
@@ -723,7 +731,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 
 // resume lets what T3 holds back go before the next message, as T3's own apps do. A guest's message lets go only
 // what guests wrote.
-func (m *member) resume(ctx context.Context, messages []c3types.Inbound) error {
+func (m *member) resume(ctx context.Context, chat *chatState, messages []c3types.Inbound) error {
 	var held []string
 	m.locked(func() { held = m.held() })
 	messages = slices.DeleteFunc(slices.Clone(messages), func(in c3types.Inbound) bool { return in.IsEvent() })
@@ -734,7 +742,7 @@ func (m *member) resume(ctx context.Context, messages []c3types.Inbound) error {
 	var refused *t3.CallError
 	if errors.As(err, &refused) {
 		return m.change(func() {
-			m.tell("resume", refused.Reason, "T3 still holds back what was waiting: "+refused.Reason)
+			m.tell(chat, "resume", refused.Reason, "T3 still holds back what was waiting: "+refused.Reason)
 		})
 	}
 	return err
@@ -830,7 +838,7 @@ func (m *member) askBeforeActing(ctx context.Context, thread t3.Thread) (said st
 	return said, m.change(func() {
 		m.FullRun, m.isChanged = m.latest(isAtWork), true
 		m.view.thread.RuntimeMode = mode // T3's own word on it can come after the next message
-		m.say(said)
+		m.say(m.chat(), said)
 	})
 }
 
@@ -918,13 +926,14 @@ func (m *member) handOverOrStop(ctx context.Context, messages []c3types.Inbound)
 	}
 	var isHeld bool
 	_ = m.change(func() {
+		chat := m.chat()
 		for _, push := range m.pushed {
 			all = append(all, unmerged(push.Inbound)...)
 		}
-		if m.StoppedAt != 0 && isLifted(all, m.StoppedAt) {
-			m.StoppedAt, m.isChanged = 0, true
+		if chat.StoppedAt != 0 && isLifted(all, chat.StoppedAt) {
+			chat.StoppedAt, m.isChanged = 0, true
 		}
-		isHeld = m.StoppedAt != 0
+		isHeld = chat.StoppedAt != 0
 	})
 	if isHeld {
 		return errHeld
@@ -947,12 +956,13 @@ func (m *member) handOverOrStop(ctx context.Context, messages []c3types.Inbound)
 	}
 	last := stops[len(stops)-1].MessageID
 	_ = m.change(func() {
+		chat := m.chat()
 		for _, stop := range stops {
 			m.markHanded(keysOf(&stop))
 		}
 		if !isLifted(all, last) {
-			m.StoppedAt, m.overtaking, m.isChanged = last, "", true
-			m.tellWaiting(", because the turn was stopped")
+			chat.StoppedAt, m.overtaking, m.isChanged = last, "", true
+			m.tellWaiting(chat, ", because the turn was stopped")
 		}
 	})
 	return errHeld

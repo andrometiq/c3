@@ -8,40 +8,71 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/ipc"
 )
 
 // threadState is what C3 must still know about a connected thread after a restart. T3 has the rest.
 type threadState struct {
-	Folder    string // where the agent works; to the broker a part of who this is, so it never changes
-	IsLoose   bool   // it has no topic, or lost it, and C3 doesn't ask for one
-	Chat      string // the last chat it had
-	Notice    string // the broker's word on it as it was attached: that it has guests
-	HasGuests bool   // and a guest has written there
-	Sequence  int64  // of the last event that changed something here
+	Folder   string // where the agent works; to the broker a part of who this is, so it never changes
+	IsLoose  bool   // it has no topic, or lost it, and C3 doesn't ask for one
+	Sequence int64  // of the last event that changed something here
 
 	LastRun int64               // the highest ordinal of a run seen
 	Open    map[string][]string // the runs not finished yet, each with the runs whose background tasks were pending as it began
-	Replied string              // the run in which the agent last replied to the chat
-	Pending string              // the message handed over since then, by T3's id for it
-	Said    []string            // the items that were passed on or told about, newest last
-	Answers []string            // the requests answered in chat, newest last
-	Outbox  []outgoing          // not sent to chat yet
+	Closed  []string            // the requests and blocked commands that can't be decided in chat any more, newest last
 
-	Given  map[string]map[string]any // the chat's answers to requests still open, by question
-	CameAt map[string]time.Time      // when each open question came to the chat, by request and card
+	Handed []string  // the chat messages T3 has, newest last; each key names its chat too
+	Trying *handover // one that T3 may or may not have
 
-	Handed    []string          // the chat messages T3 has, newest last
-	Trying    *handover         // one that T3 may or may not have
+	IsFresh bool   // the next message starts with an empty context
+	FullRun string // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
+
+	Chats []*chatState // for now always one
+}
+
+// chatState is what C3 must still know about one of a thread's chats.
+type chatState struct {
+	Route     string // as ipc.RouteID names it; empty until the thread had a topic
+	Notice    string // the broker's word on it as it was attached: that it has guests
+	HasGuests bool   // and a guest has written there
+
+	Replied string     // the run in which the agent last replied to it
+	Pending string     // the message handed over since then, by T3's id for it
+	Said    []string   // the items that were passed on or told about, newest last
+	Answers []string   // the requests answered here, newest last
+	Outbox  []outgoing // not sent yet
+
+	Given  map[string]map[string]any // the answers to requests still open, by question
+	CameAt map[string]time.Time      // when each open question came here, by request and card
+
 	Refused   int64             // how often T3 has refused a message
 	StoppedAt int64             // the /stop that went ahead of waiting messages; they wait for one that came after it
 	Told      map[string]string // what a line was last sent about, by subject
 
-	IsFresh    bool   // the next message starts with an empty context
-	NeedsSheet bool   // and the next note carries the rules for this chat
+	NeedsSheet bool   // the next note carries the rules for this chat
 	Agent      string // who has the rules, as T3 names its set-ups of agents
-	FullRun    string // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
+
+	posted    []card
+	isRefused map[string]bool // the questions that the broker couldn't post
+	unsent    map[string]int  // how often a card couldn't be sent
+}
+
+// chat is the one chat that a thread has for now. Who has a message or a card at hand takes the chat from that.
+func (s *threadState) chat() *chatState { return s.Chats[0] }
+
+// chatOf returns the chat that a message came from, nil if the thread doesn't have that one now.
+func (s *threadState) chatOf(in *c3types.Inbound) *chatState {
+	for _, chat := range s.Chats {
+		if chat.Route == "" || in.DrainedFrom != "" || chat.Route == ipc.RouteID(in.Channel, in.ChatID, in.TopicID) {
+			return chat
+		}
+	}
+	return nil
 }
 
 // handover is one message to T3, made of one or more of the chat's.
@@ -83,29 +114,92 @@ func openStore(folder string) (*store, error) {
 		return s, nil
 	}
 	if err == nil {
-		err = json.Unmarshal(data, &s.threads)
+		s.threads, err = readThreads(data)
 	}
-	if err == nil && (s.threads == nil || slices.Contains(slices.Collect(maps.Values(s.threads)), nil)) {
-		err = errors.New("a thread in it is empty")
-	}
-	if err != nil { // starting without it would send old answers again
+	switch {
+	case errors.Is(err, errNewer):
+		return nil, fmt.Errorf("t3: %s is %w; update C3. The file stays as it is, and messages from chat wait in their topics", s.path, err)
+	case err != nil: // starting without it would send old answers again
 		return nil, fmt.Errorf("t3: %s can't be read; move it away and connect the threads again: %w", s.path, err)
 	}
 	return s, nil
+}
+
+// fileVersion is of threads.json. The first had no number, and the threads at its top.
+const fileVersion = 2
+
+type savedFile struct {
+	Version int
+	Threads map[string]*threadState
+}
+
+var errNewer = errors.New("from a newer C3")
+
+func readThreads(data []byte) (map[string]*threadState, error) {
+	var about struct{ Version int }
+	if err := json.Unmarshal(data, &about); err != nil {
+		return nil, err
+	}
+	if about.Version > fileVersion {
+		return nil, errNewer
+	}
+	var file savedFile
+	var err error
+	if about.Version == fileVersion {
+		err = json.Unmarshal(data, &file)
+	} else {
+		file.Threads, err = readFirst(data)
+	}
+	if err == nil && file.Threads == nil {
+		err = errors.New("it is empty")
+	}
+	for _, thread := range file.Threads {
+		if thread == nil || len(thread.Chats) != 1 || thread.Chats[0] == nil {
+			err = errors.New("a thread in it is empty, or hasn't one chat")
+		}
+	}
+	return file.Threads, err
+}
+
+// readFirst reads a file of the first version, in which a thread had the fields of its one chat among its own.
+func readFirst(data []byte) (threads map[string]*threadState, err error) {
+	var old map[string]*struct {
+		threadState
+		chatState
+		Chat string
+	}
+	if err := json.Unmarshal(data, &old); err != nil || old == nil {
+		return nil, err
+	}
+	threads = map[string]*threadState{}
+	for id, both := range old {
+		if threads[id] = nil; both == nil {
+			continue
+		}
+		thread, chat := both.threadState, both.chatState
+		chat.Route, thread.Chats = both.Chat, []*chatState{&chat}
+		for _, key := range chat.Said {
+			if about, isCard := strings.CutPrefix(key, cardMark); isCard { // some were closed, others only told about
+				thread.Closed = append(thread.Closed, about)
+			}
+		}
+		threads[id] = &thread
+	}
+	return threads, nil
 }
 
 // thread returns the state of a thread, new if there is none. The caller holds the lock.
 func (s *store) thread(id string) *threadState {
 	state := s.threads[id]
 	if state == nil {
-		state = &threadState{NeedsSheet: true, IsLoose: true}
+		state = &threadState{IsLoose: true, Chats: []*chatState{{NeedsSheet: true}}}
 		s.threads[id] = state
 	}
 	if state.Open == nil {
 		state.Open = map[string][]string{}
 	}
-	if state.Told == nil {
-		state.Told = map[string]string{}
+	if chat := state.chat(); chat.Told == nil {
+		chat.Told = map[string]string{}
 	}
 	return state
 }
@@ -120,7 +214,7 @@ func (s *store) connected() []string {
 
 // save writes the file. The caller holds the lock.
 func (s *store) save() error {
-	data, err := json.Marshal(s.threads)
+	data, err := json.Marshal(savedFile{fileVersion, s.threads})
 	if err != nil {
 		return err
 	}

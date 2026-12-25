@@ -1,0 +1,123 @@
+{
+ "thread:1": {
+  "Folder": "/work",
+  "IsLoose": false,
+  "Chat": "telegram/-100/5",
+  "Notice": "This chat has guests.",
+  "HasGuests": true,
+  "Sequence": 40,
+  "LastRun": 3,
+  "Open": {
+   "run:2": [],
+   "run:3": [
+    "run:2"
+   ]
+  },
+  "Replied": "run:3",
+  "Pending": "c3:msg:119dad9e893ce88c748184a8.dcb47033",
+  "Said": [
+   "item:7",
+   "card:request:refused",
+   "card:item:blocked",
+   "card:0123456789abcdef01234567",
+   "stayed:run:1"
+  ],
+  "Answers": [
+   "request:1"
+  ],
+  "Outbox": [
+   {
+    "Text": "may have arrived",
+    "Images": null,
+    "IsNotice": false,
+    "IsShared": false,
+    "ForGuests": "",
+    "IsAsking": false,
+    "Asks": "",
+    "IsTrying": true,
+    "Doubts": 0
+   },
+   {
+    "Text": "42",
+    "Images": [
+     "/work/plot.png"
+    ],
+    "IsNotice": false,
+    "IsShared": true,
+    "ForGuests": "The answer to this stayed at the computer.",
+    "IsAsking": false,
+    "Asks": "",
+    "IsTrying": false,
+    "Doubts": 0
+   },
+   {
+    "Text": "Which bird?",
+    "Images": null,
+    "IsNotice": false,
+    "IsShared": false,
+    "ForGuests": "",
+    "IsAsking": true,
+    "Asks": "request:2 0123456789abcdef01234567",
+    "IsTrying": false,
+    "Doubts": 0
+   }
+  ],
+  "Given": {
+   "request:2": {
+    "89abcdef0123456789abcdef": "Blue"
+   }
+  },
+  "CameAt": {
+   "request:2 89abcdef0123456789abcdef": "2026-12-24T18:00:00Z"
+  },
+  "Handed": [
+   "dde99bc49d5997d7cdbd9f0b"
+  ],
+  "Trying": {
+   "ID": "fdf0e737e9437375b46d7094.dcb47033",
+   "Keys": [
+    "df4415256fc261fd4fdddf40"
+   ],
+   "IsRaw": false,
+   "IsTap": false,
+   "Agent": "claude",
+   "Try": 2
+  },
+  "Refused": 3,
+  "StoppedAt": 6,
+  "Told": {
+   "T3": "key",
+   "held": "The disk is full."
+  },
+  "IsFresh": true,
+  "NeedsSheet": true,
+  "Agent": "claude",
+  "FullRun": "run:1"
+ },
+ "thread:2": {
+  "Folder": "/other",
+  "IsLoose": true,
+  "Chat": "",
+  "Notice": "",
+  "HasGuests": false,
+  "Sequence": 0,
+  "LastRun": 0,
+  "Open": {},
+  "Replied": "",
+  "Pending": "",
+  "Said": null,
+  "Answers": null,
+  "Outbox": null,
+  "Given": null,
+  "CameAt": null,
+  "Handed": null,
+  "Trying": null,
+  "Refused": 0,
+  "StoppedAt": 0,
+  "Told": {},
+  "IsFresh": false,
+  "NeedsSheet": true,
+  "Agent": "",
+  "FullRun": ""
+ }
+}

@@ -112,14 +112,14 @@ func TestAMessageDeclinesAnApprovalWhoseCardWasGivenUp(t *testing.T) {
 	server.tell(asksFor("a", 10, "git push")...)
 	for try := 1; try <= mostTries; try++ {
 		eventually(t, "the card", func() (isPosted bool) {
-			m.locked(func() { isPosted = len(m.posted) == 1 })
+			m.locked(func() { isPosted = len(m.chat().posted) == 1 })
 			return isPosted && len(chat.received()) > 0
 		})
 		chat.set(func() {
 			_ = chat.conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: chat.cards[0], Behavior: ipc.PermissionUnsent})
 		})
 		eventually(t, "it is noted", func() (isNoted bool) {
-			m.locked(func() { isNoted = len(m.unsent) == 1 && slices.Max(mapsValues(m.unsent)) == try })
+			m.locked(func() { isNoted = len(m.chat().unsent) == 1 && slices.Max(mapsValues(m.chat().unsent)) == try })
 			return isNoted
 		})
 	}
@@ -320,6 +320,57 @@ func TestAMoveInTheMiddleOfAForm(t *testing.T) {
 	}
 }
 
+// The answer has a file, and while C3 fetches it the thread gets another chat. That one is asked for itself.
+func TestAnAnswerFromTheFormerChatIsNotTheNextOnes(t *testing.T) {
+	server, chat, adapter := chatting(t)
+	server.tell(askedAt(asks("a", 10, "["+remove+"]"), time.Now().Add(-time.Minute), "run:1")...)
+	eventually(t, "the card", func() bool { return len(chat.received()) == 1 })
+	isDue := make(chan struct{})
+	chat.set(func() { chat.slowFile = isDue })
+	in := writtenNext(2, "as in the picture")
+	in.Attachments = []c3types.Attachment{{Kind: "photo", FileID: "f1"}}
+	chat.push(in)
+	settle()
+	moveTo(t, chat, adapter)
+	eventually(t, "the card in the next chat", func() bool { return len(chat.received()) == 2 })
+	close(isDue)
+	eventually(t, "the file comes", func() (isThere bool) { chat.set(func() { isThere = chat.slowFile == nil }); return isThere })
+	settle()
+	settle()
+	if got := server.answers(); len(got) > 0 {
+		t.Errorf("T3 got %q", got)
+	}
+}
+
+// What was told in words gets no card later, even when T3 tells more of it.
+func TestABlockedCommandToldInWordsStaysSo(t *testing.T) {
+	server, chat, _ := connectedChat(t)
+	chat.push(message(1, "clean up"))
+	waitForTexts(t, server, 1)
+	whole := blockedAt("a", 10, "rm -rf build", time.Now())
+	server.tell(strings.Replace(whole, `"input":"rm -rf build"`, `"input":null`, 1))
+	waitForChat(t, chat, blockedText)
+	server.tell(whole)
+	settle()
+	settle()
+	waitForChat(t, chat, blockedText)
+}
+
+// T3 refused what the former chat decided, and still waits. The next chat hears that too.
+func TestTheNextChatHearsOfWhatT3Refused(t *testing.T) {
+	server, chat, adapter := chatting(t)
+	server.tell(asksFor("a", 10, "git push")...)
+	eventually(t, "the card", func() bool { return len(chat.received()) == 1 })
+	server.before(func(bool) error { return &t3.CallError{Reason: "no"} })
+	chat.tapOn(1, "allow")
+	isTold := func(times int) func() bool {
+		return func() bool { return strings.Count(strings.Join(chat.received(), "\n"), "Give it in T3.") == times }
+	}
+	eventually(t, "it is told", isTold(1))
+	moveTo(t, chat, adapter)
+	eventually(t, "the next chat is told", isTold(2))
+}
+
 // The old topic can't take the card, for example since it was deleted. The owner connects the thread to another one.
 func TestACardThatWasGivenUpComesInTheNextChat(t *testing.T) {
 	server, chat, adapter := chatting(t)
@@ -327,7 +378,7 @@ func TestACardThatWasGivenUpComesInTheNextChat(t *testing.T) {
 	server.tell(asksFor("a", 10, "git push")...)
 	for try := 1; try <= mostTries; try++ {
 		eventually(t, "the card", func() (isPosted bool) {
-			m.locked(func() { isPosted = len(m.posted) == 1 })
+			m.locked(func() { isPosted = len(m.chat().posted) == 1 })
 			return isPosted && len(chat.received()) > 0
 		})
 		chat.set(func() {
@@ -335,7 +386,7 @@ func TestACardThatWasGivenUpComesInTheNextChat(t *testing.T) {
 		})
 		eventually(t, "it is noted", func() (isNoted bool) {
 			m.locked(func() {
-				for _, count := range m.unsent {
+				for _, count := range m.chat().unsent {
 					isNoted = count == try
 				}
 			})
@@ -518,7 +569,7 @@ func waitForCame(t *testing.T, adapter *adapter) {
 	t.Helper()
 	m := adapter.members[threadID]
 	eventually(t, "the question is known to be there", func() (isThere bool) {
-		m.locked(func() { isThere = len(m.CameAt) > 0 })
+		m.locked(func() { isThere = len(m.chat().CameAt) > 0 })
 		return isThere
 	})
 }

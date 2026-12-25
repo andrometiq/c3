@@ -29,6 +29,8 @@ const (
 	longestWhy   = 200              // characters of an agent's reason
 	tellWithin   = 5                // seconds in which T3 tells all of a request; after that it gets no card
 
+	cardMark = "card:" // in Said, before the id of what has no card with buttons and was told in words
+
 	blockedText  = "Claude's own check blocked something that can't be allowed here. See T3."
 	archivedText = "This T3 thread is archived. `/t3` picks another."
 	secretText   = "The agent asks for a secret. Enter it in T3, never here."
@@ -65,21 +67,18 @@ func (c *card) inChat() string { return c.about() + " " + c.id }
 
 func (c *card) isQuestion() bool { return c.item.Type == "user_input_request" }
 
-// cards is what the chat was asked. All but showing is under the store's lock.
+// cards is what was decided in chat, for the thread as a whole. All but showing is under the store's lock.
 type cards struct {
 	showing sync.Mutex // one look at a time, so that a card is posted before it is settled
 	handing sync.Mutex // and one message to the agent at a time
 	hasNews chan struct{}
 
-	posted     []card
 	tapped     map[string]string // allow, deny, sent or chat, by card: a yes counts for what that card showed
 	calls      map[string]call
 	since      map[string]time.Time // when something was first seen that has no card
-	isRefused  map[string]bool      // the questions that the broker couldn't post
 	overtaking string               // the last chat message, by T3's id for it
 	refusal    []string             // the keys of the one that T3 refused last
 	earlier    []string             // and of those that are known to be no answer
-	unsent     map[string]int       // how often a card couldn't be sent
 	ownRefused map[string]int       // how often C3 declined its own tool, by run
 }
 
@@ -91,7 +90,7 @@ const (
 )
 
 func newCards() cards {
-	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, isRefused: map[string]bool{}, unsent: map[string]int{}, ownRefused: map[string]int{}}
+	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, ownRefused: map[string]int{}}
 }
 
 // watchCards keeps the chat's cards as T3 has it, until the thread goes.
@@ -114,19 +113,20 @@ func (m *member) watchCards() {
 func (m *member) showCards() {
 	m.showing.Lock()
 	defer m.showing.Unlock()
-	hasTopic := m.topic() != ""
 	var frames []any
+	places := m.places()
 	_ = m.change(func() {
-		if !m.isKnown || m.IsLoose || !hasTopic || !m.isCurrent && m.Told["T3"] == "" {
+		chat := m.chat()
+		if _, isHeld := places[chat.Route]; !m.isKnown || m.IsLoose || !isHeld || !m.isCurrent && chat.Told["T3"] == "" {
 			return
 		}
-		wanted := m.wanted(time.Now())
+		wanted := m.wanted(chat, time.Now())
 		count := map[bool]int{}
-		m.posted = slices.DeleteFunc(m.posted, func(old card) bool {
+		chat.posted = slices.DeleteFunc(chat.posted, func(old card) bool {
 			isOver := !slices.ContainsFunc(wanted, func(c card) bool { return c.id == old.id }) &&
 				!(old.isQuestion() && m.calls[old.about()] == underWay && m.requests[old.about()].Status == "resolved") // by whom, it will tell
 			if isOver {
-				frames = append(frames, m.ending(old))
+				frames = append(frames, m.ending(chat, old))
 			} else {
 				count[old.isQuestion()]++
 			}
@@ -137,46 +137,46 @@ func (m *member) showCards() {
 				if m.calls[c.about()] == 0 {
 					m.calls[c.about()] = underWay
 					m.ownRefused[c.item.RunID]++
-					m.working.Go(func() { m.refuseOwn(c) })
+					m.working.Go(func() { m.refuseOwn(chat, c) })
 				}
 				continue
 			}
-			isPosted := slices.ContainsFunc(m.posted, func(old card) bool { return c.id == old.id })
-			if !isPosted && !c.isDone && !c.isPlain && m.unsent[c.id] < mostTries && count[c.isQuestion()] < mostCards {
-				m.posted = append(m.posted, c)
+			isPosted := slices.ContainsFunc(chat.posted, func(old card) bool { return c.id == old.id })
+			if !isPosted && !c.isDone && !c.isPlain && chat.unsent[c.id] < mostTries && count[c.isQuestion()] < mostCards {
+				chat.posted = append(chat.posted, c)
 				frames = append(frames, c.frame())
 				count[c.isQuestion()]++
 			}
 			isDecided := m.tapped[c.id] != ""
 			if c.isQuestion() {
-				isDecided = m.answers(c.item) != nil // each question of the request
+				isDecided = m.answers(chat, c.item) != nil // each question of the request
 			}
 			if isDecided && m.calls[c.about()] == 0 {
 				m.calls[c.about()] = underWay
-				m.working.Go(func() { m.decide(c) })
+				m.working.Go(func() { m.decide(chat, c) })
 			}
 		}
 		for _, request := range m.overtaken() {
 			if m.calls[request.ID] == 0 {
 				m.calls[request.ID] = underWay
-				m.working.Go(func() { m.noteCall(request.ID, m.decline(m.ctx, request)) })
+				m.working.Go(func() { m.noteCall(chat, request.ID, m.decline(m.ctx, request)) })
 			}
 		}
-		for id := range m.Given {
+		for id := range chat.Given {
 			if request, isKnown := m.requests[id]; isKnown && request.Status != "pending" && m.calls[id] != underWay {
-				delete(m.Given, id)
+				delete(chat.Given, id)
 				m.isChanged = true
 			}
 		}
-		for id := range m.CameAt {
+		for id := range chat.CameAt {
 			about, _, _ := strings.Cut(id, " ")
 			if request, isKnown := m.requests[about]; isKnown && request.Status != "pending" {
-				delete(m.CameAt, id)
+				delete(chat.CameAt, id)
 				m.isChanged = true
 			}
 		}
 		if thread := m.view.thread; thread.ArchivedAt != "" && thread.DeletedAt == "" && len(frames) > 0 {
-			m.tell("held", "archived", archivedText)
+			m.tell(chat, "held", "archived", archivedText)
 		}
 	})
 	for _, frame := range frames {
@@ -233,9 +233,9 @@ func why(reason string) string {
 }
 
 // wanted are the cards for what T3 waits for now, in the order in which it asked.
-func (m *member) wanted(now time.Time) (wanted []card) {
+func (m *member) wanted(chat *chatState, now time.Time) (wanted []card) {
 	version, off := m.server.Offers()
-	if m.view.thread.ArchivedAt != "" || m.view.thread.DeletedAt != "" || m.Told["T3"] != "" {
+	if m.view.thread.ArchivedAt != "" || m.view.thread.DeletedAt != "" || chat.Told["T3"] != "" {
 		return nil
 	}
 	for _, lost := range []struct {
@@ -243,7 +243,7 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 		what    string
 	}{{t3.Approvals, "show what it asks. Answer it in T3."}, {t3.Questions, "show its questions. Answer them in T3."}, {t3.Blocked, "tell what Claude's own check blocks. Look in T3."}} {
 		if off[lost.feature] != "" {
-			m.tell(string(lost.feature), version, "T3 is now "+version+", and this C3 can't "+lost.what)
+			m.tell(chat, string(lost.feature), version, "T3 is now "+version+", and this C3 can't "+lost.what)
 		}
 	}
 	hasCard, tools := map[string]bool{}, map[string]string{}
@@ -258,7 +258,7 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 		request := m.requests[item.RequestID]
 		isOpen := request.Status == "pending" && off[t3.Approvals] == "" && !m.isClosed(request.ID)
 		switch {
-		case item.Type == "approval_request" && isOpen && isApproval(request) && m.canDoWithout(item) && (m.calls[request.ID] != 0 || m.ownRefused[item.RunID] < mostRefusals):
+		case item.Type == "approval_request" && isOpen && isApproval(request) && m.canDoWithout(chat, item) && (m.calls[request.ID] != 0 || m.ownRefused[item.RunID] < mostRefusals):
 			hasCard[request.ID] = true
 			wanted = append(wanted, card{id: m.cardID(request.ID, "own"), item: item, isOwn: true})
 		case item.Type == "approval_request" && isOpen:
@@ -268,15 +268,16 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 				isDone := m.tapped[id] != "" || m.isOvertaken(item)
 				wanted = append(wanted, card{id: id, item: item, text: item.Prompt, isDone: isDone})
 			}
-		case item.Type == "user_input_request" && isOpen && off[t3.Questions] == "" && canAnswer(request) && !m.isPrivate(item.RunID):
+		case item.Type == "user_input_request" && isOpen && off[t3.Questions] == "" && canAnswer(request) && !m.isPrivate(chat, item.RunID):
 			hasCard[request.ID] = true
-			wanted = append(wanted, m.questions(item)...)
+			wanted = append(wanted, m.questions(chat, item)...)
 		case item.Type == "secret_request" && item.SecretStatus == "pending" && off[t3.Questions] == "":
-			m.once(item.ID, secretText)
-		case item.ToolNonExecutionKind == "automode-blocked" && off[t3.Blocked] == "" && m.isBlockOpen(item, now):
+			m.once(chat, item.ID, outgoing{Text: secretText, IsNotice: true})
+		case item.ToolNonExecutionKind == "automode-blocked" && off[t3.Blocked] == "" && m.isBlockOpen(chat, item, now):
 			command := shellCommand(item)
 			if command == "" || !m.fits(command) || inText(command) != command {
-				m.once(item.ID, blockedText)
+				m.once(chat, item.ID, outgoing{Text: blockedText, IsNotice: true})
+				m.close(item.ID)
 				continue
 			}
 			id := m.cardID(item.ID, command)
@@ -297,7 +298,7 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 			if isApproval(request) {
 				text += ", or write here to decline it"
 			}
-			m.once("notice:"+id, text+".") // a card may still come
+			m.once(chat, "notice:"+id, outgoing{Text: text + ".", IsNotice: true}) // a card may still come
 		}
 	}
 	return wanted
@@ -308,19 +309,19 @@ func (m *member) cardID(parts ...string) string {
 	return digest(m.id + "\n" + strings.Join(parts, "\n"))
 }
 
-// once tells the chat about something that gets no card.
-func (c *conversation) once(id, text string) {
-	if !c.isClosed(id) {
-		c.close(id)
-		c.say(text)
+// once tells a chat about something that gets no card.
+func (c *conversation) once(chat *chatState, id string, line outgoing) {
+	if key := cardMark + id; !slices.Contains(chat.Said, key) {
+		remember(&chat.Said, key)
+		chat.Outbox, c.isChanged = append(chat.Outbox, line), true
 	}
 }
 
-func (c *conversation) isClosed(id string) bool { return slices.Contains(c.Said, "card:"+id) }
+func (c *conversation) isClosed(id string) bool { return slices.Contains(c.Closed, id) }
 
-// close ends what the chat can do about a request or a blocked command.
+// close ends what any chat can do about a request or a blocked command.
 func (c *conversation) close(id string) {
-	remember(&c.Said, "card:"+id)
+	remember(&c.Closed, id)
 	c.isChanged = true
 }
 
@@ -361,7 +362,7 @@ func (m *member) isShellCommand(item t3.TurnItem, request t3.Request) bool {
 // canDoWithout says whether Antigravity asks for a tool of C3's whose words it can as well write as its last message,
 // which C3 passes on in a turn of the chat. T3 asks before every MCP tool of Antigravity's, and C3 must not say yes itself: T3 takes the
 // tool's name and the request's text from what the tool is given, so another server's tool can look like C3's.
-func (c *conversation) canDoWithout(approval t3.TurnItem) bool {
+func (c *conversation) canDoWithout(chat *chatState, approval t3.TurnItem) bool {
 	tool := c.behind(approval, "dynamic_tool")
 	name, isOurs := strings.CutPrefix(tool.ToolName, t3.ToolServer+".") // or by its title, when agy calls it directly
 	if !isOurs {
@@ -373,7 +374,7 @@ func (c *conversation) canDoWithout(approval t3.TurnItem) bool {
 	}
 	isRead := json.Unmarshal(tool.Input, &input) == nil
 	return approval.NativeItemRef.Driver == "antigravity" && isOurs && slices.Contains([]string{"reply", "ask", "poll", "react", "edit_message"}, name) &&
-		isRead && len(input.Media)+len(input.Buttons) == 0 && input.Truncated == nil && c.turnOf(approval.RunID) == chatTurn
+		isRead && len(input.Media)+len(input.Buttons) == 0 && input.Truncated == nil && c.turnOf(chat, approval.RunID) == chatTurn
 }
 
 // behind is the command or tool that an approval is for, as the agent's own turn shows it.
@@ -396,9 +397,9 @@ func (m *member) fits(command string) bool {
 
 // isBlockOpen says whether a command that Claude's own check blocked may still be allowed: for a while, in a
 // turn of the chat, until it is tried again or a person writes something else.
-func (c *conversation) isBlockOpen(blocked t3.TurnItem, now time.Time) bool {
+func (c *conversation) isBlockOpen(chat *chatState, blocked t3.TurnItem, now time.Time) bool {
 	at, _ := time.Parse(time.RFC3339, blocked.CompletedAt) // without a time it counts as long ago
-	if now.Sub(at) >= blockedCards || blocked.Status != "failed" || c.IsFresh || c.turnOf(blocked.RunID) != chatTurn || c.isClosed(blocked.ID) {
+	if now.Sub(at) >= blockedCards || blocked.Status != "failed" || c.IsFresh || c.turnOf(chat, blocked.RunID) != chatTurn || c.isClosed(blocked.ID) {
 		return false
 	}
 	for _, item := range c.items {
@@ -425,7 +426,7 @@ func (c *conversation) isWritten(message t3.Message) bool {
 
 // questions are the cards of a request, up to the first question that has no answer. One that buttons can't
 // answer is a plain message; the next message here answers either.
-func (m *member) questions(item t3.TurnItem) (asked []card) {
+func (m *member) questions(chat *chatState, item t3.TurnItem) (asked []card) {
 	for i, question := range item.Questions {
 		text, labels := strings.TrimSpace(question.Header+"\n"+question.Question), []string{}
 		for _, option := range question.Options {
@@ -433,11 +434,11 @@ func (m *member) questions(item t3.TurnItem) (asked []card) {
 				text += "\n• " + option.Label + ": " + option.Description
 			}
 		}
-		c := card{id: m.cardID(item.RequestID, fmt.Sprint(i), text, strings.Join(labels, "\n")), item: item, question: question, isShared: m.isShared(item.RunID)}
-		_, isGiven := m.Given[item.RequestID][c.id]
+		c := card{id: m.cardID(item.RequestID, fmt.Sprint(i), text, strings.Join(labels, "\n")), item: item, question: question, isShared: m.isShared(chat, item.RunID)}
+		_, isGiven := chat.Given[item.RequestID][c.id]
 		c.isDone = isGiven
 		slices.Sort(labels)
-		hasButtons := len(labels) > 0 && labels[0] != "" && len(slices.Compact(labels)) == len(question.Options) && !m.isRefused[c.id]
+		hasButtons := len(labels) > 0 && labels[0] != "" && len(slices.Compact(labels)) == len(question.Options) && !chat.isRefused[c.id]
 		c.isPlain, c.text = !hasButtons, text+"\n\nOr write your own answer here."
 		if asked = append(asked, c); isGiven {
 			continue
@@ -448,10 +449,8 @@ func (m *member) questions(item t3.TurnItem) (asked []card) {
 					text += "\n• " + option.Label
 				}
 			}
-			if !m.isClosed(c.id) { // the agent's words, so guests may read them as they may its answers
-				m.close(c.id)
-				m.Outbox = append(m.Outbox, outgoing{Text: text + "\n\nYour next message here is the answer.", IsShared: c.isShared, IsAsking: true, Asks: c.inChat()})
-			}
+			// The agent's words, so guests may read them as they may its answers.
+			m.once(chat, c.id, outgoing{Text: text + "\n\nYour next message here is the answer.", IsShared: c.isShared, IsAsking: true, Asks: c.inChat()})
 		}
 		break
 	}
@@ -460,32 +459,32 @@ func (m *member) questions(item t3.TurnItem) (asked []card) {
 
 // isPrivate says whether a chat with guests isn't to see what the agent asks in a run: somebody wrote to it in T3, or
 // from another chat.
-func (c *conversation) isPrivate(run string) bool {
-	return (c.Notice != "" || c.HasGuests) && c.isShared(run)
+func (c *conversation) isPrivate(chat *chatState, run string) bool {
+	return (chat.Notice != "" || chat.HasGuests) && c.isShared(chat, run)
 }
 
-func (c *conversation) isShared(run string) bool {
-	return c.turnOf(run) != chatTurn ||
-		c.holds(run, func(message t3.Message) bool { return isTyped(message) || c.isForeign(message) }, map[string]bool{})
+func (c *conversation) isShared(chat *chatState, run string) bool {
+	return c.turnOf(chat, run) != chatTurn ||
+		c.holds(run, func(message t3.Message) bool { return isTyped(message) || chat.isForeign(message) }, map[string]bool{})
 }
 
 // answers are what the chat said to a request's questions as they read now, or nil while one has no answer.
-func (m *member) answers(item t3.TurnItem) map[string]any {
-	asked, answers := m.questions(item), map[string]any{}
+func (m *member) answers(chat *chatState, item t3.TurnItem) map[string]any {
+	asked, answers := m.questions(chat, item), map[string]any{}
 	for _, c := range asked {
 		if !c.isDone {
 			return nil
 		}
-		answers[c.question.ID] = m.Given[item.RequestID][c.id]
+		answers[c.question.ID] = chat.Given[item.RequestID][c.id]
 	}
 	return answers
 }
 
 // ending says how a card ended, by T3's word alone.
-func (m *member) ending(c card) any {
+func (m *member) ending(chat *chatState, c card) any {
 	request := m.requests[c.item.RequestID]
 	outcome, reason := "not_run", ""
-	_, hasLanded := m.messages[messagePrefix+c.id+chatMark(m.Chat)]
+	_, hasLanded := m.messages[messagePrefix+c.id+chatMark(chat.Route)]
 	switch {
 	case c.item.Type == "command_execution" && (hasLanded || m.tapped[c.id] == "sent"):
 		outcome = "allow"
@@ -528,14 +527,15 @@ func (m *member) ending(c card) any {
 
 // tap takes what the chat decided on a card. It counts only while the card is in the chat, was not decided yet,
 // and T3 still waits for exactly what it shows.
-func (m *member) tap(id string, decide func(card)) {
+func (m *member) tap(id string, decide func(*chatState, card)) {
 	_ = m.change(func() {
-		if !slices.ContainsFunc(m.posted, func(c card) bool { return c.id == id }) {
+		chat := m.chat()
+		if !slices.ContainsFunc(chat.posted, func(c card) bool { return c.id == id }) {
 			return
 		}
-		for _, c := range m.wanted(time.Now()) {
+		for _, c := range m.wanted(chat, time.Now()) {
 			if c.id == id && !c.isDone {
-				decide(c)
+				decide(chat, c)
 			}
 		}
 	})
@@ -561,15 +561,16 @@ func (m *member) takeCardFrame(raw []byte) {
 	case ipc.OpPermissionVerdict:
 		switch frame.Behavior {
 		case "allow", "deny":
-			m.tap(frame.RequestID, func(c card) { m.tapped[c.id] = frame.Behavior })
+			m.tap(frame.RequestID, func(_ *chatState, c card) { m.tapped[c.id] = frame.Behavior })
 		case ipc.PermissionUnsent: // the next look posts it again, for a few minutes
 			_ = m.change(func() {
-				m.posted = slices.DeleteFunc(m.posted, func(c card) bool {
+				chat := m.chat()
+				chat.posted = slices.DeleteFunc(chat.posted, func(c card) bool {
 					if c.id != frame.RequestID {
 						return false
 					}
-					if m.unsent[c.id]++; m.unsent[c.id] == mostTries {
-						m.say("An approval is open, but its card can't be sent. Give it in T3, or write here to decline it.")
+					if chat.unsent[c.id]++; chat.unsent[c.id] == mostTries {
+						m.say(chat, "An approval is open, but its card can't be sent. Give it in T3, or write here to decline it.")
 					}
 					return true
 				})
@@ -578,33 +579,35 @@ func (m *member) takeCardFrame(raw []byte) {
 	case ipc.OpAskRegistered:
 		if frame.OK {
 			_ = m.change(func() {
-				if at := slices.IndexFunc(m.posted, func(c card) bool { return c.id == frame.AskID }); at >= 0 {
-					m.came(m.posted[at].inChat())
+				chat := m.chat()
+				if at := slices.IndexFunc(chat.posted, func(c card) bool { return c.id == frame.AskID }); at >= 0 {
+					m.came(chat, chat.posted[at].inChat())
 				}
 			})
 		} else {
 			m.locked(func() {
-				m.posted = slices.DeleteFunc(m.posted, func(c card) bool {
-					m.isRefused[frame.AskID] = m.isRefused[frame.AskID] || c.id == frame.AskID && !frame.IsGuestChat
+				chat := m.chat()
+				chat.posted = slices.DeleteFunc(chat.posted, func(c card) bool {
+					chat.isRefused[frame.AskID] = chat.isRefused[frame.AskID] || c.id == frame.AskID && !frame.IsGuestChat
 					return c.id == frame.AskID
 				})
-				m.HasGuests, m.isChanged = m.HasGuests || frame.IsGuestChat, true // the chat became one after the attach
+				chat.HasGuests, m.isChanged = chat.HasGuests || frame.IsGuestChat, true // the chat became one after the attach
 			})
 			wake(m.hasNews)
 		}
 	case ipc.OpAskResult:
-		m.tap(frame.AskID, func(c card) {
+		m.tap(frame.AskID, func(chat *chatState, c card) {
 			values := []string{}
 			for _, label := range frame.Answer.Selected {
 				values = append(values, valueOf(c.question, label))
 			}
 			switch {
 			case c.question.MultiSelect && len(values) > 0:
-				m.noteAnswer(c, values)
+				m.noteAnswer(chat, c, values)
 			case c.question.MultiSelect:
-				m.noteAnswer(c, "None of these")
+				m.noteAnswer(chat, c, "None of these")
 			case len(values) == 1:
-				m.noteAnswer(c, values[0])
+				m.noteAnswer(chat, c, values[0])
 			}
 		})
 	}
@@ -620,47 +623,48 @@ func valueOf(question t3.Question, answer string) string {
 	return answer
 }
 
-func (m *member) noteAnswer(asked card, answer any) {
-	if m.Given == nil {
-		m.Given = map[string]map[string]any{}
+func (m *member) noteAnswer(chat *chatState, asked card, answer any) {
+	if chat.Given == nil {
+		chat.Given = map[string]map[string]any{}
 	}
-	if m.Given[asked.about()] == nil {
-		m.Given[asked.about()] = map[string]any{}
+	if chat.Given[asked.about()] == nil {
+		chat.Given[asked.about()] = map[string]any{}
 	}
-	m.Given[asked.about()][asked.id], m.isChanged = answer, true
+	chat.Given[asked.about()][asked.id], m.isChanged = answer, true
 }
 
 // came notes when a question is in the chat, as the broker says. One that comes again after a restart was there before.
-func (m *member) came(id string) {
-	if m.CameAt == nil {
-		m.CameAt = map[string]time.Time{}
+func (m *member) came(chat *chatState, id string) {
+	if chat.CameAt == nil {
+		chat.CameAt = map[string]time.Time{}
 	}
-	if m.CameAt[id].IsZero() {
-		m.CameAt[id], m.isChanged = time.Now(), true
+	if chat.CameAt[id].IsZero() {
+		chat.CameAt[id], m.isChanged = time.Now(), true
 	}
 }
 
 // askAgain lets every open question come to the chat anew: what waited there from before must not answer one.
-func (c *conversation) askAgain() {
-	for id := range c.CameAt {
+func (c *conversation) askAgain(chat *chatState) {
+	for id := range chat.CameAt {
 		_, asked, _ := strings.Cut(id, " ")
-		c.Said = slices.DeleteFunc(c.Said, func(key string) bool { return key == "card:"+asked })
+		chat.Said = slices.DeleteFunc(chat.Said, func(key string) bool { return key == cardMark+asked })
 	}
-	c.CameAt, c.isChanged = nil, true
+	chat.CameAt, c.isChanged = nil, true
 }
 
 // takeAnswers looks for the answer to an open question among all the messages that wait, so that none is stuck
 // behind one that T3 doesn't take.
 func (m *member) takeAnswers(ctx context.Context) {
 	var waiting []*ipc.InboundMsg
-	var chat string
-	m.locked(func() { waiting, chat = slices.Clone(m.pushed), m.Chat })
+	m.locked(func() { waiting = slices.Clone(m.pushed) })
 	for _, push := range waiting {
+		var chat *chatState
+		m.locked(func() { chat = m.chatOf(&push.Inbound) })
 		batch := batches([]c3types.Inbound{push.Inbound})
-		if word, _ := commandOf(&batch[0][0]); word != "" || len(batch) > 1 || isElsewhere(&push.Inbound, chat) {
+		if word, _ := commandOf(&batch[0][0]); word != "" || len(batch) > 1 || chat == nil {
 			continue
 		}
-		if isAnswer, err := m.takeAnswer(ctx, keysOf(&push.Inbound), batch[0]); isAnswer && err == nil {
+		if isAnswer, err := m.takeAnswer(ctx, chat, keysOf(&push.Inbound), batch[0]); isAnswer && err == nil {
 			m.finish(push)
 		}
 	}
@@ -668,9 +672,9 @@ func (m *member) takeAnswers(ctx context.Context) {
 
 // takeAnswer uses a chat message as the answer to the question that is open, if one is. A guest answers none. What
 // was written before the question came isn't one either, nor what is meant for an empty context.
-func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.Inbound) (isAnswer bool, err error) {
+func (m *member) takeAnswer(ctx context.Context, chat *chatState, keys []string, batch []c3types.Inbound) (isAnswer bool, err error) {
 	open := func() card {
-		for _, c := range m.wanted(time.Now()) {
+		for _, c := range m.wanted(chat, time.Now()) {
 			if c.isQuestion() && !c.isDone {
 				return c
 			}
@@ -679,13 +683,14 @@ func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.
 	}
 	var asked card
 	var isForOther, isCurrent bool
+	var moves int
 	batch = slices.DeleteFunc(slices.Clone(batch), func(in c3types.Inbound) bool { return in.IsEvent() })
 	_ = m.change(func() {
-		if asked, isCurrent = open(), m.isCurrent; asked.id == "" || len(batch) == 0 || slices.ContainsFunc(batch, isFromGuest) || slices.Contains(m.Handed, keys[0]) {
+		if asked, isCurrent, moves = open(), m.isCurrent, m.moves; asked.id == "" || len(batch) == 0 || slices.ContainsFunc(batch, isFromGuest) || slices.Contains(m.Handed, keys[0]) {
 			isForOther = true
 			return
 		}
-		cameAt, isThere := m.CameAt[asked.inChat()]
+		cameAt, isThere := chat.CameAt[asked.inChat()]
 		if m.Trying != nil && slices.Contains(m.Trying.Keys, keys[0]) || slices.Contains(m.refusal, keys[0]) || slices.Contains(m.earlier, keys[0]) { // the chat knows that it waits
 			isForOther = true
 			return
@@ -693,7 +698,7 @@ func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.
 		isForOther = !isThere || m.IsFresh || slices.ContainsFunc(batch, func(in c3types.Inbound) bool { return !isAfter(in.Timestamp, cameAt) })
 		if isForOther {
 			remember(&m.earlier, keys[0]) // it is told once
-			m.say("“" + beginning(batch[0].Text) + passedText)
+			m.say(chat, "“"+beginning(batch[0].Text)+passedText)
 		}
 	})
 	switch {
@@ -721,8 +726,8 @@ func (m *member) takeAnswer(ctx context.Context, keys []string, batch []c3types.
 		return false, ctx.Err()
 	}
 	err = m.change(func() {
-		if isAnswer = m.isCurrent && open().id == asked.id; isAnswer { // files take a while
-			m.noteAnswer(asked, valueOf(asked.question, strings.Join(lines, "\n")))
+		if isAnswer = m.isCurrent && m.moves == moves && open().id == asked.id; isAnswer { // files take a while
+			m.noteAnswer(chat, asked, valueOf(asked.question, strings.Join(lines, "\n")))
 			m.tapped[asked.id] = "chat"
 			m.markHanded(keys)
 		}
@@ -750,21 +755,23 @@ func isAfter(written, cameAt time.Time) bool {
 }
 
 // decide gives T3 what the chat decided on a card.
-func (m *member) decide(c card) {
+func (m *member) decide(chat *chatState, c card) {
 	var err error
 	switch {
 	case c.item.Type == "command_execution":
-		err = m.answerBlocked(c)
+		err = m.answerBlocked(chat, c)
 	case c.isQuestion():
 		var answers map[string]any
 		var isNoted bool
-		m.locked(func() { answers, isNoted = m.answers(m.items[c.item.ID]), slices.Contains(m.Answers, c.about()) })
+		m.locked(func() {
+			answers, isNoted = m.answers(chat, m.items[c.item.ID]), slices.Contains(chat.Answers, c.about())
+		})
 		if answers == nil { // T3 asks something else by now
 			err = t3.ErrDown
 			break
 		}
 		if !isNoted { // before T3 has it: the turn can end while it takes this in
-			_ = m.answered(c.about())
+			_ = m.answered(chat, c.about())
 		}
 		_, _ = m.askBeforeActing(m.ctx, m.known()) // T3 may refuse that while the turn goes on, which waits for this
 		err = m.respond(m.ctx, c.about(), "answers", map[string]any{"answers": answers})
@@ -778,13 +785,13 @@ func (m *member) decide(c card) {
 		}
 		err = m.respond(m.ctx, request.ID, verdict, decision)
 	}
-	m.noteCall(c.about(), err)
+	m.noteCall(chat, c.about(), err)
 }
 
-func (m *member) refuseOwn(c card) {
+func (m *member) refuseOwn(chat *chatState, c card) {
 	var request t3.Request
 	m.locked(func() { request = m.requests[c.about()] })
-	m.noteCall(c.about(), m.respond(m.ctx, c.about(), "own", declining(request, whyOwn)))
+	m.noteCall(chat, c.about(), m.respond(m.ctx, c.about(), "own", declining(request, whyOwn)))
 }
 
 func (m *member) respond(ctx context.Context, request, mark string, answer map[string]any) error {
@@ -803,7 +810,7 @@ func declining(request t3.Request, why string) map[string]any {
 
 // noteCall keeps how T3 took a decision. One that may not have reached it is given again, and T3 drops a repeat.
 // One that it refuses although it still waits must be made in T3.
-func (m *member) noteCall(about string, err error) {
+func (m *member) noteCall(chat *chatState, about string, err error) {
 	var refused *t3.CallError
 	isOver := func() bool { return m.requests[about].Status != "pending" && m.requests[about].ID != "" }
 	if errors.As(err, &refused) {
@@ -818,14 +825,17 @@ func (m *member) noteCall(about string, err error) {
 			delete(m.calls, about)
 			return
 		}
-		isTyped := slices.ContainsFunc(m.posted, func(c card) bool { return c.about() == about && m.tapped[c.id] == "chat" })
-		m.Answers = slices.DeleteFunc(m.Answers, func(request string) bool { return request == about })
+		isTyped := slices.ContainsFunc(chat.posted, func(c card) bool { return c.about() == about && m.tapped[c.id] == "chat" })
+		chat.Answers = slices.DeleteFunc(chat.Answers, func(request string) bool { return request == about })
 		delete(m.calls, about)
-		delete(m.Given, about)
+		delete(chat.Given, about)
 		if m.isChanged = true; !isOver() {
-			m.once(about, "T3 didn't take that answer. Give it in T3.")
+			if !m.isClosed(about) {
+				m.close(about)
+				m.say(chat, "T3 didn't take that answer. Give it in T3.")
+			}
 		} else if isTyped {
-			m.say("T3 had an answer already. Send your message again if the agent should still have it.")
+			m.say(chat, "T3 had an answer already. Send your message again if the agent should still have it.")
 		}
 	})
 	if err == nil || refused != nil { // else the next look gives it again
@@ -835,7 +845,7 @@ func (m *member) noteCall(about string, err error) {
 
 // answerBlocked tells the agent, in a turn of its own, that it may run a command after all. A message that goes
 // into the turn at work isn't enough for Claude's check.
-func (m *member) answerBlocked(c card) error {
+func (m *member) answerBlocked(chat *chatState, c card) error {
 	var isDenied bool
 	if m.locked(func() { isDenied = m.tapped[c.id] == "deny" }); isDenied {
 		return m.change(func() { m.close(c.item.ID) })
@@ -844,7 +854,9 @@ func (m *member) answerBlocked(c card) error {
 	defer m.handing.Unlock()
 	var isCurrent, isOpen bool
 	var mark string
-	m.locked(func() { isCurrent, isOpen, mark = m.isCurrent, m.isBlockOpen(c.item, time.Now()), chatMark(m.Chat) })
+	m.locked(func() {
+		isCurrent, isOpen, mark = m.isCurrent, m.isBlockOpen(chat, c.item, time.Now()), chatMark(chat.Route)
+	})
 	switch {
 	case !isCurrent:
 		return t3.ErrDown
@@ -856,7 +868,7 @@ func (m *member) answerBlocked(c card) error {
 		fence += "`"
 	}
 	text := fmt.Sprintf("I approve this exact command, once:\n%s\n%s\n%[1]s\nRun it now.", fence, c.text)
-	err := m.dispatch(m.ctx, handover{ID: c.id + mark, IsRaw: true, IsTap: true}, nil, text)
+	err := m.dispatch(m.ctx, chat, handover{ID: c.id + mark, IsRaw: true, IsTap: true}, nil, text)
 	if err == nil {
 		m.locked(func() { m.tapped[c.id] = "sent" }) // the next message may close the card before T3 shows this one
 	}
@@ -865,14 +877,14 @@ func (m *member) answerBlocked(c card) error {
 
 // makeWay declines the approvals that a chat message finds open, since the turn can't take it in before that,
 // and closes the cards of blocked commands. A guest's message waits for a turn of its own, so it decides nothing.
-func (m *member) makeWay(ctx context.Context, send handover, messages []c3types.Inbound) error {
+func (m *member) makeWay(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound) error {
 	if slices.ContainsFunc(messages, isFromGuest) || !slices.ContainsFunc(messages, func(in c3types.Inbound) bool { return !in.IsEvent() }) {
 		return nil
 	}
 	var open []t3.Request
 	if err := m.change(func() {
 		for _, item := range m.items {
-			if item.ToolNonExecutionKind == "automode-blocked" && m.isBlockOpen(item, time.Now()) {
+			if item.ToolNonExecutionKind == "automode-blocked" && m.isBlockOpen(chat, item, time.Now()) {
 				m.close(item.ID)
 			}
 		}

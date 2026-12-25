@@ -358,6 +358,7 @@ type fakeBroker struct {
 	fails     int    // and how many after it
 	isMute    bool   // it answers nobody
 	files     map[string]string
+	slowFile  chan struct{} // a file comes once this is closed
 	tap       string
 	taps      []string      // one per question, before tap
 	beforeTap func()        // what happens while a question is open
@@ -510,6 +511,12 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 	_ = json.Unmarshal(raw, &call)
 	text := "sent (id: 1)"
 	switch {
+	case call.Name == "download_attachment" && b.slowFile != nil:
+		go func(isDue chan struct{}) {
+			<-isDue
+			b.set(func() { b.slowFile = nil; b.runTool(conn, raw) })
+		}(b.slowFile)
+		return
 	case call.Name == "download_attachment":
 		text = b.files[call.Args["file_id"].(string)]
 	case call.Args["only_route"] != nil && call.Args["only_route"] != routeID(b.route()):
@@ -938,7 +945,7 @@ func TestANewAgentNeverMissesTheRules(t *testing.T) {
 	}
 	t.Run("C3 was older and didn't note the agent", func(t *testing.T) {
 		server, chat := restarted(t, func(server *fakeT3, _ *fakeBroker, state *threadState) {
-			state.Agent = ""
+			state.chat().Agent = ""
 			server.tell(inT3("auto", "other"))
 		})
 		chat.push(message(2, "two"))
@@ -948,8 +955,8 @@ func TestANewAgentNeverMissesTheRules(t *testing.T) {
 	})
 	t.Run("C3 was away and unsure of its last message", func(t *testing.T) {
 		server, chat := restarted(t, func(server *fakeT3, chat *fakeBroker, state *threadState) {
-			state.Trying = &handover{ID: strings.TrimPrefix(server.last()["messageId"].(string), messagePrefix), Keys: state.Handed, Agent: state.Agent}
-			state.Handed, state.Agent, state.NeedsSheet = nil, "", true
+			state.Trying = &handover{ID: strings.TrimPrefix(server.last()["messageId"].(string), messagePrefix), Keys: state.Handed, Agent: state.chat().Agent}
+			state.Handed, state.chat().Agent, state.chat().NeedsSheet = nil, "", true
 			chat.set(func() { chat.queue = []c3types.Inbound{message(1, "one")} })
 			server.tell(inT3("auto", "other"))
 		})
@@ -1339,7 +1346,7 @@ func TestOnlyAChangeWakesTheOneThatSends(t *testing.T) {
 	if _ = m.change(func() {}); len(m.hasWords) != 0 {
 		t.Error("a look at the state woke it")
 	}
-	if _ = m.change(func() { m.say("a line") }); len(m.hasWords) != 1 {
+	if _ = m.change(func() { m.say(m.chat(), "a line") }); len(m.hasWords) != 1 {
 		t.Error("a line for the chat didn't wake it")
 	}
 }
@@ -1358,7 +1365,7 @@ func TestAnAnswerWaitsForTheTopicToComeBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := store.thread(threadID)
-	state.IsLoose, state.Outbox = false, []outgoing{{Text: "may have arrived", IsTrying: true}, {Text: "42"}}
+	state.IsLoose, state.chat().Outbox = false, []outgoing{{Text: "may have arrived", IsTrying: true}, {Text: "42"}}
 	if err := store.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -1414,7 +1421,7 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 	if isChat, isByOperator := thread.Turn(); isChat || !isByOperator {
 		t.Errorf("a run typed in T3: chat %v, operator's %v", isChat, isByOperator)
 	}
-	if err := adapter.members[threadID].answered("request:1"); err != nil {
+	if err := adapter.members[threadID].answered(adapter.members[threadID].chat(), "request:1"); err != nil {
 		t.Fatal(err)
 	}
 	if isChat, _ := thread.Turn(); !isChat {
@@ -1424,7 +1431,7 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := openStore(filepath.Dir(adapter.store.path))
-	if err != nil || saved.thread(threadID).Replied != "run:100" {
+	if err != nil || saved.thread(threadID).chat().Replied != "run:100" {
 		t.Errorf("on disk: %+v, %v", saved.thread(threadID), err)
 	}
 	server.tell(says("run:100", "never sent"), runIs("run:100", 100, "completed", "typed:1"))
