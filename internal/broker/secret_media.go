@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/mappings"
@@ -78,20 +79,16 @@ func c3Secrets() ([]os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		state = filepath.Join(home, ".local", "state")
+	state, err := c3dir.State()
+	if err != nil {
+		return nil, err
 	}
 	paths, err := channel.SecretFiles()
 	if err != nil {
 		return nil, err
 	}
 	paths = append(paths, "/proc")
-	for _, folder := range []string{filepath.Dir(config), filepath.Join(state, "c3", "t3")} {
+	for _, folder := range []string{filepath.Dir(config), filepath.Join(state, "t3")} {
 		if real, err := filepath.EvalSymlinks(folder); err == nil {
 			folder = real // WalkDir doesn't follow a link, not even here
 		}

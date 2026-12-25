@@ -19,7 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
@@ -76,7 +76,7 @@ func runService(args []string, out io.Writer) error {
 // runServiceBroker is the broker as the service starts it. While another one runs, it only waits. Then it ends
 // too, and the service starts it anew: an update may have replaced the program meanwhile.
 func runServiceBroker() error {
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		return err
 	}

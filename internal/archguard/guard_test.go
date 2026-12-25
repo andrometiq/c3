@@ -2,8 +2,9 @@
 // boundary (spec docs/specs/2026-06-14-channel-capability-architecture.md,
 // "No-leak strategy (R7)"). These tests are the CI grep-guard: a future change
 // that leaks a Telegram-specific detail into core, dials a cross-host socket
-// from core, or widens the capability package's import surface fails the build
-// with a message that names the offending file + reason.
+// from core, widens the capability package's import surface, or imports a large
+// package from where it doesn't belong fails the build with a message that names
+// the offending file + reason. Most rules skip _test.go files.
 //
 // Why a separate package: it scans the whole module's source from a neutral
 // vantage point and must not be coupled to any package it polices.
@@ -15,6 +16,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -107,6 +109,8 @@ var bannedLiterals = []string{
 	"parse_mode",
 	"sendPhoto",
 	"4096",
+	"getUpdates",
+	"api.telegram.org",
 }
 
 // sanctionedLiteralOccurrence records a known, deliberate, non-leak occurrence
@@ -138,6 +142,18 @@ var sanctionedLiterals = []sanctionedLiteralOccurrence{
 		relPath: "cmd/c3-broker/setup.go",
 		literal: "4096",
 		reason:  "go-install log-tail buffer size, not the Telegram message limit",
+	},
+	{
+		// Setup finds the bot's chats before there is a broker or a channel, with
+		// its own small Telegram client.
+		relPath: "cmd/c3-broker/setup.go",
+		literal: "getUpdates",
+		reason:  "setup's own Telegram client, used before a channel exists",
+	},
+	{
+		relPath: "cmd/c3-broker/setup.go",
+		literal: "api.telegram.org",
+		reason:  "setup's own Telegram client, used before a channel exists",
 	},
 }
 
@@ -282,6 +298,37 @@ func TestCapabilityPackagePure(t *testing.T) {
 			t.Errorf("capability purity leak: %s imports %q; internal/capability may "+
 				"import ONLY %q + the Go standard library (no other internal package, "+
 				"no third-party dependency).", relPath, imp, allowedInternal)
+		}
+	}
+}
+
+// importers lists, for each package that must not spread, every folder that may
+// import it. An adapter needs none of them but its own host's: what it shares with
+// the broker belongs in a small package such as internal/c3dir. As nobody else may
+// import them either, an adapter can't get one through another package.
+var importers = map[string][]string{
+	"internal/broker": {"cmd/c3-broker", "internal/adaptercore/adaptertest"},
+	// Only for tests, which this rule doesn't look at.
+	"internal/adaptercore/adaptertest": {},
+	"internal/queue":                   {"cmd/c3-broker", "internal/broker", "internal/adaptercore/adaptertest"},
+	"internal/channel/telegram":        {"cmd/c3-broker", "cmd/migrate-legacy"},
+	"internal/channel/web":             {"cmd/c3-broker"},
+	// One host's code. The broker and the Telegram channel should not need it; no
+	// other channel or shared package may start to.
+	"internal/t3": {"cmd/c3-broker", "cmd/c3-t3-adapter", "internal/broker", "internal/channel/telegram"},
+}
+
+func TestImporters(t *testing.T) {
+	root := moduleRoot(t)
+	fset := token.NewFileSet()
+	for _, path := range goSourceFiles(t, root, false /* skip _test.go */) {
+		relPath := rel(t, root, path)
+		for _, imp := range importsOf(t, fset, path) {
+			pkg := strings.TrimPrefix(imp, modulePath+"/")
+			if allowed, ok := importers[pkg]; ok && !slices.Contains(allowed, filepath.ToSlash(filepath.Dir(relPath))) {
+				t.Errorf("%s imports %s; only %s may. Move what both need into a small "+
+					"package of its own.", relPath, pkg, strings.Join(allowed, ", "))
+			}
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/buildidentity"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	webchannel "github.com/Andrometiq/c3/internal/channel/web"
@@ -295,7 +296,7 @@ func TestRunWebLinkUsesDaemonWritePath(t *testing.T) {
 	if err := b.RegisterChannel(webChannel); err != nil {
 		t.Fatal(err)
 	}
-	socketPath, err := broker.SocketPath()
+	socketPath, err := c3dir.SocketPath()
 	if err != nil {
 		t.Fatal(err)
 	}

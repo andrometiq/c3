@@ -11,7 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/termtitle"
@@ -160,7 +160,7 @@ func TestDesktopRecoversAfterBrokerRestart(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	t.Setenv("C3_DESKTOP_SESSION", "desktop-board-session")
 	t.Setenv("C3_DESKTOP_CWD", "/projects/c3")
-	sockPath, err := broker.SocketPath()
+	sockPath, err := c3dir.SocketPath()
 	if err != nil {
 		t.Fatal(err)
 	}

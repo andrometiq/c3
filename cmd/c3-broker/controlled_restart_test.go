@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -407,7 +408,7 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 
 	t.Run("stale socket with free singleton lock counts as no broker", func(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-		sockPath, err := broker.SocketPath()
+		sockPath, err := c3dir.SocketPath()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -417,7 +418,7 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 		}
 		ln.(*net.UnixListener).SetUnlinkOnClose(false)
 		_ = ln.Close()
-		pidPath, err := broker.PidFilePath()
+		pidPath, err := c3dir.PidFilePath()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -436,7 +437,7 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 
 	t.Run("stale socket with held singleton lock refuses restart", func(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-		sockPath, err := broker.SocketPath()
+		sockPath, err := c3dir.SocketPath()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -447,11 +448,11 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 		ln.(*net.UnixListener).SetUnlinkOnClose(false)
 		_ = ln.Close()
 
-		pidPath, err := broker.PidFilePath()
+		pidPath, err := c3dir.PidFilePath()
 		if err != nil {
 			t.Fatal(err)
 		}
-		lock, err := broker.AcquireSingleton(pidPath)
+		lock, err := c3dir.AcquireSingleton(pidPath)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -465,11 +466,11 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 
 	t.Run("missing socket with held singleton lock refuses restart", func(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-		pidPath, err := broker.PidFilePath()
+		pidPath, err := c3dir.PidFilePath()
 		if err != nil {
 			t.Fatal(err)
 		}
-		lock, err := broker.AcquireSingleton(pidPath)
+		lock, err := c3dir.AcquireSingleton(pidPath)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -495,7 +496,7 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 			t.Skip("unix socket permissions required")
 		}
 		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-		sockPath, err := broker.SocketPath()
+		sockPath, err := c3dir.SocketPath()
 		if err != nil {
 			t.Fatal(err)
 		}

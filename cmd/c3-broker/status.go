@@ -11,6 +11,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/buildidentity"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/osutil"
@@ -42,7 +43,7 @@ func runStatus() error {
 	fmt.Fprintf(&b, "  version:   %s\n", buildidentity.Current())
 
 	// Daemon liveness via pid file + flock probe.
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		return fmt.Errorf("resolve broker pid file: %w", err)
 	}
@@ -62,7 +63,7 @@ func runStatus() error {
 	fmt.Fprintf(&b, "  log file:  %s\n", broker.LogPath())
 
 	// Socket.
-	sockPath, err := broker.SocketPath()
+	sockPath, err := c3dir.SocketPath()
 	if err != nil {
 		return fmt.Errorf("resolve broker socket: %w", err)
 	}

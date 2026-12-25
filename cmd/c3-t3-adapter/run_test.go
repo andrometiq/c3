@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
@@ -415,7 +415,7 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 	t.Cleanup(func() { _ = os.RemoveAll(folder) })
 	t.Setenv("XDG_RUNTIME_DIR", folder)
 	t.Setenv("PATH", folder)
-	path, err := broker.SocketPath()
+	path, err := c3dir.SocketPath()
 	if err != nil {
 		t.Fatal(err)
 	}

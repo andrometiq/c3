@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
@@ -198,11 +198,11 @@ func TestRunInstallDesktop_RefusesWhileBrokerCanMutateMappings(t *testing.T) {
 	src := desktopSTTSourceTree(t)
 	t.Setenv("C3_SRC_DIR", src)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := broker.AcquireSingleton(pidFile)
+	lock, err := c3dir.AcquireSingleton(pidFile)
 	if err != nil {
 		t.Fatal(err)
 	}

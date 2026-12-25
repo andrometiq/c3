@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+
+	"github.com/Andrometiq/c3/internal/c3dir"
 )
 
 // offsetStore persists the highest update_id we've handed off to the
@@ -31,7 +33,7 @@ type offsetStore struct {
 // newOffsetStore returns a store keyed by channel name. The directory is
 // created on first use.
 func newOffsetStore(channelName string) (*offsetStore, error) {
-	dir := xdgStateHomeC3()
+	dir, _ := c3dir.State()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("offsetStore: mkdir %s: %w", dir, err)
 	}
@@ -114,13 +116,4 @@ func (s *offsetStore) Save(offset int64) error {
 		return fmt.Errorf("offsetStore: fsync dir: %w", err)
 	}
 	return nil
-}
-
-// xdgStateHomeC3 returns $XDG_STATE_HOME/c3 (or ~/.local/state/c3 fallback).
-func xdgStateHomeC3() string {
-	if x := os.Getenv("XDG_STATE_HOME"); x != "" {
-		return filepath.Join(x, "c3")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "c3")
 }

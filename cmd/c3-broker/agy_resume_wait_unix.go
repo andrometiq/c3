@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/peercred"
 )
 
@@ -56,16 +57,8 @@ func agyFileOwnerUID(fi os.FileInfo) (uint32, bool) {
 }
 
 func agyRuntimeDirReadOnly() string {
-	if x := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); x != "" {
-		if st, err := os.Stat(x); err == nil && st.IsDir() {
-			return x
-		}
-	}
-	if runtime.GOOS == "linux" {
-		canonical := fmt.Sprintf("/run/user/%d", os.Getuid())
-		if st, err := os.Stat(canonical); err == nil && st.IsDir() {
-			return canonical
-		}
+	if dir := c3dir.UserRuntime(); dir != "" {
+		return dir
 	}
 	fallback := fmt.Sprintf("%s/c3-%d", os.TempDir(), os.Getuid())
 	if fi, err := os.Lstat(fallback); err == nil && fi.IsDir() && fi.Mode().Perm()&0o022 == 0 {

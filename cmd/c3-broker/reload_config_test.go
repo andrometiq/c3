@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 )
 
 func TestReloadConfig(t *testing.T) {
@@ -32,7 +32,7 @@ func TestReloadConfig(t *testing.T) {
 
 	t.Run("stale unlocked pid file is not signaled", func(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-		pidPath, err := broker.PidFilePath()
+		pidPath, err := c3dir.PidFilePath()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,11 +55,11 @@ func TestReloadConfig(t *testing.T) {
 
 	t.Run("running broker without sighup-reload capability is refused", func(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-		pidPath, err := broker.PidFilePath()
+		pidPath, err := c3dir.PidFilePath()
 		if err != nil {
 			t.Fatal(err)
 		}
-		lock, err := broker.AcquireSingleton(pidPath)
+		lock, err := c3dir.AcquireSingleton(pidPath)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +79,7 @@ func TestReloadConfig(t *testing.T) {
 			t.Fatalf("signaled pid %d without capability", signaled)
 		}
 
-		capsPath, err := broker.CapsFilePath()
+		capsPath, err := c3dir.CapsFilePath()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,17 +97,17 @@ func TestReloadConfig(t *testing.T) {
 
 	t.Run("running broker advertising sighup-reload is signaled", func(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-		pidPath, err := broker.PidFilePath()
+		pidPath, err := c3dir.PidFilePath()
 		if err != nil {
 			t.Fatal(err)
 		}
-		lock, err := broker.AcquireSingleton(pidPath)
+		lock, err := c3dir.AcquireSingleton(pidPath)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer lock.Release()
 
-		capsPath, err := broker.CapsFilePath()
+		capsPath, err := c3dir.CapsFilePath()
 		if err != nil {
 			t.Fatal(err)
 		}

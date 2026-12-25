@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/codexlauncher"
 	"github.com/Andrometiq/c3/internal/osutil"
 )
@@ -586,7 +586,7 @@ type appServerLaunchLock struct {
 var beforeAppServerLaunchFlock func()
 
 func acquireAppServerLaunchLock() (*appServerLaunchLock, error) {
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		return nil, fmt.Errorf("resolve C3 runtime directory for Codex launcher lock: %w", err)
 	}
@@ -690,7 +690,7 @@ func appServerLogPath(port int) string {
 // another user could guess the name and be there first. Without that directory
 // it is "", which opens nothing (and the lock has refused the launch already).
 func appServerFile(port int, extension string) string {
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		return ""
 	}

@@ -46,6 +46,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
@@ -135,12 +136,7 @@ func installSignalHandlers(cancel context.CancelFunc) {
 }
 
 func setupAdapterLog() (string, error) {
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, _ := os.UserHomeDir()
-		state = filepath.Join(home, ".local", "state")
-	}
-	dir := filepath.Join(state, "c3")
+	dir, _ := c3dir.State()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -166,9 +162,8 @@ func setupAdapterLog() (string, error) {
 // direct child of that process, but dcode spawns MCP servers with a
 // SANITIZED environment (HOME/PATH/USER/SHELL/TERM/LOGNAME only — see mcp
 // client stdio get_default_environment), so XDG_RUNTIME_DIR must be resolved
-// independently (same deterministic probe order as the broker's own
-// runtimeDir: XDG_RUNTIME_DIR if an existing dir, then /run/user/$UID,
-// then /tmp/c3-$UID) and the owning TUI pid found among our ancestors.
+// independently (c3dir.UserRuntime; not C3's own /tmp/c3-$UID, which dcode
+// never uses) and the owning TUI pid found among our ancestors.
 // Returns "" when no ancestor's socket exists — the adapter then
 // runs pull-only. dcode opens its socket before it starts its MCP servers, so
 // any other socket, even the only live one, is another window's: a message sent
@@ -179,8 +174,8 @@ func resolveEventSocketPath() string {
 			return p
 		}
 	}
-	runtimeDir, err := dcodeRuntimeDir()
-	if err != nil {
+	runtimeDir := c3dir.UserRuntime()
+	if runtimeDir == "" {
 		return ""
 	}
 	dir := filepath.Join(runtimeDir, "deepagents")
@@ -191,25 +186,6 @@ func resolveEventSocketPath() string {
 		}
 	}
 	return ""
-}
-
-// dcodeRuntimeDir mirrors broker.runtimeDir's deterministic probe order
-// without importing the unexported symbol: XDG_RUNTIME_DIR when it names an
-// existing directory, then an unconditional /run/user/$UID probe, then no
-// fallback (dcode's own default_unix_socket_path uses the temp dir, not
-// /tmp/c3-$UID, when XDG_RUNTIME_DIR is unset — that env is always set in a
-// real desktop session, so the probe pair covers real hosts and tests).
-func dcodeRuntimeDir() (string, error) {
-	if x := os.Getenv("XDG_RUNTIME_DIR"); x != "" {
-		if st, err := os.Stat(x); err == nil && st.IsDir() {
-			return x, nil
-		}
-	}
-	canonical := fmt.Sprintf("/run/user/%d", os.Getuid())
-	if st, err := os.Stat(canonical); err == nil && st.IsDir() {
-		return canonical, nil
-	}
-	return "", fmt.Errorf("no runtime directory (XDG_RUNTIME_DIR unset and %s missing)", canonical)
 }
 
 // ---------------------------------------------------------------------------

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/osutil"
 	"github.com/Andrometiq/c3/internal/updater"
 	"github.com/Andrometiq/c3/internal/version"
@@ -171,7 +171,7 @@ func printPostInstall(newVersion string) {
 // runningBrokerPID returns the pid of a live broker from the pid file, or 0 if
 // none is running. Best-effort: a parse error or dead pid ⇒ 0.
 func runningBrokerPID() int {
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		return 0
 	}

@@ -34,6 +34,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/autohook"
 	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/channel/telegram"
 	webchannel "github.com/Andrometiq/c3/internal/channel/web"
@@ -134,7 +135,7 @@ var hookCommands = map[string]func(){
 		telegramDir, _ := channel.AttachmentCacheDir(telegram.Name)
 		boardDir, _ := channel.AttachmentCacheDir(channel.BoardChannelName)
 		uploadDir, _ := channel.AttachmentCacheDir(channel.UploadCacheName)
-		socketPath, err := broker.SocketPath()
+		socketPath, err := c3dir.SocketPath()
 		if err != nil {
 			_, _ = io.WriteString(os.Stdout, autohook.AgyPassThroughOutput)
 			return
@@ -145,7 +146,7 @@ var hookCommands = map[string]func(){
 }
 
 func runAutoHook(run func(stdin io.Reader, stdout io.Writer, socketPath string)) {
-	if socketPath, err := broker.SocketPath(); err == nil {
+	if socketPath, err := c3dir.SocketPath(); err == nil {
 		run(os.Stdin, os.Stdout, socketPath)
 	}
 }
@@ -516,11 +517,11 @@ Usage:
 `
 
 func runDaemon() (err error) {
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		return fmt.Errorf("resolve broker pid file: %w", err)
 	}
-	lock, err := broker.AcquireSingleton(pidFile)
+	lock, err := c3dir.AcquireSingleton(pidFile)
 	if err != nil {
 		// Sibling broker already running; expected when an adapter races and
 		// we lose. Exit silently.
@@ -640,7 +641,7 @@ func runDaemon() (err error) {
 	// Bind the socket before writing caps, health, or starting channels/voice
 	// recovery so a losing sibling exits without touching the winner's files
 	// or polling Telegram.
-	sockPath, err := broker.SocketPath()
+	sockPath, err := c3dir.SocketPath()
 	if err != nil {
 		br.Shutdown()
 		return fmt.Errorf("resolve broker socket: %w", err)
@@ -665,7 +666,7 @@ func runDaemon() (err error) {
 	// adapter via CC's recycle behavior. Rewritten on every startup;
 	// removed at clean shutdown so a stale file from a crashed broker
 	// doesn't falsely advertise capabilities for a future older broker.
-	capsPath, err := broker.CapsFilePath()
+	capsPath, err := c3dir.CapsFilePath()
 	if err != nil {
 		srv.Stop()
 		br.Shutdown()

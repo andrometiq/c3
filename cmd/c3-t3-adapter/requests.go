@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
 )
@@ -24,7 +24,7 @@ const (
 )
 
 func dialBroker() (*ipc.Conn, error) {
-	path, err := broker.SocketPath()
+	path, err := c3dir.SocketPath()
 	if err != nil {
 		return nil, err
 	}

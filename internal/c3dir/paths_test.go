@@ -1,4 +1,4 @@
-package broker
+package c3dir
 
 import (
 	"os"
@@ -83,6 +83,27 @@ func TestPidFilePath_NoXDG_FallsBackDeterministically(t *testing.T) {
 	}
 	if got2 := mustPidFilePath(t); got2 != got {
 		t.Errorf("non-deterministic: %q vs %q", got, got2)
+	}
+}
+
+func TestState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // Windows
+	for _, tc := range []struct{ xdg, want string }{
+		{"", filepath.Join(home, ".local", "state", "c3")},
+		{filepath.Join(home, "elsewhere"), filepath.Join(home, "elsewhere", "c3")},
+	} {
+		t.Setenv("XDG_STATE_HOME", tc.xdg)
+		if got, err := State(); got != tc.want || err != nil {
+			t.Errorf("XDG_STATE_HOME=%q: State() = %q, %v, want %q", tc.xdg, got, err, tc.want)
+		}
+	}
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	if got, err := State(); got != filepath.Join(".local", "state", "c3") || err == nil {
+		t.Errorf("without a home folder: State() = %q, %v, want the relative path and an error", got, err)
 	}
 }
 

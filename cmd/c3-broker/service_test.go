@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
@@ -344,11 +345,11 @@ func TestServiceQuotesWhatSystemdWouldRead(t *testing.T) {
 func TestTheServiceWaitsForTheRunningBroker(t *testing.T) {
 	standInService(t, "linux", nil)
 	api := daemonWithTelegram(t)
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	running, err := broker.AcquireSingleton(pidFile)
+	running, err := c3dir.AcquireSingleton(pidFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,13 +453,13 @@ func TestSetupTurnsTheServiceOnOnlyWithAYes(t *testing.T) {
 // standInBrokerProcess holds what a running broker holds: the lock, the socket and the list of what it can do.
 func standInBrokerProcess(t *testing.T) {
 	t.Helper()
-	pidFile, err1 := broker.PidFilePath()
-	socket, err2 := broker.SocketPath()
-	caps, err3 := broker.CapsFilePath()
+	pidFile, err1 := c3dir.PidFilePath()
+	socket, err2 := c3dir.SocketPath()
+	caps, err3 := c3dir.CapsFilePath()
 	if err := errors.Join(err1, err2, err3, os.WriteFile(caps, []byte("sighup-reload\n"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := broker.AcquireSingleton(pidFile)
+	lock, err := c3dir.AcquireSingleton(pidFile)
 	if err != nil {
 		t.Fatal(err)
 	}

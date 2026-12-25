@@ -1,6 +1,6 @@
 //go:build windows
 
-package broker
+package c3dir
 
 import (
 	"fmt"

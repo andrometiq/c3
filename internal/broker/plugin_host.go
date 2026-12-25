@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/plugin"
@@ -354,18 +355,10 @@ func atomicWriteFile(tmp, final string, data []byte, mode os.FileMode) error {
 }
 
 func stateRoot() string {
-	if x := os.Getenv("XDG_STATE_HOME"); x != "" {
-		return filepath.Join(x, "c3", "state")
-	}
-	home, _ := os.UserHomeDir()
-	// The "state" element is NOT redundant: $XDG_STATE_HOME defaults to
-	// $HOME/.local/state, so without it the two branches resolve the SAME
-	// logical directory to two different paths and a plugin's state vanishes
-	// when the broker is spawned with a different env (the 2026-05-09 env-fork
-	// shape recorded in paths.go:10-22). The env branch matches the documented
-	// contract — internal/plugin/host.go:62-64, "$XDG_STATE_HOME/c3/state/
-	// <plugin-name>/" — so this branch has to agree with it.
-	return filepath.Join(home, ".local", "state", "c3", "state")
+	state, _ := c3dir.State()
+	// This second "state" is not redundant: plugins are told their files are in
+	// $XDG_STATE_HOME/c3/state/<plugin-name>/ (internal/plugin/host.go).
+	return filepath.Join(state, "state")
 }
 
 func cacheRoot() string {

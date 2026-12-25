@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/osutil"
 )
 
@@ -33,7 +34,8 @@ type sentPolls struct {
 }
 
 func loadSentPolls(channelName string) (*sentPolls, error) {
-	s := &sentPolls{path: filepath.Join(xdgStateHomeC3(), channelName+"-polls.json")}
+	dir, _ := c3dir.State()
+	s := &sentPolls{path: filepath.Join(dir, channelName+"-polls.json")}
 	data, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil

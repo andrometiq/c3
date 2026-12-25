@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"syscall"
+
+	"github.com/Andrometiq/c3/internal/c3dir"
 )
 
 // T3's own programs are named "t3" on Linux: its server, and the launcher that
@@ -105,11 +107,7 @@ func StandsDownForT3() bool {
 	if slices.Contains(os.Args, "--mcp-resume") {
 		return false
 	}
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, _ := os.UserHomeDir()
-		state = filepath.Join(home, ".local", "state")
-	}
-	_, err := os.Stat(filepath.Join(state, "c3", "t3", "on"))
+	state, _ := c3dir.State()
+	_, err := os.Stat(filepath.Join(state, "t3", "on"))
 	return err == nil && Proc("/proc").IsInsideT3(os.Getpid())
 }

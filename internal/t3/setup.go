@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/Andrometiq/c3/internal/c3dir"
 )
 
 // ToolServer is C3's name on T3's list of MCP servers, and so a part of its tools' names. T3 skips the agents'
@@ -22,15 +24,11 @@ type Setup struct {
 
 // StateFolder holds all that C3 stores about T3, for its owner only.
 func StateFolder() (string, error) {
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		state = filepath.Join(home, ".local", "state")
+	state, err := c3dir.State()
+	if err != nil {
+		return "", err
 	}
-	return filepath.Join(state, "c3", "t3"), nil
+	return filepath.Join(state, "t3"), nil
 }
 
 func statePath(name string) (string, error) {

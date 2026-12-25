@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/c3dir"
 )
 
 // Caps — never silent (the broker logs + sends a Telegram notice on overflow).
@@ -86,9 +88,6 @@ func QueueDir() string {
 	if env := os.Getenv("C3_QUEUE_DIR"); env != "" {
 		return env
 	}
-	if x := os.Getenv("XDG_STATE_HOME"); x != "" {
-		return filepath.Join(x, "c3", "queue")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "c3", "queue")
+	state, _ := c3dir.State()
+	return filepath.Join(state, "queue")
 }

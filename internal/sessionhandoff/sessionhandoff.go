@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/c3dir"
 )
 
 // Entry is the SessionStart-hook → adapter handoff payload.
@@ -34,18 +36,11 @@ type Entry struct {
 // Dir is $XDG_STATE_HOME/c3/session-instances (fallback
 // ~/.local/state/c3/session-instances). It is created (0700) by Write.
 func Dir() (string, error) {
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("sessionhandoff: resolve home: %w", err)
-		}
-		if home == "" {
-			return "", fmt.Errorf("sessionhandoff: empty home dir")
-		}
-		state = filepath.Join(home, ".local", "state")
+	state, err := c3dir.State()
+	if err != nil {
+		return "", fmt.Errorf("sessionhandoff: resolve home: %w", err)
 	}
-	return filepath.Join(state, "c3", "session-instances"), nil
+	return filepath.Join(state, "session-instances"), nil
 }
 
 // Path returns Dir()/<instanceID>.json. instanceID must be non-empty and a

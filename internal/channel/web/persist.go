@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/c3dir"
 )
 
 const (
@@ -66,15 +68,11 @@ type stateLogger interface {
 }
 
 func stateDir() (string, error) {
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("web: resolve home directory: %w", err)
-		}
-		base = filepath.Join(home, ".local", "state")
+	state, err := c3dir.State()
+	if err != nil {
+		return "", fmt.Errorf("web: resolve home directory: %w", err)
 	}
-	return filepath.Join(base, "c3", "web"), nil
+	return filepath.Join(state, "web"), nil
 }
 
 func sessionKey(cookieValue string) string {

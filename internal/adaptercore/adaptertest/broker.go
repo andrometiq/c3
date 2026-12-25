@@ -14,6 +14,7 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/buildidentity"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/mappings"
@@ -76,7 +77,7 @@ func (b *restartableBroker) start(t *testing.T, config *mappings.MappingsFile) {
 			t.Fatal(err)
 		}
 	}
-	path, err := broker.SocketPath()
+	path, err := c3dir.SocketPath()
 	if err != nil {
 		t.Fatal(err)
 	}

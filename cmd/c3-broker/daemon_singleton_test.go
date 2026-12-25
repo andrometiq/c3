@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
@@ -125,7 +125,7 @@ func TestRunDaemon_AnswersWithItsChannelsUp(t *testing.T) {
 func TestRunDaemon_SiblingListeningPreservesCapsAndSkipsChannels(t *testing.T) {
 	apiHits := daemonWithTelegram(t)
 
-	sockPath, err := broker.SocketPath()
+	sockPath, err := c3dir.SocketPath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestRunDaemon_SiblingListeningPreservesCapsAndSkipsChannels(t *testing.T) {
 		}
 	}()
 
-	capsPath, err := broker.CapsFilePath()
+	capsPath, err := c3dir.CapsFilePath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,13 +181,13 @@ func TestRunStatus_DeadOrReleasedPidReportsNotRunning(t *testing.T) {
 		statusFetchHealth, statusFetchClaims = oldHealth, oldClaims
 	})
 
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Run("after AcquireSingleton and Release", func(t *testing.T) {
-		lock, err := broker.AcquireSingleton(pidFile)
+		lock, err := c3dir.AcquireSingleton(pidFile)
 		if err != nil {
 			t.Fatal(err)
 		}

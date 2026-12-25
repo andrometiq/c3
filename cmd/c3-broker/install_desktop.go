@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/plugin/builtins/stt"
 	"github.com/Andrometiq/c3/internal/plugin/builtins/tts"
@@ -151,11 +151,11 @@ func runInstallDesktop(args []string) error {
 }
 
 func acquireDesktopInstallLock() (func(), error) {
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		return nil, fmt.Errorf("resolve broker lock before Desktop install: %w", err)
 	}
-	lock, err := broker.AcquireSingleton(pidFile)
+	lock, err := c3dir.AcquireSingleton(pidFile)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"broker is running; quit active C3 CLI/Desktop sessions (and run `c3-broker service off` if C3 starts with the computer) before install-desktop updates mappings, then retry: %w",

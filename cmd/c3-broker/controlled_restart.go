@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/osutil"
 )
@@ -82,11 +83,11 @@ func requestControlledRestart(c net.Conn, deadline time.Time) error {
 
 func stopBrokerForControlledRestart() (bool, string) {
 	started := time.Now()
-	path, err := broker.SocketPath()
+	path, err := c3dir.SocketPath()
 	if err != nil {
 		return false, err.Error()
 	}
-	pidPath, err := broker.PidFilePath()
+	pidPath, err := c3dir.PidFilePath()
 	if err != nil {
 		return false, err.Error()
 	}

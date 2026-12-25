@@ -1,4 +1,7 @@
-package broker
+// Package c3dir says where C3's own folders and files are on this machine, and
+// holds the lock that lets only one broker run. The broker, the adapters and the
+// tools share it, so it imports none of them.
+package c3dir
 
 import (
 	"fmt"
@@ -19,9 +22,9 @@ import (
 // them depending on each adapter's own env. Symptom: messages delivered to
 // the wrong broker → fallback fired despite a valid claim on the other one.
 //
-// Resolution: probe `/run/user/$UID` directly first (the systemd-logind
-// convention on every modern Linux distro), independent of env. Only fall
-// back to `/tmp/c3-$UID/` if that path doesn't exist.
+// Resolution: XDG_RUNTIME_DIR if it is a folder, else `/run/user/$UID` (the
+// systemd-logind convention on every modern Linux distro) even when the env
+// doesn't name it. Only then `/tmp/c3-$UID/`.
 func runtimeDir() (string, error) {
 	if runtime.GOOS == "windows" {
 		base := os.Getenv("LOCALAPPDATA")
@@ -38,25 +41,45 @@ func runtimeDir() (string, error) {
 		}
 		return dir, nil
 	}
-	uid := os.Getuid()
-	if x := os.Getenv("XDG_RUNTIME_DIR"); x != "" {
-		// Use env if set, but check that it exists.
-		if st, err := os.Stat(x); err == nil && st.IsDir() {
-			return x, nil
-		}
-	}
-	// Independent probe of the canonical Linux per-user runtime dir.
-	canonical := fmt.Sprintf("/run/user/%d", uid)
-	if st, err := os.Stat(canonical); err == nil && st.IsDir() {
-		return canonical, nil
+	if dir := UserRuntime(); dir != "" {
+		return dir, nil
 	}
 	// Last resort: a per-uid tmp dir. /tmp is attacker-writable, so never
 	// follow a pre-planted symlink or accept a path owned/configured by someone
 	// else. A failure here is fatal to path resolution; silently returning the
 	// target would hand the broker socket, pid file, and caps file to an
 	// untrusted filesystem object.
+	uid := os.Getuid()
 	tmp := fmt.Sprintf("/tmp/c3-%d", uid)
 	return validateOrCreatePrivateRuntimeDir(tmp, uint32(uid))
+}
+
+// UserRuntime is the folder the system itself gives this user for sockets, or ""
+// when there is none.
+func UserRuntime() string {
+	if x := os.Getenv("XDG_RUNTIME_DIR"); x != "" {
+		// Use env if set, but check that it exists.
+		if st, err := os.Stat(x); err == nil && st.IsDir() {
+			return x
+		}
+	}
+	// Independent probe of the canonical Linux per-user runtime dir.
+	canonical := fmt.Sprintf("/run/user/%d", os.Getuid())
+	if st, err := os.Stat(canonical); err == nil && st.IsDir() {
+		return canonical
+	}
+	return ""
+}
+
+// State is the folder for what C3 keeps between runs: $XDG_STATE_HOME/c3, else
+// ~/.local/state/c3. Without a home folder it returns the error and also the
+// path, which is then relative, for callers that go on without one.
+func State() (string, error) {
+	if x := os.Getenv("XDG_STATE_HOME"); x != "" {
+		return filepath.Join(x, "c3"), nil
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".local", "state", "c3"), err
 }
 
 // ValidateOrCreatePrivateDir is validateOrCreatePrivateRuntimeDir for this

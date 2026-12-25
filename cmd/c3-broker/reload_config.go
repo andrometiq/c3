@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/osutil"
 )
 
@@ -21,7 +21,7 @@ func runReloadConfig(args []string) error {
 }
 
 func reloadConfig(out io.Writer) error {
-	pidPath, err := broker.PidFilePath()
+	pidPath, err := c3dir.PidFilePath()
 	if err != nil {
 		return fmt.Errorf("resolve broker pid file: %w", err)
 	}
@@ -43,7 +43,7 @@ func reloadConfig(out io.Writer) error {
 		return fmt.Errorf("REFUSED: running broker pid %q is invalid or not signalable", rawPID)
 	}
 
-	capsPath, err := broker.CapsFilePath()
+	capsPath, err := c3dir.CapsFilePath()
 	if err != nil {
 		return fmt.Errorf("resolve broker caps file: %w", err)
 	}

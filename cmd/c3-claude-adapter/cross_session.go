@@ -17,7 +17,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
@@ -46,7 +46,7 @@ func startupCrossSessionTransport() (*crossSessionTransport, string) {
 	if path == "" || token == "" {
 		return nil, "cross-session credentials unavailable"
 	}
-	socket, err := broker.SocketPath()
+	socket, err := c3dir.SocketPath()
 	if err != nil {
 		return nil, "cross-session runtime directory unavailable"
 	}

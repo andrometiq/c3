@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -89,7 +89,7 @@ func TestStatusAsksAHangingBrokerOnce(t *testing.T) {
 // tells every session meanwhile is no answer either.
 func TestAnOldBrokersErrorIsNoEmptyAnswer(t *testing.T) {
 	isolateBroker(t)
-	path, err := broker.SocketPath()
+	path, err := c3dir.SocketPath()
 	if err != nil {
 		t.Fatal(err)
 	}

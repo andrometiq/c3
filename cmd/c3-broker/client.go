@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -35,7 +36,7 @@ var errNoBroker = errors.New("is the broker running?")
 // dialBroker opens a transient connection to the broker socket and
 // completes the hello handshake. The connection ends after limit.
 func dialBroker(limit time.Duration) (*ipc.Conn, error) {
-	sockPath, err := broker.SocketPath()
+	sockPath, err := c3dir.SocketPath()
 	if err != nil {
 		return nil, fmt.Errorf("resolve broker socket: %w", err)
 	}

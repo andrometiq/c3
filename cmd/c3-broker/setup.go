@@ -23,7 +23,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/osutil"
 	"github.com/Andrometiq/c3/internal/plugin/builtins/stt"
@@ -245,7 +245,7 @@ func runSetupInteractive() error {
 	// singleton flock for the whole pairing window; a respawned broker then
 	// exits silently by design (runDaemon treats a lost flock race as a
 	// no-op). The lock is released before anything that (re)starts a broker.
-	var pairingLock *broker.SingletonLock
+	var pairingLock *c3dir.SingletonLock
 	if needDM || needGroup {
 		stopped, note := stopBrokerFn()
 		if stopped {
@@ -531,7 +531,7 @@ func runSetupPair(args []string) error {
 	if note != "" {
 		fmt.Println(note)
 	}
-	var pairingLock *broker.SingletonLock
+	var pairingLock *c3dir.SingletonLock
 	defer func() {
 		// Release the flock FIRST so the broker we restore can take it.
 		releasePairingLock(&pairingLock)
@@ -1455,14 +1455,14 @@ var (
 // pairing code. Retries briefly: the just-stopped broker may still be
 // releasing the lock, or an adapter may have respawned one in the gap (stop
 // it again and retry). While held, the pid file carries setup's own pid.
-func acquireBrokerPairingLock() (*broker.SingletonLock, error) {
-	pidFile, err := broker.PidFilePath()
+func acquireBrokerPairingLock() (*c3dir.SingletonLock, error) {
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		return nil, err
 	}
 	var lastErr error
 	for attempt := 0; attempt < 10; attempt++ {
-		lock, err := broker.AcquireSingleton(pidFile)
+		lock, err := c3dir.AcquireSingleton(pidFile)
 		if err == nil {
 			return lock, nil
 		}
@@ -1477,7 +1477,7 @@ func acquireBrokerPairingLock() (*broker.SingletonLock, error) {
 
 // releasePairingLock releases *lock if held and nils it, so the deferred
 // safety-net release and the explicit happy-path release can't double-free.
-func releasePairingLock(lock **broker.SingletonLock) {
+func releasePairingLock(lock **c3dir.SingletonLock) {
 	if *lock != nil {
 		(*lock).Release()
 		*lock = nil
@@ -1486,7 +1486,7 @@ func releasePairingLock(lock **broker.SingletonLock) {
 
 // brokerReachable reports whether a broker answers on the unix socket.
 func brokerReachable() bool {
-	sockPath, err := broker.SocketPath()
+	sockPath, err := c3dir.SocketPath()
 	if err != nil {
 		return false
 	}
@@ -1510,7 +1510,7 @@ func stopBrokerIfRunning() (bool, string) {
 	if !brokerReachable() {
 		return false, ""
 	}
-	pidFile, err := broker.PidFilePath()
+	pidFile, err := c3dir.PidFilePath()
 	if err != nil {
 		return false, "note: the broker runtime path is unsafe or unavailable — fix its ownership/mode before retrying setup"
 	}

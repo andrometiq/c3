@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/Andrometiq/c3/internal/c3dir"
 )
 
 // LogPath returns the broker log file path:
@@ -17,12 +19,8 @@ func LogPath() string {
 	if env := os.Getenv("C3_LOG_FILE"); env != "" {
 		return env
 	}
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, _ := os.UserHomeDir()
-		state = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(state, "c3", "broker.log")
+	state, _ := c3dir.State()
+	return filepath.Join(state, "broker.log")
 }
 
 // HealthFilePath returns the path of the connectivity status file the Claude
@@ -36,12 +34,8 @@ func HealthFilePath() string {
 	if env := os.Getenv("C3_HEALTH_FILE"); env != "" {
 		return env
 	}
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, _ := os.UserHomeDir()
-		state = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(state, "c3", "health.json")
+	state, _ := c3dir.State()
+	return filepath.Join(state, "health.json")
 }
 
 // SetupLogging wires the stdlib log package to LogPath() (append mode) and

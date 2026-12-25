@@ -35,6 +35,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/plugin"
@@ -421,15 +422,11 @@ func sttLogHintPath() string {
 	if env := os.Getenv("C3_LOG_FILE"); env != "" {
 		return env
 	}
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			return "~/.local/state/c3/broker.log"
-		}
-		state = filepath.Join(home, ".local", "state")
+	state, err := c3dir.State()
+	if err != nil {
+		return "~/.local/state/c3/broker.log"
 	}
-	return filepath.Join(state, "c3", "broker.log")
+	return filepath.Join(state, "broker.log")
 }
 
 func runHandler(ctx context.Context, host plugin.Host, cfg Config, token, apiBaseURL string, apiBaseAnswered bool, localAudioPath string, p c3types.VoicePayload) (string, error) {

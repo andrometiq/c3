@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -29,14 +29,14 @@ func TestControlledRestartTreatsZombieBrokerAsExited(t *testing.T) {
 	if err := unix.Waitid(unix.P_PID, old.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil); err != nil {
 		t.Fatal(err)
 	}
-	pidPath, err := broker.PidFilePath()
+	pidPath, err := c3dir.PidFilePath()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(pidPath, []byte(strconv.Itoa(old.Process.Pid)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	socketPath, err := broker.SocketPath()
+	socketPath, err := c3dir.SocketPath()
 	if err != nil {
 		t.Fatal(err)
 	}

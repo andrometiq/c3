@@ -319,8 +319,8 @@ func (b *Broker) RegisterChannel(ch channel.Channel) error {
 		// entry would leave it live, unreachable via Channel() and invisible to
 		// ShutdownWithin — so it is never Stop()ed and keeps issuing getUpdates
 		// on its token. Two pollers on one token is the 409-conflict wedge
-		// paths.go:10-22 records for the two-broker case, reproduced inside one
-		// process, while RegisterChannel returns nil. Refuse instead.
+		// internal/c3dir/paths.go records for the two-broker case, reproduced
+		// inside one process, while RegisterChannel returns nil. Refuse instead.
 		return fmt.Errorf("broker: channel %q already registered", ch.Name())
 	}
 	host := NewBrokerHost(b, ch.Name())

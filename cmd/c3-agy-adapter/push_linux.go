@@ -9,7 +9,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/peercred"
 )
@@ -134,22 +134,16 @@ func processDescendsFrom(pid, ancestor int) bool {
 }
 
 func agyRuntimeDir() (string, error) {
-	if x := os.Getenv("XDG_RUNTIME_DIR"); x != "" {
-		if st, err := os.Stat(x); err == nil && st.IsDir() {
-			return x, nil
-		}
-	}
-	canonical := fmt.Sprintf("/run/user/%d", os.Getuid())
-	if st, err := os.Stat(canonical); err == nil && st.IsDir() {
-		return canonical, nil
+	if dir := c3dir.UserRuntime(); dir != "" {
+		return dir, nil
 	}
 	// The temp-dir fallback is shared and writable by everyone: accept it only
 	// as this user's own private directory, as the broker does for its socket.
-	return broker.ValidateOrCreatePrivateDir(fmt.Sprintf("%s/c3-%d", os.TempDir(), os.Getuid()))
+	return c3dir.ValidateOrCreatePrivateDir(fmt.Sprintf("%s/c3-%d", os.TempDir(), os.Getuid()))
 }
 
 // privateSocketDir creates or validates the directory holding the push
 // sockets: this user's, mode 0700, not a symlink.
 func privateSocketDir(dir string) (string, error) {
-	return broker.ValidateOrCreatePrivateDir(dir)
+	return c3dir.ValidateOrCreatePrivateDir(dir)
 }

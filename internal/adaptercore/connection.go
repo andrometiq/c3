@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/peercred"
@@ -49,7 +49,7 @@ func (s *Session) Connect() error {
 	if s.Dial != nil {
 		return s.Dial()
 	}
-	path, err := broker.SocketPath()
+	path, err := c3dir.SocketPath()
 	if err != nil {
 		return fmt.Errorf("resolve broker socket: %w", err)
 	}

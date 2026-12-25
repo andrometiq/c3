@@ -30,6 +30,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
@@ -144,12 +145,7 @@ func installSignalHandlers(cancel context.CancelFunc) {
 // adapter log); the started line carries cli=grok so interleaved lines stay
 // attributable.
 func setupAdapterLog() (string, error) {
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		home, _ := os.UserHomeDir()
-		state = filepath.Join(home, ".local", "state")
-	}
-	dir := filepath.Join(state, "c3")
+	dir, _ := c3dir.State()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}

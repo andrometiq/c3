@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
 )
@@ -487,7 +487,7 @@ func TestWhatT3SavesMeanwhileIsKept(t *testing.T) {
 // standInBroker answers `c3-broker t3` with what answer returns, or, without answer, not at all.
 func standInBroker(t *testing.T, answer func(ipc.T3AdapterReq) string) {
 	t.Helper()
-	path, err := broker.SocketPath()
+	path, err := c3dir.SocketPath()
 	if err != nil {
 		t.Fatal(err)
 	}

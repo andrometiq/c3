@@ -18,8 +18,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
-	"github.com/Andrometiq/c3/internal/broker"
 	"github.com/Andrometiq/c3/internal/buildidentity"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/peercred"
 	"github.com/Andrometiq/c3/internal/spawn"
@@ -53,11 +53,11 @@ const (
 
 // socketFolder is where both ends look, whatever environment they were started with: Codex passes none of XDG's on.
 func socketFolder() (string, error) {
-	path, err := broker.SocketPath()
+	path, err := c3dir.SocketPath()
 	if err != nil {
 		return "", err
 	}
-	return broker.ValidateOrCreatePrivateDir(filepath.Join(filepath.Dir(path), "c3"))
+	return c3dir.ValidateOrCreatePrivateDir(filepath.Join(filepath.Dir(path), "c3"))
 }
 
 // listenForTools opens run's end of the socket, unless another run has it. release closes it and lets the next
@@ -68,7 +68,7 @@ func listenForTools() (listener net.Listener, release func(), err error) {
 		return nil, nil, err
 	}
 	// A busy run may not answer on the socket, and two that start at once both find nobody there. The lock tells.
-	lock, err := broker.AcquireSingleton(filepath.Join(folder, "t3.pid"))
+	lock, err := c3dir.AcquireSingleton(filepath.Join(folder, "t3.pid"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("another c3-t3-adapter is running: %w", err)
 	}

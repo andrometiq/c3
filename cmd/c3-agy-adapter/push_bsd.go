@@ -8,7 +8,7 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/Andrometiq/c3/internal/broker"
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/peercred"
 )
 
@@ -39,16 +39,14 @@ func verifyPushServer(conn net.Conn, _ int) error {
 }
 
 func agyRuntimeDir() (string, error) {
-	if x := os.Getenv("XDG_RUNTIME_DIR"); x != "" {
-		if st, err := os.Stat(x); err == nil && st.IsDir() {
-			return x, nil
-		}
+	if dir := c3dir.UserRuntime(); dir != "" {
+		return dir, nil
 	}
-	return broker.ValidateOrCreatePrivateDir(fmt.Sprintf("%s/c3-%d", os.TempDir(), os.Getuid()))
+	return c3dir.ValidateOrCreatePrivateDir(fmt.Sprintf("%s/c3-%d", os.TempDir(), os.Getuid()))
 }
 
 // privateSocketDir creates or validates the directory holding the push
 // sockets: this user's, mode 0700, not a symlink.
 func privateSocketDir(dir string) (string, error) {
-	return broker.ValidateOrCreatePrivateDir(dir)
+	return c3dir.ValidateOrCreatePrivateDir(dir)
 }
