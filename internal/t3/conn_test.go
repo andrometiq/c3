@@ -241,6 +241,26 @@ func TestFollowTellsAStreamCutShortFromARefusal(t *testing.T) {
 	}
 }
 
+func TestARefusalForAMissingRightIsKnown(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * 24 * time.Hour)
+	fake.serves(func(s *socket, id, method string, _ map[string]any) {
+		tag := "EnvironmentAuthorizationError"
+		if method == "other" {
+			tag = "OrchestrationDispatchCommandError"
+		}
+		s.exit(id, `{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"`+tag+`","message":"missing required scope","requiredScope":"providers:manage"}}]}`)
+	})
+	client := fake.run()
+	eventually(t, "a connection", client.isConnected)
+	for method, want := range map[string]bool{"one": true, "other": false} {
+		var refusal *CallError
+		if err := client.Call(t.Context(), method, nil, nil); !errors.As(err, &refusal) || refusal.LacksRight != want {
+			t.Errorf("%s: %#v", method, err)
+		}
+	}
+}
+
 func TestFollowEndsWithItsContext(t *testing.T) {
 	client := NewClient(newFakeT3(t).keys, nil)
 	ctx, cancel := context.WithCancel(t.Context())

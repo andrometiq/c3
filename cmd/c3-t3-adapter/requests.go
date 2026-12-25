@@ -79,9 +79,10 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 	case ipc.T3Connect:
 		answer.Text, err = r.attach(ctx, request.ThreadID, request.Attach)
 	case ipc.T3New:
-		var thread string
-		if thread, err = r.newThread(ctx, request); err == nil {
+		var thread, said string
+		if thread, said, err = r.newThread(ctx, request); err == nil {
 			answer.Text, err = r.attach(ctx, thread, request.Attach)
+			answer.Text = strings.TrimSpace(answer.Text + "\n" + said)
 		}
 		if err != nil && thread != "" {
 			err = fmt.Errorf("the thread is in T3 now, but isn't connected: %w", err)
@@ -166,11 +167,12 @@ func (r *runner) attach(ctx context.Context, id string, request *ipc.AttachReq) 
 	return strings.TrimSpace(attached.Notice + "\n" + thread.Attached(ctx, attached)), nil
 }
 
-// newThread makes a thread in a folder. The request's id makes a repeat harmless.
-func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (string, error) {
+// newThread makes a thread in a folder, and says which settings of its model it left out. The request's id makes a
+// repeat harmless.
+func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (thread, said string, err error) {
 	shell, err := r.listed(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	folder := filepath.Clean(request.Folder)
 	place := slices.IndexFunc(shell.Projects, func(project t3.Project) bool {
@@ -185,16 +187,26 @@ func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (string, 
 		model = &shell.Threads[i].ModelSelection
 	}
 	if model == nil {
-		return "", errors.New("T3 has no thread yet to take the agent and the model from. Make the first one in T3")
+		return "", "", errors.New("T3 has no thread yet to take the agent and the model from. Make the first one in T3")
+	}
+	chosen := *model
+	if len(chosen.Options) > 0 {
+		providers, err := r.providers(ctx)
+		if err != nil {
+			return "", "", err
+		}
+		var lost []string
+		chosen.Options, lost = fitting(providers, chosen, chosen, func(s setting) bool { return s.Role != "mode" }) // one can skip approvals
+		said = backToDefault(lost)
 	}
 	if place < 0 {
 		if err := r.server.Call(ctx, "projects.mutate", map[string]any{"type": "project.create", "commandId": "c3:cmd:project:" + request.ID, "projectId": project,
 			"title": filepath.Base(folder), "workspaceRoot": folder}, nil); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	var made struct{ ThreadID string }
 	err = r.server.Call(ctx, "orchestration.launchThread", map[string]any{"commandId": "c3:cmd:thread:" + request.ID, "creationSource": "mcp", "projectId": project,
-		"title": unnamed, "modelSelection": model, "runtimeMode": "auto", "interactionMode": "default", "workspaceStrategy": map[string]string{"type": "root"}}, &made)
-	return made.ThreadID, err
+		"title": unnamed, "modelSelection": chosen, "runtimeMode": "auto", "interactionMode": "default", "workspaceStrategy": map[string]string{"type": "root"}}, &made)
+	return made.ThreadID, said, err
 }

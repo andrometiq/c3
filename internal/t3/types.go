@@ -31,7 +31,7 @@ type (
 	Thread struct {
 		ID, ProjectID, Title, RuntimeMode, WorktreePath string
 		ArchivedAt, DeletedAt                           string // empty: neither
-		ModelSelection                                  struct{ InstanceID, Model string }
+		ModelSelection                                  Model
 	}
 	Run struct {
 		ID, Status, UserMessageID, ProviderThreadID               string
@@ -55,6 +55,7 @@ type (
 	Request struct {
 		ID, Kind, Status, Decision string
 		CreatedAt                  string
+		NativeRequestRef           struct{ NativeID string } // the agent's own id of what it asks
 		ResponseCapability         struct {
 			Type, Reason     string // Reason: why it is not_resumable
 			SupportsFeedback bool
@@ -82,7 +83,7 @@ type (
 		Questions                              []Question
 
 		Notification
-		Failure struct{ Class, Message string }
+		Failure struct{ Class, Message, ResetAt string } // ResetAt: when a usage limit ends, if that is known
 		Retry   struct{ Attempt, MaxAttempts int64 }
 	}
 	Question struct {

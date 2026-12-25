@@ -352,6 +352,36 @@ func TestWaitingApproval_SaysSentUntilItsAdapterSettlesIt(t *testing.T) {
 	}
 }
 
+func TestWaitingApproval_SaysWhatAMessageDoesWhileItIsOpen(t *testing.T) {
+	b, fc, stub, _ := waitingSession(t)
+	post := func(b *Broker, stub *Stub, declines string) {
+		b.handlePermissionRequest(nil, stub, []byte(`{"op":"permission_request","request_id":"req","tool_name":"Bash","preview":"make","waits":true`+declines+`}`))
+	}
+	post(b, stub, `,"message_declines":true`)
+	sent := fc.sendRepliesSnapshot()
+	if card := sent[len(sent)-1].Text; card != "🔐 Permission: Bash\n\nmake\n\n"+messageDeclinesText {
+		t.Errorf("the card says %q", card)
+	}
+	tapWaitingPerm(b, "perm:allow:req")
+	if card := lastCardEdit(t, fc).Text; strings.Contains(card, messageDeclinesText) {
+		t.Errorf("after the tap the card still says %q", card)
+	}
+	post(b, stub, "")
+	sent = fc.sendRepliesSnapshot()
+	if card := sent[len(sent)-1].Text; strings.Contains(card, "Deny") {
+		t.Errorf("a host that takes messages has the card say %q", card)
+	}
+
+	b, ch := guestChatBroker(t)
+	ch.caps = &c3types.Capabilities{Channel: "telegram", InlineKeyboards: true}
+	guestStub, _ := bindingSession(t, b, RouteKey{Channel: "telegram", ChatID: guestTestGroup}, "t3", os.Getpid(), "/work")
+	post(b, guestStub, `,"message_declines":true`)
+	sent = ch.sendRepliesSnapshot()
+	if card := sent[len(sent)-1].Text; !strings.HasSuffix(card, messageThereDeclinesText) {
+		t.Errorf("the card in the owner's chat says %q", card)
+	}
+}
+
 func TestWaitingApproval_ATapWhileItsAdapterIsAwayNeverSaysAllowed(t *testing.T) {
 	b, fc, stub, _ := waitingSession(t)
 	postWaitingPerm(t, b, stub)

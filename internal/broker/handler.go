@@ -676,7 +676,8 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		// when it fires in the resume idle gap (2026-06-24), so the Telegram
 		// message is the reliable signal that auto-attach-on-resume happened.
 		// Async so a slow send never delays this recover response.
-		if !isBoardRoute(key) {
+		// A T3 thread comes back at every start of C3 or T3, which is no news.
+		if !isBoardRoute(key) && stub.Thread == "" {
 			go b.sendRecoverWelcome(stub, key, resp.Name, cnt)
 		}
 	}
@@ -1068,6 +1069,11 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 		topicID = &t
 	}
 	text := permPromptText(req.ToolName, req.Preview)
+	if req.MessageDeclines && *route == held {
+		text += "\n\n" + messageDeclinesText
+	} else if req.MessageDeclines { // the card is in another chat than the session's
+		text += "\n\n" + messageThereDeclinesText
+	}
 	// Fresh-install hardening (2026-06-30 live bug): with NO DM-paired operator
 	// the resolvePerm sender-gate refuses EVERY tap, so a bare Allow/Deny
 	// keyboard would be a trap. Say so on the prompt itself; the keyboard still

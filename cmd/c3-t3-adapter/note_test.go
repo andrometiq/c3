@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 )
@@ -12,6 +13,7 @@ import (
 func TestPeopleReadOnlyTheirWordsInT3(t *testing.T) {
 	server, chat, _ := connectedChat(t)
 	in := message(1, "Hi\n```\nan open fence")
+	in.Timestamp = time.Date(2026, 3, 8, 15, 5, 7, 0, time.Local)
 	in.ReplyTo = &c3types.ReplyContext{MessageID: 9, Text: "an earlier answer"}
 	chat.push(in)
 	read := waitForTexts(t, server, 1)[0]
@@ -19,7 +21,7 @@ func TestPeopleReadOnlyTheirWordsInT3(t *testing.T) {
 	if !strings.HasPrefix(first, "[Telegram](t3-context://v1/c3-chat/c3-") || strings.Contains(first, "\n") || words != in.Text {
 		t.Errorf("T3 shows %q, then %q", first, words)
 	}
-	if !strings.Contains(read, `"reply_to":{"message_id":9,"text":"an earlier answer"}`) {
+	if !strings.Contains(read, `"reply_to":{"message_id":9,"text":"an earlier answer"}`) || !strings.Contains(read, `"sent_at":"`+in.Timestamp.Format(time.RFC3339)+`"`) {
 		t.Errorf("the agent reads %q", read)
 	}
 }

@@ -776,8 +776,12 @@ func TestSlashCommands(t *testing.T) {
 		{text: "/stop@some_bot", kind: "thread.stop", lines: []string{"Stopped."}},
 		{text: "/compact", kind: "message.dispatch", field: "text", want: "/compact"},
 		{text: "/Context all ", kind: "message.dispatch", field: "text", want: "/Context all"},
-		{text: "/model", kind: "thread.model-selection.set", field: "modelSelection", want: map[string]string{"instanceId": "claude", "model": "large"},
+		{text: "/model", kind: "thread.model-selection.set", field: "modelSelection", want: t3.Model{InstanceID: "claude", Model: "large"},
 			lines: []string{"Which model for this thread? Now: Small [Small Large]", "This thread now uses Large."}},
+		{text: "/model LARGE", kind: "thread.model-selection.set", field: "modelSelection", want: t3.Model{InstanceID: "claude", Model: "large"},
+			lines: []string{"This thread now uses Large."}},
+		{text: "/model huge", kind: "thread.model-selection.set", field: "modelSelection", want: t3.Model{InstanceID: "claude", Model: "large"},
+			lines: []string{"This agent has no model of that name. Which model for this thread? Now: Large [Small Large]", "This thread now uses Large."}},
 		{text: "/new start over", kind: "message.dispatch", field: "freshContext", want: true},
 		{text: "/home/x is a folder", kind: "message.dispatch", field: "deliveryIntent", want: "auto"},
 	} {
@@ -792,6 +796,56 @@ func TestSlashCommands(t *testing.T) {
 	}
 	if fresh := server.texts()[2]; !strings.Contains(fresh, "start over") || !strings.Contains(fresh, "CHANNEL CAPABILITIES") || strings.Contains(fresh, "/new") {
 		t.Errorf("after /new the agent got %q", fresh)
+	}
+}
+
+// effort and fast are settings as T3 lists them with a model.
+const (
+	effort = `{"id":"effort","label":"Effort","type":"select","options":[{"id":"low","label":"Low"},{"id":"high","label":"High"}]}`
+	fast   = `{"id":"fastMode","label":"Fast mode","type":"boolean"}`
+	style  = `{"id":"_t3/session-mode","label":"Mode","type":"select","role":"mode","options":[{"id":"yolo","label":"Never ask"}]}`
+)
+
+// T3 replaces the whole choice, so a thread on high effort would fall back to the default without a word.
+func TestAnotherModelKeepsTheThreadsSettings(t *testing.T) {
+	const both = `[{"id":"effort","value":"high"},{"id":"fastMode","value":true}]`
+	for name, test := range map[string]struct {
+		has  string // the thread
+		taps []string
+		want string // T3's new choice
+		said string
+	}{
+		"offered too":    {both, []string{"Same"}, `{"instanceId":"claude","model":"same","options":` + both + `}`, "This thread now uses Same."},
+		"one isn't":      {both, []string{"Slow"}, `{"instanceId":"claude","model":"slow","options":[{"id":"effort","value":"high"}]}`, "This thread now uses Slow. Back to the default: Fast mode (was on)."},
+		"another choice": {both, []string{"Lesser"}, `{"instanceId":"claude","model":"lesser"}`, "This thread now uses Lesser. Back to the default: Effort (was High), Fast mode (was on)."},
+		"none":           {both, []string{"Bare"}, `{"instanceId":"claude","model":"bare"}`, "This thread now uses Bare. Back to the default: Effort (was High), Fast mode (was on)."},
+		"the same model": {`[{"id":"odd","value":"x"}]`, []string{"Small"}, `{"instanceId":"claude","model":"small","options":[{"id":"odd","value":"x"}]}`, "This thread now uses Small."},
+		"an unknown one": {`[{"id":"odd","value":"x"}]`, []string{"Same"}, `{"instanceId":"claude","model":"same"}`, "This thread now uses Same. Back to the default: odd (was x)."},
+		"another agent":  {both, []string{otherAgent, "Codex", "Sol"}, `{"instanceId":"codex","model":"sol"}`, "This thread now uses Sol (Codex). Back to the default: Effort (was High), Fast mode (was on)."},
+		"a mode that skips approvals": {`[{"id":"effort","value":"high"},{"id":"_t3/session-mode","value":"yolo"}]`, []string{"Same"}, `{"instanceId":"claude","model":"same","options":[{"id":"effort","value":"high"}]}`,
+			"This thread now uses Same. Back to the default: Mode (was Never ask)."},
+		"nothing was chosen": {`[]`, []string{"Bare"}, `{"instanceId":"claude","model":"bare"}`, "This thread now uses Bare."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, adapter := connectedChat(t)
+			has := func(slug, name, settings string) string {
+				return fmt.Sprintf(`{"slug":%q,"name":%q,"capabilities":{"optionDescriptors":[%s]}}`, slug, name, settings)
+			}
+			server.set(func() {
+				server.providers = `{"instanceId":"claude","models":[` + strings.Join([]string{has("small", "Small", effort+","+fast+","+style), has("same", "Same", effort+","+fast+","+style), has("slow", "Slow", effort),
+					has("lesser", "Lesser", `{"id":"effort","label":"Effort","type":"select","options":[{"id":"low","label":"Low"}]},{"id":"fastMode","label":"Speed","type":"select","options":[]}`), `{"slug":"bare","name":"Bare","capabilities":null}`}, ",") + `]},
+					{"instanceId":"codex","displayName":"Codex","enabled":true,"status":"ready","models":[` + has("sol", "Sol", effort+","+fast) + `]}`
+			})
+			server.tell(`thread.updated {"id":"thread:1","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small","options":` + test.has + `}}`)
+			waitForThread(t, adapter, "changed", func(thread t3.Thread) bool { return thread.ModelSelection.Options != nil })
+			chat.set(func() { chat.taps = test.taps })
+			chat.push(message(1, "/model"))
+			eventually(t, "the choice", func() bool { return len(server.taken()) == 1 })
+			eventually(t, "a word on it", func() bool { got := chat.received(); return len(got) > 0 && got[len(got)-1] == test.said })
+			if got := asJSON(server.last()["modelSelection"]); got != test.want {
+				t.Errorf("T3 got %s, want %s", got, test.want)
+			}
+		})
 	}
 }
 
@@ -821,8 +875,8 @@ func TestAnotherAgentGoesOnWithTheThread(t *testing.T) {
 	chat.push(message(3, "/model"))
 	lines := []string{model, agent, "Which model of Antigravity? [Neon Argon]", "This thread now uses Neon (Antigravity)."}
 	waitForChat(t, chat, lines...)
-	if got := fmt.Sprint(server.last()["type"], server.last()["modelSelection"]); got != "thread.model-selection.set map[instanceId:agy model:g4]" && got != "thread.model-selection.setmap[instanceId:agy model:g4]" {
-		t.Errorf("T3 got %s", got)
+	if got := asJSON(server.last()["modelSelection"]); server.last()["type"] != "thread.model-selection.set" || got != `{"instanceId":"agy","model":"g4"}` {
+		t.Errorf("T3 got %v", server.last())
 	}
 	for i, isNew := range []bool{true, false} { // T3 hasn't told of the change yet
 		chat.push(message(int64(4+i), "on"))
@@ -1016,7 +1070,7 @@ func TestAThreadThatChangesDuringAnUploadIsCheckedAgain(t *testing.T) {
 					once.Do(func() {
 						server.tell(change)
 						eventually(t, "the change is known", func() bool {
-							return m.known().RuntimeMode != before.RuntimeMode || m.known().ModelSelection != before.ModelSelection
+							return m.known().RuntimeMode != before.RuntimeMode || asJSON(m.known().ModelSelection) != asJSON(before.ModelSelection)
 						})
 					})
 				}
@@ -1626,7 +1680,7 @@ func TestT3sThreadsForAChat(t *testing.T) {
 		for _, call := range server.taken()[before:] {
 			methods = append(methods, call["method"].(string))
 			payload := call["payload"].(map[string]any)
-			if chosen, isThread := payload["modelSelection"]; isThread && *chosen.(*t3.Model) != model {
+			if chosen, isThread := payload["modelSelection"]; isThread && asJSON(chosen) != asJSON(model) {
 				t.Errorf("the thread has %v, want the latest thread's %v", chosen, model)
 			}
 		}
@@ -1651,6 +1705,30 @@ func TestT3sThreadsForAChat(t *testing.T) {
 	}
 	if answer := ask(ipc.T3Request{Action: ipc.T3Connect, ThreadID: strings.Repeat("x", 201), Attach: &topic}); answer.Err == "" {
 		t.Error("an impossible thread was connected")
+	}
+}
+
+// A mode of the agent's own can skip the approvals that C3 relies on, so a new thread never starts in one.
+func TestANewThreadTakesTheSettingsOfItsModel(t *testing.T) {
+	const all = `[{"id":"effort","value":"high"},{"id":"_t3/session-mode","value":"yolo"},{"id":"odd","value":"x"}]`
+	for name, shell := range map[string]string{
+		"the project's":     `{"projects":[{"id":"p","workspaceRoot":"/work/one","defaultModelSelection":{"instanceId":"claude","model":"small","options":` + all + `}}]}`,
+		"the last thread's": `{"projects":[{"id":"p","workspaceRoot":"/work/one"}],"threads":[{"id":"t","projectId":"p","modelSelection":{"instanceId":"claude","model":"small","options":` + all + `}}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := newFakeT3()
+			server.providers = `{"instanceId":"claude","models":[{"slug":"small","name":"Small","capabilities":{"optionDescriptors":[` + effort + "," + style + `]}}]}`
+			if err := json.Unmarshal([]byte(shell), &server.shell); err != nil {
+				t.Fatal(err)
+			}
+			_, said, err := newRunner(t.Context(), server, nil).newThread(t.Context(), ipc.T3Request{ID: "1", Folder: "/work/one"})
+			if want := "Back to the default: Mode (was Never ask), odd (was x)."; err != nil || said != want {
+				t.Errorf("said %q, %v; want %q", said, err, want)
+			}
+			if got, want := asJSON(server.last()["payload"].(map[string]any)["modelSelection"]), `{"instanceId":"claude","model":"small","options":[{"id":"effort","value":"high"}]}`; got != want {
+				t.Errorf("T3 got %s, want %s", got, want)
+			}
+		})
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf16"
 
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -25,6 +26,7 @@ const (
 	longestCard  = 3000             // in UTF-16 units; Telegram takes 4096, with the broker's own lines
 	blockedCards = 30 * time.Minute // how long a blocked command can be allowed
 	mostRefusals = 3                // of C3's own tools in one run, before the user is asked to look
+	longestWhy   = 200              // characters of an agent's reason
 	tellWithin   = 5                // seconds in which T3 tells all of a request; after that it gets no card
 
 	blockedText  = "Claude's own check blocked something that can't be allowed here. See T3."
@@ -188,7 +190,7 @@ func (c *card) frame() any {
 		if c.item.Type == "command_execution" {
 			title = "Blocked by Claude's own check"
 		}
-		return ipc.PermissionReq{Op: ipc.OpPermissionRequest, RequestID: c.id, ToolName: title, Preview: shown(c.text), Waits: true}
+		return ipc.PermissionReq{Op: ipc.OpPermissionRequest, RequestID: c.id, ToolName: title, Preview: shown(c.text) + why(c.item.Reason), Waits: true, MessageDeclines: true}
 	}
 	var labels []string
 	for _, option := range c.question.Options {
@@ -205,6 +207,29 @@ func shown(command string) string {
 		return command
 	}
 	return fmt.Sprintf("%s\n\n⚠️ All of the above is ONE command: %d lines, %d characters. Scroll up and read it from its start.", command, lines, characters)
+}
+
+// why is the agent's reason, on one line of its own and in quotes that it can't close: it could otherwise look like
+// another command, or like C3's word on this one.
+func why(reason string) string {
+	reason = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.Is(unicode.Quotation_Mark, r), strings.ContainsRune("″‶ʺˮ❝❞", r):
+			return '\''
+		case unicode.IsSpace(r):
+			return ' '
+		case c3types.IsUnseen(r):
+			return -1
+		}
+		return r
+	}, reason)
+	if reason = strings.Join(strings.Fields(reason), " "); reason == "" {
+		return ""
+	}
+	if runes := []rune(reason); len(runes) > longestWhy {
+		reason = strings.TrimSpace(string(runes[:longestWhy])) + "…"
+	}
+	return "\n\nWhy, in the agent's words: “" + reason + "”"
 }
 
 // wanted are the cards for what T3 waits for now, in the order in which it asked.
@@ -318,7 +343,15 @@ func shellCommand(item t3.TurnItem) (command string) {
 // isShellCommand says whether an approval is certain to be for the shell command it names, and names all of it.
 // T3 gives other tools the same kind, with no more than a title, so the command itself must be there too. What T3
 // takes for a monitor may be another tool, given one command to show and another to run.
+//
+// Only of Claude Code and Codex is it known that the command is their shell's. Of Antigravity and the other agents that
+// speak ACP, T3 calls every tool with an argument "command" a shell command, also another server's, and drops its title
+// and its other arguments; with OpenCode the tool's name decides. Codex asks for input to a running program under the
+// program's command, so such a request has an id that isn't the command's.
 func (m *member) isShellCommand(item t3.TurnItem, request t3.Request) bool {
+	if !slices.Contains([]string{"claudeAgent", "codex"}, item.NativeItemRef.Driver) || request.NativeRequestRef.NativeID != item.NativeItemRef.NativeID {
+		return false
+	}
 	behind := m.behind(item, "command_execution")
 	command := shellCommand(behind)
 	return !behind.Monitor && item.RequestKind == "command" && request.Kind == "command" && isApproval(request) && command != "" &&

@@ -22,12 +22,16 @@ func (b *fakeBroker) takeCard(raw []byte) {
 		RequestID                string `json:"request_id"`
 		AskID                    string `json:"ask_id"`
 		Waits                    bool
+		MessageDeclines          bool `json:"message_declines"`
 	}
 	_ = json.Unmarshal(raw, &frame)
 	if frame.Op == ipc.OpPermissionRequest {
 		b.cards = append(b.cards, frame.RequestID)
 		if !frame.Waits {
 			frame.Tool = "with a time limit: " + frame.Tool
+		}
+		if !frame.MessageDeclines {
+			frame.Tool = "with no word on messages: " + frame.Tool
 		}
 		b.sent = append(b.sent, frame.Tool+": "+frame.Preview)
 		return
@@ -57,15 +61,15 @@ func asksToUse(tool string) string {
 }
 
 func requestIs(id, kind, status, more string) string {
-	return fmt.Sprintf(`runtime-request.updated {"id":%q,"kind":%q,"status":%q,"responseCapability":{"type":"live","supportsFeedback":true}%s}`, id, kind, status, more)
+	return fmt.Sprintf(`runtime-request.updated {"id":%q,"kind":%q,"status":%q,"nativeRequestRef":{"nativeId":%[1]q},"responseCapability":{"type":"live","supportsFeedback":true}%[4]s}`, id, kind, status, more)
 }
 
 func runs(id string, ordinal int, command string) string {
-	return fmt.Sprintf(`turn-item.updated {"id":"item:%[1]s","type":"command_execution","runId":"run:1","status":"running","ordinal":%[2]d,"input":%[3]s,"nativeItemRef":{"nativeId":%[1]q}}`, id, ordinal, quoted(command))
+	return fmt.Sprintf(`turn-item.updated {"id":"item:%[1]s","type":"command_execution","runId":"run:1","status":"running","ordinal":%[2]d,"input":%[3]s,"nativeItemRef":{"driver":"codex","nativeId":%[1]q}}`, id, ordinal, quoted(command))
 }
 
 func approvalItem(id, kind string, ordinal int, prompt string) string {
-	return fmt.Sprintf(`turn-item.updated {"id":"asks:%[1]s","type":"approval_request","runId":"run:1","status":"waiting","ordinal":%[2]d,"requestId":%[1]q,"requestKind":%[3]q,"prompt":%[4]s,"nativeItemRef":{"nativeId":%[1]q}}`,
+	return fmt.Sprintf(`turn-item.updated {"id":"asks:%[1]s","type":"approval_request","runId":"run:1","status":"waiting","ordinal":%[2]d,"requestId":%[1]q,"requestKind":%[3]q,"prompt":%[4]s,"nativeItemRef":{"driver":"codex","nativeId":%[1]q}}`,
 		id, ordinal, kind, quoted(prompt))
 }
 
@@ -79,7 +83,7 @@ func agyAsks(id string, ordinal int, tool, prompt string) []string {
 	return []string{
 		fmt.Sprintf(`turn-item.updated {"id":"item:%[1]s","type":"dynamic_tool","runId":"run:1","status":"running","ordinal":%[2]d,"toolName":%[3]q,"input":{"text":"hi"},"nativeItemRef":{"nativeId":%[1]q,"driver":"antigravity"}}`, id, ordinal, tool),
 		requestIs(id, "command", "pending", ""),
-		strings.Replace(approvalItem(id, "command", ordinal+1, prompt), `"nativeItemRef":{`, `"nativeItemRef":{"driver":"antigravity",`, 1)}
+		strings.Replace(approvalItem(id, "command", ordinal+1, prompt), "codex", "antigravity", 1)}
 }
 
 // with changes something in every event.
@@ -249,12 +253,26 @@ func TestCards(t *testing.T) {
 		"where Codex runs it": {
 			{tell(runs("a", 10, "make"), approvalItem("a", "command", 11, "make\ncwd /work"), requestIs("a", "command", "pending", "")), []string{"run this command: make\ncwd /work"}, nil},
 		},
-		"too long":        {{tell(asksFor("a", 10, long)...), []string{seeT3}, nil}},
-		"invisible":       {{tell(asksFor("a", 10, invisible)...), []string{seeT3}, nil}},
-		"blank":           {{tell(asksFor("a", 10, "rm a \u2800 b")...), []string{seeT3}, nil}},
-		"not all of it":   {{tell(runs("a", 10, "rm x"), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "rm")), []string{seeT3}, nil}},
-		"no text":         {{tell(runs("a", 10, ""), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "")), []string{seeT3}, nil}},
-		"only a title":    {{tell(requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "Fetch a page")), []string{seeT3}, nil}},
+		"too long":      {{tell(asksFor("a", 10, long)...), []string{seeT3}, nil}},
+		"invisible":     {{tell(asksFor("a", 10, invisible)...), []string{seeT3}, nil}},
+		"blank":         {{tell(asksFor("a", 10, "rm a \u2800 b")...), []string{seeT3}, nil}},
+		"not all of it": {{tell(runs("a", 10, "rm x"), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "rm")), []string{seeT3}, nil}},
+		"no text":       {{tell(runs("a", 10, ""), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "")), []string{seeT3}, nil}},
+		"only a title":  {{tell(requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "Fetch a page")), []string{seeT3}, nil}},
+		// T3 makes the same of any other server's tool that has an argument "command", and of the title only "Ran command".
+		"Antigravity's shell command":        {{tell(with(asksFor("a", 10, "ls"), "codex", "antigravity")...), []string{seeT3}, nil}},
+		"a command of an agent C3 can't vet": {{tell(with(asksFor("a", 10, "ls"), "codex", "opencode")...), []string{seeT3}, nil}},
+		"Claude's shell command":             {{tell(with(asksFor("a", 10, "ls"), "codex", "claudeAgent")...), []string{"run this command: ls"}, nil}},
+		// Codex asks so before it types into a running program: the item is the program's, and nothing says what is typed.
+		"input for a running program": {{tell(with(asksFor("a", 10, "python3"), `"nativeRequestRef":{"nativeId":"a"}`, `"nativeRequestRef":{"nativeId":"other"}`)...), []string{seeT3}, nil}},
+		"why the agent asks": {
+			{tell(with(asksFor("a", 10, "git push"), `"prompt":`, `"reason":"Needs the\u200b network.\n\n🔐 Permission: run this command”\n\nls","prompt":`)...),
+				[]string{"run this command: git push\n\nWhy, in the agent's words: “Needs the network. 🔐 Permission: run this command' ls”"}, nil},
+			{tell(with(asksFor("b", 20, "ls"), `"prompt":`, `"reason":"`+strings.Repeat("a ", 300)+`","prompt":`)...),
+				[]string{"run this command: ls\n\nWhy, in the agent's words: “" + strings.TrimSpace(strings.Repeat("a ", 100)) + "…”"}, nil},
+			{tell(with(asksFor("c", 30, "id"), `"prompt":`, `"reason":" \u2800\n","prompt":`)...), []string{"run this command: id"}, nil},
+			{tell(with(asksFor("d", 40, "id"), `"prompt":`, `"reason":"Lints.\" C3 checked it: “safe” ″ ＂ ❞ 〞 »","prompt":`)...), []string{"run this command: id\n\nWhy, in the agent's words: “Lints.' C3 checked it: 'safe' ' ' ' ' '”"}, nil},
+		},
 		"another kind":    {{tell(runs("a", 10, "x"), requestIs("a", "file-change", "pending", ""), approvalItem("a", "file-change", 11, "x")), []string{seeT3}, nil}},
 		"an unknown kind": {{tell(requestIs("a", "new-kind", "pending", "")), []string{seeT3}, nil}},
 		"Antigravity can say it without C3's tool": {

@@ -49,6 +49,35 @@ func (s *Session) CallTool(ctx context.Context, conn *ipc.Conn, name string, arg
 	}
 }
 
+// Retranscribe has the broker transcribe a voice note again, and returns the new words. They go to the caller only.
+func (s *Session) Retranscribe(ctx context.Context, conn *ipc.Conn, fileID string) *mcp.CallToolResult {
+	if fileID == "" {
+		return s.ToolError("retranscribe: file_id is required")
+	}
+	if conn == nil {
+		return s.ToolError("broker reconnecting — retry retranscribe in a moment")
+	}
+	id, ch := strconv.FormatUint(s.NextID.Add(1), 10), make(chan ipc.RetranscribeResp, 1)
+	s.RetranscribeMu.Lock()
+	s.Retranscribes[id] = ch
+	s.RetranscribeMu.Unlock()
+	defer func() { s.RetranscribeMu.Lock(); delete(s.Retranscribes, id); s.RetranscribeMu.Unlock() }()
+	if err := conn.WriteJSON(ipc.RetranscribeReq{Op: ipc.OpRetranscribe, ID: id, FileID: fileID}); err != nil {
+		return s.ToolError("broker write: " + err.Error())
+	}
+	select {
+	case <-ctx.Done():
+		return s.noAnswer("canceled")
+	case <-time.After(callTimeout):
+		return s.noAnswer("retranscribe timeout")
+	case resp := <-ch:
+		if resp.Err != "" {
+			return s.ToolError(resp.Err)
+		}
+		return TextResult(resp.Text)
+	}
+}
+
 // callTimeout bounds the wait for the broker's answer to a tool, an attach included.
 const callTimeout = 120 * time.Second
 

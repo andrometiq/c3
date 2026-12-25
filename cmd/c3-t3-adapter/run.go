@@ -446,6 +446,12 @@ func (m *member) watch() {
 
 func (m *member) take(update t3.Update) error {
 	version, off := m.server.Offers()
+	if !update.Snapshot && slices.ContainsFunc(update.Events, func(event t3.Event) bool {
+		item, isItem := event.Record.(*t3.TurnItem)
+		return isItem && isLimit(*item)
+	}) {
+		m.lookAtLimits()
+	}
 	err := m.change(func() {
 		if m.isCurrent = !update.Lost && (m.isCurrent || update.Snapshot || update.Events == nil); update.Lost {
 			m.wasLost = true
@@ -470,6 +476,21 @@ func (m *member) take(update t3.Update) error {
 	wake(m.hasWork)
 	wake(m.hasNews)
 	return err
+}
+
+// lookAtLimits asks T3 for the limits of the agent's account, before the turn's end is told.
+func (m *member) lookAtLimits() {
+	ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+	defer cancel()
+	providers, _ := m.providers(ctx)
+	m.locked(func() {
+		m.limits = nil
+		for _, p := range providers {
+			if p.InstanceID == m.view.thread.ModelSelection.InstanceID {
+				m.limits = p.UsageLimits.Windows
+			}
+		}
+	})
 }
 
 // noteEarlier notes what waits as a question comes: it was written before, so it is no answer to it.

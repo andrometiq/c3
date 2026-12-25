@@ -145,7 +145,8 @@ func TestThreads_OfOneProcessKeepTheirTopicsApart(t *testing.T) {
 func TestThreads_RecoverOnlyTheirOwnTopic(t *testing.T) {
 	mf := mfWithTelegram()
 	mf.AutoAttachOnResume = boolPtr(true)
-	b := brokerWithChannel(t, mf, &fakeChannel{})
+	ch := &fakeChannel{}
+	b := brokerWithChannel(t, mf, ch)
 	defer b.Shutdown()
 	key := RouteKey{Channel: "telegram", ChatID: -100, TopicID: 281, HasTopic: true}
 
@@ -174,6 +175,12 @@ func TestThreads_RecoverOnlyTheirOwnTopic(t *testing.T) {
 	}
 	if got := holderThread(t, b, key); got != "one" {
 		t.Fatalf("the topic is held by %q", got)
+	}
+	time.Sleep(50 * time.Millisecond) // it would be sent on the side
+	for _, sent := range ch.sendRepliesSnapshot() {
+		if strings.Contains(sent.Text, "Resumed") {
+			t.Errorf("a start of C3 or T3 writes into the topic: %q", sent.Text)
+		}
 	}
 }
 

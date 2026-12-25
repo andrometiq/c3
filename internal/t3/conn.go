@@ -25,6 +25,7 @@ type CallError struct {
 	Method, Request string
 	Reason          string // T3's words: for the chat, never for a log, so not in Error
 	HasNoThread     bool   // T3 has no such thread, or it was deleted
+	LacksRight      bool   // C3's key doesn't allow it, so no repeat will do
 }
 
 func (e *CallError) Error() string {
@@ -336,13 +337,14 @@ func (c *conn) failure(method string, f frame) error {
 		if cause.Tag == "Fail" || cause.Tag == "Die" {
 			var reason string
 			var said struct {
+				Tag     string `json:"_tag"`
 				Message string
 				Cause   json.RawMessage
 			}
 			_ = json.Unmarshal(cause.Defect, &reason)
 			_ = json.Unmarshal(append(cause.Error, cause.Defect...), &said)
 			return &CallError{method, f.RequestID, strings.ReplaceAll(reason+said.Message, c.token.secret(), "[token]"),
-				bytes.Contains(said.Cause, []byte("No orchestration projection exists for thread"))}
+				bytes.Contains(said.Cause, []byte("No orchestration projection exists for thread")), said.Tag == "EnvironmentAuthorizationError"}
 		}
 	}
 	return ErrLost

@@ -77,8 +77,15 @@ type Project struct {
 }
 
 type Model struct {
-	InstanceID string `json:"instanceId"`
-	Model      string `json:"model"`
+	InstanceID string   `json:"instanceId"`
+	Model      string   `json:"model"`
+	Options    []Option `json:"options,omitempty"`
+}
+
+// Option is a setting that somebody chose for a model, such as its effort. Its value is a string or a bool.
+type Option struct {
+	ID    string `json:"id"`
+	Value any    `json:"value"`
 }
 
 type ThreadShell struct {

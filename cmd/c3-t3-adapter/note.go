@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"crypto/rand"
@@ -33,6 +34,7 @@ type note struct {
 // origin says where a message comes from.
 type origin struct {
 	MessageID int64      `json:"message_id,omitempty"`
+	SentAt    string     `json:"sent_at,omitempty"` // it may have waited long
 	From      string     `json:"from,omitempty"`
 	Event     string     `json:"event,omitempty"`
 	ReplyTo   *repliedTo `json:"reply_to,omitempty"`
@@ -55,6 +57,9 @@ type fileRef struct {
 
 func originOf(in *c3types.Inbound) origin {
 	from := origin{MessageID: in.MessageID, From: nameOf(in.Sender), Event: string(in.Kind), IsTest: in.TestInjected}
+	if !in.Timestamp.IsZero() {
+		from.SentAt = in.Timestamp.Local().Format(time.RFC3339)
+	}
 	if to := in.ReplyTo; to != nil {
 		from.ReplyTo = &repliedTo{to.MessageID, nameOf(to.User), to.Text}
 	}

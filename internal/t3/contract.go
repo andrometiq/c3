@@ -67,7 +67,7 @@ var records = map[string]struct {
 	"thread":          {Delivery, as[Thread], "id title runtimeMode modelSelection.instanceId modelSelection.model archivedAt? deletedAt?"},
 	"run":             {Delivery, as[Run], "id ordinal status userMessageId"},
 	"message":         {Forwarding, as[Message], "id runId? role createdBy text delegatedCompletion~.parentRunId notification~.source.kind"},
-	"request":         {Approvals, as[Request], "id kind status responseCapability.type"},
+	"request":         {Approvals, as[Request], "id kind status responseCapability.type nativeRequestRef?"},
 	"provider thread": {Forwarding, as[ProviderThread], "id pendingBackgroundTasks~.taskId"},
 
 	"item/":                   {Forwarding, as[TurnItem], "type"},
@@ -76,12 +76,13 @@ var records = map[string]struct {
 	"item/notification":       {Forwarding, as[TurnItem], "id runId? source.kind"},
 	"item/dynamic_tool":       {Forwarding, as[TurnItem], "id runId? status toolName? nativeItemRef? input?"},
 	"item/command_execution":  {Blocked, as[TurnItem], "id runId? status input"},
-	"item/approval_request":   {Approvals, as[TurnItem], "id runId? status requestId requestKind"},
+	"item/approval_request":   {Approvals, as[TurnItem], "id runId? status requestId requestKind nativeItemRef?"},
 	"item/user_input_request": {Questions, as[TurnItem], "id runId? status requestId questions.id questions.question questions.options.label"},
 	"item/secret_request":     {Questions, as[TurnItem], "id"},
 	"item/file_change":        {Blocked, as[TurnItem], "id"},
 	"item/web_search":         {Blocked, as[TurnItem], "id"},
 	"item/compaction":         {Notices, as[TurnItem], "id status"},
+	"item/proposed_plan":      {Notices, as[TurnItem], "id runId?"},
 	"item/error":              {Notices, as[TurnItem], "id runId? status failure.class failure.message retry~.attempt"},
 }
 

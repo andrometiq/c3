@@ -77,9 +77,10 @@ func TestToolsWithoutTheBrokerAskForARetry(t *testing.T) {
 	s.ErrorPrefix = "Error: "
 	ctx := context.Background()
 	for name, tool := range map[string]func() *mcp.CallToolResult{
-		"reply":  func() *mcp.CallToolResult { return s.CallTool(ctx, nil, "reply", nil) },
-		"attach": func() *mcp.CallToolResult { _, failed := s.Attach(ctx, nil, ipc.AttachReq{}, nil); return failed },
-		"detach": func() *mcp.CallToolResult { return s.Detach(ctx, nil, ipc.ProtocolVersion, "", nil) },
+		"reply":        func() *mcp.CallToolResult { return s.CallTool(ctx, nil, "reply", nil) },
+		"retranscribe": func() *mcp.CallToolResult { return s.Retranscribe(ctx, nil, "voice") },
+		"attach":       func() *mcp.CallToolResult { _, failed := s.Attach(ctx, nil, ipc.AttachReq{}, nil); return failed },
+		"detach":       func() *mcp.CallToolResult { return s.Detach(ctx, nil, ipc.ProtocolVersion, "", nil) },
 		"ask": func() *mcp.CallToolResult {
 			return s.Ask(ctx, nil, map[string]any{"question": "Which?", "options": []any{"A"}}, time.Second, time.Second)
 		},
@@ -88,6 +89,32 @@ func TestToolsWithoutTheBrokerAskForARetry(t *testing.T) {
 	}
 	if len(s.Pending) != 0 {
 		t.Fatalf("callers left waiting: %v", s.Pending)
+	}
+}
+
+func TestRetranscribe(t *testing.T) {
+	s := NewSession("test")
+	conn, broker := brokerPipe(t)
+	requireResult(t, start(func() *mcp.CallToolResult { return s.Retranscribe(context.Background(), conn, "") }), true, "retranscribe: file_id is required")
+	for _, answer := range []struct {
+		result ipc.RetranscribeResp
+		failed bool
+		want   string
+	}{
+		{ipc.RetranscribeResp{Text: "hello"}, false, "hello"},
+		{ipc.RetranscribeResp{Err: "no STT plugin registered"}, true, "no STT plugin registered"},
+	} {
+		done := start(func() *mcp.CallToolResult { return s.Retranscribe(context.Background(), conn, "voice") })
+		var req ipc.RetranscribeReq
+		if read(t, broker, &req); req.Op != ipc.OpRetranscribe || req.FileID != "voice" || req.MessageID != 0 {
+			t.Fatalf("request=%+v", req)
+		}
+		answer.result.ID = req.ID
+		s.DispatchRetranscribeResult(frame(t, answer.result))
+		requireResult(t, done, answer.failed, answer.want)
+	}
+	if len(s.Retranscribes) != 0 {
+		t.Errorf("callers left waiting: %v", s.Retranscribes)
 	}
 }
 

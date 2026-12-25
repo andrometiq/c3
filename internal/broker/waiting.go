@@ -25,6 +25,9 @@ const maxWaitingPerSession = 50
 const (
 	waitingClosedText   = "⌛ Closed. If this is still open, a new card follows."
 	waitingNotReadyText = "⏳ Not ready yet. Tap again."
+
+	messageDeclinesText      = "If you write here instead, that counts as Deny."
+	messageThereDeclinesText = "If you write in that chat instead, that counts as Deny."
 )
 
 // waiting is what a waiting prompt has beyond any other. The registry lock

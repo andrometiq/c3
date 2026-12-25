@@ -15,7 +15,6 @@ import (
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel/telegram"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mode"
@@ -52,6 +51,7 @@ type testThread struct {
 	isDetached           bool
 	running              map[string]string // its tool calls, by id
 	refusal              string            // the broker's answer to every tool
+	proposal             *ipc.Proposal     // the broker's answer to an attach, if it isn't a yes
 	onTool               func()            // when a call reached the broker, before its answer
 
 	mu      sync.Mutex
@@ -85,6 +85,11 @@ func newTestThread(t *testing.T, id string) *testThread {
 				if onTool != nil {
 					onTool()
 				}
+				if thread.proposal != nil {
+					answer, _ := json.Marshal(ipc.AttachedMsg{Op: ipc.OpAttached, NeedsConfirmation: true, Proposal: thread.proposal})
+					thread.session.DispatchAttached(answer, nil)
+					continue
+				}
 				answer, _ := json.Marshal(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: "telegram", ChatID: -100, TopicID: &topicID, Name: "c3", Group: "main",
 					Routes: []ipc.RouteRef{topic}, Output: &topic})
 				thread.session.DispatchAttached(answer, nil)
@@ -98,6 +103,11 @@ func newTestThread(t *testing.T, id string) *testThread {
 				thread.session.DispatchAskRegistered(shown)
 				answer, _ := json.Marshal(ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: question.AskID, Answer: ipc.AskAnswer{Selected: question.Options}})
 				thread.session.DispatchAskResult(answer)
+			case ipc.OpRetranscribe:
+				var asked ipc.RetranscribeReq
+				_ = json.Unmarshal(raw, &asked)
+				answer, _ := json.Marshal(ipc.RetranscribeResp{Op: ipc.OpRetranscribeResult, ID: asked.ID, Text: "the words of " + asked.FileID})
+				thread.session.DispatchRetranscribeResult(answer)
 			case ipc.OpToolCall:
 				if onTool != nil {
 					onTool()
@@ -257,6 +267,15 @@ func TestAttachIsFinishedWhenTheAgentStopsWaiting(t *testing.T) {
 	}
 }
 
+func TestTheListOfTopicsHasOnlyWhatWorksInT3(t *testing.T) {
+	thread := newTestThread(t, "a").detached()
+	thread.proposal = &ipc.Proposal{Action: "pick_topic", Suggestions: []ipc.PickSuggestion{{Kind: "create", Name: "plans"}}, HasMore: true, WebAvailable: true}
+	text, _ := runTool(context.Background(), thread, "attach", nil)
+	if !strings.Contains(text, `Create new topic "plans"`) || strings.Contains(text, "web") || strings.Contains(text, "`topics` tool") || !strings.HasSuffix(text, moreTopicsText) {
+		t.Errorf("the agent reads %q", text)
+	}
+}
+
 func TestAttachRefusals(t *testing.T) {
 	thread := newTestThread(t, "a").detached()
 	for _, args := range []map[string]any{{"expr": "c3", "add": true}, {"expr": "+c3"}, {"expr": "Web"}, {"target": "web"}, {"name": "web"}, {"expr": "board:plan"}} {
@@ -284,6 +303,28 @@ func TestOnlyAnOperatorsRunDisconnectsAThread(t *testing.T) {
 	}
 }
 
+func TestAVoiceNoteIsTranscribedAgain(t *testing.T) {
+	thread := newTestThread(t, "one")
+	thread.isChat = false // it puts nothing into the chat
+	if text, isError := runTool(t.Context(), thread, "retranscribe", map[string]any{"file_id": "voice:1"}); isError || text != "the words of voice:1" {
+		t.Errorf("retranscribe = %q (error: %v)", text, isError)
+	}
+	if text, _ := runTool(t.Context(), newTestThread(t, "two").detached(), "retranscribe", map[string]any{"file_id": "voice:1"}); text != apartText {
+		t.Errorf("without a chat it says %q", text)
+	}
+	if !slices.ContainsFunc(agentTools(nil), func(tool *mcp.Tool) bool { return tool.Name == "retranscribe" }) {
+		t.Error("the agent isn't offered the tool")
+	}
+}
+
+// T3 brings the questions of the agent's own tool to the chat, and what comes from there is no <channel> event.
+func TestTheSheetFitsT3(t *testing.T) {
+	sheet := guidance(*(&testHost{}).Capabilities())
+	if strings.Contains(sheet, "NOT AskUserQuestion") || strings.Contains(sheet, "<channel>") || !strings.Contains(sheet, "or your own question tool") {
+		t.Errorf("the sheet:\n%s", sheet)
+	}
+}
+
 func TestToolDescriptions(t *testing.T) {
 	caps := (&testHost{}).Capabilities()
 	for _, tool := range agentTools(caps) {
@@ -301,7 +342,7 @@ func TestToolDescriptions(t *testing.T) {
 		if tool.Name != "reply" {
 			continue
 		}
-		if !strings.HasPrefix(tool.Description, chatRules) || !strings.Contains(tool.Description, capability.GuidanceFor(*caps)) {
+		if !strings.HasPrefix(tool.Description, chatRules) || !strings.Contains(tool.Description, guidance(*caps)) {
 			t.Errorf("reply's description lacks the rules or the sheet:\n%s", tool.Description)
 		}
 		if length := utf8.RuneCountInString(tool.Description); length > mode.MaxInstructionsRunes {

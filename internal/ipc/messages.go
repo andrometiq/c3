@@ -296,6 +296,9 @@ type PermissionReq struct {
 	// A tap then shows as sent, no more: the adapter says how the prompt ended,
 	// with PermissionSettledMsg (or AskSettledMsg), always.
 	Waits bool `json:"waits,omitempty"`
+	// MessageDeclines has the open card say that a message in the chat counts
+	// as Deny, for a host whose turn takes in no message while it waits.
+	MessageDeclines bool `json:"message_declines,omitempty"`
 }
 
 // PermissionSettledMsg is the adapter → broker report that a relayed prompt

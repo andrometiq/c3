@@ -14,7 +14,6 @@ import (
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -82,6 +81,7 @@ const (
 	deskText        = "Nothing was sent: this message was typed in T3, so answer it here. Only if the user asked you to send this to the chat, call %s again with asked_to_send: true."
 	cutOffText      = "C3 was interrupted during this call, so it may or may not have been done. Don't do it again; write here what you wanted to say."
 	notOperatorText = "Nothing was done: only the user can connect this thread to a chat or disconnect it, by asking for it themselves in T3 or in the chat. A guest's message, a schedule or another agent can't."
+	moreTopicsText  = "\nThere are more topics than these. The user can name any of them."
 	oneTopicText    = "Nothing was done: a T3 thread can be connected to one Telegram topic. The web chat, boards and a second topic (add, or a + in front) don't work in T3 yet."
 )
 
@@ -102,7 +102,7 @@ func newTools(host host, proc hostid.Proc) *tools {
 var chatTools = map[string]bool{"reply": true, "ask": true, "poll": true, "edit_message": true}
 
 // readTools change nothing, so a call that was cut off can be made again.
-var readTools = map[string]bool{"download_attachment": true, "upload_link": true}
+var readTools = map[string]bool{"download_attachment": true, "upload_link": true, "retranscribe": true}
 
 func schema(properties map[string]any, required ...string) map[string]any {
 	return map[string]any{"type": "object", "properties": properties, "required": required}
@@ -120,7 +120,7 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 	media := c3types.Capabilities{}
 	if caps != nil {
 		media = *caps
-		reply += "\n\n" + capability.GuidanceFor(*caps)
+		reply += "\n\n" + guidance(*caps)
 	}
 	// Codex has another model review every call that may destroy something or reach the open world, which a tool
 	// without hints may. adds marks those that only add to the thread's own chat, or fetch from it.
@@ -146,6 +146,8 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 		{Name: "poll", Annotations: adds, Description: "Send a poll to the chat.", InputSchema: mcptools.PollToolSchema()},
 		{Name: "stop_poll", Annotations: changes, Description: "Close a poll that you sent and read its result.", InputSchema: mcptools.StopPollToolSchema()},
 		{Name: "download_attachment", Annotations: adds, Description: "Download a file that came with a chat message and get its local path.",
+			InputSchema: schema(map[string]any{"file_id": property("string", "")}, "file_id")},
+		{Name: "retranscribe", Annotations: adds, Description: "Have a voice note transcribed again and get its words, when its message says that the transcription failed.",
 			InputSchema: schema(map[string]any{"file_id": property("string", "")}, "file_id")},
 		{Name: "upload_link", Annotations: adds, Description: mcptools.UploadLinkDescription, InputSchema: schema(map[string]any{})},
 		{Name: "attach", Annotations: changes, Description: "Connect this T3 thread to a Telegram topic, when the user asks for it: its messages then come here. Without arguments it takes the thread's own topic again, or lists topics to choose from.",
@@ -234,6 +236,9 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 		return session.Ask(ctx, thread.Conn(), args, askShownLimit, askTapLimit)
 	case "react", "edit_message", "poll", "stop_poll", "download_attachment", "upload_link":
 		return session.CallTool(ctx, thread.Conn(), tool, args)
+	case "retranscribe":
+		fileID, _ := args["file_id"].(string)
+		return session.Retranscribe(ctx, thread.Conn(), fileID)
 	case "detach":
 		result := session.Detach(ctx, thread.Conn(), thread.BrokerProtocol(), "", func() error { return session.ReleaseAll(thread.Conn(), nil) })
 		if !result.IsError {
@@ -260,9 +265,15 @@ func attach(ctx context.Context, thread agentThread, args map[string]any) *mcp.C
 	if failed != nil {
 		return failed
 	}
-	note := ""
+	note, more := "", ""
+	if pick := attached.Proposal; pick != nil {
+		if pick.HasMore {
+			more = moreTopicsText
+		}
+		pick.HasMore, pick.WebAvailable = false, false
+	}
 	if attached.OK {
 		note = thread.Attached(ctx, attached)
 	}
-	return adaptercore.TextResult(adaptercore.AttachText(attached, note, "", attached.Channel)) // reply's description has the sheet
+	return adaptercore.TextResult(adaptercore.AttachText(attached, note, "", attached.Channel) + more) // reply's description has the sheet
 }

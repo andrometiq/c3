@@ -110,6 +110,7 @@ type conversation struct {
 	heldSince  time.Time            // T3 holds a chat message back
 	wasLost    bool                 // T3 went away since the last run began
 	moves      int                  // how often the thread got another chat
+	limits     []window             // of the agent's account, as they were when a turn last ran into one
 }
 
 func newConversation(state *threadState) *conversation {
@@ -382,10 +383,24 @@ func (c *conversation) end(run t3.Run) {
 	case !c.isReplied(run.ID):
 		if answer := c.lastAnswer(run.ID); answer != "" {
 			c.answer(run.ID, answer)
-		} else if (c.hasChat(run.ID) || continued(run) != "") && !c.hasSpoken(run.ID) && !slices.Contains(c.taskRuns(), run.ID) {
+		} else if (c.hasChat(run.ID) || continued(run) != "") && !c.hasSpoken(run.ID) && !slices.Contains(c.taskRuns(), run.ID) && !c.hasPlan(run.ID) {
 			c.say("Done, without an answer.")
 		}
 	}
+	if turn == chatTurn && !c.isMuted && run.Status == "completed" && c.hasPlan(run.ID) {
+		c.say(planText)
+	}
+}
+
+const planText = "The agent has a plan ready. Read and approve it in T3."
+
+func (c *conversation) hasPlan(run string) bool {
+	for _, item := range c.items {
+		if item.Type == "proposed_plan" && item.RunID == run {
+			return true
+		}
+	}
+	return false
 }
 
 // hasSpoken says whether something of a run is in the chat already.
@@ -479,7 +494,32 @@ func (c *conversation) failure(run string) string {
 			last = item
 		}
 	}
-	return cmp.Or(last.Failure.Message, "T3 gives no reason.")
+	return cmp.Or(last.Failure.Message, "T3 gives no reason.") + c.limitOf(last)
+}
+
+// limitOf says which usage limit ended a turn and until when, as far as T3 knows. T3 names no limit with the failure,
+// so it is the one that ends at the same time.
+func (c *conversation) limitOf(item t3.TurnItem) string {
+	ends, err := time.Parse(time.RFC3339, item.Failure.ResetAt)
+	if err != nil || !isLimit(item) {
+		return ""
+	}
+	windows := slices.DeleteFunc(slices.Clone(c.limits), func(w window) bool {
+		resets, err := time.Parse(time.RFC3339, w.ResetsAt)
+		return err != nil || resets.Sub(ends).Abs() >= time.Minute
+	})
+	if len(windows) > 1 {
+		windows = slices.DeleteFunc(windows, func(w window) bool { return w.UsedPercent < 100 })
+	}
+	name := ""
+	if len(windows) == 1 {
+		name = " “" + windows[0].Label + "”"
+	}
+	return "\nThe limit" + name + " ends on " + ends.Local().Format("Mon 2 Jan at 15:04.")
+}
+
+func isLimit(item t3.TurnItem) bool {
+	return item.Type == "error" && item.Status != "running" && item.Failure.Class == "usage_limit"
 }
 
 // follow acts on what happens within a run.

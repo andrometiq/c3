@@ -171,6 +171,42 @@ func TestARefusedMessageGoesInOnceItCan(t *testing.T) {
 	waitForChat(t, chat, told)
 }
 
+func TestARefusalForAMissingRightIsFinal(t *testing.T) {
+	for name, test := range map[string]struct {
+		mode, refused, text string // of the thread, and what C3 may not do
+	}{
+		"the message":        {"auto", "message.dispatch", "/logout"},
+		"the mode before it": {"full-access", "thread.runtime-mode.set", "hello"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, adapter := connectedChat(t)
+			isIn := func(mode string) {
+				server.tell(strings.Replace(fullAccess, "full-access", mode, 1))
+				waitForThread(t, adapter, mode, func(thread t3.Thread) bool { return thread.RuntimeMode == mode })
+			}
+			isIn(test.mode)
+			server.refuses(func(command map[string]any) error {
+				if command["type"] == test.refused {
+					return &t3.CallError{Reason: "The authenticated token is missing required scope: providers:manage.", LacksRight: true}
+				}
+				return nil
+			})
+			chat.push(message(1, test.text))
+			told := "Your message was dropped, because C3 has no right to do that in T3: The authenticated token is missing required scope: providers:manage."
+			waitForChat(t, chat, told)
+			waitForEmptyQueue(t, chat)
+			server.refuses(nil)
+			isIn("auto")
+			chat.push(message(2, "next"))
+			waitForTexts(t, server, 1)
+			waitForChat(t, chat, told)
+			if got := server.texts()[0]; !strings.Contains(got, "next") {
+				t.Errorf("the agent got %q", got)
+			}
+		})
+	}
+}
+
 func TestStopPassesAMessageThatT3Refuses(t *testing.T) {
 	for name, isBehind := range map[string]bool{"pushed": false, "in the broker's queue": true} {
 		t.Run(name, func(t *testing.T) {

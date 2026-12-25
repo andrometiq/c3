@@ -127,9 +127,15 @@ func size(text string) int { return len(utf16.Encode([]rune(text))) }
 // weight is what a chat message adds to one for T3, with room for a word on each of its files. (T3 takes 100 of them.)
 func weight(in *c3types.Inbound) int { return size(words(in)) + 1000*(1+len(in.Attachments)) }
 
+// guidance is the channel's own sheet, but for two things that are different in T3.
+func guidance(capabilities c3types.Capabilities) string {
+	return strings.NewReplacer("the `ask` tool if you have it, NOT AskUserQuestion.", "the `ask` tool, or your own question tool: C3 brings its questions to the chat.",
+		"as a `<channel>` event", "as a message", "as `<channel>` events", "as messages").Replace(capability.GuidanceFor(capabilities))
+}
+
 // sheet tells the agent what this chat can show, and what it can't do itself without C3's tools.
 func sheet(capabilities c3types.Capabilities, driver string, hasTools bool) string {
-	text := capability.GuidanceFor(capabilities)
+	text := guidance(capabilities)
 	if driver == "antigravity" {
 		text = askedForTools + "\n\n" + text
 	} else if !hasTools {
@@ -219,6 +225,13 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 		} else if isAnswer, err = m.takeAnswer(ctx, keys, batch); err == nil && !isAnswer {
 			err = m.dispatch(ctx, send, batch, "")
 		}
+		var refused *t3.CallError
+		if errors.As(err, &refused) && refused.LacksRight { // kept, it would hold up all that follows
+			err = m.change(func() {
+				m.overtaking = ""
+				m.say("Your message was dropped, because C3 has no right to do that in T3: " + refused.Reason)
+			})
+		}
 		if err == nil {
 			err = m.change(func() { m.markHanded(keys) })
 		}
@@ -281,7 +294,7 @@ func (m *member) command(ctx context.Context, send handover, in c3types.Inbound,
 		in.Text, send.IsRaw = rest, false
 		return m.dispatch(ctx, send, []c3types.Inbound{in}, "")
 	case "model":
-		m.working.Go(func() { m.chooseModel(ctx) })
+		m.working.Go(func() { m.chooseModel(ctx, rest) })
 		return nil
 	}
 	return m.dispatch(ctx, send, []c3types.Inbound{in}, strings.TrimSpace("/"+word+" "+rest))
@@ -329,11 +342,87 @@ type provider struct {
 	Auth                                                  struct{ Status string }
 	Models                                                []model
 	SubProviders                                          []struct{ Name, UnavailableReason string } // of an agent with models of several makers
+	UsageLimits                                           struct{ Windows []window }
+}
+
+// window is a usage limit of an account.
+type window struct {
+	Label, ResetsAt string
+	UsedPercent     float64
 }
 
 type model struct {
 	Slug, Name, SubProvider string
 	IsLegacy                bool
+	Capabilities            struct{ OptionDescriptors []setting }
+}
+
+// setting is what somebody can choose for a model, such as its effort.
+type setting struct {
+	ID, Label, Type, Role string // Role "mode": the agent's own, which can skip approvals
+	Options               []struct{ ID, Label string }
+}
+
+func (s setting) takes(value any) bool {
+	if _, isBool := value.(bool); isBool || s.Type == "boolean" {
+		return isBool && s.Type == "boolean"
+	}
+	return len(s.Options) == 0 || slices.ContainsFunc(s.Options, func(option struct{ ID, Label string }) bool { return option.ID == value })
+}
+
+// name is how the chat reads a choice, as T3's window does.
+func (s setting) name(chosen t3.Option) string {
+	value := fmt.Sprint(chosen.Value)
+	switch chosen.Value {
+	case true:
+		value = "on"
+	case false:
+		value = "off"
+	}
+	for _, option := range s.Options {
+		if option.ID == value {
+			value = option.Label
+		}
+	}
+	return cmp.Or(s.Label, chosen.ID) + " (was " + value + ")"
+}
+
+func settingOf(providers []provider, of t3.Model, id string) (found setting) {
+	for _, p := range providers {
+		for _, model := range p.Models {
+			if at := slices.IndexFunc(model.Capabilities.OptionDescriptors, func(s setting) bool { return s.ID == id }); at >= 0 && p.InstanceID == of.InstanceID && model.Slug == of.Model {
+				return model.Capabilities.OptionDescriptors[at]
+			}
+		}
+	}
+	return setting{}
+}
+
+// fitting returns the settings of one model that another offers as well and that may go along, and the names of the
+// others.
+func fitting(providers []provider, from, to t3.Model, mayGo func(setting) bool) (kept []t3.Option, lost []string) {
+	for _, chosen := range from.Options {
+		if offered := settingOf(providers, to, chosen.ID); offered.ID != "" && offered.takes(chosen.Value) && mayGo(offered) {
+			kept = append(kept, chosen)
+		} else {
+			lost = append(lost, settingOf(providers, from, chosen.ID).name(chosen))
+		}
+	}
+	return kept, lost
+}
+
+func backToDefault(lost []string) string {
+	if len(lost) == 0 {
+		return ""
+	}
+	return "Back to the default: " + strings.Join(lost, ", ") + "."
+}
+
+// providers are T3's agents. T3 answers with its settings too; they are left where they are.
+func (r *runner) providers(ctx context.Context) ([]provider, error) {
+	var config struct{ Providers []provider }
+	err := r.server.Call(ctx, "server.getConfig", map[string]any{}, &config)
+	return config.Providers, err
 }
 
 // isReady says whether T3's own window offers it. (T3 also keeps the models of one whose last check only failed.)
@@ -372,17 +461,17 @@ func (p provider) models() (names []any, slugs map[string]string) {
 	return names, slugs
 }
 
-// chooseModel lets the owner tap another model for the thread, or another agent and its model.
-func (m *member) chooseModel(ctx context.Context) {
-	var config struct{ Providers []provider } // T3 answers with its settings too; they are left where they are
-	if err := m.server.Call(ctx, "server.getConfig", map[string]any{}, &config); err != nil {
+// chooseModel gives the thread the model that the owner named, or lets them tap one, or another agent and its model.
+func (m *member) chooseModel(ctx context.Context, wanted string) {
+	providers, err := m.providers(ctx)
+	if err != nil {
 		m.change(func() { m.say("T3 didn't say which models it has. Try again.") })
 		return
 	}
 	now := m.known().ModelSelection
 	var chosen provider
 	others, agents := map[string]provider{}, []any{}
-	for _, p := range config.Providers {
+	for _, p := range providers {
 		names, _ := p.models()
 		label := cmp.Or(p.DisplayName, p.Driver, p.InstanceID)
 		switch {
@@ -419,9 +508,20 @@ func (m *member) chooseModel(ctx context.Context) {
 			break
 		}
 	}
-	name, isTapped := ask("Which model for this thread? Now: "+current, names)
-	if !isTapped {
-		return
+	name, question := "", "Which model for this thread? Now: "+current
+	for label, slug := range slugs {
+		if strings.EqualFold(label, wanted) || strings.EqualFold(slug, wanted) {
+			name = label
+		}
+	}
+	if name == "" {
+		if wanted != "" {
+			question = "This agent has no model of that name. " + question
+		}
+		var isTapped bool
+		if name, isTapped = ask(question, names); !isTapped {
+			return
+		}
 	}
 	done := name
 	if name == otherAgent {
@@ -436,17 +536,25 @@ func (m *member) chooseModel(ctx context.Context) {
 		}
 		done = name + " (" + agent + ")"
 	}
-	if m.known().ModelSelection.InstanceID != now.InstanceID { // the question was open for a while
+	last := m.known().ModelSelection
+	if last.InstanceID != now.InstanceID { // the question was open for a while
 		m.change(func() { m.say("This thread changed its agent meanwhile, so its model stays. Send /model again.") })
 		return
 	}
 	target := t3.Model{InstanceID: chosen.InstanceID, Model: slugs[name]}
-	m.useModel(ctx, target, done)
+	var lost []string
+	if target.InstanceID == last.InstanceID && target.Model == last.Model {
+		target.Options = last.Options
+	} else {
+		mayGo := func(s setting) bool { return target.InstanceID == last.InstanceID && s.Role != "mode" } // a mode can skip approvals
+		target.Options, lost = fitting(providers, last, target, mayGo)                                    // T3 replaces the whole choice
+	}
+	m.useModel(ctx, target, strings.TrimSpace("This thread now uses "+done+". "+backToDefault(lost)))
 }
 
-func (m *member) useModel(ctx context.Context, target t3.Model, name string) {
+func (m *member) useModel(ctx context.Context, target t3.Model, done string) {
 	err := m.give(ctx, map[string]any{"type": "thread.model-selection.set", "commandId": "c3:cmd:" + rand.Text(), "threadId": m.id,
-		"modelSelection": map[string]string{"instanceId": target.InstanceID, "model": target.Model}})
+		"modelSelection": target})
 	var refused *t3.CallError
 	m.change(func() {
 		switch {
@@ -457,8 +565,8 @@ func (m *member) useModel(ctx context.Context, target t3.Model, name string) {
 		case err != nil:
 			m.say("T3 can't be reached; look there whether the model changed.")
 		default:
-			m.view.thread.ModelSelection.InstanceID, m.view.thread.ModelSelection.Model = target.InstanceID, target.Model // T3's own word on it can come after the next message
-			m.say("This thread now uses " + name + ".")
+			m.view.thread.ModelSelection = target // T3's own word on it can come after the next message
+			m.say(done)
 		}
 	})
 }
@@ -681,13 +789,13 @@ func (r *runner) driver(ctx context.Context, instance string) (string, error) {
 	if isKnown {
 		return kind, nil
 	}
-	var config struct{ Providers []provider }
-	if err := r.server.Call(ctx, "server.getConfig", map[string]any{}, &config); err != nil {
+	providers, err := r.providers(ctx)
+	if err != nil {
 		return "", err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, p := range config.Providers {
+	for _, p := range providers {
 		r.drivers[p.InstanceID] = p.Driver
 	}
 	return r.drivers[instance], nil
@@ -713,7 +821,7 @@ func (m *member) askBeforeActing(ctx context.Context, thread t3.Thread) (said st
 	err = m.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.runtime-mode.set", "commandId": "c3:cmd:" + rand.Text(),
 		"threadId": m.id, "runtimeMode": mode}, nil)
 	var refused *t3.CallError
-	if errors.As(err, &refused) {
+	if errors.As(err, &refused) && !refused.LacksRight {
 		return "", errFull
 	}
 	if err != nil {

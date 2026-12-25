@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -138,6 +139,7 @@ func TestAnswerOfAChatTurnGoesToTheChat(t *testing.T) {
 			withoutRuns[i].Payload = bytes.ReplaceAll(withoutRuns[i].Payload, []byte(`"runId": "run:1", `), nil)
 		}
 	}
+	const plan = `turn-item.updated {"id":"plan:1","type":"proposed_plan","runId":"run:1","status":"running","ordinal":2,"markdown":"# Do it"}`
 	background := []string{"The sleep command is still running", "SLEEP-DONE\n\nKIWI"}
 	delegated := []string{"The child thread is started: c3 reply check. It runs", "The child declined"}
 	for name, test := range map[string]struct {
@@ -172,6 +174,10 @@ func TestAnswerOfAChatTurnGoesToTheChat(t *testing.T) {
 		"interrupted":               {events: made(runIs("run:1", 1, "running", "c3:msg:1"), says("run:1", "half"), runIs("run:1", 1, "interrupted", "c3:msg:1")), want: []string{"The turn was stopped."}},
 		"compacted with a capital":  {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user","text":"/Compact"}`, `turn-item.updated {"id":"item:1","type":"compaction","runId":"run:1","status":"completed","ordinal":5}`, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"Compacted."}},
 		"done without a word":       {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"Done, without an answer."}},
+		"done with a plan":          {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, plan, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{planText}},
+		"a plan and an answer":      {events: made(runIs("run:1", 1, "running", "c3:msg:1"), plan, says("run:1", "I wait for your word."), runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"I wait for your word.", planText}},
+		"a plan of a turn in T3":    {events: made(runIs("run:1", 1, "running", "typed:1"), plan, runIs("run:1", 1, "completed", "typed:1"))},
+		"stopped after a plan":      {events: made(runIs("run:1", 1, "running", "c3:msg:1"), plan, runIs("run:1", 1, "interrupted", "c3:msg:1")), want: []string{"The turn was stopped."}},
 		"done in T3 without a word": {events: made(runIs("run:1", 1, "running", "typed:1"), runIs("run:1", 1, "completed", "typed:1"))},
 		"without a word yet":        {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, `provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[{"taskId":"task:1","runId":"run:1"}]}`, runIs("run:1", 1, "completed", "c3:msg:1"))},
 		"sent mid-turn":             {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`, `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`), want: []string{"a draft"}},
@@ -183,6 +189,41 @@ func TestAnswerOfAChatTurnGoesToTheChat(t *testing.T) {
 			if got := sent(c); !startsWith(got, test.want) {
 				t.Errorf("sent %q, want %q", got, test.want)
 			}
+		})
+	}
+}
+
+func TestAUsageLimitIsNamedAsFarAsT3Knows(t *testing.T) {
+	ends := time.Date(2026, 3, 8, 15, 5, 0, 0, time.Local)
+	window := func(label string, after time.Duration, used int) string {
+		return fmt.Sprintf(`{"id":%[1]q,"kind":"other","label":%[1]q,"usedPercent":%d,"resetsAt":%q}`, label, used, ends.Add(after).UTC().Format(time.RFC3339Nano))
+	}
+	const failed = "The turn failed: Usage limit reached."
+	until := " ends on Sun 8 Mar at 15:05."
+	for name, test := range map[string]struct {
+		class, resetAt string
+		windows        []string
+		want           string
+	}{
+		"one limit ends then":           {"usage_limit", strconv.Quote(ends.UTC().Format(time.RFC3339)), []string{window("Session", -time.Hour, 100), window("Weekly", 700*time.Millisecond, 98)}, failed + "\nThe limit “Weekly”" + until},
+		"two end then, one is used up":  {"usage_limit", strconv.Quote(ends.UTC().Format(time.RFC3339)), []string{window("Weekly", 0, 60), window("Weekly Opus", 0, 100)}, failed + "\nThe limit “Weekly Opus”" + until},
+		"two end then, it isn't clear":  {"usage_limit", strconv.Quote(ends.UTC().Format(time.RFC3339)), []string{window("Weekly", 0, 60), window("Weekly Opus", 0, 70)}, failed + "\nThe limit" + until},
+		"none ends then":                {"usage_limit", strconv.Quote(ends.UTC().Format(time.RFC3339)), []string{window("Session", time.Hour, 100)}, failed + "\nThe limit" + until},
+		"T3 doesn't know when":          {"usage_limit", "null", []string{window("Session", 0, 100)}, failed},
+		"it isn't about a usage limit":  {"provider_error", strconv.Quote(ends.UTC().Format(time.RFC3339)), []string{window("Session", 0, 100)}, failed},
+		"T3 says nothing of the limits": {"usage_limit", strconv.Quote(ends.UTC().Format(time.RFC3339)), nil, failed + "\nThe limit" + until},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, _ := connectedChat(t)
+			server.set(func() {
+				server.providers = `{"instanceId":"claude","driver":"claudeAgent","usageLimits":{"windows":[` + strings.Join(test.windows, ",") + `]}}`
+			})
+			chat.push(message(1, "go"))
+			waitForTexts(t, server, 1)
+			sent := server.last()["messageId"].(string)
+			server.tell(runIs("run:1", 1, "running", sent), fmt.Sprintf(`turn-item.updated {"id":"item:1","type":"error","runId":"run:1","status":"failed","ordinal":20,"failure":{"class":%q,"message":"Usage limit reached.","resetAt":%s}}`, test.class, test.resetAt),
+				runIs("run:1", 1, "failed", sent))
+			waitForChat(t, chat, test.want)
 		})
 	}
 }
