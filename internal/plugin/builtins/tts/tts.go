@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -133,15 +132,6 @@ func Register(host plugin.Host) error {
 		return synthesize(ctx, c, req, host.Logf)
 	})
 	return nil
-}
-
-// Synthesize runs the configured handler. Stdout is capped at 25 MiB and is
-// reserved for raw MP3 bytes; handler stderr is emitted as one broker-log line
-// per record.
-func Synthesize(ctx context.Context, cfg Config, req c3types.SpeechRequest) (c3types.SpeechResult, error) {
-	return synthesize(ctx, normalizeConfig(cfg), req, func(format string, args ...any) {
-		log.Printf("[plugin] "+format, args...)
-	})
 }
 
 func synthesize(ctx context.Context, cfg Config, req c3types.SpeechRequest, logf func(string, ...any)) (c3types.SpeechResult, error) {

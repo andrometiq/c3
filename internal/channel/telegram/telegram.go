@@ -709,10 +709,6 @@ func (c *Channel) reportHealth(tr healthTransition) {
 		return
 	}
 	if c.reach == nil {
-		// Bare-struct unit tests that don't wire the combiner: preserve the
-		// original single-machine direct-notify behavior. Production always wires
-		// c.reach in Start, so this branch is test-only.
-		c.notifyInboundDirect(tr)
 		return
 	}
 	// Combiner path (production): pass fetchHealth's FRESH AUTHORITATIVE down-bool
@@ -734,32 +730,6 @@ func (c *Channel) reportHealth(tr healthTransition) {
 	if fire, ev := c.reach.recordInbound(down, consec); fire {
 		c.fireCombined(ev)
 	}
-}
-
-// notifyInboundDirect is the legacy single-machine notify used ONLY when the
-// combiner is not wired (bare-struct unit tests). It mirrors the pre-combiner
-// reportHealth: build the inbound HealthEvent and fire host.NotifyHealth
-// directly. Production reroutes through the combiner (see reportHealth).
-func (c *Channel) notifyInboundDirect(tr healthTransition) {
-	_, consec, since, reason, downFor, lastSuccess := c.health.snapshot()
-	ev := c3types.HealthEvent{
-		Channel: c.Name(),
-		Since:   since,
-		Consec:  consec,
-		Reason:  reason,
-		DownFor: downFor,
-	}
-	switch tr {
-	case healthWentDown:
-		ev.State = c3types.HealthStateDown
-		c.host.Logf("telegram: FETCH DOWN — cannot reach Telegram to fetch updates (consec=%d, reason=%s). Inbound is offline until this recovers; surfaced on the status line.",
-			consec, reason)
-	case healthRecovered:
-		ev.State = c3types.HealthStateUp
-		c.host.Logf("telegram: FETCH RECOVERED — Telegram reachable again (last success %s).",
-			lastSuccess.Format("15:04:05"))
-	}
-	c.host.NotifyHealth(ev)
 }
 
 // feedOutboundFailure feeds ONE outbound failure EVENT into the combiner-owned

@@ -73,7 +73,7 @@ func renderBlk(t *testing.T, jsonStr string) string {
 	if err := json.Unmarshal([]byte(jsonStr), &b); err != nil {
 		t.Fatalf("unmarshal %s: %v", jsonStr, err)
 	}
-	md, _ := renderBlock(&b)
+	md, _ := renderBlockAt(&b, 0)
 	return md
 }
 

@@ -148,7 +148,6 @@ func (b *boardChannel) Capabilities() c3types.Capabilities {
 		Channel: channel.BoardChannelName, RichText: false, MaxMessageRunes: channel.BoardTextMaxRunes,
 		EditMessages: true, Typing: true, Reactions: true, MediaKinds: []c3types.MediaKind{c3types.MediaFile},
 		OriginalFile: true, MaxSendBytes: channel.BoardPageMaxBytes,
-		Inbound: c3types.InboundCaps{SupportsReplyContext: true},
 	}
 }
 

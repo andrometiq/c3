@@ -107,10 +107,6 @@ func GuidanceFor(c c3types.Capabilities) string {
 		b.WriteString("- Typing: not shown on this channel.\n")
 	}
 
-	if c.Stream.StreamViaEdit {
-		b.WriteString("- Streaming of reasoning: available on this channel.\n")
-	}
-
 	if c.SpokenReplies {
 		b.WriteString("- Spoken replies: POSSIBLE — a notice \"Spoken replies ON/OFF\" gives the state. WHILE VOICE IS ON: answer first, in short plain sentences; no headers, bullets, tables, backticks or emoji; say lists as \"first… second…\"; summarise code, commands, paths and IDs instead of reading them out; say when something is only in the chat.\n")
 	}

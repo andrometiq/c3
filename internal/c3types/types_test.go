@@ -37,7 +37,7 @@ func TestJSONTagNamesAreFrozenToGoFieldNames(t *testing.T) {
 		reflect.TypeOf(Attachment{}), reflect.TypeOf(ReplyContext{}), reflect.TypeOf(Outbound{}),
 		reflect.TypeOf(Button{}), reflect.TypeOf(EditArgs{}), reflect.TypeOf(EditResult{}),
 		reflect.TypeOf(ReactArgs{}), reflect.TypeOf(ReadbackArgs{}), reflect.TypeOf(VoicePayload{}),
-		reflect.TypeOf(Capabilities{}), reflect.TypeOf(InboundCaps{}), reflect.TypeOf(StreamCaps{}),
+		reflect.TypeOf(Capabilities{}), reflect.TypeOf(InboundCaps{}),
 		reflect.TypeOf(MediaItem{}), reflect.TypeOf(PollSpec{}), reflect.TypeOf(Alteration{}),
 	}
 	seen := map[reflect.Type]bool{}

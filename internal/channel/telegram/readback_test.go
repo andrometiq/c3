@@ -20,6 +20,14 @@ func rbTGErr(code int) error {
 	return &gotgbot.TelegramError{Code: code, Description: "test"}
 }
 
+func renderReadback(transcript string) (method, payload string, band readbackBand) {
+	return renderReadbackWithSuffix(transcript, "")
+}
+
+func readbackCaption(transcript string) string {
+	return readbackCaptionWithSuffix(transcript, "")
+}
+
 // TestReadbackUncertainFailureIsNotRetried pins the double-post fix: a failure
 // that may have reached Telegram (a deadline, a 5xx, an untyped error) is held
 // after a single send, never reposted. Only a failure that provably sent

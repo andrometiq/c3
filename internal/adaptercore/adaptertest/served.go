@@ -32,11 +32,11 @@ func RunServed(t *testing.T, build func() *mcp.Server, ack *ipc.HelloAckMsg, hea
 	t.Helper()
 	// Not the channels' own sheets, whose words are free to change.
 	telegramCaps := c3types.Capabilities{
-		Channel: "telegram", RichText: true, Formats: []string{"**bold**", "a pipe table"}, RichMessages: true, RichTables: true,
-		MaxMessageRunes: 5000, MaxCaptionRunes: 900, AutoChunks: true, InlineKeyboards: true, SpokenReplies: true,
+		Channel: "telegram", RichText: true, Formats: []string{"**bold**", "a pipe table"}, RichTables: true,
+		MaxMessageRunes: 5000, InlineKeyboards: true, SpokenReplies: true,
 		CompressedPhoto: true, OriginalFile: true,
 		Polls: true, Reactions: true, ReactionsSingle: true, EditMessages: true,
-		Inbound: c3types.InboundCaps{SupportsReplyContext: true, DeliversPollResults: true, DeliversReactions: true, DeliversCallbacks: true},
+		Inbound: c3types.InboundCaps{DeliversPollResults: true, DeliversReactions: true},
 	}
 	webCaps := c3types.Capabilities{Channel: "web", MediaKinds: []c3types.MediaKind{c3types.MediaFile}}
 	connected := ipc.HelloAckMsg{Capabilities: &telegramCaps}

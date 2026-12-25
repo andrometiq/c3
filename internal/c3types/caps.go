@@ -1,13 +1,11 @@
 package c3types
 
-import "time"
-
 // Capabilities is the flat, JSON-serializable per-channel capability
 // manifest returned by channel.Channel.Capabilities(). Spec
 // (2026-06-14-channel-capability-architecture) §"Key interfaces (sketch)".
 //
 // It describes feature-level capabilities only (booleans + numeric limits +
-// supported media kinds) plus an Inbound sub-section and a Stream sub-section.
+// supported media kinds) plus an Inbound sub-section.
 // It carries NO Telegram-specific identifiers — core code and the agent
 // surface read this manifest; the channel implementation owns the concrete
 // rendering/limits behind it.
@@ -28,8 +26,7 @@ type Capabilities struct {
 
 	// MaxMessageRunes is the maximum length of a single text message,
 	// measured in the units the channel counts (Telegram counts UTF-16
-	// code units). AutoChunks reports whether longer text is split
-	// automatically into multiple messages.
+	// code units).
 	MaxMessageRunes int `json:"MaxMessageRunes"`
 	// MaxMessageRunesSource is the SOURCE-markdown budget the chunker should
 	// split at, which is intentionally LESS than the hard MaxMessageRunes wire
@@ -43,19 +40,14 @@ type Capabilities struct {
 	// gate falls back to splitting at MaxMessageRunes — byte-identical to the
 	// pre-headroom behavior.
 	MaxMessageRunesSource int `json:"MaxMessageRunesSource"`
-	// MaxCaptionRunes is the maximum length of a media caption.
-	MaxCaptionRunes int  `json:"MaxCaptionRunes"`
-	AutoChunks      bool `json:"AutoChunks"`
 
 	// MediaKinds lists the media kinds the channel can send. CompressedPhoto
 	// reports whether a compressed in-chat photo preview is supported;
 	// OriginalFile reports whether byte-for-byte original-file delivery is
-	// supported; Albums reports whether multiple media can be grouped into a
-	// single album (FALSE in v1 — sequential single sends).
+	// supported.
 	MediaKinds      []MediaKind `json:"MediaKinds"`
 	CompressedPhoto bool        `json:"CompressedPhoto"`
 	OriginalFile    bool        `json:"OriginalFile"`
-	Albums          bool        `json:"Albums"`
 
 	// MaxSendBytes is the per-item upload size ceiling.
 	MaxSendBytes int64 `json:"MaxSendBytes"`
@@ -73,12 +65,6 @@ type Capabilities struct {
 	// renderer, and its tests hold the two together.
 	Formats []string `json:"Formats,omitempty"`
 
-	// ExpandableQuotes reports whether the channel can render a long quoted
-	// block as a collapsible "Show more" affordance (Telegram's
-	// expandable_blockquote). Channel-neutral: the trigger construct and wire
-	// rendering live in the channel implementation.
-	ExpandableQuotes bool `json:"ExpandableQuotes"`
-
 	// InlineKeyboards reports whether the channel can attach an inline keyboard
 	// (rows of Buttons) to an outbound message — {text + data} callback buttons
 	// (a tap comes back as an InboundCallback event) and {text + url} link
@@ -87,12 +73,6 @@ type Capabilities struct {
 	// than erroring. Channel-neutral: the wire markup + any byte/row limits live
 	// in the channel implementation.
 	InlineKeyboards bool `json:"InlineKeyboards"`
-
-	// RichMessages reports whether the channel can send native rich messages
-	// (structured blocks beyond inline markup) — e.g. Telegram's Bot API 10.1
-	// sendRichMessage. Channel-neutral: the wire method, payload shape, and any
-	// rich-message limits live entirely in the channel implementation.
-	RichMessages bool `json:"RichMessages"`
 
 	// RichTables reports whether the channel renders a GFM pipe table as a REAL
 	// native table (not a monospace approximation). When true the agent may write
@@ -111,21 +91,10 @@ type Capabilities struct {
 
 	// Inbound describes inbound-direction capabilities.
 	Inbound InboundCaps `json:"Inbound"`
-	// Stream describes reasoning-streaming capabilities (DEFERRED in v1).
-	Stream StreamCaps `json:"Stream"`
 }
 
 // InboundCaps describes the inbound-direction capabilities of a channel.
 type InboundCaps struct {
-	// MaxDownloadBytes is the size ceiling for downloading an inbound
-	// attachment.
-	MaxDownloadBytes int64 `json:"MaxDownloadBytes"`
-	// InboundKinds lists the attachment kinds the channel delivers inbound.
-	InboundKinds []MediaKind `json:"InboundKinds"`
-	// SupportsReplyContext reports whether inbound messages can carry a
-	// quote-reply context.
-	SupportsReplyContext bool `json:"SupportsReplyContext"`
-
 	// DeliversPollResults reports whether the channel surfaces aggregate poll
 	// tallies (counts per option, total voters, is_closed) to the agent as
 	// inbound events. Q-RESULT-1: aggregate-only, final-on-close + stop_poll.
@@ -133,26 +102,6 @@ type InboundCaps struct {
 	// DeliversReactions reports whether the channel surfaces inbound reaction
 	// changes (added/removed emoji) to the agent as inbound events.
 	DeliversReactions bool `json:"DeliversReactions"`
-	// DeliversCallbacks reports whether the channel surfaces inline-keyboard
-	// button presses (callbacks) to the agent as inbound events. The channel
-	// auto-acks the callback before surfacing it (Q-RESULT-2).
-	DeliversCallbacks bool `json:"DeliversCallbacks"`
-	// DeliversRichMessages reports that the channel decodes inbound Bot API 10.1
-	// rich messages (Message.rich_message) into the agent-facing Text + media
-	// attachments, rather than surfacing them empty.
-	DeliversRichMessages bool `json:"DeliversRichMessages"`
-}
-
-// StreamCaps describes a channel's ability to stream in-flight reasoning.
-// In v1 streaming is DEFERRED (StreamViaEdit is always false); see the spec
-// §"Streaming reality (R4)".
-type StreamCaps struct {
-	// StreamViaEdit reports whether reasoning can be streamed by editing an
-	// in-flight message. FALSE in v1.
-	StreamViaEdit bool `json:"StreamViaEdit"`
-	// MinEditInterval is the minimum interval between successive edits the
-	// channel will tolerate without rate-limiting.
-	MinEditInterval time.Duration `json:"MinEditInterval"`
 }
 
 // Markup is the channel-neutral markup intent for an Outbound message:

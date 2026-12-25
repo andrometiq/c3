@@ -57,6 +57,7 @@ func newConflictTestChannel(h *fakeHost, bc gotgbot.BotClient) *Channel {
 		bot:     &gotgbot.Bot{Token: "test", BotClient: bc},
 		authBrk: newAuthBreaker(auth401Threshold),
 		health:  newFetchHealth(),
+		reach:   newReachability(),
 		// Tiny backoff so the conflict-retry path is exercised without
 		// multi-second sleeps (zero would fall back to the production consts).
 		conflictBackoffBase: time.Millisecond,

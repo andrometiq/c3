@@ -61,6 +61,10 @@ func writeHandler(t *testing.T, body string) string {
 	return path
 }
 
+func synthesizeForTest(ctx context.Context, cfg Config, req c3types.SpeechRequest) (c3types.SpeechResult, error) {
+	return synthesize(ctx, normalizeConfig(cfg), req, func(string, ...any) {})
+}
+
 func TestSynthesizePassesTextArgsAndEnvironmentAndReturnsMP3(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not available")
@@ -74,11 +78,11 @@ assert sys.stdin.read() == 'hello from stdin'
 sys.stderr.write('provider=fake chunks=1 bytes=7 ms=1\n')
 sys.stdout.buffer.write(b'ID3fake')
 `)
-	result, err := Synthesize(context.Background(), Config{
+	result, err := synthesizeForTest(context.Background(), Config{
 		Enabled: true, HandlerPath: handler, Timeout: 5, Chain: "fake,backup",
 	}, c3types.SpeechRequest{Text: "hello from stdin", Language: "ta"})
 	if err != nil {
-		t.Fatalf("Synthesize: %v", err)
+		t.Fatalf("synthesize: %v", err)
 	}
 	if string(result.Audio) != "ID3fake" || result.MIME != "audio/mpeg" || result.Provider != "fake" {
 		t.Fatalf("result = %#v", result)
@@ -87,7 +91,7 @@ sys.stdout.buffer.write(b'ID3fake')
 
 func TestSynthesizeExitThreeIsNothingToSay(t *testing.T) {
 	handler := writeHandler(t, "import sys\nsys.exit(3)\n")
-	_, err := Synthesize(context.Background(), Config{Enabled: true, HandlerPath: handler, Timeout: 5}, c3types.SpeechRequest{Text: "---"})
+	_, err := synthesizeForTest(context.Background(), Config{Enabled: true, HandlerPath: handler, Timeout: 5}, c3types.SpeechRequest{Text: "---"})
 	if !errors.Is(err, c3types.ErrNothingToSay) {
 		t.Fatalf("error = %v, want ErrNothingToSay", err)
 	}
@@ -95,7 +99,7 @@ func TestSynthesizeExitThreeIsNothingToSay(t *testing.T) {
 
 func TestSynthesizeEmptyStdoutIncludesLastStderrLine(t *testing.T) {
 	handler := writeHandler(t, "import sys\nprint('first', file=sys.stderr)\nprint('last reason', file=sys.stderr)\n")
-	_, err := Synthesize(context.Background(), Config{Enabled: true, HandlerPath: handler, Timeout: 5}, c3types.SpeechRequest{Text: "hello"})
+	_, err := synthesizeForTest(context.Background(), Config{Enabled: true, HandlerPath: handler, Timeout: 5}, c3types.SpeechRequest{Text: "hello"})
 	if err == nil || !strings.Contains(err.Error(), "empty stdout") || !strings.Contains(err.Error(), "last reason") {
 		t.Fatalf("error = %v", err)
 	}
@@ -109,7 +113,7 @@ func TestSynthesizeRejectsStdoutOverAudioLimit(t *testing.T) {
 import sys
 sys.stdout.buffer.write(b'x' * ((25 << 20) + 1))
 `)
-	result, err := Synthesize(
+	result, err := synthesizeForTest(
 		context.Background(),
 		Config{Enabled: true, HandlerPath: handler, Timeout: 5},
 		c3types.SpeechRequest{Text: "hello"},
@@ -148,7 +152,7 @@ time.sleep(30)
 	for timeout := 1; ; timeout *= 2 {
 		t.Setenv("C3_TEST_SLEEP", strconv.Itoa(timeout+1))
 		begin := time.Now()
-		_, err := Synthesize(context.Background(), Config{Enabled: true, HandlerPath: handler, Timeout: timeout}, c3types.SpeechRequest{Text: "x"})
+		_, err := synthesizeForTest(context.Background(), Config{Enabled: true, HandlerPath: handler, Timeout: timeout}, c3types.SpeechRequest{Text: "x"})
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("error = %v, want deadline exceeded", err)
 		}

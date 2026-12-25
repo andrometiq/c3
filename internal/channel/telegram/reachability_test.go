@@ -20,9 +20,8 @@ import (
 
 // newWiredChannel builds a Channel with the inbound machine and the combiner
 // (which OWNS the outbound machine) all wired on one deterministic shared clock,
-// plus a fakeHost to capture NotifyHealth edges — the production wiring, unlike
-// the bare-struct legacy-path tests in health_wiring_test.go. The combiner
-// constructs its own outbound-health machine (reach.out) sharing clk.now.
+// plus a fakeHost to capture NotifyHealth edges — the production wiring.
+// The combiner constructs its own outbound-health machine (reach.out) sharing clk.now.
 func newWiredChannel() (*Channel, *fakeHost) {
 	h := &fakeHost{}
 	clk := &fakeClock{t: time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)}
@@ -34,6 +33,15 @@ func newWiredChannel() (*Channel, *fakeHost) {
 		reach:  newReachabilityWithClock(clk.now),
 	}
 	return c, h
+}
+
+// snapshot exposes outboundHealth's state to tests.
+func (o *outboundHealth) snapshot() (down bool, consec int, since time.Time, reason string, downFor time.Duration) {
+	df := time.Duration(0)
+	if o.down {
+		df = o.now().Sub(o.since)
+	}
+	return o.down, o.consecFails, o.since, o.lastReason, df
 }
 
 // setupErr is the racing dialer's typed error as a Bot API call returns it

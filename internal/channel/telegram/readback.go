@@ -249,19 +249,15 @@ func capPreviewParts(f3, l3 string, more int) (string, string) {
 	return capUTF16(f3, readbackPreviewPartMaxU16), capUTF16Tail(l3, readbackPreviewPartMaxU16)
 }
 
-// renderReadback chooses the band and builds the EXACT string to send for a
-// transcript, with NO network — so band selection, the preview elision, the
-// measurement, and the escaping are all unit-testable directly. It returns the
-// Telegram API method name, the payload to send, and the band:
+// renderReadbackWithSuffix chooses the band and builds the EXACT string to send
+// for a transcript, with NO network — so band selection, the preview elision,
+// the measurement, and the escaping are all unit-testable directly. It returns
+// the Telegram API method name, the payload to send, and the band:
 //   - bandTiny     → ("sendMessage",     HTML message text)
 //   - bandShort    → ("sendMessage",     HTML message text)
 //   - bandLong     → ("sendRichMessage", rich HTML)
 //   - bandDeadzone → ("sendRichMessage", rich HTML with a <details> collapse)
 //   - bandHuge     → ("sendDocument",    "" — the caller builds the .txt + caption)
-func renderReadback(transcript string) (method, payload string, band readbackBand) {
-	return renderReadbackWithSuffix(transcript, "")
-}
-
 func renderReadbackWithSuffix(transcript, suffix string) (method, payload string, band readbackBand) {
 	full := strings.TrimSpace(transcript)
 	sents := splitSentences(full)
@@ -362,14 +358,10 @@ func renderReadbackWithSuffix(transcript, suffix string) (method, payload string
 	return "sendDocument", "", bandHuge
 }
 
-// readbackCaption builds the .txt document's caption: the summary header + a
-// visible preview, escaped, and capped under Telegram's caption ceiling. Used by
-// the HUGE band and as the caption when an earlier band's send errors and
-// cascades to the document.
-func readbackCaption(transcript string) string {
-	return readbackCaptionWithSuffix(transcript, "")
-}
-
+// readbackCaptionWithSuffix builds the .txt document's caption: the summary
+// header + a visible preview, escaped, and capped under Telegram's caption
+// ceiling. Used by the HUGE band and as the caption when an earlier band's send
+// errors and cascades to the document.
 func readbackCaptionWithSuffix(transcript, suffix string) string {
 	full := strings.TrimSpace(transcript)
 	sents := splitSentences(full)

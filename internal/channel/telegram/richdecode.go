@@ -283,9 +283,7 @@ type richBlockCaption struct {
 	Credit *richText `json:"credit"`
 }
 
-// renderBlock renders one block to markdown and any embedded media attachments.
-func renderBlock(b *richBlock) (string, []c3types.Attachment) { return renderBlockAt(b, 0) }
-
+// renderBlockAt renders one block to markdown and any embedded media attachments.
 func renderBlockAt(b *richBlock, depth int) (string, []c3types.Attachment) {
 	if depth > maxDecodeDepth {
 		return depthMarker, nil
@@ -376,11 +374,7 @@ func renderBlocksAt(blocks []richBlock, depth int) (string, []c3types.Attachment
 	return strings.Join(parts, "\n\n"), atts
 }
 
-// renderList renders a RichBlockList's items as GFM list lines.
-func renderList(items []richListItem) (string, []c3types.Attachment) {
-	return renderListAt(items, 0)
-}
-
+// renderListAt renders a RichBlockList's items as GFM list lines.
 func renderListAt(items []richListItem, depth int) (string, []c3types.Attachment) {
 	if depth > maxDecodeDepth {
 		return depthMarker, nil

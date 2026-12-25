@@ -223,18 +223,17 @@ type RetranscribeResp struct {
 // `ask`. It carries NO route field — the broker derives the route from the
 // stub's current claim (mirroring how OpToolCall is routed). AskID is generated
 // adapter-side (8-char base32) and used to correlate the later OpAskResult back
-// to the waiting tool call. Multi/AllowOther/AllowSkip/FreeText are accepted but
-// IGNORED in Phase 1 (single-select); they are wired now so the schema/registry
-// are Phase-2-ready without a wire change.
+// to the waiting tool call. Multi and AllowSkip are implemented by the broker;
+// AllowOther and FreeText are reserved, not read.
 type AskRegisterReq struct {
 	Op         Op       `json:"op"` // = OpAskRegister
 	AskID      string   `json:"ask_id"`
 	Question   string   `json:"question"`
 	Options    []string `json:"options,omitempty"`
 	Multi      bool     `json:"multi,omitempty"`
-	AllowOther bool     `json:"allow_other,omitempty"`
+	AllowOther bool     `json:"allow_other,omitempty"` // reserved, not read
 	AllowSkip  bool     `json:"allow_skip,omitempty"`
-	FreeText   bool     `json:"free_text,omitempty"`
+	FreeText   bool     `json:"free_text,omitempty"` // reserved, not read
 
 	// Waits: see PermissionReq.Waits.
 	Waits bool `json:"waits,omitempty"`
@@ -808,9 +807,7 @@ type AttachReq struct {
 	// false (default) and get the friendly welcome.
 	Replay bool `json:"replay,omitempty"`
 
-	// Confirm carries the prior proposal for sibling-stub race detection
-	// (spec §4.4.1). Optional; v1 broker doesn't yet validate it but the
-	// field is plumbed for forward-compat.
+	// Confirm is reserved, not read.
 	Confirm *Proposal `json:"confirm,omitempty"`
 
 	// PolicyRejected: hint set true by the calling agent on a re-invoke

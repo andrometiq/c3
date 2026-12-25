@@ -109,14 +109,3 @@ func (o *outboundHealth) ClearSetupEvidence() healthTransition {
 	}
 	return healthNoChange
 }
-
-// snapshot returns the current state for building a combined HealthEvent /
-// logging. NOT internally synchronized — the caller must hold reach.mu (the
-// combiner owns this instance; see the type doc).
-func (o *outboundHealth) snapshot() (down bool, consec int, since time.Time, reason string, downFor time.Duration) {
-	df := time.Duration(0)
-	if o.down {
-		df = o.now().Sub(o.since)
-	}
-	return o.down, o.consecFails, o.since, o.lastReason, df
-}

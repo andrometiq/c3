@@ -292,50 +292,37 @@ func wireGoldens() []wireGolden {
 			name: "Capabilities",
 			value: Capabilities{
 				Channel: "telegram", RichText: true, SpokenReplies: true,
-				MaxMessageRunes: 4096, MaxMessageRunesSource: 3500, MaxCaptionRunes: 1024,
-				AutoChunks:      true,
+				MaxMessageRunes: 4096, MaxMessageRunesSource: 3500,
 				MediaKinds:      []MediaKind{MediaPhoto, MediaFile},
-				CompressedPhoto: true, OriginalFile: true, Albums: true,
+				CompressedPhoto: true, OriginalFile: true,
 				MaxSendBytes: 50 << 20,
 				Polls:        true, Reactions: true, ReactionsSingle: true,
 				EditMessages: true, Threads: true, Typing: true,
-				Formats:          []string{"**bold**"},
-				ExpandableQuotes: true, InlineKeyboards: true,
-				RichMessages: true, RichTables: true, MaxRichChars: 3, MaxRichBlocks: 4, MaxRichColumns: 5,
-				Inbound: InboundCaps{MaxDownloadBytes: 20 << 20},
-				Stream:  StreamCaps{StreamViaEdit: false, MinEditInterval: time.Second},
+				Formats:         []string{"**bold**"},
+				InlineKeyboards: true,
+				RichTables:      true, MaxRichChars: 3, MaxRichBlocks: 4, MaxRichColumns: 5,
+				Inbound: InboundCaps{DeliversPollResults: true, DeliversReactions: true},
 			},
 			keys: []string{
 				"Channel", "RichText", "SpokenReplies", "MaxMessageRunes", "MaxMessageRunesSource",
-				"MaxCaptionRunes", "AutoChunks", "MediaKinds", "CompressedPhoto",
-				"OriginalFile", "Albums", "MaxSendBytes", "Polls", "Reactions",
+				"MediaKinds", "CompressedPhoto",
+				"OriginalFile", "MaxSendBytes", "Polls", "Reactions",
 				"ReactionsSingle", "EditMessages", "Threads", "Typing",
-				"Formats", "ExpandableQuotes", "InlineKeyboards", "RichMessages", "RichTables", "MaxRichChars", "MaxRichBlocks", "MaxRichColumns",
+				"Formats", "InlineKeyboards", "RichTables", "MaxRichChars", "MaxRichBlocks", "MaxRichColumns",
 				// "Inbound" is the FIELD name, not the type name (InboundCaps).
-				"Inbound", "Stream",
+				"Inbound",
 			},
 			omitEmpty: []string{"Formats"},
 		},
 		{
 			name: "InboundCaps",
 			value: InboundCaps{
-				MaxDownloadBytes:     20 << 20,
-				InboundKinds:         []MediaKind{MediaVoice},
-				SupportsReplyContext: true, DeliversPollResults: true,
-				DeliversReactions: true, DeliversCallbacks: true,
-				DeliversRichMessages: true,
+				DeliversPollResults: true,
+				DeliversReactions:   true,
 			},
 			keys: []string{
-				"MaxDownloadBytes", "InboundKinds", "SupportsReplyContext",
-				"DeliversPollResults", "DeliversReactions", "DeliversCallbacks",
-				"DeliversRichMessages",
+				"DeliversPollResults", "DeliversReactions",
 			},
-			omitEmpty: nil,
-		},
-		{
-			name:      "StreamCaps",
-			value:     StreamCaps{StreamViaEdit: true, MinEditInterval: time.Second},
-			keys:      []string{"StreamViaEdit", "MinEditInterval"},
 			omitEmpty: nil,
 		},
 		{
@@ -764,6 +751,27 @@ func TestUnknownFutureKeyIsIgnored(t *testing.T) {
 	}
 	if in.ConvKind != "group" {
 		t.Errorf("ConvKind = %q, want %q", in.ConvKind, "group")
+	}
+}
+
+// TestCapabilitiesDecodesRetiredFields proves mixed-version compatibility:
+// an older broker or adapter still sends retired capability fields, and the
+// decoder ignores them while preserving every kept field.
+func TestCapabilitiesDecodesRetiredFields(t *testing.T) {
+	const fromOlderPeer = `{"Channel":"telegram","RichText":true,"MaxMessageRunes":4096,` +
+		`"MaxCaptionRunes":1024,"AutoChunks":true,"Albums":false,"ExpandableQuotes":true,"RichMessages":true,` +
+		`"Polls":true,"InlineKeyboards":true,` +
+		`"Inbound":{"MaxDownloadBytes":0,"InboundKinds":["photo"],"SupportsReplyContext":true,` +
+		`"DeliversPollResults":true,"DeliversReactions":true,"DeliversCallbacks":true,"DeliversRichMessages":true},` +
+		`"Stream":{"StreamViaEdit":false,"MinEditInterval":1000000000}}`
+
+	var caps Capabilities
+	if err := json.Unmarshal([]byte(fromOlderPeer), &caps); err != nil {
+		t.Fatalf("Capabilities with retired fields was rejected: %v", err)
+	}
+	if caps.Channel != "telegram" || !caps.RichText || caps.MaxMessageRunes != 4096 ||
+		!caps.Polls || !caps.InlineKeyboards || !caps.Inbound.DeliversPollResults || !caps.Inbound.DeliversReactions {
+		t.Errorf("kept fields lost when decoding retired fields: %+v", caps)
 	}
 }
 

@@ -3,7 +3,6 @@ package telegram
 import (
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -277,9 +276,6 @@ func isUnsupportedService(msg *gotgbot.Message) bool {
 	}
 	return msg.GroupChatCreated || msg.SupergroupChatCreated || msg.MigrateToChatId != 0 || msg.MigrateFromChatId != 0
 }
-
-// formatChatID is a cheap helper for log lines.
-func formatChatID(chatID int64) string { return strconv.FormatInt(chatID, 10) }
 
 // captureSource reads the admitted provider occurrence, before broker enrichment.
 func captureSource(channel string, updateID int64, msg *gotgbot.Message, attachments []c3types.Attachment) *intake.Source {

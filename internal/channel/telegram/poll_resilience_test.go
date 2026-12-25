@@ -79,7 +79,7 @@ func TestSuperviseLoop_RestartsAfterPanicThenStopsOnNormalReturn(t *testing.T) {
 
 func TestRecordHeartbeatSuccess_ConflictActiveDoesNotClearDown(t *testing.T) {
 	h := &fakeHost{}
-	c := &Channel{host: h, cfg: Config{}, health: newFetchHealth()}
+	c := &Channel{host: h, cfg: Config{}, health: newFetchHealth(), reach: newReachability()}
 
 	// Drive DOWN via three getUpdates-style conflict failures.
 	for i := 0; i < 3; i++ {

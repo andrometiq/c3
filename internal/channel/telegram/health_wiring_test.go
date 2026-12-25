@@ -12,7 +12,7 @@ import (
 // healthNoChange transitions fire nothing (de-spam at the wiring layer).
 func TestReportHealth_FiresHostNotifyOnEdge(t *testing.T) {
 	h := &fakeHost{}
-	c := &Channel{host: h, cfg: Config{}, health: newFetchHealth()}
+	c := &Channel{host: h, cfg: Config{}, health: newFetchHealth(), reach: newReachability()}
 
 	// Two failures: no edge yet → no host call.
 	c.reportHealth(c.health.RecordFailure("transient"))
