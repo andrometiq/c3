@@ -60,8 +60,10 @@ func (b *Broker) isFromGuest(in *c3types.Inbound) bool {
 // and on a guest's message that it quotes. It is for the copy that leaves the
 // broker; the stored row stays as it came, because receipts carry the row's
 // hash. A row read after a restart also teaches C3 again who sent its files.
+// Every such copy passes here, so it also gets FromPage if its row has none yet.
 func (b *Broker) markGuest(in c3types.Inbound) c3types.Inbound {
 	b.fileSenders.record(&in)
+	in.FromPage = isBoardFromPageInbound(&in)
 	mf := b.Mappings()
 	if in.ReplyTo != nil {
 		quoted := *in.ReplyTo

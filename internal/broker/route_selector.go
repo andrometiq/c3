@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
@@ -218,7 +219,19 @@ func (b *Broker) withRouteSet(stub *Stub, msg ipc.AttachedMsg) ipc.AttachedMsg {
 	}
 	msg.Routes = routes
 	msg.Output = output
+	msg.ChannelCaps = b.channelCaps(routes)
 	return msg
+}
+
+// channelCaps has the capabilities of each channel that routes name.
+func (b *Broker) channelCaps(routes []mappings.RouteRef) map[string]*c3types.Capabilities {
+	caps := map[string]*c3types.Capabilities{}
+	for _, route := range routes {
+		if known := b.capsForChannel(route.Channel); known != nil {
+			caps[route.Channel] = known
+		}
+	}
+	return caps
 }
 
 func (b *Broker) routeLabel(key RouteKey) string {

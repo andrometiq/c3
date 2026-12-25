@@ -141,6 +141,23 @@ func TestPageActsReachTheSessionAsThePages(t *testing.T) {
 	}
 }
 
+// The mark is on the message itself too, so that nobody has to read it out of the text.
+func TestAPagesActIsMarkedOnTheMessage(t *testing.T) {
+	c, host, cookie := newBoardTest(t)
+	createBoard(t, c, "plan")
+	for _, body := range []string{
+		`{"client_id":"m1","op":"comment","part":"1","text":"shorter please"}`,
+		`{"client_id":"m2","op":"comment","part":"1","text":"looks good","from_page":true}`,
+	} {
+		if response := postAct(c, cookie, "plan", body); response.Code != http.StatusAccepted {
+			t.Fatalf("act %s=%d %s", body, response.Code, response.Body)
+		}
+	}
+	if emitted := host.emittedSnapshot(); emitted[0].FromPage || !emitted[1].FromPage {
+		t.Fatalf("from the page: his %v, the page's %v", emitted[0].FromPage, emitted[1].FromPage)
+	}
+}
+
 // Every board act carries the intake source a queue-only session fetches with
 // its row, as a Telegram message does: the board as its chat, the act id as its
 // message and update, the viewer, C3's line and whether the page sent it. The

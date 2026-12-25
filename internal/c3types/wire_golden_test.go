@@ -109,13 +109,14 @@ func wireGoldens() []wireGolden {
 				V:             InboundRecordVersion,
 				ConvKind:      "group",
 				Edited:        true,
+				FromPage:      true,
 			},
 			keys: []string{
 				"Channel", "ChatID", "TopicID", "MessageID", "Sender", "Text",
 				"Attachments", "ReplyTo", "Timestamp", "MediaGroupID", "ForwardOrigin", "Merged", "Kind", "Event",
-				"DrainedFrom", "V", "ConvKind", "Edited", "ConsumedRecordID", "TestInjected",
+				"DrainedFrom", "V", "ConvKind", "Edited", "FromPage", "ConsumedRecordID", "TestInjected",
 			},
-			omitEmpty: []string{"MediaGroupID", "ForwardOrigin", "Merged", "Kind", "Event", "DrainedFrom", "V", "ConvKind", "Edited", "ConsumedRecordID", "TestInjected"},
+			omitEmpty: []string{"MediaGroupID", "ForwardOrigin", "Merged", "Kind", "Event", "DrainedFrom", "V", "ConvKind", "Edited", "FromPage", "ConsumedRecordID", "TestInjected"},
 		},
 		{
 			name: "InboundEvent",

@@ -413,6 +413,11 @@ type HelloMsg struct {
 // of one process apart.
 const CapabilityThreads = "threads:1"
 
+// CapabilityRoutes is the hello capability of a broker that tells a thread the
+// whole set of routes it holds: every answer to recover_session names it, and a
+// system event says when any of them is lost.
+const CapabilityRoutes = "routes:1"
+
 // RecoverSessionReq is the adapter → broker request to re-attach a resumed
 // session to its last topic, keyed on the STABLE session id (the transcript /
 // --resume id) which the adapter learned from the SessionStart-hook handoff.
@@ -448,11 +453,14 @@ type RecoverSessionResp struct {
 	// the rest via fetch_queue. Additive + omitempty: nil for an empty queue and
 	// for older brokers.
 	QueuedSummary []QueuedItem `json:"queued_summary,omitempty"`
-	// Routes and Output describe the complete set restored by a successful
-	// recovery. Additive + omitempty keeps older adapters wire-compatible.
+	// Routes and Output describe the complete held set, whether or not this
+	// request recovered any of it; a broker that accepts CapabilityRoutes never
+	// leaves them out. Additive + omitempty keeps older adapters wire-compatible.
 	Routes []RouteRef `json:"routes,omitempty"`
 	Output *RouteRef  `json:"output,omitempty"`
-	Err    string     `json:"err,omitempty"`
+	// ChannelCaps: see AttachedMsg.ChannelCaps.
+	ChannelCaps map[string]*c3types.Capabilities `json:"channel_caps,omitempty"`
+	Err         string                           `json:"err,omitempty"`
 }
 
 // HelloAckMsg is the broker's response to HelloMsg.
@@ -855,6 +863,10 @@ type AttachedMsg struct {
 	// Both are additive + omitempty and therefore require no version bump.
 	Routes []RouteRef `json:"routes,omitempty"`
 	Output *RouteRef  `json:"output,omitempty"`
+
+	// ChannelCaps has the capabilities of each channel in Routes, by its name.
+	// Capabilities above are the output route's alone.
+	ChannelCaps map[string]*c3types.Capabilities `json:"channel_caps,omitempty"`
 }
 
 // SetOutputRouteReq selects which currently held route receives unqualified

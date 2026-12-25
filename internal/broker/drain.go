@@ -557,8 +557,10 @@ func drainBanner(srcName string, in *c3types.Inbound) string {
 	if !in.Timestamp.IsZero() {
 		when = in.Timestamp.Format("Jan 2 15:04")
 	}
-	return fmt.Sprintf("↩︎ from «%s» · %s · %s\n", srcName, sender, when)
+	return fmt.Sprintf(drainBannerOpening+"%s» · %s · %s\n", srcName, sender, when)
 }
+
+const drainBannerOpening = "↩︎ from «"
 
 // drainPreviewMax caps the reply's first-message preview (rune-safe).
 const drainPreviewMax = 64

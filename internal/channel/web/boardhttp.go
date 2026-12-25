@@ -1212,6 +1212,7 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 		},
 		line: func(inbound *c3types.Inbound) {
 			inbound.Text = boardLine(name, act, inbound.MessageID)
+			inbound.FromPage = act.FromPage
 			if !act.FromPage {
 				_ = c.board.withBoard(number, func(board *boardState) error {
 					var note string

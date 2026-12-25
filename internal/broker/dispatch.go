@@ -39,6 +39,8 @@ func dispatchTool(ch channel.Channel, key RouteKey, tool string, args map[string
 	switch tool {
 	case "reply":
 		return dispatchReply(ch, key, args)
+	case "notice":
+		return dispatchNotice(ch, key, args)
 	case "react":
 		return dispatchReact(ch, key, args)
 	case "edit_message":
@@ -94,6 +96,17 @@ func dispatchReply(ch channel.Channel, key RouteKey, args map[string]any) (map[s
 	logAlterations(key, out.ChatID, alts)
 
 	return sendParts(ch, key, parts, notes)
+}
+
+// dispatchNotice sends a line of C3's own to a board, where it shows in the
+// frame and isn't kept. What makes it a notice is the tool's name, which C3's
+// adapter for T3 uses and offers to no agent, and never an argument.
+func dispatchNotice(ch channel.Channel, key RouteKey, args map[string]any) (map[string]any, error) {
+	if _, err := ch.SendReply(c3types.ReplyArgs{Channel: key.Channel, ChatID: key.ChatID, TopicID: routeTopicID(key),
+		Text: argString(args, "text", ""), Notice: c3types.NoticeWarning}); err != nil {
+		return nil, fmt.Errorf("send failed: %w", err)
+	}
+	return mcpText("sent"), nil
 }
 
 // logAlterations writes the durable outbound-alteration log line for each

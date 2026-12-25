@@ -93,8 +93,9 @@ same code, and the rest in a round of its own at the end:
   `blocks=0` means no audio from the browser, `zero` equal to `frames` silence from the mic.
 - Read marks are kept per browser, not per viewer. A press inside a sheet's 500 ms settle time is dropped silently.
 - Boards that a restart keeps in the record without claiming them drop out at the next record write
-  (`internal/broker/handler.go`, the quiet path). A skipped board output still names that board in the answer, and an
-  attach made before the session's id arrives leaves the boards out of the record.
+  (`internal/broker/handler.go`, the quiet path). While the web channel is off, only an attach drops them. A skipped
+  board output still names that board in the answer, and an attach made before the session's id arrives leaves the
+  boards out of the record.
 - A sheet that the page opens moves the focus to its title, so Tab, Tab, Enter meant for the page can pick a quick
   answer. Leaving the focus in the frame stops Escape from reaching the shell.
 - A busy page can hold a keyboard click past the settle time. The "agent is typing" row moves the buttons by 22 px, at a

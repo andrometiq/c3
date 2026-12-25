@@ -69,8 +69,13 @@ func boardOwnerOf(stub *Stub) channel.BoardOwner {
 }
 
 // isBoardOwner: CLI, stable session id and cwd all equal; an empty CLI or id never matches.
+// A thread is itself in any folder: its adapter may have forgotten the one it began with.
 func isBoardOwner(owner channel.BoardOwner, stub *Stub) bool {
-	return owner.CLI != "" && owner.SessionID != "" && owner == boardOwnerOf(stub)
+	caller := boardOwnerOf(stub)
+	if stub.Thread != "" {
+		caller.CWD = owner.CWD
+	}
+	return owner.CLI != "" && owner.SessionID != "" && owner == caller
 }
 
 // boardClaimRefusal says why stub may not hold an existing board, or "". A
@@ -416,15 +421,22 @@ func resolveBoardMirrorPhotoPath(ch channel.Channel, fileID string) (string, err
 	return ch.DownloadAttachment(fileID)
 }
 
-// isBoardFromPageInbound is a defense-in-depth check on inbound text for acts
-// stamped by boardhttp as page-script authored (in addition to intake.Source.FromPage).
+// isBoardFromPageInbound reports an act that the page's script sent. Beside the
+// field it goes by C3's mark in the text, for a line queued before there was one;
+// a drain may have moved that line to another chat, under a banner.
 func isBoardFromPageInbound(in *c3types.Inbound) bool {
 	if in == nil {
 		return false
 	}
+	if in.FromPage {
+		return true
+	}
+	if in.Channel != channel.BoardChannelName && in.DrainedFrom == "" {
+		return false
+	}
 	for _, rawLine := range strings.Split(in.Text, "\n") {
 		line := strings.TrimSpace(rawLine)
-		if line == "" {
+		if line == "" || in.DrainedFrom != "" && strings.HasPrefix(line, drainBannerOpening) {
 			continue
 		}
 		if strings.HasPrefix(line, "[board ") {

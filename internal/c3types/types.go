@@ -125,6 +125,10 @@ type Inbound struct {
 	// JSONL line without the key unmarshals to false, the correct reading.
 	Edited bool `json:"Edited,omitempty"`
 
+	// FromPage marks a board act that the page's script sent: never the owner's
+	// own word, though it carries his id. omitempty as with Edited.
+	FromPage bool `json:"FromPage,omitempty"`
+
 	// editedAt and editID are for the gate only, so not part of the record.
 	editedAt time.Time
 	editID   int64

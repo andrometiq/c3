@@ -185,7 +185,8 @@ The broker rejects only *malformed JSON*. It does not reject an incomplete ident
 *Provisional.* An adapter that serves several host sessions from one process opens one connection for each and names the session in `hello.thread` (the host's own stable id for it). Two threads of one process are two sessions: a topic, a permission card and an `ask` belong to one of them, and taking a topic from a sibling asks before stealing, as from any other session. An empty `thread` never equals a named one. A `thread` over 200 bytes is refused: the answer to such a hello is `error`.
 
 - Offer the capability `threads:1` and check that `hello_ack.accepted_capabilities` echoes it. A broker that does not echo it ignores the field and takes all your connections for **one** session, so stop there.
-- `recover_session` accepts only the connection's own thread as `stable_session_id`; any other id is answered with `err`. The records of threads are kept apart from those of connections that name none.
+- The thread is the connection's stable session id from the hello on. `recover_session` accepts only the connection's own thread as `stable_session_id`; any other id is answered with `err`. The records of threads are kept apart from those of connections that name none.
+- Offer `routes:1` as well if a thread holds more than one chat. A broker that echoes it tells a thread of every chat it loses, by a `system` event titled "Output route changed", "Route taken" or "Board closed" (other sessions hear only of their output route and their boards). Answer each with `recover_session`: its result names the whole set.
 - Keep one `cwd` for each thread as long as your process lives. It is part of the identity: with another one the thread is refused its own topic and can't settle its own cards.
 - When a thread ends, send `release` before you close its connection. Your process lives on, so without it the topic stays taken and the thread's waiting cards stay open.
 - A pid or a folder cannot say which thread is meant, so "you are here" (`list_sessions`) and `ping_this_session` never pick a connection that names a thread.
@@ -323,6 +324,7 @@ The `inbound` object's fields (PascalCase, exactly as written):
 - `V`? — record-format version. **Absent or 0 means version 1.** Direct marshaling and legacy queue rewrites preserve an absent key; a **new** durable queue append stamps `V:1` on a copy of the record. That stamp is additive and old-reader-compatible, but it means a newly appended record is not promised to remain byte-identical to its unstamped input. **Readers MUST NOT reject a higher value** — a newer writer sharing a socket or queue directory with an older reader is a normal partially-updated install, and hard-failing turns cosmetic skew into lost messages. Best-effort decode.
 - `ConvKind`? — `"dm"` or `"group"` as stated by the channel. Empty means the channel didn't say.
 - `Edited`? — set **only by the channel** when this is a new version of an already-delivered message. An edit reuses `MessageID`, has `Edited: true`, and carries new `Text`; it is not a duplicate. Never deduplicate inbound records on `MessageID`: the broker preserves occurrences for one id in FIFO order so the original and its correction can both be delivered.
+- `FromPage`? — `true` on a board act that the page's script sent. It is not the owner's word, though `Sender` is the owner.
 - `MediaGroupID`? — the channel's album/media-group id. It is captured and persisted for future album-aware consumers but is not rendered today.
 - `ForwardOrigin`? — flattened forward provenance as `{Kind,Name?}`. `Kind` is `user`, `hidden_user`, `chat`, or `channel`; `Name` is the best available display name.
 - `Merged`? — ordered delivery structure for a debounced push, as `[{MessageID,Sender,Text?,ForwardOrigin?},…]`. It is presentation-only and is **never persisted**; durable `fetch_queue` rows remain discrete messages.
@@ -438,11 +440,13 @@ Semantics that are not obvious:
 
 The broker takes one of these branches, silently:
 
-- **Stub already attached** → it records the current route under the stable id for a future resume. No re-claim; `recovered` stays `false`.
+- **Stub already attached** → it records the current routes under the stable id for a future resume. No re-claim; `recovered` stays `false`.
 - **Explicit detach/tombstone, auto-attach disabled, expired or missing record, invalid route, or route held by another live session** → no claim and `recovered:false`.
 - **Eligible remembered route is free (or already belongs to this logical session)** → claim it and return `recovered:true`.
 
 An empty `err` with `recovered:false` is therefore an ordinary non-recovery outcome, not a transport failure.
+
+Whatever branch it was, `routes` and `output` name all that the session holds now (nothing held: both absent), and `channel_caps` has the capabilities of each channel among them by its name. `attached` carries the same three; its `capabilities` are the output route's alone. A broker without `routes:1` leaves `routes` out unless it claimed something.
 
 `err` is set only on a malformed request, an empty id, or, on a connection that names a thread, an id that is not that thread. `queued_summary` rows have the same `{message_id, sender?, kind?, unix?, preview?}` shape as `attached`.
 

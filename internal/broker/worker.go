@@ -1277,6 +1277,7 @@ func mergeBatch(batch []*c3types.Inbound) *c3types.Inbound {
 	}
 	var texts []string
 	for _, in := range batch {
+		out.FromPage = out.FromPage || isBoardFromPageInbound(in)
 		out.Merged = append(out.Merged, c3types.MergedSource{
 			MessageID:     in.MessageID,
 			Sender:        in.Sender,
@@ -1885,7 +1886,7 @@ func oversizeNotice(in c3types.Inbound, encoded int, retainedAt string, movedAsi
 	return c3types.Inbound{
 		Channel: in.Channel, ChatID: in.ChatID, TopicID: in.TopicID,
 		MessageID: in.MessageID, Sender: in.Sender, Timestamp: in.Timestamp,
-		ConvKind: in.ConvKind, V: in.V,
+		ConvKind: in.ConvKind, V: in.V, FromPage: isBoardFromPageInbound(&in),
 		Text: fmt.Sprintf(oversizeNoticeText, encoded, ipc.MaxFrameSize, where, att),
 	}
 }
@@ -2651,7 +2652,7 @@ func voiceRevisionInbound(source c3types.Inbound, messageID int64, segment strin
 		Channel: source.Channel, ChatID: source.ChatID, TopicID: source.TopicID,
 		MessageID: messageID, Sender: source.Sender, ReplyTo: replyTo,
 		Text:      text,
-		Timestamp: time.Now(), ConvKind: source.ConvKind,
+		Timestamp: time.Now(), ConvKind: source.ConvKind, FromPage: isBoardFromPageInbound(&source),
 		Attachments: append([]c3types.Attachment(nil), source.Attachments...),
 	}
 }

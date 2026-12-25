@@ -177,10 +177,10 @@ func (id sessionIdentity) matches(other sessionIdentity) bool {
 // sessionFamily is the namespace a stub's stable session id lives in: its
 // recovery record, its boards, and the hooks that name a session by id. The ids
 // of threads have their own, so a connection that named no thread never reaches
-// the topic of one. Empty, which has no records, for a CLI with a "#".
+// the topic of one. Empty, which has no records, for no CLI and for one with a "#".
 func (s *Stub) sessionFamily() string {
 	switch {
-	case strings.Contains(s.CLI, "#"):
+	case s.CLI == "", strings.Contains(s.CLI, "#"):
 		return ""
 	case s.Thread == "":
 		return s.CLI

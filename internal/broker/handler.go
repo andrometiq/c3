@@ -186,6 +186,9 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			hello.CLI, hello.PID, hello.CWD, stub.ConnID)
 	}
 	stub.SetPeerProtocolVersion(ipc.PeerProtocolVersion(hello.ProtocolVersion))
+	if hello.Thread != "" { // no other id is accepted for it, and a board that it makes needs the owner's at once
+		stub.SetStableSessionID(hello.Thread)
+	}
 
 	render := stub.RenderRoute()
 	log.Printf("hello: cli=%s pid=%d conn=%d %s", hello.CLI, hello.PID, stub.ConnID, render.Text())
@@ -602,11 +605,10 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		if len(unheldBoards) > 0 {
 			if b.Mappings().AutoAttachOnResumeEnabled() {
 				b.reclaimRecordedBoards(stub, recorded, unheldBoards)
-				// Not a recovery (no welcome, no notice), but the adapter's
-				// held-set snapshot should list the boards claimed for it.
-				resp.Routes, resp.Output = b.routeSetRefs(stub)
 			}
 			b.recordCurrentRoutesKeepingBoards(stub, recorded)
+		} else if sa, ok := b.recordWhileBoardsAreOff(stub); ok {
+			b.recordCurrentRoutesKeepingBoards(stub, sa)
 		} else {
 			b.recordCurrentRoutesForStable(stub)
 		}
@@ -672,7 +674,6 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 				resp.Name = b.nonTopicRouteName(key)
 			}
 		}
-		resp.Routes, resp.Output = b.routeSetRefs(stub)
 		// Guaranteed-visible confirmation: post a one-shot Telegram note to the
 		// recovered topic. The adapter's CLI notice can be dropped by Claude Code
 		// when it fires in the resume idle gap (2026-06-24), so the Telegram
@@ -683,6 +684,10 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 			go b.sendRecoverWelcome(stub, key, resp.Name, cnt)
 		}
 	}
+	// The full set in every case, also when nothing was recovered: the adapter
+	// takes it for what the session holds.
+	resp.Routes, resp.Output = b.routeSetRefs(stub)
+	resp.ChannelCaps = b.channelCaps(resp.Routes)
 	_ = conn.WriteJSON(resp)
 }
 

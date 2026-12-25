@@ -1081,6 +1081,11 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 			if removed {
 				b.enqueueOutputRoleChange(evicted, &key, newOutput)
 			}
+			if !isSameSession(evicted, stub) {
+				b.forgetTakenRoute(evicted, key, newOutput)
+			}
+			// Only after the record forgot it: a thread answers this by asking for
+			// what it holds, which could take the route back.
 			if wasOutput {
 				message := fmt.Sprintf("output route %s was taken by %s (pid %d); ", b.routeLabel(key), stub.CLI, stub.PID)
 				if newOutput == nil {
@@ -1095,9 +1100,13 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 					Message: message,
 				}
 				go b.sendSystemEventTo(evicted, event)
-			}
-			if !isSameSession(evicted, stub) {
-				b.forgetTakenRoute(evicted, key, newOutput)
+			} else if removed && evicted.Thread != "" { // a thread keeps something for each of its chats
+				go b.sendSystemEventTo(evicted, &c3types.SystemEvent{
+					Source:  key.Channel,
+					Level:   "warn",
+					Title:   "Route taken",
+					Message: fmt.Sprintf("route %s was taken by %s (pid %d)", b.routeLabel(key), stub.CLI, stub.PID),
+				})
 			}
 		}
 	}
@@ -1686,7 +1695,7 @@ func (b *Broker) recordCurrentRoutesForStable(stub *Stub) {
 }
 
 // recordCurrentRoutesKeepingBoards is recordCurrentRoutesForStable for a stub
-// whose replayed set lacks some of the boards in sa, its own record: those
+// whose set lacks some of the boards in sa, its own record: those
 // boards stay in the record, and so does the recorded output when it is one of
 // them, so a later resume still restores them.
 func (b *Broker) recordCurrentRoutesKeepingBoards(stub *Stub, sa mappings.SessionAttachment) {
@@ -1715,6 +1724,17 @@ func (b *Broker) recordCurrentRoutesKeepingBoards(stub *Stub, sa mappings.Sessio
 		mf.UpsertSessionAttachment(stub.sessionFamily(), sid, attachment)
 	})
 	_ = b.SaveMappings()
+}
+
+// recordWhileBoardsAreOff is the stub's own record while the web channel, and
+// so every board, is off: boards that it names and the stub doesn't hold are
+// out of reach, not given up.
+func (b *Broker) recordWhileBoardsAreOff(stub *Stub) (mappings.SessionAttachment, bool) {
+	if _, err := b.boardKeeper(); err == nil {
+		return mappings.SessionAttachment{}, false
+	}
+	sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), stub.StableSessionIDValue())
+	return sa, ok && sa.Recoverable(time.Now(), SessionAttachmentTTL)
 }
 
 // nonTopicRouteName names a route without a topic: web, board:<name> or dm.

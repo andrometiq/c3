@@ -122,6 +122,8 @@ func (b *Broker) forGuests(key RouteKey, tool string, args map[string]any) (to R
 			log.Printf("notice for guest chat %s not sent, no owner to tell (master_user_id)", routeKeyStr(key))
 		}
 		return owner, "reply", map[string]any{"text": "About " + b.guestChatName(key) + ":\n" + argString(args, "text", "")}, !isKnown
+	case tool == "notice" && isBoardRoute(key): // a reply would stay in the board's log
+		return key, tool, args, false
 	case tool == "notice":
 		return key, "reply", args, false
 	case tool == "reply" && isShared && isGuests:
