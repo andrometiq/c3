@@ -18,7 +18,7 @@ const claudeSession = `{"type":"ai-title","aiTitle":"Fix the invoices"}
 {"type":"assistant","timestamp":"T1","effort":"high","message":{"model":"claude-x","stop_reason":"tool_use","usage":{"input_tokens":2,"cache_read_input_tokens":130000,"cache_creation_input_tokens":7098,"cache_creation":{"ephemeral_1h_input_tokens":7098}},"content":[{"type":"tool_use","id":"u1","name":"Bash","input":{"command":"TOKEN=x go test","description":"Run the tests"}},{"type":"tool_use","id":"u2","name":"Agent","input":{"description":"Explore the docs"}},{"type":"tool_use","id":"u3","name":"Agent","input":{"description":"Wait for me"}}]}}
 {"type":"assistant","isSidechain":true,"timestamp":"T1","message":{"model":"other","usage":{"input_tokens":9}}}
 {"type":"user","timestamp":"T2","message":{"content":[{"type":"tool_result","tool_use_id":"u1"}]},"toolUseResult":{"backgroundTaskId":"b1"}}
-{"type":"user","timestamp":"T2","message":{"content":[{"type":"tool_result","tool_use_id":"u2"}]},"toolUseResult":{"status":"async_launched","agentId":"a1","description":"Explore the docs"}}
+{"type":"user","timestamp":"T2","message":{"content":[{"type":"tool_result","tool_use_id":"u2"}]},"toolUseResult":{"status":"async_launched","agentId":"a1","description":"Explore the docs","resolvedModel":"claude-y"}}
 `
 
 func claudeRecord(t *testing.T, more string) string {
@@ -42,30 +42,33 @@ func TestClaudeCodesRecord(t *testing.T) {
 		started time.Time
 		want    string
 	}{
-		"at work":                 {"", started, "working 50m; Explore the docs, Run the tests, Wait for me; true"},
-		"one ended":               {fmt.Sprintf(notice, "b1", "<status>completed</status>"), started, "working 50m; Explore the docs, Wait for me; true"},
-		"news of one":             {fmt.Sprintf(notice, "b1", "<event>a line</event>"), started, "working 50m; Explore the docs, Run the tests, Wait for me; true"},
-		"one was stopped":         {`{"type":"user","timestamp":"T3","message":{"content":[]},"toolUseResult":{"message":"Successfully stopped task: b1 (go test)"}}` + "\n", started, "working 50m; Explore the docs, Wait for me; true"},
-		"one ended and went on":   {fmt.Sprintf(notice, "a1", "<status>completed</status>") + `{"type":"user","timestamp":"T4","message":{"content":[]},"toolUseResult":{"resumedAgentId":"a1"}}` + "\n", started, "working 50m; Explore the docs, Run the tests, Wait for me; true"},
-		"the turn ended":          {`{"type":"system","subtype":"turn_duration","timestamp":"T4"}` + "\n", started, "idle 10m; Explore the docs, Run the tests; true"},
-		"a line being written":    {`{"type":"assistant","timest`, started, "working 50m; Explore the docs, Run the tests, Wait for me; true"},
+		"at work":     {"", started, "working 50m; Explore the docs claude-y, Run the tests (script), Wait for me; true"},
+		"one ended":   {fmt.Sprintf(notice, "b1", "<status>completed</status>"), started, "working 50m; Explore the docs claude-y, Wait for me; true"},
+		"news of one": {fmt.Sprintf(notice, "b1", "<event>a line</event>"), started, "working 50m; Explore the docs claude-y, Run the tests (script), Wait for me; true"},
+		"one from before what was read": {`{"type":"attachment","timestamp":"T3","attachment":{"type":"task_status","taskId":"b0","taskType":"local_bash","description":"Watch the log","status":"running"}}` + "\n" +
+			`{"type":"attachment","timestamp":"T3","attachment":{"type":"task_status","taskId":"a0","taskType":"local_agent","description":"Read it all","status":"running"}}` + "\n", started,
+			"working 50m; Explore the docs claude-y, Read it all, Run the tests (script), Wait for me, Watch the log (script); true"},
+		"one was stopped":         {`{"type":"user","timestamp":"T3","message":{"content":[]},"toolUseResult":{"message":"Successfully stopped task: b1 (go test)"}}` + "\n", started, "working 50m; Explore the docs claude-y, Wait for me; true"},
+		"one ended and went on":   {fmt.Sprintf(notice, "a1", "<status>completed</status>") + `{"type":"user","timestamp":"T4","message":{"content":[]},"toolUseResult":{"resumedAgentId":"a1"}}` + "\n", started, "working 50m; Explore the docs claude-y, Run the tests (script), Wait for me; true"},
+		"the turn ended":          {`{"type":"system","subtype":"turn_duration","timestamp":"T4"}` + "\n", started, "idle 10m; Explore the docs claude-y, Run the tests (script); true"},
+		"a line being written":    {`{"type":"assistant","timest`, started, "working 50m; Explore the docs claude-y, Run the tests (script), Wait for me; true"},
 		"started again since":     {"", ago(5 * time.Minute), "idle; ; true"},
 		"the start is not known":  {"", time.Time{}, "; ; false"},
 		"idle, the start unknown": {`{"type":"system","subtype":"turn_duration","timestamp":"T4"}` + "\n", time.Time{}, "idle 10m; ; false"},
 		"compacted while idle": {`{"type":"system","subtype":"turn_duration","timestamp":"T3"}` + "\n" + `{"type":"user","timestamp":"T4","isCompactSummary":true,"message":{"content":"This session is being continued"}}` + "\n" +
-			`{"type":"user","timestamp":"T4","message":{"content":"<command-name>/compact</command-name>"}}` + "\n", started, "idle 20m; Explore the docs, Run the tests; true"},
+			`{"type":"user","timestamp":"T4","message":{"content":"<command-name>/compact</command-name>"}}` + "\n", started, "idle 20m; Explore the docs claude-y, Run the tests (script); true"},
 		"compacted while idle, before 2.1.325": {`{"type":"system","subtype":"turn_duration","timestamp":"T3"}` + "\n" + `{"type":"user","timestamp":"T4","message":{"content":"/compact keep the plan"}}` + "\n" +
-			`{"type":"user","timestamp":"T4","isCompactSummary":true,"message":{"content":"This session is being continued"}}` + "\n", started, "idle 20m; Explore the docs, Run the tests; true"},
-		"compacted in a turn":      {`{"type":"user","timestamp":"T4","isCompactSummary":true,"message":{"content":"This session is being continued"}}` + "\n", started, "working 50m; Explore the docs, Run the tests, Wait for me; true"},
-		"a command at the desk":    {`{"type":"system","subtype":"turn_duration","timestamp":"T3"}` + "\n" + `{"type":"user","timestamp":"T4","message":{"content":"<command-name>/model</command-name>"}}` + "\n", started, "idle 20m; Explore the docs, Run the tests; true"},
-		"interrupted at the desk":  {`{"type":"user","timestamp":"T4","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}` + "\n", started, "idle 10m; Explore the docs, Run the tests; true"},
-		"other types than we know": {`{"type":"assistant","timestamp":7,"message":"x","effort":{}}` + "\n", started, "working 50m; Explore the docs, Run the tests, Wait for me; true"},
+			`{"type":"user","timestamp":"T4","isCompactSummary":true,"message":{"content":"This session is being continued"}}` + "\n", started, "idle 20m; Explore the docs claude-y, Run the tests (script); true"},
+		"compacted in a turn":      {`{"type":"user","timestamp":"T4","isCompactSummary":true,"message":{"content":"This session is being continued"}}` + "\n", started, "working 50m; Explore the docs claude-y, Run the tests (script), Wait for me; true"},
+		"a command at the desk":    {`{"type":"system","subtype":"turn_duration","timestamp":"T3"}` + "\n" + `{"type":"user","timestamp":"T4","message":{"content":"<command-name>/model</command-name>"}}` + "\n", started, "idle 20m; Explore the docs claude-y, Run the tests (script); true"},
+		"interrupted at the desk":  {`{"type":"user","timestamp":"T4","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}` + "\n", started, "idle 10m; Explore the docs claude-y, Run the tests (script); true"},
+		"other types than we know": {`{"type":"assistant","timestamp":7,"message":"x","effort":{}}` + "\n", started, "working 50m; Explore the docs claude-y, Run the tests (script), Wait for me; true"},
 	} {
 		records, isWhole := lastRecords(claudeRecord(t, test.more))
 		reading := readClaude(records, isWhole, test.started).asOf(test.started)
 		var titles []string
 		for _, work := range reading.Work {
-			titles = append(titles, work.Title)
+			titles = append(titles, strings.TrimSpace(work.Title+" "+work.Model+map[bool]string{true: "(script)"}[work.IsCommand]))
 		}
 		state := reading.State
 		if !reading.Since.IsZero() {

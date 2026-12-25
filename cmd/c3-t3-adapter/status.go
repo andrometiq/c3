@@ -44,14 +44,14 @@ type statusPullRequest struct {
 type statusRun struct{ Status, RequestedAt, StartedAt, CompletedAt string }
 
 type statusSubagent struct {
-	ID, Origin, ChildThreadID, Title, Model, Status, StartedAt string
-	Parked                                                     bool
-	NativeTaskRef                                              struct{ NativeID string }
+	ID, Origin, Driver, ChildThreadID, Title, Model, ExecutedModel, Status, StartedAt string
+	Parked                                                                            bool
+	NativeTaskRef                                                                     struct{ NativeID string }
 }
 
 type statusTask struct {
-	TaskID, NativeItemID, ItemID, ChildThreadID, Description, Command string
-	NeedsUserAction                                                   bool
+	TaskID, Kind, NativeItemID, ItemID, ChildThreadID, Description, Command string
+	NeedsUserAction                                                         bool
 }
 
 type statusTokens struct {
@@ -317,7 +317,7 @@ func workOf(subagents []statusSubagent, tasks []statusTask) (work []ipc.AgentWor
 		if !isWaiting && !slices.Contains([]string{"pending", "running", "waiting"}, one.Status) {
 			continue
 		}
-		entry := ipc.AgentWork{Title: cmp.Or(one.Title, "a subagent"), Model: one.Model, Since: at(one.StartedAt), InT3: one.Origin == "app_owned"}
+		entry := ipc.AgentWork{Title: cmp.Or(one.Title, "a subagent"), Agent: cmp.Or(agentNames[one.Driver], one.Driver), Model: cmp.Or(one.ExecutedModel, one.Model), Since: at(one.StartedAt), InT3: one.Origin == "app_owned"}
 		ids := []string{one.ID, one.NativeTaskRef.NativeID, one.ChildThreadID}
 		tasks = slices.DeleteFunc(slices.Clone(tasks), func(task statusTask) bool {
 			isSame := slices.ContainsFunc([]string{task.TaskID, task.NativeItemID, task.ItemID, task.ChildThreadID}, func(id string) bool { return id != "" && slices.Contains(ids, id) })
@@ -330,7 +330,7 @@ func workOf(subagents []statusSubagent, tasks []statusTask) (work []ipc.AgentWor
 		if task.TaskID != "" && slices.ContainsFunc(tasks[:i], func(earlier statusTask) bool { return earlier.TaskID == task.TaskID }) {
 			continue
 		}
-		work = append(work, ipc.AgentWork{Title: cmp.Or(task.Description, ipc.ProgramOf(task.Command), "a background task"), NeedsUser: task.NeedsUserAction})
+		work = append(work, ipc.AgentWork{Title: cmp.Or(task.Description, ipc.ProgramOf(task.Command), "a background task"), IsCommand: task.Kind == "command" || task.Kind == "monitor", NeedsUser: task.NeedsUserAction})
 	}
 	return work
 }

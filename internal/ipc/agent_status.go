@@ -47,7 +47,9 @@ type UsageLimit struct {
 // AgentWork is a subagent or a command that runs beside the conversation.
 type AgentWork struct {
 	Title     string    `json:"title"`
+	Agent     string    `json:"agent,omitempty"` // empty: the conversation's own
 	Model     string    `json:"model,omitempty"`
+	IsCommand bool      `json:"is_command,omitempty"` // a script, no agent
 	Since     time.Time `json:"since,omitzero"`
 	InT3      bool      `json:"in_t3,omitempty"` // T3 runs it, not the agent
 	NeedsUser bool      `json:"needs_user,omitempty"`

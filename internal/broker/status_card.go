@@ -47,6 +47,7 @@ type statusCard struct {
 	Git     machine.Git
 	Machine machine.State
 	C3      string
+	C3Build string
 	C3Since time.Time
 }
 
@@ -59,7 +60,7 @@ func (b *Broker) statusCardFor(key RouteKey) statusCard {
 	ctx, cancel := context.WithTimeout(context.Background(), statusWithin)
 	defer cancel()
 	computer := started("broker.status.machine", machine.Read)
-	card, folder := statusCard{C3: joined(version.Current(), "build "+buildidentity.Current()), C3Since: brokerSince}, ""
+	card, folder := statusCard{C3: version.Current(), C3Build: buildidentity.Current(), C3Since: brokerSince}, ""
 	if !key.HasTopic {
 		card.Line = b.statusGlobal()
 	} else {
@@ -247,73 +248,108 @@ func drawNotes(card statusCard) string {
 
 // gauge is how full something is.
 type gauge struct {
-	Name           string
-	Percent        float64
-	Detail         string
-	WarnAt, FullAt float64
-	IsComputers    bool
+	Name    string
+	Percent float64
+	Beside  string // in brackets next to its bar
 }
 
 func (card statusCard) gauges() (all []gauge) {
 	if agent := card.Agent; agent != nil {
 		if agent.ContextUsed > 0 && agent.ContextSize >= agent.ContextUsed {
 			all = append(all, gauge{Name: "Context", Percent: 100 * float64(agent.ContextUsed) / float64(agent.ContextSize),
-				Detail: tokenCount(agent.ContextUsed) + " of " + tokenCount(agent.ContextSize), WarnAt: 70, FullAt: 90})
+				Beside: tokenCount(agent.ContextUsed) + "/" + tokenCount(agent.ContextSize)})
 		}
 		for _, limit := range agent.Limits {
-			resets := ""
-			if !limit.ResetsAt.IsZero() {
-				resets = "resets " + limit.ResetsAt.Local().Format("Mon 15:04")
-			}
-			name := inText(limit.Label)
+			one := gauge{Name: limit.Label, Percent: limit.Percent}
 			if time.Since(agent.LimitsAt) > 15*time.Minute && !agent.LimitsAt.IsZero() {
-				name += " (" + statusAge(agent.LimitsAt) + " ago)"
+				one.Beside = statusAge(agent.LimitsAt) + " ago"
 			}
-			all = append(all, gauge{Name: name, Percent: limit.Percent, Detail: resets, WarnAt: 70, FullAt: 90})
+			all = append(all, one)
 		}
 	}
 	computer := card.Machine
 	for i, disk := range computer.Disks {
 		name := "Disk"
 		if i > 0 {
-			name = "Disk " + inCode(disk.Path)
+			name += " " + disk.Path
 		}
-		all = append(all, gauge{Name: name, Percent: disk.UsedPercent, Detail: gigabytes(disk.Free) + " GB left", WarnAt: 90, FullAt: 90, IsComputers: true})
+		all = append(all, gauge{Name: name, Percent: disk.UsedPercent, Beside: gigabytes(disk.Free) + " GB free"})
 	}
 	if computer.MemoryTotal > 0 {
 		all = append(all, gauge{Name: "Memory", Percent: 100 * float64(computer.MemoryUsed) / float64(computer.MemoryTotal),
-			Detail: gigabytes(computer.MemoryUsed) + " of " + gigabytes(computer.MemoryTotal) + " GB", WarnAt: 90, FullAt: 90, IsComputers: true})
+			Beside: gigabytes(computer.MemoryTotal-computer.MemoryUsed) + " GB free"})
 	}
 	if computer.IsCPUKnown {
-		all = append(all, gauge{Name: "CPU", Percent: computer.CPU, WarnAt: 90, FullAt: 90, IsComputers: true})
+		var load []string
+		for _, one := range computer.Load {
+			load = append(load, shortLoad(one))
+		}
+		all = append(all, gauge{Name: "CPU", Percent: computer.CPU, Beside: strings.Join(load, " ")})
 	}
 	return all
 }
 
-// drawGauges puts what fills up first, each on a line of its own, and the rest on one line for the agent and one for
-// the computer.
+func shortLoad(load float64) string {
+	if load < 9.95 {
+		return fmt.Sprintf("%.1f", load)
+	}
+	return fmt.Sprintf("%.0f", load)
+}
+
+// drawGauges draws a bar for each. A line fits a phone; "!" marks what is nearly full.
 func drawGauges(all []gauge) string {
-	var full, warned, agents, computers []string
-	for _, one := range all {
-		text := fmt.Sprintf("%s %.0f%%", one.Name, one.Percent)
-		switch {
-		case one.Percent >= one.FullAt:
-			full = append(full, "🔴 "+joined("**"+text+"**", one.Detail))
-		case one.Percent >= one.WarnAt:
-			warned = append(warned, "🟡 "+joined("**"+text+"**", one.Detail))
-		case one.IsComputers:
-			computers = append(computers, text)
-		default:
-			agents = append(agents, text)
+	const cells, longestName = 8, 12
+	names, width := make([]string, len(all)), 0
+	for i, one := range all {
+		name := []rune(unlikeIn.Replace(one.Name))
+		if len(name) > longestName {
+			name = append([]rune{'…'}, name[len(name)-longestName+1:]...) // the ends tell them apart
 		}
+		names[i], width = string(name), max(width, len(name))
 	}
-	lines := append(full, warned...)
-	for _, fine := range [][]string{agents, computers} {
-		if len(fine) > 0 {
-			lines = append(lines, "🟢 "+joined(fine...))
+	var lines []string
+	for i, one := range all {
+		percent := max(math.Round(one.Percent), 0)
+		filled := min(max(int(math.Round(one.Percent/100*cells)), 0), cells)
+		mark := " "
+		if percent >= 90 {
+			mark = "!"
 		}
+		line := fmt.Sprintf("%-*s %s%s %3.0f%%%s ", width, names[i], strings.Repeat("█", filled), strings.Repeat("░", cells-filled), percent, mark)
+		if one.Beside != "" {
+			line += "(" + one.Beside + ")"
+		}
+		lines = append(lines, strings.TrimRight(line, " "))
 	}
-	return strings.Join(lines, "  \n") // two spaces, or a rich message makes one line of them
+	if lines == nil {
+		return ""
+	}
+	return "```\n" + strings.Join(lines, "\n") + "\n```"
+}
+
+// runner says who does a piece of work: a script, or an agent with its model.
+func runner(work ipc.AgentWork, main string) string {
+	if work.IsCommand {
+		return "script"
+	}
+	agent := inText(cmp.Or(work.Agent, main))
+	if work.InT3 {
+		agent += " in T3"
+	}
+	if work.Model != "" {
+		agent += ", " + modelName(work.Model)
+	}
+	return agent
+}
+
+var claudeModel = regexp.MustCompile(`^claude-([a-z])([a-z]+)-(\d+)-(\d{1,2})(?:-\d{8})?$`)
+
+// modelName renders "claude-opus-5-6" as "Opus 5.6".
+func modelName(id string) string {
+	if part := claudeModel.FindStringSubmatch(id); part != nil {
+		return strings.ToUpper(part[1]) + part[2] + " " + part[3] + "." + part[4]
+	}
+	return inText(id)
 }
 
 func drawRunning(card statusCard, canFold bool) string {
@@ -327,11 +363,7 @@ func drawRunning(card statusCard, canFold bool) string {
 			if one.InT3 != inT3 {
 				continue
 			}
-			where := ""
-			if inT3 {
-				where = "T3"
-			}
-			line := joined(where, inText(one.Title), inText(one.Model), statusAge(one.Since))
+			line := joined("**"+inText(one.Title)+"**", runner(one, card.Agent.Agent), statusAge(one.Since))
 			if one.NeedsUser {
 				asking = append(asking, "🔔 **Needs you** · "+line)
 			} else {
@@ -352,91 +384,86 @@ func drawRunning(card statusCard, canFold bool) string {
 	return strings.TrimSpace(strings.Join(asking, "  \n") + "\n\n" + list)
 }
 
-// drawMore is the rest, for whoever opens it. It is a table, and that is also what makes the channel send the card as a
-// rich message, the only kind that folds (capability.FitsRich).
+// drawMore is the rest, for whoever opens it, in groups. The versions stand on the line that opens it.
 func drawMore(card statusCard, canFold bool) string {
-	var rows [][2]string
-	add := func(name string, values ...string) {
-		if value := joined(values...); value != "" {
-			rows = append(rows, [2]string{name, value})
+	var groups []string
+	group := func(name string, lines ...string) {
+		if lines = slices.DeleteFunc(lines, func(line string) bool { return line == "" }); len(lines) > 0 {
+			groups = append(groups, "**"+name+"**\n- "+strings.Join(lines, "\n- "))
 		}
 	}
-	since := func(prefix string, when time.Time) string {
-		if when.IsZero() {
+	after := func(before, value string) string {
+		if value == "" {
 			return ""
 		}
-		return prefix + statusClock(when)
+		return before + value
 	}
+	versions := after("C3 ", inText(card.C3))
 	if agent := card.Agent; agent != nil {
-		through := " without T3"
+		versions = joined(versions, after("T3 ", inText(agent.T3Version)))
+		if agent.Version != "" {
+			versions = joined(versions, inText(agent.Agent)+" "+inText(agent.Version))
+		}
+		name, used, cache, runs := inText(agent.Agent), "", "", ""
 		if card.IsInT3 {
-			through = " through T3"
+			name += " through T3"
 		}
-		add("Agent", inText(agent.Agent)+through)
-		add("Title", inText(agent.Title))
-		add("Model", inText(agent.Model), inText(agent.Effort), inText(cmp.Or(modeWords[agent.Mode], agent.Mode)))
-		add("Topic", inText(card.Topic), since("since ", card.HeldSince))
-		add("Queue", inText(card.Queue), card.Delivery)
-		if agent.Folder != "" {
-			worktree := ""
-			if card.Git.IsWorktree {
-				worktree = "a worktree"
+		if agent.ContextUsed > 0 && agent.ContextSize < agent.ContextUsed {
+			used = "Context: " + tokenCount(agent.ContextUsed) + " used" // of a size that isn't known
+		}
+		if left := time.Until(agent.CacheUntil); left > 0 {
+			cache = "Cache: " + timeLeft(left) + " left"
+		}
+		if agent.IsWorkKnown && len(agent.Work) == 0 {
+			runs = "Nothing runs beside the conversation"
+		}
+		about := []string{joined(name, modelName(agent.Model), inText(agent.Effort), inText(cmp.Or(modeWords[agent.Mode], agent.Mode))),
+			after("Title: ", inText(agent.Title)), used, cache, after("Cost: ", inText(agent.Cost)), runs}
+		for _, limit := range agent.Limits {
+			if !limit.ResetsAt.IsZero() {
+				about = append(about, inText(limit.Label)+": resets "+limit.ResetsAt.Local().Format("Mon 15:04"))
 			}
-			add("Folder", inCode(agent.Folder), worktree)
 		}
-		ahead, behind := "", ""
+		group("Agent", about...)
+
+		since := ""
+		if !card.HeldSince.IsZero() {
+			since = "since " + statusClock(card.HeldSince)
+		}
+		group("Chat", joined(inText(card.Topic), since), inText(card.Queue), card.Delivery)
+
+		folder, ahead, behind := "", "", ""
+		if agent.Folder != "" {
+			folder = inCode(agent.Folder)
+			if card.Git.IsWorktree {
+				folder += " · a worktree"
+			}
+		}
 		if card.Git.Ahead > 0 {
 			ahead = fmt.Sprintf("%d to push", card.Git.Ahead)
 		}
 		if card.Git.Behind > 0 {
 			behind = fmt.Sprintf("%d to pull", card.Git.Behind)
 		}
-		add("Commits", ahead, behind)
-		add("Pull request", inText(agent.PullRequest))
-		if agent.ContextUsed > 0 && agent.ContextSize < agent.ContextUsed {
-			add("Context", tokenCount(agent.ContextUsed)+" used") // of a size that isn't known
-		}
-		if left := time.Until(agent.CacheUntil); left > 0 {
-			add("Cache", timeLeft(left)+" left")
-		}
-		add("Cost", inText(agent.Cost))
-		if agent.IsWorkKnown && len(agent.Work) == 0 {
-			add("Running", "nothing beside the conversation")
-		}
-	}
-	for _, one := range card.gauges() {
-		add(one.Name, one.Detail)
-	}
-	computer := card.Machine
-	if computer.SwapTotal > 0 {
-		add("Swap", gigabytes(computer.SwapUsed)+" of "+gigabytes(computer.SwapTotal)+" GB")
-	}
-	if len(computer.Load) == 3 {
-		add("Load", fmt.Sprintf("%.1f / %.1f / %.1f on %d cores", computer.Load[0], computer.Load[1], computer.Load[2], computer.Cores))
-	}
-	if computer.IsOnBattery {
-		add("Battery", fmt.Sprintf("%d%%", computer.Battery))
-	}
-	add("Computer", inText(computer.Host))
-	add("C3", card.C3, "up "+statusAge(card.C3Since))
-	add("C3 in the session", card.AdapterBuild)
-	if card.Agent != nil {
-		add("T3", inText(card.Agent.T3Version))
-		add(inText(card.Agent.Agent), inText(card.Agent.Version))
+		group("Project", folder, after("Commits: ", joined(ahead, behind)), after("Pull request: ", inText(agent.PullRequest)))
 	}
 
-	lines := []string{"|  |  |", "|---|---|"}
-	if !canFold {
-		lines = nil
+	computer, memory, swap, load, battery := card.Machine, "", "", "", ""
+	if computer.MemoryTotal > 0 {
+		memory = "Memory: " + gigabytes(computer.MemoryUsed) + " of " + gigabytes(computer.MemoryTotal) + " GB"
 	}
-	for _, row := range rows {
-		if canFold {
-			lines = append(lines, "| "+row[0]+" | "+row[1]+" |")
-		} else {
-			lines = append(lines, "- "+row[0]+": "+row[1])
-		}
+	if computer.SwapTotal > 0 {
+		swap = "Swap: " + gigabytes(computer.SwapUsed) + " of " + gigabytes(computer.SwapTotal) + " GB"
 	}
-	return folded("Connection, versions", strings.Join(lines, "\n"), canFold)
+	if len(computer.Load) == 3 {
+		load = fmt.Sprintf("Load: %.1f (1 min) · %.1f (5 min) · %.1f (15 min), on %d cores", computer.Load[0], computer.Load[1], computer.Load[2], computer.Cores)
+	}
+	if computer.IsOnBattery {
+		battery = fmt.Sprintf("Battery: %d%%", computer.Battery)
+	}
+	group("Computer", inText(computer.Host), memory, swap, load, battery)
+	group("C3", "Up "+statusAge(card.C3Since), after("Build: ", inText(card.C3Build)), after("Build in the session: ", card.AdapterBuild))
+	return folded(joined("More", versions), strings.Join(groups, "\n\n"), canFold)
 }
 
 func folded(name, text string, canFold bool) string {
@@ -480,7 +507,7 @@ func listed(lines string) string {
 // So the signs that could make a link, a tag or a new cell are replaced.
 var (
 	unlike   = strings.NewReplacer("|", "¦", "`", "'", "<", "‹", ">", "›", "[", "(", "]", ")", "*", "∗", "\\", "∖", "~~", "~")
-	unlikeIn = strings.NewReplacer("|", "¦", "`", "'")
+	unlikeIn = strings.NewReplacer("|", "¦", "`", "'", "<", "‹") // a tag in code would count as one of the card's
 )
 
 // linked matches the start of what Telegram makes a link of by itself: an address, a name, a command or a hashtag.
@@ -558,6 +585,7 @@ func (card statusCard) cleaned() statusCard {
 	agent.Work = slices.Clone(agent.Work)
 	for i := range agent.Work {
 		agent.Work[i].Title, agent.Work[i].Model = clean(agent.Work[i].Title, 80, keys), clean(agent.Work[i].Model, 40, keys)
+		agent.Work[i].Agent = clean(agent.Work[i].Agent, 40, keys)
 	}
 	card.Agent, card.Topic, card.Git.Branch = &agent, clean(card.Topic, 100, keys), clean(card.Git.Branch, 60, keys)
 	return card

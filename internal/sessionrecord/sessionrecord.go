@@ -59,7 +59,7 @@ type record struct {
 		}
 	}
 	ToolUseResult any
-	Attachment    struct{ Type, TaskID, Description, Status string }
+	Attachment    struct{ Type, TaskID, TaskType, Description, Status string }
 
 	// Antigravity
 	Status, Model string
@@ -205,6 +205,7 @@ func readClaude(records []record, isWhole bool, started time.Time) Reading {
 	described := map[string]string{}     // what a task was started for, also after it ended: it can be resumed
 	var running []string
 	since := map[string]time.Time{}
+	model, isCommand := map[string]string{}, map[string]bool{}
 	begin := func(id, title string, when time.Time) {
 		if described[id] = cmp.Or(title, described[id]); !slices.Contains(running, id) {
 			running, since[id] = append(running, id), when
@@ -243,6 +244,7 @@ func readClaude(records []record, isWhole bool, started time.Time) Reading {
 			if task := one.Attachment; task.Type == "task_status" && task.TaskID != "" {
 				if end(task.TaskID); task.Status == "running" && !wasBefore {
 					begin(task.TaskID, task.Description, since[task.TaskID])
+					isCommand[task.TaskID] = isCommand[task.TaskID] || task.TaskType == "local_bash" // its start may lie before what was read
 				}
 			}
 		case "system":
@@ -322,14 +324,17 @@ func readClaude(records []record, isWhole bool, started time.Time) Reading {
 			case has("backgroundTaskId") != "":
 				command, _ := input["command"].(string)
 				begin(has("backgroundTaskId"), cmp.Or(title, ipc.ProgramOf(command)), when)
+				isCommand[has("backgroundTaskId")] = true
 			case has("status") == "async_launched":
 				if id := cmp.Or(has("agentId"), has("taskId")); id != "" {
 					begin(id, cmp.Or(has("description"), has("workflowName")), when)
+					model[id] = has("resolvedModel")
 				}
 			case has("resumedAgentId") != "":
 				begin(has("resumedAgentId"), cmp.Or(described[has("resumedAgentId")], "a subagent"), when)
 			case call["name"] == "Monitor" && has("taskId") != "":
 				begin(has("taskId"), title, when)
+				isCommand[has("taskId")] = true
 			}
 		}
 	}
@@ -345,7 +350,7 @@ func readClaude(records []record, isWhole bool, started time.Time) Reading {
 		}
 	}
 	for _, id := range running {
-		session.Work = append(session.Work, ipc.AgentWork{Title: cmp.Or(described[id], "a background task"), Since: since[id]})
+		session.Work = append(session.Work, ipc.AgentWork{Title: cmp.Or(described[id], "a background task"), Model: model[id], IsCommand: isCommand[id], Since: since[id]})
 	}
 	slices.SortStableFunc(session.Work, func(a, b ipc.AgentWork) int { return a.Since.Compare(b.Since) })
 	// Without the program's start nobody can say which tasks ended with an earlier run of it.
@@ -457,7 +462,7 @@ func readAntigravity(records []record, isWhole bool, started time.Time) Reading 
 			}
 		case one.Status == "RUNNING":
 			if begun := agyTaskBegun.FindStringSubmatch(text); begun != nil && !started.IsZero() && !when.Before(started) {
-				running = append(running, task{begun[1], ipc.AgentWork{Title: ipc.ProgramOf(begun[2]), Since: when}}) // it describes a task by its command line
+				running = append(running, task{begun[1], ipc.AgentWork{Title: ipc.ProgramOf(begun[2]), IsCommand: true, Since: when}}) // it describes a task by its command line
 			}
 		}
 	}

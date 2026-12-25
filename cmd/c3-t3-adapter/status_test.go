@@ -16,14 +16,14 @@ const statusProviders = `{"instanceId":"claude","driver":"claudeAgent","displayN
 const statusProjectionText = `{"thread":{"id":"thread:1","title":"Fix the invoices","runtimeMode":"full-access","worktreePath":null,"activeProviderThreadId":"pt:2","modelSelection":{"instanceId":"claude","model":"large","options":[{"id":"fastMode","value":false},{"id":"effort","value":"medium"}]},
 		"pullRequests":[{"number":4,"source":"stack-dismissed"},{"number":12,"source":"linked","snapshot":{"state":"open"}}]},
 	"runs":[{"status":"completed","requestedAt":"2026-03-01T09:00:00Z","completedAt":"2026-03-01T09:10:00Z"},{"status":"running","requestedAt":"2026-03-01T09:58:00Z","startedAt":"2026-03-01T09:58:01Z"},{"status":"queued","requestedAt":"2026-03-01T09:59:00Z"}],
-	"subagents":[{"id":"sub:1","origin":"app_owned","childThreadId":"thread:9","title":"Review the splitter","model":"neon","status":"running","startedAt":"2026-03-01T09:56:00Z"},
+	"subagents":[{"id":"sub:1","origin":"app_owned","driver":"antigravity","childThreadId":"thread:9","title":"Review the splitter","model":"fast","executedModel":"neon","status":"running","startedAt":"2026-03-01T09:56:00Z"},
 		{"id":"sub:2","origin":"provider_native","nativeTaskRef":{"nativeId":"task-a"},"title":"Explore the docs","status":"running","startedAt":"2026-03-01T09:59:00Z"},
 		{"id":"sub:3","origin":"provider_native","title":"Done long ago","status":"completed"}],
 	"providerSessions":[{"id":"ps:1","cwd":"/work/old"},{"id":"ps:2","cwd":"/work/shop"}],
 	"providerThreads":[{"id":"pt:1","driver":"codex","providerSessionId":"ps:1","pendingBackgroundTasks":[{"taskId":"task-z","kind":"command","description":"Left by the agent before"}]},
 		{"id":"pt:2","driver":"claudeAgent","providerSessionId":"ps:2","contextUsage":{"usedTokens":5,"maxTokens":1000000,"cost":{"amount":0.42,"currency":"USD"}},"pendingBackgroundTasks":[
 			{"taskId":"task-a","kind":"subagent","description":"Explore the docs","needsUserAction":true},{"taskId":"task-b","kind":"command","description":"Run the tests","command":"TOKEN=x go test ./..."},
-			{"taskId":"task-c","kind":"command","command":"TOKEN=x /usr/bin/make secret-target"}]}],
+			{"taskId":"task-c","kind":"command","command":"TOKEN=x /usr/bin/make secret-target"},{"taskId":"task-d","kind":"background_task","description":"Scheduled wakeup"}]}],
 	"providerTurns":[{"providerThreadId":"pt:2","tokenUsage":{"usedTokens":137000,"maxTokens":1000000,"promptCacheExpiresAt":"2026-03-01T11:00:00Z","updatedAt":"2026-03-01T09:59:30Z"}},
 		{"providerThreadId":"pt:2","tokenUsage":{"usedTokens":90000,"updatedAt":"2026-03-01T09:10:00Z"}},{"providerThreadId":"pt:1","tokenUsage":{"usedTokens":77,"updatedAt":"2026-03-01T09:59:59Z"}}],
 	"runtimeRequests":[{"kind":"command","status":"resolved","createdAt":"2026-03-01T09:00:00Z"}]}`
@@ -50,7 +50,7 @@ func statusFor(t *testing.T, change ...string) *ipc.AgentStatus {
 func shownWork(status *ipc.AgentStatus) string {
 	var shown []string
 	for _, work := range status.Work {
-		shown = append(shown, fmt.Sprintf("%s/%v/%v", work.Title, work.InT3, work.NeedsUser))
+		shown = append(shown, fmt.Sprintf("%s/%s/%s/%v/%v/%v", work.Title, work.Agent, work.Model, work.IsCommand, work.InT3, work.NeedsUser))
 	}
 	return strings.Join(shown, "; ")
 }
@@ -58,7 +58,7 @@ func shownWork(status *ipc.AgentStatus) string {
 func TestStatusOfAThread(t *testing.T) {
 	status := statusFor(t)
 	work := shownWork(status)
-	if want := "Review the splitter/true/false; Explore the docs/false/true; Run the tests/false/false; make …/false/false"; work != want {
+	if want := "Review the splitter/Antigravity/neon/false/true/false; Explore the docs///false/false/true; Run the tests///true/false/false; make …///true/false/false; Scheduled wakeup///false/false/false"; work != want {
 		t.Errorf("runs %s, want %s", work, want)
 	}
 	status.Work = nil
@@ -124,10 +124,10 @@ func TestStatusOutlivesAChangeOfT3(t *testing.T) {
 		isRight func(*ipc.AgentStatus) bool
 	}{
 		"subagents as an object": {[]string{`"subagents":[`, `"subagents":{"list":[`, `"status":"completed"}],`, `"status":"completed"}]},`}, func(s *ipc.AgentStatus) bool {
-			return !s.IsWorkKnown && len(s.Work) == 3 && s.ContextUsed == 137000
+			return !s.IsWorkKnown && len(s.Work) == 4 && s.ContextUsed == 137000
 		}},
 		"no subagents":        {[]string{`"subagents"`, `"helpers"`}, func(s *ipc.AgentStatus) bool { return !s.IsWorkKnown }},
-		"tokens as text":      {[]string{`"usedTokens":137000`, `"usedTokens":"137k"`, `"usedTokens":90000`, `"used":1`, `"usedTokens":5,`, ``}, func(s *ipc.AgentStatus) bool { return s.ContextUsed == 0 && len(s.Work) == 4 }},
+		"tokens as text":      {[]string{`"usedTokens":137000`, `"usedTokens":"137k"`, `"usedTokens":90000`, `"used":1`, `"usedTokens":5,`, ``}, func(s *ipc.AgentStatus) bool { return s.ContextUsed == 0 && len(s.Work) == 5 }},
 		"another time format": {[]string{`"startedAt":"2026-03-01T09:58:01Z"`, `"startedAt":1772359081`}, func(s *ipc.AgentStatus) bool { return s.State == "working" && s.Title != "" }},
 		"no title":            {[]string{`"title":"Fix the invoices",`, ``}, func(s *ipc.AgentStatus) bool { return s.Title == "" && s.Model == "Large 5" }},
 		"no active thread":    {[]string{`"activeProviderThreadId"`, `"activeThread"`}, func(s *ipc.AgentStatus) bool { return !s.IsWorkKnown && s.State == "working" }},

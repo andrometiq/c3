@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/Andrometiq/c3/internal/capability"
 )
 
 const foldRows = 10 // a table with more rows is folded in a long reply, unless it is the first
@@ -43,7 +45,7 @@ func toRichMarkdown(text string) string {
 		}
 		out = append(append(out, lines...), "")
 	}
-	hasDetails := strings.Count(text, "<details") == strings.Count(text, "</details>")
+	hasDetails := capability.FoldsClose(text)
 	inline := func(line string) string { return richInline(line, hasDetails) }
 	tables, title, titleAt := 0, "", 0 // the heading that is the last thing in out, if any
 	isMoved := false                   // a code block of a list went to the margin, which ends the list

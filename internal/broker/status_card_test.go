@@ -20,15 +20,17 @@ import (
 
 func ago(d time.Duration) time.Time { return time.Now().Add(-d - time.Second) }
 
+var exampleReset = time.Now().Add(50 * time.Hour)
+
 func exampleCard() statusCard {
-	return statusCard{Topic: "shop", IsInT3: true, HeldSince: time.Now(), Queue: "2 queued (oldest <1m)", Delivery: "Live delivery available", Trouble: []string{"No trash"}, C3: "0.6.0", C3Since: ago(2 * time.Hour), AdapterBuild: "abc",
-		Agent: &ipc.AgentStatus{Title: "Example <topic>", Version: "3.4.1", T3Version: "0.1.17", Agent: "Claude", Model: "Opus", Effort: "medium", Mode: "auto", State: "working", Since: ago(2 * time.Minute),
+	return statusCard{Topic: "shop", IsInT3: true, HeldSince: time.Now(), Queue: "2 queued (oldest <1m)", Delivery: "Live delivery available", Trouble: []string{"No trash"}, C3: "0.6.0", C3Build: "def", C3Since: ago(2 * time.Hour), AdapterBuild: "abc",
+		Agent: &ipc.AgentStatus{Title: "Example <topic>", Version: "3.4.1", T3Version: "0.1.17", Agent: "Claude", Model: "claude-opus-5-6", Effort: "medium", Mode: "auto", State: "working", Since: ago(2 * time.Minute),
 			Folder: "/work/shop", PullRequest: "#12 open", ContextUsed: 137_100, ContextSize: 400_000, CacheUntil: time.Now().Add(42*time.Minute - time.Second),
-			Limits: []ipc.UsageLimit{{Label: "Weekly", Percent: 71}, {Label: "5h", Percent: 93}}, LimitsAt: ago(3 * time.Hour), IsWorkKnown: true,
-			Work: []ipc.AgentWork{{Title: "Run the tests", Since: ago(40 * time.Minute)}, {Title: "Review the splitter", Model: "Neon", InT3: true, Since: ago(4 * time.Minute)}, {Title: "Deploy?", NeedsUser: true}}},
+			Limits: []ipc.UsageLimit{{Label: "Weekly", Percent: 71, ResetsAt: exampleReset}, {Label: "5h", Percent: 93}}, LimitsAt: ago(3 * time.Hour), IsWorkKnown: true,
+			Work: []ipc.AgentWork{{Title: "Run the tests", IsCommand: true, Since: ago(40 * time.Minute)}, {Title: "Review the splitter", Agent: "Antigravity", Model: "Neon", InT3: true, Since: ago(4 * time.Minute)}, {Title: "Deploy?", NeedsUser: true}}},
 		Git: machine.Git{Branch: "main", Changed: 3, Ahead: 1},
 		Machine: machine.State{Host: "box", Disks: []machine.Disk{{Path: "/work", Free: 120 << 30, UsedPercent: 74}, {Path: "/", Free: 5 << 29, UsedPercent: 95}},
-			MemoryUsed: 9 << 30, MemoryTotal: 16 << 30, SwapUsed: 1 << 30, SwapTotal: 8 << 30, IsCPUKnown: true, CPU: 26, Load: []float64{2.1, 9, 1.5}, Cores: 8, IsOnBattery: true, Battery: 41}}
+			MemoryUsed: 9 << 30, MemoryTotal: 16 << 30, SwapUsed: 1 << 30, SwapTotal: 8 << 30, IsCPUKnown: true, CPU: 26, Load: []float64{2.1, 9, 12.4}, Cores: 8, IsOnBattery: true, Battery: 41}}
 }
 
 func TestStatusLayout(t *testing.T) {
@@ -39,65 +41,73 @@ func TestStatusLayout(t *testing.T) {
 - 📨 2 queued (oldest ‹1m)
 - ⚠️ No trash
 
-🔴 **5h (3h ago) 93%**..
-🔴 **Disk ` + "`/`" + ` 95%** · 2.5 GB left..
-🟡 **Weekly (3h ago) 71%**..
-🟢 Context 34%..
-🟢 Disk 74% · Memory 56% · CPU 26%
+CODE
+Context ███░░░░░  34%  (137k/400k)
+Weekly  ██████░░  71%  (3h ago)
+5h      ███████░  93%! (3h ago)
+Disk    ██████░░  74%  (120 GB free)
+Disk /  ████████  95%! (2.5 GB free)
+Memory  █████░░░  56%  (7 GB free)
+CPU     ██░░░░░░  26%  (2.1 9.0 12)
+CODE
 
-🔔 **Needs you** · Deploy?
+🔔 **Needs you** · **Deploy?** · Claude
 
 <details><summary>3 running</summary>
 
-- T3 · Review the splitter · Neon · 4m
-- Run the tests · 40m
+- **Review the splitter** · Antigravity in T3, Neon · 4m
+- **Run the tests** · script · 40m
 
 </details>
 
-<details><summary>Connection, versions</summary>
+<details><summary>More · C3 0.6.0 · T3 0.1.17 · Claude 3.4.1</summary>
 
-|  |  |
-|---|---|
-| Agent | Claude through T3 |
-| Title | Example ‹topic› |
-| Model | Opus · medium · asks first (Auto) |
-| Topic | shop · since NOW |
-| Queue | 2 queued (oldest ‹1m) · Live delivery available |
-| Folder | ` + "`/work/shop`" + ` |
-| Commits | 1 to push |
-| Pull request | #12 open |
-| Cache | 42m left |
-| Context | 137k of 400k |
-| Disk | 120 GB left |
-| Disk ` + "`/`" + ` | 2.5 GB left |
-| Memory | 9 of 16 GB |
-| Swap | 1 of 8 GB |
-| Load | 2.1 / 9.0 / 1.5 on 8 cores |
-| Battery | 41% |
-| Computer | box |
-| C3 | 0.6.0 · up 2h |
-| C3 in the session | abc |
-| T3 | 0.1.17 |
-| Claude | 3.4.1 |
+**Agent**
+- Claude through T3 · Opus 5.6 · medium · asks first (Auto)
+- Title: Example ‹topic›
+- Cache: 42m left
+- Weekly: resets RESET
+
+**Chat**
+- shop · since NOW
+- 2 queued (oldest ‹1m)
+- Live delivery available
+
+**Project**
+- ` + "`/work/shop`" + `
+- Commits: 1 to push
+- Pull request: #12 open
+
+**Computer**
+- box
+- Memory: 9 of 16 GB
+- Swap: 1 of 8 GB
+- Load: 2.1 (1 min) · 9.0 (5 min) · 12.4 (15 min), on 8 cores
+- Battery: 41%
+
+**C3**
+- Up 2h
+- Build: def
+- Build in the session: abc
 
 </details>`
-	want = strings.NewReplacer("NOW", time.Now().Format("15:04"), "..\n", "  \n").Replace(want)
+	want = strings.NewReplacer("NOW", time.Now().Format("15:04"), "CODE", "```", "RESET", exampleReset.Format("Mon 15:04")).Replace(want)
 	if got := layoutStatus(exampleCard(), true); got != want {
 		t.Errorf("the card is\n%s", got)
 	}
 	plain := layoutStatus(exampleCard(), false)
-	if strings.ContainsAny(plain, "|<") || !strings.Contains(plain, "**3 running**\n- T3 · Review") || !strings.Contains(plain, "**Connection, versions**\n- Agent: Claude through T3\n") {
+	if strings.ContainsAny(plain, "|<") || !strings.Contains(plain, "**3 running**\n- **Review the splitter** · Antigravity in T3") || !strings.Contains(plain, "Claude 3.4.1**\n**Agent**\n- Claude through T3 · Opus") {
 		t.Errorf("without folds:\n%s", plain)
 	}
 }
 
 func TestStatusLeavesOutWhatIsNotKnown(t *testing.T) {
 	card := statusCard{Topic: "shop", Queue: "0 queued", C3: "dev", C3Since: ago(time.Minute), Agent: &ipc.AgentStatus{Agent: "Antigravity"}}
-	if got := layoutStatus(card, false); got != "### ⚪ Attached\n\n**Connection, versions**\n- Agent: Antigravity without T3\n- Topic: shop\n- Queue: 0 queued\n- C3: dev · up 1m" {
+	if got := layoutStatus(card, false); got != "### ⚪ Attached\n\n**More · C3 dev**\n**Agent**\n- Antigravity\n\n**Chat**\n- shop\n- 0 queued\n\n**C3**\n- Up 1m" {
 		t.Errorf("knowing nothing:\n%s", got)
 	}
 	card.Agent.ContextUsed, card.Agent.IsWorkKnown = 137_100, true
-	if got := layoutStatus(card, false); !strings.Contains(got, "\n- Context: 137k used\n") || strings.ContainsAny(got, "🟢🔴%") || !strings.Contains(got, "\n- Running: nothing beside") {
+	if got := layoutStatus(card, false); !strings.Contains(got, "\n- Context: 137k used\n") || strings.ContainsAny(got, "█░%") || !strings.Contains(got, "\n- Nothing runs beside") {
 		t.Errorf("without the window's size:\n%s", got)
 	}
 	card.Agent.Work = slices.Repeat([]ipc.AgentWork{{Title: "one more"}}, 13)
@@ -207,7 +217,7 @@ func TestStatusOfAT3Topic(t *testing.T) {
 	asked := make(chan ipc.T3Request, 9)
 	standInRun(t, b, func(request ipc.T3Request) ipc.T3Answer { asked <- request; return answer })
 	sent := saysT3(t, b, ch, "/status")
-	if !strings.HasPrefix(sent.Text, "### 🟢 Working · 2m\n") || !strings.Contains(sent.Text, "**3 running**") || !strings.Contains(sent.Text, "- Agent: Claude through T3\n") || sent.Markup != c3types.MarkupMarkdown || !sent.DisableLinkPreview {
+	if !strings.HasPrefix(sent.Text, "### 🟢 Working · 2m\n") || !strings.Contains(sent.Text, "**3 running**") || !strings.Contains(sent.Text, "- Claude through T3 · Opus 5.6 · medium") || sent.Markup != c3types.MarkupMarkdown || !sent.DisableLinkPreview {
 		t.Errorf("sent %+v", sent)
 	}
 	if strings.Contains(sent.Text, "hunter2") || !strings.Contains(sent.Text, "Deploy with TOKEN="+hiddenSecret) {
@@ -215,7 +225,7 @@ func TestStatusOfAT3Topic(t *testing.T) {
 	}
 	plain := *ch.caps
 	ch.caps.RichTables, ch.caps.MaxRichChars, ch.caps.MaxRichBlocks, ch.caps.MaxRichColumns = true, 32768, 500, 20
-	if sent := saysT3(t, b, ch, "/status"); !strings.HasPrefix(sent.Text, "### 🟢 Working · 2m\n") || !strings.Contains(sent.Text, "| Agent | Claude through T3 |") || !capability.FitsRich(*ch.caps, sent) {
+	if sent := saysT3(t, b, ch, "/status"); !strings.HasPrefix(sent.Text, "### 🟢 Working · 2m\n") || !strings.Contains(sent.Text, "</summary>\n\n**Agent**\n- Claude through T3") || !capability.FitsRich(*ch.caps, sent) {
 		t.Errorf("where the channel folds: %+v", sent)
 	}
 	*ch.caps = plain
@@ -267,7 +277,7 @@ func TestStatusDoesNotWaitForTheTopicsWorker(t *testing.T) {
 	if took := time.Since(began); took > statusWithin+500*time.Millisecond {
 		t.Errorf("it took %v", took)
 	}
-	for _, want := range []string{"### 🟢 Working · 2m\n", "| Model | Opus", "| Queue | Live delivery"} {
+	for _, want := range []string{"### 🟢 Working · 2m\n", " · Opus 5.6 · ", "\n- Live delivery"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q isn't in", want)
 		}
@@ -330,7 +340,7 @@ func TestStatusOfADirectSession(t *testing.T) {
 	stub := &Stub{CLI: "claude", CWD: t.TempDir()}
 	stub.SetStableSessionID("session-1")
 	claimFor(t, b, stub)
-	if sent := saysT3(t, b, ch, "/status"); !strings.Contains(sent.Text, "\n- Agent: Claude Code without T3\n") || !strings.Contains(sent.Text, "\n- Queue: 0 queued") {
+	if sent := saysT3(t, b, ch, "/status"); !strings.Contains(sent.Text, "\n- Claude Code") || !strings.Contains(sent.Text, "\n- 0 queued") {
 		t.Errorf("without a record:\n%s", sent.Text)
 	}
 	path := filepath.Join(t.TempDir(), "record.jsonl")
@@ -344,7 +354,7 @@ func TestStatusOfADirectSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := saysT3(t, b, ch, "/status")
-	for _, want := range []string{"\n- Title: Fix the invoices\n", "\n- Model: claude-x · high · asks first (Auto)\n", "`/work/shop`", "\n- Context: 137k used\n"} {
+	for _, want := range []string{"\n- Title: Fix the invoices\n", " · claude-x · high · asks first (Auto)\n", "`/work/shop`", "\n- Context: 137k used\n"} {
 		if !strings.Contains(sent.Text, want) {
 			t.Errorf("%q isn't in\n%s", want, sent.Text)
 		}
@@ -359,5 +369,21 @@ func TestStatusOfADirectSession(t *testing.T) {
 	}
 	if what, _ := b.openPrompt(stub, time.Now()); what != "" {
 		t.Errorf("answered at the computer, and still %q", what)
+	}
+}
+
+func TestStatusBarsAtTheirEdges(t *testing.T) {
+	want := "```\n…Code Weekly ███████░  90%!\n…ude Code 5h ███████░  89%\nBelow        ░░░░░░░░   0%\nAbove        ████████ 130%!\n```"
+	if got := drawGauges([]gauge{{Name: "Claude Code Weekly", Percent: 89.6}, {Name: "Claude Code 5h", Percent: 89.4}, {Name: "Below", Percent: -5}, {Name: "Above", Percent: 130}}); got != want {
+		t.Errorf("the bars are\n%s", got)
+	}
+}
+
+func TestATagInABranchLeavesTheFoldsAlone(t *testing.T) {
+	card := exampleCard()
+	card.Git.Branch, card.Agent.Folder = "fix/</details>", "/work/<details>"
+	card.Agent.Limits = append(card.Agent.Limits, ipc.UsageLimit{Label: "</details>", Percent: 5})
+	if got := layoutStatus(card, true); !capability.FoldsClose(got) || strings.Count(got, "<details") != 2 {
+		t.Errorf("the card is\n%s", got)
 	}
 }
