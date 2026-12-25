@@ -245,6 +245,8 @@ Send `/t3` in a topic to connect it. The card has two buttons:
 
 If something has the topic already, the card says so, and your pick takes the topic over. The thread that had it stays in T3. A card is good for one pick and ten minutes, and a new `/t3` replaces it. In a group everybody can read the card, with the threads' titles and folders; only operators can tap. For a [guest chat](#a-group-for-guests) it comes to your private chat.
 
+A new thread gets its name in T3 from your first message, unless a guest's message or a command for the agent came before it. To choose it yourself, or to rename a thread later, send `/t3 name Invoice fixes` in its topic. T3 keeps a name that you gave.
+
 In T3's own window a message from the chat shows its words under a small "Telegram" label. Who sent it, its number, what it replies to and its files go to the agent as data that T3 keeps out of the text. The rules for the chat go along once, and again after `/new`. If you start a fresh session or switch the agent in T3's window, send `/new` in the chat to have them sent again. In T3's web window the label's tooltip says "This context is no longer available", because T3 doesn't know C3's kind of data; the agent has it all the same.
 
 A message goes into the turn at work, or starts one. `/stop` ends the turn, and what still waited in T3 stays there until you write again; then it goes first. The same holds after a turn that failed and after a restart of T3, and C3 says so once. While a thread has full access, nothing from the chat goes in: C3 first sets it to Auto, which T3 may allow only when the turn is over.

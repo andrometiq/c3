@@ -86,6 +86,12 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 		if err != nil && thread != "" {
 			err = fmt.Errorf("the thread is in T3 now, but isn't connected: %w", err)
 		}
+	case ipc.T3Name: // T3 keeps a name given so, and makes none of its own
+		err = r.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.metadata.update",
+			"commandId": "c3:cmd:name:" + request.ID, "threadId": request.ThreadID, "title": request.Title}, nil)
+		if answer.IsUnsure = errors.Is(err, t3.ErrLost); answer.IsUnsure {
+			err = errors.New("The connection to T3 ended before it answered")
+		}
 	default:
 		err = errors.New("C3's adapter for T3 is older than its broker; run `c3-broker restart`")
 	}
@@ -189,6 +195,6 @@ func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (string, 
 	}
 	var made struct{ ThreadID string }
 	err = r.server.Call(ctx, "orchestration.launchThread", map[string]any{"commandId": "c3:cmd:thread:" + request.ID, "creationSource": "mcp", "projectId": project,
-		"title": "New thread", "modelSelection": model, "runtimeMode": "auto", "interactionMode": "default", "workspaceStrategy": map[string]string{"type": "root"}}, &made)
+		"title": unnamed, "modelSelection": model, "runtimeMode": "auto", "interactionMode": "default", "workspaceStrategy": map[string]string{"type": "root"}}, &made)
 	return made.ThreadID, err
 }

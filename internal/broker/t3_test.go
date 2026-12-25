@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -71,8 +72,13 @@ func standInRun(t *testing.T, b *Broker, answer func(ipc.T3Request) ipc.T3Answer
 // sendT3 types /t3 in the topic as the owner and returns what C3 says next.
 func sendT3(t *testing.T, b *Broker, ch *fakeChannel) c3types.ReplyArgs {
 	t.Helper()
+	return saysT3(t, b, ch, "/t3@bot")
+}
+
+func saysT3(t *testing.T, b *Broker, ch *fakeChannel, text string) c3types.ReplyArgs {
+	t.Helper()
 	before := len(ch.sendRepliesSnapshot())
-	in := messageFrom(guestTestGroup, guestTestOwner, 1, "/t3@bot")
+	in := messageFrom(guestTestGroup, guestTestOwner, 1, text)
 	in.TopicID = topicPointer(t3TestTopic)
 	if reply, isHandled := NewBrokerHost(b, "telegram").HandleCommand(in); !isHandled || reply != "" {
 		t.Fatalf("/t3 = (%q, %v)", reply, isHandled)
@@ -146,7 +152,7 @@ func TestT3ShowsThreadsAndConnectsThePick(t *testing.T) {
 		t.Fatalf("asked for %+v", pick)
 	}
 	waitUntil(t, "the result on the card", func() bool {
-		return lastEdit(ch) == "✅ Connected to “Untitled”.\nIt is in Auto mode."
+		return lastEdit(ch) == "✅ Connected to “Unnamed thread”.\nIt is in Auto mode."
 	})
 
 	// The thread's own connection sends the attach as it came, and has the topic.
@@ -203,7 +209,7 @@ func TestTheT3CardTellsThreadsAndFoldersApart(t *testing.T) {
 	b.Routes.Claim(t3TestTopic, &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 71, Thread: "here"})
 	b.Routes.Claim(other, &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 72, Thread: "there"})
 	card := sendT3(t, b, ch)
-	if want := "Connect this chat to T3 Code.\n\nNow it has “New conversation · shop”. That thread stays in T3, but leaves this chat."; card.Text != want {
+	if want := "Connect this chat to T3 Code.\n\nNow it has “Unnamed thread · shop”. That thread stays in T3, but leaves this chat.\n\nTo rename it instead, send /t3 name and the new name."; card.Text != want {
 		t.Errorf("the card says %q", card.Text)
 	}
 	const start = "➕ Start a new thread =folders|💬 Continue a thread =threads"
@@ -211,9 +217,9 @@ func TestTheT3CardTellsThreadsAndFoldersApart(t *testing.T) {
 		t.Errorf("buttons: %s", got)
 	}
 	for _, view := range []struct{ choice, text, buttons string }{
-		{"threads", fmt.Sprintf("Which thread should go on here?\n\n1. New conversation · shop · 5 min ago · connected here now\n2. General Conversation · shop · 3 h ago · now in “topic-%d”\n"+
+		{"threads", fmt.Sprintf("Which thread should go on here?\n\n1. Unnamed thread · shop · 5 min ago · connected here now\n2. General Conversation · shop · 3 h ago · now in “topic-%d”\n"+
 			"3. General Conversation · site · 2 days ago\n\nA thread from another chat leaves that one.", other.TopicID),
-			"1. New conversation =0|2. General Conversation =1|3. General Conversation =2|‹ Back =start"},
+			"1. Unnamed thread =0|2. General Conversation =1|3. General Conversation =2|‹ Back =start"},
 		{"start", card.Text, start},
 		{"folders", "In which folder should the new thread start?\n\n1. shop\n2. site", "1. shop =in0|2. site =in1|‹ Back =start"},
 	} {
@@ -435,6 +441,71 @@ func TestT3CardOfAGuestChatGoesToTheOwner(t *testing.T) {
 		if edit.ChatID != guestTestOwner {
 			t.Errorf("an edit in %d", edit.ChatID)
 		}
+	}
+}
+
+func TestT3NamesTheThreadOfTheChat(t *testing.T) {
+	b, ch := t3Broker(t)
+	requests, answer := make(chan ipc.T3Request, 10), ipc.T3Answer{}
+	conn := standInRun(t, b, func(req ipc.T3Request) ipc.T3Answer { requests <- req; return answer })
+	says := func(text, want string) {
+		t.Helper()
+		if got := saysT3(t, b, ch, text); !strings.Contains(got.Text, want) {
+			t.Errorf("%s: %q, want %q", text, got.Text, want)
+		}
+	}
+	says("/t3 name Invoice fixes", "This chat has no T3 thread.")
+	b.Routes.Claim(t3TestTopic, &Stub{ConnID: 71, CLI: "claude", PID: os.Getpid()})
+	says("/t3 name Invoice fixes", "This chat has no T3 thread.")
+	b.Routes.Release(t3TestTopic, 71)
+	thread := &Stub{ConnID: 72, CLI: "t3", PID: os.Getpid(), Thread: "thread:1"}
+	b.Routes.Claim(t3TestTopic, thread)
+
+	says("/t3 name", "Put the new name behind it")
+	says("/t3 name "+strings.Repeat("ü", 101), "too long")
+	says("/t3 what is this", "/t3 name and a new name")
+	if len(requests) != 0 {
+		t.Fatalf("T3 was asked for %+v", <-requests)
+	}
+	says("/T3@bot Rename  Invoice\n fixes ", "✅ This chat's thread is now called “Invoice fixes” in T3.")
+	if got := <-requests; got.Action != ipc.T3Name || got.ThreadID != "thread:1" || got.Title != "Invoice fixes" {
+		t.Errorf("asked for %+v", got)
+	}
+	answer.Err = "that thread was deleted"
+	says("/t3 name "+strings.Repeat("ü", 100), "❌ Not renamed: that thread was deleted")
+	answer.IsUnsure = true
+	says("/t3 name Invoice fixes", "❔ that thread was deleted. C3 doesn't know whether")
+	for len(requests) > 0 {
+		<-requests
+	}
+	gone := exec.Command("true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	b.Routes.ForceReleaseKey(t3TestTopic)
+	b.Routes.Claim(t3TestTopic, &Stub{ConnID: 73, CLI: "t3", PID: gone.Process.Pid, Thread: "thread:1"})
+	if says("/t3 name Invoice fixes", "This chat has no T3 thread."); len(requests) != 0 {
+		t.Error("a session that is gone renames its thread")
+	}
+	b.Routes.ForceReleaseKey(t3TestTopic)
+	b.Routes.Claim(t3TestTopic, thread)
+	_ = conn.Close()
+	waitUntil(t, "the end of the connection", func() bool {
+		b.t3.mu.Lock()
+		defer b.t3.mu.Unlock()
+		return b.t3.conn == nil
+	})
+	says("/t3 name Invoice fixes", "isn't running")
+
+	guest := messageFrom(guestTestGroup, guestTestOwner+1, 1, "/t3 name Mine")
+	guest.TopicID = topicPointer(t3TestTopic)
+	before := len(ch.sendRepliesSnapshot())
+	if reply, isHandled := NewBrokerHost(b, "telegram").HandleCommand(guest); !isHandled || reply != "" {
+		t.Errorf("from somebody else: %q, %v", reply, isHandled)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if after := ch.sendRepliesSnapshot(); len(after) != before {
+		t.Errorf("somebody else hears %q", after[before:][0].Text)
 	}
 }
 

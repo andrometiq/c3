@@ -185,7 +185,24 @@ func (l *lab) checkNewThread() error {
 		return err
 	}
 	l.bot.Says(4, "Reply with exactly the name of the folder that you work in, without its path.")
-	return l.expect(4, "other")
+	if err := l.expect(4, "other"); err != nil {
+		return err
+	}
+	titled := func(title string) func() bool {
+		return func() bool {
+			shell, err := l.client.Shell(l.ctx)
+			return err == nil && slices.ContainsFunc(shell.Threads, func(thread t3.ThreadShell) bool { return thread.Title == title })
+		}
+	}
+	if err := l.waitFor("T3 names the thread", func() bool { return !titled("New thread")() }); err != nil {
+		return err
+	}
+	l.bot.Says(4, "/t3 name Invoice  fixes")
+	if err := errors.Join(l.expect(4, "now called “Invoice fixes”"), l.waitFor("the new name", titled("Invoice fixes"))); err != nil {
+		return err
+	}
+	l.bot.Says(4, "Reply with exactly: STILL")
+	return errors.Join(l.expect(4, "STILL"), l.waitFor("the name stays", titled("Invoice fixes")))
 }
 
 func (l *lab) checkCodex() error {

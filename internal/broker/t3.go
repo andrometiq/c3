@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -382,18 +383,60 @@ const (
 	t3AnswerNotOperator = "Only an operator can choose this."
 )
 
-// t3Command is /t3 in a chat, from an operator: a card to start a thread there or to go on with one.
-func (b *Broker) t3Command(target RouteKey) {
+// t3Command is /t3 in a chat, from an operator: a card to start a thread there or to go on with one, or with
+// "name" and a name after it, that name for the thread that the chat has.
+func (b *Broker) t3Command(target RouteKey, rest string) {
 	defer recoverGoroutine("broker.t3Command")
-	if err := b.postT3Card(target); err != nil {
+	say := func(text string) {
+		b.sendNoticeOrLog(c3types.ReplyArgs{Channel: target.Channel, ChatID: target.ChatID, TopicID: topicPointer(target), Text: text, Markup: c3types.MarkupNone})
+	}
+	var err error
+	if words := strings.Fields(rest); len(words) == 0 {
+		err = b.postT3Card(target)
+	} else if strings.EqualFold(words[0], "name") || strings.EqualFold(words[0], "rename") {
+		name := strings.Join(words[1:], " ")
+		if err = b.nameT3Thread(target, name); err == nil {
+			say("✅ This chat's thread is now called “" + name + "” in T3.")
+		}
+	} else {
+		err = errors.New("Send /t3 alone to connect a thread, or /t3 name and a new name to rename the one that this chat has.")
+	}
+	if err != nil {
 		log.Printf("/t3 for %s: %v", routeKeyStr(target), err)
-		b.sendNoticeOrLog(c3types.ReplyArgs{Channel: target.Channel, ChatID: target.ChatID, TopicID: topicPointer(target), Text: err.Error(), Markup: c3types.MarkupNone})
+		say(err.Error())
 	}
 }
 
+const t3LongestName = 100 // characters
+
+func (b *Broker) nameT3Thread(target RouteKey, name string) error {
+	switch {
+	case !t3.IsOn():
+		return errT3Off
+	case name == "":
+		return errors.New("Put the new name behind it, such as: /t3 name Invoice fixes")
+	case utf8.RuneCountInString(name) > t3LongestName:
+		return fmt.Errorf("That name is too long. %d characters are the most.", t3LongestName)
+	}
+	holder, isHeld := b.Routes.Holder(target)
+	if !isHeld || holder.CLI != "t3" || !holder.IsAlive() {
+		return errors.New("This chat has no T3 thread. Send /t3 to connect one.")
+	}
+	answer, err := b.askT3(t3ListLimit, ipc.T3Request{Action: ipc.T3Name, ThreadID: holder.Thread, Title: name})
+	switch {
+	case errors.Is(err, errT3Slow) || errors.Is(err, errT3Left) || answer.IsUnsure:
+		return fmt.Errorf("❔ %w. C3 doesn't know whether the thread has the new name; look in T3.", err)
+	case err != nil:
+		return fmt.Errorf("❌ Not renamed: %w", err)
+	}
+	return nil
+}
+
+var errT3Off = errors.New("T3 support is off. `c3-broker t3 on`, on the computer, turns it on.")
+
 func (b *Broker) postT3Card(target RouteKey) error {
 	if !t3.IsOn() {
-		return errors.New("T3 support is off. `c3-broker t3 on`, on the computer, turns it on.")
+		return errT3Off
 	}
 	if b.t3Attach(target) == nil {
 		return errors.New("A T3 thread can be connected to a topic or to the owner's private chat. Send /t3 there.")
@@ -436,6 +479,9 @@ func (b *Broker) postT3Card(target RouteKey) error {
 		card.thread, card.taken = held.Stub.Thread, "A T3 thread has it now. It stays in T3, but leaves this chat."
 		if at := slices.IndexFunc(card.threads, func(thread ipc.T3Thread) bool { return thread.ID == card.thread }); at >= 0 {
 			card.taken = "Now it has “" + t3ThreadName(card.threads[at]) + "”. That thread stays in T3, but leaves this chat."
+		}
+		if about == "" {
+			card.taken += "\n\nTo rename it instead, send /t3 name and the new name."
 		}
 	}
 	id, err := newAutoRequestID()
@@ -630,8 +676,9 @@ func (b *Broker) folderOf(key RouteKey) (folder string) {
 // t3Title is a thread's title on one line, cut to a number of characters.
 func t3Title(thread ipc.T3Thread, most int) string {
 	title := strings.Join(strings.Fields(thread.Title), " ")
-	if title == "" {
-		title = "Untitled"
+	switch title {
+	case "", "New thread", "New conversation": // T3's names for one without a name; here they read as an offer
+		title = "Unnamed thread"
 	}
 	if runes := []rune(title); len(runes) > most {
 		title = string(runes[:most-1]) + "…"

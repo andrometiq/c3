@@ -70,6 +70,47 @@ func TestNoLinkOfT3sComesFromTheChat(t *testing.T) {
 	}
 }
 
+func TestTheFirstMessageNamesTheThread(t *testing.T) {
+	from := &c3types.ForwardOrigin{Name: "Bob"}
+	merged := message(9, "x")
+	merged.Merged = []c3types.MergedSource{{MessageID: 8}, {MessageID: 9, Text: "fix the login", ForwardOrigin: from}}
+	forwarded, photo := message(1, "fix\n the  login"), message(1, "")
+	forwarded.ForwardOrigin = from
+	photo.Attachments = []c3types.Attachment{{Kind: "photo", FileID: "f"}}
+	for _, test := range []struct {
+		in   c3types.Inbound
+		want string
+	}{
+		{message(1, "[Transcribed voice]: fix the login"), "fix the login"},
+		{forwarded, "fix the login"},
+		{merged, "fix the login"},
+		{message(1, strings.Repeat("ü", 61)), strings.Repeat("ü", 59) + "…"},
+		{photo, "(photo message)"},
+		{message(1, " \n"), unnamed}, {message(1, "\ufeff"), unnamed}, // T3 refuses an empty one
+		{message(1, "⚠️ [voice transcription failed: error] The audio is saved"), unnamed},
+		{c3types.Inbound{Kind: c3types.InboundCallback, Event: &c3types.InboundEvent{Callback: &c3types.CallbackEvent{Data: "x"}}}, unnamed},
+	} {
+		if got := titleOf(&test.in); got != test.want {
+			t.Errorf("got %q, want %q", got, test.want)
+		}
+	}
+
+	server, chat, _ := connectedChat(t)
+	chat.push(message(1, "fix the login"))
+	waitForTexts(t, server, 1)
+	if got := server.taken()[len(server.taken())-1]["titleSeed"]; got != "fix the login" {
+		t.Errorf("T3 hears the name %v", got)
+	}
+
+	server, chat, _ = connectedChat(t)
+	chat.isGuests = true
+	chat.push(fromGuest(1, "call it mine"))
+	waitForTexts(t, server, 1)
+	if got, isThere := server.taken()[len(server.taken())-1]["titleSeed"]; isThere {
+		t.Errorf("a guest names the thread %v", got)
+	}
+}
+
 func TestOrdinaryTextStaysAsItIs(t *testing.T) {
 	const text = "git commit -m \"c3-t3-adapter: fix\" # <Context.Provider> <contexts>"
 	if in := message(1, text); words(&in) != text {

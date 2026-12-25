@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"crypto/rand"
 
@@ -139,6 +141,31 @@ func words(in *c3types.Inbound) string {
 		text = "(no content)"
 	}
 	return inText(ofSender(text, in.ForwardOrigin))
+}
+
+// unnamed is T3's own name for a thread without one. As a message's suggestion it has T3 make a name from the
+// message all the same.
+const unnamed = "New thread"
+
+// titleOf is a name for a thread that begins with a message, until T3 has made a better one from it.
+func titleOf(in *c3types.Inbound) string {
+	if in.IsEvent() { // the words are C3's
+		return unnamed
+	}
+	bare := *in
+	bare.ForwardOrigin = nil
+	if at := slices.IndexFunc(in.Merged, func(part c3types.MergedSource) bool { return part.Text != "" }); at >= 0 {
+		bare.Text, bare.Merged = in.Merged[at].Text, nil
+	}
+	title := strings.TrimPrefix(strings.Join(strings.Fields(words(&bare)), " "), "[Transcribed voice]: ")
+	isSeen := strings.ContainsFunc(title, func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) })
+	if !isSeen || strings.HasPrefix(title, "⚠️ [voice transcription failed") { // T3 refuses a message with an empty one
+		return unnamed
+	}
+	if runes := []rune(title); len(runes) > 60 {
+		title = string(runes[:59]) + "…"
+	}
+	return title
 }
 
 // ofSender guards one message's text: no line in it can read as another message, and what the sender only passes on

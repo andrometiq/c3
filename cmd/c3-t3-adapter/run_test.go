@@ -1285,6 +1285,17 @@ func TestT3sThreadsForAChat(t *testing.T) {
 			t.Errorf("%s: called %v, want %v", folder, methods, want)
 		}
 	}
+	if answer := ask(ipc.T3Request{Action: ipc.T3Name, ThreadID: "old", Title: "Invoice fixes"}); answer.Err != "" {
+		t.Errorf("a new name: %+v", answer)
+	}
+	if calls := server.taken(); fmt.Sprintf("%v %v %v", calls[len(calls)-1]["type"], calls[len(calls)-1]["threadId"], calls[len(calls)-1]["title"]) != "thread.metadata.update old Invoice fixes" {
+		t.Errorf("T3 took %v", calls[len(calls)-1])
+	}
+	server.refuses(func(map[string]any) error { return t3.ErrLost })
+	if answer := ask(ipc.T3Request{Action: ipc.T3Name, ThreadID: "old", Title: "Other"}); answer.Err == "" || !answer.IsUnsure {
+		t.Errorf("a name that T3 may have taken: %+v", answer)
+	}
+	server.refuses(nil)
 	chat.set(func() { chat.isTaken = true })
 	if answer := ask(ipc.T3Request{Action: ipc.T3Connect, ThreadID: "thread:2", Attach: &topic}); answer.Err != "someone has it" || slices.Contains(store.connected(), "thread:2") {
 		t.Errorf("a refused claim: %+v, connected %v", answer, store.connected())

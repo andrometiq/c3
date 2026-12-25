@@ -448,6 +448,9 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	if records != nil {
 		payload["context"] = records
 	}
+	if raw == "" && !slices.ContainsFunc(messages, isFromGuest) { // T3 names a thread that has no message and no name yet
+		payload["titleSeed"] = titleOf(&messages[0])
+	}
 	isApart := strings.HasPrefix(send.ID, guestMark) // a guest doesn't interrupt the owner's turn, nor get its answer
 	m.locked(func() { isApart = isApart || m.isQueueing() || m.holds(m.currentRun(), m.isForeign, map[string]bool{}) })
 	switch {

@@ -21,6 +21,7 @@ const (
 	T3Threads = "threads" // list the recent threads, the latest first
 	T3Connect = "connect" // connect ThreadID to a chat
 	T3New     = "new"     // make a thread in Folder and connect it
+	T3Name    = "name"    // give ThreadID the name Title
 )
 
 // T3Request asks for one of the actions above. Several can be open at once.
@@ -30,11 +31,12 @@ type T3Request struct {
 	Action   string `json:"action"`
 	ThreadID string `json:"thread_id,omitempty"`
 	Folder   string `json:"folder,omitempty"` // of the chat, if C3 knows one
+	Title    string `json:"title,omitempty"`
 	// Attach is what the thread's own connection sends to claim the chat, unchanged. An operator chose it.
 	Attach *AttachReq `json:"attach,omitempty"`
 }
 
-// T3Answer answers a T3Request. With Err nothing was connected.
+// T3Answer answers a T3Request. With Err nothing was connected, and no name changed unless IsUnsure.
 type T3Answer struct {
 	Op      Op         `json:"op"` // = OpT3Answer
 	ID      string     `json:"id"`
@@ -42,6 +44,8 @@ type T3Answer struct {
 	Folders []string   `json:"folders,omitempty"` // of T3's projects, the last used first
 	Text    string     `json:"text,omitempty"`    // for the operator, such as what mode the thread is in now
 	Err     string     `json:"err,omitempty"`     // for the operator
+
+	IsUnsure bool `json:"is_unsure,omitempty"` // T3 may have done it in spite of Err
 }
 
 type T3Thread struct {

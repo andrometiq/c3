@@ -95,8 +95,8 @@ func (h *BrokerHost) runCommand(in *c3types.Inbound, cmd, rest string) (string, 
 		return h.broker.queueCommand(in, rest)
 	case strings.EqualFold(cmd, "/drain"):
 		return h.broker.drainCommand(in, rest)
-	case strings.EqualFold(cmd, "/t3") && rest == "":
-		go h.broker.t3Command(MakeRouteKey(in.Channel, in.ChatID, in.TopicID))
+	case strings.EqualFold(cmd, "/t3"):
+		go h.broker.t3Command(MakeRouteKey(in.Channel, in.ChatID, in.TopicID), rest)
 		return "", true
 	}
 	return "", false
