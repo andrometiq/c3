@@ -3,6 +3,33 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D052: A thread keeps full access only on the owner's tap
+
+**Date:** 2026-12-25
+
+**Decision:** C3 still sets a T3 thread with full access to Auto before a
+message from the chat goes in, unless the owner (`master_user_id`) has said
+otherwise. For one thread in one chat that is a button under the line that says
+so. The tap only records the yes: the adapter raises the mode itself, right
+before the next message that finds the thread idle. For a whole chat it is a
+switch on `/t3`'s card, kept in `t3.trusted_chats`. That list only stops C3 from
+lowering a mode; it never raises one. A guest's message always lowers it, ends
+the yes, and takes the chat off the list. No raise comes while a guest's message
+still waits in T3.
+
+**Why:** a tap that raised the mode at once would meet T3's refusal during
+Claude's turn, or a guest's message on its way in, and T3 gives a turn the mode
+that the thread has as the turn starts. An agent can attach itself to any of the
+owner's chats, so being in one must not give it more than it had. The broker
+checks who tapped, on which card, and no tool, command or socket message changes
+the list, since any local agent could use those. A broker that is older or
+doesn't answer counts as a no, and then the line has no button: an older one
+would take the tap from any operator. A refused raise holds no message back,
+because the work matters more than the mode. When it isn't clear whether T3 did
+raise the mode, C3 lowers it before anything else goes in, and starts over. T3
+may refuse that too, so a message that T3 took after the raise also settles it,
+once T3 shows it: what T3 shows by then has the raise in it, if there was one.
+
 ## D051: T3 Code gets one adapter for all its agents, and T3's own word decides
 
 **Date:** 2026-12-24

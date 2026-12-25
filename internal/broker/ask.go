@@ -79,6 +79,7 @@ type pendingAsk struct {
 	waiting
 	accepted    string // the card's last body if the sent answer counts
 	inGuestChat bool   // its card names no program and no reason
+	forOwner    bool   // see ownerAskPrefix
 
 	// createdAt is when the ask was registered, stamped by register (FIX-1). The
 	// reaper expires asks older than askExpiryTTL, and the size cap evicts the
@@ -198,14 +199,14 @@ func (r *askRegistry) has(askID string) bool {
 // mutating anything. ok=false when askID is not registered. Peeked before any
 // resolve path runs so a mis-bound tap is refused before a multi-select toggle
 // has already flipped selection state on its way to being rejected.
-func (r *askRegistry) bindingOf(askID string) (owner *Stub, messageID int64, ok bool) {
+func (r *askRegistry) bindingOf(askID string) (owner *Stub, messageID int64, forOwner, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p, ok := r.m[askID]
 	if !ok {
-		return nil, 0, false
+		return nil, 0, false, false
 	}
-	return p.owner, p.messageID, true
+	return p.owner, p.messageID, p.forOwner, true
 }
 
 // take atomically removes and returns the pendingAsk (resolve-once). The second
@@ -327,6 +328,11 @@ func askKeyboardFor(p *pendingAsk) [][]c3types.Button {
 			Data: askSkipData(p.askID),
 		}})
 	}
+	if p.forOwner {
+		for _, row := range rows {
+			row[0].Data = c3InternalCallbackPrefix + row[0].Data
+		}
+	}
 	return rows
 }
 
@@ -411,6 +417,11 @@ func parseAskData(data string) (askID string, idx int, ok bool) {
 // transferred claim) — and (b) edits the message to record the outcome and CLEAR
 // the keyboard, preventing double answers / stale taps.
 func (b *Broker) resolveAsk(route RouteKey, cb *c3types.CallbackEvent) bool {
+	return b.resolveAskFor(route, cb, false)
+}
+
+// resolveAskFor is resolveAsk, for a question for the owner alone when resolveOwnerAsk has checked that they tapped.
+func (b *Broker) resolveAskFor(route RouteKey, cb *c3types.CallbackEvent, forOwner bool) bool {
 	if b == nil || b.Asks == nil || cb == nil {
 		return false
 	}
@@ -424,7 +435,7 @@ func (b *Broker) resolveAsk(route RouteKey, cb *c3types.CallbackEvent) bool {
 	defer b.prompts.end()
 	// One gate, one routes-table read: it returns the recipient every resolve path
 	// below must deliver to (see ownerRecipient / deliverAskResult).
-	recipient, bound := b.askTapRecipient(route, askID, cb)
+	recipient, bound := b.askTapRecipient(route, askID, cb, forOwner)
 	if !bound {
 		return false
 	}
@@ -472,10 +483,13 @@ func (b *Broker) resolveAsk(route RouteKey, cb *c3types.CallbackEvent) bool {
 // us) and carries no recipient; the resolve paths find nothing to take, and
 // deliverAskResult refuses a nil recipient, so nothing can be delivered
 // unchecked.
-func (b *Broker) askTapRecipient(route RouteKey, askID string, cb *c3types.CallbackEvent) (*Stub, bool) {
-	owner, msgID, ok := b.Asks.bindingOf(askID)
+func (b *Broker) askTapRecipient(route RouteKey, askID string, cb *c3types.CallbackEvent, forOwner bool) (*Stub, bool) {
+	owner, msgID, isForOwner, ok := b.Asks.bindingOf(askID)
 	if !ok {
 		return nil, true
+	}
+	if isForOwner != forOwner {
+		return nil, false
 	}
 	if msgID != 0 && cb.MessageID != 0 && msgID != cb.MessageID {
 		log.Printf("ask MSG-MISMATCH chan=%s chat=%d topic=%s ask=%s want_msg=%d got_msg=%d: tap not bound to the question message",

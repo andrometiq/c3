@@ -119,7 +119,7 @@ func TestNoMessageRunsWithFullAccess(t *testing.T) {
 	if kinds := server.kinds(); !slices.Equal(kinds, []string{"thread.runtime-mode.set", "message.dispatch"}) {
 		t.Errorf("T3 took %q", kinds)
 	}
-	waitForChat(t, chat, waiting, nowAutoText)
+	waitForChat(t, chat, waiting, nowAutoText+asksOwner)
 }
 
 func TestWhatT3HoldsBackIsToldAndGoesFirst(t *testing.T) {

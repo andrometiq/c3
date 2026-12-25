@@ -35,7 +35,7 @@ func eventMessage(ev *c3types.Inbound) *c3types.Inbound {
 	if ev.Event == nil {
 		return nil
 	}
-	messageID := ev.MessageID
+	messageID, sender := ev.MessageID, ev.Sender
 	var text string
 	switch ev.Kind {
 	case c3types.InboundCallback:
@@ -61,6 +61,9 @@ func eventMessage(ev *c3types.Inbound) *c3types.Inbound {
 		if poll == nil {
 			return nil
 		}
+		if poll.MayBeGuests() { // the row keeps that, for sessions that let nobody but the owner do some things
+			sender = c3types.Sender{Guest: c3types.PollVoters}
+		}
 		options := make([]string, len(poll.Options))
 		for i, option := range poll.Options {
 			options[i] = fmt.Sprintf("%q=%d", option.Text, option.VoterCount)
@@ -69,7 +72,7 @@ func eventMessage(ev *c3types.Inbound) *c3types.Inbound {
 	default:
 		return nil
 	}
-	return &c3types.Inbound{Channel: ev.Channel, ChatID: ev.ChatID, TopicID: ev.TopicID, Sender: ev.Sender, Timestamp: ev.Timestamp, ConvKind: ev.ConvKind, TestInjected: ev.TestInjected, Text: text, ReplyTo: &c3types.ReplyContext{MessageID: messageID}}
+	return &c3types.Inbound{Channel: ev.Channel, ChatID: ev.ChatID, TopicID: ev.TopicID, Sender: sender, Timestamp: ev.Timestamp, ConvKind: ev.ConvKind, TestInjected: ev.TestInjected, Text: text, ReplyTo: &c3types.ReplyContext{MessageID: messageID}}
 }
 
 func eventActor(actor c3types.Sender) string {

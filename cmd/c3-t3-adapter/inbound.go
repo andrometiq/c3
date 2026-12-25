@@ -707,9 +707,8 @@ var (
 // dispatch sends messages to the agent: raw as it is, or else each in a block of its own.
 func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound, raw string) error {
 	thread := m.known()
-	var isCurrent, isFresh, needsSheet, hasQuestion bool
+	var isFresh, needsSheet, hasQuestion bool
 	var notice, route string
-	var blocked *t3.CallError
 	m.locked(func() {
 		agent := m.view.thread.ModelSelection.InstanceID
 		if agent != "" && chat.Agent != agent { // it knows nothing of this chat, or that isn't known
@@ -719,7 +718,6 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 			chat.NeedsSheet, chat.Agent, m.isChanged = true, "", true
 		}
 		send.Agent = cmp.Or(send.Agent, agent)
-		isCurrent, blocked = m.isCurrent, m.blocked
 		isFresh, needsSheet, hasQuestion, notice, route = m.IsFresh, chat.NeedsSheet, m.hasQuestion(), chat.Notice, chat.Route
 	})
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {
@@ -728,22 +726,16 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	if _, off := m.server.Offers(); off[t3.Delivery] != "" {
 		return errOther
 	}
-	switch { // the thread may have got full access that C3 hasn't heard of
-	case !isCurrent && blocked != nil:
-		return &t3.CallError{Method: blocked.Method, Request: blocked.Request, Reason: blocked.Reason} // the message isn't refused, so it is kept
-	case !isCurrent:
-		return t3.ErrDown
-	}
 	driver, err := m.driver(ctx, thread.ModelSelection.InstanceID)
 	if err != nil {
 		return err
 	}
-	said, err := m.askBeforeActing(ctx, thread)
+	mode, _, err := m.settleAccess(ctx, messages, true)
 	if err != nil {
 		return err
 	}
 	checked := m.known() // only this agent, in this mode, may get it
-	if checked.ModelSelection.InstanceID != thread.ModelSelection.InstanceID || checked.RuntimeMode == "full-access" || said == "" && checked.RuntimeMode != thread.RuntimeMode {
+	if checked.ModelSelection.InstanceID != thread.ModelSelection.InstanceID || checked.RuntimeMode != mode {
 		return t3.ErrDown
 	}
 	if err := m.resume(ctx, chat, messages); err != nil {
@@ -807,7 +799,8 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	}
 	isApart := strings.HasPrefix(send.ID, guestMark) // a guest doesn't interrupt the owner's turn, nor get its answer
 	m.locked(func() {
-		isApart = isApart || m.FullRun != "" && m.FullRun == m.latest(isAtWork) || m.isQueueing(chat) || m.holds(m.currentRun(), chat.isForeign, map[string]bool{})
+		isFullRun := mode != fullMode && m.FullRun != "" && m.FullRun == m.latest(isAtWork) // it has more power than the thread now
+		isApart = isApart || isFullRun || m.isQueueing(chat) || m.holds(m.currentRun(), chat.isForeign, map[string]bool{})
 	})
 	switch {
 	case isFresh:
@@ -850,6 +843,12 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 			chat.Refused, m.refusal, m.isChanged = chat.Refused+1, send.Keys, true
 		case err == nil:
 			m.landed(send)
+			if a := m.Access; a != nil && a.IsInDoubt {
+				a.Later, m.isChanged = messagePrefix+send.ID, true
+			}
+			if isGuests(messagePrefix+send.ID) && !m.isShown(messagePrefix+send.ID) {
+				m.unseen = append(m.unseen, messagePrefix+send.ID)
+			}
 			if payload["deliveryIntent"] == nil && !isGuests(messagePrefix+send.ID) && !m.hasRunOf(messagePrefix+send.ID) {
 				m.queued = messagePrefix + send.ID
 			}
@@ -900,23 +899,18 @@ func (m *member) fitted(ctx context.Context, in c3types.Inbound) (string, []t3.A
 
 // isFromGuest says whether a guest has a part in a message: their own words, or a vote.
 func isFromGuest(in c3types.Inbound) bool {
-	poll := in.Kind == c3types.InboundPollResult && in.Event != nil && in.Event.PollResult != nil
-	return isGuestsOwn(in) || poll && (in.Event.PollResult.TotalVoters == 0 || strings.HasSuffix(in.Event.PollResult.Question, c3types.GuestsVoted)) // a poll can close by itself
+	return isGuestsOwn(in) || in.Sender.Guest == c3types.PollVoters || in.Event != nil && in.Event.PollResult != nil && in.Event.PollResult.MayBeGuests()
 }
 
+// isGuestsOwn says whether a guest wrote in the chat. Votes don't show that one did.
 func isGuestsOwn(in c3types.Inbound) bool {
-	return in.Sender.Guest != "" || slices.ContainsFunc(in.Merged, func(source c3types.MergedSource) bool { return source.Sender.Guest != "" })
+	return in.Sender.Guest != "" && in.Sender.Guest != c3types.PollVoters || slices.ContainsFunc(in.Merged, func(source c3types.MergedSource) bool { return source.Sender.Guest != "" })
 }
 
 func (m *member) known() (thread t3.Thread) {
 	m.locked(func() { thread = m.view.thread })
 	return thread
 }
-
-const (
-	nowAutoText       = "This thread had full access. C3 set it to Auto, so risky steps are asked first; how much it asks depends on the agent."
-	nowSupervisedText = "With this agent T3 approves everything on Auto, as with full access. C3 set the thread to Supervised, so it asks first."
-)
 
 // driver is the kind of one of T3's agents. It stays the same for an instance.
 func (r *runner) driver(ctx context.Context, instance string) (string, error) {
@@ -936,39 +930,6 @@ func (r *runner) driver(ctx context.Context, instance string) (string, error) {
 		r.drivers[p.InstanceID] = p.Driver
 	}
 	return r.drivers[instance], nil
-}
-
-// askBeforeActing sees to it that the agent of a thread that a chat steers asks before risky steps, and returns what
-// it told the chat of that. T3 may refuse while the agent works.
-func (m *member) askBeforeActing(ctx context.Context, thread t3.Thread) (said string, err error) {
-	if thread.RuntimeMode != "full-access" && thread.RuntimeMode != "auto" {
-		return "", nil
-	}
-	kind, err := m.driver(ctx, thread.ModelSelection.InstanceID)
-	if err != nil {
-		return "", err
-	}
-	mode, said := "auto", nowAutoText
-	if kind == "acpRegistry" { // for these T3 answers every request itself with yes, on Auto too
-		mode, said = "approval-required", nowSupervisedText
-	}
-	if thread.RuntimeMode == mode {
-		return "", nil
-	}
-	err = m.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.runtime-mode.set", "commandId": "c3:cmd:" + rand.Text(),
-		"threadId": m.id, "runtimeMode": mode}, nil)
-	var refused *t3.CallError
-	if errors.As(err, &refused) && !refused.LacksRight {
-		return "", errFull
-	}
-	if err != nil {
-		return "", err
-	}
-	return said, m.change(func() {
-		m.FullRun, m.isChanged = m.latest(isAtWork), true
-		m.view.thread.RuntimeMode = mode // T3's own word on it can come after the next message
-		m.say(m.chat(), said)
-	})
 }
 
 // upload passes a file from the chat on to T3. A note stands in for one that can't be.

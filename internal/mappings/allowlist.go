@@ -47,7 +47,8 @@ func (mf *MappingsFile) IsGroupAllowed(chatID int64) bool {
 }
 
 // AddAllowedUser appends userID to the allowlist if not already present.
-// Idempotent. Allocates mf.Allowlist if nil.
+// Idempotent. Allocates mf.Allowlist if nil. Who comes in anew has to say again
+// that their private chat, which has the same id, may keep full access.
 func (mf *MappingsFile) AddAllowedUser(userID int64) {
 	if mf.Allowlist == nil {
 		mf.Allowlist = &Allowlist{}
@@ -57,6 +58,7 @@ func (mf *MappingsFile) AddAllowedUser(userID int64) {
 			return
 		}
 	}
+	mf.TrustChat(userID, false)
 	mf.Allowlist.Users = append(mf.Allowlist.Users, userID)
 }
 
@@ -70,6 +72,7 @@ func (mf *MappingsFile) AddAllowedGroup(chatID int64) {
 		if mf.Allowlist == nil {
 			mf.Allowlist = &Allowlist{}
 		}
+		mf.TrustChat(chatID, false) // somebody can have taken the group out of the file by hand
 		mf.Allowlist.Groups = append(mf.Allowlist.Groups, chatID)
 	}
 }
@@ -82,6 +85,7 @@ func (mf *MappingsFile) IsGuestGroup(chatID int64) bool {
 
 // AddGuestGroup lets the group in, as a guest group.
 func (mf *MappingsFile) AddGuestGroup(chatID int64) {
+	mf.TrustChat(chatID, false)
 	if mf.Allowlist == nil {
 		mf.Allowlist = &Allowlist{}
 	}
@@ -98,11 +102,29 @@ func (mf *MappingsFile) RemoveAllowedGroup(chatID int64) bool {
 	if !mf.IsGroupAllowed(chatID) {
 		return false
 	}
+	mf.TrustChat(chatID, false)
 	list := mf.Allowlist
 	if slices.Contains(list.GuestGroups, chatID) {
 		list.RemovedGuestGroups = append(without(list.RemovedGuestGroups, chatID), chatID)
 	}
 	list.Groups, list.GuestGroups = without(list.Groups, chatID), without(list.GuestGroups, chatID)
+	return true
+}
+
+// IsTrustedChat reports whether T3 threads keep full access in the chat.
+func (mf *MappingsFile) IsTrustedChat(chatID int64) bool {
+	return mf != nil && slices.Contains(mf.T3.TrustedChats, chatID)
+}
+
+// TrustChat puts a chat on that list or takes it off, and reports whether that changed anything.
+func (mf *MappingsFile) TrustChat(chatID int64, isTrusted bool) (isChanged bool) {
+	if chatID == 0 || mf.IsTrustedChat(chatID) == isTrusted {
+		return false
+	}
+	mf.T3.TrustedChats = without(mf.T3.TrustedChats, chatID)
+	if isTrusted {
+		mf.T3.TrustedChats = append(mf.T3.TrustedChats, chatID)
+	}
 	return true
 }
 

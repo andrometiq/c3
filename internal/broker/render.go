@@ -135,7 +135,8 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		isForGuests := !isHeld && b.isGuestChat(key)
 		isSilent := b.isRemovedGuestChat(key, rows) ||
 			isForGuests && !slices.ContainsFunc(rows, func(row queue.TrackedInbound) bool {
-				return !isUpload(row) && row.Inbound.Sender != c3types.Sender{} // a poll's result has no sender
+				sender := row.Inbound.Sender // a poll's result has none, or its voters
+				return !isUpload(row) && sender != c3types.Sender{} && sender.Guest != c3types.PollVoters
 			}) // nobody there wrote
 		b.notices.mu.Lock()
 		r := b.notices.routes[key]

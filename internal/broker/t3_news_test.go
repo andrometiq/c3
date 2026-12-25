@@ -53,7 +53,7 @@ func TestT3NewsOfOtherThreads(t *testing.T) {
 	}
 	tapT3(b, card, "tell", guestTestOwner, 900)
 	if edits := ch.editCallsSnapshot(); !strings.HasSuffix(edits[len(edits)-1].Text, "\n\nC3 writes to your private chat when another thread waits for you, fails or hits a limit.") ||
-		!strings.HasSuffix(t3Labels(edits[len(edits)-1].Buttons), "|🔕 Stop telling me about other threads =hush") {
+		!strings.HasSuffix(t3Labels(edits[len(edits)-1].Buttons), "|🔕 Stop telling me about other threads =hush|🔓 Keep full access in this whole group =keep") {
 		t.Errorf("switched on: %+v", edits[len(edits)-1])
 	}
 	path, _ := mappings.DefaultPath()

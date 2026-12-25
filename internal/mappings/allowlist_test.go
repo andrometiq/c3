@@ -169,3 +169,45 @@ func TestAnOlderC3DoesNotLetAGuestGroupIn(t *testing.T) {
 		t.Errorf("paired anew: %+v", mf.Allowlist)
 	}
 }
+
+func TestTrustedChats(t *testing.T) {
+	mf := &MappingsFile{SchemaVersion: 1}
+	if !mf.TrustChat(-1, true) || mf.TrustChat(-1, true) || mf.TrustChat(-2, false) || mf.TrustChat(0, true) {
+		t.Errorf("the list is %v", mf.T3.TrustedChats)
+	}
+	clone := mf.Clone()
+	clone.T3.TrustedChats[0] = -9
+	clone.TrustChat(-2, true)
+	if !slices.Equal(mf.T3.TrustedChats, []int64{-1}) {
+		t.Errorf("changing a copy changed the original: %v", mf.T3.TrustedChats)
+	}
+	if mf.AddGuestGroup(-1); mf.IsTrustedChat(-1) {
+		t.Error("a guest group is on the list")
+	}
+	mf.AddAllowedGroup(-5)
+	mf.TrustChat(-5, true)
+	if mf.RemoveAllowedGroup(-5); mf.IsTrustedChat(-5) {
+		t.Error("a removed group is still on the list")
+	}
+	mf.TrustChat(-6, true) // as a file has it from which somebody took the group, or the operator, by hand
+	mf.TrustChat(6, true)
+	mf.AddAllowedGroup(-6)
+	if mf.AddAllowedUser(6); mf.IsTrustedChat(-6) || mf.IsTrustedChat(6) {
+		t.Error("who is let in anew has the old trust")
+	}
+	mf.TrustChat(-6, true)
+	mf.TrustChat(6, true)
+	mf.AddAllowedGroup(-6)
+	if mf.AddAllowedUser(6); !mf.IsTrustedChat(-6) || !mf.IsTrustedChat(6) {
+		t.Error("pairing what is in already took the trust away")
+	}
+	for _, bad := range [][]int64{{0}, {-1, -2, -1}} {
+		mf.T3.TrustedChats = bad
+		if mf.Validate() == nil {
+			t.Errorf("%v is valid", bad)
+		}
+	}
+	if mf.T3.TrustedChats = []int64{-1, 7}; mf.Validate() != nil {
+		t.Error(mf.Validate())
+	}
+}

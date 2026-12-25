@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -23,6 +24,7 @@ import (
 //   - For each topic: its group, if set, exists in groups.
 //   - For each mapping: its channel exists.
 //   - For each guest: ValidateGuest, and no Telegram account twice.
+//   - For each trusted chat: an id, and only once.
 //
 // This does NOT validate against Telegram (e.g. that chat_ids are real groups
 // the bot has access to). Network validation lives in the channel module.
@@ -67,6 +69,11 @@ func (mf *MappingsFile) Validate() error {
 	}
 	if err := mf.validateGuests(); err != nil {
 		return err
+	}
+	for i, chatID := range mf.T3.TrustedChats {
+		if chatID == 0 || slices.Contains(mf.T3.TrustedChats[:i], chatID) {
+			return fmt.Errorf("mappings: t3.trusted_chats has %d twice, or a 0", chatID)
+		}
 	}
 	if mf.AutoModeApproval != nil {
 		if err := validateAutoModeApproval(mf.AutoModeApproval); err != nil {

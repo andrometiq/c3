@@ -35,6 +35,8 @@ type threadState struct {
 	IsFresh bool   // the next message starts with an empty context
 	FullRun string // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
 
+	Access *access `json:",omitempty"` // what C3 did about full access; an older C3 drops it, and asks again
+
 	Chats []*chatState // for now always one
 }
 

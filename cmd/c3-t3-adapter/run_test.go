@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,11 @@ type fakeT3 struct {
 	hasQueue  bool        // it steers, queues and holds messages as T3 does; else each runs at once
 	turns     []*fakeTurn // of a T3 with a queue
 
+	driver string // of its agent: it then has modes as T3 does (access_test.go)
+	mode   string // of the thread, for the turns that begin
+	hidden int    // the events from here on don't come yet, if not 0
+	isLate bool   // an older word on the thread comes before the one on a mode that was just set
+
 	forced     string        // what it says to a force stop: a result, or why not
 	onForce    func() error  // and what happens before that
 	projection string        // of the thread, for /status
@@ -62,6 +68,7 @@ type fakeTurn struct {
 	number                int
 	message, text, status string
 	isHeld                bool
+	mode                  string // that it began with
 }
 
 func newFakeT3() *fakeT3 {
@@ -154,6 +161,12 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 			return nil
 		}
 	}
+	if command["type"] == "thread.runtime-mode.set" {
+		if err := f.changeMode(command["runtimeMode"].(string)); err != nil {
+			f.refusals[id] = err.Reason
+			return err
+		}
+	}
 	f.commands = append(f.commands, command)
 	if f.hasQueue {
 		f.carryOut(command)
@@ -176,6 +189,9 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 }
 
 func (f *fakeT3) show(turn *fakeTurn) {
+	if turn.status == "running" && turn.mode == "" {
+		turn.mode = f.mode
+	}
 	run := fmt.Sprint("run:", turn.number)
 	f.add(fmt.Sprintf(`run.updated {"id":%q,"ordinal":%d,"status":%q,"userMessageId":%q,"queueHeld":%v}`, run, turn.number, turn.status, turn.message, turn.isHeld),
 		fmt.Sprintf(`message.updated {"id":%q,"runId":%q,"createdBy":"user","text":%q}`, turn.message, run, turn.text))
@@ -258,6 +274,9 @@ func (f *fakeT3) Follow(ctx context.Context, _ string, after int64, handle func(
 	for isLive := false; ; {
 		f.mu.Lock()
 		events, changed, forgotten, isDown, isGone, unopened := slices.Clone(f.events), f.changed, f.forgotten, f.isDown, f.isGone, f.unopened
+		if f.hidden > 0 {
+			events = events[:f.hidden]
+		}
 		f.mu.Unlock()
 		if unopened != nil {
 			return unopened
@@ -403,8 +422,10 @@ type fakeBroker struct {
 	tap       string
 	taps      []string      // one per question, before tap
 	beforeTap func()        // what happens while a question is open
+	onAccess  func()        // and once, while the thread asks for the word on full access
 	moved     *ipc.RouteRef // the topic that the thread has now, if not alpha
 	isGuests  bool          // guests read the topic
+	access    string        // its word on full access there, if not "ask"; or "error"
 	owners    []string      // what the owner got instead
 	notice    string        // what it says of a chat as it is attached
 	cards     []string      // the ids of the cards, in order
@@ -536,6 +557,9 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			break
 		}
 		b.sent = append(b.sent, ask.Question+" "+fmt.Sprint(ask.Options))
+		if ask.OwnerOnly {
+			b.sent[len(b.sent)-1] += forTheOwner
+		}
 		if ask.Waits {
 			b.cards = append(b.cards, ask.AskID)
 			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, OK: !b.isPicky})
@@ -561,6 +585,10 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 	var call ipc.ToolCallReq
 	_ = json.Unmarshal(raw, &call)
 	text := "sent (id: 1)"
+	if do := b.onAccess; do != nil && call.Name == ipc.ToolFullAccess {
+		b.onAccess = nil
+		do()
+	}
 	switch {
 	case call.Name == "download_attachment" && b.slowFile != nil:
 		go func(isDue chan struct{}) {
@@ -584,6 +612,11 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 		return
 	case call.Name == "send_typing":
 		b.typed++
+	case call.Name == ipc.ToolFullAccess:
+		text = cmp.Or(b.access, ipc.FullAccessAsk)
+		if b.isGuests {
+			text = ipc.FullAccessNever
+		}
 	default:
 		line := call.Args["text"].(string)
 		instead, isShared := call.Args["for_guests"].(string)
@@ -599,6 +632,10 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 			line += fmt.Sprint(" ", media)
 		}
 		b.sent = append(b.sent, line)
+	}
+	if text == "error" {
+		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "unknown tool"}})
+		return
 	}
 	_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Result: map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}})
 }
@@ -1088,7 +1125,7 @@ func TestAnAgentThatAsksNothingOnAutoIsSupervised(t *testing.T) {
 		})
 		chat.push(message(1, "one"), message(2, "two"))
 		waitForEmptyQueue(t, chat)
-		waitForChat(t, chat, nowSupervisedText)
+		waitForChat(t, chat, nowSupervisedText+asksOwner)
 		if kinds := server.kinds(); kinds[0] != "thread.runtime-mode.set" || slices.Contains(kinds[1:], "thread.runtime-mode.set") {
 			t.Errorf("on %s T3 took %q", mode, kinds)
 		}

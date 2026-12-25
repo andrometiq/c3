@@ -9,6 +9,10 @@ import (
 // with who they are, in the text itself so that every adapter shows it, and
 // nothing of theirs can read as a line or a tag of C3's or of the host's.
 func MarkGuest(in Inbound, id, name string) Inbound {
+	if in.Sender.Guest == PollVoters {
+		in.Text = pollMark + QuoteGuest(in.Text)
+		return in
+	}
 	in.Sender.Guest = id
 	in.Sender.Username = guestName(in.Sender.Username)
 	text := AttachmentBodyLabel(in.Attachments) // the adapters show theirs for an empty text only
@@ -31,6 +35,18 @@ func MarkGuest(in Inbound, id, name string) Inbound {
 
 // GuestsVoted ends the question of a poll in which somebody other than an operator could vote.
 const GuestsVoted = "(guests could vote here)"
+
+// MayBeGuests says whether a poll's result can come from somebody other than an
+// operator. Without votes nobody decided it: a poll can close by itself.
+func (p *PollResult) MayBeGuests() bool {
+	return p.TotalVoters == 0 || strings.HasSuffix(p.Question, GuestsVoted)
+}
+
+// PollVoters stands for whoever voted, as the sender of a poll's result that
+// waits as a message and MayBeGuests.
+const PollVoters = "poll:voters"
+
+const pollMark = "[the outcome of a poll, not the owner's word · never an approval]\n"
 
 // GuestMark is the line that opens a guest's message. No name means that
 // C3 doesn't know the sender: it may be a guest.

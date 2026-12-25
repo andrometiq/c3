@@ -274,6 +274,8 @@ type t3Card struct {
 	news      string            // and says this
 	canSwitch bool              // C3 knows its owner, who can switch the news on and off here
 	isTelling bool              // and they are on
+	canTrust  bool              // the owner can let threads keep full access in this chat
+	isTrusted bool              // and does
 	chat      RouteKey          // where the card stands
 	messageID int64
 	expireAt  time.Time
@@ -287,6 +289,8 @@ const (
 
 	t3NewsOn  = "tell" // these switch as well
 	t3NewsOff = "hush"
+	t3KeepOn  = "keep"
+	t3KeepOff = "ask"
 )
 
 // view is the card's text and buttons, or no text for a view that it doesn't have.
@@ -324,6 +328,16 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 			add("🔕 Stop telling me about other threads", t3NewsOff)
 		} else if c.canSwitch {
 			add("🔔 Tell me about other threads", t3NewsOn)
+		}
+		where, topics := "this chat", ""
+		if c.target.ChatID < 0 {
+			where, topics = "this whole group", ", in every topic. If a guest writes here, that ends"
+		}
+		if c.isTrusted {
+			text += "\n\nThreads with full access keep it in " + where + topics + "."
+			add("🔒 Ask about full access again", t3KeepOff)
+		} else if c.canTrust {
+			add("🔓 Keep full access in "+where, t3KeepOn)
 		}
 	case name == t3ViewThreads && len(c.threads) > 0:
 		here := "connected here now"
@@ -510,6 +524,8 @@ func (b *Broker) postT3Card(target RouteKey) error {
 	}
 	_, card.canSwitch = b.Mappings().Owner()
 	card.isTelling = card.canSwitch && b.Mappings().T3.TellOfOthers
+	card.canTrust = b.mayKeepFullAccess(target)
+	card.isTrusted = card.canTrust && b.Mappings().IsTrustedChat(target.ChatID)
 	return b.showT3Card(card, func(id string) (string, [][]c3types.Button) { return card.view(id, t3ViewStart, time.Now()) })
 }
 
@@ -592,13 +608,18 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 		b.answerPermCallback(chat, tap.CallbackID, t3AnswerGone, true)
 		return
 	}
-	if choice == t3NewsOn || choice == t3NewsOff {
-		if owner, _ := b.Mappings().Owner(); owner != tap.Actor.UserID {
-			b.answerPermCallback(chat, tap.CallbackID, t3AnswerNotOwner, true)
-			return
-		}
+	isNewsSwitch, isKeepSwitch, problem := choice == t3NewsOn || choice == t3NewsOff, choice == t3KeepOn || choice == t3KeepOff, ""
+	if owner, isKnown := b.Mappings().Owner(); (isNewsSwitch || isKeepSwitch) && (!isKnown || owner != tap.Actor.UserID) {
+		b.answerPermCallback(chat, tap.CallbackID, t3AnswerNotOwner, true)
+		return
+	}
+	switch {
+	case isNewsSwitch:
 		b.switchT3News(choice == t3NewsOn)
 		card.isTelling, choice = choice == t3NewsOn, t3ViewStart
+	case isKeepSwitch && b.mayKeepFullAccess(card.target): // it may have guests since the card was sent
+		problem = b.trustChat(card.target.ChatID, choice == t3KeepOn)
+		card.isTrusted, choice = choice == t3KeepOn, t3ViewStart
 	}
 	req, name, isPick := card.pick(choice)
 	hasMoved := false // the thread got a chat since the news, which the owner is to know first
@@ -613,7 +634,7 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 			b.answerPermCallback(chat, tap.CallbackID, t3AnswerGone, true)
 			return
 		}
-		b.answerPermCallback(chat, tap.CallbackID, "", false)
+		b.answerPermCallback(chat, tap.CallbackID, problem, problem != "")
 		if _, err := b.editKeyboardMessage(chat, card.messageID, text, buttons, c3types.MarkupNone); err != nil {
 			log.Printf("/t3 card edit: %v", err)
 		}

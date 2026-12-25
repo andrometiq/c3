@@ -395,7 +395,11 @@ func (m *member) noteChat(output *ipc.RouteRef) {
 func (m *member) giveUp() {
 	m.session.SetRouteState(nil, nil)
 	m.caught.Store(m.asked.Load())
-	_ = m.change(func() { m.pushed, m.chat().posted, m.overtaking, m.IsLoose, m.isChanged = nil, nil, "", true, true }) // the broker keeps what it pushed, and closes the cards
+	_ = m.change(func() { // the broker keeps what it pushed, and closes the cards
+		m.pushed, m.chat().posted, m.overtaking = nil, nil, ""
+		m.IsLoose, m.isChanged = true, true
+		m.endYes()
+	})
 }
 
 // disconnect ends C3's part in a thread that is no more. Without the release the broker would hold its topic
@@ -627,10 +631,8 @@ func (m *member) hold(err error) {
 		switch {
 		case errors.Is(err, errApart), errors.Is(err, errElsewhere), errors.Is(err, errHeld): // the broker still has it
 		case m.view.thread.DeletedAt != "": // said already
-		case errors.Is(err, errFull) && m.view.thread.RuntimeMode == "full-access":
-			m.tell(chat, "held", "full access", "This thread has full access, and T3 doesn't change that while it works. Your message goes in when it is done.")
 		case errors.Is(err, errFull):
-			m.tell(chat, "held", "full access", "With this agent T3 approves everything on Auto, and doesn't change that while it works. Your message goes in when it is done.")
+			m.tell(chat, "held", "full access", m.whyFull()+" Your message goes in when it is done.")
 		case errors.Is(err, errGone):
 			m.tell(chat, "held", "archived", archivedText)
 		case errors.Is(err, errOther):

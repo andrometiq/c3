@@ -109,10 +109,15 @@ type conversation struct {
 	isStopping bool                 // and T3 hasn't answered yet
 	stops      int                  // how often it stopped one
 	queued     string               // the last message that was to have a turn of its own, until T3 shows it
+	unseen     []string             // the guests' messages that T3 took and hasn't shown yet
 	heldSince  time.Time            // T3 holds a chat message back
 	wasLost    bool                 // T3 went away since the last run began
 	moves      int                  // how often the thread got another chat
 	limits     []window             // of the agent's account, as they were when a turn last ran into one
+
+	threadWords    int  // how often T3 has told of the thread itself, with its mode
+	canAskOwner    bool // this broker lets nobody but the owner answer the owner's question
+	hasAskedBroker bool // whether it does, for a question from before
 }
 
 func newConversation(state *threadState) *conversation {
@@ -161,7 +166,8 @@ func (c *conversation) arrived(chat *chatState, route string) {
 		chat.Outbox, chat.Pending, chat.Answers, chat.Given, chat.CameAt, chat.StoppedAt, chat.HasGuests = nil, "", nil, nil, nil, 0, false
 		chat.Said = slices.DeleteFunc(chat.Said, func(key string) bool { return strings.HasPrefix(key, cardMark) }) // it is asked again here
 		c.Trying, c.Closed = nil, nil
-		for _, about := range []string{"held", "waiting", "resume", "away"} {
+		c.endYes()
+		for _, about := range []string{"held", "waiting", "resume", "away", "raise"} {
 			delete(chat.Told, about)
 		}
 		c.moves++
@@ -320,6 +326,8 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 		}
 		c.put(event.Record)
 		switch record := event.Record.(type) {
+		case *t3.Thread:
+			c.threadWords++
 		case *t3.Run:
 			runs = append(runs, *record)
 		case *t3.TurnItem:
@@ -339,6 +347,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 			c.queued = ""
 		}
 	}
+	c.unseen = slices.DeleteFunc(c.unseen, c.isShown)
 	c.noteHeld(chat, now)
 	if run := c.latest(isAtWork); c.thread.RuntimeMode == "full-access" && run != "" && run != c.FullRun {
 		c.FullRun, c.isChanged = run, true
@@ -435,6 +444,12 @@ func (c *conversation) hasRunOf(message string) bool {
 		}
 	}
 	return false
+}
+
+// isShown says whether T3 has shown a guest's message that it took, and the turn that it waits for.
+func (c *conversation) isShown(message string) bool {
+	_, isThere := c.messages[message]
+	return isThere && c.hasRunOf(message)
 }
 
 func isGuests(message string) bool { return strings.HasPrefix(message, messagePrefix+guestMark) }

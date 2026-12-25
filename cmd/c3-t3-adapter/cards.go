@@ -76,6 +76,8 @@ type cards struct {
 	handing sync.Mutex // and one message to the agent at a time
 	hasNews chan struct{}
 
+	settling sync.Mutex // and one change of the mode (access.go); it may be taken after handing, never before
+
 	tapped     map[string]string // allow, deny, sent or chat, by card: a yes counts for what that card showed
 	calls      map[string]call
 	since      map[string]time.Time // when something was first seen that has no card
@@ -103,6 +105,7 @@ func (m *member) watchCards() {
 	ticker := time.NewTicker(10 * m.delay)
 	defer ticker.Stop()
 	for {
+		m.askBroker()
 		m.showCards()
 		select {
 		case <-m.ctx.Done():
@@ -196,7 +199,7 @@ func (m *member) showCards() {
 
 func (c *card) frame() any {
 	if c.button != "" {
-		return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: []string{c.button}, Waits: true, NotForGuests: true}
+		return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: []string{c.button}, Waits: true, NotForGuests: true, OwnerOnly: c.button == keepButton}
 	}
 	if !c.isQuestion() {
 		title := "run this command"
@@ -815,7 +818,7 @@ func (m *member) decide(chat *chatState, c card) {
 		if !isNoted { // before T3 has it: the turn can end while it takes this in
 			_ = m.answered(chat, c.about())
 		}
-		_, _ = m.askBeforeActing(m.ctx, m.known()) // T3 may refuse that while the turn goes on, which waits for this
+		_, _, _ = m.settleAccess(m.ctx, nil, false) // T3 may refuse that while the turn goes on, which waits for this
 		err = m.respond(m.ctx, c.about(), "answers", map[string]any{"answers": answers})
 	default:
 		var request t3.Request

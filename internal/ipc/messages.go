@@ -241,7 +241,22 @@ type AskRegisterReq struct {
 
 	// NotForGuests has a guest chat refuse the question, with IsGuestChat in the answer.
 	NotForGuests bool `json:"not_for_guests,omitempty"`
+
+	// OwnerOnly has the owner's tap count alone, not another operator's. Without a known owner it is refused. A broker
+	// from before this field lets any operator answer.
+	OwnerOnly bool `json:"owner_only,omitempty"`
 }
+
+// ToolFullAccess is C3's own question, by a tool call without arguments, whether a T3 thread keeps full access in the
+// chat that the session holds. No agent is offered it.
+const ToolFullAccess = "full_access"
+
+// The answers to it.
+const (
+	FullAccessKeep  = "keep"  // the owner trusts the chat
+	FullAccessAsk   = "ask"   // the owner may allow it for the thread
+	FullAccessNever = "never" // guests read the chat, or C3 doesn't know its owner
+)
 
 // AskSettledMsg is the adapter → broker report of how a question ended.
 // Fire-and-forget, and owner-checked like PermissionSettledMsg.

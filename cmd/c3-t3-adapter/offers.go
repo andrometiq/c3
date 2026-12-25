@@ -41,6 +41,9 @@ func (m *member) offers(chat *chatState, now time.Time) (offers []card) {
 	if _, off := m.server.Offers(); off[t3.ForceStop] == "" {
 		offer(m.killID(), m.Stuck, killButton, stuckText, killText, isAtWork(m.runs[m.Stuck]))
 	}
+	if a := m.Access; a != nil && a.Card != "" {
+		offer(a.Card, "", keepButton, a.line(), "", m.canAskOwner && m.view.thread.RuntimeMode == a.Low) // somebody can change it in T3 meanwhile
+	}
 	return offers
 }
 
@@ -59,8 +62,11 @@ func (c *conversation) isGoingOn(run string) bool {
 // takeUp does what an offer's button says, and tells what came of it. While T3 can't be reached, the next look tries again.
 func (m *member) takeUp(chat *chatState, c card) {
 	do := m.goOn
-	if c.button == killButton {
+	switch c.button {
+	case killButton:
 		do = m.kill
+	case keepButton:
+		do = m.keep
 	}
 	done, came, err := do(c)
 	if errors.Is(err, t3.ErrLost) {
@@ -174,6 +180,8 @@ func (m *member) whyOver(chat *chatState, c card) string {
 		return "Not known whether T3 did it"
 	case chat.Told["T3"] != "":
 		return "T3 can't be reached"
+	case c.button == keepButton:
+		return "No longer open"
 	case c.button == killButton && isAtWork(m.runs[run]):
 		return "There is a newer one"
 	case c.button == killButton:

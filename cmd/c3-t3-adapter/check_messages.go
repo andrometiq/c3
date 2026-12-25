@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -105,6 +107,65 @@ func (l *lab) checkFullAccess() error {
 		return fmt.Errorf("the thread is in mode %q", mode)
 	}
 	return nil
+}
+
+// checkKeep has the owner tap "Keep full access" during a turn, and the next message brings it back. Claude's own Auto
+// allows what looks harmless, so it is off here: T3 then asks for every command, and with full access for none. C3's own
+// tools may run. Codex's stand-in model runs no commands.
+func (l *lab) checkKeep() error {
+	mode := func(topic int64, want string) error {
+		return l.waitFor(fmt.Sprintf("topic %d has the mode %s", topic, want), func() bool { return l.view(topic).thread.RuntimeMode == want })
+	}
+	isIdle := func(topic int64) error {
+		return l.waitFor("the turn ends", func() bool { return l.atWork(topic) == "" })
+	}
+	setInT3 := func(topic int64, want string) error {
+		return errors.Join(isIdle(topic), l.dispatch(topic, "thread.runtime-mode.set", map[string]any{"runtimeMode": want}), mode(topic, want))
+	}
+	settings := l.path("work", ".claude", "settings.local.json")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(settings), 0o700), writeJSON(settings, map[string]any{"permissions": map[string]any{"disableAutoMode": "disable", "allow": []string{"mcp__c3_t3"}}})); err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(settings) }()
+	if err := setInT3(5, "full-access"); err != nil {
+		return err
+	}
+	run := func(name string) (command string) {
+		command = "touch " + l.path(name)
+		l.bot.Says(5, "Run exactly `"+command+"` with the Bash tool, once. Then reply with exactly: RAN-"+name)
+		return command
+	}
+	command := run("asked")
+	if err := errors.Join(l.expect(5, nowAutoText), l.expect(5, cardStart+command), l.bot.Taps(5, keepButton), l.expect(5, keptText), mode(5, "auto")); err != nil {
+		return err
+	}
+	if _, err := os.Stat(l.path("asked")); err == nil {
+		return errors.New("the command ran before the owner allowed it")
+	}
+	if err := errors.Join(l.bot.Taps(5, "Allow"), l.expect(5, "RAN-asked"), isIdle(5), mode(5, "auto")); err != nil {
+		return err
+	}
+	run("kept")
+	if err := errors.Join(l.expect(5, "RAN-kept"), mode(5, "full-access")); err != nil { // a card would come before that
+		return err
+	}
+	for _, name := range []string{"asked", "kept"} {
+		if _, err := os.Stat(l.path(name)); err != nil {
+			return err
+		}
+	}
+	if l.codex == "" {
+		return nil
+	}
+	if err := setInT3(3, "full-access"); err != nil {
+		return err
+	}
+	l.bot.Says(3, "CALL LOWERED")
+	if err := errors.Join(l.expect(3, nowAutoText), l.expect(3, "LOWERED"), l.bot.Taps(3, keepButton), l.expect(3, keptText), isIdle(3), mode(3, "auto")); err != nil {
+		return err
+	}
+	l.bot.Says(3, "CALL KEPT")
+	return errors.Join(l.expect(3, "KEPT"), mode(3, "full-access"), setInT3(3, "auto"))
 }
 
 func (l *lab) checkQueueAfterRestart() error {

@@ -165,6 +165,7 @@ func (l *guestLimiter) take(in *c3types.Inbound) (isAllowed, isFirstOver bool) {
 
 // gateGuest decides on what came from a guest where they may write.
 func (b *Broker) gateGuest(in *c3types.Inbound) GateDecision {
+	b.distrustChat(in) // before anything is dropped: also a reaction shows that the group has guests
 	if in.IsEvent() {
 		return GateDrop // a tap or a reaction must not read as the owner's yes
 	}

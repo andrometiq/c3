@@ -138,7 +138,7 @@ func TestT3ShowsThreadsAndConnectsThePick(t *testing.T) {
 	if list := <-requests; list.Action != ipc.T3Threads || list.Folder != b.folderOf(t3TestTopic) {
 		t.Errorf("asked for %+v", list)
 	}
-	if got := t3Labels(card.Buttons); got != "➕ Start a new thread in shop =in0|💬 Continue a thread =threads|🔔 Tell me about other threads =tell" {
+	if got := t3Labels(card.Buttons); got != "➕ Start a new thread in shop =in0|💬 Continue a thread =threads|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
 		t.Errorf("buttons: %s", got)
 	}
 	if card.ChatID != guestTestGroup || card.TopicID == nil || *card.TopicID != 281 {
@@ -212,7 +212,7 @@ func TestTheT3CardTellsThreadsAndFoldersApart(t *testing.T) {
 	if want := "Connect this chat to T3 Code.\n\nNow it has “Unnamed thread · shop”. That thread stays in T3, but leaves this chat.\n\nTo rename it instead, send /t3 name and the new name."; card.Text != want {
 		t.Errorf("the card says %q", card.Text)
 	}
-	const start = "➕ Start a new thread =folders|💬 Continue a thread =threads|🔔 Tell me about other threads =tell"
+	const start = "➕ Start a new thread =folders|💬 Continue a thread =threads|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep"
 	if got := t3Labels(card.Buttons); got != start {
 		t.Errorf("buttons: %s", got)
 	}
@@ -241,11 +241,11 @@ func TestTheT3CardTellsThreadsAndFoldersApart(t *testing.T) {
 	}
 
 	list = ipc.T3Answer{Threads: list.Threads}
-	if said := sendT3(t, b, ch); !strings.Contains(said.Text, "T3 has no open project") || t3Labels(said.Buttons) != "💬 Continue a thread =threads|🔔 Tell me about other threads =tell" {
+	if said := sendT3(t, b, ch); !strings.Contains(said.Text, "T3 has no open project") || t3Labels(said.Buttons) != "💬 Continue a thread =threads|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
 		t.Errorf("without projects: %q with %s", said.Text, t3Labels(said.Buttons))
 	}
 	list = ipc.T3Answer{Folders: []string{"/work/shop"}}
-	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "➕ Start a new thread in shop =in0|🔔 Tell me about other threads =tell" {
+	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "➕ Start a new thread in shop =in0|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
 		t.Errorf("without threads: %s", got)
 	}
 	list = ipc.T3Answer{}
@@ -297,7 +297,7 @@ func TestAFolderThatIsGoneIsNoPlaceForAThread(t *testing.T) {
 	if err := os.Remove(b.folderOf(t3TestTopic)); err != nil {
 		t.Fatal(err)
 	}
-	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "➕ Start a new thread =folders|🔔 Tell me about other threads =tell" {
+	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "➕ Start a new thread =folders|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
 		t.Errorf("buttons: %s", got)
 	}
 }
@@ -656,7 +656,7 @@ func TestAnOlderConnectionOfTheT3AdapterEndsAlone(t *testing.T) {
 		return twoT3Threads(req)
 	})
 	waitUntil(t, "the newer connection", func() bool { return current() != first })
-	if said := sendT3(t, b, ch); len(said.Buttons) != 3 || current() == nil {
+	if said := sendT3(t, b, ch); len(said.Buttons) != 4 || current() == nil {
 		t.Errorf("said %s", said.Text)
 	}
 }

@@ -189,8 +189,11 @@ func TestEventMessageText(t *testing.T) {
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("rows=%+v err=%v", rows, err)
 			}
-			got := rows[0].Inbound
-			if got.Text != tc.want || got.Sender != event.Sender || !got.Timestamp.Equal(event.Timestamp) || got.Channel != event.Channel || got.ChatID != event.ChatID || got.Kind != "" || got.Event != nil || got.ReplyTo.MessageID != 3 {
+			got, sender := rows[0].Inbound, event.Sender
+			if tc.kind == c3types.InboundPollResult {
+				sender = c3types.Sender{Guest: c3types.PollVoters}
+			}
+			if got.Text != tc.want || got.Sender != sender || !got.Timestamp.Equal(event.Timestamp) || got.Channel != event.Channel || got.ChatID != event.ChatID || got.Kind != "" || got.Event != nil || got.ReplyTo.MessageID != 3 {
 				t.Fatalf("converted=%+v want text=%q", got, tc.want)
 			}
 		})

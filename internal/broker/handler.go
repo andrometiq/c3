@@ -713,6 +713,8 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 	var res OutboundResult
 	var failure *ipc.ErrorPayload
 	switch _, isSelected := req.Args["channel"]; {
+	case req.Name == ipc.ToolFullAccess:
+		res.Result = mcpText(b.fullAccess(route))
 	case req.Name == "upload_link":
 		res.Result, res.Err = b.createUploadLink(route, forwardedArgs)
 	case req.Name == "download_attachment" && uploadFileID.MatchString(fileID):
@@ -904,6 +906,11 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 
+	if _, isKnown := b.Mappings().Owner(); req.OwnerOnly && !isKnown {
+		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: "ask: C3 doesn't know its owner"})
+		return
+	}
+
 	if err := refuseKeys(req.Question, req.Options); err != nil {
 		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: err.Error()})
 		return
@@ -922,7 +929,7 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 	p := &pendingAsk{
 		askID: req.AskID, route: route, question: req.Question, options: req.Options,
 		multi: req.Multi, allowSkip: req.AllowSkip, selected: make([]bool, len(req.Options)),
-		owner: stub, waiting: waiting{waits: req.Waits}, inGuestChat: b.isGuestChat(route),
+		owner: stub, waiting: waiting{waits: req.Waits}, inGuestChat: b.isGuestChat(route), forOwner: req.OwnerOnly,
 	}
 	if p.waits {
 		p.shown = fmt.Sprint(p.question, askKeyboardFor(p))

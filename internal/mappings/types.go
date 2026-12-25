@@ -68,6 +68,10 @@ type T3Config struct {
 	// TellOfOthers sends the owner a line when a T3 thread without a chat waits
 	// for them, fails or hits a usage limit. /t3 switches it.
 	TellOfOthers bool `json:"tell_of_others,omitempty"`
+	// TrustedChats are Telegram chats, a group with all its topics, where the
+	// owner lets T3 threads keep full access. Only their tap on /t3's card adds
+	// one, and a guest's message there takes it off.
+	TrustedChats []int64 `json:"trusted_chats,omitempty"`
 }
 
 // BoardConfig holds broker-wide settings for live boards.

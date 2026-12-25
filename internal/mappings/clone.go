@@ -22,6 +22,7 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 		AutoUpdate:    mf.AutoUpdate,
 		T3:            mf.T3,
 	}
+	out.T3.TrustedChats = slices.Clone(mf.T3.TrustedChats)
 	if mf.AutoModeApproval != nil {
 		config := *mf.AutoModeApproval
 		if mf.AutoModeApproval.AgyAllowCommands != nil {
