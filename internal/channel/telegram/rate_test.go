@@ -106,6 +106,51 @@ func TestSendReply_LongPauseFailsAtOnce(t *testing.T) {
 	})
 }
 
+// Several agents at work in one group must not use up the slots that their answers need.
+func TestSendTyping_LeavesSlotsForMessages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := map[string]int{}
+		bc := &funcBotClient{fn: func(int) (json.RawMessage, error) { return json.RawMessage(`true`), nil }}
+		c := &Channel{bot: &gotgbot.Bot{Token: "test", BotClient: methodCounter{bc, calls}}, host: &fakeHost{}, authBrk: newAuthBreaker(auth401Threshold),
+			rate: newRateLimiter(), endpoints: []string{""}, ctx: context.Background()}
+		start := time.Now()
+		for range 15 * 60 / 4 {
+			for topic := range int64(6) {
+				if err := c.SendTyping(-100, &topic); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.Sleep(4 * time.Second)
+		}
+		if waited := time.Since(start) - 15*time.Minute; waited != 0 || calls["sendChatAction"] < 15*18 || calls["sendChatAction"] > 15*20+20 {
+			t.Errorf("%d signals in 15 minutes, which waited %v", calls["sendChatAction"], waited)
+		}
+		start = time.Now()
+		for range 9 {
+			if err := c.rate.Wait(c.ctx, -100); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("messages waited %v", waited)
+		}
+		before := calls["sendChatAction"]
+		if err := c.ValidateTopic(-100, 5); err != nil || calls["sendChatAction"] != before+1 {
+			t.Errorf("a look at a topic was left out: %v", err)
+		}
+	})
+}
+
+type methodCounter struct {
+	gotgbot.BotClient
+	calls map[string]int
+}
+
+func (m methodCounter) RequestWithContext(ctx context.Context, token, method string, params map[string]any, opts *gotgbot.RequestOpts) (json.RawMessage, error) {
+	m.calls[method]++
+	return m.BotClient.RequestWithContext(ctx, token, method, params, opts)
+}
+
 func TestRateWait_BoundsAPauseThatGrows(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newRateLimiter()

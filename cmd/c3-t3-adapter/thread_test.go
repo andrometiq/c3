@@ -377,6 +377,37 @@ func TestSilenceGetsOneLine(t *testing.T) {
 	}
 }
 
+func TestTypingIsShownForATurnOfTheChat(t *testing.T) {
+	const asking = `runtime-request.updated {"id":"ask:1","kind":"command","status":%q}`
+	ours := runIs("run:1", 1, "running", "c3:msg:1")
+	for name, test := range map[string]struct {
+		events []string
+		want   bool
+	}{
+		"nothing runs":                  {nil, false},
+		"it starts":                     {[]string{runIs("run:1", 1, "preparing", "c3:msg:1")}, true},
+		"it runs":                       {[]string{ours}, true},
+		"it waits for its subagents":    {[]string{runIs("run:1", 1, "waiting", "c3:msg:1")}, true},
+		"it is over":                    {[]string{ours, runIs("run:1", 1, "completed", "c3:msg:1")}, false},
+		"it is only in the queue":       {[]string{runIs("run:1", 1, "queued", "c3:msg:1")}, false},
+		"it was typed at the desk":      {[]string{runIs("run:1", 1, "running", "typed:1")}, false},
+		"the desk's runs, ours is next": {[]string{runIs("run:1", 1, "running", "typed:1"), runIs("run:2", 2, "queued", "c3:msg:2")}, false},
+		"it waits for the owner":        {[]string{ours, fmt.Sprintf(asking, "pending")}, false},
+		"the owner has answered":        {[]string{ours, fmt.Sprintf(asking, "pending"), fmt.Sprintf(asking, "resolved")}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := connected()
+			play(t, c, made(test.events...))
+			if c.isTyping(c.chat()) != test.want {
+				t.Errorf("typing is shown: %v", !test.want)
+			}
+			if c.isMuted = true; c.isTyping(c.chat()) {
+				t.Error("typing is shown though C3 can't tell whose turn it is")
+			}
+		})
+	}
+}
+
 func TestForwardedTextFitsTheChat(t *testing.T) {
 	folder, other := t.TempDir(), t.TempDir()
 	inside, outside := filepath.Join(folder, "plot.png"), filepath.Join(other, "secret.png")
@@ -444,5 +475,31 @@ func TestStateSurvivesAndABrokenFileStopsTheStart(t *testing.T) {
 		if _, err := openStore(folder); err == nil || !strings.Contains(err.Error(), second.path) {
 			t.Errorf("%s in the file: %v", broken, err)
 		}
+	}
+}
+
+// A thread that ran for months: C3 asks for each item that ends, and every second, whom a run answers.
+func TestWhomARunAnswersIsFoundQuicklyInALongThread(t *testing.T) {
+	c := connected()
+	chat := c.chat()
+	for i := range 5000 {
+		c.items[fmt.Sprint("item:", i)] = t3.TurnItem{ID: fmt.Sprint("item:", i), Type: "user_input_request", RunID: fmt.Sprint("run:", i%100), RequestID: fmt.Sprint("request:", i)}
+	}
+	for i := range 200 {
+		chat.Answers = append(chat.Answers, fmt.Sprint("elsewhere:", i))
+	}
+	c.runs["run:7"] = t3.Run{ID: "run:7", Ordinal: 7, Status: "running"}
+	began := time.Now()
+	for range 20 { // the sign that the thread works for the chat asks each second
+		if c.wasAnsweredInChat(chat, "run:7") || c.isTyping(chat) {
+			t.Fatal("the chat answered nothing in this run")
+		}
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("20 looks took %v", took)
+	}
+	chat.Answers[199] = "request:4907"
+	if !c.wasAnsweredInChat(chat, "run:7") || !c.isTyping(chat) || c.wasAnsweredInChat(chat, "run:8") {
+		t.Error("the run whose question the chat answered isn't found, or another one is")
 	}
 }

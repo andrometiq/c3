@@ -64,49 +64,6 @@ func (c *Client) Upload(ctx context.Context, name, mimeType string, data []byte)
 	return file, nil
 }
 
-// Shell is what T3's own list shows.
-type Shell struct {
-	Projects []Project
-	Threads  []ThreadShell
-}
-
-type Project struct {
-	ID, WorkspaceRoot     string
-	DefaultModelSelection *Model
-	ArchivedAt, DeletedAt string
-}
-
-type Model struct {
-	InstanceID string   `json:"instanceId"`
-	Model      string   `json:"model"`
-	Options    []Option `json:"options,omitempty"`
-}
-
-// Option is a setting that somebody chose for a model, such as its effort. Its value is a string or a bool.
-type Option struct {
-	ID    string `json:"id"`
-	Value any    `json:"value"`
-}
-
-type ThreadShell struct {
-	ID, ProjectID, Title, WorktreePath string
-	ModelSelection                     Model
-	LatestUserMessageAt, CreatedAt     string // in a form that sorts by time
-	Lineage                            struct {
-		RelationshipToParent   string
-		SideChat, WorkflowStep bool
-	}
-}
-
-// Shell reads T3's list, without the threads that are done for long.
-func (c *Client) Shell(ctx context.Context) (shell Shell, err error) {
-	conn, err := c.connected()
-	if err == nil {
-		err = conn.server.get(ctx, "/api/orchestration/shell?omitOlderSettled=1&omitIdleSubagents=1", conn.token, &shell)
-	}
-	return shell, err
-}
-
 // Folder is where a thread's agent works: its own copy of the project, or the project itself.
 func (c *Client) Folder(ctx context.Context, thread Thread) (string, error) {
 	if thread.WorktreePath != "" {

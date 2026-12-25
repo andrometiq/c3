@@ -57,6 +57,9 @@ type card struct {
 	isDone   bool // the chat has decided it; T3 hasn't said yet what came of that
 	isShared bool // a question that may be meant for somebody else than the chat; guests don't get it
 	isOwn    bool // an approval for one of C3's tools that the agent can do without: C3 declines it
+
+	button string // of an offer of C3's own (offers.go)
+	line   string // and its text for a chat that can't have the button
 }
 
 // about is what a card decides. Two of its cards never count both.
@@ -80,6 +83,7 @@ type cards struct {
 	refusal    []string             // the keys of the one that T3 refused last
 	earlier    []string             // and of those that are known to be no answer
 	ownRefused map[string]int       // how often C3 declined its own tool, by run
+	isUnsure   map[string]bool      // the offers that T3 may have carried out without C3 hearing of it
 }
 
 type call int
@@ -87,10 +91,11 @@ type call int
 const (
 	underWay call = iota + 1
 	taken         // T3 has what the chat decided
+	declined      // T3 didn't do what an offer said
 )
 
 func newCards() cards {
-	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, ownRefused: map[string]int{}}
+	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, ownRefused: map[string]int{}, isUnsure: map[string]bool{}}
 }
 
 // watchCards keeps the chat's cards as T3 has it, until the thread goes.
@@ -124,7 +129,7 @@ func (m *member) showCards() {
 		count := map[bool]int{}
 		chat.posted = slices.DeleteFunc(chat.posted, func(old card) bool {
 			isOver := !slices.ContainsFunc(wanted, func(c card) bool { return c.id == old.id }) &&
-				!(old.isQuestion() && m.calls[old.about()] == underWay && m.requests[old.about()].Status == "resolved") // by whom, it will tell
+				!(m.calls[old.about()] == underWay && (old.button != "" || old.isQuestion() && m.requests[old.about()].Status == "resolved")) // by whom, it will tell
 			if isOver {
 				frames = append(frames, m.ending(chat, old))
 			} else {
@@ -141,8 +146,13 @@ func (m *member) showCards() {
 				}
 				continue
 			}
-			isPosted := slices.ContainsFunc(chat.posted, func(old card) bool { return c.id == old.id })
-			if !isPosted && !c.isDone && !c.isPlain && chat.unsent[c.id] < mostTries && count[c.isQuestion()] < mostCards {
+			line := slices.IndexFunc(chat.Outbox, func(line outgoing) bool { return line.Offer == c.id })
+			isPosted := slices.ContainsFunc(chat.posted, func(old card) bool { return c.id == old.id }) ||
+				line > 0 || line == 0 && chat.Outbox[0].isCard // it will be, in its turn
+			if !isPosted && !c.isDone && !c.isPlain && chat.unsent[c.id] < mostTries && (count[c.isQuestion()] < mostCards || c.button != "") {
+				if line == 0 {
+					chat.Outbox[0].isCard = true
+				}
 				chat.posted = append(chat.posted, c)
 				frames = append(frames, c.frame())
 				count[c.isQuestion()]++
@@ -185,6 +195,9 @@ func (m *member) showCards() {
 }
 
 func (c *card) frame() any {
+	if c.button != "" {
+		return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: []string{c.button}, Waits: true, NotForGuests: true}
+	}
 	if !c.isQuestion() {
 		title := "run this command"
 		if c.item.Type == "command_execution" {
@@ -235,7 +248,7 @@ func why(reason string) string {
 // wanted are the cards for what T3 waits for now, in the order in which it asked.
 func (m *member) wanted(chat *chatState, now time.Time) (wanted []card) {
 	version, off := m.server.Offers()
-	if m.view.thread.ArchivedAt != "" || m.view.thread.DeletedAt != "" || chat.Told["T3"] != "" {
+	if m.isShut(chat) {
 		return nil
 	}
 	for _, lost := range []struct {
@@ -301,12 +314,17 @@ func (m *member) wanted(chat *chatState, now time.Time) (wanted []card) {
 			m.once(chat, "notice:"+id, outgoing{Text: text + ".", IsNotice: true}) // a card may still come
 		}
 	}
-	return wanted
+	return append(wanted, m.offers(chat, now)...)
+}
+
+// isShut says whether a chat can decide nothing: the thread is closed, or the chat knows that T3 is away.
+func (c *conversation) isShut(chat *chatState) bool {
+	return c.view.thread.ArchivedAt != "" || c.view.thread.DeletedAt != "" || chat.Told["T3"] != ""
 }
 
 // cardID is the same after a restart, and another one for any other request or text.
-func (m *member) cardID(parts ...string) string {
-	return digest(m.id + "\n" + strings.Join(parts, "\n"))
+func (c *conversation) cardID(parts ...string) string {
+	return digest(c.id + "\n" + strings.Join(parts, "\n"))
 }
 
 // once tells a chat about something that gets no card.
@@ -486,6 +504,8 @@ func (m *member) ending(chat *chatState, c card) any {
 	outcome, reason := "not_run", ""
 	_, hasLanded := m.messages[messagePrefix+c.id+chatMark(chat.Route)]
 	switch {
+	case c.button != "" && m.calls[c.about()] == taken:
+		outcome = "accepted"
 	case c.item.Type == "command_execution" && (hasLanded || m.tapped[c.id] == "sent"):
 		outcome = "allow"
 	case c.item.Type == "command_execution" && m.tapped[c.id] == "deny":
@@ -494,6 +514,8 @@ func (m *member) ending(chat *chatState, c card) any {
 		reason = "No longer open"
 	case request.Status != "resolved" && (m.view.thread.ArchivedAt != "" || m.view.thread.DeletedAt != ""):
 		reason = "The thread is closed"
+	case c.button != "":
+		reason = m.whyOver(chat, c)
 	case request.Status == "cancelled", request.Status == "expired", request.Decision == "cancel":
 		reason = "The turn was stopped"
 		why := request.ResponseCapability.Reason
@@ -516,7 +538,7 @@ func (m *member) ending(chat *chatState, c card) any {
 	default:
 		reason = "Answer it in T3"
 	}
-	if !c.isQuestion() {
+	if !c.isQuestion() && c.button == "" {
 		return ipc.PermissionSettledMsg{Op: ipc.OpPermissionSettled, RequestID: c.id, Outcome: outcome, Reason: reason}
 	}
 	if outcome == "not_run" {
@@ -577,26 +599,43 @@ func (m *member) takeCardFrame(raw []byte) {
 			})
 		}
 	case ipc.OpAskRegistered:
-		if frame.OK {
-			_ = m.change(func() {
-				chat := m.chat()
-				if at := slices.IndexFunc(chat.posted, func(c card) bool { return c.id == frame.AskID }); at >= 0 {
+		_ = m.change(func() {
+			chat := m.chat()
+			isLine := len(chat.Outbox) > 0 && chat.Outbox[0].isCard && chat.Outbox[0].Offer == frame.AskID
+			if frame.OK {
+				if isLine {
+					chat.Outbox, m.isChanged = chat.Outbox[1:], true
+				}
+				if at := slices.IndexFunc(chat.posted, func(c card) bool { return c.id == frame.AskID && c.isQuestion() }); at >= 0 {
 					m.came(chat, chat.posted[at].inChat())
 				}
+				return
+			}
+			if isLine { // it goes without the button
+				m.close(frame.AskID)
+				chat.Outbox[0].Offer, chat.Outbox[0].isCard = "", false
+			}
+			chat.posted = slices.DeleteFunc(chat.posted, func(c card) bool {
+				if c.id == frame.AskID && c.button != "" && !isLine {
+					m.close(c.id)
+					m.say(chat, c.line)
+				}
+				chat.isRefused[frame.AskID] = chat.isRefused[frame.AskID] || c.id == frame.AskID && !frame.IsGuestChat
+				return c.id == frame.AskID
 			})
-		} else {
-			m.locked(func() {
-				chat := m.chat()
-				chat.posted = slices.DeleteFunc(chat.posted, func(c card) bool {
-					chat.isRefused[frame.AskID] = chat.isRefused[frame.AskID] || c.id == frame.AskID && !frame.IsGuestChat
-					return c.id == frame.AskID
-				})
-				chat.HasGuests, m.isChanged = chat.HasGuests || frame.IsGuestChat, true // the chat became one after the attach
-			})
+			chat.HasGuests, m.isChanged = chat.HasGuests || frame.IsGuestChat, true // the chat became one after the attach
+		})
+		if !frame.OK {
 			wake(m.hasNews)
 		}
 	case ipc.OpAskResult:
 		m.tap(frame.AskID, func(chat *chatState, c card) {
+			if c.button != "" {
+				if slices.Equal(frame.Answer.Selected, []string{c.button}) {
+					m.tapped[c.id] = "accepted"
+				}
+				return
+			}
 			values := []string{}
 			for _, label := range frame.Answer.Selected {
 				values = append(values, valueOf(c.question, label))
@@ -758,6 +797,9 @@ func isAfter(written, cameAt time.Time) bool {
 func (m *member) decide(chat *chatState, c card) {
 	var err error
 	switch {
+	case c.button != "":
+		m.takeUp(chat, c)
+		return
 	case c.item.Type == "command_execution":
 		err = m.answerBlocked(chat, c)
 	case c.isQuestion():

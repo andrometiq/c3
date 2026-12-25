@@ -35,7 +35,7 @@ type server interface {
 	Offers() (version string, off map[t3.Feature]string)
 	Upload(ctx context.Context, name, mimeType string, data []byte) (t3.Attachment, error)
 	Folder(ctx context.Context, thread t3.Thread) (string, error)
-	Shell(ctx context.Context) (t3.Shell, error)
+	Shell() (t3.Shell, error)
 	ProcessAmong(ctx context.Context, pids []int) (int, error)
 }
 
@@ -74,7 +74,6 @@ type member struct {
 	*conversation                 // its fields are under the store's lock
 	ctx           context.Context // ends with the thread
 	stop          context.CancelFunc
-	id            string
 	session       *adaptercore.Session
 	conn          *ipc.Conn
 	hasTools      atomic.Bool  // C3's tools are known to work in this thread
@@ -185,8 +184,8 @@ func (r *runner) connect(id string) (*member, error) {
 	ctx, stop := context.WithCancel(r.ctx)
 	limit := time.AfterFunc(r.limit, stop)
 	defer limit.Stop()
-	m := &member{runner: r, ctx: ctx, stop: stop, id: id, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), lastUsed: time.Now(), cards: newCards()}
-	m.locked(func() { m.conversation = newConversation(r.store.thread(id)) })
+	m := &member{runner: r, ctx: ctx, stop: stop, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), lastUsed: time.Now(), cards: newCards()}
+	m.locked(func() { m.conversation = newConversation(r.store.thread(id)); m.id = id })
 	if m.Folder == "" {
 		if err := m.findFolder(); err != nil {
 			stop()
@@ -209,6 +208,7 @@ func (r *runner) connect(id string) (*member, error) {
 	r.working.Go(m.deliver)
 	r.working.Go(m.speak)
 	r.working.Go(m.watchCards)
+	r.working.Go(m.showTyping)
 	return m, nil
 }
 
@@ -638,6 +638,8 @@ func (m *member) hold(err error) {
 			m.tell(chat, "held", refused.Reason, "T3 can't open this thread: "+refused.Reason+" C3 tries again.")
 		case errors.As(err, &refused):
 			m.tell(chat, "held", refused.Reason, "T3 doesn't take your message: "+refused.Reason+" C3 keeps it and tries again.")
+		case errors.Is(err, t3.ErrSilent):
+			m.tell(chat, "held", "silent", "T3 gives no answer to your message. C3 keeps it and tries again.")
 		default:
 			log.Printf("t3: a message for thread %s waits: %v", m.id, err)
 		}
@@ -697,10 +699,20 @@ func (m *member) sendNext() (isMore bool, err error) {
 		if len(chat.Outbox) > 0 && m.IsLoose { // nobody waits for this
 			chat.Outbox, m.isChanged = nil, true
 		}
-		if _, isHeld := places[chat.Route]; isHeld && len(chat.Outbox) > 0 {
-			chat.Outbox[0].IsTrying, m.isChanged = true, true
-			next, route, moves, isMore = chat.Outbox[0], chat.Route, m.moves, true
+		if _, isHeld := places[chat.Route]; !isHeld || len(chat.Outbox) == 0 {
+			return
 		}
+		line := &chat.Outbox[0]
+		if line.Offer != "" {
+			if line.isCard || m.isKnown && m.isCurrent && m.hasOffer(chat, line.Offer) {
+				wake(m.hasNews) // it stays first until its card is in the chat
+				return
+			}
+			m.close(line.Offer) // the same text doesn't come again as a card
+			line.Offer = ""
+		}
+		line.IsTrying, m.isChanged = true, true
+		next, route, moves, isMore = *line, chat.Route, m.moves, true
 	})
 	if !isMore || saved != nil {
 		return false, nil
@@ -789,6 +801,28 @@ func isOnlyImages(reason string, message outgoing) bool {
 		return message.Text == "" && message.Images != nil && strings.Contains(reason, "Bad Request")
 	}
 	return parts-sent <= len(message.Images)
+}
+
+// showTyping shows in the chat that its turn is at work. The sign goes by itself after some 5 seconds, so nothing has to
+// take it back when the turn ends, or this process or the broker does.
+func (m *member) showTyping() {
+	for m.ctx.Err() == nil {
+		route := ""
+		places, isAsking := m.places(), m.session.IsAsking()
+		m.locked(func() {
+			chat := m.chat()
+			if _, isHeld := places[chat.Route]; isHeld && m.isCurrent && !isAsking && m.isTyping(chat) {
+				route = chat.Route
+			}
+		})
+		if route == "" || !m.capabilities().Typing {
+			m.rest(m.delay)
+		} else if m.session.CallTool(m.ctx, m.conn, "send_typing", map[string]any{"only_route": route}).IsError {
+			m.rest(30 * m.delay)
+		} else {
+			m.rest(4 * m.delay)
+		}
+	}
 }
 
 // noteAway tells the chat once that its messages wait because T3 isn't there.
@@ -894,6 +928,7 @@ func serve(ctx context.Context, folder string, keys *t3.Keys) error {
 			}
 		}
 	}()
+	r.working.Go(func() { client.FollowShell(ctx) })
 	r.working.Go(func() {
 		if err := serveTools(ctx, listener, r); ctx.Err() == nil {
 			r.fail(err)

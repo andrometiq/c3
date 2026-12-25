@@ -248,6 +248,79 @@ func TestStopPassesAMessageThatT3Refuses(t *testing.T) {
 	}
 }
 
+const noAnswer = "T3 gives no answer to your message. C3 keeps it and tries again."
+
+// The stop comes while C3 still waits for T3's word on the message before it.
+func TestStopPassesAMessageThatT3NeverAnswers(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	var tried []string
+	server.refuses(func(command map[string]any) error {
+		if tried = append(tried, command["type"].(string)); len(tried) > 1 {
+			return nil
+		}
+		chat.push(message(2, "/stop"))
+		m := adapter.members[threadID]
+		eventually(t, "the stop has come", func() (hasCome bool) { m.locked(func() { hasCome = len(m.pushed) == 2 }); return hasCome })
+		return t3.ErrSilent
+	})
+	chat.push(message(1, "one"))
+	waitForChat(t, chat, "Stopped.", heldBack+"the turn was stopped"+goesFirst)
+	server.set(func() {
+		if !slices.Equal(tried, []string{"message.dispatch", "thread.stop"}) {
+			t.Errorf("T3 was asked for %q", tried)
+		}
+	})
+	chat.push(message(3, "three"))
+	waitForEmptyQueue(t, chat)
+	if texts := server.texts(); len(texts) != 2 || !strings.Contains(texts[0], "one") || !strings.Contains(texts[1], "three") {
+		t.Errorf("the agent got %q", texts)
+	}
+}
+
+func TestAMessageThatT3AnswersTooLateGoesInOnce(t *testing.T) {
+	for name, test := range map[string]struct {
+		hasIt bool
+		lines []string
+	}{
+		"T3 has it":          {true, []string{}},
+		"T3 doesn't have it": {false, []string{noAnswer}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, adapter := connectedChat(t)
+			m, tries := adapter.members[threadID], 0
+			silent := func(command map[string]any) error {
+				if tries++; tries > 1 {
+					return nil
+				}
+				if test.hasIt {
+					server.mu.Unlock() // so that the thread can show it
+					defer server.mu.Lock()
+					eventually(t, "the message is seen in the thread", func() (isSeen bool) {
+						m.locked(func() { _, isSeen = m.messages[command["messageId"].(string)] })
+						return isSeen
+					})
+				}
+				return t3.ErrSilent
+			}
+			server.set(func() {
+				if test.hasIt {
+					server.after = silent
+				} else {
+					server.refuse = silent
+				}
+			})
+			chat.push(message(1, "pay the invoice"))
+			waitForEmptyQueue(t, chat)
+			chat.push(message(2, "two"))
+			waitForEmptyQueue(t, chat)
+			waitForChat(t, chat, test.lines...)
+			if texts := server.texts(); len(texts) != 2 || !strings.Contains(texts[0], "pay the invoice") || !strings.Contains(texts[1], "two") {
+				t.Errorf("the agent got %q", texts)
+			}
+		})
+	}
+}
+
 func TestLongMessages(t *testing.T) {
 	long := strings.Repeat("word ", 9_000)
 	longest := strings.Repeat("\U0001F3F9", 60_001) // T3 counts two for each

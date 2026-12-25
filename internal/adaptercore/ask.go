@@ -102,6 +102,13 @@ func (s *Session) expectAsk() (string, chan ipc.AskRegisteredMsg, chan ipc.AskRe
 	return askID, registered, answered
 }
 
+// IsAsking says whether a question to the owner is open.
+func (s *Session) IsAsking() bool {
+	s.AskMu.Lock()
+	defer s.AskMu.Unlock()
+	return len(s.AskAnswers) > 0
+}
+
 // DispatchAskRegistered tells the asking caller whether its question is shown.
 func (s *Session) DispatchAskRegistered(raw []byte) {
 	var msg ipc.AskRegisteredMsg

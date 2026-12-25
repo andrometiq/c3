@@ -20,6 +20,7 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 	out := &MappingsFile{
 		SchemaVersion: mf.SchemaVersion,
 		AutoUpdate:    mf.AutoUpdate,
+		T3:            mf.T3,
 	}
 	if mf.AutoModeApproval != nil {
 		config := *mf.AutoModeApproval

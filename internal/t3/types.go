@@ -32,6 +32,10 @@ type (
 		ID, ProjectID, Title, RuntimeMode, WorktreePath string
 		ArchivedAt, DeletedAt                           string // empty: neither
 		ModelSelection                                  Model
+		LimitRecovery                                   struct { // what follows when the limit ends that a run ran into
+			RunID      string
+			AutoResume bool
+		}
 	}
 	Run struct {
 		ID, Status, UserMessageID, ProviderThreadID               string

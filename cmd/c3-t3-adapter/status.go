@@ -83,6 +83,82 @@ type statusProvider struct {
 	}
 }
 
+// What a thread waits for.
+const (
+	forApproval = "waiting for your approval"
+	forAnswer   = "waiting for your answer"
+	forOwner    = "waiting for you" // to open a link, say
+)
+
+// wait is what a thread waits for, if for anything.
+type wait struct {
+	text string
+	id   string    // T3's, of what was asked
+	at   time.Time // and when, if T3 says
+}
+
+func waitOf(thread t3.ThreadShell) wait {
+	request := thread.PendingRuntimeRequest
+	asked := wait{forApproval, request.ID, at(request.CreatedAt)}
+	switch request.Kind {
+	case "user_input":
+		asked.text = forAnswer
+		return asked
+	case "", "auth_refresh":
+	default:
+		return asked
+	}
+	for _, task := range thread.PendingBackgroundTasks {
+		if task.NeedsUserAction {
+			return wait{text: forOwner, id: task.TaskID}
+		}
+	}
+	return wait{}
+}
+
+// waitsOf says which threads wait for the owner, by their ids. What a subagent or a side chat waits for counts for the
+// threads above it too, as in T3's list: but for a question that the agent above can still answer.
+func waitsOf(threads []t3.ThreadShell) map[string]wait {
+	byID, waits := map[string]t3.ThreadShell{}, map[string]wait{}
+	for _, thread := range threads {
+		byID[thread.ID], waits[thread.ID] = thread, waitOf(thread)
+	}
+	for _, thread := range threads {
+		asked := waitOf(thread)
+		for range 10 { // a subagent can have its own; more can only be a ring
+			above, isKnown := byID[thread.Lineage.ParentThreadID]
+			if asked.text == "" || !isBelow(thread) || !isKnown || asked.text != forApproval && isBusy(above) {
+				break
+			}
+			waits[above.ID], thread = cmp.Or(waits[above.ID], asked), above
+		}
+	}
+	return waits
+}
+
+func isBusy(thread t3.ThreadShell) bool {
+	return isAtWork(t3.Run{Status: cmp.Or(thread.ActivityRunStatus, thread.Status)})
+}
+
+// stateOf says what a thread does that waits for nobody. A failure that somebody has seen in T3 since is over, as in
+// T3's list.
+func stateOf(thread t3.ThreadShell, now time.Time) string {
+	ends, seen := at(thread.UsageLimitResetAt).Local(), at(thread.LastVisitedAt)
+	switch {
+	case isBusy(thread):
+		return "working"
+	case thread.Status != "failed":
+	case thread.LastErrorClass == "usage_limit" && ends.After(now):
+		if ends.Sub(now) < 20*time.Hour {
+			return "limit until " + ends.Format("15:04")
+		}
+		return "limit until " + ends.Format("Mon 15:04")
+	case seen.IsZero() || at(thread.LatestRunCompletedAt).After(seen):
+		return "failed"
+	}
+	return "idle"
+}
+
 // lenient decodes as much as it can: a field that has another type now stays empty. isWhole is false then, and also
 // when there is nothing to decode.
 func lenient[T any](raw json.RawMessage) (value T, isWhole bool) {
@@ -114,6 +190,14 @@ func (r *runner) status(ctx context.Context, id string) (*ipc.AgentStatus, error
 	}
 	projection, _ := lenient[statusProjection](raw)
 	status := statusOf(projection, <-config) // the call ends with ctx
+	if status.State == "idle" {
+		shell, _ := r.server.Shell() // it knows whether somebody has seen a failure
+		for _, thread := range shell.Threads {
+			if thread.ID == id && !isBusy(thread) {
+				status.State = stateOf(thread, time.Now())
+			}
+		}
+	}
 	status.T3Version, _ = r.server.Offers()
 	return status, nil
 }
@@ -165,9 +249,8 @@ func statusOf(projection statusProjection, providers []statusProvider) *ipc.Agen
 		}
 	}
 
-	atWork := []string{"preparing", "starting", "running", "waiting"}
 	for _, run := range slices.Backward(runs) {
-		if slices.Contains(atWork, run.Status) {
+		if isAtWork(t3.Run{Status: run.Status}) {
 			status.State, status.Since = "working", at(cmp.Or(run.StartedAt, run.RequestedAt))
 			break
 		}
@@ -179,9 +262,9 @@ func statusOf(projection statusProjection, providers []statusProvider) *ipc.Agen
 		if request.Status != "pending" || request.ResponseCapability.Type == "not_resumable" || status.NeedsUser {
 			continue
 		}
-		status.State, status.Since, status.NeedsUser = "waiting for your approval", at(request.CreatedAt), true
+		status.State, status.Since, status.NeedsUser = forApproval, at(request.CreatedAt), true
 		if request.Kind == "user_input" {
-			status.State = "waiting for your answer"
+			status.State = forAnswer
 		}
 	}
 

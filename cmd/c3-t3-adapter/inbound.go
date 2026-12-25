@@ -279,9 +279,15 @@ func (c *conversation) settled(send handover) {
 func (m *member) command(ctx context.Context, chat *chatState, send handover, in c3types.Inbound, word, rest string) error {
 	switch strings.ToLower(word) {
 	case "stop":
-		m.locked(func() { m.stopped, m.isStopping = m.currentRun(), true })
+		var run string
+		m.locked(func() { run = m.currentRun(); m.stopped, m.isStopping = run, true })
 		err := m.order(ctx, chat, send, "/stop", "thread.stop", nil, "Stopped.")
 		m.change(func() { m.isStopping = false; m.noteHeld(chat, time.Now()) })
+		if err == nil {
+			var stop int
+			m.locked(func() { m.stops++; stop = m.stops })
+			m.working.Go(func() { m.watchStop(chat, run, stop) })
+		}
 		return err
 	case "new", "clear":
 		if _, off := m.server.Offers(); off[t3.FreshContext] != "" {
@@ -715,7 +721,10 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	}
 	var refused *t3.CallError
 	err = m.give(ctx, payload)
-	return errors.Join(err, m.change(func() {
+	saved := m.change(func() {
+		if _, hasLanded := m.messages[messagePrefix+send.ID]; hasLanded && errors.Is(err, t3.ErrLost) {
+			err = nil // only its answer is missing
+		}
 		switch {
 		case errors.As(err, &refused):
 			m.settled(send)
@@ -726,7 +735,8 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 				m.queued = messagePrefix + send.ID
 			}
 		}
-	}))
+	})
+	return errors.Join(err, saved)
 }
 
 // resume lets what T3 holds back go before the next message, as T3's own apps do. A guest's message lets go only
@@ -921,15 +931,19 @@ func (m *member) takeWaiting(ctx context.Context) (isMore bool, err error) {
 // before stays where it is until the chat writes again.
 func (m *member) handOverOrStop(ctx context.Context, messages []c3types.Inbound) error {
 	var all []c3types.Inbound // that wait, one by one
-	for _, in := range messages {
-		all = append(all, unmerged(in)...)
+	look := func() {
+		all = nil
+		for _, in := range messages {
+			all = append(all, unmerged(in)...)
+		}
+		for _, push := range m.pushed {
+			all = append(all, unmerged(push.Inbound)...)
+		}
 	}
 	var isHeld bool
 	_ = m.change(func() {
 		chat := m.chat()
-		for _, push := range m.pushed {
-			all = append(all, unmerged(push.Inbound)...)
-		}
+		look()
 		if chat.StoppedAt != 0 && isLifted(all, chat.StoppedAt) {
 			chat.StoppedAt, m.isChanged = 0, true
 		}
@@ -944,6 +958,7 @@ func (m *member) handOverOrStop(ctx context.Context, messages []c3types.Inbound)
 	}
 	var stops []c3types.Inbound
 	m.locked(func() {
+		look() // a /stop can have come while T3 didn't answer
 		for _, in := range all {
 			word, _ := commandOf(&in)
 			if strings.EqualFold(word, "stop") && !slices.Contains(m.Handed, keysOf(&in)[0]) {

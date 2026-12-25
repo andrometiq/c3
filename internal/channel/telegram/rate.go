@@ -77,6 +77,12 @@ func (l *rateLimiter) pauseLeft(chatID int64) time.Duration {
 	return time.Until(l.paused[chatID])
 }
 
+// isShort reports whether chatID has fewer than half of its slots left.
+func (l *rateLimiter) isShort(chatID int64) bool {
+	limiter := l.perChatLimiter(chatID)
+	return limiter.Tokens() < float64(limiter.Burst())/2
+}
+
 // Wait blocks until a token is available globally and for the chat, and no pause
 // holds it. It returns a pausedError when the pause lasts too long, and the
 // context's error if it's canceled while waiting; the caller must then abort the

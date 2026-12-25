@@ -2762,7 +2762,7 @@ func (w *RouteWorker) dispatchOutbound(_ context.Context, job *OutboundJob) {
 // a network call. An already-armed ticker is left running (re-arm = no-op while
 // armed) so the cadence stays steady across a turn's tool calls.
 func (w *RouteWorker) armTyping(holder *Stub) {
-	if holder == nil || !holder.HasReplied(w.key) {
+	if holder == nil || !holder.HasReplied(w.key) || holder.CLI == "t3" { // T3 tells its adapter when a turn runs
 		return
 	}
 	if w.broker == nil {

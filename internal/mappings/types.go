@@ -61,6 +61,13 @@ type MappingsFile struct {
 	// Board configures broker-wide behavior for live boards. Absent ⇒ defaults
 	// (e.g. Telegram mirroring disabled).
 	Board *BoardConfig `json:"board,omitempty"`
+	T3    T3Config     `json:"t3,omitzero"`
+}
+
+type T3Config struct {
+	// TellOfOthers sends the owner a line when a T3 thread without a chat waits
+	// for them, fails or hits a usage limit. /t3 switches it.
+	TellOfOthers bool `json:"tell_of_others,omitempty"`
 }
 
 // BoardConfig holds broker-wide settings for live boards.

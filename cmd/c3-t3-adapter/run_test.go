@@ -37,6 +37,8 @@ type fakeT3 struct {
 	uploaded  []string
 	onUpload  func() // before T3 has the file
 	runs      int
+	message   string // of the last run
+	isDeaf    bool   // the agent goes on after a stop
 	shell     t3.Shell
 	isDown    bool                               // the stream is broken off
 	refusals  map[string]string                  // by command id: T3 answers a repeat with the old one
@@ -46,6 +48,8 @@ type fakeT3 struct {
 	hasQueue  bool        // it steers, queues and holds messages as T3 does; else each runs at once
 	turns     []*fakeTurn // of a T3 with a queue
 
+	forced     string        // what it says to a force stop: a result, or why not
+	onForce    func() error  // and what happens before that
 	projection string        // of the thread, for /status
 	slowness   time.Duration // of the settings
 }
@@ -110,6 +114,16 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 	}
 	if method != "orchestration.dispatchCommand" {
 		f.commands = append(f.commands, map[string]any{"method": method, "payload": payload})
+		if method == "orchestration.forceStopThread" && f.onForce != nil {
+			if err := f.onForce(); err != nil {
+				return err
+			}
+		}
+		if method == "orchestration.forceStopThread" && !strings.HasPrefix(f.forced, "{") {
+			return &t3.CallError{Reason: f.forced}
+		} else if method == "orchestration.forceStopThread" {
+			return json.Unmarshal([]byte(f.forced), result)
+		}
 		if result == nil {
 			return nil
 		}
@@ -142,6 +156,12 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 		run, id := fmt.Sprint("run:", f.runs), command["messageId"].(string)
 		text, _ := json.Marshal(command["text"])
 		f.add(runIs(run, f.runs, "running", id), fmt.Sprintf(`message.updated {"id":%q,"runId":%q,"createdBy":"user","text":%s}`, id, run, text))
+		f.message = id
+	} else if command["type"] == "thread.stop" && f.message != "" {
+		f.add(fmt.Sprintf(`turn-item.updated {"id":"stop:%[1]d","type":"run_interrupt_request","runId":"run:%[1]d","status":"completed","ordinal":50}`, f.runs))
+		if !f.isDeaf {
+			f.add(runIs(fmt.Sprint("run:", f.runs), f.runs, "interrupted", f.message))
+		}
 	}
 	if f.after != nil {
 		return f.after(command)
@@ -237,10 +257,9 @@ func (f *fakeT3) Follow(ctx context.Context, _ string, after int64, handle func(
 			return &t3.CallError{Reason: "Failed to load orchestration V2 thread " + threadID, HasNoThread: true}
 		}
 		if isDown {
-			events = events[:1]
-		}
-		if last := events[len(events)-1].Sequence; after == 0 || after < forgotten {
-			after = last
+			events = nil
+		} else if after == 0 || after < forgotten {
+			after = events[len(events)-1].Sequence
 			if err := handle(snapshotOf(&testing.T{}, events)); err != nil {
 				return err
 			}
@@ -294,10 +313,10 @@ func (f *fakeT3) Upload(_ context.Context, name, mimeType string, data []byte) (
 
 func (f *fakeT3) Folder(context.Context, t3.Thread) (string, error) { return "/work", nil }
 
-func (f *fakeT3) Shell(context.Context) (t3.Shell, error) {
+func (f *fakeT3) Shell() (t3.Shell, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.shell, nil
+	return t3.Shell{Projects: slices.Clone(f.shell.Projects), Threads: slices.Clone(f.shell.Threads)}, nil
 }
 
 func (f *fakeT3) ProcessAmong(context.Context, []int) (int, error) {
@@ -380,8 +399,11 @@ type fakeBroker struct {
 	owners    []string      // what the owner got instead
 	notice    string        // what it says of a chat as it is attached
 	cards     []string      // the ids of the cards, in order
-	isPicky   bool          // it can't show a question
+	isPicky   bool          // it can't show a question, or send news
+	news      []string      // of threads without a chat
 	noAcks    bool          // the adapter ends before the broker hears that T3 has a message
+	canType   bool
+	typed     int
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -450,7 +472,7 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 	switch op {
 	case ipc.OpHello:
 		_ = json.Unmarshal(raw, &b.hello)
-		_ = conn.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck, AcceptedCapabilities: []string{threadCapability}, Capabilities: &c3types.Capabilities{Channel: "telegram"}})
+		_ = conn.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck, AcceptedCapabilities: []string{threadCapability}, Capabilities: &c3types.Capabilities{Channel: "telegram", Typing: b.canType}})
 	case ipc.OpRecoverSession:
 		answer := ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult}
 		b.isKept = b.isKept || b.attach.Op != ""
@@ -479,6 +501,13 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		}
 	case ipc.OpT3Hello:
 		b.own = conn
+	case ipc.OpT3News:
+		var news ipc.T3News
+		_ = json.Unmarshal(raw, &news)
+		b.news = append(b.news, news.Thread.ID+" "+news.Thread.State)
+		if !b.isPicky {
+			_ = conn.WriteJSON(ipc.T3NewsTaken{Op: ipc.OpT3NewsTaken, ID: news.ID})
+		}
 	case ipc.OpT3Answer:
 		var answer ipc.T3Answer
 		_ = json.Unmarshal(raw, &answer)
@@ -544,6 +573,8 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 			b.fail, b.fails = "", 0
 		}
 		return
+	case call.Name == "send_typing":
+		b.typed++
 	default:
 		line := call.Args["text"].(string)
 		instead, isShared := call.Args["for_guests"].(string)
@@ -706,6 +737,41 @@ func TestAMessageRunsAndItsAnswerComesBack(t *testing.T) {
 	}
 	if hello := chat.hello; hello["cli"] != "t3" || hello["thread"] != threadID || hello["cwd"] != "/work" {
 		t.Errorf("hello %v", hello)
+	}
+}
+
+func TestTypingEndsWithTheTurn(t *testing.T) {
+	server, chat := newFakeT3(), newFakeBroker(t)
+	chat.canType = true
+	m := startAdapter(t, server, t.TempDir()).members[threadID]
+	typed := func() (count int) { chat.set(func() { count = chat.typed }); return count }
+	isShown := func() bool {
+		before := typed()
+		time.Sleep(50 * m.delay)
+		return typed() > before
+	}
+	if isShown() {
+		t.Error("typing is shown before anybody wrote")
+	}
+	chat.push(message(1, "hello"))
+	eventually(t, "typing", func() bool { return typed() > 2 })
+	server.set(func() { server.isDown = true })
+	eventually(t, "the end of it as T3 goes", func() bool { return !isShown() })
+	server.set(func() { server.isDown = false })
+	eventually(t, "typing again", isShown)
+	m.session.AskMu.Lock()
+	m.session.AskAnswers["ask:1"] = make(chan ipc.AskResultMsg)
+	m.session.AskMu.Unlock()
+	eventually(t, "the end of it as the agent asks", func() bool { return !isShown() })
+	m.session.AskMu.Lock()
+	delete(m.session.AskAnswers, "ask:1")
+	m.session.AskMu.Unlock()
+	eventually(t, "typing after the answer", isShown)
+	server.answer("42")
+	waitForChat(t, chat, "42")
+	settle()
+	if isShown() {
+		t.Error("typing is shown after the turn")
 	}
 }
 
@@ -1678,7 +1744,7 @@ func TestT3sThreadsForAChat(t *testing.T) {
 		return ipc.T3Answer{}
 	}
 	list := ask(ipc.T3Request{Action: ipc.T3Threads})
-	if got, want := fmt.Sprint(list.Threads, list.Folders), "[{new New /copy 2026-02-01T00:00:00Z} {old Old /work/one 2026-01-01T00:00:00Z}] [/work/one /work/unused]"; got != want {
+	if got, want := fmt.Sprint(list.Threads, list.Folders), "[{new New /copy 2026-02-01T00:00:00Z idle false} {old Old /work/one 2026-01-01T00:00:00Z idle false}] [/work/one /work/unused]"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 
@@ -1725,6 +1791,56 @@ func TestT3sThreadsForAChat(t *testing.T) {
 	}
 	if answer := ask(ipc.T3Request{Action: ipc.T3Connect, ThreadID: strings.Repeat("x", 201), Attach: &topic}); answer.Err == "" {
 		t.Error("an impossible thread was connected")
+	}
+}
+
+func TestTheListSaysWhatEachThreadDoes(t *testing.T) {
+	soon := time.Now().Add(time.Hour)
+	limit := func(resetAt string) string {
+		return `{"id":"a","status":"failed","lastErrorClass":"usage_limit","lastVisitedAt":"2026-01-02T00:00:00Z","latestRunCompletedAt":"2026-01-01T00:00:00Z","usageLimitResetAt":"` + resetAt + `"}`
+	}
+	const (
+		waiting = `{"id":"a","status":"idle"},{"id":"below","activityRunStatus":"waiting","lineage":{"relationshipToParent":"subagent","parentThreadId":"a"},"pendingRuntimeRequest":{"kind":`
+		busy    = `{"id":"a","activityRunStatus":"running"},{"id":"below","activityRunStatus":"waiting","lineage":{"relationshipToParent":"subagent","parentThreadId":"a"},"pendingRuntimeRequest":{"kind":`
+	)
+	for name, test := range map[string]struct{ threads, want string }{
+		"nothing":                        {`{"id":"a","status":"idle"}`, "a idle"},
+		"it was done":                    {`{"id":"a","status":"completed"}`, "a idle"},
+		"it runs":                        {`{"id":"a","status":"running","activityRunStatus":"running"}`, "a working"},
+		"it runs, with one behind":       {`{"id":"a","status":"queued","activityRunStatus":"running"}`, "a working"},
+		"only its queue is left":         {`{"id":"a","status":"queued","activityRunStatus":null}`, "a idle"},
+		"it asks for a command":          {`{"id":"a","activityRunStatus":"waiting","pendingRuntimeRequest":{"kind":"command"}}`, "a waiting for your approval!"},
+		"it asks a question":             {`{"id":"a","activityRunStatus":"waiting","pendingRuntimeRequest":{"kind":"user_input"}}`, "a waiting for your answer!"},
+		"T3 renews its own key":          {`{"id":"a","activityRunStatus":"waiting","pendingRuntimeRequest":{"kind":"auth_refresh"}}`, "a working"},
+		"a link to open":                 {`{"id":"a","status":"idle","pendingBackgroundTasks":[{"kind":"command"},{"needsUserAction":true}]}`, "a waiting for you!"},
+		"it failed":                      {`{"id":"a","status":"failed","latestRunCompletedAt":"2026-01-01T00:00:00Z"}`, "a failed"},
+		"it failed, and that was seen":   {`{"id":"a","status":"failed","latestRunCompletedAt":"2026-01-01T00:00:00Z","lastVisitedAt":"2026-01-02T00:00:00Z"}`, "a idle"},
+		"it failed after the last look":  {`{"id":"a","status":"failed","latestRunCompletedAt":"2026-01-02T00:00:00Z","lastVisitedAt":"2026-01-01T00:00:00Z"}`, "a failed"},
+		"a limit":                        {limit(soon.Format(time.RFC3339)), "a limit until " + soon.Format("15:04")},
+		"a limit for days":               {limit(soon.Add(72 * time.Hour).Format(time.RFC3339)), "a limit until " + soon.Add(72*time.Hour).Format("Mon 15:04")},
+		"a limit that is over":           {limit("2026-01-01T05:00:00Z"), "a idle"},
+		"a subagent asks for a command":  {waiting + `"command"}}`, "a waiting for your approval!"},
+		"a subagent asks a question":     {waiting + `"user_input"}}`, "a waiting for your answer!"},
+		"the agent above can answer":     {busy + `"user_input"}}`, "a working"},
+		"only the owner can approve":     {busy + `"command"}}`, "a waiting for your approval!"},
+		"a subagent under a subagent":    {`{"id":"a"},{"id":"b","lineage":{"relationshipToParent":"subagent","parentThreadId":"a"}},{"id":"c","lineage":{"relationshipToParent":"subagent","parentThreadId":"b"},"activityRunStatus":"waiting","pendingRuntimeRequest":{"kind":"command"}}`, "a waiting for your approval!"},
+		"its parents go round in a ring": {`{"id":"a"},{"id":"b","lineage":{"sideChat":true,"parentThreadId":"b"},"pendingRuntimeRequest":{"kind":"command"}}`, "a idle"},
+		"the waiting one comes first":    {`{"id":"a","createdAt":"2026-03-01"},{"id":"b","createdAt":"2026-02-01"},{"id":"c","createdAt":"2026-01-01","pendingRuntimeRequest":{"kind":"command"}}`, "c waiting for your approval!, a idle, b idle"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := newFakeT3()
+			if err := json.Unmarshal([]byte(`{"threads":[`+test.threads+`]}`), &server.shell); err != nil {
+				t.Fatal(err)
+			}
+			threads, _, err := newRunner(t.Context(), server, nil).recentThreads(t.Context())
+			var got []string
+			for _, thread := range threads {
+				got = append(got, thread.ID+" "+thread.State+map[bool]string{true: "!"}[thread.NeedsUser])
+			}
+			if strings.Join(got, ", ") != test.want || err != nil {
+				t.Errorf("got %q, %v; want %q", got, err, test.want)
+			}
+		})
 	}
 }
 

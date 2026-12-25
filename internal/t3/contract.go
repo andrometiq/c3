@@ -53,9 +53,10 @@ const (
 	Stop         Feature = "stop"
 	FreshContext Feature = "fresh context"
 	Attachments  Feature = "attachments"
+	ForceStop    Feature = "force stop"
 )
 
-var capabilities = map[string]Feature{"threadStop": Stop, "freshContext": FreshContext, "attachmentUploads": Attachments}
+var capabilities = map[string]Feature{"threadStop": Stop, "freshContext": FreshContext, "attachmentUploads": Attachments, "threadForceStop": ForceStop}
 
 // records says what each record is for and which fields that needs. A path goes through objects and every
 // entry of a list; "?" marks a field that may be null, "~" one that may be left out.

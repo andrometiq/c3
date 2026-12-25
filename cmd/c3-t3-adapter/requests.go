@@ -45,6 +45,7 @@ func (r *runner) takeRequests() error {
 	if err := conn.WriteJSON(ipc.T3Hello{Op: ipc.OpT3Hello, PID: os.Getpid(), ProtocolVersion: ipc.ProtocolVersion}); err != nil {
 		return err
 	}
+	r.working.Go(func() { r.tellNews(conn) })
 	r.working.Go(func() {
 		for {
 			raw, err := conn.ReadFrame()
@@ -53,7 +54,12 @@ func (r *runner) takeRequests() error {
 				return
 			}
 			var request ipc.T3Request
-			if json.Unmarshal(raw, &request) != nil || request.Op != ipc.OpT3Request {
+			switch _ = json.Unmarshal(raw, &request); request.Op {
+			case ipc.OpT3Request:
+			case ipc.OpT3NewsTaken: // this has an id too
+				r.noteTold(request.ID)
+				continue
+			default:
 				continue
 			}
 			r.working.Go(func() {
@@ -105,35 +111,44 @@ func lastUsed(thread t3.ThreadShell) string {
 	return cmp.Or(thread.LatestUserMessageAt, thread.CreatedAt)
 }
 
-// listed returns T3's threads as its own list shows them, the latest first.
-func (r *runner) listed(ctx context.Context) (t3.Shell, error) {
-	shell, err := r.server.Shell(ctx)
-	for end := time.Now().Add(threadKnownWithin); errors.Is(err, t3.ErrDown) && ctx.Err() == nil && time.Now().Before(end); { // right after a start
-		time.Sleep(100 * time.Millisecond)
-		shell, err = r.server.Shell(ctx)
-	}
-	shell.Threads = slices.DeleteFunc(shell.Threads, func(thread t3.ThreadShell) bool {
-		return thread.Lineage.RelationshipToParent == "subagent" || thread.Lineage.SideChat || thread.Lineage.WorkflowStep
-	})
-	slices.SortStableFunc(shell.Threads, func(a, b t3.ThreadShell) int { return cmp.Compare(lastUsed(b), lastUsed(a)) })
-	return shell, err
+// isBelow says whether T3 shows a thread only under its parent.
+func isBelow(thread t3.ThreadShell) bool {
+	return thread.Lineage.RelationshipToParent == "subagent" || thread.Lineage.SideChat || thread.Lineage.WorkflowStep
 }
 
-// recentThreads returns the threads and the folders of the open projects, each the last used first.
+// listed returns T3's threads as its own list shows them, the latest first, and which of them wait for the owner.
+func (r *runner) listed(ctx context.Context) (shell t3.Shell, waits map[string]wait, err error) {
+	shell, err = r.server.Shell()
+	for end := time.Now().Add(threadKnownWithin); errors.Is(err, t3.ErrDown) && ctx.Err() == nil && time.Now().Before(end); { // right after a start
+		time.Sleep(100 * time.Millisecond)
+		shell, err = r.server.Shell()
+	}
+	waits = waitsOf(shell.Threads)
+	shell.Threads = slices.DeleteFunc(shell.Threads, isBelow)
+	slices.SortStableFunc(shell.Threads, func(a, b t3.ThreadShell) int { return cmp.Compare(lastUsed(b), lastUsed(a)) })
+	return shell, waits, err
+}
+
+// recentThreads returns the threads, first those that wait for the owner, and the folders of the open projects, each
+// the last used first.
 func (r *runner) recentThreads(ctx context.Context) (threads []ipc.T3Thread, folders []string, err error) {
-	shell, err := r.listed(ctx)
+	shell, waits, err := r.listed(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	roots, used := map[string]string{}, map[string]string{}
-	for _, project := range shell.Projects {
-		roots[project.ID] = project.WorkspaceRoot
-	}
-	for i, thread := range shell.Threads {
+	used := map[string]string{}
+	for _, thread := range shell.Threads {
 		used[thread.ProjectID] = cmp.Or(used[thread.ProjectID], lastUsed(thread))
-		if i < listedThreads {
-			threads = append(threads, ipc.T3Thread{ID: thread.ID, Title: thread.Title, Folder: cmp.Or(thread.WorktreePath, roots[thread.ProjectID]), UsedAt: lastUsed(thread)})
+	}
+	place := func(thread t3.ThreadShell) int {
+		if waits[thread.ID].text != "" {
+			return 0
 		}
+		return 1
+	}
+	slices.SortStableFunc(shell.Threads, func(a, b t3.ThreadShell) int { return place(a) - place(b) })
+	for _, thread := range shell.Threads[:min(len(shell.Threads), listedThreads)] {
+		threads = append(threads, asListed(shell, thread, waits[thread.ID].text))
 	}
 	slices.SortStableFunc(shell.Projects, func(a, b t3.Project) int { return cmp.Compare(used[b.ID], used[a.ID]) })
 	for _, project := range shell.Projects {
@@ -142,6 +157,16 @@ func (r *runner) recentThreads(ctx context.Context) (threads []ipc.T3Thread, fol
 		}
 	}
 	return threads, folders, nil
+}
+
+func asListed(shell t3.Shell, thread t3.ThreadShell, asked string) ipc.T3Thread {
+	folder := thread.WorktreePath
+	for _, project := range shell.Projects {
+		if folder == "" && project.ID == thread.ProjectID {
+			folder = project.WorkspaceRoot
+		}
+	}
+	return ipc.T3Thread{ID: thread.ID, Title: thread.Title, Folder: folder, UsedAt: lastUsed(thread), State: cmp.Or(asked, stateOf(thread, time.Now())), NeedsUser: asked != ""}
 }
 
 func isOpen(project t3.Project) bool { return project.DeletedAt == "" && project.ArchivedAt == "" }
@@ -172,7 +197,7 @@ func (r *runner) attach(ctx context.Context, id string, request *ipc.AttachReq) 
 // newThread makes a thread in a folder, and says which settings of its model it left out. The request's id makes a
 // repeat harmless.
 func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (thread, said string, err error) {
-	shell, err := r.listed(ctx)
+	shell, _, err := r.listed(ctx)
 	if err != nil {
 		return "", "", err
 	}

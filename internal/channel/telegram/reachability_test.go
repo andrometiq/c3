@@ -620,7 +620,7 @@ func TestReach_WhatDoesNotCount(t *testing.T) {
 		if _, err := c.SendApprovalCard(ctx, c3types.ReplyArgs{ChatID: 42, Text: "x"}); err == nil {
 			t.Fatal("a cancelled card was sent")
 		}
-		if err := c.SendTyping(42, nil); err == nil {
+		if err := c.SendTyping(44, nil); err == nil { // a chat with slots left, or typing isn't sent at all
 			t.Fatal("typing didn't fail")
 		}
 	}

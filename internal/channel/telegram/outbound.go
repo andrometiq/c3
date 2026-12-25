@@ -283,10 +283,18 @@ func buildInlineKeyboard(rows [][]c3types.Button) (*gotgbot.InlineKeyboardMarkup
 	return &gotgbot.InlineKeyboardMarkup{InlineKeyboard: kb}, nil
 }
 
-// SendTyping sends a typing chat action. Used both for the typing indicator
-// (spec §7.1) and as the validate_topic primitive (spec §6 — sending a typing
-// action with a thread_id implicitly validates the thread exists).
+// SendTyping shows the typing indicator (spec §7.1), unless the chat's messages
+// may need the slot: several agents at work would soon use up all of them.
 func (c *Channel) SendTyping(chatID int64, threadID *int64) error {
+	if c.rate.isShort(chatID) {
+		return nil
+	}
+	return c.sendTyping(chatID, threadID)
+}
+
+// sendTyping is also the validate_topic primitive (spec §6 — sending a typing
+// action with a thread_id implicitly validates the thread exists).
+func (c *Channel) sendTyping(chatID int64, threadID *int64) error {
 	if c.bot == nil {
 		return errors.New("telegram: channel not started")
 	}
@@ -801,7 +809,7 @@ func (c *Channel) CreateTopic(chatID int64, name string) (int64, error) {
 // On a real topic this fires a brief typing indicator; on an invalid one
 // Telegram returns 400.
 func (c *Channel) ValidateTopic(chatID int64, threadID int64) error {
-	return c.SendTyping(chatID, &threadID)
+	return c.sendTyping(chatID, &threadID)
 }
 
 // attachmentsDir resolves the attachment cache dir and sweeps the stale

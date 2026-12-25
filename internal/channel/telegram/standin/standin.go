@@ -29,6 +29,7 @@ type Bot struct {
 	sent    map[int64][]map[string]string
 	file    string // what the last file sent holds
 	menu    []any  // the commands
+	typed   map[int64]int
 }
 
 // Start serves on loopback until ctx ends, and writes every call down in a file.
@@ -41,7 +42,7 @@ func Start(ctx context.Context, logPath string, chat, owner int64) (*Bot, error)
 	if err != nil {
 		return nil, err
 	}
-	b := &Bot{chat: chat, owner: owner, Address: "http://" + listener.Addr().String(), log: json.NewEncoder(log), sent: map[int64][]map[string]string{}}
+	b := &Bot{chat: chat, owner: owner, Address: "http://" + listener.Addr().String(), log: json.NewEncoder(log), sent: map[int64][]map[string]string{}, typed: map[int64]int{}}
 	server := &http.Server{Handler: b}
 	context.AfterFunc(ctx, func() { _ = server.Close(); _ = log.Close() })
 	go func() { _ = server.Serve(listener) }()
@@ -90,6 +91,8 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case method == "getFile":
 		result = map[string]any{"file_id": fields["file_id"], "file_unique_id": "1", "file_size": len(b.file), "file_path": "documents/file"}
 	case method == "sendChatAction":
+		topic, _ := strconv.ParseInt(fields["message_thread_id"], 10, 64)
+		b.typed[topic]++
 	case strings.HasPrefix(method, "send"):
 		b.last++
 		topic, _ := strconv.ParseInt(fields["message_thread_id"], 10, 64)
@@ -157,10 +160,36 @@ func (b *Bot) Sends(topic int64, text, file, content string) {
 	b.updates = append(b.updates, map[string]any{"update_id": b.last, "message": message})
 }
 
+// Typed counts how often typing was shown in a topic.
+func (b *Bot) Typed(topic int64) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.typed[topic]
+}
+
+// Shows says whether a button in a topic holds a word.
+func (b *Bot) Shows(topic int64, label string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, _, isThere := b.button(topic, label)
+	return isThere
+}
+
 // Taps has the owner tap the last button in a topic whose label holds a word.
 func (b *Bot) Taps(topic int64, label string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	message, data, isThere := b.button(topic, label)
+	if !isThere {
+		return fmt.Errorf("no button in topic %d says %q", topic, label)
+	}
+	b.last++
+	b.updates = append(b.updates, map[string]any{"update_id": b.last, "callback_query": map[string]any{"id": strconv.Itoa(b.last), "chat_instance": "1", "data": data,
+		"from": map[string]any{"id": b.owner, "first_name": "Owner"}, "message": b.message(topic, message)}})
+	return nil
+}
+
+func (b *Bot) button(topic int64, label string) (message int, data string, isThere bool) {
 	for _, sent := range slices.Backward(b.sent[topic]) {
 		var keyboard struct {
 			Rows [][]struct {
@@ -172,14 +201,11 @@ func (b *Bot) Taps(topic int64, label string) error {
 		for _, row := range keyboard.Rows {
 			for _, button := range row {
 				if strings.Contains(button.Text, label) {
-					b.last++
-					id, _ := strconv.Atoi(sent["id"])
-					b.updates = append(b.updates, map[string]any{"update_id": b.last, "callback_query": map[string]any{"id": strconv.Itoa(b.last), "chat_instance": "1", "data": button.Data,
-						"from": map[string]any{"id": b.owner, "first_name": "Owner"}, "message": b.message(topic, id)}})
-					return nil
+					message, _ = strconv.Atoi(sent["id"])
+					return message, button.Data, true
 				}
 			}
 		}
 	}
-	return fmt.Errorf("no button in topic %d says %q", topic, label)
+	return 0, "", false
 }

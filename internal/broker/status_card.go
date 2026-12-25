@@ -196,17 +196,24 @@ func drawState(card statusCard) string {
 	if agent == nil {
 		return listed(card.Line)
 	}
-	icon, state := "⚪ ", "Attached" // to say no more than is known
-	switch {
-	case agent.NeedsUser:
-		icon = "🔔 "
-	case agent.State == "working":
-		icon = "🟢 "
-	}
+	state := "Attached" // to say no more than is known
 	if agent.State != "" {
 		state = strings.ToUpper(agent.State[:1]) + agent.State[1:]
 	}
-	return "### " + icon + joined(state, statusAge(agent.Since))
+	return "### " + stateSign(agent.State, agent.NeedsUser) + joined(state, statusAge(agent.Since))
+}
+
+// stateSign goes in front of what an agent does.
+func stateSign(state string, needsUser bool) string {
+	switch {
+	case needsUser:
+		return "🔔 "
+	case state == "working":
+		return "🟢 "
+	case state == "" || state == "idle":
+		return "⚪ "
+	}
+	return "⚠️ "
 }
 
 func drawPlace(card statusCard) string {

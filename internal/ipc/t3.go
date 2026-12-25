@@ -6,6 +6,8 @@ const (
 	OpT3Hello        Op = "t3_hello"         // adapter → broker, as the first frame
 	OpT3Request      Op = "t3_request"       // broker → adapter
 	OpT3Answer       Op = "t3_answer"        // adapter → broker
+	OpT3News         Op = "t3_news"          // adapter → broker
+	OpT3NewsTaken    Op = "t3_news_taken"    // broker → adapter
 	OpT3Adapter      Op = "t3_adapter"       // `c3-broker t3` → broker
 	OpT3AdapterReply Op = "t3_adapter_reply" // broker → `c3-broker t3`
 )
@@ -18,7 +20,7 @@ type T3Hello struct {
 }
 
 const (
-	T3Threads = "threads" // list the recent threads, the latest first
+	T3Threads = "threads" // list the recent threads, the latest first, after those that wait for the operator
 	T3Connect = "connect" // connect ThreadID to a chat
 	T3New     = "new"     // make a thread in Folder and connect it
 	T3Name    = "name"    // give ThreadID the name Title
@@ -56,6 +58,22 @@ type T3Thread struct {
 	Title  string `json:"title"`
 	Folder string `json:"folder,omitempty"`
 	UsedAt string `json:"used_at,omitempty"` // RFC 3339
+
+	State     string `json:"state,omitempty"` // "working", "idle", or what is the matter, for the operator
+	NeedsUser bool   `json:"needs_user,omitempty"`
+}
+
+// T3News says that a thread without a chat waits for the operator, failed or hit a limit. It comes again until the
+// broker has taken it, by the same id.
+type T3News struct {
+	Op     Op       `json:"op"` // = OpT3News
+	ID     string   `json:"id"`
+	Thread T3Thread `json:"thread"`
+}
+
+type T3NewsTaken struct {
+	Op Op     `json:"op"` // = OpT3NewsTaken
+	ID string `json:"id"`
 }
 
 // T3AdapterReq asks the broker for the state of c3-t3-adapter. With Restart it first ends the one that runs

@@ -98,6 +98,7 @@ const (
 type conversation struct {
 	view
 	*threadState
+	id         string               // the thread's
 	isMuted    bool                 // T3 leaves out what C3 needs to tell whose turn it is
 	startedBy  map[string][]string  // as in Open, but kept for runs that ended
 	retrying   map[string]time.Time // since when T3 has been trying to reach the model, by run
@@ -106,6 +107,7 @@ type conversation struct {
 	isCurrent  bool                 // T3 tells about the thread as it happens
 	stopped    string               // the run that the chat stopped last
 	isStopping bool                 // and T3 hasn't answered yet
+	stops      int                  // how often it stopped one
 	queued     string               // the last message that was to have a turn of its own, until T3 shows it
 	heldSince  time.Time            // T3 holds a chat message back
 	wasLost    bool                 // T3 went away since the last run began
@@ -228,14 +230,15 @@ func continued(run t3.Run) string {
 
 // wasAnsweredInChat says whether the chat answered a question of a run.
 func (c *conversation) wasAnsweredInChat(chat *chatState, run string) bool {
-	return slices.ContainsFunc(chat.Answers, func(request string) bool {
-		for _, item := range c.items {
-			if item.Type == "user_input_request" && item.RequestID == request && item.RunID == run {
-				return true
-			}
-		}
+	if len(chat.Answers) == 0 {
 		return false
-	})
+	}
+	for _, item := range c.items { // once: a long thread has thousands
+		if item.Type == "user_input_request" && item.RunID == run && slices.Contains(chat.Answers, item.RequestID) {
+			return true
+		}
+	}
+	return false
 }
 
 // isPersonal says whether an operator started a run, in the chat or in T3, and not an agent, a schedule or T3.
@@ -379,7 +382,7 @@ func (c *conversation) end(chat *chatState, run t3.Run) {
 	switch {
 	case turn == deskTurn || c.isMuted:
 	case run.Status == "failed":
-		c.say(chat, "The turn failed: "+c.failure(run.ID))
+		c.sayWith(chat, c.cardID(run.ID, goOnButton), c.failure(run.ID))
 	case run.Status == "interrupted" && run.ID != c.stopped:
 		c.say(chat, "The turn was stopped.")
 	case run.Status != "completed":
@@ -493,13 +496,17 @@ func (c *conversation) lastWords(run string) (last t3.TurnItem) {
 }
 
 func (c *conversation) failure(run string) string {
-	var last t3.TurnItem
+	last := c.lastError(run)
+	return "The turn failed: " + cmp.Or(last.Failure.Message, "T3 gives no reason.") + c.limitOf(last)
+}
+
+func (c *conversation) lastError(run string) (last t3.TurnItem) {
 	for _, item := range c.items {
 		if item.Type == "error" && item.RunID == run && item.Ordinal >= last.Ordinal {
 			last = item
 		}
 	}
-	return cmp.Or(last.Failure.Message, "T3 gives no reason.") + c.limitOf(last)
+	return last
 }
 
 // limitOf says which usage limit ended a turn and until when, as far as T3 knows. T3 names no limit with the failure,
@@ -520,7 +527,7 @@ func (c *conversation) limitOf(item t3.TurnItem) string {
 	if len(windows) == 1 {
 		name = " “" + windows[0].Label + "”"
 	}
-	return "\nThe limit" + name + " ends on " + ends.Local().Format("Mon 2 Jan at 15:04.")
+	return "\nThe limit" + name + " ends on " + ends.Local().Format(limitEnds)
 }
 
 func isLimit(item t3.TurnItem) bool {
@@ -606,10 +613,22 @@ func (c *conversation) hasOpenRequest() bool {
 	return false
 }
 
+// isTyping says whether the thread works for the chat right now. One that waits for the owner's answer doesn't.
+func (c *conversation) isTyping(chat *chatState) bool {
+	run := c.latest(isAtWork)
+	return run != "" && !c.isMuted && !c.hasOpenRequest() && c.turnOf(chat, run) == chatTurn
+}
+
 // say puts a line of C3's own into the outbox. Where guests read the chat, the owner gets it instead.
 func (c *conversation) say(chat *chatState, text string) {
 	chat.Outbox = append(chat.Outbox, outgoing{Text: text, IsNotice: true})
 	c.isChanged = true
+}
+
+// sayWith is say, but the line comes as an offer's card if C3 can offer that by then.
+func (c *conversation) sayWith(chat *chatState, offer, text string) {
+	c.say(chat, text)
+	chat.Outbox[len(chat.Outbox)-1].Offer = offer
 }
 
 // tell says something once, until what it is about changes.

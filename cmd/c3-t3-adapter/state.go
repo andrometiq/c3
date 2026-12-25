@@ -29,6 +29,9 @@ type threadState struct {
 	Handed []string  // the chat messages T3 has, newest last; each key names its chat too
 	Trying *handover // one that T3 may or may not have
 
+	Stuck  string // the run that went on after /stop
+	Offers int64  // how often C3 offered to kill the agent; each /stop does it anew
+
 	IsFresh bool   // the next message starts with an empty context
 	FullRun string // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
 
@@ -97,6 +100,8 @@ type outgoing struct {
 	IsAsking  bool   // a question; when guests aren't to read it, the owner hears that it waits in T3
 	Asks      string // which one, for CameAt
 	IsTrying  bool   // it may have been sent
+	Offer     string `json:",omitempty"` // the card with a button that takes its place, if there is still something to offer
+	isCard    bool   // and that is on its way
 	Doubts    int    // for the line that says so: how often this may have been sent itself
 }
 
@@ -105,6 +110,7 @@ type store struct {
 	sync.Mutex
 	path    string
 	threads map[string]*threadState
+	told    []string // the news that the owner has (news.go)
 }
 
 func openStore(folder string) (*store, error) {
@@ -114,7 +120,7 @@ func openStore(folder string) (*store, error) {
 		return s, nil
 	}
 	if err == nil {
-		s.threads, err = readThreads(data)
+		s.threads, s.told, err = readFile(data)
 	}
 	switch {
 	case errors.Is(err, errNewer):
@@ -131,20 +137,20 @@ const fileVersion = 2
 type savedFile struct {
 	Version int
 	Threads map[string]*threadState
+	Told    []string `json:",omitempty"`
 }
 
 var errNewer = errors.New("from a newer C3")
 
-func readThreads(data []byte) (map[string]*threadState, error) {
+func readFile(data []byte) (threads map[string]*threadState, told []string, err error) {
 	var about struct{ Version int }
 	if err := json.Unmarshal(data, &about); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if about.Version > fileVersion {
-		return nil, errNewer
+		return nil, nil, errNewer
 	}
 	var file savedFile
-	var err error
 	if about.Version == fileVersion {
 		err = json.Unmarshal(data, &file)
 	} else {
@@ -158,7 +164,7 @@ func readThreads(data []byte) (map[string]*threadState, error) {
 			err = errors.New("a thread in it is empty, or hasn't one chat")
 		}
 	}
-	return file.Threads, err
+	return file.Threads, file.Told, err
 }
 
 // readFirst reads a file of the first version, in which a thread had the fields of its one chat among its own.
@@ -214,7 +220,7 @@ func (s *store) connected() []string {
 
 // save writes the file. The caller holds the lock.
 func (s *store) save() error {
-	data, err := json.Marshal(savedFile{fileVersion, s.threads})
+	data, err := json.Marshal(savedFile{fileVersion, s.threads, s.told})
 	if err != nil {
 		return err
 	}

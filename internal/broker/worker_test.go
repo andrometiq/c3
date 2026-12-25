@@ -640,6 +640,22 @@ func TestTypingRelay_ArmsOnlyWhenHolderRepliedAndTypingCap(t *testing.T) {
 		}
 	})
 
+	t.Run("not armed for T3, whose adapter knows when a turn runs", func(t *testing.T) {
+		b := brokerWithGenericChannel(t, mfWithTelegram(), &typingRecorderChannel{})
+		defer b.Shutdown()
+		holder := &Stub{CLI: "t3", PID: os.Getpid(), Thread: "thread:1", ConnID: 7, Conn: "live"}
+		b.Routes.Claim(key, holder)
+		holder.AddRoute(key)
+		holder.MarkReplied(key)
+		w := newRouteWorker(context.Background(), key, time.Hour, b)
+		w.Stop()
+
+		w.armTyping(holder)
+		if w.typingTicker != nil {
+			t.Fatal("typing must NOT go on by itself for a T3 thread")
+		}
+	})
+
 	t.Run("not armed when channel lacks Typing cap", func(t *testing.T) {
 		ch := &noTypingChannel{} // Typing: false
 		b := brokerWithGenericChannel(t, mfWithTelegram(), ch)

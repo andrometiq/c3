@@ -279,6 +279,10 @@ func TestCallSaysWhetherItWentThrough(t *testing.T) {
 			_ = s.Close()
 			return
 		}
+		if name == "refused with one word" { // as T3 0.1.17 does when a force stop comes too late
+			s.exit(id, `{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationV2ForceStopThreadError","threadId":"thread:1","reason":"superseded"}}]}`)
+			return
+		}
 		var frame struct{ Exit json.RawMessage }
 		_ = json.Unmarshal(recorded(t, name), &frame)
 		s.write(`{"_tag":"Pong"}`)
@@ -298,7 +302,7 @@ func TestCallSaysWhetherItWentThrough(t *testing.T) {
 	if sequence, err := call("dispatched"); sequence != 607 || err != nil {
 		t.Errorf("dispatched: %d, %v", sequence, err)
 	}
-	for say, reason := range map[string]string{"refused as a defect": "Unknown request tag: orchestration.nope", "refused as an error": "is resolved."} {
+	for say, reason := range map[string]string{"refused as a defect": "Unknown request tag: orchestration.nope", "refused as an error": "is resolved.", "refused with one word": "superseded"} {
 		var refusal *CallError
 		if _, err := call(say); !errors.As(err, &refusal) || !strings.HasSuffix(refusal.Reason, reason) {
 			t.Errorf("%s: %#v", say, err)
@@ -314,6 +318,71 @@ func TestCallSaysWhetherItWentThrough(t *testing.T) {
 	fake.serves(func(*socket, string, string, map[string]any) { cancel() })
 	if err := client.Call(ctx, "m", nil, nil); err != context.Canceled {
 		t.Errorf("given up before the answer: %v", err)
+	}
+}
+
+// A request that T3 is stuck with holds up what comes after it only for a while, and isn't carried out later.
+func TestARequestThatT3NeverAnswersEnds(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	silent := make(chan func(), 1)
+	fake.serves(func(s *socket, id, method string, _ map[string]any) {
+		answer := func() { s.exit(id, `{"_tag":"Success","value":{"sequence":7}}`) }
+		switch method {
+		case "stuck":
+			silent <- answer
+		case "with a file":
+			time.AfterFunc(1500*time.Millisecond, answer)
+		default:
+			answer()
+		}
+	})
+	client := fake.run(func(c *Client) { c.answerLimit = time.Second })
+	eventually(t, "a connection", client.isConnected)
+	ended := make(chan error, 1)
+	go func() { ended <- client.Call(t.Context(), "stuck", nil, nil) }()
+	if err := result(t, ended); !errors.Is(err, ErrSilent) || !errors.Is(err, ErrLost) {
+		t.Errorf("ended with %v", err)
+	}
+	eventually(t, "T3 is told to leave it", func() bool { return fake.count("Interrupt 1") == 1 })
+	(<-silent)()
+	var stored struct{ Sequence int64 }
+	if err := client.Call(t.Context(), "next", nil, &stored); err != nil || stored.Sequence != 7 {
+		t.Errorf("the next request: %v, %v", stored, err)
+	}
+	if err := client.Call(t.Context(), "with a file", map[string]any{"attachments": []Attachment{{ID: "1"}}}, nil); err != nil {
+		t.Errorf("T3 reads the files of a message before it answers, but: %v", err)
+	}
+	if count := len(fake.opened()); count != 1 {
+		t.Errorf("%d connections", count)
+	}
+}
+
+// One that has begun can be silent for as long as nothing happens in the thread.
+func TestAStreamThatNeverBeginsIsAskedForAgain(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	fake.serves(func(s *socket, id, _ string, _ map[string]any) {
+		if fake.count("orchestration.subscribeThread") > 1 {
+			s.chunk(id, snapshot(3))
+			time.Sleep(700 * time.Millisecond)
+			s.chunk(id, runEvent(4, "running"))
+		}
+	})
+	client := fake.run(func(c *Client) { c.answerLimit = 300 * time.Millisecond })
+	eventually(t, "a connection", client.isConnected)
+	ended := make(chan error, 1)
+	var read []int64
+	go func() {
+		ended <- client.Follow(t.Context(), "thread:1", 0, func(update Update) error {
+			if read = append(read, update.Sequence); update.Sequence == 4 {
+				return errEnough
+			}
+			return nil
+		})
+	}()
+	if err := result(t, ended); err != errEnough || !slices.Equal(read, []int64{0, 3, 4}) || fake.count("orchestration.subscribeThread") != 2 {
+		t.Errorf("read %v in %d streams and ended with %v", read, fake.count("orchestration.subscribeThread"), err)
 	}
 }
 
@@ -654,5 +723,48 @@ func TestACallLeavesTheContractAlone(t *testing.T) {
 	}
 	if _, off := client.Offers(); len(off) != 0 {
 		t.Errorf("off now: %v", off)
+	}
+}
+
+// At the start of the adapter the whole thread has just come over this connection.
+func TestTheThreadIsFetchedOnceForTheCheck(t *testing.T) {
+	fake := newFakeT3(t)
+	fake.giveKey(30 * day)
+	fake.serves(func(s *socket, id, method string, payload map[string]any) {
+		switch {
+		case method == "orchestration.getThreadProjection":
+			s.exit(id, `{"_tag":"Success","value":`+emptyThread+`}`)
+		case payload["afterSequence"] == nil:
+			s.chunk(id, snapshot(7))
+		default:
+			s.chunk(id, runEvent(8, "running"))
+		}
+	})
+	client := fake.run()
+	eventually(t, "a connection", client.isConnected)
+	read := func(thread string, after int64) (sequence int64) {
+		err := client.Follow(t.Context(), thread, after, func(update Update) error {
+			if sequence = update.Sequence; update.Lost {
+				return nil
+			}
+			return errEnough
+		})
+		if err != errEnough {
+			t.Error(err)
+		}
+		return sequence
+	}
+	fetched := func() int { return fake.count("orchestration.getThreadProjection") }
+	if first, then := read("thread:1", 0), read("thread:1", 7); first != 7 || then != 8 || fetched() != 0 {
+		t.Errorf("read %d and %d, and fetched the thread %d times more", first, then, fetched())
+	}
+	if read("thread:2", 7); fetched() != 1 {
+		t.Errorf("another thread was fetched %d times", fetched())
+	}
+	connections := len(client.seen())
+	fake.dropSockets()
+	eventually(t, "a reconnect", func() bool { return len(client.seen()) > connections+1 && client.isConnected() })
+	if read("thread:1", 7); fetched() != 2 { // it may be another version of T3 now
+		t.Errorf("after a new connection it was fetched %d times", fetched()-1)
 	}
 }

@@ -2,6 +2,7 @@ package t3
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,14 @@ var (
 	ErrDown = errors.New("t3: T3 isn't connected; nothing was sent")
 	// ErrLost means the connection ended before T3 answered: the call may or may not have gone through.
 	ErrLost = errors.New("t3: the connection ended before T3 answered")
+	// ErrSilent is an ErrLost for a request that T3 left without an answer for too long. The connection goes on.
+	ErrSilent error = silence{}
 )
+
+type silence struct{}
+
+func (silence) Error() string { return "t3: T3 didn't answer in time" }
+func (silence) Unwrap() error { return ErrLost }
 
 // CallError is T3's refusal of one call.
 type CallError struct {
@@ -39,10 +47,12 @@ type Client struct {
 	notify                   func(error)
 	firstDelay, longestDelay time.Duration // between tries
 	renewCheck, silenceLimit time.Duration // T3 sends something at least every 20 seconds
+	answerLimit              time.Duration // for a request, and longer for one with files (fileLimit)
 
 	mu      sync.Mutex
 	conn    *conn
 	stopped error
+	shell   shellList
 }
 
 // NewClient makes a client; Run connects it. notify must not block and can be called from several places at
@@ -50,7 +60,7 @@ type Client struct {
 // be used), a renewal didn't finish, or T3 keeps ending the stream of a thread.
 func NewClient(keys *Keys, notify func(error)) *Client {
 	return &Client{keys: keys, notify: notify, firstDelay: 500 * time.Millisecond, longestDelay: 30 * time.Second,
-		renewCheck: time.Hour, silenceLimit: time.Minute}
+		renewCheck: time.Hour, silenceLimit: time.Minute, answerLimit: time.Minute}
 }
 
 // Run stays connected until ctx ends or there is no key that T3 accepts, and says which.
@@ -103,6 +113,7 @@ func (c *Client) connect(ctx context.Context, key Key) error {
 		return err
 	}
 	defer conn.cancel()
+	conn.answerLimit = c.answerLimit
 	c.set(conn, nil)
 	c.notify(nil)
 	for {
@@ -203,10 +214,16 @@ type conn struct {
 	cancel  context.CancelFunc
 	writing sync.Mutex
 
+	answerLimit time.Duration
+	checked     sync.Map // the threads that the contract was checked with
+
 	mu      sync.Mutex
 	last    int
 	waiting map[string]chan frame
 }
+
+// fileLimit is for how long T3 can read one document. It reads those of a message one after another before it answers.
+const fileLimit = 15 * time.Second
 
 type frame struct {
 	Tag       string `json:"_tag"`
@@ -306,10 +323,17 @@ func (c *conn) forget(id string) {
 	delete(c.waiting, id)
 }
 
-func next(ctx context.Context, answers chan frame) (frame, error) {
+// next waits for the next frame, and not longer than limit unless that is 0.
+func next(ctx context.Context, answers chan frame, limit time.Duration) (frame, error) {
+	var late <-chan time.Time
+	if limit > 0 {
+		late = time.After(limit)
+	}
 	select {
 	case <-ctx.Done():
 		return frame{}, ctx.Err()
+	case <-late:
+		return frame{}, ErrSilent
 	case f, open := <-answers:
 		if !open {
 			return f, ErrLost
@@ -324,11 +348,24 @@ func (c *conn) call(ctx context.Context, method string, payload any) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	f, err := next(ctx, answers)
-	if err == nil && f.Exit.Tag != "Success" {
+	limit := c.answerLimit
+	if message, isCommand := payload.(map[string]any); isCommand {
+		files, _ := message["attachments"].([]Attachment)
+		limit += time.Duration(len(files)) * fileLimit
+	}
+	f, err := next(ctx, answers, limit)
+	switch {
+	case err == ErrSilent:
+		c.interrupt(id)
+	case err == nil && f.Exit.Tag != "Success":
 		err = c.failure(method, f)
 	}
 	return f.Exit.Value, err
+}
+
+// interrupt has T3 stop with a request, so that it isn't carried out later.
+func (c *conn) interrupt(id string) {
+	_ = c.send(map[string]any{"_tag": "Interrupt", "requestId": id, "interruptors": []int{}})
 }
 
 // failure tells a refusal from a request T3 gave up on, as it does with all of them when it stops.
@@ -337,13 +374,13 @@ func (c *conn) failure(method string, f frame) error {
 		if cause.Tag == "Fail" || cause.Tag == "Die" {
 			var reason string
 			var said struct {
-				Tag     string `json:"_tag"`
-				Message string
-				Cause   json.RawMessage
+				Tag             string `json:"_tag"`
+				Message, Reason string // some errors have only a word for why
+				Cause           json.RawMessage
 			}
 			_ = json.Unmarshal(cause.Defect, &reason)
 			_ = json.Unmarshal(append(cause.Error, cause.Defect...), &said)
-			return &CallError{method, f.RequestID, strings.ReplaceAll(reason+said.Message, c.token.secret(), "[token]"),
+			return &CallError{method, f.RequestID, strings.ReplaceAll(cmp.Or(reason+said.Message, said.Reason), c.token.secret(), "[token]"),
 				bytes.Contains(said.Cause, []byte("No orchestration projection exists for thread")), said.Tag == "EnvironmentAuthorizationError"}
 		}
 	}
@@ -353,23 +390,45 @@ func (c *conn) failure(method string, f frame) error {
 func (c *conn) follow(ctx context.Context, contract *Contract, thread string, after *int64, handle func(Update) error) error {
 	const method = "orchestration.subscribeThread"
 	payload := map[string]any{"threadId": thread, "requestCompletionMarker": true}
-	if *after > 0 {
+	if _, isChecked := c.checked.Load(thread); *after > 0 && !isChecked {
 		// Part of the quick check: the sequence may come from another version than this one.
 		projection, err := c.call(ctx, "orchestration.getThreadProjection", map[string]any{"threadId": thread})
 		if err != nil {
 			return err
 		}
 		contract.decodeSnapshot(projection)
+		c.checked.Store(thread, true)
+	}
+	if *after > 0 {
 		payload["afterSequence"] = *after
 	}
+	return c.stream(ctx, method, payload, func(value json.RawMessage) error {
+		update, used, err := contract.decodeUpdate(value)
+		if update.Snapshot {
+			c.checked.Store(thread, true)
+		}
+		// Where the stored part meets the live one, T3 can send an event twice.
+		if used = used && (update.Snapshot || update.Events == nil || update.Sequence > *after); used && err == nil {
+			err = handle(update)
+		}
+		if err == nil && (update.Snapshot || update.Sequence > *after) {
+			*after = update.Sequence
+		}
+		return err
+	})
+}
+
+// stream asks for a stream and hands over each entry, until it ends or take fails.
+func (c *conn) stream(ctx context.Context, method string, payload any, take func(json.RawMessage) error) error {
 	id, answers, err := c.request(method, payload)
 	defer c.forget(id)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = c.send(map[string]any{"_tag": "Interrupt", "requestId": id, "interruptors": []int{}}) }()
-	for hasBegun := false; ; hasBegun = true {
-		f, err := next(ctx, answers)
+	defer c.interrupt(id)
+	limit := c.answerLimit
+	for hasBegun := false; ; hasBegun, limit = true, 0 {
+		f, err := next(ctx, answers, limit)
 		switch {
 		case err != nil:
 			return err
@@ -379,16 +438,8 @@ func (c *conn) follow(ctx context.Context, contract *Contract, thread string, af
 			return c.failure(method, f)
 		}
 		for _, value := range f.Values {
-			update, used, err := contract.decodeUpdate(value)
-			// Where the stored part meets the live one, T3 can send an event twice.
-			if used = used && (update.Snapshot || update.Events == nil || update.Sequence > *after); used && err == nil {
-				err = handle(update)
-			}
-			if err != nil {
+			if err := take(value); err != nil {
 				return err
-			}
-			if update.Snapshot || update.Sequence > *after {
-				*after = update.Sequence
 			}
 		}
 		if err := c.send(map[string]any{"_tag": "Ack", "requestId": id}); err != nil {

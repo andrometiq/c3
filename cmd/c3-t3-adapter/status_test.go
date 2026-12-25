@@ -95,6 +95,28 @@ func TestStatusWaitsForTheOwner(t *testing.T) {
 	}
 }
 
+// The words are those of /t3's list, and so is the rule that a failure somebody has seen in T3 is over.
+func TestStatusSaysWhyAThreadStopped(t *testing.T) {
+	ends := time.Now().Add(time.Hour)
+	for name, test := range map[string]struct{ thread, want string }{
+		"failed":             {`"status":"failed","latestRunCompletedAt":"2026-03-01T09:59:00Z"`, "failed"},
+		"seen in T3 since":   {`"status":"failed","latestRunCompletedAt":"2026-03-01T09:59:00Z","lastVisitedAt":"2026-03-01T10:00:00Z"`, "idle"},
+		"at a limit":         {`"status":"failed","lastErrorClass":"usage_limit","usageLimitResetAt":"` + ends.UTC().Format(time.RFC3339) + `"`, "limit until " + ends.Format("15:04")},
+		"done":               {`"status":"completed"`, "idle"},
+		"at work since then": {`"status":"running"`, "idle"}, // its next answer tells since when
+	} {
+		server := newFakeT3()
+		server.projection = strings.NewReplacer(`"status":"running","requestedAt"`, `"status":"failed","completedAt":"2026-03-01T09:59:00Z","requestedAt"`).Replace(statusProjectionText)
+		if err := json.Unmarshal([]byte(`{"threads":[{"id":"thread:0","status":"failed"},{"id":"`+threadID+`",`+test.thread+`}]}`), &server.shell); err != nil {
+			t.Fatal(err)
+		}
+		status, err := newRunner(t.Context(), server, nil).status(t.Context(), threadID)
+		if err != nil || status.State != test.want || !status.Since.Equal(at("2026-03-01T09:59:00Z")) {
+			t.Errorf("%s: %+v, %v", name, status, err)
+		}
+	}
+}
+
 // What T3 changes costs its own line only, and is never read as a zero or as nothing.
 func TestStatusOutlivesAChangeOfT3(t *testing.T) {
 	for name, test := range map[string]struct {

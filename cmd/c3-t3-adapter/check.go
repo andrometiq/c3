@@ -80,6 +80,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"two threads in one folder answer their own topics", l.checkAnswers},
 		{"what is typed in T3 stays in T3", l.checkDesk},
 		{"/status shows the thread", l.checkStatus},
+		{"typing and /t3 tell that a turn runs", l.checkWorking},
 		{"a question with buttons", l.checkAsk},
 		{"cards for what T3 asks", l.checkCards},
 		{"/t3 makes a thread in another folder", l.checkNewThread},
@@ -87,6 +88,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"a file goes along", l.checkFile},
 		{"/new starts with an empty context", l.checkNew},
 		{"/stop ends a turn", l.checkStop},
+		{"a force stop ends the agent", l.checkForceStop},
 		{"/stop holds back what waits, until the next message", l.checkHeld},
 		{"what follows /new stays behind it", l.checkAfterNew},
 		{"full access goes before a message comes in", l.checkFullAccess},
@@ -150,20 +152,11 @@ func (l *lab) checkAnswers() error {
 // went on: for agents that don't name their thread that is the proof of who calls.
 // And whether T3 gave the agent's process the thread's id, as IsAgentGivenID says.
 func (l *lab) checkCall(topic int64, want string, isGivenID bool) error {
-	const proc = hostid.Proc("/proc")
-	server, err := proc.Lineage(l.t3.command.Process.Pid)
+	agents, err := l.agents(topic)
 	if err != nil {
 		return err
 	}
-	started, err := proc.StartedByT3(server[0])
-	if err != nil || len(started) == 0 {
-		return fmt.Errorf("T3's processes can't be seen: %v", err)
-	}
-	isGiven := slices.ContainsFunc(started, func(process hostid.Process) bool {
-		id, _ := proc.Variable(process.PID, threadVariable)
-		return id == l.threads[topic-1]
-	})
-	if isGiven != isGivenID {
+	if isGiven := len(agents) > 0; isGiven != isGivenID {
 		return fmt.Errorf("the agent of topic %d has its thread's id: %v", topic, isGiven)
 	}
 	return l.waitFor("T3 shows the running call "+want, func() bool {
@@ -171,6 +164,23 @@ func (l *lab) checkCall(topic int64, want string, isGivenID bool) error {
 		defer l.mu.Unlock()
 		return strings.HasPrefix(l.calls[l.threads[topic-1]], want)
 	})
+}
+
+// agents are the processes that T3 started with the id of a topic's thread.
+func (l *lab) agents(topic int64) ([]hostid.Process, error) {
+	const proc = hostid.Proc("/proc")
+	server, err := proc.Lineage(l.t3.command.Process.Pid)
+	if err != nil {
+		return nil, err
+	}
+	started, err := proc.StartedByT3(server[0])
+	if err != nil || len(started) == 0 {
+		return nil, fmt.Errorf("T3's processes can't be seen: %v", err)
+	}
+	return slices.DeleteFunc(started, func(process hostid.Process) bool {
+		id, _ := proc.Variable(process.PID, threadVariable)
+		return id != l.threads[topic-1]
+	}), nil
 }
 
 func (l *lab) checkStatus() error {
@@ -184,6 +194,27 @@ func (l *lab) checkStatus() error {
 		if !strings.Contains(card, part) {
 			return fmt.Errorf("/status is without %q:\n%s", part, card)
 		}
+	}
+	return nil
+}
+
+func (l *lab) checkWorking() error {
+	if err := l.startSleep(1, 20, "RESTED"); err != nil {
+		return err
+	}
+	before, others := l.bot.Typed(1), l.bot.Typed(2)
+	l.bot.Says(2, "/t3")
+	if err := errors.Join(l.expect(2, "Connect this chat to T3 Code."), l.bot.Taps(2, "Continue a thread"),
+		l.waitFor("/t3 says what the threads do", func() bool { return l.bot.Shows(2, "🟢 check 1") && l.bot.Shows(2, "⚪ check 2") }),
+		l.waitFor("typing", func() bool { return l.bot.Typed(1) > before+1 }), l.expect(1, "RESTED"),
+		l.waitFor("the turn ends", func() bool { return l.atWork(1) == "" })); err != nil {
+		return err
+	}
+	time.Sleep(2 * time.Second)
+	after := l.bot.Typed(1)
+	time.Sleep(6 * time.Second)
+	if l.bot.Typed(1) != after || l.bot.Typed(2) != others {
+		return errors.New("typing is shown where no turn runs")
 	}
 	return nil
 }
@@ -206,7 +237,7 @@ func (l *lab) checkNewThread() error {
 	}
 	titled := func(title string) func() bool {
 		return func() bool {
-			shell, err := l.client.Shell(l.ctx)
+			shell, err := l.client.Shell()
 			return err == nil && slices.ContainsFunc(shell.Threads, func(thread t3.ThreadShell) bool { return thread.Title == title })
 		}
 	}
@@ -263,6 +294,33 @@ func (l *lab) checkStop() error {
 	}
 	l.bot.Says(1, "/stop")
 	return errors.Join(l.expect(1, "Stopped."), l.waitFor("the turn ends", func() bool { return l.atWork(1) == "" }))
+}
+
+// checkForceStop asks T3 for what the button "Kill the agent" does. The button itself comes 15 seconds after a /stop
+// that didn't help, and Claude Code can't be brought to that: T3 closes one that doesn't react after 10.
+func (l *lab) checkForceStop() error {
+	if err := l.startSleep(1, 100, "NEVER"); err != nil {
+		return err
+	}
+	agents, err := l.agents(1)
+	if err != nil || len(agents) == 0 {
+		return fmt.Errorf("the agent's process can't be found: %v", err)
+	}
+	var result struct{ Outcome string }
+	if err := l.client.Call(l.ctx, "orchestration.forceStopThread", map[string]any{"threadId": l.threads[0], "runId": l.atWork(1)}, &result); err != nil {
+		return err
+	}
+	fmt.Printf("    T3 says %q\n", result.Outcome)
+	if !slices.Contains([]string{"killed", "released", "releasing"}, result.Outcome) {
+		return errors.New("C3 doesn't expect that")
+	}
+	if err := errors.Join(l.expect(1, "The turn was stopped."), l.waitFor("the agent's process is gone", func() bool {
+		return !slices.ContainsFunc(agents, func(agent hostid.Process) bool { return isRunning(agent.PID) })
+	})); err != nil {
+		return err
+	}
+	l.bot.Says(1, "Reply with exactly: ALIVE")
+	return l.expect(1, "ALIVE")
 }
 
 func (l *lab) checkCompact() error {
@@ -569,6 +627,7 @@ func (l *lab) setUp() error {
 	}
 	l.client = t3.NewClient(keys, func(error) {})
 	go func() { _ = l.client.Run(l.ctx) }()
+	go l.client.FollowShell(l.ctx)
 	if err := l.makeThreads(l.path("work")); err != nil {
 		return err
 	}
