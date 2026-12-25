@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -155,15 +156,16 @@ func realPlace(path string) string {
 			return ""
 		}
 		next := filepath.Join(at, name)
-		target, err := os.Readlink(next)
-		if errors.Is(err, fs.ErrPermission) {
-			return ""
-		}
-		if err != nil {
+		info, err := os.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
 			at = next
 			continue
 		}
-		if links++; links > 255 { // two links can lead to each other
+		if err != nil { // there can be a link that can't be seen, as when its full name is too long
+			return ""
+		}
+		target, err := os.Readlink(next)
+		if links++; err != nil || links > 40 { // two links can lead to each other; Linux follows as many
 			return ""
 		}
 		root, more := split(target)

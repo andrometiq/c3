@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -430,6 +431,36 @@ func TestTheCardSaysWhereALinkLeads(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Two links to long folders are a short name for a place whose full name the system refuses to look at.
+func TestALinkWhoseFullNameIsTooLong(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the limit is Linux's")
+	}
+	work := t.TempDir()
+	long := strings.Repeat(strings.Repeat("a", 200)+"/", 11)
+	at := work
+	for _, link := range []string{"one", "two"} { // in steps, since no single name may be this long
+		root, err := os.OpenRoot(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(root.MkdirAll(long, 0o700), root.Symlink(long, link), root.Close()); err != nil {
+			t.Fatal(err)
+		}
+		at = filepath.Join(at, link)
+	}
+	if err := os.Symlink("/outside/secret", filepath.Join(at, "notes.md")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(work, "one", "two", "notes.md")
+	if target, err := os.Readlink(path); err != nil || target != "/outside/secret" {
+		t.Fatalf("the link says %q: %v", target, err)
+	}
+	if place := realPlace(path); place != "" {
+		t.Errorf("the place is said to be %q", place)
 	}
 }
 
