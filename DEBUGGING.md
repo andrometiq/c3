@@ -542,6 +542,7 @@ Everything C3 reads or writes lives in one of these paths. There is **no** pre-c
 | `$XDG_RUNTIME_DIR/c3.sock` | Adapter ↔ broker socket | broker |
 | `$XDG_STATE_HOME/c3/broker.log` | Broker log (this file) | broker |
 | `$XDG_STATE_HOME/c3/telegram-offset.json` | Persisted highest update_id | broker (telegram channel) |
+| `$XDG_STATE_HOME/c3/telegram-polls.json` | Where C3's newest 1,000 polls went, so that their results find the way back | broker (telegram channel) |
 | `$XDG_CACHE_HOME/c3/telegram/attachments/` | Downloaded media | broker (telegram channel) |
 
 `$XDG_RUNTIME_DIR` defaults to `/run/user/$UID`; `$XDG_STATE_HOME` defaults to `~/.local/state`; `$XDG_CACHE_HOME` defaults to `~/.cache`.

@@ -230,18 +230,24 @@ func TestARemovedGuestsChatHearsNothingMore(t *testing.T) {
 	}
 }
 
-func TestAnUploadIsNotAnsweredInAGuestChat(t *testing.T) {
-	b, ch := guestChatBroker(t)
-	key := MakeRouteKey("telegram", guestTestGroup, nil)
-	in := messageFrom(guestTestGroup, guestTestOwner, 0, "Uploaded: 1 file")
-	in.Attachments = []c3types.Attachment{{Kind: "document", FileID: "up-" + strings.Repeat("a", 32)}}
-	if err := b.Queue.Append(queueRouteKey(key), in); err != nil {
-		t.Fatal(err)
-	}
-	b.evaluateNotices(key, true)
-	settleNotice(t, b, key)
-	if replies := ch.sendRepliesSnapshot(); len(replies) != 0 {
-		t.Fatalf("nobody wrote there, and C3 said %+v", replies)
+func TestWhatNobodyWroteIsNotAnsweredInAGuestChat(t *testing.T) {
+	upload := messageFrom(guestTestGroup, guestTestOwner, 0, "Uploaded: 1 file")
+	upload.Attachments = []c3types.Attachment{{Kind: "document", FileID: "up-" + strings.Repeat("a", 32)}}
+	poll := eventMessage(&c3types.Inbound{Channel: "telegram", ChatID: guestTestGroup, MessageID: 5, Kind: c3types.InboundPollResult,
+		Event: &c3types.InboundEvent{PollResult: &c3types.PollResult{PollID: "p", IsClosed: true}}})
+	for name, in := range map[string]*c3types.Inbound{"an upload": upload, "a poll's result": poll} {
+		t.Run(name, func(t *testing.T) {
+			b, ch := guestChatBroker(t)
+			key := MakeRouteKey("telegram", guestTestGroup, nil)
+			if err := b.Queue.Append(queueRouteKey(key), in); err != nil {
+				t.Fatal(err)
+			}
+			b.evaluateNotices(key, true)
+			settleNotice(t, b, key)
+			if replies := ch.sendRepliesSnapshot(); len(replies) != 0 {
+				t.Fatalf("nobody wrote there, and C3 said %+v", replies)
+			}
+		})
 	}
 }
 

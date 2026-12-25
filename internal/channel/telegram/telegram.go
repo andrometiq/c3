@@ -138,7 +138,7 @@ type Channel struct {
 	dedup      *updateDedup
 	editSupp   *editSuppressor // phantom-edit (content-unchanged edited_message) suppression
 	rate       *rateLimiter
-	sentPolls  *sentPollMap // pollID → route+owner for poll-result routing (P4)
+	sentPolls  *sentPolls   // where our polls went, for their results
 	httpClient *http.Client // shared transport for non-gotgbot calls (file downloads)
 	transport  *http.Transport
 
@@ -413,7 +413,10 @@ func (c *Channel) Start(ctx context.Context, host channel.Host) error {
 	// of dogfood traffic across every topic, bounded to ~1 MiB.
 	c.editSupp = newEditSuppressor(8192, userEditWindow)
 	c.rate = newRateLimiter()
-	c.sentPolls = newSentPollMap(2000)
+	var pollsErr error
+	if c.sentPolls, pollsErr = loadSentPolls(Name); pollsErr != nil {
+		host.Logf("telegram: the results of polls sent before this start won't come: %v", pollsErr)
+	}
 	if store, sErr := newOffsetStore(Name); sErr == nil {
 		c.offsets = store
 	} else {

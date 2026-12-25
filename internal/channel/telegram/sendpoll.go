@@ -94,23 +94,11 @@ func (c *Channel) sendPoll(args c3types.ReplyArgs) (int64, error) {
 		return 0, err
 	}
 
-	// P4: retain the poll's routing + ownership so a later aggregate `poll`
-	// update (which carries only the poll id + tallies — no chat, no user) can be
-	// routed back onto this route and pass the inbound gate (CB-2). For a DM
-	// (ChatID > 0) the chat id IS the owner's user id, which is the id the user
-	// paired into the allowlist; for a group the gate clears on chat_id so the
-	// owner is informational. msg.Poll is the just-created Poll carrying its Id.
-	if msg.Poll != nil && msg.Poll.Id != "" {
-		var owner int64
-		if args.ChatID > 0 {
-			owner = args.ChatID
+	if msg.Poll != nil {
+		sent := sentPoll{PollID: msg.Poll.Id, ChatID: args.ChatID, TopicID: args.TopicID, MessageID: id}
+		if err := c.sentPolls.Add(sent); err != nil {
+			c.host.Logf("telegram: a restart would lose the result of the poll in message %d: %v", id, err)
 		}
-		c.sentPolls.Put(msg.Poll.Id, &sentPoll{
-			ChatID:      args.ChatID,
-			TopicID:     args.TopicID,
-			MessageID:   id,
-			OwnerUserID: owner,
-		})
 	}
 	return id, nil
 }

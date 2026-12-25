@@ -475,10 +475,8 @@ func TestFlushInbounds_MergedPresentationNeverPersists(t *testing.T) {
 	holder.PID = deadPID(t)
 	deathProbe := &c3types.Inbound{
 		Channel: "telegram", ChatID: -100, TopicID: &topicID, MessageID: 999,
-		Kind: c3types.InboundPollResult,
-		Event: &c3types.InboundEvent{
-			PollResult: &c3types.PollResult{PollID: "death-probe", IsClosed: true},
-		},
+		Kind:  c3types.InboundReaction,
+		Event: &c3types.InboundEvent{Reaction: &c3types.ReactionEvent{MessageID: 999, Added: []string{"👍"}}},
 	}
 	w.forwardOrFallback(context.Background(), deathProbe, 0)
 

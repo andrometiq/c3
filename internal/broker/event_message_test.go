@@ -210,6 +210,20 @@ func TestFlushEventUnclaimedDropped(t *testing.T) {
 	}
 }
 
+// A poll can close at night or while C3 restarts, and its result comes only once.
+func TestAPollResultWaitsForASession(t *testing.T) {
+	b, w, holder, _ := shadowFixture(t)
+	b.Routes.Release(w.key, holder.ConnID)
+	event := callbackInbound(w.key)
+	event.Kind = c3types.InboundPollResult
+	event.Event = &c3types.InboundEvent{PollResult: &c3types.PollResult{PollID: "poll", Question: "Lunch?", IsClosed: true}}
+	w.flushEvent(context.Background(), event)
+	rows, err := b.Queue.PeekTracked(queueRouteKey(w.key), -1)
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Inbound.Text, `question="Lunch?`) {
+		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+}
+
 func TestFlushEventPluginBeforeConversion(t *testing.T) {
 	for _, drop := range []bool{false, true} {
 		t.Run(map[bool]string{false: "transform", true: "drop"}[drop], func(t *testing.T) {

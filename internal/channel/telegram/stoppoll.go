@@ -18,8 +18,7 @@ import (
 // the stop_poll tool's MCP result (no gate — it is a synchronous tool return,
 // not a pushed inbound event). The passive on-close `poll` update for the same
 // poll will additionally arrive and be routed via dispatchPollUpdate; that is
-// idempotent (the agent sees the close once via the tool return and the close
-// event refreshes the same retained tally).
+// harmless (the same count twice).
 func (c *Channel) StopPoll(chatID, messageID int64) (*c3types.PollResult, error) {
 	if c.bot == nil {
 		return nil, errors.New("telegram: channel not started")
@@ -37,23 +36,5 @@ func (c *Channel) StopPoll(chatID, messageID int64) (*c3types.PollResult, error)
 		return nil, errors.New("telegram: StopPoll returned a nil poll")
 	}
 
-	tally := pollTallyFromGotgbot(poll)
-	// Refresh the retained tally if this is a poll we sent (keeps the sentPolls
-	// snapshot current; harmless no-op for a poll absent from the bounded map).
-	// UpdateTally mutates under the map lock — the poll-loop goroutine
-	// (dispatchPollUpdate) can touch the same *sentPoll concurrently, so a
-	// Get→mutate→Put read-modify-write would race.
-	c.sentPolls.UpdateTally(poll.Id, tally)
-
-	opts := make([]c3types.PollOptionTally, 0, len(tally.Options))
-	for _, o := range tally.Options {
-		opts = append(opts, c3types.PollOptionTally{Text: o.Text, VoterCount: o.VoterCount})
-	}
-	return &c3types.PollResult{
-		PollID:      poll.Id,
-		Question:    tally.Question,
-		TotalVoters: tally.TotalVoters,
-		IsClosed:    tally.IsClosed,
-		Options:     opts,
-	}, nil
+	return pollResult(poll), nil
 }

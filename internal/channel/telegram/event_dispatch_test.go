@@ -19,7 +19,7 @@ import (
 // sentPolls map (the poll-update path needs it).
 func makeChannelWithPolls(host channel.Host) *Channel {
 	c := makeChannel(host)
-	c.sentPolls = newSentPollMap(16)
+	c.sentPolls = &sentPolls{}
 	return c
 }
 
@@ -32,7 +32,7 @@ func TestDispatchPollUpdate_ClosedEmitsStampedResult(t *testing.T) {
 	h := &fakeHost{decision: channel.GateInboundAllow}
 	c := makeChannelWithPolls(h)
 	// Pretend we sent this poll on a DM route (ChatID == owner's user id).
-	c.sentPolls.Put("p1", &sentPoll{ChatID: owner, MessageID: 42, OwnerUserID: owner})
+	_ = c.sentPolls.Add(sentPoll{PollID: "p1", ChatID: owner, MessageID: 42})
 
 	poll := &gotgbot.Poll{
 		Id: "p1", Question: "Lunch?", TotalVoterCount: 3, IsClosed: true,
@@ -66,12 +66,11 @@ func TestDispatchPollUpdate_ClosedEmitsStampedResult(t *testing.T) {
 }
 
 // TestDispatchPollUpdate_OpenNotSurfaced asserts the FINAL-ON-CLOSE rule: an
-// OPEN aggregate update is retained (latest tally) but NOT surfaced to the agent
-// (no per-vote spam).
+// OPEN aggregate update is NOT surfaced to the agent (no per-vote spam).
 func TestDispatchPollUpdate_OpenNotSurfaced(t *testing.T) {
 	h := &fakeHost{decision: channel.GateInboundAllow}
 	c := makeChannelWithPolls(h)
-	c.sentPolls.Put("p1", &sentPoll{ChatID: 555, MessageID: 42, OwnerUserID: 555})
+	_ = c.sentPolls.Add(sentPoll{PollID: "p1", ChatID: 555, MessageID: 42})
 
 	poll := &gotgbot.Poll{Id: "p1", Question: "Q", TotalVoterCount: 1, IsClosed: false,
 		Options: []gotgbot.PollOption{{Text: "A", VoterCount: 1}, {Text: "B", VoterCount: 0}}}
@@ -79,11 +78,6 @@ func TestDispatchPollUpdate_OpenNotSurfaced(t *testing.T) {
 
 	if h.emitCount() != 0 {
 		t.Fatalf("an OPEN poll update must NOT be surfaced (final-on-close); got %d emits", h.emitCount())
-	}
-	// But the latest tally is retained for an on-demand read.
-	sp, ok := c.sentPolls.Get("p1")
-	if !ok || sp.LatestTally == nil || sp.LatestTally.TotalVoters != 1 {
-		t.Errorf("open-poll tally should be retained; got %+v", sp)
 	}
 }
 
@@ -95,53 +89,6 @@ func TestDispatchPollUpdate_UnknownPollDropped(t *testing.T) {
 	c.dispatchPollUpdate(7, &gotgbot.Poll{Id: "unknown", IsClosed: true})
 	if h.emitCount() != 0 {
 		t.Errorf("an unknown poll id must be dropped; got %d emits", h.emitCount())
-	}
-}
-
-// TestPollTally_ConcurrentUpdateNoRace exercises the two sites that mutate a
-// shared *sentPoll's LatestTally concurrently — the poll-loop goroutine
-// (dispatchPollUpdate) and the worker goroutine (StopPoll). Both now funnel
-// through the in-lock sentPollMap.UpdateTally, so the previously-unsynchronized
-// read-modify-write is gone. StopPoll itself requires a live bot (network), so
-// this drives its mutation via UpdateTally directly — the exact in-lock write it
-// performs — alongside dispatchPollUpdate, and must pass under `go test -race`.
-func TestPollTally_ConcurrentUpdateNoRace(t *testing.T) {
-	h := &fakeHost{decision: channel.GateInboundAllow}
-	c := makeChannelWithPolls(h)
-	c.sentPolls.Put("p-race", &sentPoll{ChatID: 555, MessageID: 42, OwnerUserID: 555})
-
-	const iters = 2000
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	// Goroutine A: poll-loop path — an OPEN aggregate update refreshes the tally
-	// under the lock (not surfaced, but it mutates LatestTally via UpdateTally).
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters; i++ {
-			c.dispatchPollUpdate(int64(i), &gotgbot.Poll{
-				Id: "p-race", Question: "Q", TotalVoterCount: int64(i), IsClosed: false,
-				Options: []gotgbot.PollOption{{Text: "A", VoterCount: int64(i)}},
-			})
-		}
-	}()
-
-	// Goroutine B: StopPoll's mutation — the same in-lock UpdateTally write.
-	go func() {
-		defer wg.Done()
-		for i := 0; i < iters; i++ {
-			c.sentPolls.UpdateTally("p-race", &pollTally{
-				Question: "Q", TotalVoters: i, IsClosed: true,
-				Options: []pollOptionTally{{Text: "A", VoterCount: i}},
-			})
-		}
-	}()
-
-	wg.Wait()
-
-	// The entry still exists and carries a (non-nil) tally — sanity, not the point.
-	if sp, ok := c.sentPolls.Get("p-race"); !ok || sp.LatestTally == nil {
-		t.Errorf("poll entry should survive concurrent updates with a tally; got %+v", sp)
 	}
 }
 
@@ -445,7 +392,7 @@ func TestReactionGoesToTheTopicOfItsMessage(t *testing.T) {
 	})
 	h := c.host.(*fakeHost)
 	h.decision = channel.GateInboundAllow
-	c.sentPolls = newSentPollMap(4)
+	c.sentPolls = &sentPolls{}
 	thread, chat := topic, gotgbot.Chat{Id: group, Type: "supergroup", IsForum: true}
 
 	messages := map[string]int64{"the user's message": 11}

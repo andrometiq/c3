@@ -641,7 +641,8 @@ at this HEAD are 1,000 messages / 90 days per route; trash retention is bounded
 separately. Channel callbacks, reactions and poll results become standalone durable
 text messages when the claimed holder cannot render a direct channel push. Their
 source message is reply context, not the queue deduplication identity. Capable
-holders still receive direct events; unclaimed events are dropped. Failed direct
+holders still receive direct events. Without a claim a poll result waits as such a
+message, and the other events are dropped. Failed direct
 writes and alive-but-disconnected holders also convert events to durable text.
 Negotiated direct events require both channel eligibility and the optional
 `live.channel.event_push_renders: true` fact; probing remains eligible for

@@ -320,7 +320,7 @@ func TestFailover_CallbackAndStopPollUseActiveEndpoint(t *testing.T) {
 		host:      &fakeHost{decision: channel.GateInboundAllow},
 		endpoints: []string{"https://primary.example.com", backup},
 		rate:      newRateLimiter(),
-		sentPolls: newSentPollMap(10),
+		sentPolls: &sentPolls{},
 		ctx:       context.Background(),
 	}
 	c.activeEndpoint.Store(1)

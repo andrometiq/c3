@@ -560,51 +560,30 @@ func (c *Channel) dispatchUpdate(u *gotgbot.Update, richRaw json.RawMessage) {
 	}
 }
 
-// dispatchPollUpdate converts an aggregate `poll` update into a poll_result
-// InboundEvent and emits it via the inbound gate. Q-RESULT-1 = AGGREGATE +
-// FINAL-ON-CLOSE: we surface the tally on close (IsClosed) — the firm
-// requirement — and refresh the retained latest tally either way. We never
-// surface per-voter identity (no poll_answer subscription).
-//
-// CB-2: the aggregate `poll` update carries NO chat and NO user. We recover the
-// originating route + owner from the sentPolls map (populated on sendPoll) and
-// stamp Sender.UserID with the route owner so the inbound passes IsUserAllowed
-// in a DM. A poll id we never sent (unknown) is dropped with a metadata-only log
-// — it is not ours to route.
+// dispatchPollUpdate emits the result of a poll of ours once it is closed; the count of an open one
+// would come with every vote. No single voter's choice is asked for. A result names neither the
+// chat nor a user, so both come from sentPolls.
 func (c *Channel) dispatchPollUpdate(updateID int64, poll *gotgbot.Poll) {
-	if poll == nil || poll.Id == "" {
+	if poll == nil || poll.Id == "" || !poll.IsClosed {
 		return
 	}
-	sp, ok := c.sentPolls.Get(poll.Id)
+	sent, ok := c.sentPolls.Get(poll.Id)
 	if !ok {
-		// Not a poll we sent (or evicted from the bounded map). Nothing to route.
-		c.host.Logf("telegram: drop poll update=%d poll-unknown (not in sentPolls / evicted)", updateID)
+		c.host.Logf("telegram: drop poll update=%d: not one of the last %d polls sent", updateID, maxSentPolls)
 		return
 	}
-
-	tally := pollTallyFromGotgbot(poll)
-	// Refresh the retained latest tally under the map lock — the worker goroutine
-	// (StopPoll) can mutate the same *sentPoll concurrently, so a Get→mutate→Put
-	// read-modify-write would race. UpdateTally also bumps LRU recency.
-	c.sentPolls.UpdateTally(poll.Id, tally)
-
-	// Q-RESULT-1: the firm requirement is FINAL-ON-CLOSE (+ stop_poll). An
-	// open-poll aggregate update is retained above for on-demand reads but NOT
-	// surfaced to the agent (avoids per-vote spam). Only emit on close.
-	if !poll.IsClosed {
-		c.host.Logf("telegram: poll update=%d poll=%s open (tally retained, not surfaced — final-on-close)", updateID, poll.Id)
-		return
-	}
-
-	// Late-event-after-worker-idle (v1 accepted limit): emitEvent → host.Emit →
-	// Workers.Submit. If the route's worker has already idle-exited, Submit
-	// returns false and host.Emit logs a metadata-only "emit SATURATED" line (see
-	// internal/broker/host.go). For v1 a late aggregate tally on a long-closed
-	// poll may thus be dropped — that is acceptable and visible in the log;
-	// stop_poll is the deterministic read path that never depends on a live
-	// worker. We do NOT silently lose it (the DROP log is the audit trail).
-	in := pollResultInbound(c.Name(), sp, poll.Id, tally)
-	c.emitEvent(updateID, in, "poll_result")
+	c.emitEvent(updateID, &c3types.Inbound{
+		Channel:   c.Name(),
+		ChatID:    sent.ChatID,
+		TopicID:   sent.TopicID,
+		MessageID: sent.MessageID,
+		Sender:    c3types.Sender{UserID: sent.owner()},
+		Timestamp: time.Now(),
+		// Only the chat's id is known here, so its sign tells the kind.
+		ConvKind: convKindFromChatID(sent.ChatID),
+		Kind:     c3types.InboundPollResult,
+		Event:    &c3types.InboundEvent{PollResult: pollResult(poll)},
+	}, "poll_result")
 }
 
 // permTapDataPrefix mirrors the broker's permCallbackPrefix (internal/broker/
@@ -1014,50 +993,17 @@ func (c *Channel) emitGated(updateID int64, in *c3types.Inbound, kind string) {
 	_ = c.host.Emit(in)
 }
 
-// pollTallyFromGotgbot converts a gotgbot.Poll into the in-package aggregate
-// snapshot.
-func pollTallyFromGotgbot(poll *gotgbot.Poll) *pollTally {
-	opts := make([]pollOptionTally, 0, len(poll.Options))
-	for _, o := range poll.Options {
-		opts = append(opts, pollOptionTally{Text: o.Text, VoterCount: int(o.VoterCount)})
+func pollResult(poll *gotgbot.Poll) *c3types.PollResult {
+	options := make([]c3types.PollOptionTally, 0, len(poll.Options))
+	for _, option := range poll.Options {
+		options = append(options, c3types.PollOptionTally{Text: option.Text, VoterCount: int(option.VoterCount)})
 	}
-	return &pollTally{
+	return &c3types.PollResult{
+		PollID:      poll.Id,
 		Question:    poll.Question,
 		TotalVoters: int(poll.TotalVoterCount),
 		IsClosed:    poll.IsClosed,
-		Options:     opts,
-	}
-}
-
-// pollResultInbound builds the channel-neutral poll_result Inbound for a tally,
-// stamping the stored route + owner (CB-2). Shared by the passive poll-update
-// path and stop_poll.
-func pollResultInbound(channelName string, sp *sentPoll, pollID string, tally *pollTally) *c3types.Inbound {
-	opts := make([]c3types.PollOptionTally, 0, len(tally.Options))
-	for _, o := range tally.Options {
-		opts = append(opts, c3types.PollOptionTally{Text: o.Text, VoterCount: o.VoterCount})
-	}
-	return &c3types.Inbound{
-		Channel:   channelName,
-		ChatID:    sp.ChatID,
-		TopicID:   sp.TopicID,
-		MessageID: sp.MessageID,
-		Sender:    c3types.Sender{UserID: sp.OwnerUserID}, // CB-2: route-owner stamp
-		Timestamp: time.Now(),
-		// Only a bare chat id survives in sentPoll, so this is the one path
-		// that still derives the kind from the id sign — inside the channel
-		// that owns that id space.
-		ConvKind: convKindFromChatID(sp.ChatID),
-		Kind:     c3types.InboundPollResult,
-		Event: &c3types.InboundEvent{
-			PollResult: &c3types.PollResult{
-				PollID:      pollID,
-				Question:    tally.Question,
-				TotalVoters: tally.TotalVoters,
-				IsClosed:    tally.IsClosed,
-				Options:     opts,
-			},
-		},
+		Options:     options,
 	}
 }
 
