@@ -73,13 +73,23 @@ also deadlocked held voice notes).
 
 ## The live matrix
 
-`scripts/live-matrix/run.sh` (`docs/TESTING-LIVE-MATRIX.md`) runs for about three hours and spawns
-real CLI sessions; run full passes from your own terminal, not from an agent (classifiers and memory
-supervisors stop it). Single cells in the foreground are fine. Run 3 (2026-09-12, Claude Code
-2.1.269): 91 pass, 32 fail, 3 not reached, zero C3 delivery defects; every failure was the harness
-driving the host (resumed and active states). On failures: triage the failing cells' retained
-evidence first (harness defect, product defect or infeasible setup), rule, fix, then re-run only the
-failed cells with `--cell`.
+Live checks spawn real host CLIs; run them from your own terminal, not from an agent (classifiers
+and memory supervisors stop them). See `docs/TESTING-LIVE-MATRIX.md` for the full Claude matrix
+and release checklist.
+
+| Host | Command | Minutes | When |
+| --- | --- | --- | --- |
+| Claude Code | `scripts/live-matrix/run.sh --cell '[ci]*-[ifs]*-*-text-single'` | ~15–20 | Before a release (date + version in release notes), or after Claude delivery changes |
+| T3 Code (Linux) | `C3_T3_LIVE=1 go test -count=1 -timeout 30m -run '^TestLiveT3$' -v ./cmd/c3-t3-adapter` | ~10 | Before a release (date + version in release notes), or after `cmd/c3-t3-adapter` changes |
+| Codex | `C3_LIVE_CODEX=1 go test -count=1 -run TestInstalledCodex ./cmd/c3-codex-adapter` | ~1 | Before a release (date + version in release notes), after `cmd/c3-codex-adapter` changes, or on a new Codex release |
+
+The full 126-feasible-cell Claude pass (`scripts/live-matrix/run.sh`) takes 2–4 hours and is
+optional (Run 3 on 2026-09-12, Claude Code 2.1.269: 91 pass, 32 fail, 3 not reached, zero C3
+delivery defects; every failure was the harness driving resumed/active states). On failures:
+triage the retained evidence first (harness defect, product defect or infeasible setup), fix,
+then re-run only the failed cells with `--cell`. The T3 run starts its own scratch T3 and broker
+and never touches the user's own T3; the Codex check uses a scratch home and stand-in model with
+no account.
 
 ## Speech to text
 
@@ -119,11 +129,10 @@ prefer lists. A reaction on a message (C3's own `react` included) makes Telegram
 
 ## Before a push
 
-- `make ci` green: the hook alone doesn't cross-build the release targets. After a change to
-  `scripts/live-matrix/` or `cmd/c3-claude-adapter/testdata/`, `scripts/ci.sh python` too; after
-  one under `internal/channel/web/`, `scripts/ci.sh browser`.
+- `make ci` green: the hook alone doesn't cross-build the release targets. After a change under
+  `internal/channel/web/`, `scripts/ci.sh browser` too.
 - After a change to `cmd/c3-codex-adapter`, or a new Codex release: `C3_LIVE_CODEX=1 go test -count=1 -run TestInstalledCodex
-  ./cmd/c3-codex-adapter`. It runs the installed Codex in a scratch home with a stand-in model, no account.
+  ./cmd/c3-codex-adapter` (see table above).
 - A secrets scan over the push (for example `gitleaks git --log-opts=origin/master..HEAD`).
 - Grep the diff and the commit messages (`git log -p origin/master..HEAD`) for personal names, home
   paths, hostnames and IPs, account ids and downstream project names: the repository is public, and

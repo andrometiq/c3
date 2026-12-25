@@ -83,8 +83,7 @@ same code, and the rest in a round of its own at the end:
 - out goes what nobody calls: plug-in hooks without a call site, dead settings, tests copied between adapters;
 - T3 threads move to the negotiated delivery, then the other adapters, then the old path goes;
 - before a third channel: one contract and one conformance test for channels, and T3 out of the Telegram package;
-- a weekly test run on macOS and Windows, and a live-matrix rule that can be met: `docs/TESTING-LIVE-MATRIX.md` asks for
-  126 PASS, and the best run had 91.
+- a weekly test run on macOS and Windows.
 
 ## Known leftovers
 

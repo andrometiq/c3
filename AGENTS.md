@@ -28,10 +28,9 @@ and `docs/` for the architecture.
 - Format:  `gofmt -l .` should print nothing
 - Full gate, before a push: `make ci` (`scripts/ci.sh check test cross`)
 - Install the pre-commit hook once per clone: `make hooks`. It checks the exact staged tree with
-  `scripts/ci.sh check test`: format, build, vet (also for Windows, macOS and linux/arm64) and the Go
-  and speech tests (Python 3), but not the six release cross-builds, which `make ci` and hosted CI run.
-- Python suites of the live matrix: `scripts/ci.sh python` (minutes). Neither the hook nor `make ci`
-  runs them; hosted CI does, unless they already passed on the same files.
+  `scripts/ci.sh check test`: format, build, vet (also for Windows, macOS and linux/arm64) and the Go,
+  speech and live-matrix unit tests (Python 3), but not the six release cross-builds, which `make ci`
+  and hosted CI run.
 
 Keep the tree green: build + `go test ./...` must pass before a change is considered done.
 
@@ -57,7 +56,7 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
   never shows that anything was published.
 - The tagged commit needs a full CI run first, or the release workflow stops before building:
   `gh workflow run ci.yml --ref <branch whose newest commit is the one to tag>`, then wait for green.
-  A full run skips nothing and has the race detector on; the weekly run does the same but doesn't
+  A full run has the race detector on; the weekly run does the same but doesn't
   count for a release. If only a known flaky test failed, use "Re-run failed jobs" on that run. If the
   tag went first, start the run, then re-run the release job.
 - Every release has notes, and the annotated tag message is where they live. The notes file is
@@ -100,7 +99,7 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
 - `plugins/c3/skills/board/SKILL.md` — what an agent is told about writing and answering a board.
 - `DEBUGGING.md` (root) — where to look when something goes wrong: logs, common flows, past bugs.
   `docs/DEBUGGING.md` — delivery-attempt internals for the broker's legacy and negotiated paths.
-- `docs/TESTING-LIVE-MATRIX.md` — the live cross-CLI matrix (hours long; real CLI sessions).
+- `docs/TESTING-LIVE-MATRIX.md` — live host checks and the pre-release rule (Claude matrix, T3, Codex).
 - `docs/` — deeper design: `CHANNELS.md`, `ADAPTERS.md`, `PLUGINS.md`, `COMMANDS.md`, `USAGE.md`,
   `DESKTOP.md`, `INSTALL.md`, `CODEX-NATIVE-QUEUE.md`; `GROK-INJECT.md` is an early feasibility note.
   Root `INSTALL.md` is the agent's install playbook; `docs/INSTALL.md` the human walkthrough.

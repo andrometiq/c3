@@ -17,8 +17,7 @@ permissions:
   contents: read
 
 env:
-  # A full run skips nothing: no job is spared because it passed before, and
-  # the race detector is on.
+  # A full run turns the race detector on.
   FULL_RUN: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
 # The commands are the stages of scripts/ci.sh, which the commit hook and
@@ -146,47 +145,3 @@ jobs:
       - name: Browser checks
         timeout-minutes: 60 # not on the job: that would cancel it, which isn't a failure to continue on
         run: ./scripts/ci.sh browser
-
-  # A slow job whose files rarely change is skipped only when it already passed
-  # on exactly these files. Only a pass saves the entry looked up here, so files
-  # that never passed stay red on every later push. Files that passed once and
-  # fail in a full run don't: watch the weekly run. A lost entry costs one more
-  # run. List every file the job reads.
-  python:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-
-      # Not hashFiles(): it hashes contents without names, so a renamed module
-      # could count as passed. A path that matches nothing fails the job.
-      - name: Name this job's files
-        id: files
-        run: |
-          files="$(git ls-files -s --error-unmatch -- \
-            scripts/live-matrix cmd/c3-claude-adapter/testdata \
-            .github/workflows/ci.yml scripts/ci.sh)"
-          hash="$(printf '%s\n' "$files" | sha256sum | cut -d ' ' -f 1)"
-          echo "passed-key=passed-${GITHUB_JOB}-${hash}" >> "$GITHUB_OUTPUT"
-
-      - name: Look for an earlier pass
-        id: passed
-        if: env.FULL_RUN != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ runner.temp }}/passed
-          key: ${{ steps.files.outputs.passed-key }}
-          lookup-only: true
-
-      - name: Live-matrix Python suites
-        if: steps.passed.outputs.cache-hit != 'true'
-        run: |
-          ./scripts/ci.sh python
-          echo "$GITHUB_SHA" > "$RUNNER_TEMP/passed"
-
-      - name: Remember the pass
-        if: steps.passed.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ runner.temp }}/passed
-          key: ${{ steps.files.outputs.passed-key }}

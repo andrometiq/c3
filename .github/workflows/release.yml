@@ -18,9 +18,8 @@ jobs:
       contents: write
       actions: read # the first step asks which ci runs this commit had
     steps:
-      # An ordinary ci run may skip a job that passed before and has no race
-      # detector; a run started by hand skips nothing. No answer stops the
-      # release too.
+      # An ordinary ci run has no race detector; a run started by hand turns it
+      # on. No answer stops the release too.
       - name: This commit had a full ci run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

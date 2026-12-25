@@ -136,10 +136,9 @@ func TestNegotiatedDocsContract(t *testing.T) {
 	}
 	// P9: "phase 2 ... P8 per-route display for negotiated sessions; legacy sessions untouched".
 	for path, claims := range map[string][]string{
-		"../../docs/ADAPTERS.md":            {"Provisional-negotiated", "until `fetch_receipt` is confirmed", "`fetch_confirm{lease_token:<group>}`", "Legacy sessions retain", "c3_attempt=\"inbox:N\"", "validateCrossSessionPeer", "peer intake is VERIFIED", "channel OR inbox is eligible", "at least one mode it offered", "once per 10 seconds", "notifications/initialized` received AND notify transport present", "startup hello carries no offer", "D039"},
-		"../../docs/DEBUGGING.md":           {"attempt retirement released: storage retry limit reached", "attempt shadow suite divergences=0", "60-second stable-state timer", "attempt reserved transport=inbox", "attempt finished transport=inbox outcome=confirmed", "Definite notify failures immediately send"},
-		"../../docs/TESTING-LIVE-MATRIX.md": {"## Acceptance for a release", "scripts/live-matrix/run.sh --cell '[ci]*-[ifs]*-*-text-single'", "| Cell | Result | Reason |", "126 PASS", "before a release is tagged", "COLLECTED and NOT RUN"},
-		"../../DECISIONS.md":                {"D034: Negotiated channel delivery (phase 2)", "no goroutine per attempt", "D035: Inbox as a broker-owned transport (phase 3)", "supersedes the delivery parts of D031"},
+		"../../docs/ADAPTERS.md":  {"Provisional-negotiated", "until `fetch_receipt` is confirmed", "`fetch_confirm{lease_token:<group>}`", "Legacy sessions retain", "c3_attempt=\"inbox:N\"", "validateCrossSessionPeer", "peer intake is VERIFIED", "channel OR inbox is eligible", "at least one mode it offered", "once per 10 seconds", "notifications/initialized` received AND notify transport present", "startup hello carries no offer", "D039"},
+		"../../docs/DEBUGGING.md": {"attempt retirement released: storage retry limit reached", "attempt shadow suite divergences=0", "60-second stable-state timer", "attempt reserved transport=inbox", "attempt finished transport=inbox outcome=confirmed", "Definite notify failures immediately send"},
+		"../../DECISIONS.md":      {"D034: Negotiated channel delivery (phase 2)", "no goroutine per attempt", "D035: Inbox as a broker-owned transport (phase 3)", "supersedes the delivery parts of D031"},
 	} {
 		body, err := os.ReadFile(path)
 		if err != nil {

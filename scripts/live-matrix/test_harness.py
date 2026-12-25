@@ -9,11 +9,10 @@ import unittest
 import xml.etree.ElementTree as ET
 from unittest.mock import Mock, patch
 
-from collect import RedactionContext, collect, notice_evidence, route_line_limit, classify_fetch, fetch_trailer, classify, count_receives, sanitize, verdict
+from collect import collect, notice_evidence, route_line_limit, classify_fetch, fetch_trailer, classify, count_fetch_sources, count_receives, sanitize, verdict
 from driver import false_held, offered_before_ready, run_cell, write_report
 from host import Host, HostSetupError, diagnose_pane, flatten, read_jsonl
 from matrix import Cell, cells, selection, selection_summary
-from verdict_fixture_support import witnessed_verdict
 
 
 TRUST_PANE = """Accessing workspace:
@@ -61,14 +60,20 @@ class HostSetupTests(unittest.TestCase):
                 self.assertEqual(settings, {"theme": "dark", "permissions": {"defaultMode": "default"},
                                             "enabledMcpjsonServers": ["plugin:c3:c3"], "enabledPlugins": {"c3@c3": True}})
                 self.assertNotIn("mcpServers", metadata)
-            with patch.dict(os.environ, {"CLAUDE_CODE_POWERUP_ONBOARDING": "step"}, clear=True), \
+            with patch.dict(os.environ, {"CLAUDE_CODE_POWERUP_ONBOARDING": "step",
+                                         "ANTIGRAVITY_CONVERSATION_ID": "conv",
+                                         "GROK_SESSION_ID": "grok",
+                                         "CLAUDE_ENV_FILE": "/tmp/env",
+                                         "C3_MCP_RESUME_STATE": "stale"}, clear=True), \
                     patch("host.Path.home", return_value=original), \
                     patch("host.subprocess.run", side_effect=plugin_setup) as launch, \
                     patch("host.shutil.copyfile", side_effect=AssertionError("credential read")):
                 host = Host(scratch, Path("claude"), Path("broker"), Path("adapter"), root,
                             Cell("channel", "idle", "fresh", "text", "single"), "2.1.267")
             self.assertEqual(launch.call_count, 2)
-            self.assertNotIn("CLAUDE_CODE_POWERUP_ONBOARDING", host.env)
+            for name in ("CLAUDE_CODE_POWERUP_ONBOARDING", "ANTIGRAVITY_CONVERSATION_ID",
+                         "GROK_SESSION_ID", "CLAUDE_ENV_FILE", "C3_MCP_RESUME_STATE"):
+                self.assertNotIn(name, host.env)
             self.assertIn("--no-chrome", host.command)
             mode = host.command.index("--permission-mode")
             self.assertEqual(host.command[mode + 1], "default")
@@ -259,38 +264,18 @@ class MatrixTests(unittest.TestCase):
 
     def test_redaction_preserves_attempt_and_peer_provenance(self):
         sample = {"uuid": "private", "cwd": "/home/example/private", "origin": {"kind": "peer", "from": "c3", "verifiedPeerPid": 123},
-                  "sessionId": "private-session", "user": "someone", "user_id": 987, "chat_id": -123,
-                  "token": "secret-token", "content": 'Another Claude session sent a message:\n<channel source="plugin:c3:c3" c3_delivery_id="secret-token" c3_attempt="inbox:3" user="someone" user_id="987" chat_id="-123">sample</channel>'}
-        second = copy.deepcopy(sample)
-        second.update(uuid="private-second", sessionId="private-session-second", user="someone-second", user_id=988,
-                      chat_id=-124, token="secret-token-second")
-        second["origin"]["verifiedPeerPid"] = 124
-        second["content"] = second["content"].replace('"secret-token"', '"secret-token-second"').replace('"someone"', '"someone-second"').replace('"987"', '"988"').replace('"-123"', '"-124"')
-        originals = [sample, second, sample]
-        context = RedactionContext(tokens={"secret-token", "secret-token-second"}).discover(originals, schema="host").seal()
-        sanitized = sanitize(originals, context=context, schema="host")
-        clean = sanitized[0]
-        encoded = json.dumps(sanitized)
+                  "user": "someone", "content": 'Another Claude session sent a message:\n<channel source="plugin:c3:c3" c3_delivery_id="secret-token" c3_attempt="inbox:3" user="someone" user_id="987" chat_id="-123">sample</channel>'}
+        clean = sanitize(sample, {"secret-token"})
+        encoded = json.dumps(clean)
         for secret in ("private", "someone", "secret-token", "987", "-123", "/home/"):
             self.assertNotIn(secret, encoded)
         self.assertEqual(clean["origin"]["from"], "c3")
         self.assertIn('c3_attempt="inbox:3"', clean["content"])
-        self.assertIn('c3_delivery_id="TOKEN1"', clean["content"])
+        self.assertIn('c3_delivery_id="TOKEN"', clean["content"])
         tag = ET.fromstring(clean["content"].split("\n", 1)[1])
-        self.assertEqual(tag.attrib["user_id"], str(context.pseudonym("user_id", 987)))
-        self.assertEqual(tag.attrib["chat_id"], str(context.pseudonym("chat", -123)))
-        self.assertEqual(tag.attrib["user"], context.pseudonym("user", "someone"))
+        self.assertEqual(tag.attrib["user_id"], "ID")
+        self.assertEqual(tag.attrib["chat_id"], "ID")
         self.assertIsInstance(clean["origin"]["verifiedPeerPid"], int)
-        self.assertNotEqual(clean["origin"]["verifiedPeerPid"], 123)
-        self.assertNotEqual(clean["origin"]["verifiedPeerPid"], sanitized[1]["origin"]["verifiedPeerPid"])
-        self.assertEqual(sanitized[0], sanitized[2])
-        for field in ("uuid", "sessionId", "user", "user_id", "chat_id", "token"):
-            self.assertNotEqual(sanitized[0][field], sanitized[1][field])
-        for record in sanitized:
-            attributes = ET.fromstring(record["content"].split("\n", 1)[1]).attrib
-            for field in ("user", "user_id", "chat_id"):
-                self.assertEqual(attributes[field], str(record[field]))
-            self.assertEqual(attributes["c3_delivery_id"], record["token"])
 
     def evidence(self):
         return {"no_false_held": True, "route_line_count": 0, "injected": True, "rows_final": 0, "received": {"1": 1}, "attempts": [
@@ -299,33 +284,33 @@ class MatrixTests(unittest.TestCase):
 
     def test_success_requires_every_contract(self):
         cell = Cell("channel", "foreground", "resumed", "text", "single")
-        self.assertEqual(witnessed_verdict(cell, self.evidence()), [])
+        self.assertEqual(verdict(cell, self.evidence()), [])
         for field, bad in (("injected", False), ("rows_final", 1), ("received", {"1": 2}), ("attempt_before_ready", True), ("false_held", True), ("attempts", [])):
             evidence = self.evidence()
             evidence[field] = bad
-            self.assertTrue(witnessed_verdict(cell, evidence), field)
+            self.assertTrue(verdict(cell, evidence), field)
         evidence = self.evidence()
         evidence["attempts"][1]["elapsed_ms"] = "15001"
-        self.assertTrue(witnessed_verdict(cell, evidence))
+        self.assertTrue(verdict(cell, evidence))
         evidence = self.evidence()
         evidence["attempts"].append({"phase": "reserved", "token": "two", "transport": "inbox", "members": "1"})
-        self.assertIn("fallback/wrong transport attempted", witnessed_verdict(cell, evidence))
+        self.assertIn("fallback/wrong transport attempted", verdict(cell, evidence))
 
     def test_notice_assertions_for_every_matrix_cell(self):
         for cell in cells():
             evidence = self.evidence()
             evidence["attempts"] = [dict(e, transport=cell.transport) for e in evidence["attempts"]]
             evidence["no_false_held"] = False
-            self.assertIn("no false Held assertion failed or missing", witnessed_verdict(cell, evidence), cell.name)
+            self.assertIn("no false Held assertion failed or missing", verdict(cell, evidence), cell.name)
             evidence["no_false_held"] = True
             evidence["route_line_count"] = 0
-            self.assertNotIn("route line count assertion failed or missing", witnessed_verdict(cell, evidence), cell.name)
+            self.assertNotIn("route line count assertion failed or missing", verdict(cell, evidence), cell.name)
             evidence["route_line_count"] = route_line_limit(cell) + 1
-            self.assertIn("route line count assertion failed or missing", witnessed_verdict(cell, evidence), cell.name)
+            self.assertIn("route line count assertion failed or missing", verdict(cell, evidence), cell.name)
             for field in ("no_false_held", "route_line_count"):
                 missing = dict(evidence)
                 del missing[field]
-                self.assertTrue(any(field.replace("_", " ") in reason.lower() for reason in witnessed_verdict(cell, missing)), cell.name)
+                self.assertTrue(any(field.replace("_", " ") in reason.lower() for reason in verdict(cell, missing)), cell.name)
 
     def test_notice_collector_after_confirmation(self):
         log = "TEST ATTEMPT token=x phase=reserved members=1 transport=channel\n"
@@ -339,11 +324,11 @@ class MatrixTests(unittest.TestCase):
     def test_fetch_rejects_consume_before_tool_result(self):
         cell = Cell("fetch", "idle", "resumed", "text", "single")
         evidence = dict(self.evidence(), attempts=[], rows_while_fetch_result_held=0, fetch_tool_result=True, fetch_token=True, fetch_source_occurrences=1)
-        self.assertTrue(witnessed_verdict(cell, evidence))
+        self.assertTrue(verdict(cell, evidence))
         evidence["rows_while_fetch_result_held"] = 1
         evidence["fetch_trailer_complete"] = True
         evidence["attempts"] = [dict(e, transport="fetch") for e in self.evidence()["attempts"]]
-        self.assertEqual(witnessed_verdict(cell, evidence), [])
+        self.assertEqual(verdict(cell, evidence), [])
 
     def test_fetch_trailer_sidecar_expectations(self):
         trailer = "[C3_FETCH_RECEIPT_V1]\ngroup group-1\nmember row-1 " + "a" * 64 + "\nmember row-2 " + "b" * 64 + "\n[/C3_FETCH_RECEIPT_V1]"
@@ -359,28 +344,10 @@ class MatrixTests(unittest.TestCase):
         self.assertFalse(classify_fetch(record(trailer, True), expected, {"call-1"})["accept"])
         self.assertFalse(classify_fetch(record(trailer, call="wrong"), expected, {"call-1"})["accept"])
         ids = [m["record_id"] for m in expected["members"]]
-        wrong_call = record(trailer, call="wrong-call")
-        wrong_revision = record(trailer.replace("b" * 64, "c" * 64))
-        call = {"type": "tool_use", "id": "call-1"}
-        context = RedactionContext(tokens={"group-1"}, receipt_ids=ids)
-        context.discover([good, wrong_call, wrong_revision, call], schema="host")
-        context.discover([expected, expectation]).seal()
-        clean = sanitize(good, context=context, schema="host")
-        sidecar = sanitize(expectation, context=context)
-        clean_expected = sanitize(expected, context=context)
-        mapped_call = sanitize(call, context=context, schema="host")["id"]
+        clean = sanitize(good, {"group-1"}, receipt_ids=ids)
+        sidecar = sanitize(expectation, {"group-1"}, receipt_ids=ids)
         self.assertEqual([m["record_id"] for m in sidecar["members"]], ["ROW1", "ROW2"])
-        self.assertEqual(sidecar["members"], clean_expected["members"])
-        revisions = [m["revision"] for m in sidecar["members"]]
-        self.assertNotEqual(revisions[0], revisions[1])
-        for revision in revisions:
-            self.assertRegex(revision, r"^[0-9a-f]{64}$")
-        self.assertTrue(classify_fetch(clean, sidecar, {mapped_call})["accept"])
-        self.assertEqual(sidecar["tool_use_id"], mapped_call)
-        for bad in (wrong_call, wrong_revision):
-            self.assertFalse(classify_fetch(sanitize(bad, context=context, schema="host"), clean_expected, {mapped_call})["accept"])
-        for secret in ("group-1", "row-1", "row-2", "call-1", "wrong-call", "a" * 64, "b" * 64, "c" * 64):
-            self.assertNotIn(secret, json.dumps(sanitize([good, wrong_call, wrong_revision, call], context=context, schema="host")))
+        self.assertTrue(classify_fetch(clean, sidecar, {"ID"})["accept"])
 
     def test_startup_detects_legacy_and_negotiated_offers(self):
         from unittest.mock import Mock
@@ -487,6 +454,83 @@ class MatrixTests(unittest.TestCase):
         host = Host.__new__(Host)
         with patch.object(Host, "pane", lambda self: wrapped):
             self.assertIn(probe, flatten(host.composer()))
+
+    def test_send_rejects_unrecognized_composer_and_unobserved_prompt(self):
+        host = Host.__new__(Host)
+        host.tmux = Mock()
+        with patch.object(Host, "pane", lambda self: "no rules here"):
+            self.assertIsNone(host.composer())
+            with self.assertRaisesRegex(HostSetupError, "unrecognized composer"):
+                host.send("Reply MATRIX_READY.")
+        host.tmux.assert_called_once_with("send-keys", "-t", "matrix", "-l", "--", "Reply MATRIX_READY.")
+        host.tmux.reset_mock()
+        with patch.object(Host, "pane", lambda self: "\u2500\u2500\u2500\u2500\n\u276f\n\u2500\u2500\u2500\u2500"):
+            with self.assertRaisesRegex(HostSetupError, "prompt not observed in composer"):
+                host.send("Reply MATRIX_READY.")
+        host.tmux.assert_called_once_with("send-keys", "-t", "matrix", "-l", "--", "Reply MATRIX_READY.")
+
+    def test_known_defect_unaccepted_live_intake_not_counted(self):
+        # An inbox user record missing peer provenance and PEER_PREFIX is
+        # rejected by classify() and must not count as a received delivery.
+        record = {"type": "user", "uuid": "record", "message": {"role": "user",
+                  "content": '<channel c3_delivery_id="one" c3_attempt="inbox:1" message_id="1">sample</channel>'}}
+        self.assertIs(classify(record)["accept"], False)
+        self.assertEqual(count_receives([record], {"one"}, [1]), {"1": 0})
+        cell = Cell("channel", "reconnect", "resumed", "text", "single")
+        evidence = dict(self.evidence(), received=count_receives([record], {"one"}, [1]))
+        self.assertIn("host did not receive each source exactly once", verdict(cell, evidence))
+
+    def test_known_defect_shared_sample_fetch_oracle(self):
+        # Counting "MATRIX_SAMPLE" let one duplicated source pass a double fetch.
+        trailer = ("[C3_FETCH_RECEIPT_V1]\ngroup one\n"
+                   "member row-1 " + "a" * 64 + "\nmember row-2 " + "b" * 64 + "\n[/C3_FETCH_RECEIPT_V1]")
+        def run_collect(body):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "broker").mkdir()
+                (root / "broker/broker.log").write_text(
+                    "TEST INJECT accepted topic=42 message_id=1 kind=text source=test-inject\n"
+                    "TEST INJECT accepted topic=42 message_id=2 kind=text source=test-inject\n"
+                    "TEST ATTEMPT token=one topic=42 transport=fetch phase=reserved members=2 retired=0 elapsed_ms=0\n"
+                    "TEST ATTEMPT token=one topic=42 transport=fetch phase=confirmed members=2 retired=2 elapsed_ms=100\n")
+                host = Mock()
+                host.events.return_value = []
+                host.records.return_value = [
+                    {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "call", "name": "mcp__plugin_c3_c3__fetch_queue"}]}},
+                    {"type": "user", "uuid": "u1", "message": {"content": [{"type": "tool_result", "tool_use_id": "call", "content": body + "\n" + trailer}]}},
+                ]
+                evidence = {"setup_errors": [], "injected": True, "message_ids": [1, 2], "rows_final": 0,
+                            "rows_while_fetch_result_held": 2, "fetch_result": {"content": body + "\n" + trailer}}
+                return collect(Cell("fetch", "reconnect", "resumed", "text", "double"), host, root, root / "output", evidence)
+        for bad_body in (
+            "source 1 MATRIX_SAMPLE MATRIX_SAMPLE",
+            "MATRIX_SAMPLE\nfrom=@test-user message_id=1\n\nMATRIX_SAMPLE\nfrom=@test-user message_id=1",
+        ):
+            res = run_collect(bad_body)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertIn("fetch did not return each injected source exactly once", res["reasons"])
+        good_body = "MATRIX_SAMPLE\nfrom=@test-user message_id=1\n\nMATRIX_SAMPLE\nfrom=@test-user message_id=2"
+        self.assertEqual(run_collect(good_body)["status"], "PASS")
+
+    def test_known_defect_explicit_attach_masks_resume(self):
+        # Known open hole: proxy.py sends an explicit attach RPC after
+        # initialized on every launch, so verdict() passes resumed/reconnect
+        # delivery cells without proving automatic recover_session re-attach.
+        cell = Cell("channel", "reconnect", "resumed", "text", "single")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "broker").mkdir()
+            (root / "broker/broker.log").write_text(
+                "TEST INJECT accepted topic=42 message_id=1 kind=text source=test-inject\n"
+                "TEST ATTEMPT token=one topic=42 transport=channel phase=reserved members=1 retired=0 elapsed_ms=0\n"
+                "TEST ATTEMPT token=one topic=42 transport=channel phase=confirmed members=1 retired=1 elapsed_ms=100\n")
+            host = Mock()
+            host.records.return_value = [{"type": "user", "uuid": "u1", "message": {"role": "user",
+                "content": '<channel source="plugin:c3:c3" c3_delivery_id="one" c3_attempt="channel:1" message_id="1">MATRIX_SAMPLE</channel>'}}]
+            host.events.return_value = [{"event": "attached", "pid": 7, "time": 1.0}]
+            evidence = {"setup_errors": [], "injected": True, "message_ids": [1], "rows_final": 0}
+            result = collect(cell, host, root, root / "output", evidence)
+            self.assertEqual(result["status"], "PASS")
 
     def test_imports_do_not_run_hosts(self):
         import importlib

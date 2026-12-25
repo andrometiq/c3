@@ -6,26 +6,23 @@
 #
 #   check   gofmt, build and vet, then vet for windows, darwin and linux/arm64:
 #           a file that can't compile there fails here, without a cross-build
-#   test    the Go tests, and the Python tests of the speech handlers
+#   test    the Go tests, speech handler tests, and live-matrix unit tests
 #   cross   build all six release targets
-#   python  the live-matrix Python suites (minutes long)
 #   browser the board and web chat checks in Chromium (minutes long). Without a
 #           browser they are skipped, and fail in CI
 #
 # No stage means `check test`, which is what the commit hook runs. `make ci`,
-# the gate before a push, adds `cross`. Hosted CI runs all five stages, `python`
-# only when its files have not passed before (.github/workflows/ci.yml).
+# the gate before a push, adds `cross`. Hosted CI runs all four stages
+# (.github/workflows/ci.yml).
 set -eu
 
 [ $# -gt 0 ] || set -- check test
 
-needs_go=false
 for stage in "$@"; do
 	case $stage in
-	check | test | cross | browser) needs_go=true ;;
-	python) ;;
+	check | test | cross | browser) ;;
 	*)
-		echo "scripts/ci.sh: unknown stage '$stage' (stages: check test cross python browser)" >&2
+		echo "scripts/ci.sh: unknown stage '$stage' (stages: check test cross browser)" >&2
 		exit 2
 		;;
 	esac
@@ -34,27 +31,25 @@ done
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 
-if $needs_go; then
-	# Run on the Go version go.mod's go line names, which is what hosted CI
-	# installs (setup-go reads it), so a newer local Go can't pass what CI fails
-	# (Go 1.25 vs 1.27 json decoding, 2026-10). The go command downloads that
-	# toolchain once if it is missing; gofmt comes from the same toolchain.
-	go_version=$(sed -n 's/^go \([0-9][0-9.]*\).*/\1/p' go.mod)
-	case $go_version in
-	*.*.*) ;;
-	*.*) go_version="$go_version.0" ;; # "go 1.N" names the language; the release is 1.N.0
-	*)
-		echo "scripts/ci.sh: cannot read the go version from go.mod" >&2
-		exit 1
-		;;
-	esac
-	export GOTOOLCHAIN="go${go_version}"
-	if ! go_banner=$(go version); then
-		echo "scripts/ci.sh: Go ${go_version} toolchain is not available (offline and not cached?)" >&2
-		exit 1
-	fi
-	echo "==> go ${go_version} (${go_banner})"
+# Run on the Go version go.mod's go line names, which is what hosted CI
+# installs (setup-go reads it), so a newer local Go can't pass what CI fails
+# (Go 1.25 vs 1.27 json decoding, 2026-10). The go command downloads that
+# toolchain once if it is missing; gofmt comes from the same toolchain.
+go_version=$(sed -n 's/^go \([0-9][0-9.]*\).*/\1/p' go.mod)
+case $go_version in
+*.*.*) ;;
+*.*) go_version="$go_version.0" ;; # "go 1.N" names the language; the release is 1.N.0
+*)
+	echo "scripts/ci.sh: cannot read the go version from go.mod" >&2
+	exit 1
+	;;
+esac
+export GOTOOLCHAIN="go${go_version}"
+if ! go_banner=$(go version); then
+	echo "scripts/ci.sh: Go ${go_version} toolchain is not available (offline and not cached?)" >&2
+	exit 1
 fi
+echo "==> go ${go_version} (${go_banner})"
 
 for stage in "$@"; do
 	case $stage in
@@ -98,6 +93,10 @@ for stage in "$@"; do
 			grep -q '^import own_home' "$file" || { echo "it must import own_home, or it runs in your own home" >&2; exit 1; }
 			PYTHONPATH=plugins/c3 python3 "$file" --quiet
 		done
+
+		echo "==> live-matrix unit tests (python)"
+		python3 -m unittest discover -s scripts/live-matrix -p 'test_*.py'
+		bash -n scripts/live-matrix/run.sh
 		;;
 	cross)
 		echo "==> cross-compile release targets"
@@ -112,10 +111,6 @@ for stage in "$@"; do
 			echo "  -> $target"
 			GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build ./...
 		done
-		;;
-	python)
-		echo "==> python live-matrix suites"
-		python3 -m unittest discover -s scripts/live-matrix -p 'test_*.py'
 		;;
 	browser)
 		trap 'exit 130' INT TERM # a stopped check ends in order, as one that failed does
