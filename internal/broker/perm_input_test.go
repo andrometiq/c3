@@ -222,10 +222,15 @@ func TestAFileGoesOutOnce(t *testing.T) {
 	if card := ch.sent()[len(ch.sent())-1]; *card.args.ReplyTo != first.id {
 		t.Errorf("the card replies to %d, not %d", *card.args.ReplyTo, first.id)
 	}
-	b.Perms.delete("req")
+	dropPerm := func(id string) {
+		b.Perms.mu.Lock()
+		delete(b.Perms.m, id)
+		b.Perms.mu.Unlock()
+	}
+	dropPerm("req")
 	try(nil, 1) // it was forgotten with the card
 	ch.documentErr = down
-	b.Perms.delete("req")
+	dropPerm("req")
 	b.permFiles = permFiles{}
 	before := len(ch.sent())
 	post(t, b, stub, req)

@@ -28,8 +28,6 @@ func LogPath() string {
 // sits next to broker.log ($XDG_STATE_HOME/c3/health.json, fallback
 // $HOME/.local/state/c3/health.json). C3_HEALTH_FILE overrides the path (a real
 // runtime override, mirroring C3_LOG_FILE).
-// IMPORTANT: do NOT use plugin_host.go:stateRoot() — it appends /state, which
-// the status-line script does not look in.
 func HealthFilePath() string {
 	if env := os.Getenv("C3_HEALTH_FILE"); env != "" {
 		return env

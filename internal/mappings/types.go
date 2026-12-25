@@ -12,13 +12,11 @@ import (
 type MappingsFile struct {
 	SchemaVersion int                       `json:"schema_version"`
 	Channels      map[string]ChannelConfig  `json:"channels"`
-	Codex         *CodexConfig              `json:"codex,omitempty"`
 	Mappings      map[string]Mapping        `json:"mappings"`
 	Plugins       map[string]map[string]any `json:"plugins,omitempty"`
 	Allowlist     *Allowlist                `json:"allowlist,omitempty"`
 	// Guests are people let in with a guest's rights, by C3's own id for them.
-	Guests        map[string]Guest     `json:"guests,omitempty"`
-	Notifications *NotificationsConfig `json:"notifications,omitempty"`
+	Guests map[string]Guest `json:"guests,omitempty"`
 	// SessionAttachments is the legacy, pre-namespace session-id → route store.
 	// New writes go to SessionAttachmentsByCLI. On first recovery, the broker
 	// atomically moves a legacy entry under the requesting CLI family; after that
@@ -40,7 +38,7 @@ type MappingsFile struct {
 	// hook still records the resume handoff, but the broker does not auto-re-claim
 	// the last route. A *bool (not a plain bool) is required to tell "unset"
 	// (default-on) apart from an explicit false — the same pointer trick as
-	// notifications.invasive / channels.rich_inbound, which also default true.
+	// channels.rich_inbound, which also defaults true.
 	// omitempty keeps pre-feature (nil) and default-on config files byte-identical.
 	AutoAttachOnResume *bool `json:"auto_attach_on_resume,omitempty"`
 	// AutoUpdate gates whether the broker installs a newer C3 release ITSELF when
@@ -49,7 +47,7 @@ type MappingsFile struct {
 	// Absent or false ⇒ DISABLED, the v1 default: the always-on "update available"
 	// notice (status line + log) STILL fires — only the self-install is opt-in.
 	// A plain bool (not *bool) is correct here BECAUSE the desired default IS the
-	// zero value, false — unlike auto_attach_on_resume / notifications.invasive /
+	// zero value, false — unlike auto_attach_on_resume /
 	// channels.rich_inbound, which default true and so need a pointer to tell
 	// "unset" apart from an explicit false. omitempty keeps pre-feature and
 	// opted-out config files byte-identical.
@@ -176,26 +174,6 @@ func normalizeNonEmptyStrings(in []string) []string {
 	return out
 }
 
-// NotificationsConfig governs the "invasive" health-notification surfaces
-// (desktop popup + CLI turn-injection). The ambient status-line indicator is
-// always on and is NOT governed here.
-type NotificationsConfig struct {
-	// Invasive gates the desktop popup + CLI fallback. nil ⇒ default true.
-	// (A plain bool would zero-value to false and silently disable alerts for
-	// every user who never set it.)
-	Invasive *bool `json:"invasive,omitempty"`
-}
-
-// InvasiveNotifications reports whether invasive health notifications (desktop
-// popup + CLI fallback) are enabled. Absent config ⇒ true (preserve behavior).
-// retained; health no longer uses invasive notifications
-func (mf *MappingsFile) InvasiveNotifications() bool {
-	if mf == nil || mf.Notifications == nil || mf.Notifications.Invasive == nil {
-		return true
-	}
-	return *mf.Notifications.Invasive
-}
-
 // AutoAttachOnResumeEnabled reports whether auto-attach-on-resume is enabled.
 // An absent field (nil pointer) ⇒ true (the redesign default: a resume re-claims
 // the session's own route). Only an explicit false disables it. A nil file ⇒
@@ -248,7 +226,6 @@ type ChannelConfig struct {
 	Topics              []Topic                `json:"topics,omitempty"`
 	DebounceMS          int                    `json:"debounce_ms,omitempty"`
 	DebounceMaxMessages int                    `json:"debounce_max_messages,omitempty"`
-	FallbackCooldownS   int                    `json:"fallback_cooldown_s,omitempty"`
 	STTPrefix           string                 `json:"stt_prefix,omitempty"`
 	// APIBaseURL points the channel at a maintainer-owned Bot-API reverse proxy
 	// (Telegram's IPs are null-routed in India). Empty = the channel's default
@@ -261,7 +238,7 @@ type ChannelConfig struct {
 	// RichInbound gates decoding of inbound Bot API 10.1 rich messages into
 	// markdown (telegram channel). nil/absent ⇒ true (enabled). A bare bool
 	// would zero-value to false and silently disable decoding for everyone who
-	// never set it — the trap documented for notifications.invasive.
+	// never set it.
 	RichInbound *bool `json:"rich_inbound,omitempty"`
 	// Front is the web channel's authenticated HTTPS front for boards; zero
 	// means none.
@@ -310,12 +287,6 @@ type Topic struct {
 	TopicID int64  `json:"topic_id"`
 	Name    string `json:"name"`
 	Group   string `json:"group,omitempty"`
-}
-
-// CodexConfig holds Codex-bridge-specific tunables that aren't a channel.
-type CodexConfig struct {
-	SharedRoot        string `json:"shared_root,omitempty"`
-	AppServerMetaPath string `json:"app_server_meta_path,omitempty"`
 }
 
 // Mapping is one absolute-cwd-keyed entry.

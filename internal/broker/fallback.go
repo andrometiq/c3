@@ -12,8 +12,7 @@ import (
 // timestamp. Subsequent inbounds for the same key within `cooldown` are
 // silently dropped (no second fallback) until the window passes.
 //
-// Default cooldown is 300s (5 minutes); spec-configurable per channel via
-// mappings.json:channels.<chan>.fallback_cooldown_s.
+// Default cooldown is 300s (5 minutes).
 type fallbackTracker struct {
 	mu        sync.Mutex
 	lastByKey map[RouteKey]time.Time
@@ -47,9 +46,6 @@ const defaultFallbackCooldown = 300 * time.Second
 // defaultHeldNoticeCooldown preserves the web status-event cadence. Telegram
 // uses backlog episodes instead of elapsed time.
 const defaultHeldNoticeCooldown = 10 * time.Second
-
-// fallbackText is the boilerplate reply sent on a no-claim inbound.
-const fallbackText = "No CLI is currently attached to this topic. Run `c3-broker status` to see attached terminals, or open a CLI in the project directory and `attach`."
 
 // heldReplyText is the "held, nothing lost" auto-reply sent when an inbound is
 // still queued after scheduling. It reassures and carries the running

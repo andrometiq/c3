@@ -45,7 +45,6 @@ const Name = "stt"
 // Config is the plugin's slice of mappings.json:plugins.stt.
 type Config struct {
 	Enabled     bool   `json:"enabled"`
-	Priority    int    `json:"priority"`
 	HandlerPath string `json:"handler_path"`    // path to Python script
 	Timeout     int    `json:"timeout_seconds"` // subprocess budget (default 300s — long voice notes
 	//                                              need download + Gemini + Sarvam fallback time)

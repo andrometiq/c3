@@ -63,18 +63,3 @@ func TestAutoUpdate_OmitemptyAndRoundTrip(t *testing.T) {
 		t.Error("enabled gate must survive a marshal/unmarshal round trip")
 	}
 }
-
-// TestAutoUpdate_ClonePreserved guards the copy-on-write path: a field added to
-// MappingsFile but not to Clone would be silently reset to false on the next
-// mutation (and thus on every attach), disabling an opted-in gate. Clone must
-// carry it.
-func TestAutoUpdate_ClonePreserved(t *testing.T) {
-	orig := &MappingsFile{SchemaVersion: 1, AutoUpdate: true}
-	if got := orig.Clone(); !got.AutoUpdateEnabled() {
-		t.Error("Clone must preserve auto_update=true")
-	}
-	off := &MappingsFile{SchemaVersion: 1}
-	if got := off.Clone(); got.AutoUpdateEnabled() {
-		t.Error("Clone must preserve auto_update=false")
-	}
-}

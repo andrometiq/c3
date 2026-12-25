@@ -15,7 +15,6 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
-	"github.com/Andrometiq/c3/internal/plugin"
 )
 
 type fakeHost struct {
@@ -30,21 +29,16 @@ func (h *fakeHost) OnInbound(func(context.Context, *c3types.Inbound) (*c3types.I
 func (h *fakeHost) OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error)) {
 }
 func (h *fakeHost) OnVoiceReady(func() bool) {}
-func (h *fakeHost) OnOutbound(func(context.Context, *c3types.Outbound) (*c3types.Outbound, bool)) {
-}
-func (h *fakeHost) OnAttach(func(*plugin.Stub, *plugin.Mapping)) {}
 func (h *fakeHost) RegisterSynthesizer(fn func(context.Context, c3types.SpeechRequest) (c3types.SpeechResult, error)) {
 	h.registered++
 	h.synthesizer = fn
 }
-func (h *fakeHost) RegisterTools(func(*plugin.ToolRegistry)) {}
 func (h *fakeHost) Config(name string, target any) error {
 	if name == Name && h.cfg != nil {
 		*(target.(*Config)) = *h.cfg
 	}
 	return nil
 }
-func (h *fakeHost) State(string) plugin.StateDir            { return nil }
 func (h *fakeHost) CacheDir(string) string                  { return "" }
 func (h *fakeHost) Channel(string) (channel.Channel, error) { return nil, errors.New("none") }
 func (h *fakeHost) Done() <-chan struct{}                   { return make(chan struct{}) }

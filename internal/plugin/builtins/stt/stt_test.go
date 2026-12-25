@@ -13,7 +13,6 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
-	"github.com/Andrometiq/c3/internal/plugin"
 )
 
 // fakeHost is a minimal plugin.Host capturing the OnVoiceReceived callback
@@ -50,12 +49,8 @@ func (h *fakeHost) OnVoiceReceived(fn func(context.Context, c3types.VoicePayload
 	h.voiceCallback = fn
 }
 func (h *fakeHost) OnVoiceReady(fn func() bool) { h.voiceReady = fn }
-func (h *fakeHost) OnOutbound(fn func(context.Context, *c3types.Outbound) (*c3types.Outbound, bool)) {
-}
-func (h *fakeHost) OnAttach(fn func(*plugin.Stub, *plugin.Mapping)) {}
 func (h *fakeHost) RegisterSynthesizer(fn func(context.Context, c3types.SpeechRequest) (c3types.SpeechResult, error)) {
 }
-func (h *fakeHost) RegisterTools(fn func(*plugin.ToolRegistry)) {}
 
 func (h *fakeHost) Config(name string, target any) error {
 	if name != Name {
@@ -69,8 +64,7 @@ func (h *fakeHost) Config(name string, target any) error {
 	return nil
 }
 
-func (h *fakeHost) State(name string) plugin.StateDir { return nil }
-func (h *fakeHost) CacheDir(name string) string       { return filepath.Join(h.cacheDir, name) }
+func (h *fakeHost) CacheDir(name string) string { return filepath.Join(h.cacheDir, name) }
 func (h *fakeHost) Channel(name string) (channel.Channel, error) {
 	if h.channel == nil {
 		return nil, errors.New("plugin host: channel not registered")

@@ -123,29 +123,6 @@ func TestAllowlist_EmptyOmittedFromJSON(t *testing.T) {
 	}
 }
 
-func TestAllowlist_CloneDeepCopies(t *testing.T) {
-	mf := &MappingsFile{SchemaVersion: 1}
-	mf.AddAllowedUser(1)
-	mf.AddAllowedGroup(-2)
-
-	clone := mf.Clone()
-	// Mutate original; clone must not change.
-	mf.AddAllowedUser(99)
-	mf.AddAllowedGroup(-99)
-	if clone.IsUserAllowed(99) {
-		t.Errorf("clone shares Users slice with original (saw 99 propagate)")
-	}
-	if clone.IsGroupAllowed(-99) {
-		t.Errorf("clone shares Groups slice with original (saw -99 propagate)")
-	}
-	if !clone.IsUserAllowed(1) {
-		t.Errorf("clone lost original user 1")
-	}
-	if !clone.IsGroupAllowed(-2) {
-		t.Errorf("clone lost original group -2")
-	}
-}
-
 // A C3 from before guests knows allowlist.groups only, lets in who is on it, and drops the rest as it saves.
 func TestAnOlderC3DoesNotLetAGuestGroupIn(t *testing.T) {
 	mf := &MappingsFile{}

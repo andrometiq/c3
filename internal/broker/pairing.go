@@ -273,13 +273,6 @@ func (p *pairingState) ClearDM() {
 	p.dm = nil
 }
 
-// ClearGroup ends pairing for one chat_id.
-func (p *pairingState) ClearGroup(chatID int64) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	delete(p.groups, chatID)
-}
-
 // RecordWrongDM counts one wrong code against expected and reports whether that
 // exhausted it. If pairing was restarted after the caller read expected, the
 // replacement is left untouched.
@@ -347,28 +340,6 @@ func (p *pairingState) ConsumeGroup(chatID int64, expected *PairWindow) bool {
 	}
 	delete(p.groups, chatID)
 	return true
-}
-
-// AnyActive reports whether any pairing window is currently live.
-// Used by tests / diagnostics; not on the hot path.
-func (p *pairingState) AnyActive() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	now := p.now()
-	if p.dm != nil && p.dm.IsActive(now) {
-		return true
-	}
-	for _, w := range p.groups {
-		if w.IsActive(now) {
-			return true
-		}
-	}
-	for _, w := range p.guests {
-		if w.IsActive(now) {
-			return true
-		}
-	}
-	return false
 }
 
 // GateDecision is the result of running an inbound through the

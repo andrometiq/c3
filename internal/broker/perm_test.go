@@ -961,7 +961,7 @@ func TestHandlePermissionSettled_DeferredSendWindow(t *testing.T) {
 			Op: ipc.OpPermissionRequest, RequestID: "abcde", ToolName: "Bash",
 		}))
 		if b.Perms.has("abcde") {
-			t.Fatal("setMessageID must remove a deferred settle")
+			t.Fatal("publish must remove a deferred settle")
 		}
 		edits := fc.editSnapshot()
 		if len(edits) != 1 || edits[0].MessageID != 91 || !strings.Contains(edits[0].Text, "Allowed in the CLI") {

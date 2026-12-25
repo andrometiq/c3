@@ -10,16 +10,16 @@ There are two extension seams here, and they have very different costs.
 
 | Seam | Posture in v0.1.0 | What it costs you |
 |---|---|---|
-| **Go plugin API** (`plugin.Host`, hooks, config, state) | **In-tree only — you fork the broker.** | Your plugin lives in *your* copy of this repo under `internal/plugin/builtins/<name>/`, you rebuild the broker binary, and you rebase onto every upstream release. You cannot ship your plugin as an independent artifact, and users install your broker rather than C3's. |
+| **Go plugin API** (`plugin.Host`, hooks, config, cache) | **In-tree only — you fork the broker.** | Your plugin lives in *your* copy of this repo under `internal/plugin/builtins/<name>/`, you rebuild the broker binary, and you rebase onto every upstream release. You cannot ship your plugin as an independent artifact, and users install your broker rather than C3's. |
 | **Speech provider** (a Python file in an STT or TTS `providers/` directory) | **Open. Drop-in, no recompile.** | Nothing. It's a data-file change to the Python pipeline. [STT contract below](#stt-provider-contract-frozen-for-v010); the bundled TTS contract is documented in `plugins/c3/tts/tts-pkg/README.md`. |
 
 The reason for the first row is structural, not a policy choice: every Go package in this module lives under `internal/`, so Go's internal-import rule makes `github.com/Andrometiq/c3/internal/plugin` unimportable from any other module. The same is true of the channel and adapter seams. Promoting `plugin`, `c3types`, and `channel` out of `internal/` is on the roadmap; until then, "write a plugin" means "maintain a fork."
 
 If what you want is a new transcription engine, you almost certainly want the STT provider seam and can skip the rest of this document.
 
-## Hook points — what fires, and what doesn't
+## Hook points
 
-`plugin.Host` (`internal/plugin/host.go`) declares five callback subscription methods plus synthesizer and tool registration seams. **Three callbacks are live. Two are declared but never invoked by the broker in v0.1.0.** The synthesizer registration is live through explicit callers. This table is the authority on which paths actually run.
+`plugin.Host` (`internal/plugin/host.go`) declares three callback subscription methods plus synthesizer registration.
 
 | Hook | Status in v0.1.0 | Semantics |
 |---|---|---|
@@ -27,13 +27,8 @@ If what you want is a new transcription engine, you almost certainly want the ST
 | `OnVoiceReceived` | **Live** | Called by the bounded voice scheduler for automatic voice enrichment and manual `retranscribe`. First callback to return a **non-empty string with a nil error** wins; a callback that errors or returns `""` is skipped and the next one runs. |
 | `OnVoiceReady` | **Live** | Called before the broker fetches audio for a voice note. While any callback returns `false`, the broker fetches nothing and retries later (STT uses this to wait while its handler script is missing). |
 | `RegisterSynthesizer` | **Live through explicit callers** | Registers the broker's text-to-speech function. `PluginHost.Synthesize` returns `ErrNoSynthesizer` when none is registered. Used by the local `tts` CLI, web chat spoken replies, and board play buttons. |
-| `RegisterTools` | **Registers, does not dispatch** | The registry accepts your tool and stores it. Nothing in the broker reads that map, and tool dispatch is a fixed switch. See [Tools](#tools-registered-but-not-dispatched-in-v010). |
-| `OnOutbound` | **Declared, not yet invoked** | The signature and the chain runner (`FireOnOutbound`) exist and are correct, but no broker code path calls them. Outbound messages go straight from `dispatchReply` to the channel. Subscribing succeeds and the callback never runs. |
-| `OnAttach` | **Declared, not yet invoked** | Same: `FireOnAttach` exists, the attach path does not call it. Subscribing succeeds and the callback never runs. |
 
-**Subscribing to a hook that isn't invoked is silent.** `Register` returns `nil`, the broker logs the plugin as loaded, and the callback sits in the host forever. There is no startup validation and no warning — from inside your plugin, "no outbound has happened yet" and "this hook can never fire" look identical. If you subscribe to `OnOutbound` or `OnAttach` and see nothing, the hook is the reason; it is not your code.
-
-**Ordering is registration order, not `priority`.** `FireOnInbound` and `FireOnVoiceReceived` iterate their callback slices in subscription order, which is the order of the `builtinPlugins` slice in `cmd/c3-broker/main.go`. The host never reads the `priority` config key. STT runs first because it is first in that slice.
+**Ordering is registration order.** `FireOnInbound` and `FireOnVoiceReceived` iterate their callback slices in subscription order, which is the order of the `builtinPlugins` slice in `cmd/c3-broker/main.go`. STT runs first because it is first in that slice.
 
 **Each hook chain is synchronous and serial.** An `OnInbound` callback blocks its route worker until it returns. `OnVoiceReceived` runs off-worker, with at most two scheduler attempts executing concurrently across all routes. If you need to offload your own work, read the next section first — the panic rules change once you spawn a goroutine.
 
@@ -120,23 +115,19 @@ Plugin config lives at `~/.config/c3/mappings.json` under `plugins.<name>`. `hos
   "plugins": {
     "example": {
       "enabled": true,
-      "priority": 50,
       "tag": "[example]"
     }
   }
 }
 ```
 
-Two keys are conventional, and **neither is enforced by the host**:
+One key is conventional, and **is not enforced by the host**:
 
 - `enabled` — by convention a bool defaulting to `true`. `RegisterBuiltinPlugins` does not read it. Your `Register` must check it and return early, as the skeleton above does and as STT does (`Register` in `internal/plugin/builtins/stt/stt.go`). A plugin that trusts the host here cannot be turned off.
-- `priority` — accepted into config structs by convention, read by nothing. Chain order is registration order (see above). If you need to run before another plugin, move your entry earlier in `builtinPlugins`.
 
 Anything else under `plugins.<name>` is yours.
 
-## Persistent state
-
-`host.State(name)` returns a JSON-backed `StateDir` (`Load`/`Save`) rooted at `$XDG_STATE_HOME/c3/state/<name>/`, falling back to `~/.local/state/c3/state/<name>/` when `XDG_STATE_HOME` is unset. Writes are atomic (temp file, fsync, rename, dir fsync). Keep entries small — under a megabyte, easily regenerable.
+## Cache directory
 
 `host.CacheDir(name)` returns a path under `$XDG_CACHE_HOME/c3/<name>/` (fallback `~/.cache/c3/<name>/`) for anything large or disposable — model weights, indices. The directory is not created for you.
 
@@ -157,16 +148,6 @@ if err == nil {
 
 Arg and result types live in `internal/c3types`.
 
-## Tools: registered but not dispatched in v0.1.0
-
-`host.RegisterTools` hands your callback a registry with `Add`/`Remove`/`List`. `Add` is **first-writer-wins**: a held name is refused, the incumbent remains, and the only signal is a broker-log line. Prefix tool names with your plugin name (for example, `<plugin>_<verb>`) to avoid collisions. **Nothing else in the broker reads that map**, no adapter queries it, and there is no wire op to fetch plugin tools. Tool dispatch is a fixed switch over seven built-in names (`reply`, `react`, `edit_message`, `send_typing`, `poll`, `stop_poll`, `download_attachment`; `upload_link` is answered before it, in `internal/broker/handler.go`) with `unknown tool %q` as the default (`dispatchTool` in `internal/broker/dispatch.go`).
-
-So a plugin-registered tool is never listed to any CLI and is never routable. The shipped counter-example is instructive: STT's `retranscribe` is not a plugin tool at all — it is a dedicated IPC op (`OpRetranscribe` in `internal/ipc/ops.go`, handled in `internal/broker/handler.go` and `internal/broker/queue_dispatch.go`), because that's what works today.
-
-If you need a tool in v0.1.0, add an op to the IPC protocol and the dispatch switch in your fork. Wiring `RegisterTools` end-to-end is roadmap work.
-
-One API wart to know if you use the registry anyway: `RegisterTools` takes `func(*plugin.ToolRegistry)` — a pointer to an interface. Method calls on a pointer-to-interface don't compile, so inside the callback you must dereference: `(*reg).Add(t)`.
-
 ## Logging
 
 `host.Logf(format, args...)` writes to the broker's log with a `[plugin]` prefix. Never `fmt.Println` or write to `os.Stdout` — that stream is not yours.
@@ -175,7 +156,7 @@ There is no metrics API on `plugin.Host` in v0.1.0.
 
 ## Testing
 
-There is no mock host shipped with the module. Write a small `fakeHost` implementing `plugin.Host` in your plugin's test package and capture the callbacks you care about — that's the pattern the STT tests use, and `internal/plugin/builtins/stt/stt_test.go:21` is a complete, working example to copy (it stubs all five subscription methods, routes `Config` from in-memory values, and stashes the `OnVoiceReceived` callback so tests can invoke it directly).
+There is no mock host shipped with the module. Write a small `fakeHost` implementing `plugin.Host` in your plugin's test package and capture the callbacks you care about — that's the pattern the STT tests use, and `internal/plugin/builtins/stt/stt_test.go` is a complete, working example to copy (it stubs the `plugin.Host` methods, routes `Config` from in-memory values, and stashes the `OnVoiceReceived` callback so tests can invoke it directly).
 
 ## STT as a worked example
 
@@ -409,7 +390,7 @@ Full provider how-to, including the bundled providers as reference adaptations: 
 - [ ] You accept that this means maintaining a fork until the API leaves `internal/`
 - [ ] Package under `internal/plugin/builtins/<name>/`
 - [ ] `Register(host plugin.Host) error` exported — value, not pointer
-- [ ] Subscribes only to `OnInbound` and/or `OnVoiceReceived` (the hooks that fire)
+- [ ] Subscribes to `OnInbound`, `OnVoiceReceived`, `OnVoiceReady`, and/or `RegisterSynthesizer`
 - [ ] `enabled` checked inside `Register` — the host will not do it for you
 - [ ] Config read via `host.Config` with sane defaults for a missing subtree
 - [ ] Hook subscriptions happen during `Register`, not from a goroutine that subscribes later
@@ -424,7 +405,5 @@ Full provider how-to, including the bundled providers as reference adaptations: 
 Documented so you can tell a gap from a bug:
 
 - **External subprocess plugins.** A manifest under `~/.config/c3/plugins/<name>/` and a stdio JSON-RPC protocol are the intended shape. Nothing is implemented. Until then, in-tree/fork is the only Go plugin path.
-- **`OnOutbound` and `OnAttach` wiring.** Declared on `plugin.Host`, chain runners written, no call sites.
-- **Plugin tool listing and dispatch.** `RegisterTools` stores; nothing reads or routes.
-- **Host-enforced `enabled` / `priority`.** Both are plugin-side conventions today.
+- **Host-enforced `enabled`.** Checked by each plugin in `Register` today.
 - **A metrics API and a shipped mock host.** Neither exists.

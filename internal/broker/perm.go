@@ -206,7 +206,7 @@ func (r *permRegistry) sweepExpired(now time.Time, ttl time.Duration) []*pending
 		if !p.waits && now.Sub(p.createdAt) >= ttl {
 			delete(r.m, id)
 			// A settled entry has no posted message id yet; otherwise
-			// setMessageID would already have removed it for the settled edit.
+			// publish would already have removed it for the settled edit.
 			// Delete it silently rather than replacing its true outcome with
 			// the cosmetic "Expired" state.
 			if !p.settled {
@@ -217,28 +217,6 @@ func (r *permRegistry) sweepExpired(now time.Time, ttl time.Duration) []*pending
 	return expired
 }
 
-// setMessageID records the sent message's id. A settle that arrived while the
-// send was in flight is removed here and returned for its immediate edit.
-func (r *permRegistry) setMessageID(requestID string, id int64) (*pendingPerm, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if p, ok := r.m[requestID]; ok {
-		p.messageID = id
-		if p.settled {
-			delete(r.m, requestID)
-			return p, true
-		}
-	}
-	return nil, false
-}
-
-// delete removes a perm (e.g. when the send failed after registration).
-func (r *permRegistry) delete(requestID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.m, requestID)
-}
-
 // has reports whether requestID is currently registered (diagnostics/tests).
 func (r *permRegistry) has(requestID string) bool {
 	r.mu.Lock()
@@ -247,27 +225,9 @@ func (r *permRegistry) has(requestID string) bool {
 	return ok
 }
 
-// take atomically removes and returns the pendingPerm (resolve-once). The second
-// concurrent tap for the same perm gets ok=false.
-func (r *permRegistry) take(requestID string) (*pendingPerm, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.drain != nil && r.drain.sealed.Load() {
-		return nil, false
-	}
-	p, ok := r.m[requestID]
-	if ok && p.settled {
-		return nil, false
-	}
-	if ok {
-		delete(r.m, requestID)
-	}
-	return p, ok
-}
-
 // takeOwned resolves a settle only for the session that registered the prompt.
 // A settle received before the keyboard send returns marks the entry in place;
-// setMessageID performs the eventual remove-and-edit.
+// publish performs the eventual remove-and-edit.
 func (r *permRegistry) takeOwned(msg ipc.PermissionSettledMsg, stub *Stub) (*pendingPerm, permTakeResult) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

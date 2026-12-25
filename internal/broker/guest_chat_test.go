@@ -67,6 +67,26 @@ func tapCard(t *testing.T, b *Broker, ch *fakeChannel, button int, userID int64)
 	return ""
 }
 
+func anyPairingActive(p *pairingState) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	if p.dm != nil && p.dm.IsActive(now) {
+		return true
+	}
+	for _, w := range p.groups {
+		if w.IsActive(now) {
+			return true
+		}
+	}
+	for _, w := range p.guests {
+		if w.IsActive(now) {
+			return true
+		}
+	}
+	return false
+}
+
 func codeOn(t *testing.T, card string) string {
 	t.Helper()
 	code := regexp.MustCompile(`\d{4}$`).FindString(card)
@@ -87,7 +107,7 @@ func TestGuestAddWaitsForTheOwnersTapAndMakesOnlyAGuest(t *testing.T) {
 	}
 	const mary = 555
 	for _, who := range []int64{guestTestSecondOperator, guestTestAsha, guestTestMember, 0} {
-		if text := tapCard(t, b, ch, 0, who); text != "" || b.Pairing.AnyActive() {
+		if text := tapCard(t, b, ch, 0, who); text != "" || anyPairingActive(b.Pairing) {
 			t.Fatalf("a tap by %d counted: %q", who, text)
 		}
 	}
@@ -157,7 +177,7 @@ func TestTwoCardsForOneGuestGiveOneCodeThatWorks(t *testing.T) {
 	if b.Gate(messageFrom(601, 601, 1, codeOn(t, allow(0)))) != GatePairConsumed {
 		t.Fatal("the first card's code did not pair")
 	}
-	if text := allow(1); !strings.Contains(text, "there is a guest \"mary\" already") || b.Pairing.AnyActive() {
+	if text := allow(1); !strings.Contains(text, "there is a guest \"mary\" already") || anyPairingActive(b.Pairing) {
 		t.Fatalf("the second card gave a code nobody can use: %q", text)
 	}
 }
@@ -337,14 +357,14 @@ func TestAnOwnerWithoutAnEntryIsToldHeCountsAsAnOutsider(t *testing.T) {
 func TestGuestCardsNoAndAStaleTapGiveNothing(t *testing.T) {
 	b, ch := guestChatBroker(t)
 	askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "add", Name: "Mary"})
-	if text := tapCard(t, b, ch, 1, guestTestOwner); !strings.HasSuffix(text, "❌ Not allowed") || b.Pairing.AnyActive() {
+	if text := tapCard(t, b, ch, 1, guestTestOwner); !strings.HasSuffix(text, "❌ Not allowed") || anyPairingActive(b.Pairing) {
 		t.Fatalf("after No: %q", text)
 	}
 	askBrokerAboutGuests(t, b, ipc.GuestReq{Action: "add", Name: "Mary"})
 	for _, card := range b.ownerCards.m {
 		card.expireAt = time.Now().Add(-time.Second)
 	}
-	if text := tapCard(t, b, ch, 0, guestTestOwner); text != "" || b.Pairing.AnyActive() {
+	if text := tapCard(t, b, ch, 0, guestTestOwner); text != "" || anyPairingActive(b.Pairing) {
 		t.Fatalf("an old card still allowed: %q", text)
 	}
 }
@@ -396,7 +416,7 @@ func TestGuestCodeAndOperatorCodeStayApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !b.Pairing.AnyActive() {
+	if !anyPairingActive(b.Pairing) {
 		t.Fatal("a guest's open code is not known as one")
 	}
 	dmCode, err := b.Pairing.StartDM()
@@ -494,14 +514,14 @@ func TestPairingAnOperatorAsksAKnownOwnerFirst(t *testing.T) {
 	var code string
 	logged := captureLog(t, func() {
 		reply := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
-		if !reply.OK || reply.Code != "" || !strings.Contains(reply.Text, "Asked the owner") || b.Pairing.AnyActive() {
+		if !reply.OK || reply.Code != "" || !strings.Contains(reply.Text, "Asked the owner") || anyPairingActive(b.Pairing) {
 			t.Fatalf("before the tap: %+v", reply)
 		}
 		card := ch.sendRepliesSnapshot()[0]
 		if card.ChatID != guestTestOwner || !strings.Contains(card.Text, "operator") || !strings.Contains(card.Text, "guest remove") {
 			t.Fatalf("card = %+v", card)
 		}
-		if text := tapCard(t, b, ch, 0, guestTestSecondOperator); text != "" || b.Pairing.AnyActive() {
+		if text := tapCard(t, b, ch, 0, guestTestSecondOperator); text != "" || anyPairingActive(b.Pairing) {
 			t.Fatalf("another operator's tap counted: %q", text)
 		}
 		code = codeOn(t, tapCard(t, b, ch, 0, guestTestOwner))
@@ -514,7 +534,7 @@ func TestPairingAnOperatorAsksAKnownOwnerFirst(t *testing.T) {
 	}
 
 	startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
-	if text := tapCard(t, b, ch, 1, guestTestOwner); !strings.HasSuffix(text, "❌ Not allowed") || b.Pairing.AnyActive() {
+	if text := tapCard(t, b, ch, 1, guestTestOwner); !strings.HasSuffix(text, "❌ Not allowed") || anyPairingActive(b.Pairing) {
 		t.Fatalf("after No: %q", text)
 	}
 
@@ -538,7 +558,7 @@ func TestPairingAnOperatorIsRefusedWhileNobodyCanAllowIt(t *testing.T) {
 		b, ch := guestBroker(t)
 		b.mutateMappings(forget)
 		reply := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"})
-		if reply.OK || reply.Code != "" || !strings.Contains(reply.Err, "c3-broker setup pair dm") || b.Pairing.AnyActive() || len(ch.sendRepliesSnapshot()) != 0 {
+		if reply.OK || reply.Code != "" || !strings.Contains(reply.Err, "c3-broker setup pair dm") || anyPairingActive(b.Pairing) || len(ch.sendRepliesSnapshot()) != 0 {
 			t.Errorf("%s: %+v", name, reply)
 		}
 	}
@@ -606,7 +626,7 @@ func TestPairingAnOperatorWithoutAWayToAskGivesNoCode(t *testing.T) {
 	b.chMu.Lock()
 	delete(b.channels, "telegram")
 	b.chMu.Unlock()
-	if reply := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"}); reply.OK || reply.Err == "" || reply.Code != "" || b.Pairing.AnyActive() {
+	if reply := startPairing(t, b, ipc.PairModeStartReq{Target: "dm"}); reply.OK || reply.Err == "" || reply.Code != "" || anyPairingActive(b.Pairing) {
 		t.Fatalf("reply = %+v", reply)
 	}
 }

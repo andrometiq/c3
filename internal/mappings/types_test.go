@@ -96,3 +96,29 @@ func TestAutoAttachOnResume_ByteStabilityNoField(t *testing.T) {
 		t.Errorf("a legacy file with no gate must not gain the field on rewrite; got %s", raw)
 	}
 }
+
+func TestRead_IgnoresRemovedSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mappings.json")
+	raw := `{
+		"schema_version": 1,
+		"codex": {"shared_root": "/tmp/codex", "app_server_meta_path": "/tmp/meta.json"},
+		"notifications": {"invasive": false},
+		"channels": {
+			"telegram": {"bot_token": "tok", "fallback_cooldown_s": 60}
+		},
+		"mappings": {}
+	}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mf, err := Read(path)
+	if err != nil {
+		t.Fatalf("Read failed with removed keys: %v", err)
+	}
+	if err := mf.Validate(); err != nil {
+		t.Fatalf("Validate failed with removed keys: %v", err)
+	}
+	if got := mf.Channels["telegram"].BotToken; got != "tok" {
+		t.Fatalf("telegram bot_token = %q, want tok", got)
+	}
+}

@@ -84,27 +84,3 @@ func TestAutoAttachOnResume_OmitemptyAndRoundTrip(t *testing.T) {
 		t.Error("enabled gate must survive a marshal/unmarshal round trip")
 	}
 }
-
-// TestAutoAttachOnResume_ClonePreserved guards the copy-on-write path: a field
-// added to MappingsFile but not to Clone would be silently reset on the next
-// mutation (and thus on every attach/recover-refresh). Clone must carry it, and
-// must deep-copy the pointer (not alias the original's).
-func TestAutoAttachOnResume_ClonePreserved(t *testing.T) {
-	orig := &MappingsFile{SchemaVersion: 1, AutoAttachOnResume: boolp(true)}
-	got := orig.Clone()
-	if !got.AutoAttachOnResumeEnabled() {
-		t.Error("Clone must preserve auto_attach_on_resume=true")
-	}
-	if got.AutoAttachOnResume == orig.AutoAttachOnResume {
-		t.Error("Clone must deep-copy the pointer, not alias it")
-	}
-	off := &MappingsFile{SchemaVersion: 1, AutoAttachOnResume: boolp(false)}
-	if got := off.Clone(); got.AutoAttachOnResumeEnabled() {
-		t.Error("Clone must preserve an explicit auto_attach_on_resume=false")
-	}
-	// A nil field stays nil (default-on) across Clone.
-	def := &MappingsFile{SchemaVersion: 1}
-	if got := def.Clone(); got.AutoAttachOnResume != nil || !got.AutoAttachOnResumeEnabled() {
-		t.Error("Clone must preserve a nil (default-on) auto_attach_on_resume")
-	}
-}

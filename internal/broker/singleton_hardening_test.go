@@ -91,42 +91,19 @@ func TestRegisterChannel_RefusesWebBeforeTelegram(t *testing.T) {
 	}
 }
 
-// TestStateRoot_AgreesWithAndWithoutXDG pins that the plugin state root is ONE
-// directory regardless of whether the broker was spawned with XDG_STATE_HOME
+// TestCacheRoot_AgreesWithAndWithoutXDG pins that the plugin cache root is ONE
+// directory regardless of whether the broker was spawned with XDG_CACHE_HOME
 // set.
-//
-// The defect it guards: the fallback branch returned ~/.local/state/c3 while
-// the env branch returned $XDG_STATE_HOME/c3/state. $XDG_STATE_HOME defaults to
-// ~/.local/state, so the same logical directory resolved two ways — a broker
-// spawned by an adapter that inherited the env and one spawned from a bare
-// shell read DIFFERENT plugin state, and Load() cannot tell "never saved" from
-// "looking in the wrong place". The env branch is the documented contract
-// (internal/plugin/host.go: "$XDG_STATE_HOME/c3/state/<plugin-name>/"), so the
-// second assertion pins that shape rather than mere internal agreement.
-func TestStateRoot_AgreesWithAndWithoutXDG(t *testing.T) {
+func TestCacheRoot_AgreesWithAndWithoutXDG(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	// Empty means "unset" to stateRoot's `x != ""` check, and t.Setenv restores
-	// whatever the developer's environment had.
-	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("XDG_CACHE_HOME", "")
-	withoutXDG := stateRoot()
 	withoutXDGCache := cacheRoot()
-
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
-	withXDG := stateRoot()
-
-	if withoutXDG != withXDG {
-		t.Errorf("stateRoot() resolves ONE logical directory to two paths depending on env: without XDG_STATE_HOME=%q, with XDG_STATE_HOME=%q — a broker spawned with a different env silently reads a different plugin state dir", withoutXDG, withXDG)
-	}
-	if want := filepath.Join("c3", "state"); !strings.HasSuffix(withXDG, want) {
-		t.Errorf("stateRoot()=%q does not end in %q — it no longer matches the documented plugin contract $XDG_STATE_HOME/c3/state/<plugin-name>/ (internal/plugin/host.go)", withXDG, want)
-	}
 
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	if withCacheXDG := cacheRoot(); withCacheXDG != withoutXDGCache {
-		t.Errorf("cacheRoot() has regressed into the same env divergence stateRoot had: without XDG_CACHE_HOME=%q, with XDG_CACHE_HOME=%q", withoutXDGCache, withCacheXDG)
+		t.Errorf("cacheRoot() diverges by env: without XDG_CACHE_HOME=%q, with XDG_CACHE_HOME=%q", withoutXDGCache, withCacheXDG)
 	}
 }
 

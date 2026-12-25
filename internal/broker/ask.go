@@ -171,22 +171,6 @@ func (r *askRegistry) sweepExpired(now time.Time, ttl time.Duration) []*pendingA
 	return expired
 }
 
-// setMessageID records the sent message's id so resolution can edit it.
-func (r *askRegistry) setMessageID(askID string, id int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if p, ok := r.m[askID]; ok {
-		p.messageID = id
-	}
-}
-
-// delete removes an ask (e.g. when the send failed after registration).
-func (r *askRegistry) delete(askID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.m, askID)
-}
-
 // has reports whether askID is currently registered (diagnostics/tests).
 func (r *askRegistry) has(askID string) bool {
 	r.mu.Lock()
@@ -208,21 +192,6 @@ func (r *askRegistry) bindingOf(askID string) (owner *Stub, messageID int64, for
 		return nil, 0, false, false
 	}
 	return p.owner, p.messageID, p.forOwner, true
-}
-
-// take atomically removes and returns the pendingAsk (resolve-once). The second
-// concurrent tap for the same ask gets ok=false.
-func (r *askRegistry) take(askID string) (*pendingAsk, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.drain != nil && r.drain.sealed.Load() {
-		return nil, false
-	}
-	p, ok := r.m[askID]
-	if ok {
-		delete(r.m, askID)
-	}
-	return p, ok
 }
 
 // askTapResult is the atomic outcome of an option tap ("ask:<id>:<idx>"), decided
@@ -249,7 +218,7 @@ type askTapResult struct {
 // and resolves; for a MULTI-select ask it toggles selected[idx] in place and
 // returns the rebuilt keyboard — WITHOUT removing the ask (so later toggles /
 // Done can still resolve it). All state reads/writes happen under the mutex so a
-// concurrent setMessageID (fast-tap race) cannot data-race the keyboard build.
+// concurrent publish (fast-tap race) cannot data-race the keyboard build.
 func (r *askRegistry) tapIndex(askID string, route RouteKey, idx int) askTapResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -287,16 +256,8 @@ const (
 	askSkipSuffix = "skip"
 )
 
-// askKeyboard builds the single-select inline keyboard for an ask: one button
-// per option, each on its own row, callback_data "ask:<askID>:<idx>". Kept as a
-// thin convenience over askKeyboardFor (single-select = a pendingAsk with no
-// multi/allowSkip) so the format has ONE source of truth.
-func askKeyboard(askID string, options []string) [][]c3types.Button {
-	return askKeyboardFor(&pendingAsk{askID: askID, options: options})
-}
-
-// askKeyboardFor builds the inline keyboard for a pendingAsk, generalizing
-// askKeyboard across the Phase-2 taxonomy:
+// askKeyboardFor builds the inline keyboard for a pendingAsk across the
+// Phase-2 taxonomy:
 //   - one button per option, callback_data "ask:<askID>:<idx>". For a multi ask a
 //     selected option is prefixed with "✓ " so the human sees current selection.
 //   - a trailing "✅ Done" button (callback "ask:<askID>:done") when multi.
@@ -385,17 +346,6 @@ func parseAskCallback(data string) (askID string, action askAction, idx int) {
 	return id, askActionIndex, n
 }
 
-// parseAskData is the single-select-index view of parseAskCallback, retained for
-// the keyboard round-trip test and any index-only caller. ok=false for a non-ask,
-// malformed, or non-index (done/skip) payload.
-func parseAskData(data string) (askID string, idx int, ok bool) {
-	id, action, n := parseAskCallback(data)
-	if action != askActionIndex {
-		return "", 0, false
-	}
-	return id, n, true
-}
-
 // resolveAsk attempts to resolve (or, for a multi-select toggle, advance) a
 // registered ask from an inline-keyboard callback whose Data is "ask:<askID>:…".
 // It returns true when the callback matched a live ask on this route — in which
@@ -468,7 +418,7 @@ func (b *Broker) resolveAskFor(route RouteKey, cb *c3types.CallbackEvent, forOwn
 //     "ask:<liveID>:<n>" elsewhere in the topic would otherwise rewrite the
 //     question's durable body to "✅ <option>" — a fabricated consent record —
 //     and hand the asking agent an answer no human chose. Positive mismatch ONLY:
-//     messageID is 0 between register and setMessageID (the deliberate fast-tap
+//     messageID is 0 between register and publish (the deliberate fast-tap
 //     race) and cb.MessageID is 0 on a channel that carries none.
 //   - OWNER: the answer must reach the session that ASKED (see pendingAsk.owner),
 //     and it is THIS read of the routes table — not a second one inside

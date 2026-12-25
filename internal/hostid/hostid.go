@@ -233,9 +233,6 @@ func procStartTime(pid int, readFile func(string) ([]byte, error)) (int64, bool)
 	return start, err == nil && start >= 0
 }
 
-// BootID8 returns the first eight hex digits of a well-formed Linux boot UUID.
-func BootID8() (string, bool) { return bootID8(os.ReadFile) }
-
 func parseUUID8(s string) (string, bool) {
 	id := strings.TrimSpace(strings.TrimRight(s, "\x00"))
 	if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {

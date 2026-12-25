@@ -14,40 +14,18 @@ import (
 	"github.com/Andrometiq/c3/internal/mappings"
 )
 
-// fakeNotifier records desktop-notify calls instead of spawning a real popup,
-// and reports a controllable delivered result.
-type fakeNotifier struct {
-	ch        chan c3types.HealthEvent
-	delivered bool
-	onNotify  func() // optional: invoked inside Notify before returning (simulate a concurrent edge)
-}
-
-func newFakeNotifier() *fakeNotifier {
-	return &fakeNotifier{ch: make(chan c3types.HealthEvent, 4), delivered: true}
-}
-
-func (f *fakeNotifier) Notify(ev c3types.HealthEvent) bool {
-	f.ch <- ev
-	if f.onNotify != nil {
-		f.onNotify()
-	}
-	return f.delivered
-}
-
 func newHealthTestBroker(t *testing.T) *Broker {
 	return newTestBroker(t, &mappings.MappingsFile{SchemaVersion: 1, Channels: map[string]mappings.ChannelConfig{}, Mappings: map[string]mappings.Mapping{}})
 }
 
-func brokerWithAgent(t *testing.T) (*Broker, *fakeNotifier, *ipc.Conn) {
+func brokerWithAgent(t *testing.T) (*Broker, *ipc.Conn) {
 	t.Helper()
 	b := newHealthTestBroker(t)
-	fn := newFakeNotifier()
-	b.desktopNotifier = fn
 	agentSide, brokerSide := net.Pipe()
 	t.Cleanup(func() { agentSide.Close(); brokerSide.Close() })
 	agentConn := ipc.NewConn(agentSide)
 	b.Stubs.Register("claude", 4242, "/work", ipc.NewConn(brokerSide))
-	return b, fn, agentConn
+	return b, agentConn
 }
 
 // readBroadcastWithin returns (msg, true) if an InboundMsg arrives within d,
@@ -95,23 +73,15 @@ func assertHealthFileState(t *testing.T, path, want string) {
 }
 
 // TestNotifyHealth_DownEdge_AmbientOnly asserts a DOWN edge surfaces ONLY on the
-// ambient status line: it does NOT invoke the desktop notifier and does NOT
-// broadcast a system event to CLI sessions, while still setting the status cache
-// and writing the status-line health file. NotifyHealth is now fully synchronous
-// (invasive tier removed 2026-07-07), so a non-blocking check after it returns is
-// race-free — if it were going to invoke the notifier it already would have.
+// ambient status line: it does NOT broadcast a system event to CLI sessions,
+// while still setting the status cache and writing the status-line health file.
 func TestNotifyHealth_DownEdge_AmbientOnly(t *testing.T) {
 	hf := filepath.Join(t.TempDir(), "health.json")
 	t.Setenv("C3_HEALTH_FILE", hf)
-	b, fn, agentConn := brokerWithAgent(t)
+	b, agentConn := brokerWithAgent(t)
 	host := NewBrokerHost(b, "telegram")
 	host.NotifyHealth(c3types.HealthEvent{Channel: "telegram", State: c3types.HealthStateDown, Since: time.Now(), Consec: 3, Reason: "dial failures"})
 
-	select {
-	case <-fn.ch:
-		t.Fatal("desktop notifier invoked on DOWN edge (invasive tier should be gone)")
-	default:
-	}
 	if _, got := readBroadcastWithin(agentConn, 300*time.Millisecond); got {
 		t.Fatal("CLI broadcast fired on DOWN edge (invasive tier should be gone)")
 	}
@@ -125,7 +95,7 @@ func TestNotifyHealth_DownEdge_AmbientOnly(t *testing.T) {
 // hard-coded direction.
 func TestNotifyHealth_LogCarriesReason(t *testing.T) {
 	t.Setenv("C3_HEALTH_FILE", filepath.Join(t.TempDir(), "health.json"))
-	b, _, _ := brokerWithAgent(t)
+	b, _ := brokerWithAgent(t)
 	host := NewBrokerHost(b, "telegram")
 	out := captureLog(t, func() {
 		host.NotifyHealth(c3types.HealthEvent{Channel: "telegram", State: c3types.HealthStateDown, Since: time.Now(), Consec: 2, Reason: "outbound send failing"})
@@ -140,20 +110,15 @@ func TestNotifyHealth_LogCarriesReason(t *testing.T) {
 }
 
 // TestNotifyHealth_RecoveryEdge_AmbientOnly asserts a recovery (UP) edge writes
-// the ambient status file (state "up") and likewise never invokes the desktop
-// notifier or broadcasts to CLI sessions.
+// the ambient status file (state "up") and likewise never broadcasts to CLI
+// sessions.
 func TestNotifyHealth_RecoveryEdge_AmbientOnly(t *testing.T) {
 	hf := filepath.Join(t.TempDir(), "health.json")
 	t.Setenv("C3_HEALTH_FILE", hf)
-	b, fn, agentConn := brokerWithAgent(t)
+	b, agentConn := brokerWithAgent(t)
 	host := NewBrokerHost(b, "telegram")
 	host.NotifyHealth(c3types.HealthEvent{Channel: "telegram", State: c3types.HealthStateUp, DownFor: 3 * time.Minute})
 
-	select {
-	case <-fn.ch:
-		t.Fatal("desktop notifier invoked on recovery edge (invasive tier should be gone)")
-	default:
-	}
 	if _, got := readBroadcastWithin(agentConn, 300*time.Millisecond); got {
 		t.Fatal("CLI broadcast fired on recovery edge (invasive tier should be gone)")
 	}
@@ -229,7 +194,7 @@ func TestSetLastHealth_OlderEdgeDoesNotOverwriteNewer(t *testing.T) {
 // broadcastSystemEvent: the transient c3-broker-cli client and a disconnected long-lived
 // session must both be skipped, so the one live session receives exactly one frame.
 func TestBroadcastSystemEvent_SkipsTransientAndDisconnected(t *testing.T) {
-	b, _, agentConn := brokerWithAgent(t) // registers a live "claude" stub on agentConn
+	b, agentConn := brokerWithAgent(t) // registers a live "claude" stub on agentConn
 
 	// A transient CLI client (status/topics) — must be skipped.
 	b.Stubs.Register("c3-broker-cli", 9999, "/tmp", struct{}{})

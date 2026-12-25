@@ -228,7 +228,7 @@ func validateWebChannelConfig(cc ChannelConfig) error {
 	if len(cc.Topics) != 0 {
 		return fmt.Errorf("mappings: channel %q does not support topics", "web")
 	}
-	if cc.DebounceMS != 0 || cc.DebounceMaxMessages != 0 || cc.FallbackCooldownS != 0 || cc.STTPrefix != "" || cc.APIBaseURL != "" || len(cc.APIBaseURLs) != 0 || cc.RichInbound != nil {
+	if cc.DebounceMS != 0 || cc.DebounceMaxMessages != 0 || cc.STTPrefix != "" || cc.APIBaseURL != "" || len(cc.APIBaseURLs) != 0 || cc.RichInbound != nil {
 		return fmt.Errorf("mappings: channel %q permits only enabled, listen, public_url, tls, front, and upload", "web")
 	}
 	if err := ValidateWebFront(cc.Front); err != nil {

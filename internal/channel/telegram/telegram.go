@@ -76,7 +76,6 @@ type Config struct {
 	MasterUserID        int64                           `json:"master_user_id"`
 	DebounceMS          int                             `json:"debounce_ms"`
 	DebounceMaxMessages int                             `json:"debounce_max_messages"`
-	FallbackCooldownS   int                             `json:"fallback_cooldown_s"`
 	STTPrefix           string                          `json:"stt_prefix"`
 
 	// APIBaseURL is the Bot-API base the channel talks to. Empty means

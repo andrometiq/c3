@@ -33,7 +33,7 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 		}
 		out.AutoModeApproval = &config
 	}
-	if mf.AutoAttachOnResume != nil { // deep-copy the pointer per the Clone contract (cf. Invasive below)
+	if mf.AutoAttachOnResume != nil {
 		v := *mf.AutoAttachOnResume
 		out.AutoAttachOnResume = &v
 	}
@@ -42,10 +42,6 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 		for k, v := range mf.Channels {
 			out.Channels[k] = cloneChannelConfig(v)
 		}
-	}
-	if mf.Codex != nil {
-		c := *mf.Codex
-		out.Codex = &c
 	}
 	if mf.Mappings != nil {
 		out.Mappings = make(map[string]Mapping, len(mf.Mappings))
@@ -80,14 +76,6 @@ func (mf *MappingsFile) Clone() *MappingsFile {
 		out.Allowlist = &al
 	}
 	out.Guests = maps.Clone(mf.Guests)
-	if mf.Notifications != nil {
-		nc := NotificationsConfig{}
-		if mf.Notifications.Invasive != nil {
-			v := *mf.Notifications.Invasive
-			nc.Invasive = &v
-		}
-		out.Notifications = &nc
-	}
 	if mf.SessionAttachments != nil {
 		out.SessionAttachments = make(map[string]SessionAttachment, len(mf.SessionAttachments))
 		for k, v := range mf.SessionAttachments {
@@ -153,6 +141,7 @@ func cloneChannelConfig(cc ChannelConfig) ChannelConfig {
 	if cc.Topics != nil {
 		out.Topics = append([]Topic(nil), cc.Topics...)
 	}
+	out.APIBaseURLs = slices.Clone(cc.APIBaseURLs)
 	if cc.RichInbound != nil {
 		v := *cc.RichInbound
 		out.RichInbound = &v

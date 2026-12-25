@@ -120,8 +120,10 @@ func TestPairing_GroupWindowsIndependent(t *testing.T) {
 	if wA.ChatID != -100 || wB.ChatID != -200 {
 		t.Errorf("group windows lost chat_id binding")
 	}
-	// Clearing one must not affect the other.
-	b.Pairing.ClearGroup(-100)
+	// Consuming one must not affect the other.
+	if !b.Pairing.ConsumeGroup(-100, wA) {
+		t.Fatal("ConsumeGroup(-100) failed")
+	}
 	if b.Pairing.GroupWindow(-100) != nil {
 		t.Errorf("group -100 should be cleared")
 	}

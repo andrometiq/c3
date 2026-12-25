@@ -248,7 +248,7 @@ message ids overlap Telegram therefore cannot pop Telegram's offset seam.
 
 **Status: fixed for web; the general out-of-tree limitation remains.**
 
-`mappings.ChannelConfig` in `internal/mappings/types.go` declares a fixed set of Telegram-shaped fields (`bot_token`, `default_group`, `groups`, `dm_chat_id`, `master_user_id`, `topics`, `debounce_ms`, `debounce_max_messages`, `fallback_cooldown_s`, `stt_prefix`, `api_base_url`, `api_base_urls`, `rich_inbound`). There is no `map[string]any` overflow and no `json.RawMessage` passthrough.
+`mappings.ChannelConfig` in `internal/mappings/types.go` declares a fixed set of Telegram-shaped fields (`bot_token`, `default_group`, `groups`, `dm_chat_id`, `master_user_id`, `topics`, `debounce_ms`, `debounce_max_messages`, `stt_prefix`, `api_base_url`, `api_base_urls`, `rich_inbound`). There is no `map[string]any` overflow and no `json.RawMessage` passthrough.
 
 `mappings.Read` unmarshals into that struct, discarding unknown keys. `mappings.Write` re-marshals **from** the struct and atomically replaces the file. So any broker action that saves mappings — an attach, a detach — **permanently deletes** a third-party channel's config keys from `mappings.json`. The pre-write `.bak` is one generation, so the second save eats the backup too.
 
@@ -376,7 +376,7 @@ identity and login-delivery source of truth.
 
 ### Connectivity notifications
 
-A top-level `notifications` block (`{"notifications": {"invasive": true}}`) is still parsed for backward compatibility, but `invasive` is retired and is now a no-op. Health edges no longer trigger desktop popups or CLI turn-injection. They surface only through `health.json`, `c3-broker status`, and `broker.log`.
+Health edges do not trigger desktop popups or CLI turn-injection. They surface only through `health.json`, `c3-broker status`, and `broker.log`. (Older files containing a top-level `notifications` block still load and ignore it.)
 
 #### `health.json` shape (the ambient status-line read source)
 

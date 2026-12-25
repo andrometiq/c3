@@ -509,9 +509,10 @@ func TestAskKeyboardFor_MultiAndSkip(t *testing.T) {
 }
 
 // TestAskKeyboard_RoundTripsThroughParse pins the broker's keyboard builder
-// against its own parser: every button askKeyboard produces must parse back to
-// the right (askID, idx), and at the max single-select option count each
-// callback_data stays well within Telegram's 64-byte ceiling.
+// against its own parser: every button askKeyboardFor produces for a single-
+// select ask must parse back to the right (askID, idx), and at the max single-
+// select option count each callback_data stays well within Telegram's 64-byte
+// ceiling.
 func TestAskKeyboard_RoundTripsThroughParse(t *testing.T) {
 	const askID = "abcd2345" // 8-char base32, no colon
 	n := 100
@@ -519,9 +520,9 @@ func TestAskKeyboard_RoundTripsThroughParse(t *testing.T) {
 	for i := range options {
 		options[i] = "opt"
 	}
-	rows := askKeyboard(askID, options)
+	rows := askKeyboardFor(&pendingAsk{askID: askID, options: options})
 	if len(rows) != n {
-		t.Fatalf("askKeyboard produced %d rows, want %d (one button per row)", len(rows), n)
+		t.Fatalf("askKeyboardFor produced %d rows, want %d (one button per row)", len(rows), n)
 	}
 	for i, row := range rows {
 		if len(row) != 1 {
@@ -531,9 +532,9 @@ func TestAskKeyboard_RoundTripsThroughParse(t *testing.T) {
 		if len(data) > 64 {
 			t.Fatalf("callback_data %q is %d bytes, over Telegram's 64-byte cap", data, len(data))
 		}
-		gotID, gotIdx, ok := parseAskData(data)
-		if !ok {
-			t.Fatalf("parseAskData(%q) failed to parse a callback we generated", data)
+		gotID, action, gotIdx := parseAskCallback(data)
+		if action != askActionIndex {
+			t.Fatalf("parseAskCallback(%q) action = %v, want askActionIndex", data, action)
 		}
 		if gotID != askID || gotIdx != i {
 			t.Fatalf("round-trip mismatch for %q: got (%q,%d) want (%q,%d)", data, gotID, gotIdx, askID, i)

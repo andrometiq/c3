@@ -148,13 +148,6 @@ type Broker struct {
 	chMu     sync.RWMutex
 	channels map[string]*channelRegistration
 
-	// desktopNotifier raises a local desktop popup for a channel-health edge.
-	// Snapshotted once at broker start (the launching shell carries the desktop
-	// session env). One of the out-of-band health sinks; never blocks/crashes.
-	// An interface so tests can inject a fake (real impl: *desktopNotifier).
-	// desktop notifications removed 2026-07-07 per maintainer; retained dormant, health surfaces only on the status line
-	desktopNotifier healthNotifier
-
 	// healthMu guards lastHealth — the most recent HealthEvent per channel,
 	// cached so `c3-broker status` can render a "Channel health:" line. Updated
 	// in NotifyHealth on every edge; read by handleHealth.
@@ -207,7 +200,6 @@ func New(mf *mappings.MappingsFile, options ...Option) *Broker {
 		presenceWake:        make(chan struct{}, 1),
 		uploadWake:          make(chan struct{}, 1),
 		uploadRetries:       map[string]uploadRetry{},
-		desktopNotifier:     newDesktopNotifier(), // desktop notifications removed 2026-07-07 per maintainer; retained dormant, health surfaces only on the status line
 		lastHealth:          map[string]c3types.HealthEvent{},
 		sessionPIDResolver:  proctree.CLISessionPID,
 	}

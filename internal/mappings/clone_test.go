@@ -1,6 +1,8 @@
 package mappings
 
 import (
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -59,68 +61,118 @@ func TestClone_DeepCopyIsolatesMutations(t *testing.T) {
 	}
 }
 
-func TestClone_PreservesNotifications(t *testing.T) {
-	no := false
-	original := &MappingsFile{SchemaVersion: 1, Notifications: &NotificationsConfig{Invasive: &no}}
-	clone := original.Clone()
-	if clone.Notifications == nil || clone.Notifications.Invasive == nil {
-		t.Fatal("clone dropped Notifications")
+func TestClone_AllFields(t *testing.T) {
+	var orig MappingsFile
+	n := 0
+	fillValue(t, reflect.ValueOf(&orig).Elem(), &n)
+
+	clone := orig.Clone()
+	if !reflect.DeepEqual(clone, &orig) {
+		t.Fatalf("Clone mismatch:\ngot  %+v\nwant %+v", clone, &orig)
 	}
-	if *clone.Notifications.Invasive != false {
-		t.Errorf("clone Invasive = %v, want false", *clone.Notifications.Invasive)
+	assertNoSharedRefs(t, "MappingsFile", reflect.ValueOf(&orig), reflect.ValueOf(clone))
+}
+
+func fillValue(t *testing.T, v reflect.Value, n *int) {
+	t.Helper()
+	if v.Type() == reflect.TypeOf(time.Time{}) {
+		*n++
+		v.Set(reflect.ValueOf(time.Date(2026, 1, 2, 3, 4, *n, 0, time.UTC)))
+		return
 	}
-	// Mutating the clone must not touch the original (deep copy).
-	*clone.Notifications.Invasive = true
-	if *original.Notifications.Invasive != false {
-		t.Error("clone leak: mutating clone changed original Invasive")
+	switch v.Kind() {
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		*n++
+		v.SetInt(int64(*n))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		*n++
+		v.SetUint(uint64(*n))
+	case reflect.String:
+		*n++
+		v.SetString(fmt.Sprintf("v%d", *n))
+	case reflect.Interface:
+		if v.NumMethod() != 0 {
+			t.Fatalf("unsupported interface type %s", v.Type())
+		}
+		*n++
+		v.Set(reflect.ValueOf(fmt.Sprintf("v%d", *n)))
+	case reflect.Pointer:
+		p := reflect.New(v.Type().Elem())
+		fillValue(t, p.Elem(), n)
+		v.Set(p)
+	case reflect.Slice:
+		s := reflect.MakeSlice(v.Type(), 1, 1)
+		fillValue(t, s.Index(0), n)
+		v.Set(s)
+	case reflect.Map:
+		m := reflect.MakeMap(v.Type())
+		k := reflect.New(v.Type().Key()).Elem()
+		fillValue(t, k, n)
+		elem := reflect.New(v.Type().Elem()).Elem()
+		fillValue(t, elem, n)
+		m.SetMapIndex(k, elem)
+		v.Set(m)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if f := v.Type().Field(i); !f.IsExported() {
+				t.Fatalf("unexported field %s.%s", v.Type(), f.Name)
+			}
+			fillValue(t, v.Field(i), n)
+		}
+	default:
+		t.Fatalf("unsupported kind %s (%s)", v.Kind(), v.Type())
 	}
 }
 
-func TestClone_PreservesRichInbound(t *testing.T) {
-	no := false
-	original := &MappingsFile{
-		SchemaVersion: 1,
-		Channels:      map[string]ChannelConfig{"telegram": {RichInbound: &no}},
+func assertNoSharedRefs(t *testing.T, path string, a, b reflect.Value) {
+	t.Helper()
+	if a.Type() == reflect.TypeOf(time.Time{}) {
+		return
 	}
-	clone := original.Clone()
-	cc := clone.Channels["telegram"]
-	if cc.RichInbound == nil {
-		t.Fatal("clone dropped ChannelConfig.RichInbound")
-	}
-	if *cc.RichInbound != false {
-		t.Errorf("clone RichInbound = %v, want false", *cc.RichInbound)
-	}
-	// Deep copy: mutating the clone must not touch the original.
-	*cc.RichInbound = true
-	if *original.Channels["telegram"].RichInbound != false {
-		t.Error("clone leak: mutating clone changed original RichInbound")
-	}
-}
-
-func TestClone_DeepCopiesChannelEnabled(t *testing.T) {
-	enabled := false
-	original := &MappingsFile{
-		SchemaVersion: 1,
-		Channels:      map[string]ChannelConfig{"web": {Enabled: &enabled}},
-	}
-	clone := original.Clone()
-	cloned := clone.Channels["web"]
-	if cloned.Enabled == nil || *cloned.Enabled {
-		t.Fatalf("clone Enabled = %v, want explicit false", cloned.Enabled)
-	}
-	*cloned.Enabled = true
-	if *original.Channels["web"].Enabled {
-		t.Fatal("mutating cloned Enabled changed the original pointer")
-	}
-}
-
-func TestClone_PreservesWebTLS(t *testing.T) {
-	original := &MappingsFile{
-		SchemaVersion: 1,
-		Channels:      map[string]ChannelConfig{"web": {TLS: true}},
-	}
-	if !original.Clone().Channels["web"].TLS {
-		t.Fatal("clone dropped ChannelConfig.TLS")
+	switch a.Kind() {
+	case reflect.Pointer:
+		if a.IsNil() || b.IsNil() {
+			return
+		}
+		if a.Pointer() == b.Pointer() {
+			t.Errorf("%s shares pointer with original", path)
+			return
+		}
+		assertNoSharedRefs(t, path, a.Elem(), b.Elem())
+	case reflect.Map:
+		if a.IsNil() || b.IsNil() {
+			return
+		}
+		if a.Pointer() == b.Pointer() {
+			t.Errorf("%s shares map with original", path)
+			return
+		}
+		for iter := a.MapRange(); iter.Next(); {
+			assertNoSharedRefs(t, fmt.Sprintf("%s[%v]", path, iter.Key().Interface()), iter.Value(), b.MapIndex(iter.Key()))
+		}
+	case reflect.Slice:
+		if a.IsNil() || b.IsNil() || a.Len() == 0 || b.Len() == 0 {
+			return
+		}
+		if a.Pointer() == b.Pointer() {
+			t.Errorf("%s shares slice with original", path)
+			return
+		}
+		for i := range a.Len() {
+			assertNoSharedRefs(t, fmt.Sprintf("%s[%d]", path, i), a.Index(i), b.Index(i))
+		}
+	case reflect.Struct:
+		for i := range a.NumField() {
+			if f := a.Type().Field(i); f.IsExported() {
+				assertNoSharedRefs(t, path+"."+f.Name, a.Field(i), b.Field(i))
+			}
+		}
+	case reflect.Interface:
+		if !a.IsNil() && !b.IsNil() {
+			assertNoSharedRefs(t, path, a.Elem(), b.Elem())
+		}
 	}
 }
 
@@ -131,7 +183,7 @@ func TestClone_NilSafe(t *testing.T) {
 	}
 	empty := &MappingsFile{SchemaVersion: 1}
 	clone := empty.Clone()
-	if clone == nil || clone.SchemaVersion != 1 {
-		t.Errorf("empty.Clone() = %+v, want SchemaVersion=1", clone)
+	if !reflect.DeepEqual(clone, empty) {
+		t.Errorf("empty.Clone() = %+v, want %+v", clone, empty)
 	}
 }
