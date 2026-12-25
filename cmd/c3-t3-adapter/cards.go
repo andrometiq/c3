@@ -24,6 +24,7 @@ const (
 	mostTries    = 30               // to send a card: some minutes
 	longestCard  = 3000             // in UTF-16 units; Telegram takes 4096, with the broker's own lines
 	blockedCards = 30 * time.Minute // how long a blocked command can be allowed
+	mostRefusals = 3                // of C3's own tools in one run, before the user is asked to look
 	tellWithin   = 5                // seconds in which T3 tells all of a request; after that it gets no card
 
 	blockedText  = "Claude's own check blocked something that can't be allowed here. See T3."
@@ -33,6 +34,7 @@ const (
 	passedText = "” isn't taken as the answer to the agent's open question, as it was written before that came; it goes in afterwards. To answer, tap an option or write again."
 
 	whyDenied    = "The user tapped Deny in chat"
+	whyOwn       = "The user would have to allow this in T3. Write what you wanted to say here, as your last message: C3 passes it on to the chat."
 	whyOvertaken = "The user wrote a message in the chat instead of approving this"
 )
 
@@ -50,7 +52,7 @@ type card struct {
 	isPlain  bool // a question that buttons can't answer: a message of its own, not a card
 	isDone   bool // the chat has decided it; T3 hasn't said yet what came of that
 	isShared bool // a question that may be meant for somebody else than the chat; guests don't get it
-	isOwn    bool // an approval for one of C3's own tools, named in text: C3 gives it, and says so
+	isOwn    bool // an approval for one of C3's tools that the agent can do without: C3 declines it
 }
 
 // about is what a card decides. Two of its cards never count both.
@@ -76,6 +78,7 @@ type cards struct {
 	refusal    []string             // the keys of the one that T3 refused last
 	earlier    []string             // and of those that are known to be no answer
 	unsent     map[string]int       // how often a card couldn't be sent
+	ownRefused map[string]int       // how often C3 declined its own tool, by run
 }
 
 type call int
@@ -86,7 +89,7 @@ const (
 )
 
 func newCards() cards {
-	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, isRefused: map[string]bool{}, unsent: map[string]int{}}
+	return cards{hasNews: make(chan struct{}, 1), tapped: map[string]string{}, calls: map[string]call{}, since: map[string]time.Time{}, isRefused: map[string]bool{}, unsent: map[string]int{}, ownRefused: map[string]int{}}
 }
 
 // watchCards keeps the chat's cards as T3 has it, until the thread goes.
@@ -131,7 +134,8 @@ func (m *member) showCards() {
 			if c.isOwn {
 				if m.calls[c.about()] == 0 {
 					m.calls[c.about()] = underWay
-					m.working.Go(func() { m.allowOwn(c) })
+					m.ownRefused[c.item.RunID]++
+					m.working.Go(func() { m.refuseOwn(c) })
 				}
 				continue
 			}
@@ -229,9 +233,9 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 		request := m.requests[item.RequestID]
 		isOpen := request.Status == "pending" && off[t3.Approvals] == "" && !m.isClosed(request.ID)
 		switch {
-		case item.Type == "approval_request" && isOpen && m.isOwnTool(item) && isApproval(request):
+		case item.Type == "approval_request" && isOpen && isApproval(request) && m.canDoWithout(item) && (m.calls[request.ID] != 0 || m.ownRefused[item.RunID] < mostRefusals):
 			hasCard[request.ID] = true
-			wanted = append(wanted, card{id: m.cardID(request.ID, "own"), item: item, isOwn: true, text: strings.TrimPrefix(m.behind(item, "dynamic_tool").ToolName, t3.ToolServer+".")})
+			wanted = append(wanted, card{id: m.cardID(request.ID, "own"), item: item, isOwn: true})
 		case item.Type == "approval_request" && isOpen:
 			tools[request.ID] = m.behind(item, "dynamic_tool").ToolName
 			if hasCard[request.ID] = m.isShellCommand(item, request) && m.fits(item.Prompt); hasCard[request.ID] {
@@ -263,7 +267,7 @@ func (m *member) wanted(now time.Time) (wanted []card) {
 		if isMissing && now.Sub(m.since[id]) >= tellWithin*m.delay && m.calls[id] == 0 && !m.isClosed(id) {
 			text := "The agent waits for an answer that can't be given here. Give it in T3"
 			if toolName.MatchString(tools[id]) { // T3 can leave out parts of what a tool is given and not say so
-				text = "The agent asks to use " + tools[id] + ". Look in T3 what for, and answer there"
+				text = "The agent asks to use “" + strings.ReplaceAll(tools[id], ".", " ") + "”. Look in T3 what for, and answer there"
 			}
 			if isApproval(request) {
 				text += ", or write here to decline it"
@@ -319,14 +323,16 @@ func (m *member) isShellCommand(item t3.TurnItem, request t3.Request) bool {
 		(item.Prompt == command || strings.HasPrefix(item.Prompt, command+"\n")) // Codex adds where it runs
 }
 
-// isOwnTool says whether Antigravity asks for one of C3's own tools in a mode where Claude doesn't ask for them. T3
-// says yes to its own tools by the same marks there, as C3's hook does for Antigravity outside T3.
-func (c *conversation) isOwnTool(approval t3.TurnItem) bool {
-	if approval.NativeItemRef.Driver != "antigravity" || !slices.Contains([]string{"auto", "auto-accept-edits"}, c.thread.RuntimeMode) {
-		return false
-	}
-	name, isOurs := strings.CutPrefix(c.behind(approval, "dynamic_tool").ToolName, t3.ToolServer+".")
-	return isOurs && slices.Contains(ownTools, name) && strings.TrimSuffix(approval.Prompt, "?") == "MCP Tool "+name
+// canDoWithout says whether Antigravity asks for a tool of C3's whose words it can as well write as its last message,
+// which C3 passes on. T3 asks before every MCP tool of Antigravity's, and C3 must not say yes itself: T3 takes the
+// tool's name and the request's text from what the tool is given, so another server's tool can look like C3's.
+func (c *conversation) canDoWithout(approval t3.TurnItem) bool {
+	tool := c.behind(approval, "dynamic_tool")
+	name, isOurs := strings.CutPrefix(tool.ToolName, t3.ToolServer+".")
+	var input struct{ Media, Buttons json.RawMessage }
+	_ = json.Unmarshal(tool.Input, &input)
+	return approval.NativeItemRef.Driver == "antigravity" && isOurs && slices.Contains([]string{"reply", "ask", "poll", "react", "edit_message"}, name) &&
+		input.Media == nil && input.Buttons == nil
 }
 
 // behind is the command or tool that an approval is for, as the agent's own turn shows it.
@@ -719,6 +725,7 @@ func (m *member) decide(c card) {
 		if !isNoted { // before T3 has it: the turn can end while it takes this in
 			_ = m.answered(c.about())
 		}
+		_, _ = m.askBeforeActing(m.ctx, m.known()) // T3 may refuse that while the turn goes on, which waits for this
 		err = m.respond(m.ctx, c.about(), "answers", map[string]any{"answers": answers})
 	default:
 		var request t3.Request
@@ -733,13 +740,10 @@ func (m *member) decide(c card) {
 	m.noteCall(c.about(), err)
 }
 
-// allowOwn says yes to one of C3's own tools, and tells the chat.
-func (m *member) allowOwn(c card) {
-	err := m.respond(m.ctx, c.about(), "own", map[string]any{"decision": "accept"})
-	if err == nil {
-		_ = m.change(func() { m.once("own:"+c.about(), "✅ OK'd for you: C3's "+c.text) })
-	}
-	m.noteCall(c.about(), err)
+func (m *member) refuseOwn(c card) {
+	var request t3.Request
+	m.locked(func() { request = m.requests[c.about()] })
+	m.noteCall(c.about(), m.respond(m.ctx, c.about(), "own", declining(request, whyOwn)))
 }
 
 func (m *member) respond(ctx context.Context, request, mark string, answer map[string]any) error {
@@ -867,7 +871,7 @@ func (m *member) overtaken() (open []t3.Request) {
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(m.requests)) {
-		if request := m.requests[id]; isApproval(request) && !m.isClosed(id) && m.tapped[m.cardID(id, approvals[id].Prompt)] == "" && !m.isOwnTool(approvals[id]) && m.isOvertaken(approvals[id]) {
+		if request := m.requests[id]; isApproval(request) && !m.isClosed(id) && m.tapped[m.cardID(id, approvals[id].Prompt)] == "" && m.isOvertaken(approvals[id]) {
 			open = append(open, request)
 		}
 	}

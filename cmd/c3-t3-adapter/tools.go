@@ -112,14 +112,6 @@ func property(kind, description string) map[string]any {
 	return map[string]any{"type": kind, "description": description}
 }
 
-// ownTools are the names of C3's tools.
-var ownTools = func() (names []string) {
-	for _, tool := range agentTools(nil) {
-		names = append(names, tool.Name)
-	}
-	return names
-}()
-
 // agentTools are the tools as the agent sees them. caps brings the channel's own format sheet; nil leaves it out,
 // and the first message from the chat has it as well.
 func agentTools(caps *c3types.Capabilities) []*mcp.Tool {

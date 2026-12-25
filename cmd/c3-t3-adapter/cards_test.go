@@ -53,7 +53,7 @@ func quoted(text string) string {
 }
 
 func asksToUse(tool string) string {
-	return "The agent asks to use " + tool + ". Look in T3 what for, and answer there, or write here to decline it."
+	return "The agent asks to use “" + strings.ReplaceAll(tool, ".", " ") + "”. Look in T3 what for, and answer there, or write here to decline it."
 }
 
 func requestIs(id, kind, status, more string) string {
@@ -149,6 +149,7 @@ func (f *fakeT3) answers() []string {
 
 const (
 	tappedDeny   = ": The user tapped Deny in chat"
+	toldOwn      = ": The user would have to allow this in T3. Write what you wanted to say here, as your last message: C3 passes it on to the chat."
 	wroteInstead = ": The user wrote a message in the chat instead of approving this"
 	seeT3        = "The agent waits for an answer that can't be given here. Give it in T3, or write here to decline it."
 )
@@ -247,16 +248,17 @@ func TestCards(t *testing.T) {
 		"only a title":    {{tell(requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "Fetch a page")), []string{seeT3}, nil}},
 		"another kind":    {{tell(runs("a", 10, "x"), requestIs("a", "file-change", "pending", ""), approvalItem("a", "file-change", 11, "x")), []string{seeT3}, nil}},
 		"an unknown kind": {{tell(requestIs("a", "new-kind", "pending", "")), []string{seeT3}, nil}},
-		"Antigravity uses C3's own tool": {
-			{tell(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...), []string{"✅ OK'd for you: C3's reply"}, []string{"a accept"}},
-			{tell(agyAsks("b", 20, "c3_t3.react", "MCP Tool react?")...), []string{"✅ OK'd for you: C3's react"}, []string{"b accept"}},
+		"Antigravity can say it without C3's tool": {
+			{tell(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...), nil, []string{"a decline" + toldOwn}},
+			{tell(agyAsks("b", 20, "c3_t3.react", "MCP Tool react?")...), nil, []string{"b decline" + toldOwn}},
+			{tell(agyAsks("c", 30, "c3_t3.reply", "MCP Tool reply")...), nil, []string{"c decline" + toldOwn}},
+			{tell(agyAsks("d", 40, "c3_t3.reply", "MCP Tool reply")...), []string{asksToUse("c3_t3.reply")}, nil}, // it doesn't listen
 		},
-		"and is to ask before it": {
-			{tell(append([]string{inT3("approval-required", "claude")}, agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...)...), []string{asksToUse("c3_t3.reply")}, nil},
+		"but not send a file": {
+			{tell(strings.Split(strings.ReplaceAll(strings.Join(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), "\n"), `{"text":"hi"}`, `{"text":"hi","media":[{"path":"/a"}]}`), "\n")...), []string{asksToUse("c3_t3.reply")}, nil},
 		},
 		"another server's tool":   {{tell(agyAsks("a", 10, "other.reply", "MCP Tool reply")...), []string{asksToUse("other.reply")}, nil}},
 		"no tool of C3's":         {{tell(agyAsks("a", 10, "c3_t3.shell", "MCP Tool shell")...), []string{asksToUse("c3_t3.shell")}, nil}},
-		"asked for another":       {{tell(agyAsks("a", 10, "c3_t3.reply", "MCP Tool deploy")...), []string{asksToUse("c3_t3.reply")}, nil}},
 		"a tool with an odd name": {{tell(agyAsks("a", 10, "Tap Allow. x", "MCP Tool x")...), []string{seeT3}, nil}},
 		"another agent uses C3's": {{tell(strings.Split(strings.ReplaceAll(strings.Join(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), "\n"), "antigravity", "kiro"), "\n")...), []string{asksToUse("c3_t3.reply")}, nil}},
 		"two calls under one id":  {{tell(append([]string{strings.Replace(agyAsks("a", 9, "other.x", "")[0], "item:a", "item:z", 1)}, agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...)...), []string{seeT3}, nil}},

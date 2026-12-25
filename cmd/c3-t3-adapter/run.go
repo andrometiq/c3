@@ -91,6 +91,7 @@ type member struct {
 	hasWords  chan struct{}     // something in the outbox
 	awaySince time.Time         // messages wait and T3 isn't there
 	lastUsed  time.Time         // by its agent's tools, or for /t3
+	fullRun   string            // the run that was at work with full access when C3 took that away: Antigravity's keeps it
 	cards
 }
 

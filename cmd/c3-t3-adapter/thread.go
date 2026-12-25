@@ -196,7 +196,7 @@ func (c *conversation) holds(run string, isKind func(t3.Message) bool, seen map[
 // isTyped says whether somebody wrote a message in T3 itself.
 func isTyped(message t3.Message) bool {
 	return message.CreatedBy == "user" && !strings.HasPrefix(message.ID, messagePrefix) && !strings.HasPrefix(message.ID, answerPrefix) &&
-		!(strings.HasPrefix(message.ID, feedbackPrefix) && (message.Text == whyDenied || message.Text == whyOvertaken))
+		!(strings.HasPrefix(message.ID, feedbackPrefix) && slices.Contains([]string{whyDenied, whyOvertaken, whyOwn}, message.Text))
 }
 
 // isForeign says whether a message came from a chat that the thread had before.
@@ -263,7 +263,7 @@ func (c *conversation) latest(isWanted func(t3.Run) bool) string {
 // reply before background work ended doesn't count: that result is still news.
 func (c *conversation) isReplied(run string) bool {
 	for seen := map[string]bool{}; run != "" && !seen[run]; run = continued(c.runs[run]) {
-		if c.messages[c.Pending].RunID == run {
+		if c.messages[c.Pending].RunID == run && !c.isTooLate(c.Pending, run) {
 			return false
 		}
 		if c.Replied == run {
@@ -272,6 +272,25 @@ func (c *conversation) isReplied(run string) bool {
 		seen[run] = true
 	}
 	return false
+}
+
+// isTooLate says whether a message came into a run after the agent's last words there, which only close a reply it
+// made with C3's tool. T3 gives such a message a turn of its own once the run is over.
+func (c *conversation) isTooLate(message, run string) bool {
+	last := c.lastWords(run).Ordinal
+	var asked, replied, came int64
+	for _, item := range c.items {
+		switch {
+		case item.RunID != run:
+		case item.Type == "user_message" && item.MessageID == message:
+			came = item.Ordinal
+		case item.Type == "user_message" && item.Ordinal < last:
+			asked = max(asked, item.Ordinal)
+		case item.Type == "dynamic_tool" && item.Status == "completed" && item.Ordinal < last && slices.Contains(toolNames("reply"), item.ToolName):
+			replied = max(replied, item.Ordinal)
+		}
+	}
+	return came > last && last > 0 && replied > asked
 }
 
 // apply takes in what T3 tells. What happened before the thread was connected causes nothing.
@@ -435,14 +454,15 @@ func (c *conversation) tellWaiting(why string) {
 	c.tell("waiting", "held", "What was still waiting is held back"+why+". It goes first when you write again.")
 }
 
-func (c *conversation) lastAnswer(run string) string {
-	var last t3.TurnItem
+func (c *conversation) lastAnswer(run string) string { return c.lastWords(run).Text }
+
+func (c *conversation) lastWords(run string) (last t3.TurnItem) {
 	for _, item := range c.items {
 		if item.Type == "assistant_message" && item.RunID == run && item.Status == "completed" && item.Text != "" && item.Ordinal >= last.Ordinal {
 			last = item
 		}
 	}
-	return last.Text
+	return last
 }
 
 func (c *conversation) failure(run string) string {

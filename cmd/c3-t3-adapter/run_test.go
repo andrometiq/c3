@@ -35,6 +35,7 @@ type fakeT3 struct {
 	refuse    func(command map[string]any) error
 	off       atomic.Pointer[map[t3.Feature]string] // not under mu, which refuse runs under
 	uploaded  []string
+	onUpload  func() // before T3 has the file
 	runs      int
 	shell     t3.Shell
 	isDown    bool                               // the stream is broken off
@@ -266,6 +267,9 @@ func (f *fakeT3) Offers() (string, map[t3.Feature]string) {
 }
 
 func (f *fakeT3) Upload(_ context.Context, name, mimeType string, data []byte) (t3.Attachment, error) {
+	if f.onUpload != nil {
+		f.onUpload()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(data) > f.fileLimit {
@@ -953,6 +957,76 @@ func TestAnAgentThatAsksNothingOnAutoIsSupervised(t *testing.T) {
 	}
 }
 
+// T3 asks before each of C3's tools there, so the answer is to come as plain text.
+func TestAntigravityIsToldToAnswerWithoutTheTool(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	server.set(func() {
+		server.providers = `{"instanceId":"claude","driver":"claudeAgent"},{"instanceId":"agy","driver":"antigravity"}`
+	})
+	chat.push(message(1, "one"))
+	if texts := waitForTexts(t, server, 1); strings.Contains(texts[0], askedForTools) {
+		t.Errorf("Claude gets %q", texts[0])
+	}
+	server.tell(inT3("auto", "agy"))
+	waitForThread(t, adapter, "Antigravity", func(thread t3.Thread) bool { return thread.ModelSelection.InstanceID == "agy" })
+	chat.push(message(2, "two"))
+	if texts := waitForTexts(t, server, 2); !strings.Contains(texts[1], askedForTools) {
+		t.Errorf("Antigravity gets %q", texts[1])
+	}
+}
+
+// Files take a while, and what was checked before them must still hold after.
+func TestAThreadThatChangesDuringAnUploadIsCheckedAgain(t *testing.T) {
+	for name, change := range map[string]string{"mode": fullAccess, "agent": inT3("auto", "reg")} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, adapter := connectedChat(t)
+			m := adapter.members[threadID]
+			before := m.known()
+			picture := filepath.Join(t.TempDir(), "a.png")
+			if err := os.WriteFile(picture, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			chat.set(func() { chat.files = map[string]string{"f": picture} })
+			var once sync.Once
+			server.set(func() {
+				server.providers = `{"instanceId":"claude","driver":"claudeAgent"},{"instanceId":"reg","driver":"acpRegistry"}`
+				server.onUpload = func() {
+					once.Do(func() {
+						server.tell(change)
+						eventually(t, "the change is known", func() bool {
+							return m.known().RuntimeMode != before.RuntimeMode || m.known().ModelSelection != before.ModelSelection
+						})
+					})
+				}
+			})
+			in := message(1, "look")
+			in.Attachments = []c3types.Attachment{{Kind: "photo", FileID: "f"}}
+			chat.push(in)
+			waitForTexts(t, server, 1)
+			if kinds := server.kinds(); !slices.Equal(kinds, []string{"thread.runtime-mode.set", "message.dispatch"}) {
+				t.Errorf("T3 took %q", kinds)
+			}
+		})
+	}
+}
+
+// T3 takes the access from Antigravity's thread at once, but its turn at work goes on with it.
+func TestNoMessageJoinsATurnThatBeganWithFullAccess(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	server.tell(fullAccess, runIs("run:100", 100, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:100","createdBy":"user"}`)
+	waitForThread(t, adapter, "full access", func(thread t3.Thread) bool { return thread.RuntimeMode == "full-access" })
+	settle()
+	chat.push(message(1, "one"))
+	waitForTexts(t, server, 1)
+	chat.push(message(2, "two"))
+	waitForTexts(t, server, 2)
+	for _, command := range server.taken() {
+		if command["deliveryIntent"] != nil {
+			t.Errorf("a message joins the turn: %v", command)
+		}
+	}
+}
+
 func TestAQuestionAboutModelsIsVoidOnceTheAgentChanged(t *testing.T) {
 	server, chat, adapter := connectedChat(t)
 	chat.set(func() { chat.taps = []string{"Large"} })
@@ -1400,6 +1474,42 @@ func TestAMessageThatCrossesTheEndOfAnAnsweredRunRepeatsNothing(t *testing.T) {
 	server.tell(`message.updated {"id":"`+server.last()["messageId"].(string)+`","runId":"run:102","createdBy":"user"}`,
 		says("run:102", "THIS"), runIs("run:102", 102, "completed", third))
 	waitForChat(t, chat, "TWO", "THIS") // it went into the answered run, after the reply
+}
+
+// T3 puts a message that comes in as a run ends into that run first, and gives it one of its own right after.
+func TestAMessageAfterTheClosingWordsRepeatsNothing(t *testing.T) {
+	put := func(id, kind, run string, ordinal int, more string) string {
+		return fmt.Sprintf(`turn-item.updated {"id":%q,"type":%q,"runId":%q,"status":"completed","ordinal":%d,%s}`, id, kind, run, ordinal, more)
+	}
+	for name, test := range map[string]struct {
+		between []string // before the closing words
+		want    []string
+	}{
+		"the reply was for all before it": {nil, []string{"TWO"}},
+		"another message was still open":  {[]string{put("more", "user_message", "run:100", 30, `"messageId":"c3:msg:more"`)}, []string{"Closing words", "TWO"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, adapter := connectedChat(t)
+			chat.push(message(1, "one"))
+			waitForTexts(t, server, 1)
+			first := server.last()["messageId"].(string)
+			server.tell(runIs("run:100", 100, "running", first), `message.updated {"id":"`+first+`","runId":"run:100","createdBy":"user"}`,
+				put("one", "user_message", "run:100", 10, `"messageId":"`+first+`"`),
+				put("tool", "dynamic_tool", "run:100", 20, `"toolName":"mcp__c3_t3__reply"`))
+			settle()
+			if err := toolsOf(t, adapter).Replying()(); err != nil {
+				t.Fatal(err)
+			}
+			server.tell(append(test.between, put("closing", "assistant_message", "run:100", 40, `"text":"Closing words"`))...)
+			chat.push(message(2, "two"))
+			waitForTexts(t, server, 2)
+			second := server.last()["messageId"].(string)
+			server.tell(`message.updated {"id":"`+second+`","runId":"run:100","createdBy":"user"}`, put("two", "user_message", "run:100", 50, `"messageId":"`+second+`"`),
+				runIs("run:100", 100, "completed", first), runIs("run:101", 101, "running", second), `message.updated {"id":"`+second+`","runId":"run:101","createdBy":"user"}`,
+				says("run:101", "TWO"), runIs("run:101", 101, "completed", second))
+			waitForChat(t, chat, test.want...)
+		})
+	}
 }
 
 func TestDetachForgetsWhatWasMeantForTheTopic(t *testing.T) {

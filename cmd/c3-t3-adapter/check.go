@@ -140,8 +140,8 @@ func (l *lab) pick(topic int64, buttons ...string) error {
 }
 
 func (l *lab) checkAnswers() error {
-	l.bot.Says(1, "Reply with exactly: ONE")
-	l.bot.Says(2, "Reply with exactly: TWO")
+	l.bot.Says(1, "With C3's reply tool, send exactly: ONE")
+	l.bot.Says(2, "With C3's reply tool, send exactly: TWO")
 	return errors.Join(l.expect(1, "ONE"), l.expect(2, "TWO"), l.checkCall(1, "mcp__c3_t3__reply toolu_", true), l.checkCall(2, "mcp__c3_t3__reply toolu_", true))
 }
 

@@ -107,8 +107,13 @@ func (s served) IsAgentGivenID() (isGiven bool) {
 	return isGiven
 }
 
+// toolNames are the ways in which T3 shows a tool of C3's: Claude's and Codex's.
+func toolNames(tool string) []string {
+	return []string{"mcp__" + t3.ToolServer + "__" + tool, t3.ToolServer + "." + tool}
+}
+
 func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
-	names := []string{"mcp__" + t3.ToolServer + "__" + tool, t3.ToolServer + "." + tool} // Claude's and Codex's way
+	names := toolNames(tool)
 	return s.m.waitFor(ctx, callProofLimit, func() bool {
 		run := s.m.currentRun()
 		if !s.m.isCurrent || !isAtWork(s.m.runs[run]) { // a call left over from a run that ended

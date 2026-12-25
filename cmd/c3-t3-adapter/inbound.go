@@ -25,6 +25,8 @@ import (
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
+const askedForTools = "In this thread, answer the chat WITHOUT C3's `reply` tool, whatever its description says: write your whole answer here as your last message, and C3 passes it on. T3 asks the user before each of C3's tools, so use one only for what needs it, such as sending a file."
+
 const withoutTool = "If you have no `reply` tool here, you can't send files or use C3's other tools in this thread. Mention that only when it matters; your final answer is passed on to the chat."
 
 // keysOf names the chat messages in an inbound. One that was edited gets another key.
@@ -126,9 +128,11 @@ func size(text string) int { return len(utf16.Encode([]rune(text))) }
 func weight(in *c3types.Inbound) int { return size(words(in)) + 1000*(1+len(in.Attachments)) }
 
 // sheet tells the agent what this chat can show, and what it can't do itself without C3's tools.
-func sheet(capabilities c3types.Capabilities, hasTools bool) string {
+func sheet(capabilities c3types.Capabilities, driver string, hasTools bool) string {
 	text := capability.GuidanceFor(capabilities)
-	if !hasTools {
+	if driver == "antigravity" {
+		text = askedForTools + "\n\n" + text
+	} else if !hasTools {
 		text = withoutTool + "\n\n" + text
 	}
 	runes := []rune(text)
@@ -490,8 +494,17 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	if _, off := m.server.Offers(); off[t3.Delivery] != "" {
 		return errOther
 	}
-	if _, err := m.askBeforeActing(ctx, thread); err != nil {
+	driver, err := m.driver(ctx, thread.ModelSelection.InstanceID)
+	if err != nil {
 		return err
+	}
+	said, err := m.askBeforeActing(ctx, thread)
+	if err != nil {
+		return err
+	}
+	checked := m.known() // only this agent, in this mode, may get it
+	if checked.ModelSelection.InstanceID != thread.ModelSelection.InstanceID || checked.RuntimeMode == "full-access" || said == "" && checked.RuntimeMode != thread.RuntimeMode {
+		return t3.ErrDown
 	}
 	if err := m.resume(ctx, messages); err != nil {
 		return err
@@ -529,7 +542,7 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 	var records map[string]any
 	if raw == "" {
 		if needsSheet {
-			about.Notice, about.Rules = notice, sheet(m.capabilities(), m.hasTools.Load())
+			about.Notice, about.Rules = notice, sheet(m.capabilities(), driver, m.hasTools.Load())
 		}
 		text, records = about.over(inOne(messages, parts))
 	} else if send.IsTap {
@@ -552,7 +565,9 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 		payload["titleSeed"] = titleOf(&messages[0])
 	}
 	isApart := strings.HasPrefix(send.ID, guestMark) // a guest doesn't interrupt the owner's turn, nor get its answer
-	m.locked(func() { isApart = isApart || m.isQueueing() || m.holds(m.currentRun(), m.isForeign, map[string]bool{}) })
+	m.locked(func() {
+		isApart = isApart || m.fullRun != "" && m.fullRun == m.latest(isAtWork) || m.isQueueing() || m.holds(m.currentRun(), m.isForeign, map[string]bool{})
+	})
 	switch {
 	case isFresh:
 		payload["freshContext"] = true
@@ -560,10 +575,10 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 		payload["deliveryIntent"] = "auto" // T3 puts it into the turn at work, if there is one
 	}
 	// Before T3 has it: the turn at work can end while T3 takes this in.
-	var isLoose, isElsewhere bool
+	var isLoose, isElsewhere, isOther bool
 	if err := m.change(func() {
-		isLoose, isElsewhere = m.IsLoose, !m.isOurs(messagePrefix+send.ID)
-		if isLoose || isElsewhere { // files take a while
+		isLoose, isElsewhere, isOther = m.IsLoose, !m.isOurs(messagePrefix+send.ID), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode
+		if isLoose || isElsewhere || isOther { // files take a while
 			m.overtaking = ""
 			return
 		}
@@ -579,9 +594,11 @@ func (m *member) dispatch(ctx context.Context, send handover, messages []c3types
 		return errApart
 	case isElsewhere:
 		return errElsewhere
+	case isOther: // the next try looks at the agent and mode again
+		return t3.ErrDown
 	}
 	var refused *t3.CallError
-	err := m.give(ctx, payload)
+	err = m.give(ctx, payload)
 	return errors.Join(err, m.change(func() {
 		switch {
 		case errors.As(err, &refused):
@@ -703,6 +720,7 @@ func (m *member) askBeforeActing(ctx context.Context, thread t3.Thread) (said st
 		return "", err
 	}
 	return said, m.change(func() {
+		m.fullRun = m.latest(isAtWork)
 		m.view.thread.RuntimeMode = mode // T3's own word on it can come after the next message
 		m.say(said)
 	})
