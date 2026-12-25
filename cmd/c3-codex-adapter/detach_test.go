@@ -168,8 +168,11 @@ func TestADetachLetsSystemEventsThrough(t *testing.T) {
 	if len(a.forwardCh) != 1 {
 		t.Fatalf("%d messages go to Codex, want the event alone", len(a.forwardCh))
 	}
-	if req := <-a.forwardCh; !req.inbound.IsEvent() {
-		t.Fatalf("Codex gets %+v", req.inbound)
+	a.RouteMu.Lock()
+	a.applyReleaseLocked(nil, nil) // another detach while the event waits for Codex
+	a.RouteMu.Unlock()
+	if req := <-a.forwardCh; !req.inbound.IsEvent() || req.state.obsolete {
+		t.Fatalf("Codex gets %+v, obsolete=%v", req.inbound, req.state.obsolete)
 	}
 }
 

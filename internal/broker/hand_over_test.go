@@ -240,6 +240,44 @@ func TestTheCardSaysWhereGuestsRead(t *testing.T) {
 	}
 }
 
+// A chat that the session can come back to counts, whatever C3 knows it from.
+func TestGuestChatsOfASessionThatIsAway(t *testing.T) {
+	b, _, _ := handOverBroker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(-100) })
+	peer, stub, hangUp := connectSession(t, b, os.Getpid(), "/work", "away")
+	mustAttach(t, peer, ipc.AttachReq{Name: "side"})
+	record, _ := b.Mappings().LookupSessionAttachment("claude", "away")
+	path, err := mappings.DefaultPath() // where an early record is written with its CLI
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hangUp()
+	eventually(t, func() bool { return !stub.IsConnected() })
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.TombstoneSessionAttachment("claude", "away")
+		mf.SessionAttachments = map[string]mappings.SessionAttachment{"early": record} // from before records had a CLI
+	})
+	for _, id := range []string{"away", "early"} {
+		if guests := b.guestChatsOf(channel.BoardOwner{CLI: "claude", SessionID: id, CWD: "/work"}); len(guests) != 1 {
+			t.Errorf("%s: %v", id, guests)
+		}
+	}
+}
+
+// The same id in another folder is another session.
+func TestAnotherFolderAsksForItself(t *testing.T) {
+	b, _, _ := handOverBroker(t)
+	first, _, _ := connectSession(t, b, askerPID, "/work", "asker")
+	ask(t, first)
+	second, _, _ := connectSession(t, b, thirdPID, "/other", "asker")
+	if answer := ask(t, second); !strings.Contains(answer, "to give it to another session than this one") {
+		t.Fatalf("the agent heard %q", answer)
+	}
+}
+
 func TestABoardIsRefusedByNoAndCanBeAskedForAgainLater(t *testing.T) {
 	b, telegram, boards := handOverBroker(t)
 	peer, _, _ := connectSession(t, b, askerPID, "/work", "asker")

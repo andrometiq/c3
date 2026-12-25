@@ -180,6 +180,7 @@ type codexForwardReq struct {
 type codexForwardState struct {
 	ids      []string
 	route    adaptercore.RouteKey
+	isSystem bool // of no route, so no detach makes it obsolete
 	obsolete bool
 }
 
@@ -274,7 +275,7 @@ func (a *adapter) applyReleaseLocked(routes []ipc.RouteRef, output *ipc.RouteRef
 	a.deliveryStateMu.Lock()
 	defer a.deliveryStateMu.Unlock()
 	for state := range a.forwards {
-		if _, held := a.RouteNames[state.route]; !held {
+		if _, held := a.RouteNames[state.route]; !held && !state.isSystem {
 			state.obsolete = true
 		}
 	}
@@ -310,7 +311,7 @@ func (a *adapter) handleInbound(raw []byte) {
 	req := codexForwardReq{
 		inbound: msg.Inbound, covered: msg.Covered, pending: msg.Pending,
 		originTag: a.OriginTagLocked(&msg.Inbound), token: msg.DeliveryToken, conn: a.CurrentConn(),
-		state: &codexForwardState{ids: msg.RecordIDs, route: key},
+		state: &codexForwardState{ids: msg.RecordIDs, route: key, isSystem: msg.Inbound.Kind == c3types.InboundSystem},
 	}
 	a.deliveryStateMu.Lock()
 	if a.forwards == nil {

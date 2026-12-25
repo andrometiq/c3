@@ -197,7 +197,11 @@ func (b *Broker) askForBoard(keeper channel.BoardKeeper, board channel.Board, st
 	if len(guests) > 0 {
 		text += "\n\n⚠️ Guests read what that session answers in " + b.guestChatNames(guests) + "."
 	}
-	err := b.postOwnerCard("board "+board.Name, text, to.CLI+" "+to.SessionID, func() string {
+	asker := fmt.Sprintf("%q", to)
+	if stub.Thread != "" { // it is itself in any folder
+		asker = to.CLI + " " + to.SessionID
+	}
+	err := b.postOwnerCard("board "+board.Name, text, asker, func() string {
 		return b.handOverBoard(keeper, board, stub, to, guests)
 	})
 	switch {
@@ -252,16 +256,16 @@ func seen(name string, most int) string {
 	return name
 }
 
-// guestChatsOf has the guest chats of a session: those that its connections hold,
-// and those that its record gives back to it.
+// guestChatsOf has the guest chats of a session: those that it holds, also while
+// its connection is away, and those that its record gives back to it.
 func (b *Broker) guestChatsOf(session channel.BoardOwner) []RouteKey {
 	var routes []RouteKey
-	for _, stub := range b.Stubs.Snapshot() {
-		if stub.IsConnected() && isBoardOwner(session, stub) {
-			routes = append(routes, stub.Routes()...)
+	for _, held := range b.Routes.Snapshot() {
+		if isBoardOwner(session, held.Stub) {
+			routes = append(routes, held.Key)
 		}
 	}
-	if sa, ok := b.Mappings().LookupSessionAttachment(session.CLI, session.SessionID); ok && sa.Recoverable(time.Now(), SessionAttachmentTTL) {
+	if sa, ok := b.lookupSessionAttachment(session.CLI, session.SessionID); ok && sa.Recoverable(time.Now(), SessionAttachmentTTL) {
 		for _, ref := range routeRefsFromSessionAttachment(sa) {
 			routes = append(routes, routeKeyFromRef(ref))
 		}
