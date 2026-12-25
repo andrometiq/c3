@@ -90,14 +90,14 @@ func TestTheMenuFollowsT3SupportWithFewRequests(t *testing.T) {
 	if err := t3.SetOn(true); err != nil {
 		t.Fatal(err)
 	}
-	expect("get", "t3 stop new model compact status queue drain")
+	expect("get", "t3 stop new model effort compact status queue drain")
 	stop()
 	stop = start() // Telegram has it already
 	expect("get")
 	stop()
 	menuCheck, server.menu = 10*time.Millisecond, json.RawMessage(`[{"command":"other","description":"from elsewhere"}]`)
 	stop = start()
-	for _, want := range []string{"get", "t3 stop new model compact status queue drain", "get"} {
+	for _, want := range []string{"get", "t3 stop new model effort compact status queue drain", "get"} {
 		if got := <-server.requests; got != want {
 			t.Errorf("Telegram got %q, want %q", got, want)
 		}

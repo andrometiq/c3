@@ -53,6 +53,8 @@ type fakeT3 struct {
 	onForce    func() error  // and what happens before that
 	projection string        // of the thread, for /status
 	slowness   time.Duration // of the settings
+
+	onDispatch func(command map[string]any) // before it takes one
 }
 
 // fakeTurn is a run of a T3 with a queue.
@@ -97,6 +99,9 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+	if method == "orchestration.dispatchCommand" && f.onDispatch != nil {
+		f.onDispatch(payload.(map[string]any))
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1223,6 +1228,159 @@ func TestAQuestionAboutModelsIsVoidOnceTheAgentChanged(t *testing.T) {
 	waitForChat(t, chat, "Which model for this thread? Now: Small [Small Large]", "This thread changed its agent meanwhile, so its model stays. Send /model again.")
 	if slices.Contains(server.kinds(), "thread.model-selection.set") {
 		t.Errorf("T3 took %q", server.kinds())
+	}
+}
+
+// levels are a model's efforts as T3 lists them for Claude Code. Its own window doesn't offer Ultrathink.
+const levels = `{"id":"effort","label":"Reasoning","type":"select","options":[{"id":"low","label":"Low"},{"id":"high","label":"High","isDefault":true},{"id":"xhigh","label":"Extra High"},{"id":"ultrathink","label":"Ultrathink"}],"promptInjectedValues":["ultrathink"]}`
+
+// chatWithEffort is connected to a thread whose model has settings, some of them chosen.
+func chatWithEffort(t *testing.T, settings, chosen string) (*fakeT3, *fakeBroker, *adapter) {
+	server, chat, adapter := connectedChat(t)
+	server.set(func() {
+		server.providers = `{"instanceId":"claude","models":[{"slug":"small","name":"Small","capabilities":{"optionDescriptors":[` + settings + `]}},{"slug":"large","name":"Large","capabilities":{"optionDescriptors":[` + settings + `]}}]}`
+	})
+	server.tell(`thread.updated {"id":"thread:1","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small","options":` + chosen + `}}`)
+	waitForThread(t, adapter, "changed", func(thread t3.Thread) bool { return thread.ModelSelection.Options != nil })
+	return server, chat, adapter
+}
+
+func TestEffort(t *testing.T) {
+	const (
+		all      = fast + "," + levels + "," + style
+		question = "Which effort for this thread? Now: "
+		buttons  = " [Low High Extra High]"
+		others   = `{"id":"fastMode","value":true},{"id":"_t3/session-mode","value":"yolo"}`
+		none     = "T3 lists no effort levels for this model."
+	)
+	now := func(level string) string {
+		return "The effort is now " + level + ". It counts at the latest from the next turn that a message starts."
+	}
+	for name, test := range map[string]struct {
+		settings, chosen string
+		text, tap        string
+		want             string // T3's new options, if it gets any
+		lines            []string
+	}{
+		"a tap, others stay":      {all, `[{"id":"effort","value":"low"},` + others + `]`, "/effort", "Extra High", `[` + others + `,{"id":"effort","value":"xhigh"}]`, []string{question + "Low" + buttons, now("Extra High")}},
+		"the default is in use":   {all, `[]`, "/effort", "Low", `[{"id":"effort","value":"low"}]`, []string{question + "High" + buttons, now("Low")}},
+		"a level that went away":  {all, `[{"id":"effort","value":"max"}]`, "/effort", "Low", `[{"id":"effort","value":"low"}]`, []string{question + "High" + buttons, now("Low")}},
+		"an id":                   {all, `[` + others + `]`, "/effort XHigh", "", `[` + others + `,{"id":"effort","value":"xhigh"}]`, []string{now("Extra High")}},
+		"a label":                 {all, `[]`, "/Effort extra high", "", `[{"id":"effort","value":"xhigh"}]`, []string{now("Extra High")}},
+		"an unknown word":         {all, `[]`, "/effort huge", "High", `[{"id":"effort","value":"high"}]`, []string{"This model has no effort of that name. " + question + "High" + buttons, now("High")}},
+		"one that T3 hides":       {all, `[]`, "/effort ultrathink", "Low", `[{"id":"effort","value":"low"}]`, []string{"This model has no effort of that name. " + question + "High" + buttons, now("Low")}},
+		"nobody taps":             {all, `[]`, "/effort", "canceled", "", []string{question + "High" + buttons}},
+		"no such setting":         {fast, `[]`, "/effort", "", "", []string{none}},
+		"no such setting, a word": {fast, `[]`, "/effort high", "", "", []string{none}},
+		"Codex": {`{"id":"reasoningEffort","type":"select","currentValue":"low","options":[{"id":"low","label":"Low"},{"id":"high","label":"High"}]}`, `[]`, "/effort", "High",
+			`[{"id":"reasoningEffort","value":"high"}]`, []string{question + "Low [Low High]", now("High")}},
+		"levels with one name": {`{"id":"effort","type":"select","options":[{"id":"high","label":"High"},{"id":"max","label":"High"},{"id":"top","label":"Max"}]}`, `[]`, "/effort", "High (max)",
+			`[{"id":"effort","value":"max"}]`, []string{question + "the default [High High (max) Max]", now("High (max)")}},
+		"an id goes before a name": {`{"id":"effort","type":"select","options":[{"id":"high","label":"High"},{"id":"max","label":"High"},{"id":"top","label":"Max"}]}`, `[]`, "/effort max", "",
+			`[{"id":"effort","value":"max"}]`, []string{now("High (max)")}},
+		"switches aren't levels": {`{"id":"thinking","type":"boolean"},{"id":"show_thoughts","type":"boolean"}`, `[]`, "/effort", "", "", []string{none}},
+		"a switch comes first":   {`{"id":"thinking","type":"boolean","currentValue":true},` + levels, `[]`, "/effort low", "", `[{"id":"effort","value":"low"}]`, []string{now("Low")}},
+		"OpenCode": {`{"id":"variant","type":"select","currentValue":"t3:default","options":[{"id":"t3:default","label":"Default"},{"id":"high","label":"High","isDefault":true}]}`, `[]`, "/effort", "High",
+			`[{"id":"variant","value":"high"}]`, []string{question + "Default [Default High]", now("High")}},
+		"Antigravity, whose default isn't known": {`{"id":"thought_level","type":"select","options":[{"id":"low","label":"Low"},{"id":"high","label":"High"}]}`, `[]`, "/effort", "High",
+			`[{"id":"thought_level","value":"high"}]`, []string{question + "the default [Low High]", now("High")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, _ := chatWithEffort(t, test.settings, test.chosen)
+			chat.set(func() { chat.tap = test.tap })
+			chat.push(message(1, test.text))
+			waitForChat(t, chat, test.lines...)
+			got := ""
+			for _, command := range server.taken() {
+				got += asJSON(command["modelSelection"])
+			}
+			want := ""
+			if test.want != "" {
+				want = `{"instanceId":"claude","model":"small","options":` + test.want + `}`
+			}
+			if got != want {
+				t.Errorf("T3 got %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestWhichSettingIsTheEffort(t *testing.T) {
+	for settings, want := range map[string]string{
+		`{"id":"reasoning","type":"select"}`:                                                         "reasoning", // Cursor
+		`{"id":"thinking","type":"select"}`:                                                          "thinking",  // Pi
+		`{"id":"thinking","type":"boolean"},{"id":"variant","type":"select"}`:                        "variant",
+		`{"id":"variant","type":"select"},{"id":"effort","type":"select"}`:                           "effort",
+		`{"id":"effort","type":"select"},{"id":"depth","type":"select","role":"reasoning"}`:          "depth",
+		`{"id":"effort_note","type":"select"},{"id":"thoughts","type":"boolean","role":"reasoning"}`: "",
+	} {
+		var known []setting
+		if err := json.Unmarshal([]byte("["+settings+"]"), &known); err != nil {
+			t.Fatal(err)
+		}
+		if got := effortOf(known).ID; got != want {
+			t.Errorf("%s: %q, want %q", settings, got, want)
+		}
+	}
+}
+
+func TestEffortThatT3DoesNotTake(t *testing.T) {
+	for want, err := range map[string]error{
+		"T3 refused the effort: Not now.":                             &t3.CallError{Reason: "Not now."},
+		"T3 can't be reached; look there whether the effort changed.": t3.ErrDown,
+	} {
+		server, chat, _ := chatWithEffort(t, levels, `[]`)
+		server.refuses(func(map[string]any) error { return err })
+		chat.push(message(1, "/effort low"))
+		waitForChat(t, chat, want)
+		chat.set(func() { chat.tap = "Low" })
+		chat.push(message(2, "/effort")) // the level in use is still the former one
+		waitForChat(t, chat, want, "Which effort for this thread? Now: High [Low High Extra High]", want)
+	}
+	server, chat, _ := connectedChat(t)
+	server.set(func() { server.providers = "not JSON" })
+	chat.push(message(1, "/effort low"))
+	waitForChat(t, chat, "T3 didn't say which levels this model has. Try again.")
+}
+
+func TestAQuestionAboutEffortIsVoidOnceTheModelChanged(t *testing.T) {
+	for name, selection := range map[string]string{"model": `"instanceId":"claude","model":"large"`, "agent": `"instanceId":"other","model":"small"`} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, adapter := chatWithEffort(t, levels, `[]`)
+			m := adapter.members[threadID]
+			chat.set(func() {
+				chat.tap = "Low"
+				chat.beforeTap = func() {
+					before := m.known().ModelSelection
+					server.tell(`thread.updated {"id":"thread:1","runtimeMode":"auto","modelSelection":{` + selection + `}}`)
+					eventually(t, "the change is known", func() bool { return asJSON(m.known().ModelSelection) != asJSON(before) })
+				}
+			})
+			chat.push(message(1, "/effort"))
+			waitForChat(t, chat, "Which effort for this thread? Now: High [Low High Extra High]", "This thread changed its model meanwhile, so its effort stays. Send /effort again.")
+			if len(server.taken()) != 0 {
+				t.Errorf("T3 took %v", server.taken())
+			}
+		})
+	}
+}
+
+// T3 replaces the model and its settings in one, so neither command may send what it read before the other was through.
+func TestEffortAndModelAtOnce(t *testing.T) {
+	server, chat, adapter := chatWithEffort(t, levels, `[]`)
+	m := adapter.members[threadID]
+	server.set(func() {
+		server.onDispatch = func(command map[string]any) {
+			if command["modelSelection"].(t3.Model).Model == "large" {
+				m.working.Go(func() { m.chooseEffort(m.ctx, m.chat(), "low") })
+				settle()
+			}
+		}
+	})
+	chat.push(message(1, "/model large"))
+	waitForChat(t, chat, "This thread now uses Large.", "This thread changed its model meanwhile, so its effort stays. Send /effort again.")
+	if got := m.known().ModelSelection.Model; got != "large" {
+		t.Errorf("the thread is left with %s", got)
 	}
 }
 

@@ -93,6 +93,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"what follows /new stays behind it", l.checkAfterNew},
 		{"full access goes before a message comes in", l.checkFullAccess},
 		{"/compact", l.checkCompact},
+		{"/effort", l.checkEffort},
 		{"/model", l.checkModels},
 		{"background work answers when it ends", l.checkBackground},
 		{"an archived thread keeps its messages", l.checkArchived},
@@ -326,6 +327,22 @@ func (l *lab) checkForceStop() error {
 func (l *lab) checkCompact() error {
 	l.bot.Says(1, "/compact")
 	return l.expect(1, "Compacted.")
+}
+
+func (l *lab) checkEffort() error {
+	before := l.view(1).thread.ModelSelection
+	l.bot.Says(1, "/effort low")
+	if err := errors.Join(l.expect(1, "The effort is now Low."), l.waitFor("T3 has the level, and the same model", func() bool {
+		now := l.view(1).thread.ModelSelection
+		return now.InstanceID == before.InstanceID && now.Model == before.Model && slices.Contains(now.Options, t3.Option{ID: "effort", Value: "low"})
+	})); err != nil {
+		return err
+	}
+	l.bot.Says(1, "/effort huge")
+	if err := l.expect(1, "This model has no effort of that name. Which effort for this thread? Now: Low"); err != nil {
+		return err
+	}
+	return errors.Join(l.bot.Taps(1, "Medium"), l.expect(1, "The effort is now Medium."))
 }
 
 func (l *lab) checkModels() error {

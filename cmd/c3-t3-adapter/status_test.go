@@ -69,6 +69,26 @@ func TestStatusOfAThread(t *testing.T) {
 	}
 }
 
+func TestStatusFindsTheEffortAsTheCommandDoes(t *testing.T) {
+	const model = `"slug":"large","name":"Large 5"`
+	for name, test := range map[string]struct{ settings, chosen, want string }{
+		"by its role":               {`{"id":"depth","type":"select","role":"reasoning"},{"id":"effort","type":"select"}`, `{"id":"effort","value":"low"},{"id":"depth","value":"deep"}`, "deep"},
+		"not a switch":              {`{"id":"thinking","type":"boolean"},{"id":"variant","type":"select"}`, `{"id":"variant","value":"high"},{"id":"thinking","value":true}`, "high"},
+		"OpenCode's own default":    {`{"id":"variant","type":"select"}`, `{"id":"variant","value":"t3:default"}`, ""},
+		"the settings aren't known": {``, `{"id":"effort","value":true},{"id":"reasoning","value":"high"}`, "high"},
+	} {
+		providers := strings.Replace(statusProviders, model, model+`,"capabilities":{"optionDescriptors":[`+test.settings+`]}`, 1)
+		var known []statusProvider
+		if err := json.Unmarshal([]byte("["+providers+"]"), &known); err != nil {
+			t.Fatal(err)
+		}
+		projection, _ := lenient[statusProjection](json.RawMessage(strings.Replace(statusProjectionText, `{"id":"effort","value":"medium"}`, test.chosen, 1)))
+		if got := statusOf(projection, known).Effort; got != test.want {
+			t.Errorf("%s: %q, want %q", name, got, test.want)
+		}
+	}
+}
+
 func TestStatusShowsTheRealContextWindow(t *testing.T) {
 	if status := statusFor(t, `"usedTokens":137000,`, `"usedTokens":137000,"autoCompactThreshold":367000,`); status.ContextSize != 400_000 {
 		t.Errorf("Claude Code compacts at 367000, so its window isn't %d", status.ContextSize)

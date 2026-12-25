@@ -90,6 +90,7 @@ type member struct {
 	hasWords  chan struct{}     // something in the outbox
 	awaySince time.Time         // messages wait and T3 isn't there
 	lastUsed  time.Time         // by its agent's tools, or for /t3
+	choosing  sync.Mutex        // the model and its settings, which T3 takes only together
 	cards
 }
 

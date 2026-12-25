@@ -233,13 +233,22 @@ func statusOf(projection statusProjection, providers []statusProvider) *ipc.Agen
 	driver := cmp.Or(agent.Driver, active.Driver)
 	status := &ipc.AgentStatus{Title: thread.Title, Agent: cmp.Or(agent.DisplayName, agentNames[driver], chosen.InstanceID), Model: chosen.Model,
 		Mode: thread.RuntimeMode, Folder: thread.WorktreePath, Version: cmp.Or(agent.InstalledVersion, agent.Version)}
+	var settings []setting
 	for _, one := range agent.Models {
 		if one.Slug == chosen.Model {
-			status.Model = cmp.Or(one.Name, one.Slug)
+			status.Model, settings = cmp.Or(one.Name, one.Slug), one.Capabilities.OptionDescriptors
 		}
 	}
-	for _, option := range chosen.Options { // each agent names it another way
-		if name := strings.ToLower(option.ID); strings.Contains(name, "effort") || strings.Contains(name, "thought") {
+	if len(settings) == 0 { // T3 didn't say: what was chosen tells the names
+		for _, option := range chosen.Options {
+			if _, isText := option.Value.(string); isText {
+				settings = append(settings, setting{ID: option.ID, Type: "select"})
+			}
+		}
+	}
+	effort := effortOf(settings).ID
+	for _, option := range chosen.Options {
+		if option.ID == effort && option.Value != t3Default {
 			status.Effort, _ = option.Value.(string)
 		}
 	}

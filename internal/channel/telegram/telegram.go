@@ -501,6 +501,7 @@ func menu(hasT3 bool) []gotgbot.BotCommand {
 		{Command: "stop", Description: "T3 thread: stop the agent's turn"},
 		{Command: "new", Description: "T3 thread: start with an empty context"},
 		{Command: "model", Description: "T3 thread: change the model or the agent"},
+		{Command: "effort", Description: "T3 thread: change how much the model thinks"},
 		{Command: "compact", Description: "T3 thread: shorten the context (Claude Code, Codex)"},
 	}, commands...)
 }

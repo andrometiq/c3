@@ -97,6 +97,18 @@ func TestAGuestsMessageWaitsBehindTheOwnersTurnAndCanBeHeld(t *testing.T) {
 	waitForQueue(t, server, words, "work interrupted", "hello running", "again queued")
 }
 
+// The broker drops a guest's commands. One that got through would be words for the agent.
+func TestAGuestSetsNothing(t *testing.T) {
+	for i, text := range []string{"/model large", "/effort low"} {
+		server, chat, _ := chatWithEffort(t, levels, `[]`)
+		chat.push(fromGuest(int64(i+1), text))
+		waitForTexts(t, server, 1)
+		if waitForChat(t, chat); slices.Contains(server.kinds(), "thread.model-selection.set") {
+			t.Errorf("%s from a guest: T3 took %q", text, server.kinds())
+		}
+	}
+}
+
 func TestAGuestLetsNothingOfTheOwnersGo(t *testing.T) {
 	server, chat, _ := connectedChat(t)
 	server.set(func() { server.hasQueue = true })

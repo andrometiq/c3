@@ -309,6 +309,9 @@ func (m *member) command(ctx context.Context, chat *chatState, send handover, in
 	case "model":
 		m.working.Go(func() { m.chooseModel(ctx, chat, rest) })
 		return nil
+	case "effort":
+		m.working.Go(func() { m.chooseEffort(ctx, chat, rest) })
+		return nil
 	}
 	return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, strings.TrimSpace("/"+word+" "+rest))
 }
@@ -373,40 +376,94 @@ type model struct {
 // setting is what somebody can choose for a model, such as its effort.
 type setting struct {
 	ID, Label, Type, Role string // Role "mode": the agent's own, which can skip approvals
-	Options               []struct{ ID, Label string }
+	Options               []choice
+	CurrentValue          any      // the default, or else the choice that says so
+	PromptInjectedValues  []string // choices that T3's own window doesn't offer
+}
+
+// t3Default is a choice of T3's own: it sends the agent none.
+const t3Default = "t3:default"
+
+type choice struct {
+	ID, Label string
+	IsDefault bool
 }
 
 func (s setting) takes(value any) bool {
 	if _, isBool := value.(bool); isBool || s.Type == "boolean" {
 		return isBool && s.Type == "boolean"
 	}
-	return len(s.Options) == 0 || slices.ContainsFunc(s.Options, func(option struct{ ID, Label string }) bool { return option.ID == value })
+	return len(s.Options) == 0 || slices.ContainsFunc(s.Options, func(option choice) bool { return option.ID == value })
 }
 
-// name is how the chat reads a choice, as T3's window does.
-func (s setting) name(chosen t3.Option) string {
-	value := fmt.Sprint(chosen.Value)
-	switch chosen.Value {
+// name is how the chat reads a value, as T3's window does.
+func (s setting) name(value any) string {
+	switch value {
+	case nil:
+		return "the default"
 	case true:
-		value = "on"
+		return "on"
 	case false:
-		value = "off"
+		return "off"
 	}
 	for _, option := range s.Options {
 		if option.ID == value {
-			value = option.Label
+			return option.Label
 		}
 	}
-	return cmp.Or(s.Label, chosen.ID) + " (was " + value + ")"
+	return fmt.Sprint(value)
+}
+
+// used is the value that counts: what was chosen, if the model still offers it, or else the default, if T3 knows it.
+func (s setting) used(chosen []t3.Option) any {
+	for _, option := range chosen {
+		if option.ID == s.ID && s.takes(option.Value) {
+			return option.Value
+		}
+	}
+	for _, option := range s.Options {
+		if s.CurrentValue == nil && option.IsDefault {
+			return option.ID
+		}
+	}
+	return s.CurrentValue
+}
+
+// effortIDs are what T3 takes for how much a model thinks, in its order (REASONING_EFFORT_OPTION_IDS).
+var effortIDs = []string{"reasoningEffort", "effort", "reasoning", "variant", "reasoning_effort", "thinking_level", "thought_level", "thinking"}
+
+// effortOf finds the setting for how much a model thinks as T3 does. A switch isn't one.
+func effortOf(settings []setting) (found setting) {
+	best := len(effortIDs)
+	for _, s := range settings {
+		rank := slices.Index(effortIDs, s.ID)
+		if s.Role == "reasoning" {
+			rank = -1
+		} else if rank < 0 {
+			continue
+		}
+		if s.Type == "select" && rank < best {
+			found, best = s, rank
+		}
+	}
+	return found
+}
+
+func settingsOf(providers []provider, of t3.Model) []setting {
+	for _, p := range providers {
+		for _, model := range p.Models {
+			if p.InstanceID == of.InstanceID && model.Slug == of.Model {
+				return model.Capabilities.OptionDescriptors
+			}
+		}
+	}
+	return nil
 }
 
 func settingOf(providers []provider, of t3.Model, id string) (found setting) {
-	for _, p := range providers {
-		for _, model := range p.Models {
-			if at := slices.IndexFunc(model.Capabilities.OptionDescriptors, func(s setting) bool { return s.ID == id }); at >= 0 && p.InstanceID == of.InstanceID && model.Slug == of.Model {
-				return model.Capabilities.OptionDescriptors[at]
-			}
-		}
+	settings := settingsOf(providers, of)
+	if at := slices.IndexFunc(settings, func(s setting) bool { return s.ID == id }); at >= 0 {
+		return settings[at]
 	}
 	return setting{}
 }
@@ -418,7 +475,8 @@ func fitting(providers []provider, from, to t3.Model, mayGo func(setting) bool) 
 		if offered := settingOf(providers, to, chosen.ID); offered.ID != "" && offered.takes(chosen.Value) && mayGo(offered) {
 			kept = append(kept, chosen)
 		} else {
-			lost = append(lost, settingOf(providers, from, chosen.ID).name(chosen))
+			had := settingOf(providers, from, chosen.ID)
+			lost = append(lost, cmp.Or(had.Label, chosen.ID)+" (was "+had.name(chosen.Value)+")")
 		}
 	}
 	return kept, lost
@@ -474,6 +532,34 @@ func (p provider) models() (names []any, slugs map[string]string) {
 	return names, slugs
 }
 
+// choose returns the name that the owner sent, whole or as its id, or else the one they tap. It is "" if nobody does.
+func (m *member) choose(ctx context.Context, chat *chatState, question string, names []any, ids map[string]string, wanted, unknown string) string {
+	named := ""
+	for name, id := range ids {
+		if strings.EqualFold(id, wanted) {
+			return name
+		}
+		if strings.EqualFold(name, wanted) {
+			named = name
+		}
+	}
+	if named != "" {
+		return named
+	}
+	if wanted != "" {
+		question = unknown + " " + question
+	}
+	answer := m.session.Ask(ctx, m.conn, map[string]any{"question": question, "options": names}, askShownWithin, askAnsweredWithin)
+	text := resultText(answer)
+	if answer.IsError {
+		m.change(func() { m.say(chat, "The buttons can't be shown: "+text) })
+	}
+	if answer.IsError || !slices.Contains(names, any(text)) {
+		return ""
+	}
+	return text
+}
+
 // chooseModel gives the thread the model that the owner named, or lets them tap one, or another agent and its model.
 func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string) {
 	providers, err := m.providers(ctx)
@@ -505,15 +591,6 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 		m.change(func() { m.say(chat, "T3 lists no models for this thread.") })
 		return
 	}
-	ask := func(question string, options []any) (string, bool) {
-		answer := m.session.Ask(ctx, m.conn, map[string]any{"question": question, "options": options}, askShownWithin, askAnsweredWithin)
-		text := resultText(answer)
-		if answer.IsError {
-			m.change(func() { m.say(chat, "The models can't be shown: "+text) })
-			return "", false
-		}
-		return text, slices.Contains(options, any(text)) // else nobody tapped
-	}
 	current := now.Model
 	for _, model := range chosen.Models {
 		if model.Slug == current {
@@ -521,34 +598,23 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 			break
 		}
 	}
-	name, question := "", "Which model for this thread? Now: "+current
-	for label, slug := range slugs {
-		if strings.EqualFold(label, wanted) || strings.EqualFold(slug, wanted) {
-			name = label
-		}
-	}
-	if name == "" {
-		if wanted != "" {
-			question = "This agent has no model of that name. " + question
-		}
-		var isTapped bool
-		if name, isTapped = ask(question, names); !isTapped {
-			return
-		}
-	}
+	name := m.choose(ctx, chat, "Which model for this thread? Now: "+current, names, slugs, wanted, "This agent has no model of that name.")
 	done := name
 	if name == otherAgent {
-		agent, isTapped := ask("Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it.", agents)
-		if !isTapped {
+		agent := m.choose(ctx, chat, "Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it.", agents, nil, "", "")
+		if agent == "" {
 			return
 		}
 		chosen = others[agent]
 		names, slugs = chosen.models()
-		if name, isTapped = ask("Which model of "+agent+"?", names); !isTapped {
-			return
-		}
+		name = m.choose(ctx, chat, "Which model of "+agent+"?", names, nil, "", "")
 		done = name + " (" + agent + ")"
 	}
+	if name == "" {
+		return
+	}
+	m.choosing.Lock()
+	defer m.choosing.Unlock()
 	last := m.known().ModelSelection
 	if last.InstanceID != now.InstanceID { // the question was open for a while
 		m.change(func() { m.say(chat, "This thread changed its agent meanwhile, so its model stays. Send /model again.") })
@@ -562,10 +628,55 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 		mayGo := func(s setting) bool { return target.InstanceID == last.InstanceID && s.Role != "mode" } // a mode can skip approvals
 		target.Options, lost = fitting(providers, last, target, mayGo)                                    // T3 replaces the whole choice
 	}
-	m.useModel(ctx, chat, target, strings.TrimSpace("This thread now uses "+done+". "+backToDefault(lost)))
+	m.useModel(ctx, chat, target, "model", strings.TrimSpace("This thread now uses "+done+". "+backToDefault(lost)))
 }
 
-func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model, done string) {
+// chooseEffort sets how much the thread's model thinks, to what the owner named or taps. Claude Code goes by it at once,
+// other agents at the latest from the next turn that a message starts.
+func (m *member) chooseEffort(ctx context.Context, chat *chatState, wanted string) {
+	providers, err := m.providers(ctx)
+	if err != nil {
+		m.change(func() { m.say(chat, "T3 didn't say which levels this model has. Try again.") })
+		return
+	}
+	now := m.known().ModelSelection
+	effort := effortOf(settingsOf(providers, now))
+	var names []any
+	ids := map[string]string{}
+	for _, level := range effort.Options {
+		if slices.Contains(effort.PromptInjectedValues, level.ID) {
+			continue
+		}
+		label := level.Label
+		if ids[label] != "" {
+			label += " (" + level.ID + ")"
+		}
+		names, ids[label] = append(names, label), level.ID
+	}
+	if len(names) == 0 {
+		m.change(func() { m.say(chat, "T3 lists no effort levels for this model.") })
+		return
+	}
+	name := m.choose(ctx, chat, "Which effort for this thread? Now: "+effort.name(effort.used(now.Options)), names, ids, wanted, "This model has no effort of that name.")
+	if name == "" {
+		return
+	}
+	m.choosing.Lock()
+	defer m.choosing.Unlock()
+	target := m.known().ModelSelection
+	if target.InstanceID != now.InstanceID || target.Model != now.Model {
+		m.change(func() {
+			m.say(chat, "This thread changed its model meanwhile, so its effort stays. Send /effort again.")
+		})
+		return
+	}
+	others := slices.DeleteFunc(slices.Clone(target.Options), func(option t3.Option) bool { return option.ID == effort.ID })
+	target.Options = append(others, t3.Option{ID: effort.ID, Value: ids[name]})
+	m.useModel(ctx, chat, target, "effort", "The effort is now "+name+". It counts at the latest from the next turn that a message starts.")
+}
+
+// useModel has T3 take a choice. what is the part of it that is new.
+func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model, what, done string) {
 	err := m.give(ctx, map[string]any{"type": "thread.model-selection.set", "commandId": "c3:cmd:" + rand.Text(), "threadId": m.id,
 		"modelSelection": target})
 	var refused *t3.CallError
@@ -574,9 +685,9 @@ func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model,
 		case errors.As(err, &refused) && target.InstanceID != m.view.thread.ModelSelection.InstanceID && isAtWork(m.runs[m.currentRun()]):
 			m.say(chat, "T3 refused: "+refused.Reason+" It changes the agent only between turns, so send /model again when this one is over, or /stop first.")
 		case refused != nil:
-			m.say(chat, "T3 refused the model: "+refused.Reason)
+			m.say(chat, "T3 refused the "+what+": "+refused.Reason)
 		case err != nil:
-			m.say(chat, "T3 can't be reached; look there whether the model changed.")
+			m.say(chat, "T3 can't be reached; look there whether the "+what+" changed.")
 		default:
 			m.view.thread.ModelSelection = target // T3's own word on it can come after the next message
 			m.say(chat, done)

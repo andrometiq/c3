@@ -66,7 +66,7 @@ broker answers directly — a bot command is never queued or routed to an
 agent. All of them are for **operators** (user ids on `allowlist.users`) only:
 any text from a [guest](USAGE.md#guests) that starts with `/`, a command C3
 doesn't know included, gets silence and doesn't reach the agent. They are registered via `setMyCommands` so they autocomplete in Telegram's `/`
-menu (menu hint only); `/t3` only while T3 support is on, and with it `/stop`, `/new`, `/model` and `/compact`, which work in
+menu (menu hint only); `/t3` only while T3 support is on, and with it `/stop`, `/new`, `/model`, `/effort` and `/compact`, which work in
 [T3 threads](USAGE.md#t3-code) and reach any other session as typed. C3
 sends Telegram the menu only when it differs, within a minute of a change, and looks once a day. Commands inside media captions are **not** intercepted
 (the attachment would be swallowed); command-in-caption is unsupported in v0.1.
