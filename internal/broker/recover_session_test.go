@@ -375,6 +375,7 @@ func TestRecoverSession_KeepsTheDateWhileAnotherHasAChat(t *testing.T) {
 	})
 	b := brokerWithChannel(t, mf, &fakeChannel{})
 	defer b.Shutdown()
+	registerTestChannel(b, &webFakeChannel{fakeChannel: &fakeChannel{}})
 	b.Routes.Claim(MakeRouteKey("telegram", -100, &topic), b.Stubs.Register("claude", os.Getpid(), "/y", nil))
 
 	stub := b.Stubs.Register("claude", 1, "/x", nil)

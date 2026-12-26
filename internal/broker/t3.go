@@ -564,6 +564,12 @@ func (b *Broker) t3Chats(target, chat RouteKey) map[string]string {
 		if held.Stub.CLI != "t3" || !held.Stub.IsAlive() || held.Key == target || isBoardRoute(held.Key) {
 			continue
 		}
+		if held.Key.Channel == "web" {
+			if chats[held.Stub.Thread] == "" { // a topic beside it says more
+				chats[held.Stub.Thread] = "the web chat"
+			}
+			continue
+		}
 		chats[held.Stub.Thread] = "another chat"
 		if !chat.HasTopic || held.Key.ChatID == chat.ChatID { // a group doesn't hear of the owner's other chats
 			chats[held.Stub.Thread] = "“" + pingTopicLabel(b, held.Key) + "”"

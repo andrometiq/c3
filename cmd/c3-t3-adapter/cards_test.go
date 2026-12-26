@@ -664,7 +664,7 @@ func TestCardsCloseWhenT3CanNoLongerBeRead(t *testing.T) {
 			server.mu.Lock()
 			defer server.mu.Unlock()
 			server.off.Store(&map[t3.Feature]string{t3.Approvals: "x"})
-		}, append(slices.Clone(closed[:2]), "T3 is now 0.2.0, and this C3 can't show what it asks. Answer it in T3.")},
+		}, []string{closed[0], "T3 is now 0.2.0, and this C3 can't show what it asks. Answer it in T3."}},
 		"no questions": {func(server *fakeT3, _ *adapter) {
 			server.mu.Lock()
 			defer server.mu.Unlock()

@@ -25,6 +25,7 @@ type note struct {
 	Channel  string   `json:"channel"`
 	Topic    string   `json:"topic,omitempty"`
 	AnswerOn string   `json:"answer_with_channel,omitempty"` // where the thread has other chats too
+	Spoken   string   `json:"spoken_replies,omitempty"`      // whether the web chat reads answers aloud
 	Lost     []string `json:"chats_that_this_thread_no_longer_has,omitempty"`
 	Button   string   `json:"button,omitempty"` // the user tapped it, and the words are C3's for that
 	Messages []origin `json:"messages,omitempty"`

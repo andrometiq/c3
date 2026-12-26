@@ -23,6 +23,7 @@ import (
 	"github.com/Andrometiq/c3/internal/capability"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
@@ -156,12 +157,21 @@ func guidance(capabilities c3types.Capabilities) string {
 		"as a `<channel>` event", "as a message", "as `<channel>` events", "as messages").Replace(capability.GuidanceFor(capabilities))
 }
 
+// webRules are for the web chat beside its channel's own sheet: on-the-go mode as other sessions have it, but for the rule
+// on where answers go.
+const webRules = "- Permissions are given in the user's Telegram chat or in T3, not here.\n" +
+	"- To ask with choices, use your own question tool: C3 brings its questions here in words, and the user's next message answers. Or write them with `reply`.\n- " + mode.WebPageRule
+
 // manual is what the agent must know of a chat to write there.
 func (m *member) manual(chat *chatState) string {
 	if chat.isBoard() {
 		return channel.BoardRules(chat.selector(), true)
 	}
-	return guidance(m.capabilities(chat))
+	text := guidance(m.capabilities(chat))
+	if !chat.isTelegram() {
+		text = strings.Replace(text, "a notice \"Spoken replies ON/OFF\" gives the state", "`spoken_replies` with a message gives the state, and while it is missing, take it as ON", 1) + webRules
+	}
+	return text
 }
 
 // sheet adds to a chat's manual what the agent can't do there itself, and without C3's tools.
@@ -310,7 +320,7 @@ func (c *conversation) landed(send handover) {
 	c.markHanded(send.Keys)
 	for _, chat := range c.Chats {
 		chat.NeedsSheet = chat.NeedsSheet || send.IsFresh // the rules go with the context
-		if !send.IsRaw && chat.isOurs(messagePrefix+send.ID) {
+		if !send.IsRaw && (send.Rules == chat.Route || send.Rules == "" && chat.isOurs(messagePrefix+send.ID)) {
 			chat.NeedsSheet, chat.Agent = false, send.Agent
 		}
 	}
@@ -367,6 +377,9 @@ func (m *member) command(ctx context.Context, chat *chatState, send handover, in
 		return nil
 	case "effort":
 		m.working.Go(func() { m.chooseEffort(ctx, chat, rest) })
+		return nil
+	case "web":
+		m.working.Go(func() { m.setWeb(ctx, chat, rest) })
 		return nil
 	}
 	return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, strings.TrimSpace("/"+word+" "+rest))
@@ -619,7 +632,7 @@ func (m *member) choose(ctx context.Context, chat *chatState, command, question 
 	m.change(func() {
 		switch {
 		case !answer.IsError:
-		case strings.Contains(text, "nothing was sent: guests"):
+		case strings.Contains(text, "nothing was sent: guests"), !chat.isTelegram():
 			var known []string // what can be sent with the command
 			for _, name := range names {
 				if ids[name.(string)] != "" {
@@ -630,7 +643,13 @@ func (m *member) choose(ctx context.Context, chat *chatState, command, question 
 			if len(known) > 0 {
 				do = "Send `/" + command + "` there with one of these names: " + strings.Join(known, ", ") + "."
 			}
-			m.say(chat, "Guests read that chat, so it gets no buttons. "+do)
+			why := "Guests read that chat, so it gets no buttons. "
+			if chat.isBoard() {
+				why = "A board shows no buttons. "
+			} else if !chat.isTelegram() {
+				why = "The web chat shows no buttons. "
+			}
+			m.say(chat, why+do)
 		default:
 			m.say(chat, "The buttons can't be shown: "+text)
 		}
@@ -774,6 +793,66 @@ func (m *member) chooseEffort(ctx context.Context, chat *chatState, wanted strin
 	m.useModel(ctx, chat, target, "effort", "The effort is now "+name+". It counts at the latest from the next turn that a message starts.")
 }
 
+// setWeb connects the web chat beside the thread's topic, or lets go of it, on the word of the topic's operators. The agent
+// has no part in that, as some have none of C3's tools.
+func (m *member) setWeb(ctx context.Context, chat *chatState, wanted string) {
+	const takeOver = "Take it over"
+	var web, folder string
+	m.locked(func() {
+		folder = m.Folder
+		for _, other := range m.Chats {
+			if other.channel() == "web" {
+				web = other.Route
+			}
+		}
+	})
+	say := func(text string) { m.change(func() { m.say(chat, text) }) }
+	switch isOff := strings.EqualFold(wanted, "off"); {
+	case !chat.isTelegram():
+		say("Send that in the thread's Telegram chat.")
+		return
+	case isOff && web == "":
+		say("This thread doesn't have the web chat.")
+		return
+	case isOff:
+		if result := m.session.Detach(ctx, m.conn, m.protocol, web, nil); result.IsError {
+			say("The web chat couldn't be let go: " + resultText(result))
+			return
+		}
+		say("The web chat is off this thread.")
+		return
+	case wanted != "" && !strings.EqualFold(wanted, takeOver):
+		say("Send `/web` to add the web chat to this thread, or `/web off` to let it go.")
+		return
+	case web != "":
+		say("This thread has the web chat already.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, attachLimit+askAnsweredWithin)
+	defer cancel()
+	request := adaptercore.ParseAttachArgs(map[string]any{"expr": "+web"}, folder)
+	attached, failed := m.session.Attach(ctx, m.conn, request, nil)
+	if pick := attached.Proposal; failed == nil && pick != nil && pick.Action == "force_steal" && pick.Holder != nil {
+		holder := "A " + pick.Holder.CLI + " session"
+		if pick.Holder.CLI == "t3" {
+			holder = "Another T3 thread"
+		}
+		if m.choose(ctx, chat, "web", holder+" in "+filepath.Base(pick.Holder.CWD)+" has the web chat. Take it over?", []any{takeOver, "Leave it"}, map[string]string{takeOver: "take"}, wanted, "") != takeOver || !m.hasStill(chat) { // the tap can take a while
+			return
+		}
+		request.Steal = true
+		attached, failed = m.session.Attach(ctx, m.conn, request, nil)
+	}
+	switch {
+	case failed != nil:
+		say("The web chat couldn't be added: " + resultText(failed))
+	case !attached.OK:
+		say("The web chat couldn't be added: " + cmp.Or(attached.Err, "the broker refused it"))
+	default:
+		say("This thread has the web chat too. What you write there is answered there, and this topic stays as it is. " + attached.Notice)
+	}
+}
+
 // useModel has T3 take a choice, and says whether it did. what is the part of it that is new.
 func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model, what, done string) bool {
 	err := m.give(ctx, map[string]any{"type": "thread.model-selection.set", "commandId": "c3:cmd:" + rand.Text(), "threadId": m.id,
@@ -809,23 +888,31 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	thread := m.known()
 	var isFresh, needsSheet, hasQuestion bool
 	var notice string
-	var place, more string // the chat as the agent knows it, and how to name it where there are others
+	var to *chatState              // who gets the answer: the agent is to know the rules of that one
+	var place, more, spoken string // the chat as the agent knows it, how to name it where there are others, and whether it is heard
 	var lost []string
 	if !m.hasStill(chat) {
 		return errElsewhere
 	}
 	m.locked(func() {
 		agent := m.view.thread.ModelSelection.InstanceID
-		if agent != "" && chat.Agent != agent { // it knows nothing of this chat, or that isn't known
-			if chat.Agent != "" {
+		if to = chat; allOf(messages, isOwn) {
+			to = answersFor(chat, m.chatAt(m.Output))
+		}
+		if agent != "" && to.Agent != agent { // it knows nothing of this chat, or that isn't known
+			if to.Agent != "" {
 				m.hasTools.Store(false)
 			}
-			chat.NeedsSheet, chat.Agent, m.isChanged = true, "", true
+			to.NeedsSheet, to.Agent, m.isChanged = true, "", true
 		}
 		send.Agent = cmp.Or(send.Agent, agent)
-		isFresh, needsSheet, hasQuestion, notice, lost = m.IsFresh || send.IsFresh, chat.NeedsSheet || m.IsFresh || send.IsFresh, m.hasQuestion(), chat.Notice, slices.Clone(m.Lost)
+		isFresh, needsSheet, hasQuestion, notice, lost = m.IsFresh || send.IsFresh, to.NeedsSheet || m.IsFresh || send.IsFresh, m.hasQuestion(), to.Notice, slices.Clone(m.Lost)
+		spoken = to.Spoken
 		if place = chat.selector(); len(m.Chats) > 1 {
 			more = place
+		}
+		if send.Rules = ""; to != chat {
+			more, send.Rules = to.selector(), to.Route
 		}
 	})
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {
@@ -857,7 +944,7 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	}
 	text := raw
 	var attachments = []t3.Attachment{}
-	about := note{Channel: place, AnswerOn: more, Lost: lost}
+	about := note{Channel: place, AnswerOn: more, Spoken: spoken, Lost: lost}
 	if chat.isTelegram() {
 		about.Topic = m.places()[chat.Route].Name
 	}
@@ -888,7 +975,7 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	var records map[string]any
 	if raw == "" {
 		if needsSheet {
-			about.Notice, about.Rules = notice, sheet(m.manual(chat), driver, m.hasTools.Load())
+			about.Notice, about.Rules = notice, sheet(m.manual(to), driver, m.hasTools.Load())
 		}
 		text, records = about.over(inOne(messages, parts))
 	} else if send.IsTap {

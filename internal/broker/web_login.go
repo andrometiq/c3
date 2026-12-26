@@ -156,7 +156,8 @@ func webLoginLinkText(stub *Stub, requestedBy, link string) string {
 
 // webAttachGuidance tells the session how the owner opens the web chat: at
 // frontOrigin when the front serves it (no link sent), else by the Telegram link.
-func webAttachGuidance(delivery webLoginDelivery, err error, tlsEnabled bool, frontOrigin string) string {
+// A T3 thread's goes to the owner too, and its adapter has the rules.
+func webAttachGuidance(delivery webLoginDelivery, err error, tlsEnabled bool, frontOrigin string, isThread bool) string {
 	prefix := ""
 	switch {
 	case frontOrigin != "":
@@ -176,6 +177,9 @@ func webAttachGuidance(delivery webLoginDelivery, err error, tlsEnabled bool, fr
 		"Use reply-tool (\"Telegram\") mode so `reply` lands on the claimed web route.",
 		"Turn on 🔊 Voice on the page to hear replies; a system notice tells you when it is on.",
 		"Permission prompts and `ask` must be answered at the laptop; use pre-approved permissions for an on-the-go drive.",
+	}
+	if isThread {
+		guidance = []string{prefix, "Turn on 🔊 Voice on the page to hear replies."}
 	}
 	if tlsEnabled {
 		guidance = append(guidance, `Phone browsers need the C3 web CA installed once — run "c3-broker web ca" to send it.`)

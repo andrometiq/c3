@@ -66,7 +66,7 @@ broker answers directly — a bot command is never queued or routed to an
 agent. All of them are for **operators** (user ids on `allowlist.users`) only:
 any text from a [guest](USAGE.md#guests) that starts with `/`, a command C3
 doesn't know included, gets silence and doesn't reach the agent. They are registered via `setMyCommands` so they autocomplete in Telegram's `/`
-menu (menu hint only); `/t3` only while T3 support is on, and with it `/stop`, `/new`, `/model`, `/effort` and `/compact`, which work in
+menu (menu hint only); `/t3` only while T3 support is on, and with it `/stop`, `/new`, `/model`, `/effort`, `/web` and `/compact`, which work in
 [T3 threads](USAGE.md#t3-code) and reach any other session as typed. C3
 sends Telegram the menu only when it differs, within a minute of a change, and looks once a day. Commands inside media captions are **not** intercepted
 (the attachment would be swallowed); command-in-caption is unsupported in v0.1.
@@ -83,6 +83,7 @@ sends Telegram the menu only when it differs, within a minute of a change, and l
 | `/watch run <command>` | After the owner's tap on a card, C3 runs one program with plain words, without a shell, every minute until it ends well and has printed something, and says that. It runs in the folder of the session that has the chat, else in the home folder. Not where guests can write, and not on Windows. |
 | `/t3` | In a topic, or in your private chat with the bot: a card to start a new T3 Code thread there, continue one, or go on there with the topic's last terminal session of Claude Code or Codex, and to switch the news of other threads on and off. The owner can also let T3 threads keep full access in the whole chat (stored in `t3.trusted_chats` in `mappings.json`). Your pick takes the chat over from the session that has it. `/t3 name <name>` (or `/t3 rename <name>`, up to 100 characters) renames the thread that the chat has. Needs `c3-broker t3 on`. See [T3 Code](USAGE.md#t3-code). |
 | `/effort [level]` | In a T3 thread: shows how much the thread's model thinks and the levels it has, or sets one at once (e.g. `/effort high`). Reaches any non-T3 session as typed. |
+| `/web [off]` | In the topic of a T3 thread: adds the web chat to the thread beside the topic, or lets it go. If another session has it, C3 asks first. Reaches any non-T3 session as typed. |
 | `/model [name]` | In a T3 thread: lists the agent's models (and other ready agents), or sets a named model at once. Reaches any non-T3 session as typed. |
 | `/stop` | In a T3 thread: stops the running turn. Reaches any non-T3 session as typed. |
 | `/new` (or `/clear`) | In a T3 thread: starts a fresh session. Reaches any non-T3 session as typed. |

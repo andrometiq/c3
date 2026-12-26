@@ -303,7 +303,9 @@ func (b *Broker) takeOverWords(chat RouteKey) string {
 		return "have its thread detach it, and tell the agent there: attach to +" + b.nonTopicRouteName(chat) + "."
 	}
 	name := "dm"
-	if chat.HasTopic {
+	if chat.Channel == "web" {
+		name = "web"
+	} else if chat.HasTopic {
 		topic, _ := b.Mappings().LookupTopicByID(chat.Channel, chat.ChatID, chat.TopicID)
 		if topic.Name == "" { // C3 has forgotten it
 			return "tell the agent there to attach to this topic by its name. It asks before it takes the chat over."

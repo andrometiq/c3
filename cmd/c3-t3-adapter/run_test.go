@@ -455,6 +455,8 @@ type fakeBroker struct {
 	accepts        []string
 	more           []ipc.RouteRef // the other chats that the thread has; what is sent there begins with the route
 	deaf           string         // the route of one that can't be reached
+	holder         *ipc.Holder    // who has the web chat, until it is taken over
+	output         string         // the route that the thread chose for all answers
 
 	inTerminals []ipc.T3Session // what terminals have open, as a thread claims its topic
 	onClaim     func()          // as a thread claims its topic
@@ -548,7 +550,7 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			answer.Recovered, answer.Routes, answer.Output = true, []ipc.RouteRef{route}, &route
 		}
 		answer.Routes = append(answer.Routes, b.more...)
-		answer.ChannelCaps = map[string]*c3types.Capabilities{"board": {Channel: "board"}}
+		answer.ChannelCaps = map[string]*c3types.Capabilities{"board": {Channel: "board"}, "web": {Channel: "web", RichText: true, Typing: true, SpokenReplies: true}}
 		if b.isSlow {
 			settle()
 		}
@@ -634,15 +636,29 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			break
 		}
 		b.refuses = false
-		if name, isBoard := strings.CutPrefix(b.attach.Expr, "+"); isBoard {
+		if name, isMore := strings.CutPrefix(b.attach.Expr, "+"); isMore {
 			more := board(12)
-			more.Name = name
-			b.more = append(b.more, more)
-			_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: more.Channel, ChatID: more.ChatID, Name: name, Routes: append([]ipc.RouteRef{route}, b.more...), Output: &route,
-				Notice: "the board's link and rules", Capabilities: &c3types.Capabilities{Channel: "board"}})
+			if more.Name = name; name == "web" {
+				more = webChat()
+			}
+			if b.holder != nil && name == "web" && !b.attach.Steal {
+				_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, NeedsConfirmation: true, Err: "held", Proposal: &ipc.Proposal{Action: "force_steal", Channel: "web", Name: "web", Holder: b.holder}})
+				break
+			}
+			isHeld := slices.ContainsFunc(b.more, func(held ipc.RouteRef) bool { return routeID(held) == routeID(more) })
+			if !isHeld {
+				b.more = append(b.more, more)
+			}
+			_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, AlreadyAttached: isHeld, Channel: more.Channel, ChatID: more.ChatID, Name: name, Routes: append([]ipc.RouteRef{route}, b.more...), Output: &route,
+				Notice: "the " + strings.Replace(more.Channel, "web", "web chat", 1) + "'s link and rules", Capabilities: &c3types.Capabilities{Channel: more.Channel}})
 			break
 		}
 		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID, Name: route.Name, Routes: []ipc.RouteRef{route}, Output: &route, Notice: b.notice})
+	case ipc.OpSetOutputRoute:
+		var chosen ipc.SetOutputRouteReq
+		_ = json.Unmarshal(raw, &chosen)
+		b.output = chosen.Target
+		_ = conn.WriteJSON(ipc.SetOutputRouteResp{Op: ipc.OpSetOutputRouteResult, OK: true, Output: &route})
 	case ipc.OpAskRegister:
 		var ask ipc.AskRegisterReq
 		_ = json.Unmarshal(raw, &ask)
@@ -705,6 +721,8 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 			b.set(func() { b.slowFile = nil; b.runTool(conn, raw) })
 		}(b.slowFile)
 		return
+	case call.Name == "upload_link" && (b.isGuests == false || call.Args["not_for_guests"] != true):
+		text = fmt.Sprint("a link for ", call.Args["channel"])
 	case call.Name == "download_attachment":
 		text = b.files[call.Args["file_id"].(string)]
 	case b.deaf != "" && call.Args["only_route"] == b.deaf:

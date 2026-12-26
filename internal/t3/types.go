@@ -171,16 +171,22 @@ func (c *Contract) decodeEvent(kind string, payload json.RawMessage) (event Even
 	if !used {
 		return Event{}, false
 	}
+	broken := func(missing string) (Event, bool) {
+		if name == "request" { // a question is one too
+			c.turnOff(Questions, missing)
+		}
+		return Event{Type: kind, Broken: c.turnOff(expected.feature, missing)}, true
+	}
 	var fields any
 	_ = json.Unmarshal(payload, &fields)
 	for _, path := range strings.Fields(expected.needs) {
 		if !hasField(fields, strings.Split(path, ".")) {
-			return Event{Type: kind, Broken: c.turnOff(expected.feature, name+": "+path)}, true
+			return broken(name + ": " + path)
 		}
 	}
 	record, err := expected.decode(payload)
 	if err != nil { // a field changed its type
-		return Event{Type: kind, Broken: c.turnOff(expected.feature, name)}, true
+		return broken(name)
 	}
 	return Event{Type: kind, Record: record}, true
 }

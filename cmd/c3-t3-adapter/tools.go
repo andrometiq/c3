@@ -57,6 +57,8 @@ type agentThread interface {
 	// Attached does what connecting the thread takes (its mode, the first block's sheet) and returns what the
 	// agent should tell the user about it. The session holds the chat already.
 	Attached(ctx context.Context, attached ipc.AttachedMsg) string
+	// SetOutput has the answers for all chats but boards go to the one at route, or each to its own again if that is empty.
+	SetOutput(route string) error
 }
 
 // talk is what a run has to do with the thread's chats.
@@ -97,7 +99,7 @@ func (t talk) find(isWanted func(talker) bool) (found []talker) {
 
 // answers returns the chat that gets the answers for another.
 func (t talk) answers(chat talker) talker {
-	if to := t.find(func(to talker) bool { return to.Route == t.Output }); len(to) == 1 && !chat.isBoard() && !t.IsBound {
+	if to := t.find(func(to talker) bool { return to.Route == t.Output }); len(to) == 1 && !t.IsBound && answersFor(chat.chatState, to[0].chatState) != chat.chatState {
 		return to[0]
 	}
 	return chat
@@ -119,13 +121,16 @@ func (t talk) place(tool, name string, isAsked bool) (to talker, refusal string)
 			fits = t.Chats[:1]
 		}
 	case tool == "ask": // only one chat has buttons
+		if t.find(func(chat talker) bool { return chat.IsAsking && chat.IsLast && t.answers(chat).channel() == "web" }) != nil {
+			return to, webAskText
+		}
 		fits = t.Chats[:1]
 	case name != "":
 		if fits = t.find(func(chat talker) bool { return chat.isNamed(name) }); len(fits) == 0 {
 			return to, fmt.Sprintf(noChatText, name, t.names())
 		}
 		isFree = isFree || fits[0].isBoard()
-	case tool != "reply" && tool != "poll" && tool != "watch": // it is about a message, whose id says nothing in another chat
+	case tool != "reply" && tool != "poll" && tool != "watch" && tool != "upload_link": // it is about a message, whose id says nothing in another chat
 		if len(askers) > 0 {
 			fits = askers
 		}
@@ -175,10 +180,12 @@ const (
 	apartText       = "Nothing was done: this T3 thread isn't connected to a chat. Write your answer here. If the user wants it connected, they name the topic and you call attach."
 	deskText        = "Nothing was sent: this message was typed in T3, so answer it here. Only if the user asked you to send this to the chat, call %s again with asked_to_send: true."
 	cutOffText      = "C3 was interrupted during this call, so it may or may not have been done. Don't do it again; write here what you wanted to say."
-	notOperatorText = "Nothing was done: only the user can connect this thread to a chat or disconnect it, by asking for it themselves in T3 or in the chat. A guest's message, a page's script, a schedule or another agent can't."
+	notOperatorText = "Nothing was done: only the user can connect this thread to a chat, disconnect it, or choose where answers go, by asking for it themselves in T3 or in the chat. A guest's message, a page's script, a schedule or another agent can't."
 	notWatchingText = "Nothing was done: only a turn that the user began, in T3 or in the chat, can make or stop a watch. A guest's message, a page's script, a schedule, another watch or another agent can't. list and read work."
 	moreTopicsText  = "\nThere are more topics than these. The user can name any of them."
-	noWebText       = "Nothing was done: the web chat doesn't work in T3 yet. A T3 thread can have one Telegram topic, and boards (+board:<name>)."
+	webAskText      = "Nothing was asked: the user wrote in the web chat, which shows no buttons. Use your own question tool, whose questions come there in words, or send the question and its choices with reply and end your turn: the next message is the answer."
+	webAddedText    = "Each answer goes to the chat that asked, so this changes nothing for the others."
+	noOutputText    = "Nothing was changed: %s can't get all answers. Only the web chat can, or a Telegram chat without guests."
 )
 
 // tools answers C3's tools for the agents in T3.
@@ -247,21 +254,23 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 			InputSchema: schema(map[string]any{"file_id": property("string", "")}, "file_id")},
 		{Name: "upload_link", Annotations: adds, Description: mcptools.UploadLinkDescription, InputSchema: schema(map[string]any{})},
 		{Name: "watch", Annotations: changes, Description: mcptools.WatchDescription, InputSchema: mcptools.WatchToolSchema()},
-		{Name: "attach", Annotations: changes, Description: "Connect this T3 thread to a Telegram topic, when the user asks for it: its messages then come here. It can have boards beside that, with expr `+board:<name>`: live pages at a link, on which the user comments part by part (a Magic Link is one). Without arguments it takes the thread's own topic again, or lists topics to choose from.",
+		{Name: "attach", Annotations: changes, Description: "Connect this T3 thread to a Telegram topic, when the user asks for it: its messages then come here. It can have the web chat beside that, with expr `+web`: a page on which the user writes or speaks and hears the answers (on-the-go mode). And boards, with `+board:<name>`: live pages at a link, on which the user comments part by part (a Magic Link is one). Without arguments it takes the thread's own topic again, or lists topics to choose from.",
 			InputSchema: schema(map[string]any{
-				"expr":     property("string", "The topic as the user named it, or `+board:<name>`."),
+				"expr":     property("string", "The topic as the user named it, or `+web` or `+board:<name>`."),
 				"name":     property("string", ""),
 				"topic_id": property("integer", ""),
 				"group":    property("string", ""),
 				"target":   property("string", `"dm" for the user's private chat with the bot.`),
 				"create":   property("boolean", "Make the topic, once the user agreed."),
-				"steal":    property("boolean", "Take the topic from the session that holds it, once the user agreed."),
+				"steal":    property("boolean", "Take the topic or the web chat from the session that holds it, once the user agreed."),
 			})},
 		{Name: "detach", Annotations: changes, Description: "Disconnect this T3 thread from its chats, or from the one that target names, when the user asks for it.",
-			InputSchema: schema(map[string]any{"target": property("string", "`telegram` or `board:<name>`; without it all of them go.")})},
+			InputSchema: schema(map[string]any{"target": property("string", "`telegram`, `web` or `board:<name>`; without it all of them go.")})},
+		{Name: "output", Annotations: changes, Description: "Have all answers go to one of this thread's chats, only when the user asks for that, as in \"send everything to the web chat\". Without it each goes to the chat that asked, and so it is again with `asker`. Boards keep theirs.",
+			InputSchema: schema(map[string]any{"target": property("string", "`web`, `telegram` or `asker`.")}, "target")},
 	}
 	for _, tool := range tools {
-		if slices.Contains([]string{"reply", "edit_message", "react", "poll", "stop_poll", "watch"}, tool.Name) {
+		if slices.Contains([]string{"reply", "edit_message", "react", "poll", "stop_poll", "watch", "upload_link"}, tool.Name) {
 			tool.InputSchema.(map[string]any)["properties"].(map[string]any)["channel"] = property("string", "Optional: the chat that this is for, `telegram`, `web` or `board:<name>`. Needed only when more than one asked, or for another one than asked.")
 		}
 		if chatTools[tool.Name] {
@@ -301,7 +310,7 @@ func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, r
 
 func run(ctx context.Context, thread agentThread, tool string, args map[string]any) *mcp.CallToolResult {
 	session, now := thread.Session(), thread.Talk()
-	if !now.IsByOperator && (tool == "attach" || tool == "detach") {
+	if !now.IsByOperator && (tool == "attach" || tool == "detach" || tool == "output") {
 		return adaptercore.ErrorResult(notOperatorText)
 	}
 	if do := args["do"]; !now.IsByOperator && tool == "watch" && do != "list" && do != "read" {
@@ -319,11 +328,14 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 	if tool == "detach" {
 		name, _ := args["target"].(string)
 		return detach(ctx, thread, name)
+	} else if tool == "output" {
+		name, _ := args["target"].(string)
+		return output(ctx, thread, name)
 	}
 	isAsked, _ := args["asked_to_send"].(bool)
 	isAsked = isAsked && !now.IsBound && now.IsTyped
 	var to talker
-	if !readTools[tool] {
+	if !readTools[tool] || tool == "upload_link" { // the files come as messages of a chat
 		name, _ := args["channel"].(string)
 		name = strings.TrimSpace(name)
 		var refusal string
@@ -331,6 +343,10 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 			return adaptercore.ErrorResult(refusal)
 		}
 		to.only(args) // if it is still there
+
+		if tool == "upload_link" && name == "" && to.Route == now.Output && !to.IsAsking { // guests there have no part in it
+			args["not_for_guests"] = true
+		}
 		if chatTools[tool] && !isAsked && to.IsShared {
 			if to.HasGuests && (name == "" || tool == "ask") { // the broker knows only of chats that are for guests
 				return adaptercore.ErrorResult(guestsText)
@@ -352,9 +368,9 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 		return now.told(result, to)
 	case "ask":
 		return session.Ask(ctx, thread.Conn(), args, askShownLimit, askTapLimit)
-	case "react", "edit_message", "poll", "stop_poll", "watch":
+	case "react", "edit_message", "poll", "stop_poll", "watch", "upload_link":
 		return now.told(session.CallTool(ctx, thread.Conn(), tool, args), to)
-	case "download_attachment", "upload_link":
+	case "download_attachment":
 		return session.CallTool(ctx, thread.Conn(), tool, args)
 	case "retranscribe":
 		fileID, _ := args["file_id"].(string)
@@ -390,14 +406,34 @@ func detach(ctx context.Context, thread agentThread, name string) *mcp.CallToolR
 	return adaptercore.TextResult("detached successfully")
 }
 
+// output has the answers for all chats go to the one with a name, or each to its own again.
+func output(ctx context.Context, thread agentThread, name string) *mcp.CallToolResult {
+	if strings.EqualFold(strings.TrimSpace(name), "asker") {
+		if err := thread.SetOutput(""); err != nil {
+			return adaptercore.ErrorResult(err.Error())
+		}
+		return adaptercore.TextResult("Each answer goes to the chat that asked, this one too. Leave out `channel`: the `answer_with_channel` you were given before this no longer counts.")
+	}
+	now := thread.Talk()
+	chats := now.find(func(chat talker) bool { return chat.isNamed(name) })
+	switch {
+	case len(chats) != 1:
+		return adaptercore.ErrorResult(fmt.Sprintf(noChatText, name, now.names()))
+	case chats[0].isBoard() || chats[0].mayHaveGuests():
+		return adaptercore.ErrorResult(fmt.Sprintf(noOutputText, chats[0].selector()))
+	}
+	// The broker's own is what /status shows.
+	if result := thread.Session().SetOutput(context.WithoutCancel(ctx), thread.Conn(), chats[0].Route); result.IsError {
+		return result
+	}
+	if err := thread.SetOutput(chats[0].Route); err != nil {
+		return adaptercore.ErrorResult(err.Error())
+	}
+	return adaptercore.TextResult("All answers go to " + chats[0].selector() + " from now on, this one too, but for those on boards. Leave out `channel` and `reply_to`: the `answer_with_channel` you were given before this no longer counts.")
+}
+
 func attach(ctx context.Context, thread agentThread, args map[string]any) *mcp.CallToolResult {
 	request := adaptercore.ParseAttachArgs(args, thread.Folder())
-	for _, topic := range []string{request.Expr, request.Target, request.Name} {
-		topic = strings.ToLower(strings.TrimSpace(topic))
-		if strings.TrimSpace(strings.TrimPrefix(topic, "+")) == "web" {
-			return adaptercore.ErrorResult(noWebText)
-		}
-	}
 	session := thread.Session()
 	// The broker attaches the thread whether the agent waits or not, and Attached has to follow.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attachLimit)
@@ -415,6 +451,10 @@ func attach(ctx context.Context, thread agentThread, args map[string]any) *mcp.C
 	}
 	if attached.OK {
 		note = thread.Attached(ctx, attached)
+	}
+	if attached.OK && attached.Channel == "web" {
+		attached.Routes = nil // or it says that replies go to the web chat now
+		note = strings.TrimSpace(webAddedText + "\n" + note)
 	}
 	told := attached.Channel // reply's description has the sheet
 	if attached.Capabilities != nil {

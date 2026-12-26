@@ -88,15 +88,18 @@ type chatState struct {
 	StoppedAt int64             // the /stop that went ahead of waiting messages; they wait for one that came after it
 	Told      map[string]string // what a line was last sent about, by subject
 
+	Spoken string `json:",omitempty"` // ON or OFF, once the web chat has said whether replies are read aloud there
+
 	NeedsSheet bool   // the next note carries the rules for this chat
 	Agent      string // who has the rules, as T3 names its set-ups of agents
 
 	isLeaving bool // the broker says that it went, and not yet which chats are left; nothing goes in from it
 	posted    []card
-	isRefused map[string]bool // the questions that the broker couldn't post
-	unsent    map[string]int  // how often a card couldn't be sent
-	heldSince time.Time       // T3 holds a message from here back
-	pause     time.Duration   // of its outbox, after a message that couldn't be sent
+	tapped    map[string]string // allow, deny, accepted, sent or chat, by card: a yes counts for what that card showed
+	isRefused map[string]bool   // the questions that the broker couldn't post
+	unsent    map[string]int    // how often a card couldn't be sent
+	heldSince time.Time         // T3 holds a message from here back
+	pause     time.Duration     // of its outbox, after a message that couldn't be sent
 	restsTill time.Time
 }
 
@@ -153,7 +156,7 @@ func (chat *chatState) makeMaps() {
 	if chat.Told == nil {
 		chat.Told = map[string]string{}
 	}
-	chat.isRefused, chat.unsent = map[string]bool{}, map[string]int{}
+	chat.isRefused, chat.unsent, chat.tapped = map[string]bool{}, map[string]int{}, map[string]string{}
 }
 
 func (chat *chatState) channel() string {
@@ -243,6 +246,7 @@ type handover struct {
 	IsFresh bool `json:",omitempty"` // it starts with an empty context
 
 	Agent string // whom it was written for: only that one has the rules then
+	Rules string `json:",omitempty"` // the route of the chat whose rules those are, if not of its own
 	Try   int64  // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
 }
 
@@ -263,6 +267,9 @@ type outgoing struct {
 	About     string `json:",omitempty"` // its subject in Told
 	ReplyTo   int64  `json:",omitempty"` // the message on a board that it answers
 	Doubts    int    // for the line that says so: how often this may have been sent itself
+
+	Run string   `json:",omitempty"` // of an answer that comes here for other chats,
+	For []string `json:",omitempty"` // and their routes: they get it themselves if guests turn out to read this one
 }
 
 // store keeps the state of every connected thread in one file. Its lock guards the states themselves too.

@@ -65,9 +65,12 @@ const ModeProtocol = "OUTPUT MODE PROTOCOL (you track the mode):\n" +
 // normal/detailed mode.
 const CrispProtocol = "CRISP MODE PROTOCOL: Crisp mode (DEFAULT when attached) means short, direct replies: no walls of text or unasked background, one topic at a time, what needs the user first. \"normal mode\" / \"detailed mode\" turns it off, \"crisp mode\" on."
 
+// WebPageRule is about files for the web chat, for every host.
+const WebPageRule = "An HTML file sent to web opens in a sandboxed viewer: self-contained, never put secrets in it."
+
 // OnTheGoProtocol defines the web-chat trigger phrases as explicit output-mode
 // requests while retaining the Telegram topic as a held input route.
-const OnTheGoProtocol = "ON-THE-GO MODE (phone, web chat): only when the user says \"start on-the-go mode\" / \"switch to the web chat\", call attach with expr \"+web\": it KEEPS the Telegram topic for input and makes web the output (Drive mode). On \"end on-the-go mode\" / \"back to Telegram\", call detach with target \"web\"; there is nothing to re-attach. After a \"Spoken replies ON\" notice, write speakable prose. Prompts and `ask` are answered at the laptop. An HTML file sent to web opens in a sandboxed viewer: self-contained, never put secrets in it."
+const OnTheGoProtocol = "ON-THE-GO MODE (phone, web chat): only when the user says \"start on-the-go mode\" / \"switch to the web chat\", call attach with expr \"+web\": it KEEPS the Telegram topic for input and makes web the output (Drive mode). On \"end on-the-go mode\" / \"back to Telegram\", call detach with target \"web\"; there is nothing to re-attach. After a \"Spoken replies ON\" notice, write speakable prose. Prompts and `ask` are answered at the laptop. " + WebPageRule
 
 // MultipartProtocol is the voice-dictation convention: the user announces
 // "start multi-part reply", fires a series of short voice bursts that each

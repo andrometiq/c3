@@ -744,6 +744,8 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 	switch _, isSelected := req.Args["channel"]; {
 	case req.Name == ipc.ToolFullAccess:
 		res.Result = mcpText(b.fullAccess(route))
+	case req.Name == "upload_link" && forwardedArgs["not_for_guests"] == true && b.isGuestChat(route):
+		res.Err = errNotForGuests
 	case req.Name == "upload_link":
 		res.Result, res.Err = b.createUploadLink(route, forwardedArgs)
 	case req.Name == "watch":
@@ -1080,13 +1082,21 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 	if len(req.Input) == 0 {
 		req.Preview = lead + req.Preview
 	}
-	for _, candidate := range routes {
-		if candidate == held || isBoardRoute(candidate) {
-			continue
+	notice := req
+	tellOthers := func() { // once: a request that waits is made again until its card is there
+		for _, candidate := range routes {
+			if candidate == held || isBoardRoute(candidate) {
+				continue
+			}
+			candidateChannel, err := b.Channel(candidate.Channel)
+			if err == nil && !candidateChannel.Capabilities().InlineKeyboards {
+				b.sendPermissionNotice(candidate, notice)
+			}
 		}
-		candidateChannel, err := b.Channel(candidate.Channel)
-		if err == nil && !candidateChannel.Capabilities().InlineKeyboards {
-			b.sendPermissionNotice(candidate, req)
+	}
+	unsent := func() {
+		if answerPermRequest(conn, req, ipc.PermissionUnsent); !req.Waits {
+			tellOthers()
 		}
 	}
 
@@ -1109,7 +1119,7 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 		var err error
 		if file, err = writePermInput(&req, lead, tail); err != nil {
 			log.Printf("perm DROP id=%s: %v", req.RequestID, err)
-			answerPermRequest(conn, req, ipc.PermissionUnsent)
+			unsent()
 			return
 		}
 	}
@@ -1123,9 +1133,7 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 	// the owner later stamps whoever holds the route by then, which a force_steal
 	// in that window makes a DIFFERENT session (see pendingPerm.owner).
 	p := &pendingPerm{requestID: req.RequestID, route: *route, held: held, toolName: req.ToolName, preview: req.Preview, owner: stub, waiting: waiting{waits: req.Waits}}
-	if p.waits {
-		b.closeOrphanedPerms(p)
-	}
+	isAgain := p.waits && b.closeOrphanedPerms(p)
 	if !b.registerPerm(p) {
 		if b.prompts.draining.Load() {
 			b.refuseRestartPermission(stub, req.RequestID)
@@ -1135,6 +1143,7 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 			log.Printf("perm DROP id=%s: request id collision", req.RequestID)
 		} else {
 			log.Printf("perm DROP id=%s: %s already has %d approvals waiting, no card was sent", req.RequestID, stub.identity(), maxWaitingPerSession)
+			tellOthers()
 		}
 		return
 	}
@@ -1172,8 +1181,11 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 		// Send failed — drop the pending so a never-shown keyboard can't be resolved.
 		b.Perms.deletePending(p)
 		log.Printf("perm DROP id=%s: send failed: %v", req.RequestID, err)
-		answerPermRequest(conn, req, ipc.PermissionUnsent)
+		unsent()
 		return
+	}
+	if !isAgain {
+		tellOthers()
 	}
 	if p.cancelled.Load() {
 		b.renderRestartNotice(restartNotice{kind: "permission", id: p.requestID, route: p.route, messageID: msgID, text: p.closed})

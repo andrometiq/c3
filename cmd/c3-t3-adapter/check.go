@@ -86,6 +86,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"a question with buttons", l.checkAsk},
 		{"cards for what T3 asks", l.checkCards},
 		{"a board beside the topic", l.checkBoards},
+		{"the web chat beside the topic", l.checkWeb},
 		{"/t3 makes a thread in another folder", l.checkNewThread},
 		{"Codex proves its thread", l.checkCodex},
 		{"a file goes along", l.checkFile},

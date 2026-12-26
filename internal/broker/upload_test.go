@@ -643,6 +643,14 @@ func TestUploadLinkRoutes(t *testing.T) {
 	if answer := toolCallForTest(t, b, stub, "1", "upload_link", map[string]any{"chat_id": 5}); answer.Error == nil {
 		t.Fatal("a raw destination was accepted")
 	}
+	notForGuests := map[string]any{"not_for_guests": true}
+	if answer := toolCallForTest(t, b, stub, "1", "upload_link", notForGuests); answer.Error != nil {
+		t.Fatalf("without guests: %+v", answer.Error)
+	}
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(uploadTopic.ChatID) })
+	if answer := toolCallForTest(t, b, stub, "1", "upload_link", notForGuests); answer.Error == nil || answer.Error.Message != errNotForGuests.Error() {
+		t.Fatalf("with guests: %+v", answer)
+	}
 	stub.SetOutputRoute(board)
 	if answer := toolCallForTest(t, b, stub, "1", "upload_link", nil); answer.Error == nil || !strings.Contains(answer.Error.Message, "a board has no upload link") {
 		t.Fatalf("on a board: %+v", answer)

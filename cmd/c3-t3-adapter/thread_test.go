@@ -160,7 +160,8 @@ func TestAnswerOfAChatTurnGoesToTheChat(t *testing.T) {
 		"on after a usage limit":                    {events: usageLimit(append(recorded(t, "restarted"), restartEnds...)), want: []string{"SLEEP-DONE"}},
 		"a question answered in chat after a restart": {
 			events: typed(recorded(t, "answered late")), answers: []string{"request:1"}, want: []string{"Blue"}},
-		"the question answered in T3": {events: recorded(t, "answered late")},
+		"the question answered in T3":               {events: recorded(t, "answered late"), want: []string{"Blue"}}, // as without the restart
+		"the question of a T3 turn, answered there": {events: typed(recorded(t, "answered late"))},
 		"a question of a T3 turn answered in chat": {
 			events:  made(runIs("run:1", 1, "running", "typed:1"), `turn-item.updated {"id":"item:1","type":"user_input_request","runId":"run:1","status":"waiting","requestId":"request:1"}`, says("run:1", "Blue it is"), runIs("run:1", 1, "completed", "typed:1")),
 			answers: []string{"request:1"}, want: []string{"Blue it is"}},
@@ -473,6 +474,42 @@ func TestOnlyARunThatAPersonStartedIsPersonal(t *testing.T) {
 	}
 	if got := c.currentRun(); got != "run:9" {
 		t.Errorf("the run at work is %s", got)
+	}
+}
+
+// T3 begins a run with the answer to a question that was open as it restarted. The run is as the one that asked.
+func TestARunThatALateAnswerBeganIsTheAskersOwn(t *testing.T) {
+	c := connected()
+	mark := chatMark(c.chat().Route)
+	for name, test := range map[string]struct {
+		message, more       string
+		sent                string // "Send now" in T3 puts a waiting message into the run
+		isPersonal, isBound bool
+	}{
+		"the owner's":                         {messagePrefix + "1" + mark, "", "", true, false},
+		"a guest's":                           {messagePrefix + guestMark + "1" + mark, "", "", false, true},
+		"a page's":                            {messagePrefix + pageMark + "1" + mark, "", "", false, true},
+		"a schedule's":                        {"message:1", `,"scheduledTaskId":"task:1"`, "", false, false},
+		"one forgotten":                       {"", "", "", false, false},
+		"the owner's, with a guest's message": {messagePrefix + "1" + mark, "", messagePrefix + guestMark + "2" + mark, false, true},
+		"the owner's, with a page's message":  {messagePrefix + "1" + mark, "", messagePrefix + pageMark + "2" + mark, false, true},
+		"the owner's, with one more":          {messagePrefix + "1" + mark, "", messagePrefix + "2" + mark, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := connected()
+			if test.message != "" {
+				play(t, c, made(runIs("run:1", 1, "running", test.message), `message.updated {"id":"`+test.message+`","runId":"run:1","createdBy":"user"`+test.more+`}`,
+					`turn-item.updated {"id":"item:1","type":"user_input_request","runId":"run:1","status":"waiting","requestId":"request:1"}`))
+			}
+			play(t, c, made(runIs("run:2", 2, "running", answerPrefix+"request:1"), `message.updated {"id":"async-answer:request:1","runId":"run:2","createdBy":"user"}`))
+			if test.sent != "" {
+				play(t, c, made(`message.updated {"id":"`+test.sent+`","runId":"run:2","createdBy":"user"}`))
+			}
+			chat, isBound := c.boundTo("run:2")
+			if c.isPersonal("run:2") != test.isPersonal || isBound != test.isBound || isBound && chat != c.chat() {
+				t.Errorf("personal: %v, bound: %v to %v", c.isPersonal("run:2"), isBound, chat)
+			}
+		})
 	}
 }
 

@@ -29,7 +29,7 @@ func (m *member) offers(chat *chatState, now time.Time) (offers []card) {
 		return nil
 	}
 	offer := func(id, run, button, line, more string, isOpen bool) {
-		if isTapped := m.tapped[id] != ""; !chat.isClosed(id) && (isOpen || isTapped) {
+		if isTapped := chat.tapped[id] != ""; !chat.isClosed(id) && (isOpen || isTapped) {
 			offers = append(offers, card{id: id, item: t3.TurnItem{ID: id, RunID: run}, text: line + more, line: line, button: button, isDone: isTapped})
 		}
 	}

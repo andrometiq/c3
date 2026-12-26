@@ -666,7 +666,7 @@ func (b *Broker) attachWeb(conn *ipc.Conn, stub *Stub, steal, replay, add bool) 
 		if frontOrigin == "" { // behind the front the owner is already signed in
 			delivery, linkErr = b.sendWebLoginLink(stub, "attach web", true, true)
 		}
-		notice = webAttachGuidance(delivery, linkErr, b.webTLSEnabled(), frontOrigin)
+		notice = webAttachGuidance(delivery, linkErr, b.webTLSEnabled(), frontOrigin, stub.Thread != "")
 	}
 	_ = conn.WriteJSON(b.withRouteSet(stub, b.withBacklog(key, ipc.AttachedMsg{
 		Op: ipc.OpAttached, OK: true, Status: ipc.AttachStatusOK,
@@ -1150,7 +1150,7 @@ func (b *Broker) claimRoute(stub *Stub, key RouteKey, label string, steal, repla
 	oldOutput := stub.OutputRoute()
 	if !add {
 		for _, held := range stub.Routes() {
-			if held == key || isBoardRoute(held) {
+			if held == key || staysBeside(stub, held, key) {
 				continue
 			}
 			b.Routes.Release(held, stub.ConnID)
@@ -1588,12 +1588,18 @@ func isAlreadyHoldingUnchanged(stub *Stub, key RouteKey, add bool) bool {
 	}
 	if !add {
 		for _, held := range stub.Routes() {
-			if held != key && !isBoardRoute(held) {
+			if held != key && !staysBeside(stub, held, key) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// staysBeside says whether a session that switches to key keeps a route that it holds: a board always, and a T3 thread
+// also what isn't of key's kind, as its answers go to who asked and the web chat takes nothing from the topic.
+func staysBeside(stub *Stub, held, key RouteKey) bool {
+	return isBoardRoute(held) || stub.Thread != "" && held.Channel != key.Channel
 }
 
 // recoverSession attempts to re-claim the route set the stub's STABLE session
@@ -1773,6 +1779,10 @@ func (b *Broker) claimRecordedRouteWithReason(stub *Stub, sid string, key RouteK
 	if label == "" {
 		label = b.routeLabel(key)
 	}
+	if b.isOff(key.Channel) {
+		log.Printf("recover: SKIPPED session=%s route=%q (its channel is off)", sid, name)
+		return false, formatRecoverSkipSentence(label, "its channel is off")
+	}
 	if isBoardRoute(key) {
 		b.boardOwnership.Lock()
 		defer b.boardOwnership.Unlock()
@@ -1792,6 +1802,13 @@ func (b *Broker) claimRecordedRouteWithReason(stub *Stub, sid string, key RouteK
 	stub.AddRoute(key)
 	stub.MarkRouteConfirmed(key)
 	return true, ""
+}
+
+// isOff says whether a channel isn't running while another is. All start before the first session connects, so one that
+// is missing then doesn't come before the next start. With none at all, C3 is broken, and a session keeps what it had.
+func (b *Broker) isOff(name string) bool {
+	_, err := b.Channel(name)
+	return err != nil && len(b.Channels()) > 0
 }
 
 // reclaimRecordedBoards recovers the recorded boards a replay left out (see
@@ -1832,9 +1849,9 @@ func (b *Broker) recordCurrentRoutesForStable(stub *Stub) {
 }
 
 // recordCurrentRoutesKeepingBoards is recordCurrentRoutesForStable for a stub
-// whose set lacks some of the boards in sa, its own record: those
-// boards stay in the record, and so does the recorded output when it is one of
-// them, so a later resume still restores them.
+// whose set lacks some of the boards in sa, its own record, or a chat whose
+// channel is off: those stay in the record, and so does the recorded output
+// when it is one of them, so a later resume still restores them.
 func (b *Broker) recordCurrentRoutesKeepingBoards(stub *Stub, sa mappings.SessionAttachment) {
 	sid := stub.StableSessionIDValue()
 	if sid == "" {
@@ -1846,12 +1863,12 @@ func (b *Broker) recordCurrentRoutesKeepingBoards(stub *Stub, sa mappings.Sessio
 	}
 	kept := make(map[RouteKey]bool)
 	for _, ref := range routeRefsFromSessionAttachment(sa) {
-		if key := routeKeyFromRef(ref); isBoardRoute(key) && !stub.HasRoute(key) && !kept[key] {
+		if key := routeKeyFromRef(ref); (isBoardRoute(key) || b.isOff(key.Channel)) && !stub.HasRoute(key) && !kept[key] {
 			kept[key] = true
 			attachment.Routes = append(attachment.Routes, ref)
 		}
 	}
-	if output := routeKeyFromSessionAttachment(sa); sa.Output != nil && isBoardRoute(output) && !stub.HasRoute(output) {
+	if output := routeKeyFromSessionAttachment(sa); sa.Output != nil && (isBoardRoute(output) || b.isOff(output.Channel)) && !stub.HasRoute(output) {
 		ref := *sa.Output
 		attachment.Output = &ref
 		attachment.Channel, attachment.ChatID, attachment.TopicID = ref.Channel, ref.ChatID, ref.TopicID
@@ -1864,7 +1881,7 @@ func (b *Broker) recordCurrentRoutesKeepingBoards(stub *Stub, sa mappings.Sessio
 }
 
 // recordWhileBoardsAreOff is the stub's own record while the web channel, and
-// so every board, is off: boards that it names and the stub doesn't hold are
+// so every board, is off: what it names of them and the stub doesn't hold is
 // out of reach, not given up.
 func (b *Broker) recordWhileBoardsAreOff(stub *Stub) (mappings.SessionAttachment, bool) {
 	if _, err := b.boardKeeper(); err == nil {

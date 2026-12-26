@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -73,7 +74,9 @@ func TestRecoverNamesTheWholeSetEachTime(t *testing.T) {
 		t.Fatalf("a thread without a chat: %+v", got)
 	}
 	for _, expr := range []string{"c3", "+web", "+board:plan"} {
-		mustAttach(t, peer, ipc.AttachReq{Expr: expr})
+		if attached := mustAttach(t, peer, ipc.AttachReq{Expr: expr}); expr == "+web" && (!strings.Contains(attached.Notice, "Voice on the page") || strings.Contains(attached.Notice, "reply-tool") || strings.Contains(attached.Notice, "laptop")) {
+			t.Errorf("the owner of a thread reads %q", attached.Notice) // its adapter has the rules for the agent
+		}
 	}
 	for range 2 {
 		got := recoverThread(t, peer, "one")
@@ -364,5 +367,103 @@ func TestANoticeOnABoardStaysOutOfItsLog(t *testing.T) {
 	sent := telegram.sendRepliesSnapshot()
 	if last := sent[len(sent)-1]; last.Text != "It failed." || last.Notice != "" {
 		t.Fatalf("the topic got %+v", last)
+	}
+}
+
+// A web chat that is turned off takes neither the messages nor the answers of a session that had it, and is there again
+// once it is on.
+func TestAWebChatThatIsOffIsNotRecovered(t *testing.T) {
+	b, _, _, _ := newBoardBroker(t)
+	peer := connectThreadIn(t, b, "one", "/work")
+	for _, expr := range []string{"c3", "+web"} {
+		mustAttach(t, peer, ipc.AttachReq{Expr: expr})
+	}
+	web, _ := b.Channel("web")
+	b = restartBoardBroker(t, b, true)
+	peer = connectThreadIn(t, b, "one", "/work")
+	for i := range 3 {
+		if got := recoverThread(t, peer, "one"); got.Recovered != (i == 0) || routeNames(got.Routes) != "c3" || got.Output == nil || got.Output.Name != "c3" {
+			t.Fatalf("with the web chat off the thread has %q, output %+v", routeNames(got.Routes), got.Output)
+		}
+	}
+	b = restartBoardBroker(t, b, false)
+	registerTestChannel(b, web)
+	if got := recoverThread(t, connectThreadIn(t, b, "one", "/work"), "one"); routeNames(got.Routes) != "c3 web" {
+		t.Fatalf("with the web chat on again the thread has %q", routeNames(got.Routes))
+	}
+
+	raw, _ := json.Marshal(b.Mappings())
+	mf := &mappings.MappingsFile{}
+	if err := json.Unmarshal(raw, mf); err != nil {
+		t.Fatal(err)
+	}
+	none := newTestBroker(t, mf) // its Telegram didn't start, say for a mistake in the file
+	t.Cleanup(none.Shutdown)
+	if got := recoverThread(t, connectThreadIn(t, none, "one", "/work"), "one"); routeNames(got.Routes) != "c3 web" {
+		t.Fatalf("without any channel the thread keeps %q", routeNames(got.Routes))
+	}
+}
+
+func TestAThreadSwitchesOnlyWhatIsOfOneKind(t *testing.T) {
+	b, _, _, _ := newBoardBroker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		telegram := mf.Channels["telegram"]
+		other := telegram.Topics[0]
+		other.Name, other.TopicID = "other", other.TopicID+50
+		telegram.Topics = append(telegram.Topics, other)
+		mf.Channels["telegram"] = telegram
+	})
+	peer := connectThreadIn(t, b, "one", "/work")
+	for _, step := range []struct {
+		expr, want string
+		isAlready  bool
+	}{{"c3", "c3", false}, {"web", "c3 web", false}, {"web", "c3 web", true}, {"other", "other web", false}} {
+		if got := mustAttach(t, peer, ipc.AttachReq{Expr: step.expr}); routeNames(got.Routes) != step.want || got.AlreadyAttached != step.isAlready {
+			t.Errorf("after %q the thread has %q, already: %v", step.expr, routeNames(got.Routes), got.AlreadyAttached)
+		}
+	}
+	mustAttach(t, peer, ipc.AttachReq{Expr: "c3"})
+	if err := peer.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease}); err != nil {
+		t.Fatal(err)
+	}
+	recoverThread(t, peer, "one")
+	stub := b.Stubs.Register("claude", 99, "/work", struct{}{})
+	for _, key := range []RouteKey{c3TopicKey, MakeRouteKey("web", 42, nil)} {
+		if !b.tryClaim(nil, stub, key, "x", true, false, false) {
+			t.Fatal("not claimed")
+		}
+	}
+	if got := stub.Routes(); len(got) != 1 {
+		t.Errorf("a terminal that switches has %v", got)
+	}
+}
+
+// The adapter for T3 asks again until a card is there.
+func TestTheWebChatHearsOnceOfARequestThatIsMadeAgain(t *testing.T) {
+	b, telegram, webChannel := brokerWithWeb(t, nil)
+	defer b.Shutdown()
+	telegram.caps = &c3types.Capabilities{Channel: "telegram", InlineKeyboards: true}
+	web := MakeRouteKey("web", 42, nil)
+	stub := b.Stubs.Register("t3", 1, "/work", nil)
+	for _, key := range []RouteKey{c3TopicKey, web} {
+		if _, ok := b.Routes.Claim(key, stub); !ok {
+			t.Fatal("not claimed")
+		}
+		bindOutputRouteForTest(stub, &key)
+	}
+	ask := func(waits bool, id string) int {
+		b.handlePermissionRequest(nil, stub, mustMarshalJSON(t, ipc.PermissionReq{Op: ipc.OpPermissionRequest, RequestID: id, ToolName: "Bash", Preview: "make", Waits: waits}))
+		return len(webChannel.sendRepliesSnapshot())
+	}
+	telegram.sendReplyErr = errors.New("no network")
+	if first, second := ask(true, "abcde"), ask(true, "abcde"); first != 0 || second != 0 {
+		t.Errorf("before the card is there the web chat has %d and %d lines", first, second)
+	}
+	if got := ask(false, "fghij"); got != 1 { // it isn't made again
+		t.Errorf("without a card the web chat has %d lines", got)
+	}
+	telegram.sendReplyErr, telegram.replyReturnID = nil, 7
+	if first, second := ask(true, "abcde"), ask(true, "abcde"); first != 2 || second != 2 {
+		t.Errorf("with the card the web chat has %d lines, and %d after another request", first, second)
 	}
 }

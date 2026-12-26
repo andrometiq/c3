@@ -260,6 +260,12 @@ func (chat *chatState) isForeign(message t3.Message) bool {
 
 // parents are the runs that a run goes on with. One that a person started has none.
 func (c *conversation) parents(run t3.Run) []string {
+	if request, isLate := strings.CutPrefix(run.UserMessageID, answerPrefix); isLate {
+		if asked := c.askedIn(request); asked != "" {
+			return []string{asked}
+		}
+		return nil
+	}
 	message := c.messages[run.UserMessageID]
 	if parent := cmp.Or(continued(run), message.DelegatedCompletion.ParentRunID, message.Notification.SourceRunID); parent != "" {
 		return []string{parent}
@@ -272,6 +278,16 @@ func (c *conversation) parents(run t3.Run) []string {
 
 func continued(run t3.Run) string {
 	return cmp.Or(run.RestartContinuationOfRunID, run.UsageLimitContinuationOfRunID)
+}
+
+// askedIn is the run that asked a question, or "" if C3 doesn't know that.
+func (c *conversation) askedIn(request string) string {
+	for _, item := range c.items {
+		if item.Type == "user_input_request" && item.RequestID == request {
+			return item.RunID
+		}
+	}
+	return ""
 }
 
 // wasAnsweredInChat says whether the chat answered a question of a run.
@@ -288,8 +304,13 @@ func (c *conversation) wasAnsweredInChat(chat *chatState, run string) bool {
 }
 
 // isPersonal says whether an operator started a run, in the chat or in T3, and not an agent, a schedule or T3.
-// One that a guest's or a page's words went into is theirs: they may be behind anything the agent does in it.
+// One that a guest's or a page's words went into is theirs: they may be behind anything the agent does in it. One that an
+// answer began after a restart is whose the question was.
 func (c *conversation) isPersonal(run string) bool {
+	if request, isLate := strings.CutPrefix(c.runs[run].UserMessageID, answerPrefix); isLate {
+		asked := c.askedIn(request)
+		return !c.hasOther[run] && c.runs[asked].Ordinal < c.runs[run].Ordinal && c.isPersonal(asked)
+	}
 	message, isKnown := c.messages[c.runs[run].UserMessageID]
 	return isKnown && message.CreatedBy == "user" && message.ScheduledTaskID == "" && !c.hasOther[run]
 }
@@ -480,6 +501,8 @@ func (c *conversation) tellEnd(chat *chatState, run t3.Run, answered map[*chatSt
 			if to := c.target(chat, run.ID); !answered[to] {
 				answered[to] = true
 				c.answer(chat, to, run.ID, answer)
+			} else {
+				c.asksToo(chat, to, run.ID)
 			}
 		} else if !chat.isBoard() && (c.hasChat(chat, run.ID) || continued(run) != "") && !c.hasSpoken(chat, run.ID) && !slices.Contains(c.taskRuns(), run.ID) && !c.hasPlan(run.ID) {
 			c.say(chat, "Done, without an answer.")
@@ -649,6 +672,8 @@ func (c *conversation) follow(chat *chatState, item t3.TurnItem, now time.Time) 
 		if remember(&chat.Said, item.ID); to == chat || !slices.Contains(to.Said, item.ID) {
 			remember(&to.Said, item.ID)
 			c.answer(chat, to, item.RunID, input.Message)
+		} else {
+			c.asksToo(chat, to, item.RunID)
 		}
 	case item.Type == "compaction" && c.isCompact(chat, item.RunID):
 		remember(&chat.Said, item.ID)
@@ -784,22 +809,53 @@ var (
 
 const stayedText = "The answer to this stayed at the computer."
 
-// target is the chat that gets the answers for one: Output, if the owner chose that. A board's stay on the board, and
-// what a guest's or a page's words are behind stays where they came from. If a chat that wrote is lost, none gets it.
-func (c *conversation) target(chat *chatState, run string) *chatState {
-	to := c.chatAt(c.Output)
-	if _, isBound := c.boundTo(run); to == nil || chat.isBoard() || isBound || c.isLost(chat, run) {
+// answersFor is the chat that gets the answers for one: output, if the owner chose that, guests don't read it and it
+// isn't going. A board's stay on the board.
+func answersFor(chat, output *chatState) *chatState {
+	if output == nil || chat.isBoard() || output.mayHaveGuests() || output.isLeaving {
 		return chat
 	}
-	return to
+	return output
+}
+
+// target is answersFor in a run. What a guest's or a page's words are behind stays where they came from. If a chat that
+// wrote is lost, none gets it.
+func (c *conversation) target(chat *chatState, run string) *chatState {
+	if _, isBound := c.boundTo(run); isBound || c.isLost(chat, run) {
+		return chat
+	}
+	return answersFor(chat, c.chatAt(c.Output))
+}
+
+// asksToo notes that an answer on its way to a chat is for one more.
+func (c *conversation) asksToo(chat, to *chatState, run string) {
+	for i := range slices.Backward(to.Outbox) {
+		if line := &to.Outbox[i]; line.Run == run && to != chat {
+			line.For, c.isChanged = append(line.For, chat.Route), true
+			return
+		}
+	}
+}
+
+// passOn gives those who asked the answer that another chat was to get for them, and can't.
+func (c *conversation) passOn(line outgoing) {
+	text := line.Text
+	for _, path := range line.Images {
+		text += "\n![](" + path + ")"
+	}
+	for _, route := range line.For {
+		if asker := c.chatAt(route); asker != nil {
+			c.answer(asker, asker, line.Run, text)
+		}
+	}
 }
 
 // answer passes on what the agent wrote in a run that a chat asked for. If somebody typed into that run in T3, or wrote
-// to it from another chat, it may be an answer to them, so guests get one line instead; and so does everybody if the
-// thread has lost that other chat.
+// to it from another chat, it may be an answer to them, so guests get one line instead; that goes for a run too that C3
+// doesn't know any more. Everybody gets the line if the thread has lost that other chat.
 func (c *conversation) answer(chat, to *chatState, run, text string) {
 	isLost := c.isLost(chat, run)
-	if !isLost && to == chat && !c.holds(run, func(message t3.Message) bool { return isTyped(message) || chat.isForeign(message) }, map[string]bool{}) {
+	if _, isKnown := c.runs[run]; isKnown && !isLost && to == chat && !c.holds(run, func(message t3.Message) bool { return isTyped(message) || chat.isForeign(message) }, map[string]bool{}) {
 		c.forward(chat, run, text)
 		return
 	}
@@ -815,7 +871,10 @@ func (c *conversation) answer(chat, to *chatState, run, text string) {
 	switch {
 	case !isLost && !to.HasGuests:
 		if c.forward(to, run, text); len(to.Outbox) > before { // only the broker knows whether this is a chat for guests
-			to.Outbox[before].IsShared, to.Outbox[before].ForGuests = true, instead
+			line := &to.Outbox[before]
+			if line.IsShared, line.ForGuests, line.Run = true, instead, run; to != chat {
+				line.For = []string{chat.Route}
+			}
 		}
 	case instead != "":
 		to.Outbox = append(to.Outbox, outgoing{Text: instead, ReplyTo: c.askedOn(to, run)})
@@ -845,12 +904,13 @@ func (c *conversation) askedOn(chat *chatState, run string) int64 {
 }
 
 // forward passes on what the agent wrote. T3's own links mean nothing in a chat, and of the files it
-// names only images inside the thread's folder go along, and none to a board.
+// names only images inside the thread's folder go along, and none to a board or the
+// web chat, which show none.
 func (c *conversation) forward(chat *chatState, run, text string) {
 	var images []string
 	text = localImage.ReplaceAllStringFunc(threadLink.ReplaceAllString(text, "$1"), func(link string) string {
 		path := localImage.FindStringSubmatch(link)[1]
-		if chat.isBoard() || !isInside(path, c.Folder) {
+		if !chat.isTelegram() || !isInside(path, c.Folder) {
 			return "(image: " + path + ")"
 		}
 		images = append(images, path)

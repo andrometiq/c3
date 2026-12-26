@@ -267,6 +267,7 @@ func (m *member) connectThread() error {
 		m.locked(func() { m.caps[ack.Capabilities.Channel] = ack.Capabilities })
 	}
 	m.protocol = ack.ProtocolVersion
+	m.session.BrokerVersion.Store(int64(ipc.PeerProtocolVersion(ack.ProtocolVersion)))
 	if err := m.claim(); err != nil {
 		return err
 	}
@@ -327,6 +328,12 @@ func (m *member) listen() {
 					}
 				})
 				wake(m.hasWork)
+			case push.Inbound.Event != nil && push.Inbound.Event.System != nil && strings.HasPrefix(push.Inbound.Event.System.Title, spokenTitle):
+				_ = m.change(func() {
+					if chat := m.chatOf(&push.Inbound); chat != nil {
+						chat.Spoken, m.isChanged = strings.TrimPrefix(push.Inbound.Event.System.Title, spokenTitle), true
+					}
+				})
 			case push.Inbound.Event != nil && push.Inbound.Event.System != nil && slices.Contains(otherChats, push.Inbound.Event.System.Title):
 				m.lost(push.Inbound.Event.System.Route)
 				_ = m.askWhichChats() // the rest is for terminals
@@ -375,11 +382,13 @@ func (m *member) listen() {
 					case chat.isTelegram():
 						chat.NeedsSheet = chat.NeedsSheet || attached.Notice != chat.Notice // the agent still has what it was told
 						chat.Notice = attached.Notice
-					case attached.Notice != "": // a board's holds its rules, beside its link and its first page
+					case chat.isBoard() && attached.Notice != "": // a board's holds its rules, beside its link and its first page
 						chat.NeedsSheet, chat.Agent = false, m.view.thread.ModelSelection.InstanceID
 					}
-					chat.posted = nil
-					m.askAgain(chat)
+					if !attached.AlreadyAttached {
+						chat.posted = nil
+						m.askAgain(chat)
+					}
 				})
 				m.asked.Add(1)
 				_ = m.claim() // the broker remembers a chat under the id that this brings
@@ -390,6 +399,7 @@ func (m *member) listen() {
 			m.session.DispatchToolResult(raw)
 		case ipc.OpReleaseResult:
 			m.session.DispatchReleaseResult(raw, func(released ipc.ReleaseResp) { m.setRouteLocked(released.Routes, released.Output) })
+			wake(m.hasNews) // what was open there goes elsewhere
 		case ipc.OpSetOutputRouteResult:
 			m.session.DispatchSetOutputRouteResult(raw)
 		case ipc.OpTopicsList:
@@ -421,6 +431,9 @@ func (m *member) listen() {
 
 // otherChats are the titles of the broker's events that say that the thread holds other chats now.
 var otherChats = []string{"Output route changed", "Route taken", "Board closed", "Board handed over"}
+
+// spokenTitle begins the web chat's event that says whether replies are read aloud there. ON or OFF follows.
+const spokenTitle = "Spoken replies "
 
 func (m *member) setRoute(routes []ipc.RouteRef, output *ipc.RouteRef) {
 	m.session.RouteMu.Lock() // no release comes in between
@@ -484,6 +497,11 @@ func (m *member) syncChats(routes []ipc.RouteRef) {
 }
 
 func (m *member) giveUp(chat *chatState) {
+	for _, line := range chat.Outbox {
+		if !line.IsTrying {
+			m.passOn(line)
+		}
+	}
 	m.lose(chat)
 	m.forget(chat)
 	m.Chats = slices.DeleteFunc(slices.Clone(m.Chats), func(other *chatState) bool { return other == chat })
@@ -508,9 +526,9 @@ func (m *member) forget(chat *chatState) {
 	if m.Output == chat.Route {
 		m.Output = ""
 	}
-	if chat.isTelegram() { // only there are cards
+	clear(chat.tapped)
+	if chat.isTelegram() { // only there are cards for approvals
 		m.overtaking = ""
-		clear(m.tapped)
 		m.endYes()
 	}
 }
@@ -956,7 +974,7 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 	if next.IsShared {
 		arguments["for_guests"] = next.ForGuests
 	}
-	if next.IsShared && next.IsAsking {
+	if next.IsShared && (next.IsAsking || next.For != nil) {
 		arguments["not_for_guests"] = true
 	}
 	if len(next.Images) > 0 {
@@ -978,9 +996,13 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 		case neverArrived(reason):
 			chat.Outbox[0].IsTrying, err = false, errors.New(reason)
 			return
-		case next.IsAsking && strings.HasPrefix(reason, "nothing was sent: guests"): // since the attach
+		case (next.IsAsking || next.For != nil) && strings.HasPrefix(reason, "nothing was sent: guests"): // since the attach
 			chat.HasGuests = true
 			wake(m.hasNews) // for the owner's line
+			if m.passOn(next); next.ForGuests != "" {
+				chat.Outbox[0] = outgoing{Text: next.ForGuests}
+				return
+			}
 		case strings.HasPrefix(reason, "nothing was sent") && next.Images != nil: // C3's broker can't open one
 			next.Text, next.Images, next.IsTrying = strings.TrimSpace(next.Text+"\n"+imageLost), nil, false
 			chat.Outbox[0] = next

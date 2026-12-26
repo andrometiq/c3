@@ -252,8 +252,13 @@ func TestUnknownGuestsReadNothingFromAnotherChat(t *testing.T) {
 	_ = m.change(func() { m.Output, m.isChanged = routeID(alpha()), true })
 	a.push(from(webChat(), 2, "spoken"))
 	a.ends("another secret")
-	settle()
-	a.told("board/12: the secret (to 1)")
+	a.told("board/12: the secret (to 1)", "web/1: another secret") // who asked gets it
+	a.push(from(webChat(), 3, "again"))
+	if text := a.server.texts()[2]; !strings.Contains(text, `"answer_with_channel":"web"`) {
+		t.Errorf("by now the agent could know of the guests: %s", text)
+	}
+	a.ends("more")
+	a.told("board/12: the secret (to 1)", "web/1: another secret", "web/1: more")
 }
 
 func TestAChatWithGuestsAndABoardNeverShareATurn(t *testing.T) {
@@ -489,11 +494,6 @@ func TestAThreadWithBoardsAlone(t *testing.T) {
 func TestABoardComesAndGoesByTheAgentsHand(t *testing.T) {
 	server, chat, adapter := connectedChat(t)
 	m, thread := adapter.members[threadID], operators{toolsOf(t, adapter)}
-	for _, expr := range []string{"+web", "web", " +Web "} {
-		if result := run(t.Context(), thread, "attach", map[string]any{"expr": expr}); !result.IsError || resultText(result) != noWebText {
-			t.Errorf("%q: %q", expr, resultText(result))
-		}
-	}
 	result := run(t.Context(), thread, "attach", map[string]any{"expr": "+board:plan"})
 	if text := resultText(result); result.IsError || strings.Count(text, "the board's link and rules") != 1 {
 		t.Errorf("the agent hears %q", text)
@@ -582,6 +582,12 @@ func TestWhereACallGoes(t *testing.T) {
 		{of(0, 0, 3), "watch", "telegram", false, "telegram"},
 		{of(0, 0, 0), "watch", "", false, "telegram"},
 		{with(of(3, 0, 0), "web/1"), "watch", "", false, "web"},
+		{of(3, 5, 0), "ask", "", false, "shows no buttons"},
+		{of(5, 3, 0), "ask", "", false, "telegram"},
+		{with(of(5, 0, 0), "web/1"), "ask", "", false, "shows no buttons"},
+		{of(0, 5, 0), "upload_link", "", false, "web"},
+		{of(5, 1, 0), "upload_link", "", false, "telegram"},
+		{of(0, 0, 0), "upload_link", "", false, "telegram"},
 	} {
 		to, refusal := test.talk.place(test.tool, test.channel, test.isAsked)
 		got := refusal

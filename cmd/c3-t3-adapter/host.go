@@ -78,7 +78,7 @@ func (s served) Talk() (now talk) {
 		last := s.m.lastAsker(run)
 		for _, chat := range s.m.Chats {
 			isAsking := s.m.turnOf(chat, run) != deskTurn && !s.m.isPrivate(chat, run)
-			now.Chats = append(now.Chats, talker{chatState: &chatState{Route: chat.Route, Name: chat.Name, HasGuests: chat.HasGuests}, // the rest needs the lock
+			now.Chats = append(now.Chats, talker{chatState: &chatState{Route: chat.Route, Name: chat.Name, Notice: chat.Notice, HasGuests: chat.HasGuests, isLeaving: chat.isLeaving}, // the rest needs the lock
 				IsAsking: isAsking, IsOpen: isAsking && !s.m.isReplied(chat, run), IsLast: chat == last, IsShared: s.m.isShared(chat, run)})
 		}
 	})
@@ -176,6 +176,19 @@ func (s served) Replying(route string) func() error {
 			}
 		})
 	}
+}
+
+func (s served) SetOutput(route string) error {
+	isThere := false
+	err := s.m.change(func() {
+		if isThere = route == "" || s.m.chatAt(route) != nil; isThere {
+			s.m.Output, s.m.isChanged = route, true
+		}
+	})
+	if !isThere {
+		return errElsewhere
+	}
+	return err
 }
 
 func (s served) Attached(ctx context.Context, _ ipc.AttachedMsg) string {

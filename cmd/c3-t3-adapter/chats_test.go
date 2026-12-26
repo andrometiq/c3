@@ -123,7 +123,7 @@ func TestAThreadLosesOneOfThreeChats(t *testing.T) {
 	chats := slices.Clone(m.Chats)
 	chats[0].Outbox = []outgoing{{Text: "42"}}
 	chats[0].Trying, m.Output, m.overtaking = &handover{ID: "x"}, "board/12", "x"
-	m.tapped["card"] = "allow"
+	chats[0].tapped["card"], chats[1].tapped["card"] = "allow", "chat"
 	pushed := func() (ids []int64) {
 		for _, push := range m.pushed {
 			ids = append(ids, push.Inbound.MessageID)
@@ -137,11 +137,11 @@ func TestAThreadLosesOneOfThreeChats(t *testing.T) {
 	if isChanged := sync(alpha(), webChat(), board(13)); !isChanged || !slices.Equal(m.Chats, []*chatState{chats[0], chats[1], chats[3]}) {
 		t.Errorf("without a board it has %q", routesOf(m))
 	}
-	if !slices.Equal(pushed(), []int64{0, 1, 3}) || chats[0].Trying == nil || m.Output != "" || m.overtaking == "" || m.tapped["card"] == "" || len(chats[0].Outbox) != 1 {
-		t.Errorf("as a board went, there is %v pushed, %v on its way, output %q, %q", pushed(), chats[0].Trying, m.Output, m.tapped)
+	if !slices.Equal(pushed(), []int64{0, 1, 3}) || chats[0].Trying == nil || m.Output != "" || m.overtaking == "" || chats[0].tapped["card"] == "" || len(chats[0].Outbox) != 1 {
+		t.Errorf("as a board went, there is %v pushed, %v on its way, output %q, %q", pushed(), chats[0].Trying, m.Output, chats[0].tapped)
 	}
-	if sync(webChat(), board(13)); !slices.Equal(pushed(), []int64{1, 3}) || m.overtaking != "" || len(m.tapped) != 0 {
-		t.Errorf("as the topic went, there is %v pushed, %q", pushed(), m.tapped)
+	if sync(webChat(), board(13)); !slices.Equal(pushed(), []int64{1, 3}) || m.overtaking != "" || len(chats[0].tapped) != 0 || chats[1].tapped["card"] != "chat" {
+		t.Errorf("as the topic went, there is %v pushed, %q", pushed(), chats[0].tapped)
 	}
 	if sync(alpha(), webChat(), board(13)); m.Chats[0] == chats[0] || len(m.Chats[0].Outbox) != 0 || m.Chats[0].Trying == nil || m.has(chats[0]) {
 		t.Error("a chat that was taken back has what the lost one had")
@@ -854,7 +854,7 @@ func TestATapInALostChatDecidesNothing(t *testing.T) {
 	m.locked(func() { asked = topic.posted[0] })
 	m.decide(topic, asked) // the tap went with the chat, which is back
 	m.setRoute(nil, nil)
-	m.locked(func() { m.tapped[asked.id] = "allow" })
+	m.locked(func() { topic.tapped[asked.id] = "allow" })
 	m.decide(topic, asked)
 	if got := server.answers(); len(got) != 0 {
 		t.Errorf("T3 has %q", got)
@@ -1306,8 +1306,17 @@ func TestWhatIsForOtherChatsStaysFromAChatWhereAGuestWrote(t *testing.T) {
 	withMore(t, a.chat, a.member(), webChat())
 	a.member().locked(func() { a.member().Output = routeID(alpha()) })
 	a.push(from(webChat(), 9, "and salaries"))
-	refused("reply", map[string]any{"text": "SECRET", "channel": " "})
-	if got := strings.Join(a.chat.received(), "\n"); strings.Contains(got, "SECRET") || !strings.Contains(got, "As you asked.") {
+	if text := a.server.texts()[2]; !strings.Contains(text, `"answer_with_channel":"web"`) {
+		t.Errorf("the note is %s", text)
+	}
+	if said, isError := a.calls("reply", map[string]any{"text": "SECRET", "channel": " "}); isError {
+		t.Errorf("a reply to who asked: %q", said)
+	}
+	a.ends("Said.")
+	a.push(from(webChat(), 10, "and more"))
+	a.ends("SECRET too")
+	settle()
+	if got := strings.Join(a.chat.received(), "\n"); !strings.HasSuffix(got, "\nweb/1: SECRET\nweb/1: SECRET too") || !strings.Contains(got, "As you asked.") {
 		t.Errorf("the chats have %q", got)
 	}
 }

@@ -146,6 +146,7 @@ func (t *testThread) HasToolCall(_ context.Context, id, tool string) bool {
 	return tool != "" && t.running[id] == tool
 }
 func (t *testThread) Attached(context.Context, ipc.AttachedMsg) string { return "Now in Auto." }
+func (t *testThread) SetOutput(string) error                           { return nil }
 func (t *testThread) Replying(string) func() error {
 	return func() error {
 		t.mu.Lock()
@@ -286,11 +287,6 @@ func TestTheListOfTopicsHasOnlyWhatWorksInT3(t *testing.T) {
 
 func TestAttachRefusals(t *testing.T) {
 	thread := newTestThread(t, "a").detached()
-	for _, args := range []map[string]any{{"expr": "+web"}, {"expr": "Web"}, {"target": "web"}, {"name": "web"}} {
-		if text, failed := runTool(context.Background(), thread, "attach", args); !failed || text != noWebText {
-			t.Errorf("attach %v = %q", args, text)
-		}
-	}
 	thread.isByOperator = false
 	if text, failed := runTool(context.Background(), thread, "attach", map[string]any{"expr": "c3"}); !failed || text != notOperatorText {
 		t.Errorf("attach in another agent's run = %q", text)
@@ -344,11 +340,11 @@ func TestToolDescriptions(t *testing.T) {
 			t.Errorf("%s: asked_to_send offered: %v", tool.Name, isAsking)
 		}
 		_, hasChannel := tool.InputSchema.(map[string]any)["properties"].(map[string]any)["channel"]
-		if goesToOne := slices.Contains([]string{"reply", "edit_message", "react", "poll", "stop_poll", "watch"}, tool.Name); hasChannel != goesToOne {
+		if goesToOne := slices.Contains([]string{"reply", "edit_message", "react", "poll", "stop_poll", "watch", "upload_link"}, tool.Name); hasChannel != goesToOne {
 			t.Errorf("%s: channel offered: %v", tool.Name, hasChannel)
 		}
 		isAdding := tool.Annotations.DestructiveHint != nil && !*tool.Annotations.DestructiveHint
-		if changes := slices.Contains([]string{"edit_message", "stop_poll", "watch", "attach", "detach"}, tool.Name); isAdding == changes {
+		if changes := slices.Contains([]string{"edit_message", "stop_poll", "watch", "attach", "detach", "output"}, tool.Name); isAdding == changes {
 			t.Errorf("%s: destructive hint is wrong", tool.Name)
 		}
 		if tool.Name != "reply" {

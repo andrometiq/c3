@@ -810,9 +810,32 @@ func TestTheWordsForATakeOverNameTheChat(t *testing.T) {
 	})
 	unknown := other
 	unknown.TopicID++
-	for chat, want := range map[RouteKey]string{unknown: "attach to this topic by its name.", t3TestTopic: "attach to “shop”.", other: "attach to “shop” in the group “side”.", {Channel: "telegram", ChatID: guestTestOwner}: "attach to dm."} {
+	for chat, want := range map[RouteKey]string{unknown: "attach to this topic by its name.", t3TestTopic: "attach to “shop”.", other: "attach to “shop” in the group “side”.", {Channel: "telegram", ChatID: guestTestOwner}: "attach to dm.", {Channel: "web", ChatID: guestTestOwner}: "attach to web."} {
 		if got := x.takeOverWords(chat); !strings.Contains(got, want) {
 			t.Errorf("%+v: %q", chat, got)
+		}
+	}
+}
+
+// /t3's list says where else a thread is. A topic says more than the web chat beside it.
+func TestWhichChatACardNames(t *testing.T) {
+	x := newSessionTest(t)
+	both := x.inThread("thread:1", t3TestTopic, nil)
+	webChat, other := RouteKey{Channel: "web", ChatID: guestTestOwner}, RouteKey{Channel: "telegram", ChatID: -200, TopicID: 7, HasTopic: true}
+	stub := x.inThread("thread:2", webChat, nil)
+	for range 5 { // the order of routes is by chance
+		if got := x.t3Chats(other, other); got["thread:1"] != "another chat" || got["thread:2"] != "the web chat" {
+			t.Fatalf("%q", got)
+		}
+	}
+	stub.RemoveRoute(webChat)
+	x.Routes.Release(webChat, stub.ConnID)
+	if _, ok := x.Routes.Claim(webChat, both); !ok {
+		t.Fatal("not claimed")
+	}
+	for range 5 {
+		if got := x.t3Chats(other, other); got["thread:1"] != "another chat" {
+			t.Fatalf("%q", got)
 		}
 	}
 }

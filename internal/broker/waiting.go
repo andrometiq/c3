@@ -111,8 +111,8 @@ func (b *Broker) isOrphaned(owner *Stub, held RouteKey) bool {
 // closeOrphanedPerms closes the waiting prompts whose session is gone, and the
 // one that next, about to be registered, asks again: an adapter posts what its
 // host still has open after its process was replaced, or after its connection
-// dropped with a verdict on it.
-func (b *Broker) closeOrphanedPerms(next *pendingPerm) {
+// dropped with a verdict on it. hadCard is about that one.
+func (b *Broker) closeOrphanedPerms(next *pendingPerm) (hadCard bool) {
 	var waiting []*pendingPerm
 	b.Perms.mu.Lock()
 	for _, p := range b.Perms.m {
@@ -132,8 +132,10 @@ func (b *Broker) closeOrphanedPerms(next *pendingPerm) {
 		}
 		if isClosed && hasCard {
 			b.closePermCard(p)
+			hadCard = hadCard || isAgain
 		}
 	}
+	return hadCard
 }
 
 // closeOrphanedAsks is closeOrphanedPerms for questions.

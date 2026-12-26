@@ -137,7 +137,11 @@ func TestAMissingFieldTurnsOffWhatNeedsIt(t *testing.T) {
 				if err != nil || !used || read.Events[0].Record != nil || read.Events[0].Broken != expected.feature {
 					t.Fatalf("read as %+v, %v, %v", read, used, err)
 				}
-				if _, off := contract.Offers(); len(off) != 1 || !strings.Contains(off[expected.feature], path) {
+				count := 1
+				if record == "request" { // of a question too
+					count = 2
+				}
+				if _, off := contract.Offers(); len(off) != count || !strings.Contains(off[expected.feature], path) || count == 2 && off[Questions] == "" {
 					t.Errorf("off: %v", off)
 				}
 			})
