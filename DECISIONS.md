@@ -3,6 +3,31 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D057: A message is stored when it comes, and delivered when its window ends
+
+**Date:** 2026-12-26
+
+**Decision:** a route's worker writes each message to the queue file as soon as
+it takes it, and only then may Telegram's offset pass it. A voice note is stored
+at once too, with a placeholder for its words. The window (`debounce_ms`) no
+longer decides when something is stored. It still decides what reaches the
+session as one push, and when speech to text begins. Until it ends, its rows
+look as if they were still on their way: no fetch, notice or delivery sees them. Events, such as a tap or a reaction, have no part in this.
+
+**Why:** a burst used to be only in memory until its window ended. Telegram
+sends such messages again after a crash, but nobody does that for the web chat
+and the boards. Showing the rows before the window ends would split a burst, and
+the push would bring again what a fetch had just taken. Which rows a window has
+collected is only in memory: a worker that ends leaves them to the next one, and
+after a restart there is no window, so every row is there to be delivered.
+
+Not promised is that a message comes only once. If C3 crashes after the row is
+written and before the offset has moved, Telegram sends the message again, and
+it gets a second row. The other order could lose it. If the disk refuses the
+row, Telegram sends the message again later. Nobody does that for the web chat
+and the boards: their text goes to the live session if there is one, and a
+warning tells the sender.
+
 ## D054: A terminal session goes on in T3 as one thread, and in one place at a time
 
 **Date:** 2026-12-26

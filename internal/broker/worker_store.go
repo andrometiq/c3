@@ -197,10 +197,11 @@ func (w *RouteWorker) store(item inboundOccurrence) (m *batched, err error) {
 		w.broker.notifyPersistFrozen(in)
 		return m, nil
 	}
-	// A crash between two steps can bring a message again. An EDIT is exempt: it
-	// reuses the id with other content, and suppressing it would acknowledge the
-	// correction to Telegram without keeping it. Two rows may share an id. The
-	// price is that a crash between the append and the offset stores an edit twice.
+	// Telegram sends a message again until the offset has passed it, and this worker
+	// remembers what it stored. After a crash between the append and the offset
+	// nobody does, and the message gets a second row. An EDIT is exempt: it reuses
+	// the id with other content, and suppressing it would acknowledge the correction
+	// to Telegram without keeping it. Two rows may share an id.
 	if w.dedup != nil && !in.Edited && w.dedup.alreadySeen(in.MessageID) {
 		log.Printf("dedup chan=%s chat=%d topic=%s msg=%d: already delivered, suppressing replay",
 			w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID)
@@ -219,7 +220,7 @@ func (w *RouteWorker) store(item inboundOccurrence) (m *batched, err error) {
 	m.recordID, m.source, m.attachmentsState = row.RecordID, row.Source, row.AttachmentsState
 	w.markPersisted(in)
 	if w.dedup != nil {
-		w.dedup.record(in.MessageID)
+		w.dedup.record(in.MessageID) // of an edit too: it has the whole text, so nobody misses an original that comes after it
 	}
 	w.evictIfOverCap(qrk)
 	return m, nil

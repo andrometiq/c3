@@ -467,6 +467,70 @@ func TestAWorkerThatPanicsLeavesTheBurstToTheNext(t *testing.T) {
 	}
 }
 
+// Else the attempt would run out, and the route pause.
+func TestAReceiptThatWaitsWhenAWorkerPanicsStillCounts(t *testing.T) {
+	clearFetchTestEnvironment(t)
+	b := brokerWithChannel(t, fastDebounceTelegram(), &fakeChannel{})
+	t.Cleanup(b.Shutdown)
+	key := MakeRouteKey("telegram", -100, nil)
+	s, frames := negotiatedHolder(t, b, key, 1)
+	isBusy, goOn := make(chan struct{}), make(chan struct{})
+	b.Plugins.OnInbound(func(_ context.Context, in *c3types.Inbound) (*c3types.Inbound, bool) {
+		if in.MessageID == 2 {
+			close(isBusy)
+			<-goOn
+		}
+		return in, false
+	})
+	b.Workers.Submit(key, Job{Kind: JobInbound, Inbound: inboundOn(-100, nil, 1, "one")})
+	first := nextDeliver(t, frames)
+	b.Workers.Submit(key, Job{Kind: JobInbound, Inbound: inboundOn(-100, nil, 2, "two")})
+	<-isBusy
+	b.Workers.Submit(key, Job{Kind: JobAttemptAdopt}) // without its payload: nil dereference
+	b.Workers.Submit(key, Job{Kind: JobAttemptResult, AttemptResult: resultFor(s, first, "confirmed")})
+	close(goOn)
+	if f := nextDeliver(t, frames); f.Inbound.Text != "two" {
+		t.Fatalf("delivered %q", f.Inbound.Text)
+	}
+}
+
+// What the last worker left can take longer than the idle time.
+func TestAWorkerIsNotIdleRightAfterATakeover(t *testing.T) {
+	w, s, pushed := legacyFixture(t)
+	s.ReceiptConfirming = true // for others the worker waits anyway
+	const idle = time.Second
+	w.broker.Plugins.OnInbound(func(_ context.Context, in *c3types.Inbound) (*c3types.Inbound, bool) {
+		time.Sleep(idle + 100*time.Millisecond)
+		return in, false
+	})
+	collectText(w, 1)
+	next := newRouteWorker(context.Background(), w.key, idle, w.broker)
+	defer next.Stop()
+	waitInboundPush(t, pushed)
+	select {
+	case <-next.Done():
+		t.Fatal("the worker left right after its push")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// C3 stopped right after the pool had started it.
+func TestAWorkerThatStartsStoppedTakesNothingOver(t *testing.T) {
+	w, _, pushed := legacyFixture(t)
+	collectText(w, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	<-newRouteWorker(ctx, w.key, time.Hour, w.broker).Done()
+	select {
+	case push := <-pushed:
+		t.Fatalf("pushed %q, and nobody is there for the receipt", push.Inbound.Text)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if n := len(w.broker.collecting.left(w.key)); n != 1 {
+		t.Fatalf("%d messages left for the next worker, want 1", n)
+	}
+}
+
 func TestAPanicWhileStoringIsAFailedStoreOnlyWithoutARow(t *testing.T) {
 	w, _, pushed := legacyFixture(t)
 	failed := 0
@@ -517,6 +581,28 @@ func TestAfterALapseOnlyThePushBringsTheBatch(t *testing.T) {
 
 	if push := waitInboundPush(t, pushed); push.Inbound.Text != "text 1\ntext 2" || push.Covered != 2 {
 		t.Fatalf("pushed %q covering %d", push.Inbound.Text, push.Covered)
+	}
+}
+
+func TestAfterALapseTheSchedulerStillWaitsForTheWindow(t *testing.T) {
+	_, w, _, frames, ctx := negotiatedFixture(t)
+	collectText(w, 1)
+	collectText(w, 2)
+	w.windowEnds = time.Now().Add(-collectingGrace)
+	w.markCollecting()
+	for _, mode := range []string{"", "ready_prefix"} {
+		if rows, total, blocked, err := w.intakeFetchRows(mode); err != nil || len(rows) != 0 || total != 0 || blocked != nil {
+			t.Fatalf("fetch %q sees %d of %d rows, blocked on %+v, %v", mode, len(rows), total, blocked, err)
+		}
+	}
+	if w.tickAttempt(ctx); w.liveAttempt() != nil {
+		t.Fatal("the scheduler took a row of an open window")
+	}
+
+	w.release(ctx)
+
+	if f := nextDeliver(t, frames); f.Inbound.Text != "text 1\ntext 2" {
+		t.Fatalf("delivered %q", f.Inbound.Text)
 	}
 }
 
@@ -584,6 +670,77 @@ func TestWordsThatComeDuringTheWindowComeOnce(t *testing.T) {
 			}
 			if ids := rowIDs(t, w); len(ids) != 0 {
 				t.Fatalf("still queued: %v", ids)
+			}
+		})
+	}
+}
+
+// The session asked for the words, and they wait for the worker when the window ends.
+func TestWordsThatWaitForTheWorkerWhenTheWindowEndsComeOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		voices    int
+		isFetched bool // the note, before its words
+	}{{"one voice", 1, false}, {"one of two", 2, false}, {"after a fetch", 1, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := gateBroker(t, newGateChannel(100, nil))
+			b.Workers.Stop()
+			b.Voice.Stop()
+			t.Cleanup(b.Shutdown)
+			b.Voice = newVoiceScheduler(b, nil)
+			t.Cleanup(b.Voice.Stop)
+			b.Voice.resolveDelay = time.Millisecond
+			jobs := make(chan Job, 4)
+			b.Voice.submit = func(_ RouteKey, job Job) bool { jobs <- job; return true }
+			b.Plugins.OnVoiceReceived(func(context.Context, c3types.VoicePayload) (string, error) { return "the words", nil })
+			nextWords := func() *ResolveVoiceJob {
+				t.Helper()
+				select {
+				case job := <-jobs:
+					return job.ResolveVoice
+				case <-time.After(20 * time.Second):
+					t.Fatal("no words")
+					return nil
+				}
+			}
+			route, voice, att := schedulerVoice(1, "a")
+			if tc.voices == 2 {
+				att.FileID = "b"
+				voice.Attachments = append(voice.Attachments, att)
+			}
+			s, _ := liveHolderFrames(t, b, route)
+			s.AddRoute(route)
+			s.MarkRouteConfirmed(route)
+			w := &RouteWorker{key: route, broker: b, prevEchoDone: make(chan struct{})}
+			close(w.prevEchoDone)
+			ctx := context.Background()
+
+			w.accept(occurrence(&voice, nil), "Telegram")
+			if err := b.Voice.ScheduleManual(route, "", voice, voice.Attachments[0], false, nil); err != nil {
+				t.Fatal(err)
+			}
+			waiting := nextWords()
+			w.release(ctx)
+			if tc.isFetched {
+				w.handleFetch(ctx, &FetchJob{All: true, Ack: true, Owner: s, ResultCh: make(chan FetchResult, 1)})
+			}
+			w.handleResolveVoice(ctx, waiting)
+			isDone := func() bool {
+				b.Voice.mu.Lock()
+				defer b.Voice.mu.Unlock()
+				return len(b.Voice.entries) == 0
+			}
+			for !isDone() {
+				w.handleResolveVoice(ctx, nextWords())
+			}
+
+			if n := len(w.coveredByPush[1]); n != 1 {
+				t.Fatalf("pushed %d times", n)
+			}
+			select {
+			case <-w.prevEchoDone:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the readbacks after this one wait for ever")
 			}
 		})
 	}
@@ -735,6 +892,53 @@ func TestTheIndexCountsLeaveOutAnOpenWindow(t *testing.T) {
 	w.release(context.Background())
 	if rows, queues := counts(); rows != 1 || queues != 1 {
 		t.Fatalf("%d rows in %d queues after it", rows, queues)
+	}
+}
+
+// Of a route that a fetch doesn't get to, it says how much waits there.
+func TestAFetchDoesNotCountTheOpenWindowsOfOtherRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mode  string
+		left  int // rows on the first route
+		setUp func(t *testing.T, b *Broker, s *Stub, first, second RouteKey)
+	}{
+		{"skipped", "", 0, func(_ *testing.T, _ *Broker, s *Stub, _, second RouteKey) {
+			s.ClearRouteIf(second)
+			s.AddRoute(second) // held, but not confirmed
+		}},
+		{"behind a skipped one", "ready_prefix", 0, func(_ *testing.T, _ *Broker, s *Stub, first, _ RouteKey) {
+			s.ClearRouteIf(first)
+			s.AddRoute(first)
+		}},
+		{"failed", "", 0, func(t *testing.T, b *Broker, _ *Stub, first, second RouteKey) {
+			appendReadyPrefixRow(t, b, first, false, false, false)
+			b.drains.tryAcquire(queueRouteKey(second).File())
+		}},
+		{"behind a blocked one", "ready_prefix", 1, func(t *testing.T, b *Broker, _ *Stub, first, _ RouteKey) {
+			appendReadyPrefixRow(t, b, first, true, false, false)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearFetchTestEnvironment(t)
+			b, s, routes := readyPrefixFixture(t)
+			b.mutateMappings(func(mf *mappings.MappingsFile) { *mf = *longWindow(60_000) })
+			second := routes[1]
+			appendReadyPrefixRow(t, b, second, false, false, false)
+			b.Workers.Submit(second, Job{Kind: JobInbound, Inbound: inboundOn(-100, ptrI64Val(2), 1, "collecting")})
+			seen := make(chan BacklogResult, 1)
+			b.Workers.Submit(second, Job{Kind: JobBacklog, Backlog: &BacklogJob{PeekN: 5, ResultCh: seen}})
+			if r := <-seen; r.Total != 1 || b.Queue.StatusFor(queueRouteKey(second)).Pending != 2 {
+				t.Fatalf("setup: %d of %d rows arrived", r.Total, b.Queue.StatusFor(queueRouteKey(second)).Pending)
+			}
+			tc.setUp(t, b, s, routes[0], second)
+
+			resp := b.fetchSelectedRoutes(s, ipc.FetchQueueReq{ID: "q", Mode: tc.mode, All: true, Ack: true, Lease: []byte("true")}, routes)
+
+			if resp.Remaining != tc.left+1 {
+				t.Fatalf("%d remaining, want %d: %+v", resp.Remaining, tc.left+1, resp)
+			}
+		})
 	}
 }
 

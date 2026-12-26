@@ -430,7 +430,7 @@ type readbackArgs struct {
 // SendReadback echoes a voice transcript back to the source chat as ONE Telegram
 // message in the frozen readback format. It reuses the channel's existing
 // senders (no raw HTTP) and is the optional interface the broker reaches after
-// STT succeeds (worker.flushInbounds). Returns the sent message_id.
+// STT succeeds (RouteWorker.echoReadback). Returns the sent message_id.
 //
 // Resilience (fixes a silent-drop): sendReadbackOnce degrades TINY/SHORT/LONG/
 // DEADZONE → .txt document → short notice ONLY on FORMAT/permanent errors — a

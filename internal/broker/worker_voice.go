@@ -333,6 +333,11 @@ func (w *RouteWorker) handleResolveVoiceTarget(ctx context.Context, scheduler *V
 		return false
 	}
 
+	if target.recordID == "" && !scheduler.hasTarget(job.Key, "") {
+		// The window of its row ended after this job went out, and the row has a target
+		// of its own now. The next job brings the words to that one, and only there.
+		return true
+	}
 	qrk := queueRouteKey(w.key)
 	recordID := target.recordID
 	if recordID == "" && target.findPending {
@@ -414,7 +419,6 @@ func (w *RouteWorker) handleResolveVoiceTarget(ctx context.Context, scheduler *V
 	}
 	scheduler.markResolveApplied(job.Key, target.recordID)
 	durableApplied = true
-	w.forgetVoice(recordID, job.FileID)
 	target.group.persistedOutcome(job.FileID, outcome, notice)
 	w.runVoiceResolveTestHook("after_durable")
 	final, ok := w.queuedRecord(qrk, revisionID)

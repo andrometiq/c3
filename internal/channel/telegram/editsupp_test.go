@@ -87,7 +87,7 @@ func TestDispatchMessage_PhantomEditSuppressed(t *testing.T) {
 // edited_message re-dispatches with the SAME MessageID, and the broker's
 // delivered-dedup is keyed on that id alone — without in.Edited it classifies the
 // correction as a crash-replay, skips the Append AND acks the update to Telegram,
-// destroying the user's edit permanently (internal/broker/worker.go flushInbounds).
+// destroying the user's edit permanently (RouteWorker.store in internal/broker).
 func TestDispatchMessage_SetsEditedMarker(t *testing.T) {
 	h := &fakeHost{decision: channel.GateInboundAllow, emitDrops: false}
 	c := makeChannel(h) // no editSupp, no offTrk: nothing suppresses or stages here

@@ -36,7 +36,7 @@ If what you want is a new transcription engine, you almost certainly want the ST
 
 There is no `recover` inside the plugin host; no hook is individually guarded. What catches a panic depends on which path fired it, and the blast radius is larger than your plugin in every case.
 
-- **`OnInbound` panicking on the merged-message path** is caught by `flushInbounds`' guard. The broker and route worker survive. The affected non-voice rows are already durable but are not pushed; `fetch_queue` can still recover them.
+- **`OnInbound` panicking on the merged-message path** is caught by `deliver`'s guard. The broker and route worker survive. The affected non-voice rows are already durable, but this push is lost: a session that negotiated its delivery still gets them from the queue, any other through `fetch_queue`.
 - **`OnInbound` panicking on the event path** is caught by `flushEvent`'s guard. The event is dropped; broker and worker survive.
 - **`OnVoiceReceived` panicking** is recovered inside the scheduler runner's loop. The same entry returns to waiting with backoff, both fixed runners remain alive, and the dispatcher is supervised the same way; the pending queue row remains the source of truth. A joined `retranscribe` caller receives the eventual shared result or reaches its own bounded timeout.
 - **A goroutine you spawn yourself is outside every one of those guards.** An unrecovered panic in any goroutine terminates the whole broker process, and does so quietly — a goroutine panic never reaches the log path that broker failures normally use (`internal/broker/recover.go:8-16`). If you offload work, put `defer func() { if r := recover(); r != nil { host.Logf(...) } }()` at the top of your goroutine.

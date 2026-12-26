@@ -108,7 +108,6 @@ type voiceResolveTarget struct {
 	attachmentsState intake.AttachmentsState
 	recordID         string
 	group            *voiceGroup
-	stateGroup       *voiceGroup // recovery siblings for a promoted manual target
 	findPending      bool
 	transcriptOnly   bool
 }
@@ -406,7 +405,7 @@ func (s *VoiceScheduler) addTargetLocked(entry *voiceEntry, recordID string, gro
 			pending.inbound = cloneVoiceInbound(in)
 			pending.source = source.Clone()
 			pending.attachmentsState = states.Clone()
-			pending.stateGroup = group
+			pending.group = group // it has the note's siblings and its place among the readbacks
 			entry.targets[recordID] = pending
 			entry.groups = append(entry.groups, group)
 			group.order = append(group.order, entry.key.fileID)
@@ -941,12 +940,8 @@ func (s *VoiceScheduler) submitResolve(key voiceScheduleKey) {
 			target.inbound = cloneVoiceInbound(target.inbound)
 			target.source = target.source.Clone()
 			target.attachmentsState = target.attachmentsState.Clone()
-			group := target.group
-			if target.stateGroup != nil {
-				group = target.stateGroup
-			}
-			if group != nil {
-				for fileID, outcome := range group.outcomes {
+			if target.group != nil {
+				for fileID, outcome := range target.group.outcomes {
 					target.attachmentsState = target.attachmentsState.WithOutcome(attachmentStateSource(target.source, target.inbound), fileID, outcome)
 				}
 			}
@@ -1004,6 +999,17 @@ func (s *VoiceScheduler) markResolveApplied(key voiceScheduleKey, targetID strin
 		current.applied[targetID] = true
 	}
 	s.mu.Unlock()
+}
+
+func (s *VoiceScheduler) hasTarget(key voiceScheduleKey, targetID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.entries[key]
+	if entry == nil {
+		return false
+	}
+	_, exists := entry.targets[targetID]
+	return exists
 }
 
 func (s *VoiceScheduler) allTargetsAppliedLocked(entry *voiceEntry) bool {

@@ -252,6 +252,7 @@ type RouteWorker struct {
 	// batch is what the current window has collected; see accept and release.
 	batch      []batched
 	windowEnds time.Time
+	takeover   []batched // what the route's last worker had collected
 
 	// Typing relay state (P5 / spec R3). The ticker re-pulses SendTyping for
 	// the route while the agent works a turn. It is ONLY ever touched from the
@@ -402,16 +403,23 @@ func newRouteWorker(parent context.Context, key RouteKey, idle time.Duration, br
 	// (spec Phase 3 / CRITIQUE FOLD #7).
 	w.prevEchoDone = make(chan struct{})
 	close(w.prevEchoDone)
+	if broker != nil {
+		w.takeover = broker.collecting.left(key)
+	}
 	go w.run(ctx)
 	return w
 }
 
 func (w *RouteWorker) run(ctx context.Context) {
 	isLeft := false
+	var receipts []Job
 	defer func() {
-		close(w.done)
+		close(w.done) // only from now on does the pool start the next worker
+		for _, job := range receipts {
+			w.broker.Workers.Submit(w.key, job)
+		}
 		if isLeft {
-			w.broker.wakeDelivery(w.key) // only from now on does the pool start the next worker
+			w.broker.wakeDelivery(w.key)
 		}
 	}()
 	// A1: drain BEFORE done closes. Deferred LIFO ⇒ shutdown() runs first, then
@@ -421,7 +429,7 @@ func (w *RouteWorker) run(ctx context.Context) {
 	// strands) and Submit's respawn loop terminates. shutdown runs on EVERY exit
 	// path (ctx.Done, idleTimer, queue-closed, JobRelease) and even on a recovered
 	// panic (recoverGoroutine below runs first, then this).
-	defer func() { isLeft = w.shutdown() }()
+	defer func() { isLeft, receipts = w.shutdown() }()
 	defer func() {
 		if w.attemptWriteCancel != nil {
 			w.attemptWriteCancel()
@@ -434,18 +442,18 @@ func (w *RouteWorker) run(ctx context.Context) {
 	// panic-prone work (store/deliver/flushEvent/dispatchOutbound/pulseTyping)
 	// keep THIS worker alive for the common case; this only catches the rest.
 	defer recoverGoroutine("worker.run")
-	idleTimer := time.NewTimer(w.idle)
-	defer idleTimer.Stop()
 	// Ensure the typing ticker is stopped on any exit (ctx cancel, idle,
 	// release, queue close) so it never leaks past the worker's life.
 	defer w.disarmTyping()
 	defer w.disableAttemptTimer()
 
-	if w.broker != nil && ctx.Err() == nil {
-		w.batch = w.broker.collecting.left(w.key)
+	if len(w.takeover) > 0 && ctx.Err() == nil {
+		w.batch, w.takeover = w.takeover, nil
 		w.release(ctx)
 	}
 
+	idleTimer := time.NewTimer(w.idle) // after the takeover, which can take longer than that
+	defer idleTimer.Stop()
 	var debTimer *time.Timer
 	var debC <-chan time.Time
 	overtime := 0 // of the jobs that waited when the window ended, how many are still to come
@@ -481,10 +489,8 @@ func (w *RouteWorker) run(ctx context.Context) {
 		// leaving a stale idleTimer fire buffered. Reset AFTER the work so the next
 		// select does not race that stale fire against work that arrived DURING the
 		// flush (the msg-8881 stranded-inbound trigger, and the P2-6 covered-record-
-		// lost duplicate). Resetting only after a REAL flush keeps an idle-exit's own
-		// flushDeb() from re-arming the timer it is about to stop. Centralized here so
-		// EVERY flush-and-continue arm — debounce timer, event, max-count — is covered
-		// (Codex review 1, F9).
+		// lost duplicate). Centralized here so EVERY flush-and-continue arm — debounce
+		// timer, idle timer, event, max-count — is covered (Codex review 1, F9).
 		if flushed {
 			resetIdle()
 		}
@@ -687,11 +693,12 @@ func (w *RouteWorker) endIdle() bool {
 // The web chat and boards don't send a message again, so what they left is
 // stored here, and joins what the last window collected. All that is for the next
 // worker, after a stop for the next broker: receipts and attempts would find this
-// one gone. isLeft says that there is some.
-func (w *RouteWorker) shutdown() (isLeft bool) {
-	dropped := w.drainOnShutdown()
+// one gone. isLeft says that there is some. receipts still count there: the
+// broker keeps the attempts.
+func (w *RouteWorker) shutdown() (isLeft bool, receipts []Job) {
+	dropped, receipts := w.drainOnShutdown()
 	if w.broker == nil {
-		return false
+		return false, nil
 	}
 	for _, item := range dropped {
 		if resender := w.resender(); resender == "" {
@@ -700,7 +707,7 @@ func (w *RouteWorker) shutdown() (isLeft bool) {
 			w.markPersistFailed(item.Inbound)
 		}
 	}
-	return len(w.batch) > 0
+	return len(w.batch) > 0, receipts
 }
 
 // drainOnShutdown makes "worker exiting" and "Submit accepting" mutually exclusive
@@ -709,9 +716,9 @@ func (w *RouteWorker) shutdown() (isLeft bool) {
 // already returned, (2) drains every job still queued — replying errWorkerStopped to
 // each result-channel-bearing job so a caller blocked on <-resultCh is never stranded
 // (the original fetch_queue/attach-backlog wedge) — and (3) RETURNS the un-started
-// ordinary-message inbounds so shutdown() can recover them off-lock. Submit also takes
-// w.mu, so the set+drain is atomic with respect to enqueue: after this returns, the
-// queue is empty and no further job can be enqueued.
+// ordinary-message inbounds so shutdown() can recover them off-lock, and the receipts
+// for the next worker. Submit also takes w.mu, so the set+drain is atomic with respect
+// to enqueue: after this returns, the queue is empty and no further job can be enqueued.
 //
 // Loss-freedom (W1 Watch-out #4): the drain MUST NOT mark any inbound update_id done,
 // consume any queue line, or advance any Telegram offset. It only replies errors to
@@ -723,11 +730,10 @@ func (w *RouteWorker) shutdown() (isLeft bool) {
 // Idempotent: setting w.stopped when already set is a no-op, but the drain ALWAYS
 // runs — a job can slip into the queue between Stop()'s set and run()'s exit (or a
 // direct shutdown() call after Stop), and that job must still be drained.
-func (w *RouteWorker) drainOnShutdown() []inboundOccurrence {
+func (w *RouteWorker) drainOnShutdown() (dropped []inboundOccurrence, receipts []Job) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.stopped = true
-	var dropped []inboundOccurrence
 	for {
 		select {
 		case job := <-w.queue:
@@ -747,6 +753,8 @@ func (w *RouteWorker) drainOnShutdown() []inboundOccurrence {
 				if job.Inbound != nil && !job.Inbound.IsEvent() {
 					dropped = append(dropped, accepted(job))
 				}
+			case JobAttemptResult:
+				receipts = append(receipts, job)
 			case JobFetch:
 				if job.Fetch != nil && job.Fetch.ResultCh != nil {
 					select {
@@ -800,7 +808,7 @@ func (w *RouteWorker) drainOnShutdown() []inboundOccurrence {
 				}
 			}
 		default:
-			return dropped
+			return dropped, receipts
 		}
 	}
 }
