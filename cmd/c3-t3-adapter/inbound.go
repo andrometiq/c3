@@ -26,6 +26,8 @@ import (
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
+const mayAsk = "When you need permission, just make the call: it can reach the user's phone with Allow and Deny. Plans and secrets can only be answered in T3."
+
 const askedForTools = "In this thread, answer the chat WITHOUT C3's `reply` tool, whatever its description says: write your whole answer here as your last message, and C3 passes it on. T3 asks the user before each of C3's tools, so use one only for what needs it, such as buttons."
 
 const withoutTool = "If you have no `reply` tool here, you can't use C3's other tools in this thread either. Mention that only when it matters; your final answer is passed on to the chat."
@@ -192,14 +194,7 @@ func sheet(text, driver string, hasTools bool) string {
 	} else if !hasTools {
 		text = withoutTool + "\n\n" + text
 	}
-	may := "Permissions can only be given in T3."
-	switch driver { // "can": without C3's plugin, Claude's other tools get no card
-	case "claudeAgent":
-		may = "When you need permission, just make the call: commands, file changes, other tools and web fetches can reach the user's phone with Allow and Deny. Plans and secrets can only be answered in T3."
-	case "codex":
-		may = "Shell commands can reach the user's phone with Allow and Deny. File changes can only be approved in T3."
-	}
-	return may + "\n\n" + text
+	return mayAsk + "\n\n" + text
 }
 
 // inOrder is batches, but when nobody knows whether T3 has what it was given last, that comes first and as it was:

@@ -571,12 +571,8 @@ func TestWhichReportsAreKept(t *testing.T) {
 }
 
 func TestTheAgentKnowsWhatCanBeAllowed(t *testing.T) {
-	for driver, want := range map[string]string{
-		"claudeAgent": "When you need permission, just make the call: commands, file changes,",
-		"codex":       "Shell commands can reach the user's phone with Allow and Deny. File changes can only be approved in T3.",
-		"antigravity": "Permissions can only be given in T3.",
-	} {
-		if text := sheet(guidance(c3types.Capabilities{}), driver, true); !strings.Contains(text, want) {
+	for _, driver := range []string{"claudeAgent", "codex", "antigravity", "acpRegistry"} {
+		if text := sheet(guidance(c3types.Capabilities{}), driver, true); !strings.HasPrefix(text, mayAsk) {
 			t.Errorf("%s: %s", driver, text)
 		}
 	}
