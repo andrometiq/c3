@@ -205,7 +205,7 @@ func sanitizeBoardLogValue(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// refusalLog keeps refusals from filling the disk: a stranger can cause them, and nothing rotates broker.log.
+// refusalLog keeps refusals from filling the disk: a stranger can cause them, and a running broker's log only grows.
 type refusalLog struct {
 	sync.Mutex
 	since time.Time

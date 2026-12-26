@@ -36,3 +36,8 @@ func ProcessSignalable(pid int) bool {
 	}
 	return syscall.Kill(pid, 0) == nil && !IsZombie(pid)
 }
+
+// tryLock locks f, a folder too, until it is closed. false: another process has it.
+func tryLock(f *os.File) bool {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
+}

@@ -10,9 +10,10 @@
 #   cross   build all six release targets
 #   browser the board and web chat checks in Chromium (minutes long). Without a
 #           browser they are skipped, and fail in CI
+#   sheet   only the browser check that a page can't press Approve for the owner
 #
 # No stage means `check test`, which is what the commit hook runs. `make ci`,
-# the gate before a push, adds `cross`. Hosted CI runs all four stages
+# the gate before a push, adds `cross`. Hosted CI runs all the stages
 # (.github/workflows/ci.yml).
 set -eu
 
@@ -20,9 +21,9 @@ set -eu
 
 for stage in "$@"; do
 	case $stage in
-	check | test | cross | browser) ;;
+	check | test | cross | browser | sheet) ;;
 	*)
-		echo "scripts/ci.sh: unknown stage '$stage' (stages: check test cross browser)" >&2
+		echo "scripts/ci.sh: unknown stage '$stage' (stages: check test cross browser sheet)" >&2
 		exit 2
 		;;
 	esac
@@ -112,10 +113,11 @@ for stage in "$@"; do
 			GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build ./...
 		done
 		;;
-	browser)
+	browser | sheet)
 		trap 'exit 130' INT TERM # a stopped check ends in order, as one that failed does
 		failed=
-		for file in scripts/board/check-*.mjs; do
+		[ "$stage" = sheet ] || stage='*'
+		for file in scripts/board/check-$stage.mjs; do
 			echo "==> $file"
 			node "$file" && continue
 			echo "==> once more: some steps are timed, and a busy machine can miss them"

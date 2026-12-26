@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
 )
@@ -166,7 +167,7 @@ func TestReconnectIdentity_TimeoutCannotSettlePreparedGate(t *testing.T) {
 	a := newAdapter()
 	a.prepareIdentityReconnect()
 	gate := a.identityGate()
-	if _, err := a.connAfterIdentitySettled(context.Background()); !errors.Is(err, errIdentityStillResolving) {
+	if _, err := a.connAfterIdentitySettled(context.Background()); !errors.Is(err, adaptercore.ErrIdentityUnsettled) {
 		t.Fatalf("prepared reconnect timeout error = %v, want retryable identity error", err)
 	}
 	select {

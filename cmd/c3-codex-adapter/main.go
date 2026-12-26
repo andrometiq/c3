@@ -82,6 +82,7 @@ func main() {
 }
 
 func run() error {
+	adaptercore.OpenLog("c3-codex-adapter", "adapter.log", " cli=codex")
 	if hostid.StandsDownForT3() {
 		return adaptercore.StandDown()
 	}

@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
@@ -195,35 +197,42 @@ func TestAwaitIdentitySettled_DoesNotWaitWhenNoRecoveryWasEverStarted(t *testing
 	}
 }
 
-// Giving up on a wedged recovery must ANSWER the identity question, not just
-// release one caller. Otherwise the budget is paid again by every later
-// identity-dependent call — the first tools/call waits it out, then the `attach`
-// inside that same call waits it out a second time.
-func TestAwaitIdentitySettled_GivingUpIsAnAnswerAndIsPaidOnlyOnce(t *testing.T) {
+// While a recovery hangs, an attach is refused, on a first connection too: the
+// broker would answer it as a session it doesn't know. The recovery gives up by
+// itself, so the refusal is never for good.
+func TestToolAttach_IsRefusedWhileARecoveryHangsAndGoesOnceItGaveUp(t *testing.T) {
 	isolateAdapterTest(t)
 	prev := recoverSettleBudget
 	recoverSettleBudget = 50 * time.Millisecond
 	t.Cleanup(func() { recoverSettleBudget = prev })
 
 	a := newAdapter()
+	a.RecoverTimeout = 2 * time.Second
 	broker := adaptertest.NewPipeBroker(t, &a.Session)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-
-	// A recovery that is never answered: the gate can only close by giving up.
 	a.RecoverStarted.Store(true)
 	go a.fireRecover(ctx, recoveryTestEntry())
 	if op, ok := broker.NextOp(t, 5*time.Second); !ok || op != ipc.OpRecoverSession {
 		t.Fatalf("recovery never reached the broker (op=%q ok=%v)", op, ok)
 	}
 
-	a.awaitIdentitySettled(ctx) // first caller pays the budget
+	attach := adaptertest.ToolRequest(t, "attach", map[string]any{})
+	if result, err := a.toolAttach(ctx, attach); err != nil || !result.IsError ||
+		!strings.Contains(adaptertest.ResultText(t, result), adaptercore.ErrIdentityUnsettled.Error()) {
+		t.Fatalf("attach during a hanging recovery = %+v, %v; want a word to try again", result, err)
+	}
+	if op, ok := broker.NextOp(t, 50*time.Millisecond); ok {
+		t.Fatalf("a refused attach wrote %q to the broker", op)
+	}
 
-	start := time.Now()
-	a.awaitIdentitySettled(ctx) // second caller must not pay it again
-	if waited := time.Since(start); waited > 20*time.Millisecond {
-		t.Fatalf("the second identity-dependent call waited %v after the first had already given up: one wedged "+
-			"recovery costs one budget per CALLER instead of one per session, so a first tools/call that is "+
-			"itself an attach stalls for two full budgets", waited)
+	select {
+	case <-a.identityGate():
+	case <-time.After(10 * time.Second):
+		t.Fatal("a recovery without an answer never settled: no attach can ever go")
+	}
+	go a.toolAttach(ctx, attach)
+	if op, ok := broker.NextOp(t, 5*time.Second); !ok || op != ipc.OpAttach {
+		t.Fatalf("attach after the recovery gave up wrote %q (ok=%v), want %q", op, ok, ipc.OpAttach)
 	}
 }

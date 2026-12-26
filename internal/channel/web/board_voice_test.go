@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -596,6 +598,105 @@ func TestARecordingOnABoardMadeReadOnlyEndsInTheLogOnly(t *testing.T) {
 	log := boardLog(t, test.c, "plan")
 	if len(test.host.emittedSnapshot()) != 1 || log[len(log)-1].Op != "voice_ended" {
 		t.Fatalf("emitted %d lines, log %+v; want the end logged and not sent", len(test.host.emittedSnapshot()), log)
+	}
+}
+
+// restart stops the board channel and starts it on its files again, a while later.
+func (test *recordingTest) restart(later time.Duration) {
+	test.t.Helper()
+	if err := test.c.Stop(); err != nil {
+		test.t.Fatal(err)
+	}
+	now := test.c.now().Add(later)
+	test.clock = &fakeTimers{}
+	test.c = startBoardChannel(test.t, test.host, func(c *Channel) {
+		c.now = func() time.Time { return now }
+		c.board.after = test.clock.after
+	})
+	test.cookie = loginCookie(test.t, test.c)
+}
+
+// ends are the parts after which C3 ended a recording, as the session read them.
+func (test *recordingTest) ends() (parts []string) {
+	for _, inbound := range test.host.emittedSnapshot() {
+		if _, end, isEnd := strings.Cut(inbound.Text, "] Voice note ended after part "); isEnd {
+			parts = append(parts, end[:1])
+		}
+	}
+	return parts
+}
+
+// A restart takes nothing from a recording's wait and adds nothing: C3 ends it
+// once, at its time or at the start when that is over, and never again.
+func TestARecordingCutByARestartIsEndedOnce(t *testing.T) {
+	test := newRecordingTest(t)
+	test.send("done", 1, true, "refused")
+	test.send("done", 2, false, "refused")
+	test.send("a", 1, true, "refused")
+	test.send("a", 3, true, "refused")
+	test.send("a", 2, true, "refused") // sent again, and late
+	test.restart(2 * time.Minute)
+	test.clock.advance(boardVoiceWait - 2*time.Minute - 10*time.Second)
+	if ends := test.ends(); len(ends) != 0 {
+		t.Fatalf("ended after parts %v before the wait was over", ends)
+	}
+	test.clock.advance(10 * time.Second)
+	if ends := test.ends(); !slices.Equal(ends, []string{"3"}) {
+		t.Fatalf("ended after parts %v, want once, after 3", ends)
+	}
+
+	test.send("b", 1, true, "refused")
+	test.restart(time.Hour)
+	test.clock.advance(0)
+	test.restart(time.Hour)
+	test.clock.advance(time.Hour)
+	if ends := test.ends(); !slices.Equal(ends, []string{"3", "1"}) {
+		t.Fatalf("ended after parts %v, want b ended at the first start and nothing at the second", ends)
+	}
+
+	// The line of an older broker doesn't say which recording it ended.
+	path := filepath.Join(test.c.board.directory, "plan", boardLogName)
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := regexp.MustCompile(`("op":"voice_ended".*),"recording":"[ab]"`).ReplaceAll(log, []byte("$1"))
+	if bytes.Equal(old, log) {
+		t.Fatalf("no end names its recording in %s", log)
+	}
+	if err := os.WriteFile(path, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	test.restart(time.Hour)
+	test.clock.advance(time.Hour)
+	if ends := test.ends(); len(ends) != 2 {
+		t.Fatalf("ended after parts %v: an end from an older broker didn't count", ends)
+	}
+}
+
+// A board made read-only gets no end after a restart.
+func TestARestartEndsNoRecordingOnAReadOnlyBoard(t *testing.T) {
+	test := newRecordingTest(t)
+	test.send("a", 1, true, "refused")
+	if w := serve(test.c, request(http.MethodPost, "/board/plan/close", "", test.cookie, true)); w.Code != http.StatusNoContent {
+		t.Fatalf("close=%d %s", w.Code, w.Body)
+	}
+	test.restart(time.Hour)
+	test.clock.advance(time.Hour)
+	if log := boardLog(t, test.c, "plan"); len(test.ends()) != 0 || log[len(log)-1].Op == "voice_ended" {
+		t.Fatalf("a read-only board got an end: %+v", log)
+	}
+}
+
+// An earlier part that comes late, while the recording goes on, leaves the wait
+// for the next one as it is.
+func TestALatePartDoesNotStopTheWait(t *testing.T) {
+	test := newRecordingTest(t)
+	test.send("a", 2, true, "refused")
+	test.send("a", 1, true, "refused")
+	test.clock.advance(boardVoiceWait)
+	if ends := test.ends(); !slices.Equal(ends, []string{"2"}) {
+		t.Fatalf("ended after parts %v, want once, after 2", ends)
 	}
 }
 

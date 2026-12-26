@@ -25,7 +25,7 @@ func (h *loggingBoardHost) Logf(format string, args ...any) {
 	}
 }
 
-// broker.log is never rotated, so somebody who isn't signed in must not be able to write to it without limit.
+// A running broker's log only grows, so somebody who isn't signed in must not be able to write to it without limit.
 func TestAStrangerCantFillTheLog(t *testing.T) {
 	c, host, _ := newBoardTest(t)
 	logged := &loggingBoardHost{fakeBoardHost: host}

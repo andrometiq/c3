@@ -1225,13 +1225,11 @@ const (
 // Deliberately longer than the recovery's own 8 s so it is a genuine backstop rather
 // than the normal exit: every ordinary failure inside fireRecover (write error,
 // broker error, response timeout) settles the gate by itself well inside this
-// window, so reaching this budget means the recovery goroutine is wedged. It
-// replaced a 3s budget that expired BEFORE fireRecover's own response timeout
-// could — which guaranteed the unidentified-dispatch outcome on any slow
-// broker. A var (not a const) so tests can shorten it, matching livePeekTimeout.
+// window, so reaching this budget means the recovery goroutine is wedged. An
+// attach is then refused, to be tried again; the gate stays with the recovery,
+// which always settles it. A var (not a const) so tests can shorten it, matching
+// livePeekTimeout.
 var recoverSettleBudget = 10 * time.Second
-
-var errIdentityStillResolving = errors.New("identity still resolving after broker reconnect; retry attach")
 
 // livePeekTimeout bounds the flush-time live re-peek of the held count so the
 // deferred notice never delays the first tools/call beyond a moment; on timeout
@@ -1898,28 +1896,15 @@ func (a *adapter) connAfterIdentityGate(ctx context.Context, gate chan struct{})
 		}
 
 		a.idmu.Lock()
-		if a.identitySettled != gate {
-			gate = a.identitySettled
-			a.idmu.Unlock()
+		current, conn := a.identitySettled, a.identityConn
+		a.idmu.Unlock()
+		if current != gate {
+			gate = current
 			continue
 		}
 		if timedOut {
-			if a.identityReconnect {
-				a.idmu.Unlock()
-				return nil, errIdentityStillResolving
-			}
-			// Giving up is scoped to the snapshot that actually timed out. An
-			// old waiter must never close a newer connection's gate.
-			select {
-			case <-gate:
-			default:
-				close(gate)
-			}
-		}
-		conn := a.identityConn
-		a.idmu.Unlock()
-		if timedOut {
-			log.Printf("recover-session: identity still unsettled after %v — dispatching this call as an UNIDENTIFIED session: an `attach` answered now will not silently re-claim this session's own topic (expect the picker) while the recover completes behind it", recoverSettleBudget)
+			log.Printf("recover-session: identity still unsettled after %v: an attach is refused until it is known", recoverSettleBudget)
+			return nil, adaptercore.ErrIdentityUnsettled
 		}
 		return conn, nil
 	}

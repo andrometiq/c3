@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/Andrometiq/c3/internal/c3dir"
+	"github.com/Andrometiq/c3/internal/osutil"
 )
 
 // LogPath returns the broker log file path:
@@ -54,7 +55,7 @@ func SetupLogging() (*os.File, string) {
 		log.SetOutput(os.Stderr)
 		return nil, ""
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	f, err := osutil.OpenLog(path)
 	if err != nil {
 		log.SetOutput(os.Stderr)
 		return nil, ""

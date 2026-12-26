@@ -26,7 +26,10 @@ Telegram API).
 | Source | Path | Notes |
 |---|---|---|
 | Broker | `$XDG_STATE_HOME/c3/broker.log` (default `~/.local/state/c3/broker.log`) | Also written to stderr. Persistent. Override with `C3_LOG_FILE=...`. |
-| Adapters (`c3-claude-adapter`, `c3-agy-adapter`, `c3-cursor-adapter`, `c3-desktop-adapter`, `c3-grok-adapter`) | `$XDG_STATE_HOME/c3/adapter.log` (default `~/.local/state/c3/adapter.log`) | Persistent (`c3-dcode-adapter` writes `dcode-adapter.log` in the same folder; `c3-codex-adapter` and `c3-t3-adapter` write to stderr). |
+| Adapters (`c3-claude-adapter`, `c3-codex-adapter`, `c3-agy-adapter`, `c3-cursor-adapter`, `c3-desktop-adapter`, `c3-grok-adapter`) | `$XDG_STATE_HOME/c3/adapter.log` (default `~/.local/state/c3/adapter.log`) | Persistent (`c3-dcode-adapter` writes `dcode-adapter.log` in the same folder; `c3-t3-adapter` writes to stderr). |
+
+A log over 10 MB is renamed to `<name>.1` when a process that writes it starts, in place of the last
+one. Adapters that run already go on writing in there, so look in both.
 
 The broker log is **always read first.** Adapter stderr is opportunistic.
 

@@ -57,3 +57,7 @@ func ProcessSignalable(pid int) bool {
 	}
 	return code == _STILL_ACTIVE
 }
+
+// tryLock is only for OpenLog, which needs no lock on Windows: the process that
+// renamed the log has the new one open, and an open file can't be renamed here.
+func tryLock(*os.File) bool { return true }

@@ -112,12 +112,17 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
-  # The runner brings its own browser; without one the checks fail. A failure is
-  # shown and doesn't fail the run, which a release needs green: take
-  # continue-on-error out once these have passed here for a while.
+  # The runner brings its own browser; without one the checks fail. The check of
+  # Approve (sheet) fails the run. A failure of the others is shown and doesn't
+  # fail the run, which a release needs green: take continue-on-error out once
+  # these have passed here for a while.
   browser:
     runs-on: ubuntu-latest
-    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [sheet, browser]
+    continue-on-error: ${{ matrix.stage != 'sheet' }}
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -144,4 +149,4 @@ jobs:
 
       - name: Browser checks
         timeout-minutes: 60 # not on the job: that would cancel it, which isn't a failure to continue on
-        run: ./scripts/ci.sh browser
+        run: ./scripts/ci.sh ${{ matrix.stage }}

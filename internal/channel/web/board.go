@@ -55,9 +55,9 @@ const boardGeneralPart = "general"
 
 // boardRecording is a recording waiting for its next part.
 type boardRecording struct {
-	part, from string
-	segment    int // the part it waits after
-	stop       func() bool
+	part, id, from string
+	segment        int // the part it waits after
+	stop           func() bool
 }
 
 // boardState is one board in memory, guarded by boardChannel.mu.
@@ -187,6 +187,9 @@ func (b *boardChannel) Start(_ context.Context, host channel.Host) error {
 	}
 	b.mu.Lock()
 	b.host, b.directory, b.key, b.boards, b.lastNumber = host, directory, key, boards, lastNumber
+	for _, board := range boards {
+		b.resumeRecordingsLocked(board)
+	}
 	b.mu.Unlock()
 	b.dropGoneMedia(filepath.Join(stateDirectory, boardFilesDirectory))
 	host.Logf("board: serving %d boards", len(boards))
@@ -725,6 +728,15 @@ func (b *boardChannel) appendLocked(board *boardState, entry boardLogEntry) erro
 // follows, and ends it at the last part (or the line saying it was cancelled
 // or refused). b.mu held.
 func (b *boardChannel) waitForNextPartLocked(board *boardState, part boardLogEntry) {
+	if part.HasMore && part.Recording != "" {
+		// An earlier part that comes again after a later or the last one of its
+		// recording changes nothing.
+		for _, existing := range board.log {
+			if existing.Op == "voice" && existing.Part == part.Part && existing.Recording == part.Recording && (!existing.HasMore || existing.Segment > part.Segment) {
+				return
+			}
+		}
+	}
 	key, segment := part.Part+" "+part.Recording, part.Segment
 	if previous := board.recordings[key]; previous != nil {
 		previous.stop()
@@ -732,18 +744,32 @@ func (b *boardChannel) waitForNextPartLocked(board *boardState, part boardLogEnt
 		delete(board.recordings, key)
 	}
 	if part.HasMore {
-		// If an earlier segment was resent out of order after a later or terminal
-		// segment of the same recording already arrived, do not arm a stale timer.
-		if part.Recording != "" {
-			for _, existing := range board.log {
-				if existing.Op == "voice" && existing.Part == part.Part && existing.Recording == part.Recording && (!existing.HasMore || existing.Segment > part.Segment) {
-					return
+		recording, number := &boardRecording{part: part.Part, id: part.Recording, from: part.From, segment: segment}, board.record.Number
+		over := max(0, b.web.now().Sub(part.At)) // none of the wait for a new part, any of it for one from the log
+		recording.stop = b.after(boardVoiceWait-over, func() { b.endRecording(number, key, recording) })
+		board.recordings[key] = recording
+	}
+}
+
+// resumeRecordingsLocked reads a loaded board's log again as it was written, so
+// that a recording a restart cut gets its end, unless it has one. b.mu held.
+func (b *boardChannel) resumeRecordingsLocked(board *boardState) {
+	if board.record.Closed {
+		return
+	}
+	for _, entry := range board.log {
+		switch {
+		case entry.Op == "voice" && entry.Segment > 0:
+			b.waitForNextPartLocked(board, entry)
+		case entry.Op == "voice_ended":
+			for key, recording := range board.recordings {
+				// An older broker's line names no recording.
+				if recording.part == entry.Part && recording.segment == entry.Segment && (entry.Recording == "" || recording.id == entry.Recording) {
+					recording.stop()
+					delete(board.recordings, key)
 				}
 			}
 		}
-		recording, number := &boardRecording{part: part.Part, from: part.From, segment: segment}, board.record.Number
-		recording.stop = b.after(boardVoiceWait, func() { b.endRecording(number, key, recording) })
-		board.recordings[key] = recording
 	}
 }
 
@@ -758,7 +784,7 @@ func (b *boardChannel) endRecording(number int64, key string, recording *boardRe
 			return nil // a later part restarted the wait after this timer went off
 		}
 		delete(board.recordings, key)
-		entry = boardLogEntry{Dir: "in", ID: board.nextID(), Op: "voice_ended", Part: recording.part, Segment: recording.segment, From: "C3",
+		entry = boardLogEntry{Dir: "in", ID: board.nextID(), Op: "voice_ended", Part: recording.part, Segment: recording.segment, Recording: recording.id, From: "C3",
 			Text: fmt.Sprintf("Voice note ended after part %d: no further part arrived.", recording.segment)}
 		if board.record.Closed {
 			return b.appendLocked(board, entry)

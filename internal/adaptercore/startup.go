@@ -32,7 +32,7 @@ func OpenLog(adapter, file, mark string) {
 		return
 	}
 	path := filepath.Join(dir, file)
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	f, err := osutil.OpenLog(path)
 	if err != nil {
 		return
 	}

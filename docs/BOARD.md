@@ -451,12 +451,12 @@ be refused, and the session would wait for good. So after a part that says more 
 one part length (five minutes) plus two minutes; each later part of the recording starts the wait
 again, and its last part (or a `cancelled` or `refused` line saying it is the last) ends it. If no
 part comes, the session reads `Voice note ended after part 3: no further part arrived.` under C3's
-header, with its own `msg` id, and the log gets `{op: "voice_ended", part, segment: 3, from: "C3",
-text}`, which the page shows. A part that still comes after that is delivered as usual. On a board
-made read-only the line is only logged: its route is gone and the session was told the board
-closed. Parts belong to a recording by board part, or by `X-Voice-Recording` when the shell sends
-it. The wait lives in memory: after a broker restart an unfinished recording isn't closed by C3;
-the shell's next part or the owner's next message moves it on.
+header, with its own `msg` id, and the log gets `{op: "voice_ended", part, segment: 3, recording,
+from: "C3", text}`, which the page shows. A part that still comes after that is delivered as usual.
+On a board made read-only the line is only logged: its route is gone and the session was told the
+board closed. Parts belong to a recording by board part, or by `X-Voice-Recording` when the shell
+sends it. The log keeps the wait over a broker restart: C3 ends the recording at its time, or at the
+start if that is over; on a board made read-only it then adds no line.
 
 **Spoken replies.** The shell reads the session's messages aloud; the frame can't, having no network.
 Each answer in C3's chat has a play button, a filled disc as Telegram draws a voice note's: a play
