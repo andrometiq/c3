@@ -153,6 +153,7 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		holder, isHeld := b.Routes.Holder(key)
 		isForGuests := !isHeld && b.isGuestChat(key)
 		isSilent := b.isRemovedGuestChat(key, rows) ||
+			b.sleepOf(holder).isAsleep() && slices.ContainsFunc(holder.Routes(), b.isConnectingT3) || // that wakes it in a moment
 			isForGuests && !slices.ContainsFunc(rows, func(row queue.TrackedInbound) bool {
 				sender := row.Inbound.Sender // a poll's result has none, or its voters
 				return !isUpload(row) && sender != c3types.Sender{} && sender.Guest != c3types.PollVoters

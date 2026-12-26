@@ -31,9 +31,7 @@ func (w *RouteWorker) fetchWithIdentities(job *FetchJob) (result FetchResult) {
 		}
 		if kept := w.throughLastPush(job.Owner, rows); len(kept) < len(rows) && w.broker.isAsleepByNow(job.Owner, true) {
 			rows = kept
-			if !slices.ContainsFunc(job.Owner.Routes(), w.broker.isConnectingT3) { // that wakes it in a moment
-				w.broker.noticeSleep(w.key) // before anybody had the chat, C3 could only say that it holds a message
-			}
+			w.broker.noticeSleep(w.key) // before anybody had the chat, C3 could only say that it holds a message
 		}
 		total := len(rows)
 		if !job.All && job.Limit >= 0 {
