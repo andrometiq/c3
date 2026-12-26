@@ -66,6 +66,12 @@ type Channel interface {
 	ValidateTopic(chatID int64, threadID int64) error
 }
 
+// PrivateTopics is implemented by a channel whose private chats can have topics, as its groups have.
+type PrivateTopics interface {
+	// PrivateTopics makes links to topics while they are on. Else err says, for the owner to read, how to switch them on.
+	PrivateTopics() (link func(chatID, topicID int64) string, err error)
+}
+
 // ReadbackSender is the optional voice-transcript renderer implemented by a
 // channel that wants a channel-native readback after STT succeeds. The broker
 // discovers it with a type assertion; it is intentionally not required by

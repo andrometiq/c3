@@ -225,7 +225,9 @@ func (r *runner) status(ctx context.Context, id string) (*ipc.AgentStatus, error
 	}
 	status.T3Version, _ = r.server.Offers()
 	if m, err := r.member(id); err == nil {
-		status.HasOldTools = m.hasOldTools()
+		runs, _ := lenient[[]statusRun](projection.Runs)
+		status.HasOldTools, status.HasUnsent = m.hasOldTools(), !m.isQuiet(runs) ||
+			slices.ContainsFunc(runs, func(run statusRun) bool { return run.Status == "queued" })
 		m.locked(func() { status.KeepsFull = m.hasYes() && !m.isChangedInT3(status.Mode) })
 	}
 	return status, nil

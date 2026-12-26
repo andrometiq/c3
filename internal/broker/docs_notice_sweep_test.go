@@ -26,7 +26,7 @@ func TestDocsQuoteAllNoticeExamples(t *testing.T) {
 	usage := read("../../docs/USAGE.md")
 	keyboard := permKeyboard("abcde")
 	permission := permPromptText("Bash", "git push origin fix/flaky-test") + "\n\n[" + keyboard[0][0].Text + "] [" + keyboard[0][1].Text + "]"
-	global := strings.Replace(b.statusGlobal(), fmt.Sprintf("(pid %d)", os.Getpid()), "(pid 12345)", 1)
+	global := strings.Replace(b.statusGlobal(0), fmt.Sprintf("(pid %d)", os.Getpid()), "(pid 12345)", 1)
 	// The Markdown example's two-space indent is presentation, not output.
 	global = strings.ReplaceAll(global, "\n", "\n  ")
 	for _, tc := range []struct{ doc, text string }{

@@ -85,9 +85,10 @@ func (b *Broker) resolveTopicRoute(chanName, name, target string, topicID *int64
 		}
 	}
 
-	// name → default group first, then across groups.
+	// name → the group that was named, else the default group first, then across groups.
 	if name != "" {
-		if tp, tok := b.Mappings().LookupTopicInDefaultGroup(chanName, name); tok {
+		gName, _, _ := b.resolveGroup(cc, group)
+		if tp, tok := b.Mappings().LookupTopicInGroup(chanName, gName, name); tok {
 			tid := tp.TopicID
 			return observeResolution{
 				key:    MakeRouteKey(chanName, tp.ChatID, &tid),
@@ -97,6 +98,9 @@ func (b *Broker) resolveTopicRoute(chanName, name, target string, topicID *int64
 			}
 		}
 		hits := b.Mappings().LookupTopicAcrossGroups(chanName, name)
+		if group != "" {
+			hits = nil
+		}
 		switch {
 		case len(hits) == 1:
 			tp := hits[0]
@@ -136,6 +140,9 @@ func (b *Broker) handleObserve(conn *ipc.Conn, stub *Stub, raw []byte) {
 		chanName = b.primaryChannel()
 	}
 	res := b.resolveTopicRoute(chanName, req.Name, req.Target, req.TopicID, req.Group)
+	if res.status == observeOK && b.isStrangersTopic(res.key) {
+		res.status = observeNotFound
+	}
 	if res.status != observeOK {
 		// A non-ok resolution still returns a well-formed response so the panel
 		// can render the state (not_found → offer take-over-creates, etc.).

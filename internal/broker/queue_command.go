@@ -49,13 +49,13 @@ const (
 type cmdScope struct {
 	channel string
 	dm      bool  // private chat: resolve across every route on the channel
-	chatID  int64 // group scope: only routes with this chat id
+	chatID  int64 // where it was typed; group scope: only routes with this chat id
 }
 
 // commandScope derives the B2 scope from where the command was typed.
 func (b *Broker) commandScope(in *c3types.Inbound) cmdScope {
 	if isPrivateChat(in) {
-		return cmdScope{channel: in.Channel, dm: true}
+		return cmdScope{channel: in.Channel, dm: true, chatID: in.ChatID}
 	}
 	return cmdScope{channel: in.Channel, chatID: in.ChatID}
 }
@@ -165,7 +165,7 @@ func (b *Broker) queueIndex(scope cmdScope) []queueRow {
 			continue // B2: group scope sees only its own chat's routes
 		}
 		key := MakeRouteKey(qrk.Channel, qrk.ChatID, qrk.TopicID)
-		if st.Pending = b.pendingArrived(key); st.Pending == 0 {
+		if st.Pending = b.pendingArrived(key); st.Pending == 0 || b.isHidden(key, scope.chatID) {
 			continue
 		}
 		rows = append(rows, queueRow{
@@ -271,7 +271,7 @@ func (b *Broker) resolveQueueRef(tok cmdToken, scope cmdScope, role refRole) (qu
 			if !ok || cc.DMChatID == 0 {
 				return queueRef{}, fmt.Sprintf("⚠️ dm is not configured — channels.%s.dm_chat_id is not set in mappings.json (pair the DM via c3-broker setup first)", scope.channel)
 			}
-			if !scope.dm && role == refSource {
+			if role == refSource && (!scope.dm || b.isHidden(MakeRouteKey(scope.channel, cc.DMChatID, nil), scope.chatID)) {
 				return queueRef{}, "⚠️ «dm» is operator-private — run that command in the DM instead"
 			}
 			return queueRef{key: RouteKey{Channel: scope.channel, ChatID: cc.DMChatID}, name: "dm"}, ""
@@ -305,7 +305,7 @@ func (b *Broker) resolveQueueRef(tok cmdToken, scope cmdScope, role refRole) (qu
 	}
 	var inScope, elsewhere []mappings.Topic
 	for _, tp := range cc.Topics {
-		if !strings.EqualFold(tp.Name, name) {
+		if !strings.EqualFold(tp.Name, name) || b.isHidden(MakeRouteKey(scope.channel, tp.ChatID, &tp.TopicID), scope.chatID) {
 			continue
 		}
 		if scope.dm || tp.ChatID == scope.chatID {

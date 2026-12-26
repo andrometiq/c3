@@ -8,6 +8,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel/telegram"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mappings"
 )
 
 // TestBrokerCardButtonsRecognisedByTelegram checks that every kind of card the
@@ -44,6 +45,9 @@ func TestBrokerCardButtonsRecognisedByTelegram(t *testing.T) {
 	_, t3StartButtons := (&t3Card{folders: []string{"/work"}, canSwitch: true, canTrust: true}).view("card1", t3ViewStart, time.Now())
 	_, t3NewsButtons := (&t3Card{isNews: true, news: "done", threads: []ipc.T3Thread{{ID: "t1"}}}).view("card2", "", time.Now())
 
+	f.b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddAllowedGroup(-100) })
+	_, moveButtons := f.b.moveList()
+
 	cards := []struct {
 		name         string
 		wantPrefix   string
@@ -56,6 +60,7 @@ func TestBrokerCardButtonsRecognisedByTelegram(t *testing.T) {
 		{"t3-start", "c3:t3:", true, t3StartButtons},
 		{"t3-news", "c3:t3:", true, t3NewsButtons},
 		{"watch", "c3:watch:", true, [][]c3types.Button{(&watch{ID: 1}).button("Stop", watchStop, true), (&watch{ID: 1}).button("Go on", watchGo, false)}},
+		{"move", "c3:move:", true, moveButtons},
 		{"owner-ask", "c3:ask:", true, askKeyboardFor(&pendingAsk{askID: "AAAAAAAA", options: []string{"Yes"}, multi: true, allowSkip: true, forOwner: true})},
 		{"ask", "ask:", false, askKeyboardFor(&pendingAsk{askID: "AAAAAAAA", options: []string{"Yes"}, multi: true, allowSkip: true})},
 	}

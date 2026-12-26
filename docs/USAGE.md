@@ -238,6 +238,32 @@ Configure multiple Telegram supergroups in `mappings.json`:
 
 Each group needs the bot as an admin with `Manage Topics`.
 
+## Your projects in your private chat
+
+Your projects can be topics of your own private chat with the bot instead of a group's. Nobody else can write or read there. Two switches turn it on:
+
+1. In Telegram, open `@BotFather`, pick the bot, and switch on its topics (Threaded Mode). C3 only reads that switch, and `/private` says so if it is off. Leave users allowed to create topics.
+2. Send `/private` in your private chat with the bot, and tap **Allow** on the card. This adds a group `private` to `mappings.json`, whose chat id is yours, and makes it the default. If you kept [full access](#t3-code) in the whole private chat, that ends, because it was meant for one conversation; each topic asks again.
+
+From then on new projects start there. The group and its topics work as before, and `attach(name="<name>", group="<group>")` still reaches them.
+
+**To start a project** write under **New Thread** in that chat. Telegram makes a topic and names it, and C3 takes over the name, also when you change it later. With [T3](#t3-code) on, C3 answers with the card of `/t3`. Your message waits meanwhile and goes in first. Without T3, or from a terminal, `attach <name>` works as in a group.
+
+**To move a topic from a group** send `/private` again. The list has the last used first. A tap moves one topic, and the button on top moves all that a session has or that were used in the last 30 days. The new topic gets the T3 thread (which keeps its web chat and boards), the messages that wait, the folder, and what the sessions remember, and each of the two topics gets a link to the other. Many topics take a while, because Telegram limits how much a bot may do in one chat; the list counts along. Then it says what moved, and what stays and why:
+
+- a thread whose turn runs, or that waits for you: move it when that is over. A server or another command that it left running goes on, but what the thread says when that ends shows in T3 alone;
+- a topic whose name another one in your private chat has: rename one of the two;
+- a session in a terminal: end it, move the topic, and resume the session, which finds the new topic by itself;
+- a message or an answer on its way, also one that waits in T3 for its turn, or a voice note that isn't written down yet: try again in a minute.
+
+What was written stays in the group, and so do the topic's [watches](#watches), which the list counts. If a move stops halfway, the topic is still on the list, and a second tap goes on from there, in the same new topic if you haven't deleted it. C3 never deletes a topic.
+
+**To go back** set `default_group` in `mappings.json` to the old group and run `/c3:reload-config`. Topics that moved stay where they are.
+
+`/queue`, `/drain`, `/status` and the cards of `/t3` in any other chat, also another operator's, don't name these topics or show what waits in them. The agents' own tools see them, and another operator can still take over a T3 thread with `/t3`, as from any chat.
+
+Only the owner's chat can be such a group. C3 refuses topics of anybody else's private chat with the bot, whatever `mappings.json` says.
+
 ## Cross-CLI on the same project
 
 You're in `~/projects/widget`. You started Claude Code there earlier and attached it to topic `widget` (a bare `attach` seeds the current project first in the picker, so it's one tap). Now you want to ask Codex something about the same project. From a different terminal:
@@ -301,7 +327,7 @@ A thread also falls asleep by itself, 60 minutes after its last work or its last
 
 If a thread has full access when a message from the chat comes, C3 first sets it to Auto, which T3 may allow only when the turn is over, and what Claude runs in the background too. For agents from T3's ACP registry T3 approves everything on Auto too, so C3 sets those threads to Supervised. The line that says so has a button **Keep full access**, for the owner alone. After your tap, the next message that finds the thread idle brings back what it had, and C3 leaves it so. The agent then asks nobody first, whichever operator writes. That holds for this thread in this chat, until you change the mode in T3 or on the thread's [page](#the-thread-of-a-topic), connect the thread to another chat, give it another agent, or a guest writes.
 
-To stop the question in a whole group, or in your private chat with the bot, tap **🔓 Keep full access in this whole group** on the card of `/t3` (which adds the chat's id to `t3.trusted_chats` in `mappings.json`); in the private chat the button says **in this chat**. C3 then leaves full access where a thread has it, but gives it to none. **🔒 Ask about full access again** takes that back. Only the owner can tap either, and a guest chat has neither. C3 never gives a guest's message to a thread with full access. If one waits in T3 and you raise the mode in T3 yourself, it does run with full access. The first thing that a guest writes, taps, or reacts to in such a group also takes the group off `t3.trusted_chats`, and you get a line about it.
+To stop the question in a whole group, or in your private chat with the bot, tap **🔓 Keep full access in this whole group** on the card of `/t3` (which adds the chat's id to `t3.trusted_chats` in `mappings.json`); in the private chat the button says **in all of this private chat**. C3 then leaves full access where a thread has it, but gives it to none. **🔒 Ask about full access again** takes that back. Only the owner can tap either, and a guest chat has neither. C3 never gives a guest's message to a thread with full access. If one waits in T3 and you raise the mode in T3 yourself, it does run with full access. The first thing that a guest writes, taps, or reacts to in such a group also takes the group off `t3.trusted_chats`, and you get a line about it.
 
 A guest's message never goes into a turn at work; it gets the next one. If you type in T3 into a turn that has a message from a chat with guests, the answer stays in T3, and the chat reads "The answer to this stayed at the computer." That holds for a question of such a turn too: you get a line about it in your private chat. When you connect a thread to another topic, nothing that began in the old one goes to the new one, except what the agent still waits for: it is asked again there.
 

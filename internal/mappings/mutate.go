@@ -1,6 +1,11 @@
 package mappings
 
-import "time"
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"time"
+)
 
 // UpsertTopic inserts a new topic or updates an existing one (matched by
 // channel + chat_id + topic_id). Creates the channel entry if missing.
@@ -11,12 +16,47 @@ func (mf *MappingsFile) UpsertTopic(channel string, t Topic) {
 	cc := mf.Channels[channel]
 	for i, existing := range cc.Topics {
 		if existing.ChatID == t.ChatID && existing.TopicID == t.TopicID {
+			t.MadeFor = cmp.Or(t.MadeFor, existing.MadeFor)
 			cc.Topics[i] = t
 			mf.Channels[channel] = cc
 			return
 		}
 	}
 	cc.Topics = append(cc.Topics, t)
+	mf.Channels[channel] = cc
+}
+
+// MoveTopic lets all that is remembered of a topic point to another one, and drops the first from the registry.
+func (mf *MappingsFile) MoveTopic(channel string, from, to Topic) {
+	moveRef := func(in string, chatID *int64, topicID **int64, name, group *string) {
+		if in == channel && *chatID == from.ChatID && *topicID != nil && **topicID == from.TopicID {
+			*chatID, *topicID, *name, *group = to.ChatID, cloneInt64(&to.TopicID), to.Name, to.Group
+		}
+	}
+	move := func(ref *RouteRef) { moveRef(ref.Channel, &ref.ChatID, &ref.TopicID, &ref.Name, &ref.Group) }
+	for cwd, m := range mf.Mappings {
+		topicID := &m.TopicID
+		moveRef(m.Channel, &m.ChatID, &topicID, &m.Name, &m.Group)
+		m.TopicID = *topicID
+		mf.Mappings[cwd] = m
+	}
+	for _, entries := range append(slices.Collect(maps.Values(mf.SessionAttachmentsByCLI)), mf.SessionAttachments) {
+		for id, sa := range entries {
+			moveRef(sa.Channel, &sa.ChatID, &sa.TopicID, &sa.Name, &sa.Group)
+			for i := range sa.Routes {
+				move(&sa.Routes[i])
+			}
+			if sa.Output != nil {
+				move(sa.Output)
+			}
+			entries[id] = sa
+		}
+	}
+	for i := range mf.TakenRoutes {
+		move(&mf.TakenRoutes[i].Route)
+	}
+	cc := mf.Channels[channel]
+	cc.Topics = slices.DeleteFunc(cc.Topics, func(topic Topic) bool { return topic.ChatID == from.ChatID && topic.TopicID == from.TopicID })
 	mf.Channels[channel] = cc
 }
 

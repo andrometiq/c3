@@ -57,6 +57,8 @@ type DrainSpec struct {
 	TargetName string
 	// Selector picks which pending lines move. The zero value selects ALL.
 	Selector DrainSelector
+	// IsMove is for a topic that moves with its session: the topic gets a line of its own.
+	IsMove bool
 }
 
 // DrainSelector picks which pending lines a drain moves, applied against the
@@ -474,6 +476,9 @@ func (b *Broker) drainAdvisory(spec DrainSpec, res *DrainResult) {
 			log.Printf("drain nudge dst=%s write to cli=%s pid=%d conn=%d failed — falling back to topic notice",
 				res.TargetKey, holder.CLI, holder.PID, holder.ConnID)
 		}
+	}
+	if spec.IsMove {
+		return
 	}
 	var topicID *int64
 	if spec.Target.HasTopic {

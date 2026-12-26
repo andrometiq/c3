@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,6 +32,19 @@ func TestSendReplySaysThatTheChatRefused(t *testing.T) {
 	client := &richRefuser{}
 	c := &Channel{host: &fakeHost{}, bot: &gotgbot.Bot{Token: "test", BotClient: client}, ctx: t.Context(), rate: newRateLimiter(), endpoints: []string{""}, reach: newReachability()}
 	if _, err := c.SendReply(c3types.ReplyArgs{ChatID: 42, Text: strings.Repeat("x", 5000), Markup: c3types.MarkupNone}); !errors.Is(err, channel.ErrRefused) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+type noThread struct{ gotgbot.BotClient }
+
+func (noThread) RequestWithContext(context.Context, string, string, map[string]any, *gotgbot.RequestOpts) (json.RawMessage, error) {
+	return nil, &gotgbot.TelegramError{Code: 400, Description: "Bad Request: message thread not found"}
+}
+
+func TestADeletedTopicIsARefusal(t *testing.T) {
+	c := &Channel{host: &fakeHost{}, bot: &gotgbot.Bot{Token: "test", BotClient: noThread{}}, ctx: t.Context(), rate: newRateLimiter(), endpoints: []string{""}, reach: newReachability()}
+	if err := c.ValidateTopic(42, 7); !errors.Is(err, channel.ErrRefused) {
 		t.Errorf("err = %v", err)
 	}
 }

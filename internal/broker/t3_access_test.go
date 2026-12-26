@@ -95,7 +95,7 @@ func TestFullAccessIsSwitchedInItsOwnWords(t *testing.T) {
 	b, ch := t3Broker(t)
 	standInRun(t, b, twoT3Threads)
 	private := &t3Card{canSwitch: true, canTrust: true, target: MakeRouteKey("telegram", guestTestOwner, nil)}
-	if _, buttons := private.view("id", t3ViewStart, time.Now()); !strings.HasSuffix(t3Labels(buttons), "|🔓 Keep full access in this chat =keep") {
+	if _, buttons := private.view("id", t3ViewStart, time.Now()); !strings.HasSuffix(t3Labels(buttons), "|🔓 Keep full access in all of this private chat =keep") {
 		t.Errorf("a private chat's card has %s", t3Labels(buttons))
 	}
 

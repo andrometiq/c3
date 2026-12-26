@@ -64,6 +64,8 @@ You need:
   4. **Add your bot** to the group.
   5. **Enable Topics** in group settings. Do this *before* the next step — "Allow create topics" only appears in the admin checklist once Topics are on.
   6. **Promote the bot to admin** with these rights checked: **Manage Topics**, **Send Messages**, **Delete Messages**, **Pin Messages**. Everything else off.
+
+  Setup needs the group. Afterwards you can have your projects as topics of your own private chat with the bot instead, and leave the group unused: see [Your projects in your private chat](USAGE.md#your-projects-in-your-private-chat).
 - **Your phone (or any Telegram client)** for pairing. Setup discovers your user id and the group's chat id automatically: you send a short code to the bot in DM, and another in the group. No id hunting.
 - **For Codex integration:** Codex CLI installed (typically via `npm install -g @openai/codex` or similar). The C3 launcher will detect it. NVM users: take note — long-running shells hash `codex` to your NVM path, so the install step below symlinks both `~/.local/bin/codex` and the NVM bin path.
 - **For voice transcription (STT plugin):** the shipped first-class STT plugin runs a four-provider chain: Gemini 3.7 Flash (OpenRouter) → Soniox Async v5 → ElevenLabs Scribe v2 → Sarvam Saaras v3. Providers without a configured key skip immediately; the first non-empty transcript wins, and `C3_STT_CHAIN` overrides the order. The plugin lives at `plugins/c3/stt/`; the broker subprocesses `python3` to run it. You need:

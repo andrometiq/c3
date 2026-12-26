@@ -26,6 +26,7 @@ type AgentStatus struct {
 	State     string    `json:"state,omitempty"` // "working", "idle" or what it waits for
 	Since     time.Time `json:"since,omitzero"`
 	NeedsUser bool      `json:"needs_user,omitempty"`
+	HasUnsent bool      `json:"has_unsent,omitempty"` // a message or an answer is on its way, and the answer is lost if the thread gets another chat
 
 	Folder      string `json:"folder,omitempty"`
 	PullRequest string `json:"pull_request,omitempty"`

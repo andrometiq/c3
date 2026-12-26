@@ -271,7 +271,7 @@ func TestStatusNoticeSameQueuedRowsAndHistoryGolden(t *testing.T) {
 			if got != want {
 				t.Fatalf("got %q\nwant %q", got, want)
 			}
-			if strings.Contains(b.statusGlobal(), "secret") || strings.Contains(got, "secret") {
+			if strings.Contains(b.statusGlobal(0), "secret") || strings.Contains(got, "secret") {
 				t.Fatal("status exposed token")
 			}
 		})

@@ -974,7 +974,7 @@ func (c *Channel) CreateTopic(chatID int64, name string) (int64, error) {
 // On a real topic this fires a brief typing indicator; on an invalid one
 // Telegram returns 400.
 func (c *Channel) ValidateTopic(chatID int64, threadID int64) error {
-	return c.sendTyping(chatID, &threadID)
+	return markRefused(c.sendTyping(chatID, &threadID))
 }
 
 // attachmentsDir resolves the attachment cache dir and sweeps the stale

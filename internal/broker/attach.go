@@ -781,7 +781,7 @@ func (b *Broker) attachByTopicID(conn *ipc.Conn, stub *Stub, chanName string, ch
 	if !ok {
 		_ = conn.WriteJSON(ipc.AttachedMsg{
 			Op: ipc.OpAttached, OK: false,
-			Err: fmt.Sprintf("attach: group %q not in mappings.json:channels.%s.groups", groupName, chanName),
+			Err: fmt.Sprintf("attach: group %q not in mappings.json:channels.%s.groups, or not the owner's own chat", groupName, chanName),
 		})
 		return
 	}
@@ -834,10 +834,10 @@ func (b *Broker) attachByTopicID(conn *ipc.Conn, stub *Stub, chanName string, ch
 	tid := topicID
 	key := MakeRouteKey(chanName, gCfg.ChatID, &tid)
 	already := isAlreadyHoldingUnchanged(stub, key, add)
-	if !b.tryClaim(conn, stub, key, fmt.Sprintf("topic %d", topicID), steal, replay, add) {
+	tp, _ := b.Mappings().LookupTopicByID(chanName, gCfg.ChatID, topicID)
+	if !b.tryClaim(conn, stub, key, tp.Name, steal, replay, add) {
 		return
 	}
-	tp, _ := b.Mappings().LookupTopicByID(chanName, gCfg.ChatID, topicID)
 	b.persistMapping(stub, chanName, gCfg.ChatID, topicID, tp.Name, gName)
 
 	_ = conn.WriteJSON(b.withRouteSet(stub, b.withBacklog(key, ipc.AttachedMsg{
@@ -860,10 +860,10 @@ func (b *Broker) attachByTopicID(conn *ipc.Conn, stub *Stub, chanName string, ch
 // consults the saved cwd→topic mapping (the silent mis-target class this
 // redesign closes; spec §1-§2). Steps:
 //
-//  1. Search default group for `name` → if found, claim it.
-//  2. Else search all groups → if found in non-default, propose
+//  1. Search the named group, or the default one, for `name` → if found, claim it.
+//  2. Else search all groups → if found in another, propose
 //     disambiguation (action="use_existing_other_group").
-//  3. Else propose creation in default group (action="create").
+//  3. Else propose creation in that group (action="create").
 //
 // On any "propose" outcome the response carries needs_confirmation=true and
 // a Proposal payload; the agent re-calls attach with create=true to confirm.
@@ -878,7 +878,7 @@ func (b *Broker) attachByName(conn *ipc.Conn, stub *Stub, chanName, name, cwd, g
 	gName, gCfg, ok := b.resolveGroup(cc, groupName)
 	if !ok {
 		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: false,
-			Err: fmt.Sprintf("attach: group %q not in mappings.json:channels.%s.groups", groupName, chanName)})
+			Err: fmt.Sprintf("attach: group %q not in mappings.json:channels.%s.groups, or not the owner's own chat", groupName, chanName)})
 		return
 	}
 
@@ -892,9 +892,9 @@ func (b *Broker) attachByName(conn *ipc.Conn, stub *Stub, chanName, name, cwd, g
 		return
 	}
 
-	// 1. Default-group search.
-	if tp, ok := b.Mappings().LookupTopicInDefaultGroup(chanName, name); ok && tp.Group == gName {
-		// In the default group already — silent claim.
+	// 1. Search of the group.
+	if tp, ok := b.Mappings().LookupTopicInGroup(chanName, gName, name); ok {
+		// In the group already — silent claim.
 		tid := tp.TopicID
 		key := MakeRouteKey(chanName, tp.ChatID, &tid)
 		already := isAlreadyHoldingUnchanged(stub, key, add)
@@ -1048,6 +1048,9 @@ func (b *Broker) tryClaim(conn *ipc.Conn, stub *Stub, key RouteKey, label string
 // claimRoute is tryClaim for a caller that holds a lock: a client that doesn't
 // read would block the write, so the refusal comes back instead. Nil: claimed.
 func (b *Broker) claimRoute(stub *Stub, key RouteKey, label string, steal, replay, add bool) (refusal *ipc.AttachedMsg) {
+	if b.isStrangersTopic(key) {
+		return &ipc.AttachedMsg{Op: ipc.OpAttached, OK: false, Err: "attach: " + strangersTopicText}
+	}
 	if add && !isBoardRoute(key) {
 		for _, held := range stub.Routes() {
 			if held.Channel != key.Channel || replay && held == key {
@@ -1783,6 +1786,10 @@ func (b *Broker) claimRecordedRouteWithReason(stub *Stub, sid string, key RouteK
 		log.Printf("recover: SKIPPED session=%s route=%q (its channel is off)", sid, name)
 		return false, formatRecoverSkipSentence(label, "its channel is off")
 	}
+	if b.isStrangersTopic(key) {
+		log.Printf("recover: SKIPPED session=%s route=%q (a topic of a private chat that isn't the owner's)", sid, name)
+		return false, formatRecoverSkipSentence(label, strangersTopicText)
+	}
 	if isBoardRoute(key) {
 		b.boardOwnership.Lock()
 		defer b.boardOwnership.Unlock()
@@ -2058,7 +2065,7 @@ func (b *Broker) SaveMappings() error {
 
 // resolveGroup returns the group name + config for the attach's group choice.
 // If groupName is empty, returns the channel's default. Returns false if the
-// group isn't configured.
+// group isn't configured, or is the private chat of somebody else than the owner.
 func (b *Broker) resolveGroup(cc mappings.ChannelConfig, groupName string) (string, mappings.GroupConfig, bool) {
 	if groupName == "" {
 		groupName = cc.DefaultGroup
@@ -2067,6 +2074,9 @@ func (b *Broker) resolveGroup(cc mappings.ChannelConfig, groupName string) (stri
 		return "", mappings.GroupConfig{}, false
 	}
 	gCfg, ok := cc.Groups[groupName]
+	if owner, isKnown := b.Mappings().Owner(); gCfg.ChatID > 0 && !(isKnown && gCfg.ChatID == owner) {
+		return groupName, mappings.GroupConfig{}, false
+	}
 	return groupName, gCfg, ok
 }
 

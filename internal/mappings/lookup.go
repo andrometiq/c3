@@ -18,12 +18,16 @@ func (mf *MappingsFile) LookupTopicInDefaultGroup(channel, name string) (Topic, 
 	if mf == nil {
 		return Topic{}, false
 	}
-	cc, ok := mf.Channels[channel]
-	if !ok || cc.DefaultGroup == "" {
+	return mf.LookupTopicInGroup(channel, mf.Channels[channel].DefaultGroup, name)
+}
+
+// LookupTopicInGroup returns the topic with a name in one group. "" is no group.
+func (mf *MappingsFile) LookupTopicInGroup(channel, group, name string) (Topic, bool) {
+	if mf == nil || group == "" {
 		return Topic{}, false
 	}
-	for _, tp := range cc.Topics {
-		if tp.Name == name && tp.Group == cc.DefaultGroup {
+	for _, tp := range mf.Channels[channel].Topics {
+		if tp.Name == name && tp.Group == group {
 			return tp, true
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -15,7 +16,7 @@ import (
 )
 
 // HandleCommand handles broker-owned Telegram bot commands: "/status",
-// "/queue", "/drain", "/t3", "/commands" and "/watch" (each optionally "@<bot>"-suffixed on the command
+// "/queue", "/drain", "/t3", "/commands", "/private" and "/watch" (each optionally "@<bot>"-suffixed on the command
 // token). A "/status" sent in a topic returns that topic's status; in
 // DM/General it returns the global summary. "/queue" and "/drain" are the
 // pooled-queue command surface (queue_command.go; design spec
@@ -27,7 +28,7 @@ import (
 //   - Any text that starts with "/" from a guest is handled silently, whatever
 //     the command.
 //   - No worker round-trip blocks the poll goroutine (A1): /status,
-//     /drain, /t3, /commands, /watch and /queue <q> return ("", true) and post their reply from a spawned
+//     /drain, /t3, /commands, /private, /watch and /queue <q> return ("", true) and post their reply from a spawned
 //     goroutine via the channel's SendReply, /sleep and /wake from the chat's worker.
 //   - ("", true) means handled with NOTHING to send — the channel skips the
 //     send (and still marks the update done). That covers both the async path
@@ -88,6 +89,9 @@ func (h *BrokerHost) runCommand(in *c3types.Inbound, cmd, rest string) (string, 
 		return "", true
 	case strings.EqualFold(cmd, "/commands") && t3.IsOn():
 		go h.broker.t3Command(MakeRouteKey(in.Channel, in.ChatID, in.TopicID), "commands "+rest)
+		return "", true
+	case strings.EqualFold(cmd, "/private"):
+		go h.broker.privateCommand(MakeRouteKey(in.Channel, in.ChatID, in.TopicID), in.Sender.UserID)
 		return "", true
 	case strings.EqualFold(cmd, "/watch"):
 		go h.broker.watchCommand(MakeRouteKey(in.Channel, in.ChatID, in.TopicID), rest, in.Timestamp, in.Edited)
@@ -163,8 +167,8 @@ func (b *Broker) queuedCount(key RouteKey) string {
 // twice recognises it as one problem, not two.
 const queueDegradedStatusLine = "⚠️ " + queueDisabledWarning
 
-// statusGlobal renders the broker-wide summary (empty queues omitted).
-func (b *Broker) statusGlobal() string {
+// statusGlobal renders the broker-wide summary (empty queues omitted) for a chat.
+func (b *Broker) statusGlobal(chatID int64) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "📊 Broker up (pid %d).", os.Getpid())
 	if b.Queue == nil {
@@ -174,6 +178,9 @@ func (b *Broker) statusGlobal() string {
 		return sb.String()
 	}
 	all := b.Queue.StatusAll()
+	maps.DeleteFunc(all, func(k queue.RouteKey, _ queue.Status) bool {
+		return b.isHidden(MakeRouteKey(k.Channel, k.ChatID, k.TopicID), chatID)
+	})
 	if len(all) > 0 {
 		type row struct {
 			name    string
@@ -217,7 +224,7 @@ func (b *Broker) statusGlobal() string {
 	}
 	var routeLines []string
 	for _, claim := range b.Routes.Snapshot() {
-		if claim.Stub.IsAlive() {
+		if claim.Stub.IsAlive() && !b.isHidden(claim.Key, chatID) {
 			routeLines = append(routeLines, fmt.Sprintf("\n• %s · %s · build %s · %s", b.topicDisplayName(claim.Key.Channel, claim.Key.ChatID, topicPointer(claim.Key)), surfaceLabel(claim.Stub.CLI), sessionBuild(claim.Stub), b.chatDeliveryStatus(claim.Key)))
 		}
 	}

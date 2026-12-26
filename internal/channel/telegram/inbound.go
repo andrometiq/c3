@@ -18,7 +18,7 @@ import (
 // Text and an attachment kind="voice").
 //
 // Returns nil for messages we don't surface (service messages like
-// forum_topic_created — spec §10 deferred).
+// forum_topic_created, of which only the name is kept).
 func convertInbound(channel string, msg *gotgbot.Message, sttPrefix string, richRaw json.RawMessage) *c3types.Inbound {
 	if msg == nil {
 		return nil
@@ -250,8 +250,8 @@ func pickBestPhoto(sizes []gotgbot.PhotoSize) gotgbot.PhotoSize {
 }
 
 // isUnsupportedService returns true for service messages C3 doesn't surface
-// in v1 (forum_topic_created/edited/closed, new_chat_members, etc.). Spec §10
-// defers forum_topic_* tracking; surfacing these as inbound would be noise.
+// in v1 (forum_topic_created/edited/closed, new_chat_members, etc.); surfacing
+// these as inbound would be noise. passTopicName takes a topic's name from them.
 func isUnsupportedService(msg *gotgbot.Message) bool {
 	if msg.ForumTopicCreated != nil ||
 		msg.ForumTopicEdited != nil ||

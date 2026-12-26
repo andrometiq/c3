@@ -237,6 +237,21 @@ func TestRepairAllowlist_LegacyConfig(t *testing.T) {
 	}
 }
 
+// The owner's own chat can stand among the groups, but it is none: setup never lets its id in as one, and still asks for a group.
+func TestTheOwnersChatIsNoGroupForSetup(t *testing.T) {
+	mf := legacyNoAllowlistMappings()
+	telegram := mf.Channels[telegramChannelName]
+	telegram.DefaultGroup, telegram.Groups = "private", map[string]mappings.GroupConfig{"private": {ChatID: 777}}
+	mf.Channels[telegramChannelName] = telegram
+	repairAllowlist(mf)
+	if groups := mf.AllowlistOrEmpty().Groups; len(groups) != 0 || repairAllowlist(mf) {
+		t.Errorf("allowlist.groups = %v", groups)
+	}
+	if got := deriveProgress(mf, ""); got.GroupChatID != 0 {
+		t.Errorf("counts as the paired group: %+v", got)
+	}
+}
+
 // TestRunSetupFinish_RepairsLegacyAllowlist — the F4 flow: `setup finish`
 // (which BOTH setup paths run) must persist the repaired allowlist for a
 // legacy config, so a config previously reported "already paired" stops

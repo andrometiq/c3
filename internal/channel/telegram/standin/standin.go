@@ -17,7 +17,10 @@ import (
 	"time"
 )
 
-// Bot is as much of Telegram's Bot API as the live checks need: one group with topics, and its owner.
+// PrivateTopic is the first topic of the owner's private chat; lower numbers are the group's.
+const PrivateTopic = 100
+
+// Bot is as much of Telegram's Bot API as the live checks need: one group with topics, and its owner's private chat.
 type Bot struct {
 	Address string // for api_base_url
 	chat    int64
@@ -94,11 +97,13 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.updates = slices.DeleteFunc(b.updates, func(update map[string]any) bool { return update["update_id"].(int) < offset })
 		result = append([]map[string]any{}, b.updates...)
 	case method == "getMe":
-		result = map[string]any{"id": 1000, "is_bot": true, "first_name": "check", "username": "check_bot"}
+		result = map[string]any{"id": 1000, "is_bot": true, "first_name": "check", "username": "check_bot", "has_topics_enabled": true}
 	case method == "setMyCommands":
 		_ = json.Unmarshal([]byte(fields["commands"]), &b.menu) // gotgbot sends lists as text
 	case method == "getMyCommands":
 		result = append([]any{}, b.menu...)
+	case method == "createForumTopic": // only the first is asked for
+		result = map[string]any{"message_thread_id": PrivateTopic + 1, "name": fields["name"], "icon_color": 0}
 	case method == "getFile":
 		result = map[string]any{"file_id": fields["file_id"], "file_unique_id": fields["file_id"], "file_size": len(b.file), "file_path": "documents/file"}
 	case method == "sendChatAction":
@@ -138,8 +143,11 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Bot) message(topic int64, id int) map[string]any {
-	return map[string]any{"message_id": id, "date": time.Now().Unix(), "message_thread_id": topic, "is_topic_message": true,
-		"chat": map[string]any{"id": b.chat, "type": "supergroup", "title": "lab", "is_forum": true}}
+	chat := map[string]any{"id": b.chat, "type": "supergroup", "title": "lab", "is_forum": true}
+	if topic >= PrivateTopic {
+		chat = map[string]any{"id": b.owner, "type": "private", "first_name": "Owner"}
+	}
+	return map[string]any{"message_id": id, "date": time.Now().Unix(), "message_thread_id": topic, "is_topic_message": true, "chat": chat}
 }
 
 // Texts are what a topic got, without the broker's own lines about a session.

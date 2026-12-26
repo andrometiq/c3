@@ -205,7 +205,7 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		if isForGuests {
 			args.Text = guestHeldText
 			err = b.sendInGuestChat(args)
-		} else {
+		} else if !b.offersT3(key) || b.postT3Card(key, "") != nil {
 			_, err = b.sendNotice(args)
 		}
 		b.notices.mu.Lock()

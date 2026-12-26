@@ -11,5 +11,6 @@ const (
 	CallbackPrefixT3       = CallbackPrefixInternal + "t3:"
 	CallbackPrefixWatch    = CallbackPrefixInternal + "watch:"
 	CallbackPrefixSleep    = CallbackPrefixInternal + "sleep:"
+	CallbackPrefixMove     = CallbackPrefixInternal + "move:"
 	CallbackPrefixOwnerAsk = CallbackPrefixInternal + CallbackPrefixAsk
 )

@@ -89,6 +89,8 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"a board beside the topic", l.checkBoards},
 		{"the web chat beside the topic", l.checkWeb},
 		{"/t3 makes a thread in another folder", l.checkNewThread},
+		{"the first message in a private topic starts a thread", l.checkPrivateTopic},
+		{"a thread in another folder moves to the private chat", l.checkMove},
 		{"Codex proves its thread", l.checkCodex},
 		{"/t3 restarts an agent, and lets go of a topic", l.checkThisThread},
 		{"a file goes along", l.checkFile},
@@ -283,6 +285,30 @@ func (l *lab) checkNewThread() error {
 	}), l.waitFor("the name stays", titled("Invoice fixes")))
 	l.expected[4] = l.bot.Texts(4) // the small model of this test sometimes answers the question before twice
 	return err
+}
+
+func (l *lab) checkPrivateTopic() error {
+	const topic = standin.PrivateTopic
+	l.bot.Says(topic, "With C3's reply tool, send exactly: PRIVATE")
+	if err := l.expect(topic, "Connect this chat to T3 Code."); err != nil {
+		return err
+	}
+	if !l.bot.Shows(topic, "thread in work") { // T3 has more folders by now
+		if err := l.tap(topic, "Start a new thread"); err != nil {
+			return err
+		}
+	}
+	return errors.Join(l.tap(topic, "work"), l.expect(topic, "👋 Hi! Attached"), l.expect(topic, "PRIVATE"))
+}
+
+func (l *lab) checkMove() error {
+	const topic = standin.PrivateTopic
+	l.bot.Says(topic, "/private")
+	if err := errors.Join(l.expect(topic, "New projects start here"), l.tap(topic, "topic4"), l.expect(topic+1, "👋 Hi! Attached"), l.expect(topic+1, "“topic4” goes on here."), l.expect(4, "“topic4” goes on in the private chat")); err != nil {
+		return err
+	}
+	l.bot.Says(topic+1, "With C3's reply tool, send exactly the name of the folder that you work in, without its path.")
+	return l.expect(topic+1, "other")
 }
 
 func (l *lab) checkCodex() error {
@@ -571,7 +597,7 @@ func (l *lab) checkTopics() error {
 	if started, err := os.ReadFile(l.path("direct")); err == nil {
 		return fmt.Errorf("T3 let an agent start its own C3: %s", started)
 	}
-	for _, topic := range []int64{1, 2, 3, 4, 5, 6, 7} {
+	for _, topic := range []int64{1, 2, 3, 4, 5, 6, 7, standin.PrivateTopic, standin.PrivateTopic + 1} {
 		if texts := l.bot.Texts(topic); len(texts) != len(l.expected[topic]) {
 			return fmt.Errorf("topic %d got %q", topic, texts)
 		}
@@ -717,7 +743,7 @@ func (l *lab) setUp() error {
 	config := map[string]any{
 		"schema_version": 1,
 		"channels": map[string]any{"telegram": map[string]any{"bot_token": "1000:check", "api_base_url": l.bot.Address, "default_group": "lab",
-			"groups": map[string]any{"lab": map[string]any{"chat_id": checkChat, "title": "lab"}}, "dm_chat_id": checkOwner, "master_user_id": checkOwner, "topics": topics},
+			"groups": map[string]any{"lab": map[string]any{"chat_id": checkChat, "title": "lab"}, "private": map[string]any{"chat_id": checkOwner}}, "dm_chat_id": checkOwner, "master_user_id": checkOwner, "topics": topics},
 			"web": map[string]any{"listen": l.boards, "front": map[string]string{"origin": "https://" + boardsHost, "from": "127.0.0.1", "identity_header": boardsHeader, "operator": boardsReader}}},
 		"mappings":  map[string]any{l.path("other"): map[string]any{"channel": "telegram", "chat_id": checkChat, "topic_id": 4, "name": "topic4", "group": "lab", "last_attached_at": time.Now()}},
 		"plugins":   map[string]any{"stt": map[string]bool{"enabled": false}},

@@ -3,6 +3,49 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D063: The owner's projects can live in their private chat
+
+**Date:** 2026-12-26
+
+**Decision:** topics of the owner's private chat with the bot can be a group in
+`mappings.json`, and the chat's id must be the owner's. The route of such a topic
+is the chat and the topic, as in any group, so nothing else in C3 is new for it.
+No session may hold a topic of anybody else's private chat, whatever the file
+says and however the session asks. The owner turns it on with `/private` and a
+tap on a card. That makes the chat the default group and ends the leave for full
+access that was given to it as one conversation; every topic asks anew.
+
+Telegram has the switch for such topics in @BotFather. C3 reads it and never sets
+it, and only Telegram's channel knows of it.
+
+A topic moves from a group by getting a second one in the private chat. First the
+T3 thread is connected to it, with its web chat and boards, then the waiting
+messages are copied and removed from the first, and last C3's records change.
+Whatever stops a move leaves the first topic on the list, and moving it again
+goes on from there. `mappings.json` keeps which topic a private one was made for,
+and it is used for no other: two projects of one name never share a topic. A
+running turn, an open question, a live terminal and a message or an answer on its
+way make C3 leave the topic alone and say why. C3 deletes no topic and moves no
+history.
+
+Commands and lists in any other chat, another operator's included, treat the
+owner's private chat and its topics as if they weren't there. Agents' tools see
+them, because agents work for the owner.
+
+C3 takes over the name that an operator gives a topic in Telegram. The first
+message in a topic of the owner's private chat that no session has is answered
+with the card of `/t3` in place of the line that it is held.
+
+**Why:** the owner wants no group. A group with one member needs an admin bot, a
+privacy setting and a list of who may write; in the private chat all three fall
+away. Another person's private chat has the same shape, though, and what is
+written there is a guest's at best, so the rule goes by whose chat it is and not
+by a list that somebody could extend.
+
+The thread goes before its messages because a message that is copied to a topic
+without a holder could be taken by another session. Once the thread has both, the
+copies have one reader, and the rows' ids keep a second try from copying twice.
+
 ## D062: A list shows what a T3 agent does, while it does it
 
 **Date:** 2026-12-26

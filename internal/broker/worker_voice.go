@@ -187,7 +187,7 @@ func (w *RouteWorker) echoReadback(in *c3types.Inbound, transcript, failNotice s
 		rows, countErr := w.broker.noticeSnapshot(w.key)
 		if countErr != nil {
 			log.Printf("readback held count failed route=%s: %v", routeKeyStr(w.key), countErr)
-		} else if holder, _ := w.broker.Routes.Holder(w.key); !w.broker.isAsleep(holder) { // or the line about that comes
+		} else if holder, _ := w.broker.Routes.Holder(w.key); !w.broker.isAsleep(holder) && !w.broker.offersT3(w.key) { // or the line about that comes, or the card
 			heldCount = len(rows)
 		}
 	}

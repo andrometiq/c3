@@ -287,6 +287,7 @@ type Topic struct {
 	TopicID int64  `json:"topic_id"`
 	Name    string `json:"name"`
 	Group   string `json:"group,omitempty"`
+	MadeFor string `json:"made_for,omitempty"` // "<chat>:<topic>" of the group's topic that /private moves here
 }
 
 // Mapping is one absolute-cwd-keyed entry.

@@ -74,9 +74,10 @@ sends Telegram the menu only when it differs, within a minute of a change, and l
 | Command | What it does |
 |---|---|
 | `/status` | In a topic: what its agent is doing (working, idle or waiting, folder and branch, context and usage limits, what runs), how full the computer is, the queue and versions. In DM/General: broker-wide summary and the computer. Costs no turn; what can't be read is left out. See [`/status`](USAGE.md#what-is-going-on--status-in-telegram). |
-| `/queue` | Index of non-empty pooled queues: `[serial] name · pending · oldest · newest`. **Metadata only — no message content, no kind counts.** In a group it lists only that group's queues; in the DM it lists everything. |
+| `/queue` | Index of non-empty pooled queues: `[serial] name · pending · oldest · newest`. **Metadata only — no message content, no kind counts.** In a group it lists only that group's queues; in a private chat it lists everything, but the owner's own chat and its topics only for the owner. |
 | `/queue <q> [start]` | One queue's messages: oldest-first ordinals, kind icon + preview + sender + age, 25 per page (`/queue <q> 26` pages on). |
 | `/drain <src> <sel> [to <t>]` | Move the selected pending messages from `<src>` into `<t>` (default: the topic the command was typed in). Loss-free: fsync'd copy into the target **before** the atomic remove from the source; removed lines are also snapshotted to `.trash/` (90-day retention). The reply echoes the resolved names, the ordinal window, a first-message preview, and the target's new total. |
+| `/private` | For the owner, in their private chat with the bot: the first time a card whose Allow gives your projects topics in that chat, and from then on the list of the groups' topics, to move them there. See [Your projects in your private chat](USAGE.md#your-projects-in-your-private-chat). |
 | `/watch` | The [watches](USAGE.md#watches) of the chat, or all of them in the owner's private chat, each with a **Stop** button. |
 | `/watch at <time> [words]` | C3 says the words at that time: `18:30`, `2026-12-31 18:30`, `20m` or `1h30m`. |
 | `/watch file <path>` | C3 says once when that file or folder appears, changes or goes. The path is full or starts with `~/`. |

@@ -214,6 +214,11 @@ func (b *Broker) postOwnerCard(about, text, asker string, allow func() string) e
 	if !ok {
 		return errNoOwner
 	}
+	return b.postOwnerCardIn(chat, about, text, asker, allow)
+}
+
+// postOwnerCardIn is postOwnerCard for one topic of the owner's private chat.
+func (b *Broker) postOwnerCardIn(chat RouteKey, about, text, asker string, allow func() string) error {
 	ch, err := b.Channel(chat.Channel)
 	if err != nil {
 		return err
@@ -239,7 +244,7 @@ func (b *Broker) postOwnerCard(about, text, asker string, allow func() string) e
 		}
 	}
 	messageID, err := sendPrompt(ch, c3types.ReplyArgs{
-		Channel: chat.Channel, ChatID: chat.ChatID, Text: text, Markup: c3types.MarkupNone,
+		Channel: chat.Channel, ChatID: chat.ChatID, TopicID: topicPointer(chat), Text: text, Markup: c3types.MarkupNone,
 		Buttons: [][]c3types.Button{{{Text: "Allow", Data: ownerCardPrefix + "allow:" + id}}, {{Text: "No", Data: ownerCardPrefix + "no:" + id}}},
 	})
 	if err != nil {

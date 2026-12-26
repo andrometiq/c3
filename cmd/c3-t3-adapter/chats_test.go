@@ -668,6 +668,32 @@ func TestAnOutboxThatRestsIsLeftAlone(t *testing.T) {
 	}
 }
 
+func TestTheStatusTellsOfAnAnswerThatIsNotInTheChatYet(t *testing.T) {
+	a := withMode(t, "codex", "auto")
+	m := a.member()
+	runs := "[]"
+	hasUnsent := func() bool {
+		a.server.set(func() { a.server.projection = fmt.Sprintf(`{"thread":{"id":%q},"runs":%s}`, threadID, runs) })
+		answer, err := a.adapter.answer(t.Context(), ipc.T3Request{Action: ipc.T3Status, ThreadID: threadID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer.Status.HasUnsent
+	}
+	eventually(t, "all is told", func() bool { return !hasUnsent() })
+	if runs = `[{"id":"run:9","status":"queued"}]`; !hasUnsent() {
+		t.Error("nothing says that a message waits in T3 for its turn")
+	}
+	runs = "[]"
+	m.locked(func() {
+		m.chat().restsTill = time.Now().Add(time.Hour) // as when Telegram asked for a pause
+		m.chat().Outbox = []outgoing{{Text: "42"}}
+	})
+	if !hasUnsent() {
+		t.Error("nothing says that an answer waits")
+	}
+}
+
 func TestAStopLetsTheNextTryBegin(t *testing.T) {
 	m := aMember(t)
 	m.locked(func() { m.syncChats([]ipc.RouteRef{alpha()}) })

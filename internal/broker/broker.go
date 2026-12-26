@@ -100,6 +100,8 @@ type Broker struct {
 	// source's canonical queue file key; the zero value is ready to use.
 	drains drainLocks
 
+	moving sync.Mutex // held while topics move into the owner's chat: one move at a time
+
 	collecting collectingRows
 
 	mappings   atomic.Pointer[mappings.MappingsFile]

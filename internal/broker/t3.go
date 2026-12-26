@@ -363,7 +363,7 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		} else if c.canSwitch {
 			add("🔔 Tell me about other threads", t3NewsOn)
 		}
-		where, topics := "this chat", ""
+		where, topics := "all of this private chat", ""
 		if c.target.ChatID < 0 {
 			where, topics = "this whole group", ", in every topic. If a guest writes here, that ends"
 		}
@@ -528,7 +528,7 @@ func (b *Broker) postT3Card(target RouteKey, query string) error {
 		return errT3Off
 	}
 	if b.t3Attach(target) == nil {
-		return errors.New("A T3 thread can be connected to a topic or to the owner's private chat. Send /t3 there.")
+		return errors.New("A T3 thread can be connected to a topic or to the owner's private chat. Send /t3 there. In a topic of that chat it works once the owner has sent /private.")
 	}
 	chat, about, ok := b.promptChat(target)
 	if !ok {
@@ -550,6 +550,9 @@ func (b *Broker) postT3Card(target RouteKey, query string) error {
 		threads: answer.Threads, older: answer.Older, folders: answer.Folders[:min(len(answer.Folders), t3CardFolders)], hasMore: len(answer.Folders) > t3CardFolders}
 	if folder != "" {
 		card.folders, card.hasMore = []string{folder}, false
+	}
+	if rows, _ := b.noticeSnapshot(target); len(rows) > 0 && b.offersT3(target) {
+		card.taken = "What you wrote waits, and goes in first."
 	}
 	if answer.CanImport {
 		card.sessions = sessions
@@ -604,7 +607,7 @@ func (b *Broker) t3Chats(target, chat RouteKey) map[string]string {
 			continue
 		}
 		chats[held.Stub.Thread] = "another chat"
-		if !chat.HasTopic || held.Key.ChatID == chat.ChatID { // a group doesn't hear of the owner's other chats
+		if (chat.ChatID > 0 || held.Key.ChatID == chat.ChatID) && !b.isHidden(held.Key, chat.ChatID) { // a group doesn't hear of the owner's other chats
 			chats[held.Stub.Thread] = "“" + shortened(pingTopicLabel(b, held.Key), t3NameLength) + "”"
 		}
 	}
@@ -884,7 +887,7 @@ func (b *Broker) t3Attach(target RouteKey) *ipc.AttachReq {
 	telegram, isConfigured := b.Mappings().Channels[target.Channel]
 	req := &ipc.AttachReq{Op: ipc.OpAttach, Channel: target.Channel, Steal: true}
 	switch {
-	case target.Channel != "telegram" || !isConfigured:
+	case target.Channel != "telegram" || !isConfigured || b.isStrangersTopic(target):
 		return nil
 	case target.HasTopic:
 		req.TopicID, req.ChatID, req.Group = topicPointer(target), target.ChatID, b.groupName(target.ChatID)

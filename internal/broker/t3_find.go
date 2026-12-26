@@ -208,7 +208,7 @@ func (b *Broker) findForT3Card(card *t3Card, query string) error {
 		return fmt.Errorf("T3's threads can't be searched: %w", err)
 	}
 	card.query, card.found, card.missing = query, answer.Threads, answer.Text
-	if card.chat.HasTopic || card.chat.ChatID < 0 {
+	if card.chat.ChatID < 0 {
 		for i := range card.found {
 			card.found[i].Line = ""
 		}

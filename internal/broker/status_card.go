@@ -66,7 +66,7 @@ func (b *Broker) statusCardFor(key RouteKey) statusCard {
 		card.C3, _, _ = strings.Cut(card.C3Build, "-g") // built from source: the last tag and the commits since
 	}
 	if !key.HasTopic {
-		card.Line = b.statusGlobal()
+		card.Line = b.statusGlobal(key.ChatID)
 	} else {
 		b.releaseDeadHolder(key) // before anything asks who holds the topic
 		folder = b.folderOf(key)

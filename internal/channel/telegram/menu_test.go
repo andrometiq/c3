@@ -86,18 +86,18 @@ func TestTheMenuFollowsT3SupportWithFewRequests(t *testing.T) {
 	}
 	stop := start()
 	defer func() { stop() }()
-	expect("get", "status queue drain watch")
+	expect("get", "status queue drain private watch")
 	if err := t3.SetOn(true); err != nil {
 		t.Fatal(err)
 	}
-	expect("get", "t3 commands stop sleep wake new model effort web compact status queue drain watch")
+	expect("get", "t3 commands stop sleep wake new model effort web compact status queue drain private watch")
 	stop()
 	stop = start() // Telegram has it already
 	expect("get")
 	stop()
 	menuCheck, server.menu = 10*time.Millisecond, json.RawMessage(`[{"command":"other","description":"from elsewhere"}]`)
 	stop = start()
-	for _, want := range []string{"get", "t3 commands stop sleep wake new model effort web compact status queue drain watch", "get"} {
+	for _, want := range []string{"get", "t3 commands stop sleep wake new model effort web compact status queue drain private watch", "get"} {
 		if got := <-server.requests; got != want {
 			t.Errorf("Telegram got %q, want %q", got, want)
 		}

@@ -339,6 +339,10 @@ func (w *RouteWorker) flushEvent(ctx context.Context, ev *c3types.Inbound) {
 			w.broker.resolveSleepTap(w.key, *ev)
 			return
 		}
+		if strings.HasPrefix(cb.Data, c3types.CallbackPrefixMove) {
+			w.broker.resolveMoveTap(w.key, cb)
+			return
+		}
 		if strings.HasPrefix(cb.Data, ownerAskPrefix) {
 			w.broker.resolveOwnerAsk(w.key, cb)
 			return

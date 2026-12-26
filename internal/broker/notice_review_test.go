@@ -198,7 +198,7 @@ func TestStatusSnapshotWaitsForWorkerRewrite(t *testing.T) {
 			status := make(chan string, 1)
 			go func() {
 				if global {
-					status <- b.statusGlobal()
+					status <- b.statusGlobal(0)
 				} else {
 					status <- b.statusForTopic(key.Channel, key.ChatID, &key.TopicID)
 				}
@@ -235,7 +235,7 @@ func TestStatusOldestUsesMinimumTimestamp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, text := range []string{b.statusForTopic(key.Channel, key.ChatID, &key.TopicID), b.statusGlobal()} {
+	for _, text := range []string{b.statusForTopic(key.Channel, key.ChatID, &key.TopicID), b.statusGlobal(0)} {
 		if !strings.Contains(text, "oldest 3d") {
 			t.Fatal("oldest must be minimum, not file position", text)
 		}

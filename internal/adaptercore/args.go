@@ -65,12 +65,8 @@ func IsBareAttachReq(req ipc.AttachReq) bool {
 
 // RememberedIdentityReq builds the AttachReq to remember for a route that
 // resolved to a concrete identity on channelName, addressing a topic by its stable id + group
-// (NOT by name + group). A name+non-default-group replay can't re-claim across
-// groups: attachByName's step-1 searches only the default group, and its
-// otherGroupHits step excludes same-group hits — so a default-group-name replay
-// with a non-default group arg discards the create proposal and the claim is
-// silently dropped; and a registry-missing topic synthesizes an unreplayable
-// "topic-N" name. attachByTopicID(topic_id, group) validates against the group's
+// (NOT by name + group), because a topic can get another name, and one that the
+// registry misses synthesizes an unreplayable "topic-N" name. attachByTopicID(topic_id, group) validates against the group's
 // chat and re-claims cleanly across groups. chatID is an OPTIONAL cross-check
 // (ipc.AttachReq.ChatID): a replay whose group resolves to a DIFFERENT chat than
 // the topic lived in is refused instead of binding a same-id thread in the wrong

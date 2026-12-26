@@ -580,6 +580,7 @@ const (
 	ownerAskTapDataPrefix = c3types.CallbackPrefixOwnerAsk
 	watchTapDataPrefix    = c3types.CallbackPrefixWatch
 	sleepTapDataPrefix    = c3types.CallbackPrefixSleep
+	moveTapDataPrefix     = c3types.CallbackPrefixMove
 	askTapDataPrefix      = c3types.CallbackPrefixAsk
 )
 
@@ -593,7 +594,8 @@ func IsDeferredCallback(data string) bool {
 		strings.HasPrefix(data, t3TapDataPrefix) ||
 		strings.HasPrefix(data, ownerAskTapDataPrefix) ||
 		strings.HasPrefix(data, watchTapDataPrefix) ||
-		strings.HasPrefix(data, sleepTapDataPrefix)
+		strings.HasPrefix(data, sleepTapDataPrefix) ||
+		strings.HasPrefix(data, moveTapDataPrefix)
 }
 
 // IsBrokerCallback reports whether data belongs to a broker-owned keyboard
@@ -694,7 +696,7 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 	in := &c3types.Inbound{
 		Channel:   c.Name(),
 		ChatID:    msg.Chat.Id,
-		TopicID:   topicOf(msg),
+		TopicID:   c.topicOfCard(msg),
 		MessageID: msg.MessageId,
 		Sender:    convertSender(&cq.From),
 		Timestamp: time.Now(),
@@ -929,7 +931,12 @@ func (c *Channel) dispatchReaction(updateID int64, mr *gotgbot.MessageReactionUp
 		return
 	}
 	topicID, isKnown := c.topics.lookup(mr.Chat.Id, mr.MessageId)
-	if !isKnown && mr.Chat.IsForum {
+	hasTopics := mr.Chat.IsForum
+	if !isKnown && mr.Chat.Type == "private" {
+		_, err := c.PrivateTopics()
+		hasTopics = !errors.Is(err, errPrivateTopicsOff) // also while Telegram doesn't say
+	}
+	if !isKnown && hasTopics {
 		c.host.Logf("telegram: drop reaction update=%d chat=%d msg=%d: its topic is not known (the message is from before C3 started, or too old)",
 			updateID, mr.Chat.Id, mr.MessageId)
 		return
@@ -1135,6 +1142,7 @@ func (c *Channel) dispatchMessage(updateID int64, msg *gotgbot.Message, edited b
 	}
 	in := convertInbound(c.Name(), msg, c.cfg.STTPrefix, richRaw)
 	if in == nil {
+		c.passTopicName(msg)
 		c.host.Logf("telegram: skip update=%d msg=%d chat=%d thread=%d (unsupported service)",
 			updateID, msg.MessageId, msg.Chat.Id, msg.MessageThreadId)
 		// Unsupported service message — never persisted; unblock the offset.

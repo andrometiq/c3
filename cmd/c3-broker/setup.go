@@ -828,15 +828,15 @@ func deriveProgress(mf *mappings.MappingsFile, sttEnvPath string) setupProgress 
 		cc := mf.Channels[telegramChannelName]
 		p.Token = cc.BotToken
 		p.DMChatID = cc.DMChatID
-		// Prefer the default group; otherwise any configured group counts.
+		// Prefer the default group; otherwise any configured group counts, but not the owner's own chat.
 		if cc.DefaultGroup != "" {
-			if g, ok := cc.Groups[cc.DefaultGroup]; ok && g.ChatID != 0 {
+			if g, ok := cc.Groups[cc.DefaultGroup]; ok && g.ChatID < 0 {
 				p.GroupName, p.GroupChatID = cc.DefaultGroup, g.ChatID
 			}
 		}
 		if p.GroupChatID == 0 {
 			for gname, g := range cc.Groups {
-				if g.ChatID != 0 {
+				if g.ChatID < 0 {
 					p.GroupName, p.GroupChatID = gname, g.ChatID
 					break
 				}
@@ -921,7 +921,7 @@ func applyGroupPair(mf *mappings.MappingsFile, name string, chatID int64, title 
 // entries — the default-deny inbound gate then drops everything while setup
 // reports the steps as done. applyDMPair/applyGroupPair only append missing
 // entries, so this never clobbers an intact config. A guest group is left alone:
-// `guest remove` moves it to allowlist.removed_guest_groups.
+// `guest remove` moves it to allowlist.removed_guest_groups. So is the owner's own chat, which is none.
 func repairAllowlist(mf *mappings.MappingsFile) bool {
 	cc := mf.Channels[telegramChannelName]
 	repaired := false
@@ -929,7 +929,7 @@ func repairAllowlist(mf *mappings.MappingsFile) bool {
 		repaired = applyDMPair(mf, cc.DMChatID) == nil
 	}
 	for name, g := range cc.Groups {
-		if g.ChatID != 0 && !mf.IsGroupAllowed(g.ChatID) && !mf.IsGuestGroup(g.ChatID) {
+		if g.ChatID < 0 && !mf.IsGroupAllowed(g.ChatID) && !mf.IsGuestGroup(g.ChatID) {
 			applyGroupPair(mf, name, g.ChatID, g.Title)
 			repaired = true
 		}
