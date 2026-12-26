@@ -591,6 +591,7 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		stub.SetExplicitlyDetached(false)
 	}
 	resp := ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult}
+	b.takeBackFromT3(stub, len(stub.Routes()) == 0 && !stub.ExplicitlyDetached() && b.Mappings().AutoAttachOnResumeEnabled())
 	if len(stub.Routes()) > 0 {
 		// Attach-first: a fresh session already claimed routes before this recover
 		// op arrived. Record the set under the stable id so a
@@ -692,6 +693,16 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 	// takes it for what the session holds.
 	resp.Routes, resp.Output = b.routeSetRefs(stub)
 	resp.ChannelCaps = b.channelCaps(resp.Routes)
+	if stub.Thread != "" && len(stub.Routes()) > 0 { // a terminal may have been faster, and then nothing asked the thread to let go
+		resp.InTerminals = b.inTerminals()
+	} else if stub.Thread != "" { // and has its chat; the thread drops what it still has for that once it hears so
+		go func() { // T3 can take a while, and the thread's connection has other things to read
+			defer recoverGoroutine("broker.settleLostChat")
+			b.settleLostChat(stub)
+			_ = conn.WriteJSON(resp)
+		}()
+		return
+	}
 	_ = conn.WriteJSON(resp)
 }
 

@@ -33,6 +33,7 @@ type server interface {
 	Call(ctx context.Context, method string, payload, result any) error
 	Follow(ctx context.Context, thread string, after int64, handle func(t3.Update) error) error
 	Offers() (version string, off map[t3.Feature]string)
+	TurnOff(feature t3.Feature, missing string)
 	Upload(ctx context.Context, name, mimeType string, data []byte) (t3.Attachment, error)
 	Folder(ctx context.Context, thread t3.Thread) (string, error)
 	Shell() (t3.Shell, error)
@@ -48,7 +49,8 @@ type runner struct {
 	delay  time.Duration
 	limit  time.Duration // for connecting a thread: nothing else goes on meanwhile
 
-	working sync.WaitGroup
+	working   sync.WaitGroup
+	importing sync.Mutex // one terminal session at a time, or a second tap would make a second thread of it
 
 	mu      sync.Mutex
 	members map[string]*member
@@ -316,6 +318,12 @@ func (m *member) listen() {
 			case len(recovered.Routes) > 0:
 				m.asked.Add(1)
 				m.setRoute(recovered.Routes, recovered.Output)
+				_ = m.change(func() { // one that was closed counts anew when it is opened again
+					chat := m.chat()
+					if !slices.ContainsFunc(recovered.InTerminals, func(open ipc.T3Session) bool { return open.ID == chat.Told["terminal"] }) {
+						m.untell(chat, "terminal")
+					}
+				})
 				wake(m.hasWork)
 				wake(m.hasWords)
 			case !recovered.Recovered && m.topic() == "":
@@ -323,6 +331,9 @@ func (m *member) listen() {
 			}
 			m.locked(func() { m.isClaimed = true })
 			wake(m.hasNews)
+			if len(recovered.InTerminals) > 0 {
+				m.working.Go(func() { m.warnOfTerminal(recovered.InTerminals) })
+			}
 		case ipc.OpAttached:
 			m.session.DispatchAttached(raw, func(attached ipc.AttachedMsg) {
 				routes, output := adaptercore.AttachedRoutes(attached)
@@ -547,35 +558,13 @@ func (m *member) deliver() {
 	pause := m.delay
 	for m.ctx.Err() == nil {
 		before := m.situation()
-		m.takeAnswers(m.ctx)
-		var push *ipc.InboundMsg
-		var isKnown bool
-		var blocked *t3.CallError
-		m.locked(func() {
-			if len(m.pushed) > 0 {
-				push = m.pushed[0]
-			}
-			isKnown, blocked = m.isKnown, m.blocked
-		})
-		var err error
-		switch {
-		case push == nil && !m.isBehind(), !isKnown && blocked == nil:
+		isWaiting, err := m.deliverNext()
+		if !isWaiting {
 			select {
 			case <-m.ctx.Done():
 			case <-m.hasWork:
 			}
 			continue
-		case !isKnown:
-			err = blocked
-		case m.isBehind():
-			err = m.catchUp(m.ctx)
-		default:
-			switch err = m.handOverOrStop(m.ctx, []c3types.Inbound{push.Inbound}, nil); {
-			case err == nil:
-				m.finish(push)
-			case errors.Is(err, errElsewhere): // its own topic's queue still has it
-				m.drop(push)
-			}
 		}
 		if err == nil {
 			pause = m.delay
@@ -590,6 +579,38 @@ func (m *member) deliver() {
 		}
 		pause = min(2*pause, longest)
 	}
+}
+
+// deliverNext hands over what is next, if anything waits, and tells the broker. In between nobody else may let go of the
+// chat: the broker would give the message out again.
+func (m *member) deliverNext() (isWaiting bool, err error) {
+	m.handing.Lock()
+	defer m.handing.Unlock()
+	m.takeAnswers(m.ctx)
+	var push *ipc.InboundMsg
+	var isKnown bool
+	var blocked *t3.CallError
+	m.locked(func() {
+		if len(m.pushed) > 0 {
+			push = m.pushed[0]
+		}
+		isKnown, blocked = m.isKnown, m.blocked
+	})
+	switch {
+	case push == nil && !m.isBehind(), !isKnown && blocked == nil:
+		return false, nil
+	case !isKnown:
+		return true, blocked
+	case m.isBehind():
+		return true, m.catchUp(m.ctx)
+	}
+	switch err = m.handOverOrStop(m.ctx, []c3types.Inbound{push.Inbound}, nil); {
+	case err == nil:
+		m.finish(push)
+	case errors.Is(err, errElsewhere): // its own topic's queue still has it
+		m.drop(push)
+	}
+	return true, err
 }
 
 // situation is what a message to T3 may wait for. When it changes, the next try is due.

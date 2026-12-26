@@ -72,7 +72,7 @@ type record struct {
 // Read finds and reads the record of a session. The host is "claude", "codex" or "agy", and the process is the agent's
 // or one that it started.
 func Read(host, id string, pid int) Reading {
-	if id == "" || strings.Trim(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" { // it goes into a path
+	if !isID(id) {
 		return Reading{}
 	}
 	started := processStart(cmp.Or(proctree.CLISessionPID(pid), pid))
@@ -80,16 +80,16 @@ func Read(host, id string, pid int) Reading {
 	home, _ := os.UserHomeDir()
 	switch host {
 	case "claude":
-		places = []string{filepath.Join(cmp.Or(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude")), "projects", "*", id+".jsonl")}
+		places = []string{placeOf(host, defaultHome(host), id)}
 	case "codex":
-		read, places = readCodex, []string{filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex")), "sessions", "*", "*", "*", "rollout-*-"+id+".jsonl")}
+		read, places = readCodex, []string{placeOf(host, defaultHome(host), id)}
 	case "agy":
 		read, places = readAntigravity, []string{filepath.Join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl")}
 	default:
 		return Reading{}
 	}
 	if entry, isKnown := sessionhandoff.Read(id); isKnown && entry.StableSessionID == id && entry.TranscriptPath != "" { // the hook's word goes first
-		places = append([]string{strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(entry.TranscriptPath)}, places...)
+		places = append([]string{literal(entry.TranscriptPath)}, places...)
 	}
 	for _, place := range places {
 		files, _ := filepath.Glob(place)
@@ -100,6 +100,57 @@ func Read(host, id string, pid int) Reading {
 		}
 	}
 	return Reading{}
+}
+
+// isID says whether an id can go into a path.
+func isID(id string) bool {
+	return id != "" && strings.Trim(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == ""
+}
+
+// literal is a path as a pattern that finds only itself.
+func literal(path string) string {
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(path)
+}
+
+// defaultHome is where Claude Code ("claude") or Codex ("codex") keeps its files if nobody told it otherwise.
+func defaultHome(host string) string {
+	home, _ := os.UserHomeDir()
+	if host == "codex" {
+		return cmp.Or(os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex"))
+	}
+	return cmp.Or(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude"))
+}
+
+func placeOf(host, home, id string) string {
+	if host == "codex" {
+		return filepath.Join(literal(home), "sessions", "*", "*", "*", "rollout-*-"+id+".jsonl")
+	}
+	return filepath.Join(literal(home), "projects", "*", id+".jsonl")
+}
+
+// Find looks for the record of a session of Claude Code ("claude") or Codex ("codex") in one home of that agent.
+// The path is empty if there is none in which anybody spoke, or if its last line alone is longer than recordTail. Of
+// several, the last changed counts.
+func Find(host, home, id string) (path string, changed time.Time, reading Reading) {
+	read := map[string]func([]record, bool, time.Time) Reading{"claude": readClaude, "codex": readCodex}[host]
+	if read == nil || home == "" || !isID(id) {
+		return "", time.Time{}, Reading{}
+	}
+	files, _ := filepath.Glob(placeOf(host, home, id))
+	for _, file := range files {
+		info, err := os.Lstat(file)
+		if host == "codex" && len(filepath.Base(file)) != len("rollout-2026-01-02T03-04-05-"+id+".jsonl") { // the id is only the end of another's
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || path != "" && !info.ModTime().After(changed) { // a link may lead out of that home
+			continue
+		}
+		records, isWhole := lastRecords(file)
+		if one := read(records, isWhole, time.Time{}); one.State != "" || !isWhole && len(records) > 0 {
+			path, changed, reading = file, info.ModTime(), one
+		}
+	}
+	return path, changed, reading
 }
 
 // processStart is when a process began, by Linux's /proc. Zero elsewhere.

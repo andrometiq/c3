@@ -175,7 +175,7 @@ func (c *conversation) arrived(chat *chatState, route string) {
 		chat.Said = slices.DeleteFunc(chat.Said, func(key string) bool { return strings.HasPrefix(key, cardMark) }) // it is asked again here
 		c.Trying, c.Closed = nil, nil
 		c.endYes()
-		for _, about := range []string{"held", "waiting", "resume", "away", "raise"} {
+		for _, about := range []string{"held", "waiting", "resume", "away", "raise", "terminal"} {
 			delete(chat.Told, about)
 		}
 		c.moves++

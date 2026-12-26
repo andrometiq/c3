@@ -41,7 +41,7 @@ type statusPullRequest struct {
 	Snapshot struct{ State string }
 }
 
-type statusRun struct{ Status, RequestedAt, StartedAt, CompletedAt string }
+type statusRun struct{ ID, Status, RequestedAt, StartedAt, CompletedAt string }
 
 type statusSubagent struct {
 	ID, Origin, Driver, ChildThreadID, Title, Model, ExecutedModel, Status, StartedAt string

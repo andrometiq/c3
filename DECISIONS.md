@@ -3,6 +3,74 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D054: A terminal session goes on in T3 as one thread, and in one place at a time
+
+**Date:** 2026-12-26
+
+**Decision:** an operator can take the terminal session of a topic, of Claude
+Code or Codex, into T3 as one thread. The broker takes the session from its own
+records only. The adapter first finds the agent's record in the home that T3's
+own agent uses, and the folder that this record belongs to; without both it does
+nothing. It goes by what T3 says of that home and never by its own variables,
+which come from whichever terminal started C3. A variable that T3's server
+itself was started with stays unseen, and its agent then lacks the conversation;
+USAGE says so. The thread's id is made of the session's,
+so a second tap finds the same thread. After T3 made it, C3 reads it again, and
+connects it only if T3 says that it goes on with that session. A thread starts
+on Auto, never higher.
+
+C3 refuses while a terminal that it knows has the session open, and asks once
+more if the record changed in the last two minutes. It doesn't take a chat from
+a live session for this, and the terminal's own record stays as it is.
+
+When a terminal opens a conversation, the broker asks the adapter once to let go
+of it, if any thread has a chat. The adapter finds the threads that go on with
+it, by the agent and the agent's own id for the conversation as T3 tells them. A
+thread's name proves nothing: after `/new` it has another conversation, and one
+that began in T3 never had such a name. The adapter lets go only if nothing in
+the thread is at work, waits its turn or waits for an answer, and its last
+answer is in the chat; work is what `/status` counts, and what C3 can't read
+counts too. T3's news come a little later than its answers, so the adapter waits
+until it has heard of each run that T3 names, and until the broker knows which
+messages T3 has. The broker names the threads that have a chat, since a thread
+hears of its own a moment later. If no answer comes in time, each of those chats
+hears that both may be in the conversation. It ends the agent's sessions in T3, then gives the chat up.
+Otherwise the thread keeps the chat and C3 says there why; the terminal then
+gets the chat only if its user takes it over. Doing that by name doesn't end an
+idle agent of T3's: only the opening asks for it, and `/t3`. A thread
+whose adapter has ended counts as none. This holds whether or not the terminal
+gets the chat back by itself. When a thread claims its chat, the broker names
+the sessions that are open in terminals, and the adapter warns once if one is
+the thread's: after a restart a terminal can be there first. If that terminal
+has the thread's chat too, the broker asks for the same release before it tells
+the thread that the chat is gone, because the thread then drops what it still
+had for it.
+
+An import uses the thread that has the conversation, if that thread is connected
+or had it when a terminal opened it; the adapter keeps the last 200 of those
+(not one that lost its chat while T3 was off, if T3 stays off for an hour more).
+Before such a thread gets a chat again, by an import or by "Continue a thread",
+T3 ends its agent: one that was alive before the terminal went on would answer
+without what was said there. If something is at work in the thread, C3 refuses
+instead. An import also drops a `/new` that no message followed, since the
+session is wanted with its memory. Of T3's other threads C3 can't tell cheaply:
+T3's list doesn't name the agent's conversation. So a thread that T3 itself
+began and that had no chat then stays unseen, and the session can get a second
+one.
+
+`/t3` offers the session whose record of the chat is the newest. So a recovery
+that gets a session all of its Telegram chats back dates its record if another
+session's is newer, or if its own is older than an hour, which keeps it from
+being forgotten. The usual reconnect writes nothing. The web chat doesn't count:
+there is one per owner, and it moves about.
+
+**Why:** T3 takes any session id, and its agent begins an empty conversation
+without a word if it doesn't know it. An older T3 leaves the field out just as
+silently. Both would look like success. Two programs in one conversation split
+it, and neither the agents nor T3 stop that. T3's own import takes in a whole
+project, up to 100 sessions with full access, where one was meant. T3 never
+gives out the id of a deleted thread again, so C3 has three ids for a session.
+
 ## D053: Allow is offered where the whole request can be shown
 
 **Date:** 2026-12-25

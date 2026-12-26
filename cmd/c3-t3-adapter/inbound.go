@@ -187,9 +187,8 @@ func allOf(keys []string, holds func(string) bool) bool {
 }
 
 // handOver gives messages from the chat to T3, or does what they ask of C3. It returns nil once T3 has them.
+// The caller holds handing until the broker knows it too.
 func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error {
-	m.handing.Lock()
-	defer m.handing.Unlock()
 	for _, batch := range m.inOrder(messages) {
 		var keys []string
 		var isLoose bool
@@ -346,13 +345,13 @@ func (m *member) order(ctx context.Context, chat *chatState, send handover, name
 
 // give has T3 carry out a command. T3 can report an error after it has done so, and a repeat tells: it is refused
 // only if the command was.
-func (m *member) give(ctx context.Context, payload map[string]any) error {
-	err := m.server.Call(ctx, "orchestration.dispatchCommand", payload, nil)
+func (r *runner) give(ctx context.Context, payload map[string]any) error {
+	err := r.server.Call(ctx, "orchestration.dispatchCommand", payload, nil)
 	var refused *t3.CallError
 	if !errors.As(err, &refused) {
 		return err
 	}
-	if again := m.server.Call(ctx, "orchestration.dispatchCommand", payload, nil); !errors.As(again, new(*t3.CallError)) {
+	if again := r.server.Call(ctx, "orchestration.dispatchCommand", payload, nil); !errors.As(again, new(*t3.CallError)) {
 		return again
 	}
 	if _, reason, isOld := strings.Cut(refused.Reason, " was previously rejected: "); isOld {

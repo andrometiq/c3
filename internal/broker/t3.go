@@ -37,7 +37,8 @@ type t3Adapter struct {
 
 	cardsMu sync.Mutex // never held over a call to Telegram
 	cards   map[string]*t3Card
-	made    int // cards so far
+	made    int              // cards so far
+	newest  map[RouteKey]int // the number of a chat's last card, news aside
 }
 
 var (
@@ -45,6 +46,8 @@ var (
 	t3LongestPause = 5 * time.Minute
 	t3ListLimit    = 15 * time.Second
 	t3ConnectLimit = time.Minute
+	t3ReleaseLimit = 5 * time.Second  // a terminal waits 8 for its chats
+	t3NameLimit    = 15 * time.Second // a session that has just started knows its id only after a few
 )
 
 const t3FailuresBeforeNotice = 5 // in a row, about half a minute
@@ -262,6 +265,7 @@ type t3Card struct {
 	// mu is held over what is sent or edited: a fast tap waits for the message's id, and a view can't overwrite
 	// what a pick shows.
 	mu        sync.Mutex
+	id        string
 	number    int
 	target    RouteKey // the chat to connect
 	about     string   // says so when the card stands elsewhere
@@ -272,6 +276,8 @@ type t3Card struct {
 	hasMore   bool     // T3 has more projects than the card shows
 	threads   []ipc.T3Thread
 	chats     map[string]string // by thread id, how the card names the other chat that has the thread
+	session   *t3Session        // the terminal session that can go on in T3 here, if there is one
+	wasRecent bool              // it was used a moment ago, and the card asks about that
 	isNews    bool              // it is about one thread, and no later card replaces it
 	news      string            // and says this
 	canSwitch bool              // C3 knows its owner, who can switch the news on and off here
@@ -314,6 +320,9 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		}
 		if c.taken != "" {
 			text += "\n\n" + c.taken
+		}
+		if c.session != nil {
+			add("⤴ Go on in T3 with this session", t3ViewSession)
 		}
 		if len(c.folders) == 1 {
 			add("➕ Start a new thread in "+filepath.Base(c.folders[0]), "in0")
@@ -385,6 +394,12 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 			text += "\n\nT3 has more projects. For those, start the thread in T3 and pick it here."
 		}
 		add("‹ Back", t3ViewStart)
+	case name == t3ViewSession && c.session != nil:
+		text = c.sessionView(now, add)
+	case name == t3ViewRecent && c.wasRecent:
+		text = "It was used a minute ago. Is it closed? Two programs at once would split the conversation."
+		add("Yes, it is closed", t3PickSure)
+		add("‹ Back", t3ViewStart)
 	default:
 		return "", nil
 	}
@@ -420,6 +435,9 @@ func (c *t3Card) pick(choice string) (req ipc.T3Request, name string, isPick boo
 		if choice == fmt.Sprint(i) {
 			return ipc.T3Request{Action: ipc.T3Connect, ThreadID: thread.ID}, "“" + t3ThreadName(thread) + "”", true
 		}
+	}
+	if c.session != nil && (choice == t3PickSession || choice == t3PickSure && c.wasRecent) {
+		return ipc.T3Request{Action: ipc.T3Import, Session: &c.session.T3Session, IsSure: choice == t3PickSure}, c.sessionName(), true
 	}
 	return req, "", false
 }
@@ -496,7 +514,11 @@ func (b *Broker) postT3Card(target RouteKey) error {
 	if info, err := os.Stat(folder); err != nil || !info.IsDir() { // T3 cleans up old worktrees
 		folder = ""
 	}
-	answer, err := b.askT3(t3ListLimit, ipc.T3Request{Action: ipc.T3Threads, Folder: folder})
+	session, req := b.sessionForT3(target), ipc.T3Request{Action: ipc.T3Threads, Folder: folder}
+	if session != nil {
+		req.Session = &session.T3Session
+	}
+	answer, err := b.askT3(t3ListLimit, req)
 	if err != nil {
 		return fmt.Errorf("T3's threads can't be shown: %w", err)
 	}
@@ -505,7 +527,10 @@ func (b *Broker) postT3Card(target RouteKey) error {
 	if folder != "" {
 		card.folders, card.hasMore = []string{folder}, false
 	}
-	if len(card.threads) == 0 && len(card.folders) == 0 {
+	if answer.CanImport && session != nil {
+		card.session, session.hasThread, session.isIn = session, answer.Has != "", card.chats[answer.Has]
+	}
+	if len(card.threads) == 0 && len(card.folders) == 0 && card.session == nil {
 		return errors.New("T3 has no threads and no projects yet. Make the first thread in T3.")
 	}
 	var holderName string
@@ -565,7 +590,7 @@ func (b *Broker) showT3Card(card *t3Card, view func(id string) (string, [][]c3ty
 		b.t3.cards = map[string]*t3Card{}
 	}
 	b.t3.made++
-	card.number, b.t3.cards[id] = b.t3.made, card
+	card.id, card.number, b.t3.cards[id] = id, b.t3.made, card
 	b.t3.cardsMu.Unlock()
 	card.messageID, err = sendPrompt(ch, c3types.ReplyArgs{Channel: chat.Channel, ChatID: chat.ChatID, TopicID: topicPointer(chat), Text: text, Markup: c3types.MarkupNone, Buttons: buttons})
 	b.t3.cardsMu.Lock()
@@ -573,6 +598,12 @@ func (b *Broker) showT3Card(card *t3Card, view func(id string) (string, [][]c3ty
 	if err != nil {
 		delete(b.t3.cards, id)
 		return err
+	}
+	if b.t3.newest == nil {
+		b.t3.newest = map[RouteKey]int{}
+	}
+	if !card.isNews {
+		b.t3.newest[card.target] = max(card.number, b.t3.newest[card.target])
 	}
 	for old, other := range b.t3.cards {
 		if other.target == card.target && other.number < card.number && !card.isNews && !other.isNews || time.Now().After(other.expireAt) {
@@ -637,9 +668,11 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 			return
 		}
 		b.answerPermCallback(chat, tap.CallbackID, problem, problem != "")
-		if _, err := b.editKeyboardMessage(chat, card.messageID, text, buttons, c3types.MarkupNone); err != nil {
-			log.Printf("/t3 card edit: %v", err)
-		}
+		b.editT3Card(card, text, buttons)
+		return
+	}
+	if req.Action == ipc.T3Import && b.isInTerminal(*req.Session) {
+		b.answerPermCallback(chat, tap.CallbackID, t3AnswerStillOpen, true)
 		return
 	}
 	b.t3.cardsMu.Lock()
@@ -657,17 +690,26 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 		if card.about != "" {
 			text = card.about + "\n\n" + text
 		}
-		if _, err := b.editKeyboardMessage(card.chat, card.messageID, text, [][]c3types.Button{}, c3types.MarkupNone); err != nil {
-			log.Printf("/t3 card edit: %v", err)
-		}
+		b.editT3Card(card, text, [][]c3types.Button{})
 	}
+	b.releaseDeadHolder(card.target) // else the takeover would end its record
 	holder, _ := b.t3Holder(card.target)
 	if holder != "" && holder != card.holder {
 		say("⌛ Not connected: another session took this chat since. Send /t3 again.")
 		return
 	}
+	if req.Action == ipc.T3Import && b.isInTerminal(*req.Session) { // opened since the tap
+		say("❌ Not connected: this conversation is open in a terminal. Close it there, then send /t3 again.")
+		return
+	}
 	say("Connecting to " + name + "…")
+	if req.Action == ipc.T3Connect {
+		req.Open = b.inTerminals()
+	}
 	req.Attach = b.t3Attach(card.target)
+	if req.Action == ipc.T3Import && req.Attach != nil { // nobody has the chat, and whoever comes meanwhile may be this very session
+		req.Attach.Steal = false
+	}
 	b.setT3Taken(card.target, nil)
 	answer, err := b.askT3(t3ConnectLimit, req)
 	result := strings.TrimSpace("✅ Connected to " + name + ".\n" + answer.Text)
@@ -680,10 +722,21 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 	if err != nil {
 		log.Printf("/t3: %s: %v", routeKeyStr(card.target), err)
 	}
-	if lost := b.takeT3Taken(card.target); lost != nil && t3Identity(lost) != holder {
+	lost := b.takeT3Taken(card.target)
+	if answer.IsRecent && err == nil {
+		b.askAgainT3(card)
+		return
+	}
+	if lost != nil && t3Identity(lost) != holder {
 		result += "\n\nThis chat was taken from " + surfaceLabel(lost.CLI) + ", which got it after your tap."
 	}
 	say(result)
+}
+
+func (b *Broker) editT3Card(card *t3Card, text string, buttons [][]c3types.Button) {
+	if _, err := b.editKeyboardMessage(card.chat, card.messageID, text, buttons, c3types.MarkupNone); err != nil {
+		log.Printf("/t3 card edit: %v", err)
+	}
 }
 
 func (b *Broker) setT3Taken(chat RouteKey, from *Stub) {
@@ -725,7 +778,7 @@ func (b *Broker) t3Attach(target RouteKey) *ipc.AttachReq {
 	case target.HasTopic:
 		req.TopicID, req.ChatID, req.Group = topicPointer(target), target.ChatID, b.groupName(target.ChatID)
 	case target.ChatID == telegram.DMChatID:
-		req.Target = "dm"
+		req.Target, req.ChatID = "dm", target.ChatID // a topic can have that name
 	default:
 		return nil
 	}

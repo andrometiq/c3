@@ -31,6 +31,7 @@ type (
 	Thread struct {
 		ID, ProjectID, Title, RuntimeMode, WorktreePath string
 		ArchivedAt, DeletedAt                           string // empty: neither
+		ActiveProviderThreadID                          string // which of its conversations the next message goes to
 		ModelSelection                                  Model
 		LimitRecovery                                   struct { // what follows when the limit ends that a run ran into
 			RunID      string
@@ -66,7 +67,8 @@ type (
 		}
 	}
 	ProviderThread struct {
-		ID, Driver             string // which kind of agent
+		ID, Driver             string                    // which kind of agent
+		NativeThreadRef        struct{ NativeID string } // the conversation, by the agent's own id
 		PendingBackgroundTasks []Task
 	}
 	// Task is work an agent left running. T3 0.1.17 often names only the item that started it, not the run.

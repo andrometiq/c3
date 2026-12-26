@@ -152,7 +152,7 @@ func (b *Broker) handleAttach(conn *ipc.Conn, stub *Stub, raw []byte) {
 
 	switch {
 	case strings.EqualFold(req.Target, "dm"):
-		b.attachDM(conn, stub, chanName, req.Steal, req.Replay, req.Add)
+		b.attachDM(conn, stub, chanName, req.ChatID != 0, req.Steal, req.Replay, req.Add)
 	case req.TopicID != nil:
 		b.attachByTopicID(conn, stub, chanName, req.ChatID, *req.TopicID, req.Group, req.Steal, req.Replay, req.Add)
 	default:
@@ -178,8 +178,9 @@ func (b *Broker) handleAttach(conn *ipc.Conn, stub *Stub, raw []byte) {
 // (spec §1):
 //
 //  1. Idempotent: the stub already holds routes → report the whole set and
-//     output route, with no re-claim or re-peek. The legacy response fields
-//     describe the output so older adapters can render and remember it.
+//     output route, with no re-claim or re-peek, unless its record has routes
+//     that it lacks: those are tried first (recoverMissing). The legacy response
+//     fields describe the output so older adapters can render and remember it.
 //  2. Own recover — the ONLY silent claim in the system: a recoverable
 //     session_attachment for the stub's STABLE session id → silently re-claim
 //     it. Ungated (a manual bare attach is user-initiated; the auto-resume gate
@@ -194,6 +195,7 @@ func (b *Broker) handleAttach(conn *ipc.Conn, stub *Stub, raw []byte) {
 // the stub's own state.
 func (b *Broker) attachBare(conn *ipc.Conn, stub *Stub, chanName, cwd, group string, steal, replay, add bool) {
 	// (i) Already attached — idempotent OK, no re-claim, no re-peek.
+	hasMore := stub.OutputRoute() != nil && b.recoverMissing(stub)
 	if cur := stub.OutputRoute(); cur != nil {
 		name, groupName := b.nonTopicRouteName(*cur), ""
 		var topicID *int64
@@ -207,14 +209,18 @@ func (b *Broker) attachBare(conn *ipc.Conn, stub *Stub, chanName, cwd, group str
 				name = fmt.Sprintf("topic-%d", cur.TopicID)
 			}
 		}
-		_ = conn.WriteJSON(b.withRouteSet(stub, ipc.AttachedMsg{
+		msg := ipc.AttachedMsg{
 			Op: ipc.OpAttached, OK: true,
 			Status:  ipc.AttachStatusOK,
 			Channel: cur.Channel, ChatID: cur.ChatID, TopicID: topicID,
 			Name: name, Group: groupName,
 			Capabilities:    b.capsForChannel(cur.Channel),
-			AlreadyAttached: true,
-		}))
+			AlreadyAttached: !hasMore,
+		}
+		if hasMore {
+			msg = b.withBacklog(*cur, msg)
+		}
+		_ = conn.WriteJSON(b.withRouteSet(stub, msg))
 		return
 	}
 
@@ -224,6 +230,7 @@ func (b *Broker) attachBare(conn *ipc.Conn, stub *Stub, chanName, cwd, group str
 	// returns the queued count AND preview from a SINGLE backlogSummary peek —
 	// stamp both straight onto the response (no withBacklog re-peek, which would
 	// re-introduce the §3c double-peek TOCTOU on this manual path).
+	b.takeBackFromT3(stub, true)
 	if key, cnt, preview, ok := b.recoverSession(stub); ok {
 		name, groupName := b.nonTopicRouteName(key), ""
 		if sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), stub.StableSessionIDValue()); ok {
@@ -681,7 +688,7 @@ func (b *Broker) attachWeb(conn *ipc.Conn, stub *Stub, steal, replay, add bool) 
 // DM, agent re-invokes with `attach target="dm"` and a confirm flag (TBD)
 // or just agrees by sending steal=true to bypass. For now: agent re-issues
 // using the explicit form the user chose.
-func (b *Broker) attachDM(conn *ipc.Conn, stub *Stub, chanName string, steal, replay, add bool) {
+func (b *Broker) attachDM(conn *ipc.Conn, stub *Stub, chanName string, isCertain, steal, replay, add bool) {
 	cc, ok := b.Mappings().Channels[chanName]
 	if !ok {
 		_ = conn.WriteJSON(ipc.AttachedMsg{
@@ -707,8 +714,8 @@ func (b *Broker) attachDM(conn *ipc.Conn, stub *Stub, chanName string, steal, re
 	// Disambiguation: a "dm"-named topic in the channel makes the request
 	// ambiguous. Skip disambiguation if the caller already steered past it
 	// by passing steal=true (which here we interpret as "I confirmed I want
-	// the actual DM, just attach").
-	if !steal {
+	// the actual DM, just attach"), or names the chat's id (isCertain), as /t3 does.
+	if !steal && !isCertain {
 		for _, tp := range cc.Topics {
 			if strings.EqualFold(tp.Name, "dm") {
 				_ = conn.WriteJSON(ipc.AttachedMsg{
@@ -1457,12 +1464,6 @@ func recoverWelcomeTextForCLI(cli, name string, queued int, live bool) string {
 // prune expired entries on start.
 const SessionAttachmentTTL = 30 * 24 * time.Hour
 
-// sessionRefreshInterval is how stale a recovered attachment's LastAttachedAt
-// must be before a resume rewrites it. Bounds mappings.json write churn from
-// reconnect bursts (broker bounces / network blips, which all re-run hello)
-// while keeping the 30-day inactivity TTL reliable.
-const sessionRefreshInterval = time.Hour
-
 // routeKeyFromSessionAttachment builds the legacy/output route key for a
 // recovered session.
 func routeKeyFromSessionAttachment(sa mappings.SessionAttachment) RouteKey {
@@ -1602,10 +1603,7 @@ func isAlreadyHoldingUnchanged(stub *Stub, key RouteKey, add bool) bool {
 // routes (handleRecoverSession does — the already-attached case takes the
 // record-only branch instead). Uses low-level Routes.Claim (NOT tryClaim, which
 // would write an AttachedMsg the conn isn't expecting and could send a welcome);
-// C3's backlog is pull-not-push, so the claim never floods the conn. Refreshes
-// LastAttachedAt only when staler than sessionRefreshInterval, so a burst of
-// broker-bounce / reconnect-driven recover ops doesn't rewrite mappings.json
-// (with its .bak + fsyncs) every time.
+// C3's backlog is pull-not-push, so the claim never floods the conn.
 func (b *Broker) recoverSession(stub *Stub) (RouteKey, int, []ipc.QueuedItem, bool) {
 	key, cnt, preview, _, ok := b.recoverSessionWithReason(stub)
 	return key, cnt, preview, ok
@@ -1702,18 +1700,62 @@ func (b *Broker) recoverSessionWithReason(stub *Stub) (RouteKey, int, []ipc.Queu
 	// this result — no second peek, so count and preview can never disagree (the
 	// stale-peek TOCTOU that §3c closes).
 	cnt, preview := b.backlogSummary(key)
-	if time.Since(sa.LastAttachedAt) > sessionRefreshInterval {
-		cli := stub.sessionFamily()
-		b.mutateMappings(func(mf *mappings.MappingsFile) {
-			if cur, ok := mf.LookupSessionAttachment(cli, sid); ok {
-				cur.LastAttachedAt = time.Now().UTC()
-				mf.UpsertSessionAttachment(cli, sid, cur)
-			}
-		})
-		_ = b.SaveMappings()
-	}
+	b.noteRecovery(stub)
 	log.Printf("recover: session=%s cli=%s pid=%d → %d route(s), output=%q (queued=%d)", sid, stub.CLI, stub.PID, len(claimedKeys), b.routeLabel(key), cnt)
 	return key, cnt, preview, skipReason, true
+}
+
+// sessionRefreshInterval is how stale a recovered attachment's LastAttachedAt
+// must be before a resume rewrites it, unless another session had the chat
+// since. Bounds mappings.json write churn from reconnect bursts (broker bounces /
+// network blips, which all re-run hello) while keeping the 30-day inactivity TTL
+// reliable.
+const sessionRefreshInterval = time.Hour
+
+// noteRecovery dates stub's record now that it has its chats back: the newest
+// record of a chat tells which session had it last (/t3, the picker). A session
+// that got only a part of its Telegram chats keeps its old date, or it would
+// pass for the last one in a chat that it doesn't have. The web chat doesn't
+// count: there is one per owner, and it moves about.
+func (b *Broker) noteRecovery(stub *Stub) {
+	cli, sid := stub.sessionFamily(), stub.StableSessionIDValue()
+	record, ok := b.lookupSessionAttachment(cli, sid)
+	if !ok {
+		return
+	}
+	isDue := time.Since(record.LastAttachedAt) > sessionRefreshInterval
+	for _, ref := range routeRefsFromSessionAttachment(record) {
+		key := routeKeyFromRef(ref)
+		if ref.Channel != "telegram" {
+			continue
+		}
+		if !stub.HasRoute(key) {
+			return
+		}
+		isDue = isDue || b.hasNewerRecord(key, record.LastAttachedAt)
+	}
+	if !isDue {
+		return
+	}
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		if cur, ok := mf.LookupSessionAttachment(cli, sid); ok {
+			cur.LastAttachedAt = time.Now().UTC()
+			mf.UpsertSessionAttachment(cli, sid, cur)
+		}
+	})
+	_ = b.SaveMappings()
+}
+
+// hasNewerRecord says whether a session's record names the chat and is newer.
+func (b *Broker) hasNewerRecord(chat RouteKey, than time.Time) bool {
+	for _, records := range b.Mappings().SessionAttachmentsByCLI {
+		for _, record := range records {
+			if record.LastAttachedAt.After(than) && slices.ContainsFunc(routeRefsFromSessionAttachment(record), func(ref mappings.RouteRef) bool { return routeKeyFromRef(ref) == chat }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // claimRecordedRoute claims one route from sid's record for stub, the way
@@ -1754,7 +1796,8 @@ func (b *Broker) claimRecordedRouteWithReason(stub *Stub, sid string, key RouteK
 // recordedBoardsNotHeld) beside the routes the stub already holds, and makes
 // the recorded output the output again when it was one of them. Nothing held
 // is released and no welcome is sent: to the session, a broker restart should
-// change nothing. The caller has checked the auto_attach_on_resume gate.
+// change nothing. The caller has checked the auto_attach_on_resume gate, or the
+// user asked for it (recoverMissing, which also names topics).
 func (b *Broker) reclaimRecordedBoards(stub *Stub, sa mappings.SessionAttachment, boards []RouteKey) {
 	if stub.ExplicitlyDetached() {
 		return // as in recoverSession: no recovery undoes a detach
@@ -1777,7 +1820,7 @@ func (b *Broker) reclaimRecordedBoards(stub *Stub, sa mappings.SessionAttachment
 	if old := stub.OutputRoute(); old != nil && *old != storedOutput && slices.Contains(boards, storedOutput) && stub.SetOutputRoute(storedOutput) {
 		b.enqueueOutputRoleChange(stub, old, &storedOutput)
 	}
-	log.Printf("recover: session=%s cli=%s pid=%d kept its replayed route(s) and re-claimed %d of %d recorded board(s)", sid, stub.CLI, stub.PID, claimed, len(boards))
+	log.Printf("recover: session=%s cli=%s pid=%d kept its route(s) and re-claimed %d of %d recorded one(s)", sid, stub.CLI, stub.PID, claimed, len(boards))
 }
 
 // recordCurrentRoutesForStable saves the stub's complete held set and output

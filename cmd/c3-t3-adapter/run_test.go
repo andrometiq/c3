@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -326,6 +327,16 @@ func (f *fakeT3) Offers() (string, map[t3.Feature]string) {
 	return "0.2.0", nil
 }
 
+func (f *fakeT3) TurnOff(feature t3.Feature, missing string) {
+	_, off := f.Offers()
+	off = maps.Clone(off)
+	if off == nil {
+		off = map[t3.Feature]string{}
+	}
+	off[feature] = missing
+	f.off.Store(&off)
+}
+
 func (f *fakeT3) Upload(_ context.Context, name, mimeType string, data []byte) (t3.Attachment, error) {
 	if f.onUpload != nil {
 		f.onUpload()
@@ -437,6 +448,10 @@ type fakeBroker struct {
 	isFull    bool // it can write nothing, so no take works
 	takes     int
 	isOld     bool // it doesn't say which messages it gives
+
+	inTerminals []ipc.T3Session // what terminals have open, as a thread claims its topic
+	onClaim     func()          // as a thread claims its topic
+	onLost      func()          // before a thread hears that its topic is no longer its own
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -507,13 +522,19 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		_ = json.Unmarshal(raw, &b.hello)
 		_ = conn.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck, AcceptedCapabilities: []string{threadCapability}, Capabilities: &c3types.Capabilities{Channel: "telegram", Typing: b.canType}})
 	case ipc.OpRecoverSession:
-		answer := ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult}
+		answer := ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, InTerminals: b.inTerminals}
 		b.isKept = b.isKept || b.attach.Op != ""
+		if b.onClaim != nil {
+			b.onClaim()
+		}
 		if !b.refuses {
 			answer.Recovered, answer.Routes, answer.Output = true, []ipc.RouteRef{route}, &route
 		}
 		if b.isSlow {
 			settle()
+		}
+		if b.refuses && b.onLost != nil {
+			b.onLost()
 		}
 		_ = conn.WriteJSON(answer)
 	case ipc.OpRelease:

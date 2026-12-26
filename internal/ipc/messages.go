@@ -480,6 +480,8 @@ type RecoverSessionResp struct {
 	// or auto-attach is off). Additive + omitempty.
 	Notice string `json:"notice,omitempty"`
 	Err    string `json:"err,omitempty"`
+	// InTerminals, for a T3 thread, are the sessions that terminals have open now. Only T3 knows if it is the thread's own.
+	InTerminals []T3Session `json:"in_terminals,omitempty"`
 }
 
 // HelloAckMsg is the broker's response to HelloMsg.

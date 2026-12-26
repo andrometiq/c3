@@ -82,17 +82,34 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 	switch request.Action {
 	case ipc.T3Threads:
 		answer.Threads, answer.Folders, err = r.recentThreads(ctx)
+		_, off := r.server.Offers()
+		answer.CanImport = off[t3.Sessions] == ""
+		if request.Session != nil {
+			answer.Has = r.threadWith(ctx, *request.Session)
+		}
 	case ipc.T3Connect:
-		answer.Text, err = r.attach(ctx, request.ThreadID, request.Attach)
-	case ipc.T3New:
+		if err = r.refuseOpen(ctx, request); err == nil {
+			err = r.refresh(ctx, request.ThreadID)
+		}
+		if err == nil {
+			answer.Text, err = r.attach(ctx, request.ThreadID, request.Attach)
+		}
+	case ipc.T3New, ipc.T3Import:
 		var thread, said string
-		if thread, said, err = r.newThread(ctx, request); err == nil {
+		if request.Action == ipc.T3New {
+			thread, said, err = r.newThread(ctx, request)
+		} else {
+			thread, said, answer.IsRecent, err = r.importSession(ctx, request)
+		}
+		if err == nil && !answer.IsRecent {
 			answer.Text, err = r.attach(ctx, thread, request.Attach)
 			answer.Text = strings.TrimSpace(answer.Text + "\n" + said)
 		}
 		if err != nil && thread != "" {
 			err = fmt.Errorf("the thread is in T3 now, but isn't connected: %w", err)
 		}
+	case ipc.T3Release:
+		err = r.release(ctx, request, &answer)
 	case ipc.T3Name: // T3 keeps a name given so, and makes none of its own
 		err = r.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.metadata.update",
 			"commandId": "c3:cmd:name:" + request.ID, "threadId": request.ThreadID, "title": request.Title}, nil)
@@ -194,6 +211,26 @@ func (r *runner) attach(ctx context.Context, id string, request *ipc.AttachReq) 
 	return strings.TrimSpace(attached.Notice + "\n" + thread.Attached(ctx, attached)), nil
 }
 
+// projectOf is T3's open project with exactly that folder, or an empty one.
+func projectOf(shell t3.Shell, folder string) t3.Project {
+	for _, project := range shell.Projects {
+		if filepath.Clean(project.WorkspaceRoot) == folder && isOpen(project) {
+			return project
+		}
+	}
+	return t3.Project{}
+}
+
+// orNewProject returns the id of a project, which it makes if there is none yet.
+func (r *runner) orNewProject(ctx context.Context, project t3.Project, folder, request string) (string, error) {
+	if project.ID != "" {
+		return project.ID, nil
+	}
+	id := "c3:project:" + request
+	return id, r.server.Call(ctx, "projects.mutate", map[string]any{"type": "project.create", "commandId": "c3:cmd:project:" + request, "projectId": id,
+		"title": filepath.Base(folder), "workspaceRoot": folder}, nil)
+}
+
 // newThread makes a thread in a folder, and says which settings of its model it left out. The request's id makes a
 // repeat harmless.
 func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (thread, said string, err error) {
@@ -202,14 +239,8 @@ func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (thread, 
 		return "", "", err
 	}
 	folder := filepath.Clean(request.Folder)
-	place := slices.IndexFunc(shell.Projects, func(project t3.Project) bool {
-		return filepath.Clean(project.WorkspaceRoot) == folder && isOpen(project)
-	})
-	project := "c3:project:" + request.ID
-	var model *t3.Model
-	if place >= 0 {
-		project, model = shell.Projects[place].ID, shell.Projects[place].DefaultModelSelection
-	}
+	project := projectOf(shell, folder)
+	model := project.DefaultModelSelection
 	for i := 0; model == nil && i < len(shell.Threads); i++ { // T3's own default is a matter of its window
 		model = &shell.Threads[i].ModelSelection
 	}
@@ -230,15 +261,12 @@ func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (thread, 
 	if err != nil {
 		return "", "", err
 	}
-	if place < 0 {
-		if err := r.server.Call(ctx, "projects.mutate", map[string]any{"type": "project.create", "commandId": "c3:cmd:project:" + request.ID, "projectId": project,
-			"title": filepath.Base(folder), "workspaceRoot": folder}, nil); err != nil {
-			return "", "", err
-		}
+	if project.ID, err = r.orNewProject(ctx, project, folder, request.ID); err != nil {
+		return "", "", err
 	}
 	low := lowFor(driver)
 	var made struct{ ThreadID string }
-	err = r.server.Call(ctx, "orchestration.launchThread", map[string]any{"commandId": "c3:cmd:thread:" + request.ID, "creationSource": "mcp", "projectId": project,
+	err = r.server.Call(ctx, "orchestration.launchThread", map[string]any{"commandId": "c3:cmd:thread:" + request.ID, "creationSource": "mcp", "projectId": project.ID,
 		"title": unnamed, "modelSelection": chosen, "runtimeMode": low, "interactionMode": "default", "workspaceStrategy": map[string]string{"type": "root"}}, &made)
 	if err != nil || low == "auto" {
 		return made.ThreadID, said, err

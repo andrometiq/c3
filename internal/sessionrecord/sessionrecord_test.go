@@ -1,6 +1,7 @@
 package sessionrecord
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -176,3 +177,54 @@ func TestReadFindsTheRecord(t *testing.T) {
 }
 
 func must(records []record, _ bool) []record { return records }
+
+func TestFindLooksInOneHome(t *testing.T) {
+	home, other := filepath.Join(t.TempDir(), "a[b]"), t.TempDir()
+	put := func(age time.Duration, text string, place ...string) string {
+		path := filepath.Join(place...)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(text), 0o600), os.Chtimes(path, ago(age), ago(age))); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const said = `{"type":"user","timestamp":"2026-01-01T00:00:00Z","cwd":"/work/shop","message":{"content":"go on"}}` + "\n"
+	put(time.Minute, said, home, "projects", "-work-old", "both.jsonl")
+	newest := put(0, said, home, "projects", "-work-shop", "both.jsonl")
+	put(time.Hour, said, home, "projects", "-work-zoo", "both.jsonl")
+	put(0, `{"type":"ai-title","aiTitle":"x"}`+"\n", home, "projects", "-work-shop", "empty.jsonl")
+	put(0, said, home, "secret.jsonl")
+	elsewhere := put(0, said, other, "elsewhere.jsonl")
+	if err := os.Symlink(elsewhere, filepath.Join(home, "projects", "-work-shop", "link.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	codex := put(time.Hour, `{"type":"turn_context","payload":{"model":"gpt","cwd":"/work/site"}}`+"\n"+`{"type":"event_msg","payload":{"type":"task_started"}}`+"\n",
+		home, "sessions", "2026", "01", "02", "rollout-2026-01-02T00-00-00-ab-c.jsonl")
+	put(0, `{"type":"session_meta","payload":{"cwd":"/work/site"}}`+"\n", home, "sessions", "2026", "01", "02", "rollout-2026-01-02T00-00-00-unused.jsonl")
+	big := put(time.Hour, said+`{"type":"x","cwd":"/work/big","content":"`+strings.Repeat("x", recordTail-1000)+`"}`+"\n"+strings.Repeat(`{"type":"y","cwd":"/work/big"}`+"\n", 100),
+		home, "projects", "-work-big", "big.jsonl") // what was said is further up than C3 reads
+	for _, test := range []struct{ host, home, id, path, folder string }{
+		{"claude", home, "big", big, "/work/big"},
+		{"claude", home, "both", newest, "/work/shop"},
+		{"codex", home, "ab-c", codex, "/work/site"},
+		{"claude", home, "empty", "", ""}, // it has a name, but nobody spoke
+		{"codex", home, "unused", "", ""},
+		{"codex", home, "c", "", ""},
+		{"claude", home, "link", "", ""},
+		{"claude", other, "both", "", ""},
+		{"claude", home, "", "", ""},
+		{"claude", home, "../../secret", "", ""},
+		{"claude", home, "*", "", ""},
+		{"codex", home, "both", "", ""},
+		{"agy", home, "both", "", ""},
+	} {
+		path, changed, reading := Find(test.host, test.home, test.id)
+		if path != test.path || reading.Folder != test.folder || changed.IsZero() != (test.path == "") {
+			t.Errorf("%s %q in %s: %q of %v, %q", test.host, test.id, test.home, path, changed, reading.Folder)
+		}
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	t.Chdir(home)
+	if path, _, _ := Find("claude", "", "both"); path != "" {
+		t.Errorf("nobody said where, and it looked in this process's own home or folder: %q", path)
+	}
+}

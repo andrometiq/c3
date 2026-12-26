@@ -1,0 +1,624 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/sessionrecord"
+	"github.com/Andrometiq/c3/internal/t3"
+)
+
+const (
+	recordQuietFor = 2 * time.Minute // one that changed since may still be open somewhere
+	sessionThreads = 3               // T3 never gives the id of a deleted thread again, so C3 has more than one for a session
+)
+
+var (
+	errNoRecord  = errors.New("C3 can't find this session's record, so nothing was done.")
+	errNoImport  = errors.New("This T3 can't take in a single session. Its own import takes all of a project's.")
+	errAtWork    = errors.New("T3 is at work in this conversation, or C3 can't tell.")
+	errOldAtWork = errors.New("T3 is still at work in this conversation, maybe without what the terminal did. Stop it there, then send /t3 again.")
+	errAllUsed   = errors.New("this session's threads in T3 went on with other conversations")
+	errArchived  = errors.New("This session is in T3 already, but archived. Bring it back there, then send /t3 again.")
+)
+
+// sessionAgent is an agent whose terminal sessions T3 can go on with.
+type sessionAgent struct {
+	driver, resume string
+	home, folder   string // the variable that names its home, and its usual name in the user's
+}
+
+var sessionAgents = map[string]sessionAgent{
+	"claude": {"claudeAgent", "claude --resume", "CLAUDE_CONFIG_DIR", ".claude"},
+	"codex":  {"codex", "codex resume", "CODEX_HOME", ".codex"},
+}
+
+// keptSession is a terminal session as its agent's record has it, and the agent of T3's that can read that record.
+type keptSession struct {
+	id, folder, title, model string
+	agent                    provider
+	changed                  time.Time
+}
+
+// importSession has a thread go on with a terminal session, and returns it with what the operator has to know. It asks
+// first if the session was used a moment ago.
+func (r *runner) importSession(ctx context.Context, request ipc.T3Request) (thread, said string, isRecent bool, err error) {
+	r.importing.Lock()
+	defer r.importing.Unlock()
+	if request.Session == nil {
+		return "", "", false, errors.New("the broker didn't say which session")
+	}
+	session, err := r.keptSession(ctx, *request.Session)
+	if err != nil {
+		return "", "", false, err
+	}
+	if !request.IsSure && time.Since(session.changed) < recordQuietFor {
+		return "", "", true, nil
+	}
+	if info, err := os.Stat(session.folder); err != nil || !info.IsDir() {
+		return "", "", false, errors.New("The session's folder is gone, so T3 can't go on there.")
+	}
+	thread, err = r.threadOf(ctx, request.Session.Agent, session, request.ID)
+	return thread, fmt.Sprintf("Use it in one place at a time. Back to a terminal: %s %s in %s.", sessionAgents[request.Session.Agent].resume, session.id, filepath.Base(session.folder)), false, err
+}
+
+// keptSession finds a session's record in the home of one of T3's agents. T3 takes any id, and begins an empty
+// conversation without a word if its agent doesn't know it.
+func (r *runner) keptSession(ctx context.Context, wanted ipc.T3Session) (keptSession, error) {
+	kind, isKnown := sessionAgents[wanted.Agent]
+	if !isKnown {
+		return keptSession{}, errors.New("C3 can bring only sessions of Claude Code and Codex into T3")
+	}
+	var config struct {
+		Providers     []provider
+		HomeDirectory string
+		Settings      struct {
+			ProviderInstances map[string]struct { // the rest of T3's settings stays where it is
+				Config      struct{ HomePath string }
+				Environment []struct{ Name string }
+			}
+		}
+	}
+	if err := r.server.Call(ctx, "server.getConfig", map[string]any{}, &config); err != nil {
+		return keptSession{}, err
+	}
+	err := fmt.Errorf("T3 can't start %s now. Look at its settings in T3.", agentNames[kind.driver])
+	for _, agent := range config.Providers {
+		if agent.Driver != kind.driver || !agent.isReady() || len(agent.Models) == 0 {
+			continue
+		}
+		err = errNoRecord
+		settings := config.Settings.ProviderInstances[agent.InstanceID]
+		home := cmp.Or(strings.TrimSpace(settings.Config.HomePath), "~/"+kind.folder) // not by C3's own variables: T3 has others
+		if rest, isBelow := strings.CutPrefix(home, "~"); isBelow && config.HomeDirectory != "" && (rest == "" || rest[0] == '/') {
+			home = filepath.Join(config.HomeDirectory, rest)
+		}
+		movesHome := func(variable struct{ Name string }) bool {
+			return variable.Name == kind.home || variable.Name == "HOME"
+		}
+		if !filepath.IsAbs(home) || slices.ContainsFunc(settings.Environment, movesHome) { // C3 can't tell where that is
+			continue
+		}
+		path, changed, reading := sessionrecord.Find(wanted.Agent, home, wanted.ID)
+		if path == "" {
+			continue
+		}
+		folder := folderOf(wanted, path, reading.Folder)
+		if folder == "" {
+			return keptSession{}, errors.New("C3 can't tell in which folder this session was, so nothing was done.")
+		}
+		return keptSession{wanted.ID, folder, reading.Title, reading.Model, agent, changed}, nil
+	}
+	return keptSession{}, err
+}
+
+// folderOf is the folder in which the agent finds the session again. The broker may know the topic's folder below it
+// instead, and the last one in the record can be another that the agent went to. Claude Code keeps the record under the
+// name of the right one.
+func folderOf(session ipc.T3Session, path, recorded string) string {
+	known := filepath.Clean(session.Folder)
+	for _, folder := range []string{recorded, known, filepath.Dir(known)} {
+		if filepath.IsAbs(folder) && (session.Agent != "claude" || claudesName(folder) == filepath.Base(filepath.Dir(path))) {
+			return filepath.Clean(folder)
+		}
+	}
+	return ""
+}
+
+// claudesName is how Claude Code names its folder for the sessions of a folder.
+func claudesName(folder string) string {
+	name := utf16.Encode([]rune(folder)) // it counts as JavaScript does
+	for i, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			name[i] = '-'
+		}
+	}
+	return string(utf16.Decode(name))
+}
+
+// threadsOf are the ids that C3 gives to the threads of a session.
+func threadsOf(session ipc.T3Session) []string {
+	name := ipc.T3SessionThread + session.Agent + ":" + session.ID
+	ids := []string{name}
+	for n := 2; n <= sessionThreads; n++ {
+		ids = append(ids, fmt.Sprintf("%s:%d", name, n))
+	}
+	return ids
+}
+
+// threadOf returns the thread that goes on with a session: the one that T3 or C3 made of it before, or a new one.
+func (r *runner) threadOf(ctx context.Context, agent string, session keptSession, request string) (string, error) {
+	wanted := ipc.T3Session{Agent: agent, ID: session.id}
+	own := threadsOf(wanted)
+	if len(own[len(own)-1]) > longestID {
+		return "", errLongID
+	}
+	ids := append([]string{"import:" + session.agent.InstanceID + ":" + session.id}, own...)
+	others := []string{r.store.leftBy(wanted)}
+	its, _ := r.membersIn(ctx, wanted)
+	for _, m := range its { // one that T3 began itself, or that came to it by /new
+		others = append(others, m.id)
+	}
+	for _, id := range others {
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append([]string{id}, ids...)
+		}
+	}
+	var free []string
+	var hasArchived bool
+	for _, id := range ids {
+		isThere, isIts, isArchived, err := r.lookAt(ctx, id, wanted)
+		switch {
+		case err != nil:
+			return "", err
+		case isIts && isArchived: // another may be there too
+			hasArchived = true
+		case isIts:
+			if err := r.refresh(ctx, id); err != nil {
+				return "", err
+			}
+			return id, r.dropNew(id)
+		case !isThere && slices.Contains(own, id): // T3's own import has the others
+			free = append(free, id)
+		}
+	}
+	if hasArchived {
+		return "", errArchived
+	}
+	if _, off := r.server.Offers(); off[t3.Sessions] != "" {
+		return "", errNoImport
+	}
+	if len(free) == 0 {
+		return "", errAllUsed
+	}
+	shell, _, err := r.listed(ctx)
+	if err != nil {
+		return "", err
+	}
+	project := projectOf(shell, session.folder)
+	model := session.modelIn(project, shell.Threads)
+	if project.ID, err = r.orNewProject(ctx, project, session.folder, request); err != nil {
+		return "", err
+	}
+	for n, id := range free {
+		kind := sessionAgents[agent].driver
+		err = r.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.create", "commandId": fmt.Sprintf("c3:cmd:session:%s:%d", request, n+1),
+			"threadId": id, "projectId": project.ID, "title": session.name(), "modelSelection": t3.Model{InstanceID: session.agent.InstanceID, Model: model},
+			"runtimeMode": lowFor(kind), "interactionMode": "default", "branch": nil, "worktreePath": nil,
+			"createdBy": "user", "creationSource": "mcp",
+			"importedNativeThread": map[string]any{"ref": map[string]string{"driver": kind, "nativeId": session.id, "strength": "strong"}}}, nil)
+		var refused *t3.CallError
+		if errors.As(err, &refused) { // such as for the id of a deleted thread
+			err = errors.New("T3 refused it: " + refused.Reason)
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, isIts, _, err := r.lookAt(ctx, id, wanted)
+		if err == nil && !isIts { // T3 left the session out without a word, and the thread would begin empty
+			_ = r.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.delete", "commandId": "c3:cmd:session:" + request + ":delete", "threadId": id, "onlyIfUnused": true}, nil)
+			r.server.TurnOff(t3.Sessions, "importedNativeThread")
+			err = errNoImport
+		}
+		if err != nil {
+			return "", err
+		}
+		return id, nil
+	}
+	return "", err
+}
+
+// refresh has T3 end its agents in a thread whose conversation a terminal has had: one that was alive before would answer
+// without what the terminal did. The next message starts another.
+func (r *runner) refresh(ctx context.Context, id string) error {
+	sessions := r.store.leftIn(id)
+	if len(sessions) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	m := r.members[id]
+	r.mu.Unlock()
+	if m != nil { // a message on its way in would go to the agent that ends
+		waiting, cancel := context.WithTimeout(ctx, releaseWithin)
+		defer cancel()
+		if !until(waiting, m.handing.TryLock) {
+			return errOldAtWork
+		}
+		defer m.handing.Unlock()
+	}
+	for _, session := range sessions {
+		_, err := r.endAgents(ctx, id, session, func([]statusRun) bool { return true })
+		if errors.Is(err, errAtWork) {
+			return errOldAtWork
+		}
+		if err != nil {
+			return fmt.Errorf("C3 couldn't end T3's agent in this conversation, which may lack what the terminal did: %w", err)
+		}
+	}
+	return nil
+}
+
+// dropNew forgets a /new that no message followed: whoever takes the session in wants its memory.
+func (r *runner) dropNew(id string) error {
+	r.store.Lock()
+	defer r.store.Unlock()
+	state := r.store.threads[id]
+	if state == nil || !state.IsFresh {
+		return nil
+	}
+	state.IsFresh = false
+	return r.store.save()
+}
+
+// lookAt says of a thread whether T3 has it, and whether a message to it goes to that session. After /new, or with
+// another agent, it doesn't.
+func (r *runner) lookAt(ctx context.Context, id string, session ipc.T3Session) (isThere, isIts, isArchived bool, err error) {
+	known, err := r.look(ctx, id)
+	var refused *t3.CallError
+	if errors.As(err, &refused) && refused.HasNoThread || err == nil && known.Thread.DeletedAt != "" {
+		return false, false, false, nil
+	}
+	return err == nil, known.goesOnWith(session), known.Thread.ArchivedAt != "", err
+}
+
+// knownThread is what T3 says of a thread's conversations.
+type knownThread struct {
+	Thread          struct{ ArchivedAt, DeletedAt, ActiveProviderThreadID string }
+	ProviderThreads []t3.ProviderThread
+}
+
+func (r *runner) look(ctx context.Context, id string) (known knownThread, err error) {
+	err = r.server.Call(ctx, "orchestration.getThreadProjection", map[string]any{"threadId": id, "fields": []string{"providerThreads"}}, &known)
+	return known, err
+}
+
+func (k knownThread) goesOnWith(session ipc.T3Session) (isIts bool) {
+	active := k.Thread.ActiveProviderThreadID
+	if active == "" && len(k.ProviderThreads) == 1 { // before the first turn
+		active = k.ProviderThreads[0].ID
+	}
+	for _, one := range k.ProviderThreads {
+		isIts = isIts || one.ID == active && one.Driver == sessionAgents[session.Agent].driver && one.NativeThreadRef.NativeID == session.ID
+	}
+	return isIts
+}
+
+// membersIn are the connected threads that go on with a session, by T3's last word on each. T3 is asked again only
+// about one whose news C3 doesn't get now, or that had several conversations: the news don't say which is the one now.
+// unknown are those of which it doesn't tell.
+func (r *runner) membersIn(ctx context.Context, session ipc.T3Session) (its, unknown []*member) {
+	r.mu.Lock()
+	members := slices.Collect(maps.Values(r.members))
+	r.mu.Unlock()
+	for _, m := range members {
+		var known knownThread
+		var isCurrent bool
+		m.locked(func() {
+			known.ProviderThreads = slices.Collect(maps.Values(m.agents))
+			isCurrent = m.isKnown && m.isCurrent && len(m.agents) < 2 && m.view.thread.DeletedAt == ""
+		})
+		isIts, err := known.goesOnWith(session), error(nil)
+		if !isCurrent {
+			var now bool
+			if _, now, _, err = r.lookAt(ctx, m.id, session); err == nil {
+				isIts = now
+			}
+		}
+		if isIts {
+			its = append(its, m)
+		} else if err != nil {
+			unknown = append(unknown, m)
+		}
+	}
+	return its, unknown
+}
+
+// threadWith returns a thread that goes on with a session already, if T3 tells. It is for the card; threadOf looks again.
+func (r *runner) threadWith(ctx context.Context, session ipc.T3Session) string {
+	ctx, cancel := context.WithTimeout(ctx, threadWithin)
+	defer cancel()
+	if its, _ := r.membersIn(ctx, session); len(its) > 0 {
+		return its[0].id
+	}
+	ids := threadsOf(session)
+	if left := r.store.leftBy(session); left != "" {
+		ids = append(ids, left)
+	}
+	shell, _ := r.server.Shell()
+	for _, thread := range shell.Threads { // T3's own import
+		if strings.HasPrefix(thread.ID, "import:") && strings.HasSuffix(thread.ID, ":"+session.ID) {
+			ids = append(ids, thread.ID)
+		}
+	}
+	for _, id := range ids {
+		if _, isIts, _, _ := r.lookAt(ctx, id, session); isIts {
+			return id
+		}
+	}
+	return ""
+}
+
+// modelIn is the session's own model if T3 offers it, else the one that a new thread would get there from this agent.
+func (s keptSession) modelIn(project t3.Project, threads []t3.ThreadShell) string {
+	if slices.ContainsFunc(s.agent.Models, func(model model) bool { return model.Slug == s.model }) {
+		return s.model
+	}
+	if usual := project.DefaultModelSelection; usual != nil && usual.InstanceID == s.agent.InstanceID {
+		return usual.Model
+	}
+	for _, thread := range threads {
+		if thread.ModelSelection.InstanceID == s.agent.InstanceID {
+			return thread.ModelSelection.Model
+		}
+	}
+	return s.agent.Models[0].Slug
+}
+
+func (s keptSession) name() string {
+	title := []rune(strings.Join(strings.Fields(s.title), " "))
+	return cmp.Or(string(title[:min(len(title), 100)]), unnamed)
+}
+
+// threadWithin is how long the card waits to hear which thread has a session; it can do without.
+var threadWithin = 3 * time.Second
+
+// releaseWithin ends before the broker stops waiting: after that the chat has to stay.
+var releaseWithin = 4 * time.Second
+
+// refuseOpen says no to a thread that goes on with a conversation that is open in a terminal.
+func (r *runner) refuseOpen(ctx context.Context, request ipc.T3Request) error {
+	if len(request.Open) == 0 {
+		return nil
+	}
+	known, _ := r.look(ctx, request.ThreadID) // without an answer the attach fails too, or warnOfTerminal looks again
+	if slices.ContainsFunc(request.Open, known.goesOnWith) {
+		return errors.New("this conversation is open in a terminal. Close it there, then send /t3 again.")
+	}
+	return nil
+}
+
+// warnOfTerminal tells the chat once if its conversation is one that a terminal has open too: after a restart, or while
+// the thread was connected, the broker can meet the terminal first. It waits for a T3 that doesn't answer, and for a while
+// for one that refuses.
+func (m *member) warnOfTerminal(open []ipc.T3Session) {
+	refusals := 0
+	for isOld := false; m.ctx.Err() == nil && refusals < 30; m.rest(10 * m.delay) {
+		known, err := m.look(m.ctx, m.id)
+		var refused *t3.CallError
+		if errors.As(err, &refused) {
+			if refused.HasNoThread {
+				return
+			}
+			refusals++
+		}
+		if err != nil {
+			isOld = true
+			continue
+		}
+		at := slices.IndexFunc(open, known.goesOnWith)
+		if at < 0 {
+			return
+		}
+		m.leave(open[at])
+		if isOld { // the terminal may be closed by now; the answer to this names those that are open, and comes here again
+			_ = m.claim()
+			return
+		}
+		_ = m.change(func() {
+			if !m.IsLoose { // else the chat wouldn't get it, and it would count as said
+				m.tell(m.chat(), "terminal", open[at].ID, "⚠️ This conversation is open in a terminal too. Close it there: two programs at once would split it.")
+			}
+		})
+		return
+	}
+}
+
+// release has T3 let go of a conversation that somebody opened in a terminal, in each thread that goes on with it and
+// has a chat. That is by the broker's word: a member hears of its chat a moment later. ThreadID has lost its own to that
+// terminal already, and doesn't know it yet.
+func (r *runner) release(ctx context.Context, request ipc.T3Request, answer *ipc.T3Answer) error {
+	if request.Session == nil {
+		return errors.New("the broker didn't say which session")
+	}
+	ctx, cancel := context.WithTimeout(ctx, releaseWithin)
+	defer cancel()
+	isLost := func(m *member) bool { return m.id == request.ThreadID }
+	var its, unknown []*member
+	soon, stop := context.WithTimeout(ctx, releaseWithin/2) // the others need time too
+	defer stop()
+	until(soon, func() bool { // C3 may have just started, and T3 may be about to answer
+		r.mu.Lock()
+		hasAll := !slices.ContainsFunc(request.Threads, func(id string) bool { return r.members[id] == nil })
+		r.mu.Unlock()
+		its, unknown = r.membersIn(ctx, *request.Session)
+		return hasAll && !slices.ContainsFunc(unknown, isLost)
+	})
+	for _, m := range its {
+		if !slices.Contains(request.Threads, m.id) {
+			continue
+		}
+		isIts, err := m.letGo(ctx, *request.Session, isLost(m))
+		switch {
+		case errors.Is(err, errAtWork):
+			answer.Busy = append(answer.Busy, m.id)
+		case errors.Is(err, t3.ErrDown), errors.Is(err, t3.ErrLost), errors.Is(err, context.DeadlineExceeded):
+			answer.Unasked = append(answer.Unasked, m.id)
+		case err != nil:
+			log.Printf("t3: thread %s doesn't let go, though a terminal has the conversation: %v", m.id, err)
+			answer.Refused = append(answer.Refused, m.id)
+		case isIts:
+			answer.Freed = append(answer.Freed, m.id)
+		}
+	}
+	for _, m := range unknown {
+		switch {
+		case !isLost(m):
+			_ = m.change(func() { m.untell(m.chat(), "terminal") }) // it was opened anew
+			r.working.Go(func() { m.warnOfTerminal([]ipc.T3Session{*request.Session}) })
+		default:
+			answer.Unasked = append(answer.Unasked, m.id)
+		}
+	}
+	return nil
+}
+
+// leave notes that a terminal has had the thread's conversation.
+func (m *member) leave(session ipc.T3Session) {
+	m.locked(func() {
+		if err := m.store.leave(session, m.id); err != nil {
+			m.fail(err)
+		}
+	})
+}
+
+// isQuiet says whether the chat has all that the thread had to say, up to the runs that T3 names, and T3 all that the
+// chat said. T3's news come a little later than its answers.
+func (m *member) isQuiet(runs []statusRun) (isSo bool) {
+	m.locked(func() {
+		isSo = m.isCurrent && m.Trying == nil && len(m.Open) == 0 && len(m.chat().Outbox) == 0
+		for i, run := range runs {
+			heard, isHeard := m.runs[run.ID]
+			isSo = isSo && (heard.Status == run.Status || !isHeard && i < len(runs)-1) // T3 may leave old ones out of its news
+		}
+	})
+	return isSo
+}
+
+// letGo ends the agent, so that T3 has no process in the conversation, and gives the chat up. It does neither while
+// anything in the thread is at work or on its way to the chat, or if the thread goes on with another conversation now.
+func (m *member) letGo(ctx context.Context, session ipc.T3Session, isLost bool) (isIts bool, err error) {
+	known, err := m.look(ctx, m.id)
+	if err != nil {
+		return true, err
+	}
+	if known.goesOnWith(session) {
+		m.leave(session)
+	} else if len(known.ProviderThreads) > 0 {
+		return false, nil
+	}
+	if !until(ctx, m.handing.TryLock) { // a message is on its way in
+		return true, errAtWork
+	}
+	defer m.handing.Unlock()
+	isLoose := func() (isSo bool) { m.locked(func() { isSo = m.IsLoose }); return isSo }
+	if !isLost && !until(ctx, func() bool { return len(m.places()) > 0 || isLoose() }) { // the broker's answer is on its way
+		return true, errAtWork
+	}
+	if !isLost && isLoose() { // it let go for another terminal just now
+		return false, nil
+	}
+	if isIts, err := m.endAgents(ctx, m.id, session, m.isQuiet); !isIts || err != nil {
+		return isIts, err
+	}
+	thread := served{m}
+	if !isLost { // else the chat isn't its own to give
+		result := thread.Session().Detach(ctx, thread.Conn(), thread.BrokerProtocol(), thread.Route(), nil)
+		if result.IsError && ctx.Err() == nil { // too late, it is on its way to the broker all the same
+			return true, errors.New(resultText(result))
+		}
+	}
+	thread.Detached()
+	return true, m.change(func() { m.untell(m.chat(), "terminal") })
+}
+
+// until waits for something as long as ctx allows.
+func until(ctx context.Context, holds func() bool) bool {
+	for !holds() {
+		if ctx.Err() != nil {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return true
+}
+
+// endAgents has T3 end its agents in a thread, so that no process is in the conversation. It doesn't while anything
+// there is at work, or if the thread goes on with another conversation now. The caller keeps messages from coming in.
+func (r *runner) endAgents(ctx context.Context, id string, session ipc.T3Session, isQuiet func([]statusRun) bool) (isIts bool, err error) {
+	var raw json.RawMessage
+	if err := r.server.Call(ctx, "orchestration.getThreadProjection", map[string]any{"threadId": id,
+		"fields": []string{"runs", "subagents", "runtimeRequests", "providerThreads", "providerSessions"}}, &raw); err != nil {
+		return true, err
+	}
+	if known, _ := lenient[knownThread](raw); len(known.ProviderThreads) > 0 && !known.goesOnWith(session) {
+		return false, nil
+	}
+	projection, _ := lenient[statusProjection](raw)
+	sessions, isKnown := lenient[[]struct{ ID, Status string }](projection.ProviderSessions)
+	if !isKnown || !isIdle(projection) {
+		return true, errAtWork
+	}
+	if runs, _ := lenient[[]statusRun](projection.Runs); !isQuiet(runs) {
+		if !until(ctx, func() bool { return isQuiet(runs) }) {
+			return true, errAtWork
+		}
+		return r.endAgents(ctx, id, session, isQuiet) // something may have begun meanwhile
+	}
+	for _, session := range sessions {
+		if session.Status == "stopped" {
+			continue
+		}
+		if err := r.give(ctx, map[string]any{"type": "provider-session.detach", "commandId": "c3:cmd:" + rand.Text(), "threadId": id,
+			"providerSessionId": session.ID, "reason": "The conversation was opened in a terminal."}); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+// isIdle says whether nothing in a thread is at work, waits for its turn or waits for an answer. What C3 can't read
+// counts as work. T3 ends the agent of a thread that it archives, but what waited there still looks as if it did.
+func isIdle(projection statusProjection) bool {
+	thread, isThreadKnown := lenient[struct{ ArchivedAt string }](projection.Thread)
+	runs, areRunsKnown := lenient[[]statusRun](projection.Runs)
+	requests, areRequestsKnown := lenient[[]struct {
+		Status             string
+		ResponseCapability struct{ Type string }
+	}](projection.RuntimeRequests)
+	if thread.ArchivedAt != "" {
+		return true
+	}
+	isBusy := !isThreadKnown || !areRunsKnown || !areRequestsKnown
+	for _, run := range runs {
+		isBusy = isBusy || run.Status == "queued" || isAtWork(t3.Run{Status: run.Status})
+	}
+	for _, request := range requests {
+		isBusy = isBusy || request.Status == "pending" && request.ResponseCapability.Type != "not_resumable"
+	}
+	status := statusOf(projection, nil) // what runs beside the turns; before the first there can't be anything
+	return !isBusy && len(status.Work) == 0 && (status.IsWorkKnown || len(runs) == 0)
+}

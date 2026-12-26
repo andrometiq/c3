@@ -44,7 +44,8 @@ type modelTool struct {
 	Tools []modelTool
 }
 
-// actAsModel is a model that knows one thing: "CALL <words>" makes it call C3's reply with those words.
+// actAsModel is a model that knows two things: "CALL <words>" makes it call C3's reply with those words, and asked
+// "Which word?" it answers with the one that it was told before to remember.
 func actAsModel(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"stand-in","object":"model"}],"models":[]}`))
@@ -64,6 +65,14 @@ func actAsModel(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(part.Text, "APPROVAL REQUEST START") { // Codex has a model review some calls
 			words, answer = "", `{"outcome":"allow"}`
 			break
+		}
+		if strings.Contains(part.Text, "Which word?") {
+			answer = "none"
+			for _, input := range request.Input {
+				if _, word, isThere := strings.Cut(string(input), "Remember the word "); isThere {
+					answer, _, _ = strings.Cut(word, ".")
+				}
+			}
 		}
 		if _, after, isCall := strings.Cut(part.Text, "CALL "); isCall && last.Role == "user" {
 			words, _, _ = strings.Cut(after, "\n")

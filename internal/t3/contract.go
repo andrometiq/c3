@@ -54,6 +54,7 @@ const (
 	FreshContext Feature = "fresh context"
 	Attachments  Feature = "attachments"
 	ForceStop    Feature = "force stop"
+	Sessions     Feature = "sessions" // one terminal session goes on in a thread
 )
 
 var capabilities = map[string]Feature{"threadStop": Stop, "freshContext": FreshContext, "attachmentUploads": Attachments, "threadForceStop": ForceStop}
@@ -119,6 +120,9 @@ func (c *Contract) Offers() (version string, off map[Feature]string) {
 	defer c.mu.Unlock()
 	return c.version, maps.Clone(c.off)
 }
+
+// TurnOff notes that T3 lacks what a feature needs, if only a try could tell.
+func (c *Contract) TurnOff(feature Feature, missing string) { c.turnOff(feature, missing) }
 
 func (c *Contract) turnOff(feature Feature, missing string) Feature {
 	c.mu.Lock()

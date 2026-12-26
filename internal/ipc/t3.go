@@ -23,6 +23,8 @@ const (
 	T3Threads = "threads" // list the recent threads, the latest first, after those that wait for the operator
 	T3Connect = "connect" // connect ThreadID to a chat
 	T3New     = "new"     // make a thread in Folder and connect it
+	T3Import  = "import"  // have a thread go on with Session, and connect it
+	T3Release = "release" // have the threads that go on with Session end their agent and let go of their chat; ThreadID has just lost its own to Session
 	T3Name    = "name"    // give ThreadID the name Title
 	T3Status  = "status"  // tell what ThreadID is doing, for /status
 )
@@ -35,9 +37,26 @@ type T3Request struct {
 	ThreadID string `json:"thread_id,omitempty"`
 	Folder   string `json:"folder,omitempty"` // of the chat, if C3 knows one
 	Title    string `json:"title,omitempty"`
+
+	Session *T3Session `json:"session,omitempty"`
+	// Threads, with T3Release, are the ones that have a chat by the broker's word, and ThreadID, if there is one.
+	Threads []string `json:"threads,omitempty"`
+	IsSure  bool     `json:"is_sure,omitempty"` // the operator says that nothing else has Session open
+	// Open are the sessions that terminals have open now: a thread that goes on with one of them isn't connected.
+	Open []T3Session `json:"open,omitempty"`
 	// Attach is what the thread's own connection sends to claim the chat, unchanged. An operator chose it.
 	Attach *AttachReq `json:"attach,omitempty"`
 }
+
+// T3Session is a terminal session by the broker's own record of it.
+type T3Session struct {
+	Agent  string `json:"agent"` // "claude" or "codex"
+	ID     string `json:"id"`    // the agent's own
+	Folder string `json:"folder,omitempty"`
+}
+
+// T3SessionThread begins the id of a thread that C3 made for a terminal session; the agent and the session's id follow.
+const T3SessionThread = "c3:session:"
 
 // T3Answer answers a T3Request. With Err nothing was connected, and no name changed unless IsUnsure.
 type T3Answer struct {
@@ -51,6 +70,18 @@ type T3Answer struct {
 	Status *AgentStatus `json:"status,omitempty"`
 
 	IsUnsure bool `json:"is_unsure,omitempty"` // T3 may have done it in spite of Err
+
+	Has string `json:"has,omitempty"` // with Threads: a thread that goes on with Session already
+
+	// With T3Release: the threads that did it, and those that didn't: something is at work or waits there, T3 doesn't
+	// answer, or T3's agent couldn't be ended.
+	Freed   []string `json:"freed,omitempty"`
+	Busy    []string `json:"busy,omitempty"`
+	Unasked []string `json:"unasked,omitempty"`
+	Refused []string `json:"refused,omitempty"`
+
+	CanImport bool `json:"can_import,omitempty"` // with Threads: T3Import works with this T3
+	IsRecent  bool `json:"is_recent,omitempty"`  // nothing was done: Session was used a moment ago, so ask once more
 }
 
 type T3Thread struct {

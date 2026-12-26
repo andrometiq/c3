@@ -80,7 +80,7 @@ sends Telegram the menu only when it differs, within a minute of a change, and l
 | `/watch` | The [watches](USAGE.md#watches) of the chat, or all of them in the owner's private chat, each with a **Stop** button. |
 | `/watch at <time> [words]` | C3 says the words at that time: `18:30`, `2026-12-31 18:30`, `20m` or `1h30m`. |
 | `/watch file <path>` | C3 says once when that file or folder appears, changes or goes. The path is full or starts with `~/`. |
-| `/t3` | In a topic, or in your private chat with the bot: a card to start a new T3 Code thread there or continue one, and to switch the news of other threads on and off. The owner can also let T3 threads keep full access in the whole chat (stored in `t3.trusted_chats` in `mappings.json`). Your pick takes the chat over from the session that has it. `/t3 name <name>` (or `/t3 rename <name>`, up to 100 characters) renames the thread that the chat has. Needs `c3-broker t3 on`. See [T3 Code](USAGE.md#t3-code). |
+| `/t3` | In a topic, or in your private chat with the bot: a card to start a new T3 Code thread there, continue one, or go on there with the topic's last terminal session of Claude Code or Codex, and to switch the news of other threads on and off. The owner can also let T3 threads keep full access in the whole chat (stored in `t3.trusted_chats` in `mappings.json`). Your pick takes the chat over from the session that has it. `/t3 name <name>` (or `/t3 rename <name>`, up to 100 characters) renames the thread that the chat has. Needs `c3-broker t3 on`. See [T3 Code](USAGE.md#t3-code). |
 | `/effort [level]` | In a T3 thread: shows how much the thread's model thinks and the levels it has, or sets one at once (e.g. `/effort high`). Reaches any non-T3 session as typed. |
 | `/model [name]` | In a T3 thread: lists the agent's models (and other ready agents), or sets a named model at once. Reaches any non-T3 session as typed. |
 | `/stop` | In a T3 thread: stops the running turn. Reaches any non-T3 session as typed. |
@@ -195,7 +195,8 @@ A bare `attach` (no `name`/`topic_id`/`target`/`create`) resolves in this order,
 and **never silently binds a topic the session didn't choose**:
 
 1. **Already attached** → idempotent no-op: the current claim is confirmed
-   (OK), no re-claim, no re-notify.
+   (OK), no re-claim, no re-notify. Only if the session's own record has a
+   topic or board that it lacks now, C3 tries to get that back first.
 2. **This session's own last topic is recoverable** → silent resume. The
    session's prior attachment is keyed on its stable session id (not on cwd),
    so this only ever re-claims the session's **own** route — never a

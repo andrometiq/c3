@@ -27,7 +27,7 @@ attach
 
 Type it (or have your CLI agent type it) when you want to bind this session to a Telegram topic. A bare `attach` resolves in a fixed order and **never guesses a topic you didn't choose**:
 
-1. **Already attached** — idempotent. The session confirms its current claim; nothing else happens.
+1. **Already attached** — idempotent. The session confirms its current claim. If it had more chats before and lacks one now, C3 tries to get that one back first; nothing else happens.
 2. **This session has attached before** — silent resume of its **own** last topic. You see an auto-attach notice naming your topic and inbound Telegram messages start flowing. (The choice is remembered against the session, not the directory, so it only ever re-claims your own route.)
 3. **First-time session (no prior choice)** — a friendly picker. C3 shows a short ranked list — the current project's topic first (seeded from cwd), then recently-used topics, plus "create new" and "see the full list" — and asks you to choose. It **never** auto-picks. Your pick is an explicit `attach(topic_id=<n>)` (or `attach(name="<name>", create=true)` to create), which is then remembered so future resumes are silent.
 
@@ -266,6 +266,7 @@ After a reboot, C3 starts with the first agent that starts, in T3 or elsewhere, 
 
 Send `/t3` in a topic to connect it. The card has these buttons:
 
+- **⤴ Go on in T3 with this session** is there if the topic's last session was one of Claude Code or Codex in a terminal. See [below](#from-a-terminal-to-t3).
 - **➕ Start a new thread** in the topic's folder. If C3 doesn't know that folder, it asks which of T3's project folders to use.
 - **💬 Continue a thread** lists eight of T3's threads with folder, last use, the chat that has them now, and what each was doing as you opened the card: 🔔 waits for you, ⚠️ failed or hit a usage limit, 🟢 working, ⚪ idle. Those that wait for you come first, then the most recent.
 - **🔔 Tell me about other threads** is off until the owner taps it. From then on, C3 writes one line to the owner's private chat when a thread without a chat waits for them, fails or hits a usage limit, with a button that connects it to that chat. If the thread got a chat meanwhile, the first tap says so. If somebody has the thread open in T3 or answers it within half a minute, C3 stays quiet.
@@ -294,6 +295,19 @@ When Claude Code or Codex in T3 asks before it runs a shell command, the topic g
 `c3-broker t3 off` stops the adapter, revokes the key and takes C3's entries out of T3's settings, also if you changed other settings since. If a step fails, for example because T3 isn't running, it says which; run it again afterwards. If T3's folder was moved or deleted, it can't revoke the key: it then names the file with the key for you to delete. `c3-broker t3 status` shows the state of all three.
 
 After an update from a version of C3 without `c3-t3-adapter`, that program is missing, because the old version did the update; `c3-broker t3 on` says so. Install it as in [INSTALL.md](INSTALL.md#step-2-get-the-binaries-onto-your-path).
+
+### From a terminal to T3
+
+A session of Claude Code or Codex that you ran in a terminal can go on in T3, in the same topic and with its whole memory. Close it in the terminal, send `/t3` in its topic, and tap **⤴ Go on in T3 with this session**. The session gets a thread in T3. A new one works on Auto, also if the session was in plan mode or could only read before. What waits in the topic goes in. T3's window doesn't show the old messages, but the agent knows them.
+
+- **Use it in one place at a time.** Two programs in one conversation would split it. So C3 refuses while a terminal with C3 has the session open, whatever topic it has, and it asks once more if the session was used in the last two minutes: C3 can't see a terminal without its plugin. In the same way **💬 Continue a thread** refuses a thread whose conversation is open in a terminal.
+- **Back to a terminal:** `claude --resume <id>` or `codex resume <id>` in the session's folder. C3 gives you the whole command when it connects the session. What was said in T3 is in there too. With C3's plugin, T3 then ends its agent for the conversation, and the topic goes back to the terminal; C3 says so there. This works for each thread that has a topic, also for one that began in T3. If T3 or a subagent is still at work in it, or a message or a question waits there, or its last answer isn't in the topic yet, the topic stays with the thread and C3 warns you there: close the terminal, or stop the work and tell the agent in the terminal to attach to the topic by its name. The topic also stays if T3 isn't running, or if C3 can't end T3's agent; C3 says so, and the same words get it. If T3 doesn't tell C3 in time which conversation a thread is in, C3 warns in each topic that a thread has. C3 also warns once if it finds out only later that both have the conversation, as after a restart. If T3 is off when C3 starts, that comes once T3 is back, if the terminal is still open then. If the terminal was faster and has the topic already, C3 says so there at once, also that something is still at work in T3 or that T3 doesn't answer. C3 can't notice a terminal without its plugin. Codex itself lets only one program into a conversation: as long as T3's agent there lives, `codex resume` ends with "already has an active writer". T3 ends an idle agent after half an hour, or at once if you archive the thread there.
+- **Which session:** the one that has the topic, or else the last one that had it, for 30 days. After `/c3:detach` it no longer counts.
+- **Where C3 looks:** in the folder in which T3's agent keeps its sessions. If you gave that agent another account in T3, a session of your usual one isn't found there, and C3 does nothing. The same holds if you moved its folder with a variable in T3's settings for that agent. **Not if T3 itself was started with such a variable** (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `HOME`): C3 can't see that. It finds the session in the usual folder, but T3's agent looks in the other one and doesn't have the conversation. Don't bring sessions into such a T3.
+- The session's folder becomes a project in T3 if it isn't one yet, also when it is a git worktree.
+- A session gets one thread; a thread with a topic that is in the same conversation already is used again. If that is another topic, the card says so, and your tap moves the thread. If you archived the thread in T3, bring it back there first. If you sent `/new` in it and wrote on, the thread went on with another conversation, and the session gets a new thread.
+- If a terminal has had a thread's conversation, C3 has T3 start its agent afresh when the thread gets a chat again, so that it knows what was said there. If T3 is still at work in the thread, C3 refuses: stop it there first.
+- [Live boards](BOARD.md) of the session stay with it for now; the card names them.
 
 ### What works with which agent
 

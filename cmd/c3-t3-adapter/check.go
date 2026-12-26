@@ -30,14 +30,15 @@ const (
 )
 
 // lab is a T3 and a C3 of their own, with a stand-in for Telegram. Two threads of Claude work in one folder,
-// and one of Codex; each gets the topic with its number. Topic 4 gets a new thread, and topic 5 one with full access. The owner's T3 and broker are never touched.
+// and one of Codex; each gets the topic with its number. Topic 4 gets a new thread, topic 5 one with full access,
+// and topics 6 and 7 go on with a terminal session. The owner's T3 and broker are never touched.
 type lab struct {
 	labParts
 	ctx             context.Context
 	folder, address string // the address is T3's
 	bot             *standin.Bot
 	client          *t3.Client
-	threads         [5]string
+	threads         [7]string
 	expected        map[int64][]string // what each topic must have got by now
 	t3, broker      *program
 
@@ -104,6 +105,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"T3 restarts with a message in its queue", l.checkQueueAfterRestart},
 		{"a deleted thread says so", l.checkDeleted},
 		{"a thread deleted while C3 was away", l.checkDeletedMeanwhile},
+		{"a terminal session goes on in T3", l.checkImport},
 		{"T3 support goes off", l.checkOff},
 	} {
 		if i > 0 && !slices.ContainsFunc(strings.Split(l.steps, ","), func(word string) bool { return strings.Contains(step.name, word) }) {
@@ -527,7 +529,7 @@ func (l *lab) checkTopics() error {
 	if started, err := os.ReadFile(l.path("direct")); err == nil {
 		return fmt.Errorf("T3 let an agent start its own C3: %s", started)
 	}
-	for _, topic := range []int64{1, 2, 3, 4, 5} {
+	for _, topic := range []int64{1, 2, 3, 4, 5, 6, 7} {
 		if texts := l.bot.Texts(topic); len(texts) != len(l.expected[topic]) {
 			return fmt.Errorf("topic %d got %q", topic, texts)
 		}
@@ -604,6 +606,10 @@ func (l *lab) setUp() error {
 	if err := l.setUpCommands(); err != nil {
 		return err
 	}
+	// C3 has a home of its own here, but T3's Claude keeps its records in the real one.
+	if err := errors.Join(os.Mkdir(l.path("home", ".claude"), 0o700), os.Symlink(filepath.Join(os.Getenv("HOME"), ".claude", "projects"), l.path("home", ".claude", "projects"))); err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0") // for a port that is free
 	if err != nil {
 		return err
@@ -658,7 +664,7 @@ func (l *lab) setUp() error {
 		return err
 	}
 	topics := []any{}
-	for i := 1; i <= 5; i++ {
+	for i := 1; i <= 7; i++ {
 		topics = append(topics, map[string]any{"chat_id": checkChat, "topic_id": i, "name": fmt.Sprint("topic", i), "group": "lab"})
 	}
 	config := map[string]any{

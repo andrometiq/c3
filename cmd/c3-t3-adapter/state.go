@@ -116,7 +116,12 @@ type store struct {
 	path    string
 	threads map[string]*threadState
 	told    []string // the news that the owner has (news.go)
+	left    []leftThread
 }
+
+// leftThread is the thread that had a session when a terminal opened it, so that /t3 brings back that one. The id of a
+// thread that T3 began doesn't tell.
+type leftThread struct{ Agent, Session, Thread string }
 
 func openStore(folder string) (*store, error) {
 	s := &store{path: filepath.Join(folder, "threads.json"), threads: map[string]*threadState{}}
@@ -125,7 +130,9 @@ func openStore(folder string) (*store, error) {
 		return s, nil
 	}
 	if err == nil {
-		s.threads, s.told, err = readFile(data)
+		var file savedFile
+		file, err = readFile(data)
+		s.threads, s.told, s.left = file.Threads, file.Told, file.Left
 	}
 	switch {
 	case errors.Is(err, errNewer):
@@ -142,20 +149,20 @@ const fileVersion = 2
 type savedFile struct {
 	Version int
 	Threads map[string]*threadState
-	Told    []string `json:",omitempty"`
+	Told    []string     `json:",omitempty"`
+	Left    []leftThread `json:",omitempty"`
 }
 
 var errNewer = errors.New("from a newer C3")
 
-func readFile(data []byte) (threads map[string]*threadState, told []string, err error) {
+func readFile(data []byte) (file savedFile, err error) {
 	var about struct{ Version int }
 	if err := json.Unmarshal(data, &about); err != nil {
-		return nil, nil, err
+		return file, err
 	}
 	if about.Version > fileVersion {
-		return nil, nil, errNewer
+		return file, errNewer
 	}
-	var file savedFile
 	if about.Version == fileVersion {
 		err = json.Unmarshal(data, &file)
 	} else {
@@ -169,7 +176,7 @@ func readFile(data []byte) (threads map[string]*threadState, told []string, err 
 			err = errors.New("a thread in it is empty, or hasn't one chat")
 		}
 	}
-	return file.Threads, file.Told, err
+	return file, err
 }
 
 // readFirst reads a file of the first version, in which a thread had the fields of its one chat among its own.
@@ -225,7 +232,7 @@ func (s *store) connected() []string {
 
 // save writes the file. The caller holds the lock.
 func (s *store) save() error {
-	data, err := json.Marshal(savedFile{fileVersion, s.threads, s.told})
+	data, err := json.Marshal(savedFile{fileVersion, s.threads, s.told, s.left})
 	if err != nil {
 		return err
 	}
@@ -249,4 +256,36 @@ func (s *store) save() error {
 func remember(list *[]string, entry string) {
 	*list = append(*list, entry)
 	*list = (*list)[max(0, len(*list)-200):]
+}
+
+// leave notes which thread had a session, for the last 200. The caller holds the lock.
+func (s *store) leave(session ipc.T3Session, thread string) error {
+	s.left = slices.DeleteFunc(s.left, func(old leftThread) bool { return old.Agent == session.Agent && old.Session == session.ID })
+	s.left = append(s.left, leftThread{session.Agent, session.ID, thread})
+	s.left = s.left[max(0, len(s.left)-200):]
+	return s.save()
+}
+
+// leftIn returns the sessions that a thread had when a terminal opened them.
+func (s *store) leftIn(thread string) (sessions []ipc.T3Session) {
+	s.Lock()
+	defer s.Unlock()
+	for _, left := range s.left {
+		if left.Thread == thread {
+			sessions = append(sessions, ipc.T3Session{Agent: left.Agent, ID: left.Session})
+		}
+	}
+	return sessions
+}
+
+// leftBy returns the thread that had a session, or nothing.
+func (s *store) leftBy(session ipc.T3Session) string {
+	s.Lock()
+	defer s.Unlock()
+	for _, left := range s.left {
+		if left.Agent == session.Agent && left.Session == session.ID {
+			return left.Thread
+		}
+	}
+	return ""
 }

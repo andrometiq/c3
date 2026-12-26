@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -312,45 +313,77 @@ func TestHandleRecoverSession_BadRequest(t *testing.T) {
 	}
 }
 
-func TestRecoverSession_RefreshesStaleLastAttachedAt(t *testing.T) {
-	mf := mfWithTelegram()
-	t0 := time.Now().UTC().Add(-2 * time.Hour) // stale: > sessionRefreshInterval
-	mf.UpsertSessionAttachment("claude", "sess-1", mappings.SessionAttachment{
-		Channel: "telegram", ChatID: -100, TopicID: func() *int64 { t := int64(281); return &t }(),
-		Name: "c3", LastAttachedAt: t0,
-	})
-	b := brokerWithChannel(t, mf, &fakeChannel{})
-	defer b.Shutdown()
-
-	stub := b.Stubs.Register("claude", 1, "/x", nil)
-	stub.SetStableSessionID("sess-1")
-	if _, _, _, ok := b.recoverSession(stub); !ok {
-		t.Fatal("expected recoverSession to succeed")
+// The newest record of a chat tells who had it last, so each recovery counts, however soon it comes.
+func TestRecoverSession_DatesTheRecord(t *testing.T) {
+	topic := int64(281)
+	record := func(ago time.Duration) mappings.SessionAttachment {
+		return mappings.SessionAttachment{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "c3", LastAttachedAt: time.Now().UTC().Add(-ago)}
 	}
-	sa, _ := b.Mappings().LookupSessionAttachment("claude", "sess-1")
-	if !sa.LastAttachedAt.After(t0) {
-		t.Fatalf("stale attachment must be refreshed; %v not after %v", sa.LastAttachedAt, t0)
+	for name, test := range map[string]struct {
+		ago, other time.Duration // since it was dated, and since another session of that chat was; 0 for none
+		isDated    bool
+	}{
+		"another had it since":  {ago: 2 * time.Minute, other: time.Minute, isDated: true},
+		"another had it before": {ago: time.Minute, other: 2 * time.Minute},
+		"a reconnect":           {ago: time.Minute},
+		"an old date":           {ago: 2 * time.Hour, isDated: true}, // or a session that is in use would be forgotten
+	} {
+		t.Run(name, func(t *testing.T) {
+			mf := mfWithTelegram()
+			mine := record(test.ago)
+			mf.UpsertSessionAttachment("claude", "sess-1", mine)
+			if test.other != 0 {
+				mf.UpsertSessionAttachment("codex", "sess-2", record(test.other))
+			}
+			b := brokerWithChannel(t, mf, &fakeChannel{})
+			defer b.Shutdown()
+
+			stub := b.Stubs.Register("claude", 1, "/x", nil)
+			stub.SetStableSessionID("sess-1")
+			if _, _, _, ok := b.recoverSession(stub); !ok {
+				t.Fatal("expected recoverSession to succeed")
+			}
+			if got, _ := b.Mappings().LookupSessionAttachment("claude", "sess-1"); got.LastAttachedAt.After(mine.LastAttachedAt) != test.isDated {
+				t.Fatalf("dated %v, was %v", got.LastAttachedAt, mine.LastAttachedAt)
+			}
+		})
 	}
 }
 
-func TestRecoverSession_SkipsRefreshWhenFresh(t *testing.T) {
+// The other session that had the topic is gone by now, but this one doesn't have it either.
+func TestNoteRecovery_NeedsTheChatItself(t *testing.T) {
+	mf, topic := mfWithTelegram(), int64(281)
+	t0 := time.Now().UTC().Add(-2 * time.Hour)
+	mf.UpsertSessionAttachment("claude", "sess-1", mappings.SessionAttachment{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "c3", LastAttachedAt: t0})
+	b := brokerWithChannel(t, mf, &fakeChannel{})
+	defer b.Shutdown()
+	stub := b.Stubs.Register("claude", 1, "/x", nil)
+	stub.SetStableSessionID("sess-1")
+	b.noteRecovery(stub)
+	if got, _ := b.Mappings().LookupSessionAttachment("claude", "sess-1"); !got.LastAttachedAt.Equal(t0) {
+		t.Fatalf("dated %v, was %v", got.LastAttachedAt, t0)
+	}
+}
+
+// A session that gets its web chat back while another has its topic wasn't the last one in that topic.
+func TestRecoverSession_KeepsTheDateWhileAnotherHasAChat(t *testing.T) {
 	mf := mfWithTelegram()
-	t0 := time.Now().UTC().Add(-time.Minute) // fresh: < sessionRefreshInterval
+	t0, topic := time.Now().UTC().Add(-2*time.Hour), int64(281)
 	mf.UpsertSessionAttachment("claude", "sess-1", mappings.SessionAttachment{
-		Channel: "telegram", ChatID: -100, TopicID: func() *int64 { t := int64(281); return &t }(),
-		Name: "c3", LastAttachedAt: t0,
+		Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "c3", LastAttachedAt: t0,
+		Routes: []mappings.RouteRef{{Channel: "telegram", ChatID: -100, TopicID: &topic, Name: "c3"}, {Channel: "web", ChatID: 1, Name: "web"}},
 	})
 	b := brokerWithChannel(t, mf, &fakeChannel{})
 	defer b.Shutdown()
+	b.Routes.Claim(MakeRouteKey("telegram", -100, &topic), b.Stubs.Register("claude", os.Getpid(), "/y", nil))
 
 	stub := b.Stubs.Register("claude", 1, "/x", nil)
 	stub.SetStableSessionID("sess-1")
-	if _, _, _, ok := b.recoverSession(stub); !ok {
-		t.Fatal("fresh attachment should still recover")
+	if key, _, _, ok := b.recoverSession(stub); !ok || key.Channel != "web" {
+		t.Fatalf("expected the web chat only, got %+v, %v", key, ok)
 	}
-	sa, _ := b.Mappings().LookupSessionAttachment("claude", "sess-1")
-	if !sa.LastAttachedAt.Equal(t0) {
-		t.Fatalf("fresh attachment must NOT be rewritten (churn); %v != %v", sa.LastAttachedAt, t0)
+	if sa, _ := b.Mappings().LookupSessionAttachment("claude", "sess-1"); !sa.LastAttachedAt.Equal(t0) {
+		t.Fatalf("dated %v, was %v", sa.LastAttachedAt, t0)
 	}
 }
 
