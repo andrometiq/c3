@@ -59,6 +59,7 @@ type fakeT3 struct {
 	forced     string        // what it says to a force stop: a result, or why not
 	onForce    func() error  // and what happens before that
 	projection string        // of the thread; "away" if nobody answers for it
+	folder     string        // of its agent, if not /work
 	slowness   time.Duration // of the settings
 
 	onDispatch func(command map[string]any) // before it takes one
@@ -367,7 +368,11 @@ func (f *fakeT3) Upload(_ context.Context, name, mimeType string, data []byte) (
 	return t3.Attachment{ID: "pending-1", Name: name}, nil
 }
 
-func (f *fakeT3) Folder(context.Context, t3.Thread) (string, error) { return "/work", nil }
+func (f *fakeT3) Folder(context.Context, t3.Thread) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return cmp.Or(f.folder, "/work"), nil
+}
 
 func (f *fakeT3) Shell() (t3.Shell, error) {
 	f.mu.Lock()
@@ -445,6 +450,7 @@ type fakeBroker struct {
 	covered   map[string][]int64 // the messages of each push, by its token
 	sent      []string
 	fail      string // why the next reply fails
+	failOn    string // or the next with this file
 	fails     int    // and how many after it
 	isMute    bool   // it answers nobody
 	files     map[string]string
@@ -769,10 +775,10 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 	case isGuests && call.Args["not_for_guests"] == true:
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "nothing was sent: guests read this chat"}})
 		return
-	case b.fail != "":
+	case b.fail != "" && strings.Contains(fmt.Sprint(call.Args["media"]), b.failOn):
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: b.fail}})
 		if b.fails--; b.fails < 0 {
-			b.fail, b.fails = "", 0
+			b.fail, b.failOn, b.fails = "", "", 0
 		}
 		return
 	case call.Name == "send_typing":
@@ -1074,7 +1080,7 @@ func TestARestartBetweenT3AndTheQueueDeliversOnce(t *testing.T) {
 	startAdapter(t, server, folder)
 	waitForTexts(t, server, 2)
 	waitForEmptyQueue(t, chat)
-	if texts := server.texts(); len(texts) != 2 || strings.Contains(texts[1], "one") || !strings.Contains(texts[1], "three") {
+	if texts := server.texts(); len(texts) != 2 || strings.Contains(texts[1], "] one") || !strings.Contains(texts[1], "three") {
 		t.Errorf("the agent got %q", texts)
 	}
 }

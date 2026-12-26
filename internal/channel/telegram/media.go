@@ -103,7 +103,11 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 	var src gotgbot.InputFileOrString
 	var fh *os.File
 	if item.Path != "" {
-		info, err := os.Stat(item.Path)
+		stat := func() (os.FileInfo, error) { return os.Stat(item.Path) }
+		if item.File() != nil {
+			stat = item.File().Stat
+		}
+		info, err := stat()
 		if err != nil {
 			if os.IsNotExist(err) {
 				return 0, fmt.Errorf("telegram: media file not found: %s", item.Path)
@@ -117,17 +121,17 @@ func (c *Channel) sendMedia(args c3types.ReplyArgs, item c3types.MediaItem) (int
 			return 0, fmt.Errorf("telegram: media file too large: %s is %d bytes, over the %d-byte (50 MiB) send limit",
 				item.Path, info.Size(), int64(maxSendBytes))
 		}
-		f, err := os.Open(item.Path)
-		if err != nil {
-			return 0, fmt.Errorf("telegram: open media file %s: %w", item.Path, err)
+		if fh = item.File(); fh == nil {
+			if fh, err = os.Open(item.Path); err != nil {
+				return 0, fmt.Errorf("telegram: open media file %s: %w", item.Path, err)
+			}
+			defer fh.Close()
 		}
-		fh = f
-		defer fh.Close()
 		uploadName, err := mediaUploadName(item.Name, item.Path, fh)
 		if err != nil {
 			return 0, err
 		}
-		src = gotgbot.InputFileByReader(uploadName, fh)
+		src = gotgbot.InputFileByReader(uploadName, io.LimitReader(fh, maxSendBytes)) // it can have grown since
 	} else {
 		src = gotgbot.InputFileByURL(item.URL)
 	}

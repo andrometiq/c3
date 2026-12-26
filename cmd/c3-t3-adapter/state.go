@@ -272,8 +272,9 @@ type outgoing struct {
 	ReplyTo   int64  `json:",omitempty"` // the message on a board that it answers
 	Doubts    int    // for the line that says so: how often this may have been sent itself
 
-	Run string   `json:",omitempty"` // of an answer that comes here for other chats,
-	For []string `json:",omitempty"` // and their routes: they get it themselves if guests turn out to read this one
+	Files []string `json:",omitempty"`
+	Run   string   `json:",omitempty"` // whose answer it is; unknown if a version before this one kept it
+	For   []string `json:",omitempty"` // the chats that it comes here for: they get it themselves if guests turn out to read this one
 }
 
 // store keeps the state of every connected thread in one file. Its lock guards the states themselves too.

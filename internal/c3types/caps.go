@@ -1,5 +1,7 @@
 package c3types
 
+import "os"
+
 // Capabilities is the flat, JSON-serializable per-channel capability
 // manifest returned by channel.Channel.Capabilities(). Spec
 // (2026-06-14-channel-capability-architecture) §"Key interfaces (sketch)".
@@ -143,7 +145,14 @@ type MediaItem struct {
 	Name    string    `json:"Name,omitempty"`
 	Caption string    `json:"Caption"`
 	Spoiler bool      `json:"Spoiler"`
+
+	Inside string `json:"Inside,omitempty"` // a folder that Path has to be in, wherever links lead
+	file   *os.File
 }
+
+// File is what was checked of an item with Inside: open, to be sent in place of Path.
+func (m MediaItem) File() *os.File         { return m.file }
+func (m *MediaItem) SetFile(file *os.File) { m.file = file }
 
 // PollKind is the channel-neutral kind of a poll. The zero value ("") behaves
 // exactly as a regular poll, so existing callers that never set Kind are

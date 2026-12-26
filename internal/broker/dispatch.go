@@ -79,7 +79,13 @@ func dispatchReply(ch channel.Channel, key RouteKey, args map[string]any) (map[s
 		return nil, err
 	}
 	out.Buttons = buttons
-	if out.Media, err = openableMedia(out.Media); err != nil {
+	out.Media, err = openableMedia(out.Media)
+	defer func() {
+		for _, item := range out.Media {
+			_ = item.File().Close() // nil is fine
+		}
+	}()
+	if err != nil {
 		return nil, err
 	}
 
@@ -283,6 +289,7 @@ func mediaFromArgs(args map[string]any) []c3types.MediaItem {
 			Path:    path,
 			URL:     urlStr,
 			Caption: argString(m, "caption", ""),
+			Inside:  argString(m, "inside", ""),
 		}
 		if sp, ok := m["spoiler"].(bool); ok {
 			item.Spoiler = sp

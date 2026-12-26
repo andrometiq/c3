@@ -336,6 +336,15 @@ func TestTheSheetFitsT3(t *testing.T) {
 	}
 }
 
+// Antigravity drops a tool whose schema has null in it, and says so only in its log.
+func TestNoToolHasNullInItsSchema(t *testing.T) {
+	for _, tool := range agentTools((&testHost{}).Capabilities()) {
+		if text := asJSON(tool.InputSchema); strings.Contains(text, "null") {
+			t.Errorf("%s: %s", tool.Name, text)
+		}
+	}
+}
+
 func TestToolDescriptions(t *testing.T) {
 	caps := (&testHost{}).Capabilities()
 	for _, tool := range agentTools(caps) {

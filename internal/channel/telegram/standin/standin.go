@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -60,6 +61,14 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseMultipartForm(1 << 20)
 		for name, values := range r.Form {
 			fields[name] = values[0]
+		}
+		if r.MultipartForm != nil && r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:] == "sendDocument" { // a file shows as text
+			for _, files := range r.MultipartForm.File {
+				if file, err := files[0].Open(); err == nil {
+					content, _ := io.ReadAll(file)
+					fields["text"] = "file " + files[0].Filename + ": " + string(content)
+				}
+			}
 		}
 	}
 	var rich struct{ Markdown string }

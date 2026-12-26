@@ -44,8 +44,9 @@ type modelTool struct {
 	Tools []modelTool
 }
 
-// actAsModel is a model that knows two things: "CALL <words>" makes it call C3's reply with those words, after "ON telegram" with that as the channel, and asked
-// "Which word?" it answers with the one that it was told before to remember.
+// actAsModel is a model that knows three things: "CALL <words>" makes it call C3's reply with those words, after "ON telegram" with that as the channel, and asked
+// "Which word?" it answers with the one that it was told before to remember. After "SAY " it says what stands before " END",
+// with a new line for each " / ".
 func actAsModel(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"stand-in","object":"model"}],"models":[]}`))
@@ -73,6 +74,10 @@ func actAsModel(w http.ResponseWriter, r *http.Request) {
 					answer, _, _ = strings.Cut(word, ".")
 				}
 			}
+		}
+		if _, after, isSaid := strings.Cut(part.Text, "SAY "); isSaid && last.Role == "user" {
+			after, _, _ = strings.Cut(after, " END")
+			answer = strings.ReplaceAll(after, " / ", "\n")
 		}
 		if _, after, isCall := strings.Cut(part.Text, "CALL "); isCall && last.Role == "user" {
 			words, _, _ = strings.Cut(after, "\n")

@@ -212,7 +212,7 @@ func TestAMoveTakesNothingAlong(t *testing.T) {
 	topic := int64(9)
 	other := ipc.RouteRef{Channel: "telegram", ChatID: -200, TopicID: &topic, Name: "guests"}
 	chat.set(func() { chat.fail, chat.fails = "no route claimed", 1000 }) // the outbox can't be emptied
-	_ = m.change(func() { m.forward(m.chat(), "run:1", "still in the outbox") })
+	_ = m.change(func() { m.forward(m.chat(), "run:1", outgoing{Text: "still in the outbox"}) })
 	eventually(t, "a try", func() (isTried bool) { chat.set(func() { isTried = chat.fails < 1000 }); return isTried })
 	var kept []c3types.Inbound
 	chat.set(func() { chat.moved, chat.fail, chat.fails, kept, chat.queue = &other, "", 0, chat.queue, nil })

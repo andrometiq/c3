@@ -119,6 +119,27 @@ sends costs more than it guards, and on Auto and with full access there was none
 anyway. C3 reads the file itself, so Claude Code's rules for reading files don't
 cover this way. C3 still refuses its own keys, as a file or as text.
 
+**Amended 2026-12-26:** every other agent in T3 can send files from its thread's
+project folder without a question too, on every setting. It ends its last message
+with one line for each, a link with a paperclip, so this needs none of C3's
+tools and is the same for all agents. Only the last lines count: then C3 needn't
+follow what is a block of code or a quote in the text above. At most ten go at a
+time, under their real names. The owner agreed to files of that folder only. So
+C3 asks T3 for the thread's folder when the answer goes, as that can change,
+opens each file through it and sends what it opened. That guards against
+accidents, as an agent with a shell can copy any file into the folder. The same
+holds for images now. The turn has to be the owner's alone: an operator's message
+began it, nobody else's is in it, and it goes on with no other turn or work. What
+C3 can't tell counts as not. No file goes this way to a chat that may have
+guests, in anybody's turn: what a guest wrote before is still in the agent's mind
+when the owner writes next, and the guests read what comes. Otherwise the agent
+needs the tool, and so a question, except in Claude Code, where the decision
+above holds.
+What C3 refuses is the same as above: its own keys, and no other file that looks
+secret, such as a `.env`. If the thread's folder holds C3's own state with the
+messages of all chats, as the home folder does, or lies in it, nothing goes out
+this way. A file from elsewhere still needs the tool, and so a question.
+
 ## D057: A message is stored when it comes, and delivered when its window ends
 
 **Date:** 2026-12-26

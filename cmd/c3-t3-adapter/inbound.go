@@ -26,9 +26,9 @@ import (
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
-const askedForTools = "In this thread, answer the chat WITHOUT C3's `reply` tool, whatever its description says: write your whole answer here as your last message, and C3 passes it on. T3 asks the user before each of C3's tools, so use one only for what needs it, such as sending a file."
+const askedForTools = "In this thread, answer the chat WITHOUT C3's `reply` tool, whatever its description says: write your whole answer here as your last message, and C3 passes it on. T3 asks the user before each of C3's tools, so use one only for what needs it, such as buttons."
 
-const withoutTool = "If you have no `reply` tool here, you can't send files or use C3's other tools in this thread. Mention that only when it matters; your final answer is passed on to the chat."
+const withoutTool = "If you have no `reply` tool here, you can't use C3's other tools in this thread either. Mention that only when it matters; your final answer is passed on to the chat."
 
 // keysOf names the chat messages in an inbound. One that was edited gets another key.
 func keysOf(in *c3types.Inbound) []string {
@@ -174,7 +174,12 @@ func (m *member) manual(chat *chatState) string {
 		return channel.BoardRules(chat.selector(), true)
 	}
 	text := guidance(m.capabilities(chat))
-	if !chat.isTelegram() {
+	switch {
+	case chat.mayHaveGuests():
+		text = strings.TrimSpace(text) + "\n\n" + tapRule
+	case chat.isTelegram():
+		text = strings.TrimSpace(text) + "\n\n" + fileRule
+	default:
 		text = strings.Replace(text, "a notice \"Spoken replies ON/OFF\" gives the state", "`spoken_replies` with a message gives the state, and while it is missing, take it as ON", 1) + webRules
 	}
 	return text

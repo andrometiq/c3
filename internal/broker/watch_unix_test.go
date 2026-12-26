@@ -10,6 +10,16 @@ import (
 	"testing"
 )
 
+func TestAPipeIsNotSent(t *testing.T) {
+	h := newSecretHome(t)
+	if err := syscall.Mkfifo(h.at("work/pipe"), 0o600); err != nil {
+		t.Skip(err)
+	}
+	if _, err := h.openIn(h.at("work"), h.at("work/pipe")); err == nil {
+		t.Error("it was opened")
+	}
+}
+
 // Whoever opens a pipe that nobody writes to waits for ever.
 func TestAPipeIsOnlyLookedAt(t *testing.T) {
 	rig := newWatchRig(t)

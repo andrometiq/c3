@@ -77,7 +77,7 @@ func runIs(id string, ordinal int, status, message string) string {
 }
 
 func says(run, text string) string {
-	return fmt.Sprintf(`turn-item.updated {"id":"says:%[1]s:%[2]s","type":"assistant_message","runId":%[1]q,"status":"completed","ordinal":9000000,"text":%[2]q}`, run, text)
+	return fmt.Sprintf(`turn-item.updated {"id":%q,"type":"assistant_message","runId":%q,"status":"completed","ordinal":9000000,"text":%q}`, "says:"+run+":"+text, run, text)
 }
 
 func connected() *conversation {
@@ -437,34 +437,212 @@ func TestTypingIsShownForATurnOfTheChat(t *testing.T) {
 	}
 }
 
-func TestForwardedTextFitsTheChat(t *testing.T) {
-	folder, other := t.TempDir(), t.TempDir()
-	inside, outside := filepath.Join(folder, "plot.png"), filepath.Join(other, "secret.png")
-	for _, path := range []string{inside, outside} {
-		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+func TestWhatAnAnswerBrings(t *testing.T) {
+	file := func(text string, paths ...string) outgoing { return outgoing{Text: text, Files: paths} }
+	const link, other = "[📎 report](/work/a.pdf)", "[📎 ](/work/[id] (1).tsx)"
+	many, names := "", ""
+	var paths []string
+	for i := range 12 {
+		many += fmt.Sprintf("[📎 x](/work/%d)\n", i)
+		if i < 10 {
+			names, paths = names+fmt.Sprintf("📎 %d\n", i), append(paths, fmt.Sprintf("/work/%d", i))
+		}
+	}
+	for text, want := range map[string]outgoing{
+		link:                                 file("📎 a.pdf", "/work/a.pdf"),
+		"Here:\n\n" + link + " \r\n\n":       file("Here:\n📎 a.pdf", "/work/a.pdf"),
+		link + "\n\n" + other:                file("📎 a.pdf\n📎 [id] (1).tsx", "/work/a.pdf", "/work/[id] (1).tsx"),
+		link + "\nBye.\n" + other:            file(link+"\nBye.\n📎 [id] (1).tsx", "/work/[id] (1).tsx"),
+		link + "\n[📎 b](/work/x/.././a.pdf)": file("📎 a.pdf", "/work/a.pdf"),
+		many + link:                          file(names+"(Only 10 files go at a time: 10, 11, a.pdf)", paths...),
+		"```\n" + link + "\n```\n" + link:    file("```\n"+link+"\n```\n📎 a.pdf", "/work/a.pdf"),
+		"See [the plan](t3-thread://v2/abc) and [docs](https://example.com).": file("See the plan and [docs](https://example.com)."),
+		"Here:\n![plot](/work/a.png)":                                         {Text: "Here:", Images: []string{"/work/a.png"}},
+		"![a](/a.png)\n[📎 a](/a.png)":                                         {Text: "📎 a.png", Images: []string{"/a.png"}, Files: []string{"/a.png"}},
+		"[[📎 a](t3-thread://v2/abc)](/work/.env)":                             file("[📎 a](/work/.env)"),
+	} {
+		line, files := written(text)
+		shown, images, _ := strings.Cut(files.Text, "(Also in T3: ")
+		if !reflect.DeepEqual(line, want) || !strings.HasSuffix(line.Text, strings.TrimSpace(shown)) || (images != "") != (want.Images != nil) || strings.Count(files.Text, "📎") != len(want.Files) {
+			t.Errorf("%q became %+v", text, line)
+		}
+		if files.Text = ""; !reflect.DeepEqual(files, outgoing{Files: want.Files}) {
+			t.Errorf("%q brings %+v after a reply", text, files)
+		}
+	}
+	for _, text := range []string{ // these stay as they are
+		"[report](/work/a.pdf)", "/work/a.pdf", "📎 /work/a.pdf", "See " + link, link + ".", link + " " + link, " " + link, "- " + link, "> " + link, "`" + link + "`", link + "\nBye.",
+		"[📎 report](https://example.com/a.pdf)", "[📎 report](file:///work/a.pdf)", "[📎 report](a.pdf)", "[📎 report](/work/a.pdf", "[📎 report]", "```\n" + link + "\n```",
+	} {
+		if line, files := written(text); !reflect.DeepEqual(line, outgoing{Text: strings.TrimSpace(text)}) || !files.isEmpty() {
+			t.Errorf("%q became %+v, and without its words %+v", text, line, files)
+		}
+	}
+}
+
+// An agent's text can be long and odd, and all of C3 waits while it is read.
+func TestALongAnswerIsReadFast(t *testing.T) {
+	for _, unit := range []string{"word `code` and [link](x) ", "![`a`", "[📎`a`", "[📎 a]((((", "[📎 a](/x)\n", "![a](/x ", "![a](/x)", "\n"} {
+		text := strings.Repeat(unit, 100_000/len(unit))
+		best := time.Hour // other tests keep the machine busy
+		for range 20 {
+			began := time.Now()
+			written(text)
+			best = min(best, time.Since(began))
+		}
+		if best > 50*time.Millisecond {
+			t.Errorf("100 KB of %q took %v", unit, best)
+		}
+	}
+}
+
+// A file or an image goes out without a question, so the turn has to be the owner's alone.
+func TestAFileGoesOnlyInTheOwnersTurn(t *testing.T) {
+	begins := func(run int, message string) []string {
+		return []string{runIs(fmt.Sprint("run:", run), run, "running", message), fmt.Sprintf(`message.updated {"id":%q,"runId":"run:%d","createdBy":"user"}`, message, run)}
+	}
+	goesOn := `run.updated {"id":"run:2","ordinal":2,"status":"running","userMessageId":"` + messagePrefix + `x","restartContinuationOfRunId":"run:1"}`
+	message := func(id, more string) string {
+		return fmt.Sprintf(`message.updated {"id":%q,"runId":"run:2",%s}`, id, more)
+	}
+	byAgent := func(more string) []string {
+		return append(begins(1, messagePrefix+"x"), runIs("run:2", 2, "running", "n"), message("n", more))
+	}
+	with := func(more ...string) []string { return append(begins(2, messagePrefix+"x"), more...) }
+	for name, test := range map[string]struct {
+		events []string
+		isSent bool
+	}{
+		"the chat's":                     {with(), true},
+		"the chat's, after a guest's":    {append(begins(1, messagePrefix+guestMark+"x"), with()...), true},
+		"typed in T3":                    {begins(2, "typed"), true},
+		"with another of the owner's":    {with(message("typed", `"createdBy":"user"`), message("a", `"createdBy":"agent","role":"assistant"`)), true},
+		"a guest's":                      {begins(2, messagePrefix+guestMark+"x"), false},
+		"a guest's, T3 names no turn":    {[]string{runIs("run:2", 2, "running", messagePrefix+guestMark+"x"), `message.updated {"id":"` + messagePrefix + guestMark + `x","runId":null,"createdBy":"user"}`}, false},
+		"a page's":                       {begins(2, messagePrefix+pageMark+"x"), false},
+		"with a guest's message":         {with(message(messagePrefix+guestMark+"y", `"createdBy":"user"`)), false},
+		"with a page's":                  {with(message(messagePrefix+pageMark+"y", `"createdBy":"user"`)), false},
+		"with another agent's":           {with(message("n", `"createdBy":"agent","role":"user"`)), false},
+		"with a schedule's":              {with(message("n", `"createdBy":"user","scheduledTaskId":"task:1"`)), false},
+		"with a subagent's end":          {with(message("n", `"createdBy":"agent","delegatedCompletion":{"parentRunId":"run:1"}`)), false},
+		"goes on with the chat's":        {append(begins(1, messagePrefix+"x"), goesOn), false},
+		"goes on after a usage limit":    {append(begins(1, messagePrefix+"x"), strings.Replace(goesOn, "restart", "usageLimit", 1)), false},
+		"a late answer":                  {append(begins(1, messagePrefix+"x"), runIs("run:2", 2, "running", answerPrefix+"a"), message(answerPrefix+"a", `"createdBy":"user"`)), false},
+		"unknown":                        {nil, false},
+		"its message is unknown":         {[]string{runIs("run:2", 2, "running", messagePrefix+"x")}, false},
+		"a schedule's":                   {byAgent(`"createdBy":"user","scheduledTaskId":"task:1"`), false},
+		"an agent's":                     {byAgent(`"createdBy":"agent"`), false},
+		"a script's of the owner's turn": {byAgent(`"createdBy":"agent","notification":{"sourceRunId":"run:1"}`), false},
+	} {
+		m, folder := aMember(t), folderWith(t, "a.pdf", "b.png")
+		m.server.(*fakeT3).folder = folder
+		m.Chats = []*chatState{newChatState(routeID(alpha()))}
+		play(t, m.conversation, made(test.events...))
+		file, image := filepath.Join(folder, "a.pdf"), filepath.Join(folder, "b.png")
+		for _, run := range []string{"run:2", ""} { // a line that a former version kept doesn't say whose it is
+			got, inside := goes(m, outgoing{Text: "Here", Images: []string{image}, Files: []string{file}, Run: run})
+			want, isSent := fmt.Sprint("Here\n("+notOwn+": b.png, a.pdf)", []string{}, []string{}), test.isSent && run != ""
+			if isSent {
+				want = fmt.Sprint("Here", []string{image}, []string{file})
+			}
+			if fmt.Sprint(got.Text, got.Images, got.Files) != want || got.Run != run || isSent != (inside == folder) {
+				t.Errorf("%s, of run %q: %+v in %q", name, run, got, inside)
+			}
+		}
+	}
+}
+
+// goes is all that goes of an answer, and the folder that the broker opens it through.
+func goes(m *member, line outgoing) (all outgoing, folder string) {
+	parts, folder := m.partsOf(m.chat(), line)
+	all.Run = parts[0].Run
+	for _, part := range parts {
+		all.Text, all.Images, all.Files = all.Text+part.Text, append(all.Images, part.Images...), append(all.Files, part.Files...)
+	}
+	return all, folder
+}
+
+func folderWith(t *testing.T, names ...string) string {
+	t.Helper()
+	folder := t.TempDir()
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	link := filepath.Join(folder, "link.png")
-	if err := os.Symlink(outside, link); err != nil {
+	return folder
+}
+
+// What an answer names is looked at when it goes, in the folder that T3 has for the thread then.
+func TestOnlyWhatIsInTheFolderNowGoes(t *testing.T) {
+	folder, other := folderWith(t, "a.pdf", "b.png"), folderWith(t, "secret.pdf")
+	link := filepath.Join(folder, "link.pdf")
+	if err := os.Symlink(filepath.Join(other, "secret.pdf"), link); err != nil {
 		if runtime.GOOS == "windows" {
 			t.Skipf("symlinks unavailable on Windows: %v", err)
 		}
 		t.Fatal(err)
 	}
-	for text, want := range map[string]outgoing{
-		"See [the plan](t3-thread://v2/abc) and [docs](https://example.com).": {Text: "See the plan and [docs](https://example.com)."},
-		"Here:\n![plot](" + inside + ")":                                      {Text: "Here:", Images: []string{inside}},
-		"![x](" + outside + ")":                                               {Text: "(image: " + outside + ")"},
-		"![x](" + link + ")":                                                  {Text: "(image: " + link + ")"},
-		"![x](" + folder + "/../" + filepath.Base(other) + "/secret.png)":     {Text: "(image: " + folder + "/../" + filepath.Base(other) + "/secret.png)"},
+	file, image, outside := filepath.Join(folder, "a.pdf"), filepath.Join(folder, "b.png"), filepath.Join(other, "secret.pdf")
+	for name, test := range map[string]struct {
+		change      func(m *member)
+		line        outgoing
+		text        string
+		sent, shown []string // files and images
+	}{
+		"all are inside":    {nil, outgoing{Text: "x", Files: []string{file}, Images: []string{image}}, "x", []string{file}, []string{image}},
+		"one is outside":    {nil, outgoing{Text: "x", Files: []string{outside, file}, Images: []string{image}}, "x\n(" + notHere + ": secret.pdf)", []string{file}, []string{image}},
+		"an image is":       {nil, outgoing{Images: []string{outside}}, "(" + notHere + ": secret.pdf)", nil, nil},
+		"a link leads out":  {nil, outgoing{Files: []string{link}}, "(" + notHere + ": link.pdf)", nil, nil},
+		"the path does":     {nil, outgoing{Files: []string{folder + "/../" + filepath.Base(other) + "/secret.pdf"}}, "(" + notHere + ": secret.pdf)", nil, nil},
+		"a folder":          {nil, outgoing{Files: []string{folder}}, "(" + notHere + ": " + filepath.Base(folder) + ")", nil, nil},
+		"it is gone":        {nil, outgoing{Files: []string{filepath.Join(folder, "gone.pdf")}}, "(" + notHere + ": gone.pdf)", nil, nil},
+		"the thread moved":  {func(m *member) { m.server.(*fakeT3).folder = other }, outgoing{Files: []string{file, outside}}, "(" + notHere + ": a.pdf)", []string{outside}, nil},
+		"T3 doesn't answer": {func(m *member) { m.server.(*fakeT3).projection = "away" }, outgoing{Text: "x", Files: []string{file}, Images: []string{image}}, "x\n(" + notSent + ": b.png, a.pdf)", nil, nil},
+		"guests may read":   {func(m *member) { m.chat().HasGuests = true }, outgoing{Text: "x", Files: []string{file}, Images: []string{image}}, "x\n(" + notOwn + ": b.png, a.pdf)", nil, nil},
+		"the web chat":      {func(m *member) { m.Chats = []*chatState{newChatState(routeID(webChat()))} }, outgoing{Text: "x", Files: []string{file}, Images: []string{image}}, "x\n(" + notInApp + ": b.png, a.pdf)", nil, nil},
+	} {
+		m := aMember(t)
+		m.server.(*fakeT3).folder, m.Folder = folder, folder
+		m.Chats = []*chatState{newChatState(routeID(alpha()))}
+		play(t, m.conversation, made(runIs("run:1", 1, "running", "message:1"), `message.updated {"id":"message:1","runId":"run:1","createdBy":"user"}`))
+		if test.change != nil {
+			test.change(m)
+		}
+		test.line.Run = "run:1"
+		if got, _ := goes(m, test.line); got.Text != test.text || !slices.Equal(got.Files, test.sent) || !slices.Equal(got.Images, test.shown) {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// The words are in the chat already.
+func TestTheFilesOfTheLastMessageComeAfterAReply(t *testing.T) {
+	for text, want := range map[string][]outgoing{
+		"As I wrote.\n![b](/work/b.png)\n[📎 a](/work/a.pdf)": {{Text: "📎 a.pdf\n(Also in T3: b.png)", Files: []string{"/work/a.pdf"}, Run: "run:1"}},
+		"As I wrote.\n![b](/work/b.png)":                     {{Text: "(Also in T3: b.png)", Run: "run:1"}},
+		"As I wrote.":                                        nil,
 	} {
 		c := connected()
-		c.Folder = folder
-		c.forward(c.chat(), "run:1", text)
-		if !reflect.DeepEqual(c.chat().Outbox, []outgoing{want}) {
-			t.Errorf("%q became %+v", text, c.chat().Outbox)
+		message := messagePrefix + "x" + chatMark(c.chat().Route)
+		play(t, c, made(runIs("run:1", 1, "running", message), `message.updated {"id":"`+message+`","runId":"run:1","createdBy":"user"}`))
+		c.chat().Replied = "run:1"
+		play(t, c, made(says("run:1", text), runIs("run:1", 1, "completed", message)))
+		if !reflect.DeepEqual(c.chat().Outbox, want) {
+			t.Errorf("%q: %+v", text, c.chat().Outbox)
 		}
+	}
+}
+
+// Another chat was to get the answer for those who asked, and can't.
+func TestAnAnswerPassedOnKeepsItsFiles(t *testing.T) {
+	c := connected()
+	line := outgoing{Text: "```\ncut", Images: []string{"/work/b.png"}, Files: []string{"/work/a.pdf"}, Run: "run:1", For: []string{c.chat().Route}}
+	if c.passOn(line); len(c.chat().Outbox) != 1 {
+		t.Fatalf("%+v", c.chat().Outbox)
+	}
+	if got := c.chat().Outbox[0]; got.Text != line.Text || !slices.Equal(got.Images, line.Images) || !slices.Equal(got.Files, line.Files) || got.Run != "run:1" {
+		t.Errorf("%+v", got)
 	}
 }
 

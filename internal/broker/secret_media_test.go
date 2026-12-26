@@ -1,12 +1,15 @@
 package broker
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel/telegram"
 	_ "github.com/Andrometiq/c3/internal/channel/web" // these name their keys
 	"github.com/Andrometiq/c3/internal/plugin/builtins/stt"
@@ -158,6 +161,9 @@ func TestReplyRefusesWhatLinuxShowsOfProcesses(t *testing.T) {
 		if sent, _, err := h.send(path); err == nil {
 			t.Errorf("%s was sent as %v", path, sent)
 		}
+		if item, err := h.openIn("/", path); err == nil {
+			t.Errorf("%s was opened as %s", path, item.Path)
+		}
 	}
 	if sent, _, err := h.send("/proc/self/cwd/report.pdf"); err != nil || sent[1] != h.at("work/report.pdf") {
 		t.Errorf("sent %v (%v), want the file outside /proc", sent, err)
@@ -227,6 +233,95 @@ func TestReplySendsTheVeryFileItChecked(t *testing.T) {
 	sent, _, err := h.send("link" + separator + ".." + separator + "keep")
 	if err != nil || len(sent) != 2 || sent[1] != h.at("config/keep") {
 		t.Errorf("sent %v (%v), want the file that the system would open", sent, err)
+	}
+}
+
+// openIn opens the file at path for a reply that may only send from a folder.
+func (h secretHome) openIn(folder, path string) (item c3types.MediaItem, err error) {
+	h.Helper()
+	media, err := openableMedia([]c3types.MediaItem{{Kind: c3types.MediaFile, Path: path, Inside: folder}})
+	h.Cleanup(func() { _ = media[0].File().Close() })
+	return media[0], err
+}
+
+func TestAFileFromAFolderIsTheOneThatWasChecked(t *testing.T) {
+	h := newSecretHome(t)
+	h.link(h.at("work/report.pdf"), "work/link.pdf")
+	for _, path := range []string{h.at("work/report.pdf"), h.at("work/link.pdf")} {
+		h.write("work/report.pdf")
+		item, err := h.openIn(h.at("work"), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(h.at("work/report.pdf")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(h.at("work/report.pdf"), []byte("another"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := io.ReadAll(item.File()); string(data) != "x" || err != nil {
+			t.Errorf("%s: read %q, %v", path, data, err)
+		}
+	}
+}
+
+func TestNoFileFromElsewhereGoesForAFolder(t *testing.T) {
+	h := newSecretHome(t)
+	t.Setenv("XDG_CONFIG_HOME", h.at("work/config"))
+	own, copied := h.write("work/config/c3/mappings.json"), h.at("work/other-name.json")
+	if err := os.Link(own, copied); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"beside it": h.write("other.pdf"), "a link out": h.link(h.at("other.pdf"), "work/out.pdf"), "a folder": h.at("work"),
+		"not there": h.at("work/gone.pdf"), "C3's own": own, "C3's own by another name": copied, "a name like it": h.write("work2/report.pdf"),
+	} {
+		if item, err := h.openIn(h.at("work"), path); err == nil || !strings.HasPrefix(err.Error(), "nothing was sent: ") {
+			t.Errorf("%s: %+v, %v", name, item, err)
+		}
+	}
+	// what is swapped in after the check of the path
+	for _, path := range []string{h.at("work/out.pdf"), h.at("work/../other.pdf"), h.at("other.pdf")} {
+		if file, _, err := openInside(path, h.at("work")); err == nil {
+			t.Errorf("%s was opened as %s", path, file.Name())
+		}
+	}
+}
+
+// A thread in the home folder has the messages of all chats in its folder.
+func TestNoFileGoesOutOfAFolderWithC3sState(t *testing.T) {
+	h := newSecretHome(t)
+	h.link(h.path, "work/up")
+	path := h.write("disk/state/c3/queue/a.jsonl")
+	h.link(h.at("disk/state"), "state") // it can be on another disk
+	h.link(filepath.Dir(path), "work/queue")
+	for _, folder := range []string{h.path, h.at("work/up"), h.at("disk"), h.at("state/c3"), filepath.Dir(path), h.at("work/queue")} {
+		for _, kind := range []c3types.MediaKind{c3types.MediaFile, c3types.MediaPhoto} {
+			item, err := openableMedia([]c3types.MediaItem{{Kind: kind, Path: path, Inside: folder}})
+			if err == nil {
+				t.Errorf("a %s goes out of %s", kind, folder)
+			}
+			_ = item[0].File().Close()
+		}
+	}
+}
+
+func TestAReplyClosesWhatItOpened(t *testing.T) {
+	h, ch := newSecretHome(t), &mediaReplyChannel{}
+	for _, path := range []string{h.at("work/report.pdf"), h.at("work/gone.pdf")} {
+		_, _ = dispatchReply(ch, RouteKey{Channel: "telegram", ChatID: -100}, map[string]any{"text": "here", "media": []any{
+			map[string]any{"path": h.at("work/report.pdf"), "inside": h.at("work")}, map[string]any{"path": path, "inside": h.at("work")}}})
+	}
+	files := 0
+	for _, part := range ch.sentSnapshot() {
+		for _, item := range part.Media {
+			if files++; item.File() == nil || !errors.Is(item.File().Close(), os.ErrClosed) {
+				t.Errorf("%s is still open, or never was", item.Path)
+			}
+		}
+	}
+	if files != 2 {
+		t.Errorf("%d files were sent", files)
 	}
 }
 

@@ -315,6 +315,21 @@ func (c *conversation) isPersonal(run string) bool {
 	return isKnown && message.CreatedBy == "user" && message.ScheduledTaskID == "" && !c.hasOther[run]
 }
 
+// isOwners says whether an operator began a run, in the chat or in T3, and every message in it is an operator's. It isn't
+// if it goes on with another run, or if C3 doesn't know what began it.
+func (c *conversation) isOwners(id string) bool {
+	isTheirs := func(message t3.Message) bool {
+		return message.CreatedBy == "user" && message.ScheduledTaskID == "" && isOwnID(message.ID) && !strings.HasPrefix(message.ID, answerPrefix)
+	}
+	for _, message := range c.messages {
+		if message.RunID == id && message.Role != "assistant" && !isTheirs(message) {
+			return false
+		}
+	}
+	run := c.runs[id]
+	return continued(run) == "" && isTheirs(c.messages[run.UserMessageID])
+}
+
 // currentRun is the run at work, or the last one.
 func (c *conversation) currentRun() string {
 	return cmp.Or(c.latest(isAtWork), c.latest(func(run t3.Run) bool { return run.Status != "queued" }))
@@ -503,7 +518,7 @@ func (c *conversation) end(run t3.Run) {
 	delete(c.Open, run.ID)
 	delete(c.retrying, run.ID)
 	c.isChanged = true
-	answered := map[*chatState]bool{}
+	answered := map[*chatState]bool{} // who has got the answer, or, if false, only its files
 	for _, chat := range c.Chats {
 		c.tellEnd(chat, run, answered)
 	}
@@ -523,15 +538,22 @@ func (c *conversation) tellEnd(chat *chatState, run t3.Run, answered map[*chatSt
 	case run.Status != "completed":
 	case turn == mixedTurn:
 		c.sayOf(chat, run.ID, "", "Something in the background finished; see T3.")
-	case !c.isReplied(chat, run.ID):
-		if answer := c.lastAnswer(run.ID); answer != "" {
-			if to := c.target(chat, run.ID); !answered[to] {
-				answered[to] = true
-				c.answer(chat, to, run.ID, answer)
-			} else {
-				c.asksToo(chat, to, run.ID)
-			}
-		} else if !chat.isBoard() && (c.hasChat(chat, run.ID) || continued(run) != "") && !c.hasSpoken(chat, run.ID) && !slices.Contains(c.taskRuns(), run.ID) && !c.hasPlan(run.ID) {
+	default:
+		line, files := written(c.lastWords(run.ID).Text)
+		isReplied, to := c.isReplied(chat, run.ID), c.target(chat, run.ID)
+		hasAll, hasFiles := answered[to]
+		if hasFiles {
+			line.Files, files = nil, outgoing{}
+		}
+		if isReplied { // the words are in the chat, the files that the last message names aren't
+			line = files
+		}
+		if hasAll && !isReplied {
+			c.asksToo(chat, to, run.ID)
+		} else if !line.isEmpty() {
+			answered[to] = !isReplied
+			c.answer(chat, to, run.ID, line)
+		} else if !isReplied && !chat.isBoard() && (c.hasChat(chat, run.ID) || continued(run) != "") && !c.hasSpoken(chat, run.ID) && !slices.Contains(c.taskRuns(), run.ID) && !c.hasPlan(run.ID) {
 			c.say(chat, "Done, without an answer.")
 		}
 	}
@@ -628,8 +650,6 @@ func (c *conversation) tellWaiting(chat *chatState, why string) {
 	c.tell(chat, "waiting", chat.Route, "What was still waiting is held back"+why+". It goes first when you write again.")
 }
 
-func (c *conversation) lastAnswer(run string) string { return c.lastWords(run).Text }
-
 func (c *conversation) lastWords(run string) (last t3.TurnItem) {
 	for _, item := range c.items {
 		if item.Type == "assistant_message" && item.RunID == run && item.Status == "completed" && item.Text != "" && item.Ordinal >= last.Ordinal {
@@ -695,10 +715,11 @@ func (c *conversation) follow(chat *chatState, item t3.TurnItem, now time.Time) 
 	case item.Type == "dynamic_tool" && strings.HasSuffix(item.ToolName, "send_to_user"):
 		var input struct{ Message string }
 		_ = json.Unmarshal(item.Input, &input)
+		line, _ := written(input.Message)
 		to := c.target(chat, item.RunID)
 		if remember(&chat.Said, item.ID); to == chat || !slices.Contains(to.Said, item.ID) {
 			remember(&to.Said, item.ID)
-			c.answer(chat, to, item.RunID, input.Message)
+			c.answer(chat, to, item.RunID, line)
 		} else {
 			c.asksToo(chat, to, item.RunID)
 		}
@@ -834,6 +855,11 @@ var (
 	localImage = regexp.MustCompile(`!\[[^\]]*\]\((/[^)\s]+)\)`)
 )
 
+const (
+	fileRule = "To send files of the project folder to this chat without a question, also when you have used `reply`, end your last message with one line for each, exactly `[📎 report.pdf](/absolute/path/report.pdf)`, at most 10."
+	tapRule  = "To send a file or an image to this chat, use C3's `reply` tool; guests may read here, so the user may be asked first."
+)
+
 const stayedText = "The answer to this stayed at the computer."
 
 // answersFor is the chat that gets the answers for one: output, if the owner chose that, guests don't read it and it
@@ -857,7 +883,7 @@ func (c *conversation) target(chat *chatState, run string) *chatState {
 // asksToo notes that an answer on its way to a chat is for one more.
 func (c *conversation) asksToo(chat, to *chatState, run string) {
 	for i := range slices.Backward(to.Outbox) {
-		if line := &to.Outbox[i]; line.Run == run && to != chat {
+		if line := &to.Outbox[i]; line.Run == run && line.IsShared && to != chat {
 			line.For, c.isChanged = append(line.For, chat.Route), true
 			return
 		}
@@ -866,13 +892,9 @@ func (c *conversation) asksToo(chat, to *chatState, run string) {
 
 // passOn gives those who asked the answer that another chat was to get for them, and can't.
 func (c *conversation) passOn(line outgoing) {
-	text := line.Text
-	for _, path := range line.Images {
-		text += "\n![](" + path + ")"
-	}
 	for _, route := range line.For {
 		if asker := c.chatAt(route); asker != nil {
-			c.answer(asker, asker, line.Run, text)
+			c.answer(asker, asker, line.Run, outgoing{Text: line.Text, Images: line.Images, Files: line.Files})
 		}
 	}
 }
@@ -880,10 +902,10 @@ func (c *conversation) passOn(line outgoing) {
 // answer passes on what the agent wrote in a run that a chat asked for. If somebody typed into that run in T3, or wrote
 // to it from another chat, it may be an answer to them, so guests get one line instead; that goes for a run too that C3
 // doesn't know any more. Everybody gets the line if the thread has lost that other chat.
-func (c *conversation) answer(chat, to *chatState, run, text string) {
+func (c *conversation) answer(chat, to *chatState, run string, line outgoing) {
 	isLost := c.isLost(chat, run)
 	if _, isKnown := c.runs[run]; isKnown && !isLost && to == chat && !c.holds(run, func(message t3.Message) bool { return isTyped(message) || chat.isForeign(message) }, map[string]bool{}) {
-		c.forward(chat, run, text)
+		c.forward(chat, run, line)
 		return
 	}
 	instead, key := stayedText, "stayed:"+run
@@ -897,9 +919,9 @@ func (c *conversation) answer(chat, to *chatState, run, text string) {
 	before := len(to.Outbox)
 	switch {
 	case !isLost && !to.HasGuests:
-		if c.forward(to, run, text); len(to.Outbox) > before { // only the broker knows whether this is a chat for guests
+		if c.forward(to, run, line); len(to.Outbox) > before { // only the broker knows whether this is a chat for guests
 			line := &to.Outbox[before]
-			if line.IsShared, line.ForGuests, line.Run = true, instead, run; to != chat {
+			if line.IsShared, line.ForGuests = true, instead; to != chat {
 				line.For = []string{chat.Route}
 			}
 		}
@@ -930,24 +952,54 @@ func (c *conversation) askedOn(chat *chatState, run string) int64 {
 	return chat.Asked[last].ID
 }
 
-// forward passes on what the agent wrote. T3's own links mean nothing in a chat, and of the files it
-// names only images inside the thread's folder go along, and none to a board or the
-// web chat, which show none.
-func (c *conversation) forward(chat *chatState, run, text string) {
-	var images []string
-	text = localImage.ReplaceAllStringFunc(threadLink.ReplaceAllString(text, "$1"), func(link string) string {
-		path := localImage.FindStringSubmatch(link)[1]
-		if !chat.isTelegram() || !isInside(path, c.Folder) {
-			return "(image: " + path + ")"
+// written is what an agent wrote, as a chat gets it. T3's own links mean nothing there, and its images go along. So do the
+// files that its last lines name, each as `[📎 name](/path)`; the chat sees their real names. files is what goes of it when
+// the chat has an answer already: these alone.
+func written(text string) (line, files outgoing) {
+	lines := strings.Split(text, "\n")
+	var paths, others []string
+	for ; len(lines) > 0; lines = lines[:len(lines)-1] {
+		last := strings.TrimRight(lines[len(lines)-1], " \t\r")
+		_, path, _ := strings.Cut(last, "](")
+		path, isWhole := strings.CutSuffix(path, ")")
+		if isWhole && strings.HasPrefix(last, "[📎") && filepath.IsAbs(path) && !strings.Contains(path, "](") {
+			paths = append(paths, filepath.Clean(path))
+		} else if last != "" {
+			break
 		}
-		images = append(images, path)
-		return ""
-	})
-	if text = strings.TrimSpace(text); text == "" && images == nil {
-		return
 	}
-	chat.Outbox = append(chat.Outbox, outgoing{Text: text, Images: images, ReplyTo: c.askedOn(chat, run)})
-	c.isChanged = true
+	for _, path := range slices.Backward(paths) {
+		switch {
+		case slices.Contains(files.Files, path):
+		case len(files.Files) == 10:
+			others = append(others, path)
+		default:
+			files.Files = append(files.Files, path)
+			files.Text += "\n📎 " + filepath.Base(path)
+		}
+	}
+	if others != nil {
+		files.Text += "\n" + without("Only 10 files go at a time", others...)
+	}
+	text = threadLink.ReplaceAllString(strings.Join(lines, "\n"), "$1")
+	text = strings.TrimSpace(localImage.ReplaceAllStringFunc(text, func(image string) string {
+		line.Images = append(line.Images, localImage.FindStringSubmatch(image)[1])
+		return ""
+	}))
+	line.Text, line.Files = strings.TrimSpace(text+files.Text), files.Files
+	if line.Images != nil {
+		files.Text += "\n" + without("Also in T3", line.Images...)
+	}
+	files.Text = strings.TrimSpace(files.Text)
+	return line, files
+}
+
+func (o outgoing) isEmpty() bool { return o.Text == "" && len(o.Images)+len(o.Files) == 0 }
+
+func (c *conversation) forward(chat *chatState, run string, line outgoing) {
+	if line.ReplyTo, line.Run = c.askedOn(chat, run), run; !line.isEmpty() {
+		chat.Outbox, c.isChanged = append(chat.Outbox, line), true
+	}
 }
 
 // isInside says whether path is a file under folder, wherever links lead.

@@ -279,7 +279,15 @@ func (l *lab) checkCodex() error {
 		return err
 	}
 	l.bot.Says(3, "CALL ON telegram NAMED")
-	return l.expect(3, "NAMED")
+	if err := l.expect(3, "NAMED"); err != nil {
+		return err
+	}
+	near, far := l.path("work", "near.txt"), l.path("other", "far.txt") // a file goes only from the thread's folder
+	if err := errors.Join(os.WriteFile(near, []byte("KESTREL"), 0o600), os.WriteFile(far, []byte("PLOVER"), 0o600)); err != nil {
+		return err
+	}
+	l.bot.Says(3, "SAY [📎 near.txt]("+near+") / [📎 far.txt]("+far+") END")
+	return errors.Join(l.expect(3, "📎 near.txt\n📎 far.txt\n(Not sent, as it"), l.expect(3, "file near.txt: KESTREL"))
 }
 
 func (l *lab) checkDesk() error { return l.typeIn(1, "Reply with exactly: DESK") }

@@ -49,6 +49,56 @@ func TestSendMedia_CaptionCountsWhatTheReaderSees(t *testing.T) {
 	}
 }
 
+// What the broker opened goes out, whatever stands at the path by now.
+func TestSendMedia_SendsTheOpenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.pdf")
+	if err := os.WriteFile(path, []byte("checked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	client := &captureBotClient{}
+	c := &Channel{bot: &gotgbot.Bot{Token: "test", BotClient: client}, ctx: context.Background(), rate: newRateLimiter(), endpoints: []string{""}}
+	item := c3types.MediaItem{Kind: c3types.MediaFile, Path: path}
+	item.SetFile(file)
+	if _, err := c.sendMedia(c3types.ReplyArgs{ChatID: -100}, item); err != nil {
+		t.Fatal(err)
+	}
+	upload, isFile := client.params["document"].(*gotgbot.FileReader)
+	if !isFile {
+		t.Fatalf("sent %#v", client.params["document"])
+	}
+	if sent, err := io.ReadAll(upload.Data); err != nil || string(sent) != "checked" || upload.Name != "report.pdf" {
+		t.Errorf("sent %q as %q, %v", sent, upload.Name, err)
+	}
+}
+
+// All of it is held in memory on its way.
+func TestSendMedia_ReadsNoMoreThanTheLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "growing.log")
+	if err := os.WriteFile(path, []byte("small"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := &captureUploadBotClient{onReq: func(_ string, params map[string]any) {
+		if err := os.Truncate(path, maxSendBytes+4096); err != nil {
+			t.Error(err)
+		}
+		if n, err := io.Copy(io.Discard, params["document"].(*gotgbot.FileReader).Data); n != maxSendBytes || err != nil {
+			t.Errorf("read %d bytes, %v", n, err)
+		}
+	}}
+	c := &Channel{bot: &gotgbot.Bot{Token: "test", BotClient: client}, ctx: context.Background(), rate: newRateLimiter(), endpoints: []string{""}}
+	if _, err := c.sendMedia(c3types.ReplyArgs{ChatID: -100}, c3types.MediaItem{Kind: c3types.MediaFile, Path: path}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestSendMedia_HonorsButtons is the M1 regression: the gate rides a kept inline
 // keyboard on the FIRST emitted part, which may be a media part (a media reply
 // with no text). sendMedia previously ignored args.Buttons, silently dropping

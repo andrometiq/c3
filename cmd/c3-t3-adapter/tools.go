@@ -211,7 +211,11 @@ var chatTools = map[string]bool{"reply": true, "ask": true, "poll": true, "edit_
 var readTools = map[string]bool{"download_attachment": true, "upload_link": true, "retranscribe": true}
 
 func schema(properties map[string]any, required ...string) map[string]any {
-	return map[string]any{"type": "object", "properties": properties, "required": required}
+	schema := map[string]any{"type": "object", "properties": properties}
+	if len(required) > 0 { // Antigravity drops a tool that has null here
+		schema["required"] = required
+	}
+	return schema
 }
 
 func property(kind, description string) map[string]any {

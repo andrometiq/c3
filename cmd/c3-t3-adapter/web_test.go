@@ -2,8 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -76,7 +75,18 @@ func TestTheWebChatsSheetFitsT3(t *testing.T) {
 	m := aMember(t)
 	caps := (&web.Channel{}).Capabilities()
 	m.caps = map[string]*c3types.Capabilities{"web": &caps}
+	if rules := m.manual(newChatState(routeID(alpha()))); !strings.HasSuffix(rules, "\n\n"+fileRule) {
+		t.Errorf("the topic's rules are %s", rules)
+	}
+	guests := newChatState(routeID(alpha()))
+	guests.HasGuests = true
+	if rules := m.manual(guests); !strings.HasSuffix(rules, "\n\n"+tapRule) {
+		t.Errorf("the rules for a chat with guests are %s", rules)
+	}
 	rules := m.manual(newChatState("web/1"))
+	if strings.Contains(rules, "📎") {
+		t.Errorf("the web chat's rules are %s", rules)
+	}
 	if strings.Contains(rules, "a notice") || !strings.Contains(rules, "`spoken_replies`") || !strings.HasSuffix(rules, "\n- "+mode.WebPageRule) || strings.Contains(rules, "output") {
 		t.Errorf("the rules are\n%s", rules)
 	}
@@ -344,22 +354,6 @@ func TestAModelFromTheWebChat(t *testing.T) {
 	eventually(t, "the model", func() bool { return slices.Contains(server.kinds(), "thread.model-selection.set") })
 }
 
-func TestAnImageForTheWebChatIsNamed(t *testing.T) {
-	m := aMember(t)
-	m.Folder = t.TempDir()
-	path := filepath.Join(m.Folder, "a.png")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m.locked(func() { m.syncChats([]ipc.RouteRef{alpha(), webChat()}) })
-	for i, want := range []int{1, 0} {
-		m.forward(m.Chats[i], "run:1", "Here: ![it]("+path+")")
-		if got := m.Chats[i].Outbox[0]; len(got.Images) != want || strings.Contains(got.Text, path) != (want == 0) {
-			t.Errorf("%s gets %+v", m.Chats[i].Route, got)
-		}
-	}
-}
-
 // Whether replies are read aloud outlives a restart of C3, but not the loss of the chat: it can change meanwhile.
 func TestWhatIsKeptOfSpokenReplies(t *testing.T) {
 	m := aMember(t)
@@ -550,27 +544,57 @@ func TestTheWebChatHearsOfAnApprovalWithoutACard(t *testing.T) {
 	}
 }
 
+// Two chats asked in one turn, and one of them gets the answers.
+func TestWhatTwoChatsAskedForGoesOnce(t *testing.T) {
+	const words, file = "Here:\n![b](/work/b.png)\n[📎 a](/work/a.pdf)", "📎 a.pdf\n(Also in T3: b.png) [/work/a.pdf] []"
+	for name, test := range map[string]struct {
+		text       string
+		hasReplied []int // the chats
+		want       []string
+	}{
+		"both had a reply":          {words, []int{0, 1}, []string{file}},
+		"none had":                  {words, nil, []string{"Here:\n📎 a.pdf [/work/a.pdf] [/work/b.png]"}},
+		"the first had":             {words, []int{0}, []string{file, "Here:\n📎 a.pdf [] [/work/b.png]"}},
+		"the second had":            {words, []int{1}, []string{"Here:\n📎 a.pdf [/work/a.pdf] [/work/b.png]"}},
+		"both had, and no file":     {"Done.", []int{0, 1}, nil},
+		"the first had, and no one": {"Done.", []int{0}, []string{"Done. [] []"}},
+	} {
+		m := aMember(t)
+		m.Sequence = 1
+		m.locked(func() { m.syncChats([]ipc.RouteRef{alpha(), webChat()}) })
+		m.Output = m.Chats[0].Route
+		first, second := messagePrefix+"a"+chatMark(m.Chats[0].Route), messagePrefix+"b"+chatMark(m.Chats[1].Route)
+		play(t, m.conversation, made(runIs("run:1", 1, "running", first), `message.updated {"id":"`+first+`","runId":"run:1","createdBy":"user"}`, `message.updated {"id":"`+second+`","runId":"run:1","createdBy":"user"}`))
+		for _, i := range test.hasReplied {
+			m.Chats[i].Replied = "run:1"
+		}
+		play(t, m.conversation, made(says("run:1", test.text), runIs("run:1", 1, "completed", first)))
+		var got []string
+		for _, line := range m.Chats[0].Outbox {
+			got = append(got, fmt.Sprint(line.Text, " ", line.Files, " ", line.Images))
+		}
+		if !slices.Equal(got, test.want) || len(m.Chats[1].Outbox) != 0 {
+			t.Errorf("%s: %q, and the other chat gets %+v", name, got, m.Chats[1].Outbox)
+		}
+	}
+}
+
 // Nobody who asked loses an answer that was on its way to another chat, and guests don't read it.
 func TestAnAnswerThatCannotGoWhereAllGo(t *testing.T) {
-	begin := func(t *testing.T) (*member, string) {
+	begin := func(t *testing.T) *member {
 		m := aMember(t)
-		m.Folder = t.TempDir()
-		path := filepath.Join(m.Folder, "a.png")
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
 		m.locked(func() { m.syncChats([]ipc.RouteRef{alpha(), webChat(), board(12)}) })
-		m.conversation.answer(m.Chats[1], m.Chats[0], "run:1", "Here: ![it]("+path+")")
+		m.conversation.answer(m.Chats[1], m.Chats[0], "run:1", outgoing{Text: "Here:", Images: []string{"/work/a.png"}})
 		m.asksToo(m.Chats[0], m.Chats[0], "run:1")
 		m.asksToo(m.Chats[2], m.Chats[0], "run:2") // of another run
-		return m, path
+		return m
 	}
-	m, path := begin(t)
+	m := begin(t)
 	if got := m.Chats[0].Outbox; len(got) != 1 || !slices.Equal(got[0].For, []string{"web/1"}) || !got[0].IsShared || got[0].ForGuests != "" {
 		t.Errorf("the topic is to get %+v", got)
 	}
 	m.locked(func() { m.syncChats([]ipc.RouteRef{webChat()}) })
-	if got := m.Chats[0].Outbox; len(got) != 1 || !strings.HasPrefix(got[0].Text, "Here:") || !strings.Contains(got[0].Text, path) {
+	if got := m.Chats[0].Outbox; len(got) != 1 || got[0].Text != "Here:" || len(got[0].Images) != 1 {
 		t.Errorf("as the topic went, the web chat is to get %+v", got)
 	}
 	m = aMember(t)
@@ -581,7 +605,7 @@ func TestAnAnswerThatCannotGoWhereAllGo(t *testing.T) {
 	if got := m.Chats[0].Outbox; len(got) != 1 || got[0].Text != stayedText {
 		t.Errorf("the guests are to get %+v", got)
 	}
-	m, _ = begin(t)
+	m = begin(t)
 	m.Chats[0].Outbox[0].IsTrying = true
 	m.locked(func() { m.syncChats([]ipc.RouteRef{webChat()}) })
 	if got := m.Chats[0].Outbox; len(got) != 0 {

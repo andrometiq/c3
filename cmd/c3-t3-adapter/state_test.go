@@ -94,7 +94,7 @@ func TestTheWorkGoesOnFromAFileOfTheFirstVersion(t *testing.T) {
 		`turn-item.updated {"id":"item:1","type":"user_input_request","runId":"run:2","status":"completed","requestId":"request:1"}`,
 		runIs("run:3", 3, "running", pending), `message.updated {"id":"`+pending+`","runId":"run:3","createdBy":"user"}`)
 	startAdapter(t, server, folder)
-	lines := []string{inDoubt, "42 [map[kind:photo path:/work/plot.png]]", "Which bird?"}
+	lines := []string{inDoubt, "42\n(" + notOwn + ": plot.png)", "Which bird?"}
 	waitForChat(t, chat, lines...)
 
 	server.tell(says("run:2", "Blue costs 90,000."), runIs("run:2", 2, "completed", "typed:2"),

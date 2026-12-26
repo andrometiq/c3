@@ -9,6 +9,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -199,7 +200,11 @@ func (r *runner) connect(id string) (*member, error) {
 	m := &member{runner: r, ctx: ctx, stop: stop, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), lastUsed: time.Now(), cards: newCards(), caps: map[string]*c3types.Capabilities{}}
 	m.locked(func() { m.conversation = newConversation(r.store.thread(id)); m.id, m.LeftAt = id, time.Now() })
 	if m.Folder == "" {
-		if err := m.findFolder(); err != nil {
+		folder, err := m.findFolder()
+		if err == nil {
+			err = m.change(func() { m.Folder, m.isChanged = folder, true })
+		}
+		if err != nil {
 			stop()
 			return nil, err
 		}
@@ -226,16 +231,12 @@ func (r *runner) connect(id string) (*member, error) {
 }
 
 // findFolder asks T3 where a thread's agent works.
-func (m *member) findFolder() error {
+func (m *member) findFolder() (string, error) {
 	var known struct{ Thread t3.Thread }
 	if err := m.server.Call(m.ctx, "orchestration.getThreadProjection", map[string]string{"threadId": m.id}, &known); err != nil {
-		return err
+		return "", err
 	}
-	folder, err := m.server.Folder(m.ctx, known.Thread)
-	if err != nil {
-		return err
-	}
-	return m.change(func() { m.Folder, m.isChanged = folder, true })
+	return m.server.Folder(m.ctx, known.Thread)
 }
 
 // threadCapability is the broker's word that it keeps the threads of one process apart.
@@ -657,6 +658,7 @@ func (m *member) take(update t3.Update) error {
 	}
 	wake(m.hasWork)
 	wake(m.hasNews)
+	wake(m.hasWords) // files wait for what T3 says
 	return err
 }
 
@@ -976,6 +978,9 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 			return
 		}
 		line := &chat.Outbox[0]
+		if !m.isKnown && len(line.Images)+len(line.Files) > 0 { // whose turn it was
+			return
+		}
 		if line.Offer != "" {
 			if line.isCard || m.isKnown && m.isCurrent && m.hasOffer(chat, line.Offer) {
 				wake(m.hasNews) // it stays first until its card is in the chat
@@ -990,6 +995,11 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 	if !isMore || saved != nil {
 		return false
 	}
+	parts, folder := m.partsOf(chat, next)
+	if len(parts) > 1 {
+		return m.change(func() { chat.Outbox, m.isChanged = slices.Concat(parts, chat.Outbox[1:]), true }) == nil
+	}
+	next = parts[0]
 	tool, arguments := "reply", chat.only(map[string]any{"text": next.Text})
 	if next.IsNotice {
 		tool = "notice"
@@ -1003,12 +1013,14 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 	if next.IsShared && (next.IsAsking || next.For != nil) {
 		arguments["not_for_guests"] = true
 	}
-	if len(next.Images) > 0 {
-		media := []any{}
-		for _, path := range next.Images {
-			media = append(media, map[string]any{"kind": string(c3types.MediaPhoto), "path": path})
+	file := slices.Concat(next.Images, next.Files) // one, or none
+	if file != nil {
+		kind := c3types.MediaFile
+		if len(next.Images) > 0 {
+			kind = c3types.MediaPhoto
 		}
-		arguments["media"] = media
+		arguments["media"] = []any{map[string]any{"kind": string(kind), "path": file[0], "inside": folder}}
+		arguments["not_for_guests"] = true // the broker knows whether they read the chat by now
 	}
 	result := m.session.CallTool(m.ctx, m.conn, tool, arguments)
 	reason := resultText(result)
@@ -1029,12 +1041,16 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 				chat.Outbox[0] = outgoing{Text: next.ForGuests}
 				return
 			}
-		case strings.HasPrefix(reason, "nothing was sent") && next.Images != nil: // C3's broker can't open one
-			next.Text, next.Images, next.IsTrying = strings.TrimSpace(next.Text+"\n"+imageLost), nil, false
-			chat.Outbox[0] = next
+		case strings.HasPrefix(reason, "nothing was sent: guests") && file != nil:
+			chat.Outbox[0].IsTrying, chat.HasGuests = false, true
 			return
-		case isOnlyImages(reason, next):
-			chat.Outbox[0] = outgoing{Text: imageLost}
+		case file != nil && (strings.HasPrefix(reason, "nothing was sent") || strings.Contains(reason, "Bad Request") || strings.Contains(reason, " media file ")):
+			why := notSent
+			if strings.Contains(reason, "file too large") {
+				why = "Too large for the chat"
+			}
+			next.Text, next.Images, next.Files, next.IsTrying = without(why, file...), nil, nil, false
+			chat.Outbox[0] = next
 			return
 		case strings.HasPrefix(reason, "partial send"):
 			chat.Outbox[0] = outgoing{Text: "The rest of this answer didn't arrive; it is in T3.", IsNotice: true}
@@ -1059,10 +1075,68 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 	return false
 }
 
+const inDoubt = "A message from this thread may not have arrived here; look in T3."
+
 const (
-	imageLost = "(An image could not be sent.)"
-	inDoubt   = "A message from this thread may not have arrived here; look in T3."
+	notSent  = "Could not be sent"
+	notInApp = "Only Telegram gets files"
+	notHere  = "Not sent, as it isn't in the project folder"
+	notOwn   = "Not sent without the owner's Allow, as others may be behind it or read it"
 )
+
+// partsOf is what goes now of an answer, for it can have waited: its words, and each image and file by itself, so that one
+// that fails costs no other. The words name those that stay. They go without a question. So each has to be in the folder
+// that T3 has for the thread, and the broker opens it through that, and the turn has to be the owner's alone. None goes to
+// a chat that may have guests: what one of them wrote before is still in the agent's mind then.
+func (m *member) partsOf(chat *chatState, next outgoing) (parts []outgoing, folder string) {
+	files := slices.Concat(next.Images, next.Files)
+	if files == nil {
+		return []outgoing{next}, ""
+	}
+	var isOwners bool
+	m.locked(func() { isOwners = m.isOwners(next.Run) && !chat.mayHaveGuests() })
+	folder, err := m.findFolder()
+	why := notHere
+	switch {
+	case !chat.isTelegram():
+		folder, why = "", notInApp
+	case !isOwners:
+		folder, why = "", notOwn
+	case err != nil:
+		why = notSent
+	}
+	var left []string
+	for i, path := range files {
+		part := outgoing{IsShared: next.IsShared, Run: next.Run, For: next.For}
+		if i < len(next.Images) {
+			part.Images = []string{path}
+		} else {
+			part.Files = []string{path}
+		}
+		if isInside(path, folder) {
+			parts = append(parts, part)
+		} else {
+			left = append(left, path)
+		}
+	}
+	if left != nil {
+		next.Text = strings.TrimSpace(next.Text + "\n" + without(why, left...))
+	}
+	if next.Images, next.Files, next.IsTrying = nil, nil, false; next.Text != "" {
+		return slices.Insert(parts, 0, next), folder
+	}
+	parts[0].ForGuests = next.ForGuests
+	return parts, folder
+}
+
+// without is the line for files that don't go.
+func without(why string, paths ...string) string {
+	var names []string
+	for _, path := range paths {
+		names = append(names, filepath.Base(path))
+	}
+	return "(" + why + ": " + strings.Join(names, ", ") + ")"
+}
 
 // doubt puts a line in the place of a message that may or may not have arrived: a second copy is worse than none.
 // The line itself is sent again a few times. isAgain says that it is due again.
@@ -1076,16 +1150,6 @@ func (c *conversation) doubt(chat *chatState) (isAgain bool) {
 		chat.Outbox[0] = outgoing{Text: inDoubt, IsNotice: true, Doubts: doubts + 1}
 		return doubts > 0
 	}
-}
-
-// isOnlyImages says whether all that a failed message lacks in the chat is images: the broker sends the text first,
-// and then each image by itself.
-func isOnlyImages(reason string, message outgoing) bool {
-	var sent, parts int
-	if _, err := fmt.Sscanf(reason, "partial send: sent %d of %d;", &sent, &parts); err != nil {
-		return message.Text == "" && message.Images != nil && strings.Contains(reason, "Bad Request")
-	}
-	return parts-sent <= len(message.Images)
 }
 
 // showTyping shows in each chat whose turn is at work that it is. The sign goes by itself after some 5 seconds, so

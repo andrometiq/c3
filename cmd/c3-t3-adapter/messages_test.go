@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -552,32 +552,122 @@ func TestT3BeingAwayIsToldOnce(t *testing.T) {
 	waitForChat(t, chat, away)
 }
 
-func TestAnImageThatFailsCostsNoText(t *testing.T) {
-	folder := t.TempDir()
-	image := filepath.Join(folder, "plot.png")
-	if err := os.WriteFile(image, []byte("x"), 0o600); err != nil {
+func TestAnAnswerInParts(t *testing.T) {
+	m, folder := aMember(t), folderWith(t, "a", "b", "c")
+	m.server.(*fakeT3).folder = folder
+	m.Chats = []*chatState{newChatState(routeID(alpha()))}
+	play(t, m.conversation, made(runIs("run:1", 1, "running", "typed"), `message.updated {"id":"typed","runId":"run:1","createdBy":"user"}`))
+	path := func(name string) []string { return []string{filepath.Join(folder, name)} }
+	whole := outgoing{Text: "x", Images: slices.Concat(path("a"), path("b")), Files: path("c"), IsShared: true, ForGuests: "g", Run: "run:1", For: []string{"r"}, IsTrying: true}
+	words, a := whole, outgoing{IsShared: true, Run: "run:1", For: []string{"r"}}
+	words.Images, words.Files, words.IsTrying = nil, nil, false
+	b, c := a, a
+	a.Images, b.Images, c.Files = path("a"), path("b"), path("c")
+	silent, first := whole, a
+	silent.Text, first.ForGuests = "", "g" // somebody has to tell them
+	for name, test := range map[string]struct {
+		line outgoing
+		want []outgoing
+	}{
+		"words and files": {whole, []outgoing{words, a, b, c}},
+		"files alone":     {silent, []outgoing{first, b, c}},
+		"words alone":     {words, []outgoing{words}},
+	} {
+		if got, _ := m.partsOf(m.chat(), test.line); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: %+v, want %+v", name, got, test.want)
+		}
+	}
+}
+
+// Each file goes by itself, after the words, so one that fails costs neither them nor another file.
+func TestAFileThatFailsCostsNoOther(t *testing.T) {
+	server, chat, _ := connectedChat(t)
+	names := []string{"a.png", "b.png", "c.pdf", "d.pdf"}
+	folder := folderWith(t, names...)
+	server.set(func() { server.folder = folder })
+	link := func(name string) string {
+		mark := map[string]string{".png": "![a]", ".pdf": "[📎 " + name + "]"}[filepath.Ext(name)]
+		return mark + "(" + filepath.Join(folder, name) + ")"
+	}
+	const words, tooLarge = "All:\n📎 c.pdf\n📎 d.pdf", "send failed: telegram: media file too large: x"
+	var want []string
+	for i, test := range []struct {
+		words          string
+		names          []string
+		failOn, reason string
+		line           string // in its place
+	}{
+		{"All:\n", names, "", "", ""},
+		{"All:\n", names, "a.png", "send failed: telegram: send photo: Bad Request: PHOTO_INVALID_DIMENSIONS", "(Could not be sent: a.png)"},
+		{"All:\n", names, "b.png", tooLarge, "(Too large for the chat: b.png)"},
+		{"All:\n", names, "d.pdf", "nothing was sent: x can't be opened: gone", "(Could not be sent: d.pdf)"},
+		{"All:\n", names, "c.pdf", "send failed: telegram: broken pipe", inDoubt},
+		{"All:\n", names, "", "partial send: sent 1 of 2; part 2 failed: Bad Request", "The rest of this answer didn't arrive; it is in T3."},
+		{"", names[:2], "a.png", tooLarge, "(Too large for the chat: a.png)"},
+		{"", names[:1], "a.png", tooLarge, "(Too large for the chat: a.png)"},
+	} {
+		chat.push(message(int64(i+1), "go"))
+		waitForTexts(t, server, i+1)
+		chat.set(func() { chat.fail, chat.failOn = test.reason, test.failOn })
+		answer := test.words
+		if test.words != "" {
+			want = append(want, words)
+			if test.reason != "" && test.failOn == "" {
+				want[len(want)-1] = test.line
+			}
+		}
+		for _, name := range test.names {
+			answer += link(name) + "\n"
+			kind := map[string]string{".png": "photo", ".pdf": "file"}[filepath.Ext(name)]
+			line := fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": kind, "path": filepath.Join(folder, name)}})
+			if name == test.failOn {
+				line = test.line
+			}
+			want = append(want, line)
+		}
+		server.answer(answer)
+		waitForChat(t, chat, want...)
+	}
+}
+
+// The broker knows of guests before C3's part in T3 does, and the answer can have waited.
+func TestAFileWaitsForWhoseTurnItWas(t *testing.T) {
+	folder, stateDir := folderWith(t, "a.pdf"), t.TempDir()
+	file := filepath.Join(folder, "a.pdf")
+	s, err := openStore(stateDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for name, test := range map[string]struct {
-		reason string
-		want   string
-	}{
-		"Telegram refuses it":  {"partial send: sent 1 of 2; part 2 failed: telegram: send photo: unable to sendPhoto: Bad Request: PHOTO_INVALID_DIMENSIONS", imageLost},
-		"it is too large":      {"partial send: sent 1 of 2; part 2 failed: telegram: media file too large: " + image, imageLost},
-		"C3 can't open it":     {"nothing was sent: " + image + " can't be opened: permission denied", "The result is 42.\n" + imageLost},
-		"the text was cut too": {"partial send: sent 1 of 3; part 2 failed: telegram: SendMessage: Bad Request", "The rest of this answer didn't arrive; it is in T3."},
-	} {
-		t.Run(name, func(t *testing.T) {
-			server, chat, adapter := connectedChat(t)
-			m := adapter.members[threadID]
-			_ = m.change(func() { m.Folder = folder })
-			chat.push(message(1, "plot it"))
-			waitForTexts(t, server, 1)
-			chat.set(func() { chat.fail = test.reason })
-			server.answer("The result is 42. ![plot](" + image + ")")
-			waitForChat(t, chat, test.want)
-		})
+	thread, topic := s.thread(threadID), newChatState(routeID(alpha()))
+	topic.Outbox = []outgoing{{Text: "Here:\n📎 a.pdf", Files: []string{file}, Run: "run:1"}, {Text: "Bye."}}
+	thread.Folder, thread.Sequence, thread.Chats = folder, 10, []*chatState{topic}
+	if err := s.save(); err != nil {
+		t.Fatal(err)
 	}
+	server, chat := newFakeT3(), newFakeBroker(t)
+	message := messagePrefix + "1" + chatMark(topic.Route)
+	server.set(func() {
+		server.folder, server.isDown = folder, true // as after a restart of both
+		server.add(runIs("run:1", 1, "completed", message), fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, message))
+	})
+	newAdapter(t, server, stateDir)
+	settle()
+	if sent := chat.received(); len(sent) > 0 {
+		t.Errorf("before T3 is there: %q", sent)
+	}
+	server.set(func() { server.isDown = false })
+	waitForChat(t, chat, "Here:\n📎 a.pdf", fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": file}}), "Bye.")
+}
+
+func TestAFileForAChatThatHasGuestsByNow(t *testing.T) {
+	server, chat, _ := connectedChat(t)
+	folder := folderWith(t, "a.png", "b.pdf")
+	server.set(func() { server.folder = folder })
+	chat.push(message(1, "go"))
+	waitForTexts(t, server, 1)
+	chat.set(func() { chat.isGuests = true })
+	server.answer("Here:\n![a](" + filepath.Join(folder, "a.png") + ")\n[📎 b.pdf](" + filepath.Join(folder, "b.pdf") + ")")
+	waitForChat(t, chat, "Here:\n📎 b.pdf", "("+notOwn+": a.png)", "("+notOwn+": b.pdf)")
 }
 
 func TestTheLineAboutADoubtIsSentAgain(t *testing.T) {
