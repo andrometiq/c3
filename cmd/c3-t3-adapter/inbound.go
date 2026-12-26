@@ -719,8 +719,11 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 	if name == "" {
 		return
 	}
-	m.choosing.Lock()
-	defer m.choosing.Unlock()
+	if err := m.lockHanding(ctx); err != nil { // the message is for the agent and the mode of now
+		m.change(func() { m.say(chat, sentence(err.Error())) })
+		return
+	}
+	defer m.handing.Unlock()
 	if !m.hasStill(chat) {
 		return
 	}
@@ -782,8 +785,11 @@ func (m *member) chooseEffort(ctx context.Context, chat *chatState, wanted strin
 	if name == "" {
 		return
 	}
-	m.choosing.Lock()
-	defer m.choosing.Unlock()
+	if err := m.lockHanding(ctx); err != nil { // the message is for the agent and the mode of now
+		m.change(func() { m.say(chat, sentence(err.Error())) })
+		return
+	}
+	defer m.handing.Unlock()
 	if !m.hasStill(chat) {
 		return
 	}
@@ -865,8 +871,9 @@ func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model,
 		"modelSelection": target})
 	var refused *t3.CallError
 	m.change(func() {
+		isOther := target.InstanceID != m.view.thread.ModelSelection.InstanceID
 		switch {
-		case errors.As(err, &refused) && target.InstanceID != m.view.thread.ModelSelection.InstanceID && isAtWork(m.runs[m.currentRun()]):
+		case errors.As(err, &refused) && isOther && isAtWork(m.runs[m.currentRun()]):
 			m.say(chat, "T3 refused: "+refused.Reason+" It changes the agent only between turns, so send /model again when this one is over, or /stop first.")
 		case refused != nil:
 			m.say(chat, "T3 refused the "+what+": "+refused.Reason)
@@ -875,6 +882,9 @@ func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model,
 		default:
 			m.view.thread.ModelSelection = target // T3's own word on it can come after the next message
 			m.say(chat, done)
+		}
+		if isOther && refused == nil { // without an answer T3 may have done it
+			m.leaveAgent()
 		}
 	})
 	return err == nil

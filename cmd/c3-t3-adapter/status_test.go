@@ -63,7 +63,7 @@ func TestStatusOfAThread(t *testing.T) {
 	}
 	status.Work = nil
 	got, _ := json.Marshal(status)
-	if want := `{"title":"Fix the invoices","agent":"Claude","model":"Large 5","effort":"medium","mode":"full-access","version":"3.4.1","t3_version":"0.2.0","state":"working","since":"2026-03-01T09:58:01Z","folder":"/work/shop","pull_request":"#12 open",` +
+	if want := `{"title":"Fix the invoices","agent":"Claude","model":"Large 5","effort":"medium","mode":"full-access","instance":"claude","modes":["approval-required","auto-accept-edits","auto"],"version":"3.4.1","t3_version":"0.2.0","state":"working","since":"2026-03-01T09:58:01Z","folder":"/work/shop","pull_request":"#12 open",` +
 		`"context_used":137000,"cache_until":"2026-03-01T11:00:00Z","cost":"0.42 USD","limits":[{"label":"Weekly","percent":3,"resets_at":"2026-03-05T07:00:00Z"}],"limits_at":"2026-03-01T10:00:00Z","is_work_known":true,"can_restart":true}`; string(got) != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}

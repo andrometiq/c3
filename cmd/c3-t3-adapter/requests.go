@@ -116,6 +116,10 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 		err = r.restart(ctx, request, &answer)
 	case ipc.T3LetGo:
 		err = r.letGoOf(ctx, request, &answer)
+	case ipc.T3SetMode:
+		err = r.chooseMode(ctx, request, &answer)
+	case ipc.T3FullAccess:
+		err = r.giveFull(ctx, request, &answer)
 	case ipc.T3Older:
 		answer.Threads, answer.Older, err = r.older(ctx, request.Cursor)
 	case ipc.T3Archived:
@@ -139,7 +143,7 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 	default:
 		err = errors.New("C3's adapter for T3 is older than its broker; run `c3-broker restart`")
 	}
-	if slices.Contains([]string{ipc.T3Name, ipc.T3Restart, ipc.T3LetGo, ipc.T3Archive, ipc.T3Unarchive}, request.Action) { // these change one thread
+	if slices.Contains([]string{ipc.T3Name, ipc.T3Restart, ipc.T3LetGo, ipc.T3SetMode, ipc.T3FullAccess, ipc.T3Archive, ipc.T3Unarchive}, request.Action) { // these change one thread
 		var refused *t3.CallError
 		switch {
 		case errors.Is(err, t3.ErrLost):

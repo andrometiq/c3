@@ -623,7 +623,7 @@ func TestAGuestAfterARaiseThatT3SaysItRefused(t *testing.T) {
 	settle()
 	settle()
 	a.took("auto", "one", "two") // it waits until T3 takes the lowering
-	a.told(nowAutoText+asksOwner, keptText, "#1 accepted", "T3 doesn't give full access back now: Failed. Your message went in on Auto.",
+	a.told(nowAutoText+asksOwner, keptText, "#1 accepted", "T3 doesn't give full access now: Failed. Your message went in on Auto.",
 		"T3 may have given this thread its full access back, and doesn't change the mode while it works. Your message goes in when it is done.")
 	a.server.refuses(nil)
 	eventually(t, "the lowering", func() bool { return slices.Equal(a.server.steps(a.words...), []string{"auto", "one", "two", "auto"}) })
@@ -743,7 +743,8 @@ func TestAMoveWhileTheModeChanges(t *testing.T) {
 			}
 		})
 		a.chat.push(message(30, "left"))
-		eventually(t, "the lower mode", func() bool { return slices.Contains(a.server.steps(a.words...)[4:], "auto") })
+		eventually(t, "the move", func() (isMoved bool) { a.chat.set(func() { isMoved = a.chat.onAccess == nil }); return isMoved })
+		settle()
 		a.move(topic)
 		a.says("hello")
 		a.took("auto", "first", "full-access", "second", "auto", "hello")
@@ -849,7 +850,7 @@ func TestWhoWritesAfterARefusedRaise(t *testing.T) {
 			})
 			a.says("two")
 			a.endTurn()
-			refusal := "T3 doesn't give full access back now: " + reason + " Your message went in on Auto."
+			refusal := "T3 doesn't give full access now: " + reason + " Your message went in on Auto."
 			eventually(t, "the refusal in the chat", func() bool { return slices.Contains(a.chat.received(), refusal) }) // a move drops what isn't sent
 			next(a)
 			a.took("auto", "one", "two", "three")
@@ -1032,7 +1033,7 @@ func TestARefusedRaiseHoldsNothingBack(t *testing.T) {
 	a.says("three")
 	a.endTurn()
 	a.began("three", "auto")
-	a.told(nowAutoText+asksOwner, keptText, "#1 accepted", "T3 doesn't give full access back now: "+reason+" Your message went in on Auto.")
+	a.told(nowAutoText+asksOwner, keptText, "#1 accepted", "T3 doesn't give full access now: "+reason+" Your message went in on Auto.")
 	a.server.refuses(nil)
 	a.says("four")
 	a.took("auto", "one", "two", "three", "full-access", "four")
@@ -1048,7 +1049,7 @@ func TestWhileT3RefusesEveryChangeTheOwnersMessagesGoIn(t *testing.T) {
 			return nil
 		})
 	}
-	const told = "T3 doesn't give full access back now: Background work. Your message went in on Auto."
+	const told = "T3 doesn't give full access now: Background work. Your message went in on Auto."
 	a.says("one")
 	a.tap(1)
 	a.endTurn()
@@ -1075,7 +1076,7 @@ func TestARegistryAgentGetsBackWhatItHad(t *testing.T) {
 	for _, mode := range []string{"auto", "full-access"} {
 		a := withMode(t, "acpRegistry", mode)
 		a.says("one")
-		waitForChat(t, a.chat, nowSupervisedText+asksOwner)
+		waitForChat(t, a.chat, (&access{Mode: mode, Low: "approval-required"}).line()+asksOwner)
 		a.tap(1)
 		a.endTurn()
 		a.says("two")
@@ -1116,7 +1117,7 @@ func TestARegistryAgentIsGivenNoThreadOnAuto(t *testing.T) {
 		switches(a, 100)
 		eventually(t, "the switch", func() bool { return slices.Contains(a.chat.received(), now) })
 		a.says("third")
-		a.took("approval-required", "first", "auto", "second", "approval-required", "thread.model-selection.set", "auto", "third")
+		a.took("approval-required", "first", "auto", "second", "approval-required", "thread.model-selection.set", "third")
 	})
 	t.Run("while T3 may have raised the mode", func(t *testing.T) {
 		a := withMode(t, "codex", "auto")
@@ -1284,7 +1285,7 @@ func TestARegistryAgentIsGivenNoThreadOnAuto(t *testing.T) {
 		a.says("second")
 		a.took("auto", "first", fullMode, "second")
 	})
-	t.Run("what the owner wants to keep comes back", func(t *testing.T) {
+	t.Run("the yes doesn't go to the other agent", func(t *testing.T) {
 		a := withMode(t, "codex", fullMode)
 		a.says("first")
 		a.tap(1)
@@ -1292,7 +1293,10 @@ func TestARegistryAgentIsGivenNoThreadOnAuto(t *testing.T) {
 		switches(a, 100)
 		eventually(t, "the switch", func() bool { return slices.Contains(a.chat.received(), now) })
 		a.says("second")
-		a.took("auto", "first", "approval-required", "thread.model-selection.set", fullMode, "second")
+		a.took("auto", "first", "approval-required", "thread.model-selection.set", "second")
+		if got := a.chat.received(); !slices.Contains(got, nowSupervisedText) || a.stage() != "" {
+			t.Errorf("the yes is %q, and the chat has %q", a.stage(), got)
+		}
 	})
 	t.Run("not during a turn", func(t *testing.T) {
 		a := withMode(t, "codex", "auto")

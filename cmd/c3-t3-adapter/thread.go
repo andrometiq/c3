@@ -413,6 +413,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 	isFirst := c.Sequence == 0
 	if update.Snapshot {
 		c.view, c.TasksOf = newView(), nil
+		c.leaveAgent() // for all that C3 can tell
 	}
 	if c.TasksOf == nil {
 		c.TasksOf, c.isChanged = map[string][]t3.Task{}, true
@@ -426,7 +427,11 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 		if event.Record == nil {
 			continue
 		}
+		was := c.thread.ModelSelection.InstanceID
 		c.put(event.Record)
+		if now := c.thread.ModelSelection.InstanceID; was != "" && was != now || !c.isCurrent && event.Type == "thread.provider-switched" {
+			c.leaveAgent() // after a restart the view begins with the agent of now
+		}
 		switch record := event.Record.(type) {
 		case *t3.Thread:
 			c.threadWords++

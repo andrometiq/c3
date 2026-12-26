@@ -3,6 +3,38 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D061: The owner can give a thread full access from the chat
+
+**Date:** 2026-12-26
+
+**Decision:** the page "This thread" of `/t3` sets a thread's permission mode.
+Supervised, Auto-accept edits and Auto are open to any operator. Full access is
+an action of its own, for the owner's tap alone, in a chat without guests. This
+adds to D052 and changes nothing in it: the tap records the same yes as the
+button under C3's question, C3 raises the mode right before the next message
+that finds the thread idle, and a guest's message or a page's act never brings
+it.
+
+Every yes, this one and D052's, ends when the thread's agent changes, also while
+C3 was away, or when T3 no longer has the events that would tell. The next
+message is then settled as in a thread that never had a yes. In a chat on the
+owner's list, full access that the thread has stays with a new agent too, but one
+that was only promised gives that agent nothing.
+
+This yes can come for a thread that never had full access. Once it has ended, C3
+sets the mode that the thread had at the tap, if that is stricter than the one C3
+would set. It does so before the next message from a chat goes in, as in D052.
+Until then T3 keeps full access, also for what is typed in T3, and also after the
+thread let go of its chat. C3 remembers that mode only while full access is on or
+promised.
+
+**Why:** a mode chosen in T3's window stays in that window until a message is
+sent there, so somebody who writes from the phone never gets it, and the agent
+asks for every step. Full access isn't one value of the action that sets a mode,
+so no wrong value can turn into it. Both sides check: the broker who tapped and
+whether the chat has guests, the adapter that chat, that agent, and once more the
+broker's word when it raises the mode.
+
 ## D059: A tap waits until Claude Code's turn is over
 
 **Date:** 2026-12-26
@@ -260,7 +292,7 @@ before the next message that finds the thread idle. For a whole chat it is a
 switch on `/t3`'s card, kept in `t3.trusted_chats`. That list only stops C3 from
 lowering a mode; it never raises one. A guest's message always lowers it, ends
 the yes, and takes the chat off the list. No raise comes while a guest's message
-still waits in T3.
+still waits in T3. Since D061 the yes also ends when the thread's agent changes.
 
 **Why:** a tap that raised the mode at once would meet T3's refusal during
 Claude's turn, or a guest's message on its way in, and T3 gives a turn the mode

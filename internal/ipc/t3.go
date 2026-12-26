@@ -30,6 +30,9 @@ const (
 	T3Restart = "restart" // end ThreadID's agent, so that the next message starts another
 	T3LetGo   = "let_go"  // have ThreadID let go of Chat, and end its agent if it has no other
 
+	T3SetMode    = "set_mode"    // set ThreadID to Mode, which is never full access
+	T3FullAccess = "full_access" // note the owner's yes to full access for ThreadID in Chat; only the owner's own tap may ask for it
+
 	T3Older     = "older"     // list the threads behind Cursor
 	T3Archived  = "archived"  // list the archived threads
 	T3Find      = "find"      // list the threads that have Query in their title or messages
@@ -53,6 +56,9 @@ type T3Request struct {
 	// Open are the sessions that terminals have open now: a thread that goes on with one of them isn't connected.
 	Open []T3Session `json:"open,omitempty"`
 	Chat string      `json:"chat,omitempty"` // of ThreadID, as RouteID names it
+	Mode string      `json:"mode,omitempty"`
+	// Instance is the agent that the owner saw on the page, as AgentStatus.Instance names it. A yes is for no other.
+	Instance string `json:"instance,omitempty"`
 	// Agreed is T3Answer.Asked of the question to which the operator said yes. It is good for exactly that.
 	Agreed string `json:"agreed,omitempty"`
 	Query  string `json:"query,omitempty"`

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -46,6 +47,32 @@ func (l *lab) checkThisThread() error {
 		return err
 	}
 	return errors.Join(l.pick(1, "Continue a thread", "check 1"), l.checkLetGoOfCodex())
+}
+
+// checkMode sets topic 5's thread to Auto on its page, then gives it full access there: the next message has it, and a
+// command runs without a question. Then it goes back to Auto.
+func (l *lab) checkMode() error {
+	putBack, err := l.withoutClaudesAuto()
+	if err != nil {
+		return err
+	}
+	defer putBack()
+	choose := func(mode, said string) error {
+		err := errors.Join(l.isIdle(5), l.opensPage(5), l.tap(5, "Permission mode"), l.tap(5, mode), l.sees(said))
+		l.expected[5] = l.bot.Texts(5)
+		return err
+	}
+	if err := errors.Join(choose("Auto", "Now: Auto."), l.hasMode(5, "auto"), choose("Full access", nextFullText), l.hasMode(5, "auto")); err != nil {
+		return err
+	}
+	l.bot.Says(5, "Run exactly `touch "+l.path("given")+"` with the Bash tool, once. Then reply with exactly: RAN-given")
+	if err := errors.Join(l.expect(5, "RAN-given"), l.hasMode(5, "full-access")); err != nil { // a card would come before that
+		return err
+	}
+	if _, err := os.Stat(l.path("given")); err != nil {
+		return err
+	}
+	return errors.Join(choose("Auto", "Now: Auto."), l.hasMode(5, "auto"))
 }
 
 // checkLetGoOfCodex has topic 3's thread let go: Codex lets no terminal into the conversation while T3's agent is in it.

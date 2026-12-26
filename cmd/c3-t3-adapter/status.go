@@ -226,6 +226,7 @@ func (r *runner) status(ctx context.Context, id string) (*ipc.AgentStatus, error
 	status.T3Version, _ = r.server.Offers()
 	if m, err := r.member(id); err == nil {
 		status.HasOldTools = m.hasOldTools()
+		m.locked(func() { status.KeepsFull = m.hasYes() && !m.isChangedInT3(status.Mode) })
 	}
 	return status, nil
 }
@@ -260,7 +261,8 @@ func statusOf(projection statusProjection, providers []statusProvider) *ipc.Agen
 	}
 	driver := cmp.Or(agent.Driver, active.Driver)
 	status := &ipc.AgentStatus{Title: thread.Title, Agent: cmp.Or(agent.DisplayName, agentNames[driver], chosen.InstanceID), Model: chosen.Model,
-		Mode: thread.RuntimeMode, Folder: thread.WorktreePath, Version: cmp.Or(agent.InstalledVersion, agent.Version)}
+		Mode: thread.RuntimeMode, Folder: thread.WorktreePath, Version: cmp.Or(agent.InstalledVersion, agent.Version),
+		Instance: chosen.InstanceID, Modes: modesFor(cmp.Or(driver, unlisted))}
 	var settings []setting
 	for _, one := range agent.Models {
 		if one.Slug == chosen.Model {

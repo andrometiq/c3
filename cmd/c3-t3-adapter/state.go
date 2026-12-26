@@ -46,6 +46,7 @@ type threadState struct {
 	Woken time.Time `json:",omitzero"` // the last waking that the broker told of
 
 	Access *access `json:",omitempty"` // what C3 did about full access; an older C3 drops it, and asks again
+	Strict string  `json:",omitempty"` // the mode at the owner's tap on the page, until C3 sees the thread without full access and without a yes
 
 	Chats  []*chatState // what it holds, by the broker's word (syncChats): Telegram, web, boards by number; often none
 	Output string       // the route of the one that all answers go to; empty: each goes to the chat that asked
@@ -62,10 +63,10 @@ const (
 // alone is what stays of a thread that C3 no longer serves, so that no message goes in twice or past a /stop when it
 // gets a chat back. It is nil if nothing has to.
 func (s *threadState) alone() *threadState {
-	if len(s.Past) == 0 {
+	if len(s.Past) == 0 && s.Strict == "" {
 		return nil
 	}
-	return &threadState{Folder: s.Folder, Handed: s.Handed, Refused: s.Refused, Past: s.Past, LeftAt: time.Now()}
+	return &threadState{Folder: s.Folder, Handed: s.Handed, Refused: s.Refused, Past: s.Past, Strict: s.Strict, LeftAt: time.Now()}
 }
 
 // chatState is what C3 must still know about one of a thread's chats.
@@ -465,7 +466,7 @@ func (s *store) connected() []string {
 // save writes the file. The caller holds the lock.
 func (s *store) save() error {
 	maps.DeleteFunc(s.threads, func(_ string, thread *threadState) bool {
-		return len(thread.Chats) == 0 && !thread.LeftAt.IsZero() && time.Since(thread.LeftAt) > keptAlone
+		return len(thread.Chats) == 0 && thread.Strict == "" && !thread.LeftAt.IsZero() && time.Since(thread.LeftAt) > keptAlone
 	})
 	data, err := json.Marshal(savedFile{fileVersion, s.threads, s.told, s.left})
 	if err != nil {

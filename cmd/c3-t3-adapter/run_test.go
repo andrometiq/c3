@@ -1326,7 +1326,7 @@ func TestAnAgentThatAsksNothingOnAutoIsSupervised(t *testing.T) {
 		})
 		chat.push(message(1, "one"), message(2, "two"))
 		waitForEmptyQueue(t, chat)
-		waitForChat(t, chat, nowSupervisedText+asksOwner)
+		waitForChat(t, chat, (&access{Mode: mode, Low: "approval-required"}).line()+asksOwner)
 		if kinds := server.kinds(); kinds[0] != "thread.runtime-mode.set" || slices.Contains(kinds[1:], "thread.runtime-mode.set") {
 			t.Errorf("on %s T3 took %q", mode, kinds)
 		}

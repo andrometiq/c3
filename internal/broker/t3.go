@@ -385,6 +385,8 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		add("‹ Back", t3ViewStart)
 	case name == t3ViewThis && c.page != nil:
 		text = c.pageView(add)
+	case name == t3ViewMode && c.hasModes():
+		text = c.modeView(add)
 	case name == t3ViewAsked && c.asked.act != "":
 		text = c.asked.text
 		add(t3Acts[c.asked.act].anyway, t3PickAnyway)
@@ -443,7 +445,7 @@ func (c *t3Card) pick(choice string) (req ipc.T3Request, name string, isPick boo
 const (
 	t3AnswerGone        = "⌛ This choice is no longer valid. Send /t3 again."
 	t3AnswerNotOperator = "Only an operator can choose this."
-	t3AnswerNotOwner    = "Only the owner of this C3 can switch this."
+	t3AnswerNotOwner    = "Only the owner of this C3 can do this."
 )
 
 // t3Command is /t3 in a chat, from an operator: a card to start a thread there or to go on with one, with "find" and
@@ -671,8 +673,12 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 		return
 	}
 	isNewsSwitch, isKeepSwitch, problem := choice == t3NewsOn || choice == t3NewsOff, choice == t3KeepOn || choice == t3KeepOff, ""
-	if owner, isKnown := b.Mappings().Owner(); (isNewsSwitch || isKeepSwitch) && (!isKnown || owner != tap.Actor.UserID) {
+	if owner, isKnown := b.Mappings().Owner(); (isNewsSwitch || isKeepSwitch || choice == t3PickFull) && (!isKnown || owner != tap.Actor.UserID) {
 		b.answerPermCallback(chat, tap.CallbackID, t3AnswerNotOwner, true)
+		return
+	}
+	if isMode := choice == t3PickFull || t3Acts[choice].mode != ""; isMode && !card.hasModes() || choice == t3PickFull && !b.mayKeepFullAccess(card.target) {
+		b.answerPermCallback(chat, tap.CallbackID, t3AnswerGone, true)
 		return
 	}
 	switch {

@@ -109,24 +109,30 @@ func (l *lab) checkFullAccess() error {
 	return nil
 }
 
+func (l *lab) hasMode(topic int64, want string) error {
+	return l.waitFor(fmt.Sprintf("topic %d has the mode %s", topic, want), func() bool { return l.view(topic).thread.RuntimeMode == want })
+}
+
+// withoutClaudesAuto has Claude Code ask for every command on T3's Auto, but not for C3's tools.
+func (l *lab) withoutClaudesAuto() (putBack func(), err error) {
+	settings := l.path("work", ".claude", "settings.local.json")
+	return func() { _ = os.Remove(settings) }, errors.Join(os.MkdirAll(filepath.Dir(settings), 0o700),
+		writeJSON(settings, map[string]any{"permissions": map[string]any{"disableAutoMode": "disable", "allow": []string{"mcp__c3_t3"}}}))
+}
+
 // checkKeep has the owner tap "Keep full access" during a turn, and the next message brings it back. Claude's own Auto
 // allows what looks harmless, so it is off here: T3 then asks for every command, and with full access for none. C3's own
 // tools may run. Codex's stand-in model runs no commands.
 func (l *lab) checkKeep() error {
-	mode := func(topic int64, want string) error {
-		return l.waitFor(fmt.Sprintf("topic %d has the mode %s", topic, want), func() bool { return l.view(topic).thread.RuntimeMode == want })
-	}
-	isIdle := func(topic int64) error {
-		return l.waitFor("the turn ends", func() bool { return l.atWork(topic) == "" })
-	}
+	mode, isIdle := l.hasMode, l.isIdle
 	setInT3 := func(topic int64, want string) error {
 		return errors.Join(isIdle(topic), l.dispatch(topic, "thread.runtime-mode.set", map[string]any{"runtimeMode": want}), mode(topic, want))
 	}
-	settings := l.path("work", ".claude", "settings.local.json")
-	if err := errors.Join(os.MkdirAll(filepath.Dir(settings), 0o700), writeJSON(settings, map[string]any{"permissions": map[string]any{"disableAutoMode": "disable", "allow": []string{"mcp__c3_t3"}}})); err != nil {
+	putBack, err := l.withoutClaudesAuto()
+	if err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(settings) }()
+	defer putBack()
 	if err := setInT3(5, "full-access"); err != nil {
 		return err
 	}

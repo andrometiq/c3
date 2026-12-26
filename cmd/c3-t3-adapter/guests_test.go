@@ -169,12 +169,12 @@ func TestANameFromTheFormerChatSetsNothing(t *testing.T) {
 		m, topic := adapter.members[threadID], int64(9)
 		other := ipc.RouteRef{Channel: "telegram", ChatID: -200, TopicID: &topic, Name: "other"}
 		server.set(func() { server.slowness = 500 * time.Millisecond })
-		m.choosing.Lock()
 		chat.push(message(1, text))
 		waitForEmptyQueue(t, chat)
+		m.handing.Lock()
 		chat.set(func() { chat.moved = &other })
 		m.setRoute([]ipc.RouteRef{other}, &other)
-		m.choosing.Unlock()
+		m.handing.Unlock()
 		time.Sleep(700 * time.Millisecond)
 		if got := chat.received(); len(got) != 0 || slices.Contains(server.kinds(), "thread.model-selection.set") {
 			t.Errorf("%s: the chats have %q, T3 took %q", text, got, server.kinds())

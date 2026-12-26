@@ -48,9 +48,8 @@ call; and every new call to T3 gets a step in `c3-t3-adapter check`.
    asked gets the answer, unless the owner switched the output by word; the strictest chat decides what may go in.
 3. **Waiting messages.** See, take back or push in what waits in T3. Threads that sleep, so that a message only waits
    until the owner wakes the thread: the design is open, and "store first" comes before it.
-4. **Settings of a thread.** After `/model`, `/effort` and full access: the permission mode, the agent's other options,
-   a restart of the agent, and a word when it runs with old C3 tools. T3 refuses a change of mode while something runs;
-   the button has to say so.
+4. **Settings of a thread.** After `/model`, `/effort`, full access and the permission mode: the agent's other options,
+   a restart of the agent, and a word when it runs with old C3 tools.
 5. **Find and start threads.** Agent, model, mode and worktree for a new thread, the first thread of a fresh T3, a new
    topic with it, one session from the terminal (T3 brings in a whole project), search, archive and bring back, letting
    go of a topic from `/t3`, the agent's own commands in a list.

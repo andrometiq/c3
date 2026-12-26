@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -20,14 +21,15 @@ const (
 
 	nowAutoText       = "This thread had full access. C3 set it to Auto, so risky steps are asked first; how much it asks depends on the agent."
 	forPageText       = "A page's script sent the agent something, and that never runs with full access. So C3 took it away until your next message. This is said once."
+	nowStricterText   = "This thread had full access. C3 set it to %s, so it asks first."
 	nowSupervisedText = "With this agent T3 approves everything on Auto, as with full access. C3 set the thread to Supervised, so it asks first."
 	keptText          = "OK. When this work is done, your next message brings full access back. The agent then asks nobody first, whichever operator writes here. To stop this question for good here, send /t3."
 )
 
 // access is what C3 did to a thread's mode in the chat that it has, and what the owner said to that. lower alone sets
 // Mode and Low, and Mode stays what the thread had before C3 took anything. Only the owner's tap begins a yes. It goes
-// between wanted and kept as C3 takes the mode and gives it back, and it ends with a guest, a move, a chat that may not
-// have it, or a change in T3 by somebody else (isChangedInT3); a call that T3 refuses ends nothing.
+// between wanted and kept as C3 takes the mode and gives it back, and it ends with a guest, a move, another agent, a chat
+// that may not have it, or a change in T3 by somebody else (isChangedInT3); a call that T3 refuses ends nothing.
 type access struct {
 	Mode  string // that the thread had
 	Low   string // that C3 gives it instead
@@ -45,9 +47,17 @@ const (
 	accessKept   = "kept"   // it is back; when C3 takes it away once more, the yes is accessWanted again
 )
 
+var modeNames = map[string]string{"approval-required": "Supervised", "auto-accept-edits": "Auto-accept edits", "auto": "Auto", fullMode: "Full access"}
+
+// strictness has the modes in which T3 asks, the strictest first.
+var strictness = []string{"approval-required", "auto-accept-edits", "auto"}
+
 func (a *access) line() string {
-	if a.Low == "auto" {
+	switch {
+	case a.Low == "auto":
 		return nowAutoText
+	case a.Mode == fullMode:
+		return fmt.Sprintf(nowStricterText, modeNames[a.Low])
 	}
 	return nowSupervisedText
 }
@@ -69,6 +79,16 @@ func (s *threadState) dropYes() {
 	}
 }
 
+// leaveAgent ends every yes as the thread gets another agent, which full access for the one before gives nothing.
+func (c *conversation) leaveAgent() {
+	c.endYes()
+	if a := c.Access; a != nil && a.Mode == fullMode {
+		a.Mode = a.Low
+	}
+}
+
+func (s *threadState) hasYes() bool { return s.Access != nil && s.Access.Stage != "" }
+
 // settleAccess settles how freely the agent may do what comes from the chat next. It returns the mode that the thread
 // has then, and what it told the chat. An agent that a chat steers asks before risky steps, unless the owner has said
 // otherwise, for this thread or for the whole chat. A guest's words never get more than that, nor do a page's. But those
@@ -82,7 +102,8 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 	var thread t3.Thread
 	var isCurrent bool
 	var blocked *t3.CallError
-	m.locked(func() { thread, isCurrent, blocked = m.view.thread, m.isCurrent, m.blocked })
+	var strict string
+	m.locked(func() { thread, isCurrent, blocked, strict = m.view.thread, m.isCurrent, m.blocked, m.Strict })
 	switch { // the thread may have got full access that C3 hasn't heard of
 	case !isCurrent && blocked != nil:
 		return "", "", &t3.CallError{Method: blocked.Method, Request: blocked.Request, Reason: blocked.Reason} // no message is refused, so all are kept
@@ -93,8 +114,8 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 	if err != nil {
 		return "", "", err
 	}
-	low := lowFor(kind)
-	isRisky := func(mode string) bool { return mode == fullMode || mode == "auto" && low != "auto" }
+	low := stricter(lowFor(kind), strict)
+	isRisky := func(mode string) bool { return mode == fullMode || mode == "auto" && lowFor(kind) != "auto" }
 	hasGuest, isOwners := slices.ContainsFunc(messages, isFromGuest), allOf(messages, isOwn)
 	if mode, err := m.endDoubt(ctx, hasGuest, isOwners, func(mode string) string {
 		if isRisky(mode) {
@@ -140,6 +161,13 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 	if !hasGuest {
 		word = m.brokerOnAccess(ctx, route)
 	}
+	m.locked(func() {
+		isCurrent = m.view.thread.RuntimeMode == mode && m.view.thread.ModelSelection.InstanceID == thread.ModelSelection.InstanceID &&
+			(m.Access == nil && known == access{} || m.Access != nil && *m.Access == known)
+	})
+	if !isCurrent { // the caller tries again
+		return "", "", t3.ErrDown
+	}
 	isAllowed := isOwners && (word == ipc.FullAccessKeep || word == ipc.FullAccessAsk && known.Stage != "")
 	switch {
 	case isDue:
@@ -162,7 +190,7 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 	case err != nil:
 		return "", "", err
 	}
-	return low, (&access{Low: low}).line(), m.tellLow(from, route, word, isOwners)
+	return low, (&access{Mode: mode, Low: low}).line(), m.tellLow(from, route, word, isOwners)
 }
 
 // lowFor is the mode in which a kind of agent asks before risky steps.
@@ -171,6 +199,14 @@ func lowFor(driver string) string {
 		return "approval-required"
 	}
 	return "auto"
+}
+
+// stricter is the mode to which C3 lowers a thread: the agent's own low, or strict if that asks for more.
+func stricter(low, strict string) string {
+	if at := slices.Index(strictness, strict); at >= 0 && at < slices.Index(strictness, low) {
+		return strict
+	}
+	return low
 }
 
 // lower takes a thread's mode away, which the chat still has to hear. The owner's question or yes goes on, and is about
@@ -254,7 +290,7 @@ func isRefusal(err error) bool {
 // lowers it, and goes on when T3 shows that. A guest's message ends the owner's yes first. The mode that it returns, if
 // any, is where it ends for now.
 func (m *member) endDoubt(ctx context.Context, hasGuest, isOwners bool, safe func(mode string) string) (mode string, err error) {
-	var isInDoubt, isYes bool
+	var isInDoubt bool
 	var route string
 	if err := m.change(func() {
 		if hasGuest {
@@ -267,15 +303,16 @@ func (m *member) endDoubt(ctx context.Context, hasGuest, isOwners bool, safe fun
 			if _, isShown := m.messages[a.Later]; isShown {
 				m.noDoubt()
 			} else {
-				isInDoubt, isYes = true, a.Stage != ""
+				isInDoubt = true
 			}
 		}
 	}); err != nil || !isInDoubt {
 		return "", err
 	}
 	low := safe(mode)
+	isGiven := func() (isSo bool) { m.locked(func() { isSo = m.hasYes() }); return isSo }
 	switch err := m.setMode(ctx, low); {
-	case isRefusal(err) && isYes && isOwners && slices.Contains([]string{ipc.FullAccessKeep, ipc.FullAccessAsk}, m.brokerOnAccess(ctx, route)):
+	case isRefusal(err) && isOwners && slices.Contains([]string{ipc.FullAccessKeep, ipc.FullAccessAsk}, m.brokerOnAccess(ctx, route)) && isGiven():
 		return mode, nil // it holds up nothing that the owner wants to run freely
 	case isRefusal(err):
 		return "", errFull
@@ -319,7 +356,7 @@ func (m *member) tellLow(from *chatState, route, word string, isOwners bool) err
 			a.Stage = accessWanted
 		}
 		switch {
-		case word == ipc.FullAccessNever:
+		case word == ipc.FullAccessNever || a.Mode == a.Low: // or there is nothing to give back
 			line := a.line()
 			if chat.mayHaveGuests() && len(m.Chats) > 1 {
 				line += " Guests can write to it from this chat, and that counts for its other chats too."
@@ -350,10 +387,9 @@ func (m *member) raise(ctx context.Context, high, low string) (mode, said string
 	err = m.setMode(ctx, high)
 	var refused *t3.CallError
 	if errors.As(err, &refused) { // T3 can have done it all the same
-		name := map[string]string{"auto": "Auto", "approval-required": "Supervised"}[low]
 		return low, "", m.change(func() {
 			if chat := m.telegram(); chat != nil {
-				m.tell(chat, "raise", refused.Reason, "T3 doesn't give full access back now: "+refused.Reason+" Your message went in on "+name+".")
+				m.tell(chat, "raise", refused.Reason, "T3 doesn't give full access now: "+refused.Reason+" Your message went in on "+modeNames[low]+".")
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 const (
 	t3ViewThis  = "this"
+	t3ViewMode  = "mode"  // what the agent may do without asking
 	t3ViewAsked = "asked" // the question before an act that would cut something off
 
 	t3PickRestart = "restart"
@@ -21,6 +23,7 @@ const (
 	t3PickArchive = "archive"
 	t3PickReturn  = "return" // from the archive
 	t3PickAnyway  = "anyway" // yes to that question
+	t3PickFull    = "full"   // full access, for the owner alone
 )
 
 // t3Act is something that a tap does to the thread. The adapter looks right before whether it cuts anything off.
@@ -29,13 +32,35 @@ type t3Act struct {
 	now    string // while it goes on
 	not    string // it failed
 	anyway string // the button to do it after all
+	mode   string // that T3SetMode sets
 }
 
 var t3Acts = map[string]t3Act{
-	t3PickRestart: {ipc.T3Restart, "Restarting…", "Not restarted", "Restart anyway"},
-	t3PickLetGo:   {ipc.T3LetGo, "Letting go…", "Not let go", "Let go anyway"},
-	t3PickArchive: {ipc.T3Archive, "Archiving…", "Not archived", "Archive it"},
-	t3PickReturn:  {ipc.T3Unarchive, "Bringing it back…", "Not brought back", ""},
+	t3PickRestart: {ipc.T3Restart, "Restarting…", "Not restarted", "Restart anyway", ""},
+	t3PickLetGo:   {ipc.T3LetGo, "Letting go…", "Not let go", "Let go anyway", ""},
+	t3PickArchive: {ipc.T3Archive, "Archiving…", "Not archived", "Archive it", ""},
+	t3PickReturn:  {ipc.T3Unarchive, "Bringing it back…", "Not brought back", "", ""},
+	t3PickFull:    {ipc.T3FullAccess, "Noting it…", "No full access", "", ""},
+	"auto":        {ipc.T3SetMode, "Changing…", "Not changed", "", "auto"},
+	"edits":       {ipc.T3SetMode, "Changing…", "Not changed", "", "auto-accept-edits"},
+	"supervised":  {ipc.T3SetMode, "Changing…", "Not changed", "", "approval-required"},
+}
+
+// t3Modes are T3's modes as the page lists them: first the two that people change between.
+var t3Modes = []struct{ mode, name, does, choice string }{
+	{"full-access", "Full access", "asks nobody. Only the owner can choose it", t3PickFull},
+	{"auto", "Auto", "routine steps go ahead; some agents still ask each time", "auto"},
+	{"auto-accept-edits", "Auto-accept edits", "asks, but not to edit files", "edits"},
+	{"approval-required", "Supervised", "asks before commands and file changes", "supervised"},
+}
+
+func t3ModeName(mode string) string {
+	for _, one := range t3Modes {
+		if one.mode == mode {
+			return one.name
+		}
+	}
+	return mode
 }
 
 type t3Question struct{ act, text, asked string }
@@ -45,6 +70,11 @@ type t3Page struct {
 	status  *ipc.AgentStatus // nil: T3 didn't tell
 	problem string           // and why
 	waiting int              // the messages in C3's queue for the chat
+}
+
+// hasModes says whether the card knows the thread's mode, and the thread can get another.
+func (c *t3Card) hasModes() bool {
+	return c.page != nil && c.page.status != nil && len(c.page.status.Modes) > 0 && c.page.status.State != ipc.T3IsArchived
 }
 
 func (c *t3Card) pageView(add func(label, choice string)) string {
@@ -88,6 +118,9 @@ func (c *t3Card) pageView(add func(label, choice string)) string {
 	if agent := c.page.status; agent != nil && agent.CanRestart {
 		add("🔄 Restart the agent", t3PickRestart)
 	}
+	if c.hasModes() {
+		add("🔐 Permission mode: "+t3ModeName(c.page.status.Mode), t3ViewMode)
+	}
 	if c.about == "" {
 		add("🔌 Let go of this chat", t3PickLetGo)
 	} else {
@@ -99,6 +132,36 @@ func (c *t3Card) pageView(add func(label, choice string)) string {
 		add("🗄 Archive", t3PickArchive)
 	}
 	add("‹ Back", t3ViewStart)
+	return strings.Join(lines, "\n")
+}
+
+// modeView says which mode the thread has, and offers the others.
+func (c *t3Card) modeView(add func(label, choice string)) string {
+	agent := c.page.status
+	isFull := agent.Mode == "full-access"
+	now := "Now: " + t3ModeName(agent.Mode) + "."
+	switch {
+	case isFull && !agent.KeepsFull && !c.isTrusted:
+		now += " C3 takes it away before your next message goes in"
+		if c.canTrust {
+			now += ", unless the owner taps Full access here"
+		}
+		now += "."
+	case !isFull && agent.KeepsFull:
+		now += " Full access comes with your next message that finds the agent idle."
+	}
+	lines := []string{now, ""}
+	for _, one := range t3Modes {
+		isNow, mayHave := one.mode == agent.Mode && !agent.KeepsFull, slices.Contains(agent.Modes, one.mode)
+		if one.choice == t3PickFull {
+			isNow, mayHave = agent.KeepsFull, c.canTrust
+		}
+		if mayHave && !isNow {
+			lines = append(lines, one.name+": "+one.does+".")
+			add(one.name, one.choice)
+		}
+	}
+	add("‹ Back", t3ViewThis)
 	return strings.Join(lines, "\n")
 }
 
@@ -151,8 +214,12 @@ func (b *Broker) actOnT3(card *t3Card, act, agreed string) {
 		return
 	}
 	b.endT3Card(card, doing.now)
-	answer, err := b.askT3(t3ListLimit, ipc.T3Request{Action: doing.action, ThreadID: card.thread, Agreed: agreed, Open: b.inTerminals(),
-		Chat: ipc.RouteID(card.target.Channel, card.target.ChatID, topicPointer(card.target))})
+	req := ipc.T3Request{Action: doing.action, ThreadID: card.thread, Agreed: agreed, Open: b.inTerminals(), Mode: doing.mode,
+		Chat: ipc.RouteID(card.target.Channel, card.target.ChatID, topicPointer(card.target))}
+	if act == t3PickFull {
+		req.Instance = card.page.status.Instance
+	}
+	answer, err := b.askT3(t3ListLimit, req)
 	text := answer.Text
 	switch {
 	case errors.Is(err, errT3Slow) || errors.Is(err, errT3Left) || answer.IsUnsure:

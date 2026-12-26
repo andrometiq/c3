@@ -98,7 +98,6 @@ type member struct {
 	hasWords  chan struct{}     // something in the outbox
 	awaySince time.Time         // messages wait and T3 isn't there
 	lastUsed  time.Time         // by its agent's tools, or for /t3
-	choosing  sync.Mutex        // the model and its settings, which T3 takes only together
 	reports   map[string]report // of the thread's calls, by their ids (witness.go); under the store's lock
 	cards
 }
@@ -125,6 +124,9 @@ func (m *member) change(edit func()) error {
 	var isChanged bool
 	m.locked(func() {
 		edit()
+		if a, mode := m.Access, m.view.thread.RuntimeMode; m.Strict != "" && mode != "" && mode != fullMode && !m.hasYes() && (a == nil || !a.IsInDoubt && !a.IsUntold) {
+			m.Strict, m.isChanged = "", true // full access is off, and nobody promised it
+		}
 		if isChanged = m.isChanged; isChanged {
 			m.isChanged, err = false, m.store.save()
 		}
