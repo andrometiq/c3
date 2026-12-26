@@ -2088,6 +2088,71 @@ func TestAMessageThatCrossesTheEndOfAnAnsweredRunRepeatsNothing(t *testing.T) {
 	waitForChat(t, chat, "TWO", "THIS") // it went into the answered run, after the reply
 }
 
+// A message can come while the agent is about to reply to the one before. T3 then has it in the turn already, and gives it
+// to the agent only after the reply.
+func TestAReplyAnswersOnlyWhatTheAgentHad(t *testing.T) {
+	const words = "The new one is done."
+	for name, test := range map[string]struct {
+		steps string   // what follows once the second message waits in the turn
+		from  int      // the chat that it came from
+		want  []string // what each chat gets when the turn is over
+	}{
+		"it had only the first":           {"reply gives says ends", 0, []string{words, ""}},
+		"it had both":                     {"gives reply says ends", 0, []string{"", ""}},
+		"it had only one, and then both":  {"reply gives reply says ends", 0, []string{"", ""}},
+		"it never got the second":         {"reply says ends", 0, []string{"", ""}},
+		"the second goes to the next one": {"reply says ends next", 0, []string{words, ""}},
+		"another chat's":                  {"reply gives says ends", 1, []string{"", words}},
+		"another chat's, before":          {"gives reply says ends", 1, []string{"", words}},
+	} {
+		for _, place := range []int{20, 40} { // of the second message; the reply has 30
+			m := aMember(t)
+			m.Sequence = 1
+			m.locked(func() { m.syncChats([]ipc.RouteRef{alpha(), webChat()}) })
+			first, second := messagePrefix+"a"+chatMark(m.Chats[0].Route), messagePrefix+"b"+chatMark(m.Chats[test.from].Route)
+			item := func(status string) string {
+				return fmt.Sprintf(`turn-item.updated {"id":"item:b","type":"user_message","runId":"run:1","messageId":%q,"status":%q,"ordinal":%d}`, second, status, place)
+			}
+			message := func(id, run string) string {
+				return fmt.Sprintf(`message.updated {"id":%q,"runId":%q,"createdBy":"user"}`, id, run)
+			}
+			m.Chats[0].Pending = first
+			play(t, m.conversation, made(runIs("run:1", 1, "running", first), message(first, "run:1"),
+				fmt.Sprintf(`turn-item.updated {"id":"item:a","type":"user_message","runId":"run:1","messageId":%q,"status":"completed","ordinal":10}`, first),
+				message(second, "run:1"), item("pending")))
+			m.Chats[test.from].Pending = second
+			for _, step := range strings.Fields(test.steps) {
+				switch step {
+				case "reply":
+					accepted := served{m}.Replying(m.Chats[0].Route)
+					play(t, m.conversation, made(`turn-item.updated {"id":"tool","type":"dynamic_tool","runId":"run:1","status":"completed","ordinal":30,"toolName":"c3_t3.reply"}`))
+					if err := accepted(); err != nil {
+						t.Fatal(err)
+					}
+				case "gives":
+					play(t, m.conversation, made(item("completed")))
+				case "says":
+					play(t, m.conversation, made(says("run:1", words)))
+				case "ends":
+					play(t, m.conversation, made(runIs("run:1", 1, "completed", first)))
+				case "next":
+					play(t, m.conversation, made(runIs("run:2", 2, "running", second), message(second, "run:2"), strings.Replace(item("completed"), "run:1", "run:2", 1), says("run:2", words), runIs("run:2", 2, "completed", second)))
+				}
+			}
+			for i, want := range test.want {
+				var got string
+				for _, line := range m.Chats[i].Outbox {
+					got += line.Text
+				}
+				if got != want {
+					t.Errorf("%s, at %d: chat %d gets %q", name, place, i, got)
+				}
+			}
+			m.working.Wait()
+		}
+	}
+}
+
 // T3 puts a message that comes in as a run ends into that run first, and gives it one of its own right after.
 func TestAMessageAfterTheClosingWordsRepeatsNothing(t *testing.T) {
 	put := func(id, kind, run string, ordinal int, more string) string {

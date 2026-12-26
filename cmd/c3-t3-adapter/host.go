@@ -161,7 +161,9 @@ func (s served) Replying(route string) func() error {
 		last = s.m.lastItem(run)
 		for _, chat := range s.m.Chats {
 			if chat.Route == route || s.m.target(chat, run).Route == route && s.m.turnOf(chat, run) != deskTurn {
-				answered[chat] = chat.Pending
+				if answered[chat] = chat.Pending; s.m.isUnread(chat.Pending) {
+					answered[chat] = "" // the agent answers what it had before
+				}
 			}
 		}
 	})

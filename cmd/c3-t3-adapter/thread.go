@@ -380,13 +380,24 @@ func (c *conversation) isReplied(chat *chatState, run string) bool {
 		return false
 	}
 	for seen := map[string]bool{}; run != "" && !seen[run]; run = continued(c.runs[run]) {
-		if c.messages[chat.Pending].RunID == run && !c.isTooLate(chat, run) {
+		if c.messages[chat.Pending].RunID == run && !c.isUnread(chat.Pending) && !c.isTooLate(chat, run) {
 			return false
 		}
 		if chat.Replied == run {
 			return true
 		}
 		seen[run] = true
+	}
+	return false
+}
+
+// isUnread says whether T3 still holds a message for a turn at work until the agent takes it. The place of its item
+// doesn't tell: T3 gives it one when the message comes, and keeps that.
+func (c *conversation) isUnread(message string) bool {
+	for _, item := range c.items {
+		if item.Type == "user_message" && item.MessageID == message && item.Status == "pending" {
+			return true
+		}
 	}
 	return false
 }
