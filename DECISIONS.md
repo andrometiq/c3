@@ -44,6 +44,42 @@ row, Telegram sends the message again later. Nobody does that for the web chat
 and the boards: their text goes to the live session if there is one, and a
 warning tells the sender.
 
+## D056: A watch runs a command only as the owner's tap allowed it
+
+**Date:** 2026-12-26
+
+**Decision:** C3's broker runs one program for a watch, on Linux and Mac, after
+the owner (`master_user_id`) tapped **Run it** on its card. C3 parts the command
+at blanks and starts the program directly, by its full path. Any sign that a
+shell would read is refused, and so are a line for a shell (`sh -c`) and the
+common programs that start another one (`env`, `timeout`, `xargs`). The card
+shows the command, the program, its folder and the files that it names and that
+the user could change, found as the system finds them. The tap is for exactly
+that: C3 compares these files before and after each run, and any difference
+takes the tap back and brings a new card. A named file that is neither
+executable nor a script with `#!` is refused, with what to do instead. An
+allowed command goes on after a restart of the computer. The card comes to the
+watch's own chat, or to the owner's private chat if the agent talks with guests
+elsewhere; never to a board or the web chat. No command runs for a chat where
+guests can write.
+
+**Why:** the command runs with all the user's rights and outside every agent's
+sandbox, long after the agent that asked for it has ended, so an operator's
+ordinary tap is too little. "Run `./check.sh`" says nothing if the agent can
+rewrite the script afterwards. Twice C3 guessed from a line for a shell which
+files it meant, and `cd`, links, quotes and `PATH` each made it show one file and
+run another. So there is no such line, and C3 gives no word a meaning. The program still can: `make -C` takes a name from another folder than the card shows, and the card says so. The price is
+that anything with a pipe, a variable or a changing file has to stand inside a
+script. Limits stay, and the card names the first: C3 doesn't see what a script
+or a program reads or starts by itself (make, npm, git, `python -m`, `perl -e`),
+and a script around them doesn't help; no list of programs that start others is
+complete. A change between the last look and the end of a run is only noticed
+afterwards, also if it is put back, but the changed file can have run. Running a
+copy instead would close that and take the script away from what lies beside it.
+A program that leaves its process group survives a stop; C3 sees it on Linux by a
+mark in its environment, unless it clears that. None of this is a wall against a
+hostile program of the same user, as in D051.
+
 ## D054: A terminal session goes on in T3 as one thread, and in one place at a time
 
 **Date:** 2026-12-26

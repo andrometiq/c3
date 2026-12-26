@@ -139,7 +139,10 @@ func realPlaces(fields []inputField, folder string) (places []string) {
 
 // realPlace follows the links in a path, or is "" if it can't tell. The end of the path need not exist yet, nor what a
 // link leads to. It isn't filepath.EvalSymlinks, as /proc/self is this process and not the one that asks.
-func realPlace(path string) string {
+func realPlace(path string) string { return walkPlace(path, func(string) {}) }
+
+// walkPlace is realPlace, and tells visit each folder that it looks into.
+func walkPlace(path string, visit func(folder string)) string {
 	split := func(path string) (root string, names []string) {
 		volume := filepath.VolumeName(path)
 		return volume + string(filepath.Separator), strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(uint8(r)) })
@@ -155,6 +158,7 @@ func realPlace(path string) string {
 		if at == "/proc" || at == "/dev/fd" {
 			return ""
 		}
+		visit(at)
 		next := filepath.Join(at, name)
 		info, err := os.Lstat(next)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {

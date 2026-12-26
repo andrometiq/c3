@@ -333,11 +333,13 @@ C3 can wait for something and tell you in the chat, with no agent running and no
 /watch at 18:30 call the bank
 /watch at 20m tea
 /watch file ~/shop/build.log
+/watch run ./check.sh
 /watch
 ```
 
 - **A time** is a clock time (today, or tomorrow if that is past), a date with a time (`2026-12-31 18:30`) or a time from now (`20m`, `1h30m`), at most a year ahead, in the computer's own zone (after a journey, once C3 was restarted). C3 answers with the full date it understood, and refuses what isn't clear: `6:30 pm`, or words that begin like a part of the time, such as `on Monday`, `every day` or `in 2 days`. If they are your words, begin with another one.
 - **A file** is a full path or one from `~/`. C3 looks every 5 seconds at its size, time and identity, never into it, and says when it appears, changes or goes. For a folder that means that something was added, removed or renamed in it. C3's own keys, settings and state can't be watched, nor a link that leads there. If C3 can't look at the file for an hour, it says so once.
+- **A command** runs again and again until it has something to say: see [below](#commands).
 - **`/watch`** lists the watches of the chat, each with a **Stop** button; in the owner's private chat it lists all. Any operator can stop one, guests can't do anything with them. The web chat has neither the command nor the button: there, ask the agent to stop a watch, or send `/watch` in your private chat with the bot.
 
 An agent makes them with the tool `watch`, always for the chat that its replies go to. You see each one in the chat when it is made and can stop it there. In T3 only a turn that you began can make or stop one. If guests are in this chat, or in another one that the agent's session holds, C3 first asks the owner in their private chat, and the agent can't list or stop watches. What a watch of a chat with guests tells goes to the owner too. An agent can also have a file watched for good (`repeat`); by hand a watch tells you once and is gone. Antigravity doesn't have the tool yet.
@@ -346,7 +348,37 @@ An agent makes them with the tool `watch`, always for the chat that its replies 
 - A chat can have 10 watches, and C3 30.
 - A watch that goes on tells you at most once a second. After every 10 messages the least time between two doubles, up to an hour, and a message says how many changes it stands for. An hour of rest sets that back. All watches of a chat together send at most one such message every 3 seconds, in turn. After 50 changes without a word from you in the chat it pauses, with a **Go on** button.
 - If the topic is gone, or the chat is no longer allowed, the message comes to the owner's private chat. If Telegram can't be reached or asks for a pause, it waits.
-- C3 can't run a command for a watch yet, nor wake an agent with one.
+- C3 can't wake an agent with a watch yet.
+
+### Commands
+
+`/watch run ./check.sh` has C3 run a command every minute, in the folder of the session that has the chat or else in your home folder. When it ends well (exit code 0) and has printed something, you get what it printed, and the watch is gone. Printing nothing means "nothing yet". An agent can also set another folder and wait (`every`, 1 minute to 24 hours) and have it go on after it fired (`repeat`).
+
+**A command is one program with plain words.** C3 starts it directly, without a shell. It parts the words at blanks; quotes around a word keep its blanks, and `~/` at its start is your home folder. C3 refuses ``; | & < > ( ) $ ` \ * ? [ ] { } ~ # ! ' "`` in a word, a shell with anything but a script that is there (`sh check.sh` is fine, `sh -c` isn't), and the common programs that start another one, such as `env`, `timeout`, `xargs` or `sudo`; that list can't be complete. For all of this, write a script of its own, executable and beginning with `#!`, and name only the script. C3 finds the program once, when the watch is made.
+
+**Nothing runs before the owner's tap.** C3 sends a card with the whole command, the full path of its program, its folder, the files that it names, how often it runs and who hears it. The text of a short script that begins with `#!` is on it too, or in a file above the card. Only the owner's tap (`master_user_id`) on **Run it** counts. The card comes to the chat, or to the owner's private chat if the agent talks with guests elsewhere, if the chat is the web chat or another operator's, or if the topic is gone. The command then runs with all your rights, outside every agent's sandbox. At most 3 commands can wait for a tap, and the agents of a chat can ask for 10 in an hour, and for none in the 10 minutes after a **No**.
+
+**Not where guests can write.** C3 refuses a command there. If guests come later, it rests, and C3 tells the owner once.
+
+**A yes is for these files as they are.** C3 looks at every file that the command names and that you could change, before and after each run, and follows links as the system does. This counts files that are only read and the program that a named script begins with (`#!`, also through `env`, which may have no option but `-S`). So C3 refuses `grep done build.log`: put that into a script and watch the script. It also refuses pipes, files over 256 MB and what goes through `/proc`.
+
+| What changes after the tap | What C3 does |
+|---|---|
+| A named file, its text or where a link leads; it is gone; one appears that wasn't there | Doesn't run it; a new card says which |
+| The same during a run, also if it is put back | **Notices it only afterwards**: the changed one can have run. You don't get what it printed, and a new card comes |
+| Another program of the same name comes first in `PATH` | Runs the one on the card; asks again if a script's `#!` line has `env` look for it |
+| A pipe or socket stands in a file's place; a shell's script is gone | Pauses the watch |
+| What a script or program reads or starts by itself: a `Makefile`, `package.json`, a module of `python -m`, what a line of code opens (`perl -e`) | **Runs it. C3 can't see this**, and the card says so. A script around it doesn't help. It can also take a name from another folder (`make -C sub -f ./build.mk`): then the text on the card isn't what runs |
+| A folder or a further link on the way is exchanged during a run and put back | **Isn't noticed** |
+
+- An allowed command goes on after a restart of C3 or of the computer without a new tap, as long as its files are unchanged.
+- It gets `HOME`, `PATH` (without relative folders), `USER`, `LANG` and `XDG_RUNTIME_DIR` and nothing else of C3's environment, a mark `C3_WATCH` by which C3 finds what it started, no input and no terminal.
+- **Stop**, and its own end, also end all that it started, except a program that has left its process group. On Linux C3 says so once; one that also cleared its environment it can't see.
+- Three failures in a row pause the watch, and so does printing more than 1 MB; **Go on** has it run again at its next time; only the button of the latest pause counts. After 24 hours a run is ended: if it has printed something, that is told, else it starts anew.
+- At most 5 commands run at a time; the others wait.
+- The chat gets the first 1,000 characters, with signs that can't be seen written out (`⟦U+200B⟧`), the agent up to 16 KB with `watch(do: read)`. C3 holds back its own keys, but knows no other secrets: have the command print a word, not data.
+- If C3 was killed, its next start ends a command that is still running. That works on Linux only: on a Mac it runs on beside the new one.
+- Not on Windows.
 
 ## Giving a live board to another session
 
@@ -482,7 +514,7 @@ Make a group with the bot and the people, then run `c3-broker pair group <chat_i
 
 In a guest group C3 itself says "Connected.", "Kept for later, nobody is connected now." and what answers a message there: the transcript of a voice note, or that it could not be transcribed, and "Please wait a minute" to somebody who writes too much. A question the session asks shows its buttons there, and its card then says what was picked, "Not sent, try again later.", "Answered." or "Closed." Permission prompts with their buttons, approval cards, the answers to `/status`, `/queue` and `/drain` typed there, and all other notices come to your private chat and name the chat they are about. What you write on a board is not copied there. Groups you paired without `--guests` keep their prompts and notices.
 
-The attach result tells the session that it has a guest chat and who is in it. Run such a session with permission prompts on, in a folder of its own. An agent in a guest chat can still be talked into sending any file or text that the computer's user can read; in T3 with Claude Code no prompt comes before that. C3 refuses its own keys (the bot token, the key to T3, the speech keys) as a file or as plain text, but it can't recognize a key that was copied to another file, cut in two or written another way. Invite only people you would trust with that.
+The attach result tells the session that it has a guest chat and who is in it. Run such a session with permission prompts on, in a folder of its own. An agent in a guest chat can still be talked into sending any file or text that the computer's user can read; in T3 with Claude Code no prompt comes before that. C3 refuses its own keys (the bot token, the key to T3, the speech keys, the keys of the web server and the boards) as a file or as plain text, but it can't recognize a key that was copied to another file, cut in two or written another way. Invite only people you would trust with that.
 
 ### Guests by name
 

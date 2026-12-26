@@ -252,12 +252,20 @@ func (b *Broker) postOwnerCard(about, text, asker string, allow func() string) e
 	return nil
 }
 
+// isOwnersTap refuses the tap of anybody else.
+func (b *Broker) isOwnersTap(chat RouteKey, tap *c3types.CallbackEvent) bool {
+	owner, ok := b.ownerChat()
+	if ok = ok && tap.Actor.UserID == owner.ChatID; !ok {
+		log.Printf("owner card: tap by %d in %s refused", tap.Actor.UserID, routeKeyStr(chat))
+		b.answerPermCallback(chat, tap.CallbackID, cardAnswerNotOwner, true)
+	}
+	return ok
+}
+
 // resolveOwnerCard answers a tap on an owner's card. Only the owner's own tap
 // on the card itself counts; another operator's is refused and leaves it live.
 func (b *Broker) resolveOwnerCard(chat RouteKey, tap *c3types.CallbackEvent) {
-	if owner, ok := b.ownerChat(); !ok || tap.Actor.UserID != owner.ChatID {
-		log.Printf("owner card: tap by %d in %s refused", tap.Actor.UserID, routeKeyStr(chat))
-		b.answerPermCallback(chat, tap.CallbackID, cardAnswerNotOwner, true)
+	if !b.isOwnersTap(chat, tap) {
 		return
 	}
 	verb, id, _ := strings.Cut(strings.TrimPrefix(tap.Data, ownerCardPrefix), ":")

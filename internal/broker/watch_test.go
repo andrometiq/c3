@@ -225,10 +225,10 @@ func TestAWatchByHandSaysWhatC3Understood(t *testing.T) {
 		t.Fatalf("/watch = (%q, %v)", reply, isHandled)
 	}
 	waitUntil(t, "the watch", func() bool { return len(rig.ch.sendRepliesSnapshot()) == 1 })
-	rig.expect("made", "👁 Watch 1: Wed 11 Mar 2026, 11:00 UTC\ncall the bank")
+	rig.expect("made", "👁 Watch 1: Wed 11 Mar 2026, 11:00 UTC\n│ call the bank")
 	rig.says("/watch file " + rig.TempDir() + "/build.log")
 	rig.expect("a file", "/build.log is there (it isn't now)")
-	for text, want := range map[string]string{"/watch run ./check.sh": watchNoCommand, "/watch file x/build.log": "full path", "/watch file ~root/x": "full path", "/watch at noon": "can't tell which time", "/watch often": watchUsage} {
+	for text, want := range map[string]string{"/watch run": "that is no command", "/watch file x/build.log": "full path", "/watch file ~root/x": "full path", "/watch at noon": "can't tell which time", "/watch often": watchUsage} {
 		rig.says(text)
 		rig.expect(text, want)
 	}
@@ -328,7 +328,7 @@ func TestALateWatchSaysSo(t *testing.T) {
 	// Written while C3 was off: the time counts from then.
 	rig.b.watchCommand(watchChat, "at 20m tea", rig.now().Add(-time.Hour), false)
 	rig.after(0)
-	rig.expect("an old message", "Watch 4: Tue 10 Mar 2026, 16:50 UTC\ntea", "(40 min late) tea")
+	rig.expect("an old message", "Watch 4: Tue 10 Mar 2026, 16:50 UTC\n│ tea", "(40 min late) tea")
 }
 
 func TestAFileThatIsReplacedDeletedAndMadeAgain(t *testing.T) {
@@ -345,7 +345,7 @@ func TestAFileThatIsReplacedDeletedAndMadeAgain(t *testing.T) {
 		want string
 	}{
 		{func() error { return nil }, ""},
-		{func() error { return os.WriteFile(path, []byte("three"), 0o600) }, "build.log changed\nlook"},
+		{func() error { return os.WriteFile(path, []byte("three"), 0o600) }, "build.log changed\n│ look"},
 		{func() error { // as long and as old as the one before
 			old, err := os.Stat(path)
 			other := filepath.Join(folder, "other")
@@ -479,7 +479,7 @@ func (rig *watchRig) tap(chat RouteKey, data string, userID int64) string {
 	rig.Helper()
 	before := len(rig.ch.answersSnapshot())
 	in := &c3types.Inbound{Channel: chat.Channel, ChatID: chat.ChatID, TopicID: topicPointer(chat), Kind: c3types.InboundCallback,
-		Event: &c3types.InboundEvent{Callback: &c3types.CallbackEvent{CallbackID: "cb", MessageID: 900, Data: data, Actor: c3types.Sender{UserID: userID}}}}
+		Event: &c3types.InboundEvent{Callback: &c3types.CallbackEvent{CallbackID: "cb", MessageID: rig.ch.replyReturnID, Data: data, Actor: c3types.Sender{UserID: userID}}}}
 	worker := &RouteWorker{key: chat, broker: rig.b}
 	worker.flushEvent(rig.Context(), in)
 	answers := rig.ch.answersSnapshot()[before:]
@@ -511,7 +511,7 @@ func TestStopButtons(t *testing.T) {
 			t.Errorf("a tap on %s by %d = %q, want %q", test.data, test.userID, got, test.want)
 		}
 	}
-	rig.expect("the stop", "👁 Stopped: Watch 1: Tue 10 Mar 2026, 18:30 UTC\none")
+	rig.expect("the stop", "👁 Stopped: Watch 1: Tue 10 Mar 2026, 18:30 UTC\n│ one")
 	text, buttons := rig.b.watchList(owners)
 	if !strings.Contains(text, "2: telegram · c3: two: Tue 10 Mar 2026, 19:30 UTC") || len(buttons) != 1 {
 		t.Fatalf("the owner's list: %q, %v", text, buttons)
@@ -528,7 +528,17 @@ func TestStopButtons(t *testing.T) {
 }
 
 func TestADamagedListIsPutAsideAndTold(t *testing.T) {
-	for name, content := range map[string]string{"cut": `{"version":1,"watches":[{"id":1`, "empty": "", "null": "null", "of another kind": `{"version":1,"watches":[null]}`} {
+	for name, content := range map[string]string{"cut": `{"version":1,"watches":[{"id":1`, "empty": "", "null": "null", "of another kind": `{"version":1,"watches":[null]}`,
+		"number 0": `{"version":2,"watches":[{"id":0,"file":"/x"}]}`, "one number twice": `{"version":2,"watches":[{"id":1,"file":"/x"},{"id":1,"file":"/y"}]}`,
+		"posts": `{"version":2,"watches":[{"id":1,"file":"/x","posts":-10}]}`, "unheard": `{"version":2,"watches":[{"id":1,"file":"/x","unheard":-10}]}`,
+		"more": `{"version":2,"watches":[{"id":1,"file":"/x","event":{"more":-1}}]}`, "waits for nothing": `{"version":2,"watches":[{"id":1}]}`, "next": `{"version":2,"next":-1}`,
+		"allowed without a command": `{"version":2,"watches":[{"id":1,"file":"/x","command":{"allowed":true}}]}`,
+		"no pace":                   `{"version":2,"watches":[{"id":1,"command":{"text":"ls","folder":"/","words":["/bin/ls"]}}]}`,
+		"a slow pace":               `{"version":2,"watches":[{"id":1,"command":{"text":"ls","folder":"/","words":["/bin/ls"],"every":86400000000001}}]}`,
+		"no program":                `{"version":2,"watches":[{"id":1,"command":{"text":"ls","folder":"/","every":60000000000}}]}`,
+		"any program":               `{"version":2,"watches":[{"id":1,"command":{"text":"ls","folder":"/","words":["ls"],"every":60000000000}}]}`,
+		"a folder of C3's own":      `{"version":2,"watches":[{"id":1,"command":{"text":"ls","words":["/bin/ls"],"every":60000000000,"folder":"."}}]}`,
+		"failures":                  `{"version":2,"watches":[{"id":1,"command":{"text":"ls","folder":"/","words":["/bin/ls"],"every":60000000000,"failures":-1}}]}`} {
 		t.Run(name, func(t *testing.T) {
 			rig := newWatchRig(t)
 			if err := os.MkdirAll(filepath.Dir(watchFilePath(t)), 0o700); err != nil {
@@ -559,7 +569,7 @@ func TestADamagedListIsPutAsideAndTold(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(watchFilePath(t)), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		const newer = `{"version":2,"watches":{"of":"another shape"}}`
+		const newer = `{"version":3,"watches":{"of":"another shape"}}`
 		rig.write(watchFilePath(t), newer)
 		rig.ch.isDown = true
 		rig.after(0)
@@ -576,6 +586,39 @@ func TestADamagedListIsPutAsideAndTold(t *testing.T) {
 			t.Errorf("it was changed to %q", kept)
 		}
 	})
+}
+
+func TestAPanicInTheLoopLeavesNoLock(t *testing.T) {
+	rig := newWatchRig(t)
+	rig.says("/watch at 12:20 tea")
+	rig.sent()
+	rig.b.watches.now = func() time.Time { panic("in a look") }
+	rig.b.lookAtWatches(false)
+	if !rig.b.watches.mu.TryLock() {
+		t.Fatal("the watches stand still for good")
+	}
+	rig.b.watches.now = rig.now
+	rig.b.watches.mu.Unlock()
+	rig.after(20 * time.Minute)
+	rig.expect("the event", "tea")
+}
+
+// A list that began anew uses the numbers again, even in the same second.
+func TestAnOldButtonDoesNotStopANewWatch(t *testing.T) {
+	rig := newWatchRig(t)
+	rig.says("/watch at 12:20 tea")
+	_, old := rig.b.watchList(watchChat)
+	rig.sent()
+	rig.b.Shutdown()
+	if err := os.Remove(watchFilePath(t)); err != nil {
+		t.Fatal(err)
+	}
+	rig.restart()
+	rig.says("/watch at 12:20 other")
+	rig.expect("made", "Watch 1")
+	if got := rig.tap(watchChat, old[0][0].Data, guestTestOwner); got != "⌛ This watch is gone already." || len(rig.list()) != 1 {
+		t.Errorf("the old button: %q", got)
+	}
 }
 
 func TestAWatchThatCannotBeSavedOrShownIsNotMade(t *testing.T) {
@@ -638,7 +681,7 @@ func TestAWatchInAGuestChatNeedsTheOwnersTap(t *testing.T) {
 		return cards[len(cards)-1].Buttons[0][0].Data
 	}
 	allow := ask()
-	rig.expect("the card", "to the owner: 👁 A session in \"telegram · c3\" wants a watch. What it tells comes here.\n\n⚠️ Guests write to that session in \"guest group main › c3\".\n\nTue 10 Mar 2026, 12:20 UTC\ntea")
+	rig.expect("the card", "to the owner: 👁 A session in \"telegram · c3\" wants a watch. What it tells comes here.\n\n⚠️ Guests write to that session in \"guest group main › c3\".\n\nTue 10 Mar 2026, 12:20 UTC\n│ tea")
 	if text, isRefused := call(add); !isRefused || !strings.Contains(text, "asks for this already") {
 		t.Errorf("a second card: %q", text)
 	}
@@ -684,12 +727,12 @@ func TestTheWatchToolRefuses(t *testing.T) {
 		{map[string]any{"do": "add", "at": "20m", "chat": "feature-x"}, `no argument "chat"`},
 		{map[string]any{"do": "add", "at": 20}, `can't read the argument "at"`},
 		{map[string]any{"do": "add", "at": "20m", "repeat": "yes"}, `can't read the argument "repeat"`},
-		{map[string]any{"do": "add"}, "either at or file"},
-		{map[string]any{"do": "add", "at": "20m", "file": "x"}, "either at or file"},
+		{map[string]any{"do": "add"}, "one of at, file and command"},
+		{map[string]any{"do": "add", "at": "20m", "file": "x"}, "one of at, file and command"},
 		{map[string]any{"do": "add", "at": "20m", "repeat": true}, "a time fires once"},
 		{map[string]any{"do": "add", "at": "20m", "tell": "both"}, "can't wake you"},
-		{map[string]any{"do": "add", "command": "make"}, watchNoCommand},
-		{map[string]any{"do": "add", "file": "x", "every": "5m"}, watchNoCommand},
+		{map[string]any{"do": "add", "at": "20m", "command": "x"}, "one of at, file and command"},
+		{map[string]any{"do": "add", "file": "x", "every": "5m"}, "belong to a command"},
 		{map[string]any{"do": "run"}, "do is add, list, stop or read"},
 		{map[string]any{"do": "stop", "id": 7}, errWatchGone.Error()},
 		{map[string]any{"do": "read", "id": 7}, errWatchGone.Error()},
@@ -788,7 +831,9 @@ func TestAFolderThatHangsHoldsNothingUp(t *testing.T) {
 
 func TestTheWatchLoop(t *testing.T) {
 	rig := newWatchRig(t)
-	rig.b.StartWatches()
+	ended := make(chan struct{})
+	go func() { rig.b.runWatches(); close(ended) }()
+	defer func() { rig.b.Shutdown(); <-ended }() // it writes into the test's folder
 	waitUntil(t, "the first round", func() bool {
 		rig.b.watches.mu.Lock()
 		defer rig.b.watches.mu.Unlock()
@@ -801,6 +846,10 @@ func TestTheWatchLoop(t *testing.T) {
 	rig.says("/watch at 23:00 x") // wakes it
 	waitUntil(t, "the event", func() bool {
 		return slices.ContainsFunc(rig.ch.sendRepliesSnapshot(), func(reply c3types.ReplyArgs) bool { return reply.Text == "👁 tea" })
+	})
+	waitUntil(t, "it to be ticked off", func() bool {
+		found, _, _ := rig.b.watches.of(func(watch *watch) bool { return watch.IsUntold })
+		return len(found) == 0
 	})
 	if wait := rig.b.watches.pause(); wait != watchClock {
 		t.Errorf("it waits %v for a time that is hours away, and a sleep in between would go unseen", wait)
@@ -931,6 +980,12 @@ func TestAGuestChatElsewhereCountsToo(t *testing.T) {
 			rig.expect("the card", "wants a watch. What it tells comes there.\n\n⚠️ Guests write to that session in \"guest group ")
 			rig.tap(MakeRouteKey("telegram", guestTestOwner, nil), card.Buttons[0][0].Data, guestTestOwner)
 			rig.expect("made in its own chat", "👁 Watch 2: ")
+			if canRunTasks {
+				answer := toolCallForTest(t, rig.b, stub, "1", "watch", map[string]any{"do": "add", "command": "ls"})
+				if posts := rig.sent(); answer.Error != nil || len(posts) != 1 || !strings.HasPrefix(posts[0], "to the owner: ") || !strings.Contains(posts[0], "⚠️ Guests write to that session in \"guest group ") {
+					t.Errorf("the card of a command: %q, %+v", posts, answer.Error)
+				}
+			}
 		})
 	}
 }
@@ -997,7 +1052,7 @@ func TestAWatchThatWasNeverShownIsShownFirst(t *testing.T) {
 	rig.write(watchFilePath(t), string(kept))
 	rig.restart()
 	rig.after(time.Hour)
-	rig.expect("shown before it is told", "👁 Watch 1: Tue 10 Mar 2026, 12:20 UTC\ntea", "👁 (40 min late: C3 was off) tea")
+	rig.expect("shown before it is told", "👁 Watch 1: Tue 10 Mar 2026, 12:20 UTC\n│ tea", "👁 (40 min late: C3 was off) tea")
 }
 
 // broken has C3's folder be a file for a while, so that nothing can be saved.

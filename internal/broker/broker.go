@@ -462,6 +462,7 @@ func (b *Broker) Shutdown() {
 // hangs on stale request opts timeouts. Addresses code-review-
 // 2026-05-15 MAJOR #5 (daemon.md §1.3 drain order).
 func (b *Broker) ShutdownWithin(grace time.Duration) {
+	b.watches.endTasks()
 	b.Voice.StopWithin(grace)
 	if !b.Workers.StopWithin(grace) {
 		log.Printf("broker: worker pool did not drain within %s — proceeding with shutdown (leaked workers exit with the process; what is in the durable queue stays, and Telegram sends the rest of its messages again; %d of the web chat and boards not stored yet)", grace, b.Workers.unstored())

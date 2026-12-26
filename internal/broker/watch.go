@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -27,6 +28,7 @@ const (
 	watchSlowest   = time.Hour
 	watchUnheard   = 50              // events without a word from the user pause a watch
 	watchChatPace  = 3 * time.Second // between two events of one chat; the rest waits and counts together
+	watchTextLimit = 3800            // of Telegram's characters; it takes 4096
 	watchRetryMost = 5 * time.Minute // between two tries to send a post
 	watchBlind     = time.Hour       // without a look at a file, and the chat hears it
 	mostHanging    = 10              // looks at files that don't answer
@@ -63,7 +65,7 @@ func (w *watches) pause() time.Duration {
 	defer w.mu.Unlock()
 	wait, now := watchClock, w.now()
 	for _, watch := range w.file.Watches {
-		if watch.File != "" {
+		if watch.File != "" || watch.isTask() {
 			if !watch.IsPaused || watch.IsUntold {
 				wait = min(wait, watchFileEvery)
 			}
@@ -83,9 +85,38 @@ func (b *Broker) lookAtWatches(wasAsleep bool) {
 	w := b.watches
 	files, _, err := w.of(func(watch *watch) bool { return watch.File != "" && !watch.IsPaused })
 	states, unseen := w.lookAt(files)
-	owner, isKnown := b.ownerChat()
+	due := b.duePosts(states, unseen, wasAsleep, err)
 
+	var posts sync.WaitGroup
+	for chat, ids := range due {
+		posts.Go(func() {
+			defer recoverGoroutine("watches")
+			defer w.hasPosted(chat)
+			for _, id := range ids {
+				if id == 0 {
+					b.postWatchNotice(chat)
+				} else {
+					b.postWatch(id)
+				}
+			}
+		})
+	}
+	all := make(chan struct{})
+	go func() { posts.Wait(); close(all) }()
+	limit := time.NewTimer(w.postLimit)
+	defer limit.Stop()
+	select {
+	case <-all:
+	case <-limit.C:
+	}
+}
+
+// duePosts writes down what happened and says what to post where.
+func (b *Broker) duePosts(states map[int]fileState, unseen map[int]string, wasAsleep bool, err error) map[RouteKey][]int {
+	w := b.watches
+	owner, isKnown := b.ownerChat()
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	now := w.now()
 	if err != nil && w.logOnce(err) {
 		w.file.Notice = "⚠️ C3's watches don't run: " + err.Error()
@@ -93,7 +124,9 @@ func (b *Broker) lookAtWatches(wasAsleep bool) {
 	wasOff := err == nil && w.started.IsZero() // until this round
 	if wasOff {
 		w.started = now
+		w.afterStart()
 	}
+	b.startTasks(now)
 	w.unseen = unseen
 	due, next := map[RouteKey][]int{}, map[RouteKey]*watch{}
 	if w.file.Notice != "" && isKnown && w.canTry(0, now) && !w.posting[owner] {
@@ -108,7 +141,7 @@ func (b *Broker) lookAtWatches(wasAsleep bool) {
 		state, isSeen := states[watch.ID]
 		switch {
 		case watch.IsPaused:
-		case watch.File == "" && !watch.IsUntold && !now.Before(watch.At):
+		case !watch.At.IsZero() && !watch.IsUntold && !now.Before(watch.At):
 			why := ""
 			if watch.At.Before(w.started) {
 				why = "C3 was off"
@@ -144,30 +177,7 @@ func (b *Broker) lookAtWatches(wasAsleep bool) {
 	for chat := range due {
 		w.posting[chat] = true
 	}
-	w.mu.Unlock()
-
-	var posts sync.WaitGroup
-	for chat, ids := range due {
-		posts.Go(func() {
-			defer recoverGoroutine("watches")
-			defer w.hasPosted(chat)
-			for _, id := range ids {
-				if id == 0 {
-					b.postWatchNotice(chat)
-				} else {
-					b.postWatch(id)
-				}
-			}
-		})
-	}
-	all := make(chan struct{})
-	go func() { posts.Wait(); close(all) }()
-	limit := time.NewTimer(w.postLimit)
-	defer limit.Stop()
-	select {
-	case <-all:
-	case <-limit.C:
-	}
+	return due
 }
 
 func (w *watches) hasPosted(chat RouteKey) {
@@ -246,34 +256,44 @@ func (b *Broker) postWatch(id int) {
 		if found == nil || !w.isDue(found, now) { // stopped meanwhile, or all is said
 			return
 		}
+		var shown func(*watch)
 		watch, text := *found, ""
+		isOver := !watch.IsRepeated && (watch.Event == nil || !watch.Event.IsTrouble)
 		buttons := [][]c3types.Button{watch.button("Stop", watchStop, false)}
 		switch {
 		case watch.IsUnshown:
-			text = "👁 " + watch.text()
 		case watch.isBlindLong(now):
 			text = fmt.Sprintf("👁 C3 hasn't been able to look at this for an hour: %s. It goes on trying.\n%s", cmp.Or(w.unseen[id], "no reason known"), watch.text())
 		default:
 			text = watch.eventText(now, hasFailed)
-			if !watch.IsRepeated {
+			if isOver {
 				buttons = nil
 			} else if watch.IsPaused {
 				buttons = slices.Insert(buttons, 0, watch.button("Go on", watchGo, false))
 			}
 		}
-		err := w.unlocked(func() error { return b.tellWatch(watch.Chat, text, buttons) })
+		err := w.unlocked(func() (err error) {
+			if watch.IsUnshown {
+				shown, err = b.showWatch(watch)
+				return err
+			}
+			return b.tellWatch(watch.Chat, text, buttons)
+		})
 		if found = w.find(id); found == nil {
 			return
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errNoCard) {
 			w.tryLater(id, err)
 			return
 		}
 		delete(w.retries, id)
 		w.isDirty = true
 		switch {
-		case watch.IsUnshown:
+		case err != nil: // no card, and another try would fail as well
 			found.IsUnshown = false
+			found.failed(w.now(), strings.TrimSuffix("needs a tap, as "+found.Task.Why, ", as ")+", but "+err.Error(), "")
+		case watch.IsUnshown:
+			shown(found)
 		case watch.isBlindLong(now):
 			found.IsBlind = !found.BlindSince.IsZero() // C3 may have seen the file during the post
 		default:
@@ -288,7 +308,7 @@ func (b *Broker) postWatch(id int) {
 				event.More -= watch.Event.More + 1
 				found.Event = &event
 			}
-			if !watch.IsRepeated {
+			if isOver {
 				w.drop(id)
 			}
 		}
@@ -332,7 +352,7 @@ func (b *Broker) isOpenChat(chat RouteKey) bool {
 
 // isNotTaken: nothing was sent, and trying again won't help.
 func isNotTaken(err error) bool {
-	return errors.Is(err, errChatClosed) || errors.Is(err, errNoOwner) || errors.Is(err, channel.ErrRefused)
+	return errors.Is(err, errChatClosed) || errors.Is(err, errNoOwner) || errors.Is(err, errNoCard) || errors.Is(err, channel.ErrRefused)
 }
 
 // tellWatch says something of a watch in its chat, or to the owner if the chat doesn't take it: the topic may be gone.
@@ -348,7 +368,7 @@ func (b *Broker) tellWatch(chat RouteKey, text string, buttons [][]c3types.Butto
 		if err != nil {
 			return err
 		}
-		args := c3types.ReplyArgs{Channel: to.Channel, ChatID: to.ChatID, TopicID: topicPointer(to), Text: text, Markup: c3types.MarkupNone, DisableLinkPreview: true}
+		args := c3types.ReplyArgs{Channel: to.Channel, ChatID: to.ChatID, TopicID: topicPointer(to), Text: cutRow(text, watchTextLimit), Markup: c3types.MarkupNone, DisableLinkPreview: true}
 		if ch.Capabilities().InlineKeyboards {
 			args.Buttons = buttons
 		} else if len(buttons) > 0 {
@@ -362,6 +382,14 @@ func (b *Broker) tellWatch(chat RouteKey, text string, buttons [][]c3types.Butto
 		return send(owner, fmt.Sprintf("⚠️ C3 couldn't say this in %s (%v):\n%s", b.routeLabel(chat), err, text))
 	}
 	return err
+}
+
+// showWatch says in the chat that a watch was made, or asks for the owner's tap on its command. shown writes that down.
+func (b *Broker) showWatch(made watch) (shown func(*watch), err error) {
+	if made.isTask() {
+		return b.askForTask(made)
+	}
+	return func(found *watch) { found.IsUnshown = false }, b.tellWatch(made.Chat, "👁 "+made.text(), [][]c3types.Button{made.button("Stop", watchStop, false)})
 }
 
 const watchUnshown = "The watch is made, but C3 couldn't show it in the chat just now. It tries again, so it can stand there twice."
@@ -380,18 +408,20 @@ func (b *Broker) startWatch(wanted watch) (watch, error) {
 		w.mu.Unlock()
 		w.nudge() // it can have fired already
 	}()
-	err = b.tellWatch(made.Chat, "👁 "+made.text(), [][]c3types.Button{made.button("Stop", watchStop, false)})
+	shown, err := b.showWatch(made)
 	_, _, _ = w.change(made.ID, isAnyWatch, func(found *watch) {
-		if found.IsUnshown = err != nil; isNotTaken(err) {
+		if isNotTaken(err) {
 			w.drop(made.ID)
 		} else if err != nil {
 			w.tryLater(made.ID, err)
+		} else {
+			shown(found)
 		}
+		made = *found
 	})
 	if isNotTaken(err) {
 		return watch{}, fmt.Errorf("the watch wasn't made, because it can't be shown in the chat: %w", err)
 	}
-	made.IsUnshown = err != nil
 	return made, nil
 }
 
@@ -584,10 +614,33 @@ func watchWords(text string) string {
 	}, strings.Join(strings.Fields(text), " "))
 }
 
+// printed shows what a command printed, on lines of their own that nothing in it can leave, in as many of Telegram's characters
+// as limit.
+func (event *watchEvent) printed(limit int) (text string) {
+	if event == nil || event.Output == "" {
+		return ""
+	}
+	for _, line := range strings.Split(event.Output, "\n") {
+		line = "\n" + autoValueLinePrefix + visible(line)
+		if limit -= utf16Len(line); limit < 0 {
+			for limit < 0 {
+				_, size := utf8.DecodeLastRuneInString(line)
+				limit += utf16Len(line[len(line)-size:])
+				line = line[:len(line)-size]
+			}
+			return text + line + "…"
+		}
+		text += line
+	}
+	return text
+}
+
 // waitsFor says what a watch waits for.
 func (watch *watch) waitsFor() string {
 	what := permCut(permLine(watch.File)) + " changes"
 	switch {
+	case watch.isTask():
+		return "runs " + permCut(permLine(watch.Task.Text)) + " " + watch.Task.often(watch.IsRepeated)
 	case watch.File == "":
 		return watch.At.Format(watchTimeForm)
 	case !watch.Seen.IsThere:
@@ -599,6 +652,14 @@ func (watch *watch) waitsFor() string {
 	return what
 }
 
+// noteLine has the words of whoever made the watch on a line that can't pass for one of C3's.
+func (watch *watch) noteLine() string {
+	if watch.Note == "" {
+		return ""
+	}
+	return "\n" + autoValueLinePrefix + visible(watch.Note)
+}
+
 // text says which watch this is.
 func (watch *watch) text() string {
 	text := ""
@@ -608,10 +669,7 @@ func (watch *watch) text() string {
 	if watch.Name != "" {
 		text += watch.Name + ": "
 	}
-	if text += watch.waitsFor(); watch.Note != "" {
-		text += "\n" + watch.Note
-	}
-	return text
+	return text + watch.waitsFor() + watch.noteLine()
 }
 
 func (watch *watch) eventText(now time.Time, hasFailed bool) string {
@@ -620,7 +678,7 @@ func (watch *watch) eventText(now time.Time, hasFailed bool) string {
 		name = watch.Name + ": "
 	}
 	late := now.Sub(event.At)
-	if watch.File == "" {
+	if !watch.At.IsZero() {
 		mark := ""
 		if late >= watchLate {
 			if event.Why = cmp.Or(event.Why, event.Held); event.Why == "" && hasFailed {
@@ -631,6 +689,9 @@ func (watch *watch) eventText(now time.Time, hasFailed bool) string {
 		return "👁 " + mark + name + cmp.Or(watch.Note, "it is "+event.At.Format(watchTimeForm))
 	}
 	text := "👁 " + name + permCut(permLine(watch.File)) + " " + event.What
+	if watch.isTask() {
+		text = "👁 " + cmp.Or(name, cutRow(permLine(watch.Task.Text), watchRowLimit)+": ") + event.What
+	}
 	if event.Why != "" {
 		text += " while " + event.Why
 	}
@@ -642,10 +703,14 @@ func (watch *watch) eventText(now time.Time, hasFailed bool) string {
 	if event.More > 0 {
 		text += fmt.Sprintf(" (%d more since the last post)", event.More)
 	}
-	if watch.Note != "" {
-		text += "\n" + watch.Note
+	text += watch.noteLine()
+	if watch.Note != "" && event.Output != "" {
+		text += "\nIt printed:"
 	}
-	if watch.IsPaused {
+	text += event.printed(taskShows)
+	if event.IsTrouble {
+		text += fmt.Sprintf("\n\n⏸ Watch %d is paused.", watch.ID)
+	} else if watch.IsPaused {
 		text += fmt.Sprintf("\n\n⏸ Watch %d is paused: it fired %d times without a word from you here.", watch.ID, watch.Unheard)
 	}
 	return text

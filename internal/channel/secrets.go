@@ -1,6 +1,9 @@
 package channel
 
-import "sync"
+import (
+	"errors"
+	"sync"
+)
 
 var (
 	secretFilesMu sync.Mutex
@@ -16,17 +19,16 @@ func RegisterSecretFiles(list func() ([]string, error)) {
 	secretFiles = append(secretFiles, list)
 }
 
-// SecretFiles returns the paths of every key registered, those on disk now.
+// SecretFiles returns the paths of every key registered, those on disk now. After an error the others are still there.
 func SecretFiles() ([]string, error) {
 	secretFilesMu.Lock()
 	defer secretFilesMu.Unlock()
 	var files []string
+	var failed error
 	for _, list := range secretFiles {
 		some, err := list()
-		if err != nil {
-			return nil, err
-		}
+		failed = errors.Join(failed, err)
 		files = append(files, some...)
 	}
-	return files, nil
+	return files, failed
 }

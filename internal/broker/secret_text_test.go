@@ -75,6 +75,50 @@ func TestC3sKeysDontGoOutAsText(t *testing.T) {
 	}
 }
 
+// The web server's keys have no name in front, and the boards' key no form at all.
+func TestTheWebServersKeysAreRefused(t *testing.T) {
+	home := newSecretHome(t)
+	line, last := strings.Repeat("MadeUp0+/", 8)[:64], strings.Repeat("LastLine1", 5)[:44]
+	board := "\x00\xffmade up, 32 bytes of any kind"
+	for name, content := range map[string]string{
+		"state/c3/web/server.key":            "-----BEGIN PRIVATE KEY-----\n" + line + "\n" + last + "\n-----END PRIVATE KEY-----\n",
+		"state/c3/web/ca.key":                "-----BEGIN PRIVATE KEY-----\r\n" + strings.ReplaceAll(line, "M", "C") + "\r\n-----END PRIVATE KEY-----\r\n",
+		"state/c3/web/boards/capability.key": board,
+	} {
+		if err := os.WriteFile(home.write(name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range map[string]string{"a line": line, "the last line": last, "the other key": strings.ReplaceAll(line, "M", "C"), "the boards' key": board} {
+		if refuseKeys("it is "+text+".") == nil {
+			t.Errorf("%s passes", name)
+		}
+	}
+	// A write that was cut off leaves only the first line, which is no key.
+	if err := os.WriteFile(home.write("state/c3/web/.server.key-1"), []byte("-----BEGIN PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseKeys("-----BEGIN PRIVATE KEY-----\nand so on"); err != nil {
+		t.Errorf("the first line alone: %v", err)
+	}
+	if err := refuseKeys("-----BEGIN PRIVATE KEY----- in server.key, " + line[:30] + " and x"); err != nil {
+		t.Errorf("no key: %v", err)
+	}
+}
+
+func TestTheSpeechKeysInEachForm(t *testing.T) {
+	const tail = "-made-up-for-this-test"
+	withKeys(t, "openrouter_api_key=lower"+tail+"\nexport A_KEY=\"sk#double"+tail+"\"\nB_TOKEN='sk#single"+tail+"'\nC_SECRET=plain"+tail+" # a remark of some length\n")
+	for _, key := range []string{"lower", "sk#double", "sk#single", "plain"} {
+		if refuseKeys("it is "+key+tail) == nil {
+			t.Errorf("%s passes", key)
+		}
+	}
+	if err := refuseKeys("a remark of some length"); err != nil {
+		t.Errorf("a remark: %v", err)
+	}
+}
+
 func TestAnAskDoesNotShowC3sKeys(t *testing.T) {
 	const botToken = "1234567890:AAmadeUpTokenForThisTestOnly0123456"
 	for name, req := range map[string]ipc.AskRegisterReq{

@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bytes"
 	"errors"
 	"log"
 	"os"
@@ -17,12 +18,13 @@ var errKeyInText = errors.New("nothing was sent: it holds one of C3's own keys, 
 
 var (
 	tokenInJSON = regexp.MustCompile(`(?i)"(?:bot_)?token"\s*:\s*"([^"\s]{16,})"`)
-	keyInEnv    = regexp.MustCompile(`(?m)^\s*(?:export\s+)?\w*(?:KEY|TOKEN|SECRET)\s*=\s*["']?([^\s"'#]{16,})`)
+	keyInPEM    = regexp.MustCompile(`(?m)^([A-Za-z0-9+/=]{40,})\r?$`)
+	keyInEnv    = regexp.MustCompile(`(?im)^\s*(?:export\s+)?\w*(?:KEY|TOKEN|SECRET)\s*=\s*(?:"([^"\n]{16,})"|'([^'\n]{16,})'|["']?([^\s"'#]{16,}))`)
 )
 
-// refuseKeys refuses a call that holds one of C3's keys as it is written in C3's files: the bot token, the key to T3
-// or a speech key. It stops an agent that was talked into quoting one, not one that hides it: written another way or
-// cut in two, a key still passes.
+// refuseKeys refuses a call that holds one of C3's keys as it is written in C3's files: the bot token, the key to T3,
+// a speech key, the boards' key or a line of one of the web server's. It stops an agent that was talked into quoting one, not
+// one that hides it: written another way or cut in two, a key still passes.
 func refuseKeys(args ...any) error {
 	for _, key := range c3Keys() {
 		if holds(args, key) {
@@ -63,7 +65,7 @@ func c3Keys() (keys []string) {
 			return
 		}
 		for _, match := range shape.FindAllSubmatch(data, -1) {
-			key := string(match[1])
+			key := string(bytes.Join(match[1:], nil)) // one of them
 			if id, secret, isBots := strings.Cut(key, ":"); isBots && strings.Trim(id, "0123456789") == "" && len(secret) >= 16 {
 				key = secret // the bot's id before it is public
 			}
@@ -78,10 +80,16 @@ func c3Keys() (keys []string) {
 	}
 	files, err := channel.SecretFiles()
 	if err != nil {
-		log.Printf("secrets: the speech keys can't be told apart: %v", err)
+		log.Printf("secrets: some of C3's keys can't be found: %v", err)
 	}
 	for _, path := range files {
 		read(path, keyInEnv)
+		if strings.Contains(filepath.Base(path), ".key") {
+			read(path, keyInPEM)
+			if data, err := os.ReadFile(path); err == nil && len(data) >= 16 && !bytes.HasPrefix(data, []byte("-----BEGIN")) {
+				keys = append(keys, string(data)) // the boards' key has no form
+			}
+		}
 	}
 	return keys
 }

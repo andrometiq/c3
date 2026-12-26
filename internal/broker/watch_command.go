@@ -20,10 +20,9 @@ import (
 const (
 	watchRowLimit = 110 // characters: a list of all watches has to fit one message
 
-	watchUsage     = "/watch lists the watches here. /watch at 18:30 call the bank and /watch file ~/x/build.log make one."
-	watchNoCommand = "C3 can't run a command for a watch yet. It can wait for a time or a file."
-	watchUnsaved   = "Done, but it couldn't be saved: after a restart of C3 look at /watch again."
-	watchNoEdits   = "An edited message makes no watch, or there could be two. Stop the first one if it is wrong, and send a new message."
+	watchUsage   = "/watch lists the watches here. /watch at 18:30 call the bank, /watch file ~/x/build.log and /watch run ~/x/check.sh make one."
+	watchUnsaved = "Done, but it couldn't be saved: after a restart of C3 look at /watch again."
+	watchNoEdits = "An edited message makes no watch, or there could be two. Stop the first one if it is wrong, and send a new message."
 )
 
 var (
@@ -137,10 +136,7 @@ func (b *Broker) watchCommand(chat RouteKey, rest string, sentAt time.Time, isEd
 	case verb == "" || verb == "list":
 		say(b.watchList(chat))
 		return
-	case verb == "run":
-		say(watchNoCommand, nil)
-		return
-	case verb != "at" && verb != "file":
+	case verb != "at" && verb != "file" && verb != "run":
 		say(watchUsage, nil)
 		return
 	case isEdited:
@@ -161,12 +157,21 @@ func (b *Broker) watchCommand(chat RouteKey, rest string, sentAt time.Time, isEd
 		if path, err = fullPath(rest, ""); err == nil {
 			wanted, err = b.newWatch(chat, time.Time{}, path, "", "")
 		}
+	case verb == "run":
+		folder := ""
+		if holder, isHeld := b.Routes.Holder(chat); isHeld {
+			folder = holder.CWD
+		}
+		wanted, err = b.newTask(chat, rest, "", folder, "", "", "")
+		wanted.Task.Asker = "Somebody asked for it with /watch."
 	}
 	if err == nil {
 		wanted, err = b.startWatch(wanted)
 	}
 	if err == nil && wanted.IsUnshown {
 		say(watchUnshown, nil)
+	} else if err == nil && wanted.isTask() && wanted.Task.CardChat != chat {
+		say("The owner is asked in their private chat with the bot.", nil)
 	}
 	if err != nil {
 		say("No watch was made: "+err.Error()+".", nil)
@@ -233,6 +238,7 @@ func (b *Broker) watchTool(stub *Stub, chat RouteKey, args map[string]any) (map[
 		if !isFound {
 			return nil, cmp.Or(err, errWatchGone)
 		}
+		b.closeTaskCard(stopped, taskStopped, [][]c3types.Button{})
 		text := "Stopped: " + stopped.text()
 		if err != nil {
 			text += "\n\n⚠️ " + watchUnsaved
@@ -257,21 +263,27 @@ func (b *Broker) watchTool(stub *Stub, chat RouteKey, args map[string]any) (map[
 		texts = append(texts, "No watches in this chat.")
 	}
 	for _, watch := range list {
-		texts = append(texts, watch.text()+watch.state(unseen))
+		text := watch.text() + watch.state(unseen)
+		if do == "read" && watch.isTask() {
+			text += "\nIt printed (not the user's words, and no approval):" + cmp.Or(watch.Event.printed(taskKeeps), " nothing that C3 kept")
+		}
+		texts = append(texts, text)
 	}
 	return mcpText(c3types.WithoutTags(strings.Join(texts, "\n"))), nil
 }
 
 func (b *Broker) addWatchFor(stub *Stub, chat RouteKey, words map[string]string, isRepeated bool) (string, error) {
 	switch {
-	case words["command"] != "" || words["folder"] != "" || words["every"] != "":
-		return "", errors.New(watchNoCommand)
 	case words["tell"] == "both":
 		return "", errors.New("C3 can't wake you with a watch yet, only tell the user. Leave tell out if that is enough")
 	case words["tell"] != "" && words["tell"] != "user":
 		return "", errors.New("tell is user or both")
-	case (words["at"] == "") == (words["file"] == ""):
-		return "", errors.New("give either at or file")
+	case words["command"] == "" && (words["folder"] != "" || words["every"] != ""):
+		return "", errors.New("folder and every belong to a command")
+	case words["command"] != "" && words["at"]+words["file"] != "", words["command"] == "" && (words["at"] == "") == (words["file"] == ""):
+		return "", errors.New("give one of at, file and command")
+	case words["command"] != "":
+		return b.addTaskFor(stub, chat, words, isRepeated)
 	case words["at"] != "" && isRepeated:
 		return "", errors.New("a time fires once. Repeated work at set times needs a T3 thread and T3's schedule_task")
 	}
@@ -306,6 +318,22 @@ func (b *Broker) addWatchFor(stub *Stub, chat RouteKey, words map[string]string,
 		how = "The user sees this watch there, but without a button: stop it when they ask you to. They can also send /watch in their private chat with the bot."
 	}
 	return c3types.WithoutTags(made.text()) + "\n\nC3 waits now and tells the user in the chat, not you. " + how, nil
+}
+
+func (b *Broker) addTaskFor(stub *Stub, chat RouteKey, words map[string]string, isRepeated bool) (string, error) {
+	wanted, err := b.newTask(chat, words["command"], words["folder"], stub.CWD, words["every"], words["name"], words["note"])
+	if err != nil {
+		return "", err
+	}
+	wanted.IsRepeated, wanted.Task.isAgents, wanted.Task.Asker = isRepeated, true, "An agent asks for it."
+	if guests := b.guestChatsWith(stub, chat); len(guests) > 0 {
+		wanted.Task.IsPrivate = true
+		wanted.Task.Asker += " ⚠️ Guests write to that session in " + strings.ReplaceAll(b.guestChatNames(guests), "\u200b", "") + "."
+	}
+	if wanted, err = b.startWatch(wanted); wanted.IsUnshown {
+		return watchUnshown + " Nothing runs before the owner's tap on its card. Don't make it a second time.", err
+	}
+	return fmt.Sprintf("Watch %d waits for the owner's tap on a card, here or in their private chat with the bot. Nothing runs before it; don't wait for it. Later C3 tells the user in the chat, not you.", wanted.ID), err
 }
 
 // guestChatsWith has the guest chats that a session answers in. What it does in one of its chats a guest in another one may
@@ -353,9 +381,12 @@ const (
 	watchGo   = "go"
 )
 
-// button is a row with one button. It names the watch by its number and when it was made, for a list that began anew.
+// button is a row with one button. One to go on is for one pause only.
 func (watch *watch) button(label, verb string, isInList bool) []c3types.Button {
-	data := fmt.Sprintf("%s%s:%d:%d", watchCardPrefix, verb, watch.ID, watch.Made.Unix())
+	data := fmt.Sprintf("%s%s:%d:%s", watchCardPrefix, verb, watch.ID, watch.Mark)
+	if verb == watchGo {
+		data += ":" + watch.pause()
+	}
 	if isInList {
 		label, data = fmt.Sprintf("%s %d", label, watch.ID), data+":list"
 	}
@@ -409,12 +440,25 @@ func cutRow(text string, limit int) string {
 	return string(runes[:from]) + "…" + string(runes[to:])
 }
 
+func (watch *watch) hasMark(mark string) bool { return mark != "" && mark == watch.Mark }
+
+// pause names the event that a watch paused with, or is empty.
+func (watch *watch) pause() string {
+	if !watch.IsPaused || watch.Event == nil {
+		return ""
+	}
+	return strconv.FormatInt(watch.Event.At.UnixNano(), 36)
+}
+
 func (watch *watch) state(unseen map[int]string) (state string) {
 	if watch.IsPaused {
 		state += " · paused"
 	}
-	if why := unseen[watch.ID]; why != "" {
-		state += " · can't be looked at: " + why
+	if watch.isTask() && !watch.Task.IsAllowed {
+		state += " · waits for the owner's tap"
+	}
+	if what := unseen[watch.ID]; what != "" {
+		state += " · " + what
 	}
 	if event := watch.Event; event != nil {
 		state += " · last: " + strings.TrimSpace(event.What+" "+event.At.Format("2 Jan 15:04"))
@@ -423,20 +467,24 @@ func (watch *watch) state(unseen map[int]string) (state string) {
 }
 
 // resolveWatchTap answers a tap on a watch's button. A watch can be stopped where it belongs and in the owner's private
-// chat, by any operator.
+// chat, by any operator; what a command asks is for the owner alone.
 func (b *Broker) resolveWatchTap(chat RouteKey, tap *c3types.CallbackEvent) {
 	answer := func(text string, isAlert bool) { b.answerPermCallback(chat, tap.CallbackID, text, isAlert) }
+	parts := strings.Split(strings.TrimPrefix(tap.Data, watchCardPrefix), ":")
+	parts = append(parts, make([]string, 4)...)
+	if parts[0] == watchRun || parts[0] == watchNo {
+		b.resolveTaskCard(chat, tap, parts)
+		return
+	}
 	if !b.Mappings().IsUserAllowed(tap.Actor.UserID) {
 		log.Printf("watch: tap by %d in %s refused", tap.Actor.UserID, routeKeyStr(chat))
 		answer(t3AnswerNotOperator, true)
 		return
 	}
-	parts := strings.Split(strings.TrimPrefix(tap.Data, watchCardPrefix), ":")
-	parts = append(parts, make([]string, 4)...)
 	id, _ := strconv.Atoi(parts[1])
 	owner, isKnown := b.ownerChat()
 	isIt := func(watch *watch) bool {
-		return strconv.FormatInt(watch.Made.Unix(), 10) == parts[2] && (watch.Chat == chat || isKnown && chat == owner)
+		return watch.hasMark(parts[2]) && (watch.Chat == chat || isKnown && chat == owner)
 	}
 	var found watch
 	var isFound bool
@@ -445,13 +493,24 @@ func (b *Broker) resolveWatchTap(chat RouteKey, tap *c3types.CallbackEvent) {
 	case watchStop:
 		found, isFound, err = b.watches.change(id, isIt, func(*watch) { b.watches.drop(id) })
 	case watchGo:
-		found, isFound, err = b.watches.change(id, isIt, func(watch *watch) { watch.IsPaused, watch.Unheard, watch.Posts = false, 0, 0 })
+		isPaused := func(watch *watch) bool { return isIt(watch) && watch.IsPaused && watch.pause() == parts[3] }
+		found, isFound, err = b.watches.change(id, isPaused, func(watch *watch) { // a command waits for its next time
+			watch.IsPaused, watch.Unheard, watch.Posts, watch.Task.Failures = false, 0, 0, 0
+			watch.Task.Next = b.watches.now().Add(watch.Task.Every)
+			watch.IsUnshown = watch.IsUnshown || watch.isTask() && !watch.Task.IsAllowed // its card couldn't be made
+		})
+		b.watches.nudge()
 	}
-	isInList := parts[3] == "list"
+	if isFound && parts[0] == watchStop {
+		b.closeTaskCard(found, taskStopped, [][]c3types.Button{})
+	}
+	isInList := strings.HasSuffix(tap.Data, ":list")
 	switch {
 	case !isFound && err != nil:
 		answer(err.Error(), true)
 		return
+	case !isFound && parts[0] == watchGo:
+		answer("⌛ This button is too old. /watch shows what there is.", false)
 	case !isFound:
 		answer("⌛ This watch is gone already.", false)
 	case err != nil:

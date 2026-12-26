@@ -1,6 +1,9 @@
 package broker
 
 import (
+	"cmp"
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -17,14 +21,15 @@ import (
 )
 
 const (
-	watchVersion     = 1 // of watches.json; a C3 that knows less must not write the file
+	watchVersion     = 2 // of watches.json; a C3 that knows less must not write the file
 	mostWatches      = 30
 	mostWatchesAChat = 10
 )
 
-// A watch waits without an agent: for a time, or for a file that changes. It belongs to one chat.
+// A watch waits without an agent: for a time, for a file that changes, or for a command. It belongs to one chat.
 type watch struct {
 	ID         int         `json:"id"`
+	Mark       string      `json:"mark"` // random, in its buttons, for a list that began anew
 	Made       time.Time   `json:"made"`
 	Chat       RouteKey    `json:"chat"`
 	Name       string      `json:"name,omitempty"`
@@ -32,6 +37,7 @@ type watch struct {
 	At         time.Time   `json:"at,omitzero"`
 	File       string      `json:"file,omitempty"`
 	Seen       fileState   `json:"seen,omitzero"` // the file when C3 last looked
+	Task       watchTask   `json:"command,omitzero"`
 	IsRepeated bool        `json:"repeat,omitempty"`
 	Event      *watchEvent `json:"event,omitempty"` // the last one
 	IsUntold   bool        `json:"untold,omitempty"`
@@ -50,6 +56,9 @@ type watchEvent struct {
 	More int       `json:"more,omitempty"` // events since the last post, besides this one
 	Why  string    `json:"why,omitempty"`  // why C3 saw it late
 	Held string    `json:"held,omitempty"` // why C3 says it late
+
+	Output    string `json:"output,omitempty"`  // what the command printed
+	IsTrouble bool   `json:"trouble,omitempty"` // the command failed, and the watch pauses
 }
 
 // fileState has the time as a number, so that == compares it.
@@ -91,6 +100,13 @@ type watches struct {
 	posting  map[RouteKey]bool    // chats that a post is on its way to: the next one waits for it
 
 	lastEvent map[RouteKey]time.Time // that a chat heard of
+
+	taskDay  time.Duration // the longest run of a command
+	isEnding bool          // C3 stops
+	runs     sync.WaitGroup
+	running  map[int]context.CancelCauseFunc // the commands that run, by watch
+	asked    map[RouteKey][]time.Time        // when the agents of a chat asked for a command
+	refused  map[RouteKey]time.Time          // when the owner last said No to one
 }
 
 func newWatches() *watches {
@@ -99,6 +115,7 @@ func newWatches() *watches {
 		now:  func() time.Time { return time.Now().Round(0) },
 		stat: statFile, wake: make(chan struct{}, 1), lookLimit: 2 * time.Second, postLimit: 2 * time.Second,
 		looks: map[string]*fileLook{}, unseen: map[int]string{}, retries: map[int]uploadRetry{}, showing: map[int]bool{}, posting: map[RouteKey]bool{}, lastEvent: map[RouteKey]time.Time{},
+		taskDay: taskDay, running: map[int]context.CancelCauseFunc{}, asked: map[RouteKey][]time.Time{}, refused: map[RouteKey]time.Time{},
 	}
 }
 
@@ -127,7 +144,7 @@ func (w *watches) load() error {
 			return errors.New("a newer C3 made the list of watches, and this one can't read it. Update C3")
 		}
 		file.Version = 0
-		if err = json.Unmarshal(data, &file); err != nil || file.Version < 1 || slices.Contains(file.Watches, nil) {
+		if err = json.Unmarshal(data, &file); err != nil || file.Version < 1 || !file.isSound() {
 			aside := w.path + ".damaged-" + w.now().Format("20060102-150405")
 			if err := os.Rename(w.path, aside); err != nil {
 				return fmt.Errorf("C3's list of watches is damaged and can't be put aside: %w", err)
@@ -141,10 +158,28 @@ func (w *watches) load() error {
 	for _, watch := range file.Watches {
 		file.Next = max(file.Next, watch.ID+1)
 		watch.IsUntold = watch.IsUntold && watch.Event != nil
+		watch.Mark = cmp.Or(watch.Mark, strconv.FormatInt(watch.Made.Unix(), 10)) // as the buttons of the first version have it
 	}
-	file.Next = max(file.Next, 1)
+	file.Version, file.Next = watchVersion, max(file.Next, 1)
 	w.file, w.isLoaded = file, true
 	return nil
+}
+
+// isSound: the numbers are as C3 writes them. Others could stop its loop or run what nobody allowed.
+func (file *watchFile) isSound() bool {
+	seen := map[int]bool{}
+	for _, watch := range file.Watches {
+		if watch == nil || watch.ID < 1 || seen[watch.ID] || watch.Posts < 0 || watch.Unheard < 0 || watch.Event != nil && watch.Event.More < 0 {
+			return false
+		}
+		seen[watch.ID] = true
+		task := &watch.Task
+		if watch.isTask() && (len(task.Words) == 0 || !filepath.IsAbs(task.Words[0]) || !filepath.IsAbs(task.Folder) || task.Every < taskEvery || task.Every > taskDay || task.Failures < 0) ||
+			!watch.isTask() && (task.IsAllowed || watch.At.IsZero() && watch.File == "") {
+			return false
+		}
+	}
+	return file.Next >= 0
 }
 
 // save writes the file if something changed, under mu. After an error the next look tries again.
@@ -194,19 +229,35 @@ func (w *watches) add(wanted watch) (watch, error) {
 	if err := w.load(); err != nil {
 		return watch{}, err
 	}
-	inChat := 0
+	inChat, waiting, now := 0, 0, w.now()
 	for _, other := range w.file.Watches {
 		if other.Chat == wanted.Chat {
 			inChat++
 		}
+		if other.isTask() && !other.Task.IsAllowed && (other.IsUnshown || other.Task.CardID != 0) {
+			waiting++
+		}
 	}
+	asked := slices.DeleteFunc(slices.Clone(w.asked[wanted.Chat]), func(at time.Time) bool { return at.After(now) || now.Sub(at) >= time.Hour })
 	switch {
 	case inChat >= mostWatchesAChat:
 		return watch{}, fmt.Errorf("this chat has %d watches, the most it can have. Stop one first", inChat)
 	case len(w.file.Watches) >= mostWatches:
 		return watch{}, fmt.Errorf("C3 has %d watches, the most it can have. Stop one first", len(w.file.Watches))
 	}
-	wanted.ID, wanted.Made, wanted.IsUnshown = w.file.Next, w.now(), true
+	if wanted.isTask() {
+		switch {
+		case waiting >= mostCards:
+			return watch{}, fmt.Errorf("%d commands wait for the owner's tap already, the most there can be", waiting)
+		case wanted.Task.isAgents && now.Sub(w.refused[wanted.Chat]).Abs() < PairTTL:
+			return watch{}, errors.New("the owner said No to a command in this chat less than 10 minutes ago")
+		case wanted.Task.isAgents && len(asked) >= mostAsked:
+			return watch{}, fmt.Errorf("this chat's agents had %d cards for commands within an hour, the most there can be", len(asked))
+		case wanted.Task.isAgents:
+			w.asked[wanted.Chat] = append(asked, now)
+		}
+	}
+	wanted.ID, wanted.Mark, wanted.Made, wanted.IsUnshown = w.file.Next, rand.Text()[:10], now, true
 	kept := wanted
 	w.file.Next++
 	w.file.Watches = append(w.file.Watches, &kept)
@@ -228,8 +279,11 @@ func (w *watches) nudge() {
 	}
 }
 
-// drop forgets a watch, under mu. The caller saves.
+// drop forgets a watch and ends its command, under mu. The caller saves.
 func (w *watches) drop(id int) {
+	if stop := w.running[id]; stop != nil {
+		stop(errTaskOver)
+	}
 	w.file.Watches = slices.DeleteFunc(w.file.Watches, func(watch *watch) bool { return watch.ID == id })
 	delete(w.retries, id)
 	delete(w.unseen, id)
@@ -253,7 +307,7 @@ func (w *watches) change(id int, isWanted func(*watch) bool, do func(*watch)) (b
 	return before, true, w.save()
 }
 
-// of returns a copy of each watch that isWanted, and why C3 can't look at the file of some.
+// of returns a copy of each watch that isWanted, and why C3 can't look at the file of some, or what their command does.
 func (w *watches) of(isWanted func(*watch) bool) (list []watch, unseen map[int]string, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -265,7 +319,11 @@ func (w *watches) of(isWanted func(*watch) bool) (list []watch, unseen map[int]s
 		if isWanted(watch) {
 			list = append(list, *watch)
 			if why := w.unseen[watch.ID]; why != "" {
-				unseen[watch.ID] = why
+				unseen[watch.ID] = "can't be looked at: " + why
+			} else if w.running[watch.ID] != nil {
+				unseen[watch.ID] = "runs now"
+			} else if len(w.running) >= mostTasks && w.canRun(watch, w.now()) {
+				unseen[watch.ID] = fmt.Sprintf("waits until one of %d others has run", mostTasks)
 			}
 		}
 	}
