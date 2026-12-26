@@ -11,8 +11,8 @@ there and approves it.
 Only the session that made a board, or that the owner gave it to, can hold it, and it stays with
 that session after a resume.
 
-Boards need C3's own tools (`attach`, `reply`). A CLI reached only through a host that turns
-C3's tools off can't hold a board yet. Background for people: `docs/BOARD.md` in the C3 repo.
+Boards need C3's own tools (`attach`, `reply`). A thread in T3 Code can hold boards beside its
+Telegram topic, if its agent has C3's tools there. Background for people: `docs/BOARD.md` in the C3 repo.
 
 **Why a board at all.** It exists so the owner grasps the work and decides without facing a wall
 of text or losing track when many points are open at once. It succeeds only if they understand and

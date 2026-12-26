@@ -431,27 +431,35 @@ type fakeBroker struct {
 	files     map[string]string
 	slowFile  chan struct{} // a file comes once this is closed
 	tap       string
-	taps      []string      // one per question, before tap
-	beforeTap func()        // what happens while a question is open
-	onAccess  func()        // and once, while the thread asks for the word on full access
-	moved     *ipc.RouteRef // the topic that the thread has now, if not alpha
-	isGuests  bool          // guests read the topic
-	access    string        // its word on full access there, if not "ask"; or "error"
-	owners    []string      // what the owner got instead
-	notice    string        // what it says of a chat as it is attached
-	cards     []string      // the ids of the cards, in order
-	isPicky   bool          // it can't show a question, or send news
-	news      []string      // of threads without a chat
-	noAcks    bool          // the adapter ends before the broker hears that T3 has a message
-	canType   bool
-	typed     int
-	isFull    bool // it can write nothing, so no take works
-	takes     int
-	isOld     bool // it doesn't say which messages it gives
+	taps      []string // one per question, before tap
+	beforeTap func()   // what happens while a question is open
+	onAccess  func()   // and once, while the thread asks for the word on full access
+	onFetch   func()   // and once, while it looks into the queue
+	fetches   int
+
+	typedElsewhere int           // than in the topic
+	moved          *ipc.RouteRef // the topic that the thread has now, if not alpha
+	isGuests       bool          // guests read the topic
+	access         string        // its word on full access there, if not "ask"; or "error"
+	owners         []string      // what the owner got instead
+	notice         string        // what it says of a chat as it is attached
+	cards          []string      // the ids of the cards, in order
+	isPicky        bool          // it can't show a question, or send news
+	news           []string      // of threads without a chat
+	noAcks         bool          // the adapter ends before the broker hears that T3 has a message
+	canType        bool
+	typed          int
+	isFull         bool // it can write nothing, so no take works
+	takes          int
+	isOld          bool // it doesn't say which messages it gives
+	accepts        []string
+	more           []ipc.RouteRef // the other chats that the thread has; what is sent there begins with the route
+	deaf           string         // the route of one that can't be reached
 
 	inTerminals []ipc.T3Session // what terminals have open, as a thread claims its topic
 	onClaim     func()          // as a thread claims its topic
 	onLost      func()          // before a thread hears that its topic is no longer its own
+	releasedAt  time.Time
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -475,7 +483,7 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	b := &fakeBroker{answers: make(chan ipc.T3Answer, 1), covered: map[string][]int64{}, files: map[string]string{}}
+	b := &fakeBroker{answers: make(chan ipc.T3Answer, 1), covered: map[string][]int64{}, files: map[string]string{}, accepts: []string{threadCapability, ipc.CapabilityRoutes}}
 	go func() {
 		for {
 			connection, err := listener.Accept()
@@ -520,8 +528,17 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 	switch op {
 	case ipc.OpHello:
 		_ = json.Unmarshal(raw, &b.hello)
-		_ = conn.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck, AcceptedCapabilities: []string{threadCapability}, Capabilities: &c3types.Capabilities{Channel: "telegram", Typing: b.canType}})
+		_ = conn.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck, AcceptedCapabilities: b.accepts, Capabilities: &c3types.Capabilities{Channel: "telegram", Typing: b.canType}})
 	case ipc.OpRecoverSession:
+		if b.refuses && b.onLost != nil { // as the broker does it: other things are read meanwhile
+			settled := b.onLost
+			b.onLost = nil
+			if len(b.more) > 0 {
+				_ = conn.WriteJSON(ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, Routes: b.more})
+			}
+			go func() { settled(); b.set(func() { b.handle(conn, raw) }) }()
+			break
+		}
 		answer := ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, InTerminals: b.inTerminals}
 		b.isKept = b.isKept || b.attach.Op != ""
 		if b.onClaim != nil {
@@ -530,27 +547,50 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		if !b.refuses {
 			answer.Recovered, answer.Routes, answer.Output = true, []ipc.RouteRef{route}, &route
 		}
+		answer.Routes = append(answer.Routes, b.more...)
+		answer.ChannelCaps = map[string]*c3types.Capabilities{"board": {Channel: "board"}}
 		if b.isSlow {
 			settle()
-		}
-		if b.refuses && b.onLost != nil {
-			b.onLost()
 		}
 		_ = conn.WriteJSON(answer)
 	case ipc.OpRelease:
 		var release ipc.ReleaseReq
 		_ = json.Unmarshal(raw, &release)
 		answer := ipc.ReleaseResp{Op: ipc.OpReleaseResult, OK: true}
-		if release.Target != "" && release.Target != routeID(route) {
+		isOther := func(route ipc.RouteRef) bool { return routeID(route) == release.Target }
+		if slices.ContainsFunc(b.more, isOther) {
+			b.more = slices.DeleteFunc(slices.Clone(b.more), isOther)
+			if answer.Routes = slices.Clone(b.more); !b.isFree {
+				answer.Routes, answer.Output = append(answer.Routes, route), &route
+			}
+			_ = conn.WriteJSON(answer)
+			break
+		}
+		if answer.Routes = b.more; release.Target != "" && release.Target != routeID(route) {
 			answer = ipc.ReleaseResp{Op: ipc.OpReleaseResult, Err: "not held by this session"}
 		}
-		if b.isFree = b.isFree || answer.OK; release.Target != "" {
-			_ = conn.WriteJSON(answer)
+		if b.isSlow {
+			settle()
 		}
+		if answer.OK {
+			b.isFree, b.refuses, b.releasedAt = b.isFree || !b.refuses, true, time.Now()
+		}
+		if release.Target == "" { // that has no answer
+			b.more = nil
+			break
+		}
+		_ = conn.WriteJSON(answer)
 	case ipc.OpFetchQueue:
 		var ask ipc.FetchQueueReq
 		_ = json.Unmarshal(raw, &ask)
-		found := slices.Clone(b.queue[:min(ask.Limit, len(b.queue))])
+		if b.fetches++; b.onFetch != nil {
+			b.onFetch()
+			b.onFetch = nil
+		}
+		found := slices.DeleteFunc(slices.Clone(b.queue), func(in c3types.Inbound) bool {
+			return ask.Channel != "" && ask.Channel != ipc.RouteID(in.Channel, in.ChatID, in.TopicID)
+		})
+		found = found[:min(ask.Limit, len(found))]
 		if ask.Ack {
 			b.queue = b.queue[len(found):]
 		}
@@ -593,6 +633,15 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, Err: "someone has it"})
 			break
 		}
+		b.refuses = false
+		if name, isBoard := strings.CutPrefix(b.attach.Expr, "+"); isBoard {
+			more := board(12)
+			more.Name = name
+			b.more = append(b.more, more)
+			_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: more.Channel, ChatID: more.ChatID, Name: name, Routes: append([]ipc.RouteRef{route}, b.more...), Output: &route,
+				Notice: "the board's link and rules", Capabilities: &c3types.Capabilities{Channel: "board"}})
+			break
+		}
 		_ = conn.WriteJSON(ipc.AttachedMsg{Op: ipc.OpAttached, OK: true, Channel: route.Channel, ChatID: route.ChatID, TopicID: route.TopicID, Name: route.Name, Routes: []ipc.RouteRef{route}, Output: &route, Notice: b.notice})
 	case ipc.OpAskRegister:
 		var ask ipc.AskRegisterReq
@@ -602,7 +651,7 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			break
 		}
 		if ask.NotForGuests && b.isGuests {
-			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, Err: "nothing was sent: guests read this chat", IsGuestChat: true})
+			_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: ask.AskID, Err: "nothing was sent: guests read this chat", IsGuestChat: true, OnlyRoute: ask.OnlyRoute})
 			break
 		}
 		b.sent = append(b.sent, ask.Question+" "+fmt.Sprint(ask.Options))
@@ -636,7 +685,15 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 	var call ipc.ToolCallReq
 	_ = json.Unmarshal(raw, &call)
-	text := "sent (id: 1)"
+	text, place := "sent (id: 1)", ""
+	if only := call.Args["only_route"]; only != nil && call.Args["channel"] != only { // else it would go to the output, which can be another chat
+		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "channel is missing"}})
+		return
+	}
+	if to, _ := call.Args["only_route"].(string); slices.ContainsFunc(b.more, func(route ipc.RouteRef) bool { return routeID(route) == to }) {
+		place = to + ": "
+	}
+	isGuests := b.isGuests && place == ""
 	if do := b.onAccess; do != nil && call.Name == ipc.ToolFullAccess {
 		b.onAccess = nil
 		do()
@@ -650,10 +707,13 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 		return
 	case call.Name == "download_attachment":
 		text = b.files[call.Args["file_id"].(string)]
-	case call.Args["only_route"] != nil && call.Args["only_route"] != routeID(b.route()):
+	case b.deaf != "" && call.Args["only_route"] == b.deaf:
+		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "worker queue full"}})
+		return
+	case place == "" && call.Args["only_route"] != nil && call.Args["only_route"] != routeID(b.route()):
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "nothing was sent: this session has another chat now"}})
 		return
-	case b.isGuests && call.Args["not_for_guests"] == true:
+	case isGuests && call.Args["not_for_guests"] == true:
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "nothing was sent: guests read this chat"}})
 		return
 	case b.fail != "":
@@ -663,19 +723,23 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 		}
 		return
 	case call.Name == "send_typing":
-		b.typed++
+		if place == "" {
+			b.typed++
+		} else {
+			b.typedElsewhere++
+		}
 	case call.Name == ipc.ToolFullAccess:
 		text = cmp.Or(b.access, ipc.FullAccessAsk)
-		if b.isGuests {
+		if isGuests {
 			text = ipc.FullAccessNever
 		}
 	default:
 		line := call.Args["text"].(string)
 		instead, isShared := call.Args["for_guests"].(string)
-		if b.isGuests && call.Name == "notice" {
+		if isGuests && call.Name == "notice" {
 			b.owners = append(b.owners, line)
 			break
-		} else if b.isGuests && isShared {
+		} else if isGuests && isShared {
 			if line = instead; line == "" {
 				break
 			}
@@ -683,7 +747,10 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 		if media := call.Args["media"]; media != nil {
 			line += fmt.Sprint(" ", media)
 		}
-		b.sent = append(b.sent, line)
+		if on := call.Args["reply_to"]; on != nil {
+			line += fmt.Sprintf(" (to %v)", on)
+		}
+		b.sent = append(b.sent, place+line)
 	}
 	if text == "error" {
 		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: "unknown tool"}})
@@ -711,9 +778,10 @@ func (b *fakeBroker) push(messages ...c3types.Inbound) {
 		token := fmt.Sprint("token:", len(b.covered))
 		for _, in := range messages {
 			b.queue = append(b.queue, in)
+			merged.FromPage = merged.FromPage || in.FromPage
 			b.covered[token] = append(b.covered[token], in.MessageID)
 			if len(messages) > 1 {
-				merged.Merged = append(merged.Merged, c3types.MergedSource{MessageID: in.MessageID, Sender: in.Sender, Text: in.Text})
+				merged.Merged = append(merged.Merged, c3types.MergedSource{MessageID: in.MessageID, Sender: in.Sender, Text: in.Text, FromPage: in.FromPage})
 			}
 		}
 		_ = b.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: merged, Covered: len(messages), DeliveryToken: token})
@@ -751,6 +819,15 @@ type adapter struct {
 	stop func()
 }
 
+func (m *member) topic() string {
+	m.session.RouteMu.Lock()
+	defer m.session.RouteMu.Unlock()
+	if m.session.OutputRoute == nil {
+		return ""
+	}
+	return m.session.OutputRoute.Name
+}
+
 // startAdapter starts one and waits until it has handed over what waited.
 func startAdapter(t *testing.T, server server, folder string) *adapter {
 	t.Helper()
@@ -767,7 +844,7 @@ func newAdapter(t *testing.T, server server, folder string) *adapter {
 		t.Fatal(err)
 	}
 	if store.threads[threadID] == nil {
-		store.thread(threadID).IsLoose = false // it had a topic before
+		store.thread(threadID).Chats = []*chatState{newChatState(routeID(alpha()))} // it had a topic before
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := newRunner(ctx, server, store)
@@ -910,7 +987,7 @@ func TestARestartBetweenT3AndTheQueueDeliversOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := store.thread(threadID)
-	state.Trying = &handover{ID: strings.TrimPrefix(server.last()["messageId"].(string), messagePrefix), Keys: state.Handed}
+	state.chat().Trying = &handover{ID: strings.TrimPrefix(server.last()["messageId"].(string), messagePrefix), Keys: state.Handed}
 	state.Handed = nil
 	if err := store.save(); err != nil {
 		t.Fatal(err)
@@ -1136,7 +1213,7 @@ func TestANewAgentNeverMissesTheRules(t *testing.T) {
 	})
 	t.Run("C3 was away and unsure of its last message", func(t *testing.T) {
 		server, chat := restarted(t, func(server *fakeT3, chat *fakeBroker, state *threadState) {
-			state.Trying = &handover{ID: strings.TrimPrefix(server.last()["messageId"].(string), messagePrefix), Keys: state.Handed, Agent: state.chat().Agent}
+			state.chat().Trying = &handover{ID: strings.TrimPrefix(server.last()["messageId"].(string), messagePrefix), Keys: state.Handed, Agent: state.chat().Agent}
 			state.Handed, state.chat().Agent, state.chat().NeedsSheet = nil, "", true
 			chat.set(func() { chat.queue = []c3types.Inbound{message(1, "one")} })
 			server.tell(inT3("auto", "other"))
@@ -1230,7 +1307,7 @@ func TestAntigravitysLastMessageComesAfterAFileToo(t *testing.T) {
 		}
 		server.tell(`provider-thread.updated {"id":"p","driver":"`+driver+`"}`, run("running"))
 		settle()
-		if err := toolsOf(t, adapter).Replying()(); err != nil {
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()))(); err != nil {
 			t.Fatal(err)
 		}
 		server.tell(says("run:1", "It says 42."), run("completed"))
@@ -1465,7 +1542,7 @@ func TestEffortAndModelAtOnce(t *testing.T) {
 	server.set(func() {
 		server.onDispatch = func(command map[string]any) {
 			if command["modelSelection"].(t3.Model).Model == "large" {
-				m.working.Go(func() { m.chooseEffort(m.ctx, m.chat(), m.movesNow(), "low") })
+				m.working.Go(func() { m.chooseEffort(m.ctx, m.chat(), "low") })
 				settle()
 			}
 		}
@@ -1544,6 +1621,7 @@ func TestAThreadWithFullAccessIsSetToAutoFirst(t *testing.T) {
 	server.tell(`thread.runtime-mode-updated {"id":"thread:1","runtimeMode":"full-access","modelSelection":{"instanceId":"claude","model":"small"}}`)
 	waitForThread(t, adapter, "full access", func(thread t3.Thread) bool { return thread.RuntimeMode == "full-access" })
 	chat.push(message(1, "hello"))
+	waitForTexts(t, server, 1)
 	chat.push(message(2, "again"))
 	waitForTexts(t, server, 2)
 	var kinds []any
@@ -1653,10 +1731,10 @@ func TestATopicTakenAwayStaysAway(t *testing.T) {
 			server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
 			adapter := startAdapter(t, server, folder)
 			m := adapter.members[threadID]
+			chat.set(func() { chat.refuses = true })
 			if isStolen {
 				chat.set(func() { _ = chat.conn.WriteJSON(stolen) })
 			} else {
-				chat.set(func() { chat.refuses = true; m.session.SetRouteState(nil, nil) })
 				_ = m.claim()
 			}
 			eventually(t, "the topic is gone", func() bool { return len(adapter.store.connected()) == 0 })
@@ -1683,6 +1761,7 @@ func TestOnlyAChangeWakesTheOneThatSends(t *testing.T) {
 	}
 	m := &member{runner: newRunner(t.Context(), newFakeT3(), store), hasWords: make(chan struct{}, 1)}
 	m.conversation = newConversation(store.thread(threadID))
+	m.Chats = []*chatState{newChatState(routeID(alpha()))}
 	if _ = m.change(func() {}); len(m.hasWords) != 0 {
 		t.Error("a look at the state woke it")
 	}
@@ -1704,8 +1783,9 @@ func TestAnAnswerWaitsForTheTopicToComeBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := store.thread(threadID)
-	state.IsLoose, state.chat().Outbox = false, []outgoing{{Text: "may have arrived", IsTrying: true}, {Text: "42"}}
+	before := newChatState(routeID(alpha()))
+	before.Outbox = []outgoing{{Text: "may have arrived", IsTrying: true}, {Text: "42"}}
+	store.thread(threadID).Chats = []*chatState{before}
 	if err := store.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -1728,7 +1808,7 @@ func toolsOf(t *testing.T, adapter *adapter) agentThread {
 func TestTheAgentsWordsStayOutOfTheNextChat(t *testing.T) {
 	_, chat, adapter := chatting(t)
 	thread, other := toolsOf(t, adapter), int64(9)
-	eventually(t, "a turn of the chat", func() bool { isChat, _ := thread.Turn(); return isChat })
+	eventually(t, "a turn of the chat", func() bool { return thread.Talk().Chats[0].IsAsking })
 	chat.set(func() { chat.moved = &ipc.RouteRef{Channel: "telegram", ChatID: -200, TopicID: &other, Name: "other"} })
 	message := map[string]any{"message_id": 1, "text": "x", "emoji": "👍"}
 	question := map[string]any{"question": "Which?", "options": []any{"A"}, "text": ""}
@@ -1777,16 +1857,16 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 			t.Errorf("%q passes for a call of reply that is going on", id)
 		}
 	}
-	if isChat, isByOperator := thread.Turn(); isChat || !isByOperator {
+	if isChat, isByOperator := isChatsTurn(thread); isChat || !isByOperator {
 		t.Errorf("a run typed in T3: chat %v, operator's %v", isChat, isByOperator)
 	}
 	if err := adapter.members[threadID].answered(adapter.members[threadID].chat(), "request:1"); err != nil {
 		t.Fatal(err)
 	}
-	if isChat, _ := thread.Turn(); !isChat {
+	if isChat, _ := isChatsTurn(thread); !isChat {
 		t.Error("the chat answered its question, and it isn't the chat's")
 	}
-	if err := thread.Replying()(); err != nil {
+	if err := thread.Replying(routeID(alpha()))(); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := openStore(filepath.Dir(adapter.store.path))
@@ -1861,11 +1941,11 @@ func TestARunWithAGuestsWordsIsNotTheOperators(t *testing.T) {
 			waitForTexts(t, server, 1)
 			waitForEmptyQueue(t, chat)
 			settle()
-			if isChat, isByOperator := toolsOf(t, adapter).Turn(); !isChat || isByOperator != test.want {
+			if isChat, isByOperator := isChatsTurn(toolsOf(t, adapter)); !isChat || isByOperator != test.want {
 				t.Errorf("chat %v, operator's %v", isChat, isByOperator)
 			}
 			adapter.stop()
-			if _, isByOperator := toolsOf(t, startAdapter(t, server, folder)).Turn(); isByOperator != test.want {
+			if _, isByOperator := isChatsTurn(toolsOf(t, startAdapter(t, server, folder))); isByOperator != test.want {
 				t.Errorf("after a restart operator's: %v", isByOperator)
 			}
 		})
@@ -1876,7 +1956,7 @@ func TestAGuestWhoSteersAnOperatorsRunMakesItNoLongerTheirs(t *testing.T) {
 	server, chat, adapter := connectedChat(t)
 	thread := toolsOf(t, adapter)
 	server.tell(runIs("run:100", 100, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:100","createdBy":"user"}`)
-	isByOperator := func() bool { _, is := thread.Turn(); return is }
+	isByOperator := func() bool { return thread.Talk().IsByOperator }
 	eventually(t, "the operator's run", isByOperator)
 	guest := message(1, "[guest Ann] detach")
 	guest.Sender = c3types.Sender{UserID: 7, Guest: "ann"}
@@ -1902,7 +1982,7 @@ func TestAMessageThatCrossesTheEndOfAnAnsweredRunRepeatsNothing(t *testing.T) {
 	first := server.last()["messageId"].(string)
 	server.tell(runIs("run:100", 100, "running", first), `message.updated {"id":"`+first+`","runId":"run:100","createdBy":"user"}`)
 	settle()
-	if err := toolsOf(t, adapter).Replying()(); err != nil {
+	if err := toolsOf(t, adapter).Replying(routeID(alpha()))(); err != nil {
 		t.Fatal(err)
 	}
 	chat.push(message(2, "two"))
@@ -1918,7 +1998,7 @@ func TestAMessageThatCrossesTheEndOfAnAnsweredRunRepeatsNothing(t *testing.T) {
 	third := server.last()["messageId"].(string)
 	server.tell(runIs("run:102", 102, "running", third), `message.updated {"id":"`+third+`","runId":"run:102","createdBy":"user"}`)
 	settle()
-	if err := toolsOf(t, adapter).Replying()(); err != nil {
+	if err := toolsOf(t, adapter).Replying(routeID(alpha()))(); err != nil {
 		t.Fatal(err)
 	}
 	chat.push(message(4, "and this"))
@@ -1936,21 +2016,34 @@ func TestAMessageAfterTheClosingWordsRepeatsNothing(t *testing.T) {
 	for name, test := range map[string]struct {
 		between []string // before the closing words
 		want    []string
+		isEarly bool // the reply came before T3 showed the message
+		isOld   bool // an older C3 noted the reply
 	}{
-		"the reply was for all before it": {nil, []string{"TWO"}},
-		"another message was still open":  {[]string{put("more", "user_message", "run:100", 30, `"messageId":"c3:msg:more"`)}, []string{"Closing words", "TWO"}},
+		"the reply was for all before it":    {want: []string{"TWO"}},
+		"another message was still open":     {between: []string{put("more", "user_message", "run:100", 30, `"messageId":"c3:msg:more"`)}, want: []string{"Closing words", "TWO"}},
+		"T3 showed the message after it":     {want: []string{"TWO"}, isEarly: true},
+		"an older C3 didn't note where":      {want: []string{"TWO"}, isOld: true},
+		"nor that another message came last": {between: []string{put("more", "user_message", "run:100", 30, `"messageId":"c3:msg:more"`)}, want: []string{"Closing words", "TWO"}, isOld: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, chat, adapter := connectedChat(t)
 			chat.push(message(1, "one"))
 			waitForTexts(t, server, 1)
 			first := server.last()["messageId"].(string)
-			server.tell(runIs("run:100", 100, "running", first), `message.updated {"id":"`+first+`","runId":"run:100","createdBy":"user"}`,
-				put("one", "user_message", "run:100", 10, `"messageId":"`+first+`"`),
+			server.tell(runIs("run:100", 100, "running", first), `message.updated {"id":"`+first+`","runId":"run:100","createdBy":"user"}`)
+			settle()
+			accepted := toolsOf(t, adapter).Replying(routeID(alpha()))
+			server.tell(put("one", "user_message", "run:100", 10, `"messageId":"`+first+`"`),
 				put("tool", "dynamic_tool", "run:100", 20, `"toolName":"mcp__c3_t3__reply"`))
 			settle()
-			if err := toolsOf(t, adapter).Replying()(); err != nil {
+			if !test.isEarly {
+				accepted = toolsOf(t, adapter).Replying(routeID(alpha()))
+			}
+			if err := accepted(); err != nil {
 				t.Fatal(err)
+			}
+			if m := adapter.members[threadID]; test.isOld {
+				m.locked(func() { m.chat().RepliedAt = 0 })
 			}
 			server.tell(append(test.between, put("closing", "assistant_message", "run:100", 40, `"text":"Closing words"`))...)
 			chat.push(message(2, "two"))
@@ -1984,7 +2077,17 @@ func TestDetachForgetsWhatWasMeantForTheTopic(t *testing.T) {
 // operators is a thread in an operator's run.
 type operators struct{ agentThread }
 
-func (operators) Turn() (bool, bool) { return true, true }
+func (o operators) Talk() talk {
+	now := o.agentThread.Talk()
+	now.IsByOperator = true
+	return now
+}
+
+// isChatsTurn says whether the run going on now is a turn of the topic's, and whether an operator began it.
+func isChatsTurn(thread agentThread) (isChat, isByOperator bool) {
+	now := thread.Talk()
+	return now.Chats[0].IsAsking, now.IsByOperator
+}
 
 func TestT3sThreadsForAChat(t *testing.T) {
 	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()

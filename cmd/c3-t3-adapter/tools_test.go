@@ -47,8 +47,7 @@ type testThread struct {
 	conn                 *ipc.Conn
 	isChat, isByOperator bool
 	isIdle               bool
-	isSilent             bool // T3 doesn't give its agent the id, or that isn't known
-	isDetached           bool
+	isSilent             bool              // T3 doesn't give its agent the id, or that isn't known
 	running              map[string]string // its tool calls, by id
 	refusal              string            // the broker's answer to every tool
 	proposal             *ipc.Proposal     // the broker's answer to an attach, if it isn't a yes
@@ -132,24 +131,22 @@ func (t *testThread) Session() *adaptercore.Session { return &t.session }
 func (t *testThread) Conn() *ipc.Conn               { return t.conn }
 func (t *testThread) BrokerProtocol() int           { return ipc.ProtocolVersion }
 func (t *testThread) Folder() string                { return "/work" }
-func (t *testThread) Route() string {
+func (t *testThread) Talk() talk {
+	now := talk{IsByOperator: t.isByOperator, IsTyped: !t.isChat}
 	t.session.RouteMu.Lock()
 	defer t.session.RouteMu.Unlock()
-	if t.session.OutputRoute == nil {
-		return ""
+	for _, route := range t.session.Routes {
+		now.Chats = append(now.Chats, talker{chatState: &chatState{Route: routeID(route), Name: route.Name}, IsAsking: t.isChat, IsOpen: t.isChat})
 	}
-	return routeID(*t.session.OutputRoute)
+	return now
 }
-func (t *testThread) Turn() (isChat, isByOperator bool) { return t.isChat, t.isByOperator }
-func (t *testThread) IsShared() bool                    { return false }
-func (t *testThread) IsRunning(context.Context) bool    { return !t.isIdle }
-func (t *testThread) IsAgentGivenID() bool              { return !t.isSilent }
+func (t *testThread) IsRunning(context.Context) bool { return !t.isIdle }
+func (t *testThread) IsAgentGivenID() bool           { return !t.isSilent }
 func (t *testThread) HasToolCall(_ context.Context, id, tool string) bool {
 	return tool != "" && t.running[id] == tool
 }
 func (t *testThread) Attached(context.Context, ipc.AttachedMsg) string { return "Now in Auto." }
-func (t *testThread) Detached()                                        { t.isDetached = true }
-func (t *testThread) Replying() func() error {
+func (t *testThread) Replying(string) func() error {
 	return func() error {
 		t.mu.Lock()
 		defer t.mu.Unlock()
@@ -264,7 +261,7 @@ func TestAttachConnectsTheThreadToOneTopic(t *testing.T) {
 	if last := thread.session.LastAttach; last == nil || last.Expr != "c3" {
 		t.Fatalf("remembered %+v, want the topic for a reconnect", last)
 	}
-	if text, failed := runTool(context.Background(), thread, "detach", nil); failed || thread.session.CurrentTopicName() != "" || !thread.isDetached {
+	if text, failed := runTool(context.Background(), thread, "detach", nil); failed || thread.session.CurrentTopicName() != "" {
 		t.Fatalf("detach = %q", text)
 	}
 }
@@ -289,8 +286,8 @@ func TestTheListOfTopicsHasOnlyWhatWorksInT3(t *testing.T) {
 
 func TestAttachRefusals(t *testing.T) {
 	thread := newTestThread(t, "a").detached()
-	for _, args := range []map[string]any{{"expr": "c3", "add": true}, {"expr": "+c3"}, {"expr": "Web"}, {"target": "web"}, {"name": "web"}, {"expr": "board:plan"}} {
-		if text, failed := runTool(context.Background(), thread, "attach", args); !failed || text != oneTopicText {
+	for _, args := range []map[string]any{{"expr": "+web"}, {"expr": "Web"}, {"target": "web"}, {"name": "web"}} {
+		if text, failed := runTool(context.Background(), thread, "attach", args); !failed || text != noWebText {
 			t.Errorf("attach %v = %q", args, text)
 		}
 	}
@@ -306,7 +303,7 @@ func TestAttachRefusals(t *testing.T) {
 func TestOnlyAnOperatorsRunDisconnectsAThread(t *testing.T) {
 	thread := newTestThread(t, "a")
 	thread.isByOperator = false
-	if text, failed := runTool(context.Background(), thread, "detach", nil); !failed || text != notOperatorText || thread.isDetached {
+	if text, failed := runTool(context.Background(), thread, "detach", nil); !failed || text != notOperatorText {
 		t.Errorf("detach = %q", text)
 	}
 	if got, _ := thread.seen(); len(got) != 0 {
@@ -345,6 +342,10 @@ func TestToolDescriptions(t *testing.T) {
 		_, isAsking := tool.InputSchema.(map[string]any)["properties"].(map[string]any)["asked_to_send"]
 		if speaks := slices.Contains([]string{"reply", "ask", "poll", "edit_message"}, tool.Name); isAsking != speaks {
 			t.Errorf("%s: asked_to_send offered: %v", tool.Name, isAsking)
+		}
+		_, hasChannel := tool.InputSchema.(map[string]any)["properties"].(map[string]any)["channel"]
+		if goesToOne := slices.Contains([]string{"reply", "edit_message", "react", "poll", "stop_poll", "watch"}, tool.Name); hasChannel != goesToOne {
+			t.Errorf("%s: channel offered: %v", tool.Name, hasChannel)
 		}
 		isAdding := tool.Annotations.DestructiveHint != nil && !*tool.Annotations.DestructiveHint
 		if changes := slices.Contains([]string{"edit_message", "stop_poll", "watch", "attach", "detach"}, tool.Name); isAdding == changes {

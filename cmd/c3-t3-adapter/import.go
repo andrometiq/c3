@@ -277,10 +277,19 @@ func (r *runner) dropNew(id string) error {
 	r.store.Lock()
 	defer r.store.Unlock()
 	state := r.store.threads[id]
-	if state == nil || !state.IsFresh {
+	if state == nil {
 		return nil
 	}
+	isFresh := state.IsFresh
 	state.IsFresh = false
+	for _, chat := range slices.Concat(state.Chats, state.Past) { // T3 may lack that one, and then it goes in again
+		if chat.Trying != nil && chat.Trying.IsFresh {
+			chat.Trying.IsFresh, isFresh = false, true
+		}
+	}
+	if !isFresh {
+		return nil
+	}
 	return r.store.save()
 }
 
@@ -411,8 +420,8 @@ func (r *runner) refuseOpen(ctx context.Context, request ipc.T3Request) error {
 	return nil
 }
 
-// warnOfTerminal tells the chat once if its conversation is one that a terminal has open too: after a restart, or while
-// the thread was connected, the broker can meet the terminal first. It waits for a T3 that doesn't answer, and for a while
+// warnOfTerminal tells one of the chats once if their conversation is one that a terminal has open too: after a restart, or
+// while the thread was connected, the broker can meet the terminal first. It waits for a T3 that doesn't answer, and for a while
 // for one that refuses.
 func (m *member) warnOfTerminal(open []ipc.T3Session) {
 	refusals := 0
@@ -439,8 +448,8 @@ func (m *member) warnOfTerminal(open []ipc.T3Session) {
 			return
 		}
 		_ = m.change(func() {
-			if !m.IsLoose { // else the chat wouldn't get it, and it would count as said
-				m.tell(m.chat(), "terminal", open[at].ID, "⚠️ This conversation is open in a terminal too. Close it there: two programs at once would split it.")
+			if len(m.Chats) > 0 { // one word is enough, in Telegram if it is there
+				m.tell(m.Chats[0], "terminal", open[at].ID, "⚠️ This conversation is open in a terminal too. Close it there: two programs at once would split it.")
 			}
 		})
 		return
@@ -448,7 +457,7 @@ func (m *member) warnOfTerminal(open []ipc.T3Session) {
 }
 
 // release has T3 let go of a conversation that somebody opened in a terminal, in each thread that goes on with it and
-// has a chat. That is by the broker's word: a member hears of its chat a moment later. ThreadID has lost its own to that
+// has a chat. That is by the broker's word: a member hears of its chat a moment later. ThreadID has lost one to that
 // terminal already, and doesn't know it yet.
 func (r *runner) release(ctx context.Context, request ipc.T3Request, answer *ipc.T3Answer) error {
 	if request.Session == nil {
@@ -487,7 +496,11 @@ func (r *runner) release(ctx context.Context, request ipc.T3Request, answer *ipc
 	for _, m := range unknown {
 		switch {
 		case !isLost(m):
-			_ = m.change(func() { m.untell(m.chat(), "terminal") }) // it was opened anew
+			_ = m.change(func() { // it was opened anew
+				for _, chat := range m.Chats {
+					m.untell(chat, "terminal")
+				}
+			})
 			r.working.Go(func() { m.warnOfTerminal([]ipc.T3Session{*request.Session}) })
 		default:
 			answer.Unasked = append(answer.Unasked, m.id)
@@ -505,11 +518,11 @@ func (m *member) leave(session ipc.T3Session) {
 	})
 }
 
-// isQuiet says whether the chat has all that the thread had to say, up to the runs that T3 names, and T3 all that the
-// chat said. T3's news come a little later than its answers.
+// isQuiet says whether the chats have all that the thread had to say, up to the runs that T3 names, and T3 all that the
+// chats said. T3's news come a little later than its answers.
 func (m *member) isQuiet(runs []statusRun) (isSo bool) {
 	m.locked(func() {
-		isSo = m.isCurrent && m.Trying == nil && len(m.Open) == 0 && len(m.chat().Outbox) == 0
+		isSo = m.isCurrent && len(m.Open) == 0 && allOf(m.Chats, func(chat *chatState) bool { return chat.Trying == nil && len(chat.Outbox) == 0 })
 		for i, run := range runs {
 			heard, isHeard := m.runs[run.ID]
 			isSo = isSo && (heard.Status == run.Status || !isHeard && i < len(runs)-1) // T3 may leave old ones out of its news
@@ -518,8 +531,8 @@ func (m *member) isQuiet(runs []statusRun) (isSo bool) {
 	return isSo
 }
 
-// letGo ends the agent, so that T3 has no process in the conversation, and gives the chat up. It does neither while
-// anything in the thread is at work or on its way to the chat, or if the thread goes on with another conversation now.
+// letGo ends the agent, so that T3 has no process in the conversation, and gives all chats up. It does neither while
+// anything in the thread is at work or on its way to one of them, or if the thread goes on with another conversation now.
 func (m *member) letGo(ctx context.Context, session ipc.T3Session, isLost bool) (isIts bool, err error) {
 	known, err := m.look(ctx, m.id)
 	if err != nil {
@@ -534,7 +547,7 @@ func (m *member) letGo(ctx context.Context, session ipc.T3Session, isLost bool) 
 		return true, errAtWork
 	}
 	defer m.handing.Unlock()
-	isLoose := func() (isSo bool) { m.locked(func() { isSo = m.IsLoose }); return isSo }
+	isLoose := func() (isSo bool) { m.locked(func() { isSo = len(m.Chats) == 0 }); return isSo }
 	if !isLost && !until(ctx, func() bool { return len(m.places()) > 0 || isLoose() }) { // the broker's answer is on its way
 		return true, errAtWork
 	}
@@ -544,15 +557,18 @@ func (m *member) letGo(ctx context.Context, session ipc.T3Session, isLost bool) 
 	if isIts, err := m.endAgents(ctx, m.id, session, m.isQuiet); !isIts || err != nil {
 		return isIts, err
 	}
-	thread := served{m}
-	if !isLost { // else the chat isn't its own to give
-		result := thread.Session().Detach(ctx, thread.Conn(), thread.BrokerProtocol(), thread.Route(), nil)
-		if result.IsError && ctx.Err() == nil { // too late, it is on its way to the broker all the same
-			return true, errors.New(resultText(result))
-		}
+	// All at once: the thread may not know yet which chats the broker holds for it, and of one that it lost, the broker
+	// releases nothing.
+	if err := m.conn.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease}); err != nil {
+		return true, err
 	}
-	thread.Detached()
-	return true, m.change(func() { m.untell(m.chat(), "terminal") })
+	end, _ := ctx.Deadline()
+	m.session.PeekPendingCount(m.conn, time.Until(end)) // once this is answered, the release was read
+	m.setRoute(nil, nil)
+	if time.Now().After(end) { // a late one comes all the same, but not for a chat that the thread got meanwhile
+		return true, m.askWhichChats()
+	}
+	return true, nil
 }
 
 // until waits for something as long as ctx allows.

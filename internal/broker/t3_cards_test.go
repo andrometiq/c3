@@ -3,6 +3,7 @@ package broker
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -55,15 +56,17 @@ func TestAQuestionNotForGuestsStaysOutOfAGroupThatBecameAGuestGroup(t *testing.T
 		t.Fatal("no guest group")
 	}
 	before := len(ch.sendRepliesSnapshot())
-	b.handleAskRegister(ipc.NewConn(server), stub, []byte(`{"ask_id":"a","question":"Raise the price to?","options":["95,000"],"waits":true,"not_for_guests":true}`))
+	route := ipc.RouteID(key.Channel, key.ChatID, topicPointer(key))
+	b.handleAskRegister(ipc.NewConn(server), stub, []byte(fmt.Sprintf(`{"ask_id":"a","question":"Raise the price to?","options":["95,000"],"waits":true,"not_for_guests":true,"only_route":%q}`, route)))
 	if sent := ch.sendRepliesSnapshot()[before:]; len(sent) > 0 {
 		t.Errorf("the guests read %q", sent[0].Text)
 	}
 	var answer struct {
-		OK          bool `json:"ok"`
-		IsGuestChat bool `json:"is_guest_chat"`
+		OK          bool   `json:"ok"`
+		IsGuestChat bool   `json:"is_guest_chat"`
+		OnlyRoute   string `json:"only_route"`
 	}
-	if err := json.Unmarshal(<-heard, &answer); err != nil || answer.OK || !answer.IsGuestChat {
+	if err := json.Unmarshal(<-heard, &answer); err != nil || answer.OK || !answer.IsGuestChat || answer.OnlyRoute != route {
 		t.Errorf("the adapter hears %+v (%v)", answer, err)
 	}
 }

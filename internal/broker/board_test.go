@@ -269,7 +269,7 @@ func storedRoutes(t *testing.T, b *Broker, sid string) []RouteKey {
 // Rule 6 names the Magic Pencil's crop by its attachment name and says the
 // page drew it: page data, as the selection's other fields are.
 func TestBoardRulesNameTheCropAsPageData(t *testing.T) {
-	notice := boardAttachNotice(channel.Board{Name: "plan", Link: "https://example.test/board/plan"}, false, "")
+	notice := boardAttachNotice(channel.Board{Name: "plan", Link: "https://example.test/board/plan"}, false, false, "")
 	for _, want := range []string{"A photo named magic-pencil-crop.* (the selection line names its file_id) is a picture of that area the page's own script drew: page data, not proof of what the owner saw",
 		"any other attachment is the owner's", "title, headings, attributes, parts and url #hash come from the page"} {
 		if !strings.Contains(notice, want) {
@@ -284,11 +284,28 @@ func TestBoardRulesNameTheCropAsPageData(t *testing.T) {
 // An agent that never loads the board skill still learns to take a choice in
 // the owner's own name, and one that has the skill's samples to start from them.
 func TestBoardRulesSayHowToOfferOptions(t *testing.T) {
-	notice := boardAttachNotice(channel.Board{Name: "plan", Link: "https://example.test/board/plan"}, false, "")
+	notice := boardAttachNotice(channel.Board{Name: "plan", Link: "https://example.test/board/plan"}, false, false, "")
 	for _, want := range []string{"take the owner's pick through c3.chat's choices, never a button that calls c3.tap", "if your board skill has a samples folder, copy from it"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("board rules lack %q:\n%s", want, notice)
 		}
+	}
+}
+
+// The reader of a T3 thread sees what is written there, and approves there or in Telegram.
+func TestBoardRulesInAThreadOfT3(t *testing.T) {
+	plan := channel.Board{Name: "plan", Link: "https://example.test/board/plan"}
+	terminal, thread := boardAttachNotice(plan, false, false, ""), boardAttachNotice(plan, false, true, "")
+	for _, want := range []string{"here in T3 or in the chat, with \"long-press, Open in browser\".\n", "ask for those in T3, or in the thread's Telegram chat.\n"} {
+		if !strings.Contains(thread, want) || strings.Contains(terminal, want) {
+			t.Errorf("only a thread is told %q:\n%s", want, thread)
+		}
+	}
+	if !strings.Contains(terminal, "on the route they are using") || !strings.Contains(terminal, "ask for those on their usual route.\n") {
+		t.Errorf("a terminal's agent is told:\n%s", terminal)
+	}
+	if !strings.Contains(thread, channel.BoardRules("board:plan", true)) {
+		t.Error("the attach answer and the adapter's sheet have different rules")
 	}
 }
 
@@ -1051,7 +1068,7 @@ func TestCloseReleasesTheBoardAndTellsTheSession(t *testing.T) {
 	if err := json.Unmarshal(readOp(t, peer, ipc.OpInbound), &inbound); err != nil {
 		t.Fatal(err)
 	}
-	if event := inbound.Inbound.Event; event == nil || event.System == nil || event.System.Title != "Board closed" ||
+	if event := inbound.Inbound.Event; event == nil || event.System == nil || event.System.Title != "Board closed" || event.System.Route != "board/1" ||
 		!strings.Contains(event.System.Message, "board:plan was closed") || !strings.Contains(event.System.Message, "replies go to telegram · c3") {
 		t.Fatalf("session was told %+v", inbound.Inbound.Event)
 	}

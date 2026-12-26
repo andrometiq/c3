@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
@@ -38,14 +38,8 @@ type agentThread interface {
 	Conn() *ipc.Conn // the session's connection, nil while it isn't usable
 	BrokerProtocol() int
 	Folder() string
-	// Route names the chat that Turn and IsShared speak of (ipc.RouteID).
-	Route() string
-	// Turn says what the run going on now is: a chat turn, and an operator's, so started by what one wrote in the
-	// chat or in T3, with no word of a guest's in it. Both are false when that isn't known.
-	Turn() (isChat, isByOperator bool)
-	// IsShared says whether what the agent says in this run may be meant for somebody else than its chat: a person
-	// wrote to it in T3, or from another chat.
-	IsShared() bool
+	// Talk says what the run going on now has to do with the thread's chats.
+	Talk() talk
 	// IsRunning waits until a run is going on in the thread and T3 has shown something that its agent made in it,
 	// or ctx ends. It is false while T3 can't be heard, and once C3 has sent a stop.
 	IsRunning(ctx context.Context) bool
@@ -57,14 +51,108 @@ type agentThread interface {
 	// HasToolCall waits until T3 shows a dynamic_tool item of the run going on now that is still running, whose
 	// nativeItemRef is callID and whose tool is C3's of this name, or ctx ends.
 	HasToolCall(ctx context.Context, callID, tool string) bool
-	// Replying is called before a reply is sent. What it returns records that C3 accepted the reply, on disk
-	// before it returns. A message that comes in between isn't answered by it.
-	Replying() func() error
+	// Replying is called before a reply is sent to a chat, by its route. What it returns records that C3 accepted the
+	// reply, on disk before it returns. A message that comes in between isn't answered by it.
+	Replying(route string) func() error
 	// Attached does what connecting the thread takes (its mode, the first block's sheet) and returns what the
-	// agent should tell the user about it. The session holds the topic already.
+	// agent should tell the user about it. The session holds the chat already.
 	Attached(ctx context.Context, attached ipc.AttachedMsg) string
-	// Detached forgets what was meant for the topic.
-	Detached()
+}
+
+// talk is what a run has to do with the thread's chats.
+type talk struct {
+	Chats        []talker
+	Output       string // the route of the chat that answers for all but boards go to, if the owner chose one
+	Only         string // the route of the one chat that this run may speak to, if it IsBound
+	IsBound      bool   // a guest's or a page's words are behind the run
+	IsByOperator bool   // an operator's own words began it, in a chat or in T3, and nobody else's went in; false if that isn't known
+	IsTyped      bool   // somebody wrote to it in T3, or no chat asked for it
+}
+
+// talker is one of the thread's chats, as a run has to do with it.
+type talker struct {
+	*chatState
+	IsAsking bool // the run is a turn of this chat, and what the agent says is for it
+	IsOpen   bool // and no reply has gone there since it asked
+	IsLast   bool // it was the last to ask
+	IsShared bool // what the agent says may be meant for somebody else: a person wrote to it in T3, or from another chat
+}
+
+func (t talk) names() string {
+	var names []string
+	for _, chat := range t.Chats {
+		names = append(names, "`"+chat.selector()+"`")
+	}
+	return strings.Join(names, ", ")
+}
+
+func (t talk) find(isWanted func(talker) bool) (found []talker) {
+	for _, chat := range t.Chats {
+		if isWanted(chat) {
+			found = append(found, chat)
+		}
+	}
+	return found
+}
+
+// answers returns the chat that gets the answers for another.
+func (t talk) answers(chat talker) talker {
+	if to := t.find(func(to talker) bool { return to.Route == t.Output }); len(to) == 1 && !chat.isBoard() && !t.IsBound {
+		return to[0]
+	}
+	return chat
+}
+
+// place says to which chat a call of the agent's goes. isAsked: the agent says that the user, in T3, asked for it. If
+// the call may go nowhere, or could go to several, refusal says why.
+func (t talk) place(tool, name string, isAsked bool) (to talker, refusal string) {
+	askers := t.find(func(chat talker) bool { return chat.IsAsking })
+	isFree := !chatTools[tool] || len(askers) > 0 || isAsked
+	fits := t.Chats
+	switch {
+	case t.IsBound:
+		fits = t.find(func(chat talker) bool { return chat.Route == t.Only })
+		if named := t.find(func(chat talker) bool { return chat.isNamed(name) }); len(fits) == 0 || tool != "ask" && name != "" && (len(named) != 1 || named[0].Route != t.Only) {
+			return to, boundText
+		}
+		if isFree = len(askers) > 0 || !chatTools[tool]; tool == "ask" && !fits[0].isTelegram() { // the owner's own card
+			fits = t.Chats[:1]
+		}
+	case tool == "ask": // only one chat has buttons
+		fits = t.Chats[:1]
+	case name != "":
+		if fits = t.find(func(chat talker) bool { return chat.isNamed(name) }); len(fits) == 0 {
+			return to, fmt.Sprintf(noChatText, name, t.names())
+		}
+		isFree = isFree || fits[0].isBoard()
+	case tool != "reply" && tool != "poll" && tool != "watch": // it is about a message, whose id says nothing in another chat
+		if len(askers) > 0 {
+			fits = askers
+		}
+	default:
+		fits = nil
+		for _, chat := range askers {
+			if to := t.answers(chat); chat.IsOpen && !slices.ContainsFunc(fits, func(other talker) bool { return other.Route == to.Route }) {
+				fits = append(fits, to)
+			}
+		}
+		if last := t.find(func(chat talker) bool { return chat.IsAsking && chat.IsLast }); len(fits) == 0 && len(last) > 0 {
+			fits = []talker{t.answers(last[0])}
+		} else if len(fits) == 0 { // typed in T3
+			if fits = t.Chats; t.Output != "" || fits[0].isTelegram() {
+				fits = []talker{t.answers(fits[0])}
+			}
+		}
+	}
+	switch {
+	case !isFree:
+		return to, fmt.Sprintf(deskText, tool)
+	case len(fits) > 1:
+		return to, fmt.Sprintf(severalText, tool, t.names())
+	case tool == "ask" && !fits[0].isTelegram():
+		return to, noButtonsText
+	}
+	return fits[0], ""
 }
 
 const (
@@ -74,18 +162,23 @@ const (
 )
 
 // chatRules opens the server's instructions and reply's description: agents may drop the first and cut the second.
-const chatRules = `Answer a message that opens with a [C3 chat: …] mark with the reply tool: it came from the user's chat, where they can't see what you write here. Then end your turn with one short status line. Answer any other message here, without the tool: it was typed in T3. If the tool is refused or missing, write your whole answer here as your last message, and C3 passes it on.`
+const chatRules = `Answer a message that opens with a [C3 chat: …] mark with the reply tool: it came from the user's chat, where they can't see what you write here. Then end your turn with one short status line. The answer goes to the chat that asked; name ` + "`channel`" + ` when more than one asked, or for another one. Answer any other message here, without the tool: it was typed in T3. If the tool is refused or missing, write your whole answer here as your last message, and C3 passes it on.`
 
 const (
 	unprovenText    = "Nothing was done: C3 can't prove which T3 thread this call comes from (%v). Don't try again. Write your answer here as your last message: if this thread is connected to a chat, C3 passes it on."
 	unreadText      = "Nothing was done: C3 can't see this thread in T3 right now (%v). Write your answer here as your last message."
+	severalText     = "Nothing was sent: this thread has more than one chat, and C3 can't tell which one you mean. Call %s again with channel set to one of these: %s."
+	noChatText      = "Nothing was sent: this thread has no chat “%s”. It has %s."
+	boundText       = "Nothing was sent: a guest's or a page's words are behind this turn, not the user's own. So it can only answer the chat that they came from: leave channel out."
+	guestsText      = "Nothing was sent: guests write in the Telegram chat, and somebody outside it wrote to you in this turn. Write your answer here instead."
+	noButtonsText   = "Nothing was asked: only a Telegram chat can show buttons, and this thread has none. Write your question here, as your last message."
 	apartText       = "Nothing was done: this T3 thread isn't connected to a chat. Write your answer here. If the user wants it connected, they name the topic and you call attach."
 	deskText        = "Nothing was sent: this message was typed in T3, so answer it here. Only if the user asked you to send this to the chat, call %s again with asked_to_send: true."
 	cutOffText      = "C3 was interrupted during this call, so it may or may not have been done. Don't do it again; write here what you wanted to say."
-	notOperatorText = "Nothing was done: only the user can connect this thread to a chat or disconnect it, by asking for it themselves in T3 or in the chat. A guest's message, a schedule or another agent can't."
-	notWatchingText = "Nothing was done: only a turn that the user began, in T3 or in the chat, can make or stop a watch. A guest's message, a schedule, another watch or another agent can't. list and read work."
+	notOperatorText = "Nothing was done: only the user can connect this thread to a chat or disconnect it, by asking for it themselves in T3 or in the chat. A guest's message, a page's script, a schedule or another agent can't."
+	notWatchingText = "Nothing was done: only a turn that the user began, in T3 or in the chat, can make or stop a watch. A guest's message, a page's script, a schedule, another watch or another agent can't. list and read work."
 	moreTopicsText  = "\nThere are more topics than these. The user can name any of them."
-	oneTopicText    = "Nothing was done: a T3 thread can be connected to one Telegram topic. The web chat, boards and a second topic (add, or a + in front) don't work in T3 yet."
+	noWebText       = "Nothing was done: the web chat doesn't work in T3 yet. A T3 thread can have one Telegram topic, and boards (+board:<name>)."
 )
 
 // tools answers C3's tools for the agents in T3.
@@ -154,9 +247,9 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 			InputSchema: schema(map[string]any{"file_id": property("string", "")}, "file_id")},
 		{Name: "upload_link", Annotations: adds, Description: mcptools.UploadLinkDescription, InputSchema: schema(map[string]any{})},
 		{Name: "watch", Annotations: changes, Description: mcptools.WatchDescription, InputSchema: mcptools.WatchToolSchema()},
-		{Name: "attach", Annotations: changes, Description: "Connect this T3 thread to a Telegram topic, when the user asks for it: its messages then come here. Without arguments it takes the thread's own topic again, or lists topics to choose from.",
+		{Name: "attach", Annotations: changes, Description: "Connect this T3 thread to a Telegram topic, when the user asks for it: its messages then come here. It can have boards beside that, with expr `+board:<name>`: live pages at a link, on which the user comments part by part (a Magic Link is one). Without arguments it takes the thread's own topic again, or lists topics to choose from.",
 			InputSchema: schema(map[string]any{
-				"expr":     property("string", "The topic as the user named it."),
+				"expr":     property("string", "The topic as the user named it, or `+board:<name>`."),
 				"name":     property("string", ""),
 				"topic_id": property("integer", ""),
 				"group":    property("string", ""),
@@ -164,9 +257,13 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 				"create":   property("boolean", "Make the topic, once the user agreed."),
 				"steal":    property("boolean", "Take the topic from the session that holds it, once the user agreed."),
 			})},
-		{Name: "detach", Annotations: changes, Description: "Disconnect this T3 thread from its topic, when the user asks for it.", InputSchema: schema(map[string]any{})},
+		{Name: "detach", Annotations: changes, Description: "Disconnect this T3 thread from its chats, or from the one that target names, when the user asks for it.",
+			InputSchema: schema(map[string]any{"target": property("string", "`telegram` or `board:<name>`; without it all of them go.")})},
 	}
 	for _, tool := range tools {
+		if slices.Contains([]string{"reply", "edit_message", "react", "poll", "stop_poll", "watch"}, tool.Name) {
+			tool.InputSchema.(map[string]any)["properties"].(map[string]any)["channel"] = property("string", "Optional: the chat that this is for, `telegram`, `web` or `board:<name>`. Needed only when more than one asked, or for another one than asked.")
+		}
 		if chatTools[tool.Name] {
 			tool.InputSchema.(map[string]any)["properties"].(map[string]any)["asked_to_send"] = property("boolean", "Only for a message typed in T3: true if the user asked you there to send this to the chat.")
 		}
@@ -203,70 +300,102 @@ func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, r
 }
 
 func run(ctx context.Context, thread agentThread, tool string, args map[string]any) *mcp.CallToolResult {
-	session, route := thread.Session(), thread.Route() // before Turn: the thread can get another chat at any time
-	isChatTurn, isByOperator := thread.Turn()
-	if !isByOperator && (tool == "attach" || tool == "detach") {
+	session, now := thread.Session(), thread.Talk()
+	if !now.IsByOperator && (tool == "attach" || tool == "detach") {
 		return adaptercore.ErrorResult(notOperatorText)
 	}
-	if do := args["do"]; !isByOperator && tool == "watch" && do != "list" && do != "read" {
+	if do := args["do"]; !now.IsByOperator && tool == "watch" && do != "list" && do != "read" {
 		return adaptercore.ErrorResult(notWatchingText)
 	}
 	if tool == "attach" {
 		return attach(ctx, thread, args)
 	}
-	if session.CurrentTopicName() == "" {
+	if len(now.Chats) == 0 {
 		return adaptercore.ErrorResult(apartText)
-	}
-	isAsked, _ := args["asked_to_send"].(bool)
-	if chatTools[tool] && !isChatTurn && !isAsked {
-		return adaptercore.ErrorResult(fmt.Sprintf(deskText, tool))
 	}
 	if args == nil {
 		args = map[string]any{}
 	}
-	if chatTools[tool] && !isAsked && thread.IsShared() {
-		args["not_for_guests"] = true // the broker knows whether the chat has guests by now
+	if tool == "detach" {
+		name, _ := args["target"].(string)
+		return detach(ctx, thread, name)
 	}
+	isAsked, _ := args["asked_to_send"].(bool)
+	isAsked = isAsked && !now.IsBound && now.IsTyped
+	var to talker
 	if !readTools[tool] {
-		args["only_route"] = route // and whether it is still this one
+		name, _ := args["channel"].(string)
+		name = strings.TrimSpace(name)
+		var refusal string
+		if to, refusal = now.place(tool, name, isAsked); refusal != "" {
+			return adaptercore.ErrorResult(refusal)
+		}
+		to.only(args) // if it is still there
+		if chatTools[tool] && !isAsked && to.IsShared {
+			if to.HasGuests && (name == "" || tool == "ask") { // the broker knows only of chats that are for guests
+				return adaptercore.ErrorResult(guestsText)
+			}
+			args["not_for_guests"] = true // the broker knows whether the chat has guests by now
+		}
 	}
 	delete(args, "asked_to_send")
 	switch tool {
 	case "reply":
 		// An agent that stops waiting doesn't stop the message, and whether it went out decides if the final answer is passed on.
-		accepted := thread.Replying()
+		accepted := thread.Replying(to.Route)
 		result := session.CallTool(context.WithoutCancel(ctx), thread.Conn(), tool, args)
 		if !result.IsError {
 			if err := accepted(); err != nil {
 				log.Printf("tools: a reply went out but wasn't recorded: %v", err)
 			}
 		}
-		return result
+		return now.told(result, to)
 	case "ask":
 		return session.Ask(ctx, thread.Conn(), args, askShownLimit, askTapLimit)
-	case "react", "edit_message", "poll", "stop_poll", "download_attachment", "upload_link", "watch":
+	case "react", "edit_message", "poll", "stop_poll", "watch":
+		return now.told(session.CallTool(ctx, thread.Conn(), tool, args), to)
+	case "download_attachment", "upload_link":
 		return session.CallTool(ctx, thread.Conn(), tool, args)
 	case "retranscribe":
 		fileID, _ := args["file_id"].(string)
 		return session.Retranscribe(ctx, thread.Conn(), fileID, 0)
-	case "detach":
-		// Only this chat: the owner may just have given the thread another. Once the broker has let go, Detached has to follow.
-		result := session.Detach(context.WithoutCancel(ctx), thread.Conn(), thread.BrokerProtocol(), route, nil)
+	}
+	return adaptercore.ErrorResult("C3 has no tool " + tool + " in T3.")
+}
+
+// told adds to a result where the call went, if the thread has more than one chat.
+func (t talk) told(result *mcp.CallToolResult, to talker) *mcp.CallToolResult {
+	if len(t.Chats) > 1 && !result.IsError {
+		result.Content = append(result.Content, &mcp.TextContent{Text: "This was on " + to.selector() + "."})
+	}
+	return result
+}
+
+// detach lets go of the chat with a name, or of all, one by one: the owner may just have given the thread another.
+func detach(ctx context.Context, thread agentThread, name string) *mcp.CallToolResult {
+	now := thread.Talk()
+	chats := now.find(func(chat talker) bool { return name == "" || chat.isNamed(name) })
+	if len(chats) == 0 {
+		return adaptercore.ErrorResult(fmt.Sprintf(noChatText, name, now.names()))
+	} else if name != "" && len(chats) > 1 {
+		return adaptercore.ErrorResult(fmt.Sprintf(severalText, "detach", now.names()))
+	}
+	for _, chat := range chats {
+		// The thread forgets the chat with the broker's answer, also when that is late.
+		result := thread.Session().Detach(context.WithoutCancel(ctx), thread.Conn(), thread.BrokerProtocol(), chat.Route, nil)
 		if result.IsError {
 			return result
 		}
-		thread.Detached()
-		return adaptercore.TextResult("detached successfully")
 	}
-	return adaptercore.ErrorResult("C3 has no tool " + tool + " in T3.")
+	return adaptercore.TextResult("detached successfully")
 }
 
 func attach(ctx context.Context, thread agentThread, args map[string]any) *mcp.CallToolResult {
 	request := adaptercore.ParseAttachArgs(args, thread.Folder())
 	for _, topic := range []string{request.Expr, request.Target, request.Name} {
 		topic = strings.ToLower(strings.TrimSpace(topic))
-		if request.Add || topic == "web" || strings.HasPrefix(topic, "+") || strings.HasPrefix(topic, channel.BoardSelectorPrefix) {
-			return adaptercore.ErrorResult(oneTopicText)
+		if strings.TrimSpace(strings.TrimPrefix(topic, "+")) == "web" {
+			return adaptercore.ErrorResult(noWebText)
 		}
 	}
 	session := thread.Session()
@@ -287,5 +416,9 @@ func attach(ctx context.Context, thread agentThread, args map[string]any) *mcp.C
 	if attached.OK {
 		note = thread.Attached(ctx, attached)
 	}
-	return adaptercore.TextResult(adaptercore.AttachText(attached, note, "", attached.Channel) + more) // reply's description has the sheet
+	told := attached.Channel // reply's description has the sheet
+	if attached.Capabilities != nil {
+		told = attached.Capabilities.Channel
+	}
+	return adaptercore.TextResult(adaptercore.AttachText(attached, note, "", told) + more)
 }

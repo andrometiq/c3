@@ -151,8 +151,7 @@ func TestStoppingAnAgentThatGoesOn(t *testing.T) {
 			server.tell(runIs("run:2", 2, "running", "typed:1"))
 		}},
 		"T3 stopped a later run than C3 knew": {do: func(_ *testing.T, server *fakeT3, _ *fakeBroker) {
-			over(server)
-			server.tell(runIs("run:2", 2, "running", "typed:1"), `turn-item.updated {"id":"stop:2","type":"run_interrupt_request","runId":"run:2","status":"completed","ordinal":60}`)
+			server.tell(runIs("run:1", 1, "interrupted", server.taken()[0]["messageId"].(string)), runIs("run:2", 2, "running", "typed:1"), `turn-item.updated {"id":"stop:2","type":"run_interrupt_request","runId":"run:2","status":"completed","ordinal":60}`)
 		}, want: []string{card}},
 		"this T3 can't": {do: func(_ *testing.T, server *fakeT3, _ *fakeBroker) {
 			server.off.Store(&map[t3.Feature]string{t3.ForceStop: "x"})

@@ -391,12 +391,14 @@ func mergeBatch(batch []*c3types.Inbound) *c3types.Inbound {
 	}
 	var texts []string
 	for _, in := range batch {
-		out.FromPage = out.FromPage || isBoardFromPageInbound(in)
+		isFromPage := isBoardFromPageInbound(in)
+		out.FromPage = out.FromPage || isFromPage
 		out.Merged = append(out.Merged, c3types.MergedSource{
 			MessageID:     in.MessageID,
 			Sender:        in.Sender,
 			Text:          in.Text,
 			ForwardOrigin: in.ForwardOrigin,
+			FromPage:      isFromPage,
 		})
 		if in.Text != "" {
 			texts = append(texts, in.Text)

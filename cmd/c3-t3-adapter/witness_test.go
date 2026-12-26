@@ -144,7 +144,9 @@ func TestAllOfClaudesTools(t *testing.T) {
 			{reported("Edit", "", edit, "a", "b", "c"), []string{"Edit in /work: " + edit, "Edit in /work: " + edit}, nil},
 		},
 		"two equal calls, and the first has just ended": { // its report can still be on its way
-			{tell(strings.Replace(itemOf("a", "file_change", 10, `,"completedAt":"`+time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)+`"`), "running", "completed", 1)), nil, nil},
+			{func(server *fakeT3, chat *fakeBroker) { // the other tests can take longer than this may be ago
+				tell(strings.Replace(itemOf("a", "file_change", 10, `,"completedAt":"`+time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)+`"`), "running", "completed", 1))(server, chat)
+			}, nil, nil},
 			{reported("Edit", "", edit, "a", "b"), nil, nil},
 			{tell(claudeAsks("b", 21, "file-change", "x.go", itemOf("b", "file_change", 20, ""))...), []string{seeT3}, nil},
 		},
@@ -316,6 +318,7 @@ func TestAShellCommandWaitsForItsReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &member{runner: newRunner(t.Context(), newFakeT3(), store), conversation: newConversation(store.thread(threadID)), cards: newCards()}
+	m.Chats = []*chatState{newChatState(routeID(alpha()))}
 	now := time.Now()
 	title := func(driver string, now time.Time) string {
 		ref := struct{ NativeID, Driver string }{driver, driver}
@@ -568,7 +571,7 @@ func TestTheAgentKnowsWhatCanBeAllowed(t *testing.T) {
 		"codex":       "Shell commands can reach the user's phone with Allow and Deny. File changes can only be approved in T3.",
 		"antigravity": "Permissions can only be given in T3.",
 	} {
-		if text := sheet(c3types.Capabilities{}, driver, true); !strings.Contains(text, want) {
+		if text := sheet(guidance(c3types.Capabilities{}), driver, true); !strings.Contains(text, want) {
 			t.Errorf("%s: %s", driver, text)
 		}
 	}

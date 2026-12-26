@@ -81,9 +81,12 @@ func says(run, text string) string {
 
 func connected() *conversation {
 	state := (&store{threads: map[string]*threadState{}}).thread("thread:1")
-	state.Sequence = 1
+	state.Sequence, state.Chats = 1, []*chatState{newChatState(routeID(alpha()))}
 	return newConversation(state)
 }
+
+// chat is the only one that the thread has in most tests.
+func (s *threadState) chat() *chatState { return s.Chats[0] }
 
 var start = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -453,7 +456,7 @@ func TestForwardedTextFitsTheChat(t *testing.T) {
 	} {
 		c := connected()
 		c.Folder = folder
-		c.forward(c.chat(), text)
+		c.forward(c.chat(), "run:1", text)
 		if !reflect.DeepEqual(c.chat().Outbox, []outgoing{want}) {
 			t.Errorf("%q became %+v", text, c.chat().Outbox)
 		}
@@ -479,6 +482,7 @@ func TestStateSurvivesAndABrokenFileStopsTheStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	first.thread("thread:1").Chats = []*chatState{newChatState(routeID(alpha()))}
 	first.thread("thread:1").chat().Replied = "run:1"
 	if err := first.save(); err != nil {
 		t.Fatal(err)
@@ -492,7 +496,7 @@ func TestStateSurvivesAndABrokenFileStopsTheStart(t *testing.T) {
 			t.Errorf("%s: %v, %v", path, info.Mode(), err)
 		}
 	}
-	for _, broken := range []string{"{", "null", `{"thread:1":null}`, `{"Version":2}`, `{"Version":2,"Threads":{"thread:1":null}}`, `{"Version":2,"Threads":{"thread:1":{}}}`, `{"Version":2,"Threads":{"thread:1":{"Chats":[{},{}]}}}`} {
+	for _, broken := range []string{"{", "null", `{"thread:1":null}`, `{"Version":2}`, `{"Version":2,"Threads":{"thread:1":null}}`, `{"Version":2,"Threads":{"thread:1":{}}}`, `{"Version":2,"Threads":{"thread:1":{"Chats":[{},{}]}}}`, `{"Version":3}`, `{"Version":3,"Threads":{"thread:1":null}}`, `{"Version":3,"Threads":{"thread:1":{"Chats":[null]}}}`} {
 		if err := os.WriteFile(second.path, []byte(broken), 0o600); err != nil {
 			t.Fatal(err)
 		}

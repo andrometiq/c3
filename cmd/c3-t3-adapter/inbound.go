@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"mime"
 	"os"
 	"path/filepath"
@@ -20,8 +21,8 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/capability"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
-	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
@@ -48,6 +49,9 @@ func keysOf(in *c3types.Inbound) []string {
 		if cmp.Or(source.Sender.Guest, in.Sender.Guest) != "" { // C3's mark opens it, with a name that can change
 			_, text, _ = strings.Cut(text, "\n")
 		}
+		if first, rest, _ := strings.Cut(text, "\n"); strings.HasPrefix(strings.TrimPrefix(first, "> "), c3types.LateVoiceMark) { // it isn't in the queue
+			text = rest
+		}
 		keys = append(keys, digest(fmt.Sprintf("%s\n%d\n%d\n%d\n%s", in.Channel, in.ChatID, topic, source.MessageID, text)))
 	}
 	return keys
@@ -64,19 +68,21 @@ var slashCommand = regexp.MustCompile(`^/([A-Za-z][\w:-]*)(?:@\w+)?(?:\s+|$)`)
 func commandOf(in *c3types.Inbound) (word, rest string) {
 	text := strings.TrimSpace(in.Text)
 	found := slashCommand.FindStringSubmatch(text)
-	if found == nil || len(in.Merged) > 0 || in.ForwardOrigin != nil || in.IsEvent() {
+	if found == nil || len(in.Merged) > 0 || in.ForwardOrigin != nil || in.IsEvent() || in.FromPage {
 		return "", ""
 	}
 	return found[1], strings.TrimSpace(text[len(found[0]):])
 }
 
-// batches splits messages into what goes to T3 together: a command alone, others with their neighbours. What guests
-// wrote stays apart from the operators': one message for T3 counts as a guest's as soon as a guest has a part in it.
+// batches splits messages into what goes to T3 together: a command alone, others with their neighbours of the same chat.
+// What guests wrote or a page sent stays apart from the operators' own: one message for T3 counts as theirs as soon as
+// they have a part in it.
 func batches(messages []c3types.Inbound) [][]c3types.Inbound {
 	var single []c3types.Inbound
 	for _, in := range messages {
 		parts := unmerged(in)
-		if weight(&in) <= blocksLimit && !slices.ContainsFunc(parts, func(part c3types.Inbound) bool { word, _ := commandOf(&part); return word != "" }) {
+		isMixed := slices.ContainsFunc(parts, func(part c3types.Inbound) bool { return markOf(part) != markOf(in) })
+		if weight(&in) <= blocksLimit && !isMixed && !slices.ContainsFunc(parts, func(part c3types.Inbound) bool { word, _ := commandOf(&part); return word != "" }) {
 			parts = []c3types.Inbound{in}
 		}
 		single = append(single, parts...)
@@ -87,7 +93,7 @@ func batches(messages []c3types.Inbound) [][]c3types.Inbound {
 		word, _ := commandOf(&in)
 		more := size(asJSON(originOf(&in)))
 		sum, data = sum+weight(&in), data+more
-		if word != "" || isAfterCommand || isFromGuest(in) != isFromGuest(single[i-1]) || sum > blocksLimit || data > originsLimit {
+		if word != "" || isAfterCommand || markOf(in) != markOf(single[i-1]) || routeOf(&in) != routeOf(&single[i-1]) || sum > blocksLimit || data > originsLimit {
 			all, sum, data = append(all, nil), weight(&in), more
 		}
 		all[len(all)-1] = append(all[len(all)-1], in)
@@ -102,16 +108,32 @@ func unmerged(in c3types.Inbound) []c3types.Inbound {
 		return []c3types.Inbound{in}
 	}
 	var parts []c3types.Inbound
+	isKnown := slices.ContainsFunc(in.Merged, func(source c3types.MergedSource) bool { return source.FromPage })
 	for _, source := range in.Merged {
 		part := in
+		if isKnown {
+			part.FromPage = source.FromPage
+		}
 		part.Merged, part.Attachments = nil, nil
 		part.MessageID, part.Sender, part.Text, part.ForwardOrigin = source.MessageID, source.Sender, source.Text, source.ForwardOrigin
+		if in.Sender.Guest != "" && part.Sender.Guest == "" { // an operator no more, as the broker sent it
+			mark, _, _ := strings.Cut(in.Text, "\n")
+			part.Sender.Guest, part.Text = in.Sender.Guest, mark+"\n"+c3types.QuoteGuest(part.Text)
+		}
 		for _, attachment := range in.Attachments {
 			if attachment.SourceMessageID == source.MessageID {
 				part.Attachments = append(part.Attachments, attachment)
 			}
 		}
 		parts = append(parts, part)
+	}
+	return parts
+}
+
+// apart takes a batch apart into what was written.
+func apart(batch []c3types.Inbound) (parts []c3types.Inbound) {
+	for _, in := range batch {
+		parts = append(parts, unmerged(in)...)
 	}
 	return parts
 }
@@ -134,9 +156,16 @@ func guidance(capabilities c3types.Capabilities) string {
 		"as a `<channel>` event", "as a message", "as `<channel>` events", "as messages").Replace(capability.GuidanceFor(capabilities))
 }
 
-// sheet tells the agent what this chat can show, and what it can't do itself without C3's tools.
-func sheet(capabilities c3types.Capabilities, driver string, hasTools bool) string {
-	text := guidance(capabilities)
+// manual is what the agent must know of a chat to write there.
+func (m *member) manual(chat *chatState) string {
+	if chat.isBoard() {
+		return channel.BoardRules(chat.selector(), true)
+	}
+	return guidance(m.capabilities(chat))
+}
+
+// sheet adds to a chat's manual what the agent can't do there itself, and without C3's tools.
+func sheet(text, driver string, hasTools bool) string {
 	if driver == "antigravity" {
 		text = askedForTools + "\n\n" + text
 	} else if !hasTools {
@@ -149,18 +178,32 @@ func sheet(capabilities c3types.Capabilities, driver string, hasTools bool) stri
 	case "codex":
 		may = "Shell commands can reach the user's phone with Allow and Deny. File changes can only be approved in T3."
 	}
-	runes := []rune(may + "\n\n" + text)
-	return string(runes[:min(len(runes), mode.MaxInstructionsRunes)])
+	return may + "\n\n" + text
 }
 
 // inOrder is batches, but when nobody knows whether T3 has what it was given last, that comes first and as it was:
 // T3 knows a repeat by its id, which is made of the messages in it.
 func (m *member) inOrder(messages []c3types.Inbound) [][]c3types.Inbound {
-	var trying *handover
-	if m.locked(func() { trying = m.Trying }); trying == nil {
-		return batches(messages)
+	var inDoubt []*handover
+	m.locked(func() {
+		for _, chat := range m.Chats {
+			if chat.Trying != nil {
+				inDoubt = append(inDoubt, chat.Trying)
+			}
+		}
+	})
+	var first [][]c3types.Inbound
+	for _, trying := range inDoubt {
+		again, others := split(messages, trying)
+		if again != nil {
+			first, messages = append(first, again), others
+		}
 	}
-	var again, others []c3types.Inbound
+	return append(first, batches(messages)...)
+}
+
+// split takes what a handover was made of out of messages, if all of it is there.
+func split(messages []c3types.Inbound, trying *handover) (again, others []c3types.Inbound) {
 	var found []string
 	for _, in := range messages {
 		isIn := func(key string) bool { return slices.Contains(trying.Keys, key) }
@@ -177,57 +220,51 @@ func (m *member) inOrder(messages []c3types.Inbound) [][]c3types.Inbound {
 		}
 	}
 	if !allOf(trying.Keys, func(key string) bool { return slices.Contains(found, key) }) {
-		return batches(messages)
+		return nil, messages
 	}
-	return append([][]c3types.Inbound{again}, batches(others)...)
+	return again, others
 }
 
-func allOf(keys []string, holds func(string) bool) bool {
-	return !slices.ContainsFunc(keys, func(key string) bool { return !holds(key) })
+func allOf[T any](all []T, holds func(T) bool) bool {
+	return !slices.ContainsFunc(all, func(one T) bool { return !holds(one) })
 }
 
-// handOver gives messages from the chat to T3, or does what they ask of C3. It returns nil once T3 has them.
-// The caller holds handing until the broker knows it too.
+// handOver gives messages from the chats to T3, or does what they ask of C3. It returns nil once T3 has them all. One
+// that has to wait holds back only what comes after it in its lane. The caller holds handing until the broker knows it too.
 func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error {
+	var held error
+	waits := map[lane]bool{}
 	for _, batch := range m.inOrder(messages) {
+		var from lane
+		if m.locked(func() { from = m.laneOf(&batch[0]) }); waits[from] {
+			continue
+		}
 		var keys []string
-		var isLoose bool
-		var chat *chatState
-		var mark string
+		chat := from.chat
 		m.locked(func() {
-			isLoose = m.IsLoose
-			batch = slices.DeleteFunc(batch, func(in c3types.Inbound) bool {
-				return !slices.ContainsFunc(keysOf(&in), func(key string) bool { return !slices.Contains(m.Handed, key) })
-			})
-			for i := range batch {
-				if chat = m.chatOf(&batch[i]); chat == nil {
-					return
-				}
-				mark = chatMark(chat.Route)
+			if slices.ContainsFunc(batch, func(in c3types.Inbound) bool {
+				return slices.ContainsFunc(keysOf(&in), func(key string) bool { return slices.Contains(m.Handed, key) })
+			}) {
+				batch = slices.DeleteFunc(apart(batch), func(in c3types.Inbound) bool { return m.isHanded(&in) })
 			}
 		})
-		if isLoose {
-			return errApart
-		}
 		if len(batch) == 0 {
 			continue
 		}
 		if chat == nil {
-			return errElsewhere
+			held, waits[from] = errElsewhere, true
+			continue
 		}
 		for i := range batch {
 			keys = append(keys, keysOf(&batch[i])...)
 		}
-		send := handover{ID: digest(strings.Join(keys, "\n")) + mark, Keys: keys}
-		if slices.ContainsFunc(batch, isFromGuest) {
-			send.ID = guestMark + send.ID
-		}
+		send := handover{ID: from.mark + digest(strings.Join(keys, "\n")) + chatMark(chat.Route), Keys: keys}
 		word, rest := commandOf(&batch[0])
 		send.IsRaw = word != ""
 		m.locked(func() {
-			send.Try = chat.Refused
-			if m.Trying != nil && len(m.Trying.Keys) == len(keys) && allOf(keys, func(key string) bool { return slices.Contains(m.Trying.Keys, key) }) {
-				send.ID, send.Try, send.Agent = m.Trying.ID, m.Trying.Try, m.Trying.Agent
+			send.Try = m.Refused
+			if t := chat.Trying; t != nil && len(t.Keys) == len(keys) && allOf(keys, func(key string) bool { return slices.Contains(t.Keys, key) }) {
+				send.ID, send.Try, send.Agent = t.ID, t.Try, t.Agent
 			}
 		})
 		var err error
@@ -245,13 +282,18 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 			})
 		}
 		if err == nil {
-			err = m.change(func() { m.markHanded(keys) })
+			err = m.change(func() { m.markHanded(keys); m.untell(chat, from.about()) })
 		}
-		if err != nil {
+		if err == nil {
+			continue
+		}
+		if err = (heldUp{from, err}); !m.mayPass(err) {
 			return err
 		}
+		m.hold(err)
+		held, waits[from] = err, true
 	}
-	return nil
+	return held
 }
 
 func (c *conversation) markHanded(keys []string) {
@@ -267,18 +309,23 @@ func (c *conversation) markHanded(keys []string) {
 func (c *conversation) landed(send handover) {
 	c.markHanded(send.Keys)
 	for _, chat := range c.Chats {
+		chat.NeedsSheet = chat.NeedsSheet || send.IsFresh // the rules go with the context
 		if !send.IsRaw && chat.isOurs(messagePrefix+send.ID) {
 			chat.NeedsSheet, chat.Agent = false, send.Agent
 		}
 	}
-	c.IsFresh, c.isChanged = false, true
+	if c.isChanged = true; send.IsFresh {
+		c.IsFresh = false
+	}
 	c.settled(send)
 }
 
 // settled notes that it is known whether T3 has a message.
 func (c *conversation) settled(send handover) {
-	if c.Trying != nil && c.Trying.ID == send.ID {
-		c.Trying, c.isChanged = nil, true
+	for _, chat := range slices.Concat(c.Chats, c.Past) {
+		if chat.Trying != nil && chat.Trying.ID == send.ID {
+			chat.Trying, c.isChanged = nil, true
+		}
 	}
 }
 
@@ -287,7 +334,7 @@ func (m *member) command(ctx context.Context, chat *chatState, send handover, in
 	switch strings.ToLower(word) {
 	case "stop":
 		var run string
-		m.locked(func() { run = m.currentRun(); m.stopped, m.isStopping = run, true })
+		m.locked(func() { run = m.currentRun(); m.stopped, m.stopper, m.isStopping = run, chat, true })
 		err := m.order(ctx, chat, send, "/stop", "thread.stop", nil, "Stopped.")
 		m.change(func() { m.isStopping = false; m.noteHeld(chat, time.Now()) })
 		if err == nil {
@@ -301,25 +348,25 @@ func (m *member) command(ctx context.Context, chat *chatState, send handover, in
 			m.change(func() { m.say(chat, "This T3 can't empty the context; start a new thread there.") })
 			return nil
 		}
-		m.change(func() {
-			m.IsFresh, m.isChanged = true, true
-			for _, chat := range m.Chats { // the rules go with the context
-				chat.NeedsSheet = true
-			}
-		})
 		if rest == "" && len(in.Attachments) == 0 {
-			m.change(func() { m.say(chat, "Your next message starts with an empty context.") })
+			m.change(func() {
+				m.IsFresh, m.isChanged = true, true
+				for _, chat := range m.Past {
+					if chat.Trying != nil { // it was for the context before
+						chat.Trying.IsFresh = false
+					}
+				}
+				m.say(chat, "Your next message starts with an empty context.")
+			})
 			return nil
 		}
-		in.Text, send.IsRaw = rest, false
+		in.Text, send.IsRaw, send.IsFresh = rest, false, true // only this one, or another chat's could go first and take that
 		return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, "")
 	case "model":
-		moves := m.movesNow()
-		m.working.Go(func() { m.chooseModel(ctx, chat, moves, rest) })
+		m.working.Go(func() { m.chooseModel(ctx, chat, rest) })
 		return nil
 	case "effort":
-		moves := m.movesNow()
-		m.working.Go(func() { m.chooseEffort(ctx, chat, moves, rest) })
+		m.working.Go(func() { m.chooseEffort(ctx, chat, rest) })
 		return nil
 	}
 	return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, strings.TrimSpace("/"+word+" "+rest))
@@ -541,14 +588,14 @@ func (p provider) models() (names []any, slugs map[string]string) {
 	return names, slugs
 }
 
-// movesNow says how often the thread got another chat, for what has to stop when it gets one more.
-func (m *member) movesNow() (moves int) {
-	m.locked(func() { moves = m.moves })
-	return moves
+// hasStill is takesFrom for who doesn't hold the store's lock.
+func (m *member) hasStill(chat *chatState) (isSo bool) {
+	m.locked(func() { isSo = m.takesFrom(chat) })
+	return isSo
 }
 
 // choose returns the name that the owner sent, whole or as its id, or else the one they tap. It is "" if nobody does.
-func (m *member) choose(ctx context.Context, chat *chatState, moves int, command, question string, names []any, ids map[string]string, wanted, unknown string) string {
+func (m *member) choose(ctx context.Context, chat *chatState, command, question string, names []any, ids map[string]string, wanted, unknown string) string {
 	named := ""
 	for name, id := range ids {
 		if strings.EqualFold(id, wanted) {
@@ -564,16 +611,14 @@ func (m *member) choose(ctx context.Context, chat *chatState, moves int, command
 	if wanted != "" {
 		question = unknown + " " + question
 	}
-	var route string
-	hasLeft := false // the chat that wanted this
-	if m.locked(func() { route, hasLeft = chat.Route, m.moves != moves }); hasLeft {
+	if !m.hasStill(chat) {
 		return ""
 	}
-	answer := m.session.Ask(ctx, m.conn, map[string]any{"question": question, "options": names, "only_route": route, "not_for_guests": true}, askShownWithin, askAnsweredWithin)
+	answer := m.session.Ask(ctx, m.conn, map[string]any{"question": question, "options": names, "only_route": chat.Route, "not_for_guests": true}, askShownWithin, askAnsweredWithin)
 	text := resultText(answer)
 	m.change(func() {
-		switch hasLeft = m.moves != moves; {
-		case hasLeft || !answer.IsError:
+		switch {
+		case !answer.IsError:
 		case strings.Contains(text, "nothing was sent: guests"):
 			var known []string // what can be sent with the command
 			for _, name := range names {
@@ -590,14 +635,14 @@ func (m *member) choose(ctx context.Context, chat *chatState, moves int, command
 			m.say(chat, "The buttons can't be shown: "+text)
 		}
 	})
-	if hasLeft || answer.IsError || !slices.Contains(names, any(text)) {
+	if answer.IsError || !slices.Contains(names, any(text)) {
 		return ""
 	}
 	return text
 }
 
 // chooseModel gives the thread the model that the owner named, or lets them tap one, or another agent and its model.
-func (m *member) chooseModel(ctx context.Context, chat *chatState, moves int, wanted string) {
+func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string) {
 	providers, err := m.providers(ctx)
 	if err != nil {
 		m.change(func() { m.say(chat, "T3 didn't say which models it has. Try again.") })
@@ -634,16 +679,16 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, moves int, wa
 			break
 		}
 	}
-	name := m.choose(ctx, chat, moves, "model", "Which model for this thread? Now: "+current, names, slugs, wanted, "This agent has no model of that name.")
+	name := m.choose(ctx, chat, "model", "Which model for this thread? Now: "+current, names, slugs, wanted, "This agent has no model of that name.")
 	done := name
 	if name == otherAgent {
-		agent := m.choose(ctx, chat, moves, "model", "Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it.", agents, nil, "", "")
+		agent := m.choose(ctx, chat, "model", "Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it.", agents, nil, "", "")
 		if agent == "" {
 			return
 		}
 		chosen = others[agent]
 		names, slugs = chosen.models()
-		name = m.choose(ctx, chat, moves, "model", "Which model of "+agent+"?", names, nil, "", "")
+		name = m.choose(ctx, chat, "model", "Which model of "+agent+"?", names, nil, "", "")
 		done = name + " (" + agent + ")"
 	}
 	if name == "" {
@@ -651,7 +696,7 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, moves int, wa
 	}
 	m.choosing.Lock()
 	defer m.choosing.Unlock()
-	if m.movesNow() != moves {
+	if !m.hasStill(chat) {
 		return
 	}
 	last := m.known().ModelSelection
@@ -684,7 +729,7 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, moves int, wa
 
 // chooseEffort sets how much the thread's model thinks, to what the owner named or taps. Claude Code goes by it at once,
 // other agents at the latest from the next turn that a message starts.
-func (m *member) chooseEffort(ctx context.Context, chat *chatState, moves int, wanted string) {
+func (m *member) chooseEffort(ctx context.Context, chat *chatState, wanted string) {
 	providers, err := m.providers(ctx)
 	if err != nil {
 		m.change(func() { m.say(chat, "T3 didn't say which levels this model has. Try again.") })
@@ -708,13 +753,13 @@ func (m *member) chooseEffort(ctx context.Context, chat *chatState, moves int, w
 		m.change(func() { m.say(chat, "T3 lists no effort levels for this model.") })
 		return
 	}
-	name := m.choose(ctx, chat, moves, "effort", "Which effort for this thread? Now: "+effort.name(effort.used(now.Options)), names, ids, wanted, "This model has no effort of that name.")
+	name := m.choose(ctx, chat, "effort", "Which effort for this thread? Now: "+effort.name(effort.used(now.Options)), names, ids, wanted, "This model has no effort of that name.")
 	if name == "" {
 		return
 	}
 	m.choosing.Lock()
 	defer m.choosing.Unlock()
-	if m.movesNow() != moves {
+	if !m.hasStill(chat) {
 		return
 	}
 	target := m.known().ModelSelection
@@ -753,8 +798,7 @@ func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model,
 var (
 	errGone      = errors.New("the thread is archived or deleted")
 	errOther     = errors.New("this T3 lacks what C3 needs to deliver")
-	errApart     = errors.New("the thread has no topic any more")
-	errElsewhere = errors.New("the message came from a chat that the thread had before")
+	errElsewhere = errors.New("the message came from a chat that the thread doesn't have now")
 	errFull      = errors.New("the thread has full access and T3 doesn't take it away now")
 	errOldBroker = errors.New("the broker's queue: it is from an older C3; restart it")
 	errHeld      = errors.New("the chat stopped the thread, and hasn't written since")
@@ -764,7 +808,12 @@ var (
 func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound, raw string) error {
 	thread := m.known()
 	var isFresh, needsSheet, hasQuestion bool
-	var notice, route string
+	var notice string
+	var place, more string // the chat as the agent knows it, and how to name it where there are others
+	var lost []string
+	if !m.hasStill(chat) {
+		return errElsewhere
+	}
 	m.locked(func() {
 		agent := m.view.thread.ModelSelection.InstanceID
 		if agent != "" && chat.Agent != agent { // it knows nothing of this chat, or that isn't known
@@ -774,7 +823,10 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 			chat.NeedsSheet, chat.Agent, m.isChanged = true, "", true
 		}
 		send.Agent = cmp.Or(send.Agent, agent)
-		isFresh, needsSheet, hasQuestion, notice, route = m.IsFresh, chat.NeedsSheet, m.hasQuestion(), chat.Notice, chat.Route
+		isFresh, needsSheet, hasQuestion, notice, lost = m.IsFresh || send.IsFresh, chat.NeedsSheet || m.IsFresh || send.IsFresh, m.hasQuestion(), chat.Notice, slices.Clone(m.Lost)
+		if place = chat.selector(); len(m.Chats) > 1 {
+			more = place
+		}
 	})
 	if thread.ArchivedAt != "" || thread.DeletedAt != "" {
 		return errGone
@@ -794,16 +846,21 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	if checked.ModelSelection.InstanceID != thread.ModelSelection.InstanceID || checked.RuntimeMode != mode {
 		return t3.ErrDown
 	}
+	if !m.hasStill(chat) { // T3 can take a while to change the mode
+		return errElsewhere
+	}
 	if err := m.resume(ctx, chat, messages); err != nil {
 		return err
 	}
-	if err := m.makeWay(ctx, chat, send, messages); err != nil {
+	if err := m.makeWay(ctx, chat, send, messages, mode); err != nil {
 		return err
 	}
 	text := raw
 	var attachments = []t3.Attachment{}
-	place := m.places()[route]
-	about := note{Topic: place.Name, Channel: place.Channel}
+	about := note{Channel: place, AnswerOn: more, Lost: lost}
+	if chat.isTelegram() {
+		about.Topic = m.places()[chat.Route].Name
+	}
 	var parts []string
 	for i := range messages {
 		if raw == "" {
@@ -831,7 +888,7 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	var records map[string]any
 	if raw == "" {
 		if needsSheet {
-			about.Notice, about.Rules = notice, sheet(m.capabilities(), driver, m.hasTools.Load())
+			about.Notice, about.Rules = notice, sheet(m.manual(chat), driver, m.hasTools.Load())
 		}
 		text, records = about.over(inOne(messages, parts))
 	} else if send.IsTap {
@@ -850,14 +907,13 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	if records != nil {
 		payload["context"] = records
 	}
-	if raw == "" && !slices.ContainsFunc(messages, isFromGuest) { // T3 names a thread that has no message and no name yet
+	isOwners := isOwnID(messagePrefix + send.ID)
+	if raw == "" && isOwners { // T3 names a thread that has no message and no name yet
 		payload["titleSeed"] = titleOf(&messages[0])
 	}
-	isApart := strings.HasPrefix(send.ID, guestMark) // a guest doesn't interrupt the owner's turn, nor get its answer
-	m.locked(func() {
-		isFullRun := mode != fullMode && m.FullRun != "" && m.FullRun == m.latest(isAtWork) // it has more power than the thread now
-		isApart = isApart || isFullRun || m.isQueueing(chat) || m.holds(m.currentRun(), chat.isForeign, map[string]bool{})
-	})
+	isApart := false
+	m.locked(func() { isApart = !isOwners || m.mustWait(chat, mode) }) // a guest doesn't interrupt the owner's turn, nor get its answer; a page doesn't either
+	send.IsFresh = isFresh
 	switch {
 	case isFresh:
 		payload["freshContext"] = true
@@ -865,23 +921,24 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		payload["deliveryIntent"] = "auto" // T3 puts it into the turn at work, if there is one
 	}
 	// Before T3 has it: the turn at work can end while T3 takes this in.
-	var isLoose, isElsewhere, isOther bool
+	var isElsewhere, isOther bool
 	if err := m.change(func() {
-		isLoose, isElsewhere, isOther = m.IsLoose, !chat.isOurs(messagePrefix+send.ID), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode || !m.isCurrent
-		if isLoose || isElsewhere || isOther { // files take a while
+		isElsewhere, isOther = !m.takesFrom(chat), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode || !m.isCurrent
+		if isElsewhere || isOther { // files take a while
 			m.overtaking = ""
 			return
 		}
 		chat.HasGuests = chat.HasGuests || slices.ContainsFunc(messages, isGuestsOwn)
 		if chat.Pending, m.isChanged = messagePrefix+send.ID, true; send.Keys != nil {
-			m.Trying = &send
+			chat.Trying = &send
+		}
+		if len(messages) > 0 {
+			remember(&chat.Asked, asked{messagePrefix + send.ID, messages[len(messages)-1].MessageID})
 		}
 	}); err != nil {
 		return err
 	}
 	switch {
-	case isLoose:
-		return errApart
 	case isElsewhere:
 		return errElsewhere
 	case isOther: // the next try looks at the agent and mode again
@@ -896,16 +953,17 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		switch {
 		case errors.As(err, &refused):
 			m.settled(send)
-			chat.Refused, m.refusal, m.isChanged = chat.Refused+1, send.Keys, true
+			m.Refused, m.refusal, m.isChanged = m.Refused+1, send.Keys, true
 		case err == nil:
 			m.landed(send)
+			m.Lost = slices.DeleteFunc(m.Lost, func(name string) bool { return raw == "" && slices.Contains(lost, name) })
 			if a := m.Access; a != nil && a.IsInDoubt {
 				a.Later, m.isChanged = messagePrefix+send.ID, true
 			}
-			if isGuests(messagePrefix+send.ID) && !m.isShown(messagePrefix+send.ID) {
+			if !m.isShown(messagePrefix + send.ID) {
 				m.unseen = append(m.unseen, messagePrefix+send.ID)
 			}
-			if payload["deliveryIntent"] == nil && !isGuests(messagePrefix+send.ID) && !m.hasRunOf(messagePrefix+send.ID) {
+			if payload["deliveryIntent"] == nil && isOwners && !m.hasRunOf(messagePrefix+send.ID) {
 				m.queued = messagePrefix + send.ID
 			}
 		}
@@ -913,13 +971,19 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	return errors.Join(err, saved)
 }
 
-// resume lets what T3 holds back go before the next message, as T3's own apps do. A guest's message lets go only
-// what guests wrote.
+// mustWait says whether a chat's own message gets a turn of its own while another is at work.
+func (c *conversation) mustWait(chat *chatState, mode string) bool {
+	isFullRun := mode != fullMode && c.FullRun != "" && c.FullRun == c.latest(isAtWork) // it has more power than the thread now
+	return isFullRun || c.isQueueing(chat) || c.isApart(chat, c.currentRun())
+}
+
+// resume lets what T3 holds back go before the next message, as T3's own apps do. A guest's message or a page's lets go
+// only what isn't the owner's own.
 func (m *member) resume(ctx context.Context, chat *chatState, messages []c3types.Inbound) error {
 	var held []string
 	m.locked(func() { held = m.held() })
 	messages = slices.DeleteFunc(slices.Clone(messages), func(in c3types.Inbound) bool { return in.IsEvent() })
-	if len(held) == 0 || len(messages) == 0 || slices.ContainsFunc(messages, isFromGuest) && !allOf(held, isGuests) {
+	if len(held) == 0 || len(messages) == 0 || !allOf(messages, isOwn) && slices.ContainsFunc(held, isOwnID) {
 		return nil
 	}
 	err := m.give(ctx, map[string]any{"type": "queue.resume", "commandId": "c3:cmd:" + rand.Text(), "threadId": m.id})
@@ -952,6 +1016,23 @@ func (m *member) fitted(ctx context.Context, in c3types.Inbound) (string, []t3.A
 	in.Merged, in.ReplyTo, in.Text = nil, nil, mark+"(This message is too long to stand here. All of it is in the attached file "+name+": read that.)"
 	return words(&in), []t3.Attachment{file}, err
 }
+
+// isOwn says whether a message is an operator's own word: no guest has a part in it, and no page's script sent it. All
+// that needs the owner's word asks this.
+func isOwn(in c3types.Inbound) bool { return markOf(in) == "" }
+
+// markOf says in a message's id in T3 whose words it has.
+func markOf(in c3types.Inbound) string {
+	switch {
+	case isFromGuest(in):
+		return guestMark
+	case in.FromPage:
+		return pageMark
+	}
+	return ""
+}
+
+func routeOf(in *c3types.Inbound) string { return ipc.RouteID(in.Channel, in.ChatID, in.TopicID) }
 
 // isFromGuest says whether a guest has a part in a message: their own words, or a vote.
 func isFromGuest(in c3types.Inbound) bool {
@@ -1044,79 +1125,88 @@ func (m *member) catchUp(ctx context.Context) error {
 }
 
 func (m *member) takeWaiting(ctx context.Context) (isMore bool, err error) {
-	var isLoose bool
-	if m.locked(func() { isLoose = m.IsLoose }); isLoose {
-		return false, nil
-	}
-	all, members, err := m.fetch(ctx, 1000) // what stops or lifts the first ones can stand far behind
-	if err != nil {
-		return false, err
-	}
-	waiting := all[:min(len(all), 50)]
-	ready := slices.IndexFunc(waiting, isUnheard)
-	if m.isStuck = ready >= 0; ready < 0 {
-		ready = len(waiting)
-	}
-	if ready == 0 {
-		return false, nil
-	}
-	if err := m.handOverOrStop(ctx, waiting[:ready], all); err != nil {
-		return false, err
-	}
-	var again []*ipc.InboundMsg // the broker pushed these as well, and Handed forgets them before a long queue is through
+	var chats []*chatState
 	m.locked(func() {
-		for _, push := range m.pushed {
-			if allOf(keysOf(&push.Inbound), func(key string) bool { return slices.Contains(m.Handed, key) }) {
-				again = append(again, push)
+		chats = slices.DeleteFunc(slices.Clone(m.Chats), func(chat *chatState) bool { return chat.isLeaving })
+	})
+	var all, ready []c3types.Inbound
+	var others, members []ipc.FetchReceiptMember // of all, and of those that are ready
+	unheard := map[lane]bool{}
+	for _, chat := range chats {
+		waiting, known, err := m.fetch(ctx, chat, 1000) // what stops or lifts the first ones can stand far behind
+		if err != nil {
+			return false, err
+		}
+		all, others = append(all, waiting...), append(others, known...)
+		for i, in := range waiting[:min(len(waiting), 50)] {
+			from := lane{chat, markOf(in)}
+			if unheard[from] = unheard[from] || isUnheard(in); !unheard[from] {
+				ready, members = append(ready, in), append(members, known[i])
 			}
 		}
+	}
+	m.isStuck = slices.Contains(slices.Collect(maps.Values(unheard)), true)
+	if len(ready) == 0 {
+		return false, nil
+	}
+	held := m.handOverOrStop(ctx, ready, all)
+	m.finishHanded() // the broker pushed some of these as well, and Handed forgets them before a long queue is through
+	done := members  // no others: the queue can have changed in between
+	m.locked(func() {
+		if held == nil {
+			return
+		}
+		done = nil
+		for i := range all { // a /stop can stand far behind what it holds back
+			if m.isHanded(&all[i]) {
+				done = append(done, others[i])
+			}
+		}
+		if errors.Is(held, errHeld) && allOf(all, func(in c3types.Inbound) bool { return m.isStopped(&in) || m.isHanded(&in) }) {
+			held = nil // until somebody writes in one of these chats, another look would find the same
+		}
 	})
-	for _, push := range again {
-		m.finish(push)
+	if len(done) == 0 {
+		return false, held
 	}
 	last := m.took
-	m.took = members[:ready] // no others: the queue can have changed in between
+	m.took = done
 	if err := m.session.Take(m.conn, m.took); err != nil {
 		return false, err
 	}
 	if slices.ContainsFunc(m.took, func(member ipc.FetchReceiptMember) bool { return slices.Contains(last, member) }) {
 		return false, errors.New("the broker's queue still has what was taken") // it can't write, and answers no take
 	}
-	return true, nil
+	return held == nil, held
+}
+
+// isStopped says whether a message waits because of a /stop, until its chat writes again.
+func (c *conversation) isStopped(in *c3types.Inbound) bool {
+	chat := c.chatOf(in)
+	return chat != nil && chat.StoppedAt != 0
 }
 
 // handOverOrStop is handOver, but a /stop doesn't wait behind a message that T3 doesn't take. After it, what came
-// before stays where it is until the chat writes again. queue is all that is known to wait, messages among it.
+// before stays where it is until its chat writes again: the ids of two chats can't be compared. queue is all that is
+// known to wait, messages among it.
 func (m *member) handOverOrStop(ctx context.Context, messages, queue []c3types.Inbound) error {
-	var all []c3types.Inbound // that wait, one by one
-	look := func() {
-		all = nil
-		for _, in := range queue {
-			all = append(all, unmerged(in)...)
-		}
-		for _, push := range m.pushed {
-			all = append(all, unmerged(push.Inbound)...)
-		}
-	}
-	var isHeld bool
+	ready := messages
 	_ = m.change(func() {
-		chat := m.chat()
-		look()
-		if chat.StoppedAt != 0 && isLifted(all, chat.StoppedAt) {
-			chat.StoppedAt, m.isChanged = 0, true
+		if queue != nil { // else a guest could let go what the owner wrote, which nobody has looked at
+			m.lift(queue)
 		}
-		isHeld = chat.StoppedAt != 0
+		ready = slices.DeleteFunc(slices.Clone(messages), func(in c3types.Inbound) bool { return m.isStopped(&in) })
 	})
-	if isHeld {
-		return errHeld
-	}
-	err := m.handOver(ctx, messages)
-	if err == nil {
+	err := m.handOver(ctx, ready)
+	if err == nil && len(ready) == len(messages) {
 		return nil
 	}
-	var stops []c3types.Inbound
+	if err == nil { // what is held may have another /stop among it
+		err = errHeld
+	}
+	var all, stops []c3types.Inbound
 	m.locked(func() {
-		look() // a /stop can have come while T3 didn't answer
+		all = m.thatWait(queue) // a /stop can have come while T3 didn't answer
 		for _, in := range all {
 			word, _ := commandOf(&in)
 			if strings.EqualFold(word, "stop") && !slices.Contains(m.Handed, keysOf(&in)[0]) {
@@ -1127,28 +1217,62 @@ func (m *member) handOverOrStop(ctx context.Context, messages, queue []c3types.I
 	if len(stops) == 0 || m.handOver(ctx, stops[len(stops)-1:]) != nil {
 		return err
 	}
-	last := stops[len(stops)-1].MessageID
 	_ = m.change(func() {
-		chat := m.chat()
+		stoppedAt := map[*chatState]int64{}
 		for _, stop := range stops {
 			m.markHanded(keysOf(&stop))
+			chat := m.chatOf(&stop)
+			stoppedAt[chat] = max(stoppedAt[chat], stop.MessageID)
 		}
-		if !isLifted(all, last) {
-			chat.StoppedAt, m.overtaking, m.isChanged = last, "", true
-			m.tellWaiting(chat, ", because the turn was stopped")
+		for _, in := range all { // a chat without a /stop of its own is held back as far as it has written
+			if chat := m.chatOf(&in); !slices.ContainsFunc(stops, func(stop c3types.Inbound) bool { return m.chatOf(&stop) == chat }) &&
+				!slices.Contains(m.Handed, keysOf(&in)[0]) {
+				stoppedAt[chat] = max(stoppedAt[chat], in.MessageID)
+			}
+		}
+		for _, chat := range m.Chats {
+			if last := stoppedAt[chat]; last != 0 && !m.isLifted(chat, all, last) {
+				chat.StoppedAt, m.overtaking, m.isChanged = max(chat.StoppedAt, last), "", true
+				m.tellWaiting(chat, ", because the turn was stopped")
+			}
 		}
 	})
+	m.finishHanded()
 	return errHeld
 }
 
-// isLifted says whether somebody wrote after a /stop, so that what waits from before it goes in. A guest's word is
-// enough only for guests.
+// thatWait are the messages that are known to wait, one by one.
+func (m *member) thatWait(queue []c3types.Inbound) (all []c3types.Inbound) {
+	for _, in := range queue {
+		all = append(all, unmerged(in)...)
+	}
+	for _, push := range m.pushed {
+		all = append(all, unmerged(push.Inbound)...)
+	}
+	return all
+}
+
+// lift lets go what a /stop holds back in the chats that have written since.
+func (m *member) lift(queue []c3types.Inbound) {
+	for _, chat := range m.Chats {
+		if chat.StoppedAt != 0 && m.isLifted(chat, m.thatWait(queue), chat.StoppedAt) {
+			chat.StoppedAt, m.isChanged = 0, true
+		}
+	}
+}
+
+func (m *member) isLifted(chat *chatState, waiting []c3types.Inbound, stop int64) bool {
+	return isLifted(slices.DeleteFunc(slices.Clone(waiting), func(in c3types.Inbound) bool { return m.chatOf(&in) != chat }), stop)
+}
+
+// isLifted says whether somebody wrote after a /stop, so that what waits from before it goes in. A guest's word or a
+// page's is enough only for what isn't the owner's own.
 func isLifted(messages []c3types.Inbound, stop int64) bool {
-	isOwners := func(in c3types.Inbound) bool { return !isFromGuest(in) && !in.IsEvent() }
+	isOwners := func(in c3types.Inbound) bool { return isOwn(in) && !in.IsEvent() }
 	word := func(in c3types.Inbound) string { word, _ := commandOf(&in); return strings.ToLower(word) }
-	hasOwners := slices.ContainsFunc(messages, func(in c3types.Inbound) bool { return in.MessageID < stop && isOwners(in) && word(in) != "stop" })
+	hasOwners := slices.ContainsFunc(messages, func(in c3types.Inbound) bool { return in.MessageID <= stop && isOwners(in) && word(in) != "stop" })
 	return slices.ContainsFunc(messages, func(in c3types.Inbound) bool {
-		return in.MessageID > stop && !in.IsEvent() && (isOwners(in) || !hasOwners)
+		return in.MessageID > stop && !in.IsEvent() && word(in) != "stop" && (isOwners(in) || !hasOwners)
 	})
 }
 
@@ -1159,14 +1283,15 @@ func isUnheard(in c3types.Inbound) bool {
 	})
 }
 
-// fetch looks at what waits in the broker's queue, and takes nothing.
-func (m *member) fetch(ctx context.Context, limit int) ([]c3types.Inbound, []ipc.FetchReceiptMember, error) {
+// fetch looks at what waits in the broker's queue for a chat, and takes nothing.
+func (m *member) fetch(ctx context.Context, chat *chatState, limit int) ([]c3types.Inbound, []ipc.FetchReceiptMember, error) {
 	id := fmt.Sprint(m.session.NextID.Add(1))
 	answers := make(chan ipc.FetchQueueResp, 1)
 	m.session.FetchMu.Lock()
 	m.session.Fetches[id] = answers
 	m.session.FetchMu.Unlock()
-	if err := m.conn.WriteJSON(ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: id, Limit: limit, Identities: true}); err != nil {
+	defer func() { m.session.FetchMu.Lock(); delete(m.session.Fetches, id); m.session.FetchMu.Unlock() }()
+	if err := m.conn.WriteJSON(ipc.FetchQueueReq{Op: ipc.OpFetchQueue, ID: id, Channel: chat.Route, Limit: limit, Identities: true}); err != nil {
 		return nil, nil, err
 	}
 	select {

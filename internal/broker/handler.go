@@ -691,19 +691,28 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 	}
 	// The full set in every case, also when nothing was recovered: the adapter
 	// takes it for what the session holds.
-	resp.Routes, resp.Output = b.routeSetRefs(stub)
-	resp.ChannelCaps = b.channelCaps(resp.Routes)
-	if stub.Thread != "" && len(stub.Routes()) > 0 { // a terminal may have been faster, and then nothing asked the thread to let go
-		resp.InTerminals = b.inTerminals()
-	} else if stub.Thread != "" { // and has its chat; the thread drops what it still has for that once it hears so
-		go func() { // T3 can take a while, and the thread's connection has other things to read
-			defer recoverGoroutine("broker.settleLostChat")
-			b.settleLostChat(stub)
-			_ = conn.WriteJSON(resp)
-		}()
-		return
+	respond := func(isSettled bool) {
+		resp.Routes, resp.Output = b.routeSetRefs(stub)
+		resp.ChannelCaps = b.channelCaps(resp.Routes)
+		if isSettled && stub.Thread != "" && len(resp.Routes) > 0 { // a terminal may have been faster, and then nothing asked the thread to let go
+			resp.InTerminals = b.inTerminals()
+		}
+		_ = conn.WriteJSON(resp)
 	}
-	_ = conn.WriteJSON(resp)
+	if stub.Thread != "" { // and may have one of its chats; the thread drops what it still has for that once it hears so
+		if lost := b.lostToTerminals(stub); len(lost) > 0 {
+			if len(stub.Routes()) > 0 { // what it still has for the others goes there first, and until then it lets go of nothing
+				respond(false)
+			}
+			go func() { // T3 can take a while, and the thread's connection has other things to read
+				defer recoverGoroutine("broker.settleLostChats")
+				b.settleLostChats(lost)
+				respond(true) // with what it has by now
+			}()
+			return
+		}
+	}
+	respond(true)
 }
 
 // handleToolCall dispatches a tool-call to the worker for the selected held
@@ -928,7 +937,7 @@ func (b *Broker) handleAskRegister(conn *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 	if req.NotForGuests && b.isGuestChat(route) {
-		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: errNotForGuests.Error(), IsGuestChat: true})
+		_ = conn.WriteJSON(ipc.AskRegisteredMsg{Op: ipc.OpAskRegistered, AskID: req.AskID, Err: errNotForGuests.Error(), IsGuestChat: true, OnlyRoute: req.OnlyRoute})
 		return
 	}
 

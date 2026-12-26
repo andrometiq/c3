@@ -216,6 +216,7 @@ type SystemEvent struct {
 	Level   string `json:"Level"`  // "warn" | "info"
 	Title   string `json:"Title"`
 	Message string `json:"Message"`
+	Route   string `json:"Route,omitempty"` // the chat that the session has lost, as ipc.RouteID names it
 }
 
 // HealthState is the coarse fetch-health state of a channel's inbound path.
@@ -310,6 +311,7 @@ type MergedSource struct {
 	Sender        Sender         `json:"Sender"`
 	Text          string         `json:"Text,omitempty"`
 	ForwardOrigin *ForwardOrigin `json:"ForwardOrigin,omitempty"`
+	FromPage      bool           `json:"FromPage,omitempty"` // as Inbound's: a page's act can be merged with the owner's own words
 }
 
 // Attachment is one piece of attached media on an Inbound. Channel

@@ -99,12 +99,12 @@ func TestAReplyInATurnTypedIntoAtTheDesk(t *testing.T) {
 				inGuestChat(chat, adapter)
 			}
 			thread := toolsOf(t, adapter)
-			eventually(t, "the chat's turn", func() bool { isChat, _ := thread.Turn(); return isChat && !thread.IsShared() })
+			eventually(t, "the chat's turn", func() bool { now := thread.Talk().Chats[0]; return now.IsAsking && !now.IsShared })
 			if result := run(t.Context(), thread, "reply", map[string]any{"text": "hello"}); result.IsError {
 				t.Fatalf("a turn of the chat alone: %q", resultText(result))
 			}
 			server.tell(`message.updated {"id":"typed:1","runId":"run:1","createdBy":"user","text":"first tell me what it costs"}`)
-			eventually(t, "the typed line", thread.IsShared)
+			eventually(t, "the typed line", func() bool { return thread.Talk().Chats[0].IsShared })
 			if result := run(t.Context(), thread, "reply", map[string]any{"text": "90,000 a month"}); !result.IsError || len(chat.received()) != 1 {
 				t.Errorf("the guests read %q; the agent hears %q", chat.received(), resultText(result))
 			}
@@ -145,7 +145,7 @@ func TestAPollIsNoWordOfTheOwner(t *testing.T) {
 	t.Logf("T3 gets, as the user's message: %q", waitForTexts(t, server, 1)[0])
 	m := adapter.members[threadID]
 	eventually(t, "the message in T3", func() (isIn bool) { m.locked(func() { isIn = len(m.messages) > 0 }); return isIn })
-	if _, isByOperator := toolsOf(t, adapter).Turn(); isByOperator {
+	if toolsOf(t, adapter).Talk().IsByOperator {
 		t.Error("the turn counts as one that an operator started")
 	}
 }

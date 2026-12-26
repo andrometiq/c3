@@ -24,7 +24,7 @@ const (
 	T3Connect = "connect" // connect ThreadID to a chat
 	T3New     = "new"     // make a thread in Folder and connect it
 	T3Import  = "import"  // have a thread go on with Session, and connect it
-	T3Release = "release" // have the threads that go on with Session end their agent and let go of their chat; ThreadID has just lost its own to Session
+	T3Release = "release" // have the threads that go on with Session end their agent and let go of their chats; ThreadID has just lost one to Session
 	T3Name    = "name"    // give ThreadID the name Title
 	T3Status  = "status"  // tell what ThreadID is doing, for /status
 )

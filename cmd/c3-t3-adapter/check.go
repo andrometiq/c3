@@ -36,6 +36,7 @@ type lab struct {
 	labParts
 	ctx             context.Context
 	folder, address string // the address is T3's
+	boards          string // the web channel's, which serves them
 	bot             *standin.Bot
 	client          *t3.Client
 	threads         [7]string
@@ -84,6 +85,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"typing and /t3 tell that a turn runs", l.checkWorking},
 		{"a question with buttons", l.checkAsk},
 		{"cards for what T3 asks", l.checkCards},
+		{"a board beside the topic", l.checkBoards},
 		{"/t3 makes a thread in another folder", l.checkNewThread},
 		{"Codex proves its thread", l.checkCodex},
 		{"a file goes along", l.checkFile},
@@ -268,7 +270,11 @@ func (l *lab) checkCodex() error {
 		return err
 	}
 	l.bot.Says(3, "CALL HERALD")
-	return errors.Join(l.expect(3, "HERALD"), l.checkCall(3, "c3_t3.reply call_", false))
+	if err := errors.Join(l.expect(3, "HERALD"), l.checkCall(3, "c3_t3.reply call_", false)); err != nil {
+		return err
+	}
+	l.bot.Says(3, "CALL ON telegram NAMED")
+	return l.expect(3, "NAMED")
 }
 
 func (l *lab) checkDesk() error { return l.typeIn(1, "Reply with exactly: DESK") }
@@ -610,13 +616,15 @@ func (l *lab) setUp() error {
 	if err := errors.Join(os.Mkdir(l.path("home", ".claude"), 0o700), os.Symlink(filepath.Join(os.Getenv("HOME"), ".claude", "projects"), l.path("home", ".claude", "projects"))); err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0") // for a port that is free
-	if err != nil {
-		return err
+	for _, address := range []*string{&l.address, &l.boards} {
+		listener, err := net.Listen("tcp", "127.0.0.1:0") // for a port that is free
+		if err != nil {
+			return err
+		}
+		*address = listener.Addr().String()
+		_ = listener.Close()
 	}
-	_, port, _ := net.SplitHostPort(listener.Addr().String())
-	_ = listener.Close()
-	l.address = "http://127.0.0.1:" + port
+	l.address = "http://" + l.address
 
 	// Claude has none of the user's plugins and hooks, but C3's own if there is a folder for it.
 	arguments := "--setting-sources project,local"
@@ -670,7 +678,8 @@ func (l *lab) setUp() error {
 	config := map[string]any{
 		"schema_version": 1,
 		"channels": map[string]any{"telegram": map[string]any{"bot_token": "1000:check", "api_base_url": l.bot.Address, "default_group": "lab",
-			"groups": map[string]any{"lab": map[string]any{"chat_id": checkChat, "title": "lab"}}, "dm_chat_id": checkOwner, "master_user_id": checkOwner, "topics": topics}},
+			"groups": map[string]any{"lab": map[string]any{"chat_id": checkChat, "title": "lab"}}, "dm_chat_id": checkOwner, "master_user_id": checkOwner, "topics": topics},
+			"web": map[string]any{"listen": l.boards, "front": map[string]string{"origin": "https://" + boardsHost, "from": "127.0.0.1", "identity_header": boardsHeader, "operator": boardsReader}}},
 		"mappings":  map[string]any{l.path("other"): map[string]any{"channel": "telegram", "chat_id": checkChat, "topic_id": 4, "name": "topic4", "group": "lab", "last_attached_at": time.Now()}},
 		"plugins":   map[string]any{"stt": map[string]bool{"enabled": false}},
 		"allowlist": map[string]any{"users": []int{checkOwner}, "groups": []int{checkChat}},

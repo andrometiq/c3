@@ -37,7 +37,7 @@ func newsOf(shell t3.Shell) (found []news) {
 	return found
 }
 
-// tellNews tells the broker what happens in threads that have no chat, and again until the broker has taken it. Whether
+// tellNews tells the broker what happens in threads that have no chat, or boards alone, and again until the broker has taken it. Whether
 // the owner wants to hear of it, the broker knows.
 func (r *runner) tellNews(conn *ipc.Conn) {
 	due := map[string]time.Time{}
@@ -74,7 +74,7 @@ func (r *runner) untold(found []news) (untold []news) {
 	told := []string{}
 	for _, one := range found {
 		state := r.store.threads[one.thread.ID]
-		if hasChat := state != nil && !state.IsLoose; hasChat || one.isSeen || slices.Contains(r.store.told, one.id) {
+		if hasChat := state != nil && slices.ContainsFunc(state.Chats, func(chat *chatState) bool { return !chat.isBoard() }); hasChat || one.isSeen || slices.Contains(r.store.told, one.id) {
 			told = append(told, one.id)
 		} else {
 			untold = append(untold, one)

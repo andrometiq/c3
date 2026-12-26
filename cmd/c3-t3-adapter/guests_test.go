@@ -130,15 +130,15 @@ func TestNoButtonsForASettingWhereGuestsRead(t *testing.T) {
 func TestAQuestionInStepsStaysInItsChat(t *testing.T) {
 	_, chat, adapter := connectedChat(t)
 	m := adapter.members[threadID]
-	ask := func(moves int) {
-		m.choose(t.Context(), m.chat(), moves, "model", "Which agent?", []any{"Reg"}, nil, "", "")
+	ask := func(asker *chatState) {
+		m.choose(t.Context(), asker, "model", "Which agent?", []any{"Reg"}, nil, "", "")
 	}
-	ask(m.movesNow() - 1) // it moved since the step before
+	ask(newChatState(routeID(alpha()))) // lost and taken back since the step before
 	if got := chat.received(); len(got) != 0 {
 		t.Errorf("the new chat has %q", got)
 	}
 	chat.set(func() { chat.isGuests = true })
-	ask(m.movesNow())
+	ask(m.chat())
 	eventually(t, "the owner is told", func() bool { return len(ownersOf(chat)) > 0 })
 	if got := ownersOf(chat)[0]; got != "Guests read that chat, so it gets no buttons. Choose it in T3." {
 		t.Errorf("the owner got %q", got)
@@ -212,7 +212,7 @@ func TestAMoveTakesNothingAlong(t *testing.T) {
 	topic := int64(9)
 	other := ipc.RouteRef{Channel: "telegram", ChatID: -200, TopicID: &topic, Name: "guests"}
 	chat.set(func() { chat.fail, chat.fails = "no route claimed", 1000 }) // the outbox can't be emptied
-	_ = m.change(func() { m.forward(m.chat(), "still in the outbox") })
+	_ = m.change(func() { m.forward(m.chat(), "run:1", "still in the outbox") })
 	eventually(t, "a try", func() (isTried bool) { chat.set(func() { isTried = chat.fails < 1000 }); return isTried })
 	var kept []c3types.Inbound
 	chat.set(func() { chat.moved, chat.fail, chat.fails, kept, chat.queue = &other, "", 0, chat.queue, nil })
@@ -285,8 +285,8 @@ func TestAGuestsCaptionHoldsNothingUp(t *testing.T) {
 		fromGuest(3, "[voice note f3: transcription in progress — do not act]", c3types.Attachment{Kind: "voice", FileID: "f3"}), message(4, "later")}
 	newAdapter(t, server, t.TempDir())
 	waitForTexts(t, server, 1)
-	eventually(t, "what waits for no words is handed over", func() bool { return chat.queued() == 2 })
-	if texts := strings.Join(server.texts(), ""); !strings.Contains(texts, "the owner's words") || strings.Contains(texts, "later") {
+	eventually(t, "what waits for no words is handed over", func() bool { return chat.queued() == 1 })
+	if texts := strings.Join(server.texts(), ""); !strings.Contains(texts, "the owner's words") || !strings.Contains(texts, "later") || strings.Contains(texts, "do not act") {
 		t.Errorf("the agent got %q", texts)
 	}
 }
@@ -304,7 +304,7 @@ func TestWhatWaitedIsSplitByWhoseWordsItIs(t *testing.T) {
 				t.Errorf("message %d is %q, want %q", i+1, text, words)
 			}
 		}
-		if isGuest := i == 1; isGuests(command["messageId"].(string)) != isGuest || (command["deliveryIntent"] == nil) != isGuest {
+		if isGuest := i == 1; isOwnID(command["messageId"].(string)) == isGuest || (command["deliveryIntent"] == nil) != isGuest {
 			t.Errorf("message %d went in as %v", i+1, command)
 		}
 	}
@@ -321,8 +321,8 @@ func TestTheOwnerInAGuestsTurnMakesItNotTheirOwn(t *testing.T) {
 	if last := a.server.last(); last["deliveryIntent"] != "auto" {
 		t.Errorf("T3 got %v", last)
 	}
-	if isChat, isByOperator := toolsOf(t, a.adapter).Turn(); !isChat || isByOperator {
-		t.Errorf("the chat's: %v, an operator's: %v", isChat, isByOperator)
+	if now := toolsOf(t, a.adapter).Talk(); !now.Chats[0].IsAsking || now.IsByOperator {
+		t.Errorf("the chat's: %v, an operator's: %v", now.Chats[0].IsAsking, now.IsByOperator)
 	}
 	a.took("auto", "first", "full-access", "second", "auto", "hello", "hurry")
 }
@@ -345,7 +345,7 @@ func TestAPollThatGuestsVotedInIsNotTheOperators(t *testing.T) {
 			waitForTexts(t, server, 1)
 			m := adapter.members[threadID]
 			eventually(t, "the message in T3", func() (isIn bool) { m.locked(func() { isIn = len(m.messages) > 0 }); return isIn })
-			if _, isByOperator := toolsOf(t, adapter).Turn(); isByOperator != isOperators {
+			if isByOperator := toolsOf(t, adapter).Talk().IsByOperator; isByOperator != isOperators {
 				t.Errorf("operator's: %v", isByOperator)
 			}
 		})

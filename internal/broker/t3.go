@@ -556,11 +556,12 @@ func (b *Broker) postT3Card(target RouteKey) error {
 	return b.showT3Card(card, func(id string) (string, [][]c3types.Button) { return card.view(id, t3ViewStart, time.Now()) })
 }
 
-// t3Chats names, by thread, the chats other than target that T3's threads have, for a card that stands in chat.
+// t3Chats names, by thread, the chats other than target that T3's threads have, for a card that stands in chat. Boards
+// don't count: a thread keeps those.
 func (b *Broker) t3Chats(target, chat RouteKey) map[string]string {
 	chats := map[string]string{}
 	for _, held := range b.Routes.Snapshot() {
-		if held.Stub.CLI != "t3" || !held.Stub.IsAlive() || held.Key == target {
+		if held.Stub.CLI != "t3" || !held.Stub.IsAlive() || held.Key == target || isBoardRoute(held.Key) {
 			continue
 		}
 		chats[held.Stub.Thread] = "another chat"

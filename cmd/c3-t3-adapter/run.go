@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -83,11 +85,12 @@ type member struct {
 	isStuck       bool                     // some of them wait for a voice note's words
 	took          []ipc.FetchReceiptMember // what the broker was last told to take from its queue
 	protocol      int                      // the broker's
-	caps          atomic.Pointer[c3types.Capabilities]
+
+	caps map[string]*c3types.Capabilities // of the channels that the broker told of, by name; under the store's lock
 
 	pushed    []*ipc.InboundMsg // not handed over yet; under the store's lock
 	isKnown   bool              // T3 has told what the thread holds
-	isClaimed bool              // the broker has said which topic it has, if any
+	isClaimed bool              // the broker has said which chats it has, if any
 	blocked   *t3.CallError     // why it doesn't
 	hasWork   chan struct{}     // a message to T3, or a change that may let one through
 	hasWords  chan struct{}     // something in the outbox
@@ -133,16 +136,7 @@ func (m *member) change(edit func()) error {
 	return err
 }
 
-func (m *member) topic() string {
-	m.session.RouteMu.Lock()
-	defer m.session.RouteMu.Unlock()
-	if m.session.OutputRoute == nil {
-		return ""
-	}
-	return m.session.OutputRoute.Name
-}
-
-// places are the topics that the broker holds for the thread, by their routes. Not under the store's lock.
+// places are the chats that the broker holds for the thread, by their routes. Not under the store's lock.
 func (m *member) places() map[string]ipc.RouteRef {
 	m.session.RouteMu.Lock()
 	defer m.session.RouteMu.Unlock()
@@ -153,11 +147,20 @@ func (m *member) places() map[string]ipc.RouteRef {
 	return places
 }
 
-func (m *member) capabilities() c3types.Capabilities {
-	if caps := m.caps.Load(); caps != nil {
-		return *caps
-	}
-	return c3types.Capabilities{}
+// only has a tool call go to this chat or nowhere: the broker may have moved the thread already.
+func (chat *chatState) only(arguments map[string]any) map[string]any {
+	arguments["channel"], arguments["only_route"] = chat.Route, chat.Route
+	return arguments
+}
+
+// capabilities are what a chat's channel can show.
+func (m *member) capabilities(chat *chatState) (known c3types.Capabilities) {
+	m.locked(func() {
+		if caps := m.caps[chat.channel()]; caps != nil {
+			known = *caps
+		}
+	})
+	return known
 }
 
 func resultText(result *mcp.CallToolResult) string {
@@ -175,7 +178,7 @@ const longestID = 200
 
 var errLongID = errors.New("t3: C3 can't connect this thread: its id is too long")
 
-// connect serves a thread from now on. Its topic comes from the broker's store, or from a later attach.
+// connect serves a thread from now on. Its chats come from the broker's store, or from a later attach.
 func (r *runner) connect(id string) (*member, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -189,8 +192,8 @@ func (r *runner) connect(id string) (*member, error) {
 	ctx, stop := context.WithCancel(r.ctx)
 	limit := time.AfterFunc(r.limit, stop)
 	defer limit.Stop()
-	m := &member{runner: r, ctx: ctx, stop: stop, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), lastUsed: time.Now(), cards: newCards()}
-	m.locked(func() { m.conversation = newConversation(r.store.thread(id)); m.id = id })
+	m := &member{runner: r, ctx: ctx, stop: stop, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), lastUsed: time.Now(), cards: newCards(), caps: map[string]*c3types.Capabilities{}}
+	m.locked(func() { m.conversation = newConversation(r.store.thread(id)); m.id, m.LeftAt = id, time.Now() })
 	if m.Folder == "" {
 		if err := m.findFolder(); err != nil {
 			stop()
@@ -206,6 +209,7 @@ func (r *runner) connect(id string) (*member, error) {
 		return nil, err
 	}
 	r.members[id] = m
+	m.locked(func() { m.LeftAt = time.Time{} })
 	if r.trouble != nil {
 		r.trouble(m)
 	}
@@ -233,7 +237,7 @@ func (m *member) findFolder() error {
 // threadCapability is the broker's word that it keeps the threads of one process apart.
 const threadCapability = "threads:1"
 
-// connectThread makes the thread's broker connection and takes back the topic it had.
+// connectThread makes the thread's broker connection and takes back the chats it had.
 func (m *member) connectThread() error {
 	conn, err := dialBroker()
 	if err != nil {
@@ -245,7 +249,7 @@ func (m *member) connectThread() error {
 	hello := struct {
 		ipc.HelloMsg
 		Thread string `json:"thread"`
-	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability},
+	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes},
 		RenderState: ipc.RenderCapable, ProtocolVersion: ipc.ProtocolVersion}, m.id}
 	var ack ipc.HelloAckMsg
 	if err := errors.Join(m.conn.WriteJSON(hello), m.read(&ack)); err != nil {
@@ -255,7 +259,13 @@ func (m *member) connectThread() error {
 		_ = m.conn.Close()
 		return errors.New("t3: the running broker can't keep T3's threads apart; restart it with this version of C3")
 	}
-	m.caps.Store(ack.Capabilities)
+	if !slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityRoutes) {
+		_ = m.conn.Close()
+		return errors.New("t3: the running broker doesn't say which chats a T3 thread has; restart it with this version of C3")
+	}
+	if ack.Capabilities != nil {
+		m.locked(func() { m.caps[ack.Capabilities.Channel] = ack.Capabilities })
+	}
 	m.protocol = ack.ProtocolVersion
 	if err := m.claim(); err != nil {
 		return err
@@ -272,12 +282,16 @@ func (m *member) read(answer any) error {
 	return json.Unmarshal(raw, answer)
 }
 
-// claim has the broker give back the thread's topic, and remember it for longer.
+// claim has the broker give back the thread's chats, and remember them for longer. One without a chat asks for none.
 func (m *member) claim() error {
 	var isLoose bool
-	if m.locked(func() { isLoose, m.isClaimed = m.IsLoose, m.IsLoose }); isLoose {
+	if m.locked(func() { isLoose = len(m.Chats) == 0; m.isClaimed = isLoose }); isLoose {
 		return nil
 	}
+	return m.askWhichChats()
+}
+
+func (m *member) askWhichChats() error {
 	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
 	defer cancel()
 	return m.conn.WriteJSONContext(ctx, ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: m.id, CWD: m.Folder})
@@ -306,30 +320,38 @@ func (m *member) listen() {
 			switch err := json.Unmarshal(raw, &push); {
 			case err != nil:
 			case push.Inbound.Kind != c3types.InboundSystem:
-				m.locked(func() { m.pushed = append(m.pushed, &push) })
+				m.locked(func() {
+					m.pushed = append(m.pushed, &push)
+					if chat := m.chatOf(&push.Inbound); chat != nil && chat.StoppedAt != 0 { // it may let go what waits in the broker's queue
+						m.asked.Add(1)
+					}
+				})
 				wake(m.hasWork)
-			case push.Inbound.Event != nil && push.Inbound.Event.System != nil && push.Inbound.Event.System.Title == "Output route changed":
-				m.giveUp() // the rest is for terminals
+			case push.Inbound.Event != nil && push.Inbound.Event.System != nil && slices.Contains(otherChats, push.Inbound.Event.System.Title):
+				m.lost(push.Inbound.Event.System.Route)
+				_ = m.askWhichChats() // the rest is for terminals
 			}
 		case ipc.OpRecoverSessionResult:
 			var recovered ipc.RecoverSessionResp
 			switch err := json.Unmarshal(raw, &recovered); {
-			case err != nil:
-			case len(recovered.Routes) > 0:
-				m.asked.Add(1)
+			case err != nil || recovered.Err != "":
+			default:
+				m.locked(func() { maps.Copy(m.caps, recovered.ChannelCaps) })
 				m.setRoute(recovered.Routes, recovered.Output)
 				_ = m.change(func() { // one that was closed counts anew when it is opened again
-					chat := m.chat()
-					if !slices.ContainsFunc(recovered.InTerminals, func(open ipc.T3Session) bool { return open.ID == chat.Told["terminal"] }) {
-						m.untell(chat, "terminal")
+					for _, chat := range m.Chats {
+						if !slices.ContainsFunc(recovered.InTerminals, func(open ipc.T3Session) bool { return open.ID == chat.Told["terminal"] }) {
+							m.untell(chat, "terminal")
+						}
 					}
 				})
-				wake(m.hasWork)
+				if len(recovered.Routes) > 0 { // only now, or the look would miss a new chat's queue
+					m.asked.Add(1)
+				}
 				wake(m.hasWords)
-			case !recovered.Recovered && m.topic() == "":
-				m.giveUp()
 			}
 			m.locked(func() { m.isClaimed = true })
+			wake(m.hasWork)
 			wake(m.hasNews)
 			if len(recovered.InTerminals) > 0 {
 				m.working.Go(func() { m.warnOfTerminal(recovered.InTerminals) })
@@ -338,25 +360,36 @@ func (m *member) listen() {
 			m.session.DispatchAttached(raw, func(attached ipc.AttachedMsg) {
 				routes, output := adaptercore.AttachedRoutes(attached)
 				m.session.SetRouteStateLocked(routes, output)
-				m.noteChat(output)
-				if attached.Capabilities != nil {
-					m.caps.Store(attached.Capabilities)
-				}
 				_ = m.change(func() {
-					chat := m.chat()
-					chat.NeedsSheet = chat.NeedsSheet || attached.Notice != chat.Notice // the agent still has what it was told
-					chat.Notice, m.IsLoose, chat.posted = attached.Notice, false, nil
+					route := ipc.RouteID(attached.Channel, attached.ChatID, attached.TopicID)
+					if chat := m.chatAt(route); chat != nil && chat.isLeaving { // so it had gone before this
+						m.giveUp(chat)
+					}
+					m.syncChats(routes)
+					maps.Copy(m.caps, attached.ChannelCaps)
+					chat := m.chatAt(route)
+					if chat == nil {
+						return
+					}
+					switch {
+					case chat.isTelegram():
+						chat.NeedsSheet = chat.NeedsSheet || attached.Notice != chat.Notice // the agent still has what it was told
+						chat.Notice = attached.Notice
+					case attached.Notice != "": // a board's holds its rules, beside its link and its first page
+						chat.NeedsSheet, chat.Agent = false, m.view.thread.ModelSelection.InstanceID
+					}
+					chat.posted = nil
 					m.askAgain(chat)
 				})
 				m.asked.Add(1)
-				_ = m.claim() // the broker remembers a topic under the id that this brings
+				_ = m.claim() // the broker remembers a chat under the id that this brings
 				wake(m.hasWork)
 				wake(m.hasNews)
 			})
 		case ipc.OpToolResult:
 			m.session.DispatchToolResult(raw)
 		case ipc.OpReleaseResult:
-			m.session.DispatchReleaseResult(raw, nil)
+			m.session.DispatchReleaseResult(raw, func(released ipc.ReleaseResp) { m.setRouteLocked(released.Routes, released.Output) })
 		case ipc.OpSetOutputRouteResult:
 			m.session.DispatchSetOutputRouteResult(raw)
 		case ipc.OpTopicsList:
@@ -386,53 +419,126 @@ func (m *member) listen() {
 	}
 }
 
+// otherChats are the titles of the broker's events that say that the thread holds other chats now.
+var otherChats = []string{"Output route changed", "Route taken", "Board closed", "Board handed over"}
+
 func (m *member) setRoute(routes []ipc.RouteRef, output *ipc.RouteRef) {
-	m.session.SetRouteState(routes, output)
-	m.noteChat(output)
+	m.session.RouteMu.Lock() // no release comes in between
+	defer m.session.RouteMu.Unlock()
+	m.setRouteLocked(routes, output)
 }
 
-// noteChat notes which chat the thread has. The broker keeps what it pushed from another.
-func (m *member) noteChat(output *ipc.RouteRef) {
-	if output == nil {
-		return
+func (m *member) setRouteLocked(routes []ipc.RouteRef, output *ipc.RouteRef) {
+	m.session.SetRouteStateLocked(routes, output)
+	_ = m.change(func() { m.syncChats(routes) })
+}
+
+// lost holds back what comes from a chat and goes there, by its route, until the broker has said which chats the thread
+// has: the news can be late, and the chat be back already.
+func (m *member) lost(route string) {
+	m.session.RouteMu.Lock()
+	defer m.session.RouteMu.Unlock()
+	is := func(held ipc.RouteRef) bool { return ipc.RouteID(held.Channel, held.ChatID, held.TopicID) == route }
+	routes, output := slices.DeleteFunc(slices.Clone(m.session.Routes), is), m.session.OutputRoute
+	if output != nil && is(*output) {
+		output = nil
 	}
-	_ = m.change(func() {
-		chat := m.chat()
-		if route := ipc.RouteID(output.Channel, output.ChatID, output.TopicID); route != chat.Route {
-			m.pushed, chat.posted, m.overtaking, chat.unsent = nil, nil, "", map[string]int{}
-			m.arrived(chat, route)
+	m.session.SetRouteStateLocked(routes, output)
+	m.locked(func() {
+		if chat := m.chatAt(route); chat != nil {
+			chat.isLeaving = true
 		}
 	})
 }
 
-// giveUp forgets the topic, because the owner gave it to another session or released it. Only a new attach
-// brings one back.
-func (m *member) giveUp() {
-	m.session.SetRouteState(nil, nil)
-	m.caught.Store(m.asked.Load())
-	_ = m.change(func() { // the broker keeps what it pushed, and closes the cards
-		m.pushed, m.chat().posted, m.overtaking = nil, nil, ""
-		m.IsLoose, m.isChanged = true, true
-		m.endYes()
+// syncChats makes Chats the set that the broker says the thread holds. A new chat begins with a state of its own. A lost
+// one takes its state along, so that nothing of it can go to another. The caller holds RouteMu and the store's lock.
+func (m *member) syncChats(routes []ipc.RouteRef) {
+	place := map[string]int{"telegram": -2, "web": -1} // then boards, by number
+	routes = slices.SortedFunc(slices.Values(routes), func(a, b ipc.RouteRef) int {
+		return cmp.Or(cmp.Compare(place[a.Channel], place[b.Channel]), cmp.Compare(a.ChatID, b.ChatID))
 	})
+	var chats []*chatState
+	for _, route := range routes {
+		id := ipc.RouteID(route.Channel, route.ChatID, route.TopicID)
+		chat := m.chatAt(id)
+		if unnamed := m.chatAt(""); chat == nil && unnamed != nil && route.Channel == "telegram" { // an older C3 had no others
+			chat, unnamed.Route, m.isChanged = unnamed, id, true
+		} else if chat == nil {
+			chat, m.isChanged = m.takeBack(id), true
+			m.working.Go(m.hearTrouble)
+		}
+		chat.isLeaving = false
+		if route.Name != "" && chat.Name != route.Name {
+			chat.Name, m.isChanged = route.Name, true
+		}
+		m.Lost = slices.DeleteFunc(m.Lost, func(name string) bool { return name == chat.fullName() })
+		chats = append(chats, chat)
+	}
+	for _, chat := range slices.Backward(slices.Clone(m.Chats)) { // Telegram last, so that it is remembered longest
+		if !slices.Contains(chats, chat) {
+			m.giveUp(chat)
+		}
+	}
+	m.Chats = chats
 }
 
-// disconnect ends C3's part in a thread that is no more. Without the release the broker would hold its topic
-// and its cards for as long as this process lives. Messages that wait stay in the topic's queue.
-func (m *member) disconnect() {
+func (m *member) giveUp(chat *chatState) {
+	m.lose(chat)
+	m.forget(chat)
+	m.Chats = slices.DeleteFunc(slices.Clone(m.Chats), func(other *chatState) bool { return other == chat })
+}
+
+// hearTrouble tells what is wrong with T3 to a chat that came after it was found.
+func (m *member) hearTrouble() {
+	m.runner.mu.Lock()
+	defer m.runner.mu.Unlock()
+	if m.trouble != nil {
+		m.trouble(m)
+	}
+}
+
+// forget drops what the thread itself keeps for a chat that it has lost. The broker still has the messages.
+func (m *member) forget(chat *chatState) {
+	m.isChanged = true
+	if chat.Route != "" {
+		remember(&m.Lost, chat.fullName())
+	}
+	m.pushed = slices.DeleteFunc(m.pushed, func(push *ipc.InboundMsg) bool { return routeOf(&push.Inbound) == chat.Route })
+	if m.Output == chat.Route {
+		m.Output = ""
+	}
+	if chat.isTelegram() { // only there are cards
+		m.overtaking = ""
+		clear(m.tapped)
+		m.endYes()
+	}
+}
+
+// disconnect ends C3's part in a thread that is no more, or that nobody needs. Without the release the broker would hold its chats
+// and its cards for as long as this process lives. Messages that wait stay in the broker's queue. isOver is false if
+// somebody needs it after all.
+func (m *member) disconnect(isDeleted bool) (isOver bool) {
 	m.showCards() // each says how it ended, before the broker closes the rest
+	m.mu.Lock()
+	defer m.mu.Unlock() // the next connect finds what stays
+	if !isDeleted && !m.isIdle() {
+		return false
+	}
 	_ = m.conn.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease})
 	m.session.PeekPendingCount(m.conn, 5*time.Second) // once this is answered, the release was read
 	m.stop()
-	m.mu.Lock()
 	delete(m.members, m.id)
-	m.mu.Unlock()
 	m.locked(func() {
-		delete(m.store.threads, m.id)
+		left := m.alone()
+		if m.store.threads[m.id] = left; left == nil || m.view.thread.DeletedAt != "" {
+			delete(m.store.threads, m.id)
+		}
 		if err := m.store.save(); err != nil {
 			m.fail(err)
 		}
 	})
+	return true
 }
 
 var errSeeded = errors.New("seeded")
@@ -493,12 +599,16 @@ func (m *member) take(update t3.Update) error {
 		m.isMuted = off[t3.Forwarding] != ""
 		m.noteEarlier(update)
 		m.apply(update, time.Now())
-		if m.isMuted {
-			m.tell(m.chat(), "forwarding", version, "T3 is now "+version+", and this C3 can't tell which answers are for this chat. Read them in T3.")
+		for _, chat := range m.Chats {
+			if m.isMuted {
+				m.tell(chat, "forwarding", version, "T3 is now "+version+", and this C3 can't tell which answers are for this chat. Read them in T3.")
+			}
 		}
-		if m.Trying != nil {
-			if _, hasLanded := m.messages[messagePrefix+m.Trying.ID]; hasLanded {
-				m.landed(*m.Trying)
+		for _, chat := range slices.Concat(m.Chats, m.Past) {
+			if chat.Trying != nil {
+				if _, hasLanded := m.messages[messagePrefix+chat.Trying.ID]; hasLanded {
+					m.landed(*chat.Trying)
+				}
 			}
 		}
 		if m.view.thread.DeletedAt != "" {
@@ -542,7 +652,9 @@ func (m *member) noteEarlier(update t3.Update) {
 }
 
 func (m *member) noteDeleted() {
-	m.tell(m.chat(), "deleted", m.id, "This T3 thread was deleted. `/t3` picks another.")
+	for _, chat := range m.Chats {
+		m.tell(chat, "deleted", m.id, "This T3 thread was deleted. `/t3` picks another.")
+	}
 }
 
 func (m *member) rest(pause time.Duration) {
@@ -552,7 +664,7 @@ func (m *member) rest(pause time.Duration) {
 	}
 }
 
-// deliver hands over the chat's messages, one after another. One that T3 doesn't take yet stays first, and
+// deliver hands over the chats' messages, one after another. One that T3 doesn't take yet stays first, and
 // the broker keeps it until it is told otherwise.
 func (m *member) deliver() {
 	pause := m.delay
@@ -568,7 +680,6 @@ func (m *member) deliver() {
 		}
 		if err == nil {
 			pause = m.delay
-			_ = m.change(func() { m.untell(m.chat(), "held") })
 			continue
 		}
 		m.hold(err)
@@ -582,42 +693,65 @@ func (m *member) deliver() {
 }
 
 // deliverNext hands over what is next, if anything waits, and tells the broker. In between nobody else may let go of the
-// chat: the broker would give the message out again.
+// chats: the broker would give the message out again.
 func (m *member) deliverNext() (isWaiting bool, err error) {
 	m.handing.Lock()
 	defer m.handing.Unlock()
 	m.takeAnswers(m.ctx)
-	var push *ipc.InboundMsg
-	var isKnown bool
+	var isPushed, isKnown, isClaimed bool
 	var blocked *t3.CallError
-	m.locked(func() {
-		if len(m.pushed) > 0 {
-			push = m.pushed[0]
-		}
-		isKnown, blocked = m.isKnown, m.blocked
-	})
+	m.locked(func() { isPushed, isKnown, isClaimed, blocked = len(m.pushed) > 0, m.isKnown, m.isClaimed, m.blocked })
+	isBehind := m.isBehind()
 	switch {
-	case push == nil && !m.isBehind(), !isKnown && blocked == nil:
+	case !isPushed && !isBehind, !isKnown && blocked == nil, !isClaimed: // the broker's answer brings a look at what waited before
 		return false, nil
 	case !isKnown:
 		return true, blocked
-	case m.isBehind():
+	case isBehind:
 		return true, m.catchUp(m.ctx)
 	}
-	switch err = m.handOverOrStop(m.ctx, []c3types.Inbound{push.Inbound}, nil); {
-	case err == nil:
-		m.finish(push)
-	case errors.Is(err, errElsewhere): // its own topic's queue still has it
-		m.drop(push)
+	return true, m.handOverNext(m.ctx)
+}
+
+// handOverNext hands over one pushed message: the first, or if that has to wait, the first of another chat or of
+// somebody else in the chat.
+func (m *member) handOverNext(ctx context.Context) error {
+	var due []*ipc.InboundMsg
+	m.locked(func() {
+		found := map[lane]bool{}
+		for _, push := range m.pushed {
+			if from := m.laneOf(&push.Inbound); !found[from] && !m.isStopped(&push.Inbound) {
+				found[from], due = true, append(due, push)
+			}
+		}
+		slices.SortStableFunc(due, func(a, b *ipc.InboundMsg) int { return cmp.Compare(m.notTrying(&a.Inbound), m.notTrying(&b.Inbound)) })
+	})
+	var held error
+	for _, push := range due {
+		err := m.handOverOrStop(ctx, []c3types.Inbound{push.Inbound}, nil)
+		switch {
+		case err == nil:
+			m.finish(push)
+			return nil
+		case errors.Is(err, errElsewhere): // its own chat's queue still has it
+			m.drop(push)
+		case !m.mayPass(err):
+			return err
+		}
+		m.hold(err)
+		held = err
 	}
-	return true, err
+	return cmp.Or(held, errHeld)
 }
 
 // situation is what a message to T3 may wait for. When it changes, the next try is due.
 func (m *member) situation() (now string) {
 	m.locked(func() {
-		run := m.runs[m.currentRun()]
-		now = fmt.Sprint(len(m.pushed), m.isCurrent, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns())), m.view.thread)
+		run, stops := m.runs[m.currentRun()], []int64{}
+		for _, chat := range m.Chats {
+			stops = append(stops, chat.StoppedAt)
+		}
+		now = fmt.Sprint(len(m.pushed), stops, m.isCurrent, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns())), m.view.thread)
 	})
 	return now
 }
@@ -641,37 +775,106 @@ func (m *member) finish(push *ipc.InboundMsg) {
 	}
 }
 
+// finishHanded finishes the pushes that T3 has by another way.
+func (m *member) finishHanded() {
+	var done []*ipc.InboundMsg
+	m.locked(func() {
+		for _, push := range m.pushed {
+			if m.isHanded(&push.Inbound) {
+				done = append(done, push)
+			}
+		}
+	})
+	for _, push := range done {
+		m.finish(push)
+	}
+}
+
+func (c *conversation) isHanded(in *c3types.Inbound) bool {
+	return allOf(keysOf(in), func(key string) bool { return slices.Contains(c.Handed, key) })
+}
+
 func (m *member) drop(push *ipc.InboundMsg) {
 	m.locked(func() {
 		m.pushed = slices.DeleteFunc(m.pushed, func(other *ipc.InboundMsg) bool { return other == push }) // unless the topic went
 	})
 }
 
-// hold says once why a message waits, when waiting alone won't help.
+// lane is whose words a message has, and in which chat. Each has an order of its own: what waits there is in nobody
+// else's way.
+type lane struct {
+	chat *chatState
+	mark string // guestMark, pageMark, or none for the owner's own
+}
+
+func (m *member) laneOf(in *c3types.Inbound) lane { return lane{m.chatOf(in), markOf(*in)} }
+
+// about is the subject under which the chat is told that messages wait.
+func (l lane) about() string { return "held" + l.mark }
+
+// notTrying is 0 for a message that T3 may have already, which goes before all others, and else 1.
+func (m *member) notTrying(in *c3types.Inbound) int {
+	chat := m.chatOf(in)
+	if chat != nil && chat.Trying != nil && slices.ContainsFunc(keysOf(in), func(key string) bool { return slices.Contains(chat.Trying.Keys, key) }) {
+		return 0
+	}
+	return 1
+}
+
+// mayPass says whether messages from elsewhere may go in while one waits for err to end.
+func (m *member) mayPass(err error) bool {
+	isInDoubt := false
+	m.locked(func() {
+		isInDoubt = slices.ContainsFunc(m.Chats, func(chat *chatState) bool { return chat.Trying != nil && chat.StoppedAt == 0 })
+	})
+	return !isInDoubt && (errors.As(err, new(*t3.CallError)) ||
+		slices.ContainsFunc([]error{errFull, errHeld, errGone, errOther, errElsewhere}, func(one error) bool { return errors.Is(err, one) }))
+}
+
+// heldUp is why messages wait.
+type heldUp struct {
+	lane
+	error
+}
+
+func (h heldUp) Unwrap() error { return h.error }
+
+// hold says once why messages wait, when waiting alone won't help: in the chat that they came from, or in each if it is
+// about the whole thread. What a page sent nobody waits for.
 func (m *member) hold(err error) {
 	version, _ := m.server.Offers()
 	var refused *t3.CallError
+	var one heldUp
 	_ = m.change(func() {
-		chat := m.chat()
-		switch {
-		case errors.Is(err, errApart), errors.Is(err, errElsewhere), errors.Is(err, errHeld): // the broker still has it
-		case m.view.thread.DeletedAt != "": // said already
-		case errors.Is(err, errFull):
-			m.tell(chat, "held", "full access", m.whyFull()+" Your message goes in when it is done.")
-		case errors.Is(err, errOldBroker):
-			m.tell(chat, "held", "broker", "C3's broker is older than its adapter for T3, so your messages wait. Run `c3-broker restart`.")
-		case errors.Is(err, errGone):
-			m.tell(chat, "held", "archived", archivedText)
-		case errors.Is(err, errOther):
-			m.tell(chat, "held", version, "T3 is now "+version+", which this C3 doesn't know yet. Your messages are kept.")
-		case errors.As(err, &refused) && m.blocked != nil:
-			m.tell(chat, "held", refused.Reason, "T3 can't open this thread: "+refused.Reason+" C3 tries again.")
-		case errors.As(err, &refused):
-			m.tell(chat, "held", refused.Reason, "T3 doesn't take your message: "+refused.Reason+" C3 keeps it and tries again.")
-		case errors.Is(err, t3.ErrSilent):
-			m.tell(chat, "held", "silent", "T3 gives no answer to your message. C3 keeps it and tries again.")
-		default:
-			log.Printf("t3: a message for thread %s waits: %v", m.id, err)
+		chats := m.Chats
+		if errors.As(err, &one) {
+			chats = []*chatState{one.chat}
+		}
+		about := one.about()
+		if one.mark == pageMark {
+			return
+		}
+		for _, chat := range chats {
+			switch {
+			case errors.Is(err, errElsewhere), errors.Is(err, errHeld): // the broker still has it
+			case m.view.thread.DeletedAt != "": // said already
+			case errors.Is(err, errFull):
+				m.tell(chat, about, "full access", m.whyFull()+" Your message goes in when it is done.")
+			case errors.Is(err, errOldBroker):
+				m.tell(chat, about, "broker", "C3's broker is older than its adapter for T3, so your messages wait. Run `c3-broker restart`.")
+			case errors.Is(err, errGone):
+				m.tell(chat, about, "archived", archivedText)
+			case errors.Is(err, errOther):
+				m.tell(chat, about, version, "T3 is now "+version+", which this C3 doesn't know yet. Your messages are kept.")
+			case errors.As(err, &refused) && m.blocked != nil:
+				m.tell(chat, about, refused.Reason, "T3 can't open this thread: "+refused.Reason+" C3 tries again.")
+			case errors.As(err, &refused):
+				m.tell(chat, about, refused.Reason, "T3 doesn't take your message: "+refused.Reason+" C3 keeps it and tries again.")
+			case errors.Is(err, t3.ErrSilent):
+				m.tell(chat, about, "silent", "T3 gives no answer to your message. C3 keeps it and tries again.")
+			default:
+				log.Printf("t3: a message for thread %s waits: %v", m.id, err)
+			}
 		}
 	})
 }
@@ -679,8 +882,10 @@ func (m *member) hold(err error) {
 // speak sends what is in the outbox, and looks now and then for what should have happened.
 func (m *member) speak() {
 	_ = m.change(func() {
-		if chat := m.chat(); len(chat.Outbox) > 0 && chat.Outbox[0].IsTrying {
-			m.doubt(chat)
+		for _, chat := range m.Chats {
+			if len(chat.Outbox) > 0 && chat.Outbox[0].IsTrying {
+				m.doubt(chat)
+			}
 		}
 	})
 	ticker := time.NewTicker(10 * m.delay)
@@ -691,45 +896,39 @@ func (m *member) speak() {
 			return
 		case <-ticker.C:
 			_ = m.change(func() { m.tick(time.Now()) })
-			if m.noteAway(); m.isIdle() {
-				m.disconnect()
+			if m.noteAway(); m.isIdle() && m.disconnect(false) {
 				return
 			}
 		case <-m.hasWords:
 		}
-		for pause := m.delay; m.ctx.Err() == nil; {
-			isMore, err := m.sendNext()
-			if err != nil {
-				log.Printf("t3: an answer of thread %s waits: %v", m.id, err)
-				m.rest(pause)
-				pause = min(2*pause, time.Minute)
-				continue
-			}
-			if pause = m.delay; !isMore {
-				break
+		for isMore := true; isMore && m.ctx.Err() == nil; { // one of each chat in turn
+			isMore = false
+			var chats []*chatState
+			m.locked(func() { chats = m.Chats })
+			for _, chat := range chats {
+				isMore = m.sendNext(chat) || isMore
 			}
 		}
-		var isDeleted bool // and the chat knows
-		if m.locked(func() { isDeleted = m.view.thread.DeletedAt != "" && len(m.chat().Outbox) == 0 }); isDeleted && m.ctx.Err() == nil {
-			m.disconnect()
+		var isDeleted bool // and the chats know
+		if m.locked(func() {
+			isDeleted = m.view.thread.DeletedAt != "" && !slices.ContainsFunc(m.Chats, func(chat *chatState) bool { return len(chat.Outbox) > 0 })
+		}); isDeleted && m.ctx.Err() == nil {
+			m.disconnect(true)
 			return
 		}
 	}
 }
 
-// sendNext sends the oldest message in the outbox. An error means that it is due again.
-func (m *member) sendNext() (isMore bool, err error) {
+// sendNext sends the oldest message in a chat's outbox, unless one that couldn't be sent has to wait a while.
+func (m *member) sendNext(chat *chatState) (isMore bool) {
+	if time.Now().Before(chat.restsTill) {
+		return false
+	}
 	var next outgoing
-	var chat *chatState
-	var route string
-	var moves int
+	var err error // it is due again
 	places := m.places()
 	saved := m.change(func() {
-		chat = m.chat()
-		if len(chat.Outbox) > 0 && m.IsLoose { // nobody waits for this
-			chat.Outbox, m.isChanged = nil, true
-		}
-		if _, isHeld := places[chat.Route]; !isHeld || len(chat.Outbox) == 0 {
+		if _, isHeld := places[chat.Route]; !isHeld || !m.has(chat) || len(chat.Outbox) == 0 {
 			return
 		}
 		line := &chat.Outbox[0]
@@ -738,18 +937,21 @@ func (m *member) sendNext() (isMore bool, err error) {
 				wake(m.hasNews) // it stays first until its card is in the chat
 				return
 			}
-			m.close(line.Offer) // the same text doesn't come again as a card
+			m.close(chat, line.Offer) // the same text doesn't come again as a card
 			line.Offer = ""
 		}
 		line.IsTrying, m.isChanged = true, true
-		next, route, moves, isMore = *line, chat.Route, m.moves, true
+		next, isMore = *line, true
 	})
 	if !isMore || saved != nil {
-		return false, nil
+		return false
 	}
-	tool, arguments := "reply", map[string]any{"text": next.Text, "only_route": route} // the broker may have moved the thread already
+	tool, arguments := "reply", chat.only(map[string]any{"text": next.Text})
 	if next.IsNotice {
 		tool = "notice"
+	}
+	if next.ReplyTo != 0 {
+		arguments["reply_to"] = next.ReplyTo
 	}
 	if next.IsShared {
 		arguments["for_guests"] = next.ForGuests
@@ -767,11 +969,8 @@ func (m *member) sendNext() (isMore bool, err error) {
 	result := m.session.CallTool(m.ctx, m.conn, tool, arguments)
 	reason := resultText(result)
 	_ = m.change(func() {
-		if m.moves != moves { // the outbox is another chat's now
-			return
-		}
 		m.isChanged = true
-		switch {
+		switch { // if the chat was lost meanwhile, this changes nothing that counts
 		case !result.IsError:
 			if next.Asks != "" {
 				m.came(chat, next.Asks)
@@ -801,7 +1000,15 @@ func (m *member) sendNext() (isMore bool, err error) {
 		}
 		chat.Outbox = chat.Outbox[1:]
 	})
-	return true, err
+	if err == nil {
+		chat.pause = 0
+		return true
+	}
+	log.Printf("t3: an answer of thread %s waits: %v", m.id, err)
+	chat.pause = min(max(2*chat.pause, m.delay), time.Minute)
+	chat.restsTill = time.Now().Add(chat.pause)
+	time.AfterFunc(chat.pause, func() { wake(m.hasWords) })
+	return false
 }
 
 const (
@@ -833,63 +1040,94 @@ func isOnlyImages(reason string, message outgoing) bool {
 	return parts-sent <= len(message.Images)
 }
 
-// showTyping shows in the chat that its turn is at work. The sign goes by itself after some 5 seconds, so nothing has to
-// take it back when the turn ends, or this process or the broker does.
+// showTyping shows in each chat whose turn is at work that it is. The sign goes by itself after some 5 seconds, so
+// nothing has to take it back when the turn ends, or this process or the broker does.
 func (m *member) showTyping() {
 	for m.ctx.Err() == nil {
-		route := ""
+		var chats []*chatState
 		places, isAsking := m.places(), m.session.IsAsking()
 		m.locked(func() {
-			chat := m.chat()
-			if _, isHeld := places[chat.Route]; isHeld && m.isCurrent && !isAsking && m.isTyping(chat) {
-				route = chat.Route
+			for _, chat := range m.Chats {
+				if _, isHeld := places[chat.Route]; isHeld && m.isCurrent && !(isAsking && chat.isTelegram()) && m.isTyping(chat) { // only there are questions
+					chats = append(chats, chat)
+				}
 			}
 		})
-		if route == "" || !m.capabilities().Typing {
-			m.rest(m.delay)
-		} else if m.session.CallTool(m.ctx, m.conn, "send_typing", map[string]any{"only_route": route}).IsError {
-			m.rest(30 * m.delay)
-		} else {
-			m.rest(4 * m.delay)
+		pause := m.delay
+		for _, chat := range chats {
+			if !m.capabilities(chat).Typing {
+				continue
+			}
+			if !m.session.CallTool(m.ctx, m.conn, "send_typing", chat.only(map[string]any{})).IsError {
+				pause = 4 * m.delay
+			} else if pause == m.delay {
+				pause = 30 * m.delay
+			}
 		}
+		m.rest(pause)
 	}
 }
 
-// noteAway tells the chat once that its messages wait because T3 isn't there.
+// noteAway tells each chat once that its messages wait because T3 isn't there.
 func (m *member) noteAway() {
-	var isWaiting, isAway bool
+	var waits []*chatState
+	var isAway, isPushed bool
+	isWaitedFor := func(in c3types.Inbound) bool { return markOf(in) != pageMark }
 	m.locked(func() {
-		_, isTold := m.chat().Told["T3"] // what is wrong with it
-		isWaiting, isAway = len(m.pushed) > 0, !m.isCurrent && m.blocked == nil && !m.IsLoose && !isTold
+		isAway, isPushed = !m.isCurrent && m.blocked == nil && len(m.Chats) > 0, len(m.pushed) > 0
+		for _, push := range m.pushed {
+			if isWaitedFor(push.Inbound) {
+				waits = append(waits, m.chatOf(&push.Inbound))
+			}
+		}
 	})
-	if isAway && !isWaiting && m.isBehind() {
-		count, _ := m.session.PeekPendingCount(m.conn, 5*time.Second)
-		isWaiting = count > 0
+	if isAway && !isPushed && m.isBehind() {
+		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+		var chats []*chatState
+		m.locked(func() { chats = m.Chats })
+		for _, chat := range chats {
+			if queue, _, _ := m.fetch(ctx, chat, 50); slices.ContainsFunc(queue, isWaitedFor) {
+				waits = append(waits, chat)
+			}
+		}
+		cancel()
 	}
 	_ = m.change(func() {
-		switch {
-		case !isAway || !isWaiting:
-			m.awaySince = time.Time{}
-			if m.isCurrent {
-				m.untell(m.chat(), "away")
+		if m.isCurrent {
+			isAway = false // it came back during the fetch
+			for _, chat := range m.Chats {
+				m.untell(chat, "away")
 			}
+		}
+		waits = slices.DeleteFunc(waits, func(chat *chatState) bool {
+			if !m.has(chat) {
+				return true
+			}
+			_, isTold := chat.Told["T3"] // what is wrong with it
+			return isTold
+		})
+		switch {
+		case !isAway || len(waits) == 0:
+			m.awaySince = time.Time{}
 		case m.awaySince.IsZero():
 			m.awaySince = time.Now()
 		case time.Since(m.awaySince) >= 60*m.delay:
-			m.tell(m.chat(), "away", "T3", "T3 isn't running, or C3 can't reach it. Your messages are kept.")
+			for _, chat := range waits {
+				m.tell(chat, "away", "T3", "T3 isn't running, or C3 can't reach it. Your messages are kept.")
+			}
 		}
 	})
 }
 
-// isIdle says whether nothing needs this member: it has no topic, and no tool of its agent was called for an hour.
+// isIdle says whether nothing needs this member: it has no chat, and no tool of its agent was called for an hour.
 func (m *member) isIdle() (isIdle bool) {
-	m.locked(func() { isIdle = m.IsLoose && time.Since(m.lastUsed) > time.Hour })
+	m.locked(func() { isIdle = len(m.Chats) == 0 && time.Since(m.lastUsed) > time.Hour })
 	return isIdle
 }
 
 // neverArrived tells the failures after which nothing can have reached the chat from those that leave it open.
 func neverArrived(reason string) bool {
-	return slices.ContainsFunc([]string{"connection setup to", "Too Many Requests", "no route claimed", "worker queue full", "worker stopped", "broker write"},
+	return slices.ContainsFunc([]string{"connection setup to", "Too Many Requests", "no route claimed", "held by this session", "worker queue full", "worker stopped", "broker write"},
 		func(sign string) bool { return strings.Contains(reason, sign) }) && !strings.HasPrefix(reason, "partial send")
 }
 
@@ -910,8 +1148,10 @@ func (r *runner) heard(err error) {
 	defer r.mu.Unlock()
 	r.trouble = func(m *member) {
 		_ = m.change(func() {
-			if m.tell(m.chat(), "T3", about, text); err == nil {
-				m.untell(m.chat(), "T3")
+			for _, chat := range m.Chats {
+				if m.tell(chat, "T3", about, text); err == nil {
+					m.untell(chat, "T3")
+				}
 			}
 		})
 		wake(m.hasWork)
@@ -994,5 +1234,15 @@ func serve(ctx context.Context, folder string, keys *t3.Keys) error {
 
 // answered notes that a chat answered a question, which counts as a new message from it.
 func (m *member) answered(chat *chatState, request string) error {
-	return m.change(func() { remember(&chat.Answers, request); chat.Replied, m.isChanged = "", true })
+	isElsewhere := false
+	err := m.change(func() {
+		if isElsewhere = !m.takesFrom(chat); !isElsewhere {
+			remember(&chat.Answers, request)
+			chat.Replied, m.isChanged = "", true
+		}
+	})
+	if isElsewhere {
+		return errElsewhere
+	}
+	return err
 }

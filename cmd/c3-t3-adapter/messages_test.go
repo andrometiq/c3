@@ -269,8 +269,9 @@ func TestStopPassesAMessageThatT3Refuses(t *testing.T) {
 				return len(lines) > 1 && slices.Equal(lines[len(lines)-2:], []string{"Stopped.", heldBack + "the turn was stopped" + goesFirst})
 			})
 			server.refuses(nil)
+			eventually(t, "only the /stop leaves the queue", func() bool { return chat.queued() < 2 })
 			settle()
-			if len(server.texts()) != 0 || chat.queued() != 2 {
+			if len(server.texts()) != 0 || chat.queued() != 1 {
 				t.Fatalf("nobody wrote again, and the agent got %q", server.texts())
 			}
 			chat.push(message(3, "three"))
@@ -460,8 +461,9 @@ func TestAWordFarBehindAStopLetsAllGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := store.thread(threadID)
-	state.IsLoose, state.chat().Route, state.chat().StoppedAt = false, routeID(alpha()), 55
+	chatOf := newChatState(routeID(alpha()))
+	chatOf.StoppedAt = 55
+	store.thread(threadID).Chats = []*chatState{chatOf}
 	if err := store.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +609,7 @@ func TestAMessageDuringAReplyIsNotAnsweredByIt(t *testing.T) {
 	server, chat, adapter := connectedChat(t)
 	chat.push(message(1, "first"))
 	waitForEmptyQueue(t, chat)
-	accepted := toolsOf(t, adapter).Replying()
+	accepted := toolsOf(t, adapter).Replying(routeID(alpha()))
 	chat.push(message(2, "second"))
 	waitForEmptyQueue(t, chat)
 	if err := accepted(); err != nil {
@@ -644,6 +646,6 @@ func TestAThreadThatNobodyNeedsIsLetGo(t *testing.T) {
 	if !isServed() {
 		t.Fatal("it has a topic")
 	}
-	m.giveUp()
+	m.setRoute(nil, nil)
 	eventually(t, "it is let go", func() bool { return !isServed() })
 }

@@ -1118,6 +1118,7 @@ func (b *Broker) claimRoute(stub *Stub, key RouteKey, label string, steal, repla
 					Level:   "warn",
 					Title:   "Output route changed",
 					Message: message,
+					Route:   ipc.RouteID(key.Channel, key.ChatID, topicPointer(key)),
 				}
 				go b.sendSystemEventTo(evicted, event)
 			} else if removed && evicted.Thread != "" { // a thread keeps something for each of its chats
@@ -1126,6 +1127,7 @@ func (b *Broker) claimRoute(stub *Stub, key RouteKey, label string, steal, repla
 					Level:   "warn",
 					Title:   "Route taken",
 					Message: fmt.Sprintf("route %s was taken by %s (pid %d)", b.routeLabel(key), stub.CLI, stub.PID),
+					Route:   ipc.RouteID(key.Channel, key.ChatID, topicPointer(key)),
 				})
 			}
 		}

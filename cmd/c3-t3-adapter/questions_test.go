@@ -219,7 +219,7 @@ func TestAnAskInATurnTypedIntoAtTheDesk(t *testing.T) {
 	chat.set(func() { chat.isGuests = true })
 	thread := toolsOf(t, adapter)
 	server.tell(`message.updated {"id":"typed:1","runId":"run:1","createdBy":"user","text":"what may it cost?"}`)
-	eventually(t, "the typed line", thread.IsShared)
+	eventually(t, "the typed line", func() bool { return thread.Talk().Chats[0].IsShared })
 	result := run(t.Context(), thread, "ask", map[string]any{"question": "Is 90,000 all right?", "options": []any{"Yes", "No"}})
 	if got := chat.received(); !result.IsError || len(got) > 0 {
 		t.Errorf("the guests read %q; the agent hears %q", got, resultText(result))
@@ -472,7 +472,7 @@ func TestAMessageFromTheFormerChatDeclinesNothing(t *testing.T) {
 	server.tell(asksFor("a", 10, "one")...)
 	expect(t, server, chat, []string{"run this command: one"}, []string{})
 	m := adapter.members[threadID]
-	err := m.makeWay(t.Context(), m.chat(), handover{ID: "x" + chatMark("telegram/-300")}, []c3types.Inbound{message(2, "wait")})
+	err := m.makeWay(t.Context(), newChatState("telegram/-300"), handover{ID: "x" + chatMark("telegram/-300")}, []c3types.Inbound{message(2, "wait")}, "auto")
 	settle()
 	if got := server.answers(); err != errElsewhere || len(got) != 0 {
 		t.Errorf("%v; T3 has %q", err, got)

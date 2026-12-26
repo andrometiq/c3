@@ -142,9 +142,9 @@ func systemEvent(t *testing.T, peer *ipc.Conn) *c3types.SystemEvent {
 // TestStealOneRouteEvictsFromSet has the other half: a terminal hears of its
 // output route alone.
 func TestAThreadHearsOfEveryChatItLoses(t *testing.T) {
-	for _, tc := range []struct{ taken, title, left string }{
-		{"c3", "Route taken", "board:plan web"},
-		{"web", "Output route changed", "board:plan c3"},
+	for _, tc := range []struct{ taken, title, channel, left string }{
+		{"c3", "Route taken", "telegram", "board:plan web"},
+		{"web", "Output route changed", "web", "board:plan c3"},
 	} {
 		b, _, _, _ := newBoardBroker(t)
 		peer := connectThreadIn(t, b, "one", "/work")
@@ -153,7 +153,7 @@ func TestAThreadHearsOfEveryChatItLoses(t *testing.T) {
 		}
 		thief := connectThreadIn(t, b, "two", "/work")
 		mustAttach(t, thief, ipc.AttachReq{Expr: tc.taken, Steal: true})
-		if event := systemEvent(t, peer); event.Title != tc.title || !strings.Contains(event.Message, tc.taken+" was taken by t3") {
+		if event := systemEvent(t, peer); event.Title != tc.title || !strings.HasPrefix(event.Route, tc.channel+"/") || !strings.Contains(event.Message, tc.taken+" was taken by t3") {
 			t.Fatalf("%s was taken, and the thread heard %+v", tc.taken, event)
 		}
 		if got := recoverThread(t, peer, "one"); routeNames(got.Routes) != tc.left {
@@ -304,7 +304,12 @@ func TestAPagesActIsMarkedWhereverItIsRead(t *testing.T) {
 		}
 	}
 	merged := mergeBatch([]*c3types.Inbound{boardActLine(9, pageActLine, false), boardActLine(10, "his", false)})
-	if !merged.FromPage {
+	for _, source := range merged.Merged { // whose words each part is
+		if source.FromPage != want[source.MessageID] {
+			t.Errorf("part %d: from the page %v", source.MessageID, source.FromPage)
+		}
+	}
+	if !merged.FromPage || len(merged.Merged) == 0 {
 		t.Error("a page's act merged with his message passes for his")
 	}
 }

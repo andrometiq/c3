@@ -437,6 +437,21 @@ func (x *terminal) connected(t *testing.T, id string) *member {
 	return m
 }
 
+// leaves notes that a thread had the conversation. Another one may be saving.
+func (x *terminal) leaves(thread string) error {
+	x.store.Lock()
+	defer x.store.Unlock()
+	return x.store.leave(*x.request.Session, thread)
+}
+
+// leavesAll gives the thread's chats up, as its user can.
+func (m *member) leavesAll(t *testing.T) {
+	t.Helper()
+	if result := detach(t.Context(), served{m}, ""); result.IsError {
+		t.Fatal(resultText(result))
+	}
+}
+
 // comesIn checks that nobody kept the way for messages into the thread to himself.
 func (m *member) comesIn(t *testing.T) {
 	t.Helper()
@@ -521,7 +536,7 @@ func TestAThreadLetsGoOfItsConversation(t *testing.T) {
 	t.Run("without a chat", func(t *testing.T) {
 		x := aTerminal(t)
 		x.tell(inIt, itsRun)
-		x.connected(t, thread).giveUp()
+		x.connected(t, thread).leavesAll(t)
 		x.request.Action = ipc.T3Release
 		if answer, problem := x.imports(t); answer.Freed != nil || answer.Busy != nil || problem != "" {
 			t.Errorf("it says %+v, %q", answer, problem)
@@ -578,7 +593,7 @@ func TestTheThreadThatLetGoIsTheOneThatComesBack(t *testing.T) {
 // After /new the thread that had it has another conversation.
 func TestAThreadThatLetGoAndWentOnIsNotTaken(t *testing.T) {
 	x := aTerminal(t)
-	if err := x.store.leave(*x.request.Session, "thread:1"); err != nil {
+	if err := x.leaves("thread:1"); err != nil {
 		t.Fatal(err)
 	}
 	x.threads["thread:1"] = withSession("new")
@@ -616,7 +631,11 @@ func TestAThreadThatLostItsTopicStillLetsGo(t *testing.T) {
 			x.importT3.down.Store(1 << 30)
 			time.AfterFunc(30*time.Millisecond, func() { x.importT3.down.Store(0); x.set(func() { x.isDown = false }) })
 		}, ipc.T3Answer{Freed: []string{thread}}, false},
-		"an answer that isn't out": {func(_ *terminal, s *threadState) { s.chat().Outbox = []outgoing{{Text: "The answer."}} }, ipc.T3Answer{Busy: []string{thread}}, false},
+		"an answer that isn't out": {func(x *terminal, s *threadState) {
+			s.Chats, x.chat.more = s.Chats[:1], nil
+			s.chat().Outbox = []outgoing{{Text: "The answer."}}
+		}, ipc.T3Answer{Busy: []string{thread}}, false},
+		"one for the board": {func(_ *terminal, s *threadState) { s.Chats[1].Outbox = []outgoing{{Text: "The answer."}} }, ipc.T3Answer{Freed: []string{thread}}, false},
 		"at work": {func(x *terminal, _ *threadState) {
 			x.threads[thread] = strings.Replace(inItIdle, "completed", "running", 1)
 		}, ipc.T3Answer{Busy: []string{thread}}, false},
@@ -633,8 +652,10 @@ func TestAThreadThatLostItsTopicStillLetsGo(t *testing.T) {
 			}
 			x.threads[thread] = inItIdle
 			state := x.store.thread(thread)
-			state.IsLoose, state.Folder, state.chat().Route = false, x.folder, routeID(alpha())
+			state.Folder, state.Chats = x.folder, []*chatState{newChatState(routeID(alpha())), newChatState(routeID(board(12)))}
+			x.chat.set(func() { x.chat.more = []ipc.RouteRef{board(12)} }) // which it still has
 			test.edit(x, state)
+			hasBoard := len(state.Chats) > 1
 			answers := make(chan ipc.T3Answer, 1)
 			x.chat.set(func() {
 				x.chat.onLost = func() {
@@ -655,11 +676,17 @@ func TestAThreadThatLostItsTopicStillLetsGo(t *testing.T) {
 			if hasEnded != (test.want.Freed != nil) {
 				t.Errorf("T3's agent was ended: %v", hasEnded)
 			}
-			eventually(t, "the thread knows that it has no topic", func() bool { return !x.hasChat() })
+			left := []string{routeID(board(12))}
+			if hasEnded || !hasBoard { // the board goes with the conversation, though the terminal doesn't get it
+				left = nil
+			}
 			settle()
+			if got := routesOf(x.members[thread]); !slices.Equal(got, left) {
+				t.Errorf("the thread has %v", got)
+			}
 			x.chat.set(func() {
-				if x.chat.isFree {
-					t.Error("it released a topic that isn't its own")
+				if len(x.chat.more) != len(left) || x.chat.isFree {
+					t.Errorf("the broker still has %v for it; the topic was released: %v", x.chat.more, x.chat.isFree)
 				}
 			})
 		})
@@ -670,7 +697,7 @@ func TestAThreadThatLostItsTopicStillLetsGo(t *testing.T) {
 func TestASessionGoesOnInTheThreadThatHasIt(t *testing.T) {
 	x := aTerminal(t)
 	x.tell(inIt, itsRun)
-	x.connected(t, "thread:1").giveUp()
+	x.connected(t, "thread:1").leavesAll(t)
 	if _, problem := x.imports(t); problem != "" || len(x.created) != 0 || !slices.Equal(x.store.connected(), []string{"thread:1"}) {
 		t.Errorf("says %q, made %v, connected %v", problem, x.created, x.store.connected())
 	}
@@ -841,10 +868,10 @@ func TestAnAgentFromBeforeTheTerminalDoesNotAnswer(t *testing.T) {
 					if answer := x.lets(t); !slices.Equal(answer.Busy, []string{thread}) {
 						t.Fatalf("not busy: %+v", answer)
 					}
-				} else if err := x.store.leave(*x.request.Session, "thread:9"); err != nil { // another did
+				} else if err := x.leaves("thread:9"); err != nil { // another did
 					t.Fatal(err)
 				}
-				m.giveUp()
+				m.leavesAll(t)
 				before := len(x.taken())
 				if x.threads[thread], x.importT3.isStuck = test.now, test.isStuck; test.isSent {
 					m.handing.Lock()
@@ -875,7 +902,7 @@ func TestAnAgentFromBeforeTheTerminalDoesNotAnswer(t *testing.T) {
 func TestAnAgentStaysWhileTheTerminalIsOpen(t *testing.T) {
 	x := aTerminal(t)
 	x.threads["thread:1"] = inItIdle
-	if err := x.store.leave(*x.request.Session, "thread:1"); err != nil {
+	if err := x.leaves("thread:1"); err != nil {
 		t.Fatal(err)
 	}
 	x.request.Action, x.request.ThreadID, x.request.Open = ipc.T3Connect, "thread:1", []ipc.T3Session{*x.request.Session}
@@ -922,7 +949,7 @@ func TestAThreadThatOnlyHeardOfTheTerminalComesBack(t *testing.T) {
 			x.threads["thread:1"] = inItIdle
 			x.importT3.down.Store(refuses)
 			m.warnOfTerminal([]ipc.T3Session{*x.request.Session})
-			m.giveUp()
+			m.leavesAll(t)
 			m.locked(func() { m.lastUsed = time.Now().Add(-2 * time.Hour) })
 			eventually(t, "C3 forgets the thread", func() bool {
 				x.runner.mu.Lock()
@@ -1031,7 +1058,7 @@ func TestAThreadKeepsItsChatUntilItHasHeardAll(t *testing.T) {
 		"it hears of it now":                    {func(x *terminal, _ *member) { time.AfterFunc(50*time.Millisecond, func() { x.tell(told) }) }, ipc.T3Answer{Freed: []string{"thread:1"}}},
 		"it heard only that it began":           {func(x *terminal, _ *member) { x.tell(strings.Replace(told, "completed", "running", 1)) }, ipc.T3Answer{Busy: []string{"thread:1"}}},
 		"the news have stopped":                 {func(x *terminal, m *member) { x.tell(told); x.stopsTelling(t, m, "r2") }, ipc.T3Answer{Busy: []string{"thread:1"}}},
-		"a message that T3 may or may not have": {func(x *terminal, m *member) { x.tell(told); m.locked(func() { m.Trying = &handover{ID: "x"} }) }, ipc.T3Answer{Busy: []string{"thread:1"}}},
+		"a message that T3 may or may not have": {func(x *terminal, m *member) { x.tell(told); m.locked(func() { m.chat().Trying = &handover{ID: "x"} }) }, ipc.T3Answer{Busy: []string{"thread:1"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			usual := releaseWithin
@@ -1067,12 +1094,12 @@ func TestAThreadKeepsItsChatUntilTheBrokerKnowsWhatT3Has(t *testing.T) {
 	defer broker.Close()
 	defer conn.Close()
 	push := &ipc.InboundMsg{Inbound: message(2, "go on"), Covered: 1, DeliveryToken: "token"}
-	slow := &member{runner: m.runner, conversation: m.conversation, ctx: m.ctx, session: m.session, conn: ipc.NewConn(conn), isKnown: true,
+	slow := &member{runner: m.runner, conversation: m.conversation, ctx: m.ctx, session: m.session, conn: ipc.NewConn(conn), isKnown: true, isClaimed: true,
 		pushed: []*ipc.InboundMsg{push}, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), cards: newCards()} // the broker doesn't read what it says yet
 	done := make(chan error, 1)
 	go func() { _, err := slow.deliverNext(); done <- err }()
 	eventually(t, "T3 has the message", func() (isIn bool) {
-		m.locked(func() { isIn = m.Trying == nil && len(m.Handed) > 0 })
+		m.locked(func() { isIn = m.chat().Trying == nil && len(m.Handed) > 0 })
 		return isIn && x.last()["type"] == "message.dispatch"
 	})
 	if settle(); slow.handing.TryLock() {
@@ -1173,7 +1200,7 @@ func TestAThreadWithTwoConversationsIsAskedAbout(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := aTerminal(t)
-			if err := x.store.leave(*x.request.Session, "thread:a"); err != nil {
+			if err := x.leaves("thread:a"); err != nil {
 				t.Fatal(err)
 			}
 			x.tell(append(test.news, itsRun)...)
@@ -1289,5 +1316,106 @@ func TestAThreadLetsGoThoughAnotherIsGone(t *testing.T) {
 	start := time.Now()
 	if answer := x.lets(t); !slices.Equal(answer.Freed, []string{"thread:1"}) || time.Since(start) >= releaseWithin {
 		t.Errorf("after %v it says %+v", time.Since(start), answer)
+	}
+}
+
+// A terminal gets the conversation, so all of the thread's chats go, once each of them has all that was for it.
+func TestAThreadGivesAllItsChatsUp(t *testing.T) {
+	for name, test := range map[string]struct {
+		edit func(*terminal, *member)
+		want ipc.T3Answer
+	}{
+		"at rest": {func(*terminal, *member) {}, ipc.T3Answer{Freed: []string{"thread:1"}}},
+		"a line that a board hasn't got": {func(x *terminal, m *member) {
+			x.chat.set(func() { x.chat.deaf = routeID(board(13)) })
+			_ = m.change(func() { m.send(m.Chats[2], outgoing{Text: "The answer."}) })
+		}, ipc.T3Answer{Busy: []string{"thread:1"}}},
+		"a comment that T3 may or may not have":   {func(_ *terminal, m *member) { m.locked(func() { m.Chats[1].Trying = &handover{ID: "x"} }) }, ipc.T3Answer{Busy: []string{"thread:1"}}},
+		"it hasn't heard yet that it has a board": {func(x *terminal, m *member) { topic := alpha(); m.setRoute([]ipc.RouteRef{topic}, &topic) }, ipc.T3Answer{Freed: []string{"thread:1"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			usual := releaseWithin
+			releaseWithin = 300 * time.Millisecond
+			t.Cleanup(func() { releaseWithin = usual })
+			x := aTerminal(t)
+			x.tell(inIt, itsRun)
+			m := x.connected(t, "thread:1")
+			withMore(t, x.chat, m, board(12), board(13))
+			test.edit(x, m)
+			x.chat.set(func() { x.chat.isSlow = true })
+			answer := x.lets(t)
+			answeredAt := time.Now()
+			if !reflect.DeepEqual(answer, test.want) {
+				t.Errorf("it says %+v", answer)
+			}
+			settle()
+			x.chat.set(func() {
+				if x.chat.releasedAt.After(answeredAt) {
+					t.Error("it answered first, and the terminal wouldn't get the topic")
+				}
+				if isFreed := answer.Freed != nil; isFreed != x.chat.isFree || isFreed != (len(x.chat.more) == 0) || isFreed == x.hasChat() {
+					t.Errorf("the topic is free: %v; the boards are %v; the thread has %v", x.chat.isFree, x.chat.more, routesOf(m))
+				}
+			})
+			m.comesIn(t)
+		})
+	}
+}
+
+// One word is enough for all chats, and it comes where the user is most likely to see it.
+func TestOneChatHearsOfTheTerminal(t *testing.T) {
+	x := aTerminal(t)
+	x.tell(inIt, itsRun)
+	m := x.connected(t, "thread:1")
+	withMore(t, x.chat, m, board(12), board(13))
+	warned := func() (lines []string) {
+		settle()
+		x.chat.set(func() {
+			for _, line := range x.chat.sent {
+				if place, _, isWarning := strings.Cut(line, "⚠️ This conversation is open in a terminal too."); isWarning {
+					lines = append(lines, place)
+				}
+			}
+		})
+		return lines
+	}
+	x.chat.set(func() { x.chat.inTerminals = []ipc.T3Session{*x.request.Session} })
+	for range 2 {
+		if err := m.claim(); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the warning", func() bool { return len(warned()) > 0 })
+		if got := warned(); !slices.Equal(got, []string{""}) {
+			t.Fatalf("told in %q, want the topic once", got)
+		}
+	}
+	// The topic goes to somebody else, and with it whoever heard of it.
+	x.chat.set(func() { x.chat.refuses = true; _ = x.chat.conn.WriteJSON(tookAway(alpha())) })
+	eventually(t, "a board hears of it", func() bool { return len(warned()) == 2 })
+	if got := warned(); got[1] != routeID(board(12))+": " {
+		t.Errorf("told in %q", got)
+	}
+	x.chat.set(func() { x.chat.refuses = false })
+	if err := m.claim(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the topic hears of it once more", func() bool { got := warned(); return len(got) == 3 && got[2] == "" })
+}
+
+// Nobody knows whether T3 has the message after /new. Goes it in again, it is for the session that was brought back.
+func TestAMessageInDoubtDoesNotDropTheMemoryAgain(t *testing.T) {
+	x := aTerminal(t)
+	state := x.store.thread("thread:1")
+	inDoubt := func() *chatState { return &chatState{Trying: &handover{ID: "x", IsFresh: true}} }
+	state.Chats, state.Past = []*chatState{newChatState("web/1"), inDoubt()}, []*chatState{inDoubt()}
+	if err := x.dropNew("thread:1"); err != nil {
+		t.Fatal(err)
+	}
+	onDisk, err := openStore(filepath.Dir(x.store.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := onDisk.threads["thread:1"]; again.Chats[1].Trying.IsFresh || again.Past[0].Trying.IsFresh {
+		t.Error("it would begin with an empty context")
 	}
 }

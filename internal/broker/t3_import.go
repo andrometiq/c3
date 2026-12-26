@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"cmp"
 	"errors"
 	"log"
 	"path/filepath"
@@ -153,7 +154,8 @@ func (b *Broker) askAgainT3(card *t3Card) {
 
 // takeBackFromT3 has T3 let go of a conversation that a terminal has open now, before the terminal gets its own chats
 // back, if it does. The adapter finds the threads: only T3 knows which conversation each is in. Where T3 is at work, or
-// doesn't do it, the thread keeps its chat, which hears why. lost is a thread whose chat the terminal has already.
+// doesn't do it, the thread keeps its chats. One of them hears of it, the Telegram chat if there is one. lost is a
+// thread's chat that the terminal has already.
 func (b *Broker) takeBackFromT3(terminal *Stub, getsChats bool, lost ...RouteEntry) {
 	agent, id := terminal.sessionFamily(), terminal.StableSessionIDValue()
 	if !slices.Contains(t3Agents, agent) || id == "" {
@@ -167,8 +169,13 @@ func (b *Broker) takeBackFromT3(terminal *Stub, getsChats bool, lost ...RouteEnt
 	if len(held) == 0 { // so a terminal never waits for T3 where nobody uses it
 		return
 	}
+	chats := map[string][]RouteEntry{}
+	slices.SortFunc(held, func(a, b RouteEntry) int { return cmp.Compare(boardNumber(a.Key), boardNumber(b.Key)) })
 	for _, one := range held {
-		req.Threads = append(req.Threads, one.Stub.Thread)
+		if chats[one.Stub.Thread] == nil {
+			req.Threads = append(req.Threads, one.Stub.Thread)
+		}
+		chats[one.Stub.Thread] = append(chats[one.Stub.Thread], one)
 	}
 	hasAdapter := func() bool { b.t3.mu.Lock(); defer b.t3.mu.Unlock(); return b.t3.conn != nil }
 	for wait := 0; !hasAdapter() && wait < 20; wait++ { // its threads are here, and its own connection comes with them
@@ -185,13 +192,17 @@ func (b *Broker) takeBackFromT3(terminal *Stub, getsChats bool, lost ...RouteEnt
 	if record, isKnown := b.lookupSessionAttachment(agent, id); isKnown && getsChats && record.Recoverable(time.Now(), SessionAttachmentTTL) {
 		routes = routeRefsFromSessionAttachment(record)
 	}
-	for _, one := range held {
-		isLost := slices.Contains(lost, one)
+	isIts := func(chat RouteEntry) bool { // the terminal's, by its own record; a board is its owner's
+		return slices.Contains(lost, chat) || !isBoardRoute(chat.Key) && slices.ContainsFunc(routes, func(route mappings.RouteRef) bool { return routeKeyFromRef(route) == chat.Key })
+	}
+	for _, thread := range req.Threads {
+		one := chats[thread][0]
+		isLost, isFreed := slices.Contains(lost, one), slices.Contains(answer.Freed, thread)
 		orElse, stays := ". Or stop that in T3, then "+b.takeOverWords(one.Key), ", so this chat stays with its thread. To have it in the terminal, "+b.takeOverWords(one.Key)
 		if isLost {
 			stays = ". The terminal has this chat now, so look in T3 for what its thread still says."
 			orElse = ", or stop that in T3" + stays
-			if slices.Contains(answer.Freed, one.Stub.Thread) && b.tombstoneSessionAttachment(one.Stub.sessionFamily(), one.Stub.StableSessionIDValue()) { // as if it had released the chat
+			if isFreed && b.tombstoneSessionAttachment(one.Stub.sessionFamily(), one.Stub.StableSessionIDValue()) { // as if it had released the chat
 				_ = b.SaveMappings()
 			}
 		}
@@ -202,46 +213,95 @@ func (b *Broker) takeBackFromT3(terminal *Stub, getsChats bool, lost ...RouteEnt
 			if isLost {
 				text += strings.TrimPrefix(stays, ".")
 			}
-		case slices.Contains(answer.Busy, one.Stub.Thread):
+		case slices.Contains(answer.Busy, thread):
 			text = "⚠️ This conversation was opened in a terminal, but in T3 something is at work or waits in it. Close the terminal" + orElse
-		case slices.Contains(answer.Unasked, one.Stub.Thread):
+		case slices.Contains(answer.Unasked, thread):
 			text = "T3 isn't running or doesn't answer" + stays
-		case slices.Contains(answer.Refused, one.Stub.Thread):
+		case slices.Contains(answer.Refused, thread):
 			text = "⚠️ This conversation was opened in a terminal, but C3 couldn't end T3's agent in it" + stays
-		case !slices.Contains(answer.Freed, one.Stub.Thread):
+		case !isFreed:
 			continue
-		case slices.ContainsFunc(routes, func(route mappings.RouteRef) bool { return routeKeyFromRef(route) == one.Key }):
+		case isIts(one):
 			text = "This conversation goes on in a terminal, and this chat went with it. /t3 brings it back."
+		case isBoardRoute(one.Key):
+			text = "This conversation goes on in a terminal, so its thread let go of this board."
 		default:
 			text = "This conversation goes on in a terminal, so its thread let go of this chat. /t3 connects another."
 		}
-		go b.sendNoticeOrLog(c3types.ReplyArgs{Channel: one.Key.Channel, ChatID: one.Key.ChatID, TopicID: topicPointer(one.Key), Text: text, Markup: c3types.MarkupNone}) // the terminal waits
+		if isFreed {
+			text += b.boardsWithNobody(slices.DeleteFunc(chats[thread], isIts))
+		}
+		line := c3types.ReplyArgs{Channel: one.Key.Channel, ChatID: one.Key.ChatID, TopicID: topicPointer(one.Key), Text: text, Markup: c3types.MarkupNone}
+		if isBoardRoute(one.Key) { // a reply would stay in the board's log
+			line.Notice = c3types.NoticeWarning
+		}
+		go b.sendNoticeOrLog(line) // the terminal waits
 	}
 }
 
-// settleLostChat is for a thread that doesn't get its chat back because a terminal was faster, as after a restart: if
-// that has the thread's own conversation, all goes as if it had been opened later.
-func (b *Broker) settleLostChat(thread *Stub) {
+// boardNumber puts a thread's boards in order, after its other chats.
+func boardNumber(chat RouteKey) int64 {
+	if isBoardRoute(chat) {
+		return chat.ChatID
+	}
+	return 0
+}
+
+// boardsWithNobody says what became of the boards that a thread let go of. No terminal gets one by itself.
+func (b *Broker) boardsWithNobody(chats []RouteEntry) string {
+	var names []string
+	for _, chat := range chats {
+		if isBoardRoute(chat.Key) {
+			names = append(names, b.nonTopicRouteName(chat.Key))
+		}
+	}
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return "\nNobody has its board " + names[0] + " now. To give it back, tell an agent: attach to +" + names[0] + "."
+	}
+	return "\nNobody has its boards now: " + strings.Join(names, ", ") + ". To give one back, tell an agent: attach to +" + names[0] + "."
+}
+
+// lostToTerminals are the chats in a thread's record that it doesn't get back because a terminal was faster, as after a
+// restart.
+func (b *Broker) lostToTerminals(thread *Stub) (lost []RouteEntry) {
 	record, isKnown := b.lookupSessionAttachment(thread.sessionFamily(), thread.StableSessionIDValue())
 	if !isKnown || !record.Recoverable(time.Now(), SessionAttachmentTTL) {
-		return
+		return nil
 	}
 	for _, route := range routeRefsFromSessionAttachment(record) {
 		key := routeKeyFromRef(route)
 		if holder, isHeld := b.Routes.Holder(key); isHeld && holder.IsAlive() && slices.Contains(t3Agents, holder.sessionFamily()) {
-			for end := time.Now().Add(t3NameLimit); holder.StableSessionIDValue() == "" && holder.IsAlive() && time.Now().Before(end); { // it takes its chat first, then says who it is
-				time.Sleep(50 * time.Millisecond)
-			}
-			if thread.HasRoute(key) { // /t3 gave it back meanwhile
-				return
-			}
-			b.takeBackFromT3(holder, true, RouteEntry{Key: key, Stub: thread})
+			lost = append(lost, RouteEntry{Key: key, Stub: thread})
+		}
+	}
+	return lost
+}
+
+// settleLostChats is for a thread that lost chats to terminals: if one of these has the thread's own conversation, all
+// goes as if it had been opened later.
+func (b *Broker) settleLostChats(lost []RouteEntry) {
+	for _, one := range lost {
+		holder, isHeld := b.Routes.Holder(one.Key)
+		if !isHeld {
+			continue
+		}
+		for end := time.Now().Add(t3NameLimit); holder.StableSessionIDValue() == "" && holder.IsAlive() && time.Now().Before(end); { // it takes its chat first, then says who it is
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !one.Stub.HasRoute(one.Key) { // else /t3 gave it back meanwhile
+			b.takeBackFromT3(holder, true, one)
 		}
 	}
 }
 
 // takeOverWords tell how a terminal gets a chat that a thread keeps. By itself it gets only one that nobody has.
 func (b *Broker) takeOverWords(chat RouteKey) string {
+	if isBoardRoute(chat) { // nobody takes one from a session that is alive
+		return "have its thread detach it, and tell the agent there: attach to +" + b.nonTopicRouteName(chat) + "."
+	}
 	name := "dm"
 	if chat.HasTopic {
 		topic, _ := b.Mappings().LookupTopicByID(chat.Channel, chat.ChatID, chat.TopicID)

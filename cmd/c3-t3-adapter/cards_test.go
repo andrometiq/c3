@@ -620,13 +620,14 @@ func TestCardsWhenTheChatChanges(t *testing.T) {
 	chat.set(func() { _ = chat.conn.WriteJSON(attached) })
 	expect(t, server, chat, []string{"run this command: one", "run this command: one"}, []string{})
 	chat.set(func() {
+		chat.refuses = true
 		_ = chat.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: c3types.Inbound{Kind: c3types.InboundSystem, Event: &c3types.InboundEvent{System: &c3types.SystemEvent{Title: "Output route changed"}}}})
 	})
 	settle()
 	chat.tapOn(1, "allow")
 	server.tell(asksFor("b", 20, "two")...)
 	expect(t, server, chat, []string{"run this command: one", "run this command: one"}, []string{})
-	chat.set(func() { _ = chat.conn.WriteJSON(attached) })
+	chat.set(func() { chat.refuses = false; _ = chat.conn.WriteJSON(attached) })
 	expect(t, server, chat, []string{"run this command: one", "run this command: one", "run this command: one", "run this command: two"}, []string{})
 }
 

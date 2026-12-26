@@ -45,14 +45,20 @@ func TestAFileOfTheFirstVersionLosesNothing(t *testing.T) {
 		Threads map[string]map[string]any
 	}
 	data, _ := os.ReadFile(path)
-	if err := errors.Join(json.Unmarshal(old, &before), json.Unmarshal(data, &after)); err != nil || after.Version != 2 || len(after.Threads) != len(before) {
+	if err := errors.Join(json.Unmarshal(old, &before), json.Unmarshal(data, &after)); err != nil || after.Version != 3 || len(after.Threads) != len(before) {
 		t.Fatalf("%v: version %d, %d threads", err, after.Version, len(after.Threads))
 	}
 	for id, fields := range before {
 		thread := after.Threads[id]
-		chats := thread["Chats"].([]any)
-		if len(chats) != 1 {
+		chats, _ := thread["Chats"].([]any)
+		if isLoose := fields["IsLoose"].(bool); isLoose != (len(chats) == 0) || len(chats) > 1 {
 			t.Fatalf("%s has %d chats", id, len(chats))
+		} else if isLoose {
+			continue
+		}
+		delete(fields, "IsLoose")
+		if trying, isTrying := fields["Trying"].(map[string]any); isTrying && fields["IsFresh"] == true {
+			trying["IsFresh"] = true // else the context would be emptied for the next one too
 		}
 		chat := chats[0].(map[string]any)
 		fields["Route"] = fields["Chat"]
@@ -66,13 +72,13 @@ func TestAFileOfTheFirstVersionLosesNothing(t *testing.T) {
 			if isThreads == isChats || !reflect.DeepEqual(got, want) {
 				t.Errorf("%s: %s is %v, was %v; the thread's: %v, the chat's: %v", id, name, got, want, isThreads, isChats)
 			}
-			if isThreads && slices.Contains([]string{"Outbox", "Pending", "Answers", "Refused", "HasGuests"}, name) {
+			if isThreads && slices.Contains([]string{"Outbox", "Pending", "Answers", "Closed", "HasGuests"}, name) {
 				t.Errorf("%s isn't the chat's", name)
 			}
 		}
 	}
-	if closed := store.thread(threadID).Closed; !slices.Equal(closed, []string{"request:refused", "item:blocked", "0123456789abcdef01234567"}) {
-		t.Errorf("closed for every chat: %q", closed)
+	if closed := store.thread(threadID).chat().Closed; !slices.Equal(closed, []string{"request:refused", "item:blocked", "0123456789abcdef01234567"}) {
+		t.Errorf("closed: %q", closed)
 	}
 	if again, err := openStore(folder); err != nil || !reflect.DeepEqual(again.threads, store.threads) {
 		t.Errorf("read again: %+v, %v", again, err)
@@ -112,7 +118,7 @@ func TestTheWorkGoesOnFromAFileOfTheFirstVersion(t *testing.T) {
 func TestAFileOfANewerVersionStaysAsItIs(t *testing.T) {
 	folder := t.TempDir()
 	path := filepath.Join(folder, "threads.json")
-	newer := []byte(`{"Version":3,"Threads":{"thread:1":{"Folder":"/work","Chats":{"telegram/-100/5":{"Outbox":[{"Text":"42"}]}}}}}`)
+	newer := []byte(`{"Version":4,"Threads":{"thread:1":{"Folder":"/work","Chats":{"telegram/-100/5":{"Outbox":[{"Text":"42"}]}}}}}`)
 	if err := os.WriteFile(path, newer, 0o600); err != nil {
 		t.Fatal(err)
 	}

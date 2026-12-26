@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
@@ -18,6 +19,7 @@ const (
 	keepButton = "Keep full access"
 
 	nowAutoText       = "This thread had full access. C3 set it to Auto, so risky steps are asked first; how much it asks depends on the agent."
+	forPageText       = "A page's script sent the agent something, and that never runs with full access. So C3 took it away until your next message. This is said once."
 	nowSupervisedText = "With this agent T3 approves everything on Auto, as with full access. C3 set the thread to Supervised, so it asks first."
 	keptText          = "OK. When this work is done, your next message brings full access back. The agent then asks nobody first, whichever operator writes here. To stop this question for good here, send /t3."
 )
@@ -53,16 +55,24 @@ func (a *access) line() string {
 // endYes ends the owner's yes and the question for it: a guest wrote, or the thread has another chat. What C3 still
 // has to put right in T3, or to tell, stays.
 func (c *conversation) endYes() {
-	if a := c.Access; a != nil {
-		if a.Stage, a.Card, c.isChanged = "", "", true; !a.IsUntold && !a.IsInDoubt {
-			c.Access = nil
-		}
+	if c.Access != nil {
+		c.dropYes()
+		c.isChanged = true
+	}
+}
+
+func (s *threadState) dropYes() {
+	if a := s.Access; !a.IsUntold && !a.IsInDoubt {
+		s.Access = nil
+	} else {
+		a.Stage, a.Card = "", ""
 	}
 }
 
 // settleAccess settles how freely the agent may do what comes from the chat next. It returns the mode that the thread
 // has then, and what it told the chat. An agent that a chat steers asks before risky steps, unless the owner has said
-// otherwise, for this thread or for the whole chat. A guest's words never get more than that.
+// otherwise, for this thread or for the whole chat. A guest's words never get more than that, nor do a page's. But those
+// don't end the owner's yes: it brings the mode back with the owner's own next message.
 //
 // Only dispatch may raise the mode, and only on the owner's tap: a chat's place on the owner's list keeps C3 from
 // lowering, no more.
@@ -85,8 +95,8 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 	}
 	low := lowFor(kind)
 	isRisky := func(mode string) bool { return mode == fullMode || mode == "auto" && low != "auto" }
-	hasGuest := slices.ContainsFunc(messages, isFromGuest)
-	if mode, err := m.endDoubt(ctx, hasGuest, func(mode string) string {
+	hasGuest, isOwners := slices.ContainsFunc(messages, isFromGuest), allOf(messages, isOwn)
+	if mode, err := m.endDoubt(ctx, hasGuest, isOwners, func(mode string) string {
 		if isRisky(mode) {
 			return low
 		}
@@ -95,11 +105,17 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 		return mode, "", err
 	}
 
-	var route string
+	var route string // empty: no chat can say yes
 	var known access
-	var isDue, isIdle, isGuestWaiting bool
+	var from *chatState // who wrote
+	var isDue, isIdle, isOtherWaiting bool
 	if err := m.change(func() {
-		mode, route = m.view.thread.RuntimeMode, m.chat().Route
+		if mode = m.view.thread.RuntimeMode; m.telegram() != nil {
+			route = m.telegram().Route
+		}
+		if len(messages) > 0 {
+			from = m.chatOf(&messages[0])
+		}
 		if a := m.Access; a != nil {
 			switch isDue = a.IsUntold && mode == a.Low && mode == low; { // Low can be from another agent
 			case isDue: // only T3's answer to that was lost
@@ -112,11 +128,11 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 		if m.Access != nil {
 			known = *m.Access
 		}
-		isIdle, isGuestWaiting = m.latest(isAtWork) == "", m.isGuestWaiting()
+		isIdle, isOtherWaiting = m.latest(isAtWork) == "", m.isOtherWaiting()
 	}); err != nil {
 		return "", "", err
 	}
-	mayRaise := isDispatch && known.Stage == accessWanted && mode != known.Mode && isIdle && !isGuestWaiting
+	mayRaise := isDispatch && known.Stage == accessWanted && mode != known.Mode && isIdle && !isOtherWaiting
 	if !isRisky(mode) && !mayRaise && !isDue {
 		return mode, "", nil
 	}
@@ -124,15 +140,15 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 	if !hasGuest {
 		word = m.brokerOnAccess(ctx, route)
 	}
-	isAllowed := word == ipc.FullAccessKeep || word == ipc.FullAccessAsk && known.Stage != ""
+	isAllowed := isOwners && (word == ipc.FullAccessKeep || word == ipc.FullAccessAsk && known.Stage != "")
 	switch {
 	case isDue:
-		return mode, known.line(), m.tellLow(route, word)
+		return mode, known.line(), m.tellLow(from, route, word, isOwners)
 	case mayRaise && isAllowed:
 		return m.raise(ctx, known.Mode, mode)
 	case !isRisky(mode):
 		return mode, "", nil
-	case isAllowed && !isGuestWaiting && !known.IsUntold: // else T3 may have lowered it, and not shown that yet
+	case isAllowed && !isOtherWaiting && !known.IsUntold: // else T3 may have lowered it, and not shown that yet
 		return mode, "", m.change(func() {
 			if known.Stage == "" { // the owner put the chat on the list since
 				m.Access, m.isChanged = nil, true
@@ -146,7 +162,7 @@ func (m *member) settleAccess(ctx context.Context, messages []c3types.Inbound, i
 	case err != nil:
 		return "", "", err
 	}
-	return low, (&access{Low: low}).line(), m.tellLow(route, word)
+	return low, (&access{Low: low}).line(), m.tellLow(from, route, word, isOwners)
 }
 
 // lowFor is the mode in which a kind of agent asks before risky steps.
@@ -237,14 +253,16 @@ func isRefusal(err error) bool {
 // endDoubt makes sure of the mode that a thread has, before anything else goes on. Where T3 may have raised it, C3
 // lowers it, and goes on when T3 shows that. A guest's message ends the owner's yes first. The mode that it returns, if
 // any, is where it ends for now.
-func (m *member) endDoubt(ctx context.Context, hasGuest bool, safe func(mode string) string) (mode string, err error) {
+func (m *member) endDoubt(ctx context.Context, hasGuest, isOwners bool, safe func(mode string) string) (mode string, err error) {
 	var isInDoubt, isYes bool
 	var route string
 	if err := m.change(func() {
 		if hasGuest {
 			m.endYes()
 		}
-		mode, route = m.view.thread.RuntimeMode, m.chat().Route
+		if mode = m.view.thread.RuntimeMode; m.telegram() != nil {
+			route = m.telegram().Route
+		}
 		if a := m.Access; a != nil && a.IsInDoubt {
 			if _, isShown := m.messages[a.Later]; isShown {
 				m.noDoubt()
@@ -257,7 +275,7 @@ func (m *member) endDoubt(ctx context.Context, hasGuest bool, safe func(mode str
 	}
 	low := safe(mode)
 	switch err := m.setMode(ctx, low); {
-	case isRefusal(err) && isYes && slices.Contains([]string{ipc.FullAccessKeep, ipc.FullAccessAsk}, m.brokerOnAccess(ctx, route)):
+	case isRefusal(err) && isYes && isOwners && slices.Contains([]string{ipc.FullAccessKeep, ipc.FullAccessAsk}, m.brokerOnAccess(ctx, route)):
 		return mode, nil // it holds up nothing that the owner wants to run freely
 	case isRefusal(err):
 		return "", errFull
@@ -278,19 +296,38 @@ func (c *conversation) noDoubt() {
 }
 
 // tellLow tells the chat that C3 lowered the mode, and asks the owner if they want to keep it. If the thread has
-// another chat by now, that one is told with its next message.
-func (m *member) tellLow(route, word string) error {
+// another chat by now, that one is told with its next message. Without a Telegram chat nobody can be asked, and the chat
+// that wrote is told.
+func (m *member) tellLow(from *chatState, route, word string, isOwners bool) error {
 	return m.change(func() {
 		m.FullRun, m.isChanged = m.latest(isAtWork), true
-		a, chat := m.Access, m.chat()
-		if a == nil || chat.Route != route {
+		a, chat := m.Access, m.telegram()
+		if chat == nil && route == "" {
+			if chat = from; chat == nil && len(m.Chats) > 0 {
+				chat = m.Chats[0]
+			}
+		} else if chat == nil || chat.Route != route {
 			return
 		}
-		a.IsUntold = false
+		if a == nil {
+			return
+		}
+		if a.IsUntold = false; chat == nil {
+			return
+		}
+		if a.Stage == "" && word == ipc.FullAccessKeep && !isOwners { // only a page is why, and the owner's list is a yes too
+			a.Stage = accessWanted
+		}
 		switch {
 		case word == ipc.FullAccessNever:
+			line := a.line()
+			if chat.mayHaveGuests() && len(m.Chats) > 1 {
+				line += " Guests can write to it from this chat, and that counts for its other chats too."
+			}
 			m.Access = nil
-			m.say(chat, a.line())
+			m.say(chat, line)
+		case a.Stage != "" && !isOwners:
+			m.tell(chat, "page", forPageText, forPageText)
 		case a.Stage != "": // the yes stands, and brings the mode back when it can
 			m.say(chat, a.line())
 		default: // the button comes only once this broker has given a clear answer (offers.go)
@@ -315,7 +352,9 @@ func (m *member) raise(ctx context.Context, high, low string) (mode, said string
 	if errors.As(err, &refused) { // T3 can have done it all the same
 		name := map[string]string{"auto": "Auto", "approval-required": "Supervised"}[low]
 		return low, "", m.change(func() {
-			m.tell(m.chat(), "raise", refused.Reason, "T3 doesn't give full access back now: "+refused.Reason+" Your message went in on "+name+".")
+			if chat := m.telegram(); chat != nil {
+				m.tell(chat, "raise", refused.Reason, "T3 doesn't give full access back now: "+refused.Reason+" Your message went in on "+name+".")
+			}
 		})
 	}
 	if err != nil {
@@ -356,10 +395,15 @@ func (c *conversation) whyFull() string {
 	return "With this agent T3 approves everything on Auto, and doesn't change that while it works."
 }
 
-// brokerOnAccess asks C3's broker whether a thread may keep full access in the chat that it has. Without a clear
-// answer it is "", which allows nothing.
+// brokerOnAccess asks C3's broker whether a thread may keep full access in its Telegram chat. Without a clear
+// answer it is "", which allows nothing. Without that chat nobody can be asked.
 func (m *member) brokerOnAccess(ctx context.Context, route string) string {
-	result := m.session.CallTool(ctx, m.conn, ipc.ToolFullAccess, map[string]any{"only_route": route})
+	if route == "" {
+		return ipc.FullAccessNever
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second) // no message goes in meanwhile
+	defer cancel()
+	result := m.session.CallTool(ctx, m.conn, ipc.ToolFullAccess, map[string]any{"channel": route, "only_route": route})
 	word := resultText(result)
 	if result.IsError || !slices.Contains([]string{ipc.FullAccessKeep, ipc.FullAccessAsk, ipc.FullAccessNever}, word) {
 		return ""
@@ -372,25 +416,28 @@ func (m *member) brokerOnAccess(ctx context.Context, route string) string {
 func (m *member) askBroker() {
 	places := m.places()
 	m.locked(func() {
-		route := m.chat().Route
-		if _, isHeld := places[route]; isHeld && !m.hasAskedBroker && m.Access != nil && m.Access.Card != "" {
+		chat := m.telegram()
+		if chat == nil {
+			return
+		}
+		if _, isHeld := places[chat.Route]; isHeld && !m.hasAskedBroker && m.Access != nil && m.Access.Card != "" {
 			m.hasAskedBroker = true
-			m.working.Go(func() { m.brokerOnAccess(m.ctx, route); wake(m.hasNews) })
+			m.working.Go(func() { m.brokerOnAccess(m.ctx, chat.Route); wake(m.hasNews) })
 		}
 	})
 }
 
-// isGuestWaiting says whether T3 may still start a turn by itself that a guest's message is behind, also one from a
-// chat that the thread had before. T3 gives a turn the mode that the thread has as it starts.
-func (c *conversation) isGuestWaiting() bool {
+// isOtherWaiting says whether T3 may still start a turn by itself that a guest's or a page's message is behind, also one
+// from a chat that the thread had before. T3 gives a turn the mode that the thread has as it starts.
+func (c *conversation) isOtherWaiting() bool {
 	due := append(c.taskRuns(), slices.Collect(maps.Keys(c.Open))...)
 	for id, run := range c.runs {
 		if run.Status == "queued" || c.isGoingOn(id) {
 			due = append(due, id)
 		}
 	}
-	return len(c.unseen) > 0 || slices.ContainsFunc(due, func(run string) bool {
-		return isGuests(c.runs[run].UserMessageID) || c.holds(run, func(message t3.Message) bool { return isGuests(message.ID) }, map[string]bool{})
+	return !allOf(c.unseen, isOwnID) || slices.ContainsFunc(due, func(run string) bool {
+		return !isOwnID(c.runs[run].UserMessageID) || c.holds(run, func(message t3.Message) bool { return !isOwnID(message.ID) }, map[string]bool{})
 	})
 }
 
@@ -400,7 +447,9 @@ func (m *member) keep(c card) (done string, came call, err error) {
 	return done, came, m.change(func() {
 		if m.Access != nil && m.Access.Card == c.id {
 			m.Access.Card, m.Access.Stage, m.isChanged = "", accessWanted, true
-			m.untell(m.chat(), "raise")
+			if chat := m.telegram(); chat != nil {
+				m.untell(chat, "raise")
+			}
 			done, came = keptText, taken
 		}
 	})

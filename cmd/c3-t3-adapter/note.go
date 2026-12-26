@@ -24,6 +24,8 @@ const noteKind = "c3-chat"
 type note struct {
 	Channel  string   `json:"channel"`
 	Topic    string   `json:"topic,omitempty"`
+	AnswerOn string   `json:"answer_with_channel,omitempty"` // where the thread has other chats too
+	Lost     []string `json:"chats_that_this_thread_no_longer_has,omitempty"`
 	Button   string   `json:"button,omitempty"` // the user tapped it, and the words are C3's for that
 	Messages []origin `json:"messages,omitempty"`
 	Files    []string `json:"files,omitempty"` // what C3 has to say about files that T3 didn't take
@@ -57,6 +59,9 @@ type fileRef struct {
 
 func originOf(in *c3types.Inbound) origin {
 	from := origin{MessageID: in.MessageID, From: nameOf(in.Sender), Event: string(in.Kind), IsTest: in.TestInjected}
+	if in.FromPage {
+		from.From = "" // the page was open in somebody's browser, no more
+	}
 	if !in.Timestamp.IsZero() {
 		from.SentAt = in.Timestamp.Local().Format(time.RFC3339)
 	}
@@ -90,7 +95,7 @@ func asJSON(value any) string {
 // over puts a note above the words that it is about, and returns the context that T3 takes with them. It comes
 // first, because an open code fence in the words would hide what follows from T3.
 func (n note) over(text string) (string, map[string]any) {
-	label := cmp.Or(n.Channel, "chat")
+	label := strings.ReplaceAll(cmp.Or(n.Channel, "chat"), ":", " ")
 	label = strings.ToUpper(label[:1]) + label[1:]
 	id := "c3-" + rand.Text() // nobody in the chat can name it
 	record := map[string]any{"version": 1, "contextId": id, "label": label, "kind": noteKind, "payload": n}
@@ -117,8 +122,14 @@ func inText(text string) string {
 	return linkOfT3.ReplaceAllString(text, "$1&#58;")
 }
 
-// words are a chat message as people read it.
+// words are a chat message as people read it. What a page's script sent can say anything, also what C3 writes when the
+// owner taps, so it is one quote.
 func words(in *c3types.Inbound) string {
+	if in.FromPage {
+		sent := *in
+		sent.FromPage = false
+		return "A page you wrote sent this, not the user:\n" + fmt.Sprintf("%q", words(&sent))
+	}
 	var parts []string
 	for _, source := range in.Merged { // what the broker put together because it came at once
 		if source.Text == "" {

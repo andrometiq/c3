@@ -33,6 +33,9 @@ func MarkGuest(in Inbound, id, name string) Inbound {
 	return in
 }
 
+// LateVoiceMark opens the line that C3 puts before a voice note that comes after later messages.
+const LateVoiceMark = "⚠️ [late voice message: "
+
 // GuestsVoted ends the question of a poll in which somebody other than an operator could vote.
 const GuestsVoted = "(guests could vote here)"
 

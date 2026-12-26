@@ -131,9 +131,9 @@ func wireGoldens() []wireGolden {
 		},
 		{
 			name:      "SystemEvent",
-			value:     SystemEvent{Source: "telegram", Level: "warn", Title: "T", Message: "M"},
-			keys:      []string{"Source", "Level", "Title", "Message"},
-			omitEmpty: nil,
+			value:     SystemEvent{Source: "telegram", Level: "warn", Title: "T", Message: "M", Route: "telegram/-1001/7"},
+			keys:      []string{"Source", "Level", "Title", "Message", "Route"},
+			omitEmpty: []string{"Route"},
 		},
 		{
 			name: "HealthEvent",
@@ -193,10 +193,10 @@ func wireGoldens() []wireGolden {
 			name: "MergedSource",
 			value: MergedSource{
 				MessageID: 42, Sender: Sender{UserID: 1, Username: "u"}, Text: "t",
-				ForwardOrigin: &ForwardOrigin{Kind: "user", Name: "Alice"},
+				ForwardOrigin: &ForwardOrigin{Kind: "user", Name: "Alice"}, FromPage: true,
 			},
-			keys:      []string{"MessageID", "Sender", "Text", "ForwardOrigin"},
-			omitEmpty: []string{"Text", "ForwardOrigin"},
+			keys:      []string{"MessageID", "Sender", "Text", "ForwardOrigin", "FromPage"},
+			omitEmpty: []string{"Text", "ForwardOrigin", "FromPage"},
 		},
 		{
 			name: "Attachment",

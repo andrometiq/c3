@@ -25,21 +25,21 @@ const (
 // offers are the cards for what C3 itself can do about a run: a line of its own with one button. A chat that guests
 // read gets none, and the owner the line alone.
 func (m *member) offers(chat *chatState, now time.Time) (offers []card) {
-	if chat.Notice != "" || chat.HasGuests || m.isMuted || m.isShut(chat) {
+	if !chat.isTelegram() || chat.mayHaveGuests() || m.isMuted || m.isShut(chat) {
 		return nil
 	}
 	offer := func(id, run, button, line, more string, isOpen bool) {
-		if isTapped := m.tapped[id] != ""; !m.isClosed(id) && (isOpen || isTapped) {
+		if isTapped := m.tapped[id] != ""; !chat.isClosed(id) && (isOpen || isTapped) {
 			offers = append(offers, card{id: id, item: t3.TurnItem{ID: id, RunID: run}, text: line + more, line: line, button: button, isDone: isTapped})
 		}
 	}
 	run := m.latest(func(run t3.Run) bool { return run.Status != "queued" && run.Status != "cancelled" })
 	limit := m.lastError(run)
-	if ends, err := time.Parse(time.RFC3339, limit.Failure.ResetAt); err == nil && isLimit(limit) && m.runs[run].Status == "failed" && m.turnOf(chat, run) != deskTurn {
+	if ends, err := time.Parse(time.RFC3339, limit.Failure.ResetAt); err == nil && isLimit(limit) && m.runs[run].Status == "failed" && m.isAskedFor(run) {
 		offer(m.cardID(run, goOnButton), run, goOnButton, m.failure(run), "", now.Before(ends) && !m.isGoingOn(run))
 	}
 	if _, off := m.server.Offers(); off[t3.ForceStop] == "" {
-		offer(m.killID(), m.Stuck, killButton, stuckText, killText, isAtWork(m.runs[m.Stuck]))
+		offer(m.killID(), m.Stuck, killButton, m.stuckLine(chat), killText, isAtWork(m.runs[m.Stuck]))
 	}
 	if a := m.Access; a != nil && a.Card != "" {
 		offer(a.Card, "", keepButton, a.line(), "", m.canAskOwner && (a.IsUntold || m.view.thread.RuntimeMode == a.Low)) // somebody can change it in T3 meanwhile
@@ -79,7 +79,7 @@ func (m *member) takeUp(chat *chatState, c card) {
 			return
 		}
 		m.calls[c.about()] = came
-		m.close(c.id)
+		m.close(chat, c.id)
 		if done != "" {
 			m.say(chat, done)
 		}
@@ -104,22 +104,38 @@ func (m *member) goOn(c card) (done string, came call, err error) {
 	return "T3 goes on with this turn by itself when the limit ends, on " + ends.Local().Format(limitEnds), taken, err
 }
 
-// watchStop tells when the agent still works a while after /stop. A later /stop has a watch of its own.
+// watchStop tells when the agent still works a while after /stop: the chat that sent it, and those that asked for the
+// turn. A later /stop has a watch of its own.
 func (m *member) watchStop(chat *chatState, run string, stop int) {
-	var moves int
-	m.locked(func() { moves = m.moves })
 	isKnown := false // T3 may be away just now
 	for m.rest(stopPatience * m.delay); m.ctx.Err() == nil && !isKnown; m.rest(m.delay) {
 		_ = m.change(func() {
 			now := m.latest(isAtWork)
 			isSame := now == run || m.hasStop(now) // the stop can come before C3 has heard of the run
-			if isKnown = m.isCurrent; isKnown && m.moves == moves && m.stops == stop && now != "" && isSame {
+			if isKnown = m.isCurrent; isKnown && m.has(chat) && m.stops == stop && now != "" && isSame {
 				m.Stuck = now
 				m.Offers++
-				m.sayWith(chat, m.killID(), stuckText)
+				m.tellStuck(now)
 			}
 		})
 	}
+}
+
+func (c *conversation) tellStuck(run string) {
+	for _, chat := range c.Chats {
+		if chat == c.stopper {
+			c.sayWith(chat, c.killID(), stuckText)
+		} else if c.hears(chat) != c.hears(c.stopper) && c.turnOf(chat, run) == chatTurn {
+			c.sayOf(chat, run, c.killID(), c.stuckLine(chat))
+		}
+	}
+}
+
+func (c *conversation) stuckLine(chat *chatState) string {
+	if !c.has(c.stopper) || c.hears(chat) == c.hears(c.stopper) {
+		return stuckText
+	}
+	return stuckText + " The /stop came from " + c.stopper.fullName() + "."
 }
 
 // hasStop says whether T3 was asked to stop a run.

@@ -19,11 +19,11 @@ func (r *runner) T3Process(ctx context.Context, pids []int) (int, error) {
 	return r.server.ProcessAmong(ctx, pids)
 }
 
-func (r *runner) Capabilities() *c3types.Capabilities {
+func (r *runner) Capabilities() (caps *c3types.Capabilities) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, m := range r.members {
-		if caps := m.caps.Load(); caps != nil {
+		if m.locked(func() { caps = m.caps["telegram"] }); caps != nil {
 			return caps
 		}
 	}
@@ -67,22 +67,39 @@ func (s served) Folder() (folder string) {
 	return folder
 }
 
-func (s served) Route() (route string) {
-	s.m.locked(func() { route = s.m.chat().Route })
-	return route
-}
-
-func (s served) Turn() (isChat, isByOperator bool) {
+func (s served) Talk() (now talk) {
 	s.m.locked(func() {
-		chat, run := s.m.chat(), s.m.currentRun()
-		isChat, isByOperator = s.m.turnOf(chat, run) != deskTurn && !s.m.isPrivate(chat, run), s.m.isPersonal(run)
+		run := s.m.currentRun()
+		only, isBound := s.m.boundTo(run)
+		now = talk{Output: s.m.Output, IsBound: isBound, IsByOperator: s.m.isPersonal(run), IsTyped: !s.m.isAskedFor(run) || s.m.holds(run, isTyped, map[string]bool{})}
+		if only != nil {
+			now.Only = only.Route
+		}
+		last := s.m.lastAsker(run)
+		for _, chat := range s.m.Chats {
+			isAsking := s.m.turnOf(chat, run) != deskTurn && !s.m.isPrivate(chat, run)
+			now.Chats = append(now.Chats, talker{chatState: &chatState{Route: chat.Route, Name: chat.Name, HasGuests: chat.HasGuests}, // the rest needs the lock
+				IsAsking: isAsking, IsOpen: isAsking && !s.m.isReplied(chat, run), IsLast: chat == last, IsShared: s.m.isShared(chat, run)})
+		}
 	})
-	return isChat, isByOperator
+	return now
 }
 
-func (s served) IsShared() (isShared bool) {
-	s.m.locked(func() { isShared = s.m.isShared(s.m.chat(), s.m.currentRun()) })
-	return isShared
+// lastAsker is the chat whose message came last into a run, or the first that the run is a turn of. One with guests that
+// aren't to read what the agent says isn't it.
+func (c *conversation) lastAsker(run string) (last *chatState) {
+	var came int64
+	for _, item := range c.items {
+		if chat := c.chatOfID(item.MessageID); item.RunID == run && item.Type == "user_message" && item.Ordinal > came && chat != nil && !c.isPrivate(chat, run) {
+			last, came = chat, item.Ordinal
+		}
+	}
+	for _, chat := range c.Chats {
+		if last == nil && c.turnOf(chat, run) != deskTurn && !c.isPrivate(chat, run) {
+			last = chat
+		}
+	}
+	return last
 }
 
 func (s served) IsRunning(ctx context.Context) bool {
@@ -133,15 +150,29 @@ func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
 	})
 }
 
-func (s served) Replying() func() error {
+func (s served) Replying(route string) func() error {
 	s.m.hasTools.Store(true)
-	var chat *chatState
-	var answered string
-	s.m.locked(func() { chat = s.m.chat(); answered = chat.Pending })
+	answered := map[*chatState]string{} // by a reply that goes there, also for another chat; the last message of each
+	var run string
+	var last int64
+	s.m.locked(func() {
+		run = s.m.currentRun()
+		last = s.m.lastItem(run)
+		for _, chat := range s.m.Chats {
+			if chat.Route == route || s.m.target(chat, run).Route == route && s.m.turnOf(chat, run) != deskTurn {
+				answered[chat] = chat.Pending
+			}
+		}
+	})
 	return func() error {
 		return s.m.change(func() {
-			if chat.Replied, s.m.isChanged = s.m.currentRun(), true; chat.Pending == answered {
-				chat.Pending = ""
+			for chat, pending := range answered {
+				if !s.m.has(chat) {
+					continue
+				}
+				if chat.Replied, chat.RepliedAt, s.m.isChanged = run, last, true; chat.Pending == pending {
+					chat.Pending = ""
+				}
 			}
 		})
 	}
@@ -158,5 +189,3 @@ func (s served) Attached(ctx context.Context, _ ipc.AttachedMsg) string {
 	}
 	return said
 }
-
-func (s served) Detached() { s.m.giveUp() }

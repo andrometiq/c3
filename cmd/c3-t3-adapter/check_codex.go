@@ -44,7 +44,7 @@ type modelTool struct {
 	Tools []modelTool
 }
 
-// actAsModel is a model that knows two things: "CALL <words>" makes it call C3's reply with those words, and asked
+// actAsModel is a model that knows two things: "CALL <words>" makes it call C3's reply with those words, after "ON telegram" with that as the channel, and asked
 // "Which word?" it answers with the one that it was told before to remember.
 func actAsModel(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
@@ -81,7 +81,11 @@ func actAsModel(w http.ResponseWriter, r *http.Request) {
 	id := fmt.Sprint(len(request.Input)) // grows with the conversation
 	item := map[string]any{"type": "message", "role": "assistant", "id": "msg_" + id, "content": []any{map[string]string{"type": "output_text", "text": answer}}}
 	if words != "" {
-		arguments, _ := json.Marshal(map[string]string{"text": words})
+		reply := map[string]string{"text": words}
+		if named, isNamed := strings.CutPrefix(words, "ON telegram "); isNamed {
+			reply = map[string]string{"text": named, "channel": "telegram"}
+		}
+		arguments, _ := json.Marshal(reply)
 		item = map[string]any{"type": "function_call", "id": "fc_" + id, "call_id": "call_" + id, "arguments": string(arguments)}
 		for _, group := range append(request.Tools, modelTool{Tools: request.Tools}) {
 			for _, tool := range group.Tools {

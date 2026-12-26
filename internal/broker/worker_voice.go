@@ -13,7 +13,7 @@ import (
 )
 
 func lateVoiceOrderNotice(messageID, afterMessageID int64) string {
-	return fmt.Sprintf("⚠️ [late voice message: message_id=%d was spoken before message_id=%d but is being delivered after it]",
+	return fmt.Sprintf(c3types.LateVoiceMark+"message_id=%d was spoken before message_id=%d but is being delivered after it]",
 		messageID, afterMessageID)
 }
 

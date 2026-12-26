@@ -282,7 +282,7 @@ type AskRegisteredMsg struct {
 	OK          bool   `json:"ok"`
 	Err         string `json:"err,omitempty"`
 	MessageID   int64  `json:"message_id,omitempty"`
-	IsGuestChat bool   `json:"is_guest_chat,omitempty"` // refused for AskRegisterReq.NotForGuests
+	IsGuestChat bool   `json:"is_guest_chat,omitempty"` // refused for AskRegisterReq.NotForGuests, in OnlyRoute
 	OnlyRoute   string `json:"only_route,omitempty"`    // refused for AskRegisterReq.OnlyRoute, which was this
 }
 

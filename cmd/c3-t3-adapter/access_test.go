@@ -455,7 +455,7 @@ func TestWhichGuestsMessagesWaitInT3(t *testing.T) {
 			kind, payload, _ := strings.Cut(event, " ")
 			c.apply(change{int64(i + 2), kind, []byte(payload)}.update(t), time.Now())
 		}
-		if got := c.isGuestWaiting(); got != test.want {
+		if got := c.isOtherWaiting(); got != test.want {
 			t.Errorf("%s: waiting %v", name, got)
 		}
 	}
@@ -587,7 +587,7 @@ func TestARaiseThatNeverReachedT3(t *testing.T) {
 	a.words = append(a.words, "two")
 	a.chat.push(message(2, "two"))
 	<-tries
-	a.member().giveUp()
+	a.member().setRoute(nil, nil)
 	a.server.refuses(nil)
 	a.chat.set(func() { a.chat.access, a.chat.queue = ipc.FullAccessKeep, nil })
 	if told, err := a.adapter.attach(t.Context(), threadID, &ipc.AttachReq{Op: ipc.OpAttach, Channel: "telegram", ChatID: -100, TopicID: alpha().TopicID}); err != nil || strings.Contains(told, "keeps it here") {
@@ -689,7 +689,7 @@ func TestAMoveWhileTheModeChanges(t *testing.T) {
 			a.server.hidden = len(a.server.events)
 			go func() {
 				a.chat.set(func() { a.chat.moved, a.chat.queue, a.chat.access = &route, nil, access })
-				a.member().noteChat(&route)
+				a.member().setRoute([]ipc.RouteRef{route}, &route)
 				a.server.set(func() { a.server.hidden = 0 })
 			}()
 			return nil
@@ -739,7 +739,7 @@ func TestAMoveWhileTheModeChanges(t *testing.T) {
 		a.chat.set(func() {
 			a.chat.onAccess = func() { // the broker gives no word for a chat that the thread has left
 				a.chat.moved, a.chat.queue = &route, nil
-				a.member().noteChat(&route)
+				a.member().setRoute([]ipc.RouteRef{route}, &route)
 			}
 		})
 		a.chat.push(message(30, "left"))
@@ -954,7 +954,7 @@ func TestALoweringThatT3Refuses(t *testing.T) {
 		hasMoved := make(chan struct{})
 		a.on("auto", false, func() error {
 			a.chat.set(func() { a.chat.moved, a.chat.queue, a.chat.access = &route, nil, "" })
-			a.member().noteChat(&route)
+			a.member().setRoute([]ipc.RouteRef{route}, &route)
 			close(hasMoved)
 			return refused
 		})
@@ -994,7 +994,7 @@ func TestAChatThatIsTrustedWhileTheQuestionIsOpen(t *testing.T) {
 func TestAnotherChatIsAskedAnew(t *testing.T) {
 	for name, leave := range map[string]func(a *accessTest){
 		"moved away and back":   func(a *accessTest) { a.move(9); a.asked(2); a.move(5) }, // lowered and asked at the first
-		"given up, taken again": func(a *accessTest) { a.member().giveUp(); a.move(5) },
+		"given up, taken again": func(a *accessTest) { a.member().setRoute(nil, nil); a.move(5) },
 		"moved, and written to": func(a *accessTest) { a.move(9) },
 	} {
 		t.Run(name, func(t *testing.T) {

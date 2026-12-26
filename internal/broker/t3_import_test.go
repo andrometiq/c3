@@ -322,12 +322,25 @@ func TestTheAdapterHearsWhatIsOpenInTerminals(t *testing.T) {
 // recovers is the broker's answer to a connection that says who it is.
 func (x *sessionTest) recovers(t *testing.T, stub *Stub, id string) (answer ipc.RecoverSessionResp) {
 	t.Helper()
+	return x.recoversIn(t, stub, id, 1)
+}
+
+// recoversIn is recovers for an answer that comes in several.
+func (x *sessionTest) recoversIn(t *testing.T, stub *Stub, id string, count int, between ...func(ipc.RecoverSessionResp)) (answer ipc.RecoverSessionResp) {
+	t.Helper()
 	peer, conn := net.Pipe()
 	defer peer.Close()
 	defer conn.Close()
 	go x.handleRecoverSession(ipc.NewConn(conn), stub, []byte(`{"stable_session_id":"`+id+`"}`), nil)
-	if err := json.Unmarshal(readOp(t, ipc.NewConn(peer), ipc.OpRecoverSessionResult), &answer); err != nil {
-		t.Fatal(err)
+	reader := ipc.NewConn(peer)
+	for n := range count {
+		answer = ipc.RecoverSessionResp{}
+		if err := json.Unmarshal(readOp(t, reader, ipc.OpRecoverSessionResult), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if n < len(between) {
+			between[n](answer)
+		}
 	}
 	return answer
 }
@@ -567,6 +580,163 @@ func TestASessionGoesBackToItsTerminal(t *testing.T) {
 				t.Errorf("asked for %+v, and %d more", req, len(x.requests))
 			}
 		})
+	}
+}
+
+// withBoards has a thread or a terminal's record hold boards that the thread made, by their names.
+func (x *sessionTest) withBoards(t *testing.T, stub *Stub, names ...string) (boards *fakeBoardChannel, refs []mappings.RouteRef) {
+	t.Helper()
+	boards = &fakeBoardChannel{fakeChannel: &fakeChannel{}}
+	if err := x.RegisterChannel(boards); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range names {
+		if _, _, err := boards.CreateBoard(name, channel.BoardOwner{CLI: "t3#thread", SessionID: stub.Thread}); err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, mappings.RouteRef{Channel: channel.BoardChannelName, ChatID: int64(i + 1)})
+	}
+	return boards, refs
+}
+
+// A thread gives all its chats up at once. One of them hears so, and what became of the boards, which no terminal gets.
+func TestAThreadsBoardsStayWithNobody(t *testing.T) {
+	const oneBoard = "\nNobody has its board board:plan now. To give it back, tell an agent: attach to +board:plan."
+	const twoBoards = "\nNobody has its boards now: board:plan, board:notes. To give one back, tell an agent: attach to +board:plan."
+	other := t3TestTopic
+	other.TopicID++
+	for name, test := range map[string]struct {
+		chat   *RouteKey // beside the boards
+		boards []string
+		isBusy bool
+		notice string
+	}{
+		"with the terminal's topic": {&t3TestTopic, []string{"plan"}, false, wentWithIt + oneBoard},
+		"with another":              {&other, []string{"plan", "notes"}, false, leftChat + twoBoards},
+		"alone":                     {nil, []string{"plan"}, false, "This conversation goes on in a terminal, so its thread let go of this board." + oneBoard},
+		"at work":                   {&other, []string{"plan", "notes"}, true, "Close the terminal. Or stop that in T3, then tell the agent there to attach to this topic by its name. It asks before it takes the chat over."},
+		"at work, alone":            {nil, []string{"plan"}, true, "Close the terminal. Or stop that in T3, then have its thread detach it, and tell the agent there: attach to +board:plan."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newSessionTest(t)
+			stub := &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 71, Thread: "thread:1"}
+			boards, refs := x.withBoards(t, stub, test.boards...)
+			record, _ := x.Mappings().LookupSessionAttachment("claude", terminalID)
+			x.remember("claude", terminalID, x.leftAt, func(old *mappings.SessionAttachment) { // it had one of them before the thread
+				old.Routes = append(routeRefsFromSessionAttachment(record), refs[0])
+			})
+			for _, ref := range refs {
+				key := routeKeyFromRef(ref)
+				x.Routes.Claim(key, stub)
+				stub.AddRoute(key)
+			}
+			if test.chat != nil {
+				x.Routes.Claim(*test.chat, stub)
+				stub.AddRoute(*test.chat)
+			}
+			x.answer = func(ipc.T3Request) ipc.T3Answer {
+				if test.isBusy {
+					return ipc.T3Answer{Busy: []string{"thread:1"}}
+				}
+				x.Routes.ReleaseAllByConnID(stub.ConnID)
+				return ipc.T3Answer{Freed: []string{"thread:1"}}
+			}
+			_, done, _ := recoverViaPeer(t, x.Broker, "/work/shop", terminalID)
+			defer done()
+			if req := <-x.requests; !slices.Equal(req.Threads, []string{"thread:1"}) {
+				t.Errorf("asked for %v", req.Threads)
+			}
+			said := func() []c3types.ReplyArgs {
+				return slices.DeleteFunc(slices.Concat(x.ch.sendRepliesSnapshot(), boards.sendRepliesSnapshot()), func(sent c3types.ReplyArgs) bool { return !strings.Contains(sent.Text, "conversation") })
+			}
+			waitUntil(t, "a word on it", func() bool { return len(said()) > 0 })
+			time.Sleep(20 * time.Millisecond)
+			want := boardRouteKey(1)
+			if test.chat != nil {
+				want = *test.chat
+			}
+			if got := said(); len(got) != 1 || MakeRouteKey(got[0].Channel, got[0].ChatID, got[0].TopicID) != want || (got[0].Notice != "") != (test.chat == nil) || !test.isBusy && got[0].Text != test.notice || !strings.HasSuffix(got[0].Text, test.notice) {
+				t.Errorf("said %+v", got)
+			}
+			for _, ref := range refs {
+				if holder := x.has(routeKeyFromRef(ref)); test.isBusy != (holder == "t3") {
+					t.Errorf("board %d is held by %q", ref.ChatID, holder)
+				}
+			}
+		})
+	}
+}
+
+// After a restart the thread gets its board back, but a terminal was faster with the topic.
+func TestAThreadThatLostOneOfItsChatsIsSettled(t *testing.T) {
+	for name, test := range map[string]struct {
+		answer ipc.T3Answer
+		left   int // of its chats
+	}{
+		"idle":                 {ipc.T3Answer{Freed: []string{"thread:1"}}, 0},
+		"at work":              {ipc.T3Answer{Busy: []string{"thread:1"}}, 1},
+		"another conversation": {ipc.T3Answer{}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, stub := newSessionTest(t), &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 78, Thread: "thread:1"}
+			_, refs := x.withBoards(t, stub, "plan")
+			x.remember("t3#thread", "thread:1", time.Now(), func(record *mappings.SessionAttachment) {
+				record.Routes = append(routeRefsFromSessionAttachment(*record), refs[0])
+			})
+			x.inTerminal("claude", terminalID, os.Getpid(), t3TestTopic)
+			hasHeard := make(chan struct{})
+			x.answer = func(ipc.T3Request) ipc.T3Answer {
+				select { // what waits for the board has to go there before the thread can let go
+				case <-hasHeard:
+				case <-time.After(2 * time.Second):
+					t.Error("the thread doesn't hear that it still has the board")
+				}
+				if test.left == 0 {
+					x.Routes.ReleaseAllByConnID(stub.ConnID)
+					stub.ClearRoutes()
+				}
+				return test.answer
+			}
+			answer := x.recoversIn(t, stub, "thread:1", 2, func(first ipc.RecoverSessionResp) {
+				if len(first.Routes) != 1 || first.InTerminals != nil {
+					t.Errorf("at first the thread hears %+v", first)
+				}
+				close(hasHeard)
+			})
+			if len(x.requests) != 1 {
+				t.Fatalf("asked %d times", len(x.requests))
+			}
+			if req := <-x.requests; req.ThreadID != "thread:1" || !slices.Equal(req.Threads, []string{"thread:1"}) {
+				t.Errorf("asked for %+v", req)
+			}
+			if len(answer.Routes) != test.left || len(answer.InTerminals) != test.left || (answer.Output != nil) != (test.left == 1) {
+				t.Errorf("the thread hears %+v", answer)
+			}
+			if test.answer.Freed != nil {
+				x.waitForNotice(t, t3TestTopic, wentWithIt+"\nNobody has its board board:plan now. To give it back, tell an agent: attach to +board:plan.")
+			}
+			x.recovers(t, stub, "thread:1") // as it does after each change
+			if test.left == 1 {
+				x.asksNothing(t)
+			}
+		})
+	}
+}
+
+// Boards don't move with /t3, so the card names only the chat that the thread leaves.
+func TestTheCardDoesNotNameAThreadsBoards(t *testing.T) {
+	x, stub := newSessionTest(t), &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 78, Thread: "thread:1"}
+	_, refs := x.withBoards(t, stub, "a", "b", "c", "d")
+	for _, ref := range refs {
+		x.Routes.Claim(routeKeyFromRef(ref), stub)
+	}
+	dm := RouteKey{Channel: "telegram", ChatID: guestTestOwner}
+	if got := x.t3Chats(t3TestTopic, dm); len(got) != 0 {
+		t.Errorf("with boards alone: %v", got)
+	}
+	x.Routes.Claim(dm, stub)
+	if got := x.t3Chats(t3TestTopic, dm); got["thread:1"] != "“dm”" {
+		t.Errorf("with a chat too: %v", got)
 	}
 }
 
@@ -944,7 +1114,9 @@ func TestAChatThatCameBackIsNotLost(t *testing.T) {
 		thread.AddRoute(t3TestTopic)
 		terminal.SetStableSessionID(terminalID)
 	})
-	x.recovers(t, thread, "thread:1")
+	if answer := x.recovers(t, thread, "thread:1"); len(answer.Routes) != 1 {
+		t.Errorf("it hears %+v, and would give the chat up", answer)
+	}
 	x.asksNothing(t)
 }
 
