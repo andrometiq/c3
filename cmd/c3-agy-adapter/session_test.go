@@ -36,7 +36,8 @@ func TestToolsAnswerWordForWord(t *testing.T) {
 	a := sessionAdapter(t)
 	adaptertest.RunTools(t, a.buildMCPServer, &a.Session, a.brokerReader, adaptertest.Words{
 		Error: "Error: ", Transcript: "re-transcribed: Fresh transcript: ", CWD: os.Getenv("C3_AGY_CWD"),
-		Last: "\n\nLive push is not armed yet for this session. Run `c3-agy-adapter register` once (with BypassSandbox=true only if sandbox is enabled) to enable automatic inbound delivery.",
+		Lacks: "watch",
+		Last:  "\n\nLive push is not armed yet for this session. Run `c3-agy-adapter register` once (with BypassSandbox=true only if sandbox is enabled) to enable automatic inbound delivery.",
 	})
 }
 

@@ -500,6 +500,7 @@ func menu(hasT3 bool) []gotgbot.BotCommand {
 		{Command: "status", Description: "Show C3 broker + queue status"},
 		{Command: "queue", Description: "List pooled queues · /queue <name> peeks one (operator)"},
 		{Command: "drain", Description: "Move queued messages to a topic (operator)"},
+		{Command: "watch", Description: "Watches · /watch at 18:30 <words> · /watch file <path> (operator)"},
 	}
 	if !hasT3 {
 		return commands

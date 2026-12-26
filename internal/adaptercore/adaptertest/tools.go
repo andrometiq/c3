@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ type Words struct {
 	Peeks      string            // more of the request for a fetch that takes nothing
 	Advice     string            // of the fetch-queue prompt, after messages that were taken; empty without the prompt
 	MostLimit  string            // that the prompt asks for when given 999
+	Lacks      string            // the one tool of the table that the adapter doesn't serve
 }
 
 // NotAttached answers a fetch where the agent has no other sign that no topic is attached.
@@ -129,8 +131,8 @@ const (
 	messageJSON = `{"channel":"telegram","chat_id":-100,"topic_id":281,"message_id":1,"text":"one","sender":{"username":"owner"}}`
 )
 
-// forwardedTools reach the broker under their own name.
-var forwardedTools = []string{"reply", "react", "edit_message", "poll", "stop_poll", "download_attachment", "upload_link"}
+// forwarded are the tools that reach the broker under their own name.
+var forwarded = []string{"reply", "react", "edit_message", "poll", "stop_poll", "download_attachment", "upload_link", "watch"}
 
 // RunTools pins, word for word, what the tools ask of the broker and answer that every adapter handles the same way. start is that
 // of RunSession.
@@ -142,6 +144,7 @@ func RunTools(t *testing.T, build func() *mcp.Server, s *adaptercore.Session, st
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	s.HelloAck.Capabilities = &c3types.Capabilities{Channel: "telegram"} // the instructions describe this one
 	client := connect(t, ctx, build())
+	forwardedTools := slices.DeleteFunc(slices.Clone(forwarded), func(tool string) bool { return tool == words.Lacks })
 	check := func(tool, args, text string, failed bool) {
 		t.Helper()
 		var arguments map[string]any

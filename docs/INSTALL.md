@@ -575,7 +575,7 @@ rm -rf ~/.local/bin/plugins/c3 ~/.local/bin/plugins/c3-grok
 **3. Your data.** Nothing above touches it. Keep it if you may install C3 again; what you delete is gone for good:
 
 - `rm -rf ~/.config/c3`: the bot token, who is paired, your topics and which folder uses which.
-- `rm -rf ~/.local/state/c3`: messages no session has read yet, web sign-ins and the web chat, boards, files sent through upload links, the logs, and C3's key to T3 if you skipped `c3-broker t3 off` (without it the key keeps working at T3).
+- `rm -rf ~/.local/state/c3`: messages no session has read yet, web sign-ins and the web chat, boards, watches, files sent through upload links, the logs, and C3's key to T3 if you skipped `c3-broker t3 off` (without it the key keeps working at T3).
 - `rm -rf ~/.cache/c3`: attachments that sessions downloaded.
 - `rm -f ~/.claude/stt.env ~/.claude/tts.env`: the API keys for voice. Make sure you have them elsewhere, or revoke them at the provider.
 - `rm -rf ~/.claude/channels/telegram/inbox`: recordings of your last voice notes. Leave it if another Telegram plugin of Claude Code uses that folder too.

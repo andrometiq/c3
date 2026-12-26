@@ -50,6 +50,7 @@ Beyond `attach` / `detach` / `topics`, the adapters expose a set of message and 
 | `stop_poll`          |   ✓    |   ✓   |  ✓   |   ✓   | Force-close a bot-sent poll and return its final aggregate tally.             |
 | `download_attachment`|   ✓    |   ✓   |  ✓   |   ✓   | Download an inbound attachment by `file_id` to the local cache, keeping its file name and extension when known (not for a file cached under the older naming, a voice note from the STT inbox, or an attachment from before a broker restart); returns the path. |
 | `upload_link`        |   ✓    |   ✓   |  ✓   |   ✓   | Get a link where the user sends big files, many files or a folder to the output route, or to the held route named by `channel` ([WEB.md](WEB.md#upload-links)). |
+| `watch`              |   ✓    |   ✓   |  ✓   |   ✓   | Have C3 wait for a time or a file and tell the user, also after the session ended. Always for the output route. Not in Antigravity yet ([watches](USAGE.md#watches)). |
 | `fetch_queue`        |   ✓    |   ✓   |  ✓   |   ✓   | Drain all held routes output-first, or one held route via `channel` (`limit` / `"all"`; `ack` peek vs consume). |
 | `retranscribe`       |   ✓    |   ✓   |  ✓   |   ✓   | Re-run saved audio through the durable STT scheduler; resolve a pending row or append a transcript-update row. |
 | `ask`                |   ✓    |   —   |  —   |   —   | Blocking human question (single/multi-select + Skip) via an inline keyboard.  |
@@ -76,6 +77,9 @@ sends Telegram the menu only when it differs, within a minute of a change, and l
 | `/queue` | Index of non-empty pooled queues: `[serial] name · pending · oldest · newest`. **Metadata only — no message content, no kind counts.** In a group it lists only that group's queues; in the DM it lists everything. |
 | `/queue <q> [start]` | One queue's messages: oldest-first ordinals, kind icon + preview + sender + age, 25 per page (`/queue <q> 26` pages on). |
 | `/drain <src> <sel> [to <t>]` | Move the selected pending messages from `<src>` into `<t>` (default: the topic the command was typed in). Loss-free: fsync'd copy into the target **before** the atomic remove from the source; removed lines are also snapshotted to `.trash/` (90-day retention). The reply echoes the resolved names, the ordinal window, a first-message preview, and the target's new total. |
+| `/watch` | The [watches](USAGE.md#watches) of the chat, or all of them in the owner's private chat, each with a **Stop** button. |
+| `/watch at <time> [words]` | C3 says the words at that time: `18:30`, `2026-12-31 18:30`, `20m` or `1h30m`. |
+| `/watch file <path>` | C3 says once when that file or folder appears, changes or goes. The path is full or starts with `~/`. |
 | `/t3` | In a topic, or in your private chat with the bot: a card to start a new T3 Code thread there or continue one, and to switch the news of other threads on and off. The owner can also let T3 threads keep full access in the whole chat (stored in `t3.trusted_chats` in `mappings.json`). Your pick takes the chat over from the session that has it. `/t3 name <name>` (or `/t3 rename <name>`, up to 100 characters) renames the thread that the chat has. Needs `c3-broker t3 on`. See [T3 Code](USAGE.md#t3-code). |
 | `/effort [level]` | In a T3 thread: shows how much the thread's model thinks and the levels it has, or sets one at once (e.g. `/effort high`). Reaches any non-T3 session as typed. |
 | `/model [name]` | In a T3 thread: lists the agent's models (and other ready agents), or sets a named model at once. Reaches any non-T3 session as typed. |

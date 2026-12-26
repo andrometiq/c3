@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
@@ -75,6 +76,21 @@ func classifyError(err error) (errClass, int) {
 	// Non-TelegramError: usually network / context-deadline / dns. All
 	// transient by default — better to retry an unknown than to crash.
 	return errClassTransient, 0
+}
+
+// refusedError keeps the words of an answer of Telegram's that is channel.ErrRefused.
+type refusedError struct{ error }
+
+func (e refusedError) Unwrap() error        { return e.error }
+func (e refusedError) Is(target error) bool { return target == channel.ErrRefused }
+
+// markRefused marks an answer about the chat or the message. One about C3 itself passes: the token, or too many messages.
+func markRefused(err error) error {
+	var tg *gotgbot.TelegramError
+	if errors.As(err, &tg) && (tg.Code == 400 || tg.Code == 403 || tg.Code == 404) {
+		return refusedError{err}
+	}
+	return err
 }
 
 // definitelyNotSent reports whether a failed Bot API call provably created

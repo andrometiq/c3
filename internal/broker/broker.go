@@ -141,6 +141,7 @@ type Broker struct {
 
 	uploadWake    chan struct{}          // a selection of uploaded files is ready to deliver
 	uploadRetries map[string]uploadRetry // deliverUploads' own: notices nobody could be sent
+	watches       *watches
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -200,6 +201,7 @@ func New(mf *mappings.MappingsFile, options ...Option) *Broker {
 		presenceWake:        make(chan struct{}, 1),
 		uploadWake:          make(chan struct{}, 1),
 		uploadRetries:       map[string]uploadRetry{},
+		watches:             newWatches(),
 		lastHealth:          map[string]c3types.HealthEvent{},
 		sessionPIDResolver:  proctree.CLISessionPID,
 	}

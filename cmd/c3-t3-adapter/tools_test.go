@@ -347,7 +347,7 @@ func TestToolDescriptions(t *testing.T) {
 			t.Errorf("%s: asked_to_send offered: %v", tool.Name, isAsking)
 		}
 		isAdding := tool.Annotations.DestructiveHint != nil && !*tool.Annotations.DestructiveHint
-		if changes := slices.Contains([]string{"edit_message", "stop_poll", "attach", "detach"}, tool.Name); isAdding == changes {
+		if changes := slices.Contains([]string{"edit_message", "stop_poll", "watch", "attach", "detach"}, tool.Name); isAdding == changes {
 			t.Errorf("%s: destructive hint is wrong", tool.Name)
 		}
 		if tool.Name != "reply" {
@@ -358,6 +358,23 @@ func TestToolDescriptions(t *testing.T) {
 		}
 		if length := utf8.RuneCountInString(tool.Description); length > mode.MaxInstructionsRunes {
 			t.Errorf("reply's description has %d characters", length)
+		}
+	}
+}
+
+func TestOnlyAnOperatorsRunMakesOrStopsAWatch(t *testing.T) {
+	for _, test := range []struct {
+		do           any
+		isByOperator bool
+		isDone       bool
+	}{{"add", true, true}, {"stop", true, true}, {"add", false, false}, {"stop", false, false}, {"Add", false, false}, {nil, false, false}, {"list", false, true}, {"read", false, true}} {
+		thread := newTestThread(t, "a")
+		thread.isByOperator = test.isByOperator
+		text, failed := runTool(context.Background(), thread, "watch", map[string]any{"do": test.do})
+		if got, _ := thread.seen(); failed == test.isDone || len(got) == 1 != test.isDone || !test.isDone && text != notWatchingText {
+			t.Errorf("%v, by an operator: %v: %q, and the broker received %s", test.do, test.isByOperator, text, got)
+		} else if test.isDone && !strings.Contains(string(got[0]), `"only_route"`) {
+			t.Errorf("%v could reach a chat that the thread got meanwhile: %s", test.do, got[0])
 		}
 	}
 }

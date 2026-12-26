@@ -726,6 +726,8 @@ func (b *Broker) handleToolCall(conn *ipc.Conn, stub *Stub, raw []byte) {
 		res.Result = mcpText(b.fullAccess(route))
 	case req.Name == "upload_link":
 		res.Result, res.Err = b.createUploadLink(route, forwardedArgs)
+	case req.Name == "watch":
+		res.Result, res.Err = b.watchTool(stub, route, forwardedArgs)
 	case req.Name == "download_attachment" && uploadFileID.MatchString(fileID):
 		route = RouteKey{Channel: channel.UploadCacheName}
 		res.Result, res.Err = b.fetchUpload(fileID)

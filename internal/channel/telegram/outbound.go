@@ -178,7 +178,7 @@ func (c *Channel) send(ctx context.Context, chatID int64, what string, do func()
 func (c *Channel) post(ctx context.Context, args c3types.ReplyArgs, what string, do func() (*gotgbot.Message, error)) (int64, error) {
 	var msg *gotgbot.Message
 	if err := c.send(ctx, args.ChatID, what, func() (err error) { msg, err = do(); return err }); err != nil {
-		return 0, err
+		return 0, markRefused(err)
 	}
 	c.topics.record(args.ChatID, msg.MessageId, args.TopicID)
 	return msg.MessageId, nil

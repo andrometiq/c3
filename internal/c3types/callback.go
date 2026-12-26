@@ -9,5 +9,6 @@ const (
 	CallbackPrefixAuto     = CallbackPrefixInternal + "auto:"
 	CallbackPrefixGuest    = CallbackPrefixInternal + "guest:"
 	CallbackPrefixT3       = CallbackPrefixInternal + "t3:"
+	CallbackPrefixWatch    = CallbackPrefixInternal + "watch:"
 	CallbackPrefixOwnerAsk = CallbackPrefixInternal + CallbackPrefixAsk
 )

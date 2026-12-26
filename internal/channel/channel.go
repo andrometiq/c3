@@ -21,6 +21,10 @@ import (
 // clause.)
 var ErrAttachmentTooLarge = errors.New("attachment over the channel's download limit")
 
+// ErrRefused marks the failure of a message that the chat doesn't take: it isn't there, and trying again won't help. After any
+// other failure it can have arrived, or arrive with the next try.
+var ErrRefused = errors.New("the chat refused the message")
+
 // AttachmentTransientError marks a fetch failure worth retrying: a network or
 // deadline failure, a server 5xx, or a rate limit. After is the wait the server
 // asked for (429 retry_after), or zero. Any other fetch error is permanent.

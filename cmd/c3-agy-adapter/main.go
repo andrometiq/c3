@@ -1154,6 +1154,7 @@ func (a *adapter) toolFetchQueue(ctx context.Context, req *mcp.CallToolRequest) 
 
 func (a *adapter) registerTools(srv *mcp.Server) {
 	tools := a.Tools(a.toolAttach)
+	delete(tools, "watch") // Antigravity's lists of C3's tools (internal/autohook) don't have it yet
 	tools["detach"].Handler = a.toolDetach
 	tools["download_attachment"].Handler = a.toolDownload
 	tools["fetch_queue"].Handler = a.toolFetchQueue

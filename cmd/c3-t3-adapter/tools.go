@@ -83,6 +83,7 @@ const (
 	deskText        = "Nothing was sent: this message was typed in T3, so answer it here. Only if the user asked you to send this to the chat, call %s again with asked_to_send: true."
 	cutOffText      = "C3 was interrupted during this call, so it may or may not have been done. Don't do it again; write here what you wanted to say."
 	notOperatorText = "Nothing was done: only the user can connect this thread to a chat or disconnect it, by asking for it themselves in T3 or in the chat. A guest's message, a schedule or another agent can't."
+	notWatchingText = "Nothing was done: only a turn that the user began, in T3 or in the chat, can make or stop a watch. A guest's message, a schedule, another watch or another agent can't. list and read work."
 	moreTopicsText  = "\nThere are more topics than these. The user can name any of them."
 	oneTopicText    = "Nothing was done: a T3 thread can be connected to one Telegram topic. The web chat, boards and a second topic (add, or a + in front) don't work in T3 yet."
 )
@@ -152,6 +153,7 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 		{Name: "retranscribe", Annotations: adds, Description: "Have a voice note transcribed again and get its words, when its message says that the transcription failed.",
 			InputSchema: schema(map[string]any{"file_id": property("string", "")}, "file_id")},
 		{Name: "upload_link", Annotations: adds, Description: mcptools.UploadLinkDescription, InputSchema: schema(map[string]any{})},
+		{Name: "watch", Annotations: changes, Description: mcptools.WatchDescription, InputSchema: mcptools.WatchToolSchema()},
 		{Name: "attach", Annotations: changes, Description: "Connect this T3 thread to a Telegram topic, when the user asks for it: its messages then come here. Without arguments it takes the thread's own topic again, or lists topics to choose from.",
 			InputSchema: schema(map[string]any{
 				"expr":     property("string", "The topic as the user named it."),
@@ -206,6 +208,9 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 	if !isByOperator && (tool == "attach" || tool == "detach") {
 		return adaptercore.ErrorResult(notOperatorText)
 	}
+	if do := args["do"]; !isByOperator && tool == "watch" && do != "list" && do != "read" {
+		return adaptercore.ErrorResult(notWatchingText)
+	}
 	if tool == "attach" {
 		return attach(ctx, thread, args)
 	}
@@ -239,7 +244,7 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 		return result
 	case "ask":
 		return session.Ask(ctx, thread.Conn(), args, askShownLimit, askTapLimit)
-	case "react", "edit_message", "poll", "stop_poll", "download_attachment", "upload_link":
+	case "react", "edit_message", "poll", "stop_poll", "download_attachment", "upload_link", "watch":
 		return session.CallTool(ctx, thread.Conn(), tool, args)
 	case "retranscribe":
 		fileID, _ := args["file_id"].(string)

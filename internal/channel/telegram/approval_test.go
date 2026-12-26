@@ -45,6 +45,7 @@ func TestApprovalCallbackDeferredAndNeverCollapsed(t *testing.T) {
 		{ownerTapDataPrefix, channel.GateInboundAllow}, {ownerTapDataPrefix, channel.GateInboundDrop},
 		{t3TapDataPrefix, channel.GateInboundAllow}, {t3TapDataPrefix, channel.GateInboundDrop},
 		{ownerAskTapDataPrefix, channel.GateInboundAllow}, {ownerAskTapDataPrefix, channel.GateInboundDrop},
+		{watchTapDataPrefix, channel.GateInboundAllow}, {watchTapDataPrefix, channel.GateInboundDrop},
 	} {
 		decision := tc.decision
 		host := &fakeHost{decision: decision}

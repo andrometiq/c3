@@ -311,6 +311,29 @@ With every agent, your messages reach the thread, its final answers come back, i
 - All this is tested with T3's standalone Linux program. With T3 from npm or as a desktop app, expect C3's tools in Claude Code and Codex only.
 - C3's tools act only for the thread that calls them. That stops mistakes, not a hostile program running as your own user.
 
+## Watches
+
+C3 can wait for something and tell you in the chat, with no agent running and no turn spent:
+
+```
+/watch at 18:30 call the bank
+/watch at 20m tea
+/watch file ~/shop/build.log
+/watch
+```
+
+- **A time** is a clock time (today, or tomorrow if that is past), a date with a time (`2026-12-31 18:30`) or a time from now (`20m`, `1h30m`), at most a year ahead, in the computer's own zone (after a journey, once C3 was restarted). C3 answers with the full date it understood, and refuses what isn't clear: `6:30 pm`, or words that begin like a part of the time, such as `on Monday`, `every day` or `in 2 days`. If they are your words, begin with another one.
+- **A file** is a full path or one from `~/`. C3 looks every 5 seconds at its size, time and identity, never into it, and says when it appears, changes or goes. For a folder that means that something was added, removed or renamed in it. C3's own keys, settings and state can't be watched, nor a link that leads there. If C3 can't look at the file for an hour, it says so once.
+- **`/watch`** lists the watches of the chat, each with a **Stop** button; in the owner's private chat it lists all. Any operator can stop one, guests can't do anything with them. The web chat has neither the command nor the button: there, ask the agent to stop a watch, or send `/watch` in your private chat with the bot.
+
+An agent makes them with the tool `watch`, always for the chat that its replies go to. You see each one in the chat when it is made and can stop it there. In T3 only a turn that you began can make or stop one. If guests are in this chat, or in another one that the agent's session holds, C3 first asks the owner in their private chat, and the agent can't list or stop watches. What a watch of a chat with guests tells goes to the owner too. An agent can also have a file watched for good (`repeat`); by hand a watch tells you once and is gone. Antigravity doesn't have the tool yet.
+
+- C3 keeps watches in `~/.local/state/c3/watches.json`, so they outlast sessions and restarts. What was due while C3 was off or the computer slept comes as soon as it is back, and says how late it is and why. A stop at the wrong moment, or an answer of Telegram's that gets lost, can make a message come twice, never not at all.
+- A chat can have 10 watches, and C3 30.
+- A watch that goes on tells you at most once a second. After every 10 messages the least time between two doubles, up to an hour, and a message says how many changes it stands for. An hour of rest sets that back. All watches of a chat together send at most one such message every 3 seconds, in turn. After 50 changes without a word from you in the chat it pauses, with a **Go on** button.
+- If the topic is gone, or the chat is no longer allowed, the message comes to the owner's private chat. If Telegram can't be reached or asks for a pause, it waits.
+- C3 can't run a command for a watch yet, nor wake an agent with one.
+
 ## Giving a live board to another session
 
 A live board stays with the session that made it. To go on with it in another one, for example in a T3 thread, let go of it where it is held (`detach target=board:<name>`, or end that session), then ask the new session to attach `+board:<name>`. C3 asks you in your private chat with the bot, and the card says which session would get the board and which one loses it. Tap Allow within 10 minutes and the new session has it, with its page, its log and what you wrote meanwhile. If you didn't ask for that, tap No: an agent may only have picked a name that is taken. More in [BOARD.md](BOARD.md#routes-and-ownership).

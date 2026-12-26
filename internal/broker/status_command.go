@@ -14,7 +14,7 @@ import (
 )
 
 // HandleCommand handles broker-owned Telegram bot commands: "/status",
-// "/queue", "/drain" and "/t3" (each optionally "@<bot>"-suffixed on the command
+// "/queue", "/drain", "/t3" and "/watch" (each optionally "@<bot>"-suffixed on the command
 // token). A "/status" sent in a topic returns that topic's status; in
 // DM/General it returns the global summary. "/queue" and "/drain" are the
 // pooled-queue command surface (queue_command.go; design spec
@@ -26,7 +26,7 @@ import (
 //   - Any text that starts with "/" from a guest is handled silently, whatever
 //     the command.
 //   - No worker round-trip blocks the poll goroutine (A1): /status,
-//     /drain, /t3 and /queue <q> return ("", true) and post their reply from a spawned
+//     /drain, /t3, /watch and /queue <q> return ("", true) and post their reply from a spawned
 //     goroutine via the channel's SendReply.
 //   - ("", true) means handled with NOTHING to send — the channel skips the
 //     send (and still marks the update done). That covers both the async path
@@ -93,6 +93,9 @@ func (h *BrokerHost) runCommand(in *c3types.Inbound, cmd, rest string) (string, 
 		return h.broker.drainCommand(in, rest)
 	case strings.EqualFold(cmd, "/t3"):
 		go h.broker.t3Command(MakeRouteKey(in.Channel, in.ChatID, in.TopicID), rest)
+		return "", true
+	case strings.EqualFold(cmd, "/watch"):
+		go h.broker.watchCommand(MakeRouteKey(in.Channel, in.ChatID, in.TopicID), rest, in.Timestamp, in.Edited)
 		return "", true
 	}
 	return "", false

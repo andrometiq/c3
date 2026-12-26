@@ -702,6 +702,7 @@ func runDaemon() (err error) {
 		func() channel.Channel { return telegram.New() },
 		func() channel.Channel { return webchannel.New() },
 	)
+	br.StartWatches()
 	srv.Serve()
 
 	// Default-deny posture: if no users are allowlisted yet,

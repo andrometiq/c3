@@ -301,7 +301,7 @@ Bare `{"op":"release"}` drops all held routes, sends **no response**, and *tombs
 
 `id` is yours to generate and is echoed verbatim. `result` is the MCP content shape.
 
-**Only eight tool names route through `tool_call`:** `reply`, `react`, `edit_message`, `send_typing`, `poll`, `stop_poll`, `download_attachment`, `upload_link`. Anything else returns `error.message = "unknown tool \"<name>\""`. Everything else your CLI exposes is adapter-local and hits a dedicated op — see [Adapter-local tools](#adapter-local-tools-vs-forwarded-tools).
+**Only nine tool names route through `tool_call`:** `reply`, `react`, `edit_message`, `send_typing`, `poll`, `stop_poll`, `download_attachment`, `upload_link`, `watch`. Anything else returns `error.message = "unknown tool \"<name>\""`. Everything else your CLI exposes is adapter-local and hits a dedicated op — see [Adapter-local tools](#adapter-local-tools-vs-forwarded-tools).
 
 C3's own adapter for T3 Code also sends the name `notice` (a line of C3's: like `reply`, but the owner gets it where the chat is for guests) and two more args: `only_route` (the call is refused once the session has another chat; `ask_register` takes it too) and `for_guests` (what a guest chat gets instead of `text`; empty means nothing). They are not for agents.
 
@@ -1213,7 +1213,7 @@ checklist in [TESTING-LIVE-MATRIX.md](TESTING-LIVE-MATRIX.md#acceptance-for-a-re
 
 - **`serverInfo.name` MUST equal the key your CLI registers the server under** — the key in `.mcp.json` (or `mcp_servers.<key>`, or your host's equivalent) — **not your binary name.** Every reference MCP implementation does this, and using the binary name is a real, previously-shipped bug: the broker delivered, the notification frame went out correctly, and the host never injected it as a channel event. Delivery looks fine end to end and nothing renders. Budget a day if you get this wrong and don't know to look here.
 - **`instructions`** is where you fold the channel `capabilities` from `hello_ack` into agent-facing guidance (rich text? message-length limit? polls? reactions? media kinds?). With `capabilities` null, render honest all-NO guidance — never fabricate a capability. The channel owns its format sheet (`Formats`): show the agent that list, and the new channel's after an attach that changes it (`capability.AttachGuidance`). Start with `mode.FormatRule` and stay within `mode.MaxInstructionsRunes`: Claude Code cuts a longer text at about 4,100 characters without telling the agent.
-- **The tool list is adapter-owned**, and it is the natural place for host-specific wording. The built-in adapters start from one table, `Session.Tools` in `internal/adaptercore/tooltable.go`, and change what their host needs. The reference Claude Code adapter registers **14** tools: `attach`, `detach`, `output`, `topics`, `reply`, `react`, `edit_message`, `poll`, `ask`, `stop_poll`, `download_attachment`, `upload_link`, `fetch_queue`, `retranscribe`. Note `send_typing` is deliberately **not** an agent tool — the typing indicator is never a model tool call: the broker's route worker relays it, and an adapter that knows when a turn runs, as `c3-t3-adapter` does, sends `send_typing` itself.
+- **The tool list is adapter-owned**, and it is the natural place for host-specific wording. The built-in adapters start from one table, `Session.Tools` in `internal/adaptercore/tooltable.go`, and change what their host needs. The reference Claude Code adapter registers **15** tools: `attach`, `detach`, `output`, `topics`, `reply`, `react`, `edit_message`, `poll`, `ask`, `stop_poll`, `download_attachment`, `upload_link`, `watch`, `fetch_queue`, `retranscribe`. Note `send_typing` is deliberately **not** an agent tool — the typing indicator is never a model tool call: the broker's route worker relays it, and an adapter that knows when a turn runs, as `c3-t3-adapter` does, sends `send_typing` itself.
 
 ---
 
@@ -1223,7 +1223,7 @@ Half the reference tool set never touches `tool_call`. Get this wrong and you ge
 
 | tool | how it reaches the broker |
 |---|---|
-| `reply`, `react`, `edit_message`, `poll`, `stop_poll`, `download_attachment`, `upload_link` | forwarded via **`tool_call`** |
+| `reply`, `react`, `edit_message`, `poll`, `stop_poll`, `download_attachment`, `upload_link`, `watch` | forwarded via **`tool_call`** |
 | `attach` | direct **`attach`** op |
 | `detach` | direct **`release`** op |
 | `output` | direct **`set_output_route`** op |

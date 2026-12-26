@@ -167,7 +167,7 @@ func TestServerInfoAndTools(t *testing.T) {
 	wantTools := []string{
 		"attach", "detach", "output", "topics", "fetch_queue", "observe", "retranscribe",
 		"reply", "react", "edit_message", "poll", "stop_poll", "download_attachment",
-		"upload_link", "open_inbox", "take_handed",
+		"upload_link", "watch", "open_inbox", "take_handed",
 	}
 	for _, name := range wantTools {
 		if !got[name] {

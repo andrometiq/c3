@@ -139,6 +139,9 @@ func (h *BrokerHost) Emit(in *c3types.Inbound, sources ...*intake.Source) bool {
 		cp.Timestamp = time.Now().UTC()
 	}
 	key := MakeRouteKey(in.Channel, in.ChatID, in.TopicID)
+	if !in.IsEvent() && !h.broker.isFromGuest(in) {
+		h.broker.heardIn(key)
+	}
 	if !h.broker.Workers.SubmitWait(key, Job{Kind: JobInbound, Inbound: &cp, source: intake.Optional(sources)}) {
 		log.Printf("emit SATURATED chan=%s chat=%d topic=%s msg=%d: worker queue full after %s — HOLDING the offset so Telegram redelivers (not dropped)",
 			in.Channel, in.ChatID, TopicPtrStr(in.TopicID), in.MessageID, submitGraceWindow)

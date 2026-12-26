@@ -142,6 +142,11 @@ func (s *Session) Tools(attach mcp.ToolHandler) map[string]*Tool {
 			InputSchema: mcptools.UploadLinkToolSchema(),
 		}, s.ForwardTool("upload_link")},
 		{mcp.Tool{
+			Name:        "watch",
+			Description: mcptools.WatchDescription,
+			InputSchema: mcptools.WatchToolSchema(),
+		}, s.ForwardTool("watch")},
+		{mcp.Tool{
 			Name:        "fetch_queue",
 			Description: "Retrieve inbound Telegram messages held in the durable queue for the attached topic (messages that arrived while no session was attached, or that a live push didn't confirm). `limit` is how many oldest messages to pull (default 3; or pass the string \"all\" to drain everything). `ack` (default true) consumes them (advances the cursor); ack=false peeks without consuming. Drain all at once for bulk catch-up, or pull in small batches (default 3) to process carefully one group at a time. Returns full content (text/transcript, sender, attachments with file_id) plus how many remain.",
 			InputSchema: map[string]any{

@@ -234,3 +234,31 @@ func UploadLinkToolSchema() map[string]any {
 	channelProp["description"] = "Optional. The route you HOLD (`telegram`, `web` or a held Telegram topic name) the files should come to; default your output route. Not a board."
 	return map[string]any{"type": "object", "properties": map[string]any{"channel": channelProp}}
 }
+
+// WatchDescription and WatchToolSchema are the `watch` tool. They name also what C3 can't do yet, and its answer then says
+// so: hosts reconnect when a tool changes.
+const WatchDescription = "Have C3 wait for something that must outlast you, or that only the user has to hear of: a time (`at`), a file (`file`) or a command (`command`). C3 goes on without you, after your end and after a restart, and tells the user in this chat. do=add makes a watch and says what it does; don't wait for it. do=list, do=read (its last event) and do=stop take what is there. The answer says so if this C3 can't do something. " +
+	"Not for what others do better: a build while you are at work (your own background work), a pull request in T3 (T3's watch_pull_request), work for an agent at set times (T3's schedule_task). Names and notes stand in the chat, so put no secrets there."
+
+func WatchToolSchema() map[string]any {
+	text := func(description string) map[string]any {
+		return map[string]any{"type": "string", "description": description}
+	}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"do":      map[string]any{"type": "string", "enum": []string{"add", "list", "stop", "read"}},
+			"at":      text("For add: when to tell, once. A clock time (18:30: today, or tomorrow if that is past), a date with a time (2026-12-31 18:30) or a time from now (20m, 1h30m), in the computer's own zone."),
+			"file":    text("For add: the file or folder to watch. It fires when that appears, changes or goes; C3 never reads it. A relative path counts from your session's folder."),
+			"command": text("For add: a shell command. It fires when the command ends well and has printed something. The user has to allow it."),
+			"folder":  text("With command: where it runs. Default: your session's folder."),
+			"every":   text("With command: how long to wait before it runs again, such as 5m."),
+			"repeat":  map[string]any{"type": "boolean", "description": "With file or command: go on after it fired. Default false. A time fires once."},
+			"tell":    map[string]any{"type": "string", "enum": []string{"user", "both"}, "description": "Who hears it: the user (default), or both the user and you."},
+			"name":    text("For add: a short name, shown with the watch."),
+			"note":    text("For add: your words for the user, shown when it fires."),
+			"id":      map[string]any{"type": "integer", "description": "For stop and read: the watch's number."},
+		},
+		"required": []string{"do"},
+	}
+}

@@ -55,6 +55,7 @@ func TestBrokerCardButtonsRecognisedByTelegram(t *testing.T) {
 		{"owner", "c3:guest:", true, ownerButtons},
 		{"t3-start", "c3:t3:", true, t3StartButtons},
 		{"t3-news", "c3:t3:", true, t3NewsButtons},
+		{"watch", "c3:watch:", true, [][]c3types.Button{(&watch{ID: 1}).button("Stop", watchStop, true), (&watch{ID: 1}).button("Go on", watchGo, false)}},
 		{"owner-ask", "c3:ask:", true, askKeyboardFor(&pendingAsk{askID: "AAAAAAAA", options: []string{"Yes"}, multi: true, allowSkip: true, forOwner: true})},
 		{"ask", "ask:", false, askKeyboardFor(&pendingAsk{askID: "AAAAAAAA", options: []string{"Yes"}, multi: true, allowSkip: true})},
 	}
