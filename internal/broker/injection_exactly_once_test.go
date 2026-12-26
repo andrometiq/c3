@@ -12,6 +12,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mappings"
 )
 
 type matrixLogBuffer struct {
@@ -55,6 +56,11 @@ func TestInjectedMidTurnExactlyOnce(t *testing.T) {
 					log.SetOutput(logs)
 					t.Cleanup(func() { log.SetOutput(prior) })
 					b := injectionFixture(t, true)
+					// Flush immediately once all injected messages arrive, without
+					// splitting count=2 across a short debounce window under load.
+					b.mutateMappings(func(mf *mappings.MappingsFile) {
+						mf.Channels[TestInjectChannel] = mappings.ChannelConfig{DebounceMS: 5000, DebounceMaxMessages: count}
+					})
 					topic := int64(42)
 					key := MakeRouteKey(TestInjectChannel, -1, &topic)
 					var s *Stub

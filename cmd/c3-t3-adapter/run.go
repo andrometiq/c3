@@ -1185,6 +1185,8 @@ func (m *member) showTyping() {
 	}
 }
 
+var awayPatience time.Duration = 60 // multiples of m.delay (seconds in production)
+
 // noteAway tells each chat once that its messages wait because T3 isn't there.
 func (m *member) noteAway() {
 	var waits []*chatState
@@ -1228,7 +1230,7 @@ func (m *member) noteAway() {
 			m.awaySince = time.Time{}
 		case m.awaySince.IsZero():
 			m.awaySince = time.Now()
-		case time.Since(m.awaySince) >= 60*m.delay:
+		case time.Since(m.awaySince) >= awayPatience*m.delay:
 			for _, chat := range waits {
 				m.tell(chat, "away", "T3", "T3 isn't running, or C3 can't reach it. Your messages are kept.")
 			}

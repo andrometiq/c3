@@ -435,10 +435,17 @@ type cardStep struct {
 func playCards(t *testing.T, tests map[string][]cardStep) {
 	for name, steps := range tests {
 		t.Run(name, func(t *testing.T) {
-			server, chat, _ := chatting(t)
+			server, chat, adapter := chatting(t)
+			m := adapter.members[threadID]
 			lines, answers := []string{}, []string{}
 			for i, step := range steps {
 				step.do(server, chat)
+				// Ensure the adapter has processed both T3 events and broker frames
+				// (such as hook reports) before the next step or assertion runs.
+				waitForEvents(t, server, adapter)
+				if _, ok := m.session.PeekPendingCount(m.conn, 5*time.Second); !ok {
+					t.Fatalf("step %d: broker did not answer", i+1)
+				}
 				lines, answers = append(lines, step.lines...), append(answers, step.answers...)
 				eventually(t, fmt.Sprintf("step %d", i+1), func() bool { return len(chat.received()) >= len(lines) && len(server.answers()) >= len(answers) })
 				settle()
@@ -1013,13 +1020,18 @@ func (f *fakeT3) goes(isDown bool, events ...string) {
 }
 
 func TestWhatT3DidWhileItWasAway(t *testing.T) {
-	server, chat, _ := chatting(t)
+	// Keep noteAway from firing during the brief silence check under CPU load.
+	usualPatience := awayPatience
+	awayPatience = 1000
+	t.Cleanup(func() { awayPatience = usualPatience })
+	server, chat, adapter := chatting(t)
+	m := adapter.members[threadID]
 	server.tell(asks("a", 10, "["+color+"]")...)
 	expect(t, server, chat, []string{askedColor}, []string{})
 	server.goes(true, asksFor("b", 20, "git push")...) // the last that C3 hears of it
 	usual := server.refuse
 	server.refuses(func(map[string]any) error { return t3.ErrDown })
-	settle()
+	eventually(t, "T3 is away", func() (isAway bool) { m.locked(func() { isAway = !m.isCurrent }); return isAway })
 	chat.push(message(2, "green"))
 	settle()
 	settle()

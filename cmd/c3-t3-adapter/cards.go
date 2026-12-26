@@ -24,7 +24,6 @@ const (
 	longestCard  = 3000             // in UTF-16 units; Telegram takes 4096, with the broker's own lines
 	blockedCards = 30 * time.Minute // how long a blocked command can be allowed
 	mostRefusals = 3                // of C3's own tools in one run, before the user is asked to look
-	tellWithin   = 5                // seconds in which T3 tells enough of a request for a card; after that the chat hears that there is none
 
 	cardMark = "card:" // in Said, before the id of what has no card with buttons and was told in words
 
@@ -43,7 +42,10 @@ const (
 	whyOvertaken = "The user wrote a message in the chat instead of approving this"
 )
 
-var endKnownWithin = 2 * time.Second // when T3 refuses an answer because the request is over, it says so
+var (
+	endKnownWithin               = 2 * time.Second // when T3 refuses an answer because the request is over, it says so
+	tellWithin     time.Duration = 5               // multiples of m.delay (seconds in production) before telling that T3 still waits
+)
 
 // card is one thing the chat is asked with buttons.
 type card struct {

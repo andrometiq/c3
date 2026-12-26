@@ -132,6 +132,8 @@ func TestStoppingAnAgentThatGoesOn(t *testing.T) {
 	}
 	for name, test := range map[string]struct {
 		answer string // T3's, or why it refuses
+		before func(server *fakeT3, chat *fakeBroker)
+		onStop func(server *fakeT3, firstMessage string)
 		do     func(t *testing.T, server *fakeT3, chat *fakeBroker)
 		want   []string
 	}{
@@ -141,38 +143,63 @@ func TestStoppingAnAgentThatGoesOn(t *testing.T) {
 		"others need it":    {answer: `{"outcome":"shared","sharedWithThreadIds":["thread:2"]}`, want: []string{card, "The turn has ended, but nothing was killed: the agent's process works for other threads too. Stop those to end it.", "#1 accepted"}},
 		"a newer turn runs": {answer: "superseded", want: []string{card, "Nothing was killed: a new turn has begun.", "#1 closed T3 refused"}},
 		"T3 fails":          {answer: "", want: []string{card, "T3 couldn't kill the agent.", "#1 closed T3 refused"}},
-		"it stops in time":  {do: func(_ *testing.T, server *fakeT3, _ *fakeBroker) { over(server) }},
+		"it stops in time":  {onStop: func(server *fakeT3, firstMessage string) { server.add(runIs("run:1", 1, "interrupted", firstMessage)) }},
 		"it stops by itself": {do: func(t *testing.T, server *fakeT3, chat *fakeBroker) {
-			waitForChat(t, chat, "Stopped.", card)
+			expectAll(t, chat, "Stopped.", card)
 			over(server)
 		}, want: []string{card, "#1 closed The turn is over"}},
-		"another turn begins": {do: func(_ *testing.T, server *fakeT3, _ *fakeBroker) {
-			over(server)
-			server.tell(runIs("run:2", 2, "running", "typed:1"))
+		"another turn begins": {onStop: func(server *fakeT3, firstMessage string) {
+			server.add(runIs("run:1", 1, "interrupted", firstMessage), runIs("run:2", 2, "running", "typed:1"))
 		}},
-		"T3 stopped a later run than C3 knew": {do: func(_ *testing.T, server *fakeT3, _ *fakeBroker) {
-			server.tell(runIs("run:1", 1, "interrupted", server.taken()[0]["messageId"].(string)), runIs("run:2", 2, "running", "typed:1"), `turn-item.updated {"id":"stop:2","type":"run_interrupt_request","runId":"run:2","status":"completed","ordinal":60}`)
+		"T3 stopped a later run than C3 knew": {onStop: func(server *fakeT3, firstMessage string) {
+			server.add(runIs("run:1", 1, "interrupted", firstMessage), runIs("run:2", 2, "running", "typed:1"), `turn-item.updated {"id":"stop:2","type":"run_interrupt_request","runId":"run:2","status":"completed","ordinal":60}`)
 		}, want: []string{card}},
-		"this T3 can't": {do: func(_ *testing.T, server *fakeT3, _ *fakeBroker) {
-			server.off.Store(&map[t3.Feature]string{t3.ForceStop: "x"})
-		}, want: []string{stuckText}},
-		"guests read the chat": {do: func(_ *testing.T, _ *fakeT3, chat *fakeBroker) { chat.set(func() { chat.isGuests = true }) }, want: []string{stuckText}},
+		"this T3 can't":        {before: func(server *fakeT3, _ *fakeBroker) { server.off.Store(&map[t3.Feature]string{t3.ForceStop: "x"}) }, want: []string{stuckText}},
+		"guests read the chat": {before: func(_ *fakeT3, chat *fakeBroker) { chat.set(func() { chat.isGuests = true }) }, want: []string{stuckText}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if test.onStop != nil {
+				// Give m.watch enough time to persist the stop-time events before watchStop wakes.
+				usual := stopPatience
+				stopPatience = 150
+				t.Cleanup(func() { stopPatience = usual })
+			}
 			server, chat, adapter := chatting(t)
 			m := adapter.members[threadID]
 			eventually(t, "C3 knows the run", func() (isKnown bool) {
 				m.locked(func() { isKnown = isAtWork(m.runs["run:1"]) })
 				return isKnown
 			})
-			server.set(func() { server.isDeaf, server.forced = true, test.answer })
+			firstMessage := server.taken()[0]["messageId"].(string)
+			var stoppedAt time.Time
+			if test.before != nil {
+				test.before(server, chat)
+			}
+			server.set(func() {
+				server.isDeaf, server.forced = true, test.answer
+				if test.onStop != nil {
+					server.after = func(command map[string]any) error {
+						if command["type"] == "thread.stop" {
+							stoppedAt = time.Now()
+							test.onStop(server, firstMessage)
+						}
+						return nil
+					}
+				}
+			})
 			chat.push(message(2, "/stop"))
 			eventually(t, "the stop", func() bool { return server.last()["type"] == "thread.stop" })
-			if test.do != nil {
+			isKillTap := test.before == nil && test.onStop == nil && test.do == nil
+			switch {
+			case test.onStop != nil:
+				waitForEvents(t, server, adapter)
+				if len(test.want) == 0 {
+					time.Sleep(time.Until(stoppedAt.Add(stopPatience*adapter.delay + 60*time.Millisecond)))
+				}
+			case test.do != nil:
 				test.do(t, server, chat)
-				time.Sleep(3 * stopPatience * 2 * time.Millisecond)
-			} else {
-				waitForChat(t, chat, "Stopped.", card)
+			case isKillTap:
+				expectAll(t, chat, "Stopped.", card)
 				chat.tapOn(1, "Kill the agent")
 				chat.tapOn(1, "Kill the agent")
 			}
@@ -183,7 +210,7 @@ func TestStoppingAnAgentThatGoesOn(t *testing.T) {
 					kills = append(kills, command["payload"])
 				}
 			}
-			if want := []any{map[string]any{"threadId": threadID, "runId": "run:1"}}; test.do == nil && asJSON(kills) != asJSON(want) || test.do != nil && kills != nil {
+			if want := []any{map[string]any{"threadId": threadID, "runId": "run:1"}}; isKillTap && asJSON(kills) != asJSON(want) || !isKillTap && kills != nil {
 				t.Errorf("T3 got %v", kills)
 			}
 		})

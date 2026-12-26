@@ -18,9 +18,9 @@ const (
 	limitEnds = "Mon 2 Jan at 15:04."
 	stuckText = "The agent still works, 15 seconds after /stop."
 	killText  = " You can kill it; work that it hasn't saved is lost then."
-
-	stopPatience = 15 // seconds
 )
+
+var stopPatience time.Duration = 15 // multiples of m.delay (seconds in production)
 
 // offers are the cards for what C3 itself can do about a run: a line of its own with one button. A chat that guests
 // read gets none, and the owner the line alone.

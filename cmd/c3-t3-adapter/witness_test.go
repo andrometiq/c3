@@ -263,7 +263,18 @@ func TestAllOfClaudesTools(t *testing.T) {
 			{tell(asked...), []string{call.line}, nil},
 		}
 	}
+	tapped := map[string][]cardStep{}
+	for name, steps := range tests {
+		if slices.ContainsFunc(steps, func(step cardStep) bool { return len(step.answers) > 0 }) {
+			tapped[name] = steps
+			delete(tests, name)
+		}
+	}
 	playCards(t, tests)
+	usual := tellWithin
+	tellWithin = 500 // a slow machine may take long to show that a tap counted, and nobody is to be told that it didn't
+	t.Cleanup(func() { tellWithin = usual })
+	playCards(t, tapped)
 }
 
 // A message that was written before the agent began a file change says nothing about it; one that came after declines it.

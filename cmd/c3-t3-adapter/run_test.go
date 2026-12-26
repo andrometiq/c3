@@ -919,7 +919,12 @@ func startAdapter(t *testing.T, server server, folder string) *adapter {
 	t.Helper()
 	a := newAdapter(t, server, folder)
 	m := a.members[threadID]
-	eventually(t, "the topic is back and what waited is handed over", func() bool { return m.topic() == "alpha" && !m.isBehind() })
+	// Wait for isClaimed as well so startAdapter cannot return between setRoute
+	// and asked.Add(1), before the initial catchUp has run.
+	eventually(t, "the topic is back and what waited is handed over", func() (isClaimed bool) {
+		m.locked(func() { isClaimed = m.isClaimed })
+		return isClaimed && m.topic() == "alpha" && !m.isBehind()
+	})
 	return a
 }
 
@@ -976,6 +981,17 @@ func waitForThread(t *testing.T, adapter *adapter, what string, holds func(t3.Th
 func waitForEmptyQueue(t *testing.T, chat *fakeBroker) {
 	t.Helper()
 	eventually(t, "the broker's queue is empty", func() bool { return chat.queued() == 0 })
+}
+
+func waitForEvents(t *testing.T, server *fakeT3, adapter *adapter) {
+	t.Helper()
+	m := adapter.members[threadID]
+	eventually(t, "the adapter caught up with T3", func() (isSo bool) {
+		var last int64
+		server.set(func() { last = int64(len(server.events)) })
+		m.locked(func() { isSo = m.Sequence == last })
+		return isSo
+	})
 }
 
 func TestAMessageRunsAndItsAnswerComesBack(t *testing.T) {
@@ -2025,7 +2041,7 @@ func TestARunWithAGuestsWordsIsNotTheOperators(t *testing.T) {
 			chat.push(test.in)
 			waitForTexts(t, server, 1)
 			waitForEmptyQueue(t, chat)
-			settle()
+			waitForEvents(t, server, adapter)
 			if isChat, isByOperator := isChatsTurn(toolsOf(t, adapter)); !isChat || isByOperator != test.want {
 				t.Errorf("chat %v, operator's %v", isChat, isByOperator)
 			}
@@ -2181,11 +2197,11 @@ func TestAMessageAfterTheClosingWordsRepeatsNothing(t *testing.T) {
 			waitForTexts(t, server, 1)
 			first := server.last()["messageId"].(string)
 			server.tell(runIs("run:100", 100, "running", first), `message.updated {"id":"`+first+`","runId":"run:100","createdBy":"user"}`)
-			settle()
+			waitForEvents(t, server, adapter)
 			accepted := toolsOf(t, adapter).Replying(routeID(alpha()))
 			server.tell(put("one", "user_message", "run:100", 10, `"messageId":"`+first+`"`),
 				put("tool", "dynamic_tool", "run:100", 20, `"toolName":"mcp__c3_t3__reply"`))
-			settle()
+			waitForEvents(t, server, adapter)
 			if !test.isEarly {
 				accepted = toolsOf(t, adapter).Replying(routeID(alpha()))
 			}
@@ -2196,6 +2212,7 @@ func TestAMessageAfterTheClosingWordsRepeatsNothing(t *testing.T) {
 				m.locked(func() { m.chat().RepliedAt = 0 })
 			}
 			server.tell(append(test.between, put("closing", "assistant_message", "run:100", 40, `"text":"Closing words"`))...)
+			waitForEvents(t, server, adapter)
 			chat.push(message(2, "two"))
 			waitForTexts(t, server, 2)
 			second := server.last()["messageId"].(string)

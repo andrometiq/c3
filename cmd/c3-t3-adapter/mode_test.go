@@ -73,6 +73,7 @@ func TestFullAccessFromThePageDuringATurn(t *testing.T) {
 	for _, driver := range agentDrivers {
 		a := withMode(t, driver, "auto")
 		a.says("one")
+		a.settled()
 		a.full(laterFullText)
 		a.says("two") // into the turn at work
 		a.took("one", "two")
@@ -257,6 +258,7 @@ func TestALowerModeEndsTheYesOnceT3HasIt(t *testing.T) {
 	a := withMode(t, "claudeAgent", "approval-required")
 	a.full(nextFullText)
 	a.says("one")
+	a.settled()
 	if said := a.taps(ipc.T3SetMode, "auto"); said != errOnlyIdle.Error() || a.stage() != accessKept {
 		t.Errorf("at work: %q, and the yes is %q", said, a.stage())
 	}

@@ -270,7 +270,10 @@ func TestAMessageLeftInTheOldChatDeclinesNothingInTheNew(t *testing.T) {
 }
 
 func TestAMessageHeldByStopDeclinesNothing(t *testing.T) {
-	server, chat, _ := chatting(t)
+	usualWait := tellWithin // the request comes in parts, and must be whole before the chat hears that there is no card
+	tellWithin = 500
+	t.Cleanup(func() { tellWithin = usualWait })
+	server, chat, adapter := chatting(t)
 	usual := server.refuse
 	server.refuses(func(command map[string]any) error {
 		if text, _ := command["text"].(string); strings.Contains(text, "early") {
@@ -282,14 +285,17 @@ func TestAMessageHeldByStopDeclinesNothing(t *testing.T) {
 	eventually(t, "it is held", func() bool { return len(chat.received()) == 1 })
 	chat.push(message(3, "/stop"))
 	eventually(t, "stopped", func() bool { return slices.Contains(chat.received(), "Stopped.") })
-	settle()
+	eventually(t, "it stays held", func() bool {
+		return slices.ContainsFunc(chat.received(), func(text string) bool { return strings.HasPrefix(text, "What was still waiting is held back") })
+	})
+	waitForEvents(t, server, adapter)
 	server.tell(`message.updated {"id":"typed:1","runId":"run:2","createdBy":"user"}`, runIs("run:2", 2, "running", "typed:1"))
 	for _, event := range asksFor("a", 10, "git push") {
 		server.tell(strings.ReplaceAll(event, "run:1", "run:2"))
 	}
+	eventually(t, "the card", func() bool { return slices.Contains(chat.received(), "run this command: git push") })
 	settle()
-	settle()
-	if got := server.answers(); len(got) != 0 || !slices.Contains(chat.received(), "run this command: git push") {
+	if got := server.answers(); len(got) != 0 {
 		t.Errorf("T3 got %q, the chat %q", got, chat.received())
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -205,91 +206,92 @@ func TestUncertainTimeoutWordingScopedToTimeoutsAndRepliesEditsFiles(t *testing.
 
 func TestCardFinalEditRetriesOnceAndRespectsStop(t *testing.T) {
 	t.Run("retries once and clears buttons", func(t *testing.T) {
-		retried := make(chan struct{}, 1)
-		client := &scriptedBotClient{
-			handler: func(_ context.Context, _ string, _ map[string]any, n int) (json.RawMessage, error) {
-				if n == 0 {
-					return nil, &gotgbot.TelegramError{Code: 502, Description: "Bad Gateway"}
-				}
-				select {
-				case retried <- struct{}{}:
-				default:
-				}
-				return json.RawMessage(`{"message_id":7,"date":0,"chat":{"id":42,"type":"private"}}`), nil
-			},
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		c := &Channel{
-			host:               &fakeHost{},
-			bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
-			ctx:                ctx,
-			cancel:             cancel,
-			rate:               newRateLimiter(),
-			reach:              newReachability(),
-			endpoints:          []string{""},
-			cardEditRetryDelay: 10 * time.Millisecond,
-		}
-		defer c.Stop()
+		synctest.Test(t, func(t *testing.T) {
+			retried := make(chan struct{}, 1)
+			client := &scriptedBotClient{
+				handler: func(_ context.Context, _ string, _ map[string]any, n int) (json.RawMessage, error) {
+					if n == 0 {
+						return nil, &gotgbot.TelegramError{Code: 502, Description: "Bad Gateway"}
+					}
+					select {
+					case retried <- struct{}{}:
+					default:
+					}
+					return json.RawMessage(`{"message_id":7,"date":0,"chat":{"id":42,"type":"private"}}`), nil
+				},
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			c := &Channel{
+				host:               &fakeHost{},
+				bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
+				ctx:                ctx,
+				cancel:             cancel,
+				rate:               newRateLimiter(),
+				reach:              newReachability(),
+				endpoints:          []string{""},
+				cardEditRetryDelay: 10 * time.Millisecond,
+			}
+			defer c.Stop()
 
-		_, err := c.EditMessage(c3types.EditArgs{
-			ChatID: 42, MessageID: 7, Text: "Approved", Markup: c3types.MarkupNone,
-			Buttons: [][]c3types.Button{},
+			_, err := c.EditMessage(c3types.EditArgs{
+				ChatID: 42, MessageID: 7, Text: "Approved", Markup: c3types.MarkupNone,
+				Buttons: [][]c3types.Button{},
+			})
+			if err == nil {
+				t.Fatal("first attempt must still return its error so the caller logs it")
+			}
+			time.Sleep(10 * time.Millisecond)
+			synctest.Wait()
+			select {
+			case <-retried:
+			default:
+				t.Fatal("expected one retry of the failed card final edit")
+			}
+			time.Sleep(30 * time.Millisecond)
+			synctest.Wait()
+			if got := client.count(); got != 2 {
+				t.Fatalf("total edit attempts = %d, want 2 (initial + 1 retry)", got)
+			}
 		})
-		if err == nil {
-			t.Fatal("first attempt must still return its error so the caller logs it")
-		}
-		select {
-		case <-retried:
-		case <-time.After(time.Second):
-			t.Fatal("expected one retry of the failed card final edit")
-		}
-		time.Sleep(30 * time.Millisecond)
-		if got := client.count(); got != 2 {
-			t.Fatalf("total edit attempts = %d, want 2 (initial + 1 retry)", got)
-		}
 	})
 
 	t.Run("fails only once more and logs", func(t *testing.T) {
-		done := make(chan struct{}, 2)
-		host := &recordingHost{}
-		client := &scriptedBotClient{
-			handler: func(_ context.Context, _ string, _ map[string]any, n int) (json.RawMessage, error) {
-				if n >= 1 {
-					done <- struct{}{}
-				}
-				return nil, &gotgbot.TelegramError{Code: 502, Description: "Bad Gateway"}
-			},
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		c := &Channel{
-			host:               host,
-			bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
-			ctx:                ctx,
-			cancel:             cancel,
-			rate:               newRateLimiter(),
-			reach:              newReachability(),
-			endpoints:          []string{""},
-			cardEditRetryDelay: 10 * time.Millisecond,
-		}
-		_, err := c.EditMessage(c3types.EditArgs{
-			ChatID: 42, MessageID: 8, Text: "Denied", Markup: c3types.MarkupNone,
-			Buttons: [][]c3types.Button{},
+		synctest.Test(t, func(t *testing.T) {
+			host := &recordingHost{}
+			client := &scriptedBotClient{
+				handler: func(_ context.Context, _ string, _ map[string]any, _ int) (json.RawMessage, error) {
+					return nil, &gotgbot.TelegramError{Code: 502, Description: "Bad Gateway"}
+				},
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			c := &Channel{
+				host:               host,
+				bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
+				ctx:                ctx,
+				cancel:             cancel,
+				rate:               newRateLimiter(),
+				reach:              newReachability(),
+				endpoints:          []string{""},
+				cardEditRetryDelay: 10 * time.Millisecond,
+			}
+			_, err := c.EditMessage(c3types.EditArgs{
+				ChatID: 42, MessageID: 8, Text: "Denied", Markup: c3types.MarkupNone,
+				Buttons: [][]c3types.Button{},
+			})
+			if err == nil {
+				t.Fatal("expected initial failure")
+			}
+			// Let the single retry finish and log before Stop cancels retryCtx.
+			time.Sleep(10 * time.Millisecond)
+			synctest.Wait()
+			c.Stop()
+			if got := client.count(); got != 2 {
+				t.Fatalf("attempts = %d, want 2 (no infinite retries)", got)
+			}
+			if !host.hasLog("card edit retry failed") {
+				t.Fatalf("expected retry failure log line, got %v", host.logsSnapshot())
+			}
 		})
-		if err == nil {
-			t.Fatal("expected initial failure")
-		}
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("expected retry attempt")
-		}
-		c.Stop()
-		if got := client.count(); got != 2 {
-			t.Fatalf("attempts = %d, want 2 (no infinite retries)", got)
-		}
-		if !host.hasLog("card edit retry failed") {
-			t.Fatalf("expected retry failure log line, got %v", host.logsSnapshot())
-		}
 	})
 
 	t.Run("non-card and permanent 4xx edits do not retry", func(t *testing.T) {
@@ -304,116 +306,126 @@ func TestCardFinalEditRetriesOnceAndRespectsStop(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				client := &scriptedBotClient{
-					handler: func(context.Context, string, map[string]any, int) (json.RawMessage, error) {
-						return nil, tc.err
-					},
-				}
-				ctx, cancel := context.WithCancel(context.Background())
-				c := &Channel{
-					host:               &fakeHost{},
-					bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
-					ctx:                ctx,
-					cancel:             cancel,
-					rate:               newRateLimiter(),
-					reach:              newReachability(),
-					endpoints:          []string{""},
-					cardEditRetryDelay: 5 * time.Millisecond,
-				}
-				defer c.Stop()
-				_, _ = c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 9, Text: "x", Markup: c3types.MarkupNone, Buttons: tc.buttons})
-				time.Sleep(30 * time.Millisecond)
-				if got := client.count(); got != 1 {
-					t.Fatalf("%s: attempts = %d, want 1 (no retry)", tc.name, got)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					client := &scriptedBotClient{
+						handler: func(context.Context, string, map[string]any, int) (json.RawMessage, error) {
+							return nil, tc.err
+						},
+					}
+					ctx, cancel := context.WithCancel(context.Background())
+					c := &Channel{
+						host:               &fakeHost{},
+						bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
+						ctx:                ctx,
+						cancel:             cancel,
+						rate:               newRateLimiter(),
+						reach:              newReachability(),
+						endpoints:          []string{""},
+						cardEditRetryDelay: 5 * time.Millisecond,
+					}
+					defer c.Stop()
+					_, _ = c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 9, Text: "x", Markup: c3types.MarkupNone, Buttons: tc.buttons})
+					time.Sleep(30 * time.Millisecond)
+					synctest.Wait()
+					if got := client.count(); got != 1 {
+						t.Fatalf("%s: attempts = %d, want 1 (no retry)", tc.name, got)
+					}
+				})
 			})
 		}
 	})
 
 	t.Run("newer edit cancels stale pending retry", func(t *testing.T) {
-		var texts []string
-		var mu sync.Mutex
-		client := &scriptedBotClient{
-			handler: func(_ context.Context, _ string, params map[string]any, n int) (json.RawMessage, error) {
-				mu.Lock()
-				texts = append(texts, params["text"].(string))
-				mu.Unlock()
-				if n == 0 {
-					return nil, &gotgbot.TelegramError{Code: 502, Description: "Bad Gateway"}
-				}
-				return json.RawMessage(`{"message_id":7,"date":0,"chat":{"id":42,"type":"private"}}`), nil
-			},
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		c := &Channel{
-			host:               &fakeHost{},
-			bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
-			ctx:                ctx,
-			cancel:             cancel,
-			rate:               newRateLimiter(),
-			reach:              newReachability(),
-			endpoints:          []string{""},
-			cardEditRetryDelay: 50 * time.Millisecond,
-		}
-		defer c.Stop()
+		synctest.Test(t, func(t *testing.T) {
+			var texts []string
+			var mu sync.Mutex
+			client := &scriptedBotClient{
+				handler: func(_ context.Context, _ string, params map[string]any, n int) (json.RawMessage, error) {
+					mu.Lock()
+					texts = append(texts, params["text"].(string))
+					mu.Unlock()
+					if n == 0 {
+						return nil, &gotgbot.TelegramError{Code: 502, Description: "Bad Gateway"}
+					}
+					return json.RawMessage(`{"message_id":7,"date":0,"chat":{"id":42,"type":"private"}}`), nil
+				},
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			c := &Channel{
+				host:               &fakeHost{},
+				bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
+				ctx:                ctx,
+				cancel:             cancel,
+				rate:               newRateLimiter(),
+				reach:              newReachability(),
+				endpoints:          []string{""},
+				cardEditRetryDelay: 50 * time.Millisecond,
+			}
+			defer c.Stop()
 
-		_, _ = c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 7, Text: "older", Markup: c3types.MarkupNone, Buttons: [][]c3types.Button{}})
-		if _, err := c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 7, Text: "newer", Markup: c3types.MarkupNone, Buttons: [][]c3types.Button{}}); err != nil {
-			t.Fatalf("second edit: %v", err)
-		}
-		time.Sleep(90 * time.Millisecond)
-		mu.Lock()
-		defer mu.Unlock()
-		if len(texts) != 2 || texts[0] != "older" || texts[1] != "newer" {
-			t.Fatalf("sent texts = %v, want [older newer] (stale retry must be cancelled)", texts)
-		}
+			_, _ = c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 7, Text: "older", Markup: c3types.MarkupNone, Buttons: [][]c3types.Button{}})
+			if _, err := c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 7, Text: "newer", Markup: c3types.MarkupNone, Buttons: [][]c3types.Button{}}); err != nil {
+				t.Fatalf("second edit: %v", err)
+			}
+			time.Sleep(90 * time.Millisecond)
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if len(texts) != 2 || texts[0] != "older" || texts[1] != "newer" {
+				t.Fatalf("sent texts = %v, want [older newer] (stale retry must be cancelled)", texts)
+			}
+		})
 	})
 
 	t.Run("Stop cancels pending and in-flight retry and waits for exit", func(t *testing.T) {
-		inFlight := make(chan struct{}, 1)
-		var retryExited atomic.Bool
-		client := &scriptedBotClient{
-			handler: func(ctx context.Context, _ string, _ map[string]any, n int) (json.RawMessage, error) {
-				if n == 0 {
-					return nil, &gotgbot.TelegramError{Code: 502, Description: "Bad Gateway"}
-				}
-				inFlight <- struct{}{}
-				<-ctx.Done()
-				retryExited.Store(true)
-				return nil, ctx.Err()
-			},
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		c := &Channel{
-			host:               &fakeHost{},
-			bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
-			ctx:                ctx,
-			cancel:             cancel,
-			rate:               newRateLimiter(),
-			reach:              newReachability(),
-			endpoints:          []string{""},
-			cardEditRetryDelay: 5 * time.Millisecond,
-		}
-		_, _ = c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 10, Text: "Done", Markup: c3types.MarkupNone, Buttons: [][]c3types.Button{}})
-		select {
-		case <-inFlight:
-		case <-time.After(time.Second):
-			t.Fatal("retry never entered in-flight request")
-		}
-		if err := c.Stop(); err != nil {
-			t.Fatalf("Stop: %v", err)
-		}
-		if !retryExited.Load() {
-			t.Fatal("Stop returned before the retry goroutine exited")
-		}
-		// After Stop, no new retry is scheduled.
-		_, _ = c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 11, Text: "After", Markup: c3types.MarkupNone, Buttons: [][]c3types.Button{}})
-		c.cardRetryMu.Lock()
-		pending := len(c.cardRetries)
-		c.cardRetryMu.Unlock()
-		if pending != 0 {
-			t.Fatalf("pending retries after Stop = %d, want 0", pending)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			inFlight := make(chan struct{}, 1)
+			var retryExited atomic.Bool
+			client := &scriptedBotClient{
+				handler: func(ctx context.Context, _ string, _ map[string]any, n int) (json.RawMessage, error) {
+					if n == 0 {
+						return nil, &gotgbot.TelegramError{Code: 502, Description: "Bad Gateway"}
+					}
+					inFlight <- struct{}{}
+					<-ctx.Done()
+					retryExited.Store(true)
+					return nil, ctx.Err()
+				},
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			c := &Channel{
+				host:               &fakeHost{},
+				bot:                &gotgbot.Bot{Token: "123:secret", BotClient: client},
+				ctx:                ctx,
+				cancel:             cancel,
+				rate:               newRateLimiter(),
+				reach:              newReachability(),
+				endpoints:          []string{""},
+				cardEditRetryDelay: 5 * time.Millisecond,
+			}
+			_, _ = c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 10, Text: "Done", Markup: c3types.MarkupNone, Buttons: [][]c3types.Button{}})
+			time.Sleep(5 * time.Millisecond)
+			synctest.Wait()
+			select {
+			case <-inFlight:
+			default:
+				t.Fatal("retry never entered in-flight request")
+			}
+			if err := c.Stop(); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if !retryExited.Load() {
+				t.Fatal("Stop returned before the retry goroutine exited")
+			}
+			// After Stop, no new retry is scheduled.
+			_, _ = c.EditMessage(c3types.EditArgs{ChatID: 42, MessageID: 11, Text: "After", Markup: c3types.MarkupNone, Buttons: [][]c3types.Button{}})
+			c.cardRetryMu.Lock()
+			pending := len(c.cardRetries)
+			c.cardRetryMu.Unlock()
+			if pending != 0 {
+				t.Fatalf("pending retries after Stop = %d, want 0", pending)
+			}
+		})
 	})
 }
 

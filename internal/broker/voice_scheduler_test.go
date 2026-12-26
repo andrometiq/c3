@@ -70,6 +70,17 @@ func (c *fakeVoiceClock) Advance(d time.Duration) {
 	}
 }
 
+func (c *fakeVoiceClock) hasActiveTimerOnOrBefore(due time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for timer := range c.timers {
+		if timer.active && !timer.due.After(due) {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *fakeVoiceTimer) C() <-chan time.Time { return t.ch }
 
 func (t *fakeVoiceTimer) Reset(d time.Duration) {

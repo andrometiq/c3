@@ -93,9 +93,15 @@ func requireNoVoiceFiles(t *testing.T, dir string) {
 
 func waitParked(t *testing.T, s *VoiceScheduler, key voiceScheduleKey, due time.Time) {
 	t.Helper()
+	clock, _ := s.clock.(*fakeVoiceClock)
 	waitForVoiceCondition(t, "entry parked until "+due.String(), func() bool {
 		state, next, ok := schedulerEntrySnapshot(s, key)
-		return ok && state == voiceWaiting && next.Equal(due)
+		if !ok || state != voiceWaiting || !next.Equal(due) {
+			return false
+		}
+		// Wait until dispatch has consumed wake and armed its timer for due,
+		// so a following clock.Advance cannot race ahead of timer.Reset.
+		return clock == nil || (len(s.wake) == 0 && clock.hasActiveTimerOnOrBefore(due))
 	})
 }
 
