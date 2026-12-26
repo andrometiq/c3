@@ -65,7 +65,7 @@ func TestCommandsListsWhatTheAgentTakes(t *testing.T) {
 		t.Errorf("the group: %q with %s", text, buttons)
 	}
 	text, buttons = x.turns(t, card, "cmd-3")
-	if want := "⌨️ `/shop:review`\n│ Review 'it' ∗now∗\n│ `[low¦high] ‹branch>`\nWith words: tap `/shop:review ` to copy it, paste, add them, send."; text != want || buttons != "▶️ Run =run-3|‹ Back =cmds1" {
+	if want := "⌨️ `/shop:review`\n│ Review 'it' ∗now∗\n│ `[low¦high] ‹branch›`\nWith words: tap `/shop:review ` to copy it, paste, add them, send."; text != want || buttons != "▶️ Run =run-3|‹ Back =cmds1" {
 		t.Errorf("the command: %q with %s", text, buttons)
 	}
 	if text, _ = x.turns(t, card, "cmds"); text != start {
@@ -303,7 +303,7 @@ func TestACommandThatCannotBeStoredIsNotSent(t *testing.T) {
 	}
 	settleNotice(t, x.Broker, t3TestTopic)
 	for _, sent := range x.ch.sendRepliesSnapshot() {
-		if strings.Contains(sent.Text, "storage error") && !strings.Contains(sent.Text, "A command was not sent") {
+		if strings.Contains(sent.Text, "storage error") && !strings.Contains(sent.Text, "card says if it was sent") {
 			t.Errorf("the chat reads %q", sent.Text)
 		}
 	}

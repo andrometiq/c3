@@ -465,7 +465,7 @@ func (w *RouteWorker) notePersistFailure(resender string) {
 		return
 	}
 	if resender == "C3" {
-		w.noteStorageFailure("⚠️ Could not store this (storage error). An upload was NOT lost; C3 will redeliver it. A command was not sent; run it again. Check the broker host's disk.")
+		w.noteStorageFailure("⚠️ Could not store this (storage error). An upload was NOT lost; C3 will redeliver it. A command's card says if it was sent. Check the broker host's disk.")
 		return
 	}
 	w.noteStorageFailure("⚠️ Could not persist a received message (storage error) — it was NOT lost; " + resender + " will redeliver it. Check the broker host's disk.")

@@ -121,11 +121,12 @@ func (c *t3Card) commandOf(choice string) (kind string, at int) {
 // commandsView is a view of the commands in Markdown, or "" if it is none.
 func (c *t3Card) commandsView(name string, add func(label, choice string)) string {
 	l := c.commands
+	inHint := func(words string) string { return inCode(strings.ReplaceAll(words, ">", "›")) } // inCode does it for "<"
 	if kind, at := c.commandOf(name); kind == t3ViewCommand {
 		text := "⌨️ " + inCode(l.all[at].Name)
 		for i, words := range []string{l.all[at].Description, l.all[at].Hint} { // from outside, hence the bar
 			if words = shortened(permLine(strings.Join(strings.Fields(words), " ")), 700); words != "" {
-				text += "\n│ " + []func(string) string{inText, inCode}[i](words)
+				text += "\n│ " + []func(string) string{inText, inHint}[i](words)
 			}
 		}
 		text += "\nWith words: tap `" + l.all[at].Name + " ` to copy it, paste, add them, send."

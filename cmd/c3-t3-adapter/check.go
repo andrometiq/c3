@@ -358,7 +358,7 @@ func (l *lab) checkCompact() error {
 
 func (l *lab) checkCommands() error {
 	l.bot.Says(1, "/commands compact")
-	return errors.Join(l.expect(1, "⌨️ **Commands**"), l.taps("/compact"), l.taps("▶️ Run"), l.expect(1, "▶️ `/compact`"), l.sees("✅ Sent: `/compact`"), l.expect(1, "Compacted."))
+	return errors.Join(l.expect(1, "⌨️ <b>Commands</b>"), l.taps("/compact"), l.taps("▶️ Run"), l.expect(1, "▶️ <code>/compact</code>"), l.sees("✅ Sent: <code>/compact</code>"), l.expect(1, "Compacted."))
 }
 
 func (l *lab) checkEffort() error {
