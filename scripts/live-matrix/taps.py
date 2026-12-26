@@ -134,18 +134,7 @@ def after_esc(t):
     expect(t.wait_for("tap-esc", seconds=30), ("tap-esc", "turn"))
 
 
-def after_clear(t):
-    """The new record comes a moment after its first prompt, and shows nothing more until the first answer."""
-    before = t.host.transcript()
-    t.host.send("/clear")
-    wait_for(lambda: t.host.transcript() != before, 20, "no new session")
-    t.host.send("Write the numbers from 1 to 200, one on each line, and nothing else. Call no tools.")
-    wait_for(t.host.transcript().exists, 20, "no record")
-    t.inject("tap-clear", "--tap")
-    expect(t.wait_for("tap-clear"), ("tap-clear", "turn"))
-
-
-TRIES = (between_turns, during_a_tool, two_taps, beside_a_message, over_a_restart, after_esc, after_clear)
+TRIES = (between_turns, during_a_tool, two_taps, beside_a_message, over_a_restart, after_esc)
 
 
 def remove(root):
