@@ -3,6 +3,7 @@ package c3dir
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -42,6 +43,9 @@ func TestSocketAndPidFile_SameDirectory(t *testing.T) {
 }
 
 func TestSocketPath_XDGRuntimeHonored(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("XDG_RUNTIME_DIR is not used on Windows")
+	}
 	dir := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", dir)
 	got := mustSocketPath(t)
@@ -55,8 +59,8 @@ func TestSocketPath_NoXDG_FallsBackDeterministically(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	t.Setenv("HOME", t.TempDir()) // make sure HOME is unrelated
 	got := mustSocketPath(t)
-	if !strings.HasSuffix(got, "/c3.sock") {
-		t.Errorf("got %q, want path ending in /c3.sock", got)
+	if !strings.HasSuffix(got, string(filepath.Separator)+"c3.sock") {
+		t.Errorf("got %q, want path ending in c3.sock", got)
 	}
 	// Calling twice in the same env must return the same value.
 	if got2 := mustSocketPath(t); got2 != got {
@@ -65,6 +69,9 @@ func TestSocketPath_NoXDG_FallsBackDeterministically(t *testing.T) {
 }
 
 func TestPidFilePath_XDGRuntimeHonored(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("XDG_RUNTIME_DIR is not used on Windows")
+	}
 	dir := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", dir)
 	got := mustPidFilePath(t)
@@ -78,8 +85,8 @@ func TestPidFilePath_NoXDG_FallsBackDeterministically(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	t.Setenv("HOME", t.TempDir())
 	got := mustPidFilePath(t)
-	if !strings.HasSuffix(got, "/c3-broker.pid") {
-		t.Errorf("got %q, want path ending in /c3-broker.pid", got)
+	if !strings.HasSuffix(got, string(filepath.Separator)+"c3-broker.pid") {
+		t.Errorf("got %q, want path ending in c3-broker.pid", got)
 	}
 	if got2 := mustPidFilePath(t); got2 != got {
 		t.Errorf("non-deterministic: %q vs %q", got, got2)
@@ -98,6 +105,9 @@ func TestState(t *testing.T) {
 		if got, err := State(); got != tc.want || err != nil {
 			t.Errorf("XDG_STATE_HOME=%q: State() = %q, %v, want %q", tc.xdg, got, err, tc.want)
 		}
+		if got, err := T3State(); got != filepath.Join(tc.want, "t3") || err != nil {
+			t.Errorf("XDG_STATE_HOME=%q: T3State() = %q, %v, want %q", tc.xdg, got, err, filepath.Join(tc.want, "t3"))
+		}
 	}
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
@@ -105,9 +115,15 @@ func TestState(t *testing.T) {
 	if got, err := State(); got != filepath.Join(".local", "state", "c3") || err == nil {
 		t.Errorf("without a home folder: State() = %q, %v, want the relative path and an error", got, err)
 	}
+	if got, err := T3State(); got != "" || err == nil {
+		t.Errorf("without a home folder: T3State() = %q, %v, want empty path and an error", got, err)
+	}
 }
 
 func TestPrivateRuntimeFallback_CreatesAndValidates0700Directory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix uid and mode checks are not supported on Windows")
+	}
 	path := filepath.Join(t.TempDir(), "c3-runtime")
 	got, err := validateOrCreatePrivateRuntimeDir(path, uint32(os.Getuid()))
 	if err != nil {
@@ -126,6 +142,9 @@ func TestPrivateRuntimeFallback_CreatesAndValidates0700Directory(t *testing.T) {
 }
 
 func TestPrivateRuntimeFallback_RejectsSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix uid and mode checks are not supported on Windows")
+	}
 	parent := t.TempDir()
 	target := filepath.Join(parent, "target")
 	if err := os.Mkdir(target, 0700); err != nil {
@@ -151,6 +170,9 @@ func TestPrivateRuntimeFallback_RejectsNonDirectory(t *testing.T) {
 }
 
 func TestPrivateRuntimeFallback_RejectsWrongMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix uid and mode checks are not supported on Windows")
+	}
 	path := filepath.Join(t.TempDir(), "c3-runtime")
 	if err := os.Mkdir(path, 0755); err != nil {
 		t.Fatal(err)
@@ -161,6 +183,9 @@ func TestPrivateRuntimeFallback_RejectsWrongMode(t *testing.T) {
 }
 
 func TestPrivateRuntimeFallback_RejectsWrongOwner(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix uid and mode checks are not supported on Windows")
+	}
 	path := filepath.Join(t.TempDir(), "c3-runtime")
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)

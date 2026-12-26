@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1017,8 +1018,10 @@ func TestAFileOfTheSecondVersion(t *testing.T) {
 	if data, err := os.ReadFile(copied); err != nil || !bytes.Equal(data, second) {
 		t.Errorf("the copy has %s, %v", data, err)
 	}
-	if info, err := os.Stat(copied); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("the copy: %v, %v", info, err)
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(copied); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("the copy: %v, %v", info, err)
+		}
 	}
 	again, err := openStore(folder)
 	if err := errors.Join(err, os.Remove(copied)); err != nil {

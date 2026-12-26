@@ -55,6 +55,9 @@ func fakeProc(t *testing.T, root string, pid int, targets ...string) {
 const presenceDir = "/home/u/.gemini/antigravity-cli/presence/"
 
 func TestPresenceConversationID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("procfs symlink test")
+	}
 	root := t.TempDir()
 	cases := []struct {
 		name    string

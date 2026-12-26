@@ -150,3 +150,54 @@ jobs:
       - name: Browser checks
         timeout-minutes: 60 # not on the job: that would cancel it, which isn't a failure to continue on
         run: ./scripts/ci.sh ${{ matrix.stage }}
+
+  # Native vet and tests of OS-specific packages on macOS and Windows. Kept
+  # non-blocking until both runners have passed here for a while, so a first
+  # run cannot hold up a release.
+  platforms:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test OS-specific packages
+        timeout-minutes: 30 # not on the job: that would cancel it, which isn't a failure to continue on
+        run: |
+          go test -count=1 \
+            ./internal/adaptercore \
+            ./internal/autohook \
+            ./internal/broker \
+            ./internal/c3dir \
+            ./internal/channel/web \
+            ./internal/hostid \
+            ./internal/machine \
+            ./internal/osutil \
+            ./internal/peercred \
+            ./internal/plugin/builtins/pyhandler \
+            ./internal/proctree \
+            ./internal/spawn \
+            ./internal/t3 \
+            ./internal/updater \
+            ./cmd/c3-agy-adapter \
+            ./cmd/c3-broker \
+            ./cmd/c3-claude-adapter \
+            ./cmd/c3-t3-adapter \
+            ./cmd/claude-shim \
+            ./cmd/codex

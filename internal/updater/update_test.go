@@ -105,6 +105,9 @@ func seedOldBinaries(t *testing.T, dest string) {
 }
 
 func TestUpdate_InstallsNewerRelease(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update is refused on Windows")
+	}
 	updateTestServer(t, "v9.9.9", false, false)
 	dest := t.TempDir()
 	seedOldBinaries(t, dest)
@@ -143,6 +146,9 @@ func TestUpdate_InstallsNewerRelease(t *testing.T) {
 }
 
 func TestUpdate_DoesNotInstallAbsentCodexLauncher(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update is refused on Windows")
+	}
 	updateTestServer(t, "v9.9.9", false, false)
 	dest := t.TempDir()
 	seedOldBinaries(t, dest)
@@ -168,6 +174,9 @@ func TestUpdate_DoesNotInstallAbsentCodexLauncher(t *testing.T) {
 }
 
 func TestUpdate_NoOpWhenNotNewer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update is refused on Windows")
+	}
 	updateTestServer(t, "v1.0.0", false, false)
 	dest := t.TempDir()
 	seedOldBinaries(t, dest)
@@ -193,6 +202,9 @@ func TestUpdate_NoOpWhenNotNewer(t *testing.T) {
 }
 
 func TestUpdate_NoOpForPrerelease(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update is refused on Windows")
+	}
 	updateTestServer(t, "v9.9.9-rc1", true, false)
 	dest := t.TempDir()
 	seedOldBinaries(t, dest)
@@ -212,6 +224,9 @@ func TestUpdate_NoOpForPrerelease(t *testing.T) {
 }
 
 func TestUpdate_NoOpForDevBuild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update is refused on Windows")
+	}
 	updateTestServer(t, "v9.9.9", false, false)
 	dest := t.TempDir()
 	seedOldBinaries(t, dest)
@@ -257,6 +272,9 @@ func TestUpdateForOS_WindowsRefusesBeforeNetworkOrSwap(t *testing.T) {
 }
 
 func TestUpdate_ChecksumMismatchLeavesOriginals(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update is refused on Windows")
+	}
 	updateTestServer(t, "v9.9.9", false, true) // corrupt checksum
 	dest := t.TempDir()
 	seedOldBinaries(t, dest)
@@ -282,6 +300,9 @@ func TestUpdate_ChecksumMismatchLeavesOriginals(t *testing.T) {
 }
 
 func TestUpdate_MissingSTTRuntimeAssetLeavesOriginals(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update is refused on Windows")
+	}
 	missing := filepath.Join("stt-pkg", "providers", "soniox-stt-async-v5.py")
 	updateTestServerMissingSTT(t, "v9.9.9", false, false, missing)
 	dest := t.TempDir()
@@ -312,6 +333,9 @@ func TestUpdate_MissingSTTRuntimeAssetLeavesOriginals(t *testing.T) {
 }
 
 func TestUpdate_UnstageableBinaryLeavesOldBundleAndBinariesUntouched(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update is refused on Windows")
+	}
 	updateTestServerEmptyBinary(t, "v9.9.9", "c3-broker")
 	dest := t.TempDir()
 	seedOldBinaries(t, dest)
@@ -371,6 +395,9 @@ func trustingClient(t *testing.T) *http.Client {
 }
 
 func TestUpdate_OneAtATimeInAFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update and directory flock are not used on Windows")
+	}
 	updateTestServer(t, "v9.9.9", false, false)
 	dest := t.TempDir()
 	seedOldBinaries(t, dest)
@@ -399,6 +426,9 @@ func TestUpdate_OneAtATimeInAFolder(t *testing.T) {
 }
 
 func TestUpdate_RefreshesGrokPluginWhenPresent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-update is refused on Windows")
+	}
 	updateTestServer(t, "v9.9.9", false, false)
 
 	t.Run("absent grok plugin is not created", func(t *testing.T) {

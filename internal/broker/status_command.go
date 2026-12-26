@@ -258,31 +258,29 @@ func (b *Broker) sessionCounts() (attached, idle int) {
 	return attached, idle
 }
 
-// surfaceLabel maps an adapter's self-reported CLI id (Stub.CLI, set on hello)
-// to a human surface name, so /status names what is ACTUALLY attached — Claude
-// Desktop, Codex, … — instead of a generic "CLI" that misreads a Desktop/cowork
-// session as a terminal CLI. Unknown ids fall back to the raw value.
+// surfaceLabels maps each adapter's self-reported CLI id (Stub.CLI, set on
+// hello) to a human surface name, so /status names what is ACTUALLY attached —
+// Claude Desktop, Codex, … — instead of a generic "CLI".
+var surfaceLabels = map[string]string{
+	"claude":        "Claude Code",
+	"desktop":       "Claude Desktop",
+	"codex":         "Codex",
+	"grok":          "Grok",
+	"agy":           "Antigravity",
+	"cursor":        "Cursor",
+	"dcode":         "dcode",
+	"t3":            "T3 Code",
+	"":              "a session",
+	"c3-broker-cli": "a session",
+}
+
+// surfaceLabel maps an adapter's self-reported CLI id to a human surface name.
+// Unknown ids fall back to the raw value.
 func surfaceLabel(cli string) string {
-	switch cli {
-	case "claude":
-		return "Claude Code"
-	case "desktop":
-		return "Claude Desktop"
-	case "codex":
-		return "Codex"
-	case "grok":
-		return "Grok"
-	case "agy":
-		return "Antigravity"
-	case "cursor":
-		return "Cursor"
-	case "t3":
-		return "T3 Code"
-	case "", "c3-broker-cli":
-		return "a session"
-	default:
-		return cli
+	if label, ok := surfaceLabels[cli]; ok {
+		return label
 	}
+	return cli
 }
 
 // oldestSuffix renders " (oldest 2h)" or "" when there is nothing queued.

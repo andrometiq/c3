@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -294,6 +295,9 @@ func TestConfigureAgyTitleSetting_PreservesExistingAndFailsSafe(t *testing.T) {
 		}
 		link := filepath.Join(dir, "settings.json")
 		if err := os.Symlink(target, link); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlinks unavailable on Windows: %v", err)
+			}
 			t.Fatal(err)
 		}
 		_, warn := configureAgyTitleSetting(home)
@@ -377,8 +381,10 @@ func TestConfigureAgyTitleSetting_PreservesExistingAndFailsSafe(t *testing.T) {
 		if !strings.Contains(string(raw), `echo a && echo b 2>&1`) {
 			t.Fatalf("missing verbatim sibling command:\n%s", string(raw))
 		}
-		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o640 {
-			t.Fatalf("mode = %v err=%v, want 0640", fi.Mode().Perm(), err)
+		if runtime.GOOS != "windows" {
+			if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o640 {
+				t.Fatalf("mode = %v err=%v, want 0640", fi.Mode().Perm(), err)
+			}
 		}
 	})
 

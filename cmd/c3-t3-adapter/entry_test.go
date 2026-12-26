@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,9 @@ func TestMain(m *testing.M) {
 // newRuntimeFolder gives run and mcp a folder for their socket. t.TempDir's path can be too long for one.
 func newRuntimeFolder(t *testing.T) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("T3 adapter socket directory uses Unix ownership checks")
+	}
 	folder, err := os.MkdirTemp("", "c3")
 	if err != nil {
 		t.Fatal(err)

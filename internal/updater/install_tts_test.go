@@ -131,6 +131,9 @@ func TestInstallTTSBundleRefusesSymlinkDestinationRoot(t *testing.T) {
 	outside := t.TempDir()
 	dest := filepath.Join(parent, "c3")
 	if err := os.Symlink(outside, dest); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if _, err := InstallTTSBundleFS(dest, os.DirFS(source)); err == nil {

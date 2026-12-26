@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -446,6 +447,9 @@ func TestForwardedTextFitsTheChat(t *testing.T) {
 	}
 	link := filepath.Join(folder, "link.png")
 	if err := os.Symlink(outside, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	for text, want := range map[string]outgoing{
@@ -528,9 +532,11 @@ func TestStateSurvivesAndABrokenFileStopsTheStart(t *testing.T) {
 	if err != nil || second.thread("thread:1").chat().Replied != "run:1" {
 		t.Fatalf("read %+v, %v", second, err)
 	}
-	for path, want := range map[string]os.FileMode{folder: 0o700, second.path: 0o600} {
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
-			t.Errorf("%s: %v, %v", path, info.Mode(), err)
+	if runtime.GOOS != "windows" {
+		for path, want := range map[string]os.FileMode{folder: 0o700, second.path: 0o600} {
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+				t.Errorf("%s: %v, %v", path, info.Mode(), err)
+			}
 		}
 	}
 	for _, broken := range []string{"{", "null", `{"thread:1":null}`, `{"Version":2}`, `{"Version":2,"Threads":{"thread:1":null}}`, `{"Version":2,"Threads":{"thread:1":{}}}`, `{"Version":2,"Threads":{"thread:1":{"Chats":[{},{}]}}}`, `{"Version":3}`, `{"Version":3,"Threads":{"thread:1":null}}`, `{"Version":3,"Threads":{"thread:1":{"Chats":[null]}}}`} {

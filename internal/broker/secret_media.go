@@ -79,7 +79,7 @@ func c3Secrets() ([]os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	state, err := c3dir.State()
+	t3State, err := c3dir.T3State()
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +88,7 @@ func c3Secrets() ([]os.FileInfo, error) {
 		return nil, err
 	}
 	paths = append(paths, "/proc")
-	for _, folder := range []string{filepath.Dir(config), filepath.Join(state, "t3")} {
+	for _, folder := range []string{filepath.Dir(config), t3State} {
 		if real, err := filepath.EvalSymlinks(folder); err == nil {
 			folder = real // WalkDir doesn't follow a link, not even here
 		}

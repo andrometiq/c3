@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -135,6 +136,9 @@ func TestVoiceNoteSharesClientIDConflictStoreWithText(t *testing.T) {
 func TestStoreVoiceClassifiesFFmpegErrors(t *testing.T) {
 	writeFakeFFmpeg := func(t *testing.T, script string) {
 		t.Helper()
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX shell script fake ffmpeg")
+		}
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -312,6 +316,9 @@ func TestLocalAudioPathRejectsSymlink(t *testing.T) {
 	}
 	fileID := "0123456789abcdef0123456789abcdef"
 	if err := os.Symlink(target, filepath.Join(directory, fileID+".oga")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if path, err := c.LocalAudioPath(fileID); err == nil || path != "" {

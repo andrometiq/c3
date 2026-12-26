@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -237,8 +238,10 @@ func TestAWatchByHandSaysWhatC3Understood(t *testing.T) {
 	if len(rig.list()) != 2 {
 		t.Errorf("there are %d watches, want 2", len(rig.list()))
 	}
-	if info, err := os.Stat(watchFilePath(t)); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("watches.json: %v, %v", info, err)
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(watchFilePath(t)); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("watches.json: %v, %v", info, err)
+		}
 	}
 }
 
@@ -715,6 +718,9 @@ func TestTheWatchToolRefuses(t *testing.T) {
 	rig.write(config, `{"bot_token": "`+secret+`"}`)
 	link := filepath.Join(t.TempDir(), "harmless")
 	if err := os.Symlink(config, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
@@ -900,12 +906,18 @@ func TestC3sOwnFilesThroughALink(t *testing.T) {
 		t.Helper()
 		path := filepath.Join(folder, name)
 		if err := os.Symlink(to, path); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlinks unavailable on Windows: %v", err)
+			}
 			t.Fatal(err)
 		}
 		return path
 	}
 	outward := filepath.Join(state, "sub", "outward")
 	if err := os.Symlink(folder, outward); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	inside := link(filepath.Join(state, "sub"), "folder")

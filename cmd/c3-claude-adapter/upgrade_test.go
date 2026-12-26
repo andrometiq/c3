@@ -209,6 +209,9 @@ func (c *upgradeClosingConn) Close() error {
 
 func TestUpgradeRetryConcurrentAdmission(t *testing.T) {
 	isolateAdapterTest(t)
+	if !upgradeSupported {
+		t.Skip("exec unsupported")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a, output, _ := liveFixture(t, ipc.RenderCapable)
@@ -437,6 +440,9 @@ func TestUpgradeTransportRetainsFramesUntilResponse(t *testing.T) {
 
 func TestUpgradeRetriesExhausted(t *testing.T) {
 	isolateAdapterTest(t)
+	if !upgradeSupported {
+		t.Skip("exec unsupported")
+	}
 	a, _ := upgradeReadyAdapter(t)
 	a.liveActive = 1
 	hint := &ipc.UpgradeHint{Path: "adapter", Build: "next"}

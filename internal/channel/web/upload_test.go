@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -302,8 +303,10 @@ func TestUploadInPiecesReachesTheSessionIntact(t *testing.T) {
 	if _, err := os.Stat(u.c.uploads.filePath(id)); !os.IsNotExist(err) {
 		t.Fatal("a second copy stayed behind")
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
-		t.Fatalf("fetched file mode %v", info.Mode())
+	if runtime.GOOS != "windows" {
+		if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+			t.Fatalf("fetched file mode %v", info.Mode())
+		}
 	}
 }
 
@@ -1096,6 +1099,9 @@ func TestUploadRemoveThatCouldNotBeSavedCanBeRepeated(t *testing.T) {
 }
 
 func TestUploadRegisterSaveFailureRollsBackStateAndFiles(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("read-only folder permissions are not enforced here")
+	}
 	u := newUploadTest(t, false)
 	u.c.uploads.maxTotal = 1500
 

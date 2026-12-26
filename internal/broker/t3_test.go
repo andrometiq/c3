@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -479,14 +480,16 @@ func TestT3NamesTheThreadOfTheChat(t *testing.T) {
 	for len(requests) > 0 {
 		<-requests
 	}
-	gone := exec.Command("true")
-	if err := gone.Run(); err != nil {
-		t.Fatal(err)
-	}
-	b.Routes.ForceReleaseKey(t3TestTopic)
-	b.Routes.Claim(t3TestTopic, &Stub{ConnID: 73, CLI: "t3", PID: gone.Process.Pid, Thread: "thread:1"})
-	if says("/t3 name Invoice fixes", "This chat has no T3 thread."); len(requests) != 0 {
-		t.Error("a session that is gone renames its thread")
+	if runtime.GOOS != "windows" {
+		gone := exec.Command("true")
+		if err := gone.Run(); err != nil {
+			t.Fatal(err)
+		}
+		b.Routes.ForceReleaseKey(t3TestTopic)
+		b.Routes.Claim(t3TestTopic, &Stub{ConnID: 73, CLI: "t3", PID: gone.Process.Pid, Thread: "thread:1"})
+		if says("/t3 name Invoice fixes", "This chat has no T3 thread."); len(requests) != 0 {
+			t.Error("a session that is gone renames its thread")
+		}
 	}
 	b.Routes.ForceReleaseKey(t3TestTopic)
 	b.Routes.Claim(t3TestTopic, thread)
@@ -685,6 +688,9 @@ func TestAnAdapterThatGoesLeavesNoRequestWaiting(t *testing.T) {
 // standInAdapter makes a program that notes each start in a file and then does what script says.
 func standInAdapter(t *testing.T, script string) (starts func() []string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fixture")
+	}
 	folder := t.TempDir()
 	noted, program := filepath.Join(folder, "starts"), filepath.Join(folder, "c3-t3-adapter")
 	if err := os.WriteFile(program, []byte("#!/bin/sh\necho \"$1 $$\" >> '"+noted+"'\n"+script+"\n"), 0o700); err != nil {
@@ -721,6 +727,9 @@ func t3AdapterState(t *testing.T, b *Broker, isRestart bool) string {
 }
 
 func TestTheT3AdapterRunsOnlyWhileT3IsOn(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("T3 adapter supervision checks /proc and is Linux-only")
+	}
 	b, _ := t3Broker(t)
 	starts := standInAdapter(t, "exec sleep 60")
 	b.RestartT3Adapter()

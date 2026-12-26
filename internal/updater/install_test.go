@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"testing/fstest"
 )
@@ -84,9 +85,11 @@ func TestInstallBinaries_Success(t *testing.T) {
 		if string(got) != "NEW "+name {
 			t.Errorf("%s = %q, want NEW", name, got)
 		}
-		fi, _ := os.Stat(filepath.Join(dest, name))
-		if fi.Mode().Perm()&0o100 == 0 {
-			t.Errorf("%s is not executable (mode %v)", name, fi.Mode())
+		if runtime.GOOS != "windows" {
+			fi, _ := os.Stat(filepath.Join(dest, name))
+			if fi.Mode().Perm()&0o100 == 0 {
+				t.Errorf("%s is not executable (mode %v)", name, fi.Mode())
+			}
 		}
 	}
 	// No leftover temp files in dest.
@@ -180,6 +183,9 @@ func TestInstallSTTBundle_InstallsVerifiedBundleWithoutFollowingDestinationSymli
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, plugins); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if err := InstallSTTBundle(dest, src); err == nil {
@@ -220,6 +226,9 @@ func TestInstallSTTBundle_RefusesSymlinkDestinationRoot(t *testing.T) {
 	outside := t.TempDir()
 	dest := filepath.Join(parent, "c3")
 	if err := os.Symlink(outside, dest); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if err := InstallSTTBundle(dest, src); err == nil {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -366,7 +367,7 @@ func TestNewRevisionIsStoredLoggedAndAnnounced(t *testing.T) {
 	directory := filepath.Join(c.board.directory, "plan")
 	for rev := int64(1); rev <= last; rev++ {
 		info, err := os.Stat(boardRevisionPath(directory, rev))
-		if err != nil || info.Mode().Perm() != 0o600 {
+		if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Fatalf("revision %d: %v/%v, want it kept with mode 0600", rev, info, err)
 		}
 	}
@@ -384,7 +385,7 @@ func TestNewRevisionIsStoredLoggedAndAnnounced(t *testing.T) {
 		return strings.Contains(body, `event: page`) && strings.Contains(body, `"rev":7`)
 	})
 	info, err := os.Stat(directory)
-	if err != nil || info.Mode().Perm() != 0o700 {
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Fatalf("board directory mode %v/%v, want 0700", info.Mode().Perm(), err)
 	}
 }

@@ -204,6 +204,9 @@ func TestRunStatus_DeadOrReleasedPidReportsNotRunning(t *testing.T) {
 	})
 
 	t.Run("stale crashed dead pid", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX true helper not available on Windows")
+		}
 		cmd := exec.Command("true")
 		if err := cmd.Run(); err != nil {
 			t.Fatal(err)

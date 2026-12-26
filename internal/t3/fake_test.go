@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -77,6 +78,9 @@ type socket struct {
 }
 
 func newFakeT3(t *testing.T) *fakeT3 {
+	if runtime.GOOS != "linux" {
+		t.Skip("T3 peer check and folder lock are Linux-only")
+	}
 	fake := &fakeT3{t: t, lifetime: 30 * 24 * time.Hour, environment: string(recorded(t, "environment"))}
 	fake.serve = func(s *socket, id, _ string, _ map[string]any) {
 		s.exit(id, `{"_tag":"Success","value":{"sequence":1835}}`)

@@ -25,11 +25,7 @@ type Setup struct {
 
 // StateFolder holds all that C3 stores about T3, for its owner only.
 func StateFolder() (string, error) {
-	state, err := c3dir.State()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(state, "t3"), nil
+	return c3dir.T3State()
 }
 
 func statePath(name string) (string, error) {

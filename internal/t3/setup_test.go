@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,9 @@ func TestTheServerIsFoundAgainOnAnotherPort(t *testing.T) {
 }
 
 func TestTheCommandGetsT3sFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fixture")
+	}
 	folder := t.TempDir()
 	command := filepath.Join(folder, "t3")
 	if err := os.WriteFile(command, []byte("#!/bin/sh\necho \"$T3CODE_HOME\"\n"), 0o700); err != nil {
@@ -59,10 +63,12 @@ func TestTheSetupIsForItsOwnerAndGoesAway(t *testing.T) {
 	if err != nil || *loaded != *setup || !IsOn() {
 		t.Errorf("loaded %+v, %v, on: %v", loaded, err, IsOn())
 	}
-	folder, _ := StateFolder()
-	for path, want := range map[string]os.FileMode{folder: 0o700, filepath.Join(folder, "setup.json"): 0o600, filepath.Join(folder, "on"): 0o600} {
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
-			t.Errorf("%s: %v, %v", path, info, err)
+	if runtime.GOOS != "windows" {
+		folder, _ := StateFolder()
+		for path, want := range map[string]os.FileMode{folder: 0o700, filepath.Join(folder, "setup.json"): 0o600, filepath.Join(folder, "on"): 0o600} {
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+				t.Errorf("%s: %v, %v", path, info, err)
+			}
 		}
 	}
 	setup = nil

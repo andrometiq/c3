@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -256,6 +257,9 @@ func shortSocketTempDir(t *testing.T) string {
 }
 
 func TestTryUpgradeRestartsPushServerOnExecError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-exec is Unix-only")
+	}
 	t.Setenv("XDG_RUNTIME_DIR", shortSocketTempDir(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -292,6 +296,9 @@ func TestTryUpgradeRestartsPushServerOnExecError(t *testing.T) {
 }
 
 func TestTryUpgradePushControlGuard(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-exec is Unix-only")
+	}
 	t.Setenv("XDG_RUNTIME_DIR", shortSocketTempDir(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

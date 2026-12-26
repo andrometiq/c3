@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -173,15 +174,23 @@ func TestFilesTokenPathSafety(t *testing.T) {
 	}
 	outside := writeDocumentSource(t, t.TempDir(), "outside.html", "outside sentinel")
 	symlinkToken := strings.Repeat("a", 32)
+	hasSymlink := true
 	if err := os.Symlink(outside, filepath.Join(directory, symlinkToken+".html")); err != nil {
-		t.Fatal(err)
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		hasSymlink = false
 	}
 	directoryToken := strings.Repeat("b", 32)
 	if err := os.Mkdir(filepath.Join(directory, directoryToken+".html"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, token := range []string{"../", "not-hex", strings.Repeat("c", 30), symlinkToken, directoryToken} {
+	tokens := []string{"../", "not-hex", strings.Repeat("c", 30), directoryToken}
+	if hasSymlink {
+		tokens = append(tokens, symlinkToken)
+	}
+	for _, token := range tokens {
 		response := httptest.NewRecorder()
 		c.routes().ServeHTTP(response, request(http.MethodGet, "/files/"+token, "", cookie, false))
 		if response.Code != http.StatusNotFound {

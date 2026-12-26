@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -74,8 +75,10 @@ func TestMergeKeepsEverythingElse(t *testing.T) {
 				t.Errorf("%s is gone:\n%s", want, text)
 			}
 		}
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-			t.Errorf("the file's mode changed: %v, %v", info, err)
+		if runtime.GOOS != "windows" {
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("the file's mode changed: %v, %v", info, err)
+			}
 		}
 	})
 }

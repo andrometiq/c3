@@ -17,6 +17,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/osutil"
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
@@ -473,26 +474,12 @@ func (s *store) save() error {
 		return err
 	}
 	if s.older != nil { // that C3 can't read what comes now, and somebody may want to go back to it
-		if err := writeWhole(s.path+".before-3", s.older); err != nil {
+		if err := osutil.WriteFileAtomicNoFollow(s.path+".before-3", s.older, 0o600); err != nil {
 			return err
 		}
 		s.older = nil
 	}
-	return writeWhole(s.path, data)
-}
-
-// writeWhole leaves the file as it was if it can't write all of it.
-func writeWhole(path string, data []byte) error {
-	temporary := path + ".tmp"
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(data)
-	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
-		return err
-	}
-	return os.Rename(temporary, path)
+	return osutil.WriteFileAtomicNoFollow(s.path, data, 0o600)
 }
 
 // remember adds an entry to a list that keeps the last 200.

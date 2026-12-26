@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,9 @@ func inbound(tid int64, id int, text string) *c3types.Inbound {
 // kill -0 on it returns ESRCH.
 func deadPID(t *testing.T) int {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX true helper not available on Windows")
+	}
 	cmd := exec.Command("true") // no shell: a bare binary that exits immediately
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("spawn short-lived proc: %v", err)

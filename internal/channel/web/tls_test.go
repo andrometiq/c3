@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -132,8 +133,10 @@ func TestTLSMaterialCreatedAndReused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat %s: %v", path, err)
 		}
-		if got := info.Mode().Perm(); got != mode {
-			t.Errorf("mode %s = %o, want %o", path, got, mode)
+		if runtime.GOOS != "windows" {
+			if got := info.Mode().Perm(); got != mode {
+				t.Errorf("mode %s = %o, want %o", path, got, mode)
+			}
 		}
 	}
 	firstFingerprint := first.caFingerprint()

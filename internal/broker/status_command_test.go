@@ -2,6 +2,7 @@ package broker
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -144,4 +145,35 @@ func (b *Broker) statusForTopic(channelName string, chatID int64, topicID *int64
 	key := MakeRouteKey(channelName, chatID, topicID)
 	b.releaseDeadHolder(key)
 	return b.topicStatusLine(key, b.queuedCount(key), b.chatDeliveryStatus(key))
+}
+
+func TestSurfaceLabel_CoversAllAdapters(t *testing.T) {
+	entries, err := os.ReadDir(filepath.Join("..", "..", "cmd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		id, ok := strings.CutPrefix(e.Name(), "c3-")
+		if !ok {
+			continue
+		}
+		id, ok = strings.CutSuffix(id, "-adapter")
+		if !ok {
+			continue
+		}
+		seen++
+		if _, listed := surfaceLabels[id]; !listed {
+			t.Errorf("adapter %s reports CLI %q without an entry in surfaceLabels", e.Name(), id)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("found no cmd/c3-*-adapter directories")
+	}
+	if got := surfaceLabel("dcode"); got != "dcode" {
+		t.Errorf("surfaceLabel(%q) = %q, want %q", "dcode", got, "dcode")
+	}
 }

@@ -107,7 +107,10 @@ func StandsDownForT3() bool {
 	if slices.Contains(os.Args, "--mcp-resume") {
 		return false
 	}
-	state, _ := c3dir.State()
-	_, err := os.Stat(filepath.Join(state, "t3", "on"))
+	folder, err := c3dir.T3State()
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(folder, "on"))
 	return err == nil && Proc("/proc").IsInsideT3(os.Getpid())
 }

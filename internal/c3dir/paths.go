@@ -82,6 +82,15 @@ func State() (string, error) {
 	return filepath.Join(home, ".local", "state", "c3"), err
 }
 
+// T3State is the folder for what C3 stores about T3, inside State.
+func T3State() (string, error) {
+	state, err := State()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(state, "t3"), nil
+}
+
 // ValidateOrCreatePrivateDir is validateOrCreatePrivateRuntimeDir for this
 // process's user: it creates path as a 0700 directory, or accepts an existing
 // one only when it is a real directory (not a symlink) owned by this user with

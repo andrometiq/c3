@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +86,7 @@ func TestAFileActIsStoredAndHandedToTheAgent(t *testing.T) {
 	stored, _ := os.ReadFile(path)
 	fileInfo, _ := os.Stat(path)
 	directoryInfo, _ := os.Stat(filepath.Dir(path))
-	if !bytes.Equal(stored, png) || fileInfo.Mode().Perm() != 0o600 || directoryInfo.Mode().Perm() != 0o700 {
+	if !bytes.Equal(stored, png) || runtime.GOOS != "windows" && (fileInfo.Mode().Perm() != 0o600 || directoryInfo.Mode().Perm() != 0o700) {
 		t.Fatalf("stored %q mode %o in %o, want the bytes, 0600 in 0700", stored, fileInfo.Mode().Perm(), directoryInfo.Mode().Perm())
 	}
 	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {

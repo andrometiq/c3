@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -358,6 +359,9 @@ func TestBoardSkillWaitsForEveryPartUpToTheLast(t *testing.T) {
 // waits for gate/release, so a test can act while a voice note transcodes.
 func fakeFFmpeg(t *testing.T, gate string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fake ffmpeg")
+	}
 	directory := t.TempDir()
 	script := "#!/bin/sh\n"
 	if gate != "" {

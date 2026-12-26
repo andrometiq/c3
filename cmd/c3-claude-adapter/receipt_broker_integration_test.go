@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,9 @@ import (
 // acknowledgement, while the supplied host record stands in for transcript IO.
 func TestReceiptBrokerLifecycle(t *testing.T) {
 	isolateAdapterTest(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sleep helper not available on Windows")
+	}
 	for _, variant := range []string{"receipt", "enqueue receipt", "same route attach", "failed attach", "crash before receipt", "timeout fetch then death", "death before fetch"} {
 		t.Run(variant, func(t *testing.T) {
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")

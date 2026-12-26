@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -237,13 +238,13 @@ func TestFindRealClaude_CorruptConfigFallsBackToPathWalk(t *testing.T) {
 	if err := os.MkdirAll(pathDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pathClaude := filepath.Join(pathDir, "claude")
+	pathClaude := filepath.Join(pathDir, testClaudeBinName())
 	if err := os.WriteFile(pathClaude, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", pathDir)
 
-	got, err := findRealClaude("/anywhere/shim/claude")
+	got, err := findRealClaude("/anywhere/shim/" + testClaudeBinName())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,13 +275,13 @@ func TestFindRealClaude_ConfigPathMissing_FallsBackToPathWalk(t *testing.T) {
 	if err := os.MkdirAll(pathDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pathClaude := filepath.Join(pathDir, "claude")
+	pathClaude := filepath.Join(pathDir, testClaudeBinName())
 	if err := os.WriteFile(pathClaude, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", pathDir)
 
-	got, err := findRealClaude("/anywhere/shim/claude")
+	got, err := findRealClaude("/anywhere/shim/" + testClaudeBinName())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,8 +306,11 @@ func TestFindRealClaude_ConfigPathResolvesToShim_FallsBackToPathWalk(t *testing.
 	if err := os.WriteFile(shimBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	shimSelf := filepath.Join(dir, "shim", "claude")
+	shimSelf := filepath.Join(dir, "shim", testClaudeBinName())
 	if err := os.Symlink(shimBin, shimSelf); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 
@@ -323,7 +327,7 @@ func TestFindRealClaude_ConfigPathResolvesToShim_FallsBackToPathWalk(t *testing.
 	if err := os.MkdirAll(pathDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pathClaude := filepath.Join(pathDir, "claude")
+	pathClaude := filepath.Join(pathDir, testClaudeBinName())
 	if err := os.WriteFile(pathClaude, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -352,11 +356,14 @@ func TestFindRealClaude_SkipsShimSelfOnPath(t *testing.T) {
 	if err := os.WriteFile(shim, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	shimLink := filepath.Join(shimDir, "claude")
+	shimLink := filepath.Join(shimDir, testClaudeBinName())
 	if err := os.Symlink(shim, shimLink); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
-	real := filepath.Join(realDir, "claude")
+	real := filepath.Join(realDir, testClaudeBinName())
 	if err := os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +457,17 @@ func TestFindRealClaude_WindowsExeAndNoExecBits(t *testing.T) {
 // PATH at a fake real-claude that records its argv, and runs the shim. The
 // fake binary writes argv to a file we then read back. Verifies the
 // happy-path injection contract through a real process exec.
+func testClaudeBinName() string {
+	if runtime.GOOS == "windows" {
+		return "claude.exe"
+	}
+	return "claude"
+}
+
 func TestShim_EndToEnd_ExecsRealClaudeWithInjectedFlag(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script and symlink end-to-end test")
+	}
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go toolchain unavailable; can't build shim binary")

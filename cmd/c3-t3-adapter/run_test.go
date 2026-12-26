@@ -485,6 +485,7 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(folder) })
 	t.Setenv("XDG_RUNTIME_DIR", folder)
+	t.Setenv("LOCALAPPDATA", folder)
 	t.Setenv("PATH", folder)
 	path, err := c3dir.SocketPath()
 	if err != nil {

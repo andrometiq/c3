@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +33,9 @@ type quietSession struct {
 
 func newQuietSession(t *testing.T, b *Broker, key RouteKey) *quietSession {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sleep helper not available on Windows")
+	}
 	s := &quietSession{t: t, b: b, key: key, proc: exec.Command("sleep", "60")}
 	if err := s.proc.Start(); err != nil {
 		t.Fatal(err)

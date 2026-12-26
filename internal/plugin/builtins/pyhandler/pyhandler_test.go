@@ -67,6 +67,7 @@ func TestFindOrderAndBundleValidation(t *testing.T) {
 	t.Setenv("CLAUDE_PLUGIN_ROOT", pluginRoot)
 	t.Setenv("C3_SRC_DIR", srcDir)
 	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
 
 	if got := Find(spec); got != pPlugin {
 		t.Fatalf("step 1 = %q, want %q", got, pPlugin)
@@ -95,9 +96,11 @@ func TestFindOrderAndBundleValidation(t *testing.T) {
 
 func TestResolverRediscoversUnconfiguredAndRespectsConfigured(t *testing.T) {
 	srcDir := t.TempDir()
+	homeDir := t.TempDir()
 	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
 	t.Setenv("C3_SRC_DIR", srcDir)
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
 	spec := Spec{
 		Name:       "tts",
 		Script:     "tts-handler.py",
