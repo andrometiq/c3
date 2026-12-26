@@ -36,6 +36,9 @@ type AgentStatus struct {
 
 	Work        []AgentWork `json:"work,omitempty"`
 	IsWorkKnown bool        `json:"is_work_known,omitempty"` // Work is all there is, so an empty one means that nothing runs
+
+	CanRestart  bool `json:"can_restart,omitempty"`   // C3 can end this agent, and the next message starts another
+	HasOldTools bool `json:"has_old_tools,omitempty"` // it began with C3's tools as they were before an update
 }
 
 type UsageLimit struct {
@@ -46,6 +49,7 @@ type UsageLimit struct {
 
 // AgentWork is a subagent or a command that runs beside the conversation.
 type AgentWork struct {
+	ID        string    `json:"-"` // T3's
 	Title     string    `json:"title"`
 	Agent     string    `json:"agent,omitempty"` // empty: the conversation's own
 	Model     string    `json:"model,omitempty"`

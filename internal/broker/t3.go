@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -264,29 +265,38 @@ const (
 type t3Card struct {
 	// mu is held over what is sent or edited: a fast tap waits for the message's id, and a view can't overwrite
 	// what a pick shows.
-	mu        sync.Mutex
-	id        string
-	number    int
-	target    RouteKey // the chat to connect
-	about     string   // says so when the card stands elsewhere
-	holder    string   // who had the chat when the card was made
-	thread    string   // the thread that had it then, if one had
-	taken     string   // tells who loses the chat
-	folders   []string // where a new thread can start: the chat's own folder if C3 knows it, else those of T3's projects
-	hasMore   bool     // T3 has more projects than the card shows
-	threads   []ipc.T3Thread
-	chats     map[string]string // by thread id, how the card names the other chat that has the thread
-	session   *t3Session        // the terminal session that can go on in T3 here, if there is one
-	wasRecent bool              // it was used a moment ago, and the card asks about that
-	isNews    bool              // it is about one thread, and no later card replaces it
-	news      string            // and says this
-	canSwitch bool              // C3 knows its owner, who can switch the news on and off here
-	isTelling bool              // and they are on
-	canTrust  bool              // the owner can let threads keep full access in this chat
-	isTrusted bool              // and does
-	chat      RouteKey          // where the card stands
-	messageID int64
-	expireAt  time.Time
+	mu          sync.Mutex
+	id          string
+	number      int
+	target      RouteKey       // the chat to connect
+	about       string         // says so when the card stands elsewhere
+	holder      string         // who had the chat when the card was made
+	thread      string         // the thread that had it then, if one had
+	taken       string         // tells who loses the chat
+	folders     []string       // where a new thread can start: the chat's own folder if C3 knows it, else those of T3's projects
+	hasMore     bool           // T3 has more projects than the card shows
+	threads     []ipc.T3Thread // the recent ones, then the older ones that somebody looked at
+	older       string         // from where on T3 has more of those
+	archived    []ipc.T3Thread
+	found       []ipc.T3Thread    // by /t3 find
+	query       string            // with this
+	missing     string            // what it couldn't search
+	chats       map[string]string // by thread id, how the card names the other chat that has the thread
+	session     *t3Session        // the terminal session that can go on in T3 here, if there is one
+	wasRecent   bool              // it was used a moment ago, and the card asks about that
+	hasArchived bool              // T3 told the archived ones
+	isNews      bool              // it is about one thread, and no later card replaces it
+	news        string            // and says this
+	canSwitch   bool              // C3 knows its owner, who can switch the news on and off here
+	isTelling   bool              // and they are on
+	canTrust    bool              // the owner can let threads keep full access in this chat
+	isTrusted   bool              // and does
+	page        *t3Page           // what is known of the thread that has the chat, once somebody looked
+	asked       t3Question        // before an act on that thread
+	shown       int               // how many views it has had: one that took long to make doesn't replace a later one
+	chat        RouteKey          // where the card stands
+	messageID   int64
+	expireAt    time.Time
 }
 
 // The choices that only show another view.
@@ -306,6 +316,8 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 	add := func(label, choice string) {
 		buttons = append(buttons, []c3types.Button{{Text: label, Data: t3CardPrefix + id + ":" + choice}})
 	}
+	list, from, isList := c.listAt(name)
+	thread, inList, at, isThread := c.threadAt(name)
 	switch {
 	case c.isNews:
 		text = c.news
@@ -321,6 +333,9 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		if c.taken != "" {
 			text += "\n\n" + c.taken
 		}
+		if c.thread != "" {
+			add("⚙️ This thread", t3ViewThis)
+		}
 		if c.session != nil {
 			add("⤴ Go on in T3 with this session", t3ViewSession)
 		}
@@ -331,8 +346,10 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		} else {
 			text += "\n\nT3 has no open project, so C3 can't start a new thread. Open one in T3, then send /t3 again."
 		}
-		if len(c.threads) > 0 {
+		if len(c.threads) > 0 || c.older != "" {
 			add("💬 Continue a thread", t3ViewThreads)
+		} else {
+			add("🗄 Archived threads", t3ViewThreads+t3ListArchived+"0")
 		}
 		if c.isTelling {
 			text += "\n\nC3 writes to your private chat when another thread waits for you, fails or hits a limit."
@@ -350,40 +367,12 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		} else if c.canTrust {
 			add("🔓 Keep full access in "+where, t3KeepOn)
 		}
-	case name == t3ViewThreads && len(c.threads) > 0:
-		here := "connected here now"
-		text = "Which thread should go on here?\n"
-		if c.about != "" {
-			text, here = "Which thread should go on in that chat?\n", "connected there now"
-		}
-		isElsewhere := false
-		for i, thread := range c.threads {
-			sign := ""
-			if thread.State != "" {
-				sign = stateSign(thread.State, thread.NeedsUser)
-			}
-			about := []string{sign + t3Title(thread, 80)}
-			if thread.State != "" && thread.State != "idle" {
-				about = append(about, thread.State)
-			}
-			if thread.Folder != "" {
-				about = append(about, filepath.Base(thread.Folder))
-			}
-			if used, err := time.Parse(time.RFC3339, thread.UsedAt); err == nil {
-				about = append(about, t3Age(now.Sub(used)))
-			}
-			if thread.ID == c.thread {
-				about = append(about, here)
-			} else if chat := c.chats[thread.ID]; chat != "" {
-				about, isElsewhere = append(about, "now in "+chat), true
-			}
-			text += fmt.Sprintf("\n%d. %s", i+1, strings.Join(about, " · "))
-			add(fmt.Sprintf("%d. %s", i+1, sign+t3Title(thread, 30)), fmt.Sprint(i))
-		}
-		if isElsewhere {
-			text += "\n\nA thread from another chat leaves that one."
-		}
-		add("‹ Back", t3ViewStart)
+	case isList && (list != t3ListFound || c.query != ""):
+		text = c.listView(list, from, now, add)
+	case isThread && thread.State == ipc.T3IsArchived:
+		text = "“" + t3ThreadName(thread) + "” is archived."
+		add("Bring it back and connect it", t3PickBack+name)
+		add("‹ Back", t3ViewThreads+inList+strconv.Itoa(at))
 	case name == t3ViewFolders && len(c.folders) > 1:
 		text = "In which folder should the new thread start?\n"
 		for i, name := range folderNames(c.folders) {
@@ -393,6 +382,12 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		if c.hasMore {
 			text += "\n\nT3 has more projects. For those, start the thread in T3 and pick it here."
 		}
+		add("‹ Back", t3ViewStart)
+	case name == t3ViewThis && c.page != nil:
+		text = c.pageView(add)
+	case name == t3ViewAsked && c.asked.act != "":
+		text = c.asked.text
+		add(t3Acts[c.asked.act].anyway, t3PickAnyway)
 		add("‹ Back", t3ViewStart)
 	case name == t3ViewSession && c.session != nil:
 		text = c.sessionView(now, add)
@@ -431,10 +426,13 @@ func (c *t3Card) pick(choice string) (req ipc.T3Request, name string, isPick boo
 			return ipc.T3Request{Action: ipc.T3New, Folder: folder}, "a new thread in " + filepath.Base(folder), true
 		}
 	}
-	for i, thread := range c.threads {
-		if choice == fmt.Sprint(i) {
-			return ipc.T3Request{Action: ipc.T3Connect, ThreadID: thread.ID}, "“" + t3ThreadName(thread) + "”", true
+	place, isBack := strings.CutPrefix(choice, t3PickBack)
+	if thread, _, _, isThread := c.threadAt(place); isThread && isBack == (thread.State == ipc.T3IsArchived) { // else the card asks first
+		req = ipc.T3Request{Action: ipc.T3Connect, ThreadID: thread.ID}
+		if isBack {
+			req.Action = ipc.T3Unarchive
 		}
+		return req, "“" + t3ThreadName(thread) + "”", true
 	}
 	if c.session != nil && (choice == t3PickSession || choice == t3PickSure && c.wasRecent) {
 		return ipc.T3Request{Action: ipc.T3Import, Session: &c.session.T3Session, IsSure: choice == t3PickSure}, c.sessionName(), true
@@ -448,8 +446,8 @@ const (
 	t3AnswerNotOwner    = "Only the owner of this C3 can switch this."
 )
 
-// t3Command is /t3 in a chat, from an operator: a card to start a thread there or to go on with one, or with
-// "name" and a name after it, that name for the thread that the chat has.
+// t3Command is /t3 in a chat, from an operator: a card to start a thread there or to go on with one, with "find" and
+// some words the threads that have them, or with "name" and a name after it, that name for the thread that the chat has.
 func (b *Broker) t3Command(target RouteKey, rest string) {
 	defer recoverGoroutine("broker.t3Command")
 	say := func(text string) {
@@ -457,14 +455,19 @@ func (b *Broker) t3Command(target RouteKey, rest string) {
 	}
 	var err error
 	if words := strings.Fields(rest); len(words) == 0 {
-		err = b.postT3Card(target)
+		err = b.postT3Card(target, "")
+	} else if strings.EqualFold(words[0], "find") {
+		query := strings.Join(words[1:], " ")
+		if err = checkT3Query(query); err == nil {
+			err = b.postT3Card(target, query)
+		}
 	} else if strings.EqualFold(words[0], "name") || strings.EqualFold(words[0], "rename") {
 		name := strings.Join(words[1:], " ")
 		if err = b.nameT3Thread(target, name); err == nil {
 			say("✅ This chat's thread is now called “" + name + "” in T3.")
 		}
 	} else {
-		err = errors.New("Send /t3 alone to connect a thread, or /t3 name and a new name to rename the one that this chat has.")
+		err = errors.New("Send /t3 alone to connect a thread, /t3 find and some words to look for one, or /t3 name and a new name to rename the one that this chat has.")
 	}
 	if err != nil {
 		log.Printf("/t3 for %s: %v", routeKeyStr(target), err)
@@ -472,7 +475,10 @@ func (b *Broker) t3Command(target RouteKey, rest string) {
 	}
 }
 
-const t3LongestName = 100 // characters
+const (
+	t3LongestName = 100 // characters
+	t3NameLength  = 40  // of a folder or a chat in a list, which has to fit in one message
+)
 
 func (b *Broker) nameT3Thread(target RouteKey, name string) error {
 	switch {
@@ -499,7 +505,8 @@ func (b *Broker) nameT3Thread(target RouteKey, name string) error {
 
 var errT3Off = errors.New("T3 support is off. `c3-broker t3 on`, on the computer, turns it on.")
 
-func (b *Broker) postT3Card(target RouteKey) error {
+// postT3Card sends the card, which begins with what a query finds if there is one.
+func (b *Broker) postT3Card(target RouteKey, query string) error {
 	if !t3.IsOn() {
 		return errT3Off
 	}
@@ -523,15 +530,12 @@ func (b *Broker) postT3Card(target RouteKey) error {
 		return fmt.Errorf("T3's threads can't be shown: %w", err)
 	}
 	card := &t3Card{target: target, about: about, chat: chat, expireAt: time.Now().Add(PairTTL), chats: b.t3Chats(target, chat),
-		threads: answer.Threads[:min(len(answer.Threads), t3CardThreads)], folders: answer.Folders[:min(len(answer.Folders), t3CardFolders)], hasMore: len(answer.Folders) > t3CardFolders}
+		threads: answer.Threads, older: answer.Older, folders: answer.Folders[:min(len(answer.Folders), t3CardFolders)], hasMore: len(answer.Folders) > t3CardFolders}
 	if folder != "" {
 		card.folders, card.hasMore = []string{folder}, false
 	}
 	if answer.CanImport && session != nil {
 		card.session, session.hasThread, session.isIn = session, answer.Has != "", card.chats[answer.Has]
-	}
-	if len(card.threads) == 0 && len(card.folders) == 0 && card.session == nil {
-		return errors.New("T3 has no threads and no projects yet. Make the first thread in T3.")
 	}
 	var holderName string
 	if card.holder, holderName = b.t3Holder(target); card.holder != "" {
@@ -553,8 +557,17 @@ func (b *Broker) postT3Card(target RouteKey) error {
 	card.isTelling = card.canSwitch && b.Mappings().T3.TellOfOthers
 	card.canTrust = b.mayKeepFullAccess(target)
 	card.isTrusted = card.canTrust && b.Mappings().IsTrustedChat(target.ChatID)
-	return b.showT3Card(card, func(id string) (string, [][]c3types.Button) { return card.view(id, t3ViewStart, time.Now()) })
+	first := t3ViewStart
+	if query != "" {
+		if err := b.findForT3Card(card, query); err != nil {
+			return err
+		}
+		first = t3ViewThreads + t3ListFound + "0"
+	}
+	return b.showT3Card(card, func(id string) (string, [][]c3types.Button) { return card.view(id, first, time.Now()) })
 }
+
+const t3InWeb = "the web chat"
 
 // t3Chats names, by thread, the chats other than target that T3's threads have, for a card that stands in chat. Boards
 // don't count: a thread keeps those.
@@ -566,13 +579,13 @@ func (b *Broker) t3Chats(target, chat RouteKey) map[string]string {
 		}
 		if held.Key.Channel == "web" {
 			if chats[held.Stub.Thread] == "" { // a topic beside it says more
-				chats[held.Stub.Thread] = "the web chat"
+				chats[held.Stub.Thread] = t3InWeb
 			}
 			continue
 		}
 		chats[held.Stub.Thread] = "another chat"
 		if !chat.HasTopic || held.Key.ChatID == chat.ChatID { // a group doesn't hear of the owner's other chats
-			chats[held.Stub.Thread] = "“" + pingTopicLabel(b, held.Key) + "”"
+			chats[held.Stub.Thread] = "“" + shortened(pingTopicLabel(b, held.Key), t3NameLength) + "”"
 		}
 	}
 	return chats
@@ -586,6 +599,9 @@ func (b *Broker) showT3Card(card *t3Card, view func(id string) (string, [][]c3ty
 	}
 	text, buttons := view(id)
 	chat := card.chat
+	if b.isGuestChat(chat) {
+		return errors.New(t3HasGuests)
+	}
 	ch, err := b.Channel(chat.Channel)
 	if err != nil {
 		return err
@@ -644,7 +660,13 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 		card.mu.Lock()
 		defer card.mu.Unlock()
 	}
-	if card == nil || b.t3CardOf(id) != card || card.chat != chat || card.messageID != tap.MessageID { // used up meanwhile
+	// It may be used up meanwhile, or the chat have guests by now, and those have their cards elsewhere.
+	isValid := card != nil && b.t3CardOf(id) == card && card.chat == chat && card.messageID == tap.MessageID
+	if isValid {
+		where, _, ok := b.promptChat(card.target)
+		isValid = ok && where == chat
+	}
+	if !isValid {
 		b.answerPermCallback(chat, tap.CallbackID, t3AnswerGone, true)
 		return
 	}
@@ -660,6 +682,33 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 	case isKeepSwitch && b.mayKeepFullAccess(card.target): // it may have guests since the card was sent
 		problem = b.trustChat(card.target.ChatID, choice == t3KeepOn)
 		card.isTrusted, choice = choice == t3KeepOn, t3ViewStart
+	}
+	card.shown++
+	question := card.asked // any other choice forgets it, and a late yes then does nothing
+	card.asked, card.wasRecent = t3Question{}, card.wasRecent && choice == t3PickSure
+	if choice == t3ViewThis && card.thread != "" {
+		b.answerPermCallback(chat, tap.CallbackID, "", false)
+		go b.showT3Page(card, id, card.shown)
+		return
+	}
+	if list, from, isList := card.listAt(choice); isList && !card.isNews && card.needsT3(list, from) {
+		req := ipc.T3Request{Action: ipc.T3Older, Cursor: card.older}
+		if list == t3ListArchived {
+			req = ipc.T3Request{Action: ipc.T3Archived}
+		}
+		b.answerPermCallback(chat, tap.CallbackID, "", false)
+		go b.showT3List(card, id, card.shown, req, choice)
+		return
+	}
+	act, agreed := choice, ""
+	if choice == t3PickAnyway {
+		act, agreed = question.act, question.asked
+	}
+	if doing := t3Acts[act]; doing.action != "" && card.thread != "" {
+		b.useUpT3Card(id)
+		b.answerPermCallback(chat, tap.CallbackID, doing.now, false)
+		go b.actOnT3(card, act, agreed)
+		return
 	}
 	req, name, isPick := card.pick(choice)
 	hasMoved := false // the thread got a chat since the news, which the owner is to know first
@@ -682,9 +731,7 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 		b.answerPermCallback(chat, tap.CallbackID, t3AnswerStillOpen, true)
 		return
 	}
-	b.t3.cardsMu.Lock()
-	delete(b.t3.cards, id)
-	b.t3.cardsMu.Unlock()
+	b.useUpT3Card(id)
 	b.answerPermCallback(chat, tap.CallbackID, "Connecting…", false)
 	go func() {
 		defer recoverGoroutine("broker.connectT3")
@@ -692,13 +739,22 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 	}()
 }
 
-func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
-	say := func(text string) {
-		if card.about != "" {
-			text = card.about + "\n\n" + text
-		}
-		b.editT3Card(card, text, [][]c3types.Button{})
+func (b *Broker) useUpT3Card(id string) {
+	b.t3.cardsMu.Lock()
+	defer b.t3.cardsMu.Unlock()
+	delete(b.t3.cards, id)
+}
+
+// endT3Card leaves a last text on a card that was used up.
+func (b *Broker) endT3Card(card *t3Card, text string) {
+	if card.about != "" {
+		text = card.about + "\n\n" + text
 	}
+	b.editT3Card(card, text, [][]c3types.Button{})
+}
+
+func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
+	say := func(text string) { b.endT3Card(card, text) }
 	b.releaseDeadHolder(card.target) // else the takeover would end its record
 	holder, _ := b.t3Holder(card.target)
 	if holder != "" && holder != card.holder {
@@ -710,7 +766,7 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 		return
 	}
 	say("Connecting to " + name + "…")
-	if req.Action == ipc.T3Connect {
+	if req.Action != ipc.T3New && req.Action != ipc.T3Import {
 		req.Open = b.inTerminals()
 	}
 	req.Attach = b.t3Attach(card.target)
@@ -721,17 +777,17 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 	answer, err := b.askT3(t3ConnectLimit, req)
 	result := strings.TrimSpace("✅ Connected to " + name + ".\n" + answer.Text)
 	switch {
-	case errors.Is(err, errT3Slow) || errors.Is(err, errT3Left):
+	case errors.Is(err, errT3Slow) || errors.Is(err, errT3Left) || answer.IsUnsure:
 		result = "❔ " + name + ": " + err.Error() + ". C3 doesn't know whether it worked; look at the topic or send /t3 again."
 	case err != nil:
 		result = "❌ Not connected to " + name + ": " + err.Error()
 	}
-	if err != nil {
+	if err != nil && req.Action != ipc.T3Unarchive { // that has T3's own words, which are for the chat only
 		log.Printf("/t3: %s: %v", routeKeyStr(card.target), err)
 	}
 	lost := b.takeT3Taken(card.target)
 	if answer.IsRecent && err == nil {
-		b.askAgainT3(card)
+		b.askAgainT3(card, t3ViewRecent, func() { card.wasRecent = true })
 		return
 	}
 	if lost != nil && t3Identity(lost) != holder {
@@ -740,7 +796,14 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 	say(result)
 }
 
+const t3HasGuests = "This chat has guests by now. Send /t3 again; the card goes to the owner's private chat."
+
+// editT3Card changes what a card shows. T3's answer can come late, and guests don't read it.
 func (b *Broker) editT3Card(card *t3Card, text string, buttons [][]c3types.Button) {
+	if b.isGuestChat(card.chat) {
+		text, buttons = t3HasGuests, [][]c3types.Button{}
+	}
+	text = shortened(text, 4000) // T3's own words can be too long for one message
 	if _, err := b.editKeyboardMessage(card.chat, card.messageID, text, buttons, c3types.MarkupNone); err != nil {
 		log.Printf("/t3 card edit: %v", err)
 	}
@@ -817,17 +880,26 @@ func (b *Broker) folderOf(key RouteKey) (folder string) {
 	return folder
 }
 
-// t3Title is a thread's title on one line, cut to a number of characters.
+// t3Title is a thread's title on one line, cut to a number of characters as Telegram counts them.
 func t3Title(thread ipc.T3Thread, most int) string {
 	title := strings.Join(strings.Fields(thread.Title), " ")
 	switch title {
 	case "", "New thread", "New conversation": // T3's names for one without a name; here they read as an offer
 		title = "Unnamed thread"
 	}
-	if runes := []rune(title); len(runes) > most {
-		title = string(runes[:most-1]) + "…"
+	return shortened(title, most)
+}
+
+func shortened(text string, most int) string {
+	if utf16Len(text) <= most {
+		return text
 	}
-	return title
+	runes := []rune(text)
+	runes = runes[:min(len(runes), most)]
+	for utf16Len(string(runes)) >= most {
+		runes = runes[:len(runes)-1]
+	}
+	return string(runes) + "…"
 }
 
 // t3Age tells how long ago a thread was used.
@@ -848,7 +920,7 @@ func t3Age(age time.Duration) string {
 func t3ThreadName(thread ipc.T3Thread) string {
 	title := t3Title(thread, 40)
 	if thread.Folder != "" {
-		title += " · " + filepath.Base(thread.Folder)
+		title += " · " + shortened(filepath.Base(thread.Folder), t3NameLength)
 	}
 	return title
 }

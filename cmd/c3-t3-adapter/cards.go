@@ -32,7 +32,7 @@ const (
 	cardMark = "card:" // in Said, before the id of what has no card with buttons and was told in words
 
 	blockedText  = "Claude's own check blocked something that can't be allowed here. See T3."
-	archivedText = "This T3 thread is archived. `/t3` picks another."
+	archivedText = "This T3 thread is archived. `/t3` brings it back or picks another."
 	waitsText    = "The agent needs you at the computer: it waits for an answer in T3."
 	keyText      = "This call holds one of C3's own keys, so it isn't shown here. Look in T3, and answer there, or write here to decline it."
 	unsureText   = "\n\nT3 doesn't say whether it runs outside the sandbox."

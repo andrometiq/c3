@@ -32,7 +32,7 @@ var (
 	errAtWork    = errors.New("T3 is at work in this conversation, or C3 can't tell.")
 	errOldAtWork = errors.New("T3 is still at work in this conversation, maybe without what the terminal did. Stop it there, then send /t3 again.")
 	errAllUsed   = errors.New("this session's threads in T3 went on with other conversations")
-	errArchived  = errors.New("This session is in T3 already, but archived. Bring it back there, then send /t3 again.")
+	errArchived  = errors.New("This session is in T3 already, but archived. /t3 brings it back: Continue a thread, then Archived.")
 )
 
 // sessionAgent is an agent whose terminal sessions T3 can go on with.
@@ -316,14 +316,32 @@ func (r *runner) look(ctx context.Context, id string) (known knownThread, err er
 }
 
 func (k knownThread) goesOnWith(session ipc.T3Session) (isIts bool) {
-	active := k.Thread.ActiveProviderThreadID
-	if active == "" && len(k.ProviderThreads) == 1 { // before the first turn
-		active = k.ProviderThreads[0].ID
-	}
+	active := k.active()
 	for _, one := range k.ProviderThreads {
 		isIts = isIts || one.ID == active && one.Driver == sessionAgents[session.Agent].driver && one.NativeThreadRef.NativeID == session.ID
 	}
 	return isIts
+}
+
+// active is the id of the conversation that the next message goes to, if T3 tells.
+func (k knownThread) active() string {
+	if k.Thread.ActiveProviderThreadID == "" && len(k.ProviderThreads) == 1 { // before the first turn
+		return k.ProviderThreads[0].ID
+	}
+	return k.Thread.ActiveProviderThreadID
+}
+
+// resume is the command with which a terminal goes on with the thread's conversation, or nothing if C3 knows none.
+func (k knownThread) resume() string {
+	active := k.active()
+	for _, one := range k.ProviderThreads {
+		for _, agent := range sessionAgents {
+			if one.ID == active && one.Driver == agent.driver && one.NativeThreadRef.NativeID != "" {
+				return agent.resume + " " + one.NativeThreadRef.NativeID
+			}
+		}
+	}
+	return ""
 }
 
 // membersIn are the connected threads that go on with a session, by T3's last word on each. T3 is asked again only
@@ -594,47 +612,29 @@ func (r *runner) endAgents(ctx context.Context, id string, session ipc.T3Session
 		return false, nil
 	}
 	projection, _ := lenient[statusProjection](raw)
-	sessions, isKnown := lenient[[]struct{ ID, Status string }](projection.ProviderSessions)
-	if !isKnown || !isIdle(projection) {
+	now, isKnown := doingOf(projection)
+	if !now.isArchived && (!isKnown || now.words() != "") { // T3 has ended the agent of an archived one, but what waited there still looks as if it did
 		return true, errAtWork
 	}
-	if runs, _ := lenient[[]statusRun](projection.Runs); !isQuiet(runs) {
-		if !until(ctx, func() bool { return isQuiet(runs) }) {
+	if !isQuiet(now.runs) {
+		if !until(ctx, func() bool { return isQuiet(now.runs) }) {
 			return true, errAtWork
 		}
 		return r.endAgents(ctx, id, session, isQuiet) // something may have begun meanwhile
 	}
-	for _, session := range sessions {
-		if session.Status == "stopped" {
-			continue
-		}
-		if err := r.give(ctx, map[string]any{"type": "provider-session.detach", "commandId": "c3:cmd:" + rand.Text(), "threadId": id,
-			"providerSessionId": session.ID, "reason": "The conversation was opened in a terminal."}); err != nil {
-			return true, err
-		}
-	}
-	return true, nil
+	return true, r.endSessions(ctx, id, now.sessions, "The conversation was opened in a terminal.")
 }
 
-// isIdle says whether nothing in a thread is at work, waits for its turn or waits for an answer. What C3 can't read
-// counts as work. T3 ends the agent of a thread that it archives, but what waited there still looks as if it did.
-func isIdle(projection statusProjection) bool {
-	thread, isThreadKnown := lenient[struct{ ArchivedAt string }](projection.Thread)
-	runs, areRunsKnown := lenient[[]statusRun](projection.Runs)
-	requests, areRequestsKnown := lenient[[]struct {
-		Status             string
-		ResponseCapability struct{ Type string }
-	}](projection.RuntimeRequests)
-	if thread.ArchivedAt != "" {
-		return true
+// endSessions has T3 end the agents of a thread. T3 looks at nothing first, so the caller does, and lets no message in meanwhile.
+func (r *runner) endSessions(ctx context.Context, thread string, sessions []statusSession, reason string) error {
+	for _, session := range sessions {
+		if !session.isAlive() {
+			continue
+		}
+		if err := r.give(ctx, map[string]any{"type": "provider-session.detach", "commandId": "c3:cmd:" + rand.Text(), "threadId": thread,
+			"providerSessionId": session.ID, "reason": reason}); err != nil {
+			return err
+		}
 	}
-	isBusy := !isThreadKnown || !areRunsKnown || !areRequestsKnown
-	for _, run := range runs {
-		isBusy = isBusy || run.Status == "queued" || isAtWork(t3.Run{Status: run.Status})
-	}
-	for _, request := range requests {
-		isBusy = isBusy || request.Status == "pending" && request.ResponseCapability.Type != "not_resumable"
-	}
-	status := statusOf(projection, nil) // what runs beside the turns; before the first there can't be anything
-	return !isBusy && len(status.Work) == 0 && (status.IsWorkKnown || len(runs) == 0)
+	return nil
 }

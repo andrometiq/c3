@@ -29,10 +29,10 @@ type statusProjection struct {
 }
 
 type statusThread struct {
-	Title, RuntimeMode, WorktreePath, ActiveProviderThreadID string
-	ModelSelection                                           t3.Model
-	LinkedPullRequest                                        statusPullRequest
-	PullRequests                                             []statusPullRequest
+	Title, RuntimeMode, WorktreePath, ActiveProviderThreadID, ArchivedAt string
+	ModelSelection                                                       t3.Model
+	LinkedPullRequest                                                    statusPullRequest
+	PullRequests                                                         []statusPullRequest
 }
 
 type statusPullRequest struct {
@@ -41,7 +41,26 @@ type statusPullRequest struct {
 	Snapshot struct{ State string }
 }
 
-type statusRun struct{ ID, Status, RequestedAt, StartedAt, CompletedAt string }
+type statusRun struct {
+	ID, Status, RequestedAt, StartedAt, CompletedAt string
+	QueueHeld                                       bool
+}
+
+type statusSession struct {
+	ID, Driver, Status, Cwd string
+	Capabilities            json.RawMessage
+}
+
+func (s statusSession) isAlive() bool { return s.Status != "stopped" }
+
+// isShared says whether the agent's process serves other threads too, so that it outlives its end in this one. What C3
+// can't read counts as a yes.
+func (s statusSession) isShared() bool {
+	can, isKnown := lenient[struct {
+		Sessions struct{ SupportsMultipleProviderThreadsPerSession bool }
+	}](s.Capabilities)
+	return s.Driver == "codex" || can.Sessions.SupportsMultipleProviderThreadsPerSession || !isKnown && s.Capabilities != nil && string(s.Capabilities) != "null"
+}
 
 type statusSubagent struct {
 	ID, Origin, Driver, ChildThreadID, Title, Model, ExecutedModel, Status, StartedAt string
@@ -166,6 +185,12 @@ func lenient[T any](raw json.RawMessage) (value T, isWhole bool) {
 	return value, err == nil && string(raw) != "null"
 }
 
+// fits says whether T3 still gives what T names in the form that C3 knows.
+func fits[T any](raw json.RawMessage) bool {
+	_, isWhole := lenient[T](raw)
+	return isWhole
+}
+
 func at(text string) time.Time {
 	when, _ := time.Parse(time.RFC3339, text)
 	return when
@@ -199,6 +224,9 @@ func (r *runner) status(ctx context.Context, id string) (*ipc.AgentStatus, error
 		}
 	}
 	status.T3Version, _ = r.server.Offers()
+	if m, err := r.member(id); err == nil {
+		status.HasOldTools = m.hasOldTools()
+	}
 	return status, nil
 }
 
@@ -209,13 +237,13 @@ func statusOf(projection statusProjection, providers []statusProvider) *ipc.Agen
 		Kind, Status, CreatedAt string
 		ResponseCapability      struct{ Type string }
 	}](projection.RuntimeRequests)
-	sessions, _ := lenient[[]struct{ ID, Cwd string }](projection.ProviderSessions)
-	providerThreads, areTasksKnown := lenient[[]statusProviderThread](projection.ProviderThreads)
+	sessions, _ := lenient[[]statusSession](projection.ProviderSessions)
+	providerThreads, _ := lenient[[]statusProviderThread](projection.ProviderThreads)
 	turns, _ := lenient[[]struct {
 		ProviderThreadID string
 		TokenUsage       statusTokens
 	}](projection.ProviderTurns)
-	subagents, areSubagentsKnown := lenient[[]statusSubagent](projection.Subagents)
+	subagents, _ := lenient[[]statusSubagent](projection.Subagents)
 
 	chosen := thread.ModelSelection
 	var active statusProviderThread
@@ -252,6 +280,8 @@ func statusOf(projection statusProjection, providers []statusProvider) *ipc.Agen
 			status.Effort, _ = option.Value.(string)
 		}
 	}
+	alive := slices.DeleteFunc(slices.Clone(sessions), func(session statusSession) bool { return !session.isAlive() })
+	status.CanRestart = len(alive) > 0 && !slices.ContainsFunc(alive, statusSession.isShared)
 	for _, session := range sessions {
 		if status.Folder == "" && session.ID == active.ProviderSessionID {
 			status.Folder = session.Cwd
@@ -315,7 +345,18 @@ func statusOf(projection statusProjection, providers []statusProvider) *ipc.Agen
 			tasks = append(tasks, one.PendingBackgroundTasks...)
 		}
 	}
-	status.Work, status.IsWorkKnown = workOf(subagents, tasks), areTasksKnown && areSubagentsKnown && (active.ID != "" || len(providerThreads) == 0)
+	status.Work, status.IsWorkKnown = workOf(subagents, tasks), (active.ID != "" || len(providerThreads) == 0) &&
+		fits[[]struct {
+			Status string
+			Parked bool
+		}](projection.Subagents) &&
+		fits[[]struct {
+			ID, ProviderSessionID  string
+			PendingBackgroundTasks []struct{}
+		}](projection.ProviderThreads)
+	if thread.ArchivedAt != "" { // T3 has ended the agent, but what waited there still looks as if it did
+		status.State, status.Since, status.NeedsUser, status.CanRestart, status.Work = ipc.T3IsArchived, at(thread.ArchivedAt), false, false, nil
+	}
 	return status
 }
 
@@ -326,7 +367,7 @@ func workOf(subagents []statusSubagent, tasks []statusTask) (work []ipc.AgentWor
 		if !isWaiting && !slices.Contains([]string{"pending", "running", "waiting"}, one.Status) {
 			continue
 		}
-		entry := ipc.AgentWork{Title: cmp.Or(one.Title, "a subagent"), Agent: cmp.Or(agentNames[one.Driver], one.Driver), Model: cmp.Or(one.ExecutedModel, one.Model), Since: at(one.StartedAt), InT3: one.Origin == "app_owned"}
+		entry := ipc.AgentWork{ID: one.ID, Title: cmp.Or(one.Title, "a subagent"), Agent: cmp.Or(agentNames[one.Driver], one.Driver), Model: cmp.Or(one.ExecutedModel, one.Model), Since: at(one.StartedAt), InT3: one.Origin == "app_owned"}
 		ids := []string{one.ID, one.NativeTaskRef.NativeID, one.ChildThreadID}
 		tasks = slices.DeleteFunc(slices.Clone(tasks), func(task statusTask) bool {
 			isSame := slices.ContainsFunc([]string{task.TaskID, task.NativeItemID, task.ItemID, task.ChildThreadID}, func(id string) bool { return id != "" && slices.Contains(ids, id) })
@@ -339,7 +380,7 @@ func workOf(subagents []statusSubagent, tasks []statusTask) (work []ipc.AgentWor
 		if task.TaskID != "" && slices.ContainsFunc(tasks[:i], func(earlier statusTask) bool { return earlier.TaskID == task.TaskID }) {
 			continue
 		}
-		work = append(work, ipc.AgentWork{Title: cmp.Or(task.Description, ipc.ProgramOf(task.Command), "a background task"), IsCommand: task.Kind == "command" || task.Kind == "monitor", NeedsUser: task.NeedsUserAction})
+		work = append(work, ipc.AgentWork{ID: task.TaskID, Title: cmp.Or(task.Description, ipc.ProgramOf(task.Command), "a background task"), IsCommand: task.Kind == "command" || task.Kind == "monitor", NeedsUser: task.NeedsUserAction})
 	}
 	return work
 }

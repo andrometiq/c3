@@ -130,3 +130,14 @@ func TestAFileOfANewerVersionStaysAsItIs(t *testing.T) {
 		t.Errorf("the file has %s", data)
 	}
 }
+
+// A test version of C3 kept there that an agent is to restart later.
+func TestAFileWithARestartToComeLoads(t *testing.T) {
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "threads.json"), []byte(`{"Version":3,"Threads":{"thread:1":{"Folder":"/work","RestartDue":"telegram/-100/5"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if store, err := openStore(folder); err != nil || store.thread(threadID).Folder != "/work" {
+		t.Errorf("opened %+v, %v", store, err)
+	}
+}

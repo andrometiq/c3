@@ -26,7 +26,15 @@ const (
 	T3Import  = "import"  // have a thread go on with Session, and connect it
 	T3Release = "release" // have the threads that go on with Session end their agent and let go of their chats; ThreadID has just lost one to Session
 	T3Name    = "name"    // give ThreadID the name Title
-	T3Status  = "status"  // tell what ThreadID is doing, for /status
+	T3Status  = "status"  // tell what ThreadID is doing, for /status and the page about it
+	T3Restart = "restart" // end ThreadID's agent, so that the next message starts another
+	T3LetGo   = "let_go"  // have ThreadID let go of Chat, and end its agent if it has no other
+
+	T3Older     = "older"     // list the threads behind Cursor
+	T3Archived  = "archived"  // list the archived threads
+	T3Find      = "find"      // list the threads that have Query in their title or messages
+	T3Archive   = "archive"   // archive ThreadID, which keeps its chats
+	T3Unarchive = "unarchive" // bring ThreadID back, and with Attach connect it
 )
 
 // T3Request asks for one of the actions above. Several can be open at once.
@@ -44,6 +52,11 @@ type T3Request struct {
 	IsSure  bool     `json:"is_sure,omitempty"` // the operator says that nothing else has Session open
 	// Open are the sessions that terminals have open now: a thread that goes on with one of them isn't connected.
 	Open []T3Session `json:"open,omitempty"`
+	Chat string      `json:"chat,omitempty"` // of ThreadID, as RouteID names it
+	// Agreed is T3Answer.Asked of the question to which the operator said yes. It is good for exactly that.
+	Agreed string `json:"agreed,omitempty"`
+	Query  string `json:"query,omitempty"`
+	Cursor string `json:"cursor,omitempty"` // T3Answer.Older, as it came
 	// Attach is what the thread's own connection sends to claim the chat, unchanged. An operator chose it.
 	Attach *AttachReq `json:"attach,omitempty"`
 }
@@ -69,7 +82,12 @@ type T3Answer struct {
 
 	Status *AgentStatus `json:"status,omitempty"`
 
-	IsUnsure bool `json:"is_unsure,omitempty"` // T3 may have done it in spite of Err
+	IsUnsure   bool `json:"is_unsure,omitempty"`   // T3 may have done it in spite of Err
+	IsQuestion bool `json:"is_question,omitempty"` // nothing was done: Text asks first, for the act would cut something off
+
+	Asked string `json:"asked,omitempty"` // with IsQuestion: Text and all that it is about, for Agreed
+
+	Older string `json:"older,omitempty"` // with Threads: T3 has more, which T3Older lists from here
 
 	Has string `json:"has,omitempty"` // with Threads: a thread that goes on with Session already
 
@@ -84,6 +102,9 @@ type T3Answer struct {
 	IsRecent  bool `json:"is_recent,omitempty"`  // nothing was done: Session was used a moment ago, so ask once more
 }
 
+// T3IsArchived is the State of a thread that T3 has put away. Messages for it wait.
+const T3IsArchived = "archived"
+
 type T3Thread struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
@@ -92,6 +113,8 @@ type T3Thread struct {
 
 	State     string `json:"state,omitempty"` // "working", "idle", or what is the matter, for the operator
 	NeedsUser bool   `json:"needs_user,omitempty"`
+
+	Line string `json:"line,omitempty"` // of the message that T3Find matched, which only a private chat may show
 }
 
 // T3News says that a thread without a chat waits for the operator, failed or hit a limit. It comes again until the

@@ -130,9 +130,9 @@ func (c *t3Card) sessionView(now time.Time, add func(label, choice string)) stri
 	return text + "\n\nClose it in the terminal first."
 }
 
-// askAgainT3 gives a card that was used up back, with one more question, unless a newer one took its place. A late tap on
-// a button that it had before is no answer, so it gets a new id.
-func (b *Broker) askAgainT3(card *t3Card) {
+// askAgainT3 gives a card that was used up back, with one more question that ask puts into it, unless a newer one took
+// its place. A late tap on a button that it had before is no answer, so it gets a new id.
+func (b *Broker) askAgainT3(card *t3Card, view string, ask func()) {
 	id, err := newAutoRequestID()
 	if err != nil {
 		log.Printf("/t3: %v", err)
@@ -140,8 +140,9 @@ func (b *Broker) askAgainT3(card *t3Card) {
 	}
 	card.mu.Lock()
 	defer card.mu.Unlock()
-	card.wasRecent, card.expireAt = true, time.Now().Add(PairTTL)
-	text, buttons := card.view(id, t3ViewRecent, time.Now())
+	ask()
+	card.expireAt = time.Now().Add(PairTTL)
+	text, buttons := card.view(id, view, time.Now())
 	b.t3.cardsMu.Lock()
 	if b.t3.newest[card.target] > card.number { // also one that is used up by now
 		text, buttons = t3AnswerGone, [][]c3types.Button{}

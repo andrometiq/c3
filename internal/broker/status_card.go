@@ -225,6 +225,8 @@ func stateSign(state string, needsUser bool) string {
 		return "🟢 "
 	case state == "" || state == "idle":
 		return "⚪ "
+	case state == ipc.T3IsArchived:
+		return "🗄 "
 	}
 	return "⚠️ "
 }
@@ -251,6 +253,9 @@ func drawNotes(card statusCard) string {
 	}
 	if strings.HasPrefix(card.Delivery, "Live delivery unavailable") {
 		notes = append(notes, "- ⚠️ "+inText(card.Delivery))
+	}
+	if card.Agent != nil && card.Agent.HasOldTools {
+		notes = append(notes, "- 🧰 "+inText(oldToolsLine(card.Agent)))
 	}
 	for _, trouble := range card.Trouble {
 		notes = append(notes, "- ⚠️ "+inText(trouble))

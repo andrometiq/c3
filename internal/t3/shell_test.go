@@ -115,6 +115,21 @@ func TestWhatShellCannotReadCostsNothingElse(t *testing.T) {
 	}
 }
 
+func TestShellKnowsWhereTheOlderThreadsBegin(t *testing.T) {
+	for older, want := range map[string]string{
+		`{"before":"2026-01-01","asOfSequence":7,"counts":[]}`:                                       "2026-01-01 false",
+		`{"before":"2026-01-01","counts":[{"projectId":"a","count":0},{"projectId":"b","count":2}]}`: "2026-01-01 true",
+		`"none"`: " false",
+		`null`:   " false",
+	} {
+		var list shellList
+		err := list.take([]byte(strings.Replace(shellStart, `"archivedThreads"`, `"olderSettled":`+older+`,"archivedThreads"`, 1)))
+		if got := fmt.Sprint(list.shell.OlderBefore, " ", list.shell.HasOlder); got != want || err != nil || len(list.shell.Threads) != 2 {
+			t.Errorf("%s: %q, %v; want %q", older, got, err, want)
+		}
+	}
+}
+
 func TestShellSaysThatT3RefusesIt(t *testing.T) {
 	fake := newFakeT3(t)
 	fake.giveKey(30 * day)

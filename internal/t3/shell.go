@@ -14,6 +14,9 @@ import (
 type Shell struct {
 	Projects []Project
 	Threads  []ThreadShell
+
+	OlderBefore string // the threads left out are those that were settled before this; empty: T3 doesn't say
+	HasOlder    bool   // and there are some, as the list began
 }
 
 type Project struct {
@@ -39,6 +42,7 @@ type ThreadShell struct {
 	ID, ProjectID, Title, WorktreePath string
 	ModelSelection                     Model
 	LatestUserMessageAt, CreatedAt     string
+	SettledAt, ArchivedAt              string
 	Lineage                            struct {
 		ParentThreadID, RelationshipToParent string
 		SideChat, WorkflowStep               bool
@@ -73,7 +77,9 @@ func (c *Client) Shell() (Shell, error) {
 	if !l.isCurrent {
 		return Shell{}, cmp.Or(l.err, ErrDown)
 	}
-	return Shell{slices.Clone(l.shell.Projects), slices.Clone(l.shell.Threads)}, nil
+	shell := l.shell
+	shell.Projects, shell.Threads = slices.Clone(shell.Projects), slices.Clone(shell.Threads)
+	return shell, nil
 }
 
 // FollowShell keeps the list that Shell returns as T3 has it, until ctx ends.
@@ -118,6 +124,7 @@ func (l *shellList) take(raw json.RawMessage) error {
 		Snapshot                  struct {
 			SnapshotSequence  int64
 			Projects, Threads []json.RawMessage
+			OlderSettled      json.RawMessage
 		}
 		ResolvedRepositoryIdentityRoots json.RawMessage
 		Project, Thread                 json.RawMessage
@@ -135,6 +142,16 @@ func (l *shellList) take(raw json.RawMessage) error {
 			return errUnreadable
 		}
 		l.shell, l.sequence, l.isCurrent = Shell{}, entry.Snapshot.SnapshotSequence, true
+		var older struct {
+			Before string
+			Counts []struct{ Count int }
+		}
+		if json.Unmarshal(entry.Snapshot.OlderSettled, &older) == nil {
+			l.shell.OlderBefore = older.Before
+			for _, project := range older.Counts {
+				l.shell.HasOlder = l.shell.HasOlder || project.Count > 0
+			}
+		}
 		for _, project := range entry.Snapshot.Projects {
 			l.putProject(project)
 		}

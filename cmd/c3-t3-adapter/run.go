@@ -81,6 +81,7 @@ type member struct {
 	session       *adaptercore.Session
 	conn          *ipc.Conn
 	hasTools      atomic.Bool              // C3's tools are known to work in this thread
+	oldTools      process                  // gives its agent the tools of an older C3, if one does; under the store's lock
 	asked, caught atomic.Int64             // looks at the broker's queue, for messages that weren't pushed: due and done
 	isStuck       bool                     // some of them wait for a voice note's words
 	took          []ipc.FetchReceiptMember // what the broker was last told to take from its queue

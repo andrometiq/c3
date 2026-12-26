@@ -18,10 +18,7 @@ import (
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
-const (
-	listedThreads = 20
-	claimedWithin = 30 * time.Second
-)
+const claimedWithin = 30 * time.Second
 
 func dialBroker() (*ipc.Conn, error) {
 	path, err := c3dir.SocketPath()
@@ -81,7 +78,7 @@ func (r *runner) takeRequests() error {
 func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.T3Answer, err error) {
 	switch request.Action {
 	case ipc.T3Threads:
-		answer.Threads, answer.Folders, err = r.recentThreads(ctx)
+		answer.Threads, answer.Folders, answer.Older, err = r.recentThreads(ctx)
 		_, off := r.server.Offers()
 		answer.CanImport = off[t3.Sessions] == ""
 		if request.Session != nil {
@@ -113,13 +110,45 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 	case ipc.T3Name: // T3 keeps a name given so, and makes none of its own
 		err = r.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.metadata.update",
 			"commandId": "c3:cmd:name:" + request.ID, "threadId": request.ThreadID, "title": request.Title}, nil)
-		if answer.IsUnsure = errors.Is(err, t3.ErrLost); answer.IsUnsure {
-			err = errors.New("The connection to T3 ended before it answered")
-		}
 	case ipc.T3Status:
 		answer.Status, err = r.status(ctx, request.ThreadID)
+	case ipc.T3Restart:
+		err = r.restart(ctx, request, &answer)
+	case ipc.T3LetGo:
+		err = r.letGoOf(ctx, request, &answer)
+	case ipc.T3Older:
+		answer.Threads, answer.Older, err = r.older(ctx, request.Cursor)
+	case ipc.T3Archived:
+		answer.Threads, err = r.archived(ctx)
+	case ipc.T3Find:
+		answer.Threads, answer.Text, err = r.find(ctx, request.Query)
+	case ipc.T3Archive:
+		err = r.archive(ctx, request, &answer)
+	case ipc.T3Unarchive:
+		if err = r.refuseOpen(ctx, request); err == nil {
+			err = r.unarchive(ctx, request.ThreadID)
+		}
+		if answer.Text = backText; err == nil && request.Attach != nil {
+			if err = r.refresh(ctx, request.ThreadID); err == nil {
+				answer.Text, err = r.attach(ctx, request.ThreadID, request.Attach)
+			}
+			if err != nil {
+				err = fmt.Errorf("the thread is back in T3, but isn't connected: %v", err) // whatever it was, that much is sure
+			}
+		}
 	default:
 		err = errors.New("C3's adapter for T3 is older than its broker; run `c3-broker restart`")
+	}
+	if slices.Contains([]string{ipc.T3Name, ipc.T3Restart, ipc.T3LetGo, ipc.T3Archive, ipc.T3Unarchive}, request.Action) { // these change one thread
+		var refused *t3.CallError
+		switch {
+		case errors.Is(err, t3.ErrLost):
+			answer.IsUnsure, err = true, errors.New("The connection to T3 ended before it answered")
+		case errors.Is(err, context.DeadlineExceeded):
+			answer.IsUnsure, err = true, errors.New("T3 didn't answer in time")
+		case errors.As(err, &refused) && request.Action != ipc.T3Name: // the broker logs why a name failed, and T3's words are for the chat only
+			err = errors.New("T3 refused it: " + refused.Reason)
+		}
 	}
 	return answer, err
 }
@@ -147,11 +176,11 @@ func (r *runner) listed(ctx context.Context) (shell t3.Shell, waits map[string]w
 }
 
 // recentThreads returns the threads, first those that wait for the owner, and the folders of the open projects, each
-// the last used first.
-func (r *runner) recentThreads(ctx context.Context) (threads []ipc.T3Thread, folders []string, err error) {
+// the last used first, and where the older threads begin, if T3 has some that its list leaves out.
+func (r *runner) recentThreads(ctx context.Context) (threads []ipc.T3Thread, folders []string, older string, err error) {
 	shell, waits, err := r.listed(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	used := map[string]string{}
 	for _, thread := range shell.Threads {
@@ -173,7 +202,10 @@ func (r *runner) recentThreads(ctx context.Context) (threads []ipc.T3Thread, fol
 			folders = append(folders, project.WorkspaceRoot)
 		}
 	}
-	return threads, folders, nil
+	if shell.HasOlder {
+		older = shell.OlderBefore
+	}
+	return threads, folders, older, nil
 }
 
 func asListed(shell t3.Shell, thread t3.ThreadShell, asked string) ipc.T3Thread {

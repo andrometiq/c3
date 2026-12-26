@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -56,6 +57,7 @@ type testThread struct {
 	mu      sync.Mutex
 	got     []json.RawMessage // what the broker received
 	replies int               // recorded
+	tools   []string          // what the calls say of the tools that the agent has, and from which process
 }
 
 func newTestThread(t *testing.T, id string) *testThread {
@@ -147,6 +149,11 @@ func (t *testThread) HasToolCall(_ context.Context, id, tool string) bool {
 }
 func (t *testThread) Attached(context.Context, ipc.AttachedMsg) string { return "Now in Auto." }
 func (t *testThread) SetOutput(string) error                           { return nil }
+func (t *testThread) NoteTools(hash string, pid int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.tools = append(t.tools, fmt.Sprint(hash, " ", pid))
+}
 func (t *testThread) Replying(string) func() error {
 	return func() error {
 		t.mu.Lock()

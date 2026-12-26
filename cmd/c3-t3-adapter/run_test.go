@@ -58,10 +58,13 @@ type fakeT3 struct {
 
 	forced     string        // what it says to a force stop: a result, or why not
 	onForce    func() error  // and what happens before that
-	projection string        // of the thread, for /status
+	projection string        // of the thread; "away" if nobody answers for it
 	slowness   time.Duration // of the settings
 
 	onDispatch func(command map[string]any) // before it takes one
+
+	lists map[string]string // by method, what it answers: a result, or why not
+	then  map[string]string // and what from the second time on
 }
 
 // fakeTurn is a run of a T3 with a queue.
@@ -121,7 +124,9 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 			{"instanceId":"claude","models":[{"slug":"small","name":"Small"},{"slug":"large","name":"Large"},{"slug":"old","name":"Old","isLegacy":true}]}]}`), result)
 	}
 	if method == "orchestration.getThreadProjection" {
-		if f.projection != "" {
+		if f.projection == "away" {
+			return t3.ErrDown
+		} else if f.projection != "" {
 			return json.Unmarshal([]byte(f.projection), result)
 		}
 		return json.Unmarshal([]byte(`{"thread":{"id":"thread:1","projectId":"project:1"}}`), result)
@@ -140,6 +145,12 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 		}
 		if result == nil {
 			return nil
+		}
+		if list, isKnown := f.lists[method]; isKnown && !strings.HasPrefix(list, "{") {
+			return &t3.CallError{Reason: list}
+		} else if isKnown {
+			f.lists[method] = cmp.Or(f.then[method], list)
+			return json.Unmarshal([]byte(list), result)
 		}
 		return json.Unmarshal([]byte(`{"threadId":"thread:1"}`), result)
 	}
@@ -355,7 +366,9 @@ func (f *fakeT3) Folder(context.Context, t3.Thread) (string, error) { return "/w
 func (f *fakeT3) Shell() (t3.Shell, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return t3.Shell{Projects: slices.Clone(f.shell.Projects), Threads: slices.Clone(f.shell.Threads)}, nil
+	shell := f.shell
+	shell.Projects, shell.Threads = slices.Clone(shell.Projects), slices.Clone(shell.Threads)
+	return shell, nil
 }
 
 func (f *fakeT3) ProcessAmong(context.Context, []int) (int, error) {
@@ -1612,7 +1625,7 @@ func TestAnArchivedThreadKeepsTheQueue(t *testing.T) {
 		waitForThread(t, adapter, "archived", func(thread t3.Thread) bool { return thread.ArchivedAt != "" })
 		chat.push(message(int64(2*i+1), "first"))
 		chat.push(message(int64(2*i+2), "second"))
-		waitForChat(t, chat, slices.Repeat([]string{"This T3 thread is archived. `/t3` picks another."}, i+1)...)
+		waitForChat(t, chat, slices.Repeat([]string{archivedText}, i+1)...)
 		if len(server.texts()) != 2*i || chat.queued() != 2 {
 			t.Fatalf("the agent got %q, %d wait", server.texts(), chat.queued())
 		}
@@ -2145,7 +2158,7 @@ func TestT3sThreadsForAChat(t *testing.T) {
 		return ipc.T3Answer{}
 	}
 	list := ask(ipc.T3Request{Action: ipc.T3Threads})
-	if got, want := fmt.Sprint(list.Threads, list.Folders), "[{new New /copy 2026-02-01T00:00:00Z idle false} {old Old /work/one 2026-01-01T00:00:00Z idle false}] [/work/one /work/unused]"; got != want {
+	if got, want := fmt.Sprint(list.Threads, list.Folders), "[{new New /copy 2026-02-01T00:00:00Z idle false } {old Old /work/one 2026-01-01T00:00:00Z idle false }] [/work/one /work/unused]"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 
@@ -2233,7 +2246,7 @@ func TestTheListSaysWhatEachThreadDoes(t *testing.T) {
 			if err := json.Unmarshal([]byte(`{"threads":[`+test.threads+`]}`), &server.shell); err != nil {
 				t.Fatal(err)
 			}
-			threads, _, err := newRunner(t.Context(), server, nil).recentThreads(t.Context())
+			threads, _, _, err := newRunner(t.Context(), server, nil).recentThreads(t.Context())
 			var got []string
 			for _, thread := range threads {
 				got = append(got, thread.ID+" "+thread.State+map[bool]string{true: "!"}[thread.NeedsUser])

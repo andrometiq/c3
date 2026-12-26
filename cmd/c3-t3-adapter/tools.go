@@ -19,6 +19,7 @@ import (
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/mode"
+	"github.com/Andrometiq/c3/internal/peercred"
 )
 
 // host is what the tools need from run.
@@ -59,6 +60,8 @@ type agentThread interface {
 	Attached(ctx context.Context, attached ipc.AttachedMsg) string
 	// SetOutput has the answers for all chats but boards go to the one at route, or each to its own again if that is empty.
 	SetOutput(route string) error
+	// NoteTools hears with each call which tools the agent has (toolCall.Tools), and which process is made of them.
+	NoteTools(hash string, pid int)
 }
 
 // talk is what a run has to do with the thread's chats.
@@ -280,6 +283,16 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 	return tools
 }
 
+// toolsHash tells the tools of one version of C3 from another's. An agent keeps those that it began with. The channel's
+// own sheet isn't in it: whether an agent has that depends on what was connected then.
+var toolsHash = sync.OnceValue(func() string {
+	var all []any
+	for _, tool := range agentTools(nil) {
+		all = append(all, tool.Name, tool.InputSchema)
+	}
+	return digest(asJSON(all))
+})
+
 // call answers one call that came in on connection.
 func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, request toolCall) *mcp.CallToolResult {
 	args, err := adaptercore.DecodeArgs(request.Args)
@@ -299,6 +312,9 @@ func (t *tools) call(ctx context.Context, connection net.Conn, accepted int64, r
 	if err := t.prove(ctx, caller, thread, request.Tool, request.CallID, identify); err != nil {
 		log.Printf("tools: refused %s: %v", request.Tool, err)
 		return adaptercore.ErrorResult(fmt.Sprintf(unprovenText, err))
+	}
+	if pid, _, err := peercred.Peer(connection); err == nil {
+		thread.NoteTools(request.Tools, pid)
 	}
 	result := run(ctx, thread, request.Tool, args)
 	if errors.Is(result.GetError(), adaptercore.ErrNoAnswer) && !readTools[request.Tool] {

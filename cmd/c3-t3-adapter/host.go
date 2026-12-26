@@ -8,6 +8,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/hostid"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
 )
@@ -201,4 +202,28 @@ func (s served) Attached(ctx context.Context, _ ipc.AttachedMsg) string {
 		return "This thread has full access and keeps it here."
 	}
 	return said
+}
+
+// process is one process, which a later one with its number isn't.
+type process struct {
+	pid int
+	key string
+}
+
+func (s served) NoteTools(hash string, pid int) {
+	var old process
+	if hash != toolsHash() {
+		old.pid = pid
+		old.key, _ = hostid.ProcessKey(pid)
+	}
+	s.m.locked(func() { s.m.oldTools = old })
+}
+
+// hasOldTools says whether the agent that called last still lives and has the tools of an older C3. After a start of C3's
+// own nobody knows, until the next call.
+func (m *member) hasOldTools() bool {
+	var old process
+	m.locked(func() { old = m.oldTools })
+	key, isAlive := hostid.ProcessKey(old.pid)
+	return isAlive && key == old.key
 }

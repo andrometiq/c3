@@ -212,14 +212,14 @@ func TestTheT3CardTellsThreadsAndFoldersApart(t *testing.T) {
 	if want := "Connect this chat to T3 Code.\n\nNow it has “Unnamed thread · shop”. That thread stays in T3, but leaves this chat.\n\nTo rename it instead, send /t3 name and the new name."; card.Text != want {
 		t.Errorf("the card says %q", card.Text)
 	}
-	const start = "➕ Start a new thread =folders|💬 Continue a thread =threads|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep"
+	const start = "⚙️ This thread =this|➕ Start a new thread =folders|💬 Continue a thread =threads|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep"
 	if got := t3Labels(card.Buttons); got != start {
 		t.Errorf("buttons: %s", got)
 	}
 	for _, view := range []struct{ choice, text, buttons string }{
 		{"threads", fmt.Sprintf("Which thread should go on here?\n\n1. 🔔 Unnamed thread · waiting for your approval · shop · 5 min ago · connected here now\n2. ⚠️ General Conversation · limit until 14:30 · shop · 3 h ago · now in “topic-%d”\n"+
-			"3. General Conversation · site · 2 days ago\n\nA thread from another chat leaves that one.", other.TopicID),
-			"1. 🔔 Unnamed thread =0|2. ⚠️ General Conversation =1|3. General Conversation =2|‹ Back =start"},
+			"3. General Conversation · site · 2 days ago\n\nA thread from another chat leaves that one.\n\nTo look for one, send /t3 find and some words.", other.TopicID),
+			"1. 🔔 Unnamed thread =0|2. ⚠️ General Conversation =1|3. General Conversation =2|🗄 Archived =threadsa0|‹ Back =start"},
 		{"start", card.Text, start},
 		{"folders", "In which folder should the new thread start?\n\n1. shop\n2. site", "1. shop =in0|2. site =in1|‹ Back =start"},
 	} {
@@ -241,15 +241,16 @@ func TestTheT3CardTellsThreadsAndFoldersApart(t *testing.T) {
 	}
 
 	list = ipc.T3Answer{Threads: list.Threads}
-	if said := sendT3(t, b, ch); !strings.Contains(said.Text, "T3 has no open project") || t3Labels(said.Buttons) != "💬 Continue a thread =threads|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
+	if said := sendT3(t, b, ch); !strings.Contains(said.Text, "T3 has no open project") || t3Labels(said.Buttons) != "⚙️ This thread =this|💬 Continue a thread =threads|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
 		t.Errorf("without projects: %q with %s", said.Text, t3Labels(said.Buttons))
 	}
 	list = ipc.T3Answer{Folders: []string{"/work/shop"}}
-	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "➕ Start a new thread in shop =in0|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
+	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "⚙️ This thread =this|➕ Start a new thread in shop =in0|🗄 Archived threads =threadsa0|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
 		t.Errorf("without threads: %s", got)
 	}
 	list = ipc.T3Answer{}
-	if said := sendT3(t, b, ch); !strings.Contains(said.Text, "no projects yet") || said.Buttons != nil {
+	b.Routes.Release(t3TestTopic, 71)
+	if said := sendT3(t, b, ch); !strings.Contains(said.Text, "T3 has no open project") || !strings.HasPrefix(t3Labels(said.Buttons), "🗄 Archived threads =threadsa0|") {
 		t.Errorf("with nothing in T3: %+v", said)
 	}
 }
@@ -297,7 +298,7 @@ func TestAFolderThatIsGoneIsNoPlaceForAThread(t *testing.T) {
 	if err := os.Remove(b.folderOf(t3TestTopic)); err != nil {
 		t.Fatal(err)
 	}
-	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "➕ Start a new thread =folders|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
+	if got := t3Labels(sendT3(t, b, ch).Buttons); got != "➕ Start a new thread =folders|🗄 Archived threads =threadsa0|🔔 Tell me about other threads =tell|🔓 Keep full access in this whole group =keep" {
 		t.Errorf("buttons: %s", got)
 	}
 }

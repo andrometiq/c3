@@ -384,7 +384,7 @@ func TestASessionUsedAMomentAgoIsAskedAboutOnce(t *testing.T) {
 	var newer c3types.ReplyArgs
 	x.sendCardAndConnect(t, func(card *t3Card) (ipc.T3Request, string) {
 		newer = sendT3(t, x.Broker, x.ch) // while the adapter looks at the session
-		x.askAgainT3(card)
+		x.askAgainT3(card, t3ViewRecent, func() { card.wasRecent = true })
 		return ipc.T3Request{}, ""
 	})
 	if edits := x.ch.editCallsSnapshot(); !slices.ContainsFunc(edits, func(edit c3types.EditArgs) bool { return edit.Text == t3AnswerGone }) {
@@ -1174,7 +1174,7 @@ func TestAnOlderCardDoesNotComeBackAfterANewerOneWasUsed(t *testing.T) {
 		x.t3.cardsMu.Lock()
 		delete(x.t3.cards, id)
 		x.t3.cardsMu.Unlock()
-		x.askAgainT3(card)
+		x.askAgainT3(card, t3ViewRecent, func() { card.wasRecent = true })
 		return ipc.T3Request{}, ""
 	})
 	if edits := x.ch.editCallsSnapshot(); !slices.ContainsFunc(edits, func(edit c3types.EditArgs) bool { return edit.Text == t3AnswerGone }) {

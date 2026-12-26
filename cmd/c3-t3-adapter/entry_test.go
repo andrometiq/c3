@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -145,6 +147,21 @@ func TestTheSameWordsInTwoThreadsAtOnce(t *testing.T) {
 		if got, replies := thread.seen(); len(got) != 10 || replies != 10 {
 			t.Errorf("thread %s got %d messages and recorded %d, want 10", thread.id, len(got), replies)
 		}
+	}
+}
+
+// So run can tell an agent that began before an update.
+func TestAnAgentsCallSaysWhichToolsItHas(t *testing.T) {
+	newRuntimeFolder(t)
+	thread, proc := newTestThread(t, "one"), proctest.Tree(t, t3Tree(nil)...)
+	startRun(t, proc, thread)
+	client, pid := startAgent(t)
+	placeAgent(t, proc, pid, 201, "one")
+	reply(t, client, nil)
+	thread.mu.Lock()
+	defer thread.mu.Unlock()
+	if want := fmt.Sprint(toolsHash(), " ", pid); !slices.Equal(thread.tools, []string{want}) {
+		t.Errorf("it says %q, want %q", thread.tools, want)
 	}
 }
 

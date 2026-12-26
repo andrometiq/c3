@@ -36,6 +36,7 @@ type toolCall struct {
 	Tool   string          `json:"tool,omitempty"`
 	Args   json.RawMessage `json:"args,omitempty"`
 	CallID string          `json:"call_id,omitempty"` // the agent's own id of the call, which run checks with T3
+	Tools  string          `json:"tools,omitempty"`   // the toolsHash of the tools that the agent has
 }
 
 // toolAnswer is run's line.
@@ -190,7 +191,7 @@ func runEntry(ctx context.Context, transport mcp.Transport) error {
 			if callID == "" {
 				callID, _ = request.Params.Meta["claudecode/toolUseId"].(string)
 			}
-			answer, isSent, err := exchange(ctx, toolCall{tool.Name, request.Params.Arguments, callID})
+			answer, isSent, err := exchange(ctx, toolCall{tool.Name, request.Params.Arguments, callID, toolsHash()})
 			switch {
 			case !isSent:
 				log.Printf("mcp: %s not sent: %v", tool.Name, err)
