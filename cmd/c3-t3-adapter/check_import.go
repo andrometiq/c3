@@ -213,7 +213,11 @@ func (l *lab) checkTakesOver(topic int64, agent, home string, command *exec.Cmd,
 // tap waits for a button that the last card of a topic has, and taps it.
 func (l *lab) tap(topic int64, button string) error {
 	time.Sleep(time.Second) // the card may be changing
-	return l.bot.Taps(topic, button)
+	var err error
+	if l.waitFor("the button "+button, func() bool { err = l.bot.Taps(topic, button); return err == nil }) != nil {
+		return err // C3 changes cards slowly in a group that gets many messages
+	}
+	return nil
 }
 
 // inTerminal is a session in a terminal as the broker sees it: a connection that says who it is. The process has ended,

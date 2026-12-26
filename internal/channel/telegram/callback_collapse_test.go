@@ -137,3 +137,33 @@ func TestGuestTapIsRefusedBeforeToastAndCollapse(t *testing.T) {
 		}
 	}
 }
+
+// The broker has no room for a Yes, and then takes the person's No. A Yes that came
+// again by itself after that would be their last word.
+func TestARefusedTapIsSaidAndDoesNotComeAgain(t *testing.T) {
+	h := &fakeHost{decision: channel.GateInboundAllow, emitDrops: true}
+	rc := &recordingBotClient{}
+	c := makeChannelWithBot(h, rc)
+	c.offTrk = newOffsetTracker(9)
+	c.offTrk.Register(10)
+	c.offTrk.Register(11)
+
+	c.dispatchUpdate(&gotgbot.Update{UpdateId: 10, CallbackQuery: genericTapWithKeyboard("cb-yes", "choice:a")}, nil)
+	answers := rc.callsFor("answerCallbackQuery")
+	if len(answers) != 1 || answers[0].params["text"] != callbackNotTakenText || answers[0].params["show_alert"] != true {
+		t.Fatalf("answers: %+v", answers)
+	}
+	if n := len(rc.callsFor("editMessageReplyMarkup")); n != 0 {
+		t.Fatal("the buttons are gone")
+	}
+	if got := c.offTrk.Committed(); got != 10 {
+		t.Fatalf("Telegram sends it again: the offset is %d", got)
+	}
+
+	h.emitDrops = false
+	c.dispatchUpdate(&gotgbot.Update{UpdateId: 11, CallbackQuery: genericTapWithKeyboard("cb-no", "choice:b")}, nil)
+	edits := rc.callsFor("editMessageReplyMarkup")
+	if got := c.offTrk.Committed(); got != 11 || len(edits) != 1 || collapsedButtons(t, edits[0])[0].Text != "✓ B · Live" {
+		t.Fatalf("offset %d, edits %+v", got, edits)
+	}
+}

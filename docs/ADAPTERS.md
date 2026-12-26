@@ -555,7 +555,7 @@ A tap settles nothing. The verdict or answer is pushed to you as usual and the c
 The broker keeps no prompt on disk, and you are not told when it closes cards because your session left the chat. So after every connect and every new attach:
 
 - Settle the prompts that ended meanwhile.
-- Post again what your host still lists as pending, **under the same id**: the old card is closed first. If you must use a new id, settle the old one yourself. After a crash of C3 the old card is unknown: its buttons stay, and a tap says that the prompt is no longer active.
+- Post again what your host still lists as pending, **under the same id**: the old card is closed first. If you must use a new id, settle the old one yourself. After a crash of C3 the old card is unknown: its buttons stay. A tap on Allow or Deny then says that the prompt is no longer active, and a tap on a question's option goes to the session in the chat as an ordinary button tap.
 
 About ids and texts:
 
@@ -674,8 +674,9 @@ at this HEAD are 1,000 messages / 90 days per route; trash retention is bounded
 separately. Channel callbacks, reactions and poll results become standalone durable
 text messages when the claimed holder cannot render a direct channel push. Their
 source message is reply context, not the queue deduplication identity. Capable
-holders still receive direct events, except taps with `turns:1`. Without a claim a poll result waits as such a
-message, and the other events are dropped. Failed direct
+holders still receive direct events, except taps with `turns:1`. Without a claim a tap on the agent's button and a
+poll result wait as such messages, and reactions are dropped. Every stored tap says that
+it is only for the session that sent the message with the button. Failed direct
 writes and alive-but-disconnected holders also convert events to durable text.
 Negotiated direct events require both channel eligibility and the optional
 `live.channel.event_push_renders: true` fact; probing remains eligible for

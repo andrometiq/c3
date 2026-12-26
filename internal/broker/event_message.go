@@ -53,7 +53,7 @@ func eventMessage(ev *c3types.Inbound) *c3types.Inbound {
 		if cb.Label != "" {
 			label = fmt.Sprintf(" %q", cb.Label)
 		}
-		text = fmt.Sprintf("[button tap] %s pressed%s (data=%q) on message %d", eventActor(cb.Actor), label, cb.Data, messageID)
+		text = fmt.Sprintf("[button tap] %s pressed%s (data=%q) on message %d%s", eventActor(cb.Actor), label, cb.Data, messageID, tapScopeText)
 	case c3types.InboundReaction:
 		reaction := ev.Event.Reaction
 		if reaction == nil {
@@ -80,6 +80,10 @@ func eventMessage(ev *c3types.Inbound) *c3types.Inbound {
 	return &c3types.Inbound{Channel: ev.Channel, ChatID: ev.ChatID, TopicID: ev.TopicID, Sender: sender, Timestamp: ev.Timestamp, ConvKind: ev.ConvKind, TestInjected: ev.TestInjected, Text: text, ReplyTo: &c3types.ReplyContext{MessageID: messageID}}
 }
 
+// tapScopeText is on every stored tap: any session can take the row, and who held
+// the chat at the tap says nothing of who sent the buttons.
+const tapScopeText = ". It is for the session that sent that message: if that wasn't you, it allows you nothing."
+
 func eventActor(actor c3types.Sender) string {
 	if label := senderLabel(actor); label != "" {
 		return strings.NewReplacer("\n", "\\n", "\r", "\\r").Replace(label)
@@ -99,13 +103,29 @@ func (w *RouteWorker) storeTap(ev *c3types.Inbound) bool {
 	if converted == nil {
 		return false
 	}
-	qrk := queueRouteKey(w.key)
-	if err := w.broker.Queue.AppendTap(qrk, converted); err != nil {
+	if err := w.storeEvent(ev, converted); err != nil {
 		log.Printf("tap not stored chan=%s topic=%s: %v", w.key.Channel, TopicKeyStr(w.key), err)
 		return false
 	}
-	w.evictIfOverCap(qrk)
 	return true
+}
+
+// storeEvent stores converted, the message that ev became. A tap is marked as one,
+// whoever is there: the session that takes it may be one that says when a turn is on.
+func (w *RouteWorker) storeEvent(ev, converted *c3types.Inbound) error {
+	if w.broker.Queue == nil {
+		return errors.New("durable queue unavailable")
+	}
+	if ev.Kind != c3types.InboundCallback {
+		_, err := w.store(inboundOccurrence{Inbound: converted})
+		return err
+	}
+	qrk := queueRouteKey(w.key)
+	if err := w.broker.Queue.AppendTap(qrk, converted); err != nil {
+		return err
+	}
+	w.evictIfOverCap(qrk)
+	return nil
 }
 
 // isAgentTap leaves out taps on C3's own cards.
@@ -123,19 +143,21 @@ func (w *RouteWorker) convertEvent(ctx context.Context, ev *c3types.Inbound) (is
 	}
 	isConverted = true
 	log.Printf("event converted chan=%s topic=%s kind=%s reason=direct_push_unavailable", w.key.Channel, TopicKeyStr(w.key), ev.Kind)
-	defer w.offer(ctx)
 	defer recoverGoroutine("worker.convertEvent")
-	err := errors.New("durable queue unavailable")
-	if w.broker.Queue != nil {
-		_, err = w.store(inboundOccurrence{Inbound: converted})
+	if err := w.storeEvent(ev, converted); err != nil {
+		w.noteEventStorageFailure(ev, err)
+		return isConverted // without an offer: its notice says that nothing is lost
 	}
-	if err != nil {
-		w.noteEventStorageFailure(err)
-	}
+	w.offer(ctx)
 	return isConverted
 }
 
-func (w *RouteWorker) noteEventStorageFailure(err error) {
+func (w *RouteWorker) noteEventStorageFailure(ev *c3types.Inbound, err error) {
 	log.Printf("event persist FAIL chan=%s topic=%s: %v — delivery is unconfirmed; durable fallback failed; automatic redelivery is not guaranteed", w.key.Channel, TopicKeyStr(w.key), err)
-	w.noteStorageFailure("⚠️ Channel event delivery is unconfirmed; durable fallback failed (storage error). It may not be redelivered automatically. Check the broker host's disk and resend the choice or update as a message.")
+	const text = "⚠️ Channel event delivery is unconfirmed; durable fallback failed (storage error). It may not be redelivered automatically. Check the broker host's disk and resend the choice or update as a message."
+	if ev.Kind == c3types.InboundCallback {
+		w.warn(text) // each time: the chat was told that the tap was received
+		return
+	}
+	w.noteStorageFailure(text)
 }

@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -174,7 +175,7 @@ func TestEventMessageText(t *testing.T) {
 		payload c3types.InboundEvent
 		want    string
 	}{
-		{"callback", c3types.InboundCallback, c3types.InboundEvent{Callback: &c3types.CallbackEvent{MessageID: 3, Actor: actor, Label: "Continue\nnow", Data: "yes\nplease"}}, `[button tap] @operator pressed "Continue\nnow" (data="yes\nplease") on message 3`},
+		{"callback", c3types.InboundCallback, c3types.InboundEvent{Callback: &c3types.CallbackEvent{MessageID: 3, Actor: actor, Label: "Continue\nnow", Data: "yes\nplease"}}, `[button tap] @operator pressed "Continue\nnow" (data="yes\nplease") on message 3` + tapScopeText},
 		{"reaction", c3types.InboundReaction, c3types.InboundEvent{Reaction: &c3types.ReactionEvent{MessageID: 3, Actor: actor, Added: []string{"👍", "[custom]"}, Removed: []string{"👎"}}}, `[reaction] @operator added ["👍" "[custom]"] removed ["👎"] on message 3`},
 		{"poll", c3types.InboundPollResult, c3types.InboundEvent{PollResult: &c3types.PollResult{PollID: "poll", Question: "Proceed?", TotalVoters: 4, IsClosed: true, Options: []c3types.PollOptionTally{{Text: "Yes", VoterCount: 3}, {Text: "No", VoterCount: 1}}}}, `[poll result] poll="poll" question="Proceed? (guests could vote here)" on message 3: options=["Yes"=3, "No"=1] total voters=4 closed=true`},
 	} {
@@ -203,13 +204,56 @@ func TestEventMessageText(t *testing.T) {
 func TestFlushEventUnclaimedDropped(t *testing.T) {
 	b, w, holder, _ := shadowFixture(t)
 	b.Routes.Release(w.key, holder.ConnID)
-	w.flushEvent(context.Background(), callbackInbound(w.key))
+	event := callbackInbound(w.key)
+	event.Kind = c3types.InboundReaction
+	event.Event = &c3types.InboundEvent{Reaction: &c3types.ReactionEvent{MessageID: 7, Added: []string{"👍"}}}
+	w.flushEvent(context.Background(), event)
 	if n, _ := b.Queue.Pending(queueRouteKey(w.key)); n != 0 {
 		t.Fatal("unclaimed event queued")
 	}
 	ch, _ := b.Channel("telegram")
 	if got := len(ch.(*fakeChannel).sendRepliesSnapshot()); got != 0 {
 		t.Fatal("unclaimed event bounced")
+	}
+}
+
+// The button is gone once it was tapped, so a lost tap could not be given again.
+func TestATapWaitsForASession(t *testing.T) {
+	b, w, holder, _ := shadowFixture(t)
+	b.Routes.Release(w.key, holder.ConnID)
+	w.flushEvent(context.Background(), callbackInbound(w.key))
+	rows, err := b.Queue.PeekTracked(queueRouteKey(w.key), -1)
+	if err != nil || len(rows) != 1 || !strings.HasPrefix(rows[0].Inbound.Text, "[button tap]") || !strings.HasSuffix(rows[0].Inbound.Text, tapScopeText) {
+		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+	ch, _ := b.Channel("telegram")
+	waitForReply(t, ch.(*fakeChannel), "📨 ") // the chat hears that it waits
+	settleNotice(t, b, w.key)
+	if replies := ch.(*fakeChannel).sendRepliesSnapshot(); len(replies) != 1 {
+		t.Fatalf("notices: %+v", replies)
+	}
+}
+
+// "Nothing lost" about an older row would be read as being about the lost tap.
+func TestATapThatCannotBeStoredIsNotCalledSafe(t *testing.T) {
+	b, w, holder, _ := shadowFixture(t)
+	holder.SetCannotRender(true) // a release would have its own look at the older row
+	older := inboundOn(w.key.ChatID, topicPointer(w.key), 1, "earlier")
+	older.Channel = w.key.Channel
+	if err := b.Queue.Append(queueRouteKey(w.key), older); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(filepath.Dir(b.Queue.RetentionDir()), queueRouteKey(w.key).File()+".jsonl")
+	if err := os.Chmod(file, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(file, 0o600) })
+	w.flushEvent(context.Background(), callbackInbound(w.key))
+	settleNotice(t, b, w.key)
+	ch, _ := b.Channel("telegram")
+	replies := ch.(*fakeChannel).sendRepliesSnapshot()
+	if len(replies) != 1 || !strings.Contains(replies[0].Text, "durable fallback failed") {
+		t.Fatalf("notices: %+v", replies)
 	}
 }
 
@@ -224,6 +268,11 @@ func TestAPollResultWaitsForASession(t *testing.T) {
 	rows, err := b.Queue.PeekTracked(queueRouteKey(w.key), -1)
 	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Inbound.Text, `question="Lunch?`) {
 		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+	settleNotice(t, b, w.key)
+	ch, _ := b.Channel("telegram")
+	if replies := ch.(*fakeChannel).sendRepliesSnapshot(); len(replies) != 1 || !strings.HasPrefix(replies[0].Text, "📨 ") {
+		t.Fatalf("notices: %+v", replies)
 	}
 }
 
@@ -253,7 +302,7 @@ func TestFlushEventPluginBeforeConversion(t *testing.T) {
 			if err != nil || len(rows) != want {
 				t.Fatalf("rows=%+v err=%v", rows, err)
 			}
-			if !drop && rows[0].Inbound.Text != `[button tap] @operator pressed "Transformed" (data="choose") on message 3` {
+			if !drop && rows[0].Inbound.Text != `[button tap] @operator pressed "Transformed" (data="choose") on message 3`+tapScopeText {
 				t.Fatalf("conversion ignored plugin: %+v", rows[0])
 			}
 			select {
@@ -309,8 +358,8 @@ func TestFlushEventNilQueueFailureNotice(t *testing.T) {
 	}
 	ch, _ := b.Channel("telegram")
 	replies := ch.(*fakeChannel).sendRepliesSnapshot()
-	if len(replies) != 1 || !strings.Contains(replies[0].Text, "delivery is unconfirmed; durable fallback failed") {
-		t.Fatalf("cooldown-gated event failure notice=%+v", replies)
+	if len(replies) != 2 || !strings.Contains(replies[1].Text, "delivery is unconfirmed; durable fallback failed") {
+		t.Fatalf("each lost tap needs its notice: %+v", replies)
 	}
 	if strings.Count(logs.text(), "event persist FAIL") != 2 || !strings.Contains(logs.text(), "automatic redelivery is not guaranteed") {
 		t.Fatalf("missing truthful storage failure logs: %s", logs.text())

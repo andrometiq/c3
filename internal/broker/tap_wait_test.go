@@ -134,14 +134,15 @@ func TestASessionThatOnlyFetchesGetsItsTap(t *testing.T) {
 }
 
 // The next session on the topic must not take an old tap for its own.
-func TestATapAfterTheSessionQuitIsDropped(t *testing.T) {
+func TestATapAfterTheSessionQuitSaysSo(t *testing.T) {
 	b, w, s, frames, ctx := turnFixture(t)
 	s.MarkDisconnected()
 	s.PID = 1 << 30
 	w.flushEvent(ctx, tapInbound(w.key, "yes"))
 	noDeliver(t, frames)
-	if n, _ := b.Queue.Pending(queueRouteKey(w.key)); n != 0 {
-		t.Fatalf("%d rows are stored", n)
+	rows, err := b.Queue.PeekTracked(queueRouteKey(w.key), -1)
+	if err != nil || len(rows) != 1 || !strings.HasSuffix(rows[0].Inbound.Text, tapScopeText) {
+		t.Fatalf("stored are %+v (%v)", rows, err)
 	}
 }
 
@@ -328,14 +329,17 @@ func TestAGuestsTapStaysAGuests(t *testing.T) {
 
 func TestATapThatC3HadNoTimeForIsStored(t *testing.T) {
 	for _, tc := range []struct {
-		name, data string
-		hasTurns   bool
-		want       int
-	}{{"tap", "yes", true, 1}, {"C3's own card", "ask:abc12345:0", true, 0}, {"adapter without turns:1", "yes", false, 0}} {
+		name, data        string
+		hasTurns, hasLeft bool
+		want              int
+	}{{"tap", "yes", true, false, 1}, {"C3's own card", "ask:abc12345:0", true, false, 0}, {"adapter without turns:1", "yes", false, false, 1}, {"no session", "yes", false, true, 1}} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, w, s, frames, _ := negotiatedFixture(t)
 			if tc.hasTurns {
 				tellTurns(b, s)
+			}
+			if tc.hasLeft {
+				b.Routes.Release(w.key, s.ConnID)
 			}
 			w.queue = make(chan Job, 1)
 			w.queue <- Job{Kind: JobInbound, Inbound: tapInbound(w.key, tc.data)}
@@ -372,14 +376,81 @@ func TestATapBehindAMessageGivenBackComesOnce(t *testing.T) {
 	}
 }
 
-// Without turns:1 a tap is a row like any other, as it was before.
-func TestTapForAnOlderAdapterIsAnOrdinaryRow(t *testing.T) {
-	b, w, _, _, ctx := negotiatedFixture(t)
-	w.flushEvent(ctx, tapInbound(w.key, "yes"))
-	rows, err := b.Queue.PeekTracked(queueRouteKey(w.key), -1)
-	if err != nil || len(rows) != 1 || rows[0].Origin != "" {
-		t.Fatalf("rows=%+v (%v)", rows, err)
+// The last chance of a tap at shutdown: without a store, the chat hears of it.
+func TestATapThatShutdownCannotStoreIsSaid(t *testing.T) {
+	b, w, _, _, _ := negotiatedFixture(t)
+	b.Queue = nil
+	w.queue = make(chan Job, 1)
+	w.queue <- Job{Kind: JobInbound, Inbound: tapInbound(w.key, "yes")}
+	if isLeft, _ := w.shutdown(); isLeft {
+		t.Fatal("nothing is left for the next worker")
 	}
+	ch, _ := b.Channel("telegram")
+	if replies := ch.(*fakeChannel).sendRepliesSnapshot(); len(replies) != 1 || !strings.Contains(replies[0].Text, "durable fallback failed") {
+		t.Fatalf("notices: %+v", replies)
+	}
+}
+
+// The one that held the chat at the tap is gone; the next one never sent those buttons.
+func TestATapThatAnotherSessionTakesSaysWhoseItIs(t *testing.T) {
+	b, w, first, _, ctx := turnFixture(t)
+	reportTurn(b, first, true)
+	w.flushEvent(ctx, tapInbound(w.key, "yes"))
+	first.PID = 1 << 30
+	first.MarkDisconnected()
+	b.Routes.Release(w.key, first.ConnID)
+	second, frames := negotiatedHolder(t, b, w.key, 2)
+	tellTurns(b, second)
+	w.scheduleAttempt(ctx, false)
+	wantDeliver(t, frames, tapScopeText, true)
+}
+
+// It was tapped with no session there, and the one that comes back is in a turn.
+func TestATapFromBeforeTheSessionWaitsForItsTurnToo(t *testing.T) {
+	b, w, first, _, ctx := turnFixture(t)
+	b.Routes.Release(w.key, first.ConnID)
+	w.flushEvent(ctx, tapInbound(w.key, "yes"))
+	second, frames := negotiatedHolder(t, b, w.key, 2)
+	tellTurns(b, second)
+	reportTurn(b, second, true)
+	w.scheduleAttempt(ctx, false)
+	noDeliver(t, frames)
+	reportTurn(b, second, false)
+	w.scheduleAttempt(ctx, false)
+	wantDeliver(t, frames, `data="yes"`, true)
+}
+
+// The session that asked may be back with a new process, or C3 forgot the question in a crash.
+func TestATapOnAQuestionThatIsGoneReachesTheSession(t *testing.T) {
+	for _, cannotRender := range []bool{false, true} {
+		b, w, holder, frames := shadowFixture(t)
+		holder.SetCannotRender(cannotRender)
+		w.flushEvent(context.Background(), tapInbound(w.key, "ask:expired1:0"))
+		if !cannotRender {
+			if f := waitInboundPush(t, frames); f.Inbound.Kind != c3types.InboundCallback {
+				t.Errorf("delivered: %+v", f)
+			}
+			continue
+		}
+		rows, err := b.Queue.PeekTracked(queueRouteKey(w.key), -1)
+		if err != nil || len(rows) != 1 || !strings.HasSuffix(rows[0].Inbound.Text, tapScopeText) {
+			t.Errorf("stored are %+v (%v)", rows, err)
+		}
+	}
+	b, w, _, frames, ctx := turnFixture(t)
+	w.flushEvent(ctx, tapInbound(w.key, "ask:expired1:0"))
+	wantDeliver(t, frames, tapScopeText, true)
+	if n, _ := b.Queue.Pending(queueRouteKey(w.key)); n != 1 {
+		t.Errorf("%d rows are stored", n)
+	}
+}
+
+// Without turns:1 a tap waits for nothing.
+func TestTapForAnOlderAdapterGoesAtOnce(t *testing.T) {
+	b, w, _, frames, ctx := negotiatedFixture(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddAllowedUser(7) })
+	w.flushEvent(ctx, tapInbound(w.key, "yes"))
+	wantDeliver(t, frames, `data="yes"`, false)
 }
 
 // Answers to C3's own cards settle at once, in a turn too: something waits for them there.

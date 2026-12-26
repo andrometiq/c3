@@ -14,6 +14,13 @@ their order. What people type or say still goes in at once, to steer the turn,
 so it can overtake a waiting tap. Allow/Deny cards, answers to `ask` and what
 comes from boards and the web chat don't wait.
 
+With no session in the chat, the tap waits for one. Every stored tap says that it
+is only for the session that sent the message: another one may take it. At a
+normal stop, C3 stores the taps that it has taken. In a crash, or if a worker
+doesn't end in time, a tap that was answered "Received" can still be lost. If C3
+stops while Telegram has an older message to send again, a tap can come twice. A
+tap that C3 can't take is answered "Not taken. Tap again.", and the buttons stay.
+
 The adapter reads from Claude Code's own record whether a turn is on, and tells
 the broker (`turns:1`). There is no limit while a tool runs. Without one, a turn
 counts as over when nothing was written for 15 minutes. If the record is missing

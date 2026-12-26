@@ -703,7 +703,14 @@ func (w *RouteWorker) shutdown() (isLeft bool, receipts []Job) {
 	isSentAgain := false // after a stop, Telegram also sends what came behind a message that was given back
 	for _, item := range dropped {
 		if item.IsEvent() {
-			isLeft = !isSentAgain && w.storeTap(item.Inbound) || isLeft
+			if isSentAgain {
+				continue
+			}
+			if err := w.storeEvent(item.Inbound, eventMessage(item.Inbound)); err != nil {
+				w.noteEventStorageFailure(item.Inbound, err)
+			} else {
+				isLeft = true
+			}
 		} else if resender := w.resender(); resender == "" {
 			w.accept(item, resender)
 		} else {

@@ -470,6 +470,10 @@ func (w *RouteWorker) noteStorageFailure(text string) {
 	if w.broker == nil || w.broker.Fallbacks == nil || !w.broker.Fallbacks.ShouldSend(w.key) {
 		return
 	}
+	w.warn(text)
+}
+
+func (w *RouteWorker) warn(text string) {
 	_, _ = w.broker.sendNotice(c3types.ReplyArgs{
 		Channel: w.key.Channel, ChatID: w.key.ChatID, TopicID: topicPointer(w.key),
 		Text: text, Notice: c3types.NoticeWarning,

@@ -620,6 +620,10 @@ const (
 // buttons. The buttons stay for the owner.
 const callbackOwnerOnlyText = "Only the owner can answer this."
 
+// callbackNotTakenText answers a tap that the broker had no room for, or that came
+// while it stops. The buttons stay.
+const callbackNotTakenText = "Not taken. Tap again."
+
 // callbackAckToastText is the confirmation toast for a NON-permission callback
 // tap (an ask-tool selection or a hand-rolled reply(buttons=…) button). The
 // bare empty-opts ack only cleared the loading spinner and showed nothing, so
@@ -708,17 +712,23 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 		c.emitPermTap(updateID, in, cq.Id)
 		return
 	}
-	// The gate comes before the toast and the collapse: to the chat those say
-	// the choice was taken, and a guest's tap takes nothing.
+	// The gate and the broker come before the toast and the collapse: to the chat
+	// those say the choice was taken, and a guest's tap takes nothing.
 	if c.host.GateInbound(in) != channel.GateInboundAllow {
 		c.host.Logf("telegram: GATE drop update=%d kind=callback chat=%d msg=%d sender=%d",
 			updateID, in.ChatID, in.MessageID, in.Sender.UserID)
 		c.answerTap(updateID, cq.Id, callbackOwnerOnlyText, true)
 		return
 	}
+	// A refused tap doesn't wait at Telegram as a message does: it could come in
+	// after the person's next one, a Yes after their No.
+	if !c.emitGated(updateID, in, "callback") {
+		c.answerTap(updateID, cq.Id, callbackNotTakenText, true)
+		return
+	}
 	// A confirmation toast, not a bare empty ack, which cleared the spinner but
 	// showed nothing: this toast is the tap's only immediate feedback. A failed
-	// ack is logged but not fatal — the surfacing still proceeds.
+	// ack is logged but not fatal.
 	c.answerTap(updateID, cq.Id, callbackAckToastText, false)
 	// Generic agent-facing callback (a hand-rolled reply(buttons=…) tap). Collapse
 	// the keyboard to a single inert "✓ <label>" so it can't be pressed again and
@@ -727,7 +737,6 @@ func (c *Channel) dispatchCallback(updateID int64, cq *gotgbot.CallbackQuery) {
 	if !IsBrokerCallback(cq.Data) {
 		c.collapseCallbackKeyboard(updateID, msg, cq.Data)
 	}
-	c.emitGated(updateID, in, "callback")
 }
 
 func callbackLabel(msg *gotgbot.Message, data string) string {
@@ -969,15 +978,14 @@ func (c *Channel) emitEvent(updateID int64, in *c3types.Inbound, kind string) {
 	c.emitGated(updateID, in, kind)
 }
 
-// emitGated emits an event that passed the gate.
-func (c *Channel) emitGated(updateID int64, in *c3types.Inbound, kind string) {
+// emitGated emits an event that passed the gate, and says whether the broker took it.
+func (c *Channel) emitGated(updateID int64, in *c3types.Inbound, kind string) bool {
 	c.host.Logf("telegram: inbound update=%d kind=%s chat=%d msg=%d", updateID, kind, in.ChatID, in.MessageID)
-	// The bool return is intentionally ignored for events: the event update_id's
-	// offset marking is owned by dispatchUpdate (it calls markUpdateDone after the
-	// event-dispatch case unconditionally), so a queue-full Emit drop of an event
-	// does not strand its update — the offset advances regardless. Events are
-	// not staged in msgToUpdate, so there is no seam to clean up here.
-	_ = c.host.Emit(in)
+	// Telegram doesn't send a refused event again: dispatchUpdate calls
+	// markUpdateDone after the event-dispatch case unconditionally, so the offset
+	// advances regardless. Events are not staged in msgToUpdate, so there is no
+	// seam to clean up here.
+	return c.host.Emit(in)
 }
 
 func pollResult(poll *gotgbot.Poll) *c3types.PollResult {

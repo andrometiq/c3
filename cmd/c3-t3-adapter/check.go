@@ -580,6 +580,9 @@ func (l *lab) view(topic int64) view {
 	for _, item := range v.items {
 		copied.put(&item)
 	}
+	for _, agent := range v.agents {
+		copied.put(&agent)
+	}
 	return copied
 }
 

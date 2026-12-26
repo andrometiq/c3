@@ -140,7 +140,7 @@ func TestForwardOrFallback_RenderIncapableHolder_EventQueued(t *testing.T) {
 		t.Fatalf("queued callback: rows=%+v err=%v", rows, err)
 	}
 	in := rows[0].Inbound
-	if in.IsEvent() || in.Event != nil || in.MessageID != 0 || in.Text != `[button tap] @operator pressed (data="choose") on message 3` || in.ReplyTo == nil || in.ReplyTo.MessageID != 3 {
+	if in.IsEvent() || in.Event != nil || in.MessageID != 0 || in.Text != `[button tap] @operator pressed (data="choose") on message 3`+tapScopeText || in.ReplyTo == nil || in.ReplyTo.MessageID != 3 {
 		t.Fatalf("converted inbound: %+v", in)
 	}
 	select {

@@ -274,9 +274,10 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		}
 		return
 	}
-	// Without a session a tap or a reaction means nothing any more. The result of
-	// a poll does, and it comes only once, so it waits like a message.
-	if in.Kind == c3types.InboundPollResult && w.convertEvent(ctx, in) {
+	// Without a session a reaction means nothing any more. A tap on the agent's
+	// button and the result of a poll do, and each comes only once, so they wait
+	// like messages. The next session may be another one: see tapScopeText.
+	if (in.Kind == c3types.InboundPollResult || isAgentTap(in)) && w.convertEvent(ctx, in) {
 		return
 	}
 	if in.IsEvent() {

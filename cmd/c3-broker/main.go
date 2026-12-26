@@ -724,8 +724,9 @@ func runDaemon() (err error) {
 	// A forced exit is safe: the durable inbound queue stays, and the Telegram
 	// offset watermark only advances past a durably-stored update, so an abrupt
 	// exit re-delivers at most the in-flight tail on the next start (dedup bounds
-	// it). Only a message of the web chat or a board that is accepted and not yet
-	// stored is lost; Shutdown logs how many. A
+	// it). Only what is accepted and not yet stored is lost: a message of the web
+	// chat or a board (Shutdown logs how many), a tap on a button, and the result
+	// of a poll. A
 	// bounded forced exit is therefore better than a wedged drain, which
 	// keeps the singleton flock and strands auto-update (the freshly installed
 	// binary cannot start while the old process holds the lock).
