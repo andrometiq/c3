@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"mime"
 	"os"
 	"path/filepath"
@@ -37,6 +36,8 @@ func keysOf(in *c3types.Inbound) []string {
 	switch {
 	case in.IsEvent(): // it names the message it is about, as others do
 		sources = []c3types.MergedSource{{MessageID: in.MessageID, Text: in.Timestamp.String() + adaptercore.RenderEventContent(in)}}
+	case len(sources) == 0 && in.MessageID == 0: // see isNoted; the same one can come again
+		sources = []c3types.MergedSource{{Text: in.Timestamp.String() + in.Text}}
 	case len(sources) == 0:
 		sources = []c3types.MergedSource{{MessageID: in.MessageID, Text: in.Text}}
 	}
@@ -58,6 +59,11 @@ func keysOf(in *c3types.Inbound) []string {
 	return keys
 }
 
+// isNoted says whether an inbound is about a tap, a reaction or a vote. One that had to wait is a message of C3's.
+func isNoted(in c3types.Inbound) bool {
+	return in.IsEvent() || in.MessageID == 0 && len(in.Attachments) == 0
+}
+
 func digest(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:12])
@@ -77,7 +83,7 @@ func commandOf(in *c3types.Inbound) (word, rest string) {
 
 // batches splits messages into what goes to T3 together: a command alone, others with their neighbours of the same chat.
 // What guests wrote or a page sent stays apart from the operators' own: one message for T3 counts as theirs as soon as
-// they have a part in it.
+// they have a part in it. A tap or a reaction stays apart too, as the message beside it can be an answer to T3's question.
 func batches(messages []c3types.Inbound) [][]c3types.Inbound {
 	var single []c3types.Inbound
 	for _, in := range messages {
@@ -94,7 +100,7 @@ func batches(messages []c3types.Inbound) [][]c3types.Inbound {
 		word, _ := commandOf(&in)
 		more := size(asJSON(originOf(&in)))
 		sum, data = sum+weight(&in), data+more
-		if word != "" || isAfterCommand || markOf(in) != markOf(single[i-1]) || routeOf(&in) != routeOf(&single[i-1]) || sum > blocksLimit || data > originsLimit {
+		if word != "" || isAfterCommand || markOf(in) != markOf(single[i-1]) || isNoted(in) != isNoted(single[i-1]) || routeOf(&in) != routeOf(&single[i-1]) || sum > blocksLimit || data > originsLimit {
 			all, sum, data = append(all, nil), weight(&in), more
 		}
 		all[len(all)-1] = append(all[len(all)-1], in)
@@ -1201,7 +1207,8 @@ func cutName(name string) string {
 	return string(runes[:255-len(extension)]) + string(extension)
 }
 
-// catchUp hands over what waits in the broker's queue, up to a voice note that has no words yet.
+// catchUp hands over what waits in the broker's queue. A voice note without words yet holds up what follows it, until the
+// next push.
 func (m *member) catchUp(ctx context.Context) error {
 	asked := m.asked.Load() // a connect that comes in between asks for another look
 	isMore, err := m.takeWaiting(ctx)
@@ -1218,21 +1225,30 @@ func (m *member) takeWaiting(ctx context.Context) (isMore bool, err error) {
 	})
 	var all, ready []c3types.Inbound
 	var others, members []ipc.FetchReceiptMember // of all, and of those that are ready
-	unheard := map[lane]bool{}
+	isPushed := func(from lane) (is bool) {
+		m.locked(func() {
+			is = slices.ContainsFunc(m.pushed, func(push *ipc.InboundMsg) bool { return m.laneOf(&push.Inbound) == from })
+		})
+		return is
+	}
+	stuck := map[lane]bool{}
 	for _, chat := range chats {
 		waiting, known, err := m.fetch(ctx, chat, 1000) // what stops or lifts the first ones can stand far behind
 		if err != nil {
 			return false, err
 		}
 		all, others = append(all, waiting...), append(others, known...)
-		for i, in := range waiting[:min(len(waiting), 50)] {
-			from := lane{chat, markOf(in)}
-			if unheard[from] = unheard[from] || isUnheard(in); !unheard[from] {
+		for i, in := range waiting[:min(len(waiting), 50, max(1, 150/len(chats)))] { // Handed keeps 200, and a retry needs them all
+			switch from := (lane{chat, markOf(in)}); {
+			case stuck[from]:
+			case isUnheard(in): // a push doesn't wait for the words, so what is older than it can't either
+				stuck[from] = !isPushed(from)
+			default:
 				ready, members = append(ready, in), append(members, known[i])
 			}
 		}
 	}
-	m.isStuck = slices.Contains(slices.Collect(maps.Values(unheard)), true)
+	m.stuck = stuck
 	if len(ready) == 0 {
 		return false, nil
 	}

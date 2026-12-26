@@ -21,6 +21,7 @@ type routeNotices struct {
 	routes map[RouteKey]*routeNotice
 }
 type routeNotice struct {
+	sleep         sleepRecord // that the last line was about, if it was
 	heldRows      string
 	heldVersion   uint64
 	held, pending bool
@@ -64,6 +65,24 @@ func (b *Broker) evaluateNotices(key RouteKey, held bool) {
 	if start {
 		go b.sendRenderNotice(key)
 	}
+}
+
+// noticeSleep tells a chat that its thread sleeps, if what waits there had only another line.
+func (b *Broker) noticeSleep(key RouteKey) {
+	holder, _ := b.Routes.Holder(key)
+	sleep := b.sleepOf(holder)
+	b.notices.mu.Lock()
+	r := b.notices.routes[key]
+	isSaid := r != nil && r.sleep == sleep
+	if r != nil && !isSaid {
+		r.heldRows = ""
+	}
+	b.notices.mu.Unlock()
+	if isSaid {
+		return
+	}
+	b.HeldNotices.clearEpisode(key)
+	b.evaluateNotices(key, true)
 }
 
 func (b *Broker) noticeRoute(key RouteKey) ipc.RenderRoute {
@@ -131,7 +150,7 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		version := b.notices.routes[key].heldVersion
 		b.notices.mu.Unlock()
 		rows, err := b.noticeSnapshot(key)
-		_, isHeld := b.Routes.Holder(key)
+		holder, isHeld := b.Routes.Holder(key)
 		isForGuests := !isHeld && b.isGuestChat(key)
 		isSilent := b.isRemovedGuestChat(key, rows) ||
 			isForGuests && !slices.ContainsFunc(rows, func(row queue.TrackedInbound) bool {
@@ -178,6 +197,10 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		b.notices.mu.Unlock()
 		args := c3types.ReplyArgs{Channel: key.Channel, ChatID: key.ChatID,
 			TopicID: topicPointer(key), ReplyTo: heldReplySource(key, rows), Text: heldReplyText(key.Channel, len(rows)), Notice: c3types.NoticeHeld}
+		sleep := b.sleepOf(holder)
+		if sleep.isAsleep() {
+			args.Text, args.Buttons = b.sleepLine(key, sleep)
+		}
 		if isForGuests {
 			args.Text = guestHeldText
 			err = b.sendInGuestChat(args)
@@ -186,6 +209,7 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 		}
 		b.notices.mu.Lock()
 		if err == nil {
+			r.sleep = sleep
 			if r.heldVersion == version {
 				r.held = false
 			}

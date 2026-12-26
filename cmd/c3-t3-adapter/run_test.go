@@ -465,6 +465,9 @@ type fakeBroker struct {
 	isFull         bool // it can write nothing, so no take works
 	takes          int
 	isOld          bool // it doesn't say which messages it gives
+	isAsleep       bool // it gives what it pushed and what is older, no more
+	woken          time.Time
+	heard          []string // in order: since when the thread is idle, and each look at the queue
 	accepts        []string
 	more           []ipc.RouteRef // the other chats that the thread has; what is sent there begins with the route
 	deaf           string         // the route of one that can't be reached
@@ -555,7 +558,7 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			go func() { settled(); b.set(func() { b.handle(conn, raw) }) }()
 			break
 		}
-		answer := ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, InTerminals: b.inTerminals}
+		answer := ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult, InTerminals: b.inTerminals, AwakeSince: b.woken}
 		b.isKept = b.isKept || b.attach.Op != ""
 		if b.onClaim != nil {
 			b.onClaim()
@@ -598,7 +601,9 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		_ = conn.WriteJSON(answer)
 	case ipc.OpFetchQueue:
 		var ask ipc.FetchQueueReq
-		_ = json.Unmarshal(raw, &ask)
+		if _ = json.Unmarshal(raw, &ask); ask.Identities {
+			b.heard = append(b.heard, "look")
+		}
 		if b.fetches++; b.onFetch != nil {
 			b.onFetch()
 			b.onFetch = nil
@@ -607,6 +612,12 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			return ask.Channel != "" && ask.Channel != ipc.RouteID(in.Channel, in.ChatID, in.TopicID)
 		})
 		found = found[:min(ask.Limit, len(found))]
+		if b.isAsleep {
+			pushed := slices.Concat(slices.Collect(maps.Values(b.covered))...)
+			for len(found) > 0 && !slices.Contains(pushed, found[len(found)-1].MessageID) {
+				found = found[:len(found)-1]
+			}
+		}
 		if ask.Ack {
 			b.queue = b.queue[len(found):]
 		}
@@ -617,6 +628,10 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 			}
 		}
 		_ = conn.WriteJSON(answer)
+	case ipc.OpSessionIdle:
+		var idle struct{ Since string }
+		_ = json.Unmarshal(raw, &idle)
+		b.heard = append(b.heard, idle.Since)
 	case ipc.OpFetchTake:
 		if b.takes++; b.isFull {
 			break
@@ -792,7 +807,7 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 }
 
 func identityOf(in c3types.Inbound) ipc.FetchReceiptMember {
-	return ipc.FetchReceiptMember{RecordID: fmt.Sprint(in.MessageID), Revision: in.Text}
+	return ipc.FetchReceiptMember{RecordID: fmt.Sprint(in.MessageID, in.Timestamp.UnixNano()), Revision: in.Text}
 }
 
 func routeID(route ipc.RouteRef) string {
@@ -818,6 +833,28 @@ func (b *fakeBroker) push(messages ...c3types.Inbound) {
 		}
 		_ = b.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: merged, Covered: len(messages), DeliveryToken: token})
 	})
+}
+
+// hears gives a voice note its words, where it is in the queue. Asleep, that is all; else it is pushed too, and says so if a
+// later message was faster.
+func (b *fakeBroker) hears(id int64, words string) {
+	b.set(func() {
+		i := slices.IndexFunc(b.queue, func(in c3types.Inbound) bool { return in.MessageID == id })
+		b.queue[i].Text = words
+		if b.isAsleep {
+			return
+		}
+		pushed, token := b.queue[i], fmt.Sprint("token:", len(b.covered))
+		pushed.Text = c3types.LateVoiceMark + "it was spoken before others]\n" + words
+		b.covered[token] = []int64{id}
+		_ = b.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: pushed, Covered: 1, DeliveryToken: token})
+	})
+}
+
+func voiceNote(id int64) c3types.Inbound {
+	in := message(id, "[voice note f1: transcription in progress — do not act]")
+	in.Attachments = []c3types.Attachment{{Kind: "voice", FileID: "f1"}}
+	return in
 }
 
 func (b *fakeBroker) set(edit func()) {
@@ -1038,9 +1075,7 @@ func TestARestartBetweenT3AndTheQueueDeliversOnce(t *testing.T) {
 
 func TestMessagesThatWaitedComeTogetherAndInOrder(t *testing.T) {
 	server, chat := newFakeT3(), newFakeBroker(t)
-	voice := message(4, "[voice note f1: transcription in progress — do not act]")
-	voice.Attachments = []c3types.Attachment{{Kind: "voice", FileID: "f1"}}
-	chat.queue = []c3types.Inbound{message(1, "one"), message(2, "two"), message(3, "/context"), voice, message(5, "five")}
+	chat.queue = []c3types.Inbound{message(1, "one"), message(2, "two"), message(3, "/context"), voiceNote(4), message(5, "five")}
 	startAdapter(t, server, t.TempDir())
 	texts := waitForTexts(t, server, 2)
 	if !strings.Contains(texts[0], "one\n") || !strings.Contains(texts[0], "two\n") || texts[1] != "/context" {
@@ -1048,14 +1083,15 @@ func TestMessagesThatWaitedComeTogetherAndInOrder(t *testing.T) {
 	}
 	eventually(t, "only the voice note and what follows wait", func() bool { return chat.queued() == 2 })
 	settle()
-	chat.set(func() { chat.queue = chat.queue[1:] })
-	voice.Text = "four"
-	chat.push(voice)
-	texts = waitForTexts(t, server, 4)
-	if !strings.Contains(texts[2], "four") || !strings.Contains(texts[3], "five") {
+	chat.hears(4, "four")
+	texts = waitForTexts(t, server, 3)
+	if !regexp.MustCompile(`(?s)four\n.*five`).MatchString(texts[2]) {
 		t.Errorf("the agent got %q", texts)
 	}
 	waitForEmptyQueue(t, chat)
+	if settle(); len(server.texts()) != 3 {
+		t.Errorf("the agent got %q", server.texts())
+	}
 }
 
 func TestSlashCommands(t *testing.T) {

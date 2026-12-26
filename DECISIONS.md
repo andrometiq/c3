@@ -115,6 +115,42 @@ A program that leaves its process group survives a stop; C3 sees it on Linux by 
 mark in its environment, unless it clears that. None of this is a wall against a
 hostile program of the same user, as in D051.
 
+## D055: A thread sleeps by command or after an hour, and the broker keeps what comes
+
+**Date:** 2026-12-26
+
+**Decision:** `/sleep` holds back everything that comes for a T3 thread, in all
+of its chats, until `/wake`, the button, or a new pick on `/t3`. The broker does
+it, at the one place where a push goes out and at the look into the queue. The
+rows stay in the queue file as for a thread that isn't there. What was pushed
+before the sleep still goes in, with what is older. The sleep is kept by thread
+in `sleep.json`; if that can't be read, all are awake. The broker tells the
+adapter of a waking before any push, and the adapter then looks at the queue
+first. Taps on approvals and questions pass, and `/stop` too.
+
+A thread also falls asleep an hour after its last work, or after its last waking.
+Its adapter reports when that work ended, and the broker looks at the clock only
+when something would have to wait: as a message comes, or as the thread looks at
+its queue and finds one. So there is no timer, no sleep that nobody was told of,
+and whoever writes gets the line with the button. What went to the thread counts
+as work for an hour, as T3 shows its turn only later. Without a report it stays
+awake. A thread with a guest chat has no clock, as guests can't wake it, and
+neither has one without a Telegram chat, as the web chat and boards have no
+commands. If messages waited at a waking, the hour begins as the first of them goes
+in, so one that is woken while T3 is closed gets it whole.
+
+**Why:** an agent's provider keeps its context in a cache for a while. Once that
+is cold, the first message pays for reading all of it again, and so does each
+one that comes alone after another pause. Messages that collect pay once. The
+broker keeps them because it already stores each one, in order, for sessions
+that are away. The adapter would need a second store for that, and could lose a
+message between the two. After an hour the cache is usually cold.
+
+Not promised: that nothing is lost in a very long sleep, as the queue's limits
+hold (1,000 messages or 90 days). C3 doesn't end the agent or its background
+work, and a turn that T3 or the agent begins by itself runs. An approval that is
+open at waking is declined by what goes in, as by any message.
+
 ## D054: A terminal session goes on in T3 as one thread, and in one place at a time
 
 **Date:** 2026-12-26

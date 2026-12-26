@@ -271,6 +271,23 @@ type AskSettledMsg struct {
 	Reason  string `json:"reason,omitempty"` // why it closed
 }
 
+// SessionIdleMsg is the adapter's report on when a thread's last work ended.
+// Send it whenever that changes, and before the first look at the queue: a
+// broker that hasn't heard keeps the thread awake.
+type SessionIdleMsg struct {
+	Op Op `json:"op"` // = OpSessionIdle
+	// Since is zero while something is at work or waits for the user, and when
+	// the end isn't known.
+	Since time.Time `json:"since,omitzero"`
+}
+
+// SessionAwakeMsg is the broker's word that the operator woke a thread. Look at
+// the queue before you hand over any push that comes after it.
+type SessionAwakeMsg struct {
+	Op    Op        `json:"op"` // = OpSessionAwake
+	Since time.Time `json:"since"`
+}
+
 // AskRegisteredMsg is the broker → adapter SYNCHRONOUS ack to AskRegisterReq.
 // OK=true means the question + inline keyboard was sent (MessageID is the sent
 // message's id); OK=false means a fast failure (ask before attach, oversized
@@ -484,6 +501,9 @@ type RecoverSessionResp struct {
 	// or auto-attach is off). Additive + omitempty.
 	Notice string `json:"notice,omitempty"`
 	Err    string `json:"err,omitempty"`
+	// AwakeSince is when the operator last woke a T3 thread, which may not have got its SessionAwakeMsg. What was
+	// written before answers no question.
+	AwakeSince time.Time `json:"awake_since,omitzero"`
 	// InTerminals, for a T3 thread, are the sessions that terminals have open now. Only T3 knows if it is the thread's own.
 	InTerminals []T3Session `json:"in_terminals,omitempty"`
 }

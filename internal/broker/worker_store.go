@@ -133,6 +133,11 @@ func (w *RouteWorker) accept(item inboundOccurrence, resender string) {
 		return
 	}
 	defer recoverGoroutine("worker.accept")
+	if w.broker.stopsAsleep(w.key, item.Inbound) {
+		w.noteStored(item)
+		w.markPersisted(item.Inbound)
+		return
+	}
 	started := time.Now() // the store is part of the window
 	m, err := w.store(item)
 	if err != nil {
@@ -328,6 +333,10 @@ func (w *RouteWorker) flushEvent(ctx context.Context, ev *c3types.Inbound) {
 		}
 		if strings.HasPrefix(cb.Data, watchCardPrefix) {
 			w.broker.resolveWatchTap(w.key, cb)
+			return
+		}
+		if strings.HasPrefix(cb.Data, c3types.CallbackPrefixSleep) {
+			w.broker.resolveSleepTap(w.key, *ev)
 			return
 		}
 		if strings.HasPrefix(cb.Data, ownerAskPrefix) {

@@ -326,6 +326,8 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.handleWebCA(conn)
 		case ipc.OpFetchQueue:
 			b.handleFetchQueue(conn, stub, raw)
+		case ipc.OpSessionIdle:
+			b.noteIdle(stub, raw)
 		case ipc.OpFetchTake:
 			b.handleFetchTake(stub, raw)
 		case ipc.OpObserve:
@@ -692,6 +694,7 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 	// The full set in every case, also when nothing was recovered: the adapter
 	// takes it for what the session holds.
 	respond := func(isSettled bool) {
+		resp.AwakeSince = b.sleepOf(stub).Woken // the thread may not have heard of it
 		resp.Routes, resp.Output = b.routeSetRefs(stub)
 		resp.ChannelCaps = b.channelCaps(resp.Routes)
 		if isSettled && stub.Thread != "" && len(resp.Routes) > 0 { // a terminal may have been faster, and then nothing asked the thread to let go

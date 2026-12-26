@@ -65,6 +65,17 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		holder, claimed = nil, false
 		waitReason = "C3 is about to restart"
 	}
+	if claimed && holder.Thread != "" && holder.IsAlive() {
+		holder.sleepGate.Lock()
+		defer holder.sleepGate.Unlock()
+		if w.broker.isAsleepByNow(holder, true) {
+			if in.IsEvent() && w.convertEvent(ctx, in) { // without a holder it would be dropped
+				return
+			}
+			holder, claimed = nil, false
+			waitReason = "the thread sleeps"
+		}
+	}
 	if holder.negotiated() && !in.IsEvent() {
 		w.scheduleAttempt(ctx, true)
 		if len(coveredIDs) > 0 {
@@ -248,6 +259,7 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 			return
 		}
 		w.broker.attempts.write(deliveryToken, w.key, nil, time.Now())
+		w.broker.notePush(holder)
 		// Record the exact lines this push covered so the delivered-ack removes
 		// THOSE lines, not the queue head (see RouteWorker.coveredByPush). Only
 		// meaningful for a non-event push that actually covered stored lines and
@@ -440,7 +452,9 @@ func (w *RouteWorker) handleConsume(_ context.Context, job *ConsumeJob) {
 		w.broker.attempts.fail(job.Token, job.Owner, "unauthorized", time.Now())
 		log.Printf("inbound_delivered update=%d count=%d route=%s: consume SKIPPED: %s (Count lines remain as backlog)",
 			job.MessageID, job.Count, w.broker.routeLabel(w.key), reason)
+		return
 	}
+	w.broker.notePush(job.Owner) // the push itself can be old
 }
 
 // recordCoveredByPush remembers which durable lines a live push covered, keyed

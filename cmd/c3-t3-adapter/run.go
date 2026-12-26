@@ -83,7 +83,8 @@ type member struct {
 	hasTools      atomic.Bool              // C3's tools are known to work in this thread
 	oldTools      process                  // gives its agent the tools of an older C3, if one does; under the store's lock
 	asked, caught atomic.Int64             // looks at the broker's queue, for messages that weren't pushed: due and done
-	isStuck       bool                     // some of them wait for a voice note's words
+	stuck         map[lane]bool            // whose messages wait there behind a voice note without words
+	idleTold      time.Time                // what the broker was last told of idleSince
 	took          []ipc.FetchReceiptMember // what the broker was last told to take from its queue
 	protocol      int                      // the broker's
 
@@ -353,6 +354,7 @@ func (m *member) listen() {
 						}
 					}
 				})
+				m.wokeAt(recovered.AwakeSince) // before the look at what waits
 				if len(recovered.Routes) > 0 { // only now, or the look would miss a new chat's queue
 					m.asked.Add(1)
 				}
@@ -363,6 +365,13 @@ func (m *member) listen() {
 			wake(m.hasNews)
 			if len(recovered.InTerminals) > 0 {
 				m.working.Go(func() { m.warnOfTerminal(recovered.InTerminals) })
+			}
+		case ipc.OpSessionAwake:
+			var awake ipc.SessionAwakeMsg
+			if json.Unmarshal(raw, &awake) == nil {
+				m.wokeAt(awake.Since)
+				m.asked.Add(1)
+				wake(m.hasWork)
 			}
 		case ipc.OpAttached:
 			m.session.DispatchAttached(raw, func(attached ipc.AttachedMsg) {
@@ -610,6 +619,8 @@ func (m *member) take(update t3.Update) error {
 	}) {
 		m.lookAtLimits()
 	}
+	var isCurrent bool
+	var idleSince time.Time
 	err := m.change(func() {
 		if m.isCurrent = !update.Lost && (m.isCurrent || update.Snapshot || update.Events == nil); update.Lost {
 			m.wasLost = true
@@ -633,8 +644,15 @@ func (m *member) take(update t3.Update) error {
 		if m.view.thread.DeletedAt != "" {
 			m.noteDeleted()
 		}
-		m.isKnown, m.blocked = true, nil
+		m.blocked, isCurrent, idleSince = nil, m.isCurrent, m.idleSince()
 	})
+	if isCurrent { // until then T3 tells again what went before
+		if !idleSince.Equal(m.idleTold) {
+			m.idleTold = idleSince
+			_ = m.conn.WriteJSON(ipc.SessionIdleMsg{Op: ipc.OpSessionIdle, Since: idleSince})
+		}
+		m.locked(func() { m.isKnown = true }) // only now, as the broker must know first whether the thread sleeps
+	}
 	wake(m.hasWork)
 	wake(m.hasNews)
 	return err
@@ -719,7 +737,12 @@ func (m *member) deliverNext() (isWaiting bool, err error) {
 	m.takeAnswers(m.ctx)
 	var isPushed, isKnown, isClaimed bool
 	var blocked *t3.CallError
-	m.locked(func() { isPushed, isKnown, isClaimed, blocked = len(m.pushed) > 0, m.isKnown, m.isClaimed, m.blocked })
+	m.locked(func() {
+		isPushed, isKnown, isClaimed, blocked = len(m.pushed) > 0, m.isKnown, m.isClaimed, m.blocked
+		if slices.ContainsFunc(m.pushed, func(push *ipc.InboundMsg) bool { return m.stuck[m.laneOf(&push.Inbound)] }) {
+			m.asked.Add(1) // or it would go ahead of what waits behind a voice note
+		}
+	})
 	isBehind := m.isBehind()
 	switch {
 	case !isPushed && !isBehind, !isKnown && blocked == nil, !isClaimed: // the broker's answer brings a look at what waited before
@@ -789,9 +812,6 @@ func (m *member) finish(push *ipc.InboundMsg) {
 		_ = m.conn.WriteJSON(ipc.InboundDeliveredMsg{Op: ipc.OpInboundDelivered, UpdateID: push.Inbound.MessageID, OK: true, Count: push.Covered, DeliveryToken: push.DeliveryToken})
 	}
 	m.drop(push)
-	if m.isStuck { // the push may be the words that others waited for
-		m.asked.Add(1)
-	}
 }
 
 // finishHanded finishes the pushes that T3 has by another way.
@@ -816,6 +836,9 @@ func (c *conversation) isHanded(in *c3types.Inbound) bool {
 func (m *member) drop(push *ipc.InboundMsg) {
 	m.locked(func() {
 		m.pushed = slices.DeleteFunc(m.pushed, func(other *ipc.InboundMsg) bool { return other == push }) // unless the topic went
+		if m.stuck[m.laneOf(&push.Inbound)] {
+			m.asked.Add(1) // these may be the words that others wait for
+		}
 	})
 }
 

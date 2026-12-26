@@ -68,6 +68,9 @@ func (w *RouteWorker) enqueueVoiceReadback(ctx context.Context, in *c3types.Inbo
 				w.broker.notices.mu.Lock()
 				w.broker.notices.routes[w.key].readbacks--
 				w.broker.notices.mu.Unlock()
+				if holder, _ := w.broker.Routes.Holder(w.key); w.broker.isAsleep(holder) {
+					w.broker.evaluateNotices(w.key, false) // the line about that waited for the readback
+				}
 			}()
 		}
 
@@ -184,7 +187,7 @@ func (w *RouteWorker) echoReadback(in *c3types.Inbound, transcript, failNotice s
 		rows, countErr := w.broker.noticeSnapshot(w.key)
 		if countErr != nil {
 			log.Printf("readback held count failed route=%s: %v", routeKeyStr(w.key), countErr)
-		} else if len(rows) > 0 {
+		} else if holder, _ := w.broker.Routes.Holder(w.key); !w.broker.isAsleep(holder) { // or the line about that comes
 			heldCount = len(rows)
 		}
 	}

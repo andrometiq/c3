@@ -43,6 +43,8 @@ type threadState struct {
 	IsFresh bool   // the next message starts with an empty context
 	FullRun string // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
 
+	Woken time.Time `json:",omitzero"` // the last waking that the broker told of
+
 	Access *access `json:",omitempty"` // what C3 did about full access; an older C3 drops it, and asks again
 
 	Chats  []*chatState // what it holds, by the broker's word (syncChats): Telegram, web, boards by number; often none

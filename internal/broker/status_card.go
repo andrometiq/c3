@@ -41,6 +41,7 @@ type statusCard struct {
 	HeldSince    time.Time
 	Queue        string
 	Delivery     string
+	AsleepSince  time.Time
 	Trouble      []string // what is wrong with C3 or with asking the agent
 	AdapterBuild string
 
@@ -74,6 +75,7 @@ func (b *Broker) statusCardFor(key RouteKey) statusCard {
 		queued := started("broker.status.queue", func() string { return b.queuedCount(key) })
 		delivery := started("broker.status.delivery", func() string { return b.chatDeliveryStatus(key) })
 		if holder, isHeld := b.Routes.Holder(key); isHeld {
+			card.AsleepSince = b.sleepOf(holder).Since
 			b.addAgent(ctx, &card, key, holder)
 		}
 		card.Queue, card.Delivery = inTime(short, queued), inTime(short, delivery)
@@ -250,6 +252,9 @@ func drawNotes(card statusCard) string {
 	var notes []string
 	if card.Agent != nil && card.Queue != "" && card.Queue != "0 queued" {
 		notes = append(notes, "- 📨 "+inText(card.Queue))
+	}
+	if !card.AsleepSince.IsZero() {
+		notes = append(notes, "- 😴 Asleep since "+statusClock(card.AsleepSince)+": new messages wait until /wake")
 	}
 	if strings.HasPrefix(card.Delivery, "Live delivery unavailable") {
 		notes = append(notes, "- ⚠️ "+inText(card.Delivery))

@@ -3,9 +3,11 @@ package broker
 import (
 	"encoding/json"
 	"log"
+	"slices"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/queue"
 )
 
 // A fetch in two steps, for a host that can't confirm what it was handed: the
@@ -26,6 +28,12 @@ func (w *RouteWorker) fetchWithIdentities(job *FetchJob) (result FetchResult) {
 		if err != nil {
 			result.Err = err
 			return
+		}
+		if kept := w.throughLastPush(job.Owner, rows); len(kept) < len(rows) && w.broker.isAsleepByNow(job.Owner, true) {
+			rows = kept
+			if !slices.ContainsFunc(job.Owner.Routes(), w.broker.isConnectingT3) { // that wakes it in a moment
+				w.broker.noticeSleep(w.key) // before anybody had the chat, C3 could only say that it holds a message
+			}
 		}
 		total := len(rows)
 		if !job.All && job.Limit >= 0 {
@@ -57,6 +65,19 @@ func (w *RouteWorker) fetchWithIdentities(job *FetchJob) (result FetchResult) {
 		result.SkipReason = reason
 	}
 	return result
+}
+
+// throughLastPush cuts rows behind the last one that was pushed to owner and isn't confirmed yet. That is all that a
+// sleeping thread may have: it was pushed before the sleep and still goes in, and what is older must go in first.
+func (w *RouteWorker) throughLastPush(owner *Stub, rows []queue.TrackedInbound) []queue.TrackedInbound {
+	for i, row := range slices.Backward(rows) {
+		if slices.ContainsFunc(w.pendingAck, func(push pendingDelivery) bool {
+			return push.owner != nil && push.owner.Thread == owner.Thread && slices.Contains(push.ids, row.RecordID)
+		}) {
+			return rows[:i+1]
+		}
+	}
+	return nil
 }
 
 // membersReserve is the room of the array of members, without its elements.
@@ -142,6 +163,7 @@ func (w *RouteWorker) handleFetchTake(job *FetchJob) {
 	if taken == 0 {
 		return
 	}
+	w.broker.notePush(job.Owner)
 	w.notifyOversizeSetAside(oversize)
 	if w.key.Channel == "telegram" {
 		w.broker.evaluateNotices(w.key, true)

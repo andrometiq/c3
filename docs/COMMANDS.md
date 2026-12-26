@@ -67,7 +67,7 @@ agent. All of them are for **operators** (user ids on `allowlist.users`) only:
 any text from a [guest](USAGE.md#guests) that starts with `/`, a command C3
 doesn't know included, gets silence and doesn't reach the agent. They are registered via `setMyCommands` so they autocomplete in Telegram's `/`
 menu (menu hint only); `/t3` only while T3 support is on, and with it `/stop`, `/new`, `/model`, `/effort`, `/web` and `/compact`, which work in
-[T3 threads](USAGE.md#t3-code) and reach any other session as typed. C3
+[T3 threads](USAGE.md#t3-code) and reach any other session as typed, and `/sleep` and `/wake`, which are for those threads too and reach no session. C3
 sends Telegram the menu only when it differs, within a minute of a change, and looks once a day. Commands inside media captions are **not** intercepted
 (the attachment would be swallowed); command-in-caption is unsupported in v0.1.
 
@@ -86,6 +86,8 @@ sends Telegram the menu only when it differs, within a minute of a change, and l
 | `/web [off]` | In the topic of a T3 thread: adds the web chat to the thread beside the topic, or lets it go. If another session has it, C3 asks first. Reaches any non-T3 session as typed. |
 | `/model [name]` | In a T3 thread: lists the agent's models (and other ready agents), or sets a named model at once. Reaches any non-T3 session as typed. |
 | `/stop` | In a T3 thread: stops the running turn. Reaches any non-T3 session as typed. |
+| `/sleep` | In a T3 thread: what comes from now on, in any of the thread's chats, waits in C3's queue. The answer has a **☀️ Wake** button. A thread also falls asleep by itself, an hour after its last work. |
+| `/wake` | Gives the thread everything that waits, in order. |
 | `/new` (or `/clear`) | In a T3 thread: starts a fresh session. Reaches any non-T3 session as typed. |
 | `/compact` | In a T3 thread: compacts context (Claude Code and Codex; other agents receive it as typed). Reaches any non-T3 session as typed. |
 

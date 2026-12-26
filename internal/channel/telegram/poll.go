@@ -579,6 +579,7 @@ const (
 	t3TapDataPrefix       = c3types.CallbackPrefixT3
 	ownerAskTapDataPrefix = c3types.CallbackPrefixOwnerAsk
 	watchTapDataPrefix    = c3types.CallbackPrefixWatch
+	sleepTapDataPrefix    = c3types.CallbackPrefixSleep
 	askTapDataPrefix      = c3types.CallbackPrefixAsk
 )
 
@@ -591,7 +592,8 @@ func IsDeferredCallback(data string) bool {
 		strings.HasPrefix(data, ownerTapDataPrefix) ||
 		strings.HasPrefix(data, t3TapDataPrefix) ||
 		strings.HasPrefix(data, ownerAskTapDataPrefix) ||
-		strings.HasPrefix(data, watchTapDataPrefix)
+		strings.HasPrefix(data, watchTapDataPrefix) ||
+		strings.HasPrefix(data, sleepTapDataPrefix)
 }
 
 // IsBrokerCallback reports whether data belongs to a broker-owned keyboard

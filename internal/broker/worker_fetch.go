@@ -235,6 +235,10 @@ func (w *RouteWorker) handleFetch(ctx context.Context, job *FetchJob) {
 		job.ResultCh <- FetchResult{Err: err}
 		return
 	}
+	if !job.Identities && w.broker.isAsleep(job.Owner) { // what it may still have is shown with identities only
+		job.ResultCh <- FetchResult{}
+		return
+	}
 	if job.Mode == "ready_prefix" && job.Ack && job.ReceiptGroup == nil {
 		job.ResultCh <- FetchResult{Err: fmt.Errorf("ready_prefix ack:true requires a fetch receipt reservation")}
 		return

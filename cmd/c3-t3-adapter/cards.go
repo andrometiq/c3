@@ -38,7 +38,7 @@ const (
 	unsureText   = "\n\nT3 doesn't say whether it runs outside the sandbox."
 	secretText   = "The agent asks for a secret. Enter it in T3, never here."
 
-	passedText = "” isn't taken as the answer to the agent's open question, as it was written before that came; it goes in afterwards. To answer, tap an option or write again."
+	passedText = "” isn't taken as the answer to the agent's open question, as it was written before that came or while the thread slept; it goes in afterwards. To answer, tap an option or write again."
 
 	whyDenied    = "The user tapped Deny in chat"
 	whyOwn       = "The user would have to allow this in T3. Write what you wanted to say here, as your last message: C3 passes it on to the chat."
@@ -898,6 +898,25 @@ func (c *conversation) askAgain(chat *chatState) {
 	chat.CameAt, c.isChanged = nil, true
 }
 
+// wokeAt lets the open questions count from the waking on: what was written while the thread slept answers none. And what a
+// /stop held back goes in. The broker tells of a waking at each connect again.
+func (m *member) wokeAt(at time.Time) {
+	_ = m.change(func() {
+		if !at.After(m.Woken) {
+			return
+		}
+		m.Woken, m.isChanged = at, true
+		for _, chat := range m.Chats {
+			chat.StoppedAt = 0
+			for id, cameAt := range chat.CameAt {
+				if cameAt.Before(at) {
+					chat.CameAt[id] = at
+				}
+			}
+		}
+	})
+}
+
 // takeAnswers looks for the answer to an open question among all the messages that wait, so that none is stuck
 // behind one that T3 doesn't take.
 func (m *member) takeAnswers(ctx context.Context) {
@@ -933,7 +952,7 @@ func (m *member) takeAnswer(ctx context.Context, chat *chatState, keys []string,
 	}
 	var asked card
 	var isForOther, isCurrent bool
-	batch = slices.DeleteFunc(slices.Clone(batch), func(in c3types.Inbound) bool { return in.IsEvent() })
+	batch = slices.DeleteFunc(slices.Clone(batch), isNoted)
 	_ = m.change(func() {
 		if asked, isCurrent = open(), m.isCurrent; asked.id == "" || len(batch) == 0 || slices.Contains(m.Handed, keys[0]) {
 			isForOther = true

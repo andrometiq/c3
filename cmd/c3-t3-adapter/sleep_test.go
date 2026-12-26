@@ -1,0 +1,398 @@
+package main
+
+import (
+	"fmt"
+	"math/rand"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/t3"
+)
+
+// sleepyChat is a chat whose thread can sleep: C3 then pushes nothing. The messages are numbered.
+type sleepyChat struct {
+	*fakeBroker
+	next    int64
+	sleptAt int64 // the last message before the sleep
+	isVoice map[int64]bool
+	isInWeb map[int64]bool
+}
+
+func (s *sleepyChat) writes(count int) { s.writesIn(alpha(), count) }
+
+func (s *sleepyChat) writesIn(route ipc.RouteRef, count int) {
+	var batch []c3types.Inbound
+	for range count {
+		s.next++
+		batch = append(batch, from(route, s.next, fmt.Sprintf("§%d", s.next)))
+	}
+	if !s.isAsleep {
+		s.push(batch...)
+		return
+	}
+	s.set(func() { s.queue = append(s.queue, batch...) })
+}
+
+func (s *sleepyChat) sleeps() {
+	if !s.isAsleep {
+		s.sleptAt = s.next
+	}
+	s.set(func() { s.isAsleep = true })
+}
+
+func (s *sleepyChat) wakes() { s.wakesAt(time.Now()) }
+
+func (s *sleepyChat) wakesAt(at time.Time) {
+	s.set(func() {
+		s.isAsleep = false
+		_ = s.conn.WriteJSON(ipc.SessionAwakeMsg{Op: ipc.OpSessionAwake, Since: at})
+	})
+}
+
+var numbered = regexp.MustCompile(`§(\d+)`)
+
+func numbersOf(server *fakeT3) (numbers []int64) {
+	for _, text := range server.texts() {
+		for _, found := range numbered.FindAllStringSubmatch(text, -1) {
+			number, _ := strconv.ParseInt(found[1], 10, 64)
+			numbers = append(numbers, number)
+		}
+	}
+	return numbers
+}
+
+// expectAll wants all messages, once and in the order of their chat. Only the voice notes among them can be late.
+func (s *sleepyChat) expectAll(t *testing.T, server *fakeT3, after ...string) {
+	t.Helper()
+	waitForEmptyQueue(t, s.fakeBroker)
+	settle()
+	got := numbersOf(server)
+	all := slices.Compact(slices.Sorted(slices.Values(got)))
+	if len(all) != len(got) || int64(len(all)) != s.next {
+		t.Fatalf("T3 got %v of %d messages after %v", got, s.next, after)
+	}
+	for _, isElsewhere := range []bool{true, false} {
+		if inOne := slices.DeleteFunc(slices.Clone(got), func(number int64) bool { return s.isVoice[number] || s.isInWeb[number] == isElsewhere }); !slices.IsSorted(inOne) {
+			t.Fatalf("T3 got %v of %v after %v", inOne, got, after)
+		}
+	}
+}
+
+// A message that comes after the waking is pushed past the queue, where others wait behind a voice note without words.
+func TestATextDoesNotOvertakeBehindAVoiceNote(t *testing.T) {
+	server, chat, _ := connectedChat(t)
+	s := &sleepyChat{fakeBroker: chat}
+	s.sleeps()
+	want := []int64{1}
+	chat.set(func() {
+		chat.queue = []c3types.Inbound{voiceNote(1)}
+		for id := int64(2); id <= 62; id++ { // more than go in at once
+			chat.queue = append(chat.queue, message(id, fmt.Sprintf("§%d", id)))
+			want = slices.Insert(want, len(want)-1, id)
+		}
+	})
+	s.wakes()
+	settle()
+	chat.push(message(63, "§63"))
+	want = slices.Insert(want, len(want)-1, 63)
+	eventually(t, "the texts", func() bool { return slices.Equal(numbersOf(server), want[:62]) })
+	chat.hears(1, "§1")
+	waitForEmptyQueue(t, chat)
+	settle()
+	if got := numbersOf(server); !slices.Equal(got, want) {
+		t.Errorf("T3 got %v", got)
+	}
+}
+
+func TestAVoiceNoteHoldsUpOnlyItsOwnChat(t *testing.T) {
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+	chat.more = []ipc.RouteRef{webChat()}
+	startAdapter(t, server, folder)
+	s := &sleepyChat{fakeBroker: chat}
+	s.sleeps()
+	chat.set(func() { chat.queue = []c3types.Inbound{voiceNote(1), message(2, "§2"), from(webChat(), 3, "§3")} })
+	s.wakes()
+	eventually(t, "the web chat's", func() bool { return slices.Equal(numbersOf(server), []int64{3}) })
+	chat.push(from(webChat(), 4, "§4")) // it says nothing of the topic's voice note
+	eventually(t, "the web chat's next", func() bool { return len(numbersOf(server)) == 2 })
+	settle()
+	chat.hears(1, "§1")
+	waitForEmptyQueue(t, chat)
+	settle()
+	if got := numbersOf(server); !slices.Equal(got, []int64{3, 4, 1, 2}) {
+		t.Errorf("T3 got %v", got)
+	}
+}
+
+// The words of a voice note can be the answer to a question, and nothing is handed over then.
+func TestAnAnswerByVoiceLetsTheNextOnesIn(t *testing.T) {
+	server, chat, _, m := asking(t)
+	voice, later := voiceNote(2), time.Now().Add(5*time.Second)
+	voice.Timestamp = later
+	chat.set(func() { chat.queue = append(chat.queue, voice, writtenAt(3, "§3", later)) })
+	_ = m.askWhichChats()
+	eventually(t, "the look", func() bool {
+		m.handing.Lock()
+		defer m.handing.Unlock()
+		return len(m.stuck) > 0
+	})
+	chat.hears(2, "yes")
+	eventually(t, "the answer and the text", func() bool { return len(server.answers()) == 1 && slices.Equal(numbersOf(server), []int64{3}) })
+}
+
+func TestALongLookThatFailsDoublesNothing(t *testing.T) {
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+	chat.more = []ipc.RouteRef{webChat(), board(1), board(2), board(3), board(4)}
+	startAdapter(t, server, folder)
+	s, hasFailed := &sleepyChat{fakeBroker: chat}, false
+	s.sleeps()
+	s.writes(45)
+	for _, route := range chat.more {
+		s.writesIn(route, 45)
+	}
+	server.refuses(func(command map[string]any) error {
+		if text, _ := command["text"].(string); hasFailed || !strings.Contains(text, "§270") {
+			return nil
+		}
+		hasFailed = true
+		return t3.ErrDown
+	})
+	s.wakes()
+	waitForEmptyQueue(t, chat)
+	if settle(); len(numbersOf(server)) != 270 {
+		t.Errorf("T3 got %d of 270 messages", len(numbersOf(server)))
+	}
+}
+
+func TestAVoiceNoteHeardDuringTheLookComesOnce(t *testing.T) {
+	server, chat, _ := connectedChat(t)
+	s := &sleepyChat{fakeBroker: chat}
+	s.sleeps()
+	chat.set(func() { chat.queue = []c3types.Inbound{message(1, "§1"), voiceNote(2), message(3, "§3")} })
+	server.set(func() {
+		server.onDispatch = func(map[string]any) {
+			server.onDispatch = nil
+			chat.hears(2, "§2")
+		}
+	})
+	s.wakes()
+	s.next = 3
+	s.expectAll(t, server)
+}
+
+// asking is a chat where a question of the agent's is open.
+func asking(t *testing.T) (*fakeT3, *fakeBroker, *sleepyChat, *member) {
+	server, chat, adapter := chatting(t)
+	server.tell(askedAt(asks("a", 10, "["+remove+"]"), time.Now(), "run:1")...)
+	eventually(t, "the card", func() bool { return len(chat.received()) == 1 })
+	return server, chat, &sleepyChat{fakeBroker: chat}, adapter.members[threadID]
+}
+
+// A reaction or a tap that had to wait is a message of C3's, without a number. In one look with an answer it stays apart.
+func TestReactionsWrittenAsleep(t *testing.T) {
+	server, chat, s, _ := asking(t)
+	for range 2 {
+		s.sleeps()
+		chat.set(func() { chat.queue = append(chat.queue, writtenNext(0, "[reaction] thumbs up")) })
+		s.wakesAt(time.Now().Add(3 * time.Second))
+		waitForEmptyQueue(t, chat)
+	}
+	settle()
+	if n := strings.Count(strings.Join(server.texts(), "\n"), "thumbs up"); n != 2 {
+		t.Errorf("T3 got %d of 2 reactions", n)
+	}
+	if lines := chat.received(); len(lines) != 1 {
+		t.Errorf("the chat was told %q", lines[1:])
+	}
+	s.sleeps()
+	chat.set(func() {
+		chat.queue = append(chat.queue, writtenNext(0, "[button] tapped Deploy"), writtenAt(3, "yes", time.Now().Add(5*time.Second)))
+	})
+	s.wakesAt(time.Now().Add(3 * time.Second))
+	waitForEmptyQueue(t, chat)
+	settle()
+	if !strings.Contains(strings.Join(server.texts(), "\n"), "tapped Deploy") {
+		t.Errorf("T3 got %q and the answers %q", server.texts(), server.answers())
+	}
+}
+
+func TestWakingLiftsAStop(t *testing.T) {
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+	chat.more = []ipc.RouteRef{webChat()}
+	a := startAdapter(t, server, folder)
+	s := &sleepyChat{fakeBroker: chat, isInWeb: map[int64]bool{2: true}}
+	stopsAt := func(id int64) {
+		m := a.members[threadID]
+		_ = m.change(func() {
+			for _, chat := range m.Chats {
+				chat.StoppedAt, m.isChanged = id, true
+			}
+		})
+	}
+	stopsAt(9)
+	s.writes(1)
+	s.writesIn(webChat(), 1)
+	settle()
+	if got := numbersOf(server); len(got) > 0 {
+		t.Fatalf("after a /stop, T3 got %v", got)
+	}
+	woken := time.Now()
+	chat.set(func() { chat.woken = woken }) // the adapter missed it, and hears it at its next connect
+	_ = a.members[threadID].askWhichChats()
+	s.expectAll(t, server)
+
+	stopsAt(9)
+	s.writes(1)
+	_ = a.members[threadID].askWhichChats()
+	settle()
+	if got := numbersOf(server); len(got) != 2 {
+		t.Errorf("an old waking lifts a new /stop: T3 got %v", got)
+	}
+}
+
+func TestWakeRandomSteps(t *testing.T) {
+	for seed := range 15 {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			random := rand.New(rand.NewSource(int64(seed)))
+			server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+			chat.more = []ipc.RouteRef{webChat()}
+			a := startAdapter(t, server, folder)
+			s := &sleepyChat{fakeBroker: chat, isVoice: map[int64]bool{}, isInWeb: map[int64]bool{}}
+			var steps []string
+			var unheard []int64
+			hears := func() {
+				chat.hears(unheard[0], fmt.Sprintf("§%d", unheard[0]))
+				unheard = unheard[1:]
+			}
+			for range 15 {
+				step := []string{"write", "write", "write", "write 60", "/sleep", "/sleep", "/wake", "/wake", "adapter", "speak", "words", "words", "web", "web"}[random.Intn(14)]
+				steps = append(steps, step)
+				switch step {
+				case "write":
+					s.writes(1 + random.Intn(3))
+				case "web":
+					s.writesIn(webChat(), 1)
+					s.isInWeb[s.next] = true
+				case "write 60":
+					if s.isAsleep {
+						s.writes(60)
+					}
+				case "speak":
+					s.next++
+					unheard, s.isVoice[s.next] = append(unheard, s.next), true
+					chat.set(func() { chat.queue = append(chat.queue, voiceNote(s.next)) })
+				case "words":
+					if len(unheard) > 0 {
+						hears()
+					}
+				case "/sleep":
+					s.sleeps()
+				case "/wake":
+					s.wakes()
+				case "adapter":
+					a.stop()
+					a = newAdapter(t, server, folder)
+					m := a.members[threadID]
+					eventually(t, "the topic is back", func() bool { return m.topic() == "alpha" })
+				}
+				if random.Intn(3) == 0 {
+					settle()
+				}
+				if got := numbersOf(server); s.isAsleep && len(got) > 0 && slices.Max(got) > s.sleptAt {
+					t.Fatalf("asleep since %d, T3 got %v after %v", s.sleptAt, got, steps)
+				}
+			}
+			s.wakes()
+			for len(unheard) > 0 {
+				hears()
+			}
+			s.expectAll(t, server, steps...)
+			a.stop()
+		})
+	}
+}
+
+// Who writes to a thread that sleeps can't know of the question that is open there.
+func TestWhatWasWrittenAsleepIsNoAnswer(t *testing.T) {
+	server, chat, s, _ := asking(t)
+	s.sleeps()
+	chat.set(func() { chat.queue = append(chat.queue, writtenNext(2, "yes")) })
+	s.wakesAt(time.Now().Add(3 * time.Second))
+	eventually(t, "the word about it", func() bool { return slices.Contains(chat.received(), "“yes"+passedText) })
+	settle()
+	if got := server.answers(); len(got) > 0 {
+		t.Fatalf("T3 got %q", got)
+	}
+	chat.push(writtenAt(3, "no", time.Now().Add(5*time.Second)))
+	eventually(t, "the answer", func() bool { return len(server.answers()) == 1 })
+}
+
+// Its turn can still run. The /stop comes past the queue, and a new adapter hasn't looked at that yet.
+func TestStopReachesASleepingThread(t *testing.T) {
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+	a := startAdapter(t, server, folder)
+	s := &sleepyChat{fakeBroker: chat}
+	s.writes(1)
+	waitForEmptyQueue(t, chat)
+	s.sleeps()
+	s.writes(2)
+	a.stop()
+	a = newAdapter(t, server, folder)
+	m := a.members[threadID]
+	eventually(t, "the topic is back", func() bool { return m.topic() == "alpha" })
+	chat.set(func() { _ = chat.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: message(9, "/stop")}) })
+	eventually(t, "the stop", func() bool { return slices.Contains(server.kinds(), "thread.stop") })
+	settle()
+	if got := numbersOf(server); len(got) != 1 {
+		t.Errorf("asleep, T3 got %v", got)
+	}
+	s.wakes()
+	s.expectAll(t, server)
+}
+
+// What T3 tells again of the time before says nothing, and the broker hears of the end before the first look.
+func TestTheAdapterReportsTheEndAfterARestart(t *testing.T) {
+	const first, second = "2026-05-01T10:00:00Z", "2026-05-01T12:00:00Z"
+	ended := func(number int, at string) string {
+		return strings.Replace(runIs(fmt.Sprint("run:", number), number, "completed", "desk"), "}", `,"completedAt":"`+at+`"}`, 1)
+	}
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+	a := startAdapter(t, server, folder)
+	hears := func(wants ...string) {
+		t.Helper()
+		eventually(t, fmt.Sprintf("%q", wants), func() (isSo bool) {
+			chat.set(func() { isSo = slices.Equal(chat.heard, wants) })
+			return isSo
+		})
+		chat.set(func() { chat.heard = nil })
+	}
+	hears("look")
+	server.tell(ended(1, first))
+	hears(first)
+	a.stop()
+	server.tell(runIs("run:2", 2, "running", "desk"), ended(2, first), runIs("run:3", 3, "running", "desk"),
+		runIs("run:4", 4, "cancelled", "desk"), strings.Replace(ended(3, second), "completed", "cancelled", 1))
+	newAdapter(t, server, folder)
+	hears(second, "look")
+
+	for name, work := range map[string][2]string{
+		"a turn":          {runIs("run:3", 3, "running", "desk"), ended(3, second)},
+		"a queued turn":   {runIs("run:3", 3, "queued", "desk"), ended(3, second)},
+		"no time":         {runIs("run:3", 3, "completed", "desk"), ended(3, second)},
+		"an approval":     {requestIs("a", "command", "pending", ""), requestIs("a", "command", "resolved", "")},
+		"a question":      {requestIs("q", "user_input", "pending", ""), requestIs("q", "user_input", "resolved", "")},
+		"background work": {`provider-thread.updated {"id":"p","pendingBackgroundTasks":[{"taskId":"t"}]}`, `provider-thread.updated {"id":"p","pendingBackgroundTasks":[]}`},
+	} {
+		t.Log(name)
+		server.tell(work[0])
+		hears("")
+		server.tell(work[1])
+		hears(second)
+	}
+}

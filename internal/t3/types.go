@@ -42,6 +42,7 @@ type (
 		ID, Status, UserMessageID, ProviderThreadID               string
 		Ordinal                                                   int64
 		RestartContinuationOfRunID, UsageLimitContinuationOfRunID string
+		CompletedAt                                               string // however it ended
 
 		QueueHeld           bool   // queued, and T3 starts it only when somebody says so
 		SteerWhenReadyRunID string // queued, but only until it can go into this run

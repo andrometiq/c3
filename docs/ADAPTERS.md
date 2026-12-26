@@ -433,6 +433,18 @@ Implemented and shipping, but the shapes are not frozen for v0.1.0. Each entry n
 
 Selects which currently held route (`"web"`, `"telegram"`, `"board:<name>"`, or a held Telegram topic name) receives unqualified outbound calls, without changing the held set. On error, `ok` is false, `output` is omitted, and `err` explains why.
 
+#### `session_idle` (adapter → broker, no reply)
+
+*Provisional; for a connection that names a thread.*
+
+`{"op":"session_idle","since":"<RFC 3339 time>"}` says when the thread's last work ended. Leave `since` out while something is at work or waits for the user, or when you don't know. Send it whenever that changes, and once before your first look at the queue. An hour after `since` the broker keeps back what comes, until the user wakes the thread. A broker that has heard nothing keeps the thread awake.
+
+#### `session_awake` (broker → adapter, no reply)
+
+*Provisional; for a connection that names a thread.*
+
+`{"op":"session_awake","since":"<RFC 3339 time>"}` says that the user woke the thread. Look at the queue before you hand over any push that comes after it.
+
 #### `session_alert` (adapter → broker, no reply)
 
 *Provisional: out-of-band host alert.*
@@ -469,6 +481,8 @@ An empty `err` with `recovered:false` is therefore an ordinary non-recovery outc
 Whatever branch it was, `routes` and `output` name all that the session holds now (nothing held: both absent), and `channel_caps` has the capabilities of each channel among them by its name. `attached` carries the same three; its `capabilities` are the output route's alone. A broker without `routes:1` leaves `routes` out unless it claimed something.
 
 `err` is set only on a malformed request, an empty id, or, on a connection that names a thread, an id that is not that thread. `queued_summary` rows have the same `{message_id, sender?, kind?, unix?, preview?}` shape as `attached`.
+
+On a connection that names a thread, `awake_since` is when the user last woke the thread: a `session_awake` that you may have missed.
 
 On a successful recover, surface it to the agent along with the held backlog count. Note the broker *also* posts a one-shot confirmation to the recovered topic, because a CLI-side notice emitted in the resume idle gap can be dropped by the host.
 

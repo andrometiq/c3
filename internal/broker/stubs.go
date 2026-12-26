@@ -4,6 +4,7 @@ import (
 	"github.com/Andrometiq/c3/internal/ipc"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Stub is the broker's view of a connected adapter. ConnID is the
@@ -49,6 +50,11 @@ type Stub struct {
 	// (waiting-for-reconnect) state.
 	connMu sync.RWMutex
 	Conn   any
+
+	// sleepGate is held from the look at whether a thread sleeps to the end of the push that rests on it, and over a wake.
+	sleepGate sync.Mutex
+	idleSince time.Time // when a T3 thread's last work ended; zero: it works, or that isn't known. Under the broker's sleep.mu
+	pushedAt  time.Time // when something last went to it; under sleep.mu too
 
 	// routes is the ordered set of claims held by this stub. output names the
 	// one route used for outbound calls that do not select another held route.

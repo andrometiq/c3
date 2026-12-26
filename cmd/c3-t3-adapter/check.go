@@ -96,6 +96,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"a force stop ends the agent", l.checkForceStop},
 		{"/stop holds back what waits, until the next message", l.checkHeld},
 		{"what follows /new stays behind it", l.checkAfterNew},
+		{"/sleep keeps messages until the thread is woken", l.checkSleep},
 		{"full access goes before a message comes in", l.checkFullAccess},
 		{"the owner's tap keeps full access", l.checkKeep},
 		{"/compact", l.checkCompact},

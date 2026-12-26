@@ -324,6 +324,28 @@ func isAtWork(run t3.Run) bool {
 	return slices.Contains([]string{"preparing", "starting", "running", "waiting"}, run.Status)
 }
 
+// idleSince is when a run of the thread last ended, whichever that was: one can be cancelled while an earlier one goes on. It
+// is zero while something is at work or waits, in the background or for the user too, and when T3 doesn't say.
+func (c *conversation) idleSince() time.Time {
+	isBusy := c.latest(func(run t3.Run) bool { return !isOver(run) }) != ""
+	for _, request := range c.requests {
+		isBusy = isBusy || request.Status == "pending" && request.ResponseCapability.Type != "not_resumable"
+	}
+	for _, agent := range c.agents {
+		isBusy = isBusy || len(agent.PendingBackgroundTasks) > 0
+	}
+	if isBusy {
+		return time.Time{}
+	}
+	ended := at(c.runs[c.latest(func(run t3.Run) bool { return run.Status != "cancelled" })].CompletedAt)
+	for _, run := range c.runs {
+		if end := at(run.CompletedAt); !ended.IsZero() && end.After(ended) {
+			ended = end
+		}
+	}
+	return ended
+}
+
 func (c *conversation) latest(isWanted func(t3.Run) bool) string {
 	var found t3.Run
 	for _, run := range c.runs {

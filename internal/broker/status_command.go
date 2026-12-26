@@ -27,7 +27,7 @@ import (
 //     the command.
 //   - No worker round-trip blocks the poll goroutine (A1): /status,
 //     /drain, /t3, /watch and /queue <q> return ("", true) and post their reply from a spawned
-//     goroutine via the channel's SendReply.
+//     goroutine via the channel's SendReply, /sleep and /wake from the chat's worker.
 //   - ("", true) means handled with NOTHING to send — the channel skips the
 //     send (and still marks the update done). That covers both the async path
 //     and the operator-gate silent drop (INV-7).
@@ -50,16 +50,7 @@ func (h *BrokerHost) HandleCommand(in *c3types.Inbound) (string, bool) {
 		log.Printf("command DENY (silent) chan=%s chat=%d sender=%d", in.Channel, in.ChatID, in.Sender.UserID)
 		return "", true
 	}
-	first, rest := text, ""
-	if i := strings.IndexAny(text, " \t\n\r"); i >= 0 {
-		first, rest = text[:i], strings.TrimSpace(text[i+1:])
-	}
-	// A5: strip @botname from the FIRST token only — an argument containing
-	// '@' (a mention, a name) must survive intact.
-	cmd := first
-	if j := strings.IndexByte(cmd, '@'); j >= 0 {
-		cmd = cmd[:j]
-	}
+	cmd, rest := commandIn(text)
 	reply, handled := h.runCommand(in, cmd, rest)
 	if reply != "" && h.broker.isGuestChat(MakeRouteKey(in.Channel, in.ChatID, in.TopicID)) {
 		// The channel would post it in the chat, and it names other projects.
@@ -97,8 +88,25 @@ func (h *BrokerHost) runCommand(in *c3types.Inbound, cmd, rest string) (string, 
 	case strings.EqualFold(cmd, "/watch"):
 		go h.broker.watchCommand(MakeRouteKey(in.Channel, in.ChatID, in.TopicID), rest, in.Timestamp, in.Edited)
 		return "", true
+	case in.ForwardOrigin != nil: // the next ones are only somebody's words then
+	case strings.EqualFold(cmd, "/sleep"):
+		return "", h.asTap(in, sleepTap)
+	case strings.EqualFold(cmd, "/wake"):
+		return "", h.asTap(in, wakeTap)
 	}
 	return "", false
+}
+
+// commandIn reads a command and what follows it.
+func commandIn(text string) (cmd, rest string) {
+	cmd = strings.TrimSpace(text)
+	if i := strings.IndexAny(cmd, " \t\n\r"); i >= 0 {
+		cmd, rest = cmd[:i], strings.TrimSpace(cmd[i+1:])
+	}
+	// A5: strip @botname from the FIRST token only — an argument containing
+	// '@' (a mention, a name) must survive intact.
+	cmd, _, _ = strings.Cut(cmd, "@")
+	return cmd, rest
 }
 
 // releaseDeadHolder lets go of a session whose adapter is gone (disconnected AND

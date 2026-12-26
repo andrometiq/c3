@@ -2195,6 +2195,9 @@ func (b *Broker) backlogSummary(key RouteKey) (int, []ipc.QueuedItem) {
 	if b.Queue == nil || b.Workers == nil {
 		return 0, nil
 	}
+	if holder, _ := b.Routes.Holder(key); b.isAsleep(holder) {
+		return 0, nil // it would hear what is kept from it
+	}
 	resultCh := make(chan BacklogResult, 1)
 	job := Job{Kind: JobBacklog, Backlog: &BacklogJob{PeekN: backlogSummaryMax, ResultCh: resultCh}}
 	if !b.Workers.Submit(key, job) {

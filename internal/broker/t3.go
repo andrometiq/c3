@@ -785,6 +785,9 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 	if err != nil && req.Action != ipc.T3Unarchive { // that has T3's own words, which are for the chat only
 		log.Printf("/t3: %s: %v", routeKeyStr(card.target), err)
 	}
+	if err == nil && !answer.IsRecent {
+		b.wake(card.target) // the card says that what waits here goes in
+	}
 	lost := b.takeT3Taken(card.target)
 	if answer.IsRecent && err == nil {
 		b.askAgainT3(card, t3ViewRecent, func() { card.wasRecent = true })
@@ -827,12 +830,16 @@ func (b *Broker) takeT3Taken(chat RouteKey) *Stub {
 	return from
 }
 
+func (b *Broker) isConnectingT3(chat RouteKey) bool {
+	b.t3.mu.Lock()
+	defer b.t3.mu.Unlock()
+	_, isConnecting := b.t3.taken[chat]
+	return isConnecting
+}
+
 // noteT3Takeover hears from tryClaim that a session took a chat from another.
 func (b *Broker) noteT3Takeover(chat RouteKey, by, from *Stub) {
-	b.t3.mu.Lock()
-	_, isConnecting := b.t3.taken[chat]
-	b.t3.mu.Unlock()
-	if isConnecting && by.CLI == "t3" && from.IsAlive() {
+	if b.isConnectingT3(chat) && by.CLI == "t3" && from.IsAlive() {
 		b.setT3Taken(chat, from)
 	}
 }

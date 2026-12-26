@@ -144,6 +144,7 @@ type Broker struct {
 	uploadWake    chan struct{}          // a selection of uploaded files is ready to deliver
 	uploadRetries map[string]uploadRetry // deliverUploads' own: notices nobody could be sent
 	watches       *watches
+	sleep         sleeping
 
 	ctx    context.Context
 	cancel context.CancelFunc
