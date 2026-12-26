@@ -6,12 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mcptools"
 )
 
 // AgyCLI is the CLI namespace reported by Antigravity hooks.
@@ -47,23 +47,6 @@ const (
 	agyConsumeGrantBudget   = 2 * time.Second
 	agyConsumeGrantMargin   = 5 * time.Second
 )
-
-var agyC3MCPToolNames = []string{
-	"attach",
-	"reply",
-	"ask",
-	"fetch_queue",
-	"topics",
-	"react",
-	"edit_message",
-	"poll",
-	"stop_poll",
-	"download_attachment",
-	"retranscribe",
-	"upload_link",
-	"detach",
-	"output",
-}
 
 type agyHookInput struct {
 	ConversationID        string   `json:"conversationId"`
@@ -389,11 +372,11 @@ func classifyAgyEscalation(in agyHookInput, toolName string, args json.RawMessag
 			ServerName string `json:"ServerName"`
 			ToolName   string `json:"ToolName"`
 		}
-		if json.Unmarshal(args, &parsed) == nil && parsed.ServerName == "c3_c3" && slices.Contains(agyC3MCPToolNames, parsed.ToolName) {
+		if json.Unmarshal(args, &parsed) == nil && parsed.ServerName == "c3_c3" && mcptools.IsAgyTool(parsed.ToolName) {
 			return agyReasonC3MCPTool
 		}
 	default:
-		if suffix, ok := strings.CutPrefix(toolName, "mcp_c3_c3_"); ok && slices.Contains(agyC3MCPToolNames, suffix) {
+		if suffix, ok := strings.CutPrefix(toolName, "mcp_c3_c3_"); ok && mcptools.IsAgyTool(suffix) {
 			return agyReasonC3MCPTool
 		}
 	}

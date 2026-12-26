@@ -12,6 +12,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/mcptools"
 	"github.com/Andrometiq/c3/internal/queue"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
 )
@@ -61,6 +62,14 @@ func TestInstallAgyIntoHome_WritesValidConfigPlugin(t *testing.T) {
 		if !c3srv.Tools[eagerTool].Eager {
 			t.Fatalf("expected mcp tool %q to be eager in mcp_config.json: %+v", eagerTool, c3srv.Tools)
 		}
+	}
+	for name := range c3srv.Tools {
+		if !mcptools.IsAgyTool(name) {
+			t.Fatalf("mcp_config.json tool %q is not in mcptools.AgyTools()", name)
+		}
+	}
+	if c3srv.Tools["watch"].Eager {
+		t.Fatal("expected watch to stay lazy (not eager) in mcp_config.json")
 	}
 
 	// hooks.json (flat handler arrays for SessionStart + PreInvocation; grouped matcher for PreToolUse)

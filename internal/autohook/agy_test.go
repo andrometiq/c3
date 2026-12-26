@@ -714,6 +714,8 @@ func TestAgyPreToolUse_OutsideReadMCPAndAskQuestion(t *testing.T) {
 		{"plugin skill", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"artifactDirectoryPath":"` + art + `","toolCall":{"id":"s3","name":"read_file","args":{"Path":"` + pluginSkill + `"}}}`},
 		{"unrelated call_mcp_tool", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"s4","name":"call_mcp_tool","args":{"ServerName":"other","ToolName":"topics"}}}`},
 		{"unrelated eager mcp tool", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"s5","name":"mcp_other_foo","args":{}}}`},
+		{"unknown c3 lazy tool", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"s6","name":"call_mcp_tool","args":{"ServerName":"c3_c3","ToolName":"watch_extra"}}}`},
+		{"unknown c3 eager tool", `{"conversationId":"c1","cwd":"` + ws + `","workspacePaths":["` + ws + `"],"toolCall":{"id":"s7","name":"mcp_c3_c3_watch_extra","args":{}}}`},
 	}
 	for _, tc := range safeInputs {
 		if out := runAgyPreToolUse(strings.NewReader(tc.input), sock, agyTestEnv(2*time.Second)); out != AgyPassThroughOutput {
@@ -741,6 +743,8 @@ func TestAgyPreToolUse_OutsideReadMCPAndAskQuestion(t *testing.T) {
 	}{
 		{"eager react", `{"conversationId":"c1","cwd":"` + ws + `","toolCall":{"id":"m1","name":"mcp_c3_c3_react","args":{"message_id":1,"emoji":"ok"}}}`},
 		{"lazy topics", `{"conversationId":"c1","cwd":"` + ws + `","toolCall":{"id":"m2","name":"call_mcp_tool","args":{"ServerName":"c3_c3","ToolName":"topics","Arguments":{}}}}`},
+		{"eager watch", `{"conversationId":"c1","cwd":"` + ws + `","toolCall":{"id":"m3","name":"mcp_c3_c3_watch","args":{"do":"list"}}}`},
+		{"lazy watch", `{"conversationId":"c1","cwd":"` + ws + `","toolCall":{"id":"m4","name":"call_mcp_tool","args":{"ServerName":"c3_c3","ToolName":"watch","Arguments":{"do":"list"}}}}`},
 	} {
 		lastReason = ""
 		if out := runAgyPreToolUse(strings.NewReader(tc.input), sock, agyTestEnv(2*time.Second)); out != agyPolicyAllowOutput {

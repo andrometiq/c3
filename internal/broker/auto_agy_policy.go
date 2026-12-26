@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/mcptools"
 )
 
 const (
@@ -19,25 +19,6 @@ const (
 	agyReasonC3MCPTool      = "[Antigravity] C3 MCP tool"
 	agyReasonAskQuestion    = "[Antigravity] CLI ask_question while attached"
 )
-
-// Closed set of C3's own MCP tool names exposed by c3-agy-adapter under server
-// key "c3_c3". Only these exact tools may be auto-approved by evaluateAgyPolicy.
-var agyC3MCPToolNames = []string{
-	"attach",
-	"reply",
-	"ask",
-	"fetch_queue",
-	"topics",
-	"react",
-	"edit_message",
-	"poll",
-	"stop_poll",
-	"download_attachment",
-	"retranscribe",
-	"upload_link",
-	"detach",
-	"output",
-}
 
 func isAgyPolicyOnlyReason(reason string) bool {
 	return reason == agyReasonC3MCPTool || reason == agyReasonAskQuestion
@@ -88,9 +69,11 @@ func evaluateAgyPolicy(settings mappings.AutoModeApprovalConfig, req ipc.AutoDen
 	return "", ""
 }
 
+// isAgyC3MCPTool matches only the closed set of C3's own MCP tools under server
+// key "c3_c3".
 func isAgyC3MCPTool(toolName string, toolInput json.RawMessage) bool {
 	if suffix, ok := strings.CutPrefix(toolName, "mcp_c3_c3_"); ok {
-		return slices.Contains(agyC3MCPToolNames, suffix)
+		return mcptools.IsAgyTool(suffix)
 	}
 	if toolName != "call_mcp_tool" {
 		return false
@@ -113,7 +96,7 @@ func isAgyC3MCPTool(toolName string, toolInput json.RawMessage) bool {
 	if ipc.DecodeStrict(toolInput, &parsed) != nil {
 		return false
 	}
-	return parsed.ServerName == "c3_c3" && slices.Contains(agyC3MCPToolNames, parsed.ToolName)
+	return parsed.ServerName == "c3_c3" && mcptools.IsAgyTool(parsed.ToolName)
 }
 
 func matchAgyAllowCommand(toolInput json.RawMessage, allowCommands []string) (string, bool) {

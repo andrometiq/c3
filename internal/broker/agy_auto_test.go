@@ -517,6 +517,18 @@ func TestAgyAutoApproval_PolicyAllowlistsMCPAndAskRedirect(t *testing.T) {
 	if got := runHook(topicsBadExtraIn); got != autohook.AgyPassThroughOutput {
 		t.Fatalf("c3 lazy mcp with unknown extra key got %q, want pass-through", got)
 	}
+	watchEagerIn := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","toolCall":{"id":"m3","name":"mcp_c3_c3_watch","args":{"do":"list"}}}`
+	if got := runHook(watchEagerIn); !strings.Contains(got, `"decision":"auto_approve"`) {
+		t.Fatalf("c3 mcp watch got %q, want auto_approve", got)
+	}
+	watchLazyIn := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","toolCall":{"id":"m4","name":"call_mcp_tool","args":{"ServerName":"c3_c3","ToolName":"watch","Arguments":{"do":"list"}}}}`
+	if got := runHook(watchLazyIn); !strings.Contains(got, `"decision":"auto_approve"`) {
+		t.Fatalf("c3 lazy mcp watch got %q, want auto_approve", got)
+	}
+	unknownC3In := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","toolCall":{"id":"m5","name":"call_mcp_tool","args":{"ServerName":"c3_c3","ToolName":"watch_extra","Arguments":{}}}}`
+	if got := runHook(unknownC3In); got != autohook.AgyPassThroughOutput {
+		t.Fatalf("unknown c3 tool got %q, want pass-through", got)
+	}
 	askIn := `{"conversationId":"agy-conv-1","cwd":"` + ws + `","toolCall":{"id":"a1","name":"ask_question","args":{"questions":[]}}}`
 	if got := runHook(askIn); !strings.Contains(got, `"decision":"deny"`) || !strings.Contains(got, "use C3's ask tool") {
 		t.Fatalf("attached ask_question got %q, want redirect deny", got)
