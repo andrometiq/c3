@@ -700,13 +700,15 @@ func (w *RouteWorker) shutdown() (isLeft bool, receipts []Job) {
 	if w.broker == nil {
 		return false, nil
 	}
+	isSentAgain := false // after a stop, Telegram also sends what came behind a message that was given back
 	for _, item := range dropped {
 		if item.IsEvent() {
-			isLeft = w.storeTap(item.Inbound) || isLeft
+			isLeft = !isSentAgain && w.storeTap(item.Inbound) || isLeft
 		} else if resender := w.resender(); resender == "" {
 			w.accept(item, resender)
 		} else {
 			w.markPersistFailed(item.Inbound)
+			isSentAgain = w.broker.Workers.ctx.Err() != nil
 		}
 	}
 	return isLeft || len(w.batch) > 0, receipts

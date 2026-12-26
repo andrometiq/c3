@@ -145,11 +145,11 @@ func TestTurnWatchReadsTheRecord(t *testing.T) {
 	appendRecord(t, path, entryAt(prompt, at))
 	want(true, "next turn")
 
-	// /clear: another record.
+	// /clear: another record, which comes a moment after its first prompt.
 	path = filepath.Join(t.TempDir(), "next.jsonl")
-	appendRecord(t, path, "")
-	want(false, "new record")
-	appendRecord(t, path, entryAt(prompt, now))
+	want(false, "cleared")
+	now = now.Add(time.Second)
+	appendRecord(t, path, entryAt(prompt, now.Add(-500*time.Millisecond)))
 	want(true, "first turn in it")
 	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)

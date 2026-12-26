@@ -53,16 +53,19 @@ func (w *turnWatch) start() time.Time {
 func (w *turnWatch) isOn(path string, now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if path != "" && path != w.path {
+		if w.path != "" {
+			w.started = now // /resume: that record can have an old turn that a crash left open
+		}
+		w.path, w.offset = path, math.MaxInt64 // noted at once: after /clear the file comes with the first prompt
+	}
 	size, isReadable := transcriptOffset(path)
 	if !isReadable {
 		w.offset = math.MaxInt64 // read it anew if it comes back
 		return false
 	}
-	if w.path != "" && path != w.path {
-		w.started = now // /resume or /clear: that record can have an old turn that a crash left open
-	}
-	if path != w.path || size < w.offset {
-		w.path, w.offset, w.discarding, w.state = path, max(0, size-turnTailBytes), false, turnState{}
+	if size < w.offset {
+		w.offset, w.discarding, w.state = max(0, size-turnTailBytes), false, turnState{}
 	}
 	for w.offset < size {
 		next, _ := scanReceiptRecords(path, w.offset, &w.discarding, func(line []byte) bool {

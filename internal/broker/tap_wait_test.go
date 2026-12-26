@@ -350,6 +350,28 @@ func TestATapThatC3HadNoTimeForIsStored(t *testing.T) {
 	}
 }
 
+// Telegram sends all again from the first message on that C3 gave back, but only to a C3 that starts anew.
+func TestATapBehindAMessageGivenBackComesOnce(t *testing.T) {
+	for name, want := range map[string]int{"C3 stops": 0, "only its worker": 1} {
+		t.Run(name, func(t *testing.T) {
+			b, w, s, _, _ := negotiatedFixture(t)
+			tellTurns(b, s)
+			message := inboundOn(w.key.ChatID, nil, 9, "typed")
+			message.Channel = w.key.Channel
+			w.queue = make(chan Job, 2)
+			w.queue <- Job{Kind: JobInbound, Inbound: message}
+			w.queue <- Job{Kind: JobInbound, Inbound: tapInbound(w.key, "yes")}
+			if want == 1 {
+				b.Workers = NewWorkerPool(context.Background(), time.Minute, b) // the fixture's has stopped
+			}
+			w.shutdown()
+			if n, _ := b.Queue.Pending(queueRouteKey(w.key)); n != want {
+				t.Errorf("%d stored, want %d", n, want)
+			}
+		})
+	}
+}
+
 // Without turns:1 a tap is a row like any other, as it was before.
 func TestTapForAnOlderAdapterIsAnOrdinaryRow(t *testing.T) {
 	b, w, _, _, ctx := negotiatedFixture(t)
