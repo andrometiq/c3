@@ -15,9 +15,10 @@ topic answers there. Claude Code on one project, Codex on the next, no app switc
 - **The sessions are the ones already in your terminal.** C3 is a bridge, not a runtime. No
   hosted copy of your repo, no second agent, no subscription. Your bot token, your queue, your
   hardware.
-- **Approve tool calls from your phone.** With Claude Code, T3 Code (Claude Code and Codex shell
-  commands), and opt-in Antigravity CLI, the topic shows the literal command and an Allow/Deny
-  keyboard. A tap from an allowlisted operator authorizes it; anyone else's tap is ignored.
+- **Approve tool calls from your phone.** With Claude Code and opt-in Antigravity CLI, the topic
+  shows the literal command and an Allow/Deny keyboard. With T3 Code it shows, for every agent,
+  what T3 says of the request. A tap from an allowlisted operator authorizes it; anyone else's tap
+  is ignored.
 - **Voice in.** Send a voice note; the session receives the transcript as a native turn.
 - **Nothing gets lost.** Messages are held durably until delivered or fetched, within
   the queue's documented limits (1,000 messages / 90 days).

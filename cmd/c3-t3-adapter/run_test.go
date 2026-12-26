@@ -131,6 +131,12 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 		}
 		return json.Unmarshal([]byte(`{"thread":{"id":"thread:1","projectId":"project:1"}}`), result)
 	}
+	if method == "orchestration.getTurnItem" && f.lists[method] == "away" {
+		return t3.ErrDown
+	}
+	if method == "orchestration.getTurnItem" {
+		return json.Unmarshal([]byte(cmp.Or(f.lists[method], `{"item":null}`)), result)
+	}
 	if method != "orchestration.dispatchCommand" {
 		f.commands = append(f.commands, map[string]any{"method": method, "payload": payload})
 		if method == "orchestration.forceStopThread" && f.onForce != nil {

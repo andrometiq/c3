@@ -30,8 +30,8 @@ import (
 )
 
 // The card of a prompt with the whole input of its call (ipc.PermissionReq.Input). It shows every field by its name. A
-// text stands on lines of its own that begin with "│ ", which no text can write, and any other value as JSON behind the
-// name: so the text "true" and the value true look different, and nothing in the input can pass for C3's own words.
+// text stands on lines of its own, and any other value as JSON behind the name: so the text "true" and the value true look
+// different. Both begin with "│ ", which no text can write, so nothing in the input can pass for C3's own words.
 
 const (
 	permCardLimit  = 3800 // UTF-16 units as it is sent; the rest of Telegram's 4096 is for how it ends
@@ -86,7 +86,7 @@ func writePermInput(req *ipc.PermissionReq, lead, tail string) (file []byte, err
 	card = permWhere(req, real, permCut)
 	for _, field := range fields {
 		var text string
-		if slices.Contains([]string{"file_path", "notebook_path", "path", "url"}, field.key) && json.Unmarshal(field.value, &text) == nil {
+		if slices.Contains([]string{"file_path", "notebook_path", "path", "url", "tool", "files", "warning"}, field.key) && json.Unmarshal(field.value, &text) == nil {
 			card += field.key + ":\n" + autoValueLinePrefix + permCut(permLine(text)) + "\n"
 		}
 	}
@@ -115,13 +115,23 @@ func realPlaces(fields []inputField, folder string) (places []string) {
 			paths = []string{path}
 		case "paths":
 			_ = json.Unmarshal(field.value, &paths)
+		case "files": // T3's, each on a line with what happens to it
+			_ = json.Unmarshal(field.value, &path)
+			for _, line := range strings.Split(path, "\n") {
+				_, names, _ := strings.Cut(line, " ")
+				paths = append(paths, strings.Split(names, " -> ")...)
+			}
 		}
 		for _, path := range paths {
+			if field.key == "files" && strings.HasPrefix(path, `"`) { // T3's card has a name in quotes that could pass for two
+				places = append(places, "")
+				continue
+			}
 			if rest, isHome := strings.CutPrefix(path, "~/"); isHome {
 				home, _ := os.UserHomeDir()
 				path = home + "/" + rest
 			}
-			if path != "" && !filepath.IsAbs(path) {
+			if path != "" && !filepath.IsAbs(path) && folder != "" { // else nobody said where the call runs
 				path = folder + string(filepath.Separator) + path
 			}
 			if !filepath.IsAbs(path) {
@@ -200,7 +210,7 @@ func permWhere(req *ipc.PermissionReq, real []string, cut func(string) string) (
 	}
 	for _, place := range real {
 		if place == "" {
-			where += "The path is a link. Where it leads is unknown.\n"
+			where += "The path may be a link. Where it leads is unknown.\n"
 			continue
 		}
 		where += "The path is a link. Real place: " + cut(permLine(place)) + "\n"
@@ -239,7 +249,7 @@ func permFields(fields []inputField, width int) string {
 		}
 		var compact bytes.Buffer
 		_ = json.Compact(&compact, field.value) // inputFields has seen that it is JSON
-		writeWrappedLine(&out, name+": ", permLine(compact.String()), width)
+		writeWrappedLine(&out, name+": "+autoValueLinePrefix, permLine(compact.String()), width)
 	}
 	return out.String()
 }

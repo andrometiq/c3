@@ -521,10 +521,10 @@ func TestTheWebChatHearsOfAnApprovalWithoutACard(t *testing.T) {
 		want   []string
 		in     ipc.RouteRef
 	}{
-		"that C3 can't show":    {append([]string{runs("a", 10, "rm x")}, requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "rm")), "", []string{seeT3, waits}, webChat()},
+		"that C3 can't show":    {with(asksFor("a", 10, "rm x"), `"kind":"command"`, `"kind":"unheard-of"`), "", []string{seeT3, waits}, webChat()},
 		"with one of C3's keys": {asksFor("a", 10, "curl key"), ipc.PermissionRefused, []string{"run this command: curl key", keyText, waits}, webChat()},
 		"with a card":           {asksFor("a", 10, "make"), "", []string{"run this command: make"}, webChat()}, // the broker tells it
-		"for the topic":         {append([]string{runs("a", 10, "rm x")}, requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "rm")), "", []string{seeT3}, alpha()},
+		"for the topic":         {with(asksFor("a", 10, "rm x"), `"kind":"command"`, `"kind":"unheard-of"`), "", []string{seeT3}, alpha()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, chat, adapter := connectedChat(t)

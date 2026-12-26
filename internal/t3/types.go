@@ -74,6 +74,8 @@ type (
 	}
 	// Task is work an agent left running. T3 0.1.17 often names only the item that started it, not the run.
 	Task struct{ TaskID, Kind, RunID, ItemID string }
+	// Change is what happens to one file.
+	Change struct{ Operation, Path, OldPath string }
 	// TurnItem is one line of a turn; Type says which fields it has.
 	TurnItem struct {
 		ID, Type, RunID, Status, Title, MessageID, Text string
@@ -81,13 +83,21 @@ type (
 
 		ToolName, ToolNonExecutionKind string
 		Input                          json.RawMessage                   // a command's is a string, a tool's its arguments
+		Description                    string                            // of a command, in the agent's words
+		Monitor                        bool                              // a command that goes on watching
 		NativeItemRef                  struct{ NativeID, Driver string } // Driver: which kind of agent
 
-		Monitor                                bool // a command that goes on watching; only ACP agents have it here
-		CompletedAt                            string
-		RequestID, RequestKind, Prompt, Reason string
-		SecretStatus                           string
-		Questions                              []Question
+		FileName, Operation     string // of a change; with several files only Changes has them all
+		Changes                 []Change
+		DiffStr, OldStr, NewStr string   // a thread's stream never has them, orchestration.getTurnItem does
+		Patterns                []string // what is looked for on the web, or an address
+
+		UpdatedAt, CompletedAt         string
+		RequestID, RequestKind, Prompt string
+		Options                        []struct{ Decision, Warning string } // the answers to an approval, if T3 names them
+		Fields                         map[string]json.RawMessage           `json:"-"` // of an approval: all of them, by T3's names
+		SecretStatus                   string
+		Questions                      []Question
 
 		Notification
 		Failure struct{ Class, Message, ResetAt string } // ResetAt: when a usage limit ends, if that is known
@@ -103,6 +113,16 @@ type (
 func as[Record any](raw json.RawMessage) (any, error) {
 	record := new(Record)
 	return record, json.Unmarshal(raw, record)
+}
+
+// UnmarshalJSON also keeps the fields of an approval that C3 doesn't know: they belong to what is asked.
+func (i *TurnItem) UnmarshalJSON(raw []byte) error {
+	type plain TurnItem
+	err := json.Unmarshal(raw, (*plain)(i))
+	if err == nil && i.Type == "approval_request" {
+		err = json.Unmarshal(raw, &i.Fields)
+	}
+	return err
 }
 
 // eventRecords are the events C3 reads, with their entry in records; a turn item's follows from its type.

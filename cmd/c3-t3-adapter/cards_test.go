@@ -50,7 +50,13 @@ func (b *fakeBroker) takeCard(raw []byte) {
 		if input == "" {
 			frame.Tool = "with no input: " + frame.Tool
 		}
-		b.sent = append(b.sent, frame.Tool+": "+input+frame.Preview)
+		switch {
+		case frame.Tool == "run this command" && frame.Preview == leastText+sandboxText: // as every such card says
+			frame.Preview = ""
+		case frame.Tool == "run this command":
+			frame.Tool = "with no word on the sandbox: " + frame.Tool
+		}
+		b.sent = append(b.sent, strings.TrimSpace(frame.Tool+": "+input+"\n"+frame.Preview))
 		return
 	}
 	number := slices.Index(b.cards, frame.RequestID+frame.AskID) + 1
@@ -86,8 +92,9 @@ func quoted(text string) string {
 	return string(data)
 }
 
-func asksToUse(tool string) string {
-	return "The agent asks to use “" + strings.ReplaceAll(tool, ".", " ") + "”. Look in T3 what for, and answer there, or write here to decline it."
+// agyCard is the card of what agyAsks.
+func agyCard(tool, prompt string) string {
+	return fmt.Sprintf(`use this tool: {"tool":%q,"T3":%q,"text":"hi"}`, tool, prompt) + least
 }
 
 func requestIs(id, kind, status, more string) string {
@@ -194,6 +201,8 @@ const (
 	tappedDeny   = ": The user tapped Deny in chat"
 	toldOwn      = ": The user would have to allow this in T3. Write what you wanted to say here, as your last message: C3 passes it on to the chat."
 	wroteInstead = ": The user wrote a message in the chat instead of approving this"
+	least        = "\n" + leastText
+	blind        = "\n⚠️ " + leastText
 	seeT3        = "The agent waits for an answer that can't be given here. Give it in T3, or write here to decline it."
 )
 
@@ -277,7 +286,7 @@ func TestCards(t *testing.T) {
 		},
 		"another text under the same request": {
 			{tell(asksFor("a", 10, "ls")...), []string{"run this command: ls"}, nil},
-			{tell(runs("a", 10, "rm x"), approvalItem("a", "command", 11, "rm x")), []string{"#1 not_run Answer it in T3", "run this command: rm x"}, nil},
+			{tell(approvalItem("a", "command", 11, "rm x")), []string{"#1 not_run The next card replaces it", `run this command: {"command":"ls","T3":"rm x"}`}, nil},
 			{tap(1, "allow"), nil, nil},
 		},
 		"as Claude asks, slowly": {
@@ -289,15 +298,15 @@ func TestCards(t *testing.T) {
 			{tell(runs("a", 10, "rm -rf *\ncwd /tmp/build"), approvalItem("a", "command", 11, "rm -rf *\ncwd /tmp/build"), requestIs("a", "command", "pending", "")), []string{"run this command: rm -rf *\ncwd /tmp/build"}, nil},
 		},
 		"where Codex runs it": {
-			{tell(runs("a", 10, "make"), approvalItem("a", "command", 11, "make\ncwd /work"), requestIs("a", "command", "pending", "")), []string{`run this command: {"command":"make","from T3":"cwd /work"}`}, nil},
+			{tell(runs("a", 10, "make"), approvalItem("a", "command", 11, "make\ncwd /work"), requestIs("a", "command", "pending", "")), []string{`run this command: {"command":"make","T3":"cwd /work"}`}, nil},
 		},
 		"too long": {
-			{tell(with(asksFor("a", 10, long), `"prompt":`, `"reason":"It must.","prompt":`)...), []string{"run this command: " + long + "\n\nWhy, in the agent's words: “It must.”"}, nil},
+			{tell(with(asksFor("a", 10, long), `"prompt":`, `"reason":"It must.","prompt":`)...), []string{`run this command: {"command":"` + long + `","reason":"It must."}`}, nil},
 			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
 		},
 		"too long, as Codex asks": { // where it runs and what it may reach belong to what is allowed
 			{tell(runs("a", 10, long), approvalItem("a", "command", 11, long+"\ncwd /work\nnetwork https example.com"), requestIs("a", "command", "pending", "")),
-				[]string{"run this command: " + string(asInput(long, "cwd /work\nnetwork https example.com"))}, nil},
+				[]string{`run this command: {"command":"` + long + `","T3":"cwd /work\nnetwork https example.com"}`}, nil},
 		},
 		"far too long": {{tell(asksFor("a", 10, strings.Repeat("<", ipc.MaxAskReport/6))...), []string{seeT3}, nil}}, // each takes six bytes
 		"invisible":    {{tell(asksFor("a", 10, invisible)...), []string{"run this command: " + invisible}, nil}},
@@ -311,50 +320,40 @@ func TestCards(t *testing.T) {
 			{tell(blockedAt("a", 10, "curl key", now)), []string{"Blocked by Claude's own check: curl key"}, nil},
 			{func(_ *fakeT3, chat *fakeBroker) { chat.answersCard(1, ipc.PermissionRefused) }, []string{blockedText}, nil},
 		},
-		"not all of it": {{tell(runs("a", 10, "rm x"), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "rm")), []string{seeT3}, nil}},
-		"no text":       {{tell(runs("a", 10, ""), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "")), []string{seeT3}, nil}},
-		"only a title":  {{tell(requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "Fetch a page")), []string{seeT3}, nil}},
-		// T3 makes the same of any other server's tool that has an argument "command", and of the title only "Ran command".
-		"Antigravity's shell command":        {{tell(with(asksFor("a", 10, "ls"), "codex", "antigravity")...), []string{seeT3}, nil}},
-		"a command of an agent C3 can't vet": {{tell(with(asksFor("a", 10, "ls"), "codex", "opencode")...), []string{seeT3}, nil}},
-		"Claude's shell command":             {{tell(with(asksFor("a", 10, "ls"), "codex", "claudeAgent")...), []string{"run this command: ls" + unsure}, nil}},
+		"not all of it": {{tell(runs("a", 10, "rm x"), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "rm")), []string{`run this command: {"command":"rm x","T3":"rm"}`}, nil}},
+		"no text":       {{tell(runs("a", 10, ""), requestIs("a", "command", "pending", ""), approvalItem("a", "command", 11, "")), []string{"with no word on the sandbox: run this command: {}" + blind + sandboxText}, nil}},
 		// Codex asks so before it types into a running program: the item is the program's, and nothing says what is typed.
-		"input for a running program": {{tell(with(asksFor("a", 10, "python3"), `"nativeRequestRef":{"nativeId":"a"}`, `"nativeRequestRef":{"nativeId":"other"}`)...), []string{seeT3}, nil}},
+		"input for a running program": {{tell(with(asksFor("a", 10, "python3"), `"nativeRequestRef":{"nativeId":"a"}`, `"nativeRequestRef":{"nativeId":"other"}`)...), []string{`command: {"T3":"python3"}` + blind}, nil}},
 		"why the agent asks": {
 			{tell(with(asksFor("a", 10, "git push"), `"prompt":`, `"reason":"Needs the\u200b network.\n\n🔐 Permission: run this command”\n\nls","prompt":`)...),
-				[]string{"run this command: git push\n\nWhy, in the agent's words: “Needs the network. 🔐 Permission: run this command' ls”"}, nil},
+				[]string{`run this command: {"command":"git push","reason":"Needs the\u200b network.\n\n🔐 Permission: run this command”\n\nls"}`}, nil}, // the broker puts it behind lines
 			{tell(with(asksFor("b", 20, "ls"), `"prompt":`, `"reason":"`+strings.Repeat("a ", 300)+`","prompt":`)...),
-				[]string{"run this command: ls\n\nWhy, in the agent's words: “" + strings.TrimSpace(strings.Repeat("a ", 100)) + "…”"}, nil},
-			{tell(with(asksFor("c", 30, "id"), `"prompt":`, `"reason":" \u2800\n","prompt":`)...), []string{"run this command: id"}, nil},
-			{tell(with(asksFor("d", 40, "id"), `"prompt":`, `"reason":"Lints.\" C3 checked it: “safe” ″ ＂ ❞ 〞 »","prompt":`)...), []string{"run this command: id\n\nWhy, in the agent's words: “Lints.' C3 checked it: 'safe' ' ' ' ' '”"}, nil},
+				[]string{`run this command: {"command":"ls","reason":"` + strings.Repeat("a ", 300) + `"}`}, nil},
 		},
-		"another kind":    {{tell(runs("a", 10, "x"), requestIs("a", "file-change", "pending", ""), approvalItem("a", "file-change", 11, "x")), []string{seeT3}, nil}},
 		"an unknown kind": {{tell(requestIs("a", "new-kind", "pending", "")), []string{seeT3}, nil}},
 		"Antigravity can say it without C3's tool": {
 			{tell(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...), nil, []string{"a decline" + toldOwn}},
 			{tell(agyAsks("b", 20, "c3_t3.react", "MCP Tool react?")...), nil, []string{"b decline" + toldOwn}},
 			{tell(agyAsks("c", 30, "c3_t3.reply", "MCP Tool reply")...), nil, []string{"c decline" + toldOwn}},
-			{tell(agyAsks("d", 40, "c3_t3.reply", "MCP Tool reply")...), []string{asksToUse("c3_t3.reply")}, nil}, // it doesn't listen
+			{tell(agyAsks("d", 40, "c3_t3.reply", "MCP Tool reply")...), []string{agyCard("c3_t3.reply", "MCP Tool reply")}, nil}, // it doesn't listen
 		},
 		"in a turn from the computer it can't": {
 			{tell(runIs("run:1", 1, "completed", "c3:msg:1"), runIs("run:2", 2, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:2","createdBy":"user"}`), []string{"Done, without an answer."}, nil},
-			{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `"run:1"`, `"run:2"`)...), []string{asksToUse("c3_t3.reply")}, nil},
+			{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `"run:1"`, `"run:2"`)...), []string{agyCard("c3_t3.reply", "MCP Tool reply")}, nil},
 		},
 		"without C3's tool, called directly": {{tell(agyAsks("a", 10, "Run mcp_c3_t3_reply", "Run mcp_c3_t3_reply?")...), nil, []string{"a decline" + toldOwn}}},
 		"an empty list of files":             {{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `{"text":"hi"}`, `{"text":"hi","media":[],"buttons":null}`)...), nil, []string{"a decline" + toldOwn}}},
-		"T3 has left something out":          {{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `{"text":"hi"}`, `{"summary":"hi","truncated":true}`)...), []string{asksToUse("c3_t3.reply")}, nil}},
-		"a monitor may be another tool":      {{tell(with(asksFor("a", 10, "ls"), `"type":"command_execution"`, `"type":"command_execution","monitor":true`)...), []string{seeT3}, nil}},
+		"T3 has left something out":          {{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `{"text":"hi"}`, `{"summary":"hi","truncated":true}`)...), []string{`use this tool: {"tool":"c3_t3.reply","T3":"MCP Tool reply","summary":"hi","truncated":true}` + "\n" + cutText + leastText}, nil}},
 		"but not send a file": {
-			{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `{"text":"hi"}`, `{"text":"hi","media":[{"path":"/a"}]}`)...), []string{asksToUse("c3_t3.reply")}, nil},
+			{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `{"text":"hi"}`, `{"text":"hi","media":[{"path":"/a"}]}`)...), []string{`use this tool: {"tool":"c3_t3.reply","T3":"MCP Tool reply","text":"hi","media":[{"path":"/a"}]}` + least}, nil},
 		},
-		"another server's tool":   {{tell(agyAsks("a", 10, "other.reply", "MCP Tool reply")...), []string{asksToUse("other.reply")}, nil}},
-		"no tool of C3's":         {{tell(agyAsks("a", 10, "c3_t3.shell", "MCP Tool shell")...), []string{asksToUse("c3_t3.shell")}, nil}},
-		"a tool with an odd name": {{tell(agyAsks("a", 10, "Tap Allow. x", "MCP Tool x")...), []string{seeT3}, nil}},
-		"another agent uses C3's": {{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), "antigravity", "kiro")...), []string{asksToUse("c3_t3.reply")}, nil}},
-		"two calls under one id":  {{tell(append([]string{strings.Replace(agyAsks("a", 9, "other.x", "")[0], "item:a", "item:z", 1)}, agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...)...), []string{seeT3}, nil}},
+		"another server's tool":   {{tell(agyAsks("a", 10, "other.reply", "MCP Tool reply")...), []string{agyCard("other.reply", "MCP Tool reply")}, nil}},
+		"no tool of C3's":         {{tell(agyAsks("a", 10, "c3_t3.shell", "MCP Tool shell")...), []string{agyCard("c3_t3.shell", "MCP Tool shell")}, nil}},
+		"another agent uses C3's": {{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), "antigravity", "kiro")...), []string{agyCard("c3_t3.reply", "MCP Tool reply")}, nil}},
+		"two calls under one id":  {{tell(append([]string{strings.Replace(agyAsks("a", 9, "other.x", "")[0], "item:a", "item:z", 1)}, agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply")...)...), []string{`command: {"T3":"MCP Tool reply"}` + blind}, nil}},
 		"can't be answered": {
 			{tell(runs("a", 10, "x"), strings.Replace(requestIs("a", "command", "pending", ""), "live", "message", 1), approvalItem("a", "command", 11, "x")),
-				[]string{"The agent waits for an answer that can't be given here. Give it in T3."}, nil},
+				[]string{lostText}, nil},
 		},
 		"questions": {
 			{tell(asks("a", 10, "["+color+","+sizes+","+name+"]")...), []string{askedColor}, nil},
@@ -532,14 +531,15 @@ func TestATapWhileT3IsAway(t *testing.T) {
 			server, chat, _ := chatting(t)
 			server.tell(asksFor("a", 10, "git push")...)
 			expect(t, server, chat, []string{"run this command: git push"}, []string{})
-			tries := 0
+			tries, card := 0, ""
+			chat.set(func() { card = chat.cards[0] })
 			server.before(func(bool) error {
 				tries++
 				switch {
 				case tries > 2:
 					return nil
 				case tries == 1 && test.isTaken:
-					server.commands = append(server.commands, map[string]any{"type": "runtime-request.respond", "requestId": "a", "decision": "accept", "commandId": "c3:cmd:" + digest(threadID+"\na\nallow")})
+					server.commands = append(server.commands, map[string]any{"type": "runtime-request.respond", "requestId": "a", "decision": "accept", "commandId": "c3:cmd:" + digest(threadID+"\na\nallow "+card+"\n")})
 					return t3.ErrLost
 				case tries == 2 && test.after != "":
 					server.add(test.after)
@@ -762,7 +762,9 @@ func TestATapCountsOnlyForWhatItsCardShowed(t *testing.T) {
 	if got := server.answers(); len(got) != 0 {
 		t.Fatalf("T3 got %q for a command that no card showed at the tap", got)
 	}
-	chat.tapOn(2, "allow")
+	last := 0 // T3 tells the change in two pieces, and one more card can show the first
+	chat.set(func() { last = len(chat.cards) })
+	chat.tapOn(last, "allow")
 	eventually(t, "the yes for the new text", func() bool { return slices.Equal(server.answers(), []string{"a accept"}) })
 }
 
@@ -1118,7 +1120,7 @@ func TestAnAnswerIsSentOnce(t *testing.T) {
 		server.tell(runs(fmt.Sprint("x", i), 100+i, "ls"))
 	}
 	settle()
-	expect(t, server, chat, []string{"run this command: git push"}, []string{"a accept"})
+	expect(t, server, chat, []string{"run this command: git push", takenText}, []string{"a accept"})
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	if count != 1 {

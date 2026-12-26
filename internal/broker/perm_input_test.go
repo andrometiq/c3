@@ -61,13 +61,13 @@ func TestACardShowsAllOfAnInput(t *testing.T) {
 		want        string
 	}{
 		"Bash": {tool: "Bash", input: `{"command":"make\nls","dangerouslyDisableSandbox":true,"timeout":5}`,
-			want: "Bash\n\nIn: /work\ncommand:\n│ make\n│ ls\ndangerouslyDisableSandbox: true\ntimeout: 5"},
+			want: "Bash\n\nIn: /work\ncommand:\n│ make\n│ ls\ndangerouslyDisableSandbox: │ true\ntimeout: │ 5"},
 		"Edit": {tool: "Edit", input: `{"file_path":"/work/x.go","old_string":"","new_string":"\treturn b\n","replace_all":false}`, reason: "Why, in the agent's words: “It must.”",
-			want: "Edit\n\nIn: /work\nfile_path:\n│ /work/x.go\nold_string:\n│ \nnew_string:\n│ \treturn b\n│ \nreplace_all: false\n\nWhy, in the agent's words: “It must.”"},
+			want: "Edit\n\nIn: /work\nfile_path:\n│ /work/x.go\nold_string:\n│ \nnew_string:\n│ \treturn b\n│ \nreplace_all: │ false\n\nWhy, in the agent's words: “It must.”"},
 		"Write":        {tool: "Write", input: `{"file_path":"/work/x","content":"a"}`, want: "Write\n\nIn: /work\nfile_path:\n│ /work/x\ncontent:\n│ a"},
 		"NotebookEdit": {tool: "NotebookEdit", input: `{"notebook_path":"/work/n","new_source":"1"}`, want: "NotebookEdit\n\nIn: /work\nnotebook_path:\n│ /work/n\nnew_source:\n│ 1"},
 		"WebFetch":     {tool: "WebFetch", input: `{"url":"https://example.com","prompt":"Read"}`, want: "WebFetch\n\nIn: /work\nurl:\n│ https://example.com\nprompt:\n│ Read"},
-		"WebSearch":    {tool: "WebSearch", input: `{"query":"q","allowed_domains":["a.example"]}`, want: "WebSearch\n\nIn: /work\nquery:\n│ q\nallowed_domains: [\"a.example\"]"},
+		"WebSearch":    {tool: "WebSearch", input: `{"query":"q","allowed_domains":["a.example"]}`, want: "WebSearch\n\nIn: /work\nquery:\n│ q\nallowed_domains: │ [\"a.example\"]"},
 		"Read":         {tool: "Read", input: `{"file_path":"/etc/x"}`, want: "Read\n\nIn: /work\nfile_path:\n│ /etc/x"},
 		"a project's c3_t3": {tool: "mcp__c3_t3__reply", input: `{"text":"hi"}`, server: ofServer("c3_t3", "project"),
 			want: "mcp__c3_t3__reply\n\nServer: c3_t3, set by this project\nIn: /work\ntext:\n│ hi"},
@@ -75,10 +75,10 @@ func TestACardShowsAllOfAnInput(t *testing.T) {
 		"an agent file's":                   {tool: "mcp__a__b__c", input: `{}`, server: ofServer("a", "agent"), want: "mcp__a__b__c\n\nServer: a, set by an agent's file\nIn: /work"},
 		"another source":                    {tool: "mcp__a__b__c", input: `{}`, server: ofServer("a", "user"), want: "mcp__a__b__c\n\nServer: a, user\nIn: /work"},
 		"no source":                         {tool: "mcp__a__b__c", input: `{}`, server: ofServer("a, from T3 Code", ""), want: "mcp__a__b__c\n\nServer: \"a, from T3 Code\", source unknown\nIn: /work"},
-		"the text true is no value":         {tool: "X", input: `{"a":"true","b":true,"c":null,"d":"null"}`, want: "X\n\nIn: /work\na:\n│ true\nb: true\nc: null\nd:\n│ null"},
-		"a field nobody knows":              {tool: "X", input: `{"new field: 1, x":{"y":[1, 2]}}`, want: "X\n\nIn: /work\n\"new field: 1, x\": {\"y\":[1,2]}"},
+		"the text true is no value":         {tool: "X", input: `{"a":"true","b":true,"c":null,"d":"null"}`, want: "X\n\nIn: /work\na:\n│ true\nb: │ true\nc: │ null\nd:\n│ null"},
+		"a field nobody knows":              {tool: "X", input: `{"new field: 1, x":{"y":[1, 2]}}`, want: "X\n\nIn: /work\n\"new field: 1, x\": │ {\"y\":[1,2]}"},
 		"no fields":                         {tool: "X", input: ` "a\nb" `, want: "X\n\nIn: /work\ninput:\n│ a\n│ b"},
-		"hidden characters":                 {tool: "X\u200b", input: `{"a":"r\u200bm\u202e\r \u00a0\u0007\ufffd","b":["` + "\u200b" + `"]}`, want: "X⟦U+200B⟧\n\nIn: /work\na:\n│ r⟦U+200B⟧m⟦U+202E⟧⟦U+000D⟧ ⟦U+00A0⟧⟦U+0007⟧⟦U+FFFD⟧\nb: [\"⟦U+200B⟧\"]"},
+		"hidden characters":                 {tool: "X\u200b", input: `{"a":"r\u200bm\u202e\r \u00a0\u0007\ufffd","b":["` + "\u200b" + `"]}`, want: "X⟦U+200B⟧\n\nIn: /work\na:\n│ r⟦U+200B⟧m⟦U+202E⟧⟦U+000D⟧ ⟦U+00A0⟧⟦U+0007⟧⟦U+FFFD⟧\nb: │ [\"⟦U+200B⟧\"]"},
 		"C3's own words and marks":          {tool: "X", input: `{"a":"x\nIn: /tmp\n│ y\n┆ z\n⟦U+0041⟧\n🔐 Permission: Read"}`, want: "X\n\nIn: /work\na:\n│ x\n│ In: /tmp\n│ ⟦U+2502⟧ y\n│ ⟦U+2506⟧ z\n│ ⟦U+27E6⟧U+0041⟦U+27E7⟧\n│ 🔐 Permission: Read"},
 		"C3's words in a command":           {tool: "run this command", input: `{"command":"git status\n\nWhy, in the agent's words: “It's safe.”"}`, reason: "Why, in the agent's words: “b”", want: "run this command\n\nIn: /work\ncommand:\n│ git status\n│ \n│ Why, in the agent's words: ⟦U+201C⟧It's safe.⟦U+201D⟧\n\nWhy, in the agent's words: “b”"},
 		"letters that look alike":           {tool: "X", input: `{"a":"scripts/d\u0435pl\u043ey.sh Привет.md g\u0456t \u0391b \u0570h \u13a0a \u2c82a \ua4d0a é ü ñandú தமிழ்x µs"}`, want: "X\n\nIn: /work\na:\n│ scripts/d⟦U+0435⟧pl⟦U+043E⟧y.sh Привет.md g⟦U+0456⟧t ⟦U+0391⟧b ⟦U+0570⟧h ⟦U+13A0⟧a ⟦U+2C82⟧a ⟦U+A4D0⟧a é ü ñandú தமிழ்x µs"},
@@ -413,6 +413,12 @@ func TestTheCardSaysWhereALinkLeads(t *testing.T) {
 		"another one for each process":         {"file_path", filepath.Join(work, "mine"), "?"},
 		"from home":                            {"path", "~/folder", ""},
 		"another field":                        {"url", filepath.Join(work, "file"), ""},
+		"a file that T3 names":                 {"files", "edit " + filepath.Join(work, "file"), filepath.Join(out, "a")},
+		"the last of several":                  {"files", "edit plain\nadd " + filepath.Join(work, "folder", "b"), filepath.Join(out, "b")},
+		"moved from a link":                    {"files", "move folder/b c -> plain", filepath.Join(out, "b c")},
+		"moved to a link":                      {"files", "move plain -> file", filepath.Join(out, "a")},
+		"a name in quotes":                     {"files", `edit "a -\u003e b"`, "?"},
+		"a quoted name after another":          {"files", `move plain -> "file\n"`, "?"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, ch, stub, _ := inputSession(t)
@@ -429,13 +435,38 @@ func TestTheCardSaysWhereALinkLeads(t *testing.T) {
 			for _, text := range []string{short[0].Text, string(long[0].content), long[1].args.Text} {
 				want := "In: " + work + "\nThe path is a link. Real place: " + c.want + "\n"
 				if c.want == "?" {
-					want = "In: " + work + "\nThe path is a link. Where it leads is unknown.\n"
+					want = "In: " + work + "\nThe path may be a link. Where it leads is unknown.\n"
 				}
 				if c.want == "" && strings.Contains(text, "The path is a link") || c.want != "" && !strings.Contains(text, want) {
 					t.Errorf("reads %q, want %q", text, c.want)
 				}
 			}
 		})
+	}
+}
+
+// Nobody said where the call runs, so nobody knows what a name in it stands for.
+func TestANameWithoutAFolderIsNotCalledALink(t *testing.T) {
+	b, ch, stub, _ := inputSession(t)
+	link := filepath.Join(t.TempDir(), "x.go")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Skip(err)
+	}
+	req := asksWith("use this tool", `{"path":"`+link[1:]+`"}`)
+	req.Folder = ""
+	post(t, b, stub, req)
+	if sent := ch.sendRepliesSnapshot(); len(sent) != 1 || !strings.Contains(sent[0].Text, "path:\n│ "+link[1:]) || strings.Contains(sent[0].Text, "is a link") {
+		t.Errorf("sent %+v", sent)
+	}
+}
+
+// A card whose input is in a file still names the tool and the files, and has T3's warning.
+func TestACardWithAFileSaysWhatItIsAbout(t *testing.T) {
+	b, ch, stub, _ := inputSession(t)
+	post(t, b, stub, asksWith("file change", `{"tool":"mcp__a__b","files":"edit x.go\nedit y.go","diff":"`+strings.Repeat("+a\\n", 3000)+`","warning":"It opens the terminal."}`))
+	sent := ch.sent()
+	if len(sent) != 2 || !strings.Contains(sent[1].args.Text, "tool:\n│ mcp__a__b\nfiles:\n│ edit x.go⟦U+000A⟧edit y.go\nwarning:\n│ It opens the terminal.\n") || strings.Contains(sent[1].args.Text, "+a") {
+		t.Errorf("sent %+v", sent)
 	}
 }
 

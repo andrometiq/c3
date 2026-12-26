@@ -35,6 +35,39 @@ so no wrong value can turn into it. Both sides check: the broker who tapped and
 whether the chat has guests, the adapter that chat, that agent, and once more the
 broker's word when it raises the mode.
 
+## D060: Allow in the chat is as good as T3's own window
+
+**Date:** 2026-12-26
+
+**Decision:** in T3 Code every approval of every agent gets a card with Allow
+and Deny. The card has all that T3 says of the request, unaltered, and where T3
+leaves something out it says that. What makes a card is what T3 tells, never
+which agent asked. There is no card where a yes would mean something else than
+in T3's window or nobody could say what it means: the request is of a kind that
+C3 doesn't know, T3 offers no yes for one time, T3 has lost the agent, or the
+text is too long to send. What Claude's own hooks report adds details to the
+card, and no longer decides whether there is one. If a guest's message or a
+board's page is behind the turn, the card says so.
+
+This amends D051, which had Allow only for a shell command that T3 shows in full
+twice, and D053, which had it only where C3 could show the whole request.
+
+**Why:** the owner asked for it. T3's window lets the same person allow the same
+request with the same words, so a stricter rule in the chat guarded nothing and
+sent him to the computer for most agents. Each new agent would have needed a way
+of its own to be trusted, and T3 can't tell all of a call for any of them.
+
+What the owner accepts with it: a card can be as blind as that window. T3 can
+show a tool of another server as a shell command and drop arguments of any tool;
+its name for a tool is what the agent says; some requests have only a title; and
+with agents of T3's ACP registry one allowed command opens T3's terminal for the
+rest of the turn. The card can't know these cases, so `docs/USAGE.md` tells
+them. What stays from D051 and D053: only an operator's tap counts, a yes counts
+only for the text on the card that was tapped, and it is never a yes for more
+than T3's "once". C3 answers a request once: if T3 still waits then, or asks for
+something new under the same id, the chat is sent to T3, because nothing tells a
+new question from the old one for certain.
+
 ## D059: A tap waits until Claude Code's turn is over
 
 **Date:** 2026-12-26
@@ -280,6 +313,9 @@ hook of the user's that gives one call the exact input of another can't be seen
 by comparing. A link in a path can change after the card was written. And the
 list of characters that pass for others holds the common ones only.
 
+**Amended 2026-12-26:** The hooks add to the card what T3 leaves out, and no
+report no longer means no Allow (D060).
+
 ## D052: A thread keeps full access only on the owner's tap
 
 **Date:** 2026-12-25
@@ -341,6 +377,8 @@ somebody types in T3 is not answered to guests.
 
 A yes counts only for the text on the card that was tapped, and nothing written
 before a question is its answer: both would be a word that nobody gave.
+
+**Amended 2026-12-26:** Every approval of every agent gets a card (D060).
 
 ## D050: Everybody but the operators is a guest, and guests can only write
 

@@ -80,7 +80,7 @@ func (l *lab) taps(label string) error {
 // commandCard is what the card of a shell command says; C3's hooks for Claude tell all that the shell is given.
 func (l *lab) commandCard(command string) []string {
 	if l.plugin == "" {
-		return []string{"🔐 Permission: run this command\n\ncommand:\n│ " + command + unsureText}
+		return []string{"🔐 Permission: run this command\n\ncommand:\n│ " + command + "\n", leastText + sandboxText}
 	}
 	return []string{"🔐 Permission: Bash\n\nIn: " + l.path("work") + "\n", "command:\n│ " + command + "\n"}
 }
@@ -116,7 +116,17 @@ func (l *lab) checkOtherTools() error {
 			return fmt.Errorf("%s: the file holds %q: %v", step.reply, data, err)
 		}
 	}
-	return nil
+	for _, item := range l.view(1).items {
+		if item.Type != "file_change" {
+			continue
+		}
+		var got struct{ Item t3.TurnItem } // C3 asks for what the stream leaves out of a change
+		if err := l.client.Call(l.ctx, "orchestration.getTurnItem", map[string]any{"threadId": l.threads[0], "itemId": item.ID}, &got); err != nil || got.Item.ID != item.ID {
+			return fmt.Errorf("T3 tells of the change %s: %+v, %v", item.ID, got.Item, err)
+		}
+		return nil
+	}
+	return errors.New("T3 shows no file change")
 }
 
 // checkOwnTools has C3's own tools run without a question, one that sends a file too, and a file that C3 fetched open.

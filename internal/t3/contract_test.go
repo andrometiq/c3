@@ -56,7 +56,7 @@ func TestRecordedEventsCarryWhatCardsAndForwardingNeed(t *testing.T) {
 	if id := request.Record.(*Request).NativeRequestRef.NativeID; id == "" || id != item("approval item").NativeItemRef.NativeID {
 		t.Errorf("the approval's own id is %q, the item's %q", id, item("approval item").NativeItemRef.NativeID)
 	}
-	if i := item("approval item"); i.Prompt != "git push --force r3 main" || i.RequestKind != "command" || !strings.HasPrefix(i.Reason, "3 consecutive actions") {
+	if i := item("approval item"); i.Prompt != "git push --force r3 main" || i.RequestKind != "command" || !strings.HasPrefix(string(i.Fields["reason"]), `"3 consecutive actions`) || i.Options != nil {
 		t.Errorf("approval item: %+v", i)
 	}
 	if i := item("blocked command"); i.ToolNonExecutionKind != "automode-blocked" || string(i.Input) != `"git push --force r1 main"` || i.Status != "failed" {

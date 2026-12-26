@@ -169,6 +169,8 @@ func (m *member) isLongOver(id string, now time.Time) bool {
 	return isOver && now.Sub(at) >= reportWithin
 }
 
+func hasHooks(approval t3.TurnItem) bool { return approval.NativeItemRef.Driver == "claudeAgent" }
+
 // witnessed is what an approval of Claude Code is for, by its own hooks. The call's id ties the two together: the agent
 // can neither choose nor foresee it. What T3 itself shows of the call must not say anything else; T3 shows a file's name
 // as the agent wrote it and the hooks the whole path, so names aren't compared.
@@ -177,7 +179,7 @@ func (m *member) witnessed(approval t3.TurnItem, request t3.Request) (one report
 	one, isKnown := m.reports[id]
 	isMCP := strings.HasPrefix(one.tool, "mcp__")
 	if !isKnown || one.isMixed || one.input == nil || !one.tally.isWhole() || isMCP && one.server == nil || !isApproval(request) ||
-		approval.NativeItemRef.Driver != "claudeAgent" || approval.NativeItemRef.NativeID != id {
+		!hasHooks(approval) || approval.NativeItemRef.NativeID != id {
 		return report{}, false
 	}
 	for _, item := range m.items {
@@ -188,16 +190,20 @@ func (m *member) witnessed(approval t3.TurnItem, request t3.Request) (one report
 			return report{}, false
 		}
 	}
-	return one, true
+	command := one.command() // T3 names a call by its command
+	isShell := strings.TrimSpace(command) != "" || m.behind(approval).Type == "command_execution"
+	return one, !isShell || command == approval.Prompt
 }
 
 // isCut says whether T3 kept only the beginning of what a tool is given. It does so only with long inputs, and a tool can
 // have fields of these names itself.
-func isCut(kept, given json.RawMessage) bool {
+func isCut(kept, given json.RawMessage) bool { return isSummed(kept) && len(given) > t3Keeps }
+
+func isSummed(kept json.RawMessage) bool {
 	var fields map[string]any
 	_ = json.Unmarshal(kept, &fields)
-	_, isSummed := fields["summary"].(string)
-	return isSummed && fields["truncated"] == true && len(fields) == 2 && len(given) > t3Keeps
+	_, isText := fields["summary"].(string)
+	return isText && fields["truncated"] == true && len(fields) == 2
 }
 
 func isSameInput(a, b json.RawMessage) bool {

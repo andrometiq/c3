@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	unsure = "\n\nT3 doesn't say whether it runs outside the sandbox."
-	mine   = "mine/project" // an MCP server
+	mine      = "mine/project" // an MCP server
+	bareFile  = `file change: {"T3":"x.go"}` + "\n" + filesText + leastText
+	replaced1 = "#1 not_run The next card replaces it"
+	replaced2 = "#2 not_run The next card replaces it"
 )
 
 func itemOf(id, kind string, ordinal int, more string) string {
@@ -58,19 +60,20 @@ func TestAllOfClaudesTools(t *testing.T) {
 		return func(_ *fakeT3, chat *fakeBroker) { chat.answersCard(card, ipc.PermissionRefused) }
 	}
 	const edit, call = `{"file_path":"/work/x.go","new_string":"b"}`, `{"id":7}`
+	const bareCall = `use this tool: {"tool":"mcp__mine__drop","T3":"mcp__mine__drop: …","id":7}` + least
 	long := `{"text":"` + strings.Repeat("a", t3Keeps) + `"}`
 	asksEdit := claudeAsks("a", 11, "file-change", "x.go", itemOf("a", "file_change", 10, ""))
-	asksBoth := append(claudeAsks("b", 21, "file-change", "x.go", itemOf("b", "file_change", 20, "")), asksEdit...)
+	asksBoth := slices.Concat(asksEdit, claudeAsks("b", 21, "file-change", "x.go", itemOf("b", "file_change", 20, "")))
 	asksCall := claudeAsks("a", 11, "command", "mcp__mine__drop: …", toolItem("a", "mcp__mine__drop", call))
 	asksBash := claudeAsks("a", 11, "command", "ls", itemOf("a", "command_execution", 10, `,"input":"ls"`))
 	tests := map[string][]cardStep{
 		"another tool than T3 shows": {
 			{reported("Grep", "", `{"pattern":"x"}`, "a"), nil, nil},
-			{tell(claudeAsks("a", 11, "command", "x", toolItem("a", "Read", `{"pattern":"x"}`))...), []string{asksToUse("Read")}, nil},
+			{tell(claudeAsks("a", 11, "command", "x", toolItem("a", "Read", `{"pattern":"x"}`))...), []string{`use this tool: {"tool":"Read","T3":"x","pattern":"x"}` + least}, nil},
 		},
 		"another input than T3 shows": {
 			{reported("mcp__mine__drop", mine, `{"id":8}`, "a"), nil, nil},
-			{tell(asksCall...), []string{asksToUse("mcp__mine__drop")}, nil},
+			{tell(asksCall...), []string{bareCall}, nil},
 		},
 		"T3 has cut the input": {
 			{reported("mcp__mine__drop", mine, long, "a"), nil, nil},
@@ -78,11 +81,11 @@ func TestAllOfClaudesTools(t *testing.T) {
 		},
 		"a short input that looks as if T3 had cut it": {
 			{reported("mcp__mine__drop", mine, call, "a"), nil, nil},
-			{tell(claudeAsks("a", 11, "command", "x", toolItem("a", "mcp__mine__drop", `{"summary":"{","truncated":true}`))...), []string{asksToUse("mcp__mine__drop")}, nil},
+			{tell(claudeAsks("a", 11, "command", "x", toolItem("a", "mcp__mine__drop", `{"summary":"{","truncated":true}`))...), []string{`use this tool: {"tool":"mcp__mine__drop","T3":"x","summary":"{","truncated":true}` + "\n" + cutText + leastText}, nil},
 		},
 		"another input, with one of the fields of a cut": {
 			{reported("mcp__mine__drop", mine, long, "a"), nil, nil},
-			{tell(claudeAsks("a", 11, "command", "x", toolItem("a", "mcp__mine__drop", `{"id":2,"summary":"","truncated":true}`))...), []string{asksToUse("mcp__mine__drop")}, nil},
+			{tell(claudeAsks("a", 11, "command", "x", toolItem("a", "mcp__mine__drop", `{"id":2,"summary":"","truncated":true}`))...), []string{`use this tool: {"tool":"mcp__mine__drop","T3":"x","id":2,"summary":"","truncated":true}` + least}, nil},
 		},
 		"a subagent's call, which the thread doesn't show": {
 			{reported("Edit", "", edit, "a"), nil, nil},
@@ -91,39 +94,40 @@ func TestAllOfClaudesTools(t *testing.T) {
 		},
 		"an MCP tool, and nobody says whose": {
 			{reported("mcp__mine__drop", "", call, "a"), nil, nil},
-			{tell(asksCall...), []string{asksToUse("mcp__mine__drop")}, nil},
+			{tell(asksCall...), []string{bareCall}, nil},
 		},
 		"the report comes late": {
-			{tell(asksEdit...), []string{seeT3}, nil},
-			{reported("Edit", "", edit, "a"), []string{"Edit in /work: " + edit}, nil},
-			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
+			{tell(asksEdit...), []string{bareFile}, nil},
+			{reported("Edit", "", edit, "a"), []string{replaced1, "Edit in /work: " + edit}, nil},
+			{tap(1, "allow"), nil, nil},
+			{tap(2, "allow"), []string{"#2 allow"}, []string{"a accept"}},
 		},
 		"two reports that differ": {
 			{reported("Edit", "", edit, "a"), nil, nil},
 			{tell(asksEdit...), []string{"Edit in /work: " + edit}, nil},
 			{reported("Edit", "", edit, "a"), nil, nil},
-			{reported("Edit", "", `{"file_path":"/work/y.go"}`, "a"), []string{"#1 not_run Answer it in T3", seeT3}, nil},
+			{reported("Edit", "", `{"file_path":"/work/y.go"}`, "a"), []string{replaced1, bareFile}, nil},
 			{reported("Edit", "", edit, "a"), nil, nil},
 			{tap(1, "allow"), nil, nil},
 		},
 		"two reports that differ in the server": {
 			{reported("mcp__mine__drop", mine, call, "a"), nil, nil},
 			{tell(asksCall...), []string{"mcp__mine__drop of mine/project in /work: " + call}, nil},
-			{reported("mcp__mine__drop", "mine/user", call, "a"), []string{"#1 not_run Answer it in T3", asksToUse("mcp__mine__drop")}, nil},
+			{reported("mcp__mine__drop", "mine/user", call, "a"), []string{replaced1, bareCall}, nil},
 		},
 		"two equal calls": {
 			{reported("Edit", "", edit, "a", "b"), nil, nil},
-			{tell(asksBoth...), []string{seeT3, seeT3}, nil}, // another hook may have changed one of them
-			{reported("Edit", "", edit, "a", "b"), []string{"Edit in /work: " + edit, "Edit in /work: " + edit}, nil},
-			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
-			{tap(2, "deny"), []string{"#2 deny"}, []string{"b decline" + tappedDeny}},
+			{tell(asksBoth...), []string{bareFile, bareFile}, nil}, // another hook may have changed one of them
+			{reported("Edit", "", edit, "a", "b"), []string{replaced1, replaced2, "Edit in /work: " + edit, "Edit in /work: " + edit}, nil},
+			{tap(3, "allow"), []string{"#3 allow"}, []string{"a accept"}},
+			{tap(4, "deny"), []string{"#4 deny"}, []string{"b decline" + tappedDeny}},
 		},
 		"two equal calls, one after the other": {
 			{reported("Edit", "", edit, "a"), nil, nil},
 			{tell(asksEdit...), []string{"Edit in /work: " + edit}, nil},
 			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
-			{tell(claudeAsks("b", 21, "file-change", "x.go", itemOf("b", "file_change", 20, ""))...), []string{seeT3}, nil},
-			{reported("Edit", "", edit, "a", "b"), []string{"Edit in /work: " + edit}, nil},
+			{tell(claudeAsks("b", 21, "file-change", "x.go", itemOf("b", "file_change", 20, ""))...), []string{bareFile}, nil},
+			{reported("Edit", "", edit, "a", "b"), []string{replaced2, "Edit in /work: " + edit}, nil},
 		},
 		"two equal calls, the first over without a question": {
 			{tell(strings.Replace(itemOf("a", "file_change", 10, ""), "running", "completed", 1)), nil, nil},
@@ -132,44 +136,44 @@ func TestAllOfClaudesTools(t *testing.T) {
 		},
 		"two equal calls, and the first is answered in T3": { // the only report may have been that one's
 			{reported("Edit", "", edit, "a", "b"), nil, nil},
-			{tell(asksBoth...), []string{seeT3, seeT3}, nil},
-			{tell(requestIs("a", "file-change", "resolved", `,"decision":"accept"`)), nil, nil},
-			{reported("Edit", "", edit, "a", "b"), []string{"Edit in /work: " + edit}, nil},
+			{tell(asksBoth...), []string{bareFile, bareFile}, nil},
+			{tell(requestIs("a", "file-change", "resolved", `,"decision":"accept"`)), []string{"#1 allow"}, nil},
+			{reported("Edit", "", edit, "a", "b"), []string{replaced2, "Edit in /work: " + edit}, nil},
 		},
 		"three equal calls, and the first is answered in T3": {
 			{reported("Edit", "", edit, "a", "b", "c"), nil, nil},
-			{tell(append(claudeAsks("c", 31, "file-change", "x.go"), asksBoth...)...), []string{seeT3, seeT3, seeT3}, nil},
-			{tell(requestIs("a", "file-change", "resolved", `,"decision":"accept"`)), nil, nil},
+			{tell(slices.Concat(asksBoth, claudeAsks("c", 31, "file-change", "x.go"))...), []string{bareFile, bareFile, `file change: {"T3":"x.go"}` + blind}, nil},
+			{tell(requestIs("a", "file-change", "resolved", `,"decision":"accept"`)), []string{"#1 allow"}, nil},
 			{reported("Edit", "", edit, "a", "b", "c"), nil, nil}, // a's and one more: it isn't known whose
-			{reported("Edit", "", edit, "a", "b", "c"), []string{"Edit in /work: " + edit, "Edit in /work: " + edit}, nil},
+			{reported("Edit", "", edit, "a", "b", "c"), []string{replaced2, "#3 not_run The next card replaces it", "Edit in /work: " + edit, "Edit in /work: " + edit}, nil},
 		},
 		"two equal calls, and the first has just ended": { // its report can still be on its way
 			{func(server *fakeT3, chat *fakeBroker) { // the other tests can take longer than this may be ago
 				tell(strings.Replace(itemOf("a", "file_change", 10, `,"completedAt":"`+time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)+`"`), "running", "completed", 1))(server, chat)
 			}, nil, nil},
 			{reported("Edit", "", edit, "a", "b"), nil, nil},
-			{tell(claudeAsks("b", 21, "file-change", "x.go", itemOf("b", "file_change", 20, ""))...), []string{seeT3}, nil},
+			{tell(claudeAsks("b", 21, "file-change", "x.go", itemOf("b", "file_change", 20, ""))...), []string{bareFile}, nil},
 		},
 		"two equal calls, and T3 shows one": {
 			{reported("Edit", "", edit, "a", "b"), nil, nil},
-			{tell(asksEdit...), []string{seeT3}, nil},
+			{tell(asksEdit...), []string{bareFile}, nil},
 		},
 		"no id": {
 			{reported("Edit", "", edit, "", "a"), nil, nil},
-			{tell(claudeAsks("", 11, "file-change", "x.go")...), []string{seeT3}, nil},
+			{tell(with(claudeAsks("x", 11, "file-change", "x.go"), `"nativeId":"x"`, `"nativeId":""`)...), []string{`file change: {"T3":"x.go"}` + blind}, nil},
 			{tell(asksEdit...), []string{"Edit in /work: " + edit}, nil},
 		},
 		"of another agent": {
 			{reported("Edit", "", edit, "a"), nil, nil},
-			{tell(with(asksEdit, "claudeAgent", "codex")...), []string{seeT3}, nil},
+			{tell(with(asksEdit, "claudeAgent", "codex")...), []string{bareFile}, nil},
 		},
 		"T3 can take no answer any more": {
 			{reported("Edit", "", edit, "a"), nil, nil},
-			{tell(with(asksEdit, `"type":"live"`, `"type":"not_resumable"`)...), []string{"The agent waits for an answer that can't be given here. Give it in T3."}, nil},
+			{tell(with(asksEdit, `"type":"live"`, `"type":"not_resumable"`)...), []string{lostText}, nil},
 		},
 		"why the agent asks": {
 			{reported("Edit", "", edit, "a"), nil, nil},
-			{tell(with(asksEdit, `"prompt":`, `"reason":"Outside the project.","prompt":`)...), []string{"Edit in /work: " + edit + "\n\nWhy, in the agent's words: “Outside the project.”"}, nil},
+			{tell(with(asksEdit, `"prompt":`, `"reason":"Outside the project.","prompt":`)...), []string{`Edit in /work: {"file_path":"/work/x.go","new_string":"b","reason":"Outside the project."}`}, nil},
 		},
 		"a shell command": {
 			{reported("Bash", "", `{"command":"ls","dangerouslyDisableSandbox":true}`, "a"), nil, nil},
@@ -177,49 +181,49 @@ func TestAllOfClaudesTools(t *testing.T) {
 			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
 		},
 		"a shell command, the report comes late": {
-			{tell(asksBash...), []string{"run this command: ls" + unsure}, nil},
-			{reported("Bash", "", `{"command":"ls"}`, "a"), nil, nil},
-			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
+			{tell(asksBash...), []string{"run this command: ls"}, nil},
+			{reported("Bash", "", `{"command":"ls"}`, "a"), []string{replaced1, `Bash in /work: {"command":"ls"}`}, nil},
+			{tap(2, "allow"), []string{"#2 allow"}, []string{"a accept"}},
 		},
 		"a shell command, and another one reported": {
 			{reported("Bash", "", `{"command":"rm x"}`, "a"), nil, nil},
-			{tell(asksBash...), []string{seeT3}, nil},
+			{tell(asksBash...), []string{"run this command: ls"}, nil},
 		},
 		"a subagent's shell command, and another one reported": {
 			{reported("Bash", "", `{"command":"ls"}`, "a"), nil, nil},
-			{tell(claudeAsks("a", 11, "command", "rm x")...), []string{seeT3}, nil},
+			{tell(claudeAsks("a", 11, "command", "rm x")...), []string{`command: {"T3":"rm x"}` + blind}, nil},
 		},
 		"a shell command, and another one reported while its card is out": {
-			{tell(asksBash...), []string{"run this command: ls" + unsure}, nil},
-			{reported("Bash", "", `{"command":"rm x"}`, "a"), []string{"#1 not_run Answer it in T3", seeT3}, nil},
-			{tap(1, "allow"), nil, nil},
+			{tell(asksBash...), []string{"run this command: ls"}, nil},
+			{reported("Bash", "", `{"command":"rm x"}`, "a"), nil, nil},
+			{tap(1, "allow"), []string{"#1 allow"}, []string{"a accept"}},
 		},
 		"another hook changed it, or an equal one": {
 			{reported("Edit", "", edit, "a"), nil, nil},
 			{tell(asksEdit...), []string{"Edit in /work: " + edit}, nil},
-			{changed("a", "b"), []string{"#1 not_run Answer it in T3", seeT3}, nil},
+			{changed("a", "b"), []string{replaced1, bareFile}, nil},
 			{reported("Edit", "", edit, "a"), nil, nil},
-			{tell(claudeAsks("b", 21, "file-change", "x.go", itemOf("b", "file_change", 20, ""))...), []string{seeT3}, nil},
+			{tell(claudeAsks("b", 21, "file-change", "x.go", itemOf("b", "file_change", 20, ""))...), []string{bareFile}, nil},
 			{reported("Edit", "", `{"file_path":"/work/y.go"}`, "b"), nil, nil},
-			{tell(claudeAsks("c", 31, "file-change", "x.go", itemOf("c", "file_change", 30, ""))...), []string{seeT3}, nil},
+			{tell(claudeAsks("c", 31, "file-change", "x.go", itemOf("c", "file_change", 30, ""))...), []string{bareFile}, nil},
 			{reported("Edit", "", edit, "a", "c"), nil, nil}, // it can be a's own or the changed one's
-			{reported("Edit", "", edit, "a", "c"), []string{"Edit in /work: " + edit}, nil},
+			{reported("Edit", "", edit, "a", "c"), []string{"#4 not_run The next card replaces it", "Edit in /work: " + edit}, nil},
 		},
 		"asked again after it was over": { // what it is given went with the first answer
 			{reported("Edit", "", edit, "a"), nil, nil},
 			{tell(asksEdit...), []string{"Edit in /work: " + edit}, nil},
 			{tell(requestIs("a", "file-change", "resolved", `,"decision":"accept"`)), []string{"#1 allow"}, nil},
-			{tell(strings.NewReplacer(`"asks:a"`, `"asks:again"`, `"requestId":"a"`, `"requestId":"again"`).Replace(asksEdit[1]), strings.Replace(asksEdit[2], `"id":"a"`, `"id":"again"`, 1)), []string{seeT3}, nil},
+			{tell(strings.NewReplacer(`"asks:a"`, `"asks:again"`, `"requestId":"a"`, `"requestId":"again"`).Replace(asksEdit[1]), strings.Replace(asksEdit[2], `"id":"a"`, `"id":"again"`, 1)), []string{bareFile}, nil},
 		},
 		"a shell command, and two reports that differ": {
 			{reported("Bash", "", `{"command":"ls"}`, "a"), nil, nil},
 			{tell(asksBash...), []string{`Bash in /work: {"command":"ls"}`}, nil},
-			{reported("Bash", "", `{"command":"ls","timeout":1}`, "a"), []string{"#1 not_run Answer it in T3", "run this command: ls" + unsure}, nil},
+			{reported("Bash", "", `{"command":"ls","timeout":1}`, "a"), []string{replaced1, "run this command: ls"}, nil},
 			{tap(1, "allow"), nil, nil},
 			{tap(2, "allow"), []string{"#2 allow"}, []string{"a accept"}},
 		},
 		"a shell command with C3's own key": {
-			{tell(asksBash...), []string{"run this command: ls" + unsure}, nil},
+			{tell(asksBash...), []string{"run this command: ls"}, nil},
 			{refused(1), []string{keyText}, nil},
 			{reported("Bash", "", `{"command":"ls"}`, "a"), []string{`Bash in /work: {"command":"ls"}`}, nil},
 			{refused(2), nil, nil}, // the chat knows
@@ -238,12 +242,12 @@ func TestAllOfClaudesTools(t *testing.T) {
 		},
 	}
 	for tool, call := range map[string]struct{ server, input, kind, item, line string }{
-		"Write":           {"", `{"file_path":"/work/x.go","content":"a"}`, "file-change", itemOf("a", "file_change", 10, ""), seeT3},
-		"Edit":            {"", edit, "file-change", itemOf("a", "file_change", 10, ""), seeT3},
-		"NotebookEdit":    {"", `{"notebook_path":"/work/x.ipynb","new_source":"b"}`, "file-change", itemOf("a", "file_change", 10, ""), seeT3},
-		"WebFetch":        {"", `{"url":"https://example.com","prompt":"p"}`, "command", itemOf("a", "web_search", 10, ""), seeT3},
-		"Read":            {"", `{"file_path":"/home/u/x"}`, "command", toolItem("a", "Read", `{"file_path":"~/x"}`), asksToUse("Read")}, // T3 has the name as it was written
-		"mcp__mine__drop": {mine, `{"id":7,"at":"x"}`, "command", toolItem("a", "mcp__mine__drop", `{"at":"x","id":7}`), asksToUse("mcp__mine__drop")},
+		"Write":           {"", `{"file_path":"/work/x.go","content":"a"}`, "file-change", itemOf("a", "file_change", 10, ""), `file change: {"T3":"x"}` + "\n" + filesText + leastText},
+		"Edit":            {"", edit, "file-change", itemOf("a", "file_change", 10, ""), `file change: {"T3":"x"}` + "\n" + filesText + leastText},
+		"NotebookEdit":    {"", `{"notebook_path":"/work/x.ipynb","new_source":"b"}`, "file-change", itemOf("a", "file_change", 10, ""), `file change: {"T3":"x"}` + "\n" + filesText + leastText},
+		"WebFetch":        {"", `{"url":"https://example.com","prompt":"p"}`, "command", itemOf("a", "web_search", 10, ""), `use the web: {"T3":"x"}` + "\n" + leastText},
+		"Read":            {"", `{"file_path":"/home/u/x"}`, "command", toolItem("a", "Read", `{"file_path":"~/x"}`), `use this tool: {"tool":"Read","T3":"x","file_path":"~/x"}` + least}, // T3 has the name as it was written
+		"mcp__mine__drop": {mine, `{"id":7,"at":"x"}`, "command", toolItem("a", "mcp__mine__drop", `{"at":"x","id":7}`), `use this tool: {"tool":"mcp__mine__drop","T3":"x","at":"x","id":7}` + least},
 	} {
 		title := tool
 		if call.server != "" {
@@ -327,15 +331,15 @@ func TestAShellCommandWaitsForItsReport(t *testing.T) {
 		m.requests[driver] = request
 		m.items[driver] = t3.TurnItem{ID: driver, Type: "command_execution", Input: json.RawMessage(`"ls"`), NativeItemRef: ref}
 		c := m.approval(m.chat(), t3.TurnItem{Type: "approval_request", RequestID: driver, RequestKind: "command", Prompt: "ls", NativeItemRef: ref}, now)
-		return c.tool + c.text
+		return c.tool
 	}
-	if got := title("codex", now); got != "ls" {
+	if got := title("codex", now); got != "run this command" {
 		t.Errorf("Codex: %q", got)
 	}
 	if got := title("claudeAgent", now); got != "" {
 		t.Errorf("a card before the report: %q", got)
 	}
-	if got := title("claudeAgent", now.Add(m.delay)); got != "ls" {
+	if got := title("claudeAgent", now.Add(m.delay)); got != "run this command" {
 		t.Errorf("no card without a report: %q", got)
 	}
 	m.keepReport([]string{"claudeAgent"}, report{at: now, tool: "Bash", input: json.RawMessage(`{"command":"ls"}`)})
@@ -396,15 +400,16 @@ func TestATapGoesWithItsCard(t *testing.T) {
 	reported("Edit", "", edit, "a", "b")(server, chat)
 	reported("Edit", "", edit, "a", "b", "c")(server, chat)
 	reported("Edit", "", edit, "a", "b", "c", "d", "e")(server, chat)
-	lines = append(lines, "#1 not_run Answer it in T3", seeT3)
+	lines = append(lines, replaced1, bareFile)
 	expect(t, server, chat, lines, []string{})
 	server.refuses(usual)
 	for range 3 {
 		reported("Edit", "", edit, "a", "b", "c", "d", "e")(server, chat)
 	}
-	expect(t, server, chat, append(lines, "Edit in /work: "+edit), []string{})
-	chat.tapOn(2, "deny")
-	expect(t, server, chat, append(lines, "Edit in /work: "+edit, "#1 deny"), []string{"a decline" + tappedDeny})
+	lines = append(lines, replaced2, "Edit in /work: "+edit)
+	expect(t, server, chat, lines, []string{})
+	chat.tapOn(3, "deny")
+	expect(t, server, chat, append(lines, "#1 deny"), []string{"a decline" + tappedDeny})
 }
 
 // While a yes is on its way nobody can say "not run".
@@ -482,12 +487,12 @@ func TestWhatTheChatReadsAfterARestart(t *testing.T) {
 	waitForTexts(t, server, 1)
 	waitForEmptyQueue(t, chat)
 	server.tell(claudeAsks("a", 11, "file-change", "x.go", itemOf("a", "file_change", 10, ""))...)
-	expect(t, server, chat, []string{seeT3}, []string{})
+	expect(t, server, chat, []string{bareFile}, []string{})
 	reported("Edit", "", edit, "a")(server, chat)
-	expect(t, server, chat, []string{seeT3, "Edit in /work: " + edit}, []string{})
+	expect(t, server, chat, []string{bareFile, replaced1, "Edit in /work: " + edit}, []string{})
 	first.stop()
 	startAdapter(t, server, folder)
-	expect(t, server, chat, []string{seeT3, "Edit in /work: " + edit, seeT3}, []string{})
+	expect(t, server, chat, []string{bareFile, replaced1, "Edit in /work: " + edit, bareFile}, []string{})
 }
 
 func TestReportsDoNotOutliveTheAdapter(t *testing.T) {
@@ -504,7 +509,7 @@ func TestReportsDoNotOutliveTheAdapter(t *testing.T) {
 	expect(t, server, chat, []string{"Edit in /work: " + edit}, []string{})
 	first.stop()
 	startAdapter(t, server, folder)
-	expect(t, server, chat, []string{"Edit in /work: " + edit, seeT3}, []string{})
+	expect(t, server, chat, []string{"Edit in /work: " + edit, bareFile}, []string{})
 }
 
 func TestWhichReportsAreKept(t *testing.T) {
