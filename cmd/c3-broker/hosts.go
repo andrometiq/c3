@@ -8,7 +8,7 @@ import (
 )
 
 // hostSpec describes one host C3 connects to. Order matches the shipped
-// binary lists (scripts/package.sh, internal/updater, Makefile, setup).
+// binary lists (scripts/package.sh, internal/updater, Makefile).
 type hostSpec struct {
 	id         string               // CLI/session id; adapter binary is "c3-" + id + "-adapter"
 	installCmd string               // c3-broker install-* subcommand, if any
@@ -35,17 +35,6 @@ func hostByInstallCmd(cmd string) (hostSpec, bool) {
 		}
 	}
 	return hostSpec{}, false
-}
-
-// defaultInstallPackages returns the C3 packages installed by setup and /c3:build.
-// cmd/codex is omitted: it is an opt-in launcher named like the user's real CLI, and only INSTALL.md §5 may put it on PATH.
-func defaultInstallPackages() []string {
-	pkgs := make([]string, 0, len(hosts)+3)
-	pkgs = append(pkgs, "./cmd/c3-broker")
-	for _, h := range hosts {
-		pkgs = append(pkgs, "./cmd/"+h.adapter())
-	}
-	return append(pkgs, "./cmd/claude-shim", "./cmd/migrate-legacy")
 }
 
 // checkInstalledBinaries reports the adapter and c3-broker paths on PATH,

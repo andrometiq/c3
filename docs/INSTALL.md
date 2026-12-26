@@ -11,7 +11,7 @@ Set-up steps for someone who has never run C3 before. Five minutes if everything
 
 For the Claude Code path below (default paths shown; C3 respects XDG overrides):
 
-- **Binaries and assets:** Step 2 copies the eleven core binaries and runtime assets under `~/.local/bin`, and stages the optional Codex launcher at `~/.local/libexec/c3/codex`. Source setup runs `go install` into `$GOBIN` or `$(go env GOPATH)/bin`. Remove those C3 binaries/assets to undo; remove a source clone separately if you created one. Installing `claude-shim` itself does not replace `claude`.
+- **Binaries and assets:** Step 2 copies the eleven core binaries and runtime assets under `~/.local/bin`, and stages the optional Codex launcher at `~/.local/libexec/c3/codex`. Building from source (Step 2) runs `go install` into `$GOBIN` or `$(go env GOPATH)/bin`. Remove those C3 binaries/assets to undo; remove a source clone separately if you created one. Installing `claude-shim` itself does not replace `claude`.
 - **Plugin:** Step 1 registers the marketplace and installs C3 through Claude Code's plugin manager. Undo inside Claude with `/plugin uninstall c3@c3` and `/plugin marketplace remove c3`.
 - **Configuration:** setup creates `~/.config/c3/mappings.json` (0600), with a one-generation `mappings.json.bak` on rewrites, for the token, pairing allowlist, groups, and mappings. Restore a saved config to undo edits, or remove these files when retiring C3.
 - **Voice keys (optional):** `setup stt` writes `~/.claude/stt.env` (0600), creating its parent directory if needed. Restore your previous file or remove the added keys to undo.

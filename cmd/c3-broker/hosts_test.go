@@ -50,6 +50,17 @@ func TestHostsTable(t *testing.T) {
 	}
 }
 
+// defaultInstallPackages returns the core C3 packages installed by `make install`
+// and `/c3:build` (omitting the opt-in PATH-shadowing cmd/codex launcher).
+func defaultInstallPackages() []string {
+	pkgs := make([]string, 0, len(hosts)+3)
+	pkgs = append(pkgs, "./cmd/c3-broker")
+	for _, h := range hosts {
+		pkgs = append(pkgs, "./cmd/"+h.adapter())
+	}
+	return append(pkgs, "./cmd/claude-shim", "./cmd/migrate-legacy")
+}
+
 func TestHostsMatchPackagingAndScripts(t *testing.T) {
 	shipped := []string{"c3-broker"}
 	for _, h := range hosts {

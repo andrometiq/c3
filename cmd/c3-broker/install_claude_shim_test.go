@@ -654,3 +654,16 @@ func TestRunInstallClaudeShim_ResolvesSymlinkedBroker(t *testing.T) {
 		}
 	}
 }
+
+func TestRunInstallClaudeShim_MissingLauncherNamesInstallDoc(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	oldExe := installClaudeShimExecutablePath
+	installClaudeShimExecutablePath = func() (string, error) { return filepath.Join(dir, "c3-broker"), nil }
+	t.Cleanup(func() { installClaudeShimExecutablePath = oldExe })
+
+	err := runInstallClaudeShim(nil)
+	if err == nil || !strings.Contains(err.Error(), "INSTALL.md §1") {
+		t.Fatalf("err = %v, want error naming INSTALL.md §1", err)
+	}
+}

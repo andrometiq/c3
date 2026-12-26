@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -39,10 +38,6 @@ func sandboxSetupEnv(t *testing.T) *int {
 	prevShim := installClaudeShimFn
 	installClaudeShimFn = func(args []string) error { return nil }
 	t.Cleanup(func() { installClaudeShimFn = prevShim })
-
-	prevInstall := installRunFn
-	installRunFn = func(ctx context.Context) installResult { return installResult{skipped: true} }
-	t.Cleanup(func() { installRunFn = prevInstall })
 
 	return &ensureCalls
 }
@@ -159,15 +154,6 @@ func TestRunSetupInteractive_ErrorPathRestoresBroker(t *testing.T) {
 	// Report a running broker so the flow takes the stop path.
 	stopBrokerFn = func() (bool, string) { return true, "(fake broker stopped)" }
 
-	// The interactive error path returns WITHOUT joining the background
-	// install goroutine; signal from inside the fake so the test can join it
-	// before t.Cleanup restores the installRunFn seam (else: data race).
-	installed := make(chan struct{})
-	installRunFn = func(ctx context.Context) installResult {
-		close(installed)
-		return installResult{skipped: true}
-	}
-
 	// Fake Bot API: getMe succeeds (the existing token validates), but
 	// getUpdates rejects the token — a FATAL pairing error, so each of the
 	// three DM attempts fails immediately and the flow errors out mid-way.
@@ -197,11 +183,6 @@ func TestRunSetupInteractive_ErrorPathRestoresBroker(t *testing.T) {
 
 	if err := runSetupInteractive(); err == nil {
 		t.Fatal("runSetupInteractive = nil, want the DM-pairing failure error")
-	}
-	select {
-	case <-installed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("background install goroutine never ran")
 	}
 
 	if *ensureCalls != 1 {

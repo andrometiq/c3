@@ -137,13 +137,6 @@ var sanctionedLiterals = []sanctionedLiteralOccurrence{
 		reason:  "Claude Code channel-notification meta field name (channels protocol), not a Telegram detail",
 	},
 	{
-		// A log-tail truncation buffer size; unrelated to Telegram's
-		// message-length limit. Named locally as `const maxTail = 4096`.
-		relPath: "cmd/c3-broker/setup.go",
-		literal: "4096",
-		reason:  "go-install log-tail buffer size, not the Telegram message limit",
-	},
-	{
 		// Setup finds the bot's chats before there is a broker or a channel, with
 		// its own small Telegram client.
 		relPath: "cmd/c3-broker/setup.go",

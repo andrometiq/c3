@@ -52,6 +52,17 @@ func TestPreambleCopy_NoManualIDHunting(t *testing.T) {
 	}
 }
 
+// TestPreambleCopy_NoBackgroundBuild ensures setup's preamble does not promise
+// building binaries from source in the background.
+func TestPreambleCopy_NoBackgroundBuild(t *testing.T) {
+	out := renderPreamble(true)
+	for _, banned := range []string{"built from source", "in the background", "go install"} {
+		if strings.Contains(out, banned) {
+			t.Errorf("preamble still promises building binaries (%q)", banned)
+		}
+	}
+}
+
 // TestRenderPreamble_DraftMode_RendersMarker asserts the DRAFT footer
 // appears in rendered output whenever draftApproved is false. Acts as
 // a forcing function: someone flipping the const without updating the

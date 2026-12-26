@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -151,14 +150,13 @@ func runSetupWithArgs(args []string) error {
 //  2. Educational preamble + consent gate (C3_NO_PROMPT-aware).
 //  3. Bot token — keep a still-valid existing token on enter, else collect
 //     + validate via getMe (with inline @BotFather guidance).
-//  4. Kick off the core-binary `go install` in the background.
-//  5. DM pairing (#5) — a 4-digit code sent to the bot discovers and
+//  4. DM pairing (#5) — a 4-digit code sent to the bot discovers and
 //     records the user id; no @userinfobot hunt. Manual id entry survives
 //     only as a last-resort line inside the pairing prompt.
-//  6. Group checklist (privacy/group/Topics/admin — no "create the bot"
+//  5. Group checklist (privacy/group/Topics/admin — no "create the bot"
 //     step; the token step already covered it) + group pairing (#6): the
 //     code sent in the group discovers the chat id.
-//  7. STT setup (#3 — short copy), host integrations, broker restart with
+//  6. STT setup (#3 — short copy), host integrations, broker restart with
 //     the new config, and a stand-alone "what now" block (#8/#9/#10).
 func runSetupInteractive() error {
 	mfPath, err := mappings.DefaultPath()
@@ -202,9 +200,7 @@ func runSetupInteractive() error {
 	}
 	fmt.Println()
 
-	// Bot token (only true prerequisite); validated via getMe. Must come
-	// before the background install kicks off — the install is meaningless
-	// if the user abandons setup at the token step.
+	// Bot token (only true prerequisite); validated via getMe.
 	token, botUsername, err := promptBotToken(r, progress.Token)
 	if err != nil {
 		return err
@@ -218,16 +214,6 @@ func runSetupInteractive() error {
 		}
 		progress.DMChatID = owner
 	}
-
-	// Kick off the core-binary `go install`. The opt-in cmd/codex launcher is
-	// deliberately excluded so setup cannot replace the user's real Codex CLI.
-	// The pairing waits and the
-	// group checklist (minutes of user activity) cover this comfortably;
-	// cold rebuild of C3 is ~30s, warm ~5s. Cancellable via ctx so a Ctrl-C
-	// during the interactive walk doesn't leave a dangling go subprocess.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	installCh := startBackgroundInstall(ctx)
 
 	needDM := progress.DMChatID == 0
 	needGroup := progress.GroupChatID == 0
@@ -324,16 +310,6 @@ func runSetupInteractive() error {
 	releasePairingLock(&pairingLock)
 
 	fmt.Printf("✓ wrote %s (mode 0600)\n", mfPath)
-
-	// Join the background install. Almost always instant after the pairing
-	// waits, but if the user was fast we wait visibly.
-	if err := joinBackgroundInstall(installCh); err != nil {
-		// Non-fatal for the rest of the flow — mappings.json is already
-		// written, the user can manually run `/c3:build` or
-		// the core package set after. Surface the error and continue.
-		fmt.Fprintf(os.Stderr, "warning: background `go install` failed: %v\n", err)
-		fmt.Fprintln(os.Stderr, "  Run `/c3:build` to retry the core binaries; the Codex launcher remains opt-in via INSTALL.md §5.")
-	}
 
 	host := DetectHostCLI()
 
@@ -1442,7 +1418,7 @@ func fallbackGroupName(title string) string {
 // stopBrokerFn / ensureBrokerUpFn are the package-level indirections through
 // which setup touches the broker lifecycle. Production points at the real
 // helpers below; tests swap fakes so no real broker is stopped or spawned
-// (same pattern as installRunFn / installClaudeShimFn).
+// (same pattern as installClaudeShimFn).
 var (
 	stopBrokerFn     = stopBrokerIfRunning
 	ensureBrokerUpFn = ensureBrokerUp
@@ -1631,98 +1607,16 @@ func postSetupWhatNow(host HostCLI) string {
   transcribed automatically once STT keys are configured (` + "`c3-broker setup stt`" + `).`
 }
 
-// installResult carries the outcome of the background `go install`.
-type installResult struct {
-	err      error
-	output   []byte // combined stdout+stderr from `go install` (for failure reporting)
-	duration time.Duration
-	skipped  bool // true if source dir wasn't discoverable; not an error
-}
-
-// installRunFn is the package-level indirection through which
-// startBackgroundInstall actually runs the build. Tests swap in a
-// fake to assert ordering / propagate fake errors without touching
-// the user's GOBIN. Same pattern as installClaudeShimFn.
-var installRunFn = defaultInstallRun
-
-// defaultInstallRun is the production implementation: locate the
-// source dir, install the core binary package set from it. Skipped (not an
-// error) if the source dir can't be discovered — the user can
-// rebuild manually after setup completes.
-func defaultInstallRun(ctx context.Context) installResult {
-	srcDir, ok := discoverSourceDir()
-	if !ok {
-		return installResult{skipped: true}
-	}
-	start := time.Now()
-	args := append([]string{"install", "-ldflags", sourceBuildFlags(ctx, srcDir)}, defaultInstallPackages()...)
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = srcDir
-	cmd.Env = os.Environ()
-	out, err := cmd.CombinedOutput()
-	return installResult{
-		err:      err,
-		output:   out,
-		duration: time.Since(start),
-	}
-}
-
-// startBackgroundInstall launches the install in a goroutine and
-// returns a buffered channel that emits exactly one installResult
-// when done. Buffered so the goroutine doesn't block if the join is
-// late.
-func startBackgroundInstall(ctx context.Context) <-chan installResult {
-	ch := make(chan installResult, 1)
-	go func() {
-		ch <- installRunFn(ctx)
-	}()
-	return ch
-}
-
-// joinBackgroundInstall blocks on the channel, prints a status line,
-// and returns any underlying error (nil on skip or success).
-func joinBackgroundInstall(ch <-chan installResult) error {
-	// Show a heartbeat if we're going to wait more than a tick — the
-	// usual case is "user finished prompts after install completed"
-	// so the receive is instant.
-	timer := time.NewTimer(200 * time.Millisecond)
-	defer timer.Stop()
-	var result installResult
-	select {
-	case result = <-ch:
-		// instant — let defer Stop() reclaim the timer
-	case <-timer.C:
-		fmt.Println("Waiting for the core C3 binaries to finish building in the background...")
-		result = <-ch
-	}
-	if result.skipped {
-		fmt.Println("(skipped background build — source dir not found near c3-broker; run `/c3:build` manually if you need fresh core binaries)")
-		return nil
-	}
-	if result.err != nil {
-		tail := result.output
-		const maxTail = 4096
-		if len(tail) > maxTail {
-			tail = tail[len(tail)-maxTail:]
-		}
-		fmt.Fprintf(os.Stderr, "go install failed after %s:\n%s\n", result.duration.Round(time.Millisecond), tail)
-		return result.err
-	}
-	fmt.Printf("✓ core binaries built (`go install`, %s)\n", result.duration.Round(time.Millisecond))
-	return nil
-}
-
 // discoverSourceDir locates the C3 source tree (one with go.mod
-// module = github.com/Andrometiq/c3) so the core `go install` has
-// a working directory.
+// module = github.com/Andrometiq/c3), e.g. for install-desktop speech
+// handler discovery.
 //
 // Resolution order:
 //  1. $C3_SRC_DIR override (testing / unusual installs).
 //  2. Walk up from os.Executable() looking for a matching go.mod.
 //  3. ~/src/c3 (canonical clone path from docs/INSTALL.md).
 //
-// Returns ("", false) if nothing resolves — caller should skip the
-// background build and tell the user to rebuild manually.
+// Returns ("", false) if nothing resolves.
 func discoverSourceDir() (string, bool) {
 	if v := strings.TrimSpace(os.Getenv("C3_SRC_DIR")); v != "" {
 		if isC3SourceDir(v) {

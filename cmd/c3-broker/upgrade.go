@@ -1,12 +1,8 @@
 package main
 
 import (
-	"context"
 	"fmt"
-	"os/exec"
-	"strings"
 
-	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -18,16 +14,6 @@ func bounceUpgradeBroker() error {
 	}
 	ensureBrokerUpFn()
 	return nil
-}
-func sourceBuildFlags(ctx context.Context, dir string) string {
-	cmd := exec.CommandContext(ctx, "git", "describe", "--always", "--dirty")
-	cmd.Dir = dir
-	data, err := cmd.Output()
-	build := "dev"
-	if err == nil && strings.TrimSpace(string(data)) != "" {
-		build = strings.TrimSpace(string(data))
-	}
-	return "-X " + buildidentity.Symbol + "=" + build
 }
 func upgradeBuildLabel(s ipc.SessionEntry) string {
 	build := s.Build
