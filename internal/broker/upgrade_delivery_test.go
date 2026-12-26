@@ -27,15 +27,15 @@ func TestUpgradeAckConcurrentClaimTransfer(t *testing.T) {
 	w.recordCoveredByPush(7, "token", []string{ids})
 	transferred := make(chan struct{})
 	b.upgrades.beforeAckRemoval = func() {
-		// Called while withConfirmedHolder owns RLock. Force a writer to wait;
-		// another RLock inside this callback's caller can now never complete.
+		// Called while withConfirmedHolder keeps the claims steady. Force a writer to wait;
+		// another read lock on that inside this callback's caller can now never complete.
 		go func() { b.Routes.TransferAllByConnID(1, next); close(transferred) }()
 		deadline := time.Now().Add(time.Second)
 		for time.Now().Before(deadline) {
-			if !b.Routes.mu.TryRLock() {
+			if !b.Routes.steady.TryRLock() {
 				return
 			}
-			b.Routes.mu.RUnlock()
+			b.Routes.steady.RUnlock()
 			time.Sleep(time.Millisecond)
 		}
 		t.Error("claim writer never queued")

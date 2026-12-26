@@ -13,6 +13,10 @@ import (
 // Routes is the in-memory ROUTES map. Single-claim-per-route invariant
 // (spec §4.2.1).
 type Routes struct {
+	// steady keeps every holder in place while withConfirmedHolder's work runs. It is
+	// apart from mu so that the work can ask for a holder: a second read lock on mu
+	// would wait for ever behind a claim that waits for the first. Taken before mu.
+	steady    sync.RWMutex
 	mu        sync.RWMutex
 	m         map[RouteKey]*Stub
 	claimedAt map[RouteKey]time.Time
@@ -68,6 +72,8 @@ func (r *Routes) presenceChanged(key RouteKey, stub *Stub, since time.Time) {
 //   - parallel claude/codex sessions racing for the same cwd-mapped topic
 //   - the "attach succeeded but actually didn't" lying-success bug
 func (r *Routes) Claim(key RouteKey, stub *Stub) (*Stub, bool) {
+	r.steady.Lock()
+	defer r.steady.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if existing, ok := r.m[key]; ok {
@@ -252,6 +258,8 @@ func (r *Routes) findHolder(candidate *Stub, isSame func(existing, candidate *St
 // after the user has explicitly confirmed via the slash command's
 // AskUserQuestion prompt.
 func (r *Routes) ForceReleaseKey(key RouteKey) *Stub {
+	r.steady.Lock()
+	defer r.steady.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	existing, ok := r.m[key]
@@ -272,6 +280,8 @@ func (r *Routes) ForceReleaseKey(key RouteKey) *Stub {
 // existing claims should keep working without the adapter having to
 // re-attach.
 func (r *Routes) TransferAllByConnID(oldConnID uint64, newStub *Stub) []RouteKey {
+	r.steady.Lock()
+	defer r.steady.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var transferred []RouteKey
@@ -292,6 +302,8 @@ func (r *Routes) TransferAllByConnID(oldConnID uint64, newStub *Stub) []RouteKey
 // Release drops the claim for key, but only if the holder matches connID. No-op
 // if the route is held by someone else or unheld.
 func (r *Routes) Release(key RouteKey, connID uint64) {
+	r.steady.Lock()
+	defer r.steady.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if existing, ok := r.m[key]; ok && existing.ConnID == connID {
@@ -307,6 +319,8 @@ func (r *Routes) Release(key RouteKey, connID uint64) {
 // ReleaseAllByConnID drops every claim held by connID. Used on adapter
 // disconnect (clean or unclean). Returns the released keys.
 func (r *Routes) ReleaseAllByConnID(connID uint64) []RouteKey {
+	r.steady.Lock()
+	defer r.steady.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var released []RouteKey
@@ -341,14 +355,14 @@ func (r *Routes) Holder(key RouteKey) (*Stub, bool) {
 }
 
 // withConfirmedHolder runs consume only while key is authoritatively held by
-// stub and that exact claim is confirmed. Keeping the read lock across consume
+// stub and that exact claim is confirmed. Keeping the claims steady across consume
 // prevents a release or steal from landing between the ownership check and the
 // destructive queue mutation. This is the shared authorization gate for both
 // fetch_queue(ack=true) and live-push acknowledgements.
 func (r *Routes) withConfirmedHolder(key RouteKey, stub *Stub, consume func()) (bool, string) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	holder, held := r.m[key]
+	r.steady.RLock()
+	defer r.steady.RUnlock()
+	holder, held := r.Holder(key)
 	if !held || holder != stub {
 		return false, "route is no longer held by this session"
 	}
