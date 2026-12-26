@@ -2,9 +2,11 @@ package broker
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -486,6 +488,29 @@ func TestASessionUsedAMomentAgoIsAskedAboutOnce(t *testing.T) {
 	waitUntil(t, "the newer card's result", func() bool {
 		return len(x.ch.editCallsSnapshot()) >= before+2 && strings.HasPrefix(lastEdit(x.ch), "✅")
 	})
+}
+
+// A session keeps a chat for weeks after it was connected. What the operator remembers is when they used it.
+func TestTheCardTellsWhenTheSessionWasUsedLast(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	folder, used := filepath.Join(home, "projects", "-work-shop"), time.Now().Add(-72*time.Hour)
+	path := filepath.Join(folder, terminalID+".jsonl")
+	if err := errors.Join(os.MkdirAll(folder, 0o700), os.WriteFile(path, []byte("{}\n"), 0o600), os.Chtimes(path, used, used)); err != nil {
+		t.Fatal(err)
+	}
+	x := newSessionTest(t)
+	x.remember("claude", terminalID, used.Add(-240*time.Hour), nil)
+	x.remember("codex", "came-later", used.Add(-24*time.Hour), nil)
+	card := sendT3(t, x.Broker, x.ch)
+	x.tap(card, "sessions")
+	if sessions := x.sessionsForT3(t3TestTopic); len(sessions) != 2 || sessions[0].ID != terminalID {
+		t.Errorf("the one that was used last isn't the first: %v", sessions)
+	}
+	x.tap(card, "session0")
+	if got := lastEdit(x.ch); !strings.Contains(got, "shop · last used "+used.Format("2 Jan 15:04")+"\n") {
+		t.Errorf("the card: %q", got)
+	}
 }
 
 func TestTheAdaptersReasonAgainstASessionIsShown(t *testing.T) {

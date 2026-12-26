@@ -158,6 +158,20 @@ func Find(host, home, id string) (path string, changed time.Time, reading Readin
 	return path, changed, reading
 }
 
+// LastUsed is when a session's record last changed. Zero if there is none in the agent's usual home.
+func LastUsed(host, id string) (last time.Time) {
+	if !isID(id) {
+		return last
+	}
+	files, _ := filepath.Glob(placeOf(host, defaultHome(host), id))
+	for _, file := range files {
+		if info, err := os.Stat(file); err == nil && info.ModTime().After(last) {
+			last = info.ModTime()
+		}
+	}
+	return last
+}
+
 // processStart is when a process began, by Linux's /proc. Zero elsewhere.
 func processStart(pid int) time.Time {
 	ticks, isKnown := hostid.ProcStartTime(pid)

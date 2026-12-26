@@ -13,6 +13,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/sessionrecord"
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
@@ -20,6 +21,7 @@ import (
 type t3Session struct {
 	ipc.T3Session
 	cameAt    time.Time // when it was connected last; zero: it is here now
+	usedAt    time.Time // when it was used last; zero: C3 can't tell
 	boards    []string
 	hasThread bool   // one goes on with it already
 	isIn      string // how the card names the other chat that this thread has; empty: none
@@ -58,10 +60,11 @@ func (b *Broker) sessionsForT3(chat RouteKey) (sessions []*t3Session) {
 			}
 		}
 		if last != nil {
+			last.usedAt = sessionrecord.LastUsed(agent, last.ID)
 			sessions = append(sessions, last)
 		}
 	}
-	slices.SortFunc(sessions, func(a, b *t3Session) int { return b.cameAt.Compare(a.cameAt) })
+	slices.SortFunc(sessions, func(a, b *t3Session) int { return b.lastTime().Compare(a.lastTime()) })
 	if !isHeld {
 		return sessions
 	}
@@ -72,6 +75,14 @@ func (b *Broker) sessionsForT3(chat RouteKey) (sessions []*t3Session) {
 		sessions = slices.Insert(sessions, 0, here)
 	}
 	return sessions
+}
+
+// lastTime is when the session was used last, or if C3 can't tell, when it came to the chat.
+func (s *t3Session) lastTime() time.Time {
+	if s.usedAt.IsZero() {
+		return s.cameAt
+	}
+	return s.usedAt
 }
 
 func (b *Broker) openBoardsOf(routes []mappings.RouteRef) (names []string) {
@@ -132,9 +143,9 @@ func (c *t3Card) sessionAt(choice, kind string) *t3Session {
 	return nil
 }
 
-// sessionTime tells when a session came to the chat. C3 doesn't note when it left.
+// sessionTime is the session's last time.
 func (c *t3Card) sessionTime(session *t3Session, now time.Time) string {
-	at := session.cameAt.Local()
+	at := session.lastTime().Local()
 	switch {
 	case session.cameAt.IsZero() && c.about != "":
 		return "there now"
@@ -158,7 +169,9 @@ func (c *t3Card) sessionsView(now time.Time, add func(label, choice string)) str
 // sessionView is the page about one terminal session.
 func (c *t3Card) sessionView(session *t3Session, now time.Time, add func(label, choice string)) string {
 	last, here := c.sessionTime(session, now), "here"
-	if !session.cameAt.IsZero() {
+	if !session.usedAt.IsZero() {
+		last = "last used " + last
+	} else if !session.cameAt.IsZero() {
 		last = "connected " + last
 	}
 	if c.about != "" {
