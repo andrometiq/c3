@@ -116,6 +116,8 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 			"commandId": "c3:cmd:name:" + request.ID, "threadId": request.ThreadID, "title": request.Title}, nil)
 	case ipc.T3Status:
 		answer.Status, err = r.status(ctx, request.ThreadID)
+	case ipc.T3Commands:
+		err = r.commands(ctx, request.ThreadID, &answer)
 	case ipc.T3Restart:
 		err = r.restart(ctx, request, &answer)
 	case ipc.T3LetGo:

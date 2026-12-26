@@ -38,6 +38,8 @@ const (
 	T3Find      = "find"      // list the threads that have Query in their title or messages
 	T3Archive   = "archive"   // archive ThreadID, which keeps its chats
 	T3Unarchive = "unarchive" // bring ThreadID back, and with Attach connect it
+
+	T3Commands = "commands" // list what a person can have the agent of ThreadID do
 )
 
 // T3Request asks for one of the actions above. Several can be open at once.
@@ -87,7 +89,10 @@ type T3Answer struct {
 	Text    string     `json:"text,omitempty"`    // for the operator, such as what mode the thread is in now
 	Err     string     `json:"err,omitempty"`     // for the operator
 
-	Status *AgentStatus `json:"status,omitempty"`
+	Status *AgentStatus `json:"status,omitempty"` // with T3Commands only the title and the agent
+
+	Commands []AgentCommand `json:"commands,omitempty"`
+	Own      []string       `json:"own,omitempty"` // the names that the adapter takes from a chat itself
 
 	IsUnsure   bool `json:"is_unsure,omitempty"`   // T3 may have done it in spite of Err
 	IsQuestion bool `json:"is_question,omitempty"` // nothing was done: Text asks first, for the act would cut something off

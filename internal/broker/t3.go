@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -292,6 +293,8 @@ type t3Card struct {
 	canTrust    bool              // the owner can let threads keep full access in this chat
 	isTrusted   bool              // and does
 	page        *t3Page           // what is known of the thread that has the chat, once somebody looked
+	commands    *commandList      // of the thread's agent, on the card for /commands
+	markup      c3types.Markup    // none if empty
 	asked       t3Question        // before an act on that thread
 	shown       int               // how many views it has had: one that took long to make doesn't replace a later one
 	chat        RouteKey          // where the card stands
@@ -335,6 +338,7 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		}
 		if c.thread != "" {
 			add("⚙️ This thread", t3ViewThis)
+			add("⌨️ Commands", t3ViewCommands)
 		}
 		if len(c.sessions) == 1 {
 			add("⤴ Go on in T3 with this session", t3ViewSession+"0")
@@ -402,7 +406,9 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		add("Yes, it is closed", t3PickSure)
 		add("‹ Back", t3ViewStart)
 	default:
-		return "", nil
+		if text = c.commandsView(name, add); text == "" {
+			return "", nil
+		}
 	}
 	if c.about != "" {
 		text = c.about + "\n\n" + text
@@ -450,7 +456,7 @@ func (c *t3Card) pick(choice string) (req ipc.T3Request, name string, isPick boo
 }
 
 const (
-	t3AnswerGone        = "⌛ This choice is no longer valid. Send /t3 again."
+	t3AnswerGone        = "⌛ This choice is no longer valid. Send the command again."
 	t3AnswerNotOperator = "Only an operator can choose this."
 	t3AnswerNotOwner    = "Only the owner of this C3 can do this."
 )
@@ -470,6 +476,8 @@ func (b *Broker) t3Command(target RouteKey, rest string) {
 		if err = checkT3Query(query); err == nil {
 			err = b.postT3Card(target, query)
 		}
+	} else if strings.EqualFold(words[0], "commands") {
+		err = b.postCommands(target, strings.Join(words[1:], " "))
 	} else if strings.EqualFold(words[0], "name") || strings.EqualFold(words[0], "rename") {
 		name := strings.Join(words[1:], " ")
 		if err = b.nameT3Thread(target, name); err == nil {
@@ -627,7 +635,7 @@ func (b *Broker) showT3Card(card *t3Card, view func(id string) (string, [][]c3ty
 	b.t3.made++
 	card.id, card.number, b.t3.cards[id] = id, b.t3.made, card
 	b.t3.cardsMu.Unlock()
-	card.messageID, err = sendPrompt(ch, c3types.ReplyArgs{Channel: chat.Channel, ChatID: chat.ChatID, TopicID: topicPointer(chat), Text: text, Markup: c3types.MarkupNone, Buttons: buttons})
+	card.messageID, err = sendPrompt(ch, c3types.ReplyArgs{Channel: chat.Channel, ChatID: chat.ChatID, TopicID: topicPointer(chat), Text: text, Markup: cmp.Or(card.markup, c3types.MarkupNone), Buttons: buttons})
 	b.t3.cardsMu.Lock()
 	defer b.t3.cardsMu.Unlock()
 	if err != nil {
@@ -703,6 +711,11 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 	question := card.asked // any other choice forgets it, and a late yes then does nothing
 	if card.asked = (t3Question{}); choice != t3PickSure {
 		card.recent = nil
+	}
+	if kind, at := card.commandOf(choice); kind != "" || choice == t3ViewCommands && card.commands == nil {
+		b.answerPermCallback(chat, tap.CallbackID, "", false)
+		go b.tapCommand(card, id, kind, at, card.shown, tap.Actor)
+		return
 	}
 	if choice == t3ViewThis && card.thread != "" {
 		b.answerPermCallback(chat, tap.CallbackID, "", false)
@@ -828,7 +841,7 @@ func (b *Broker) editT3Card(card *t3Card, text string, buttons [][]c3types.Butto
 		text, buttons = t3HasGuests, [][]c3types.Button{}
 	}
 	text = shortened(text, 4000) // T3's own words can be too long for one message
-	if _, err := b.editKeyboardMessage(card.chat, card.messageID, text, buttons, c3types.MarkupNone); err != nil {
+	if _, err := b.editKeyboardMessage(card.chat, card.messageID, text, buttons, cmp.Or(card.markup, c3types.MarkupNone)); err != nil {
 		log.Printf("/t3 card edit: %v", err)
 	}
 }

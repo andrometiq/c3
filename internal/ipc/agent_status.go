@@ -51,6 +51,14 @@ type UsageLimit struct {
 	ResetsAt time.Time `json:"resets_at,omitzero"`
 }
 
+// AgentCommand is something that a person can have an agent do by a line in the chat.
+type AgentCommand struct {
+	Name        string `json:"name"` // exactly what is sent, such as "/goal" or "$imagegen"
+	Description string `json:"description,omitempty"`
+	Hint        string `json:"hint,omitempty"`  // which words can follow
+	Waits       bool   `json:"waits,omitempty"` // it takes a turn of its own, after the one at work
+}
+
 // AgentWork is a subagent or a command that runs beside the conversation.
 type AgentWork struct {
 	ID        string    `json:"-"` // T3's

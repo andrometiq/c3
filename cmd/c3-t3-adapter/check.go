@@ -101,6 +101,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"the owner's tap keeps full access", l.checkKeep},
 		{"the owner's tap on the page gives full access, and takes it back", l.checkMode},
 		{"/compact", l.checkCompact},
+		{"/commands lists what the agent takes, and runs one", l.checkCommands},
 		{"/effort", l.checkEffort},
 		{"/model", l.checkModels},
 		{"background work answers when it ends", l.checkBackground},
@@ -353,6 +354,11 @@ func (l *lab) checkForceStop() error {
 func (l *lab) checkCompact() error {
 	l.bot.Says(1, "/compact")
 	return l.expect(1, "Compacted.")
+}
+
+func (l *lab) checkCommands() error {
+	l.bot.Says(1, "/commands compact")
+	return errors.Join(l.expect(1, "⌨️ **Commands**"), l.taps("/compact"), l.taps("▶️ Run"), l.expect(1, "▶️ `/compact`"), l.sees("✅ Sent: `/compact`"), l.expect(1, "Compacted."))
 }
 
 func (l *lab) checkEffort() error {

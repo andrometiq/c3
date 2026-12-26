@@ -231,19 +231,24 @@ func (b *Broker) deliverUpload(keeper channel.UploadKeeper, delivery channel.Upl
 		}
 		inbound = uploadInbound(delivery)
 	}
+	if err := b.storeOwn(uploadRouteKey(delivery), inbound); err != nil {
+		return err
+	}
+	return keeper.FinishUpload(delivery.ID)
+}
+
+// storeOwn hands a message that C3 wrote itself to its route, and returns once it is stored.
+func (b *Broker) storeOwn(route RouteKey, inbound *c3types.Inbound) error {
 	resultCh := make(chan error, 1)
-	if !b.Workers.SubmitWait(uploadRouteKey(delivery), Job{Kind: JobUpload, Upload: &UploadJob{Inbound: inbound, ResultCh: resultCh}}) {
+	if !b.Workers.SubmitWait(route, Job{Kind: JobUpload, Upload: &UploadJob{Inbound: inbound, ResultCh: resultCh}}) {
 		return errors.New("the route's worker is full or stopped")
 	}
 	select { // no timeout: a stopped worker answers too
 	case err := <-resultCh:
-		if err != nil {
-			return err
-		}
+		return err
 	case <-b.ctx.Done():
 		return b.ctx.Err()
 	}
-	return keeper.FinishUpload(delivery.ID)
 }
 
 func uploadCount(count int) string {
@@ -320,7 +325,7 @@ func uploadInbound(delivery channel.UploadDelivery) *c3types.Inbound {
 	return inbound
 }
 
-// UploadJob asks the route's worker to store one selection's inbound and answers
+// UploadJob asks the route's worker to store one selection's inbound, or a tapped command's, and answers
 // nil only when its row is stored. No channel would send it again, unlike other
 // inbounds.
 type UploadJob struct {
@@ -344,7 +349,7 @@ func (w *RouteWorker) handleUpload(ctx context.Context, job *UploadJob) {
 	// Stored before, by an answer that was lost: still pending, or already read.
 	isStored, err := w.isUploadPending(job.Inbound)
 	if err == nil && !isStored && !w.dedup.alreadySeen(job.Inbound.MessageID) {
-		w.accept(occurrence(job.Inbound, nil), "C3") // the sweep hands it over again
+		w.accept(occurrence(job.Inbound, nil), "C3") // the sweep hands an upload over again
 		w.release(ctx)
 		if isStored, err = w.isUploadPending(job.Inbound); err == nil && !isStored {
 			err = errors.New("the queue did not take it")
@@ -362,8 +367,11 @@ func (w *RouteWorker) isUploadPending(inbound *c3types.Inbound) (bool, error) {
 		return false, err
 	}
 	for i := range pending {
+		if len(inbound.Attachments) == 0 && pending[i].Inbound.MessageID == inbound.MessageID {
+			return true, nil
+		}
 		for _, attachment := range pending[i].Inbound.Attachments {
-			if attachment.FileID == inbound.Attachments[0].FileID {
+			if len(inbound.Attachments) > 0 && attachment.FileID == inbound.Attachments[0].FileID {
 				return true, nil
 			}
 		}
