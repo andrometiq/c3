@@ -49,7 +49,8 @@ type T3Request struct {
 	Folder   string `json:"folder,omitempty"` // of the chat, if C3 knows one
 	Title    string `json:"title,omitempty"`
 
-	Session *T3Session `json:"session,omitempty"`
+	Session  *T3Session  `json:"session,omitempty"`
+	Sessions []T3Session `json:"sessions,omitempty"` // with T3Threads: those that could go on in T3
 	// Threads, with T3Release, are the ones that have a chat by the broker's word, and ThreadID, if there is one.
 	Threads []string `json:"threads,omitempty"`
 	IsSure  bool     `json:"is_sure,omitempty"` // the operator says that nothing else has Session open
@@ -95,7 +96,7 @@ type T3Answer struct {
 
 	Older string `json:"older,omitempty"` // with Threads: T3 has more, which T3Older lists from here
 
-	Has string `json:"has,omitempty"` // with Threads: a thread that goes on with Session already
+	HasEach []string `json:"has_each,omitempty"` // with Threads: for each of Sessions a thread that goes on with it already, or ""
 
 	// With T3Release: the threads that did it, and those that didn't: something is at work or waits there, T3 doesn't
 	// answer, or T3's agent couldn't be ended.

@@ -6,6 +6,7 @@ import (
 	"log"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 // t3Agents are the agents whose terminal sessions T3 can go on with.
 var t3Agents = []string{"claude", "codex"}
 
-// t3Session is the terminal session that a chat has, or had last.
+// t3Session is a terminal session that a chat has, or had.
 type t3Session struct {
 	ipc.T3Session
 	cameAt    time.Time // when it was connected last; zero: it is here now
@@ -29,34 +30,49 @@ type t3Session struct {
 const (
 	t3AnswerStillOpen = "It is still open in a terminal. Close it there, then tap again."
 
-	t3ViewSession = "session"
-	t3ViewRecent  = "recent"
-	t3PickSession = "closed" // the operator says that the terminal is closed
-	t3PickSure    = "sure"   // and once more, for a session that was used a moment ago
+	t3ViewSessions = "sessions"
+	t3ViewSession  = "session" // and its number on the card
+	t3ViewRecent   = "recent"
+	t3PickSession  = "closed" // and its number: the operator says that the terminal is closed
+	t3PickSure     = "sure"   // and once more, for a session that was used a moment ago
 )
 
-// sessionForT3 is the terminal session that could go on in T3 in this chat, or nil. Only the broker's own records count.
-func (b *Broker) sessionForT3(chat RouteKey) *t3Session {
+// sessionsForT3 are the terminal sessions that could go on in T3 in this chat: of each agent the one that has it, or had
+// it last. The one that has it comes first, then the latest. Only the broker's own records count, also of a session that
+// lost the chat to another agent's.
+func (b *Broker) sessionsForT3(chat RouteKey) (sessions []*t3Session) {
 	b.releaseDeadHolder(chat) // else the thread would take the chat from it, and that ends its record
-	if holder, isHeld := b.Routes.Holder(chat); isHeld {
-		agent, id := holder.sessionFamily(), holder.StableSessionIDValue()
-		if !slices.Contains(t3Agents, agent) || id == "" {
-			return nil
-		}
-		record, _ := b.Mappings().LookupSessionAttachment(agent, id)
-		return &t3Session{T3Session: ipc.T3Session{Agent: agent, ID: id, Folder: holder.CWD}, boards: b.openBoardsOf(routeRefsFromSessionAttachment(record))}
+	holder, isHeld := b.Routes.Holder(chat)
+	if isHeld && holder.CLI == "t3" {
+		return nil
 	}
-	var last *t3Session
 	for _, agent := range t3Agents {
+		if isHeld && holder.sessionFamily() == agent {
+			continue
+		}
+		var last *t3Session
 		for id, record := range b.Mappings().SessionAttachmentsByCLI[agent] {
 			routes := routeRefsFromSessionAttachment(record)
 			hasChat := slices.ContainsFunc(routes, func(route mappings.RouteRef) bool { return routeKeyFromRef(route) == chat })
+			record.Detached = false // it only doesn't get the chat back by itself
 			if hasChat && record.Recoverable(time.Now(), SessionAttachmentTTL) && (last == nil || record.LastAttachedAt.After(last.cameAt)) {
 				last = &t3Session{T3Session: ipc.T3Session{Agent: agent, ID: id, Folder: record.CWD}, cameAt: record.LastAttachedAt, boards: b.openBoardsOf(routes)}
 			}
 		}
+		if last != nil {
+			sessions = append(sessions, last)
+		}
 	}
-	return last
+	slices.SortFunc(sessions, func(a, b *t3Session) int { return b.cameAt.Compare(a.cameAt) })
+	if !isHeld {
+		return sessions
+	}
+	if agent, id := holder.sessionFamily(), holder.StableSessionIDValue(); slices.Contains(t3Agents, agent) && id != "" {
+		record, _ := b.Mappings().LookupSessionAttachment(agent, id)
+		here := &t3Session{T3Session: ipc.T3Session{Agent: agent, ID: id, Folder: holder.CWD}, boards: b.openBoardsOf(routeRefsFromSessionAttachment(record))}
+		sessions = slices.Insert(sessions, 0, here)
+	}
+	return sessions
 }
 
 func (b *Broker) openBoardsOf(routes []mappings.RouteRef) (names []string) {
@@ -91,7 +107,7 @@ func (b *Broker) isInTerminal(session ipc.T3Session) bool {
 	return slices.Contains(b.inTerminals(), ipc.T3Session{Agent: session.Agent, ID: session.ID})
 }
 
-func (c *t3Card) sessionName() string {
+func (c *t3Card) sessionName(session *ipc.T3Session) string {
 	name := "this chat's "
 	if c.target.HasTopic {
 		name = "this topic's "
@@ -99,34 +115,68 @@ func (c *t3Card) sessionName() string {
 	if c.about != "" {
 		name = strings.Replace(name, "this", "that", 1)
 	}
-	return name + surfaceLabel(c.session.Agent) + " session"
+	return name + surfaceLabel(session.Agent) + " session"
 }
 
-// sessionView is the page about the terminal session.
-func (c *t3Card) sessionView(now time.Time, add func(label, choice string)) string {
-	last, here := "here now", "here"
-	if at := c.session.cameAt; !at.IsZero() { // C3 doesn't note when it left
-		last = "connected " + at.Local().Format("15:04")
-		if at.Local().YearDay() != now.Local().YearDay() || now.Sub(at) > 24*time.Hour {
-			last = "connected " + at.Local().Format("2 Jan 15:04")
+// sessionAt is the session that a choice with its number names, or nil.
+func (c *t3Card) sessionAt(choice, kind string) *t3Session {
+	for i, session := range c.sessions {
+		if choice == kind+strconv.Itoa(i) {
+			return session
 		}
 	}
-	if c.about != "" {
-		last, here = strings.Replace(last, "here", "there", 1), "there"
+	return nil
+}
+
+// sessionTime tells when a session came to the chat. C3 doesn't note when it left.
+func (c *t3Card) sessionTime(session *t3Session, now time.Time) string {
+	at := session.cameAt.Local()
+	switch {
+	case session.cameAt.IsZero() && c.about != "":
+		return "there now"
+	case session.cameAt.IsZero():
+		return "here now"
+	case at.YearDay() != now.Local().YearDay() || now.Sub(at) > 24*time.Hour:
+		return at.Format("2 Jan 15:04")
 	}
-	text := "Go on in T3 with " + c.sessionName() + "?\n\n" + filepath.Base(c.session.Folder) + " · " + last + "\nIt keeps its whole memory."
-	if !c.session.hasThread {
+	return at.Format("15:04")
+}
+
+// sessionsView lists the sessions, if there are several.
+func (c *t3Card) sessionsView(now time.Time, add func(label, choice string)) string {
+	for i, session := range c.sessions {
+		add(surfaceLabel(session.Agent)+" · "+filepath.Base(session.Folder)+" · "+c.sessionTime(session, now), t3ViewSession+strconv.Itoa(i))
+	}
+	add("‹ Back", t3ViewStart)
+	return "Which session should go on in T3?"
+}
+
+// sessionView is the page about one terminal session.
+func (c *t3Card) sessionView(session *t3Session, now time.Time, add func(label, choice string)) string {
+	last, here := c.sessionTime(session, now), "here"
+	if !session.cameAt.IsZero() {
+		last = "connected " + last
+	}
+	if c.about != "" {
+		here = "there"
+	}
+	text := "Go on in T3 with " + c.sessionName(&session.T3Session) + "?\n\n" + filepath.Base(session.Folder) + " · " + last + "\nIt keeps its whole memory."
+	if !session.hasThread {
 		text += " In T3 it works on Auto, whatever it had in the terminal."
 	}
 	text += " What waits " + here + " goes in. T3's window won't show the old messages."
-	if c.session.isIn != "" {
-		text += "\nIt goes on in T3 already, in " + c.session.isIn + ". Its thread leaves that chat and moves " + here + "."
+	if session.isIn != "" {
+		text += "\nIt goes on in T3 already, in " + session.isIn + ". Its thread leaves that chat and moves " + here + "."
 	}
-	if len(c.session.boards) > 0 {
-		text += "\nIts boards stay with the old session for now: " + strings.Join(c.session.boards, ", ") + "."
+	if len(session.boards) > 0 {
+		text += "\nIts boards stay with the old session for now: " + strings.Join(session.boards, ", ") + "."
 	}
-	add("It is closed, go on", t3PickSession)
-	add("‹ Back", t3ViewStart)
+	add("It is closed, go on", t3PickSession+strconv.Itoa(slices.Index(c.sessions, session)))
+	if len(c.sessions) > 1 {
+		add("‹ Back", t3ViewSessions)
+	} else {
+		add("‹ Back", t3ViewStart)
+	}
 	return text + "\n\nClose it in the terminal first."
 }
 

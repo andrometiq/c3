@@ -142,6 +142,16 @@ func (x *terminal) imports(t *testing.T) (ipc.T3Answer, string) {
 	return answer, ""
 }
 
+// has are the threads that the card hears of, one for each session.
+func (x *terminal) has(t *testing.T, sessions ...ipc.T3Session) []string {
+	t.Helper()
+	answer, err := x.answer(t.Context(), ipc.T3Request{Action: ipc.T3Threads, Sessions: sessions})
+	if err != nil {
+		t.Error(err)
+	}
+	return answer.HasEach
+}
+
 func (x *terminal) hasChat() bool { return len(x.store.connected()) > 0 }
 
 const threadOfTerminal = "c3:session:claude:" + terminalID
@@ -580,11 +590,9 @@ func TestTheThreadThatLetGoIsTheOneThatComesBack(t *testing.T) {
 	x.runner = newRunner(t.Context(), x.importT3, reopened)
 	x.runner.delay = time.Millisecond
 	t.Cleanup(x.runner.working.Wait)
-	x.request.Action = ipc.T3Threads
-	if answer, problem := x.imports(t); answer.Has != "thread:1" {
-		t.Errorf("the card hears of %q, %s", answer.Has, problem)
+	if has := x.has(t, *x.request.Session); !slices.Equal(has, []string{"thread:1"}) {
+		t.Errorf("the card hears of %q", has)
 	}
-	x.request.Action = ipc.T3Import
 	if _, problem := x.imports(t); problem != "" || len(x.created) != 0 || !slices.Equal(x.store.connected(), []string{"thread:1"}) {
 		t.Errorf("made %v, connected %v; %s", x.created, x.store.connected(), problem)
 	}
@@ -707,10 +715,9 @@ func TestTheListNamesTheThreadThatHasTheSession(t *testing.T) {
 	x := aTerminal(t)
 	x.tell(inIt, itsRun)
 	x.connected(t, "thread:1")
-	for id, want := range map[string]string{terminalID: "thread:1", "other": ""} {
-		if answer, err := x.answer(t.Context(), ipc.T3Request{Action: ipc.T3Threads, Session: &ipc.T3Session{Agent: "claude", ID: id}}); err != nil || answer.Has != want {
-			t.Errorf("%s is in %q, %v", id, answer.Has, err)
-		}
+	x.threads["c3:session:codex:two"] = strings.Replace(withSession("two"), "claudeAgent", "codex", 1)
+	if has := x.has(t, ipc.T3Session{Agent: "claude", ID: "other"}, ipc.T3Session{Agent: "codex", ID: "two"}, ipc.T3Session{Agent: "claude", ID: terminalID}); !slices.Equal(has, []string{"", "c3:session:codex:two", "thread:1"}) {
+		t.Errorf("they are in %q", has)
 	}
 	for _, thread := range []string{threadOfTerminal + ":2", "import:claude:" + terminalID} { // without a chat
 		x := aTerminal(t)
@@ -718,9 +725,8 @@ func TestTheListNamesTheThreadThatHasTheSession(t *testing.T) {
 		x.set(func() {
 			x.shell.Threads = []t3.ThreadShell{{ID: "import:claude:other"}, {ID: "import:claude:" + terminalID}}
 		})
-		x.request.Action = ipc.T3Threads
-		if answer, problem := x.imports(t); answer.Has != thread {
-			t.Errorf("it is in %q, not %s; %s", answer.Has, thread, problem)
+		if has := x.has(t, *x.request.Session); !slices.Equal(has, []string{thread}) {
+			t.Errorf("it is in %q, not %s", has, thread)
 		}
 	}
 }
@@ -1008,15 +1014,14 @@ func TestARefusalDoesNotEndTheWarning(t *testing.T) {
 // The card of /t3 is worth more than the word on which thread has the session.
 func TestTheListComesWithoutTheThreadIfT3IsSlow(t *testing.T) {
 	usual := threadWithin
-	threadWithin = 50 * time.Millisecond
+	threadWithin = 500 * time.Millisecond
 	t.Cleanup(func() { threadWithin = usual })
 	x := aTerminal(t)
 	x.threads[threadOfTerminal] = withSession(terminalID)
 	x.runner.server = slowT3{x.importT3}
-	x.request.Action = ipc.T3Threads
-	start := time.Now()
-	if answer, problem := x.imports(t); problem != "" || answer.Has != "" || time.Since(start) > 5*time.Second {
-		t.Errorf("after %v it says %+v, %q", time.Since(start), answer, problem)
+	start, session := time.Now(), *x.request.Session
+	if has := x.has(t, session, session, session, session); strings.Join(has, "") != "" || time.Since(start) > 3*threadWithin { // side by side
+		t.Errorf("after %v it says %q", time.Since(start), has)
 	}
 }
 

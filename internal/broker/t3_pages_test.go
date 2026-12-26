@@ -190,7 +190,7 @@ func TestTheQuestionAboutASessionIsForgottenToo(t *testing.T) {
 	id, _, _ := strings.Cut(strings.TrimPrefix(card.Buttons[0][0].Data, t3CardPrefix), ":")
 	made := x.t3CardOf(id)
 	made.mu.Lock()
-	made.session, made.wasRecent = &t3Session{T3Session: ipc.T3Session{Agent: "claude", ID: "s"}}, true
+	made.recent = &ipc.T3Session{Agent: "claude", ID: "s"}
 	made.mu.Unlock()
 	x.tap(card, t3ViewStart)
 	if alert := x.tap(card, t3PickSure); alert != t3AnswerGone {

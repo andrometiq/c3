@@ -254,8 +254,9 @@ connects it only if T3 says that it goes on with that session. A thread starts
 on Auto, never higher.
 
 C3 refuses while a terminal that it knows has the session open, and asks once
-more if the record changed in the last two minutes. It doesn't take a chat from
-a live session for this, and the terminal's own record stays as it is.
+more if the record changed in the last two minutes. The terminal's own record
+stays as it is. If a session of another agent has the chat, the card says so,
+and the operator's pick takes the chat from it, as for any thread.
 
 When a terminal opens a conversation, the broker asks the adapter once to let go
 of it, if any thread has a chat. The adapter finds the threads that go on with
@@ -292,7 +293,11 @@ T3's list doesn't name the agent's conversation. So a thread that T3 itself
 began and that had no chat then stays unseen, and the session can get a second
 one.
 
-`/t3` offers the session whose record of the chat is the newest. So a recovery
+`/t3` offers of each agent the session whose record of the chat is the newest,
+and the operator picks if there are several (amended 2026-12-26; before, it was
+only the newest of all, and none while another agent had the chat). A session
+that lost the chat to another agent, or let go of it, counts too: that only
+keeps it from getting the chat back by itself. So a recovery
 that gets a session all of its Telegram chats back dates its record if another
 session's is newer, or if its own is older than an hour, which keeps it from
 being forgotten. The usual reconnect writes nothing. The web chat doesn't count:

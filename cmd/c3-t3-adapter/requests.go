@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3dir"
@@ -81,9 +82,12 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 		answer.Threads, answer.Folders, answer.Older, err = r.recentThreads(ctx)
 		_, off := r.server.Offers()
 		answer.CanImport = off[t3.Sessions] == ""
-		if request.Session != nil {
-			answer.Has = r.threadWith(ctx, *request.Session)
+		answer.HasEach = make([]string, len(request.Sessions))
+		var asking sync.WaitGroup
+		for i, session := range request.Sessions { // together, for the card waits
+			asking.Go(func() { answer.HasEach[i] = r.threadWith(ctx, session) })
 		}
+		asking.Wait()
 	case ipc.T3Connect:
 		if err = r.refuseOpen(ctx, request); err == nil {
 			err = r.refresh(ctx, request.ThreadID)

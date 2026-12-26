@@ -20,7 +20,7 @@ import (
 const (
 	terminalID     = "0b7c-41"
 	threadOfClaude = ipc.T3SessionThread + "claude:" + terminalID
-	goOnButton     = "⤴ Go on in T3 with this session =session"
+	goOnButton     = "⤴ Go on in T3 with this session =session0"
 )
 
 // sessionTest is a topic whose last session was one of Claude Code in a terminal.
@@ -111,14 +111,14 @@ func TestATopicsTerminalSessionGoesOnInT3(t *testing.T) {
 	if !strings.HasPrefix(t3Labels(card.Buttons), goOnButton+"|") {
 		t.Fatalf("buttons: %s", t3Labels(card.Buttons))
 	}
-	x.tap(card, "session")
+	x.tap(card, "session0")
 	want := "Go on in T3 with this topic's Claude Code session?\n\nshop · connected " + x.leftAt.Format("15:04") +
 		"\nIt keeps its whole memory. In T3 it works on Auto, whatever it had in the terminal. What waits here goes in. T3's window won't show the old messages.\n\nClose it in the terminal first."
 	edits := x.ch.editCallsSnapshot()
-	if page := edits[len(edits)-1]; page.Text != want || t3Labels(page.Buttons) != "It is closed, go on =closed|‹ Back =start" {
+	if page := edits[len(edits)-1]; page.Text != want || t3Labels(page.Buttons) != "It is closed, go on =closed0|‹ Back =start" {
 		t.Errorf("the page: %q with %s", page.Text, t3Labels(page.Buttons))
 	}
-	x.tap(card, "closed")
+	x.tap(card, "closed0")
 	if got := x.waitForCard(t, "✅"); got != "✅ Connected to this topic's Claude Code session.\nUse it in one place at a time." {
 		t.Errorf("the result: %q", got)
 	}
@@ -131,24 +131,25 @@ func TestATopicsTerminalSessionGoesOnInT3(t *testing.T) {
 	}
 }
 
-func TestWhichSessionCanGoOnInT3(t *testing.T) {
+func TestWhichSessionsCanGoOnInT3(t *testing.T) {
 	ago := func(days int) time.Time { return time.Now().Add(-time.Duration(days) * 24 * time.Hour) }
 	forget := func(x *sessionTest) {
 		x.mutateMappings(func(mf *mappings.MappingsFile) { mf.SessionAttachmentsByCLI = nil })
 	}
+	const terminals = "claude 0b7c-41 /work/shop"
 	other := t3TestTopic
 	other.TopicID++
 	for name, test := range map[string]struct {
 		edit func(*testing.T, *sessionTest)
-		want string // agent, id and folder; "" for no button
+		want string // agent, id and folder of each; "" for no button
 	}{
-		"one of Claude Code": {nil, "claude 0b7c-41 /work/shop"},
-		"the newest of two": {func(_ *testing.T, x *sessionTest) {
+		"one of Claude Code": {nil, terminals},
+		"the newest of each": {func(_ *testing.T, x *sessionTest) {
 			x.remember("codex", "older", ago(2), nil)
 			x.remember("codex", "newer", time.Now(), nil)
 			x.remember("claude", "old", ago(1), nil)
-		}, "codex newer /work/shop"},
-		"Claude's is the newest": {func(_ *testing.T, x *sessionTest) { x.remember("codex", "older", ago(2), nil) }, "claude 0b7c-41 /work/shop"},
+		}, "codex newer /work/shop|" + terminals},
+		"Claude's is the newest": {func(_ *testing.T, x *sessionTest) { x.remember("codex", "older", ago(2), nil) }, terminals + "|codex older /work/shop"},
 		"the topic beside a board": {func(_ *testing.T, x *sessionTest) {
 			forget(x)
 			x.remember("claude", "two", ago(1), func(record *mappings.SessionAttachment) {
@@ -156,18 +157,24 @@ func TestWhichSessionCanGoOnInT3(t *testing.T) {
 				record.Channel, record.ChatID, record.TopicID = channel.BoardChannelName, 1, nil
 			})
 		}, "claude two /work/shop"},
-		"one that is here now": {func(_ *testing.T, x *sessionTest) { x.inTerminal("codex", "live", os.Getpid(), t3TestTopic) }, "codex live /work/live"},
-		"one whose program ended": {func(t *testing.T, x *sessionTest) { x.inTerminal("claude", terminalID, deadPID(t), t3TestTopic) },
-			"claude 0b7c-41 /work/shop"},
-		"it let go of the topic": {func(_ *testing.T, x *sessionTest) {
+		"one that is here now": {func(_ *testing.T, x *sessionTest) {
+			x.remember("codex", "live", ago(3), nil)
+			x.remember("codex", "newer", ago(0), nil)
+			x.inTerminal("codex", "live", os.Getpid(), t3TestTopic)
+		}, "codex live /work/live|" + terminals},
+		"one whose program ended": {func(t *testing.T, x *sessionTest) { x.inTerminal("claude", terminalID, deadPID(t), t3TestTopic) }, terminals},
+		"another agent took the topic": {func(_ *testing.T, x *sessionTest) {
 			x.remember("claude", terminalID, ago(0), func(record *mappings.SessionAttachment) { record.Detached = true })
+		}, terminals},
+		"it did so 31 days ago": {func(_ *testing.T, x *sessionTest) {
+			x.remember("claude", terminalID, ago(31), func(record *mappings.SessionAttachment) { record.Detached = true })
 		}, ""},
 		"31 days ago": {func(_ *testing.T, x *sessionTest) { x.remember("claude", terminalID, ago(31), nil) }, ""},
 		"of another topic": {func(_ *testing.T, x *sessionTest) {
 			x.remember("claude", terminalID, ago(0), func(record *mappings.SessionAttachment) { record.TopicID = topicPointer(other) })
 		}, ""},
 		"one of Antigravity":  {func(_ *testing.T, x *sessionTest) { forget(x); x.remember("agy", "a", ago(0), nil) }, ""},
-		"Antigravity is here": {func(_ *testing.T, x *sessionTest) { x.inTerminal("agy", "a", os.Getpid(), t3TestTopic) }, ""},
+		"Antigravity is here": {func(_ *testing.T, x *sessionTest) { x.inTerminal("agy", "a", os.Getpid(), t3TestTopic) }, terminals},
 		"one without a name":  {func(_ *testing.T, x *sessionTest) { x.inTerminal("claude", "", os.Getpid(), t3TestTopic) }, ""},
 		"a thread has the chat": {func(_ *testing.T, x *sessionTest) {
 			x.Routes.Claim(t3TestTopic, &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 71, Thread: threadOfClaude})
@@ -178,14 +185,14 @@ func TestWhichSessionCanGoOnInT3(t *testing.T) {
 			if test.edit != nil {
 				test.edit(t, x)
 			}
-			got := ""
-			if session := x.sessionForT3(t3TestTopic); session != nil {
-				got = session.Agent + " " + session.ID + " " + session.Folder
+			var got []string
+			for _, session := range x.sessionsForT3(t3TestTopic) {
+				got = append(got, session.Agent+" "+session.ID+" "+session.Folder)
 			}
-			if got != test.want {
+			if strings.Join(got, "|") != test.want {
 				t.Errorf("found %q, want %q", got, test.want)
 			}
-			if hasButton := strings.Contains(t3Labels(sendT3(t, x.Broker, x.ch).Buttons), goOnButton); hasButton != (test.want != "") {
+			if hasButton := strings.Contains(t3Labels(sendT3(t, x.Broker, x.ch).Buttons), "⤴"); hasButton != (test.want != "") {
 				t.Errorf("the button is there: %v", hasButton)
 			}
 		})
@@ -198,10 +205,63 @@ func TestWhichSessionCanGoOnInT3(t *testing.T) {
 		if strings.Contains(t3Labels(card.Buttons), goOnButton) {
 			t.Error("the button is there")
 		}
-		if tapT3(b, card, "closed", guestTestOwner, 900); len(ch.editCallsSnapshot()) != 0 {
+		if tapT3(b, card, "closed0", guestTestOwner, 900); len(ch.editCallsSnapshot()) != 0 {
 			t.Errorf("a choice that the card never offered: %s", lastEdit(ch))
 		}
 	})
+}
+
+func TestWithSeveralSessionsTheOperatorChooses(t *testing.T) {
+	x := newSessionTest(t)
+	leftAt := time.Now().Add(-72 * time.Hour)
+	x.remember("codex", "two", leftAt, func(record *mappings.SessionAttachment) { record.CWD, record.Detached = "/work/till", true })
+	page := func(card c3types.ReplyArgs, choice string) (text, labels string) {
+		x.tap(card, choice)
+		edits := x.ch.editCallsSnapshot()
+		return edits[len(edits)-1].Text, t3Labels(edits[len(edits)-1].Buttons)
+	}
+	card := sendT3(t, x.Broker, x.ch)
+	if got := t3Labels(card.Buttons); !strings.HasPrefix(got, "⤴ Go on in T3 with a session =sessions|") {
+		t.Fatalf("buttons: %s", got)
+	}
+	want := "Claude Code · shop · " + x.leftAt.Format("15:04") + " =session0|Codex · till · " + leftAt.Format("2 Jan 15:04") + " =session1|‹ Back =start"
+	if text, labels := page(card, "sessions"); text != "Which session should go on in T3?" || labels != want {
+		t.Errorf("the list: %q with %s", text, labels)
+	}
+	if text, labels := page(card, "session1"); !strings.HasPrefix(text, "Go on in T3 with this topic's Codex session?\n\ntill · connected ") || labels != "It is closed, go on =closed1|‹ Back =sessions" {
+		t.Errorf("the page: %q with %s", text, labels)
+	}
+	page(card, "session0") // a tap counts for the page that it was on
+	x.answer = func(req ipc.T3Request) ipc.T3Answer { return ipc.T3Answer{IsRecent: !req.IsSure} }
+	x.tap(card, "closed1")
+	x.waitForCard(t, "It was used a minute ago.")
+	edits := x.ch.editCallsSnapshot()
+	card.Buttons = edits[len(edits)-1].Buttons
+	x.tap(card, "sure")
+	x.waitForCard(t, "✅ Connected to this topic's Codex session.")
+	for _, isSure := range []bool{false, true} {
+		if req := <-x.requests; req.IsSure != isSure || *req.Session != (ipc.T3Session{Agent: "codex", ID: "two", Folder: "/work/till"}) {
+			t.Errorf("asked for %+v, %+v", req, req.Session)
+		}
+	}
+}
+
+// The other agent is at work in the topic, and the card says that it loses it.
+func TestASessionGoesOnWhereAnotherAgentIs(t *testing.T) {
+	x := newSessionTest(t)
+	x.inTerminal("codex", "live", os.Getpid(), t3TestTopic)
+	card := sendT3(t, x.Broker, x.ch)
+	if !strings.Contains(card.Text, "Codex has it now and loses it to the thread you pick.") {
+		t.Errorf("the card: %q", card.Text)
+	}
+	if got := x.tap(card, "closed0"); got != t3AnswerStillOpen {
+		t.Errorf("the one that is here: %q", got)
+	}
+	x.tap(card, "closed1")
+	x.waitForCard(t, "✅ Connected to this topic's Claude Code session.")
+	if req := <-x.requests; req.Session.ID != terminalID || !req.Attach.Steal {
+		t.Errorf("asked for %+v, %+v", req.Session, req.Attach)
+	}
 }
 
 // Nothing may be asked of the adapter while the conversation is open in a terminal, wherever that is.
@@ -213,13 +273,13 @@ func TestAnOpenSessionDoesNotGoOnInT3(t *testing.T) {
 			x := newSessionTest(t)
 			stub := x.inTerminal("claude", terminalID, os.Getpid(), chat)
 			card := sendT3(t, x.Broker, x.ch)
-			x.tap(card, "session")
-			if got := x.tap(card, "closed"); got != t3AnswerStillOpen {
+			x.tap(card, "session0")
+			if got := x.tap(card, "closed0"); got != t3AnswerStillOpen {
 				t.Errorf("the tap is answered with %q", got)
 			}
 			x.asksNothing(t)
 			stub.PID = deadPID(t)
-			if got := x.tap(card, "closed"); got != "" { // the card stayed
+			if got := x.tap(card, "closed0"); got != "" { // the card stayed
 				t.Errorf("then with %q", got)
 			}
 			x.waitForCard(t, "✅")
@@ -237,7 +297,7 @@ func TestAnOpenSessionDoesNotGoOnInT3(t *testing.T) {
 		card := sendT3(t, x.Broker, x.ch)
 		_, done, _ := recoverViaPeer(t, x.Broker, "/work/shop", terminalID)
 		defer done()
-		if got := x.tap(card, "closed"); got != t3AnswerStillOpen {
+		if got := x.tap(card, "closed0"); got != t3AnswerStillOpen {
 			t.Errorf("the tap is answered with %q", got)
 		}
 		x.asksNothing(t)
@@ -245,7 +305,7 @@ func TestAnOpenSessionDoesNotGoOnInT3(t *testing.T) {
 	t.Run("another agent's session with the same id", func(t *testing.T) {
 		x := newSessionTest(t)
 		x.inTerminal("codex", terminalID, os.Getpid(), other)
-		if got := x.tap(sendT3(t, x.Broker, x.ch), "closed"); got != "" {
+		if got := x.tap(sendT3(t, x.Broker, x.ch), "closed0"); got != "" {
 			t.Errorf("the tap is answered with %q", got)
 		}
 		x.waitForCard(t, "✅")
@@ -253,7 +313,7 @@ func TestAnOpenSessionDoesNotGoOnInT3(t *testing.T) {
 	t.Run("opened after the tap", func(t *testing.T) {
 		x := newSessionTest(t)
 		x.sendCardAndConnect(t, func(card *t3Card) (ipc.T3Request, string) {
-			req, name, _ := card.pick("closed")
+			req, name, _ := card.pick("closed0")
 			x.inTerminal("claude", terminalID, os.Getpid(), other)
 			return req, name
 		})
@@ -264,7 +324,7 @@ func TestAnOpenSessionDoesNotGoOnInT3(t *testing.T) {
 		x := newSessionTest(t)
 		card := sendT3(t, x.Broker, x.ch)
 		x.inTerminal("codex", "new", os.Getpid(), t3TestTopic)
-		x.tap(card, "closed")
+		x.tap(card, "closed0")
 		x.waitForCard(t, "⌛ Not connected: another session took this chat since.")
 		x.asksNothing(t)
 	})
@@ -361,7 +421,7 @@ func TestASessionUsedAMomentAgoIsAskedAboutOnce(t *testing.T) {
 		}
 		return ipc.T3Answer{IsRecent: !req.IsSure}
 	}
-	x.tap(card, "closed")
+	x.tap(card, "closed0")
 	x.waitForCard(t, "It was used a minute ago. Is it closed? Two programs at once would split the conversation.")
 	edits := x.ch.editCallsSnapshot()
 	if got := t3Labels(edits[len(edits)-1].Buttons); got != "Yes, it is closed =sure|‹ Back =start" {
@@ -384,7 +444,7 @@ func TestASessionUsedAMomentAgoIsAskedAboutOnce(t *testing.T) {
 	var newer c3types.ReplyArgs
 	x.sendCardAndConnect(t, func(card *t3Card) (ipc.T3Request, string) {
 		newer = sendT3(t, x.Broker, x.ch) // while the adapter looks at the session
-		x.askAgainT3(card, t3ViewRecent, func() { card.wasRecent = true })
+		x.askAgainT3(card, t3ViewRecent, func() { card.recent = &ipc.T3Session{Agent: "claude", ID: terminalID} })
 		return ipc.T3Request{}, ""
 	})
 	if edits := x.ch.editCallsSnapshot(); !slices.ContainsFunc(edits, func(edit c3types.EditArgs) bool { return edit.Text == t3AnswerGone }) {
@@ -394,7 +454,7 @@ func TestASessionUsedAMomentAgoIsAskedAboutOnce(t *testing.T) {
 		t.Error("the newer card took the older one's question")
 	}
 	before := len(x.ch.editCallsSnapshot())
-	x.tap(newer, "closed")
+	x.tap(newer, "closed0")
 	waitUntil(t, "the newer card's result", func() bool {
 		return len(x.ch.editCallsSnapshot()) >= before+2 && strings.HasPrefix(lastEdit(x.ch), "✅")
 	})
@@ -405,7 +465,7 @@ func TestTheAdaptersReasonAgainstASessionIsShown(t *testing.T) {
 	x.answer = func(ipc.T3Request) ipc.T3Answer {
 		return ipc.T3Answer{Err: "C3 can't find this session's record, so nothing was done."}
 	}
-	x.tap(sendT3(t, x.Broker, x.ch), "closed")
+	x.tap(sendT3(t, x.Broker, x.ch), "closed0")
 	x.waitForCard(t, "❌ Not connected to this topic's Claude Code session: C3 can't find this session's record, so nothing was done.")
 	if x.record(t).Detached {
 		t.Error("the terminal's record has ended")
@@ -415,7 +475,7 @@ func TestTheAdaptersReasonAgainstASessionIsShown(t *testing.T) {
 func TestOnlyAnOperatorTakesASessionIntoT3(t *testing.T) {
 	x := newSessionTest(t)
 	card := sendT3(t, x.Broker, x.ch)
-	tapT3(x.Broker, card, "closed", guestTestMember, 900)
+	tapT3(x.Broker, card, "closed0", guestTestMember, 900)
 	if answers := x.taps.answersSnapshot(); answers[len(answers)-1].Text != t3AnswerNotOperator {
 		t.Errorf("a guest's tap: %+v", answers)
 	}
@@ -425,7 +485,7 @@ func TestOnlyAnOperatorTakesASessionIntoT3(t *testing.T) {
 	if card.ChatID != guestTestOwner || card.TopicID != nil {
 		t.Fatalf("with guests, the card is in %d", card.ChatID)
 	}
-	x.tap(card, "session")
+	x.tap(card, "session0")
 	if got := lastEdit(x.ch); !strings.Contains(got, "Go on in T3 with that topic's Claude Code session?\n\nshop · connected ") || !strings.Contains(got, "What waits there goes in.") {
 		t.Errorf("the page: %q", got)
 	}
@@ -442,14 +502,14 @@ func TestTheSessionsPageNamesTheChatThatItsThreadHas(t *testing.T) {
 	has, onAuto := "thread:1", "In T3 it works on Auto"
 	standInRun(t, b, func(req ipc.T3Request) ipc.T3Answer {
 		list := twoT3Threads(req)
-		if list.CanImport = true; req.Session != nil && req.Session.ID == terminalID {
-			list.Has = has
+		if list.CanImport = true; len(req.Sessions) == 1 && req.Sessions[0].ID == terminalID {
+			list.HasEach = []string{has}
 		}
 		return list
 	})
 	const says = "\nIt goes on in T3 already, in “topic-282”. Its thread leaves that chat and moves here.\n"
 	page := func() string {
-		tapT3(b, sendT3(t, b, ch), "session", guestTestOwner, 900)
+		tapT3(b, sendT3(t, b, ch), "session0", guestTestOwner, 900)
 		return lastEdit(ch)
 	}
 	if got := page(); !strings.Contains(got, says) || strings.Contains(got, onAuto) {
@@ -494,7 +554,7 @@ func TestTheSessionsPageNamesItsBoards(t *testing.T) {
 			record.Routes = append(record.Routes, mappings.RouteRef{Channel: channel.BoardChannelName, ChatID: number + 1})
 		}
 	})
-	x.tap(sendT3(t, x.Broker, x.ch), "session")
+	x.tap(sendT3(t, x.Broker, x.ch), "session0")
 	if got := lastEdit(x.ch); !strings.Contains(got, "won't show the old messages.\nIts boards stay with the old session for now: plan, tracker.\n\nClose it") || !strings.Contains(got, " · connected "+long.Format("2 Jan 15:04")+"\n") {
 		t.Errorf("the page: %q", got)
 	}
@@ -923,7 +983,7 @@ func TestTheLastSessionOfAChatIsTheOneThatHadItLast(t *testing.T) {
 		t.Fatalf("it didn't get the topic back: %+v", got)
 	}
 	stub.PID = deadPID(t)
-	if last := x.sessionForT3(t3TestTopic); last == nil || last.ID != terminalID {
+	if last := x.sessionsForT3(t3TestTopic); len(last) != 1 || last[0].ID != terminalID {
 		t.Errorf("the card offers %+v", last)
 	}
 }
@@ -941,7 +1001,7 @@ func TestTheWebChatDoesNotHideTheLastSession(t *testing.T) {
 		t.Fatalf("it should get its topic only: %+v", got)
 	}
 	stub.PID = deadPID(t)
-	if last := x.sessionForT3(t3TestTopic); last == nil || last.ID != terminalID {
+	if last := x.sessionsForT3(t3TestTopic); len(last) != 1 || last[0].ID != terminalID {
 		t.Errorf("the card offers %+v", last)
 	}
 }
@@ -1174,7 +1234,7 @@ func TestAnOlderCardDoesNotComeBackAfterANewerOneWasUsed(t *testing.T) {
 		x.t3.cardsMu.Lock()
 		delete(x.t3.cards, id)
 		x.t3.cardsMu.Unlock()
-		x.askAgainT3(card, t3ViewRecent, func() { card.wasRecent = true })
+		x.askAgainT3(card, t3ViewRecent, func() { card.recent = &ipc.T3Session{Agent: "claude", ID: terminalID} })
 		return ipc.T3Request{}, ""
 	})
 	if edits := x.ch.editCallsSnapshot(); !slices.ContainsFunc(edits, func(edit c3types.EditArgs) bool { return edit.Text == t3AnswerGone }) {

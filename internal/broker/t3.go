@@ -282,8 +282,8 @@ type t3Card struct {
 	query       string            // with this
 	missing     string            // what it couldn't search
 	chats       map[string]string // by thread id, how the card names the other chat that has the thread
-	session     *t3Session        // the terminal session that can go on in T3 here, if there is one
-	wasRecent   bool              // it was used a moment ago, and the card asks about that
+	sessions    []*t3Session      // the terminal sessions that can go on in T3 here
+	recent      *ipc.T3Session    // the one that was used a moment ago, while the card asks about that
 	hasArchived bool              // T3 told the archived ones
 	isNews      bool              // it is about one thread, and no later card replaces it
 	news        string            // and says this
@@ -336,8 +336,10 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		if c.thread != "" {
 			add("⚙️ This thread", t3ViewThis)
 		}
-		if c.session != nil {
-			add("⤴ Go on in T3 with this session", t3ViewSession)
+		if len(c.sessions) == 1 {
+			add("⤴ Go on in T3 with this session", t3ViewSession+"0")
+		} else if len(c.sessions) > 1 {
+			add("⤴ Go on in T3 with a session", t3ViewSessions)
 		}
 		if len(c.folders) == 1 {
 			add("➕ Start a new thread in "+filepath.Base(c.folders[0]), "in0")
@@ -391,9 +393,11 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		text = c.asked.text
 		add(t3Acts[c.asked.act].anyway, t3PickAnyway)
 		add("‹ Back", t3ViewStart)
-	case name == t3ViewSession && c.session != nil:
-		text = c.sessionView(now, add)
-	case name == t3ViewRecent && c.wasRecent:
+	case name == t3ViewSessions && len(c.sessions) > 1:
+		text = c.sessionsView(now, add)
+	case c.sessionAt(name, t3ViewSession) != nil:
+		text = c.sessionView(c.sessionAt(name, t3ViewSession), now, add)
+	case name == t3ViewRecent && c.recent != nil:
 		text = "It was used a minute ago. Is it closed? Two programs at once would split the conversation."
 		add("Yes, it is closed", t3PickSure)
 		add("‹ Back", t3ViewStart)
@@ -436,8 +440,11 @@ func (c *t3Card) pick(choice string) (req ipc.T3Request, name string, isPick boo
 		}
 		return req, "“" + t3ThreadName(thread) + "”", true
 	}
-	if c.session != nil && (choice == t3PickSession || choice == t3PickSure && c.wasRecent) {
-		return ipc.T3Request{Action: ipc.T3Import, Session: &c.session.T3Session, IsSure: choice == t3PickSure}, c.sessionName(), true
+	if choice == t3PickSure && c.recent != nil {
+		return ipc.T3Request{Action: ipc.T3Import, Session: c.recent, IsSure: true}, c.sessionName(c.recent), true
+	}
+	if session := c.sessionAt(choice, t3PickSession); session != nil {
+		return ipc.T3Request{Action: ipc.T3Import, Session: &session.T3Session}, c.sessionName(&session.T3Session), true
 	}
 	return req, "", false
 }
@@ -523,9 +530,9 @@ func (b *Broker) postT3Card(target RouteKey, query string) error {
 	if info, err := os.Stat(folder); err != nil || !info.IsDir() { // T3 cleans up old worktrees
 		folder = ""
 	}
-	session, req := b.sessionForT3(target), ipc.T3Request{Action: ipc.T3Threads, Folder: folder}
-	if session != nil {
-		req.Session = &session.T3Session
+	sessions, req := b.sessionsForT3(target), ipc.T3Request{Action: ipc.T3Threads, Folder: folder}
+	for _, session := range sessions {
+		req.Sessions = append(req.Sessions, session.T3Session)
 	}
 	answer, err := b.askT3(t3ListLimit, req)
 	if err != nil {
@@ -536,8 +543,11 @@ func (b *Broker) postT3Card(target RouteKey, query string) error {
 	if folder != "" {
 		card.folders, card.hasMore = []string{folder}, false
 	}
-	if answer.CanImport && session != nil {
-		card.session, session.hasThread, session.isIn = session, answer.Has != "", card.chats[answer.Has]
+	if answer.CanImport {
+		card.sessions = sessions
+		for i, thread := range answer.HasEach[:min(len(answer.HasEach), len(sessions))] {
+			sessions[i].hasThread, sessions[i].isIn = thread != "", card.chats[thread]
+		}
 	}
 	var holderName string
 	if card.holder, holderName = b.t3Holder(target); card.holder != "" {
@@ -691,7 +701,9 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 	}
 	card.shown++
 	question := card.asked // any other choice forgets it, and a late yes then does nothing
-	card.asked, card.wasRecent = t3Question{}, card.wasRecent && choice == t3PickSure
+	if card.asked = (t3Question{}); choice != t3PickSure {
+		card.recent = nil
+	}
 	if choice == t3ViewThis && card.thread != "" {
 		b.answerPermCallback(chat, tap.CallbackID, "", false)
 		go b.showT3Page(card, id, card.shown)
@@ -776,7 +788,7 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 		req.Open = b.inTerminals()
 	}
 	req.Attach = b.t3Attach(card.target)
-	if req.Action == ipc.T3Import && req.Attach != nil { // nobody has the chat, and whoever comes meanwhile may be this very session
+	if req.Action == ipc.T3Import && req.Attach != nil && holder == "" { // whoever comes meanwhile may be this very session
 		req.Attach.Steal = false
 	}
 	b.setT3Taken(card.target, nil)
@@ -796,7 +808,7 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 	}
 	lost := b.takeT3Taken(card.target)
 	if answer.IsRecent && err == nil {
-		b.askAgainT3(card, t3ViewRecent, func() { card.wasRecent = true })
+		b.askAgainT3(card, t3ViewRecent, func() { card.recent = req.Session })
 		return
 	}
 	if lost != nil && t3Identity(lost) != holder {
