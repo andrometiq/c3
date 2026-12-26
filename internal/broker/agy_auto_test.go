@@ -3,6 +3,7 @@ package broker
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"html"
 	"net"
 	"os"
@@ -892,4 +893,29 @@ func TestAutoApproval_WebAndBoardOnlyAdvisory(t *testing.T) {
 				webCh.sendRepliesSnapshot(), boardCh.sendRepliesSnapshot())
 		}
 	})
+}
+
+// The hook drops unknown names before it asks, so the broker's own check needs a test of its own.
+func TestOnlyTheListedToolsOfC3AreItsOwn(t *testing.T) {
+	lazy := func(server, tool string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"ServerName":%q,"ToolName":%q,"Arguments":{}}`, server, tool))
+	}
+	for _, c := range []struct {
+		name  string
+		input json.RawMessage
+		want  bool
+	}{
+		{"mcp_c3_c3_watch", nil, true},
+		{"mcp_c3_c3_watch_extra", nil, false},
+		{"mcp_c3_c3_Watch", nil, false},
+		{"mcp_other_watch", nil, false},
+		{"call_mcp_tool", lazy("c3_c3", "watch"), true},
+		{"call_mcp_tool", lazy("c3_c3", "watch_extra"), false},
+		{"call_mcp_tool", lazy("c3_c3", "watch "), false},
+		{"call_mcp_tool", lazy("other", "watch"), false},
+	} {
+		if got := isAgyC3MCPTool(c.name, c.input); got != c.want {
+			t.Errorf("%s %s: own tool = %v, want %v", c.name, c.input, got, c.want)
+		}
+	}
 }

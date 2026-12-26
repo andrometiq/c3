@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +37,6 @@ type Words struct {
 	Peeks      string            // more of the request for a fetch that takes nothing
 	Advice     string            // of the fetch-queue prompt, after messages that were taken; empty without the prompt
 	MostLimit  string            // that the prompt asks for when given 999
-	Lacks      string            // the one tool of the table that the adapter doesn't serve
 }
 
 // NotAttached answers a fetch where the agent has no other sign that no topic is attached.
@@ -144,7 +142,6 @@ func RunTools(t *testing.T, build func() *mcp.Server, s *adaptercore.Session, st
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	s.HelloAck.Capabilities = &c3types.Capabilities{Channel: "telegram"} // the instructions describe this one
 	client := connect(t, ctx, build())
-	forwardedTools := slices.DeleteFunc(slices.Clone(forwarded), func(tool string) bool { return tool == words.Lacks })
 	check := func(tool, args, text string, failed bool) {
 		t.Helper()
 		var arguments map[string]any
@@ -159,14 +156,14 @@ func RunTools(t *testing.T, build func() *mcp.Server, s *adaptercore.Session, st
 		}
 	}
 
-	for _, tool := range append([]string{"topics", "output", "detach"}, forwardedTools...) {
+	for _, tool := range append([]string{"topics", "output", "detach"}, forwarded...) {
 		check(tool, "", "broker reconnecting — retry "+tool+" in a moment", true)
 	}
 	check("retranscribe", `{"file_id":"voice"}`, "broker reconnecting — retry retranscribe in a moment", true)
 	check("attach", "", "broker reconnecting — retry attach in a moment", true)
 	check("fetch_queue", "", "broker reconnecting — retry fetch_queue in a moment — nothing was taken from the queue", true)
 	check("fetch_queue", `{"ack":false}`, "broker reconnecting — retry fetch_queue in a moment", true)
-	for _, tool := range append([]string{"output", "detach", "retranscribe", "attach", "fetch_queue"}, forwardedTools...) {
+	for _, tool := range append([]string{"output", "detach", "retranscribe", "attach", "fetch_queue"}, forwarded...) {
 		_, err := client.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: "no object"})
 		if err == nil || !strings.Contains(err.Error(), "invalid params: ") {
 			t.Errorf("%s without an object for its arguments: %v, want invalid params", tool, err)
@@ -236,7 +233,7 @@ func RunTools(t *testing.T, build func() *mcp.Server, s *adaptercore.Session, st
 			t.Errorf("%s %s leaves %s to attach again, want %s", test.tool, test.args, kept, replay)
 		}
 	}
-	for _, tool := range forwardedTools {
+	for _, tool := range forwarded {
 		answers <- `{"op":"tool_result","result":{"content":[{"type":"text","text":"done"}]}}`
 		check(tool, `{"any":1}`, "done", false)
 		requireRequest(t, ctx, requests, `{"op":"tool_call","name":"`+tool+`","args":{"any":1}}`)

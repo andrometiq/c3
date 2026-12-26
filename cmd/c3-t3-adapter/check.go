@@ -391,7 +391,7 @@ func (l *lab) checkModels() error {
 	if err := l.expect(3, "This thread now uses"); err != nil {
 		return err
 	}
-	l.bot.Says(3, "Reply with exactly: SWITCHED")
+	l.bot.Says(3, "With C3's reply tool, send exactly: SWITCHED")
 	return errors.Join(l.expect(3, "SWITCHED"), l.checkCall(3, "mcp__c3_t3__reply toolu_", true))
 }
 
