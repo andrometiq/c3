@@ -471,7 +471,7 @@ func TestWhatAnAnswerBrings(t *testing.T) {
 		}
 	}
 	for _, text := range []string{ // these stay as they are
-		"[report](/work/a.pdf)", "/work/a.pdf", "📎 /work/a.pdf", "See " + link, link + ".", link + " " + link, " " + link, "- " + link, "> " + link, "`" + link + "`", link + "\nBye.",
+		"[report](/work/a.pdf)", "/work/a.pdf", "📎 /work/a.pdf", "See " + link, link + ".", link + " " + link, link + " (2 pages, see /work/b)", " " + link, "- " + link, "> " + link, "`" + link + "`", link + "\nBye.",
 		"[📎 report](https://example.com/a.pdf)", "[📎 report](file:///work/a.pdf)", "[📎 report](a.pdf)", "[📎 report](/work/a.pdf", "[📎 report]", "```\n" + link + "\n```",
 	} {
 		if line, files := written(text); !reflect.DeepEqual(line, outgoing{Text: strings.TrimSpace(text)}) || !files.isEmpty() {

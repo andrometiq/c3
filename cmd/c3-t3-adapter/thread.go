@@ -973,7 +973,7 @@ func written(text string) (line, files outgoing) {
 		last := strings.TrimRight(lines[len(lines)-1], " \t\r")
 		_, path, _ := strings.Cut(last, "](")
 		path, isWhole := strings.CutSuffix(path, ")")
-		if isWhole && strings.HasPrefix(last, "[📎") && filepath.IsAbs(path) && !strings.Contains(path, "](") {
+		if isWhole && strings.HasPrefix(last, "[📎") && filepath.IsAbs(path) && !strings.Contains(path, "](") && !strings.Contains(path, ") (") {
 			paths = append(paths, filepath.Clean(path))
 		} else if last != "" {
 			break

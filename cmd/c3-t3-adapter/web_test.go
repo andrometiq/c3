@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -616,15 +617,16 @@ func TestAnAnswerThatCannotGoWhereAllGo(t *testing.T) {
 // In one turn of two chats, the answer is for both. The one that gets it learns only from the broker that guests read it.
 func TestAnAnswerForTwoChatsWhereGuestsReadTheOne(t *testing.T) {
 	a := withMode(t, "codex", "auto")
-	m := a.member()
+	m, folder := a.member(), folderWith(t, "a.pdf")
 	withMore(t, a.chat, m, webChat())
 	a.says("work")
 	a.chat.set(func() { a.chat.isGuests = true })
+	a.server.set(func() { a.server.folder = folder })
 	_ = m.change(func() {
 		m.Output, m.isChanged = routeID(alpha()), true
 		answered := map[*chatState]bool{}
 		run := t3.Run{ID: m.currentRun(), Status: "completed"}
-		m.items["x"] = t3.TurnItem{ID: "x", RunID: run.ID, Type: "assistant_message", Status: "completed", Text: "SECRET", Ordinal: 90}
+		m.items["x"] = t3.TurnItem{ID: "x", RunID: run.ID, Type: "assistant_message", Status: "completed", Text: "SECRET\n[📎 a](" + filepath.Join(folder, "a.pdf") + ")", Ordinal: 90}
 		web := messagePrefix + "x" + chatMark("web/1")
 		m.messages[web] = t3.Message{ID: web, RunID: run.ID, CreatedBy: "user"}
 		m.fromChat[run.ID] = append(m.fromChat[run.ID], web)
@@ -632,5 +634,5 @@ func TestAnAnswerForTwoChatsWhereGuestsReadTheOne(t *testing.T) {
 			m.tellEnd(chat, run, answered)
 		}
 	})
-	a.told(stayedText, "web/1: SECRET")
+	a.told(stayedText, "web/1: SECRET\n📎 a.pdf", "web/1: ("+notInApp+": a.pdf)") // that chat's own reason
 }

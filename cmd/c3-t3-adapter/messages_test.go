@@ -630,10 +630,11 @@ func TestAFileThatFailsCostsNoOther(t *testing.T) {
 	}
 }
 
-// The broker knows of guests before C3's part in T3 does, and the answer can have waited.
-func TestAFileWaitsForWhoseTurnItWas(t *testing.T) {
-	folder, stateDir := folderWith(t, "a.pdf"), t.TempDir()
-	file := filepath.Join(folder, "a.pdf")
+// withFileToSend is the state of a C3 that ended before an answer with a file had gone.
+func withFileToSend(t *testing.T) (stateDir, folder, file string) {
+	t.Helper()
+	stateDir, folder = t.TempDir(), folderWith(t, "a.pdf")
+	file = filepath.Join(folder, "a.pdf")
 	s, err := openStore(stateDir)
 	if err != nil {
 		t.Fatal(err)
@@ -644,8 +645,23 @@ func TestAFileWaitsForWhoseTurnItWas(t *testing.T) {
 	if err := s.save(); err != nil {
 		t.Fatal(err)
 	}
+	return stateDir, folder, file
+}
+
+// T3 never says whose turn it was then.
+func TestAFileOfADeletedThreadHoldsNothingUp(t *testing.T) {
+	stateDir, _, _ := withFileToSend(t)
 	server, chat := newFakeT3(), newFakeBroker(t)
-	message := messagePrefix + "1" + chatMark(topic.Route)
+	server.isGone = true
+	newAdapter(t, server, stateDir)
+	waitForChat(t, chat, "Here:\n📎 a.pdf\n("+notOwn+": a.pdf)", "Bye.", "This T3 thread was deleted. `/t3` picks another.")
+}
+
+// The broker knows of guests before C3's part in T3 does, and the answer can have waited.
+func TestAFileWaitsForWhoseTurnItWas(t *testing.T) {
+	stateDir, folder, file := withFileToSend(t)
+	server, chat := newFakeT3(), newFakeBroker(t)
+	message := messagePrefix + "1" + chatMark(routeID(alpha()))
 	server.set(func() {
 		server.folder, server.isDown = folder, true // as after a restart of both
 		server.add(runIs("run:1", 1, "completed", message), fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, message))

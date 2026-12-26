@@ -978,7 +978,7 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 			return
 		}
 		line := &chat.Outbox[0]
-		if !m.isKnown && len(line.Images)+len(line.Files) > 0 { // whose turn it was
+		if !m.isKnown && m.blocked == nil && len(line.Images)+len(line.Files) > 0 { // T3 is yet to tell whose turn it was
 			return
 		}
 		if line.Offer != "" {
@@ -1036,8 +1036,9 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 			return
 		case (next.IsAsking || next.For != nil) && strings.HasPrefix(reason, "nothing was sent: guests"): // since the attach
 			chat.HasGuests = true
-			wake(m.hasNews) // for the owner's line
-			if m.passOn(next); next.ForGuests != "" {
+			wake(m.hasNews)          // for the owner's line
+			m.passOn(chat.Outbox[0]) // not next: that may name files as not sent, as guests read here
+			if next.ForGuests != "" {
 				chat.Outbox[0] = outgoing{Text: next.ForGuests}
 				return
 			}
