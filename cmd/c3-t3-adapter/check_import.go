@@ -15,6 +15,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/sessionrecord"
+	"github.com/Andrometiq/c3/internal/t3"
 )
 
 // checkImport has a session of Claude Code, and one of Codex, begin without T3, go on there, come back, and go on in T3
@@ -109,7 +110,7 @@ func (l *lab) checkTakesOver(topic int64, agent, home string, command *exec.Cmd,
 		}); err != nil {
 			return err
 		}
-		return errors.Join(l.tap(topic, "Yes, it is closed"), l.expect(topic, "👋 Hi! Attached"), l.waitFor("the result", said(sessionAgents[agent].resume+" "+id+" in work.")))
+		return errors.Join(l.tap(topic, "Yes, it is closed"), l.expect(topic, "👋 Hi! Attached"), l.waitFor("the result", said(t3.SessionAgents[agent].Resume+" "+id+" in work.")))
 	}
 	if err := goesOn(); err != nil {
 		return err

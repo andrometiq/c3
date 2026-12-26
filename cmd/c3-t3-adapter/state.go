@@ -29,6 +29,8 @@ type threadState struct {
 	LastRun int64               // the highest ordinal of a run seen
 	Open    map[string][]string // the runs not finished yet, each with the runs whose background tasks were pending as it began
 
+	Conversations map[string]string `json:",omitempty"` // the agent's own id for each, by T3's id for it
+
 	TasksOf map[string][]t3.Task // the background tasks pending at Sequence, by agent; null from an older C3
 
 	Handed []string // the chat messages T3 has, newest last; each key names its chat too

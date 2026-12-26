@@ -13,10 +13,8 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/t3"
 )
-
-// t3Agents are the agents whose terminal sessions T3 can go on with.
-var t3Agents = []string{"claude", "codex"}
 
 // t3Session is a terminal session that a chat has, or had.
 type t3Session struct {
@@ -46,7 +44,7 @@ func (b *Broker) sessionsForT3(chat RouteKey) (sessions []*t3Session) {
 	if isHeld && holder.CLI == "t3" {
 		return nil
 	}
-	for _, agent := range t3Agents {
+	for agent := range t3.SessionAgents {
 		if isHeld && holder.sessionFamily() == agent {
 			continue
 		}
@@ -67,7 +65,8 @@ func (b *Broker) sessionsForT3(chat RouteKey) (sessions []*t3Session) {
 	if !isHeld {
 		return sessions
 	}
-	if agent, id := holder.sessionFamily(), holder.StableSessionIDValue(); slices.Contains(t3Agents, agent) && id != "" {
+	agent, id := holder.sessionFamily(), holder.StableSessionIDValue()
+	if _, isKnown := t3.SessionAgents[agent]; isKnown && id != "" {
 		record, _ := b.Mappings().LookupSessionAttachment(agent, id)
 		here := &t3Session{T3Session: ipc.T3Session{Agent: agent, ID: id, Folder: holder.CWD}, boards: b.openBoardsOf(routeRefsFromSessionAttachment(record))}
 		sessions = slices.Insert(sessions, 0, here)
@@ -87,16 +86,21 @@ func (b *Broker) openBoardsOf(routes []mappings.RouteRef) (names []string) {
 	return names
 }
 
-// inTerminals are the sessions that terminals have open now, in whatever chat or in none. Two programs in one
-// conversation would split it.
+// inTerminals are the sessions that terminals have open now, in whatever chat or in none, and that a thread could be in
+// too. Two programs in one conversation would split it.
 func (b *Broker) inTerminals() (open []ipc.T3Session) {
+	return slices.DeleteFunc(b.openSessions(), func(session ipc.T3Session) bool { return !t3.SharesRecord(session.Agent) })
+}
+
+// openSessions are all that terminals have open now.
+func (b *Broker) openSessions() (open []ipc.T3Session) {
 	stubs := b.Stubs.Snapshot()
 	for _, held := range b.Routes.Snapshot() { // one that is reconnecting has only its chat
 		stubs = append(stubs, held.Stub)
 	}
 	for _, stub := range stubs {
 		session := ipc.T3Session{Agent: stub.sessionFamily(), ID: stub.StableSessionIDValue()}
-		if slices.Contains(t3Agents, session.Agent) && session.ID != "" && stub.IsAlive() && !slices.Contains(open, session) {
+		if session.ID != "" && stub.IsAlive() && !slices.Contains(open, session) {
 			open = append(open, session)
 		}
 	}
@@ -104,7 +108,7 @@ func (b *Broker) inTerminals() (open []ipc.T3Session) {
 }
 
 func (b *Broker) isInTerminal(session ipc.T3Session) bool {
-	return slices.Contains(b.inTerminals(), ipc.T3Session{Agent: session.Agent, ID: session.ID})
+	return slices.Contains(b.openSessions(), ipc.T3Session{Agent: session.Agent, ID: session.ID})
 }
 
 func (c *t3Card) sessionName(session *ipc.T3Session) string {
@@ -164,7 +168,13 @@ func (c *t3Card) sessionView(session *t3Session, now time.Time, add func(label, 
 	if !session.hasThread {
 		text += " In T3 it works on Auto, whatever it had in the terminal."
 	}
-	text += " What waits " + here + " goes in. T3's window won't show the old messages."
+	text += " What waits " + here + " goes in."
+	if !session.hasThread { // T3's own import takes them in
+		text += " T3's window won't show the old messages."
+	}
+	if t3.SessionAgents[session.Agent].GetsCopy {
+		text += "\nT3 works on a copy. What happens there doesn't come back to the terminal."
+	}
 	if session.isIn != "" {
 		text += "\nIt goes on in T3 already, in " + session.isIn + ". Its thread leaves that chat and moves " + here + "."
 	}
@@ -209,7 +219,7 @@ func (b *Broker) askAgainT3(card *t3Card, view string, ask func()) {
 // thread's chat that the terminal has already.
 func (b *Broker) takeBackFromT3(terminal *Stub, getsChats bool, lost ...RouteEntry) {
 	agent, id := terminal.sessionFamily(), terminal.StableSessionIDValue()
-	if !slices.Contains(t3Agents, agent) || id == "" {
+	if !t3.SharesRecord(agent) || id == "" {
 		return
 	}
 	held := slices.DeleteFunc(b.Routes.Snapshot(), func(held RouteEntry) bool { return held.Stub.Thread == "" || !held.Stub.IsAlive() })
@@ -324,7 +334,7 @@ func (b *Broker) lostToTerminals(thread *Stub) (lost []RouteEntry) {
 	}
 	for _, route := range routeRefsFromSessionAttachment(record) {
 		key := routeKeyFromRef(route)
-		if holder, isHeld := b.Routes.Holder(key); isHeld && holder.IsAlive() && slices.Contains(t3Agents, holder.sessionFamily()) {
+		if holder, isHeld := b.Routes.Holder(key); isHeld && holder.IsAlive() && t3.SharesRecord(holder.sessionFamily()) {
 			lost = append(lost, RouteEntry{Key: key, Stub: thread})
 		}
 	}

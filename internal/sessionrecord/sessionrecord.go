@@ -77,14 +77,13 @@ func Read(host, id string, pid int) Reading {
 	}
 	started := processStart(cmp.Or(proctree.CLISessionPID(pid), pid))
 	read, places := readClaude, []string{}
-	home, _ := os.UserHomeDir()
 	switch host {
 	case "claude":
 		places = []string{placeOf(host, defaultHome(host), id)}
 	case "codex":
 		read, places = readCodex, []string{placeOf(host, defaultHome(host), id)}
 	case "agy":
-		read, places = readAntigravity, []string{filepath.Join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl")}
+		read, places = readAntigravity, []string{placeOf(host, defaultHome(host), id)}
 	default:
 		return Reading{}
 	}
@@ -112,27 +111,33 @@ func literal(path string) string {
 	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(path)
 }
 
-// defaultHome is where Claude Code ("claude") or Codex ("codex") keeps its files if nobody told it otherwise.
+// defaultHome is where an agent keeps its files if nobody told it otherwise.
 func defaultHome(host string) string {
 	home, _ := os.UserHomeDir()
-	if host == "codex" {
+	switch host {
+	case "codex":
 		return cmp.Or(os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex"))
+	case "agy":
+		return filepath.Join(home, ".gemini", "antigravity-cli")
 	}
 	return cmp.Or(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude"))
 }
 
 func placeOf(host, home, id string) string {
-	if host == "codex" {
+	switch host {
+	case "codex":
 		return filepath.Join(literal(home), "sessions", "*", "*", "*", "rollout-*-"+id+".jsonl")
+	case "agy":
+		return filepath.Join(literal(home), "brain", id, ".system_generated", "logs", "transcript.jsonl")
 	}
 	return filepath.Join(literal(home), "projects", "*", id+".jsonl")
 }
 
-// Find looks for the record of a session of Claude Code ("claude") or Codex ("codex") in one home of that agent.
+// Find looks for the record of a session in one home of its agent. The host is as for Read.
 // The path is empty if there is none in which anybody spoke, or if its last line alone is longer than recordTail. Of
 // several, the last changed counts.
 func Find(host, home, id string) (path string, changed time.Time, reading Reading) {
-	read := map[string]func([]record, bool, time.Time) Reading{"claude": readClaude, "codex": readCodex}[host]
+	read := map[string]func([]record, bool, time.Time) Reading{"claude": readClaude, "codex": readCodex, "agy": readAntigravity}[host]
 	if read == nil || home == "" || !isID(id) {
 		return "", time.Time{}, Reading{}
 	}

@@ -242,7 +242,7 @@ open at waking is declined by what goes in, as by any message.
 **Date:** 2026-12-26
 
 **Decision:** an operator can take the terminal session of a topic, of Claude
-Code or Codex, into T3 as one thread. The broker takes the session from its own
+Code, Codex or Antigravity, into T3 as one thread. The broker takes the session from its own
 records only. The adapter first finds the agent's record in the home that T3's
 own agent uses, and the folder that this record belongs to; without both it does
 nothing. It goes by what T3 says of that home and never by its own variables,
@@ -302,6 +302,24 @@ that gets a session all of its Telegram chats back dates its record if another
 session's is newer, or if its own is older than an hour, which keeps it from
 being forgotten. The usual reconnect writes nothing. The web chat doesn't count:
 there is one per owner, and it moves about.
+
+Antigravity (amended 2026-12-26): T3 gives its Antigravity a home of its own, so
+C3 copies the conversation there before it makes the thread, and only reads the
+terminal's: its database and its folder, nothing else of that home. It copies
+nothing that is open or not written down completely. The copy is put together
+aside and moved into place at the end; if that or the thread fails, it goes
+again. One that is there already is never replaced, since it has T3's part. The
+two then go separate ways, so nothing above about a conversation open in two
+places holds for it: a terminal takes nothing back, and C3 says that it is a
+copy, and at the next `/t3` if the terminal went on since. A link to the
+terminal's would keep one conversation, but T3 refuses links in that home when
+it looks for errors and subagents.
+
+In every connected thread C3 notes which conversation of the agent's each of
+T3's records stands for. If T3 puts another in its place, the chat hears that
+the agent begins anew. That catches also what C3 can't see before, such as a
+folder that Antigravity doesn't count to the conversation. It doesn't catch an
+agent that begins an empty conversation under the old one's id.
 
 **Why:** T3 takes any session id, and its agent begins an empty conversation
 without a word if it doesn't know it. An older T3 leaves the field out just as

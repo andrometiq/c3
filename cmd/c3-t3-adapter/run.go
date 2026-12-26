@@ -47,6 +47,7 @@ type server interface {
 type runner struct {
 	server server
 	store  *store
+	home   string // T3's folder
 	ctx    context.Context
 	failed chan error // ends the process; C3's broker starts it again
 	delay  time.Duration
@@ -1289,6 +1290,7 @@ func serve(ctx context.Context, folder string, keys *t3.Keys) error {
 	news := make(chan error, 100)
 	client := t3.NewClient(keys, func(err error) { news <- err })
 	r := newRunner(ctx, client, store)
+	r.home = keys.Home
 	defer func() { cancel(); r.working.Wait() }()
 	go func() {
 		for {

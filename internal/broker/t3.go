@@ -814,6 +814,9 @@ func (b *Broker) connectT3(card *t3Card, req ipc.T3Request, name string) {
 	if lost != nil && t3Identity(lost) != holder {
 		result += "\n\nThis chat was taken from " + surfaceLabel(lost.CLI) + ", which got it after your tap."
 	}
+	if err == nil && req.Action == ipc.T3Import && t3.SharesRecord(req.Session.Agent) && b.isInTerminal(*req.Session) { // opened while it went in
+		result += "\n\n⚠️ This conversation is open in a terminal too. Close it there, or the two split it."
+	}
 	say(result)
 }
 

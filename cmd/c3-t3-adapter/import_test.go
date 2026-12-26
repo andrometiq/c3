@@ -207,7 +207,7 @@ func TestASessionThatIsNotFoundStartsNothing(t *testing.T) {
 		}, gone},
 		"an id's path":  {func(t *testing.T, x *terminal) { x.request.Session.ID = "../x" }, gone},
 		"an empty id":   {func(t *testing.T, x *terminal) { x.request.Session.ID = "" }, gone},
-		"another agent": {func(t *testing.T, x *terminal) { x.request.Session.Agent = "agy" }, "C3 can bring only sessions of Claude Code and Codex into T3"},
+		"another agent": {func(t *testing.T, x *terminal) { x.request.Session.Agent = "grok" }, "C3 can't bring sessions of this agent into T3"},
 		"no session":    {func(t *testing.T, x *terminal) { x.request.Session = nil }, "the broker didn't say which session"},
 		"in the usual home, where T3's Claude doesn't look": {func(t *testing.T, x *terminal) {
 			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(x.home, ".second"))

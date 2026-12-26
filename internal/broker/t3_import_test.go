@@ -173,8 +173,10 @@ func TestWhichSessionsCanGoOnInT3(t *testing.T) {
 		"of another topic": {func(_ *testing.T, x *sessionTest) {
 			x.remember("claude", terminalID, ago(0), func(record *mappings.SessionAttachment) { record.TopicID = topicPointer(other) })
 		}, ""},
-		"one of Antigravity":  {func(_ *testing.T, x *sessionTest) { forget(x); x.remember("agy", "a", ago(0), nil) }, ""},
-		"Antigravity is here": {func(_ *testing.T, x *sessionTest) { x.inTerminal("agy", "a", os.Getpid(), t3TestTopic) }, terminals},
+		"one of Antigravity":  {func(_ *testing.T, x *sessionTest) { x.remember("agy", "a", ago(1), nil) }, terminals + "|agy a /work/shop"},
+		"Antigravity is here": {func(_ *testing.T, x *sessionTest) { x.inTerminal("agy", "a", os.Getpid(), t3TestTopic) }, "agy a /work/live|" + terminals},
+		"one of Grok":         {func(_ *testing.T, x *sessionTest) { forget(x); x.remember("grok", "a", ago(0), nil) }, ""},
+		"Grok is here":        {func(_ *testing.T, x *sessionTest) { x.inTerminal("grok", "a", os.Getpid(), t3TestTopic) }, terminals},
 		"one without a name":  {func(_ *testing.T, x *sessionTest) { x.inTerminal("claude", "", os.Getpid(), t3TestTopic) }, ""},
 		"a thread has the chat": {func(_ *testing.T, x *sessionTest) {
 			x.Routes.Claim(t3TestTopic, &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 71, Thread: threadOfClaude})
@@ -244,6 +246,32 @@ func TestWithSeveralSessionsTheOperatorChooses(t *testing.T) {
 			t.Errorf("asked for %+v, %+v", req, req.Session)
 		}
 	}
+}
+
+// T3's Antigravity gets a copy, so the terminal and T3 don't get in each other's way later. Only while it is copied nobody
+// may write.
+func TestAnAntigravitySessionGoesOnAsACopy(t *testing.T) {
+	x := newSessionTest(t)
+	x.mutateMappings(func(mf *mappings.MappingsFile) { mf.SessionAttachmentsByCLI = nil })
+	stub := x.inTerminal("agy", "a", os.Getpid(), t3TestTopic)
+	card := sendT3(t, x.Broker, x.ch)
+	x.tap(card, "session0")
+	if got := lastEdit(x.ch); !strings.Contains(got, "\nT3 works on a copy. What happens there doesn't come back to the terminal.\n") {
+		t.Errorf("the page: %q", got)
+	}
+	if got := x.tap(card, "closed0"); got != t3AnswerStillOpen {
+		t.Errorf("while it is open: %q", got)
+	}
+	stub.PID = deadPID(t)
+	x.tap(card, "closed0")
+	x.waitForCard(t, "✅ Connected to this topic's Antigravity session.")
+	<-x.requests
+
+	x.inThread(ipc.T3SessionThread+"agy:a", t3TestTopic, nil)
+	other := t3TestTopic
+	other.TopicID++
+	x.takeBackFromT3(x.inTerminal("agy", "a", os.Getpid(), other), true)
+	x.asksNothing(t)
 }
 
 // The other agent is at work in the topic, and the card says that it loses it.
@@ -507,12 +535,13 @@ func TestTheSessionsPageNamesTheChatThatItsThreadHas(t *testing.T) {
 		}
 		return list
 	})
+	const oldMessages = "T3's window won't show the old messages."
 	const says = "\nIt goes on in T3 already, in “topic-282”. Its thread leaves that chat and moves here.\n"
 	page := func() string {
 		tapT3(b, sendT3(t, b, ch), "session0", guestTestOwner, 900)
 		return lastEdit(ch)
 	}
-	if got := page(); !strings.Contains(got, says) || strings.Contains(got, onAuto) {
+	if got := page(); !strings.Contains(got, says) || strings.Contains(got, onAuto) || strings.Contains(got, oldMessages) { // it may be T3's own import
 		t.Errorf("the page: %q", got)
 	}
 	has = "thread:2" // it has no chat
@@ -520,7 +549,7 @@ func TestTheSessionsPageNamesTheChatThatItsThreadHas(t *testing.T) {
 		t.Errorf("with a thread that has no chat: %q", got)
 	}
 	has = ""
-	if got := page(); !strings.Contains(got, "Go on in T3 with") || strings.Contains(got, "already") || !strings.Contains(got, onAuto) {
+	if got := page(); !strings.Contains(got, "Go on in T3 with") || strings.Contains(got, "already") || !strings.Contains(got, onAuto) || !strings.Contains(got, oldMessages) {
 		t.Errorf("without such a thread: %q", got)
 	}
 }
@@ -1239,5 +1268,22 @@ func TestAnOlderCardDoesNotComeBackAfterANewerOneWasUsed(t *testing.T) {
 	})
 	if edits := x.ch.editCallsSnapshot(); !slices.ContainsFunc(edits, func(edit c3types.EditArgs) bool { return edit.Text == t3AnswerGone }) {
 		t.Errorf("the older card says %q", lastEdit(x.ch))
+	}
+}
+
+// Another agent has the chat, so the thread takes it over; the conversation is opened in a terminal as it goes in.
+func TestTheCardSaysThatTheConversationIsOpenInATerminalToo(t *testing.T) {
+	x := newSessionTest(t)
+	elsewhere := t3TestTopic
+	elsewhere.TopicID += 5
+	x.inTerminal("codex", "live", os.Getpid(), t3TestTopic)
+	card := sendT3(t, x.Broker, x.ch)
+	x.answer = func(ipc.T3Request) ipc.T3Answer {
+		x.inTerminal("claude", terminalID, os.Getpid(), elsewhere)
+		return ipc.T3Answer{Text: "ok"}
+	}
+	x.tap(card, "closed1")
+	if got := x.waitForCard(t, "✅"); !strings.Contains(got, "open in a terminal too") {
+		t.Errorf("the card: %q", got)
 	}
 }

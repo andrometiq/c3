@@ -132,6 +132,23 @@ func (c *conversation) notePending(agent t3.ProviderThread) {
 	}
 }
 
+const beganAnew = "⚠️ T3 didn't go on with this conversation and began an empty one. The agent may know nothing of what was said before. The old conversation is still there, but not in this thread."
+
+// noteConversation tells the chat if T3 put another conversation in the place of one. T3 does so without a word if the
+// agent can't take up the old one, such as a session from a terminal. What /new begins has a place of its own.
+func (c *conversation) noteConversation(agent t3.ProviderThread) {
+	now, was := agent.NativeThreadRef.NativeID, c.Conversations[agent.ID]
+	if now == "" || now == was {
+		return
+	}
+	if c.Conversations == nil {
+		c.Conversations = map[string]string{}
+	}
+	if c.Conversations[agent.ID], c.isChanged = now, true; was != "" && len(c.Chats) > 0 {
+		c.say(c.Chats[0], beganAnew)
+	}
+}
+
 // turnOf follows a run that T3 started back to the ones a person started. A turn of another chat is no chat turn.
 func (c *conversation) turnOf(chat *chatState, run string) turn {
 	return c.trace(chat, run, map[string]bool{})
@@ -466,6 +483,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 			}
 		case *t3.ProviderThread:
 			c.notePending(*record)
+			c.noteConversation(*record)
 		case *t3.Run:
 			runs = append(runs, *record)
 		case *t3.TurnItem:

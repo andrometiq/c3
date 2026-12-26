@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -35,20 +36,10 @@ var (
 	errArchived  = errors.New("This session is in T3 already, but archived. /t3 brings it back: Continue a thread, then Archived.")
 )
 
-// sessionAgent is an agent whose terminal sessions T3 can go on with.
-type sessionAgent struct {
-	driver, resume string
-	home, folder   string // the variable that names its home, and its usual name in the user's
-}
-
-var sessionAgents = map[string]sessionAgent{
-	"claude": {"claudeAgent", "claude --resume", "CLAUDE_CONFIG_DIR", ".claude"},
-	"codex":  {"codex", "codex resume", "CODEX_HOME", ".codex"},
-}
-
 // keptSession is a terminal session as its agent's record has it, and the agent of T3's that can read that record.
 type keptSession struct {
 	id, folder, title, model string
+	home, path               string // where the record is
 	agent                    provider
 	changed                  time.Time
 }
@@ -72,15 +63,23 @@ func (r *runner) importSession(ctx context.Context, request ipc.T3Request) (thre
 		return "", "", false, errors.New("The session's folder is gone, so T3 can't go on there.")
 	}
 	thread, err = r.threadOf(ctx, request.Session.Agent, session, request.ID)
-	return thread, fmt.Sprintf("Use it in one place at a time. Back to a terminal: %s %s in %s.", sessionAgents[request.Session.Agent].resume, session.id, filepath.Base(session.folder)), false, err
+	kind := t3.SessionAgents[request.Session.Agent]
+	resume, where := kind.Resume+" "+session.id, filepath.Base(session.folder)
+	if said = fmt.Sprintf("Use it in one place at a time. Back to a terminal: %s in %s.", resume, where); kind.GetsCopy {
+		said = fmt.Sprintf("T3 works on a copy. In a terminal, %s in %s goes on without what happens here.", resume, where)
+		if err == nil && !r.hasAllOf(session) {
+			said += "\nThe terminal has gone on since T3 got its copy. T3 doesn't know what happened there."
+		}
+	}
+	return thread, said, false, err
 }
 
 // keptSession finds a session's record in the home of one of T3's agents. T3 takes any id, and begins an empty
 // conversation without a word if its agent doesn't know it.
 func (r *runner) keptSession(ctx context.Context, wanted ipc.T3Session) (keptSession, error) {
-	kind, isKnown := sessionAgents[wanted.Agent]
+	kind, isKnown := t3.SessionAgents[wanted.Agent]
 	if !isKnown {
-		return keptSession{}, errors.New("C3 can bring only sessions of Claude Code and Codex into T3")
+		return keptSession{}, errors.New("C3 can't bring sessions of this agent into T3")
 	}
 	var config struct {
 		Providers     []provider
@@ -95,19 +94,19 @@ func (r *runner) keptSession(ctx context.Context, wanted ipc.T3Session) (keptSes
 	if err := r.server.Call(ctx, "server.getConfig", map[string]any{}, &config); err != nil {
 		return keptSession{}, err
 	}
-	err := fmt.Errorf("T3 can't start %s now. Look at its settings in T3.", agentNames[kind.driver])
+	err := fmt.Errorf("T3 can't start %s now. Look at its settings in T3.", agentNames[kind.Driver])
 	for _, agent := range config.Providers {
-		if agent.Driver != kind.driver || !agent.isReady() || len(agent.Models) == 0 {
+		if agent.Driver != kind.Driver || !agent.isReady() || len(agent.Models) == 0 {
 			continue
 		}
 		err = errNoRecord
 		settings := config.Settings.ProviderInstances[agent.InstanceID]
-		home := cmp.Or(strings.TrimSpace(settings.Config.HomePath), "~/"+kind.folder) // not by C3's own variables: T3 has others
+		home := cmp.Or(strings.TrimSpace(settings.Config.HomePath), "~/"+kind.HomeFolder) // not by C3's own variables: T3 has others
 		if rest, isBelow := strings.CutPrefix(home, "~"); isBelow && config.HomeDirectory != "" && (rest == "" || rest[0] == '/') {
 			home = filepath.Join(config.HomeDirectory, rest)
 		}
 		movesHome := func(variable struct{ Name string }) bool {
-			return variable.Name == kind.home || variable.Name == "HOME"
+			return variable.Name == kind.HomeVariable || variable.Name == "HOME"
 		}
 		if !filepath.IsAbs(home) || slices.ContainsFunc(settings.Environment, movesHome) { // C3 can't tell where that is
 			continue
@@ -120,7 +119,7 @@ func (r *runner) keptSession(ctx context.Context, wanted ipc.T3Session) (keptSes
 		if folder == "" {
 			return keptSession{}, errors.New("C3 can't tell in which folder this session was, so nothing was done.")
 		}
-		return keptSession{wanted.ID, folder, reading.Title, reading.Model, agent, changed}, nil
+		return keptSession{wanted.ID, folder, reading.Title, reading.Model, home, path, agent, changed}, nil
 	}
 	return keptSession{}, err
 }
@@ -210,11 +209,18 @@ func (r *runner) threadOf(ctx context.Context, agent string, session keptSession
 	}
 	project := projectOf(shell, session.folder)
 	model := session.modelIn(project, shell.Threads)
+	undo := func() {}
+	if t3.SessionAgents[agent].GetsCopy {
+		if undo, err = r.copyForT3(ctx, session); err != nil {
+			return "", err
+		}
+	}
 	if project.ID, err = r.orNewProject(ctx, project, session.folder, request); err != nil {
+		undo()
 		return "", err
 	}
 	for n, id := range free {
-		kind := sessionAgents[agent].driver
+		kind := t3.SessionAgents[agent].Driver
 		err = r.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.create", "commandId": fmt.Sprintf("c3:cmd:session:%s:%d", request, n+1),
 			"threadId": id, "projectId": project.ID, "title": session.name(), "modelSelection": t3.Model{InstanceID: session.agent.InstanceID, Model: model},
 			"runtimeMode": lowFor(kind), "interactionMode": "default", "branch": nil, "worktreePath": nil,
@@ -225,6 +231,9 @@ func (r *runner) threadOf(ctx context.Context, agent string, session keptSession
 			err = errors.New("T3 refused it: " + refused.Reason)
 			continue
 		}
+		if errors.Is(err, t3.ErrDown) { // nothing was sent; any other lost answer may have made the thread
+			undo()
+		}
 		if err != nil {
 			return "", err
 		}
@@ -232,6 +241,7 @@ func (r *runner) threadOf(ctx context.Context, agent string, session keptSession
 		if err == nil && !isIts { // T3 left the session out without a word, and the thread would begin empty
 			_ = r.server.Call(ctx, "orchestration.dispatchCommand", map[string]any{"type": "thread.delete", "commandId": "c3:cmd:session:" + request + ":delete", "threadId": id, "onlyIfUnused": true}, nil)
 			r.server.TurnOff(t3.Sessions, "importedNativeThread")
+			undo()
 			err = errNoImport
 		}
 		if err != nil {
@@ -239,6 +249,7 @@ func (r *runner) threadOf(ctx context.Context, agent string, session keptSession
 		}
 		return id, nil
 	}
+	undo()
 	return "", err
 }
 
@@ -318,7 +329,7 @@ func (r *runner) look(ctx context.Context, id string) (known knownThread, err er
 func (k knownThread) goesOnWith(session ipc.T3Session) (isIts bool) {
 	active := k.active()
 	for _, one := range k.ProviderThreads {
-		isIts = isIts || one.ID == active && one.Driver == sessionAgents[session.Agent].driver && one.NativeThreadRef.NativeID == session.ID
+		isIts = isIts || one.ID == active && one.Driver == t3.SessionAgents[session.Agent].Driver && one.NativeThreadRef.NativeID == session.ID
 	}
 	return isIts
 }
@@ -335,9 +346,9 @@ func (k knownThread) active() string {
 func (k knownThread) resume() string {
 	active := k.active()
 	for _, one := range k.ProviderThreads {
-		for _, agent := range sessionAgents {
-			if one.ID == active && one.Driver == agent.driver && one.NativeThreadRef.NativeID != "" {
-				return agent.resume + " " + one.NativeThreadRef.NativeID
+		for _, agent := range t3.SessionAgents { // a copy is only in T3
+			if one.ID == active && one.Driver == agent.Driver && !agent.GetsCopy && one.NativeThreadRef.NativeID != "" {
+				return agent.Resume + " " + one.NativeThreadRef.NativeID
 			}
 		}
 	}
@@ -399,10 +410,15 @@ func (r *runner) threadWith(ctx context.Context, session ipc.T3Session) string {
 	return ""
 }
 
+// withEffort is the end of a model's name in Antigravity's record. T3 names the model without it.
+var withEffort = regexp.MustCompile(`-(low|medium|high|xhigh)$`)
+
 // modelIn is the session's own model if T3 offers it, else the one that a new thread would get there from this agent.
 func (s keptSession) modelIn(project t3.Project, threads []t3.ThreadShell) string {
-	if slices.ContainsFunc(s.agent.Models, func(model model) bool { return model.Slug == s.model }) {
-		return s.model
+	for _, own := range []string{s.model, withEffort.ReplaceAllString(s.model, "")} {
+		if slices.ContainsFunc(s.agent.Models, func(model model) bool { return model.Slug == own }) {
+			return own
+		}
 	}
 	if usual := project.DefaultModelSelection; usual != nil && usual.InstanceID == s.agent.InstanceID {
 		return usual.Model

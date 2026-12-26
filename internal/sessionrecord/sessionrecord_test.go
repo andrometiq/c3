@@ -202,6 +202,7 @@ func TestFindLooksInOneHome(t *testing.T) {
 	put(0, `{"type":"session_meta","payload":{"cwd":"/work/site"}}`+"\n", home, "sessions", "2026", "01", "02", "rollout-2026-01-02T00-00-00-unused.jsonl")
 	big := put(time.Hour, said+`{"type":"x","cwd":"/work/big","content":"`+strings.Repeat("x", recordTail-1000)+`"}`+"\n"+strings.Repeat(`{"type":"y","cwd":"/work/big"}`+"\n", 100),
 		home, "projects", "-work-big", "big.jsonl") // what was said is further up than C3 reads
+	agy := put(time.Hour, `{"type":"USER_INPUT","status":"DONE","content":"go on"}`+"\n", home, "brain", "both", ".system_generated", "logs", "transcript.jsonl")
 	for _, test := range []struct{ host, home, id, path, folder string }{
 		{"claude", home, "big", big, "/work/big"},
 		{"claude", home, "both", newest, "/work/shop"},
@@ -215,7 +216,9 @@ func TestFindLooksInOneHome(t *testing.T) {
 		{"claude", home, "../../secret", "", ""},
 		{"claude", home, "*", "", ""},
 		{"codex", home, "both", "", ""},
-		{"agy", home, "both", "", ""},
+		{"agy", home, "both", agy, ""},
+		{"agy", other, "both", "", ""},
+		{"grok", home, "both", "", ""},
 	} {
 		path, changed, reading := Find(test.host, test.home, test.id)
 		if path != test.path || reading.Folder != test.folder || changed.IsZero() != (test.path == "") {

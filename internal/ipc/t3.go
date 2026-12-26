@@ -70,7 +70,7 @@ type T3Request struct {
 
 // T3Session is a terminal session by the broker's own record of it.
 type T3Session struct {
-	Agent  string `json:"agent"` // "claude" or "codex"
+	Agent  string `json:"agent"` // as t3.SessionAgents names it
 	ID     string `json:"id"`    // the agent's own
 	Folder string `json:"folder,omitempty"`
 }
