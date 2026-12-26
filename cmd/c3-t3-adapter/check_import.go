@@ -102,7 +102,8 @@ func (l *lab) checkTakesOver(topic int64, agent, home string, command *exec.Cmd,
 		if err := l.waitFor("the terminal's end", func() bool {
 			isAsked := said("It was used a minute ago.")()
 			if !isAsked {
-				_ = l.tap(topic, "It is closed")
+				time.Sleep(time.Second)
+				_ = l.bot.Taps(topic, "It is closed") // not tap, which would wait for a button that is gone by now
 			}
 			return isAsked
 		}); err != nil {

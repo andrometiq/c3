@@ -1021,6 +1021,7 @@ func TestAStopEndsAllThatACommandStarted(t *testing.T) {
 			if child == 0 || syscall.Kill(child, 0) != nil {
 				t.Fatalf("no child: %q", data)
 			}
+			waitUntil(t, "the note of its process", func() bool { return rig.list()[0].Task.Process.Boot != "" || runtime.GOOS != "linux" })
 			if text, _ := rig.b.watchList(watchChat); !strings.Contains(text, "· runs now") {
 				t.Errorf("the list: %q", text)
 			}

@@ -1247,7 +1247,8 @@ func TestAStopKeepsAcceptedWebMessages(t *testing.T) {
 				t.Fatalf("%s: %d of 5 accepted messages are on disk after the stop", channelName, len(rows))
 			}
 			for i, row := range rows {
-				if row.Inbound.MessageID != int64(i+1) || (len(row.VoicePending) > 0) != (i == 4) {
+				hasVoice := len(row.VoicePending) > 0 || strings.Contains(row.Inbound.Text, "voice transcription failed") // before the stop
+				if row.Inbound.MessageID != int64(i+1) || hasVoice != (i == 4) {
 					t.Fatalf("%s: row %d is %+v", channelName, i, row)
 				}
 			}
