@@ -87,6 +87,17 @@ Notes that are true today:
 - `SendReply` returns the sent message id as a bare `int64`, not a result struct.
 - `StopPoll`, `CreateTopic`, and `ValidateTopic` are Telegram-shaped. A transport without forum topics or bot polls can stub them with an unsupported error — but see §"Known blockers", because the identifier types are the deeper problem, not these three methods.
 
+Channels may optionally show what an agent does now, as a silent list that grows (`channel.WorkShower`):
+
+```go
+type WorkShower interface {
+    ShowWork(chatID int64, topicID *int64, message int64, lines []WorkLine, end string) (int64, error)
+    LastMessage(chatID int64, topicID *int64) int64
+}
+```
+
+The broker decides which lines a message has and when it ends; the channel decides how they look. Return `channel.ErrNotNow` when the chat can't take a change now, and `channel.ErrRefused` when the message is lost for good. A channel that can show the list without a message returns 0. Without this interface a chat shows typing. A panic in it is recovered and logged. `ShowWork` is called for several chats at once, but for each only one call at a time, and it competes with messages for your rate limit: leave them room.
+
 Channels may optionally implement live route presence:
 
 ```go

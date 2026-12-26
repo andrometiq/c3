@@ -87,7 +87,10 @@ const (
 	OpAskSettled Op = "ask_settled"
 	// OpSessionIdle says when the last work of a connection's thread ended. No
 	// answer. The broker lets a thread sleep an hour after that.
-	OpSessionIdle  Op = "session_idle"
+	OpSessionIdle Op = "session_idle"
+	// OpWorkUpdate tells what a turn does, for the list that its chat shows. No
+	// answer. Only for a broker that accepts CapabilityWork.
+	OpWorkUpdate   Op = "work_update"
 	OpWebLoginLink Op = "web_login_link"
 	OpWebCA        Op = "web_ca"
 	// OpSessionAlert notifies the human on the stub's attached non-board chat

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Andrometiq/c3/internal/channel"
@@ -32,6 +33,20 @@ func refuseKeys(args ...any) error {
 		}
 	}
 	return nil
+}
+
+// withoutKeys takes the lines out of a list of an agent's work that hold such a key. The beginning of one is enough, because a
+// host cuts long lines.
+func withoutKeys(lines []channel.WorkLine) []channel.WorkLine {
+	lines = slices.Clone(lines)
+	for _, key := range c3Keys() {
+		for i := range lines {
+			if strings.Contains(lines[i].Text, key[:min(len(key), 12)]) {
+				lines[i].Text = "Not shown, as it holds one of C3's keys"
+			}
+		}
+	}
+	return lines
 }
 
 func holds(value any, key string) bool {

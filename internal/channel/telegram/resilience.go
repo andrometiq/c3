@@ -356,6 +356,9 @@ func (c *Channel) recordOutboundErr(chatID int64, err error) {
 			c.logf("telegram: outbound permanent error: %v", err)
 		}
 	case errClassRateLimited:
+		if c.rate != nil {
+			c.rate.pauseLists()
+		}
 		if retryAfter > 0 && c.rate != nil {
 			c.rate.pause(chatID, min(time.Duration(retryAfter)*time.Second, time.Minute))
 		}

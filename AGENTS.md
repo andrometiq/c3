@@ -128,3 +128,7 @@ Give the maintainer the full command; never suggest an alias for it.
 - Chat notices: if a notice would later need editing and that edit needs new durable state (for
   example a sent-message registry that survives restarts), don't send it; carry the information
   on a message that is sent anyway.
+  One exception: the list of what an agent does now. C3 keeps the number of the open message in
+  memory only and folds it at an ordered stop. After a crash it stays as it is, and the work goes
+  on in a new one. Its lines stay true. Never store its number, and don't take this as leave for
+  another message.

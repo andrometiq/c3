@@ -102,6 +102,7 @@ type member struct {
 	lastUsed  time.Time         // by its agent's tools, or for /t3
 	reports   map[string]report // of the thread's calls, by their ids (witness.go); under the store's lock
 	cards
+	teller
 }
 
 func wake(signal chan struct{}) {
@@ -198,7 +199,7 @@ func (r *runner) connect(id string) (*member, error) {
 	ctx, stop := context.WithCancel(r.ctx)
 	limit := time.AfterFunc(r.limit, stop)
 	defer limit.Stop()
-	m := &member{runner: r, ctx: ctx, stop: stop, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), lastUsed: time.Now(), cards: newCards(), caps: map[string]*c3types.Capabilities{}}
+	m := &member{runner: r, ctx: ctx, stop: stop, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), lastUsed: time.Now(), cards: newCards(), caps: map[string]*c3types.Capabilities{}, teller: teller{tales: map[string]tale{}}}
 	m.locked(func() { m.conversation = newConversation(r.store.thread(id)); m.id, m.LeftAt = id, time.Now() })
 	if m.Folder == "" {
 		folder, err := m.findFolder()
@@ -228,6 +229,7 @@ func (r *runner) connect(id string) (*member, error) {
 	r.working.Go(m.speak)
 	r.working.Go(m.watchCards)
 	r.working.Go(m.showTyping)
+	r.working.Go(m.showWork)
 	return m, nil
 }
 
@@ -255,7 +257,7 @@ func (m *member) connectThread() error {
 	hello := struct {
 		ipc.HelloMsg
 		Thread string `json:"thread"`
-	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes},
+	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityWork},
 		RenderState: ipc.RenderCapable, ProtocolVersion: ipc.ProtocolVersion}, m.id}
 	var ack ipc.HelloAckMsg
 	if err := errors.Join(m.conn.WriteJSON(hello), m.read(&ack)); err != nil {
@@ -272,7 +274,7 @@ func (m *member) connectThread() error {
 	if ack.Capabilities != nil {
 		m.locked(func() { m.caps[ack.Capabilities.Channel] = ack.Capabilities })
 	}
-	m.protocol = ack.ProtocolVersion
+	m.protocol, m.isHeard = ack.ProtocolVersion, slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityWork)
 	m.session.BrokerVersion.Store(int64(ipc.PeerProtocolVersion(ack.ProtocolVersion)))
 	if err := m.claim(); err != nil {
 		return err
@@ -1023,6 +1025,7 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 		arguments["media"] = []any{map[string]any{"kind": string(kind), "path": file[0], "inside": folder}}
 		arguments["not_for_guests"] = true // the broker knows whether they read the chat by now
 	}
+	m.tellWork()
 	result := m.session.CallTool(m.ctx, m.conn, tool, arguments)
 	reason := resultText(result)
 	_ = m.change(func() {

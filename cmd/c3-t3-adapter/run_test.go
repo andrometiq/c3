@@ -435,6 +435,8 @@ func (f *fakeT3) refuses(refuse func(map[string]any) error) {
 
 // fakeBroker keeps one topic's queue and what was sent to it. It outlives the adapter's connections.
 type fakeBroker struct {
+	works     [][]byte // what it was told of turns at work
+	workAt    [][]byte // the last of that, as each line for the chat came
 	mu        sync.Mutex
 	conn      *ipc.Conn
 	hello     map[string]any
@@ -557,6 +559,8 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		return
 	}
 	switch op {
+	case ipc.OpWorkUpdate:
+		b.works = append(b.works, slices.Clone(raw))
 	case ipc.OpHello:
 		_ = json.Unmarshal(raw, &b.hello)
 		_ = conn.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck, AcceptedCapabilities: b.accepts, Capabilities: &c3types.Capabilities{Channel: "telegram", Typing: b.canType}})
@@ -793,6 +797,7 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 			text = ipc.FullAccessNever
 		}
 	default:
+		b.workAt = append(b.workAt, slices.Concat(b.works[max(0, len(b.works)-1):]...))
 		line := call.Args["text"].(string)
 		instead, isShared := call.Args["for_guests"].(string)
 		if isGuests && call.Name == "notice" {

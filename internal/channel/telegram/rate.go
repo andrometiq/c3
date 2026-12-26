@@ -52,13 +52,21 @@ type rateLimiter struct {
 	mu      sync.Mutex
 	perChat map[int64]*rate.Limiter
 	paused  map[int64]time.Time // chat -> end of the pause Telegram asked for
+
+	lists     map[int64]*rate.Limiter // group -> what its lists of an agent's work can take of its slots
+	listing   map[int64]int           // chat -> such calls under way
+	noListsTo time.Time
 }
+
+const listPause = 10 * time.Minute // for all lists, after a 429
 
 func newRateLimiter() *rateLimiter {
 	return &rateLimiter{
 		global:  rate.NewLimiter(rate.Every(time.Second/30), 30),
 		perChat: map[int64]*rate.Limiter{},
 		paused:  map[int64]time.Time{},
+		lists:   map[int64]*rate.Limiter{},
+		listing: map[int64]int{},
 	}
 }
 
@@ -81,6 +89,43 @@ func (l *rateLimiter) pauseLeft(chatID int64) time.Duration {
 func (l *rateLimiter) isShort(chatID int64) bool {
 	limiter := l.perChatLimiter(chatID)
 	return limiter.Tokens() < float64(limiter.Burst())/2
+}
+
+func (l *rateLimiter) pauseLists() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.noListsTo = time.Now().Add(listPause)
+}
+
+// takeList lets a list of an agent's work make a call, which is over with done, or gives nil. Half of a chat's slots stay free
+// for messages. All lists of a group have at most 15 of its 20 calls in any minute. Only an end may use the last of those and
+// some of the free half, and in a group the time after a 429: there the message would go on saying that something runs, and in a
+// private chat the list would be lost.
+func (l *rateLimiter) takeList(chatID int64, isEnd bool) (done func()) {
+	chat, now := l.perChatLimiter(chatID), time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	keep, last := float64(chat.Burst())/2, 1.0
+	if isEnd {
+		keep, last = 1, 0
+	}
+	if l.paused[chatID].After(now) || l.noListsTo.After(now) && (!isEnd || chatID > 0) || chat.TokensAt(now)-float64(l.listing[chatID])-1 < keep {
+		return nil
+	}
+	if chatID < 0 {
+		if l.lists[chatID] == nil {
+			l.lists[chatID] = rate.NewLimiter(rate.Every(time.Minute/10), 5)
+		}
+		if lists := l.lists[chatID]; lists.TokensAt(now)-1 < last || !lists.AllowN(now, 1) {
+			return nil
+		}
+	}
+	l.listing[chatID]++
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.listing[chatID]--
+	}
 }
 
 // Wait blocks until a token is available globally and for the chat, and no pause

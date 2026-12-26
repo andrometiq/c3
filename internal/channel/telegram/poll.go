@@ -885,13 +885,14 @@ type messageTopics struct {
 	byMessage map[seamKey]*int64
 	oldest    []seamKey // ring of keys; next is the slot to reuse
 	next      int
+	newest    map[seamKey]int64 // message, by chat and topic
 }
 
 func (m *messageTopics) record(chatID, messageID int64, topicID *int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.byMessage == nil {
-		m.byMessage, m.oldest = map[seamKey]*int64{}, make([]seamKey, messageTopicLimit)
+		m.byMessage, m.oldest, m.newest = map[seamKey]*int64{}, make([]seamKey, messageTopicLimit), map[seamKey]int64{}
 	}
 	key := seamKey{chatID: chatID, msgID: messageID}
 	if _, isKnown := m.byMessage[key]; !isKnown {
@@ -900,6 +901,8 @@ func (m *messageTopics) record(chatID, messageID int64, topicID *int64) {
 		m.next = (m.next + 1) % messageTopicLimit
 	}
 	m.byMessage[key] = topicPtrFromThread(threadID(topicID)) // a copy
+	place := seamKey{chatID, threadID(topicID)}
+	m.newest[place] = max(m.newest[place], messageID)
 }
 
 func (m *messageTopics) lookup(chatID, messageID int64) (topicID *int64, isKnown bool) {

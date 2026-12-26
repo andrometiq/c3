@@ -442,8 +442,8 @@ func (c *conversation) isTooLate(chat *chatState, run string) bool {
 }
 
 // lastItem is where a run has got to.
-func (c *conversation) lastItem(run string) (last int64) {
-	for _, item := range c.items {
+func (v *view) lastItem(run string) (last int64) {
+	for _, item := range v.items {
 		if item.RunID == run {
 			last = max(last, item.Ordinal)
 		}
@@ -455,7 +455,13 @@ func (c *conversation) lastItem(run string) (last int64) {
 func (c *conversation) apply(update t3.Update, now time.Time) {
 	isFirst := c.Sequence == 0
 	if update.Snapshot {
+		before := c.items
 		c.view, c.TasksOf = newView(), nil
+		for id, item := range before { // T3 doesn't have these
+			if item.Type == "todo" {
+				c.items[id] = item
+			}
+		}
 		c.leaveAgent() // for all that C3 can tell
 	}
 	if c.TasksOf == nil {
@@ -488,6 +494,9 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 			runs = append(runs, *record)
 		case *t3.TurnItem:
 			items = append(items, *record)
+			if c.isCurrent { // else its place among the others isn't known
+				c.notePlan(*record)
+			}
 		}
 	}
 	slices.SortFunc(runs, func(a, b t3.Run) int { return cmp.Compare(a.Ordinal, b.Ordinal) })

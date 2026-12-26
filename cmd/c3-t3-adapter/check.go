@@ -83,6 +83,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"what is typed in T3 stays in T3", l.checkDesk},
 		{"/status shows the thread", l.checkStatus},
 		{"typing and /t3 tell that a turn runs", l.checkWorking},
+		{"one list grows with the work and folds above the answer", l.checkList},
 		{"a question with buttons", l.checkAsk},
 		{"cards for what T3 asks", l.checkCards},
 		{"a board beside the topic", l.checkBoards},
@@ -211,14 +212,14 @@ func (l *lab) checkStatus() error {
 }
 
 func (l *lab) checkWorking() error {
+	before, others := l.bot.Typed(1), l.bot.Typed(2) // once the list is there, it takes the place of typing
 	if err := l.startSleep(1, 20, "RESTED"); err != nil {
 		return err
 	}
-	before, others := l.bot.Typed(1), l.bot.Typed(2)
 	l.bot.Says(2, "/t3")
 	if err := errors.Join(l.expect(2, "Connect this chat to T3 Code."), l.bot.Taps(2, "Continue a thread"),
 		l.waitFor("/t3 says what the threads do", func() bool { return l.bot.Shows(2, "🟢 check 1") && l.bot.Shows(2, "⚪ check 2") }),
-		l.waitFor("typing", func() bool { return l.bot.Typed(1) > before+1 }), l.expect(1, "RESTED"),
+		l.waitFor("typing", func() bool { return l.bot.Typed(1) > before }), l.expect(1, "RESTED"),
 		l.waitFor("the turn ends", func() bool { return l.atWork(1) == "" })); err != nil {
 		return err
 	}
@@ -227,6 +228,22 @@ func (l *lab) checkWorking() error {
 	time.Sleep(6 * time.Second)
 	if l.bot.Typed(1) != after || l.bot.Typed(2) != others {
 		return errors.New("typing is shown where no turn runs")
+	}
+	return nil
+}
+
+func (l *lab) checkList() error {
+	before := len(l.bot.Lists(1))
+	l.bot.Says(1, "Do this one after the other, each with a call of the Bash tool in the foreground: `sleep 6; echo a`, then `sleep 7; echo b`, then `sleep 8; echo c`. Then reply with exactly: LISTED")
+	if err := l.expect(1, "LISTED"); err != nil {
+		return err
+	}
+	lists := l.bot.Lists(1)[before:]
+	if len(lists) != 1 || len(lists[0]) < 3 {
+		return fmt.Errorf("the lists are %q", lists)
+	}
+	if last := lists[0][len(lists[0])-1]; !strings.HasPrefix(last, "<details><summary>Worked for ") || !strings.Contains(last, ", 3 steps</summary>") {
+		return fmt.Errorf("as the answer comes, the list is %q", last)
 	}
 	return nil
 }

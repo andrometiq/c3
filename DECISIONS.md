@@ -3,6 +3,47 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D062: A list shows what a T3 agent does, while it does it
+
+**Date:** 2026-12-26
+
+**Decision:** while a turn from the chat runs in T3 Code, the chat shows one
+silent list of what the agent does. It grows line by line and folds under a title
+as the turn ends. It takes the place of the typing indicator while it is there.
+
+Each layer knows only its own part. The adapter tells the broker the whole picture
+of the turn in C3's own words (`work_update`), at most once a second. The broker
+makes lines of it, and decides when a message begins and ends. The channel decides
+how it looks, and how often the chat can take a change. Another agent's adapter or
+another channel needs nothing from the other two.
+
+All of it is in memory only. This is the one exception to the rule on chat notices
+in `AGENTS.md`: an ordered stop folds the open message, and after a crash it stays
+as it is.
+
+A list folds before an answer comes below it, also in the middle of a turn. That
+holds up the answer by three seconds at the most, and nothing else waits for a list:
+each chat has its own. It also ends as soon as its session goes or another takes the
+chat. A message has at most 30 lines and 3,500 characters. What comes after that
+begins the next one, but if most of the lines still run, it is only counted.
+
+Half of a chat's slots stay free for messages, and all lists of a group have at most
+15 of its 20 calls a minute. Only the end of a list may use more of that half, never
+the last slot. After Telegram refused a call for its rate, no list changes for ten
+minutes; an open one can still be folded. A list that fails or comes too late is
+dropped without a word. A chat that may have guests never gets one, because the lines
+name files, commands and what the agent thinks. A line with one of C3's own keys is
+replaced.
+
+In a private chat Telegram shows it as a draft, which goes by itself and leaves
+only the folded list. A group can't show drafts, so there C3 edits one message.
+
+**Why:** typing says that something runs, not what. The owner of a long turn had to
+open T3 to see whether the agent was on the right way. One message that changes
+tells it without a sound and without filling the chat. The whole picture each time
+costs a few kilobytes on a local socket, and no lost or doubled update can make the
+list wrong.
+
 ## D061: The owner can give a thread full access from the chat
 
 **Date:** 2026-12-26

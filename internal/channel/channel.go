@@ -87,6 +87,27 @@ type HeldReadbackSender interface {
 	SendReadbackWithHeld(c3types.ReadbackArgs, int) (int64, error)
 }
 
+// ErrNotNow is ShowWork's answer when the chat has had enough for the moment. Nothing was sent.
+var ErrNotNow = errors.New("not now")
+
+// WorkShower is the optional list of what an agent does now: a silent message that grows line by line. It decides how the list
+// looks and how often it changes; without it a chat shows typing. The broker decides what is on it.
+type WorkShower interface {
+	// ShowWork shows a new list (message 0) or replaces the text of one, and returns its number. With an end the list is over,
+	// and end is its title. After ErrNotNow the broker comes again, with the lines of then. A channel can show the list without a
+	// message and return 0. It then gets 0 again each time, also every 20 seconds without news, until the end.
+	ShowWork(chatID int64, topicID *int64, message int64, lines []WorkLine, end string) (int64, error)
+	// LastMessage is the newest message there that the channel knows, whoever wrote it.
+	LastMessage(chatID int64, topicID *int64) int64
+}
+
+// WorkLine is one line of the list. Neighbouring steps can share one.
+type WorkLine struct {
+	Kind, Status string // of a c3types.Step
+	Text         string // plain
+	Minutes      int    // for how long it has been running
+}
+
 // LoginLinker is the optional authenticated-web-session bridge implemented by
 // a channel that can mint single-use login links. The broker type-asserts it
 // after a successful claim and from the local `c3-broker web link` admin path;

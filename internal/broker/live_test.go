@@ -1,0 +1,674 @@
+package broker
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
+	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mappings"
+)
+
+// workChannel keeps a chat's lists as they stand there. newest is the number of the last message.
+type workChannel struct {
+	fakeChannel
+	newest int64
+	shown  map[int64]string
+	refuse error
+
+	isBroken, isBrokenToShow bool // it panics
+	onShow                   func()
+	showsIn                  func(chat int64, end string) // instead of showing it
+	draft                    *[]string                    // what it shows instead, without a message
+}
+
+func (c *workChannel) LastMessage(int64, *int64) int64 {
+	if c.isBroken {
+		panic("broken")
+	}
+	return c.newest
+}
+
+func (c *workChannel) ShowWork(chat int64, _ *int64, message int64, lines []channel.WorkLine, end string) (int64, error) {
+	if c.showsIn != nil {
+		c.showsIn(chat, end)
+		return 1, nil
+	}
+	if c.onShow != nil {
+		c.onShow()
+	}
+	if c.isBroken || c.isBrokenToShow {
+		panic("broken")
+	}
+	if c.refuse != nil {
+		return 0, c.refuse
+	}
+	if message == 0 && c.draft == nil {
+		c.newest++
+		message = c.newest
+	}
+	text := []string{}
+	if end != "" {
+		text = append(text, "["+end+"]")
+	}
+	for _, line := range lines {
+		text = append(text, line.Text+map[string]string{"running": " …", "failed": " ❌"}[line.Status])
+		if line.Minutes > 0 {
+			text[len(text)-1] += fmt.Sprint(" ", line.Minutes)
+		}
+	}
+	if c.draft != nil {
+		*c.draft = append(*c.draft, strings.Join(text, " / "))
+		return 0, nil
+	}
+	c.shown[message] = strings.Join(text, " / ")
+	return message, nil
+}
+
+func tool(id, status, verb, object string) c3types.Step {
+	return c3types.Step{ID: id, Kind: strings.ToLower(verb), Status: status, Object: object}
+}
+
+// workChat is a chat whose lists the test draws itself, by a clock that starts with the turn.
+type workChat struct {
+	*testing.T
+	*workChannel
+	broker *Broker
+	holder *Stub
+	key    RouteKey
+	begun  time.Time
+	now    time.Time // as it was last drawn
+}
+
+func newWorkChat(t *testing.T) *workChat {
+	c := &workChat{T: t, workChannel: &workChannel{shown: map[int64]string{}}, key: MakeRouteKey("telegram", -100, nil), begun: time.Now()}
+	c.now = c.begun
+	c.broker = brokerWithGenericChannel(t, mfWithTelegram(), c.workChannel)
+	t.Cleanup(func() { c.broker.Shutdown() })
+	c.holder = claimedHolder(t, c.broker, c.key)
+	c.broker.work.starts.Do(func() {})
+	c.broker.work.since = c.begun.Add(-time.Hour)
+	return c
+}
+
+func (c *workChat) tell(turn, state string, steps ...c3types.Step) {
+	raw, _ := json.Marshal(ipc.WorkUpdateMsg{Op: ipc.OpWorkUpdate, Work: c3types.Work{Chat: "telegram/-100", Turn: turn, State: state, Began: c.begun, Steps: steps}})
+	c.broker.takeWork(c.holder, raw)
+}
+
+func (c *workChat) at(seconds int) time.Time {
+	return c.begun.Add(time.Duration(seconds) * time.Second)
+}
+
+// after draws, and compares the chat's messages.
+func (c *workChat) after(seconds int, want ...string) {
+	c.Helper()
+	c.now = c.at(seconds)
+	c.broker.drawWork(c.now).Wait()
+	got := []string{}
+	for id := int64(1); id <= c.newest; id++ {
+		got = append(got, c.shown[id])
+	}
+	if !slices.Equal(got, want) {
+		c.Fatalf("after %d s:\n%s\nwant\n%s", seconds, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func (c *workChat) isLeft(want bool) {
+	c.Helper()
+	if got := len(c.broker.work.chats) > 0; got != want {
+		c.Fatalf("the chat has a list: %v", got)
+	}
+}
+
+var thought = c3types.Step{ID: "a", Kind: c3types.StepThought, Status: c3types.StepCompleted, Words: "I read it"}
+
+func TestAListGrowsAndFolds(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, thought)
+	c.after(1)
+	c.tell("1", c3types.WorkRunning, thought, tool("b", "completed", "Read", "a.go"), tool("c", "running", "Read", "b.go"))
+	c.after(3, "I read it / Read a.go, b.go …")
+	c.tell("1", c3types.WorkRunning, thought, tool("b", "completed", "Read", "a.go"), tool("c", "failed", "Read", "b.go"), tool("d", "running", "Run", "x"))
+	c.after(5, "I read it / Read a.go, b.go …") // three seconds between two changes
+	c.refuse = channel.ErrNotNow
+	c.after(6, "I read it / Read a.go, b.go …")
+	c.refuse = nil
+	c.after(7, "I read it / Read a.go, b.go ❌ / Run x …")
+	c.newest, c.shown[2] = 2, "the person's message"
+	first := "[Worked for 10 seconds, 3 steps] / I read it / Read a.go, b.go ❌ / Run x …"
+	c.after(10, first, "the person's message")
+	all := []c3types.Step{thought, tool("b", "completed", "Read", "a.go"), tool("c", "failed", "Read", "b.go"), tool("d", "running", "Run", "x"),
+		{ID: "e", Kind: c3types.StepSaid, Status: c3types.StepCompleted, Words: "Now the rest."}}
+	c.tell("1", c3types.WorkRunning, all...)
+	c.after(20, first, "the person's message", "Run x … / Now the rest.")
+	all[3].Status = c3types.StepCompleted
+	c.tell("1", c3types.WorkStopped, all...)
+	c.after(23, first, "the person's message", "[Stopped after 13 seconds, 1 step] / Run x / Now the rest.")
+	c.after(27, first, "the person's message", "[Stopped after 13 seconds, 1 step] / Run x / Now the rest.")
+	c.isLeft(false)
+}
+
+func TestAListWithoutAMessage(t *testing.T) {
+	c := newWorkChat(t)
+	c.draft = &[]string{}
+	c.tell("1", c3types.WorkRunning, tool("f", "running", "Run", "y"))
+	for _, seconds := range []int{3, 7, 22, 23, 24} { // it renews itself every 20 seconds
+		c.after(seconds)
+	}
+	c.tell("1", c3types.WorkDone, tool("f", "completed", "Run", "y"))
+	c.after(26)
+	if want := []string{"Run y …", "Run y …", "[Worked for 26 seconds, 1 step] / Run y"}; !slices.Equal(*c.draft, want) {
+		t.Errorf("%q", *c.draft)
+	}
+}
+
+func TestAListsChannelIsGoneOrPanics(t *testing.T) {
+	for name, breaks := range map[string]func(*workChat){
+		"gone":   func(c *workChat) { c.broker.channels = map[string]*channelRegistration{} },
+		"panics": func(c *workChat) { c.isBroken = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newWorkChat(t)
+			c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+			c.after(3, "Run x …")
+			channels := c.broker.channels
+			breaks(c)
+			c.after(7, "Run x …")
+			c.isLeft(false)
+			if c.broker.work.isShown(c.key) { // hangs if the lock is held
+				t.Error("a list that is gone counts as shown")
+			}
+			c.broker.channels, c.isBroken = channels, false
+			c.begun = c.begun.Add(time.Minute)
+			c.tell("2", c3types.WorkRunning, tool("c", "running", "Run", "y"))
+			c.after(4, "Run x …", "Run y …")
+		})
+	}
+}
+
+func TestAListPanicsOnlyWhileItShows(t *testing.T) {
+	c := newWorkChat(t)
+	if err := c.broker.withShower(c.key, func(channel.WorkShower) error { panic("broken") }); !errors.Is(err, channel.ErrRefused) {
+		t.Errorf("a channel's panic costs more than its own list: %v", err)
+	}
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	c.isBrokenToShow = true
+	c.after(3)
+	c.isBrokenToShow = false
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"), tool("c", "running", "Run", "y"))
+	c.after(34, "Run x, y …") // what was lost isn't told again, but what still runs is
+}
+
+func TestAListIsNotForGuests(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	c.after(3, "Run x …")
+	c.broker.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(c.key.ChatID) })
+	c.tell("1", c3types.WorkRunning, tool("b", "completed", "Run", "x"), tool("c", "running", "Run", "secret"))
+	c.after(7, "[Worked for 7 seconds, 2 steps] / Run x …")
+	c.tell("1", c3types.WorkRunning, tool("b", "completed", "Run", "x"), tool("c", "running", "Run", "secret"))
+	c.after(20, "[Worked for 7 seconds, 2 steps] / Run x …")
+	c.isLeft(false)
+}
+
+func TestAListAtAnOrderedStop(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	c.after(3, "Run x …")
+	c.broker.stopWork()
+	if !strings.HasPrefix(c.shown[1], "[Worked for ") {
+		t.Error(c.shown[1])
+	}
+	c.tell("2", c3types.WorkRunning, tool("c", "running", "Run", "y"))
+	c.broker.drawWork(c.at(20)).Wait()
+	if c.newest != 1 {
+		t.Errorf("a list begins as the broker ends: %v", c.shown)
+	}
+}
+
+func TestASlowListHoldsUpNothingForLong(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	c.after(3, "Run x …")
+	isFree := make(chan struct{})
+	c.onShow = func() { <-isFree }
+	begun := time.Now()
+	c.broker.stopWork()
+	if took := time.Since(begun); took < workWait || took > 2*workWait {
+		t.Errorf("it took %v", took)
+	}
+	close(isFree)
+}
+
+func TestTheNextTurnHasItsOwnList(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, tool("b", "completed", "Run", "x"))
+	c.after(3, "Run x")
+	begun := c.begun
+	c.begun = time.Time{} // T3 doesn't say yet
+	c.tell("2", c3types.WorkRunning)
+	c.begun = begun
+	first := "[Worked for 6 seconds, 1 step] / Run x"
+	c.after(6, first)
+	c.after(7, first)
+	c.tell("2", c3types.WorkRunning, tool("c", "completed", "Run", "y"))
+	c.after(9, first)
+	c.after(10, first, "Run y")
+	c.tell("2", c3types.WorkFailed, tool("c", "completed", "Run", "y"))
+	c.after(11, first, "[Failed after 4 seconds, 1 step] / Run y")
+}
+
+func TestAListAfterTheBrokerBeganAnew(t *testing.T) {
+	c := newWorkChat(t)
+	c.broker.work.since = c.at(50)
+	old := []c3types.Step{tool("b", "completed", "Read", "a.go"), tool("c", "running", "Run", "x")}
+	old[1].Began = c.begun
+	c.tell("1", c3types.WorkRunning, old...)
+	c.after(60, "Run x … 1") // of what was before only what still runs
+	c.tell("1", c3types.WorkRunning, append(old, tool("d", "completed", "Read", "b.go"))...)
+	c.after(64, "Run x … 1 / Read b.go")
+}
+
+func TestAListThatIsFull(t *testing.T) {
+	c := newWorkChat(t)
+	steps := []c3types.Step{}
+	for i := range maxWorkLines + 2 {
+		steps = append(steps, c3types.Step{ID: fmt.Sprint(i), Kind: c3types.StepTool, Status: c3types.StepCompleted, Words: fmt.Sprint("step ", i)})
+	}
+	c.tell("1", c3types.WorkRunning, steps...)
+	for seconds := 3; seconds < 20; seconds++ {
+		c.broker.drawWork(c.at(seconds)).Wait()
+	}
+	if c.newest != 2 || !strings.HasPrefix(c.shown[1], "[Worked") || !strings.HasSuffix(c.shown[1], "/ step 29") || c.shown[2] != "step 30 / step 31" {
+		t.Errorf("%d messages: %v", c.newest, c.shown)
+	}
+}
+
+func TestASubagentAfterTheEnd(t *testing.T) {
+	c := newWorkChat(t)
+	agent := c3types.Step{ID: "s", Kind: c3types.StepAgent, Status: c3types.StepRunning, Words: "Subagent: look"}
+	c.tell("1", c3types.WorkRunning, thought, agent)
+	c.after(3, "I read it / Subagent: look …")
+	c.tell("1", c3types.WorkDone, thought, agent)
+	first := "[Worked for 6 seconds, 1 step] / I read it / Subagent: look …"
+	c.after(6, first)
+	c.newest, c.shown[2] = 2, "the answer"
+	c.after(10, first, "the answer")
+	c.after(14, first, "the answer", "Subagent: look …")
+	c.newest, c.shown[4] = 4, "a message"
+	c.after(18, first, "the answer", "Subagent: look …", "a message") // it stays one message, wherever it is
+	agent.Status = c3types.StepCompleted
+	c.tell("1", c3types.WorkDone, thought, agent)
+	last := "[Worked for 12 seconds, 1 step] / Subagent: look"
+	c.after(22, first, "the answer", last, "a message")
+	c.after(26, first, "the answer", last, "a message")
+	c.isLeft(false)
+}
+
+func TestAListThatFails(t *testing.T) {
+	c := newWorkChat(t)
+	b := tool("b", "completed", "Read", "a.go")
+	c.tell("1", c3types.WorkRunning, b)
+	c.refuse = errors.New("no network")
+	c.after(3)
+	c.refuse = nil
+	d := tool("d", "completed", "Run", "x")
+	c.tell("1", c3types.WorkRunning, b, d)
+	c.after(10) // it waits half a minute
+	c.after(33, "Run x")
+	e := tool("e", "completed", "Edit", "b.go")
+	c.tell("1", c3types.WorkRunning, b, d, e)
+	c.refuse = errors.New("no network")
+	c.after(40, "Run x")
+	c.refuse = nil
+	c.after(70, "Run x / Edit b.go") // one that is there catches up
+	c.tell("1", c3types.WorkRunning, b, d, e, tool("f", "completed", "Run", "y"))
+	c.refuse = channel.ErrRefused // somebody deleted it
+	c.after(80, "Run x / Edit b.go")
+	c.refuse = nil
+	c.tell("1", c3types.WorkRunning, b, d, e, tool("f", "completed", "Run", "y"), tool("g", "completed", "Run", "z"))
+	c.after(111, "Run x / Edit b.go", "Run z")
+}
+
+func TestAListOfAHostThatFallsSilent(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	c.after(3, "Run x …")
+	c.after(130, "[Worked for 2 minutes, 1 step] / Run x …")
+	c.after(134, "[Worked for 2 minutes, 1 step] / Run x …")
+	c.isLeft(false)
+}
+
+// The answer is a call of C3's tool in the turn, or comes from the host after it.
+func TestAListFoldsAboveTheAnswer(t *testing.T) {
+	for name, isDraft := range map[string]bool{"a message": false, "a draft": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newWorkChat(t)
+			if isDraft {
+				c.draft = &[]string{}
+			}
+			x, y := tool("b", "completed", "Run", "x"), tool("c", "running", "Run", "y")
+			sends := func(name string) {
+				t.Helper()
+				result := make(chan OutboundResult, 1)
+				c.broker.Workers.Submit(c.key, Job{Kind: JobOutbound, Outbound: &OutboundJob{Tool: name, Args: map[string]any{"text": "42"}, ResultCh: result}})
+				if sent := <-result; sent.Err != nil {
+					t.Fatal(sent.Err)
+				}
+			}
+			has := func(want ...string) {
+				t.Helper()
+				got := []string{}
+				if isDraft {
+					got = *c.draft
+				} else {
+					for id := int64(1); id <= c.newest; id++ {
+						got = append(got, c.shown[id])
+					}
+					want = slices.DeleteFunc(want, func(text string) bool { return !strings.HasPrefix(text, "[") })
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("%q, want %q", got, want)
+				}
+			}
+			c.begun = c.begun.Add(-10 * time.Second)
+			c.tell("1", c3types.WorkRunning, x)
+			c.broker.drawWork(time.Now()).Wait()
+			sends("reply")
+			has("Run x", "[Worked for 10 seconds, 1 step] / Run x")
+			sends("reply")
+			c.tell("1", c3types.WorkRunning, x, y)
+			c.broker.drawWork(time.Now().Add(-5 * time.Second)).Wait() // too soon for another
+			has("Run x", "[Worked for 10 seconds, 1 step] / Run x")
+		})
+	}
+}
+
+func TestADraftWhoseEndFails(t *testing.T) {
+	c := newWorkChat(t)
+	c.draft = &[]string{}
+	c.tell("1", c3types.WorkRunning, tool("b", "completed", "Run", "x"))
+	c.after(3)
+	c.tell("1", c3types.WorkDone, tool("b", "completed", "Run", "x"))
+	c.refuse = errors.New("no network")
+	c.after(10)
+	c.refuse = nil
+	for seconds := 11; seconds < 60; seconds++ {
+		c.after(seconds)
+	}
+	if len(*c.draft) != 1 { // it would come below the answer now
+		t.Errorf("%q", *c.draft)
+	}
+}
+
+func TestAListEndsWithItsSession(t *testing.T) {
+	for name, goes := range map[string]func(c *workChat){
+		"it lets go": func(c *workChat) { c.broker.Routes.Release(c.key, c.holder.ConnID) },
+		"it is gone": func(c *workChat) { c.holder.MarkDisconnected() },
+		"another has the chat": func(c *workChat) {
+			c.broker.Routes.Release(c.key, c.holder.ConnID)
+			c.broker.Routes.Claim(c.key, &Stub{CLI: "claude", ConnID: 8, Conn: "live"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newWorkChat(t)
+			c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+			c.after(3, "Run x …")
+			goes(c)
+			c.after(4, "[Worked for 4 seconds, 1 step] / Run x …")
+			c.after(5, "[Worked for 4 seconds, 1 step] / Run x …")
+			c.isLeft(false)
+			if c.tell("1", c3types.WorkRunning, tool("c", "running", "Run", "y")); len(c.broker.work.chats) > 0 {
+				t.Error("it is told of a chat that the session doesn't have")
+			}
+		})
+	}
+}
+
+// A host that began anew can lack a step that it told before, or show an earlier one only later.
+func TestAListWhoseToldStepIsGone(t *testing.T) {
+	c := newWorkChat(t)
+	a, b, e := tool("r", "completed", "Read", "a.go"), tool("b", "completed", "Run", "x"), tool("e", "completed", "Edit", "b.go")
+	c.tell("1", c3types.WorkRunning, a, b)
+	c.after(3, "Read a.go / Run x")
+	c.newest, c.shown[2] = 2, "a message"
+	first := "[Worked for 4 seconds, 2 steps] / Read a.go / Run x"
+	c.after(4, first, "a message")
+	c.tell("1", c3types.WorkRunning, a)
+	c.after(8, first, "a message")
+	c.tell("1", c3types.WorkRunning, thought, a, e)
+	c.after(12, first, "a message", "I read it / Edit b.go")
+}
+
+func TestADraftWhoseEndComesTooLate(t *testing.T) {
+	c := newWorkChat(t)
+	c.draft = &[]string{}
+	x := tool("b", "completed", "Run", "x")
+	c.tell("1", c3types.WorkRunning, x)
+	c.after(3)
+	c.tell("1", c3types.WorkRunning, x, tool("c", "running", "Run", "y"))
+	c.refuse = errors.New("no network")
+	c.after(7) // it waits half a minute now
+	c.refuse = nil
+	c.tell("1", c3types.WorkDone, x)
+	c.broker.foldWork(c.key) // the answer comes
+	for seconds := 8; seconds < 60; seconds++ {
+		c.after(seconds)
+	}
+	if len(*c.draft) != 1 { // the answer is there by now
+		t.Errorf("%q", *c.draft)
+	}
+	c.isLeft(false)
+}
+
+func TestASlowListHoldsUpNoOtherChat(t *testing.T) {
+	c := newWorkChat(t)
+	c.begun = c.begun.Add(-10 * time.Second)
+	slow, quick, web := MakeRouteKey("telegram", -1, nil), MakeRouteKey("telegram", -2, nil), MakeRouteKey("web", 1, nil)
+	tell := func(key RouteKey, state string) {
+		raw, _ := json.Marshal(ipc.WorkUpdateMsg{Work: c3types.Work{Chat: ipc.RouteID(key.Channel, key.ChatID, nil), Turn: "1", State: state, Began: c.begun, Steps: []c3types.Step{tool("b", "running", "Run", "x")}}})
+		c.broker.takeWork(c.holder, raw)
+	}
+	for _, key := range []RouteKey{slow, quick, web} {
+		c.broker.Routes.Claim(key, c.holder)
+		c.holder.AddRoute(key)
+		tell(key, c3types.WorkRunning)
+	}
+	hung, isFree, ends := make(chan struct{}, 9), make(chan struct{}), make(chan string, 9)
+	c.showsIn = func(chat int64, end string) {
+		if chat == slow.ChatID {
+			hung <- struct{}{}
+			<-isFree
+		} else if end != "" {
+			ends <- end
+		}
+	}
+	defer close(isFree)
+	c.broker.drawWork(time.Now())
+	<-hung
+	eventually := time.Now().Add(10 * time.Second)
+	for !c.broker.work.isShown(quick) {
+		if time.Now().After(eventually) {
+			t.Fatal("the list of another chat waits")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	begun := time.Now()
+	for _, key := range []RouteKey{quick, web, c.key} { // one with a list, one that can't have any, one without
+		c.broker.foldWork(key)
+	}
+	if took := time.Since(begun); took > workWait/2 {
+		t.Errorf("answers in other chats waited %v", took)
+	}
+	select {
+	case <-ends:
+	default:
+		t.Error("the other list isn't folded")
+	}
+}
+
+// The first message of a list is about to go out as an answer comes.
+func TestNoListAppearsBelowAnAnswer(t *testing.T) {
+	c := newWorkChat(t)
+	c.begun = c.begun.Add(-10 * time.Second)
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	list, now := c.broker.work.chats[c.key], time.Now()
+	drawing := c.broker.look(c.key, list, true, false, 0, now)
+	c.broker.foldWork(c.key)
+	c.broker.show(c.key, list, drawing, now)
+	if c.newest != 0 {
+		t.Errorf("%q", c.shown)
+	}
+}
+
+// For the race detector: hosts tell, lists are drawn, and the chat asks for typing, all at once.
+func TestListsAreToldAndDrawnAtOnce(t *testing.T) {
+	c := newWorkChat(t)
+	c.begun = c.begun.Add(-time.Minute)
+	var together sync.WaitGroup
+	for _, do := range []func(i int){
+		func(i int) {
+			c.tell(fmt.Sprint(i/10), map[bool]string{true: c3types.WorkDone, false: c3types.WorkRunning}[i%10 == 9], tool(fmt.Sprint(i), "running", "Run", "x"))
+		},
+		func(int) { c.broker.drawWork(time.Now()).Wait() },
+		func(int) { c.broker.foldWork(c.key) },
+		func(int) { c.broker.work.isShown(c.key) },
+		func(i int) {
+			if i%50 == 49 {
+				c.broker.Routes.Release(c.key, c.holder.ConnID)
+				c.broker.Routes.Claim(c.key, c.holder)
+			}
+		},
+	} {
+		together.Go(func() {
+			for i := range 200 {
+				do(i)
+			}
+		})
+	}
+	together.Wait()
+	c.broker.stopWork()
+	for id, text := range c.shown {
+		if !strings.HasPrefix(text, "[") {
+			t.Errorf("message %d is left as %q", id, text)
+		}
+	}
+}
+
+// Most turns end right after their answer. A list that begins between the two would be one message more, for a second.
+func TestNoListBeginsRightAfterAnAnswer(t *testing.T) {
+	c := newWorkChat(t)
+	c.begun = c.begun.Add(-10 * time.Second)
+	c.tell("1", c3types.WorkRunning)
+	c.broker.foldWork(c.key)
+	c.tell("1", c3types.WorkRunning, thought)
+	c.after(12)
+	c.after(14, "I read it")
+	c.broker.foldWork(c.key)
+	c.after(15, "[Worked for 10 seconds] / I read it")
+}
+
+func TestWhatMoreStillRunsIsCounted(t *testing.T) {
+	c := newWorkChat(t)
+	steps := []c3types.Step{}
+	for i := range maxWorkLines + 4 {
+		steps = append(steps, c3types.Step{ID: fmt.Sprint(i), Kind: c3types.StepAgent, Status: c3types.StepRunning, Words: fmt.Sprint("agent ", i)})
+	}
+	c.tell("1", c3types.WorkRunning, steps...)
+	for seconds := 3; seconds < 60; seconds++ {
+		c.broker.drawWork(c.at(seconds)).Wait()
+	}
+	if c.newest != 1 || !strings.HasSuffix(c.shown[1], "agent 29 … / and 4 more …") {
+		t.Fatalf("%d messages: %v", c.newest, c.shown)
+	}
+	for i := range 20 {
+		steps[i].Status = c3types.StepCompleted
+	}
+	c.tell("1", c3types.WorkRunning, steps...)
+	c.broker.drawWork(c.at(60)).Wait()
+	c.broker.drawWork(c.at(64)).Wait()
+	if c.newest != 2 || !strings.HasPrefix(c.shown[1], "[Worked") || !strings.HasPrefix(c.shown[2], "agent 20 …") || !strings.HasSuffix(c.shown[2], "agent 33 …") {
+		t.Errorf("with room again, %d messages: %v", c.newest, c.shown)
+	}
+}
+
+func TestATurnThatEndsWithMoreThanItsListCanHave(t *testing.T) {
+	c := newWorkChat(t)
+	steps := []c3types.Step{thought}
+	c.tell("1", c3types.WorkRunning, steps...)
+	c.after(3, "I read it")
+	for i := range maxWorkLines + 1 {
+		steps = append(steps, c3types.Step{ID: fmt.Sprint(i), Kind: c3types.StepTool, Status: c3types.StepCompleted, Words: "x"})
+	}
+	c.tell("1", c3types.WorkDone, steps...)
+	c.after(4, "[Worked for 4 seconds, 31 steps] / I read it"+strings.Repeat(" / x", maxWorkLines-1)+" / and 2 more")
+	c.after(9, c.shown[1])
+	c.isLeft(false)
+}
+
+func TestAListIsNotTooLong(t *testing.T) {
+	c := newWorkChat(t)
+	steps := []c3types.Step{}
+	for i := range maxWorkLines {
+		steps = append(steps, c3types.Step{ID: fmt.Sprint(i), Kind: c3types.StepSaid, Status: c3types.StepCompleted, Words: strings.Repeat("👍", 700)})
+	}
+	c.tell("1", c3types.WorkRunning, steps...)
+	for seconds := 3; seconds < 90; seconds++ {
+		c.broker.drawWork(c.at(seconds)).Wait()
+	}
+	for id, text := range c.shown {
+		if length := utf16Len(text); length > maxWorkText+100 {
+			t.Errorf("message %d has %d characters", id, length)
+		}
+	}
+	if want := int64(maxWorkLines / (maxWorkText / maxWorkWords)); c.newest != want {
+		t.Errorf("%d messages, want %d", c.newest, want)
+	}
+}
+
+func TestAListWithoutC3sKeys(t *testing.T) {
+	const token = "1234567890:AAmadeUpTokenForThisTestOnly0123456"
+	c := newWorkChat(t)
+	config := newSecretHome(t).write("config/c3/mappings.json")
+	if err := os.WriteFile(config, []byte(`{"schema_version":1,"channels":{"telegram":{"bot_token":"`+token+`"}},"mappings":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.tell("1", c3types.WorkRunning, thought, tool("b", "completed", "Run", "curl bot"+token), tool("c", "completed", "Read", "a.go"), tool("d", "running", "Run", "curl bot"+token[:30]+"…"))
+	const hidden = "Not shown, as it holds one of C3's keys"
+	c.after(3, "I read it / "+hidden+" / Read a.go / "+hidden+" …")
+	shows := 0
+	c.onShow = func() { shows++ }
+	c.after(7, c.shown[1])
+	if shows > 0 {
+		t.Error("the same is shown again")
+	}
+}
+
+func TestAListWhoseStepsAreGoneKeepsThem(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, tool("b", "completed", "Run", "x"))
+	c.after(3, "Run x")
+	c.tell("1", c3types.WorkRunning)
+	c.after(7, "Run x")
+	c.tell("1", c3types.WorkDone)
+	c.after(8, "[Worked for 8 seconds, 1 step] / Run x")
+}
+
+// The host tells the end and the next turn in one go.
+func TestAnEndIsKnownThoughTheNextTurnBegan(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	c.after(3, "Run x …")
+	c.tell("1", c3types.WorkFailed, tool("b", "failed", "Run", "x"))
+	c.tell("2", c3types.WorkRunning, tool("c", "running", "Run", "y"))
+	c.after(4, "[Failed after 4 seconds, 1 step] / Run x ❌")
+}

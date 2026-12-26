@@ -31,6 +31,8 @@ type Bot struct {
 	file    string // what the last file sent holds
 	menu    []any  // the commands
 	typed   map[int64]int
+	lists   map[int64][]string // of what the agent does, by message: each text that it had
+	listed  map[int64][]int64  // the numbers of these messages, by topic
 }
 
 // Start serves on loopback until ctx ends, and writes every call down in a file.
@@ -43,7 +45,7 @@ func Start(ctx context.Context, logPath string, chat, owner int64) (*Bot, error)
 	if err != nil {
 		return nil, err
 	}
-	b := &Bot{chat: chat, owner: owner, Address: "http://" + listener.Addr().String(), log: json.NewEncoder(log), sent: map[int64][]map[string]string{}, typed: map[int64]int{}}
+	b := &Bot{chat: chat, owner: owner, Address: "http://" + listener.Addr().String(), log: json.NewEncoder(log), sent: map[int64][]map[string]string{}, typed: map[int64]int{}, lists: map[int64][]string{}, listed: map[int64][]int64{}}
 	server := &http.Server{Handler: b}
 	context.AfterFunc(ctx, func() { _ = server.Close(); _ = log.Close() })
 	go func() { _ = server.Serve(listener) }()
@@ -71,7 +73,7 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	var rich struct{ Markdown string }
+	var rich struct{ Markdown, HTML string }
 	if json.Unmarshal([]byte(fields["rich_message"]), &rich) == nil { // like a list, it comes as text
 		fields["text"] = rich.Markdown
 	}
@@ -102,6 +104,16 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case method == "sendChatAction":
 		topic, _ := strconv.ParseInt(fields["message_thread_id"], 10, 64)
 		b.typed[topic]++
+	case fields["disable_notification"] == "true": // only lists are silent
+		id, _ := strconv.ParseInt(fields["message_id"], 10, 64)
+		topic, _ := strconv.ParseInt(fields["message_thread_id"], 10, 64)
+		if id == 0 {
+			b.last++
+			id = int64(b.last)
+			b.listed[topic] = append(b.listed[topic], id)
+		}
+		b.lists[id] = append(b.lists[id], rich.HTML)
+		result = b.message(topic, int(id))
 	case strings.HasPrefix(method, "send"):
 		b.last++
 		topic, _ := strconv.ParseInt(fields["message_thread_id"], 10, 64)
@@ -141,6 +153,16 @@ func (b *Bot) Texts(topic int64) []string {
 		}
 	}
 	return texts
+}
+
+// Lists are the messages about what the agent does in a topic, each with every text that it had.
+func (b *Bot) Lists(topic int64) (lists [][]string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, id := range b.listed[topic] {
+		lists = append(lists, slices.Clone(b.lists[id]))
+	}
+	return lists
 }
 
 // HasCommand says whether the bot's menu offers a command.

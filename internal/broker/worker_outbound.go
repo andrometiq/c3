@@ -33,6 +33,10 @@ func (w *RouteWorker) dispatchOutbound(_ context.Context, job *OutboundJob) {
 		job.ResultCh <- OutboundResult{Err: err}
 		return
 	}
+	if job.Tool == "send_typing" && w.broker.work.isShown(w.key) {
+		job.ResultCh <- OutboundResult{Result: mcpText("ok")}
+		return
+	}
 	if notForGuests, _ := job.Args["not_for_guests"].(bool); notForGuests && w.broker.isGuestChat(w.key) {
 		job.ResultCh <- OutboundResult{Err: errNotForGuests}
 		return
@@ -41,6 +45,9 @@ func (w *RouteWorker) dispatchOutbound(_ context.Context, job *OutboundJob) {
 	if isSent {
 		job.ResultCh <- OutboundResult{Result: mcpText("sent")}
 		return
+	}
+	if tool == "reply" { // a notice too; a question or an approval waits for nothing
+		w.broker.foldWork(key)
 	}
 	result, err := dispatchTool(ch, key, tool, args)
 	if err == nil && job.Tool == "stop_poll" && w.broker.canGuestsVote(w.key) {

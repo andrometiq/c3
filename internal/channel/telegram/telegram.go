@@ -147,6 +147,8 @@ type Channel struct {
 	// topics finds the topic of the message that a reaction is on.
 	topics messageTopics
 
+	hasNoMoving atomic.Bool // Telegram refused a list with movingSign
+
 	// endpoints is the ordered, deduped list of Bot-API base URLs the channel
 	// may use. It is always non-empty: with no config it is [""], where "" means
 	// gotgbot's DefaultAPIURL (api.telegram.org) — byte-for-byte today's default

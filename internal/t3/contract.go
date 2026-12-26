@@ -88,6 +88,9 @@ var records = map[string]struct {
 	"item/error":              {Notices, as[TurnItem], "id runId? status failure.class failure.message retry~.attempt"},
 }
 
+// unusedItems are turn items that are no steps of the agent's. One that isn't here or in records may be, also in a newer T3.
+var unusedItems = strings.Fields("checkpoint run_interrupt_request run_interrupt_result system_notice handoff fork thread_created link_request handoff_request feedback_request")
+
 func hasField(value any, path []string) bool {
 	if len(path) == 0 {
 		return true

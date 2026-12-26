@@ -328,6 +328,8 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.handleFetchQueue(conn, stub, raw)
 		case ipc.OpSessionIdle:
 			b.noteIdle(stub, raw)
+		case ipc.OpWorkUpdate:
+			b.takeWork(stub, raw)
 		case ipc.OpFetchTake:
 			b.handleFetchTake(stub, raw)
 		case ipc.OpObserve:

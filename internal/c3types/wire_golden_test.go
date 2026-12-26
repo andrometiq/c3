@@ -272,6 +272,18 @@ func wireGoldens() []wireGolden {
 			omitEmpty: nil,
 		},
 		{
+			name:      "Work",
+			value:     Work{Chat: "telegram/-1001/7", Turn: "t", State: WorkRunning, Began: time.Unix(1, 0).UTC(), Steps: []Step{{ID: "s"}}},
+			keys:      []string{"Chat", "Turn", "State", "Began", "Steps"},
+			omitEmpty: []string{"Steps"},
+		},
+		{
+			name:      "Step",
+			value:     Step{ID: "s", Kind: StepRead, Status: StepRunning, Words: "w", Object: "a.go", Began: time.Unix(1, 0).UTC()},
+			keys:      []string{"ID", "Kind", "Status", "Words", "Object", "Began"},
+			omitEmpty: []string{"Words", "Object", "Began"},
+		},
+		{
 			name:      "VoiceStatusArgs",
 			value:     VoiceStatusArgs{ChatID: -1001, TopicID: ptrInt64(7), MessageID: 42, Status: VoiceStatusFailed, Text: "notice"},
 			keys:      []string{"ChatID", "TopicID", "MessageID", "Status", "Text"},

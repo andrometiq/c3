@@ -63,6 +63,8 @@ type Broker struct {
 	// only: a restart drops them all.
 	auto autoRegistry
 
+	work workLists // what agents do now, for the chats that show it (live.go)
+
 	permFiles permFiles // of cards that aren't out yet (perm_input.go)
 
 	// Perms is the registry of in-flight permission relays (Claude Code tool-use
@@ -205,6 +207,7 @@ func New(mf *mappings.MappingsFile, options ...Option) *Broker {
 		uploadWake:          make(chan struct{}, 1),
 		uploadRetries:       map[string]uploadRetry{},
 		watches:             newWatches(),
+		work:                workLists{chats: map[RouteKey]*workList{}, since: time.Now()},
 		lastHealth:          map[string]c3types.HealthEvent{},
 		sessionPIDResolver:  proctree.CLISessionPID,
 	}
@@ -464,6 +467,7 @@ func (b *Broker) Shutdown() {
 // 2026-05-15 MAJOR #5 (daemon.md §1.3 drain order).
 func (b *Broker) ShutdownWithin(grace time.Duration) {
 	b.watches.endTasks()
+	b.stopWork()
 	b.Voice.StopWithin(grace)
 	if !b.Workers.StopWithin(grace) {
 		log.Printf("broker: worker pool did not drain within %s — proceeding with shutdown (leaked workers exit with the process; what is in the durable queue stays, and Telegram sends the rest of its messages again; %d of the web chat and boards not stored yet)", grace, b.Workers.unstored())

@@ -153,6 +153,7 @@ func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
 
 func (s served) Replying(route string) func() error {
 	s.m.hasTools.Store(true)
+	s.m.tellWork()
 	answered := map[*chatState]string{} // by a reply that goes there, also for another chat; the last message of each
 	var run string
 	var last int64

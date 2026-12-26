@@ -281,6 +281,15 @@ type SessionIdleMsg struct {
 	Since time.Time `json:"since,omitzero"`
 }
 
+// WorkUpdateMsg is what the turn at work, or the last one, looks like for one of
+// the connection's chats. Send it when that changes, at most once a second, and
+// every 30 seconds while something runs: a broker that hears nothing for two
+// minutes ends the list.
+type WorkUpdateMsg struct {
+	Op   Op           `json:"op"` // = OpWorkUpdate
+	Work c3types.Work `json:"work"`
+}
+
 // SessionAwakeMsg is the broker's word that the operator woke a thread. Look at
 // the queue before you hand over any push that comes after it.
 type SessionAwakeMsg struct {
@@ -449,6 +458,9 @@ const CapabilityThreads = "threads:1"
 // whole set of routes it holds: every answer to recover_session names it, and a
 // system event says when any of them is lost.
 const CapabilityRoutes = "routes:1"
+
+// CapabilityWork is the hello capability of a broker that takes OpWorkUpdate.
+const CapabilityWork = "work:1"
 
 // CapabilityTurns is the hello capability of an adapter that says when its
 // session is in a turn, and of a broker that then keeps taps back.

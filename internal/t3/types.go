@@ -4,6 +4,7 @@ package t3
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -42,7 +43,7 @@ type (
 		ID, Status, UserMessageID, ProviderThreadID               string
 		Ordinal                                                   int64
 		RestartContinuationOfRunID, UsageLimitContinuationOfRunID string
-		CompletedAt                                               string // however it ended
+		StartedAt, CompletedAt                                    string // however it ended
 
 		QueueHeld           bool   // queued, and T3 starts it only when somebody says so
 		SteerWhenReadyRunID string // queued, but only until it can go into this run
@@ -89,15 +90,17 @@ type (
 
 		FileName, Operation     string // of a change; with several files only Changes has them all
 		Changes                 []Change
-		DiffStr, OldStr, NewStr string   // a thread's stream never has them, orchestration.getTurnItem does
-		Patterns                []string // what is looked for on the web, or an address
+		DiffStr, OldStr, NewStr string          // a thread's stream never has them, orchestration.getTurnItem does
+		Patterns                []string        // what is looked for on the web, or an address
+		Pattern                 string          // and in files
+		Steps                   json.RawMessage // of a to-do list
 
-		UpdatedAt, CompletedAt         string
-		RequestID, RequestKind, Prompt string
-		Options                        []struct{ Decision, Warning string } // the answers to an approval, if T3 names them
-		Fields                         map[string]json.RawMessage           `json:"-"` // of an approval: all of them, by T3's names
-		SecretStatus                   string
-		Questions                      []Question
+		StartedAt, UpdatedAt, CompletedAt string
+		RequestID, RequestKind, Prompt    string
+		Options                           []struct{ Decision, Warning string } // the answers to an approval, if T3 names them
+		Fields                            map[string]json.RawMessage           `json:"-"` // of an approval: all of them, by T3's names
+		SecretStatus                      string
+		Questions                         []Question
 
 		Notification
 		Failure struct{ Class, Message, ResetAt string } // ResetAt: when a usage limit ends, if that is known
@@ -189,6 +192,11 @@ func (c *Contract) decodeEvent(kind string, payload json.RawMessage) (event Even
 		name = "item/" + item.Type
 	}
 	expected, used := records[name]
+	if itemType, isItem := strings.CutPrefix(name, "item/"); isItem && !used && !slices.Contains(unusedItems, itemType) {
+		item := new(TurnItem) // only for the list of steps, so what is missing turns nothing off
+		err := json.Unmarshal(payload, item)
+		return Event{Type: kind, Record: item}, err == nil && item.ID != ""
+	}
 	if !used {
 		return Event{}, false
 	}
