@@ -451,7 +451,8 @@ func (s *VoiceScheduler) RecoverPending() {
 	recovered := 0
 	for qrk, rows := range rowsByRoute {
 		route := MakeRouteKey(qrk.Channel, qrk.ChatID, qrk.TopicID)
-		for _, row := range rows {
+		// The channels run already, and what a worker is collecting it hands over itself.
+		for _, row := range s.broker.collecting.arrived(route, rows) {
 			pending := make(map[string]bool, len(row.VoicePending))
 			for _, fileID := range row.VoicePending {
 				pending[fileID] = true

@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net"
 	"os"
@@ -257,15 +258,20 @@ func TestMessageDuringADrainIsDeliveredAfterIt(t *testing.T) {
 	}
 	send(1)
 	first := nextDeliver(t, frames)
-	send(2)
-	if n := pendingWithin(t, b, key, 2); n != 2 {
-		t.Fatalf("queued: %d, want 2", n)
+	waits := func(want int) { // past their window, and not on their way
+		waitForVoiceCondition(t, fmt.Sprintf("%d waiting messages", want), func() bool {
+			seen := make(chan BacklogResult, 1)
+			b.Workers.Submit(key, Job{Kind: JobBacklog, Backlog: &BacklogJob{ResultCh: seen}})
+			return (<-seen).Total == want
+		})
 	}
+	send(2)
+	waits(1)
 	drainTestHookAfterCopy = func() { // 2 is copied; 1 is confirmed and 3 arrives
 		b.Workers.Submit(key, Job{Kind: JobAttemptResult, AttemptResult: resultFor(s, first, "confirmed")})
 		pendingWithin(t, b, key, 1)
 		send(3)
-		pendingWithin(t, b, key, 2)
+		waits(2)
 	}
 	defer func() { drainTestHookAfterCopy = nil }()
 	if res, err := b.Drain(DrainSpec{Source: key, Target: MakeRouteKey("telegram", -200, nil)}); err != nil || res.RemovedFromSource != 1 {

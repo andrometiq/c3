@@ -2,12 +2,15 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
-	"github.com/Andrometiq/c3/internal/intake"
 	"github.com/Andrometiq/c3/internal/queue"
 )
 
@@ -31,11 +34,11 @@ func (w *RouteWorker) observeTelegramOrder(in *c3types.Inbound) (after int64, la
 	return after, !in.Edited && in.MessageID < after
 }
 
-// flushInbounds runs the plugin pipeline + forwards a debounce-collapsed
-// batch as a single ipc.OpInbound.
+// release ends the window: the batch goes through the plugin pipeline and to the
+// session as a single ipc.OpInbound.
 //
 // Merge rules (spec §7.3):
-//   - A guest's message is never merged (flushOccurrences).
+//   - A guest's message is never merged.
 //   - Text: each final, non-voice inbound's text joined with "\n", in arrival
 //     order. Pending voice rows are excluded and pushed by their own resolve.
 //   - MessageID: latest in the batch (canonical id for the merged block).
@@ -50,272 +53,230 @@ func (w *RouteWorker) observeTelegramOrder(in *c3types.Inbound) (after int64, la
 //   - ForwardOrigin: retained at top level only when every source shares it;
 //     per-source origins remain available in Merged either way.
 //   - OnInbound chain runs ONCE on the merged Inbound, not per-message.
-func (w *RouteWorker) flushOccurrences(ctx context.Context, occurrences []inboundOccurrence) {
-	// A guest's message always travels alone: merged, their words would arrive
-	// under the name of whoever wrote last.
-	for len(occurrences) > 0 {
+func (w *RouteWorker) release(ctx context.Context) {
+	if w.broker == nil {
+		return
+	}
+	for len(w.batch) > 0 {
+		// A guest's message always travels alone: merged, their words would arrive
+		// under the name of whoever wrote last.
+		// So does each message where there is no window, as on a board.
 		n := 1
-		if w.broker != nil && !w.broker.isFromGuest(occurrences[0].Inbound) {
-			for n < len(occurrences) && !w.broker.isFromGuest(occurrences[n].Inbound) {
+		if w.debounceWindow() > 0 && !w.broker.isFromGuest(w.batch[0].Inbound) {
+			for n < len(w.batch) && !w.broker.isFromGuest(w.batch[n].Inbound) {
 				n++
 			}
 		}
-		w.flushMessageOccurrences(ctx, occurrences[:n], false, w.resender())
-		occurrences = occurrences[n:]
+		part := w.batch[:n]
+		w.batch = w.batch[n:] // before the delivery: whatever goes wrong there, it is not tried twice
+		w.markCollecting()
+		w.deliver(ctx, part)
 	}
 }
 
-// Converted events already passed plugins and must not consume a legacy probe.
-// resender names who sends a message again that could not be stored, so that it
-// must not go to the session before that; "" when nobody does.
-func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences []inboundOccurrence, convertedEvent bool, resender string) {
-	batch := make([]*c3types.Inbound, len(occurrences))
-	sources := make(map[*c3types.Inbound]*intake.Source, len(occurrences))
-	states := make(map[*c3types.Inbound]intake.AttachmentsState, len(occurrences))
-	for i, item := range occurrences {
-		batch[i] = item.Inbound
-		sources[item.Inbound] = item.source.Clone()
-		states[item.Inbound] = item.attachmentsState.Clone()
-	}
-	defer func() {
-		if w.broker != nil {
-			s, _ := w.broker.Routes.Holder(w.key)
-			if s.negotiated() {
-				w.scheduleAttempt(ctx, true)
-			} else {
-				w.broker.evaluateNotices(w.key, true)
-			}
-		}
-	}()
+// markCollecting is the only place that says which rows are collecting: always
+// those of the batch.
+func (w *RouteWorker) markCollecting() {
+	w.broker.collecting.set(w.key, w.batch, w.windowEnds.Add(collectingGrace))
+}
 
-	defer recoverGoroutine(fmt.Sprintf("worker.flushInbounds chan=%s chat=%d", w.key.Channel, w.key.ChatID))
-	if w.broker == nil || len(batch) == 0 {
+func batchIDs(batch []batched) []string {
+	var ids []string
+	for _, m := range batch {
+		if m.recordID != "" {
+			ids = append(ids, m.recordID)
+		}
+	}
+	return ids
+}
+
+// forgetVoice is for words that come before the window ends: the session can ask
+// for them, and the recovery at the start can see a new voice note before it is
+// marked, and schedule it too.
+// Scheduled again at the end of the window, they would come twice. A note whose
+// words are all there gets its own push, and leaves the batch.
+func (w *RouteWorker) forgetVoice(recordID, fileID string) {
+	i := slices.IndexFunc(w.batch, func(m batched) bool { return m.recordID == recordID && len(m.voices) > 0 })
+	if i < 0 {
 		return
 	}
-
-	type voicePlan struct {
-		voices        []c3types.Attachment
-		pending       []string
-		initialNotice string
+	m := &w.batch[i]
+	m.voices = slices.DeleteFunc(m.voices, func(a c3types.Attachment) bool { return a.FileID == fileID })
+	if len(m.voices) == 0 {
+		w.batch = slices.Delete(w.batch, i, i+1)
 	}
-	voicePlans := make(map[*c3types.Inbound]voicePlan)
-	deliveryBatch := make([]*c3types.Inbound, 0, len(batch))
-	for _, in := range batch {
-		// Observe every ordinary message at flush time, before voice work can
-		// complete out of order. The existing watermark is only a presentation
-		// label; it never suppresses recoverable late content.
-		w.observeTelegramOrder(in)
-		voices := voiceAttachments(in)
-		if in.IsEvent() || len(voices) == 0 {
-			deliveryBatch = append(deliveryBatch, in)
-			continue
-		}
-		var notices []string
-		plan := voicePlan{}
-		for _, att := range voices {
-			if att.FileID == "" {
-				// A scheduler lease cannot be keyed without a file ID. Fail visibly
-				// at this trust boundary instead of creating a row that can never
-				// leave VoicePending.
-				in.Text = appendVoiceMarker(in.Text, sttFailureText(att, "missing_file_id", ""))
-				if !containsString(notices, sttFailureNotice) {
-					notices = append(notices, sttFailureNotice)
-				}
-				continue
-			}
-			in.Text = appendVoiceMarker(in.Text, voicePendingText(att.FileID))
-			plan.voices = append(plan.voices, att)
-			plan.pending = append(plan.pending, att.FileID)
-		}
-		plan.initialNotice = strings.Join(notices, "\n")
-		voicePlans[in] = plan
-		if len(plan.pending) == 0 {
-			// Only malformed voice attachments: their terminal failure text is
-			// already complete, so they follow ordinary delivery immediately.
-			deliveryBatch = append(deliveryBatch, in)
-			continue
-		}
-	}
+	w.markCollecting()
+}
 
-	// Durable storage: persist EACH message immediately. Voice rows carry honest
-	// placeholders plus private per-file pending state; no network operation has
-	// run yet. Storage is
-	// per-message; the merge below is a delivery-presentation concern only and
-	// does not merge stored lines. Append failure = persist failure: do NOT mark
-	// the update_id done (markPersisted is only called on success), so the
-	// Telegram offset can't pass it and the message is redelivered (loss-free).
-	// appended counts the lines this batch ACTUALLY persisted (a successful
-	// Append). It is NOT len(batch): dedup-suppressed messages are skipped, and an
-	// Append failure does not count. The live push's Covered must equal this count
-	// so the Claude delivered-ack Consumes exactly the lines this push added — not
-	// len(batch), which would over-consume and eat later backlog (I5).
-	deliveryAppended := 0
-	// deliveryIDs are the queue-private durable identities of the non-voice lines this
-	// batch actually persisted, in append order — the exact set the live push
-	// below covers. Channel MessageIDs are not sufficient because an edit reuses
-	// one while creating a distinct durable line.
-	var deliveryIDs []string
-	var deliverySources, unstored []inboundOccurrence
-	if w.broker != nil && w.broker.Queue != nil {
-		// Rebuild deliveryBatch from messages actually persisted, so that deduped
-		// replays are never live-pushed, nor failed appends that come again.
-		persistedBatch := make([]*c3types.Inbound, 0, len(deliveryBatch))
-		qrk := queueRouteKey(w.key)
-		for i, in := range batch {
-			// Dedup the at-least-once REPLAY a crash-mid-consume can produce
-			// (spec: "dedupe by message_id"). alreadySeen is PURE (it does not
-			// record), so a failed Append below never poisons the dedup set (C2).
-			//
-			// An EDIT is exempt. This dedup is keyed on MessageID alone and exists
-			// to suppress a crash-replay of the SAME content; an edited_message
-			// reuses the id with DIFFERENT content, so suppressing it skips the
-			// Append AND calls markPersisted — acking the update to Telegram, which
-			// never redelivers an acked update. That destroyed the user's correction
-			// outright. The queue is already built for the resulting state: two
-			// pending lines may share one MessageID (internal/queue/store.go
-			// RemoveIDs, occurrence-ordinal selection), and the push-coverage map
-			// keys a FIFO per id (coveredByPush). Cost of the exemption: a crash
-			// between a successful Append and the offset commit re-appends that edit
-			// once. A recoverable duplicate, which is the trade this project takes
-			// over a destroyed message.
-			if w.dedup != nil && !in.Edited && w.dedup.alreadySeen(in.MessageID) {
-				log.Printf("dedup chan=%s chat=%d topic=%s msg=%d: already delivered, suppressing replay",
-					w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID)
-				// C3: the FIRST delivery of this message_id already persisted it and
-				// recorded its update_id; this redelivery is a no-op for storage but
-				// its source update_id is still in-flight in the tracker (dispatchMessage
-				// recorded msgToUpdate before Emit). markPersisted resolves that
-				// update_id → MarkDone so the contiguous-prefix offset advances over
-				// the redelivery instead of wedging ALL inbound permanently.
-				w.noteStored(occurrences[i])
-				w.markPersisted(in)
-				continue
-			}
-			plan, hasVoicePlan := voicePlans[in]
-			isPendingVoice := hasVoicePlan && len(plan.pending) > 0
-			recordID, err := w.broker.Queue.AppendTrackedIntake(qrk, in, sources[in], states[in], plan.pending...)
-			w.noteStored(occurrences[i]) // or it failed, which has its own log line
-			if err != nil {
-				if convertedEvent {
-					w.noteEventStorageFailure(err)
-					continue
-				}
-				log.Printf("queue append FAIL chan=%s chat=%d topic=%s msg=%d: %v — resender=%q — kind=%s len=%d",
-					w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, err, resender, messageKind(in), len(in.Text))
-				// C2: do NOT record the id as seen — the Append failed, so a later
-				// Telegram redelivery of this same message_id must be allowed to
-				// persist (not dedup-suppressed and lost). markPersisted is
-				// deliberately NOT called either, so the offset holds and Telegram
-				// retains/redelivers (loss-free).
-				// Item 1: evict the poll-side dedup entry for this update so the
-				// held-offset redelivery genuinely RE-DISPATCHES + retries the
-				// Append, instead of spinning as a dedup-skip until the 5-min TTL
-				// lapses (or forever, on a permanent failure). markPersistFailed is
-				// symmetric with markPersisted: the channel resolves the update_id
-				// via its msgToUpdate seam and forgets that update's dedup entry.
-				// The offset still holds (markPersisted NOT called) — loss-free.
-				w.markPersistFailed(in)
-				// Best-effort Telegram notice (spec Error-handling: disk-full =
-				// persist failure → log + best-effort Telegram notice). Cooldown'd
-				// via the existing fallback tracker so a stuck disk doesn't spam.
-				w.notePersistFailure(resender)
-				if resender == "" && !isPendingVoice {
-					// The live session is this message's only chance.
-					persistedBatch = append(persistedBatch, in)
-					unstored = append(unstored, occurrence(in, sources[in], states[in]))
-				}
-				continue
-			}
-			if persisted, ok := w.queuedRecord(qrk, recordID); ok {
-				sources[in] = persisted.Source.Clone()
-				states[in] = persisted.AttachmentsState.Clone()
-			}
-			// The source offset becomes eligible immediately after the durable
-			// append, before any scheduler admission or network work.
-			w.markPersisted(in)
-			// Record as seen ONLY after a successful Append (C2): this is the point
-			// at which a future redelivery is a true duplicate worth suppressing.
-			if w.dedup != nil {
-				w.dedup.record(in.MessageID)
-			}
-			w.evictIfOverCap(qrk)
-			if isPendingVoice {
-				echo := w.reserveVoiceReadback()
-				if !w.broker.Voice.scheduleAutoIntake(w.key, recordID, *in, plan.voices, plan.initialNotice, echo, sources[in], states[in]) {
-					close(echo.mine)
-					log.Printf("voice scheduler: admission stopped chan=%s chat=%d topic=%s msg=%d record=%s — durable pending row will recover on restart",
-						w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, recordID)
-				}
-				continue
-			}
-			if hasVoicePlan && plan.initialNotice != "" {
-				echo := w.reserveVoiceReadback()
-				w.enqueueVoiceReadback(ctx, in, "", plan.initialNotice, echo)
-			}
-			persistedBatch = append(persistedBatch, in)
-			deliveryAppended++
-			deliveryIDs = append(deliveryIDs, recordID)
-			deliverySources = append(deliverySources, occurrence(in, sources[in], states[in]))
-		}
-		deliveryBatch = persistedBatch
-		deliverySources = append(deliverySources, unstored...) // last: deliveryIDs names only the stored ones
-	} else if w.broker != nil {
-		if convertedEvent {
-			w.noteEventStorageFailure(fmt.Errorf("durable queue unavailable"))
+// offer tells the route's holder, or the topic, what waits in the queue now.
+func (w *RouteWorker) offer(ctx context.Context) {
+	if s, _ := w.broker.Routes.Holder(w.key); s.negotiated() {
+		w.scheduleAttempt(ctx, true)
+	} else {
+		w.broker.evaluateNotices(w.key, true)
+	}
+}
+
+// batched is a message between its store and its delivery.
+type batched struct {
+	inboundOccurrence                      // source and states are those of the stored row
+	recordID          string               // "" when it isn't in the queue file
+	voices            []c3types.Attachment // their words come later, in a push of their own
+	voiceNotice       string               // for the sender: a voice note that has no file
+}
+
+// accept stores a message and adds it to the batch. resender names who sends a
+// message again that could not be stored, so that it must not go to the session
+// before that; "" when nobody does.
+func (w *RouteWorker) accept(item inboundOccurrence, resender string) {
+	if w.broker == nil {
+		return
+	}
+	defer recoverGoroutine("worker.accept")
+	started := time.Now() // the store is part of the window
+	m, err := w.store(item)
+	if err != nil {
+		w.noteUnstored(item.Inbound, err, resender)
+		if resender != "" || len(m.voices) > 0 {
 			return
 		}
-		// No durable copy exists: hold the Telegram frontier for replay after
-		// restart with a working queue. Clear the staged association but retain
-		// poll dedup, so redeliveries stay paced. Live delivery remains best-effort.
-		for _, in := range batch {
-			w.broker.notifyPersistFrozen(in)
-			if plan, ok := voicePlans[in]; ok {
-				if len(plan.pending) > 0 {
-					echo := w.reserveVoiceReadback()
-					if !w.broker.Voice.scheduleAutoIntake(w.key, "", *in, plan.voices, plan.initialNotice, echo, sources[in], states[in]) {
-						close(echo.mine)
-						log.Printf("voice scheduler: degraded admission stopped chan=%s chat=%d topic=%s msg=%d — no durable row exists",
-							w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID)
-					}
-				} else if plan.initialNotice != "" {
-					echo := w.reserveVoiceReadback()
-					w.enqueueVoiceReadback(ctx, in, "", plan.initialNotice, echo)
-				}
+		m = &batched{inboundOccurrence: item} // the live session is this message's only chance
+	}
+	if m == nil {
+		return // stored before
+	}
+	if len(w.batch) == 0 {
+		w.windowEnds = started.Add(w.debounceWindow())
+	}
+	w.batch = append(w.batch, *m)
+	w.markCollecting()
+}
+
+func (w *RouteWorker) noteUnstored(in *c3types.Inbound, err error, resender string) {
+	log.Printf("queue append FAIL chan=%s chat=%d topic=%s msg=%d: %v — resender=%q — kind=%s len=%d",
+		w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, err, resender, messageKind(in), len(in.Text))
+	// The offset holds, so Telegram sends the update again. Forget it in the poll
+	// loop's dedup too, or it is skipped there until its entry runs out.
+	w.markPersistFailed(in)
+	// Cooldown'd, so a stuck disk doesn't spam.
+	w.notePersistFailure(resender)
+}
+
+// store writes a message into the route's queue file. From then on it is safe,
+// and Telegram's offset may pass it; an error means that it may not. Voice notes
+// are stored with placeholders and what is still pending: nothing here waits for
+// speech to text. The row is nil, without an error, for a message that was
+// stored before.
+func (w *RouteWorker) store(item inboundOccurrence) (m *batched, err error) {
+	in := item.Inbound
+	m = &batched{inboundOccurrence: item}
+	noteStored := sync.OnceFunc(func() { w.noteStored(item) })
+	defer noteStored() // on every way out
+	defer recoverGoroutineThen("worker.store", func() {
+		if m.recordID == "" { // with a row it is stored, whatever failed after that
+			err = errors.New("internal panic")
+		}
+	})
+	var pending []string
+	for _, att := range voiceAttachments(in) {
+		if att.FileID == "" {
+			// Without a file ID there is nothing to schedule by. Fail visibly here
+			// instead of creating a row that stays pending for ever.
+			in.Text = appendVoiceMarker(in.Text, sttFailureText(att, "missing_file_id", ""))
+			m.voiceNotice = sttFailureNotice
+			continue
+		}
+		in.Text = appendVoiceMarker(in.Text, voicePendingText(att.FileID))
+		m.voices = append(m.voices, att)
+		pending = append(pending, att.FileID)
+	}
+	if w.broker.Queue == nil {
+		// No durable copy: hold the Telegram frontier for a replay after a restart
+		// with a working queue. The poll loop's dedup stays, so redeliveries stay
+		// paced. Live delivery is best effort.
+		w.broker.notifyPersistFrozen(in)
+		return m, nil
+	}
+	// A crash between two steps can bring a message again. An EDIT is exempt: it
+	// reuses the id with other content, and suppressing it would acknowledge the
+	// correction to Telegram without keeping it. Two rows may share an id. The
+	// price is that a crash between the append and the offset stores an edit twice.
+	if w.dedup != nil && !in.Edited && w.dedup.alreadySeen(in.MessageID) {
+		log.Printf("dedup chan=%s chat=%d topic=%s msg=%d: already delivered, suppressing replay",
+			w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID)
+		noteStored()
+		// The first copy is on disk, but this one's update is still in flight: without
+		// this the offset would stand before it for ever.
+		w.markPersisted(in)
+		return nil, nil
+	}
+	qrk := queueRouteKey(w.key)
+	row, err := w.broker.Queue.AppendArrived(qrk, in, item.source, item.attachmentsState, pending...)
+	noteStored() // or it failed, which has its own log line
+	if err != nil {
+		return m, err // not recorded as seen: it must be stored when it comes again
+	}
+	m.recordID, m.source, m.attachmentsState = row.RecordID, row.Source, row.AttachmentsState
+	w.markPersisted(in)
+	if w.dedup != nil {
+		w.dedup.record(in.MessageID)
+	}
+	w.evictIfOverCap(qrk)
+	return m, nil
+}
+
+// deliver starts speech to text for the voice notes of batch, and sends the rest
+// to the session as one push that names exactly the rows it covers. A row whose
+// voice notes are pending waits in the queue for its own push.
+func (w *RouteWorker) deliver(ctx context.Context, batch []batched) {
+	defer recoverGoroutine(fmt.Sprintf("worker.deliver chan=%s chat=%d", w.key.Channel, w.key.ChatID))
+	isDropped := false
+	defer func() {
+		if !isDropped { // but after a panic
+			w.offer(ctx)
+		}
+	}()
+	var ready []*c3types.Inbound
+	var ids []string
+	var sources, unstored []inboundOccurrence
+	for i := range batch {
+		m := &batch[i]
+		in := m.Inbound
+		// Before any voice work can end out of order. It only labels a late note,
+		// and never holds anything back.
+		w.observeTelegramOrder(in)
+		if len(m.voices) > 0 {
+			echo := w.reserveVoiceReadback()
+			if !w.broker.Voice.scheduleAutoIntake(w.key, m.recordID, *in, m.voices, m.voiceNotice, echo, m.source, m.attachmentsState) {
+				close(echo.mine)
+				log.Printf("voice scheduler: admission stopped chan=%s chat=%d topic=%s msg=%d record=%q — a stored row will recover on restart",
+					w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, m.recordID)
 			}
+			continue
+		}
+		if m.voiceNotice != "" {
+			w.enqueueVoiceReadback(ctx, in, "", m.voiceNotice, w.reserveVoiceReadback())
+		}
+		ready = append(ready, in)
+		if item := occurrence(in, m.source, m.attachmentsState); m.recordID != "" {
+			sources, ids = append(sources, item), append(ids, m.recordID)
+		} else {
+			unstored = append(unstored, item)
 		}
 	}
-
-	if convertedEvent {
-		return // The deferred scheduler or held notice owns delivery.
-	}
-
-	// Pending voice rows are deliberate backlog until their own resolve job. A
-	// mixed batch still pushes its non-voice rows immediately, with coverage that
-	// names only those rows.
-	if len(deliveryBatch) == 0 {
+	if len(ready) == 0 {
 		return
 	}
-	merged := mergeBatch(deliveryBatch)
-
-	// OnInbound chain on the merged inbound.
+	merged := mergeBatch(ready)
 	if w.broker.Plugins != nil {
-		next := w.broker.Plugins.FireOnInbound(ctx, merged)
-		if next == nil {
-			return // dropped
-		}
-		merged = next
-	}
-
-	// Covered = lines ACTUALLY appended by this push (I5), not len(batch). When no
-	// queue is wired (unit tests) deliveryAppended stays 0 and covEffective
-	// normalizes to 1. deliveryIDs names those same lines so the ack removes them
-	// by identity; pending voice rows are excluded from both.
-	if w.broker.Queue == nil {
-		for _, in := range deliveryBatch {
-			deliverySources = append(deliverySources, occurrence(in, sources[in], states[in]))
+		if merged = w.broker.Plugins.FireOnInbound(ctx, merged); merged == nil {
+			isDropped = true
+			return
 		}
 	}
-	w.forwardOccurrences(ctx, merged, deliverySources, deliveryAppended, deliveryIDs, true)
+	// The unstored ones go last, since ids names the others by position. A push
+	// covers what was stored: with more, its receipt would remove older rows.
+	w.forwardOccurrences(ctx, merged, append(sources, unstored...), len(ids), ids, true)
 }
 
 // flushEvent forwards a single synthesized channel EVENT (poll_result /
@@ -323,8 +284,8 @@ func (w *RouteWorker) flushMessageOccurrences(ctx context.Context, occurrences [
 // durable text description instead of a direct push. CB-1: events are NEVER
 // debounce-merged with text and NEVER run through the voice/STT substitution —
 // they are delivered intact and on their own. The OnInbound plugin chain still
-// runs (so a plugin can observe/drop an event), but the per-inbound STT loop in
-// flushInbounds is skipped entirely. An event whose chain returns nil is
+// runs (so a plugin can observe/drop an event), but the voice step in
+// store is skipped entirely. An event whose chain returns nil is
 // dropped, matching the message path.
 func (w *RouteWorker) flushEvent(ctx context.Context, ev *c3types.Inbound) {
 	defer recoverGoroutine(fmt.Sprintf("worker.flushEvent chan=%s chat=%d", w.key.Channel, w.key.ChatID))
@@ -394,7 +355,7 @@ func (w *RouteWorker) flushEvent(ctx context.Context, ev *c3types.Inbound) {
 	w.forwardOrFallback(ctx, ev, 0)
 }
 
-// mergeBatch collapses a batch of inbounds into one. See flushInbounds for
+// mergeBatch collapses a batch of inbounds into one. See release for
 // the merge rules. Single-element batches return the element unchanged.
 //
 // CB-1 invariant: this is only ever called with ORDINARY message inbounds. The
@@ -494,8 +455,7 @@ func (w *RouteWorker) notePersistFailure(resender string) {
 	w.noteStorageFailure("⚠️ Could not persist a received message (storage error) — it was NOT lost; " + resender + " will redeliver it. Check the broker host's disk.")
 }
 
-// resender names who sends the route's ordinary messages again; see
-// flushMessageOccurrences.
+// resender names who sends the route's ordinary messages again; see accept.
 func (w *RouteWorker) resender() string {
 	if w.key.Channel == "telegram" {
 		return "Telegram"
@@ -516,6 +476,9 @@ func (w *RouteWorker) noteStorageFailure(text string) {
 // evictIfOverCap enforces the per-route cap. On a drop it logs + sends ONE
 // Telegram notice (never silent). Errors are logged, not fatal.
 func (w *RouteWorker) evictIfOverCap(qrk queue.RouteKey) {
+	if w.broker.Queue.IsUnderCap(qrk) {
+		return // the usual case, and it reads nothing
+	}
 	shadowBefore := w.shadowRows()
 	aged, overCount, err := w.broker.Queue.EvictOverCap(qrk)
 	dropped := aged + overCount

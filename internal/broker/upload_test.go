@@ -583,6 +583,27 @@ func TestUploadUnfetchedFileOfABoardIsToldWhereItWasSent(t *testing.T) {
 	}
 }
 
+// The row is written, but the store reports an error: the upload is done, so the session must hear of it.
+func TestUploadWhoseStoreFailsAfterTheRowIsDelivered(t *testing.T) {
+	isolateUploadState(t)
+	b, _ := uploadBroker(t, "")
+	defer b.Shutdown()
+	_, frames := negotiatedHolder(t, b, uploadTopic, 1)
+	b.Queue.SyncDirTestHook = func() error {
+		b.Queue.SyncDirTestHook = nil
+		return os.ErrPermission
+	}
+	answer := make(chan error, 1)
+	inbound := uploadInbound(newFakeUploads(uploadTopicRoute()).delivery)
+	b.Workers.Submit(uploadTopic, Job{Kind: JobUpload, Upload: &UploadJob{Inbound: inbound, ResultCh: answer}})
+	if err := <-answer; err != nil {
+		t.Fatal(err)
+	}
+	if f := nextDeliver(t, frames); f.Inbound.Text != inbound.Text {
+		t.Fatalf("delivered %q", f.Inbound.Text)
+	}
+}
+
 func TestUploadStoppedWorkerAnswers(t *testing.T) {
 	b, _ := uploadBroker(t, "")
 	defer b.Shutdown()

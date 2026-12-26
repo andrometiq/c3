@@ -105,7 +105,7 @@ func (s *Store) AppendVoiceOutcome(rk RouteKey, originalID, fileID string, origi
 		}
 		return id, final, nil
 	}
-	id, err = s.appendTrackedPrepared(rk, revision, "", nil, source, states, func(rec *storedInbound) error {
+	_, err = s.appendTrackedPrepared(rk, revision, "", nil, source, states, func(rec *storedInbound) error {
 		rec.RecordID = id
 		var err error
 		final, err = completeVoiceRecord(rec, fileID, rec.Text, oversizeText, outcome)

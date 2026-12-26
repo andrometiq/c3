@@ -429,7 +429,10 @@ func TestVoiceWorkerEditWhilePendingResolvesBothRows(t *testing.T) {
 		t.Fatal("edit submit rejected")
 	}
 	waitForVoiceCondition(t, "both edit rows to join the pending lease", func() bool {
-		return len(b.Queue.PendingVoiceRows(queueRouteKey(route))) == 2
+		b.Voice.mu.Lock()
+		defer b.Voice.mu.Unlock()
+		entry := b.Voice.entries[voiceScheduleKey{route: route, messageID: 8701, fileID: "voice-edit"}]
+		return entry != nil && len(entry.targets) == 2
 	})
 	close(release)
 	waitForVoiceCondition(t, "both edit rows to resolve", func() bool {

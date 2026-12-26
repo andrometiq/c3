@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -82,14 +83,25 @@ func eventActor(actor c3types.Sender) string {
 	return "unknown actor"
 }
 
-func (w *RouteWorker) convertEvent(ctx context.Context, ev *c3types.Inbound) bool {
+// convertEvent stores an event as a message, which passed the plugins as an event
+// and goes to the session as any stored row does.
+func (w *RouteWorker) convertEvent(ctx context.Context, ev *c3types.Inbound) (isConverted bool) {
 	converted := eventMessage(ev)
 	if converted == nil {
 		return false
 	}
+	isConverted = true
 	log.Printf("event converted chan=%s topic=%s kind=%s reason=direct_push_unavailable", w.key.Channel, TopicKeyStr(w.key), ev.Kind)
-	w.flushMessageOccurrences(ctx, unsourcedInbounds([]*c3types.Inbound{converted}), true, "")
-	return true
+	defer w.offer(ctx)
+	defer recoverGoroutine("worker.convertEvent")
+	err := errors.New("durable queue unavailable")
+	if w.broker.Queue != nil {
+		_, err = w.store(inboundOccurrence{Inbound: converted})
+	}
+	if err != nil {
+		w.noteEventStorageFailure(err)
+	}
+	return isConverted
 }
 
 func (w *RouteWorker) noteEventStorageFailure(err error) {

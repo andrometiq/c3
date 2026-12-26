@@ -103,7 +103,7 @@ func (b *Broker) updateNoticeLocked(key RouteKey, held bool) bool {
 		n.routes[key] = r
 	}
 	if held && b.Queue != nil {
-		rows, err := b.queuedRows(key)
+		rows, arrived, err := b.queuedRowsOf(key)
 		if err == nil {
 			signature := noticeRowSignature(rows)
 			if signature != r.heldRows {
@@ -113,7 +113,7 @@ func (b *Broker) updateNoticeLocked(key RouteKey, held bool) bool {
 			}
 			// Open attempts are excluded from Held counts, but are not an empty
 			// backlog episode: they can still return to the queue.
-			if b.Queue.StatusFor(queueRouteKey(key)).Pending == 0 && b.HeldNotices != nil {
+			if arrived == 0 && b.HeldNotices != nil {
 				b.HeldNotices.clearEpisode(key)
 			}
 		}

@@ -164,8 +164,12 @@ func (b *Broker) queueIndex(scope cmdScope) []queueRow {
 		if !scope.dm && qrk.ChatID != scope.chatID {
 			continue // B2: group scope sees only its own chat's routes
 		}
+		key := MakeRouteKey(qrk.Channel, qrk.ChatID, qrk.TopicID)
+		if st.Pending = b.pendingArrived(key); st.Pending == 0 {
+			continue
+		}
 		rows = append(rows, queueRow{
-			key:    MakeRouteKey(qrk.Channel, qrk.ChatID, qrk.TopicID),
+			key:    key,
 			name:   b.topicDisplayName(qrk.Channel, qrk.ChatID, qrk.TopicID),
 			status: st,
 		})

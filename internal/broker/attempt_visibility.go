@@ -1,6 +1,8 @@
 package broker
 
 import (
+	"slices"
+
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/queue"
 )
@@ -13,9 +15,11 @@ func (w *RouteWorker) routeNegotiated() bool {
 // G1: "rows inside a negotiated live attempt are invisible to fetch."
 func (w *RouteWorker) visibleAttemptRows(n int) ([]queue.TrackedInbound, error) {
 	if !w.routeNegotiated() {
-		return w.broker.Queue.PeekTracked(queueRouteKey(w.key), n)
+		rows, err := w.broker.Queue.PeekTracked(queueRouteKey(w.key), n)
+		return rowsBefore(batchIDs(w.batch), rows), err
 	}
 	rows, err := w.broker.Queue.PeekTracked(queueRouteKey(w.key), -1)
+	rows = rowsBefore(batchIDs(w.batch), rows)
 	hidden := map[string]bool{}
 	for _, a := range w.openAttempts() {
 		for _, m := range a.Members {
@@ -30,6 +34,18 @@ func (w *RouteWorker) visibleAttemptRows(n int) ([]queue.TrackedInbound, error) 
 	}
 	return out, err
 }
+
+// countVisible counts the rows that a fetch could have now, without those named.
+// An unreadable file still has a count, of all its rows.
+func (w *RouteWorker) countVisible(except ...string) int {
+	rows, err := w.visibleAttemptRows(-1)
+	if err != nil {
+		n, _ := w.broker.Queue.Pending(queueRouteKey(w.key))
+		return n
+	}
+	return len(slices.DeleteFunc(rows, func(r queue.TrackedInbound) bool { return slices.Contains(except, r.RecordID) }))
+}
+
 func (w *RouteWorker) evaluateAttemptHeld(s *Stub) {
 	if !s.negotiated() {
 		return

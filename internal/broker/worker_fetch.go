@@ -273,11 +273,7 @@ func (w *RouteWorker) handleFetch(ctx context.Context, job *FetchJob) {
 	// not as a contract a third-party adapter must honour), so an adapter asking
 	// for 2000 ordinary records is just as capable of assembling an unsendable
 	// frame as an unbounded drain is.
-	total, _ := w.broker.Queue.Pending(qrk)
-	if w.routeNegotiated() {
-		rows, _ := w.visibleAttemptRows(-1)
-		total = len(rows)
-	}
+	total := w.countVisible()
 	// Include consumed identities in the candidates BEFORE frame sizing. The
 	// worker owns the queue throughout peek/size/consume, under the existing
 	// confirmed-holder gate for every destructive mutation.
@@ -427,11 +423,7 @@ func (w *RouteWorker) handleFetch(ctx context.Context, job *FetchJob) {
 			msgs[i].ConsumedRecordID = ""
 		}
 	}
-	remaining, _ := w.broker.Queue.Pending(qrk)
-	if w.routeNegotiated() {
-		rows, _ := w.visibleAttemptRows(-1)
-		remaining = len(rows)
-	}
+	remaining := w.countVisible()
 	if !effectiveAck {
 		remaining -= len(msgs) // peek doesn't advance; "remaining after this batch"
 		if remaining < 0 {
@@ -496,29 +488,20 @@ func (w *RouteWorker) handleBacklog(ctx context.Context, job *BacklogJob) {
 	}
 	if w.routeNegotiated() {
 		w.scheduleAttempt(ctx, false)
-		rows, err := w.visibleAttemptRows(-1)
-		var preview []c3types.Inbound
-		for i, r := range rows {
-			if job.PeekN >= 0 && i >= job.PeekN {
-				break
-			}
-			preview = append(preview, r.Inbound)
-		}
-		job.ResultCh <- BacklogResult{Total: len(rows), Preview: preview, Err: err}
-		return
 	}
-	qrk := queueRouteKey(w.key)
-	total, _ := w.broker.Queue.Pending(qrk)
-	if total == 0 {
-		job.ResultCh <- BacklogResult{}
-		return
-	}
-	preview, err := w.broker.Queue.Peek(qrk, job.PeekN)
+	rows, err := w.visibleAttemptRows(-1)
 	if err != nil {
-		// Surface the total even when the preview read failed (the count came back
-		// fine); the handler logs and renders count without items.
-		job.ResultCh <- BacklogResult{Total: total, Err: err}
+		// Surface the total even when the read failed; the handler logs that and
+		// renders the count without items.
+		job.ResultCh <- BacklogResult{Total: w.countVisible(), Err: err}
 		return
 	}
-	job.ResultCh <- BacklogResult{Total: total, Preview: preview}
+	var preview []c3types.Inbound
+	for i, r := range rows {
+		if job.PeekN >= 0 && i >= job.PeekN {
+			break
+		}
+		preview = append(preview, r.Inbound)
+	}
+	job.ResultCh <- BacklogResult{Total: len(rows), Preview: preview}
 }

@@ -31,7 +31,7 @@ import (
 // forwardOrFallback is the covered-count-only form, kept for events and tests
 // that do not know WHICH stored lines the push covered. A positive-count ack for
 // this form fails toward keeping the queue because it has no identity record;
-// production text inbound goes through flushInbounds, which knows the ids and
+// production text inbound goes through deliver, which knows the ids and
 // calls forwardOrFallbackCovering.
 func (w *RouteWorker) forwardOrFallback(ctx context.Context, in *c3types.Inbound, covered int) {
 	w.forwardOrFallbackCovering(ctx, in, []*c3types.Inbound{in}, covered, nil, false)
@@ -173,8 +173,9 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		}
 		pending := 0
 		if w.broker != nil && w.broker.Queue != nil {
-			if n, _ := w.broker.Queue.Pending(queueRouteKey(w.key)); n > covered {
-				pending = n - covered // covered lines are still queued until acked
+			pending = w.countVisible(coveredIDs...)
+			if len(coveredIDs) == 0 {
+				pending = max(0, pending-covered) // the caller doesn't know which rows are its own
 			}
 		}
 		// Does this push cover durable lines whose ack must consume them?
@@ -280,10 +281,10 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		return
 	}
 	// Append-if-absent: the normal path already appended these source messages
-	// (and their MessageIDs are recorded in w.dedup) in flushInbounds. A direct-
+	// (and their MessageIDs are recorded in w.dedup) in store. A direct-
 	// call/test path (or any future caller that reaches forwardOrFallback without
-	// flushInbounds) has NOT — so append each source here, gated by the SAME dedup
-	// set so the normal path does not double-store (flushInbounds already recorded
+	// store) has NOT — so append each source here, gated by the SAME dedup
+	// set so the normal path does not double-store (store already recorded
 	// each id, so alreadySeen returns true here and we skip). We use the
 	// alreadySeen/record split (C2) so a failed Append never poisons the dedup set:
 	// only record on a successful Append. This keeps the running count below
@@ -452,7 +453,7 @@ func (w *RouteWorker) recordCoveredByPush(pushID int64, token string, ids []stri
 	if w.coveredByPush == nil {
 		w.coveredByPush = make(map[int64][]coveredPushRecord, maxCoveredByPush)
 	}
-	// Copy: the caller's slice is flushInbounds' batch-local buffer.
+	// Copy: the caller's slice is deliver's.
 	record := append([]string(nil), ids...)
 	w.coveredByPush[pushID] = append(w.coveredByPush[pushID], coveredPushRecord{token: token, ids: record})
 	w.coveredOrder = append(w.coveredOrder, coveredPushOrder{messageID: pushID, token: token})

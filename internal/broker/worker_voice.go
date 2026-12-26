@@ -379,6 +379,7 @@ func (w *RouteWorker) handleResolveVoiceTarget(ctx context.Context, scheduler *V
 		w.reconcileAttempt()
 		scheduler.markResolveApplied(job.Key, target.recordID)
 		durableApplied = true
+		w.forgetVoice(recordID, job.FileID)
 		target.group.persistedOutcome(job.FileID, outcome, notice)
 		w.runVoiceResolveTestHook("after_durable")
 		if allDone {
@@ -413,6 +414,7 @@ func (w *RouteWorker) handleResolveVoiceTarget(ctx context.Context, scheduler *V
 	}
 	scheduler.markResolveApplied(job.Key, target.recordID)
 	durableApplied = true
+	w.forgetVoice(recordID, job.FileID)
 	target.group.persistedOutcome(job.FileID, outcome, notice)
 	w.runVoiceResolveTestHook("after_durable")
 	final, ok := w.queuedRecord(qrk, revisionID)

@@ -17,7 +17,7 @@ import (
 //
 // Use as the FIRST deferred call in a panic-prone unit:
 //
-//	defer recoverGoroutine("worker.flushInbounds")
+//	defer recoverGoroutine("worker.deliver")
 //
 // Recovering returns the unit to its caller (e.g. the worker run loop), which
 // continues — the one poisoned job is skipped and the worker + broker survive.

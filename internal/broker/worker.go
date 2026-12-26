@@ -222,9 +222,10 @@ type OutboundResult struct {
 // RouteWorker is the per-route serial executor (spec §4.2.0). One goroutine
 // owns inbound pipeline + outbound channel calls + per-route mutable state.
 //
-// Inbound debouncing: spec §7.3 — buffer up to debounceMax messages or
-// debounceWindow time, whichever comes first, then forward as a single
-// merged Inbound (concatenated text, latest message_id, sum of attachments).
+// Inbound debouncing: spec §7.3 — store each message as it comes, collect up to
+// debounceMax messages or debounceWindow time, whichever comes first, then
+// forward them as a single merged Inbound (concatenated text, latest message_id,
+// sum of attachments).
 type RouteWorker struct {
 	attemptWriteCancel context.CancelFunc
 	attemptCtx         context.Context
@@ -247,6 +248,10 @@ type RouteWorker struct {
 	stopped bool
 	// unstored counts the accepted messages that aren't in the queue file yet.
 	unstored atomic.Int32
+
+	// batch is what the current window has collected; see accept and release.
+	batch      []batched
+	windowEnds time.Time
 
 	// Typing relay state (P5 / spec R3). The ticker re-pulses SendTyping for
 	// the route while the agent works a turn. It is ONLY ever touched from the
@@ -271,7 +276,7 @@ type RouteWorker struct {
 
 	// dedup suppresses the at-least-once REPLAY a crash-mid-consume cursor rewind
 	// can produce (spec: "dedupe by message_id"). Bounded FIFO; touched only from
-	// the worker's single run goroutine (flushInbounds), so it needs no lock.
+	// the worker's single run goroutine (store), so it needs no lock.
 	dedup *deliveredDedup
 
 	// pendingAck retains discrete sources until fetched or receipt-confirmed.
@@ -286,7 +291,7 @@ type RouteWorker struct {
 	// refuses two or more matching outstanding records.
 	//
 	// Head-drop is only equivalent to "the lines this push covered" when the queue
-	// was EMPTY before flushInbounds appended them. It is not: the push path right
+	// was EMPTY before store appended them. It is not: the push path right
 	// below computes `pending = n - covered` precisely to tell the agent how much
 	// OLDER backlog is still queued, so a push while n > covered is an expected
 	// state (a session that reattaches, or reconnects after a BOUNCE, with held
@@ -319,7 +324,7 @@ type RouteWorker struct {
 	// seconds), and a bare `go` would let a later note's fast echo overtake an
 	// earlier note whose send is backing off. Each echo now waits on the previous
 	// echo's done-channel before sending. This field is the tail of that chain:
-	// read+written ONLY on the serial run goroutine (flushInbounds), so the swap is
+	// read+written ONLY on the serial run goroutine (deliver), so the swap is
 	// race-free; each spawned goroutine only reads its captured `prev` and closes
 	// its own `mine`. Initialized PRE-CLOSED in newRouteWorker so the first echo's
 	// `<-prev` proceeds immediately (a nil channel would block forever).
@@ -402,7 +407,13 @@ func newRouteWorker(parent context.Context, key RouteKey, idle time.Duration, br
 }
 
 func (w *RouteWorker) run(ctx context.Context) {
-	defer close(w.done)
+	isLeft := false
+	defer func() {
+		close(w.done)
+		if isLeft {
+			w.broker.wakeDelivery(w.key) // only from now on does the pool start the next worker
+		}
+	}()
 	// A1: drain BEFORE done closes. Deferred LIFO ⇒ shutdown() runs first, then
 	// close(w.done). This ordering is load-bearing for A2: when WorkerPool.Submit /
 	// the reaper observe done closed, `stopped` is already true and the queue is
@@ -410,7 +421,7 @@ func (w *RouteWorker) run(ctx context.Context) {
 	// strands) and Submit's respawn loop terminates. shutdown runs on EVERY exit
 	// path (ctx.Done, idleTimer, queue-closed, JobRelease) and even on a recovered
 	// panic (recoverGoroutine below runs first, then this).
-	defer w.shutdown()
+	defer func() { isLeft = w.shutdown() }()
 	defer func() {
 		if w.attemptWriteCancel != nil {
 			w.attemptWriteCancel()
@@ -420,7 +431,7 @@ func (w *RouteWorker) run(ctx context.Context) {
 	// below) is recovered + logged instead of crashing the whole broker. The
 	// worker then exits cleanly (done closes); WorkerPool.Submit respawns a fresh
 	// worker on the next job for this route. The per-method guards on the
-	// panic-prone work (flushInbounds/flushEvent/dispatchOutbound/pulseTyping)
+	// panic-prone work (store/deliver/flushEvent/dispatchOutbound/pulseTyping)
 	// keep THIS worker alive for the common case; this only catches the rest.
 	defer recoverGoroutine("worker.run")
 	idleTimer := time.NewTimer(w.idle)
@@ -430,9 +441,14 @@ func (w *RouteWorker) run(ctx context.Context) {
 	defer w.disarmTyping()
 	defer w.disableAttemptTimer()
 
-	var debBuf []inboundOccurrence
+	if w.broker != nil && ctx.Err() == nil {
+		w.batch = w.broker.collecting.left(w.key)
+		w.release(ctx)
+	}
+
 	var debTimer *time.Timer
 	var debC <-chan time.Time
+	overtime := 0 // of the jobs that waited when the window ended, how many are still to come
 
 	// resetIdle restarts the worker's idle countdown. It is called ONLY from
 	// real-work arms (debounce flush, inbound, outbound) — NOT from the typing
@@ -453,18 +469,15 @@ func (w *RouteWorker) run(ctx context.Context) {
 	}
 
 	flushDeb := func() {
-		flushed := len(debBuf) > 0
-		if flushed {
-			w.flushOccurrences(ctx, debBuf)
-			debBuf = nil
-		}
+		flushed := len(w.batch) > 0
+		w.release(ctx)
+		overtime = 0
 		if debTimer != nil {
 			debTimer.Stop()
 			debTimer = nil
 		}
 		debC = nil
-		// A flush can block this goroutine for a long time — several slow voice→STT
-		// calls run synchronously in flushInbounds — and outlast the idle window,
+		// A flush can block this goroutine for a long time and outlast the idle window,
 		// leaving a stale idleTimer fire buffered. Reset AFTER the work so the next
 		// select does not race that stale fire against work that arrived DURING the
 		// flush (the msg-8881 stranded-inbound trigger, and the P2-6 covered-record-
@@ -480,10 +493,12 @@ func (w *RouteWorker) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			flushDeb()
 			return
 		case <-idleTimer.C:
-			flushDeb()
+			if len(w.batch) > 0 {
+				flushDeb()
+				continue // the receipt for this push comes to this worker
+			}
 			if w.broker != nil && (len(w.openAttempts()) > 0 || w.awaitsReply()) {
 				resetIdle()
 				continue
@@ -494,8 +509,12 @@ func (w *RouteWorker) run(ctx context.Context) {
 			}
 			return
 		case <-debC:
-			// flushDeb resets idle AFTER the (possibly long) flush — see its body.
-			flushDeb()
+			// A slow disk stretches the arrival of a burst beyond the window. What
+			// already waits here still belongs to it; only that, so it has an end.
+			debC = nil
+			if overtime = len(w.queue); overtime == 0 {
+				flushDeb()
+			}
 		case <-w.attemptC:
 			if w.settleAttempts() {
 				w.scheduleAttempt(ctx, false)
@@ -516,10 +535,11 @@ func (w *RouteWorker) run(ctx context.Context) {
 			w.pulseTyping(ctx)
 		case job, ok := <-w.queue:
 			if !ok {
-				flushDeb()
 				return
 			}
 			resetIdle()
+			isLast := overtime == 1
+			overtime = max(0, overtime-1)
 			switch job.Kind {
 			case JobAttemptWake:
 				w.tickAttempt(ctx)
@@ -536,7 +556,7 @@ func (w *RouteWorker) run(ctx context.Context) {
 
 			case JobInbound:
 				if job.Inbound == nil {
-					continue
+					break
 				}
 				// CB-1: a synthesized channel EVENT (poll_result / reaction /
 				// callback) must NEVER share a debounce batch with text. Merging
@@ -547,27 +567,22 @@ func (w *RouteWorker) run(ctx context.Context) {
 				if job.Inbound.IsEvent() {
 					flushDeb()
 					w.flushEvent(ctx, job.Inbound)
-					continue
+					break
 				}
-				debBuf = append(debBuf, accepted(job))
-				maxMsgs := w.debounceMaxMessages()
-				if len(debBuf) >= maxMsgs {
+				w.accept(accepted(job), w.resender())
+				if w.debounceWindow() <= 0 || len(w.batch) >= w.debounceMaxMessages() {
 					flushDeb()
-					continue
-				}
-				if debTimer == nil {
-					if window := w.debounceWindow(); window <= 0 {
-						flushDeb()
-						continue
-					} else {
-						debTimer = time.NewTimer(window)
-						debC = debTimer.C
-					}
+				} else if debTimer == nil && len(w.batch) > 0 {
+					debTimer = time.NewTimer(time.Until(w.windowEnds))
+					debC = debTimer.C
 				}
 			case JobUpload:
 				flushDeb() // never merged with what the user typed meanwhile
 				w.handleUpload(ctx, job.Upload)
 			case JobOutbound:
+				if len(w.batch) > 0 && !time.Now().Before(w.windowEnds) {
+					flushDeb() // the send can take long
+				}
 				w.dispatchOutbound(ctx, job.Outbound)
 			case JobFetch:
 				w.handleFetch(ctx, job.Fetch)
@@ -579,6 +594,7 @@ func (w *RouteWorker) run(ctx context.Context) {
 			case JobDrainPeek:
 				w.handleDrainPeek(job.DrainPeek)
 			case JobDrainAppend:
+				flushDeb() // or the drained rows are hidden behind the window
 				w.handleDrainAppend(job.DrainAppend)
 				w.scheduleAttempt(ctx, false)
 			case JobDrainRemove:
@@ -596,6 +612,9 @@ func (w *RouteWorker) run(ctx context.Context) {
 					w.broker.evaluateNotices(w.key, true)
 				}
 				return
+			}
+			if isLast {
+				flushDeb()
 			}
 		}
 	}
@@ -654,7 +673,7 @@ func (w *RouteWorker) endIdle() bool {
 // redelivers it via the held offset." That is false: the redelivery is dedup-skipped
 // (`re-poll skip … still awaiting durable persist`) because nothing forgot the dedup
 // entry, so the message stays invisible for the full 5-minute dedup TTL before it
-// self-heals by luck. (Trigger: a long synchronous STT flush outlasts the 60s idle
+// self-heals by luck. (Trigger: a long flush outlasts the 60s idle
 // window, and when it returns the run loop's select races the stale idle-fire against
 // the queued inbound and ~50% of the time idle-exits with the inbound un-started.)
 //
@@ -666,22 +685,22 @@ func (w *RouteWorker) endIdle() bool {
 // path is needless (the drain already made stopped-vs-Submit atomic).
 //
 // The web chat and boards don't send a message again, so what they left is
-// stored here, the way the run loop would have.
-func (w *RouteWorker) shutdown() {
+// stored here, and joins what the last window collected. All that is for the next
+// worker, after a stop for the next broker: receipts and attempts would find this
+// one gone. isLeft says that there is some.
+func (w *RouteWorker) shutdown() (isLeft bool) {
 	dropped := w.drainOnShutdown()
-	if w.broker != nil && w.resender() == "" {
-		if len(dropped) > 0 {
-			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
-			w.flushOccurrences(ctx, dropped)
-			w.disarmTyping()
-			w.disableAttemptTimer()
-		}
-		return
+	if w.broker == nil {
+		return false
 	}
 	for _, item := range dropped {
-		w.markPersistFailed(item.Inbound)
+		if resender := w.resender(); resender == "" {
+			w.accept(item, resender)
+		} else {
+			w.markPersistFailed(item.Inbound)
+		}
 	}
+	return len(w.batch) > 0
 }
 
 // drainOnShutdown makes "worker exiting" and "Submit accepting" mutually exclusive

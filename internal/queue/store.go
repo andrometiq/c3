@@ -170,10 +170,12 @@ func (s *Store) AppendDrainedTracked(rk RouteKey, in *c3types.Inbound, sourceRec
 }
 
 func (s *Store) appendTracked(rk RouteKey, in *c3types.Inbound, sourceRecordID string, voicePending []string, source *intake.Source, states intake.AttachmentsState, origin ...string) (string, error) {
-	return s.appendTrackedPrepared(rk, in, sourceRecordID, voicePending, source, states, nil, origin...)
+	row, err := s.appendTrackedPrepared(rk, in, sourceRecordID, voicePending, source, states, nil, origin...)
+	return row.RecordID, err
 }
 
-func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRecordID string, voicePending []string, source *intake.Source, states intake.AttachmentsState, prepare func(*storedInbound) error, origin ...string) (string, error) {
+// appendTrackedPrepared returns the row as a later read gives it.
+func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRecordID string, voicePending []string, source *intake.Source, states intake.AttachmentsState, prepare func(*storedInbound) error, origin ...string) (row TrackedInbound, err error) {
 	if source != nil {
 		s.sourceMu.Lock()
 		defer s.sourceMu.Unlock()
@@ -183,7 +185,7 @@ func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRe
 		states = intake.NewAttachmentsState(attachmentSource(source, in), voicePending)
 	}
 	if err := states.Validate(attachmentSource(source, in)); err != nil {
-		return "", err
+		return row, err
 	}
 	// Stamp the record format version on the way to disk. Append is the ONLY
 	// place a record enters the queue, so it is the only place that has to do
@@ -239,21 +241,27 @@ func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRe
 	}
 	if prepare != nil {
 		if err := prepare(rec); err != nil {
-			return "", err
+			return row, err
 		}
 	}
 	data, err := json.Marshal(rec)
 	if err != nil {
-		return "", fmt.Errorf("queue: marshal: %w", err)
+		return row, fmt.Errorf("queue: marshal: %w", err)
 	}
 	if len(data) > MaxRecordBytes {
 		if data, err = s.boundRecord(rk, rec, data); err != nil {
-			return "", err
+			return row, err
 		}
+	}
+	// Parsed from the bytes that get written, and before that: a line that can't
+	// be read back must not count as stored.
+	var written storedInbound
+	if err := json.Unmarshal(data, &written); err != nil {
+		return row, fmt.Errorf("queue: read back: %w", err)
 	}
 	f, err := os.OpenFile(s.jsonlPath(rk), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return "", fmt.Errorf("queue: open append: %w", err)
+		return row, fmt.Errorf("queue: open append: %w", err)
 	}
 	// Self-heal a torn tail before appending. A previous Append can leave a
 	// PARTIAL line with no trailing newline: Go's poll.FD.Write loops over short
@@ -281,34 +289,34 @@ func (s *Store) appendTrackedPrepared(rk RouteKey, in *c3types.Inbound, sourceRe
 	data = append(data, '\n')
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return "", fmt.Errorf("queue: write: %w", err)
+		return row, fmt.Errorf("queue: write: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return "", fmt.Errorf("queue: fsync: %w", err)
+		return row, fmt.Errorf("queue: fsync: %w", err)
 	}
 	after, statErr := f.Stat()
 	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("queue: close: %w", err)
+		return row, fmt.Errorf("queue: close: %w", err)
 	}
 	// fsync the parent dir so a freshly O_CREATE'd .jsonl's directory entry is
 	// durable across a power-loss crash — otherwise a crash right after Append
 	// returns nil could lose the message the broker already treated as persisted
 	// (and whose update_id it has since let the Telegram offset advance past).
 	if err := s.syncDir(); err != nil {
-		return "", err
+		return row, err
 	}
 	if rec != nil && rec.Source != nil {
 		s.recordRouteSourceLocked(rk.File(), rec.Source)
 	}
 	if rec == nil {
 		s.refreshIndex(rk)
-		return "", nil
+		return row, nil
 	}
 	if !endsWithNewline || statErr != nil || !s.countAppended(rk, before, after, len(data), rec.Timestamp) {
 		s.refreshIndex(rk)
 	}
-	return rec.RecordID, nil
+	return pendingTrackedFrom([]storedInbound{written}, 0)[0], nil
 }
 
 // truncationMarker is appended to a record whose Text boundRecord had to cut. It
@@ -757,6 +765,17 @@ func (s *Store) StatusAll() map[RouteKey]Status {
 		}
 	}
 	return out
+}
+
+// IsUnderCap reports, without reading a file, that EvictOverCap has nothing to do.
+// It says false when it can't tell, as while fetched lines still stand before the
+// cursor: they count for the cap, but the index doesn't know their age.
+func (s *Store) IsUnderCap(rk RouteKey) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.idx[rk.File()]
+	return entry.file != nil && entry.cursor == 0 && entry.Pending <= MaxMessages &&
+		entry.OldestUnix > time.Now().Add(-MaxAge).Unix()
 }
 
 // EvictOverCap drops the oldest lines exceeding MaxMessages OR older than MaxAge

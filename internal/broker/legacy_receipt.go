@@ -17,7 +17,7 @@ func (b *Broker) noticePending(key RouteKey, owner *Stub) (int, error) {
 	}
 	rows, err := b.queuedRows(key)
 	if err != nil {
-		count := b.Queue.StatusFor(queueRouteKey(key)).Pending
+		count := b.pendingArrived(key)
 		log.Printf("Held count read failed route=%s: %v; using cached pending=%d", routeKeyStr(key), err, count)
 		return count, err
 	}
@@ -27,12 +27,18 @@ func (b *Broker) noticePending(key RouteKey, owner *Stub) (int, error) {
 // Use exact surviving revisions for every notice and /status. Receipt evidence
 // remains evidence even if durable retirement failed and released the attempt.
 func (b *Broker) queuedRows(key RouteKey) ([]queue.TrackedInbound, error) {
+	rows, _, err := b.queuedRowsOf(key)
+	return rows, err
+}
+
+// queuedRowsOf also counts the rows that arrived, whether or not they are on their way.
+func (b *Broker) queuedRowsOf(key RouteKey) (queued []queue.TrackedInbound, arrived int, err error) {
 	if b.Queue == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	rows, err := b.Queue.PeekTracked(queueRouteKey(key), -1)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	hidden := map[string][]string{}
 	for _, a := range b.attempts.snapshot(time.Now()) {
@@ -42,7 +48,9 @@ func (b *Broker) queuedRows(key RouteKey) ([]queue.TrackedInbound, error) {
 			}
 		}
 	}
-	recorded := b.recorded.surviving(key, rows)
+	recorded := b.recorded.surviving(key, rows) // of all rows: it forgets what it doesn't see
+	rows = b.collecting.arrived(key, rows)
+	arrived = len(rows)
 	out := rows[:0]
 	for _, row := range rows {
 		excluded := recorded[row.RecordID]
@@ -56,7 +64,7 @@ func (b *Broker) queuedRows(key RouteKey) ([]queue.TrackedInbound, error) {
 			out = append(out, row)
 		}
 	}
-	return out, nil
+	return out, arrived, nil
 }
 
 // The legacy table's 15-second shadow deadline is not a host termination.

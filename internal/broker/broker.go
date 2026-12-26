@@ -98,6 +98,8 @@ type Broker struct {
 	// source's canonical queue file key; the zero value is ready to use.
 	drains drainLocks
 
+	collecting collectingRows
+
 	mappings   atomic.Pointer[mappings.MappingsFile]
 	mutationMu sync.Mutex
 

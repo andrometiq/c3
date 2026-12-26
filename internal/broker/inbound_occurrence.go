@@ -43,10 +43,6 @@ func unsourcedInbounds(batch []*c3types.Inbound) []inboundOccurrence {
 	return out
 }
 
-func (w *RouteWorker) flushInbounds(ctx context.Context, batch []*c3types.Inbound) {
-	w.flushOccurrences(ctx, unsourcedInbounds(batch))
-}
-
 func (w *RouteWorker) forwardOrFallbackCovering(ctx context.Context, in *c3types.Inbound, sources []*c3types.Inbound, covered int, coveredIDs []string, idsKnown bool) {
 	w.forwardOccurrences(ctx, in, unsourcedInbounds(sources), covered, coveredIDs, idsKnown)
 }

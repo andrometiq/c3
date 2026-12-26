@@ -161,6 +161,12 @@ func (s *Store) AppendTrackedIntake(rk RouteKey, in *c3types.Inbound, source *in
 	return s.appendTracked(rk, in, "", voicePending, source, states)
 }
 
+// AppendArrived is AppendTrackedIntake for a message that just came in. It returns
+// the whole stored row, which spares the caller a read of the file.
+func (s *Store) AppendArrived(rk RouteKey, in *c3types.Inbound, source *intake.Source, states intake.AttachmentsState, voicePending ...string) (TrackedInbound, error) {
+	return s.appendTrackedPrepared(rk, in, "", voicePending, source, states, nil)
+}
+
 func (s *Store) AppendDrainedIntake(rk RouteKey, in *c3types.Inbound, sourceRecordID string, source *intake.Source, states intake.AttachmentsState) (string, error) {
 	return s.appendTracked(rk, in, sourceRecordID, nil, source, states, "drain")
 }
