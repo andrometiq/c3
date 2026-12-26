@@ -1249,3 +1249,20 @@ func TestCounterMonotonicityAcrossCrashPoints(t *testing.T) {
 		}
 	})
 }
+
+// A page that loads takes a first event above 1 for a gap.
+func TestTheFirstEventAfterARestartIsNumberOne(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	first := startPersistentChannel(t, persistentHost(), nil)
+	defer first.Stop()
+	if _, err := first.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "held", Notice: c3types.NoticeHeld}); err != nil {
+		t.Fatal(err)
+	}
+	second := loadStateSnapshot(t, copyStateSnapshot(t, first.stateDirectory))
+	if _, err := second.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, replay, isIncomplete := second.connectStream("test-session", ""); isIncomplete || len(replay) != 1 {
+		t.Fatalf("incomplete=%v, %d events", isIncomplete, len(replay))
+	}
+}

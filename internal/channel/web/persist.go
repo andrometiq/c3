@@ -437,7 +437,10 @@ func (c *Channel) saveSessionsLocked(ahead int64) error {
 	c.idMu.Lock()
 	stored.NextReplyID = max(c.nextReplyID+ahead, c.savedReplyID)
 	stored.NextInboundID = max(c.nextInboundFloor+ahead, c.savedInboundID)
-	stored.NextEventID = max(c.nextEventID+ahead, c.savedEventID)
+	stored.NextEventID = c.savedEventID
+	if c.nextEventID > 0 { // else the first event wouldn't be 1, and a page would miss the ones before it
+		stored.NextEventID = max(c.nextEventID+ahead, c.savedEventID)
+	}
 	c.idMu.Unlock()
 	type sessionTouch struct {
 		current  *session
