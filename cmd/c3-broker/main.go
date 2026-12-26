@@ -158,6 +158,13 @@ func main() {
 			run()
 			return
 		}
+		if h, ok := hostByInstallCmd(os.Args[1]); ok {
+			if err := h.install(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "c3-broker %s: %v\n", h.installCmd, err)
+				os.Exit(exitConfig)
+			}
+			return
+		}
 		switch os.Args[1] {
 		case "inject":
 			if err := runInject(os.Args[2:]); err != nil {
@@ -210,12 +217,6 @@ func main() {
 				os.Exit(exitDataErr)
 			}
 			return
-		case "install-codex-shim":
-			if err := runInstallCodexShim(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "c3-broker install-codex-shim: %v\n", err)
-				os.Exit(exitConfig)
-			}
-			return
 		case "pair":
 			if err := runPair(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "c3-broker pair: %v\n", err)
@@ -246,27 +247,9 @@ func main() {
 				os.Exit(exitFailure)
 			}
 			return
-		case "install-claude-shim":
-			if err := runInstallClaudeShim(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "c3-broker install-claude-shim: %v\n", err)
-				os.Exit(exitConfig)
-			}
-			return
 		case "uninstall-claude-shim":
 			if err := runUninstallClaudeShim(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "c3-broker uninstall-claude-shim: %v\n", err)
-				os.Exit(exitConfig)
-			}
-			return
-		case "install-grok":
-			if err := runInstallGrok(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "c3-broker install-grok: %v\n", err)
-				os.Exit(exitConfig)
-			}
-			return
-		case "install-agy":
-			if err := runInstallAgy(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "c3-broker install-agy: %v\n", err)
 				os.Exit(exitConfig)
 			}
 			return
@@ -280,24 +263,6 @@ func main() {
 			if err := runAgyTitle(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "c3-broker agy-title: %v\n", err)
 				os.Exit(exitFailure)
-			}
-			return
-		case "install-cursor":
-			if err := runInstallCursor(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "c3-broker install-cursor: %v\n", err)
-				os.Exit(exitConfig)
-			}
-			return
-		case "install-dcode":
-			if err := runInstallDcode(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "c3-broker install-dcode: %v\n", err)
-				os.Exit(exitConfig)
-			}
-			return
-		case "install-desktop":
-			if err := runInstallDesktop(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "c3-broker install-desktop: %v\n", err)
-				os.Exit(exitConfig)
 			}
 			return
 		case "reload-config":

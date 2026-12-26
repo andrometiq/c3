@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,27 +22,21 @@ import (
 // We default to HostClaude when nothing matches — that's the install path
 // that's been around longest and is most likely to be correct if the user
 // just ran `c3-broker setup` from a plain shell.
-type HostCLI int
+type HostCLI string
 
 const (
-	HostUnknown HostCLI = iota
-	HostClaude
-	HostCodex
-	HostAgy
+	HostUnknown HostCLI = ""
+	HostClaude  HostCLI = "claude"
+	HostCodex   HostCLI = "codex"
+	HostAgy     HostCLI = "agy"
 )
 
 // String returns a short, lowercase identifier suitable for log lines.
 func (h HostCLI) String() string {
-	switch h {
-	case HostClaude:
-		return "claude"
-	case HostCodex:
-		return "codex"
-	case HostAgy:
-		return "agy"
-	default:
-		return "unknown"
+	if slices.ContainsFunc(hosts, func(x hostSpec) bool { return x.id == string(h) }) {
+		return string(h)
 	}
+	return "unknown"
 }
 
 // DetectHostCLI inspects the environment to identify the CLI that spawned

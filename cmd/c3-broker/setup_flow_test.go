@@ -219,7 +219,7 @@ func TestDefaultInstallRun_SkippedWhenNoSourceDir(t *testing.T) {
 
 func TestDefaultInstallPackages_ExcludeOptInCodexLauncher(t *testing.T) {
 	var hasBroker, hasCodexAdapter bool
-	for _, pkg := range defaultInstallPackages {
+	for _, pkg := range defaultInstallPackages() {
 		if pkg == "./cmd/codex" {
 			t.Fatal("default setup/build package set must not install the PATH-shadowing Codex launcher")
 		}

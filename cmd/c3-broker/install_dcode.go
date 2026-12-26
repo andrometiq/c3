@@ -50,16 +50,7 @@ func installDcodeAt(deepagentsDir string) error {
 
 	fmt.Printf("Successfully registered C3 for dcode at:\n  %s\n\n", mcpPath)
 
-	if p, err := lookPath("c3-dcode-adapter"); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: c3-dcode-adapter not on PATH — run: make build && make install\n")
-	} else {
-		fmt.Printf("adapter: %s\n", p)
-	}
-	if p, err := lookPath("c3-broker"); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: c3-broker not on PATH — run: make build && make install\n")
-	} else {
-		fmt.Printf("broker:  %s\n", p)
-	}
+	checkInstalledBinaries("c3-dcode-adapter")
 
 	fmt.Println("\nLive inbound (recommended; Linux only — the adapter looks up the TUI's")
 	fmt.Println("event socket in $XDG_RUNTIME_DIR (which dcode strips) or /run/user/$UID,")

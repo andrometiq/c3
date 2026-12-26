@@ -58,16 +58,7 @@ func installCursorAt(cursorDir, home string) error {
 
 	fmt.Printf("Successfully registered C3 for Cursor Agent CLI at:\n  %s\n\n", mcpPath)
 
-	if p, err := lookPath("c3-cursor-adapter"); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: c3-cursor-adapter not on PATH — run: make build && make install\n")
-	} else {
-		fmt.Printf("adapter: %s\n", p)
-	}
-	if p, err := lookPath("c3-broker"); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: c3-broker not on PATH — run: make build && make install\n")
-	} else {
-		fmt.Printf("broker:  %s\n", p)
-	}
+	checkInstalledBinaries("c3-cursor-adapter")
 
 	if claudePluginC3Installed(home) {
 		fmt.Println()

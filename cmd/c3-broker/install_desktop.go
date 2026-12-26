@@ -61,7 +61,7 @@ func runInstallDesktop(args []string) error {
 	// command path, so we prefer the resolved PATH entry (made absolute); if the
 	// binary isn't built/installed yet we fall back to the bare command name and
 	// warn the user to edit it.
-	adapterBin := exeName("c3-desktop-adapter")
+	adapterBin := updater.BinaryFileName("c3-desktop-adapter")
 	adapterPath := "c3-desktop-adapter" // bare fallback per contract
 	adapterResolved, lookErr := lookPath(adapterBin)
 	if lookErr == nil {
@@ -141,7 +141,7 @@ func runInstallDesktop(args []string) error {
 	} else {
 		fmt.Printf("adapter: %s\n", adapterResolved)
 	}
-	if p, err := lookPath(exeName("c3-broker")); err != nil {
+	if p, err := lookPath(updater.BinaryFileName("c3-broker")); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: c3-broker not on PATH — run: make build && make install\n")
 	} else {
 		fmt.Printf("broker:  %s\n", p)
@@ -386,15 +386,6 @@ func discoveredTTSHandlerPath() string {
 		}
 		dir = parent
 	}
-}
-
-// exeName appends the Windows executable suffix so PATH lookups match the real
-// binary name on Windows (c3-desktop-adapter.exe) while staying bare elsewhere.
-func exeName(base string) string {
-	if runtime.GOOS == "windows" {
-		return base + ".exe"
-	}
-	return base
 }
 
 // desktopConfigPath resolves Claude Desktop's config path for the current OS.

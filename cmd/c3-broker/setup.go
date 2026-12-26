@@ -1645,24 +1645,6 @@ type installResult struct {
 // the user's GOBIN. Same pattern as installClaudeShimFn.
 var installRunFn = defaultInstallRun
 
-// defaultInstallPackages are the C3 binaries installed by setup and /c3:build.
-// cmd/codex is intentionally absent: it is an opt-in launcher named exactly
-// like the user's real CLI, and INSTALL.md §5 is the only path that may install
-// it onto PATH.
-var defaultInstallPackages = []string{
-	"./cmd/c3-broker",
-	"./cmd/c3-claude-adapter",
-	"./cmd/c3-codex-adapter",
-	"./cmd/c3-grok-adapter",
-	"./cmd/c3-agy-adapter",
-	"./cmd/c3-cursor-adapter",
-	"./cmd/c3-dcode-adapter",
-	"./cmd/c3-t3-adapter",
-	"./cmd/c3-desktop-adapter",
-	"./cmd/claude-shim",
-	"./cmd/migrate-legacy",
-}
-
 // defaultInstallRun is the production implementation: locate the
 // source dir, install the core binary package set from it. Skipped (not an
 // error) if the source dir can't be discovered — the user can
@@ -1673,7 +1655,7 @@ func defaultInstallRun(ctx context.Context) installResult {
 		return installResult{skipped: true}
 	}
 	start := time.Now()
-	args := append([]string{"install", "-ldflags", sourceBuildFlags(ctx, srcDir)}, defaultInstallPackages...)
+	args := append([]string{"install", "-ldflags", sourceBuildFlags(ctx, srcDir)}, defaultInstallPackages()...)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = srcDir
 	cmd.Env = os.Environ()

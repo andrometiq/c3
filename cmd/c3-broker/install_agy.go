@@ -187,17 +187,7 @@ func installAgyIntoHomeWithOptions(home string, configureTitle bool) error {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", titleWarn)
 	}
 
-	// Verify adapter and broker on PATH.
-	if p, err := lookPath("c3-agy-adapter"); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: c3-agy-adapter not on PATH — run: make build && make install\n")
-	} else {
-		fmt.Printf("adapter: %s\n", p)
-	}
-	if p, err := lookPath("c3-broker"); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: c3-broker not on PATH — run: make build && make install\n")
-	} else {
-		fmt.Printf("broker:  %s\n", p)
-	}
+	checkInstalledBinaries("c3-agy-adapter")
 
 	fmt.Println("\nNext:")
 	fmt.Println("  # Validate plugin:")

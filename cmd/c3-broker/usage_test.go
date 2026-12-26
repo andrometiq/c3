@@ -65,6 +65,11 @@ func TestUsageListsAllSubcommands(t *testing.T) {
 	for name := range hookCommands {
 		cmds = append(cmds, name)
 	}
+	for _, h := range hosts {
+		if h.installCmd != "" {
+			cmds = append(cmds, h.installCmd)
+		}
+	}
 
 	usageLines := strings.Split(usage, "\n")
 	hasCommand := func(name string) bool {
