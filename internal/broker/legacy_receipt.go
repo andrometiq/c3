@@ -50,6 +50,9 @@ func (b *Broker) queuedRowsOf(key RouteKey) (queued []queue.TrackedInbound, arri
 	}
 	recorded := b.recorded.surviving(key, rows) // of all rows: it forgets what it doesn't see
 	rows = b.collecting.arrived(key, rows)
+	if b.tapTaker(key) != nil {
+		rows = withoutTaps(rows) // one goes in after the other, each when a turn is over
+	}
 	arrived = len(rows)
 	out := rows[:0]
 	for _, row := range rows {

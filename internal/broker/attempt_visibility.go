@@ -18,6 +18,16 @@ func (w *RouteWorker) visibleAttemptRows(n int) ([]queue.TrackedInbound, error) 
 		rows, err := w.broker.Queue.PeekTracked(queueRouteKey(w.key), n)
 		return rowsBefore(batchIDs(w.batch), rows), err
 	}
+	rows, err := w.storedRows()
+	rows = w.broker.withoutWaitingTaps(w.key, rows)
+	if n >= 0 && n < len(rows) {
+		rows = rows[:n]
+	}
+	return rows, err
+}
+
+// storedRows has the taps that wait too: it is for the owner, who asks what is stored.
+func (w *RouteWorker) storedRows() ([]queue.TrackedInbound, error) {
 	rows, err := w.broker.Queue.PeekTracked(queueRouteKey(w.key), -1)
 	rows = rowsBefore(batchIDs(w.batch), rows)
 	hidden := map[string]bool{}
@@ -26,13 +36,7 @@ func (w *RouteWorker) visibleAttemptRows(n int) ([]queue.TrackedInbound, error) 
 			hidden[m.ID] = true
 		}
 	}
-	out := make([]queue.TrackedInbound, 0, len(rows))
-	for _, r := range rows {
-		if !hidden[r.RecordID] && (n < 0 || len(out) < n) {
-			out = append(out, r)
-		}
-	}
-	return out, err
+	return slices.DeleteFunc(rows, func(r queue.TrackedInbound) bool { return hidden[r.RecordID] }), err
 }
 
 // countVisible counts the rows that a fetch could have now, without those named.

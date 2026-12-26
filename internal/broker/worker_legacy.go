@@ -56,6 +56,10 @@ func (w *RouteWorker) forwardOccurrences(ctx context.Context, in *c3types.Inboun
 		w.eventDispatchTestHook("before_holder")
 	}
 	holder, claimed := w.broker.Routes.Holder(w.key)
+	if w.storeTap(in) {
+		w.offer(ctx)
+		return
+	}
 	waitReason := "no session holds this topic" // "" once a line has said it
 	if w.broker.prompts.draining.Load() {
 		holder, claimed = nil, false

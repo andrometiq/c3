@@ -407,6 +407,17 @@ Sent by either side. **Not correlated to any request** — you cannot match it t
 `fetch_queue_result.messages[].intake` / `blocked_on`. It adds no ops and does
 not freeze these new fields.
 
+`turns:1` (`hello.capabilities`, `hello_ack.accepted_capabilities`) is
+**Provisional-negotiated** too. With it an adapter sets `in_turn: true` in
+`delivery_report` while its session is in a turn. The broker then stores each tap
+on an agent's button as a message and offers it, alone and with
+`after_turn: true`, only when no turn is on. If one has begun meanwhile, the
+adapter reports `in_turn` first and answers `failed` with the reason `in a turn`;
+the row stays queued, with no fallback to another transport. During the turn no
+fetch sees the tap, and it holds nothing else up. No notice counts it as long as
+the session takes messages live. `/queue` and `/drain`, which are about what is
+stored, treat it like any other row. Only the Claude Code adapter does this.
+
 ### Provisional adapter ops
 
 Implemented and shipping, but the shapes are not frozen for v0.1.0. Each entry names why.
@@ -663,7 +674,7 @@ at this HEAD are 1,000 messages / 90 days per route; trash retention is bounded
 separately. Channel callbacks, reactions and poll results become standalone durable
 text messages when the claimed holder cannot render a direct channel push. Their
 source message is reply context, not the queue deduplication identity. Capable
-holders still receive direct events. Without a claim a poll result waits as such a
+holders still receive direct events, except taps with `turns:1`. Without a claim a poll result waits as such a
 message, and the other events are dropped. Failed direct
 writes and alive-but-disconnected holders also convert events to durable text.
 Negotiated direct events require both channel eligibility and the optional

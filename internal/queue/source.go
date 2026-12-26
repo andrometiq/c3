@@ -167,6 +167,14 @@ func (s *Store) AppendArrived(rk RouteKey, in *c3types.Inbound, source *intake.S
 	return s.appendTrackedPrepared(rk, in, "", voicePending, source, states, nil)
 }
 
+// OriginTap marks a tap on one of the agent's buttons, stored as a message.
+const OriginTap = "tap"
+
+func (s *Store) AppendTap(rk RouteKey, in *c3types.Inbound) error {
+	_, err := s.appendTracked(rk, in, "", nil, nil, nil, OriginTap)
+	return err
+}
+
 func (s *Store) AppendDrainedIntake(rk RouteKey, in *c3types.Inbound, sourceRecordID string, source *intake.Source, states intake.AttachmentsState) (string, error) {
 	return s.appendTracked(rk, in, sourceRecordID, nil, source, states, "drain")
 }

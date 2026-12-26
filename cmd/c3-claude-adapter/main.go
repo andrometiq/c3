@@ -177,6 +177,10 @@ type adapter struct {
 	deliveryLastFacts       ipc.DeliveryLive
 	deliveryLastFactsConn   *ipc.Conn
 	eventPushFactsConn      atomic.Pointer[ipc.Conn]
+	turnFactsConn           atomic.Pointer[ipc.Conn] // its broker takes in_turn
+	deliveryLastInTurn      bool                     // liveMu
+	deliveryReportMu        sync.Mutex               // reports go out in the order of their facts
+	turn                    turnWatch
 	deliveryRehello         deliveryRehelloState // liveMu
 	deliveryHostInitialized atomic.Bool
 
@@ -298,6 +302,7 @@ type adapter struct {
 func newAdapter() *adapter {
 	return &adapter{
 		Session:     adaptercore.NewSession("claude"),
+		turn:        turnWatch{started: time.Now()},
 		renderRoute: ipc.RenderRoute{State: ipc.RenderQueueOnly, Reason: "host not detected"},
 	}
 }
@@ -333,7 +338,7 @@ func (a *adapter) helloThen(replay func()) error {
 		Build: buildidentity.Current(), ResumeContract: upgradeContract(), UpgradeDisabled: !upgradeSupported || a.upgrade.disabled.Load(),
 		ReceiptShapeDrift: a.receiptDriftHost(),
 		Delivery:          offer, CLI: "claude", PID: os.Getpid(), CWD: cwd,
-		Capabilities: []string{"claude/channel", "event_push_renders:1"},
+		Capabilities: []string{"claude/channel", "event_push_renders:1", ipc.CapabilityTurns},
 		// Conservative fallback for old brokers: probing is also queue-only.
 		CannotRenderChannels: route.State != ipc.RenderCapable,
 		RenderState:          route.State, RenderReason: route.Reason,
@@ -346,6 +351,10 @@ func (a *adapter) helloThen(replay func()) error {
 	a.eventPushFactsConn.Store(nil)
 	if a.deliveryAccepted.Load() && slices.Contains(ack.AcceptedCapabilities, "event_push_renders:1") {
 		a.eventPushFactsConn.Store(conn)
+	}
+	a.turnFactsConn.Store(nil)
+	if a.deliveryAccepted.Load() && slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityTurns) {
+		a.turnFactsConn.Store(conn)
 	}
 	if err := a.confirmDeliveryAcceptance(conn, ack.Delivery); err != nil {
 		return err
@@ -675,6 +684,7 @@ func (a *adapter) handleInbound(ctx context.Context, raw []byte) {
 
 	if a.deliveryAccepted.Load() {
 		if in.Inbound.IsEvent() && a.deliveryFacts().Channel.EventPushRenders && a.notifyTx != nil {
+			a.turn.noteWrite(time.Now())
 			_ = a.notifyTx.Notify(ctx, "notifications/claude/channel", frame)
 		}
 		return
@@ -1055,9 +1065,9 @@ func (a *adapter) buildInstructions() string {
 	var head string
 	switch {
 	case a.HelloAck.NoConfig:
-		head = "C3 not yet configured. Run `/c3:setup` (or `c3-broker setup`) to add the bot token and chats, then restart this session."
+		head = "C3 not yet configured. Run `/c3:setup` (or `c3-broker setup`) to add bot token and chats, then restart."
 	case a.HelloAck.NoMapping:
-		head = "No saved C3 topic. Call a bare `attach`: it re-attaches, or returns a picker for the user. Or `attach(name=\"<name>\")`."
+		head = "No saved C3 topic. A bare `attach` re-attaches, or gives the user a picker. Or `attach(name=\"<name>\")`."
 	case a.HelloAck.AutoAttached && a.HelloAck.Mapping != nil:
 		// Vestigial: the broker no longer auto-attaches at hello (recovery moved
 		// to the post-hello RecoverSessionReq path, surfaced via a notification).
@@ -1073,7 +1083,7 @@ func (a *adapter) buildInstructions() string {
 	// returned in the MCP initialize RESULT (a normal JSON-RPC response the CLI
 	// always processes), NOT a channel push, so they render even in the broken
 	// session. The human separately sees the Telegram held-notice.
-	return mode.FormatRule + "\n\n" + a.liveRoutePreamble() + head + "\n\nRelay C3 adapter update system notices to the user verbatim." + permissionContractNote + attachmentReadNote + mode.Combined(caps)
+	return mode.FormatRule + "\n\n" + a.liveRoutePreamble() + head + "\n\nRelay C3 adapter update system notices to the user verbatim." + permissionContractNote + tapNote + attachmentReadNote + mode.Combined(caps)
 }
 
 // permissionContractNote is the security contract carried in the MCP instructions
@@ -1082,6 +1092,9 @@ func (a *adapter) buildInstructions() string {
 // only honors an Allow/Deny verdict from an allowlisted operator, and tapping
 // Allow over Telegram AUTHORIZES the pending tool use.
 const permissionContractNote = "\n\nPermission relay: where available, prompts show as Allow/Deny buttons; only an operator's tap counts, and Allow authorizes that tool use."
+
+// tapNote keeps an agent from waiting in its turn for a tap that comes after it.
+const tapNote = "\n\nReply-button taps wait for turn end."
 
 // attachmentReadNote tells the agent how to view an attachment. The c3 plugin's
 // PreToolUse hook allows a session's Read of a file it downloaded.

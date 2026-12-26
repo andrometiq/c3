@@ -134,7 +134,11 @@ func (w *RouteWorker) handleAttemptResult(job *attemptResultJob) {
 			w.updateAttempt(a.Token, func(a *attemptRecord) { a.Evidence = true })
 			log.Printf("attempt confirmed token=%s route=%s ms=%d", a.Token, routeKeyStr(w.key), time.Since(a.Started).Milliseconds())
 		} else {
-			w.finishAttempt(a.Token, "failed", job.Msg.Reason)
+			outcome := "failed"
+			if job.Msg.Reason == ipc.ReasonInTurn {
+				outcome = "released" // no other transport, and no pause for the route
+			}
+			w.finishAttempt(a.Token, outcome, job.Msg.Reason)
 		}
 	})
 	if !accepted {

@@ -31,7 +31,7 @@ func (w *RouteWorker) intakeFetchRows(mode string) ([]queue.TrackedInbound, int,
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	rows = rowsBefore(batchIDs(w.batch), rows)
+	rows = w.broker.withoutWaitingTaps(w.key, rowsBefore(batchIDs(w.batch), rows))
 	reserved := map[string]bool{}
 	for _, a := range w.openAttempts() {
 		for _, member := range a.Members {

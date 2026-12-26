@@ -4,6 +4,8 @@ import (
 	"context"
 	"net"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/ipc"
 )
 
 // P2: eligibility requires the owning socket, including kernel peer identity.
@@ -29,6 +31,7 @@ type deliveryWrite struct {
 	observer  *deliveryObserver
 	frame     map[string]any
 	sessionID string
+	afterTurn bool
 }
 
 func (a *adapter) startDeliveryLoops(ctx context.Context) {
@@ -64,6 +67,10 @@ func (a *adapter) writeDeliveries(ctx context.Context) {
 			}
 			wc, cancel := context.WithDeadline(ctx, req.observer.deadline)
 			reason := a.deliveryHostReason()
+			if reason == "" && req.afterTurn && a.inTurn() {
+				a.reportFacts() // before the answer, or the broker sends it again at once
+				reason = ipc.ReasonInTurn
+			}
 			if reason != "" {
 				// Readiness may change while awaiting write admission.
 				cancel()
@@ -71,6 +78,7 @@ func (a *adapter) writeDeliveries(ctx context.Context) {
 				a.upgrade.deliveryWrites.Add(-1)
 				continue
 			}
+			a.turn.noteWrite(time.Now())
 			if req.observer.cross {
 				block, err := crossSessionChannelBlock(req.frame)
 				if err == nil {

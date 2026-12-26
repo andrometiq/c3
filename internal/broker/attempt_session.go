@@ -3,10 +3,12 @@ package broker
 import (
 	"encoding/json"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/queue"
 )
 
 type negotiatedRoute struct {
@@ -23,6 +25,7 @@ type negotiatedSession struct {
 	mu      sync.Mutex
 	offer   ipc.DeliveryOffer
 	live    ipc.DeliveryLive
+	inTurn  bool // the session is in a turn; taps wait
 	proven  bool
 	slot    string
 	waiting []RouteKey
@@ -30,6 +33,46 @@ type negotiatedSession struct {
 }
 
 func (s *Stub) negotiated() bool { return s != nil && s.delivery != nil && s.deliveryReady.Load() }
+
+// tellsTurns reports whether the session's adapter says when a turn is on.
+func (s *Stub) tellsTurns() bool {
+	if !s.negotiated() {
+		return false
+	}
+	s.stubMu.Lock()
+	defer s.stubMu.Unlock()
+	return slices.Contains(s.helloAcceptedCaps, ipc.CapabilityTurns)
+}
+
+// tapTaker returns the route's session if taps reach it live. Nil also for one that
+// only fetches: it does so in a turn, and gets its taps no other way.
+func (b *Broker) tapTaker(key RouteKey) *Stub {
+	s, _ := b.Routes.Holder(key)
+	if !s.negotiated() || !s.IsConnected() || !s.canDeliverLiveOn(key) {
+		return nil
+	}
+	return s
+}
+
+// withoutWaitingTaps leaves out the taps that wait for the end of a turn: Claude Code
+// would hand one to its agent as the word of a stranger.
+func (b *Broker) withoutWaitingTaps(key RouteKey, rows []queue.TrackedInbound) []queue.TrackedInbound {
+	s := b.tapTaker(key)
+	if s == nil {
+		return rows
+	}
+	s.delivery.mu.Lock()
+	defer s.delivery.mu.Unlock()
+	if !s.delivery.inTurn {
+		return rows
+	}
+	return withoutTaps(rows)
+}
+
+func withoutTaps(rows []queue.TrackedInbound) []queue.TrackedInbound {
+	return slices.DeleteFunc(rows, func(r queue.TrackedInbound) bool { return r.Origin == queue.OriginTap })
+}
+
 func (s *Stub) claimGeneration(key RouteKey) uint64 {
 	s.stubMu.Lock()
 	defer s.stubMu.Unlock()
@@ -140,6 +183,9 @@ func (b *Broker) registerDeliveryHello(hello ipc.HelloMsg, conn *ipc.Conn, old *
 		s.ReceiptConfirming = hello.RenderState != ""
 		s.SetRenderRoute(hello.RenderState, hello.RenderReason, hello.CannotRenderChannels)
 		s.deliveryPrevious = old
+		if old != nil {
+			old.isSuperseded.Store(true)
+		}
 		if old.negotiated() && s.delivery != nil && sameDeliveryContract(old.delivery.offer, s.delivery.offer) && isPIDAlive(old.PID) {
 			live := s.delivery.live
 			s.delivery = old.delivery

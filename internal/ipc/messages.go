@@ -433,6 +433,10 @@ const CapabilityThreads = "threads:1"
 // system event says when any of them is lost.
 const CapabilityRoutes = "routes:1"
 
+// CapabilityTurns is the hello capability of an adapter that says when its
+// session is in a turn, and of a broker that then keeps taps back.
+const CapabilityTurns = "turns:1"
+
 // RecoverSessionReq is the adapter → broker request to re-attach a resumed
 // session to its last topic, keyed on the STABLE session id (the transcript /
 // --resume id) which the adapter learned from the SessionStart-hook handoff.

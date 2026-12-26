@@ -3,6 +3,34 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D059: A tap waits until Claude Code's turn is over
+
+**Date:** 2026-12-26
+
+**Decision:** a tap on a button of the agent's own message doesn't go into a
+running Claude Code turn. The broker stores it as a message in the queue file,
+and it goes in when the turn is over, alone, as a turn of its own. Taps keep
+their order. What people type or say still goes in at once, to steer the turn,
+so it can overtake a waiting tap. Allow/Deny cards, answers to `ask` and what
+comes from boards and the web chat don't wait.
+
+The adapter reads from Claude Code's own record whether a turn is on, and tells
+the broker (`turns:1`). There is no limit while a tool runs. Without one, a turn
+counts as over when nothing was written for 15 minutes. If the record is missing
+or has a form that C3 doesn't know, the tap goes in at once.
+
+**Why:** Claude Code labels what comes during a turn as not from the user. The
+agent then can't take a tap as a yes, and asks the same question again. Between
+turns the same tap has no such label. The broker holds the tap because its queue
+outlives a restart of either side, and because only one of them may repeat a
+delivery. The adapter looks once more just before it writes, and gives the tap
+back if a turn has begun.
+
+Not promised is that a tap never meets a turn: one can begin in the moment
+between that look and Claude Code taking the message. Esc before Claude Code has
+written anything leaves no trace in the record, so a tap can then wait for the
+15 minutes, or until the next turn is over.
+
 ## D058: An agent in T3 Code sends a file without asking
 
 **Date:** 2026-12-26

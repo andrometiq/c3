@@ -30,6 +30,7 @@ type Stub struct {
 	intakeActive         atomic.Bool
 	eventPushFactsActive atomic.Bool
 	deliveryPrevious     *Stub
+	isSuperseded         atomic.Bool // a newer connection shares its delivery state
 	deliveryRefused      atomic.Bool
 	retranscribes        atomic.Int32 // answers still awaited; see maxRetranscribes
 	delivery             *negotiatedSession

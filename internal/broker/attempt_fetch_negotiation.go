@@ -10,7 +10,7 @@ import (
 )
 
 func supportedCapabilities() []string {
-	return []string{"intake_metadata:1", "event_push_renders:1", "session_alert:1", ipc.CapabilityThreads, ipc.CapabilityRoutes}
+	return []string{"intake_metadata:1", "event_push_renders:1", "session_alert:1", ipc.CapabilityThreads, ipc.CapabilityRoutes, ipc.CapabilityTurns}
 }
 
 func deliveryAcceptance(offer ipc.DeliveryOffer) *ipc.DeliveryAcceptance {
@@ -56,7 +56,7 @@ func (s *Stub) acceptedLive() ipc.DeliveryLive {
 // Pin 0: hello_ack is an offer of modes, not permission to send deliver. Only
 // this first, valid adapter confirmation activates the immutable connection set.
 func (b *Broker) handleDeliveryReport(s *Stub, raw []byte) {
-	if s == nil || s.delivery == nil || s.deliveryRefused.Load() {
+	if s == nil || s.delivery == nil || s.deliveryRefused.Load() || s.isSuperseded.Load() {
 		return
 	}
 	var msg ipc.DeliveryReportMsg
@@ -85,11 +85,12 @@ func (b *Broker) handleDeliveryReport(s *Stub, raw []byte) {
 			return
 		}
 		if !s.negotiated() {
+			s.delivery.mu.Lock()
 			if ipc.ValidDeliveryLive(fields["live"]) {
-				s.delivery.mu.Lock()
 				s.delivery.live = msg.Live
-				s.delivery.mu.Unlock()
 			}
+			s.delivery.inTurn = msg.InTurn
+			s.delivery.mu.Unlock()
 			s.deliveryModes.Store(&ipc.DeliveryAcceptance{Version: 1, Modes: slices.Clone(msg.Accepted)})
 			if old := s.deliveryPrevious; old != nil {
 				b.reconnectDelivery(old, s)
@@ -133,10 +134,16 @@ func (b *Broker) handleDeliveryReport(s *Stub, raw []byte) {
 	d.mu.Lock()
 	changed := d.live != msg.Live
 	d.live = msg.Live
+	isTurnOver := d.inTurn && !msg.InTurn
+	d.inTurn = msg.InTurn
 	d.mu.Unlock()
 	if changed {
 		b.rearmDelivery(s)
 		b.refreshRecoverWelcomeIfLive(s)
+	} else if isTurnOver {
+		for _, key := range s.Routes() {
+			b.wakeDelivery(key)
+		}
 	}
 }
 

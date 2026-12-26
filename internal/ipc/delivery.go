@@ -35,7 +35,14 @@ type DeliverMsg struct {
 	Transport  string          `json:"transport"`
 	DeadlineMS int64           `json:"deadline_ms"`
 	Inbound    c3types.Inbound `json:"inbound"`
+	// AfterTurn is set only for an adapter with CapabilityTurns: during a turn it
+	// answers "failed" with ReasonInTurn instead of delivering.
+	AfterTurn bool `json:"after_turn,omitempty"`
 }
+
+// ReasonInTurn is no failure: the broker keeps the row until the turn is over.
+const ReasonInTurn = "in a turn"
+
 type AttemptResultMsg struct {
 	Op      Op     `json:"op"`
 	Token   string `json:"token"`
@@ -48,6 +55,7 @@ type DeliveryReportMsg struct {
 	Op                   Op           `json:"op"`
 	Live                 DeliveryLive `json:"live"`
 	Accepted             []string     `json:"accepted,omitzero"`
+	InTurn               bool         `json:"in_turn,omitempty"` // only with CapabilityTurns
 }
 
 func ParseDeliveryOffer(raw []byte) *DeliveryOffer {

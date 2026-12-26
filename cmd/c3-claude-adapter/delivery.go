@@ -174,7 +174,7 @@ func (a *adapter) handleDeliver(ctx context.Context, raw []byte) {
 		}
 	}
 	select {
-	case a.deliveryWrites <- deliveryWrite{token: msg.Token, observer: observer, frame: frame, sessionID: sessionID}:
+	case a.deliveryWrites <- deliveryWrite{token: msg.Token, observer: observer, frame: frame, sessionID: sessionID, afterTurn: msg.AfterTurn}:
 	default:
 		a.finishDeliveryWrite(msg.Token, observer, "write admission full")
 	}
@@ -210,15 +210,40 @@ func (a *adapter) deliveryReportFacts(conn *ipc.Conn) ipc.DeliveryLive {
 	return facts
 }
 
-func (a *adapter) pollDeliveries() {
+func (a *adapter) reportedInTurn(conn *ipc.Conn) bool {
+	return conn != nil && a.turnFactsConn.Load() == conn && a.inTurn()
+}
+
+// reportFacts tells the broker what has changed.
+func (a *adapter) reportFacts() {
+	a.deliveryReportMu.Lock()
+	defer a.deliveryReportMu.Unlock()
 	conn := a.CurrentConn()
-	facts := a.deliveryReportFacts(conn)
-	a.liveMu.Lock()
-	changed := facts != a.deliveryLastFacts || conn != a.deliveryLastFactsConn
-	if conn != nil && changed {
-		a.deliveryLastFacts = facts
-		a.deliveryLastFactsConn = conn
+	if conn == nil {
+		return
 	}
+	facts, inTurn := a.deliveryReportFacts(conn), a.reportedInTurn(conn)
+	a.liveMu.Lock()
+	changed := facts != a.deliveryLastFacts || inTurn != a.deliveryLastInTurn || conn != a.deliveryLastFactsConn
+	a.deliveryLastFacts, a.deliveryLastInTurn, a.deliveryLastFactsConn = facts, inTurn, conn
+	a.liveMu.Unlock()
+	if !changed {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := conn.WriteJSONContext(ctx, ipc.DeliveryReportMsg{Op: ipc.OpDeliveryReport, Live: facts, InTurn: inTurn}); err != nil {
+		log.Printf("delivery report failed: %v", err)
+		a.liveMu.Lock()
+		a.deliveryLastFactsConn = nil // the next poll says it again
+		a.liveMu.Unlock()
+	}
+}
+
+func (a *adapter) pollDeliveries() {
+	a.reportFacts()
+	conn := a.CurrentConn()
+	a.liveMu.Lock()
 	type result struct {
 		token    string
 		observer *deliveryObserver
@@ -260,9 +285,6 @@ func (a *adapter) pollDeliveries() {
 		}
 	}
 	a.liveMu.Unlock()
-	if changed && conn != nil {
-		writeLiveFrame(conn, ipc.DeliveryReportMsg{Op: ipc.OpDeliveryReport, Live: facts})
-	}
 	for _, r := range results {
 		a.reportDeliveryResult(r.token, r.observer)
 	}

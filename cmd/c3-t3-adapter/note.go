@@ -128,7 +128,7 @@ func words(in *c3types.Inbound) string {
 		if source.Sender.UserID != in.Sender.UserID {
 			by = " " + nameOf(source.Sender)
 		}
-		text := c3types.RenderInboundBody(&c3types.Inbound{Channel: in.Channel, Text: source.Text})
+		text := c3types.RenderInboundBody(&c3types.Inbound{Channel: in.Channel, MessageID: source.MessageID, Text: source.Text})
 		parts = append(parts, fmt.Sprintf("[msg %d%s] %s", source.MessageID, by, ofSender(text, source.ForwardOrigin)))
 	}
 	if len(parts) > 0 {

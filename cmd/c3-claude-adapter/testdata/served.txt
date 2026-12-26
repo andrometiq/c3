@@ -9,6 +9,8 @@ Relay C3 adapter update system notices to the user verbatim.\n
 \n
 Permission relay: where available, prompts show as Allow/Deny buttons; only an operator's tap counts, and Allow authorizes that tool use.\n
 \n
+Reply-button taps wait for turn end.\n
+\n
 Attachments: `download_attachment` with the file_id, then `Read` the exact path it returns (images render). The c3 plugin pre-approves that Read for this session and its subagents; if it still asks, download once more, then tell the user it needs their approval.\n
 \n
 OUTPUT MODE PROTOCOL (you track the mode):\n
@@ -71,6 +73,8 @@ Relay C3 adapter update system notices to the user verbatim.\n
 \n
 Permission relay: where available, prompts show as Allow/Deny buttons; only an operator's tap counts, and Allow authorizes that tool use.\n
 \n
+Reply-button taps wait for turn end.\n
+\n
 Attachments: `download_attachment` with the file_id, then `Read` the exact path it returns (images render). The c3 plugin pre-approves that Read for this session and its subagents; if it still asks, download once more, then tell the user it needs their approval.\n
 \n
 OUTPUT MODE PROTOCOL (you track the mode):\n
@@ -108,11 +112,13 @@ no config: initialize
 \n
 Live route: queue-only (host not detected). Permission relay: unavailable. Use fetch_queue to retrieve held messages.\n
 \n
-C3 not yet configured. Run `/c3:setup` (or `c3-broker setup`) to add the bot token and chats, then restart this session.\n
+C3 not yet configured. Run `/c3:setup` (or `c3-broker setup`) to add bot token and chats, then restart.\n
 \n
 Relay C3 adapter update system notices to the user verbatim.\n
 \n
 Permission relay: where available, prompts show as Allow/Deny buttons; only an operator's tap counts, and Allow authorizes that tool use.\n
+\n
+Reply-button taps wait for turn end.\n
 \n
 Attachments: `download_attachment` with the file_id, then `Read` the exact path it returns (images render). The c3 plugin pre-approves that Read for this session and its subagents; if it still asks, download once more, then tell the user it needs their approval.\n
 \n
@@ -156,11 +162,13 @@ web, no mapping: initialize
 \n
 Live route: queue-only (host not detected). Permission relay: unavailable. Use fetch_queue to retrieve held messages.\n
 \n
-No saved C3 topic. Call a bare `attach`: it re-attaches, or returns a picker for the user. Or `attach(name=\"<name>\")`.\n
+No saved C3 topic. A bare `attach` re-attaches, or gives the user a picker. Or `attach(name=\"<name>\")`.\n
 \n
 Relay C3 adapter update system notices to the user verbatim.\n
 \n
 Permission relay: where available, prompts show as Allow/Deny buttons; only an operator's tap counts, and Allow authorizes that tool use.\n
+\n
+Reply-button taps wait for turn end.\n
 \n
 Attachments: `download_attachment` with the file_id, then `Read` the exact path it returns (images render). The c3 plugin pre-approves that Read for this session and its subagents; if it still asks, download once more, then tell the user it needs their approval.\n
 \n

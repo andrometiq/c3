@@ -657,7 +657,7 @@ func (w *RouteWorker) handleDrainPeek(job *DrainPeekJob) {
 		job.ResultCh <- DrainPeekResult{Err: errOutboundNotImpl}
 		return
 	}
-	pending, err := w.visibleAttemptRows(-1)
+	pending, err := w.storedRows()
 	if err != nil {
 		job.ResultCh <- DrainPeekResult{Err: err}
 		return

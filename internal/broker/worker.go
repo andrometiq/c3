@@ -701,13 +701,15 @@ func (w *RouteWorker) shutdown() (isLeft bool, receipts []Job) {
 		return false, nil
 	}
 	for _, item := range dropped {
-		if resender := w.resender(); resender == "" {
+		if item.IsEvent() {
+			isLeft = w.storeTap(item.Inbound) || isLeft
+		} else if resender := w.resender(); resender == "" {
 			w.accept(item, resender)
 		} else {
 			w.markPersistFailed(item.Inbound)
 		}
 	}
-	return len(w.batch) > 0, receipts
+	return isLeft || len(w.batch) > 0, receipts
 }
 
 // drainOnShutdown makes "worker exiting" and "Submit accepting" mutually exclusive
@@ -750,7 +752,8 @@ func (w *RouteWorker) drainOnShutdown() (dropped []inboundOccurrence, receipts [
 				// An un-started inbound: shutdown() recovers ordinary messages.
 				// Events are never persisted (no seam; offset already marked done
 				// in dispatchUpdate), so they need no recovery.
-				if job.Inbound != nil && !job.Inbound.IsEvent() {
+				// But a tap for the agent can be stored, and nobody taps twice.
+				if job.Inbound != nil && (!job.Inbound.IsEvent() || isAgentTap(job.Inbound)) {
 					dropped = append(dropped, accepted(job))
 				}
 			case JobAttemptResult:

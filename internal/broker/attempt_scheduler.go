@@ -188,6 +188,10 @@ func (w *RouteWorker) scheduleAttempt(ctx context.Context, inbound bool) {
 		state.clearCycle()
 		d.mu.Unlock()
 		w.releaseAttemptSlot(s, oldToken)
+		if oldToken != "" && len(eligible) == 0 { // its rows are gone or wait; others may have come
+			w.scheduleAttempt(ctx, inbound)
+			return
+		}
 		w.evaluateAttemptHeld(s)
 		return
 	}
@@ -203,16 +207,17 @@ func (w *RouteWorker) scheduleAttempt(ctx context.Context, inbound bool) {
 	d.waiting = slices.DeleteFunc(d.waiting, func(k RouteKey) bool { return k == w.key })
 	d.slot = token
 	d.mu.Unlock()
+	isTap := func(i int) bool { return eligible[i].Origin == queue.OriginTap }
 	var batch []*c3types.Inbound
 	for i, size := 0, 0; i < min(len(eligible), maxPushMessages) && size <= ipc.MaxFrameSize; i++ {
 		in := &eligible[i].Inbound
-		if len(batch) > 0 && (w.broker.isFromGuest(in) || w.broker.isFromGuest(batch[0])) {
-			break // a guest's message travels alone; the rest goes in the next attempt
+		if len(batch) > 0 && (w.broker.isFromGuest(in) || w.broker.isFromGuest(batch[0]) || isTap(i) || isTap(0)) {
+			break // a guest's message and a tap travel alone; the rest goes in the next attempt
 		}
 		batch = append(batch, in)
 		size += encodedSize(*in)
 	}
-	frame := ipc.DeliverMsg{Op: ipc.OpDeliver, Token: token, Transport: transport, DeadlineMS: 15000}
+	frame := ipc.DeliverMsg{Op: ipc.OpDeliver, Token: token, Transport: transport, DeadlineMS: 15000, AfterTurn: isTap(0) && s.tellsTurns()}
 	fits := func(batch []*c3types.Inbound) (int, bool) {
 		frame.Inbound = w.broker.markGuest(*mergeBatch(batch))
 		data, err := json.Marshal(frame)

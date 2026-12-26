@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/Andrometiq/c3/internal/c3types"
@@ -45,6 +46,9 @@ func eventMessage(ev *c3types.Inbound) *c3types.Inbound {
 			return nil
 		}
 		messageID = cb.MessageID
+		if sender == (c3types.Sender{}) {
+			sender = cb.Actor // or a guest's tap would pass as the owner's
+		}
 		label := ""
 		if cb.Label != "" {
 			label = fmt.Sprintf(" %q", cb.Label)
@@ -81,6 +85,33 @@ func eventActor(actor c3types.Sender) string {
 		return strings.NewReplacer("\n", "\\n", "\r", "\\r").Replace(label)
 	}
 	return "unknown actor"
+}
+
+// storeTap stores a tap for a session whose adapter says when a turn is on, so
+// that it can wait for the turn's end and outlive a restart. Without a store it
+// goes out at once, as other events do.
+func (w *RouteWorker) storeTap(ev *c3types.Inbound) bool {
+	holder, _ := w.broker.Routes.Holder(w.key)
+	if ev.Kind != c3types.InboundCallback || !holder.tellsTurns() || !holder.IsAlive() || w.broker.Queue == nil {
+		return false
+	}
+	converted := eventMessage(ev)
+	if converted == nil {
+		return false
+	}
+	qrk := queueRouteKey(w.key)
+	if err := w.broker.Queue.AppendTap(qrk, converted); err != nil {
+		log.Printf("tap not stored chan=%s topic=%s: %v", w.key.Channel, TopicKeyStr(w.key), err)
+		return false
+	}
+	w.evictIfOverCap(qrk)
+	return true
+}
+
+// isAgentTap leaves out taps on C3's own cards.
+func isAgentTap(ev *c3types.Inbound) bool {
+	return ev.Kind == c3types.InboundCallback && ev.Event != nil && ev.Event.Callback != nil &&
+		!slices.ContainsFunc(reservedCallbackPrefixes, func(p string) bool { return strings.HasPrefix(ev.Event.Callback.Data, p) })
 }
 
 // convertEvent stores an event as a message, which passed the plugins as an event

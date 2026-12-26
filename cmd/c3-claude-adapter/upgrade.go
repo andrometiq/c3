@@ -56,6 +56,7 @@ type adapterUpgrade struct {
 type upgradeResumeState struct {
 	Receipts       receiptDiagnostics
 	Contract       string
+	Started        time.Time // of the session's first adapter
 	MCP            mcp.ServerSessionState
 	Routes         []ipc.RouteRef
 	Output         *ipc.RouteRef
@@ -100,6 +101,9 @@ func (a *adapter) restoreUpgrade(args []string) (*mcp.ServerSessionOptions, erro
 	a.receiptDiagnostics = state.Receipts
 	if a.receiptDiagnostics.HostVersion == "" && state.MCP.InitializeParams.ClientInfo != nil {
 		a.receiptDiagnostics.HostVersion = ipc.ReceiptHostVersion(state.MCP.InitializeParams.ClientInfo.Version)
+	}
+	if !state.Started.IsZero() {
+		a.turn.started = state.Started
 	}
 	a.upgrade.resumed = true
 	a.dispatched.Store(true)
@@ -157,7 +161,7 @@ func (a *adapter) pollUpgrade(now time.Time) {
 	if !u.reported {
 		if c := a.CurrentConn(); c != nil {
 			if a.deliveryAccepted.Load() {
-				writeLiveFrame(c, ipc.DeliveryReportMsg{Op: ipc.OpDeliveryReport, Live: a.deliveryReportFacts(c)})
+				a.reportFacts()
 			} else {
 				a.liveMu.Lock()
 				a.renderRoute = ipc.RenderRoute{State: ipc.RenderQueueOnly, Reason: "adapter upgrade pending"}
@@ -238,7 +242,7 @@ func (a *adapter) tryUpgrade(hint *ipc.UpgradeHint) string {
 		u.disabled.Store(true)
 		return "installed binary or MCP contract changed"
 	}
-	state := upgradeResumeState{Receipts: a.receiptDiagnostics, Contract: upgradeContract(), MCP: u.wire.state, Routes: a.Routes, Output: a.OutputRoute, Attach: a.LastAttach, AttachStableID: a.lastAttachStableID, Guidance: a.InstructionsChannel}
+	state := upgradeResumeState{Receipts: a.receiptDiagnostics, Contract: upgradeContract(), Started: a.turn.start(), MCP: u.wire.state, Routes: a.Routes, Output: a.OutputRoute, Attach: a.LastAttach, AttachStableID: a.lastAttachStableID, Guidance: a.InstructionsChannel}
 	a.idmu.Lock()
 	state.StableID, state.Handoff = a.currentStableID, a.currentHandoffEntry
 	a.idmu.Unlock()

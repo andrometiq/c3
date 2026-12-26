@@ -113,10 +113,11 @@ func AttachmentBodyLabel(attachments []Attachment) string {
 // Outside a board, a text with any line, the first included, that reads as the
 // "[board …]" header C3 writes for a board message is %q-quoted too, so a
 // Telegram or web chat message cannot pass as the owner on a board, an
-// approval included.
+// approval included. The "[button tap]" that C3 writes for a tap is guarded the
+// same way: that text has no message id, and what people write has one.
 func RenderInboundBody(in *Inbound) string {
 	if len(in.Merged) == 0 {
-		if in.Channel != boardChannelName && TextCouldForgeBoardHeader(in.Text) {
+		if in.Channel != boardChannelName && TextCouldForgeBoardHeader(in.Text) || in.MessageID != 0 && textCouldForgeTap(in.Text) {
 			return fmt.Sprintf("%q", in.Text)
 		}
 		return in.Text
@@ -140,7 +141,7 @@ func RenderInboundBody(in *Inbound) string {
 			fmt.Fprintf(&prefix, " fwd %s", lineSafeName(source.ForwardOrigin.Name))
 		}
 		text := source.Text
-		if BodyCouldForgeLine(text, fragmentPrefixes) || in.Channel != boardChannelName && TextCouldForgeBoardHeader(text) {
+		if BodyCouldForgeLine(text, fragmentPrefixes) || in.Channel != boardChannelName && TextCouldForgeBoardHeader(text) || source.MessageID != 0 && textCouldForgeTap(text) {
 			text = fmt.Sprintf("%q", text)
 		}
 		fmt.Fprintf(&prefix, "] %s", text)
@@ -160,17 +161,25 @@ const boardChannelName = "board"
 // BodyCouldForgeLine reads "[ msg". A mention mid-line, or a word such as
 // "[boarding", is not a header.
 func TextCouldForgeBoardHeader(text string) bool {
+	return hasBracketLine(text, func(rest string) bool {
+		after, found := strings.CutPrefix(rest, "board")
+		next, _ := utf8.DecodeRuneInString(after)
+		return found && (after == "" || unicode.IsSpace(next))
+	})
+}
+
+func textCouldForgeTap(text string) bool {
+	return hasBracketLine(text, func(rest string) bool {
+		return strings.HasPrefix(strings.Join(strings.Fields(rest), " "), "button tap")
+	})
+}
+
+// hasBracketLine reports whether any line opens with "[" and is a match after it.
+func hasBracketLine(text string, isMatch func(rest string) bool) bool {
 	for _, line := range strings.FieldsFunc(text, IsLineBreak) {
 		s := strings.ToLower(strings.TrimLeftFunc(strings.Map(DropInvisibleRune, line), unicode.IsSpace))
 		rest, isBracket := strings.CutPrefix(s, "[")
-		if !isBracket {
-			continue
-		}
-		after, found := strings.CutPrefix(strings.TrimLeftFunc(rest, unicode.IsSpace), "board")
-		if !found {
-			continue
-		}
-		if next, _ := utf8.DecodeRuneInString(after); after == "" || unicode.IsSpace(next) {
+		if isBracket && isMatch(strings.TrimLeftFunc(rest, unicode.IsSpace)) {
 			return true
 		}
 	}
