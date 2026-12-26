@@ -72,6 +72,11 @@ def wait_for(check, timeout, description):
     raise TimeoutError(description)
 
 
+def broker_env(binaries):
+    """The broker tells an adapter to replace itself with the one on PATH: that has to be the one under test."""
+    return {**os.environ, "PATH": str(binaries) + os.pathsep + os.environ.get("PATH", "")}
+
+
 class Host:
     def __init__(self, root, claude, broker, adapter, scripts, cell, version, timeout=90):
         self.root, self.claude, self.cell, self.timeout = root, claude, cell, timeout
@@ -179,11 +184,14 @@ class Host:
         # Confirm the line appeared in, then left, the input box.
         self.tmux("send-keys", "-t", "matrix", "-l", "--", text)
         probe = flatten(text)[:40]
-        composer = self.composer()
-        if composer is None:
-            raise HostSetupError("unrecognized composer; submission uncertain; see control/pane.txt")
-        if flatten(text) not in flatten(composer):
-            raise HostSetupError("prompt not observed in composer; submission uncertain; see control/pane.txt")
+        for _ in range(20):  # right after a start the box is drawn late
+            composer = self.composer()
+            if composer is not None and flatten(text) in flatten(composer):
+                break
+            time.sleep(0.25)
+        else:
+            what = "unrecognized composer" if composer is None else "prompt not observed in composer"
+            raise HostSetupError(what + "; submission uncertain; see control/pane.txt")
         for attempt in range(5):
             self.tmux("send-keys", "-t", "matrix", "Enter")
             for _ in range(6):

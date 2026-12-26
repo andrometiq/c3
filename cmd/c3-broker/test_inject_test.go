@@ -26,6 +26,12 @@ func TestScratchServeRequiresOptInAndNewDirectory(t *testing.T) {
 	}
 }
 
+func TestTestServeGoesOnOnlyInItsOwnDirectory(t *testing.T) {
+	if err := runTestServe([]string{"--allow-test-inject", "--again", "--state", t.TempDir()}); err == nil {
+		t.Fatal("took a directory that it hadn't made")
+	}
+}
+
 func TestInjectRequiresExplicitSocket(t *testing.T) {
 	if err := runInject([]string{"--topic", "1", "--text", "example"}); err == nil {
 		t.Fatal("used implicit socket")

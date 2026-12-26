@@ -24,17 +24,18 @@ func runInject(args []string) error {
 	var req ipc.TestInjectReq
 	socket := f.String("socket", "", "required explicit scratch broker socket; never auto-starts a broker")
 	f.Int64Var(&req.Topic, "topic", 0, "test topic id")
-	f.StringVar(&req.Text, "text", "", "generic synthetic text, or final voice transcript")
+	f.StringVar(&req.Text, "text", "", "generic synthetic text, final voice transcript, or the data of a tapped button")
 	f.Int64Var(&req.From, "from", 1, "synthetic sender id: 1 is the operator, any other a guest")
 	voice := f.Bool("voice", false, "persist a voice placeholder then resolve its transcript")
 	photo := f.Bool("photo", false, "include synthetic photo metadata")
+	tap := f.Bool("tap", false, "a tap on a button of the agent's message")
 	f.IntVar(&req.Count, "count", 1, "1 or 2 messages in one debounce window")
 	f.IntVar(&req.VoiceDelayMS, "voice-delay-ms", 0, "delay local transcription, 0..60000")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if *socket == "" || f.NArg() != 0 || (*voice && *photo) {
-		return errors.New("inject requires --socket and mutually exclusive --voice/--photo")
+	if *socket == "" || f.NArg() != 0 || (*voice && *photo) || (*tap && (*voice || *photo)) {
+		return errors.New("inject requires --socket and mutually exclusive --voice/--photo/--tap")
 	}
 	req.Op = ipc.OpTestInject
 	req.Kind = "text"
@@ -43,6 +44,9 @@ func runInject(args []string) error {
 	}
 	if *photo {
 		req.Kind = "photo"
+	}
+	if *tap {
+		req.Kind = "tap"
 	}
 	nc, err := net.DialTimeout("unix", *socket, time.Second)
 	if err != nil {
@@ -87,6 +91,7 @@ func runTestServe(args []string) error {
 	f := flag.NewFlagSet("test-serve", flag.ContinueOnError)
 	allow := f.Bool("allow-test-inject", os.Getenv("C3_ALLOW_TEST_INJECT") == "1", "explicitly enable synthetic local input")
 	state := f.String("state", "", "required NEW absolute private scratch directory; socket is <state>/c3.sock")
+	isAgain := f.Bool("again", false, "go on in the scratch directory of an earlier test-serve, as after a restart")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -97,8 +102,15 @@ func runTestServe(args []string) error {
 		return errors.New("test-serve requires a new absolute --state directory")
 	}
 	// Refuse existing directories, including production state and symlinks.
-	if err := os.Mkdir(*state, 0700); err != nil {
+	mark := filepath.Join(*state, "made-by-test-serve")
+	if *isAgain {
+		if _, err := os.Lstat(mark); err != nil {
+			return fmt.Errorf("--again needs the scratch directory of an earlier test-serve: %w", err)
+		}
+	} else if err := os.Mkdir(*state, 0700); err != nil {
 		return fmt.Errorf("create NEW scratch state: %w", err)
+	} else if err := os.WriteFile(mark, nil, 0600); err != nil {
+		return err
 	}
 	for name, value := range map[string]string{
 		"XDG_RUNTIME_DIR": *state, "XDG_CONFIG_HOME": filepath.Join(*state, "config"),
@@ -109,7 +121,7 @@ func runTestServe(args []string) error {
 			return err
 		}
 	}
-	lf, err := os.OpenFile(filepath.Join(*state, "broker.log"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	lf, err := os.OpenFile(filepath.Join(*state, "broker.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}

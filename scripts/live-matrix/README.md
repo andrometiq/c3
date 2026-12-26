@@ -110,6 +110,16 @@ python3 -m unittest discover -s scripts/live-matrix -p 'test_*.py'
 bash -n scripts/live-matrix/run.sh
 ```
 
+`taps.py` asks one question of a real Claude Code: does a tap on a button wait until
+the turn is over, and count as the user's word then? It taps during a tool, twice,
+beside a typed message, with a broker restart in between, after Esc, and between
+turns, and reads the answers from Claude Code's own record. Run it when a new version
+may write that record in another way. One session per transport, about 5 minutes each:
+
+```sh
+python3 scripts/live-matrix/taps.py
+```
+
 Host CLI/plugin flags follow the [Claude Code CLI reference](https://code.claude.com/docs/en/cli-usage),
 [plugin reference](https://code.claude.com/docs/en/plugins-reference), and
 [channel guide](https://code.claude.com/docs/en/channels). Live execution is still

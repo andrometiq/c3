@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from collect import attempt_events, collect, export_fixtures, notice_evidence
-from host import Host, HostSetupError, read_jsonl, wait_for
+from host import Host, HostSetupError, broker_env, read_jsonl, wait_for
 from matrix import cells, selection, selection_summary
 
 
@@ -66,7 +66,8 @@ def run_cell(args, cell, binaries, repo, version):
     evidence = {"setup_errors": [], "injected": False, "rows_final": None}
     try:
         with (root / "broker-stderr.log").open("wb") as err:
-            broker_process = subprocess.Popen([str(binaries / "c3-broker"), "test-serve", "--allow-test-inject", "--state", str(root / "broker")], stdout=err, stderr=err)
+            broker_process = subprocess.Popen([str(binaries / "c3-broker"), "test-serve", "--allow-test-inject", "--state", str(root / "broker")],
+                                              env=broker_env(binaries), stdout=err, stderr=err)
         wait_for(lambda: (root / "broker/c3.sock").is_socket(), 10, "scratch broker socket did not appear")
         host = Host(root, args.claude, binaries / "c3-broker", binaries / "c3-claude-adapter", Path(__file__).parent.resolve(), cell, version, args.setup_timeout)
         if cell.session == "resumed":

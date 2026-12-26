@@ -56,8 +56,8 @@ func (b *Broker) Inject(req ipc.TestInjectReq) ipc.TestInjectResp {
 	if req.Kind == "" {
 		req.Kind = "text"
 	}
-	if req.Topic < 1 || req.Text == "" || len(req.Text) > 64*1024 || req.Count < 1 || req.Count > 2 || req.VoiceDelayMS < 0 || req.VoiceDelayMS > 60000 || (req.Kind != "text" && req.Kind != "voice" && req.Kind != "photo") || (req.Kind != "voice" && req.VoiceDelayMS != 0) {
-		r.Err = "require topic >= 1, nonempty text <= 64 KiB, count 1..2, kind text/voice/photo and voice delay 0..60000 ms"
+	if req.Topic < 1 || req.Text == "" || len(req.Text) > 64*1024 || req.Count < 1 || req.Count > 2 || req.VoiceDelayMS < 0 || req.VoiceDelayMS > 60000 || (req.Kind != "text" && req.Kind != "voice" && req.Kind != "photo" && req.Kind != "tap") || (req.Kind != "voice" && req.VoiceDelayMS != 0) {
+		r.Err = "require topic >= 1, nonempty text <= 64 KiB, count 1..2, kind text/voice/photo/tap and voice delay 0..60000 ms"
 		return r
 	}
 	if req.From == 0 {
@@ -71,7 +71,11 @@ func (b *Broker) Inject(req ipc.TestInjectReq) ipc.TestInjectResp {
 			r.Err = "synthetic route not allowlisted"
 			return r
 		}
-		if req.Kind != "text" {
+		switch req.Kind {
+		case "tap":
+			in.Text, in.Kind = "", c3types.InboundCallback
+			in.Event = &c3types.InboundEvent{Callback: &c3types.CallbackEvent{CallbackID: fmt.Sprintf("test-%d", id), MessageID: id, Actor: in.Sender, Data: req.Text}}
+		case "voice", "photo":
 			fileID := fmt.Sprintf("test-%d", id)
 			mime := "image/png"
 			if req.Kind == "voice" {
