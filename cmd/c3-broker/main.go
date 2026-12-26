@@ -435,7 +435,7 @@ Usage:
                         approval for (consuming it), and a Read of a Telegram,
                         board, or upload attachment download_attachment
                         returned to the same session, and in T3 Code C3's own
-                        tools, except to send a file, to change the chat
+                        tools, except to change the chat
                         or to write where the user didn't. Otherwise prints
                         nothing; always exits 0.
   c3-broker agy-pretooluse-hook

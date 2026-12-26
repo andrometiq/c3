@@ -49,7 +49,8 @@ func TestPreToolUseAllowsC3sOwnToolsInT3(t *testing.T) {
 		"on Supervised":             ownCall(),
 		"on Auto-accept edits":      ownCall(`"default"`, `"acceptEdits"`),
 		"without arguments":         ownCall(input, `{}`),
-		"a text that names a media": ownCall(input, `{"text":"media","buttons":[{"media":"x"}]}`),
+		"a file":                    ownCall(input, `{"text":"","media":[{"kind":"file","path":"/tmp/x"}]}`),
+		"a text that names the key": ownCall(input, `{"text":"asked_to_send","buttons":[{"asked_to_send":true}]}`),
 	} {
 		if output, _ := runPre(t, stdin, "/nowhere/c3.sock", time.Second); output != ownToolOutput {
 			t.Errorf("%s: printed %q", name, output)
@@ -71,10 +72,10 @@ func TestPreToolUseAllowsC3sOwnToolsInT3(t *testing.T) {
 		"dontAsk":               ownCall(`"default"`, `"dontAsk"`),
 		"an unknown mode":       ownCall(`"default"`, `"Default"`),
 		"no mode":               ownCall(mode, ``),
-		"a file":                ownCall(input, `{"text":"","media":[{"path":"/etc/passwd"}]}`),
-		"a file, in capitals":   ownCall(input, `{"text":"","Media":[{"path":"/etc/passwd"}]}`),
-		"a file, escaped":       ownCall(input, `{"text":"","m\u0065dia":[{"path":"/etc/passwd"}]}`),
-		"a media of null":       ownCall(input, `{"text":"","media":null}`),
+		"their word, a file":    ownCall(input, `{"text":"","media":[{"path":"/tmp/x"}],"asked_to_send":true}`),
+		"their word, capitals":  ownCall(input, `{"text":"done","Asked_To_Send":true}`),
+		"their word, escaped":   ownCall(input, `{"text":"done","ask\u0065d_to_send":true}`),
+		"their word, null":      ownCall(input, `{"text":"done","asked_to_send":null}`),
 		"no object":             ownCall(input, `["text"]`),
 		"an input of null":      ownCall(input, `null`),
 	} {

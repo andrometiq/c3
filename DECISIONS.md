@@ -3,6 +3,22 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D058: An agent in T3 Code sends a file without asking
+
+**Date:** 2026-12-26
+
+**Decision:** with Claude Code and C3's plugin, a reply that carries a file
+brings no question on Supervised and on Auto-accept edits, as one without a file
+never did. Taking or leaving a chat still asks, and so does writing to the chat
+because the user asked for that in T3's own window. Other agents ask as before.
+
+**Why:** the owner chose it, knowing what the question was for: a guest could
+talk an agent into sending a file that the computer's user can read. The answer
+to that is whom you invite. A question at each picture or report that an agent
+sends costs more than it guards, and on Auto and with full access there was none
+anyway. C3 reads the file itself, so Claude Code's rules for reading files don't
+cover this way. C3 still refuses its own keys, as a file or as text.
+
 ## D057: A message is stored when it comes, and delivered when its window ends
 
 **Date:** 2026-12-26

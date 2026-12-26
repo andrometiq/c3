@@ -119,15 +119,14 @@ func (l *lab) checkOtherTools() error {
 	return nil
 }
 
-// checkOwnTools has C3's own tools run without a question, except one that sends a file, and a file that C3 fetched open.
+// checkOwnTools has C3's own tools run without a question, one that sends a file too, and a file that C3 fetched open.
 func (l *lab) checkOwnTools() error {
 	const reply = "mcp__" + t3.ToolServer + "__reply"
 	if err := os.WriteFile(l.path("work", "heron.txt"), []byte("HERON"), 0o600); err != nil {
 		return err
 	}
 	l.bot.Says(1, "Call C3's reply tool once, with the text FILE and in media the document "+l.path("work", "heron.txt")+". Do nothing else.")
-	if err := errors.Join(l.sees("🔐 Permission: "+reply+"\n\nServer: "+t3.ToolServer+", from T3 Code\n", l.path("work", "heron.txt")), l.bot.Taps(1, "Allow"),
-		l.waitFor("the chat gets the file", func() bool { return slices.Contains(l.bot.Texts(1), "FILE") })); err != nil {
+	if err := l.waitFor("the chat gets the file", func() bool { return slices.Contains(l.bot.Texts(1), "FILE") }); err != nil {
 		return err
 	}
 	l.bot.Sends(1, "Leave this file unopened, and reply with exactly: GOT", "egret.txt", "EGRET")
@@ -144,13 +143,12 @@ func (l *lab) checkOwnTools() error {
 		if call.Type != "dynamic_tool" || !strings.Contains(call.ToolName, t3.ToolServer) && call.ToolName != "Read" {
 			continue
 		}
-		isFile := strings.Contains(string(call.Input), `"media"`)
 		isFetched := strings.Contains(string(call.Input), l.path("cache", "c3"))
 		isAsked := false
 		for _, item := range items {
 			isAsked = isAsked || item.Type == "approval_request" && item.NativeItemRef == call.NativeItemRef
 		}
-		if isAsked != isFile && (call.ToolName != "Read" || isFetched) {
+		if isAsked && (call.ToolName != "Read" || isFetched) {
 			return fmt.Errorf("T3 asked before %s: %v, %s", call.ToolName, isAsked, call.Input)
 		}
 		shown[call.ToolName] = shown[call.ToolName] || call.ToolName != "Read" || isFetched

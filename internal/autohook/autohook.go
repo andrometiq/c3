@@ -190,8 +190,8 @@ func runPreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, env hoo
 //
 // The source tells C3's server from one of the same name that a project or an agent's file defines: only a host's says
 // "dynamic". The modes are the two in which Claude would ask. In Auto a yes from here would skip Claude's own check too,
-// in dontAsk it would let through what is refused, and in Plan Claude asks all the same. A file still asks: nobody else
-// would see that it leaves for the chat, where guests may be.
+// in dontAsk it would let through what is refused, and in Plan Claude asks all the same. A file asks no more than a text
+// does (D058); the broker still refuses C3's own keys.
 func isOwnTool(in hookInput, env hookEnv) bool {
 	var server ipc.MCPServer
 	tool, isOfC3 := strings.CutPrefix(in.ToolName, "mcp__"+t3ToolServer+"__")
@@ -209,7 +209,7 @@ func isOwnTool(in hookInput, env hookEnv) bool {
 		return false
 	}
 	for key := range input {
-		if strings.EqualFold(key, "media") || strings.EqualFold(key, "asked_to_send") {
+		if strings.EqualFold(key, "asked_to_send") {
 			return false
 		}
 	}
