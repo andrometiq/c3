@@ -1192,7 +1192,7 @@
   async function upload({ part, wasPagePart, blob, mimeType, segment, hasMore, recordingId, ref, sel, isCommand, ends, releaseStop }) {
     const key = `voice-${++voiceKeys}-${randomID().slice(0, 8)}`;
     const initialMime = voiceMimeType(mimeType || blob.type);
-    let clientId = randomID();
+    const clientId = randomID();
     const isPagePart = Boolean(wasPagePart);
     let targetPart = effectiveVoicePart({ part, wasPagePart: isPagePart });
     const at = new Date().toISOString();
@@ -1223,41 +1223,51 @@
         tellVoice({ ...voice, status: "not_sent", error: "selection" }, !refusalsTold.has(sel)); // the refusal's notice said it all
         return false;
       }
-      let resolvedRef = liveReplyRef(sel, resolved.ref);
-      let isReplyDropped = Boolean(resolved.ref && !resolvedRef);
+      const resolvedRef = liveReplyRef(sel, resolved.ref);
+      const isReplyDropped = Boolean(resolved.ref && !resolvedRef);
       targetPart = effectiveVoicePart({ part, wasPagePart: isPagePart });
+      let ready = uploads.get(key) ?? initialVoice;
       if (targetPart !== initialVoice.lastSentPart || (resolvedRef || 0) !== initialVoice.ref) {
-        const updated = { ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: resolvedRef || 0 };
-        uploads.set(key, updated);
-        await writeStoredVoice(updated);
+        ready = { ...ready, lastSentPart: targetPart, ref: resolvedRef || 0 };
+        uploads.set(key, ready);
+        await writeStoredVoice(ready);
       }
-      let sent = await postVoice({ "Content-Type": initialMime, ...voiceHeaders({ part: targetPart, segment, hasMore, recordingId, ref: resolvedRef }) }, blob,
-        (attempt) => tellVoice({ ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: resolvedRef || 0, clientId, status: "sending", attempt }, false), clientId);
-      if (sent.error === "invalid" && !sel && resolvedRef) {
-        resolvedRef = undefined;
-        isReplyDropped = true;
-        clientId = randomID(); // X-Reply-To changed: fresh client_id avoids 409 conflict
-        const updated = { ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: 0, clientId };
-        uploads.set(key, updated);
-        await writeStoredVoice(updated);
-        sent = await postVoice({ "Content-Type": initialMime, ...voiceHeaders({ part: targetPart, segment, hasMore, recordingId, ref: undefined }) }, blob,
-          (attempt) => tellVoice({ ...(uploads.get(key) ?? initialVoice), lastSentPart: targetPart, ref: 0, clientId, status: "sending", attempt }, false), clientId);
-      }
-      if (isCommand) noteCommand(part, { ...sent, isVoice: true });
-      if (!sent.error) {
-        await deleteStoredVoice(key);
-        if (ends) endFailure(part, ends);
-        if (isReplyDropped) notify("Voice note sent without its reply: that message left the board.", false);
-        if (targetPart !== part) notify("Voice note sent to General (its original part left the board).", false);
-        tellVoice({ ...(uploads.get(key) ?? initialVoice), part: targetPart, lastSentPart: targetPart, ref: resolvedRef || 0, blob: null, status: "sent", error: "", httpStatus: 0, id: sent.id }, false);
-        return true;
-      }
-      dropReplacedFailure();
-      const failed = { ...(uploads.get(key) ?? initialVoice), part, lastSentPart: targetPart, ref: resolvedRef || 0, clientId, status: "not_sent", error: sent.error, httpStatus: sent.status || 0 };
-      await writeStoredVoice(failed);
-      tellVoice(failed, true);
-      return false;
+      return deliverVoice(ready, { isReplyDropped, reportReplyDrop: true,
+        onSent: (sent) => { if (isCommand) noteCommand(part, { ...sent, isVoice: true }); if (ends) endFailure(part, ends); },
+        onFailed: (sent) => { if (isCommand) noteCommand(part, { ...sent, isVoice: true }); dropReplacedFailure(); } });
     });
+  }
+
+  /** Posts one prepared, stored voice record: retries once without a stale plain reply ref (with a fresh client_id),
+   *  deletes its IndexedDB copy only once C3 confirms delivery with an id, or keeps the recording as not_sent. */
+  async function deliverVoice(voice, { isReplyDropped = false, reportReplyDrop = false, onSent, onFailed } = {}) {
+    const { key, part } = voice, targetPart = voice.lastSentPart || part;
+    let ref = voice.ref || undefined, clientId = voice.clientId;
+    const post = (replyRef) => postVoice({ "Content-Type": voice.mimeType, ...voiceHeaders({ part: targetPart, segment: voice.segment, hasMore: voice.has_more, recordingId: voice.recordingId, ref: replyRef }) },
+      voice.blob, (attempt) => tellVoice({ ...(uploads.get(key) ?? voice), lastSentPart: targetPart, ref: replyRef || 0, clientId, status: "sending", attempt }, false), clientId);
+    let sent = await post(ref);
+    if (sent.error === "invalid" && !voice.isSelection && ref) {
+      ref = undefined;
+      isReplyDropped = true;
+      clientId = randomID(); // X-Reply-To changed: fresh client_id avoids 409 conflict
+      const updated = { ...(uploads.get(key) ?? voice), lastSentPart: targetPart, ref: 0, clientId };
+      uploads.set(key, updated);
+      await writeStoredVoice(updated);
+      sent = await post(undefined);
+    }
+    if (!sent.error) {
+      await deleteStoredVoice(key);
+      onSent?.(sent);
+      if (reportReplyDrop && isReplyDropped) notify("Voice note sent without its reply: that message left the board.", false);
+      if (targetPart !== part) notify("Voice note sent to General (its original part left the board).", false);
+      tellVoice({ ...(uploads.get(key) ?? voice), part: targetPart, lastSentPart: targetPart, ref: ref || 0, blob: null, status: "sent", error: "", httpStatus: 0, id: sent.id }, false);
+      return true;
+    }
+    onFailed?.(sent);
+    const failed = { ...(uploads.get(key) ?? voice), part, lastSentPart: targetPart, ref: ref || 0, clientId, status: "not_sent", error: sent.error, httpStatus: sent.status || 0 };
+    await writeStoredVoice(failed);
+    tellVoice(failed, true);
+    return false;
   }
 
   /** Resends a kept not-sent voice note using the same client_id when unchanged (exact-once), falling back to
@@ -1269,11 +1279,11 @@
     const prevSentPart = voice.lastSentPart || origPart;
     const targetPart = effectiveVoicePart(voice);
     const nextIsSelection = voice.error === "selection" ? false : Boolean(voice.isSelection);
-    let nextRef = voice.error === "selection" ? undefined : (nextIsSelection ? voice.ref : liveReplyRef(false, voice.ref));
+    const nextRef = voice.error === "selection" ? undefined : (nextIsSelection ? voice.ref : liveReplyRef(false, voice.ref));
     // Rotate client_id when target/ref changed, on 409 conflict, or on cached server 403 forbidden (never emitted, so safe).
     const needsFreshId = targetPart !== prevSentPart || (nextRef || 0) !== (voice.ref || 0)
       || voice.error === "conflict" || voice.error === "forbidden" || !voice.clientId;
-    let clientId = needsFreshId ? randomID() : voice.clientId;
+    const clientId = needsFreshId ? randomID() : voice.clientId;
     const mimeType = voiceMimeType(voice.mimeType || voice.blob.type);
     const sendingVoice = { ...voice, part: origPart, lastSentPart: targetPart, isSelection: nextIsSelection, ref: nextRef || 0, clientId, mimeType, status: "sending", error: "", httpStatus: 0, attempt: 0 };
     tellVoice(sendingVoice, false);
@@ -1295,36 +1305,14 @@
         return false;
       }
       await writeStoredVoice(sendingVoice);
-      let sent = await postVoice({ "Content-Type": mimeType, ...voiceHeaders({ part: targetPart, segment: sendingVoice.segment, hasMore: sendingVoice.has_more, recordingId: sendingVoice.recordingId, ref: nextRef || undefined }) },
-        sendingVoice.blob,
-        (attempt) => tellVoice({ ...(uploads.get(key) ?? sendingVoice), status: "sending", attempt }, false), clientId);
-      if (sent.error === "invalid" && !nextIsSelection && nextRef) {
-        nextRef = undefined;
-        clientId = randomID();
-        const updated = { ...(uploads.get(key) ?? sendingVoice), ref: 0, clientId };
-        uploads.set(key, updated);
-        await writeStoredVoice(updated);
-        sent = await postVoice({ "Content-Type": mimeType, ...voiceHeaders({ part: targetPart, segment: sendingVoice.segment, hasMore: sendingVoice.has_more, recordingId: sendingVoice.recordingId, ref: undefined }) },
-          sendingVoice.blob,
-          (attempt) => tellVoice({ ...(uploads.get(key) ?? sendingVoice), ref: 0, clientId, status: "sending", attempt }, false), clientId);
-      }
-      if (!sent.error) {
-        await deleteStoredVoice(key);
-        if (sendingVoice.isCommand) {
-          noteCommand(origPart, { id: sent.id, isVoice: true });
-          if (failures.get(origPart)?.kind === "send") {
-            failures.delete(origPart);
-            if (chat?.part === origPart) showChatError(failureOf(origPart));
-          }
+      return deliverVoice(sendingVoice, { onSent: (sent) => {
+        if (!sendingVoice.isCommand) return;
+        noteCommand(origPart, { id: sent.id, isVoice: true });
+        if (failures.get(origPart)?.kind === "send") {
+          failures.delete(origPart);
+          if (chat?.part === origPart) showChatError(failureOf(origPart));
         }
-        tellVoice({ ...(uploads.get(key) ?? sendingVoice), part: targetPart, lastSentPart: targetPart, ref: nextRef || 0, blob: null, status: "sent", error: "", httpStatus: 0, id: sent.id }, false);
-        if (targetPart !== origPart) notify("Voice note sent to General (its original part left the board).", false);
-        return true;
-      }
-      const failed = { ...(uploads.get(key) ?? sendingVoice), part: origPart, lastSentPart: targetPart, ref: nextRef || 0, clientId, status: "not_sent", error: sent.error, httpStatus: sent.status || 0 };
-      await writeStoredVoice(failed);
-      tellVoice(failed, true);
-      return false;
+      } });
     }));
   }
 

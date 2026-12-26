@@ -70,47 +70,62 @@ func (c *Channel) webChatInbound() inboundRoute {
 	}
 }
 
-// acceptInbound serializes one client id across retries and stamps every trust-
-// boundary field from the authenticated sender and the route.
-func (c *Channel) acceptInbound(route inboundRoute, key clientMessageKey, sender c3types.Sender, content string) (int64, int, error) {
-	now := c.now()
-	hash := textHash(content)
-	pruned := false
+// claimClientMessage prunes expired entries from records, looks up or inserts
+// key, locks record.mu, and checks kind and hash.
+// When record != nil, record.mu is held by the caller and record.status == 0.
+// When record == nil, record.mu is not held and (messageID, status, err) is the
+// conflict or earlier outcome. When nextID != nil it runs outside clientMu so
+// it may take locks ordered before clientMu; when nil (board pencil), the
+// caller assigns messageID under record.mu only once the write succeeds.
+func (c *Channel) claimClientMessage(records map[clientMessageKey]*clientMessage, key clientMessageKey, kind string, hash [32]byte, now time.Time, nextID func() int64) (record *clientMessage, pruned bool, messageID int64, status int, err error) {
 	c.clientMu.Lock()
-	for existingKey, existing := range route.records {
+	for existingKey, existing := range records {
 		if now.Sub(existing.created) >= clientMessageTTL {
-			delete(route.records, existingKey)
+			delete(records, existingKey)
 			pruned = true
 		}
 	}
-	record := route.records[key]
+	record = records[key]
+	if record == nil && nextID == nil {
+		record = &clientMessage{textHash: hash, kind: kind, created: now}
+		records[key] = record
+	}
 	c.clientMu.Unlock()
 	if record == nil {
-		candidate := &clientMessage{messageID: route.nextID(), textHash: hash, created: now}
+		candidate := &clientMessage{messageID: nextID(), textHash: hash, kind: kind, created: now}
 		c.clientMu.Lock()
-		record = route.records[key]
+		record = records[key]
 		if record == nil {
 			record = candidate
-			route.records[key] = record
+			records[key] = record
 		}
 		c.clientMu.Unlock()
 	}
 
 	record.mu.Lock()
-	if record.kind != "" || record.textHash != hash {
+	if record.kind != kind || record.textHash != hash {
+		messageID = record.messageID
 		record.mu.Unlock()
-		if pruned {
-			route.persist("stale client-message pruning")
-		}
-		return record.messageID, http.StatusConflict, errClientIDConflict
+		return nil, pruned, messageID, http.StatusConflict, errClientIDConflict
 	}
 	if record.status != 0 {
-		messageID, status := record.messageID, record.status
+		messageID, status = record.messageID, record.status
 		record.mu.Unlock()
+		return nil, pruned, messageID, status, nil
+	}
+	return record, pruned, 0, 0, nil
+}
+
+// acceptInbound serializes one client id across retries and stamps every trust-
+// boundary field from the authenticated sender and the route.
+func (c *Channel) acceptInbound(route inboundRoute, key clientMessageKey, sender c3types.Sender, content string) (int64, int, error) {
+	now := c.now()
+	record, pruned, messageID, status, err := c.claimClientMessage(route.records, key, "", textHash(content), now, route.nextID)
+	if record == nil {
 		if pruned {
 			route.persist("stale client-message pruning")
 		}
-		return messageID, status, nil
+		return messageID, status, err
 	}
 	inbound := &c3types.Inbound{
 		Channel: route.channel, ChatID: route.chatID, TopicID: nil,
@@ -136,7 +151,9 @@ func (c *Channel) acceptInbound(route inboundRoute, key clientMessageKey, sender
 		}
 		record.status = http.StatusAccepted
 		record.mu.Unlock()
-		route.persist("client-message insert")
+		if pruned || !strings.HasPrefix(key.sessionID, frontViewerPrefix) {
+			route.persist("client-message insert")
+		}
 		route.echo(inbound, key.clientID)
 		return record.messageID, http.StatusAccepted, nil
 	default:
@@ -145,7 +162,9 @@ func (c *Channel) acceptInbound(route inboundRoute, key clientMessageKey, sender
 		record.status = http.StatusForbidden
 		messageID, status := record.messageID, record.status
 		record.mu.Unlock()
-		route.persist("client-message insert")
+		if pruned || !strings.HasPrefix(key.sessionID, frontViewerPrefix) {
+			route.persist("client-message insert")
+		}
 		return messageID, status, nil
 	}
 }
@@ -173,12 +192,7 @@ func (c *Channel) echoOwnMessage(inbound *c3types.Inbound, clientID string) {
 }
 
 func (c *Channel) nextInboundMessageID() int64 {
-	c.idMu.Lock()
-	c.nextInboundFloor++
-	messageID := c.nextInboundFloor
-	c.idMu.Unlock()
-	c.persistSessions("inbound-id advance")
-	return messageID
+	return c.nextID(&c.nextInboundFloor, &c.savedInboundID)
 }
 
 func validSendText(text string) bool {

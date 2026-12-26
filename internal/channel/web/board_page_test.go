@@ -1179,15 +1179,20 @@ func TestAnOpenSheetTakesItsPartsNewHeading(t *testing.T) {
 func TestACancelledRecordingNoPartOfWhichWentOutSendsNoLine(t *testing.T) {
 	shell := readPage(t, "board.js")
 	rec := functionBody(t, shell, "function record(")
+	up := functionBody(t, shell, "async function upload(")
+	deliver := functionBody(t, shell, "async function deliverVoice(")
+	resend := functionBody(t, shell, "function resendVoice(")
 	if !strings.Contains(rec, `(await Promise.all(sentParts)).some(Boolean)
           && sendUnsent({ ...last, ref: liveReplyRef(sel, ref) }, "cancelled", Boolean(sel))`) ||
-		!strings.Contains(functionBody(t, shell, "async function upload("), "await writeStoredVoice(failed);") ||
+		!strings.Contains(up, "return deliverVoice(") ||
+		!strings.Contains(resend, "return deliverVoice(") ||
+		!strings.Contains(deliver, "await writeStoredVoice(failed);") ||
 		!strings.Contains(functionBody(t, shell, "function discardVoice("), `sendUnsent({`) {
 		t.Error("a cancelled recording sends its last part's line though no part of it went out, or a failed voice upload is not persisted until Discard")
 	}
 	if !strings.Contains(shell, "const liveReplyRef = (sel, ref) => (ref && (sel || logById.has(ref)) ? ref : undefined);") ||
-		!strings.Contains(functionBody(t, shell, "async function upload("), "let resolvedRef = liveReplyRef(sel, resolved.ref);") ||
-		!strings.Contains(functionBody(t, shell, "async function upload("), `if (sent.error === "invalid" && !sel && resolvedRef) {`) ||
+		!strings.Contains(up, "const resolvedRef = liveReplyRef(sel, resolved.ref);") ||
+		!strings.Contains(deliver, `if (sent.error === "invalid" && !voice.isSelection && ref) {`) ||
 		!strings.Contains(functionBody(t, shell, "async function sendUnsent("), `if (sent.error === "invalid" && !isSelection && fields.ref) return post(undefined);`) {
 		t.Error("a voice note or unsent line loses itself when its plain reply leaves the log mid-recording")
 	}
@@ -1597,7 +1602,7 @@ function makeTab(postVoiceImpl, locks = sharedLocks) {
   const randomID = () => "cid-" + (++idSeq);
   const voiceMimeType = (t) => t || "audio/webm";
   const effectiveVoicePart = (v) => v.part || GENERAL;
-  const voiceHeaders = () => ({});
+  const voiceHeaders = ({ part, ref }) => ({ "X-Board-Part": part, ...(ref && { "X-Reply-To": String(ref) }) });
   const liveReplyRef = (_sel, ref) => ref;
   const resolveSelectionRef = async (_sel, ref) => ({ ref });
   const notSentCard = () => null;
@@ -1798,6 +1803,83 @@ func TestBoardVoiceLocksNeverHideOrHoldANoteWithNode(t *testing.T) {
 		"deniedSent": true, "deniedPosts": 1.0,
 		"shownWhileSending": 0.0, "shownAfterClose": "not_sent interrupted", "noticesAfterClose": 1.0,
 		"heldSent": false, "heldStatus": "not_sent", "heldNotice": "Another tab is sending this voice note.",
+	}
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("%s = %v, want %v", name, got[name], value)
+		}
+	}
+}
+
+// Both upload and resendVoice share deliverVoice: retry once without a stale
+// plain reply ref (with a fresh client_id), never drop a selection ref, and
+// delete the stored recording only once the server confirms delivery with an id.
+func TestBoardVoiceDeliverRetryAndStorageWithNode(t *testing.T) {
+	got := runVoiceTabs(t, `
+(async () => {
+  const out = {};
+
+  // 1. upload: plain reply ref returns invalid -> retries once without X-Reply-To and with a fresh client_id; deletes from storage only on confirm.
+  sharedDB.clear();
+  const upCalls = [];
+  const tab1 = makeTab(async (headers, _body, _onAttempt, clientId) => {
+    upCalls.push({ ref: headers["X-Reply-To"] || null, clientId, inDB: sharedDB.size });
+    if (headers["X-Reply-To"]) return { error: "invalid", status: 400 };
+    return { id: 11 };
+  });
+  out.upOk = await tab1.upload({ ...recorded(), ref: 77 });
+  out.upCalls = upCalls.length;
+  out.upRefs = upCalls.map((c) => c.ref).join(",");
+  out.upRotatedId = upCalls[0].clientId !== upCalls[1].clientId;
+  out.upKeptDuringPosts = upCalls.every((c) => c.inDB === 1);
+  out.upDeletedAfterConfirm = sharedDB.size === 0;
+  out.upNotifiedDrop = tab1.notices.some((n) => n.includes("without its reply"));
+
+  // 2. upload: failure keeps recording in storage (never deleted without server id).
+  sharedDB.clear();
+  const tab2 = makeTab(async () => ({ error: "offline", status: 0 }));
+  out.failOk = await tab2.upload(recorded());
+  out.failStored = sharedDB.size === 1 && [...sharedDB.values()][0].status === "not_sent" && [...sharedDB.values()][0].blob.size > 0;
+
+  // 3. resendVoice: plain reply ref returns invalid -> retries once without X-Reply-To and with a fresh client_id; deletes only on confirm.
+  sharedDB.clear();
+  const rsKey = "voice-rs-1";
+  sharedDB.set(rsKey, { ...unsent(rsKey), ref: 88, isSelection: false });
+  const rsCalls = [];
+  const tab3 = makeTab(async (headers, _body, _onAttempt, clientId) => {
+    rsCalls.push({ ref: headers["X-Reply-To"] || null, clientId, inDB: sharedDB.size });
+    if (headers["X-Reply-To"]) return { error: "invalid", status: 400 };
+    return { id: 22 };
+  });
+  await tab3.restoreStoredVoices();
+  out.rsOk = await tab3.resendVoice(rsKey);
+  out.rsCalls = rsCalls.length;
+  out.rsRefs = rsCalls.map((c) => c.ref).join(",");
+  out.rsRotatedId = rsCalls[0].clientId !== rsCalls[1].clientId;
+  out.rsKeptDuringPosts = rsCalls.every((c) => c.inDB === 1);
+  out.rsDeletedAfterConfirm = sharedDB.size === 0;
+
+  // 4. resendVoice: selection ref is never dropped on invalid; recording stays in storage.
+  sharedDB.clear();
+  const selKey = "voice-sel-1";
+  sharedDB.set(selKey, { ...unsent(selKey), ref: 99, isSelection: true });
+  let selCalls = 0;
+  const tab4 = makeTab(async () => { selCalls++; return { error: "invalid", status: 400 }; });
+  await tab4.restoreStoredVoices();
+  out.selOk = await tab4.resendVoice(selKey);
+  out.selCalls = selCalls;
+  out.selStored = sharedDB.size === 1 && [...sharedDB.values()][0].status === "not_sent";
+
+  process.stdout.write(JSON.stringify(out));
+})();
+`)
+	want := map[string]any{
+		"upOk": true, "upCalls": 2.0, "upRefs": "77,", "upRotatedId": true,
+		"upKeptDuringPosts": true, "upDeletedAfterConfirm": true, "upNotifiedDrop": true,
+		"failOk": false, "failStored": true,
+		"rsOk": true, "rsCalls": 2.0, "rsRefs": "88,", "rsRotatedId": true,
+		"rsKeptDuringPosts": true, "rsDeletedAfterConfirm": true,
+		"selOk": false, "selCalls": 1.0, "selStored": true,
 	}
 	for name, value := range want {
 		if got[name] != value {

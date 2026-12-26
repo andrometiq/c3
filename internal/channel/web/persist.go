@@ -28,6 +28,7 @@ const (
 	sessionTouchWriteInterval = 5 * time.Minute
 	replayCompactLineLimit    = 5 * replayLimit
 	maxReplayLineBytes        = 1 << 20
+	idReserve                 = 64
 )
 
 type persistedState struct {
@@ -98,6 +99,7 @@ func (c *Channel) loadState(logger stateLogger) error {
 	}
 
 	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
 	c.stateDirectory = directory
 	c.stateReady = false
 	c.authMu.Lock()
@@ -112,22 +114,37 @@ func (c *Channel) loadState(logger stateLogger) error {
 	c.nextReplyID = 0
 	c.nextInboundFloor = 0
 	c.nextEventID = 0
+	c.savedReplyID = 0
+	c.savedInboundID = 0
+	c.savedEventID = 0
 	c.idMu.Unlock()
+	replayPath := filepath.Join(directory, "replay.jsonl")
 	pruned, err := c.loadSessions(filepath.Join(directory, sessionsFile), logger)
+	needCompact := false
 	if err == nil {
-		err = c.loadReplay(filepath.Join(directory, "replay.jsonl"), logger)
+		needCompact, err = c.loadReplay(replayPath, logger)
 	}
-	if err == nil {
-		c.stateReady = true
-	}
-	c.persistMu.Unlock()
 	if err != nil {
 		return err
 	}
-	if pruned {
-		if err := c.saveSessions(); err != nil {
-			return fmt.Errorf("web: save pruned state: %w", err)
+	c.stateReady = true
+	c.idMu.Lock()
+	countersRaised := c.nextReplyID > c.savedReplyID || c.nextInboundFloor > c.savedInboundID || c.nextEventID > c.savedEventID
+	c.idMu.Unlock()
+	if pruned || countersRaised {
+		// Save recovered counter floors before compacting replay.jsonl so
+		// dropping old lines can never lower a floor after a crash.
+		if err := c.saveSessionsLocked(0); err != nil {
+			c.stateReady = false
+			return fmt.Errorf("web: save loaded state: %w", err)
 		}
+	}
+	if needCompact {
+		if err := c.rewriteReplay(replayPath, c.replay); err != nil {
+			c.stateReady = false
+			return fmt.Errorf("web: compact replay state: %w", err)
+		}
+		c.replayLineCount = len(c.replay)
 	}
 	return nil
 }
@@ -208,6 +225,9 @@ func (c *Channel) loadSessions(path string, logger stateLogger) (bool, error) {
 	c.nextReplyID = stored.NextReplyID
 	c.nextInboundFloor = inboundFloor
 	c.nextEventID = stored.NextEventID
+	c.savedReplyID = stored.NextReplyID
+	c.savedInboundID = stored.NextInboundID
+	c.savedEventID = stored.NextEventID
 	c.idMu.Unlock()
 	return pruned, nil
 }
@@ -307,25 +327,25 @@ func endLastLine(path string) error {
 	return errors.Join(err, file.Close())
 }
 
-func (c *Channel) loadReplay(path string, logger stateLogger) error {
+func (c *Channel) loadReplay(path string, logger stateLogger) (bool, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("web: read replay state: %w", err)
+		return false, fmt.Errorf("web: read replay state: %w", err)
 	}
 	if err := os.Chmod(path, 0600); err != nil {
 		_ = file.Close()
-		return fmt.Errorf("web: protect replay state: %w", err)
+		return false, fmt.Errorf("web: protect replay state: %w", err)
 	}
 	if err := trimTornTrailingLine(file, path, logger); err != nil {
 		_ = file.Close()
-		return fmt.Errorf("web: cut torn replay line: %w", err)
+		return false, fmt.Errorf("web: cut torn replay line: %w", err)
 	}
 
 	var events []streamEvent
-	var maxSequence int64
+	var maxSequence, maxReplyID, maxInboundID int64
 	lineCount := 0
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64<<10), maxReplayLineBytes)
@@ -337,6 +357,12 @@ func (c *Channel) loadReplay(path string, logger stateLogger) error {
 			continue
 		}
 		maxSequence = saved.Sequence
+		if (saved.Kind == "message" || saved.Kind == "edit") && saved.Payload.MessageID > maxReplyID {
+			maxReplyID = saved.Payload.MessageID
+		}
+		if saved.Kind == "own" && saved.Payload.MessageID > maxInboundID {
+			maxInboundID = saved.Payload.MessageID
+		}
 		events = append(events, streamEvent{sequence: saved.Sequence, kind: saved.Kind, payload: saved.Payload})
 		if len(events) > replayLimit {
 			events = append([]streamEvent(nil), events[len(events)-replayLimit:]...)
@@ -348,10 +374,10 @@ func (c *Channel) loadReplay(path string, logger stateLogger) error {
 		c.ignoreCorruptFile(path, scanErr, logger)
 		c.replay = nil
 		c.replayLineCount = 0
-		return nil
+		return false, nil
 	}
 	if closeErr != nil {
-		return fmt.Errorf("web: close replay state: %w", closeErr)
+		return false, fmt.Errorf("web: close replay state: %w", closeErr)
 	}
 
 	c.replay = events
@@ -360,36 +386,58 @@ func (c *Channel) loadReplay(path string, logger stateLogger) error {
 	if maxSequence > c.nextEventID {
 		c.nextEventID = maxSequence
 	}
-	for _, event := range events {
-		if (event.kind == "message" || event.kind == "edit") && event.payload.MessageID > c.nextReplyID {
-			c.nextReplyID = event.payload.MessageID
-		}
-		if event.kind == "own" && event.payload.MessageID > c.nextInboundFloor {
-			c.nextInboundFloor = event.payload.MessageID
-		}
+	if maxReplyID > c.nextReplyID {
+		c.nextReplyID = maxReplyID
+	}
+	if maxInboundID > c.nextInboundFloor {
+		c.nextInboundFloor = maxInboundID
 	}
 	c.idMu.Unlock()
-	if lineCount > replayCompactLineLimit {
-		if err := c.rewriteReplay(path, events); err != nil {
-			return fmt.Errorf("web: compact replay state: %w", err)
-		}
-		c.replayLineCount = len(events)
+	return lineCount > replayCompactLineLimit, nil
+}
+
+// nextID gives out the next number of a counter. sessions.json is always ahead of all three by up to idReserve, so a save
+// is due only every so often, and a number that a browser may have seen never comes twice, not even after a crash. After
+// a restart some are left out.
+func (c *Channel) nextID(counter, saved *int64) int64 {
+	c.idMu.Lock()
+	*counter++
+	id := *counter
+	isSaved := id <= *saved
+	c.idMu.Unlock()
+	if isSaved {
+		return id
 	}
-	return nil
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+	c.idMu.Lock()
+	isSaved = id <= *saved // by another one meanwhile
+	c.idMu.Unlock()
+	if !isSaved {
+		if err := c.saveSessionsLocked(idReserve); err != nil && c.host != nil {
+			c.host.Logf("web: persist ids: %v", err)
+		}
+	}
+	return id
 }
 
 func (c *Channel) saveSessions() error {
 	c.persistMu.Lock()
 	defer c.persistMu.Unlock()
+	return c.saveSessionsLocked(0)
+}
+
+// saveSessionsLocked writes the file, with counters that are ahead by so much. The caller holds persistMu.
+func (c *Channel) saveSessionsLocked(ahead int64) error {
 	if !c.stateReady {
 		return nil
 	}
 
 	stored := persistedState{Version: stateVersion}
 	c.idMu.Lock()
-	stored.NextReplyID = c.nextReplyID
-	stored.NextInboundID = c.nextInboundFloor
-	stored.NextEventID = c.nextEventID
+	stored.NextReplyID = max(c.nextReplyID+ahead, c.savedReplyID)
+	stored.NextInboundID = max(c.nextInboundFloor+ahead, c.savedInboundID)
+	stored.NextEventID = max(c.nextEventID+ahead, c.savedEventID)
 	c.idMu.Unlock()
 	type sessionTouch struct {
 		current  *session
@@ -445,6 +493,11 @@ func (c *Channel) saveSessions() error {
 	if err := osutil.WriteFileAtomicNoFollow(filepath.Join(c.stateDirectory, sessionsFile), data, 0o600); err != nil {
 		return err
 	}
+	c.idMu.Lock()
+	c.savedReplyID = max(c.savedReplyID, stored.NextReplyID)
+	c.savedInboundID = max(c.savedInboundID, stored.NextInboundID)
+	c.savedEventID = max(c.savedEventID, stored.NextEventID)
+	c.idMu.Unlock()
 	c.authMu.Lock()
 	for key, touch := range touches {
 		if current := c.sessions[key]; current == touch.current && current.savedLastSeen.Before(touch.lastSeen) {

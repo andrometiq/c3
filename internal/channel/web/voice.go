@@ -203,46 +203,12 @@ func (c *Channel) echoOwnVoice(inbound *c3types.Inbound, clientID string, durati
 // the audio together with fields, the note's own fields ("" in the web chat).
 func (c *Channel) acceptVoice(ctx context.Context, route inboundRoute, key clientMessageKey, sender c3types.Sender, mediaType, fields string, body []byte, echo func(inbound *c3types.Inbound, duration float64)) (int64, int, error) {
 	now := c.now()
-	hash := voiceHash(fields, body)
-	pruned := false
-	c.clientMu.Lock()
-	for existingKey, existing := range route.records {
-		if now.Sub(existing.created) >= clientMessageTTL {
-			delete(route.records, existingKey)
-			pruned = true
-		}
-	}
-	record := route.records[key]
-	c.clientMu.Unlock()
+	record, pruned, messageID, status, err := c.claimClientMessage(route.records, key, "voice", voiceHash(fields, body), now, route.nextID)
 	if record == nil {
-		candidate := &clientMessage{
-			messageID: route.nextID(), textHash: hash, kind: "voice", created: now,
-		}
-		c.clientMu.Lock()
-		record = route.records[key]
-		if record == nil {
-			record = candidate
-			route.records[key] = record
-		}
-		c.clientMu.Unlock()
-	}
-
-	record.mu.Lock()
-	if record.kind != "voice" || record.textHash != hash {
-		messageID := record.messageID
-		record.mu.Unlock()
 		if pruned {
 			route.persist("stale client-message pruning")
 		}
-		return messageID, http.StatusConflict, errClientIDConflict
-	}
-	if record.status != 0 {
-		messageID, status := record.messageID, record.status
-		record.mu.Unlock()
-		if pruned {
-			route.persist("stale client-message pruning")
-		}
-		return messageID, status, nil
+		return messageID, status, err
 	}
 	if record.voiceFileID == "" {
 		fileID, size, duration, err := c.storeVoice(ctx, mediaType, body)
@@ -287,7 +253,9 @@ func (c *Channel) acceptVoice(ctx context.Context, route inboundRoute, key clien
 		record.status = http.StatusAccepted
 		messageID, duration := record.messageID, record.voiceDuration
 		record.mu.Unlock()
-		route.persist("client-message insert")
+		if pruned || !strings.HasPrefix(key.sessionID, frontViewerPrefix) {
+			route.persist("client-message insert")
+		}
 		echo(inbound, duration)
 		c.pruneVoiceFiles()
 		return messageID, http.StatusAccepted, nil
@@ -296,7 +264,9 @@ func (c *Channel) acceptVoice(ctx context.Context, route inboundRoute, key clien
 		record.status = http.StatusForbidden
 		messageID := record.messageID
 		record.mu.Unlock()
-		route.persist("client-message insert")
+		if pruned || !strings.HasPrefix(key.sessionID, frontViewerPrefix) {
+			route.persist("client-message insert")
+		}
 		return messageID, http.StatusForbidden, nil
 	}
 }

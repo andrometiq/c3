@@ -124,8 +124,8 @@ func TestPersistenceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if nextReply != 4 || second.nextEventID != 5 {
-		t.Fatalf("continued reply/event ids=%d/%d, want 4/5 (old replies %v)", nextReply, second.nextEventID, replyIDs)
+	if nextReply <= 3 || second.nextEventID <= 4 { // some are left out
+		t.Fatalf("continued reply/event ids=%d/%d, want them above 3/4 (old replies %v)", nextReply, second.nextEventID, replyIDs)
 	}
 
 	directory, err := stateDir()
@@ -801,4 +801,451 @@ func TestClientMessageConflictSurvivesRestart(t *testing.T) {
 	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), errClientIDConflict.Error()) {
 		t.Fatalf("restart conflict status/body=%d/%q", conflict.Code, conflict.Body.String())
 	}
+}
+
+func snapshotWebDir(stateHome string) string {
+	return filepath.Join(stateHome, "c3", "web")
+}
+
+func copyStateSnapshot(t *testing.T, srcStateDir string) string {
+	t.Helper()
+	dstHome := t.TempDir()
+	dstDir := snapshotWebDir(dstHome)
+	if err := os.MkdirAll(dstDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{sessionsFile, "replay.jsonl"} {
+		data, err := os.ReadFile(filepath.Join(srcStateDir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dstDir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dstHome
+}
+
+func loadStateSnapshot(t *testing.T, stateHome string) *Channel {
+	t.Helper()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	c := startPersistentChannel(t, persistentHost(), nil)
+	t.Cleanup(func() { _ = c.Stop() })
+	return c
+}
+
+func TestCounterReservationReducesSessionsSaves(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := startPersistentChannel(t, persistentHost(), nil)
+	defer c.Stop()
+	// First reply reserves blocks for reply and event counters in sessions.json.
+	firstID, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "reply-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionsPath := filepath.Join(c.stateDirectory, sessionsFile)
+	// Hold the file open so the OS cannot reuse its inode if it were replaced.
+	held, err := os.Open(sessionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	before, err := held.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 2; i <= 10; i++ {
+		if _, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: fmt.Sprintf("reply-%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 5; i++ {
+		if _, err := c.EditMessage(c3types.EditArgs{Channel: Name, ChatID: 42, MessageID: firstID, Text: fmt.Sprintf("edit-%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 3; i++ {
+		if _, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "held", Notice: c3types.NoticeHeld}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := os.Stat(sessionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("sessions.json was rewritten during steady-state replies, edits, and notices inside a reserved block")
+	}
+
+	// Crossing the reserved block ceiling triggers a new reservation save.
+	c.idMu.Lock()
+	c.savedReplyID = c.nextReplyID
+	c.savedEventID = c.nextEventID
+	c.idMu.Unlock()
+	if _, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "cross-block"}); err != nil {
+		t.Fatal(err)
+	}
+	crossed, err := os.Stat(sessionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, crossed) {
+		t.Fatal("sessions.json was not updated after crossing the reserved ceiling")
+	}
+}
+
+func TestCounterMonotonicityAcrossCrashPoints(t *testing.T) {
+	t.Run("crash between nextReplyMessageID and appendReplay", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		c := startPersistentChannel(t, persistentHost(), nil)
+		defer c.Stop()
+		id1 := c.nextReplyMessageID()
+		snap1 := copyStateSnapshot(t, c.stateDirectory)
+		id2 := c.nextReplyMessageID() // inside the same reserved block, no sessions.json save
+		snap2 := copyStateSnapshot(t, c.stateDirectory)
+
+		for _, tc := range []struct {
+			snap string
+			want int64
+		}{{snap1, id1}, {snap2, id2}} {
+			reloaded := loadStateSnapshot(t, tc.snap)
+			got, err := reloaded.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "after crash"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got <= tc.want {
+				t.Fatalf("reply id after crash=%d, want >%d", got, tc.want)
+			}
+		}
+	})
+
+	t.Run("crash between nextInboundMessageID and emit or persist", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		host := persistentHost()
+		var snapshots []struct {
+			id   int64
+			snap string
+		}
+		var c *Channel
+		host.onGate = func(in *c3types.Inbound) {
+			snapshots = append(snapshots, struct {
+				id   int64
+				snap string
+			}{id: in.MessageID, snap: copyStateSnapshot(t, c.stateDirectory)})
+		}
+		c = startPersistentChannel(t, host, nil)
+		defer c.Stop()
+		cookieValue, err := c.createSession(loginToken{userID: 42, username: "operator"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie := &http.Cookie{Name: sessionCookieName, Value: cookieValue}
+		for i := 1; i <= 2; i++ {
+			resp := persistentSend(c, cookie, fmt.Sprintf(`{"text":"msg-%d","client_id":"c-%d"}`, i, i))
+			if resp.Code != http.StatusAccepted {
+				t.Fatalf("send %d=%d %s", i, resp.Code, resp.Body.String())
+			}
+		}
+		if len(snapshots) != 2 {
+			t.Fatalf("snapshots=%d, want 2", len(snapshots))
+		}
+		for i, snap := range snapshots {
+			reloaded := loadStateSnapshot(t, snap.snap)
+			if got := reloaded.nextInboundMessageID(); got <= snap.id {
+				t.Fatalf("snapshot %d: next inbound id=%d, want >%d", i+1, got, snap.id)
+			}
+		}
+	})
+
+	t.Run("crash after 503 returning message_id to browser", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		host := persistentHost()
+		host.emitResults = []bool{false}
+		c := startPersistentChannel(t, host, nil)
+		defer c.Stop()
+		cookieValue, err := c.createSession(loginToken{userID: 42, username: "operator"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie := &http.Cookie{Name: sessionCookieName, Value: cookieValue}
+		resp := persistentSend(c, cookie, `{"text":"busy","client_id":"busy-1"}`)
+		if resp.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status=%d body=%s, want 503", resp.Code, resp.Body.String())
+		}
+		var body struct {
+			MessageID int64 `json:"message_id"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil || body.MessageID <= 0 {
+			t.Fatalf("503 body=%q err=%v", resp.Body.String(), err)
+		}
+		snap := copyStateSnapshot(t, c.stateDirectory)
+		reloaded := loadStateSnapshot(t, snap)
+		next := persistentSend(reloaded, cookie, `{"text":"fresh","client_id":"fresh-1"}`)
+		if next.Code != http.StatusAccepted {
+			t.Fatalf("reloaded send=%d %s", next.Code, next.Body.String())
+		}
+		var nextBody struct {
+			MessageID int64 `json:"message_id"`
+		}
+		if err := json.Unmarshal(next.Body.Bytes(), &nextBody); err != nil {
+			t.Fatal(err)
+		}
+		if nextBody.MessageID <= body.MessageID {
+			t.Fatalf("inbound id after 503 crash=%d, want >%d", nextBody.MessageID, body.MessageID)
+		}
+	})
+
+	t.Run("crash after live-only notices without replay line", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		c := startPersistentChannel(t, persistentHost(), nil)
+		defer c.Stop()
+		n1, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "held 1", Notice: c3types.NoticeHeld})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n2, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "held 2", Notice: c3types.NoticeHeld})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(c.stateDirectory, "replay.jsonl")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no replay.jsonl for notices, stat err=%v", err)
+		}
+		snap := copyStateSnapshot(t, c.stateDirectory)
+		reloaded := loadStateSnapshot(t, snap)
+		got, err := reloaded.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "real reply"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got <= n2 || n2 <= n1 {
+			t.Fatalf("notice/reply ids=%d/%d/%d", n1, n2, got)
+		}
+	})
+
+	t.Run("corrupt replay set aside after messages inside reserved block", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		c := startPersistentChannel(t, persistentHost(), nil)
+		defer c.Stop()
+		cookieValue, err := c.createSession(loginToken{userID: 42, username: "operator"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie := &http.Cookie{Name: sessionCookieName, Value: cookieValue}
+		var maxReply, maxInbound int64
+		for i := 1; i <= 5; i++ {
+			id, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: fmt.Sprintf("r-%d", i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			maxReply = id
+			resp := persistentSend(c, cookie, fmt.Sprintf(`{"text":"in-%d","client_id":"in-%d"}`, i, i))
+			if resp.Code != http.StatusAccepted {
+				t.Fatalf("send %d=%d", i, resp.Code)
+			}
+			var parsed struct {
+				MessageID int64 `json:"message_id"`
+			}
+			_ = json.Unmarshal(resp.Body.Bytes(), &parsed)
+			maxInbound = parsed.MessageID
+		}
+		maxEvent := c.nextEventID
+		snap := copyStateSnapshot(t, c.stateDirectory)
+		if err := os.WriteFile(filepath.Join(snapshotWebDir(snap), "replay.jsonl"), bytes.Repeat([]byte("x"), 2<<20), 0600); err != nil {
+			t.Fatal(err)
+		}
+		reloaded := loadStateSnapshot(t, snap)
+		replyID, err := reloaded.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "after corrupt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		inboundID := reloaded.nextInboundMessageID()
+		if replyID <= maxReply || inboundID <= maxInbound || reloaded.nextEventID <= maxEvent {
+			t.Fatalf("after corrupt replay got reply=%d inbound=%d event=%d, want > %d/%d/%d",
+				replyID, inboundID, reloaded.nextEventID, maxReply, maxInbound, maxEvent)
+		}
+	})
+
+	t.Run("trimmed or rotated replay keeps floors", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		c := startPersistentChannel(t, persistentHost(), nil)
+		defer c.Stop()
+		cookieValue, err := c.createSession(loginToken{userID: 42, username: "operator"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie := &http.Cookie{Name: sessionCookieName, Value: cookieValue}
+		resp := persistentSend(c, cookie, `{"text":"in-1","client_id":"trim-1"}`)
+		if resp.Code != http.StatusAccepted {
+			t.Fatalf("send=%d", resp.Code)
+		}
+		var maxReply int64
+		for i := 1; i <= 3; i++ {
+			id, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: fmt.Sprintf("r-%d", i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			maxReply = id
+		}
+		maxEvent := c.nextEventID
+		snap := copyStateSnapshot(t, c.stateDirectory)
+		// Simulate external rotation/truncation removing all lines from replay.jsonl.
+		if err := os.WriteFile(filepath.Join(snapshotWebDir(snap), "replay.jsonl"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		reloaded := loadStateSnapshot(t, snap)
+		replyID, err := reloaded.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "after rotate"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inboundID := reloaded.nextInboundMessageID(); inboundID <= 1 || replyID <= maxReply || reloaded.nextEventID <= maxEvent {
+			t.Fatalf("after rotated replay got reply=%d inbound=%d event=%d, want > %d/1/%d",
+				replyID, inboundID, reloaded.nextEventID, maxReply, maxEvent)
+		}
+	})
+
+	t.Run("startup compaction saves recovered floors before dropping old lines", func(t *testing.T) {
+		stateHome := t.TempDir()
+		dir := snapshotWebDir(stateHome)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.OpenFile(filepath.Join(dir, "replay.jsonl"), os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc := json.NewEncoder(file)
+		// Line 1 is an inbound own event that will be dropped by startup compaction.
+		if err := enc.Encode(persistedReplayEvent{Sequence: 1, Kind: "own", Payload: streamPayload{MessageID: 99, Text: "old own"}}); err != nil {
+			t.Fatal(err)
+		}
+		for seq := int64(2); seq <= replayCompactLineLimit+1; seq++ {
+			if err := enc.Encode(persistedReplayEvent{Sequence: seq, Kind: "message", Payload: streamPayload{MessageID: seq - 1, Text: "r"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		first := loadStateSnapshot(t, stateHome)
+		snap := copyStateSnapshot(t, first.stateDirectory)
+		second := loadStateSnapshot(t, snap)
+		if second.nextInboundFloor < 99 {
+			t.Fatalf("inbound floor lost after startup compaction=%d, want >=99", second.nextInboundFloor)
+		}
+	})
+
+	t.Run("failed append on live-broadcast own event never repeats event id", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		c := startPersistentChannel(t, persistentHost(), nil)
+		defer c.Stop()
+		cookieValue, err := c.createSession(loginToken{userID: 42, username: "operator"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie := &http.Cookie{Name: sessionCookieName, Value: cookieValue}
+		if _, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "first"}); err != nil {
+			t.Fatal(err)
+		}
+		stream, cancel, done := startSSE(c, cookie, "", "")
+		waitFor(t, func() bool { return streamCount(c) == 1 })
+
+		replayPath := filepath.Join(c.stateDirectory, "replay.jsonl")
+		savedReplay, err := os.ReadFile(replayPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.Remove(replayPath), os.Mkdir(replayPath, 0700)); err != nil {
+			t.Fatal(err)
+		}
+		// Own event fails appendReplay but still broadcasts its event id to the browser.
+		resp := persistentSend(c, cookie, `{"text":"live unsaved","client_id":"unsaved-own"}`)
+		if resp.Code != http.StatusAccepted {
+			t.Fatalf("send=%d %s", resp.Code, resp.Body.String())
+		}
+		broadcastSeq := c.nextEventID
+		waitFor(t, func() bool {
+			_, body := stream.snapshot()
+			return strings.Contains(body, fmt.Sprintf("id: %d\nevent: own", broadcastSeq))
+		})
+		cancel()
+		<-done
+
+		// Snapshot sessions.json plus the pre-failure replay.jsonl (missing broadcastSeq).
+		snap := t.TempDir()
+		snapDir := snapshotWebDir(snap)
+		if err := os.MkdirAll(snapDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		sessData, err := os.ReadFile(filepath.Join(c.stateDirectory, sessionsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(snapDir, sessionsFile), sessData, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(snapDir, "replay.jsonl"), savedReplay, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Restore replayPath so defer c.Stop() cleans up cleanly.
+		_ = errors.Join(os.Remove(replayPath), os.WriteFile(replayPath, savedReplay, 0600))
+
+		reloaded := loadStateSnapshot(t, snap)
+		if _, err := reloaded.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "after fail"}); err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.nextEventID <= broadcastSeq {
+			t.Fatalf("event id after failed append=%d, want >%d", reloaded.nextEventID, broadcastSeq)
+		}
+	})
+
+	t.Run("downgrade to previous version reads v1 sessions.json with safe floors", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		c := startPersistentChannel(t, persistentHost(), nil)
+		defer c.Stop()
+		cookieValue, err := c.createSession(loginToken{userID: 42, username: "operator"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie := &http.Cookie{Name: sessionCookieName, Value: cookieValue}
+		var maxReply, maxInbound int64
+		for i := 1; i <= 6; i++ {
+			id, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: fmt.Sprintf("r-%d", i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			maxReply = id
+			resp := persistentSend(c, cookie, fmt.Sprintf(`{"text":"m-%d","client_id":"d-%d"}`, i, i))
+			if resp.Code != http.StatusAccepted {
+				t.Fatalf("send %d=%d", i, resp.Code)
+			}
+			var parsed struct {
+				MessageID int64 `json:"message_id"`
+			}
+			_ = json.Unmarshal(resp.Body.Bytes(), &parsed)
+			maxInbound = parsed.MessageID
+		}
+		noticeID, err := c.SendReply(c3types.ReplyArgs{Channel: Name, ChatID: 42, Text: "notice", Notice: c3types.NoticeHeld})
+		if err != nil {
+			t.Fatal(err)
+		}
+		maxReply = noticeID
+		maxEvent := c.nextEventID
+
+		// Snapshot without Stop() and decode strictly as the prior version does.
+		data, err := os.ReadFile(filepath.Join(c.stateDirectory, sessionsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored persistedState
+		if err := decodeState(data, &stored); err != nil {
+			t.Fatalf("strict v1 decode failed: %v", err)
+		}
+		if stored.NextReplyID < maxReply || stored.NextInboundID < maxInbound || stored.NextEventID < maxEvent {
+			t.Fatalf("v1 floors=%d/%d/%d, want >= %d/%d/%d",
+				stored.NextReplyID, stored.NextInboundID, stored.NextEventID, maxReply, maxInbound, maxEvent)
+		}
+	})
 }

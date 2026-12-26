@@ -98,6 +98,10 @@ type Channel struct {
 	idMu             sync.Mutex
 	nextReplyID      int64
 	nextInboundFloor int64
+	// As sessions.json has them: at least as high (nextID).
+	savedReplyID   int64
+	savedInboundID int64
+	savedEventID   int64
 
 	authMu            sync.Mutex
 	tokens            map[string]loginToken

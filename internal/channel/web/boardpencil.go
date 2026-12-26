@@ -352,35 +352,12 @@ func (c *Channel) handleBoardPencil(w http.ResponseWriter, viewer boardViewer, n
 // id an earlier one with the same content got. It releases clientMu before
 // taking the board lock / performing log disk I/O.
 func (c *Channel) logPencil(key clientMessageKey, content string, number int64, act boardAct, from string) (int64, error) {
-	now := c.now()
-	hash := textHash(content)
-	c.clientMu.Lock()
-	for existingKey, existing := range c.boardClientMessages {
-		if now.Sub(existing.created) >= clientMessageTTL {
-			delete(c.boardClientMessages, existingKey)
-		}
-	}
-	record := c.boardClientMessages[key]
+	record, _, messageID, _, err := c.claimClientMessage(c.boardClientMessages, key, "", textHash(content), c.now(), nil)
 	if record == nil {
-		record = &clientMessage{textHash: hash, created: now}
-		c.boardClientMessages[key] = record
-	}
-	c.clientMu.Unlock()
-
-	record.mu.Lock()
-	if record.kind != "" || record.textHash != hash {
-		messageID := record.messageID
-		record.mu.Unlock()
-		return messageID, errClientIDConflict
-	}
-	if record.status != 0 {
-		messageID := record.messageID
-		record.mu.Unlock()
-		return messageID, nil
+		return messageID, err
 	}
 
-	var messageID int64
-	err := c.board.withOpenBoard(number, func(board *boardState) error {
+	err = c.board.withOpenBoard(number, func(board *boardState) error {
 		view := c.board.view(board)
 		selRecord := act.Selection.record(view.Link, board.record.Rev, board.record.Title)
 		var selection bytes.Buffer

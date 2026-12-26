@@ -200,12 +200,7 @@ func (c *Channel) checkDestination(channelName string, chatID int64, topicID *in
 func streamTimestamp(value time.Time) *time.Time { return &value }
 
 func (c *Channel) nextReplyMessageID() int64 {
-	c.idMu.Lock()
-	c.nextReplyID++
-	messageID := c.nextReplyID
-	c.idMu.Unlock()
-	c.persistSessions("reply-id advance")
-	return messageID
+	return c.nextID(&c.nextReplyID, &c.savedReplyID)
 }
 
 // publish shows an event on the open pages. What the operator sent and what C3
@@ -230,11 +225,7 @@ func (c *Channel) publishSaved(event streamEvent) error {
 func (c *Channel) publishKept(event streamEvent, isShownUnsaved bool) error {
 	c.replayMu.Lock()
 	defer c.replayMu.Unlock()
-	c.idMu.Lock()
-	c.nextEventID++
-	event.sequence = c.nextEventID
-	c.idMu.Unlock()
-	c.persistSessions("event-id advance")
+	event.sequence = c.nextID(&c.nextEventID, &c.savedEventID)
 	err := c.appendReplay(event)
 	if err != nil {
 		if c.host != nil {
