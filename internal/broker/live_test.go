@@ -235,6 +235,25 @@ func TestAListAtAnOrderedStop(t *testing.T) {
 	}
 }
 
+// The lists of all topics share the limit of a private chat.
+func TestListsThatTheChatTakesLaterAreFoldedAtAStop(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	c.after(3, "Run x …")
+	tries := 0
+	c.onShow = func() {
+		if tries++; tries < 3 {
+			c.refuse = channel.ErrNotNow
+		} else {
+			c.refuse = nil
+		}
+	}
+	c.broker.stopWork()
+	if tries != 3 || !strings.HasPrefix(c.shown[1], "[Worked for ") {
+		t.Errorf("after %d tries: %s", tries, c.shown[1])
+	}
+}
+
 func TestASlowListHoldsUpNothingForLong(t *testing.T) {
 	c := newWorkChat(t)
 	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))

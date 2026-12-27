@@ -23,6 +23,7 @@ const (
 	workRetry    = 30 * time.Second // after a failure
 	workPatience = 2 * time.Minute  // with a host that says nothing more
 	workWait     = 3 * time.Second  // for an end, at most
+	workStop     = 8 * time.Second  // for all ends as the broker stops, and one last try
 
 	maxWorkLines = 30 // of a message
 	maxWorkText  = 3500
@@ -415,14 +416,26 @@ func (l *workLists) isShown(chat RouteKey) bool {
 	return list != nil && time.Since(list.drawn) < 2*workRetry
 }
 
-// stopWork folds the open messages before the broker ends, so that nothing says that it runs when it doesn't.
+// stopWork folds the open messages before the broker ends, so that nothing says that it runs when it doesn't. A chat with many
+// can't take all at once.
 func (b *Broker) stopWork() {
 	b.work.mu.Lock()
 	b.work.isEnding = true
 	for _, list := range b.work.chats {
 		list.ended = time.Now()
 	}
-	lists := maps.Clone(b.work.chats)
 	b.work.mu.Unlock()
-	b.drawNow(lists)
+	for end := time.Now().Add(workStop); time.Now().Before(end); time.Sleep(workBeat) {
+		b.work.mu.Lock()
+		lists := maps.Clone(b.work.chats)
+		maps.DeleteFunc(lists, func(_ RouteKey, list *workList) bool { return list.drawn.IsZero() })
+		b.work.mu.Unlock()
+		begun := time.Now()
+		if len(lists) == 0 {
+			return
+		}
+		if b.drawNow(lists); time.Since(begun) >= workWait {
+			return
+		}
+	}
 }

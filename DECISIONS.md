@@ -78,8 +78,9 @@ dropped without a word. A chat that may have guests never gets one, because the 
 name files, commands and what the agent thinks. A line with one of C3's own keys is
 replaced.
 
-In a private chat Telegram shows it as a draft, which goes by itself and leaves
-only the folded list. A group can't show drafts, so there C3 edits one message.
+Telegram could also show it as a draft in a private chat. But while one is open,
+its app has no Send button in the whole chat, whatever the topic, so C3 edits one
+message there too.
 
 **Why:** typing says that something runs, not what. The owner of a long turn had to
 open T3 to see whether the agent was on the right way. One message that changes
