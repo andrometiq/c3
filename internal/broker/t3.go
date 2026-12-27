@@ -294,6 +294,7 @@ type t3Card struct {
 	isTrusted   bool              // and does
 	page        *t3Page           // what is known of the thread that has the chat, once somebody looked
 	commands    *commandList      // of the thread's agent, on the card for /commands
+	steps       *stepList         // of that agent, on the card for looking closer
 	markup      c3types.Markup    // none if empty
 	asked       t3Question        // before an act on that thread
 	shown       int               // how many views it has had: one that took long to make doesn't replace a later one
@@ -339,6 +340,9 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		if c.thread != "" {
 			add("⚙️ This thread", t3ViewThis)
 			add("⌨️ Commands", t3ViewCommands)
+			if c.about == "" { // else guests may be in the chat
+				add("🔍 Look closer", t3ViewSteps)
+			}
 		}
 		if len(c.sessions) == 1 {
 			add("⤴ Go on in T3 with this session", t3ViewSession+"0")
@@ -406,7 +410,7 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		add("Yes, it is closed", t3PickSure)
 		add("‹ Back", t3ViewStart)
 	default:
-		if text = c.commandsView(name, add); text == "" {
+		if text = cmp.Or(c.commandsView(name, add), c.stepsView(name, add)); text == "" {
 			return "", nil
 		}
 	}
@@ -478,6 +482,8 @@ func (b *Broker) t3Command(target RouteKey, rest string) {
 		}
 	} else if strings.EqualFold(words[0], "commands") {
 		err = b.postCommands(target, strings.Join(words[1:], " "))
+	} else if action := strings.ToLower(words[0]); action == ipc.T3Steps || action == ipc.T3Waiting {
+		err = b.postSteps(target, action)
 	} else if strings.EqualFold(words[0], "name") || strings.EqualFold(words[0], "rename") {
 		name := strings.Join(words[1:], " ")
 		if err = b.nameT3Thread(target, name); err == nil {
@@ -653,7 +659,9 @@ func (b *Broker) showT3Card(card *t3Card, view func(id string) (string, [][]c3ty
 	}
 	for old, other := range b.t3.cards {
 		if other.target == card.target && other.number < card.number && !card.isNews && !other.isNews || time.Now().After(other.expireAt) {
-			delete(b.t3.cards, old)
+			if delete(b.t3.cards, old); other.steps != nil {
+				other.steps.closes.Reset(0)
+			}
 		}
 	}
 	return nil
@@ -689,6 +697,12 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 		where, _, ok := b.promptChat(card.target)
 		isValid = ok && where == chat
 	}
+	if choice == t3PickClose { // what an agent put out leaves the chat, also when the card is over or C3 was restarted since
+		b.useUpT3Card(id)
+		b.answerPermCallback(chat, tap.CallbackID, "", false)
+		b.endT3Card(&t3Card{chat: chat, messageID: tap.MessageID}, stepsClosed)
+		return
+	}
 	if !isValid {
 		b.answerPermCallback(chat, tap.CallbackID, t3AnswerGone, true)
 		return
@@ -720,6 +734,11 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 		go b.tapCommand(card, id, kind, at, card.shown, tap.Actor)
 		return
 	}
+	if kind, at := card.stepOf(choice); kind != "" || choice == t3ViewSteps && card.steps == nil {
+		b.answerPermCallback(chat, tap.CallbackID, "", false)
+		go b.tapStep(card, id, kind, at, card.shown)
+		return
+	}
 	if choice == t3ViewThis && card.thread != "" {
 		b.answerPermCallback(chat, tap.CallbackID, "", false)
 		go b.showT3Page(card, id, card.shown)
@@ -741,7 +760,7 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 	if doing := t3Acts[act]; doing.action != "" && card.thread != "" {
 		b.useUpT3Card(id)
 		b.answerPermCallback(chat, tap.CallbackID, doing.now, false)
-		go b.actOnT3(card, act, agreed)
+		go b.actOnT3(card, act, agreed, "")
 		return
 	}
 	req, name, isPick := card.pick(choice)
@@ -776,6 +795,9 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 func (b *Broker) useUpT3Card(id string) {
 	b.t3.cardsMu.Lock()
 	defer b.t3.cardsMu.Unlock()
+	if card := b.t3.cards[id]; card != nil && card.steps != nil {
+		card.steps.closes.Stop()
+	}
 	delete(b.t3.cards, id)
 }
 

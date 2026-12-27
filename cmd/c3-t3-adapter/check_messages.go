@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -72,6 +74,38 @@ func (l *lab) checkHeld() error {
 	}
 	l.bot.Says(1, "Reply with exactly: THIRD")
 	return l.expectInTurn(1, "SECOND", "THIRD")
+}
+
+// checkWaiting has messages wait in T3's queue behind one that starts a fresh session. One goes into the turn at work, two go
+// away, and one begins a turn.
+func (l *lab) checkWaiting() error {
+	inQueue := func() (count int) {
+		for _, run := range l.view(1).runs {
+			if run.Status == "queued" {
+				count++
+			}
+		}
+		return count
+	}
+	err := l.startSleep(1, 100, "NEVER")
+	for i, text := range []string{"/new Say WALRUS.", "Say PELICAN too.", "Say OTTER.", "Say LYNX."} {
+		l.bot.Says(1, text)
+		err = errors.Join(err, l.waitFor("the message waits", func() bool { return inQueue() > i }))
+	}
+	for i, step := range [][3]string{{"WALRUS", "Take it out", "🗑 Taken out."}, {"PELICAN", "Send it now", "✅ It goes into the turn at work."}, {"OTTER", "Take it out", "🗑 Taken out."}, {"LYNX", "Send it now", "✅ Its turn begins."}} {
+		if step[0] == "LYNX" {
+			l.bot.Says(1, "/stop")
+			err = errors.Join(err, l.waitFor("the turn ends", func() bool {
+				return !slices.ContainsFunc(slices.Collect(maps.Values(l.view(1).runs)), isAtWork)
+			}), l.checkStillHeld(1))
+		}
+		if err = errors.Join(err, l.waitFor("the messages wait", func() bool { return inQueue() >= 4-i })); err != nil {
+			return err
+		}
+		l.bot.Says(1, "/t3 waiting")
+		err = errors.Join(l.taps("Say "+step[0]), l.sees("<b>Message</b>", "<code>Say "+step[0]), l.taps(step[1]), l.sees(step[2]))
+	}
+	return errors.Join(err, l.waitFor("the queue is empty", func() bool { return inQueue() == 0 }), l.catchUp())
 }
 
 func (l *lab) checkAfterNew() error {

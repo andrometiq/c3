@@ -118,6 +118,12 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 		answer.Status, err = r.status(ctx, request.ThreadID)
 	case ipc.T3Commands:
 		err = r.commands(ctx, request.ThreadID, &answer)
+	case ipc.T3Steps:
+		answer.Steps, err = r.steps(ctx, request)
+	case ipc.T3Waiting:
+		_, answer.Steps, err = r.waiting(request)
+	case ipc.T3SendNow, ipc.T3TakeOut:
+		err = r.actOnWaiting(ctx, request, &answer)
 	case ipc.T3Restart:
 		err = r.restart(ctx, request, &answer)
 	case ipc.T3LetGo:
@@ -149,7 +155,7 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 	default:
 		err = errors.New("C3's adapter for T3 is older than its broker; run `c3-broker restart`")
 	}
-	if slices.Contains([]string{ipc.T3Name, ipc.T3Restart, ipc.T3LetGo, ipc.T3SetMode, ipc.T3FullAccess, ipc.T3Archive, ipc.T3Unarchive}, request.Action) { // these change one thread
+	if slices.Contains([]string{ipc.T3Name, ipc.T3Restart, ipc.T3LetGo, ipc.T3SetMode, ipc.T3FullAccess, ipc.T3Archive, ipc.T3Unarchive, ipc.T3SendNow, ipc.T3TakeOut}, request.Action) { // these change one thread
 		var refused *t3.CallError
 		switch {
 		case errors.Is(err, t3.ErrLost):

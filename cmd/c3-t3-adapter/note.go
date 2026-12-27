@@ -104,6 +104,9 @@ func (n note) over(text string) (string, map[string]any) {
 		map[string]any{"version": 1, "records": []any{record}}
 }
 
+// linkOfNote matches what over puts above the words.
+var linkOfNote = regexp.MustCompile(`^\[[^\]\n]*\]\(t3-context://v1/` + noteKind + `/\w[\w-]*\)\n\n`)
+
 var (
 	// ofT3 matches what opens or ends a block of context as T3 writes it for the agent, or one of C3's elsewhere.
 	// The last group is the rest of a longer name, such as <Context.Provider>, which is somebody's code.

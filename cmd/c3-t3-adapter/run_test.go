@@ -243,6 +243,11 @@ func (f *fakeT3) carryOut(command map[string]any) {
 	case "queue.resume":
 		f.holdQueue(false)
 		f.startNext()
+	case "queued-run.start":
+		at := slices.IndexFunc(f.turns, func(turn *fakeTurn) bool { return fmt.Sprint("run:", turn.number) == command["runId"] })
+		f.holdQueue(false)
+		f.turns[at].status = "running"
+		f.show(f.turns[at])
 	}
 }
 

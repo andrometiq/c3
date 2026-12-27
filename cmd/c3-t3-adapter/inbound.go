@@ -327,10 +327,16 @@ func (c *conversation) landed(send handover) {
 	for _, chat := range c.Chats {
 		chat.NeedsSheet = chat.NeedsSheet || send.IsFresh // the rules go with the context
 		if !send.IsRaw && (send.Rules == chat.Route || send.Rules == "" && chat.isOurs(messagePrefix+send.ID)) {
+			if chat.NeedsSheet {
+				chat.Sheet = messagePrefix + send.ID
+			}
 			chat.NeedsSheet, chat.Agent = false, send.Agent
 		}
 	}
 	if c.isChanged = true; send.IsFresh {
+		if c.IsFresh { // else its own words asked for it, and nobody was promised more
+			c.Fresh = messagePrefix + send.ID
+		}
 		c.IsFresh = false
 	}
 	c.settled(send)
@@ -1076,8 +1082,13 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 
 // mustWait says whether a chat's own message gets a turn of its own while another is at work.
 func (c *conversation) mustWait(chat *chatState, mode string) bool {
+	return c.isQueueing(chat) || c.isClosed(chat, mode)
+}
+
+// isClosed says whether the turn at work isn't one for a chat's message to go into.
+func (c *conversation) isClosed(chat *chatState, mode string) bool {
 	isFullRun := mode != fullMode && c.FullRun != "" && c.FullRun == c.latest(isAtWork) // it has more power than the thread now
-	return isFullRun || c.isQueueing(chat) || c.isApart(chat, c.currentRun())
+	return isFullRun || c.isApart(chat, c.currentRun())
 }
 
 // resume lets what T3 holds back go before the next message, as T3's own apps do. A guest's message or a page's lets go

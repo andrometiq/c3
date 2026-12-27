@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -98,6 +99,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"/stop ends a turn", l.checkStop},
 		{"a force stop ends the agent", l.checkForceStop},
 		{"/stop holds back what waits, until the next message", l.checkHeld},
+		{"/t3 waiting sends a queued message now, or never", l.checkWaiting},
 		{"what follows /new stays behind it", l.checkAfterNew},
 		{"/sleep keeps messages until the thread is woken", l.checkSleep},
 		{"full access goes before a message comes in", l.checkFullAccess},
@@ -105,6 +107,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"the owner's tap on the page gives full access, and takes it back", l.checkMode},
 		{"/compact", l.checkCompact},
 		{"/commands lists what the agent takes, and runs one", l.checkCommands},
+		{"Look closer opens a command as it runs, and after", l.checkSteps},
 		{"/effort", l.checkEffort},
 		{"/model", l.checkModels},
 		{"background work answers when it ends", l.checkBackground},
@@ -402,6 +405,19 @@ func (l *lab) checkCompact() error {
 func (l *lab) checkCommands() error {
 	l.bot.Says(1, "/commands compact")
 	return errors.Join(l.expect(1, "⌨️ <b>Commands</b>"), l.taps("/compact"), l.taps("▶️ Run"), l.expect(1, "▶️ <code>/compact</code>"), l.sees("✅ Sent: <code>/compact</code>"), l.expect(1, "Compacted."))
+}
+
+func (l *lab) checkSteps() error {
+	l.bot.Says(1, "Run exactly `echo HERON; sleep 20; echo STORK; exit 3` with the Bash tool, once, in the foreground. Then reply with exactly LOOKED.")
+	if err := l.waitFor("the command runs", func() bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(l.view(1).items)), func(item t3.TurnItem) bool { return item.Type == "command_execution" && item.Status == "running" })
+	}); err != nil {
+		return err
+	}
+	time.Sleep(8 * time.Second) // T3 tells what came out so far every few seconds
+	l.bot.Says(1, "/t3")
+	return errors.Join(l.taps("Look closer"), l.taps("🖥"), l.sees("<b>Command</b> · running for ", "sleep 20", "HERON</code>"), l.sees("LOOKED"),
+		l.taps("‹ Back"), l.taps("🖥"), l.sees("<b>Command</b> · failed after 2", "STORK</code>"), l.taps("Close"), l.sees("🔍 Closed."), l.catchUp())
 }
 
 func (l *lab) checkEffort() error {

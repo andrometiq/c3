@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 )
 
@@ -43,6 +44,8 @@ var t3Acts = map[string]t3Act{
 	t3PickFull:    {ipc.T3FullAccess, "Noting it…", "No full access", "", ""},
 	"auto":        {ipc.T3SetMode, "Changing…", "Not changed", "", "auto"},
 	"edits":       {ipc.T3SetMode, "Changing…", "Not changed", "", "auto-accept-edits"},
+	t3PickNow:     {ipc.T3SendNow, "Sending…", "Not sent", "", ""},
+	t3PickOut:     {ipc.T3TakeOut, "Taking it out…", "Not taken out", "", ""},
 	"supervised":  {ipc.T3SetMode, "Changing…", "Not changed", "", "approval-required"},
 }
 
@@ -203,9 +206,9 @@ func (b *Broker) showT3Page(card *t3Card, id string, shown int) {
 	b.editT3Card(card, text, buttons)
 }
 
-// actOnT3 has the adapter do something to the thread that has the card's chat. agreed is the question that the operator
-// said yes to, if one was asked.
-func (b *Broker) actOnT3(card *t3Card, act, agreed string) {
+// actOnT3 has the adapter do something to the thread that has the card's chat, or to one item of it. agreed is the question
+// that the operator said yes to, if one was asked.
+func (b *Broker) actOnT3(card *t3Card, act, agreed, item string) {
 	defer recoverGoroutine("broker.actOnT3")
 	doing := t3Acts[act]
 	holder, isHeld := b.Routes.Holder(card.target)
@@ -214,7 +217,7 @@ func (b *Broker) actOnT3(card *t3Card, act, agreed string) {
 		return
 	}
 	b.endT3Card(card, doing.now)
-	req := ipc.T3Request{Action: doing.action, ThreadID: card.thread, Agreed: agreed, Open: b.inTerminals(), Mode: doing.mode,
+	req := ipc.T3Request{Action: doing.action, ThreadID: card.thread, Item: item, Agreed: agreed, Open: b.inTerminals(), Mode: doing.mode,
 		Chat: ipc.RouteID(card.target.Channel, card.target.ChatID, topicPointer(card.target))}
 	if act == t3PickFull {
 		req.Instance = card.page.status.Instance
@@ -233,6 +236,9 @@ func (b *Broker) actOnT3(card *t3Card, act, agreed string) {
 		if queued, err := b.statusSnapshot(card.target); err == nil && queued.Pending > 0 {
 			text += "\n" + messagesWait(queued.Pending) + " in the chat, for whoever gets it next."
 		}
+	}
+	if card.markup == c3types.MarkupMarkdown { // T3's words can be in it
+		text = inText(text)
 	}
 	b.endT3Card(card, text)
 }

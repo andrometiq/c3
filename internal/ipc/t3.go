@@ -1,5 +1,11 @@
 package ipc
 
+import (
+	"time"
+
+	"github.com/Andrometiq/c3/internal/c3types"
+)
+
 // Frames about T3 Code. `c3-t3-adapter run` holds one broker connection per connected thread, which opens
 // with an ordinary hello, and one for itself, which opens with T3Hello and carries T3Request and T3Answer.
 const (
@@ -40,6 +46,10 @@ const (
 	T3Unarchive = "unarchive" // bring ThreadID back, and with Attach connect it
 
 	T3Commands = "commands" // list what a person can have the agent of ThreadID do
+	T3Steps    = "steps"    // list what that agent did, the last first, or tell all of Item; Chat is where it will be read
+	T3Waiting  = "waiting"  // the same of the messages in T3's queue for ThreadID, the next first
+	T3SendNow  = "send-now" // have Item, one of those, go in now
+	T3TakeOut  = "take-out" // or never
 )
 
 // T3Request asks for one of the actions above. Several can be open at once.
@@ -66,6 +76,7 @@ type T3Request struct {
 	Agreed string `json:"agreed,omitempty"`
 	Query  string `json:"query,omitempty"`
 	Cursor string `json:"cursor,omitempty"` // T3Answer.Older, as it came
+	Item   string `json:"item,omitempty"`   // the ID of a step, as T3Steps or T3Waiting listed it
 	// Attach is what the thread's own connection sends to claim the chat, unchanged. An operator chose it.
 	Attach *AttachReq `json:"attach,omitempty"`
 }
@@ -94,6 +105,8 @@ type T3Answer struct {
 	Commands []AgentCommand `json:"commands,omitempty"`
 	Own      []string       `json:"own,omitempty"` // the names that the adapter takes from a chat itself
 
+	Steps []T3Step `json:"steps,omitempty"`
+
 	IsUnsure   bool `json:"is_unsure,omitempty"`   // T3 may have done it in spite of Err
 	IsQuestion bool `json:"is_question,omitempty"` // nothing was done: Text asks first, for the act would cut something off
 
@@ -113,6 +126,23 @@ type T3Answer struct {
 	CanImport bool `json:"can_import,omitempty"` // with Threads: T3Import works with this T3
 	IsRecent  bool `json:"is_recent,omitempty"`  // nothing was done: Session was used a moment ago, so ask once more
 }
+
+// T3Step is something that an agent did. Its Status can also be c3types.WorkStopped. What comes after Step is there only if it
+// was asked for alone.
+type T3Step struct {
+	c3types.Step
+	Ended  time.Time `json:"ended,omitzero"`
+	Exit   int       `json:"exit,omitempty"`   // the code that a command ended with
+	Input  string    `json:"input,omitempty"`  // its beginning, if it is very long
+	Output string    `json:"output,omitempty"` // and of this the end, both far longer than a card can show
+}
+
+// T3IsMessage is the Kind of a T3Step that is a message in T3's queue. All of its text is Input.
+const (
+	T3IsMessage = "message"
+	T3IsQueued  = "queued" // its Status: it goes in by itself
+	T3IsHeld    = "held"   // or not before somebody says so
+)
 
 // T3IsArchived is the State of a thread that T3 has put away. Messages for it wait.
 const T3IsArchived = "archived"

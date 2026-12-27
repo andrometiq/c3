@@ -44,6 +44,7 @@ type threadState struct {
 	Offers int64  // how often C3 offered to kill the agent; each /stop does it anew
 
 	IsFresh bool   // the next message starts with an empty context
+	Fresh   string `json:",omitempty"` // the last message that took that, by T3's id
 	FullRun string // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
 
 	Woken time.Time `json:",omitzero"` // the last waking that the broker told of
@@ -99,6 +100,7 @@ type chatState struct {
 
 	NeedsSheet bool   // the next note carries the rules for this chat
 	Agent      string // who has the rules, as T3 names its set-ups of agents
+	Sheet      string `json:",omitempty"` // the message that carried them, by T3's id
 
 	isLeaving bool // the broker says that it went, and not yet which chats are left; nothing goes in from it
 	posted    []card
