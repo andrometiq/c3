@@ -8,7 +8,7 @@ import (
 )
 
 // ownCommands are those that command takes from a chat before the agent sees them.
-var ownCommands = []string{"stop", "new", "clear", "model", "effort", "web"}
+var ownCommands = []string{"stop", "new", "clear", "model", "effort", "options", "web"}
 
 // offered is what an agent takes behind "/" and "$", as T3 lists it for a machine or a folder.
 type offered struct {

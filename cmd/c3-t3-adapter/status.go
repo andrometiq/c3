@@ -271,6 +271,15 @@ func statusOf(projection statusProjection, providers []statusProvider) *ipc.Agen
 			status.Model, settings = cmp.Or(one.Name, one.Slug), one.Capabilities.OptionDescriptors
 		}
 	}
+	for _, s := range switchesOf(cmp.Or(driver, unlisted), settings) {
+		if val := s.used(chosen.Options); val != nil && val != t3Default && val != s.used(nil) {
+			if label := s.label(); val == true {
+				status.Options = append(status.Options, label)
+			} else {
+				status.Options = append(status.Options, label+": "+s.name(val))
+			}
+		}
+	}
 	if len(settings) == 0 { // T3 didn't say: what was chosen tells the names
 		for _, option := range chosen.Options {
 			if _, isText := option.Value.(string); isText {

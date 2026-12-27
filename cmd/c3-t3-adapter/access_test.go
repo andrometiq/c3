@@ -1298,12 +1298,17 @@ func TestARegistryAgentIsGivenNoThreadOnAuto(t *testing.T) {
 	t.Run("a new thread", func(t *testing.T) {
 		a := withMode(t, "acpRegistry", "approval-required")
 		a.server.set(func() {
-			a.server.shell = t3.Shell{Projects: []t3.Project{{ID: "p", WorkspaceRoot: "/work/one", DefaultModelSelection: &t3.Model{InstanceID: "claude", Model: "small"}}}}
+			a.server.shell = t3.Shell{Projects: []t3.Project{{ID: "p", WorkspaceRoot: "/work/one", DefaultModelSelection: &t3.Model{InstanceID: "claude", Model: "small",
+				Options: []t3.Option{{ID: "effort", Value: "high"}, {ID: "allow_all", Value: "on"}}}}}}
+			a.server.providers = `{"instanceId":"claude","driver":"acpRegistry","models":[{"slug":"small","capabilities":{"optionDescriptors":[` + effort + `,{"id":"allow_all","label":"Allow all","type":"select","options":[{"id":"on","label":"On"}]}]}}]}`
 		})
 		topic := ipc.AttachReq{Op: ipc.OpAttach, Channel: "telegram", ChatID: -100, TopicID: alpha().TopicID}
 		answer, err := a.adapter.answer(t.Context(), ipc.T3Request{ID: "1", Action: ipc.T3New, Folder: "/work/one", Attach: &topic})
-		if err != nil || answer.Text != nowSupervisedText {
+		if err != nil || !strings.Contains(answer.Text, nowSupervisedText) || !strings.Contains(answer.Text, "Allow all (was On)") {
 			t.Fatalf("the card says %q, %v", answer.Text, err)
+		}
+		if chosen := asJSON(a.server.last()["payload"].(map[string]any)["modelSelection"]); strings.Contains(chosen, "allow_all") || !strings.Contains(chosen, "effort") {
+			t.Errorf("it begins with %s", chosen)
 		}
 		if mode := a.server.last()["payload"].(map[string]any)["runtimeMode"]; mode != "approval-required" {
 			t.Errorf("it begins on %v", mode)

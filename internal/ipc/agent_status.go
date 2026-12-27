@@ -16,6 +16,7 @@ type AgentStatus struct {
 	Effort string `json:"effort,omitempty"`
 	Mode   string `json:"mode,omitempty"` // the agent's own word for it
 
+	Options   []string `json:"options,omitempty"`    // model switches not at their default
 	Instance  string   `json:"instance,omitempty"`   // T3's id for the agent, for T3Request
 	Modes     []string `json:"modes,omitempty"`      // that T3SetMode can give the thread, in T3's words
 	KeepsFull bool     `json:"keeps_full,omitempty"` // the owner said yes to full access: it is on, or comes with a message

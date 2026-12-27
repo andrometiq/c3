@@ -98,7 +98,7 @@ func (c *t3Card) pageView(add func(label, choice string)) string {
 			since = " since " + statusClock(agent.Since)
 		}
 		line("“"+t3Title(ipc.T3Thread{Title: agent.Title}, 80)+"”", folder)
-		line(agent.Agent, modelName(agent.Model), agent.Effort)
+		line(append([]string{agent.Agent, modelName(agent.Model), agent.Effort}, agent.Options...)...)
 		state := ""
 		if agent.State != "" { // a new thread has none
 			state = stateSign(agent.State, agent.NeedsUser) + agent.State + since

@@ -69,7 +69,9 @@ func TestThePageTellsHowTheThreadIs(t *testing.T) {
 		text, buttons string
 	}{
 		"idle": {nil, "“Fix the login” · shop\nClaude Code · Opus 4.1\n⚪ idle · asks first (Auto)", pageButtons},
-		"new":  {func(s *ipc.AgentStatus) { s.State = "" }, "“Fix the login” · shop\nClaude Code · Opus 4.1\nasks first (Auto)", pageButtons},
+		"with effort and switches": {func(s *ipc.AgentStatus) { s.Effort, s.Options = "High", []string{"Fast mode", "Context window: 1M"} },
+			"“Fix the login” · shop\nClaude Code · Opus 4.1 · High · Fast mode · Context window: 1M\n⚪ idle · asks first (Auto)", pageButtons},
+		"new": {func(s *ipc.AgentStatus) { s.State = "" }, "“Fix the login” · shop\nClaude Code · Opus 4.1\nasks first (Auto)", pageButtons},
 		"at work": {func(s *ipc.AgentStatus) {
 			s.State, s.Since, s.Work = "working", at, []ipc.AgentWork{{Title: "npm run dev"}, {Title: "a review"}}
 		}, "“Fix the login” · shop\nClaude Code · Opus 4.1\n🟢 working since " + statusClock(at) + " · asks first (Auto)\nStill running: npm run dev, a review", pageButtons},

@@ -89,6 +89,32 @@ func TestStatusFindsTheEffortAsTheCommandDoes(t *testing.T) {
 	}
 }
 
+func TestStatusListsNonDefaultSwitches(t *testing.T) {
+	const (
+		model = `"slug":"large","name":"Large 5"`
+		descs = `{"id":"effort","type":"select","options":[{"id":"medium","label":"Medium"}]},` +
+			`{"id":"fastMode","label":"Fast mode","type":"boolean"},` +
+			`{"id":"thinking","label":"Thinking","type":"boolean","currentValue":true},` +
+			`{"id":"contextWindow","label":"Context window","type":"select","options":[{"id":"200k","label":"200k","isDefault":true},{"id":"1m","label":"1M"}]},` +
+			`{"id":"permissionMode","label":"Mode","type":"select","options":[{"id":"yolo","label":"Yolo"}]}`
+	)
+	providers := strings.Replace(statusProviders, model, model+`,"capabilities":{"optionDescriptors":[`+descs+`]}`, 1)
+	var known []statusProvider
+	if err := json.Unmarshal([]byte("["+providers+"]"), &known); err != nil {
+		t.Fatal(err)
+	}
+	chosen := `{"id":"fastMode","value":true},{"id":"thinking","value":false},{"id":"contextWindow","value":"1m"},{"id":"permissionMode","value":"yolo"},{"id":"effort","value":"medium"}`
+	projection, _ := lenient[statusProjection](json.RawMessage(strings.Replace(statusProjectionText, `{"id":"fastMode","value":false},{"id":"effort","value":"medium"}`, chosen, 1)))
+	if got := strings.Join(statusOf(projection, known).Options, " | "); got != "Fast mode | Thinking: off | Context window: 1M" {
+		t.Errorf("got %q", got)
+	}
+	usual := `{"id":"fastMode","value":false},{"id":"thinking","value":true},{"id":"contextWindow","value":"200k"}`
+	projection, _ = lenient[statusProjection](json.RawMessage(strings.Replace(statusProjectionText, `{"id":"fastMode","value":false},{"id":"effort","value":"medium"}`, usual, 1)))
+	if got := statusOf(projection, known).Options; len(got) != 0 {
+		t.Errorf("what is as usual shows: %q", got)
+	}
+}
+
 func TestStatusShowsTheRealContextWindow(t *testing.T) {
 	if status := statusFor(t, `"usedTokens":137000,`, `"usedTokens":137000,"autoCompactThreshold":367000,`); status.ContextSize != 400_000 {
 		t.Errorf("Claude Code compacts at 367000, so its window isn't %d", status.ContextSize)

@@ -32,7 +32,7 @@ func TestCommandsAreThoseOfTheThreadsFolder(t *testing.T) {
 			for _, one := range answer.Commands {
 				got += fmt.Sprintf("%s,%s,%s,%v|", one.Name, one.Description, one.Hint, one.Waits)
 			}
-			if got != test.want || strings.Join(answer.Own, " ") != "stop new clear model effort web" {
+			if got != test.want || strings.Join(answer.Own, " ") != "stop new clear model effort options web" {
 				t.Errorf("%s, and C3's own %v", got, answer.Own)
 			}
 			if calls := fmt.Sprint(server.taken()); !strings.Contains(calls, "map[cwd:/work instanceId:claude]") {

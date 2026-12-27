@@ -304,7 +304,7 @@ func (r *runner) newThread(ctx context.Context, request ipc.T3Request) (thread, 
 			return "", "", err
 		}
 		var lost []string
-		chosen.Options, lost = fitting(providers, chosen, chosen, func(s setting) bool { return s.Role != "mode" }) // one can skip approvals
+		chosen.Options, lost = fitting(providers, chosen, chosen, mayCarry(providers, chosen))
 		said = backToDefault(lost)
 	}
 	driver, err := r.driver(ctx, chosen.InstanceID)

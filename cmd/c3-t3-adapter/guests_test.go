@@ -100,8 +100,8 @@ func TestAGuestsMessageWaitsBehindTheOwnersTurnAndCanBeHeld(t *testing.T) {
 
 // The broker drops a guest's commands. One that got through would be words for the agent.
 func TestAGuestSetsNothing(t *testing.T) {
-	for i, text := range []string{"/model large", "/effort low"} {
-		server, chat, _ := chatWithEffort(t, levels, `[]`)
+	for i, text := range []string{"/model large", "/effort low", "/options on"} {
+		server, chat, _ := chatWithEffort(t, levels+","+fast, `[]`)
 		chat.push(fromGuest(int64(i+1), text))
 		waitForTexts(t, server, 1)
 		if waitForChat(t, chat); slices.Contains(server.kinds(), "thread.model-selection.set") {
@@ -112,16 +112,20 @@ func TestAGuestSetsNothing(t *testing.T) {
 
 // `pair group <id> --guests` promises such a chat no prompts of C3's.
 func TestNoButtonsForASettingWhereGuestsRead(t *testing.T) {
-	for text, want := range map[string]string{
-		"/model":  "Guests read that chat, so it gets no buttons. Send `/model` there with one of these names: Small, Large.",
-		"/effort": "Guests read that chat, so it gets no buttons. Send `/effort` there with one of these names: Low, High, Extra High.",
+	const extra = `,{"id":"contextWindow","label":"Context window","type":"select","options":[{"id":"200k","label":"200k"}]}`
+	for text, test := range map[string]struct{ settings, want string }{
+		"/model":             {levels, "Guests read that chat, so it gets no buttons. Send `/model` there with one of these names: Small, Large."},
+		"/effort":            {levels, "Guests read that chat, so it gets no buttons. Send `/effort` there with one of these names: Low, High, Extra High."},
+		"/options":           {levels + "," + fast + extra, "Guests read that chat, so it gets no buttons. Choose it in T3."},
+		"/options big":       {levels + "," + fast, "Guests read that chat, so it gets no buttons. There is no option or value of that name. Fast mode? Now: off. Send `/options` there with one of these names: On, Off."},
+		"/options fast mode": {levels + "," + fast + extra, "Guests read that chat, so it gets no buttons. Choose it in T3."},
 	} {
-		_, chat, _ := chatWithEffort(t, levels, `[]`)
+		_, chat, _ := chatWithEffort(t, test.settings, `[]`)
 		chat.set(func() { chat.isGuests = true })
 		chat.push(message(1, text))
 		eventually(t, "the owner is told", func() bool { return len(ownersOf(chat)) > 0 })
-		if got := ownersOf(chat); !slices.Equal(got, []string{want}) {
-			t.Errorf("the owner got %q", got)
+		if got := ownersOf(chat); !slices.Equal(got, []string{test.want}) {
+			t.Errorf("%s: the owner got %q", text, got)
 		}
 		waitForChat(t, chat)
 	}

@@ -1228,6 +1228,22 @@ func TestAnotherModelKeepsTheThreadsSettings(t *testing.T) {
 	}
 }
 
+// An agent from the registry can have a setting of any name that lets it do everything. The owner can choose it in T3 for one
+// thread; C3 gives it to no other.
+func TestWhatCanSkipApprovalsStaysWithItsThread(t *testing.T) {
+	const allowAll = `{"id":"allow_all","label":"Allow all","type":"select","options":[{"id":"off","label":"Off"},{"id":"on","label":"On"}]}`
+	of := t3.Model{InstanceID: "one", Model: "small", Options: []t3.Option{{ID: "effort", Value: "high"}, {ID: "allow_all", Value: "on"}}}
+	for driver, want := range map[string]string{"acpRegistry": `[{"id":"effort","value":"high"}]`, "claudeAgent": `[{"id":"effort","value":"high"},{"id":"allow_all","value":"on"}]`} {
+		var providers []provider
+		if err := json.Unmarshal([]byte(`[{"instanceId":"one","driver":"`+driver+`","models":[{"slug":"small","capabilities":{"optionDescriptors":[`+effort+","+allowAll+`]}}]}]`), &providers); err != nil {
+			t.Fatal(err)
+		}
+		if kept, _ := fitting(providers, of, of, mayCarry(providers, of)); asJSON(kept) != want {
+			t.Errorf("%s: %s", driver, asJSON(kept))
+		}
+	}
+}
+
 func TestAnotherAgentGoesOnWithTheThread(t *testing.T) {
 	server, chat, adapter := connectedChat(t)
 	server.set(func() {
@@ -1656,7 +1672,7 @@ func TestEffortAndModelAtOnce(t *testing.T) {
 	server.set(func() {
 		server.onDispatch = func(command map[string]any) {
 			if command["modelSelection"].(t3.Model).Model == "large" {
-				m.working.Go(func() { m.chooseEffort(m.ctx, m.chat(), "low") })
+				m.working.Go(func() { m.chooseSetting(m.ctx, m.chat(), "effort", "low") })
 				settle()
 			}
 		}
@@ -1666,6 +1682,98 @@ func TestEffortAndModelAtOnce(t *testing.T) {
 	if got := m.known().ModelSelection.Model; got != "large" {
 		t.Errorf("the thread is left with %s", got)
 	}
+}
+
+func TestOptions(t *testing.T) {
+	const (
+		contextOpt = `{"id":"contextWindow","label":"Context window","type":"select","options":[{"id":"200k","label":"200k","isDefault":true},{"id":"1m","label":"1M"}]}`
+		blocked    = style + `,{"id":"mode","label":"Mode","type":"select","options":[{"id":"a","label":"A"}]},{"id":"Agent","label":"Agent","type":"select","options":[{"id":"a","label":"A"}]},{"id":"permissionMode","label":"Perm","type":"select","options":[{"id":"a","label":"A"}]},{"id":"APPROVALPOLICY","label":"Policy","type":"select","options":[{"id":"a","label":"A"}]},{"id":"Sandbox","label":"Sandbox","type":"boolean"},{"id":"autoApprove","label":"Yes to all","type":"boolean"},{"id":"cyberAccessProgram","label":"Cyber Access","type":"select","options":[{"id":"a","label":"A"}]}`
+		both       = levels + "," + fast + "," + contextOpt + "," + blocked
+		kept       = `{"id":"effort","value":"high"}`
+		when       = ". It counts at the latest from the next turn that a message starts."
+	)
+	for name, test := range map[string]struct {
+		settings, chosen string
+		text             string
+		taps             []string
+		want             string
+		lines            []string
+	}{
+		"select switch": {both, `[` + kept + `]`, "/options", []string{"Context window: 200k", "1M"}, `[` + kept + `,{"id":"contextWindow","value":"1m"}]`,
+			[]string{"Which option for this thread? [Fast mode: off Context window: 200k]", "Context window? Now: 200k [200k 1M]", "Context window is now 1M" + when}},
+		"boolean on": {both, `[` + kept + `]`, "/options", []string{"Fast mode: off", "On"}, `[` + kept + `,{"id":"fastMode","value":true}]`,
+			[]string{"Which option for this thread? [Fast mode: off Context window: 200k]", "Fast mode? Now: off [On Off]", "Fast mode is now on" + when}},
+		"boolean off": {both, `[{"id":"fastMode","value":true}]`, "/options fast mode", []string{"Off"}, `[{"id":"fastMode","value":false}]`,
+			[]string{"Fast mode? Now: on [On Off]", "Fast mode is now off" + when}},
+		"single switch skips first question": {levels + "," + fast + "," + blocked, `[]`, "/options", []string{"On"}, `[{"id":"fastMode","value":true}]`,
+			[]string{"Fast mode? Now: off [On Off]", "Fast mode is now on" + when}},
+		"only effort and blocked modes": {levels + "," + blocked, `[]`, "/options", nil, "", []string{"T3 lists no options for this model."}},
+		"no switches at all":            {"", `[]`, "/options", nil, "", []string{"T3 lists no options for this model."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, _ := chatWithEffort(t, test.settings, test.chosen)
+			chat.set(func() { chat.taps = test.taps })
+			chat.push(message(1, test.text))
+			waitForChat(t, chat, test.lines...)
+			got := ""
+			for _, command := range server.taken() {
+				got += asJSON(command["modelSelection"])
+				if name == "boolean on" || name == "boolean off" {
+					opts := command["modelSelection"].(t3.Model).Options
+					if _, isBool := opts[len(opts)-1].Value.(bool); !isBool {
+						t.Errorf("boolean value sent as %T", opts[len(opts)-1].Value)
+					}
+				}
+			}
+			want := ""
+			if test.want != "" {
+				want = `{"instanceId":"claude","model":"small","options":` + test.want + `}`
+			}
+			if got != want {
+				t.Errorf("T3 got %s, want %s", got, want)
+			}
+		})
+	}
+
+	t.Run("by the value's name", func(t *testing.T) {
+		server, chat, _ := chatWithEffort(t, levels+","+fast, `[]`)
+		chat.push(message(1, "/options on"))
+		waitForChat(t, chat, "Fast mode is now on"+when)
+		if len(server.taken()) != 1 {
+			t.Errorf("T3 took %v", server.taken())
+		}
+	})
+
+	// There T3 takes over whatever settings the agent names, such as one that lets it do everything.
+	t.Run("an agent from the registry", func(t *testing.T) {
+		server, chat, _ := chatWithEffort(t, `{"id":"allow_all","label":"Allow all","type":"select","options":[{"id":"off","label":"Off"},{"id":"on","label":"On"}]}`, `[]`)
+		server.set(func() {
+			server.providers = strings.Replace(server.providers, `{"instanceId":"claude",`, `{"instanceId":"claude","driver":"acpRegistry",`, 1)
+		})
+		chat.push(message(1, "/options on"))
+		waitForChat(t, chat, "T3 lists no options for this model.")
+		if len(server.taken()) != 0 {
+			t.Errorf("T3 took %v", server.taken())
+		}
+	})
+
+	t.Run("model changed meanwhile", func(t *testing.T) {
+		server, chat, adapter := chatWithEffort(t, levels+","+fast, `[]`)
+		m := adapter.members[threadID]
+		chat.set(func() {
+			chat.tap = "On"
+			chat.beforeTap = func() {
+				before := m.known().ModelSelection
+				server.tell(`thread.updated {"id":"thread:1","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"large"}}`)
+				eventually(t, "the change is known", func() bool { return asJSON(m.known().ModelSelection) != asJSON(before) })
+			}
+		})
+		chat.push(message(1, "/options"))
+		waitForChat(t, chat, "Fast mode? Now: off [On Off]", "This thread changed its model meanwhile, so its option stays. Send /options again.")
+		if len(server.taken()) != 0 {
+			t.Errorf("T3 took %v", server.taken())
+		}
+	})
 }
 
 func TestWhichAgentsAreOffered(t *testing.T) {
@@ -2442,5 +2550,16 @@ func TestADeletedThreadGivesItsTopicBack(t *testing.T) {
 	case err := <-adapter.failed:
 		t.Errorf("the other threads ended with it: %v", err)
 	default:
+	}
+}
+
+// Cursor's list can have fast mode on by default, and T3 leaves it off all the same.
+func TestASwitchThatNobodyTouched(t *testing.T) {
+	yes := setting{ID: "fastMode", Type: "boolean", CurrentValue: true}
+	if yes.used(nil) != false || yes.used([]t3.Option{{ID: "fastMode", Value: true}}) != true {
+		t.Error("fast mode is on only when it was chosen")
+	}
+	if thinking := (setting{ID: "thinking", Type: "boolean", CurrentValue: true}); thinking.used(nil) != true {
+		t.Error("the default of another switch is what T3 says")
 	}
 }
