@@ -270,9 +270,7 @@ func TestAMessageLeftInTheOldChatDeclinesNothingInTheNew(t *testing.T) {
 }
 
 func TestAMessageHeldByStopDeclinesNothing(t *testing.T) {
-	usualWait := tellWithin // the request comes in parts, and must be whole before the chat hears that there is no card
-	tellWithin = 500
-	t.Cleanup(func() { tellWithin = usualWait })
+	tellsAfter(t, 500) // the request comes in parts, and must be whole before the chat hears that there is no card
 	server, chat, adapter := chatting(t)
 	usual := server.refuse
 	server.refuses(func(command map[string]any) error {

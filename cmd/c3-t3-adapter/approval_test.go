@@ -344,6 +344,7 @@ func TestACardWhoseAnswerT3RefusesAfterAll(t *testing.T) {
 }
 
 func TestTheNextQuestionAfterAMessage(t *testing.T) {
+	tellsAfter(t, 100)
 	server, chat, _ := chatting(t)
 	server.refuses(func(map[string]any) error { return nil }) // T3 doesn't say that the first is over
 	server.tell(asksFor("a", 10, "git add")...)

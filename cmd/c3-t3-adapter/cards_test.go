@@ -207,6 +207,13 @@ const (
 )
 
 // chatting is a chat that has written one message, and an agent at work on it in run:1.
+// tellsAfter has C3 wait longer before it tells the chat that T3 still waits, so that a slow machine isn't taken for that.
+func tellsAfter(t *testing.T, delays time.Duration) {
+	usual := tellWithin
+	tellWithin = delays
+	t.Cleanup(func() { tellWithin = usual })
+}
+
 func chatting(t *testing.T) (*fakeT3, *fakeBroker, *adapter) {
 	t.Helper()
 	server, chat, adapter := connectedChat(t)
@@ -639,9 +646,7 @@ func TestCardsWhenTheChatChanges(t *testing.T) {
 }
 
 func TestNoMoreCardsThanTheBrokerTakes(t *testing.T) {
-	usual := tellWithin
-	tellWithin = 500 // so many cards take long on a slow machine, and nobody is to be told that a tap didn't count
-	t.Cleanup(func() { tellWithin = usual })
+	tellsAfter(t, 500)
 	server, chat, _ := chatting(t)
 	var events, lines []string
 	for i := range mostCards + 2 {

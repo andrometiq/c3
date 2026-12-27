@@ -197,7 +197,28 @@ func (c *conversation) noteStarters(run t3.Run) {
 		}
 		runs = append(runs, by)
 	}
+	if before := c.goesOnWith(run, message.Notification); before != "" {
+		runs = append(runs, before)
+	}
 	c.Open[run.ID], c.startedBy[run.ID], c.isChanged = runs, runs, true
+}
+
+// goesOnWith is the run before this one if the agent went on by itself right after it, T3 can't say what for, and a message
+// from a chat came in after that run's last words: it is answered only now.
+func (c *conversation) goesOnWith(run t3.Run, about t3.Notification) string {
+	last := c.runs[c.latest(func(one t3.Run) bool { return one.Ordinal < run.Ordinal && one.StartedAt != "" })]
+	words := at(c.lastWords(last.ID).CompletedAt)
+	if about.Source.Kind != "background_task" || about.Source.Work+about.Source.ChildThreadID != "" || words.IsZero() ||
+		last.CompletedAt != "" && at(run.RequestedAt).Sub(at(last.CompletedAt)) > time.Second {
+		return ""
+	}
+	for _, item := range c.items {
+		if item.Type == "user_message" && item.RunID == last.ID && item.MessageID != last.UserMessageID && strings.HasPrefix(item.MessageID, messagePrefix) &&
+			(item.Status == "pending" || !at(item.CompletedAt).Before(words)) { // T3 completes it as the agent takes it, or as the run ends
+			return last.ID
+		}
+	}
+	return ""
 }
 
 // notePending notes an agent's background tasks as T3 tells of them.

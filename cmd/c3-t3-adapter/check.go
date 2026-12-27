@@ -436,7 +436,8 @@ func (l *lab) checkChanges() error {
 	l.bot.Says(1, "Write a file named finch/changed.txt containing one line FINCH in your working folder. Then reply with exactly CHANGED.")
 	for _, step := range []func() error{
 		func() error { return l.expect(1, "CHANGED") }, func() error { return l.waitFor("the turn ends", func() bool { return l.atWork(1) == "" }) },
-		func() error { l.bot.Says(1, "/t3"); return l.taps("What changed") }, func() error { return l.sees("<b>What the agent changed</b>") },
+		func() error { l.bot.Says(1, "/t3"); return l.expect(1, "Connect this chat to T3 Code.") }, // an older card has the button too
+		func() error { return l.taps("What changed") }, func() error { return l.sees("<b>What the agent changed</b>") },
 		func() error { return l.taps("finch/changed.txt") }, func() error { return l.sees("<b>Changed</b>", "finch/changed.txt", "+FINCH</code>") },
 		func() error { return l.taps("‹ Back") }, func() error { return l.taps("Close") }, func() error { return l.sees("🔍 Closed.") }, l.catchUp,
 	} {
@@ -489,7 +490,7 @@ func (l *lab) checkModels() error {
 
 func (l *lab) checkBackground() error {
 	l.bot.Says(1, "Run `sleep 15; echo over` with the Bash tool as a background command (run_in_background), don't wait for it, and reply with exactly: STARTED. Once you hear that it ended, reply with exactly: ENDED")
-	if err := errors.Join(l.expect(1, "STARTED"), l.expect(1, "ENDED")); err != nil {
+	if err := errors.Join(l.expect(1, "STARTED"), l.expect(1, "ENDED"), l.waitFor("the turn ends", func() bool { return l.atWork(1) == "" })); err != nil {
 		return err
 	}
 	// T3 doesn't count a subagent among what is pending, so nothing else may be.

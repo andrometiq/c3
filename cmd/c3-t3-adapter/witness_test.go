@@ -271,9 +271,7 @@ func TestAllOfClaudesTools(t *testing.T) {
 		}
 	}
 	playCards(t, tests)
-	usual := tellWithin
-	tellWithin = 500 // a slow machine may take long to show that a tap counted, and nobody is to be told that it didn't
-	t.Cleanup(func() { tellWithin = usual })
+	tellsAfter(t, 500)
 	playCards(t, tapped)
 }
 
@@ -281,6 +279,7 @@ func TestAllOfClaudesTools(t *testing.T) {
 func TestAMessageWhileAFileChangeIsAsked(t *testing.T) {
 	for _, kind := range []string{"file_change", "web_search"} {
 		t.Run(kind, func(t *testing.T) {
+			tellsAfter(t, 500)
 			const edit = `{"file_path":"/work/x.go"}`
 			server, chat, _ := chatting(t)
 			for _, id := range []string{"a", "b"} {
@@ -304,6 +303,7 @@ func TestAMessageWhileAFileChangeIsAsked(t *testing.T) {
 
 // The yes for a reported call is on its way to T3 when a message comes: it isn't turned into a no.
 func TestAMessageAfterTheTap(t *testing.T) {
+	tellsAfter(t, 500)
 	const edit = `{"file_path":"/work/x.go"}`
 	server, chat, _ := chatting(t)
 	reported("Edit", "", edit, "a")(server, chat)

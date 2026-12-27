@@ -311,7 +311,7 @@ func answers(run string, ordinal int, message string) []string {
 	return []string{says(run, "from "+run), runIs(run, ordinal, "completed", message)}
 }
 
-// stamped gives runs and subagents the times that T3 does: a second for each event.
+// stamped gives runs and items the times that T3 does: a second for each event.
 func stamped(events ...string) []change {
 	changes, first := made(events...), map[string]time.Time{}
 	for i := range changes {
@@ -326,7 +326,7 @@ func stamped(events ...string) []change {
 				fields[name] = first[key]
 			}
 		}
-		if isRun := changes[i].Type == "run.updated"; isRun || fields["type"] == "subagent" {
+		if isRun := changes[i].Type == "run.updated"; isRun || slices.Contains([]any{"subagent", "user_message", "assistant_message"}, fields["type"]) {
 			note("requestedAt", isRun)
 			note("startedAt", fields["status"] != "queued")
 			note("completedAt", fields["status"] == "completed")
@@ -455,6 +455,46 @@ func TestTheEndOfASubagentAnswersWhoStartedIt(t *testing.T) {
 				t.Errorf("sent %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+// A message can come in as a run ends. The agent then answers it in a run that T3 begins without a word on what it is about.
+func TestAMessageAtTheEndOfARunIsAnsweredInTheNext(t *testing.T) {
+	const ofChat = "c3:msg:1"
+	comesIn := func(message, status string) []string {
+		item := strings.Replace(userMessage(message, "run:1", 20), `"completed"`, `"`+status+`"`, 1)
+		return []string{fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, message), item}
+	}
+	late, ofGuest := comesIn("c3:msg:late", "completed"), messagePrefix+guestMark+"x"+chatMark(routeID(alpha()))
+	deskCommand := []string{`provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[{"taskId":"a","kind":"command","runId":"run:0"}]}`}
+	for name, test := range map[string]struct {
+		first, about        string
+		before, late, after []string // the run's last words, those, and its end
+		want                string
+	}{
+		"in a turn of the chat":            {first: ofChat, about: workEnded, late: late, want: "from run:2"},
+		"in a turn of T3's":                {first: "typed:1", about: workEnded, late: late, want: "from run:2"},
+		"the agent hasn't got it yet":      {first: ofChat, about: workEnded, before: comesIn("c3:msg:late", "pending"), want: "from run:2"},
+		"the agent read it before":         {first: ofChat, about: workEnded, before: late}, // a wake-up that a turn of T3's asked for
+		"none came in":                     {first: ofChat, about: workEnded},
+		"typed in T3":                      {first: ofChat, about: workEnded, late: comesIn("typed:2", "completed")},
+		"the next run comes later":         {first: ofChat, about: workEnded, late: late, after: []string{says("run:0", "x"), says("run:0", "x")}},
+		"T3 says what it is about":         {first: ofChat, about: aCommandEnded, late: late},
+		"work of a turn of T3's goes on":   {first: ofChat, about: workEnded, before: deskCommand, late: late, want: mixed},
+		"another agent wrote":              {first: ofChat, about: anAgentWrote, late: late},
+		"a guest's, in a turn of the chat": {first: ofChat, about: workEnded, late: comesIn(ofGuest, "completed"), want: "from run:2"},
+	} {
+		c := connected()
+		play(t, c, stamped(slices.Concat(writes("run:0", 1, "typed:0"), answers("run:0", 1, "typed:0"), writes("run:1", 2, test.first), test.before, []string{says("run:1", "from run:1")},
+			test.late, []string{runIs("run:1", 2, "completed", test.first)}, test.after, wakes("run:2", 3, "running", test.about), answers("run:2", 3, "notice:run:2"))...))
+		got := slices.DeleteFunc(sent(c), func(text string) bool { return text != "from run:2" && text != mixed })
+		if strings.Join(got, "|") != test.want {
+			t.Errorf("%s: sent %q of the next run, want %q", name, got, test.want)
+		}
+		isGuests := c.holds("run:2", func(message t3.Message) bool { return strings.Contains(message.ID, guestMark) }, map[string]bool{})
+		if isGuests != strings.HasPrefix(name, "a guest's") {
+			t.Errorf("%s: a guest is behind it: %v", name, isGuests)
+		}
 	}
 }
 
