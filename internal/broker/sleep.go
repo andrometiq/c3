@@ -16,6 +16,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/osutil"
 )
@@ -243,7 +244,9 @@ func (b *Broker) gated(chat RouteKey) *Stub {
 // wake lets in what waits for the thread that has a chat, and says how much that is. The thread's adapter hears it, and looks at
 // the queue before it hands over any push. So no push may go out between the end of the sleep and this word: it would overtake
 // what is older. One that was awake is told too, or its next connect would tell it, and lift a /stop that came in between.
-func (b *Broker) wake(chat RouteKey) (waited int, wasAsleep bool) {
+func (b *Broker) wake(chat RouteKey) (int, bool) { return b.wakeKeeping(chat, 0) }
+
+func (b *Broker) wakeKeeping(chat RouteKey, keepMsg int64) (waited int, wasAsleep bool) {
 	stub := b.gated(chat)
 	if stub == nil {
 		return 0, false
@@ -252,8 +255,9 @@ func (b *Broker) wake(chat RouteKey) (waited int, wasAsleep bool) {
 	if b.Queue == nil {
 		return 0, false
 	}
-	for _, chat := range stub.Routes() {
-		waited += b.pendingArrived(chat)
+	routes := stub.Routes()
+	for _, route := range routes {
+		waited += b.pendingArrived(route)
 	}
 	b.sleep.mu.Lock()
 	b.loadSleep()
@@ -266,6 +270,19 @@ func (b *Broker) wake(chat RouteKey) (waited int, wasAsleep bool) {
 	b.sleep.threads[key] = record
 	err := b.sleep.save()
 	b.sleep.mu.Unlock()
+	b.notices.mu.Lock()
+	for _, route := range routes {
+		if r := b.notices.routes[route]; r != nil {
+			r.sleep, r.sleepGen = sleepRecord{}, r.sleepGen+1
+			if id := r.sleepMsg; id != 0 {
+				r.sleepMsg = 0
+				if route != chat || id != keepMsg {
+					go b.removeSleepLine(route, id)
+				}
+			}
+		}
+	}
+	b.notices.mu.Unlock()
 	if err != nil {
 		log.Printf("sleep: that %s was woken is forgotten after a restart of C3: %v", key, err)
 	}
@@ -277,17 +294,33 @@ func (b *Broker) wake(chat RouteKey) (waited int, wasAsleep bool) {
 	return waited, wasAsleep
 }
 
+func (b *Broker) removeSleepLine(chat RouteKey, message int64) {
+	if err := b.withShower(chat, func(shower channel.WorkShower) error {
+		return shower.RemoveWork(chat.ChatID, message)
+	}); err != nil {
+		log.Printf("sleep: delete line %d in %s: %v", message, routeKeyStr(chat), err)
+	}
+}
+
 // sleepLine tells a chat that its thread sleeps. A guest chat's goes to the owner's chat, which another session may have.
-func (b *Broker) sleepLine(chat RouteKey, record sleepRecord) (text string, buttons [][]c3types.Button) {
+func (b *Broker) sleepLine(chat RouteKey, record sleepRecord, waiting int) (text string, buttons [][]c3types.Button) {
 	if holder, isHeld := b.Routes.Holder(chat); isHeld && !b.isInTelegram(holder) {
 		return asleepAloneText, nil
 	}
 	if chat.Channel != "telegram" || b.isGuestChat(chat) {
 		return asleepThereText, nil
 	}
-	text = asleepText
-	if record.ByClock {
-		text = fmt.Sprintf("😴 Asleep since its last work %s, so your messages collect here.", t3Age(time.Since(record.Since)))
+	wait := fmt.Sprintf("%d messages wait here", waiting)
+	if waiting == 1 {
+		wait = "1 message waits here"
+	}
+	switch {
+	case waiting == 0:
+		text = asleepText
+	case record.ByClock:
+		text = fmt.Sprintf("😴 Asleep since its last work %s. %s.", t3Age(time.Since(record.Since)), wait)
+	default:
+		text = fmt.Sprintf("😴 Asleep. %s until you wake it.", wait)
 	}
 	return text, [][]c3types.Button{{{Text: wakeLabel, Data: wakeTap}}}
 }
@@ -312,7 +345,7 @@ func (b *Broker) resolveSleepTap(chat RouteKey, in c3types.Inbound) {
 	case tap.MessageID == 0:
 		b.sayOfSleep(chat, b.wakeWords(chat), nil)
 	default:
-		text := b.wakeWords(chat)
+		text := b.wakeWordsKeeping(chat, tap.MessageID)
 		b.answerPermCallback(chat, tap.CallbackID, "", false)
 		if _, err := b.editKeyboardMessage(chat, tap.MessageID, text, [][]c3types.Button{}, c3types.MarkupNone); err != nil {
 			log.Printf("sleep: line edit: %v", err)
@@ -336,20 +369,42 @@ func (b *Broker) sleepCommand(chat RouteKey) {
 		case !isNew:
 			text = asleepStillText
 		default:
-			text, buttons = b.sleepLine(chat, sleepRecord{})
+			text, buttons = b.sleepLine(chat, sleepRecord{}, 0)
 		}
 	}
-	b.sayOfSleep(chat, text, buttons)
+	var gen uint64
+	var prev int64
+	if len(buttons) > 0 {
+		b.notices.mu.Lock()
+		r := b.routeNoticeLocked(chat)
+		gen, prev = r.sleepGen, r.sleepMsg
+		b.notices.mu.Unlock()
+	}
+	if id := b.sayOfSleep(chat, text, buttons); len(buttons) > 0 {
+		b.notices.mu.Lock()
+		drop := b.routeNoticeLocked(chat).replaceSleepLine(id, gen, prev)
+		b.notices.mu.Unlock()
+		if drop != 0 {
+			go b.removeSleepLine(chat, drop)
+		}
+	}
 }
 
-func (b *Broker) sayOfSleep(chat RouteKey, text string, buttons [][]c3types.Button) {
-	b.sendNoticeOrLog(c3types.ReplyArgs{Channel: chat.Channel, ChatID: chat.ChatID, TopicID: topicPointer(chat), Text: text, Markup: c3types.MarkupNone, Buttons: buttons, Notice: c3types.NoticeWarning})
+func (b *Broker) sayOfSleep(chat RouteKey, text string, buttons [][]c3types.Button) int64 {
+	id, err := b.sendNotice(c3types.ReplyArgs{Channel: chat.Channel, ChatID: chat.ChatID, TopicID: topicPointer(chat), Text: text, Markup: c3types.MarkupNone, Buttons: buttons, Notice: c3types.NoticeWarning})
+	if err != nil {
+		log.Printf("notice failed route=%s: %v", routeKeyStr(chat), err)
+		return 0
+	}
+	return id
 }
 
 // wakeWords wakes who has the chat now, and says what came of it.
-func (b *Broker) wakeWords(chat RouteKey) string {
+func (b *Broker) wakeWords(chat RouteKey) string { return b.wakeWordsKeeping(chat, 0) }
+
+func (b *Broker) wakeWordsKeeping(chat RouteKey, keepMsg int64) string {
 	_, isHeld := b.Routes.Holder(chat)
-	waited, wasAsleep := b.wake(chat)
+	waited, wasAsleep := b.wakeKeeping(chat, keepMsg)
 	switch {
 	case !isHeld:
 		return nobodyHereText

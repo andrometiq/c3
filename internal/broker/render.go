@@ -22,6 +22,8 @@ type routeNotices struct {
 }
 type routeNotice struct {
 	sleep         sleepRecord // that the last line was about, if it was
+	sleepMsg      int64       // last replaceable sleep line in memory, 0 if none
+	sleepGen      uint64      // bumped on wake so an in-flight line is removed
 	heldRows      string
 	heldVersion   uint64
 	held, pending bool
@@ -109,18 +111,37 @@ func (b *Broker) noticeRoute(key RouteKey) ipc.RenderRoute {
 	return r
 }
 
+// replaceSleepLine records a newly sent sleep line and returns any line to delete.
+// Caller holds notices.mu. onlyIf >= 0 refuses to overwrite a newer line.
+func (r *routeNotice) replaceSleepLine(id int64, gen uint64, onlyIf int64) int64 {
+	if id == 0 || r.sleepGen != gen || onlyIf >= 0 && r.sleepMsg != onlyIf {
+		return id
+	}
+	drop := r.sleepMsg
+	r.sleepMsg = id
+	if drop == id {
+		return 0
+	}
+	return drop
+}
+
+// Caller holds notices.mu.
+func (b *Broker) routeNoticeLocked(key RouteKey) *routeNotice {
+	if b.notices.routes == nil {
+		b.notices.routes = map[RouteKey]*routeNotice{}
+	}
+	r := b.notices.routes[key]
+	if r == nil {
+		r = &routeNotice{}
+		b.notices.routes[key] = r
+	}
+	return r
+}
+
 // Caller holds notices.mu. Queue identities keep concurrent evaluations from
 // losing a new backlog while an outbound send is in progress.
 func (b *Broker) updateNoticeLocked(key RouteKey, held bool) bool {
-	n := &b.notices
-	if n.routes == nil {
-		n.routes = map[RouteKey]*routeNotice{}
-	}
-	r := n.routes[key]
-	if r == nil {
-		r = &routeNotice{}
-		n.routes[key] = r
-	}
+	r := b.routeNoticeLocked(key)
 	if held && b.Queue != nil {
 		rows, arrived, err := b.queuedRowsOf(key)
 		if err == nil {
@@ -147,19 +168,27 @@ func (b *Broker) updateNoticeLocked(key RouteKey, held bool) bool {
 func (b *Broker) sendRenderNotice(key RouteKey) {
 	for {
 		b.notices.mu.Lock()
-		version := b.notices.routes[key].heldVersion
+		r := b.notices.routes[key]
+		version, gen := r.heldVersion, r.sleepGen
 		b.notices.mu.Unlock()
 		rows, err := b.noticeSnapshot(key)
 		holder, isHeld := b.Routes.Holder(key)
+		sleep := b.sleepOf(holder)
 		isForGuests := !isHeld && b.isGuestChat(key)
 		isSilent := b.isRemovedGuestChat(key, rows) ||
-			b.sleepOf(holder).isAsleep() && slices.ContainsFunc(holder.Routes(), b.isConnectingT3) || // that wakes it in a moment
+			sleep.isAsleep() && slices.ContainsFunc(holder.Routes(), b.isConnectingT3) || // that wakes it in a moment
 			isForGuests && !slices.ContainsFunc(rows, func(row queue.TrackedInbound) bool {
 				sender := row.Inbound.Sender // a poll's result has none, or its voters
 				return !isUpload(row) && sender != c3types.Sender{} && sender.Guest != c3types.PollVoters
 			}) // nobody there wrote
+		args := c3types.ReplyArgs{Channel: key.Channel, ChatID: key.ChatID,
+			TopicID: topicPointer(key), ReplyTo: heldReplySource(key, rows), Text: heldReplyText(key.Channel, len(rows)), Notice: c3types.NoticeHeld}
+		if sleep.isAsleep() && len(rows) > 0 {
+			args.Text, args.Buttons = b.sleepLine(key, sleep, len(rows))
+		}
+		isSleepLine := sleep.isAsleep() && len(args.Buttons) > 0
 		b.notices.mu.Lock()
-		r := b.notices.routes[key]
+		r = b.notices.routes[key]
 		if r.heldVersion != version {
 			b.notices.mu.Unlock()
 			continue
@@ -175,10 +204,10 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 			return
 		}
 		var reservation time.Time
-		if b.HeldNotices != nil {
+		if !isSleepLine && b.HeldNotices != nil {
 			reservation = b.HeldNotices.reserveHeld(key)
 		}
-		if b.HeldNotices != nil && reservation.IsZero() {
+		if !isSleepLine && b.HeldNotices != nil && reservation.IsZero() {
 			if key.Channel != "telegram" {
 				delay := b.HeldNotices.remaining(key)
 				b.notices.mu.Unlock()
@@ -196,36 +225,42 @@ func (b *Broker) sendRenderNotice(key RouteKey) {
 			return
 		}
 		b.notices.mu.Unlock()
-		args := c3types.ReplyArgs{Channel: key.Channel, ChatID: key.ChatID,
-			TopicID: topicPointer(key), ReplyTo: heldReplySource(key, rows), Text: heldReplyText(key.Channel, len(rows)), Notice: c3types.NoticeHeld}
-		sleep := b.sleepOf(holder)
-		if sleep.isAsleep() {
-			args.Text, args.Buttons = b.sleepLine(key, sleep)
-		}
+		var sentID int64
 		if isForGuests {
 			args.Text = guestHeldText
 			err = b.sendInGuestChat(args)
 		} else if !b.offersT3(key) || b.postT3Card(key, "") != nil {
-			_, err = b.sendNotice(args)
+			sentID, err = b.sendNotice(args)
 		}
+		var removeID int64
 		b.notices.mu.Lock()
 		if err == nil {
-			r.sleep = sleep
+			if r.sleepGen == gen {
+				r.sleep = sleep
+			}
 			if r.heldVersion == version {
 				r.held = false
 			}
+			if isSleepLine {
+				removeID = r.replaceSleepLine(sentID, gen, -1)
+			}
 		} else {
-			if b.HeldNotices != nil {
+			if !isSleepLine && b.HeldNotices != nil {
 				b.HeldNotices.cancelHeld(key, reservation)
 			}
 			log.Printf("delivery notice failed route=%s: %v", routeKeyStr(key), err)
 		}
-		if err == nil && r.heldVersion != version {
-			b.notices.mu.Unlock()
+		more := err == nil && r.heldVersion != version
+		if !more {
+			r.pending = false
+		}
+		b.notices.mu.Unlock()
+		if removeID != 0 {
+			b.removeSleepLine(key, removeID)
+		}
+		if more {
 			continue
 		}
-		r.pending = false
-		b.notices.mu.Unlock()
 		return
 	}
 }

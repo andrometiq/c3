@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
@@ -527,13 +529,13 @@ func TestASleepingThreadGetsNothing(t *testing.T) {
 	rig.hears("☀️ Awake. Giving it your 7 messages.")
 	lines := 0
 	for _, reply := range rig.ch.sendRepliesSnapshot() {
-		if reply.Text == asleepText {
+		if strings.HasPrefix(reply.Text, "😴 Asleep.") {
 			lines++
 		} else if strings.HasPrefix(reply.Text, "📨 Held") {
 			t.Errorf("the chat got “%s”", reply.Text)
 		}
 	}
-	if lines != 2 { // the answer, and one at the first message with words
+	if lines < 2 { // the answer, and at least one with a count
 		t.Errorf("the chat was told %d times that it sleeps", lines)
 	}
 }
@@ -649,7 +651,12 @@ func TestSleepOutlastsARestart(t *testing.T) {
 	}
 }
 
-const threeHours = "😴 Asleep since its last work 3 h ago, so your messages collect here."
+const (
+	threeHours      = "😴 Asleep since its last work 3 h ago. 1 message waits here."
+	threeHoursTwo   = "😴 Asleep since its last work 3 h ago. 2 messages wait here."
+	threeHoursThree = "😴 Asleep since its last work 3 h ago. 3 messages wait here."
+	asleepOne       = "😴 Asleep. 1 message waits here until you wake it."
+)
 
 func (rig *sleepRig) lines(text string) (n int) {
 	for _, reply := range rig.ch.sendRepliesSnapshot() {
@@ -673,14 +680,15 @@ func TestAnIdleThreadFallsAsleepAtTheNextMessage(t *testing.T) {
 	rig.taps("§2", guestTestOwner)
 	rig.writes(1)
 	rig.waits(2)
-	if line := rig.hears(threeHours); len(line.Buttons) != 1 || line.Buttons[0][0].Data != wakeTap {
+	if line := rig.hears(threeHoursTwo); len(line.Buttons) != 1 || line.Buttons[0][0].Data != wakeTap {
 		t.Errorf("the line has the buttons %v", line.Buttons)
 	}
 	rig.writes(1)
 	rig.waits(3)
+	rig.hears(threeHoursThree)
 	rig.restartAdapter()
 	rig.expectAsleep(1)
-	if n := rig.lines(threeHours); n != 1 {
+	if n := rig.lines(threeHoursThree); n != 1 {
 		t.Errorf("the chat was told %d times", n)
 	}
 	rig.taps(wakeTap, guestTestOwner)
@@ -869,7 +877,7 @@ func TestAllChatsOfAThreadSleep(t *testing.T) {
 	for chat, wants := range map[RouteKey]string{MakeRouteKey("telegram", guestTestAsha, nil): asleepAloneText, MakeRouteKey("telegram", -200, nil): asleepThereText} {
 		rig.b.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(-200) }) // the owner can write in that one
 		claimConfirmed(t, rig.b, thread, chat)
-		if text, buttons := rig.b.sleepLine(chat, sleepRecord{}); text != wants || buttons != nil {
+		if text, buttons := rig.b.sleepLine(chat, sleepRecord{}, 0); text != wants || buttons != nil {
 			t.Errorf("in %v the line is %q with %v", chat, text, buttons)
 		}
 		rig.b.Routes.Release(chat, thread.ConnID)
@@ -879,11 +887,11 @@ func TestAllChatsOfAThreadSleep(t *testing.T) {
 
 // Before the thread's adapter is there, C3 can only say that it holds a message.
 func TestAMessageBeforeTheAdapterGetsTheLineToo(t *testing.T) {
-	for _, line := range []string{threeHours, asleepText} {
+	for _, line := range []string{threeHours, asleepOne} {
 		rig := newSleepRig(t)
-		if line == asleepText {
+		if line == asleepOne {
 			rig.sleeps()
-			rig.hears(line)
+			rig.hears(asleepText)
 		}
 		rig.ends(time.Now().Add(-3 * time.Hour))
 		before := rig.lines(line)
@@ -915,13 +923,13 @@ func (c heldReadbacks) SendReadbackWithHeld(_ c3types.ReadbackArgs, held int) (i
 }
 
 func TestAVoiceNoteGetsTheLineToo(t *testing.T) {
-	for _, line := range []string{threeHours, asleepText} {
+	for _, line := range []string{threeHours, asleepOne} {
 		rig := newSleepRig(t)
 		channel := heldReadbacks{rig.ch, make(chan int)}
 		registerTestChannel(rig.b, channel)
-		if rig.ends(time.Now().Add(-3 * time.Hour)); line == asleepText {
+		if rig.ends(time.Now().Add(-3 * time.Hour)); line == asleepOne {
 			rig.sleeps()
-			rig.hears(line)
+			rig.hears(asleepText)
 		}
 		before := rig.lines(line)
 		rig.speaks()
@@ -1241,5 +1249,330 @@ func TestSleepRandomSteps(t *testing.T) {
 				t.Fatalf("%v never came, after %v", missing, steps)
 			}
 		})
+	}
+}
+
+type sleepMsg struct {
+	id      int64
+	chatID  int64
+	text    string
+	buttons [][]c3types.Button
+}
+
+// sleepChannel is a Telegram channel that numbers replies, echoes voice transcripts, and deletes messages via WorkShower.
+type sleepChannel struct {
+	*fakeChannel
+	mu        sync.Mutex
+	nextID    int64
+	live      []sleepMsg
+	deleted   []int64
+	heldSeen  []int
+	removeErr error
+	onSend    func(c3types.ReplyArgs)
+}
+
+var (
+	_ channel.WorkShower         = (*sleepChannel)(nil)
+	_ channel.ReadbackSender     = (*sleepChannel)(nil)
+	_ channel.HeldReadbackSender = (*sleepChannel)(nil)
+)
+
+func newSleepChannel(rig *sleepRig) *sleepChannel {
+	ch := &sleepChannel{fakeChannel: rig.ch}
+	registerTestChannel(rig.b, ch)
+	return ch
+}
+
+func (c *sleepChannel) SendReply(args c3types.ReplyArgs) (int64, error) {
+	c.mu.Lock()
+	hook := c.onSend
+	c.mu.Unlock()
+	if hook != nil {
+		hook(args)
+	}
+	if _, err := c.fakeChannel.SendReply(args); err != nil {
+		return 0, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nextID++
+	c.live = append(c.live, sleepMsg{id: c.nextID, chatID: args.ChatID, text: args.Text, buttons: args.Buttons})
+	return c.nextID, nil
+}
+
+func (c *sleepChannel) SendReadback(args c3types.ReadbackArgs) (int64, error) {
+	return c.SendReadbackWithHeld(args, 0)
+}
+
+func (c *sleepChannel) SendReadbackWithHeld(args c3types.ReadbackArgs, held int) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nextID++
+	c.heldSeen = append(c.heldSeen, held)
+	c.live = append(c.live, sleepMsg{id: c.nextID, chatID: args.ChatID, text: "transcript:" + args.Transcript})
+	return c.nextID, nil
+}
+
+func (c *sleepChannel) ShowWork(int64, *int64, int64, []channel.WorkLine, int) (int64, error) {
+	return 0, nil
+}
+
+func (c *sleepChannel) LastMessage(int64, *int64) int64 { return 0 }
+
+func (c *sleepChannel) RemoveWork(_ int64, message int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.removeErr != nil {
+		return c.removeErr
+	}
+	c.deleted = append(c.deleted, message)
+	c.live = slices.DeleteFunc(c.live, func(m sleepMsg) bool { return m.id == message })
+	return nil
+}
+
+func (c *sleepChannel) shownIn(chatID int64) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for _, m := range c.live {
+		if m.chatID == chatID {
+			out = append(out, m.text)
+		}
+	}
+	return out
+}
+
+func (c *sleepChannel) liveIn(chatID int64) []sleepMsg {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []sleepMsg
+	for _, m := range c.live {
+		if m.chatID == chatID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (c *sleepChannel) deletedSnapshot() []int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.deleted)
+}
+
+func TestSleepLineMovesWithEachMessage(t *testing.T) {
+	rig := newSleepRig(t)
+	ch := newSleepChannel(rig)
+	rig.ends(time.Now().Add(-3 * time.Hour))
+
+	rig.writes(1)
+	waitUntil(t, "1 waiting", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{threeHours}) })
+	rig.writes(1)
+	waitUntil(t, "2 waiting", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{threeHoursTwo}) })
+	rig.writes(1)
+	waitUntil(t, "3 waiting", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{threeHoursThree}) })
+
+	live := ch.liveIn(guestTestGroup)
+	if len(live) != 1 || len(live[0].buttons) != 1 || live[0].buttons[0][0].Data != wakeTap {
+		t.Fatalf("live messages = %+v", live)
+	}
+	// Tapping the Wake button edits that line and does not delete it.
+	tap := rig.in("")
+	tap.Kind = c3types.InboundCallback
+	tap.Event = &c3types.InboundEvent{Callback: &c3types.CallbackEvent{CallbackID: "cb", MessageID: live[0].id, Data: wakeTap, Actor: tap.Sender}}
+	NewBrokerHost(rig.b, "telegram").Emit(tap)
+	rig.expect(3)
+	waitUntil(t, "edited wake line", func() bool { return lastEdit(rig.ch) == "☀️ Awake. Giving it your 3 messages." })
+	if slices.Contains(ch.deletedSnapshot(), live[0].id) {
+		t.Errorf("tapped sleep line %d was deleted", live[0].id)
+	}
+}
+
+func TestSleepVoiceTranscriptThenLine(t *testing.T) {
+	rig := newSleepRig(t)
+	ch := newSleepChannel(rig)
+	rig.sleeps()
+	waitUntil(t, "sleep command answer", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{asleepText}) })
+	rig.writes(1)
+	waitUntil(t, "1 waiting", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{asleepOne}) })
+	rig.speaks()
+	want := []string{"transcript:§2", "😴 Asleep. 2 messages wait here until you wake it."}
+	waitUntil(t, "transcript then sleep line", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), want) })
+	ch.mu.Lock()
+	heldSeen := slices.Clone(ch.heldSeen)
+	ch.mu.Unlock()
+	if !slices.Equal(heldSeen, []int{0}) {
+		t.Errorf("voice readback held counts = %v, want [0]", heldSeen)
+	}
+}
+
+func TestSleepFailedDeleteKeepsWorking(t *testing.T) {
+	rig := newSleepRig(t)
+	ch := newSleepChannel(rig)
+	ch.mu.Lock()
+	ch.removeErr = errors.New("telegram 429")
+	ch.mu.Unlock()
+
+	rig.sleeps()
+	waitUntil(t, "sleep command answer", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{asleepText}) })
+	rig.writes(1)
+	waitUntil(t, "1 waiting", func() bool { return slices.Contains(ch.shownIn(guestTestGroup), asleepOne) })
+	rig.writes(1)
+	const two = "😴 Asleep. 2 messages wait here until you wake it."
+	waitUntil(t, "2 waiting", func() bool { return slices.Contains(ch.shownIn(guestTestGroup), two) })
+
+	ch.mu.Lock()
+	ch.removeErr = nil
+	ch.mu.Unlock()
+	rig.writes(1)
+	const three = "😴 Asleep. 3 messages wait here until you wake it."
+	waitUntil(t, "3 waiting replaces 2", func() bool {
+		shown := ch.shownIn(guestTestGroup)
+		return slices.Contains(shown, three) && !slices.Contains(shown, two)
+	})
+	rig.wakes()
+	rig.expect(3)
+	waitUntil(t, "wake deletes line 3", func() bool { return !slices.Contains(ch.shownIn(guestTestGroup), three) })
+}
+
+func TestSleepWakeCommandDeletesLine(t *testing.T) {
+	rig := newSleepRig(t)
+	ch := newSleepChannel(rig)
+
+	rig.sleeps()
+	waitUntil(t, "sleep command answer", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{asleepText}) })
+	rig.writes(1)
+	waitUntil(t, "1 waiting", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{asleepOne}) })
+	rig.wakes()
+	rig.expect(1)
+	waitUntil(t, "wake command deletes sleep line", func() bool {
+		return slices.Equal(ch.shownIn(guestTestGroup), []string{"☀️ Awake. Giving it your message."})
+	})
+
+	// Waking via wake (the path /t3 uses) also deletes the sleep line.
+	rig.sleeps()
+	waitUntil(t, "second sleep answer", func() bool { return slices.Contains(ch.shownIn(guestTestGroup), asleepText) })
+	rig.writes(1)
+	waitUntil(t, "second 1 waiting", func() bool {
+		shown := ch.shownIn(guestTestGroup)
+		return slices.Contains(shown, asleepOne) && !slices.Contains(shown, asleepText)
+	})
+	rig.b.wake(t3TestTopic)
+	rig.expect(2)
+	waitUntil(t, "t3 wake deletes sleep line", func() bool {
+		return !slices.ContainsFunc(ch.shownIn(guestTestGroup), func(s string) bool { return strings.HasPrefix(s, "😴 Asleep") })
+	})
+}
+
+func TestSleepWakeWhileLineIsSent(t *testing.T) {
+	rig := newSleepRig(t)
+	ch := newSleepChannel(rig)
+	rig.ends(time.Now().Add(-3 * time.Hour))
+
+	sending, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	ch.mu.Lock()
+	ch.onSend = func(args c3types.ReplyArgs) {
+		if strings.HasPrefix(args.Text, "😴 Asleep") {
+			once.Do(func() { close(sending) })
+			<-release
+		}
+	}
+	ch.mu.Unlock()
+
+	rig.writes(1)
+	<-sending
+	rig.wakes() // must not wait for the slow sleep-line send
+	close(release)
+	rig.expect(1)
+	waitUntil(t, "in-flight sleep line deleted", func() bool {
+		return len(ch.deletedSnapshot()) >= 1 && !slices.ContainsFunc(ch.shownIn(guestTestGroup), func(s string) bool {
+			return strings.HasPrefix(s, "😴 Asleep")
+		})
+	})
+}
+
+func TestSleepCommandAnswerIsReplaced(t *testing.T) {
+	rig := newSleepRig(t)
+	ch := newSleepChannel(rig)
+	rig.sleeps()
+	waitUntil(t, "sleep command answer", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{asleepText}) })
+	rig.writes(1)
+	waitUntil(t, "replaced by count line", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{asleepOne}) })
+}
+
+func TestSleepGuestsAndBoardsUnchanged(t *testing.T) {
+	rig := newSleepRig(t)
+	ch := newSleepChannel(rig)
+
+	guestChat := MakeRouteKey("telegram", -200, nil)
+	rig.b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.AddGuestGroup(-200)
+		telegram := mf.Channels["telegram"]
+		telegram.MasterUserID = guestTestOwner
+		mf.Channels["telegram"] = telegram
+		mf.Channels[channel.BoardChannelName] = mappings.ChannelConfig{DebounceMS: 5}
+	})
+	claimConfirmed(t, rig.b, rig.holder(), guestChat)
+
+	boards := &fakeBoardChannel{fakeChannel: &fakeChannel{}}
+	registerTestChannel(rig.b, boards)
+	rig.asks(rig.agent, ipc.AttachReq{Op: ipc.OpAttach, Expr: "+board:plan"})
+	board, ok := boards.BoardByName("plan")
+	if !ok {
+		t.Fatal("board not created")
+	}
+
+	rig.sleeps()
+	waitUntil(t, "sleep command answer", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{asleepText}) })
+
+	// Owner's Telegram topic replaces its line on each waiting message.
+	rig.writes(1)
+	waitUntil(t, "owner 1 waiting", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{asleepOne}) })
+	rig.writes(1)
+	const two = "😴 Asleep. 2 messages wait here until you wake it."
+	waitUntil(t, "owner 2 waiting", func() bool { return slices.Equal(ch.shownIn(guestTestGroup), []string{two}) })
+
+	// Guest group keeps one asleepThereText notice per backlog (forwarded to owner DM) and never deletes it.
+	for i := int64(1); i <= 2; i++ {
+		NewBrokerHost(rig.b, "telegram").Emit(messageFrom(-200, guestTestMember, 500+i, fmt.Sprintf("guest-%d", i)))
+		waitUntil(t, "guest message queued", func() bool { return len(queuedRows(t, rig.b, guestChat)) == int(i) })
+		if i == 1 {
+			waitUntil(t, "guest asleep notice", func() bool {
+				return slices.ContainsFunc(ch.shownIn(guestTestOwner), func(s string) bool { return strings.HasSuffix(s, asleepThereText) })
+			})
+		}
+	}
+
+	// Board keeps one asleepThereText notice per cooldown/backlog.
+	boardKey := boardRouteKey(board.Number)
+	for i := int64(1); i <= 2; i++ {
+		in := messageFrom(board.Number, guestTestOwner, 600+i, fmt.Sprintf("board-%d", i))
+		in.Channel = channel.BoardChannelName
+		NewBrokerHost(rig.b, channel.BoardChannelName).Emit(in)
+		waitUntil(t, "board message queued", func() bool { return len(queuedRows(t, rig.b, boardKey)) == int(i) })
+		if i == 1 {
+			waitUntil(t, "board asleep notice", func() bool {
+				return slices.ContainsFunc(boards.sendRepliesSnapshot(), func(r c3types.ReplyArgs) bool { return r.Text == asleepThereText && r.Buttons == nil })
+			})
+		}
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	guestNotices := ch.liveIn(guestTestOwner)
+	if len(guestNotices) != 1 || !strings.HasSuffix(guestNotices[0].text, asleepThereText) || len(guestNotices[0].buttons) != 0 {
+		t.Fatalf("guest notices = %+v, want 1 asleepThereText with no buttons", guestNotices)
+	}
+	boardReplies := boards.sendRepliesSnapshot()
+	if len(boardReplies) != 1 || boardReplies[0].Text != asleepThereText || len(boardReplies[0].Buttons) != 0 {
+		t.Fatalf("board replies = %+v, want 1 asleepThereText with no buttons", boardReplies)
+	}
+
+	rig.wakes()
+	waitUntil(t, "owner sleep line deleted", func() bool {
+		return !slices.ContainsFunc(ch.shownIn(guestTestGroup), func(s string) bool { return strings.HasPrefix(s, "😴 Asleep") })
+	})
+	if slices.Contains(ch.deletedSnapshot(), guestNotices[0].id) {
+		t.Errorf("guest notice %d was deleted on wake", guestNotices[0].id)
 	}
 }
