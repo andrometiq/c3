@@ -26,8 +26,7 @@ type workChannel struct {
 
 	isBroken, isBrokenToShow bool // it panics
 	onShow                   func()
-	showsIn                  func(chat int64, end string) // instead of showing it
-	draft                    *[]string                    // what it shows instead, without a message
+	showsIn                  func(chat int64, isEnd bool) // instead of showing or deleting it
 }
 
 func (c *workChannel) LastMessage(int64, *int64) int64 {
@@ -37,9 +36,9 @@ func (c *workChannel) LastMessage(int64, *int64) int64 {
 	return c.newest
 }
 
-func (c *workChannel) ShowWork(chat int64, _ *int64, message int64, lines []channel.WorkLine, end string) (int64, error) {
+func (c *workChannel) ShowWork(chat int64, _ *int64, message int64, lines []channel.WorkLine, minutes int) (int64, error) {
 	if c.showsIn != nil {
-		c.showsIn(chat, end)
+		c.showsIn(chat, false)
 		return 1, nil
 	}
 	if c.onShow != nil {
@@ -51,26 +50,37 @@ func (c *workChannel) ShowWork(chat int64, _ *int64, message int64, lines []chan
 	if c.refuse != nil {
 		return 0, c.refuse
 	}
-	if message == 0 && c.draft == nil {
+	if message == 0 {
 		c.newest++
 		message = c.newest
 	}
 	text := []string{}
-	if end != "" {
-		text = append(text, "["+end+"]")
-	}
 	for _, line := range lines {
 		text = append(text, line.Text+map[string]string{"running": " …", "failed": " ❌"}[line.Status])
-		if line.Minutes > 0 {
-			text[len(text)-1] += fmt.Sprint(" ", line.Minutes)
-		}
 	}
-	if c.draft != nil {
-		*c.draft = append(*c.draft, strings.Join(text, " / "))
-		return 0, nil
+	if minutes > 0 {
+		text = append(text, fmt.Sprint(minutes, " min"))
 	}
 	c.shown[message] = strings.Join(text, " / ")
 	return message, nil
+}
+
+func (c *workChannel) RemoveWork(chat, message int64) error {
+	if c.showsIn != nil {
+		c.showsIn(chat, true)
+		return nil
+	}
+	if c.onShow != nil {
+		c.onShow()
+	}
+	if c.isBroken || c.isBrokenToShow {
+		panic("broken")
+	}
+	if c.refuse != nil {
+		return c.refuse
+	}
+	delete(c.shown, message)
+	return nil
 }
 
 func tool(id, status, verb, object string) c3types.Step {
@@ -104,6 +114,15 @@ func (c *workChat) tell(turn, state string, steps ...c3types.Step) {
 	c.broker.takeWork(c.holder, raw)
 }
 
+// lines is a message with a line for each of the steps.
+func (c *workChat) lines(steps ...c3types.Step) string {
+	words := []string{}
+	for _, step := range steps {
+		words = append(words, step.Words)
+	}
+	return strings.Join(words, " / ")
+}
+
 func (c *workChat) at(seconds int) time.Time {
 	return c.begun.Add(time.Duration(seconds) * time.Second)
 }
@@ -115,7 +134,9 @@ func (c *workChat) after(seconds int, want ...string) {
 	c.broker.drawWork(c.now).Wait()
 	got := []string{}
 	for id := int64(1); id <= c.newest; id++ {
-		got = append(got, c.shown[id])
+		if text, ok := c.shown[id]; ok {
+			got = append(got, text)
+		}
 	}
 	if !slices.Equal(got, want) {
 		c.Fatalf("after %d s:\n%s\nwant\n%s", seconds, strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -131,7 +152,7 @@ func (c *workChat) isLeft(want bool) {
 
 var thought = c3types.Step{ID: "a", Kind: c3types.StepThought, Status: c3types.StepCompleted, Words: "I read it"}
 
-func TestAListGrowsAndFolds(t *testing.T) {
+func TestAListGrowsAndEnds(t *testing.T) {
 	c := newWorkChat(t)
 	c.tell("1", c3types.WorkRunning, thought)
 	c.after(1)
@@ -144,31 +165,16 @@ func TestAListGrowsAndFolds(t *testing.T) {
 	c.refuse = nil
 	c.after(7, "I read it / Read a.go, b.go ❌ / Run x …")
 	c.newest, c.shown[2] = 2, "the person's message"
-	first := "[Worked for 10 seconds, 3 steps] / I read it / Read a.go, b.go ❌ / Run x …"
-	c.after(10, first, "the person's message")
+	c.after(10, "the person's message")
 	all := []c3types.Step{thought, tool("b", "completed", "Read", "a.go"), tool("c", "failed", "Read", "b.go"), tool("d", "running", "Run", "x"),
 		{ID: "e", Kind: c3types.StepSaid, Status: c3types.StepCompleted, Words: "Now the rest."}}
 	c.tell("1", c3types.WorkRunning, all...)
-	c.after(20, first, "the person's message", "Run x … / Now the rest.")
+	c.after(20, "the person's message", "Run x … / Now the rest.")
 	all[3].Status = c3types.StepCompleted
 	c.tell("1", c3types.WorkStopped, all...)
-	c.after(23, first, "the person's message", "[Stopped after 13 seconds, 1 step] / Run x / Now the rest.")
-	c.after(27, first, "the person's message", "[Stopped after 13 seconds, 1 step] / Run x / Now the rest.")
+	c.after(23, "the person's message")
+	c.after(27, "the person's message")
 	c.isLeft(false)
-}
-
-func TestAListWithoutAMessage(t *testing.T) {
-	c := newWorkChat(t)
-	c.draft = &[]string{}
-	c.tell("1", c3types.WorkRunning, tool("f", "running", "Run", "y"))
-	for _, seconds := range []int{3, 7, 22, 23, 24} { // it renews itself every 20 seconds
-		c.after(seconds)
-	}
-	c.tell("1", c3types.WorkDone, tool("f", "completed", "Run", "y"))
-	c.after(26)
-	if want := []string{"Run y …", "Run y …", "[Worked for 26 seconds, 1 step] / Run y"}; !slices.Equal(*c.draft, want) {
-		t.Errorf("%q", *c.draft)
-	}
 }
 
 func TestAListsChannelIsGoneOrPanics(t *testing.T) {
@@ -214,9 +220,9 @@ func TestAListIsNotForGuests(t *testing.T) {
 	c.after(3, "Run x …")
 	c.broker.mutateMappings(func(mf *mappings.MappingsFile) { mf.AddGuestGroup(c.key.ChatID) })
 	c.tell("1", c3types.WorkRunning, tool("b", "completed", "Run", "x"), tool("c", "running", "Run", "secret"))
-	c.after(7, "[Worked for 7 seconds, 2 steps] / Run x …")
+	c.after(7)
 	c.tell("1", c3types.WorkRunning, tool("b", "completed", "Run", "x"), tool("c", "running", "Run", "secret"))
-	c.after(20, "[Worked for 7 seconds, 2 steps] / Run x …")
+	c.after(20)
 	c.isLeft(false)
 }
 
@@ -225,18 +231,18 @@ func TestAListAtAnOrderedStop(t *testing.T) {
 	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
 	c.after(3, "Run x …")
 	c.broker.stopWork()
-	if !strings.HasPrefix(c.shown[1], "[Worked for ") {
-		t.Error(c.shown[1])
+	if len(c.shown) != 0 {
+		t.Error(c.shown)
 	}
 	c.tell("2", c3types.WorkRunning, tool("c", "running", "Run", "y"))
 	c.broker.drawWork(c.at(20)).Wait()
-	if c.newest != 1 {
+	if c.newest != 1 || len(c.shown) != 0 {
 		t.Errorf("a list begins as the broker ends: %v", c.shown)
 	}
 }
 
 // The lists of all topics share the limit of a private chat.
-func TestListsThatTheChatTakesLaterAreFoldedAtAStop(t *testing.T) {
+func TestListsThatTheChatTakesLaterAreDeletedAtAStop(t *testing.T) {
 	c := newWorkChat(t)
 	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
 	c.after(3, "Run x …")
@@ -249,8 +255,8 @@ func TestListsThatTheChatTakesLaterAreFoldedAtAStop(t *testing.T) {
 		}
 	}
 	c.broker.stopWork()
-	if tries != 3 || !strings.HasPrefix(c.shown[1], "[Worked for ") {
-		t.Errorf("after %d tries: %s", tries, c.shown[1])
+	if tries != 3 || len(c.shown) != 0 {
+		t.Errorf("after %d tries: %v", tries, c.shown)
 	}
 }
 
@@ -276,14 +282,13 @@ func TestTheNextTurnHasItsOwnList(t *testing.T) {
 	c.begun = time.Time{} // T3 doesn't say yet
 	c.tell("2", c3types.WorkRunning)
 	c.begun = begun
-	first := "[Worked for 6 seconds, 1 step] / Run x"
-	c.after(6, first)
-	c.after(7, first)
+	c.after(6)
+	c.after(7)
 	c.tell("2", c3types.WorkRunning, tool("c", "completed", "Run", "y"))
-	c.after(9, first)
-	c.after(10, first, "Run y")
+	c.after(9)
+	c.after(10, "Run y")
 	c.tell("2", c3types.WorkFailed, tool("c", "completed", "Run", "y"))
-	c.after(11, first, "[Failed after 4 seconds, 1 step] / Run y")
+	c.after(11)
 }
 
 func TestAListAfterTheBrokerBeganAnew(t *testing.T) {
@@ -292,23 +297,72 @@ func TestAListAfterTheBrokerBeganAnew(t *testing.T) {
 	old := []c3types.Step{tool("b", "completed", "Read", "a.go"), tool("c", "running", "Run", "x")}
 	old[1].Began = c.begun
 	c.tell("1", c3types.WorkRunning, old...)
-	c.after(60, "Run x … 1") // of what was before only what still runs
+	c.after(60, "Run x … / 1 min") // of what was before only what still runs
 	c.tell("1", c3types.WorkRunning, append(old, tool("d", "completed", "Read", "b.go"))...)
-	c.after(64, "Run x … 1 / Read b.go")
+	c.after(64, "Run x … / Read b.go / 1 min")
 }
 
 func TestAListThatIsFull(t *testing.T) {
 	c := newWorkChat(t)
+	steps := []c3types.Step{thought}
+	more := func(count int) {
+		for range count {
+			i := len(steps)
+			steps = append(steps, c3types.Step{ID: fmt.Sprint(i), Kind: c3types.StepTool, Status: c3types.StepCompleted, Words: fmt.Sprintf("<%d>", i)})
+		}
+		c.tell("1", c3types.WorkRunning, steps...)
+	}
+	more(maxWorkLines - 3)
+	c.after(3, c.lines(steps...))
+	first := len(steps)
+	more(5) // it has no room for all, so they come on the next, with none left out
+	c.after(6)
+	c.after(10, c.lines(steps[first:]...))
+	c.newest++ // somebody's message
+	last := len(steps)
+	more(2)
+	c.after(13)
+	c.after(17, c.lines(steps[last:]...))
+}
+
+func TestAListOfATurnWithoutAStart(t *testing.T) {
+	c := newWorkChat(t)
+	c.begun = time.Time{}
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	c.begun = c.now
+	c.after(3)
+	c.after(6, "Run x …")
+}
+
+func TestABacklogOfSteps(t *testing.T) {
+	c := newWorkChat(t)
 	steps := []c3types.Step{}
-	for i := range maxWorkLines + 2 {
-		steps = append(steps, c3types.Step{ID: fmt.Sprint(i), Kind: c3types.StepTool, Status: c3types.StepCompleted, Words: fmt.Sprint("step ", i)})
+	for i := range 4*maxWorkLines + 2 {
+		steps = append(steps, c3types.Step{ID: fmt.Sprint(i), Kind: c3types.StepTool, Status: c3types.StepCompleted, Words: fmt.Sprintf("<%d>", i)})
 	}
 	c.tell("1", c3types.WorkRunning, steps...)
-	for seconds := 3; seconds < 20; seconds++ {
-		c.broker.drawWork(c.at(seconds)).Wait()
+	c.after(3, c.lines(steps[4*maxWorkLines:]...)) // not page after page, each for a second
+	if c.newest != 1 {
+		t.Errorf("%d messages", c.newest)
 	}
-	if c.newest != 2 || !strings.HasPrefix(c.shown[1], "[Worked") || !strings.HasSuffix(c.shown[1], "/ step 29") || c.shown[2] != "step 30 / step 31" {
-		t.Errorf("%d messages: %v", c.newest, c.shown)
+}
+
+func TestAStopWhileTheFirstMessageIsSent(t *testing.T) {
+	c := newWorkChat(t)
+	c.begun = c.begun.Add(-10 * time.Second)
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	sending := make(chan struct{})
+	c.onShow = func() {
+		c.onShow = nil
+		close(sending)
+		time.Sleep(300 * time.Millisecond) // the chat answers
+	}
+	drawn := c.broker.drawWork(time.Now())
+	<-sending
+	c.broker.stopWork()
+	drawn.Wait()
+	if len(c.shown) != 0 {
+		t.Errorf("left in the chat: %v", c.shown)
 	}
 }
 
@@ -318,18 +372,16 @@ func TestASubagentAfterTheEnd(t *testing.T) {
 	c.tell("1", c3types.WorkRunning, thought, agent)
 	c.after(3, "I read it / Subagent: look …")
 	c.tell("1", c3types.WorkDone, thought, agent)
-	first := "[Worked for 6 seconds, 1 step] / I read it / Subagent: look …"
-	c.after(6, first)
+	c.after(6)
 	c.newest, c.shown[2] = 2, "the answer"
-	c.after(10, first, "the answer")
-	c.after(14, first, "the answer", "Subagent: look …")
+	c.after(10, "the answer")
+	c.after(14, "the answer", "Subagent: look …")
 	c.newest, c.shown[4] = 4, "a message"
-	c.after(18, first, "the answer", "Subagent: look …", "a message") // it stays one message, wherever it is
+	c.after(18, "the answer", "Subagent: look …", "a message") // it stays one message, wherever it is
 	agent.Status = c3types.StepCompleted
 	c.tell("1", c3types.WorkDone, thought, agent)
-	last := "[Worked for 12 seconds, 1 step] / Subagent: look"
-	c.after(22, first, "the answer", last, "a message")
-	c.after(26, first, "the answer", last, "a message")
+	c.after(22, "the answer", "a message")
+	c.after(26, "the answer", "a message")
 	c.isLeft(false)
 }
 
@@ -349,83 +401,51 @@ func TestAListThatFails(t *testing.T) {
 	c.refuse = errors.New("no network")
 	c.after(40, "Run x")
 	c.refuse = nil
-	c.after(70, "Run x / Edit b.go") // one that is there catches up
+	c.after(70, "Run x / Edit b.go / 1 min") // one that is there catches up
 	c.tell("1", c3types.WorkRunning, b, d, e, tool("f", "completed", "Run", "y"))
 	c.refuse = channel.ErrRefused // somebody deleted it
-	c.after(80, "Run x / Edit b.go")
+	c.after(80, "Run x / Edit b.go / 1 min")
 	c.refuse = nil
 	c.tell("1", c3types.WorkRunning, b, d, e, tool("f", "completed", "Run", "y"), tool("g", "completed", "Run", "z"))
-	c.after(111, "Run x / Edit b.go", "Run z")
+	c.after(111, "Run x / Edit b.go / 1 min", "Run z / 1 min")
 }
 
 func TestAListOfAHostThatFallsSilent(t *testing.T) {
 	c := newWorkChat(t)
 	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
 	c.after(3, "Run x …")
-	c.after(130, "[Worked for 2 minutes, 1 step] / Run x …")
-	c.after(134, "[Worked for 2 minutes, 1 step] / Run x …")
+	c.after(130)
+	c.after(134)
 	c.isLeft(false)
 }
 
 // The answer is a call of C3's tool in the turn, or comes from the host after it.
-func TestAListFoldsAboveTheAnswer(t *testing.T) {
-	for name, isDraft := range map[string]bool{"a message": false, "a draft": true} {
-		t.Run(name, func(t *testing.T) {
-			c := newWorkChat(t)
-			if isDraft {
-				c.draft = &[]string{}
-			}
-			x, y := tool("b", "completed", "Run", "x"), tool("c", "running", "Run", "y")
-			sends := func(name string) {
-				t.Helper()
-				result := make(chan OutboundResult, 1)
-				c.broker.Workers.Submit(c.key, Job{Kind: JobOutbound, Outbound: &OutboundJob{Tool: name, Args: map[string]any{"text": "42"}, ResultCh: result}})
-				if sent := <-result; sent.Err != nil {
-					t.Fatal(sent.Err)
-				}
-			}
-			has := func(want ...string) {
-				t.Helper()
-				got := []string{}
-				if isDraft {
-					got = *c.draft
-				} else {
-					for id := int64(1); id <= c.newest; id++ {
-						got = append(got, c.shown[id])
-					}
-					want = slices.DeleteFunc(want, func(text string) bool { return !strings.HasPrefix(text, "[") })
-				}
-				if !slices.Equal(got, want) {
-					t.Fatalf("%q, want %q", got, want)
-				}
-			}
-			c.begun = c.begun.Add(-10 * time.Second)
-			c.tell("1", c3types.WorkRunning, x)
-			c.broker.drawWork(time.Now()).Wait()
-			sends("reply")
-			has("Run x", "[Worked for 10 seconds, 1 step] / Run x")
-			sends("reply")
-			c.tell("1", c3types.WorkRunning, x, y)
-			c.broker.drawWork(time.Now().Add(-5 * time.Second)).Wait() // too soon for another
-			has("Run x", "[Worked for 10 seconds, 1 step] / Run x")
-		})
-	}
-}
-
-func TestADraftWhoseEndFails(t *testing.T) {
+func TestAListEndsAboveTheAnswer(t *testing.T) {
 	c := newWorkChat(t)
-	c.draft = &[]string{}
-	c.tell("1", c3types.WorkRunning, tool("b", "completed", "Run", "x"))
-	c.after(3)
-	c.tell("1", c3types.WorkDone, tool("b", "completed", "Run", "x"))
-	c.refuse = errors.New("no network")
-	c.after(10)
-	c.refuse = nil
-	for seconds := 11; seconds < 60; seconds++ {
-		c.after(seconds)
+	x, y := tool("b", "completed", "Run", "x"), tool("c", "running", "Run", "y")
+	sends := func(name string) {
+		t.Helper()
+		result := make(chan OutboundResult, 1)
+		c.broker.Workers.Submit(c.key, Job{Kind: JobOutbound, Outbound: &OutboundJob{Tool: name, Args: map[string]any{"text": "42"}, ResultCh: result}})
+		if sent := <-result; sent.Err != nil {
+			t.Fatal(sent.Err)
+		}
 	}
-	if len(*c.draft) != 1 { // it would come below the answer now
-		t.Errorf("%q", *c.draft)
+	c.begun = c.begun.Add(-10 * time.Second)
+	c.tell("1", c3types.WorkRunning, x)
+	c.broker.drawWork(time.Now()).Wait()
+	if c.shown[1] != "Run x" {
+		t.Fatalf("%v", c.shown)
+	}
+	sends("reply")
+	if c.newest != 1 || len(c.shown) != 0 {
+		t.Fatalf("after reply: newest=%d, shown=%v", c.newest, c.shown)
+	}
+	sends("reply")
+	c.tell("1", c3types.WorkRunning, x, y)
+	c.broker.drawWork(time.Now().Add(-5 * time.Second)).Wait() // too soon for another
+	if c.newest != 1 || len(c.shown) != 0 {
+		t.Fatalf("too soon: newest=%d, shown=%v", c.newest, c.shown)
 	}
 }
 
@@ -443,8 +463,8 @@ func TestAListEndsWithItsSession(t *testing.T) {
 			c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
 			c.after(3, "Run x …")
 			goes(c)
-			c.after(4, "[Worked for 4 seconds, 1 step] / Run x …")
-			c.after(5, "[Worked for 4 seconds, 1 step] / Run x …")
+			c.after(4)
+			c.after(5)
 			c.isLeft(false)
 			if c.tell("1", c3types.WorkRunning, tool("c", "running", "Run", "y")); len(c.broker.work.chats) > 0 {
 				t.Error("it is told of a chat that the session doesn't have")
@@ -460,33 +480,11 @@ func TestAListWhoseToldStepIsGone(t *testing.T) {
 	c.tell("1", c3types.WorkRunning, a, b)
 	c.after(3, "Read a.go / Run x")
 	c.newest, c.shown[2] = 2, "a message"
-	first := "[Worked for 4 seconds, 2 steps] / Read a.go / Run x"
-	c.after(4, first, "a message")
+	c.after(4, "a message")
 	c.tell("1", c3types.WorkRunning, a)
-	c.after(8, first, "a message")
+	c.after(8, "a message")
 	c.tell("1", c3types.WorkRunning, thought, a, e)
-	c.after(12, first, "a message", "I read it / Edit b.go")
-}
-
-func TestADraftWhoseEndComesTooLate(t *testing.T) {
-	c := newWorkChat(t)
-	c.draft = &[]string{}
-	x := tool("b", "completed", "Run", "x")
-	c.tell("1", c3types.WorkRunning, x)
-	c.after(3)
-	c.tell("1", c3types.WorkRunning, x, tool("c", "running", "Run", "y"))
-	c.refuse = errors.New("no network")
-	c.after(7) // it waits half a minute now
-	c.refuse = nil
-	c.tell("1", c3types.WorkDone, x)
-	c.broker.foldWork(c.key) // the answer comes
-	for seconds := 8; seconds < 60; seconds++ {
-		c.after(seconds)
-	}
-	if len(*c.draft) != 1 { // the answer is there by now
-		t.Errorf("%q", *c.draft)
-	}
-	c.isLeft(false)
+	c.after(12, "a message", "I read it / Edit b.go")
 }
 
 func TestASlowListHoldsUpNoOtherChat(t *testing.T) {
@@ -502,13 +500,13 @@ func TestASlowListHoldsUpNoOtherChat(t *testing.T) {
 		c.holder.AddRoute(key)
 		tell(key, c3types.WorkRunning)
 	}
-	hung, isFree, ends := make(chan struct{}, 9), make(chan struct{}), make(chan string, 9)
-	c.showsIn = func(chat int64, end string) {
+	hung, isFree, ends := make(chan struct{}, 9), make(chan struct{}), make(chan struct{}, 9)
+	c.showsIn = func(chat int64, isEnd bool) {
 		if chat == slow.ChatID {
 			hung <- struct{}{}
 			<-isFree
-		} else if end != "" {
-			ends <- end
+		} else if isEnd {
+			ends <- struct{}{}
 		}
 	}
 	defer close(isFree)
@@ -523,7 +521,7 @@ func TestASlowListHoldsUpNoOtherChat(t *testing.T) {
 	}
 	begun := time.Now()
 	for _, key := range []RouteKey{quick, web, c.key} { // one with a list, one that can't have any, one without
-		c.broker.foldWork(key)
+		c.broker.endWork(key)
 	}
 	if took := time.Since(begun); took > workWait/2 {
 		t.Errorf("answers in other chats waited %v", took)
@@ -531,7 +529,7 @@ func TestASlowListHoldsUpNoOtherChat(t *testing.T) {
 	select {
 	case <-ends:
 	default:
-		t.Error("the other list isn't folded")
+		t.Error("the other list isn't deleted")
 	}
 }
 
@@ -542,7 +540,7 @@ func TestNoListAppearsBelowAnAnswer(t *testing.T) {
 	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
 	list, now := c.broker.work.chats[c.key], time.Now()
 	drawing := c.broker.look(c.key, list, true, false, 0, now)
-	c.broker.foldWork(c.key)
+	c.broker.endWork(c.key)
 	c.broker.show(c.key, list, drawing, now)
 	if c.newest != 0 {
 		t.Errorf("%q", c.shown)
@@ -559,7 +557,7 @@ func TestListsAreToldAndDrawnAtOnce(t *testing.T) {
 			c.tell(fmt.Sprint(i/10), map[bool]string{true: c3types.WorkDone, false: c3types.WorkRunning}[i%10 == 9], tool(fmt.Sprint(i), "running", "Run", "x"))
 		},
 		func(int) { c.broker.drawWork(time.Now()).Wait() },
-		func(int) { c.broker.foldWork(c.key) },
+		func(int) { c.broker.endWork(c.key) },
 		func(int) { c.broker.work.isShown(c.key) },
 		func(i int) {
 			if i%50 == 49 {
@@ -576,10 +574,8 @@ func TestListsAreToldAndDrawnAtOnce(t *testing.T) {
 	}
 	together.Wait()
 	c.broker.stopWork()
-	for id, text := range c.shown {
-		if !strings.HasPrefix(text, "[") {
-			t.Errorf("message %d is left as %q", id, text)
-		}
+	if len(c.shown) != 0 {
+		t.Errorf("messages left: %v", c.shown)
 	}
 }
 
@@ -588,12 +584,12 @@ func TestNoListBeginsRightAfterAnAnswer(t *testing.T) {
 	c := newWorkChat(t)
 	c.begun = c.begun.Add(-10 * time.Second)
 	c.tell("1", c3types.WorkRunning)
-	c.broker.foldWork(c.key)
+	c.broker.endWork(c.key)
 	c.tell("1", c3types.WorkRunning, thought)
 	c.after(12)
 	c.after(14, "I read it")
-	c.broker.foldWork(c.key)
-	c.after(15, "[Worked for 10 seconds] / I read it")
+	c.broker.endWork(c.key)
+	c.after(15)
 }
 
 func TestWhatMoreStillRunsIsCounted(t *testing.T) {
@@ -615,7 +611,7 @@ func TestWhatMoreStillRunsIsCounted(t *testing.T) {
 	c.tell("1", c3types.WorkRunning, steps...)
 	c.broker.drawWork(c.at(60)).Wait()
 	c.broker.drawWork(c.at(64)).Wait()
-	if c.newest != 2 || !strings.HasPrefix(c.shown[1], "[Worked") || !strings.HasPrefix(c.shown[2], "agent 20 …") || !strings.HasSuffix(c.shown[2], "agent 33 …") {
+	if c.newest != 2 || len(c.shown) != 1 || !strings.HasPrefix(c.shown[2], "agent 20 …") || !strings.HasSuffix(c.shown[2], "agent 33 … / 1 min") {
 		t.Errorf("with room again, %d messages: %v", c.newest, c.shown)
 	}
 }
@@ -629,8 +625,8 @@ func TestATurnThatEndsWithMoreThanItsListCanHave(t *testing.T) {
 		steps = append(steps, c3types.Step{ID: fmt.Sprint(i), Kind: c3types.StepTool, Status: c3types.StepCompleted, Words: "x"})
 	}
 	c.tell("1", c3types.WorkDone, steps...)
-	c.after(4, "[Worked for 4 seconds, 31 steps] / I read it"+strings.Repeat(" / x", maxWorkLines-1)+" / and 2 more")
-	c.after(9, c.shown[1])
+	c.after(4)
+	c.after(9)
 	c.isLeft(false)
 }
 
@@ -641,16 +637,9 @@ func TestAListIsNotTooLong(t *testing.T) {
 		steps = append(steps, c3types.Step{ID: fmt.Sprint(i), Kind: c3types.StepSaid, Status: c3types.StepCompleted, Words: strings.Repeat("👍", 700)})
 	}
 	c.tell("1", c3types.WorkRunning, steps...)
-	for seconds := 3; seconds < 90; seconds++ {
-		c.broker.drawWork(c.at(seconds)).Wait()
-	}
-	for id, text := range c.shown {
-		if length := utf16Len(text); length > maxWorkText+100 {
-			t.Errorf("message %d has %d characters", id, length)
-		}
-	}
-	if want := int64(maxWorkLines / (maxWorkText / maxWorkWords)); c.newest != want {
-		t.Errorf("%d messages, want %d", c.newest, want)
+	c.broker.drawWork(c.at(3)).Wait()
+	if length := utf16Len(c.shown[1]); length < maxWorkText/2 || length > maxWorkText+100 {
+		t.Errorf("it has %d characters", length)
 	}
 }
 
@@ -679,7 +668,7 @@ func TestAListWhoseStepsAreGoneKeepsThem(t *testing.T) {
 	c.tell("1", c3types.WorkRunning)
 	c.after(7, "Run x")
 	c.tell("1", c3types.WorkDone)
-	c.after(8, "[Worked for 8 seconds, 1 step] / Run x")
+	c.after(8)
 }
 
 // The host tells the end and the next turn in one go.
@@ -689,5 +678,72 @@ func TestAnEndIsKnownThoughTheNextTurnBegan(t *testing.T) {
 	c.after(3, "Run x …")
 	c.tell("1", c3types.WorkFailed, tool("b", "failed", "Run", "x"))
 	c.tell("2", c3types.WorkRunning, tool("c", "running", "Run", "y"))
-	c.after(4, "[Failed after 4 seconds, 1 step] / Run x ❌")
+	c.after(4)
+	c.after(8)
+	c.after(11, "Run y …")
+}
+
+func TestADeleteThatFailsForNow(t *testing.T) {
+	c := newWorkChat(t)
+	c.tell("1", c3types.WorkRunning, tool("b", "running", "Run", "x"))
+	c.after(3, "Run x …")
+	c.tell("1", c3types.WorkDone, tool("b", "completed", "Run", "x"))
+	c.refuse = channel.ErrNotNow
+	c.after(4, "Run x …")
+	c.refuse = errors.New("no network")
+	c.after(5, "Run x …")
+	c.refuse = nil
+	c.after(10, "Run x …")
+	c.after(35)
+	c.after(36)
+	c.isLeft(false)
+
+	// ErrRefused gives up and drops the open message instead of retrying forever.
+	c.tell("2", c3types.WorkRunning, tool("c", "running", "Run", "y"))
+	c.after(40, "Run y …")
+	c.tell("2", c3types.WorkDone, tool("c", "completed", "Run", "y"))
+	c.refuse = channel.ErrRefused
+	c.after(41, "Run y …")
+	c.refuse = nil
+	c.after(80, "Run y …")
+	c.isLeft(false)
+}
+
+func TestTheMinutesOfAList(t *testing.T) {
+	c := newWorkChat(t)
+	agent := c3types.Step{ID: "a", Kind: c3types.StepAgent, Status: "running", Words: "Subagent: look", Began: c.at(50)}
+	tell := func(state string, seconds int) {
+		c.tell("1", state, agent)
+		c.broker.work.chats[c.key].heard = c.at(seconds)
+	}
+	tell(c3types.WorkRunning, 50)
+	c.after(56, "Subagent: look …")
+	c.after(60, "Subagent: look … / 1 min") // though nothing else is new
+	c.after(100, "Subagent: look … / 1 min")
+	tell(c3types.WorkDone, 120)
+	c.after(121)
+	c.after(125)
+	c.after(129, "Subagent: look … / 1 min") // its own, as the turn is over
+	tell(c3types.WorkDone, 169)
+	c.after(170, "Subagent: look … / 2 min")
+}
+
+func TestAnOldListIsReplaced(t *testing.T) {
+	c := newWorkChat(t)
+	a, b, run := tool("a", "completed", "Read", "a.go"), tool("b", "completed", "Read", "b.go"), tool("c", "running", "Run", "x")
+	c.tell("1", c3types.WorkRunning, a, run)
+	c.after(3, "Read a.go / Run x …")
+	keepAlive := func(seconds int) { c.broker.work.chats[c.key].heard = c.at(seconds) }
+	c.tell("1", c3types.WorkRunning, a, b, run)
+	keepAlive(12 * 3600)
+	c.after(12*3600, "Read a.go, b.go / Run x … / 720 min") // editing doesn't reset the 24-hour clock
+	keepAlive(24*3600 + 2)
+	c.after(24*3600+2, "Read a.go, b.go / Run x … / 1440 min")
+	keepAlive(24*3600 + 3)
+	c.after(24*3600 + 3)
+	keepAlive(24*3600 + 6)
+	c.after(24*3600+6, "Run x … / 1440 min")
+	if c.newest != 2 {
+		t.Errorf("newest = %d, want 2", c.newest)
+	}
 }

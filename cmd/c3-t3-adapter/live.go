@@ -40,7 +40,7 @@ func (m *member) showWork() {
 	}
 }
 
-// tellWork is for each second, and before anything goes to a chat: how a turn ended stands above its answer.
+// tellWork is for each second, and before anything goes to a chat: the list of a turn is gone as its answer comes.
 func (m *member) tellWork() {
 	if !m.isHeard {
 		return

@@ -445,7 +445,7 @@ Selects which currently held route (`"web"`, `"telegram"`, `"board:<name>"`, or 
 
 `{"op":"work_update","work":{…}}` says what a turn does, for the list that the chat shows meanwhile. `work` is a [`c3types.Work`](../internal/c3types/work.go) and always the whole picture: `Chat` (the route's id), `Turn`, `State` (`running`, `done`, `stopped`, `failed`), `Began`, and all `Steps` so far, in order. A step keeps its `ID`; its `Kind` is one of the ten in that file, its `Status` `running`, `completed` or `failed`. Give it either `Words` or, if it is a `read`, `search`, `open`, `edit` or `run`, the `Object` alone ("main.go"): neighbours of one kind share a line. All of it is plain text.
 
-Send it when something changed, at most once a second, and every 30 seconds while something runs: after two minutes without a word the broker ends the list. Tell the end before you send the answer, so that the list folds above it, and before you tell of the next turn. Steps that still run after the end are shown until they are over. The broker shows nothing in a chat that may have guests, but don't send it for one either. The list ends when your connection does, or when another session takes the chat.
+Send it when something changed, at most once a second, and every 30 seconds while something runs: after two minutes without a word the broker ends the list. Tell the end before you send the answer, so that the list is deleted before it, and before you tell of the next turn. Steps that still run after the end are shown until they are over. The broker shows nothing in a chat that may have guests, but don't send it for one either. The list ends when your connection does, or when another session takes the chat.
 
 #### `session_awake` (broker → adapter, no reply)
 

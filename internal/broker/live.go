@@ -19,11 +19,11 @@ import (
 const (
 	workBeat     = time.Second      // how often the lists are looked at
 	workGap      = 3 * time.Second  // before the first message, as a shorter turn needs no list, and between two changes
-	workRenew    = 20 * time.Second // for a list without a message, which the channel lets go otherwise
 	workRetry    = 30 * time.Second // after a failure
 	workPatience = 2 * time.Minute  // with a host that says nothing more
 	workWait     = 3 * time.Second  // for an end, at most
 	workStop     = 8 * time.Second  // for all ends as the broker stops, and one last try
+	workAge      = 24 * time.Hour   // Telegram lets a bot delete a message only within 48 hours
 
 	maxWorkLines = 30 // of a message
 	maxWorkText  = 3500
@@ -53,14 +53,14 @@ type workList struct {
 	workTurn
 }
 
-// workTurn has one message at a time, which grows until it is full, something else comes below it, or the work ends. Then it is
-// folded, and what comes later begins the next.
+// workTurn has one message at a time, which grows until it is full, too old, something else comes below it, or the work ends.
+// Then it is deleted, and what comes later begins the next.
 type workTurn struct {
 	work   c3types.Work // the host can be at the next one already
 	ended  time.Time    // something comes below the message, or came as there was none
 	isOver bool         // the turn is told; a message now is about what goes on in the background
 
-	id    int64           // of the message, 0 if the channel needs none
+	id    int64           // of the message, 0 while there is none
 	told  map[string]bool // the finished steps that are on the messages before
 	from  time.Time
 	shown workPage
@@ -104,8 +104,8 @@ func (b *Broker) holds(stub *Stub, chat RouteKey) bool {
 	return holder == stub && stub.IsConnected()
 }
 
-// foldWork folds a chat's list before an answer comes below it, but holds that up no longer than workWait.
-func (b *Broker) foldWork(chat RouteKey) {
+// endWork deletes a chat's list before an answer comes below it, but holds that up no longer than workWait.
+func (b *Broker) endWork(chat RouteKey) {
 	b.work.mu.Lock()
 	list := b.work.chats[chat]
 	isDue := list != nil && (list.drawn.IsZero() || list.ended.IsZero())
@@ -129,8 +129,14 @@ func (b *Broker) withShower(chat RouteKey, ask func(channel.WorkShower) error) (
 	return err
 }
 
-// leave ends the message, if there is one. Those of the steps that are finished are told now.
+// leave ends the message, if there is one, with these steps on it.
 func (l *workTurn) leave(now time.Time, steps []c3types.Step) {
+	l.tell(steps)
+	l.id, l.shown, l.from, l.drawn, l.ended = 0, workPage{}, now, time.Time{}, time.Time{}
+}
+
+// tell keeps those of the steps that are finished off the next message.
+func (l *workTurn) tell(steps []c3types.Step) {
 	if l.told == nil {
 		l.told = map[string]bool{}
 	}
@@ -139,23 +145,26 @@ func (l *workTurn) leave(now time.Time, steps []c3types.Step) {
 			l.told[step.ID] = true
 		}
 	}
-	l.id, l.shown, l.from, l.drawn, l.ended = 0, workPage{}, now, time.Time{}, time.Time{}
 }
 
-// workPage is what a message has. With an end it is over.
+// workPage is what a message has. With end set it is to be deleted.
 type workPage struct {
-	end    string
+	end    bool
 	lines  []channel.WorkLine
 	shares string // the kind of the last line, if a step of the same kind can join it
 	steps  []c3types.Step
-	tools  int
 	isFull bool // the next message has the rest
+
+	minutes int // since the turn began, or the oldest step that goes on after it
 }
 
 // page has all that isn't told yet. What it has no room for goes to the next message, but not if that would mostly say again
 // what still runs: then it is only counted.
 func (l *workTurn) page(now time.Time) (p workPage) {
-	more := 0
+	more, began := 0, l.work.Began
+	if l.isOver || began.IsZero() {
+		began = now
+	}
 	for _, step := range l.work.Steps {
 		if l.told[step.ID] {
 			continue
@@ -181,14 +190,12 @@ func (l *workTurn) page(now time.Time) (p workPage) {
 		if step.Status == c3types.StepRunning || step.Status == c3types.StepFailed && line.Status != c3types.StepRunning { // it runs while one step does
 			line.Status = step.Status
 		}
-		if step.Status == c3types.StepRunning && !step.Began.IsZero() {
-			line.Minutes = max(line.Minutes, int(now.Sub(step.Began).Minutes()))
+		if l.isOver && step.Status == c3types.StepRunning && !step.Began.IsZero() && step.Began.Before(began) {
+			began = step.Began
 		}
 		p.steps = append(p.steps, step)
-		if !slices.Contains([]string{c3types.StepThought, c3types.StepSaid, c3types.StepPlan}, step.Kind) {
-			p.tools++
-		}
 	}
+	p.minutes = int(now.Sub(began).Minutes())
 	return p
 }
 
@@ -246,9 +253,6 @@ func (b *Broker) look(chat RouteKey, list *workList, isThere, isGuests bool, new
 		delete(l.chats, chat)
 		return nil
 	}
-	if drawing != nil && isGuests {
-		drawing.lines = list.shown.lines // nothing that they haven't seen
-	}
 	return drawing
 }
 
@@ -264,6 +268,10 @@ func (l *workList) begin(isCut bool, now time.Time) (drawing *workPage, isLive b
 		l.isOver = true
 	}
 	page := l.page(now)
+	for page.isFull { // of a backlog only the last page is worth a message
+		l.tell(page.steps)
+		page = l.page(now)
+	}
 	switch {
 	case l.isOver && !page.isRunning():
 		return nil, false
@@ -280,35 +288,19 @@ func (l *workList) goOn(isCut bool, newest int64, now time.Time) *workPage {
 	if len(page.lines) == 0 { // the host lost them
 		page = l.shown
 	}
-	isEnd := isCut || !l.ended.IsZero() || l.next.Turn != l.work.Turn || page.isFull || l.isOver && !page.isRunning() ||
-		!l.isOver && (l.work.State != c3types.WorkRunning || l.id != 0 && newest > l.id)
-	isNews := !slices.Equal(page.lines, l.shown.lines) || l.id == 0 && now.Sub(l.drawn) >= workRenew
+	age := now.Round(0).Sub(l.from) // Round, as the time asleep counts too
+	isEnd := isCut || !l.ended.IsZero() || l.next.Turn != l.work.Turn || page.isFull || age >= workAge ||
+		l.isOver && !page.isRunning() || !l.isOver && (l.work.State != c3types.WorkRunning || newest > l.id)
 	switch {
-	case l.id == 0 && !l.ended.IsZero() && now.Sub(l.ended) > workWait: // it would come below the answer now
-		l.leave(now, page.steps)
-		return nil
-	case isEnd:
-		page.end = workEnd(l.work.State, now.Sub(l.from), page.tools)
-	case !isNews, now.Sub(l.drawn) < workGap:
+	case isEnd: // what isn't on the message yet comes on the next one
+		page.end = true
+		page.steps = slices.DeleteFunc(page.steps, func(step c3types.Step) bool {
+			return !slices.ContainsFunc(l.shown.steps, func(shown c3types.Step) bool { return shown.ID == step.ID })
+		})
+	case page.minutes == l.shown.minutes && slices.Equal(page.lines, l.shown.lines), now.Sub(l.drawn) < workGap:
 		return nil
 	}
 	return &page
-}
-
-func workEnd(state string, spent time.Duration, tools int) string {
-	many := func(count int, what string) string {
-		return fmt.Sprint(count, " ", what, map[bool]string{false: "s"}[count == 1])
-	}
-	end := cmp.Or(map[string]string{c3types.WorkStopped: "Stopped after ", c3types.WorkFailed: "Failed after "}[state], "Worked for ")
-	if spent < time.Minute {
-		end += many(int(spent.Seconds()), "second")
-	} else {
-		end += many(int(spent.Minutes()), "minute")
-	}
-	if tools > 0 {
-		end += ", " + many(tools, "step")
-	}
-	return end
 }
 
 // showWork draws the lists beside the chats' workers, so no answer waits for one.
@@ -375,15 +367,18 @@ func (b *Broker) drawChat(chat RouteKey, list *workList, now time.Time) {
 }
 
 func (b *Broker) show(chat RouteKey, list *workList, drawing *workPage, now time.Time) {
-	l, id, lines := &b.work, int64(0), withoutKeys(drawing.lines)
+	l, id := &b.work, int64(0)
 	l.mu.Lock()
-	message, isLate := list.id, drawing.end == "" && !list.ended.IsZero() // an answer comes meanwhile
+	message, isLate := list.id, !drawing.end && !list.ended.IsZero() // an answer comes meanwhile
 	l.mu.Unlock()
 	if isLate {
 		return
 	}
 	err := b.withShower(chat, func(shower channel.WorkShower) (err error) {
-		id, err = shower.ShowWork(chat.ChatID, topicPointer(chat), message, lines, drawing.end)
+		if drawing.end {
+			return shower.RemoveWork(chat.ChatID, message)
+		}
+		id, err = shower.ShowWork(chat.ChatID, topicPointer(chat), message, withoutKeys(drawing.lines), drawing.minutes)
 		return err
 	})
 	l.note(list, drawing, id, err, now)
@@ -393,17 +388,19 @@ func (b *Broker) show(chat RouteKey, list *workList, drawing *workPage, now time
 func (l *workLists) note(list *workList, drawing *workPage, id int64, err error, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	isEnd := drawing.end != ""
-	isLost := list.drawn.IsZero() || errors.Is(err, channel.ErrRefused) || list.id == 0 && isEnd // which would come below the answer now
+	isLost := list.drawn.IsZero() || errors.Is(err, channel.ErrRefused)
 	switch {
 	case errors.Is(err, channel.ErrNotNow):
 		return
 	case err != nil:
 		list.after = now.Add(workRetry)
-	case !isEnd:
+	case !drawing.end:
+		if list.drawn.IsZero() {
+			list.from = now
+		}
 		list.id, list.shown, list.drawn = id, *drawing, now
 	}
-	if isLost && err != nil || err == nil && isEnd {
+	if isLost && err != nil || err == nil && drawing.end {
 		list.leave(now, drawing.steps)
 	}
 }
@@ -416,7 +413,7 @@ func (l *workLists) isShown(chat RouteKey) bool {
 	return list != nil && time.Since(list.drawn) < 2*workRetry
 }
 
-// stopWork folds the open messages before the broker ends, so that nothing says that it runs when it doesn't. A chat with many
+// stopWork deletes the open messages before the broker ends, so that nothing says that it runs when it doesn't. A chat with many
 // can't take all at once.
 func (b *Broker) stopWork() {
 	b.work.mu.Lock()
@@ -428,7 +425,6 @@ func (b *Broker) stopWork() {
 	for end := time.Now().Add(workStop); time.Now().Before(end); time.Sleep(workBeat) {
 		b.work.mu.Lock()
 		lists := maps.Clone(b.work.chats)
-		maps.DeleteFunc(lists, func(_ RouteKey, list *workList) bool { return list.drawn.IsZero() })
 		b.work.mu.Unlock()
 		begun := time.Now()
 		if len(lists) == 0 {

@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"slices"
 	"strings"
 	"time"
+
+	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
@@ -26,69 +27,76 @@ var workSigns = map[string]string{
 	c3types.StepTool:    "🔧 ",
 }
 
-// movingSign is an hourglass that turns, from Telegram's set AIActions. It needs a bot whose owner has Premium.
+// movingSign is a star that twinkles, from Telegram's set AIActions. It needs a bot whose owner has Premium.
 const (
 	movingSign = `<tg-emoji emoji-id="5573473356579078196">⏳</tg-emoji>`
 	plainSign  = "⏳"
 )
 
-// workText is the whole look of a list, in Telegram's rich HTML. Each line that runs begins with the sign, and the others are
-// grey. At the end all fold under the title.
-func workText(lines []channel.WorkLine, end, sign string) string {
-	text := ""
+// workText is the whole look of a list, in Telegram's rich HTML. A line that runs begins with the sign, the others with the
+// sign of their kind.
+func workText(lines []channel.WorkLine, minutes int, sign string) string {
+	text, isRunning := "", false
 	for _, line := range lines {
 		tag, words := "footer", workSigns[line.Kind]+html.EscapeString(line.Text)
 		if line.Status == c3types.StepFailed {
 			words = "❌ " + words
 		}
-		if line.Status == c3types.StepRunning && end == "" {
-			tag, words = "p", sign+" <i>"+html.EscapeString(strings.TrimSuffix(line.Text, "…"))+"…</i>"
-		}
-		if line.Minutes > 0 && end == "" {
-			words += fmt.Sprintf(" %d min", line.Minutes)
+		if line.Status == c3types.StepRunning {
+			tag, words, isRunning = "p", sign+" "+html.EscapeString(line.Text), true
 		}
 		text += "<" + tag + ">" + words + "</" + tag + ">"
 	}
-	if end != "" {
-		return "<details><summary>" + html.EscapeString(end) + "</summary>" + text + "</details>"
+	if !isRunning { // between two steps the agent decides on the next
+		text += "<p>" + sign + " Thinking</p>"
+	}
+	if minutes > 0 {
+		text += fmt.Sprintf("<footer>%d min</footer>", minutes)
 	}
 	return text
 }
 
-// ShowWork shows a list as one silent message that changes. A draft (sendRichMessageDraft) won't do: while one is open, Telegram's
-// app has no Send button in the whole private chat, whatever the topic.
-func (c *Channel) ShowWork(chatID int64, topicID *int64, message int64, lines []channel.WorkLine, end string) (int64, error) {
+// withList makes a call for a list, if the chat has room for it now.
+func (c *Channel) withList(chatID int64, isEnd bool, do func(context.Context) error) error {
 	if c.bot == nil {
-		return 0, errors.New("telegram: channel not started")
+		return errors.New("telegram: channel not started")
 	}
-	done := c.rate.takeList(chatID, end != "")
+	done := c.rate.takeList(chatID, isEnd)
 	if done == nil {
-		return 0, channel.ErrNotNow
+		return channel.ErrNotNow
 	}
 	defer done()
 	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
 	defer cancel()
-	show := func(sign string) (int64, error) {
-		params := buildRichHTMLParams(chatID, workText(lines, end, sign), topicID, nil)
-		params["disable_notification"] = true
-		method := "sendRichMessage"
-		if message != 0 {
-			method, params["message_id"] = "editMessageText", message
+	return do(ctx)
+}
+
+// ShowWork shows a list as one silent message that changes. A draft (sendRichMessageDraft) won't do: while one is open, Telegram's
+// app has no Send button in the whole private chat, whatever the topic.
+func (c *Channel) ShowWork(chatID int64, topicID *int64, message int64, lines []channel.WorkLine, minutes int) (id int64, err error) {
+	err = c.withList(chatID, false, func(ctx context.Context) error {
+		show := func(sign string) (int64, error) {
+			params := buildRichHTMLParams(chatID, workText(lines, minutes, sign), topicID, nil)
+			params["disable_notification"] = true
+			method := "sendRichMessage"
+			if message != 0 {
+				method, params["message_id"] = "editMessageText", message
+			}
+			id, err := c.requestRichWithContext(ctx, method, chatID, params)
+			if isMessageNotModified(err) {
+				err = nil
+			}
+			return id, markRefused(c.scrubToken(err))
 		}
-		id, err := c.requestRichWithContext(ctx, method, chatID, params)
-		if isMessageNotModified(err) {
-			err = nil
+		isMoving := !c.hasNoMoving.Load()
+		id, err = show(map[bool]string{true: movingSign, false: plainSign}[isMoving])
+		if isMoving && errors.Is(err, channel.ErrRefused) { // it may be the sign
+			if id, err = show(plainSign); err == nil {
+				c.hasNoMoving.Store(true)
+			}
 		}
-		return id, markRefused(c.scrubToken(err))
-	}
-	isMoving := end == "" && !c.hasNoMoving.Load() &&
-		slices.ContainsFunc(lines, func(line channel.WorkLine) bool { return line.Status == c3types.StepRunning })
-	id, err := show(map[bool]string{true: movingSign, false: plainSign}[isMoving])
-	if isMoving && errors.Is(err, channel.ErrRefused) { // it may be the sign
-		if id, err = show(plainSign); err == nil {
-			c.hasNoMoving.Store(true)
-		}
-	}
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -96,6 +104,20 @@ func (c *Channel) ShowWork(chatID int64, topicID *int64, message int64, lines []
 		c.topics.record(chatID, id, topicID)
 	}
 	return cmp.Or(message, id), nil
+}
+
+// RemoveWork deletes a list's message. A message that is gone already counts as deleted.
+func (c *Channel) RemoveWork(chatID, message int64) error {
+	return c.withList(chatID, true, func(ctx context.Context) error {
+		err := c.call(ctx, chatID, "deleteMessage", func() error {
+			_, err := c.bot.DeleteMessageWithContext(ctx, chatID, message, &gotgbot.DeleteMessageOpts{RequestOpts: c.requestOptsFor("deleteMessage")})
+			return err
+		})
+		if err = markRefused(c.scrubToken(err)); errors.Is(err, channel.ErrRefused) && strings.Contains(strings.ToLower(err.Error()), "message to delete not found") {
+			return nil
+		}
+		return err
+	})
 }
 
 func (c *Channel) LastMessage(chatID int64, topicID *int64) int64 {

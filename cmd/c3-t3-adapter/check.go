@@ -84,7 +84,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"what is typed in T3 stays in T3", l.checkDesk},
 		{"/status shows the thread", l.checkStatus},
 		{"typing and /t3 tell that a turn runs", l.checkWorking},
-		{"one list grows with the work and folds above the answer", l.checkList},
+		{"one list grows with the work and is gone as the answer comes", l.checkList},
 		{"a question with buttons", l.checkAsk},
 		{"cards for what T3 asks", l.checkCards},
 		{"a board beside the topic", l.checkBoards},
@@ -248,7 +248,7 @@ func (l *lab) checkList() error {
 	if len(lists) != 1 || len(lists[0]) < 3 {
 		return fmt.Errorf("the lists are %q", lists)
 	}
-	if last := lists[0][len(lists[0])-1]; !strings.HasPrefix(last, "<details><summary>Worked for ") || !strings.Contains(last, ", 3 steps</summary>") {
+	if last := lists[0][len(lists[0])-1]; last != "" {
 		return fmt.Errorf("as the answer comes, the list is %q", last)
 	}
 	return nil

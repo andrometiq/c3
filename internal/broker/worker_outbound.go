@@ -47,7 +47,7 @@ func (w *RouteWorker) dispatchOutbound(_ context.Context, job *OutboundJob) {
 		return
 	}
 	if tool == "reply" { // a notice too; a question or an approval waits for nothing
-		w.broker.foldWork(key)
+		w.broker.endWork(key)
 	}
 	result, err := dispatchTool(ch, key, tool, args)
 	if err == nil && job.Tool == "stop_poll" && w.broker.canGuestsVote(w.key) {

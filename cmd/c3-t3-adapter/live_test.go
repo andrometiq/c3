@@ -175,7 +175,7 @@ func TestAToDoThatT3TellsAgainHasNoPlace(t *testing.T) {
 	}
 }
 
-// The broker folds the list as it hears of the end, and that has to stand above the answer.
+// The broker deletes the list as it hears of the end, and that comes before the answer.
 func TestTheEndIsToldBeforeTheAnswer(t *testing.T) {
 	for name, restarts := range map[string]bool{"as it happens": false, "after a restart": true} {
 		t.Run(name, func(t *testing.T) {
