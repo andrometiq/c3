@@ -321,6 +321,9 @@ func (c *conversation) markHanded(keys []string) {
 	}
 }
 
+// byItsWords stands in for the id of a message like "/new <text>": taking that one out promises the next no clean start.
+const byItsWords = "/new"
+
 // landed notes that T3 has a message.
 func (c *conversation) landed(send handover) {
 	c.markHanded(send.Keys)
@@ -334,7 +337,7 @@ func (c *conversation) landed(send handover) {
 		}
 	}
 	if c.isChanged = true; send.IsFresh {
-		if c.IsFresh { // else its own words asked for it, and nobody was promised more
+		if c.Fresh = byItsWords; c.IsFresh {
 			c.Fresh = messagePrefix + send.ID
 		}
 		c.IsFresh = false
@@ -813,7 +816,17 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 	if target.InstanceID != last.InstanceID {
 		isReady, isLowered = m.lowerFor(ctx, chat, chosen.Driver)
 	}
-	isDone := isReady && m.useModel(ctx, chat, target, "model", strings.TrimSpace("This thread now uses "+done+". "+backToDefault(lost)))
+	line := "This thread now uses " + done + "."
+	if isReady && target.InstanceID != last.InstanceID {
+		var isPrivate bool
+		m.locked(func() {
+			isPrivate = !m.IsFresh && m.Fresh == "" && !slices.ContainsFunc(m.Chats, (*chatState).mayHaveGuests)
+		})
+		if isPrivate && m.earlierNote(ctx, chosen.Driver) != "" {
+			line = "This thread now uses " + done + ", and it gets the earlier conversation as a file to read."
+		}
+	}
+	isDone := isReady && m.useModel(ctx, chat, target, "model", strings.TrimSpace(line+" "+backToDefault(lost)))
 	m.settling.Unlock()
 	switch {
 	case isLowered && isDone:
@@ -1006,7 +1019,7 @@ var (
 // dispatch sends messages to the agent: raw as it is, or else each in a block of its own.
 func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound, raw string) error {
 	thread := m.known()
-	var isFresh, needsSheet, hasQuestion bool
+	var isFresh, needsSheet, hasQuestion, hasGuests, hasBegunAnew bool
 	var notice string
 	var to *chatState              // who gets the answer: the agent is to know the rules of that one
 	var place, more, spoken string // the chat as the agent knows it, how to name it where there are others, and whether it is heard
@@ -1027,6 +1040,8 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		}
 		send.Agent = cmp.Or(send.Agent, agent)
 		isFresh, needsSheet, hasQuestion, notice, lost = m.IsFresh || send.IsFresh, to.NeedsSheet || m.IsFresh || send.IsFresh, m.hasQuestion(), to.Notice, slices.Clone(m.Lost)
+		hasGuests = slices.ContainsFunc(m.Chats, (*chatState).mayHaveGuests) || slices.ContainsFunc(messages, isFromGuest)
+		hasBegunAnew = isFresh || m.Fresh != ""
 		spoken = to.Spoken
 		if place = chat.selector(); len(m.Chats) > 1 {
 			more = place
@@ -1096,6 +1111,11 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	if raw == "" {
 		if needsSheet {
 			about.Notice, about.Rules = notice, sheet(m.manual(to), driver, m.hasTools.Load())
+			if !hasBegunAnew && !hasGuests {
+				if earlier := m.earlierNote(ctx, driver); earlier != "" {
+					about.Rules += "\n\n" + earlier
+				}
+			}
 		}
 		text, records = about.over(inOne(messages, parts))
 	} else if send.IsTap {

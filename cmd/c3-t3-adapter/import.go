@@ -74,6 +74,33 @@ func (r *runner) importSession(ctx context.Context, request ipc.T3Request) (thre
 	return thread, said, false, err
 }
 
+// providerConfig is what C3 reads from T3's settings to find an agent's session records.
+type providerConfig struct {
+	Providers     []provider
+	HomeDirectory string
+	Settings      struct {
+		ProviderInstances map[string]struct { // the rest of T3's settings stays where it is
+			Config      struct{ HomePath string }
+			Environment []struct{ Name string }
+		}
+	}
+}
+
+func (c providerConfig) homeOf(kind t3.SessionAgent, instance string) string {
+	settings := c.Settings.ProviderInstances[instance]
+	home := cmp.Or(strings.TrimSpace(settings.Config.HomePath), "~/"+kind.HomeFolder) // not by C3's own variables: T3 has others
+	if rest, isBelow := strings.CutPrefix(home, "~"); isBelow && c.HomeDirectory != "" && (rest == "" || rest[0] == '/') {
+		home = filepath.Join(c.HomeDirectory, rest)
+	}
+	movesHome := func(variable struct{ Name string }) bool {
+		return variable.Name == kind.HomeVariable || variable.Name == "HOME"
+	}
+	if !filepath.IsAbs(home) || slices.ContainsFunc(settings.Environment, movesHome) { // C3 can't tell where that is
+		return ""
+	}
+	return home
+}
+
 // keptSession finds a session's record in the home of one of T3's agents. T3 takes any id, and begins an empty
 // conversation without a word if its agent doesn't know it.
 func (r *runner) keptSession(ctx context.Context, wanted ipc.T3Session) (keptSession, error) {
@@ -81,16 +108,7 @@ func (r *runner) keptSession(ctx context.Context, wanted ipc.T3Session) (keptSes
 	if !isKnown {
 		return keptSession{}, errors.New("C3 can't bring sessions of this agent into T3")
 	}
-	var config struct {
-		Providers     []provider
-		HomeDirectory string
-		Settings      struct {
-			ProviderInstances map[string]struct { // the rest of T3's settings stays where it is
-				Config      struct{ HomePath string }
-				Environment []struct{ Name string }
-			}
-		}
-	}
+	var config providerConfig
 	if err := r.server.Call(ctx, "server.getConfig", map[string]any{}, &config); err != nil {
 		return keptSession{}, err
 	}
@@ -100,15 +118,8 @@ func (r *runner) keptSession(ctx context.Context, wanted ipc.T3Session) (keptSes
 			continue
 		}
 		err = errNoRecord
-		settings := config.Settings.ProviderInstances[agent.InstanceID]
-		home := cmp.Or(strings.TrimSpace(settings.Config.HomePath), "~/"+kind.HomeFolder) // not by C3's own variables: T3 has others
-		if rest, isBelow := strings.CutPrefix(home, "~"); isBelow && config.HomeDirectory != "" && (rest == "" || rest[0] == '/') {
-			home = filepath.Join(config.HomeDirectory, rest)
-		}
-		movesHome := func(variable struct{ Name string }) bool {
-			return variable.Name == kind.HomeVariable || variable.Name == "HOME"
-		}
-		if !filepath.IsAbs(home) || slices.ContainsFunc(settings.Environment, movesHome) { // C3 can't tell where that is
+		home := config.homeOf(kind, agent.InstanceID)
+		if home == "" {
 			continue
 		}
 		path, changed, reading := sessionrecord.Find(wanted.Agent, home, wanted.ID)
@@ -122,6 +133,50 @@ func (r *runner) keptSession(ctx context.Context, wanted ipc.T3Session) (keptSes
 		return keptSession{wanted.ID, folder, reading.Title, reading.Model, home, path, agent, changed}, nil
 	}
 	return keptSession{}, err
+}
+
+// earlierNote tells a new agent where to read the conversation of a session that C3 brought in from a terminal.
+// For Antigravity T3's copy comes first, because it also has what was said in T3.
+func (m *member) earlierNote(ctx context.Context, driver string) string {
+	rest, ok := strings.CutPrefix(m.id, ipc.T3SessionThread)
+	agent, tail, hasID := strings.Cut(rest, ":")
+	id, suffix, hasSuffix := strings.Cut(tail, ":")
+	kind, isKnown := t3.SessionAgents[agent]
+	if !ok || !hasID || !isKnown || id == "" || hasSuffix && (suffix == "" || strings.Trim(suffix, "0123456789") != "") ||
+		driver == "" || driver == unlisted || driver == kind.Driver {
+		return ""
+	}
+	var config providerConfig
+	if err := m.server.Call(ctx, "server.getConfig", map[string]any{}, &config); err != nil {
+		return ""
+	}
+	var copies, terminals []string
+	hasProvider := false
+	for _, p := range config.Providers {
+		if p.Driver != kind.Driver {
+			continue
+		}
+		hasProvider = true
+		if kind.GetsCopy && m.home != "" {
+			copies = append(copies, m.homeOfCopies(p.InstanceID))
+		}
+		if home := config.homeOf(kind, p.InstanceID); home != "" {
+			terminals = append(terminals, home)
+		}
+	}
+	if !hasProvider && config.HomeDirectory != "" {
+		terminals = append(terminals, filepath.Join(config.HomeDirectory, kind.HomeFolder))
+	}
+	for _, home := range append(copies, terminals...) {
+		if path, _, _ := sessionrecord.Find(agent, home, id); path != "" {
+			name, article := cmp.Or(agentNames[kind.Driver], agent), "a"
+			if strings.ContainsAny(name[:1], "AEIOUaeiou") {
+				article = "an"
+			}
+			return fmt.Sprintf("This thread went on from %s %s session, and T3 couldn't pass on what was said there. Its record is at %s (JSON lines). Read it before answering about earlier work, its end first if it is long.", article, name, path)
+		}
+	}
+	return ""
 }
 
 // folderOf is the folder in which the agent finds the session again. The broker may know the topic's folder below it

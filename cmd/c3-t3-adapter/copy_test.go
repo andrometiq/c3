@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -367,5 +368,255 @@ func TestARollbackThatT3TellsAgain(t *testing.T) {
 	c.tick(time.Now().Add(time.Hour))
 	if slices.ContainsFunc(c.Chats[0].Outbox, func(line outgoing) bool { return line.Text == beganAnew }) || !c.Anew.IsZero() {
 		t.Error("a rollback warned")
+	}
+}
+
+// withPi adds Pi with Kimi and readable names for /model to a terminal's T3 config.
+func withPi(config string) string {
+	const pi = `{"instanceId":"pi","driver":"pi","displayName":"Pi","enabled":true,"status":"ready","models":[{"slug":"kimi","name":"Kimi"}]},`
+	return strings.NewReplacer(
+		`"providers":[`, `"providers":[`+pi,
+		`{"slug":"gemini-x"}`, `{"slug":"gemini-x","name":"Gemini"}`,
+		`{"slug":"gpt"}`, `{"slug":"gpt","name":"GPT"}`,
+		`"driver":"codex",`, `"driver":"codex","displayName":"Codex",`,
+		`"driver":"antigravity",`, `"driver":"antigravity","displayName":"Antigravity",`,
+	).Replace(config)
+}
+
+func startImported(t *testing.T, x *terminal, id, instance, model string) *member {
+	t.Helper()
+	x.config = withPi(x.config)
+	x.set(func() {
+		x.events = nil
+		x.add(fmt.Sprintf(`thread.created {"id":%q,"runtimeMode":"auto","modelSelection":{"instanceId":%q,"model":%q}}`, id, instance, model), inIt)
+	})
+	return x.connected(t, id)
+}
+
+func TestAnotherAgentGetsTheEarlierRecord(t *testing.T) {
+	const noteLead = "This thread went on from "
+	const modelHint = ", and it gets the earlier conversation as a file to read."
+	hasRules := func(text string) bool { return strings.Contains(text, "CHANNEL CAPABILITIES") }
+
+	t.Run("Antigravity to Pi before the first message, and back to Antigravity", func(t *testing.T) {
+		x := anAgyTerminal(t)
+		if _, problem := x.imports(t); problem != "" {
+			t.Fatal(problem)
+		}
+		x.config = withPi(x.config)
+		x.tell(fmt.Sprintf(`thread.metadata-updated {"id":%q,"runtimeMode":"auto","modelSelection":{"instanceId":"antigravity","model":"gemini-x"}}`, agyThread))
+		waitForThread := func(instance string) {
+			eventually(t, "agent "+instance, func() bool { return x.members[agyThread].known().ModelSelection.InstanceID == instance })
+		}
+		waitForThread("antigravity")
+
+		x.chat.set(func() { x.chat.taps = []string{otherAgent, "Pi", "Kimi"} })
+		x.chat.push(message(1, "/model"))
+		eventually(t, "/model to Pi", func() bool {
+			return slices.Contains(x.chat.received(), "This thread now uses Kimi (Pi)"+modelHint)
+		})
+		for _, line := range x.chat.received() {
+			if strings.Contains(line, agyTranscript) || strings.Contains(line, x.home) || strings.Contains(line, x.runner.home) {
+				t.Errorf("the chat saw a path: %q", line)
+			}
+		}
+
+		copyPath := filepath.Join(x.to, agyTranscript)
+		x.chat.push(message(2, "continue"))
+		if texts := waitForTexts(t, x.fakeT3, 1); !strings.Contains(texts[0], "an Antigravity session") || !strings.Contains(texts[0], copyPath) {
+			t.Errorf("Pi's first message: %q", texts[0])
+		}
+		x.chat.push(message(3, "next"))
+		if texts := waitForTexts(t, x.fakeT3, 2); strings.Contains(texts[1], noteLead) {
+			t.Errorf("Pi's second message still has the note: %q", texts[1])
+		}
+
+		// Back to Antigravity: it has its own memory, so no hint and no note.
+		x.chat.set(func() { x.chat.taps = []string{otherAgent, "Antigravity", "Gemini"} })
+		x.chat.push(message(4, "/model"))
+		eventually(t, "/model back to Antigravity", func() bool {
+			return slices.Contains(x.chat.received(), "This thread now uses Gemini (Antigravity).")
+		})
+		x.chat.push(message(5, "back to you"))
+		if texts := waitForTexts(t, x.fakeT3, 3); !hasRules(texts[2]) || strings.Contains(texts[2], noteLead) {
+			t.Errorf("back to Antigravity: %q", texts[2])
+		}
+	})
+
+	t.Run("Antigravity to Pi after some turns, and terminal fallback", func(t *testing.T) {
+		x := anAgyTerminal(t)
+		if _, problem := x.imports(t); problem != "" {
+			t.Fatal(problem)
+		}
+		x.config = withPi(x.config)
+		x.tell(fmt.Sprintf(`thread.metadata-updated {"id":%q,"runtimeMode":"auto","modelSelection":{"instanceId":"antigravity","model":"gemini-x"}}`, agyThread))
+		eventually(t, "Antigravity", func() bool { return x.members[agyThread].known().ModelSelection.InstanceID == "antigravity" })
+
+		x.chat.push(message(1, "first turn"))
+		if texts := waitForTexts(t, x.fakeT3, 1); !hasRules(texts[0]) || strings.Contains(texts[0], noteLead) {
+			t.Fatalf("Antigravity got %q", texts[0])
+		}
+		x.write(t, filepath.Join(x.to, agyTranscript), time.Hour, agySaid+"T3's turn\n")
+
+		// Switched in T3's own window.
+		x.tell(fmt.Sprintf(`thread.provider-switched {"id":%q,"runtimeMode":"auto","modelSelection":{"instanceId":"pi","model":"kimi"}}`, agyThread))
+		eventually(t, "Pi", func() bool { return x.members[agyThread].known().ModelSelection.InstanceID == "pi" })
+		x.chat.push(message(2, "take over"))
+		copyPath := filepath.Join(x.to, agyTranscript)
+		if texts := waitForTexts(t, x.fakeT3, 2); !strings.Contains(texts[1], copyPath) {
+			t.Errorf("Pi after turns got %q, want %s", texts[1], copyPath)
+		}
+
+		// Without T3's copy, the terminal's transcript is named instead.
+		_ = os.Remove(copyPath)
+		x.tell(fmt.Sprintf(`thread.provider-switched {"id":%q,"runtimeMode":"auto","modelSelection":{"instanceId":"codex","model":"gpt"}}`, agyThread))
+		eventually(t, "Codex", func() bool { return x.members[agyThread].known().ModelSelection.InstanceID == "codex" })
+		x.chat.push(message(3, "fallback"))
+		terminalPath := filepath.Join(x.from, agyTranscript)
+		if texts := waitForTexts(t, x.fakeT3, 3); !strings.Contains(texts[2], terminalPath) {
+			t.Errorf("without T3's copy, Codex got %q, want %s", texts[2], terminalPath)
+		}
+	})
+
+	t.Run("Claude Code session to Codex", func(t *testing.T) {
+		x := aTerminal(t)
+		startImported(t, x, threadOfTerminal+":2", "claude", "large")
+		x.chat.set(func() { x.chat.taps = []string{otherAgent, "Codex", "GPT"} })
+		x.chat.push(message(1, "/model"))
+		eventually(t, "/model to Codex", func() bool {
+			return slices.Contains(x.chat.received(), "This thread now uses GPT (Codex)"+modelHint)
+		})
+		x.chat.push(message(2, "go on"))
+		if texts := waitForTexts(t, x.fakeT3, 1); !strings.Contains(texts[0], "a Claude Code session") || !strings.Contains(texts[0], x.record) {
+			t.Errorf("Codex got %q, want %s", texts[0], x.record)
+		}
+	})
+
+	t.Run("a thread that T3 imported itself", func(t *testing.T) {
+		x := aTerminal(t)
+		startImported(t, x, "import:claude:"+terminalID, "claude", "large")
+		x.chat.set(func() { x.chat.taps = []string{otherAgent, "Codex", "GPT"} })
+		x.chat.push(message(1, "/model"))
+		eventually(t, "/model on T3 import", func() bool {
+			return slices.Contains(x.chat.received(), "This thread now uses GPT (Codex).")
+		})
+		x.chat.push(message(2, "go on"))
+		if texts := waitForTexts(t, x.fakeT3, 1); !hasRules(texts[0]) || strings.Contains(texts[0], noteLead) {
+			t.Errorf("T3-imported thread got %q", texts[0])
+		}
+	})
+
+	t.Run("a guest chat", func(t *testing.T) {
+		for name, setup := range map[string]func(x *terminal, m *member){
+			"paired with guests": func(_ *terminal, m *member) {
+				_ = m.change(func() { m.chat().Notice, m.isChanged = "Guests read this chat.", true })
+			},
+			"guest wrote before": func(_ *terminal, m *member) { _ = m.change(func() { m.chat().HasGuests, m.isChanged = true, true }) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				x := anAgyTerminal(t)
+				m := startImported(t, x.terminal, agyThread, "antigravity", "gemini-x")
+				setup(x.terminal, m)
+				x.chat.set(func() { x.chat.taps = []string{otherAgent, "Pi", "Kimi"} })
+				x.chat.push(message(1, "/model"))
+				eventually(t, "/model in guest chat", func() bool {
+					return slices.Contains(x.chat.received(), "This thread now uses Kimi (Pi).")
+				})
+				x.chat.push(message(2, "hello"))
+				if texts := waitForTexts(t, x.fakeT3, 1); !hasRules(texts[0]) || strings.Contains(texts[0], noteLead) || strings.Contains(texts[0], agyTranscript) {
+					t.Errorf("guest chat got %q", texts[0])
+				}
+			})
+		}
+		t.Run("first guest message", func(t *testing.T) {
+			x := anAgyTerminal(t)
+			startImported(t, x.terminal, agyThread, "pi", "kimi")
+			guest := message(1, "[guest Asha]\n> hi")
+			guest.Sender.Guest = "Asha"
+			x.chat.push(guest)
+			if texts := waitForTexts(t, x.fakeT3, 1); !hasRules(texts[0]) || strings.Contains(texts[0], noteLead) || strings.Contains(texts[0], agyTranscript) {
+				t.Errorf("first guest message got %q", texts[0])
+			}
+		})
+	})
+
+	t.Run("/new leaves the earlier record out", func(t *testing.T) {
+		x := anAgyTerminal(t)
+		startImported(t, x.terminal, agyThread, "pi", "kimi")
+		x.chat.push(message(1, "/new"))
+		eventually(t, "/new acknowledged", func() bool {
+			return slices.Contains(x.chat.received(), "Your next message starts with an empty context.")
+		})
+		// Switching agent while /new is pending must not promise the earlier file either.
+		x.chat.set(func() { x.chat.taps = []string{otherAgent, "Codex", "GPT"} })
+		x.chat.push(message(2, "/model"))
+		eventually(t, "/model after /new", func() bool {
+			return slices.Contains(x.chat.received(), "This thread now uses GPT (Codex).")
+		})
+		x.chat.push(message(3, "clean start"))
+		if texts := waitForTexts(t, x.fakeT3, 1); !hasRules(texts[0]) || strings.Contains(texts[0], noteLead) {
+			t.Errorf("after /new got %q", texts[0])
+		}
+		x.chat.push(message(4, "/new start fresh again"))
+		if texts := waitForTexts(t, x.fakeT3, 2); !hasRules(texts[1]) || strings.Contains(texts[1], noteLead) {
+			t.Errorf("/new with text got %q", texts[1])
+		}
+	})
+
+	t.Run("a record that is gone", func(t *testing.T) {
+		x := anAgyTerminal(t)
+		_ = os.Remove(filepath.Join(x.from, agyTranscript))
+		_ = os.Remove(filepath.Join(x.to, agyTranscript))
+		startImported(t, x.terminal, agyThread, "antigravity", "gemini-x")
+		x.chat.set(func() { x.chat.taps = []string{otherAgent, "Pi", "Kimi"} })
+		x.chat.push(message(1, "/model"))
+		eventually(t, "/model without record", func() bool {
+			return slices.Contains(x.chat.received(), "This thread now uses Kimi (Pi).")
+		})
+		x.chat.push(message(2, "go on"))
+		if texts := waitForTexts(t, x.fakeT3, 1); !hasRules(texts[0]) || strings.Contains(texts[0], noteLead) {
+			t.Errorf("missing record got %q", texts[0])
+		}
+	})
+}
+
+// After /new and a clean start, a later switch of agent shouldn't send the new agent back to the session from before.
+func TestNoEarlierRecordAfterACleanStart(t *testing.T) {
+	for name, words := range map[string][]string{"/new alone": {"/new", "clean start"}, "/new with text": {"/new clean start"}} {
+		t.Run(name, func(t *testing.T) { noEarlierRecordAfter(t, words) })
+	}
+}
+
+func noEarlierRecordAfter(t *testing.T, words []string) {
+	x := anAgyTerminal(t)
+	startImported(t, x.terminal, agyThread, "antigravity", "gemini-x")
+	for i, text := range words {
+		x.chat.push(message(int64(1+i), text))
+		if text == "/new" {
+			eventually(t, "/new acknowledged", func() bool {
+				return slices.Contains(x.chat.received(), "Your next message starts with an empty context.")
+			})
+		}
+	}
+	waitForTexts(t, x.fakeT3, 1)
+	eventually(t, "the fresh message landed", func() (done bool) {
+		m := x.members[agyThread]
+		m.locked(func() { done = !m.IsFresh && m.Fresh != "" })
+		return done
+	})
+
+	x.chat.set(func() { x.chat.taps = []string{otherAgent, "Pi", "Kimi"} })
+	x.chat.push(message(3, "/model"))
+	eventually(t, "/model to Pi", func() bool {
+		return slices.ContainsFunc(x.chat.received(), func(line string) bool { return strings.HasPrefix(line, "This thread now uses Kimi (Pi)") })
+	})
+	for _, line := range x.chat.received() {
+		if strings.Contains(line, "earlier conversation") {
+			t.Errorf("after a clean start the chat says: %q", line)
+		}
+	}
+	x.chat.push(message(4, "go on"))
+	if texts := waitForTexts(t, x.fakeT3, 2); strings.Contains(texts[1], "This thread went on from ") {
+		t.Errorf("after a clean start Pi is sent to the session before it: %q", texts[1])
 	}
 }

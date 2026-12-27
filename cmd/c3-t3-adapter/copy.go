@@ -27,14 +27,14 @@ var (
 )
 
 // homeOfCopies is where T3 has its Antigravity keep its conversations.
-func (r *runner) homeOfCopies(session keptSession) string {
-	return filepath.Join(r.home, "userdata", "providers", "antigravity", fmt.Sprintf("%x", sha256.Sum256([]byte(session.agent.InstanceID))), "antigravity-acp")
+func (r *runner) homeOfCopies(instance string) string {
+	return filepath.Join(r.home, "userdata", "providers", "antigravity", fmt.Sprintf("%x", sha256.Sum256([]byte(instance))), "antigravity-acp")
 }
 
 // copyForT3 gives T3's Antigravity a copy of a terminal's conversation, unless it has one: that has T3's own part by now.
 // undo removes what was copied, for when no thread came of it.
 func (r *runner) copyForT3(ctx context.Context, session keptSession) (undo func(), err error) {
-	undo, err = copyConversation(ctx, session.home, r.homeOfCopies(session), session.id)
+	undo, err = copyConversation(ctx, session.home, r.homeOfCopies(session.agent.InstanceID), session.id)
 	if err != nil && !errors.Is(err, errNoHome) && !errors.Is(err, errUnsettled) && !errors.Is(err, errNoRoom) {
 		log.Printf("t3: copying a conversation of Antigravity: %v", err) // it names folders, which a group shouldn't read
 		err = errNoCopy
@@ -144,7 +144,7 @@ func copyFile(home *os.Root, name, to string) error {
 // hasAllOf says whether T3's copy has all that the terminal's transcript has: both only grow, so one that got nothing
 // new since is the beginning of the other.
 func (r *runner) hasAllOf(session keptSession) bool {
-	copied, _, _ := sessionrecord.Find("agy", r.homeOfCopies(session), session.id)
+	copied, _, _ := sessionrecord.Find("agy", r.homeOfCopies(session.agent.InstanceID), session.id)
 	return copied == "" || isBeginning(session.path, copied) // without one C3 can't tell
 }
 
