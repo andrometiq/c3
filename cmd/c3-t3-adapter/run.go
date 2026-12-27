@@ -220,7 +220,7 @@ func (r *runner) connect(id string) (*member, error) {
 		return nil, err
 	}
 	r.members[id] = m
-	m.locked(func() { m.LeftAt = time.Time{} })
+	m.locked(func() { m.LeftAt = time.Time{}; m.asksOnce() })
 	if r.trouble != nil {
 		r.trouble(m)
 	}

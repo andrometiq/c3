@@ -62,7 +62,7 @@ func TestOnlyTheOwnerSwitchesFullAccessForAChat(t *testing.T) {
 
 	tapT3(b, card, "keep", guestTestOwner, 900)
 	edits := ch.editCallsSnapshot()
-	if shown := edits[len(edits)-1]; !strings.HasSuffix(shown.Text, "\n\nThreads with full access keep it in this whole group, in every topic. If a guest writes here, that ends.") ||
+	if shown := edits[len(edits)-1]; !strings.HasSuffix(shown.Text, "\n\nThreads with full access keep it in this group, in every topic. If a guest writes here, that ends.") ||
 		!strings.HasSuffix(t3Labels(shown.Buttons), "|🔔 Tell me about other threads =tell|🔒 Ask about full access again =ask") {
 		t.Errorf("switched on: %+v", shown)
 	}
@@ -74,7 +74,7 @@ func TestOnlyTheOwnerSwitchesFullAccessForAChat(t *testing.T) {
 		t.Error("another operator switched it off")
 	}
 	tapT3(b, card, "ask", guestTestOwner, 900)
-	if got := savedTrust(t); len(got) != 0 || !strings.HasSuffix(t3Labels(ch.editCallsSnapshot()[len(ch.editCallsSnapshot())-1].Buttons), "|🔓 Keep full access in this whole group =keep") {
+	if got := savedTrust(t); len(got) != 0 || !strings.HasSuffix(t3Labels(ch.editCallsSnapshot()[len(ch.editCallsSnapshot())-1].Buttons), "|🔓 Every thread in this group keeps full access =keep") {
 		t.Errorf("switched off, and saved: %v", got)
 	}
 
@@ -95,7 +95,7 @@ func TestFullAccessIsSwitchedInItsOwnWords(t *testing.T) {
 	b, ch := t3Broker(t)
 	standInRun(t, b, twoT3Threads)
 	private := &t3Card{canSwitch: true, canTrust: true, target: MakeRouteKey("telegram", guestTestOwner, nil)}
-	if _, buttons := private.view("id", t3ViewStart, time.Now()); !strings.HasSuffix(t3Labels(buttons), "|🔓 Keep full access in all of this private chat =keep") {
+	if _, buttons := private.view("id", t3ViewStart, time.Now()); !strings.HasSuffix(t3Labels(buttons), "|🔓 Every thread in this chat keeps full access =keep") {
 		t.Errorf("a private chat's card has %s", t3Labels(buttons))
 	}
 
@@ -313,6 +313,15 @@ func TestOnlyTheOwnerAnswersAQuestionForTheOwner(t *testing.T) {
 	}
 	if raw := string(restartFrame(t, frames)); raw != `{"op":"ask_result","ask_id":"ask","answer":{"selected":["A"]}}` {
 		t.Errorf("the adapter got %s", raw)
+	}
+}
+
+// It isn't asked again after a restart, so the closed card says where the owner still finds it.
+func TestAClosedQuestionForTheOwnerSaysWhereItIs(t *testing.T) {
+	b, fc, _, _, _ := ownerAsk(t)
+	b.DrainRequests()
+	if edit := lastCardEdit(t, fc); !strings.HasSuffix(edit.Text, "\n\n"+ownerClosedText) || edit.Buttons == nil || len(edit.Buttons) != 0 {
+		t.Errorf("the closed card says %q with buttons %v", edit.Text, edit.Buttons)
 	}
 }
 

@@ -73,7 +73,9 @@ const ownerAskPrefix = c3types.CallbackPrefixOwnerAsk
 
 const (
 	ownerOnlyText = "Only the owner of this C3 can do that."
-	askClosedText = "⌛ This question is no longer open."
+	askClosedText = "⌛ This question is no longer open. " + ownerStillText
+
+	ownerStillText = "If this chat still has the thread, /t3 can give it full access, under Permission mode."
 )
 
 // resolveOwnerAsk answers a tap on such a question.

@@ -15,7 +15,7 @@ import (
 
 const (
 	forTheOwner = " for the owner"
-	asksOwner   = " [Keep full access]" + forTheOwner
+	asksOwner   = " [Full access for this thread]" + forTheOwner
 	busyText    = "Thread thread:1 has an active turn. Stop the current turn to change the runtime mode."
 )
 
@@ -791,18 +791,6 @@ func TestTheQuestionOnAnOlderBroker(t *testing.T) {
 	waitForChat(t, a.chat, nowAutoText+asksOwner)
 }
 
-func TestTheQuestionOutlivesTheAdapter(t *testing.T) {
-	a := withMode(t, "codex", "full-access")
-	a.says("one")
-	waitForChat(t, a.chat, nowAutoText+asksOwner)
-	a.endTurn()
-	a.adapter.stop()
-	a.start()
-	a.tap(2)
-	a.says("two")
-	a.took("auto", "one", "full-access", "two")
-}
-
 // While it isn't known whether T3 raised the mode, the chat becomes one that must not have it.
 func TestADoubtInAGuestChat(t *testing.T) {
 	a := withMode(t, "codex", "full-access")
@@ -1328,16 +1316,23 @@ func TestARegistryAgentIsGivenNoThreadOnAuto(t *testing.T) {
 }
 
 func TestFullAccessAfterARestart(t *testing.T) {
-	t.Run("the question is open", func(t *testing.T) {
+	t.Run("the question was there", func(t *testing.T) {
 		a := withMode(t, "codex", "full-access")
 		a.says("one")
 		waitForChat(t, a.chat, nowAutoText+asksOwner)
+		a.endTurn()
+		m := a.member()
+		eventually(t, "the adapter knows", func() (isSo bool) { m.locked(func() { isSo = len(m.chat().Outbox) == 0 }); return isSo })
 		a.adapter.stop()
 		a.start()
-		a.tap(2) // it comes again
-		a.endTurn()
 		a.says("two")
-		a.took("auto", "one", "full-access", "two")
+		settle()
+		a.told(nowAutoText + asksOwner) // once
+		a.endTurn()
+		a.inT3("full-access") // which is news
+		a.says("three")
+		a.took("auto", "one", "two", "auto", "three")
+		a.told(nowAutoText+asksOwner, nowAutoText+asksOwner)
 	})
 	t.Run("the owner has tapped", func(t *testing.T) {
 		a := withMode(t, "codex", "full-access")

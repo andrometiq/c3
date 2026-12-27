@@ -154,7 +154,7 @@ func (l *lab) withoutClaudesAuto() (putBack func(), err error) {
 		writeJSON(settings, map[string]any{"permissions": map[string]any{"disableAutoMode": "disable", "allow": []string{"mcp__c3_t3"}}}))
 }
 
-// checkKeep has the owner tap "Keep full access" during a turn, and the next message brings it back. Claude's own Auto
+// checkKeep has the owner tap keepButton during a turn, and the next message brings it back. Claude's own Auto
 // allows what looks harmless, so it is off here: T3 then asks for every command, and with full access for none. C3's own
 // tools may run. Codex's stand-in model runs no commands.
 func (l *lab) checkKeep() error {

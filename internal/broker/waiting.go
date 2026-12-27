@@ -24,6 +24,7 @@ const maxWaitingPerSession = 50
 
 const (
 	waitingClosedText   = "⌛ Closed. If this is still open, C3 says so again."
+	ownerClosedText     = "⌛ Closed. " + ownerStillText
 	waitingNotReadyText = "⏳ Not ready yet. Tap again."
 
 	messageDeclinesText      = "If you write here instead, that counts as Deny."
@@ -345,6 +346,9 @@ func (p *pendingPerm) closingText() string {
 func (p *pendingAsk) closingText() string {
 	if p.waits && p.inGuestChat {
 		return p.body(p.question) + "\n\n" + guestClosedText
+	}
+	if p.forOwner { // an offer, which isn't made twice
+		return p.body(p.question) + "\n\n" + ownerClosedText
 	}
 	if p.waits {
 		return p.body(p.question) + "\n\n" + waitingClosedText

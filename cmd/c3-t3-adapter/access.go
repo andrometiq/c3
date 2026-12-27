@@ -16,7 +16,7 @@ import (
 
 const (
 	fullMode   = "full-access"
-	keepButton = "Keep full access"
+	keepButton = "Full access for this thread"
 
 	nowAutoText       = "This thread had full access. C3 set it to Auto, so risky steps are asked first; how much it asks depends on the agent."
 	forPageText       = "A page's script sent the agent something, and that never runs with full access. So C3 took it away until your next message. This is said once."
@@ -445,6 +445,16 @@ func (m *member) brokerOnAccess(ctx context.Context, route string) string {
 	}
 	m.locked(func() { m.canAskOwner = word != ipc.FullAccessNever })
 	return word
+}
+
+// asksOnce ends a question to the owner that the chat had before a restart: /t3 has the same. One whose line still waits
+// was never there.
+func (c *conversation) asksOnce() {
+	for _, chat := range c.Chats {
+		if a := c.Access; a != nil && a.Card != "" && !slices.ContainsFunc(chat.Outbox, func(line outgoing) bool { return line.Offer == a.Card }) {
+			c.close(chat, a.Card)
+		}
+	}
 }
 
 // askBroker asks it for an owner's question from before this connection: an older broker would let any operator tap.

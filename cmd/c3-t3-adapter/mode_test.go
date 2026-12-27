@@ -432,7 +432,7 @@ func TestThePageAfterAChangeInT3(t *testing.T) {
 	}
 }
 
-// A yes ends with any change of the agent, also one that was over before C3 looked, and also the one under "Keep full access".
+// A yes ends with any change of the agent, also one that was over before C3 looked, and also the one under keepButton.
 func TestAnotherAgentEndsEveryYes(t *testing.T) {
 	const other = `thread.provider-switched {"id":"thread:1","runtimeMode":"full-access","modelSelection":{"instanceId":"other","model":"m"}}`
 	back := strings.Replace(other, `"other"`, `"claude"`, 1)

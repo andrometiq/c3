@@ -368,15 +368,15 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		} else if c.canSwitch {
 			add("🔔 Tell me about other threads", t3NewsOn)
 		}
-		where, topics := "all of this private chat", ""
+		where, topics := "this chat", ""
 		if c.target.ChatID < 0 {
-			where, topics = "this whole group", ", in every topic. If a guest writes here, that ends"
+			where, topics = "this group", ", in every topic. If a guest writes here, that ends"
 		}
 		if c.isTrusted {
 			text += "\n\nThreads with full access keep it in " + where + topics + "."
 			add("🔒 Ask about full access again", t3KeepOff)
 		} else if c.canTrust {
-			add("🔓 Keep full access in "+where, t3KeepOn)
+			add("🔓 Every thread in "+where+" keeps full access", t3KeepOn)
 		}
 	case isList && (list != t3ListFound || c.query != ""):
 		text = c.listView(list, from, now, add)
