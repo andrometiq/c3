@@ -47,6 +47,12 @@ twice); set C3_STT_GEMINI_FALLBACK_MODEL as well to keep one. Gemini 2.5
 models take a thinking budget
 rather than a level; OpenRouter turns an effort into a share of the output
 limit for them (about 20% for "low"), which is not the setting measured here.
+
+STRUCTURED OUTPUT. Now and then google/gemini-3.7-flash writes its thinking
+into message.content before the transcript (message.reasoning empty). Measured
+2026-12-27 on one 65-second note that shows it: plain 1 of 8 polluted,
+<transcript> markers 6 of 14, structured output 0 of 16 (8 on each of the two
+upstreams), same words, same seconds.
 """
 import os, json, base64, urllib.request, urllib.error
 
@@ -127,6 +133,25 @@ def available() -> str:
 # falls through to a graceful "couldn't transcribe" instead of a fabrication.
 NO_SPEECH = "<<NO_SPEECH>>"
 
+RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "transcript",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "transcript": {
+                    "type": "string",
+                    "description": f"The transcript of the audio, or {NO_SPEECH}",
+                }
+            },
+            "required": ["transcript"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 # --- System prompt (V8) ---
 # V8 (2026-07-06): added explicit NO-SPEECH + anti-fabrication rules. An earlier
 # version, given near-silent/short audio plus the domain vocabulary below, would
@@ -187,11 +212,14 @@ def transcribe(audio_path: str, audio_bytes: bytes) -> str:
     full_prompt = SYSTEM_PROMPT + _build_vocab_prompt()
 
     model = MODEL_ID
-    content, finish = _ask(key, model, full_prompt, b64, REASONING_EFFORT)
+    content, finish, retried_plain = _ask_with_fallback(
+        key, model, full_prompt, b64, REASONING_EFFORT, structured=True)
     if _is_safety_block(finish) and FALLBACK_MODEL != MODEL_ID:
         model = FALLBACK_MODEL
         # No effort here: it was measured for the primary model only.
-        content, finish = _ask(key, model, full_prompt, b64, "")
+        # Keep the retry cap at one extra request per transcribe().
+        content, finish, _ = _ask_with_fallback(
+            key, model, full_prompt, b64, "", structured=not retried_plain)
     if _is_safety_block(finish):
         # Not "no speech": say why, so the chain log shows a refusal.
         raise RuntimeError(f"{model} blocked the audio for safety ({finish})")
@@ -200,10 +228,54 @@ def transcribe(audio_path: str, audio_bytes: bytes) -> str:
     return content.strip()
 
 
-def _ask(key: str, model: str, prompt: str, b64: str, effort: str) -> tuple:
+class _HttpStatusError(RuntimeError):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _parse_transcript(content: str):
+    """Read transcript from structured JSON; None if unreadable or wrong shape."""
+    try:
+        # strict=False accepts raw control characters such as unescaped newlines.
+        data = json.loads(content, strict=False)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    text = data.get("transcript")
+    return text if isinstance(text, str) else None
+
+
+def _ask_with_fallback(key: str, model: str, prompt: str, b64: str, effort: str,
+                       structured: bool) -> tuple:
+    """Ask with structured output; on HTTP 400/404 or unreadable JSON, ask once
+    more the old way. Returns (text, finish, used_plain_fallback)."""
+    if not structured:
+        content, finish = _ask(key, model, prompt, b64, effort, structured=False)
+        return content, finish, True
+    try:
+        content, finish = _ask(key, model, prompt, b64, effort, structured=True)
+    except _HttpStatusError as e:
+        if e.code not in (400, 404):
+            raise
+        content, finish = _ask(key, model, prompt, b64, effort, structured=False)
+        return content, finish, True
+    if _is_safety_block(finish):
+        return content, finish, False
+    transcript = _parse_transcript(content)
+    if transcript is not None:
+        return transcript, finish, False
+    content, finish = _ask(key, model, prompt, b64, effort, structured=False)
+    return content, finish, True
+
+
+def _ask(key: str, model: str, prompt: str, b64: str, effort: str,
+         structured: bool = True) -> tuple:
     """One chat request; returns (content, comma-joined finish reasons).
 
-    effort is OpenRouter's reasoning.effort; blank sends no reasoning field."""
+    effort is OpenRouter's reasoning.effort; blank sends no reasoning field.
+    structured asks for RESPONSE_FORMAT and provider.require_parameters."""
     body = {
         "model": model,
         "temperature": 0,
@@ -217,6 +289,9 @@ def _ask(key: str, model: str, prompt: str, b64: str, effort: str) -> tuple:
     }
     if effort:
         body["reasoning"] = {"effort": effort}
+    if structured:
+        body["response_format"] = RESPONSE_FORMAT
+        body["provider"] = {"require_parameters": True}
     payload = json.dumps(body).encode()
 
     req = urllib.request.Request(
@@ -235,7 +310,9 @@ def _ask(key: str, model: str, prompt: str, b64: str, effort: str) -> tuple:
         # Say why: a bare "HTTP Error 400: Bad Request" hides OpenRouter's
         # reason (for example a reasoning effort the model rejects).
         detail = e.read().decode(errors="replace")[:300]
-        raise RuntimeError(f"OpenRouter HTTP {e.code} for {model}: {detail}") from None
+        if e.code == 403 and "SAFETY" in detail:
+            return "", "SAFETY"  # the same block, seen on 2026-12-27 as an HTTP error
+        raise _HttpStatusError(e.code, f"OpenRouter HTTP {e.code} for {model}: {detail}") from None
     content = choice.get("message", {}).get("content", "") or ""
     # OpenRouter normalises finish_reason ("content_filter") and passes
     # Gemini's own reason ("SAFETY", ...) in native_finish_reason; keep both.
