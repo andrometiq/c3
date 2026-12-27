@@ -32,6 +32,9 @@ Practical knowledge from running and developing C3 day to day that the other doc
   cancelled with a notice). If `c3-broker service on` is enabled (Linux systemd / macOS launchd),
   the service restarts a stopped broker after 2 s, so run `c3-broker service off` first when you
   want it to stay down.
+- **The broker outlives the agent that started it** (Linux with systemd): it moves itself into
+  `c3-broker-<pid>.scope` as it starts. If it can't, its log says "still in the scope of what
+  started it", and it ends when systemd ends that agent.
 
 ## Telegram offline while the internet works
 

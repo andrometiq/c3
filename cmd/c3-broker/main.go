@@ -509,6 +509,8 @@ func runDaemon() (err error) {
 		}
 	}()
 
+	leaveScope() // before any helper starts
+
 	// v0.1.0-rc1's updater copied only binaries. A stable release broker carries
 	// the runtime and repairs that legacy layout on its first restart. Failure is
 	// loud but non-fatal: text routing must stay available when STT storage is

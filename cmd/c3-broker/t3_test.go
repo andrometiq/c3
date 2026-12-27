@@ -30,6 +30,7 @@ import (
 // TestMain also plays the broker's daemon, and T3's command: `c3-broker t3` starts this binary, which passes
 // its arguments to the stand-in for T3 and prints what that says.
 func TestMain(m *testing.M) {
+	leaveScope = func() {}
 	if os.Getenv("C3_TEST_DAEMON") != "" {
 		if err := runDaemon(); err != nil {
 			os.Exit(1)
