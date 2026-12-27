@@ -87,7 +87,7 @@ type conversation struct {
 	*threadState
 	id         string               // the thread's
 	isMuted    bool                 // T3 leaves out what C3 needs to tell whose turn it is
-	startedBy  map[string][]string  // as in Open, but kept for runs that ended
+	startedBy  map[string][]string  // as in Open and Ended, but kept for all
 	retrying   map[string]time.Time // since when T3 has been trying to reach the model, by run
 	cutOff     map[string]time.Time // since when a run has been cancelled
 	isChanged  bool                 // the state must be saved
@@ -107,22 +107,97 @@ type conversation struct {
 }
 
 func newConversation(state *threadState) *conversation {
-	return &conversation{view: newView(), threadState: state, startedBy: maps.Clone(state.Open), retrying: map[string]time.Time{}, cutOff: map[string]time.Time{}}
+	startedBy := maps.Clone(state.Open)
+	for _, ended := range state.Ended {
+		if len(ended) > 0 {
+			startedBy[ended[0]] = ended[1:]
+		}
+	}
+	return &conversation{view: newView(), threadState: state, startedBy: startedBy, retrying: map[string]time.Time{}, cutOff: map[string]time.Time{}}
 }
 
-// taskRuns are the runs that started the background tasks still pending. After a restart the view already has what
-// became of them later, so it doesn't count here.
-func (c *conversation) taskRuns() []string {
-	runs := []string{}
+// unknownRun stands for one that C3 can't tell. Anybody's words may be behind it.
+const unknownRun = "?"
+
+// work is a background task or a subagent, with the run that started it.
+type work struct{ Kind, Run string }
+
+// pending is the work still going on. After a restart the view already has what became of the tasks later, so it doesn't
+// count here. With the ordinal of a run to begin, it has those subagents too whose end can begin that: they ended after
+// their own run, and since the last run but one began, as T3 can begin one for something else first.
+func (c *conversation) pending(next int64) (all []work) {
 	for _, tasks := range c.TasksOf {
 		for _, task := range tasks {
-			run := cmp.Or(task.RunID, c.items[task.ItemID].RunID)
-			if run != "" && !slices.Contains(runs, run) {
-				runs = append(runs, run)
-			}
+			all = append(all, work{task.Kind, cmp.Or(task.RunID, c.items[task.ItemID].RunID)})
+		}
+	}
+	before := func(ordinal int64) t3.Run {
+		return c.runs[c.latest(func(run t3.Run) bool { return run.Ordinal < ordinal && run.StartedAt != "" })]
+	}
+	since := at(before(before(next).Ordinal).StartedAt)
+	for _, item := range c.items {
+		run := c.runs[item.RunID]
+		if item.Type != "subagent" || next > 0 && run.Ordinal >= next {
+			continue
+		}
+		ended := at(item.CompletedAt)
+		canWake := next > 0 && (ended.IsZero() || !ended.Before(since) && !ended.Before(at(run.CompletedAt)))
+		if canWake || slices.Contains([]string{"pending", "running", "waiting"}, item.Status) {
+			all = append(all, work{"subagent", item.RunID})
+		}
+	}
+	return all
+}
+
+// taskRuns are the runs that started what is pending.
+func (c *conversation) taskRuns(next int64) []string {
+	return runsOf(c.pending(next), func(work) bool { return true })
+}
+
+func runsOf(all []work, isMeant func(work) bool) []string {
+	runs := []string{}
+	for _, one := range all {
+		if one.Run != "" && isMeant(one) && !slices.Contains(runs, one.Run) {
+			runs = append(runs, one.Run)
 		}
 	}
 	return runs
+}
+
+// starters are the runs whose pending work can have begun a run, by what T3's message says it is about.
+func starters(about t3.Notification, all []work) []string {
+	kind := cmp.Or(about.Source.Work, strings.TrimPrefix(about.Source.Kind, "background_"))
+	return runsOf(all, func(one work) bool {
+		switch kind {
+		case "": // another agent wrote
+			return false
+		case "command", "monitor": // T3 can name one for the other
+			return one.Kind != "subagent" && about.Source.PullRequest == nil
+		case "subagent": // T3 can name one that the agent knew of when a monitor has news
+			return one.Kind == "monitor" || one.Kind == kind && about.Source.ChildThreadID == ""
+		}
+		return true
+	})
+}
+
+// noteStarters settles, once T3 has shown the message, whose work began a run. If that names a subagent, it is the run that
+// had it work, unless another has it go on by now: after a restart the view can be ahead.
+func (c *conversation) noteStarters(run t3.Run) {
+	message := c.messages[run.UserMessageID]
+	if message.ID == "" {
+		return
+	}
+	runs := starters(message.Notification, c.pending(run.Ordinal))
+	if child := message.Notification.Source.ChildThreadID; child != "" {
+		by := unknownRun
+		for _, item := range c.items {
+			if item.Type == "subagent" && item.ChildThreadID == child && at(item.StartedAt).Before(at(run.RequestedAt)) {
+				by = cmp.Or(item.RunID, by)
+			}
+		}
+		runs = append(runs, by)
+	}
+	c.Open[run.ID], c.startedBy[run.ID], c.isChanged = runs, runs, true
 }
 
 // notePending notes an agent's background tasks as T3 tells of them.
@@ -151,10 +226,15 @@ func (c *conversation) noteConversation(agent t3.ProviderThread) {
 
 // turnOf follows a run that T3 started back to the ones a person started. A turn of another chat is no chat turn.
 func (c *conversation) turnOf(chat *chatState, run string) turn {
-	return c.trace(chat, run, map[string]bool{})
+	return c.trace(chat, run, map[string]turn{})
 }
 
-func (c *conversation) trace(chat *chatState, id string, seen map[string]bool) turn {
+func (c *conversation) trace(chat *chatState, id string, known map[string]turn) (found turn) {
+	if found, isKnown := known[id]; isKnown {
+		return found
+	}
+	known[id] = deskTurn // if it leads back to itself
+	defer func() { known[id] = found }()
 	run := c.runs[id]
 	request, isLateAnswer := strings.CutPrefix(run.UserMessageID, answerPrefix)
 	if c.hasChat(chat, id) || chat.isOurs(run.UserMessageID) {
@@ -166,13 +246,9 @@ func (c *conversation) trace(chat *chatState, id string, seen map[string]bool) t
 	if (c.wasAnsweredInChat(chat, id) || isLateAnswer && slices.Contains(chat.Answers, request)) && !c.holds(id, isOthers, map[string]bool{}) {
 		return chatTurn // else it was only asked here, for another chat
 	}
-	if seen[id] {
-		return deskTurn
-	}
-	seen[id] = true
 	turns := map[turn]bool{}
 	for _, parent := range c.parents(run) {
-		turns[c.trace(chat, parent, maps.Clone(seen))] = true
+		turns[c.trace(chat, parent, known)] = true
 	}
 	switch {
 	case turns[mixedTurn], turns[chatTurn] && turns[deskTurn]:
@@ -253,6 +329,9 @@ func (c *conversation) holds(run string, isKind func(t3.Message) bool, seen map[
 		return false
 	}
 	seen[run] = true
+	if run == unknownRun {
+		return true
+	}
 	for _, message := range c.messages {
 		if message.RunID == run && isKind(message) {
 			return true
@@ -503,6 +582,11 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 	for _, run := range runs {
 		c.begin(run, isFirst)
 	}
+	for id, by := range c.Open {
+		if by == nil { // T3 shows the message a few events after the run
+			c.noteStarters(c.runs[id])
+		}
+	}
 	for _, item := range items {
 		for _, chat := range c.Chats {
 			c.follow(chat, item, now)
@@ -534,14 +618,23 @@ func (c *conversation) begin(run t3.Run, isFirst bool) {
 	c.LastRun, c.isChanged, c.wasLost = run.Ordinal, true, false
 	for id := range c.Open { // the thread went on, so nobody waits for one that was cut off
 		if c.runs[id].Status == "cancelled" {
-			delete(c.Open, id)
+			c.closeRun(id)
 		}
 	}
 	if isFirst && isOver(run) {
 		return
 	}
-	c.Open[run.ID] = c.taskRuns()
-	c.startedBy[run.ID] = c.Open[run.ID]
+	c.Open[run.ID] = nil
+	c.noteStarters(run) // a run that goes on with one cut off in the same update needs its starters
+}
+
+// closeRun takes a run from the open ones. More can come of it, also after a restart of C3.
+func (c *conversation) closeRun(run string) {
+	if by := c.Open[run]; len(by) > 0 {
+		c.Ended = append(c.Ended[max(0, len(c.Ended)-99):], slices.Concat([]string{run}, by))
+	}
+	delete(c.Open, run)
+	c.isChanged = true
 }
 
 func isOver(run t3.Run) bool {
@@ -553,9 +646,8 @@ func (c *conversation) end(run t3.Run) {
 	if _, isOpen := c.Open[run.ID]; !isOpen || !isOver(run) || run.Status == "cancelled" { // tick looks after the last
 		return
 	}
-	delete(c.Open, run.ID)
+	c.closeRun(run.ID)
 	delete(c.retrying, run.ID)
-	c.isChanged = true
 	answered := map[*chatState]bool{} // who has got the answer, or, if false, only its files
 	for _, chat := range c.Chats {
 		c.tellEnd(chat, run, answered)
@@ -591,7 +683,7 @@ func (c *conversation) tellEnd(chat *chatState, run t3.Run, answered map[*chatSt
 		} else if !line.isEmpty() {
 			answered[to] = !isReplied
 			c.answer(chat, to, run.ID, line)
-		} else if !isReplied && !chat.isBoard() && (c.hasChat(chat, run.ID) || continued(run) != "") && !c.hasSpoken(chat, run.ID) && !slices.Contains(c.taskRuns(), run.ID) && !c.hasPlan(run.ID) {
+		} else if !isReplied && !chat.isBoard() && (c.hasChat(chat, run.ID) || continued(run) != "") && !c.hasSpoken(chat, run.ID) && !slices.Contains(c.taskRuns(0), run.ID) && !c.hasPlan(run.ID) {
 			c.say(chat, "Done, without an answer.")
 		}
 	}
@@ -789,8 +881,7 @@ func (c *conversation) tick(now time.Time) {
 			continue
 		}
 		if run := c.messages[c.runs[id].UserMessageID].RunID; run != "" && run != id { // it left the queue for the turn at work
-			delete(c.Open, id)
-			c.isChanged = true
+			c.closeRun(id)
 			continue
 		}
 		patience := resumePatience
@@ -803,8 +894,7 @@ func (c *conversation) tick(now time.Time) {
 		if now.Sub(c.cutOff[id]) < patience {
 			continue
 		}
-		delete(c.Open, id)
-		c.isChanged = true
+		c.closeRun(id)
 		for _, chat := range c.Chats {
 			if isChat := c.turnOf(chat, id) == chatTurn; isChat && c.removed[id] {
 				c.sayOf(chat, id, "", "A message that was waiting was taken out of the queue in T3.")

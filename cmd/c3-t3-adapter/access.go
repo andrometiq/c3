@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -466,7 +465,12 @@ func (m *member) askBroker() {
 // isOtherWaiting says whether T3 may still start a turn by itself that a guest's or a page's message is behind, also one
 // from a chat that the thread had before. T3 gives a turn the mode that the thread has as it starts.
 func (c *conversation) isOtherWaiting() bool {
-	due := append(c.taskRuns(), slices.Collect(maps.Keys(c.Open))...)
+	due := c.taskRuns(c.LastRun + 1)
+	for id, by := range c.Open {
+		if due = append(due, id); by == nil { // what began it can be over
+			due = append(due, c.taskRuns(c.runs[id].Ordinal)...)
+		}
+	}
 	for id, run := range c.runs {
 		if run.Status == "queued" || c.isGoingOn(id) {
 			due = append(due, id)

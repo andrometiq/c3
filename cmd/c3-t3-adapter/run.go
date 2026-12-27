@@ -800,7 +800,7 @@ func (m *member) situation() (now string) {
 		for _, chat := range m.Chats {
 			stops = append(stops, chat.StoppedAt)
 		}
-		now = fmt.Sprint(len(m.pushed), stops, m.isCurrent, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns())), m.view.thread)
+		now = fmt.Sprint(len(m.pushed), stops, m.isCurrent, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns(0))), m.view.thread)
 	})
 	return now
 }

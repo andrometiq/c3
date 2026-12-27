@@ -43,7 +43,7 @@ type (
 		ID, Status, UserMessageID, ProviderThreadID               string
 		Ordinal                                                   int64
 		RestartContinuationOfRunID, UsageLimitContinuationOfRunID string
-		StartedAt, CompletedAt                                    string // however it ended
+		RequestedAt, StartedAt, CompletedAt                       string // however it ended
 
 		QueueHeld           bool   // queued, and T3 starts it only when somebody says so
 		SteerWhenReadyRunID string // queued, but only until it can go into this run
@@ -55,7 +55,10 @@ type (
 		Notification                     Notification
 	}
 	Notification struct {
-		Source      struct{ Kind string }
+		Source struct {
+			Kind, Work, ChildThreadID string    // the last: the subagent's thread, if it is about that one alone
+			PullRequest               *struct{} // that T3 itself watches
+		}
 		SourceRunID string
 	}
 	// Request is what an agent waits for: an approval or an answer.
@@ -80,6 +83,7 @@ type (
 	// TurnItem is one line of a turn; Type says which fields it has.
 	TurnItem struct {
 		ID, Type, RunID, Status, Title, MessageID, Text string
+		ChildThreadID                                   string // a subagent's; its item moves to each run that has it go on
 		Ordinal                                         int64
 
 		ToolName, ToolNonExecutionKind string

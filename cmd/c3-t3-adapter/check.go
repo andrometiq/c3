@@ -446,7 +446,12 @@ func (l *lab) checkModels() error {
 
 func (l *lab) checkBackground() error {
 	l.bot.Says(1, "Run `sleep 15; echo over` with the Bash tool as a background command (run_in_background), don't wait for it, and reply with exactly: STARTED. Once you hear that it ended, reply with exactly: ENDED")
-	return errors.Join(l.expect(1, "STARTED"), l.expect(1, "ENDED"))
+	if err := errors.Join(l.expect(1, "STARTED"), l.expect(1, "ENDED")); err != nil {
+		return err
+	}
+	// T3 doesn't count a subagent among what is pending, so nothing else may be.
+	l.bot.Says(1, "With the Agent tool, start one subagent in the background (run_in_background) whose whole task is to run `sleep 15` with Bash, in the foreground, and to reply DONE. Start nothing else in the background, don't wait for it, and reply with exactly: SENT. Once you hear that it ended, reply with exactly: RETURNED")
+	return errors.Join(l.expect(1, "SENT"), l.expect(1, "RETURNED"))
 }
 
 func (l *lab) checkArchived() error {

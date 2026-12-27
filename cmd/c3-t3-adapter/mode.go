@@ -57,7 +57,7 @@ func (r *runner) chooseMode(ctx context.Context, request ipc.T3Request, answer *
 		thread, isCurrent, isIts = m.view.thread, m.isCurrent, m.chatAt(request.Chat) != nil
 		isInDoubt = m.Access != nil && (m.Access.IsInDoubt || m.Access.IsUntold) // T3 may have another mode than it showed last
 		isAtTurn = m.latest(isAtWork) != ""
-		isBusy = isAtTurn || len(m.taskRuns()) > 0
+		isBusy = isAtTurn || len(m.taskRuns(0)) > 0
 	})
 	switch {
 	case !isIts:

@@ -112,7 +112,7 @@ func TestAMissingFieldTurnsOffWhatNeedsIt(t *testing.T) {
 		"provider thread": "background task", "item/user_message": "user message", "item/assistant_message": "answer", "item/notification": "notification",
 		"item/dynamic_tool": "tool call", "item/command_execution": "blocked command", "item/approval_request": "approval item",
 		"item/user_input_request": "question item", "item/compaction": "compaction", "item/error": "retry", "item/": "answer",
-		"item/secret_request": "answer", "item/file_change": "answer", "item/web_search": "answer", "item/proposed_plan": "answer"}
+		"item/secret_request": "answer", "item/file_change": "answer", "item/web_search": "answer", "item/proposed_plan": "answer", "item/subagent": "answer"}
 	for record, expected := range records {
 		for _, path := range strings.Fields(expected.needs) {
 			t.Run(record+" without "+path, func(t *testing.T) {
@@ -127,6 +127,7 @@ func TestAMissingFieldTurnsOffWhatNeedsIt(t *testing.T) {
 				event := update["event"].(map[string]any)
 				if kind, isItem := strings.CutPrefix(record, "item/"); isItem && kind != "" { // four of them were never recorded
 					event["payload"].(map[string]any)["type"] = kind
+					event["payload"].(map[string]any)["childThreadId"] = "thread:child"
 				}
 				if !remove(event["payload"], strings.Split(path, ".")) {
 					t.Fatalf("the recorded event has no %s", path)

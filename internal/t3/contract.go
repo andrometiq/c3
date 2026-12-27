@@ -70,7 +70,7 @@ var records = map[string]struct {
 	"run":             {Delivery, as[Run], "id ordinal status userMessageId"},
 	"message":         {Forwarding, as[Message], "id runId? role createdBy text delegatedCompletion~.parentRunId notification~.source.kind"},
 	"request":         {Approvals, as[Request], "id kind status responseCapability.type nativeRequestRef?"},
-	"provider thread": {Forwarding, as[ProviderThread], "id pendingBackgroundTasks~.taskId"},
+	"provider thread": {Forwarding, as[ProviderThread], "id pendingBackgroundTasks~.taskId pendingBackgroundTasks~.kind"},
 
 	"item/":                   {Forwarding, as[TurnItem], "type"},
 	"item/user_message":       {Forwarding, as[TurnItem], "id runId? messageId"},
@@ -81,6 +81,7 @@ var records = map[string]struct {
 	"item/approval_request":   {Approvals, as[TurnItem], "id runId? status requestId requestKind nativeItemRef?"},
 	"item/user_input_request": {Questions, as[TurnItem], "id runId? status requestId questions.id questions.question questions.options.label"},
 	"item/secret_request":     {Questions, as[TurnItem], "id"},
+	"item/subagent":           {Forwarding, as[TurnItem], "id runId? status startedAt? completedAt? childThreadId?"},
 	"item/file_change":        {Blocked, as[TurnItem], "id"},
 	"item/web_search":         {Blocked, as[TurnItem], "id"},
 	"item/compaction":         {Notices, as[TurnItem], "id status"},

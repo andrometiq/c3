@@ -27,7 +27,8 @@ type threadState struct {
 	Sequence int64  // of the last event that changed something here
 
 	LastRun int64               // the highest ordinal of a run seen
-	Open    map[string][]string // the runs not finished yet, each with the runs whose background tasks were pending as it began
+	Open    map[string][]string // the runs not finished yet, each with the runs whose background work began it; null until T3 shows the message
+	Ended   [][]string          `json:",omitempty"` // the last 100 that T3 began and that ended, each followed by those same runs
 
 	Conversations map[string]string `json:",omitempty"` // the agent's own id for each, by T3's id for it
 

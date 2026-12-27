@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -175,17 +177,19 @@ func TestAnswerOfAChatTurnGoesToTheChat(t *testing.T) {
 		"compacted in T3":                   {events: typed(recorded(t, "compacted"))[5:]},
 		"failed": {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"error","runId":"run:1","status":"failed","ordinal":2,"failure":{"class":"x","message":"Usage limit reached"}}`, runIs("run:1", 1, "failed", "c3:msg:1")),
 			want: []string{"The turn failed: Usage limit reached"}},
-		"failed in T3":              {events: made(runIs("run:1", 1, "running", "typed:1"), runIs("run:1", 1, "failed", "typed:1"))},
-		"interrupted":               {events: made(runIs("run:1", 1, "running", "c3:msg:1"), says("run:1", "half"), runIs("run:1", 1, "interrupted", "c3:msg:1")), want: []string{"The turn was stopped."}},
-		"compacted with a capital":  {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user","text":"/Compact"}`, `turn-item.updated {"id":"item:1","type":"compaction","runId":"run:1","status":"completed","ordinal":5}`, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"Compacted."}},
-		"done without a word":       {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"Done, without an answer."}},
-		"done with a plan":          {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, plan, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{planText}},
-		"a plan and an answer":      {events: made(runIs("run:1", 1, "running", "c3:msg:1"), plan, says("run:1", "I wait for your word."), runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"I wait for your word.", planText}},
-		"a plan of a turn in T3":    {events: made(runIs("run:1", 1, "running", "typed:1"), plan, runIs("run:1", 1, "completed", "typed:1"))},
-		"stopped after a plan":      {events: made(runIs("run:1", 1, "running", "c3:msg:1"), plan, runIs("run:1", 1, "interrupted", "c3:msg:1")), want: []string{"The turn was stopped."}},
-		"done in T3 without a word": {events: made(runIs("run:1", 1, "running", "typed:1"), runIs("run:1", 1, "completed", "typed:1"))},
-		"without a word yet":        {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, `provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[{"taskId":"task:1","runId":"run:1"}]}`, runIs("run:1", 1, "completed", "c3:msg:1"))},
-		"sent mid-turn":             {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`, `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`), want: []string{"a draft"}},
+		"failed in T3":               {events: made(runIs("run:1", 1, "running", "typed:1"), runIs("run:1", 1, "failed", "typed:1"))},
+		"interrupted":                {events: made(runIs("run:1", 1, "running", "c3:msg:1"), says("run:1", "half"), runIs("run:1", 1, "interrupted", "c3:msg:1")), want: []string{"The turn was stopped."}},
+		"compacted with a capital":   {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user","text":"/Compact"}`, `turn-item.updated {"id":"item:1","type":"compaction","runId":"run:1","status":"completed","ordinal":5}`, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"Compacted."}},
+		"done without a word":        {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"Done, without an answer."}},
+		"done, and its subagent too": {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, subagent("a", "run:1", "completed"), runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"Done, without an answer."}},
+		"done, but for its subagent": {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, subagent("a", "run:1", "running"), runIs("run:1", 1, "completed", "c3:msg:1"))},
+		"done with a plan":           {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, plan, runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{planText}},
+		"a plan and an answer":       {events: made(runIs("run:1", 1, "running", "c3:msg:1"), plan, says("run:1", "I wait for your word."), runIs("run:1", 1, "completed", "c3:msg:1")), want: []string{"I wait for your word.", planText}},
+		"a plan of a turn in T3":     {events: made(runIs("run:1", 1, "running", "typed:1"), plan, runIs("run:1", 1, "completed", "typed:1"))},
+		"stopped after a plan":       {events: made(runIs("run:1", 1, "running", "c3:msg:1"), plan, runIs("run:1", 1, "interrupted", "c3:msg:1")), want: []string{"The turn was stopped."}},
+		"done in T3 without a word":  {events: made(runIs("run:1", 1, "running", "typed:1"), runIs("run:1", 1, "completed", "typed:1"))},
+		"without a word yet":         {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`, `provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[{"taskId":"task:1","kind":"command","runId":"run:1"}]}`, runIs("run:1", 1, "completed", "c3:msg:1"))},
+		"sent mid-turn":              {events: made(runIs("run:1", 1, "running", "c3:msg:1"), `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`, `turn-item.updated {"id":"item:1","type":"dynamic_tool","runId":"run:1","status":"completed","toolName":"mcp__t3-code__send_to_user","input":{"message":"a draft"}}`), want: []string{"a draft"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := connected()
@@ -238,11 +242,11 @@ func TestAUsageLimitIsNamedAsFarAsT3Knows(t *testing.T) {
 func background(pending ...string) []string {
 	tasks := []string{}
 	for _, run := range pending {
-		tasks = append(tasks, fmt.Sprintf(`{"taskId":"task:%[1]s","runId":%[1]q}`, run))
+		tasks = append(tasks, fmt.Sprintf(`{"taskId":"task:%[1]s","kind":"command","runId":%[1]q}`, run))
 	}
 	return []string{runIs("run:chat", 1, "completed", "c3:msg:1"), runIs("run:desk", 2, "completed", "typed:1"), runIs("run:chat 2", 3, "completed", "c3:msg:2"),
 		`provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[` + strings.Join(tasks, ",") + `]}`,
-		runIs("run:late", 4, "running", "message:thread:1"), `message.updated {"id":"message:thread:1","runId":"run:late","createdBy":"agent"}`,
+		runIs("run:late", 4, "running", "message:thread:1"), `message.updated {"id":"message:thread:1","runId":"run:late","createdBy":"agent","notification":{"source":{"kind":"background_command"}}}`,
 		`provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[]}`,
 		says("run:late", "it finished"), runIs("run:late", 4, "completed", "message:thread:1")}
 }
@@ -261,6 +265,449 @@ func TestBackgroundWorkGoesWhereItsTurnCameFrom(t *testing.T) {
 				t.Errorf("sent %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+// subagent is the one item that T3 keeps for a subagent, at the run that had it work last.
+func subagent(name, run, status string) string {
+	return fmt.Sprintf(`turn-item.updated {"id":"item:%[1]s","type":"subagent","childThreadId":%[1]q,"runId":%[2]q,"status":%[3]q}`, name, run, status)
+}
+
+func pendingOf(runs ...string) string {
+	tasks := []string{}
+	for _, run := range runs {
+		tasks = append(tasks, fmt.Sprintf(`{"taskId":"task:%[1]s","kind":"command","runId":%[1]q}`, run))
+	}
+	return `provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[` + strings.Join(tasks, ",") + `]}`
+}
+
+const mixed = "Something in the background finished; see T3."
+
+// What T3 says a run is about that it begins by itself.
+const (
+	aCommandEnded  = `{"kind":"background_command"}`
+	aSubagentEnded = `{"kind":"background_task","work":"subagent"}`
+	aEnded         = `{"kind":"background_task","work":"subagent","childThreadId":"a"}`
+	bEnded         = `{"kind":"background_task","work":"subagent","childThreadId":"b"}`
+	workEnded      = `{"kind":"background_task"}`
+	aMonitorSpoke  = `{"kind":"monitor"}`
+	aWatchSpoke    = `{"kind":"monitor","pullRequest":{"number":1}}`
+	anAgentWrote   = ""
+)
+
+// wakes are the two events with which T3 begins a run by itself.
+func wakes(run string, ordinal int, status, about string) []string {
+	if about != "" {
+		about = `,"notification":{"source":` + about + `}`
+	}
+	return []string{runIs(run, ordinal, status, "notice:"+run), fmt.Sprintf(`message.updated {"id":"notice:%[1]s","runId":%[1]q,"createdBy":"agent"%s}`, run, about)}
+}
+
+func writes(run string, ordinal int, message string) []string {
+	return []string{runIs(run, ordinal, "running", message), fmt.Sprintf(`message.updated {"id":%q,"runId":%q,"createdBy":"user"}`, message, run)}
+}
+
+func answers(run string, ordinal int, message string) []string {
+	return []string{says(run, "from "+run), runIs(run, ordinal, "completed", message)}
+}
+
+// stamped gives runs and subagents the times that T3 does: a second for each event.
+func stamped(events ...string) []change {
+	changes, first := made(events...), map[string]time.Time{}
+	for i := range changes {
+		fields := map[string]any{}
+		_ = json.Unmarshal(changes[i].Payload, &fields)
+		note := func(name string, isSo bool) {
+			key := fmt.Sprint(name, fields["id"], fields["runId"])
+			if first[key].IsZero() && isSo {
+				first[key] = start.Add(time.Duration(i) * time.Second)
+			}
+			if isSo {
+				fields[name] = first[key]
+			}
+		}
+		if isRun := changes[i].Type == "run.updated"; isRun || fields["type"] == "subagent" {
+			note("requestedAt", isRun)
+			note("startedAt", fields["status"] != "queued")
+			note("completedAt", fields["status"] == "completed")
+			changes[i].Payload, _ = json.Marshal(fields)
+		}
+	}
+	return changes
+}
+
+// restarted is what a C3 knows that read the saved state, once it has looked at the thread as T3 has it by now, and heard
+// what came after that state.
+func restarted(t *testing.T, saved string, seen, events []change) *conversation {
+	t.Helper()
+	state := &threadState{}
+	if err := json.Unmarshal([]byte(saved), state); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range state.Chats {
+		chat.makeMaps()
+	}
+	after, c := state.Sequence, newConversation(state)
+	for _, change := range seen {
+		c.put(change.update(t).Events[0].Record)
+	}
+	for _, change := range events {
+		if change.Sequence > after {
+			c.apply(change.update(t), start)
+		}
+	}
+	return c
+}
+
+// The answer to background work goes to the chat whose turn started it and to no other, wherever C3 stops and starts again.
+func TestTheEndOfASubagentAnswersWhoStartedIt(t *testing.T) {
+	const board = "board/12"
+	page, ofBoard := messagePrefix+pageMark+"x"+chatMark(board), messagePrefix+"x"+chatMark(board)
+	guest := messagePrefix + guestMark + "x" + chatMark(routeID(alpha()))
+	turn := func(run string, ordinal int, message string, between ...string) []string {
+		return slices.Concat(writes(run, ordinal, message), between, answers(run, ordinal, message))
+	}
+	woken := func(run string, ordinal int, about string, between ...string) []string {
+		return slices.Concat(wakes(run, ordinal, "running", about), between, answers(run, ordinal, "notice:"+run))
+	}
+	works, ended := func(run string) string { return subagent("a", run, "running") }, func(run string) string { return subagent("a", run, "completed") }
+	chain := func(message string) []string {
+		return slices.Concat(turn("run:1", 1, message, works("run:1")), []string{ended("run:1")}, woken("run:2", 2, aEnded, works("run:2")),
+			woken("run:3", 3, aEnded, ended("run:2"), works("run:3")), woken("run:4", 4, aEnded, subagent("b", "run:4", "running")), []string{ended("run:3")}, woken("run:5", 5, bEnded))
+	}
+	all := func(chat string) []string {
+		return []string{chat + "from run:1", chat + "from run:2", chat + "from run:3", chat + "from run:4", chat + "from run:5"}
+	}
+	command, desk := turn("run:1", 1, "c3:msg:1", pendingOf("run:1")), func(between ...string) []string { return turn("run:2", 2, "typed:2", between...) }
+	monitor := func(run string) string { return strings.ReplaceAll(pendingOf(run), `"command"`, `"monitor"`) }
+	goesOn := func(why string) []string {
+		return []string{`run.updated {"id":"run:4","ordinal":4,"status":"running","userMessageId":"message:on","` + why + `":"run:2"}`, `message.updated {"id":"message:on","runId":"run:4","createdBy":"agent"}`,
+			says("run:4", "from run:4"), `run.updated {"id":"run:4","ordinal":4,"status":"completed","userMessageId":"message:on","` + why + `":"run:2"}`}
+	}
+	for name, test := range map[string]struct {
+		events []string
+		want   []string
+	}{
+		"a subagent alone":        {slices.Concat(turn("run:1", 1, "c3:msg:1", works("run:1")), woken("run:2", 2, aEnded, ended("run:1"))), []string{"from run:1", "from run:2"}},
+		"one of a turn in T3":     {slices.Concat(turn("run:1", 1, "typed:1", works("run:1")), woken("run:2", 2, aEnded)), nil},
+		"it goes on again":        {chain("c3:msg:1"), all("")},
+		"the same, begun in T3":   {chain("typed:1"), nil},
+		"the same, by a guest":    {chain(guest), all("")},
+		"the same, on a board":    {chain(ofBoard), all(board + ": ")},
+		"the same, by its script": {chain(page), all(board + ": ")},
+		"another turn in between": {slices.Concat(turn("run:1", 1, "typed:1", works("run:1")), turn("run:2", 2, "c3:msg:2"), woken("run:3", 3, aEnded)), []string{"from run:2"}},
+		"T3 begins another run first, and then the one for its end": {slices.Concat(turn("run:1", 1, "c3:msg:1", works("run:1")), []string{ended("run:1")}, desk(), woken("run:3", 3, aSubagentEnded)),
+			[]string{"from run:1", "from run:3"}},
+		"a T3 turn has the chat's go on":                   {slices.Concat(turn("run:1", 1, "c3:msg:1", works("run:1"), ended("run:1")), desk(works("run:2")), woken("run:3", 3, aEnded)), []string{"from run:1"}},
+		"of a T3 turn, while a command of the chat's runs": {slices.Concat(command, desk(works("run:2")), woken("run:3", 3, aEnded)), []string{"from run:1"}},
+		"of the chat's, while a monitor of a T3 turn runs": {slices.Concat(turn("run:1", 1, "c3:msg:1", works("run:1")), desk(monitor("run:2")), woken("run:3", 3, aEnded)), []string{"from run:1", mixed}},
+		"it began in the turn that T3 names it for":        {slices.Concat(desk(), wakes("run:3", 3, "running", aEnded), []string{works("run:3")}, answers("run:3", 3, "notice:run:3")), nil},
+		"two of a T3 turn end together, while that runs": {slices.Concat(command, desk(works("run:2"), subagent("b", "run:2", "running")), []string{ended("run:2"), subagent("b", "run:2", "completed")}, woken("run:3", 3, aSubagentEnded)),
+			[]string{"from run:1"}},
+		"a command of a T3 turn has news, after the chat's subagent ended": {slices.Concat(turn("run:1", 1, "c3:msg:1", works("run:1")), desk(pendingOf("run:2"), ended("run:1")), woken("run:3", 3, aCommandEnded), woken("run:4", 4, aCommandEnded)),
+			[]string{"from run:1"}},
+		"another agent writes while a command runs":                 {slices.Concat(command, woken("run:2", 2, anAgentWrote)), []string{"from run:1"}},
+		"a watched pull request has news while a monitor runs":      {slices.Concat(turn("run:1", 1, "c3:msg:1", monitor("run:1")), woken("run:2", 2, aWatchSpoke)), []string{"from run:1"}},
+		"work of the chat's ends, and a T3 turn waited for its own": {slices.Concat(command, desk(works("run:2"), ended("run:2")), woken("run:3", 3, workEnded)), []string{"from run:1", "from run:3"}},
+		"work of a T3 turn ends, and the chat's waited for its own": {slices.Concat(turn("run:1", 1, "c3:msg:1", works("run:1"), ended("run:1")), desk(pendingOf("run:2")), woken("run:3", 3, workEnded)), []string{"from run:1"}},
+		"it goes on in a T3 turn while the run waits": {slices.Concat(turn("run:1", 1, "c3:msg:1", works("run:1"), ended("run:1")), writes("run:2", 2, "typed:2"), wakes("run:3", 3, "queued", aEnded), []string{works("run:2")}, answers("run:2", 2, "typed:2"), woken("run:3", 3, aEnded)),
+			[]string{"from run:1", "from run:3"}},
+		"it goes on in a chat's turn while a T3 turn's run waits": {slices.Concat(turn("run:1", 1, "typed:1", works("run:1"), ended("run:1")), writes("run:2", 2, "c3:msg:2"), wakes("run:3", 3, "queued", aEnded), []string{works("run:2")}, answers("run:2", 2, "c3:msg:2"), woken("run:3", 3, aEnded)),
+			[]string{"from run:2"}},
+		"commands one after another": {slices.Concat(command, woken("run:2", 2, aCommandEnded, pendingOf("run:2")), woken("run:3", 3, aCommandEnded, pendingOf("run:3")), woken("run:4", 4, aCommandEnded, pendingOf())), all("")[:4]},
+		"a run goes on when a limit ends": {slices.Concat(command, wakes("run:2", 2, "running", aCommandEnded), []string{runIs("run:2", 2, "failed", "notice:run:2")}, turn("run:3", 3, "typed:3"), goesOn("usageLimitContinuationOfRunId")),
+			[]string{"from run:1", "The turn failed: T3 gives no reason.", "from run:4"}},
+		"a run goes on after T3 restarts": {slices.Concat(command, wakes("run:2", 2, "running", aCommandEnded), []string{runIs("run:2", 2, "cancelled", "notice:run:2")}, turn("run:3", 3, "typed:3"), goesOn("restartContinuationOfRunId")),
+			[]string{"from run:1", "from run:4"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sentBy := func(c *conversation) (texts []string) {
+				for _, chat := range c.Chats {
+					for _, line := range chat.Outbox {
+						texts = append(texts, strings.TrimPrefix(chat.Route+": "+line.Text, routeID(alpha())+": "))
+					}
+				}
+				return texts
+			}
+			events, first := stamped(test.events...), connected()
+			first.Chats = append(first.Chats, newChatState("web/1"), newChatState(board))
+			if strings.Contains(name, "a guest") || strings.Contains(name, "script") {
+				first.Output = "web/1" // which gets nothing that others than the owner are behind
+			}
+			for stop := range len(events) + 1 {
+				saved := asJSON(first.threadState)
+				if got := sentBy(restarted(t, saved, events[:stop], events)); !slices.Equal(got, test.want) {
+					t.Errorf("stopped before event %d: sent %q, want %q", stop, got, test.want)
+				}
+				// C3 was away until all was over, or T3 has only the whole left. That can lose an answer, but none goes astray.
+				late, gap := restarted(t, saved, events, events), restarted(t, saved, events, nil)
+				gap.apply(snapshotOf(t, events), start)
+				for _, text := range append(sentBy(late), sentBy(gap)...) {
+					if !slices.Contains(test.want, text) && (!strings.HasSuffix(text, mixed) || test.want == nil) {
+						t.Errorf("away from event %d on: sent %q, want of %q", stop, text, test.want)
+					}
+				}
+				if stop < len(events) {
+					first.apply(events[stop].update(t), start)
+				}
+			}
+			if got := sentBy(first); !slices.Equal(got, test.want) {
+				t.Errorf("sent %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// What T3 says a run is about decides which work pending can have begun it, and so which chat gets the answer.
+func TestWhatT3SaysARunIsAboutDecidesWhoseItIs(t *testing.T) {
+	const atWork, over, waitedFor = "at work", "over since", "its own turn waited for it"
+	kinds := []string{"command", "monitor", "background_task", atWork, over, waitedFor}
+	for about, counts := range map[string][]string{
+		aCommandEnded:              {"command", "monitor", "background_task"},
+		aSubagentEnded:             {"monitor", atWork, over},
+		aMonitorSpoke:              {"command", "monitor", "background_task"},
+		aWatchSpoke:                nil,
+		anAgentWrote:               nil,
+		workEnded:                  {"command", "monitor", "background_task", atWork, over},
+		`{"kind":"system"}`:        {"command", "monitor", "background_task", atWork, over},
+		`{"kind":"something new"}`: {"command", "monitor", "background_task", atWork, over},
+		`{"kind":"subagent"}`:      {"monitor", atWork, over}, // T3's newer names
+		`{"kind":"command"}`:       {"command", "monitor", "background_task"},
+		`{"kind":"subagent","childThreadId":"x"}`: {"monitor", "?"}, // one that C3 never saw
+	} {
+		for _, message := range []string{"c3:msg:1", messagePrefix + guestMark + "x" + chatMark(routeID(alpha()))} {
+			for _, ofChat := range kinds {
+				for _, ofDesk := range kinds {
+					tasks, after := []string{}, []string{}
+					during := func(run, kind string) (events []string) {
+						switch kind {
+						case atWork:
+							return []string{subagent(run, run, "running")}
+						case over:
+							after = append(after, subagent(run, run, "completed"))
+							return []string{subagent(run, run, "running")}
+						case waitedFor:
+							return []string{subagent(run, run, "running"), subagent(run, run, "completed")}
+						}
+						tasks = append(tasks, fmt.Sprintf(`{"taskId":%[1]q,"kind":%[2]q,"runId":%[1]q}`, run, kind))
+						return []string{`provider-thread.updated {"id":"provider-thread:1","pendingBackgroundTasks":[` + strings.Join(tasks, ",") + `]}`}
+					}
+					c := connected()
+					play(t, c, stamped(slices.Concat(writes("run:1", 1, message), during("run:1", ofChat), answers("run:1", 1, message), writes("run:2", 2, "typed:2"), during("run:2", ofDesk), answers("run:2", 2, "typed:2"),
+						after, wakes("run:3", 3, "running", about), answers("run:3", 3, "notice:run:3"))...))
+					isChats, isDesks := slices.Contains(counts, ofChat), slices.Contains(counts, ofDesk) || slices.Contains(counts, "?")
+					want := []string{"from run:1"}
+					if isChats && isDesks {
+						want = append(want, mixed)
+					} else if isChats {
+						want = append(want, "from run:3")
+					}
+					if got := sent(c); !slices.Equal(got, want) {
+						t.Errorf("%q, with %s of the chat's and %s of T3's: sent %q, want %q", about, ofChat, ofDesk, got, want)
+					}
+					isGuests := c.holds("run:3", func(message t3.Message) bool { return strings.Contains(message.ID, guestMark) }, map[string]bool{})
+					if want := isChats && strings.Contains(message, guestMark) || slices.Contains(counts, "?"); isGuests != want {
+						t.Errorf("%q, with %s of %s: a guest is behind it: %v", about, ofChat, message, isGuests)
+					}
+				}
+			}
+		}
+	}
+}
+
+// A run that is cut off and the one that goes on with it can come in one update.
+func TestARunThatGoesOnInTheSameUpdateKeepsItsChat(t *testing.T) {
+	c := connected()
+	play(t, c, made(slices.Concat(writes("run:1", 1, "c3:msg:1"), []string{pendingOf("run:1")}, answers("run:1", 1, "c3:msg:1"))...))
+	update := t3.Update{Sequence: c.Sequence + 1}
+	for _, change := range made(append(wakes("run:2", 2, "cancelled", aCommandEnded), `run.updated {"id":"run:3","ordinal":3,"status":"running","userMessageId":"message:on","restartContinuationOfRunId":"run:2"}`)...) {
+		update.Events = append(update.Events, change.update(t).Events...)
+	}
+	c.apply(update, start)
+	if c.turnOf(c.chat(), "run:3") != chatTurn {
+		t.Errorf("run:2 began by %q", c.startedBy["run:2"])
+	}
+}
+
+func TestWhichSubagentsCanWakeTheirThread(t *testing.T) {
+	runs := stamped(slices.Concat(writes("run:1", 1, "typed:1"), answers("run:1", 1, "typed:1"), writes("run:2", 2, "typed:2"), answers("run:2", 2, "typed:2"), writes("run:3", 3, "typed:3"))...)
+	since := start.Add(4 * time.Second) // the last run but one began
+	item := func(status string, ended string) string {
+		return fmt.Sprintf(`turn-item.updated {"id":"a","type":"subagent","runId":"run:1","status":%q,"completedAt":%q}`, status, ended)
+	}
+	for name, test := range map[string]struct {
+		item             string
+		isAtWork, canYet bool
+	}{
+		"at work":             {item("running", ""), true, true},
+		"over since then":     {item("completed", since.Format(time.RFC3339)), false, true},
+		"over before":         {item("completed", since.Add(-time.Second).Format(time.RFC3339)), false, false},
+		"T3 doesn't say when": {item("idle", ""), false, true},
+		"T3 names no run":     {strings.Replace(item("running", ""), `"run:1"`, "null", 1), false, false},
+		"for a run to come":   {strings.Replace(item("running", ""), "run:1", "run:5", 1), true, false}, // the view is ahead
+	} {
+		c := connected()
+		play(t, c, runs)
+		c.put(&t3.Run{ID: "run:4", Ordinal: 4}) // never started, so it doesn't count
+		c.put(&t3.Run{ID: "run:5", Ordinal: 5})
+		play(t, c, made(test.item))
+		if isAtWork, canYet := len(c.taskRuns(0)) > 0, len(c.taskRuns(5)) > 0; isAtWork != test.isAtWork || canYet != test.canYet {
+			t.Errorf("%s: at work %v, can wake %v", name, isAtWork, canYet)
+		}
+	}
+}
+
+// T3 shows the message of a run a few events after the run, and what began it can be over by then.
+func TestTheMarksOfOthersHoldUntilT3ShowsTheMessage(t *testing.T) {
+	message := messagePrefix + guestMark + "x" + chatMark(routeID(alpha()))
+	for about, isGuests := range map[string]bool{aEnded: true, aCommandEnded: false} {
+		c := connected()
+		wake := wakes("run:4", 4, "running", about)
+		events := stamped(slices.Concat(writes("run:1", 1, message), []string{subagent("a", "run:1", "running")}, answers("run:1", 1, message), writes("run:2", 2, "typed:2"), []string{subagent("a", "run:1", "completed")},
+			answers("run:2", 2, "typed:2"), writes("run:3", 3, "typed:3"), answers("run:3", 3, "typed:3"), wake)...)
+		play(t, c, events[:len(events)-1])
+		if !c.isOtherWaiting() {
+			t.Error("nobody waits before the message")
+		}
+		c.isChanged = false
+		if play(t, c, events[len(events)-1:]); c.isOtherWaiting() != isGuests || !c.isChanged {
+			t.Errorf("%s: a guest waits: %v; to be saved: %v", about, !isGuests, c.isChanged)
+		}
+	}
+}
+
+// While C3 was away, another run had the subagent of a guest's or a page's turn go on. C3 can't tell then who began the
+// run at its end, so nobody gets the answer, and nobody takes the run for the owner's.
+func TestTheMarksOfOthersHoldWhenC3CantTell(t *testing.T) {
+	for _, mark := range []string{guestMark, pageMark} {
+		message := messagePrefix + mark + "x" + chatMark(routeID(alpha()))
+		before := slices.Concat(writes("run:1", 1, message), []string{subagent("a", "run:1", "running")}, answers("run:1", 1, message))
+		events := stamped(slices.Concat(before, wakes("run:2", 2, "running", aEnded), []string{subagent("a", "run:2", "running")}, answers("run:2", 2, "notice:run:2"))...)
+		first := connected()
+		play(t, first, events[:len(before)])
+		saved := asJSON(first.threadState)
+		for _, status := range []string{"running", "completed"} { // T3 may not have begun the run for its end yet
+			if play(t, first, made(subagent("a", "run:1", status))); !first.isOtherWaiting() {
+				t.Errorf("%s nobody waits, and the subagent is %s", mark, status)
+			}
+		}
+		second := restarted(t, saved, events, events)
+		if chat, isBound := second.boundTo("run:2"); chat != nil || !isBound || second.turnOf(second.chat(), "run:2") == chatTurn || !second.isOtherWaiting() || slices.Contains(sent(second), "from run:2") {
+			t.Errorf("%s bound %v, to %v; sent %q", mark, isBound, chat, sent(second))
+		}
+	}
+}
+
+// So it is for the agent's tools, even if it says that the user asked, and for the owner who is asked for a yes.
+func TestNobodyTakesARunOfUnknownOriginForTheOwners(t *testing.T) {
+	m := aMember(t)
+	m.Chats = []*chatState{newChatState(routeID(alpha()))}
+	play(t, m.conversation, stamped(append(writes("run:1", 1, "c3:msg:1"), subagent("a", "run:3", "running"))...))
+	play(t, m.conversation, made(append(wakes("run:2", 2, "running", aEnded), with(asksAbout("command", "ls", aCommand), "run:1", "run:2")...)...))
+	if now := (served{m}).Talk(); !now.IsBound || now.Only != "" || now.IsByOperator {
+		t.Errorf("the agent's tools have %+v", now)
+	} else if _, refusal := now.place("reply", "", true); refusal != boundText {
+		t.Errorf("a reply goes out: %q", refusal)
+	}
+	if c := m.approval(m.chat(), m.items["asks:a"], start); !strings.HasSuffix(c.note, guestText+"\n"+pageText) {
+		t.Errorf("the owner reads %q", c.note)
+	}
+}
+
+// A file from before C3 kept who started what an ended run did loads, and one with an empty entry.
+func TestAThreadFromBeforeEndedRunsWereKept(t *testing.T) {
+	folder := t.TempDir()
+	old := `{"Version":3,"Threads":{"thread:1":{"Folder":"/work","Sequence":100003,"LastRun":2,"Open":{"run:2":["run:1"]},"TasksOf":{},"Chats":[{"Route":"` + routeID(alpha()) + `"}]}}}`
+	if err := os.WriteFile(filepath.Join(folder, "threads.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openStore(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := stamped(slices.Concat(writes("run:1", 1, "c3:msg:1"), wakes("run:2", 2, "running", aCommandEnded), answers("run:2", 2, "notice:run:2"),
+		[]string{subagent("a", "run:2", "completed")}, wakes("run:3", 3, "running", aSubagentEnded), answers("run:3", 3, "notice:run:3"))...)
+	saved := asJSON(store.thread("thread:1"))
+	for _, saved := range []string{saved, strings.Replace(saved, `"Open"`, `"Ended":[[],null],"Open"`, 1)} {
+		if got := sent(restarted(t, saved, events[:4], events)); !slices.Equal(got, []string{"from run:2", "from run:3"}) {
+			t.Errorf("sent %q from %s", got, saved)
+		}
+	}
+}
+
+func TestOnlyTheLastRunsThatT3BeganAreKept(t *testing.T) {
+	c := connected()
+	play(t, c, made(slices.Concat(writes("run:1", 1, "c3:msg:1"), []string{pendingOf("run:1")}, answers("run:1", 1, "c3:msg:1"))...))
+	for i := 2; i <= 400; i += 2 {
+		one, two := fmt.Sprint("run:", i), fmt.Sprint("run:", i+1)
+		play(t, c, made(slices.Concat(wakes(one, i, "running", aCommandEnded), []string{pendingOf(one)}, answers(one, i, "notice:"+one), writes(two, i+1, "typed:"+two), answers(two, i+1, "typed:"+two))...))
+	}
+	if len(sent(c)) != 201 || len(c.Ended) != 100 || c.Ended[0][0] != "run:202" || c.Ended[99][0] != "run:400" {
+		t.Errorf("%d answers; kept %q", len(sent(c)), c.Ended)
+	}
+}
+
+// Two lanes of commands overlap all the time, so each run can have been begun by any of the two before it.
+func TestALongRowOfRunsIsTracedFast(t *testing.T) {
+	c := connected()
+	events := slices.Concat(writes("run:1", 1, "c3:msg:1"), answers("run:1", 1, "c3:msg:1"), writes("run:2", 2, "c3:msg:2"), answers("run:2", 2, "c3:msg:2"))
+	for i := 3; i <= 60; i++ {
+		run := fmt.Sprint("run:", i)
+		events = slices.Concat(events, []string{pendingOf(fmt.Sprint("run:", i-2), fmt.Sprint("run:", i-1))}, wakes(run, i, "running", aCommandEnded), answers(run, i, "notice:"+run))
+	}
+	play(t, c, made(events...))
+	for _, c := range []*conversation{c, restarted(t, asJSON(c.threadState), made(events...), nil)} {
+		best := time.Hour // other tests keep the machine busy
+		for range 20 {
+			began := time.Now()
+			if _, isBound := c.boundTo("run:60"); isBound || c.turnOf(c.chat(), "run:60") != chatTurn {
+				t.Fatal("it isn't the chat's")
+			}
+			best = min(best, time.Since(began))
+		}
+		if best > 5*time.Millisecond {
+			t.Errorf("it took %v", best)
+		}
+	}
+}
+
+// Whose a run is depends on the turns of persons that it leads back to, whichever ways lead there.
+func TestTracingFindsEveryTurnBehindARun(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	for range 300 {
+		c, behind := connected(), map[string]map[turn]bool{}
+		for i := range 9 {
+			run := fmt.Sprint("run:", i)
+			behind[run] = map[turn]bool{}
+			if kind := random.IntN(5); i < 2 || kind < 2 {
+				c.runs[run] = t3.Run{ID: run, UserMessageID: []string{"typed:", "c3:msg:"}[kind%2] + run}
+				behind[run][turn(kind%2)] = true
+				continue
+			}
+			c.runs[run] = t3.Run{ID: run, UserMessageID: "notice:" + run}
+			c.messages["notice:"+run] = t3.Message{ID: "notice:" + run, CreatedBy: "agent"}
+			for range 1 + random.IntN(3) {
+				parent := fmt.Sprint("run:", random.IntN(i))
+				c.startedBy[run] = append(c.startedBy[run], parent)
+				maps.Copy(behind[run], behind[parent])
+			}
+		}
+		for run, turns := range behind {
+			want := deskTurn
+			if turns[chatTurn] {
+				want = map[bool]turn{true: mixedTurn, false: chatTurn}[turns[deskTurn]]
+			}
+			if got := c.turnOf(c.chat(), run); got != want {
+				t.Fatalf("%s is %v, not %v, in %v", run, got, want, c.startedBy)
+			}
+		}
+	}
+	c := connected()
+	for run, parent := range map[string]string{"run:1": "run:2", "run:2": "run:1"} { // T3 never sends this
+		c.runs[run] = t3.Run{ID: run, RestartContinuationOfRunID: parent}
+	}
+	if got := c.turnOf(c.chat(), "run:1"); got != deskTurn {
+		t.Errorf("two runs that go on with each other are %v", got)
 	}
 }
 
@@ -335,7 +782,7 @@ func TestARestartOfC3LosesAndRepeatsNoAnswer(t *testing.T) {
 // C3 was away as both ended. T3 tells of the second agent first, and of the first one's turn before its task.
 func TestTheTasksOfTwoAgentsAfterARestart(t *testing.T) {
 	const has = `provider-thread.updated {"id":%q,"pendingBackgroundTasks":[%s]}`
-	task := func(id, run string) string { return fmt.Sprintf(`{"taskId":%q,"runId":%q}`, id, run) }
+	task := func(id, run string) string { return fmt.Sprintf(`{"taskId":%q,"kind":"command","runId":%q}`, id, run) }
 	first := connected()
 	play(t, first, made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`,
 		fmt.Sprintf(has, "p1", task("t1", "run:1")), fmt.Sprintf(has, "p2", task("t2", "run:0"))))
@@ -345,7 +792,8 @@ func TestTheTasksOfTwoAgentsAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := newConversation(state)
-	later := made(fmt.Sprintf(has, "p2", ""), runIs("run:1", 1, "completed", "c3:msg:1"), runIs("run:2", 2, "running", "notice:1"), fmt.Sprintf(has, "p1", ""))
+	later := made(fmt.Sprintf(has, "p2", ""), runIs("run:1", 1, "completed", "c3:msg:1"), runIs("run:2", 2, "running", "notice:1"),
+		`message.updated {"id":"notice:1","runId":"run:2","createdBy":"agent","notification":{"source":{"kind":"background_command"}}}`, fmt.Sprintf(has, "p1", ""))
 	for _, change := range append(made(runIs("run:1", 1, "running", "c3:msg:1"), `message.updated {"id":"c3:msg:1","runId":"run:1","createdBy":"user"}`), later...) {
 		second.put(change.update(t).Events[0].Record)
 	}
