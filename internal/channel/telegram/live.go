@@ -32,22 +32,17 @@ const (
 	plainSign  = "⏳"
 )
 
-// workText is the whole look of a list, in Telegram's rich HTML. In a private chat the newest line shimmers, which a group can't
-// show: there each line that runs begins with the sign, and the others are grey. At the end all fold under the title.
-func workText(lines []channel.WorkLine, end string, isPrivate bool, sign string) string {
+// workText is the whole look of a list, in Telegram's rich HTML. Each line that runs begins with the sign, and the others are
+// grey. At the end all fold under the title.
+func workText(lines []channel.WorkLine, end, sign string) string {
 	text := ""
-	for i, line := range lines {
+	for _, line := range lines {
 		tag, words := "footer", workSigns[line.Kind]+html.EscapeString(line.Text)
 		if line.Status == c3types.StepFailed {
 			words = "❌ " + words
 		}
-		switch {
-		case isPrivate && end == "" && i == len(lines)-1:
-			tag = "tg-thinking"
-		case line.Status == c3types.StepRunning && end == "":
+		if line.Status == c3types.StepRunning && end == "" {
 			tag, words = "p", sign+" <i>"+html.EscapeString(strings.TrimSuffix(line.Text, "…"))+"…</i>"
-		case isPrivate:
-			tag = "p"
 		}
 		if line.Minutes > 0 && end == "" {
 			words += fmt.Sprintf(" %d min", line.Minutes)
@@ -60,35 +55,25 @@ func workText(lines []channel.WorkLine, end string, isPrivate bool, sign string)
 	return text
 }
 
-// ShowWork shows a list as one silent message that changes. In a private chat it is a draft, which Telegram takes away after 30
-// seconds or as the bot writes; only the folded list at the end is a message there.
+// ShowWork shows a list as one silent message that changes. A draft (sendRichMessageDraft) won't do: while one is open, Telegram's
+// app has no Send button in the whole private chat, whatever the topic.
 func (c *Channel) ShowWork(chatID int64, topicID *int64, message int64, lines []channel.WorkLine, end string) (int64, error) {
 	if c.bot == nil {
 		return 0, errors.New("telegram: channel not started")
 	}
-	isPrivate := chatID > 0
 	done := c.rate.takeList(chatID, end != "")
 	if done == nil {
-		if isPrivate && end != "" {
-			return 0, nil // the draft goes by itself
-		}
 		return 0, channel.ErrNotNow
 	}
 	defer done()
-	wait := 10 * time.Second
-	if isPrivate && end != "" {
-		wait = 3 * time.Second // then the answer comes, and this would stand below it
-	}
-	ctx, cancel := context.WithTimeout(c.ctx, wait)
+	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
 	defer cancel()
 	show := func(sign string) (int64, error) {
-		params := buildRichHTMLParams(chatID, workText(lines, end, isPrivate, sign), topicID, nil)
+		params := buildRichHTMLParams(chatID, workText(lines, end, sign), topicID, nil)
 		params["disable_notification"] = true
 		method := "sendRichMessage"
 		if message != 0 {
 			method, params["message_id"] = "editMessageText", message
-		} else if isPrivate && end == "" {
-			method, params["draft_id"] = "sendRichMessageDraft", threadID(topicID)+1
 		}
 		id, err := c.requestRichWithContext(ctx, method, chatID, params)
 		if isMessageNotModified(err) {
@@ -96,7 +81,7 @@ func (c *Channel) ShowWork(chatID int64, topicID *int64, message int64, lines []
 		}
 		return id, markRefused(c.scrubToken(err))
 	}
-	isMoving := !isPrivate && end == "" && !c.hasNoMoving.Load() &&
+	isMoving := end == "" && !c.hasNoMoving.Load() &&
 		slices.ContainsFunc(lines, func(line channel.WorkLine) bool { return line.Status == c3types.StepRunning })
 	id, err := show(map[bool]string{true: movingSign, false: plainSign}[isMoving])
 	if isMoving && errors.Is(err, channel.ErrRefused) { // it may be the sign

@@ -26,9 +26,6 @@ func (c *workClient) RequestWithContext(ctx context.Context, token, method strin
 	if c.refuse != nil {
 		err = c.refuse(c.html())
 	}
-	if method == "sendRichMessageDraft" {
-		raw = json.RawMessage("true")
-	}
 	return raw, err
 }
 
@@ -57,8 +54,8 @@ func TestHowAListLooks(t *testing.T) {
 		"group": {-100, "", "<footer>a &lt; b</footer><footer>❌ 📖 Read a.go</footer><p>" + movingSign + " <i>Subagent: look…</i> 2 min</p><p>" + movingSign + " <i>Run the tests…</i></p>", "editMessageText"},
 		"group, over": {-100, "Worked for 2 minutes", "<details><summary>Worked for 2 minutes</summary><footer>" + strings.ReplaceAll(folded, "|", "</footer><footer>") + "</footer></details>",
 			"editMessageText"},
-		"private": {42, "", "<p>a &lt; b</p><p>❌ 📖 Read a.go</p><p>⏳ <i>Subagent: look…</i> 2 min</p><tg-thinking>🖥 Run the tests</tg-thinking>", "sendRichMessageDraft"},
-		"private, over": {42, "Worked for 2 minutes", "<details><summary>Worked for 2 minutes</summary><p>" + strings.ReplaceAll(folded, "|", "</p><p>") + "</p></details>",
+		"private": {42, "", "<footer>a &lt; b</footer><footer>❌ 📖 Read a.go</footer><p>" + movingSign + " <i>Subagent: look…</i> 2 min</p><p>" + movingSign + " <i>Run the tests…</i></p>", "sendRichMessage"},
+		"private, over": {42, "Worked for 2 minutes", "<details><summary>Worked for 2 minutes</summary><footer>" + strings.ReplaceAll(folded, "|", "</footer><footer>") + "</footer></details>",
 			"sendRichMessage"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -66,14 +63,14 @@ func TestHowAListLooks(t *testing.T) {
 			topic, message, want := int64(5), int64(0), int64(0)
 			if test.chat < 0 {
 				message, want = 7, 7
-			} else if test.end != "" {
+			} else {
 				want = 123
 			}
 			id, err := c.ShowWork(test.chat, &topic, message, workLines, test.end)
 			if err != nil || id != want || client.method != test.method || client.html() != test.want {
 				t.Errorf("%s: %d, %v\n%s\nwant\n%s", client.method, id, err, client.html(), test.want)
 			}
-			if client.params["message_thread_id"] != topic || client.params["disable_notification"] != true || (client.params["draft_id"] != nil) != (test.method == "sendRichMessageDraft") {
+			if client.params["message_thread_id"] != topic || client.params["disable_notification"] != true || client.params["draft_id"] != nil {
 				t.Errorf("%v", client.params)
 			}
 		})
@@ -125,14 +122,13 @@ func TestAfterTooManyMessagesNoListComesForAWhile(t *testing.T) {
 			t.Errorf("%d: it sent %q: %v", chat, client.method, err)
 		}
 	}
-	if id, err := c.ShowWork(42, nil, 0, workLines, "over"); id != 0 || err != nil || client.method != "" {
-		t.Errorf("a list that has no message sent %q: %d, %v", client.method, id, err)
-	}
 	if _, err := c.ShowWork(-200, nil, 7, workLines, "over"); !errors.Is(err, channel.ErrNotNow) || client.method != "" {
 		t.Errorf("Telegram asked this chat for a pause, and it sent %q: %v", client.method, err)
 	}
-	if _, err := c.ShowWork(-100, nil, 7, workLines, "over"); err != nil {
-		t.Errorf("a message in another chat goes on saying that something runs: %v", err)
+	for _, chat := range []int64{-100, 42} {
+		if _, err := c.ShowWork(chat, nil, 7, workLines, "over"); err != nil {
+			t.Errorf("a message in %d goes on saying that something runs: %v", chat, err)
+		}
 	}
 	if left := time.Until(c.rate.noListsTo); left < listPause-time.Minute || left > listPause {
 		t.Errorf("no lists for %v", left)
@@ -168,10 +164,10 @@ func TestFiveListsInOneChatSlowNoAnswer(t *testing.T) {
 	for _, end := range []string{"", "over"} {
 		shown := 0
 		for topic := range int64(5) {
-			id, err := c.ShowWork(42, &topic, 0, workLines, end)
-			if err != nil && !errors.Is(err, channel.ErrNotNow) || end != "" && err != nil {
-				t.Fatalf("topic %d, %q: %d, %v", topic, end, id, err)
-			} else if err == nil && (end == "" || id != 0) {
+			_, err := c.ShowWork(42, &topic, 7, workLines, end)
+			if err != nil && !errors.Is(err, channel.ErrNotNow) {
+				t.Fatalf("topic %d, %q: %v", topic, end, err)
+			} else if err == nil {
 				shown++
 			}
 		}
@@ -194,19 +190,17 @@ func TestFiveThreadsInOneChatKeepTheirLists(t *testing.T) {
 			time.Sleep(time.Second)
 			for topic := range int64(5) {
 				if at := second + 4*int(topic); at%20 == 0 {
-					id, err := c.ShowWork(42, &topic, 0, workLines, "over")
-					if err != nil {
+					if _, err := c.ShowWork(42, &topic, 7, workLines, "over"); err != nil {
 						t.Fatal(err)
-					} else if id != 0 {
-						kept++
 					}
+					kept++
 					begun := time.Now()
 					if _, err := c.SendReply(c3types.ReplyArgs{ChatID: 42, TopicID: &topic, Text: "the answer"}); err != nil {
 						t.Fatal(err)
 					}
 					slowest = max(slowest, time.Since(begun))
 				} else if at%3 == 0 {
-					_, _ = c.ShowWork(42, &topic, 0, workLines, "")
+					_, _ = c.ShowWork(42, &topic, 7, workLines, "")
 				}
 			}
 		}

@@ -99,8 +99,7 @@ func (l *rateLimiter) pauseLists() {
 
 // takeList lets a list of an agent's work make a call, which is over with done, or gives nil. Half of a chat's slots stay free
 // for messages. All lists of a group have at most 15 of its 20 calls in any minute. Only an end may use the last of those and
-// some of the free half, and in a group the time after a 429: there the message would go on saying that something runs, and in a
-// private chat the list would be lost.
+// some of the free half, and the time after a 429: the message would go on saying that something runs.
 func (l *rateLimiter) takeList(chatID int64, isEnd bool) (done func()) {
 	chat, now := l.perChatLimiter(chatID), time.Now()
 	l.mu.Lock()
@@ -109,7 +108,7 @@ func (l *rateLimiter) takeList(chatID int64, isEnd bool) (done func()) {
 	if isEnd {
 		keep, last = 1, 0
 	}
-	if l.paused[chatID].After(now) || l.noListsTo.After(now) && (!isEnd || chatID > 0) || chat.TokensAt(now)-float64(l.listing[chatID])-1 < keep {
+	if l.paused[chatID].After(now) || l.noListsTo.After(now) && !isEnd || chat.TokensAt(now)-float64(l.listing[chatID])-1 < keep {
 		return nil
 	}
 	if chatID < 0 {
