@@ -342,6 +342,7 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 			add("⌨️ Commands", t3ViewCommands)
 			if c.about == "" { // else guests may be in the chat
 				add("🔍 Look closer", t3ViewSteps)
+				add("📝 What changed", t3ViewChanges)
 			}
 		}
 		if len(c.sessions) == 1 {
@@ -410,7 +411,7 @@ func (c *t3Card) view(id, name string, now time.Time) (text string, buttons [][]
 		add("Yes, it is closed", t3PickSure)
 		add("‹ Back", t3ViewStart)
 	default:
-		if text = cmp.Or(c.commandsView(name, add), c.stepsView(name, add)); text == "" {
+		if text = cmp.Or(c.commandsView(name, add), c.stepsView(name, now, add)); text == "" {
 			return "", nil
 		}
 	}
@@ -482,7 +483,7 @@ func (b *Broker) t3Command(target RouteKey, rest string) {
 		}
 	} else if strings.EqualFold(words[0], "commands") {
 		err = b.postCommands(target, strings.Join(words[1:], " "))
-	} else if action := strings.ToLower(words[0]); action == ipc.T3Steps || action == ipc.T3Waiting {
+	} else if action := strings.ToLower(words[0]); action == ipc.T3Steps || action == ipc.T3Waiting || action == ipc.T3Changes {
 		err = b.postSteps(target, action)
 	} else if strings.EqualFold(words[0], "name") || strings.EqualFold(words[0], "rename") {
 		name := strings.Join(words[1:], " ")
@@ -734,9 +735,9 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 		go b.tapCommand(card, id, kind, at, card.shown, tap.Actor)
 		return
 	}
-	if kind, at := card.stepOf(choice); kind != "" || choice == t3ViewSteps && card.steps == nil {
+	if kind, at := card.stepOf(choice); kind != "" || (choice == t3ViewSteps || choice == t3ViewChanges) && card.steps == nil {
 		b.answerPermCallback(chat, tap.CallbackID, "", false)
-		go b.tapStep(card, id, kind, at, card.shown)
+		go b.tapStep(card, id, kind, choice, at, card.shown)
 		return
 	}
 	if choice == t3ViewThis && card.thread != "" {

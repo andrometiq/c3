@@ -129,6 +129,15 @@ func TestAStepWithoutC3sKeys(t *testing.T) {
 	if text, _ := x.turns(t, card, "step-0"); strings.Contains(text, "AAmadeUp") || strings.Count(text, "Not shown, as it holds one of C3's keys") != 3 {
 		t.Errorf("the step says %q", text)
 	}
+	file := ipc.T3Step{Step: c3types.Step{ID: "run:1\na", Kind: ipc.T3IsFile, Object: "bot" + token}, Output: "+" + token}
+	x.answer = func(ipc.T3Request) ipc.T3Answer { return ipc.T3Answer{Steps: []ipc.T3Step{file}} }
+	card = x.sends(t, "/t3 changes")
+	if got := t3Labels(card.Buttons); got != "📝 Not shown, as it holds one of C3's keys =step-0|✖ Close =close" {
+		t.Errorf("the list of files has %s", got)
+	}
+	if text, _ := x.turns(t, card, "step-0"); strings.Contains(text, "AAmadeUp") || strings.Count(text, "Not shown, as it holds one of C3's keys") != 2 {
+		t.Errorf("the file says %q", text)
+	}
 }
 
 // What a step put out doesn't stay in the chat: not after the card's time, not after a newer card, and not at a tap on ✖ Close
@@ -189,7 +198,7 @@ func TestStepsStayAwayFromGuests(t *testing.T) {
 	if said := x.sends(t, "/t3 steps"); said.ChatID != guestTestOwner || !strings.HasSuffix(said.Text, "What the thread does isn't shown in a chat with guests.") {
 		t.Errorf("among guests: %q", said.Text)
 	}
-	if card = sendT3(t, x.Broker, x.ch); !strings.Contains(t3Labels(card.Buttons), "Commands") || strings.Contains(t3Labels(card.Buttons), "Look closer") {
+	if card = sendT3(t, x.Broker, x.ch); !strings.Contains(t3Labels(card.Buttons), "Commands") || strings.Contains(t3Labels(card.Buttons), "Look closer") || strings.Contains(t3Labels(card.Buttons), "What changed") {
 		t.Errorf("the card about their chat has %s", t3Labels(card.Buttons))
 	}
 }
@@ -290,4 +299,53 @@ func TestWhatWaitsInT3(t *testing.T) {
 			t.Errorf("a second tap: %q", alert)
 		}
 	}
+}
+
+func TestWhatChanged(t *testing.T) {
+	ended := time.Now().Add(-10 * time.Minute)
+	longPath := "very/deeply/nested/directory/structure/that/must/be/shortened/from/the/left/important.go"
+	files := []ipc.T3Step{
+		{Step: c3types.Step{ID: "run:2\n" + longPath, Kind: ipc.T3IsFile, Object: longPath, Words: "+12 −3"}, Ended: ended},
+		{Step: c3types.Step{ID: "run:2\nassets/logo.png", Kind: ipc.T3IsFile, Object: "assets/logo.png"}, Ended: ended},
+	}
+	x := withSteps(t, nil)
+	x.answer = func(req ipc.T3Request) ipc.T3Answer {
+		switch {
+		case req.Action != ipc.T3Changes:
+			return ipc.T3Answer{}
+		case req.Item == "":
+			return ipc.T3Answer{Steps: files}
+		}
+		one := files[0]
+		one.Output = "diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new\n" + strings.Repeat("+more\n", 200) + "+END"
+		return ipc.T3Answer{Steps: []ipc.T3Step{one}}
+	}
+	card := x.sends(t, "/t3 changes")
+	const wantList = "📝 **What the agent changed**, 10 min ago: 1 to 2 of 2. Tap a file to see its diff."
+	if card.Text != wantList || card.Markup != c3types.MarkupMarkdown {
+		t.Errorf("list says %q", card.Text)
+	}
+	if first := card.Buttons[0][0].Text; !strings.HasPrefix(first, "📝 …") || !strings.HasSuffix(first, "/important.go +12 −3") {
+		t.Errorf("long path button: %q", first)
+	}
+	if second := card.Buttons[1][0].Text; second != "📝 assets/logo.png" {
+		t.Errorf("binary button: %q", second)
+	}
+	text, buttons := x.turns(t, card, "step-0")
+	if !strings.HasPrefix(text, "📝 **Changed** · `"+longPath+"` (+12 −3)\n> │ `diff --git a/x b/x`\n> │ `@@ -1 +1 @@`\n> │ `-old`\n> │ `+new`") ||
+		!strings.HasSuffix(text, "…`||") || strings.Contains(text, "+END") || buttons != "‹ Back =steps|✖ Close =close" {
+		t.Errorf("diff view: %q with %s", text, buttons)
+	}
+	if back, _ := x.turns(t, card, "steps"); back != wantList {
+		t.Errorf("back at list: %q", back)
+	}
+	// Button on /t3 card opens What changed too, and empty list shows one line.
+	t3Card := sendT3(t, x.Broker, x.ch)
+	x.answer = func(ipc.T3Request) ipc.T3Answer { return ipc.T3Answer{} }
+	before := len(x.ch.sendRepliesSnapshot())
+	x.tap(t3Card, t3ViewChanges)
+	waitUntil(t, "empty changes card", func() bool {
+		sent := x.ch.sendRepliesSnapshot()
+		return len(sent) > before && sent[len(sent)-1].Text == "📝 The last five turns for this chat changed no files that C3 could show."
+	})
 }

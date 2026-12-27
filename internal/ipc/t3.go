@@ -48,6 +48,7 @@ const (
 	T3Commands = "commands" // list what a person can have the agent of ThreadID do
 	T3Steps    = "steps"    // list what that agent did, the last first, or tell all of Item; Chat is where it will be read
 	T3Waiting  = "waiting"  // the same of the messages in T3's queue for ThreadID, the next first
+	T3Changes  = "changes"  // list the files of the last run that changed any, or tell the diff of Item; Chat is where it will be read
 	T3SendNow  = "send-now" // have Item, one of those, go in now
 	T3TakeOut  = "take-out" // or never
 )
@@ -137,9 +138,14 @@ type T3Step struct {
 	Output string    `json:"output,omitempty"` // and of this the end, both far longer than a card can show
 }
 
+// T3MostFiles is how many files T3Changes lists at most: more could be too much for one answer.
+const T3MostFiles = 1000
+
 // T3IsMessage is the Kind of a T3Step that is a message in T3's queue. All of its text is Input.
+// T3IsFile is a changed file: Object is its path, Words its line counts, Ended the turn's time, Output its diff.
 const (
 	T3IsMessage = "message"
+	T3IsFile    = "file"
 	T3IsQueued  = "queued" // its Status: it goes in by itself
 	T3IsHeld    = "held"   // or not before somebody says so
 )

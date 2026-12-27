@@ -122,6 +122,8 @@ func (r *runner) answer(ctx context.Context, request ipc.T3Request) (answer ipc.
 		answer.Steps, err = r.steps(ctx, request)
 	case ipc.T3Waiting:
 		_, answer.Steps, err = r.waiting(request)
+	case ipc.T3Changes:
+		answer.Steps, err = r.changes(ctx, request)
 	case ipc.T3SendNow, ipc.T3TakeOut:
 		err = r.actOnWaiting(ctx, request, &answer)
 	case ipc.T3Restart:

@@ -18,20 +18,21 @@ import (
 // of it is stored, and all of a step is asked for at a tap on it.
 
 const (
-	t3ViewSteps = "steps" // the newest, or with a number those from there on
-	t3ViewStep  = "step-" // with a number: all of one
-	t3PickNow   = "now-"  // these and t3PickWake too, for a message that waits
-	t3PickOut   = "out-"
-	t3PickClose = "close" // which also takes the words out of the chat
-	stepsClosed = "🔍 Closed."
-	stepsShown  = 10
-	mostInput   = 400 // characters, of the 4000 that a card has
-	mostOutput  = 2400
+	t3ViewSteps   = "steps"   // the newest, or with a number those from there on
+	t3ViewChanges = "changes" // on /t3's card: opens the list of changed files
+	t3ViewStep    = "step-"   // with a number: all of one
+	t3PickNow     = "now-"    // these and t3PickWake too, for a message that waits
+	t3PickOut     = "out-"
+	t3PickClose   = "close" // which also takes the words out of the chat
+	stepsClosed   = "🔍 Closed."
+	stepsShown    = 10
+	mostInput     = 400 // characters, of the 4000 that a card has
+	mostOutput    = 2400
 )
 
 var stepNames = map[string]string{
 	c3types.StepRead: "📖 **Read**", c3types.StepSearch: "🔎 **Search**", c3types.StepOpen: "🌐 **Open**", c3types.StepEdit: "✏️ **Edit**",
-	c3types.StepRun: "🖥 **Command**", c3types.StepAgent: "🤖 **Subagent**", c3types.StepTool: "🔧 **Tool**", ipc.T3IsMessage: "📥 **Message**",
+	c3types.StepRun: "🖥 **Command**", c3types.StepAgent: "🤖 **Subagent**", c3types.StepTool: "🔧 **Tool**", ipc.T3IsMessage: "📥 **Message**", ipc.T3IsFile: "📝 **Changed**",
 }
 
 var stepEnds = map[string]struct{ sign, after string }{
@@ -41,10 +42,11 @@ var stepEnds = map[string]struct{ sign, after string }{
 
 var stepOffers = map[string]string{t3PickNow: "▶️ Send it now", t3PickOut: "🗑 Take it out", t3PickWake: wakeLabel}
 
-// stepLists are the two kinds of list, by what the adapter is asked for.
+// stepLists are the three kinds of list, by what the adapter is asked for.
 var stepLists = map[string]struct{ title, none string }{
 	ipc.T3Steps:   {"🔍 **What the agent did**, the last first: %d to %d of %d. Tap a step to see what went in and what came out.", "🔍 The agent has done nothing for this chat yet that C3 could show."},
 	ipc.T3Waiting: {"📥 **What waits in T3**, the next first: %d to %d of %d. Tap a message to read it, send it now or take it out.", "📥 No message for the agent waits in T3."},
+	ipc.T3Changes: {"📝 **What the agent changed**: %d to %d of %d. Tap a file to see its diff.", "📝 The last five turns for this chat changed no files that C3 could show."},
 }
 
 // stepList stays as it is while a card has it, so that a number means the same step on all of the card's views.
@@ -107,7 +109,7 @@ func (c *t3Card) stepOf(choice string) (kind string, at int) {
 }
 
 // stepsView is a view of the steps in Markdown, or "" if it is none.
-func (c *t3Card) stepsView(name string, add func(label, choice string)) (text string) {
+func (c *t3Card) stepsView(name string, now time.Time, add func(label, choice string)) (text string) {
 	l := c.steps
 	if kind, at := c.stepOf(name); kind != "" {
 		for _, offer := range l.offers {
@@ -126,7 +128,14 @@ func (c *t3Card) stepsView(name string, add func(label, choice string)) (text st
 	to := min(from+stepsShown, len(l.all))
 	for i, step := range l.all[from:to] {
 		sign, _, _ := strings.Cut(stepNames[step.Kind], " ")
-		add(stepEnds[step.Status].sign+sign+" "+shortened(permLine(stepText(step)), 60), t3ViewStep+strconv.Itoa(from+i))
+		label := shortened(permLine(stepText(step)), 60)
+		if step.Kind == ipc.T3IsFile {
+			label = shortenedLeft(permLine(withoutKeysIn(step.Object)), max(20, 60-utf16Len(step.Words)-1))
+			if step.Words != "" {
+				label += " " + step.Words
+			}
+		}
+		add(stepEnds[step.Status].sign+sign+" "+label, t3ViewStep+strconv.Itoa(from+i))
 	}
 	if from > 0 {
 		add("‹ Newer", t3ViewSteps+strconv.Itoa(max(from-stepsShown, 0)))
@@ -138,7 +147,14 @@ func (c *t3Card) stepsView(name string, add func(label, choice string)) (text st
 	if len(l.all) == 0 {
 		return stepLists[l.action].none
 	}
-	return fmt.Sprintf(stepLists[l.action].title, from+1, to, len(l.all))
+	title := fmt.Sprintf(stepLists[l.action].title, from+1, to, len(l.all))
+	if l.action == ipc.T3Changes && !l.all[0].Ended.IsZero() {
+		title = strings.Replace(title, ":", ", "+t3Age(now.Sub(l.all[0].Ended))+":", 1)
+	}
+	if l.action == ipc.T3Changes && len(l.all) == ipc.T3MostFiles {
+		title += " The list ends there; the turn can have changed more."
+	}
+	return title
 }
 
 func stepText(step ipc.T3Step) string {
@@ -149,10 +165,10 @@ func withoutKeysIn(text string) string { return withoutKeys([]channel.WorkLine{{
 
 // tapStep does what a tap on a step asks for, or asks for all of it and shows it. A later tap on the card wins over one that
 // took long.
-func (b *Broker) tapStep(card *t3Card, id, kind string, at, shown int) {
+func (b *Broker) tapStep(card *t3Card, id, kind, choice string, at, shown int) {
 	defer recoverGoroutine("broker.tapStep")
 	if kind == "" { // the button on the card for /t3
-		b.t3Command(card.target, t3ViewSteps)
+		b.t3Command(card.target, choice)
 		return
 	}
 	if kind == t3PickWake && b.threadOf(card) != nil {
@@ -196,6 +212,16 @@ func wholeStep(step ipc.T3Step, now time.Time) string {
 	}
 	if step.Kind == ipc.T3IsMessage {
 		return stepNames[step.Kind] + " · " + end + barred(withoutKeysIn(step.Input), "\n│ ", mostOutput, false)
+	}
+	if step.Kind == ipc.T3IsFile {
+		text := stepNames[step.Kind] + " · " + inCode(shortenedLeft(permLine(withoutKeysIn(step.Object)), 200))
+		if step.Words != "" {
+			text += " (" + step.Words + ")"
+		}
+		if strings.TrimSpace(step.Output) == "" {
+			return text + "\nNo diff."
+		}
+		return text + barred(withoutKeysIn(step.Output), "\n> │ ", mostOutput, false) + "||"
 	}
 	if step.Began.IsZero() || now.Before(step.Began) {
 		end, _, _ = strings.Cut(end, " ")
@@ -244,4 +270,12 @@ func cutTo[T any](all []T, most int, isEnd bool) []T {
 		return all[max(len(all)-most, 0):]
 	}
 	return all[:min(len(all), most)]
+}
+
+// shortenedLeft keeps the end of a path, where the file's name is.
+func shortenedLeft(text string, most int) string {
+	if utf16Len(text) <= most {
+		return text
+	}
+	return "…" + strings.TrimPrefix(string(utf16.Decode(cutTo(utf16.Encode([]rune(text)), most-1, true))), "\uFFFD")
 }

@@ -108,6 +108,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"/compact", l.checkCompact},
 		{"/commands lists what the agent takes, and runs one", l.checkCommands},
 		{"Look closer opens a command as it runs, and after", l.checkSteps},
+		{"What changed lists a turn's files and opens one diff", l.checkChanges},
 		{"/effort", l.checkEffort},
 		{"/model", l.checkModels},
 		{"background work answers when it ends", l.checkBackground},
@@ -418,6 +419,32 @@ func (l *lab) checkSteps() error {
 	l.bot.Says(1, "/t3")
 	return errors.Join(l.taps("Look closer"), l.taps("🖥"), l.sees("<b>Command</b> · running for ", "sleep 20", "HERON</code>"), l.sees("LOOKED"),
 		l.taps("‹ Back"), l.taps("🖥"), l.sees("<b>Command</b> · failed after 2", "STORK</code>"), l.taps("Close"), l.sees("🔍 Closed."), l.catchUp())
+}
+
+func (l *lab) checkChanges() error {
+	repo := l.path("work", "finch")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		return err
+	}
+	for _, args := range [][]string{{"init"}, {"commit", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", "init"}} {
+		cmd := exec.CommandContext(l.ctx, "git", append([]string{"-c", "user.name=check", "-c", "user.email=check@example.invalid", "-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("git %s: %w: %s", args[0], err, out)
+		}
+	}
+	l.bot.Says(1, "Write a file named finch/changed.txt containing one line FINCH in your working folder. Then reply with exactly CHANGED.")
+	for _, step := range []func() error{
+		func() error { return l.expect(1, "CHANGED") }, func() error { return l.waitFor("the turn ends", func() bool { return l.atWork(1) == "" }) },
+		func() error { l.bot.Says(1, "/t3"); return l.taps("What changed") }, func() error { return l.sees("<b>What the agent changed</b>") },
+		func() error { return l.taps("finch/changed.txt") }, func() error { return l.sees("<b>Changed</b>", "finch/changed.txt", "+FINCH</code>") },
+		func() error { return l.taps("‹ Back") }, func() error { return l.taps("Close") }, func() error { return l.sees("🔍 Closed.") }, l.catchUp,
+	} {
+		if err := step(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (l *lab) checkEffort() error {

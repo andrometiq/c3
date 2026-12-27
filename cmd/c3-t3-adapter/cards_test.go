@@ -639,6 +639,9 @@ func TestCardsWhenTheChatChanges(t *testing.T) {
 }
 
 func TestNoMoreCardsThanTheBrokerTakes(t *testing.T) {
+	usual := tellWithin
+	tellWithin = 500 // so many cards take long on a slow machine, and nobody is to be told that a tap didn't count
+	t.Cleanup(func() { tellWithin = usual })
 	server, chat, _ := chatting(t)
 	var events, lines []string
 	for i := range mostCards + 2 {

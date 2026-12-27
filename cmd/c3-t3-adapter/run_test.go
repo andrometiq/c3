@@ -153,10 +153,18 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 		if result == nil {
 			return nil
 		}
-		if list, isKnown := f.lists[method]; isKnown && !strings.HasPrefix(list, "{") {
+		key := method
+		if p, isMap := payload.(map[string]any); isMap {
+			if k := fmt.Sprintf("%s:%v", method, p["toTurnCount"]); f.lists[k] != "" {
+				key = k
+			}
+		}
+		if list, isKnown := f.lists[key]; isKnown && list == "away" {
+			return t3.ErrDown
+		} else if isKnown && !strings.HasPrefix(list, "{") {
 			return &t3.CallError{Reason: list}
 		} else if isKnown {
-			f.lists[method] = cmp.Or(f.then[method], list)
+			f.lists[key] = cmp.Or(f.then[key], list)
 			return json.Unmarshal([]byte(list), result)
 		}
 		return json.Unmarshal([]byte(`{"threadId":"thread:1"}`), result)
