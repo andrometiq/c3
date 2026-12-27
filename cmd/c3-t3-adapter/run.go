@@ -200,7 +200,10 @@ func (r *runner) connect(id string) (*member, error) {
 	limit := time.AfterFunc(r.limit, stop)
 	defer limit.Stop()
 	m := &member{runner: r, ctx: ctx, stop: stop, hasWork: make(chan struct{}, 1), hasWords: make(chan struct{}, 1), lastUsed: time.Now(), cards: newCards(), caps: map[string]*c3types.Capabilities{}, teller: teller{tales: map[string]tale{}}}
-	m.locked(func() { m.conversation = newConversation(r.store.thread(id)); m.id, m.LeftAt = id, time.Now() })
+	m.locked(func() {
+		m.conversation = newConversation(r.store.thread(id))
+		m.id, m.LeftAt, m.anewWait = id, time.Now(), 5*r.delay
+	})
 	if m.Folder == "" {
 		folder, err := m.findFolder()
 		if err == nil {

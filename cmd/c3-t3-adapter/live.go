@@ -68,10 +68,10 @@ func (m *member) tellWork() {
 	}
 }
 
-// shownRun is currentRun, but for a message that T3 put into the turn at work: its own run was cancelled before it started.
+// shownRun is currentRun, without runs taken back or cancelled before they started.
 func (c *conversation) shownRun() string {
 	return cmp.Or(c.latest(isAtWork), c.latest(func(run t3.Run) bool {
-		return run.Status != "queued" && (run.Status != "cancelled" || run.StartedAt != "")
+		return run.Status != "queued" && run.Status != "rolled_back" && (run.Status != "cancelled" || run.StartedAt != "")
 	}))
 }
 

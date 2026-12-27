@@ -31,6 +31,8 @@ type threadState struct {
 	Ended   [][]string          `json:",omitempty"` // the last 100 that T3 began and that ended, each followed by those same runs
 
 	Conversations map[string]string `json:",omitempty"` // the agent's own id for each, by T3's id for it
+	Anew          time.Time         `json:",omitzero"`  // since when one of them is new, until the chat hears of it or a rollback explains it
+	TakenBack     int               `json:",omitempty"` // how many runs rollbacks have taken out
 
 	TasksOf map[string][]t3.Task // the background tasks pending at Sequence, by agent; null from an older C3
 

@@ -291,3 +291,81 @@ func TestTheChatHearsThatT3BeganAnew(t *testing.T) {
 		})
 	}
 }
+
+// Rolling back a thread can give it a new native conversation id; that is no loss, but a real loss later on the same thread is.
+func TestARollbackIsNotANewConversation(t *testing.T) {
+	record := func(id, conversation string) string {
+		return `provider-thread.updated {"id":"` + id + `","driver":"claudeAgent","nativeThreadRef":{"nativeId":"` + conversation + `"}}`
+	}
+	x := aTerminal(t)
+	said := func() (count int) {
+		x.chat.set(func() {
+			for _, text := range x.chat.sent {
+				if text == beganAnew {
+					count++
+				}
+			}
+		})
+		return count
+	}
+	x.tell(record("p1", "old"), runIs("run:1", 1, "completed", "c3:msg:1"), runIs("run:2", 2, "completed", "c3:msg:2"))
+	m := x.connected(t, "thread:1")
+	m.locked(func() { m.anewWait = time.Hour })
+	x.tell(record("p1", "rewound"), runIs("run:2", 2, "rolled_back", "c3:msg:2"),
+		`thread.metadata-updated {"id":"thread:1","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`)
+	eventually(t, "the rollback", func() (isIn bool) {
+		m.locked(func() { isIn = m.runs["run:2"].Status == "rolled_back" })
+		return isIn
+	})
+	m.locked(func() {
+		if m.anewWait = time.Nanosecond; !m.Anew.IsZero() {
+			t.Error("the rollback doesn't explain the new conversation")
+		}
+	})
+	if settle(); said() != 0 {
+		t.Fatalf("a rollback warned %d times", said())
+	}
+	x.tell(record("p1", "lost"))
+	eventually(t, "a real loss later", func() bool { return said() > 0 })
+	if settle(); said() != 1 {
+		t.Errorf("a later loss warned %d times", said())
+	}
+}
+
+// C3 can restart between the new conversation and its warning, or be off as somebody goes back.
+func TestANewConversationOverARestart(t *testing.T) {
+	for status, want := range map[string]int{"completed": 1, "rolled_back": 0} {
+		c := connected()
+		c.isCurrent, c.Anew = true, time.Now().Add(-time.Hour)
+		c.runs["run:1"] = t3.Run{ID: "run:1", Ordinal: 1, Status: status}
+		c.tick(time.Now())
+		c.tick(time.Now())
+		said := 0
+		for _, line := range c.Chats[0].Outbox {
+			if line.Text == beganAnew {
+				said++
+			}
+		}
+		if said != want {
+			t.Errorf("%s: %d warnings", status, said)
+		}
+	}
+}
+
+// C3 was off as somebody went back: the view has the run already, and T3 then tells how it came to that.
+func TestARollbackThatT3TellsAgain(t *testing.T) {
+	c := connected()
+	c.isCurrent, c.Conversations = false, map[string]string{"p1": "old"}
+	c.runs["run:1"] = t3.Run{ID: "run:1", Ordinal: 1, Status: "rolled_back"}
+	play(t, c, made(`thread.metadata-updated {"id":"thread:1","runtimeMode":"auto"}`))
+	c.tick(time.Now())
+	play(t, c, made(`provider-thread.updated {"id":"p1","driver":"claudeAgent","nativeThreadRef":{"nativeId":"rewound"}}`))
+	if c.Anew.IsZero() {
+		t.Fatal("the new conversation isn't noted")
+	}
+	c.isCurrent = true
+	c.tick(time.Now().Add(time.Hour))
+	if slices.ContainsFunc(c.Chats[0].Outbox, func(line outgoing) bool { return line.Text == beganAnew }) || !c.Anew.IsZero() {
+		t.Error("a rollback warned")
+	}
+}

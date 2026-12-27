@@ -168,6 +168,7 @@ func TestAPagesActDoesNotBringFullAccess(t *testing.T) {
 func TestAPagesActThatStillWaitsKeepsTheModeDown(t *testing.T) {
 	a := withBoard(t, "auto")
 	a.says("work")
+	a.settled()
 	a.full(laterFullText)
 	a.pageSends("zact")
 	settle()
@@ -234,6 +235,7 @@ func TestAModeFromThePage(t *testing.T) {
 			t.Errorf("%s: %q", driver, said)
 		}
 		a.says("one")
+		a.settled() // a tap that is ahead of that is for no turn yet
 		want, steps := "Now: Auto."+turnGoesOn, []string{"approval-required", "auto-accept-edits", "one", "auto"}
 		if driver != "codex" {
 			want = errOnlyIdle.Error()

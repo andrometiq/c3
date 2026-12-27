@@ -33,7 +33,9 @@ func (m *member) offers(chat *chatState, now time.Time) (offers []card) {
 			offers = append(offers, card{id: id, item: t3.TurnItem{ID: id, RunID: run}, text: line + more, line: line, button: button, isDone: isTapped})
 		}
 	}
-	run := m.latest(func(run t3.Run) bool { return run.Status != "queued" && run.Status != "cancelled" })
+	run := m.latest(func(run t3.Run) bool {
+		return run.Status != "queued" && run.Status != "cancelled" && run.Status != "rolled_back"
+	})
 	limit := m.lastError(run)
 	if ends, err := time.Parse(time.RFC3339, limit.Failure.ResetAt); err == nil && isLimit(limit) && m.runs[run].Status == "failed" && m.isAskedFor(run) {
 		offer(m.cardID(run, goOnButton), run, goOnButton, m.failure(run), "", now.Before(ends) && !m.isGoingOn(run))

@@ -34,7 +34,7 @@ func (r *runner) steps(ctx context.Context, request ipc.T3Request) (told []ipc.T
 			err = errNotShown
 			return
 		}
-		runs := slices.DeleteFunc(slices.Collect(maps.Keys(m.runs)), func(run string) bool { return !m.isFor(chat, run) })
+		runs := slices.DeleteFunc(slices.Collect(maps.Keys(m.runs)), func(run string) bool { return m.runs[run].Status == "rolled_back" || !m.isFor(chat, run) })
 		for _, step := range slices.Backward(m.stepsOf(runs)) {
 			if slices.Contains([]string{c3types.StepThought, c3types.StepSaid, c3types.StepPlan}, step.Kind) {
 				continue

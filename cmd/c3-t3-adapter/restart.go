@@ -63,7 +63,7 @@ func doingOf(projection statusProjection) (now doing, isKnown bool) {
 		case run.Status == "queued":
 			now.waiting, now.ids = now.waiting+1, append(now.ids, run.ID)
 		}
-		if run.Status != "queued" && run.Status != "cancelled" { // only the last turn can go on
+		if run.Status != "queued" && run.Status != "cancelled" && run.Status != "rolled_back" { // only the last turn can go on
 			now.goesOn = run.Status == "failed" && thread.LimitRecovery.AutoResume && thread.LimitRecovery.RunID == run.ID
 		}
 	}

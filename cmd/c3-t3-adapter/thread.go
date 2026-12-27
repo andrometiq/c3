@@ -99,6 +99,7 @@ type conversation struct {
 	queued     string               // the last message that was to have a turn of its own, until T3 shows it
 	unseen     []string             // the messages that T3 took and hasn't shown yet
 	wasLost    bool                 // T3 went away since the last run began
+	anewWait   time.Duration        // how long a rollback can explain Anew; 0 means reasonPatience
 	limits     []window             // of the agent's account, as they were when a turn last ran into one
 
 	threadWords    int  // how often T3 has told of the thread itself, with its mode
@@ -231,17 +232,39 @@ func (c *conversation) notePending(agent t3.ProviderThread) {
 const beganAnew = "⚠️ T3 didn't go on with this conversation and began an empty one. The agent may know nothing of what was said before. The old conversation is still there, but not in this thread."
 
 // noteConversation tells the chat if T3 put another conversation in the place of one. T3 does so without a word if the
-// agent can't take up the old one, such as a session from a terminal. What /new begins has a place of its own.
-func (c *conversation) noteConversation(agent t3.ProviderThread) {
-	now, was := agent.NativeThreadRef.NativeID, c.Conversations[agent.ID]
-	if now == "" || now == was {
+// agent can't take up the old one, such as a session from a terminal. What /new begins has a place of its own, and a
+// rollback follows with rolled_back runs, so tick warns only if none comes.
+func (c *conversation) noteConversation(agent t3.ProviderThread, now time.Time) {
+	id, was := agent.NativeThreadRef.NativeID, c.Conversations[agent.ID]
+	if id == "" || id == was {
 		return
 	}
 	if c.Conversations == nil {
 		c.Conversations = map[string]string{}
 	}
-	if c.Conversations[agent.ID], c.isChanged = now, true; was != "" && len(c.Chats) > 0 {
-		c.say(c.Chats[0], beganAnew)
+	if c.Conversations[agent.ID], c.isChanged = id, true; was != "" && len(c.Chats) > 0 {
+		c.Anew = now
+	}
+}
+
+// noteTakenBack notes new runs that a rollback took out of the conversation: a new id of the conversation is from that, and the
+// rules may be gone from it. While T3 tells again what went before, the view can have such a run ahead of that id.
+func (c *conversation) noteTakenBack() {
+	if !c.isCurrent {
+		return
+	}
+	count := 0
+	for _, run := range c.runs {
+		if run.Status == "rolled_back" {
+			count++
+		}
+	}
+	if count <= c.TakenBack {
+		return
+	}
+	c.TakenBack, c.Anew, c.isChanged = count, time.Time{}, true
+	for _, chat := range c.Chats {
+		chat.NeedsSheet, chat.Sheet = true, ""
 	}
 }
 
@@ -449,7 +472,7 @@ func (c *conversation) isOwners(id string) bool {
 
 // currentRun is the run at work, or the last one.
 func (c *conversation) currentRun() string {
-	return cmp.Or(c.latest(isAtWork), c.latest(func(run t3.Run) bool { return run.Status != "queued" }))
+	return cmp.Or(c.latest(isAtWork), c.latest(func(run t3.Run) bool { return run.Status != "queued" && run.Status != "rolled_back" }))
 }
 
 func isAtWork(run t3.Run) bool {
@@ -589,7 +612,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 			}
 		case *t3.ProviderThread:
 			c.notePending(*record)
-			c.noteConversation(*record)
+			c.noteConversation(*record, now)
 		case *t3.Run:
 			runs = append(runs, *record)
 		case *t3.TurnItem:
@@ -619,6 +642,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 			c.queued = ""
 		}
 	}
+	c.noteTakenBack()
 	c.unseen = slices.DeleteFunc(c.unseen, c.isShown)
 	for _, chat := range c.Chats {
 		c.noteHeld(chat, now)
@@ -888,6 +912,13 @@ func (c *conversation) isCompact(chat *chatState, run string) bool {
 
 // tick looks for what should have happened by now.
 func (c *conversation) tick(now time.Time) {
+	c.noteTakenBack() // after a restart the view has them already
+	if !c.Anew.IsZero() && c.isCurrent && now.Sub(c.Anew) >= cmp.Or(c.anewWait, reasonPatience) {
+		c.Anew, c.isChanged = time.Time{}, true
+		if len(c.Chats) > 0 {
+			c.say(c.Chats[0], beganAnew)
+		}
+	}
 	for _, chat := range c.Chats {
 		c.noteHeld(chat, now)
 		for run, since := range c.retrying {

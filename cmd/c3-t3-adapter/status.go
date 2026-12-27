@@ -297,7 +297,7 @@ func statusOf(projection statusProjection, providers []statusProvider) *ipc.Agen
 			status.State, status.Since = "working", at(cmp.Or(run.StartedAt, run.RequestedAt))
 			break
 		}
-		if run.Status != "queued" && status.State == "" {
+		if run.Status != "queued" && run.Status != "rolled_back" && status.State == "" {
 			status.State, status.Since = "idle", at(run.CompletedAt)
 		}
 	}

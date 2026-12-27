@@ -180,3 +180,12 @@ func TestStatusOutlivesAChangeOfT3sSettings(t *testing.T) {
 		t.Errorf("%+v, %v", status, err)
 	}
 }
+
+func TestRolledBackRunDoesNotCountAsLastIdleRun(t *testing.T) {
+	status := statusFor(t,
+		`{"status":"running","requestedAt":"2026-03-01T09:58:00Z","startedAt":"2026-03-01T09:58:01Z"}`,
+		`{"status":"rolled_back","requestedAt":"2026-03-01T09:58:00Z","completedAt":"2026-03-01T09:59:00Z"}`)
+	if status.State != "idle" || !status.Since.Equal(at("2026-03-01T09:10:00Z")) {
+		t.Errorf("status: state=%q since=%v, want idle at 09:10", status.State, status.Since)
+	}
+}

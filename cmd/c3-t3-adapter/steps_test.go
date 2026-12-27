@@ -78,6 +78,21 @@ func TestStepsAreThoseOfTheThreadForThisChat(t *testing.T) {
 	}
 }
 
+func TestRolledBackRunsAreLeftOutOfStepsAndShownRun(t *testing.T) {
+	m, asks := stepsMember(t, `{"item":null}`,
+		runIs("run:1", 1, "completed", "c3:msg:1"), item("a", 1, "command_execution", "completed", `,"input":"ls"`),
+		runIs("run:2", 2, "rolled_back", "c3:msg:2"), itemIn("run:2", "b", 1, "command_execution", "completed", `,"input":"rm -rf"`))
+	if got, want := asks(""), "a completed: ls|"; got != want {
+		t.Errorf("steps: got %q, want %q", got, want)
+	}
+	if got := asks("b"); got != "T3 doesn't have this step any more" {
+		t.Errorf("rolled back step: %q", got)
+	}
+	if got := m.shownRun(); got != "run:1" {
+		t.Errorf("shownRun: got %q, want run:1", got)
+	}
+}
+
 func TestAllOfOneStep(t *testing.T) {
 	const times = `"startedAt":"2026-12-26T10:00:00Z","completedAt":"2026-12-26T10:00:12Z"`
 	for name, test := range map[string]struct{ kind, rest, want string }{

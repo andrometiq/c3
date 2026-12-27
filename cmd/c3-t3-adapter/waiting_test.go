@@ -197,6 +197,24 @@ func TestTheRulesGoOnceMoreIfTheirMessageIsTakenOut(t *testing.T) {
 	}
 }
 
+func TestARollbackBringsTheRulesAgain(t *testing.T) {
+	m, _ := stepsMember(t, "", runIs("run:1", 1, "completed", "c3:msg:1"), runIs("run:2", 2, "completed", "c3:msg:2"))
+	m.landed(handover{ID: "1"})
+	if m.chat().NeedsSheet {
+		t.Fatal("the rules went out")
+	}
+	m.Fresh, m.isCurrent = "c3:msg:2", true
+	back := made(runIs("run:2", 2, "rolled_back", "c3:msg:2"))
+	play(t, m.conversation, back)
+	if !m.chat().NeedsSheet || m.IsFresh {
+		t.Errorf("after a rollback: rules %v, an empty context %v", m.chat().NeedsSheet, m.IsFresh)
+	}
+	m.landed(handover{ID: "3"})
+	if play(t, m.conversation, back); m.chat().NeedsSheet {
+		t.Error("the same rollback brings the rules twice")
+	}
+}
+
 // What T3 held back goes too when one of them begins, so a page's among them counts, and the owner's yes for their own.
 func TestAMessageSentNowAndFullAccess(t *testing.T) {
 	for name, test := range map[string]struct{ word, others, own string }{

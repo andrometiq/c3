@@ -473,7 +473,7 @@ func (m *member) fits(command string) bool {
 // turn of a chat, until it is tried again or a person writes something else in this chat or in T3.
 func (c *conversation) isBlockOpen(chat *chatState, blocked t3.TurnItem, now time.Time) bool {
 	at, _ := time.Parse(time.RFC3339, blocked.CompletedAt) // without a time it counts as long ago
-	if now.Sub(at) >= blockedCards || blocked.Status != "failed" || c.IsFresh || chat.isClosed(blocked.ID) ||
+	if now.Sub(at) >= blockedCards || blocked.Status != "failed" || c.runs[blocked.RunID].Status == "rolled_back" || c.IsFresh || chat.isClosed(blocked.ID) ||
 		!slices.ContainsFunc(c.Chats, func(asker *chatState) bool { return c.turnOf(asker, blocked.RunID) == chatTurn }) {
 		return false
 	}
