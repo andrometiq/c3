@@ -112,6 +112,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"What changed lists a turn's files and opens one diff", l.checkChanges},
 		{"/effort", l.checkEffort},
 		{"/model", l.checkModels},
+		{"/model during a turn takes over at its end", l.checkModelDuringTurn},
 		{"background work answers when it ends", l.checkBackground},
 		{"an archived thread keeps its messages", l.checkArchived},
 		{"/t3 archives a thread, finds it and brings it back", l.checkFind},
@@ -489,6 +490,62 @@ func (l *lab) checkModels() error {
 	return errors.Join(l.expect(3, "SWITCHED"), l.checkCall(3, "mcp__c3_t3__reply toolu_", true))
 }
 
+func (l *lab) checkModelDuringTurn() error {
+	if l.codex == "" {
+		return nil
+	}
+	var config struct{ Providers []provider }
+	if err := l.client.Call(l.ctx, "server.getConfig", map[string]any{}, &config); err != nil {
+		return err
+	}
+	var codex provider
+	for _, p := range config.Providers {
+		if p.InstanceID == "codex" {
+			codex = p
+			break
+		}
+	}
+	names, _ := codex.models()
+	if !codex.isReady() || len(names) == 0 {
+		return fmt.Errorf("Codex isn't ready in T3 (%+v)", codex)
+	}
+	agent := cmp.Or(codex.DisplayName, codex.Driver, codex.InstanceID)
+	model := names[0].(string)
+
+	if err := l.startSleep(1, 15, "DURING"); err != nil {
+		return err
+	}
+	l.bot.Says(1, "/model")
+	for _, step := range [][2]string{{"Which model for this thread?", otherAgent}, {"Which agent should go on", agent}, {"Which model of " + agent, model}} {
+		if err := errors.Join(l.expect(1, step[0]), l.bot.Taps(1, step[1])); err != nil {
+			return err
+		}
+	}
+	if err := l.expect(1, model+" ("+agent+") takes over when this turn ends."); err != nil {
+		return err
+	}
+	if err := l.expectInAnyOrder(1, "DURING", "This thread now uses"); err != nil {
+		return err
+	}
+	if err := l.waitFor("T3 has Codex on topic 1", func() bool {
+		return l.view(1).thread.ModelSelection.InstanceID == "codex" && l.atWork(1) == ""
+	}); err != nil {
+		return err
+	}
+	l.bot.Says(1, "/model")
+	for _, step := range [][2]string{{"Which model for this thread?", otherAgent}, {"Which agent should go on", "Claude"}, {"Which model of Claude", "Haiku"}} {
+		if err := errors.Join(l.expect(1, step[0]), l.bot.Taps(1, step[1])); err != nil {
+			return err
+		}
+	}
+	if err := l.expect(1, "This thread now uses"); err != nil {
+		return err
+	}
+	return l.waitFor("T3 has Claude on topic 1", func() bool {
+		return l.view(1).thread.ModelSelection.InstanceID == "claudeAgent"
+	})
+}
+
 func (l *lab) checkBackground() error {
 	l.bot.Says(1, "Run `sleep 15; echo over` with the Bash tool as a background command (run_in_background), don't wait for it, and reply with exactly: STARTED. Once you hear that it ended, reply with exactly: ENDED")
 	if err := errors.Join(l.expect(1, "STARTED"), l.expect(1, "ENDED"), l.waitFor("the turn ends", func() bool { return l.atWork(1) == "" })); err != nil {
@@ -637,6 +694,26 @@ func (l *lab) expect(topic int64, text string) error {
 	}
 	if got := l.bot.Texts(topic)[count-1]; !strings.HasPrefix(got, text) {
 		return fmt.Errorf("topic %d got %q, not %q", topic, got, text)
+	}
+	return nil
+}
+
+// expectInAnyOrder waits for the next len(wants) messages in a topic and checks that they match wants by prefix in any order.
+func (l *lab) expectInAnyOrder(topic int64, wants ...string) error {
+	before := len(l.expected[topic])
+	l.expected[topic] = append(l.expected[topic], wants...)
+	count := len(l.expected[topic])
+	if err := l.waitFor(fmt.Sprintf("topic %d gets %q", topic, wants), func() bool { return len(l.bot.Texts(topic)) >= count }); err != nil {
+		return err
+	}
+	got := l.bot.Texts(topic)[before:count]
+	remaining := slices.Clone(got)
+	for _, want := range wants {
+		at := slices.IndexFunc(remaining, func(text string) bool { return strings.HasPrefix(text, want) })
+		if at < 0 {
+			return fmt.Errorf("topic %d got %q, not %q", topic, got, wants)
+		}
+		remaining = slices.Delete(remaining, at, at+1)
 	}
 	return nil
 }
