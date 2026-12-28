@@ -34,13 +34,13 @@ func TestWorkerReadbackSurvivesDetachAndIdleExit(t *testing.T) {
 			w := &RouteWorker{key: MakeRouteKey("telegram", -100, nil), broker: b, queue: make(chan Job, 4), done: make(chan struct{}), idle: 30 * time.Millisecond, cancel: cancel}
 			head, first, second := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			close(head)
-			w.enqueueVoiceReadback(ctx, inboundOn(-100, nil, 1, ""), "first", "", voiceEchoReservation{prev: head, mine: first})
+			w.enqueueVoiceReadback(ctx, inboundOn(-100, nil, 1, ""), "first", "", voiceEchoReservation{prev: head, mine: first}, nil)
 			select {
 			case <-entered:
 			case <-time.After(time.Second):
 				t.Fatal("first echo never entered its send")
 			}
-			w.enqueueVoiceReadback(ctx, inboundOn(-100, nil, 2, ""), "second", "", voiceEchoReservation{prev: first, mine: second})
+			w.enqueueVoiceReadback(ctx, inboundOn(-100, nil, 2, ""), "second", "", voiceEchoReservation{prev: first, mine: second}, nil)
 			if exit == "detach" {
 				w.queue <- Job{Kind: JobRelease}
 			}

@@ -474,6 +474,9 @@ type ReadbackArgs struct {
 	ReplyTo    *int64 `json:"ReplyTo"` // source voice message_id (reply-quote)
 	TopicID    *int64 `json:"TopicID"`
 	Transcript string `json:"Transcript"` // full verbatim transcript
+	// Message, when non-zero, is the "Transcribing…" message to edit into the
+	// transcript instead of sending a new one.
+	Message int64 `json:"Message,omitempty"`
 }
 
 // VoicePayload is the input the plugin host passes to OnVoiceReceived
@@ -482,13 +485,15 @@ type ReadbackArgs struct {
 // for choosing the right transcription provider. LocalPath, when set, is an
 // attempt-owned local copy of the audio that the callback must transcribe
 // instead of fetching; the broker removes it when the callback returns.
+// Report, when non-nil, receives the active STT service and model as they change.
 type VoicePayload struct {
-	Channel   string `json:"Channel"`
-	ChatID    int64  `json:"ChatID"`
-	TopicID   *int64 `json:"TopicID"`
-	MessageID int64  `json:"MessageID"`
-	FileID    string `json:"FileID"`
-	MIME      string `json:"MIME"`
-	Size      int64  `json:"Size"`
-	LocalPath string `json:"LocalPath"`
+	Channel   string                      `json:"Channel"`
+	ChatID    int64                       `json:"ChatID"`
+	TopicID   *int64                      `json:"TopicID"`
+	MessageID int64                       `json:"MessageID"`
+	FileID    string                      `json:"FileID"`
+	MIME      string                      `json:"MIME"`
+	Size      int64                       `json:"Size"`
+	LocalPath string                      `json:"LocalPath"`
+	Report    func(service, model string) `json:"-"`
 }

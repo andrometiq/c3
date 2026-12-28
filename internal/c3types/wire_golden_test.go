@@ -267,9 +267,15 @@ func wireGoldens() []wireGolden {
 		{
 			// Same ReplyTo-is-a-message-id trap as Outbound.
 			name:      "ReadbackArgs",
-			value:     ReadbackArgs{ChatID: -1001, ReplyTo: ptrInt64(42), TopicID: ptrInt64(7), Transcript: "words"},
-			keys:      []string{"ChatID", "ReplyTo", "TopicID", "Transcript"},
-			omitEmpty: nil,
+			value:     ReadbackArgs{ChatID: -1001, ReplyTo: ptrInt64(42), TopicID: ptrInt64(7), Transcript: "words", Message: 99},
+			keys:      []string{"ChatID", "ReplyTo", "TopicID", "Transcript", "Message"},
+			omitEmpty: []string{"Message"},
+		},
+		{
+			name:      "TranscribingArgs",
+			value:     TranscribingArgs{ChatID: -1001, TopicID: ptrInt64(7), ReplyTo: 42, Message: 99, Service: "OpenRouter", Model: "google/gemini-3.7-flash", Note: "starting…"},
+			keys:      []string{"ChatID", "TopicID", "ReplyTo", "Message", "Service", "Model", "Note"},
+			omitEmpty: []string{"Message", "Service", "Model", "Note"},
 		},
 		{
 			name:      "Work",
@@ -840,6 +846,9 @@ func TestEveryExportedFieldTagEqualsGoFieldName(t *testing.T) {
 				t.Errorf("%s.%s has NO json tag. Without one, encoding/json uses the Go field name as the wire key, "+
 					"which means the next rename of this identifier silently changes the on-disk queue format. Add `json:%q`.",
 					rt.Name(), f.Name, f.Name)
+				continue
+			}
+			if tag == "-" {
 				continue
 			}
 			name, opts := tag, ""

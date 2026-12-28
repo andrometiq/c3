@@ -31,6 +31,7 @@ import os, json, time, urllib.request, urllib.error
 
 _SONIOX_BASE = "https://api.soniox.com"
 
+SERVICE = "Soniox"
 MODEL_ID = os.environ.get("C3_STT_SONIOX_MODEL", "").strip() or "stt-async-v5"
 
 # USD per minute of audio, for the bake-off cost column. Soniox's published

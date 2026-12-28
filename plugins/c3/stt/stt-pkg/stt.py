@@ -44,6 +44,9 @@ To add a new provider:
 
 Stdout: clean transcript only
 Stderr: retry/fallback/error logging
+Status fd (optional, $C3_STT_STATUS_FD): one "[stt-engine] <service> | <model>"
+line per provider or model change, passed straight to the broker's stderr reader
+so captured stderr stays untouched.
 """
 import sys, os, importlib.util, argparse, time, json, re, subprocess
 
@@ -332,16 +335,48 @@ def _provider_unavailable_reason(mod):
         return ""
 
 
+def _open_status_stream():
+    """Open the inherited live-status fd (a copy of stt-handler's stderr), or None."""
+    raw = os.environ.get("C3_STT_STATUS_FD", "").strip()
+    if not raw or not raw.isdigit():
+        return None
+    fd = int(raw)
+    if fd <= 2:
+        return None
+    try:
+        return os.fdopen(fd, "w", buffering=1, encoding="utf-8", closefd=True)
+    except OSError:
+        return None
+
+
 def run_chain(providers, audio_path, audio_bytes, vocab,
-              retries=1, retry_delay=2.0, log=None):
+              retries=1, retry_delay=2.0, log=None, on_engine=None):
     """Try providers in order; return the first non-empty transcript, else None.
 
     `providers` is an ordered list of (name, module). Each gets 1+retries
     attempts; a provider is exhausted on empty results OR exceptions, and the
     next one in the chain then runs. Vocabulary is re-applied before every
     attempt. `log` takes one string (defaults to stderr) — stdout belongs to
-    the transcript alone."""
+    the transcript alone. `on_engine(service, model)` is called once per
+    service/model change, right before a provider or fallback model is asked."""
     log = log or (lambda msg: print(msg, file=sys.stderr))
+
+    last_engine = [None]
+
+    def report_engine(service, model):
+        svc = str(service or "").strip()
+        mdl = str(model or "").strip()
+        if not svc or "\n" in svc or "\r" in svc or "\n" in mdl or "\r" in mdl:
+            return
+        pair = (svc, mdl)
+        if pair == last_engine[0]:
+            return
+        last_engine[0] = pair
+        if on_engine is not None:
+            try:
+                on_engine(svc, mdl)
+            except Exception:
+                pass
 
     runnable = []
     for name, mod in providers:
@@ -355,13 +390,24 @@ def run_chain(providers, audio_path, audio_bytes, vocab,
         return None
 
     for idx, (name, mod) in enumerate(runnable):
+        service = getattr(mod, "SERVICE", "") or name
+        model = getattr(mod, "MODEL_ID", "") or ""
         max_attempts = 1 + retries  # 1 initial + N retries
         for attempt in range(1, max_attempts + 1):
             try:
                 # Pass vocabulary if provider supports it
                 if hasattr(mod, "set_vocabulary"):
                     mod.set_vocabulary(vocab)
-                result = mod.transcribe(audio_path, audio_bytes)
+                report_engine(service, model)
+                has_on_model = hasattr(mod, "on_model")
+                if has_on_model:
+                    prev_on_model = mod.on_model
+                    mod.on_model = lambda m, svc=service: report_engine(svc, m)
+                try:
+                    result = mod.transcribe(audio_path, audio_bytes)
+                finally:
+                    if has_on_model:
+                        mod.on_model = prev_on_model
                 if result and result.strip():
                     if idx > 0 or attempt > 1:
                         log(f"[stt] success: {name} (attempt {attempt})")
@@ -487,10 +533,29 @@ def main():
         sys.exit(1)
 
     # Run the chain in order: first non-empty transcript wins.
-    transcript = run_chain(
-        providers, audio_path, audio_bytes, vocab,
-        retries=args.retries, retry_delay=args.retry_delay,
-    )
+    status_stream = _open_status_stream()
+
+    def _emit_engine(service, model):
+        if status_stream is None:
+            return
+        try:
+            status_stream.write(f"[stt-engine] {service} | {model}\n")
+            status_stream.flush()
+        except OSError:
+            pass
+
+    try:
+        transcript = run_chain(
+            providers, audio_path, audio_bytes, vocab,
+            retries=args.retries, retry_delay=args.retry_delay,
+            on_engine=_emit_engine if status_stream is not None else None,
+        )
+    finally:
+        if status_stream is not None:
+            try:
+                status_stream.close()
+            except OSError:
+                pass
     if transcript:
         print(transcript)
         sys.exit(0)

@@ -36,7 +36,7 @@ func TestJSONTagNamesAreFrozenToGoFieldNames(t *testing.T) {
 		reflect.TypeOf(ReactionEvent{}), reflect.TypeOf(CallbackEvent{}), reflect.TypeOf(Sender{}),
 		reflect.TypeOf(Attachment{}), reflect.TypeOf(ReplyContext{}), reflect.TypeOf(Outbound{}),
 		reflect.TypeOf(Button{}), reflect.TypeOf(EditArgs{}), reflect.TypeOf(EditResult{}),
-		reflect.TypeOf(ReactArgs{}), reflect.TypeOf(ReadbackArgs{}), reflect.TypeOf(VoicePayload{}),
+		reflect.TypeOf(ReactArgs{}), reflect.TypeOf(ReadbackArgs{}), reflect.TypeOf(TranscribingArgs{}), reflect.TypeOf(VoicePayload{}),
 		reflect.TypeOf(Capabilities{}), reflect.TypeOf(InboundCaps{}),
 		reflect.TypeOf(MediaItem{}), reflect.TypeOf(PollSpec{}), reflect.TypeOf(Alteration{}),
 	}
@@ -58,6 +58,9 @@ func TestJSONTagNamesAreFrozenToGoFieldNames(t *testing.T) {
 			tag, ok := f.Tag.Lookup("json")
 			if !ok {
 				t.Errorf("%s.%s has NO json tag — without one the Go field name silently becomes the wire key", rt.Name(), f.Name)
+				continue
+			}
+			if tag == "-" {
 				continue
 			}
 			name := tag

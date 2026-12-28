@@ -10,9 +10,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/intake"
 	"github.com/Andrometiq/c3/internal/mappings"
 )
@@ -79,6 +81,7 @@ type voiceGroup struct {
 	notices     []string
 	echo        voiceEchoReservation
 	echoOnce    sync.Once
+	live        *voiceLive
 }
 
 // voiceEchoReservation fixes readback order at durable-append time. STT jobs
@@ -121,6 +124,7 @@ type voiceAttempt struct {
 	key        voiceScheduleKey
 	inbound    c3types.Inbound
 	attachment c3types.Attachment
+	live       *voiceLive
 }
 
 type voiceAttemptResult struct {
@@ -175,14 +179,16 @@ type VoiceScheduler struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu        sync.Mutex
-	accepting bool
-	entries   map[voiceScheduleKey]*voiceEntry
-	wake      chan struct{}
-	work      chan voiceScheduleKey
-	wg        sync.WaitGroup
-	stopOnce  sync.Once
-	stopped   chan struct{}
+	mu          sync.Mutex
+	accepting   bool
+	entries     map[voiceScheduleKey]*voiceEntry
+	lastService string // first STT service/model reported on the previous note
+	lastModel   string
+	wake        chan struct{}
+	work        chan voiceScheduleKey
+	wg          sync.WaitGroup
+	stopOnce    sync.Once
+	stopped     chan struct{}
 
 	clock        voiceSchedulerClock
 	runAttempt   func(context.Context, voiceAttempt) voiceAttemptResult
@@ -332,6 +338,9 @@ func (s *VoiceScheduler) schedule(route RouteKey, recordID string, in c3types.In
 	group := &voiceGroup{
 		transcripts: make(map[string]string), finished: make(map[voiceScheduleKey]bool), echo: echo,
 	}
+	if !transcriptOnly && in.MessageID != 0 && (s.broker == nil || !s.broker.isGuestChat(route)) {
+		group.live = newVoiceLive(in)
+	}
 	if initialNotice != "" {
 		group.notices = append(group.notices, initialNotice)
 	}
@@ -405,6 +414,10 @@ func (s *VoiceScheduler) addTargetLocked(entry *voiceEntry, recordID string, gro
 			pending.inbound = cloneVoiceInbound(in)
 			pending.source = source.Clone()
 			pending.attachmentsState = states.Clone()
+			if pending.group != nil && pending.group.live != nil {
+				group.live = pending.group.live
+				pending.group.live = nil
+			}
 			pending.group = group // it has the note's siblings and its place among the readbacks
 			entry.targets[recordID] = pending
 			entry.groups = append(entry.groups, group)
@@ -435,6 +448,23 @@ func (g *voiceGroup) closeEcho() {
 	g.echoOnce.Do(func() {
 		if g.echo.mine != nil {
 			close(g.echo.mine)
+		}
+		if g.live != nil {
+			go g.live.closeStopped()
+		}
+	})
+}
+
+func (g *voiceGroup) closeEchoSync() {
+	if g == nil {
+		return
+	}
+	g.echoOnce.Do(func() {
+		if g.echo.mine != nil {
+			close(g.echo.mine)
+		}
+		if g.live != nil {
+			g.live.closeStopped()
 		}
 	})
 }
@@ -749,12 +779,37 @@ func (s *VoiceScheduler) attemptSnapshot(key voiceScheduleKey) (voiceAttempt, bo
 	if entry == nil || entry.state != voiceRunning {
 		return voiceAttempt{}, false
 	}
-	return voiceAttempt{key: key, inbound: cloneVoiceInbound(entry.inbound), attachment: entry.attachment}, true
+	return voiceAttempt{
+		key: key, inbound: cloneVoiceInbound(entry.inbound), attachment: entry.attachment,
+		live: entryLiveLocked(entry),
+	}, true
+}
+
+func entryLiveLocked(entry *voiceEntry) *voiceLive {
+	for _, group := range entry.groups {
+		if group != nil && group.live != nil {
+			return group.live
+		}
+	}
+	return nil
+}
+
+func (s *VoiceScheduler) rememberedEngine() (service, model string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastService, s.lastModel
+}
+
+func (s *VoiceScheduler) rememberEngine(service, model string) {
+	s.mu.Lock()
+	s.lastService, s.lastModel = service, model
+	s.mu.Unlock()
 }
 
 func (s *VoiceScheduler) finishAttempt(key voiceScheduleKey, out voiceAttemptResult) {
 	now := s.clock.Now()
 	var slowNotice *c3types.Inbound
+	var slowLive *voiceLive
 	s.mu.Lock()
 	entry := s.entries[key]
 	if entry == nil || entry.state != voiceRunning {
@@ -780,14 +835,16 @@ func (s *VoiceScheduler) finishAttempt(key voiceScheduleKey, out voiceAttemptRes
 			}
 			entry.state = voiceWaiting
 			log.Printf("voice scheduler: parked chan=%s chat=%d topic=%s msg=%d file_id=%s retry_in=%s", key.route.Channel, key.route.ChatID, TopicKeyStr(key.route), key.messageID, key.fileID, delay.Round(time.Second))
-			slowNotice = s.takeSlowNoticeLocked(entry, now)
+			if slowNotice = s.takeSlowNoticeLocked(entry, now); slowNotice != nil {
+				slowLive = entryLiveLocked(entry)
+			}
 		}
 	} else {
 		s.finishTerminalLocked(entry, out)
 	}
 	s.mu.Unlock()
 	if slowNotice != nil {
-		go s.sendSlowNotice(*slowNotice)
+		go s.sendSlowNoticeLive(*slowNotice, slowLive)
 	}
 	s.Wake()
 }
@@ -816,12 +873,19 @@ func (s *VoiceScheduler) takeSlowNoticeLocked(entry *voiceEntry, now time.Time) 
 // sendSlowNotice runs outside s.mu so a slow channel never stalls the
 // scheduler. Best-effort and never retried.
 func (s *VoiceScheduler) sendSlowNotice(in c3types.Inbound) {
+	s.sendSlowNoticeLive(in, nil)
+}
+
+func (s *VoiceScheduler) sendSlowNoticeLive(in c3types.Inbound, live *voiceLive) {
 	defer recoverGoroutine("voiceScheduler.slowNotice")
+	if live != nil && live.showSlow(voiceSlowNoticeText) {
+		return
+	}
 	ch, err := s.broker.Channel(in.Channel)
 	if err != nil {
 		return
 	}
-	if err := sendVoiceNotice(ch, &in, c3types.VoiceStatusSlow, voiceSlowNoticeText, ""); err != nil {
+	if err := sendVoiceNotice(ch, &in, c3types.VoiceStatusSlow, voiceSlowNoticeText, "", 0); err != nil {
 		log.Printf("voice scheduler: slow-note reply chan=%s chat=%d msg=%d failed (not retried): %v", in.Channel, in.ChatID, in.MessageID, err)
 	}
 }
@@ -1092,7 +1156,15 @@ func (s *VoiceScheduler) StopWithin(timeout time.Duration) bool {
 		}
 		s.mu.Unlock()
 		for _, group := range groups {
-			group.closeEcho()
+			if group.live != nil {
+				s.wg.Add(1)
+				go func(g *voiceGroup) {
+					defer s.wg.Done()
+					g.closeEchoSync()
+				}(group)
+			} else {
+				group.closeEcho()
+			}
 		}
 		for _, hook := range hooks {
 			select {
@@ -1131,11 +1203,23 @@ func (s *VoiceScheduler) transcribe(ctx context.Context, attempt voiceAttempt) v
 		MessageID: attempt.inbound.MessageID, FileID: att.FileID, MIME: att.MIME, Size: att.Size,
 	}
 	ch, _ := s.broker.Channel(chanName)
+	enabled, ready := s.broker.Plugins.VoiceReady()
+	startLive := func() {
+		if attempt.live == nil || ch == nil {
+			return
+		}
+		if _, ok := ch.(channel.TranscribingShower); !ok {
+			return
+		}
+		svc, mdl := s.rememberedEngine()
+		attempt.live.start(ch, svc, mdl)
+	}
 	if fetcher, ok := ch.(voiceFetcher); ok {
-		if enabled, ready := s.broker.Plugins.VoiceReady(); enabled {
+		if enabled {
 			if !ready {
 				return voiceAttemptResult{transient: true, detail: "stt handler unavailable"}
 			}
+			startLive()
 			path, size, refusal := voiceFetchRefusal(ctx, fetcher, att)
 			if refusal != nil {
 				return *refusal
@@ -1146,12 +1230,25 @@ func (s *VoiceScheduler) transcribe(ctx context.Context, attempt voiceAttempt) v
 				payload.Size = size
 			}
 		}
-	} else if cachedPath := s.broker.voiceCachedPath(chanName, att.FileID); cachedPath != "" {
-		if info, err := os.Stat(cachedPath); err == nil {
-			payload.Size = info.Size()
-		} else {
-			log.Printf("voice scheduler: cached audio stat failed chan=%s msg=%d file_id=%s path=%s: %v — using inbound size=%d", chanName, attempt.key.messageID, att.FileID, cachedPath, err, payload.Size)
+	} else {
+		if enabled && ready {
+			startLive()
 		}
+		if cachedPath := s.broker.voiceCachedPath(chanName, att.FileID); cachedPath != "" {
+			if info, err := os.Stat(cachedPath); err == nil {
+				payload.Size = info.Size()
+			} else {
+				log.Printf("voice scheduler: cached audio stat failed chan=%s msg=%d file_id=%s path=%s: %v — using inbound size=%d", chanName, attempt.key.messageID, att.FileID, cachedPath, err, payload.Size)
+			}
+		}
+	}
+
+	var reportedFirst atomic.Bool
+	payload.Report = func(service, model string) {
+		if reportedFirst.CompareAndSwap(false, true) {
+			s.rememberEngine(service, model)
+		}
+		attempt.live.updateEngine(service, model)
 	}
 
 	sttCtx, cancel := context.WithTimeout(ctx, sttFlushTimeout)

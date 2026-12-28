@@ -71,11 +71,25 @@ func (c *Channel) withList(chatID int64, isEnd bool, do func(context.Context) er
 	return do(ctx)
 }
 
+// withMovingSign tries show with the animated star first and falls back to
+// plainSign when Telegram refuses it, remembering that refusal on the channel
+// so later lists and transcribing messages skip the custom emoji.
+func (c *Channel) withMovingSign(show func(sign string) (int64, error)) (int64, error) {
+	isMoving := !c.hasNoMoving.Load()
+	id, err := show(map[bool]string{true: movingSign, false: plainSign}[isMoving])
+	if isMoving && errors.Is(err, channel.ErrRefused) { // it may be the sign
+		if id, err = show(plainSign); err == nil {
+			c.hasNoMoving.Store(true)
+		}
+	}
+	return id, err
+}
+
 // ShowWork shows a list as one silent message that changes. A draft (sendRichMessageDraft) won't do: while one is open, Telegram's
 // app has no Send button in the whole private chat, whatever the topic.
 func (c *Channel) ShowWork(chatID int64, topicID *int64, message int64, lines []channel.WorkLine, minutes int) (id int64, err error) {
 	err = c.withList(chatID, false, func(ctx context.Context) error {
-		show := func(sign string) (int64, error) {
+		id, err = c.withMovingSign(func(sign string) (int64, error) {
 			params := buildRichHTMLParams(chatID, workText(lines, minutes, sign), topicID, nil)
 			params["disable_notification"] = true
 			method := "sendRichMessage"
@@ -87,14 +101,7 @@ func (c *Channel) ShowWork(chatID int64, topicID *int64, message int64, lines []
 				err = nil
 			}
 			return id, markRefused(c.scrubToken(err))
-		}
-		isMoving := !c.hasNoMoving.Load()
-		id, err = show(map[bool]string{true: movingSign, false: plainSign}[isMoving])
-		if isMoving && errors.Is(err, channel.ErrRefused) { // it may be the sign
-			if id, err = show(plainSign); err == nil {
-				c.hasNoMoving.Store(true)
-			}
-		}
+		})
 		return err
 	})
 	if err != nil {

@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -42,8 +43,9 @@ func (w *RouteWorker) reserveVoiceReadback() voiceEchoReservation {
 	return echo
 }
 
-func (w *RouteWorker) enqueueVoiceReadback(ctx context.Context, in *c3types.Inbound, transcript, failNotice string, echo voiceEchoReservation) {
+func (w *RouteWorker) enqueueVoiceReadback(ctx context.Context, in *c3types.Inbound, transcript, failNotice string, echo voiceEchoReservation, live *voiceLive) {
 	if in == nil || (transcript == "" && failNotice == "") {
+		live.close()
 		if echo.mine != nil {
 			close(echo.mine)
 		}
@@ -63,26 +65,43 @@ func (w *RouteWorker) enqueueVoiceReadback(ctx context.Context, in *c3types.Inbo
 		w.broker.notices.mu.Unlock()
 	}
 	go func() {
-		if inCopy.Channel == "telegram" {
-			defer func() {
-				w.broker.notices.mu.Lock()
-				w.broker.notices.routes[w.key].readbacks--
-				w.broker.notices.mu.Unlock()
-				if holder, _ := w.broker.Routes.Holder(w.key); w.broker.isAsleep(holder) {
-					w.broker.evaluateNotices(w.key, false) // the line about that waited for the readback
-				}
-			}()
-		}
-
 		defer close(echo.mine)
 		defer recoverGoroutine("echoReadback")
-		select {
-		case <-echo.prev:
-		case <-ctx.Done():
-			return
+		msgID := live.take(ctx)
+		if msgID == 0 {
+			select {
+			case <-echo.prev:
+			case <-ctx.Done():
+				if inCopy.Channel == "telegram" {
+					w.finishTelegramReadbackNotice()
+				}
+				return
+			}
 		}
-		w.echoReadback(&inCopy, transcript, failNotice)
+		func() {
+			if inCopy.Channel == "telegram" {
+				defer w.finishTelegramReadbackNotice()
+			}
+			w.echoReadbackMessage(&inCopy, transcript, failNotice, msgID)
+		}()
+		if msgID != 0 {
+			// Pass the FIFO chain on only after earlier notes have finished, so a
+			// later note without a live message cannot overtake an earlier one.
+			select {
+			case <-echo.prev:
+			case <-ctx.Done():
+			}
+		}
 	}()
+}
+
+func (w *RouteWorker) finishTelegramReadbackNotice() {
+	w.broker.notices.mu.Lock()
+	w.broker.notices.routes[w.key].readbacks--
+	w.broker.notices.mu.Unlock()
+	if holder, _ := w.broker.Routes.Holder(w.key); w.broker.isAsleep(holder) {
+		w.broker.evaluateNotices(w.key, false) // the line about that waited for the readback
+	}
 }
 
 // sttFailureText renders the agent-facing STT-failure recovery message. It is
@@ -173,6 +192,10 @@ func isSTTFailureMarker(transcript string) bool {
 // note — its size, the ceiling, and that resending in parts is the only fix —
 // instead of "try again", which cannot work (voicegate.go).
 func (w *RouteWorker) echoReadback(in *c3types.Inbound, transcript, failNotice string) {
+	w.echoReadbackMessage(in, transcript, failNotice, 0)
+}
+
+func (w *RouteWorker) echoReadbackMessage(in *c3types.Inbound, transcript, failNotice string, msgID int64) {
 	if w.broker == nil {
 		return
 	}
@@ -205,6 +228,14 @@ func (w *RouteWorker) echoReadback(in *c3types.Inbound, transcript, failNotice s
 	if heldCount > 0 {
 		heldSuffix = fmt.Sprintf("\n📨 %d held in queue.", heldCount)
 	}
+	rb, hasReadback := ch.(channel.ReadbackSender)
+	hasTranscript := hasReadback && transcript != "" && !isSTTFailureMarker(transcript)
+	// When one part failed and another has words, the words take the live
+	// message and the failure notice goes as its own reply.
+	noticeMsgID := msgID
+	if hasTranscript {
+		noticeMsgID = 0
+	}
 	// Failure notice and transcript readback are INDEPENDENT, not either/or. One
 	// message can carry several voice attachments (a rich message decodes its
 	// blocks in order), so one can transcribe while another fails — and the human
@@ -213,27 +244,23 @@ func (w *RouteWorker) echoReadback(in *c3types.Inbound, transcript, failNotice s
 	// say is decided where the failures are known, not here. With a single voice
 	// note exactly one of these fires, which is the behavior this has always had.
 	if failNotice != "" {
-		if serr := sendVoiceNotice(ch, in, failureStatus(failNotice), failNotice, heldSuffix); serr != nil {
+		if serr := sendVoiceNotice(ch, in, failureStatus(failNotice), failNotice, heldSuffix, noticeMsgID); serr != nil {
 			log.Printf("readback notice chan=%s chat=%d topic=%s msg=%d: send failed (non-fatal): %v",
 				w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, serr)
 		} else {
 			hasSent = true
 		}
 	}
-	if transcript == "" || isSTTFailureMarker(transcript) {
-		return
-	}
-	// Echo the transcript via the channel's optional readback renderer. Other
-	// channels simply don't implement it and are skipped.
-	rb, ok := ch.(channel.ReadbackSender)
-	if !ok {
+	if !hasTranscript {
 		return
 	}
 	if id, name := guestOf(w.broker.Mappings(), in.Sender); id != "" {
 		transcript = "[" + c3types.GuestLabel(name) + "] " + transcript // the post is the bot's, and somebody may quote it
 	}
 	args := c3types.ReadbackArgs{
-		ChatID: in.ChatID, ReplyTo: &in.MessageID, TopicID: in.TopicID, Transcript: c3types.WithTestInjectionMarker(in, transcript),
+		ChatID: in.ChatID, ReplyTo: &in.MessageID, TopicID: in.TopicID,
+		Transcript: c3types.WithTestInjectionMarker(in, transcript),
+		Message:    msgID,
 	}
 	var sendErr error
 	if heldSender, ok := ch.(channel.HeldReadbackSender); ok && in.Channel == "telegram" {
@@ -250,16 +277,41 @@ func (w *RouteWorker) echoReadback(in *c3types.Inbound, transcript, failNotice s
 
 // sendVoiceNotice tells the sender C3's notice about voice note in: on the
 // note itself where the channel shows its status there (never through
-// SendReply, which the session's replies take), else as a reply quoting it.
-func sendVoiceNotice(ch channel.Channel, in *c3types.Inbound, status, notice, suffix string) error {
+// SendReply, which the session's replies take), else editing its live
+// "Transcribing…" message when present, or as a reply quoting it.
+func sendVoiceNotice(ch channel.Channel, in *c3types.Inbound, status, notice, suffix string, msgID int64) error {
 	if statusSender, ok := ch.(channel.VoiceStatusSender); ok {
 		return statusSender.SendVoiceStatus(c3types.VoiceStatusArgs{
 			ChatID: in.ChatID, TopicID: in.TopicID, MessageID: in.MessageID, Status: status, Text: notice,
 		})
 	}
+	text := c3types.WithTestInjectionMarker(in, notice) + suffix
+	if msgID != 0 {
+		editArgs := c3types.EditArgs{
+			Channel: in.Channel, ChatID: in.ChatID, MessageID: msgID, Text: text,
+		}
+		_, editErr := ch.EditMessage(editArgs)
+		if editErr == nil {
+			return nil
+		}
+		_, err := ch.SendReply(c3types.ReplyArgs{
+			Channel: in.Channel, ChatID: in.ChatID, TopicID: in.TopicID, ReplyTo: &in.MessageID,
+			Text: text,
+		})
+		if err == nil {
+			go removeLiveMessage(ch, in.ChatID, msgID)
+			return nil
+		}
+		if errors.Is(editErr, channel.ErrRefused) {
+			go removeLiveMessage(ch, in.ChatID, msgID)
+		} else {
+			go retryVoiceNoticeEdit(ch, editArgs)
+		}
+		return err
+	}
 	_, err := ch.SendReply(c3types.ReplyArgs{
 		Channel: in.Channel, ChatID: in.ChatID, TopicID: in.TopicID, ReplyTo: &in.MessageID,
-		Text: c3types.WithTestInjectionMarker(in, notice) + suffix,
+		Text: text,
 	})
 	return err
 }
@@ -445,7 +497,8 @@ func (w *RouteWorker) finishVoiceGroup(ctx context.Context, in *c3types.Inbound,
 		return
 	}
 	group.echoOnce.Do(func() {
-		w.enqueueVoiceReadback(ctx, in, group.echoTranscript(), group.failNotice(), group.echo)
+		group.live.close()
+		w.enqueueVoiceReadback(ctx, in, group.echoTranscript(), group.failNotice(), group.echo, group.live)
 	})
 }
 

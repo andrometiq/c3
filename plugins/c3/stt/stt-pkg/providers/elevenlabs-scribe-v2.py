@@ -20,6 +20,7 @@ this reason.
 """
 import os, json, urllib.request, urllib.error
 
+SERVICE = "ElevenLabs"
 MODEL_ID = "scribe_v2"
 
 # USD per minute of audio, for the bake-off cost column: $0.22/hr for Scribe v2

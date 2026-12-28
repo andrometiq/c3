@@ -31,3 +31,16 @@ type VoiceStatusArgs struct {
 	Status    string `json:"Status"`
 	Text      string `json:"Text"`
 }
+
+// TranscribingArgs is what the broker asks a channel.TranscribingShower to show
+// while a voice note is being transcribed. Message 0 sends a new silent reply
+// to ReplyTo; non-zero edits that message.
+type TranscribingArgs struct {
+	ChatID  int64  `json:"ChatID"`
+	TopicID *int64 `json:"TopicID"`
+	ReplyTo int64  `json:"ReplyTo"` // source voice message_id
+	Message int64  `json:"Message,omitempty"`
+	Service string `json:"Service,omitempty"`
+	Model   string `json:"Model,omitempty"`
+	Note    string `json:"Note,omitempty"`
+}

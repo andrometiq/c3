@@ -3,6 +3,45 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D064: A voice note's message turns from "Transcribing…" into its words
+
+**Date:** 2026-12-27
+
+**Decision:** when a runner starts on a voice note in a non-guest Telegram chat
+(or any channel implementing `channel.TranscribingShower`), the broker sends one
+silent "Transcribing…" reply in its own goroutine before download and edits that
+same message into the transcript (or failure notice) once the words are stored.
+The message uses the same animated star and plain-emoji fallback memory as
+`ShowWork`, with no microphone prefix, and shows the active STT service and
+model in italics on the second line (such as `OpenRouter · google/gemini-3.7-flash`).
+
+The Python STT chain (`stt.py`) prints one `[stt-engine] <service> | <model>`
+line on each provider or model change (including Gemini's safety-fallback model)
+to an inherited copy of `stt-handler.py`'s stderr (`C3_STT_STATUS_FD`, POSIX
+only; Windows omits the second line). The Go STT plugin validates every line
+against a strict allow-list (dropping URLs, long key-like runs and anything
+else, unlogged). The broker remembers the previous note's first service and
+model in memory to show immediately; the script confirms it with no extra call
+or corrects it with one edit.
+
+Because a live message fixes the note's place in chat, its final edit does not
+wait behind earlier notes' readbacks, while still holding the readback FIFO
+chain so a later note without a message cannot overtake. If the edit fails (one
+retry on an uncertain outcome; "not modified" counts as success), or for huge
+`.txt` transcripts, Telegram sends a new message as before and deletes the old
+one; if a long 429 blocks all attempts, one late edit replaces it with a short
+note. The message id stays in memory only — the second exception to `AGENTS.md`'s
+chat-notices rule. An ordered stop edits any open message with a stop notice;
+after a crash it may stay while the restarted broker posts the words as a new
+message. Guests' chats, transcript-only `retranscribe`, the web chat and boards
+are unchanged.
+
+**Why:** voice transcription takes seconds, and previously the sender saw
+nothing until the transcript arrived (after an additional 1.5 s merge window).
+Showing "Transcribing…" with the exact provider and model right away gives
+immediate feedback without adding a second message to the chat, and never holds
+up intake, transcription or delivery to the agent.
+
 ## D063: The owner's projects can live in their private chat
 
 **Date:** 2026-12-26
@@ -235,7 +274,9 @@ this way. A file from elsewhere still needs the tool, and so a question.
 it takes it, and only then may Telegram's offset pass it. A voice note is stored
 at once too, with a placeholder for its words. The window (`debounce_ms`) no
 longer decides when something is stored. It still decides what reaches the
-session as one push, and when speech to text begins. Until it ends, its rows
+session as one push; a lone voice note is released at once so transcription
+begins immediately, while a voice note in a text burst waits out the window so
+the texts stay merged (D064). Until it ends, its rows
 look as if they were still on their way: no fetch, notice or delivery sees them. Events, such as a tap or a reaction, have no part in this.
 
 **Why:** a burst used to be only in memory until its window ended. Telegram
@@ -755,7 +796,9 @@ so it no longer resets outbound.
 
 A voice note held this way is visible instead of silent: `health.json` carries
 the oldest waiting note for the status line. On Telegram, a note still waiting
-2 minutes after arrival gets one short reply on its next retry, saying the
+2 minutes after arrival shows the slow-retry sentence on the second line of its
+open "Transcribing…" message (D064), or gets one short reply on its next retry
+when no live message is open, saying the
 transcription is taking longer and C3 is retrying. That reply is a deliberate
 exception to D038's silent-chat rule: it is sent at most once per note, never
 retried, and only after a real failure parked the note.

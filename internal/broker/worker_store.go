@@ -261,7 +261,7 @@ func (w *RouteWorker) deliver(ctx context.Context, batch []batched) {
 			continue
 		}
 		if m.voiceNotice != "" {
-			w.enqueueVoiceReadback(ctx, in, "", m.voiceNotice, w.reserveVoiceReadback())
+			w.enqueueVoiceReadback(ctx, in, "", m.voiceNotice, w.reserveVoiceReadback(), nil)
 		}
 		ready = append(ready, in)
 		if item := occurrence(in, m.source, m.attachmentsState); m.recordID != "" {

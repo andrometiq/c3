@@ -78,7 +78,7 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var rich struct{ Markdown, HTML string }
 	if json.Unmarshal([]byte(fields["rich_message"]), &rich) == nil { // like a list, it comes as text
-		fields["text"] = rich.Markdown
+		fields["text"] = cmp.Or(rich.Markdown, rich.HTML)
 	}
 	method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	if method == "getUpdates" {
@@ -114,7 +114,10 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if texts := b.lists[id]; texts != nil {
 			b.lists[id] = append(texts, "")
 		}
-	case fields["disable_notification"] == "true": // only lists are silent
+		for topic, msgs := range b.sent {
+			b.sent[topic] = slices.DeleteFunc(msgs, func(m map[string]string) bool { return m["id"] == fields["message_id"] })
+		}
+	case fields["disable_notification"] == "true" && rich.HTML != "": // lists of what the agent does
 		id, _ := strconv.ParseInt(fields["message_id"], 10, 64)
 		topic, _ := strconv.ParseInt(fields["message_thread_id"], 10, 64)
 		if id == 0 {
@@ -136,6 +139,9 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, topic := range b.sent {
 			for _, sent := range topic {
 				if sent["id"] == fields["message_id"] {
+					if fields["text"] != "" {
+						sent["text"] = fields["text"]
+					}
 					sent["reply_markup"] = fields["reply_markup"]
 				}
 			}

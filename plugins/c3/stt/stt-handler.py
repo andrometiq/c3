@@ -12,7 +12,9 @@ into an attempt-owned file passed via C3_STT_LOCAL_FILE. The positional argv
 layout is kept so older and newer brokers and handlers interoperate.
 
 On success: prints the transcript to stdout (the Go broker/channel renders the
-readback echo).
+readback echo). On POSIX, gives stt.py a copy of stderr via C3_STT_STATUS_FD so
+"[stt-engine] <service> | <model>" lines stream live while stt.py's own stderr
+stays captured.
 On failure: prints nothing and exits non-zero (the Go shim returns an
 [STT FAILED] marker and the broker notifies the sender).
 """
@@ -181,6 +183,20 @@ def run_stt(audio_path, extra_env, timeout=270):
     # `timeout` by the elapsed download time so a slow download can't push the
     # total past the broker's Go-side 300s context (the true backstop).
     env["C3_STT_BUDGET_SECONDS"] = str(timeout)
+    env.pop("C3_STT_STATUS_FD", None)
+    status_fd = None
+    run_kwargs = dict(capture_output=True, text=True, env=env, timeout=timeout)
+    if os.name != "nt":
+        try:
+            status_fd = os.dup(sys.stderr.fileno())
+        except Exception:
+            try:
+                status_fd = os.dup(2)
+            except OSError:
+                status_fd = None
+    if status_fd is not None:
+        env["C3_STT_STATUS_FD"] = str(status_fd)
+        run_kwargs["pass_fds"] = (status_fd,)
     # I-2: never let a TimeoutExpired (or any other subprocess failure) escape as
     # a bare traceback — that would bypass main()'s human "could not transcribe"
     # notice and the clean-exit path. Return None on any failure so the caller's
@@ -188,7 +204,7 @@ def run_stt(audio_path, extra_env, timeout=270):
     try:
         result = subprocess.run(
             [sys.executable, STT_PKG, audio_path],
-            capture_output=True, text=True, env=env, timeout=timeout
+            **run_kwargs
         )
     except subprocess.TimeoutExpired as e:
         snippet = _stderr_snippet(getattr(e, 'stderr', None))
@@ -198,6 +214,12 @@ def run_stt(audio_path, extra_env, timeout=270):
     except Exception as e:
         logging.error(f'STT subprocess failed to run: {e}')
         return None
+    finally:
+        if status_fd is not None:
+            try:
+                os.close(status_fd)
+            except OSError:
+                pass
     transcript = result.stdout.strip()
     if result.returncode != 0 or not transcript:
         stderr_out = result.stderr.strip()

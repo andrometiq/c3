@@ -25,8 +25,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -319,13 +321,17 @@ func runHandler(ctx context.Context, host plugin.Host, cfg Config, localAudioPat
 	timeout := sttTimeoutForSize(cfg.Timeout, p.Size)
 	start := time.Now()
 	var stdout, stderr bytes.Buffer
+	var stderrWriter io.Writer = &stderr
+	if p.Report != nil {
+		stderrWriter = &engineLineWriter{dst: &stderr, report: p.Report}
+	}
 	err, ctxErr := pyhandler.Run(ctx, pyhandler.Options{
 		Python:  cfg.Python,
 		Handler: cfg.HandlerPath,
 		Args:    args,
 		Env:     handlerEnv(localAudioPath, cfg.AudioRetention, int(timeout.Seconds())),
 		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Stderr:  stderrWriter,
 		Timeout: timeout,
 	})
 	elapsed := time.Since(start)
@@ -365,12 +371,13 @@ func runHandler(ctx context.Context, host plugin.Host, cfg Config, localAudioPat
 func pythonExe(cfg Config) string { return pyhandler.Python(cfg.Python) }
 
 // handlerEnv builds the subprocess environment. Any inherited C3_STT_LOCAL_FILE
-// is stripped so the process environment cannot substitute an arbitrary file.
+// or C3_STT_STATUS_FD is stripped so the process environment cannot substitute
+// an arbitrary file or fd.
 func handlerEnv(localAudioPath string, retention int, deadlineSecs int) []string {
 	env := os.Environ()
 	kept := env[:0]
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, localAudioEnvVar+"=") {
+		if !strings.HasPrefix(kv, localAudioEnvVar+"=") && !strings.HasPrefix(kv, statusFDEnvVar+"=") {
 			kept = append(kept, kv)
 		}
 	}
@@ -383,9 +390,74 @@ func handlerEnv(localAudioPath string, retention int, deadlineSecs int) []string
 	return env
 }
 
-// localAudioEnvVar tells the handler which attempt-owned local audio file to
-// transcribe.
-const localAudioEnvVar = "C3_STT_LOCAL_FILE"
+const (
+	// localAudioEnvVar tells the handler which attempt-owned local audio file to
+	// transcribe.
+	localAudioEnvVar = "C3_STT_LOCAL_FILE"
+	statusFDEnvVar   = "C3_STT_STATUS_FD"
+
+	maxSTTEngineLineBytes = 256
+)
+
+var (
+	sttEngineLineRe   = regexp.MustCompile(`^\[stt-engine\] ([A-Za-z0-9 ]{1,24}) \| ([A-Za-z0-9._:/-]{0,64})$`)
+	sttEngineKeyRunRe = regexp.MustCompile(`[A-Za-z0-9]{24}`)
+)
+
+// parseSTTEngineLine validates the one allow-listed status line the Python STT
+// chain prints when it switches service or model. Anything else is dropped.
+func parseSTTEngineLine(line string) (service, model string, ok bool) {
+	line = strings.TrimSuffix(line, "\r")
+	m := sttEngineLineRe.FindStringSubmatch(line)
+	if m == nil {
+		return "", "", false
+	}
+	service = strings.TrimSpace(m[1])
+	model = m[2]
+	if service == "" || strings.Contains(model, "://") || sttEngineKeyRunRe.MatchString(service) || sttEngineKeyRunRe.MatchString(model) {
+		return "", "", false
+	}
+	return service, model, true
+}
+
+// engineLineWriter forwards every byte to dst unchanged while scanning whole
+// lines for allow-listed [stt-engine] status reports.
+type engineLineWriter struct {
+	dst      io.Writer
+	report   func(service, model string)
+	buf      []byte
+	overflow bool
+}
+
+func (w *engineLineWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	rem := p[:n]
+	for len(rem) > 0 {
+		if i := bytes.IndexByte(rem, '\n'); i >= 0 {
+			chunk := rem[:i]
+			if !w.overflow && len(w.buf)+len(chunk) <= maxSTTEngineLineBytes {
+				w.buf = append(w.buf, chunk...)
+				if service, model, ok := parseSTTEngineLine(string(w.buf)); ok {
+					w.report(service, model)
+				}
+			}
+			w.buf = w.buf[:0]
+			w.overflow = false
+			rem = rem[i+1:]
+			continue
+		}
+		if !w.overflow {
+			if len(w.buf)+len(rem) > maxSTTEngineLineBytes {
+				w.overflow = true
+				w.buf = w.buf[:0]
+			} else {
+				w.buf = append(w.buf, rem...)
+			}
+		}
+		break
+	}
+	return n, err
+}
 
 // ensureSTTDefaultDirs creates the default handler-side log and inbox
 // directories at broker startup. The Python handler also mkdir's these

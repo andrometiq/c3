@@ -93,8 +93,15 @@ type HeldReadbackSender interface {
 	SendReadbackWithHeld(c3types.ReadbackArgs, int) (int64, error)
 }
 
-// ErrNotNow is WorkShower's answer when the chat has had enough for the moment. Nothing was sent.
+// ErrNotNow is WorkShower's and TranscribingShower's answer when the chat has had enough for the moment. Nothing was sent.
 var ErrNotNow = errors.New("not now")
+
+// TranscribingShower is for a channel whose voice notes can't show a status
+// themselves. Message 0 sends the message, else it changes. Returns its number.
+// ErrNotNow: the chat is busy, nothing was sent.
+type TranscribingShower interface {
+	ShowTranscribing(c3types.TranscribingArgs) (int64, error)
+}
 
 // WorkShower is the optional list of what an agent does now: a silent message that grows line by line and is deleted when it is
 // over. It decides how the list looks and how often it changes; without it a chat shows typing. The broker decides what is on it.

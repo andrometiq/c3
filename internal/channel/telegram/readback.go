@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -445,15 +446,120 @@ func (c *Channel) SendReadback(args c3types.ReadbackArgs) (int64, error) {
 	return c.SendReadbackWithHeld(args, 0)
 }
 
+const readbackFallbackEditNotice = "The agent has this note; its text couldn't be shown"
+
 func (c *Channel) SendReadbackWithHeld(args c3types.ReadbackArgs, heldCount int) (int64, error) {
 	if c.bot == nil {
 		return 0, errors.New("telegram: channel not started")
 	}
-	id, err := c.retryReadbackSend(func() (int64, error) { return c.sendReadbackOnce(readbackArgs{args, heldCount}) })
+	rbArgs := readbackArgs{args, heldCount}
+	if args.Message != 0 {
+		suffix := readbackHeldSuffix(rbArgs)
+		_, payload, band := renderReadbackWithSuffix(args.Transcript, suffix)
+		if band != bandHuge {
+			if err := c.tryEditReadback(rbArgs, band, payload); err == nil {
+				return args.Message, nil
+			} else {
+				c.logf("telegram: readback edit chat=%d msg=%d (%s) failed, falling back to new message: %v",
+					args.ChatID, args.Message, band, c.scrubToken(err))
+			}
+		}
+		id, err := c.retryReadbackSend(func() (int64, error) { return c.sendReadbackOnce(rbArgs) })
+		if err == nil {
+			c.topics.record(args.ChatID, id, args.TopicID)
+			c.deleteReadbackMessage(args.ChatID, args.Message)
+			return id, nil
+		}
+		if wait, ok := c.cardEditRetryWait(err); ok {
+			c.scheduleCardEditRetry(c3types.EditArgs{
+				Channel:   Name,
+				ChatID:    args.ChatID,
+				MessageID: args.Message,
+				Text:      readbackFallbackEditNotice,
+				Markup:    c3types.MarkupNone,
+			}, wait)
+		}
+		return 0, c.scrubToken(err)
+	}
+	id, err := c.retryReadbackSend(func() (int64, error) { return c.sendReadbackOnce(rbArgs) })
 	if err == nil {
 		c.topics.record(args.ChatID, id, args.TopicID)
 	}
 	return id, c.scrubToken(err)
+}
+
+// tryEditReadback turns an existing "Transcribing…" message into the transcript.
+// When the first edit fails with an uncertain outcome (network/5xx/timeout), it
+// retries once: an edit twice does no harm, and "not modified" counts as success.
+func (c *Channel) tryEditReadback(args readbackArgs, band readbackBand, payload string) error {
+	baseCtx := c.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	err := c.editReadbackOnce(baseCtx, args, band, payload)
+	if err == nil || definitelyNotSent(err) || baseCtx.Err() != nil {
+		return err
+	}
+	c.logf("telegram: readback edit chat=%d msg=%d uncertain outcome, retrying edit once: %v",
+		args.ChatID, args.Message, c.scrubToken(err))
+	return c.editReadbackOnce(baseCtx, args, band, payload)
+}
+
+func (c *Channel) editReadbackOnce(ctx context.Context, args readbackArgs, band readbackBand, payload string) error {
+	switch band {
+	case bandTiny, bandShort:
+		opts := &gotgbot.EditMessageTextOpts{
+			ChatId:      args.ChatID,
+			MessageId:   args.Message,
+			ParseMode:   "HTML",
+			RequestOpts: c.requestOptsFor("editMessageText"),
+		}
+		return c.call(ctx, args.ChatID, "readback editMessageText", func() error {
+			_, _, err := c.bot.EditMessageTextWithContext(ctx, payload, opts)
+			if err != nil && isParseEntityError(err) {
+				c.logf("telegram: readback edit HTML parse error, retrying as plaintext: %v", err)
+				plainOpts := *opts
+				plainOpts.ParseMode = ""
+				_, _, err = c.bot.EditMessageTextWithContext(ctx, args.Transcript+readbackHeldSuffix(args), &plainOpts)
+			}
+			if isMessageNotModified(err) {
+				return nil
+			}
+			return err
+		})
+	case bandLong, bandDeadzone:
+		params := buildRichHTMLParams(args.ChatID, payload, nil, nil)
+		params["message_id"] = args.Message
+		_, err := c.requestRichWithContext(ctx, "editMessageText", args.ChatID, params)
+		if isMessageNotModified(err) {
+			return nil
+		}
+		return err
+	default:
+		return fmt.Errorf("telegram: readback band %s cannot be edited", band)
+	}
+}
+
+func (c *Channel) deleteReadbackMessage(chatID, messageID int64) {
+	if messageID == 0 || c.bot == nil {
+		return
+	}
+	baseCtx := c.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
+	defer cancel()
+	err := c.call(ctx, chatID, "deleteMessage", func() error {
+		_, err := c.bot.DeleteMessageWithContext(ctx, chatID, messageID, &gotgbot.DeleteMessageOpts{
+			RequestOpts: c.requestOptsFor("deleteMessage"),
+		})
+		return err
+	})
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "message to delete not found") {
+		c.logf("telegram: delete old transcribing message chat=%d msg=%d failed (non-fatal): %v",
+			chatID, messageID, c.scrubToken(err))
+	}
 }
 
 // retryReadbackSend runs send with bounded exponential backoff, retrying ONLY

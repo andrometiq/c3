@@ -13,6 +13,7 @@ import os, json, time, subprocess, mimetypes, urllib.request, urllib.error
 # Sarvam API base (sarvamai/environment.py: SarvamAIEnvironment.PRODUCTION.base)
 _SARVAM_BASE = "https://api.sarvam.ai"
 
+SERVICE = "Sarvam"
 MODEL_ID = "saaras:v3"
 
 # USD per minute: Sarvam publishes this model in INR (₹30/hour list price as of

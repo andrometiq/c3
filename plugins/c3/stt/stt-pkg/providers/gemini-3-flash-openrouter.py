@@ -60,6 +60,7 @@ import os, json, base64, urllib.request, urllib.error
 # https://openrouter.ai/api/v1/models on 2026-12-06: input_modalities includes
 # "audio"; reasoning mandatory, supported efforts high/medium/low, default
 # medium).
+SERVICE = "OpenRouter"
 DEFAULT_MODEL = "google/gemini-3.7-flash"
 MODEL_ID = os.environ.get("C3_STT_GEMINI_MODEL", "").strip() or DEFAULT_MODEL
 # Google's safety filter sometimes blocks ordinary speech (finish reason SAFETY,
@@ -199,6 +200,9 @@ def _build_vocab_prompt():
         lines.append(f"- {' '.join(parts)}")
     return "\n".join(lines)
 
+# Optional callback set by stt.py to observe a mid-call model switch (safety fallback).
+on_model = None
+
 def transcribe(audio_path: str, audio_bytes: bytes) -> str:
     """Transcribe audio using Gemini via OpenRouter.
     Returns transcript string or None on failure.
@@ -216,6 +220,8 @@ def transcribe(audio_path: str, audio_bytes: bytes) -> str:
         key, model, full_prompt, b64, REASONING_EFFORT, structured=True)
     if _is_safety_block(finish) and FALLBACK_MODEL != MODEL_ID:
         model = FALLBACK_MODEL
+        if callable(on_model):
+            on_model(model)
         # No effort here: it was measured for the primary model only.
         # Keep the retry cap at one extra request per transcribe().
         content, finish, _ = _ask_with_fallback(

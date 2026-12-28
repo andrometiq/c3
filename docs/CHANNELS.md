@@ -99,6 +99,16 @@ type WorkShower interface {
 
 The broker decides which lines a message has and when it ends; the channel decides how they look. `ShowWork` always returns the number of a real message; `RemoveWork` deletes it (a message that is gone already counts as deleted). Return `channel.ErrNotNow` when the chat can't take a change now, and `channel.ErrRefused` when the message is lost for good. Without this interface a chat shows typing. A panic in it is recovered and logged. `ShowWork` and `RemoveWork` are called for several chats at once, but for each only one call at a time, and they compete with messages for your rate limit: leave them room.
 
+Channels whose voice notes cannot carry an in-place status (such as Telegram; web and boards implement `VoiceStatusSender` instead) may optionally show a live "Transcribing…" message that later turns into the transcript or failure notice (`channel.TranscribingShower`):
+
+```go
+type TranscribingShower interface {
+    ShowTranscribing(c3types.TranscribingArgs) (int64, error)
+}
+```
+
+`Message == 0` sends a new silent reply to `ReplyTo` and returns its message id; a non-zero `Message` edits that message to update the active `Service`/`Model` or `Note` (such as the slow-retry sentence). Return `channel.ErrNotNow` when the chat is busy or paused so nothing is sent. When transcription finishes, the broker passes that id in `ReadbackArgs.Message` (for `SendReadback` / `SendReadbackWithHeld`) or edits it with `EditMessage` (for failure notices and ordered shutdown); if editing fails, the channel falls back to a new message and deletes the old one.
+
 Channels may optionally implement live route presence:
 
 ```go

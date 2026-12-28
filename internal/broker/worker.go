@@ -576,7 +576,8 @@ func (w *RouteWorker) run(ctx context.Context) {
 					break
 				}
 				w.accept(accepted(job), w.resender())
-				if w.debounceWindow() <= 0 || len(w.batch) >= w.debounceMaxMessages() {
+				isLoneVoice := len(w.batch) == 1 && len(w.batch[0].voices) > 0
+				if w.debounceWindow() <= 0 || len(w.batch) >= w.debounceMaxMessages() || isLoneVoice {
 					flushDeb()
 				} else if debTimer == nil && len(w.batch) > 0 {
 					debTimer = time.NewTimer(time.Until(w.windowEnds))
