@@ -93,6 +93,7 @@ type member struct {
 	caps map[string]*c3types.Capabilities // of the channels that the broker told of, by name; under the store's lock
 
 	pushed    []*ipc.InboundMsg // not handed over yet; under the store's lock
+	wakes     []pendingWake     // OpSessionAwake waiting behind pushes that arrived before it; under the store's lock
 	isKnown   bool              // T3 has told what the thread holds
 	isClaimed bool              // the broker has said which chats it has, if any
 	blocked   *t3.CallError     // why it doesn't
@@ -103,6 +104,11 @@ type member struct {
 	reports   map[string]report // of the thread's calls, by their ids (witness.go); under the store's lock
 	cards
 	teller
+}
+
+type pendingWake struct {
+	since  time.Time
+	behind []*ipc.InboundMsg
 }
 
 func wake(signal chan struct{}) {
@@ -334,7 +340,7 @@ func (m *member) listen() {
 			case push.Inbound.Kind != c3types.InboundSystem:
 				m.locked(func() {
 					m.pushed = append(m.pushed, &push)
-					if chat := m.chatOf(&push.Inbound); chat != nil && chat.StoppedAt != 0 { // it may let go what waits in the broker's queue
+					if chat := m.chatOf(&push.Inbound); chat != nil && chat.StoppedAt != 0 && !isDirectSleepCommand(&push) { // it may let go what waits in the broker's queue
 						m.asked.Add(1)
 					}
 				})
@@ -378,8 +384,23 @@ func (m *member) listen() {
 		case ipc.OpSessionAwake:
 			var awake ipc.SessionAwakeMsg
 			if json.Unmarshal(raw, &awake) == nil {
-				m.wokeAt(awake.Since)
-				m.asked.Add(1)
+				var isQueued bool
+				m.locked(func() {
+					var behind []*ipc.InboundMsg
+					for _, push := range m.pushed {
+						if isDirectSleepCommand(push) {
+							behind = append(behind, push)
+						}
+					}
+					if len(behind) > 0 || len(m.wakes) > 0 {
+						m.wakes = append(m.wakes, pendingWake{since: awake.Since, behind: behind})
+						isQueued = true
+					}
+				})
+				if !isQueued {
+					m.wokeAt(awake.Since)
+					m.asked.Add(1)
+				}
 				wake(m.hasWork)
 			}
 		case ipc.OpAttached:
@@ -751,40 +772,90 @@ func (m *member) deliverNext() (isWaiting bool, err error) {
 	m.takeAnswers(m.ctx)
 	var isPushed, isKnown, isClaimed bool
 	var blocked *t3.CallError
+	var beforeWake []*ipc.InboundMsg
+	var readyWakes []time.Time
 	m.locked(func() {
-		isPushed, isKnown, isClaimed, blocked = len(m.pushed) > 0, m.isKnown, m.isClaimed, m.blocked
-		if slices.ContainsFunc(m.pushed, func(push *ipc.InboundMsg) bool { return m.stuck[m.laneOf(&push.Inbound)] }) {
+		isKnown, isClaimed, blocked = m.isKnown, m.isClaimed, m.blocked
+		for len(m.wakes) > 0 {
+			behind := slices.DeleteFunc(m.wakes[0].behind, func(push *ipc.InboundMsg) bool {
+				return !slices.Contains(m.pushed, push)
+			})
+			if len(behind) > 0 {
+				m.wakes[0].behind = behind
+				beforeWake = behind
+				break
+			}
+			readyWakes = append(readyWakes, m.wakes[0].since)
+			m.wakes = m.wakes[1:]
+		}
+		isPushed = len(m.pushed) > 0
+		if len(beforeWake) == 0 && slices.ContainsFunc(m.pushed, func(push *ipc.InboundMsg) bool { return m.stuck[m.laneOf(&push.Inbound)] }) {
 			m.asked.Add(1) // or it would go ahead of what waits behind a voice note
 		}
 	})
+	for _, since := range readyWakes {
+		m.wokeAt(since)
+		m.asked.Add(1)
+	}
 	isBehind := m.isBehind()
 	switch {
 	case !isPushed && !isBehind, !isKnown && blocked == nil, !isClaimed: // the broker's answer brings a look at what waited before
 		return false, nil
 	case !isKnown:
 		return true, blocked
+	case len(beforeWake) > 0:
+		return true, m.handOverPushed(m.ctx, beforeWake)
 	case isBehind:
 		return true, m.catchUp(m.ctx)
 	}
-	return true, m.handOverNext(m.ctx)
+	return true, m.handOverPushed(m.ctx, nil)
 }
 
-// handOverNext hands over one pushed message: the first, or if that has to wait, the first of another chat or of
-// somebody else in the chat.
-func (m *member) handOverNext(ctx context.Context) error {
+// isDirectSleepCommand reports whether push is an unqueued command sent straight through while asleep.
+func isDirectSleepCommand(push *ipc.InboundMsg) bool {
+	if push.Covered != 0 || len(push.Inbound.Attachments) > 0 || !isOwn(push.Inbound) {
+		return false
+	}
+	word, rest := commandOf(&push.Inbound)
+	switch strings.ToLower(word) {
+	case "stop", "model", "effort", "options", "web", "compact":
+		return true
+	case "new", "clear":
+		return rest == ""
+	}
+	return false
+}
+
+// handOverPushed hands over one pushed message: the first, or if that has to wait, the first of another chat or of
+// somebody else in the chat. When only is set, only pushes from that slice are considered (those that arrived before a wake).
+func (m *member) handOverPushed(ctx context.Context, only []*ipc.InboundMsg) error {
 	var due []*ipc.InboundMsg
 	m.locked(func() {
+		source := only
+		if source == nil {
+			source = m.pushed
+		}
 		found := map[lane]bool{}
-		for _, push := range m.pushed {
-			if from := m.laneOf(&push.Inbound); !found[from] && !m.isStopped(&push.Inbound) {
+		for _, push := range source {
+			isDirect := isDirectSleepCommand(push)
+			if from := m.laneOf(&push.Inbound); !found[from] && (isDirect || !m.isStopped(&push.Inbound)) {
 				found[from], due = true, append(due, push)
 			}
 		}
 		slices.SortStableFunc(due, func(a, b *ipc.InboundMsg) int { return cmp.Compare(m.notTrying(&a.Inbound), m.notTrying(&b.Inbound)) })
 	})
 	var held error
+	var hadDirect, unblockedWake bool
+dueLoop:
 	for _, push := range due {
-		err := m.handOverOrStop(ctx, []c3types.Inbound{push.Inbound}, nil)
+		isDirect := isDirectSleepCommand(push)
+		hadDirect = hadDirect || isDirect
+		var err error
+		if isDirect {
+			err = m.handOverWith(ctx, []c3types.Inbound{push.Inbound}, true)
+		} else {
+			err = m.handOverOrStop(ctx, []c3types.Inbound{push.Inbound}, nil)
+		}
 		switch {
 		case err == nil:
 			m.finish(push)
@@ -792,10 +863,46 @@ func (m *member) handOverNext(ctx context.Context) error {
 		case errors.Is(err, errElsewhere): // its own chat's queue still has it
 			m.drop(push)
 		case !m.mayPass(err):
-			return err
+			held = err
+			break dueLoop
 		}
 		m.hold(err)
 		held = err
+		if isDirect {
+			m.locked(func() { // it waits on its own from now on, and holds up no waking
+				for i := range m.wakes {
+					if slices.Contains(m.wakes[i].behind, push) {
+						m.wakes[i].behind = slices.DeleteFunc(slices.Clone(m.wakes[i].behind), func(other *ipc.InboundMsg) bool { return other == push })
+						unblockedWake = true
+					}
+				}
+			})
+		}
+	}
+	if hadDirect {
+		var stops []*ipc.InboundMsg // a /stop passes a direct command that has to wait
+		m.locked(func() {
+			for _, push := range m.pushed {
+				word, _ := commandOf(&push.Inbound)
+				if strings.EqualFold(word, "stop") && len(push.Inbound.Attachments) == 0 && isOwn(push.Inbound) && !slices.Contains(due, push) && !m.isHanded(&push.Inbound) {
+					stops = append(stops, push)
+				}
+			}
+		})
+		if len(stops) > 0 && m.handOverWith(ctx, []c3types.Inbound{stops[len(stops)-1].Inbound}, true) == nil {
+			_ = m.change(func() {
+				for _, stop := range stops {
+					m.markHanded(keysOf(&stop.Inbound))
+				}
+			})
+			for _, stop := range stops {
+				m.finish(stop)
+			}
+			return nil
+		}
+	}
+	if unblockedWake {
+		return nil
 	}
 	return cmp.Or(held, errHeld)
 }
@@ -810,7 +917,7 @@ func (m *member) situation() (now string) {
 		for _, chat := range m.Chats {
 			stops = append(stops, chat.StoppedAt)
 		}
-		now = fmt.Sprint(len(m.pushed), stops, m.isCurrent, blocked, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns(0))), m.view.thread)
+		now = fmt.Sprint(len(m.pushed), len(m.wakes), stops, m.isCurrent, blocked, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns(0))), m.view.thread)
 	})
 	return now
 }

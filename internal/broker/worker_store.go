@@ -133,7 +133,8 @@ func (w *RouteWorker) accept(item inboundOccurrence, resender string) {
 		return
 	}
 	defer recoverGoroutine("worker.accept")
-	if w.broker.stopsAsleep(w.key, item.Inbound) {
+	isDone, queuedNotice := w.broker.passesAsleep(w.key, item.Inbound)
+	if isDone {
 		w.noteStored(item)
 		w.markPersisted(item.Inbound)
 		return
@@ -149,6 +150,9 @@ func (w *RouteWorker) accept(item inboundOccurrence, resender string) {
 	}
 	if m == nil {
 		return // stored before
+	}
+	if queuedNotice != "" && err == nil {
+		w.broker.sayOfSleep(w.key, queuedNotice, nil)
 	}
 	if len(w.batch) == 0 {
 		w.windowEnds = started.Add(w.debounceWindow())

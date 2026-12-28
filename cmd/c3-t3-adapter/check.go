@@ -102,6 +102,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"/t3 waiting sends a queued message now, or never", l.checkWaiting},
 		{"what follows /new stays behind it", l.checkAfterNew},
 		{"/sleep keeps messages until the thread is woken", l.checkSleep},
+		{"/model while asleep, then wake", l.checkModelAsleep},
 		{"full access goes before a message comes in", l.checkFullAccess},
 		{"the owner's tap keeps full access", l.checkKeep},
 		{"the owner's tap on the page gives full access, and takes it back", l.checkMode},

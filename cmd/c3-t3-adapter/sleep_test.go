@@ -396,3 +396,399 @@ func TestTheAdapterReportsTheEndAfterARestart(t *testing.T) {
 		hears(second)
 	}
 }
+
+// pushDirect sends a sleep-passing command over OpInbound with Covered=0 (not in the broker's queue).
+func (b *fakeBroker) pushDirect(in c3types.Inbound) {
+	b.set(func() { _ = b.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: in}) })
+}
+
+func TestSleepModelEffortOptionsWebAndTaps(t *testing.T) {
+	server, chat, _ := chatWithEffort(t, levels+","+fast, `[]`)
+	s := &sleepyChat{fakeBroker: chat}
+	s.sleeps()
+	s.writes(2)
+
+	// Named /model, /effort, /options act at once without waking.
+	chat.pushDirect(message(10, "/model large"))
+	eventually(t, "model large set", func() bool {
+		return slices.Contains(chat.received(), "This thread now uses Large.")
+	})
+	chat.pushDirect(message(11, "/effort low"))
+	eventually(t, "effort low set", func() bool {
+		return slices.Contains(chat.received(), "The effort is now Low. It counts at the latest from the next turn that a message starts.")
+	})
+	chat.pushDirect(message(12, "/options on"))
+	eventually(t, "fast mode set", func() bool {
+		return slices.Contains(chat.received(), "Fast mode is now on. It counts at the latest from the next turn that a message starts.")
+	})
+
+	// Interactive /model with button tap acts at once via Ask without waking.
+	chat.set(func() { chat.tap = "Small" })
+	chat.pushDirect(message(13, "/model"))
+	eventually(t, "interactive model set", func() bool {
+		return slices.Contains(chat.received(), "This thread now uses Small.")
+	})
+
+	// /web and /web off act at once without waking.
+	chat.pushDirect(message(14, "/web"))
+	eventually(t, "web attached", func() bool {
+		return slices.ContainsFunc(chat.received(), func(line string) bool { return strings.HasPrefix(line, "This thread has the web chat too.") })
+	})
+	chat.pushDirect(message(15, "/web off"))
+	eventually(t, "web detached", func() bool {
+		return slices.Contains(chat.received(), "The web chat is off this thread.")
+	})
+
+	settle()
+	if got := numbersOf(server); len(got) != 0 {
+		t.Fatalf("waiting messages ran while asleep: %v", got)
+	}
+	s.wakes()
+	s.expectAll(t, server)
+}
+
+func TestSleepCompactWithoutWaking(t *testing.T) {
+	server, chat, _ := connectedChat(t)
+	s := &sleepyChat{fakeBroker: chat}
+	s.sleeps()
+	s.writes(2)
+
+	compactMsgID := make(chan string, 1)
+	server.set(func() {
+		server.onDispatch = func(cmd map[string]any) {
+			if text, _ := cmd["text"].(string); text == "/compact" {
+				if id, _ := cmd["messageId"].(string); id != "" {
+					select {
+					case compactMsgID <- id:
+					default:
+					}
+				}
+			}
+		}
+	})
+	chat.pushDirect(message(10, "/compact"))
+	var msgID string
+	select {
+	case msgID = <-compactMsgID:
+	case <-time.After(5 * time.Second):
+		t.Fatal("never happened: /compact dispatched")
+	}
+	server.tell(
+		`turn-item.updated {"id":"item:c","type":"compaction","runId":"run:1","status":"completed","ordinal":2}`,
+		runIs("run:1", 1, "completed", msgID),
+	)
+	eventually(t, "Compacted. notice", func() bool { return slices.Contains(chat.received(), "Compacted.") })
+	settle()
+	if got := numbersOf(server); len(got) != 0 {
+		t.Fatalf("waiting messages ran during /compact while asleep: %v", got)
+	}
+	s.wakes()
+	s.expectAll(t, server)
+}
+
+func TestSleepNewEmptyVsQueued(t *testing.T) {
+	t.Run("empty queue acts at once without waking", func(t *testing.T) {
+		server, chat, _ := connectedChat(t)
+		s := &sleepyChat{fakeBroker: chat}
+		s.sleeps()
+
+		chat.pushDirect(message(10, "/new"))
+		eventually(t, "/new acknowledged", func() bool {
+			return slices.Contains(chat.received(), "Your next message starts with an empty context.")
+		})
+		s.writes(1)
+		settle()
+		if got := numbersOf(server); len(got) != 0 {
+			t.Fatalf("message ran while asleep after /new: %v", got)
+		}
+		s.wakes()
+		s.expectAll(t, server)
+		var fresh bool
+		for _, cmd := range server.taken() {
+			if cmd["type"] == "message.dispatch" {
+				fresh, _ = cmd["freshContext"].(bool)
+			}
+		}
+		if !fresh {
+			t.Fatal("first message after asleep /new did not get freshContext=true")
+		}
+	})
+
+	t.Run("queued behind waiting message preserves old session", func(t *testing.T) {
+		server, chat, _ := connectedChat(t)
+		s := &sleepyChat{fakeBroker: chat}
+		s.sleeps()
+		chat.set(func() {
+			chat.queue = []c3types.Inbound{
+				message(1, "§1"),
+				message(2, "/new"),
+				message(3, "§2"),
+			}
+		})
+		s.wakes()
+		waitForEmptyQueue(t, chat)
+		settle()
+		var dispatches []map[string]any
+		for _, cmd := range server.taken() {
+			if cmd["type"] == "message.dispatch" {
+				dispatches = append(dispatches, cmd)
+			}
+		}
+		if len(dispatches) != 2 {
+			t.Fatalf("dispatches = %d, want 2", len(dispatches))
+		}
+		if fresh, _ := dispatches[0]["freshContext"].(bool); fresh || !strings.Contains(dispatches[0]["text"].(string), "§1") {
+			t.Errorf("first dispatch = %+v, want §1 without freshContext", dispatches[0])
+		}
+		if fresh, _ := dispatches[1]["freshContext"].(bool); !fresh || !strings.Contains(dispatches[1]["text"].(string), "§2") {
+			t.Errorf("second dispatch = %+v, want §2 with freshContext", dispatches[1])
+		}
+	})
+}
+
+func TestSleepBackToBackCommandsAndWakeOrder(t *testing.T) {
+	t.Run("model then effort then wake then message", func(t *testing.T) {
+		server, chat, adapter := chatWithEffort(t, levels, `[]`)
+		m := adapter.members[threadID]
+		s := &sleepyChat{fakeBroker: chat}
+		s.sleeps()
+		s.writes(2)
+		// Also verify StoppedAt doesn't block direct sleep commands or deadlock wake.
+		_ = m.change(func() { m.chat().StoppedAt, m.isChanged = 5, true })
+
+		// Lock handing briefly so all four frames arrive in listen() before deliverNext() starts.
+		m.handing.Lock()
+		chat.set(func() {
+			_ = chat.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: message(10, "/model large")})
+			_ = chat.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: message(11, "/effort low")})
+			chat.isAsleep = false
+			_ = chat.conn.WriteJSON(ipc.SessionAwakeMsg{Op: ipc.OpSessionAwake, Since: time.Now()})
+			s.next++
+			after := message(s.next, fmt.Sprintf("§%d", s.next))
+			chat.queue = append(chat.queue, after)
+			chat.covered["after"] = []int64{after.MessageID}
+			_ = chat.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: after, Covered: 1, DeliveryToken: "after"})
+		})
+		eventually(t, "frames queued in adapter", func() (ok bool) {
+			m.locked(func() { ok = len(m.pushed) == 3 && len(m.wakes) == 1 })
+			return ok
+		})
+		m.handing.Unlock()
+
+		s.expectAll(t, server)
+		taken := server.taken()
+		if len(taken) < 3 {
+			t.Fatalf("taken = %v", taken)
+		}
+		if taken[0]["type"] != "thread.model-selection.set" || taken[0]["modelSelection"].(t3.Model).Model != "large" {
+			t.Fatalf("first command = %+v, want /model large", taken[0])
+		}
+		secondSel, ok := taken[1]["modelSelection"].(t3.Model)
+		if taken[1]["type"] != "thread.model-selection.set" || !ok || secondSel.Model != "large" || !slices.Contains(secondSel.Options, t3.Option{ID: "effort", Value: "low"}) {
+			t.Fatalf("second command = %+v, want /effort low on large", taken[1])
+		}
+		if taken[2]["type"] != "message.dispatch" {
+			t.Fatalf("third command = %+v, want message.dispatch", taken[2])
+		}
+	})
+
+	t.Run("compact then wake keeps compact first", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		m := adapter.members[threadID]
+		s := &sleepyChat{fakeBroker: chat}
+		s.sleeps()
+		s.writes(2)
+
+		m.handing.Lock()
+		chat.set(func() {
+			_ = chat.conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: message(10, "/compact")})
+			chat.isAsleep = false
+			_ = chat.conn.WriteJSON(ipc.SessionAwakeMsg{Op: ipc.OpSessionAwake, Since: time.Now()})
+		})
+		eventually(t, "compact and wake queued", func() (ok bool) {
+			m.locked(func() { ok = len(m.pushed) == 1 && len(m.wakes) == 1 })
+			return ok
+		})
+		m.handing.Unlock()
+
+		s.expectAll(t, server)
+		texts := server.texts()
+		if len(texts) < 2 || texts[0] != "/compact" {
+			t.Fatalf("texts = %q, want /compact first", texts)
+		}
+	})
+
+	t.Run("interactive /model does not block following /effort", func(t *testing.T) {
+		server, chat, _ := chatWithEffort(t, levels, `[]`)
+		s := &sleepyChat{fakeBroker: chat}
+		s.sleeps()
+		asking, holdTap := make(chan struct{}), make(chan struct{})
+		var conn *ipc.Conn
+		chat.set(func() {
+			conn = chat.conn
+			chat.tap = "Large"
+			chat.beforeTap = func() { close(asking); <-holdTap }
+		})
+		chat.pushDirect(message(10, "/model"))
+		select {
+		case <-asking:
+		case <-time.After(5 * time.Second):
+			t.Fatal("/model never asked")
+		}
+		// Send /effort low while /model's Ask is still open (fakeBroker.serve is parked in beforeTap).
+		_ = conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: message(11, "/effort low")})
+		eventually(t, "/effort low applied in T3 while /model waits for tap", func() bool {
+			for _, cmd := range server.taken() {
+				if sel, ok := cmd["modelSelection"].(t3.Model); ok && slices.Contains(sel.Options, t3.Option{ID: "effort", Value: "low"}) {
+					return true
+				}
+			}
+			return false
+		})
+		close(holdTap)
+		eventually(t, "/model finishes after tap", func() bool {
+			return slices.Contains(chat.received(), "This thread now uses Large.")
+		})
+	})
+
+	t.Run("replayed direct command after adapter restart is not done twice", func(t *testing.T) {
+		server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+		server.set(func() {
+			server.providers = `{"instanceId":"claude","models":[{"slug":"small","name":"Small"},{"slug":"large","name":"Large"}]}`
+		})
+		a := startAdapter(t, server, folder)
+		server.tell(`thread.updated {"id":"thread:1","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small","options":[]}}`)
+		waitForThread(t, a, "initial", func(thread t3.Thread) bool { return thread.ModelSelection.Model == "small" })
+		s := &sleepyChat{fakeBroker: chat}
+		s.sleeps()
+
+		chat.pushDirect(message(20, "/model large"))
+		eventually(t, "model large applied", func() bool {
+			return slices.Contains(chat.received(), "This thread now uses Large.")
+		})
+		a.stop()
+		a = newAdapter(t, server, folder)
+		eventually(t, "topic reattached", func() bool { return a.members[threadID].topic() == "alpha" })
+		before := len(server.taken())
+		chat.pushDirect(message(20, "/model large"))
+		settle()
+		if len(server.taken()) != before {
+			t.Fatalf("replayed /model ran again after restart: %v", server.taken()[before:])
+		}
+		a.stop()
+	})
+}
+
+func refuseCompact(server *fakeT3) {
+	server.refuses(func(c map[string]any) error {
+		if text, _ := c["text"].(string); strings.Contains(text, "/compact") {
+			return &t3.CallError{Reason: "Not while a turn runs."}
+		}
+		return nil
+	})
+}
+
+func TestStopPassesRefusedCompactAsleep(t *testing.T) {
+	server, chat, _ := connectedChat(t)
+	s := &sleepyChat{fakeBroker: chat}
+	s.writes(1)
+	waitForTexts(t, server, 1)
+	waitForEmptyQueue(t, chat)
+	s.sleeps()
+	s.writes(1)
+	refuseCompact(server)
+
+	chat.pushDirect(message(10, "/compact"))
+	eventually(t, "compact refusal notice", func() bool { return len(chat.received()) > 0 })
+	chat.pushDirect(message(11, "/stop"))
+	eventually(t, "/stop reaches T3", func() bool { return slices.Contains(server.kinds(), "thread.stop") })
+	settle()
+	if got := numbersOf(server); !slices.Equal(got, []int64{1}) {
+		t.Fatalf("asleep waiting message ran: %v", got)
+	}
+}
+
+func TestStopPassesCompactHeldByFullAccessAsleep(t *testing.T) {
+	a := withMode(t, "claudeAgent", "auto")
+	a.says("one")
+	a.inT3("full-access")
+	s := &sleepyChat{fakeBroker: a.chat}
+	s.sleeps()
+
+	a.chat.pushDirect(message(50, "/compact"))
+	eventually(t, "full-access hold notice", func() bool { return len(a.chat.received()) > 0 })
+	settle()
+	a.chat.pushDirect(message(51, "/stop"))
+	eventually(t, "/stop reaches T3", func() bool { return slices.Contains(a.server.kinds(), "thread.stop") })
+}
+
+func TestWakeAndStopPassRefusedCompact(t *testing.T) {
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+	chat.more = []ipc.RouteRef{webChat()}
+	startAdapter(t, server, folder)
+	s := &sleepyChat{fakeBroker: chat, isInWeb: map[int64]bool{2: true}}
+	s.writes(1)
+	waitForTexts(t, server, 1)
+	waitForEmptyQueue(t, chat)
+	s.sleeps()
+	s.writesIn(webChat(), 1)
+	refuseCompact(server)
+
+	chat.pushDirect(message(10, "/compact"))
+	eventually(t, "compact refusal notice", func() bool { return len(chat.received()) > 0 })
+	s.wakes()
+	eventually(t, "web chat message delivered after wake", func() bool { return slices.Equal(numbersOf(server), []int64{1, 2}) })
+
+	chat.push(message(12, "/stop"))
+	eventually(t, "/stop after wake reaches T3 and clears queue", func() bool {
+		return slices.Contains(server.kinds(), "thread.stop") && chat.queued() == 0
+	})
+}
+
+func TestNonOwnerStopCannotBypassRefusedCompact(t *testing.T) {
+	forwarded := message(13, "/stop")
+	forwarded.ForwardOrigin = &c3types.ForwardOrigin{Kind: "user", Name: "other"}
+	attached := message(14, "/stop")
+	attached.Attachments = []c3types.Attachment{{Kind: "document", FileID: "f1"}}
+	fromPage := message(15, "/stop")
+	fromPage.FromPage = true
+	rawGuest := message(16, "/stop")
+	rawGuest.Sender = c3types.Sender{UserID: 7, Username: "ann", Guest: "ann"}
+
+	for name, in := range map[string]c3types.Inbound{
+		"marked guest": fromGuest(12, "/stop"),
+		"raw guest":    rawGuest,
+		"forwarded":    forwarded,
+		"attached":     attached,
+		"from page":    fromPage,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, _ := connectedChat(t)
+			s := &sleepyChat{fakeBroker: chat}
+			s.writes(1)
+			waitForTexts(t, server, 1)
+			waitForEmptyQueue(t, chat)
+			s.sleeps()
+			refuseCompact(server)
+
+			chat.pushDirect(message(10, "/compact"))
+			eventually(t, "compact refusal notice", func() bool { return len(chat.received()) > 0 })
+			chat.pushDirect(in)
+			settle()
+			if slices.Contains(server.kinds(), "thread.stop") {
+				t.Fatalf("%s /stop reached T3: %v", name, server.kinds())
+			}
+		})
+	}
+}
+
+func TestStopPassesUnstoredOrdinaryMessageAwake(t *testing.T) {
+	a := withMode(t, "claudeAgent", "auto")
+	a.says("one")
+	a.inT3("full-access")
+	a.chat.pushDirect(message(50, "an ordinary message"))
+	eventually(t, "full-access hold notice", func() bool { return len(a.chat.received()) > 0 })
+	settle()
+	a.chat.pushDirect(message(51, "/stop"))
+	eventually(t, "/stop passes unstored message", func() bool { return slices.Contains(a.server.kinds(), "thread.stop") })
+}

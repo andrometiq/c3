@@ -418,24 +418,73 @@ func (b *Broker) wakeWordsKeeping(chat RouteKey, keepMsg int64) string {
 	return fmt.Sprintf("☀️ Awake. Giving it your %d messages.", waited)
 }
 
-// stopsAsleep passes a /stop on to a thread that sleeps, whose turn can still run. In the queue it would stop the turn that
-// begins at waking.
-func (b *Broker) stopsAsleep(chat RouteKey, in *c3types.Inbound) (isDone bool) {
-	word, _ := commandIn(in.Text)
-	if !strings.EqualFold(word, "/stop") || len(in.Attachments) > 0 || in.ForwardOrigin != nil || isBoardFromPageInbound(in) || b.isFromGuest(in) {
+type sleepCommandKind int
+
+const (
+	sleepCommandWait  sleepCommandKind = iota // waits in the queue
+	sleepCommandNow                           // passes at once while asleep
+	sleepCommandEmpty                         // passes at once only when bare and nothing waits
+)
+
+// sleepCommands are the chat commands that can pass while a T3 thread sleeps.
+var sleepCommands = map[string]sleepCommandKind{
+	"/stop":    sleepCommandNow,
+	"/model":   sleepCommandNow,
+	"/effort":  sleepCommandNow,
+	"/options": sleepCommandNow,
+	"/web":     sleepCommandNow,
+	"/compact": sleepCommandNow,
+	"/new":     sleepCommandEmpty,
+	"/clear":   sleepCommandEmpty,
+}
+
+func (b *Broker) hasWaiting(stub *Stub) bool {
+	if b.Queue == nil {
 		return false
+	}
+	for _, route := range stub.Routes() {
+		if b.Queue.StatusFor(queueRouteKey(route)).Pending > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// passesAsleep passes a command that works while a T3 thread sleeps straight to its adapter, without waking it.
+// When /new or /clear must wait behind earlier messages, it returns isDone=false with a short notice to send once stored.
+func (b *Broker) passesAsleep(chat RouteKey, in *c3types.Inbound) (isDone bool, queuedNotice string) {
+	if in.IsEvent() {
+		return false, ""
+	}
+	word, rest := commandIn(in.Text)
+	name := strings.ToLower(word)
+	kind := sleepCommands[name]
+	if kind == sleepCommandWait || kind == sleepCommandEmpty && rest != "" || len(in.Attachments) > 0 || in.ForwardOrigin != nil || isBoardFromPageInbound(in) || b.isFromGuest(in) {
+		return false, ""
 	}
 	stub := b.gated(chat) // a waking in another chat comes before it or after it
 	if stub == nil {
-		return false
+		return false, ""
 	}
-	isDone, isTold := b.isAsleepByNow(stub, false), false
-	if conn, _ := stub.ConnValue().(*ipc.Conn); isDone && conn != nil {
+	if !b.isAsleepByNow(stub, false) {
+		stub.sleepGate.Unlock()
+		return false, ""
+	}
+	if kind == sleepCommandEmpty && b.hasWaiting(stub) {
+		stub.sleepGate.Unlock()
+		return false, name + " waits in the queue, as earlier messages are for the old session."
+	}
+	isTold := false
+	if conn, _ := stub.ConnValue().(*ipc.Conn); conn != nil {
 		isTold = conn.WriteJSON(ipc.InboundMsg{Op: ipc.OpInbound, Inbound: *in}) == nil
 	}
 	stub.sleepGate.Unlock()
-	if isDone && !isTold {
-		b.sayOfSleep(chat, notStoppedText, nil)
+	if !isTold {
+		text := fmt.Sprintf("T3 isn't reachable, so %s did nothing.", name)
+		if name == "/stop" {
+			text = notStoppedText
+		}
+		b.sayOfSleep(chat, text, nil)
 	}
-	return isDone
+	return true, ""
 }

@@ -44,6 +44,8 @@ type sleepAgent struct {
 
 	mu     sync.Mutex
 	got    []int
+	pushed []string
+	asks   []ipc.AskResultMsg
 	woken  time.Time       // as the last answer to a claim said
 	hasRow map[string]bool // also after a restart
 	frames []string
@@ -215,6 +217,21 @@ func (a *sleepAgent) run(peer *ipc.Conn) {
 			case ipc.OpInbound:
 				if kind = "push"; strings.Contains(string(raw), " was taken by ") {
 					kind = "lost"
+				} else {
+					var push ipc.InboundMsg
+					if json.Unmarshal(raw, &push) == nil {
+						a.mu.Lock()
+						a.pushed = append(a.pushed, push.Inbound.Text)
+						a.mu.Unlock()
+					}
+				}
+			case ipc.OpAskResult:
+				kind = "ask_result"
+				var answer ipc.AskResultMsg
+				if json.Unmarshal(raw, &answer) == nil {
+					a.mu.Lock()
+					a.asks = append(a.asks, answer)
+					a.mu.Unlock()
 				}
 			case ipc.OpRecoverSessionResult, ipc.OpAttached:
 				kind = "chat"
@@ -325,6 +342,18 @@ func (a *sleepAgent) has() []int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.got)
+}
+
+func (a *sleepAgent) pushedTexts() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.pushed)
+}
+
+func (a *sleepAgent) askResults() []ipc.AskResultMsg {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.asks)
 }
 
 func (a *sleepAgent) kinds() []string {
@@ -1575,4 +1604,366 @@ func TestSleepGuestsAndBoardsUnchanged(t *testing.T) {
 	if slices.Contains(ch.deletedSnapshot(), guestNotices[0].id) {
 		t.Errorf("guest notice %d was deleted on wake", guestNotices[0].id)
 	}
+}
+
+func TestSleepCommandsPassWithoutWaking(t *testing.T) {
+	rig := newSleepRig(t)
+	rig.sleeps()
+	rig.writes(1)
+	rig.waits(1)
+
+	cmds := []string{
+		"/model",
+		"/model sonnet",
+		"/MODEL@mybot opus",
+		"/effort",
+		"/effort high",
+		"/options",
+		"/options fastMode",
+		"/web",
+		"/web off",
+		"/compact",
+	}
+	for _, cmd := range cmds {
+		rig.next++
+		rig.says(cmd)
+	}
+	waitUntil(t, "all commands pushed", func() bool { return len(rig.agent.pushedTexts()) == len(cmds) })
+	if got := rig.agent.pushedTexts(); !slices.Equal(got, cmds) {
+		t.Fatalf("pushed = %q, want %q", got, cmds)
+	}
+	if !rig.b.isAsleep(rig.holder()) {
+		t.Fatal("thread woke up on a sleep-passing command")
+	}
+	rig.waits(1) // none of the commands entered the queue
+	rig.expectAsleep()
+	rig.wakes()
+	rig.expect(1)
+
+	// Idle by clock with nothing waiting yet: /model passes without recording a sleep, and the next message still sleeps.
+	rig.ends(time.Now().Add(-3 * time.Hour))
+	rig.wokenAgo(2 * time.Hour)
+	before := len(rig.agent.pushedTexts())
+	rig.next++
+	rig.says("/model haiku")
+	waitUntil(t, "clock-idle /model pushed", func() bool { return len(rig.agent.pushedTexts()) == before+1 })
+	if rig.b.isAsleep(rig.holder()) {
+		t.Fatal("passing /model with empty queue recorded sleep")
+	}
+	rig.writes(1)
+	waitUntil(t, "subsequent message sleeps", func() bool { return rig.b.isAsleep(rig.holder()) })
+	rig.waits(1)
+}
+
+// Taps on /model, /effort, /options, /web travel via OpAskRegister ("ask:<id>:<idx>") -> resolveAsk -> OpAskResult,
+// bypassing the sleep gate, while generic agent buttons still wait in the queue.
+func TestSleepAskTapsCountWhileOtherTapsWait(t *testing.T) {
+	rig := newSleepRig(t)
+	rig.sleeps()
+	rig.writes(1)
+	rig.waits(1)
+
+	route := ipc.RouteID(t3TestTopic.Channel, t3TestTopic.ChatID, topicPointer(t3TestTopic))
+	beforeReplies := len(rig.ch.sendRepliesSnapshot())
+	if err := rig.agent.peer.WriteJSON(ipc.AskRegisterReq{
+		Op:           ipc.OpAskRegister,
+		AskID:        "mdl12345",
+		Question:     "Which model for this thread? Now: Small",
+		Options:      []string{"Small", "Large"},
+		OnlyRoute:    route,
+		NotForGuests: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var askData string
+	waitUntil(t, "ask keyboard sent", func() bool {
+		for _, reply := range rig.ch.sendRepliesSnapshot()[beforeReplies:] {
+			if strings.HasPrefix(reply.Text, "Which model") && len(reply.Buttons) >= 2 {
+				askData = reply.Buttons[1][0].Data
+				return true
+			}
+		}
+		return false
+	})
+	if !strings.HasPrefix(askData, askCallbackPrefix) {
+		t.Fatalf("ask button data = %q, want prefix %q", askData, askCallbackPrefix)
+	}
+	// Tap the ask button: resolves immediately via OpAskResult without waking.
+	rig.taps(askData, guestTestOwner)
+	waitUntil(t, "OpAskResult delivered", func() bool { return len(rig.agent.askResults()) == 1 })
+	if got := rig.agent.askResults()[0]; got.AskID != "mdl12345" || !slices.Equal(got.Answer.Selected, []string{"Large"}) {
+		t.Fatalf("ask result = %+v", got)
+	}
+	if !rig.b.isAsleep(rig.holder()) {
+		t.Fatal("ask tap woke thread")
+	}
+	rig.waits(1) // ask tap was NOT queued
+
+	// Generic tap (not ask:/perm:/c3:) still waits in the queue while asleep.
+	rig.next++
+	rig.taps("§2", guestTestOwner)
+	rig.waits(2)
+	rig.expectAsleep()
+	rig.wakes()
+	rig.expect(2)
+}
+
+func TestSleepNewAndClear(t *testing.T) {
+	rig := newSleepRig(t)
+	rig.addsWeb()
+	rig.sleeps()
+
+	// Empty queue across all chats: bare /new and /clear pass immediately without waking.
+	for _, cmd := range []string{"/new", "/clear"} {
+		rig.next++
+		rig.says(cmd)
+	}
+	waitUntil(t, "bare /new and /clear passed", func() bool { return len(rig.agent.pushedTexts()) == 2 })
+	if got := rig.agent.pushedTexts(); !slices.Equal(got, []string{"/new", "/clear"}) {
+		t.Fatalf("pushed = %q", got)
+	}
+	if !rig.b.isAsleep(rig.holder()) || len(queuedRows(t, rig.b, t3TestTopic)) != 0 {
+		t.Fatal("expected thread still asleep with empty queue")
+	}
+
+	// /new and /clear with words carry a user message, so they always wait in the queue even when empty.
+	rig.next++
+	rig.says("/new start fresh")
+	rig.waits(1)
+	if len(rig.agent.pushedTexts()) != 2 {
+		t.Fatalf("/new with words passed while asleep: %q", rig.agent.pushedTexts())
+	}
+
+	// With a message waiting in the same chat: bare /new and /clear stay in the queue with a short notice.
+	rig.next++
+	rig.says("/new")
+	rig.hears("/new waits in the queue, as earlier messages are for the old session.")
+	rig.next++
+	rig.says("/clear")
+	rig.hears("/clear waits in the queue, as earlier messages are for the old session.")
+	rig.waits(3)
+	if len(rig.agent.pushedTexts()) != 2 {
+		t.Fatalf("queued /new or /clear passed while messages waited: %q", rig.agent.pushedTexts())
+	}
+	rows := queuedRows(t, rig.b, t3TestTopic)
+	if got := []string{rows[0].Text, rows[1].Text, rows[2].Text}; !slices.Equal(got, []string{"/new start fresh", "/new", "/clear"}) {
+		t.Fatalf("queue order = %q", got)
+	}
+
+	// Drain via wake, sleep again, queue in web chat only: /new in Telegram must still stay queued.
+	rig.wakes()
+	waitUntil(t, "queue drained", rig.isThrough)
+	rig.sleeps()
+	rig.writesInWeb(1)
+	waitUntil(t, "web message queued", func() bool { return len(queuedRows(t, rig.b, sleepTestWeb)) == 1 })
+	beforePushed := len(rig.agent.pushedTexts())
+	beforeNotice := rig.lines("/new waits in the queue, as earlier messages are for the old session.")
+	rig.next++
+	rig.says("/new")
+	waitUntil(t, "/new notice when web waits", func() bool {
+		return rig.lines("/new waits in the queue, as earlier messages are for the old session.") == beforeNotice+1
+	})
+	rig.waits(1)
+	if len(rig.agent.pushedTexts()) != beforePushed {
+		t.Fatalf("/new passed while web chat had waiting messages: %q", rig.agent.pushedTexts()[beforePushed:])
+	}
+}
+
+func TestSleepCommandsRefusedForGuestsForwardsFilesAndPages(t *testing.T) {
+	rig := newSleepRig(t)
+	boards := &fakeBoardChannel{fakeChannel: &fakeChannel{}}
+	registerTestChannel(rig.b, boards)
+	rig.b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.Channels[channel.BoardChannelName] = mappings.ChannelConfig{DebounceMS: 5}
+	})
+	rig.asks(rig.agent, ipc.AttachReq{Op: ipc.OpAttach, Expr: "+board:plan"})
+	board, ok := boards.BoardByName("plan")
+	if !ok {
+		t.Fatal("board not created")
+	}
+	rig.sleeps()
+
+	host := NewBrokerHost(rig.b, "telegram")
+	for _, cmd := range []string{"/model sonnet", "/effort high", "/options on", "/web", "/compact", "/new", "/clear", "/stop"} {
+		// Guest sender (direct Emit, bypassing HandleCommand's silent drop too)
+		rig.next++
+		guest := rig.in(cmd)
+		guest.Sender.UserID = guestTestMember
+		host.Emit(guest)
+
+		// Forwarded command
+		rig.next++
+		fwd := rig.in(cmd)
+		fwd.ForwardOrigin = &c3types.ForwardOrigin{Name: "someone"}
+		host.Emit(fwd)
+
+		// Command with file attachment
+		rig.next++
+		withFile := rig.in(cmd)
+		withFile.Attachments = []c3types.Attachment{{Kind: "document", FileID: "doc-1"}}
+		host.Emit(withFile)
+
+		// From a board's page
+		rig.next++
+		page := messageFrom(board.Number, guestTestOwner, rig.next, cmd)
+		page.Channel = channel.BoardChannelName
+		page.FromPage = true
+		NewBrokerHost(rig.b, channel.BoardChannelName).Emit(page)
+	}
+	rig.catchesUp()
+	time.Sleep(50 * time.Millisecond)
+	if got := rig.agent.pushedTexts(); len(got) != 0 {
+		t.Fatalf("ineligible commands passed while asleep: %q", got)
+	}
+	if !rig.b.isAsleep(rig.holder()) {
+		t.Fatal("thread woke up")
+	}
+}
+
+func TestSleepCommandsWhenDisconnectedAndAfterRestart(t *testing.T) {
+	rig := newSleepRig(t)
+	rig.sleeps()
+	_ = rig.agent.peer.Close()
+	<-rig.agent.ended
+	waitUntil(t, "connection closed", func() bool { return rig.holder().ConnValue() == nil })
+
+	for _, tc := range []struct{ cmd, want string }{
+		{"/stop", notStoppedText},
+		{"/model sonnet", "T3 isn't reachable, so /model did nothing."},
+		{"/effort high", "T3 isn't reachable, so /effort did nothing."},
+		{"/options on", "T3 isn't reachable, so /options did nothing."},
+		{"/web off", "T3 isn't reachable, so /web did nothing."},
+		{"/compact", "T3 isn't reachable, so /compact did nothing."},
+		{"/new", "T3 isn't reachable, so /new did nothing."},
+		{"/clear", "T3 isn't reachable, so /clear did nothing."},
+	} {
+		rig.next++
+		rig.says(tc.cmd)
+		rig.hears(tc.want)
+	}
+	rig.catchesUp()
+	if rows := queuedRows(t, rig.b, t3TestTopic); len(rows) != 0 {
+		t.Fatalf("disconnected commands entered queue: %+v", rows)
+	}
+
+	// Restart broker and reconnect: none of those commands was queued or runs now.
+	rig.restart()
+	rig.expectAsleep()
+	if got := rig.agent.pushedTexts(); len(got) != 0 {
+		t.Fatalf("commands replayed after restart: %q", got)
+	}
+
+	// Connected command: delivered once, not left in queue.
+	rig.next++
+	rig.says("/model opus")
+	waitUntil(t, "/model opus pushed", func() bool { return len(rig.agent.pushedTexts()) == 1 })
+	rig.catchesUp()
+	if got := rig.agent.pushedTexts(); !slices.Equal(got, []string{"/model opus"}) {
+		t.Fatalf("pushed = %q", got)
+	}
+	if rows := queuedRows(t, rig.b, t3TestTopic); len(rows) != 0 {
+		t.Fatalf("passed command also left in queue: %+v", rows)
+	}
+
+	// Restart broker + adapter after command passed: never done twice.
+	rig.restart()
+	rig.wakes()
+	rig.catchesUp()
+	time.Sleep(50 * time.Millisecond)
+	if got := rig.agent.pushedTexts(); !slices.Equal(got, []string{"/model opus"}) {
+		t.Fatalf("command replayed after broker+adapter restart: %q", got)
+	}
+}
+
+func TestSleepCommandsOrderAndConcurrentWake(t *testing.T) {
+	rig := newSleepRig(t)
+	rig.addsWeb()
+	rig.sleeps()
+	rig.writes(1)
+	rig.waits(1)
+
+	// Two commands right after each other keep exact order.
+	rig.next++
+	rig.says("/model sonnet")
+	rig.next++
+	rig.says("/effort high")
+	waitUntil(t, "both commands pushed", func() bool { return len(rig.agent.pushedTexts()) == 2 })
+	if got := rig.agent.pushedTexts(); !slices.Equal(got, []string{"/model sonnet", "/effort high"}) {
+		t.Fatalf("order = %q", got)
+	}
+
+	// Command followed immediately by /wake in the same chat: push arrives before awake.
+	rig.agent.mu.Lock()
+	rig.agent.frames = nil
+	rig.agent.mu.Unlock()
+	rig.next++
+	rig.says("/compact")
+	rig.says("/wake")
+	rig.expect(1)
+	frames := slices.DeleteFunc(rig.agent.kinds(), func(kind string) bool { return kind == "look" })
+	if len(frames) < 2 || frames[0] != "push" || frames[1] != "awake" {
+		t.Fatalf("same-chat /compact then /wake frames = %q", frames)
+	}
+
+	// Concurrent command from web chat and /wake from Telegram: serialized by sleepGate, never lost or doubled.
+	for range 15 {
+		rig.sleeps()
+		rig.writes(1)
+		rig.waits(1)
+		rig.agent.mu.Lock()
+		rig.agent.frames = nil
+		rig.agent.pushed = nil
+		rig.agent.mu.Unlock()
+
+		rig.next++
+		cmdMsg := messageFrom(guestTestOwner, guestTestOwner, rig.next, "/model haiku")
+		cmdMsg.Channel = "web"
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			NewBrokerHost(rig.b, "web").Emit(cmdMsg)
+		}()
+		go func() {
+			defer wg.Done()
+			rig.b.wakeWords(t3TestTopic)
+		}()
+		wg.Wait()
+		waitUntil(t, "all drained", rig.isThrough)
+		waitUntil(t, "model command delivered", func() bool {
+			return slices.Contains(rig.agent.pushedTexts(), "/model haiku")
+		})
+		count := 0
+		for _, text := range rig.agent.pushedTexts() {
+			if text == "/model haiku" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("/model haiku delivered %d times", count)
+		}
+		frames := slices.DeleteFunc(rig.agent.kinds(), func(kind string) bool { return kind == "look" })
+		if !slices.Contains(frames, "awake") || !slices.Contains(frames, "push") {
+			t.Fatalf("missing frame in %q", frames)
+		}
+	}
+}
+
+func TestSleepBrokerCommandsWork(t *testing.T) {
+	rig := newSleepRig(t)
+	rig.sleeps()
+	rig.writes(1)
+	rig.waits(1)
+
+	host := NewBrokerHost(rig.b, "telegram")
+	for _, cmd := range []string{"/status", "/queue", "/drain", "/watch", "/t3", "/t3 find foo", "/t3 name New Name", "/t3 steps", "/t3 changes", "/t3 waiting", "/private"} {
+		rig.next++
+		if _, handled := host.HandleCommand(rig.in(cmd)); !handled {
+			t.Errorf("%q was not handled by broker while asleep", cmd)
+		}
+	}
+	if !rig.b.isAsleep(rig.holder()) {
+		t.Fatal("broker command woke sleeping thread")
+	}
+	rig.waits(1)
 }

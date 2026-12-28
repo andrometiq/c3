@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/capability"
@@ -77,7 +79,7 @@ var slashCommand = regexp.MustCompile(`^/([A-Za-z][\w:-]*)(?:@\w+)?(?:\s+|$)`)
 func commandOf(in *c3types.Inbound) (word, rest string) {
 	text := strings.TrimSpace(in.Text)
 	found := slashCommand.FindStringSubmatch(text)
-	if found == nil || len(in.Merged) > 0 || in.ForwardOrigin != nil || in.IsEvent() || in.FromPage {
+	if found == nil || len(in.Merged) > 0 || in.ForwardOrigin != nil || in.IsEvent() || !isOwn(*in) {
 		return "", ""
 	}
 	return found[1], strings.TrimSpace(text[len(found[0]):])
@@ -248,6 +250,10 @@ func allOf[T any](all []T, holds func(T) bool) bool {
 // handOver gives messages from the chats to T3, or does what they ask of C3. It returns nil once T3 has them all. One
 // that has to wait holds back only what comes after it in its lane. The caller holds handing until the broker knows it too.
 func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error {
+	return m.handOverWith(ctx, messages, false)
+}
+
+func (m *member) handOverWith(ctx context.Context, messages []c3types.Inbound, isDirect bool) error {
 	var held error
 	waits := map[lane]bool{}
 	for _, batch := range m.inOrder(messages) {
@@ -286,7 +292,7 @@ func (m *member) handOver(ctx context.Context, messages []c3types.Inbound) error
 		var err error
 		var isAnswer bool
 		if send.IsRaw {
-			err = m.command(ctx, chat, send, batch[0], word, rest)
+			err = m.command(ctx, chat, send, batch[0], word, rest, isDirect)
 		} else if isAnswer, err = m.takeAnswer(ctx, chat, keys, batch); err == nil && !isAnswer {
 			err = m.dispatch(ctx, chat, send, batch, "")
 		}
@@ -355,7 +361,9 @@ func (c *conversation) settled(send handover) {
 }
 
 // command does what a slash command asks of C3, and leaves any other to the agent.
-func (m *member) command(ctx context.Context, chat *chatState, send handover, in c3types.Inbound, word, rest string) error {
+// When isDirect is true (a command passed while asleep), non-interactive settings commands run inline under the caller's
+// handing lock so back-to-back commands and a following wake stay in order.
+func (m *member) command(ctx context.Context, chat *chatState, send handover, in c3types.Inbound, word, rest string, isDirect bool) error {
 	switch strings.ToLower(word) {
 	case "stop":
 		var run string
@@ -388,13 +396,25 @@ func (m *member) command(ctx context.Context, chat *chatState, send handover, in
 		in.Text, send.IsRaw, send.IsFresh = rest, false, true // only this one, or another chat's could go first and take that
 		return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, "")
 	case "model":
-		m.working.Go(func() { m.chooseModel(ctx, chat, rest) })
+		if isDirect {
+			m.chooseModelWith(ctx, chat, rest, true)
+		} else {
+			m.working.Go(func() { m.chooseModel(ctx, chat, rest) })
+		}
 		return nil
 	case "effort", "options":
-		m.working.Go(func() { m.chooseSetting(ctx, chat, strings.ToLower(word), rest) })
+		if isDirect {
+			m.chooseSettingWith(ctx, chat, strings.ToLower(word), rest, true)
+		} else {
+			m.working.Go(func() { m.chooseSetting(ctx, chat, strings.ToLower(word), rest) })
+		}
 		return nil
 	case "web":
-		m.working.Go(func() { m.setWeb(ctx, chat, rest) })
+		if isDirect {
+			m.setWebWith(ctx, chat, rest, true)
+		} else {
+			m.working.Go(func() { m.setWeb(ctx, chat, rest) })
+		}
 		return nil
 	}
 	return m.dispatch(ctx, chat, send, []c3types.Inbound{in}, strings.TrimSpace("/"+word+" "+rest))
@@ -680,8 +700,10 @@ func (m *member) hasStill(chat *chatState) (isSo bool) {
 	return isSo
 }
 
-// choose returns the name that the owner sent, whole or as its id, or else the one they tap. It is "" if nobody does.
-func (m *member) choose(ctx context.Context, chat *chatState, command, question string, names []any, ids map[string]string, wanted, unknown string) string {
+func matchChoice(ids map[string]string, wanted string) string {
+	if wanted == "" {
+		return ""
+	}
 	named := ""
 	for name, id := range ids {
 		if strings.EqualFold(id, wanted) {
@@ -691,7 +713,12 @@ func (m *member) choose(ctx context.Context, chat *chatState, command, question 
 			named = name
 		}
 	}
-	if named != "" {
+	return named
+}
+
+// choose returns the name that the owner sent, whole or as its id, or else the one they tap. It is "" if nobody does.
+func (m *member) choose(ctx context.Context, chat *chatState, command, question string, names []any, ids map[string]string, wanted, unknown string) string {
+	if named := matchChoice(ids, wanted); named != "" {
 		return named
 	}
 	if wanted != "" {
@@ -738,6 +765,10 @@ func (m *member) choose(ctx context.Context, chat *chatState, command, question 
 
 // chooseModel gives the thread the model that the owner named, or lets them tap one, or another agent and its model.
 func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string) {
+	m.chooseModelWith(ctx, chat, wanted, false)
+}
+
+func (m *member) chooseModelWith(ctx context.Context, chat *chatState, wanted string, hasHanding bool) {
 	providers, err := m.providers(ctx)
 	if err != nil {
 		m.change(func() { m.say(chat, "T3 didn't say which models it has. Try again.") })
@@ -767,6 +798,10 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 		m.change(func() { m.say(chat, "T3 lists no models for this thread.") })
 		return
 	}
+	if hasHanding && matchChoice(slugs, wanted) == "" {
+		m.working.Go(func() { m.chooseModelWith(ctx, chat, wanted, false) })
+		return
+	}
 	current := now.Model
 	for _, model := range chosen.Models {
 		if model.Slug == current {
@@ -789,11 +824,13 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 	if name == "" {
 		return
 	}
-	if err := m.lockHanding(ctx); err != nil { // the message is for the agent and the mode of now
-		m.change(func() { m.say(chat, sentence(err.Error())) })
-		return
+	if !hasHanding {
+		if err := m.lockHanding(ctx); err != nil { // the message is for the agent and the mode of now
+			m.change(func() { m.say(chat, sentence(err.Error())) })
+			return
+		}
+		defer m.handing.Unlock()
 	}
-	defer m.handing.Unlock()
 	if !m.hasStill(chat) {
 		return
 	}
@@ -838,6 +875,10 @@ func (m *member) chooseModel(ctx context.Context, chat *chatState, wanted string
 
 // chooseSetting sets the thread's effort (/effort) or one of its model's other switches (/options).
 func (m *member) chooseSetting(ctx context.Context, chat *chatState, command, wanted string) {
+	m.chooseSettingWith(ctx, chat, command, wanted, false)
+}
+
+func (m *member) chooseSettingWith(ctx context.Context, chat *chatState, command, wanted string, hasHanding bool) {
 	isEffort, say := command == "effort", func(text string) { m.change(func() { m.say(chat, text) }) }
 	providers, err := m.providers(ctx)
 	if err != nil {
@@ -853,6 +894,10 @@ func (m *member) chooseSetting(ctx context.Context, chat *chatState, command, wa
 			wanted = ""
 		}
 	} else if len(switches) > 1 {
+		if hasHanding { // selecting among several switches always asks at least once
+			m.working.Go(func() { m.chooseSettingWith(ctx, chat, command, wanted, false) })
+			return
+		}
 		if picked, wanted, canName = m.pickSwitch(ctx, chat, switches, now.Options, wanted), "", false; picked.ID == "" {
 			return
 		}
@@ -866,6 +911,10 @@ func (m *member) chooseSetting(ctx context.Context, chat *chatState, command, wa
 	if !canName {
 		askIDs = nil
 	}
+	if hasHanding && matchChoice(askIDs, wanted) == "" {
+		m.working.Go(func() { m.chooseSettingWith(ctx, chat, command, wanted, false) })
+		return
+	}
 	what, label, unknown := "option", picked.label(), "There is no option or value of that name."
 	question := label + "? Now: " + picked.name(picked.used(now.Options))
 	if isEffort {
@@ -875,11 +924,13 @@ func (m *member) chooseSetting(ctx context.Context, chat *chatState, command, wa
 	if name == "" {
 		return
 	}
-	if err := m.lockHanding(ctx); err != nil { // the message is for the agent and the mode of now
-		say(sentence(err.Error()))
-		return
+	if !hasHanding {
+		if err := m.lockHanding(ctx); err != nil { // the message is for the agent and the mode of now
+			say(sentence(err.Error()))
+			return
+		}
+		defer m.handing.Unlock()
 	}
-	defer m.handing.Unlock()
 	if !m.hasStill(chat) {
 		return
 	}
@@ -925,6 +976,10 @@ func (m *member) pickSwitch(ctx context.Context, chat *chatState, switches []set
 // setWeb connects the web chat beside the thread's topic, or lets go of it, on the word of the topic's operators. The agent
 // has no part in that, as some have none of C3's tools.
 func (m *member) setWeb(ctx context.Context, chat *chatState, wanted string) {
+	m.setWebWith(ctx, chat, wanted, false)
+}
+
+func (m *member) setWebWith(ctx context.Context, chat *chatState, wanted string, hasHanding bool) {
 	const takeOver = "Take it over"
 	var web, folder string
 	m.locked(func() {
@@ -957,29 +1012,45 @@ func (m *member) setWeb(ctx context.Context, chat *chatState, wanted string) {
 		say("This thread has the web chat already.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, attachLimit+askAnsweredWithin)
+	report := func(attached ipc.AttachedMsg, failed *mcp.CallToolResult) {
+		switch {
+		case failed != nil:
+			say("The web chat couldn't be added: " + resultText(failed))
+		case !attached.OK:
+			say("The web chat couldn't be added: " + cmp.Or(attached.Err, "the broker refused it"))
+		default:
+			say("This thread has the web chat too. What you write there is answered there, and this topic stays as it is. " + attached.Notice)
+		}
+	}
+	attachCtx, cancel := context.WithTimeout(ctx, attachLimit+askAnsweredWithin)
 	defer cancel()
 	request := adaptercore.ParseAttachArgs(map[string]any{"expr": "+web"}, folder)
-	attached, failed := m.session.Attach(ctx, m.conn, request, nil)
+	attached, failed := m.session.Attach(attachCtx, m.conn, request, nil)
 	if pick := attached.Proposal; failed == nil && pick != nil && pick.Action == "force_steal" && pick.Holder != nil {
 		holder := "A " + pick.Holder.CLI + " session"
 		if pick.Holder.CLI == "t3" {
 			holder = "Another T3 thread"
 		}
-		if m.choose(ctx, chat, "web", holder+" in "+filepath.Base(pick.Holder.CWD)+" has the web chat. Take it over?", []any{takeOver, "Leave it"}, map[string]string{takeOver: "take"}, wanted, "") != takeOver || !m.hasStill(chat) { // the tap can take a while
+		steal := func(stealCtx context.Context) {
+			if m.choose(stealCtx, chat, "web", holder+" in "+filepath.Base(pick.Holder.CWD)+" has the web chat. Take it over?", []any{takeOver, "Leave it"}, map[string]string{takeOver: "take"}, wanted, "") != takeOver || !m.hasStill(chat) { // the tap can take a while
+				return
+			}
+			request.Steal = true
+			attached, failed := m.session.Attach(stealCtx, m.conn, request, nil)
+			report(attached, failed)
+		}
+		if hasHanding && matchChoice(map[string]string{takeOver: "take"}, wanted) == "" {
+			m.working.Go(func() {
+				stealCtx, stop := context.WithTimeout(ctx, attachLimit+askAnsweredWithin)
+				defer stop()
+				steal(stealCtx)
+			})
 			return
 		}
-		request.Steal = true
-		attached, failed = m.session.Attach(ctx, m.conn, request, nil)
+		steal(attachCtx)
+		return
 	}
-	switch {
-	case failed != nil:
-		say("The web chat couldn't be added: " + resultText(failed))
-	case !attached.OK:
-		say("The web chat couldn't be added: " + cmp.Or(attached.Err, "the broker refused it"))
-	default:
-		say("This thread has the web chat too. What you write there is answered there, and this topic stays as it is. " + attached.Notice)
-	}
+	report(attached, failed)
 }
 
 // useModel has T3 take a choice, and says whether it did. what is the part of it that is new.
