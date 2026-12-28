@@ -470,7 +470,9 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 	})
 
 	t.Run("missing socket with held singleton lock refuses restart", func(t *testing.T) {
-		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		runDir := testutil.ShortTempDir(t)
+		t.Setenv("XDG_RUNTIME_DIR", runDir)
+		t.Setenv("LOCALAPPDATA", runDir)
 		pidPath, err := c3dir.PidFilePath()
 		if err != nil {
 			t.Fatal(err)

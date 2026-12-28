@@ -25,7 +25,7 @@ lands; git history keeps the rest.
   them queued.
 - A replayed attach to the private chat may end at the `disambiguate_dm` question, and one outside the default group may
   miss its topic. Test it with a topic named "dm".
-- Browser checks and the macOS and Windows job still have `continue-on-error` on the hosted runner
+- Browser checks and the Windows job still have `continue-on-error` on the hosted runner
   (`.github/workflows/ci.yml`); take it out once they pass there.
 - Documents behind the code: `docs/USAGE.md` on the start after a reboot.
 

@@ -41,7 +41,10 @@ func TestAdapterLookupHelper(t *testing.T) {
 
 func testAdapterLookupProcess(t *testing.T, sibling bool) {
 	t.Helper()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	release, pathdir, project := filepath.Join(root, "release"), filepath.Join(root, "bin"), filepath.Join(root, "project")
 	for _, dir := range []string{release, pathdir, project} {
 		if err := os.MkdirAll(dir, 0755); err != nil {

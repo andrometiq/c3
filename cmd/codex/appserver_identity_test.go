@@ -69,7 +69,11 @@ func freePort(t *testing.T) int {
 // exited" case, which are answered differently.
 func deadPID(t *testing.T) int {
 	t.Helper()
-	cmd := exec.Command("/bin/true") // no shell: nothing here is interpolated
+	truePath, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatalf("locate true binary: %v", err)
+	}
+	cmd := exec.Command(truePath) // no shell: nothing here is interpolated
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("spawn throwaway process: %v", err)
 	}

@@ -428,21 +428,30 @@ func (task watchTask) lookNow() (files []taskFile, missing []string, err error) 
 	for i := 0; i < len(words); i++ {
 		word := words[i]
 		_, value, _ := strings.Cut(word, "=")
-		parts := append(strings.FieldsFunc(word, func(r rune) bool { return strings.ContainsRune(" =,:@", r) }), word, value)
+		parts := append([]string{word, value}, strings.FieldsFunc(word, func(r rune) bool { return strings.ContainsRune(" =,:@", r) })...)
 		for i := range word { // -f./x and @x have a path at their end
 			if strings.ContainsRune("-@+%", rune(word[0])) || i > 0 && !strings.ContainsRune("./", rune(word[i-1])) && pathStart.MatchString(word[i:]) {
 				parts = append(parts, word[i:])
 			}
 		}
 		isThere := strings.Contains(word, "://") || !strings.Contains(word, "/")
+		ofWord := len(files)
 		for _, part := range slices.Compact(parts) {
 			path := task.pathOf(part)
+			if slices.ContainsFunc(files[ofWord:], func(taken taskFile) bool { return taken.Path == path }) {
+				continue // already hashed in this word
+			}
 			file, isFound, err := readTaskFile(path)
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s %w", permCut(permLine(path)), err)
 			}
 			if isThere = isThere || isFound && part != "" && part != "/"; file == nil {
 				continue
+			}
+			if slices.ContainsFunc(files[ofWord:], func(taken taskFile) bool {
+				return taken.Real == file.Real && strings.HasSuffix(taken.Path, file.Path)
+			}) {
+				continue // /var/x inside /private/var/x
 			}
 			if files = append(files, *file); i < len(task.Words) {
 				starts, err := task.interpreters(file.first)

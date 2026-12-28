@@ -151,16 +151,15 @@ jobs:
         timeout-minutes: 60 # not on the job: that would cancel it, which isn't a failure to continue on
         run: ./scripts/ci.sh ${{ matrix.stage }}
 
-  # Native vet and tests of OS-specific packages on macOS and Windows. Kept
-  # non-blocking until both runners have passed here for a while, so a first
-  # run cannot hold up a release.
+  # Native vet and tests of OS-specific packages on macOS and Windows. macOS is
+  # blocking; Windows stays non-blocking until it passes here cleanly.
   platforms:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
-    continue-on-error: true
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     defaults:
       run:
         shell: bash

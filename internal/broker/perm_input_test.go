@@ -68,7 +68,7 @@ func TestACardShowsAllOfAnInput(t *testing.T) {
 		"NotebookEdit": {tool: "NotebookEdit", input: `{"notebook_path":"/work/n","new_source":"1"}`, want: "NotebookEdit\n\nIn: /work\nnotebook_path:\n│ /work/n\nnew_source:\n│ 1"},
 		"WebFetch":     {tool: "WebFetch", input: `{"url":"https://example.com","prompt":"Read"}`, want: "WebFetch\n\nIn: /work\nurl:\n│ https://example.com\nprompt:\n│ Read"},
 		"WebSearch":    {tool: "WebSearch", input: `{"query":"q","allowed_domains":["a.example"]}`, want: "WebSearch\n\nIn: /work\nquery:\n│ q\nallowed_domains: │ [\"a.example\"]"},
-		"Read":         {tool: "Read", input: `{"file_path":"/etc/x"}`, want: "Read\n\nIn: /work\nfile_path:\n│ /etc/x"},
+		"Read":         {tool: "Read", input: `{"file_path":"/other/x"}`, want: "Read\n\nIn: /work\nfile_path:\n│ /other/x"},
 		"a project's c3_t3": {tool: "mcp__c3_t3__reply", input: `{"text":"hi"}`, server: ofServer("c3_t3", "project"),
 			want: "mcp__c3_t3__reply\n\nServer: c3_t3, set by this project\nIn: /work\ntext:\n│ hi"},
 		"C3's own":                          {tool: "mcp__c3_t3__reply", input: `{}`, server: ofServer("c3_t3", "dynamic"), want: "mcp__c3_t3__reply\n\nServer: c3_t3, from T3 Code\nIn: /work"},
@@ -385,6 +385,11 @@ func TestTheCardSaysWhereALinkLeads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
 	work, out := filepath.Join(root, "work"), filepath.Join(root, "out")
 	for _, folder := range []string{work, out} {
 		if err := os.Mkdir(folder, 0o700); err != nil {

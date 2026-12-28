@@ -535,7 +535,9 @@ func init() {
 	if addrFile := os.Getenv(fakeAppServerListenAddrEnv); addrFile != "" {
 		_ = os.WriteFile(addrFile, []byte(ln.Addr().String()), 0o600)
 	}
-	select {} // hold the port until the parent kills us
+	for { // hold the port until the parent kills us
+		time.Sleep(time.Hour)
+	}
 }
 
 func isLostPortRace(err error) bool {

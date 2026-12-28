@@ -70,7 +70,11 @@ func (r refusal) Is(target error) bool { return target == channel.ErrRefused }
 func newWatchRig(t *testing.T) *watchRig {
 	t.Helper()
 	isolateUploadState(t)
-	t.Setenv("HOME", t.TempDir())
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	rig := &watchRig{T: t, clock: time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)}
 	rig.ch = &watchChannel{}

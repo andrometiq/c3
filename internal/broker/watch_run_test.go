@@ -710,6 +710,98 @@ func TestACommandsFolderThatIsGone(t *testing.T) {
 	rig.expect("once")
 }
 
+// lookNow skips a suffix of a path already taken from the same word when both
+// resolve to the same Real file (e.g. /var/... inside /private/var/... on
+// macOS), while still finding paths embedded after earlier slashes and keeping
+// distinct symlinks in the same word.
+func TestLookNowDoesNotSliceInsidePaths(t *testing.T) {
+	rig := newTaskRig(t)
+	target := rig.script("check.sh", "echo ok")
+	// Construct an absolute path whose suffix is target itself (like /private/var/... containing /var/...).
+	alias := filepath.Join(rig.folder, "prefix") + target
+	rig.must(os.MkdirAll(filepath.Dir(alias), 0o700))
+	rig.must(os.Symlink(target, alias))
+
+	// Additional fixtures for embedded paths and distinct symlinks to the same target.
+	rig.must(errors.Join(
+		os.MkdirAll(filepath.Join(rig.folder, "node_modules", "@scope"), 0o700),
+		os.MkdirAll(filepath.Join(rig.folder, "py@3"), 0o700),
+		os.MkdirAll(filepath.Join(rig.folder, "My Dir"), 0o700),
+	))
+	mjs := rig.script("x.mjs", "echo mjs")
+	scoped := rig.script("node_modules/@scope/x.js", "echo scoped")
+	conf := rig.script("conf", "echo conf")
+	py := rig.script("py@3/x.py", "echo py")
+	spaced := rig.script("My Dir/x.sh", "echo spaced")
+	plain := filepath.Join(rig.folder, "plain.txt")
+	rig.write(plain, "plain\n")
+	link1 := filepath.Join(rig.folder, "link1.sh")
+	link2 := filepath.Join(rig.folder, "link2.sh")
+	rig.must(errors.Join(os.Symlink(target, link1), os.Symlink(target, link2)))
+	// Distinct regular file whose path ends with target (pins taken.Real == file.Real).
+	otherAlias := filepath.Join(rig.folder, "other") + target
+	rig.must(os.MkdirAll(filepath.Dir(otherAlias), 0o700))
+	rig.write(otherAlias, "#!/bin/sh\necho distinct\n")
+	rig.must(os.Chmod(otherAlias, 0o700))
+
+	truePath, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		words []string
+		want  []string
+	}{
+		{"bare absolute path", []string{truePath, alias}, []string{alias}},
+		{"flag glued to absolute path", []string{truePath, "-f" + alias}, []string{alias}},
+		{"key=value with absolute path", []string{truePath, "FILE=" + alias}, []string{alias}},
+		{"distinct regular file with suffix path", []string{truePath, otherAlias}, []string{otherAlias, target}},
+		{"suffix alias in separate words", []string{truePath, alias, target}, []string{alias, target}},
+		{"file URL", []string{truePath, "file://localhost" + target}, []string{target}},
+		{"flag with file URL", []string{truePath, "--import=file://localhost" + mjs}, []string{mjs}},
+		{"comma list with @scope", []string{truePath, "--x=/etc/a," + scoped}, []string{scoped}},
+		{"colon list with @ in dir", []string{truePath, conf + ":" + py}, []string{conf, py}},
+		{"flag colon list with @ in dir", []string{truePath, "--x=/etc/a:" + py}, []string{py}},
+		{"comma list with space in dir", []string{truePath, "--x=/etc/a," + spaced}, []string{spaced}},
+		{"colon list with space in dir", []string{truePath, conf + ":" + spaced}, []string{conf, spaced}},
+		{"leading slash prefix before path", []string{truePath, "/pat/r" + plain}, []string{plain}},
+		{"relative slash prefix before path", []string{truePath, "s/a/b/w" + plain}, []string{plain}},
+		{"flag path plus path", []string{truePath, "-I/usr/include+" + target}, []string{target}},
+		{"percent after slash before path", []string{truePath, "a/b%" + target}, []string{target}},
+		{"two distinct symlinks in same word", []string{truePath, link1 + ":" + link2}, []string{link1, link2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, _, err := (watchTask{Folder: rig.folder, Words: tc.words}).look()
+			if err != nil {
+				t.Fatalf("look(): %v", err)
+			}
+			var inFolder []string
+			for _, f := range files {
+				if strings.HasPrefix(f.Path, rig.folder+"/") {
+					inFolder = append(inFolder, f.Path)
+				}
+			}
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(inFolder, want) {
+				t.Fatalf("look() folder files = %q, want %q (all files: %+v)", inFolder, want, files)
+			}
+		})
+	}
+
+	// End-to-end: changing the script reports only one changed path, not a sliced suffix duplicate.
+	old := rig.asks("sh " + alias)
+	rig.allows(old)
+	rig.script("check.sh", "echo updated")
+	rig.goesOn(0)
+	card := rig.card()
+	wantReason := "⚠️ C3 asks again, as " + alias + " changed."
+	if !strings.Contains(card.Text, wantReason) {
+		t.Fatalf("expected single changed path %q in card:\n%s", wantReason, card.Text)
+	}
+}
+
 func TestTheWordsOfACommand(t *testing.T) {
 	newTaskRig(t)
 	home := os.Getenv("HOME")
@@ -844,6 +936,7 @@ func TestCommandsThatC3Refuses(t *testing.T) {
 	}
 	rig.must(syscall.Mkfifo(filepath.Join(rig.folder, "pipe"), 0o600))
 	rig.must(os.Symlink("/proc/self/cwd", filepath.Join(rig.folder, "here")))
+	_, procSelfCwdErr := os.Stat("/proc/self/cwd")
 	if _, err := os.Lstat("/dev/pts/ptmx"); err == nil {
 		if text, isRefused := rig.call(map[string]any{"do": "add", "command": "sh /dev/pts/ptmx"}); !isRefused || !strings.Contains(text, "is neither a file nor a folder") {
 			t.Errorf("somebody can write into a terminal: %q", text)
@@ -884,6 +977,9 @@ func TestCommandsThatC3Refuses(t *testing.T) {
 	} {
 		if test.command == "./closed" && isWritable("/") {
 			continue // root reads it
+		}
+		if (test.command == "sh /proc/self/cwd/check.sh" || test.command == "sh here/check.sh") && procSelfCwdErr != nil {
+			continue // /proc/self/cwd only exists on systems with Linux procfs
 		}
 		if text, isRefused := rig.call(map[string]any{"do": "add", "command": test.command, "every": test.every}); !isRefused || !strings.Contains(text, test.want) {
 			t.Errorf("%.40q every %q = %q, want %q", test.command, test.every, text, test.want)

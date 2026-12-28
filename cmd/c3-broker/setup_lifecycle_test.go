@@ -13,6 +13,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // sandboxSetupEnv isolates a setup-flow test from the real machine: fresh
@@ -26,7 +27,7 @@ func sandboxSetupEnv(t *testing.T) *int {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home+"/.config")
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", testutil.ShortTempDir(t))
 	t.Setenv("C3_HOST_CLI", "claude")
 
 	prevStop, prevEnsure := stopBrokerFn, ensureBrokerUpFn
