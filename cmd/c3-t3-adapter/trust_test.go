@@ -33,7 +33,7 @@ func TestAChatWithGuestsIsAnnounced(t *testing.T) {
 		}
 		waitForEmptyQueue(t, chat)
 	}
-	if card := connect(""); card != "" {
+	if card := connect(""); strings.Contains(card, notice) {
 		t.Errorf("without guests the card says %q", card)
 	}
 	chat.push(message(4, "just us"))

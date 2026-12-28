@@ -2427,7 +2427,8 @@ func TestT3sThreadsForAChat(t *testing.T) {
 
 	server.tell(`thread.runtime-mode-updated {"id":"thread:1","runtimeMode":"full-access","modelSelection":{"instanceId":"claude","model":"small"}}`)
 	topic := ipc.AttachReq{Op: ipc.OpAttach, Channel: "telegram", ChatID: -100, TopicID: alpha().TopicID, Steal: true}
-	if answer := ask(ipc.T3Request{Action: ipc.T3Connect, ThreadID: threadID, Attach: &topic}); answer.Err != "" || answer.Text != nowAutoText {
+	wantConnect := connectSummary("Small", "Auto") + "\n" + nowAutoText
+	if answer := ask(ipc.T3Request{Action: ipc.T3Connect, ThreadID: threadID, Attach: &topic}); answer.Err != "" || answer.Text != wantConnect {
 		t.Errorf("connected: %+v", answer)
 	}
 	if fmt.Sprint(chat.attach.Steal, *chat.attach.TopicID) != "true 5" || !slices.Equal(store.connected(), []string{threadID}) {

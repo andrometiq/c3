@@ -159,7 +159,7 @@ const threadOfTerminal = "c3:session:claude:" + terminalID
 func TestATerminalSessionGoesOnInAThread(t *testing.T) {
 	x := aTerminal(t)
 	answer, problem := x.imports(t)
-	if want := "Use it in one place at a time. Back to a terminal: claude --resume " + terminalID + " in my.shop."; problem != "" || answer.Text != want || answer.IsRecent {
+	if want := connectSummary("", "Auto") + "\nUse it in one place at a time. Back to a terminal: claude --resume " + terminalID + " in my.shop."; problem != "" || answer.Text != want || answer.IsRecent {
 		t.Fatalf("answered %+v, %s", answer, problem)
 	}
 	if got := x.store.connected(); !slices.Equal(got, []string{threadOfTerminal}) || !x.chat.attach.Steal {

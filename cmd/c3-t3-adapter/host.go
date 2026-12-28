@@ -31,7 +31,7 @@ func (r *runner) Capabilities() (caps *c3types.Capabilities) {
 	return nil
 }
 
-func (r *runner) Thread(ctx context.Context, id string) (agentThread, error) {
+func (r *runner) knownMember(ctx context.Context, id string) (*member, error) {
 	m, err := r.connect(id)
 	if err != nil {
 		return nil, err
@@ -39,6 +39,14 @@ func (r *runner) Thread(ctx context.Context, id string) (agentThread, error) {
 	isKnown := m.waitFor(ctx, threadKnownWithin, func() bool { return m.isKnown && m.isClaimed })
 	if !isKnown {
 		return nil, errors.New("T3 or C3's broker doesn't answer")
+	}
+	return m, nil
+}
+
+func (r *runner) Thread(ctx context.Context, id string) (agentThread, error) {
+	m, err := r.knownMember(ctx, id)
+	if err != nil {
+		return nil, err
 	}
 	return served{m}, nil
 }
@@ -195,15 +203,27 @@ func (s served) SetOutput(route string) error {
 	return err
 }
 
+func (m *member) attached(ctx context.Context) (mode, said string) {
+	mode, said, err := m.settleAccess(ctx, nil, false)
+	switch {
+	case errors.Is(err, errFull):
+		m.locked(func() { said = m.whyFull() })
+		said += " C3 lowers it before the first message from the chat goes in."
+	case mode == fullMode:
+		said = "This thread has full access and keeps it here."
+	}
+	if mode == "" {
+		m.locked(func() {
+			if m.Access == nil || !m.Access.IsInDoubt {
+				mode = m.view.thread.RuntimeMode
+			}
+		})
+	}
+	return mode, said
+}
+
 func (s served) Attached(ctx context.Context, _ ipc.AttachedMsg) string {
-	mode, said, err := s.m.settleAccess(ctx, nil, false)
-	if errors.Is(err, errFull) {
-		s.m.locked(func() { said = s.m.whyFull() })
-		return said + " C3 lowers it before the first message from the chat goes in."
-	}
-	if mode == fullMode {
-		return "This thread has full access and keeps it here."
-	}
+	_, said := s.m.attached(ctx)
 	return said
 }
 

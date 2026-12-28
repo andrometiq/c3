@@ -238,18 +238,23 @@ func asListed(shell t3.Shell, thread t3.ThreadShell, asked string) ipc.T3Thread 
 
 func isOpen(project t3.Project) bool { return project.DeletedAt == "" && project.ArchivedAt == "" }
 
+const (
+	connectHintText        = "Use /model or /t3 here to switch — picks in T3's app apply only when you send from T3."
+	connectProvidersWithin = 2 * time.Second
+)
+
 // attach connects a thread to the chat that an operator chose.
 func (r *runner) attach(ctx context.Context, id string, request *ipc.AttachReq) (string, error) {
 	if request == nil {
 		return "", errors.New("the broker didn't say to which chat")
 	}
-	thread, err := r.Thread(ctx, id)
+	m, err := r.knownMember(ctx, id)
 	if err != nil {
 		return "", err
 	}
 	waiting, cancel := context.WithTimeout(ctx, claimedWithin)
 	defer cancel()
-	attached, failed := thread.Session().Attach(waiting, thread.Conn(), *request, nil)
+	attached, failed := m.session.Attach(waiting, m.conn, *request, nil)
 	switch {
 	case failed != nil && errors.Is(waiting.Err(), context.DeadlineExceeded):
 		return "", errors.New("attach timeout")
@@ -258,7 +263,43 @@ func (r *runner) attach(ctx context.Context, id string, request *ipc.AttachReq) 
 	case !attached.OK:
 		return "", errors.New(cmp.Or(attached.Err, "the broker refused it"))
 	}
-	return strings.TrimSpace(attached.Notice + "\n" + thread.Attached(ctx, attached)), nil
+	mode, said := m.attached(ctx)
+	var lines []string
+	for _, line := range []string{r.connectHint(ctx, m, mode), attached.Notice, said} {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func (r *runner) connectHint(ctx context.Context, m *member, mode string) string {
+	sel := m.known().ModelSelection
+	r.mu.Lock()
+	providers := r.knownProviders
+	r.mu.Unlock()
+	label := modelLabel(providers, sel)
+	if label == "" && sel.InstanceID != "" && sel.Model != "" {
+		fetchCtx, cancel := context.WithTimeout(ctx, connectProvidersWithin)
+		if fresh, err := r.providers(fetchCtx); err == nil {
+			label = modelLabel(fresh, sel)
+		}
+		cancel()
+	}
+	return connectSummary(label, modeNames[mode])
+}
+
+func connectSummary(model, mode string) string {
+	switch {
+	case model != "" && mode != "":
+		return model + " · " + mode + ". " + connectHintText
+	case mode != "":
+		return mode + " mode. " + connectHintText
+	case model != "":
+		return model + ". " + connectHintText
+	default:
+		return connectHintText
+	}
 }
 
 // projectOf is T3's open project with exactly that folder, or an empty one.

@@ -73,7 +73,7 @@ func TestAnAntigravityConversationGoesOnAsACopy(t *testing.T) {
 	x := anAgyTerminal(t)
 	before := filesIn(t, x.from)
 	answer, problem := x.imports(t)
-	if want := "T3 works on a copy. In a terminal, agy --conversation " + agyID + " in my.shop goes on without what happens here."; problem != "" || answer.Text != want {
+	if want := connectSummary("", "Auto") + "\nT3 works on a copy. In a terminal, agy --conversation " + agyID + " in my.shop goes on without what happens here."; problem != "" || answer.Text != want {
 		t.Fatalf("answered %+v, %s", answer, problem)
 	}
 	if got := x.store.connected(); !slices.Equal(got, []string{agyThread}) || len(x.created) != 1 {
