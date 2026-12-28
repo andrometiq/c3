@@ -382,12 +382,17 @@ func TestTheAdapterReportsTheEndAfterARestart(t *testing.T) {
 	hears(second, "look")
 
 	for name, work := range map[string][2]string{
-		"a turn":          {runIs("run:3", 3, "running", "desk"), ended(3, second)},
-		"a queued turn":   {runIs("run:3", 3, "queued", "desk"), ended(3, second)},
-		"no time":         {runIs("run:3", 3, "completed", "desk"), ended(3, second)},
-		"an approval":     {requestIs("a", "command", "pending", ""), requestIs("a", "command", "resolved", "")},
-		"a question":      {requestIs("q", "user_input", "pending", ""), requestIs("q", "user_input", "resolved", "")},
-		"background work": {`provider-thread.updated {"id":"p","pendingBackgroundTasks":[{"taskId":"t"}]}`, `provider-thread.updated {"id":"p","pendingBackgroundTasks":[]}`},
+		"a turn":               {runIs("run:3", 3, "running", "desk"), ended(3, second)},
+		"a queued turn":        {runIs("run:3", 3, "queued", "desk"), ended(3, second)},
+		"no time":              {runIs("run:3", 3, "completed", "desk"), ended(3, second)},
+		"an approval":          {requestIs("a", "command", "pending", ""), requestIs("a", "command", "resolved", "")},
+		"a question":           {requestIs("q", "user_input", "pending", ""), requestIs("q", "user_input", "resolved", "")},
+		"background work":      {`provider-thread.updated {"id":"p","pendingBackgroundTasks":[{"taskId":"t"}]}`, `provider-thread.updated {"id":"p","pendingBackgroundTasks":[]}`},
+		"pending subagent":     {subagent("sp", "run:3", "pending"), subagent("sp", "run:3", "completed")},
+		"running subagent":     {subagent("sr", "run:3", "running"), subagent("sr", "run:3", "completed")},
+		"waiting subagent":     {subagent("sw", "run:3", "waiting"), subagent("sw", "run:3", "completed")},
+		"running command":      {`turn-item.updated {"id":"item:cmdr","type":"command_execution","runId":"run:3","status":"running","input":"sleep 60"}`, `turn-item.updated {"id":"item:cmdr","type":"command_execution","runId":"run:3","status":"completed","input":"sleep 60"}`},
+		"running dynamic tool": {`turn-item.updated {"id":"item:toolr","type":"dynamic_tool","runId":"run:3","status":"running","toolName":"monitor","input":{"persistent":false}}`, `turn-item.updated {"id":"item:toolr","type":"dynamic_tool","runId":"run:3","status":"completed","toolName":"monitor","input":{"persistent":false}}`},
 	} {
 		t.Log(name)
 		server.tell(work[0])
@@ -395,6 +400,135 @@ func TestTheAdapterReportsTheEndAfterARestart(t *testing.T) {
 		server.tell(work[1])
 		hears(second)
 	}
+}
+
+func TestSubagentAndBackgroundWorkKeepThreadAwakeAndAdvanceIdleSince(t *testing.T) {
+	const (
+		runEnd   = "2026-05-01T10:00:00Z"
+		sub1End  = "2026-05-01T11:30:00Z"
+		sub2End  = "2026-05-01T11:45:00Z"
+		cmdEnd   = "2026-05-01T12:15:00Z"
+		toolEnd  = "2026-05-01T12:30:00Z"
+		orphanAt = "2026-05-01T12:45:00Z"
+		laterAt  = "2026-05-01T13:30:00Z"
+	)
+	endedRun := func(id string, ordinal int, status, completedAt string) string {
+		raw := runIs(id, ordinal, status, "desk")
+		if completedAt != "" {
+			raw = strings.Replace(raw, "}", `,"completedAt":"`+completedAt+`"}`, 1)
+		}
+		return raw
+	}
+	subEvent := func(id, runID, status, completedAt, updatedAt string) string {
+		parts := []string{fmt.Sprintf(`"id":%q,"type":"subagent","status":%q`, id, status)}
+		if runID != "" {
+			parts = append(parts, fmt.Sprintf(`"runId":%q`, runID))
+		}
+		if completedAt != "" {
+			parts = append(parts, fmt.Sprintf(`"completedAt":%q`, completedAt))
+		}
+		if updatedAt != "" {
+			parts = append(parts, fmt.Sprintf(`"updatedAt":%q`, updatedAt))
+		}
+		return "turn-item.updated {" + strings.Join(parts, ",") + "}"
+	}
+
+	server, chat, folder := newFakeT3(), newFakeBroker(t), t.TempDir()
+	// Seed a rolled-back run (with running subagent, command, and dynamic tool) and a completed run whose subagent is still running.
+	server.tell(
+		endedRun("run:1", 1, "rolled_back", runEnd),
+		subEvent("item:rb", "run:1", "running", "", ""),
+		`turn-item.updated {"id":"item:rbcmd","type":"command_execution","runId":"run:1","status":"running","input":"sleep 99"}`,
+		`turn-item.updated {"id":"item:rbtool","type":"dynamic_tool","runId":"run:1","status":"running","toolName":"monitor","input":{"persistent":false}}`,
+		endedRun("run:2", 2, "completed", runEnd),
+		subEvent("item:s1", "run:2", "running", "", runEnd),
+	)
+	a := startAdapter(t, server, folder)
+	hears := func(wants ...string) {
+		t.Helper()
+		eventually(t, fmt.Sprintf("%q", wants), func() (isSo bool) {
+			chat.set(func() { isSo = slices.Equal(chat.heard, wants) })
+			return isSo
+		})
+		chat.set(func() { chat.heard = nil })
+	}
+
+	// On initial snapshot while item:s1 is running, the adapter must NOT report runEnd; broker keeps zero idleSince.
+	hears("look")
+
+	// Restarting the adapter while item:s1 is waiting still keeps idleSince zero across snapshot recovery.
+	a.stop()
+	server.tell(subEvent("item:s1", "run:2", "waiting", "", "2026-05-01T10:30:00Z"))
+	a = newAdapter(t, server, folder)
+	hears("look")
+
+	// A second pending subagent keeps the thread busy even after item:s1 finishes.
+	server.tell(subEvent("item:s2", "run:2", "pending", "", "2026-05-01T11:00:00Z"))
+	server.tell(subEvent("item:s1", "run:2", "completed", sub1End, sub1End))
+	settle()
+	chat.set(func() {
+		if len(chat.heard) != 0 {
+			t.Fatalf("reported idle while second subagent still pending: %q", chat.heard)
+		}
+	})
+
+	// When item:s2 is interrupted with only updatedAt (no completedAt), idleSince advances to sub2End (not runEnd).
+	server.tell(subEvent("item:s2", "run:2", "interrupted", "", sub2End))
+	hears(sub2End)
+
+	// A later updatedAt touch on already-completed item:s1 must NOT push idleSince past sub2End,
+	// because completedAt takes precedence over updatedAt.
+	server.tell(subEvent("item:s1", "run:2", "completed", sub1End, laterAt))
+	// A rolled-back run's subagent completing later must NOT advance idleSince either.
+	server.tell(subEvent("item:rb", "run:1", "completed", laterAt, laterAt))
+	// An idle (parked) subagent must NOT mark the thread busy.
+	server.tell(subEvent("item:parked", "run:2", "idle", "", runEnd))
+	// A persistent dynamic_tool (e.g. a daemon monitor) must NOT keep the thread busy or advance idleSince.
+	server.tell(`turn-item.updated {"id":"item:persist","type":"dynamic_tool","runId":"run:2","status":"running","toolName":"monitor","input":{"persistent":true}}`)
+	// A finished command_execution or dynamic_tool with only updatedAt (no completedAt) must NOT advance idleSince.
+	server.tell(
+		`turn-item.updated {"id":"item:cmd-upd","type":"command_execution","runId":"run:2","status":"completed","input":"echo hi","updatedAt":"`+laterAt+`"}`,
+		`turn-item.updated {"id":"item:tool-upd","type":"dynamic_tool","runId":"run:2","status":"completed","toolName":"monitor","input":{"persistent":false},"updatedAt":"`+laterAt+`"}`,
+	)
+	settle()
+	chat.set(func() {
+		if len(chat.heard) != 0 {
+			t.Fatalf("unexpected idle update from completed updatedAt / rolled-back / idle / persistent / no-completedAt items: %q", chat.heard)
+		}
+	})
+
+	// A background command_execution keeps the thread busy even when PendingBackgroundTasks is empty (as with Codex),
+	// and advances idleSince to its completedAt when finished.
+	server.tell(`turn-item.updated {"id":"item:cmd","type":"command_execution","runId":"run:2","status":"running","input":"sleep 60"}`)
+	hears("")
+	server.tell(`turn-item.updated {"id":"item:cmd","type":"command_execution","runId":"run:2","status":"completed","input":"sleep 60","completedAt":"` + cmdEnd + `"}`)
+	hears(cmdEnd)
+
+	// A non-persistent background dynamic_tool keeps the thread busy and advances idleSince to its completedAt.
+	server.tell(`turn-item.updated {"id":"item:tool","type":"dynamic_tool","runId":"run:2","status":"running","toolName":"monitor","input":{"persistent":false}}`)
+	hears("")
+	server.tell(`turn-item.updated {"id":"item:tool","type":"dynamic_tool","runId":"run:2","status":"completed","toolName":"monitor","input":{"persistent":false},"completedAt":"` + toolEnd + `"}`)
+	hears(toolEnd)
+
+	// A persistent dynamic_tool completing later still does not advance idleSince.
+	server.tell(`turn-item.updated {"id":"item:persist","type":"dynamic_tool","runId":"run:2","status":"completed","toolName":"monitor","input":{"persistent":true},"completedAt":"` + laterAt + `"}`)
+	settle()
+	chat.set(func() {
+		if len(chat.heard) != 0 {
+			t.Fatalf("persistent dynamic_tool advanced idleSince: %q", chat.heard)
+		}
+	})
+
+	// A subagent item with empty runId still keeps the thread busy while active and advances idleSince when finished.
+	server.tell(subEvent("item:orphan", "", "running", "", ""))
+	hears("")
+	server.tell(subEvent("item:orphan", "", "completed", orphanAt, orphanAt))
+	hears(orphanAt)
+
+	// Preserves the "no time" rule: if the latest non-cancelled run has no completedAt, idleSince stays zero.
+	server.tell(endedRun("run:3", 3, "completed", ""))
+	hears("")
+	a.stop()
 }
 
 // pushDirect sends a sleep-passing command over OpInbound with Covered=0 (not in the broker's queue).

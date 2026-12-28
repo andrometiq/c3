@@ -482,8 +482,9 @@ func isAtWork(run t3.Run) bool {
 	return slices.Contains([]string{"preparing", "starting", "running", "waiting"}, run.Status)
 }
 
-// idleSince is when a run of the thread last ended, whichever that was: one can be cancelled while an earlier one goes on. It
-// is zero while something is at work or waits, in the background or for the user too, and when T3 doesn't say.
+// idleSince is when the thread's last work ended, whichever that was: one run can be cancelled while an earlier one, or a
+// subagent or background command, goes on. It is zero while something is at work or waits, in the background or for the user
+// too, and when T3 doesn't say.
 func (c *conversation) idleSince() time.Time {
 	isBusy := c.latest(func(run t3.Run) bool { return !isOver(run) }) != ""
 	for _, request := range c.requests {
@@ -491,6 +492,16 @@ func (c *conversation) idleSince() time.Time {
 	}
 	for _, agent := range c.agents {
 		isBusy = isBusy || len(agent.PendingBackgroundTasks) > 0
+	}
+	for _, item := range c.items {
+		if isBusy {
+			break
+		}
+		// T3's rollback and restart recovery skip rolled-back runs' items.
+		if slices.Contains([]string{"pending", "running", "waiting"}, item.Status) &&
+			c.runs[item.RunID].Status != "rolled_back" && isBackgroundItem(item) {
+			isBusy = true
+		}
 	}
 	if isBusy {
 		return time.Time{}
@@ -501,7 +512,41 @@ func (c *conversation) idleSince() time.Time {
 			ended = end
 		}
 	}
+	if !ended.IsZero() {
+		for _, item := range c.items {
+			var end time.Time
+			switch item.Type {
+			case "subagent":
+				end = cmp.Or(at(item.CompletedAt), at(item.UpdatedAt))
+			case "command_execution", "dynamic_tool":
+				end = at(item.CompletedAt)
+			default:
+				continue
+			}
+			if end.After(ended) && c.runs[item.RunID].Status != "rolled_back" && isBackgroundItem(item) {
+				ended = end
+			}
+		}
+	}
 	return ended
+}
+
+// isBackgroundItem says whether a turn item can keep working after its turn ends, matching T3's pendingBackgroundTurnItems.
+func isBackgroundItem(item t3.TurnItem) bool {
+	switch item.Type {
+	case "subagent", "command_execution":
+		return true
+	case "dynamic_tool":
+		var input map[string]any
+		if json.Unmarshal(item.Input, &input) == nil {
+			if persistent, _ := input["persistent"].(bool); persistent {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *conversation) latest(isWanted func(t3.Run) bool) string {
