@@ -245,10 +245,18 @@ func TestAStoppedMoveLosesNothingAndGoesOn(t *testing.T) {
 			m.ch.createReturnErr = errors.New("no")
 			return func() { m.ch.createReturnErr = nil }
 		}, atTheOld, false},
-		"the new topic isn't saved":   {(*moving).blockSaving, atTheOld, false},
-		"the thread doesn't connect":  {func(m *moving) func() { m.refusal = "no"; return func() { m.refusal = "" } }, atTheOld, false},
-		"C3 dies with both copies":    {func(m *moving) func() { return afterCopy(func() { panic("a crash") }) }, atBoth, true},
-		"no place for what waits yet": {func(m *moving) func() { q := m.b.Queue; m.b.Queue = nil; return func() { m.b.Queue = q } }, atTheOld, false},
+		"the new topic isn't saved":  {(*moving).blockSaving, atTheOld, false},
+		"the thread doesn't connect": {func(m *moving) func() { m.refusal = "no"; return func() { m.refusal = "" } }, atTheOld, false},
+		"C3 dies with both copies":   {func(m *moving) func() { return afterCopy(func() { panic("a crash") }) }, atBoth, true},
+		"no place for what waits yet": {func(m *moving) func() {
+			m.b.Workers.Stop()
+			q := m.b.Queue
+			m.b.Queue = nil
+			return func() {
+				m.b.Queue = q
+				m.b.Workers = NewWorkerPool(m.b.ctx, defaultWorkerIdle, m.b)
+			}
+		}, atTheOld, false},
 	} {
 		for _, hasThread := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, thread %v", name, hasThread), func(t *testing.T) {

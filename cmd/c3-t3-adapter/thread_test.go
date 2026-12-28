@@ -978,7 +978,7 @@ func TestALongAnswerIsReadFast(t *testing.T) {
 			written(text)
 			best = min(best, time.Since(began))
 		}
-		if best > 50*time.Millisecond {
+		if best > longAnswerLimit {
 			t.Errorf("100 KB of %q took %v", unit, best)
 		}
 	}
