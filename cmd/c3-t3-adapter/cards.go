@@ -1,18 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
 
+	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
@@ -39,6 +43,7 @@ const (
 
 	whyDenied    = "The user tapped Deny in chat"
 	whyOwn       = "The user would have to allow this in T3. Write what you wanted to say here, as your last message: C3 passes it on to the chat."
+	whyOwnFile   = "The user would have to allow this in T3. Write your reply here as your last message (put any captions in the message text), and end it with one `[📎 report.pdf](/absolute/path/report.pdf)` line per file: C3 sends project files to the chat without asking."
 	whyOvertaken = "The user wrote a message in the chat instead of approving this"
 )
 
@@ -53,11 +58,11 @@ type card struct {
 	item     t3.TurnItem // the approval, the request with the question, or the blocked command
 	question t3.Question
 	text     string
-	isPlain  bool // a question that buttons can't answer: a message of its own, not a card
-	isDone   bool // the chat has decided it; T3 hasn't said yet what came of that
-	isAsked  bool // T3 is asked whether that is still what changes; a yes waits for the answer
-	isShared bool // a question that may be meant for somebody else than the chat; guests don't get it
-	isOwn    bool // an approval for one of C3's tools that the agent can do without: C3 declines it
+	isPlain  bool   // a question that buttons can't answer: a message of its own, not a card
+	isDone   bool   // the chat has decided it; T3 hasn't said yet what came of that
+	isAsked  bool   // T3 is asked whether that is still what changes; a yes waits for the answer
+	isShared bool   // a question that may be meant for somebody else than the chat; guests don't get it
+	own      string // non-empty: why C3 declines an approval for one of its own tools that the agent can do without
 
 	input  json.RawMessage // of an approval whose card the broker writes, with a file if it has to; text is unused then
 	tool   string          // what its title calls it
@@ -85,14 +90,15 @@ type cards struct {
 
 	settling sync.Mutex // and one change of the mode (access.go); it may be taken after handing, never before
 
-	calls      map[string]call
-	since      map[string]time.Time // when something was first seen that has no card
-	overtaking string               // the last chat message, by T3's id for it
-	refusal    []string             // the keys of the one that T3 refused last
-	earlier    []string             // and of those that are known to be no answer
-	ownRefused map[string]int       // how often C3 declined its own tool, by run
-	isUnsure   map[string]bool      // the cards whose answer T3 may have without C3 hearing of it
-	wholes     map[string]whole     // of the calls that wait for a yes, by their ids (approval.go)
+	calls         map[string]call
+	since         map[string]time.Time // when something was first seen that has no card
+	overtaking    string               // the last chat message, by T3's id for it
+	refusal       []string             // the keys of the one that T3 refused last
+	earlier       []string             // and of those that are known to be no answer
+	ownRefused    map[string]int       // how often C3 declined its own tool, by run
+	ownRefusedReq map[string]bool      // request ids C3 itself auto-declined via refuseOwn
+	isUnsure      map[string]bool      // the cards whose answer T3 may have without C3 hearing of it
+	wholes        map[string]whole     // of the calls that wait for a yes, by their ids (approval.go)
 }
 
 type call int
@@ -104,7 +110,7 @@ const (
 )
 
 func newCards() cards {
-	return cards{hasNews: make(chan struct{}, 1), calls: map[string]call{}, since: map[string]time.Time{}, ownRefused: map[string]int{}, isUnsure: map[string]bool{}, wholes: map[string]whole{}}
+	return cards{hasNews: make(chan struct{}, 1), calls: map[string]call{}, since: map[string]time.Time{}, ownRefused: map[string]int{}, ownRefusedReq: map[string]bool{}, isUnsure: map[string]bool{}, wholes: map[string]whole{}}
 }
 
 // watchCards keeps the chat's cards as T3 has it, until the thread goes.
@@ -152,10 +158,11 @@ func (m *member) showCards() {
 			return isOver
 		})
 		for _, c := range wanted {
-			if c.isOwn {
+			if c.own != "" {
 				if m.calls[c.about()] == 0 {
 					m.calls[c.about()] = underWay
 					m.ownRefused[c.item.RunID]++
+					m.ownRefusedReq[c.about()] = true
 					m.working.Go(func() { m.refuseOwn(chat, c) })
 				}
 				continue
@@ -233,14 +240,19 @@ func (m *member) withoutCards(now time.Time) {
 		if asker := m.lastAsker(item.RunID); asker != nil {
 			chat = m.hears(asker)
 		}
+		why := ""
+		if request.Status == "pending" && m.calls[id] == 0 && m.asksIn(item) == nil && isApproval(request) && m.ownRefused[item.RunID] < mostRefusals {
+			why = m.canDoWithout(item)
+		}
 		switch {
 		case request.Status != "pending" || m.calls[id] == taken:
 			m.stillWaits(chat, request, item.RunID, now)
 		case m.calls[id] == underWay || m.asksIn(item) != nil:
-		case isApproval(request) && m.canDoWithout(item) && m.ownRefused[item.RunID] < mostRefusals:
+		case why != "":
 			m.calls[id] = underWay
 			m.ownRefused[item.RunID]++
-			m.working.Go(func() { m.refuseOwn(chat, card{item: item}) })
+			m.ownRefusedReq[id] = true
+			m.working.Go(func() { m.refuseOwn(chat, card{item: item, own: why}) })
 		case m.hasWaited(id, tellWithin*m.delay, now):
 			m.once(chat, "notice:"+id, outgoing{Text: waitsText, IsNotice: true})
 		}
@@ -289,15 +301,22 @@ func (m *member) wanted(chat *chatState, now time.Time) (wanted []card) {
 		request := m.requests[item.RequestID]
 		runs[request.ID] = item.RunID
 		isOpen := request.Status == "pending" && !chat.isClosed(request.ID)
+		why := ""
+		if chat.isTelegram() && item.Type == "approval_request" && off[t3.Approvals] == "" && isOpen && isApproval(request) && (m.calls[request.ID] != 0 || m.ownRefused[item.RunID] < mostRefusals) {
+			why = m.canDoWithout(item)
+		}
+		if why == whyOwnFile && (slices.ContainsFunc(chat.posted, func(old card) bool { return old.about() == request.ID }) || slices.Contains(chat.Said, cardMark+request.ID)) {
+			why = ""
+		}
 		switch {
 		case item.Type == "user_input_request" && isOpen && m.asksIn(item) != nil:
 			if hasCard[request.ID] = true; m.asksIn(item) == chat {
 				wanted = append(wanted, m.questions(chat, item)...)
 			}
 		case !chat.isTelegram(), item.Type == "approval_request" && off[t3.Approvals] != "": // all else needs buttons
-		case item.Type == "approval_request" && isOpen && isApproval(request) && m.canDoWithout(item) && (m.calls[request.ID] != 0 || m.ownRefused[item.RunID] < mostRefusals):
+		case why != "":
 			hasCard[request.ID] = true
-			wanted = append(wanted, card{id: m.cardID(request.ID, "own"), item: item, isOwn: true})
+			wanted = append(wanted, card{id: m.cardID(request.ID, "own"), item: item, own: why})
 		case item.Type == "approval_request" && isOpen:
 			if c := m.approval(chat, item, now); c.id != "" { // once it is answered, no other card comes for it
 				hasCard[request.ID], c.isDone = true, chat.tapped[c.id] != "" || m.calls[request.ID] != 0 || m.isOvertaken(item)
@@ -423,10 +442,13 @@ func shellCommand(item t3.TurnItem) (command string) {
 	return command
 }
 
-// canDoWithout says whether Antigravity asks for a tool of C3's whose words it can as well write as its last message,
-// which C3 passes on in a turn of a chat, unless it names one that didn't ask. T3 asks before every MCP tool of Antigravity's, and C3 must not say yes itself: T3 takes the
-// tool's name and the request's text from what the tool is given, so another server's tool can look like C3's.
-func (c *conversation) canDoWithout(approval t3.TurnItem) bool {
+// canDoWithout returns the feedback with which C3 declines an approval when Antigravity asks for a tool of C3's
+// that it can do without, or "" when the user should decide it. For plain text, Antigravity can write its words as
+// its last message; for reply with project-folder files in an owner's non-guest Telegram turn, it can append
+// `[📎 name](/abs/path)` lines so C3 sends them without asking. T3 asks before every MCP tool of Antigravity's, and C3
+// must not say yes itself: T3 takes the tool's name and the request's text from what the tool is given, so another
+// server's tool can look like C3's.
+func (c *conversation) canDoWithout(approval t3.TurnItem) string {
 	tool := c.behind(approval)
 	name, isOurs := strings.CutPrefix(tool.ToolName, t3.ToolServer+".") // or by its title, when agy calls it directly
 	if !isOurs {
@@ -434,6 +456,7 @@ func (c *conversation) canDoWithout(approval t3.TurnItem) bool {
 	}
 	var input struct {
 		Channel        string
+		ReplyTo        int64 `json:"reply_to"`
 		Media, Buttons []json.RawMessage
 		Truncated      any // T3 has left out what it was given
 	}
@@ -441,8 +464,338 @@ func (c *conversation) canDoWithout(approval t3.TurnItem) bool {
 	isAsker := slices.ContainsFunc(c.Chats, func(chat *chatState) bool {
 		return c.turnOf(chat, approval.RunID) == chatTurn && (input.Channel == "" || chat.isNamed(input.Channel))
 	})
-	return approval.NativeItemRef.Driver == "antigravity" && isOurs && slices.Contains([]string{"reply", "ask", "poll", "react", "edit_message"}, name) &&
-		isRead && len(input.Media)+len(input.Buttons) == 0 && input.Truncated == nil && isAsker
+	if approval.NativeItemRef.Driver != "antigravity" || !isOurs || !isRead || len(input.Buttons) > 0 || input.Truncated != nil || !isAsker {
+		return ""
+	}
+	if len(input.Media) == 0 {
+		if slices.Contains([]string{"reply", "ask", "poll", "react", "edit_message"}, name) {
+			return whyOwn
+		}
+		return ""
+	}
+	if name == "reply" && input.ReplyTo == 0 && c.canSendOwnFiles(approval.RunID, input.Channel, input.Media) {
+		return whyOwnFile
+	}
+	return ""
+}
+
+// canSendOwnFiles says whether every item in a reply call's media array can go out without a tap via
+// `[📎 name](/abs/path)` lines in the agent's last message. It checks the turn, chat, folder, and file
+// gates enforced by thread.go and run.go (including holdsC3State); the broker's openableMedia still
+// enforces secret-file refusal via c3Secrets when sending.
+func (c *conversation) canSendOwnFiles(run, channel string, media []json.RawMessage) bool {
+	if len(media) == 0 || len(media) > 10 || c.Folder == "" || c.folderStale || c.isMuted || holdsC3State(c.Folder) {
+		return false
+	}
+	cleanFolder := filepath.Clean(c.Folder)
+	if c.view.thread.WorktreePath != "" && filepath.Clean(c.view.thread.WorktreePath) != cleanFolder {
+		return false
+	}
+	if _, isBound := c.boundTo(run); isBound || !c.isOwners(run) {
+		return false
+	}
+	hasTarget := false
+	for _, chat := range c.Chats {
+		turn := c.turnOf(chat, run)
+		if turn == deskTurn {
+			continue
+		}
+		if turn != chatTurn || c.isLost(chat, run) {
+			return false
+		}
+		to := c.target(chat, run)
+		if !to.isTelegram() || to.mayHaveGuests() || to.isLeaving {
+			return false
+		}
+		if channel != "" && !to.isNamed(channel) {
+			return false
+		}
+		hasTarget = true
+	}
+	if !hasTarget {
+		return false
+	}
+	for _, raw := range media {
+		var item struct {
+			Kind    string `json:"kind"`
+			Path    string `json:"path"`
+			URL     string `json:"url"`
+			Caption string `json:"caption"`
+			Spoiler bool   `json:"spoiler"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&item) != nil {
+			return false
+		}
+		if !slices.Contains([]string{"", "file", "document"}, item.Kind) {
+			return false
+		}
+		if item.URL != "" || item.Spoiler || item.Path == "" || !filepath.IsAbs(item.Path) {
+			return false
+		}
+		if strings.ContainsAny(item.Path, "\n\r") || strings.Contains(item.Path, "](") || strings.Contains(item.Path, ") (") {
+			return false
+		}
+		clean := filepath.Clean(item.Path)
+		if rel, err := filepath.Rel(cleanFolder, clean); err != nil || !filepath.IsLocal(rel) {
+			return false
+		}
+		if !isInside(item.Path, c.Folder) {
+			return false
+		}
+		if clean != item.Path && !sameRegularFile(item.Path, clean) {
+			return false
+		}
+		if c.isDeniedFile(run, item.Path) {
+			return false
+		}
+	}
+	return true
+}
+
+const denyAllFiles = "*"
+
+func isOurReplyTool(toolName string) bool {
+	if slices.Contains(toolNames("reply"), toolName) {
+		return true
+	}
+	name, ok := strings.CutPrefix(strings.TrimSuffix(toolName, "?"), "Run mcp_"+t3.ToolServer+"_")
+	return ok && name == "reply"
+}
+
+// noteDenied records any file paths from a user-denied C3 reply approval so partsOf never sends them
+// tap-free via `[📎 ...]` or `![...]` later in the same run. When the tool input was truncated or media
+// cannot be parsed, it fails closed by denying all tap-free files for that run.
+func (m *member) noteDenied(approval t3.TurnItem) {
+	if cur, ok := m.items[approval.ID]; ok {
+		approval = cur
+	}
+	tool := m.behind(approval)
+	runID := cmp.Or(approval.RunID, tool.RunID)
+	if runID == "" {
+		return
+	}
+	toolName, raw := tool.ToolName, tool.Input
+	if one, ok := m.wholes[tool.ID]; ok && one.isAnswered && len(one.Input) > 0 && string(one.Input) != "null" {
+		raw = one.Input
+	}
+	if id := m.requests[approval.RequestID].NativeRequestRef.NativeID; id != "" {
+		if one, ok := m.reports[id]; ok && !one.isMixed && one.input != nil {
+			if tool.ID == "" && isOurReplyTool(one.tool) {
+				toolName, raw = one.tool, one.input
+			} else if isOurReplyTool(toolName) && one.tool == toolName && isSummed(raw) {
+				raw = one.input
+			}
+		}
+	}
+	if tool.ID == "" && toolName == "" && approval.NativeItemRef.Driver == "antigravity" {
+		if m.DeniedFiles == nil {
+			m.DeniedFiles = map[string][]string{}
+		}
+		if !slices.Equal(m.DeniedFiles[runID], []string{denyAllFiles}) {
+			m.DeniedFiles[runID], m.isChanged = []string{denyAllFiles}, true
+		}
+		return
+	}
+	if !isOurReplyTool(toolName) {
+		return
+	}
+	paths := m.extractDeniedPaths(raw)
+	if len(paths) == 0 {
+		return
+	}
+	if m.DeniedFiles == nil {
+		m.DeniedFiles = map[string][]string{}
+	}
+	if slices.Contains(paths, denyAllFiles) {
+		if !slices.Equal(m.DeniedFiles[runID], []string{denyAllFiles}) {
+			m.DeniedFiles[runID], m.isChanged = []string{denyAllFiles}, true
+		}
+		return
+	}
+	if slices.Contains(m.DeniedFiles[runID], denyAllFiles) {
+		return
+	}
+	for _, p := range paths {
+		if !slices.Contains(m.DeniedFiles[runID], p) {
+			m.DeniedFiles[runID], m.isChanged = append(m.DeniedFiles[runID], p), true
+		}
+	}
+}
+
+// noteResolvedDenials records denied files for approvals resolved as "decline" outside C3's own
+// chat buttons/overtake paths (for example, when the user taps Deny directly in T3's UI), while
+// skipping C3's own auto-declines (including across a restart).
+func (m *member) noteResolvedDenials(update t3.Update) {
+	if !update.Snapshot && !slices.ContainsFunc(update.Events, func(e t3.Event) bool {
+		_, isReq := e.Record.(*t3.Request)
+		_, isItem := e.Record.(*t3.TurnItem)
+		return isReq || isItem
+	}) {
+		return
+	}
+	for _, item := range m.items {
+		if item.Type != "approval_request" || item.RequestID == "" {
+			continue
+		}
+		req := m.requests[item.RequestID]
+		if req.Status != "resolved" || req.Decision != "decline" || req.Kind == "user_input" {
+			continue
+		}
+		if !m.runNeedsDeniedFiles(item.RunID) {
+			continue
+		}
+		wasClosed := slices.ContainsFunc(m.Chats, func(chat *chatState) bool { return chat.isClosed(req.ID) })
+		if m.ownRefusedReq[req.ID] && !wasClosed {
+			continue
+		}
+		wasPosted := slices.ContainsFunc(m.Chats, func(chat *chatState) bool {
+			return slices.ContainsFunc(chat.posted, func(old card) bool { return old.about() == req.ID })
+		})
+		if !wasPosted && !wasClosed && m.canDoWithout(item) != "" {
+			continue
+		}
+		m.noteDenied(item)
+	}
+}
+
+func (m *member) extractDeniedPaths(raw json.RawMessage) []string {
+	trimmedRaw := bytes.TrimSpace(raw)
+	var input struct {
+		Media     json.RawMessage `json:"media"`
+		Truncated any             `json:"truncated"`
+	}
+	if len(trimmedRaw) == 0 || trimmedRaw[0] != '{' || json.Unmarshal(trimmedRaw, &input) != nil || input.Truncated != nil {
+		return []string{denyAllFiles}
+	}
+	trimmed := bytes.TrimSpace(input.Media)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if isCutShort(field{value: trimmed}) {
+		return []string{denyAllFiles}
+	}
+	var media []json.RawMessage
+	if json.Unmarshal(trimmed, &media) != nil {
+		return []string{denyAllFiles}
+	}
+	var denied []string
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if !slices.Contains(denied, clean) {
+			denied = append(denied, clean)
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			real = filepath.Clean(real)
+			if !slices.Contains(denied, real) {
+				denied = append(denied, real)
+			}
+		} else if clean != p {
+			if real, err := filepath.EvalSymlinks(clean); err == nil {
+				real = filepath.Clean(real)
+				if !slices.Contains(denied, real) {
+					denied = append(denied, real)
+				}
+			}
+		}
+	}
+	for _, rawItem := range media {
+		var item struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(rawItem, &item) != nil {
+			return []string{denyAllFiles}
+		}
+		if item.Path == "" {
+			continue
+		}
+		if !filepath.IsAbs(item.Path) && (m.Folder == "" || m.folderStale) {
+			return []string{denyAllFiles}
+		}
+		add(item.Path)
+		if !filepath.IsAbs(item.Path) && m.Folder != "" {
+			add(filepath.Join(m.Folder, item.Path))
+		}
+	}
+	return denied
+}
+
+func (c *conversation) isDeniedFile(run, path string) bool {
+	return matchesDeniedFile(path, c.DeniedFiles[run])
+}
+
+func matchesDeniedFile(path string, denied []string) bool {
+	if len(denied) == 0 {
+		return false
+	}
+	clean := filepath.Clean(path)
+	real, realErr := filepath.EvalSymlinks(path)
+	if realErr == nil {
+		real = filepath.Clean(real)
+	} else if clean != path {
+		if r, err := filepath.EvalSymlinks(clean); err == nil {
+			real, realErr = filepath.Clean(r), nil
+		}
+	}
+	for _, d := range denied {
+		if d == denyAllFiles {
+			return true
+		}
+		dClean := filepath.Clean(d)
+		if clean == dClean || (realErr == nil && real == dClean) {
+			return true
+		}
+		if dReal, err := filepath.EvalSymlinks(d); err == nil {
+			dReal = filepath.Clean(dReal)
+			if clean == dReal || (realErr == nil && real == dReal) {
+				return true
+			}
+		}
+		if sameRegularFile(path, d) || (clean != path && sameRegularFile(clean, d)) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameRegularFile(a, b string) bool {
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && ia.Mode().IsRegular() && ib.Mode().IsRegular() && os.SameFile(ia, ib)
+}
+
+// holdsC3State says whether folder holds or lies under C3's own state folder, matching the broker's
+// openableMedia check so C3 doesn't redirect a file call that the broker would refuse without a tap.
+func holdsC3State(folder string) bool {
+	state, err := c3dir.State()
+	if err != nil || !filepath.IsAbs(state) {
+		return true
+	}
+	return isUnderDir(state, folder) || isUnderDir(folder, state)
+}
+
+func isUnderDir(path, folder string) bool {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	info, err := os.Stat(folder)
+	if err != nil {
+		return false
+	}
+	for {
+		if cur, err := os.Stat(path); err == nil && os.SameFile(cur, info) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
 }
 
 // behind is the one call that an approval is for, as the agent's own turn shows it. The request and its item name the
@@ -1011,6 +1364,7 @@ func (m *member) decide(chat *chatState, c card) {
 		}
 		decision := map[string]any{"decision": "accept"}
 		if verdict != "allow" {
+			_ = m.change(func() { m.noteDenied(c.item) })
 			decision = declining(request, whyDenied)
 		}
 		err = m.respond(m.ctx, request.ID, decision)
@@ -1022,7 +1376,7 @@ func (m *member) decide(chat *chatState, c card) {
 func (m *member) refuseOwn(chat *chatState, c card) {
 	var request t3.Request
 	m.locked(func() { request = m.requests[c.about()] })
-	m.noteCall(chat, c.about(), m.respond(m.ctx, c.about(), declining(request, whyOwn)))
+	m.noteCall(chat, c.about(), m.respond(m.ctx, c.about(), declining(request, cmp.Or(c.own, whyOwn))))
 }
 
 // respond answers a request. T3 drops a command whose id it knows, so it takes one answer at most, also after a restart.
@@ -1164,6 +1518,13 @@ func (m *member) makeWay(ctx context.Context, chat *chatState, send handover, me
 }
 
 func (m *member) decline(ctx context.Context, request t3.Request) error {
+	_ = m.change(func() {
+		for _, item := range m.items {
+			if item.Type == "approval_request" && item.RequestID == request.ID {
+				m.noteDenied(item)
+			}
+		}
+	})
 	return m.respond(ctx, request.ID, declining(request, whyOvertaken))
 }
 

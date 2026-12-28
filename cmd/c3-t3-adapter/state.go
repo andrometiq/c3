@@ -23,7 +23,7 @@ import (
 
 // threadState is what C3 must still know about a connected thread after a restart. T3 has the rest.
 type threadState struct {
-	Folder   string // where the agent works; to the broker a part of who this is, so it never changes
+	Folder   string // where the agent works; refreshed when T3 changes the thread's worktree or project
 	Sequence int64  // of the last event that changed something here
 
 	LastRun int64               // the highest ordinal of a run seen
@@ -45,9 +45,10 @@ type threadState struct {
 	Stuck  string // the run that went on after /stop
 	Offers int64  // how often C3 offered to kill the agent; each /stop does it anew
 
-	IsFresh bool   // the next message starts with an empty context
-	Fresh   string `json:",omitempty"` // the last message that took that, by T3's id, or byItsWords
-	FullRun string // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
+	IsFresh     bool                // the next message starts with an empty context
+	Fresh       string              `json:",omitempty"` // the last message that took that, by T3's id, or byItsWords
+	FullRun     string              // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
+	DeniedFiles map[string][]string `json:",omitempty"` // file paths the user denied in a reply approval, by run ("*" denies all)
 
 	Woken time.Time `json:",omitzero"` // the last waking that the broker told of
 

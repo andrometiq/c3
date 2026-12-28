@@ -313,7 +313,7 @@ func (m *member) claim() error {
 func (m *member) askWhichChats() error {
 	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
 	defer cancel()
-	return m.conn.WriteJSONContext(ctx, ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: m.id, CWD: m.Folder})
+	return m.conn.WriteJSONContext(ctx, ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: m.id, CWD: (served{m}).Folder()})
 }
 
 // listen takes what the broker sends, until it goes.
@@ -625,6 +625,9 @@ func (m *member) watch() {
 				})
 				return errSeeded
 			})
+			if errors.Is(err, errSeeded) {
+				m.refreshSeededFolder()
+			}
 		}
 		if err == nil || errors.Is(err, errSeeded) {
 			err = m.server.Follow(m.ctx, m.id, after, m.take)
@@ -649,6 +652,41 @@ func (m *member) watch() {
 	}
 }
 
+func (m *member) resolveFolder(thread t3.Thread) (string, error) {
+	if thread.WorktreePath != "" {
+		return thread.WorktreePath, nil
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+	defer cancel()
+	if thread.ProjectID == "" {
+		var known struct{ Thread t3.Thread }
+		if err := m.server.Call(ctx, "orchestration.getThreadProjection", map[string]string{"threadId": m.id}, &known); err != nil {
+			return "", err
+		}
+		thread = known.Thread
+	}
+	return m.server.Folder(ctx, thread)
+}
+
+func (m *member) refreshSeededFolder() {
+	var thread t3.Thread
+	m.locked(func() { thread = m.view.thread })
+	if thread.WorktreePath == "" && thread.ProjectID == "" {
+		return
+	}
+	folder, err := m.resolveFolder(thread)
+	_ = m.change(func() {
+		if err != nil || folder == "" {
+			m.folderStale = true
+			return
+		}
+		m.folderStale = false
+		if folder != m.Folder {
+			m.Folder, m.isChanged = folder, true
+		}
+	})
+}
+
 func (m *member) take(update t3.Update) error {
 	version, off := m.server.Offers()
 	if !update.Snapshot && slices.ContainsFunc(update.Events, func(event t3.Event) bool {
@@ -656,6 +694,44 @@ func (m *member) take(update t3.Update) error {
 		return isItem && isLimit(*item)
 	}) {
 		m.lookAtLimits()
+	}
+	var refreshedFolder string
+	var folderChecked, folderFailed bool
+	if !update.Lost {
+		var next *t3.Thread
+		for _, event := range update.Events {
+			if thread, isThread := event.Record.(*t3.Thread); isThread {
+				next = thread
+			}
+		}
+		var prev t3.Thread
+		var curFolder string
+		var curStale bool
+		m.locked(func() { prev, curFolder, curStale = m.view.thread, m.Folder, m.folderStale })
+		var target *t3.Thread
+		switch {
+		case next != nil:
+			changed := next.WorktreePath != prev.WorktreePath || next.ProjectID != prev.ProjectID
+			mismatch := next.WorktreePath != "" && filepath.Clean(next.WorktreePath) != filepath.Clean(curFolder)
+			if changed || mismatch || curStale {
+				target = next
+			}
+		case curStale:
+			target = &prev
+		}
+		if target != nil {
+			folderChecked = true
+			if target.WorktreePath != "" {
+				refreshedFolder = target.WorktreePath
+			} else if target.ProjectID != "" || prev.WorktreePath != "" || curStale {
+				folder, err := m.resolveFolder(*target)
+				if err != nil || folder == "" {
+					folderFailed = true
+				} else {
+					refreshedFolder = folder
+				}
+			}
+		}
 	}
 	var isCurrent bool
 	var idleSince time.Time
@@ -667,6 +743,18 @@ func (m *member) take(update t3.Update) error {
 		m.isMuted = off[t3.Forwarding] != ""
 		m.noteEarlier(update)
 		m.apply(update, time.Now())
+		if folderChecked {
+			switch {
+			case folderFailed:
+				m.folderStale = true
+			case refreshedFolder != "":
+				m.folderStale = false
+				if refreshedFolder != m.Folder {
+					m.Folder, m.isChanged = refreshedFolder, true
+				}
+			}
+		}
+		m.noteResolvedDenials(update)
 		for _, chat := range m.Chats {
 			if m.isMuted {
 				m.tell(chat, "forwarding", version, "T3 is now "+version+", and this C3 can't tell which answers are for this chat. Read them in T3.")
@@ -1203,6 +1291,7 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 			return
 		}
 		chat.Outbox = chat.Outbox[1:]
+		m.pruneDeniedFiles()
 	})
 	if err == nil {
 		chat.pause = 0
@@ -1218,10 +1307,11 @@ func (m *member) sendNext(chat *chatState) (isMore bool) {
 const inDoubt = "A message from this thread may not have arrived here; look in T3."
 
 const (
-	notSent  = "Could not be sent"
-	notInApp = "Only Telegram gets files"
-	notHere  = "Not sent, as it isn't in the project folder"
-	notOwn   = "Not sent without the owner's Allow, as others may be behind it or read it"
+	notSent   = "Could not be sent"
+	notInApp  = "Only Telegram gets files"
+	notHere   = "Not sent, as it isn't in the project folder"
+	notOwn    = "Not sent without the owner's Allow, as others may be behind it or read it"
+	notDenied = "Not sent, as you denied it"
 )
 
 // partsOf is what goes now of an answer, for it can have waited: its words, and each image and file by itself, so that one
@@ -1234,8 +1324,30 @@ func (m *member) partsOf(chat *chatState, next outgoing) (parts []outgoing, fold
 		return []outgoing{next}, ""
 	}
 	var isOwners bool
-	m.locked(func() { isOwners = m.isOwners(next.Run) && !chat.mayHaveGuests() })
+	var denied []string
+	var beforeThread t3.Thread
+	m.locked(func() {
+		isOwners = m.isOwners(next.Run) && !chat.mayHaveGuests()
+		denied = slices.Clone(m.DeniedFiles[next.Run])
+		beforeThread = m.view.thread
+	})
 	folder, err := m.findFolder()
+	if err == nil && folder != "" {
+		_ = m.change(func() {
+			if m.view.thread.WorktreePath != beforeThread.WorktreePath || m.view.thread.ProjectID != beforeThread.ProjectID {
+				return
+			}
+			if m.view.thread.WorktreePath != "" && filepath.Clean(folder) != filepath.Clean(m.view.thread.WorktreePath) {
+				return
+			}
+			if m.folderStale || folder != m.Folder {
+				m.folderStale = false
+				if folder != m.Folder {
+					m.Folder, m.isChanged = folder, true
+				}
+			}
+		})
+	}
 	why := notHere
 	switch {
 	case !chat.isTelegram():
@@ -1245,7 +1357,7 @@ func (m *member) partsOf(chat *chatState, next outgoing) (parts []outgoing, fold
 	case err != nil:
 		why = notSent
 	}
-	var left []string
+	var left, leftDenied []string
 	for i, path := range files {
 		part := outgoing{IsShared: next.IsShared, Run: next.Run, For: next.For}
 		if i < len(next.Images) {
@@ -1253,11 +1365,17 @@ func (m *member) partsOf(chat *chatState, next outgoing) (parts []outgoing, fold
 		} else {
 			part.Files = []string{path}
 		}
-		if isInside(path, folder) {
+		switch {
+		case matchesDeniedFile(path, denied):
+			leftDenied = append(leftDenied, path)
+		case isInside(path, folder):
 			parts = append(parts, part)
-		} else {
+		default:
 			left = append(left, path)
 		}
+	}
+	if leftDenied != nil {
+		next.Text = strings.TrimSpace(next.Text + "\n" + without(notDenied, leftDenied...))
 	}
 	if left != nil {
 		next.Text = strings.TrimSpace(next.Text + "\n" + without(why, left...))

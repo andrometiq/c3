@@ -2,7 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -343,6 +347,9 @@ func TestCards(t *testing.T) {
 			{tell(agyAsks("b", 20, "c3_t3.react", "MCP Tool react?")...), nil, []string{"b decline" + toldOwn}},
 			{tell(agyAsks("c", 30, "c3_t3.reply", "MCP Tool reply")...), nil, []string{"c decline" + toldOwn}},
 			{tell(agyAsks("d", 40, "c3_t3.reply", "MCP Tool reply")...), []string{agyCard("c3_t3.reply", "MCP Tool reply")}, nil}, // it doesn't listen
+		},
+		"Antigravity without feedback": {
+			{tell(with(agyAsks("a", 10, "c3_t3.reply", "MCP Tool reply"), `"supportsFeedback":true`, `"supportsFeedback":false`)...), nil, []string{"a decline"}},
 		},
 		"in a turn from the computer it can't": {
 			{tell(runIs("run:1", 1, "completed", "c3:msg:1"), runIs("run:2", 2, "running", "typed:1"), `message.updated {"id":"typed:1","runId":"run:2","createdBy":"user"}`), []string{"Done, without an answer."}, nil},
@@ -1184,4 +1191,1401 @@ func TestCardsAreSettledBeforeTheThreadGoes(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // the last words are out, and only the card is left
 	m.showing.Unlock()
 	eventually(t, "the card is over", func() bool { return slices.Contains(chat.received(), "#1 not_run The thread is closed") })
+}
+
+const toldOwnFile = ": " + whyOwnFile
+
+func chattingIn(t *testing.T, folder string) (*fakeT3, *fakeBroker, *adapter) {
+	t.Helper()
+	server, chat := newFakeT3(), newFakeBroker(t)
+	server.folder = folder
+	adapter := startAdapter(t, server, t.TempDir())
+	server.waitsForAnswers()
+	chat.push(message(1, "work"))
+	waitForTexts(t, server, 1)
+	return server, chat, adapter
+}
+
+// agyAsksInput mirrors T3 0.1.17's ACP/Antigravity approval event, where supportsFeedback is false.
+func agyAsksInput(id string, ordinal int, driver, tool, prompt string, input any) []string {
+	raw, _ := json.Marshal(input)
+	return []string{
+		fmt.Sprintf(`turn-item.updated {"id":"item:%[1]s","type":"dynamic_tool","runId":"run:1","status":"running","ordinal":%[2]d,"toolName":%[3]q,"input":%s,"nativeItemRef":{"nativeId":%[1]q,"driver":%[5]q}}`, id, ordinal, tool, raw, driver),
+		strings.Replace(requestIs(id, "command", "pending", ""), `"supportsFeedback":true`, `"supportsFeedback":false`, 1),
+		strings.Replace(approvalItem(id, "command", ordinal+1, prompt), "codex", driver, 1),
+	}
+}
+
+func withFeedback(events []string) []string {
+	return with(events, `"supportsFeedback":false`, `"supportsFeedback":true`)
+}
+
+func TestAntigravityOwnFiles(t *testing.T) {
+	root := t.TempDir()
+	folder := filepath.Join(root, "proj")
+	sibling := filepath.Join(root, "proj-other")
+	sub := filepath.Join(folder, "sub")
+	for _, dir := range []string{folder, sibling, sub} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile := func(path string) string {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	report := writeFile(filepath.Join(folder, "report.pdf"))
+	nested := writeFile(filepath.Join(sub, "notes.txt"))
+	outside := writeFile(filepath.Join(sibling, "secret.pdf"))
+	var tenFiles []map[string]any
+	for i := range 10 {
+		p := writeFile(filepath.Join(folder, fmt.Sprintf("f%d.txt", i)))
+		tenFiles = append(tenFiles, map[string]any{"kind": "file", "path": p})
+	}
+	elevenFiles := append(slices.Clone(tenFiles), map[string]any{"kind": "file", "path": report})
+
+	escapeLink := filepath.Join(folder, "escape.pdf")
+	insideLink := filepath.Join(folder, "alias.pdf")
+	dotdotDir := filepath.Join(folder, "deep")
+	if err := os.MkdirAll(dotdotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dotdotLink := filepath.Join(dotdotDir, "link")
+	hasSymlinks := os.Symlink(outside, escapeLink) == nil &&
+		os.Symlink(report, insideLink) == nil &&
+		os.Symlink(sub, dotdotLink) == nil
+
+	badCutFile := filepath.Join(folder, "a](b.pdf")
+	badSpaceParenFile := filepath.Join(folder, "a) (b.pdf")
+	if runtime.GOOS != "windows" {
+		writeFile(badCutFile)
+		writeFile(badSpaceParenFile)
+	}
+	// Create a symlink-traversal path where EvalSymlinks resolves inside folder
+	// (dotdotLink -> sub, then ../report.pdf -> folder/report.pdf) while
+	// filepath.Clean drops link/.. lexically to folder/deep/report.pdf (different/nonexistent).
+	trickyDotDot := dotdotLink + string(filepath.Separator) + ".." + string(filepath.Separator) + "report.pdf"
+
+	cases := map[string]struct {
+		driver, tool     string
+		input            any
+		setup            func(t *testing.T, server *fakeT3, chat *fakeBroker, adapter *adapter)
+		needSymlink      bool
+		supportsFeedback bool
+		wantDecline      bool
+	}{
+		"kind file (supportsFeedback false)": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input:       map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+			wantDecline: true,
+		},
+		"kind file (supportsFeedback true)": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input:            map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+			supportsFeedback: true,
+			wantDecline:      true,
+		},
+		"kind document": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input:       map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "document", "path": report}}},
+			wantDecline: true,
+		},
+		"kind empty": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input:       map[string]any{"text": "hi", "media": []any{map[string]any{"path": report}}},
+			wantDecline: true,
+		},
+		"direct tool name with question mark": {
+			driver: "antigravity", tool: "Run mcp_c3_t3_reply?",
+			input:       map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": nested}}},
+			wantDecline: true,
+		},
+		"caption and empty optional fields": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{
+				"text": "hi",
+				"media": []any{
+					map[string]any{"kind": "file", "path": report, "caption": "Q3 report", "url": "", "spoiler": false},
+					map[string]any{"kind": "document", "path": nested, "caption": "Notes"},
+				},
+			},
+			wantDecline: true,
+		},
+		"explicit telegram channel": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input:       map[string]any{"text": "hi", "channel": "telegram", "media": []any{map[string]any{"kind": "file", "path": report}}},
+			wantDecline: true,
+		},
+		"exact 10 files cap": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input:       map[string]any{"text": "hi", "media": tenFiles},
+			wantDecline: true,
+		},
+		"symlink pointing inside folder": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input:       map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": insideLink}}},
+			needSymlink: true,
+			wantDecline: true,
+		},
+		"file outside folder": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": outside}}},
+		},
+		"mixed inside and outside files": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{
+				map[string]any{"kind": "file", "path": report},
+				map[string]any{"kind": "file", "path": outside},
+			}},
+		},
+		"symlink pointing outside folder": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input:       map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": escapeLink}}},
+			needSymlink: true,
+		},
+		"symlink dotdot clean mismatch": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input:       map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": trickyDotDot}}},
+			needSymlink: true,
+		},
+		"directory inside folder": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": sub}}},
+		},
+		"nonexistent path inside folder": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": filepath.Join(folder, "missing.pdf")}}},
+		},
+		"relative path": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": "report.pdf"}}},
+		},
+		"empty path": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": ""}}},
+		},
+		"url only": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "url": "https://example.com/a.pdf"}}},
+		},
+		"url alongside valid path": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report, "url": "https://example.com/a.pdf"}}},
+		},
+		"file_id present": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report, "file_id": "abc"}}},
+		},
+		"spoiler true": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report, "spoiler": true}}},
+		},
+		"reply_to set on media reply": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "reply_to": 42, "media": []any{map[string]any{"kind": "file", "path": report}}},
+		},
+		"kind voice": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "voice", "path": report}}},
+		},
+		"kind audio": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "audio", "path": report}}},
+		},
+		"kind video": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "video", "path": report}}},
+		},
+		"kind animation": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "animation", "path": report}}},
+		},
+		"kind sticker": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "sticker", "path": report}}},
+		},
+		"kind photo": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "photo", "path": report}}},
+		},
+		"kind image": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "image", "path": report}}},
+		},
+		"more than 10 files": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": elevenFiles},
+		},
+		"buttons present": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{
+				"text":    "hi",
+				"media":   []any{map[string]any{"kind": "file", "path": report}},
+				"buttons": [][]any{{map[string]any{"text": "OK", "data": "ok"}}},
+			},
+		},
+		"truncated input": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{
+				"text":      "hi",
+				"media":     []any{map[string]any{"kind": "file", "path": report}},
+				"truncated": true,
+			},
+		},
+		"shortened T3 summary input": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{
+				"summary":   `{"text":"hi","media":[{"kind":"file","path":"..."}]}`,
+				"truncated": true,
+			},
+		},
+		"path with newline": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report + "\n"}}},
+		},
+		"path with carriage return": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report + "\r"}}},
+		},
+		"path with markdown link separator": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": badCutFile}}},
+		},
+		"path with paren space paren": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": badSpaceParenFile}}},
+		},
+		"non-reply tool with media": {
+			driver: "antigravity", tool: "c3_t3.ask",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+		},
+		"claude driver": {
+			driver: "claudeAgent", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+		},
+		"codex driver": {
+			driver: "codex", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+		},
+		"empty project folder": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+			setup: func(_ *testing.T, _ *fakeT3, _ *fakeBroker, adapter *adapter) {
+				m := adapter.members[threadID]
+				m.locked(func() { m.Folder = "" })
+			},
+		},
+		"stale WorktreePath mismatch": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+			setup: func(_ *testing.T, _ *fakeT3, _ *fakeBroker, adapter *adapter) {
+				m := adapter.members[threadID]
+				m.locked(func() { m.view.thread.WorktreePath = sibling })
+			},
+		},
+		"folder holds C3 state": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+			setup: func(t *testing.T, _ *fakeT3, _ *fakeBroker, _ *adapter) {
+				t.Setenv("XDG_STATE_HOME", filepath.Join(folder, "state"))
+			},
+		},
+		"relative XDG_STATE_HOME fails closed": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+			setup: func(t *testing.T, _ *fakeT3, _ *fakeBroker, _ *adapter) {
+				t.Setenv("XDG_STATE_HOME", "relative/state")
+			},
+		},
+		"guest chat via HasGuests": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+			setup: func(_ *testing.T, _ *fakeT3, _ *fakeBroker, adapter *adapter) {
+				m := adapter.members[threadID]
+				_ = m.change(func() { m.chat().HasGuests, m.isChanged = true, true })
+			},
+		},
+		"guest chat via Notice": {
+			driver: "antigravity", tool: "c3_t3.reply",
+			input: map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}},
+			setup: func(_ *testing.T, _ *fakeT3, chat *fakeBroker, adapter *adapter) {
+				inGuestChat(chat, adapter)
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if tc.needSymlink && !hasSymlinks {
+				t.Skip("symlinks unavailable")
+			}
+			server, chat, adapter := chattingIn(t, folder)
+			if tc.setup != nil {
+				tc.setup(t, server, chat, adapter)
+			}
+			events := agyAsksInput("a", 10, tc.driver, tc.tool, "MCP Tool reply", tc.input)
+			if tc.supportsFeedback {
+				events = withFeedback(events)
+			}
+			server.tell(events...)
+			waitForEvents(t, server, adapter)
+			if tc.wantDecline {
+				want := "a decline"
+				if tc.supportsFeedback {
+					want += toldOwnFile
+				}
+				expect(t, server, chat, []string{}, []string{want})
+				if !tc.supportsFeedback {
+					for _, cmd := range server.taken() {
+						if cmd["type"] == "runtime-request.respond" {
+							if _, hasFeedback := cmd["feedback"]; hasFeedback {
+								t.Fatalf("supportsFeedback:false still sent feedback field: %v", cmd)
+							}
+						}
+					}
+				}
+				return
+			}
+			eventually(t, "permission card shown", func() bool { return len(chat.received()) == 1 })
+			settle()
+			settle()
+			if got := server.answers(); len(got) != 0 {
+				t.Fatalf("auto-declined unexpectedly: %q", got)
+			}
+			if got := chat.received(); len(got) != 1 || !strings.HasPrefix(got[0], "use this tool:") {
+				t.Fatalf("unexpected chat output: %q", got)
+			}
+		})
+	}
+}
+
+func TestHoldsC3State(t *testing.T) {
+	folder := folderWith(t, "report.pdf")
+	other := t.TempDir()
+
+	t.Run("outside state returns false", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", other)
+		if holdsC3State(folder) {
+			t.Fatal("holdsC3State = true for unrelated state dir, want false")
+		}
+	})
+	t.Run("state inside folder returns true", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", filepath.Join(folder, "state"))
+		if !holdsC3State(folder) {
+			t.Fatal("holdsC3State = false when state lies under folder, want true")
+		}
+	})
+	t.Run("folder inside state returns true", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", other)
+		nested := filepath.Join(other, "c3", "sub")
+		if err := os.MkdirAll(nested, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if !holdsC3State(nested) {
+			t.Fatal("holdsC3State = false when folder lies under state, want true")
+		}
+	})
+	t.Run("relative XDG_STATE_HOME fails closed", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", "relative/state")
+		if !holdsC3State(folder) {
+			t.Fatal("holdsC3State = false for relative state path, want true (fail closed)")
+		}
+	})
+	if runtime.GOOS != "windows" {
+		t.Run("missing HOME fails closed", func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", "")
+			t.Setenv("HOME", "")
+			if !holdsC3State(folder) {
+				t.Fatal("holdsC3State = false when c3dir.State() fails, want true (fail closed)")
+			}
+		})
+	}
+}
+
+func TestAntigravityOwnFilesFolderChanged(t *testing.T) {
+	t.Run("worktreePath changed after connect keeps permission card for old folder", func(t *testing.T) {
+		folderA := folderWith(t, "report.pdf")
+		folderB := folderWith(t, "new.pdf")
+		oldReport := filepath.Join(folderA, "report.pdf")
+		newReport := filepath.Join(folderB, "new.pdf")
+		server, chat, adapter := chattingIn(t, folderA)
+
+		// Thread moves to a worktree in T3 after connect.
+		server.set(func() {
+			server.folder = folderB
+			server.projection = fmt.Sprintf(`{"thread":{"id":"thread:1","projectId":"project:1","worktreePath":%q}}`, folderB)
+		})
+		server.tell(fmt.Sprintf(`thread.metadata-updated {"id":"thread:1","projectId":"project:1","worktreePath":%q,"runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`, folderB))
+		waitForThread(t, adapter, "worktree updated", func(thread t3.Thread) bool { return thread.WorktreePath == folderB })
+
+		// File in the OLD folder must keep the permission card (not auto-decline into "(Not sent, as it isn't in the project folder)").
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply",
+			map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": oldReport}}})...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "old-folder file shows permission card", func() bool { return len(chat.received()) == 1 })
+		settle()
+		if got := server.answers(); len(got) != 0 {
+			t.Fatalf("old-folder file auto-declined unexpectedly: %q", got)
+		}
+		if got := chat.received(); !strings.HasPrefix(got[0], "use this tool:") {
+			t.Fatalf("unexpected chat output: %q", got)
+		}
+
+		// File in the NEW worktree folder auto-declines and goes out tap-free.
+		server.tell(agyAsksInput("b", 20, "antigravity", "c3_t3.reply", "MCP Tool reply",
+			map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": newReport}}})...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "new-folder file auto-declined", func() bool { return slices.Equal(server.answers(), []string{"b decline"}) })
+		server.answer("Here it is.\n[📎 new.pdf](" + newReport + ")")
+		eventually(t, "new-folder file sent tap-free", func() bool {
+			return slices.Contains(chat.received(), fmt.Sprint(" ", []any{map[string]any{"inside": folderB, "kind": "file", "path": newReport}}))
+		})
+	})
+
+	t.Run("worktreePath cleared refreshes Folder from project", func(t *testing.T) {
+		folderA := folderWith(t, "report.pdf")
+		folderB := folderWith(t, "other.pdf")
+		oldReport := filepath.Join(folderA, "report.pdf")
+		server, chat, adapter := chattingIn(t, folderA)
+
+		server.tell(fmt.Sprintf(`thread.metadata-updated {"id":"thread:1","projectId":"project:1","worktreePath":%q,"runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`, folderA))
+		waitForThread(t, adapter, "initial worktree", func(thread t3.Thread) bool { return thread.WorktreePath == folderA })
+
+		// Worktree removed; thread now uses project:2 whose folder is folderB.
+		server.set(func() { server.folder = folderB })
+		server.tell(`thread.metadata-updated {"id":"thread:1","projectId":"project:2","worktreePath":"","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`)
+		waitForThread(t, adapter, "worktree cleared", func(thread t3.Thread) bool { return thread.WorktreePath == "" && thread.ProjectID == "project:2" })
+
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply",
+			map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": oldReport}}})...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "permission card shown after project change", func() bool { return len(chat.received()) == 1 })
+		settle()
+		if got := server.answers(); len(got) != 0 {
+			t.Fatalf("auto-declined after project change: %q", got)
+		}
+	})
+
+	t.Run("failed folder refresh fails closed to permission card", func(t *testing.T) {
+		folderA := folderWith(t, "report.pdf")
+		report := filepath.Join(folderA, "report.pdf")
+		server, chat, adapter := chattingIn(t, folderA)
+
+		server.tell(fmt.Sprintf(`thread.metadata-updated {"id":"thread:1","projectId":"project:1","worktreePath":%q,"runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`, folderA))
+		waitForThread(t, adapter, "initial worktree", func(thread t3.Thread) bool { return thread.WorktreePath == folderA })
+
+		server.set(func() { server.folderErr = errors.New("projects unavailable") })
+		server.tell(`thread.metadata-updated {"id":"thread:1","projectId":"project:1","worktreePath":"","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`)
+		waitForThread(t, adapter, "worktree cleared with error", func(thread t3.Thread) bool { return thread.WorktreePath == "" })
+
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply",
+			map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}})...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "permission card shown on stale folder", func() bool { return len(chat.received()) == 1 })
+		settle()
+		if got := server.answers(); len(got) != 0 {
+			t.Fatalf("auto-declined with stale folder: %q", got)
+		}
+	})
+}
+
+func TestAntigravityOwnFilesLateFileKeepsPostedCard(t *testing.T) {
+	folder := t.TempDir()
+	late := filepath.Join(folder, "late.pdf")
+	server, chat, adapter := chattingIn(t, folder)
+
+	// 1) File does not exist yet -> permission card is posted.
+	mediaInput := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": late}}}
+	server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+	waitForEvents(t, server, adapter)
+	eventually(t, "permission card posted", func() bool { return len(chat.received()) == 1 })
+	settle()
+	if got := server.answers(); len(got) != 0 {
+		t.Fatalf("auto-declined before file existed: %q", got)
+	}
+	cardLine := chat.received()[0]
+	if !strings.HasPrefix(cardLine, "use this tool:") {
+		t.Fatalf("unexpected card line: %q", cardLine)
+	}
+
+	// 2) File appears on disk after the card was posted -> card stays posted (never switches to auto-decline).
+	if err := os.WriteFile(late, []byte("report"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server.tell(`turn-item.updated {"id":"other:1","type":"assistant_message","runId":"run:1","status":"running","ordinal":15,"text":"still waiting"}`)
+	waitForEvents(t, server, adapter)
+	settle()
+	settle()
+	if got := chat.received(); !slices.Equal(got, []string{cardLine}) {
+		t.Fatalf("card changed after late file appeared: %q", got)
+	}
+	if got := server.answers(); len(got) != 0 {
+		t.Fatalf("already-posted card auto-declined after late file appeared: %q", got)
+	}
+
+	// 3) User taps Allow -> tap() finds the posted card and sends accept (NOT decline).
+	chat.tapOn(1, "allow")
+	expect(t, server, chat, []string{cardLine, "#1 allow"}, []string{"a accept"})
+}
+
+func TestAntigravityOwnFilesTurnAndChatGates(t *testing.T) {
+	folder := folderWith(t, "report.pdf")
+	report := filepath.Join(folder, "report.pdf")
+	mediaInput := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}}
+
+	t.Run("guest turn shows permission card", func(t *testing.T) {
+		server, chat := newFakeT3(), newFakeBroker(t)
+		server.folder = folder
+		adapter := startAdapter(t, server, t.TempDir())
+		server.waitsForAnswers()
+		chat.push(fromGuest(1, "send report"))
+		waitForTexts(t, server, 1)
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "permission card shown", func() bool { return len(chat.received()) == 1 })
+		settle()
+		if got := server.answers(); len(got) != 0 {
+			t.Fatalf("guest turn auto-declined: %q", got)
+		}
+	})
+
+	t.Run("board page turn is not auto-declined", func(t *testing.T) {
+		m := aMember(t)
+		m.Folder = folder
+		m.locked(func() { m.syncChats([]ipc.RouteRef{alpha(), board(12)}) })
+		m.working.Wait()
+		pageMsg := messagePrefix + pageMark + "1" + chatMark("board/12")
+		events := append([]string{
+			runIs("run:1", 1, "running", pageMsg),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, pageMsg),
+		}, agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+		play(t, m.conversation, made(events...))
+		if got := m.canDoWithout(m.items["asks:a"]); got != "" {
+			t.Fatalf("board page turn returned %q, want empty", got)
+		}
+	})
+
+	t.Run("non-owner continuation run shows permission card", func(t *testing.T) {
+		server, chat, adapter := chattingIn(t, folder)
+		var msg string
+		server.set(func() { msg = server.message })
+		server.tell(
+			says("run:1", "first"),
+			runIs("run:1", 1, "completed", msg),
+			`run.updated {"id":"run:2","ordinal":2,"status":"running","userMessageId":"`+msg+`","restartContinuationOfRunId":"run:1"}`,
+		)
+		waitForChat(t, chat, "first")
+		server.tell(with(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput), `"run:1"`, `"run:2"`)...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "permission card shown", func() bool { return len(chat.received()) == 2 })
+		settle()
+		if got := server.answers(); len(got) != 0 {
+			t.Fatalf("continuation run auto-declined: %q", got)
+		}
+		if got := chat.received(); !strings.HasPrefix(got[1], "use this tool:") {
+			t.Fatalf("unexpected chat output: %q", got)
+		}
+	})
+
+	t.Run("web-only thread does not auto-decline media but still declines plain text", func(t *testing.T) {
+		m := aMember(t)
+		m.ctx = t.Context()
+		m.Folder = folder
+		m.isKnown, m.isCurrent = true, true
+		m.locked(func() { m.syncChats([]ipc.RouteRef{webChat()}) })
+		m.working.Wait()
+		webMsg := messagePrefix + "1" + chatMark("web/1")
+		events := []string{
+			runIs("run:1", 1, "running", webMsg),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, webMsg),
+		}
+		events = append(events, agyAsksInput("plain", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", map[string]any{"text": "hi"})...)
+		events = append(events, agyAsksInput("file", 20, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+		play(t, m.conversation, made(events...))
+		if got := m.canDoWithout(m.items["asks:plain"]); got != whyOwn {
+			t.Errorf("web plain-text reply got %q, want %q", got, whyOwn)
+		}
+		if got := m.canDoWithout(m.items["asks:file"]); got != "" {
+			t.Errorf("web media reply got %q, want empty", got)
+		}
+		// withoutCards auto-declines plain-text reply (bare decline when supportsFeedback is false), and leaves media reply for waitsText.
+		server := m.server.(*fakeT3)
+		server.tell(events...)
+		server.waitsForAnswers()
+		m.locked(func() { m.withoutCards(start) })
+		m.working.Wait()
+		if got := server.answers(); !slices.Equal(got, []string{"plain decline"}) {
+			t.Errorf("T3 answers = %q, want bare plain decline only", got)
+		}
+		m.locked(func() {
+			r := m.requests["plain"]
+			r.Status = "resolved"
+			m.requests["plain"] = r
+			m.withoutCards(start.Add(tellWithin * m.delay))
+		})
+		if m.calls["file"] != 0 {
+			t.Errorf("withoutCards attempted to auto-decline web media reply: calls=%v", m.calls["file"])
+		}
+		if len(m.Chats[0].Outbox) != 1 || m.Chats[0].Outbox[0].Text != waitsText {
+			t.Errorf("web outbox = %+v, want waitsText", m.Chats[0].Outbox)
+		}
+	})
+
+	t.Run("muted and lost-chat turns are not auto-declined", func(t *testing.T) {
+		m := aMember(t)
+		m.Folder = folder
+		m.locked(func() { m.syncChats([]ipc.RouteRef{alpha()}) })
+		m.working.Wait()
+		tgMsg := messagePrefix + "1" + chatMark(routeID(alpha()))
+		events := append([]string{
+			runIs("run:1", 1, "running", tgMsg),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, tgMsg),
+		}, agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+		play(t, m.conversation, made(events...))
+		if got := m.canDoWithout(m.items["asks:a"]); got != whyOwnFile {
+			t.Fatalf("baseline got %q, want %q", got, whyOwnFile)
+		}
+		m.isMuted = true
+		if got := m.canDoWithout(m.items["asks:a"]); got != "" {
+			t.Errorf("muted got %q, want empty", got)
+		}
+		m.isMuted = false
+		lostMsg := messagePrefix + "2" + chatMark("telegram/-999/9")
+		play(t, m.conversation, made(fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, lostMsg)))
+		if got := m.canDoWithout(m.items["asks:a"]); got != "" {
+			t.Errorf("lost-chat run got %q, want empty", got)
+		}
+	})
+
+	t.Run("board-only thread does not auto-decline media", func(t *testing.T) {
+		m := aMember(t)
+		m.Folder = folder
+		m.isKnown, m.isCurrent = true, true
+		m.locked(func() { m.syncChats([]ipc.RouteRef{board(12)}) })
+		m.working.Wait()
+		boardMsg := messagePrefix + "1" + chatMark("board/12")
+		events := append([]string{
+			runIs("run:1", 1, "running", boardMsg),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, boardMsg),
+		}, agyAsksInput("file", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+		play(t, m.conversation, made(events...))
+		if got := m.canDoWithout(m.items["asks:file"]); got != "" {
+			t.Fatalf("board-only media reply got %q, want empty", got)
+		}
+	})
+
+	t.Run("mixedTurn is not auto-declined", func(t *testing.T) {
+		m := aMember(t)
+		m.Folder = folder
+		m.locked(func() { m.syncChats([]ipc.RouteRef{alpha(), webChat()}) })
+		m.working.Wait()
+		tgMsg := messagePrefix + "1" + chatMark(routeID(alpha()))
+		webMsg := messagePrefix + "2" + chatMark("web/1")
+		events := []string{
+			runIs("run:1", 1, "completed", tgMsg),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, tgMsg),
+			runIs("run:2", 2, "completed", "typed:1"),
+			`message.updated {"id":"typed:1","runId":"run:2","createdBy":"user"}`,
+			runIs("run:3", 3, "running", "agent:1"),
+			`message.updated {"id":"agent:1","runId":"run:3","createdBy":"agent"}`,
+		}
+		events = append(events, with(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput), `"run:1"`, `"run:3"`)...)
+		play(t, m.conversation, made(events...))
+		m.startedBy["run:3"] = []string{"run:1", "run:2"}
+		if got := m.turnOf(m.chat(), "run:3"); got != mixedTurn {
+			t.Fatalf("telegram turnOf(run:3) = %v, want mixedTurn", got)
+		}
+		if got := m.canDoWithout(m.items["asks:a"]); got != "" {
+			t.Errorf("single mixedTurn got %q, want empty", got)
+		}
+		// Even if web also wrote directly into run:3 (so isAsker is true), canSendOwnFiles rejects mixedTurn.
+		play(t, m.conversation, made(fmt.Sprintf(`message.updated {"id":%q,"runId":"run:3","createdBy":"user"}`, webMsg)))
+		if got := m.canDoWithout(m.items["asks:a"]); got != "" {
+			t.Errorf("mixedTurn alongside web chatTurn got %q, want empty", got)
+		}
+	})
+
+	t.Run("isLeaving chat is not auto-declined", func(t *testing.T) {
+		m := aMember(t)
+		m.Folder = folder
+		m.locked(func() { m.syncChats([]ipc.RouteRef{alpha()}) })
+		m.working.Wait()
+		tgMsg := messagePrefix + "1" + chatMark(routeID(alpha()))
+		events := append([]string{
+			runIs("run:1", 1, "running", tgMsg),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, tgMsg),
+		}, agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+		play(t, m.conversation, made(events...))
+		m.chat().isLeaving = true
+		if got := m.canDoWithout(m.items["asks:a"]); got != "" {
+			t.Fatalf("isLeaving Telegram chat got %q, want empty", got)
+		}
+	})
+
+	t.Run("owner-typed-in-T3 chat turn auto-declines without guests and sends tap-free", func(t *testing.T) {
+		server, chat, adapter := chattingIn(t, folder)
+		server.tell(`message.updated {"id":"typed:1","runId":"run:1","createdBy":"user","text":"also send the pdf"}`)
+		waitForEvents(t, server, adapter)
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+		expect(t, server, chat, []string{}, []string{"a decline"})
+		server.answer("Sent.\n[📎 report.pdf](" + report + ")")
+		waitForChat(t, chat, "Sent.\n📎 report.pdf", fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": report}}))
+
+		// In a guest chat, owner typing in T3 must still keep the permission card.
+		gServer, gChat, gAdapter := chattingIn(t, folder)
+		inGuestChat(gChat, gAdapter)
+		gServer.tell(`message.updated {"id":"typed:1","runId":"run:1","createdBy":"user","text":"also send the pdf"}`)
+		gServer.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+		waitForEvents(t, gServer, gAdapter)
+		eventually(t, "guest chat keeps permission card", func() bool { return len(gChat.received()) == 1 })
+		settle()
+		if got := gServer.answers(); len(got) != 0 {
+			t.Fatalf("guest chat auto-declined unexpectedly: %q", got)
+		}
+	})
+
+	t.Run("plain-text reply with reply_to still auto-declines", func(t *testing.T) {
+		m := aMember(t)
+		m.Folder = folder
+		m.locked(func() { m.syncChats([]ipc.RouteRef{alpha()}) })
+		m.working.Wait()
+		tgMsg := messagePrefix + "1" + chatMark(routeID(alpha()))
+		events := append([]string{
+			runIs("run:1", 1, "running", tgMsg),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, tgMsg),
+		}, agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", map[string]any{"text": "hi", "reply_to": 42})...)
+		play(t, m.conversation, made(events...))
+		if got := m.canDoWithout(m.items["asks:a"]); got != whyOwn {
+			t.Fatalf("plain-text reply with reply_to got %q, want %q", got, whyOwn)
+		}
+	})
+
+	t.Run("multi-chat routing and Output redirection", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			chats   []ipc.RouteRef
+			askers  []string // routes that wrote in run:1
+			output  string
+			channel string
+			want    string
+		}{
+			"telegram asked, output redirected to web": {
+				chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{routeID(alpha())}, output: "web/1", want: "",
+			},
+			"web asked, no output redirect": {
+				chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{"web/1"}, output: "", want: "",
+			},
+			"web asked, output redirected to telegram, no channel": {
+				chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{"web/1"}, output: routeID(alpha()), want: whyOwnFile,
+			},
+			"web asked, output redirected to telegram, explicit channel web": {
+				chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{"web/1"}, output: routeID(alpha()), channel: "web", want: "",
+			},
+			"both telegram and web asked, no output redirect": {
+				chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{routeID(alpha()), "web/1"}, output: "", want: "",
+			},
+			"both telegram and board asked, output redirected to telegram": {
+				chats: []ipc.RouteRef{alpha(), board(12)}, askers: []string{routeID(alpha()), "board/12"}, output: routeID(alpha()), want: "",
+			},
+			"only telegram asked, quiet web attached, no channel": {
+				chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{routeID(alpha())}, output: "", want: whyOwnFile,
+			},
+			"only telegram asked, quiet web attached, explicit channel web": {
+				chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{routeID(alpha())}, output: "", channel: "web", want: "",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				m := aMember(t)
+				m.Folder = folder
+				m.locked(func() { m.syncChats(tc.chats) })
+				m.working.Wait()
+				m.Output = tc.output
+				var events []string
+				for i, route := range tc.askers {
+					msgID := fmt.Sprintf("%s%d%s", messagePrefix, i+1, chatMark(route))
+					if i == 0 {
+						events = append(events, runIs("run:1", 1, "running", msgID))
+					}
+					events = append(events, fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, msgID))
+				}
+				in := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}}
+				if tc.channel != "" {
+					in["channel"] = tc.channel
+				}
+				events = append(events, agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", in)...)
+				play(t, m.conversation, made(events...))
+				if got := m.canDoWithout(m.items["asks:a"]); got != tc.want {
+					t.Errorf("canDoWithout = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestAntigravityOwnFilesMostRefusals(t *testing.T) {
+	folder := folderWith(t, "report.pdf")
+	report := filepath.Join(folder, "report.pdf")
+	mediaInput := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}}
+	server, chat, adapter := chattingIn(t, folder)
+	var answers []string
+	for i, id := range []string{"a", "b", "c"} {
+		server.tell(agyAsksInput(id, (i+1)*10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+		waitForEvents(t, server, adapter)
+		answers = append(answers, id+" decline")
+		expect(t, server, chat, []string{}, answers)
+	}
+	// Exceeding mostRefusals (3) falls back to showing the Telegram permission card.
+	server.tell(agyAsksInput("d", 40, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+	waitForEvents(t, server, adapter)
+	eventually(t, "fourth call shows permission card", func() bool { return len(chat.received()) == 1 })
+	settle()
+	if got := server.answers(); !slices.Equal(got, answers) {
+		t.Fatalf("fourth call should not auto-decline: got %q", got)
+	}
+}
+
+func TestAntigravityOwnFilesFeedbackIsNotDeskTurn(t *testing.T) {
+	if isTyped(t3.Message{ID: feedbackPrefix + "a", CreatedBy: "user", Text: whyOwnFile}) {
+		t.Fatal("whyOwnFile approval feedback was misread as a desk turn")
+	}
+	if !isTyped(t3.Message{ID: feedbackPrefix + "a", CreatedBy: "user", Text: "something custom"}) {
+		t.Fatal("custom approval feedback should still count as typed in T3")
+	}
+
+	// End-to-end (real T3 0.1.17 supportsFeedback:false): bare decline -> Antigravity ends with [📎 ...] -> file goes out tap-free.
+	folder := folderWith(t, "report.pdf")
+	report := filepath.Join(folder, "report.pdf")
+	mediaInput := map[string]any{"text": "Here is the report.", "media": []any{map[string]any{"kind": "file", "path": report}}}
+	bServer, bChat, _ := chattingIn(t, folder)
+	bServer.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput)...)
+	expect(t, bServer, bChat, []string{}, []string{"a decline"})
+	bServer.answer("Here is the report.\n[📎 report.pdf](" + report + ")")
+	waitForChat(t, bChat, "Here is the report.\n📎 report.pdf", fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": report}}))
+
+	// End-to-end (supportsFeedback:true): auto-decline with whyOwnFile -> T3 records feedback -> Antigravity ends with [📎 ...] -> file goes out tap-free.
+	server, chat, adapter := chattingIn(t, folder)
+	server.tell(withFeedback(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", mediaInput))...)
+	expect(t, server, chat, []string{}, []string{"a decline" + toldOwnFile})
+
+	server.tell(fmt.Sprintf(`message.updated {"id":"approval-feedback:a","runId":"run:1","createdBy":"user","text":%q}`, whyOwnFile))
+	waitForEvents(t, server, adapter)
+	m := adapter.members[threadID]
+	m.locked(func() {
+		if m.isShared(m.chat(), "run:1") {
+			t.Error("whyOwnFile feedback made run:1 look shared with the desk")
+		}
+		if !m.isOwners("run:1") {
+			t.Error("whyOwnFile feedback broke isOwners for run:1")
+		}
+	})
+	if toolsOf(t, adapter).Talk().IsTyped {
+		t.Error("Talk().IsTyped is true after whyOwnFile feedback")
+	}
+
+	server.answer("Here is the report.\n[📎 report.pdf](" + report + ")")
+	waitForChat(t, chat, "Here is the report.\n📎 report.pdf", fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": report}}))
+
+	// Even in a guest chat, whyOwnFile approval feedback never marks the run as typed in T3 (no stayedText).
+	gServer, gChat, gAdapter := chattingIn(t, folder)
+	inGuestChat(gChat, gAdapter)
+	gServer.tell(fmt.Sprintf(`message.updated {"id":"approval-feedback:a","runId":"run:1","createdBy":"user","text":%q}`, whyOwnFile))
+	waitForEvents(t, gServer, gAdapter)
+	gServer.answer("All set.")
+	waitForChat(t, gChat, "All set.")
+}
+
+func TestAntigravityOwnFilesDeniedNeverSentTapFree(t *testing.T) {
+	t.Run("denied photo reply blocks [📎 ...] and ![...] and subsequent file auto-decline, allows other file and later run", func(t *testing.T) {
+		folder := folderWith(t, "photo.jpg", "other.pdf")
+		outsideFolder := folderWith(t, "secret.pdf")
+		photo := filepath.Join(folder, "photo.jpg")
+		other := filepath.Join(folder, "other.pdf")
+		outside := filepath.Join(outsideFolder, "secret.pdf")
+		server, chat, adapter := chattingIn(t, folder)
+
+		// Antigravity calls c3_t3.reply with kind: "photo" -> gets a permission card.
+		photoInput := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "photo", "path": photo}}}
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", photoInput)...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "photo permission card posted", func() bool { return len(chat.received()) == 1 })
+		card1 := chat.received()[0]
+
+		// User taps Deny.
+		chat.tapOn(1, "deny")
+		expect(t, server, chat, []string{card1, "#1 deny"}, []string{"a decline"})
+
+		// If the agent then tries c3_t3.reply with kind: "file" for the same denied path, C3 must NOT auto-decline with whyOwnFile.
+		fileInput := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": photo}}}
+		server.tell(agyAsksInput("b", 20, "antigravity", "c3_t3.reply", "MCP Tool reply", fileInput)...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "second card posted instead of auto-decline", func() bool { return len(chat.received()) == 3 })
+		card2 := chat.received()[2]
+		chat.tapOn(2, "deny")
+		expect(t, server, chat, []string{card1, "#1 deny", card2, "#2 deny"}, []string{"a decline", "b decline"})
+
+		// Agent ends its last message with [📎 photo.jpg], ![photo], an outside file, and a DIFFERENT non-denied project file.
+		server.answer("Here.\n![photo](" + photo + ")\n[📎 photo.jpg](" + photo + ")\n[📎 secret.pdf](" + outside + ")\n[📎 other.pdf](" + other + ")")
+		wantText := "Here.\n📎 photo.jpg\n📎 secret.pdf\n📎 other.pdf\n(" + notDenied + ": photo.jpg, photo.jpg)\n(" + notHere + ": secret.pdf)"
+		wantOther := fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": other}})
+		waitForChat(t, chat, card1, "#1 deny", card2, "#2 deny", wantText, wantOther)
+		for _, line := range chat.received() {
+			if strings.Contains(line, `"inside":`) && strings.Contains(line, photo) {
+				t.Fatalf("denied photo was sent to Telegram: %q", line)
+			}
+		}
+
+		// DeniedFiles is pruned once the run is over and the outbox has drained.
+		m := adapter.members[threadID]
+		eventually(t, "DeniedFiles pruned", func() (empty bool) {
+			m.locked(func() { empty = len(m.DeniedFiles) == 0 })
+			return empty
+		})
+
+		// In a LATER run, the same photo sends normally.
+		chat.push(message(2, "ok send the photo now"))
+		waitForTexts(t, server, 2)
+		server.answer("Sending.\n[📎 photo.jpg](" + photo + ")")
+		wantLater := fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": photo}})
+		waitForChat(t, chat, card1, "#1 deny", card2, "#2 deny", wantText, wantOther, "Sending.\n📎 photo.jpg", wantLater)
+	})
+
+	t.Run("denied photo blocks markdown image alone and symlink or hardlink aliases", func(t *testing.T) {
+		folder := folderWith(t, "photo.jpg")
+		photo := filepath.Join(folder, "photo.jpg")
+		sub := filepath.Join(folder, "sub")
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dirty := filepath.Join(sub, "..", "photo.jpg")
+		sym := filepath.Join(folder, "alias.jpg")
+		hard := filepath.Join(folder, "hard.jpg")
+		hasSym := os.Symlink(photo, sym) == nil
+		hasHard := os.Link(photo, hard) == nil
+
+		m := aMember(t)
+		m.server.(*fakeT3).folder, m.Folder = folder, folder
+		m.Chats = []*chatState{newChatState(routeID(alpha()))}
+		play(t, m.conversation, made(
+			runIs("run:1", 1, "running", "message:1"),
+			`message.updated {"id":"message:1","runId":"run:1","createdBy":"user"}`,
+		))
+		m.DeniedFiles = map[string][]string{"run:1": {filepath.Clean(photo)}}
+
+		for name, candidate := range map[string]string{
+			"exact image":    photo,
+			"dirty relative": dirty,
+		} {
+			got, _ := goes(m, outgoing{Images: []string{candidate}, Run: "run:1"})
+			if len(got.Images) != 0 || len(got.Files) != 0 || got.Text != "("+notDenied+": "+filepath.Base(candidate)+")" {
+				t.Errorf("%s: got %+v, want held back as denied", name, got)
+			}
+		}
+		if hasSym {
+			got, _ := goes(m, outgoing{Files: []string{sym}, Run: "run:1"})
+			if len(got.Files) != 0 || got.Text != "("+notDenied+": alias.jpg)" {
+				t.Errorf("symlink alias: got %+v, want held back as denied", got)
+			}
+		}
+		if hasHard {
+			got, _ := goes(m, outgoing{Files: []string{hard}, Run: "run:1"})
+			if len(got.Files) != 0 || got.Text != "("+notDenied+": hard.jpg)" {
+				t.Errorf("hardlink alias: got %+v, want held back as denied", got)
+			}
+		}
+	})
+
+	t.Run("denied reply via user message overtake holds file back", func(t *testing.T) {
+		folder := folderWith(t, "photo.jpg")
+		photo := filepath.Join(folder, "photo.jpg")
+		server, chat, adapter := chattingIn(t, folder)
+		var msg1 string
+		server.set(func() { msg1 = server.message })
+
+		photoInput := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "photo", "path": photo}}}
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", photoInput)...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "photo card posted", func() bool { return len(chat.received()) == 1 })
+		cardLine := chat.received()[0]
+
+		// User writes a chat message instead of approving -> makeWay overtakes and declines the reply approval.
+		chat.push(message(2, "stop, do not send it"))
+		waitForTexts(t, server, 2)
+		expect(t, server, chat, []string{cardLine, "#1 not_run A message came instead"}, []string{"a decline"})
+
+		// Agent still ends run:1 with [📎 photo.jpg] -> must be held back.
+		server.tell(says("run:1", "Done.\n[📎 photo.jpg]("+photo+")"), runIs("run:1", 1, "completed", msg1))
+		waitForChat(t, chat, cardLine, "#1 not_run A message came instead", "Done.\n📎 photo.jpg\n("+notDenied+": photo.jpg)")
+		settle()
+		for _, line := range chat.received() {
+			if strings.Contains(line, `"inside":`) {
+				t.Fatalf("overtaken-denied file was sent to Telegram: %q", line)
+			}
+		}
+	})
+
+	t.Run("denied truncated reply fails closed for all files in that run", func(t *testing.T) {
+		folder := folderWith(t, "report.pdf")
+		report := filepath.Join(folder, "report.pdf")
+		server, chat, adapter := chattingIn(t, folder)
+
+		// Truncated input on c3_t3.reply -> permission card shown.
+		truncInput := map[string]any{"summary": `{"text":"hi","media":[...]}`, "truncated": true}
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", truncInput)...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "truncated card posted", func() bool { return len(chat.received()) == 1 })
+		cardLine := chat.received()[0]
+
+		chat.tapOn(1, "deny")
+		expect(t, server, chat, []string{cardLine, "#1 deny"}, []string{"a decline"})
+
+		// Any project file in that run is held back because the denied reply was truncated.
+		server.answer("Here.\n[📎 report.pdf](" + report + ")")
+		waitForChat(t, chat, cardLine, "#1 deny", "Here.\n📎 report.pdf\n("+notDenied+": report.pdf)")
+		settle()
+		for _, line := range chat.received() {
+			if strings.Contains(line, `"inside":`) {
+				t.Fatalf("file was sent after truncated reply denial: %q", line)
+			}
+		}
+	})
+
+	t.Run("denied reply survives adapter restart mid-turn", func(t *testing.T) {
+		folder := folderWith(t, "photo.jpg")
+		photo := filepath.Join(folder, "photo.jpg")
+		stateDir := t.TempDir()
+		server, chat := newFakeT3(), newFakeBroker(t)
+		server.folder = folder
+		server.waitsForAnswers()
+		a1 := startAdapter(t, server, stateDir)
+		chat.push(message(1, "work"))
+		waitForTexts(t, server, 1)
+
+		photoInput := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "photo", "path": photo}}}
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", photoInput)...)
+		waitForEvents(t, server, a1)
+		eventually(t, "card posted", func() bool { return len(chat.received()) == 1 })
+		cardLine := chat.received()[0]
+		chat.tapOn(1, "deny")
+		expect(t, server, chat, []string{cardLine, "#1 deny"}, []string{"a decline"})
+
+		// Restart adapter mid-turn before the agent finishes run:1.
+		a1.stop()
+		a2 := startAdapter(t, server, stateDir)
+		m2 := a2.members[threadID]
+		eventually(t, "restarted adapter is known", func() (known bool) {
+			m2.locked(func() { known = m2.isKnown })
+			return known
+		})
+
+		server.answer("Here.\n[📎 photo.jpg](" + photo + ")")
+		waitForChat(t, chat, cardLine, "#1 deny", "Here.\n📎 photo.jpg\n("+notDenied+": photo.jpg)")
+		settle()
+		for _, line := range chat.received() {
+			if strings.Contains(line, `"inside":`) {
+				t.Fatalf("denied photo leaked after restart: %q", line)
+			}
+		}
+	})
+
+	t.Run("denied directly in T3 UI holds back tap-free send", func(t *testing.T) {
+		folder := folderWith(t, "photo.jpg")
+		photo := filepath.Join(folder, "photo.jpg")
+		server, chat, adapter := chattingIn(t, folder)
+
+		photoInput := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "photo", "path": photo}}}
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", photoInput)...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "card posted", func() bool { return len(chat.received()) == 1 })
+		cardLine := chat.received()[0]
+
+		// User taps Deny directly inside T3 UI (no chat tap).
+		server.tell(requestIs("a", "command", "resolved", `,"decision":"decline"`))
+		waitForEvents(t, server, adapter)
+		expect(t, server, chat, []string{cardLine, "#1 deny"}, []string{})
+
+		server.answer("Here.\n[📎 photo.jpg](" + photo + ")")
+		waitForChat(t, chat, cardLine, "#1 deny", "Here.\n📎 photo.jpg\n("+notDenied+": photo.jpg)")
+		settle()
+		for _, line := range chat.received() {
+			if strings.Contains(line, `"inside":`) {
+				t.Fatalf("photo denied in T3 UI leaked tap-free: %q", line)
+			}
+		}
+	})
+
+	t.Run("C3 auto-decline still lets project file send including after restart", func(t *testing.T) {
+		folder := folderWith(t, "report.pdf")
+		report := filepath.Join(folder, "report.pdf")
+		stateDir := t.TempDir()
+		server, chat := newFakeT3(), newFakeBroker(t)
+		server.folder = folder
+		server.waitsForAnswers()
+		a1 := startAdapter(t, server, stateDir)
+		chat.push(message(1, "send report"))
+		waitForTexts(t, server, 1)
+
+		fileInput := map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": report}}}
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", fileInput)...)
+		waitForEvents(t, server, a1)
+		eventually(t, "C3 auto-declines", func() bool { return slices.Equal(server.answers(), []string{"a decline"}) })
+		server.tell(requestIs("a", "command", "resolved", `,"decision":"decline"`))
+		waitForEvents(t, server, a1)
+
+		// Restart adapter mid-turn so in-memory ownRefusedReq is cleared and snapshot replays resolved/decline.
+		a1.stop()
+		a2 := startAdapter(t, server, stateDir)
+		m2 := a2.members[threadID]
+		eventually(t, "restarted adapter is known", func() (known bool) {
+			m2.locked(func() { known = m2.isKnown })
+			return known
+		})
+
+		server.answer("Done.\n[📎 report.pdf](" + report + ")")
+		wantFile := fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": report}})
+		waitForChat(t, chat, "Done.\n📎 report.pdf", wantFile)
+	})
+
+	t.Run("blind Antigravity card denied fails closed for that run", func(t *testing.T) {
+		folder := folderWith(t, "report.pdf")
+		report := filepath.Join(folder, "report.pdf")
+		server, chat, adapter := chattingIn(t, folder)
+
+		// Approval arrives without its dynamic_tool item yet (blind card).
+		server.tell(
+			strings.Replace(requestIs("a", "command", "pending", ""), `"supportsFeedback":true`, `"supportsFeedback":false`, 1),
+			strings.Replace(approvalItem("a", "command", 10, "Run tool"), "codex", "antigravity", 1),
+		)
+		waitForEvents(t, server, adapter)
+		eventually(t, "blind card posted", func() bool { return len(chat.received()) == 1 })
+		cardLine := chat.received()[0]
+
+		chat.tapOn(1, "deny")
+		expect(t, server, chat, []string{cardLine, "#1 deny"}, []string{"a decline"})
+
+		server.answer("Here.\n[📎 report.pdf](" + report + ")")
+		waitForChat(t, chat, cardLine, "#1 deny", "Here.\n📎 report.pdf\n("+notDenied+": report.pdf)")
+		settle()
+		for _, line := range chat.received() {
+			if strings.Contains(line, `"inside":`) {
+				t.Fatalf("file leaked after blind Antigravity card denial: %q", line)
+			}
+		}
+	})
+
+	t.Run("denying an Antigravity shell command still lets project files send", func(t *testing.T) {
+		folder := folderWith(t, "report.pdf")
+		report := filepath.Join(folder, "report.pdf")
+		server, chat, adapter := chattingIn(t, folder)
+
+		server.tell(
+			`turn-item.updated {"id":"item:a","type":"command_execution","runId":"run:1","status":"running","ordinal":10,"input":"rm -rf /tmp/x","nativeItemRef":{"nativeId":"a","driver":"antigravity"}}`,
+			strings.Replace(requestIs("a", "command", "pending", ""), `"supportsFeedback":true`, `"supportsFeedback":false`, 1),
+			strings.Replace(approvalItem("a", "command", 11, "Run shell command"), "codex", "antigravity", 1),
+		)
+		waitForEvents(t, server, adapter)
+		eventually(t, "command card posted", func() bool { return len(chat.received()) == 1 })
+		cardLine := chat.received()[0]
+
+		chat.tapOn(1, "deny")
+		expect(t, server, chat, []string{cardLine, "#1 deny"}, []string{"a decline"})
+
+		server.answer("Done.\n[📎 report.pdf](" + report + ")")
+		wantFile := fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": report}})
+		waitForChat(t, chat, cardLine, "#1 deny", "Done.\n📎 report.pdf", wantFile)
+	})
+}
+
+func TestAntigravityOwnFilesFolderStaleRecovers(t *testing.T) {
+	t.Run("transient /api/projects error clears on next non-thread event", func(t *testing.T) {
+		folderA := folderWith(t, "old.pdf")
+		folderB := folderWith(t, "new.pdf")
+		newReport := filepath.Join(folderB, "new.pdf")
+		server, chat, adapter := chattingIn(t, folderA)
+		m := adapter.members[threadID]
+
+		// Enter worktree folderA, then clear worktree while Folder() fails transiently.
+		server.tell(fmt.Sprintf(`thread.metadata-updated {"id":"thread:1","projectId":"project:1","worktreePath":%q,"runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`, folderA))
+		waitForThread(t, adapter, "initial worktree", func(thread t3.Thread) bool { return thread.WorktreePath == folderA })
+
+		server.set(func() {
+			server.folder = folderB
+			server.folderErr = errors.New("projects unavailable")
+		})
+		server.tell(`thread.metadata-updated {"id":"thread:1","projectId":"project:1","worktreePath":"","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`)
+		waitForThread(t, adapter, "worktree cleared", func(thread t3.Thread) bool { return thread.WorktreePath == "" })
+		m.locked(func() {
+			if !m.folderStale {
+				t.Fatal("folderStale = false after failed refresh, want true")
+			}
+		})
+
+		// While stale, an approval fails closed to a permission card.
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply",
+			map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": newReport}}})...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "stale card posted", func() bool { return len(chat.received()) == 1 })
+		settle()
+		if got := server.answers(); len(got) != 0 {
+			t.Fatalf("auto-declined while folderStale: %q", got)
+		}
+
+		// T3 recovers; NO new thread.* event arrives — only a non-thread approval event!
+		server.set(func() { server.folderErr = nil })
+		server.tell(agyAsksInput("b", 20, "antigravity", "c3_t3.reply", "MCP Tool reply",
+			map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": newReport}}})...)
+		waitForEvents(t, server, adapter)
+		eventually(t, "folderStale cleared and auto-declined", func() bool {
+			return slices.Equal(server.answers(), []string{"b decline"})
+		})
+		m.locked(func() {
+			if m.folderStale {
+				t.Error("folderStale stayed true after T3 recovered")
+			}
+			if m.Folder != folderB {
+				t.Errorf("Folder = %q, want %q", m.Folder, folderB)
+			}
+		})
+	})
+
+	t.Run("partsOf clears folderStale and refreshes Folder when findFolder succeeds", func(t *testing.T) {
+		folderA := folderWith(t, "a.pdf")
+		folderB := folderWith(t, "b.pdf")
+		fileB := filepath.Join(folderB, "b.pdf")
+		m := aMember(t)
+		m.Folder, m.folderStale = folderA, true
+		m.server.(*fakeT3).folder = folderB
+		m.Chats = []*chatState{newChatState(routeID(alpha()))}
+		play(t, m.conversation, made(
+			runIs("run:1", 1, "running", "message:1"),
+			`message.updated {"id":"message:1","runId":"run:1","createdBy":"user"}`,
+		))
+		got, inside := goes(m, outgoing{Files: []string{fileB}, Run: "run:1"})
+		if inside != folderB || !slices.Equal(got.Files, []string{fileB}) {
+			t.Fatalf("partsOf returned %+v in %q, want %q in %q", got, inside, fileB, folderB)
+		}
+		m.locked(func() {
+			if m.folderStale {
+				t.Error("folderStale remained true after partsOf succeeded")
+			}
+			if m.Folder != folderB {
+				t.Errorf("Folder = %q, want %q", m.Folder, folderB)
+			}
+		})
+	})
+}
+
+func TestAntigravityOwnFilesPlainTextLateToolItemAutoDeclines(t *testing.T) {
+	folder := folderWith(t, "report.pdf")
+	server, chat, adapter := chattingIn(t, folder)
+
+	// Send ONLY request + approval_request first (without dynamic_tool), so a blind permission card posts.
+	events := withFeedback(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", map[string]any{"text": "hi"}))
+	server.tell(events[1], events[2])
+	waitForEvents(t, server, adapter)
+	eventually(t, "blind permission card posted", func() bool { return len(chat.received()) == 1 })
+	cardLine := chat.received()[0]
+	if got := server.answers(); len(got) != 0 {
+		t.Fatalf("auto-declined before dynamic_tool arrived: %q", got)
+	}
+
+	// Now the dynamic_tool item for plain-text c3_t3.reply arrives: whyOwn is NOT suppressed by chat.posted,
+	// preserving HEAD behavior (card settles and auto-declines).
+	server.tell(events[0])
+	waitForEvents(t, server, adapter)
+	expect(t, server, chat, []string{cardLine, "#1 not_run The next card replaces it"}, []string{"a decline" + toldOwn})
+}
+
+func TestAntigravityOwnFilesRefreshSeededFolder(t *testing.T) {
+	t.Run("startup seed refreshes persisted stale Folder from project without new thread events", func(t *testing.T) {
+		folderA := folderWith(t, "old.pdf")
+		folderB := folderWith(t, "new.pdf")
+		stateDir := t.TempDir()
+		server, chat := newFakeT3(), newFakeBroker(t)
+		server.folder = folderA
+		server.waitsForAnswers()
+
+		a1 := startAdapter(t, server, stateDir)
+		server.tell(`thread.metadata-updated {"id":"thread:1","projectId":"project:1","runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`)
+		waitForThread(t, a1, "projectId recorded", func(thread t3.Thread) bool { return thread.ProjectID == "project:1" })
+		eventually(t, "sequence saved", func() (saved bool) {
+			a1.members[threadID].locked(func() { saved = a1.members[threadID].Sequence >= 2 })
+			return saved
+		})
+		a1.stop()
+
+		// While C3 is stopped, T3's project folder changes to folderB and NO new events are appended.
+		server.set(func() { server.folder = folderB })
+
+		// Restart adapter: connect() keeps persisted Folder=folderA, then watch() seeds via errSeeded -> refreshSeededFolder().
+		// Follow(after) receives zero thread events, so only refreshSeededFolder() can update m.Folder to folderB.
+		a2 := startAdapter(t, server, stateDir)
+		m2 := a2.members[threadID]
+		eventually(t, "restarted adapter is known", func() (known bool) {
+			m2.locked(func() { known = m2.isKnown })
+			return known
+		})
+		m2.locked(func() {
+			if m2.Folder != folderB {
+				t.Fatalf("Folder after seed = %q, want %q (refreshSeededFolder did not run)", m2.Folder, folderB)
+			}
+			if m2.folderStale {
+				t.Fatal("folderStale = true after successful seed refresh")
+			}
+		})
+
+		// Verify auto-decline uses folderB, not stale folderA.
+		chat.push(message(1, "work"))
+		waitForTexts(t, server, 1)
+		server.tell(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply",
+			map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": filepath.Join(folderA, "old.pdf")}}})...)
+		waitForEvents(t, server, a2)
+		eventually(t, "stale-folder file keeps permission card", func() bool { return len(chat.received()) == 1 })
+		settle()
+		if got := server.answers(); len(got) != 0 {
+			t.Fatalf("stale-folder file auto-declined: %q", got)
+		}
+
+		server.tell(agyAsksInput("b", 20, "antigravity", "c3_t3.reply", "MCP Tool reply",
+			map[string]any{"text": "hi", "media": []any{map[string]any{"kind": "file", "path": filepath.Join(folderB, "new.pdf")}}})...)
+		waitForEvents(t, server, a2)
+		eventually(t, "refreshed-folder file auto-declined", func() bool { return slices.Equal(server.answers(), []string{"b decline"}) })
+	})
+
+	t.Run("startup seed refreshes persisted stale Folder from worktreePath without new thread events", func(t *testing.T) {
+		folderA := folderWith(t, "old.pdf")
+		folderB := folderWith(t, "new.pdf")
+		stateDir := t.TempDir()
+		server, _ := newFakeT3(), newFakeBroker(t)
+		server.folder = folderA
+		server.tell(fmt.Sprintf(`thread.metadata-updated {"id":"thread:1","projectId":"project:1","worktreePath":%q,"runtimeMode":"auto","modelSelection":{"instanceId":"claude","model":"small"}}`, folderB))
+
+		// Persist stale Folder=folderA at Sequence=2 (already at the latest event in server).
+		store, err := openStore(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := store.thread(threadID)
+		st.Folder, st.Sequence = folderA, 2
+		st.Chats = []*chatState{newChatState(routeID(alpha()))}
+		if err := store.save(); err != nil {
+			t.Fatal(err)
+		}
+
+		a := startAdapter(t, server, stateDir)
+		m := a.members[threadID]
+		eventually(t, "seeded adapter is known", func() (known bool) {
+			m.locked(func() { known = m.isKnown })
+			return known
+		})
+		m.locked(func() {
+			if m.Folder != folderB {
+				t.Fatalf("Folder after worktree seed = %q, want %q", m.Folder, folderB)
+			}
+			if m.folderStale {
+				t.Fatal("folderStale = true after successful worktree seed refresh")
+			}
+		})
+	})
 }

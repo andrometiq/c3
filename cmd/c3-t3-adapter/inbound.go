@@ -31,7 +31,7 @@ import (
 
 const mayAsk = "When you need permission, just make the call: it can reach the user's phone with Allow and Deny. Plans and secrets can only be answered in T3."
 
-const askedForTools = "In this thread, answer the chat WITHOUT C3's `reply` tool, whatever its description says: write your whole answer here as your last message, and C3 passes it on. T3 asks the user before each of C3's tools, so use one only for what needs it, such as buttons."
+const askedForTools = "In this thread, answer the chat WITHOUT C3's `reply` tool, whatever its description says: write your whole answer here as your last message, and C3 passes it on. For project-folder files (without guests), end your last message with one `[📎 report.pdf](/absolute/path/report.pdf)` line per file instead of calling `reply` (put any captions in the message text). T3 asks the user before each of C3's tools, so use one only for what needs it, such as buttons; if C3 refuses a plain or project-file `reply` without asking the user, write your answer (and any `[📎 ...]` lines) as your last message; if the user denied a file, don't resend it."
 
 const withoutTool = "If you have no `reply` tool here, you can't use C3's other tools in this thread either. Mention that only when it matters; your final answer is passed on to the chat."
 

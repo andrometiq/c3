@@ -107,6 +107,7 @@ type conversation struct {
 	hasAskedBroker bool       // whether it does, for a question from before
 	knownProviders []provider // T3's agents as last seen, for naming the model of a run
 	isSwitching    bool       // C3 is setting the model now
+	folderStale    bool       // thread folder changed in T3, and refreshing Folder failed
 }
 
 func newConversation(state *threadState) *conversation {
@@ -392,7 +393,7 @@ func (c *conversation) holds(run string, isKind func(t3.Message) bool, seen map[
 // isTyped says whether somebody wrote a message in T3 itself.
 func isTyped(message t3.Message) bool {
 	return message.CreatedBy == "user" && !strings.HasPrefix(message.ID, messagePrefix) && !strings.HasPrefix(message.ID, answerPrefix) &&
-		!(strings.HasPrefix(message.ID, feedbackPrefix) && slices.Contains([]string{whyDenied, whyOvertaken, whyOwn}, message.Text))
+		!(strings.HasPrefix(message.ID, feedbackPrefix) && slices.Contains([]string{whyDenied, whyOvertaken, whyOwn, whyOwnFile}, message.Text))
 }
 
 // isForeign says whether a message came from another chat, such as one that the thread had before.
@@ -656,7 +657,43 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 	if update.Sequence > 0 {
 		c.Sequence = update.Sequence
 	}
+	if c.isCurrent {
+		c.pruneDeniedFiles()
+	}
 	c.isChanged = c.isChanged || isFirst
+}
+
+// runNeedsDeniedFiles says whether denied-file records for runID must still be kept.
+func (c *conversation) runNeedsDeniedFiles(runID string) bool {
+	if _, open := c.Open[runID]; open {
+		return true
+	}
+	if run, ok := c.runs[runID]; ok && !isOver(run) {
+		return true
+	}
+	for _, chat := range c.Chats {
+		for _, line := range chat.Outbox {
+			if line.Run == runID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pruneDeniedFiles drops denied-file records for runs that are neither open nor still referenced in any outbox.
+func (c *conversation) pruneDeniedFiles() {
+	if len(c.DeniedFiles) == 0 {
+		return
+	}
+	before := len(c.DeniedFiles)
+	maps.DeleteFunc(c.DeniedFiles, func(run string, _ []string) bool { return !c.runNeedsDeniedFiles(run) })
+	if len(c.DeniedFiles) == 0 {
+		c.DeniedFiles = nil
+	}
+	if len(c.DeniedFiles) != before {
+		c.isChanged = true
+	}
 }
 
 func (c *conversation) begin(run t3.Run, isFirst bool) {

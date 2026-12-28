@@ -60,6 +60,7 @@ type fakeT3 struct {
 	onForce    func() error  // and what happens before that
 	projection string        // of the thread; "away" if nobody answers for it
 	folder     string        // of its agent, if not /work
+	folderErr  error         // returned by Folder when non-nil
 	slowness   time.Duration // of the settings
 
 	onDispatch func(command map[string]any) // before it takes one
@@ -381,10 +382,13 @@ func (f *fakeT3) Upload(_ context.Context, name, mimeType string, data []byte) (
 	return t3.Attachment{ID: "pending-1", Name: name}, nil
 }
 
-func (f *fakeT3) Folder(context.Context, t3.Thread) (string, error) {
+func (f *fakeT3) Folder(_ context.Context, thread t3.Thread) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return cmp.Or(f.folder, "/work"), nil
+	if f.folderErr != nil {
+		return "", f.folderErr
+	}
+	return cmp.Or(thread.WorktreePath, f.folder, "/work"), nil
 }
 
 func (f *fakeT3) Shell() (t3.Shell, error) {
